@@ -309,7 +309,7 @@ fn through_via_to_an_inner_layer_leaves_a_stub() {
 
     // The barrel reaches the bottom face, with a capture pad there and antipads in every plane.
     let scene = cfg.build().unwrap();
-    for label in ["pad_top", "pad_bottom", "pad_L6", "antipad_ground_L6", "antipad_ground_L8"] {
+    for label in ["pad_top", "pad_bottom", "pad_L10", "antipad_ground_L6", "antipad_ground_L8"] {
         assert!(scene.find_shape(label).is_ok(), "missing {label}");
     }
     assert!(scene.find_shape("backdrill_bottom").is_err());
@@ -335,15 +335,15 @@ fn backdrilling_and_blind_drills_shorten_the_stub() {
     assert!((stubs[0].length_m - 0.15e-3).abs() < 1e-9, "{stubs:?}");
     let scene = drilled.build().unwrap();
     assert!(scene.find_shape("backdrill_bottom").is_ok());
-    assert!(scene.find_shape("pad_L6").is_err(), "the bottom pad is drilled away");
+    assert!(scene.find_shape("pad_L10").is_err(), "the bottom pad is drilled away");
     drilled.mesh().unwrap();
 
     let blind = ViaConfig::blind_6layer_default();
     assert_eq!(blind.via_kind(), ViaKind::Blind);
     assert!(blind.stubs().is_empty());
     let scene = blind.build().unwrap();
-    assert!(scene.find_shape("pad_L6").is_err());
-    assert!(scene.find_shape("antipad_ground_L6").is_err(), "L4 is below the drill");
+    assert!(scene.find_shape("pad_L10").is_err());
+    assert!(scene.find_shape("antipad_ground_L6").is_err(), "the lower plane is below the drill");
     assert!(scene.find_shape("antipad_ground_L2").is_ok());
 }
 
@@ -353,11 +353,11 @@ fn non_functional_pads_sit_only_on_crossed_signal_layers() {
     cfg.exit_layer = 5;
     cfg.validate().unwrap();
     assert!(cfg.stubs().is_empty());
-    assert!(cfg.build().unwrap().find_shape("nfp_L3").is_err());
+    assert!(cfg.build().unwrap().find_shape("nfp_L4").is_err());
     cfg.non_functional_pads = true;
     let scene = cfg.build().unwrap();
-    assert!(scene.find_shape("nfp_L3").is_ok());
-    assert!(scene.find_shape("nfp_L1").is_err() && scene.find_shape("nfp_L6").is_err());
+    assert!(scene.find_shape("nfp_L4").is_ok());
+    assert!(scene.find_shape("nfp_L0").is_err() && scene.find_shape("nfp_L10").is_err());
 }
 
 #[test]
@@ -395,7 +395,7 @@ fn pour_floods_the_feed_layers_and_clears_traces_and_pads() {
     let (scene, _discrete, report) = cfg.mesh().unwrap();
     let warnings = clean_mesh_warnings(&report);
     assert!(warnings.is_empty(), "{warnings:?}");
-    for label in ["pour_L1", "pour_L4", "pour_clear_L1_entry", "pour_clear_L4_exit"] {
+    for label in ["pour_L0", "pour_L6", "pour_clear_L0_entry", "pour_clear_L6_exit"] {
         assert!(scene.find_shape(label).is_ok(), "missing {label}");
     }
 
@@ -434,10 +434,10 @@ fn pour_follows_the_differential_dogbones_and_every_signal_layer() {
     assert!(diff.dogbone_dx_m().unwrap() > 0.0);
     let scene = diff.build().unwrap();
     for label in [
-        "pour_clear_L1_entry_dogbone_p",
-        "pour_clear_L1_entry_elbow_n",
-        "pour_clear_L4_exit_dogbone_n",
-        "pour_clear_L1_pad_p",
+        "pour_clear_L0_entry_dogbone_p",
+        "pour_clear_L0_entry_elbow_n",
+        "pour_clear_L6_exit_dogbone_n",
+        "pour_clear_L0_pad_p",
     ] {
         assert!(scene.find_shape(label).is_ok(), "missing {label}");
     }
@@ -448,15 +448,15 @@ fn pour_follows_the_differential_dogbones_and_every_signal_layer() {
     // Every signal layer: L6 is drilled through so it gets a pad clearance; the stub ends there.
     let stub = ViaConfig::stub_6layer_default().with_poured_signal_layers();
     let scene = stub.build().unwrap();
-    for label in ["pour_L1", "pour_L3", "pour_L6", "pour_clear_L6_pad", "pour_clear_L3_exit"] {
+    for label in ["pour_L0", "pour_L4", "pour_L10", "pour_clear_L10_pad", "pour_clear_L4_exit"] {
         assert!(scene.find_shape(label).is_ok(), "missing {label}");
     }
-    assert!(scene.find_shape("pour_clear_L6_exit").is_err());
+    assert!(scene.find_shape("pour_clear_L10_exit").is_err());
     let blind = ViaConfig {
         drill: ViaSpan::Layers { top: 0, bottom: 2 },
         ..stub.clone()
     };
-    assert!(blind.build().unwrap().find_shape("pour_clear_L6_pad").is_err());
+    assert!(blind.build().unwrap().find_shape("pour_clear_L10_pad").is_err());
     let (_scene, _d, report) = stub.mesh().unwrap();
     let warnings = clean_mesh_warnings(&report);
     assert!(warnings.is_empty(), "{warnings:?}");
@@ -982,9 +982,9 @@ fn copper_takes_its_layers_thickness() {
     assert!(warnings.is_empty(), "{warnings:?}");
     let spans = cfg.layer_z_spans().unwrap();
     let parts = [
-        (0, vec!["trace_top_p", "elbow_top_p", "dogbone_top_n", "pad_top_p", "pour_L1", "pour_clear_L1_entry"]),
+        (0, vec!["trace_top_p", "elbow_top_p", "dogbone_top_n", "pad_top_p", "pour_L0", "pour_clear_L0_entry"]),
         (1, vec!["ground_L2", "antipad_ground_L2_p"]),
-        (2, vec!["trace_bottom_p", "dogbone_bottom_p", "pad_bottom_n", "pour_L3", "pour_clear_L3_pad_p"]),
+        (2, vec!["trace_bottom_p", "dogbone_bottom_p", "pad_bottom_n", "pour_L4", "pour_clear_L4_pad_p"]),
         (3, vec!["ground_L6"]),
     ];
     for (n, labels) in parts {

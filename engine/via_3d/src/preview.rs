@@ -225,8 +225,7 @@ pub enum Annotation {
     /// A copper layer, by its index in the stackup and its name.
     CopperLayer { layer: usize, name: String },
     /// A dielectric, by its index in the stackup.
-    /// `symbol` is its `H` and `ER` number.
-    Dielectric { layer: usize, symbol: usize, height_m: f64, epsilon_r: f64 },
+    Dielectric { layer: usize, height_m: f64, epsilon_r: f64 },
     /// Port 1 (entry) or 2 (exit).
     Port { number: u8 },
     Stub { side: BoardSide, length_m: f64, quarter_wave_hz: f64 },
@@ -253,38 +252,38 @@ pub enum Dimension {
     AntipadDiameter,
     /// Of the circle the return vias sit on.
     RingDiameter,
-    /// Of the trace at one port: `W1`, `W2`.
-    TraceWidth { end: FeedEnd },
+    /// Of the trace at one port, by the index of its layer in the stackup.
+    TraceWidth { end: FeedEnd, layer: usize },
     /// Between the traces of a pair.
     TraceGap,
     /// Between the barrels of a pair.
     ViaPitch,
     /// Between neighbouring fence vias.
     FencePitch,
-    /// A dielectric, by its index in the stackup and its `H` number.
-    DielectricHeight { layer: usize, symbol: usize },
-    /// A copper layer, by its index in the stackup and its `T` number (counted over the copper
-    /// layers from the top).
-    CopperThickness { layer: usize, symbol: usize },
+    /// A dielectric, by its index in the stackup.
+    DielectricHeight { layer: usize },
+    /// A copper layer, by its index in the stackup.
+    CopperThickness { layer: usize },
     StubLength { side: BoardSide },
     /// From the face of the board to the end of the barrel.
     BackdrillDepth { side: BoardSide },
 }
 
 impl Dimension {
-    /// The symbol the page's parameter fields and the 3D preview use for it.
+    /// The symbol the page's parameter fields and the 3D preview use for it. What belongs to one
+    /// layer takes the number of its row in the stackup.
     pub fn symbol(&self) -> String {
         match self {
             Self::BarrelDiameter => "2Rb".to_owned(),
             Self::PadDiameter => "Dp".to_owned(),
             Self::AntipadDiameter => "2Ra".to_owned(),
             Self::RingDiameter => "2Rc".to_owned(),
-            Self::TraceWidth { end } => format!("W{}", end.port()),
+            Self::TraceWidth { layer, .. } => format!("W{layer}"),
             Self::TraceGap => "S".to_owned(),
             Self::ViaPitch => "P".to_owned(),
             Self::FencePitch => "Pf".to_owned(),
-            Self::DielectricHeight { symbol, .. } => format!("H{symbol}"),
-            Self::CopperThickness { symbol, .. } => format!("T{symbol}"),
+            Self::DielectricHeight { layer } => format!("H{layer}"),
+            Self::CopperThickness { layer } => format!("T{layer}"),
             Self::StubLength { .. } => "Ls".to_owned(),
             Self::BackdrillDepth { .. } => "Db".to_owned(),
         }
@@ -422,7 +421,7 @@ impl ViaConfig {
         for d in &mut dimensions {
             d.features = match d.dimension {
                 Dimension::DielectricHeight { .. } => Features::STACKUP,
-                Dimension::CopperThickness { layer, .. } => copper(layer),
+                Dimension::CopperThickness { layer } => copper(layer),
                 Dimension::TraceWidth { .. } | Dimension::TraceGap => Features::SIGNAL,
                 Dimension::FencePitch => Features::FENCE,
                 Dimension::BarrelDiameter
@@ -499,12 +498,6 @@ impl ViaConfig {
 
     /// The part a scene step is, from its label.
     fn part_of(&self, label: &str, problems: &[Option<String>]) -> Part {
-        let copper = self.copper_indices();
-        // `L{n}` with n counted from 1 over the copper layers, to a stackup index.
-        let by_ordinal = |n: &str| -> Option<usize> {
-            let n: usize = n.parse().ok()?;
-            copper.get(n.checked_sub(1)?).copied()
-        };
         let digits = |s: &str| -> String { s.chars().take_while(char::is_ascii_digit).collect() };
         let side = |s: &str| {
             if s.starts_with("top") {
@@ -530,10 +523,10 @@ impl ViaConfig {
             return digits(rest).parse().map_or_else(|_| other(), |layer| Part::Plane { layer });
         }
         if let Some(rest) = label.strip_prefix("pour_clear_L") {
-            return by_ordinal(&digits(rest)).map_or_else(other, |layer| Part::PourClearance { layer });
+            return digits(rest).parse().map_or_else(|_| other(), |layer| Part::PourClearance { layer });
         }
         if let Some(rest) = label.strip_prefix("pour_L") {
-            return by_ordinal(&digits(rest)).map_or_else(other, |layer| Part::Pour { layer });
+            return digits(rest).parse().map_or_else(|_| other(), |layer| Part::Pour { layer });
         }
         for (prefix, end) in [
             ("trace_top", FeedEnd::Entry),
@@ -554,12 +547,10 @@ impl ViaConfig {
             return Part::Pad { layer: feed_layer(FeedEnd::Exit), functional: true };
         }
         if let Some(rest) = label.strip_prefix("pad_L") {
-            return by_ordinal(&digits(rest))
-                .map_or_else(other, |layer| Part::Pad { layer, functional: true });
+            return digits(rest).parse().map_or_else(|_| other(), |layer| Part::Pad { layer, functional: true });
         }
         if let Some(rest) = label.strip_prefix("nfp_L") {
-            return by_ordinal(&digits(rest))
-                .map_or_else(other, |layer| Part::Pad { layer, functional: false });
+            return digits(rest).parse().map_or_else(|_| other(), |layer| Part::Pad { layer, functional: false });
         }
         if label.starts_with("barrel") {
             return Part::Barrel;
@@ -679,7 +670,7 @@ impl ViaConfig {
             let x = 0.5 * (port_x + self.via_centre().0);
             let z = spans[feed.layer_idx].1;
             let along_y = Measure::Along(Axis::Y);
-            push(Dimension::TraceWidth { end }, along_y, [x, ys[0] - 0.5 * w, z], [x, ys[0] + 0.5 * w, z], w);
+            push(Dimension::TraceWidth { end, layer: feed.layer_idx }, along_y, [x, ys[0] - 0.5 * w, z], [x, ys[0] + 0.5 * w, z], w);
             if let ([y0, y1], FeedEnd::Entry) = (&ys[..], end) {
                 let (g0, g1) = (y0 + 0.5 * w, y1 - 0.5 * w);
                 push(Dimension::TraceGap, along_y, [x, g0, z], [x, g1, z], g1 - g0);
@@ -699,14 +690,13 @@ impl ViaConfig {
 
         // The stackup, top down: each dielectric, and each copper layer at the thickness it has
         // in the stackup, which a coarse mesh may round up.
-        let copper = self.copper_indices();
         for (layer, &(z0, z1)) in spans.iter().enumerate() {
             let along_z = Measure::Along(Axis::Z);
-            if let Some(symbol) = self.stackup.dielectric_symbol_index(layer) {
+            if self.stackup.layers[layer].is_dielectric() {
                 if z1 > z0 {
-                    push(Dimension::DielectricHeight { layer, symbol }, along_z, [0.0, 0.0, z0], [0.0, 0.0, z1], z1 - z0);
+                    push(Dimension::DielectricHeight { layer }, along_z, [0.0, 0.0, z0], [0.0, 0.0, z1], z1 - z0);
                 }
-            } else if let Some(symbol) = copper.iter().position(|&c| c == layer) {
+            } else {
                 let value = self.stackup.layer_thickness_m(layer).unwrap_or(0.0);
                 let (a, b) = if z1 > z0 {
                     (z0, z1)
@@ -714,7 +704,7 @@ impl ViaConfig {
                     let z = self.copper_z(layer).unwrap_or(z0);
                     (z, z)
                 };
-                push(Dimension::CopperThickness { layer, symbol }, along_z, [0.0, 0.0, a], [0.0, 0.0, b], value);
+                push(Dimension::CopperThickness { layer }, along_z, [0.0, 0.0, a], [0.0, 0.0, b], value);
             }
         }
         dims
@@ -741,7 +731,6 @@ impl ViaConfig {
                 StackupLayerKind::Dielectric { epsilon_r, .. } if z1 > z0 => push(
                     Annotation::Dielectric {
                         layer,
-                        symbol: self.stackup.dielectric_symbol_index(layer).unwrap_or(0),
                         height_m: z1 - z0,
                         // The shortest decimal that reads back as the stored f32: 4.4, not 4.4000001.
                         epsilon_r: epsilon_r.to_string().parse().unwrap_or(f64::from(epsilon_r)),

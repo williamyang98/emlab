@@ -78,7 +78,7 @@ impl ViaConfig {
         let res = Self::SWEEP_M[2];
         let fab = |stackup, entry, exit, pair| Self::fab_through_hole(stackup, entry, exit, pair, true, res);
         let bare = |stackup, entry, exit| Self::fab_through_hole(stackup, entry, exit, false, false, res);
-        // Its stub, below L3, is 1.6 mm long: it notches S21 near 22 GHz.
+        // Its stub, below the stripline, is 1.6 mm long: it notches S21 near 22 GHz.
         let stub = |backdrill: bool| Self {
             backdrill_bottom: backdrill.then(Backdrill::default),
             duration_s: 1.2e-9,
@@ -89,7 +89,7 @@ impl ViaConfig {
             P::TwoLayerDifferential => fab(Self::board_2layer(), 0, 1, true),
             P::FourLayer => fab(Self::board_4layer(), 0, 3, false),
             P::FourLayerDifferential => fab(Self::board_4layer(), 0, 3, true),
-            // L1 to the L3 stripline: the barrel below L3 is a stub only 0.2 mm long.
+            // Top to the stripline: the barrel below it is a stub only 0.2 mm long.
             P::FourLayerToInner => fab(Self::board_4layer_inner(), 0, 2, false),
             P::FourLayerToInnerDifferential => fab(Self::board_4layer_inner(), 0, 2, true),
             P::SixLayerStub => stub(false),

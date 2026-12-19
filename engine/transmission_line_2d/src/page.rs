@@ -365,7 +365,7 @@ impl TransmissionLine2dDriver {
                     if ui
                         .add(ui::icon_button(eye))
                         .on_hover_text(if self.show_numeric_diagram {
-                            "Showing numeric values (click for symbolic H0/W/ER0)"
+                            "Showing numeric values (click for symbolic H1/W/ER1)"
                         } else {
                             "Showing symbolic labels (click for numeric values)"
                         })
@@ -580,21 +580,15 @@ impl TransmissionLine2dDriver {
         let trace_width_m = self.draft_config.trace_bottom_width_m();
         let etch_dirty = self.results.is_none()
             || self.draft_config.trace_etch != self.active_config.trace_etch;
-        let diel_indices: Vec<(usize, usize, String, bool, bool)> = self
+        let diel_indices: Vec<(usize, String, bool, bool)> = self
             .draft_config
             .stackup
             .layers
             .iter()
             .enumerate()
-            .filter_map(|(i, l)| {
-                let di = self.draft_config.stackup.dielectric_symbol_index(i)?;
-                Some((
-                    i,
-                    di,
-                    l.name.clone(),
-                    self.layer_thickness_is_dirty(i),
-                    self.layer_er_is_dirty(i),
-                ))
+            .filter(|(_, l)| l.is_dielectric())
+            .map(|(i, l)| {
+                (i, l.name.clone(), self.layer_thickness_is_dirty(i), self.layer_er_is_dirty(i))
             })
             .collect();
         let sig_idx = self.draft_config.signal_layer_index;
@@ -606,7 +600,7 @@ impl TransmissionLine2dDriver {
                 ui::card(ui, Some("Parameters"), |ui| {
                     ui.add_space(4.0);
                     ui.columns(2, |cols| {
-                        // --- LEFT SUB-COLUMN: Size Unit, Dielectric Heights (H0..), ER0.. ---
+                        // --- LEFT SUB-COLUMN: Size Unit, Dielectric Heights (H1..), ER1.. ---
                         {
                             let ui = &mut cols[0];
                             ui.label(egui::RichText::new("Size Unit").strong());
@@ -620,7 +614,7 @@ impl TransmissionLine2dDriver {
                                 });
                             ui.add_space(8.0);
 
-                            for (layer_idx, di, name, h_dirty, _) in &diel_indices {
+                            for (layer_idx, name, h_dirty, _) in &diel_indices {
                                 let title = format!("{name} Height ({})", self.unit.label());
                                 ui.label(egui::RichText::new(title).strong());
                                 let param = LineParam::LayerThickness(*layer_idx);
@@ -628,7 +622,7 @@ impl TransmissionLine2dDriver {
                                     self.draft_config.stackup.layers[*layer_idx].thickness_m;
                                 let (changed, search_clicked) = param_length_row(
                                     ui,
-                                    &format!("H{di}"),
+                                    &format!("H{layer_idx}"),
                                     &mut val_m,
                                     self.unit,
                                     0.005e-3..=10.0e-3,
@@ -650,7 +644,7 @@ impl TransmissionLine2dDriver {
                                 ui.label(
                                     egui::RichText::new("Dielectric Constant").strong(),
                                 );
-                                for (layer_idx, di, _, _, er_dirty) in &diel_indices {
+                                for (layer_idx, _, _, er_dirty) in &diel_indices {
                                     let param = LineParam::LayerEpsilonR(*layer_idx);
                                     let (mut er, mut mat_name) = match &self
                                         .draft_config
@@ -667,7 +661,7 @@ impl TransmissionLine2dDriver {
                                     };
                                     let (changed, search_clicked) = param_dielectric_er_row(
                                         ui,
-                                        &format!("ER{di}"),
+                                        &format!("ER{layer_idx}"),
                                         &mut er,
                                         &mut mat_name,
                                         active_search_param == Some(param),
@@ -692,7 +686,7 @@ impl TransmissionLine2dDriver {
                             }
                         }
 
-                        // --- RIGHT SUB-COLUMN: Copper Unit, W, S, CS, CW, T0, Etch ---
+                        // --- RIGHT SUB-COLUMN: Copper Unit, W, S, CS, CW, T, Etch ---
                         {
                             let ui = &mut cols[1];
                             ui.label(egui::RichText::new("Copper Pour Unit").strong());
@@ -837,12 +831,7 @@ impl TransmissionLine2dDriver {
                                 ui.add_space(6.0);
                             }
 
-                            // Trace Height (T0) + PEC zero-thickness checkbox
-                            let si = self
-                                .draft_config
-                                .stackup
-                                .signal_symbol_index(sig_idx)
-                                .unwrap_or(0);
+                            // Trace Height (T) + PEC zero-thickness checkbox
                             ui.label(
                                 egui::RichText::new(format!(
                                     "Trace Height ({})",
@@ -850,10 +839,11 @@ impl TransmissionLine2dDriver {
                                 ))
                                 .strong(),
                             );
-                            let t_label = if self.draft_config.broadside.is_some() {
-                                format!("T{si}, T{}", si + 1)
-                            } else {
-                                format!("T{si}")
+                            let t_label = match self.draft_config.signal_layers() {
+                                Ok(layers) if self.draft_config.broadside.is_some() => {
+                                    layers.iter().map(|i| format!("T{i}")).collect::<Vec<_>>().join(", ")
+                                }
+                                _ => format!("T{sig_idx}"),
                             };
                             if let Some(cur_t_m) = self
                                 .draft_config
@@ -1617,7 +1607,7 @@ mod ui_tests {
     fn broadside_spacing_is_edited_and_drawn() {
         let mut h = page_with(setup("Microstrip Broadside Mirrored Pair"));
         assert_eq!((painted(&h, "BS = 0").len(), painted(&h, "BS").len()), (1, 0));
-        for label in ["T0", "T1", "H0", "H1", "H2"] {
+        for label in ["T1", "T3", "H0", "H2", "H4"] {
             assert_eq!(painted(&h, label).len(), 1, "{label}");
         }
 
@@ -1649,7 +1639,7 @@ mod ui_tests {
 
         // The label is between the layers
         let y = |text: &str| painted(&h, text)[0].y;
-        assert!(y("T0") < y("BS") && y("BS") < y("T1"));
+        assert!(y("T1") < y("BS") && y("BS") < y("T3"));
         assert!(painted(&h, "BS = 0").is_empty());
 
         // With values instead of symbols

@@ -2,7 +2,7 @@
 //! - [`compact_stackup_list_ui`]: sleek single-line top-to-bottom layer list (Impedance Lab style).
 //! - [`stackup_table_ui`]: detailed inline table editor for standalone stackup editing.
 //! - [`stackup_diagram_ui`]: clean 2D schematic cross-section diagram with symbolic dimension
-//!   callouts (`H0`, `H1`, `T0`, `ER0`, `ER1`, `W`, `S`, `G`), dashed extension lines, arrows,
+//!   callouts (`T0`, `H1`, `ER1`, `T2`, `H3`, `W`, `S`, `G`), dashed extension lines, arrows,
 //!   conformal top solder mask draping, and differential polarity circles.
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
@@ -176,7 +176,7 @@ pub struct DiagramOverlay {
     pub ref_plane_below: Option<usize>,
     /// Nearest reference plane above `signal_layer` (for stripline stitching via span).
     pub ref_plane_above: Option<usize>,
-    /// When `false` (default), draws crisp symbolic callouts (`H0`, `T0`, `H1`, `ER0`, `W`, `S`).
+    /// When `false` (default), draws crisp symbolic callouts (`T0`, `H1`, `ER1`, `W`, `S`).
     /// When `true`, displays numeric values in the active unit.
     pub show_numeric_values: bool,
     /// Optional short status/header text.
@@ -313,17 +313,14 @@ fn layer_list_ui(
         }
         let swatch = layer_swatch_color(&stackup.layers[idx].kind, stripe_idx, is_active_sig, dark);
 
-        let sym_tag = if let Some(di) = stackup.dielectric_symbol_index(idx) {
-            format!("H{di}/ER{di}")
-        } else if let Some(ti) = match active_signal_layer {
-            None => stackup.copper_symbol_index(idx),
-            Some(_) => stackup.signal_symbol_index(idx),
-        } {
-            format!("T{ti}")
-        } else if stackup.layers[idx].is_plane() {
-            "GND".to_owned()
+        // Symbols take the number of the layer's row.
+        let layer = &stackup.layers[idx];
+        let sym_tag = if layer.is_dielectric() {
+            format!("H{idx}/ER{idx}")
+        } else if layer.is_signal() || active_signal_layer.is_none() {
+            format!("T{idx}")
         } else {
-            "—".to_owned()
+            "GND".to_owned()
         };
 
         let can_up = stackup.can_move_up(idx);
@@ -592,7 +589,6 @@ pub fn stackup_table_ui(
             let insert_at = selected_layer
                 .map(|i| (i + 1).min(stackup.layers.len()))
                 .unwrap_or(0);
-            let cu_num = stackup.layers.iter().filter(|l| l.is_copper()).count() + 1;
             let default_t = stackup
                 .layers
                 .iter()
@@ -600,7 +596,7 @@ pub fn stackup_table_ui(
                 .map_or(0.035e-3, |l| l.thickness_m);
             stackup.layers.insert(
                 insert_at,
-                StackupLayer::signal(format!("L{cu_num} Signal"), default_t),
+                StackupLayer::signal("Signal", default_t),
             );
             if let Some(sig) = &mut tracked_sig
                 && insert_at <= *sig
@@ -614,7 +610,6 @@ pub fn stackup_table_ui(
             let insert_at = selected_layer
                 .map(|i| (i + 1).min(stackup.layers.len()))
                 .unwrap_or(stackup.layers.len());
-            let cu_num = stackup.layers.iter().filter(|l| l.is_copper()).count() + 1;
             let default_t = stackup
                 .layers
                 .iter()
@@ -622,7 +617,7 @@ pub fn stackup_table_ui(
                 .map_or(0.035e-3, |l| l.thickness_m);
             stackup.layers.insert(
                 insert_at,
-                StackupLayer::plane(format!("L{cu_num} GND"), default_t),
+                StackupLayer::plane("GND", default_t),
             );
             if let Some(sig) = &mut tracked_sig
                 && insert_at <= *sig
@@ -909,7 +904,7 @@ pub fn stackup_table_ui(
 }
 
 /// Renders a clean, high-contrast 2D schematic cross-section diagram of `stackup` with symbolic
-/// dimension callouts (`H0`, `T0`, `H1`, `ER0`, `ER1`, `W`, `S`, `G`), dashed extension lines,
+/// dimension callouts (`T0`, `H1`, `ER1`, `T2`, `H3`, `W`, `S`, `G`), dashed extension lines,
 /// double-headed arrows, conformal top solder mask draping, and differential polarity circles.
 pub fn stackup_diagram_ui(
     ui: &mut egui::Ui,
@@ -1012,7 +1007,7 @@ pub fn paint_stackup_diagram(
         return None;
     }
 
-    // Reserve left margin for vertical H0/T0/H1 dimension arrows and top margin for conformal mask / W0
+    // Reserve left margin for vertical T0/H1/T2 dimension arrows and top margin for conformal mask / W0
     let has_taper = overlay
         .trace_widths_m
         .iter()
@@ -1182,12 +1177,12 @@ pub fn paint_stackup_diagram(
 
                 // Left-aligned symbolic ER tag inside dielectric (like "ER1" in reference)
                 if rect.height() >= 16.0
-                    && let Some(di) = stackup.dielectric_symbol_index(idx)
+                    && stackup.layers[idx].is_dielectric()
                 {
                     let er_text = if overlay.show_numeric_values {
                         format!("εr = {epsilon_r:.2}")
                     } else {
-                        format!("ER{di}")
+                        format!("ER{idx}")
                     };
                     let er_col = if dark {
                         Color32::from_rgb(235, 248, 235)
@@ -1255,12 +1250,12 @@ pub fn paint_stackup_diagram(
                             };
                             painter.add(Shape::convex_polygon(pts, mask_fill, Stroke::NONE));
                         }
-                        if let Some(di) = stackup.dielectric_symbol_index(m_idx) {
+                        if stackup.layers[m_idx].is_dielectric() {
                             let mask_er = stackup.layers[m_idx].epsilon_r().unwrap_or(3.5);
                             let er_text = if overlay.show_numeric_values {
                                 format!("εr = {mask_er:.2}")
                             } else {
-                                format!("ER{di}")
+                                format!("ER{m_idx}")
                             };
                             // A flood covers the mask on the board, but not the mask on itself
                             let covered = copper().any(|c| c.x[0] < rect.left() + 8.0);
@@ -1375,18 +1370,17 @@ pub fn paint_stackup_diagram(
         }
     }
 
-    // 3. Left-margin vertical dimension arrows (H0, T0, H1, ...) with dashed extension lines
+    // 3. Left-margin vertical dimension arrows (T0, H1, T2, ...) with dashed extension lines
     let dim_x = board_rect.left() - 10.0;
     let ext_left = canvas_rect.left() + 6.0;
     for (idx, (layer, rect)) in stackup.layers.iter().zip(&layer_rects).enumerate() {
-        let label = if let Some(di) = stackup.dielectric_symbol_index(idx) {
+        let label = if layer.is_dielectric() {
             if overlay.show_numeric_values {
                 unit.format(layer.thickness_m)
             } else {
-                format!("H{di}")
+                format!("H{idx}")
             }
         } else if rows.iter().any(|row| row.layer == idx) {
-            let si = stackup.signal_symbol_index(idx).unwrap_or(0);
             if overlay.show_numeric_values {
                 if layer.thickness_m == 0.0 {
                     "PEC".to_owned()
@@ -1394,7 +1388,7 @@ pub fn paint_stackup_diagram(
                     unit.format(layer.thickness_m)
                 }
             } else {
-                format!("T{si}")
+                format!("T{idx}")
             }
         } else {
             continue;
@@ -1906,7 +1900,7 @@ fn with_optional_outline<R>(
     .inner
 }
 
-/// Shared symbolic length parameter row (`H0`, `W`, `S`, `Rb`, …) with `egui::Sides` alignment,
+/// Shared symbolic length parameter row (`H1`, `W`, `S`, `Rb`, …) with `egui::Sides` alignment,
 /// an optional dirty-state outline colour, and a `🔍` goal-seek button.
 ///
 /// Returns `(value_changed, search_clicked)`.
@@ -1968,7 +1962,7 @@ pub fn param_length_row(
     (changed, search_clicked)
 }
 
-/// Shared symbolic dielectric constant row (`ER0`, `ER1`, …) combining a custom numeric input, a
+/// Shared symbolic dielectric constant row (`ER1`, `ER3`, …) combining a custom numeric input, a
 /// dielectric preset dropdown button (`▾`), an optional dirty-state outline colour,
 /// and a `🔍` goal-seek button.
 ///

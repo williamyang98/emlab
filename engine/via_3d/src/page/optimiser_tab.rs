@@ -662,10 +662,11 @@ impl Via3dDriver {
                 ui.strong("Allowed range");
                 ui.end_row();
 
+                let [entry, exit] = FeedEnd::ALL.map(|end| config.trace_width_symbol(end));
                 let feed_label = |feed: &[ViaSearchParam]| match feed {
                     [] => "Keep traces as drawn".to_owned(),
                     [param] => param.label(config),
-                    _ => "Trace widths W1 and W2".to_owned(),
+                    _ => format!("Trace widths {entry} and {exit}"),
                 };
                 egui::ComboBox::from_id_salt("via_3d:optimiser_feed")
                     .selected_text(feed_label(&state.feed))
@@ -676,10 +677,10 @@ impl Via3dDriver {
                         }
                     })
                     .response
-                    .on_hover_text(
-                        "Each width is matched to its own part of the TDR curve: W1 at port 1 and W2 \
-                         at port 2",
-                    );
+                    .on_hover_text(format!(
+                        "Each width is matched to its own part of the TDR curve: {entry} at port 1 and \
+                         {exit} at port 2"
+                    ));
                 if resolved.feed.is_empty() {
                     ui.weak("—");
                     ui.weak("fixed");
@@ -690,7 +691,7 @@ impl Via3dDriver {
                     }
                     ui.horizontal(|ui| {
                         if let ViaSearchParam::TraceWidth(end) = feed.param {
-                            ui.weak(format!("W{}", end.port()));
+                            ui.weak(config.trace_width_symbol(end));
                         }
                         ui.label(current(feed.param));
                     });

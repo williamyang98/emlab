@@ -678,7 +678,7 @@ impl ViaConfig {
             barrel_radius_m: 0.2e-3,
             pad_diameter_m: 0.8e-3,
             antipad_radius_m: 0.7e-3,
-            // The validation case: eight buried vias between L2 and L3, evenly round the barrel
+            // The validation case: eight buried vias between the planes, evenly round the barrel
             // (with vias on both axes, where the core probes measure).
             return_vias: Some(ReturnViaRing {
                 radius_m: 1.15e-3,
@@ -827,9 +827,9 @@ impl ViaConfig {
     pub fn board_2layer() -> PcbStackup {
         PcbStackup {
             layers: vec![
-                StackupLayer::signal("L1 Top", 0.0),
+                StackupLayer::signal("Top", 0.0),
                 StackupLayer::dielectric("Core", "FR-4", 1.6e-3, 4.4, DielectricKind::Dielectric),
-                StackupLayer::signal("L2 Bottom", 0.0),
+                StackupLayer::signal("Bottom", 0.0),
             ],
         }
     }
@@ -845,13 +845,13 @@ impl ViaConfig {
         let diel = |name: &str, h: f64| StackupLayer::dielectric(name, "FR-4", h, 4.4, DielectricKind::Dielectric);
         PcbStackup {
             layers: vec![
-                StackupLayer::signal("L1 Top Signal", 0.0),
+                StackupLayer::signal("Top Signal", 0.0),
                 diel("Top Prepreg", 0.2e-3),
-                StackupLayer::plane("L2 GND", 0.0),
+                StackupLayer::plane("GND", 0.0),
                 diel("Core", 1.2e-3),
-                StackupLayer::signal("L3 Inner Signal", 0.0),
+                StackupLayer::signal("Inner Signal", 0.0),
                 diel("Bottom Prepreg", 0.2e-3),
-                StackupLayer::plane("L4 Bot GND", 0.0),
+                StackupLayer::plane("Bot GND", 0.0),
             ],
         }
     }
@@ -862,17 +862,17 @@ impl ViaConfig {
         let diel = |name: &str, h: f64| StackupLayer::dielectric(name, "FR-4", h, 4.4, DielectricKind::Dielectric);
         PcbStackup {
             layers: vec![
-                StackupLayer::signal("L1 Top Signal", 0.0),
+                StackupLayer::signal("Top Signal", 0.0),
                 diel("Prepreg 1", 0.2e-3),
-                StackupLayer::plane("L2 GND", 0.0),
+                StackupLayer::plane("GND", 0.0),
                 diel("Core 1", 0.3e-3),
-                StackupLayer::signal("L3 Inner Signal", 0.0),
+                StackupLayer::signal("Inner Signal", 0.0),
                 diel("Prepreg 2", 0.6e-3),
-                StackupLayer::signal("L4 Inner Signal", 0.0),
+                StackupLayer::signal("Inner Signal", 0.0),
                 diel("Core 2", 0.3e-3),
-                StackupLayer::plane("L5 GND", 0.0),
+                StackupLayer::plane("GND", 0.0),
                 diel("Prepreg 3", 0.2e-3),
-                StackupLayer::signal("L6 Bottom Signal", 0.0),
+                StackupLayer::signal("Bottom Signal", 0.0),
             ],
         }
     }
@@ -940,8 +940,8 @@ impl ViaConfig {
         Self::diff_coax_4layer(Self::SWEEP_M[2])
     }
 
-    /// A 2 mm, 6-layer FR-4 board (S G S G G S) with a through-hole via from the L1 microstrip
-    /// to the L3 stripline. The 1.6 mm of barrel below L3 is a stub that notches S21 near 22 GHz.
+    /// A 2 mm, 6-layer FR-4 board (S G S G G S) with a through-hole via from the top microstrip
+    /// to the upper stripline. The 1.6 mm of barrel below it is a stub that notches S21 near 22 GHz.
     pub fn stub_6layer(resolution_m: f64) -> Self {
         let diel = |name: &str, h: f64| {
             StackupLayer::dielectric(name, "FR-4", h, 4.4, DielectricKind::Dielectric)
@@ -950,17 +950,17 @@ impl ViaConfig {
             topology: ViaTopology::SingleEnded,
             stackup: PcbStackup {
                 layers: vec![
-                    StackupLayer::signal("L1 Top Signal", 0.0),
+                    StackupLayer::signal("Top Signal", 0.0),
                     diel("Prepreg 1", 0.2e-3),
-                    StackupLayer::plane("L2 GND", 0.0),
+                    StackupLayer::plane("GND", 0.0),
                     diel("Core 1", 0.2e-3),
-                    StackupLayer::signal("L3 Inner Signal", 0.0),
+                    StackupLayer::signal("Inner Signal", 0.0),
                     diel("Prepreg 2", 0.2e-3),
-                    StackupLayer::plane("L4 GND", 0.0),
+                    StackupLayer::plane("GND", 0.0),
                     diel("Core 2", 1.2e-3),
-                    StackupLayer::plane("L5 GND", 0.0),
+                    StackupLayer::plane("GND", 0.0),
                     diel("Prepreg 3", 0.2e-3),
-                    StackupLayer::signal("L6 Bottom Signal", 0.0),
+                    StackupLayer::signal("Bottom Signal", 0.0),
                 ],
             },
             entry_layer: 0,
@@ -989,7 +989,7 @@ impl ViaConfig {
         }
     }
 
-    /// [`Self::stub_6layer`] with a blind via drilled only from L1 to L3: no stub at all.
+    /// [`Self::stub_6layer`] with a blind via drilled only down to the stripline: no stub at all.
     pub fn blind_6layer_default() -> Self {
         Self {
             drill: ViaSpan::Layers { top: 0, bottom: 2 },
@@ -1096,7 +1096,7 @@ impl ViaConfig {
             return out;
         };
         let pierced = |idx: usize| (top..=bottom).contains(&idx);
-        let name = |idx: usize| format!("L{}", self.copper_ordinal(idx).unwrap_or(0) + 1);
+        let name = |idx: usize| format!("L{idx}");
         let poured = self.pour_layer_indices();
         // Clearance to signal copper on a layer: the pour's gap where it is poured.
         let clearance = |idx: usize, gap: fn(&CoplanarPour) -> f64| {
@@ -2025,6 +2025,11 @@ impl ViaConfig {
             .fold(f64::INFINITY, f64::min)
     }
 
+    /// The symbol of the trace width at `end`, numbered by its layer's row in the stackup: `W0`.
+    pub fn trace_width_symbol(&self, end: FeedEnd) -> String {
+        self.feed_idx(end).map_or_else(|| "W".to_owned(), |layer| format!("W{layer}"))
+    }
+
     /// How the width of the trace at `end` is chosen. An exit trace that is the
     /// [same as the entry's](TraceWidth::SameAsEntry) is fixed at the entry's width.
     pub fn trace_width_setting(&self, end: FeedEnd) -> TraceWidth {
@@ -2533,8 +2538,7 @@ impl ViaConfig {
         for (which, ordinal) in [("entry", self.entry_layer), ("exit", self.exit_layer)] {
             if ordinal >= copper_count {
                 return Err(format!(
-                    "the {which} layer L{} is past the stackup's {copper_count} copper layers",
-                    ordinal + 1
+                    "the {which} layer is past the stackup's {copper_count} copper layers"
                 ));
             }
         }
@@ -2957,9 +2961,8 @@ impl ViaConfig {
             let pour = self.pour;
             let g = pour.trace_gap_m;
             for layer_idx in self.pour_layer_indices() {
-                let n = self.copper_ordinal(layer_idx).unwrap_or(0) + 1;
                 let id = scene.add(Material::pec(), copper_rect(layer_idx, (0.0, bx), (0.0, by)));
-                scene.label(id, format!("pour_L{n}"));
+                scene.label(id, format!("pour_L{layer_idx}"));
                 let (z0, z1) = cut_z(layer_idx);
                 let (z, h) = (0.5 * (z0 + z1), z1 - z0);
 
@@ -2977,7 +2980,7 @@ impl ViaConfig {
                     let channel = Shape::cuboid([x0, lo - g, z0], [x1, hi + g, z1]);
                     let id = cut_copper(&mut scene, layer_idx, channel);
                     let which = if end == FeedEnd::Entry { "entry" } else { "exit" };
-                    scene.label(id, format!("pour_clear_L{n}_{which}"));
+                    scene.label(id, format!("pour_clear_L{layer_idx}_{which}"));
                     if dogbone <= 0.0 {
                         continue;
                     }
@@ -2991,7 +2994,7 @@ impl ViaConfig {
                             layer_idx,
                             Shape::cylinder(Axis3D::Z, [x_elbow, ty, z], half, h),
                         );
-                        scene.label(elbow, format!("pour_clear_L{n}_{which}_elbow{}", suffix(idx)));
+                        scene.label(elbow, format!("pour_clear_L{layer_idx}_{which}_elbow{}", suffix(idx)));
                         let dog = cut_copper(
                             &mut scene,
                             layer_idx,
@@ -3004,7 +3007,7 @@ impl ViaConfig {
                                 Quaternion::from_angle_z(Rad((cy - ty).atan2(cx - x_elbow))),
                             ),
                         );
-                        scene.label(dog, format!("pour_clear_L{n}_{which}_dogbone{}", suffix(idx)));
+                        scene.label(dog, format!("pour_clear_L{layer_idx}_{which}_dogbone{}", suffix(idx)));
                     }
                 }
 
@@ -3021,7 +3024,7 @@ impl ViaConfig {
                                 h,
                             ),
                         );
-                        scene.label(id, format!("pour_clear_L{n}_pad{}", suffix(idx)));
+                        scene.label(id, format!("pour_clear_L{layer_idx}_pad{}", suffix(idx)));
                     }
                 }
             }
@@ -3093,16 +3096,15 @@ impl ViaConfig {
                 if z1 < barrel_lo - 1e-12 || z0 > barrel_hi + 1e-12 {
                     continue;
                 }
-                let n = self.copper_ordinal(layer_idx).unwrap_or(0) + 1;
                 let at_end = (z0 - barrel_lo).abs() <= 1e-12 || (z1 - barrel_hi).abs() <= 1e-12;
                 let name = if layer_idx == feed_in.layer_idx {
                     "pad_top".to_owned()
                 } else if layer_idx == feed_out.layer_idx {
                     "pad_bottom".to_owned()
                 } else if at_end {
-                    format!("pad_L{n}")
+                    format!("pad_L{layer_idx}")
                 } else if self.non_functional_pads {
-                    format!("nfp_L{n}")
+                    format!("nfp_L{layer_idx}")
                 } else {
                     continue;
                 };

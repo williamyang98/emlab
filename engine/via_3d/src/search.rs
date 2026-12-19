@@ -53,7 +53,7 @@ impl ViaSearchParam {
             Self::BarrelRadius => "Barrel radius Rb".to_owned(),
             Self::ReturnViaRadius => "Return via radius Rr".to_owned(),
             Self::AntipadRadius => "Antipad radius Ra".to_owned(),
-            Self::TraceWidth(end) => format!("Trace width W{}", end.port()),
+            Self::TraceWidth(end) => format!("Trace width {}", config.trace_width_symbol(end)),
             Self::PadDiameter => "Pad diameter Dp".to_owned(),
             Self::LayerThickness(idx) => {
                 let name = config
@@ -61,8 +61,7 @@ impl ViaSearchParam {
                     .layers
                     .get(idx)
                     .map_or("Dielectric", |l| l.name.as_str());
-                let di = config.stackup.dielectric_symbol_index(idx).unwrap_or(idx);
-                format!("{name} Height H{di}")
+                format!("{name} Height H{idx}")
             }
             Self::LayerEpsilonR(idx) => {
                 let name = config
@@ -70,8 +69,7 @@ impl ViaSearchParam {
                     .layers
                     .get(idx)
                     .map_or("Dielectric", |l| l.name.as_str());
-                let di = config.stackup.dielectric_symbol_index(idx).unwrap_or(idx);
-                format!("{name} ER{di}")
+                format!("{name} ER{idx}")
             }
         }
     }

@@ -77,7 +77,7 @@ def test_stackup_is_immutable_and_checked() -> None:
         PcbStackup([bare.layers[0], bare.layers[2]])
     with pytest.raises(ValueError, match="thickness must be positive"):
         bare.replace_layer(1, thickness_m=-1.0)
-    with pytest.raises(ValueError, match="copper layer 'L1 Signal' has no epsilon_r"):
+    with pytest.raises(ValueError, match="copper layer 'Signal' has no epsilon_r"):
         bare.replace_layer(0, epsilon_r=4.0)
     with pytest.raises(IndexError, match="layer 3 of 3"):
         bare.replace_layer(3, thickness_m=MM)

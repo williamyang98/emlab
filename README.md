@@ -127,7 +127,7 @@ checked against an independent reference:
 | Phased arrays | Four 1D patch strips (broadside, steered, binomial, grating lobe) and two 2D 4×4 patch arrays (broadside, steered) | Balanis array factor × element pattern |
 | Antennas | 10 GHz inset-fed patch, half-wave slot | Balanis resonance model, Babinet's principle |
 | Mesh convergence | One line on five meshes | Grading leaves Z0 unchanged; refinement converges |
-| Coaxial via | L1-to-L4 via in a ring of buried return vias, on four meshes, with a TDR trace | 2D quasi-static solve of the ring; Hammerstad-Jensen |
+| Coaxial via | Top-to-bottom via in a ring of buried return vias, on four meshes, with a TDR trace | 2D quasi-static solve of the ring; Hammerstad-Jensen |
 
 The solver's update equations are derived and checked symbolically in SymPy (`proofs/`), and the
 equation numbers in the code, shaders and documentation are cross-checked against them.

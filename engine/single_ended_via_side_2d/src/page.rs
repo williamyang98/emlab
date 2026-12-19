@@ -249,7 +249,7 @@ impl SingleEndedVia2dDriver {
                     if ui
                         .add(ui::icon_button(eye))
                         .on_hover_text(if self.show_numeric_diagram {
-                            "Showing numeric values (click for symbolic H0/DPn/DAn/DB)"
+                            "Showing numeric values (click for symbolic H1/DPn/DAn/DB)"
                         } else {
                             "Showing symbolic labels (click for numeric values)"
                         })
@@ -329,7 +329,7 @@ impl SingleEndedVia2dDriver {
         );
 
         // Build top-to-bottom visual band list directly from `cfg.stackup.layers` with clamped
-        // minimum heights so thin layers (H0, T0, T1, ...) never squash or overlap labels.
+        // minimum heights so thin layers (H0, T1, H2, ...) never squash or overlap labels.
         let n_layers = cfg.stackup.layers.len();
         if n_layers == 0 {
             return;
@@ -434,11 +434,10 @@ impl SingleEndedVia2dDriver {
                 Pos2::new(draw_rect.left(), y0),
                 Pos2::new(draw_rect.right(), y1),
             );
-            let di = cfg.stackup.dielectric_symbol_index(idx).unwrap_or(idx);
             let er_lbl = if self.show_numeric_diagram {
                 format!("εr {:.2}", epsilon_r)
             } else {
-                format!("ER{di}")
+                format!("ER{idx}")
             };
 
             if kind == DielectricKind::SolderMask {
@@ -586,14 +585,13 @@ impl SingleEndedVia2dDriver {
             p.line_segment([Pos2::new(tick_x - 2.5, y0 + 1.0), Pos2::new(tick_x + 2.5, y0 + 1.0)], tick_stroke);
             p.line_segment([Pos2::new(tick_x - 2.5, y1 - 1.0), Pos2::new(tick_x + 2.5, y1 - 1.0)], tick_stroke);
 
-            let lbl = if let Some(di) = cfg.stackup.dielectric_symbol_index(idx) {
+            let lbl = if layer.is_dielectric() {
                 if self.show_numeric_diagram {
                     self.unit.format(layer.thickness_m)
                 } else {
-                    format!("H{di}")
+                    format!("H{idx}")
                 }
             } else {
-                let ord = cfg.copper_ordinal(idx).unwrap_or(0);
                 if self.show_numeric_diagram {
                     format!(
                         "{:.1}{}",
@@ -601,7 +599,7 @@ impl SingleEndedVia2dDriver {
                         self.copper_unit.label()
                     )
                 } else {
-                    format!("T{ord}")
+                    format!("T{idx}")
                 }
             };
             p.text(
@@ -719,14 +717,16 @@ impl SingleEndedVia2dDriver {
             self.active_config.barrel_fill_er,
         );
 
-        let diel_rows: Vec<(usize, usize, bool, bool, bool)> = self
+        let diel_rows: Vec<(usize, bool, bool, bool)> = self
             .draft_config
             .stackup
             .layers
             .iter()
             .enumerate()
             .filter_map(|(idx, l)| {
-                let di = self.draft_config.stackup.dielectric_symbol_index(idx)?;
+                if !l.is_dielectric() {
+                    return None;
+                }
                 let is_mask = matches!(
                     l.kind,
                     StackupLayerKind::Dielectric {
@@ -750,7 +750,7 @@ impl SingleEndedVia2dDriver {
                         l.epsilon_r()
                             .is_none_or(|er| self.field_dirty_f64(f64::from(er), f64::from(aer)))
                     });
-                Some((idx, di, is_mask, h_dirty, er_dirty))
+                Some((idx, is_mask, h_dirty, er_dirty))
             })
             .collect();
 
@@ -808,14 +808,14 @@ impl SingleEndedVia2dDriver {
                                     ))
                                     .strong(),
                                 );
-                                for &(layer_idx, di, is_mask, h_dirty, _) in &diel_rows {
+                                for &(layer_idx, is_mask, h_dirty, _) in &diel_rows {
                                     if !is_mask {
                                         continue;
                                     }
                                     let param = ViaSearchParam::LayerThickness(layer_idx);
                                     let (_, sc) = param_length_row(
                                         ui,
-                                        &format!("H{di}"),
+                                        &format!("H{layer_idx}"),
                                         &mut self.draft_config.stackup.layers[layer_idx]
                                             .thickness_m,
                                         self.unit,
@@ -841,14 +841,14 @@ impl SingleEndedVia2dDriver {
                                     ))
                                     .strong(),
                                 );
-                                for &(layer_idx, di, is_mask, h_dirty, _) in &diel_rows {
+                                for &(layer_idx, is_mask, h_dirty, _) in &diel_rows {
                                     if is_mask {
                                         continue;
                                     }
                                     let param = ViaSearchParam::LayerThickness(layer_idx);
                                     let (_, sc) = param_length_row(
                                         ui,
-                                        &format!("H{di}"),
+                                        &format!("H{layer_idx}"),
                                         &mut self.draft_config.stackup.layers[layer_idx]
                                             .thickness_m,
                                         self.unit,
@@ -873,10 +873,10 @@ impl SingleEndedVia2dDriver {
                                 ))
                                 .strong(),
                             );
-                            for &(layer_idx, ord, _, t_dirty, _, _) in &cu_rows {
+                            for &(layer_idx, _, _, t_dirty, _, _) in &cu_rows {
                                 copper_thickness_row(
                                     ui,
-                                    &format!("T{ord}"),
+                                    &format!("T{layer_idx}"),
                                     &mut self.draft_config.stackup.layers[layer_idx].thickness_m,
                                     self.copper_unit,
                                     t_dirty,
@@ -888,7 +888,7 @@ impl SingleEndedVia2dDriver {
                             // Dielectric Constants
                             if !diel_rows.is_empty() {
                                 ui.label(egui::RichText::new("Dielectric Constant").strong());
-                                for &(layer_idx, di, _, _, er_dirty) in &diel_rows {
+                                for &(layer_idx, _, _, er_dirty) in &diel_rows {
                                     let param = ViaSearchParam::LayerEpsilonR(layer_idx);
                                     let (mut er, mut mat_name) = match &self
                                         .draft_config
@@ -905,7 +905,7 @@ impl SingleEndedVia2dDriver {
                                     };
                                     let (ch, sc) = param_dielectric_er_row(
                                         ui,
-                                        &format!("ER{di}"),
+                                        &format!("ER{layer_idx}"),
                                         &mut er,
                                         &mut mat_name,
                                         active_search_param == Some(param),
@@ -961,7 +961,7 @@ impl SingleEndedVia2dDriver {
                                     let param = ViaSearchParam::PadDiameter(layer_idx);
                                     let (_, sc) = param_length_row(
                                         ui,
-                                        &format!("DP{ord}"),
+                                        &format!("DP{layer_idx}"),
                                         dp,
                                         self.unit,
                                         0.05e-3..=3.0e-3,
@@ -995,7 +995,7 @@ impl SingleEndedVia2dDriver {
                                 let param = ViaSearchParam::AntipadDiameter(layer_idx);
                                 let (_, sc) = param_length_row(
                                     ui,
-                                    &format!("DA{ord}"),
+                                    &format!("DA{layer_idx}"),
                                     &mut spec.antipad_diameter_m,
                                     self.unit,
                                     0.10e-3..=5.0e-3,

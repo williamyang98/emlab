@@ -803,12 +803,12 @@ impl<'a> Annotator<'a> {
             if self.inside {
                 let at = pos2(at.x.max(self.inner.left()) + 6.0, at.y);
                 match &label.annotation {
-                    Annotation::CopperLayer { name, .. } => {
-                        self.text(name.clone(), at - vec2(0.0, 2.0), Align2::LEFT_BOTTOM, v.text_color());
+                    Annotation::CopperLayer { layer, name } => {
+                        self.text(format!("L{layer} · {name}"), at - vec2(0.0, 2.0), Align2::LEFT_BOTTOM, v.text_color());
                         continue;
                     }
-                    Annotation::Dielectric { symbol, epsilon_r, .. } => {
-                        let text = if numeric { format!("εr {epsilon_r}") } else { format!("ER{symbol}") };
+                    Annotation::Dielectric { layer, epsilon_r, .. } => {
+                        let text = if numeric { format!("εr {epsilon_r}") } else { format!("ER{layer}") };
                         self.text(text, at, Align2::LEFT_CENTER, v.weak_text_color());
                         continue;
                     }
@@ -816,7 +816,7 @@ impl<'a> Annotator<'a> {
                 }
             }
             let (text, color, align) = match &label.annotation {
-                Annotation::CopperLayer { name, .. } => (name.clone(), v.text_color(), Align2::RIGHT_CENTER),
+                Annotation::CopperLayer { layer, name } => (format!("L{layer} · {name}"), v.text_color(), Align2::RIGHT_CENTER),
                 Annotation::Dielectric { height_m, epsilon_r, .. } => (
                     format!("{} · εr {epsilon_r}", unit.format(*height_m)),
                     v.weak_text_color(),

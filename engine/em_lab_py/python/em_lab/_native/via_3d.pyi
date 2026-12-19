@@ -367,14 +367,14 @@ class ViaConfig:
         side."""
     @staticmethod
     def stub_6layer() -> ViaConfig:
-        """A 2 mm, 6-layer board with a through via from the top microstrip to an L3 stripline,
+        """A 2 mm, 6-layer board with a through via from the top microstrip to a stripline,
         leaving 1.6 mm of stub below it that notches S21 near 22 GHz."""
     @staticmethod
     def backdrilled_6layer() -> ViaConfig:
         """`stub_6layer` backdrilled from the bottom, leaving 0.15 mm of stub."""
     @staticmethod
     def blind_6layer() -> ViaConfig:
-        """`stub_6layer` with a blind via from L1 to L3: no stub."""
+        """`stub_6layer` with a blind via that ends at the stripline: no stub."""
     @staticmethod
     def from_preset(name: ViaPreset) -> ViaConfig:
         """The preset called `name`, as in `presets()`."""

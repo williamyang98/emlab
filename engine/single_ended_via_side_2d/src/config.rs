@@ -124,7 +124,7 @@ impl Default for SingleEndedVia2dConfig {
 
 impl SingleEndedVia2dConfig {
     /// 3-copper-layer FR-4 via matching the Impedance Lab reference layout
-    /// (`H0=H3=15 µm`, `H1=H2=150 µm`, `T0=T1=T2=1 oz`, `DB=0.15 mm`, `TB=0.5 oz`, `DP=0.25 mm`, `DA1=0.35 mm`).
+    /// (`H0=H6=15 µm`, `H2=H4=150 µm`, `T1=T3=T5=1 oz`, `DB=0.15 mm`, `TB=0.5 oz`, `DP=0.25 mm`, `DA3=0.35 mm`).
     pub fn standard_3layer_fr4() -> Self {
         let one_oz = 0.035e-3;
         let half_oz = 0.0175e-3;

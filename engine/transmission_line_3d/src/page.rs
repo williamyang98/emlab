@@ -697,7 +697,7 @@ impl TransmissionLine3dDriver {
                                 if ui
                                     .add(ui::icon_button(eye))
                                     .on_hover_text(if self.show_numeric_diagram {
-                                        "Showing numeric values (click for symbolic H0/W/ER0)"
+                                        "Showing numeric values (click for symbolic H1/W/ER1)"
                                     } else {
                                         "Showing symbolic labels (click for numeric values)"
                                     })
@@ -863,7 +863,7 @@ impl TransmissionLine3dDriver {
                                 let active_search_param = self.search.searched_param();
 
                                 ui.columns(2, |cols| {
-                                    // --- LEFT SUB-COLUMN: Size Unit, Dielectric Heights (H0..), ER0.. ---
+                                    // --- LEFT SUB-COLUMN: Size Unit, Dielectric Heights (H1..), ER1.. ---
                                     {
                                         let ui = &mut cols[0];
                                         ui.label(
@@ -883,22 +883,17 @@ impl TransmissionLine3dDriver {
                                             });
                                         ui.add_space(8.0);
 
-                                        let diel_indices: Vec<(usize, usize, String)> = self
+                                        let diel_indices: Vec<(usize, String)> = self
                                             .draft_config
                                             .stackup
                                             .layers
                                             .iter()
                                             .enumerate()
-                                            .filter_map(|(i, l)| {
-                                                let di = self
-                                                    .draft_config
-                                                    .stackup
-                                                    .dielectric_symbol_index(i)?;
-                                                Some((i, di, l.name.clone()))
-                                            })
+                                            .filter(|(_, l)| l.is_dielectric())
+                                            .map(|(i, l)| (i, l.name.clone()))
                                             .collect();
 
-                                        for (layer_idx, di, name) in &diel_indices {
+                                        for (layer_idx, name) in &diel_indices {
                                             let title =
                                                 format!("{name} Height ({})", self.unit.label());
                                             ui.label(egui::RichText::new(title).strong());
@@ -908,7 +903,7 @@ impl TransmissionLine3dDriver {
                                                 .thickness_m;
                                             let (changed, search_clicked) = param_length_row(
                                                 ui,
-                                                &format!("H{di}"),
+                                                &format!("H{layer_idx}"),
                                                 &mut val_m,
                                                 self.unit,
                                                 0.005e-3..=10.0e-3,
@@ -931,7 +926,7 @@ impl TransmissionLine3dDriver {
                                                 egui::RichText::new("Dielectric Constant")
                                                     .strong(),
                                             );
-                                            for (layer_idx, di, _) in &diel_indices {
+                                            for (layer_idx, _) in &diel_indices {
                                                 let param = LineParam::LayerEpsilonR(*layer_idx);
                                                 let (mut er, mut mat_name) =
                                                     match &self.draft_config.stackup.layers
@@ -948,7 +943,7 @@ impl TransmissionLine3dDriver {
                                                 let (changed, search_clicked) =
                                                     param_dielectric_er_row(
                                                         ui,
-                                                        &format!("ER{di}"),
+                                                        &format!("ER{layer_idx}"),
                                                         &mut er,
                                                         &mut mat_name,
                                                         active_search_param == Some(param),
@@ -976,7 +971,7 @@ impl TransmissionLine3dDriver {
                                         }
                                     }
 
-                                    // --- RIGHT SUB-COLUMN: Copper Unit, W, S, G, Via Pitch, T0 ---
+                                    // --- RIGHT SUB-COLUMN: Copper Unit, W, S, G, Via Pitch, T ---
                                     {
                                         let ui = &mut cols[1];
                                         ui.label(
@@ -1160,13 +1155,8 @@ impl TransmissionLine3dDriver {
                                             ui.add_space(6.0);
                                         }
 
-                                        // Trace Height (T0) with Sides alignment
+                                        // Trace Height (T) with Sides alignment
                                         let sig_idx = self.draft_config.signal_layer_index;
-                                        let si = self
-                                            .draft_config
-                                            .stackup
-                                            .signal_symbol_index(sig_idx)
-                                            .unwrap_or(0);
                                         ui.label(
                                             egui::RichText::new(format!(
                                                 "Trace Height ({})",
@@ -1190,7 +1180,7 @@ impl TransmissionLine3dDriver {
                                                     ui.add_sized(
                                                         [36.0, 24.0],
                                                         egui::Label::new(
-                                                            egui::RichText::new(format!("T{si}"))
+                                                            egui::RichText::new(format!("T{sig_idx}"))
                                                                 .weak(),
                                                         ),
                                                     );

@@ -830,7 +830,7 @@ impl TransmissionLine2dConfig {
                     Shape2d::rect([-board_half_x, y0], [board_half_x, y1])
                 };
                 let id = scene.add_conductor(gnd, shape);
-                scene.label(id, self.stackup.layers[idx].name.clone());
+                scene.label(id, format!("L{idx} {}", self.stackup.layers[idx].name));
             }
         }
 

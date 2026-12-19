@@ -707,7 +707,7 @@ impl PyViaConfig {
         ViaConfig::diff_coax_4layer_default().into()
     }
 
-    /// A 2 mm, 6-layer board with a through via from the top microstrip to an L3 stripline,
+    /// A 2 mm, 6-layer board with a through via from the top microstrip to a stripline,
     /// leaving 1.6 mm of stub below it that notches S21 near 22 GHz.
     #[staticmethod]
     fn stub_6layer() -> Self {
@@ -720,7 +720,7 @@ impl PyViaConfig {
         ViaConfig::backdrilled_6layer_default().into()
     }
 
-    /// `stub_6layer` with a blind via from L1 to L3: no stub.
+    /// `stub_6layer` with a blind via that ends at the stripline: no stub.
     #[staticmethod]
     fn blind_6layer() -> Self {
         ViaConfig::blind_6layer_default().into()

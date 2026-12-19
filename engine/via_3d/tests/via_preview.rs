@@ -103,7 +103,7 @@ fn the_barrel_is_split_where_it_runs_past_the_feeds() {
     assert!((z_range(&barrel.shape).0 - exit_z).abs() < 1e-12);
     assert!((z_range(&stubs[0].shape).1 - exit_z).abs() < 1e-12);
     let core = p.labels.iter().find(|l| matches!(l.annotation, Annotation::Dielectric { layer: 7, .. })).unwrap();
-    assert_eq!(core.annotation, Annotation::Dielectric { layer: 7, symbol: 3, height_m: 1.2e-3, epsilon_r: 4.4 });
+    assert_eq!(core.annotation, Annotation::Dielectric { layer: 7, height_m: 1.2e-3, epsilon_r: 4.4 });
     let label = p.labels.iter().find(|l| matches!(l.annotation, Annotation::Stub { .. })).unwrap();
     let Annotation::Stub { length_m, .. } = label.annotation else { unreachable!() };
     assert!((length_m - 1.6e-3).abs() < 1e-9, "labels give real lengths");
@@ -174,8 +174,8 @@ fn dimensions_measure_the_design_in_real_lengths() {
         (Dimension::PadDiameter, Measure::Diameter, cfg.pad_diameter_m),
         (Dimension::AntipadDiameter, Measure::Diameter, 2.0 * cfg.antipad_radius_m),
         (Dimension::RingDiameter, Measure::Diameter, 2.0 * cfg.return_vias.as_ref().unwrap().radius_m),
-        (Dimension::TraceWidth { end: via_3d::FeedEnd::Entry }, Measure::Along(Axis::Y), cfg.trace_width_at(via_3d::FeedEnd::Entry).unwrap()),
-        (Dimension::TraceWidth { end: via_3d::FeedEnd::Exit }, Measure::Along(Axis::Y), cfg.trace_width_at(via_3d::FeedEnd::Exit).unwrap()),
+        (Dimension::TraceWidth { end: via_3d::FeedEnd::Entry, layer: 0 }, Measure::Along(Axis::Y), cfg.trace_width_at(via_3d::FeedEnd::Entry).unwrap()),
+        (Dimension::TraceWidth { end: via_3d::FeedEnd::Exit, layer: 6 }, Measure::Along(Axis::Y), cfg.trace_width_at(via_3d::FeedEnd::Exit).unwrap()),
         (Dimension::FencePitch, Measure::Along(Axis::X), cfg.fence_layout().unwrap().unwrap().pitch_m),
     ] {
         let dim = find(&p, d).unwrap_or_else(|| panic!("{d:?}"));
@@ -185,18 +185,18 @@ fn dimensions_measure_the_design_in_real_lengths() {
         assert!(((dim.to - dim.from).magnitude() - value).abs() < 1e-9, "{d:?}");
         assert_eq!(dim.from.z, dim.to.z, "{d:?} lies flat");
     }
-    // The stackup top down: H0 T1 ... one per dielectric and copper layer, all up z.
+    // The stackup top down: T0 H1 ... one per dielectric and copper layer, all up z.
     let stack: Vec<_> = p.dimensions.iter().filter(|d| d.dimension.is_stackup()).collect();
     let symbols: Vec<_> = stack.iter().map(|d| d.dimension.symbol()).collect();
-    assert_eq!(symbols, ["T0", "H0", "T1", "H1", "T2", "H2", "T3"]);
+    assert_eq!(symbols, ["T0", "H1", "T2", "H3", "T4", "H5", "T6"]);
     assert!(stack.iter().all(|d| d.measure == Measure::Along(Axis::Z)));
-    let h1 = stack.iter().find(|d| d.dimension.symbol() == "H1").unwrap();
-    assert!((h1.value_m - 3.2e-3).abs() < 1e-12);
+    let h3 = stack.iter().find(|d| d.dimension.symbol() == "H3").unwrap();
+    assert!((h3.value_m - 3.2e-3).abs() < 1e-12);
     // Sheets have no thickness, and solid copper its own, however it is drawn.
     let t0 = stack[0];
     assert_eq!((t0.from, t0.value_m), (t0.to, 0.0));
     let solid = preview(&ViaConfig::from_preset(via_3d::ViaPreset::FourLayer));
-    let t1 = find(&solid, Dimension::CopperThickness { layer: 2, symbol: 1 }).unwrap();
+    let t1 = find(&solid, Dimension::CopperThickness { layer: 2 }).unwrap();
     assert_eq!(t1.value_m, 35e-6);
     assert!(t1.to.z > t1.from.z);
     assert_eq!(find(&p, Dimension::ViaPitch), None, "a single via has no pitch");
@@ -231,11 +231,11 @@ fn everything_drawn_belongs_to_a_feature() {
     let dim = |d: Dimension| p.dimensions.iter().find(|x| x.dimension == d).unwrap().features;
     assert_eq!(dim(Dimension::BarrelDiameter), Features::VIAS);
     assert_eq!(dim(Dimension::RingDiameter), Features::VIAS);
-    assert_eq!(dim(Dimension::TraceWidth { end: via_3d::FeedEnd::Exit }), Features::SIGNAL);
+    assert_eq!(dim(Dimension::TraceWidth { end: via_3d::FeedEnd::Exit, layer: 6 }), Features::SIGNAL);
     assert_eq!(dim(Dimension::FencePitch), Features::FENCE);
     // Copper by its role: L1 signal, L2 a plane.
-    assert_eq!(dim(Dimension::CopperThickness { layer: 0, symbol: 0 }), Features::SIGNAL);
-    assert_eq!(dim(Dimension::CopperThickness { layer: 2, symbol: 1 }), Features::GROUND);
+    assert_eq!(dim(Dimension::CopperThickness { layer: 0 }), Features::SIGNAL);
+    assert_eq!(dim(Dimension::CopperThickness { layer: 2 }), Features::GROUND);
     assert!(p.labels.iter().all(|l| !l.features.is_empty()));
     assert!(p.dimensions.iter().all(|d| d.features.bit().is_some()), "each in one feature");
 }

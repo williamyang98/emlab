@@ -54,27 +54,13 @@ impl SearchPage for SingleEndedVia2dConfig {
     }
 
     fn param_label(&self, param: ViaSearchParam) -> String {
-        let copper = |i: usize| self.copper_ordinal(i).unwrap_or(i);
-        let dielectric = |i: usize| {
-            let name = self
-                .stackup
-                .layers
-                .get(i)
-                .map_or("Dielectric", |l| l.name.as_str());
-            (name, self.stackup.dielectric_symbol_index(i).unwrap_or(i))
-        };
+        let name = |i: usize| self.stackup.layers.get(i).map_or("Dielectric", |l| l.name.as_str());
         match param {
-            ViaSearchParam::AntipadDiameter(i) => format!("Antipad DA{} (L{i})", copper(i)),
-            ViaSearchParam::PadDiameter(i) => format!("Via Pad DP{} (L{i})", copper(i)),
+            ViaSearchParam::AntipadDiameter(i) => format!("Antipad DA{i}"),
+            ViaSearchParam::PadDiameter(i) => format!("Via Pad DP{i}"),
             ViaSearchParam::BarrelDiameter => "Barrel Diameter DB".to_owned(),
-            ViaSearchParam::LayerThickness(i) => {
-                let (name, symbol) = dielectric(i);
-                format!("{name} Height H{symbol}")
-            }
-            ViaSearchParam::LayerEpsilonR(i) => {
-                let (name, symbol) = dielectric(i);
-                format!("{name} ER{symbol}")
-            }
+            ViaSearchParam::LayerThickness(i) => format!("{} Height H{i}", name(i)),
+            ViaSearchParam::LayerEpsilonR(i) => format!("{} ER{i}", name(i)),
             ViaSearchParam::BarrelFillEr => "Barrel Fill ERB".to_owned(),
         }
     }

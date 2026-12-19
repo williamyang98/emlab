@@ -11,12 +11,12 @@ use crate::{
     ViaShape, ViaSpan,
 };
 
-/// `L3 · L3 Inner Signal` for copper layer `ordinal`.
-fn layer_name(config: &ViaConfig, ordinal: usize) -> String {
-    let name = config
-        .copper_idx(ordinal)
-        .map_or("", |i| config.stackup.layers[i].name.as_str());
-    format!("L{} · {name}", ordinal + 1)
+/// `L4 · Inner Signal` for copper layer `ordinal`, numbered by its row in the stackup.
+pub(super) fn layer_name(config: &ViaConfig, ordinal: usize) -> String {
+    match config.copper_idx(ordinal) {
+        Some(i) => format!("L{i} · {}", config.stackup.layers[i].name),
+        None => "—".to_owned(),
+    }
 }
 
 /// A combo box over copper ordinals `options`, writing the pick into `value`.

@@ -79,13 +79,10 @@ impl Via3dDriver {
         fields.picked
     }
 
-    /// The indices of the dielectric layers, each with the number in its symbols and its name.
-    fn dielectric_rows(&self) -> Vec<(usize, usize, String)> {
-        let stackup = &self.draft_config.stackup;
-        let row = |(idx, layer): (usize, &pcb_stackup::StackupLayer)| {
-            Some((idx, stackup.dielectric_symbol_index(idx)?, layer.name.clone()))
-        };
-        stackup.layers.iter().enumerate().filter_map(row).collect()
+    /// The index of each dielectric layer, which is also the number in its symbols, and its name.
+    fn dielectric_rows(&self) -> Vec<(usize, String)> {
+        let layers = self.draft_config.stackup.layers.iter().enumerate();
+        layers.filter(|(_, l)| l.is_dielectric()).map(|(i, l)| (i, l.name.clone())).collect()
     }
 
     fn stackup_fields_ui(&mut self, ui: &mut egui::Ui, fields: &mut Fields) {
@@ -100,12 +97,12 @@ impl Via3dDriver {
             });
         ui.add_space(8.0);
 
-        for (layer_idx, n, name) in self.dielectric_rows() {
+        for (layer_idx, name) in self.dielectric_rows() {
             fields.length(
                 ui,
                 &format!("{name} Height"),
                 "",
-                &format!("H{n}"),
+                &format!("H{layer_idx}"),
                 &mut self.draft_config.stackup.layers[layer_idx].thickness_m,
                 0.01e-3..=6.0e-3,
                 ViaSearchParam::LayerThickness(layer_idx),
@@ -118,9 +115,9 @@ impl Via3dDriver {
             "Of the traces, pads and pour, or the plane, on each copper layer: 1 oz is 35 µm. At 0 \
              they are thin sheets.",
         );
-        for (n, layer_idx) in self.draft_config.copper_indices().into_iter().enumerate() {
+        for layer_idx in self.draft_config.copper_indices() {
             let layer = &mut self.draft_config.stackup.layers[layer_idx];
-            copper_thickness_row(ui, n, &layer.name, &mut layer.thickness_m);
+            copper_thickness_row(ui, layer_idx, &layer.name, &mut layer.thickness_m);
             ui.add_space(3.0);
         }
         ui.add_space(4.0);
@@ -131,7 +128,7 @@ impl Via3dDriver {
         if !dielectrics.is_empty() {
             Fields::title(ui, "Dielectric Constant".to_owned(), "");
         }
-        for (layer_idx, n, _) in dielectrics {
+        for (layer_idx, _) in dielectrics {
             let param = ViaSearchParam::LayerEpsilonR(layer_idx);
             let StackupLayerKind::Dielectric { epsilon_r, material, .. } =
                 &mut self.draft_config.stackup.layers[layer_idx].kind
@@ -141,7 +138,7 @@ impl Via3dDriver {
             let active = fields.searched == Some(param);
             let (_, search) = param_dielectric_er_row(
                 ui,
-                &format!("ER{n}"),
+                &format!("ER{layer_idx}"),
                 epsilon_r,
                 material,
                 active,

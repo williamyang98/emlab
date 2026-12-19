@@ -294,11 +294,11 @@ impl TransmissionLineConfig {
         }
     }
 
-    /// Standard 4-layer FR-4 PCB stackup with L1 microstrip over L2 GND.
+    /// Standard 4-layer FR-4 PCB stackup with a top microstrip over a ground plane.
     pub fn four_layer_microstrip_50ohm() -> Self {
         let r = 0.10e-3;
         Self {
-            label: "4-Layer PCB (L1 Microstrip ~50 Ω)".to_owned(),
+            label: "4-Layer PCB (Top Microstrip ~50 Ω)".to_owned(),
             stackup: PcbStackup::standard_4layer(0.25e-3, 4.2, 0.8e-3, 4.4, 0.0),
             signal_layer_index: 0,
             topology: SignalTopology::SingleEnded { width_m: 0.48e-3 },

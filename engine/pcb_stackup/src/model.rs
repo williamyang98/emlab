@@ -458,7 +458,7 @@ impl PcbStackup {
                 DielectricKind::SolderMask,
             ));
         }
-        layers.push(StackupLayer::signal("L1 Signal", copper_thickness_m));
+        layers.push(StackupLayer::signal("Signal", copper_thickness_m));
         layers.push(StackupLayer::dielectric(
             "Substrate",
             "FR-4",
@@ -466,7 +466,7 @@ impl PcbStackup {
             epsilon_r,
             DielectricKind::Dielectric,
         ));
-        layers.push(StackupLayer::plane("L2 GND", copper_thickness_m));
+        layers.push(StackupLayer::plane("GND", copper_thickness_m));
         Self { layers }
     }
 
@@ -480,7 +480,7 @@ impl PcbStackup {
     ) -> Self {
         Self {
             layers: vec![
-                StackupLayer::plane("L1 GND", copper_thickness_m),
+                StackupLayer::plane("GND", copper_thickness_m),
                 StackupLayer::dielectric(
                     "Upper Dielectric",
                     "FR-4",
@@ -488,7 +488,7 @@ impl PcbStackup {
                     er_above,
                     DielectricKind::Dielectric,
                 ),
-                StackupLayer::signal("L2 Signal", copper_thickness_m),
+                StackupLayer::signal("Signal", copper_thickness_m),
                 StackupLayer::dielectric(
                     "Lower Dielectric",
                     "FR-4",
@@ -496,7 +496,7 @@ impl PcbStackup {
                     er_below,
                     DielectricKind::Dielectric,
                 ),
-                StackupLayer::plane("L3 GND", copper_thickness_m),
+                StackupLayer::plane("GND", copper_thickness_m),
             ],
         }
     }
@@ -511,7 +511,7 @@ impl PcbStackup {
     ) -> Self {
         Self {
             layers: vec![
-                StackupLayer::signal("L1 Top Signal", copper_thickness_m),
+                StackupLayer::signal("Top Signal", copper_thickness_m),
                 StackupLayer::dielectric(
                     "Top Prepreg",
                     "FR-4",
@@ -519,7 +519,7 @@ impl PcbStackup {
                     prepreg_er,
                     DielectricKind::Dielectric,
                 ),
-                StackupLayer::plane("L2 GND", copper_thickness_m),
+                StackupLayer::plane("GND", copper_thickness_m),
                 StackupLayer::dielectric(
                     "Core",
                     "FR-4",
@@ -527,7 +527,7 @@ impl PcbStackup {
                     core_er,
                     DielectricKind::Dielectric,
                 ),
-                StackupLayer::plane("L3 GND", copper_thickness_m),
+                StackupLayer::plane("GND", copper_thickness_m),
                 StackupLayer::dielectric(
                     "Bottom Prepreg",
                     "FR-4",
@@ -535,7 +535,7 @@ impl PcbStackup {
                     prepreg_er,
                     DielectricKind::Dielectric,
                 ),
-                StackupLayer::signal("L4 Bot Signal", copper_thickness_m),
+                StackupLayer::signal("Bot Signal", copper_thickness_m),
             ],
         }
     }
@@ -544,17 +544,17 @@ impl PcbStackup {
     pub fn standard_6layer(copper_thickness_m: f64) -> Self {
         Self {
             layers: vec![
-                StackupLayer::signal("L1 Top Signal", copper_thickness_m),
+                StackupLayer::signal("Top Signal", copper_thickness_m),
                 StackupLayer::dielectric("Dielectric 1", "FR-4", 0.2e-3, 4.2, DielectricKind::Dielectric),
-                StackupLayer::plane("L2 GND", copper_thickness_m),
+                StackupLayer::plane("GND", copper_thickness_m),
                 StackupLayer::dielectric("Dielectric 2", "FR-4", 0.35e-3, 4.4, DielectricKind::Dielectric),
-                StackupLayer::signal("L3 Inner Signal", copper_thickness_m),
+                StackupLayer::signal("Inner Signal", copper_thickness_m),
                 StackupLayer::dielectric("Dielectric 3", "FR-4", 0.35e-3, 4.2, DielectricKind::Dielectric),
-                StackupLayer::plane("L4 GND", copper_thickness_m),
+                StackupLayer::plane("GND", copper_thickness_m),
                 StackupLayer::dielectric("Dielectric 4", "FR-4", 0.35e-3, 4.4, DielectricKind::Dielectric),
-                StackupLayer::signal("L5 Inner Signal", copper_thickness_m),
+                StackupLayer::signal("Inner Signal", copper_thickness_m),
                 StackupLayer::dielectric("Dielectric 5", "FR-4", 0.2e-3, 4.2, DielectricKind::Dielectric),
-                StackupLayer::plane("L6 Bot GND", copper_thickness_m),
+                StackupLayer::plane("Bot GND", copper_thickness_m),
             ],
         }
     }
@@ -601,42 +601,6 @@ impl PcbStackup {
             .enumerate()
             .filter_map(|(i, l)| l.is_plane().then_some(i))
             .collect()
-    }
-
-    /// 0-based ordinal among dielectric layers (top-to-bottom), for symbolic labels `H0`/`ER0`,
-    /// `H1`/`ER1`, etc.
-    pub fn dielectric_symbol_index(&self, layer_idx: usize) -> Option<usize> {
-        if !self.layers.get(layer_idx)?.is_dielectric() {
-            return None;
-        }
-        Some(
-            self.layers[..layer_idx]
-                .iter()
-                .filter(|l| l.is_dielectric())
-                .count(),
-        )
-    }
-
-    /// 0-based ordinal among all copper layers (top-to-bottom), for symbolic labels `T0`, `T1` on a
-    /// board whose planes' thickness matters too.
-    pub fn copper_symbol_index(&self, layer_idx: usize) -> Option<usize> {
-        if !self.layers.get(layer_idx)?.is_copper() {
-            return None;
-        }
-        Some(self.layers[..layer_idx].iter().filter(|l| l.is_copper()).count())
-    }
-
-    /// 0-based ordinal among signal copper layers (top-to-bottom), for symbolic labels `T0`, `T1`.
-    pub fn signal_symbol_index(&self, layer_idx: usize) -> Option<usize> {
-        if !self.layers.get(layer_idx)?.is_signal() {
-            return None;
-        }
-        Some(
-            self.layers[..layer_idx]
-                .iter()
-                .filter(|l| l.is_signal())
-                .count(),
-        )
     }
 
     /// `None` if there is no such layer.
@@ -1334,7 +1298,7 @@ mod tests {
     fn making_a_microstrip_broadside_replaces_its_plane() {
         let mut s = PcbStackup::microstrip_2layer(0.2e-3, 4.4, 0.035e-3, Some((0.025e-3, 3.5)));
         assert_eq!(s.make_broadside(1), Ok([1, 3]));
-        assert_eq!(names(&s), ["Solder Mask", "L1 Signal", "Substrate", "Signal", "Solder Mask"]);
+        assert_eq!(names(&s), ["Solder Mask", "Signal", "Substrate", "Signal", "Solder Mask"]);
         assert!(s.plane_layer_indices().is_empty());
         assert!(s.validate().is_ok());
         // It already is
@@ -1354,7 +1318,7 @@ mod tests {
         assert_eq!(s.make_broadside(2), Ok([2, 4]));
         assert_eq!(
             names(&s),
-            ["L1 GND", "Upper Dielectric", "L2 Signal", "Core", "Signal", "Lower Dielectric", "L3 GND"]
+            ["GND", "Upper Dielectric", "Signal", "Core", "Signal", "Lower Dielectric", "GND"]
         );
         let thickness = |i: usize| (s.layers[i].thickness_m, s.layers[i].epsilon_r());
         assert_eq!(thickness(1), thickness(5));
