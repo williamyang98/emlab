@@ -8,8 +8,13 @@
 //! Dropping a buffer frees it once the GPU has finished with it and the device has been polled.
 //! Pipelines, swapchain images and the driver's own memory are not in the list.
 //!
-//! The list exists on Vulkan and DirectX 12. Elsewhere, including in the browser, [`report`] is
-//! `None` and [`totals`] may be zero.
+//! wgpu has the list on Vulkan and DirectX 12. In the browser, call `install_browser_hook` before
+//! creating a device, and a hook on the WebGPU API keeps it. Elsewhere [`report`] is `None` and
+//! [`totals`] may be zero.
+//!
+//! The browser's list differs in two ways. wgpu does not destroy what is dropped there: it stays
+//! allocated, and listed, until JavaScript's garbage collector runs, so rebuilding something large
+//! can hold several copies for a few seconds. And sizes are those asked for, estimated for textures.
 
 use std::{
     collections::HashMap,
@@ -115,7 +120,8 @@ pub struct GpuAllocation {
     pub label: String,
     /// `None` if it was not made through [`TrackedDevice`], such as those of `egui` and of wgpu.
     pub site: Option<AllocationSite>,
-    /// Its size in GPU memory: what was asked for, rounded up, and any padding to align it.
+    /// Its size in GPU memory: what was asked for, rounded up, and any padding to align it. In the
+    /// browser, just what was asked for.
     pub bytes: u64,
 }
 
@@ -136,8 +142,9 @@ pub struct GpuMemoryReport {
     pub allocations: Vec<GpuAllocation>,
     /// Sum of [`Self::allocations`].
     pub allocated_bytes: u64,
-    /// What wgpu holds from the driver: the allocations and the room it keeps for later ones.
-    pub reserved_bytes: u64,
+    /// What wgpu holds from the driver: the allocations and the room it keeps for later ones. `None`
+    /// in the browser, which doesn't say.
+    pub reserved_bytes: Option<u64>,
 }
 
 impl GpuMemoryReport {
@@ -164,27 +171,47 @@ impl GpuMemoryReport {
     }
 }
 
-/// Lists `device`'s live allocations, or `None` where wgpu can't. Takes around 0.1 ms for a
-/// thousand allocations, so call it a few times a second rather than every frame; see [`totals`].
-pub fn report(device: &wgpu::Device) -> Option<GpuMemoryReport> {
+/// Every live allocation as its label and size, and what is reserved for them if that is known.
+type LiveAllocations = (Vec<(String, u64)>, Option<u64>);
+
+#[cfg(not(target_arch = "wasm32"))]
+fn live_allocations(device: &wgpu::Device) -> Option<LiveAllocations> {
     let report = device.generate_allocator_report()?;
-    let mut allocations: Vec<_> = report
-        .allocations
+    let allocations = report.allocations.into_iter().map(|a| (a.name, a.size));
+    Some((allocations.collect(), Some(report.total_reserved_bytes)))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn live_allocations(device: &wgpu::Device) -> Option<LiveAllocations> {
+    let live = browser::live(device.as_webgpu()?)?;
+    let allocations = live.iter().filter_map(|entry| {
+        let entry = js_sys::Array::from(&entry);
+        Some((entry.get(0).as_string()?, entry.get(1).as_f64()? as u64))
+    });
+    Some((allocations.collect(), None))
+}
+
+/// Lists `device`'s live allocations, or `None` where that is not possible. Takes around 0.1 ms
+/// for a thousand allocations, so call it a few times a second rather than every frame; see
+/// [`totals`].
+pub fn report(device: &wgpu::Device) -> Option<GpuMemoryReport> {
+    let (live, reserved_bytes) = live_allocations(device)?;
+    let mut allocations: Vec<_> = live
         .iter()
-        .map(|a| {
-            let (label, site) = untagged(&a.name);
+        .map(|(name, bytes)| {
+            let (label, site) = untagged(name);
             GpuAllocation {
                 label: label.to_owned(),
                 site,
-                bytes: a.size,
+                bytes: *bytes,
             }
         })
         .collect();
     allocations.sort_by_key(|a| std::cmp::Reverse(a.bytes));
     Some(GpuMemoryReport {
+        allocated_bytes: allocations.iter().map(|a| a.bytes).sum(),
         allocations,
-        allocated_bytes: report.total_allocated_bytes,
-        reserved_bytes: report.total_reserved_bytes,
+        reserved_bytes,
     })
 }
 
@@ -195,14 +222,48 @@ pub struct GpuMemoryTotals {
     pub texture_bytes: u64,
 }
 
-/// Reads `device`'s totals from wgpu's counters. Cheap enough for every frame. Slightly less than
+/// Reads `device`'s totals from running counts. Cheap enough for every frame. Slightly less than
 /// [`GpuMemoryReport::allocated_bytes`], which includes the padding between allocations.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn totals(device: &wgpu::Device) -> GpuMemoryTotals {
     let counters = device.get_internal_counters().hal;
     let bytes = |counter: isize| counter.max(0) as u64;
     GpuMemoryTotals {
         buffer_bytes: bytes(counters.buffer_memory.read()),
         texture_bytes: bytes(counters.texture_memory.read()),
+    }
+}
+
+/// Reads `device`'s totals from running counts. Cheap enough for every frame.
+#[cfg(target_arch = "wasm32")]
+pub fn totals(device: &wgpu::Device) -> GpuMemoryTotals {
+    let Some(device) = device.as_webgpu() else {
+        return GpuMemoryTotals::default();
+    };
+    let totals = browser::totals(device);
+    let bytes = |i| totals.get(i).as_f64().unwrap_or(0.0) as u64;
+    GpuMemoryTotals {
+        buffer_bytes: bytes(0),
+        texture_bytes: bytes(1),
+    }
+}
+
+/// Makes the browser list the buffers and textures created from now on, including those of other
+/// libraries on the page. Call it once, before creating a device.
+#[cfg(target_arch = "wasm32")]
+pub fn install_browser_hook() {
+    browser::install();
+}
+
+#[cfg(target_arch = "wasm32")]
+mod browser {
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen(module = "/src/memory_web.js")]
+    extern "C" {
+        pub fn install();
+        pub fn live(device: &JsValue) -> Option<js_sys::Array>;
+        pub fn totals(device: &JsValue) -> js_sys::Array;
     }
 }
 

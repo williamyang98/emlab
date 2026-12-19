@@ -33,7 +33,11 @@ fn checked_report(ctx: &GpuContext) -> GpuMemoryReport {
         padding.is_some_and(|p| p < (report.allocations.len() as u64) << 16),
         "{totals:?} {report:#?}"
     );
-    assert!(report.reserved_bytes >= report.allocated_bytes);
+    assert!(
+        report
+            .reserved_bytes
+            .is_some_and(|r| r >= report.allocated_bytes)
+    );
     report
 }
 

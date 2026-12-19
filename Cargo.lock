@@ -1672,6 +1672,7 @@ dependencies = [
  "cgmath",
  "enum-map",
  "futures",
+ "js-sys",
  "ndarray",
  "pollster",
  "scope",

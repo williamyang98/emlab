@@ -127,6 +127,8 @@ fn main() {
         return;
     }
 
+    // Before eframe creates the device, so that it sees every buffer and texture.
+    gpu_common::memory::install_browser_hook();
     eframe::WebLogger::init(log::LevelFilter::Info).ok();
 
     let web_options = eframe::WebOptions {
