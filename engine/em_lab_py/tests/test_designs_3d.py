@@ -289,10 +289,13 @@ def test_via_analytics_and_path() -> None:
     assert isinstance(pair_core, DiffCoaxAnalytics) and 60.0 < pair_core.z_diff_ohms < 90.0
 
     path = via.tdr_path()
-    assert [s.name for s in path][::2] == ["Entry trace", "Via core", "Exit trace"]
+    names = ["Entry trace", "Entry transition", "Via core", "Exit transition", "Exit trace"]
+    for config in (via, no_core, pair):
+        assert [s.name for s in config.tdr_path()] == names
     # The path takes its velocities from the 2D solve, within a little of the formula.
     assert path[0].velocity_m_s == pytest.approx(feed.phase_velocity_m_s, rel=0.02)
-    assert path[2].length_m == pytest.approx(3.2 * MM)
+    assert path[1].length_m == pytest.approx(via.pad_diameter_m / 2)
+    assert path[2].length_m == pytest.approx(4.0 * MM)
 
 
 def test_every_via_preset_is_matched() -> None:

@@ -102,11 +102,11 @@ from em_lab import gpu, via_3d
 via = via_3d.ViaConfig.coax_4layer().replace(resolution_m=0.1e-3)
 for region in via_3d.simulate(gpu.GpuContext(), via).tdr.regions:
     print(f"{region.name}: {region.mean_ohms:.1f} ohm")
-# Entry trace: 49.1 ohm
-# Entry transition: 45.8 ohm
-# Via core: 44.4 ohm
-# Exit transition: 44.3 ohm
-# Exit trace: 49.0 ohm
+# Entry trace: 49.2 ohm
+# Entry transition: 48.0 ohm
+# Via core: 44.5 ohm
+# Exit transition: 45.4 ohm
+# Exit trace: 49.2 ohm
 ```
 
 [The guide](web_app/docs/python/index.md) covers installing it, the other designs, and simulating a

@@ -155,14 +155,13 @@ fn stage_description(
 }
 
 /// The part of the TDR curve that `param` moves most, named as on the graph.
-fn mostly_affects(param: ViaSearchParam, config: &ViaConfig) -> &'static str {
+fn mostly_affects(param: ViaSearchParam) -> &'static str {
     match param {
         ViaSearchParam::TraceWidth(FeedEnd::Entry) => "Entry trace",
         ViaSearchParam::TraceWidth(FeedEnd::Exit) => "Exit trace",
         ViaSearchParam::TraceGap => "Both traces",
         ViaSearchParam::AntipadRadius | ViaSearchParam::PadDiameter => "Entry and exit transitions",
-        _ if config.core_planes().is_some() => "Via core",
-        _ => "The whole via",
+        _ => "Via core",
     }
 }
 
@@ -537,7 +536,7 @@ fn param_row_ui(
             }
         });
         param_cell(ui, 3, |ui| {
-            ui.weak(mostly_affects(row.param, config));
+            ui.weak(mostly_affects(row.param));
         });
         param_cell(ui, 4, |ui| {
             ui.label(or_dash(best));

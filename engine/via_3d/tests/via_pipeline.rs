@@ -269,15 +269,52 @@ fn four_layer_presets_keep_their_layers_and_path() {
     assert!((l2 - l3 - 3.2e-3).abs() < 1e-12 && (l1 - l2 - 0.4e-3).abs() < 1e-12);
     let path = cfg.tdr_path().unwrap();
     let lengths: Vec<f64> = path[1..4].iter().map(|s| s.length_m).collect();
-    assert!((lengths[0] - 0.4e-3).abs() < 1e-12, "{lengths:?}");
-    assert!((lengths[1] - 3.2e-3).abs() < 1e-12, "{lengths:?}");
-    assert!((lengths[2] - 0.4e-3).abs() < 1e-12, "{lengths:?}");
+    // Pad edge to barrel, the whole barrel, and out again.
+    let pad = 0.5 * cfg.pad_diameter_m;
+    for (length, expected) in lengths.iter().zip([pad, 4.0e-3, pad]) {
+        assert!((length - expected).abs() < 1e-12, "{lengths:?}");
+    }
     assert!(matches!(
         cfg.feed(FeedEnd::Entry).unwrap().line,
         FeedLine::Microstrip { .. }
     ));
     let z0 = cfg.feed_impedance_ohms().unwrap();
     assert!((z0 - 50.0).abs() < 0.1, "{z0}");
+}
+
+/// The sections follow the copper, not the planes, so no kind of via lacks one.
+#[test]
+fn every_preset_has_all_five_path_sections() {
+    let (mut dogbones, mut straight) = (0, 0);
+    for preset in ViaPreset::ALL {
+        let cfg = ViaConfig::from_preset(preset);
+        let path = cfg.tdr_path().unwrap();
+        let names: Vec<_> = path.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Entry trace", "Entry transition", "Via core", "Exit transition", "Exit trace"]
+        );
+        assert!(path.iter().all(|s| s.length_m > 0.0 && s.velocity_m_s > 0.0), "{path:?}");
+        let pad = 0.5 * cfg.pad_diameter_m;
+        let ends = [
+            (FeedEnd::Entry, &path[0], &path[1], cfg.entry_length_m),
+            (FeedEnd::Exit, &path[4], &path[3], cfg.exit_length_m),
+        ];
+        for (end, trace, transition, length) in ends {
+            let dx = cfg.dogbone_dx_at(end).unwrap();
+            // Straight as far as the dogbone, then along its diagonal to the barrel.
+            let total = length - dx + dx * 2f64.sqrt();
+            assert!((trace.length_m + transition.length_m - total).abs() < 1e-12, "{path:?}");
+            if dx * 2f64.sqrt() > pad {
+                assert!((trace.length_m - (length - dx)).abs() < 1e-12, "{path:?}");
+                dogbones += 1;
+            } else {
+                assert!((transition.length_m - pad).abs() < 1e-12, "{path:?}");
+                straight += 1;
+            }
+        }
+    }
+    assert!(dogbones > 0 && straight > 0, "{dogbones} dogbones, {straight} straight");
 }
 
 #[test]
@@ -301,13 +338,9 @@ fn through_via_to_an_inner_layer_leaves_a_stub() {
     let f_ghz = stubs[0].quarter_wave_hz * 1e-9;
     assert!((21.0..23.0).contains(&f_ghz), "{f_ghz}");
 
-    // One plane (L2) between L1 and L3: no core section, and the path still has five sections.
+    // One plane (L2) between L1 and L3: the core is the barrel through it, without the stub.
     assert!(cfg.core_planes().is_none());
-    let path = cfg.tdr_path().unwrap();
-    assert_eq!(path.len(), 5);
-    assert!((path[1].length_m - 0.2e-3).abs() < 1e-12);
-    assert_eq!(path[2].length_m, 0.0);
-    assert!((path[3].length_m - 0.2e-3).abs() < 1e-12);
+    assert!((cfg.tdr_path().unwrap()[2].length_m - 0.4e-3).abs() < 1e-12);
 
     // The barrel reaches the bottom face, with a capture pad there and antipads in every plane.
     let scene = cfg.build().unwrap();
@@ -1114,6 +1147,12 @@ async fn gpu_simulate_via_e2e_returns_tdr_z0_and_sparams() {
         "bottom TDR {bot_tdr:.2} vs {ms_z0:.2} (±{ms_tol:.2})"
     );
     assert!(!tdr.by_distance_mm.is_empty());
+    // The range covers the traces and the via.
+    let (lo, hi) = (tdr.z_min_ohms.unwrap(), tdr.z_max_ohms.unwrap());
+    let core = tdr.coax_section_ohms.unwrap();
+    for z in [top_tdr, core, bot_tdr] {
+        assert!((lo..=hi).contains(&z), "{z} outside {lo} to {hi}");
+    }
 
     let via_z = res.via_impedance.as_ref().expect("two-plane via Z0");
     let z0 = via_z.median_z0_ohms.expect("median Z0");
@@ -1240,6 +1279,11 @@ async fn gpu_simulate_diff_via_e2e_matches_2d_zdiff() {
     let ms_tol = cfg.microstrip_tolerance() * feed_zdiff;
     let top_tdr = tdr.top_microstrip_ohms.expect("top diff microstrip TDR");
     let bot_tdr = tdr.bottom_microstrip_ohms.expect("bottom diff microstrip TDR");
+    // The signal enters a pair through a spike above its traces, which the range leaves out.
+    let (lo, hi) = (tdr.z_min_ohms.unwrap(), tdr.z_max_ohms.unwrap());
+    let path = tdr.profile.overall.as_ref().unwrap();
+    assert!(path.min_ohms <= lo && hi < path.max_ohms - 2.0, "{lo} to {hi} in {path:?}");
+    assert!((lo..=hi).contains(&top_tdr) && (lo..=hi).contains(&bot_tdr), "{lo} to {hi}");
     assert!(
         (top_tdr - feed_zdiff).abs() < ms_tol,
         "top diff TDR {top_tdr:.2} vs {feed_zdiff:.2} (±{ms_tol:.2})"

@@ -4,8 +4,6 @@
 //! one after another or through a single scalar. How it works, how it differs between kinds of via
 //! and how to extend it: @design(via_3d_optimiser). Keep that page in step with this file.
 
-use std::f64::consts::PI;
-
 use gpu_common::GpuContext;
 use rf_math::{SearchDesign as _, SearchEstimate, SearchSpec};
 
@@ -320,12 +318,6 @@ pub fn s11_limit_ghz(config: &ViaConfig) -> f64 {
     0.5e-9 * config.f_max_hz.min(config.core_cutoff_hz())
 }
 
-/// Standard deviation of the Gaussian TDR edge (picoseconds): the port pulse is 20 dB down at
-/// `f_max`.
-fn edge_sigma_ps(config: &ViaConfig) -> f64 {
-    (2.0 * 10f64.ln()).sqrt() / (2.0 * PI * config.f_max_hz) * 1e12
-}
-
 /// One run reduced to what the fit needs.
 struct Fit {
     /// `Z - Z_target` across the via, with the traces' own errors removed.
@@ -344,21 +336,12 @@ struct Window {
 
 impl Window {
     fn of(config: &ViaConfig) -> Result<Self, String> {
-        let t: Vec<f64> = config
-            .transitions()?
-            .iter()
-            .map(|m| m.round_trip_s * 1e12)
-            .collect();
-        let sigma = edge_sigma_ps(config);
-        // 2.35 sigma either side catches 98% of the smeared edge; never reach past mid-line.
-        let margin = (2.35 * sigma)
-            .min(0.5 * (t[1] - t[0]))
-            .min(0.5 * (t[5] - t[4]));
+        let transitions = config.transitions()?;
         Ok(Self {
-            via_start: t[1],
-            via_end: t[4],
-            margin,
-            sigma,
+            via_start: transitions[1].round_trip_s * 1e12,
+            via_end: transitions[4].round_trip_s * 1e12,
+            margin: config.tdr_margin_s(&transitions) * 1e12,
+            sigma: config.tdr_edge_sigma_s() * 1e12,
         })
     }
 

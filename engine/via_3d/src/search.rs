@@ -15,11 +15,11 @@ use crate::{
 pub enum ViaSearchTarget {
     /// Two-plane coaxial section impedance `Z0(f)` (needs return vias through the core).
     CoaxViaZ0,
-    /// Median TDR impedance in the core via section.
+    /// Median TDR impedance half way down the via core.
     TdrCoaxZ,
-    /// Minimum TDR impedance across the via transition (capacitive dip).
+    /// Minimum TDR impedance between the ports (capacitive dip).
     TdrMinZ,
-    /// Maximum TDR impedance across the via transition (inductive peak).
+    /// Maximum TDR impedance between the ports (inductive peak).
     TdrMaxZ,
 }
 

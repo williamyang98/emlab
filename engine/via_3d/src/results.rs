@@ -57,11 +57,12 @@ pub struct TdrResult {
     /// Predicted discontinuity markers along the path.
     pub transitions: Vec<TransitionMarker>,
     pub t_end_ps: f64,
-    /// Median TDR levels in the mid-section windows (top microstrip, core, bottom microstrip).
+    /// Median TDR levels in the mid-section windows (entry trace, via core, exit trace).
     pub top_microstrip_ohms: Option<f64>,
     pub coax_section_ohms: Option<f64>,
     pub bottom_microstrip_ohms: Option<f64>,
-    /// Minimum and maximum impedance observed between port 1 and port 2.
+    /// Lowest and highest impedance between the ports, traces included, clear of the spikes where
+    /// the signal enters and leaves the board.
     pub z_min_ohms: Option<f64>,
     pub z_max_ohms: Option<f64>,
 }
@@ -285,10 +286,16 @@ pub(crate) fn compute_results(
         .filter(|p| p[0] >= 0.0)
         .map(|&[tp, z]| [tdr_distance_m(&path, tp * 1e-12) * 1e3, z])
         .collect();
-    let (z_min_ohms, z_max_ohms) = profile
-        .overall
-        .as_ref()
-        .map(|o| (o.min_ohms, o.max_ohms))
+    let (z_min_ohms, z_max_ohms) = (transitions.len() >= 6)
+        .then(|| {
+            let margin = config.tdr_margin_s(&transitions);
+            let clear = margin..=transitions[5].round_trip_s - margin;
+            let z = profile.samples().filter(|(t, z)| clear.contains(t) && z.is_finite());
+            z.fold(None, |range: Option<(f64, f64)>, (_, z)| {
+                Some(range.map_or((z, z), |(lo, hi)| (lo.min(z), hi.max(z))))
+            })
+        })
+        .flatten()
         .unzip();
 
     let theory_2d = config.coax_z0_2d().and_then(Result::ok);

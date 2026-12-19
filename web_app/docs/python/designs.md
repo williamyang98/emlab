@@ -211,7 +211,8 @@ slope taken over a tiny step can be far off.
 
 `via_3d` simulates a via between two traces, with its pads, antipads and return vias. A
 [`TdrProfile`](./api/rf_math.md#tdrprofile) then gives the impedance along the path, section by
-section. This run uses very coarse cells and short traces, to finish in seconds:
+section: the entry trace, its pad (or a pair's dogbone), the via core from one trace layer to the other,
+then the pad and trace on the way out. This run uses very coarse cells and short traces, to finish in seconds:
 
 ```python
 from em_lab import via_3d
@@ -226,10 +227,10 @@ via = via_3d.ViaConfig.coax_4layer().replace(
 results = via_3d.simulate(context, via)
 for region in results.tdr.regions:
     print(f"{region.name}: {region.mean_ohms:.0f} ohm")
-# Entry trace: 47 ohm
-# Entry transition: 42 ohm
+# Entry trace: 48 ohm
+# Entry transition: 45 ohm
 # Via core: 42 ohm
-# Exit transition: 41 ohm
+# Exit transition: 42 ohm
 # Exit trace: 47 ohm
 ```
 

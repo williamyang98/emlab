@@ -1029,7 +1029,9 @@ impl PyViaConfig {
     }
 
     /// The path from port 1 to port 2, with the feeds' velocities from the 2D solve (see
-    /// `feed_solution`), for `em_lab.rf_math.tdr_profile`.
+    /// `feed_solution`), for `em_lab.rf_math.tdr_profile`. Every via has five sections: the entry
+    /// trace, the transition over its pad or dogbone, the core down the barrel to the exit layer,
+    /// and the transition and trace there.
     fn tdr_path(&self, py: Python<'_>) -> PyResult<Vec<PyTdrSection>> {
         let path = self.sized(py)?.tdr_path().map_err(value_err)?;
         Ok(path

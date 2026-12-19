@@ -99,17 +99,21 @@ struct ImpedanceReadout {
     geometry: Vec<(String, String)>,
 }
 
+const TDR_RANGE_ROW: &str = "TDR Min / Max";
+
 fn readout_rows_ui(ui: &mut egui::Ui, rows: &[(String, String)], estimate: bool) {
     for (label, value) in rows {
         egui::Sides::new().show(
             ui,
             |ui| {
-                let label = egui::RichText::new(label);
-                ui.label(if estimate {
-                    label.weak()
-                } else {
-                    label.strong()
-                });
+                let text = egui::RichText::new(label);
+                let response = ui.label(if estimate { text.weak() } else { text.strong() });
+                if label == TDR_RANGE_ROW {
+                    response.on_hover_text(
+                        "Lowest and highest impedance between the ports, traces included. Leaves out the \
+                         spikes at the ports themselves.",
+                    );
+                }
             },
             |ui| {
                 let value = egui::RichText::new(value);
@@ -1131,19 +1135,7 @@ impl Via3dDriver {
         };
         let simulated = vec![
             (
-                format!("Via {z_name}"),
-                sim(results
-                    .and_then(|r| r.via_impedance.as_ref()?.median_z0_ohms)
-                    .map(|z| format!("{z:.2} Ω"))),
-            ),
-            (
-                format!("TDR Core {z_name}"),
-                sim(tdr
-                    .and_then(|t| t.coax_section_ohms)
-                    .map(|z| format!("{z:.2} Ω"))),
-            ),
-            (
-                "TDR Min / Max".to_owned(),
+                TDR_RANGE_ROW.to_owned(),
                 sim(tdr
                     .and_then(|t| t.z_min_ohms.zip(t.z_max_ohms))
                     .map(|(lo, hi)| format!("{lo:.1} / {hi:.1} Ω"))),

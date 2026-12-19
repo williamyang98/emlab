@@ -54,13 +54,13 @@ The parametric Search tab (`engine/via_3d/src/search.rs`) is separate: it sweeps
 
 | Section | From | To | Set by |
 | --- | --- | --- | --- |
-| Entry trace | Port 1 | The via | `W` of the entry trace, or a pair's gap |
-| Entry transition | The entry layer | The first plane crossed | Pad, antipad |
-| Via core | The first plane crossed | The last plane crossed | Barrel, return vias, a pair's pitch |
-| Exit transition | The last plane crossed | The exit layer | Pad, antipad |
-| Exit trace | The via | Port 2 | `W` of the exit trace, or a pair's gap |
+| Entry trace | Port 1 | The entry pad, or the dogbone of a pair that needs one | `W` of the entry trace, or a pair's gap |
+| Entry transition | There | The barrel | Pad, antipad |
+| Via core | The entry layer | The exit layer | Barrel, return vias, a pair's pitch |
+| Exit transition | The barrel | The edge of the exit pad, or the end of its dogbone | Pad, antipad |
+| Exit trace | There | Port 2 | `W` of the exit trace, or a pair's gap |
 
-A via that crosses no plane, or only one, has sections of zero length. A stub hangs off the path, so it has no section: it shows up as extra capacitance where it branches off.
+The sections follow the signal's copper, so every via has all five, whatever planes it crosses. A stub hangs off the path, so it has no section: it shows up as extra capacitance where it branches off.
 
 The sections are used in two different ways:
 
@@ -175,12 +175,12 @@ The method is the same for every via. The kind of via decides which parameters t
 | --- | --- |
 | **Single-ended, top to bottom** | Two microstrips of the same kind, and a core between the planes. The core has a 2D model if the return vias run all the way through it |
 | **Differential** | Impedances are differential. Pitch is tuned as well, and the core has a 2D model even if the return vias stop short of it |
-| **Top to inner** | A microstrip and a stripline: each has its own formula, width and correction, and one gap cannot match both. With only one plane crossed there is no core, so the body starts from the design as drawn |
+| **Top to inner** | A microstrip and a stripline: each has its own formula, width and correction, and one gap cannot match both. With only one plane crossed the core has no 2D model, so the body starts from the design as drawn |
 | **Inner to inner** | Two striplines, often with no plane between them. The antipads are then in the planes above and below, round the parts of the barrel that are stubs |
-| **Two layers** | No planes: no core and no antipad. Only the ring, a pair's pitch and the traces are left |
+| **Two layers** | No planes: no 2D model of the core, and no antipad. Only the ring, a pair's pitch and the traces are left |
 | **Stub or backdrill** | The stub is not on the path and is not tuned. Its capacitance is in the window, so the other parameters make up for part of it, but not for its resonance. Backdrill it instead |
 
-"Core" here always means between the first and last plane **crossed on the way** from the entry layer to the exit layer. Without one, the optimiser must not use the 2D core model (`core_params`): for a pair it would still give a number, but for a structure that is not there.
+The 2D core model describes the barrel between the first and last plane **crossed on the way** from the entry layer to the exit layer (`core_planes`), and so does the two-plane reading. With fewer than two planes the optimiser must not use that model (`core_params`): for a pair it would still give a number, but for a structure that is not there. The core section of the TDR is there all the same.
 
 ## Limits
 

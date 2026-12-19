@@ -1697,8 +1697,8 @@ impl ViaConfig {
             .collect()
     }
 
-    /// The first and last planes the signal path crosses, which bound the via's core section.
-    /// `None` when it crosses fewer than two.
+    /// The first and last planes the signal path crosses, between which the two-plane measurement
+    /// and the 2D model describe the via's core. `None` when it crosses fewer than two.
     pub fn core_planes(&self) -> Option<(usize, usize)> {
         let planes = self.inner_plane_indices();
         (planes.len() >= 2).then(|| (planes[0], planes[planes.len() - 1]))
@@ -2465,44 +2465,54 @@ impl ViaConfig {
         }
     }
 
-    /// The signal path from port 1 to port 2 in five sections, with analytical velocities: entry
-    /// trace, entry layer to the first plane crossed, the core between the first and last planes
-    /// crossed, the last plane to the exit layer, exit trace. Sections the stackup doesn't have
-    /// (no plane crossed, or only one) have zero length. Stubs hang off the path, so they are not
-    /// in it: see [`Self::stubs`].
+    /// How much of the path at `end` is the way into the via rather than trace: from where the trace
+    /// meets its pad, or leaves the pair for a dogbone, to the barrel's centre.
+    fn transition_length_m(&self, end: FeedEnd) -> Result<f64, String> {
+        let dogbone = self.dogbone_dx_at(end)? * 2f64.sqrt();
+        Ok(dogbone.max(0.5 * self.pad_diameter_m))
+    }
+
+    /// The signal path from port 1 to port 2 in five sections, with analytical velocities:
+    ///
+    /// 1. `Entry trace`, from port 1 to the pad, or to the dogbone of a pair that needs one.
+    /// 2. `Entry transition`, over that pad or dogbone to the barrel.
+    /// 3. `Via core`, down the barrel from the entry layer to the exit layer, with the return vias
+    ///    round it and through any planes.
+    /// 4. `Exit transition` and 5. `Exit trace`, the same on the exit layer.
+    ///
+    /// Every via has all five. Stubs hang off the path, so they are not in it: see
+    /// [`Self::stubs`].
     pub fn tdr_path(&self) -> Result<Vec<TdrSection>, String> {
-        let (_, v_in) = self.feed_line_analytics(FeedEnd::Entry)?;
-        let (_, v_out) = self.feed_line_analytics(FeedEnd::Exit)?;
         let entry = self
             .entry_signal_idx()
             .ok_or_else(|| no_feed_message(FeedEnd::Entry))?;
         let exit = self
             .exit_signal_idx()
             .ok_or_else(|| no_feed_message(FeedEnd::Exit))?;
-        let planes = self.inner_plane_indices();
-        let (first, last) = match (planes.first(), planes.last()) {
-            (Some(&a), Some(&b)) => (a, b),
-            _ => (exit, exit),
+        // The trace runs to the barrel's centre, and a dogbone's diagonal is longer than its run.
+        let feed = |end, length_m: f64| -> Result<_, String> {
+            let (_, velocity) = self.feed_line_analytics(end)?;
+            let total = length_m + self.dogbone_dx_at(end)? * (2f64.sqrt() - 1.0);
+            let transition = self.transition_length_m(end)?.min(total);
+            Ok((total - transition, transition, velocity))
         };
-        let through = |name: &str, a: usize, b: usize| match self.stackup.dielectric_between(a, b) {
-            Some(d) => TdrSection::new(name, d.total_thickness_m, C0_SI / d.effective_er.sqrt()),
-            None => TdrSection::new(name, 0.0, C0_SI),
-        };
-        let fanout = 2f64.sqrt() - 1.0;
+        let (trace_in, pad_in, v_in) = feed(FeedEnd::Entry, self.entry_length_m)?;
+        let (trace_out, pad_out, v_out) = feed(FeedEnd::Exit, self.exit_length_m)?;
+
+        let (mut height, mut delay) = (0.0, 0.0);
+        for layer in &self.stackup.layers[entry + 1..exit] {
+            if let StackupLayerKind::Dielectric { epsilon_r, .. } = layer.kind {
+                height += layer.thickness_m;
+                delay += layer.thickness_m * f64::from(epsilon_r).sqrt() / C0_SI;
+            }
+        }
+        let v_core = if delay > 0.0 { height / delay } else { C0_SI };
         Ok(vec![
-            TdrSection::new(
-                "Entry trace",
-                self.entry_length_m + self.dogbone_dx_at(FeedEnd::Entry)? * fanout,
-                v_in,
-            ),
-            through("Entry transition", entry, first),
-            through("Via core", first, last),
-            through("Exit transition", last, exit),
-            TdrSection::new(
-                "Exit trace",
-                self.exit_length_m + self.dogbone_dx_at(FeedEnd::Exit)? * fanout,
-                v_out,
-            ),
+            TdrSection::new("Entry trace", trace_in, v_in),
+            TdrSection::new("Entry transition", pad_in, v_in),
+            TdrSection::new("Via core", height, v_core),
+            TdrSection::new("Exit transition", pad_out, v_out),
+            TdrSection::new("Exit trace", trace_out, v_out),
         ])
     }
 
@@ -2510,10 +2520,10 @@ impl ViaConfig {
     /// section of [`Self::tdr_path`].
     pub fn transitions(&self) -> Result<Vec<TransitionMarker>, String> {
         const SECTION_ENDS: [&str; 5] = [
-            "Trace → via (entry pad)",
-            "Via → core (first plane)",
-            "Core → via (last plane)",
-            "Via (exit pad) → trace",
+            "Trace → entry pad",
+            "Entry pad → via core",
+            "Via core → exit pad",
+            "Exit pad → trace",
             "Trace → port 2",
         ];
         let mut marker = TransitionMarker {
@@ -2531,6 +2541,21 @@ impl ViaConfig {
             out.push(marker);
         }
         Ok(out)
+    }
+
+    /// Standard deviation of the Gaussian TDR edge (seconds): the port pulse is 20 dB down at
+    /// `f_max`.
+    pub(crate) fn tdr_edge_sigma_s(&self) -> f64 {
+        (2.0 * 10f64.ln()).sqrt() / (2.0 * PI * self.f_max_hz)
+    }
+
+    /// How far (seconds) a step at either end of the traces smears along the TDR curve, given
+    /// [`Self::transitions`]: 2.35 sigma catches 98% of the edge. Never past the middle of a trace.
+    pub(crate) fn tdr_margin_s(&self, transitions: &[TransitionMarker]) -> f64 {
+        let length = |k: usize| transitions[k + 1].round_trip_s - transitions[k].round_trip_s;
+        (2.35 * self.tdr_edge_sigma_s())
+            .min(0.5 * length(0))
+            .min(0.5 * length(4))
     }
 
     /// Validates all physical and numerical invariants of this via configuration.

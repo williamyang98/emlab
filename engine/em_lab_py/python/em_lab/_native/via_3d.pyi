@@ -502,7 +502,9 @@ class ViaConfig:
         `None` for a single via that crosses fewer than two planes."""
     def tdr_path(self) -> list[TdrSection]:
         """The path from port 1 to port 2, with the feeds' velocities from the 2D solve (see
-        `feed_solution`), for `em_lab.rf_math.tdr_profile`."""
+        `feed_solution`), for `em_lab.rf_math.tdr_profile`. Every via has five sections: the entry
+        trace, the transition over its pad or dogbone, the core down the barrel to the exit layer,
+        and the transition and trace there."""
     def build(self) -> ContinuousScene:
         """The board, with lumped ports `port1` and `port2` (or `port1_p`, `port1_n`, ... for a
         pair). The traces run along x, and the bottom trace is at `z = 0`. Solves the feed widths
