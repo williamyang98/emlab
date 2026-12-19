@@ -6,7 +6,7 @@ use pcb_stackup::{DielectricKind, StackupLayerKind};
 use rf_math::{FrequencyEval, Monotonicity, SearchDesign};
 
 use crate::{
-    config::{TraceWidth, ViaConfig, ViaTopology},
+    config::{FeedEnd, TraceWidth, ViaConfig, ViaTopology},
     results::ViaResults,
 };
 
@@ -34,9 +34,9 @@ pub enum ViaSearchParam {
     /// Radius of each return via.
     ReturnViaRadius,
     AntipadRadius,
-    /// Entry/exit trace width. Only offered by [`ViaOptimiser`](crate::ViaOptimiser): none of the
-    /// 1D search targets measure the microstrips.
-    TraceWidth,
+    /// Width of the trace at one port. Only offered by [`ViaOptimiser`](crate::ViaOptimiser): none
+    /// of the 1D search targets measure the traces.
+    TraceWidth(FeedEnd),
     /// Via pad diameter. Only offered by [`ViaOptimiser`](crate::ViaOptimiser).
     PadDiameter,
     LayerThickness(usize),
@@ -53,7 +53,7 @@ impl ViaSearchParam {
             Self::BarrelRadius => "Barrel radius Rb".to_owned(),
             Self::ReturnViaRadius => "Return via radius Rr".to_owned(),
             Self::AntipadRadius => "Antipad radius Ra".to_owned(),
-            Self::TraceWidth => "Trace width W".to_owned(),
+            Self::TraceWidth(end) => format!("Trace width W{}", end.port()),
             Self::PadDiameter => "Pad diameter Dp".to_owned(),
             Self::LayerThickness(idx) => {
                 let name = config
@@ -93,7 +93,7 @@ impl SearchDesign for ViaConfig {
             ViaSearchParam::BarrelRadius => Some(self.barrel_radius_m),
             ViaSearchParam::ReturnViaRadius => self.return_vias.as_ref().map(|r| r.via.radius_m),
             ViaSearchParam::AntipadRadius => Some(self.antipad_radius_m),
-            ViaSearchParam::TraceWidth => self.resolved_trace_width_m().ok(),
+            ViaSearchParam::TraceWidth(end) => self.trace_width_at(end).ok(),
             ViaSearchParam::PadDiameter => Some(self.pad_diameter_m),
             ViaSearchParam::LayerThickness(i) => self.stackup.layer_thickness_m(i),
             ViaSearchParam::LayerEpsilonR(i) => self.stackup.layer_epsilon_r(i),
@@ -124,7 +124,14 @@ impl SearchDesign for ViaConfig {
                 }
             }
             ViaSearchParam::AntipadRadius => self.antipad_radius_m = value,
-            ViaSearchParam::TraceWidth => self.trace_width = TraceWidth::FixedM(value),
+            ViaSearchParam::TraceWidth(FeedEnd::Entry) => {
+                // The exit trace keeps its own width.
+                self.exit_trace_width.get_or_insert(self.trace_width);
+                self.trace_width = TraceWidth::FixedM(value);
+            }
+            ViaSearchParam::TraceWidth(FeedEnd::Exit) => {
+                self.exit_trace_width = Some(TraceWidth::FixedM(value));
+            }
             ViaSearchParam::PadDiameter => self.pad_diameter_m = value,
             ViaSearchParam::LayerThickness(i) => self.stackup.set_layer_thickness_m(i, value),
             ViaSearchParam::LayerEpsilonR(i) => self.stackup.set_layer_epsilon_r(i, value),
@@ -222,7 +229,7 @@ impl SearchDesign for ViaConfig {
                 .min(2.5e-3);
                 (lo, hi.max(lo + 0.1e-3))
             }
-            ViaSearchParam::TraceWidth => {
+            ViaSearchParam::TraceWidth(_) => {
                 let room = match self.trace_gap_m() {
                     Some(gap) => 0.5 * (self.board_width_m - gap),
                     None => self.board_width_m,
@@ -260,7 +267,7 @@ impl SearchDesign for ViaConfig {
             (
                 ViaSearchParam::BarrelRadius
                 | ViaSearchParam::ReturnViaRadius
-                | ViaSearchParam::TraceWidth
+                | ViaSearchParam::TraceWidth(_)
                 | ViaSearchParam::PadDiameter
                 | ViaSearchParam::LayerEpsilonR(_),
                 _,

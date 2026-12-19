@@ -193,7 +193,7 @@ fn looking_along_an_axis_draws_the_dimensions_round_the_picture() {
     let mut h = harness(None, config, PreviewView::Top);
     let has = |h: &Harness<'_, State>, s: &str| h.state().widget.drawn_labels().iter().any(|l| l == s);
     // From above: diameters below, the trace width beside, no heights.
-    for symbol in ["2Rb", "Dp", "2Ra", "2Rc", "W"] {
+    for symbol in ["2Rb", "Dp", "2Ra", "2Rc", "W1"] {
         assert!(has(&h, symbol), "{symbol} in {:?}", h.state().widget.drawn_labels());
     }
     assert!(!has(&h, "H1") && !has(&h, "T0"), "{:?}", h.state().widget.drawn_labels());
@@ -209,7 +209,7 @@ fn looking_along_an_axis_draws_the_dimensions_round_the_picture() {
     for symbol in ["T0", "H0", "H1", "T3", "2Rb", "2Rc"] {
         assert!(has(&h, symbol), "{symbol} in {:?}", h.state().widget.drawn_labels());
     }
-    assert!(!has(&h, "W"), "{:?}", h.state().widget.drawn_labels());
+    assert!(!has(&h, "W1"), "{:?}", h.state().widget.drawn_labels());
 
     // Turned well away from an axis: labels only.
     h.state_mut().widget.camera = OrbitCamera::view(PreviewView::Iso);
@@ -363,16 +363,16 @@ fn a_focus_shows_only_its_own_dimensions_and_labels() {
     };
     use via_3d::preview3d::Focus;
     let all = shows(&mut h, Focus::All);
-    for s in ["2Rb", "W", "Pf", "P1"] {
+    for s in ["2Rb", "W1", "Pf", "P1"] {
         assert!(all.iter().any(|l| l == s), "{s} in {all:?}");
     }
     let vias = shows(&mut h, Focus::Vias);
     assert!(vias.iter().any(|l| l == "2Rb") && vias.iter().any(|l| l == "6 return vias"), "{vias:?}");
-    assert!(!vias.iter().any(|l| l == "W" || l == "Pf" || l == "P1"), "{vias:?}");
+    assert!(!vias.iter().any(|l| l == "W1" || l == "Pf" || l == "P1"), "{vias:?}");
     let signal = shows(&mut h, Focus::Signal);
-    assert!(signal.iter().any(|l| l == "W") && signal.iter().any(|l| l == "P1"), "{signal:?}");
+    assert!(signal.iter().any(|l| l == "W1") && signal.iter().any(|l| l == "P1"), "{signal:?}");
     assert!(!signal.iter().any(|l| l == "2Rb" || l == "Pf"), "{signal:?}");
     let fence = shows(&mut h, Focus::Fence);
     assert!(fence.iter().any(|l| l == "Pf"), "{fence:?}");
-    assert!(!fence.iter().any(|l| l == "2Rb" || l == "W"), "{fence:?}");
+    assert!(!fence.iter().any(|l| l == "2Rb" || l == "W1"), "{fence:?}");
 }

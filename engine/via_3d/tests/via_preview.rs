@@ -174,7 +174,8 @@ fn dimensions_measure_the_design_in_real_lengths() {
         (Dimension::PadDiameter, Measure::Diameter, cfg.pad_diameter_m),
         (Dimension::AntipadDiameter, Measure::Diameter, 2.0 * cfg.antipad_radius_m),
         (Dimension::RingDiameter, Measure::Diameter, 2.0 * cfg.return_vias.as_ref().unwrap().radius_m),
-        (Dimension::TraceWidth, Measure::Along(Axis::Y), cfg.trace_width_at(via_3d::FeedEnd::Entry).unwrap()),
+        (Dimension::TraceWidth { end: via_3d::FeedEnd::Entry }, Measure::Along(Axis::Y), cfg.trace_width_at(via_3d::FeedEnd::Entry).unwrap()),
+        (Dimension::TraceWidth { end: via_3d::FeedEnd::Exit }, Measure::Along(Axis::Y), cfg.trace_width_at(via_3d::FeedEnd::Exit).unwrap()),
         (Dimension::FencePitch, Measure::Along(Axis::X), cfg.fence_layout().unwrap().unwrap().pitch_m),
     ] {
         let dim = find(&p, d).unwrap_or_else(|| panic!("{d:?}"));
@@ -230,7 +231,7 @@ fn everything_drawn_belongs_to_a_feature() {
     let dim = |d: Dimension| p.dimensions.iter().find(|x| x.dimension == d).unwrap().features;
     assert_eq!(dim(Dimension::BarrelDiameter), Features::VIAS);
     assert_eq!(dim(Dimension::RingDiameter), Features::VIAS);
-    assert_eq!(dim(Dimension::TraceWidth), Features::SIGNAL);
+    assert_eq!(dim(Dimension::TraceWidth { end: via_3d::FeedEnd::Exit }), Features::SIGNAL);
     assert_eq!(dim(Dimension::FencePitch), Features::FENCE);
     // Copper by its role: L1 signal, L2 a plane.
     assert_eq!(dim(Dimension::CopperThickness { layer: 0, symbol: 0 }), Features::SIGNAL);

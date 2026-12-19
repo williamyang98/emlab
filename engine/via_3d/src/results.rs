@@ -142,7 +142,7 @@ pub struct ViaResults {
     pub sparams: Option<SParamResult>,
     /// Largest port voltage over the run's last tenth, as a percentage of the peak.
     pub tail_pct_of_peak: Option<f64>,
-    /// Expected microstrip impedance from Hammerstad–Jensen (ohms), if available.
+    /// Expected impedance of the entry trace (ohms), if available.
     pub microstrip_z0_ohms: Option<f64>,
     pub core_cutoff_hz: f64,
 }
@@ -293,8 +293,9 @@ pub(crate) fn compute_results(
 
     let theory_2d = config.coax_z0_2d().and_then(Result::ok);
     let theory_cf = config.coax_z0_closed_form().and_then(Result::ok);
+    let ms_z = microstrip_z0_ohms.unwrap_or(config.port_ohms);
+    let exit_z = config.exit_feed_impedance_ohms().unwrap_or(ms_z);
     let ideal_profile = if transitions.len() >= 6 {
-        let ms_z = microstrip_z0_ohms.unwrap_or(config.port_ohms);
         let core_z = theory_2d.unwrap_or(ms_z);
         vec![
             [-60.0, config.port_ohms],
@@ -303,8 +304,8 @@ pub(crate) fn compute_results(
             [at(2), ms_z],
             [at(2), core_z],
             [at(3), core_z],
-            [at(3), ms_z],
-            [at(5), ms_z],
+            [at(3), exit_z],
+            [at(5), exit_z],
             [at(5), config.port_ohms],
             [t_end_ps, config.port_ohms],
         ]
@@ -315,15 +316,14 @@ pub(crate) fn compute_results(
     let ideal_profile_distance_mm = if transitions.len() >= 6 {
         let d_at = |k: usize| transitions[k].distance_m * 1e3;
         let d_end = tdr_distance_m(&path, t_end_ps * 1e-12) * 1e3;
-        let ms_z = microstrip_z0_ohms.unwrap_or(config.port_ohms);
         let core_z = theory_2d.unwrap_or(ms_z);
         vec![
             [d_at(0), ms_z],
             [d_at(2), ms_z],
             [d_at(2), core_z],
             [d_at(3), core_z],
-            [d_at(3), ms_z],
-            [d_at(5), ms_z],
+            [d_at(3), exit_z],
+            [d_at(5), exit_z],
             [d_at(5), config.port_ohms],
             [d_end, config.port_ohms],
         ]

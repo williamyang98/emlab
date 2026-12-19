@@ -632,7 +632,7 @@ fn fence_rows_are_evenly_spaced_from_the_ports_inwards() {
     let cfg = fenced_4layer(StitchingFence::default());
     cfg.validate().unwrap();
     // The rows sit beside the traces, so lay them out with the solved trace width build uses.
-    cfg.solve_feeds_2d().unwrap();
+    cfg.solve_auto_widths_2d().unwrap();
     let layout = cfg.fence_layout().unwrap().unwrap();
     // λ/20 at 10 GHz in the FR-4 (εr 4.4) the through-hole fence passes.
     assert!((layout.epsilon_r - 4.4).abs() < 1e-6);
@@ -789,7 +789,7 @@ fn feed_widths_come_from_the_2d_solver() {
     // A bare microstrip: the 2D solve agrees with Hammerstad–Jensen, and the bottom feed (solved
     // on the board turned over) matches the top one.
     let bare = ViaConfig::coax_4layer(0.1e-3);
-    bare.solve_feeds_2d().unwrap();
+    bare.solve_auto_widths_2d().unwrap();
     let top = bare.solved_feed(FeedEnd::Entry).unwrap().unwrap();
     let bottom = bare.solved_feed(FeedEnd::Exit).unwrap().unwrap();
     assert!((top.z_ohms - 50.0).abs() <= via_3d::FEED_WIDTH_TOLERANCE_OHMS * 2.0);
@@ -913,7 +913,7 @@ fn every_preset_is_valid_and_drilled_only_through() {
 #[test]
 fn preset_pads_cover_their_traces_as_simulated() {
     for (name, cfg) in ViaConfig::presets() {
-        cfg.solve_feeds_2d().unwrap();
+        cfg.solve_auto_widths_2d().unwrap();
         cfg.validate().unwrap_or_else(|e| panic!("{name}: {e}"));
         for end in [FeedEnd::Entry, FeedEnd::Exit] {
             let w = cfg.trace_width_at(end).unwrap();
@@ -927,6 +927,30 @@ fn preset_pads_cover_their_traces_as_simulated() {
             }
         }
     }
+}
+
+/// Each trace takes its own width, or the exit follows the entry's setting.
+#[test]
+fn entry_and_exit_widths_are_set_apart() {
+    let cfg = ViaConfig {
+        trace_width: TraceWidth::FixedM(0.4e-3),
+        exit_trace_width: Some(TraceWidth::FixedM(0.2e-3)),
+        ..ViaConfig::from_preset(ViaPreset::FourLayerToInner)
+    };
+    let (scene, _, report) = cfg.mesh().unwrap();
+    assert!(clean_mesh_warnings(&report).is_empty());
+    for (label, w) in [("trace_top", 0.4e-3), ("trace_bottom", 0.2e-3)] {
+        let b = scene.bounds_of(scene.find_shape(label).unwrap()).unwrap();
+        assert!((b.max.y - b.min.y - w).abs() < 1e-12, "{label}: {b:?}");
+    }
+    let z = |c: &ViaConfig| (c.feed_impedance_ohms().unwrap(), c.exit_feed_impedance_ohms().unwrap());
+    let wider = ViaConfig { exit_trace_width: Some(TraceWidth::FixedM(0.3e-3)), ..cfg.clone() };
+    assert_eq!(z(&wider).0, z(&cfg).0);
+    assert!(z(&wider).1 < z(&cfg).1);
+    let linked = ViaConfig { exit_trace_width: None, ..cfg };
+    assert_eq!(linked.trace_width_at(FeedEnd::Exit).unwrap(), 0.4e-3);
+    assert!(!linked.feeds_match(), "the same width on another layer is another line");
+    assert!(ViaConfig::from_preset(ViaPreset::FourLayer).feeds_match());
 }
 
 /// `None` for copper.
@@ -1240,7 +1264,8 @@ async fn gpu_optimiser_matches_the_single_ended_preset_on_fdtd() {
     assert!(opt.points().len() <= 8, "{} runs", opt.points().len());
     assert_eq!(opt.original(), &cfg);
     let (first, best) = (&opt.points()[0].metrics, &opt.best().unwrap().metrics);
-    assert!((best.microstrip_ohms - 50.0).abs() < 0.5, "{best:?}");
+    assert!((best.entry_ohms - 50.0).abs() < 0.5, "{best:?}");
+    assert!((best.exit_ohms - 50.0).abs() < 0.5, "{best:?}");
     // Original ~4 ohm, best ~1.5 ohm RMS; S11 improves from about -20 to -28 dB.
     assert!(best.score_ohms < 2.0, "{best:?}");
     assert!(best.score_ohms < 0.5 * first.score_ohms, "{first:?} -> {best:?}");

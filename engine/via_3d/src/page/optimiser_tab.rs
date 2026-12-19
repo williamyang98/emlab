@@ -17,7 +17,7 @@ use super::{
     tdr_view::{TdrCompare, TdrLine, TdrView, TdrViewState, tdr_view_ui},
 };
 use crate::{
-    ViaConfig, ViaOptimiseOutcome, ViaOptimisePoint, ViaOptimiseSpec, ViaOptimiseStage,
+    FeedEnd, ViaConfig, ViaOptimiseOutcome, ViaOptimisePoint, ViaOptimiseSpec, ViaOptimiseStage,
     ViaOptimiseStatus, ViaOptimiser, ViaResults, ViaSearchParam, s11_limit_ghz,
 };
 
@@ -33,8 +33,10 @@ struct ParamRow {
 pub(super) struct OptimiserState {
     /// Topology `(differential, stitched)` the rows below were built for.
     rows_for: Option<(bool, bool)>,
-    feed: Option<ViaSearchParam>,
-    feed_bounds: Option<(f64, f64)>,
+    /// Trace parameters to tune: one of [`ViaOptimiseSpec::feed_choices`], or none.
+    feed: Vec<ViaSearchParam>,
+    /// Edited limits of those parameters; the others follow the draft geometry.
+    feed_bounds: Vec<(ViaSearchParam, (f64, f64))>,
     body: Vec<ParamRow>,
     pub(super) max_runs: usize,
     /// Re-run the best design on a finer mesh at the end.
@@ -56,8 +58,8 @@ impl Default for OptimiserState {
     fn default() -> Self {
         Self {
             rows_for: None,
-            feed: Some(ViaSearchParam::TraceWidth),
-            feed_bounds: None,
+            feed: ViaOptimiseSpec::TRACE_WIDTHS.to_vec(),
+            feed_bounds: Vec::new(),
             body: Vec::new(),
             max_runs: 10,
             confirm: true,
@@ -366,13 +368,16 @@ impl OptimiserState {
     }
 
     fn sync_with_config(&mut self, config: &ViaConfig) {
+        if !self.feed.is_empty() && !ViaOptimiseSpec::feed_choices(config).contains(&self.feed) {
+            self.feed = ViaOptimiseSpec::TRACE_WIDTHS.to_vec();
+        }
         let key = (config.is_differential(), config.return_vias.is_some());
         if self.rows_for == Some(key) {
             return;
         }
         self.rows_for = Some(key);
-        self.feed = Some(ViaSearchParam::TraceWidth);
-        self.feed_bounds = None;
+        self.feed = ViaOptimiseSpec::TRACE_WIDTHS.to_vec();
+        self.feed_bounds.clear();
         self.body = ViaOptimiseSpec::body_params(config)
             .into_iter()
             .map(|(param, enabled)| ParamRow {
@@ -390,9 +395,11 @@ impl OptimiserState {
             .filter(|r| r.enabled)
             .map(|r| r.param)
             .collect();
-        let mut spec = ViaOptimiseSpec::new(config, target_ohms, self.feed, &body);
-        if let (Some(feed), Some(bounds)) = (&mut spec.feed, self.feed_bounds) {
-            feed.bounds = bounds;
+        let mut spec = ViaOptimiseSpec::new(config, target_ohms, &self.feed, &body);
+        for var in &mut spec.feed {
+            if let Some((_, bounds)) = self.feed_bounds.iter().find(|(p, _)| *p == var.param) {
+                var.bounds = *bounds;
+            }
         }
         for var in &mut spec.body {
             if let Some(bounds) = self
@@ -491,13 +498,15 @@ fn summary_rows(
     let off_target = |z: f64| (z - spec.target_ohms).abs();
     let (a, b) = (&original.metrics, &best.metrics);
     let ohms = "Ω";
-    metric(
-        "Trace impedance".to_owned(),
-        Some(a.microstrip_ohms),
-        Some(b.microstrip_ohms),
-        ohms,
-        &off_target,
-    );
+    for end in FeedEnd::ALL {
+        metric(
+            format!("Port {} trace impedance", end.port()),
+            Some(a.trace_ohms(end)),
+            Some(b.trace_ohms(end)),
+            ohms,
+            &off_target,
+        );
+    }
     metric(
         "Via core impedance".to_owned(),
         a.core_ohms,
@@ -654,33 +663,45 @@ impl Via3dDriver {
                 ui.strong("Allowed range");
                 ui.end_row();
 
-                let feed_label = |feed: Option<ViaSearchParam>| {
-                    feed.map_or_else(|| "Keep traces as drawn".to_owned(), |p| p.label(config))
+                let feed_label = |feed: &[ViaSearchParam]| match feed {
+                    [] => "Keep traces as drawn".to_owned(),
+                    [param] => param.label(config),
+                    _ => "Trace widths W1 and W2".to_owned(),
                 };
                 egui::ComboBox::from_id_salt("via_3d:optimiser_feed")
-                    .selected_text(feed_label(state.feed))
+                    .selected_text(feed_label(&state.feed))
                     .show_ui(ui, |ui| {
-                        let choices = ViaOptimiseSpec::feed_params(config);
-                        for feed in choices.into_iter().map(Some).chain([None]) {
-                            if ui
-                                .selectable_value(&mut state.feed, feed, feed_label(feed))
-                                .changed()
-                            {
-                                state.feed_bounds = None;
-                            }
+                        for feed in ViaOptimiseSpec::feed_choices(config).into_iter().chain([vec![]]) {
+                            let label = feed_label(&feed);
+                            ui.selectable_value(&mut state.feed, feed, label);
                         }
-                    });
-                match &resolved.feed {
-                    Some(feed) => {
-                        ui.label(current(feed.param));
-                        let mut bounds = feed.bounds;
-                        if bounds_ui(ui, unit, &mut bounds) {
-                            state.feed_bounds = Some(bounds);
-                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "Each width is matched to its own part of the TDR curve: W1 at port 1 and W2 \
+                         at port 2",
+                    );
+                if resolved.feed.is_empty() {
+                    ui.weak("—");
+                    ui.weak("fixed");
+                }
+                for (i, feed) in resolved.feed.iter().enumerate() {
+                    if i > 0 {
+                        ui.label("");
                     }
-                    None => {
-                        ui.weak("—");
-                        ui.weak("fixed");
+                    ui.horizontal(|ui| {
+                        if let ViaSearchParam::TraceWidth(end) = feed.param {
+                            ui.weak(format!("W{}", end.port()));
+                        }
+                        ui.label(current(feed.param));
+                    });
+                    let mut bounds = feed.bounds;
+                    if bounds_ui(ui, unit, &mut bounds) {
+                        state.feed_bounds.retain(|(p, _)| *p != feed.param);
+                        state.feed_bounds.push((feed.param, bounds));
+                    }
+                    if i + 1 < resolved.feed.len() {
+                        ui.end_row();
                     }
                 }
                 ui.end_row();
@@ -716,7 +737,7 @@ impl Via3dDriver {
             ui.label("Max tuning runs");
             ui.add(egui::DragValue::new(&mut state.max_runs).range(2..=30));
             ui.add_space(12.0);
-            let fine = ViaOptimiseSpec::new(config, target, None, &[]).confirm_resolution_m;
+            let fine = ViaOptimiseSpec::new(config, target, &[], &[]).confirm_resolution_m;
             ui.add_enabled_ui(fine.is_some(), |ui| {
                 ui::checkbox(ui, &mut state.confirm, "Confirm on a finer mesh")
                     .on_hover_text(match fine {
@@ -993,7 +1014,7 @@ impl Via3dDriver {
                             for p in &params {
                                 ui.strong(p.label(engine.original()));
                             }
-                            for title in ["Trace Z", "Core Z", "Via peak error"] {
+                            for title in ["Port 1 trace Z", "Port 2 trace Z", "Core Z", "Via peak error"] {
                                 ui.strong(title);
                             }
                             for name in sparam_names(engine.original()) {
@@ -1040,7 +1061,9 @@ impl Via3dDriver {
                                             .map_or_else(|| "—".to_owned(), |v| unit.format(v)),
                                     );
                                 }
-                                ui.label(format!("{:.2} Ω", m.microstrip_ohms));
+                                for end in FeedEnd::ALL {
+                                    ui.label(format!("{:.2} Ω", m.trace_ohms(end)));
+                                }
                                 ui.label(or_dash(m.core_ohms, 2, "Ω"));
                                 ui.label(format!("{:.2} Ω", m.via_peak_ohms));
                                 let s11 = or_dash(m.worst_s11_db, 1, "dB");

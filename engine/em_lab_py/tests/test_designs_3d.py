@@ -248,6 +248,15 @@ def test_via_topology_and_trace_fields() -> None:
     )
     fixed = via.replace(trace_width_m=0.5 * MM)
     assert (fixed.trace_width_m, fixed.trace_z0_ohms) == (0.5 * MM, None)
+    # The exit trace follows the entry's setting until it gets its own.
+    assert (fixed.exit_trace_width_m, fixed.exit_trace_z0_ohms) == (0.5 * MM, None)
+    assert "exit_trace" not in repr(fixed)
+    apart = fixed.replace(exit_trace_width_m=0.3 * MM)
+    assert (apart.trace_width_m, apart.exit_trace_width_m) == (0.5 * MM, 0.3 * MM)
+    assert apart.replace(trace_width_m=0.4 * MM).exit_trace_width_m == 0.3 * MM
+    assert fixed.replace(exit_trace_z0_ohms=60.0).exit_trace_z0_ohms == 60.0
+    assert "exit_trace_width_m=0.0003" in repr(apart)
+    assert apart.replace(exit_trace_width_m=None) == fixed
 
     pair = ViaConfig.diff_coax_4layer()
     assert (pair.via_pitch_m, pair.trace_gap_m, pair.port_ohms) == (MM, 0.25 * MM, 100.0)
@@ -259,6 +268,8 @@ def test_via_topology_and_trace_fields() -> None:
         via.replace(via_pitch_m=MM)
     with pytest.raises(TypeError, match="not both"):
         via.replace(trace_width_m=0.5 * MM, trace_z0_ohms=50.0)
+    with pytest.raises(TypeError, match="not both"):
+        via.replace(exit_trace_width_m=0.5 * MM, exit_trace_z0_ohms=50.0)
     ring = via.return_vias
     assert ring is not None
     with pytest.raises(ValueError, match="antipad"):

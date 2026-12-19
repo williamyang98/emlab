@@ -577,6 +577,11 @@ fn changed(
             "{function}() takes trace_width_m or trace_z0_ohms, not both"
         )));
     }
+    if given(fields, "exit_trace_width_m")? && given(fields, "exit_trace_z0_ohms")? {
+        return Err(PyTypeError::new_err(format!(
+            "{function}() takes exit_trace_width_m or exit_trace_z0_ohms, not both"
+        )));
+    }
     let (mut via_pitch_m, mut trace_gap_m) = (config.via_pitch_m(), config.trace_gap_m());
     let c = &mut config;
     set_fields(function, fields, |name, value| {
@@ -609,6 +614,12 @@ fn changed(
             "port_ohms" => c.port_ohms = value.extract()?,
             "trace_width_m" => c.trace_width = TraceWidth::FixedM(value.extract()?),
             "trace_z0_ohms" => c.trace_width = TraceWidth::AutoTargetOhms(value.extract()?),
+            "exit_trace_width_m" => {
+                c.exit_trace_width = value.extract::<Option<f64>>()?.map(TraceWidth::FixedM);
+            }
+            "exit_trace_z0_ohms" => {
+                c.exit_trace_width = value.extract::<Option<f64>>()?.map(TraceWidth::AutoTargetOhms);
+            }
             "entry_length_m" => c.entry_length_m = value.extract()?,
             "exit_length_m" => c.exit_length_m = value.extract()?,
             "port_margin_m" => c.port_margin_m = value.extract()?,
@@ -639,13 +650,18 @@ fn changed(
 }
 
 impl PyViaConfig {
-    /// Solves the feed widths for `trace_z0_ohms` first, so what depends on them (where the
+    /// Solves the feed widths that are for a target impedance first, so what depends on them (where the
     /// return vias and the fence go, the TDR path, the scene) is what the simulation gets.
     fn sized(&self, py: Python<'_>) -> PyResult<&ViaConfig> {
-        if let TraceWidth::AutoTargetOhms(_) = self.inner.trace_width {
-            py.detach(|| self.inner.solve_feeds_2d()).map_err(value_err)?;
-        }
+        py.detach(|| self.inner.solve_auto_widths_2d()).map_err(value_err)?;
         Ok(&self.inner)
+    }
+
+    fn target_ohms(&self, end: FeedEnd) -> Option<f64> {
+        match self.inner.trace_width_setting(end) {
+            TraceWidth::AutoTargetOhms(ohms) => Some(ohms),
+            TraceWidth::FixedM(_) => None,
+        }
     }
 }
 
@@ -850,14 +866,23 @@ impl PyViaConfig {
         self.feed_solution(py, "entry").map(|s| s.width_m)
     }
 
-    /// The impedance the traces' width is solved for (differential for a pair), or `None` if the
-    /// width is fixed.
+    /// The impedance the entry trace's width is solved for (differential for a pair), or `None` if
+    /// the width is fixed.
     #[getter]
     fn trace_z0_ohms(&self) -> Option<f64> {
-        match self.inner.trace_width {
-            TraceWidth::AutoTargetOhms(ohms) => Some(ohms),
-            TraceWidth::FixedM(_) => None,
-        }
+        self.target_ohms(FeedEnd::Entry)
+    }
+
+    /// Width of the exit trace as simulated, like `trace_width_m`.
+    #[getter]
+    fn exit_trace_width_m(&self, py: Python<'_>) -> PyResult<f64> {
+        self.feed_solution(py, "exit").map(|s| s.width_m)
+    }
+
+    /// The impedance the exit trace's width is solved for, or `None` if the width is fixed.
+    #[getter]
+    fn exit_trace_z0_ohms(&self) -> Option<f64> {
+        self.target_ohms(FeedEnd::Exit)
     }
 
     /// Length of the top trace, from port 1 to the via.
@@ -1051,35 +1076,36 @@ impl PyViaConfig {
     }
 
     fn __repr__(&self) -> String {
-        let width = match self.inner.trace_width {
-            TraceWidth::AutoTargetOhms(ohms) => ("trace_z0_ohms", float_repr(ohms)),
-            TraceWidth::FixedM(width) => ("trace_width_m", float_repr(width)),
+        let width = |names: [&'static str; 2], width: TraceWidth| match width {
+            TraceWidth::AutoTargetOhms(ohms) => (names[0], float_repr(ohms)),
+            TraceWidth::FixedM(width) => (names[1], float_repr(width)),
         };
-        class_repr(
-            "ViaConfig",
-            &[
-                ("stackup", self.stackup().__repr__()),
-                ("via_pitch_m", float_repr(self.via_pitch_m())),
-                ("trace_gap_m", float_repr(self.trace_gap_m())),
-                ("barrel_radius_m", float_repr(self.inner.barrel_radius_m)),
-                ("pad_diameter_m", float_repr(self.inner.pad_diameter_m)),
-                ("antipad_radius_m", float_repr(self.inner.antipad_radius_m)),
-                ("entry_layer", self.inner.entry_layer.to_string()),
-                ("exit_layer", self.inner.exit_layer.to_string()),
-                ("drill", span_repr(self.inner.drill)),
-                (
-                    "return_vias",
-                    self.return_vias()
-                        .map_or_else(|| "None".to_owned(), |s| s.__repr__()),
-                ),
-                (
-                    "pour",
-                    self.pour().__repr__(),
-                ),
-                width,
-                ("resolution_m", float_repr(self.inner.resolution_m)),
-            ],
-        )
+        let mut fields = vec![
+            ("stackup", self.stackup().__repr__()),
+            ("via_pitch_m", float_repr(self.via_pitch_m())),
+            ("trace_gap_m", float_repr(self.trace_gap_m())),
+            ("barrel_radius_m", float_repr(self.inner.barrel_radius_m)),
+            ("pad_diameter_m", float_repr(self.inner.pad_diameter_m)),
+            ("antipad_radius_m", float_repr(self.inner.antipad_radius_m)),
+            ("entry_layer", self.inner.entry_layer.to_string()),
+            ("exit_layer", self.inner.exit_layer.to_string()),
+            ("drill", span_repr(self.inner.drill)),
+            (
+                "return_vias",
+                self.return_vias()
+                    .map_or_else(|| "None".to_owned(), |s| s.__repr__()),
+            ),
+            (
+                "pour",
+                self.pour().__repr__(),
+            ),
+            width(["trace_z0_ohms", "trace_width_m"], self.inner.trace_width),
+            ("resolution_m", float_repr(self.inner.resolution_m)),
+        ];
+        if let Some(exit) = self.inner.exit_trace_width {
+            fields.push(width(["exit_trace_z0_ohms", "exit_trace_width_m"], exit));
+        }
+        class_repr("ViaConfig", &fields)
     }
 }
 

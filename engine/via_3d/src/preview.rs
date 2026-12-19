@@ -253,7 +253,8 @@ pub enum Dimension {
     AntipadDiameter,
     /// Of the circle the return vias sit on.
     RingDiameter,
-    TraceWidth,
+    /// Of the trace at one port: `W1`, `W2`.
+    TraceWidth { end: FeedEnd },
     /// Between the traces of a pair.
     TraceGap,
     /// Between the barrels of a pair.
@@ -278,7 +279,7 @@ impl Dimension {
             Self::PadDiameter => "Dp".to_owned(),
             Self::AntipadDiameter => "2Ra".to_owned(),
             Self::RingDiameter => "2Rc".to_owned(),
-            Self::TraceWidth => "W".to_owned(),
+            Self::TraceWidth { end } => format!("W{}", end.port()),
             Self::TraceGap => "S".to_owned(),
             Self::ViaPitch => "P".to_owned(),
             Self::FencePitch => "Pf".to_owned(),
@@ -422,7 +423,7 @@ impl ViaConfig {
             d.features = match d.dimension {
                 Dimension::DielectricHeight { .. } => Features::STACKUP,
                 Dimension::CopperThickness { layer, .. } => copper(layer),
-                Dimension::TraceWidth | Dimension::TraceGap => Features::SIGNAL,
+                Dimension::TraceWidth { .. } | Dimension::TraceGap => Features::SIGNAL,
                 Dimension::FencePitch => Features::FENCE,
                 Dimension::BarrelDiameter
                 | Dimension::PadDiameter
@@ -667,18 +668,19 @@ impl ViaConfig {
             }
         }
 
-        // Across the entry trace halfway along it, and between a pair's traces.
-        if let (Some(feed), Ok(w), Ok(mut ys)) = (
-            self.feed(FeedEnd::Entry),
-            self.trace_width_at(FeedEnd::Entry),
-            self.trace_centres_y_at(FeedEnd::Entry),
-        ) {
+        // Across each trace halfway along it, and between a pair's entry traces.
+        for (end, port_x) in [(FeedEnd::Entry, self.port1_x_m()), (FeedEnd::Exit, self.port2_x_m())] {
+            let (Some(feed), Ok(w), Ok(mut ys)) =
+                (self.feed(end), self.trace_width_at(end), self.trace_centres_y_at(end))
+            else {
+                continue;
+            };
             ys.sort_by(f64::total_cmp);
-            let x = 0.5 * (self.port1_x_m() + self.via_centre().0);
+            let x = 0.5 * (port_x + self.via_centre().0);
             let z = spans[feed.layer_idx].1;
             let along_y = Measure::Along(Axis::Y);
-            push(Dimension::TraceWidth, along_y, [x, ys[0] - 0.5 * w, z], [x, ys[0] + 0.5 * w, z], w);
-            if let [y0, y1] = ys[..] {
+            push(Dimension::TraceWidth { end }, along_y, [x, ys[0] - 0.5 * w, z], [x, ys[0] + 0.5 * w, z], w);
+            if let ([y0, y1], FeedEnd::Entry) = (&ys[..], end) {
                 let (g0, g1) = (y0 + 0.5 * w, y1 - 0.5 * w);
                 push(Dimension::TraceGap, along_y, [x, g0, z], [x, g1, z], g1 - g0);
             }

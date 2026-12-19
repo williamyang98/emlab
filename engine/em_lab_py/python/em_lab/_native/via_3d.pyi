@@ -281,6 +281,8 @@ class ViaConfig:
         port_ohms: float = ...,
         trace_width_m: float = ...,
         trace_z0_ohms: float = ...,
+        exit_trace_width_m: float | None = ...,
+        exit_trace_z0_ohms: float | None = ...,
         entry_length_m: float = ...,
         exit_length_m: float = ...,
         port_margin_m: float = ...,
@@ -297,7 +299,11 @@ class ViaConfig:
           between the traces, make a differential pair: give both or neither. `port_ohms` and
           `trace_z0_ohms` are then differential, and still 50 unless given.
         - `trace_width_m` sets the width of the traces, or `trace_z0_ohms`, not both, the impedance
-          to solve it for with the 2D field solver (see `feed_solution`).
+          to solve it for with the 2D field solver (see `feed_solution`). `exit_trace_width_m` or
+          `exit_trace_z0_ohms` sets the exit trace on its own; `None` makes it follow the entry's
+          setting again, where the same impedance can need another width on another layer.
+        - The stackup's copper thickness is that of everything on the layer: traces, pads, pour or
+          plane.
         - `entry_layer` and `exit_layer` are the copper layers of the traces, counted from 0 at
           the top. `drill` is `None` for a through hole, or the `(top, bottom)` copper layers the
           barrel joins; barrel past a feed layer is a stub (see `stubs`), which
@@ -329,6 +335,8 @@ class ViaConfig:
         port_ohms: float = ...,
         trace_width_m: float = ...,
         trace_z0_ohms: float = ...,
+        exit_trace_width_m: float | None = ...,
+        exit_trace_z0_ohms: float | None = ...,
         entry_length_m: float = ...,
         exit_length_m: float = ...,
         port_margin_m: float = ...,
@@ -430,8 +438,14 @@ class ViaConfig:
         Releases the GIL."""
     @property
     def trace_z0_ohms(self) -> float | None:
-        """The impedance the traces' width is solved for (differential for a pair), or `None` if
-        the width is fixed."""
+        """The impedance the entry trace's width is solved for (differential for a pair), or `None`
+        if the width is fixed."""
+    @property
+    def exit_trace_width_m(self) -> float:
+        """Width of the exit trace as simulated, like `trace_width_m`."""
+    @property
+    def exit_trace_z0_ohms(self) -> float | None:
+        """The impedance the exit trace's width is solved for, or `None` if the width is fixed."""
     @property
     def entry_length_m(self) -> float:
         """Length of the top trace, from port 1 to the via."""

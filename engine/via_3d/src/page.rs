@@ -297,8 +297,11 @@ impl Via3dDriver {
     fn set_target_ohms(&mut self, target: f64) {
         self.search.form.target_value = target;
         self.draft_config.port_ohms = target;
-        if let TraceWidth::AutoTargetOhms(z) = &mut self.draft_config.trace_width {
-            *z = target;
+        let config = &mut self.draft_config;
+        for width in [Some(&mut config.trace_width), config.exit_trace_width.as_mut()] {
+            if let Some(TraceWidth::AutoTargetOhms(z)) = width {
+                *z = target;
+            }
         }
     }
 
@@ -617,13 +620,11 @@ impl Via3dDriver {
     /// design has moved on from, starts one once the design holds still, and polls it.
     fn drive_feed_sizing(&mut self, ctx: &egui::Context) {
         let cfg = &self.draft_config;
-        let wanted = match cfg.trace_width {
-            TraceWidth::AutoTargetOhms(_) if cfg.validate().is_ok() => [FeedEnd::Entry, FeedEnd::Exit]
-                .into_iter()
-                .find(|&end| cfg.solved_feed(end).is_none())
-                .and_then(|end| Some((end, crate::feed2d::feed_key(cfg, end)?))),
-            _ => None,
-        };
+        let wanted = FeedEnd::ALL
+            .into_iter()
+            .find(|&end| cfg.has_auto_width(end) && cfg.solved_feed(end).is_none())
+            .filter(|_| cfg.validate().is_ok())
+            .and_then(|end| Some((end, crate::feed2d::feed_key(cfg, end)?)));
         if self
             .feed_sizing
             .as_ref()
@@ -956,88 +957,7 @@ impl Via3dDriver {
                                         }
                                         ui.add_space(4.0);
 
-                                        // Feed microstrip trace width (Auto Z0 or Fixed)
-                                        ui.label(
-                                            egui::RichText::new("Feed Trace Width")
-                                                .strong(),
-                                        );
-                                        let was_auto = matches!(
-                                            self.draft_config.trace_width,
-                                            TraceWidth::AutoTargetOhms(_)
-                                        );
-                                        let mut is_auto = was_auto;
-                                        let mut toggled = false;
-                                        let mut fixed_w = self
-                                            .draft_config
-                                            .resolved_trace_width_m()
-                                            .unwrap_or(0.75e-3);
-                                        let mut fixed_changed = false;
-                                        egui::Sides::new().shrink_left().show(
-                                            ui,
-                                            |ui| {
-                                                ui.add_sized(
-                                                    [36.0, 24.0],
-                                                    egui::Label::new(
-                                                        egui::RichText::new("W")
-                                                            .weak(),
-                                                    ),
-                                                );
-                                                let input_w = ui.available_width().max(54.0);
-                                                if was_auto {
-                                                    ui.add_sized(
-                                                        [input_w, 24.0],
-                                                        egui::Label::new(
-                                                            egui::RichText::new(
-                                                                self.unit.format(fixed_w),
-                                                            ),
-                                                        ),
-                                                    );
-                                                } else {
-                                                    let mut d = self.unit.from_m(fixed_w);
-                                                    if ui
-                                                        .add_sized(
-                                                            [input_w, 24.0],
-                                                            egui::DragValue::new(&mut d)
-                                                                .speed(
-                                                                    self.unit.drag_speed_in_unit(),
-                                                                )
-                                                                .range(
-                                                                    self.unit.from_m(0.05e-3)
-                                                                        ..=self
-                                                                            .unit
-                                                                            .from_m(4.0e-3),
-                                                                ),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        fixed_w = self.unit.to_m(d);
-                                                        fixed_changed = true;
-                                                    }
-                                                }
-                                            },
-                                            |ui| {
-                                                if ui::checkbox(ui, &mut is_auto, "Auto")
-                                                    .on_hover_text(
-                                                        "Solve microstrip width automatically for Z0 target",
-                                                    )
-                                                    .changed()
-                                                {
-                                                    toggled = true;
-                                                }
-                                            },
-                                        );
-                                        if toggled {
-                                            self.draft_config.trace_width = if is_auto {
-                                                TraceWidth::AutoTargetOhms(
-                                                    self.draft_config.port_ohms,
-                                                )
-                                            } else {
-                                                TraceWidth::FixedM(fixed_w)
-                                            };
-                                        } else if fixed_changed {
-                                            self.draft_config.trace_width =
-                                                TraceWidth::FixedM(fixed_w);
-                                        }
+                                        trace_widths_ui(ui, &mut self.draft_config, self.unit);
 
                                         // Differential Trace Gap S (with 45° dogbone fanout)
                                         if let ViaTopology::Differential { trace_gap_m, .. } =
@@ -1571,27 +1491,25 @@ impl Via3dDriver {
                 ));
             }
         }
-        let solved = matches!(cfg.trace_width, TraceWidth::FixedM(_))
-            || [FeedEnd::Entry, FeedEnd::Exit]
-                .iter()
-                .all(|&end| matches!(cfg.solved_feed(end), Some(Ok(_))));
-        let feed_error = [FeedEnd::Entry, FeedEnd::Exit]
-            .iter()
-            .find_map(|&end| cfg.solved_feed(end)?.err());
-        estimates.push((
-            match (solved, &feed_error, self.feed_solving()) {
-                (_, Some(_), _) => format!("Trace {z_name} (formula; 2D failed)"),
-                (true, None, _) if matches!(cfg.trace_width, TraceWidth::AutoTargetOhms(_)) => {
-                    format!("Trace {z_name} (2D)")
-                }
-                (true, None, _) => format!("Trace {z_name} (formula)"),
-                (false, None, true) => format!("Trace {z_name} (formula; 2D solving…)"),
-                (false, None, false) => format!("Trace {z_name} (formula)"),
-            },
-            ohms(cfg.feed_impedance_ohms().ok()),
-        ));
-        if let Some(e) = feed_error {
-            estimates.push(("2D feed solve".to_owned(), e));
+        // One row for both traces when they are the same line.
+        let ends = if cfg.feeds_match() { &FeedEnd::ALL[..1] } else { &FeedEnd::ALL[..] };
+        for &end in ends {
+            let solved = cfg.has_auto_width(end).then(|| cfg.solved_feed(end));
+            let source = match &solved {
+                Some(Some(Ok(_))) => "2D",
+                Some(Some(Err(_))) => "formula; 2D failed",
+                Some(None) if self.feed_solving() => "formula; 2D solving…",
+                _ => "formula",
+            };
+            let name = match ends.len() {
+                1 => "Trace".to_owned(),
+                _ => format!("Trace {}", end.port()),
+            };
+            let z = cfg.feed_line_analytics(end).ok().map(|(z, _)| z);
+            estimates.push((format!("{name} {z_name} ({source})"), ohms(z)));
+            if let Some(Some(Err(e))) = solved {
+                estimates.push((format!("{name} 2D solve"), e));
+            }
         }
 
         let mut geometry = vec![(
@@ -1652,8 +1570,8 @@ impl Via3dDriver {
             cfg.trace_width_at(FeedEnd::Exit),
         ) {
             (Ok(a), Ok(b)) if (a - b).abs() > 1e-9 => {
-                geometry.push(("Entry Trace Width".to_owned(), self.unit.format(a)));
-                geometry.push(("Exit Trace Width".to_owned(), self.unit.format(b)));
+                geometry.push(("Trace Width W1".to_owned(), self.unit.format(a)));
+                geometry.push(("Trace Width W2".to_owned(), self.unit.format(b)));
             }
             (Ok(w), _) => geometry.push(("Trace Width".to_owned(), self.unit.format(w))),
             _ => {}
@@ -1845,6 +1763,75 @@ fn param_length_row(
     )
 }
 
+/// The widths of the port 1 and port 2 traces, each automatic or fixed, with a link that makes the
+/// second follow the first.
+fn trace_widths_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit) {
+    ui.label(egui::RichText::new(format!("Trace Width ({})", unit.label())).strong());
+    let layer = |end| match end {
+        FeedEnd::Entry => config.entry_layer + 1,
+        FeedEnd::Exit => config.exit_layer + 1,
+    };
+    let rows = FeedEnd::ALL.map(|end| (end, layer(end), config.trace_width_at(end).unwrap_or(0.75e-3)));
+    let mut linked = config.exit_trace_width.is_none();
+    for (end, layer, width_m) in rows {
+        let editable = end == FeedEnd::Entry || !linked;
+        let before = config.trace_width_setting(end);
+        // Shared by both sides of the row.
+        let setting = std::cell::Cell::new(before);
+        egui::Sides::new().shrink_left().show(
+            ui,
+            |ui| {
+                let symbol = egui::RichText::new(format!("W{}", end.port())).weak();
+                ui.add_sized([36.0, 24.0], egui::Label::new(symbol))
+                    .on_hover_text(format!("Port {} trace, on L{layer}", end.port()));
+                let size = [ui.available_width().max(54.0), 24.0];
+                let mut value = unit.from_m(width_m);
+                if editable && matches!(before, TraceWidth::FixedM(_)) {
+                    let field = egui::DragValue::new(&mut value)
+                        .speed(unit.drag_speed_in_unit())
+                        .range(unit.from_m(0.05e-3)..=unit.from_m(4.0e-3));
+                    if ui.add_sized(size, field).changed() {
+                        setting.set(TraceWidth::FixedM(unit.to_m(value)));
+                    }
+                } else {
+                    ui.add_sized(size, egui::Label::new(unit.format(width_m)));
+                }
+            },
+            |ui| {
+                let mut auto = matches!(before, TraceWidth::AutoTargetOhms(_));
+                let toggled = ui
+                    .add_enabled_ui(editable, |ui| ui::checkbox(ui, &mut auto, "Auto"))
+                    .inner
+                    .on_hover_text("Solve the width for the target impedance on this trace's layer")
+                    .changed();
+                if toggled {
+                    setting.set(if auto {
+                        TraceWidth::AutoTargetOhms(config.port_ohms)
+                    } else {
+                        TraceWidth::FixedM(width_m)
+                    });
+                }
+            },
+        );
+        ui.add_space(3.0);
+        if setting.get() != before {
+            match end {
+                FeedEnd::Entry => config.trace_width = setting.get(),
+                FeedEnd::Exit => config.exit_trace_width = Some(setting.get()),
+            }
+        }
+    }
+    if ui::checkbox(ui, &mut linked, "W2 follows W1")
+        .on_hover_text(
+            "Port 2's trace takes port 1's setting: the same width, or the same target impedance, \
+             which can need another width on another layer",
+        )
+        .changed()
+    {
+        config.exit_trace_width = (!linked).then_some(config.trace_width);
+    }
+}
+
 /// Thickness of copper layer `n` (`0` = L1), in µm whatever the page's unit.
 fn copper_thickness_row(ui: &mut egui::Ui, n: usize, name: &str, thickness_m: &mut f64) {
     const UNIT: LengthUnit = LengthUnit::Um;
@@ -1996,6 +1983,34 @@ mod tests {
         assert!(!h.state().feed_solving());
     }
 
+    #[test]
+    fn trace_widths_are_set_apart_or_together() {
+        use egui_kittest::{Harness, kittest::Queryable as _};
+
+        let config = ViaConfig::from_preset(crate::ViaPreset::FourLayerToInner);
+        let mut h = Harness::builder().with_size([260.0, 160.0]).with_accessibility_check(false).build_ui_state(
+            |ui, config: &mut ViaConfig| trace_widths_ui(ui, config, LengthUnit::Mm),
+            config.clone(),
+        );
+        h.run();
+        let widths = |c: &ViaConfig| FeedEnd::ALL.map(|end| c.trace_width_at(end).unwrap());
+        let start = widths(&config);
+        assert!(start[1] < start[0], "the stripline is narrower: {start:?}");
+
+        h.get_by_label("W2 follows W1").click();
+        h.run();
+        assert_eq!(h.state().exit_trace_width, Some(config.trace_width));
+        assert_eq!(widths(h.state()), start, "unlinking changes no width");
+        // W2's own switch fixes W2 alone.
+        h.get_all_by_label("Auto").nth(1).unwrap().click();
+        h.run();
+        assert_eq!(h.state().trace_width, config.trace_width);
+        assert_eq!(h.state().exit_trace_width, Some(TraceWidth::FixedM(start[1])));
+        h.get_by_label("W2 follows W1").click();
+        h.run();
+        assert_eq!(*h.state(), config);
+    }
+
     #[pollster::test]
     async fn gpu_calculator_and_search_tabs_render_cache_2d_bem_and_bind_to_draft_config() {
         use egui_kittest::{Harness, kittest::Queryable as _};
@@ -2144,7 +2159,7 @@ mod tests {
 
         use egui_kittest::{Harness, kittest::Queryable as _};
         let mut h = Harness::builder()
-            .with_size([1280.0, 1400.0])
+            .with_size([1280.0, 1600.0])
             .with_accessibility_check(false)
             .with_context_setup(theme::install)
             .build_ui_state(

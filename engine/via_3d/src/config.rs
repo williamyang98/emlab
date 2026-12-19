@@ -65,11 +65,11 @@ pub enum ViaTopology {
     },
 }
 
-/// How the entry and exit microstrip widths are chosen.
+/// How the width of a feed trace is chosen.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TraceWidth {
-    /// Solve Hammerstad–Jensen (single-ended) or Kirschning–Jensen (differential) for the width
-    /// that yields `z0_ohms` (single-ended `Z0` or differential `Z_diff`) on the outer prepreg.
+    /// The width that gives this impedance (`Z0`, or `Z_diff` for a pair) on the trace's own
+    /// layer, from the 2D solver.
     AutoTargetOhms(f64),
     /// Explicit physical trace width in metres.
     FixedM(f64),
@@ -203,6 +203,18 @@ impl BoardSide {
 pub enum FeedEnd {
     Entry,
     Exit,
+}
+
+impl FeedEnd {
+    pub const ALL: [Self; 2] = [Self::Entry, Self::Exit];
+
+    /// The port at this end, which numbers its trace width too: `W1`, `W2`.
+    pub fn port(self) -> usize {
+        match self {
+            Self::Entry => 1,
+            Self::Exit => 2,
+        }
+    }
 }
 
 /// Copper layers the signal via is drilled between. Layers are counted among the copper layers
@@ -612,8 +624,11 @@ pub struct ViaConfig {
 
     /// Reference impedance of ports 1 and 2 (ohms).
     pub port_ohms: f64,
-    /// Width of the top and bottom microstrips.
+    /// Width `W1` of the entry trace (port 1).
     pub trace_width: TraceWidth,
+    /// Width `W2` of the exit trace (port 2), or `None` to choose it as `trace_width` does: the
+    /// same width, or the same target impedance, which can need another width on its layer.
+    pub exit_trace_width: Option<TraceWidth>,
     /// Length of the top microstrip from port 1 to the via centre (metres).
     pub entry_length_m: f64,
     /// Length of the bottom microstrip from the via centre to port 2 (metres).
@@ -675,6 +690,7 @@ impl ViaConfig {
             }),
             port_ohms: 50.0,
             trace_width: TraceWidth::AutoTargetOhms(50.0),
+            exit_trace_width: None,
             entry_length_m: 7.0e-3,
             exit_length_m: 7.0e-3,
             port_margin_m: 1.0e-3,
@@ -776,6 +792,7 @@ impl ViaConfig {
             }),
             port_ohms: ohms,
             trace_width: TraceWidth::AutoTargetOhms(ohms),
+            exit_trace_width: None,
             board_width_m: if pair { 10.0e-3 } else { 8.0e-3 },
             ..Self::coax_4layer(resolution_m)
         };
@@ -903,6 +920,7 @@ impl ViaConfig {
             }),
             port_ohms: 100.0,
             trace_width: TraceWidth::AutoTargetOhms(100.0),
+            exit_trace_width: None,
             entry_length_m: 7.0e-3,
             exit_length_m: 7.0e-3,
             port_margin_m: 1.0e-3,
@@ -2005,6 +2023,32 @@ impl ViaConfig {
             .fold(f64::INFINITY, f64::min)
     }
 
+    /// How the width of the trace at `end` is chosen.
+    pub fn trace_width_setting(&self, end: FeedEnd) -> TraceWidth {
+        match end {
+            FeedEnd::Entry => self.trace_width,
+            FeedEnd::Exit => self.exit_trace_width.unwrap_or(self.trace_width),
+        }
+    }
+
+    /// Whether the width of the trace at `end` is solved for a target impedance.
+    pub fn has_auto_width(&self, end: FeedEnd) -> bool {
+        matches!(self.trace_width_setting(end), TraceWidth::AutoTargetOhms(_))
+    }
+
+    /// Whether the traces are the same line at both ends: same width, copper, dielectric and pour.
+    pub fn feeds_match(&self) -> bool {
+        let line = |end| {
+            let (z, v) = self.formula_feed_line_analytics(end).ok()?;
+            let gap = self.coplanar_gap_at(end).unwrap_or(0.0);
+            Some([z, v, self.trace_width_at(end).ok()?, self.feed_thickness_m(end), gap])
+        };
+        match (line(FeedEnd::Entry), line(FeedEnd::Exit)) {
+            (Some(a), Some(b)) => a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 2e-3 * b),
+            _ => false,
+        }
+    }
+
     /// Width of the entry trace (metres); see [`Self::trace_width_at`].
     pub fn resolved_trace_width_m(&self) -> Result<f64, String> {
         self.trace_width_at(FeedEnd::Entry)
@@ -2013,7 +2057,7 @@ impl ViaConfig {
     /// Width of the trace at `end` (metres): fixed, or solved for the target impedance on the
     /// line that layer forms (microstrip or stripline, single or coupled).
     pub fn trace_width_at(&self, end: FeedEnd) -> Result<f64, String> {
-        if let TraceWidth::AutoTargetOhms(_) = self.trace_width
+        if self.has_auto_width(end)
             && let Some(Ok(solved)) = self.solved_feed(end)
         {
             return Ok(solved.width_m);
@@ -2026,7 +2070,7 @@ impl ViaConfig {
     /// poured, or stripline). The
     /// starting point of the 2D solve, and the stand-in until it is done.
     pub fn formula_trace_width_at(&self, end: FeedEnd) -> Result<f64, String> {
-        let z_target = match self.trace_width {
+        let z_target = match self.trace_width_setting(end) {
             TraceWidth::FixedM(w) if w.is_finite() && w > 0.0 => return Ok(w),
             TraceWidth::FixedM(_) => {
                 return Err("trace width must be finite and positive".to_owned());
@@ -2715,9 +2759,9 @@ impl ViaConfig {
     ///   rest of the board meshes to; see [`FenceMeshing`])
     pub fn build(&self) -> Result<ContinuousScene, String> {
         // A target impedance is met with the 2D solver's width, not the formula's.
-        if let TraceWidth::AutoTargetOhms(_) = self.trace_width {
+        if FeedEnd::ALL.iter().any(|&end| self.has_auto_width(end)) {
             self.validate()?;
-            self.solve_feeds_2d()?;
+            self.solve_auto_widths_2d()?;
         }
         let mut scene = self.build_without_fence()?;
         let Some(fence) = self.fence() else {

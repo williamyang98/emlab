@@ -146,8 +146,8 @@ impl ViaConfig {
         })
     }
 
-    fn feed_ask(&self) -> Result<Ask, String> {
-        match self.trace_width {
+    fn feed_ask(&self, end: FeedEnd) -> Result<Ask, String> {
+        match self.trace_width_setting(end) {
             TraceWidth::AutoTargetOhms(z) if z.is_finite() && z > 0.0 => Ok(Ask::Target(z)),
             TraceWidth::FixedM(w) if w.is_finite() && w > 0.0 => Ok(Ask::Width(w)),
             _ => Err("the trace width or target impedance must be positive".to_owned()),
@@ -156,7 +156,7 @@ impl ViaConfig {
 
     /// The cache key of the feed at `end`: its cross-section and what is asked of it.
     fn feed_key(&self, end: FeedEnd) -> Result<String, String> {
-        let ask = self.feed_ask()?;
+        let ask = self.feed_ask(end)?;
         let line = self.feed_line_2d(end, 1.0)?;
         Ok(format!("{ask:?} {line:?}"))
     }
@@ -183,10 +183,13 @@ impl ViaConfig {
         solution
     }
 
-    /// Solves both feeds on this thread (see [`Self::solve_feed_2d`]).
-    pub fn solve_feeds_2d(&self) -> Result<(), String> {
-        for end in [FeedEnd::Entry, FeedEnd::Exit] {
-            self.solve_feed_2d(end)?;
+    /// Solves the traces whose width is for a target impedance, on this thread (see
+    /// [`Self::solve_feed_2d`]).
+    pub fn solve_auto_widths_2d(&self) -> Result<(), String> {
+        for end in FeedEnd::ALL {
+            if self.has_auto_width(end) {
+                self.solve_feed_2d(end)?;
+            }
         }
         Ok(())
     }
@@ -208,7 +211,7 @@ impl FeedSizing {
     /// target.
     pub fn new(config: &ViaConfig, end: FeedEnd) -> Result<Self, String> {
         let key = config.feed_key(end)?;
-        let ask = config.feed_ask()?;
+        let ask = config.feed_ask(end)?;
         let (search, first) = match ask {
             Ask::Width(w) => (None, config.feed_line_2d(end, w)?),
             Ask::Target(z) => {
