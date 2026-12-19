@@ -13,7 +13,7 @@ impl ScenarioDriver {
 
         ui.horizontal(|ui| {
             if let Some((idx, total, _)) = self.suite_progress() {
-                if ui::tone_button(ui, Tone::Warn, ui::icon_text(icons::ICON_STOP, format!("Stop Suite ({idx}/{total})"))).clicked()
+                if ui::cancel_button(ui, &format!("Cancel Suite ({idx}/{total})")).clicked()
                 {
                     self.stop_suite();
                 }

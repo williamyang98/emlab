@@ -873,10 +873,7 @@ impl ViaTop2dDriver {
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 if is_searching {
-                    if ui
-                        .button(ui::icon_text(icons::ICON_STOP, "Stop"))
-                        .clicked()
-                    {
+                    if ui::cancel_button(ui, "Cancel").clicked() {
                         self.stop_search();
                     }
                 } else {
@@ -908,7 +905,7 @@ impl ViaTop2dDriver {
                 let ctx = ui.ctx().clone();
                 self.trigger_param_search(None, &ctx);
             }
-            Some(SearchAction::Stop) => self.stop_search(),
+            Some(SearchAction::Cancel) => self.stop_search(),
             Some(SearchAction::Apply(i)) => {
                 let point = &self.search.points()[i];
                 self.draft_config = point.config.clone();

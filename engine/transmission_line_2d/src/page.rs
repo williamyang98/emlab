@@ -1121,10 +1121,7 @@ impl TransmissionLine2dDriver {
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 if is_searching {
-                    if ui
-                        .button(ui::icon_text(icons::ICON_STOP, "Stop"))
-                        .clicked()
-                    {
+                    if ui::cancel_button(ui, "Cancel").clicked() {
                         self.stop_search();
                     }
                 } else {
@@ -1212,7 +1209,7 @@ impl TransmissionLine2dDriver {
                 let ctx = ui.ctx().clone();
                 self.trigger_param_search(None, &ctx);
             }
-            Some(SearchAction::Stop) => self.stop_search(),
+            Some(SearchAction::Cancel) => self.stop_search(),
             Some(SearchAction::Apply(i)) => {
                 let point = &self.search.points()[i];
                 self.draft_config = point.config.clone();
@@ -1742,13 +1739,18 @@ mod ui_tests {
         assert_eq!(broadside.len(), 8);
         for setup in broadside {
             let mut h = page_with(setup.clone());
-            assert_eq!((painted(&h, "T1").len(), painted(&h, "BS = 0").len()), (1, 1));
+            assert_eq!(painted(&h, "BS = 0").len(), 1, "{}", setup.label);
+            let traces = setup.stackup.signal_layer_indices();
+            assert_eq!(traces.len(), 2, "{}", setup.label);
+            for i in traces {
+                assert_eq!(painted(&h, &format!("T{i}")).len(), 1, "{} T{i}", setup.label);
+            }
             h.get_by_label("Broadside").click();
             h.run();
             let off = h.state().draft_config.clone();
             assert_eq!((off.broadside, &off.topology), (None, &setup.topology));
             off.build().unwrap_or_else(|e| panic!("{}: {e}", setup.label));
-            assert!(painted(&h, "T1").is_empty() && painted(&h, "BS = 0").is_empty());
+            assert!(painted(&h, "BS = 0").is_empty());
             h.get_by_label("Broadside").click();
             h.run();
             let on = &h.state().draft_config;

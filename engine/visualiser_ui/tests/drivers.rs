@@ -283,7 +283,7 @@ async fn gpu_profiler_tab_replaces_the_workbench_while_the_run_continues() {
         );
     }
 
-    // Behind the profiler the workspace's menus are gone but the run keeps stepping.
+    // Over the profiler the run keeps stepping, under the same controls.
     ui_app.driver_mut().set_running(true);
     profiler.show(true);
     let before = ui_app.driver().status().current_step;
@@ -291,7 +291,9 @@ async fn gpu_profiler_tab_replaces_the_workbench_while_the_run_continues() {
     for _ in 0..3 {
         labels = frame_labels(&egui_ctx, &mut ui_app);
     }
-    assert!(!labels.iter().any(|l| l == "Panels" || l.contains("Stop")), "{labels:?}");
+    for expected in ["Pause", "Step", "Reset"] {
+        assert!(labels.iter().any(|l| l.contains(expected)), "no {expected} in {labels:?}");
+    }
     assert!(
         labels.iter().any(|l| l.contains("Flamegraph")),
         "{labels:?}"

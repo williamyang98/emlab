@@ -95,8 +95,8 @@ fn gpu_generate_readme_screenshots() {
                 for _ in 0..35 {
                     h.step();
                 }
-                // Stop so Light and Dark capture the exact same wave frame.
-                if let Some(btn) = h.query_by_label_contains("Stop") {
+                // Pause so Light and Dark capture the exact same wave frame.
+                if let Some(btn) = h.query_by_label_contains("Pause") {
                     btn.click();
                     h.run_steps(2);
                 }

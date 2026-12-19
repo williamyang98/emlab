@@ -124,6 +124,8 @@ fn readout_rows_ui(ui: &mut egui::Ui, rows: &[(String, String)], estimate: bool)
 pub struct Via3dDriver {
     live: PulsedDriver<ViaProbeSet>,
     draft_config: ViaConfig,
+    /// The search (or optimiser) holds between or within runs until it is started again.
+    search_paused: bool,
     tdr_view: TdrViewState,
     selected_plot_index: usize,
     polar_state: PolarPlotState,
@@ -206,6 +208,7 @@ impl Via3dDriver {
         Ok(Self {
             // Starts paused, so users can design before they simulate.
             live: PulsedDriver::new(ctx, baked),
+            search_paused: false,
             draft_config: config,
             tdr_view: TdrViewState::default(),
             selected_plot_index: 1, // Start on Reflectometer (TDR)
@@ -270,13 +273,16 @@ impl Via3dDriver {
         }
         self.clear_inspection();
         match self.search.start(&self.draft_config) {
-            Ok(config) => self.run_search_config(config),
+            Ok(config) => {
+                self.search_paused = false;
+                self.run_search_config(config);
+            }
             Err(err) => self.live.last_error = Some(err),
         }
     }
 
     fn run_search_config(&mut self, config: ViaConfig) {
-        self.rebake_with_run_state(config, true, false);
+        self.rebake_with_run_state(config, !self.search_paused, false);
         if let Some(err) = self.live.last_error.clone() {
             self.search.fail(err);
         }
@@ -305,7 +311,23 @@ impl Via3dDriver {
         }
     }
 
-    fn stop_search(&mut self) {
+    /// Loads the draft, paused at step 0, unless it is what the live simulation already holds.
+    /// Returns whether there is a valid design to run.
+    fn load_draft(&mut self) -> bool {
+        if let Err(err) = self.draft_config.validate() {
+            self.live.last_error = Some(err);
+            return false;
+        }
+        self.clear_inspection();
+        if self.draft_config == *self.active_config() {
+            return true;
+        }
+        self.rebake_paused(self.draft_config.clone());
+        self.live.last_error.is_none()
+    }
+
+    /// Ends a search for good, keeping its finished runs.
+    fn cancel_search(&mut self) {
         if self.optimiser.is_running() {
             self.optimiser.stop();
             self.live.halt();
@@ -535,16 +557,26 @@ impl SimSource for Via3dDriver {
     }
 
     fn status(&self) -> SourceStatus {
-        self.live.status()
+        let mut status = self.live.status();
+        // Between two runs of a search too, until it is paused.
+        status.is_running |= self.is_searching() && !self.search_paused;
+        status
+    }
+
+    /// Start and Step run the draft, or carry on with a paused search whatever the draft is.
+    fn cannot_start(&self) -> Option<String> {
+        if self.is_searching() {
+            return None;
+        }
+        self.draft_config.validate().err()
     }
 
     fn run_progress(&self) -> RunProgress {
         let name = match (self.search.run_count(), self.optimiser.progress_label()) {
-            (Some((run, max)), _) => format!("Search {run}/{max}"),
-            (_, Some(run)) => run,
-            _ => "Simulating".to_owned(),
+            (Some((run, max)), _) => Some(format!("Search {run}/{max}")),
+            (_, run) => run,
         };
-        self.live.progress_of(&name)
+        self.live.progress_of(name.as_deref())
     }
 
     fn suggested_z_slice(&self) -> usize {
@@ -559,18 +591,36 @@ impl SimSource for Via3dDriver {
         self.live.scene_geometry()
     }
 
+    /// Starting runs the draft from step 0 if it was edited, and otherwise carries on. A search is
+    /// paused and resumed instead.
     fn set_running(&mut self, running: bool) {
-        self.live.set_running(running);
+        if self.is_searching() {
+            self.search_paused = !running;
+            // A finished run only waits for its results; starting it would run it again.
+            if !self.live.is_finished() {
+                self.live.set_running(running);
+            }
+        } else if !running || self.load_draft() {
+            self.live.set_running(running);
+        }
     }
 
     fn step(&mut self, steps: usize) {
+        if !self.live.is_running() {
+            let between_runs = self.is_searching() && !self.search_paused;
+            if between_runs || (!self.is_searching() && !self.load_draft()) {
+                return;
+            }
+        }
         if let Err(err) = self.live.try_step(steps) {
             self.optimiser.fail(&err);
             self.search.fail(err);
         }
     }
 
+    /// Back to step 0, paused. Cancels a search.
     fn reset(&mut self) {
+        self.cancel_search();
         self.live.reset();
     }
 
@@ -592,22 +642,6 @@ impl SimSource for Via3dDriver {
 }
 
 impl WorkbenchPage for Via3dDriver {
-    fn toolbar_ui(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) -> bool {
-        let running = self.live.is_running() || self.is_searching();
-        match ui::calculate_bar(ui, running, &self.draft_config.validate()) {
-            Some(CalculateAction::Calculate) => {
-                self.clear_inspection();
-                self.rebake(self.draft_config.clone());
-            }
-            Some(CalculateAction::Stop) => {
-                self.stop_search();
-                self.set_running(false);
-            }
-            None => {}
-        }
-        true
-    }
-
     fn views(&self) -> Vec<ViewSpec> {
         vec![
             ViewSpec::new(VIA_DESIGN_VIEW, icons::ICON_LAYERS, "Via Designer")
@@ -915,7 +949,9 @@ impl Via3dDriver {
                     ui::section_header(ui, "Impedance");
                 },
                 |ui| {
-                    let badge = if is_searching {
+                    let badge = if is_searching && self.search_paused {
+                        "Search paused"
+                    } else if is_searching {
                         "Searching (FDTD)"
                     } else if self.live.is_running() {
                         "Simulating..."
@@ -1003,6 +1039,15 @@ impl Via3dDriver {
 
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                let busy = self.live.is_running() || is_searching;
+                match ui::calculate_button(ui, busy, &validation) {
+                    Some(CalculateAction::Calculate) => {
+                        self.clear_inspection();
+                        self.rebake(self.draft_config.clone());
+                    }
+                    Some(CalculateAction::Cancel) => self.reset(),
+                    None => {}
+                }
                 let dirty = self.draft_config != *self.active_config();
                 if ui
                     .add_enabled(
@@ -1271,7 +1316,7 @@ impl Via3dDriver {
         let inspected = self.search.inspected().map(|(i, _)| i);
         match self.search.ui(ui, &self.draft_config, view) {
             Some(SearchAction::Run) => self.trigger_param_search(None),
-            Some(SearchAction::Stop) => self.stop_search(),
+            Some(SearchAction::Cancel) => self.reset(),
             Some(SearchAction::Apply(i)) => {
                 self.draft_config = self.search.points()[i].config.clone();
             }
@@ -1826,50 +1871,106 @@ mod tests {
         assert!(h.state().draft_config != *h.state().active_config(), "the drags changed the design");
     }
 
-    /// The toolbar's button simulates the design as edited, and the workbench keeps playback.
+    /// The toolbar starts, pauses and resets the design as edited; the card calculates and cancels.
     #[pollster::test]
-    async fn gpu_toolbar_calculates_the_draft_and_names_the_run() {
-        use egui_kittest::{Harness, kittest::Queryable as _};
+    async fn gpu_toolbar_and_card_run_the_draft() {
+        use egui_kittest::{Harness, kittest::{NodeT as _, Queryable as _}};
 
         let ctx = get_test_context().await;
         let config = ViaConfig::coax_4layer(ViaConfig::SWEEP_M[0]);
         let driver = Via3dDriver::with_config(ctx.device.clone(), ctx.queue.clone(), config).unwrap();
         assert_eq!(driver.run_progress().text, "Not simulated");
         let mut h = Harness::builder()
-            .with_size([900.0, 40.0])
+            .with_size([900.0, 1200.0])
             .with_accessibility_check(false)
             .with_context_setup(theme::install)
             .build_ui_state(
                 |ui, drv: &mut Via3dDriver| {
-                    assert!(drv.toolbar_ui(ui, &mut Actions::default()));
+                    let mut actions = Actions::default();
+                    let (status, blocked) = (drv.status(), drv.cannot_start());
+                    ui.horizontal(|ui| {
+                        ui::playback_bar(ui, &status, blocked.as_deref(), &mut 1, &mut actions);
+                    });
+                    drv.impedance_card_ui(ui, &mut Actions::default());
+                    for action in actions {
+                        match action {
+                            Action::SetRunning(running) => drv.set_running(running),
+                            Action::Step(steps) => drv.step(steps),
+                            Action::Reset => drv.reset(),
+                            _ => {}
+                        }
+                    }
                 },
                 driver,
             );
-        h.run();
+        let click = |h: &mut Harness<'_, Via3dDriver>, label: &str| {
+            h.run();
+            // The first match: "Step" is also in "Steps/frame".
+            h.get_all_by_label_contains(label).next().unwrap().click();
+            h.run();
+        };
+        let text = |h: &Harness<'_, Via3dDriver>| h.state().run_progress().text;
+
+        // Start loads the edit, then pauses and resumes the same run.
         h.state_mut().draft_config.antipad_radius_m *= 0.95;
-        h.get_by_label_contains("Calculate").click();
-        h.run();
+        click(&mut h, "Start");
         let drv = h.state_mut();
         assert!(drv.live.is_running() && drv.draft_config == *drv.active_config());
         drv.step(10);
-        assert!(drv.run_progress().text.starts_with("Simulating — 10/"), "{:?}", drv.run_progress());
-        h.get_by_label_contains("Stop").click();
-        h.run();
-        assert!(h.state().run_progress().text.starts_with("Paused — 10/"));
+        assert!(text(&h).starts_with("Simulating — 10/"), "{}", text(&h));
+        click(&mut h, "Pause");
+        assert!(text(&h).starts_with("Paused — 10/"));
+        click(&mut h, "Start");
+        assert!(text(&h).starts_with("Simulating — 10/"), "carries on");
+        // Cancelling and resetting both go back to the start, and wait there.
+        click(&mut h, "Cancel");
+        assert_eq!(text(&h), "Not simulated");
+        click(&mut h, "Step");
+        assert!(text(&h).starts_with("Paused — 1/"));
+        h.state_mut().draft_config.antipad_radius_m *= 0.95;
+        click(&mut h, "Step");
+        assert!(text(&h).starts_with("Paused — 1/"), "an edit is stepped from the start");
+        assert!(h.state().draft_config == *h.state().active_config());
+        click(&mut h, "Reset");
+        assert_eq!(text(&h), "Not simulated");
+        click(&mut h, "Calculate");
+        assert!(h.state().live.is_running());
+        click(&mut h, "Cancel");
 
-        let drv = h.state_mut();
-        drv.start_optimiser();
-        assert!(drv.run_progress().text.starts_with("Run 1: Original — "), "{:?}", drv.run_progress());
-        h.run();
-        h.get_by_label_contains("Stop").click();
-        h.run();
-        assert!(!h.state().is_searching() && !h.state().live.is_running());
-
+        // Pausing holds the optimiser, also when it would go on to its next run.
+        h.state_mut().start_optimiser();
+        assert!(text(&h).starts_with("Run 1: Original — "), "{}", text(&h));
+        click(&mut h, "Pause");
+        assert!(text(&h).starts_with("Paused, Run 1: Original — "), "{}", text(&h));
+        assert!(h.state().is_searching() && !h.state().status().is_running);
+        h.state_mut().run_optimiser_candidate();
+        assert!(!h.state().live.is_running());
+        // The search goes on whatever the draft is.
+        let good = h.state().draft_config.clone();
         h.state_mut().draft_config.antipad_radius_m = 1.0;
-        h.run();
-        h.get_by_label_contains("Calculate").click();
-        h.run();
-        assert!(!h.state().live.is_running(), "an impossible design can't be started");
+        click(&mut h, "Start");
+        assert!(h.state().live.is_running() && h.state().is_searching());
+        click(&mut h, "Cancel");
+        assert!(!h.state().is_searching() && !h.state().status().is_running);
+
+        // An impossible design can't be started, in the toolbar or the card.
+        let loaded = h.state().active_config().clone();
+        for label in ["Start", "Step", "Calculate"] {
+            h.run();
+            let mut found = h.get_all_by_label_contains(label);
+            let disabled = found.next().unwrap().accesskit_node().is_disabled();
+            assert!(disabled, "{label}");
+        }
+        h.state_mut().set_running(true);
+        assert!(!h.state().live.is_running() && h.state().live.last_error.is_some());
+        assert!(*h.state().active_config() == loaded);
+        h.state_mut().draft_config = good;
+        click(&mut h, "Start");
+        assert!(h.state().live.is_running());
+        // Nor does breaking the design stop a run from being paused.
+        h.state_mut().draft_config.antipad_radius_m = 1.0;
+        click(&mut h, "Pause");
+        assert!(!h.state().live.is_running());
     }
 
     #[pollster::test]
@@ -1945,7 +2046,7 @@ mod tests {
         driver.start_optimiser();
         assert_eq!(driver.optimiser.points().len(), 1);
         assert!(driver.is_searching() && driver.live.is_running());
-        driver.stop_search();
+        driver.cancel_search();
         assert!(!driver.is_searching() && !driver.live.is_running());
         assert_eq!(driver.draft_config, config);
     }

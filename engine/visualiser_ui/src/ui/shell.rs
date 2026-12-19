@@ -14,11 +14,16 @@ use crate::{
     driver::{RunProgress, SourceStatus},
 };
 
-/// Start/Stop, Step and Reset as one segmented group, then steps-per-frame, shown only for what
-/// `status` allows.
+/// Start/Pause, Step and Reset as one segmented group, then steps-per-frame, shown only for what
+/// `status` allows. While there is nothing valid to run, `cannot_start` says why, and Start and
+/// Step are greyed out.
+///
+/// Pause always means a run that Start picks up again. A button that ends one for good says
+/// Cancel (see [`calculate_button`]).
 pub fn playback_bar(
     ui: &mut Ui,
     status: &SourceStatus,
+    cannot_start: Option<&str>,
     steps_per_frame: &mut usize,
     actions: &mut Actions,
 ) {
@@ -27,24 +32,35 @@ pub fn playback_bar(
     }
     toolbar_group(ui, |ui| {
         if status.can_step {
-            let (tone, label, running) = if status.is_running {
-                (Tone::Warn, icon_text(icons::ICON_STOP, "Stop"), false)
-            } else {
-                (Tone::Pass, icon_text(icons::ICON_PLAY_ARROW, "Start"), true)
-            };
-            if tone_button(ui, tone, label).clicked() {
-                actions.push(Action::SetRunning(running));
+            if status.is_running {
+                let pause = tone_button(ui, Tone::Warn, icon_text(icons::ICON_PAUSE, "Pause"));
+                if pause.on_hover_text("Hold the run here. Start carries on with it.").clicked() {
+                    actions.push(Action::SetRunning(false));
+                }
             }
-            if ui
-                .button(icon_text(icons::ICON_SKIP_NEXT, "Step"))
-                .clicked()
-            {
-                actions.push(Action::Step(1));
-            }
+            ui.add_enabled_ui(status.is_running || cannot_start.is_none(), |ui| {
+                let why = cannot_start.unwrap_or_default();
+                if !status.is_running
+                    && tone_button(ui, Tone::Pass, icon_text(icons::ICON_PLAY_ARROW, "Start"))
+                        .on_disabled_hover_text(why)
+                        .clicked()
+                {
+                    actions.push(Action::SetRunning(true));
+                }
+                if ui
+                    .button(icon_text(icons::ICON_SKIP_NEXT, "Step"))
+                    .on_hover_text("Advance one simulation step")
+                    .on_disabled_hover_text(why)
+                    .clicked()
+                {
+                    actions.push(Action::Step(1));
+                }
+            });
         }
         if status.can_reset
             && ui
                 .button(icon_text(icons::ICON_RESTART_ALT, "Reset"))
+                .on_hover_text("Back to step 0")
                 .clicked()
         {
             actions.push(Action::Reset);
@@ -58,33 +74,38 @@ pub fn playback_bar(
     }
 }
 
-/// What was clicked on [`calculate_bar`].
+/// What was clicked on [`calculate_button`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CalculateAction {
     Calculate,
-    Stop,
+    Cancel,
 }
 
-/// For a page that simulates a design: `Calculate`, disabled with the reason while the design is
-/// not `valid`, or `Stop` while something is `running`.
-pub fn calculate_bar(
+/// For the results card of a page that simulates a design: `Calculate`, disabled with the reason
+/// while the design is not `valid`, or `Cancel` while a run or search is going or paused (`busy`).
+pub fn calculate_button(
     ui: &mut Ui,
-    running: bool,
+    busy: bool,
     valid: &Result<(), String>,
 ) -> Option<CalculateAction> {
-    if running {
-        return tone_button(ui, Tone::Warn, icon_text(icons::ICON_STOP, "Stop"))
-            .clicked()
-            .then_some(CalculateAction::Stop);
+    if busy {
+        return cancel_button(ui, "Cancel").clicked().then_some(CalculateAction::Cancel);
     }
     let button = filled_button(icon_text(icons::ICON_PLAY_ARROW, "Calculate"));
     let mut response = ui
         .add_enabled(valid.is_ok(), button)
-        .on_hover_text("Simulate the design as it is now");
+        .on_hover_text("Simulate the design as it is now, from the start");
     if let Err(reason) = valid {
         response = response.on_disabled_hover_text(reason);
     }
     response.clicked().then_some(CalculateAction::Calculate)
+}
+
+/// Ends a run or search for good, unlike Pause (see [`playback_bar`]). `label` starts with
+/// `Cancel`.
+pub fn cancel_button(ui: &mut Ui, label: &str) -> egui::Response {
+    tone_button(ui, Tone::Warn, icon_text(icons::ICON_CLOSE, label))
+        .on_hover_text("Ends it for good. Finished runs are kept, but it can't be resumed.")
 }
 
 /// The run's progress in what is left of the row, up to a comfortable width.

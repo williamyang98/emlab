@@ -129,6 +129,11 @@ impl<R: PulsedRun> PulsedDriver<R> {
         self.is_running
     }
 
+    /// Whether every step has been taken. The last results may still be on their way.
+    pub fn is_finished(&self) -> bool {
+        self.sim.current_step() >= self.run.total_steps()
+    }
+
     /// Stops stepping without reading back the last samples, for a run whose results are no
     /// longer wanted. [`SimSource::set_running`] reads them back.
     pub fn halt(&mut self) {
@@ -228,12 +233,14 @@ impl<R: PulsedRun> PulsedDriver<R> {
 }
 
 impl<R: PulsedRun> PulsedDriver<R> {
-    /// The progress of this run, called `name` while it runs (e.g. which one of a search it is).
-    pub fn progress_of(&self, name: &str) -> RunProgress {
+    /// The progress of this run, with the `name` of the search it is part of, if any.
+    pub fn progress_of(&self, name: Option<&str>) -> RunProgress {
         let (step, total) = (self.sim.current_step(), self.run.total_steps().max(1));
-        let text = match step {
-            _ if self.is_running => format!("{name} — {step}/{total} steps"),
-            0 => "Not simulated".to_owned(),
+        let text = match (step, name) {
+            (_, Some(name)) if self.is_running => format!("{name} — {step}/{total} steps"),
+            (_, None) if self.is_running => format!("Simulating — {step}/{total} steps"),
+            (_, Some(name)) if step < total => format!("Paused, {name} — {step}/{total} steps"),
+            (0, _) => "Not simulated".to_owned(),
             _ if step >= total => format!("Done — {total} steps"),
             _ => format!("Paused — {step}/{total} steps"),
         };
@@ -243,7 +250,7 @@ impl<R: PulsedRun> PulsedDriver<R> {
 
 impl<R: PulsedRun> SimSource for PulsedDriver<R> {
     fn run_progress(&self) -> RunProgress {
-        self.progress_of("Simulating")
+        self.progress_of(None)
     }
 
     fn field_data(&self) -> FieldData {
@@ -279,7 +286,7 @@ impl<R: PulsedRun> SimSource for PulsedDriver<R> {
     fn set_running(&mut self, running: bool) {
         if running {
             self.last_error = None;
-            if self.sim.current_step() >= self.run.total_steps() {
+            if self.is_finished() {
                 self.reset();
             }
         }
@@ -294,13 +301,13 @@ impl<R: PulsedRun> SimSource for PulsedDriver<R> {
         let _ = self.try_step(steps);
     }
 
-    /// Starts over from step 0, running.
+    /// Back to step 0, paused.
     fn reset(&mut self) {
         self.run.reset(&mut self.sim);
         self.readback = ProbeReadback::default();
         self.results = self.run.results(self.sim.current_step());
         self.last_error = None;
-        self.is_running = true;
+        self.is_running = false;
     }
 
     fn poll(&mut self) -> SourceEvents {

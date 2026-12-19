@@ -438,16 +438,12 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         }
     }
 
-    /// The end of the menu row: the run controls of the view showing (none over the profiler), then
-    /// the progress of whatever is running, with the simulation's facts on hover.
-    fn render_run_controls(&mut self, ui: &mut egui::Ui, actions: &mut Actions, controls: bool) {
+    /// The end of the menu row, the same in every view and over the profiler: the run controls,
+    /// then the progress of whatever is running, with the simulation's facts on hover.
+    fn render_run_controls(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
         let status = self.driver.status();
-        if controls {
-            let own = self.view() != ViewId::WORKBENCH && self.driver.toolbar_ui(ui, actions);
-            if !own {
-                ui::playback_bar(ui, &status, &mut self.steps_per_frame, actions);
-            }
-        }
+        let blocked = if status.is_running { None } else { self.driver.cannot_start() };
+        ui::playback_bar(ui, &status, blocked.as_deref(), &mut self.steps_per_frame, actions);
         let size = status.grid_size;
         let mut facts = format!(
             "{}\nGrid: {} × {} × {} cells\nCPML: {}",
@@ -612,8 +608,9 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
                             self.profiler.show(true);
                         }
 
-                        if !showing_profiler {
-                            ui.separator();
+                        ui.separator();
+                        // Greyed out over the profiler, so that the run controls stay in place.
+                        ui.add_enabled_ui(!showing_profiler, |ui| {
                             self.driver.menu_ui(ui, actions);
                             ui.menu_button("Panels", |ui| {
                                 let view = self.view();
@@ -629,9 +626,9 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
                                     }
                                 }
                             });
-                            ui.separator();
-                        }
-                        self.render_run_controls(ui, actions, !showing_profiler);
+                        });
+                        ui.separator();
+                        self.render_run_controls(ui, actions);
                     },
                     |ui| {
                         if standalone_chrome {

@@ -54,7 +54,7 @@ pub struct SearchView<'a> {
     pub unit: LengthUnit,
     /// The config can be run.
     pub can_run: bool,
-    /// Something else on the page is using the solver, and the stop button should end it.
+    /// Something else on the page is using the solver, and the cancel button should end it.
     pub is_busy: bool,
     /// Progress of the current run, if it is worth showing.
     pub progress: Option<&'a str>,
@@ -65,7 +65,8 @@ pub struct SearchView<'a> {
 pub enum SearchAction {
     /// Start a search.
     Run,
-    Stop,
+    /// End the search for good, keeping its finished runs.
+    Cancel,
     /// Copy the config of this run into the page.
     Apply(usize),
 }
@@ -378,9 +379,7 @@ impl<D: SearchPage> SearchPanel<D> {
             let clicked = ui.add_enabled(view.can_run, button).clicked();
             return clicked.then_some(SearchAction::Run);
         }
-        let clicked = ui
-            .button(ui::icon_text(icons::ICON_STOP, "Stop Search"))
-            .clicked();
+        let clicked = ui::cancel_button(ui, "Cancel Search").clicked();
         if let Some(search) = &self.search
             && let (Some((run, max_runs)), Some(x)) = (self.run_count(), search.next_param())
         {
@@ -388,7 +387,7 @@ impl<D: SearchPage> SearchPanel<D> {
             let progress = view.progress.map(|p| format!(" — {p}")).unwrap_or_default();
             ui.weak(format!("Running #{run}/{max_runs} ({value}){progress}..."));
         }
-        clicked.then_some(SearchAction::Stop)
+        clicked.then_some(SearchAction::Cancel)
     }
 
     fn status_ui(&self, ui: &mut Ui, unit: LengthUnit) {
@@ -417,7 +416,7 @@ impl<D: SearchPage> SearchPanel<D> {
             SearchStatus::MaxIterationsReached { .. } => {
                 best(ui, Tone::Warn, "Used every run — best");
             }
-            SearchStatus::Stopped { .. } => best(ui, Tone::Warn, "Stopped — best"),
+            SearchStatus::Stopped { .. } => best(ui, Tone::Warn, "Cancelled — best"),
             SearchStatus::OutOfBounds { message, .. } => {
                 ui.colored_label(Tone::Warn.in_ui(ui), message);
             }
@@ -796,7 +795,7 @@ mod tests {
                         Some(SearchAction::Run) => {
                             page.pending = page.panel.start(&page.draft).ok()
                         }
-                        Some(SearchAction::Stop) => page.panel.stop(),
+                        Some(SearchAction::Cancel) => page.panel.stop(),
                         Some(SearchAction::Apply(i)) => {
                             page.draft = page.panel.points()[i].config.clone();
                         }
@@ -835,7 +834,7 @@ mod tests {
 
         h.get_by_label_contains("Run Search").click();
         h.run();
-        h.get_by_label_contains("Stop Search").click();
+        h.get_by_label_contains("Cancel Search").click();
         h.run();
         assert!(!h.state().panel.is_running());
         h.get_by_label_contains("Run Search");

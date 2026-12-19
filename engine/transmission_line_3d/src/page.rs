@@ -80,6 +80,8 @@ fn bake(
 pub struct TransmissionLine3dDriver {
     live: PulsedDriver<TransmissionLineProbeSet>,
     draft_config: TransmissionLineConfig,
+    /// The search holds between or within runs until it is started again.
+    search_paused: bool,
     selected_plot_index: usize,
     polar_state: PolarPlotState,
 
@@ -148,6 +150,7 @@ impl TransmissionLine3dDriver {
         Ok(Self {
             // Starts paused, so users can design before they simulate.
             live: PulsedDriver::new(ctx, baked),
+            search_paused: false,
             draft_config: config,
             selected_plot_index: 0,
             polar_state: PolarPlotState::default(),
@@ -205,7 +208,10 @@ impl TransmissionLine3dDriver {
         }
         self.search.clear_inspection();
         match self.search.start(&self.draft_config) {
-            Ok(config) => self.run_search_config(config),
+            Ok(config) => {
+                self.search_paused = false;
+                self.run_search_config(config);
+            }
             Err(err) => self.live.last_error = Some(err),
         }
     }
@@ -214,13 +220,29 @@ impl TransmissionLine3dDriver {
         if self.auto_sync_solver {
             config.sync_solver_from_resolution();
         }
-        self.rebake_with_run_state(config, true, false);
+        self.rebake_with_run_state(config, !self.search_paused, false);
         if let Some(err) = self.live.last_error.clone() {
             self.search.fail(err);
         }
     }
 
-    fn stop_search(&mut self) {
+    /// Loads the draft, paused at step 0, unless it is what the live simulation already holds.
+    /// Returns whether there is a valid design to run.
+    fn load_draft(&mut self) -> bool {
+        if let Err(err) = self.draft_config.validate() {
+            self.live.last_error = Some(err);
+            return false;
+        }
+        self.search.clear_inspection();
+        if self.draft_config == *self.active_config() {
+            return true;
+        }
+        self.rebake_paused(self.draft_config.clone());
+        self.live.last_error.is_none()
+    }
+
+    /// Ends a search for good, keeping its finished runs.
+    fn cancel_search(&mut self) {
         if self.search.is_running() {
             self.search.stop();
             self.live.halt();
@@ -563,15 +585,23 @@ impl SimSource for TransmissionLine3dDriver {
     }
 
     fn status(&self) -> SourceStatus {
-        self.live.status()
+        let mut status = self.live.status();
+        // Between two runs of a search too, until it is paused.
+        status.is_running |= self.search.is_running() && !self.search_paused;
+        status
+    }
+
+    /// Start and Step run the draft, or carry on with a paused search whatever the draft is.
+    fn cannot_start(&self) -> Option<String> {
+        if self.search.is_running() {
+            return None;
+        }
+        self.draft_config.validate().err()
     }
 
     fn run_progress(&self) -> RunProgress {
-        let name = match self.search.run_count() {
-            Some((run, max)) => format!("Search {run}/{max}"),
-            None => "Simulating".to_owned(),
-        };
-        self.live.progress_of(&name)
+        let name = self.search.run_count().map(|(run, max)| format!("Search {run}/{max}"));
+        self.live.progress_of(name.as_deref())
     }
 
     fn suggested_z_slice(&self) -> usize {
@@ -586,17 +616,35 @@ impl SimSource for TransmissionLine3dDriver {
         self.live.scene_geometry()
     }
 
+    /// Starting runs the draft from step 0 if it was edited, and otherwise carries on. A search is
+    /// paused and resumed instead.
     fn set_running(&mut self, running: bool) {
-        self.live.set_running(running);
+        if self.search.is_running() {
+            self.search_paused = !running;
+            // A finished run only waits for its results; starting it would run it again.
+            if !self.live.is_finished() {
+                self.live.set_running(running);
+            }
+        } else if !running || self.load_draft() {
+            self.live.set_running(running);
+        }
     }
 
     fn step(&mut self, steps: usize) {
+        if !self.live.is_running() {
+            let between_runs = self.search.is_running() && !self.search_paused;
+            if between_runs || (!self.search.is_running() && !self.load_draft()) {
+                return;
+            }
+        }
         if let Err(err) = self.live.try_step(steps) {
             self.search.fail(err);
         }
     }
 
+    /// Back to step 0, paused. Cancels a search.
     fn reset(&mut self) {
+        self.cancel_search();
         self.live.reset();
     }
 
@@ -614,22 +662,6 @@ impl SimSource for TransmissionLine3dDriver {
 }
 
 impl WorkbenchPage for TransmissionLine3dDriver {
-    fn toolbar_ui(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) -> bool {
-        let running = self.live.is_running() || self.search.is_running();
-        match ui::calculate_bar(ui, running, &self.draft_config.validate()) {
-            Some(CalculateAction::Calculate) => {
-                self.search.clear_inspection();
-                self.rebake(self.draft_config.clone());
-            }
-            Some(CalculateAction::Stop) => {
-                self.stop_search();
-                self.set_running(false);
-            }
-            None => {}
-        }
-        true
-    }
-
     fn views(&self) -> Vec<ViewSpec> {
         vec![
             ViewSpec::new(
@@ -1306,7 +1338,9 @@ impl TransmissionLine3dDriver {
                     ui::section_header(ui, "Impedance");
                 },
                 |ui| {
-                    let badge = if is_searching {
+                    let badge = if is_searching && self.search_paused {
+                        "Search paused"
+                    } else if is_searching {
                         "Searching (FDTD)"
                     } else if self.live.is_running() {
                         "Simulating..."
@@ -1372,6 +1406,15 @@ impl TransmissionLine3dDriver {
 
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                let busy = self.live.is_running() || is_searching;
+                match ui::calculate_button(ui, busy, &validation) {
+                    Some(CalculateAction::Calculate) => {
+                        self.search.clear_inspection();
+                        self.rebake(self.draft_config.clone());
+                    }
+                    Some(CalculateAction::Cancel) => self.reset(),
+                    None => {}
+                }
                 let dirty = self.draft_config != *self.active_config();
                 if ui
                     .add_enabled(
@@ -1472,7 +1515,7 @@ impl TransmissionLine3dDriver {
         };
         match self.search.ui(ui, &self.draft_config, view) {
             Some(SearchAction::Run) => self.trigger_param_search(None),
-            Some(SearchAction::Stop) => self.stop_search(),
+            Some(SearchAction::Cancel) => self.reset(),
             Some(SearchAction::Apply(i)) => {
                 self.draft_config = self.search.points()[i].config.clone();
             }
@@ -1498,7 +1541,7 @@ impl TransmissionLine3dDriver {
             &items,
             &mut self.selected_plot_index,
             &mut self.polar_state,
-            "Click Calculate in the toolbar to populate measurements.",
+            "Click Calculate in the Calculator tab to populate measurements.",
         );
     }
 
@@ -1681,6 +1724,28 @@ mod tests {
         assert!(driver.status().last_error.is_some());
         assert_eq!(*driver.active_config(), config, "the last good run stays");
         assert!(printed(&driver) == uninterrupted);
+
+        // Start runs the draft, and nothing while it is invalid.
+        driver.draft_config.resolution_m = -1.0;
+        assert!(driver.cannot_start().is_some());
+        driver.set_running(true);
+        driver.step(1);
+        assert!(!driver.status().is_running && *driver.active_config() == config);
+        driver.draft_config = TransmissionLineConfig { label: "Edited".to_owned(), ..config };
+        assert_eq!(driver.cannot_start(), None);
+        driver.set_running(true);
+        assert!(driver.status().is_running && *driver.active_config() == driver.draft_config);
+
+        // A search is paused and resumed, and cancelled by a reset.
+        driver.trigger_param_search(None);
+        driver.step(8);
+        driver.set_running(false);
+        assert!(driver.search.is_running() && !driver.status().is_running);
+        driver.set_running(true);
+        assert!(driver.status().is_running && driver.status().current_step >= 8);
+        driver.reset();
+        assert!(!driver.search.is_running() && !driver.status().is_running);
+        assert_eq!(driver.status().current_step, 0);
     }
 
     #[pollster::test]

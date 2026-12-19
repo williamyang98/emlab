@@ -8,7 +8,10 @@ use egui_plot::{
     uniform_grid_spacer,
 };
 use pcb_stackup::LengthUnit;
-use visualiser_ui::ui::{self, Palette, icons, theme};
+use visualiser_ui::{
+    driver::SimSource as _,
+    ui::{self, Palette, icons, theme},
+};
 
 use rf_math::SearchDesign as _;
 
@@ -563,6 +566,7 @@ impl Via3dDriver {
                 }
                 self.optimiser.start_error = None;
                 self.optimiser.engine = Some(engine);
+                self.search_paused = false;
                 self.run_optimiser_candidate();
             }
             Err(err) => self.optimiser.start_error = Some(err),
@@ -598,7 +602,7 @@ impl Via3dDriver {
         }
     }
 
-    fn run_optimiser_candidate(&mut self) {
+    pub(super) fn run_optimiser_candidate(&mut self) {
         let Some((_, config)) = self
             .optimiser
             .engine
@@ -607,7 +611,7 @@ impl Via3dDriver {
         else {
             return;
         };
-        self.rebake_with_run_state(config.clone(), true, false);
+        self.rebake_with_run_state(config.clone(), !self.search_paused, false);
         if let Some(err) = self.live.last_error.clone() {
             self.optimiser.fail(&err);
         }
@@ -772,8 +776,8 @@ impl Via3dDriver {
 
     fn optimiser_controls_ui(&mut self, ui: &mut egui::Ui) {
         if self.optimiser.is_running() {
-            if ui.button(ui::icon_text(icons::ICON_STOP, "Stop")).clicked() {
-                self.stop_search();
+            if ui::cancel_button(ui, "Cancel").clicked() {
+                self.reset();
             }
             return;
         }

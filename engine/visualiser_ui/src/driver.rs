@@ -63,6 +63,11 @@ pub trait SimSource {
         RunProgress { text, fraction: None }
     }
 
+    /// Why there is nothing to start or step, such as an invalid design. Not asked while running.
+    fn cannot_start(&self) -> Option<String> {
+        None
+    }
+
     fn suggested_z_slice(&self) -> usize {
         self.field_data().grid_size.z / 2
     }
@@ -107,8 +112,8 @@ pub trait SimSource {
 /// A [`SimSource`] plus whatever UI it adds to the workbench beyond the shell's own tabs.
 ///
 /// Every method has a default, so a plain source is a page with `impl WorkbenchPage for X {}`.
-/// Pages with their own controls (the validation suite, the phased array) add tabs, menus and
-/// toolbar widgets, and change shell state by pushing [`crate::ui::Action`]s.
+/// Pages with their own controls (the validation suite, the phased array) add tabs and menus, and
+/// change shell state by pushing [`crate::ui::Action`]s.
 pub trait WorkbenchPage: SimSource {
     /// Full-window views the page adds to the menu bar, before the workbench; the first one is
     /// shown at start (unless [`Self::initial_view`] overrides it). Fill one with tabs placed in
@@ -142,12 +147,6 @@ pub trait WorkbenchPage: SimSource {
 
     /// Page menus, shown before the shell's "Panels" menu.
     fn menu_ui(&mut self, _ui: &mut egui::Ui, _actions: &mut Actions) {}
-
-    /// The page's own run controls (see [`crate::ui::calculate_bar`]), shown in its views in place
-    /// of the playback controls, which the workbench always has. Returns whether it drew any.
-    fn toolbar_ui(&mut self, _ui: &mut egui::Ui, _actions: &mut Actions) -> bool {
-        false
-    }
 }
 
 /// Holds either an owned [`Simulation`] or a mutable borrow of an existing one so callers (such

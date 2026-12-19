@@ -142,6 +142,9 @@ readouts stay visually uniform.
 - **Prefer explicit run/calculate over auto-solving on every edit.** Keep editable draft state
   separate from the last solved configuration (auto-solving only on initial page load or when
   loading a preset).
+- **Pause or Cancel, never "Stop".** `Pause` holds a run that `Start` picks up again: it is in the
+  toolbar (`ui::playback_bar`), which looks the same in every view. `Cancel` ends a run or search
+  for good (`ui::cancel_button`): it takes the place of `Calculate` or `Run Search` meanwhile.
 - **Make stale/dirty state obvious**:
   - Highlight modified inputs with a `Tone::Warn` border (`electrostatic_2d_ui::with_dirty_outline`),
     and make `Calculate` a `ui::filled_button` while there is something to calculate.
