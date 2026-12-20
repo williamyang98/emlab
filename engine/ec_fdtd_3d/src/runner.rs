@@ -560,6 +560,7 @@ impl Engine {
     pub fn new(device: wgpu::Device) -> Self {
         gpu_common::profile_scope!("Engine::new");
         let workgroup_size = Vector3 { x: 16, y: 16, z: 1 };
+        let field_workgroup_size = Vector3 { x: 32, y: 8, z: 1 };
         let uniform_usage = Some(wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
         Self {
             device: device.clone(),
@@ -573,8 +574,8 @@ impl Engine {
             kernel_bake_rlc: KernelBakeRlc::new(device.clone(), workgroup_size),
             kernel_extract_subvolume: KernelExtractSubvolume::new(device.clone()),
             kernel_lumped_inductor: KernelLumpedInductor::new(device.clone()),
-            kernel_update_current: KernelUpdateCurrent::new(device.clone(), workgroup_size),
-            kernel_update_voltage: KernelUpdateVoltage::new(device.clone(), workgroup_size),
+            kernel_update_current: KernelUpdateCurrent::new(device.clone(), field_workgroup_size),
+            kernel_update_voltage: KernelUpdateVoltage::new(device.clone(), field_workgroup_size),
             kernel_write_subvolume: KernelWriteSubvolume::new(device.clone()),
             params_bake_alpha_beta: GpuBufferBinding::new(
                 device.clone(),
