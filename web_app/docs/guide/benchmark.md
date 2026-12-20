@@ -127,13 +127,15 @@ Unless `--brief`, each scenario gets a section:
 - **Bottleneck**, as a sentence.
 - **Memory**: the most CPU memory at once while building and while running (with the profiler's
   own peak broken out separately), what is held at the end of the run on the CPU and the GPU (plus
-  GPU bytes per cell), and cumulative CPU allocation churn (bytes and allocations per step,
-  excluding profiler overhead). CPU memory held before the build doesn't count. `--no-profile`
-  leaves out the profiler's own records. Each scenario also prints tables of the **largest memory
-  holders** at the end of the run (with per-holder baseline diffs), the **CPU build peak scopes**,
-  and the **CPU run churn scopes**. `--memory-lines` additionally lists the source lines that hold
-  CPU memory: build with `--profile profiling` instead of `--release` for that, as a release build
-  has no line numbers.
+  GPU peak when higher and GPU bytes per cell), and cumulative CPU allocation churn (bytes and
+  allocations per step, excluding profiler overhead). CPU memory held before the build doesn't
+  count. In focus mode (multiple repetitions), cross-repetition memory retention ≥ 64 KiB is
+  flagged as a warning. `--no-profile` leaves out the profiler's own records. Each scenario also
+  prints tables of the **largest memory holders** at the end of the run (with per-holder baseline
+  diffs), the **CPU build peak scopes**, and the **CPU run churn scopes**. `--memory-lines`
+  additionally lists the source lines that hold CPU memory: build with `--profile profiling`
+  instead of `--release` for that, as a release build has no line numbers. `--profile-build` also
+  records a CPU call tree (and build trace with `--trace`) for the build phase.
 - **run**: steps, simulated time, the repetitions' spread, µs per step and the build time.
 - **metrics**: the scenario's validation checks, measured against expected.
 - **GPU**: busy time split into timed passes and gaps between them, and each idle cause's share,
@@ -245,6 +247,7 @@ note what changed in the comment on `SCHEMA`.
 
 - a **CPU** process with a thread per lane, holding its profile scopes and its waits for the GPU;
 - a **Sessions** row with the run;
+- a **Memory** process with counter tracks for live CPU MB and live GPU MB sampled during the run;
 - a **GPU** process per device with, per stream, a thread of submissions and a thread of passes,
   and an **idle gaps** thread naming each gap's cause, the waiting thread and its call path.
 

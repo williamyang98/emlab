@@ -10,7 +10,7 @@ use std::{
 use ec_fdtd_scenarios::{ScenarioId, StopRule};
 use gpu_common::{
     GpuContext,
-    memory::{MemoryKind, MemorySnapshot},
+    memory::{MemoryKind, MemorySample, MemorySnapshot},
     profiler::{self, ProfileBatch, Recorder},
 };
 use mem_track::ScopeUsage;
@@ -49,6 +49,8 @@ pub struct RepMemory {
     pub profiler_cpu_peak_bytes: u64,
     /// Snapshot right after `build()`, before run peaks are reset.
     pub build_end: MemorySnapshot,
+    /// Highest GPU memory observed across build, sampled run timeline, and end of run.
+    pub gpu_peak_bytes: Option<u64>,
     /// Cumulative solver CPU allocation churn during `build()`.
     pub build_churn: PhaseChurn,
     /// Cumulative solver CPU allocation churn during `run()`.
@@ -56,6 +58,14 @@ pub struct RepMemory {
     /// Everything at the end of the run, before the simulation is dropped. The peaks by scope are
     /// those of the run.
     pub end: MemorySnapshot,
+}
+
+/// Memory retained across timed repetitions (last rep's pre-build level minus first rep's).
+#[derive(Clone, Copy, Debug)]
+pub struct RepRetention {
+    pub reps: usize,
+    pub cpu_delta_bytes: i64,
+    pub gpu_delta_bytes: i64,
 }
 
 /// Whether `scope_path` belongs to the profiler or memory tracker itself rather than the solver.
@@ -142,10 +152,14 @@ pub struct ScenarioRun {
     /// Grid cells.
     pub cells: Option<[usize; 3]>,
     pub reps: Vec<Rep>,
+    /// Memory retained across timed repetitions, when `reps.len() >= 2`.
+    pub retention: Option<RepRetention>,
     /// A build or run that panicked, with its message.
     pub error: Option<String>,
-    /// The median repetition's profile (by run time), if profiling was on.
+    /// The median repetition's run profile (by run time), if profiling was on.
     pub profile: Option<ProfileBatch>,
+    /// The median repetition's build profile, if `--profile-build` was on.
+    pub build_profile: Option<ProfileBatch>,
 }
 
 impl ScenarioRun {
@@ -173,6 +187,7 @@ pub struct RunOptions {
     /// Overrides every scenario's stop rule.
     pub stop: Option<StopRule>,
     pub profile: bool,
+    pub profile_build: bool,
 }
 
 fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
@@ -183,23 +198,49 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "panicked".to_owned())
 }
 
+struct OnceResult {
+    rep: Rep,
+    rule: StopRule,
+    cells: [usize; 3],
+    before_cpu_bytes: u64,
+    before_gpu_bytes: u64,
+    batch: Option<ProfileBatch>,
+    build_batch: Option<ProfileBatch>,
+}
+
 /// Builds and runs `id` once. With `profile`, the run (not the build) is one profiler session,
-/// and the returned batch holds it.
+/// and the returned batch holds it. With `profile_build`, the build gets its own session too.
 fn run_once(
     ctx: &GpuContext,
     id: ScenarioId,
     stop: Option<StopRule>,
     profile: bool,
-) -> Result<(Rep, StopRule, [usize; 3], Option<ProfileBatch>), String> {
+    profile_build: bool,
+) -> Result<OnceResult, String> {
+    let _ = ctx.poll_once();
     mem_track::reset_peaks();
     let before_cpu = mem_track::snapshot();
+    // Exclude profiler/tracking scopes (such as earlier reps' ProfileBatches kept by
+    // `run_scenario`) so cross-rep retention measures only solver/program memory.
+    let before_cpu_bytes: u64 = before_cpu
+        .iter()
+        .filter(|u| !is_overhead_scope(&scope::path(u.scope)))
+        .map(|u| u.live_bytes)
+        .sum();
+    let before_gpu_bytes = MemorySample::now().gpu_bytes;
     let before = mem_track::live_bytes();
+
+    let build_recorder = (profile && profile_build).then(Recorder::start);
+    let build_session = (profile && profile_build).then(|| profiler::session("build"));
     let build_start = Instant::now();
     let mut built = id
         .default_config()
         .build(ctx.clone())
         .map_err(|e| format!("build failed: {e}"))?;
     let build_s = build_start.elapsed().as_secs_f64();
+    drop(build_session);
+    let build_batch = build_recorder.map(Recorder::finish);
+
     let rule = stop.unwrap_or(built.stop_rule);
     let size = built.sim.size();
     let build_peak = mem_track::peak_bytes();
@@ -221,6 +262,7 @@ fn run_once(
     drop(session);
     let end = MemorySnapshot::take();
     let after_run_cpu = mem_track::snapshot();
+    let batch = recorder.map(Recorder::finish);
     let run_churn = phase_churn(&before_run_cpu, &after_run_cpu);
     let (profiler_cpu_bytes, profiler_cpu_peak_bytes) = end
         .rows
@@ -229,6 +271,13 @@ fn run_once(
         .fold((0u64, 0u64), |(live, peak), r| {
             (live + r.bytes, peak + r.peak_bytes.unwrap_or(r.bytes))
         });
+    let sampled_gpu_peak = batch
+        .as_ref()
+        .and_then(|b| b.memory_samples.iter().map(|s| s.gpu_bytes).max());
+    let gpu_peak_bytes = [build_end.gpu_bytes, end.gpu_bytes, sampled_gpu_peak]
+        .into_iter()
+        .flatten()
+        .max();
     let memory = RepMemory {
         build_peak_bytes: build_peak.saturating_sub(before),
         run_peak_bytes: end.cpu_peak_bytes.saturating_sub(before),
@@ -236,11 +285,11 @@ fn run_once(
         profiler_cpu_bytes,
         profiler_cpu_peak_bytes,
         build_end,
+        gpu_peak_bytes,
         build_churn,
         run_churn,
         end,
     };
-    let batch = recorder.map(Recorder::finish);
 
     let report = built.evaluate();
     let rep = Rep {
@@ -252,7 +301,15 @@ fn run_once(
         memory,
         metrics: report.metrics,
     };
-    Ok((rep, rule, [size.x, size.y, size.z], batch))
+    Ok(OnceResult {
+        rep,
+        rule,
+        cells: [size.x, size.y, size.z],
+        before_cpu_bytes,
+        before_gpu_bytes,
+        batch,
+        build_batch,
+    })
 }
 
 /// Runs `id` as `options` say. A panic in a build or run ends the scenario with an error, not
@@ -265,24 +322,30 @@ pub fn run_scenario(ctx: &GpuContext, id: ScenarioId, options: RunOptions) -> Sc
             .unwrap_or_else(|| id.default_config().stop_rule()),
         cells: None,
         reps: Vec::new(),
+        retention: None,
         error: None,
         profile: None,
+        build_profile: None,
     };
     let mut profiles = Vec::new();
+    let mut build_profiles = Vec::new();
+    let mut timed_before: Vec<(u64, u64)> = Vec::new();
     for i in 0..options.warmup + options.reps.max(1) {
         let timed = i >= options.warmup;
         let profile = timed && options.profile;
         let result = catch_unwind(AssertUnwindSafe(|| {
-            run_once(ctx, id, options.stop, profile)
+            run_once(ctx, id, options.stop, profile, options.profile_build)
         }))
         .unwrap_or_else(|payload| Err(panic_message(payload.as_ref())));
         match result {
-            Ok((rep, rule, cells, batch)) => {
-                out.stop = rule;
-                out.cells = Some(cells);
+            Ok(once) => {
+                out.stop = once.rule;
+                out.cells = Some(once.cells);
                 if timed {
-                    out.reps.push(rep);
-                    profiles.push(batch);
+                    timed_before.push((once.before_cpu_bytes, once.before_gpu_bytes));
+                    out.reps.push(once.rep);
+                    profiles.push(once.batch);
+                    build_profiles.push(once.build_batch);
                 }
             }
             Err(e) => {
@@ -291,8 +354,18 @@ pub fn run_scenario(ctx: &GpuContext, id: ScenarioId, options: RunOptions) -> Sc
             }
         }
     }
+    if timed_before.len() >= 2 {
+        let first = timed_before[0];
+        let last = timed_before[timed_before.len() - 1];
+        out.retention = Some(RepRetention {
+            reps: timed_before.len(),
+            cpu_delta_bytes: last.0 as i64 - first.0 as i64,
+            gpu_delta_bytes: last.1 as i64 - first.1 as i64,
+        });
+    }
     if let Some(i) = out.median_index() {
         out.profile = profiles.swap_remove(i);
+        out.build_profile = build_profiles.swap_remove(i);
     }
     out
 }

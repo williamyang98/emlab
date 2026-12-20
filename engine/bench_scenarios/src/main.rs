@@ -159,6 +159,10 @@ struct Args {
     #[arg(long)]
     no_profile: bool,
 
+    /// Also profile the build phase (CPU call tree and GPU passes during setup/meshing/baking).
+    #[arg(long)]
+    profile_build: bool,
+
     /// Also list the source lines that hold CPU memory at the end of each run. Slows allocations
     /// down a little. Build with `--profile profiling` for the line numbers.
     #[arg(long)]
@@ -576,6 +580,7 @@ fn main() -> ExitCode {
         reps: args.reps.unwrap_or(if focused { 3 } else { 1 }).max(1),
         stop: args.steps.map(StopRule::Steps),
         profile: !args.no_profile,
+        profile_build: args.profile_build,
     };
     mem_track::capture::set_capturing(args.memory_lines);
 
@@ -664,7 +669,26 @@ fn main() -> ExitCode {
             }
             _ => None,
         };
-        let entry = report::scenario_json(&run, run.profile.as_ref(), trace.as_deref());
+        let build_trace = match (&run.build_profile, args.trace) {
+            (Some(batch), true) => {
+                let path = out_dir.join(format!("{}.build.trace.json", id.slug().replace('/', "__")));
+                match fs::write(&path, profiler::chrome_trace(batch)) {
+                    Ok(()) => Some(path.display().to_string()),
+                    Err(e) => {
+                        eprintln!("warning: can't write {}: {e}", path.display());
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+        let entry = report::scenario_json(
+            &run,
+            run.profile.as_ref(),
+            trace.as_deref(),
+            run.build_profile.as_ref(),
+            build_trace.as_deref(),
+        );
         if run.passed() {
             passed += 1;
         }

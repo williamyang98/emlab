@@ -201,6 +201,8 @@ pub struct ProfileBatch {
     pub waits: Vec<WaitRecord>,
     /// Sessions that began or ended, in order.
     pub sessions: Vec<SessionEvent>,
+    /// Periodic CPU and GPU memory totals sampled while recording.
+    pub memory_samples: Vec<crate::memory::MemorySample>,
     /// One entry per live device.
     pub clocks: Vec<ClockStatus>,
     pub dropped: DroppedCounts,
@@ -216,6 +218,7 @@ impl ProfileBatch {
         self.submissions.extend(later.submissions);
         self.waits.extend(later.waits);
         self.sessions.extend(later.sessions);
+        self.memory_samples.extend(later.memory_samples);
         self.dropped.cpu_scopes += later.dropped.cpu_scopes;
         self.dropped.gpu_passes += later.dropped.gpu_passes;
         self.dropped.submissions += later.dropped.submissions;

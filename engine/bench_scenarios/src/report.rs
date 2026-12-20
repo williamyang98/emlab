@@ -10,14 +10,14 @@ use std::fmt::Write as _;
 
 use ec_fdtd_scenarios::StopRule;
 use gpu_common::{
-    memory::{MemoryKind, byte_label},
+    memory::{MemoryKind, byte_change_label, byte_label},
     profiler::{IdleCause, ProfileBatch, ProfileSummary, ScopeStats},
 };
 use serde_json::{Value, json};
 use sim_report::MetricStatus;
 
 use crate::{
-    run::{RepMemory, ScenarioRun, is_overhead_scope},
+    run::{RepMemory, RepRetention, ScenarioRun, is_overhead_scope},
     tree::{cpu_tree, tree_json},
 };
 
@@ -39,6 +39,8 @@ const GPU_BOUND: f64 = 0.85;
 const NOISE_REPEATED: f64 = 0.03;
 /// The same for memory: the profiler's records make the peak of a run vary by a few percent.
 const NOISE_MEMORY: f64 = 0.05;
+/// Minimum cross-repetition memory growth flagged as a retention warning.
+const RETENTION_WARN_BYTES: i64 = 64 << 10;
 /// Single runs of short, submit-bound scenarios vary by up to about this much from run to run
 /// with the same code (measured on the microstrip lines), so only larger changes are flagged.
 const NOISE_SINGLE: f64 = 0.25;
@@ -249,7 +251,12 @@ fn verdict(gpu: &Value) -> Value {
     json!({"kind": kind, "share": share, "text": text.replace("{}", &pct(Some(share)))})
 }
 
-fn memory_json(m: &RepMemory, cells: usize, steps: usize) -> Value {
+fn memory_json(
+    m: &RepMemory,
+    retention: Option<RepRetention>,
+    cells: usize,
+    steps: usize,
+) -> Value {
     let lines = m.end.by_line().rows;
     let lines = lines.iter().filter(|r| r.kind == MemoryKind::Cpu);
     let cpu_lines = lines.take(MEMORY_ROWS).map(|r| {
@@ -309,9 +316,15 @@ fn memory_json(m: &RepMemory, cells: usize, steps: usize) -> Value {
         "profiler_cpu_bytes": m.profiler_cpu_bytes,
         "profiler_cpu_peak_bytes": m.profiler_cpu_peak_bytes,
         "gpu_build_bytes": m.build_end.gpu_bytes,
+        "gpu_peak_bytes": m.gpu_peak_bytes,
         "gpu_bytes": m.end.gpu_bytes,
         "gpu_reserved_bytes": m.end.gpu_reserved_bytes,
         "gpu_bytes_per_cell": gpu_bytes_per_cell,
+        "retention": retention.map(|r| json!({
+            "reps": r.reps,
+            "cpu_delta_bytes": r.cpu_delta_bytes,
+            "gpu_delta_bytes": r.gpu_delta_bytes,
+        })),
         "largest": m.end.rows.iter().take(MEMORY_ROWS).map(|r| json!({
             "kind": r.kind.as_str().to_lowercase(),
             "scope": r.scope,
@@ -336,12 +349,14 @@ fn memory_json(m: &RepMemory, cells: usize, steps: usize) -> Value {
     })
 }
 
-/// One scenario's result. `batch` is the median repetition's profile, `trace` the file it was
-/// written to.
+/// One scenario's result. `batch` is the median repetition's run profile, `trace` the file it was
+/// written to; `build_batch` and `build_trace` are the build phase's, when `--profile-build` was on.
 pub fn scenario_json(
     run: &ScenarioRun,
     batch: Option<&ProfileBatch>,
     trace: Option<&str>,
+    build_batch: Option<&ProfileBatch>,
+    build_trace: Option<&str>,
 ) -> Value {
     let id = run.id;
     let mut v = json!({
@@ -365,6 +380,10 @@ pub fn scenario_json(
         let summary = b.summary();
         profile_json(&summary, b, median.run_s * 1e9, median.steps, trace)
     });
+    let build_profile = build_batch.map(|b| {
+        let summary = b.summary();
+        profile_json(&summary, b, median.build_s * 1e9, 1, build_trace)
+    });
     let verdict = profile
         .as_ref()
         .and_then(|p| p["gpu"].as_array()?.first().map(verdict));
@@ -379,7 +398,7 @@ pub fn scenario_json(
         "steps_per_s": steps_per_s,
         "mcell_updates_per_s": steps_per_s * cells as f64 * 1e-6,
         "verdict": verdict,
-        "memory": memory_json(&median.memory, cells, median.steps),
+        "memory": memory_json(&median.memory, run.retention, cells, median.steps),
         "metrics": median.metrics.iter().map(|m| json!({
             "name": m.name,
             "measured": m.measured,
@@ -388,6 +407,7 @@ pub fn scenario_json(
             "status": status(m.status),
         })).collect::<Vec<_>>(),
         "profile": profile,
+        "build_profile": build_profile,
     });
     if let (Value::Object(v), Value::Object(f)) = (&mut v, fields) {
         v.extend(f);
@@ -848,14 +868,14 @@ fn passes_table(out: &mut String, s: &Value, base: Option<&Value>) {
     }
 }
 
-fn cpu_tree_block(out: &mut String, p: &Value) {
+fn cpu_tree_block(out: &mut String, p: &Value, title: &str) {
     let nodes = p["cpu_tree"].as_array().cloned().unwrap_or_default();
     if nodes.is_empty() {
         return;
     }
     let _ = writeln!(
         out,
-        "\nCPU call tree, per thread (share of run | total | self | calls), paths under {:.0}% folded:\n\n```text",
+        "\n{title}, per thread (share | total | self | calls), paths under {:.0}% folded:\n\n```text",
         TREE_MIN_SHARE * 100.0
     );
     let mut thread = "";
@@ -1058,18 +1078,35 @@ fn scenario_markdown(out: &mut String, s: &Value, base: Option<&Value>) {
             .as_u64()
             .filter(|&b| b > 0)
             .map_or(String::new(), |b| format!(" (profiler {})", byte_label(b)));
+        let gpu_peak_note = match (m["gpu_peak_bytes"].as_u64(), m["gpu_bytes"].as_u64()) {
+            (Some(peak), Some(live)) if peak > live => format!(" (peak {})", byte_label(peak)),
+            _ => String::new(),
+        };
         let per_cell = f(&m["gpu_bytes_per_cell"]).map_or(String::new(), |b| {
             format!(", {}/cell", byte_label(b.round() as u64))
         });
         let _ = writeln!(
             out,
-            "- memory: CPU peak {} building, {} running{profiler_note}, {} held at the end; GPU {} ({} reserved{per_cell})",
+            "- memory: CPU peak {} building, {} running{profiler_note}, {} held at the end; GPU {}{gpu_peak_note} ({} reserved{per_cell})",
             bytes("cpu_build_peak_bytes"),
             bytes("cpu_run_peak_bytes"),
             bytes("cpu_bytes"),
             bytes("gpu_bytes"),
             bytes("gpu_reserved_bytes"),
         );
+        if m["retention"].is_object() {
+            let cpu_d = m["retention"]["cpu_delta_bytes"].as_i64().unwrap_or(0);
+            let gpu_d = m["retention"]["gpu_delta_bytes"].as_i64().unwrap_or(0);
+            if cpu_d >= RETENTION_WARN_BYTES || gpu_d >= RETENTION_WARN_BYTES {
+                let _ = writeln!(
+                    out,
+                    "- **retention warning** (across {} reps): CPU {}, GPU {}",
+                    m["retention"]["reps"],
+                    byte_change_label(cpu_d),
+                    byte_change_label(gpu_d),
+                );
+            }
+        }
         if m["run_churn"].is_object() {
             let run_b = m["run_churn"]["bytes"].as_u64().unwrap_or(0);
             let run_a = m["run_churn"]["allocations"].as_u64().unwrap_or(0);
@@ -1091,14 +1128,23 @@ fn scenario_markdown(out: &mut String, s: &Value, base: Option<&Value>) {
                 byte_label(b_per_step.round() as u64),
             );
         }
-        for line in m["cpu_lines"].as_array().into_iter().flatten() {
-            let _ = writeln!(
-                out,
-                "  - {} {} {}",
-                line["bytes"].as_u64().map_or_else(dash, byte_label),
-                line["function"].as_str().unwrap_or("?"),
-                line["location"].as_str().unwrap_or(""),
-            );
+        if let Some(lines) = m["cpu_lines"].as_array() {
+            let has_loc = lines.iter().any(|l| l["location"].is_string());
+            for line in lines {
+                let _ = writeln!(
+                    out,
+                    "  - {} {} {}",
+                    line["bytes"].as_u64().map_or_else(dash, byte_label),
+                    line["function"].as_str().unwrap_or("?"),
+                    line["location"].as_str().unwrap_or(""),
+                );
+            }
+            if !lines.is_empty() && !has_loc {
+                let _ = writeln!(
+                    out,
+                    "  - *(no source line numbers — rebuild with `--profile profiling` for line numbers)*"
+                );
+            }
         }
     }
     let metrics: Vec<String> = s["metrics"]
@@ -1211,7 +1257,14 @@ fn scenario_markdown(out: &mut String, s: &Value, base: Option<&Value>) {
         comparison_table(out, s, b);
     }
     passes_table(out, s, base);
-    cpu_tree_block(out, p);
+    cpu_tree_block(out, p, "CPU call tree");
+    let bp = &s["build_profile"];
+    if bp.is_object() {
+        if let Some(t) = bp["trace"].as_str() {
+            let _ = writeln!(out, "\n- build trace: {t}");
+        }
+        cpu_tree_block(out, bp, "Build CPU call tree");
+    }
     memory_tables(out, s, base);
 }
 

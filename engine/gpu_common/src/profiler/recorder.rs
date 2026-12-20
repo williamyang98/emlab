@@ -46,6 +46,9 @@ impl Recorded {
         self.batch.append(later);
         lanes.retain(|l| self.batch.cpu_lanes.iter().all(|n| n.lane != l.lane));
         self.batch.cpu_lanes.extend(lanes);
+        self.batch
+            .memory_samples
+            .push(crate::memory::MemorySample::now());
     }
 }
 

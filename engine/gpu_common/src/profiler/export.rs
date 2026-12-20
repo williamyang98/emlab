@@ -18,6 +18,7 @@ use super::{IdleCause, ProfileBatch, SessionEdge, Utilisation};
 /// The CPU's process id; GPU device `d` is `GPU_PID_BASE + d`, sessions are `SESSION_PID`.
 const CPU_PID: u32 = 1;
 const SESSION_PID: u32 = 2;
+const MEMORY_PID: u32 = 3;
 const GPU_PID_BASE: u32 = 10;
 
 /// Appends `s` to `out` as a JSON string, quotes included.
@@ -85,6 +86,15 @@ impl Events {
         }
         self.out.push('}');
     }
+
+    /// A counter sample at `time_ns` (CPU clock). `args` is a JSON object body.
+    fn counter(&mut self, pid: u32, name: &str, time_ns: f64, args: &str) {
+        self.begin();
+        let ts = (time_ns - self.t0_ns) / 1e3;
+        let _ = write!(self.out, "{{\"ph\":\"C\",\"pid\":{pid},\"name\":");
+        json_str(&mut self.out, name);
+        let _ = write!(self.out, ",\"ts\":{ts:.3},\"args\":{{{args}}}}}");
+    }
 }
 
 /// Writes `batch` as Chrome Trace Event JSON.
@@ -110,6 +120,7 @@ pub fn chrome_trace(batch: &ProfileBatch) -> String {
         .chain(batch.waits.iter().map(|w| w.start_ns as f64))
         .chain(batch.submissions.iter().map(|s| s.cpu_submit_ns as f64))
         .chain(batch.sessions.iter().map(|s| s.at_ns as f64))
+        .chain(batch.memory_samples.iter().map(|m| m.time_ns as f64))
         .fold(f64::INFINITY, f64::min);
     let mut ev = Events {
         out: String::from("{\"displayTimeUnit\":\"ns\",\"traceEvents\":[\n"),
@@ -169,6 +180,27 @@ pub fn chrome_trace(batch: &ProfileBatch) -> String {
                     );
                 }
             }
+        }
+    }
+
+    // Memory counter tracks (CPU and GPU live MB over time).
+    if !batch.memory_samples.is_empty() {
+        ev.name_meta("process_name", MEMORY_PID, None, "Memory");
+        for m in &batch.memory_samples {
+            let cpu_mb = m.cpu_bytes as f64 * 1e-6;
+            let gpu_mb = m.gpu_bytes as f64 * 1e-6;
+            ev.counter(
+                MEMORY_PID,
+                "CPU live (MB)",
+                m.time_ns as f64,
+                &format!("\"MB\":{cpu_mb:.3}"),
+            );
+            ev.counter(
+                MEMORY_PID,
+                "GPU live (MB)",
+                m.time_ns as f64,
+                &format!("\"MB\":{gpu_mb:.3}"),
+            );
         }
     }
 
@@ -350,6 +382,11 @@ mod tests {
                     at_ns: 9_500,
                 },
             ],
+            memory_samples: vec![crate::memory::MemorySample {
+                time_ns: 2_500,
+                cpu_bytes: 12_500_000,
+                gpu_bytes: 48_000_000,
+            }],
             ..Default::default()
         };
         let json = chrome_trace(&batch);
@@ -375,6 +412,14 @@ mod tests {
             "{json}"
         );
         assert!(json.contains("main \\\"thread\\\""), "{json}");
+        assert!(
+            json.contains("\"ph\":\"C\",\"pid\":3,\"name\":\"CPU live (MB)\",\"ts\":2.000,\"args\":{\"MB\":12.500}"),
+            "{json}"
+        );
+        assert!(
+            json.contains("\"ph\":\"C\",\"pid\":3,\"name\":\"GPU live (MB)\",\"ts\":2.000,\"args\":{\"MB\":48.000}"),
+            "{json}"
+        );
         let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
         assert!(parsed["traceEvents"].as_array().unwrap().len() > 8);
     }
