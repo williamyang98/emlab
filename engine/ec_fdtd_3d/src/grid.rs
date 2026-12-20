@@ -48,12 +48,9 @@ pub struct FieldData {
     pub voltage: Vector3<NdGpuArray<f32, 3>>,
     /// Yee face magnetic currents (`Ix`, `Iy`, `Iz`).
     pub current: Vector3<NdGpuArray<f32, 3>>,
-    /// Equivalent-circuit edge resistances (`Rx`, `Ry`, `Rz`).
-    pub resistance: Vector3<NdGpuArray<f32, 3>>,
-    /// Equivalent-circuit edge capacitances (`Cx`, `Cy`, `Cz`).
-    pub capacitance: Vector3<NdGpuArray<f32, 3>>,
-    /// Equivalent-circuit face inductances (`Lx`, `Ly`, `Lz`).
-    pub inductance: Vector3<NdGpuArray<f32, 3>>,
+    /// Lazily materialized equivalent-circuit buffers (`R`, `C`, `L`), `None` after baking unless
+    /// runtime `write_data` mutated R/C/L.
+    pub rlc: Option<RlcBuffers>,
     /// Interleaved baked voltage update/damping coefficients (`(alpha, beta)`).
     pub alpha_beta: Vector3<NdGpuArray<[f32; 2], 3>>,
     /// Baked current update coefficients (`phi`).
@@ -99,9 +96,7 @@ impl FieldData {
             grid_lines: grid.grid_lines.as_vec_ref().map(|x| x.clone()),
             voltage: grid.voltage.clone(),
             current: grid.current.clone(),
-            resistance: grid.bake_resistance.clone(),
-            capacitance: grid.bake_capacitance.clone(),
-            inductance: grid.bake_inductance.clone(),
+            rlc: grid.bake_rlc.clone(),
             alpha_beta: grid.bake_alpha_beta.clone(),
             phi: grid.bake_phi.clone(),
             epsilon_r: grid.epsilon_r.gpu.clone(),
@@ -123,8 +118,9 @@ impl FieldData {
         (self.current_step() as f64) * self.dt
     }
 
-    /// Returns the underlying GPU buffer slice and element stride/offset for any [`FieldTarget`].
-    pub fn target_slice(&self, target: FieldTarget) -> FieldSliceRef<'_> {
+    /// Returns the underlying GPU buffer slice and element stride/offset for `target`, or `None`
+    /// if `target` is a discarded R/C/L bake buffer (`Resistance`, `Capacitance`, `Inductance`).
+    pub fn try_target_slice(&self, target: FieldTarget) -> Option<FieldSliceRef<'_>> {
         fn plain(a: &NdGpuArray<f32, 3>) -> FieldSliceRef<'_> {
             FieldSliceRef {
                 data: &a.data,
@@ -146,23 +142,39 @@ impl FieldData {
             }
         }
         match target {
-            FieldTarget::Voltage(axis) => plain(self.voltage.get_axis(axis)),
-            FieldTarget::Current(axis) => plain(self.current.get_axis(axis)),
-            FieldTarget::Resistance(axis) => plain(self.resistance.get_axis(axis)),
-            FieldTarget::Capacitance(axis) => plain(self.capacitance.get_axis(axis)),
-            FieldTarget::Inductance(axis) => plain(self.inductance.get_axis(axis)),
-            FieldTarget::Alpha(axis) => ab(self.alpha_beta.get_axis(axis), 0),
-            FieldTarget::Beta(axis) => ab(self.alpha_beta.get_axis(axis), 1),
-            FieldTarget::Phi(axis) => plain(self.phi.get_axis(axis)),
-            FieldTarget::EpsilonR => plain(&self.epsilon_r),
-            FieldTarget::SigmaK => plain(&self.sigma_k),
-            FieldTarget::MuR => plain(&self.mu_r),
+            FieldTarget::Voltage(axis) => Some(plain(self.voltage.get_axis(axis))),
+            FieldTarget::Current(axis) => Some(plain(self.current.get_axis(axis))),
+            FieldTarget::Resistance(axis) => {
+                self.rlc.as_ref().map(|r| plain(r.resistance.get_axis(axis)))
+            }
+            FieldTarget::Capacitance(axis) => {
+                self.rlc.as_ref().map(|r| plain(r.capacitance.get_axis(axis)))
+            }
+            FieldTarget::Inductance(axis) => {
+                self.rlc.as_ref().map(|r| plain(r.inductance.get_axis(axis)))
+            }
+            FieldTarget::Alpha(axis) => Some(ab(self.alpha_beta.get_axis(axis), 0)),
+            FieldTarget::Beta(axis) => Some(ab(self.alpha_beta.get_axis(axis), 1)),
+            FieldTarget::Phi(axis) => Some(plain(self.phi.get_axis(axis))),
+            FieldTarget::EpsilonR => Some(plain(&self.epsilon_r)),
+            FieldTarget::SigmaK => Some(plain(&self.sigma_k)),
+            FieldTarget::MuR => Some(plain(&self.mu_r)),
         }
     }
 
     /// Returns the `(x, y, z)` element dimensions of `target`.
     pub fn target_shape(&self, target: FieldTarget) -> Vector3<usize> {
-        Vector3::from_ndarray_shape(&self.target_slice(target).shape)
+        match target {
+            FieldTarget::Voltage(axis)
+            | FieldTarget::Resistance(axis)
+            | FieldTarget::Capacitance(axis)
+            | FieldTarget::Alpha(axis)
+            | FieldTarget::Beta(axis) => axis.edge_shape(self.grid_size),
+            FieldTarget::Current(axis)
+            | FieldTarget::Inductance(axis)
+            | FieldTarget::Phi(axis) => axis.face_shape(self.grid_size),
+            FieldTarget::EpsilonR | FieldTarget::SigmaK | FieldTarget::MuR => self.grid_size,
+        }
     }
 
     /// Renders this simulation's live GPU fields into `target` (`&RenderTarget` or
@@ -210,6 +222,65 @@ pub struct FieldSliceRef<'a> {
     pub elem_offset: u32,
 }
 
+/// Intermediate equivalent-circuit GPU buffers (`R`, `C`, `L`). Allocated temporarily during
+/// material baking and discarded afterward to save ~25–30% VRAM; re-materialized on demand if
+/// `Simulation::read_data` or `Simulation::write_data` accesses `Resistance`/`Capacitance`/`Inductance`.
+#[derive(Clone, Debug)]
+pub struct RlcBuffers {
+    pub resistance: Vector3<NdGpuArray<f32, 3>>,
+    pub capacitance: Vector3<NdGpuArray<f32, 3>>,
+    pub inductance: Vector3<NdGpuArray<f32, 3>>,
+}
+
+impl RlcBuffers {
+    pub fn new(device: wgpu::Device, size: Vector3<usize>) -> Self {
+        let create_edge = |label: &str| {
+            Vector3::from_axes(|axis| {
+                NdGpuArray::<f32, 3>::new(
+                    device.clone(),
+                    axis.edge_shape(size).into_ndarray_shape(),
+                    Some(&format!("{label}_{}", axis.label())),
+                    None,
+                    None,
+                )
+            })
+        };
+        let create_face = |label: &str| {
+            Vector3::from_axes(|axis| {
+                NdGpuArray::<f32, 3>::new(
+                    device.clone(),
+                    axis.face_shape(size).into_ndarray_shape(),
+                    Some(&format!("{label}_{}", axis.label())),
+                    None,
+                    None,
+                )
+            })
+        };
+        Self {
+            resistance: create_edge("bake_resistance"),
+            capacitance: create_edge("bake_capacitance"),
+            inductance: create_face("bake_inductance"),
+        }
+    }
+
+    pub fn slice_for(&self, target: FieldTarget) -> Option<FieldSliceRef<'_>> {
+        let a = match target {
+            FieldTarget::Resistance(axis) => self.resistance.get_axis(axis),
+            FieldTarget::Capacitance(axis) => self.capacitance.get_axis(axis),
+            FieldTarget::Inductance(axis) => self.inductance.get_axis(axis),
+            _ => return None,
+        };
+        Some(FieldSliceRef {
+            data: &a.data,
+            offset: a.offset,
+            size: a.size,
+            shape: a.shape,
+            elem_stride: 1,
+            elem_offset: 0,
+        })
+    }
+}
+
 /// GPU-allocated staggered Yee FDTD grid holding dynamic fields, CPML auxiliary fields, and
 /// baked equivalent-circuit parameters.
 #[derive(Clone)]
@@ -234,12 +305,8 @@ pub struct Grid {
     pub psi_i: Vector3<NdGpuArray<CpmlPsi, 3>>,
     pub cpml_e: Vector3<NdGpuArrayBinding<CpmlCoefficients, 1>>,
     pub cpml_m: Vector3<NdGpuArrayBinding<CpmlCoefficients, 1>>,
-    /// VRAM-only baked equivalent-circuit edge resistances (`Rx`, `Ry`, `Rz`).
-    pub bake_resistance: Vector3<NdGpuArray<f32, 3>>,
-    /// VRAM-only baked equivalent-circuit edge capacitances (`Cx`, `Cy`, `Cz`).
-    pub bake_capacitance: Vector3<NdGpuArray<f32, 3>>,
-    /// VRAM-only baked equivalent-circuit face inductances (`Lx`, `Ly`, `Lz`).
-    pub bake_inductance: Vector3<NdGpuArray<f32, 3>>,
+    /// Lazily materialized R/C/L buffers (`None` after initial baking to save VRAM).
+    pub bake_rlc: Option<RlcBuffers>,
     /// VRAM-only interleaved baked voltage update/damping coefficients (`(alpha, beta)`).
     pub bake_alpha_beta: Vector3<NdGpuArray<[f32; 2], 3>>,
     /// VRAM-only baked current update coefficients (`phi`).
@@ -287,28 +354,6 @@ impl Grid {
                 None,
             );
             Vector3 { x, y, z }
-        };
-        let create_standalone_edge_arrays = |label: String| {
-            Vector3::from_axes(|axis| {
-                NdGpuArray::<f32, 3>::new(
-                    device.clone(),
-                    axis.edge_shape(size).into_ndarray_shape(),
-                    Some(&format!("{label}_{}", axis.label())),
-                    None,
-                    None,
-                )
-            })
-        };
-        let create_standalone_face_arrays = |label: String| {
-            Vector3::from_axes(|axis| {
-                NdGpuArray::<f32, 3>::new(
-                    device.clone(),
-                    axis.face_shape(size).into_ndarray_shape(),
-                    Some(&format!("{label}_{}", axis.label())),
-                    None,
-                    None,
-                )
-            })
         };
 
         let grid_spacing = Vector3::from_axes(|axis| {
@@ -367,9 +412,7 @@ impl Grid {
             psi_i: create_face_psi_arrays("psi_i"),
             cpml_e,
             cpml_m,
-            bake_resistance: create_standalone_edge_arrays("bake_resistance".to_owned()),
-            bake_capacitance: create_standalone_edge_arrays("bake_capacitance".to_owned()),
-            bake_inductance: create_standalone_face_arrays("bake_inductance".to_owned()),
+            bake_rlc: None,
             bake_alpha_beta: {
                 let [x, y, z] = NdGpuArray::<[f32; 2], 3>::new_packed(
                     device.clone(),
@@ -441,9 +484,27 @@ impl Grid {
         match target {
             FieldTarget::Voltage(axis) => self.voltage.get_axis(axis),
             FieldTarget::Current(axis) => self.current.get_axis(axis),
-            FieldTarget::Resistance(axis) => self.bake_resistance.get_axis(axis),
-            FieldTarget::Capacitance(axis) => self.bake_capacitance.get_axis(axis),
-            FieldTarget::Inductance(axis) => self.bake_inductance.get_axis(axis),
+            FieldTarget::Resistance(axis) => {
+                self.bake_rlc
+                    .as_ref()
+                    .expect("R/C/L buffers must be materialized before writing")
+                    .resistance
+                    .get_axis(axis)
+            }
+            FieldTarget::Capacitance(axis) => {
+                self.bake_rlc
+                    .as_ref()
+                    .expect("R/C/L buffers must be materialized before writing")
+                    .capacitance
+                    .get_axis(axis)
+            }
+            FieldTarget::Inductance(axis) => {
+                self.bake_rlc
+                    .as_ref()
+                    .expect("R/C/L buffers must be materialized before writing")
+                    .inductance
+                    .get_axis(axis)
+            }
             FieldTarget::Alpha(_) | FieldTarget::Beta(_) => {
                 unreachable!("Alpha/Beta are read-only interleaved coefficients; use FieldData::target_slice")
             }

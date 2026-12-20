@@ -14,7 +14,7 @@ use crate::{
         FarFieldId, LinePortId, LinePortSpec, LumpedPortSpec, PortId, ProbeId, ScaledProbeSpec,
         SourceId, next_id,
     },
-    grid::{AIR_EPSILON_R, DEFAULT_COURANT_NUMBER, Grid, VACUUM_MU_R},
+    grid::{AIR_EPSILON_R, DEFAULT_COURANT_NUMBER, Grid, RlcBuffers, VACUUM_MU_R},
     lumped::{CompiledLumpedData, LumpedElement, LumpedInductorGpuState, PecSheet, voltage_edge_shape},
     shaders::{
         kernel_apply_current_source::{
@@ -646,6 +646,7 @@ impl Engine {
         self.params_bake_rlc.cpu.max_resistance = MAX_RESISTANCE;
         self.params_bake_rlc.stage_write(stream)?;
 
+        let rlc = RlcBuffers::new(self.device.clone(), grid.size);
         stream.with_encoder(|encoder| {
             self.kernel_bake_rlc.create_pass(
                 encoder,
@@ -653,9 +654,9 @@ impl Engine {
                 &grid.epsilon_r.gpu,
                 &grid.sigma_k.gpu,
                 &grid.mu_r.gpu,
-                &grid.bake_resistance.as_vec_ref(),
-                &grid.bake_capacitance.as_vec_ref(),
-                &grid.bake_inductance.as_vec_ref(),
+                &rlc.resistance.as_vec_ref(),
+                &rlc.capacitance.as_vec_ref(),
+                &rlc.inductance.as_vec_ref(),
                 &self.params_bake_rlc,
             );
         });
@@ -692,8 +693,8 @@ impl Engine {
                         encoder,
                         params,
                         &overrides_buffer,
-                        grid.bake_resistance.get_axis(axis),
-                        grid.bake_capacitance.get_axis(axis),
+                        rlc.resistance.get_axis(axis),
+                        rlc.capacitance.get_axis(axis),
                     );
                 });
             }
@@ -725,20 +726,83 @@ impl Engine {
         stream.with_encoder(|encoder| {
             self.kernel_bake_alpha_beta.create_pass(
                 encoder,
-                &grid.bake_resistance.as_vec_ref(),
-                &grid.bake_capacitance.as_vec_ref(),
+                &rlc.resistance.as_vec_ref(),
+                &rlc.capacitance.as_vec_ref(),
                 &grid.bake_alpha_beta.as_vec_ref(),
                 &self.params_bake_alpha_beta,
             );
             self.kernel_bake_phi.create_pass(
                 encoder,
-                &grid.bake_inductance.as_vec_ref(),
+                &rlc.inductance.as_vec_ref(),
                 &grid.bake_phi.as_vec_ref(),
                 &self.params_bake_phi,
             );
         });
+        // Drop temporary R/C/L buffers once alpha_beta and phi are baked; they can be
+        // re-materialized on demand via `encode_materialize_rlc`.
+        grid.bake_rlc = None;
 
         Ok(())
+    }
+
+    /// Re-allocates and bakes `R`, `C`, `L` on `stream` from `grid`'s cell materials, PEC sheets,
+    /// and lumped elements (used on demand by `Simulation::read_data` / `write_data`).
+    pub(crate) fn encode_materialize_rlc(
+        &self,
+        stream: &GpuStream,
+        grid: &Grid,
+        pec_sheets: &[PecSheet],
+        lumped_elements: &[LumpedElement],
+    ) -> FdtdResult<RlcBuffers> {
+        let rlc = RlcBuffers::new(self.device.clone(), grid.size);
+        stream.with_encoder(|encoder| {
+            self.kernel_bake_rlc.create_pass(
+                encoder,
+                &grid.grid_spacing.as_vec_ref(),
+                &grid.epsilon_r.gpu,
+                &grid.sigma_k.gpu,
+                &grid.mu_r.gpu,
+                &rlc.resistance.as_vec_ref(),
+                &rlc.capacitance.as_vec_ref(),
+                &rlc.inductance.as_vec_ref(),
+                &self.params_bake_rlc,
+            );
+        });
+
+        if !pec_sheets.is_empty() || !lumped_elements.is_empty() {
+            let compiled = CompiledLumpedData::compile(
+                grid.size,
+                grid.dt_f32(),
+                pec_sheets,
+                lumped_elements,
+            )?;
+            let queue = stream.queue().clone();
+            for axis in Axis3D::ALL {
+                let overrides = compiled.edge_overrides.get_axis(axis);
+                if overrides.is_empty() {
+                    continue;
+                }
+                let bytes: &[u8] = bytemuck::cast_slice(overrides);
+                let overrides_buffer = self.device.tracked_buffer(&wgpu::BufferDescriptor {
+                    label: Some(&format!("edge_overrides:{axis:?}")),
+                    size: bytes.len() as wgpu::BufferAddress,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                queue.write_buffer(&overrides_buffer, 0, bytes);
+
+                stream.with_encoder(|encoder| {
+                    self.kernel_apply_edge_overrides.create_pass(
+                        encoder,
+                        self.params_edge_overrides.get_axis(axis),
+                        &overrides_buffer,
+                        rlc.resistance.get_axis(axis),
+                        rlc.capacitance.get_axis(axis),
+                    );
+                });
+            }
+        }
+        Ok(rlc)
     }
 
     /// Re-bakes `alpha` and `beta` for a single edge axis on `stream` after runtime `R` or `C`
@@ -749,12 +813,16 @@ impl Engine {
         grid: &Grid,
         axis: Axis3D,
     ) {
+        let rlc = grid
+            .bake_rlc
+            .as_ref()
+            .expect("R/C/L buffers must be materialized before rebaking");
         stream.with_encoder(|encoder| {
             self.kernel_bake_alpha_beta.create_axis_pass(
                 encoder,
                 axis,
-                grid.bake_resistance.get_axis(axis),
-                grid.bake_capacitance.get_axis(axis),
+                rlc.resistance.get_axis(axis),
+                rlc.capacitance.get_axis(axis),
                 grid.bake_alpha_beta.get_axis(axis),
                 &self.params_bake_alpha_beta,
             );
@@ -763,10 +831,14 @@ impl Engine {
 
     /// Re-bakes `phi` on `stream` after runtime `L` mutation via `write_data`.
     pub(crate) fn encode_rebake_phi(&self, stream: &GpuStream, grid: &Grid) {
+        let rlc = grid
+            .bake_rlc
+            .as_ref()
+            .expect("R/C/L buffers must be materialized before rebaking");
         stream.with_encoder(|encoder| {
             self.kernel_bake_phi.create_pass(
                 encoder,
-                &grid.bake_inductance.as_vec_ref(),
+                &rlc.inductance.as_vec_ref(),
                 &grid.bake_phi.as_vec_ref(),
                 &self.params_bake_phi,
             );

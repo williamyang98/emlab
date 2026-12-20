@@ -30,7 +30,7 @@ use crate::{
     render::{FieldRenderShader, ReadSpec, RenderView, WriteSpec},
     runner::{DiscreteScene, Engine, GpuCurrentSource, SourceHandle, SourceSpec, StepBindGroups},
     shaders::kernel_write_subvolume::WriteParams,
-    streamer::{StreamChannelSpec, encode_read_channel},
+    streamer::StreamChannelSpec,
 };
 
 /// Stream-ordered 3D EC-FDTD runtime simulation created by
@@ -484,6 +484,20 @@ impl Simulation {
         if !spec.field.is_writable() {
             return Err(FdtdError::ReadOnlyField(spec.field));
         }
+        if matches!(
+            spec.field,
+            FieldTarget::Resistance(_) | FieldTarget::Capacitance(_) | FieldTarget::Inductance(_)
+        ) && self.grid.bake_rlc.is_none()
+        {
+            let rlc = self.engine.encode_materialize_rlc(
+                &self.stream,
+                &self.grid,
+                &self.pec_sheets,
+                &self.lumped_elements,
+            )?;
+            self.field_data.rlc = Some(rlc.clone());
+            self.grid.bake_rlc = Some(rlc);
+        }
         let target = self.grid.target_array(spec.field);
         let dst = Vector3::from_ndarray_shape(&target.shape);
         let offset = spec.offset;
@@ -615,12 +629,30 @@ impl Simulation {
                 field_shape,
             )?
         };
-        encode_read_channel(
-            &self.stream,
-            &self.engine.kernel_extract_subvolume,
-            &self.field_data,
-            &channel,
-        )
+        if let Some(src) = self.field_data.try_target_slice(spec.field) {
+            crate::streamer::encode_read_slice(
+                &self.stream,
+                &self.engine.kernel_extract_subvolume,
+                src,
+                &channel,
+            )
+        } else {
+            let rlc = self.engine.encode_materialize_rlc(
+                &self.stream,
+                &self.grid,
+                &self.pec_sheets,
+                &self.lumped_elements,
+            )?;
+            let src = rlc
+                .slice_for(spec.field)
+                .expect("R/C/L target must exist in materialized RlcBuffers");
+            crate::streamer::encode_read_slice(
+                &self.stream,
+                &self.engine.kernel_extract_subvolume,
+                src,
+                &channel,
+            )
+        }
     }
 
     /// Stream-ordered GPU render into `target` (`&RenderTarget` or

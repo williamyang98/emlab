@@ -92,7 +92,8 @@ async fn gpu_vram_fields_write_and_gpu_reset_zeroes_every_component() {
 
     let fd = sim.field_data();
     for &(target, base) in &targets {
-        let shape = fd.target_slice(target).shape;
+        let s = fd.target_shape(target);
+        let shape = [s.z, s.y, s.x];
         let mut arr = Array3::<f32>::zeros(shape);
         fill_array3(&mut arr, base);
         sim.write_data(&arr, WriteSpec::full(target)).unwrap();

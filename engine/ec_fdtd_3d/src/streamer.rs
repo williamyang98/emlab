@@ -338,15 +338,14 @@ impl ReadbackDecoder for StreamFrameDecoder {
     }
 }
 
-/// Encodes a pooled GPU-to-CPU extraction of any [`StreamChannelSpec`] from [`FieldData`]
-/// directly onto `stream`.
-pub fn encode_read_channel(
+/// Encodes a pooled GPU-to-CPU extraction of any [`StreamChannelSpec`] from a borrowed
+/// [`FieldSliceRef`] directly onto `stream`.
+pub fn encode_read_slice(
     stream: &GpuStream,
     kernel: &KernelExtractSubvolume,
-    field_data: &FieldData,
+    src: crate::grid::FieldSliceRef<'_>,
     spec: &StreamChannelSpec,
 ) -> FdtdResult<GpuReadback<ArrayD<f32>>> {
-    let src = field_data.target_slice(spec.field);
     let field_shape = Vector3::from_ndarray_shape(&src.shape);
     spec.validate(field_shape)?;
     let num_elements = spec.num_elements();
@@ -386,6 +385,23 @@ pub fn encode_read_channel(
         });
         Ok(stream.read_buffer(&gpu_dst, 0, byte_len, decoder)?)
     }
+}
+
+/// Encodes a pooled GPU-to-CPU extraction of any [`StreamChannelSpec`] from [`FieldData`]
+/// directly onto `stream`.
+pub fn encode_read_channel(
+    stream: &GpuStream,
+    kernel: &KernelExtractSubvolume,
+    field_data: &FieldData,
+    spec: &StreamChannelSpec,
+) -> FdtdResult<GpuReadback<ArrayD<f32>>> {
+    let src = field_data.try_target_slice(spec.field).ok_or_else(|| {
+        FdtdError::InvalidRange(format!(
+            "{:?} buffers are discarded after baking; use Simulation::read_data",
+            spec.field
+        ))
+    })?;
+    encode_read_slice(stream, kernel, src, spec)
 }
 
 struct RegisteredChannel {
@@ -522,7 +538,12 @@ impl FieldStreamer {
             Some(wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST),
             None,
         );
-        let src = self.field_data.target_slice(spec.field);
+        let src = self.field_data.try_target_slice(spec.field).ok_or_else(|| {
+            FdtdError::InvalidRange(format!(
+                "{:?} buffers are discarded after baking and cannot be streamed directly",
+                spec.field
+            ))
+        })?;
         params.cpu =
             spec.to_extract_params(field_shape, dst_offset as u32, src.elem_stride, src.elem_offset);
         params.stage_write(&self.stream)?;
@@ -588,7 +609,10 @@ impl FieldStreamer {
         for ch in &mut self.channels {
             let field_shape = self.field_data.target_shape(ch.spec.field);
             ch.spec.validate(field_shape)?;
-            let src = self.field_data.target_slice(ch.spec.field);
+            let src = self
+                .field_data
+                .try_target_slice(ch.spec.field)
+                .expect("validated channel target");
             let desired = ch.spec.to_extract_params(
                 field_shape,
                 ch.dst_offset as u32,
@@ -615,13 +639,19 @@ impl FieldStreamer {
         };
 
         let single_full = self.channels.len() == 1
-            && self.field_data.target_slice(self.channels[0].spec.field).elem_stride == 1
+            && self
+                .field_data
+                .try_target_slice(self.channels[0].spec.field)
+                .is_some_and(|s| s.elem_stride == 1)
             && self.channels[0]
                 .spec
                 .is_full_contiguous(self.field_data.target_shape(self.channels[0].spec.field));
 
         let readback = if single_full {
-            let src = self.field_data.target_slice(self.channels[0].spec.field);
+            let src = self
+                .field_data
+                .try_target_slice(self.channels[0].spec.field)
+                .expect("validated channel target");
             self.stream.read_buffer(src.data, src.offset, byte_len, decoder)?
         } else {
             self.ensure_gpu_scratch(byte_len);
@@ -630,7 +660,10 @@ impl FieldStreamer {
                 .channels
                 .iter()
                 .map(|ch| {
-                    let src = self.field_data.target_slice(ch.spec.field);
+                    let src = self
+                        .field_data
+                        .try_target_slice(ch.spec.field)
+                        .expect("validated channel target");
                     let bg = self.kernel.create_bind_group(
                         &ch.params,
                         src.data,
