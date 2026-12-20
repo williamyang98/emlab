@@ -73,9 +73,7 @@ async fn gpu_profiled_steps_report_every_kernel_in_order() {
             .count()
     };
     for kernel in ["kernel_update_voltage", "kernel_update_current"] {
-        for axis in ["X", "Y", "Z"] {
-            assert_eq!(count(&format!("{kernel}:{axis}:compute_pass")), STEPS);
-        }
+        assert_eq!(count(&format!("{kernel}:compute_pass")), STEPS);
     }
     assert_eq!(count("kernel_apply_current_source:compute_pass"), STEPS);
 
@@ -94,8 +92,8 @@ async fn gpu_profiled_steps_report_every_kernel_in_order() {
         let order: Vec<&str> = passes.iter().map(|p| &*p.label).collect();
         let at = |label: &str| order.iter().position(|l| *l == label).unwrap();
         let source = at("kernel_apply_current_source:compute_pass");
-        assert!(at("kernel_update_voltage:Z:compute_pass") < source);
-        assert!(source < at("kernel_update_current:X:compute_pass"));
+        assert!(at("kernel_update_voltage:compute_pass") < source);
+        assert!(source < at("kernel_update_current:compute_pass"));
         assert!(passes.iter().all(|p| p.cpu_begin_ns.is_some()));
     }
 

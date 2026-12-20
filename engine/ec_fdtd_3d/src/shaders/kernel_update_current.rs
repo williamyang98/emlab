@@ -25,8 +25,8 @@ const _: () = {
 pub struct KernelUpdateCurrent {
     pub device: wgpu::Device,
     pub label: String,
-    /// Per-axis compute pass labels, built once so encoding a step allocates nothing.
-    pass_labels: [String; 3],
+    /// Compute pass label, built once so encoding a step allocates nothing.
+    pass_label: String,
     pub workgroup_size: Vector3<usize>,
     pub shader_source: Cow<'static, str>,
     pub shader_module: wgpu::ShaderModule,
@@ -87,7 +87,7 @@ impl KernelUpdateCurrent {
         Self {
             device,
             label: label.to_owned(),
-            pass_labels: Axis3D::ALL.map(|axis| format!("{label}:{axis:?}:compute_pass")),
+            pass_label: format!("{label}:compute_pass"),
             workgroup_size,
             shader_source,
             shader_module,
@@ -161,6 +161,10 @@ impl KernelUpdateCurrent {
         let ny = size.y;
         let nz = size.z;
 
+        let mut compute_pass = gpu_common::profiler::begin_compute_pass(
+            command_encoder,
+            Some(&self.pass_label),
+        );
         for axis in Axis3D::ALL {
             let [dim_z, dim_y, dim_x] = match axis {
                 Axis3D::X => [nz, ny, nx + 1],
@@ -172,10 +176,6 @@ impl KernelUpdateCurrent {
                 y: (dim_y as f32 / self.workgroup_size.y as f32).ceil() as u32,
                 z: (dim_z as f32 / self.workgroup_size.z as f32).ceil() as u32,
             };
-            let mut compute_pass = gpu_common::profiler::begin_compute_pass(
-                command_encoder,
-                Some(&self.pass_labels[axis as usize]),
-            );
             compute_pass.set_pipeline(self.pipelines.get_axis(axis));
             compute_pass.set_bind_group(0, bind_groups.get_axis(axis), &[]);
             compute_pass.dispatch_workgroups(dispatch_size.x, dispatch_size.y, dispatch_size.z);

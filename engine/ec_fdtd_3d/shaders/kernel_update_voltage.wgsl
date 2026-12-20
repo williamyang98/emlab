@@ -56,24 +56,21 @@ fn apply_cpml_voltage(
     c_next: CpmlCoefficients,
     c_prev: CpmlCoefficients,
 ) {
-    var psi = psi_v[idx];
     var psi_next = 0.0;
     var psi_prev = 0.0;
-    var write_psi = false;
 
-    // @equation(5.3.13), @equation(5.3.15), @equation(5.3.17)
-    if (c_next.a != 0.0) {
-        psi_next = c_next.b * psi.next + c_next.a * d_next;
-        psi.next = psi_next;
-        write_psi = true;
-    }
-    // @equation(5.3.14), @equation(5.3.16), @equation(5.3.18)
-    if (c_prev.a != 0.0) {
-        psi_prev = c_prev.b * psi.prev + c_prev.a * d_prev;
-        psi.prev = psi_prev;
-        write_psi = true;
-    }
-    if (write_psi) {
+    if (c_next.a != 0.0 || c_prev.a != 0.0) {
+        var psi = psi_v[idx];
+        // @equation(5.3.13), @equation(5.3.15), @equation(5.3.17)
+        if (c_next.a != 0.0) {
+            psi_next = c_next.b * psi.next + c_next.a * d_next;
+            psi.next = psi_next;
+        }
+        // @equation(5.3.14), @equation(5.3.16), @equation(5.3.18)
+        if (c_prev.a != 0.0) {
+            psi_prev = c_prev.b * psi.prev + c_prev.a * d_prev;
+            psi.prev = psi_prev;
+        }
         psi_v[idx] = psi;
     }
 
