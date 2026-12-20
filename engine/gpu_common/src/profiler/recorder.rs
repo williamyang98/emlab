@@ -58,6 +58,7 @@ impl Recorder {
         let thread = thread::Builder::new()
             .name("profiler collector".into())
             .spawn(move || {
+                scope::scope!("profiler::Recorder");
                 let mut recorded = Recorded::default();
                 while !flag.load(Ordering::Relaxed) {
                     recorded.collect();
@@ -75,6 +76,7 @@ impl Recorder {
     /// Waits for the GPU to finish what was submitted (up to 5 s) and returns everything
     /// recorded. End the session, or turn recording off, first.
     pub fn finish(mut self) -> ProfileBatch {
+        scope::scope!("profiler::Recorder");
         let mut recorded = self.stop_thread().unwrap_or_default();
         let deadline = Instant::now() + FINISH_LIMIT;
         loop {

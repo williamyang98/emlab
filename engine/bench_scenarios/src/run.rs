@@ -2,6 +2,7 @@
 //! scenario's report and profiled as one session.
 
 use std::{
+    collections::HashMap,
     panic::{AssertUnwindSafe, catch_unwind},
     time::Instant,
 };
@@ -9,10 +10,29 @@ use std::{
 use ec_fdtd_scenarios::{ScenarioId, StopRule};
 use gpu_common::{
     GpuContext,
-    memory::MemorySnapshot,
+    memory::{MemoryKind, MemorySnapshot},
     profiler::{self, ProfileBatch, Recorder},
 };
+use mem_track::ScopeUsage;
 use sim_report::{MetricCheck, MetricStatus};
+
+/// Cumulative CPU allocations made by one scope during a phase (including freed blocks).
+#[derive(Clone, Debug, Default)]
+pub struct ScopeChurn {
+    pub scope: String,
+    pub location: Option<String>,
+    pub bytes: u64,
+    pub allocations: u64,
+}
+
+/// Cumulative CPU allocation churn during one phase (excluding profiler/memory-tracking overhead).
+#[derive(Clone, Debug, Default)]
+pub struct PhaseChurn {
+    pub bytes: u64,
+    pub allocations: u64,
+    /// Per-scope churn, largest `bytes` first.
+    pub by_scope: Vec<ScopeChurn>,
+}
 
 /// The memory of one repetition, not counting what the program held before it.
 #[derive(Clone, Debug)]
@@ -23,9 +43,75 @@ pub struct RepMemory {
     pub run_peak_bytes: u64,
     /// CPU memory still held by the simulation at the end of the run.
     pub cpu_bytes: u64,
+    /// Live CPU bytes held by profiler/tracking scopes at the end of the run.
+    pub profiler_cpu_bytes: u64,
+    /// Peak CPU bytes held by profiler/tracking scopes during the run.
+    pub profiler_cpu_peak_bytes: u64,
+    /// Snapshot right after `build()`, before run peaks are reset.
+    pub build_end: MemorySnapshot,
+    /// Cumulative solver CPU allocation churn during `build()`.
+    pub build_churn: PhaseChurn,
+    /// Cumulative solver CPU allocation churn during `run()`.
+    pub run_churn: PhaseChurn,
     /// Everything at the end of the run, before the simulation is dropped. The peaks by scope are
     /// those of the run.
     pub end: MemorySnapshot,
+}
+
+/// Whether `scope_path` belongs to the profiler or memory tracker itself rather than the solver.
+pub fn is_overhead_scope(scope_path: &str) -> bool {
+    scope_path.starts_with("profiler::")
+        || scope_path.starts_with("mem_track::")
+        || scope_path.starts_with("MemorySnapshot::")
+}
+
+fn source_line(file: &str, line: u32) -> String {
+    let file = file.replace('\\', "/");
+    let file = file
+        .strip_prefix("engine/")
+        .or_else(|| Some(file.rsplit_once("/engine/")?.1))
+        .unwrap_or(&file);
+    format!("{file}:{line}")
+}
+
+/// Diffs two `mem_track::snapshot()` readings to measure cumulative allocations made in between,
+/// excluding profiler and memory-tracking overhead scopes.
+fn phase_churn(before: &[ScopeUsage], after: &[ScopeUsage]) -> PhaseChurn {
+    let prev: HashMap<scope::ScopeId, (u64, u64)> = before
+        .iter()
+        .map(|u| (u.scope, (u.total_bytes, u.total_allocations)))
+        .collect();
+    let mut total_bytes = 0u64;
+    let mut total_allocations = 0u64;
+    let mut by_scope = Vec::new();
+    for u in after {
+        let (b0, a0) = prev.get(&u.scope).copied().unwrap_or((0, 0));
+        let bytes = u.total_bytes.saturating_sub(b0);
+        let allocations = u.total_allocations.saturating_sub(a0);
+        if bytes == 0 && allocations == 0 {
+            continue;
+        }
+        let path = scope::path(u.scope);
+        if is_overhead_scope(&path) {
+            continue;
+        }
+        total_bytes += bytes;
+        total_allocations += allocations;
+        by_scope.push(ScopeChurn {
+            scope: path,
+            location: scope::info(u.scope)
+                .location
+                .map(|l| source_line(l.file(), l.line())),
+            bytes,
+            allocations,
+        });
+    }
+    by_scope.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(b.allocations.cmp(&a.allocations)));
+    PhaseChurn {
+        bytes: total_bytes,
+        allocations: total_allocations,
+        by_scope,
+    }
 }
 
 /// What one repetition did.
@@ -106,6 +192,7 @@ fn run_once(
     profile: bool,
 ) -> Result<(Rep, StopRule, [usize; 3], Option<ProfileBatch>), String> {
     mem_track::reset_peaks();
+    let before_cpu = mem_track::snapshot();
     let before = mem_track::live_bytes();
     let build_start = Instant::now();
     let mut built = id
@@ -116,7 +203,11 @@ fn run_once(
     let rule = stop.unwrap_or(built.stop_rule);
     let size = built.sim.size();
     let build_peak = mem_track::peak_bytes();
+    let after_build_cpu = mem_track::snapshot();
+    let build_churn = phase_churn(&before_cpu, &after_build_cpu);
+    let build_end = MemorySnapshot::take();
     mem_track::reset_peaks();
+    let before_run_cpu = mem_track::snapshot();
 
     let recorder = profile.then(Recorder::start);
     let session = profile.then(|| profiler::session(id.slug()));
@@ -129,10 +220,24 @@ fn run_once(
     let run_s = run_start.elapsed().as_secs_f64();
     drop(session);
     let end = MemorySnapshot::take();
+    let after_run_cpu = mem_track::snapshot();
+    let run_churn = phase_churn(&before_run_cpu, &after_run_cpu);
+    let (profiler_cpu_bytes, profiler_cpu_peak_bytes) = end
+        .rows
+        .iter()
+        .filter(|r| r.kind == MemoryKind::Cpu && is_overhead_scope(&r.scope))
+        .fold((0u64, 0u64), |(live, peak), r| {
+            (live + r.bytes, peak + r.peak_bytes.unwrap_or(r.bytes))
+        });
     let memory = RepMemory {
         build_peak_bytes: build_peak.saturating_sub(before),
         run_peak_bytes: end.cpu_peak_bytes.saturating_sub(before),
         cpu_bytes: end.cpu_bytes.saturating_sub(before),
+        profiler_cpu_bytes,
+        profiler_cpu_peak_bytes,
+        build_end,
+        build_churn,
+        run_churn,
         end,
     };
     let batch = recorder.map(Recorder::finish);

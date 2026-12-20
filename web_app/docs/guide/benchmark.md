@@ -90,6 +90,8 @@ baseline came from (see [Comparing runs](#comparing-runs)).
 | µs/step | run time per step: the number to compare between runs |
 | Mcell/s | million cell updates per second |
 | GPU busy | share of the run the GPU was executing this run's submissions |
+| GPU mem | GPU buffer and texture memory held at the end of the run |
+| CPU peak | highest CPU heap usage during the build or the run |
 | bottleneck | what limits the run (below) |
 | vs baseline | change in µs per step against the baseline |
 
@@ -123,12 +125,15 @@ repeats, for any comparison that matters.
 Unless `--brief`, each scenario gets a section:
 
 - **Bottleneck**, as a sentence.
-- **Memory**: the most CPU memory at once while building and while running, and what is
-  held at the end of the run on the CPU and the GPU. CPU memory held before the build doesn't count. The
-  run's peak includes the profiler's own records; `--no-profile` leaves them out. `results.json`
-  lists the largest holders by scope and source line. `--memory-lines` also lists the source lines
-  that hold the CPU memory: build with `--profile profiling` instead of `--release` for that, as a
-  release build has no line numbers.
+- **Memory**: the most CPU memory at once while building and while running (with the profiler's
+  own peak broken out separately), what is held at the end of the run on the CPU and the GPU (plus
+  GPU bytes per cell), and cumulative CPU allocation churn (bytes and allocations per step,
+  excluding profiler overhead). CPU memory held before the build doesn't count. `--no-profile`
+  leaves out the profiler's own records. Each scenario also prints tables of the **largest memory
+  holders** at the end of the run (with per-holder baseline diffs), the **CPU build peak scopes**,
+  and the **CPU run churn scopes**. `--memory-lines` additionally lists the source lines that hold
+  CPU memory: build with `--profile profiling` instead of `--release` for that, as a release build
+  has no line numbers.
 - **run**: steps, simulated time, the repetitions' spread, µs per step and the build time.
 - **metrics**: the scenario's validation checks, measured against expected.
 - **GPU**: busy time split into timed passes and gaps between them, and each idle cause's share,
@@ -165,7 +170,8 @@ but small.
 
 By default each run compares against `--baseline last`: for every scenario it runs, the newest
 earlier run that is **compatible** and **passed** that scenario. Compatible means the same results
-schema, build (release or debug), GPU, driver, `--steps` override and profiling setting. A run in
+schema, build (release or debug), GPU, driver, `--steps` override, profiling setting and
+`--memory-lines` setting. A run in
 debug, without profiling or with a step override is therefore never picked as `last` for a normal
 run, and a failed run never becomes a baseline. The summary lists which runs the scenarios came
 from, and each scenario's section names its own.

@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use sim_report::MetricStatus;
 
 use crate::{
-    run::{RepMemory, ScenarioRun},
+    run::{RepMemory, ScenarioRun, is_overhead_scope},
     tree::{cpu_tree, tree_json},
 };
 
@@ -29,6 +29,8 @@ pub const SCHEMA: u32 = 2;
 const STALLS: usize = 3;
 /// Largest holders of memory listed per scenario.
 const MEMORY_ROWS: usize = 12;
+/// Largest build-peak and run-churn scopes listed per scenario.
+const PHASE_MEMORY_ROWS: usize = 8;
 /// CPU call paths under this share of the run are folded into "(n other scopes)".
 const TREE_MIN_SHARE: f64 = 0.01;
 /// Timed passes at least this share of the run make a scenario GPU-bound.
@@ -247,7 +249,7 @@ fn verdict(gpu: &Value) -> Value {
     json!({"kind": kind, "share": share, "text": text.replace("{}", &pct(Some(share)))})
 }
 
-fn memory_json(m: &RepMemory) -> Value {
+fn memory_json(m: &RepMemory, cells: usize, steps: usize) -> Value {
     let lines = m.end.by_line().rows;
     let lines = lines.iter().filter(|r| r.kind == MemoryKind::Cpu);
     let cpu_lines = lines.take(MEMORY_ROWS).map(|r| {
@@ -259,13 +261,57 @@ fn memory_json(m: &RepMemory) -> Value {
             "bytes": r.bytes,
         })
     });
+    let mut build_cpu: Vec<_> = m
+        .build_end
+        .rows
+        .iter()
+        .filter(|r| r.kind == MemoryKind::Cpu && !is_overhead_scope(&r.scope))
+        .collect();
+    build_cpu.sort_by_key(|r| std::cmp::Reverse(r.peak_bytes.unwrap_or(r.bytes)));
+    let build_largest: Vec<Value> = build_cpu
+        .into_iter()
+        .take(PHASE_MEMORY_ROWS)
+        .map(|r| {
+            json!({
+                "scope": r.scope,
+                "location": r.location,
+                "peak_bytes": r.peak_bytes.unwrap_or(r.bytes),
+                "live_bytes": r.bytes,
+                "allocations": r.allocations,
+            })
+        })
+        .collect();
+    let steps_f = steps.max(1) as f64;
+    let run_churn_top: Vec<Value> = m
+        .run_churn
+        .by_scope
+        .iter()
+        .take(PHASE_MEMORY_ROWS)
+        .map(|c| {
+            json!({
+                "scope": c.scope,
+                "location": c.location,
+                "bytes": c.bytes,
+                "allocations": c.allocations,
+                "bytes_per_step": c.bytes as f64 / steps_f,
+                "allocations_per_step": c.allocations as f64 / steps_f,
+            })
+        })
+        .collect();
+    let gpu_bytes_per_cell = (cells > 0)
+        .then(|| m.end.gpu_bytes.map(|b| b as f64 / cells as f64))
+        .flatten();
     json!({
         "cpu_lines": (!m.end.cpu_lines.is_empty()).then(|| cpu_lines.collect::<Vec<_>>()),
         "cpu_build_peak_bytes": m.build_peak_bytes,
         "cpu_run_peak_bytes": m.run_peak_bytes,
         "cpu_bytes": m.cpu_bytes,
+        "profiler_cpu_bytes": m.profiler_cpu_bytes,
+        "profiler_cpu_peak_bytes": m.profiler_cpu_peak_bytes,
+        "gpu_build_bytes": m.build_end.gpu_bytes,
         "gpu_bytes": m.end.gpu_bytes,
         "gpu_reserved_bytes": m.end.gpu_reserved_bytes,
+        "gpu_bytes_per_cell": gpu_bytes_per_cell,
         "largest": m.end.rows.iter().take(MEMORY_ROWS).map(|r| json!({
             "kind": r.kind.as_str().to_lowercase(),
             "scope": r.scope,
@@ -275,6 +321,18 @@ fn memory_json(m: &RepMemory) -> Value {
             "allocations": r.allocations,
             "run_peak_bytes": r.peak_bytes,
         })).collect::<Vec<_>>(),
+        "build_largest": build_largest,
+        "build_churn": {
+            "bytes": m.build_churn.bytes,
+            "allocations": m.build_churn.allocations,
+        },
+        "run_churn": {
+            "bytes": m.run_churn.bytes,
+            "allocations": m.run_churn.allocations,
+            "bytes_per_step": m.run_churn.bytes as f64 / steps_f,
+            "allocations_per_step": m.run_churn.allocations as f64 / steps_f,
+            "top": run_churn_top,
+        },
     })
 }
 
@@ -321,7 +379,7 @@ pub fn scenario_json(
         "steps_per_s": steps_per_s,
         "mcell_updates_per_s": steps_per_s * cells as f64 * 1e-6,
         "verdict": verdict,
-        "memory": memory_json(&median.memory),
+        "memory": memory_json(&median.memory, cells, median.steps),
         "metrics": median.metrics.iter().map(|m| json!({
             "name": m.name,
             "measured": m.measured,
@@ -523,7 +581,7 @@ pub fn markdown(results: &Value, baseline: Option<&Value>, brief: bool) -> Strin
 
     let _ = writeln!(
         out,
-        "\n| scenario | result | steps | run (median) | µs/step | Mcell/s | GPU busy | bottleneck | vs baseline |\n|---|---|---:|---:|---:|---:|---:|---|---|"
+        "\n| scenario | result | steps | run (median) | µs/step | Mcell/s | GPU busy | GPU mem | CPU peak | bottleneck | vs baseline |\n|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|"
     );
     for s in &scenarios {
         let slug = s["slug"].as_str().unwrap_or("?");
@@ -534,9 +592,20 @@ pub fn markdown(results: &Value, baseline: Option<&Value>, brief: bool) -> Strin
         } else {
             "FAIL"
         };
+        let gpu_mem = s["memory"]["gpu_bytes"]
+            .as_u64()
+            .map_or_else(dash, byte_label);
+        let cpu_peak = [
+            s["memory"]["cpu_build_peak_bytes"].as_u64(),
+            s["memory"]["cpu_run_peak_bytes"].as_u64(),
+        ]
+        .into_iter()
+        .flatten()
+        .max()
+        .map_or_else(dash, byte_label);
         let _ = writeln!(
             out,
-            "| {slug} | {result} | {} | {} | {} | {} | {} | {} | {} |",
+            "| {slug} | {result} | {} | {} | {} | {} | {} | {gpu_mem} | {cpu_peak} | {} | {} |",
             s["steps"].as_u64().map_or_else(dash, |n| n.to_string()),
             f(&s["run_s"]["median"]).map_or_else(dash, fmt_s),
             us_per_step(s).map_or_else(dash, |v| format!("{v:.1}")),
@@ -663,6 +732,7 @@ fn comparison_table(out: &mut String, s: &Value, base: &Value) {
     for (label, key) in [
         ("CPU memory peak, building", "cpu_build_peak_bytes"),
         ("CPU memory peak, running", "cpu_run_peak_bytes"),
+        ("CPU memory, held at end", "cpu_bytes"),
         ("GPU memory", "gpu_bytes"),
     ] {
         let of = |v: &Value| v["memory"][key].as_u64();
@@ -675,6 +745,16 @@ fn comparison_table(out: &mut String, s: &Value, base: &Value) {
                 change(now as f64, then as f64, NOISE_MEMORY)
             );
         }
+    }
+    if let (Some(now), Some(then)) = (
+        f(&s["memory"]["run_churn"]["allocations_per_step"]),
+        f(&base["memory"]["run_churn"]["allocations_per_step"]),
+    ) {
+        let _ = writeln!(
+            out,
+            "| CPU allocs per step | {then:.1} | {now:.1} | {} |",
+            change(now, then, NOISE_MEMORY)
+        );
     }
     let (g, bg) = (first_gpu(s), first_gpu(base));
     let share_row = |out: &mut String, label: &str, key: &dyn Fn(&Value) -> Option<f64>| {
@@ -800,6 +880,129 @@ fn cpu_tree_block(out: &mut String, p: &Value) {
     let _ = writeln!(out, "```");
 }
 
+fn holder_key<'a>(r: &'a Value) -> (&'a str, &'a str, &'a str, &'a str) {
+    let kind = r["kind"].as_str().unwrap_or("");
+    let scope = r["scope"].as_str().unwrap_or("");
+    let loc = r["location"].as_str().unwrap_or("");
+    // Same rule as `MemoryRow::key`: only untracked rows (no location) are distinguished by label.
+    let label = if loc.is_empty() {
+        r["label"].as_str().unwrap_or("")
+    } else {
+        ""
+    };
+    (kind, scope, loc, label)
+}
+
+fn holder_name(r: &Value) -> String {
+    let scope = r["scope"].as_str().unwrap_or("");
+    let label = r["label"].as_str().unwrap_or("");
+    match (scope.is_empty(), label.is_empty()) {
+        (true, true) => "untracked".to_owned(),
+        (true, false) => label.to_owned(),
+        (false, true) => scope.to_owned(),
+        (false, false) => format!("{scope} ({label})"),
+    }
+}
+
+fn memory_tables(out: &mut String, s: &Value, base: Option<&Value>) {
+    let m = &s["memory"];
+    if !m.is_object() {
+        return;
+    }
+    let largest = m["largest"].as_array().cloned().unwrap_or_default();
+    if !largest.is_empty() {
+        let base_largest = base
+            .and_then(|b| b["memory"]["largest"].as_array())
+            .cloned()
+            .unwrap_or_default();
+        if base.is_some() {
+            let _ = writeln!(
+                out,
+                "\n| memory holder (end) | kind | live | run peak | allocs | location | vs baseline |\n|---|---|---:|---:|---:|---|---:|"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "\n| memory holder (end) | kind | live | run peak | allocs | location |\n|---|---|---:|---:|---:|---|"
+            );
+        }
+        for r in &largest {
+            let bytes = r["bytes"].as_u64().unwrap_or(0);
+            let peak = r["run_peak_bytes"].as_u64().map_or_else(dash, byte_label);
+            let loc = r["location"].as_str().unwrap_or("–");
+            let kind = r["kind"].as_str().unwrap_or("?").to_uppercase();
+            if base.is_some() {
+                let key = holder_key(r);
+                let then = base_largest
+                    .iter()
+                    .find(|b| holder_key(b) == key)
+                    .and_then(|b| b["bytes"].as_u64());
+                let diff = match then {
+                    Some(t) => change(bytes as f64, t as f64, NOISE_MEMORY),
+                    None => "new".to_owned(),
+                };
+                let _ = writeln!(
+                    out,
+                    "| {} | {kind} | {} | {peak} | {} | {loc} | {diff} |",
+                    holder_name(r),
+                    byte_label(bytes),
+                    r["allocations"],
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "| {} | {kind} | {} | {peak} | {} | {loc} |",
+                    holder_name(r),
+                    byte_label(bytes),
+                    r["allocations"],
+                );
+            }
+        }
+    }
+
+    let build_largest = m["build_largest"].as_array().cloned().unwrap_or_default();
+    if !build_largest.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n| CPU build peak scope | build peak | live after build | allocs | location |\n|---|---:|---:|---:|---|"
+        );
+        for r in &build_largest {
+            let scope = r["scope"].as_str().filter(|s| !s.is_empty()).unwrap_or("unscoped");
+            let loc = r["location"].as_str().unwrap_or("–");
+            let _ = writeln!(
+                out,
+                "| {scope} | {} | {} | {} | {loc} |",
+                r["peak_bytes"].as_u64().map_or_else(dash, byte_label),
+                r["live_bytes"].as_u64().map_or_else(dash, byte_label),
+                r["allocations"],
+            );
+        }
+    }
+
+    let churn_top = m["run_churn"]["top"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if !churn_top.is_empty() && m["run_churn"]["bytes"].as_u64().unwrap_or(0) > 0 {
+        let _ = writeln!(
+            out,
+            "\n| CPU run churn scope | allocated | bytes/step | allocs | allocs/step | location |\n|---|---:|---:|---:|---:|---|"
+        );
+        for r in &churn_top {
+            let scope = r["scope"].as_str().filter(|s| !s.is_empty()).unwrap_or("unscoped");
+            let loc = r["location"].as_str().unwrap_or("–");
+            let _ = writeln!(
+                out,
+                "| {scope} | {} | {} | {} | {:.1} | {loc} |",
+                r["bytes"].as_u64().map_or_else(dash, byte_label),
+                f(&r["bytes_per_step"]).map_or_else(dash, |b| byte_label(b.round() as u64)),
+                r["allocations"],
+                f(&r["allocations_per_step"]).unwrap_or(0.0),
+            );
+        }
+    }
+}
+
 fn scenario_markdown(out: &mut String, s: &Value, base: Option<&Value>) {
     let _ = writeln!(
         out,
@@ -851,15 +1054,43 @@ fn scenario_markdown(out: &mut String, s: &Value, base: Option<&Value>) {
     let bytes = |key: &str| m[key].as_u64().map_or_else(dash, byte_label);
     // Older results have no memory.
     if m.is_object() {
+        let profiler_note = m["profiler_cpu_peak_bytes"]
+            .as_u64()
+            .filter(|&b| b > 0)
+            .map_or(String::new(), |b| format!(" (profiler {})", byte_label(b)));
+        let per_cell = f(&m["gpu_bytes_per_cell"]).map_or(String::new(), |b| {
+            format!(", {}/cell", byte_label(b.round() as u64))
+        });
         let _ = writeln!(
             out,
-            "- memory: CPU peak {} building, {} running, {} held at the end; GPU {} ({} reserved)",
+            "- memory: CPU peak {} building, {} running{profiler_note}, {} held at the end; GPU {} ({} reserved{per_cell})",
             bytes("cpu_build_peak_bytes"),
             bytes("cpu_run_peak_bytes"),
             bytes("cpu_bytes"),
             bytes("gpu_bytes"),
             bytes("gpu_reserved_bytes"),
         );
+        if m["run_churn"].is_object() {
+            let run_b = m["run_churn"]["bytes"].as_u64().unwrap_or(0);
+            let run_a = m["run_churn"]["allocations"].as_u64().unwrap_or(0);
+            let b_per_step = f(&m["run_churn"]["bytes_per_step"]).unwrap_or(0.0);
+            let a_per_step = f(&m["run_churn"]["allocations_per_step"]).unwrap_or(0.0);
+            let build_part = if m["build_churn"].is_object() {
+                format!(
+                    "; build {} in {} allocs",
+                    byte_label(m["build_churn"]["bytes"].as_u64().unwrap_or(0)),
+                    m["build_churn"]["allocations"].as_u64().unwrap_or(0),
+                )
+            } else {
+                String::new()
+            };
+            let _ = writeln!(
+                out,
+                "- allocations: run {} in {run_a} allocs ({}/step, {a_per_step:.1} allocs/step){build_part}",
+                byte_label(run_b),
+                byte_label(b_per_step.round() as u64),
+            );
+        }
         for line in m["cpu_lines"].as_array().into_iter().flatten() {
             let _ = writeln!(
                 out,
@@ -889,6 +1120,10 @@ fn scenario_markdown(out: &mut String, s: &Value, base: Option<&Value>) {
     }
     let p = &s["profile"];
     if p.is_null() {
+        if let Some(b) = base {
+            comparison_table(out, s, b);
+        }
+        memory_tables(out, s, base);
         return;
     }
     for g in p["gpu"].as_array().into_iter().flatten() {
@@ -977,6 +1212,7 @@ fn scenario_markdown(out: &mut String, s: &Value, base: Option<&Value>) {
     }
     passes_table(out, s, base);
     cpu_tree_block(out, p);
+    memory_tables(out, s, base);
 }
 
 #[cfg(test)]
@@ -993,7 +1229,26 @@ mod tests {
             "steps_per_s": steps as f64 / run_s, "mcell_updates_per_s": 1.0,
             "verdict": {"kind": "sync", "share": 0.2, "text": "sync-bound: 20.0%"},
             "memory": {"cpu_build_peak_bytes": (run_s * 1e8) as u64, "cpu_run_peak_bytes": 2_000_000,
-                       "cpu_bytes": 1_000_000, "gpu_bytes": 376_400_000, "gpu_reserved_bytes": null},
+                       "cpu_bytes": 1_000_000, "profiler_cpu_peak_bytes": 500_000,
+                       "gpu_bytes": 376_400_000, "gpu_reserved_bytes": null,
+                       "gpu_bytes_per_cell": 376_400.0,
+                       "largest": [
+                           {"kind": "gpu", "scope": "Grid::new", "label": "voltage_x",
+                            "location": "ec_fdtd_3d/src/grid.rs:231", "bytes": (run_s * 1e8) as u64,
+                            "allocations": 3, "run_peak_bytes": null}
+                       ],
+                       "build_largest": [
+                           {"scope": "Mesher::rasterise", "location": "ec_fdtd_3d/src/mesher/rasterise.rs:55",
+                            "peak_bytes": (run_s * 1e8) as u64, "live_bytes": 0, "allocations": 12}
+                       ],
+                       "build_churn": {"bytes": 120_000_000, "allocations": 1000},
+                       "run_churn": {"bytes": 500_000, "allocations": 200,
+                                     "bytes_per_step": 500_000.0 / steps as f64,
+                                     "allocations_per_step": 200.0 / steps as f64,
+                                     "top": [{"scope": "Simulation::flush", "location": null,
+                                              "bytes": 500_000, "allocations": 200,
+                                              "bytes_per_step": 500_000.0 / steps as f64,
+                                              "allocations_per_step": 200.0 / steps as f64}]}},
             "metrics": [{"name": "Z0", "measured": "49 Ω", "expected": "50 Ω", "error": "2%",
                          "status": if passed { "pass" } else { "fail" }}],
             "profile": {
@@ -1046,7 +1301,7 @@ mod tests {
         assert!(md.contains("Baseline: run r1 (\"before\")."), "{md}");
         assert!(md.contains("it differs in build debug → release."), "{md}");
         assert!(
-            md.contains("| a/fast | PASS | 100 | 700.0 ms | 7000.0 | 1 | 70.0% | sync stalls 20.0% | -30.0% |"),
+            md.contains("| a/fast | PASS | 100 | 700.0 ms | 7000.0 | 1 | 70.0% | 376.4 MB | 70.0 MB | sync stalls 20.0% | -30.0% |"),
             "{md}"
         );
         // Same time per step despite more steps; 5% on a single run is noise.
@@ -1062,12 +1317,28 @@ mod tests {
         assert!(md.contains("**Bottleneck:** sync-bound: 20.0%."), "{md}");
         assert!(
             md.contains(
-                "- memory: CPU peak 70.0 MB building, 2.0 MB running, 1.0 MB held at the end; GPU 376.4 MB (– reserved)"
+                "- memory: CPU peak 70.0 MB building, 2.0 MB running (profiler 500.0 kB), 1.0 MB held at the end; GPU 376.4 MB (– reserved, 376.4 kB/cell)"
             ),
             "{md}"
         );
         assert!(
+            md.contains("- allocations: run 500.0 kB in 200 allocs (5.0 kB/step, 2.0 allocs/step); build 120.0 MB in 1000 allocs"),
+            "{md}"
+        );
+        assert!(
             md.contains("| CPU memory peak, building | 100.0 MB | 70.0 MB | -30.0% |"),
+            "{md}"
+        );
+        assert!(
+            md.contains("| Grid::new (voltage_x) | GPU | 70.0 MB | – | 3 | ec_fdtd_3d/src/grid.rs:231 | -30.0% |"),
+            "{md}"
+        );
+        assert!(
+            md.contains("| Mesher::rasterise | 70.0 MB | 0 B | 12 | ec_fdtd_3d/src/mesher/rasterise.rs:55 |"),
+            "{md}"
+        );
+        assert!(
+            md.contains("| Simulation::flush | 500.0 kB | 5.0 kB | 200 | 2.0 | – |"),
             "{md}"
         );
         assert!(

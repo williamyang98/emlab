@@ -321,7 +321,7 @@ fn list_runs(dir: &Path, limit: usize) -> ExitCode {
             .as_str()
             .map_or(String::new(), |c| format!(" (changes {c})"));
         println!(
-            "| {id}{changes} | {}/{} | {}{}{} | {} | {} |",
+            "| {id}{changes} | {}/{} | {}{}{}{} | {} | {} |",
             show(&e["passed"]),
             show(&e["scenarios"]),
             show(&e["compat"]["build"]),
@@ -330,6 +330,11 @@ fn list_runs(dir: &Path, limit: usize) -> ExitCode {
                 .map_or(String::new(), |n| format!(", {n} steps")),
             if e["compat"]["profile"] == false {
                 ", no profile"
+            } else {
+                ""
+            },
+            if e["compat"]["memory_lines"] == true {
+                ", memory lines"
             } else {
                 ""
             },
@@ -614,6 +619,7 @@ fn main() -> ExitCode {
             "reps": options.reps,
             "steps": args.steps,
             "profile": options.profile,
+            "memory_lines": args.memory_lines,
         },
     });
 

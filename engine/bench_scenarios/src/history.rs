@@ -104,13 +104,22 @@ pub fn compat_key(results: &Value) -> Value {
         "driver": results["adapter"]["driver_info"],
         "steps": results["options"]["steps"],
         "profile": results["options"]["profile"],
+        "memory_lines": results["options"]["memory_lines"].as_bool().unwrap_or(false),
     })
 }
 
 /// How `base` differs from `now` in what makes runs comparable, as readable phrases.
 pub fn mismatches(now: &Value, base: &Value) -> Vec<String> {
     let (a, b) = (compat_key(now), compat_key(base));
-    ["schema", "build", "adapter", "driver", "steps", "profile"]
+    [
+        "schema",
+        "build",
+        "adapter",
+        "driver",
+        "steps",
+        "profile",
+        "memory_lines",
+    ]
         .iter()
         .filter(|k| a[**k] != b[**k])
         .map(|k| {
@@ -124,6 +133,15 @@ pub fn mismatches(now: &Value, base: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Whether an indexed run's `"compat"` matches `key`, treating a missing `memory_lines` field
+/// (from older index entries) as `false`.
+fn compat_matches(indexed: &Value, key: &Value) -> bool {
+    ["schema", "build", "adapter", "driver", "steps", "profile"]
+        .iter()
+        .all(|k| indexed[*k] == key[*k])
+        && indexed["memory_lines"].as_bool().unwrap_or(false)
+            == key["memory_lines"].as_bool().unwrap_or(false)
+}
 /// One index line, from a run's results.
 pub fn index_entry(results: &Value, folder: &str) -> Value {
     json!({
@@ -257,7 +275,7 @@ pub fn resolve_baseline(
         let key = compat_key(now);
         let mut found: BTreeMap<String, Value> = BTreeMap::new();
         let mut runs: Vec<Value> = Vec::new();
-        for e in index.iter().rev().filter(|e| e["compat"] == key) {
+        for e in index.iter().rev().filter(|e| compat_matches(&e["compat"], &key)) {
             if found.len() == slugs.len() {
                 break;
             }
