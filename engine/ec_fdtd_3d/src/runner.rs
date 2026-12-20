@@ -131,7 +131,7 @@ impl GpuCurrentSource {
             None,
         );
         let voltage = grid.voltage.get_axis(spec.direction);
-        let alpha = grid.bake_alpha.get_axis(spec.direction);
+        let alpha_beta = grid.bake_alpha_beta.get_axis(spec.direction);
         let data_size = Vector3::from_ndarray_shape(&voltage.shape);
         binding.cpu.data_size_x = data_size.x as u32;
         binding.cpu.data_size_y = data_size.y as u32;
@@ -147,7 +147,7 @@ impl GpuCurrentSource {
 
         let bind_group = engine
             .kernel_apply_current_source
-            .create_bind_group(voltage, alpha, &binding);
+            .create_bind_group(voltage, alpha_beta, &binding);
 
         Ok(Self {
             spec,
@@ -727,8 +727,7 @@ impl Engine {
                 encoder,
                 &grid.bake_resistance.as_vec_ref(),
                 &grid.bake_capacitance.as_vec_ref(),
-                &grid.bake_alpha.as_vec_ref(),
-                &grid.bake_beta.as_vec_ref(),
+                &grid.bake_alpha_beta.as_vec_ref(),
                 &self.params_bake_alpha_beta,
             );
             self.kernel_bake_phi.create_pass(
@@ -756,8 +755,7 @@ impl Engine {
                 axis,
                 grid.bake_resistance.get_axis(axis),
                 grid.bake_capacitance.get_axis(axis),
-                grid.bake_alpha.get_axis(axis),
-                grid.bake_beta.get_axis(axis),
+                grid.bake_alpha_beta.get_axis(axis),
                 &self.params_bake_alpha_beta,
             );
         });
@@ -820,8 +818,7 @@ impl Engine {
         let voltage = self.kernel_update_voltage.create_bind_group(
             &grid.voltage.as_vec_ref(),
             &grid.current.as_vec_ref(),
-            &grid.bake_alpha.as_vec_ref(),
-            &grid.bake_beta.as_vec_ref(),
+            &grid.bake_alpha_beta.as_vec_ref(),
             &grid.psi_v.as_vec_ref(),
             &grid.cpml_e.as_vec_ref(),
             &self.params_update_voltage,
@@ -840,7 +837,7 @@ impl Engine {
                 let bind_group = self.kernel_lumped_inductor.create_bind_group(
                     &ind.params,
                     grid.voltage.get_axis(axis),
-                    grid.bake_alpha.get_axis(axis),
+                    grid.bake_alpha_beta.get_axis(axis),
                     &ind.buffer,
                 );
                 inductors.push((ind.count, bind_group));

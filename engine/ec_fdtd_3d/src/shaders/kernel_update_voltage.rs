@@ -56,10 +56,9 @@ impl KernelUpdateVoltage {
                 layout_uniform(0, wgpu::ShaderStages::COMPUTE),        // params
                 layout_storage(1, wgpu::ShaderStages::COMPUTE, false), // V (Vx || Vy || Vz)
                 layout_storage(2, wgpu::ShaderStages::COMPUTE, true),  // I (Ix || Iy || Iz)
-                layout_storage(3, wgpu::ShaderStages::COMPUTE, true),  // alpha (ax || ay || az)
-                layout_storage(4, wgpu::ShaderStages::COMPUTE, true),  // beta (bx || by || bz)
-                layout_storage(5, wgpu::ShaderStages::COMPUTE, false), // psi_v (x || y || z)
-                layout_storage(6, wgpu::ShaderStages::COMPUTE, true),  // cpml_e (x || y || z)
+                layout_storage(3, wgpu::ShaderStages::COMPUTE, true),  // alpha_beta (vec2<f32>)
+                layout_storage(4, wgpu::ShaderStages::COMPUTE, false), // psi_v (x || y || z)
+                layout_storage(5, wgpu::ShaderStages::COMPUTE, true),  // cpml_e (x || y || z)
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -101,8 +100,7 @@ impl KernelUpdateVoltage {
         &self,
         voltage: &Vector3<&NdGpuArray<f32, 3>>,
         current: &Vector3<&NdGpuArray<f32, 3>>,
-        alpha: &Vector3<&NdGpuArray<f32, 3>>,
-        beta: &Vector3<&NdGpuArray<f32, 3>>,
+        alpha_beta: &Vector3<&NdGpuArray<[f32; 2], 3>>,
         psi_v: &Vector3<&NdGpuArray<CpmlPsi, 3>>,
         cpml_e: &Vector3<&NdGpuArray<CpmlCoefficients, 1>>,
         params: &GpuBufferBinding<Params>,
@@ -116,12 +114,9 @@ impl KernelUpdateVoltage {
         assert_eq!(current.x.shape, [nz, ny, nx + 1]);
         assert_eq!(current.y.shape, [nz, ny + 1, nx]);
         assert_eq!(current.z.shape, [nz + 1, ny, nx]);
-        assert_eq!(alpha.x.shape, [nz + 1, ny + 1, nx]);
-        assert_eq!(alpha.y.shape, [nz + 1, ny, nx + 1]);
-        assert_eq!(alpha.z.shape, [nz, ny + 1, nx + 1]);
-        assert_eq!(beta.x.shape, [nz + 1, ny + 1, nx]);
-        assert_eq!(beta.y.shape, [nz + 1, ny, nx + 1]);
-        assert_eq!(beta.z.shape, [nz, ny + 1, nx + 1]);
+        assert_eq!(alpha_beta.x.shape, [nz + 1, ny + 1, nx]);
+        assert_eq!(alpha_beta.y.shape, [nz + 1, ny, nx + 1]);
+        assert_eq!(alpha_beta.z.shape, [nz, ny + 1, nx + 1]);
         assert_eq!(psi_v.x.shape, [nz + 1, ny + 1, nx]);
         assert_eq!(psi_v.y.shape, [nz + 1, ny, nx + 1]);
         assert_eq!(psi_v.z.shape, [nz, ny + 1, nx + 1]);
@@ -129,10 +124,9 @@ impl KernelUpdateVoltage {
         assert_eq!(cpml_e.y.shape, [ny + 1]);
         assert_eq!(cpml_e.z.shape, [nz + 1]);
         debug_assert_eq!(voltage.x.elem_offset(), 0);
-        debug_assert_eq!(voltage.y.elem_offset(), alpha.y.elem_offset());
-        debug_assert_eq!(voltage.z.elem_offset(), alpha.z.elem_offset());
-        debug_assert_eq!(voltage.y.elem_offset(), beta.y.elem_offset());
-        debug_assert_eq!(voltage.z.elem_offset(), beta.z.elem_offset());
+        debug_assert_eq!(alpha_beta.x.elem_offset(), 0);
+        debug_assert_eq!(alpha_beta.y.elem_offset(), psi_v.y.elem_offset());
+        debug_assert_eq!(alpha_beta.z.elem_offset(), psi_v.z.elem_offset());
 
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(&format!("{}:bind_group", self.label)),
@@ -141,10 +135,9 @@ impl KernelUpdateVoltage {
                 bind_gpu_buffer(0, &params.gpu.data),
                 bind_gpu_buffer(1, &voltage.x.data),
                 bind_gpu_buffer(2, &current.x.data),
-                bind_gpu_buffer(3, &alpha.x.data),
-                bind_gpu_buffer(4, &beta.x.data),
-                bind_gpu_buffer(5, &psi_v.x.data),
-                bind_gpu_buffer(6, &cpml_e.x.data),
+                bind_gpu_buffer(3, &alpha_beta.x.data),
+                bind_gpu_buffer(4, &psi_v.x.data),
+                bind_gpu_buffer(5, &cpml_e.x.data),
             ],
         })
     }

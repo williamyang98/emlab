@@ -246,7 +246,13 @@ impl StreamChannelSpec {
             && self.out_size == field_shape
     }
 
-    pub(crate) fn to_extract_params(&self, field_shape: Vector3<usize>, dst_offset: u32) -> ExtractParams {
+    pub(crate) fn to_extract_params(
+        &self,
+        field_shape: Vector3<usize>,
+        dst_offset: u32,
+        src_elem_stride: u32,
+        src_elem_offset: u32,
+    ) -> ExtractParams {
         ExtractParams {
             src_size_x: field_shape.x as u32,
             src_size_y: field_shape.y as u32,
@@ -255,11 +261,11 @@ impl StreamChannelSpec {
             offset_x: self.offset.x as u32,
             offset_y: self.offset.y as u32,
             offset_z: self.offset.z as u32,
-            _pad0: 0,
+            src_elem_stride,
             out_size_x: self.out_size.x as u32,
             out_size_y: self.out_size.y as u32,
             out_size_z: self.out_size.z as u32,
-            _pad1: 0,
+            src_elem_offset,
             stride_x: self.stride.x as u32,
             stride_y: self.stride.y as u32,
             stride_z: self.stride.z as u32,
@@ -340,7 +346,7 @@ pub fn encode_read_channel(
     field_data: &FieldData,
     spec: &StreamChannelSpec,
 ) -> FdtdResult<GpuReadback<ArrayD<f32>>> {
-    let src = field_data.target_array(spec.field);
+    let src = field_data.target_slice(spec.field);
     let field_shape = Vector3::from_ndarray_shape(&src.shape);
     spec.validate(field_shape)?;
     let num_elements = spec.num_elements();
@@ -350,8 +356,8 @@ pub fn encode_read_channel(
         output_shape: spec.output_shape.clone(),
     };
 
-    if spec.is_full_contiguous(field_shape) {
-        Ok(stream.read_buffer(&src.data, src.offset, byte_len, decoder)?)
+    if src.elem_stride == 1 && spec.is_full_contiguous(field_shape) {
+        Ok(stream.read_buffer(src.data, src.offset, byte_len, decoder)?)
     } else {
         let device = stream.device().clone();
         let gpu_dst = device.tracked_buffer(&wgpu::BufferDescriptor {
@@ -366,10 +372,11 @@ pub fn encode_read_channel(
             Some(wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST),
             None,
         );
-        params.cpu = spec.to_extract_params(field_shape, 0);
+        params.cpu = spec.to_extract_params(field_shape, 0, src.elem_stride, src.elem_offset);
         params.stage_write(stream)?;
 
-        let bind_group = kernel.create_bind_group(&params, src, &gpu_dst);
+        let bind_group =
+            kernel.create_bind_group(&params, src.data, src.offset, src.size, &gpu_dst);
         stream.with_encoder(|encoder| {
             let mut pass = gpu_common::profiler::begin_compute_pass(
                 encoder,
@@ -515,7 +522,9 @@ impl FieldStreamer {
             Some(wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST),
             None,
         );
-        params.cpu = spec.to_extract_params(field_shape, dst_offset as u32);
+        let src = self.field_data.target_slice(spec.field);
+        params.cpu =
+            spec.to_extract_params(field_shape, dst_offset as u32, src.elem_stride, src.elem_offset);
         params.stage_write(&self.stream)?;
 
         self.channels.push(RegisteredChannel {
@@ -579,7 +588,13 @@ impl FieldStreamer {
         for ch in &mut self.channels {
             let field_shape = self.field_data.target_shape(ch.spec.field);
             ch.spec.validate(field_shape)?;
-            let desired = ch.spec.to_extract_params(field_shape, ch.dst_offset as u32);
+            let src = self.field_data.target_slice(ch.spec.field);
+            let desired = ch.spec.to_extract_params(
+                field_shape,
+                ch.dst_offset as u32,
+                src.elem_stride,
+                src.elem_offset,
+            );
             if bytemuck::bytes_of(&ch.params.cpu) != bytemuck::bytes_of(&desired) {
                 ch.params.cpu = desired;
                 ch.params.stage_write(&self.stream)?;
@@ -600,13 +615,14 @@ impl FieldStreamer {
         };
 
         let single_full = self.channels.len() == 1
+            && self.field_data.target_slice(self.channels[0].spec.field).elem_stride == 1
             && self.channels[0]
                 .spec
                 .is_full_contiguous(self.field_data.target_shape(self.channels[0].spec.field));
 
         let readback = if single_full {
-            let src = self.field_data.target_array(self.channels[0].spec.field);
-            self.stream.read_buffer(&src.data, src.offset, byte_len, decoder)?
+            let src = self.field_data.target_slice(self.channels[0].spec.field);
+            self.stream.read_buffer(src.data, src.offset, byte_len, decoder)?
         } else {
             self.ensure_gpu_scratch(byte_len);
             let gpu_scratch = self.gpu_scratch.as_ref().unwrap();
@@ -614,8 +630,14 @@ impl FieldStreamer {
                 .channels
                 .iter()
                 .map(|ch| {
-                    let src = self.field_data.target_array(ch.spec.field);
-                    let bg = self.kernel.create_bind_group(&ch.params, src, gpu_scratch);
+                    let src = self.field_data.target_slice(ch.spec.field);
+                    let bg = self.kernel.create_bind_group(
+                        &ch.params,
+                        src.data,
+                        src.offset,
+                        src.size,
+                        gpu_scratch,
+                    );
                     (bg, ch.spec.num_elements() as u32)
                 })
                 .collect();

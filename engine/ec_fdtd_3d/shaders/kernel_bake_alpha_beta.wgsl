@@ -10,12 +10,11 @@ struct Params {
     _pad_2: u32,
 }
 
-// Per-axis alpha/beta pass bindings (4 storage buffers total <= WebGPU baseline limit of 8)
+// Per-axis alpha/beta pass bindings (3 storage buffers total <= WebGPU baseline limit of 8)
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage,read> R_in: array<f32>;
 @group(0) @binding(2) var<storage,read> C_in: array<f32>;
-@group(0) @binding(3) var<storage,read_write> alpha_out: array<f32>;
-@group(0) @binding(4) var<storage,read_write> beta_out: array<f32>;
+@group(0) @binding(3) var<storage,read_write> alpha_beta_out: array<vec2<f32>>;
 
 override workgroup_size_x = 16;
 override workgroup_size_y = 16;
@@ -40,8 +39,7 @@ fn bake_edge(idx: i32) {
         alpha = dt/C;
         beta = 1.0;
     }
-    alpha_out[idx] = alpha;
-    beta_out[idx] = beta;
+    alpha_beta_out[idx] = vec2<f32>(alpha, beta);
 }
 
 @compute

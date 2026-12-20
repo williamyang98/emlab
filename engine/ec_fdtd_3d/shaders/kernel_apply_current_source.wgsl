@@ -16,7 +16,7 @@ struct Params {
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage,read_write> V: array<f32>; // shape=[z,y,x]
-@group(0) @binding(2) var<storage,read> alpha: array<f32>; // shape=[z,y,x]
+@group(0) @binding(2) var<storage,read> alpha_beta: array<vec2<f32>>; // shape=[z,y,x]
 
 override workgroup_size_x = 16;
 override workgroup_size_y = 16;
@@ -50,5 +50,5 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
     // @equation(3.4.1), @equation(5.4.1)
     // @equation(3.4.2), @equation(5.4.2)
     // @equation(3.4.3), @equation(5.4.3)
-    V[index_ijk] += alpha[index_ijk]*I_source;
+    V[index_ijk] += alpha_beta[index_ijk].x * I_source;
 }

@@ -1,9 +1,9 @@
 // @bindings(wgpu) kernel_extract_subvolume
-use std::borrow::Cow;
+use std::{borrow::Cow, num::NonZeroU64};
 use bytemuck::{Pod, Zeroable};
 use gpu_common::{
     bindings::{bind_gpu_buffer, layout_storage, layout_uniform},
-    ndgpuarray::{GpuBufferBinding, NdGpuArray},
+    ndgpuarray::GpuBufferBinding,
 };
 
 #[repr(C)]
@@ -16,11 +16,11 @@ pub struct ExtractParams {
     pub offset_x: u32,
     pub offset_y: u32,
     pub offset_z: u32,
-    pub _pad0: u32,
+    pub src_elem_stride: u32,
     pub out_size_x: u32,
     pub out_size_y: u32,
     pub out_size_z: u32,
-    pub _pad1: u32,
+    pub src_elem_offset: u32,
     pub stride_x: u32,
     pub stride_y: u32,
     pub stride_z: u32,
@@ -89,7 +89,9 @@ impl KernelExtractSubvolume {
     pub fn create_bind_group(
         &self,
         params: &GpuBufferBinding<ExtractParams>,
-        src: &NdGpuArray<f32, 3>,
+        src: &wgpu::Buffer,
+        src_offset: wgpu::BufferAddress,
+        src_size: wgpu::BufferAddress,
         dst: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -97,7 +99,14 @@ impl KernelExtractSubvolume {
             layout: &self.bind_group_layout,
             entries: &[
                 bind_gpu_buffer(0, &params.gpu.data),
-                src.bind_entry(1),
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: src,
+                        offset: src_offset,
+                        size: NonZeroU64::new(src_size),
+                    }),
+                },
                 bind_gpu_buffer(2, dst),
             ],
         })

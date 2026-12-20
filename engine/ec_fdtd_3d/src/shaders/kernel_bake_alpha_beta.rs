@@ -44,15 +44,14 @@ impl KernelBakeAlphaBeta {
             label: Some(&format!("{label}:shader_module")),
             source: wgpu::ShaderSource::Wgsl(shader_source.clone()),
         });
-        // 4 storage buffers total (<= WebGPU baseline limit of 8)
+        // 3 storage buffers total (<= WebGPU baseline limit of 8)
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some(&format!("{label}:bind_group_layout")),
             entries: &[
                 layout_uniform(0, wgpu::ShaderStages::COMPUTE),        // params
                 layout_storage(1, wgpu::ShaderStages::COMPUTE, true),  // R_in
                 layout_storage(2, wgpu::ShaderStages::COMPUTE, true),  // C_in
-                layout_storage(3, wgpu::ShaderStages::COMPUTE, false), // alpha_out
-                layout_storage(4, wgpu::ShaderStages::COMPUTE, false), // beta_out
+                layout_storage(3, wgpu::ShaderStages::COMPUTE, false), // alpha_beta_out
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -102,14 +101,12 @@ impl KernelBakeAlphaBeta {
         axis: Axis3D,
         r: &NdGpuArray<f32, 3>,
         c: &NdGpuArray<f32, 3>,
-        a: &NdGpuArray<f32, 3>,
-        b: &NdGpuArray<f32, 3>,
+        ab: &NdGpuArray<[f32; 2], 3>,
         params: &GpuBufferBinding<Params>,
     ) {
         let [dim_z, dim_y, dim_x] = r.shape;
         assert_eq!(c.shape, r.shape);
-        assert_eq!(a.shape, r.shape);
-        assert_eq!(b.shape, r.shape);
+        assert_eq!(ab.shape, r.shape);
         let dispatch_size = Vector3 {
             x: (dim_x as f32 / self.workgroup_size.x as f32).ceil() as u32,
             y: (dim_y as f32 / self.workgroup_size.y as f32).ceil() as u32,
@@ -122,8 +119,7 @@ impl KernelBakeAlphaBeta {
                 bind_gpu_buffer(0, &params.gpu.data),
                 r.bind_entry(1),
                 c.bind_entry(2),
-                a.bind_entry(3),
-                b.bind_entry(4),
+                ab.bind_entry(3),
             ],
         });
         let mut compute_pass = gpu_common::profiler::begin_compute_pass(
@@ -140,8 +136,7 @@ impl KernelBakeAlphaBeta {
         command_encoder: &mut wgpu::CommandEncoder,
         resistance: &Vector3<&NdGpuArray<f32, 3>>,
         capacitance: &Vector3<&NdGpuArray<f32, 3>>,
-        alpha: &Vector3<&NdGpuArray<f32, 3>>,
-        beta: &Vector3<&NdGpuArray<f32, 3>>,
+        alpha_beta: &Vector3<&NdGpuArray<[f32; 2], 3>>,
         params: &GpuBufferBinding<Params>,
     ) {
         for axis in Axis3D::ALL {
@@ -150,8 +145,7 @@ impl KernelBakeAlphaBeta {
                 axis,
                 resistance.get_axis(axis),
                 capacitance.get_axis(axis),
-                alpha.get_axis(axis),
-                beta.get_axis(axis),
+                alpha_beta.get_axis(axis),
                 params,
             );
         }

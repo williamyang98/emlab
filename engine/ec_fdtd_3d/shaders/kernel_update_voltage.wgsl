@@ -29,10 +29,9 @@ struct CpmlPsi {
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage,read_write> V: array<f32>;
 @group(0) @binding(2) var<storage,read> I: array<f32>;
-@group(0) @binding(3) var<storage,read> alpha: array<f32>;
-@group(0) @binding(4) var<storage,read> beta: array<f32>;
-@group(0) @binding(5) var<storage,read_write> psi_v: array<CpmlPsi>;
-@group(0) @binding(6) var<storage,read> cpml_e: array<CpmlCoefficients>;
+@group(0) @binding(3) var<storage,read> alpha_beta: array<vec2<f32>>;
+@group(0) @binding(4) var<storage,read_write> psi_v: array<CpmlPsi>;
+@group(0) @binding(5) var<storage,read> cpml_e: array<CpmlCoefficients>;
 
 override workgroup_size_x = 32;
 override workgroup_size_y = 8;
@@ -71,7 +70,8 @@ fn apply_cpml_voltage(
     let cI = d_next * c_next.inv_kappa + d_prev * c_prev.inv_kappa + psi_next + psi_prev;
     // External source term alpha * I_source is applied in kernel_apply_current_source.wgsl.
     // @equation(5.4.1), @equation(5.4.2), @equation(5.4.3)
-    V[v_idx] = -alpha[v_idx] * cI + beta[v_idx] * V[v_idx];
+    let ab = alpha_beta[psi_idx];
+    V[v_idx] = -ab.x * cI + ab.y * V[v_idx];
 }
 
 @compute

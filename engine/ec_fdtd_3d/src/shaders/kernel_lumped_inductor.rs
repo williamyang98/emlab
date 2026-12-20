@@ -98,7 +98,7 @@ impl KernelLumpedInductor {
         &self,
         params: &GpuBufferBinding<Params>,
         voltage: &NdGpuArray<f32, 3>,
-        alpha: &NdGpuArray<f32, 3>,
+        alpha_beta: &NdGpuArray<[f32; 2], 3>,
         inductors_buffer: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -107,7 +107,7 @@ impl KernelLumpedInductor {
             entries: &[
                 bind_gpu_buffer(0, &params.gpu.data),
                 voltage.bind_entry(1),
-                alpha.bind_entry(2),
+                alpha_beta.bind_entry(2),
                 bind_gpu_buffer(3, inductors_buffer),
             ],
         })

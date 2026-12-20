@@ -99,12 +99,12 @@ impl KernelApplyCurrentSource {
     pub fn create_bind_group(
         &self,
         voltage: &NdGpuArray<f32, 3>,
-        alpha: &NdGpuArray<f32, 3>,
+        alpha_beta: &NdGpuArray<[f32; 2], 3>,
         params: &GpuBufferBinding<Params>,
     ) -> wgpu::BindGroup {
         let [nz, ny, nx] = voltage.shape;
         assert_eq!(voltage.shape, [nz, ny, nx]);
-        assert_eq!(alpha.shape, [nz, ny, nx]);
+        assert_eq!(alpha_beta.shape, [nz, ny, nx]);
         assert_eq!(params.cpu.data_size_x as usize, nx);
         assert_eq!(params.cpu.data_size_y as usize, ny);
         assert_eq!(params.cpu.data_size_z as usize, nz);
@@ -115,7 +115,7 @@ impl KernelApplyCurrentSource {
             entries: &[
                 bind_gpu_buffer(0, &params.gpu.data),
                 voltage.bind_entry(1),
-                alpha.bind_entry(2),
+                alpha_beta.bind_entry(2),
             ],
         })
     }

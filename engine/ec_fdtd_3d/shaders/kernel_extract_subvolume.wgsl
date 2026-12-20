@@ -13,11 +13,11 @@ struct ExtractParams {
     offset_x: u32,
     offset_y: u32,
     offset_z: u32,
-    _pad0: u32,
+    src_elem_stride: u32,
     out_size_x: u32,
     out_size_y: u32,
     out_size_z: u32,
-    _pad1: u32,
+    src_elem_offset: u32,
     stride_x: u32,
     stride_y: u32,
     stride_z: u32,
@@ -58,7 +58,7 @@ fn main(
         let gy = params.offset_y + ly * params.stride_y;
         let gz = params.offset_z + lz * params.stride_z;
 
-        dst[params.dst_offset + idx] = src[gz * nxy + gy * nx + gx];
+        dst[params.dst_offset + idx] = src[(gz * nxy + gy * nx + gx) * params.src_elem_stride + params.src_elem_offset];
         idx += grid_stride;
     }
 }
