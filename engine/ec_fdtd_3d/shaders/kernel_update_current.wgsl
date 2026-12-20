@@ -4,6 +4,14 @@ struct Params {
     size_y: u32,
     size_z: u32,
     _pad_0: u32,
+    i_off_y: u32,
+    i_off_z: u32,
+    v_off_y: u32,
+    v_off_z: u32,
+    psi_off_y: u32,
+    psi_off_z: u32,
+    cpml_off_y: u32,
+    cpml_off_z: u32,
 }
 
 struct CpmlCoefficients {
@@ -20,12 +28,10 @@ struct CpmlPsi {
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage,read_write> I: array<f32>;
-@group(0) @binding(2) var<storage,read> V_next: array<f32>;
-@group(0) @binding(3) var<storage,read> V_prev: array<f32>;
-@group(0) @binding(4) var<storage,read> phi: array<f32>;
-@group(0) @binding(5) var<storage,read_write> psi_i: array<CpmlPsi>;
-@group(0) @binding(6) var<storage,read> cpml_next: array<CpmlCoefficients>;
-@group(0) @binding(7) var<storage,read> cpml_prev: array<CpmlCoefficients>;
+@group(0) @binding(2) var<storage,read> V: array<f32>;
+@group(0) @binding(3) var<storage,read> phi: array<f32>;
+@group(0) @binding(4) var<storage,read_write> psi_i: array<CpmlPsi>;
+@group(0) @binding(5) var<storage,read> cpml_m: array<CpmlCoefficients>;
 
 override workgroup_size_x = 32;
 override workgroup_size_y = 8;
@@ -35,7 +41,8 @@ override workgroup_size_z = 1;
 // face component (see proofs/cpml.py and Section 5 of proofs/equations.tex).
 // When outside the PML (inv_kappa = 1, b = 0, a = 0), this reduces identically to @equation(3.4.4)–@equation(3.4.6).
 fn apply_cpml_current(
-    idx: u32,
+    i_idx: u32,
+    psi_idx: u32,
     d_next: f32,
     d_prev: f32,
     c_next: CpmlCoefficients,
@@ -45,7 +52,7 @@ fn apply_cpml_current(
     var psi_prev = 0.0;
 
     if (c_next.a != 0.0 || c_prev.a != 0.0) {
-        var psi = psi_i[idx];
+        var psi = psi_i[psi_idx];
         // @equation(5.3.19), @equation(5.3.21), @equation(5.3.23)
         if (c_next.a != 0.0) {
             psi_next = c_next.b * psi.next + c_next.a * d_next;
@@ -56,18 +63,18 @@ fn apply_cpml_current(
             psi_prev = c_prev.b * psi.prev + c_prev.a * d_prev;
             psi.prev = psi_prev;
         }
-        psi_i[idx] = psi;
+        psi_i[psi_idx] = psi;
     }
 
     // Stretched voltage loop sum: @equation(5.3.28), @equation(5.3.29), @equation(5.3.30)
     let cV = d_next * c_next.inv_kappa + d_prev * c_prev.inv_kappa + psi_next + psi_prev;
     // @equation(5.4.4), @equation(5.4.5), @equation(5.4.6)
-    I[idx] = I[idx] + phi[idx] * cV;
+    I[i_idx] = I[i_idx] + phi[i_idx] * cV;
 }
 
 @compute
 @workgroup_size(workgroup_size_x, workgroup_size_y, workgroup_size_z)
-fn update_ix(@builtin(global_invocation_id) _index: vec3<u32>) {
+fn update_i(@builtin(global_invocation_id) _index: vec3<u32>) {
     let i = _index.x;
     let j = _index.y;
     let k = _index.z;
@@ -75,61 +82,71 @@ fn update_ix(@builtin(global_invocation_id) _index: vec3<u32>) {
     let Ny = params.size_y;
     let Nz = params.size_z;
 
-    if (i > Nx || j >= Ny || k >= Nz) { return; }
+    if (i > Nx || j > Ny || k > Nz) { return; }
 
     let nx1 = Nx + 1u;
     let ny1 = Ny + 1u;
-    let idx = k * (nx1 * Ny) + j * nx1 + i;
-    // V_next = Vz [Nz, Ny+1, Nx+1], V_prev = Vy [Nz+1, Ny, Nx+1] — all accesses are in bounds.
-    let vz_base = k * (nx1 * ny1) + j * nx1 + i;
-    let dVz_dy = V_next[vz_base + nx1] - V_next[vz_base]; // @equation(5.3.7)
     let vy_stride_z = nx1 * Ny;
-    let dVy_dz = V_prev[idx] - V_prev[idx + vy_stride_z]; // @equation(5.3.8)
-    apply_cpml_current(idx, dVz_dy, dVy_dz, cpml_next[j], cpml_prev[k]); // @equation(5.4.4)
-}
-
-@compute
-@workgroup_size(workgroup_size_x, workgroup_size_y, workgroup_size_z)
-fn update_iy(@builtin(global_invocation_id) _index: vec3<u32>) {
-    let i = _index.x;
-    let j = _index.y;
-    let k = _index.z;
-    let Nx = params.size_x;
-    let Ny = params.size_y;
-    let Nz = params.size_z;
-
-    if (i >= Nx || j > Ny || k >= Nz) { return; }
-
-    let nx1 = Nx + 1u;
-    let ny1 = Ny + 1u;
     let vx_stride_z = Nx * ny1;
-    let idx = k * vx_stride_z + j * Nx + i;
-    // V_next = Vx [Nz+1, Ny+1, Nx], V_prev = Vz [Nz, Ny+1, Nx+1] — all accesses are in bounds.
-    let dVx_dz = V_next[idx + vx_stride_z] - V_next[idx]; // @equation(5.3.9)
-    let vz_base = k * (nx1 * ny1) + j * nx1 + i;
-    let dVz_dx = V_prev[vz_base] - V_prev[vz_base + 1u]; // @equation(5.3.10)
-    apply_cpml_current(idx, dVx_dz, dVz_dx, cpml_next[k], cpml_prev[i]); // @equation(5.4.5)
-}
+    let vz_stride_z = nx1 * ny1;
+    let iz_stride_z = Nx * Ny;
 
-@compute
-@workgroup_size(workgroup_size_x, workgroup_size_y, workgroup_size_z)
-fn update_iz(@builtin(global_invocation_id) _index: vec3<u32>) {
-    let i = _index.x;
-    let j = _index.y;
-    let k = _index.z;
-    let Nx = params.size_x;
-    let Ny = params.size_y;
-    let Nz = params.size_z;
+    if (i < Nx && j < Ny && k < Nz) {
+        let idx_ix = k * vy_stride_z + j * nx1 + i;
+        let idx_iy_local = k * vx_stride_z + j * Nx + i;
+        let idx_iz_local = k * iz_stride_z + j * Nx + i;
 
-    if (i >= Nx || j >= Ny || k > Nz) { return; }
+        let idx_vx = idx_iy_local;
+        let idx_vy = params.v_off_y + idx_ix;
+        let idx_vz = params.v_off_z + k * vz_stride_z + j * nx1 + i;
 
-    let nx1 = Nx + 1u;
-    let ny1 = Ny + 1u;
-    let idx = k * (Nx * Ny) + j * Nx + i;
-    // V_next = Vy [Nz+1, Ny, Nx+1], V_prev = Vx [Nz+1, Ny+1, Nx] — all accesses are in bounds.
-    let vy_base = k * (nx1 * Ny) + j * nx1 + i;
-    let dVy_dx = V_next[vy_base + 1u] - V_next[vy_base]; // @equation(5.3.11)
-    let vx_base = k * (Nx * ny1) + j * Nx + i;
-    let dVx_dy = V_prev[vx_base] - V_prev[vx_base + Nx]; // @equation(5.3.12)
-    apply_cpml_current(idx, dVy_dx, dVx_dy, cpml_next[i], cpml_prev[j]); // @equation(5.4.6)
+        // Load center edge voltages once and reuse across both curl components.
+        let vx0 = V[idx_vx];
+        let vy0 = V[idx_vy];
+        let vz0 = V[idx_vz];
+
+        let cx = cpml_m[i];
+        let cy = cpml_m[params.cpml_off_y + j];
+        let cz = cpml_m[params.cpml_off_z + k];
+
+        let dVz_dy = V[idx_vz + nx1] - vz0;            // @equation(5.3.7)
+        let dVy_dz = vy0 - V[idx_vy + vy_stride_z];    // @equation(5.3.8)
+        apply_cpml_current(idx_ix, idx_ix, dVz_dy, dVy_dz, cy, cz); // @equation(5.4.4)
+
+        let dVx_dz = V[idx_vx + vx_stride_z] - vx0;    // @equation(5.3.9)
+        let dVz_dx = vz0 - V[idx_vz + 1u];             // @equation(5.3.10)
+        apply_cpml_current(params.i_off_y + idx_iy_local, params.psi_off_y + idx_iy_local, dVx_dz, dVz_dx, cz, cx); // @equation(5.4.5)
+
+        let dVy_dx = V[idx_vy + 1u] - vy0;             // @equation(5.3.11)
+        let dVx_dy = vx0 - V[idx_vx + Nx];             // @equation(5.3.12)
+        apply_cpml_current(params.i_off_z + idx_iz_local, params.psi_off_z + idx_iz_local, dVy_dx, dVx_dy, cx, cy); // @equation(5.4.6)
+        return;
+    }
+
+    // Upper boundary faces (i == Nx, j == Ny, or k == Nz).
+    if (j < Ny && k < Nz) {
+        let idx_ix = k * vy_stride_z + j * nx1 + i;
+        let idx_vz = params.v_off_z + k * vz_stride_z + j * nx1 + i;
+        let idx_vy = params.v_off_y + idx_ix;
+        let dVz_dy = V[idx_vz + nx1] - V[idx_vz];
+        let dVy_dz = V[idx_vy] - V[idx_vy + vy_stride_z];
+        apply_cpml_current(idx_ix, idx_ix, dVz_dy, dVy_dz, cpml_m[params.cpml_off_y + j], cpml_m[params.cpml_off_z + k]);
+    }
+
+    if (i < Nx && k < Nz) {
+        let idx_iy_local = k * vx_stride_z + j * Nx + i;
+        let idx_vz = params.v_off_z + k * vz_stride_z + j * nx1 + i;
+        let dVx_dz = V[idx_iy_local + vx_stride_z] - V[idx_iy_local];
+        let dVz_dx = V[idx_vz] - V[idx_vz + 1u];
+        apply_cpml_current(params.i_off_y + idx_iy_local, params.psi_off_y + idx_iy_local, dVx_dz, dVz_dx, cpml_m[params.cpml_off_z + k], cpml_m[i]);
+    }
+
+    if (i < Nx && j < Ny) {
+        let idx_iz_local = k * iz_stride_z + j * Nx + i;
+        let idx_vy = params.v_off_y + k * vy_stride_z + j * nx1 + i;
+        let idx_vx = k * vx_stride_z + j * Nx + i;
+        let dVy_dx = V[idx_vy + 1u] - V[idx_vy];
+        let dVx_dy = V[idx_vx] - V[idx_vx + Nx];
+        apply_cpml_current(params.i_off_z + idx_iz_local, params.psi_off_z + idx_iz_local, dVy_dx, dVx_dy, cpml_m[i], cpml_m[params.cpml_off_y + j]);
+    }
 }

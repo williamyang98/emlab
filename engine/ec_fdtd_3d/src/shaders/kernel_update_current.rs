@@ -6,7 +6,6 @@ use crate::cpml::{CpmlCoefficients, CpmlPsi};
 use gpu_common::{
     bindings::{bind_gpu_buffer, layout_storage, layout_uniform},
     ndgpuarray::{GpuBufferBinding, NdGpuArray},
-    primitives::{Axis3D, HasAxis3D},
 };
 
 #[repr(C)]
@@ -16,10 +15,18 @@ pub struct Params {
     pub size_y: u32,
     pub size_z: u32,
     pub _pad_0: u32,
+    pub i_off_y: u32,
+    pub i_off_z: u32,
+    pub v_off_y: u32,
+    pub v_off_z: u32,
+    pub psi_off_y: u32,
+    pub psi_off_z: u32,
+    pub cpml_off_y: u32,
+    pub cpml_off_z: u32,
 }
 
 const _: () = {
-    assert!(std::mem::size_of::<Params>() == 16);
+    assert!(std::mem::size_of::<Params>() == 48);
 };
 
 pub struct KernelUpdateCurrent {
@@ -32,7 +39,7 @@ pub struct KernelUpdateCurrent {
     pub shader_module: wgpu::ShaderModule,
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub pipeline_layout: wgpu::PipelineLayout,
-    pub pipelines: Vector3<wgpu::ComputePipeline>,
+    pub pipeline: wgpu::ComputePipeline,
 }
 
 impl KernelUpdateCurrent {
@@ -47,13 +54,11 @@ impl KernelUpdateCurrent {
             label: Some(&format!("{label}:bind_group_layout")),
             entries: &[
                 layout_uniform(0, wgpu::ShaderStages::COMPUTE),        // params
-                layout_storage(1, wgpu::ShaderStages::COMPUTE, false), // I
-                layout_storage(2, wgpu::ShaderStages::COMPUTE, true),  // V_next
-                layout_storage(3, wgpu::ShaderStages::COMPUTE, true),  // V_prev
-                layout_storage(4, wgpu::ShaderStages::COMPUTE, true),  // phi
-                layout_storage(5, wgpu::ShaderStages::COMPUTE, false), // psi_i
-                layout_storage(6, wgpu::ShaderStages::COMPUTE, true),  // cpml_next
-                layout_storage(7, wgpu::ShaderStages::COMPUTE, true),  // cpml_prev
+                layout_storage(1, wgpu::ShaderStages::COMPUTE, false), // I (Ix || Iy || Iz)
+                layout_storage(2, wgpu::ShaderStages::COMPUTE, true),  // V (Vx || Vy || Vz)
+                layout_storage(3, wgpu::ShaderStages::COMPUTE, true),  // phi (px || py || pz)
+                layout_storage(4, wgpu::ShaderStages::COMPUTE, false), // psi_i (x || y || z)
+                layout_storage(5, wgpu::ShaderStages::COMPUTE, true),  // cpml_m (x || y || z)
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -61,28 +66,21 @@ impl KernelUpdateCurrent {
             bind_group_layouts: &[Some(&bind_group_layout)],
             immediate_size: 0,
         });
-        let create_pipeline = |entry_point: &str| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(&format!("{label}:{entry_point}:compute_pipeline")),
-                layout: Some(&pipeline_layout),
-                module: &shader_module,
-                entry_point: Some(entry_point),
-                cache: None,
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &[
-                        ("workgroup_size_x", workgroup_size.x as f64),
-                        ("workgroup_size_y", workgroup_size.y as f64),
-                        ("workgroup_size_z", workgroup_size.z as f64),
-                    ],
-                    zero_initialize_workgroup_memory: false,
-                },
-            })
-        };
-        let pipelines = Vector3 {
-            x: create_pipeline("update_ix"),
-            y: create_pipeline("update_iy"),
-            z: create_pipeline("update_iz"),
-        };
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(&format!("{label}:update_i:compute_pipeline")),
+            layout: Some(&pipeline_layout),
+            module: &shader_module,
+            entry_point: Some("update_i"),
+            cache: None,
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &[
+                    ("workgroup_size_x", workgroup_size.x as f64),
+                    ("workgroup_size_y", workgroup_size.y as f64),
+                    ("workgroup_size_z", workgroup_size.z as f64),
+                ],
+                zero_initialize_workgroup_memory: false,
+            },
+        });
 
         Self {
             device,
@@ -93,11 +91,11 @@ impl KernelUpdateCurrent {
             shader_module,
             bind_group_layout,
             pipeline_layout,
-            pipelines,
+            pipeline,
         }
     }
 
-    pub fn create_bind_groups(
+    pub fn create_bind_group(
         &self,
         current: &Vector3<&NdGpuArray<f32, 3>>,
         voltage: &Vector3<&NdGpuArray<f32, 3>>,
@@ -105,7 +103,7 @@ impl KernelUpdateCurrent {
         psi_i: &Vector3<&NdGpuArray<CpmlPsi, 3>>,
         cpml_m: &Vector3<&NdGpuArray<CpmlCoefficients, 1>>,
         params: &GpuBufferBinding<Params>,
-    ) -> Vector3<wgpu::BindGroup> {
+    ) -> wgpu::BindGroup {
         let nx = params.cpu.size_x as usize;
         let ny = params.cpu.size_y as usize;
         let nz = params.cpu.size_z as usize;
@@ -124,61 +122,37 @@ impl KernelUpdateCurrent {
         assert_eq!(cpml_m.x.shape, [nx]);
         assert_eq!(cpml_m.y.shape, [ny]);
         assert_eq!(cpml_m.z.shape, [nz]);
+        debug_assert_eq!(current.x.elem_offset(), 0);
+        debug_assert_eq!(current.y.elem_offset(), phi.y.elem_offset());
+        debug_assert_eq!(current.z.elem_offset(), phi.z.elem_offset());
 
-        let make = |axis: Axis3D| {
-            let (next, prev) = axis.curl_axes();
-            let i = current.get_axis(axis);
-            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(&format!("{}:{axis:?}:bind_group", self.label)),
-                layout: &self.bind_group_layout,
-                entries: &[
-                    bind_gpu_buffer(0, &params.gpu.data),
-                    bind_gpu_buffer(1, &i.data),
-                    bind_gpu_buffer(2, &voltage.get_axis(prev).data),
-                    bind_gpu_buffer(3, &voltage.get_axis(next).data),
-                    bind_gpu_buffer(4, &phi.get_axis(axis).data),
-                    bind_gpu_buffer(5, &psi_i.get_axis(axis).data),
-                    bind_gpu_buffer(6, &cpml_m.get_axis(next).data),
-                    bind_gpu_buffer(7, &cpml_m.get_axis(prev).data),
-                ],
-            })
-        };
-
-        Vector3 {
-            x: make(Axis3D::X),
-            y: make(Axis3D::Y),
-            z: make(Axis3D::Z),
-        }
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(&format!("{}:bind_group", self.label)),
+            layout: &self.bind_group_layout,
+            entries: &[
+                bind_gpu_buffer(0, &params.gpu.data),
+                bind_gpu_buffer(1, &current.x.data),
+                bind_gpu_buffer(2, &voltage.x.data),
+                bind_gpu_buffer(3, &phi.x.data),
+                bind_gpu_buffer(4, &psi_i.x.data),
+                bind_gpu_buffer(5, &cpml_m.x.data),
+            ],
+        })
     }
 
-    pub fn create_pass_with_bind_groups(
+    pub fn create_pass_with_bind_group(
         &self,
         command_encoder: &mut wgpu::CommandEncoder,
         size: Vector3<usize>,
-        bind_groups: &Vector3<wgpu::BindGroup>,
+        bind_group: &wgpu::BindGroup,
     ) {
-        let nx = size.x;
-        let ny = size.y;
-        let nz = size.z;
-
-        let mut compute_pass = gpu_common::profiler::begin_compute_pass(
-            command_encoder,
-            Some(&self.pass_label),
-        );
-        for axis in Axis3D::ALL {
-            let [dim_z, dim_y, dim_x] = match axis {
-                Axis3D::X => [nz, ny, nx + 1],
-                Axis3D::Y => [nz, ny + 1, nx],
-                Axis3D::Z => [nz + 1, ny, nx],
-            };
-            let dispatch_size = Vector3 {
-                x: (dim_x as f32 / self.workgroup_size.x as f32).ceil() as u32,
-                y: (dim_y as f32 / self.workgroup_size.y as f32).ceil() as u32,
-                z: (dim_z as f32 / self.workgroup_size.z as f32).ceil() as u32,
-            };
-            compute_pass.set_pipeline(self.pipelines.get_axis(axis));
-            compute_pass.set_bind_group(0, bind_groups.get_axis(axis), &[]);
-            compute_pass.dispatch_workgroups(dispatch_size.x, dispatch_size.y, dispatch_size.z);
-        }
+        let dispatch_x = (size.x + 1).div_ceil(self.workgroup_size.x) as u32;
+        let dispatch_y = (size.y + 1).div_ceil(self.workgroup_size.y) as u32;
+        let dispatch_z = (size.z + 1).div_ceil(self.workgroup_size.z) as u32;
+        let mut compute_pass =
+            gpu_common::profiler::begin_compute_pass(command_encoder, Some(&self.pass_label));
+        compute_pass.set_pipeline(&self.pipeline);
+        compute_pass.set_bind_group(0, bind_group, &[]);
+        compute_pass.dispatch_workgroups(dispatch_x, dispatch_y, dispatch_z);
     }
 }

@@ -530,8 +530,8 @@ impl DiscreteScene {
 /// Pre-built GPU bind groups for per-step Yee field updates and active lumped inductors.
 pub(crate) struct StepBindGroups {
     pub size: Vector3<usize>,
-    pub voltage: Vector3<wgpu::BindGroup>,
-    pub current: Vector3<wgpu::BindGroup>,
+    pub voltage: wgpu::BindGroup,
+    pub current: wgpu::BindGroup,
     pub inductors: Vec<(u32, wgpu::BindGroup)>,
 }
 
@@ -560,7 +560,7 @@ impl Engine {
     pub fn new(device: wgpu::Device) -> Self {
         gpu_common::profile_scope!("Engine::new");
         let workgroup_size = Vector3 { x: 16, y: 16, z: 1 };
-        let field_workgroup_size = Vector3 { x: 32, y: 8, z: 1 };
+        let field_workgroup_size = Vector3 { x: 32, y: 4, z: 1 };
         let uniform_usage = Some(wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
         Self {
             device: device.clone(),
@@ -717,6 +717,9 @@ impl Engine {
         self.params_bake_phi.cpu.size_z = grid.size.z as u32;
         self.params_bake_phi.cpu.dt = grid.dt_f32();
         self.params_bake_phi.cpu.max_inductance = MAX_INDUCTANCE;
+        self.params_bake_phi.cpu.phi_off_x = grid.bake_phi.x.elem_offset();
+        self.params_bake_phi.cpu.phi_off_y = grid.bake_phi.y.elem_offset();
+        self.params_bake_phi.cpu.phi_off_z = grid.bake_phi.z.elem_offset();
         self.params_bake_phi.stage_write(stream)?;
 
         stream.with_encoder(|encoder| {
@@ -777,14 +780,35 @@ impl Engine {
         stream: &GpuStream,
         grid: &Grid,
     ) -> Result<(), GpuError> {
-        self.params_update_voltage.cpu.size_x = grid.size.x as u32;
-        self.params_update_voltage.cpu.size_y = grid.size.y as u32;
-        self.params_update_voltage.cpu.size_z = grid.size.z as u32;
-        self.params_update_voltage.cpu.pec_boundary = u32::from(grid.pml.is_enabled());
+        self.params_update_voltage.cpu = ParamsUpdateVoltage {
+            size_x: grid.size.x as u32,
+            size_y: grid.size.y as u32,
+            size_z: grid.size.z as u32,
+            pec_boundary: u32::from(grid.pml.is_enabled()),
+            v_off_y: grid.voltage.y.elem_offset(),
+            v_off_z: grid.voltage.z.elem_offset(),
+            i_off_y: grid.current.y.elem_offset(),
+            i_off_z: grid.current.z.elem_offset(),
+            psi_off_y: grid.psi_v.y.elem_offset(),
+            psi_off_z: grid.psi_v.z.elem_offset(),
+            cpml_off_y: grid.cpml_e.y.gpu.elem_offset(),
+            cpml_off_z: grid.cpml_e.z.gpu.elem_offset(),
+        };
         self.params_update_voltage.stage_write(stream)?;
-        self.params_update_current.cpu.size_x = grid.size.x as u32;
-        self.params_update_current.cpu.size_y = grid.size.y as u32;
-        self.params_update_current.cpu.size_z = grid.size.z as u32;
+        self.params_update_current.cpu = ParamsUpdateCurrent {
+            size_x: grid.size.x as u32,
+            size_y: grid.size.y as u32,
+            size_z: grid.size.z as u32,
+            _pad_0: 0,
+            i_off_y: grid.current.y.elem_offset(),
+            i_off_z: grid.current.z.elem_offset(),
+            v_off_y: grid.voltage.y.elem_offset(),
+            v_off_z: grid.voltage.z.elem_offset(),
+            psi_off_y: grid.psi_i.y.elem_offset(),
+            psi_off_z: grid.psi_i.z.elem_offset(),
+            cpml_off_y: grid.cpml_m.y.gpu.elem_offset(),
+            cpml_off_z: grid.cpml_m.z.gpu.elem_offset(),
+        };
         self.params_update_current.stage_write(stream)
     }
 
@@ -793,7 +817,7 @@ impl Engine {
         grid: &Grid,
         lumped_inductors: &LumpedInductorGpuState,
     ) -> StepBindGroups {
-        let voltage = self.kernel_update_voltage.create_bind_groups(
+        let voltage = self.kernel_update_voltage.create_bind_group(
             &grid.voltage.as_vec_ref(),
             &grid.current.as_vec_ref(),
             &grid.bake_alpha.as_vec_ref(),
@@ -802,7 +826,7 @@ impl Engine {
             &grid.cpml_e.as_vec_ref(),
             &self.params_update_voltage,
         );
-        let current = self.kernel_update_current.create_bind_groups(
+        let current = self.kernel_update_current.create_bind_group(
             &grid.current.as_vec_ref(),
             &grid.voltage.as_vec_ref(),
             &grid.bake_phi.as_vec_ref(),
@@ -835,7 +859,7 @@ impl Engine {
         command_encoder: &mut wgpu::CommandEncoder,
         bind_groups: &StepBindGroups,
     ) {
-        self.kernel_update_voltage.create_pass_with_bind_groups(
+        self.kernel_update_voltage.create_pass_with_bind_group(
             command_encoder,
             bind_groups.size,
             &bind_groups.voltage,
@@ -865,7 +889,7 @@ impl Engine {
         command_encoder: &mut wgpu::CommandEncoder,
         bind_groups: &StepBindGroups,
     ) {
-        self.kernel_update_current.create_pass_with_bind_groups(
+        self.kernel_update_current.create_pass_with_bind_group(
             command_encoder,
             bind_groups.size,
             &bind_groups.current,

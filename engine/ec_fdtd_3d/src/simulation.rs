@@ -529,7 +529,7 @@ impl Simulation {
         let is_full_contiguous = offset == Vector3::new(0, 0, 0) && box_size == dst;
 
         if is_full_contiguous {
-            self.stream.stage_write(&target.data, 0, bytes)?;
+            self.stream.stage_write(&target.data, target.offset, bytes)?;
         } else {
             let device = self.stream.device().clone();
             let src_buf = device.tracked_buffer(&wgpu::BufferDescriptor {

@@ -351,7 +351,7 @@ pub fn encode_read_channel(
     };
 
     if spec.is_full_contiguous(field_shape) {
-        Ok(stream.read_buffer(&src.data, 0, byte_len, decoder)?)
+        Ok(stream.read_buffer(&src.data, src.offset, byte_len, decoder)?)
     } else {
         let device = stream.device().clone();
         let gpu_dst = device.tracked_buffer(&wgpu::BufferDescriptor {
@@ -606,7 +606,7 @@ impl FieldStreamer {
 
         let readback = if single_full {
             let src = self.field_data.target_array(self.channels[0].spec.field);
-            self.stream.read_buffer(&src.data, 0, byte_len, decoder)?
+            self.stream.read_buffer(&src.data, src.offset, byte_len, decoder)?
         } else {
             self.ensure_gpu_scratch(byte_len);
             let gpu_scratch = self.gpu_scratch.as_ref().unwrap();

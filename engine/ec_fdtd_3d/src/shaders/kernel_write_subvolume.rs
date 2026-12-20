@@ -94,7 +94,7 @@ impl KernelWriteSubvolume {
             entries: &[
                 bind_gpu_buffer(0, &params.gpu.data),
                 bind_gpu_buffer(1, src),
-                bind_gpu_buffer(2, &dst.data),
+                dst.bind_entry(2),
             ],
         })
     }

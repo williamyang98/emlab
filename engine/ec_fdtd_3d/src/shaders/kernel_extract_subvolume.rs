@@ -97,7 +97,7 @@ impl KernelExtractSubvolume {
             layout: &self.bind_group_layout,
             entries: &[
                 bind_gpu_buffer(0, &params.gpu.data),
-                bind_gpu_buffer(1, &src.data),
+                src.bind_entry(1),
                 bind_gpu_buffer(2, dst),
             ],
         })

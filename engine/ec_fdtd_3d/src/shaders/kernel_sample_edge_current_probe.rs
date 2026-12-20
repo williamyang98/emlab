@@ -99,8 +99,8 @@ impl KernelSampleEdgeCurrentProbes {
             layout: &self.bind_group_layout,
             entries: &[
                 bind_gpu_buffer(0, &params.gpu.data),
-                bind_gpu_buffer(1, &i_next.data),
-                bind_gpu_buffer(2, &i_prev.data),
+                i_next.bind_entry(1),
+                i_prev.bind_entry(2),
                 bind_gpu_buffer(3, probes_buffer),
                 bind_gpu_buffer(4, output_buffer),
             ],

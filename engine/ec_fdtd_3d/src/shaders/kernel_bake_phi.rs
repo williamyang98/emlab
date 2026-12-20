@@ -15,9 +15,9 @@ pub struct Params {
     pub size_z: u32,
     pub dt: f32,
     pub max_inductance: f32,
-    pub _pad_0: u32,
-    pub _pad_1: u32,
-    pub _pad_2: u32,
+    pub phi_off_x: u32,
+    pub phi_off_y: u32,
+    pub phi_off_z: u32,
 }
 
 const _: () = {
@@ -47,13 +47,11 @@ impl KernelBakePhi {
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some(&format!("{label}:bind_group_layout")),
             entries: &[
-                layout_uniform(0, wgpu::ShaderStages::COMPUTE), // params
-                layout_storage(1, wgpu::ShaderStages::COMPUTE, false ), // Lx
-                layout_storage(2, wgpu::ShaderStages::COMPUTE, false ), // Ly
-                layout_storage(3, wgpu::ShaderStages::COMPUTE, false ), // Lz
-                layout_storage(4, wgpu::ShaderStages::COMPUTE, false ), // phi_x
-                layout_storage(5, wgpu::ShaderStages::COMPUTE, false ), // phi_y
-                layout_storage(6, wgpu::ShaderStages::COMPUTE, false ), // phi_z
+                layout_uniform(0, wgpu::ShaderStages::COMPUTE),        // params
+                layout_storage(1, wgpu::ShaderStages::COMPUTE, true),  // Lx
+                layout_storage(2, wgpu::ShaderStages::COMPUTE, true),  // Ly
+                layout_storage(3, wgpu::ShaderStages::COMPUTE, true),  // Lz
+                layout_storage(4, wgpu::ShaderStages::COMPUTE, false), // phi_packed
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -114,12 +112,10 @@ impl KernelBakePhi {
             layout: &self.bind_group_layout,
             entries: &[
                 bind_gpu_buffer(0, &params.gpu.data),
-                bind_gpu_buffer(1, &inductance.x.data),
-                bind_gpu_buffer(2, &inductance.y.data),
-                bind_gpu_buffer(3, &inductance.z.data),
+                inductance.x.bind_entry(1),
+                inductance.y.bind_entry(2),
+                inductance.z.bind_entry(3),
                 bind_gpu_buffer(4, &phi.x.data),
-                bind_gpu_buffer(5, &phi.y.data),
-                bind_gpu_buffer(6, &phi.z.data),
             ],
         });
 

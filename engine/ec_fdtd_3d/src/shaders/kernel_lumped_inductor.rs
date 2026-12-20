@@ -106,8 +106,8 @@ impl KernelLumpedInductor {
             layout: &self.bind_group_layout,
             entries: &[
                 bind_gpu_buffer(0, &params.gpu.data),
-                bind_gpu_buffer(1, &voltage.data),
-                bind_gpu_buffer(2, &alpha.data),
+                voltage.bind_entry(1),
+                alpha.bind_entry(2),
                 bind_gpu_buffer(3, inductors_buffer),
             ],
         })

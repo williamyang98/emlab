@@ -5,18 +5,16 @@ struct Params {
     size_z: u32,
     dt: f32,
     max_L: f32,
-    _pad_0: u32,
-    _pad_1: u32,
-    _pad_2: u32,
+    phi_off_x: u32,
+    phi_off_y: u32,
+    phi_off_z: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
-@group(0) @binding(1) var<storage,read_write> Lx: array<f32>; // [z,y,x+1]
-@group(0) @binding(2) var<storage,read_write> Ly: array<f32>; // [z,y+1,x]
-@group(0) @binding(3) var<storage,read_write> Lz: array<f32>; // [z+1,y,x]
-@group(0) @binding(4) var<storage,read_write> phi_x: array<f32>; // [z,y,x+1]
-@group(0) @binding(5) var<storage,read_write> phi_y: array<f32>; // [z,y+1,x]
-@group(0) @binding(6) var<storage,read_write> phi_z: array<f32>; // [z+1,y,x]
+@group(0) @binding(1) var<storage,read> Lx: array<f32>; // [z,y,x+1]
+@group(0) @binding(2) var<storage,read> Ly: array<f32>; // [z,y+1,x]
+@group(0) @binding(3) var<storage,read> Lz: array<f32>; // [z+1,y,x]
+@group(0) @binding(4) var<storage,read_write> phi_packed: array<f32>; // phi_x || phi_y || phi_z
 
 override workgroup_size_x = 16;
 override workgroup_size_y = 16;
@@ -57,7 +55,7 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
         if (L < params.max_L) {
             phi = dt/L; // @equation(3.3.7)
         }
-        phi_x[index_Ix_ij1k1] = phi;
+        phi_packed[params.phi_off_x + u32(index_Ix_ij1k1)] = phi;
     }
 
     if (i < Nx && k < Nz) {
@@ -67,7 +65,7 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
         if (L < params.max_L) {
             phi = dt/L; // @equation(3.3.8)
         }
-        phi_y[index_Iy_i1jk1] = phi;
+        phi_packed[params.phi_off_y + u32(index_Iy_i1jk1)] = phi;
     }
 
     if (i < Nx && j < Ny) {
@@ -77,6 +75,6 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
         if (L < params.max_L) {
             phi = dt/L; // @equation(3.3.9)
         }
-        phi_z[index_Iz_i1j1k] = phi;
+        phi_packed[params.phi_off_z + u32(index_Iz_i1j1k)] = phi;
     }
 }

@@ -120,10 +120,10 @@ impl KernelBakeAlphaBeta {
             layout: &self.bind_group_layout,
             entries: &[
                 bind_gpu_buffer(0, &params.gpu.data),
-                bind_gpu_buffer(1, &r.data),
-                bind_gpu_buffer(2, &c.data),
-                bind_gpu_buffer(3, &a.data),
-                bind_gpu_buffer(4, &b.data),
+                r.bind_entry(1),
+                c.bind_entry(2),
+                a.bind_entry(3),
+                b.bind_entry(4),
             ],
         });
         let mut compute_pass = gpu_common::profiler::begin_compute_pass(

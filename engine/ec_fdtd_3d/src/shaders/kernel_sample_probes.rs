@@ -113,7 +113,7 @@ impl KernelSampleProbes {
             layout: &self.bind_group_layout,
             entries: &[
                 bind_gpu_buffer(0, &params.gpu.data),
-                bind_gpu_buffer(1, &field.data),
+                field.bind_entry(1),
                 bind_gpu_buffer(2, probes_buffer),
                 bind_gpu_buffer(3, output_buffer),
             ],
