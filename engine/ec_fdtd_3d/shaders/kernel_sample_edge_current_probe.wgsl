@@ -31,7 +31,7 @@ struct ProbeDesc {
 @group(0) @binding(0) var<uniform> params: EdgeCurrentProbeParams;
 @group(0) @binding(1) var<storage, read> i_next: array<f32>;       // X: Iz, Y: Ix, Z: Iy
 @group(0) @binding(2) var<storage, read> i_prev: array<f32>;       // X: Iy, Y: Iz, Z: Ix
-@group(0) @binding(3) var<storage, read> probes: array<ProbeDesc>; // length >= probe_count
+@group(0) @binding(3) var<storage, read_write> probes: array<ProbeDesc>; // length >= probe_count
 @group(0) @binding(4) var<storage, read_write> output: array<f32>; // shared per-probe batch arena
 
 const WORKGROUP_SIZE: u32 = 64u;
@@ -152,6 +152,7 @@ fn reduce_edge_probes(wg_id: vec3<u32>, local_id: vec3<u32>, axis: u32) {
             result = result / f32(total_elems);
         }
         output[p.output_index] = result;
+        probes[probe_idx].output_index = p.output_index + 1u;
     }
 }
 

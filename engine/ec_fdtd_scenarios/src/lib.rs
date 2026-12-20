@@ -537,6 +537,7 @@ pub async fn run_scenario_until_decayed<S: Scenario + ?Sized>(
         .add_probe(
             VectorProbeSpec::domain_energy("decay_energy", FieldVector::Voltage)
                 .with_batch_size(1)
+                .with_ring_slots(4)
                 .with_retain_history(false),
         )
         .expect("valid domain energy probe");
@@ -553,15 +554,35 @@ pub async fn run_scenario_until_decayed<S: Scenario + ?Sized>(
     let mut converged = false;
 
     let _scope = gpu_common::profiler::CpuScope::new("run_scenario_until_decayed");
-    while steps_run < max_steps {
+    // Double-buffer the decay check: enqueue the next chunk onto the GPU BEFORE awaiting the
+    // previous chunk's energy readback, so the GPU never sits idle waiting on CPU sync stalls.
+    let mut pending = if steps_run < max_steps {
         let chunk = check_interval.min(max_steps - steps_run);
         encode_scenario_steps(sim, scenario, chunk);
         steps_run += chunk;
-
         let ticket = sim
             .sample_probe(&energy_probe)
             .expect("valid energy probe sample");
         sim.flush();
+        Some((ticket, steps_run))
+    } else {
+        None
+    };
+
+    while let Some((ticket, checked_steps)) = pending.take() {
+        let next_pending = if steps_run < max_steps {
+            let chunk = check_interval.min(max_steps - steps_run);
+            encode_scenario_steps(sim, scenario, chunk);
+            steps_run += chunk;
+            let next_ticket = sim
+                .sample_probe(&energy_probe)
+                .expect("valid energy probe sample");
+            sim.flush();
+            Some((next_ticket, steps_run))
+        } else {
+            None
+        };
+
         let _check = gpu_common::profiler::CpuScope::new("energy decay check");
         if let Ok(Some(batch)) = ticket.await
             && let Some(sample) = batch.last()
@@ -569,19 +590,24 @@ pub async fn run_scenario_until_decayed<S: Scenario + ?Sized>(
             let v = sample.value;
             final_energy = (v.x as f64) + (v.y as f64) + (v.z as f64);
             peak_energy = peak_energy.max(final_energy);
-            if steps_run >= min_steps
+            if checked_steps >= min_steps
                 && peak_energy > 0.0
                 && final_energy <= peak_energy * decay_ratio
             {
                 quiet_streak += 1;
                 if quiet_streak >= cfg.consecutive_checks {
                     converged = true;
+                    // Drain the already-queued next ticket cleanly so its ring slot is freed.
+                    if let Some((next_ticket, _)) = next_pending {
+                        let _ = next_ticket.await;
+                    }
                     break;
                 }
             } else {
                 quiet_streak = 0;
             }
         }
+        pending = next_pending;
     }
 
     flush_scenario_probes(sim, scenario).await;

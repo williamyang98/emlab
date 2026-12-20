@@ -1454,6 +1454,10 @@ struct ComponentProbeGroup {
     active_descs: wgpu::Buffer,
     active_descs_cap: usize,
     bind_group: Option<wgpu::BindGroup>,
+    /// Probe IDs currently in `active_descs`, and the `output_index` each GPU slot holds after
+    /// the last dispatch's `+1` auto-increment. When the next step matches both, no upload is needed.
+    last_ids: Vec<usize>,
+    last_next_output: Vec<u32>,
 }
 
 /// GPU-side dynamic probe bank supporting selective sampling, per-probe batching, circular
@@ -1470,6 +1474,7 @@ pub(crate) struct ProbeBank {
     groups: EnumMap<FieldComponent, ComponentProbeGroup>,
     scratch_ids: Vec<usize>,
     scratch_grouped: EnumMap<FieldComponent, Vec<ProbeDesc>>,
+    scratch_grouped_ids: EnumMap<FieldComponent, Vec<usize>>,
 }
 
 impl ProbeBank {
@@ -1495,6 +1500,8 @@ impl ProbeBank {
             active_descs: Self::create_descs_buffer(&device, name, Self::INITIAL_ACTIVE_DESCS),
             active_descs_cap: Self::INITIAL_ACTIVE_DESCS,
             bind_group: None,
+            last_ids: Vec::new(),
+            last_next_output: Vec::new(),
         };
 
         let groups = enum_map! {
@@ -1521,6 +1528,7 @@ impl ProbeBank {
             groups,
             scratch_ids: Vec::new(),
             scratch_grouped: EnumMap::from_fn(|_| Vec::new()),
+            scratch_grouped_ids: EnumMap::from_fn(|_| Vec::new()),
         }
     }
 
@@ -1649,11 +1657,13 @@ impl ProbeBank {
         // Group requested probes by FieldComponent while assigning each its exact `output_index`.
         for component in FieldComponent::ALL {
             self.scratch_grouped[component].clear();
+            self.scratch_grouped_ids[component].clear();
         }
         for &id in &self.scratch_ids {
             let p = &mut self.probes[id];
             let spec = &p.shared.spec;
             let output_index = (p.arena_offset + p.write_cursor) as u32;
+            self.scratch_grouped_ids[spec.field].push(id);
             self.scratch_grouped[spec.field].push(ProbeDesc {
                 offset_x: spec.offset.x,
                 offset_y: spec.offset.y,
@@ -1680,6 +1690,7 @@ impl ProbeBank {
                 continue;
             }
             any_touched = true;
+            let comp_ids = &self.scratch_grouped_ids[component];
             let count = descs.len();
             let count_u32 = count as u32;
             let group = &mut self.groups[component];
@@ -1715,9 +1726,34 @@ impl ProbeBank {
                     Self::create_descs_buffer(&self.device, &format!("{component:?}"), new_cap);
                 group.active_descs_cap = new_cap;
                 group.bind_group = None;
+                group.last_ids.clear();
+                group.last_next_output.clear();
             }
 
-            stream.stage_write(&group.active_descs, 0, bytemuck::cast_slice(descs))?;
+            // Skip uploading `active_descs` if the GPU buffer already holds the exact probe list
+            // and auto-incremented `output_index` values from the previous step.
+            let gpu_matches = group.bind_group.is_some()
+                && group.last_ids.as_slice() == comp_ids.as_slice()
+                && group.last_next_output.len() == count
+                && group
+                    .last_next_output
+                    .iter()
+                    .zip(descs.iter())
+                    .all(|(&expected, d)| expected == d.output_index);
+
+            if gpu_matches {
+                for next in &mut group.last_next_output {
+                    *next += 1;
+                }
+            } else {
+                stream.stage_write(&group.active_descs, 0, bytemuck::cast_slice(descs))?;
+                group.last_ids.clear();
+                group.last_ids.extend_from_slice(comp_ids);
+                group.last_next_output.clear();
+                group
+                    .last_next_output
+                    .extend(descs.iter().map(|d| d.output_index + 1));
+            }
 
             if group.bind_group.is_none() {
                 let bg = match component {

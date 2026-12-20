@@ -29,7 +29,7 @@ struct ProbeDesc {
 
 @group(0) @binding(0) var<uniform> params: ComponentParams;
 @group(0) @binding(1) var<storage, read> field: array<f32>;        // shape=[z, y, x]
-@group(0) @binding(2) var<storage, read> probes: array<ProbeDesc>; // length >= probe_count
+@group(0) @binding(2) var<storage, read_write> probes: array<ProbeDesc>; // length >= probe_count
 @group(0) @binding(3) var<storage, read_write> output: array<f32>; // shared per-probe batch arena
 
 const WORKGROUP_SIZE: u32 = 64u;
@@ -117,5 +117,6 @@ fn main(
             result = result / f32(total_elems);
         }
         output[p.output_index] = result;
+        probes[probe_idx].output_index = p.output_index + 1u;
     }
 }

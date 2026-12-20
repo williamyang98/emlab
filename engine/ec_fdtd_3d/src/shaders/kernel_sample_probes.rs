@@ -66,7 +66,7 @@ impl KernelSampleProbes {
             entries: &[
                 layout_uniform(0, wgpu::ShaderStages::COMPUTE),        // params
                 layout_storage(1, wgpu::ShaderStages::COMPUTE, true),  // field
-                layout_storage(2, wgpu::ShaderStages::COMPUTE, true),  // probes
+                layout_storage(2, wgpu::ShaderStages::COMPUTE, false), // probes (auto-increments output_index)
                 layout_storage(3, wgpu::ShaderStages::COMPUTE, false), // output
             ],
         });
