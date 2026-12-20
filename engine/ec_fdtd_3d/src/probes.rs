@@ -1468,6 +1468,8 @@ pub(crate) struct ProbeBank {
     arena_len: usize,
     arena_cap: usize,
     groups: EnumMap<FieldComponent, ComponentProbeGroup>,
+    scratch_ids: Vec<usize>,
+    scratch_grouped: EnumMap<FieldComponent, Vec<ProbeDesc>>,
 }
 
 impl ProbeBank {
@@ -1517,6 +1519,8 @@ impl ProbeBank {
             arena_len: 0,
             arena_cap: Self::INITIAL_ARENA_ELEMS,
             groups,
+            scratch_ids: Vec::new(),
+            scratch_grouped: EnumMap::from_fn(|_| Vec::new()),
         }
     }
 
@@ -1620,22 +1624,22 @@ impl ProbeBank {
             return Ok(Vec::new());
         }
 
-        let mut ids = Vec::with_capacity(handles.len());
+        self.scratch_ids.clear();
         for h in handles {
             let id = self.validate_handle(h)?;
-            if ids.contains(&id) {
+            if self.scratch_ids.contains(&id) {
                 return Err(GpuError::Validation(format!(
                     "Duplicate probe '{}' in single sample_probes call",
                     h.label()
                 )));
             }
-            ids.push(id);
+            self.scratch_ids.push(id);
         }
 
         // Pre-validate circular ring capacity BEFORE advancing any write_cursor or dispatching
         // GPU passes, so `Err(GpuError::RingFull)` on wasm32 leaves all probe state completely
         // untouched and retryable on the next frame.
-        for &id in &ids {
+        for &id in &self.scratch_ids {
             let p = &self.probes[id];
             if p.write_cursor + 1 >= p.shared.spec.batch_size {
                 p.shared.ensure_ring_capacity()?;
@@ -1643,12 +1647,14 @@ impl ProbeBank {
         }
 
         // Group requested probes by FieldComponent while assigning each its exact `output_index`.
-        let mut grouped: EnumMap<FieldComponent, Vec<ProbeDesc>> = EnumMap::from_fn(|_| Vec::new());
-        for &id in &ids {
+        for component in FieldComponent::ALL {
+            self.scratch_grouped[component].clear();
+        }
+        for &id in &self.scratch_ids {
             let p = &mut self.probes[id];
             let spec = &p.shared.spec;
             let output_index = (p.arena_offset + p.write_cursor) as u32;
-            grouped[spec.field].push(ProbeDesc {
+            self.scratch_grouped[spec.field].push(ProbeDesc {
                 offset_x: spec.offset.x,
                 offset_y: spec.offset.y,
                 offset_z: spec.offset.z,
@@ -1666,13 +1672,16 @@ impl ProbeBank {
             p.pending_times.push(time);
         }
 
-        // Dispatch one GPU compute pass per touched FieldComponent.
+        // Stage descriptor/param uploads and ensure bind groups for all touched FieldComponents.
+        let mut any_touched = false;
         for component in FieldComponent::ALL {
-            let descs = &grouped[component];
+            let descs = &self.scratch_grouped[component];
             if descs.is_empty() {
                 continue;
             }
+            any_touched = true;
             let count = descs.len();
+            let count_u32 = count as u32;
             let group = &mut self.groups[component];
 
             if !group.params_uploaded {
@@ -1691,12 +1700,11 @@ impl ProbeBank {
                     data_size_x: dx,
                     data_size_y: dy,
                     data_size_z: dz,
-                    probe_count: count as u32,
+                    probe_count: count_u32,
                 };
                 group.params.stage_write(stream)?;
                 group.params_uploaded = true;
-            } else {
-                let count_u32 = count as u32;
+            } else if group.params.cpu.probe_count != count_u32 {
                 group.params.cpu.probe_count = count_u32;
                 stream.stage_pod(&group.params.gpu.data, PROBE_COUNT_BYTE_OFFSET, &count_u32)?;
             }
@@ -1741,30 +1749,47 @@ impl ProbeBank {
                 };
                 group.bind_group = Some(bg);
             }
+        }
 
-            let bind_group = group.bind_group.as_ref().unwrap();
-            stream.with_encoder(|encoder| match component {
-                FieldComponent::Voltage(_) | FieldComponent::Current(_) => {
-                    self.kernel_sample_probes.create_pass_with_bind_group(
-                        encoder,
-                        count as u32,
-                        bind_group,
-                    );
-                }
-                FieldComponent::EdgeCurrent(axis) => {
-                    self.kernel_edge_current_probes.create_pass_with_bind_group(
-                        encoder,
-                        axis,
-                        count as u32,
-                        bind_group,
-                    );
+        // Dispatch every touched FieldComponent inside ONE compute pass (all write disjoint arena
+        // slots and read fields read-only).
+        if any_touched {
+            stream.with_encoder(|encoder| {
+                let mut compute_pass = gpu_common::profiler::begin_compute_pass(
+                    encoder,
+                    Some(self.kernel_sample_probes.pass_label()),
+                );
+                for component in FieldComponent::ALL {
+                    let count = self.scratch_grouped[component].len() as u32;
+                    if count == 0 {
+                        continue;
+                    }
+                    let bind_group = self.groups[component].bind_group.as_ref().unwrap();
+                    match component {
+                        FieldComponent::Voltage(_) | FieldComponent::Current(_) => {
+                            self.kernel_sample_probes.dispatch_in_pass(
+                                &mut compute_pass,
+                                count,
+                                bind_group,
+                            );
+                        }
+                        FieldComponent::EdgeCurrent(axis) => {
+                            self.kernel_edge_current_probes.dispatch_in_pass(
+                                &mut compute_pass,
+                                axis,
+                                count,
+                                bind_group,
+                            );
+                        }
+                    }
                 }
             });
         }
 
         // Enqueue circular-ring readbacks for probes whose GPU batch buffer just filled.
-        let mut tickets = Vec::with_capacity(ids.len());
-        for id in ids {
+        let mut tickets = Vec::with_capacity(self.scratch_ids.len());
+        for i in 0..self.scratch_ids.len() {
+            let id = self.scratch_ids[i];
             let is_full = {
                 let p = &self.probes[id];
                 p.write_cursor >= p.shared.spec.batch_size

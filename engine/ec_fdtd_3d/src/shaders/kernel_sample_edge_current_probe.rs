@@ -107,6 +107,21 @@ impl KernelSampleEdgeCurrentProbes {
         })
     }
 
+    pub fn dispatch_in_pass<'a>(
+        &'a self,
+        compute_pass: &mut wgpu::ComputePass<'a>,
+        axis: Axis3D,
+        probe_count: u32,
+        bind_group: &'a wgpu::BindGroup,
+    ) {
+        if probe_count == 0 {
+            return;
+        }
+        compute_pass.set_pipeline(self.pipeline(axis));
+        compute_pass.set_bind_group(0, bind_group, &[]);
+        compute_pass.dispatch_workgroups(probe_count, 1, 1);
+    }
+
     pub fn create_pass_with_bind_group(
         &self,
         command_encoder: &mut wgpu::CommandEncoder,
@@ -121,8 +136,6 @@ impl KernelSampleEdgeCurrentProbes {
             command_encoder,
             Some(&self.pass_labels[axis as usize]),
         );
-        compute_pass.set_pipeline(self.pipeline(axis));
-        compute_pass.set_bind_group(0, bind_group, &[]);
-        compute_pass.dispatch_workgroups(probe_count, 1, 1);
+        self.dispatch_in_pass(&mut compute_pass, axis, probe_count, bind_group);
     }
 }

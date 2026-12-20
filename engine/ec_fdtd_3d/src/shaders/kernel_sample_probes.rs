@@ -120,6 +120,24 @@ impl KernelSampleProbes {
         })
     }
 
+    pub fn pass_label(&self) -> &str {
+        &self.pass_label
+    }
+
+    pub fn dispatch_in_pass<'a>(
+        &'a self,
+        compute_pass: &mut wgpu::ComputePass<'a>,
+        probe_count: u32,
+        bind_group: &'a wgpu::BindGroup,
+    ) {
+        if probe_count == 0 {
+            return;
+        }
+        compute_pass.set_pipeline(&self.compute_pipeline);
+        compute_pass.set_bind_group(0, bind_group, &[]);
+        compute_pass.dispatch_workgroups(probe_count, 1, 1);
+    }
+
     pub fn create_pass_with_bind_group(
         &self,
         command_encoder: &mut wgpu::CommandEncoder,
@@ -133,8 +151,6 @@ impl KernelSampleProbes {
             command_encoder,
             Some(&self.pass_label),
         );
-        compute_pass.set_pipeline(&self.compute_pipeline);
-        compute_pass.set_bind_group(0, bind_group, &[]);
-        compute_pass.dispatch_workgroups(probe_count, 1, 1);
+        self.dispatch_in_pass(&mut compute_pass, probe_count, bind_group);
     }
 }
