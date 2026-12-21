@@ -1,3 +1,4 @@
+// @design(pcb_visualisation)
 //! Cropped 3D FDTD board-subsection builder: lowers a [`PcbBoard`] crop window into an
 //! [`ec_fdtd_3d::ContinuousScene`] using [`Shape::Extruded2d`] / [`Shape::Sheet2d`] alongside
 //! 3D [`Shape::Cylinder`] via barrels and dielectric [`Shape::Box`] slabs.
