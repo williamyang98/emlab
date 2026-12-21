@@ -33,7 +33,7 @@ pub struct Params {
     pub pec_color: RGBA<f32>,
     /// `(near, far, 0, 0)` for the depth-writing entry point.
     pub depth: Vec4f,
-    /// `(use_cell_colors, 0, 0, 0)`.
+    /// `(use_cell_colors, use_pec_sheet_colors, 0, 0)`.
     pub cell_colors_mode: [u32; 4],
 }
 
@@ -64,6 +64,7 @@ pub struct YeeDdaRenderSettings {
     pub transparent_background: bool,
     /// Colour volume cells from the per-cell `cell_colors` buffer instead of their materials.
     pub use_cell_colors: bool,
+    pub use_pec_sheet_colors: bool,
     /// Depth range of the view (see `PhysicalView`); only used by the depth pipeline.
     pub depth_near: f32,
     pub depth_far: f32,
@@ -290,7 +291,12 @@ impl ShaderYeeDda {
                 z: 0.0,
                 w: 0.0,
             },
-            cell_colors_mode: [u32::from(settings.use_cell_colors), 0, 0, 0],
+            cell_colors_mode: [
+                u32::from(settings.use_cell_colors),
+                u32::from(settings.use_pec_sheet_colors),
+                0,
+                0,
+            ],
         };
     }
 

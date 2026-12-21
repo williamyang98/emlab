@@ -49,6 +49,8 @@ struct GpuCsgOp {
     inv_rot_row0: Vec4f,
     inv_rot_row1: Vec4f,
     inv_rot_row2: Vec4f,
+    // Optional per-op RGB colour override (w > 0.5 overrides material RGB)
+    color_override: Vec4f,
 }
 
 struct GpuMaterialVisual {
@@ -271,9 +273,14 @@ fn fs_opaque(o: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<
 
     if (o.role == ROLE_ADD) {
         let safe_mat = min(op.material_id, mat_count - 1u);
-        let mat = materials[safe_mat];
+        var mat = materials[safe_mat];
         if (mat.visible == 0u) {
             discard;
+        }
+        if (op.color_override.w > 0.5) {
+            mat.color.r = op.color_override.x;
+            mat.color.g = op.color_override.y;
+            mat.color.b = op.color_override.z;
         }
         let eff_alpha = clamp(mat.color.a * clamp(op.origin.w, 0.0, 1.0), 0.0, 1.0);
         if (eff_alpha < 0.99) {
@@ -369,9 +376,14 @@ fn fs_translucent(o: VsOut, @builtin(front_facing) front: bool) -> @location(0) 
 
     // Translucent OP_ADD solid
     let safe_mat = min(op.material_id, mat_count - 1u);
-    let mat = materials[safe_mat];
+    var mat = materials[safe_mat];
     if (mat.visible == 0u) {
         discard;
+    }
+    if (op.color_override.w > 0.5) {
+        mat.color.r = op.color_override.x;
+        mat.color.g = op.color_override.y;
+        mat.color.b = op.color_override.z;
     }
     let eff_alpha = clamp(mat.color.a * clamp(op.origin.w, 0.0, 1.0), 0.0, 1.0);
     if (eff_alpha <= 0.005 || eff_alpha >= 0.99) {

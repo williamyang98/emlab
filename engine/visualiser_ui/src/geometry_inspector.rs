@@ -194,6 +194,10 @@ fn feature_color(kind: ItemKind) -> Rgba {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ColorBy {
     Material,
+    /// PCB layer colour (e.g. KiCad red/blue/green copper + gold vias).
+    Layer,
+    /// Electrical netlist colour (`GND`, `/D+`, `/D-`, ...).
+    Net,
     /// The op that painted each cell.
     Owner,
     /// A per-cell solver quantity on a colour scale.
@@ -201,8 +205,10 @@ enum ColorBy {
 }
 
 impl ColorBy {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 8] = [
         Self::Material,
+        Self::Layer,
+        Self::Net,
         Self::Owner,
         Self::Quantity(CellQuantity::EpsilonR),
         Self::Quantity(CellQuantity::SigmaK),
@@ -213,6 +219,8 @@ impl ColorBy {
     fn label(self) -> &'static str {
         match self {
             Self::Material => "Material",
+            Self::Layer => "PCB Layer",
+            Self::Net => "Netlist",
             Self::Owner => "Owning op",
             Self::Quantity(CellQuantity::DominantFraction) => "Mixed cells (dominant fraction)",
             Self::Quantity(q) => q.label(),
@@ -358,6 +366,32 @@ fn entity_color(id: impl Into<SceneId>) -> Rgba {
     };
     let m = v - c;
     [r + m, g + m, b + m, 1.0]
+}
+
+fn named_palette_color(name: &str) -> Rgba {
+    let mut hash: u32 = 2_166_136_261;
+    for b in name.bytes() {
+        hash ^= u32::from(b);
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    const PALETTE: [Rgba; 8] = [
+        [0.84, 0.23, 0.22, 1.0],
+        [0.24, 0.50, 0.88, 1.0],
+        [0.22, 0.72, 0.42, 1.0],
+        [0.68, 0.36, 0.84, 1.0],
+        [0.88, 0.55, 0.20, 1.0],
+        [0.20, 0.74, 0.78, 1.0],
+        [0.92, 0.74, 0.22, 1.0],
+        [0.82, 0.34, 0.62, 1.0],
+    ];
+    PALETTE[(hash as usize) % PALETTE.len()]
+}
+
+fn net_palette_color(net: &str) -> Rgba {
+    if net.eq_ignore_ascii_case("GND") || net.eq_ignore_ascii_case("PGND") || net.eq_ignore_ascii_case("AGND") {
+        return [0.22, 0.68, 0.42, 1.0];
+    }
+    named_palette_color(net)
 }
 
 fn rgba_to_color32(c: Rgba) -> egui::Color32 {
@@ -782,6 +816,9 @@ impl GeometryInspector {
             self.solo_op = None;
             self.highlighted_net = None;
             self.highlighted_layer = None;
+            if !scene.layer_names().is_empty() || !scene.net_names().is_empty() {
+                self.color_by = ColorBy::Layer;
+            }
         }
         // Selection is by entity id: it survives as long as the entity still exists.
         if self.selected.is_some_and(|id| !scene.contains(id)) {
@@ -1734,8 +1771,42 @@ impl GeometryInspector {
             });
     }
 
+    /// Resolves the semantic RGB override (`[r, g, b, 1.0]`) for `id` under the current
+    /// `color_by` mode (`Layer` or `Net`), or `None` when material colour should be used.
+    fn semantic_shape_color(&self, scene: &ContinuousScene, id: ShapeId) -> Option<Rgba> {
+        let meta = scene.meta(id)?;
+        match self.color_by {
+            ColorBy::Layer => {
+                if let Some(c) = meta.color {
+                    return Some(c);
+                }
+                meta.layer.as_deref().map(named_palette_color)
+            }
+            ColorBy::Net => {
+                if meta.role == ec_fdtd_3d::ShapeRole::Dielectric {
+                    return None;
+                }
+                meta.net.as_deref().map(net_palette_color)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `id` matches the active net/layer highlight filter (returns `true` if no filter).
+    fn matches_highlight_filter(&self, scene: &ContinuousScene, id: ShapeId) -> bool {
+        let meta = scene.meta(id);
+        self.highlighted_net
+            .as_deref()
+            .is_none_or(|n| meta.and_then(|m| m.net.as_deref()) == Some(n))
+            && self
+                .highlighted_layer
+                .as_deref()
+                .is_none_or(|l| meta.and_then(|m| m.layer.as_deref()) == Some(l))
+    }
+
     /// Per-cell colours for the current `color_by` mode (alpha from the material, so the
-    /// dielectric opacity slider still applies), plus the legend. Empty in material mode.
+    /// dielectric opacity slider still applies), plus the legend. Empty in material mode when no
+    /// net/layer highlight is active.
     fn compute_cell_colors(&self) -> (Vec<u32>, Option<Legend>) {
         let Some(g) = self.geometry.as_deref() else {
             return (Vec::new(), None);
@@ -1743,6 +1814,11 @@ impl GeometryInspector {
         let (scene, d, raster) = (&g.scene, &g.discrete, &g.report);
         let visuals = self.effective_material_visuals();
         let alpha = |m: u16| visuals.get(m as usize).map_or(1.0, |v| v.color[3]);
+        let mat_color = |m: u16| {
+            visuals
+                .get(m as usize)
+                .map_or([0.5, 0.5, 0.5, 1.0], |v| v.color)
+        };
         let pack = |m: u16, mut col: Rgba| {
             if m == MaterialId::AIR.0 {
                 return 0;
@@ -1750,8 +1826,133 @@ impl GeometryInspector {
             col[3] = alpha(m).max(1.0 / 255.0);
             pack_rgba8(col)
         };
+        let has_filter = self.highlighted_net.is_some() || self.highlighted_layer.is_some();
+
         match self.color_by {
-            ColorBy::Material => (Vec::new(), None),
+            ColorBy::Material if !has_filter => (Vec::new(), None),
+            ColorBy::Material | ColorBy::Layer | ColorBy::Net => {
+                let n = raster.cell_materials.len();
+                let mut colors = vec![0u32; 2 * n];
+                let dim_col = [0.32, 0.34, 0.38, 0.35];
+                let hl_col = [1.0, 0.86, 0.24, 1.0];
+
+                // 1. Volumetric cells (0..N)
+                for (i, (&m, owner)) in raster
+                    .cell_materials
+                    .iter()
+                    .zip(raster.cell_owner.iter())
+                    .enumerate()
+                {
+                    if m == MaterialId::AIR.0 {
+                        continue;
+                    }
+                    let base = owner
+                        .and_then(|id| self.semantic_shape_color(scene, id))
+                        .unwrap_or_else(|| mat_color(m));
+                    let mut col = if has_filter {
+                        if owner.is_some_and(|id| self.matches_highlight_filter(scene, id)) {
+                            hl_col
+                        } else {
+                            let is_cond = self
+                                .material_meta
+                                .get(m as usize)
+                                .is_some_and(|mm| mm.is_conductor);
+                            if is_cond { dim_col } else { base }
+                        }
+                    } else {
+                        base
+                    };
+                    if !has_filter || col != dim_col {
+                        col[3] = alpha(m).max(1.0 / 255.0);
+                    }
+                    colors[i] = pack_rgba8(col);
+                }
+
+                // 2. Zero-thickness PEC sheet faces (N..2*N)
+                let sz = raster.grid.size;
+                let stride_z = sz.x * sz.y;
+                for plane in &raster.sheet_planes {
+                    let p_idx = plane.plane_index;
+                    let in_bounds = match plane.normal {
+                        Axis3D::X => p_idx < sz.x,
+                        Axis3D::Y => p_idx < sz.y,
+                        Axis3D::Z => p_idx < sz.z,
+                    };
+                    if !in_bounds {
+                        continue;
+                    }
+                    for iv in 0..plane.nv {
+                        for iu in 0..plane.nu {
+                            let Some(owner) = plane.owner(iu, iv) else {
+                                continue;
+                            };
+                            let Some(m) = plane.get(iu, iv) else {
+                                continue;
+                            };
+                            if m == MaterialId::AIR {
+                                continue;
+                            }
+                            let (ix, iy, iz) = match plane.normal {
+                                Axis3D::X => (p_idx, iu, iv),
+                                Axis3D::Y => (iu, p_idx, iv),
+                                Axis3D::Z => (iu, iv, p_idx),
+                            };
+                            if ix >= sz.x || iy >= sz.y || iz >= sz.z {
+                                continue;
+                            }
+                            let cell_idx = iz * stride_z + iy * sz.x + ix;
+                            let base = self
+                                .semantic_shape_color(scene, owner)
+                                .unwrap_or([0.85, 0.65, 0.30, 1.0]);
+                            let col = if has_filter {
+                                if self.matches_highlight_filter(scene, owner) {
+                                    hl_col
+                                } else {
+                                    [base[0] * 0.35, base[1] * 0.35, base[2] * 0.35, 0.25]
+                                }
+                            } else {
+                                [base[0], base[1], base[2], 1.0]
+                            };
+                            colors[n + cell_idx] = pack_rgba8(col);
+                        }
+                    }
+                }
+
+                let legend = match self.color_by {
+                    ColorBy::Layer => {
+                        let swatches: Vec<(String, Rgba)> = scene
+                            .layer_names()
+                            .into_iter()
+                            .map(|layer| {
+                                let col = scene
+                                    .shape_ids()
+                                    .find_map(|id| {
+                                        let m = scene.meta(id)?;
+                                        (m.layer.as_deref() == Some(layer.as_str()))
+                                            .then_some(m.color)
+                                            .flatten()
+                                    })
+                                    .unwrap_or_else(|| named_palette_color(&layer));
+                                (layer, col)
+                            })
+                            .collect();
+                        (!swatches.is_empty()).then_some(Legend::Swatches(swatches))
+                    }
+                    ColorBy::Net => {
+                        let swatches: Vec<(String, Rgba)> = scene
+                            .net_names()
+                            .into_iter()
+                            .map(|net| {
+                                let col = net_palette_color(&net);
+                                (net, col)
+                            })
+                            .collect();
+                        (!swatches.is_empty()).then_some(Legend::Swatches(swatches))
+                    }
+                    _ => None,
+                };
+                (colors, legend)
+            }
             ColorBy::Owner => {
                 let colors = raster
                     .cell_materials
@@ -1806,6 +2007,8 @@ impl GeometryInspector {
             v.color.map(f32::to_bits).hash(&mut h);
             v.visible.hash(&mut h);
         }
+        self.highlighted_net.hash(&mut h);
+        self.highlighted_layer.hash(&mut h);
         let key = (self.color_by, self.generation, h.finish());
         if self.cell_colors_key != Some(key) {
             let (colors, legend) = self.compute_cell_colors();
@@ -1933,7 +2136,7 @@ impl GeometryInspector {
             .collect()
     }
 
-    fn effective_op_overrides(&self) -> Vec<(f32, u32)> {
+    fn effective_op_overrides(&self) -> Vec<(f32, u32, [f32; 4])> {
         let scene = self.scene();
         let has_filter = self.highlighted_net.is_some() || self.highlighted_layer.is_some();
         self.painter_ops
@@ -1945,17 +2148,9 @@ impl GeometryInspector {
                 if !item.visible || hidden_by_solo {
                     flags |= OP_FLAG_HIDDEN;
                 }
-                let meta = scene.and_then(|s| s.meta(item.id));
                 let matches_filter = has_filter
                     && item.is_add
-                    && self
-                        .highlighted_net
-                        .as_deref()
-                        .is_none_or(|n| meta.and_then(|m| m.net.as_deref()) == Some(n))
-                    && self
-                        .highlighted_layer
-                        .as_deref()
-                        .is_none_or(|l| meta.and_then(|m| m.layer.as_deref()) == Some(l));
+                    && scene.is_some_and(|s| self.matches_highlight_filter(s, item.id));
 
                 if self.hovered_op == Some(idx) || self.selected_op == Some(idx) || matches_filter {
                     flags |= OP_FLAG_HIGHLIGHT;
@@ -1965,7 +2160,15 @@ impl GeometryInspector {
                 } else {
                     item.opacity
                 };
-                (opacity, flags)
+                let color_override = if item.is_add
+                    && let Some(s) = scene
+                    && let Some(c) = self.semantic_shape_color(s, item.id)
+                {
+                    [c[0], c[1], c[2], 1.0]
+                } else {
+                    [0.0; 4]
+                };
+                (opacity, flags, color_override)
             })
             .collect()
     }
@@ -2001,7 +2204,7 @@ impl GeometryInspector {
                     l.pec_color[3] = pec_alpha;
                     l.set_material_visuals(&visuals);
                     if push_cell_colors {
-                        let colors = (self.color_by != ColorBy::Material)
+                        let colors = (!self.cell_colors.is_empty())
                             .then_some(self.cell_colors.as_slice());
                         l.set_cell_colors(colors);
                     }
@@ -2168,7 +2371,7 @@ impl GeometryInspector {
                     .on_hover_text("The grading ratio the rulers show red at");
                 }
                 ui.horizontal(|ui| {
-                    ui.label("Colour cells by");
+                    ui.label("Colour by");
                     egui::ComboBox::from_id_salt("geom_color_by")
                         .selected_text(self.color_by.label())
                         .show_ui(ui, |ui| {
@@ -2179,9 +2382,8 @@ impl GeometryInspector {
                 })
                 .response
                 .on_hover_text(
-                    "Mesh layer only. εr/σ/μr are the solver's subcell-averaged values (σ on a \
-                     log scale); mixed cells shows how much of each cell its dominant material \
-                     covers.",
+                    "Material, PCB Layer, and Netlist apply to both Analytical Geometry and \
+                     Meshed Yee Grid. εr/σ/μr and mixed cells apply to the Mesh layer.",
                 );
                 for (axis_i, label) in [(0, "Clip X"), (1, "Clip Y"), (2, "Clip Z")] {
                     ui.horizontal(|ui| {
@@ -2448,8 +2650,12 @@ mod tests {
                 std::mem::take(&mut inspector.cell_colors_pending),
                 "{mode:?}"
             );
-            assert_eq!(inspector.cell_colors.len(), n, "{mode:?}");
-            for (&c, &is_solid) in inspector.cell_colors.iter().zip(&solid) {
+            let expected_len = match mode {
+                ColorBy::Layer | ColorBy::Net => 2 * n,
+                _ => n,
+            };
+            assert_eq!(inspector.cell_colors.len(), expected_len, "{mode:?}");
+            for (&c, &is_solid) in inspector.cell_colors[..n].iter().zip(&solid) {
                 assert_eq!(c != 0, is_solid, "{mode:?}: air cells are uncoloured");
             }
             match (&inspector.legend, mode) {
@@ -2460,6 +2666,7 @@ mod tests {
                     );
                     assert!(entries.len() >= 2, "{entries:?}");
                 }
+                (None | Some(Legend::Swatches(_)), ColorBy::Layer | ColorBy::Net) => {}
                 (Some(Legend::Scale { lo, hi, log, .. }), ColorBy::Quantity(q)) => {
                     assert!(lo <= hi, "{mode:?}");
                     assert_eq!(*log, q == CellQuantity::SigmaK);

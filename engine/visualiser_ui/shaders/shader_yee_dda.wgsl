@@ -36,9 +36,9 @@ struct Params {
     pec_color: RGBA,
     // (near, far, 0, 0) for `dda_fragment_depth`
     depth: Vec4f,
-    // (use_cell_colors, 0, 0, 0): when set, volume cells take their colour from `cell_colors`
-    // (packed RGBA8 per cell) instead of their material, and surfaces appear wherever that
-    // colour changes.
+    // (use_cell_colors, use_pec_sheet_colors, 0, 0): when `x != 0`, volume cells take their
+    // colour from `cell_colors[0..N]`; when `y != 0`, zero-thickness PEC sheet faces take their
+    // colour from `cell_colors[N..2*N]` (indexed by the cell carrying the `PEC_FACE_NEG_*` flag).
     cell_colors_mode: vec4<u32>,
 }
 
@@ -278,11 +278,13 @@ fn dda_shade(input: VertexOut) -> vec4<f32> {
     var t_cur: f32 = t_near;
     var prev_mat: u32 = 0u;
     var prev_cell_val: u32 = 0u;
+    var prev_idx: u32 = 0u;
     var accum_rgb = vec3<f32>(0.0);
     var accum_a: f32 = 0.0;
 
     let max_steps = params.grid_size.w;
     let stride_z = nx * ny;
+    let total_cells = stride_z * nz;
 
     for (var s: u32 = 0u; s < max_steps; s = s + 1u) {
         let cur_idx = u32(cell.z) * stride_z + u32(cell.y) * nx + u32(cell.x);
@@ -291,22 +293,36 @@ fn dda_shade(input: VertexOut) -> vec4<f32> {
         // 1. Check zero-thickness 2D PEC sheet on the Yee face just crossed.
         if (s > 0u) {
             var hit_pec_face: bool = false;
+            var flag_idx: u32 = cur_idx;
             if (last_axis == 0) {
-                let flag_val = select(prev_cell_val, cell_val, step.x > 0);
+                let take_cur = step.x > 0;
+                let flag_val = select(prev_cell_val, cell_val, take_cur);
+                flag_idx = select(prev_idx, cur_idx, take_cur);
                 hit_pec_face = (flag_val & PEC_FACE_NEG_X) != 0u;
             } else if (last_axis == 1) {
-                let flag_val = select(prev_cell_val, cell_val, step.y > 0);
+                let take_cur = step.y > 0;
+                let flag_val = select(prev_cell_val, cell_val, take_cur);
+                flag_idx = select(prev_idx, cur_idx, take_cur);
                 hit_pec_face = (flag_val & PEC_FACE_NEG_Y) != 0u;
             } else {
-                let flag_val = select(prev_cell_val, cell_val, step.z > 0);
+                let take_cur = step.z > 0;
+                let flag_val = select(prev_cell_val, cell_val, take_cur);
+                flag_idx = select(prev_idx, cur_idx, take_cur);
                 hit_pec_face = (flag_val & PEC_FACE_NEG_Z) != 0u;
             }
             if (hit_pec_face && params.pec_color.a > 0.01) {
                 let hit_pos = origin + direction * t_cur;
                 let gf = compute_gridline_factor(hit_pos, cell, last_axis);
-                let pec_rgb = vec3<f32>(params.pec_color.r, params.pec_color.g, params.pec_color.b);
+                var pec_rgb = vec3<f32>(params.pec_color.r, params.pec_color.g, params.pec_color.b);
+                var a = clamp(params.pec_color.a, 0.0, 1.0);
+                if (params.cell_colors_mode.y != 0u) {
+                    let sc = unpack4x8unorm(cell_colors[total_cells + flag_idx]);
+                    if (sc.a > 0.004) {
+                        pec_rgb = sc.rgb;
+                        a = clamp(sc.a * params.pec_color.a, 0.0, 1.0);
+                    }
+                }
                 let shaded = shade_face(pec_rgb, 1.0, normal, view_dir, gf);
-                let a = clamp(params.pec_color.a, 0.0, 1.0);
                 accum_rgb = accum_rgb + (1.0 - accum_a) * shaded * a;
                 accum_a = accum_a + (1.0 - accum_a) * a;
                 mark_depth(accum_a, t_cur, direction);
@@ -350,6 +366,7 @@ fn dda_shade(input: VertexOut) -> vec4<f32> {
         // In cell-colour mode this tracks the colour key, so equal colours merge into one surface.
         prev_mat = select(mat_id, key, use_cell_colors && mat_id != 0u);
         prev_cell_val = cell_val;
+        prev_idx = cur_idx;
 
         // 3. Advance DDA to next non-uniform grid plane.
         if (t_max.x <= t_max.y && t_max.x <= t_max.z) {

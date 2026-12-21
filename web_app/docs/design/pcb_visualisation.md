@@ -82,9 +82,10 @@ Building `pcb_import` (and scaling `via_3d` to multi-layer differential via tran
 - [x] Add a netlist / layer filter & highlight selector in `GeometryInspector` (mirroring `Board Inspector`).
 
 ### Phase 2 — Layer & Net Colouring in Analytical & Meshed Views (Medium, ~1–2 sessions)
-- [ ] Pass per-op effective colour (from `Material` / `Layer` / `Net` colour mode + highlight/dim state) into `GpuCsgOp` or a small per-op colour buffer in `CsgGeomLayer` / `shader_csg_raster.wgsl`.
-- [ ] Extend `PackedYeeGrid` and `shader_yee_dda.wgsl` so both volumetric cells and zero-thickness PEC sheet faces resolve their colour from the active `ColourBy` mode (`Material`, `Layer`, `Net`, plus existing circuit/material modes) and highlight selected shapes/nets cleanly.
-- [ ] Add a `Colour by: Material | Layer | Net` switcher in `GeometryInspector` (switching instantaneously without re-meshing).
+- [x] Pass per-op effective colour (from `Material` / `Layer` / `Net` colour mode + highlight/dim state) into `GpuCsgOp::color_override` in `CsgGeomLayer` / `shader_csg_raster.wgsl`.
+- [x] Extend `YeeGridLayer` and `shader_yee_dda.wgsl` (`cell_colors[N..2*N]` + `cell_colors_mode.y`) so both volumetric cells and zero-thickness PEC sheet faces resolve their colour from the active `ColorBy` mode (`Material`, `Layer`, `Net`) and highlight selected nets/layers cleanly.
+- [x] Add a `Colour by: Material | PCB Layer | Netlist` switcher in `GeometryInspector` (switching instantaneously without re-meshing).
+- [ ] **Visual Z-fighting follow-up**: Evaluate whether to add an optional visual-only depth/Z epsilon (or role-based Z hierarchy like `pcb_import::preview3d`) in `CsgGeomLayer` / `shader_csg_raster.wgsl` so coplanar copper features on the same layer (e.g. pour + traces + pads, or copper touching dielectric faces) never Z-fight in Analytical Geometry when viewed closely, without affecting solver physics.
 
 ### Phase 3 — Visual Axis Scaling in `SceneViewport` (Small–Medium, ~1 session)
 - [ ] Add `axis_scale: [f32; 3]` to `WorldFrame` / `SceneViewport` (with a compact `Z×` slider in the viewport/camera controls and optional per-axis `X×`/`Y×`/`Z×` overrides).

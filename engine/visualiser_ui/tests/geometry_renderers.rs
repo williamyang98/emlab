@@ -116,10 +116,10 @@ fn gpu_csg_raster_and_yee_dda_render_cleanly_on_gpu() {
 
         // Hiding op #0 (substrate) and highlighting op #1 (via) changes pixels
         csg.set_op_overrides(&[
-            (1.0, OP_FLAG_HIDDEN),
-            (1.0, OP_FLAG_HIGHLIGHT),
-            (1.0, 0),
-            (1.0, 0),
+            (1.0, OP_FLAG_HIDDEN, [0.0; 4]),
+            (1.0, OP_FLAG_HIGHLIGHT, [0.0; 4]),
+            (1.0, 0, [0.0; 4]),
+            (1.0, 0, [0.0; 4]),
         ]);
         csg.render_to_target(&stream, &target).unwrap();
         let csg_img_hidden = target.read_to_cpu(&stream).unwrap().await.unwrap();
@@ -129,7 +129,12 @@ fn gpu_csg_raster_and_yee_dda_render_cleanly_on_gpu() {
         );
 
         // Highlighting the Subtract op (#3, inset slot cutter) renders the coral ghost cutter
-        csg.set_op_overrides(&[(1.0, 0), (1.0, 0), (1.0, 0), (1.0, OP_FLAG_HIGHLIGHT)]);
+        csg.set_op_overrides(&[
+            (1.0, 0, [0.0; 4]),
+            (1.0, 0, [0.0; 4]),
+            (1.0, 0, [0.0; 4]),
+            (1.0, OP_FLAG_HIGHLIGHT, [0.0; 4]),
+        ]);
         csg.render_to_target(&stream, &target).unwrap();
         let csg_img_sub_hl = target.read_to_cpu(&stream).unwrap().await.unwrap();
         assert_ne!(

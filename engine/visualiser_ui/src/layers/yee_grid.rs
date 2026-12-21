@@ -241,11 +241,13 @@ impl YeeGridLayer {
 
     /// Colours volume cells individually (packed RGBA8, `r` in the low byte, one per cell in
     /// `[k, j, i]` order, as from [`pack_rgba8`]) instead of by material; `None` restores
-    /// material colours. Surfaces are drawn where the colour changes, and material visibility
-    /// toggles still apply. Ignored if the length does not match the current raster.
+    /// material colours. Pass `2 * N` entries to also colour zero-thickness PEC sheet faces from
+    /// the second half `colors[N..2*N]`. Ignored if the length is neither `N` nor `2 * N`.
     pub fn set_cell_colors(&mut self, colors: Option<&[u32]>) {
         let n = (self.packed.size.x * self.packed.size.y * self.packed.size.z) as usize;
-        let colors = colors.filter(|c| c.len() == n).unwrap_or(&[]);
+        let colors = colors
+            .filter(|c| c.len() == n || c.len() == 2 * n)
+            .unwrap_or(&[]);
         if self.cell_colors.as_slice() != colors {
             self.cell_colors.clear();
             self.cell_colors.extend_from_slice(colors);
@@ -300,6 +302,10 @@ impl YeeGridLayer {
             opacity: self.opacity,
             transparent_background: self.clear_color.is_none(),
             use_cell_colors: !self.cell_colors.is_empty(),
+            use_pec_sheet_colors: {
+                let n = (self.packed.size.x * self.packed.size.y * self.packed.size.z) as usize;
+                n > 0 && self.cell_colors.len() == 2 * n
+            },
             depth_near: view.near,
             depth_far: view.far,
         }

@@ -330,16 +330,21 @@ impl CsgGeomLayer {
         }
     }
 
-    /// Updates per-op `(opacity, flags)` overrides (`origin[3]` and `inv_rot_row0[3]`) in place
-    /// without rebuilding the tessellated mesh.
-    pub fn set_op_overrides(&mut self, overrides: &[(f32, u32)]) {
+    /// Updates per-op `(opacity, flags, color_override)` overrides in place without rebuilding the
+    /// tessellated mesh.
+    pub fn set_op_overrides(&mut self, overrides: &[(f32, u32, [f32; 4])]) {
         let mut changed = false;
-        for (op, &(opacity, flags)) in self.ops.iter_mut().zip(overrides.iter()) {
+        for (op, &(opacity, flags, color_override)) in self.ops.iter_mut().zip(overrides.iter()) {
             let a = opacity.clamp(0.0, 1.0);
             let f = flags as f32;
-            if (op.origin[3] - a).abs() > 1e-5 || (op.inv_rot_row0[3] - f).abs() > 1e-5 {
+            let col_changed = (0..4).any(|k| (op.color_override[k] - color_override[k]).abs() > 1e-4);
+            if (op.origin[3] - a).abs() > 1e-5
+                || (op.inv_rot_row0[3] - f).abs() > 1e-5
+                || col_changed
+            {
                 op.origin[3] = a;
                 op.inv_rot_row0[3] = f;
+                op.color_override = color_override;
                 changed = true;
             }
         }

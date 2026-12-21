@@ -80,10 +80,12 @@ pub struct GpuCsgOp {
     pub inv_rot_row0: [f32; 4],
     pub inv_rot_row1: [f32; 4],
     pub inv_rot_row2: [f32; 4],
+    /// Optional per-op RGB colour override (`w > 0.5` overrides `materials[material_id].color.rgb`).
+    pub color_override: [f32; 4],
 }
 
 const _: () = {
-    assert!(std::mem::size_of::<GpuCsgOp>() == 96);
+    assert!(std::mem::size_of::<GpuCsgOp>() == 112);
 };
 
 fn axis_to_local_z_basis(axis: Axis3D) -> Matrix3<f64> {
@@ -288,6 +290,7 @@ pub fn pack_csg_ops(scene: &ContinuousScene) -> Vec<GpuCsgOp> {
                     inv_rot.z.z as f32,
                     0.0,
                 ],
+                color_override: [0.0; 4],
             }
         })
         .collect()
