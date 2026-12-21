@@ -89,11 +89,13 @@ impl PyVia25dConfig {
     }
 
     #[staticmethod]
-    fn presets() -> Vec<(String, Self)> {
-        ViaPreset::ALL
-            .into_iter()
-            .map(|p| (p.name(), Via25dConfig::from_preset(p).into()))
-            .collect()
+    fn presets(py: Python<'_>) -> PyResult<Py<PyDict>> {
+        let out = PyDict::new(py);
+        for p in ViaPreset::ALL {
+            let cfg: Self = Via25dConfig::from_preset(p).into();
+            out.set_item(p.name(), cfg)?;
+        }
+        Ok(out.unbind())
     }
 
     #[getter]

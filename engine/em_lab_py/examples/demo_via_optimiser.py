@@ -134,8 +134,14 @@ def nelder_mead(
 
 
 def main() -> None:
+    preset_names = list(Via25dConfig.presets())
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
-    parser.add_argument("--preset", default="4_layer_through_hole", help="ViaPreset name")
+    parser.add_argument(
+        "--preset",
+        default="4_layer_through_hole",
+        choices=preset_names,
+        help="Via preset to optimise",
+    )
     parser.add_argument("--max-evals", type=int, default=20, help="2.5D evaluations budget")
     parser.add_argument("--verify-3d", action="store_true", help="Verify before/after on GPU FDTD")
     parser.add_argument("--resolution-mm", type=float, default=0.1, help="3D FDTD cell size (mm)")
