@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     C_0, CoordSystem2d, DiscreteScene2d, ElectrostaticError, FactorizedSolver, Solution2d,
-    scene::NetId,
+    scene::NetId, solution::node_charge_from,
 };
 
 /// Pre-factorised solver bound to a [`DiscreteScene2d`].
@@ -23,6 +23,19 @@ impl SceneSolver {
         scope::scope!("SceneSolver::new");
         let problem = scene.to_problem(&[])?;
         let factorized = FactorizedSolver::new(problem)?;
+        Ok(Self { scene, factorized })
+    }
+
+    /// Builds and factorises `scene`, reusing the symbolic Cholesky factorisation from `template`
+    /// (which must share the same grid, conductor mask, and outer boundary conditions).
+    pub(crate) fn new_with_symbolic_from(
+        scene: DiscreteScene2d,
+        template: &Self,
+    ) -> Result<Self, ElectrostaticError> {
+        scope::scope!("SceneSolver::new_with_symbolic");
+        let problem = scene.to_problem(&[])?;
+        let factorized =
+            FactorizedSolver::new_with_symbolic(problem, template.factorized.symbolic_llt())?;
         Ok(Self { scene, factorized })
     }
 
@@ -88,12 +101,50 @@ impl SceneSolver {
 
         let k = nets.len();
         let mut data = vec![0.0; k * k];
+        if k > 0 {
+            let problem = self.factorized.problem();
+            let grid = problem.grid();
+            let (nx, ny) = (grid.nx(), grid.ny());
+            let m = grid.num_nodes();
 
-        for (col, &(excited_net, _)) in nets.iter().enumerate() {
-            let sol = self.solve_nets(&[(excited_net, 1.0)])?;
-            for (row, &(sense_net, _)) in nets.iter().enumerate() {
-                let q = sol.conductor_charge(self.scene.net_nodes(sense_net).iter().copied());
-                data[row * k + col] = q;
+            // Assemble all K right-hand side columns into one (M × K) matrix without cloning
+            // `Problem2d`: for column `col`, only `excited_net` has V = 1.0 (all other nets 0.0),
+            // so a forcing node on `excited_net` gets b = 1.0 and each free neighbour gets +w.
+            let mut rhs = Mat::<f64>::zeros(m, k);
+            for (col, &(excited_net, _)) in nets.iter().enumerate() {
+                for &(i, j) in self.scene.net_nodes(excited_net) {
+                    let idx = grid.node_index(i, j);
+                    rhs[(idx, col)] = 1.0;
+                    if i < nx && problem.effective_forcing(i + 1, j).is_none() {
+                        rhs[(grid.node_index(i + 1, j), col)] += problem.flux_weight_x(i, j);
+                    }
+                    if i > 0 && problem.effective_forcing(i - 1, j).is_none() {
+                        rhs[(grid.node_index(i - 1, j), col)] += problem.flux_weight_x(i - 1, j);
+                    }
+                    if j < ny && problem.effective_forcing(i, j + 1).is_none() {
+                        rhs[(grid.node_index(i, j + 1), col)] += problem.flux_weight_y(i, j);
+                    }
+                    if j > 0 && problem.effective_forcing(i, j - 1).is_none() {
+                        rhs[(grid.node_index(i, j - 1), col)] += problem.flux_weight_y(i, j - 1);
+                    }
+                }
+            }
+
+            let sol_mat = self.factorized.solve_multi_rhs(&rhs);
+            let mut col_v = vec![0.0; m];
+            for col in 0..k {
+                for (row_idx, v) in col_v.iter_mut().enumerate() {
+                    *v = sol_mat[(row_idx, col)];
+                }
+                for (row, &(sense_net, _)) in nets.iter().enumerate() {
+                    let q: f64 = self
+                        .scene
+                        .net_nodes(sense_net)
+                        .iter()
+                        .map(|&(i, j)| node_charge_from(problem, &col_v, i, j))
+                        .sum();
+                    data[row * k + col] = q;
+                }
             }
         }
 
@@ -242,6 +293,16 @@ pub fn solve_tem(
     discrete: &DiscreteScene2d,
     reference: NetId,
 ) -> Result<TemParameters, ElectrostaticError> {
+    let (tem, _) = solve_tem_with_solver(discrete, reference)?;
+    Ok(tem)
+}
+
+/// Like [`solve_tem`], also returning the factorised dielectric [`SceneSolver`] so callers (such
+/// as [`crate::SolveJob::SolveTem`]) can compute field plots without factorising a third time.
+pub(crate) fn solve_tem_with_solver(
+    discrete: &DiscreteScene2d,
+    reference: NetId,
+) -> Result<(TemParameters, SceneSolver), ElectrostaticError> {
     scope::scope!("solve_tem");
     if discrete.coord_system() != CoordSystem2d::Cartesian {
         return Err(ElectrostaticError::InvalidScene(
@@ -252,7 +313,9 @@ pub fn solve_tem(
     let solver_diel = SceneSolver::new(discrete.clone())?;
     let capacitance = solver_diel.capacitance_matrix(Some(reference))?;
 
-    let solver_vac = SceneSolver::new(discrete.with_vacuum_dielectric())?;
+    // Dielectric and vacuum share the exact same sparsity pattern, so reuse the symbolic LLT.
+    let solver_vac =
+        SceneSolver::new_with_symbolic_from(discrete.with_vacuum_dielectric(), &solver_diel)?;
     let capacitance_vacuum = solver_vac.capacitance_matrix(Some(reference))?;
 
     let n = capacitance_vacuum.len();
@@ -265,11 +328,14 @@ pub fn solve_tem(
             )));
         }
         let l = 0.25 * inv_c0_sq / capacitance_vacuum.between_pair();
-        return Ok(TemParameters {
-            capacitance,
-            capacitance_vacuum,
-            inductance: vec![l, -l, -l, l],
-        });
+        return Ok((
+            TemParameters {
+                capacitance,
+                capacitance_vacuum,
+                inductance: vec![l, -l, -l, l],
+            },
+            solver_diel,
+        ));
     }
     let mut c0_mat = Mat::<f64>::zeros(n, n);
     for r in 0..n {
@@ -287,9 +353,12 @@ pub fn solve_tem(
         }
     }
 
-    Ok(TemParameters {
-        capacitance,
-        capacitance_vacuum,
-        inductance,
-    })
+    Ok((
+        TemParameters {
+            capacitance,
+            capacitance_vacuum,
+            inductance,
+        },
+        solver_diel,
+    ))
 }

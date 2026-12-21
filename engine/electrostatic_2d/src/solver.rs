@@ -1,7 +1,7 @@
 use faer::{Mat, Side};
 use faer::linalg::solvers::Solve;
-use faer::sparse::linalg::solvers::Llt;
-use faer::sparse::{SparseColMat, Triplet};
+use faer::sparse::linalg::solvers::{Llt, SymbolicLlt};
+use faer::sparse::{SparseColMat, SymbolicSparseColMat};
 
 use crate::{ElectrostaticError, OuterBoundary, Problem2d, Solution2d};
 
@@ -12,6 +12,7 @@ use crate::{ElectrostaticError, OuterBoundary, Problem2d, Solution2d};
 /// cheaply (e.g. for multi-conductor capacitance matrix extraction).
 pub struct FactorizedSolver {
     problem: Problem2d,
+    symbolic: SymbolicLlt<usize>,
     cholesky: Llt<usize, f64>,
 }
 
@@ -25,12 +26,51 @@ impl FactorizedSolver {
             scope::scope!("assemble_matrix");
             assemble_matrix(&problem)?
         };
-        let cholesky = {
-            scope::scope!("sp_cholesky");
-            a.sp_cholesky(Side::Lower)
+        let symbolic = {
+            scope::scope!("sp_cholesky_symbolic");
+            SymbolicLlt::try_new(a.symbolic(), Side::Lower)
                 .map_err(|e| ElectrostaticError::Factorisation(format!("{e:?}")))?
         };
-        Ok(Self { problem, cholesky })
+        let cholesky = {
+            scope::scope!("sp_cholesky_numeric");
+            Llt::try_new_with_symbolic(symbolic.clone(), a.as_ref(), Side::Lower)
+                .map_err(|e| ElectrostaticError::Factorisation(format!("{e:?}")))?
+        };
+        Ok(Self {
+            problem,
+            symbolic,
+            cholesky,
+        })
+    }
+
+    /// Factorises `problem` reusing a precomputed [`SymbolicLlt`] from another problem with the
+    /// exact same grid, conductor mask, and outer boundary conditions (e.g. vacuum vs dielectric).
+    pub(crate) fn new_with_symbolic(
+        problem: Problem2d,
+        symbolic: SymbolicLlt<usize>,
+    ) -> Result<Self, ElectrostaticError> {
+        scope::scope!("FactorizedSolver::new_with_symbolic");
+        problem.validate()?;
+        let a = {
+            scope::scope!("assemble_matrix");
+            assemble_matrix(&problem)?
+        };
+        let cholesky = {
+            scope::scope!("sp_cholesky_numeric");
+            Llt::try_new_with_symbolic(symbolic.clone(), a.as_ref(), Side::Lower)
+                .map_err(|e| ElectrostaticError::Factorisation(format!("{e:?}")))?
+        };
+        Ok(Self {
+            problem,
+            symbolic,
+            cholesky,
+        })
+    }
+
+    /// Clones the symbolic Cholesky factorisation (fill-reducing ordering + elimination tree) so
+    /// another problem with the same sparsity pattern can skip symbolic analysis.
+    pub(crate) fn symbolic_llt(&self) -> SymbolicLlt<usize> {
+        self.symbolic.clone()
     }
 
     /// Reference to the problem this solver was factorised for.
@@ -95,6 +135,13 @@ impl FactorizedSolver {
         let voltage = (0..m).map(|row| x[(row, 0)]).collect();
         Ok(Solution2d::new(updated, voltage))
     }
+
+    /// Solves $A\mathbf{V} = \mathbf{B}$ simultaneously for multiple forcing vectors on the same
+    /// conductor mask without cloning [`Problem2d`]. Returns the raw solution matrix `(M × K)`.
+    pub(crate) fn solve_multi_rhs(&self, rhs: &Mat<f64>) -> Mat<f64> {
+        scope::scope!("cholesky_solve_multi");
+        self.cholesky.solve(rhs)
+    }
 }
 
 /// Assembles and solves a 2D electrostatic problem in a single call.
@@ -151,35 +198,59 @@ fn neighbours(
 /// positive and [`Problem2d::validate`] requires a fixed voltage somewhere.
 fn assemble_matrix(problem: &Problem2d) -> Result<SparseColMat<usize, f64>, ElectrostaticError> {
     let grid = problem.grid();
+    let (mx, my) = (grid.mx(), grid.my());
+    let (nx, ny) = (grid.nx(), grid.ny());
     let m = grid.num_nodes();
-    // The diagonal and at most two neighbours with a higher index
-    let mut triplets = Vec::with_capacity(3 * m);
 
-    for j in 0..grid.my() {
-        for i in 0..grid.mx() {
+    // Build the lower-triangle CSC arrays directly in a single pass: for each column `col = i + j*mx`,
+    // the only lower-triangle rows are `col`, `col + 1` (+X), and `col + mx` (+Y), which are already
+    // in strictly ascending row order.
+    let mut col_ptr = Vec::with_capacity(m + 1);
+    let mut row_idx = Vec::with_capacity(3 * m);
+    let mut values = Vec::with_capacity(3 * m);
+    col_ptr.push(0);
+
+    for j in 0..my {
+        for i in 0..mx {
             let col = grid.node_index(i, j);
             if problem.effective_forcing(i, j).is_some() {
-                triplets.push(Triplet::new(col, col, 1.0)); // @equation(6.2.6)
+                row_idx.push(col);
+                values.push(1.0); // @equation(6.2.6)
+                col_ptr.push(row_idx.len());
                 continue;
             }
             let mut diag = 0.0;
+            let mut w_pos_x = None;
+            let mut w_pos_y = None;
             for (node, weight) in neighbours(problem, i, j) {
                 diag += weight;
                 if let Some((ni, nj)) = node
                     && problem.effective_forcing(ni, nj).is_none()
                 {
-                    let row = grid.node_index(ni, nj);
-                    if row > col {
-                        triplets.push(Triplet::new(row, col, -weight)); // @equation(6.2.4)
+                    if i < nx && ni == i + 1 && nj == j {
+                        w_pos_x = Some(weight);
+                    } else if j < ny && ni == i && nj == j + 1 {
+                        w_pos_y = Some(weight);
                     }
                 }
             }
-            triplets.push(Triplet::new(col, col, diag));
+            // Strictly ascending row order: col < col + 1 < col + mx.
+            row_idx.push(col);
+            values.push(diag);
+            if let Some(w) = w_pos_x {
+                row_idx.push(col + 1);
+                values.push(-w); // @equation(6.2.4)
+            }
+            if let Some(w) = w_pos_y {
+                row_idx.push(col + mx);
+                values.push(-w); // @equation(6.2.4)
+            }
+            col_ptr.push(row_idx.len());
         }
     }
 
-    SparseColMat::try_new_from_triplets(m, m, &triplets)
-        .map_err(|e| ElectrostaticError::SparseAssembly(format!("{e:?}")))
+    let symbolic = SymbolicSparseColMat::new_checked(m, m, col_ptr, None, row_idx);
+    Ok(SparseColMat::new(symbolic, values))
 }
 
 /// Assembles the right-hand side $\mathbf{b}$: the voltage of forcing nodes (@equation(6.2.7)), and

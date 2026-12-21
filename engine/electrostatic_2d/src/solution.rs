@@ -64,35 +64,7 @@ impl Solution2d {
     ///
     /// From @equation(6.1.7), $Q_m = \sum_{\text{nbr}} w_{m,n}(V_m - V_n)$.
     pub fn node_charge(&self, i: usize, j: usize) -> f64 {
-        let grid = self.grid();
-        let nx = grid.nx();
-        let ny = grid.ny();
-        let bounds = self.problem.outer_boundaries();
-        let v_center = self.voltage(i, j);
-        let mut flux_over_eps0 = 0.0;
-
-        if i < nx {
-            flux_over_eps0 += self.problem.flux_weight_x(i, j) * (v_center - self.voltage(i + 1, j));
-        } else if bounds.pos_x == OuterBoundary::GhostZero {
-            flux_over_eps0 += self.problem.ghost_weight_x(nx - 1, j) * v_center;
-        }
-        if i > 0 {
-            flux_over_eps0 += self.problem.flux_weight_x(i - 1, j) * (v_center - self.voltage(i - 1, j));
-        } else if bounds.neg_x == OuterBoundary::GhostZero {
-            flux_over_eps0 += self.problem.ghost_weight_x(0, j) * v_center;
-        }
-        if j < ny {
-            flux_over_eps0 += self.problem.flux_weight_y(i, j) * (v_center - self.voltage(i, j + 1));
-        } else if bounds.pos_y == OuterBoundary::GhostZero {
-            flux_over_eps0 += self.problem.ghost_weight_y(i, ny - 1) * v_center;
-        }
-        if j > 0 {
-            flux_over_eps0 += self.problem.flux_weight_y(i, j - 1) * (v_center - self.voltage(i, j - 1));
-        } else if bounds.neg_y == OuterBoundary::GhostZero {
-            flux_over_eps0 += self.problem.ghost_weight_y(i, 0) * v_center;
-        }
-
-        EPSILON_0 * flux_over_eps0
+        node_charge_from(&self.problem, &self.voltage, i, j)
     }
 
     /// Alias for [`node_charge`](Self::node_charge) (in $\mathrm{C/m}$ for Cartesian grids).
@@ -160,4 +132,39 @@ impl Solution2d {
         }
         max_res
     }
+}
+
+/// Computes @equation(6.1.7) free charge around node `(i, j)` directly from a [`Problem2d`] and a
+/// voltage slice without constructing a [`Solution2d`].
+pub(crate) fn node_charge_from(problem: &Problem2d, voltages: &[f64], i: usize, j: usize) -> f64 {
+    let grid = problem.grid();
+    let nx = grid.nx();
+    let ny = grid.ny();
+    let bounds = problem.outer_boundaries();
+    let v_at = |x: usize, y: usize| voltages[grid.node_index(x, y)];
+    let v_center = v_at(i, j);
+    let mut flux_over_eps0 = 0.0;
+
+    if i < nx {
+        flux_over_eps0 += problem.flux_weight_x(i, j) * (v_center - v_at(i + 1, j));
+    } else if bounds.pos_x == OuterBoundary::GhostZero {
+        flux_over_eps0 += problem.ghost_weight_x(nx - 1, j) * v_center;
+    }
+    if i > 0 {
+        flux_over_eps0 += problem.flux_weight_x(i - 1, j) * (v_center - v_at(i - 1, j));
+    } else if bounds.neg_x == OuterBoundary::GhostZero {
+        flux_over_eps0 += problem.ghost_weight_x(0, j) * v_center;
+    }
+    if j < ny {
+        flux_over_eps0 += problem.flux_weight_y(i, j) * (v_center - v_at(i, j + 1));
+    } else if bounds.pos_y == OuterBoundary::GhostZero {
+        flux_over_eps0 += problem.ghost_weight_y(i, ny - 1) * v_center;
+    }
+    if j > 0 {
+        flux_over_eps0 += problem.flux_weight_y(i, j - 1) * (v_center - v_at(i, j - 1));
+    } else if bounds.neg_y == OuterBoundary::GhostZero {
+        flux_over_eps0 += problem.ghost_weight_y(i, 0) * v_center;
+    }
+
+    EPSILON_0 * flux_over_eps0
 }

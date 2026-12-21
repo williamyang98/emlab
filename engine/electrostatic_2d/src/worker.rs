@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CapacitanceMatrix, DiscreteScene2d, NetId, SceneSolver, Solution2d, TemParameters, solve_tem,
+    CapacitanceMatrix, DiscreteScene2d, NetId, SceneSolver, Solution2d, TemParameters,
+    results::solve_tem_with_solver,
 };
 
 /// Named phase timed inside a 2D electrostatic worker solve.
@@ -238,18 +239,13 @@ impl SolveJob {
                 reference,
                 field_excitations,
             } => {
-                let tem = rec
+                let (tem, solver) = rec
                     .record(WorkerSpanKind::SolveTemParams, 1, || {
-                        solve_tem(&scene, reference)
+                        solve_tem_with_solver(&scene, reference)
                     })
                     .map_err(|e| e.to_string())?;
                 let mut solutions = Vec::with_capacity(field_excitations.len());
                 if !field_excitations.is_empty() {
-                    let solver = rec
-                        .record(WorkerSpanKind::FactoriseDielectric, 1, || {
-                            SceneSolver::new(scene)
-                        })
-                        .map_err(|e| e.to_string())?;
                     solutions = rec.record(WorkerSpanKind::SolveFieldPlots, 1, || {
                         let mut sols = Vec::with_capacity(field_excitations.len());
                         for exc in &field_excitations {
