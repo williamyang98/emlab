@@ -411,8 +411,9 @@ impl Via25dOptimiser {
                 if let Some(p_idx) = self.spec.body.iter().position(|v| v.param == param) {
                     let origin = &self.fits[self.origin];
                     let rel = (x[p_idx] - origin.x[p_idx]) / origin.x[p_idx].max(1e-12);
-                    let col: Vec<f64> = if rel.abs() > 1e-6 && residual.len() == origin.residual.len()
-                    {
+                    // Zip safely handles 1-sample window length shifts (e.g. when probing
+                    // `PadDiameter` or `ViaPitch` shifts `ViaConfig::transitions()` by ~1 ps).
+                    let col: Vec<f64> = if rel.abs() > 1e-6 {
                         residual
                             .iter()
                             .zip(&origin.residual)
@@ -429,20 +430,26 @@ impl Via25dOptimiser {
             }
             Via25dOptimiseStage::Refine => {
                 let origin = &self.fits[self.origin];
-                if residual.len() == origin.residual.len()
-                    && self.jacobian.len() == self.spec.body.len()
-                {
+                if self.jacobian.len() == self.spec.body.len() {
                     let u: Vec<f64> = x
                         .iter()
                         .zip(&origin.x)
                         .map(|(&xi, &x0)| (xi - x0) / x0.max(1e-12))
                         .collect();
                     let u2 = dot(&u, &u);
-                    if u2 > 1e-10 {
-                        let n_res = residual.len();
+                    // Bound by the shortest vector across all Jacobian columns and both residuals
+                    // so a 1-sample window length change never indexes out of bounds.
+                    let n_res = self
+                        .jacobian
+                        .iter()
+                        .map(Vec::len)
+                        .chain([residual.len(), origin.residual.len()])
+                        .min()
+                        .unwrap_or(0);
+                    if u2 > 1e-10 && n_res > 0 {
                         let mut pred = vec![0.0; n_res];
                         for (col, &ui) in self.jacobian.iter().zip(&u) {
-                            for (p, &j) in pred.iter_mut().zip(col) {
+                            for (p, &j) in pred.iter_mut().zip(&col[..n_res]) {
                                 *p += j * ui;
                             }
                         }

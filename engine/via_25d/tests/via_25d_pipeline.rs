@@ -118,3 +118,25 @@ fn side_excess_capacitance_vanishes_for_bare_coaxial_barrel() {
         "unexpected total excess C: {total_excess_ff:.1} fF"
     );
 }
+
+#[test]
+fn optimiser_handles_pad_diameter_window_length_changes() {
+    // Regression test: optimising 4-layer top-to-inner differential with PadDiameter enabled
+    // shifts `ViaConfig::transitions()` by ~1 ps across runs, changing the residual sample count.
+    let cfg = Via25dConfig::from_preset(ViaPreset::FourLayerToInnerDifferential);
+    let all_params: Vec<_> = via_25d::Via25dOptimiseSpec::body_params(&cfg.via)
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    assert!(all_params.contains(&via_25d::ViaSearchParam::PadDiameter));
+    let mut spec = via_25d::Via25dOptimiseSpec::new(&cfg.via, cfg.via.port_ohms, &all_params);
+    spec.max_runs = 8;
+    let opt = via_25d::optimise_via_25d(&cfg, spec).expect("optimisation should complete");
+    let orig = opt.points()[0].metrics.score_ohms;
+    let best = opt.best().expect("best point").metrics.score_ohms;
+    eprintln!(
+        "FourLayerToInnerDifferential + PadDiameter: {} runs, score {orig:.2} -> {best:.2} Ω",
+        opt.points().len()
+    );
+    assert!(best <= orig + 1e-9);
+}
