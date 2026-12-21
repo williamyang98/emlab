@@ -23,6 +23,7 @@ pcb_stackup = { path = "../pcb_stackup" }
 rf_math = { path = "../rf_math" }
 electrostatic_2d = { path = "../electrostatic_2d" }
 transmission_line_2d = { path = "../transmission_line_2d" }
+via_25d = { path = "../via_25d" }
 via_design = { path = "../via_design" }
 search_ui = { path = "../search_ui", optional = true }
 visualiser_ui = { path = "../visualiser_ui", optional = true }

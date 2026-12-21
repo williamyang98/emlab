@@ -18,7 +18,7 @@ use pyo3::{
 
 pub use mesh::{PyDiscreteScene2d, PyMeshReport2d, PyMesher2d};
 pub use scene::PyContinuousScene2d;
-pub use solve::{PySolution2d, PyTemResults2d};
+pub use solve::PyTemResults2d;
 
 use crate::value_err;
 

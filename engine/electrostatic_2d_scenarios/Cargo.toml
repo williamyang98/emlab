@@ -10,6 +10,5 @@ electrostatic_2d = { path = "../electrostatic_2d" }
 rf_math = { path = "../rf_math" }
 scope = { path = "../scope" }
 sim_report = { path = "../sim_report" }
-single_ended_via_side_2d = { path = "../single_ended_via_side_2d" }
 transmission_line_2d = { path = "../transmission_line_2d" }
-via_top_2d = { path = "../via_top_2d" }
+via_25d = { path = "../via_25d" }

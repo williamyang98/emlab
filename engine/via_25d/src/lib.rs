@@ -10,14 +10,27 @@
 
 pub mod cascade;
 pub mod config;
+pub mod optimiser;
 pub mod results;
 pub mod runner;
+pub mod search;
 pub mod slices;
+
+#[cfg(feature = "ui")]
+pub mod page;
 
 pub use cascade::{Abcd, CascadeElement, FeedSegment, StubCascade, ViaNetworkModel};
 pub use config::Via25dConfig;
+pub use optimiser::{
+    Via25dOptimiseMetrics, Via25dOptimisePoint, Via25dOptimiseSpec, Via25dOptimiseStage,
+    Via25dOptimiseStatus, Via25dOptimiseVar, Via25dOptimiser, optimise_via_25d, warm_start_via_3d,
+};
 pub use results::{SolvedSlice2d, Via25dResults};
 pub use runner::run_sync;
 pub use via_design::{
-    PortVoltages, SParamResult, TdrResult, ViaConfig, ViaImpedanceResult, ViaPreset, s11_limit_ghz,
+    PortVoltages, SParamResult, TdrResult, ViaConfig, ViaImpedanceResult, ViaPreset,
+    ViaSearchParam, ViaSearchTarget, s11_limit_ghz,
 };
+
+#[cfg(feature = "ui")]
+pub use page::Via25dPage;

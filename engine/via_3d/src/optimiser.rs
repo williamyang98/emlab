@@ -613,6 +613,29 @@ impl ViaOptimiser {
         Ok(this)
     }
 
+    /// Like [`Self::new`], but refines the `WarmStart` candidate using the fast `via_25d` solver
+    /// across all tuned body parameters (return ring, pitch, antipad, pad) before spending 3D FDTD
+    /// runs. Falls back cleanly to [`Self::new`]'s 2D core warm start if 2.5D cannot improve it.
+    pub fn with_25d_warm_start(base: &ViaConfig, spec: ViaOptimiseSpec) -> Result<Self, String> {
+        let mut this = Self::new(base, spec)?;
+        let body_params: Vec<_> = this.spec.body.iter().map(|v| v.param).collect();
+        let seed = this.warm.as_ref().unwrap_or(&this.original);
+        if let Ok(fitted) = via_25d::warm_start_via_3d(seed, this.spec.target_ohms, &body_params, 6)
+            && fitted.validate().is_ok()
+        {
+            let reference = this.pending.as_ref().map(|(_, c)| c).unwrap_or(&this.original);
+            let moved = this.spec.feed.iter().chain(&this.spec.body).any(|v| {
+                match (reference.param_value(v.param), fitted.param_value(v.param)) {
+                    (Some(from), Some(to)) => (to / from - 1.0).abs() >= MIN_STEP,
+                    _ => true,
+                }
+            });
+            this.has_warm_start = moved;
+            this.warm = moved.then_some(fitted);
+        }
+        Ok(this)
+    }
+
     pub fn spec(&self) -> &ViaOptimiseSpec {
         &self.spec
     }
@@ -1224,7 +1247,7 @@ pub async fn optimise_via_fdtd(
 ) -> Result<ViaOptimiser, String> {
     // The optimiser starts from the widths the original simulates with.
     base.solve_auto_widths_2d()?;
-    let mut optimiser = ViaOptimiser::new(base, spec)?;
+    let mut optimiser = ViaOptimiser::with_25d_warm_start(base, spec)?;
     while let Some((_, config)) = optimiser.next_candidate() {
         let results = simulate_via(ctx, config).await?;
         optimiser.record(results);

@@ -8,11 +8,10 @@ use electrostatic_2d_scenarios::Scenario2dId;
 use page_tests_2d::Tests2dPage;
 use page_tests_3d::Tests3dPage;
 use phased_array_3d::PhasedArray3dPage;
-use single_ended_via_side_2d::SingleEndedVia2dPage;
 use transmission_line_2d::TransmissionLine2dPage;
 use transmission_line_3d::TransmissionLine3dPage;
+use via_25d::Via25dPage;
 use via_3d::Via3dPage;
-use via_top_2d::ViaTop2dPage;
 use visualiser_ui::{
     profiler_panel::{self, SharedProfiler},
     ui::{self, MaterialIcon, StyleGallery, icon_text, icons},
@@ -24,8 +23,7 @@ pub enum PageId {
     Tests3d,
     Tests2d,
     PhasedArray3d,
-    SingleEndedViaSide2d,
-    ViaTop2d,
+    Via25d,
     Via3d,
     TransmissionLine2d,
     TransmissionLine3d,
@@ -36,8 +34,7 @@ impl PageId {
         PageId::Tests3d,
         PageId::Tests2d,
         PageId::PhasedArray3d,
-        PageId::SingleEndedViaSide2d,
-        PageId::ViaTop2d,
+        PageId::Via25d,
         PageId::Via3d,
         PageId::TransmissionLine2d,
         PageId::TransmissionLine3d,
@@ -50,8 +47,7 @@ impl PageId {
             "tests-2d" => Some(Self::Tests2d),
             // "phased-array-2d" was its name before: keep old links working.
             "phased-array-3d" | "phased-array-2d" => Some(Self::PhasedArray3d),
-            "single-ended-via-side-2d" => Some(Self::SingleEndedViaSide2d),
-            "via-top-2d" => Some(Self::ViaTop2d),
+            "via-25d" | "single-ended-via-side-2d" | "via-top-2d" => Some(Self::Via25d),
             "via-3d" => Some(Self::Via3d),
             "transmission-line-2d" => Some(Self::TransmissionLine2d),
             "transmission-line-3d" => Some(Self::TransmissionLine3d),
@@ -64,8 +60,7 @@ impl PageId {
             Self::Tests3d => "tests-3d",
             Self::Tests2d => "tests-2d",
             Self::PhasedArray3d => "phased-array-3d",
-            Self::SingleEndedViaSide2d => "single-ended-via-side-2d",
-            Self::ViaTop2d => "via-top-2d",
+            Self::Via25d => "via-25d",
             Self::Via3d => "via-3d",
             Self::TransmissionLine2d => "transmission-line-2d",
             Self::TransmissionLine3d => "transmission-line-3d",
@@ -77,8 +72,7 @@ impl PageId {
             Self::Tests3d => "Tests 3D",
             Self::Tests2d => "Tests 2D",
             Self::PhasedArray3d => "Phased Array 3D",
-            Self::SingleEndedViaSide2d => "Via Side 2D",
-            Self::ViaTop2d => "Via Top 2D",
+            Self::Via25d => "Via 2.5D",
             Self::Via3d => "Via 3D",
             Self::TransmissionLine2d => "Transmission Line 2D",
             Self::TransmissionLine3d => "Transmission Line 3D",
@@ -90,8 +84,7 @@ impl PageId {
             Self::Tests3d => icons::ICON_SCIENCE,
             Self::Tests2d => icons::ICON_SCIENCE,
             Self::PhasedArray3d => icons::ICON_SETTINGS_INPUT_ANTENNA,
-            Self::SingleEndedViaSide2d => icons::ICON_LAYERS,
-            Self::ViaTop2d => icons::ICON_ADJUST,
+            Self::Via25d => icons::ICON_LAYERS,
             Self::Via3d => icons::ICON_LAYERS,
             Self::TransmissionLine2d => icons::ICON_LINEAR_SCALE,
             Self::TransmissionLine3d => icons::ICON_LINEAR_SCALE,
@@ -199,23 +192,13 @@ impl HostedPage for PhasedArray3dPage {
     }
 }
 
-impl HostedPage for SingleEndedVia2dPage {
+impl HostedPage for Via25dPage {
     fn set_profiler(&mut self, profiler: SharedProfiler) {
         self.set_profiler(profiler);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _render_state: Option<&eframe::egui_wgpu::RenderState>) {
-        self.ui(ui);
-    }
-}
-
-impl HostedPage for ViaTop2dPage {
-    fn set_profiler(&mut self, profiler: SharedProfiler) {
-        self.set_profiler(profiler);
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _render_state: Option<&eframe::egui_wgpu::RenderState>) {
-        self.ui(ui);
+    fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&eframe::egui_wgpu::RenderState>) {
+        self.ui(ui, render_state);
     }
 }
 
@@ -257,8 +240,7 @@ pub struct WorkbenchApp {
     tests_3d_page: Option<Result<Tests3dPage, String>>,
     tests_2d_page: Option<Result<Tests2dPage, String>>,
     phased_array_3d_page: Option<Result<PhasedArray3dPage, String>>,
-    single_ended_via_side_2d_page: Option<Result<SingleEndedVia2dPage, String>>,
-    via_top_2d_page: Option<Result<ViaTop2dPage, String>>,
+    via_25d_page: Option<Result<Via25dPage, String>>,
     via_3d_page: Option<Result<Via3dPage, String>>,
     transmission_line_2d_page: Option<Result<TransmissionLine2dPage, String>>,
     transmission_line_3d_page: Option<Result<TransmissionLine3dPage, String>>,
@@ -276,8 +258,7 @@ impl WorkbenchApp {
             tests_3d_page: None,
             tests_2d_page: None,
             phased_array_3d_page: None,
-            single_ended_via_side_2d_page: None,
-            via_top_2d_page: None,
+            via_25d_page: None,
             via_3d_page: None,
             transmission_line_2d_page: None,
             transmission_line_3d_page: None,
@@ -391,22 +372,32 @@ impl eframe::App for WorkbenchApp {
                 "Failed to initialize 3D Phased Array",
                 PhasedArray3dPage::new,
             ),
-            PageId::SingleEndedViaSide2d => Self::render_page_slot(
-                &mut self.single_ended_via_side_2d_page,
-                &self.profiler,
-                render_state,
-                ui,
-                "Failed to initialize 2D Single-Ended Via Designer",
-                |_rs| Ok(SingleEndedVia2dPage::new()),
-            ),
-            PageId::ViaTop2d => Self::render_page_slot(
-                &mut self.via_top_2d_page,
-                &self.profiler,
-                render_state,
-                ui,
-                "Failed to initialize 2D Via Top Cross-Section Designer",
-                |_rs| Ok(ViaTop2dPage::new()),
-            ),
+            PageId::Via25d => {
+                Self::render_page_slot(
+                    &mut self.via_25d_page,
+                    &self.profiler,
+                    render_state,
+                    ui,
+                    "Failed to initialize 2.5D Via Designer",
+                    |rs| Ok(Via25dPage::new(rs)),
+                );
+                if let Some(Ok(page)) = self.via_25d_page.as_mut()
+                    && let Some(via_cfg) = page.take_open_in_3d()
+                {
+                    if let Some(rs) = render_state {
+                        let entry = self.via_3d_page.get_or_insert_with(|| {
+                            Via3dPage::new(rs).map(|mut p| {
+                                p.set_profiler(self.profiler.clone());
+                                p
+                            })
+                        });
+                        if let Ok(via_3d) = entry {
+                            via_3d.load_config(via_cfg);
+                        }
+                    }
+                    self.active_page = PageId::Via3d;
+                }
+            }
             PageId::Via3d => Self::render_page_slot(
                 &mut self.via_3d_page,
                 &self.profiler,

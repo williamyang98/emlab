@@ -22,7 +22,7 @@ mod transmission_line_2d;
 mod transmission_line_3d;
 #[cfg(feature = "ui")]
 mod ui;
-mod via_2d;
+mod via_25d;
 mod via_3d;
 
 use ec_fdtd_3d::FdtdError;
@@ -75,7 +75,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     add_submodule(m, "rf_math", rf_math::register)?;
     add_submodule(m, "transmission_line_2d", transmission_line_2d::register)?;
     add_submodule(m, "transmission_line_3d", transmission_line_3d::register)?;
-    add_submodule(m, "via_2d", via_2d::register)?;
+    add_submodule(m, "via_25d", via_25d::register)?;
     add_submodule(m, "via_3d", via_3d::register)?;
     #[cfg(feature = "ui")]
     add_submodule(m, "ui", ui::register)?;

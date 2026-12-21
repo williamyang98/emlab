@@ -18,11 +18,10 @@ page_tests_2d = { path = "../page_tests_2d" }
 page_tests_3d = { path = "../page_tests_3d" }
 phased_array_3d = { path = "../phased_array_3d", features = ["ui"] }
 scope = { path = "../scope" }
-single_ended_via_side_2d = { path = "../single_ended_via_side_2d", features = ["ui"] }
 transmission_line_2d = { path = "../transmission_line_2d", features = ["ui"] }
 transmission_line_3d = { path = "../transmission_line_3d", features = ["ui"] }
+via_25d = { path = "../via_25d", features = ["ui"] }
 via_3d = { path = "../via_3d", features = ["ui"] }
-via_top_2d = { path = "../via_top_2d", features = ["ui"] }
 visualiser_ui = { path = "../visualiser_ui" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

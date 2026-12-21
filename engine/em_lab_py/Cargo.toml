@@ -33,8 +33,7 @@ pcb_stackup = { path = "../pcb_stackup" }
 phased_array_3d = { path = "../phased_array_3d" }
 remote_workbench = { path = "../remote_workbench", optional = true }
 rf_math = { path = "../rf_math" }
-single_ended_via_side_2d = { path = "../single_ended_via_side_2d" }
 transmission_line_2d = { path = "../transmission_line_2d" }
 transmission_line_3d = { path = "../transmission_line_3d" }
+via_25d = { path = "../via_25d" }
 via_3d = { path = "../via_3d" }
-via_top_2d = { path = "../via_top_2d" }

@@ -4,7 +4,7 @@
 fields or show it in a window, make a `ViaSimulation`: it exposes the live
 `em_lab.ec_fdtd_3d.Simulation`.
 
-`em_lab.via_2d` solves a via's cross-sections in 2D, which is much faster. This module adds the
+`em_lab.via_25d` solves a via with the fast 2.5D hybrid solver, which is much faster. This module adds the
 pads, the antipads and the traces that lead to it, and lets you lay out what a fab can build: the
 drill span, backdrilling, ground pour with a stitching fence, and return vias placed clear of the
 traces.

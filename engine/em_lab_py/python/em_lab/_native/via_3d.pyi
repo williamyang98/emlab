@@ -26,7 +26,7 @@ from .rf_math import (
     TdrProfile,
     TdrSection,
 )
-from .via_2d import CoaxAnalytics
+from .via_25d import CoaxAnalytics
 
 ViaPreset: TypeAlias = Literal[
     "2_layer_through_hole",

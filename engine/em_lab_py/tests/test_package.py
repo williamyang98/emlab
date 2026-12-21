@@ -23,7 +23,7 @@ from em_lab import (
     rf_math,
     transmission_line_2d,
     transmission_line_3d,
-    via_2d,
+    via_25d,
     via_3d,
 )
 
@@ -37,7 +37,7 @@ MODULES = [
     rf_math,
     transmission_line_2d,
     transmission_line_3d,
-    via_2d,
+    via_25d,
     via_3d,
 ]
 

@@ -20,7 +20,7 @@ use crate::{
         PyTdrSection,
     },
     value_err,
-    via_2d::PyCoaxAnalytics,
+    via_25d::PyCoaxAnalytics,
 };
 
 /// A drill span from Python: `None` through the board, or `(top, bottom)` copper layers counted
@@ -558,7 +558,7 @@ enum CoreAnalytics {
 )]
 #[derive(Clone, PartialEq)]
 pub struct PyViaConfig {
-    inner: ViaConfig,
+    pub(crate) inner: ViaConfig,
 }
 
 impl From<ViaConfig> for PyViaConfig {

@@ -1,4 +1,4 @@
-"""The 2D PCB designs: `em_lab.pcb_stackup`, `em_lab.transmission_line_2d` and `em_lab.via_2d`."""
+"""The 2D / 2.5D PCB designs: `em_lab.pcb_stackup`, `em_lab.transmission_line_2d` and `em_lab.via_25d`."""
 
 from __future__ import annotations
 
@@ -11,25 +11,17 @@ import numpy as np
 import pytest
 
 import em_lab
-from em_lab import profiler, transmission_line_2d, via_2d
+from em_lab import profiler, transmission_line_2d, via_25d
 from em_lab.electrostatic_2d import Material2d, Shape2d
 from em_lab.pcb_stackup import COPPER_OZ_M, DIELECTRIC_EPSILON_R, PcbStackup, StackupLayer
 from em_lab.rf_math import (
     CoupledMicrostripAnalytics,
-    DiffCoaxAnalytics,
     MicrostripAnalytics,
     StriplineAnalytics,
     microstrip_hammerstad_jensen,
 )
 from em_lab.transmission_line_2d import CoplanarGuard2d, TransmissionLine2dConfig
-from em_lab.via_2d import (
-    AntipadPlane2d,
-    CoaxAnalytics,
-    StitchingCage2d,
-    ViaCopperSpec,
-    ViaSide2dConfig,
-    ViaTop2dConfig,
-)
+from em_lab.via_25d import Via25dConfig
 
 MM = 1e-3
 
@@ -304,101 +296,35 @@ def test_a_line_can_be_solved_with_a_changed_cross_section() -> None:
         transmission_line_2d.solve(pair, scene=scene)
 
 
-# em_lab.via_2d -------------------------------------------------------------------------------
+# em_lab.via_25d ------------------------------------------------------------------------------
 
 
-def test_via_through_a_plane_matches_a_coaxial_line() -> None:
-    config = ViaTop2dConfig.single_ended_antipad_50ohm_fr4()
-    assert config.ground_return == AntipadPlane2d(1.72 * MM)
-    reference = config.analytics()
-    assert isinstance(reference, CoaxAnalytics)
-    exact = 59.9585 / math.sqrt(4.4) * math.log(1.72 / 0.3)
-    assert reference.z0_ohms == pytest.approx(exact, rel=1e-4)
-    result = via_2d.solve(config)
-    assert result.tem.z0_ohms == pytest.approx(exact, rel=0.05)
-    assert list(result.solutions) == ["signal"]
+def test_via_25d_solves_all_presets_passively_and_detects_stub_notch() -> None:
+    presets = dict(Via25dConfig.presets())
+    assert "4_layer_through_hole" in presets
+    assert "6_layer_through_via_with_stub" in presets
+    assert "6_layer_backdrilled" in presets
+
+    res = via_25d.solve(presets["4_layer_through_hole"])
+    energy = np.abs(res.s11) ** 2 + np.abs(res.s21) ** 2
+    assert np.allclose(energy, 1.0, atol=1e-9)
+    assert res.total_side_capacitance_f > 0.0
+    assert res.core_z0_ohms > 20.0
+
+    stub = via_25d.solve(presets["6_layer_through_via_with_stub"])
+    bd = via_25d.solve(presets["6_layer_backdrilled"])
+    band = (stub.freqs_hz >= 5e9) & (stub.freqs_hz <= 35e9)
+    stub_min_db = float(20.0 * np.log10(np.min(np.abs(stub.s21[band]))))
+    bd_min_db = float(20.0 * np.log10(np.min(np.abs(bd.s21[band]))))
+    assert stub_min_db < -10.0
+    assert bd_min_db > stub_min_db + 8.0
 
 
-def test_via_pair_in_a_cage_matches_the_boundary_element_reference() -> None:
-    config = ViaTop2dConfig.diff_coax_cage_100ohm_fr4().replace(resolution_m=0.05 * MM)
-    cage = config.ground_return
-    assert isinstance(cage, StitchingCage2d) and cage.count == 4
-    assert len(config.barrel_centres()) == 2 and len(config.stitching_rod_positions()) == 8
-    reference = config.analytics()
-    assert isinstance(reference, DiffCoaxAnalytics)
-    assert via_2d.solve(config).tem.z_diff_ohms == pytest.approx(reference.z_diff_ohms, rel=0.1)
-
-    wider = config.replace(ground_return=cage.replace(cage_radius_m=1.6 * MM)).analytics()
-    assert isinstance(wider, DiffCoaxAnalytics) and wider.z_diff_ohms > reference.z_diff_ohms
-    assert config.replace(ground_return=None).analytics() is not None
-    assert config.replace(ground_return=AntipadPlane2d(1.4 * MM)).analytics() is None
-
-    with pytest.raises(ValueError, match="requires a ground return"):
-        config.replace(via_pitch_m=None, ground_return=None)
-    with pytest.raises(ValueError, match="overlaps signal barrel"):
-        config.replace(ground_return=cage.replace(cage_radius_m=0.2 * MM))
-    with pytest.raises(TypeError, match="ground_return"):
-        config.replace(ground_return="plane")  # type: ignore[arg-type]
-
-
-def test_side_view_is_consistent_and_follows_its_antipad() -> None:
-    config = ViaSide2dConfig.standard_3layer_fr4()
-    assert config.barrel_height_m == pytest.approx(0.405 * MM)
-    result = via_2d.solve(config)
-    lc = result.inductance_h * result.capacitance_f
-    assert result.z0_ohms == pytest.approx(math.sqrt(result.inductance_h / result.capacitance_f))
-    assert result.propagation_delay_s == pytest.approx(math.sqrt(lc))
-    assert result.resonant_freq_hz == pytest.approx(1.0 / (2.0 * math.pi * math.sqrt(lc)))
-    assert result.eps_eff == pytest.approx(result.capacitance_f / result.capacitance_vacuum_f)
-    assert result.dc_resistance_ohms == pytest.approx(933e-6, abs=20e-6)
-    assert 2.0 * result.solution.field_energy() == pytest.approx(result.capacitance_f, rel=1e-9)
-    assert result.scene.coord_system == "cylindrical" and result.scene.nets == ["gnd", "via"]
-
-    specs = config.copper_specs
-    specs[1] = ViaCopperSpec.plane(0.55 * MM, pad_diameter_m=0.25 * MM)
-    wide = via_2d.solve(config.replace(copper_specs=specs))
-    assert wide.capacitance_f < result.capacitance_f
-
-    others = [
-        via_2d.solve(config.replace(inductance_model="grover")),
-        via_2d.solve(config.replace(inductance_model="goldfarb_pucel")),
-        via_2d.solve(config.replace(inductance_model="sapongin_prokopenko")),
-        via_2d.solve(config.replace(inductance_model="quasi_tem_vacuum")),
-    ]
-    inductances = {result.inductance_h, *(other.inductance_h for other in others)}
-    assert len(inductances) == 5 and all(0.0 < value < 2e-9 for value in inductances)
-
-
-def test_side_view_config_rejects_a_mismatched_stackup() -> None:
-    config = ViaSide2dConfig.standard_4layer_fr4()
-    assert config.inductance_model == "howard_johnson"
-    with pytest.raises(ValueError, match="copper_specs length"):
-        config.replace(stackup=ViaSide2dConfig.standard_3layer_fr4().stackup)
-    with pytest.raises(ValueError, match="Invalid inductance model 'johnson'"):
-        config.replace(inductance_model="johnson")  # type: ignore[arg-type]
-    bare = PcbStackup.microstrip_2layer(0.8 * MM, 4.4, COPPER_OZ_M)
-    specs = [ViaCopperSpec.signal(0.5 * MM), ViaCopperSpec.plane(0.8 * MM)]
-    via = config.replace(stackup=bare, copper_specs=specs)
-    assert via.stackup == bare and via.barrel_height_m == pytest.approx(0.87 * MM)
-
-
-def test_vias_can_be_solved_with_a_changed_cross_section() -> None:
-    top = ViaTop2dConfig()
-    drawn = via_2d.solve(top)
-    scene = top.build()
-    assert via_2d.solve(top, scene=scene, mesher=top.mesher()).tem.z0_ohms == drawn.tem.z0_ohms
-    scene.add_conductor("gnd", Shape2d.circle((0.5 * MM, 0.0), 0.15 * MM))
-    closer = via_2d.solve(top, scene=scene)
-    assert drawn.tem.z0_ohms is not None and closer.tem.z0_ohms is not None
-    assert closer.tem.z0_ohms < 0.95 * drawn.tem.z0_ohms
-
-    side = ViaSide2dConfig()
-    lumped = via_2d.solve(side)
-    section = side.build()
-    assert via_2d.solve(side, scene=section).capacitance_f == lumped.capacitance_f
-    # Fill the antipad with something denser: only the capacitance follows the scene
-    filler = Material2d.dielectric("filler", 10.0)
-    section.add_dielectric(filler, Shape2d.rect((0.125 * MM, 0.185 * MM), (0.175 * MM, 0.22 * MM)))
-    filled = via_2d.solve(side, scene=section)
-    assert filled.capacitance_f > 1.02 * lumped.capacitance_f
-    assert filled.inductance_h == pytest.approx(lumped.inductance_h, rel=1e-9)
+def test_via_25d_accepts_via_3d_config_and_optimises() -> None:
+    cfg = Via25dConfig.from_preset("4_layer_through_hole")
+    direct = via_25d.solve(cfg.via)
+    wrapped = via_25d.solve(cfg)
+    assert direct.core_z0_ohms == pytest.approx(wrapped.core_z0_ohms, rel=1e-9)
+    best_cfg, best_res = via_25d.optimise(cfg, target_ohms=50.0, max_runs=5)
+    assert best_cfg.via.port_ohms == pytest.approx(50.0)
+    assert len(best_res.freqs_hz) > 10

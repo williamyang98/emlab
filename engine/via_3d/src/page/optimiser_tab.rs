@@ -680,7 +680,7 @@ impl Via3dDriver {
             .optimiser
             .spec(&self.draft_config, self.search.form.target_value);
         let original = self.reusable_original().cloned();
-        match ViaOptimiser::new(&self.draft_config, spec) {
+        match ViaOptimiser::with_25d_warm_start(&self.draft_config, spec) {
             Ok(mut engine) => {
                 if let Some(results) = original {
                     engine.record(results);

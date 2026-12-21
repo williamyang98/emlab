@@ -1012,9 +1012,8 @@ dependencies = [
  "rf_math",
  "scope",
  "sim_report",
- "single_ended_via_side_2d",
  "transmission_line_2d",
- "via_top_2d",
+ "via_25d",
 ]
 
 [[package]]
@@ -1051,11 +1050,10 @@ dependencies = [
  "pyo3",
  "remote_workbench",
  "rf_math",
- "single_ended_via_side_2d",
  "transmission_line_2d",
  "transmission_line_3d",
+ "via_25d",
  "via_3d",
- "via_top_2d",
  "wgpu",
 ]
 
@@ -3852,21 +3850,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
-name = "single_ended_via_side_2d"
-version = "0.1.0"
-dependencies = [
- "egui",
- "egui_extras",
- "egui_kittest",
- "electrostatic_2d",
- "electrostatic_2d_ui",
- "pcb_stackup",
- "rf_math",
- "search_ui",
- "visualiser_ui",
-]
-
-[[package]]
 name = "siphasher"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4452,7 +4435,6 @@ dependencies = [
  "rf_math",
  "search_ui",
  "transmission_line_2d",
- "via_3d",
  "via_design",
  "visualiser_ui",
 ]
@@ -4476,6 +4458,7 @@ dependencies = [
  "rf_math",
  "search_ui",
  "transmission_line_2d",
+ "via_25d",
  "via_design",
  "visualiser_ui",
  "wgpu",
@@ -4502,21 +4485,6 @@ dependencies = [
  "transmission_line_2d",
  "visualiser_ui",
  "wgpu",
-]
-
-[[package]]
-name = "via_top_2d"
-version = "0.1.0"
-dependencies = [
- "egui",
- "egui_extras",
- "egui_kittest",
- "electrostatic_2d",
- "electrostatic_2d_ui",
- "pcb_stackup",
- "rf_math",
- "search_ui",
- "visualiser_ui",
 ]
 
 [[package]]
@@ -5278,11 +5246,10 @@ dependencies = [
  "page_tests_3d",
  "phased_array_3d",
  "scope",
- "single_ended_via_side_2d",
  "transmission_line_2d",
  "transmission_line_3d",
+ "via_25d",
  "via_3d",
- "via_top_2d",
  "visualiser_ui",
  "wasm-bindgen",
  "wasm-bindgen-futures",

@@ -30,7 +30,7 @@ from em_lab.transmission_line_3d import (
     TransmissionLineConfig,
     TransmissionLineSimulation,
 )
-from em_lab.via_2d import CoaxAnalytics
+from em_lab.via_25d import CoaxAnalytics
 from em_lab.via_3d import (
     Backdrill,
     CoplanarPour,

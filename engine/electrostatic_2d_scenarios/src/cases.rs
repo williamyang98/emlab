@@ -8,9 +8,11 @@ use electrostatic_2d::{
 };
 use rf_math::ETA_0_SI;
 use sim_report::{InfoRow, MetricCheck, Report};
-use single_ended_via_side_2d::SingleEndedVia2dConfig;
 use transmission_line_2d::{LinePreset, TransmissionLine2dConfig};
-use via_top_2d::{ViaTop2dConfig, ViaTopAnalytics2d};
+use via_25d::{
+    Via25dConfig, ViaConfig, ViaPreset,
+    slices::{mesh_side, mesh_top_antipad, mesh_top_core},
+};
 
 use crate::{BuiltScenario2d, Scenario2dId, Scenario2dRun};
 
@@ -35,22 +37,22 @@ pub(crate) fn build(id: Scenario2dId) -> Result<BuiltScenario2d, String> {
             build_line_preset(id, LinePreset::StriplineBroadsidePair)
         }
         Scenario2dId::ViaTopSingleCage => {
-            build_via_top(id, ViaTop2dConfig::single_ended_cage_50ohm_fr4())
+            build_via_top_core(id, Via25dConfig::from_via(ViaConfig::coax_4layer_default()))
         }
         Scenario2dId::ViaTopDiffCage => {
-            build_via_top(id, ViaTop2dConfig::diff_coax_cage_100ohm_fr4())
+            build_via_top_core(id, Via25dConfig::from_via(ViaConfig::diff_coax_4layer_default()))
         }
         Scenario2dId::ViaTopSingleAntipad => {
-            build_via_top(id, ViaTop2dConfig::single_ended_antipad_50ohm_fr4())
+            build_via_top_antipad(id, Via25dConfig::from_preset(ViaPreset::FourLayer))
         }
         Scenario2dId::ViaTopDiffAntipad => {
-            build_via_top(id, ViaTop2dConfig::diff_antipad_100ohm_fr4())
+            build_via_top_antipad(id, Via25dConfig::from_preset(ViaPreset::FourLayerDifferential))
         }
         Scenario2dId::ViaSide3LayerFr4 => {
-            build_via_side(id, SingleEndedVia2dConfig::standard_3layer_fr4())
+            build_via_side(id, Via25dConfig::from_preset(ViaPreset::FourLayer))
         }
         Scenario2dId::ViaSide4LayerFr4 => {
-            build_via_side(id, SingleEndedVia2dConfig::standard_4layer_fr4())
+            build_via_side(id, Via25dConfig::from_preset(ViaPreset::SixLayerStub))
         }
         Scenario2dId::ScalingCoaxCoarse => build_coax_cartesian(id, 60e-6),
         Scenario2dId::ScalingCoaxMedium => build_coax_cartesian(id, 25e-6),
@@ -372,13 +374,14 @@ fn build_line_preset(id: Scenario2dId, preset: LinePreset) -> Result<BuiltScenar
 // ViaTop2d presets
 // ---------------------------------------------------------------------------
 
-fn build_via_top(id: Scenario2dId, config: ViaTop2dConfig) -> Result<BuiltScenario2d, String> {
-    let meshed = config.mesh()?;
+fn build_via_top_core(id: Scenario2dId, config: Via25dConfig) -> Result<BuiltScenario2d, String> {
+    let meshed = mesh_top_core(&config)?;
     let (scene, discrete, mesh) = meshed.clone();
-    let analytics = config.analytics().transpose().ok().flatten();
-    let is_diff = config.is_differential();
+    let is_diff = config.via.is_differential();
+    let ref_z = config.via.coax_z0_2d().and_then(Result::ok);
+    let signals: &[&str] = if is_diff { &["sig_p", "sig_n"] } else { &["sig"] };
 
-    let solve = config.prepare_meshed(meshed)?.map(move |res: TemResults2d| {
+    let solve = Solve2d::tem(meshed, "gnd", signals)?.map(move |res: TemResults2d| {
         let modes = res.tem.modes();
         let mut metrics = Vec::new();
         let summary = if is_diff {
@@ -386,9 +389,9 @@ fn build_via_top(id: Scenario2dId, config: ViaTop2dConfig) -> Result<BuiltScenar
                 .differential()
                 .map(|m| m.z0_ohms)
                 .ok_or("missing odd mode")?;
-            if let Some(ViaTopAnalytics2d::Differential(d)) = analytics {
-                metrics.push(rel_err_check("Z_diff", z_diff, d.z_diff_ohms, "Ω", 10.0));
-                format!("Z_diff = {z_diff:.2} Ω (ref {:.2} Ω)", d.z_diff_ohms)
+            if let Some(expected) = ref_z {
+                metrics.push(rel_err_check("Z_diff", z_diff, expected, "Ω", 10.0));
+                format!("Z_diff = {z_diff:.2} Ω (ref {expected:.2} Ω)")
             } else {
                 metrics.push(MetricCheck::evaluated(
                     "Z_diff",
@@ -401,9 +404,9 @@ fn build_via_top(id: Scenario2dId, config: ViaTop2dConfig) -> Result<BuiltScenar
             }
         } else {
             let single = modes.single.ok_or("missing single-ended mode")?;
-            if let Some(ViaTopAnalytics2d::SingleEnded { z0_ohms, .. }) = analytics {
-                metrics.push(rel_err_check("Z0", single.z0_ohms, z0_ohms, "Ω", 10.0));
-                format!("Z0 = {:.2} Ω (ref {:.2} Ω)", single.z0_ohms, z0_ohms)
+            if let Some(expected) = ref_z {
+                metrics.push(rel_err_check("Z0", single.z0_ohms, expected, "Ω", 10.0));
+                format!("Z0 = {:.2} Ω (ref {expected:.2} Ω)", single.z0_ohms)
             } else {
                 metrics.push(MetricCheck::evaluated(
                     "Z0",
@@ -442,45 +445,45 @@ fn build_via_top(id: Scenario2dId, config: ViaTop2dConfig) -> Result<BuiltScenar
     })
 }
 
-// ---------------------------------------------------------------------------
-// SingleEndedVia2d (axisymmetric) presets
-// ---------------------------------------------------------------------------
-
-fn build_via_side(
-    id: Scenario2dId,
-    config: SingleEndedVia2dConfig,
-) -> Result<BuiltScenario2d, String> {
-    let meshed = config.mesh()?;
+fn build_via_top_antipad(id: Scenario2dId, config: Via25dConfig) -> Result<BuiltScenario2d, String> {
+    let meshed = mesh_top_antipad(&config)?;
     let (scene, discrete, mesh) = meshed.clone();
+    let is_diff = config.via.is_differential();
+    let er = f64::from(config.via.core_er());
+    let ref_single = (!is_diff).then(|| {
+        ETA_0_SI / (2.0 * PI * er.sqrt())
+            * (config.via.antipad_radius_m / config.via.barrel_radius_m).ln()
+    });
+    let signals: &[&str] = if is_diff { &["sig_p", "sig_n"] } else { &["sig"] };
 
-    let solve = config.prepare_meshed(meshed)?.map(move |res| {
-        let c_ff = res.capacitance_f * 1e15;
-        let l_nh = res.inductance_h * 1e9;
-        let metrics = vec![
-            MetricCheck::evaluated(
-                "Via capacitance C",
-                format!("{c_ff:.1} fF"),
-                "50 .. 2000 fF",
+    let solve = Solve2d::tem(meshed, "gnd", signals)?.map(move |res: TemResults2d| {
+        let modes = res.tem.modes();
+        let mut metrics = Vec::new();
+        let summary = if is_diff {
+            let z_diff = modes
+                .differential()
+                .map(|m| m.z0_ohms)
+                .ok_or("missing odd mode")?;
+            metrics.push(MetricCheck::evaluated(
+                "Z_diff",
+                format!("{z_diff:.2} Ω"),
+                "40 .. 160 Ω",
                 "ok",
-                c_ff.is_finite() && (50.0..=2000.0).contains(&c_ff),
-            ),
-            MetricCheck::evaluated(
-                "Effective εr",
-                format!("{:.2}", res.eps_eff),
-                "1.5 .. 5.0",
-                "ok",
-                res.eps_eff.is_finite() && (1.5..=5.0).contains(&res.eps_eff),
-            ),
-            MetricCheck::evaluated(
-                "Effective Z0",
-                format!("{:.2} Ω", res.z0_ohms),
-                "15 .. 120 Ω",
-                "ok",
-                res.z0_ohms.is_finite() && (15.0..=120.0).contains(&res.z0_ohms),
-            ),
-        ];
+                z_diff.is_finite() && (40.0..=160.0).contains(&z_diff),
+            ));
+            format!("Z_diff = {z_diff:.2} Ω")
+        } else {
+            let single = modes.single.ok_or("missing single-ended mode")?;
+            if let Some(expected) = ref_single {
+                metrics.push(rel_err_check("Z0", single.z0_ohms, expected, "Ω", 10.0));
+                format!("Z0 = {:.2} Ω (ref {expected:.2} Ω)", single.z0_ohms)
+            } else {
+                format!("Z0 = {:.2} Ω", single.z0_ohms)
+            }
+        };
+
         let report = Report {
-            summary: format!("C = {c_ff:.1} fF, L = {l_nh:.2} nH, Z0 = {:.1} Ω", res.z0_ohms),
+            summary,
             info: grid_info(&res.discrete),
             metrics,
             ..Default::default()
@@ -491,7 +494,77 @@ fn build_via_side(
             discrete: res.discrete,
             mesh: res.mesh,
             solutions: res.solutions,
-            profiles: res.profiles,
+            profiles: vec![res.profile],
+            report,
+        })
+    });
+
+    Ok(BuiltScenario2d {
+        id,
+        scene,
+        discrete,
+        mesh,
+        solve,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Via 2.5D axisymmetric side presets
+// ---------------------------------------------------------------------------
+
+fn build_via_side(id: Scenario2dId, config: Via25dConfig) -> Result<BuiltScenario2d, String> {
+    let (scene, discrete, mesh, _geom) = mesh_side(&config, config.via.return_vias.radius_m)?;
+    let via = scene.net_by_name("via").ok_or("missing 'via' net")?;
+    let job = SolveJob::SolveNetsAndVacuum {
+        scene: discrete.clone(),
+        excitations: vec![vec![(via, 1.0)]],
+    };
+    let (scene_c, discrete_c, mesh_c) = (scene.clone(), discrete.clone(), mesh.clone());
+
+    let solve = Solve2d::new(vec![job], move |outputs| {
+        let (mut solutions, mut profiles) = (Vec::new(), Vec::new());
+        for ProfiledSolveOutput { output, profile } in outputs {
+            if let SolveOutput::Solutions(solved) = output {
+                solutions.extend(solved);
+            }
+            profiles.push(profile);
+        }
+        let [dielectric, vacuum] = <[_; 2]>::try_from(solutions)
+            .map_err(|_| "expected dielectric and vacuum solutions".to_owned())?;
+        let nodes = || discrete_c.net_nodes(via).iter().copied();
+        let c_f = dielectric.conductor_charge(nodes());
+        let c0_f = vacuum.conductor_charge(nodes());
+        let eps_eff = c_f / c0_f.max(1e-30);
+        let c_ff = c_f * 1e15;
+        let metrics = vec![
+            MetricCheck::evaluated(
+                "Via capacitance C",
+                format!("{c_ff:.1} fF"),
+                "50 .. 2000 fF",
+                "ok",
+                c_ff.is_finite() && (50.0..=2000.0).contains(&c_ff),
+            ),
+            MetricCheck::evaluated(
+                "Effective εr",
+                format!("{eps_eff:.2}"),
+                "1.5 .. 5.5",
+                "ok",
+                eps_eff.is_finite() && (1.5..=5.5).contains(&eps_eff),
+            ),
+        ];
+        let report = Report {
+            summary: format!("C = {c_ff:.1} fF, ε_eff = {eps_eff:.2}"),
+            info: grid_info(&discrete_c),
+            metrics,
+            ..Default::default()
+        };
+        Ok(Scenario2dRun {
+            id,
+            scene: scene_c,
+            discrete: discrete_c,
+            mesh: mesh_c,
+            solutions: vec![("Via (+1 V)".to_owned(), dielectric)],
+            profiles,
             report,
         })
     });

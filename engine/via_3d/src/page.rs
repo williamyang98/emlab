@@ -1426,6 +1426,12 @@ impl Via3dPage {
         self.ui_app.set_profiler(profiler);
     }
 
+    /// Loads `config` into the 3D Via Designer paused at step 0 (used by the "Open in Via 3D"
+    /// handoff from `via_25d`).
+    pub fn load_config(&mut self, config: ViaConfig) {
+        self.ui_app.driver_mut().rebake_paused(config);
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
         self.ui_app.render_ui(ui);
         if let Some(render_state) = render_state {
