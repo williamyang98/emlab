@@ -167,8 +167,8 @@ def main() -> None:
     def evaluate(x: np.ndarray) -> float:
         n_eval[0] += 1
         pitch = float(x[2]) if is_diff else None
-        cand = build_candidate(base, float(x[0]), float(x[1]), pitch)
         try:
+            cand = build_candidate(base, float(x[0]), float(x[1]), pitch)
             res = via_25d.solve(base_25d.replace(via=cand))
         except ValueError:
             return 1e6
