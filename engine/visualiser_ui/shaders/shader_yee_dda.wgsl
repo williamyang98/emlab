@@ -40,6 +40,8 @@ struct Params {
     // colour from `cell_colors[0..N]`; when `y != 0`, zero-thickness PEC sheet faces take their
     // colour from `cell_colors[N..2*N]` (indexed by the cell carrying the `PEC_FACE_NEG_*` flag).
     cell_colors_mode: vec4<u32>,
+    // Visual-only axis expansion (sx, sy, sz, 1.0)
+    axis_scale: Vec4f,
 }
 
 struct GpuMaterialVisual {
@@ -202,7 +204,7 @@ fn dda_vertex(@builtin(vertex_index) index: u32) -> VertexOut {
 // Records the view depth where accumulated opacity first reaches one half.
 fn mark_depth(accum_a: f32, t: f32, direction: vec3<f32>) {
     if (g_view_z < 0.0 && accum_a >= 0.5) {
-        g_view_z = t * dot(direction, xyz(params.camera_forward));
+        g_view_z = t * dot(direction * xyz(params.axis_scale), xyz(params.camera_forward));
     }
 }
 
@@ -222,13 +224,13 @@ fn dda_shade(input: VertexOut) -> vec4<f32> {
     let vc = input.viewport_coords;
     let tan_half_fov = params.projection.x;
     let aspect = params.projection.y;
-    let origin = xyz(params.camera_position);
-    let direction = normalize(
-        xyz(params.camera_forward)
+    let s = xyz(params.axis_scale);
+    let origin = xyz(params.camera_position) / s;
+    let dir_scaled = xyz(params.camera_forward)
         + xyz(params.camera_right) * (vc.x * aspect * tan_half_fov)
-        + xyz(params.camera_up) * (vc.y * tan_half_fov)
-    );
-    let view_dir = -direction;
+        + xyz(params.camera_up) * (vc.y * tan_half_fov);
+    let direction = normalize(dir_scaled / s);
+    let view_dir = -normalize(dir_scaled);
 
     let bmin = xyz(params.bounds_min);
     let bmax = xyz(params.bounds_max);

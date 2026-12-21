@@ -43,6 +43,7 @@ pub struct CsgRenderSettings {
     pub opacity: f32,
     pub depth_near: f32,
     pub depth_far: f32,
+    pub axis_scale: [f32; 3],
 }
 
 const CYLINDER_SEGMENTS: u32 = 28;
@@ -70,9 +71,11 @@ pub struct RasterParams {
     pub lighting: Vec4f,
     /// `(sheet_half_thickness, eps, 0, 0)`.
     pub geom: Vec4f,
+    /// Visual-only axis expansion `(sx, sy, sz, 1.0)`.
+    pub axis_scale: Vec4f,
 }
 
-const _: () = assert!(std::mem::size_of::<RasterParams>() == 160);
+const _: () = assert!(std::mem::size_of::<RasterParams>() == 176);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -1032,6 +1035,12 @@ impl ShaderCsgRaster {
             counts: [settings.op_count, settings.material_count, 0, 0],
             lighting: v4(settings.opacity.clamp(0.0, 1.0), 0.30, 0.65, 0.35),
             geom: v4(sheet_half, eps, 0.0, 0.0),
+            axis_scale: v4(
+                settings.axis_scale[0],
+                settings.axis_scale[1],
+                settings.axis_scale[2],
+                1.0,
+            ),
         };
     }
 

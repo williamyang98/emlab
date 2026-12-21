@@ -88,9 +88,9 @@ Building `pcb_import` (and scaling `via_3d` to multi-layer differential via tran
 - [ ] **Visual Z-fighting follow-up**: Evaluate whether to add an optional visual-only depth/Z epsilon (or role-based Z hierarchy like `pcb_import::preview3d`) in `CsgGeomLayer` / `shader_csg_raster.wgsl` so coplanar copper features on the same layer (e.g. pour + traces + pads, or copper touching dielectric faces) never Z-fight in Analytical Geometry when viewed closely, without affecting solver physics.
 
 ### Phase 3 — Visual Axis Scaling in `SceneViewport` (Small–Medium, ~1 session)
-- [ ] Add `axis_scale: [f32; 3]` to `WorldFrame` / `SceneViewport` (with a compact `Z×` slider in the viewport/camera controls and optional per-axis `X×`/`Y×`/`Z×` overrides).
-- [ ] Apply `axis_scale` in `PhysicalView` / camera projection matrices and ray unprojection so all layers and ray-picking stay aligned.
-- [ ] Add a unit test verifying `ray_project_and_view_proj_agree` under non-uniform `axis_scale` (e.g. `[1.0, 1.0, 4.0]`).
+- [x] Add `axis_scale: [f32; 3]` to `Camera3D` / `PhysicalView` / `SceneViewport` (with compact `X×` / `Y×` / `Z×` controls + `1:1` reset under Camera).
+- [x] Apply `axis_scale` in `PhysicalView` projection/ray unprojection, `shader_csg_raster.wgsl`, and `shader_yee_dda.wgsl` so all layers and ray-picking stay aligned.
+- [x] Add a unit test (`ray_project_and_view_proj_agree_with_nonuniform_axis_scale`) verifying agreement under non-uniform `axis_scale` (`[1.0, 1.0, 4.0]`).
 
 ### Phase 4 — Optional Solver Cleanup (Defer unless profiled as a bottleneck)
 - [ ] Benchmark `DiscreteScene::bake_simulation` on large 4–8 layer cropped PCBs; only replace greedy `LumpedElement::Pec` boxes with a packed edge-PEC bitmask if `solid_pec_edges` or `kernel_apply_edge_overrides` becomes a measurable bottleneck.

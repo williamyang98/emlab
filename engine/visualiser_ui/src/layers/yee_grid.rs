@@ -308,6 +308,7 @@ impl YeeGridLayer {
             },
             depth_near: view.near,
             depth_far: view.far,
+            axis_scale: view.axis_scale,
         }
     }
 

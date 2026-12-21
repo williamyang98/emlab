@@ -32,6 +32,9 @@ pub struct Camera3D {
     pub pitch: f32,
     pub distance: f32,
     pub fov_deg: f32,
+    /// Visual-only axis expansion `[sx, sy, sz]` (default `[1.0, 1.0, 1.0]`). Stretches all 3D
+    /// layers consistently without altering physics or meshing.
+    pub axis_scale: [f32; 3],
 }
 
 impl Default for Camera3D {
@@ -42,6 +45,7 @@ impl Default for Camera3D {
             pitch: 0.45,
             distance: 50.0,
             fov_deg: 45.0,
+            axis_scale: [1.0, 1.0, 1.0],
         }
     }
 }
@@ -86,17 +90,31 @@ impl Camera3D {
         (pos_phys, forward, right, up)
     }
 
+    /// Clamped positive visual axis scale `[sx, sy, sz]`.
+    pub fn safe_axis_scale(&self) -> [f32; 3] {
+        [
+            self.axis_scale[0].clamp(0.1, 50.0),
+            self.axis_scale[1].clamp(0.1, 50.0),
+            self.axis_scale[2].clamp(0.1, 50.0),
+        ]
+    }
+
     /// The camera as a pinhole in physical coordinates for a viewport of `aspect`, with a depth
-    /// range that encloses `[bounds_min, bounds_max]` from the current position.
+    /// range that encloses `[bounds_min, bounds_max]` from the current position (including
+    /// [`Self::axis_scale`]).
     pub fn physical_view(
         &self,
         bounds_min: Vector3<f32>,
         bounds_max: Vector3<f32>,
         aspect: f32,
     ) -> PhysicalView {
-        let (position, forward, right, up) = self.basis_physical(bounds_min, bounds_max);
-        let center = (bounds_min + bounds_max) * 0.5;
-        let radius = (bounds_max - bounds_min).magnitude().max(1e-12);
+        let s = self.safe_axis_scale();
+        let scale_v = |v: Vector3<f32>| Vector3::new(v.x * s[0], v.y * s[1], v.z * s[2]);
+        let s_min = scale_v(bounds_min);
+        let s_max = scale_v(bounds_max);
+        let (position, forward, right, up) = self.basis_physical(s_min, s_max);
+        let center = (s_min + s_max) * 0.5;
+        let radius = (s_max - s_min).magnitude().max(1e-12);
         // Generous margins so gizmos just outside the scene box (far-field arrows, labels) are
         // not clipped; the depth precision cost is negligible at these ratios.
         let far = (center - position).dot(forward).max(0.0) + 2.0 * radius;
@@ -110,6 +128,7 @@ impl Camera3D {
             aspect: aspect.max(1e-3),
             near,
             far,
+            axis_scale: s,
         }
     }
 
@@ -149,6 +168,7 @@ impl Camera3D {
             pitch,
             distance,
             fov_deg,
+            axis_scale: [1.0, 1.0, 1.0],
         }
     }
 
@@ -311,15 +331,31 @@ pub struct PhysicalView {
     pub aspect: f32,
     pub near: f32,
     pub far: f32,
+    /// Visual-only axis expansion `[sx, sy, sz]`; `position` and `(forward, right, up)` live in
+    /// the scaled space `p' = p * axis_scale`.
+    pub axis_scale: [f32; 3],
 }
 
 impl PhysicalView {
-    /// The unit ray through normalised device coordinates `ndc` (`y` up).
+    /// The unit ray in unscaled physical world coordinates through normalised device coordinates
+    /// `ndc` (`y` up).
     pub fn ray(&self, ndc: [f32; 2]) -> (Vector3<f32>, Vector3<f32>) {
-        let dir = self.forward
+        let dir_scaled = self.forward
             + self.right * (ndc[0] * self.aspect * self.tan_half_fov)
             + self.up * (ndc[1] * self.tan_half_fov);
-        (self.position, dir.normalize())
+        let s = self.axis_scale;
+        let origin = Vector3::new(
+            self.position.x / s[0],
+            self.position.y / s[1],
+            self.position.z / s[2],
+        );
+        let dir = Vector3::new(
+            dir_scaled.x / s[0],
+            dir_scaled.y / s[1],
+            dir_scaled.z / s[2],
+        )
+        .normalize();
+        (origin, dir)
     }
 
     /// The ray through a point of the viewport `rect` (`y` down, as in egui).
@@ -329,9 +365,11 @@ impl PhysicalView {
         self.ray([2.0 * u - 1.0, 1.0 - 2.0 * v])
     }
 
-    /// View-space distance of `p` along `forward`.
+    /// View-space distance of unscaled world point `p` along `forward`.
     pub fn view_z(&self, p: Vector3<f32>) -> f32 {
-        (p - self.position).dot(self.forward)
+        let s = self.axis_scale;
+        let ps = Vector3::new(p.x * s[0], p.y * s[1], p.z * s[2]);
+        (ps - self.position).dot(self.forward)
     }
 
     /// Perspective depth in `[0, 1]` for a view-space distance (`1` behind the camera).
@@ -342,9 +380,11 @@ impl PhysicalView {
         (self.far * (view_z - self.near) / (view_z * (self.far - self.near))).clamp(0.0, 1.0)
     }
 
-    /// `(ndc, depth)` of `p`, or `None` if it is behind the near plane.
+    /// `(ndc, depth)` of unscaled world point `p`, or `None` if it is behind the near plane.
     pub fn project(&self, p: Vector3<f32>) -> Option<([f32; 2], f32)> {
-        let d = p - self.position;
+        let s = self.axis_scale;
+        let ps = Vector3::new(p.x * s[0], p.y * s[1], p.z * s[2]);
+        let d = ps - self.position;
         let vz = d.dot(self.forward);
         if vz < self.near {
             return None;
@@ -365,7 +405,8 @@ impl PhysicalView {
 
     /// Clip-space view-projection matrix (WebGPU depth) equal to [`project`](Self::project).
     pub fn view_proj(&self) -> Matrix4<f32> {
-        view_proj_from_basis(
+        let s = self.axis_scale;
+        let vp = view_proj_from_basis(
             self.position,
             self.forward,
             self.right,
@@ -373,7 +414,8 @@ impl PhysicalView {
             2.0 * self.tan_half_fov.atan(),
             self.aspect,
             self.near..self.far,
-        )
+        );
+        vp * Matrix4::from_nonuniform_scale(s[0], s[1], s[2])
     }
 }
 
@@ -449,6 +491,34 @@ mod physical_view_tests {
         assert!(view.depth(view.near * 2.0) < view.depth(view.far * 0.5));
         assert!((view.depth(view.far) - 1.0).abs() < 1e-6);
         assert!(view.project(view.position - view.forward).is_none());
+    }
+
+    #[test]
+    fn ray_project_and_view_proj_agree_with_nonuniform_axis_scale() {
+        let cam = Camera3D {
+            yaw: 0.75,
+            pitch: 0.42,
+            axis_scale: [1.0, 1.0, 4.0],
+            ..Camera3D::fit_to_physical_bounds(
+                Vector3::new(0.0, 0.0, 0.0),
+                Vector3::new(0.02, 0.01, 0.0016),
+            )
+        };
+        let view = cam.physical_view(
+            Vector3::new(0.0, 0.0, 0.0),
+            Vector3::new(0.02, 0.01, 0.0016),
+            1.6,
+        );
+        for ndc in [[0.0f32, 0.0], [0.6, -0.35], [-0.75, 0.55]] {
+            let (o, d) = view.ray(ndc);
+            let p = o + d * (0.25 * view.far);
+            let (back, depth) = view.project(p).unwrap();
+            assert!((back[0] - ndc[0]).abs() < 1e-4 && (back[1] - ndc[1]).abs() < 1e-4);
+            let clip = view.view_proj() * p.extend(1.0);
+            assert!((clip.x / clip.w - ndc[0]).abs() < 1e-4);
+            assert!((clip.y / clip.w - ndc[1]).abs() < 1e-4);
+            assert!((clip.z / clip.w - depth).abs() < 1e-5);
+        }
     }
 
     #[test]

@@ -35,6 +35,8 @@ struct Params {
     lighting: Vec4f,
     // (sheet_half_thickness, eps, 0, 0)
     geom: Vec4f,
+    // Visual-only axis expansion (sx, sy, sz, 1.0)
+    axis_scale: Vec4f,
 }
 
 struct GpuCsgOp {
@@ -171,7 +173,8 @@ fn eval_prim_sdf(op: GpuCsgOp, p_world: vec3<f32>) -> f32 {
 
 @vertex
 fn vs_main(v: VsIn) -> VsOut {
-    let rel = v.position - xyz(params.camera_position);
+    let s = xyz(params.axis_scale);
+    let rel = v.position * s - xyz(params.camera_position);
     let vx = dot(rel, xyz(params.camera_right));
     let vy = dot(rel, xyz(params.camera_up));
     let vz = dot(rel, xyz(params.camera_forward));
@@ -269,7 +272,7 @@ fn fs_opaque(o: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<
     }
     let mat_count = max(params.counts.y, 1u);
     let eps = params.geom.y;
-    let view_dir = normalize(xyz(params.camera_position) - o.world);
+    let view_dir = normalize(xyz(params.camera_position) - o.world * xyz(params.axis_scale));
 
     if (o.role == ROLE_ADD) {
         let safe_mat = min(op.material_id, mat_count - 1u);
@@ -358,7 +361,7 @@ fn fs_translucent(o: VsOut, @builtin(front_facing) front: bool) -> @location(0) 
     }
     let mat_count = max(params.counts.y, 1u);
     let eps = params.geom.y;
-    let view_dir = normalize(xyz(params.camera_position) - o.world);
+    let view_dir = normalize(xyz(params.camera_position) - o.world * xyz(params.axis_scale));
 
     if (o.role == ROLE_SUB_GHOST) {
         if ((flags & OP_FLAG_HIGHLIGHT) == 0u) {

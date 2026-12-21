@@ -319,6 +319,7 @@ impl PyCamera3D {
                 pitch: check_finite_f32(pitch, "pitch")?,
                 distance: check_finite_f32(distance, "distance")?,
                 fov_deg: check_finite_f32(fov_deg, "fov_deg")?,
+                axis_scale: [1.0, 1.0, 1.0],
             },
         })
     }

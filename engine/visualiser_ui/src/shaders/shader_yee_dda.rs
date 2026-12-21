@@ -35,9 +35,11 @@ pub struct Params {
     pub depth: Vec4f,
     /// `(use_cell_colors, use_pec_sheet_colors, 0, 0)`.
     pub cell_colors_mode: [u32; 4],
+    /// Visual-only axis expansion `(sx, sy, sz, 1.0)`.
+    pub axis_scale: Vec4f,
 }
 
-const _: () = assert!(std::mem::size_of::<Params>() == 256);
+const _: () = assert!(std::mem::size_of::<Params>() == 272);
 
 #[derive(Clone, Copy, Debug)]
 pub struct YeeDdaRenderSettings {
@@ -68,6 +70,7 @@ pub struct YeeDdaRenderSettings {
     /// Depth range of the view (see `PhysicalView`); only used by the depth pipeline.
     pub depth_near: f32,
     pub depth_far: f32,
+    pub axis_scale: [f32; 3],
 }
 
 /// Pre-bound draw state for recording a Yee-grid DDA raystep inside any active `wgpu::RenderPass`.
@@ -297,6 +300,12 @@ impl ShaderYeeDda {
                 0,
                 0,
             ],
+            axis_scale: Vec4f {
+                x: settings.axis_scale[0],
+                y: settings.axis_scale[1],
+                z: settings.axis_scale[2],
+                w: 1.0,
+            },
         };
     }
 

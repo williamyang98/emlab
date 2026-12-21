@@ -635,6 +635,23 @@ impl SceneViewport {
                     .fixed_decimals(0),
             );
         });
+        ui.horizontal(|ui| {
+            ui.label("Scale");
+            for (idx, prefix) in [(0, "X×"), (1, "Y×"), (2, "Z×")] {
+                ui.add(
+                    egui::DragValue::new(&mut composer.camera.axis_scale[idx])
+                        .prefix(prefix)
+                        .speed(0.1)
+                        .range(0.25..=20.0)
+                        .fixed_decimals(1),
+                );
+            }
+            if composer.camera.axis_scale != [1.0, 1.0, 1.0]
+                && ui.small_button("1:1").on_hover_text("Reset axis scale to 1:1:1").clicked()
+            {
+                composer.camera.axis_scale = [1.0, 1.0, 1.0];
+            }
+        });
         ui.weak("Drag: orbit  ·  Scroll: zoom  ·  Iso / X / Y / Z in the scene");
     }
 
