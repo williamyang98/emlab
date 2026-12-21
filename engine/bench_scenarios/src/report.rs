@@ -21,10 +21,8 @@ use crate::{
     tree::{cpu_tree, tree_json},
 };
 
-/// The results format's version, stored in every `results.json`. Bump it when a field is removed
-/// or changes meaning, so older results are never compared as if they meant the same; adding a
-/// field keeps it. 2: the run's identity moved under `"run"` and runs are indexed.
-pub const SCHEMA: u32 = 2;
+pub use bench_common::fmt::fmt_s;
+pub use bench_common::history::SCHEMA;
 /// Longest sync stalls listed per device.
 const STALLS: usize = 3;
 /// Largest holders of memory listed per scenario.
@@ -419,23 +417,6 @@ pub fn scenario_json(
         v.extend(f);
     }
     v
-}
-
-pub fn fmt_s(s: f64) -> String {
-    let a = s.abs();
-    if a == 0.0 {
-        "0 s".to_owned()
-    } else if a < 1e-9 {
-        format!("{:.0} ps", s * 1e12)
-    } else if a < 1e-6 {
-        format!("{:.0} ns", s * 1e9)
-    } else if a < 1e-3 {
-        format!("{:.1} µs", s * 1e6)
-    } else if a < 1.0 {
-        format!("{:.1} ms", s * 1e3)
-    } else {
-        format!("{s:.2} s")
-    }
 }
 
 fn pct(x: Option<f64>) -> String {

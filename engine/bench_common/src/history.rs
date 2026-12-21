@@ -21,7 +21,9 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::report::SCHEMA;
+/// Results format version stored in every `results.json`. Bump when a field is removed or
+/// changes meaning, so older results are never compared as if they meant the same.
+pub const SCHEMA: u32 = 2;
 
 pub const INDEX: &str = "runs.jsonl";
 pub const TAGS: &str = "tags.json";

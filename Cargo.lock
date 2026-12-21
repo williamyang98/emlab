@@ -256,9 +256,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bench_common"
+version = "0.1.0"
+dependencies = [
+ "gpu_common",
+ "mem_track",
+ "scope",
+ "serde_json",
+]
+
+[[package]]
 name = "bench_scenarios"
 version = "0.1.0"
 dependencies = [
+ "bench_common",
  "clap",
  "ec_fdtd_scenarios",
  "electrostatic_2d_scenarios",
