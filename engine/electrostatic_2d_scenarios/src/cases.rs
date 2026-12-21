@@ -371,7 +371,7 @@ fn build_line_preset(id: Scenario2dId, preset: LinePreset) -> Result<BuiltScenar
 }
 
 // ---------------------------------------------------------------------------
-// ViaTop2d presets
+// Via 2.5D Top Core / Antipad presets
 // ---------------------------------------------------------------------------
 
 fn build_via_top_core(id: Scenario2dId, config: Via25dConfig) -> Result<BuiltScenario2d, String> {

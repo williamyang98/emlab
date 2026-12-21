@@ -4,6 +4,7 @@
 //! Design overview: @design(via_25d_solver).
 
 use std::f64::consts::PI;
+use std::ops::Mul;
 
 use electrostatic_2d::{DiscreteScene2d, EPSILON_0, Solution2d};
 use pcb_stackup::StackupLayerKind;
@@ -36,16 +37,6 @@ impl Abcd {
         c: Complex64::new(0.0, 0.0),
         d: Complex64::new(1.0, 0.0),
     };
-
-    #[inline]
-    pub fn mul(self, rhs: Self) -> Self {
-        Self {
-            a: self.a * rhs.a + self.b * rhs.c,
-            b: self.a * rhs.b + self.b * rhs.d,
-            c: self.c * rhs.a + self.d * rhs.c,
-            d: self.c * rhs.b + self.d * rhs.d,
-        }
-    }
 
     /// Lossless transmission line section of characteristic impedance `z0_ohms`, phase velocity
     /// `vp_m_s`, and physical length `length_m` at frequency `freq_hz`.
@@ -118,6 +109,20 @@ impl Abcd {
     }
 }
 
+impl Mul for Abcd {
+    type Output = Self;
+
+    #[inline]
+    fn mul(self, rhs: Self) -> Self {
+        Self {
+            a: self.a * rhs.a + self.b * rhs.c,
+            b: self.a * rhs.b + self.b * rhs.d,
+            c: self.c * rhs.a + self.d * rhs.c,
+            d: self.c * rhs.b + self.d * rhs.d,
+        }
+    }
+}
+
 /// One element along a vertical barrel or stub cascade.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CascadeElement {
@@ -169,7 +174,7 @@ impl CascadeElement {
                 // loss Re[Z_pp(f)] >= 0 when return vias are sparse).
                 let half = Abcd::tline(*z0_ohms, *vp_m_s, 0.5 * *length_m, freq_hz);
                 let dz = cavity.excess_impedance(freq_hz);
-                half.mul(Abcd::series_z(dz)).mul(half)
+                half * Abcd::series_z(dz) * half
             }
             &Self::ShuntCap { capacitance_f, .. } => Abcd::shunt_c(capacitance_f, freq_hz),
             &Self::SeriesInd { inductance_h } => Abcd::series_l(inductance_h, freq_hz),
@@ -198,7 +203,7 @@ impl StubCascade {
     pub fn input_admittance(&self, freq_hz: f64) -> Complex64 {
         let mut m = Abcd::IDENTITY;
         for el in &self.elements {
-            m = m.mul(el.abcd(freq_hz));
+            m = m * el.abcd(freq_hz);
         }
         m.open_input_admittance()
     }
@@ -234,20 +239,20 @@ impl ViaNetworkModel {
             freq_hz,
         );
         if let Some(stub) = &self.top_stub {
-            m = m.mul(Abcd::shunt_y(stub.input_admittance(freq_hz)));
+            m = m * Abcd::shunt_y(stub.input_admittance(freq_hz));
         }
         for el in &self.main_path {
-            m = m.mul(el.abcd(freq_hz));
+            m = m * el.abcd(freq_hz);
         }
         if let Some(stub) = &self.bottom_stub {
-            m = m.mul(Abcd::shunt_y(stub.input_admittance(freq_hz)));
+            m = m * Abcd::shunt_y(stub.input_admittance(freq_hz));
         }
-        m.mul(Abcd::tline(
+        m * Abcd::tline(
             self.exit_feed.z0_ohms,
             self.exit_feed.vp_m_s,
             self.exit_feed.length_m,
             freq_hz,
-        ))
+        )
     }
 
     /// Evaluates `(S11, S21)` at `freq_hz`.

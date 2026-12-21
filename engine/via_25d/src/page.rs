@@ -488,22 +488,24 @@ impl Via25dPage {
             Some(opt) if !opt.points().is_empty() => format!("Optimiser ({})", opt.points().len()),
             _ => "Optimiser".to_owned(),
         };
-        sub_tab_bar(
-            ui,
-            &mut self.sub_tab,
-            &[
-                (PageSubTab::Calculator, "Calculator"),
-                (PageSubTab::Optimiser, opt_title.as_str()),
-                (PageSubTab::Search, search_title.as_str()),
-                (PageSubTab::Measurements, "Measurements"),
-            ],
-        );
+        egui::CentralPanel::default().show(ui, |ui| {
+            sub_tab_bar(
+                ui,
+                &mut self.sub_tab,
+                &[
+                    (PageSubTab::Calculator, "Calculator"),
+                    (PageSubTab::Optimiser, opt_title.as_str()),
+                    (PageSubTab::Search, search_title.as_str()),
+                    (PageSubTab::Measurements, "Measurements"),
+                ],
+            );
 
-        egui::CentralPanel::default().show(ui, |ui| match self.sub_tab {
-            PageSubTab::Calculator => self.calculator_ui(ui),
-            PageSubTab::Optimiser => self.optimiser_ui(ui),
-            PageSubTab::Search => self.search_tab_ui(ui),
-            PageSubTab::Measurements => self.measurements_ui(ui),
+            match self.sub_tab {
+                PageSubTab::Calculator => self.calculator_ui(ui),
+                PageSubTab::Optimiser => self.optimiser_ui(ui),
+                PageSubTab::Search => self.search_tab_ui(ui),
+                PageSubTab::Measurements => self.measurements_ui(ui),
+            }
         });
     }
 

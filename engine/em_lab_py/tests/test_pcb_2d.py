@@ -259,16 +259,12 @@ def test_configs_can_be_swept_in_threads_and_profiled() -> None:
 
 
 def test_build_and_mesher_are_the_steps_of_mesh() -> None:
-    for config in (
-        TransmissionLine2dConfig.from_preset("microstrip_coplanar_single"),
-        ViaTop2dConfig.single_ended_antipad_50ohm_fr4(),
-        ViaSide2dConfig.standard_3layer_fr4(),
-    ):
-        scene, discrete, report = config.mesh()
-        by_hand, _ = config.mesher().mesh(config.build())
-        assert (report.nx, report.ny) == (discrete.grid.nx, discrete.grid.ny)
-        assert by_hand.grid == discrete.grid and by_hand.nets == scene.nets
-        np.testing.assert_array_equal(by_hand.node_net, discrete.node_net)
+    config = TransmissionLine2dConfig.from_preset("microstrip_coplanar_single")
+    scene, discrete, report = config.mesh()
+    by_hand, _ = config.mesher().mesh(config.build())
+    assert (report.nx, report.ny) == (discrete.grid.nx, discrete.grid.ny)
+    assert by_hand.grid == discrete.grid and by_hand.nets == scene.nets
+    np.testing.assert_array_equal(by_hand.node_net, discrete.node_net)
 
 
 def test_a_line_can_be_solved_with_a_changed_cross_section() -> None:

@@ -21,7 +21,7 @@ import numpy as np
 
 from em_lab import gpu
 from em_lab.rf_math import TdrProfile
-from em_lab.via_2d import CoaxAnalytics
+from em_lab.via_25d import CoaxAnalytics
 from em_lab.via_3d import ViaConfig, ViaResults, ViaSimulation
 
 MM = 1e-3

@@ -1,5 +1,5 @@
 //! Reusable form widgets and sub-tab strip shared across 2D electrostatic designer pages
-//! (`transmission_line_2d`, `single_ended_via_side_2d`, `via_top_2d`, …).
+//! (`transmission_line_2d`, `via_25d`, …).
 
 use pcb_stackup::LengthUnit;
 use visualiser_ui::ui::{self, Tone};

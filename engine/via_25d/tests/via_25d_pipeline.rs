@@ -18,7 +18,7 @@ fn all_10_presets_solve_passively_with_valid_tdr_and_sparams() {
         for (k, (&s11, &s21)) in res.sparams.s11.iter().zip(&res.sparams.s21).enumerate() {
             let energy = s11.norm_sqr() + s21.norm_sqr();
             assert!(
-                energy <= 1.0 + 1e-9 && energy >= 0.0,
+                (0.0..=1.0 + 1e-9).contains(&energy),
                 "{preset:?} bin {k}: passivity violation |S11|^2+|S21|^2 = {energy}"
             );
         }

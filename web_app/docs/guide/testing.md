@@ -98,7 +98,7 @@ There are three forms of `egui_kittest` tests in this repository (see [PIT-013](
    UPDATE_SNAPSHOTS=1 cargo test -p visualiser_ui --test style
    ```
 
-3. **GPU pixel-probe & paint-callback tests (`gpu_*`, local GPU only).** Use when testing custom `egui_wgpu::Callback` shaders or render caching (for example `engine/via_3d/tests/via_preview_ui.rs` and `gpu_preset_picker_draws_every_preset_and_applies_the_one_clicked` in `engine/via_3d/src/page.rs`). Use `visualiser_ui::kittest::shared_render_state()` and pass `.renderer(WgpuTestRenderer::from_render_state(rs.clone()))` so the test can install callbacks and inspect `render_count` or rendered pixels via `h.render().unwrap()`.
+3. **GPU pixel-probe & paint-callback tests (`gpu_*`, local GPU only).** Use when testing custom `egui_wgpu::Callback` shaders or render caching (for example `engine/via_design/tests/via_preview_ui.rs` and `gpu_preset_picker_draws_every_preset_and_applies_the_one_clicked` in `engine/via_3d/src/page.rs`). Use `visualiser_ui::kittest::shared_render_state()` and pass `.renderer(WgpuTestRenderer::from_render_state(rs.clone()))` so the test can install callbacks and inspect `render_count` or rendered pixels via `h.render().unwrap()`.
 
 For any GPU `egui_kittest` test, enable `visualiser_ui = { path = "../visualiser_ui", features = ["tests"] }` in `[dev-dependencies]` and use `engine/visualiser_ui/src/kittest.rs` (`gpu_setup()`, `shared_render_state()`, or `render_to_png()` for ad-hoc visual inspection):
 

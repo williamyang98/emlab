@@ -1,13 +1,12 @@
-"""Impedance of the traces and vias of one 4-layer board, solved in 2D on the CPU.
+"""Impedance of the traces and vias of one 4-layer board, solved in 2D / 2.5D on the CPU.
 
-Shows `em_lab.transmission_line_2d` and `em_lab.via_2d` next to the closed-form references in
+Shows `em_lab.transmission_line_2d` and `em_lab.via_25d` next to the closed-form references in
 `em_lab.rf_math`, and what those leave out:
 
   - a sweep of the trace width, solved in parallel threads, against Hammerstad-Jensen;
   - the same trace with a solder mask, etched sides and a coplanar ground, which have no formula;
   - a differential pair, against Kirschning-Jansen;
-  - a differential via in a cage of ground vias, against a boundary-element solution;
-  - a whole via through the board, as a lumped capacitance and inductance.
+  - a 4-layer differential via and a single-ended 4-layer via solved with the fast 2.5D solver.
 
 Run from the repository root (needs no GPU):
     python engine/em_lab_py/examples/demo_pcb_impedance.py
@@ -17,11 +16,11 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 
-from em_lab import transmission_line_2d, via_2d
+from em_lab import transmission_line_2d, via_25d
 from em_lab.pcb_stackup import COPPER_OZ_M, PcbStackup, StackupLayer
-from em_lab.rf_math import CoupledMicrostripAnalytics, DiffCoaxAnalytics, microstrip_hammerstad_jensen
+from em_lab.rf_math import CoupledMicrostripAnalytics, microstrip_hammerstad_jensen
 from em_lab.transmission_line_2d import CoplanarGuard2d, TransmissionLine2dConfig
-from em_lab.via_2d import StitchingCage2d, ViaCopperSpec, ViaSide2dConfig, ViaTop2dConfig
+from em_lab.via_25d import Via25dConfig
 
 MM = 1e-3
 PREPREG_M, EPSILON_R = 0.2 * MM, 4.2
@@ -65,35 +64,14 @@ def traces() -> None:
 
 
 def vias() -> None:
-    pair = ViaTop2dConfig(
-        barrel_diameter_m=0.3 * MM,
-        via_pitch_m=1.0 * MM,
-        ground_return=StitchingCage2d(count=4, cage_radius_m=1.2 * MM, rod_diameter_m=0.3 * MM),
-        dielectric_er=4.4,
-        resolution_m=0.04 * MM,
-    )
-    solved, reference = via_2d.solve(pair).tem.z_diff_ohms, pair.analytics()
-    assert isinstance(reference, DiffCoaxAnalytics)
-    print("\nDifferential via in the core    solved   boundary elements")
-    print(f"  4 + 4 ground vias   {solved:15.1f} ohm {reference.z_diff_ohms:9.1f} ohm")
-
-    pad, plane = ViaCopperSpec.signal(0.5 * MM), ViaCopperSpec.plane(antipad_diameter_m=0.8 * MM)
-    via = ViaSide2dConfig(
-        stackup=BOARD,
-        copper_specs=[pad, plane, plane, pad],
-        barrel_diameter_m=0.25 * MM,
-        barrel_thickness_m=0.02 * MM,
-        barrel_fill_er=1.0,
-        board_radius_m=2.0 * MM,
-        resolution_m=0.02 * MM,
-    )
-    print("\nSingle via through the board       C         L       sqrt(L/C)")
-    for antipad_mm in (0.7, 0.9, 1.2):
-        plane = ViaCopperSpec.plane(antipad_diameter_m=antipad_mm * MM)
-        r = via_2d.solve(via.replace(copper_specs=[pad, plane, plane, pad]))
+    print("\n4-layer vias (2.5D hybrid solver)    core Z0      TDR min/max        worst S21")
+    for preset in ("4_layer_through_hole", "4_layer_through_hole_differential", "6_layer_backdrilled"):
+        cfg = Via25dConfig.from_preset(preset)
+        r = via_25d.solve(cfg)
         print(
-            f"  {antipad_mm:.1f} mm antipads     {r.capacitance_f * 1e15:9.0f} fF"
-            f"{r.inductance_h * 1e12:7.0f} pH {r.z0_ohms:8.1f} ohm"
+            f"  {preset:<34}{r.core_z_ohms:7.1f} ohm"
+            f"   {r.tdr_min_ohms:5.1f} / {r.tdr_max_ohms:5.1f} ohm"
+            f"   {r.worst_s21_db:6.2f} dB"
         )
 
 

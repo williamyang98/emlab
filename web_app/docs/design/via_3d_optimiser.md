@@ -34,7 +34,7 @@ This split is also what lets the quick tests replace FDTD with a formula.
 
 `ViaOptimiseSpec` says what to tune, in which ranges, to what target, and for how many runs. `ViaOptimiseSpec::default_for(config)` picks the recommended parameters for the kind of via.
 
-The parametric Search tab (`engine/via_3d/src/search.rs`) is separate: it sweeps **one** parameter against **one** number. The optimiser borrows its parameter names, its limits and its 2D solve for the core.
+The parametric Search tab (`engine/via_design/src/search.rs`) is separate: it sweeps **one** parameter against **one** number. The optimiser borrows its parameter names, its limits and its 2D solve for the core.
 
 ## The TDR curve and its sections
 
@@ -112,7 +112,7 @@ Every parameter is used as a relative change, so millimetre-sized and tenth-of-a
 | Stage | Design | Purpose |
 | --- | --- | --- |
 | **Original** | As given | The reference that every result is compared with. It can win if nothing beats it, unless it is outside the ranges |
-| **Warm start** | Traces and core solved with the fast 2D models | Covers most of the distance for one run. Left out when it is the same design as the original. If the core it asks for cannot be built, only the traces are taken from it |
+| **Warm start** | Traces and body solved with the fast 2.5D solver (`ViaOptimiser::with_25d_warm_start`, see [2.5D Via Solver](./via_25d_solver)), or 2D traces + core fallback | Covers most of the distance for one FDTD run. Left out when it is the same design as the original. If the body it asks for cannot be built, only the traces are taken from it |
 | **Probe** | The best so far, with one body parameter moved | Measures what the parameter does. It steps the way that should help, so a probe is often an improvement too |
 | **Refine** | The best so far, with every body parameter moved | Closes in on the target |
 | **Confirm** | The best, unchanged, on a finer mesh | Shows whether the result depends on the mesh. It never replaces the best design |

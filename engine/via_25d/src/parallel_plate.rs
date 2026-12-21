@@ -7,7 +7,7 @@
 //!
 //! Design overview: @design(via_25d_solver).
 
-use std::f64::consts::PI;
+use std::f64::consts::{FRAC_PI_4, PI};
 
 use rf_math::{C0_SI, Complex64, MU_0_SI};
 
@@ -30,7 +30,7 @@ pub fn bessel_j0(x: f64) -> f64 {
                 + t * (-0.005_527_40
                     + t * (-0.000_095_12
                         + t * (0.001_372_37 + t * (-0.000_728_05 + t * 0.000_144_76)))));
-        let theta0 = ax - 0.785_398_16
+        let theta0 = ax - FRAC_PI_4
             + t * (-0.041_663_97
                 + t * (-0.000_039_54
                     + t * (0.002_625_73
@@ -59,7 +59,7 @@ pub fn bessel_y0(x: f64) -> f64 {
                 + t * (-0.005_527_40
                     + t * (-0.000_095_12
                         + t * (0.001_372_37 + t * (-0.000_728_05 + t * 0.000_144_76)))));
-        let theta0 = ax - 0.785_398_16
+        let theta0 = ax - FRAC_PI_4
             + t * (-0.041_663_97
                 + t * (-0.000_039_54
                     + t * (0.002_625_73

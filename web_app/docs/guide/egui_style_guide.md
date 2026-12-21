@@ -16,7 +16,7 @@ implementations when in doubt:
 | 3D Workbench & Layers dock | `engine/visualiser_ui/src/scene_viewport.rs` |
 | 2D Workbench shell, viewport & form widgets | `engine/electrostatic_2d_ui/src/lib.rs`, `viewport.rs`, `widgets.rs` |
 | `Parameter Search` tab | `engine/search_ui/src/panel.rs` |
-| Multi-column Designer + Search pages | `engine/transmission_line_3d/src/page.rs`, `engine/transmission_line_2d/src/page.rs`, `engine/single_ended_via_side_2d/src/page.rs`, `engine/via_3d/src/page.rs` |
+| Multi-column Designer + Search pages | `engine/transmission_line_3d/src/page.rs`, `engine/transmission_line_2d/src/page.rs`, `engine/via_25d/src/page.rs`, `engine/via_3d/src/page.rs` |
 
 ---
 

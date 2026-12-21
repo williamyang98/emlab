@@ -14,8 +14,8 @@ use crate::model::{
 };
 
 /// Canonical PCB material colour palette shared by all 2D/3D schematics and stackup layer-row
-/// accent bars (`transmission_line_2d`, `transmission_line_3d`, `single_ended_via_side_2d`,
-/// `via_3d`, and future PCB pages).
+/// accent bars (`transmission_line_2d`, `transmission_line_3d`, `via_25d`, `via_3d`, and future
+/// PCB pages).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PcbMaterialPalette {
     /// Active signal copper (traces, via barrel walls, signal pads).

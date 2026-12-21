@@ -1,6 +1,6 @@
 //! Reusable 2D electrostatic Workbench shell (`Workbench2dUi<P>`) mirroring `visualiser_ui`'s
 //! `[<Page View> | Workbench | Profiler]` chrome for all 2D electrostatic pages
-//! (`transmission_line_2d`, `single_ended_via_side_2d`, and future `via_top_2d`).
+//! (`transmission_line_2d`, `via_25d`, …).
 
 mod mesher_form;
 mod viewport;
@@ -62,8 +62,7 @@ pub struct Workbench2dData<'a> {
     pub solutions: &'a [(String, Solution2d)],
 }
 
-/// Trait implemented by each 2D electrostatic feature page (`transmission_line_2d`,
-/// `single_ended_via_side_2d`, `via_top_2d`, ...).
+/// Trait implemented by each 2D electrostatic feature page (`transmission_line_2d`, `via_25d`, …).
 pub trait Page2d {
     /// Label of the page-specific view tab (e.g. `"Calculator"`).
     fn page_title(&self) -> &'static str {
