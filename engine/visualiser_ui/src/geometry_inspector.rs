@@ -508,6 +508,9 @@ pub struct GeometryInspector {
     selected_op: Option<usize>,
     hovered_op: Option<usize>,
     solo_op: Option<usize>,
+    /// Optional PCB net or layer highlight (from `ContinuousScene::meta`).
+    highlighted_net: Option<String>,
+    highlighted_layer: Option<String>,
     /// Cutaway box as fractions of the grid, applied to both geometry layers.
     clip_min: [f32; 3],
     clip_max: [f32; 3],
@@ -567,6 +570,8 @@ impl Default for GeometryInspector {
             selected_op: None,
             hovered_op: None,
             solo_op: None,
+            highlighted_net: None,
+            highlighted_layer: None,
             clip_min: [0.0, 0.0, 0.0],
             clip_max: [1.0, 1.0, 1.0],
             summary: None,
@@ -575,7 +580,7 @@ impl Default for GeometryInspector {
             selected: None,
             hovered_cell: None,
             show_feature_gizmos: true,
-            show_lowered_gizmos: true,
+            show_lowered_gizmos: false,
             show_rulers: true,
             show_domain_boxes: true,
             show_labels: true,
@@ -775,6 +780,8 @@ impl GeometryInspector {
             .collect();
         if !preserve_op_ui {
             self.solo_op = None;
+            self.highlighted_net = None;
+            self.highlighted_layer = None;
         }
         // Selection is by entity id: it survives as long as the entity still exists.
         if self.selected.is_some_and(|id| !scene.contains(id)) {
@@ -1927,6 +1934,8 @@ impl GeometryInspector {
     }
 
     fn effective_op_overrides(&self) -> Vec<(f32, u32)> {
+        let scene = self.scene();
+        let has_filter = self.highlighted_net.is_some() || self.highlighted_layer.is_some();
         self.painter_ops
             .iter()
             .enumerate()
@@ -1936,10 +1945,27 @@ impl GeometryInspector {
                 if !item.visible || hidden_by_solo {
                     flags |= OP_FLAG_HIDDEN;
                 }
-                if self.hovered_op == Some(idx) || self.selected_op == Some(idx) {
+                let meta = scene.and_then(|s| s.meta(item.id));
+                let matches_filter = has_filter
+                    && item.is_add
+                    && self
+                        .highlighted_net
+                        .as_deref()
+                        .is_none_or(|n| meta.and_then(|m| m.net.as_deref()) == Some(n))
+                    && self
+                        .highlighted_layer
+                        .as_deref()
+                        .is_none_or(|l| meta.and_then(|m| m.layer.as_deref()) == Some(l));
+
+                if self.hovered_op == Some(idx) || self.selected_op == Some(idx) || matches_filter {
                     flags |= OP_FLAG_HIGHLIGHT;
                 }
-                (item.opacity, flags)
+                let opacity = if has_filter && item.is_add && !matches_filter {
+                    (item.opacity * 0.16).min(0.20)
+                } else {
+                    item.opacity
+                };
+                (opacity, flags)
             })
             .collect()
     }
@@ -2063,6 +2089,48 @@ impl GeometryInspector {
                         s.dt_ps, s.pec_sheet_count
                     ));
                 });
+        }
+
+        if let Some(scene) = self.scene() {
+            let nets = scene.net_names();
+            let layers = scene.layer_names();
+            if !nets.is_empty() || !layers.is_empty() {
+                egui::CollapsingHeader::new("Nets & layers")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        if !nets.is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.weak("Nets:");
+                                for net in &nets {
+                                    let active = self.highlighted_net.as_deref() == Some(net.as_str());
+                                    if ui.selectable_label(active, net).clicked() {
+                                        self.highlighted_net =
+                                            if active { None } else { Some(net.clone()) };
+                                    }
+                                }
+                            });
+                        }
+                        if !layers.is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.weak("Layers:");
+                                for layer in &layers {
+                                    let active =
+                                        self.highlighted_layer.as_deref() == Some(layer.as_str());
+                                    if ui.selectable_label(active, layer).clicked() {
+                                        self.highlighted_layer =
+                                            if active { None } else { Some(layer.clone()) };
+                                    }
+                                }
+                            });
+                        }
+                        if (self.highlighted_net.is_some() || self.highlighted_layer.is_some())
+                            && ui.small_button("Clear highlight").clicked()
+                        {
+                            self.highlighted_net = None;
+                            self.highlighted_layer = None;
+                        }
+                    });
+            }
         }
 
         egui::CollapsingHeader::new("Display & cutaway")

@@ -3,15 +3,34 @@
 //! [`ec_fdtd_3d::ContinuousScene`] using [`Shape::Extruded2d`] / [`Shape::Sheet2d`] alongside
 //! 3D [`Shape::Cylinder`] via barrels and dielectric [`Shape::Box`] slabs.
 
-use ec_fdtd_3d::{Aabb, ContinuousScene, Material, PortId, Profile2d, Shape};
+use ec_fdtd_3d::{Aabb, ContinuousScene, Material, PortId, Profile2d, Shape, ShapeMeta, ShapeRole};
 use gpu_common::primitives::Axis3D;
 use pcb_stackup::{DielectricKind, StackupLayerKind};
 
 use crate::{
-    PcbBoard, PcbImportError,
+    FeatureRole, PcbBoard, PcbImportError,
     geometry::{CopperShape, Polarity},
     path::{TracePath, TracePathItem},
 };
+
+/// KiCad-inspired default RGBA colour palette for PCB copper layers (by copper-layer index).
+fn kicad_layer_color(cu_idx: usize, total_cu: usize) -> [f32; 4] {
+    if cu_idx == 0 {
+        [0.84, 0.23, 0.22, 1.0] // F.Cu: red
+    } else if cu_idx + 1 == total_cu {
+        [0.24, 0.50, 0.88, 1.0] // B.Cu: blue
+    } else {
+        const INNER: [[f32; 4]; 4] = [
+            [0.22, 0.72, 0.42, 1.0], // In1: green
+            [0.68, 0.36, 0.84, 1.0], // In2: purple
+            [0.88, 0.55, 0.20, 1.0], // In3: orange
+            [0.20, 0.74, 0.78, 1.0], // In4: cyan
+        ];
+        INNER[(cu_idx - 1) % INNER.len()]
+    }
+}
+
+const VIA_GOLD_COLOR: [f32; 4] = [0.92, 0.74, 0.22, 1.0];
 
 /// Optional lumped port to place inside a cropped 3D FDTD board subsection.
 #[derive(Clone, Debug, PartialEq)]
@@ -175,6 +194,15 @@ pub fn build_fdtd_scene(
         let mat = Material::dielectric(&layer.name, eps, 0.0, 1.0, color);
         let id = scene.add(mat, Shape::cuboid([0.0, 0.0, z_lo], [lx, ly, z_hi]));
         scene.label(id, &layer.name);
+        scene.set_meta(
+            id,
+            ShapeMeta {
+                net: None,
+                layer: Some(layer.name.clone()),
+                role: ShapeRole::Dielectric,
+                color: Some(color),
+            },
+        );
     }
 
     // Helper: pick the dielectric resin material adjacent to a copper row (for Clear antipad fills
@@ -207,10 +235,12 @@ pub fn build_fdtd_scene(
     let crop_lo = [x0, y0];
     let crop_hi = [x1, y1];
 
-    for layer in &board.layers {
+    let total_cu = board.layers.len();
+    for (cu_idx, layer) in board.layers.iter().enumerate() {
         let (z_lo, z_hi) = z_spans[layer.stackup_row];
         let z_mid = 0.5 * (z_lo + z_hi);
         let resin = adjacent_resin(layer.stackup_row);
+        let layer_col = kicad_layer_color(cu_idx, total_cu);
 
         for feat in &layer.features {
             let (flo, fhi) = feat.shape.aabb();
@@ -230,10 +260,25 @@ pub fn build_fdtd_scene(
                 (z_lo, z_hi),
                 z_mid,
             );
+            let role = match feat.role {
+                FeatureRole::Trace => ShapeRole::Trace,
+                FeatureRole::Pad => ShapeRole::Pad,
+                FeatureRole::Pour => ShapeRole::Pour,
+                FeatureRole::Unknown => ShapeRole::Other,
+            };
             for shape in shapes {
                 match feat.polarity {
                     Polarity::Dark => {
-                        scene.add(pec.clone(), shape);
+                        let id = scene.add(pec.clone(), shape);
+                        scene.set_meta(
+                            id,
+                            ShapeMeta {
+                                net: feat.net.clone(),
+                                layer: Some(layer.name.clone()),
+                                role,
+                                color: Some(layer_col),
+                            },
+                        );
                     }
                     Polarity::Clear => {
                         if crop.copper_as_sheets {
@@ -282,6 +327,15 @@ pub fn build_fdtd_scene(
             if let Some(net) = &drill.net {
                 scene.label(id, format!("Via ({net})"));
             }
+            scene.set_meta(
+                id,
+                ShapeMeta {
+                    net: drill.net.clone(),
+                    layer: Some("Vias".to_owned()),
+                    role: ShapeRole::Via,
+                    color: Some(VIA_GOLD_COLOR),
+                },
+            );
             via_count += 1;
         } else {
             scene.remove(cyl);

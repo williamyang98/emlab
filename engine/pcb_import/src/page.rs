@@ -735,6 +735,11 @@ impl PcbImportPage {
                                 }
                             });
                             ui.add_space(8.0);
+                            ui::card(ui, Some("Geometry & Nets"), |ui| {
+                                let mut c = self.fdtd_viewport.composer();
+                                self.fdtd_inspector.ui(ui, &mut c);
+                            });
+                            ui.add_space(8.0);
                             ui::card(ui, Some("3D Scene Layers"), |ui| {
                                 self.fdtd_viewport.layers_ui(ui);
                             });

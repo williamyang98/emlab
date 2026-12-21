@@ -3037,6 +3037,15 @@ impl ViaConfig {
             if z1 > z0 {
                 let id = scene.add(material.clone(), Shape::cuboid([0.0, 0.0, z0], [bx, by, z1]));
                 scene.label(id, format!("diel_L{idx}"));
+                scene.set_meta(
+                    id,
+                    ec_fdtd_3d::ShapeMeta {
+                        net: None,
+                        layer: Some(format!("L{idx}")),
+                        role: ec_fdtd_3d::ShapeRole::Dielectric,
+                        color: Some(material.visual.color),
+                    },
+                );
             }
         }
 
@@ -3046,6 +3055,15 @@ impl ViaConfig {
             let name = format!("ground_L{plane_idx}");
             let id = scene.add(Material::pec(), copper_rect(plane_idx, (0.0, bx), (0.0, by)));
             scene.label(id, name.clone());
+            scene.set_meta(
+                id,
+                ec_fdtd_3d::ShapeMeta {
+                    net: Some("GND".to_owned()),
+                    layer: Some(format!("L{plane_idx}")),
+                    role: ec_fdtd_3d::ShapeRole::Pour,
+                    color: Some([0.22, 0.72, 0.42, 1.0]),
+                },
+            );
             if !(drill_top..=drill_bottom).contains(&plane_idx) {
                 continue;
             }
@@ -3068,6 +3086,15 @@ impl ViaConfig {
             for layer_idx in self.pour_layer_indices() {
                 let id = scene.add(Material::pec(), copper_rect(layer_idx, (0.0, bx), (0.0, by)));
                 scene.label(id, format!("pour_L{layer_idx}"));
+                scene.set_meta(
+                    id,
+                    ec_fdtd_3d::ShapeMeta {
+                        net: Some("GND".to_owned()),
+                        layer: Some(format!("L{layer_idx}")),
+                        role: ec_fdtd_3d::ShapeRole::Pour,
+                        color: None,
+                    },
+                );
                 let (z0, z1) = cut_z(layer_idx);
                 let (z, h) = (0.5 * (z0 + z1), z1 - z0);
 
@@ -3168,6 +3195,11 @@ impl ViaConfig {
             let suffix = suffix(idx);
             let (ty_in, ty_out) = (ys_in[idx], ys_out[idx]);
 
+            let sig_net = if barrels.len() == 2 {
+                if idx == 0 { "SIG+" } else { "SIG-" }
+            } else {
+                "SIG"
+            };
             let top = scene.add(
                 Material::pec(),
                 copper_rect(
@@ -3177,6 +3209,15 @@ impl ViaConfig {
                 ),
             );
             scene.label(top, format!("trace_top{suffix}"));
+            scene.set_meta(
+                top,
+                ec_fdtd_3d::ShapeMeta {
+                    net: Some(sig_net.to_owned()),
+                    layer: Some(format!("L{}", feed_in.layer_idx)),
+                    role: ec_fdtd_3d::ShapeRole::Trace,
+                    color: Some([0.84, 0.23, 0.22, 1.0]),
+                },
+            );
 
             let bottom = scene.add(
                 Material::pec(),
@@ -3187,6 +3228,15 @@ impl ViaConfig {
                 ),
             );
             scene.label(bottom, format!("trace_bottom{suffix}"));
+            scene.set_meta(
+                bottom,
+                ec_fdtd_3d::ShapeMeta {
+                    net: Some(sig_net.to_owned()),
+                    layer: Some(format!("L{}", feed_out.layer_idx)),
+                    role: ec_fdtd_3d::ShapeRole::Trace,
+                    color: Some([0.24, 0.50, 0.88, 1.0]),
+                },
+            );
 
             // 6. Pads on the signal layers along the barrel: functional ones on the feed layers,
             // capture pads where the barrel ends, non-functional ones in between if kept.
@@ -3224,6 +3274,15 @@ impl ViaConfig {
                     ),
                 );
                 scene.label(id, format!("{name}{suffix}"));
+                scene.set_meta(
+                    id,
+                    ec_fdtd_3d::ShapeMeta {
+                        net: Some(sig_net.to_owned()),
+                        layer: Some(format!("L{layer_idx}")),
+                        role: ec_fdtd_3d::ShapeRole::Pad,
+                        color: None,
+                    },
+                );
             }
 
             // The dogbones after the pads, which would otherwise paint over a short one.
@@ -3266,6 +3325,15 @@ impl ViaConfig {
                 ),
             );
             scene.label(id, format!("barrel{suffix}"));
+            scene.set_meta(
+                id,
+                ec_fdtd_3d::ShapeMeta {
+                    net: Some(sig_net.to_owned()),
+                    layer: Some("Vias".to_owned()),
+                    role: ec_fdtd_3d::ShapeRole::Via,
+                    color: Some([0.92, 0.74, 0.22, 1.0]),
+                },
+            );
         }
 
         // Return vias, through the full thickness of their top and bottom copper layers.
@@ -3283,6 +3351,15 @@ impl ViaConfig {
                 };
                 let id = scene.add(Material::pec(), shape);
                 scene.label(id, format!("return_via_{k}"));
+                scene.set_meta(
+                    id,
+                    ec_fdtd_3d::ShapeMeta {
+                        net: Some("GND".to_owned()),
+                        layer: Some("Vias".to_owned()),
+                        role: ec_fdtd_3d::ShapeRole::Via,
+                        color: Some([0.92, 0.74, 0.22, 1.0]),
+                    },
+                );
             }
         }
 

@@ -76,10 +76,10 @@ Building `pcb_import` (and scaling `via_3d` to multi-layer differential via tran
 ## Phased Implementation Checklist
 
 ### Phase 1 — Semantic Metadata & Inspector Cleanup (Small, ~1 session)
-- [ ] Add `ShapeRole` and `ShapeMeta` (`net`, `layer`, `role`, `color`) to `ec_fdtd_3d::scene::ContinuousScene` (builder methods `set_meta` / `meta(ShapeId)`), keeping backwards compatibility with `scene.label(...)`.
-- [ ] Populate `ShapeMeta` in `pcb_import::build_fdtd_scene` (layer name, net name, `Trace`/`Pad`/`Pour`/`Via` role, KiCad-style layer & gold via default colours) and `via_design` (`ViaConfig::build_scene`).
-- [ ] Update `GeometryInspector` to hide internal greedy `PecSheet` / `LumpedElement::Pec` strips from the element list and selection gizmos, keeping only user-declared `Port`/`Load`/`Source`/`Probe`/`FarField` features.
-- [ ] Add a netlist / layer filter & highlight selector in `GeometryInspector` (mirroring `Board Inspector`).
+- [x] Add `ShapeRole` and `ShapeMeta` (`net`, `layer`, `role`, `color`) to `ec_fdtd_3d::scene::ContinuousScene` (builder methods `set_meta` / `meta(ShapeId)`), keeping backwards compatibility with `scene.label(...)`.
+- [x] Populate `ShapeMeta` in `pcb_import::build_fdtd_scene` (layer name, net name, `Trace`/`Pad`/`Pour`/`Via` role, KiCad-style layer & gold via default colours) and `via_design` (`ViaConfig::build_scene`).
+- [x] Update `GeometryInspector` to hide internal greedy `PecSheet` / `LumpedElement::Pec` strips by default (`show_lowered_gizmos: false`), keeping only user-declared `Port`/`Load`/`Source`/`Probe`/`FarField` features visible unless toggled on.
+- [x] Add a netlist / layer filter & highlight selector in `GeometryInspector` (mirroring `Board Inspector`).
 
 ### Phase 2 — Layer & Net Colouring in Analytical & Meshed Views (Medium, ~1–2 sessions)
 - [ ] Pass per-op effective colour (from `Material` / `Layer` / `Net` colour mode + highlight/dim state) into `GpuCsgOp` or a small per-op colour buffer in `CsgGeomLayer` / `shader_csg_raster.wgsl`.

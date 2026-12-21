@@ -175,6 +175,48 @@ pub(crate) struct LinePortLayout {
     pub region: Aabb,
 }
 
+/// Semantic role of a declared [`Shape`] in a [`ContinuousScene`] (for PCB/RF visualisation and
+/// inspector grouping; has no effect on FDTD physics).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ShapeRole {
+    Trace,
+    Pad,
+    Pour,
+    Via,
+    Dielectric,
+    #[default]
+    Other,
+}
+
+impl ShapeRole {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Trace => "Trace",
+            Self::Pad => "Pad",
+            Self::Pour => "Pour",
+            Self::Via => "Via",
+            Self::Dielectric => "Dielectric",
+            Self::Other => "Other",
+        }
+    }
+}
+
+/// Optional semantic metadata attached to a declared [`ShapeId`] in a [`ContinuousScene`].
+///
+/// Decouples visual grouping, netlist highlighting, and layer colouring from physical
+/// [`Material`] deduplication.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShapeMeta {
+    /// Electrical net name (e.g. `"/D+"`, `"GND"`).
+    pub net: Option<String>,
+    /// PCB or stackup layer name (e.g. `"F.Cu"`, `"B.Cu"`, `"In1.Cu"`).
+    pub layer: Option<String>,
+    /// Semantic role (trace, pad, pour, via, dielectric, other).
+    pub role: ShapeRole,
+    /// Optional RGBA display colour override (e.g. KiCad layer colour or gold for vias).
+    pub color: Option<[f32; 4]>,
+}
+
 /// An FDTD scene in metres: shapes in painter's order plus ports, loads, sources, probes and
 /// far-field boxes.
 #[derive(Clone, Debug)]
@@ -188,6 +230,7 @@ pub struct ContinuousScene {
     pub far_fields: Vec<FarField>,
     pub line_ports: Vec<LinePort>,
     labels: HashMap<SceneId, String>,
+    shape_meta: HashMap<ShapeId, ShapeMeta>,
 }
 
 impl Default for ContinuousScene {
@@ -213,7 +256,47 @@ impl ContinuousScene {
             far_fields: Vec::new(),
             line_ports: Vec::new(),
             labels: HashMap::new(),
+            shape_meta: HashMap::new(),
         }
+    }
+
+    /// Attaches semantic PCB/RF metadata (net, layer, role, colour) to a declared [`ShapeId`].
+    pub fn set_meta(&mut self, id: ShapeId, meta: ShapeMeta) {
+        self.shape_meta.insert(id, meta);
+    }
+
+    /// Returns the semantic metadata attached to `id`, if any.
+    pub fn meta(&self, id: ShapeId) -> Option<&ShapeMeta> {
+        self.shape_meta.get(&id)
+    }
+
+    /// Sorted, deduplicated list of electrical net names present in this scene's shape metadata.
+    pub fn net_names(&self) -> Vec<String> {
+        let mut nets: Vec<String> = self
+            .shape_meta
+            .values()
+            .filter_map(|m| m.net.as_ref().filter(|s| !s.is_empty()).cloned())
+            .collect();
+        nets.sort();
+        nets.dedup();
+        nets
+    }
+
+    /// Deduplicated list of layer names present in this scene's shape metadata, in declaration order.
+    pub fn layer_names(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for i in 0..self.ops.len() {
+            if let Some(layer) = self
+                .shape_meta
+                .get(&ShapeId(i as u32))
+                .and_then(|m| m.layer.as_deref())
+                .filter(|s| !s.is_empty())
+                && !out.iter().any(|existing: &String| existing == layer)
+            {
+                out.push(layer.to_owned());
+            }
+        }
+        out
     }
 
     /// The palette index of `material`, adding it if no equal material is registered yet.
