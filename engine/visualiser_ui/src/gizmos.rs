@@ -4,7 +4,7 @@
 //!
 //! The usual frame:
 //! 1. [`ViewTarget::ensure`] to the viewport's pixel size,
-//! 2. raymarch into it with a depth pipeline (`ShaderCsgRaymarch::with_depth` / `ShaderYeeDda::with_depth`),
+//! 2. render geometry into it with a depth pipeline (`ShaderCsgRaster` / `ShaderYeeDda::with_depth`),
 //!    which writes each pixel's surface depth,
 //! 3. draw a [`GizmoList`] with [`ShaderGizmoLines`] in the same pass (or a later one that loads
 //!    the depth),

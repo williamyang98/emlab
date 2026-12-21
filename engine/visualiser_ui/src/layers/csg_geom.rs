@@ -14,7 +14,6 @@ use gpu_common::{
     GpuStream,
     memory::TrackedDevice as _,
     ndgpuarray::GpuBufferBinding,
-    primitives::RGBA,
 };
 
 use crate::{
@@ -23,10 +22,9 @@ use crate::{
     shaders::{
         VIEW_DEPTH_FORMAT,
         shader_csg_raster::{
-            CsgRasterMesh, PreparedCsgRasterDraw, RasterParams, ShaderCsgRaster,
+            CsgRasterMesh, CsgRenderSettings, PreparedCsgRasterDraw, RasterParams, ShaderCsgRaster,
             build_csg_raster_mesh,
         },
-        shader_csg_raymarch::CsgRenderSettings,
     },
 };
 
@@ -250,7 +248,6 @@ pub struct CsgGeomLayer {
     pub camera: Camera3D,
     pub clip_min: [f32; 3],
     pub clip_max: [f32; 3],
-    pub max_steps: u32,
     pub background: [f32; 4],
     bounds_min: Vector3<f32>,
     bounds_max: Vector3<f32>,
@@ -271,7 +268,6 @@ impl Default for CsgGeomLayer {
             camera: Camera3D::default(),
             clip_min: [0.0, 0.0, 0.0],
             clip_max: [1.0, 1.0, 1.0],
-            max_steps: 128,
             background: [0.06, 0.08, 0.11, 1.0],
             bounds_min: Vector3::new(0.0, 0.0, 0.0),
             bounds_max: Vector3::new(1.0, 1.0, 1.0),
@@ -374,15 +370,7 @@ impl CsgGeomLayer {
             clip_max: Vector3::new(self.clip_max[0], self.clip_max[1], self.clip_max[2]),
             op_count: self.ops.len() as u32,
             material_count: self.materials.len() as u32,
-            max_steps: self.max_steps,
-            background: RGBA {
-                r: self.background[0],
-                g: self.background[1],
-                b: self.background[2],
-                a: self.background[3],
-            },
             opacity: self.opacity,
-            transparent_background: self.clear_color.is_none(),
             depth_near: view.near,
             depth_far: view.far,
         }

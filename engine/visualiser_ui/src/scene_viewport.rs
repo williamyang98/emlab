@@ -587,10 +587,9 @@ impl SceneViewport {
                 }
                 SceneLayer::Geometry(g) => {
                     if !g.has_scene() {
-                        ui.weak("This scenario has no declared scene to raymarch.");
+                        ui.weak("This scenario has no declared scene to display.");
                     }
                     ui.weak("The declared shapes. Materials, cutaway, and selection are in the Inspector.");
-                    ui.add(crate::ui::slider(&mut g.max_steps, 32..=512).text("Steps"));
                 }
                 SceneLayer::Mesh(m) => {
                     if !m.has_mesh() {

@@ -20,7 +20,26 @@ use crate::scene_pack::{
     GpuCsgOp, OP_ADD, OP_SUBTRACT, PRIM_BOX, PRIM_CYLINDER, PRIM_FRUSTUM, PRIM_SHEET, PRIM_SPHERE,
     TARGET_ALL,
 };
-use crate::shaders::shader_csg_raymarch::CsgRenderSettings;
+
+/// Camera, clipping, and appearance parameters for [`ShaderCsgRaster`].
+#[derive(Clone, Copy, Debug)]
+pub struct CsgRenderSettings {
+    pub camera_position: Vector3<f32>,
+    pub camera_forward: Vector3<f32>,
+    pub camera_right: Vector3<f32>,
+    pub camera_up: Vector3<f32>,
+    pub field_of_view: f32,
+    pub aspect_ratio: f32,
+    pub bounds_min: Vector3<f32>,
+    pub bounds_max: Vector3<f32>,
+    pub clip_min: Vector3<f32>,
+    pub clip_max: Vector3<f32>,
+    pub op_count: u32,
+    pub material_count: u32,
+    pub opacity: f32,
+    pub depth_near: f32,
+    pub depth_far: f32,
+}
 
 const CYLINDER_SEGMENTS: u32 = 28;
 const SPHERE_LON: u32 = 20;
