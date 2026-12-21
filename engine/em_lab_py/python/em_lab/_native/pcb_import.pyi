@@ -1,14 +1,27 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
+from os import PathLike
 from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from .pcb_stackup import PcbStackup
 from .rf_math import TdrProfile
 
 class PcbBoard:
     @staticmethod
     def from_json(json: str) -> PcbBoard: ...
+    @staticmethod
+    def from_gerber_dir(
+        dir: str | PathLike[str],
+        stackup: PcbStackup | None = None,
+    ) -> PcbBoard: ...
+    @staticmethod
+    def from_gerber_bundle(
+        files: Mapping[str, str],
+        stackup: PcbStackup | None = None,
+    ) -> PcbBoard: ...
     def to_json(self) -> str: ...
     @staticmethod
     def demo_4layer_single_ended() -> PcbBoard: ...

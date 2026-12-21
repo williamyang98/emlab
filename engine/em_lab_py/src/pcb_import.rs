@@ -1,16 +1,20 @@
 //! `em_lab.pcb_import`: canonical 2D-vector PCB board IR, JSON manifest I/O, perpendicular
 //! 2D cross-section slicing, and fast CPU trace + via-jump impedance profiling.
 
+use std::path::PathBuf;
+
 use num_complex::Complex64;
 use numpy::{IntoPyArray, PyArray1};
 use pcb_import::{
     CrossSectionConfig, PcbBoard, SignalNets, SliceResult, TraceProfileResults, ViaJumpResult,
-    analyze_trace_differential, analyze_trace_single_ended, solve_cross_section,
+    analyze_trace_differential, analyze_trace_single_ended, load_gerber_bundle, load_gerber_dir,
+    solve_cross_section,
 };
 use pyo3::{prelude::*, types::PyDict};
 
 use crate::{
     fields::{class_repr, float_repr, set_fields},
+    pcb_stackup::PyPcbStackup,
     rf_math::PyTdrProfile,
     value_err,
 };
@@ -28,6 +32,36 @@ impl PyPcbBoard {
     #[staticmethod]
     fn from_json(json: &str) -> PyResult<Self> {
         let inner = PcbBoard::from_json(json).map_err(|e| value_err(e.to_string()))?;
+        Ok(Self { inner })
+    }
+
+    /// Loads a `PcbBoard` from a directory of Gerber, Excellon drill, and `.gbrjob` files.
+    #[staticmethod]
+    #[pyo3(signature = (dir, stackup = None))]
+    fn from_gerber_dir(dir: PathBuf, stackup: Option<&PyPcbStackup>) -> PyResult<Self> {
+        let st = stackup.map(|s| s.inner.clone());
+        let inner = load_gerber_dir(&dir, st).map_err(|e| value_err(e.to_string()))?;
+        Ok(Self { inner })
+    }
+
+    /// Loads a `PcbBoard` from an in-memory mapping `{filename: text_contents}` of Gerber,
+    /// Excellon drill, and optional `.gbrjob` files.
+    #[staticmethod]
+    #[pyo3(signature = (files, stackup = None))]
+    fn from_gerber_bundle(
+        files: &Bound<'_, PyDict>,
+        stackup: Option<&PyPcbStackup>,
+    ) -> PyResult<Self> {
+        let mut owned: Vec<(String, String)> = Vec::with_capacity(files.len());
+        for (k, v) in files.iter() {
+            owned.push((k.extract::<String>()?, v.extract::<String>()?));
+        }
+        let refs: Vec<(&str, &str)> = owned
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let st = stackup.map(|s| s.inner.clone());
+        let inner = load_gerber_bundle(&refs, st).map_err(|e| value_err(e.to_string()))?;
         Ok(Self { inner })
     }
 

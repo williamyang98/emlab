@@ -6,15 +6,23 @@
 //! geometry came from.
 
 pub mod board;
+pub mod connectivity;
 pub mod error;
+pub mod excellon;
+pub mod gbrjob;
 pub mod geometry;
+pub mod gerber;
 pub mod path;
 pub mod profile;
 pub mod slicer;
 
 pub use board::{CopperLayer, DrillHole, PcbBoard, PortSpec};
+pub use connectivity::infer_missing_nets;
 pub use error::PcbImportError;
+pub use excellon::{DrillHit, ParsedDrillFile, parse_excellon};
+pub use gbrjob::{ParsedGbrJob, load_gerber_bundle, load_gerber_dir, parse_gbrjob};
 pub use geometry::{CopperFeature, CopperShape, CutInterval, FeatureRole, Polarity};
+pub use gerber::{GerberFileFunction, ParsedGerber, parse_gerber};
 pub use path::{TracePath, TracePathItem, TraceSpan, ViaJump, extract_trace_path};
 pub use profile::{
     TraceProfileResults, ViaJumpResult, analyze_trace_differential, analyze_trace_single_ended,
