@@ -8,6 +8,7 @@ use std::{
 };
 
 use ec_fdtd_scenarios::{ScenarioId, StopRule};
+use electrostatic_2d_scenarios::Scenario2dId;
 use gpu_common::{
     GpuContext,
     memory::{MemoryKind, MemorySample, MemorySnapshot},
@@ -145,12 +146,55 @@ impl Rep {
     }
 }
 
+/// Which solver scenario a benchmark run targets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BenchTarget {
+    Fdtd3d(ScenarioId),
+    Electrostatic2d(Scenario2dId),
+}
+
+impl BenchTarget {
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Fdtd3d(id) => id.slug(),
+            Self::Electrostatic2d(id) => id.slug(),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fdtd3d(id) => id.label(),
+            Self::Electrostatic2d(id) => id.title(),
+        }
+    }
+
+    pub fn namespace(self) -> &'static str {
+        match self {
+            Self::Fdtd3d(id) => id.namespace(),
+            Self::Electrostatic2d(id) => id.category().slug(),
+        }
+    }
+
+    pub fn solver(self) -> &'static str {
+        match self {
+            Self::Fdtd3d(_) => "ec_fdtd_3d",
+            Self::Electrostatic2d(_) => "electrostatic_2d",
+        }
+    }
+
+    pub fn is_2d(self) -> bool {
+        matches!(self, Self::Electrostatic2d(_))
+    }
+}
+
 /// One scenario's repetitions and the profile of its median one.
 pub struct ScenarioRun {
-    pub id: ScenarioId,
-    pub stop: StopRule,
-    /// Grid cells.
+    pub target: BenchTarget,
+    pub stop: Option<StopRule>,
+    /// Grid cells (`[nx, ny, nz]` for 3D, `[nx, ny, 1]` for 2D).
     pub cells: Option<[usize; 3]>,
+    /// Grid nodes / degrees of freedom (for 2D electrostatic scenarios).
+    pub nodes: Option<usize>,
     pub reps: Vec<Rep>,
     /// Memory retained across timed repetitions, when `reps.len() >= 2`.
     pub retention: Option<RepRetention>,
@@ -316,11 +360,14 @@ fn run_once(
 /// the whole bench.
 pub fn run_scenario(ctx: &GpuContext, id: ScenarioId, options: RunOptions) -> ScenarioRun {
     let mut out = ScenarioRun {
-        id,
-        stop: options
-            .stop
-            .unwrap_or_else(|| id.default_config().stop_rule()),
+        target: BenchTarget::Fdtd3d(id),
+        stop: Some(
+            options
+                .stop
+                .unwrap_or_else(|| id.default_config().stop_rule()),
+        ),
         cells: None,
+        nodes: None,
         reps: Vec::new(),
         retention: None,
         error: None,
@@ -339,7 +386,7 @@ pub fn run_scenario(ctx: &GpuContext, id: ScenarioId, options: RunOptions) -> Sc
         .unwrap_or_else(|payload| Err(panic_message(payload.as_ref())));
         match result {
             Ok(once) => {
-                out.stop = once.rule;
+                out.stop = Some(once.rule);
                 out.cells = Some(once.cells);
                 if timed {
                     timed_before.push((once.before_cpu_bytes, once.before_gpu_bytes));
@@ -361,6 +408,151 @@ pub fn run_scenario(ctx: &GpuContext, id: ScenarioId, options: RunOptions) -> Sc
             reps: timed_before.len(),
             cpu_delta_bytes: last.0 as i64 - first.0 as i64,
             gpu_delta_bytes: last.1 as i64 - first.1 as i64,
+        });
+    }
+    if let Some(i) = out.median_index() {
+        out.profile = profiles.swap_remove(i);
+        out.build_profile = build_profiles.swap_remove(i);
+    }
+    out
+}
+
+struct OnceResult2d {
+    rep: Rep,
+    cells: [usize; 3],
+    nodes: usize,
+    before_cpu_bytes: u64,
+    batch: Option<ProfileBatch>,
+    build_batch: Option<ProfileBatch>,
+}
+
+fn run_once_2d(
+    id: Scenario2dId,
+    profile: bool,
+    profile_build: bool,
+) -> Result<OnceResult2d, String> {
+    mem_track::reset_peaks();
+    let before_cpu = mem_track::snapshot();
+    let before_cpu_bytes: u64 = before_cpu
+        .iter()
+        .filter(|u| !is_overhead_scope(&scope::path(u.scope)))
+        .map(|u| u.live_bytes)
+        .sum();
+    let before = mem_track::live_bytes();
+
+    let build_recorder = (profile && profile_build).then(Recorder::start);
+    let build_session = (profile && profile_build).then(|| profiler::session("build"));
+    let build_start = Instant::now();
+    let built = id.build().map_err(|e| format!("build failed: {e}"))?;
+    let build_s = build_start.elapsed().as_secs_f64();
+    drop(build_session);
+    let build_batch = build_recorder.map(Recorder::finish);
+
+    let [nx, ny] = built.grid_dims();
+    let nodes = built.num_nodes();
+    let build_peak = mem_track::peak_bytes();
+    let after_build_cpu = mem_track::snapshot();
+    let build_churn = phase_churn(&before_cpu, &after_build_cpu);
+    let build_end = MemorySnapshot::take();
+    mem_track::reset_peaks();
+    let before_run_cpu = mem_track::snapshot();
+
+    let recorder = profile.then(Recorder::start);
+    let session = profile.then(|| profiler::session(id.slug()));
+    let run_start = Instant::now();
+    let outcome = built.run_sync().map_err(|e| format!("solve failed: {e}"))?;
+    let run_s = run_start.elapsed().as_secs_f64();
+    drop(session);
+    let end = MemorySnapshot::take();
+    let after_run_cpu = mem_track::snapshot();
+    let batch = recorder.map(Recorder::finish);
+    let run_churn = phase_churn(&before_run_cpu, &after_run_cpu);
+    let (profiler_cpu_bytes, profiler_cpu_peak_bytes) = end
+        .rows
+        .iter()
+        .filter(|r| r.kind == MemoryKind::Cpu && is_overhead_scope(&r.scope))
+        .fold((0u64, 0u64), |(live, peak), r| {
+            (live + r.bytes, peak + r.peak_bytes.unwrap_or(r.bytes))
+        });
+    let memory = RepMemory {
+        build_peak_bytes: build_peak.saturating_sub(before),
+        run_peak_bytes: end.cpu_peak_bytes.saturating_sub(before),
+        cpu_bytes: end.cpu_bytes.saturating_sub(before),
+        profiler_cpu_bytes,
+        profiler_cpu_peak_bytes,
+        build_end,
+        gpu_peak_bytes: None,
+        build_churn,
+        run_churn,
+        end,
+    };
+
+    let rep = Rep {
+        build_s,
+        run_s,
+        steps: 1,
+        sim_time_s: 0.0,
+        converged: true,
+        memory,
+        metrics: outcome.report.metrics,
+    };
+    Ok(OnceResult2d {
+        rep,
+        cells: [nx, ny, 1],
+        nodes,
+        before_cpu_bytes,
+        batch,
+        build_batch,
+    })
+}
+
+/// Runs a 2D electrostatic scenario (CPU-only, no GPU required).
+pub fn run_scenario_2d(id: Scenario2dId, options: RunOptions) -> ScenarioRun {
+    let mut out = ScenarioRun {
+        target: BenchTarget::Electrostatic2d(id),
+        stop: None,
+        cells: None,
+        nodes: None,
+        reps: Vec::new(),
+        retention: None,
+        error: None,
+        profile: None,
+        build_profile: None,
+    };
+    let mut profiles = Vec::new();
+    let mut build_profiles = Vec::new();
+    let mut timed_before: Vec<u64> = Vec::new();
+    for i in 0..options.warmup + options.reps.max(1) {
+        let timed = i >= options.warmup;
+        let profile = timed && options.profile;
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            run_once_2d(id, profile, options.profile_build)
+        }))
+        .unwrap_or_else(|payload| Err(panic_message(payload.as_ref())));
+        match result {
+            Ok(once) => {
+                out.cells = Some(once.cells);
+                out.nodes = Some(once.nodes);
+                if timed {
+                    timed_before.push(once.before_cpu_bytes);
+                    out.reps.push(once.rep);
+                    profiles.push(once.batch);
+                    build_profiles.push(once.build_batch);
+                }
+            }
+            Err(e) => {
+                out.error = Some(e);
+                break;
+            }
+        }
+    }
+    if timed_before.len() >= 2 {
+        let first = timed_before[0];
+        let last = timed_before[timed_before.len() - 1];
+        out.retention = Some(RepRetention {
+            reps: timed_before.len(),
+            cpu_delta_bytes: last as i64 - first as i64,
+            gpu_delta_bytes: 0,
         });
     }
     if let Some(i) = out.median_index() {

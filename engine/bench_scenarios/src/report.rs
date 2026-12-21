@@ -358,15 +358,17 @@ pub fn scenario_json(
     build_batch: Option<&ProfileBatch>,
     build_trace: Option<&str>,
 ) -> Value {
-    let id = run.id;
+    let target = run.target;
     let mut v = json!({
-        "slug": id.slug(),
-        "label": id.label(),
-        "namespace": id.namespace(),
+        "slug": target.slug(),
+        "label": target.label(),
+        "namespace": target.namespace(),
+        "solver": target.solver(),
         "passed": run.passed(),
         "error": run.error,
-        "stop": stop_json(run.stop),
+        "stop": run.stop.map(stop_json),
         "grid": run.cells,
+        "nodes": run.nodes,
     });
     let Some(median) = run.median() else {
         return v;
@@ -387,6 +389,9 @@ pub fn scenario_json(
     let verdict = profile
         .as_ref()
         .and_then(|p| p["gpu"].as_array()?.first().map(verdict));
+    let kdof_per_s = run
+        .nodes
+        .map(|n| (n as f64 * 1e-3) / median.run_s.max(1e-12));
     let fields = json!({
         "cells": cells,
         "steps": median.steps,
@@ -397,6 +402,7 @@ pub fn scenario_json(
         "us_per_step": median.run_s * 1e6 / median.steps.max(1) as f64,
         "steps_per_s": steps_per_s,
         "mcell_updates_per_s": steps_per_s * cells as f64 * 1e-6,
+        "kdof_per_s": kdof_per_s,
         "verdict": verdict,
         "memory": memory_json(&median.memory, run.retention, cells, median.steps),
         "metrics": median.metrics.iter().map(|m| json!({
@@ -552,21 +558,29 @@ pub fn markdown(results: &Value, baseline: Option<&Value>, brief: bool) -> Strin
     let a = &results["adapter"];
     let o = &results["options"];
     let git = &results["git"];
+    let adapter_str = if a.is_null() {
+        "CPU-only (no GPU)".to_owned()
+    } else {
+        format!(
+            "{} ({}, {})",
+            a["name"].as_str().unwrap_or("unknown adapter"),
+            a["backend"].as_str().unwrap_or("?"),
+            a["driver"]
+                .as_str()
+                .filter(|d| !d.is_empty())
+                .unwrap_or("unknown driver"),
+        )
+    };
     let _ = writeln!(
         out,
-        "Run {}{} · {}\n\n{} build · {} ({}, {}) · commit {}{} · {} timed rep(s), {} warm-up · GPU timestamps {}",
+        "Run {}{} · {}\n\n{} build · {} · commit {}{} · {} timed rep(s), {} warm-up · GPU timestamps {}",
         results["run"]["id"].as_str().unwrap_or("?"),
         results["run"]["description"]
             .as_str()
             .map_or(String::new(), |d| format!(": {d}")),
         results["run"]["started"].as_str().unwrap_or("?"),
         results["build"].as_str().unwrap_or("?"),
-        a["name"].as_str().unwrap_or("unknown adapter"),
-        a["backend"].as_str().unwrap_or("?"),
-        a["driver"]
-            .as_str()
-            .filter(|d| !d.is_empty())
-            .unwrap_or("unknown driver"),
+        adapter_str,
         git["commit"].as_str().unwrap_or("?"),
         git["changes"]
             .as_str()
@@ -594,46 +608,85 @@ pub fn markdown(results: &Value, baseline: Option<&Value>, brief: bool) -> Strin
             NOISE_REPEATED * 100.0,
         );
     }
-    let _ = writeln!(
-        out,
-        "\nShares are of each scenario's run time. Bottleneck: what limits the run (GPU = timed passes fill it; otherwise its biggest loss: sync stalls, gaps between passes, submit = nothing queued, or queued but idle)."
-    );
+    let (scenarios_2d, scenarios_3d): (Vec<&Value>, Vec<&Value>) = scenarios
+        .iter()
+        .partition(|s| s["solver"].as_str() == Some("electrostatic_2d"));
 
-    let _ = writeln!(
-        out,
-        "\n| scenario | result | steps | run (median) | µs/step | Mcell/s | GPU busy | GPU mem | CPU peak | bottleneck | vs baseline |\n|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|"
-    );
-    for s in &scenarios {
-        let slug = s["slug"].as_str().unwrap_or("?");
-        let result = if s["passed"] == true {
-            "PASS"
-        } else if s["error"].is_string() {
-            "ERROR"
-        } else {
-            "FAIL"
-        };
-        let gpu_mem = s["memory"]["gpu_bytes"]
-            .as_u64()
-            .map_or_else(dash, byte_label);
-        let cpu_peak = [
-            s["memory"]["cpu_build_peak_bytes"].as_u64(),
-            s["memory"]["cpu_run_peak_bytes"].as_u64(),
-        ]
-        .into_iter()
-        .flatten()
-        .max()
-        .map_or_else(dash, byte_label);
+    if !scenarios_3d.is_empty() {
         let _ = writeln!(
             out,
-            "| {slug} | {result} | {} | {} | {} | {} | {} | {gpu_mem} | {cpu_peak} | {} | {} |",
-            s["steps"].as_u64().map_or_else(dash, |n| n.to_string()),
-            f(&s["run_s"]["median"]).map_or_else(dash, fmt_s),
-            us_per_step(s).map_or_else(dash, |v| format!("{v:.1}")),
-            f(&s["mcell_updates_per_s"]).map_or_else(dash, |v| format!("{v:.0}")),
-            pct(first_gpu(s).and_then(|g| f(&g["busy_share"]))),
-            verdict_short(s),
-            vs_baseline(s, baseline_entry(baseline, slug)),
+            "\nShares are of each scenario's run time. Bottleneck: what limits the run (GPU = timed passes fill it; otherwise its biggest loss: sync stalls, gaps between passes, submit = nothing queued, or queued but idle)."
         );
+        let _ = writeln!(
+            out,
+            "\n| scenario | result | steps | run (median) | µs/step | Mcell/s | GPU busy | GPU mem | CPU peak | bottleneck | vs baseline |\n|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|"
+        );
+        for s in &scenarios_3d {
+            let slug = s["slug"].as_str().unwrap_or("?");
+            let result = if s["passed"] == true {
+                "PASS"
+            } else if s["error"].is_string() {
+                "ERROR"
+            } else {
+                "FAIL"
+            };
+            let gpu_mem = s["memory"]["gpu_bytes"]
+                .as_u64()
+                .map_or_else(dash, byte_label);
+            let cpu_peak = [
+                s["memory"]["cpu_build_peak_bytes"].as_u64(),
+                s["memory"]["cpu_run_peak_bytes"].as_u64(),
+            ]
+            .into_iter()
+            .flatten()
+            .max()
+            .map_or_else(dash, byte_label);
+            let _ = writeln!(
+                out,
+                "| {slug} | {result} | {} | {} | {} | {} | {} | {gpu_mem} | {cpu_peak} | {} | {} |",
+                s["steps"].as_u64().map_or_else(dash, |n| n.to_string()),
+                f(&s["run_s"]["median"]).map_or_else(dash, fmt_s),
+                us_per_step(s).map_or_else(dash, |v| format!("{v:.1}")),
+                f(&s["mcell_updates_per_s"]).map_or_else(dash, |v| format!("{v:.0}")),
+                pct(first_gpu(s).and_then(|g| f(&g["busy_share"]))),
+                verdict_short(s),
+                vs_baseline(s, baseline_entry(baseline, slug)),
+            );
+        }
+    }
+
+    if !scenarios_2d.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n| scenario (2D) | result | nodes | build | solve (median) | kDOF/s | CPU peak | vs baseline |\n|---|---|---:|---:|---:|---:|---:|---|"
+        );
+        for s in &scenarios_2d {
+            let slug = s["slug"].as_str().unwrap_or("?");
+            let result = if s["passed"] == true {
+                "PASS"
+            } else if s["error"].is_string() {
+                "ERROR"
+            } else {
+                "FAIL"
+            };
+            let cpu_peak = [
+                s["memory"]["cpu_build_peak_bytes"].as_u64(),
+                s["memory"]["cpu_run_peak_bytes"].as_u64(),
+            ]
+            .into_iter()
+            .flatten()
+            .max()
+            .map_or_else(dash, byte_label);
+            let _ = writeln!(
+                out,
+                "| {slug} | {result} | {} | {} | {} | {} | {cpu_peak} | {} |",
+                s["nodes"].as_u64().map_or_else(dash, |n| n.to_string()),
+                f(&s["build_s"]).map_or_else(dash, fmt_s),
+                f(&s["run_s"]["median"]).map_or_else(dash, fmt_s),
+                f(&s["kdof_per_s"]).map_or_else(dash, |v| format!("{v:.1}")),
+                vs_baseline(s, baseline_entry(baseline, slug)),
+            );
+        }
     }
 
     let failures: Vec<&Value> = scenarios.iter().filter(|s| s["passed"] != true).collect();
@@ -1030,21 +1083,32 @@ fn scenario_markdown(out: &mut String, s: &Value, base: Option<&Value>) {
         s["slug"].as_str().unwrap_or("?"),
         if s["passed"] == true { "PASS" } else { "FAIL" }
     );
+    let is_2d = s["solver"].as_str() == Some("electrostatic_2d");
     let grid = s["grid"]
         .as_array()
         .map(|g| {
-            g.iter()
+            let dims = if is_2d && g.len() >= 2 { &g[..2] } else { g.as_slice() };
+            dims.iter()
                 .map(|v| v.to_string())
                 .collect::<Vec<_>>()
                 .join("×")
         })
         .unwrap_or_else(|| "?".to_owned());
-    let _ = writeln!(
-        out,
-        "{} · grid {grid} · stop: {}",
-        s["label"].as_str().unwrap_or(""),
-        stop_text(&s["stop"])
-    );
+    if is_2d {
+        let _ = writeln!(
+            out,
+            "{} · grid {grid} ({} nodes) · solver: electrostatic_2d",
+            s["label"].as_str().unwrap_or(""),
+            s["nodes"].as_u64().map_or_else(dash, |n| n.to_string()),
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "{} · grid {grid} · stop: {}",
+            s["label"].as_str().unwrap_or(""),
+            stop_text(&s["stop"])
+        );
+    }
     let Some(median) = f(&s["run_s"]["median"]) else {
         return;
     };
@@ -1061,15 +1125,25 @@ fn scenario_markdown(out: &mut String, s: &Value, base: Option<&Value>) {
     } else {
         String::new()
     };
-    let _ = writeln!(
-        out,
-        "\n- run: {} steps ({} simulated) in {}{spread}, {:.1} µs per step; build {}",
-        s["steps"],
-        fmt_s(f(&s["sim_time_s"]).unwrap_or(0.0)),
-        fmt_s(median),
-        us_per_step(s).unwrap_or(0.0),
-        fmt_s(f(&s["build_s"]).unwrap_or(0.0)),
-    );
+    if is_2d {
+        let _ = writeln!(
+            out,
+            "\n- solve: {}{spread} ({:.1} kDOF/s); build {}",
+            fmt_s(median),
+            f(&s["kdof_per_s"]).unwrap_or(0.0),
+            fmt_s(f(&s["build_s"]).unwrap_or(0.0)),
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "\n- run: {} steps ({} simulated) in {}{spread}, {:.1} µs per step; build {}",
+            s["steps"],
+            fmt_s(f(&s["sim_time_s"]).unwrap_or(0.0)),
+            fmt_s(median),
+            us_per_step(s).unwrap_or(0.0),
+            fmt_s(f(&s["build_s"]).unwrap_or(0.0)),
+        );
+    }
     let m = &s["memory"];
     let bytes = |key: &str| m[key].as_u64().map_or_else(dash, byte_label);
     // Older results have no memory.

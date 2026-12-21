@@ -28,10 +28,11 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use bench_scenarios::run::{RunOptions, run_scenario};
+use bench_scenarios::run::{BenchTarget, RunOptions, run_scenario, run_scenario_2d};
 use bench_scenarios::{history, report};
 use clap::{Parser, Subcommand, ValueEnum, builder::PossibleValuesParser};
 use ec_fdtd_scenarios::{ScenarioId, StopRule, Tier};
+use electrostatic_2d_scenarios::Scenario2dId;
 use gpu_common::{GpuContext, profiler};
 use serde_json::{Value, json};
 
@@ -49,11 +50,38 @@ enum Format {
     None,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum SolverFilter {
+    /// Both 3D EC-FDTD and 2D electrostatic scenarios.
+    All,
+    /// Only 3D EC-FDTD scenarios (GPU).
+    #[value(name = "3d", alias = "ec_fdtd_3d")]
+    Fdtd3d,
+    /// Only 2D electrostatic scenarios (CPU-only, no GPU needed).
+    #[value(name = "2d", alias = "electrostatic_2d")]
+    Electrostatic2d,
+}
+
+fn all_targets() -> Vec<BenchTarget> {
+    ScenarioId::ALL
+        .iter()
+        .copied()
+        .map(BenchTarget::Fdtd3d)
+        .chain(
+            Scenario2dId::ALL
+                .iter()
+                .copied()
+                .map(BenchTarget::Electrostatic2d),
+        )
+        .collect()
+}
+
 fn namespaces() -> Vec<&'static str> {
     let mut seen = Vec::new();
-    for id in ScenarioId::ALL {
-        if !seen.contains(&id.namespace()) {
-            seen.push(id.namespace());
+    for t in all_targets() {
+        let ns = t.namespace();
+        if !seen.contains(&ns) {
+            seen.push(ns);
         }
     }
     seen
@@ -120,6 +148,10 @@ struct Args {
     /// Where runs are kept [default: $BENCH_DIR, else target/bench].
     #[arg(long, global = true)]
     dir: Option<PathBuf>,
+
+    /// Restrict to one solver (`3d`, `2d`, or `all`).
+    #[arg(long, value_enum, default_value_t = SolverFilter::All)]
+    solver: SolverFilter,
 
     /// Run every scenario in these namespaces (the part of a slug before '/'). See --list.
     #[arg(short, long, num_args = 1.., value_parser = PossibleValuesParser::new(namespaces()))]
@@ -200,7 +232,7 @@ struct Args {
 
 /// The scenarios `args` selects, in registry order (all of them if it names none), without
 /// those slower than `--max-tier`.
-fn select(args: &Args) -> Result<Vec<ScenarioId>, String> {
+fn select(args: &Args) -> Result<Vec<BenchTarget>, String> {
     let max_tier = args
         .max_tier
         .as_deref()
@@ -208,29 +240,39 @@ fn select(args: &Args) -> Result<Vec<ScenarioId>, String> {
         .unwrap_or(Tier::Long);
     Ok(select_by_name(args)?
         .into_iter()
-        .filter(|id| id.bench().tier <= max_tier)
+        .filter(|t| match t {
+            BenchTarget::Fdtd3d(id) => id.bench().tier <= max_tier,
+            BenchTarget::Electrostatic2d(_) => true,
+        })
         .collect())
 }
 
-fn select_by_name(args: &Args) -> Result<Vec<ScenarioId>, String> {
+fn select_by_name(args: &Args) -> Result<Vec<BenchTarget>, String> {
+    let pool: Vec<BenchTarget> = all_targets()
+        .into_iter()
+        .filter(|t| match args.solver {
+            SolverFilter::All => true,
+            SolverFilter::Fdtd3d => !t.is_2d(),
+            SolverFilter::Electrostatic2d => t.is_2d(),
+        })
+        .collect();
     if args.namespace.is_empty() && args.scenario.is_empty() {
-        return Ok(ScenarioId::ALL.to_vec());
+        return Ok(pool);
     }
     let mut chosen = BTreeSet::new();
     for ns in &args.namespace {
         chosen.extend(
-            ScenarioId::ALL
-                .iter()
+            pool.iter()
                 .enumerate()
-                .filter(|(_, id)| id.namespace() == ns)
+                .filter(|(_, t)| t.namespace() == ns)
                 .map(|(i, _)| i),
         );
     }
     for pattern in &args.scenario {
-        let matches: Vec<usize> = ScenarioId::ALL
+        let matches: Vec<usize> = pool
             .iter()
             .enumerate()
-            .filter(|(_, id)| slug_matches(id.slug(), pattern))
+            .filter(|(_, t)| slug_matches(t.slug(), pattern))
             .map(|(i, _)| i)
             .collect();
         if matches.is_empty() {
@@ -240,7 +282,7 @@ fn select_by_name(args: &Args) -> Result<Vec<ScenarioId>, String> {
         }
         chosen.extend(matches);
     }
-    Ok(chosen.into_iter().map(|i| ScenarioId::ALL[i]).collect())
+    Ok(chosen.into_iter().map(|i| pool[i]).collect())
 }
 
 fn stop_rule_text(rule: StopRule) -> String {
@@ -257,20 +299,33 @@ fn stop_rule_text(rule: StopRule) -> String {
     }
 }
 
-fn list() {
-    let mut ns = "";
-    for id in ScenarioId::ALL {
-        if id.namespace() != ns {
-            ns = id.namespace();
-            println!("\n{ns}  ({})", id.category());
+fn list(solver: SolverFilter) {
+    if solver != SolverFilter::Electrostatic2d {
+        let mut ns = "";
+        for id in ScenarioId::ALL {
+            if id.namespace() != ns {
+                ns = id.namespace();
+                println!("\n{ns}  ({} · ec_fdtd_3d)", id.category());
+            }
+            println!(
+                "  {:<36} {:<48} {:<9} {}",
+                id.slug(),
+                id.label(),
+                id.bench().tier.name(),
+                stop_rule_text(id.default_config().stop_rule())
+            );
         }
-        println!(
-            "  {:<36} {:<48} {:<9} {}",
-            id.slug(),
-            id.label(),
-            id.bench().tier.name(),
-            stop_rule_text(id.default_config().stop_rule())
-        );
+    }
+    if solver != SolverFilter::Fdtd3d {
+        let mut ns = "";
+        for &id in Scenario2dId::ALL {
+            let cur_ns = id.category().slug();
+            if cur_ns != ns {
+                ns = cur_ns;
+                println!("\n{ns}  ({} · electrostatic_2d)", id.category().label());
+            }
+            println!("  {:<36} {:<48} cpu", id.slug(), id.title());
+        }
     }
 }
 
@@ -564,7 +619,7 @@ fn main() -> ExitCode {
         None => {}
     }
     if args.list {
-        list();
+        list(args.solver);
         return ExitCode::SUCCESS;
     }
     let ids = match select(&args) {
@@ -574,7 +629,8 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let focused = ids.len() == 1;
+    let all_2d = ids.iter().all(|t| t.is_2d());
+    let focused = ids.len() == 1 || all_2d;
     let options = RunOptions {
         warmup: args.warmup.unwrap_or(if focused { 1 } else { 0 }),
         reps: args.reps.unwrap_or(if focused { 3 } else { 1 }).max(1),
@@ -584,22 +640,30 @@ fn main() -> ExitCode {
     };
     mem_track::capture::set_capturing(args.memory_lines);
 
-    let ctx = match pollster::block_on(GpuContext::new(None, Some("bench_scenarios"))) {
-        Ok(ctx) => ctx,
-        Err(e) => {
-            eprintln!("error: no GPU: {e}");
-            return ExitCode::from(2);
+    let needs_gpu = ids.iter().any(|t| !t.is_2d());
+    let ctx = if needs_gpu {
+        match pollster::block_on(GpuContext::new(None, Some("bench_scenarios"))) {
+            Ok(ctx) => Some(ctx),
+            Err(e) => {
+                eprintln!("error: no GPU: {e}");
+                return ExitCode::from(2);
+            }
         }
+    } else {
+        None
     };
-    let adapter = ctx.adapter_info().map_or(Value::Null, |a| {
-        json!({
-            "name": a.name,
-            "backend": format!("{:?}", a.backend),
-            "device_type": format!("{:?}", a.device_type),
-            "driver": a.driver,
-            "driver_info": a.driver_info,
-        })
-    });
+    let adapter = ctx
+        .as_ref()
+        .and_then(|c| c.adapter_info())
+        .map_or(Value::Null, |a| {
+            json!({
+                "name": a.name,
+                "backend": format!("{:?}", a.backend),
+                "device_type": format!("{:?}", a.device_type),
+                "driver": a.driver,
+                "driver_info": a.driver_info,
+            })
+        });
     let started = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -618,7 +682,7 @@ fn main() -> ExitCode {
         "build": if cfg!(debug_assertions) { "debug" } else { "release" },
         "git": git,
         "adapter": adapter,
-        "gpu_timestamps": ctx.supports_gpu_timestamps(),
+        "gpu_timestamps": ctx.as_ref().is_some_and(|c| c.supports_gpu_timestamps()),
         "options": {
             "warmup": options.warmup,
             "reps": options.reps,
@@ -653,12 +717,17 @@ fn main() -> ExitCode {
 
     let mut scenarios = Vec::new();
     let mut passed = 0;
-    for (i, &id) in ids.iter().enumerate() {
-        eprint!("[{}/{}] {} ... ", i + 1, ids.len(), id.slug());
-        let run = run_scenario(&ctx, id, options);
+    for (i, &target) in ids.iter().enumerate() {
+        eprint!("[{}/{}] {} ... ", i + 1, ids.len(), target.slug());
+        let run = match target {
+            BenchTarget::Fdtd3d(id) => {
+                run_scenario(ctx.as_ref().expect("GPU context initialized for 3D"), id, options)
+            }
+            BenchTarget::Electrostatic2d(id) => run_scenario_2d(id, options),
+        };
         let trace = match (&run.profile, args.trace) {
             (Some(batch), true) => {
-                let path = out_dir.join(format!("{}.trace.json", id.slug().replace('/', "__")));
+                let path = out_dir.join(format!("{}.trace.json", target.slug().replace('/', "__")));
                 match fs::write(&path, profiler::chrome_trace(batch)) {
                     Ok(()) => Some(path.display().to_string()),
                     Err(e) => {
@@ -671,7 +740,10 @@ fn main() -> ExitCode {
         };
         let build_trace = match (&run.build_profile, args.trace) {
             (Some(batch), true) => {
-                let path = out_dir.join(format!("{}.build.trace.json", id.slug().replace('/', "__")));
+                let path = out_dir.join(format!(
+                    "{}.build.trace.json",
+                    target.slug().replace('/', "__")
+                ));
                 match fs::write(&path, profiler::chrome_trace(batch)) {
                     Ok(()) => Some(path.display().to_string()),
                     Err(e) => {
@@ -754,19 +826,40 @@ mod tests {
 
     #[test]
     fn selects_all_by_namespace_by_slug_and_by_prefix_in_registry_order() {
-        assert_eq!(select(&args(&[])).unwrap().len(), ScenarioId::ALL.len());
+        assert_eq!(
+            select(&args(&[])).unwrap().len(),
+            ScenarioId::ALL.len() + Scenario2dId::ALL.len()
+        );
+        assert_eq!(
+            select(&args(&["--solver", "3d"])).unwrap().len(),
+            ScenarioId::ALL.len()
+        );
+        assert_eq!(
+            select(&args(&["--solver", "2d"])).unwrap().len(),
+            Scenario2dId::ALL.len()
+        );
         assert_eq!(
             select(&args(&["-n", "antenna"])).unwrap(),
-            [ScenarioId::PatchAntenna10Ghz, ScenarioId::SlotAntenna10Ghz]
+            [
+                BenchTarget::Fdtd3d(ScenarioId::PatchAntenna10Ghz),
+                BenchTarget::Fdtd3d(ScenarioId::SlotAntenna10Ghz),
+            ]
+        );
+        assert_eq!(
+            select(&args(&["-n", "via_side"])).unwrap(),
+            [
+                BenchTarget::Electrostatic2d(Scenario2dId::ViaSide3LayerFr4),
+                BenchTarget::Electrostatic2d(Scenario2dId::ViaSide4LayerFr4),
+            ]
         );
         assert_eq!(
             select(&args(&["-s", "coax_via/cells_*", "core/dipole"])).unwrap(),
             [
-                ScenarioId::Dipole,
-                ScenarioId::CoaxVia200um,
-                ScenarioId::CoaxVia100um,
-                ScenarioId::CoaxVia50um,
-                ScenarioId::CoaxVia25um,
+                BenchTarget::Fdtd3d(ScenarioId::Dipole),
+                BenchTarget::Fdtd3d(ScenarioId::CoaxVia200um),
+                BenchTarget::Fdtd3d(ScenarioId::CoaxVia100um),
+                BenchTarget::Fdtd3d(ScenarioId::CoaxVia50um),
+                BenchTarget::Fdtd3d(ScenarioId::CoaxVia25um),
             ]
         );
         assert!(select(&args(&["-s", "no/such"])).is_err());
