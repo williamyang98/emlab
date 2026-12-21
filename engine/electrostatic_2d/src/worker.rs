@@ -162,6 +162,12 @@ pub enum SolveJob {
         scene: DiscreteScene2d,
         excitations: Vec<Vec<(NetId, f64)>>,
     },
+    /// Factorise `scene` and its vacuum ($\varepsilon_r = 1$) copy sharing the symbolic Cholesky
+    /// ordering, and solve `excitations` on both. Returns `[dielectric..., vacuum...]`.
+    SolveNetsAndVacuum {
+        scene: DiscreteScene2d,
+        excitations: Vec<Vec<(NetId, f64)>>,
+    },
     /// Factorise `scene` once and compute its Maxwell capacitance matrix.
     CapacitanceMatrix {
         scene: DiscreteScene2d,
@@ -218,6 +224,33 @@ impl SolveJob {
                         sols.push(solver.solve_nets(exc).map_err(|e| e.to_string())?);
                     }
                     Ok::<_, String>(sols)
+                })?;
+                (WorkerSpanKind::SolveNetsJob, SolveOutput::Solutions(solutions))
+            }
+            Self::SolveNetsAndVacuum { scene, excitations } => {
+                let vacuum_scene = scene.with_vacuum_dielectric();
+                let solver_diel = rec
+                    .record(WorkerSpanKind::FactoriseDielectric, 1, || {
+                        SceneSolver::new(scene)
+                    })
+                    .map_err(|e| e.to_string())?;
+                let mut solutions = rec.record(WorkerSpanKind::SolveExcitations, 1, || {
+                    let mut sols = Vec::with_capacity(2 * excitations.len());
+                    for exc in &excitations {
+                        sols.push(solver_diel.solve_nets(exc).map_err(|e| e.to_string())?);
+                    }
+                    Ok::<_, String>(sols)
+                })?;
+                let solver_vac = rec
+                    .record(WorkerSpanKind::FactoriseDielectric, 1, || {
+                        SceneSolver::new_with_symbolic_from(vacuum_scene, &solver_diel)
+                    })
+                    .map_err(|e| e.to_string())?;
+                rec.record(WorkerSpanKind::SolveExcitations, 1, || {
+                    for exc in &excitations {
+                        solutions.push(solver_vac.solve_nets(exc).map_err(|e| e.to_string())?);
+                    }
+                    Ok::<_, String>(())
                 })?;
                 (WorkerSpanKind::SolveNetsJob, SolveOutput::Solutions(solutions))
             }

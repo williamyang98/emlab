@@ -34,8 +34,7 @@ impl SceneSolver {
     ) -> Result<Self, ElectrostaticError> {
         scope::scope!("SceneSolver::new_with_symbolic");
         let problem = scene.to_problem(&[])?;
-        let factorized =
-            FactorizedSolver::new_with_symbolic(problem, template.factorized.symbolic_llt())?;
+        let factorized = FactorizedSolver::new_with_symbolic(problem, &template.factorized)?;
         Ok(Self { scene, factorized })
     }
 
@@ -106,35 +105,48 @@ impl SceneSolver {
             let grid = problem.grid();
             let (nx, ny) = (grid.nx(), grid.ny());
             let m = grid.num_nodes();
+            let node_to_free = self.factorized.node_to_free();
+            let free_to_node = self.factorized.free_to_node();
+            let num_free = free_to_node.len();
 
-            // Assemble all K right-hand side columns into one (M × K) matrix without cloning
-            // `Problem2d`: for column `col`, only `excited_net` has V = 1.0 (all other nets 0.0),
-            // so a forcing node on `excited_net` gets b = 1.0 and each free neighbour gets +w.
-            let mut rhs = Mat::<f64>::zeros(m, k);
+            // Assemble all K reduced free-DOF right-hand side columns into one (F × K) matrix
+            // without cloning `Problem2d`: for column `col`, only `excited_net` has V = 1.0
+            // (all other nets 0.0), so each free neighbour of `excited_net` gets +w.
+            let mut rhs = Mat::<f64>::zeros(num_free, k);
             for (col, &(excited_net, _)) in nets.iter().enumerate() {
                 for &(i, j) in self.scene.net_nodes(excited_net) {
-                    let idx = grid.node_index(i, j);
-                    rhs[(idx, col)] = 1.0;
-                    if i < nx && problem.effective_forcing(i + 1, j).is_none() {
-                        rhs[(grid.node_index(i + 1, j), col)] += problem.flux_weight_x(i, j);
+                    if i < nx
+                        && let Some(f_idx) = node_to_free[grid.node_index(i + 1, j)]
+                    {
+                        rhs[(f_idx, col)] += problem.flux_weight_x(i, j);
                     }
-                    if i > 0 && problem.effective_forcing(i - 1, j).is_none() {
-                        rhs[(grid.node_index(i - 1, j), col)] += problem.flux_weight_x(i - 1, j);
+                    if i > 0
+                        && let Some(f_idx) = node_to_free[grid.node_index(i - 1, j)]
+                    {
+                        rhs[(f_idx, col)] += problem.flux_weight_x(i - 1, j);
                     }
-                    if j < ny && problem.effective_forcing(i, j + 1).is_none() {
-                        rhs[(grid.node_index(i, j + 1), col)] += problem.flux_weight_y(i, j);
+                    if j < ny
+                        && let Some(f_idx) = node_to_free[grid.node_index(i, j + 1)]
+                    {
+                        rhs[(f_idx, col)] += problem.flux_weight_y(i, j);
                     }
-                    if j > 0 && problem.effective_forcing(i, j - 1).is_none() {
-                        rhs[(grid.node_index(i, j - 1), col)] += problem.flux_weight_y(i, j - 1);
+                    if j > 0
+                        && let Some(f_idx) = node_to_free[grid.node_index(i, j - 1)]
+                    {
+                        rhs[(f_idx, col)] += problem.flux_weight_y(i, j - 1);
                     }
                 }
             }
 
             let sol_mat = self.factorized.solve_multi_rhs(&rhs);
             let mut col_v = vec![0.0; m];
-            for col in 0..k {
-                for (row_idx, v) in col_v.iter_mut().enumerate() {
-                    *v = sol_mat[(row_idx, col)];
+            for (col, &(excited_net, _)) in nets.iter().enumerate() {
+                col_v.fill(0.0);
+                for &(i, j) in self.scene.net_nodes(excited_net) {
+                    col_v[grid.node_index(i, j)] = 1.0;
+                }
+                for (f_idx, &node_idx) in free_to_node.iter().enumerate() {
+                    col_v[node_idx] = sol_mat[(f_idx, col)];
                 }
                 for (row, &(sense_net, _)) in nets.iter().enumerate() {
                     let q: f64 = self

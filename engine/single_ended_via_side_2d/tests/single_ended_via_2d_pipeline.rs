@@ -109,7 +109,7 @@ fn background_runner_completes_non_blockingly_and_matches_sync() {
         std::thread::yield_now();
     };
 
-    assert!(calls.load(Ordering::SeqCst) >= 2);
+    assert!(calls.load(Ordering::SeqCst) >= 1);
     assert!((res.capacitance_f - expected.capacitance_f).abs() < 1e-24);
     assert!((res.z0_ohms - expected.z0_ohms).abs() < 1e-12);
 }

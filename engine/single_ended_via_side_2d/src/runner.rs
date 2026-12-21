@@ -18,14 +18,10 @@ impl SingleEndedVia2dConfig {
         (scene, discrete, mesh): Meshed2d,
     ) -> Result<Solve2d<SingleEndedVia2dResults>, String> {
         let via = scene.net_by_name("via").ok_or("the scene has no net 'via'")?;
-        let at_one_volt = |scene| SolveJob::SolveNets {
-            scene,
+        let jobs = vec![SolveJob::SolveNetsAndVacuum {
+            scene: discrete.clone(),
             excitations: vec![vec![(via, 1.0)]],
-        };
-        let jobs = vec![
-            at_one_volt(discrete.clone()),
-            at_one_volt(discrete.with_vacuum_dielectric()),
-        ];
+        }];
         let config = self.clone();
         Ok(Solve2d::new(jobs, move |outputs| {
             let (mut solutions, mut profiles) = (Vec::new(), Vec::new());

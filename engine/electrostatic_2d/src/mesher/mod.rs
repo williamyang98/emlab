@@ -460,28 +460,106 @@ impl Mesher2d {
         let my = grid.my();
         let samples = self.subcell_samples;
 
-        // 1. Rasterise per-cell relative permittivity and dominant material with subcell supersampling
+        // 1. Rasterise per-cell relative permittivity and dominant material with AABB culling
+        //    and fast-path uniform-rect classification before falling back to subcell supersampling.
         let mut eps_r = vec![1.0; grid.num_cells()];
         let mut cell_material = vec![MaterialId::AIR; grid.num_cells()];
         let mut mat_counts = vec![0usize; scene.materials().len().max(1)];
+        let mat_eps: Vec<f64> = scene.materials().iter().map(|m| m.epsilon_r).collect();
+        let diel_ops: Vec<(Aabb2d, &CsgOp2d)> = scene
+            .ops()
+            .iter()
+            .filter(|op| {
+                matches!(
+                    op,
+                    CsgOp2d::AddDielectric { .. }
+                        | CsgOp2d::Remove {
+                            target: None | Some(crate::RemoveTarget::Dielectric(_)),
+                            ..
+                        }
+                )
+            })
+            .map(|op| (op.shape().aabb(), op))
+            .collect();
+        let mut row_diel_ops: Vec<(Aabb2d, &CsgOp2d)> = Vec::with_capacity(diel_ops.len());
+        let mut cell_diel_ops: Vec<&CsgOp2d> = Vec::with_capacity(diel_ops.len());
+
         for j in 0..ny {
             let y0 = grid.node_y(j);
             let dy = grid.dy()[j];
+            let y1 = y0 + dy;
+            row_diel_ops.clear();
+            for &(aabb, op) in &diel_ops {
+                if aabb.max[1] >= y0 && aabb.min[1] <= y1 {
+                    row_diel_ops.push((aabb, op));
+                }
+            }
+            if row_diel_ops.is_empty() {
+                continue;
+            }
             for i in 0..nx {
                 let x0 = grid.node_x(i);
                 let dx = grid.dx()[i];
+                let x1 = x0 + dx;
+                cell_diel_ops.clear();
+                for &(aabb, op) in &row_diel_ops {
+                    if aabb.max[0] >= x0 && aabb.min[0] <= x1 {
+                        cell_diel_ops.push(op);
+                    }
+                }
+                if cell_diel_ops.is_empty() {
+                    continue;
+                }
+                let cell_idx = grid.cell_index(i, j);
+                // Fast path: if the topmost overlapping op is a rectangle completely covering
+                // this cell, every subcell sample has the exact same material.
+                if let Some(CsgOp2d::AddDielectric {
+                    shape: crate::Shape2d::Rect { min, max },
+                    material,
+                }) = cell_diel_ops.last().copied()
+                    && min[0] <= x0
+                    && x1 <= max[0]
+                    && min[1] <= y0
+                    && y1 <= max[1]
+                {
+                    eps_r[cell_idx] = mat_eps[material.index()];
+                    cell_material[cell_idx] = *material;
+                    continue;
+                }
+
                 let mut sum_eps = 0.0;
                 mat_counts.fill(0);
                 for sy in 0..samples {
                     let y = y0 + dy * (sy as f64 + 0.5) / samples as f64;
                     for sx in 0..samples {
                         let x = x0 + dx * (sx as f64 + 0.5) / samples as f64;
-                        let mat_id = scene.eval_dielectric([x, y]);
-                        sum_eps += scene.material(mat_id).expect("valid material").epsilon_r;
-                        mat_counts[mat_id.index()] += 1;
+                        let mut current = MaterialId::AIR;
+                        for &op in &cell_diel_ops {
+                            match op {
+                                CsgOp2d::AddDielectric { shape, material } => {
+                                    if shape.contains_area([x, y], 0.0) {
+                                        current = *material;
+                                    }
+                                }
+                                CsgOp2d::Remove { shape, target } => {
+                                    let applies = match target {
+                                        None => true,
+                                        Some(crate::RemoveTarget::Dielectric(mat)) => {
+                                            *mat == current
+                                        }
+                                        Some(crate::RemoveTarget::Net(_)) => false,
+                                    };
+                                    if applies && shape.contains_area([x, y], 0.0) {
+                                        current = MaterialId::AIR;
+                                    }
+                                }
+                                CsgOp2d::AddConductor { .. } => {}
+                            }
+                        }
+                        sum_eps += mat_eps[current.index()];
+                        mat_counts[current.index()] += 1;
                     }
                 }
-                let cell_idx = grid.cell_index(i, j);
                 eps_r[cell_idx] = sum_eps / (samples * samples) as f64;
                 // Pick the most frequent material in this cell (ties break toward later non-air).
                 let mut best_id = MaterialId::AIR;
@@ -496,17 +574,86 @@ impl Mesher2d {
             }
         }
 
-        // 2. Rasterise per-node conductor net membership
+        // 2. Rasterise per-node conductor net membership with per-row AABB culling
         let mut node_net: Vec<Option<NetId>> = vec![None; grid.num_nodes()];
         let mut net_nodes: Vec<Vec<(usize, usize)>> = vec![Vec::new(); scene.nets().len()];
         let node_tol = self.snap_tolerance;
         let seg_tol = self.segment_tolerance;
+        let cond_pad = node_tol.max(seg_tol);
+        let cond_ops: Vec<(Aabb2d, &CsgOp2d)> = scene
+            .ops()
+            .iter()
+            .filter(|op| {
+                matches!(
+                    op,
+                    CsgOp2d::AddConductor { .. }
+                        | CsgOp2d::Remove {
+                            target: None | Some(crate::RemoveTarget::Net(_)),
+                            ..
+                        }
+                )
+            })
+            .map(|op| {
+                let b = op.shape().aabb();
+                let expanded = Aabb2d::new(
+                    [b.min[0] - cond_pad, b.min[1] - cond_pad],
+                    [b.max[0] + cond_pad, b.max[1] + cond_pad],
+                );
+                (expanded, op)
+            })
+            .collect();
+        let mut row_cond_ops: Vec<(Aabb2d, &CsgOp2d)> = Vec::with_capacity(cond_ops.len());
 
         for j in 0..my {
             let y = grid.node_y(j);
+            row_cond_ops.clear();
+            for &(aabb, op) in &cond_ops {
+                if y >= aabb.min[1] && y <= aabb.max[1] {
+                    row_cond_ops.push((aabb, op));
+                }
+            }
+            if row_cond_ops.is_empty() {
+                continue;
+            }
             for i in 0..mx {
                 let x = grid.node_x(i);
-                if let Some(net) = scene.eval_conductor([x, y], node_tol, seg_tol) {
+                let mut current: Option<NetId> = None;
+                for &(aabb, op) in &row_cond_ops {
+                    if x < aabb.min[0] || x > aabb.max[0] {
+                        continue;
+                    }
+                    match op {
+                        CsgOp2d::AddConductor { shape, net } => {
+                            let hit = if shape.is_segment() {
+                                shape.contains_segment([x, y], seg_tol)
+                            } else {
+                                shape.contains_area([x, y], node_tol)
+                            };
+                            if hit {
+                                current = Some(*net);
+                            }
+                        }
+                        CsgOp2d::Remove { shape, target } => {
+                            let applies = match target {
+                                None => current.is_some(),
+                                Some(crate::RemoveTarget::Net(net)) => current == Some(*net),
+                                Some(crate::RemoveTarget::Dielectric(_)) => false,
+                            };
+                            if applies {
+                                let hit = if shape.is_segment() {
+                                    shape.contains_segment([x, y], seg_tol)
+                                } else {
+                                    shape.sdf([x, y]) < -node_tol
+                                };
+                                if hit {
+                                    current = None;
+                                }
+                            }
+                        }
+                        CsgOp2d::AddDielectric { .. } => {}
+                    }
+                }
+                if let Some(net) = current {
                     node_net[grid.node_index(i, j)] = Some(net);
                     net_nodes[net.index()].push((i, j));
                 }
