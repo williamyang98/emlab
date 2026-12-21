@@ -545,16 +545,13 @@ pub fn build_csg_raster_mesh(
 
     let emit_shape = |ctx: &mut EmitCtx<'_>, idx: usize| {
         if let Some(scene_op) = scene_ops.get(idx) {
-            // Tiny deterministic painter's-order stagger prevents coplanar Z-fighting between
-            // overlapping PCB pours, traces, and pads on the same copper layer.
-            let stagger = (idx as f64) * 1.5e-7;
             match scene_op.shape() {
                 Shape::Extruded2d {
                     axis,
                     range,
                     profile,
                 } => {
-                    ctx.emit_profile_2d(profile, *axis, range.0 - stagger, range.1 + stagger);
+                    ctx.emit_profile_2d(profile, *axis, range.0, range.1);
                     return;
                 }
                 Shape::Sheet2d {
@@ -562,7 +559,7 @@ pub fn build_csg_raster_mesh(
                     coord,
                     profile,
                 } => {
-                    let h = f64::from(extent * 0.0005).clamp(1e-6, 12e-6) + stagger;
+                    let h = f64::from(extent * 0.0005).clamp(1e-6, 12e-6);
                     ctx.emit_profile_2d(profile, *normal, *coord - h, *coord + h);
                     return;
                 }
@@ -939,7 +936,17 @@ impl ShaderCsgRaster {
                 depth_write_enabled: Some(opaque),
                 depth_compare: Some(wgpu::CompareFunction::LessEqual),
                 stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
+                bias: if opaque {
+                    wgpu::DepthBiasState::default()
+                } else {
+                    // Push translucent dielectrics slightly back in depth so coplanar copper
+                    // faces never Z-fight with adjacent substrate slabs.
+                    wgpu::DepthBiasState {
+                        constant: 2,
+                        slope_scale: 1.0,
+                        clamp: 0.0,
+                    }
+                },
             }),
             multisample: wgpu::MultisampleState::default(),
             fragment: Some(wgpu::FragmentState {

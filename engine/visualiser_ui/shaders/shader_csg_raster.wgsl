@@ -186,7 +186,15 @@ fn vs_main(v: VsIn) -> VsOut {
 
     let clip_x = vx / (aspect * tan_half_fov);
     let clip_y = vy / tan_half_fov;
-    let clip_z = far * (vz - near) / max(far - near, 1.0e-12);
+    var clip_z = far * (vz - near) / max(far - near, 1.0e-12);
+    // Tiny view-space depth priority (<= 0.08% of camera distance) for later overlapping ops so
+    // coplanar faces (e.g. pads/traces/vias on pours) win cleanly without pulling geometry behind
+    // a copper layer through like an x-ray.
+    if (v.role == ROLE_ADD && vz > near) {
+        let frac = f32(v.op_index) / max(f32(params.counts.x), 1.0);
+        let vz_depth = max(vz * (1.0 - 8.0e-4 * frac), near);
+        clip_z = (far / max(far - near, 1.0e-12)) * (vz - near * (vz / vz_depth));
+    }
 
     var o: VsOut;
     o.clip = vec4<f32>(clip_x, clip_y, clip_z, vz);

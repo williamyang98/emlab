@@ -85,7 +85,7 @@ Building `pcb_import` (and scaling `via_3d` to multi-layer differential via tran
 - [x] Pass per-op effective colour (from `Material` / `Layer` / `Net` colour mode + highlight/dim state) into `GpuCsgOp::color_override` in `CsgGeomLayer` / `shader_csg_raster.wgsl`.
 - [x] Extend `YeeGridLayer` and `shader_yee_dda.wgsl` (`cell_colors[N..2*N]` + `cell_colors_mode.y`) so both volumetric cells and zero-thickness PEC sheet faces resolve their colour from the active `ColorBy` mode (`Material`, `Layer`, `Net`) and highlight selected nets/layers cleanly.
 - [x] Add a `Colour by: Material | PCB Layer | Netlist` switcher in `GeometryInspector` (switching instantaneously without re-meshing).
-- [ ] **Visual Z-fighting follow-up**: Evaluate whether to add an optional visual-only depth/Z epsilon (or role-based Z hierarchy like `pcb_import::preview3d`) in `CsgGeomLayer` / `shader_csg_raster.wgsl` so coplanar copper features on the same layer (e.g. pour + traces + pads, or copper touching dielectric faces) never Z-fight in Analytical Geometry when viewed closely, without affecting solver physics.
+- [x] **Visual Z-fighting follow-up**: Added `DepthBiasState` on `shader_csg_raster`'s translucent pass and a bounded painter's-order NDC Z depth bias (`<= 5e-4`) in `vs_main` so coplanar copper features and copper-vs-dielectric faces resolve cleanly at any scale without mutating geometry.
 
 ### Phase 3 — Visual Axis Scaling in `SceneViewport` (Small–Medium, ~1 session)
 - [x] Add `axis_scale: [f32; 3]` to `Camera3D` / `PhysicalView` / `SceneViewport` (with compact `X×` / `Y×` / `Z×` controls + `1:1` reset under Camera).

@@ -115,10 +115,12 @@ impl Camera3D {
         let (position, forward, right, up) = self.basis_physical(s_min, s_max);
         let center = (s_min + s_max) * 0.5;
         let radius = (s_max - s_min).magnitude().max(1e-12);
-        // Generous margins so gizmos just outside the scene box (far-field arrows, labels) are
-        // not clipped; the depth precision cost is negligible at these ratios.
-        let far = (center - position).dot(forward).max(0.0) + 2.0 * radius;
-        let near = far * 1e-4;
+        // Generous far margin so gizmos just outside the scene box are not clipped, paired with a
+        // tighter near plane (`~2e-3 * far` at normal orbit, relaxing toward `1e-4 * far` when
+        // zoomed right in) so `Depth32Float` retains ~20× more precision across the scene.
+        let dist = (center - position).dot(forward).max(0.0);
+        let far = dist + 2.0 * radius;
+        let near = (dist * 0.02).clamp(far * 1e-4, far * 2e-3);
         PhysicalView {
             position,
             forward,
