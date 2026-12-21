@@ -34,6 +34,8 @@ pub enum ViaSearchParam {
     /// Radius of each return via.
     ReturnViaRadius,
     AntipadRadius,
+    /// Separate antipad radius for exit-side / bottom-stub ground planes.
+    ExitAntipadRadius,
     /// Width of the trace at one port. Only offered by [`ViaOptimiser`](crate::ViaOptimiser): none
     /// of the 1D search targets measure the traces.
     TraceWidth(FeedEnd),
@@ -58,6 +60,7 @@ impl ViaSearchParam {
             Self::BarrelRadius => format!("Barrel radius {symbol}"),
             Self::ReturnViaRadius => format!("Return via radius {symbol}"),
             Self::AntipadRadius => format!("Antipad radius {symbol}"),
+            Self::ExitAntipadRadius => format!("Exit antipad radius {symbol}"),
             Self::TraceWidth(_) => format!("Trace width {symbol}"),
             Self::PadDiameter => format!("Pad diameter {symbol}"),
             Self::LayerThickness(idx) => format!("{} Height {symbol}", layer(idx)),
@@ -74,6 +77,7 @@ impl ViaSearchParam {
             Self::BarrelRadius => "Rb".to_owned(),
             Self::ReturnViaRadius => "Rr".to_owned(),
             Self::AntipadRadius => "Ra".to_owned(),
+            Self::ExitAntipadRadius => "Ra2".to_owned(),
             Self::TraceWidth(end) => config.trace_width_symbol(end).to_string(),
             Self::PadDiameter => "Dp".to_owned(),
             Self::LayerThickness(idx) => format!("H{idx}"),
@@ -98,6 +102,7 @@ impl SearchDesign for ViaConfig {
             ViaSearchParam::BarrelRadius => Some(self.barrel_radius_m),
             ViaSearchParam::ReturnViaRadius => Some(self.return_vias.via.radius_m),
             ViaSearchParam::AntipadRadius => Some(self.antipad_radius_m),
+            ViaSearchParam::ExitAntipadRadius => Some(self.exit_antipad_radius_effective_m()),
             ViaSearchParam::TraceWidth(end) => self.trace_width_at(end).ok(),
             ViaSearchParam::PadDiameter => Some(self.pad_diameter_m),
             ViaSearchParam::LayerThickness(i) => self.stackup.layer_thickness_m(i),
@@ -121,6 +126,7 @@ impl SearchDesign for ViaConfig {
             ViaSearchParam::BarrelRadius => self.barrel_radius_m = value,
             ViaSearchParam::ReturnViaRadius => self.return_vias.via.radius_m = value,
             ViaSearchParam::AntipadRadius => self.antipad_radius_m = value,
+            ViaSearchParam::ExitAntipadRadius => self.exit_antipad_radius_m = Some(value),
             ViaSearchParam::TraceWidth(FeedEnd::Entry) => {
                 // The exit trace keeps its own width.
                 self.exit_trace_width.get_or_insert(self.trace_width);
@@ -169,7 +175,7 @@ impl SearchDesign for ViaConfig {
             ViaSearchParam::TraceGap => (0.08e-3, 1.5e-3),
             ViaSearchParam::RingRadius => {
                 let min_barrel = self.barrel_radius_m + rr + 0.08e-3;
-                let min_antipad = self.antipad_radius_m + rr + 0.05e-3;
+                let min_antipad = self.max_antipad_radius_m() + rr + 0.05e-3;
                 let min_neigh = match half_gap {
                     Some(h) if h > 1e-6 => rr / h.sin() + 0.05e-3,
                     _ => 0.0,
@@ -184,6 +190,7 @@ impl SearchDesign for ViaConfig {
                     .map_or(f64::INFINITY, |p| 0.5 * p - 0.05e-3);
                 let max_clear = (rc - rr - 0.08e-3)
                     .min(self.antipad_radius_m - 0.05e-3)
+                    .min(self.exit_antipad_radius_effective_m() - 0.05e-3)
                     .min(0.5 * self.pad_diameter_m)
                     .min(pitch_cap)
                     .max(0.1e-3);
@@ -191,12 +198,12 @@ impl SearchDesign for ViaConfig {
             }
             ViaSearchParam::ReturnViaRadius => {
                 let by_barrel = rc - self.barrel_radius_m - 0.08e-3;
-                let by_antipad = rc - self.antipad_radius_m - 0.04e-3;
+                let by_antipad = rc - self.max_antipad_radius_m() - 0.04e-3;
                 let by_neigh = half_gap.map_or(0.4e-3, |h| rc * h.sin() - 0.04e-3);
                 let max_clear = by_barrel.min(by_antipad).min(by_neigh).clamp(0.08e-3, 0.5e-3);
                 (0.04e-3_f64.min(max_clear * 0.5), max_clear)
             }
-            ViaSearchParam::AntipadRadius => {
+            ViaSearchParam::AntipadRadius | ViaSearchParam::ExitAntipadRadius => {
                 let lo = (self.barrel_radius_m + 0.08e-3).max(0.15e-3);
                 let hi = (rc - rr - 0.04e-3).max(lo + 0.1e-3).min(2.5e-3);
                 (lo, hi.max(lo + 0.1e-3))

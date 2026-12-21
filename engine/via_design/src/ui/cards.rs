@@ -60,7 +60,7 @@ fn editing(param: ViaSearchParam) -> Option<Editing> {
         ViaSearchParam::ViaPitch => Editing::ViaPitch,
         ViaSearchParam::BarrelRadius => Editing::BarrelRadius,
         ViaSearchParam::PadDiameter => Editing::PadDiameter,
-        ViaSearchParam::AntipadRadius => Editing::AntipadRadius,
+        ViaSearchParam::AntipadRadius | ViaSearchParam::ExitAntipadRadius => Editing::AntipadRadius,
         ViaSearchParam::RingRadius => Editing::RingRadius,
         ViaSearchParam::ReturnViaRadius => Editing::ReturnViaRadius,
         ViaSearchParam::TraceWidth(_) => return None,
@@ -351,12 +351,31 @@ fn signal_via_sizes_ui(ui: &mut egui::Ui, config: &mut ViaConfig, fields: &mut F
         fields.length(
             &mut cols[1],
             "Antipad Radius",
-            "",
+            "Clearance radius on entry-side ground planes (and all planes when Exit Antipad is linked).",
             "Ra",
             &mut config.antipad_radius_m,
             0.15e-3..=2.5e-3,
             ViaSearchParam::AntipadRadius,
         );
+        if config.has_exit_antipad() {
+            cols[1].add_space(6.0);
+            let mut split = config.exit_antipad_radius_m.is_some();
+            if ui::checkbox(&mut cols[1], &mut split, "Separate exit antipad").changed() {
+                config.exit_antipad_radius_m = split.then_some(config.antipad_radius_m);
+            }
+            if let Some(r_exit) = &mut config.exit_antipad_radius_m {
+                cols[1].add_space(4.0);
+                fields.length(
+                    &mut cols[1],
+                    "Exit Antipad Radius",
+                    "Clearance radius on exit-side / bottom-stub ground planes.",
+                    "Ra2",
+                    r_exit,
+                    0.15e-3..=2.5e-3,
+                    ViaSearchParam::ExitAntipadRadius,
+                );
+            }
+        }
     });
 }
 

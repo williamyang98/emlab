@@ -285,7 +285,7 @@ pub fn build_side_scene(
 
     let r_barrel = via.barrel_radius_m;
     let r_pad = 0.5 * via.pad_diameter_m;
-    let r_antipad = via.antipad_radius_m;
+    let r_antipad = via.max_antipad_radius_m();
     let r_pour_clear = r_pad + via.pour.pad_gap_m;
     let r_backdrill_max = [via.backdrill_top, via.backdrill_bottom]
         .into_iter()
@@ -430,7 +430,7 @@ pub fn build_side_scene(
             }
         } else if layer.is_plane() {
             let r_start = if in_drill {
-                r_antipad.max(r_backdrill_max)
+                via.antipad_radius_at(layer_idx).max(r_backdrill_max)
             } else {
                 0.0
             };

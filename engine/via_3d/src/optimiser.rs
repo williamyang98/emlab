@@ -87,6 +87,10 @@ impl ViaOptimiseSpec {
         if config.has_antipad() {
             out.push((ViaSearchParam::AntipadRadius, true));
         }
+        if config.has_exit_antipad() {
+            let asymmetric = !config.feeds_match() || config.exit_antipad_radius_m.is_some();
+            out.push((ViaSearchParam::ExitAntipadRadius, asymmetric));
+        }
         out.push((ViaSearchParam::PadDiameter, false));
         out
     }
@@ -152,10 +156,20 @@ fn joint_bounds(param: ViaSearchParam, config: &ViaConfig, body: &[ViaSearchPara
     let mut c = config.clone();
     let tuned = |p| body.contains(&p);
     match param {
-        ViaSearchParam::RingRadius if tuned(ViaSearchParam::AntipadRadius) => {
-            c.antipad_radius_m = config.param_bounds(ViaSearchParam::AntipadRadius).0;
+        ViaSearchParam::RingRadius
+            if tuned(ViaSearchParam::AntipadRadius) || tuned(ViaSearchParam::ExitAntipadRadius) =>
+        {
+            let lo = config.param_bounds(ViaSearchParam::AntipadRadius).0;
+            if tuned(ViaSearchParam::AntipadRadius) {
+                c.antipad_radius_m = lo;
+            }
+            if tuned(ViaSearchParam::ExitAntipadRadius) {
+                c.exit_antipad_radius_m = Some(lo);
+            }
         }
-        ViaSearchParam::AntipadRadius if tuned(ViaSearchParam::RingRadius) => {
+        ViaSearchParam::AntipadRadius | ViaSearchParam::ExitAntipadRadius
+            if tuned(ViaSearchParam::RingRadius) =>
+        {
             let hi = config.param_bounds(ViaSearchParam::RingRadius).1;
             c.set_param(ViaSearchParam::RingRadius, hi);
         }
@@ -188,6 +202,7 @@ impl ViaOptimiseStage {
             Self::Probe(ViaSearchParam::RingRadius) => "Probe ring",
             Self::Probe(ViaSearchParam::ViaPitch) => "Probe pitch",
             Self::Probe(ViaSearchParam::AntipadRadius) => "Probe antipad",
+            Self::Probe(ViaSearchParam::ExitAntipadRadius) => "Probe exit antipad",
             Self::Probe(ViaSearchParam::PadDiameter) => "Probe pad",
             Self::Probe(_) => "Probe",
             Self::Refine => "Refine",
@@ -793,8 +808,10 @@ impl ViaOptimiser {
             let Some(x) = best.config.param_value(var.param) else {
                 continue;
             };
-            let at_rods = var.param == ViaSearchParam::AntipadRadius
-                && x >= best.config.return_vias.inner_radius_m() - ANTIPAD_TO_ROD_M - 1e-9;
+            let at_rods = matches!(
+                var.param,
+                ViaSearchParam::AntipadRadius | ViaSearchParam::ExitAntipadRadius
+            ) && x >= best.config.return_vias.inner_radius_m() - ANTIPAD_TO_ROD_M - 1e-9;
             if at_rods || x <= 1.005 * var.bounds.0 || x >= 0.995 * var.bounds.1 {
                 at_limit.push(var.param.label(&best.config));
             }
@@ -1065,14 +1082,23 @@ impl ViaOptimiser {
         for (var, &value) in self.spec.body.iter().zip(x) {
             config.set_param(var.param, value.clamp(var.bounds.0, var.bounds.1));
         }
-        let antipad_tuned = self
+        let limit = config.return_vias.inner_radius_m() - ANTIPAD_TO_ROD_M;
+        if self
             .spec
             .body
             .iter()
-            .any(|v| v.param == ViaSearchParam::AntipadRadius);
-        if antipad_tuned {
-            let limit = config.return_vias.inner_radius_m() - ANTIPAD_TO_ROD_M;
+            .any(|v| v.param == ViaSearchParam::AntipadRadius)
+        {
             config.antipad_radius_m = config.antipad_radius_m.min(limit);
+        }
+        if self
+            .spec
+            .body
+            .iter()
+            .any(|v| v.param == ViaSearchParam::ExitAntipadRadius)
+            && let Some(r_exit) = &mut config.exit_antipad_radius_m
+        {
+            *r_exit = (*r_exit).min(limit);
         }
         config
     }

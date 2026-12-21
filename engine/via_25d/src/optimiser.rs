@@ -43,6 +43,10 @@ impl Via25dOptimiseSpec {
         if via.has_antipad() {
             out.push((ViaSearchParam::AntipadRadius, true));
         }
+        if via.has_exit_antipad() {
+            let asymmetric = !via.feeds_match() || via.exit_antipad_radius_m.is_some();
+            out.push((ViaSearchParam::ExitAntipadRadius, asymmetric));
+        }
         out.push((ViaSearchParam::PadDiameter, false));
         out
     }
@@ -74,10 +78,20 @@ fn joint_bounds(param: ViaSearchParam, via: &ViaConfig, body: &[ViaSearchParam])
     let mut c = via.clone();
     let tuned = |p| body.contains(&p);
     match param {
-        ViaSearchParam::RingRadius if tuned(ViaSearchParam::AntipadRadius) => {
-            c.antipad_radius_m = via.param_bounds(ViaSearchParam::AntipadRadius).0;
+        ViaSearchParam::RingRadius
+            if tuned(ViaSearchParam::AntipadRadius) || tuned(ViaSearchParam::ExitAntipadRadius) =>
+        {
+            let lo = via.param_bounds(ViaSearchParam::AntipadRadius).0;
+            if tuned(ViaSearchParam::AntipadRadius) {
+                c.antipad_radius_m = lo;
+            }
+            if tuned(ViaSearchParam::ExitAntipadRadius) {
+                c.exit_antipad_radius_m = Some(lo);
+            }
         }
-        ViaSearchParam::AntipadRadius if tuned(ViaSearchParam::RingRadius) => {
+        ViaSearchParam::AntipadRadius | ViaSearchParam::ExitAntipadRadius
+            if tuned(ViaSearchParam::RingRadius) =>
+        {
             let hi = via.param_bounds(ViaSearchParam::RingRadius).1;
             c.set_param(ViaSearchParam::RingRadius, hi);
         }
@@ -103,6 +117,7 @@ impl Via25dOptimiseStage {
             Self::Probe(ViaSearchParam::RingRadius) => "Probe ring",
             Self::Probe(ViaSearchParam::ViaPitch) => "Probe pitch",
             Self::Probe(ViaSearchParam::AntipadRadius) => "Probe antipad",
+            Self::Probe(ViaSearchParam::ExitAntipadRadius) => "Probe exit antipad",
             Self::Probe(ViaSearchParam::PadDiameter) => "Probe pad",
             Self::Probe(_) => "Probe",
             Self::Refine => "Refine",
@@ -361,10 +376,17 @@ impl Via25dOptimiser {
         for (var, &val) in self.spec.body.iter().zip(x) {
             c.via.set_param(var.param, val.clamp(var.bounds.0, var.bounds.1));
         }
-        // Keep antipad clear of return vias when moving together
+        // Keep antipad(s) clear of return vias when moving together
         let max_anti = c.via.return_vias.inner_radius_m() - ANTIPAD_TO_ROD_M;
-        if max_anti > c.via.barrel_radius_m + 0.05e-3 && c.via.antipad_radius_m > max_anti {
-            c.via.antipad_radius_m = max_anti;
+        if max_anti > c.via.barrel_radius_m + 0.05e-3 {
+            if c.via.antipad_radius_m > max_anti {
+                c.via.antipad_radius_m = max_anti;
+            }
+            if let Some(r_exit) = &mut c.via.exit_antipad_radius_m
+                && *r_exit > max_anti
+            {
+                *r_exit = max_anti;
+            }
         }
         c
     }

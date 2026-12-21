@@ -631,8 +631,12 @@ pub struct ViaConfig {
     pub barrel_radius_m: f64,
     /// Diameter of the round pad where the via meets each microstrip (metres).
     pub pad_diameter_m: f64,
-    /// Radius of the clearance antipad cut in every plane the drill passes (metres).
+    /// Radius of the clearance antipad cut in entry-side ground planes (and all pierced planes
+    /// when `exit_antipad_radius_m` is `None`) (metres).
     pub antipad_radius_m: f64,
+    /// Optional separate antipad radius for exit-side / bottom-stub ground planes (metres).
+    /// When `None`, every pierced ground plane uses `antipad_radius_m`.
+    pub exit_antipad_radius_m: Option<f64>,
     /// Ground vias on a ring round each signal barrel, returning its current between the planes.
     /// Every via has them: without, the current spreads between the planes and is lost there.
     pub return_vias: ReturnViaRing,
@@ -691,6 +695,7 @@ impl ViaConfig {
             barrel_radius_m: 0.2e-3,
             pad_diameter_m: 0.8e-3,
             antipad_radius_m: 0.7e-3,
+            exit_antipad_radius_m: None,
             // The validation case: eight buried vias between the planes, evenly round the barrel
             // (with vias on both axes, where the core probes measure).
             return_vias: ReturnViaRing {
@@ -799,6 +804,7 @@ impl ViaConfig {
             barrel_radius_m: 0.15e-3,
             pad_diameter_m: 0.6e-3,
             antipad_radius_m: 0.5e-3,
+            exit_antipad_radius_m: None,
             return_vias: ReturnViaRing {
                 radius_m: 1.0e-3,
                 via: GroundViaSpec { radius_m: 0.15e-3, shape: ViaShape::Round, span: ViaSpan::Through },
@@ -908,6 +914,7 @@ impl ViaConfig {
             barrel_radius_m: 0.2e-3,
             pad_diameter_m: 0.7e-3,
             antipad_radius_m: 0.65e-3,
+            exit_antipad_radius_m: None,
             // Four buried vias per barrel, spread over its outer arc (the part of its ring
             // outside the other barrel's), the validation case for the twin-lead core.
             return_vias: ReturnViaRing {
@@ -1085,7 +1092,7 @@ impl ViaConfig {
             x_range: (self.port1_x_m() + reach, self.port2_x_m() - reach),
             y_range: (reach, self.board_width_m - reach),
             barrels: self.barrel_centres(),
-            antipad_r: self.antipad_radius_m,
+            antipad_r: self.max_antipad_radius_m(),
             pads: Vec::new(),
             traces: Vec::new(),
             error: None,
@@ -1110,7 +1117,7 @@ impl ViaConfig {
             .iter()
             .flatten()
             .map(|bd| self.backdrill_radius_m(bd))
-            .fold(self.antipad_radius_m, f64::max);
+            .fold(self.max_antipad_radius_m(), f64::max);
         let drilled = self.drill_indices();
         out.pads = (top..=bottom)
             .filter(|&i| {
@@ -1377,7 +1384,7 @@ impl ViaConfig {
     /// via ring, which ground the pour there.
     fn fence_keepout_radius_m(&self) -> f64 {
         let pour_clear = self.pour_pad_reach_m();
-        self.antipad_radius_m
+        self.max_antipad_radius_m()
             .max(pour_clear)
             .max(self.return_vias.outer_radius_m())
     }
@@ -1708,6 +1715,65 @@ impl ViaConfig {
     pub fn has_antipad(&self) -> bool {
         self.drill_indices()
             .is_some_and(|(top, bottom)| (top..=bottom).any(|i| self.stackup.layers[i].is_plane()))
+    }
+
+    /// Whether a pierced ground plane at `plane_idx` belongs to the exit side (closer in `z` to
+    /// the exit signal layer than to the entry signal layer).
+    pub fn is_exit_antipad_plane(&self, plane_idx: usize) -> bool {
+        let (Some(entry_idx), Some(exit_idx)) = (self.entry_signal_idx(), self.exit_signal_idx())
+        else {
+            return false;
+        };
+        let (Some(z_p), Some(z_in), Some(z_out)) = (
+            self.copper_z(plane_idx),
+            self.copper_z(entry_idx),
+            self.copper_z(exit_idx),
+        ) else {
+            return plane_idx > entry_idx && (plane_idx as isize - exit_idx as isize).abs() < (plane_idx as isize - entry_idx as isize).abs();
+        };
+        (z_p - z_out).abs() < (z_p - z_in).abs() - 1e-12
+    }
+
+    /// Whether the drill passes at least one entry-side plane and at least one exit-side plane,
+    /// so splitting `exit_antipad_radius_m` from `antipad_radius_m` is meaningful.
+    pub fn has_exit_antipad(&self) -> bool {
+        let Some((top, bottom)) = self.drill_indices() else {
+            return false;
+        };
+        let mut has_entry = false;
+        let mut has_exit = false;
+        for i in top..=bottom {
+            if self.stackup.layers[i].is_plane() {
+                if self.is_exit_antipad_plane(i) {
+                    has_exit = true;
+                } else {
+                    has_entry = true;
+                }
+            }
+        }
+        has_entry && has_exit
+    }
+
+    /// Antipad radius used on ground plane `plane_idx` (metres).
+    pub fn antipad_radius_at(&self, plane_idx: usize) -> f64 {
+        if let Some(r_exit) = self.exit_antipad_radius_m
+            && self.is_exit_antipad_plane(plane_idx)
+        {
+            r_exit
+        } else {
+            self.antipad_radius_m
+        }
+    }
+
+    /// Effective exit-side antipad radius (falls back to `antipad_radius_m` when linked).
+    pub fn exit_antipad_radius_effective_m(&self) -> f64 {
+        self.exit_antipad_radius_m.unwrap_or(self.antipad_radius_m)
+    }
+
+    /// Largest antipad radius across all pierced planes (used for keepout and clearance checks).
+    pub fn max_antipad_radius_m(&self) -> f64 {
+        self.exit_antipad_radius_m
+            .map_or(self.antipad_radius_m, |r| self.antipad_radius_m.max(r))
     }
 
     /// Indices in `self.stackup.layers` of the drill's top and bottom copper layers.
@@ -2675,6 +2741,16 @@ impl ViaConfig {
         if self.antipad_radius_m <= self.barrel_radius_m {
             return Err("antipad_radius_m must be larger than barrel_radius_m".to_owned());
         }
+        if let Some(r_exit) = self.exit_antipad_radius_m {
+            if !r_exit.is_finite() || r_exit <= 0.0 {
+                return Err(format!(
+                    "exit_antipad_radius_m must be finite and positive (got {r_exit})"
+                ));
+            }
+            if r_exit <= self.barrel_radius_m {
+                return Err("exit_antipad_radius_m must be larger than barrel_radius_m".to_owned());
+            }
+        }
         if 0.5 * self.pad_diameter_m < self.barrel_radius_m {
             return Err("pad_diameter_m must be at least 2 * barrel_radius_m".to_owned());
         }
@@ -2733,7 +2809,7 @@ impl ViaConfig {
 
         let half_p = 0.5 * self.via_pitch_m().unwrap_or(0.0);
         let single_feature_r = self
-            .antipad_radius_m
+            .max_antipad_radius_m()
             .max(0.5 * self.pad_diameter_m)
             .max(self.pour_pad_reach_m())
             .max(self.return_vias.outer_radius_m());
@@ -2974,9 +3050,10 @@ impl ViaConfig {
                 continue;
             }
             let (z0, z1) = cut_z(plane_idx);
+            let r_ap = self.antipad_radius_at(plane_idx);
             for (idx, &(cx, cy)) in barrels.iter().enumerate() {
                 let centre = [cx, cy, 0.5 * (z0 + z1)];
-                let hole = Shape::cylinder(Axis3D::Z, centre, self.antipad_radius_m, z1 - z0);
+                let hole = Shape::cylinder(Axis3D::Z, centre, r_ap, z1 - z0);
                 let id = cut_copper(&mut scene, plane_idx, hole);
                 scene.label(id, format!("antipad_{name}{}", suffix(idx)));
             }
@@ -3356,7 +3433,7 @@ impl ViaConfig {
         let pour_gap = if self.pour_layer_indices().is_empty() { 0.0 } else { self.pour.trace_gap_m };
         // Fine cells out past the clearances and the return vias.
         let cage_r = self
-            .antipad_radius_m
+            .max_antipad_radius_m()
             .max(0.5 * self.pad_diameter_m)
             .max(backdrill_r)
             .max(self.pour_pad_reach_m())
