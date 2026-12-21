@@ -389,7 +389,7 @@ impl eframe::App for WorkbenchApp {
                 render_state,
                 ui,
                 "Failed to initialize PCB Import",
-                |_| Ok(PcbImportPage::new()),
+                |rs| Ok(PcbImportPage::new(rs)),
             ),
             PageId::PhasedArray3d => Self::render_page_slot(
                 &mut self.phased_array_3d_page,

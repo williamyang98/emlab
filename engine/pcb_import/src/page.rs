@@ -22,7 +22,9 @@ use crate::{
     SolvedSliceInspector, TraceProfileResults, analyze_trace_differential,
     analyze_trace_single_ended,
     geometry::{hypot2, sample_arc_points},
-    load_gerber_bundle, solve_slice_for_inspector,
+    load_gerber_bundle,
+    preview3d::{self, BoardPreview3d, CachedPolygon, Mesh3dOptions},
+    solve_slice_for_inspector,
     triangulate::triangulate_ring,
 };
 
@@ -50,16 +52,15 @@ enum TraceMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ViewMode {
+    View2d,
+    View3d,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PlotTab {
     Impedance,
     SParams,
-}
-
-/// Cached triangulation for one polygon feature so 60 fps pan/zoom never re-triangulates.
-#[derive(Clone, Debug, Default)]
-struct TriangulatedPoly {
-    verts: Vec<[f64; 2]>,
-    tris: Vec<[usize; 3]>,
 }
 
 /// Netlist summary row computed once on board load.
@@ -82,13 +83,15 @@ enum HoveredItem {
 pub struct PcbImportPage {
     board: PcbBoard,
     /// Per-layer, per-feature cached polygon triangulation (`Some` for `CopperShape::Polygon`).
-    poly_cache: Vec<Vec<Option<TriangulatedPoly>>>,
+    poly_cache: Vec<Vec<Option<CachedPolygon>>>,
     /// Per-net counts computed once on board load.
     net_stats: BTreeMap<String, NetStats>,
 
     sub_tab: PageSubTab,
     left_tab: InspectorLeftTab,
     plot_tab: PlotTab,
+    view_mode: ViewMode,
+    preview3d: BoardPreview3d,
 
     // Visibility & view toggles
     layer_visible: Vec<bool>,
@@ -133,14 +136,9 @@ pub struct PcbImportPage {
     profiler: SharedProfiler,
 }
 
-impl Default for PcbImportPage {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl PcbImportPage {
-    pub fn new() -> Self {
+    pub fn new(render_state: &egui_wgpu::RenderState) -> Self {
+        preview3d::install(render_state);
         // On native, prefer loading the real KiCad 2L fixture if present; else built-in demo.
         #[cfg(not(target_arch = "wasm32"))]
         let initial = {
@@ -164,6 +162,8 @@ impl PcbImportPage {
             sub_tab: PageSubTab::Inspector,
             left_tab: InspectorLeftTab::Layers,
             plot_tab: PlotTab::Impedance,
+            view_mode: ViewMode::View2d,
+            preview3d: BoardPreview3d::new(),
             show_pth_drills: true,
             show_npth_drills: true,
             show_outline: true,
@@ -225,6 +225,7 @@ impl PcbImportPage {
         self.selected_slice_idx = 0;
         self.selected_stackup_layer = None;
         self.needs_fit = true;
+        self.preview3d.invalidate();
         self.auto_select_nets();
     }
 
@@ -521,9 +522,11 @@ impl PcbImportPage {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("All").clicked() {
                     self.layer_visible.fill(true);
+                    self.preview3d.invalidate();
                 }
                 if ui.small_button("None").clicked() {
                     self.layer_visible.fill(false);
+                    self.preview3d.invalidate();
                 }
             });
         });
@@ -549,7 +552,9 @@ impl PcbImportPage {
 
             if let Some(v) = self.layer_visible.get_mut(idx) {
                 ui.horizontal(|ui| {
-                    ui.checkbox(v, "");
+                    if ui.checkbox(v, "").changed() {
+                        self.preview3d.invalidate();
+                    }
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
                     ui.painter().rect_filled(rect, 2.0, layer_color(idx));
                     ui.strong(&layer.name);
@@ -570,6 +575,7 @@ impl PcbImportPage {
             for (i, v) in self.layer_visible.iter_mut().enumerate() {
                 *v = i == s;
             }
+            self.preview3d.invalidate();
         }
 
         ui.add_space(6.0);
@@ -579,10 +585,22 @@ impl PcbImportPage {
 
         let pth_count = self.board.drills.iter().filter(|d| d.plated).count();
         let npth_count = self.board.drills.len() - pth_count;
-        ui.checkbox(&mut self.show_pth_drills, format!("PTH Drills / Vias ({pth_count})"));
-        ui.checkbox(&mut self.show_npth_drills, format!("NPTH Holes ({npth_count})"));
+        if ui
+            .checkbox(&mut self.show_pth_drills, format!("PTH Drills / Vias ({pth_count})"))
+            .changed()
+        {
+            self.preview3d.invalidate();
+        }
+        if ui
+            .checkbox(&mut self.show_npth_drills, format!("NPTH Holes ({npth_count})"))
+            .changed()
+        {
+            self.preview3d.invalidate();
+        }
         ui.checkbox(&mut self.show_outline, "Board Outline (Edge.Cuts)");
-        ui.checkbox(&mut self.fill_pours, "Fill Copper Pours");
+        if ui.checkbox(&mut self.fill_pours, "Fill Copper Pours").changed() {
+            self.preview3d.invalidate();
+        }
         ui.checkbox(&mut self.show_pad_labels, "Component Pad Labels (J1:2)");
         ui.checkbox(&mut self.flip_bottom, "Flip View (Bottom Side)");
 
@@ -609,6 +627,7 @@ impl PcbImportPage {
                 .clicked()
             {
                 self.highlighted_net = None;
+                self.preview3d.invalidate();
             }
         });
         ui.add_space(4.0);
@@ -634,6 +653,7 @@ impl PcbImportPage {
             } else {
                 self.highlighted_net = Some(net);
             }
+            self.preview3d.invalidate();
         }
     }
 
@@ -643,12 +663,15 @@ impl PcbImportPage {
             ui.label(format!("{:.3} mm", self.board.stackup.total_thickness_m() * 1e3));
         });
         ui.add_space(4.0);
-        compact_stackup_list_ui(
+        let stack_resp = compact_stackup_list_ui(
             ui,
             &mut self.board.stackup,
             &mut self.selected_stackup_layer,
             None,
         );
+        if stack_resp.changed {
+            self.preview3d.invalidate();
+        }
         ui.add_space(6.0);
         ui.separator();
         ui.strong("Layer Properties");
@@ -1090,35 +1113,96 @@ impl PcbImportPage {
 
     fn board_canvas_ui(&mut self, ui: &mut egui::Ui, size: Vec2, show_solver_overlay: bool) {
         ui.horizontal(|ui| {
-            let side = if self.flip_bottom { "Bottom View" } else { "Top View" };
+            if !show_solver_overlay {
+                ui.selectable_value(&mut self.view_mode, ViewMode::View2d, "2D");
+                ui.selectable_value(&mut self.view_mode, ViewMode::View3d, "3D");
+                ui.separator();
+            }
+            let side = if !show_solver_overlay && self.view_mode == ViewMode::View3d {
+                "3D View"
+            } else if self.flip_bottom {
+                "Bottom View"
+            } else {
+                "Top View"
+            };
             ui.strong(format!("{} — {side}", self.board.name));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("Fit").clicked() {
-                    self.needs_fit = true;
-                }
-                if ui
-                    .small_button(if self.flip_bottom { "Top" } else { "Flip" })
-                    .on_hover_text("Flip board between Top and Bottom view")
-                    .clicked()
-                {
-                    self.flip_bottom = !self.flip_bottom;
-                }
-                if show_solver_overlay
-                    && let Some(res) = &self.results
-                    && let Some(s) = res.samples.get(self.selected_slice_idx)
-                {
-                    if ui.small_button("Inspect 2D Slice →").clicked() {
-                        self.sub_tab = PageSubTab::Slice2d;
+                if !show_solver_overlay && self.view_mode == ViewMode::View3d {
+                    if ui.small_button("Side").clicked() {
+                        self.preview3d.set_side();
                     }
-                    ui.weak(format!(
-                        "Slice #{}: s={:.2} mm, Z={:.1} Ω",
-                        self.selected_slice_idx + 1,
-                        s.distance_m * 1e3,
-                        s.primary_z_ohms()
-                    ));
+                    if ui.small_button("Front").clicked() {
+                        self.preview3d.set_front();
+                    }
+                    if ui.small_button("Top").clicked() {
+                        self.preview3d.set_top();
+                    }
+                    if ui.small_button("Iso").clicked() {
+                        self.preview3d.set_iso();
+                    }
+                    ui.separator();
+                    let mut z_scale = self.preview3d.z_scale;
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut z_scale)
+                                .prefix("Z×")
+                                .speed(0.1)
+                                .range(1.0..=20.0),
+                        )
+                        .changed()
+                    {
+                        self.preview3d.z_scale = z_scale;
+                        self.preview3d.invalidate();
+                    }
+                } else {
+                    if ui.small_button("Fit").clicked() {
+                        self.needs_fit = true;
+                    }
+                    if ui
+                        .small_button(if self.flip_bottom { "Top" } else { "Flip" })
+                        .on_hover_text("Flip board between Top and Bottom view")
+                        .clicked()
+                    {
+                        self.flip_bottom = !self.flip_bottom;
+                    }
+                    if show_solver_overlay
+                        && let Some(res) = &self.results
+                        && let Some(s) = res.samples.get(self.selected_slice_idx)
+                    {
+                        if ui.small_button("Inspect 2D Slice →").clicked() {
+                            self.sub_tab = PageSubTab::Slice2d;
+                        }
+                        ui.weak(format!(
+                            "Slice #{}: s={:.2} mm, Z={:.1} Ω",
+                            self.selected_slice_idx + 1,
+                            s.distance_m * 1e3,
+                            s.primary_z_ohms()
+                        ));
+                    }
                 }
             });
         });
+
+        if !show_solver_overlay && self.view_mode == ViewMode::View3d {
+            self.cursor_board_m = None;
+            self.hovered_item = None;
+            let opts = Mesh3dOptions {
+                layer_visible: &self.layer_visible,
+                show_pth_drills: self.show_pth_drills,
+                show_npth_drills: self.show_npth_drills,
+                fill_pours: self.fill_pours,
+                highlighted_net: self.highlighted_net.as_deref(),
+                z_scale: self.preview3d.z_scale,
+            };
+            self.preview3d.ui(
+                ui,
+                Vec2::new(size.x.max(200.0), (size.y - 24.0).max(160.0)),
+                &self.board,
+                &self.poly_cache,
+                &opts,
+            );
+            return;
+        }
 
         let (rect, resp) = ui.allocate_exact_size(
             Vec2::new(size.x.max(200.0), (size.y - 24.0).max(160.0)),
@@ -1373,6 +1457,7 @@ impl PcbImportPage {
                 } else {
                     self.highlighted_net = clicked_net;
                 }
+                self.preview3d.invalidate();
             }
         }
     }
@@ -1589,7 +1674,7 @@ impl PcbImportPage {
     }
 }
 
-fn build_poly_cache(board: &PcbBoard) -> Vec<Vec<Option<TriangulatedPoly>>> {
+fn build_poly_cache(board: &PcbBoard) -> Vec<Vec<Option<CachedPolygon>>> {
     board
         .layers
         .iter()
@@ -1600,7 +1685,7 @@ fn build_poly_cache(board: &PcbBoard) -> Vec<Vec<Option<TriangulatedPoly>>> {
                 .map(|f| match &f.shape {
                     CopperShape::Polygon { outer, .. } => {
                         let (verts, tris) = triangulate_ring(outer);
-                        Some(TriangulatedPoly { verts, tris })
+                        Some(CachedPolygon { verts, tris })
                     }
                     _ => None,
                 })
@@ -1700,7 +1785,7 @@ fn draw_copper_shape(
     painter: &egui::Painter,
     shape: &CopperShape,
     role: FeatureRole,
-    cached_poly: Option<&TriangulatedPoly>,
+    cached_poly: Option<&CachedPolygon>,
     fill_pours: bool,
     color: Color32,
     scale: f64,

@@ -19,6 +19,8 @@ pub mod triangulate;
 
 #[cfg(feature = "ui")]
 pub mod page;
+#[cfg(feature = "ui")]
+pub mod preview3d;
 
 pub use board::{CopperLayer, DrillHole, PcbBoard, PortSpec, SourceFileInfo};
 pub use connectivity::infer_missing_nets;

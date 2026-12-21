@@ -7,17 +7,24 @@ description = "Canonical 2D-vector PCB board IR, manifest I/O, trace-path extrac
 [features]
 default = []
 ui = [
+    "dep:bytemuck",
+    "dep:cgmath",
     "dep:egui",
     "dep:egui_plot",
+    "dep:egui-wgpu",
     "dep:electrostatic_2d_ui",
     "dep:rfd",
     "dep:visualiser_ui",
+    "dep:wgpu",
     "pcb_stackup/ui",
 ]
 
 [dependencies]
+bytemuck = { workspace = true, optional = true }
+cgmath = { workspace = true, optional = true }
 egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
 egui_plot = { workspace = true, optional = true }
+egui-wgpu = { workspace = true, optional = true }
 electrostatic_2d = { path = "../electrostatic_2d" }
 electrostatic_2d_ui = { path = "../electrostatic_2d_ui", optional = true }
 pcb_stackup = { path = "../pcb_stackup" }
@@ -29,6 +36,7 @@ thiserror = { workspace = true }
 via_25d = { path = "../via_25d" }
 via_design = { path = "../via_design" }
 visualiser_ui = { path = "../visualiser_ui", optional = true }
+wgpu = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen-futures = { workspace = true }
