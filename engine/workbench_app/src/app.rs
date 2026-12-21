@@ -133,12 +133,21 @@ pub fn wgpu_configuration() -> WgpuConfiguration {
     }
     create_new.power_preference =
         wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance);
-    create_new.device_descriptor = Arc::new(|adapter| wgpu::DeviceDescriptor {
-        label: Some("ec_fdtd_workbench_app_device"),
-        required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
-        // GPU pass timing for the profiler, where the adapter has it.
-        required_features: adapter.features() & gpu_common::profiler::OPTIONAL_FEATURES,
-        ..Default::default()
+    create_new.device_descriptor = Arc::new(|adapter| {
+        let supported = adapter.limits();
+        let mut required_limits = wgpu::Limits::default().using_resolution(supported.clone());
+        // Unlock the adapter's real buffer / storage-binding limits so large FDTD grids
+        // (e.g. coax_via 25 µm, ~141 MB packed field buffers) fit without hitting the 128 MiB default.
+        required_limits.max_buffer_size = supported.max_buffer_size;
+        required_limits.max_storage_buffer_binding_size =
+            supported.max_storage_buffer_binding_size;
+        wgpu::DeviceDescriptor {
+            label: Some("ec_fdtd_workbench_app_device"),
+            required_limits,
+            // GPU pass timing for the profiler, where the adapter has it.
+            required_features: adapter.features() & gpu_common::profiler::OPTIONAL_FEATURES,
+            ..Default::default()
+        }
     });
 
     WgpuConfiguration {
