@@ -24,6 +24,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/rf_math` | Textbook line, via and antenna formulas, TDR, S-parameters, FFT, and the parametric search (`ParamSearch`) |
 | `engine/ec_fdtd_3d` | The solver: `ContinuousScene` → `Mesher` → `DiscreteScene` → GPU `Simulation` |
 | `engine/electrostatic_2d` | The 2D electrostatic solver, on the CPU, with a background worker for native and WASM |
+| `engine/electrostatic_2d_scenarios` | The 2D electrostatic validation and scaling scenarios |
 | `engine/transmission_line_3d` | Design: traces and differential pairs, in 3D |
 | `engine/via_3d` | Design: vias between microstrips, in 3D, with the TDR optimiser |
 | `engine/phased_array_3d` | Design: 1D and 2D patch arrays, in 3D |
@@ -37,6 +38,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/visualiser_ui` | What the 3D pages share: layout, 3D scene, geometry inspector, mesher settings and shaders (`VisualiserUi`) |
 | `engine/electrostatic_2d_ui` | What the 2D pages share: layout, viewport, inspector, mesher settings and form widgets (`Workbench2dUi`) |
 | `engine/search_ui` | The Parameter Search tab that the design pages share (`SearchPanel`) |
+| `engine/page_tests_2d` | Workbench page that runs the 2D electrostatic validation scenarios |
 | `engine/page_tests_3d` | Workbench page that runs the 3D EC-FDTD validation scenarios |
 | `engine/page_remote` | Workbench page (`RemoteViewer`) for live externally-driven simulations |
 | `engine/workbench_app` | Desktop and browser app hosting the workbench pages |

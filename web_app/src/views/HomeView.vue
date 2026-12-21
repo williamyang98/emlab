@@ -32,6 +32,23 @@ const docsUrl = computed(() => `${import.meta.env.BASE_URL}docs/`);
       </RouterLink>
 
       <RouterLink
+        to="/app/tests-2d"
+        class="card border border-base-300 bg-base-200 transition hover:border-primary"
+      >
+        <div class="card-body">
+          <h2 class="card-title">Validation Tests 2D Workbench</h2>
+          <p class="text-sm text-base-content/75">
+            Run the 2D electrostatic validation and scaling scenarios (parallel plate, coax,
+            transmission lines, via cross-sections, and coupled buses) with live potential &amp;
+            E-field inspection.
+          </p>
+          <div class="card-actions justify-end pt-2">
+            <span class="btn btn-outline btn-sm">Open Tests 2D</span>
+          </div>
+        </div>
+      </RouterLink>
+
+      <RouterLink
         to="/app/phased-array-3d"
         class="card border border-base-300 bg-base-200 transition hover:border-primary"
       >

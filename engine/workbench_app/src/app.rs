@@ -4,6 +4,8 @@ use std::sync::{Arc, Mutex};
 
 use ec_fdtd_scenarios::ScenarioId;
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+use electrostatic_2d_scenarios::Scenario2dId;
+use page_tests_2d::Tests2dPage;
 use page_tests_3d::Tests3dPage;
 use phased_array_3d::PhasedArray3dPage;
 use single_ended_via_side_2d::SingleEndedVia2dPage;
@@ -20,6 +22,7 @@ use visualiser_ui::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageId {
     Tests3d,
+    Tests2d,
     PhasedArray3d,
     SingleEndedViaSide2d,
     ViaTop2d,
@@ -31,6 +34,7 @@ pub enum PageId {
 impl PageId {
     pub const ALL: &'static [PageId] = &[
         PageId::Tests3d,
+        PageId::Tests2d,
         PageId::PhasedArray3d,
         PageId::SingleEndedViaSide2d,
         PageId::ViaTop2d,
@@ -43,6 +47,7 @@ impl PageId {
         match slug {
             // "tests" was its name before: keep old links working.
             "tests-3d" | "tests" => Some(Self::Tests3d),
+            "tests-2d" => Some(Self::Tests2d),
             // "phased-array-2d" was its name before: keep old links working.
             "phased-array-3d" | "phased-array-2d" => Some(Self::PhasedArray3d),
             "single-ended-via-side-2d" => Some(Self::SingleEndedViaSide2d),
@@ -57,6 +62,7 @@ impl PageId {
     pub fn slug(self) -> &'static str {
         match self {
             Self::Tests3d => "tests-3d",
+            Self::Tests2d => "tests-2d",
             Self::PhasedArray3d => "phased-array-3d",
             Self::SingleEndedViaSide2d => "single-ended-via-side-2d",
             Self::ViaTop2d => "via-top-2d",
@@ -69,6 +75,7 @@ impl PageId {
     pub fn title(self) -> &'static str {
         match self {
             Self::Tests3d => "Tests 3D",
+            Self::Tests2d => "Tests 2D",
             Self::PhasedArray3d => "Phased Array 3D",
             Self::SingleEndedViaSide2d => "Via Side 2D",
             Self::ViaTop2d => "Via Top 2D",
@@ -81,6 +88,7 @@ impl PageId {
     pub fn icon(self) -> MaterialIcon {
         match self {
             Self::Tests3d => icons::ICON_SCIENCE,
+            Self::Tests2d => icons::ICON_SCIENCE,
             Self::PhasedArray3d => icons::ICON_SETTINGS_INPUT_ANTENNA,
             Self::SingleEndedViaSide2d => icons::ICON_LAYERS,
             Self::ViaTop2d => icons::ICON_ADJUST,
@@ -162,6 +170,16 @@ impl HostedPage for Tests3dPage {
     }
 }
 
+impl HostedPage for Tests2dPage {
+    fn set_profiler(&mut self, profiler: SharedProfiler) {
+        self.set_profiler(profiler);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _render_state: Option<&eframe::egui_wgpu::RenderState>) {
+        self.ui(ui);
+    }
+}
+
 impl HostedPage for PhasedArray3dPage {
     fn set_profiler(&mut self, profiler: SharedProfiler) {
         self.set_profiler(profiler);
@@ -228,6 +246,7 @@ pub struct WorkbenchApp {
     route_handle: RouteHandle,
     show_native_tabs: bool,
     tests_3d_page: Option<Result<Tests3dPage, String>>,
+    tests_2d_page: Option<Result<Tests2dPage, String>>,
     phased_array_3d_page: Option<Result<PhasedArray3dPage, String>>,
     single_ended_via_side_2d_page: Option<Result<SingleEndedVia2dPage, String>>,
     via_top_2d_page: Option<Result<ViaTop2dPage, String>>,
@@ -246,6 +265,7 @@ impl WorkbenchApp {
             route_handle,
             show_native_tabs,
             tests_3d_page: None,
+            tests_2d_page: None,
             phased_array_3d_page: None,
             single_ended_via_side_2d_page: None,
             via_top_2d_page: None,
@@ -345,6 +365,14 @@ impl eframe::App for WorkbenchApp {
                 ui,
                 "Failed to initialize Tests 3D Workbench",
                 |rs| Tests3dPage::new(rs, ScenarioId::Microstrip50OhmFr4),
+            ),
+            PageId::Tests2d => Self::render_page_slot(
+                &mut self.tests_2d_page,
+                &self.profiler,
+                render_state,
+                ui,
+                "Failed to initialize Tests 2D Workbench",
+                |_| Ok(Tests2dPage::new(Scenario2dId::LineMicrostripSingle)),
             ),
             PageId::PhasedArray3d => Self::render_page_slot(
                 &mut self.phased_array_3d_page,

@@ -1,0 +1,14 @@
+[package]
+name = "page_tests_2d"
+version = "0.1.0"
+edition = "2024"
+description = "Interactive 2D electrostatic validation tests page for Impedance Lab workbench"
+
+[dependencies]
+egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
+# workspace crates
+electrostatic_2d = { path = "../electrostatic_2d" }
+electrostatic_2d_scenarios = { path = "../electrostatic_2d_scenarios" }
+electrostatic_2d_ui = { path = "../electrostatic_2d_ui" }
+sim_report = { path = "../sim_report" }
+visualiser_ui = { path = "../visualiser_ui" }
