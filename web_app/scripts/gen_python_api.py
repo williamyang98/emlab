@@ -202,9 +202,13 @@ class Writer:
             if isinstance(node, (ast.AnnAssign, ast.Assign)) and not is_alias(node):
                 kind = node.annotation if isinstance(node, ast.AnnAssign) else None
                 values.append(f"| `{name}` | {self.annotation(kind, module.name)} |")
+        class_anchors = {
+            name.lower() for name, node in module.names.items() if isinstance(node, ast.ClassDef)
+        }
         for name, node in module.names.items():
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                out += [f"## {name} {{#{name}}}", *self.function(node, module.name)]
+                anchor = f"fn-{name.lower()}" if name.lower() in class_anchors else name.lower()
+                out += [f"## {name} {{#{anchor}}}", *self.function(node, module.name)]
         for name, node in module.names.items():
             if isinstance(node, ast.ClassDef):
                 out += self.klass(node, module.name)

@@ -1,16 +1,28 @@
-# Benchmarking the scenarios
+# Benchmarking
 
-`bench_scenarios` (in `engine/bench_scenarios`) runs the RF validation scenarios, checks that
-each still passes, and reports how long it took and where its GPU time went. It writes a Markdown
-summary meant to be read by people and by agents, a JSON file for scripts, and optionally a Chrome
-trace per scenario for [Perfetto](https://ui.perfetto.dev). Every run is kept and indexed, so
-later runs can be compared against it.
+Two release-mode benchmark harnesses track solver and renderer performance over time, sharing
+history, tagging, baseline diffing, call-tree, and memory-tracking plumbing via `bench_common`
+(`engine/bench_common`):
 
-Always build it with `--release`: debug timings say little about release performance.
+- **`bench_scenarios`** (`engine/bench_scenarios`) runs the 3D EC-FDTD (`ec_fdtd_scenarios`) and
+  2D electrostatic (`electrostatic_2d_scenarios`) validation scenarios, checks that each still passes,
+  and reports wall/GPU/CPU time and memory.
+- **`bench_render`** (`engine/bench_render`) benchmarks headless 3D `visualiser_ui` render layers
+  (`CsgGeomLayer` and `YeeGridLayer`) with wall and GPU frame times.
+
+Both write a Markdown summary meant to be read by people and by agents, a JSON file for scripts,
+and (for `bench_scenarios`) an optional Chrome trace per scenario for
+[Perfetto](https://ui.perfetto.dev). Every run is kept and indexed, so later runs can be compared
+against it.
+
+Always build with `--release`: debug timings say little about release performance.
 
 ```sh
-cargo run -p bench_scenarios --release                      # every scenario, once
+cargo run -p bench_scenarios --release                           # every 3D scenario, once
+cargo run -p bench_scenarios --release -- --solver 2d            # every 2D electrostatic scenario (CPU-only)
+cargo run -p bench_scenarios --release -- --solver all           # both 3D and 2D scenarios
 cargo run -p bench_scenarios --release -- -s antenna/patch_10ghz
+cargo run -p bench_render --release                              # all 3D render layer cases
 cargo run -p bench_scenarios --release -- --help
 ```
 
@@ -33,11 +45,17 @@ Every scenario has a slug, `<namespace>/<case>`, such as `microstrip/fr4_50ohm`.
 
 | flag | selects |
 |---|---|
-| none | every scenario |
+| none | every 3D scenario (`--solver 3d` is the default) |
+| `--solver 2d` | every 2D electrostatic scenario (CPU-only; never initialises a GPU) |
+| `--solver all` | every 3D and 2D scenario |
 | `-n microstrip coax_via` | every scenario in those namespaces |
 | `-s microstrip/fr4_50ohm` | that scenario |
 | `-s coax_via/cells_*` | every slug starting with `coax_via/cells_` |
 | `--list` | prints every scenario, its label and its stop rule, and exits |
+
+For 2D electrostatic scenarios (`--solver 2d`), the summary prints a dedicated 2D table with
+`DOFs`, `mesh`, `solve`, `total`, `CPU peak`, and `vs baseline`, plus the CPU call tree and memory
+breakdown per scenario. Because 2D runs are CPU-only, they work on headless machines without a GPU.
 
 Each scenario runs until its **stop rule** says stop, the same rule its validation test uses: the
 pulse-driven lines and antennas run until their energy has decayed (in simulated time, so the same
@@ -297,6 +315,23 @@ An agent or a person optimising the patch antenna:
 
 For an agent, `--format json` or the run folder's `summary.md` are the inputs; the digest is
 already pre-computed, so there is no need to read the trace except to answer a specific question.
+
+## Benchmarking 3D render layers (`bench_render`)
+
+`bench_render` (`engine/bench_render`) renders representative RF scenes offscreen through
+`CsgGeomLayer` (`csg/*`) and `YeeGridLayer` (`yee/*`) at a fixed viewport size (`1280×720` by
+default), orbiting the camera each frame after a short warm-up. It reports setup time, wall
+ms/frame, GPU pass ms/frame (mean and p95 via `gpu_common::profiler::begin_render_pass`), FPS,
+and GPU memory, and keeps its own history in `target/bench_render/` (or `--dir` / `BENCH_RENDER_DIR`).
+
+```sh
+cargo run -p bench_render --release                                       # all cases
+cargo run -p bench_render --release -- -n csg --frames 120 --tag before   # only CSG cases
+cargo run -p bench_render --release -- -s csg/via_4layer_fence --width 1920 --height 1080
+cargo run -p bench_render --release -- diff before after
+cargo run -p bench_render --release -- runs
+cargo run -p bench_render --release -- prune --keep 20
+```
 
 ## Adding a scenario
 
