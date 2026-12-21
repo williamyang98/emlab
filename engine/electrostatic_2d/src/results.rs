@@ -20,6 +20,7 @@ pub struct SceneSolver {
 impl SceneSolver {
     /// Builds and factorises the sparse system for `scene`.
     pub fn new(scene: DiscreteScene2d) -> Result<Self, ElectrostaticError> {
+        scope::scope!("SceneSolver::new");
         let problem = scene.to_problem(&[])?;
         let factorized = FactorizedSolver::new(problem)?;
         Ok(Self { scene, factorized })
@@ -70,6 +71,7 @@ impl SceneSolver {
         &self,
         reference: Option<NetId>,
     ) -> Result<CapacitanceMatrix, ElectrostaticError> {
+        scope::scope!("SceneSolver::capacitance_matrix");
         if let Some(r) = reference
             && r.index() >= self.scene.num_nets()
         {
@@ -240,6 +242,7 @@ pub fn solve_tem(
     discrete: &DiscreteScene2d,
     reference: NetId,
 ) -> Result<TemParameters, ElectrostaticError> {
+    scope::scope!("solve_tem");
     if discrete.coord_system() != CoordSystem2d::Cartesian {
         return Err(ElectrostaticError::InvalidScene(
             "solve_tem requires a Cartesian 2D scene".to_owned(),

@@ -975,6 +975,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "electrostatic_2d_scenarios"
+version = "0.1.0"
+dependencies = [
+ "electrostatic_2d",
+ "rf_math",
+ "scope",
+ "sim_report",
+ "single_ended_via_side_2d",
+ "transmission_line_2d",
+ "via_top_2d",
+]
+
+[[package]]
 name = "electrostatic_2d_ui"
 version = "0.1.0"
 dependencies = [

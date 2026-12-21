@@ -19,11 +19,17 @@ impl FactorizedSolver {
     /// Validates `problem`, assembles the sparse system matrix $A$, and computes its Cholesky
     /// factorisation.
     pub fn new(problem: Problem2d) -> Result<Self, ElectrostaticError> {
+        scope::scope!("FactorizedSolver::new");
         problem.validate()?;
-        let a = assemble_matrix(&problem)?;
-        let cholesky = a
-            .sp_cholesky(Side::Lower)
-            .map_err(|e| ElectrostaticError::Factorisation(format!("{e:?}")))?;
+        let a = {
+            scope::scope!("assemble_matrix");
+            assemble_matrix(&problem)?
+        };
+        let cholesky = {
+            scope::scope!("sp_cholesky");
+            a.sp_cholesky(Side::Lower)
+                .map_err(|e| ElectrostaticError::Factorisation(format!("{e:?}")))?
+        };
         Ok(Self { problem, cholesky })
     }
 
@@ -36,8 +42,12 @@ impl FactorizedSolver {
     /// Solves $A\mathbf{v} = \mathbf{b}$ using the forcing potentials stored in the factorised
     /// [`Problem2d`].
     pub fn solve(&self) -> Solution2d {
+        scope::scope!("FactorizedSolver::solve");
         let rhs = assemble_rhs(&self.problem);
-        let x = self.cholesky.solve(&rhs);
+        let x = {
+            scope::scope!("cholesky_solve");
+            self.cholesky.solve(&rhs)
+        };
         let m = self.problem.grid().num_nodes();
         let voltage = (0..m).map(|row| x[(row, 0)]).collect();
         Solution2d::new(self.problem.clone(), voltage)
@@ -49,6 +59,7 @@ impl FactorizedSolver {
         &self,
         forcing: &[Option<f64>],
     ) -> Result<Solution2d, ElectrostaticError> {
+        scope::scope!("FactorizedSolver::solve_with_forcing");
         let grid = self.problem.grid();
         let m = grid.num_nodes();
         if forcing.len() != m {
@@ -77,7 +88,10 @@ impl FactorizedSolver {
         }
 
         let rhs = assemble_rhs(&updated);
-        let x = self.cholesky.solve(&rhs);
+        let x = {
+            scope::scope!("cholesky_solve");
+            self.cholesky.solve(&rhs)
+        };
         let voltage = (0..m).map(|row| x[(row, 0)]).collect();
         Ok(Solution2d::new(updated, voltage))
     }

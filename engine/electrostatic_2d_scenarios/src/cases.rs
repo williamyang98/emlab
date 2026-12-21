@@ -1,0 +1,645 @@
+//! Implementations of all built-in 2D electrostatic validation & scaling scenarios.
+
+use std::f64::consts::PI;
+
+use electrostatic_2d::{
+    Aabb2d, ContinuousScene2d, CoordSystem2d, EPSILON_0, Material2d, Mesher2d, OuterBoundary,
+    ProfiledSolveOutput, Shape2d, Solve2d, SolveJob, SolveOutput, TemResults2d,
+};
+use rf_math::ETA_0_SI;
+use sim_report::{InfoRow, MetricCheck, Report};
+use single_ended_via_side_2d::SingleEndedVia2dConfig;
+use transmission_line_2d::{LinePreset, TransmissionLine2dConfig};
+use via_top_2d::{ViaTop2dConfig, ViaTopAnalytics2d};
+
+use crate::{BuiltScenario2d, Scenario2dId, Scenario2dRun};
+
+const DIEL_COLOR: [f32; 4] = [0.24, 0.56, 0.38, 1.0];
+const PTFE_COLOR: [f32; 4] = [0.85, 0.88, 0.92, 1.0];
+
+pub(crate) fn build(id: Scenario2dId) -> Result<BuiltScenario2d, String> {
+    match id {
+        Scenario2dId::AnalyticalParallelPlate => build_parallel_plate(id),
+        Scenario2dId::AnalyticalCoaxCartesian => build_coax_cartesian(id, 40e-6),
+        Scenario2dId::AnalyticalCoaxCylindrical => build_coax_cylindrical(id),
+        Scenario2dId::LineMicrostripSingle => build_line_preset(id, LinePreset::MicrostripSingle),
+        Scenario2dId::LineMicrostripDiff => {
+            build_line_preset(id, LinePreset::MicrostripDifferential)
+        }
+        Scenario2dId::LineStriplineSingle => build_line_preset(id, LinePreset::StriplineSingle),
+        Scenario2dId::LineStriplineDiff => build_line_preset(id, LinePreset::StriplineDifferential),
+        Scenario2dId::LineMicrostripCpw => {
+            build_line_preset(id, LinePreset::MicrostripCoplanarSingle)
+        }
+        Scenario2dId::LineStriplineBroadside => {
+            build_line_preset(id, LinePreset::StriplineBroadsidePair)
+        }
+        Scenario2dId::ViaTopSingleCage => {
+            build_via_top(id, ViaTop2dConfig::single_ended_cage_50ohm_fr4())
+        }
+        Scenario2dId::ViaTopDiffCage => {
+            build_via_top(id, ViaTop2dConfig::diff_coax_cage_100ohm_fr4())
+        }
+        Scenario2dId::ViaTopSingleAntipad => {
+            build_via_top(id, ViaTop2dConfig::single_ended_antipad_50ohm_fr4())
+        }
+        Scenario2dId::ViaTopDiffAntipad => {
+            build_via_top(id, ViaTop2dConfig::diff_antipad_100ohm_fr4())
+        }
+        Scenario2dId::ViaSide3LayerFr4 => {
+            build_via_side(id, SingleEndedVia2dConfig::standard_3layer_fr4())
+        }
+        Scenario2dId::ViaSide4LayerFr4 => {
+            build_via_side(id, SingleEndedVia2dConfig::standard_4layer_fr4())
+        }
+        Scenario2dId::ScalingCoaxCoarse => build_coax_cartesian(id, 60e-6),
+        Scenario2dId::ScalingCoaxMedium => build_coax_cartesian(id, 25e-6),
+        Scenario2dId::ScalingCoaxFine => build_coax_cartesian(id, 12e-6),
+        Scenario2dId::ScalingCoupledBus8 => build_coupled_bus_8(id),
+    }
+}
+
+fn rel_err_check(
+    name: &str,
+    measured: f64,
+    expected: f64,
+    unit: &str,
+    tol_pct: f64,
+) -> MetricCheck {
+    let err_pct = 100.0 * (measured - expected).abs() / expected.abs().max(1e-30);
+    let passed = measured.is_finite() && err_pct <= tol_pct;
+    MetricCheck::evaluated(
+        name,
+        format!("{measured:.3} {unit}"),
+        format!("{expected:.3} {unit} (±{tol_pct:.1}%)"),
+        format!("{err_pct:.2}%"),
+        passed,
+    )
+}
+
+fn grid_info(discrete: &electrostatic_2d::DiscreteScene2d) -> Vec<InfoRow> {
+    let g = discrete.grid();
+    let coord = match discrete.coord_system() {
+        CoordSystem2d::Cartesian => "Cartesian (x, y)",
+        CoordSystem2d::Cylindrical => "Cylindrical (r, z)",
+    };
+    vec![
+        InfoRow::new("Coordinates", coord),
+        InfoRow::new("Grid cells", format!("{} × {}", g.nx(), g.ny())),
+        InfoRow::new("Nodes (DOF)", format!("{}", g.num_nodes())),
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// Analytical scenarios
+// ---------------------------------------------------------------------------
+
+fn build_parallel_plate(id: Scenario2dId) -> Result<BuiltScenario2d, String> {
+    let width = 20.0e-3;
+    let gap = 2.0e-3;
+    let eps_r = 4.0_f64;
+
+    let mut scene = ContinuousScene2d::cartesian();
+    let gnd = scene.add_net("gnd");
+    let sig = scene.add_net("sig");
+    scene.add_dielectric(
+        Material2d::dielectric("diel", eps_r, DIEL_COLOR),
+        Shape2d::rect([0.0, 0.0], [width, gap]),
+    );
+    scene.add_conductor(gnd, Shape2d::segment([0.0, 0.0], [width, 0.0]));
+    scene.add_conductor(sig, Shape2d::segment([0.0, gap], [width, gap]));
+
+    let mesher = Mesher2d::new()
+        .max_cell(0.2e-3)
+        .outer_boundary(OuterBoundary::Neumann);
+    let (discrete, mesh) = mesher.mesh(&scene).map_err(|e| e.to_string())?;
+    let expected_c_pf_m = 1e12 * EPSILON_0 * eps_r * width / gap;
+
+    let solve_discrete = discrete.clone();
+    let solve_scene = scene.clone();
+    let solve_mesh = mesh.clone();
+    let job = SolveJob::SolveNets {
+        scene: discrete.clone(),
+        excitations: vec![vec![(sig, 1.0)]],
+    };
+    let solve = Solve2d::new(vec![job], move |outputs| {
+        let Ok([ProfiledSolveOutput { output: SolveOutput::Solutions(mut sols), profile }]) =
+            <[_; 1]>::try_from(outputs)
+        else {
+            return Err("unexpected solver output".to_owned());
+        };
+        let sol = sols.pop().ok_or("missing solution")?;
+        let c_pf_m = 1e12 * sol.conductor_charge(solve_discrete.net_nodes(sig).iter().copied());
+        let check = rel_err_check("Capacitance C'", c_pf_m, expected_c_pf_m, "pF/m", 0.5);
+        let mut report = Report {
+            summary: format!("C' = {c_pf_m:.2} pF/m (theory {expected_c_pf_m:.2} pF/m)"),
+            info: grid_info(&solve_discrete),
+            metrics: vec![check],
+            ..Default::default()
+        };
+        report.info.push(InfoRow::new("Formula", "ε₀ εᵣ W / d"));
+        Ok(Scenario2dRun {
+            id,
+            scene: solve_scene,
+            discrete: solve_discrete,
+            mesh: solve_mesh,
+            solutions: vec![("Signal (+1 V)".to_owned(), sol)],
+            profiles: vec![profile],
+            report,
+        })
+    });
+
+    Ok(BuiltScenario2d {
+        id,
+        scene,
+        discrete,
+        mesh,
+        solve,
+    })
+}
+
+fn build_coax_cartesian(id: Scenario2dId, resolution_m: f64) -> Result<BuiltScenario2d, String> {
+    let a = 0.5e-3;
+    let b = 1.8e-3;
+    let eps_r = 2.25_f64;
+    let half = b + 0.3e-3;
+
+    let mut scene = ContinuousScene2d::cartesian();
+    let gnd = scene.add_net("gnd");
+    let sig = scene.add_net("sig");
+
+    scene.add_dielectric(
+        Material2d::dielectric("ptfe", eps_r, PTFE_COLOR),
+        Shape2d::rect([-half, -half], [half, half]),
+    );
+    scene.add_conductor(gnd, Shape2d::rect([-half, -half], [half, half]));
+    scene.remove_conductor(gnd, Shape2d::circle([0.0, 0.0], b));
+    let inner = scene.add_conductor(sig, Shape2d::circle([0.0, 0.0], a));
+
+    let mesher = Mesher2d::new()
+        .max_cell(resolution_m * 3.0)
+        .refine(Aabb2d::new([-b, -b], [b, b]), resolution_m)
+        .refine(inner, resolution_m);
+    let (discrete, mesh) = mesher.mesh(&scene).map_err(|e| e.to_string())?;
+
+    let expected_z0 = (ETA_0_SI / (2.0 * PI * eps_r.sqrt())) * (b / a).ln();
+    let expected_c_pf_m = 1e12 * 2.0 * PI * EPSILON_0 * eps_r / (b / a).ln();
+
+    let solve = Solve2d::tem((scene.clone(), discrete.clone(), mesh.clone()), "gnd", &["sig"])?
+        .map(move |res: TemResults2d| {
+            let single = res.tem.modes().single.ok_or("missing single-ended mode")?;
+            let c_pf_m = 1e12 * res.tem.capacitance.get(0, 0);
+            let metrics = vec![
+                rel_err_check("Impedance Z0", single.z0_ohms, expected_z0, "Ω", 3.0),
+                rel_err_check("Capacitance C'", c_pf_m, expected_c_pf_m, "pF/m", 3.0),
+                rel_err_check("Effective εr", single.eps_eff, eps_r, "", 1.0),
+            ];
+            let report = Report {
+                summary: format!(
+                    "Z0 = {:.2} Ω (theory {:.2} Ω), C' = {:.1} pF/m",
+                    single.z0_ohms, expected_z0, c_pf_m
+                ),
+                info: grid_info(&res.discrete),
+                metrics,
+                ..Default::default()
+            };
+            Ok(Scenario2dRun {
+                id,
+                scene: res.scene,
+                discrete: res.discrete,
+                mesh: res.mesh,
+                solutions: res.solutions,
+                profiles: vec![res.profile],
+                report,
+            })
+        });
+
+    Ok(BuiltScenario2d {
+        id,
+        scene,
+        discrete,
+        mesh,
+        solve,
+    })
+}
+
+fn build_coax_cylindrical(id: Scenario2dId) -> Result<BuiltScenario2d, String> {
+    let a = 0.5e-3;
+    let b = 2.0e-3;
+    let length = 10.0e-3;
+    let eps_r = 4.0_f64;
+
+    let mut scene = ContinuousScene2d::cylindrical();
+    let gnd = scene.add_net("gnd");
+    let sig = scene.add_net("sig");
+    scene.add_dielectric(
+        Material2d::dielectric("diel", eps_r, DIEL_COLOR),
+        Shape2d::rect([0.0, 0.0], [b, length]),
+    );
+    scene.add_conductor(sig, Shape2d::rect([0.0, 0.0], [a, length]));
+    scene.add_conductor(gnd, Shape2d::segment([b, 0.0], [b, length]));
+
+    let mesher = Mesher2d::new()
+        .max_cell(0.1e-3)
+        .outer_boundary(OuterBoundary::Neumann);
+    let (discrete, mesh) = mesher.mesh(&scene).map_err(|e| e.to_string())?;
+    let expected_c_pf = 1e12 * 2.0 * PI * EPSILON_0 * eps_r * length / (b / a).ln();
+
+    let solve_discrete = discrete.clone();
+    let solve_scene = scene.clone();
+    let solve_mesh = mesh.clone();
+    let job = SolveJob::SolveNets {
+        scene: discrete.clone(),
+        excitations: vec![vec![(sig, 1.0)]],
+    };
+    let solve = Solve2d::new(vec![job], move |outputs| {
+        let Ok([ProfiledSolveOutput { output: SolveOutput::Solutions(mut sols), profile }]) =
+            <[_; 1]>::try_from(outputs)
+        else {
+            return Err("unexpected solver output".to_owned());
+        };
+        let sol = sols.pop().ok_or("missing solution")?;
+        let c_pf = 1e12 * sol.conductor_charge(solve_discrete.net_nodes(sig).iter().copied());
+        let report = Report {
+            summary: format!("C = {c_pf:.3} pF (theory {expected_c_pf:.3} pF)"),
+            info: grid_info(&solve_discrete),
+            metrics: vec![rel_err_check("Capacitance C", c_pf, expected_c_pf, "pF", 1.5)],
+            ..Default::default()
+        };
+        Ok(Scenario2dRun {
+            id,
+            scene: solve_scene,
+            discrete: solve_discrete,
+            mesh: solve_mesh,
+            solutions: vec![("Inner (+1 V)".to_owned(), sol)],
+            profiles: vec![profile],
+            report,
+        })
+    });
+
+    Ok(BuiltScenario2d {
+        id,
+        scene,
+        discrete,
+        mesh,
+        solve,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// TransmissionLine2d presets
+// ---------------------------------------------------------------------------
+
+fn build_line_preset(id: Scenario2dId, preset: LinePreset) -> Result<BuiltScenario2d, String> {
+    let config = TransmissionLine2dConfig::from_preset(preset);
+    let meshed = config.mesh()?;
+    let (scene, discrete, mesh) = meshed.clone();
+    let is_coupled = config.is_coupled();
+    let expected_nom = if is_coupled { 100.0 } else { 50.0 };
+    let analytics = config.analytics().transpose().ok().flatten();
+
+    let solve = config.prepare_meshed(meshed)?.map(move |res: TemResults2d| {
+        let modes = res.tem.modes();
+        let mut metrics = Vec::new();
+        let summary = if is_coupled {
+            let z_diff = modes
+                .differential()
+                .map(|m| m.z0_ohms)
+                .ok_or("missing odd mode")?;
+            let target = analytics
+                .as_ref()
+                .and_then(|a| a.modes().differential().map(|m| m.z0_ohms))
+                .unwrap_or(expected_nom);
+            // Presets include etched trapezoidal copper + solder mask; allow 12% vs ideal formula.
+            metrics.push(rel_err_check("Z_diff", z_diff, target, "Ω", 12.0));
+            if let Some(even) = modes.even {
+                metrics.push(MetricCheck::evaluated(
+                    "Z_even finite",
+                    format!("{:.2} Ω", even.z0_ohms),
+                    "> 0 Ω",
+                    "ok",
+                    even.z0_ohms.is_finite() && even.z0_ohms > 0.0,
+                ));
+            }
+            format!("Z_diff = {z_diff:.2} Ω (ref {target:.2} Ω)")
+        } else {
+            let single = modes.single.ok_or("missing single-ended mode")?;
+            let target = analytics
+                .as_ref()
+                .and_then(|a| a.modes().single.map(|s| s.z0_ohms))
+                .unwrap_or(expected_nom);
+            metrics.push(rel_err_check("Z0", single.z0_ohms, target, "Ω", 12.0));
+            metrics.push(MetricCheck::evaluated(
+                "Effective εr",
+                format!("{:.3}", single.eps_eff),
+                "1.0 .. 5.0",
+                "ok",
+                single.eps_eff > 1.0 && single.eps_eff < 5.0,
+            ));
+            format!(
+                "Z0 = {:.2} Ω (ref {:.2} Ω), ε_eff = {:.2}",
+                single.z0_ohms, target, single.eps_eff
+            )
+        };
+
+        let report = Report {
+            summary,
+            info: grid_info(&res.discrete),
+            metrics,
+            ..Default::default()
+        };
+        Ok(Scenario2dRun {
+            id,
+            scene: res.scene,
+            discrete: res.discrete,
+            mesh: res.mesh,
+            solutions: res.solutions,
+            profiles: vec![res.profile],
+            report,
+        })
+    });
+
+    Ok(BuiltScenario2d {
+        id,
+        scene,
+        discrete,
+        mesh,
+        solve,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// ViaTop2d presets
+// ---------------------------------------------------------------------------
+
+fn build_via_top(id: Scenario2dId, config: ViaTop2dConfig) -> Result<BuiltScenario2d, String> {
+    let meshed = config.mesh()?;
+    let (scene, discrete, mesh) = meshed.clone();
+    let analytics = config.analytics().transpose().ok().flatten();
+    let is_diff = config.is_differential();
+
+    let solve = config.prepare_meshed(meshed)?.map(move |res: TemResults2d| {
+        let modes = res.tem.modes();
+        let mut metrics = Vec::new();
+        let summary = if is_diff {
+            let z_diff = modes
+                .differential()
+                .map(|m| m.z0_ohms)
+                .ok_or("missing odd mode")?;
+            if let Some(ViaTopAnalytics2d::Differential(d)) = analytics {
+                metrics.push(rel_err_check("Z_diff", z_diff, d.z_diff_ohms, "Ω", 10.0));
+                format!("Z_diff = {z_diff:.2} Ω (ref {:.2} Ω)", d.z_diff_ohms)
+            } else {
+                metrics.push(MetricCheck::evaluated(
+                    "Z_diff",
+                    format!("{z_diff:.2} Ω"),
+                    "40 .. 160 Ω",
+                    "ok",
+                    z_diff.is_finite() && (40.0..=160.0).contains(&z_diff),
+                ));
+                format!("Z_diff = {z_diff:.2} Ω")
+            }
+        } else {
+            let single = modes.single.ok_or("missing single-ended mode")?;
+            if let Some(ViaTopAnalytics2d::SingleEnded { z0_ohms, .. }) = analytics {
+                metrics.push(rel_err_check("Z0", single.z0_ohms, z0_ohms, "Ω", 10.0));
+                format!("Z0 = {:.2} Ω (ref {:.2} Ω)", single.z0_ohms, z0_ohms)
+            } else {
+                metrics.push(MetricCheck::evaluated(
+                    "Z0",
+                    format!("{:.2} Ω", single.z0_ohms),
+                    "20 .. 100 Ω",
+                    "ok",
+                    single.z0_ohms.is_finite() && (20.0..=100.0).contains(&single.z0_ohms),
+                ));
+                format!("Z0 = {:.2} Ω", single.z0_ohms)
+            }
+        };
+
+        let report = Report {
+            summary,
+            info: grid_info(&res.discrete),
+            metrics,
+            ..Default::default()
+        };
+        Ok(Scenario2dRun {
+            id,
+            scene: res.scene,
+            discrete: res.discrete,
+            mesh: res.mesh,
+            solutions: res.solutions,
+            profiles: vec![res.profile],
+            report,
+        })
+    });
+
+    Ok(BuiltScenario2d {
+        id,
+        scene,
+        discrete,
+        mesh,
+        solve,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// SingleEndedVia2d (axisymmetric) presets
+// ---------------------------------------------------------------------------
+
+fn build_via_side(
+    id: Scenario2dId,
+    config: SingleEndedVia2dConfig,
+) -> Result<BuiltScenario2d, String> {
+    let meshed = config.mesh()?;
+    let (scene, discrete, mesh) = meshed.clone();
+
+    let solve = config.prepare_meshed(meshed)?.map(move |res| {
+        let c_ff = res.capacitance_f * 1e15;
+        let l_nh = res.inductance_h * 1e9;
+        let metrics = vec![
+            MetricCheck::evaluated(
+                "Via capacitance C",
+                format!("{c_ff:.1} fF"),
+                "50 .. 2000 fF",
+                "ok",
+                c_ff.is_finite() && (50.0..=2000.0).contains(&c_ff),
+            ),
+            MetricCheck::evaluated(
+                "Effective εr",
+                format!("{:.2}", res.eps_eff),
+                "1.5 .. 5.0",
+                "ok",
+                res.eps_eff.is_finite() && (1.5..=5.0).contains(&res.eps_eff),
+            ),
+            MetricCheck::evaluated(
+                "Effective Z0",
+                format!("{:.2} Ω", res.z0_ohms),
+                "15 .. 120 Ω",
+                "ok",
+                res.z0_ohms.is_finite() && (15.0..=120.0).contains(&res.z0_ohms),
+            ),
+        ];
+        let report = Report {
+            summary: format!("C = {c_ff:.1} fF, L = {l_nh:.2} nH, Z0 = {:.1} Ω", res.z0_ohms),
+            info: grid_info(&res.discrete),
+            metrics,
+            ..Default::default()
+        };
+        Ok(Scenario2dRun {
+            id,
+            scene: res.scene,
+            discrete: res.discrete,
+            mesh: res.mesh,
+            solutions: res.solutions,
+            profiles: res.profiles,
+            report,
+        })
+    });
+
+    Ok(BuiltScenario2d {
+        id,
+        scene,
+        discrete,
+        mesh,
+        solve,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Multi-conductor scaling stress test (8-conductor coupled bus)
+// ---------------------------------------------------------------------------
+
+fn build_coupled_bus_8(id: Scenario2dId) -> Result<BuiltScenario2d, String> {
+    let n_traces = 8usize;
+    let w = 0.20e-3;
+    let pitch = 0.45e-3;
+    let h = 0.20e-3;
+    let t = 0.035e-3;
+    let eps_r = 4.4_f64;
+    let span = (n_traces as f64 - 1.0) * pitch + w;
+    let half_x = 0.5 * span + 1.5e-3;
+    let top_y = h + t + 1.5e-3;
+
+    let mut scene = ContinuousScene2d::cartesian();
+    let gnd = scene.add_net("gnd");
+    scene.add_dielectric(
+        Material2d::dielectric("fr4", eps_r, DIEL_COLOR),
+        Shape2d::rect([-half_x, 0.0], [half_x, h]),
+    );
+    scene.add_conductor(gnd, Shape2d::segment([-half_x, 0.0], [half_x, 0.0]));
+
+    let mut trace_shapes = Vec::with_capacity(n_traces);
+    let mut trace_nets = Vec::with_capacity(n_traces);
+    let x_start = -0.5 * span;
+    for k in 0..n_traces {
+        let net = scene.add_net(format!("sig_{k}"));
+        let x0 = x_start + k as f64 * pitch;
+        let shape = scene.add_conductor(net, Shape2d::rect([x0, h], [x0 + w, h + t]));
+        trace_nets.push(net);
+        trace_shapes.push(shape);
+    }
+
+    let mut mesher = Mesher2d::new()
+        .max_cell(200e-6)
+        .padding_axis(electrostatic_2d::Axis2d::Y, 0.0, top_y - (h + t));
+    for shape in trace_shapes {
+        mesher = mesher.refine(shape, 25e-6);
+    }
+    let (discrete, mesh) = mesher.mesh(&scene).map_err(|e| e.to_string())?;
+
+    let solve_scene = scene.clone();
+    let solve_discrete = discrete.clone();
+    let solve_mesh = mesh.clone();
+    // Excite alternating traces for visualization while extracting the full 8×8 TEM matrices.
+    let alternating: Vec<(electrostatic_2d::scene::NetId, f64)> = trace_nets
+        .iter()
+        .enumerate()
+        .map(|(k, &net)| (net, if k % 2 == 0 { 0.5 } else { -0.5 }))
+        .collect();
+    let job = SolveJob::SolveTem {
+        scene: discrete.clone(),
+        reference: gnd,
+        field_excitations: vec![alternating],
+    };
+    let solve = Solve2d::new(vec![job], move |outputs| {
+        let Ok([ProfiledSolveOutput { output: SolveOutput::Tem { tem, solutions }, profile }]) =
+            <[_; 1]>::try_from(outputs)
+        else {
+            return Err("unexpected solver output".to_owned());
+        };
+        let n = tem.len();
+        let mut max_asym = 0.0_f64;
+        let mut diag_ok = n == n_traces;
+        let mut off_diag_ok = true;
+        let mut c_diag_sum = 0.0;
+        for i in 0..n {
+            let cii = tem.capacitance.get(i, i);
+            c_diag_sum += cii;
+            if !(cii.is_finite() && cii > 0.0) {
+                diag_ok = false;
+            }
+            for j in 0..n {
+                if i != j {
+                    let cij = tem.capacitance.get(i, j);
+                    let cji = tem.capacitance.get(j, i);
+                    if cij > 1e-15 {
+                        off_diag_ok = false;
+                    }
+                    let rel = (cij - cji).abs() / cii.abs().max(1e-30);
+                    max_asym = max_asym.max(rel);
+                }
+            }
+        }
+        let mean_cii_pf_m = 1e12 * c_diag_sum / (n.max(1) as f64);
+        let metrics = vec![
+            MetricCheck::evaluated(
+                "8×8 C_ii positive",
+                format!("mean {mean_cii_pf_m:.1} pF/m"),
+                "> 0 pF/m",
+                "ok",
+                diag_ok,
+            ),
+            MetricCheck::evaluated(
+                "C matrix symmetry",
+                format!("{:.2e}", max_asym),
+                "< 1e-3",
+                format!("{:.2e}", max_asym),
+                max_asym < 1e-3,
+            ),
+            MetricCheck::evaluated(
+                "Mutual C_ij <= 0",
+                if off_diag_ok { "yes" } else { "no" },
+                "yes",
+                if off_diag_ok { "ok" } else { "positive off-diag" },
+                off_diag_ok,
+            ),
+        ];
+        let report = Report {
+            summary: format!("8×8 bus: mean C_ii = {mean_cii_pf_m:.1} pF/m, asym = {max_asym:.1e}"),
+            info: grid_info(&solve_discrete),
+            metrics,
+            ..Default::default()
+        };
+        let named = solutions
+            .into_iter()
+            .map(|s| ("Alternating (+0.5 V / -0.5 V)".to_owned(), s))
+            .collect();
+        Ok(Scenario2dRun {
+            id,
+            scene: solve_scene,
+            discrete: solve_discrete,
+            mesh: solve_mesh,
+            solutions: named,
+            profiles: vec![profile],
+            report,
+        })
+    });
+
+    Ok(BuiltScenario2d {
+        id,
+        scene,
+        discrete,
+        mesh,
+        solve,
+    })
+}

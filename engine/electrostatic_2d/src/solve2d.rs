@@ -26,6 +26,22 @@ impl<R> Solve2d<R> {
         Self { jobs, finish: Box::new(finish) }
     }
 
+    /// Transforms the finished result while keeping the underlying solver jobs unchanged,
+    /// so both [`Self::run`] and [`Self::start`] stay composable.
+    pub fn map<U>(
+        self,
+        f: impl FnOnce(R) -> Result<U, String> + Send + 'static,
+    ) -> Solve2d<U>
+    where
+        R: 'static,
+    {
+        let finish = self.finish;
+        Solve2d {
+            jobs: self.jobs,
+            finish: Box::new(move |outputs| finish(outputs).and_then(f)),
+        }
+    }
+
     /// Solves on this thread.
     pub fn run(self) -> Result<R, String> {
         let outputs: Result<_, String> =
