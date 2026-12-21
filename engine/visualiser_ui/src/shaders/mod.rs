@@ -1,5 +1,6 @@
 pub mod compute_copy_to_texture_3d_edge;
 pub mod compute_copy_to_texture_3d_volume;
+pub mod shader_csg_raster;
 pub mod shader_csg_raymarch;
 pub mod shader_gizmo_lines;
 pub mod shader_radiation_lobe;
