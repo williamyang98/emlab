@@ -6,8 +6,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use pcb_stackup::{DielectricKind, PcbStackup, StackupLayer};
-use serde::Deserialize;
+use pcb_stackup::{CopperContent, DielectricKind, PcbStackup, StackupLayer, StackupLayerKind};
+use serde::{Deserialize, Deserializer};
 
 use crate::{
     board::{CopperLayer, DrillHole, PcbBoard},
@@ -49,17 +49,41 @@ struct GbrJobFileAttr {
     file_function: Option<String>,
 }
 
+/// Deserialises a JSON number OR a quoted numeric string (KiCad `.gbrjob` writes
+/// `"DielectricConstant": "4.5"` as a string).
+fn deserialize_opt_f64<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum NumOrStr {
+        Num(f64),
+        Str(String),
+    }
+    let opt = Option::<NumOrStr>::deserialize(deserializer)?;
+    Ok(match opt {
+        Some(NumOrStr::Num(v)) => Some(v),
+        Some(NumOrStr::Str(s)) => s.trim().parse::<f64>().ok(),
+        None => None,
+    })
+}
+
 #[derive(Clone, Debug, Deserialize)]
 struct GbrJobMaterialLayer {
     #[serde(rename = "Type")]
     layer_type: String,
     #[serde(rename = "Name", default)]
     name: Option<String>,
-    #[serde(rename = "Thickness", default)]
+    #[serde(rename = "Thickness", default, deserialize_with = "deserialize_opt_f64")]
     thickness_mm: Option<f64>,
     #[serde(rename = "Material", default)]
     material: Option<String>,
-    #[serde(rename = "DielectricConstant", default)]
+    #[serde(
+        rename = "DielectricConstant",
+        default,
+        deserialize_with = "deserialize_opt_f64"
+    )]
     dielectric_constant: Option<f64>,
 }
 
@@ -226,7 +250,7 @@ pub fn load_gerber_bundle(
     parsed_copper.sort_by_key(|(num, _, _)| *num);
 
     // 3. Resolve stackup (explicit override > .gbrjob > default 2/4-layer stackup).
-    let stackup = stackup_override
+    let mut stackup = stackup_override
         .or(job_stackup)
         .unwrap_or_else(|| default_stackup_for_copper_count(parsed_copper.len()));
 
@@ -247,10 +271,29 @@ pub fn load_gerber_bundle(
     let layers: Vec<CopperLayer> = parsed_copper
         .into_iter()
         .enumerate()
-        .map(|(idx, (_, name, features))| CopperLayer {
-            name,
-            stackup_row: copper_rows[idx],
-            features,
+        .map(|(idx, (_, name, features))| {
+            let row = copper_rows[idx];
+            // Refine stackup copper content from the actual Gerber features (e.g. a 2-layer
+            // coplanar board has both signal traces and GND pours on F.Cu and B.Cu).
+            let has_trace = features
+                .iter()
+                .any(|f| f.role == crate::geometry::FeatureRole::Trace);
+            let has_pour = features
+                .iter()
+                .any(|f| f.role == crate::geometry::FeatureRole::Pour);
+            if let StackupLayerKind::Copper { content, .. } = &mut stackup.layers[row].kind {
+                *content = match (has_trace, has_pour) {
+                    (true, true) => CopperContent::SIGNAL_AND_GROUND,
+                    (true, false) => CopperContent::SIGNAL,
+                    (false, true) => CopperContent::GROUND,
+                    (false, false) => *content,
+                };
+            }
+            CopperLayer {
+                name,
+                stackup_row: row,
+                features,
+            }
         })
         .collect();
 

@@ -392,15 +392,28 @@ fn solve_via_jump(
         None
     };
 
-    // Gather ground return vias around the via (or differential pair midpoint).
+    // Gather ground return vias near the signal via barrel(s) (measured to the nearest barrel).
     let ret_vias = find_return_vias(board, center, jump_p.drill.net.as_deref());
-    let ret_count = ret_vias.len();
+    let barrel_centers: Vec<[f64; 2]> = match jump_n {
+        Some(jn) => vec![jump_p.center, jn.center],
+        None => vec![jump_p.center],
+    };
+    let mut local_ret_dists: Vec<f64> = ret_vias
+        .iter()
+        .map(|p| {
+            barrel_centers
+                .iter()
+                .map(|b| hypot2(p[0] - b[0], p[1] - b[1]))
+                .fold(f64::INFINITY, f64::min)
+        })
+        .filter(|&d| d >= antipad_r + 0.05e-3 && d <= 2.5e-3)
+        .collect();
+    local_ret_dists.sort_by(|a, b| a.total_cmp(b));
+    let ret_count = local_ret_dists.len();
     let mean_ring_r = if ret_count > 0 {
-        ret_vias
-            .iter()
-            .map(|p| hypot2(p[0] - center[0], p[1] - center[1]))
-            .sum::<f64>()
-            / ret_count as f64
+        // Use the closest ring of return vias (up to 6).
+        let take = ret_count.min(6);
+        local_ret_dists[..take].iter().sum::<f64>() / take as f64
     } else {
         antipad_r + 0.35e-3
     };
@@ -431,6 +444,9 @@ fn solve_via_jump(
     } else {
         ret_count.min(8)
     };
+    let ring_r = mean_ring_r.max(antipad_r + 0.25e-3);
+    let pitch = via_pitch_m.unwrap_or(0.0);
+    let board_width_m = (pitch + 2.0 * ring_r + 4.0e-3).max(8.0e-3);
     let mut via_cfg = ViaConfig {
         stackup: board.stackup.clone(),
         entry_layer: top_cu,
@@ -441,8 +457,9 @@ fn solve_via_jump(
         exit_antipad_radius_m: exit_antipad_r,
         port_ohms: target_z0,
         f_max_hz,
+        board_width_m,
         return_vias: ReturnViaRing {
-            radius_m: mean_ring_r.max(antipad_r + 0.25e-3),
+            radius_m: ring_r,
             via: GroundViaSpec {
                 radius_m: 0.15e-3,
                 shape: ViaShape::Round,
