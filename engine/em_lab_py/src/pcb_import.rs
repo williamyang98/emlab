@@ -1,0 +1,512 @@
+//! `em_lab.pcb_import`: canonical 2D-vector PCB board IR, JSON manifest I/O, perpendicular
+//! 2D cross-section slicing, and fast CPU trace + via-jump impedance profiling.
+
+use num_complex::Complex64;
+use numpy::{IntoPyArray, PyArray1};
+use pcb_import::{
+    CrossSectionConfig, PcbBoard, SignalNets, SliceResult, TraceProfileResults, ViaJumpResult,
+    analyze_trace_differential, analyze_trace_single_ended, solve_cross_section,
+};
+use pyo3::{prelude::*, types::PyDict};
+
+use crate::{
+    fields::{class_repr, float_repr, set_fields},
+    rf_math::PyTdrProfile,
+    value_err,
+};
+
+/// Canonical 2D-vector + stackup representation of a PCB.
+#[pyclass(name = "PcbBoard", module = "em_lab.pcb_import", frozen, eq, from_py_object)]
+#[derive(Clone, PartialEq)]
+pub struct PyPcbBoard {
+    pub(crate) inner: PcbBoard,
+}
+
+#[pymethods]
+impl PyPcbBoard {
+    /// Parses and validates a `PcbBoard` from a JSON manifest string.
+    #[staticmethod]
+    fn from_json(json: &str) -> PyResult<Self> {
+        let inner = PcbBoard::from_json(json).map_err(|e| value_err(e.to_string()))?;
+        Ok(Self { inner })
+    }
+
+    /// Serialises this board / manifest to pretty-printed JSON.
+    fn to_json(&self) -> PyResult<String> {
+        self.inner.to_json().map_err(|e| value_err(e.to_string()))
+    }
+
+    /// Built-in 4-layer single-ended demo board with a 45-degree bend, ground-plane cutout, and
+    /// PTH via jump with 2 ground return vias.
+    #[staticmethod]
+    fn demo_4layer_single_ended() -> Self {
+        Self {
+            inner: PcbBoard::demo_4layer_single_ended(),
+        }
+    }
+
+    /// Built-in 4-layer differential pair demo board (`USB_DP` / `USB_DN`) with fanout and
+    /// differential via jump flanked by 4 ground return vias.
+    #[staticmethod]
+    fn demo_4layer_differential() -> Self {
+        Self {
+            inner: PcbBoard::demo_4layer_differential(),
+        }
+    }
+
+    #[getter]
+    fn name(&self) -> &str {
+        &self.inner.name
+    }
+
+    #[getter]
+    fn layer_names(&self) -> Vec<String> {
+        self.inner.layers.iter().map(|l| l.name.clone()).collect()
+    }
+
+    #[getter]
+    fn net_names(&self) -> Vec<String> {
+        self.inner.net_names()
+    }
+
+    #[getter]
+    fn drill_count(&self) -> usize {
+        self.inner.drills.len()
+    }
+
+    fn __repr__(&self) -> String {
+        class_repr(
+            "PcbBoard",
+            &[
+                ("name", format!("{:?}", self.inner.name)),
+                ("layers", self.inner.layers.len().to_string()),
+                ("drills", self.inner.drills.len().to_string()),
+            ],
+        )
+    }
+}
+
+/// Settings for perpendicular 2D cross-section slicing and full-path impedance profiling.
+#[pyclass(
+    name = "CrossSectionConfig",
+    module = "em_lab.pcb_import",
+    frozen,
+    eq,
+    from_py_object
+)]
+#[derive(Clone, PartialEq)]
+pub struct PyCrossSectionConfig {
+    pub(crate) inner: CrossSectionConfig,
+}
+
+fn changed_config(
+    mut cfg: CrossSectionConfig,
+    function: &str,
+    fields: Option<&Bound<'_, PyDict>>,
+) -> PyResult<PyCrossSectionConfig> {
+    set_fields(function, fields, |name, value| {
+        match name {
+            "half_width_m" => cfg.half_width_m = value.extract()?,
+            "resolution_m" => cfg.resolution_m = value.extract()?,
+            "max_cell_m" => cfg.max_cell_m = value.extract()?,
+            "air_margin_m" => cfg.air_margin_m = value.extract()?,
+            "sample_step_m" => cfg.sample_step_m = value.extract()?,
+            "target_z0_ohms" => cfg.target_z0_ohms = value.extract()?,
+            "f_max_hz" => cfg.f_max_hz = value.extract()?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    })?;
+    Ok(PyCrossSectionConfig { inner: cfg })
+}
+
+#[pymethods]
+impl PyCrossSectionConfig {
+    #[new]
+    #[pyo3(signature = (**fields))]
+    fn new(fields: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        changed_config(CrossSectionConfig::default(), "CrossSectionConfig", fields)
+    }
+
+    #[pyo3(signature = (**changes))]
+    fn replace(&self, changes: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        changed_config(self.inner.clone(), "replace", changes)
+    }
+
+    #[getter]
+    fn half_width_m(&self) -> f64 {
+        self.inner.half_width_m
+    }
+    #[getter]
+    fn resolution_m(&self) -> f64 {
+        self.inner.resolution_m
+    }
+    #[getter]
+    fn max_cell_m(&self) -> f64 {
+        self.inner.max_cell_m
+    }
+    #[getter]
+    fn air_margin_m(&self) -> f64 {
+        self.inner.air_margin_m
+    }
+    #[getter]
+    fn sample_step_m(&self) -> f64 {
+        self.inner.sample_step_m
+    }
+    #[getter]
+    fn target_z0_ohms(&self) -> Option<f64> {
+        self.inner.target_z0_ohms
+    }
+    #[getter]
+    fn f_max_hz(&self) -> f64 {
+        self.inner.f_max_hz
+    }
+
+    fn __repr__(&self) -> String {
+        class_repr(
+            "CrossSectionConfig",
+            &[
+                ("half_width_m", float_repr(self.inner.half_width_m)),
+                ("resolution_m", float_repr(self.inner.resolution_m)),
+                ("sample_step_m", float_repr(self.inner.sample_step_m)),
+            ],
+        )
+    }
+}
+
+/// Electrical result of one perpendicular 2D cross-section slice.
+#[pyclass(name = "SliceResult", module = "em_lab.pcb_import", frozen, eq, get_all)]
+#[derive(Clone, PartialEq)]
+pub struct PySliceResult {
+    pub distance_m: f64,
+    pub pos: (f64, f64),
+    pub cut_dir: (f64, f64),
+    pub layer: usize,
+    pub z0_ohms: Option<f64>,
+    pub z_diff_ohms: Option<f64>,
+    pub z_common_ohms: Option<f64>,
+    pub primary_z_ohms: f64,
+    pub eps_eff: f64,
+    pub vp_m_s: f64,
+    pub trace_width_m: f64,
+    pub pair_gap_m: Option<f64>,
+}
+
+impl From<SliceResult> for PySliceResult {
+    fn from(s: SliceResult) -> Self {
+        Self {
+            distance_m: s.distance_m,
+            pos: (s.pos[0], s.pos[1]),
+            cut_dir: (s.cut_dir[0], s.cut_dir[1]),
+            layer: s.layer,
+            primary_z_ohms: s.primary_z_ohms(),
+            z0_ohms: s.z0_ohms,
+            z_diff_ohms: s.z_diff_ohms,
+            z_common_ohms: s.z_common_ohms,
+            eps_eff: s.eps_eff,
+            vp_m_s: s.vp_m_s,
+            trace_width_m: s.trace_width_m,
+            pair_gap_m: s.pair_gap_m,
+        }
+    }
+}
+
+#[pymethods]
+impl PySliceResult {
+    fn __repr__(&self) -> String {
+        class_repr(
+            "SliceResult",
+            &[
+                ("distance_m", float_repr(self.distance_m)),
+                ("layer", self.layer.to_string()),
+                ("primary_z_ohms", float_repr(self.primary_z_ohms)),
+                ("eps_eff", float_repr(self.eps_eff)),
+            ],
+        )
+    }
+}
+
+/// Summary of one via jump detected and solved along a trace path.
+#[pyclass(name = "ViaJumpResult", module = "em_lab.pcb_import", frozen, eq, get_all)]
+#[derive(Clone, PartialEq)]
+pub struct PyViaJumpResult {
+    pub distance_m: f64,
+    pub center: (f64, f64),
+    pub entry_layer: usize,
+    pub exit_layer: usize,
+    pub drill_diameter_m: f64,
+    pub pad_diameter_m: f64,
+    pub antipad_radius_m: f64,
+    pub return_via_count: usize,
+    pub core_z_ohms: f64,
+    pub via_pitch_m: Option<f64>,
+}
+
+impl From<ViaJumpResult> for PyViaJumpResult {
+    fn from(v: ViaJumpResult) -> Self {
+        Self {
+            distance_m: v.distance_m,
+            center: (v.center[0], v.center[1]),
+            entry_layer: v.entry_layer,
+            exit_layer: v.exit_layer,
+            drill_diameter_m: v.drill_diameter_m,
+            pad_diameter_m: v.pad_diameter_m,
+            antipad_radius_m: v.antipad_radius_m,
+            return_via_count: v.return_via_count,
+            core_z_ohms: v.core_z_ohms,
+            via_pitch_m: v.via_pitch_m,
+        }
+    }
+}
+
+#[pymethods]
+impl PyViaJumpResult {
+    fn __repr__(&self) -> String {
+        class_repr(
+            "ViaJumpResult",
+            &[
+                ("distance_m", float_repr(self.distance_m)),
+                ("entry_layer", self.entry_layer.to_string()),
+                ("exit_layer", self.exit_layer.to_string()),
+                ("core_z_ohms", float_repr(self.core_z_ohms)),
+            ],
+        )
+    }
+}
+
+/// Complete output of profiling a single-ended or differential trace (with via jumps).
+#[pyclass(name = "TraceProfileResults", module = "em_lab.pcb_import", frozen)]
+pub struct PyTraceProfileResults {
+    inner: TraceProfileResults,
+}
+
+#[pymethods]
+impl PyTraceProfileResults {
+    #[getter]
+    fn net_names(&self) -> Vec<String> {
+        self.inner.net_names.clone()
+    }
+    #[getter]
+    fn is_differential(&self) -> bool {
+        self.inner.is_differential
+    }
+    #[getter]
+    fn target_z0_ohms(&self) -> f64 {
+        self.inner.target_z0_ohms
+    }
+    #[getter]
+    fn total_length_m(&self) -> f64 {
+        self.inner.total_length_m
+    }
+    #[getter]
+    fn samples(&self) -> Vec<PySliceResult> {
+        self.inner
+            .samples
+            .iter()
+            .cloned()
+            .map(PySliceResult::from)
+            .collect()
+    }
+    #[getter]
+    fn via_jumps(&self) -> Vec<PyViaJumpResult> {
+        self.inner
+            .via_jumps
+            .iter()
+            .cloned()
+            .map(PyViaJumpResult::from)
+            .collect()
+    }
+    #[getter]
+    fn freqs_hz<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        self.inner.freqs_hz.clone().into_pyarray(py)
+    }
+    #[getter]
+    fn s11<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<Complex64>> {
+        self.inner.s11.clone().into_pyarray(py)
+    }
+    #[getter]
+    fn s21<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<Complex64>> {
+        self.inner.s21.clone().into_pyarray(py)
+    }
+    #[getter]
+    fn tdr(&self) -> PyTdrProfile {
+        PyTdrProfile {
+            inner: self.inner.tdr.clone(),
+        }
+    }
+    #[getter]
+    fn tdr_time_ps<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        self.inner
+            .tdr_by_time_ps
+            .iter()
+            .map(|p| p[0])
+            .collect::<Vec<_>>()
+            .into_pyarray(py)
+    }
+    #[getter]
+    fn tdr_z_ohms<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        self.inner
+            .tdr_by_time_ps
+            .iter()
+            .map(|p| p[1])
+            .collect::<Vec<_>>()
+            .into_pyarray(py)
+    }
+    #[getter]
+    fn tdr_distance_mm<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        self.inner
+            .tdr_by_distance_mm
+            .iter()
+            .map(|p| p[0])
+            .collect::<Vec<_>>()
+            .into_pyarray(py)
+    }
+    #[getter]
+    fn tdr_distance_z_ohms<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        self.inner
+            .tdr_by_distance_mm
+            .iter()
+            .map(|p| p[1])
+            .collect::<Vec<_>>()
+            .into_pyarray(py)
+    }
+    #[getter]
+    fn caveats(&self) -> Vec<String> {
+        self.inner.caveats.clone()
+    }
+
+    fn __repr__(&self) -> String {
+        class_repr(
+            "TraceProfileResults",
+            &[
+                ("net_names", format!("{:?}", self.inner.net_names)),
+                ("samples", self.inner.samples.len().to_string()),
+                ("via_jumps", self.inner.via_jumps.len().to_string()),
+                ("total_length_m", float_repr(self.inner.total_length_m)),
+            ],
+        )
+    }
+}
+
+/// Solves a single perpendicular 2D cross-section cut for a single-ended net.
+#[pyfunction]
+#[pyo3(signature = (board, x_m, y_m, cut_dx, cut_dy, layer, net, config = None))]
+#[allow(clippy::too_many_arguments)]
+fn slice_single(
+    py: Python<'_>,
+    board: &PyPcbBoard,
+    x_m: f64,
+    y_m: f64,
+    cut_dx: f64,
+    cut_dy: f64,
+    layer: usize,
+    net: &str,
+    config: Option<&PyCrossSectionConfig>,
+) -> PyResult<PySliceResult> {
+    let b = board.inner.clone();
+    let cfg = config.map_or_else(CrossSectionConfig::default, |c| c.inner.clone());
+    let net_owned = net.to_owned();
+    let res = py
+        .detach(move || {
+            solve_cross_section(
+                &b,
+                0.0,
+                [x_m, y_m],
+                [cut_dx, cut_dy],
+                layer,
+                SignalNets::Single(&net_owned),
+                &cfg,
+                None,
+            )
+        })
+        .map_err(|e| value_err(e.to_string()))?;
+    Ok(res.into())
+}
+
+/// Solves a single perpendicular 2D cross-section cut for a coupled differential pair.
+#[pyfunction]
+#[pyo3(signature = (board, x_m, y_m, cut_dx, cut_dy, layer, net_p, net_n, config = None))]
+#[allow(clippy::too_many_arguments)]
+fn slice_differential(
+    py: Python<'_>,
+    board: &PyPcbBoard,
+    x_m: f64,
+    y_m: f64,
+    cut_dx: f64,
+    cut_dy: f64,
+    layer: usize,
+    net_p: &str,
+    net_n: &str,
+    config: Option<&PyCrossSectionConfig>,
+) -> PyResult<PySliceResult> {
+    let b = board.inner.clone();
+    let cfg = config.map_or_else(CrossSectionConfig::default, |c| c.inner.clone());
+    let np = net_p.to_owned();
+    let nn = net_n.to_owned();
+    let res = py
+        .detach(move || {
+            solve_cross_section(
+                &b,
+                0.0,
+                [x_m, y_m],
+                [cut_dx, cut_dy],
+                layer,
+                SignalNets::Differential { pos: &np, neg: &nn },
+                &cfg,
+                None,
+            )
+        })
+        .map_err(|e| value_err(e.to_string()))?;
+    Ok(res.into())
+}
+
+/// Profiles a single-ended trace (and all its via jumps) on `board`.
+#[pyfunction]
+#[pyo3(signature = (board, net, config = None))]
+fn analyze_trace(
+    py: Python<'_>,
+    board: &PyPcbBoard,
+    net: &str,
+    config: Option<&PyCrossSectionConfig>,
+) -> PyResult<PyTraceProfileResults> {
+    let b = board.inner.clone();
+    let cfg = config.map_or_else(CrossSectionConfig::default, |c| c.inner.clone());
+    let net_owned = net.to_owned();
+    let inner = py
+        .detach(move || analyze_trace_single_ended(&b, &net_owned, &cfg))
+        .map_err(|e| value_err(e.to_string()))?;
+    Ok(PyTraceProfileResults { inner })
+}
+
+/// Profiles a differential pair `(net_p, net_n)` (and all its via jumps) on `board`.
+#[pyfunction]
+#[pyo3(signature = (board, net_p, net_n, config = None))]
+fn analyze_differential_pair(
+    py: Python<'_>,
+    board: &PyPcbBoard,
+    net_p: &str,
+    net_n: &str,
+    config: Option<&PyCrossSectionConfig>,
+) -> PyResult<PyTraceProfileResults> {
+    let b = board.inner.clone();
+    let cfg = config.map_or_else(CrossSectionConfig::default, |c| c.inner.clone());
+    let np = net_p.to_owned();
+    let nn = net_n.to_owned();
+    let inner = py
+        .detach(move || analyze_trace_differential(&b, &np, &nn, &cfg))
+        .map_err(|e| value_err(e.to_string()))?;
+    Ok(PyTraceProfileResults { inner })
+}
+
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyPcbBoard>()?;
+    m.add_class::<PyCrossSectionConfig>()?;
+    m.add_class::<PySliceResult>()?;
+    m.add_class::<PyViaJumpResult>()?;
+    m.add_class::<PyTraceProfileResults>()?;
+    m.add_function(wrap_pyfunction!(slice_single, m)?)?;
+    m.add_function(wrap_pyfunction!(slice_differential, m)?)?;
+    m.add_function(wrap_pyfunction!(analyze_trace, m)?)?;
+    m.add_function(wrap_pyfunction!(analyze_differential_pair, m)?)?;
+    Ok(())
+}

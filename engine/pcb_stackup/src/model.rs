@@ -4,11 +4,13 @@
 //! bottom), matching standard PCB CAD stackup tables. Physical `z` coordinates are computed
 //! bottom-up (`+z` points toward `index 0`).
 
+use serde::{Deserialize, Serialize};
+
 /// Standard annealed copper bulk conductivity (S/m).
 pub const COPPER_CONDUCTIVITY_S_M: f32 = 5.8e7;
 
 /// Display & editing unit for PCB stackup and trace dimensions.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LengthUnit {
     #[default]
     Mm,
@@ -68,7 +70,7 @@ impl LengthUnit {
 }
 
 /// Display & editing unit for copper pour thickness.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CopperUnit {
     #[default]
     Oz,
@@ -130,7 +132,7 @@ impl CopperUnit {
 }
 
 /// Common PCB dielectric presets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DielectricPreset {
     Fr4,
     Rogers4350B,
@@ -185,7 +187,7 @@ impl DielectricPreset {
 }
 
 /// Standard PCB copper weights (plus 0-thickness 2D PEC sheet).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CopperWeight {
     PecSheet,
     HalfOz,
@@ -217,7 +219,7 @@ impl CopperWeight {
 
 /// What a copper layer carries, as bits: signal traces, ground, or both (traces with ground
 /// poured round them). Ground alone is a solid reference plane.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CopperContent(u8);
 
 impl CopperContent {
@@ -276,7 +278,7 @@ impl std::ops::BitOr for CopperContent {
 ///
 /// Interior dielectrics are always [`Self::Dielectric`] (automatically striped in diagrams);
 /// [`Self::SolderMask`] is permitted only on the top or bottom surface of the stackup.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DielectricKind {
     Dielectric,
     SolderMask,
@@ -294,7 +296,7 @@ impl DielectricKind {
 }
 
 /// Material and electrical classification of a single stackup layer.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum StackupLayerKind {
     Copper {
         content: CopperContent,
@@ -308,7 +310,7 @@ pub enum StackupLayerKind {
 }
 
 /// One physical layer in a top-to-bottom ordered [`PcbStackup`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StackupLayer {
     pub name: String,
     /// Layer thickness in metres (`0.0` is allowed for 2D PEC copper sheets).
@@ -429,7 +431,7 @@ pub struct DielectricSummary {
 }
 
 /// Ordered multi-layer PCB stackup (index `0` = top layer, `len - 1` = bottom layer).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PcbStackup {
     pub layers: Vec<StackupLayer>,
 }

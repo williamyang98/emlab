@@ -230,14 +230,11 @@ pub struct ViaNetworkModel {
 }
 
 impl ViaNetworkModel {
-    /// Evaluates the full 2-port ABCD matrix from Port 1 to Port 2 at `freq_hz`.
-    pub fn abcd(&self, freq_hz: f64) -> Abcd {
-        let mut m = Abcd::tline(
-            self.entry_feed.z0_ohms,
-            self.entry_feed.vp_m_s,
-            self.entry_feed.length_m,
-            freq_hz,
-        );
+    /// Evaluates the 2-port ABCD matrix of the via transition itself (stubs + main barrel path),
+    /// excluding `entry_feed` and `exit_feed`. Useful when embedding a via jump inside a longer
+    /// multi-segment PCB trace cascade.
+    pub fn via_only_abcd(&self, freq_hz: f64) -> Abcd {
+        let mut m = Abcd::IDENTITY;
         if let Some(stub) = &self.top_stub {
             m = m * Abcd::shunt_y(stub.input_admittance(freq_hz));
         }
@@ -247,12 +244,24 @@ impl ViaNetworkModel {
         if let Some(stub) = &self.bottom_stub {
             m = m * Abcd::shunt_y(stub.input_admittance(freq_hz));
         }
-        m * Abcd::tline(
-            self.exit_feed.z0_ohms,
-            self.exit_feed.vp_m_s,
-            self.exit_feed.length_m,
+        m
+    }
+
+    /// Evaluates the full 2-port ABCD matrix from Port 1 to Port 2 at `freq_hz`.
+    pub fn abcd(&self, freq_hz: f64) -> Abcd {
+        let m = Abcd::tline(
+            self.entry_feed.z0_ohms,
+            self.entry_feed.vp_m_s,
+            self.entry_feed.length_m,
             freq_hz,
-        )
+        );
+        m * self.via_only_abcd(freq_hz)
+            * Abcd::tline(
+                self.exit_feed.z0_ohms,
+                self.exit_feed.vp_m_s,
+                self.exit_feed.length_m,
+                freq_hz,
+            )
     }
 
     /// Evaluates `(S11, S21)` at `freq_hz`.

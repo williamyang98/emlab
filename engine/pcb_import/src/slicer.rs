@@ -1,0 +1,457 @@
+//! Exact perpendicular 2D cross-section slicing from [`PcbBoard`] into [`electrostatic_2d`].
+//!
+//! At any point `(x, y)` and unit normal `(nx, ny)` across a trace, [`build_cross_section_scene`]
+//! intersects the cut line analytically with every copper layer's exact 2D vector features
+//! (`Dark`/`Clear` painter's stack), combines the resulting 1D copper intervals with
+//! [`PcbBoard::stackup`], and builds a [`ContinuousScene2d`] + [`Mesher2d`] ready for
+//! [`electrostatic_2d::solve_tem`].
+
+use std::collections::HashMap;
+
+use electrostatic_2d::{
+    Aabb2d, Axis2d, ContinuousScene2d, CoordSystem2d, Material2d, Mesher2d, NetId, OuterBoundary,
+    Shape2d, solve_tem,
+};
+use pcb_stackup::{DielectricKind, StackupLayerKind};
+use rf_math::C0_SI;
+
+use crate::{
+    board::PcbBoard,
+    error::PcbImportError,
+    geometry::{CutInterval, intersect_layer_cut},
+};
+
+/// Settings controlling 2D cross-section slicing, meshing, and full-path impedance profiling.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CrossSectionConfig {
+    /// Half-width of the perpendicular 2D cross-section window (metres).
+    pub half_width_m: f64,
+    /// Minimum cell size near signal traces in the 2D electrostatic mesh (metres).
+    pub resolution_m: f64,
+    /// Maximum graded cell size far from signal traces (metres).
+    pub max_cell_m: f64,
+    /// Air padding above the top layer and below the bottom layer (metres).
+    pub air_margin_m: f64,
+    /// Longitudinal sampling step along each trace span (metres).
+    pub sample_step_m: f64,
+    /// Reference / target impedance for S-parameters and TDR (ohms).
+    /// Defaults to `50.0` for single-ended and `100.0` for differential when `None`.
+    pub target_z0_ohms: Option<f64>,
+    /// Upper frequency bound for broadband S-parameters and Gaussian TDR pulse (Hz).
+    pub f_max_hz: f64,
+}
+
+impl Default for CrossSectionConfig {
+    fn default() -> Self {
+        Self {
+            half_width_m: 2.0e-3,
+            resolution_m: 0.025e-3,
+            max_cell_m: 0.25e-3,
+            air_margin_m: 0.8e-3,
+            sample_step_m: 0.5e-3,
+            target_z0_ohms: None,
+            f_max_hz: 20.0e9,
+        }
+    }
+}
+
+/// Electrical result of solving one perpendicular 2D cross-section slice.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SliceResult {
+    /// Distance along the trace path from Port 1 (metres).
+    pub distance_m: f64,
+    /// Board `(x, y)` cut centre (metres).
+    pub pos: [f64; 2],
+    /// Unit cut direction `(nx, ny)` perpendicular to the trace.
+    pub cut_dir: [f64; 2],
+    /// Copper stackup row of the signal trace(s).
+    pub layer: usize,
+    /// Single-ended characteristic impedance `Z0` (ohms), when single-ended.
+    pub z0_ohms: Option<f64>,
+    /// Differential impedance `Z_diff = 2 * Z_odd` (ohms), when differential.
+    pub z_diff_ohms: Option<f64>,
+    /// Common-mode impedance `Z_common = Z_even / 2` (ohms), when differential.
+    pub z_common_ohms: Option<f64>,
+    /// Effective permittivity (`eps_eff` single-ended, or odd-mode `eps_eff` differential).
+    pub eps_eff: f64,
+    /// Phase velocity `c0 / sqrt(eps_eff)` (m/s).
+    pub vp_m_s: f64,
+    /// Measured width of the signal conductor(s) in this cut (metres).
+    pub trace_width_m: f64,
+    /// Edge-to-edge gap between differential traces (metres), if differential.
+    pub pair_gap_m: Option<f64>,
+}
+
+impl SliceResult {
+    /// Primary impedance (`z_diff_ohms` for differential, `z0_ohms` for single-ended).
+    pub fn primary_z_ohms(&self) -> f64 {
+        self.z_diff_ohms.or(self.z0_ohms).unwrap_or(50.0)
+    }
+}
+
+/// Which signal net(s) to excite in a 2D cross-section cut.
+#[derive(Clone, Copy, Debug)]
+pub enum SignalNets<'a> {
+    Single(&'a str),
+    Differential { pos: &'a str, neg: &'a str },
+}
+
+/// Quantised cross-section signature for caching identical slices along uniform trace segments.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SliceSignature {
+    layer: usize,
+    /// `(stackup_row, role_tag, u0_um, u1_um)` per copper interval across all layers.
+    intervals: Vec<(usize, u8, i64, i64)>,
+}
+
+/// Builds a [`ContinuousScene2d`] and [`Mesher2d`] for a single perpendicular 2D cross-section
+/// cut across `board` at `center` along `cut_dir` (unit vector).
+pub fn build_cross_section_scene(
+    board: &PcbBoard,
+    center: [f64; 2],
+    cut_dir: [f64; 2],
+    signal_layer: usize,
+    signal_nets: SignalNets<'_>,
+    config: &CrossSectionConfig,
+) -> Result<(ContinuousScene2d, Mesher2d, SliceLayout), PcbImportError> {
+    let dir_len = (cut_dir[0] * cut_dir[0] + cut_dir[1] * cut_dir[1]).sqrt();
+    if dir_len <= 1e-12 {
+        return Err(PcbImportError::InvalidBoard(
+            "cut_dir must be a non-zero vector".into(),
+        ));
+    }
+    let dir = [cut_dir[0] / dir_len, cut_dir[1] / dir_len];
+    let hw = config.half_width_m;
+    let z_spans = board.stackup.z_spans_from_bottom();
+    let total_h = board.stackup.total_thickness_m();
+
+    let mut scene = ContinuousScene2d::new(CoordSystem2d::Cartesian);
+    let mut stripe = 0usize;
+
+    // 1. Add all dielectric layers from PcbStackup across [-hw, +hw].
+    for (idx, layer) in board.stackup.layers.iter().enumerate() {
+        if let StackupLayerKind::Dielectric {
+            epsilon_r, kind, ..
+        } = &layer.kind
+        {
+            let (z0, z1) = z_spans[idx];
+            if z1 - z0 <= 1e-12 {
+                continue;
+            }
+            let color = match kind {
+                DielectricKind::Dielectric if stripe.is_multiple_of(2) => [0.16, 0.45, 0.24, 0.55],
+                DielectricKind::Dielectric => [0.22, 0.54, 0.30, 0.50],
+                DielectricKind::SolderMask => [0.10, 0.52, 0.42, 0.45],
+            };
+            stripe += 1;
+            let mat = Material2d::dielectric(layer.name.clone(), f64::from(*epsilon_r), color);
+            let id = scene.add_dielectric(mat, Shape2d::rect([-hw, z0], [hw, z1]));
+            scene.label(id, format!("diel_{idx}"));
+        }
+    }
+
+    // 2. Define conductor nets.
+    let gnd_net = scene.add_net("gnd");
+    let (net_p_id, net_n_id) = match signal_nets {
+        SignalNets::Single(name) => (scene.add_net(name), None),
+        SignalNets::Differential { pos, neg } => (scene.add_net(pos), Some(scene.add_net(neg))),
+    };
+
+    // 3. Intersect every copper layer with the cut line and place exact copper rects/segments.
+    let mut sig_p_ivs: Vec<CutInterval> = Vec::new();
+    let mut sig_n_ivs: Vec<CutInterval> = Vec::new();
+    let mut sig_intervals_for_key: Vec<(usize, u8, i64, i64)> = Vec::new();
+    let mut has_ground = false;
+
+    let mut refine_lo = f64::INFINITY;
+    let mut refine_hi = f64::NEG_INFINITY;
+
+    for cl in &board.layers {
+        let (z0, z1) = z_spans[cl.stackup_row];
+        let ivs = intersect_layer_cut(&cl.features, center, dir, hw);
+        for (k, iv) in ivs.into_iter().enumerate() {
+            let (net_id, role_tag) = match signal_nets {
+                SignalNets::Single(net)
+                    if cl.stackup_row == signal_layer && iv.net.as_deref() == Some(net) =>
+                {
+                    refine_lo = refine_lo.min(iv.u0);
+                    refine_hi = refine_hi.max(iv.u1);
+                    sig_p_ivs.push(iv.clone());
+                    (net_p_id, 1u8)
+                }
+                SignalNets::Differential { pos, neg } if cl.stackup_row == signal_layer => {
+                    if iv.net.as_deref() == Some(pos) {
+                        refine_lo = refine_lo.min(iv.u0);
+                        refine_hi = refine_hi.max(iv.u1);
+                        sig_p_ivs.push(iv.clone());
+                        (net_p_id, 1u8)
+                    } else if iv.net.as_deref() == Some(neg) {
+                        refine_lo = refine_lo.min(iv.u0);
+                        refine_hi = refine_hi.max(iv.u1);
+                        sig_n_ivs.push(iv.clone());
+                        (net_n_id.expect("diff net"), 2u8)
+                    } else {
+                        has_ground = true;
+                        (gnd_net, 0u8)
+                    }
+                }
+                _ => {
+                    // Other layers (planes, pours, shielding traces) act as ground reference.
+                    has_ground = true;
+                    (gnd_net, 0u8)
+                }
+            };
+
+            sig_intervals_for_key.push((
+                cl.stackup_row,
+                role_tag,
+                (iv.u0 * 1e6).round() as i64,
+                (iv.u1 * 1e6).round() as i64,
+            ));
+
+            let shape = if z1 - z0 <= 1e-9 {
+                Shape2d::segment([iv.u0, z0], [iv.u1, z0])
+            } else {
+                Shape2d::rect([iv.u0, z0], [iv.u1, z1])
+            };
+            let id = scene.add_conductor(net_id, shape);
+            scene.label(id, format!("cu_{}_{k}", cl.stackup_row));
+        }
+    }
+
+    if sig_p_ivs.is_empty() {
+        return Err(PcbImportError::Electrostatic(format!(
+            "cut at ({:.3} mm, {:.3} mm) on layer {} missed the signal trace",
+            center[0] * 1e3,
+            center[1] * 1e3,
+            signal_layer
+        )));
+    }
+    if net_n_id.is_some() && sig_n_ivs.is_empty() {
+        return Err(PcbImportError::Electrostatic(format!(
+            "cut at ({:.3} mm, {:.3} mm) on layer {} missed the negative differential trace",
+            center[0] * 1e3,
+            center[1] * 1e3,
+            signal_layer
+        )));
+    }
+    // Guarantee at least a distant reference if the cut landed over a total plane void on all
+    // layers (e.g. a full-board slot): ground outer top/bottom boundary via Dirichlet.
+    let outer = if has_ground {
+        OuterBoundary::Neumann
+    } else {
+        OuterBoundary::Dirichlet(0.0)
+    };
+
+    let (sz0, sz1) = z_spans[signal_layer];
+    let pad = 0.25e-3;
+    let refine_box = Aabb2d::new(
+        [(refine_lo - pad).max(-hw), (sz0 - pad).max(-config.air_margin_m)],
+        [(refine_hi + pad).min(hw), (sz1 + pad).min(total_h + config.air_margin_m)],
+    );
+
+    let mesher = Mesher2d::new()
+        .max_cell(config.max_cell_m)
+        .min_cell((config.resolution_m * 0.5).max(2.0e-6))
+        .max_ratio(1.35)
+        .padding_axis(Axis2d::X, 0.0, 0.0)
+        .padding_axis(Axis2d::Y, config.air_margin_m, config.air_margin_m)
+        .outer_boundary(outer)
+        .refine(refine_box, config.resolution_m);
+
+    let trace_width_m = sig_p_ivs
+        .iter()
+        .map(|iv| iv.u1 - iv.u0)
+        .sum::<f64>();
+    let pair_gap_m = if !sig_n_ivs.is_empty() {
+        let p_mid = 0.5 * (sig_p_ivs[0].u0 + sig_p_ivs[0].u1);
+        let n_mid = 0.5 * (sig_n_ivs[0].u0 + sig_n_ivs[0].u1);
+        let gap = if p_mid < n_mid {
+            sig_n_ivs[0].u0 - sig_p_ivs[0].u1
+        } else {
+            sig_p_ivs[0].u0 - sig_n_ivs[0].u1
+        };
+        Some(gap.max(0.0))
+    } else {
+        None
+    };
+
+    let layout = SliceLayout {
+        gnd_net,
+        _net_p: net_p_id,
+        net_n: net_n_id,
+        trace_width_m,
+        pair_gap_m,
+        signature: SliceSignature {
+            layer: signal_layer,
+            intervals: sig_intervals_for_key,
+        },
+    };
+    Ok((scene, mesher, layout))
+}
+
+/// Metadata extracted when building a 2D cross-section slice.
+#[derive(Clone, Debug)]
+pub struct SliceLayout {
+    pub(crate) gnd_net: NetId,
+    pub(crate) _net_p: NetId,
+    pub(crate) net_n: Option<NetId>,
+    pub trace_width_m: f64,
+    pub pair_gap_m: Option<f64>,
+    pub(crate) signature: SliceSignature,
+}
+
+/// Cached 2D cross-section TEM impedance `(z0_ohms, z_diff_ohms, z_common_ohms, eps_eff)`.
+#[derive(Clone, Copy, Debug)]
+pub struct CachedSliceImpedance {
+    pub z0_ohms: Option<f64>,
+    pub z_diff_ohms: Option<f64>,
+    pub z_common_ohms: Option<f64>,
+    pub eps_eff: f64,
+}
+
+/// Cache mapping quantised cross-section signatures to solved TEM impedances.
+pub type SliceCache = HashMap<SliceSignature, CachedSliceImpedance>;
+
+/// Solves a single 2D cross-section cut at `(center, cut_dir)` on `signal_layer`.
+#[allow(clippy::too_many_arguments)]
+pub fn solve_cross_section(
+    board: &PcbBoard,
+    distance_m: f64,
+    center: [f64; 2],
+    cut_dir: [f64; 2],
+    signal_layer: usize,
+    signal_nets: SignalNets<'_>,
+    config: &CrossSectionConfig,
+    cache: Option<&mut SliceCache>,
+) -> Result<SliceResult, PcbImportError> {
+    let (scene, mesher, layout) =
+        build_cross_section_scene(board, center, cut_dir, signal_layer, signal_nets, config)?;
+
+    let solved = if let Some(&cached) = cache.as_ref().and_then(|c| c.get(&layout.signature)) {
+        cached
+    } else {
+        let (discrete, _report) = mesher
+            .mesh(&scene)
+            .map_err(|e| PcbImportError::Electrostatic(e.to_string()))?;
+        let tem = solve_tem(&discrete, layout.gnd_net)
+            .map_err(|e| PcbImportError::Electrostatic(e.to_string()))?;
+        let modes = tem.modes();
+        let res = if layout.net_n.is_some() {
+            let diff = modes.differential().ok_or_else(|| {
+                PcbImportError::Electrostatic("differential solve produced no odd mode".into())
+            })?;
+            let common = modes.common();
+            CachedSliceImpedance {
+                z0_ohms: None,
+                z_diff_ohms: Some(diff.z0_ohms),
+                z_common_ohms: common.map(|c| c.z0_ohms),
+                eps_eff: diff.eps_eff,
+            }
+        } else {
+            let single = modes.single.ok_or_else(|| {
+                PcbImportError::Electrostatic("single-ended solve produced no single mode".into())
+            })?;
+            CachedSliceImpedance {
+                z0_ohms: Some(single.z0_ohms),
+                z_diff_ohms: None,
+                z_common_ohms: None,
+                eps_eff: single.eps_eff,
+            }
+        };
+        if let Some(c) = cache {
+            c.insert(layout.signature, res);
+        }
+        res
+    };
+
+    let dir_len = (cut_dir[0] * cut_dir[0] + cut_dir[1] * cut_dir[1]).sqrt();
+    let unit_dir = [cut_dir[0] / dir_len, cut_dir[1] / dir_len];
+
+    Ok(SliceResult {
+        distance_m,
+        pos: center,
+        cut_dir: unit_dir,
+        layer: signal_layer,
+        z0_ohms: solved.z0_ohms,
+        z_diff_ohms: solved.z_diff_ohms,
+        z_common_ohms: solved.z_common_ohms,
+        eps_eff: solved.eps_eff,
+        vp_m_s: C0_SI / solved.eps_eff.sqrt(),
+        trace_width_m: layout.trace_width_m,
+        pair_gap_m: layout.pair_gap_m,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ground_cutout_produces_clear_impedance_spike() {
+        let board = PcbBoard::demo_4layer_single_ended();
+        let cfg = CrossSectionConfig::default();
+
+        // Over solid GND plane at x = 1.5 mm, y = 0
+        let over_gnd = solve_cross_section(
+            &board,
+            1.5e-3,
+            [1.5e-3, 0.0],
+            [0.0, 1.0],
+            0,
+            SignalNets::Single("SIG1"),
+            &cfg,
+            None,
+        )
+        .expect("solve over gnd");
+
+        // Over In1.Cu cutout slot at x = 4.0 mm, y = 0 (reference drops down to In2.Cu!)
+        let over_void = solve_cross_section(
+            &board,
+            4.0e-3,
+            [4.0e-3, 0.0],
+            [0.0, 1.0],
+            0,
+            SignalNets::Single("SIG1"),
+            &cfg,
+            None,
+        )
+        .expect("solve over void");
+
+        let z_gnd = over_gnd.z0_ohms.unwrap();
+        let z_void = over_void.z0_ohms.unwrap();
+        assert!(
+            (45.0..=55.0).contains(&z_gnd),
+            "expected ~50 ohm over solid GND, got {z_gnd:.2}"
+        );
+        assert!(
+            z_void > z_gnd + 30.0,
+            "expected big impedance spike over GND cutout, got {z_void:.2} vs {z_gnd:.2}"
+        );
+    }
+
+    #[test]
+    fn differential_slice_gives_expected_z_diff() {
+        let board = PcbBoard::demo_4layer_differential();
+        let cfg = CrossSectionConfig::default();
+        let slice = solve_cross_section(
+            &board,
+            3.0e-3,
+            [3.0e-3, 0.0],
+            [0.0, 1.0],
+            0,
+            SignalNets::Differential {
+                pos: "USB_DP",
+                neg: "USB_DN",
+            },
+            &cfg,
+            None,
+        )
+        .expect("solve diff slice");
+        let zd = slice.z_diff_ohms.unwrap();
+        assert!(
+            (85.0..=115.0).contains(&zd),
+            "expected ~100 ohm diff pair, got {zd:.2}"
+        );
+    }
+}

@@ -14,6 +14,7 @@ mod fields;
 mod gpu;
 mod notify;
 mod parse;
+mod pcb_import;
 mod pcb_stackup;
 mod phased_array_3d;
 mod profiler;
@@ -69,6 +70,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     add_submodule(m, "gpu", gpu::register)?;
     add_submodule(m, "ec_fdtd_3d", fdtd_3d::register)?;
     add_submodule(m, "electrostatic_2d", electrostatic_2d::register)?;
+    add_submodule(m, "pcb_import", pcb_import::register)?;
     add_submodule(m, "pcb_stackup", pcb_stackup::register)?;
     add_submodule(m, "phased_array_3d", phased_array_3d::register)?;
     add_submodule(m, "profiler", profiler::register)?;

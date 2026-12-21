@@ -1044,6 +1044,7 @@ dependencies = [
  "ndarray",
  "num-complex",
  "numpy",
+ "pcb_import",
  "pcb_stackup",
  "phased_array_3d",
  "pollster",
@@ -3043,11 +3044,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
+name = "pcb_import"
+version = "0.1.0"
+dependencies = [
+ "electrostatic_2d",
+ "pcb_stackup",
+ "rf_math",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "via_25d",
+ "via_design",
+]
+
+[[package]]
 name = "pcb_stackup"
 version = "0.1.0"
 dependencies = [
  "egui",
  "egui_material_icons",
+ "serde",
 ]
 
 [[package]]

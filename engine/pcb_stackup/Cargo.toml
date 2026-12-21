@@ -11,3 +11,4 @@ ui = ["dep:egui", "dep:egui_material_icons"]
 [dependencies]
 egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
 egui_material_icons = { workspace = true, optional = true }
+serde = { workspace = true }

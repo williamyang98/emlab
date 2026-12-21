@@ -1,0 +1,15 @@
+[package]
+name = "pcb_import"
+version = "0.1.0"
+edition = "2024"
+description = "Canonical 2D-vector PCB board IR, manifest I/O, trace-path extraction, and fast 2D/2.5D cross-section + via-jump impedance analysis"
+
+[dependencies]
+electrostatic_2d = { path = "../electrostatic_2d" }
+pcb_stackup = { path = "../pcb_stackup" }
+rf_math = { path = "../rf_math" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+via_25d = { path = "../via_25d" }
+via_design = { path = "../via_design" }

@@ -6,6 +6,7 @@
 - `em_lab.transmission_line_2d`, `em_lab.via_25d`: PCB lines and vias solved with fast 2D / 2.5D solvers.
 - `em_lab.transmission_line_3d`, `em_lab.via_3d`, `em_lab.phased_array_3d`: PCB lines, vias and
   patch arrays simulated in 3D from a config.
+- `em_lab.pcb_import`: canonical 2D-vector PCB board IR and fast 2D/2.5D trace impedance profiling.
 - `em_lab.pcb_stackup`: the layers of a board, for the line and via designs.
 - `em_lab.rf_math`: analytical RF and antenna formulas, pulses, TDR and S-parameters.
 - `em_lab.profiler`: records CPU scopes and GPU passes, as tables or a Chrome trace.
@@ -18,6 +19,7 @@ from . import (
     ec_fdtd_3d,
     electrostatic_2d,
     gpu,
+    pcb_import,
     pcb_stackup,
     phased_array_3d,
     profiler,
@@ -34,6 +36,7 @@ __all__ = [
     "ec_fdtd_3d",
     "electrostatic_2d",
     "gpu",
+    "pcb_import",
     "pcb_stackup",
     "phased_array_3d",
     "profiler",

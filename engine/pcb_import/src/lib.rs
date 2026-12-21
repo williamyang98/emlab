@@ -1,0 +1,25 @@
+//! Canonical 2D-vector PCB board IR, JSON manifest I/O, trace-path extraction, and fast CPU
+//! 2D cross-section + 2.5D via-jump impedance profiling.
+//!
+//! All board importers (Gerber/Excellon/`.gbrjob`, JSON manifests, and Python/KiCad builders)
+//! lower into [`PcbBoard`]. Downstream solvers consume [`PcbBoard`] without knowing where the
+//! geometry came from.
+
+pub mod board;
+pub mod error;
+pub mod geometry;
+pub mod path;
+pub mod profile;
+pub mod slicer;
+
+pub use board::{CopperLayer, DrillHole, PcbBoard, PortSpec};
+pub use error::PcbImportError;
+pub use geometry::{CopperFeature, CopperShape, CutInterval, FeatureRole, Polarity};
+pub use path::{TracePath, TracePathItem, TraceSpan, ViaJump, extract_trace_path};
+pub use profile::{
+    TraceProfileResults, ViaJumpResult, analyze_trace_differential, analyze_trace_single_ended,
+};
+pub use slicer::{
+    CachedSliceImpedance, CrossSectionConfig, SignalNets, SliceCache, SliceLayout, SliceResult,
+    build_cross_section_scene, solve_cross_section,
+};
