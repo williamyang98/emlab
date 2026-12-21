@@ -15,11 +15,12 @@ pub mod gerber;
 pub mod path;
 pub mod profile;
 pub mod slicer;
+pub mod triangulate;
 
 #[cfg(feature = "ui")]
 pub mod page;
 
-pub use board::{CopperLayer, DrillHole, PcbBoard, PortSpec};
+pub use board::{CopperLayer, DrillHole, PcbBoard, PortSpec, SourceFileInfo};
 pub use connectivity::infer_missing_nets;
 pub use error::PcbImportError;
 pub use excellon::{DrillHit, ParsedDrillFile, parse_excellon};

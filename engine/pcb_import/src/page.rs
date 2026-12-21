@@ -1,24 +1,29 @@
-//! Interactive `PCB Import` workbench page (`PcbImportPage`) for loading Gerber/Excellon/`.gbrjob`
-//! folders or JSON manifests, visually inspecting all copper layers and drills, selecting
-//! single-ended or differential traces, and plotting 2D cross-section impedance + cascaded TDR /
-//! S-parameters alongside a live 2D electrostatic slice field viewer.
+//! Interactive `PCB Import` workbench page (`PcbImportPage`):
+//! - **Board Inspector** (primary): standalone fabrication-file visualiser for verifying imported
+//!   copper layers (filled concave pours, traces, arcs, pads, cutouts), drills/vias, board outline,
+//!   netlist connectivity, and dielectric stackup.
+//! - **Impedance (2D/2.5D)** & **2D Cross-Section**: optional fast CPU solver tabs attached to the
+//!   imported [`PcbBoard`].
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints, VLine};
 use electrostatic_2d_ui::{Viewport2d, Workbench2dData, sub_tab_bar};
-use pcb_stackup::ui::compact_stackup_list_ui;
+use pcb_stackup::{StackupLayerKind, ui::compact_stackup_list_ui};
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
     ui::{self, CalculateAction, icon_text, icons},
 };
 
 use crate::{
-    CopperShape, CrossSectionConfig, PcbBoard, Polarity, SignalNets, SolvedSliceInspector,
-    TraceProfileResults, analyze_trace_differential, analyze_trace_single_ended,
+    CopperShape, CrossSectionConfig, FeatureRole, PcbBoard, Polarity, SignalNets,
+    SolvedSliceInspector, TraceProfileResults, analyze_trace_differential,
+    analyze_trace_single_ended,
     geometry::{hypot2, sample_arc_points},
     load_gerber_bundle, solve_slice_for_inspector,
+    triangulate::triangulate_ring,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -26,8 +31,16 @@ use crate::load_gerber_dir;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PageSubTab {
-    Board,
+    Inspector,
+    Impedance,
     Slice2d,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InspectorLeftTab {
+    Layers,
+    Netlist,
+    Stackup,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,30 +55,71 @@ enum PlotTab {
     SParams,
 }
 
-/// Interactive PCB Import & Trace Impedance Inspector page hosted by `WorkbenchApp`.
+/// Cached triangulation for one polygon feature so 60 fps pan/zoom never re-triangulates.
+#[derive(Clone, Debug, Default)]
+struct TriangulatedPoly {
+    verts: Vec<[f64; 2]>,
+    tris: Vec<[usize; 3]>,
+}
+
+/// Netlist summary row computed once on board load.
+#[derive(Clone, Debug, Default)]
+struct NetStats {
+    traces: usize,
+    pads: usize,
+    pours: usize,
+    vias: usize,
+}
+
+/// What the cursor is hovering over on the 2D board canvas.
+#[derive(Clone, Debug)]
+enum HoveredItem {
+    Drill(usize),
+    Feature { layer_idx: usize, feat_idx: usize },
+}
+
+/// Interactive PCB Board Inspector & Trace Impedance page hosted by `WorkbenchApp`.
 pub struct PcbImportPage {
     board: PcbBoard,
-    layer_visible: Vec<bool>,
+    /// Per-layer, per-feature cached polygon triangulation (`Some` for `CopperShape::Polygon`).
+    poly_cache: Vec<Vec<Option<TriangulatedPoly>>>,
+    /// Per-net counts computed once on board load.
+    net_stats: BTreeMap<String, NetStats>,
+
     sub_tab: PageSubTab,
+    left_tab: InspectorLeftTab,
     plot_tab: PlotTab,
+
+    // Visibility & view toggles
+    layer_visible: Vec<bool>,
+    show_pth_drills: bool,
+    show_npth_drills: bool,
+    show_outline: bool,
+    show_pad_labels: bool,
+    fill_pours: bool,
+    flip_bottom: bool,
+
+    // Interactive inspector selection
+    highlighted_net: Option<String>,
+    net_filter: String,
+    hovered_item: Option<HoveredItem>,
+    cursor_board_m: Option<[f64; 2]>,
 
     // Board loading state
     #[cfg(not(target_arch = "wasm32"))]
     folder_path: String,
     pending_async_load: Arc<Mutex<Option<Result<PcbBoard, String>>>>,
-    status_msg: Option<(String, bool)>, // (message, is_error)
+    status_msg: Option<(String, bool)>,
 
     // Stackup editor state
     selected_stackup_layer: Option<usize>,
 
-    // Trace selection & solver config
+    // Solver controls (Impedance tab)
     mode: TraceMode,
     net_primary: String,
     net_secondary: String,
     config: CrossSectionConfig,
     target_z0_ohms: f64,
-
-    // Results & slice inspector
     results: Option<TraceProfileResults>,
     selected_slice_idx: usize,
     inspected_slice: Option<(usize, SolvedSliceInspector)>,
@@ -73,7 +127,7 @@ pub struct PcbImportPage {
 
     // 2D board pan/zoom state (board coords in metres)
     view_center: [f64; 2],
-    view_scale: f64, // pixels per metre
+    view_scale: f64,
     needs_fit: bool,
 
     profiler: SharedProfiler,
@@ -87,12 +141,39 @@ impl Default for PcbImportPage {
 
 impl PcbImportPage {
     pub fn new() -> Self {
-        let board = PcbBoard::demo_4layer_differential();
+        // On native, prefer loading the real KiCad 2L fixture if present; else built-in demo.
+        #[cfg(not(target_arch = "wasm32"))]
+        let initial = {
+            let fixture = std::path::PathBuf::from(
+                "engine/pcb_import/tests/fixtures/via_2_layer_differential/output",
+            );
+            if fixture.is_dir() {
+                load_gerber_dir(&fixture, None).unwrap_or_else(|_| PcbBoard::demo_4layer_differential())
+            } else {
+                PcbBoard::demo_4layer_differential()
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
+        let initial = PcbBoard::demo_4layer_differential();
+
         let mut page = Self {
-            layer_visible: vec![true; board.layers.len()],
-            board,
-            sub_tab: PageSubTab::Board,
+            layer_visible: Vec::new(),
+            poly_cache: Vec::new(),
+            net_stats: BTreeMap::new(),
+            board: initial.clone(),
+            sub_tab: PageSubTab::Inspector,
+            left_tab: InspectorLeftTab::Layers,
             plot_tab: PlotTab::Impedance,
+            show_pth_drills: true,
+            show_npth_drills: true,
+            show_outline: true,
+            show_pad_labels: true,
+            fill_pours: true,
+            flip_bottom: false,
+            highlighted_net: None,
+            net_filter: String::new(),
+            hovered_item: None,
+            cursor_board_m: None,
             #[cfg(not(target_arch = "wasm32"))]
             folder_path: String::from(
                 "engine/pcb_import/tests/fixtures/via_2_layer_differential/output",
@@ -114,7 +195,7 @@ impl PcbImportPage {
             needs_fit: true,
             profiler: SharedProfiler::default(),
         };
-        page.auto_select_nets();
+        page.set_board(initial, "startup");
         page
     }
 
@@ -124,17 +205,21 @@ impl PcbImportPage {
 
     fn set_board(&mut self, board: PcbBoard, source_label: &str) {
         self.layer_visible = vec![true; board.layers.len()];
+        self.poly_cache = build_poly_cache(&board);
+        self.net_stats = build_net_stats(&board);
         self.status_msg = Some((
             format!(
                 "Loaded '{}' ({} layers, {} drills, {} nets) from {source_label}",
                 board.name,
                 board.layers.len(),
                 board.drills.len(),
-                board.net_names().len()
+                self.net_stats.len()
             ),
             false,
         ));
         self.board = board;
+        self.highlighted_net = None;
+        self.hovered_item = None;
         self.results = None;
         self.inspected_slice = None;
         self.selected_slice_idx = 0;
@@ -150,7 +235,6 @@ impl PcbImportPage {
             .into_iter()
             .filter(|n| !n.eq_ignore_ascii_case("GND") && !n.starts_with("PLANE_"))
             .collect();
-        // Detect common differential pair suffixes (`+`/`-`, `_DP`/`_DN`, `_P`/`_N`).
         for a in &nets {
             let candidates = [
                 a.strip_suffix('+').map(|p| format!("{p}-")),
@@ -240,7 +324,6 @@ impl PcbImportPage {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            // Native: if a single directory was dropped, load it directly.
             if dropped.len() == 1 {
                 let path = dropped[0].path();
                 if path.is_dir() {
@@ -345,51 +428,369 @@ impl PcbImportPage {
         self.poll_async_load();
 
         egui::CentralPanel::default().show(ui, |ui| {
-            // Sub-tab bar inside CentralPanel so Light/Dark backgrounds render cleanly.
             sub_tab_bar(
                 ui,
                 &mut self.sub_tab,
                 &[
-                    (PageSubTab::Board, "Board Inspector"),
+                    (PageSubTab::Inspector, "Board Inspector"),
+                    (PageSubTab::Impedance, "Impedance (2D/2.5D)"),
                     (PageSubTab::Slice2d, "2D Cross-Section"),
                 ],
             );
             ui.add_space(4.0);
 
             match self.sub_tab {
-                PageSubTab::Board => self.board_inspector_ui(ui),
+                PageSubTab::Inspector => self.standalone_inspector_ui(ui),
+                PageSubTab::Impedance => self.impedance_tab_ui(ui),
                 PageSubTab::Slice2d => self.slice_inspector_ui(ui),
             }
         });
     }
 
-    fn board_inspector_ui(&mut self, ui: &mut egui::Ui) {
+    // -------------------------------------------------------------------------
+    // Tab 1: Standalone Board Inspector (dedicated fabrication viewer)
+    // -------------------------------------------------------------------------
+
+    fn standalone_inspector_ui(&mut self, ui: &mut egui::Ui) {
         let avail = ui.available_size();
-        let left_w = (avail.x * 0.28).clamp(280.0, 380.0);
+        let left_w = (avail.x * 0.27).clamp(280.0, 380.0);
 
         ui.horizontal_top(|ui| {
-            // Left column: Loader + Layers + Stackup + Trace Controls
+            // Left panel: Board Source + [Layers | Netlist | Stackup]
             ui.allocate_ui_with_layout(
                 Vec2::new(left_w, avail.y),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     egui::ScrollArea::vertical()
-                        .id_salt("pcb_import_left_scroll")
+                        .id_salt("pcb_inspector_left_scroll")
                         .show(ui, |ui| {
                             self.loader_card_ui(ui);
                             ui.add_space(8.0);
-                            self.trace_controls_card_ui(ui);
-                            ui.add_space(8.0);
-                            self.layers_and_stackup_card_ui(ui);
+                            self.inspector_sidebar_card_ui(ui);
                         });
                 },
             );
 
             ui.add_space(8.0);
 
-            // Right column: Interactive 2D Board Canvas (top) + Plots & Readouts (bottom)
+            // Center/Right: Full-height 2D Board Canvas + Bottom Hover/Cursor Audit Strip
             let right_w = ui.available_width().max(320.0);
-            let canvas_h = (avail.y * 0.56).max(240.0);
+            let strip_h = 34.0;
+            ui.allocate_ui_with_layout(
+                Vec2::new(right_w, avail.y),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui::card(ui, None, |ui| {
+                        self.board_canvas_ui(
+                            ui,
+                            Vec2::new(ui.available_width(), (avail.y - strip_h - 32.0).max(240.0)),
+                            false,
+                        );
+                    });
+                    ui.add_space(4.0);
+                    self.hover_audit_strip_ui(ui);
+                },
+            );
+        });
+    }
+
+    fn inspector_sidebar_card_ui(&mut self, ui: &mut egui::Ui) {
+        ui::card(ui, None, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.left_tab, InspectorLeftTab::Layers, "Layers");
+                ui.selectable_value(
+                    &mut self.left_tab,
+                    InspectorLeftTab::Netlist,
+                    format!("Netlist ({})", self.net_stats.len()),
+                );
+                ui.selectable_value(&mut self.left_tab, InspectorLeftTab::Stackup, "Stackup");
+            });
+            ui.separator();
+
+            match self.left_tab {
+                InspectorLeftTab::Layers => self.layers_panel_ui(ui),
+                InspectorLeftTab::Netlist => self.netlist_panel_ui(ui),
+                InspectorLeftTab::Stackup => self.stackup_panel_ui(ui),
+            }
+        });
+    }
+
+    fn layers_panel_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.strong("Copper Layers");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("All").clicked() {
+                    self.layer_visible.fill(true);
+                }
+                if ui.small_button("None").clicked() {
+                    self.layer_visible.fill(false);
+                }
+            });
+        });
+        ui.add_space(2.0);
+
+        let mut solo_idx: Option<usize> = None;
+        for (idx, layer) in self.board.layers.iter().enumerate() {
+            let n_traces = layer
+                .features
+                .iter()
+                .filter(|f| f.polarity == Polarity::Dark && f.role == FeatureRole::Trace)
+                .count();
+            let n_pads = layer
+                .features
+                .iter()
+                .filter(|f| f.polarity == Polarity::Dark && f.role == FeatureRole::Pad)
+                .count();
+            let n_pours = layer
+                .features
+                .iter()
+                .filter(|f| f.polarity == Polarity::Dark && f.role == FeatureRole::Pour)
+                .count();
+
+            if let Some(v) = self.layer_visible.get_mut(idx) {
+                ui.horizontal(|ui| {
+                    ui.checkbox(v, "");
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                    ui.painter().rect_filled(rect, 2.0, layer_color(idx));
+                    ui.strong(&layer.name);
+                    ui.weak(format!("{n_traces}t · {n_pads}p · {n_pours}z"));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .small_button("S")
+                            .on_hover_text("Solo this copper layer")
+                            .clicked()
+                        {
+                            solo_idx = Some(idx);
+                        }
+                    });
+                });
+            }
+        }
+        if let Some(s) = solo_idx {
+            for (i, v) in self.layer_visible.iter_mut().enumerate() {
+                *v = i == s;
+            }
+        }
+
+        ui.add_space(6.0);
+        ui.separator();
+        ui.strong("Objects & Display");
+        ui.add_space(2.0);
+
+        let pth_count = self.board.drills.iter().filter(|d| d.plated).count();
+        let npth_count = self.board.drills.len() - pth_count;
+        ui.checkbox(&mut self.show_pth_drills, format!("PTH Drills / Vias ({pth_count})"));
+        ui.checkbox(&mut self.show_npth_drills, format!("NPTH Holes ({npth_count})"));
+        ui.checkbox(&mut self.show_outline, "Board Outline (Edge.Cuts)");
+        ui.checkbox(&mut self.fill_pours, "Fill Copper Pours");
+        ui.checkbox(&mut self.show_pad_labels, "Component Pad Labels (J1:2)");
+        ui.checkbox(&mut self.flip_bottom, "Flip View (Bottom Side)");
+
+        if let Some((bmin, bmax)) = self.board.bounds_m() {
+            ui.add_space(6.0);
+            ui.separator();
+            ui.weak(format!(
+                "Board size: {:.2} × {:.2} mm",
+                (bmax[0] - bmin[0]) * 1e3,
+                (bmax[1] - bmin[1]) * 1e3
+            ));
+        }
+    }
+
+    fn netlist_panel_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.net_filter)
+                    .desired_width(ui.available_width() - 56.0)
+                    .hint_text("Filter nets…"),
+            );
+            if ui
+                .add_enabled(self.highlighted_net.is_some(), egui::Button::new("Clear"))
+                .clicked()
+            {
+                self.highlighted_net = None;
+            }
+        });
+        ui.add_space(4.0);
+
+        let filter = self.net_filter.trim().to_ascii_lowercase();
+        let mut clicked: Option<String> = None;
+        for (net, st) in &self.net_stats {
+            if !filter.is_empty() && !net.to_ascii_lowercase().contains(&filter) {
+                continue;
+            }
+            let selected = self.highlighted_net.as_deref() == Some(net.as_str());
+            let label = format!(
+                "{net}   ({}t · {}p · {}z · {}v)",
+                st.traces, st.pads, st.pours, st.vias
+            );
+            if ui.selectable_label(selected, label).clicked() {
+                clicked = Some(net.clone());
+            }
+        }
+        if let Some(net) = clicked {
+            if self.highlighted_net.as_deref() == Some(net.as_str()) {
+                self.highlighted_net = None;
+            } else {
+                self.highlighted_net = Some(net);
+            }
+        }
+    }
+
+    fn stackup_panel_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.strong("Total thickness:");
+            ui.label(format!("{:.3} mm", self.board.stackup.total_thickness_m() * 1e3));
+        });
+        ui.add_space(4.0);
+        compact_stackup_list_ui(
+            ui,
+            &mut self.board.stackup,
+            &mut self.selected_stackup_layer,
+            None,
+        );
+        ui.add_space(6.0);
+        ui.separator();
+        ui.strong("Layer Properties");
+        egui::Grid::new("pcb_stackup_audit_grid")
+            .num_columns(3)
+            .spacing([8.0, 2.0])
+            .show(ui, |ui| {
+                ui.weak("Layer");
+                ui.weak("Thickness");
+                ui.weak("Material / Role");
+                ui.end_row();
+                for (i, layer) in self.board.stackup.layers.iter().enumerate() {
+                    ui.label(format!("L{i} {}", layer.name));
+                    ui.label(format!("{:.3} mm", layer.thickness_m * 1e3));
+                    match &layer.kind {
+                        StackupLayerKind::Copper { content, .. } => {
+                            ui.label(content.label());
+                        }
+                        StackupLayerKind::Dielectric {
+                            material,
+                            epsilon_r,
+                            ..
+                        } => {
+                            ui.label(format!("{material} (εr={epsilon_r:.2})"));
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+    }
+
+    fn hover_audit_strip_ui(&self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if let Some(p) = self.cursor_board_m {
+                ui.monospace(format!("X: {:8.3} mm   Y: {:8.3} mm", p[0] * 1e3, p[1] * 1e3));
+                if let Some((bmin, _)) = self.board.bounds_m() {
+                    ui.weak(format!(
+                        "(rel {:.2}, {:.2} mm)",
+                        (p[0] - bmin[0]) * 1e3,
+                        (p[1] - bmin[1]) * 1e3
+                    ));
+                }
+            } else {
+                ui.weak("Hover over board to inspect features, click to highlight net");
+            }
+            ui.separator();
+            match &self.hovered_item {
+                Some(HoveredItem::Drill(d_idx)) => {
+                    if let Some(d) = self.board.drills.get(*d_idx) {
+                        let kind = if d.plated { "PTH Via" } else { "NPTH Drill" };
+                        let net = d.net.as_deref().unwrap_or("—");
+                        ui.strong(format!(
+                            "{kind} | Net: {net} | Ø{:.3} mm | Span: row {}↔{}",
+                            d.drill_diameter_m * 1e3,
+                            d.start_layer,
+                            d.end_layer
+                        ));
+                    }
+                }
+                Some(HoveredItem::Feature {
+                    layer_idx,
+                    feat_idx,
+                }) => {
+                    if let Some(layer) = self.board.layers.get(*layer_idx)
+                        && let Some(f) = layer.features.get(*feat_idx)
+                    {
+                        let net = f.net.as_deref().unwrap_or("—");
+                        let pad_id = match (&f.refdes, &f.pin) {
+                            (Some(r), Some(p)) => format!(" | Pin: {r}:{p}"),
+                            (Some(r), None) => format!(" | Ref: {r}"),
+                            _ => String::new(),
+                        };
+                        let dim = describe_shape_dims(&f.shape);
+                        ui.strong(format!(
+                            "{:?} on {} | Net: {net}{pad_id} | {dim}",
+                            f.role, layer.name
+                        ));
+                    }
+                }
+                None => {
+                    if let Some(net) = &self.highlighted_net {
+                        ui.weak(format!("Highlighted net: {net} (click empty space or Clear to reset)"));
+                    }
+                }
+            }
+        });
+    }
+
+    // -------------------------------------------------------------------------
+    // Tab 2: Impedance (2D/2.5D) — optional solver tab
+    // -------------------------------------------------------------------------
+
+    fn impedance_tab_ui(&mut self, ui: &mut egui::Ui) {
+        let avail = ui.available_size();
+        let left_w = (avail.x * 0.27).clamp(280.0, 380.0);
+
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(
+                Vec2::new(left_w, avail.y),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("pcb_impedance_left_scroll")
+                        .show(ui, |ui| {
+                            self.trace_controls_card_ui(ui);
+                            ui.add_space(8.0);
+                            if let Some(res) = &self.results {
+                                ui::card(ui, None, |ui| {
+                                    ui.strong("Detected Via Jumps");
+                                    ui.add_space(4.0);
+                                    if res.via_jumps.is_empty() {
+                                        ui.weak("No via jumps along this trace.");
+                                    }
+                                    for (i, vj) in res.via_jumps.iter().enumerate() {
+                                        ui.label(format!(
+                                            "Via #{} @ {:.2} mm (L{}→L{})",
+                                            i + 1,
+                                            vj.distance_m * 1e3,
+                                            vj.entry_layer,
+                                            vj.exit_layer
+                                        ));
+                                        let pitch = vj.via_pitch_m.map_or(String::new(), |p| {
+                                            format!(", pitch {:.2} mm", p * 1e3)
+                                        });
+                                        ui.weak(format!(
+                                            "  core {:.1} Ω, drill Ø{:.2} mm, antipad {:.2} mm, {} ret vias{pitch}",
+                                            vj.core_z_ohms,
+                                            vj.drill_diameter_m * 1e3,
+                                            vj.antipad_radius_m * 1e3,
+                                            vj.return_via_count
+                                        ));
+                                    }
+                                });
+                            }
+                        });
+                },
+            );
+
+            ui.add_space(8.0);
+
+            let right_w = ui.available_width().max(320.0);
+            let canvas_h = (avail.y * 0.50).max(220.0);
             let plot_h = (avail.y - canvas_h - 12.0).max(180.0);
 
             ui.allocate_ui_with_layout(
@@ -397,7 +798,11 @@ impl PcbImportPage {
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     ui::card(ui, None, |ui| {
-                        self.board_canvas_ui(ui, Vec2::new(ui.available_width(), canvas_h - 24.0));
+                        self.board_canvas_ui(
+                            ui,
+                            Vec2::new(ui.available_width(), canvas_h - 24.0),
+                            true,
+                        );
                     });
                     ui.add_space(8.0);
                     ui::card(ui, None, |ui| {
@@ -410,6 +815,10 @@ impl PcbImportPage {
             );
         });
     }
+
+    // -------------------------------------------------------------------------
+    // Shared Cards & 2D Board Canvas
+    // -------------------------------------------------------------------------
 
     fn loader_card_ui(&mut self, ui: &mut egui::Ui) {
         ui::card(ui, None, |ui| {
@@ -528,6 +937,26 @@ impl PcbImportPage {
                     Color32::from_rgb(55, 175, 100)
                 };
                 ui.colored_label(color, msg);
+            }
+
+            if !self.board.source_files.is_empty() || !self.board.import_warnings.is_empty() {
+                ui.add_space(4.0);
+                let title = format!(
+                    "Import Audit ({} files, {} warnings)",
+                    self.board.source_files.len(),
+                    self.board.import_warnings.len()
+                );
+                egui::CollapsingHeader::new(title).show(ui, |ui| {
+                    for sf in &self.board.source_files {
+                        ui.horizontal(|ui| {
+                            ui.strong(&sf.filename);
+                            ui.weak(format!("— {} ({})", sf.role, sf.item_count));
+                        });
+                    }
+                    for w in &self.board.import_warnings {
+                        ui.colored_label(Color32::from_rgb(230, 165, 50), w);
+                    }
+                });
             }
         });
     }
@@ -659,48 +1088,23 @@ impl PcbImportPage {
         });
     }
 
-    fn layers_and_stackup_card_ui(&mut self, ui: &mut egui::Ui) {
-        ui::card(ui, None, |ui| {
-            ui.strong("Copper Layers");
-            ui.add_space(4.0);
-            for (idx, layer) in self.board.layers.iter().enumerate() {
-                let vis = self.layer_visible.get_mut(idx);
-                if let Some(v) = vis {
-                    let color = layer_color(idx);
-                    ui.horizontal(|ui| {
-                        ui.checkbox(v, "");
-                        let (rect, _) =
-                            ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                        ui.painter().rect_filled(rect, 2.0, color);
-                        ui.label(format!(
-                            "{} (row {}, {} features)",
-                            layer.name,
-                            layer.stackup_row,
-                            layer.features.len()
-                        ));
-                    });
-                }
-            }
-            ui.add_space(8.0);
-            ui.strong("Stackup");
-            ui.add_space(4.0);
-            compact_stackup_list_ui(
-                ui,
-                &mut self.board.stackup,
-                &mut self.selected_stackup_layer,
-                None,
-            );
-        });
-    }
-
-    fn board_canvas_ui(&mut self, ui: &mut egui::Ui, size: Vec2) {
+    fn board_canvas_ui(&mut self, ui: &mut egui::Ui, size: Vec2, show_solver_overlay: bool) {
         ui.horizontal(|ui| {
-            ui.strong(format!("2D Board View — {}", self.board.name));
+            let side = if self.flip_bottom { "Bottom View" } else { "Top View" };
+            ui.strong(format!("{} — {side}", self.board.name));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("Fit").clicked() {
                     self.needs_fit = true;
                 }
-                if let Some(res) = &self.results
+                if ui
+                    .small_button(if self.flip_bottom { "Top" } else { "Flip" })
+                    .on_hover_text("Flip board between Top and Bottom view")
+                    .clicked()
+                {
+                    self.flip_bottom = !self.flip_bottom;
+                }
+                if show_solver_overlay
+                    && let Some(res) = &self.results
                     && let Some(s) = res.samples.get(self.selected_slice_idx)
                 {
                     if ui.small_button("Inspect 2D Slice →").clicked() {
@@ -725,10 +1129,12 @@ impl PcbImportPage {
             self.needs_fit = false;
         }
 
-        // Pan & zoom
+        let x_sign = if self.flip_bottom { -1.0 } else { 1.0 };
+
+        // Pan & zoom (cursor-centred zoom!)
         if resp.dragged() {
             let d = resp.drag_delta();
-            self.view_center[0] -= d.x as f64 / self.view_scale;
+            self.view_center[0] -= (d.x as f64 / self.view_scale) * x_sign;
             self.view_center[1] += d.y as f64 / self.view_scale;
         }
         if resp.hovered() {
@@ -739,85 +1145,165 @@ impl PcbImportPage {
             }
         }
 
+        let to_screen = |p: [f64; 2]| -> Pos2 {
+            Pos2::new(
+                rect.center().x + ((p[0] - self.view_center[0]) * x_sign * self.view_scale) as f32,
+                rect.center().y - ((p[1] - self.view_center[1]) * self.view_scale) as f32,
+            )
+        };
+        let to_board = |sp: Pos2| -> [f64; 2] {
+            [
+                self.view_center[0] + ((sp.x - rect.center().x) as f64 / self.view_scale) * x_sign,
+                self.view_center[1] - (sp.y - rect.center().y) as f64 / self.view_scale,
+            ]
+        };
+
+        // Update hover cursor & hit test
+        self.cursor_board_m = resp.hover_pos().map(to_board);
+        self.hovered_item = self
+            .cursor_board_m
+            .and_then(|bp| self.hit_test(bp, 8.0 / self.view_scale));
+
         let painter = ui.painter_at(rect);
         let bg = if ui.visuals().dark_mode {
-            Color32::from_rgb(20, 24, 28)
+            Color32::from_rgb(18, 22, 26)
         } else {
             Color32::from_rgb(242, 244, 247)
         };
         painter.rect_filled(rect, 4.0, bg);
 
-        let to_screen = |p: [f64; 2]| -> Pos2 {
-            Pos2::new(
-                rect.center().x + ((p[0] - self.view_center[0]) * self.view_scale) as f32,
-                rect.center().y - ((p[1] - self.view_center[1]) * self.view_scale) as f32,
-            )
-        };
-
-        // 1. Draw board outline (`Edge.Cuts`)
-        if self.board.outline.len() >= 3 {
+        // 1. Board outline (`Edge.Cuts`) + dimension labels
+        if self.show_outline && self.board.outline.len() >= 3 {
             let pts: Vec<Pos2> = self.board.outline.iter().map(|&p| to_screen(p)).collect();
             let fill = if ui.visuals().dark_mode {
-                Color32::from_rgb(28, 42, 32)
+                Color32::from_rgb(26, 39, 30)
             } else {
-                Color32::from_rgb(225, 236, 226)
+                Color32::from_rgb(228, 238, 229)
             };
             painter.add(egui::Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
             painter.add(egui::Shape::closed_line(
                 pts,
-                Stroke::new(1.5, Color32::from_rgb(210, 185, 60)),
+                Stroke::new(1.5, Color32::from_rgb(215, 188, 62)),
             ));
+            if let Some((bmin, bmax)) = self.board.bounds_m() {
+                let top_mid = to_screen([0.5 * (bmin[0] + bmax[0]), bmax[1]]);
+                painter.text(
+                    Pos2::new(top_mid.x, top_mid.y - 10.0),
+                    egui::Align2::CENTER_BOTTOM,
+                    format!("{:.2} mm", (bmax[0] - bmin[0]) * 1e3),
+                    egui::FontId::proportional(11.0),
+                    Color32::from_rgb(215, 188, 62),
+                );
+            }
         }
 
-        // 2. Draw visible copper layers (back to front so top layer F.Cu sits on top)
-        for idx in (0..self.board.layers.len()).rev() {
+        // 2. Copper layers (ordered back-to-front relative to Top or Bottom flip view)
+        let n_layers = self.board.layers.len();
+        let layer_order: Vec<usize> = if self.flip_bottom {
+            (0..n_layers).collect()
+        } else {
+            (0..n_layers).rev().collect()
+        };
+
+        let dim_non_highlighted = self.highlighted_net.is_some();
+
+        for idx in layer_order {
             if !self.layer_visible.get(idx).copied().unwrap_or(true) {
                 continue;
             }
-            let base_col = layer_color(idx);
-            let pour_col = Color32::from_rgba_unmultiplied(
-                base_col.r(),
-                base_col.g(),
-                base_col.b(),
-                75,
-            );
-            let trace_col = Color32::from_rgba_unmultiplied(
-                base_col.r(),
-                base_col.g(),
-                base_col.b(),
-                215,
-            );
-
-            for feat in &self.board.layers[idx].features {
-                let is_selected = feat.net.as_deref().is_some_and(|n| {
-                    n == self.net_primary
-                        || (self.mode == TraceMode::Differential && n == self.net_secondary)
-                });
+            let base = layer_color(idx);
+            for (f_idx, feat) in self.board.layers[idx].features.iter().enumerate() {
+                let is_highlighted = self
+                    .highlighted_net
+                    .as_deref()
+                    .is_some_and(|hn| feat.net.as_deref() == Some(hn));
+                let is_hovered = matches!(
+                    self.hovered_item,
+                    Some(HoveredItem::Feature { layer_idx, feat_idx })
+                        if layer_idx == idx && feat_idx == f_idx
+                );
+                let alpha = if feat.polarity == Polarity::Clear {
+                    255
+                } else if is_highlighted || is_hovered {
+                    if feat.role == FeatureRole::Pour { 145 } else { 245 }
+                } else if dim_non_highlighted {
+                    if feat.role == FeatureRole::Pour { 28 } else { 65 }
+                } else if feat.role == FeatureRole::Pour {
+                    82
+                } else {
+                    220
+                };
                 let col = match feat.polarity {
                     Polarity::Clear => bg,
-                    Polarity::Dark if is_selected => Color32::from_rgb(255, 220, 60),
-                    Polarity::Dark if feat.role == crate::FeatureRole::Pour => pour_col,
-                    Polarity::Dark => trace_col,
+                    Polarity::Dark if is_hovered => Color32::from_rgb(255, 255, 120),
+                    Polarity::Dark if is_highlighted => Color32::from_rgba_unmultiplied(255, 215, 65, alpha),
+                    Polarity::Dark => Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), alpha),
                 };
-                draw_copper_shape(&painter, &feat.shape, col, self.view_scale, &to_screen);
+                let cached_poly = self
+                    .poly_cache
+                    .get(idx)
+                    .and_then(|l| l.get(f_idx))
+                    .and_then(|p| p.as_ref());
+                draw_copper_shape(
+                    &painter,
+                    &feat.shape,
+                    feat.role,
+                    cached_poly,
+                    self.fill_pours,
+                    col,
+                    self.view_scale,
+                    &to_screen,
+                );
+
+                // Optional component pad labels (`J1:2`)
+                if self.show_pad_labels
+                    && feat.polarity == Polarity::Dark
+                    && let (Some(r), Some(p)) = (&feat.refdes, &feat.pin)
+                    && self.view_scale >= 12_000.0
+                {
+                    let (a, b) = feat.shape.aabb();
+                    let c = to_screen([0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])]);
+                    painter.text(
+                        c,
+                        egui::Align2::CENTER_CENTER,
+                        format!("{r}:{p}"),
+                        egui::FontId::proportional(9.5),
+                        Color32::WHITE,
+                    );
+                }
             }
         }
 
-        // 3. Draw drills / vias
-        for d in &self.board.drills {
+        // 3. Drills (PTH / NPTH)
+        for (d_idx, d) in self.board.drills.iter().enumerate() {
+            if d.plated && !self.show_pth_drills {
+                continue;
+            }
+            if !d.plated && !self.show_npth_drills {
+                continue;
+            }
             let c = to_screen(d.center);
             let r_px = (0.5 * d.drill_diameter_m * self.view_scale).max(2.0) as f32;
-            let ring_col = if d.plated {
+            let is_hl = self
+                .highlighted_net
+                .as_deref()
+                .is_some_and(|hn| d.net.as_deref() == Some(hn));
+            let is_hov = matches!(self.hovered_item, Some(HoveredItem::Drill(i)) if i == d_idx);
+            let ring_col = if is_hov {
+                Color32::WHITE
+            } else if is_hl {
+                Color32::from_rgb(255, 225, 80)
+            } else if d.plated {
                 Color32::from_rgb(235, 195, 75)
             } else {
-                Color32::from_rgb(160, 160, 160)
+                Color32::from_rgb(165, 165, 175)
             };
-            painter.circle_filled(c, r_px + 1.2, ring_col);
+            painter.circle_filled(c, r_px + 1.4, ring_col);
             painter.circle_filled(c, (r_px * 0.65).max(1.0), bg);
         }
 
-        // 4. Overlay solved impedance samples, via jumps, and active slice cut line
-        if let Some(res) = &self.results {
+        // 4. Optional solver overlay (only on Impedance tab)
+        if show_solver_overlay && let Some(res) = &self.results {
             let target = res.target_z0_ohms;
             for (i, s) in res.samples.iter().enumerate() {
                 let c = to_screen(s.pos);
@@ -843,15 +1329,20 @@ impl PcbImportPage {
                 let r_ap = (vj.antipad_radius_m * self.view_scale).max(6.0) as f32;
                 painter.circle_stroke(c, r_ap, Stroke::new(1.5, Color32::from_rgb(255, 110, 180)));
             }
+        }
 
-            // Click on canvas to pick nearest slice
-            if resp.clicked()
+        // 5. Auto-scaling metric scale bar in bottom-left corner
+        draw_scale_bar(&painter, rect, self.view_scale, ui.visuals().dark_mode);
+
+        // 6. Click interaction
+        if resp.clicked() {
+            if show_solver_overlay
+                && let Some(res) = &self.results
                 && let Some(click_pos) = resp.interact_pointer_pos()
             {
                 let mut best = None;
                 for (i, s) in res.samples.iter().enumerate() {
-                    let sp = to_screen(s.pos);
-                    let d = sp.distance(click_pos);
+                    let d = to_screen(s.pos).distance(click_pos);
                     if d < 24.0 && best.is_none_or(|(_, bd)| d < bd) {
                         best = Some((i, d));
                     }
@@ -860,40 +1351,105 @@ impl PcbImportPage {
                     self.selected_slice_idx = i;
                     self.inspected_slice = None;
                 }
+            } else {
+                // In Board Inspector: click any feature or drill to toggle-highlight its net!
+                let clicked_net = match &self.hovered_item {
+                    Some(HoveredItem::Drill(i)) => {
+                        self.board.drills.get(*i).and_then(|d| d.net.clone())
+                    }
+                    Some(HoveredItem::Feature {
+                        layer_idx,
+                        feat_idx,
+                    }) => self
+                        .board
+                        .layers
+                        .get(*layer_idx)
+                        .and_then(|l| l.features.get(*feat_idx))
+                        .and_then(|f| f.net.clone()),
+                    None => None,
+                };
+                if clicked_net == self.highlighted_net {
+                    self.highlighted_net = None;
+                } else {
+                    self.highlighted_net = clicked_net;
+                }
             }
         }
     }
 
-    fn fit_board_to_rect(&mut self, rect: Rect) {
-        let mut min = [f64::INFINITY, f64::INFINITY];
-        let mut max = [f64::NEG_INFINITY, f64::NEG_INFINITY];
-        for p in &self.board.outline {
-            min[0] = min[0].min(p[0]);
-            min[1] = min[1].min(p[1]);
-            max[0] = max[0].max(p[0]);
-            max[1] = max[1].max(p[1]);
+    fn hit_test(&self, bp: [f64; 2], tol_m: f64) -> Option<HoveredItem> {
+        // 1. Drills first (small targets, highest priority)
+        for (i, d) in self.board.drills.iter().enumerate() {
+            if (d.plated && !self.show_pth_drills) || (!d.plated && !self.show_npth_drills) {
+                continue;
+            }
+            if hypot2(bp[0] - d.center[0], bp[1] - d.center[1]) <= 0.5 * d.drill_diameter_m + tol_m
+            {
+                return Some(HoveredItem::Drill(i));
+            }
         }
-        if !min[0].is_finite() {
-            for layer in &self.board.layers {
-                for f in &layer.features {
-                    let (a, b) = f.shape.aabb();
-                    min[0] = min[0].min(a[0]);
-                    min[1] = min[1].min(a[1]);
-                    max[0] = max[0].max(b[0]);
-                    max[1] = max[1].max(b[1]);
+
+        // 2. Traces & Pads on front-to-back visible layers
+        let n = self.board.layers.len();
+        let front_to_back: Vec<usize> = if self.flip_bottom {
+            (0..n).rev().collect()
+        } else {
+            (0..n).collect()
+        };
+        for &l_idx in &front_to_back {
+            if !self.layer_visible.get(l_idx).copied().unwrap_or(true) {
+                continue;
+            }
+            for (f_idx, f) in self.board.layers[l_idx].features.iter().enumerate().rev() {
+                if f.polarity != Polarity::Dark || f.role == FeatureRole::Pour {
+                    continue;
+                }
+                if f.shape.distance_to_point(bp) <= tol_m {
+                    return Some(HoveredItem::Feature {
+                        layer_idx: l_idx,
+                        feat_idx: f_idx,
+                    });
                 }
             }
         }
-        if !min[0].is_finite() {
+
+        // 3. Pours last (only if not cleared by a subsequent Clear cutout)
+        for &l_idx in &front_to_back {
+            if !self.layer_visible.get(l_idx).copied().unwrap_or(true) {
+                continue;
+            }
+            let feats = &self.board.layers[l_idx].features;
+            let mut hit: Option<usize> = None;
+            for (f_idx, f) in feats.iter().enumerate() {
+                if f.shape.contains_point(bp) {
+                    match f.polarity {
+                        Polarity::Dark if f.role == FeatureRole::Pour => hit = Some(f_idx),
+                        Polarity::Clear => hit = None,
+                        _ => {}
+                    }
+                }
+            }
+            if let Some(f_idx) = hit {
+                return Some(HoveredItem::Feature {
+                    layer_idx: l_idx,
+                    feat_idx: f_idx,
+                });
+            }
+        }
+        None
+    }
+
+    fn fit_board_to_rect(&mut self, rect: Rect) {
+        let Some((min, max)) = self.board.bounds_m() else {
             self.view_center = [0.0, 0.0];
             self.view_scale = 30_000.0;
             return;
-        }
+        };
         self.view_center = [0.5 * (min[0] + max[0]), 0.5 * (min[1] + max[1])];
         let w = (max[0] - min[0]).max(1e-3);
         let h = (max[1] - min[1]).max(1e-3);
-        let sx = (rect.width() as f64 * 0.88) / w;
-        let sy = (rect.height() as f64 * 0.88) / h;
+        let sx = (rect.width() as f64 * 0.86) / w;
+        let sy = (rect.height() as f64 * 0.86) / h;
         self.view_scale = sx.min(sy).clamp(500.0, 2_000_000.0);
     }
 
@@ -912,14 +1468,6 @@ impl PcbImportPage {
                     z_max,
                     res.via_jumps.len()
                 ));
-                if let Some(vj) = res.via_jumps.first() {
-                    ui.weak(format!(
-                        " (core {:.1} Ω, antipad {:.2} mm, {} ret vias)",
-                        vj.core_z_ohms,
-                        vj.antipad_radius_m * 1e3,
-                        vj.return_via_count
-                    ));
-                }
             }
         });
 
@@ -953,10 +1501,16 @@ impl PcbImportPage {
                     .y_axis_label("Impedance (Ω)")
                     .show(ui, |p| {
                         p.line(
-                            Line::new("Target Z0", PlotPoints::from(vec![[0.0, target], [max_d, target]]))
-                                .style(LineStyle::dashed_dense()),
+                            Line::new(
+                                "Target Z0",
+                                PlotPoints::from(vec![[0.0, target], [max_d, target]]),
+                            )
+                            .style(LineStyle::dashed_dense()),
                         );
-                        p.line(Line::new("2D Cross-Section Z(s)", PlotPoints::from(slice_pts)));
+                        p.line(Line::new(
+                            "2D Cross-Section Z(s)",
+                            PlotPoints::from(slice_pts),
+                        ));
                         p.line(Line::new("Cascaded TDR Z(d)", PlotPoints::from(tdr_pts)));
                         for (idx, vj) in res.via_jumps.iter().enumerate() {
                             p.vline(
@@ -996,7 +1550,7 @@ impl PcbImportPage {
         let n_slices = self.results.as_ref().map_or(0, |r| r.samples.len());
         if n_slices == 0 {
             ui.centered_and_justified(|ui| {
-                ui.weak("Run Calculate in Board Inspector first, then select any slice to view its 2D electrostatic fields.");
+                ui.weak("Run Calculate in Impedance (2D/2.5D) first, then select any slice to view its 2D electrostatic fields.");
             });
             return;
         }
@@ -1035,6 +1589,89 @@ impl PcbImportPage {
     }
 }
 
+fn build_poly_cache(board: &PcbBoard) -> Vec<Vec<Option<TriangulatedPoly>>> {
+    board
+        .layers
+        .iter()
+        .map(|layer| {
+            layer
+                .features
+                .iter()
+                .map(|f| match &f.shape {
+                    CopperShape::Polygon { outer, .. } => {
+                        let (verts, tris) = triangulate_ring(outer);
+                        Some(TriangulatedPoly { verts, tris })
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn build_net_stats(board: &PcbBoard) -> BTreeMap<String, NetStats> {
+    let mut map: BTreeMap<String, NetStats> = BTreeMap::new();
+    for layer in &board.layers {
+        for f in &layer.features {
+            if f.polarity != Polarity::Dark {
+                continue;
+            }
+            let Some(net) = &f.net else { continue };
+            if net.is_empty() {
+                continue;
+            }
+            let entry = map.entry(net.clone()).or_default();
+            match f.role {
+                FeatureRole::Trace => entry.traces += 1,
+                FeatureRole::Pad => entry.pads += 1,
+                FeatureRole::Pour => entry.pours += 1,
+                FeatureRole::Unknown => {}
+            }
+        }
+    }
+    for d in &board.drills {
+        if let Some(net) = &d.net
+            && !net.is_empty()
+        {
+            map.entry(net.clone()).or_default().vias += 1;
+        }
+    }
+    map
+}
+
+fn describe_shape_dims(shape: &CopperShape) -> String {
+    match shape {
+        CopperShape::Segment { a, b, width_m } => {
+            let len = hypot2(b[0] - a[0], b[1] - a[1]);
+            format!("W={:.3} mm, L={:.3} mm", width_m * 1e3, len * 1e3)
+        }
+        CopperShape::Arc {
+            radius_m,
+            sweep_rad,
+            width_m,
+            ..
+        } => format!(
+            "Arc W={:.3} mm, R={:.3} mm, {:.1}°",
+            width_m * 1e3,
+            radius_m * 1e3,
+            sweep_rad.to_degrees()
+        ),
+        CopperShape::Circle { radius_m, .. } => format!("Ø{:.3} mm", 2.0 * radius_m * 1e3),
+        CopperShape::RoundedRect {
+            width_m,
+            height_m,
+            corner_radius_m,
+            ..
+        } => format!(
+            "{:.3} × {:.3} mm (r={:.3})",
+            width_m * 1e3,
+            height_m * 1e3,
+            corner_radius_m * 1e3
+        ),
+        CopperShape::Polygon { outer, .. } => format!("Polygon ({} verts)", outer.len()),
+    }
+}
+
 fn layer_color(idx: usize) -> Color32 {
     const PALETTE: [Color32; 6] = [
         Color32::from_rgb(220, 75, 70),  // F.Cu (red)
@@ -1050,17 +1687,21 @@ fn layer_color(idx: usize) -> Color32 {
 fn impedance_color(z: f64, target: f64) -> Color32 {
     let rel = (z - target) / target.max(1.0);
     if rel.abs() <= 0.05 {
-        Color32::from_rgb(65, 200, 110) // on target
+        Color32::from_rgb(65, 200, 110)
     } else if rel < 0.0 {
-        Color32::from_rgb(70, 165, 250) // low-Z capacitive dip
+        Color32::from_rgb(70, 165, 250)
     } else {
-        Color32::from_rgb(245, 95, 75) // high-Z inductive spike
+        Color32::from_rgb(245, 95, 75)
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_copper_shape(
     painter: &egui::Painter,
     shape: &CopperShape,
+    role: FeatureRole,
+    cached_poly: Option<&TriangulatedPoly>,
+    fill_pours: bool,
     color: Color32,
     scale: f64,
     to_screen: &impl Fn([f64; 2]) -> Pos2,
@@ -1120,23 +1761,82 @@ fn draw_copper_shape(
             }
         }
         CopperShape::Polygon { outer, .. } => {
-            if outer.len() >= 3 {
-                // Draw as a closed outline (handles arbitrary concave KiCad pour polygons cleanly
-                // without triangulation artifacts, while showing exact cutouts & clearances!).
+            let should_fill = fill_pours || role != FeatureRole::Pour;
+            if should_fill
+                && let Some(poly) = cached_poly
+                && !poly.tris.is_empty()
+            {
+                let mut mesh = egui::Mesh::default();
+                mesh.vertices.reserve(poly.verts.len());
+                for &v in &poly.verts {
+                    mesh.colored_vertex(to_screen(v), color);
+                }
+                mesh.indices.reserve(poly.tris.len() * 3);
+                for &[a, b, c] in &poly.tris {
+                    mesh.add_triangle(a as u32, b as u32, c as u32);
+                }
+                painter.add(egui::Shape::mesh(mesh));
+            }
+            if role == FeatureRole::Pour && !fill_pours && outer.len() >= 3 {
                 let mut pts: Vec<Pos2> = Vec::with_capacity(outer.len());
                 for &p in outer {
                     let sp = to_screen(p);
-                    if pts
-                        .last()
-                        .is_none_or(|last| hypot2((sp.x - last.x) as f64, (sp.y - last.y) as f64) >= 0.75)
-                    {
+                    if pts.last().is_none_or(|last| {
+                        hypot2((sp.x - last.x) as f64, (sp.y - last.y) as f64) >= 0.75
+                    }) {
                         pts.push(sp);
                     }
                 }
                 if pts.len() >= 3 {
-                    painter.add(egui::Shape::closed_line(pts, Stroke::new(1.2, color)));
+                    painter.add(egui::Shape::closed_line(pts, Stroke::new(1.0, color)));
                 }
             }
         }
     }
+}
+
+fn draw_scale_bar(painter: &egui::Painter, rect: Rect, scale_px_per_m: f64, dark: bool) {
+    const STEPS_MM: [f64; 9] = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0];
+    let target_px = 90.0;
+    let best_mm = STEPS_MM
+        .iter()
+        .copied()
+        .min_by(|&a, &b| {
+            ((a * 1e-3 * scale_px_per_m) - target_px)
+                .abs()
+                .total_cmp(&((b * 1e-3 * scale_px_per_m) - target_px).abs())
+        })
+        .unwrap_or(1.0);
+    let bar_px = (best_mm * 1e-3 * scale_px_per_m) as f32;
+    if bar_px < 15.0 || bar_px > rect.width() * 0.4 {
+        return;
+    }
+    let col = if dark {
+        Color32::from_rgb(200, 205, 212)
+    } else {
+        Color32::from_rgb(50, 56, 66)
+    };
+    let x0 = rect.left() + 14.0;
+    let y0 = rect.bottom() - 16.0;
+    painter.line_segment([Pos2::new(x0, y0), Pos2::new(x0 + bar_px, y0)], Stroke::new(2.0, col));
+    painter.line_segment(
+        [Pos2::new(x0, y0 - 4.0), Pos2::new(x0, y0 + 4.0)],
+        Stroke::new(1.5, col),
+    );
+    painter.line_segment(
+        [Pos2::new(x0 + bar_px, y0 - 4.0), Pos2::new(x0 + bar_px, y0 + 4.0)],
+        Stroke::new(1.5, col),
+    );
+    let lbl = if best_mm < 1.0 {
+        format!("{best_mm:.1} mm")
+    } else {
+        format!("{best_mm:.0} mm")
+    };
+    painter.text(
+        Pos2::new(x0 + 0.5 * bar_px, y0 - 6.0),
+        egui::Align2::CENTER_BOTTOM,
+        lbl,
+        egui::FontId::proportional(11.0),
+        col,
+    );
 }

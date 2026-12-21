@@ -91,6 +91,14 @@ fn default_diff_z0() -> f64 {
     100.0
 }
 
+/// Summary of one source file ingested into a [`PcbBoard`] (for fabrication audit).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceFileInfo {
+    pub filename: String,
+    pub role: String,
+    pub item_count: usize,
+}
+
 /// Canonical 2D-vector + stackup representation of a PCB.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PcbBoard {
@@ -107,6 +115,12 @@ pub struct PcbBoard {
     /// Offset subtracted from raw CAD/Gerber coordinates when normalized to board-relative origin.
     #[serde(default)]
     pub origin_offset_m: [f64; 2],
+    /// Fabrication files parsed to construct this board (empty for synthetic/demo boards).
+    #[serde(default)]
+    pub source_files: Vec<SourceFileInfo>,
+    /// Non-fatal parser or import warnings recorded while loading this board.
+    #[serde(default)]
+    pub import_warnings: Vec<String>,
 }
 
 impl PcbBoard {
@@ -167,6 +181,31 @@ impl PcbBoard {
             }
         }
         Ok(())
+    }
+
+    /// Axis-aligned bounding box `(min, max)` of the board outline (or all copper features if no
+    /// outline is present), in metres.
+    pub fn bounds_m(&self) -> Option<([f64; 2], [f64; 2])> {
+        let mut min = [f64::INFINITY, f64::INFINITY];
+        let mut max = [f64::NEG_INFINITY, f64::NEG_INFINITY];
+        for p in &self.outline {
+            min[0] = min[0].min(p[0]);
+            min[1] = min[1].min(p[1]);
+            max[0] = max[0].max(p[0]);
+            max[1] = max[1].max(p[1]);
+        }
+        if !min[0].is_finite() {
+            for layer in &self.layers {
+                for f in &layer.features {
+                    let (a, b) = f.shape.aabb();
+                    min[0] = min[0].min(a[0]);
+                    min[1] = min[1].min(a[1]);
+                    max[0] = max[0].max(b[0]);
+                    max[1] = max[1].max(b[1]);
+                }
+            }
+        }
+        min[0].is_finite().then_some((min, max))
     }
 
     /// Finds the copper layer mapped to `stackup_row`.
@@ -365,6 +404,8 @@ impl PcbBoard {
                 },
             ],
             origin_offset_m: [0.0, 0.0],
+            source_files: Vec::new(),
+            import_warnings: Vec::new(),
         }
     }
 
@@ -508,6 +549,8 @@ impl PcbBoard {
                 },
             ],
             origin_offset_m: [0.0, 0.0],
+            source_files: Vec::new(),
+            import_warnings: Vec::new(),
         }
     }
 }

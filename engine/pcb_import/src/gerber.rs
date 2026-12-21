@@ -159,7 +159,8 @@ pub fn parse_gerber(input: &str) -> Result<ParsedGerber, PcbImportError> {
                     current_refdes = (!c.is_empty()).then(|| c.to_owned());
                 } else if let Some(rest) = s.strip_prefix("TO.P,") {
                     let p = rest.trim_end_matches('*').trim();
-                    if let Some((r, pin)) = p.split_once(',') {
+                    let mut parts = p.split(',');
+                    if let (Some(r), Some(pin)) = (parts.next(), parts.next()) {
                         current_refdes = Some(r.trim().to_owned());
                         current_pin = Some(pin.trim().to_owned());
                     }
@@ -787,16 +788,38 @@ fn flush_region(
         ring.pop();
     }
     if ring.len() >= 3 {
+        let outer = std::mem::take(ring);
+        // Tiny G36/G37 regions on a non-GND signal net (e.g. KiCad pad teardrops) are part of
+        // the trace rather than a ground pour.
+        let mut min_x = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for p in &outer {
+            min_x = min_x.min(p[0]);
+            max_x = max_x.max(p[0]);
+            min_y = min_y.min(p[1]);
+            max_y = max_y.max(p[1]);
+        }
+        let bbox_area = (max_x - min_x) * (max_y - min_y);
+        let is_gnd = net
+            .as_deref()
+            .is_some_and(|n| n.eq_ignore_ascii_case("GND") || n.to_ascii_uppercase().contains("GND"));
+        let role = if !is_gnd && net.is_some() && bbox_area < 2.0e-6 {
+            FeatureRole::Trace
+        } else {
+            FeatureRole::Pour
+        };
         features.push(CopperFeature {
             shape: CopperShape::Polygon {
-                outer: std::mem::take(ring),
+                outer,
                 holes: Vec::new(),
             },
             polarity,
             net: net.clone(),
             refdes: refdes.clone(),
             pin: pin.clone(),
-            role: FeatureRole::Pour,
+            role,
         });
     } else {
         ring.clear();

@@ -10,7 +10,7 @@ use pcb_stackup::{CopperContent, DielectricKind, PcbStackup, StackupLayer, Stack
 use serde::{Deserialize, Deserializer};
 
 use crate::{
-    board::{CopperLayer, DrillHole, PcbBoard},
+    board::{CopperLayer, DrillHole, PcbBoard, SourceFileInfo},
     connectivity::infer_missing_nets,
     error::PcbImportError,
     excellon::parse_excellon,
@@ -189,6 +189,8 @@ pub fn load_gerber_bundle(
     let mut board_name = "imported_gerber_board".to_owned();
     let mut job_stackup: Option<PcbStackup> = None;
     let mut job_file_funcs: HashMap<String, String> = HashMap::new();
+    let mut source_files: Vec<SourceFileInfo> = Vec::new();
+    let mut import_warnings: Vec<String> = Vec::new();
 
     // 1. Parse `.gbrjob` if present.
     for &(fname, content) in files {
@@ -197,6 +199,12 @@ pub fn load_gerber_bundle(
             if let Some(n) = parsed_job.project_name {
                 board_name = n;
             }
+            let n_layers = parsed_job.stackup.as_ref().map_or(0, |s| s.layers.len());
+            source_files.push(SourceFileInfo {
+                filename: fname.to_owned(),
+                role: "Job Stackup (.gbrjob)".into(),
+                item_count: n_layers,
+            });
             job_stackup = parsed_job.stackup;
             job_file_funcs = parsed_job.file_functions;
             break;
@@ -220,10 +228,22 @@ pub fn load_gerber_bundle(
         }
         if lower.ends_with(".drl") || lower.ends_with(".xln") || lower.ends_with(".exc") {
             let parsed = parse_excellon(content)?;
+            let is_pth = parsed.plated.unwrap_or_else(|| !base.contains("npth"));
+            let span_str = parsed
+                .layer_span
+                .map_or(String::new(), |(a, b)| format!(" (L{a}..L{b})"));
+            source_files.push(SourceFileInfo {
+                filename: fname.to_owned(),
+                role: format!("{}{span_str}", if is_pth { "PTH Drill" } else { "NPTH Drill" }),
+                item_count: parsed.hits.len(),
+            });
             drill_files.push((base, parsed));
             continue;
         }
         let parsed = parse_gerber(content)?;
+        for w in &parsed.warnings {
+            import_warnings.push(format!("{fname}: {w}"));
+        }
         let ff = parsed
             .file_function
             .clone()
@@ -231,14 +251,33 @@ pub fn load_gerber_bundle(
             .or_else(|| classify_filename(&base));
 
         match ff {
-            Some(GerberFileFunction::Copper { layer_num, .. }) => {
+            Some(GerberFileFunction::Copper { layer_num, side }) => {
                 let layer_name = copper_layer_name(layer_num, &base);
+                source_files.push(SourceFileInfo {
+                    filename: fname.to_owned(),
+                    role: format!("Copper {layer_name} (L{layer_num}, {side})"),
+                    item_count: parsed.features.len(),
+                });
                 parsed_copper.push((layer_num, layer_name, parsed.features));
             }
             Some(GerberFileFunction::Profile) if !parsed.outline.is_empty() => {
+                source_files.push(SourceFileInfo {
+                    filename: fname.to_owned(),
+                    role: "Board Outline (Profile)".into(),
+                    item_count: parsed.outline.len(),
+                });
                 outline = parsed.outline;
             }
-            _ => {}
+            Some(other) => {
+                source_files.push(SourceFileInfo {
+                    filename: fname.to_owned(),
+                    role: format!("Ignored ({other:?})"),
+                    item_count: parsed.features.len(),
+                });
+            }
+            None => {
+                import_warnings.push(format!("{fname}: unrecognised Gerber layer function"));
+            }
         }
     }
 
@@ -333,6 +372,8 @@ pub fn load_gerber_bundle(
         drills,
         ports: Vec::new(),
         origin_offset_m: [0.0, 0.0],
+        source_files,
+        import_warnings,
     };
     infer_missing_nets(&mut board);
     board.validate()?;
