@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from em_lab import transmission_line_2d, via_25d
 from em_lab.pcb_stackup import COPPER_OZ_M, PcbStackup, StackupLayer
-from em_lab.rf_math import CoupledMicrostripAnalytics, microstrip_hammerstad_jensen
+from em_lab.rf_math import CoupledMicrostripAnalytics, microstrip_hammerstad_jensen, to_db
 from em_lab.transmission_line_2d import CoplanarGuard2d, TransmissionLine2dConfig
 from em_lab.via_25d import Via25dConfig
 
@@ -68,10 +68,14 @@ def vias() -> None:
     for preset in ("4_layer_through_hole", "4_layer_through_hole_differential", "6_layer_backdrilled"):
         cfg = Via25dConfig.from_preset(preset)
         r = via_25d.solve(cfg)
+        overall = r.tdr.overall
+        assert overall is not None
+        in_band = (r.freqs_hz > 0.0) & (r.freqs_hz <= 20e9)
+        worst_s21_db = float(to_db(r.s21[in_band]).min())
         print(
-            f"  {preset:<34}{r.core_z_ohms:7.1f} ohm"
-            f"   {r.tdr_min_ohms:5.1f} / {r.tdr_max_ohms:5.1f} ohm"
-            f"   {r.worst_s21_db:6.2f} dB"
+            f"  {preset:<34}{r.core_z0_ohms:7.1f} ohm"
+            f"   {overall.min_ohms:5.1f} / {overall.max_ohms:5.1f} ohm"
+            f"   {worst_s21_db:6.2f} dB"
         )
 
 

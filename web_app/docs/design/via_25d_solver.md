@@ -4,7 +4,7 @@ How `engine/via_25d` approximates a full 3D PCB via transition in ~50–300 ms (
 
 ## What it does
 
-Given a [`ViaConfig`](../../engine/via_design/src/config.rs), the 2.5D solver predicts the via's **TDR impedance profile**, **2-port S-parameters ($S_{11}, S_{21}$)**, **core characteristic impedance**, **per-layer excess discontinuity capacitances**, and **2D electrostatic field maps** without running a 3D FDTD mesh.
+Given a `ViaConfig` (`engine/via_design/src/config.rs`), the 2.5D solver predicts the via's **TDR impedance profile**, **2-port S-parameters ($S_{11}, S_{21}$)**, **core characteristic impedance**, **per-layer excess discontinuity capacitances**, and **2D electrostatic field maps** without running a 3D FDTD mesh.
 
 It serves two roles:
 
