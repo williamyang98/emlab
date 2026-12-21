@@ -1,0 +1,30 @@
+[package]
+name = "via_25d"
+version = "0.1.0"
+edition = "2024"
+description = "Fast 2.5D hybrid electrostatic + cascaded ABCD solver for PCB vias sharing via_design geometry"
+
+[features]
+default = []
+ui = ["dep:egui", "dep:egui_extras", "dep:egui_plot", "dep:egui-wgpu", "dep:electrostatic_2d_ui", "dep:search_ui", "dep:visualiser_ui", "pcb_stackup/ui", "via_design/ui"]
+
+[dependencies]
+egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
+egui_extras = { workspace = true, optional = true }
+egui_plot = { workspace = true, optional = true }
+egui-wgpu = { workspace = true, optional = true }
+# workspace crates
+electrostatic_2d = { path = "../electrostatic_2d" }
+electrostatic_2d_ui = { path = "../electrostatic_2d_ui", optional = true }
+gpu_common = { path = "../gpu_common" }
+pcb_stackup = { path = "../pcb_stackup" }
+rf_math = { path = "../rf_math" }
+transmission_line_2d = { path = "../transmission_line_2d" }
+via_design = { path = "../via_design" }
+search_ui = { path = "../search_ui", optional = true }
+visualiser_ui = { path = "../visualiser_ui", optional = true }
+
+[dev-dependencies]
+pollster = { workspace = true, features = ["macro"] }
+gpu_common = { path = "../gpu_common", features = ["tests"] }
+via_3d = { path = "../via_3d" }

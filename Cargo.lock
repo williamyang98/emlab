@@ -4437,6 +4437,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "via_25d"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "egui-wgpu",
+ "egui_extras",
+ "egui_plot",
+ "electrostatic_2d",
+ "electrostatic_2d_ui",
+ "gpu_common",
+ "pcb_stackup",
+ "pollster",
+ "rf_math",
+ "search_ui",
+ "transmission_line_2d",
+ "via_3d",
+ "via_design",
+ "visualiser_ui",
+]
+
+[[package]]
 name = "via_3d"
 version = "0.1.0"
 dependencies = [

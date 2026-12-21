@@ -1,0 +1,643 @@
+//! 2-port ABCD microwave network cascade and synthetic Gaussian-pulse TDR / S-parameter
+//! synthesis for a PCB via transition.
+
+use std::f64::consts::PI;
+
+use electrostatic_2d::{DiscreteScene2d, EPSILON_0, Solution2d};
+use pcb_stackup::StackupLayerKind;
+use rf_math::{
+    C0_SI, Complex64, MU_0_SI, TdrProfile, irfft_real, recommended_gaussian_pulse, rfft_real,
+    rfftfreq,
+};
+use via_design::{
+    FeedEnd, FeedSolution, PortVoltages, SParamResult, TdrResult, ViaConfig, ViaImpedanceResult,
+};
+
+use crate::slices::SideModelGeometry;
+
+/// 2×2 complex ABCD (chain / transfer) matrix for a 2-port microwave element.
+#[derive(Clone, Copy, Debug)]
+pub struct Abcd {
+    pub a: Complex64,
+    pub b: Complex64,
+    pub c: Complex64,
+    pub d: Complex64,
+}
+
+impl Abcd {
+    pub const IDENTITY: Self = Self {
+        a: Complex64::new(1.0, 0.0),
+        b: Complex64::new(0.0, 0.0),
+        c: Complex64::new(0.0, 0.0),
+        d: Complex64::new(1.0, 0.0),
+    };
+
+    #[inline]
+    pub fn mul(self, rhs: Self) -> Self {
+        Self {
+            a: self.a * rhs.a + self.b * rhs.c,
+            b: self.a * rhs.b + self.b * rhs.d,
+            c: self.c * rhs.a + self.d * rhs.c,
+            d: self.c * rhs.b + self.d * rhs.d,
+        }
+    }
+
+    /// Lossless transmission line section of characteristic impedance `z0_ohms`, phase velocity
+    /// `vp_m_s`, and physical length `length_m` at frequency `freq_hz`.
+    #[inline]
+    pub fn tline(z0_ohms: f64, vp_m_s: f64, length_m: f64, freq_hz: f64) -> Self {
+        if length_m <= 0.0 || !z0_ohms.is_finite() || z0_ohms <= 0.0 {
+            return Self::IDENTITY;
+        }
+        let theta = 2.0 * PI * freq_hz * length_m / vp_m_s;
+        let (s, c) = theta.sin_cos();
+        Self {
+            a: Complex64::new(c, 0.0),
+            b: Complex64::new(0.0, z0_ohms * s),
+            c: Complex64::new(0.0, s / z0_ohms),
+            d: Complex64::new(c, 0.0),
+        }
+    }
+
+    /// Shunt admittance `y` (Siemens).
+    #[inline]
+    pub fn shunt_y(y: Complex64) -> Self {
+        Self {
+            a: Complex64::new(1.0, 0.0),
+            b: Complex64::new(0.0, 0.0),
+            c: y,
+            d: Complex64::new(1.0, 0.0),
+        }
+    }
+
+    /// Shunt capacitance `c_f` (Farads) at frequency `freq_hz`.
+    #[inline]
+    pub fn shunt_c(c_f: f64, freq_hz: f64) -> Self {
+        Self::shunt_y(Complex64::new(0.0, 2.0 * PI * freq_hz * c_f))
+    }
+
+    /// Series inductance `l_h` (Henries) at frequency `freq_hz`.
+    #[inline]
+    pub fn series_l(l_h: f64, freq_hz: f64) -> Self {
+        Self {
+            a: Complex64::new(1.0, 0.0),
+            b: Complex64::new(0.0, 2.0 * PI * freq_hz * l_h),
+            c: Complex64::new(0.0, 0.0),
+            d: Complex64::new(1.0, 0.0),
+        }
+    }
+
+    /// Input admittance looking into port 1 when port 2 is open-circuited (`I_2 = 0`): `Y = C / A`.
+    #[inline]
+    pub fn open_input_admittance(self) -> Complex64 {
+        if self.a.norm_sqr() < 1e-30 {
+            Complex64::new(0.0, 1e12)
+        } else {
+            self.c / self.a
+        }
+    }
+
+    /// Converts this 2-port ABCD matrix into `(S11, S21)` referenced to `z_port` (Ohms).
+    #[inline]
+    pub fn to_sparams(self, z_port: f64) -> (Complex64, Complex64) {
+        let denom = self.a + self.b / z_port + self.c * z_port + self.d;
+        let s11 = (self.a + self.b / z_port - self.c * z_port - self.d) / denom;
+        let s21 = Complex64::new(2.0, 0.0) / denom;
+        (s11, s21)
+    }
+}
+
+/// One element along a vertical barrel or stub cascade.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CascadeElement {
+    /// Vertical barrel transmission line through a dielectric layer.
+    BarrelLine {
+        layer_idx: usize,
+        length_m: f64,
+        z0_ohms: f64,
+        vp_m_s: f64,
+    },
+    /// Excess shunt discontinuity capacitance (pad, antipad rim, NFP, or stub tip).
+    ShuntCap {
+        layer_idx: usize,
+        capacitance_f: f64,
+    },
+    /// Small series transition inductance (horizontal trace to vertical barrel bend).
+    SeriesInd { inductance_h: f64 },
+}
+
+impl CascadeElement {
+    fn abcd(&self, freq_hz: f64) -> Abcd {
+        match *self {
+            Self::BarrelLine {
+                length_m,
+                z0_ohms,
+                vp_m_s,
+                ..
+            } => Abcd::tline(z0_ohms, vp_m_s, length_m, freq_hz),
+            Self::ShuntCap { capacitance_f, .. } => Abcd::shunt_c(capacitance_f, freq_hz),
+            Self::SeriesInd { inductance_h } => Abcd::series_l(inductance_h, freq_hz),
+        }
+    }
+}
+
+/// Feed trace segment connecting a port to the via transition.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FeedSegment {
+    pub z0_ohms: f64,
+    pub vp_m_s: f64,
+    pub length_m: f64,
+}
+
+/// Open-ended vertical stub hanging off the entry or exit junction.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StubCascade {
+    /// Ordered from the junction outward to the open tip.
+    pub elements: Vec<CascadeElement>,
+    pub total_length_m: f64,
+}
+
+impl StubCascade {
+    /// Evaluates the shunt input admittance `Y_stub(f)` looking from the junction into the open stub.
+    pub fn input_admittance(&self, freq_hz: f64) -> Complex64 {
+        let mut m = Abcd::IDENTITY;
+        for el in &self.elements {
+            m = m.mul(el.abcd(freq_hz));
+        }
+        m.open_input_admittance()
+    }
+}
+
+/// Complete inspectable 2.5D equivalent microwave network extracted from the 2D electrostatic slices.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViaNetworkModel {
+    pub port_ohms: f64,
+    pub is_differential: bool,
+    pub entry_feed: FeedSegment,
+    pub exit_feed: FeedSegment,
+    /// Characteristic impedance (`Z0` or `Z_diff`) of the vertical core in `core_er`.
+    pub core_z_ohms: f64,
+    pub core_er: f64,
+    /// Ordered elements along the main signal path between `entry_feed` and `exit_feed`.
+    pub main_path: Vec<CascadeElement>,
+    /// Open stub above `entry_layer`, if present.
+    pub top_stub: Option<StubCascade>,
+    /// Open stub below `exit_layer`, if present.
+    pub bottom_stub: Option<StubCascade>,
+    /// Per-layer de-embedded excess capacitance (in port-consistent differential/single-ended units).
+    pub layer_excess_caps_f: Vec<(usize, f64)>,
+}
+
+impl ViaNetworkModel {
+    /// Evaluates the full 2-port ABCD matrix from Port 1 to Port 2 at `freq_hz`.
+    pub fn abcd(&self, freq_hz: f64) -> Abcd {
+        let mut m = Abcd::tline(
+            self.entry_feed.z0_ohms,
+            self.entry_feed.vp_m_s,
+            self.entry_feed.length_m,
+            freq_hz,
+        );
+        if let Some(stub) = &self.top_stub {
+            m = m.mul(Abcd::shunt_y(stub.input_admittance(freq_hz)));
+        }
+        for el in &self.main_path {
+            m = m.mul(el.abcd(freq_hz));
+        }
+        if let Some(stub) = &self.bottom_stub {
+            m = m.mul(Abcd::shunt_y(stub.input_admittance(freq_hz)));
+        }
+        m.mul(Abcd::tline(
+            self.exit_feed.z0_ohms,
+            self.exit_feed.vp_m_s,
+            self.exit_feed.length_m,
+            freq_hz,
+        ))
+    }
+
+    /// Evaluates `(S11, S21)` at `freq_hz`.
+    pub fn sparams_at(&self, freq_hz: f64) -> (Complex64, Complex64) {
+        self.abcd(freq_hz).to_sparams(self.port_ohms)
+    }
+
+    /// Synthesizes S-parameters, time-domain port waveforms, and TDR using the same Gaussian
+    /// launch pulse bandwidth (`via.f_max_hz`) as `via_3d`.
+    pub fn synthesize(
+        &self,
+        via: &ViaConfig,
+    ) -> Result<(PortVoltages, TdrResult, SParamResult, Option<ViaImpedanceResult>), String> {
+        // Choose dt fine enough for `f_max_hz` and long enough for the full path + ring-down.
+        let path = via.tdr_path()?;
+        let transitions = via.transitions()?;
+        let round_trip_total_s = transitions.last().map_or(0.5e-9, |m| m.round_trip_s);
+        let dt = (1.0 / (40.0 * via.f_max_hz)).min(0.25e-12);
+        let min_duration = (round_trip_total_s + 0.6e-9).max(via.duration_s);
+        let n_steps = ((min_duration / dt).ceil() as usize)
+            .next_power_of_two()
+            .clamp(4096, 32768);
+
+        let atten_db = 20.0;
+        let delay_sigmas = 4.0;
+        let pulse_f32 = recommended_gaussian_pulse(dt, via.f_max_hz, n_steps, 1.0, atten_db, delay_sigmas);
+        let ln_factor = (atten_db / 20.0) * 10.0f64.ln();
+        let sigma_t = (2.0 * ln_factor).sqrt() / (2.0 * PI * via.f_max_hz);
+        let pulse_delay_s = delay_sigmas * sigma_t;
+
+        let inc_scale = if self.is_differential { 1.0 } else { 0.5 };
+        let incident: Vec<f64> = pulse_f32.iter().map(|&v| inc_scale * f64::from(v)).collect();
+
+        // Convolve incident pulse with S11(f) and S21(f) in frequency domain
+        let (nfft, a_spec) = rfft_real(&incident, n_steps);
+        let freqs = rfftfreq(nfft, dt);
+        let mut b1_spec = Vec::with_capacity(freqs.len());
+        let mut b2_spec = Vec::with_capacity(freqs.len());
+        let mut sp_freqs_ghz = Vec::new();
+        let mut sp_s11 = Vec::new();
+        let mut sp_s21 = Vec::new();
+        let band = |f: f64| (0.25e9..=via.f_max_hz).contains(&f);
+
+        for (k, &f) in freqs.iter().enumerate() {
+            let (s11, s21) = self.sparams_at(f);
+            b1_spec.push(s11 * a_spec[k]);
+            b2_spec.push(s21 * a_spec[k]);
+            if band(f) {
+                sp_freqs_ghz.push(f * 1e-9);
+                sp_s11.push(s11);
+                sp_s21.push(s21);
+            }
+        }
+
+        let reflected = irfft_real(&b1_spec, nfft)[..n_steps].to_vec();
+        let v2 = irfft_real(&b2_spec, nfft)[..n_steps].to_vec();
+        let v1: Vec<f64> = incident
+            .iter()
+            .zip(&reflected)
+            .map(|(&inc, &refl)| inc + refl)
+            .collect();
+        let i1: Vec<f64> = incident
+            .iter()
+            .zip(&reflected)
+            .map(|(&inc, &refl)| (inc - refl) / self.port_ohms)
+            .collect();
+        let i2: Vec<f64> = v2.iter().map(|&v| v / self.port_ohms).collect();
+        let t_ps = |k: usize| (k as f64 * dt - pulse_delay_s) * 1e12;
+        let time_ps: Vec<f64> = (0..n_steps).map(t_ps).collect();
+
+        let port_voltages = PortVoltages {
+            time_ps,
+            v1,
+            i1,
+            v2,
+            i2,
+            incident,
+            reflected,
+        };
+
+        let profile = TdrProfile::new(
+            &port_voltages.incident,
+            &port_voltages.reflected,
+            dt,
+            pulse_delay_s,
+            self.port_ohms,
+            &path,
+        );
+        let tdr = TdrResult::from_profile(
+            via,
+            profile,
+            &path,
+            transitions,
+            t_ps(n_steps.saturating_sub(1)),
+            Some(self.entry_feed.z0_ohms),
+        );
+
+        let sparams = SParamResult {
+            freqs_ghz: sp_freqs_ghz,
+            s11: sp_s11,
+            s21: sp_s21,
+            port_ohms: self.port_ohms,
+        };
+
+        let core_cutoff_hz = via.core_cutoff_hz();
+        let via_impedance = via.core_planes().map(|_| {
+            let max_f_ghz = (0.85 * core_cutoff_hz).min(via.f_max_hz) * 1e-9;
+            let curve_ghz_ohms: Vec<[f64; 2]> = sparams
+                .freqs_ghz
+                .iter()
+                .filter(|&&f| f <= max_f_ghz)
+                .map(|&f| [f, self.core_z_ohms])
+                .collect();
+            ViaImpedanceResult {
+                curve_ghz_ohms,
+                median_z0_ohms: Some(self.core_z_ohms),
+                theory_2d_ohms: via.coax_z0_2d().and_then(Result::ok),
+                theory_closed_form_ohms: via.coax_z0_closed_form().and_then(Result::ok),
+                core_cutoff_hz,
+            }
+        });
+
+        Ok((port_voltages, tdr, sparams, via_impedance))
+    }
+}
+
+/// Integrates the solved axisymmetric charge `Q(z)` per copper-layer z-band and subtracts the
+/// analytical uniform cylindrical coaxial capacitance `C'_cyl(er) * dz` so each copper layer gets
+/// its pure excess discontinuity capacitance `ΔC_k >= 0` (single-barrel to ground, in Farads).
+pub fn extract_side_excess_capacitances(
+    via: &ViaConfig,
+    geom: &SideModelGeometry,
+    discrete: &DiscreteScene2d,
+    solution: &Solution2d,
+    via_net: electrostatic_2d::NetId,
+) -> Vec<(usize, f64)> {
+    let cu_indices = via.copper_indices();
+    if cu_indices.is_empty() {
+        return Vec::new();
+    }
+    let spans = &geom.layer_spans;
+    // Copper layers are ordered top-to-bottom (decreasing z). Build z-boundaries separating them.
+    // `z_mid[m]` is the z midpoint between copper layer `m` and copper layer `m + 1`.
+    let n_cu = cu_indices.len();
+    let mut z_mids = Vec::with_capacity(n_cu.saturating_sub(1));
+    for m in 0..n_cu.saturating_sub(1) {
+        let z_upper_bot = spans[cu_indices[m]].0;
+        let z_lower_top = spans[cu_indices[m + 1]].1;
+        z_mids.push(0.5 * (z_upper_bot + z_lower_top));
+    }
+
+    // Assign each via node's charge to its copper layer's z-bin.
+    let y_nodes = discrete.grid().y_lines();
+    let mut bin_c = vec![0.0_f64; n_cu];
+    for &(i, j) in discrete.net_nodes(via_net) {
+        let z = y_nodes[j];
+        // Find the first copper layer (top-to-bottom) whose lower boundary is below z.
+        let mut ord = n_cu - 1;
+        for (m, &z_mid) in z_mids.iter().enumerate() {
+            if z >= z_mid {
+                ord = m;
+                break;
+            }
+        }
+        bin_c[ord] += solution.node_charge(i, j);
+    }
+
+    // Analytical uniform coaxial capacitance per metre for the equivalent return cylinder:
+    //   C'_cyl(er) = 2 * pi * eps_0 * er / ln(r_cyl / r_barrel)
+    let ln_ratio = (geom.return_cyl_r_m / via.barrel_radius_m).max(1.01).ln();
+    let c_per_m = |er: f64| 2.0 * PI * EPSILON_0 * er / ln_ratio;
+
+    let (barrel_lo, barrel_hi) = geom.barrel_z;
+    let (cyl_lo, cyl_hi) = geom.return_cyl_z.unwrap_or((barrel_lo, barrel_hi));
+
+    // Integrate baseline coaxial capacitance over each copper layer's z-bin, restricted to the
+    // vertical overlap of barrel and return cylinder.
+    let mut out = Vec::with_capacity(n_cu);
+    for (ord, &layer_idx) in cu_indices.iter().enumerate() {
+        let z_hi = if ord == 0 {
+            f64::INFINITY
+        } else {
+            z_mids[ord - 1]
+        };
+        let z_lo = if ord + 1 == n_cu {
+            f64::NEG_INFINITY
+        } else {
+            z_mids[ord]
+        };
+
+        let mut baseline = 0.0_f64;
+        for (idx, layer) in via.stackup.layers.iter().enumerate() {
+            let StackupLayerKind::Dielectric { epsilon_r, .. } = layer.kind else {
+                continue;
+            };
+            let (lz0, lz1) = spans[idx];
+            let a = lz0.max(z_lo).max(barrel_lo).max(cyl_lo);
+            let b = lz1.min(z_hi).min(barrel_hi).min(cyl_hi);
+            if b > a {
+                baseline += c_per_m(f64::from(epsilon_r)) * (b - a);
+            }
+        }
+        let excess = (bin_c[ord] - baseline).max(0.0);
+        out.push((layer_idx, excess));
+    }
+    out
+}
+
+/// Builds a [`ViaNetworkModel`] from solved 2D feeds, Top Core impedance, and Side excess
+/// capacitances.
+pub fn build_network_model(
+    via: &ViaConfig,
+    geom: &SideModelGeometry,
+    entry_feed_sol: FeedSolution,
+    exit_feed_sol: FeedSolution,
+    core_z_ohms: f64,
+    core_er: f64,
+    single_barrel_excess_caps: &[(usize, f64)],
+) -> Result<ViaNetworkModel, String> {
+    let entry_idx = via.entry_signal_idx().ok_or("no entry signal layer")?;
+    let exit_idx = via.exit_signal_idx().ok_or("no exit signal layer")?;
+    let spans = &geom.layer_spans;
+    let (barrel_lo, barrel_hi) = geom.barrel_z;
+
+    let is_diff = via.is_differential();
+    // Single-ended: shunt C = ΔC_gnd. Differential: two barrels in series -> ΔC_diff = ΔC_gnd / 2.
+    let cap_scale = if is_diff { 0.5 } else { 1.0 };
+    let layer_excess_caps_f: Vec<(usize, f64)> = single_barrel_excess_caps
+        .iter()
+        .map(|&(idx, c)| (idx, c * cap_scale))
+        .collect();
+    let cap_of = |layer_idx: usize| -> f64 {
+        layer_excess_caps_f
+            .iter()
+            .find(|&&(i, _)| i == layer_idx)
+            .map_or(0.0, |&(_, c)| c)
+    };
+
+    // Scale core TEM impedance to any dielectric permittivity `er` along the barrel.
+    let z_in_er = |er: f64| core_z_ohms * (core_er / er).sqrt();
+    let vp_in_er = |er: f64| C0_SI / er.sqrt();
+
+    // Feed trace lengths (matching `ViaConfig::tdr_path` total feed + dogbone length up to pad).
+    let dogbone_in = via.dogbone_dx_at(FeedEnd::Entry)?;
+    let dogbone_out = via.dogbone_dx_at(FeedEnd::Exit)?;
+    let entry_len = (via.entry_length_m + dogbone_in * (2f64.sqrt() - 1.0)).max(0.0);
+    let exit_len = (via.exit_length_m + dogbone_out * (2f64.sqrt() - 1.0)).max(0.0);
+
+    // Small physical series transition inductance at each pad-to-barrel bend (accounts for the
+    // horizontal-to-vertical current turn across the pad / antipad rim).
+    let transition_l = |feed_end: FeedEnd| -> f64 {
+        let Some(feed) = via.feed(feed_end) else {
+            return 0.0;
+        };
+        let h = feed.height_m().min(0.5 * via.pad_diameter_m);
+        let r_eff = (0.5 * via.pad_diameter_m).max(via.barrel_radius_m);
+        let l_single = (MU_0_SI / (2.0 * PI)) * h * (1.0 + (via.antipad_radius_m / r_eff).max(1.0).ln());
+        // Keep modest: bend inductance is only a fraction of a full via height.
+        let l_bend = 0.25 * l_single;
+        if is_diff { 2.0 * l_bend } else { l_bend }
+    };
+
+    // Build main path from `entry_idx` down to `exit_idx`.
+    let mut main_path = Vec::new();
+    let c_entry = cap_of(entry_idx);
+    if c_entry > 0.0 {
+        main_path.push(CascadeElement::ShuntCap {
+            layer_idx: entry_idx,
+            capacitance_f: c_entry,
+        });
+    }
+    let l_in = transition_l(FeedEnd::Entry);
+    if l_in > 0.0 {
+        main_path.push(CascadeElement::SeriesInd { inductance_h: l_in });
+    }
+
+    for idx in (entry_idx + 1)..exit_idx {
+        let layer = &via.stackup.layers[idx];
+        match layer.kind {
+            StackupLayerKind::Dielectric { epsilon_r, .. } => {
+                let (z0, z1) = spans[idx];
+                let len = (z1 - z0).max(0.0);
+                if len > 0.0 {
+                    let er = f64::from(epsilon_r);
+                    main_path.push(CascadeElement::BarrelLine {
+                        layer_idx: idx,
+                        length_m: len,
+                        z0_ohms: z_in_er(er),
+                        vp_m_s: vp_in_er(er),
+                    });
+                }
+            }
+            StackupLayerKind::Copper { .. } => {
+                let c = cap_of(idx);
+                if c > 0.0 {
+                    main_path.push(CascadeElement::ShuntCap {
+                        layer_idx: idx,
+                        capacitance_f: c,
+                    });
+                }
+            }
+        }
+    }
+
+    let l_out = transition_l(FeedEnd::Exit);
+    if l_out > 0.0 {
+        main_path.push(CascadeElement::SeriesInd { inductance_h: l_out });
+    }
+    let c_exit = cap_of(exit_idx);
+    if c_exit > 0.0 {
+        main_path.push(CascadeElement::ShuntCap {
+            layer_idx: exit_idx,
+            capacitance_f: c_exit,
+        });
+    }
+
+    // Build top stub (above `entry_idx`, from junction upward to `barrel_hi`).
+    let entry_top_z = spans[entry_idx].1;
+    let top_stub = if barrel_hi > entry_top_z + 1e-9 {
+        let mut elements = Vec::new();
+        let mut total_len = 0.0;
+        for idx in (0..entry_idx).rev() {
+            let layer = &via.stackup.layers[idx];
+            let (z0, z1) = spans[idx];
+            if z0 >= barrel_hi - 1e-12 {
+                continue;
+            }
+            match layer.kind {
+                StackupLayerKind::Dielectric { epsilon_r, .. } => {
+                    let seg_lo = z0.max(entry_top_z);
+                    let seg_hi = z1.min(barrel_hi);
+                    let len = (seg_hi - seg_lo).max(0.0);
+                    if len > 0.0 {
+                        let er = f64::from(epsilon_r);
+                        total_len += len;
+                        elements.push(CascadeElement::BarrelLine {
+                            layer_idx: idx,
+                            length_m: len,
+                            z0_ohms: z_in_er(er),
+                            vp_m_s: vp_in_er(er),
+                        });
+                    }
+                }
+                StackupLayerKind::Copper { .. } => {
+                    let c = cap_of(idx);
+                    if c > 0.0 {
+                        elements.push(CascadeElement::ShuntCap {
+                            layer_idx: idx,
+                            capacitance_f: c,
+                        });
+                    }
+                }
+            }
+        }
+        (!elements.is_empty()).then_some(StubCascade {
+            elements,
+            total_length_m: total_len,
+        })
+    } else {
+        None
+    };
+
+    // Build bottom stub (below `exit_idx`, from junction downward to `barrel_lo`).
+    let exit_bot_z = spans[exit_idx].0;
+    let bottom_stub = if barrel_lo < exit_bot_z - 1e-9 {
+        let mut elements = Vec::new();
+        let mut total_len = 0.0;
+        for idx in (exit_idx + 1)..via.stackup.layers.len() {
+            let layer = &via.stackup.layers[idx];
+            let (z0, z1) = spans[idx];
+            if z1 <= barrel_lo + 1e-12 {
+                continue;
+            }
+            match layer.kind {
+                StackupLayerKind::Dielectric { epsilon_r, .. } => {
+                    let seg_hi = z1.min(exit_bot_z);
+                    let seg_lo = z0.max(barrel_lo);
+                    let len = (seg_hi - seg_lo).max(0.0);
+                    if len > 0.0 {
+                        let er = f64::from(epsilon_r);
+                        total_len += len;
+                        elements.push(CascadeElement::BarrelLine {
+                            layer_idx: idx,
+                            length_m: len,
+                            z0_ohms: z_in_er(er),
+                            vp_m_s: vp_in_er(er),
+                        });
+                    }
+                }
+                StackupLayerKind::Copper { .. } => {
+                    let c = cap_of(idx);
+                    if c > 0.0 {
+                        elements.push(CascadeElement::ShuntCap {
+                            layer_idx: idx,
+                            capacitance_f: c,
+                        });
+                    }
+                }
+            }
+        }
+        (!elements.is_empty()).then_some(StubCascade {
+            elements,
+            total_length_m: total_len,
+        })
+    } else {
+        None
+    };
+
+    Ok(ViaNetworkModel {
+        port_ohms: via.port_ohms,
+        is_differential: is_diff,
+        entry_feed: FeedSegment {
+            z0_ohms: entry_feed_sol.z_ohms,
+            vp_m_s: entry_feed_sol.phase_velocity_m_s(),
+            length_m: entry_len,
+        },
+        exit_feed: FeedSegment {
+            z0_ohms: exit_feed_sol.z_ohms,
+            vp_m_s: exit_feed_sol.phase_velocity_m_s(),
+            length_m: exit_len,
+        },
+        core_z_ohms,
+        core_er,
+        main_path,
+        top_stub,
+        bottom_stub,
+        layer_excess_caps_f,
+    })
+}
