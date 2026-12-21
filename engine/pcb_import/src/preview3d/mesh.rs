@@ -53,6 +53,8 @@ pub struct Mesh3dOptions<'a> {
     pub fill_pours: bool,
     pub highlighted_net: Option<&'a str>,
     pub z_scale: f64,
+    /// Opacity multiplier for translucent dielectric & solder-mask slabs (`0.0` = hidden, `1.0` = default).
+    pub dielectric_alpha: f32,
 }
 
 /// Builds a centred 3D GPU mesh for `board` (origin at the board's X–Y–Z centre, coordinates in
@@ -228,29 +230,32 @@ pub fn build_board_mesh_3d(
     let (out_verts, out_tris) = triangulate_ring(&outline_ring);
 
     let mut diel_idx = 0usize;
-    for (row, layer) in board.stackup.layers.iter().enumerate() {
-        if let StackupLayerKind::Dielectric { kind, .. } = layer.kind {
-            let (z0_raw, z1_raw) = z_spans[row];
-            if z1_raw - z0_raw <= 1e-12 {
-                continue;
-            }
-            let z0_raw_f = map_z(z0_raw);
-            let z1_raw_f = map_z(z1_raw);
-            // Inset dielectric slabs slightly away from adjacent copper faces so they never fight.
-            let inset = (2.0 * eps).min(0.15 * (z1_raw_f - z0_raw_f));
-            let z0 = z0_raw_f + inset;
-            let z1 = z1_raw_f - inset;
-            let col = match kind {
-                DielectricKind::Dielectric if diel_idx.is_multiple_of(2) => {
-                    [0.18, 0.48, 0.26, 0.28]
+    if opts.dielectric_alpha > 0.005 {
+        for (row, layer) in board.stackup.layers.iter().enumerate() {
+            if let StackupLayerKind::Dielectric { kind, .. } = layer.kind {
+                let (z0_raw, z1_raw) = z_spans[row];
+                if z1_raw - z0_raw <= 1e-12 {
+                    continue;
                 }
-                DielectricKind::Dielectric => [0.24, 0.56, 0.32, 0.24],
-                DielectricKind::SolderMask => [0.08, 0.44, 0.28, 0.16],
-            };
-            if kind == DielectricKind::Dielectric {
-                diel_idx += 1;
+                let z0_raw_f = map_z(z0_raw);
+                let z1_raw_f = map_z(z1_raw);
+                // Inset dielectric slabs slightly away from adjacent copper faces so they never fight.
+                let inset = (2.0 * eps).min(0.15 * (z1_raw_f - z0_raw_f));
+                let z0 = z0_raw_f + inset;
+                let z1 = z1_raw_f - inset;
+                let a = opts.dielectric_alpha.clamp(0.0, 1.0);
+                let col = match kind {
+                    DielectricKind::Dielectric if diel_idx.is_multiple_of(2) => {
+                        [0.18, 0.48, 0.26, 0.28 * a]
+                    }
+                    DielectricKind::Dielectric => [0.24, 0.56, 0.32, 0.24 * a],
+                    DielectricKind::SolderMask => [0.08, 0.44, 0.28, 0.16 * a],
+                };
+                if kind == DielectricKind::Dielectric {
+                    diel_idx += 1;
+                }
+                b.push_extruded_prism(&out_verts, &out_tris, cx, cy, z0, z1, col);
             }
-            b.push_extruded_prism(&out_verts, &out_tris, cx, cy, z0, z1, col);
         }
     }
 

@@ -23,9 +23,9 @@ use crate::{
     analyze_trace_single_ended,
     geometry::{hypot2, sample_arc_points},
     load_gerber_bundle,
-    preview3d::{self, BoardPreview3d, CachedPolygon, Mesh3dOptions},
+    preview3d::{self, BoardPreview3d, CachedPolygon, Mesh3dOptions, Preview3dFrame},
     solve_slice_for_inspector,
-    triangulate::triangulate_ring,
+    triangulate::{polygon_signed_area, triangulate_ring},
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -72,8 +72,8 @@ struct NetStats {
     vias: usize,
 }
 
-/// What the cursor is hovering over on the 2D board canvas.
-#[derive(Clone, Debug)]
+/// What the cursor is hovering over or has pinned on the 2D/3D board canvas.
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum HoveredItem {
     Drill(usize),
     Feature { layer_idx: usize, feat_idx: usize },
@@ -106,7 +106,13 @@ pub struct PcbImportPage {
     highlighted_net: Option<String>,
     net_filter: String,
     hovered_item: Option<HoveredItem>,
+    selected_item: Option<HoveredItem>,
     cursor_board_m: Option<[f64; 2]>,
+
+    // 2D point-to-point ruler tool
+    measure_mode: bool,
+    measure_start: Option<[f64; 2]>,
+    measure_end: Option<[f64; 2]>,
 
     // Board loading state
     #[cfg(not(target_arch = "wasm32"))]
@@ -173,7 +179,11 @@ impl PcbImportPage {
             highlighted_net: None,
             net_filter: String::new(),
             hovered_item: None,
+            selected_item: None,
             cursor_board_m: None,
+            measure_mode: false,
+            measure_start: None,
+            measure_end: None,
             #[cfg(not(target_arch = "wasm32"))]
             folder_path: String::from(
                 "engine/pcb_import/tests/fixtures/via_2_layer_differential/output",
@@ -220,6 +230,9 @@ impl PcbImportPage {
         self.board = board;
         self.highlighted_net = None;
         self.hovered_item = None;
+        self.selected_item = None;
+        self.measure_start = None;
+        self.measure_end = None;
         self.results = None;
         self.inspected_slice = None;
         self.selected_slice_idx = 0;
@@ -454,7 +467,9 @@ impl PcbImportPage {
 
     fn standalone_inspector_ui(&mut self, ui: &mut egui::Ui) {
         let avail = ui.available_size();
-        let left_w = (avail.x * 0.27).clamp(280.0, 380.0);
+        let left_w = (avail.x * 0.24).clamp(250.0, 330.0);
+        let right_w = (avail.x * 0.21).clamp(220.0, 275.0);
+        let center_w = (avail.x - left_w - right_w - 16.0).max(280.0);
 
         ui.horizontal_top(|ui| {
             // Left panel: Board Source + [Layers | Netlist | Stackup]
@@ -474,11 +489,10 @@ impl PcbImportPage {
 
             ui.add_space(8.0);
 
-            // Center/Right: Full-height 2D Board Canvas + Bottom Hover/Cursor Audit Strip
-            let right_w = ui.available_width().max(320.0);
-            let strip_h = 34.0;
+            // Center: Full-height 2D / 3D Board Canvas + Bottom Cursor Strip
+            let strip_h = 28.0;
             ui.allocate_ui_with_layout(
-                Vec2::new(right_w, avail.y),
+                Vec2::new(center_w, avail.y),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     ui::card(ui, None, |ui| {
@@ -492,6 +506,329 @@ impl PcbImportPage {
                     self.hover_audit_strip_ui(ui);
                 },
             );
+
+            ui.add_space(8.0);
+
+            // Right panel: Dedicated Entity Inspector (Hovered / Selected PCB feature details)
+            ui.allocate_ui_with_layout(
+                Vec2::new(right_w, avail.y),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("pcb_inspector_right_scroll")
+                        .show(ui, |ui| {
+                            self.entity_inspector_card_ui(ui);
+                        });
+                },
+            );
+        });
+    }
+
+    fn entity_inspector_card_ui(&mut self, ui: &mut egui::Ui) {
+        ui::card(ui, None, |ui| {
+            let (is_hover, item) = match (&self.hovered_item, &self.selected_item) {
+                (Some(h), _) => (true, Some(h.clone())),
+                (None, Some(s)) => (false, Some(s.clone())),
+                (None, None) => (false, None),
+            };
+
+            ui.horizontal(|ui| {
+                let heading = match (&item, is_hover) {
+                    (Some(_), true) => "Hovered Entity",
+                    (Some(_), false) => "Selected Entity",
+                    (None, _) => "Entity Inspector",
+                };
+                ui.strong(heading);
+                if self.selected_item.is_some() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Clear").clicked() {
+                            self.selected_item = None;
+                            self.highlighted_net = None;
+                            self.preview3d.invalidate();
+                        }
+                    });
+                }
+            });
+            ui.separator();
+
+            let Some(item) = item else {
+                ui.weak("Hover any trace, pad, pour, or via in 2D or 3D to inspect its geometry. Click to pin & highlight its net.");
+                ui.add_space(8.0);
+                ui.strong("Board Summary");
+                egui::Grid::new("pcb_board_summary_grid")
+                    .num_columns(2)
+                    .spacing([8.0, 3.0])
+                    .show(ui, |ui| {
+                        ui.weak("Name");
+                        ui.label(&self.board.name);
+                        ui.end_row();
+                        if let Some((bmin, bmax)) = self.board.bounds_m() {
+                            ui.weak("Size");
+                            ui.label(format!(
+                                "{:.2} × {:.2} mm",
+                                (bmax[0] - bmin[0]) * 1e3,
+                                (bmax[1] - bmin[1]) * 1e3
+                            ));
+                            ui.end_row();
+                        }
+                        ui.weak("Thickness");
+                        ui.label(format!(
+                            "{:.3} mm",
+                            self.board.stackup.total_thickness_m() * 1e3
+                        ));
+                        ui.end_row();
+                        ui.weak("Copper layers");
+                        ui.label(self.board.layers.len().to_string());
+                        ui.end_row();
+                        ui.weak("Drills / Vias");
+                        ui.label(self.board.drills.len().to_string());
+                        ui.end_row();
+                        ui.weak("Nets");
+                        ui.label(self.net_stats.len().to_string());
+                        ui.end_row();
+                    });
+                return;
+            };
+
+            let z_spans = self.board.stackup.z_spans_from_bottom();
+            let mut highlight_request: Option<String> = None;
+
+            match item {
+                HoveredItem::Drill(d_idx) => {
+                    if let Some(d) = self.board.drills.get(d_idx) {
+                        let lo = d.start_layer.min(d.end_layer);
+                        let hi = d.start_layer.max(d.end_layer);
+                        let barrel_len_m = (z_spans[lo].1 - z_spans[hi].0).abs();
+                        let start_name = self
+                            .board
+                            .layer_by_row(lo)
+                            .map_or_else(|| format!("row {lo}"), |l| l.name.clone());
+                        let end_name = self
+                            .board
+                            .layer_by_row(hi)
+                            .map_or_else(|| format!("row {hi}"), |l| l.name.clone());
+                        let pad_d = d.pad_diameter_m.or_else(|| {
+                            self.board
+                                .measure_pad_diameter_m(d.center, lo, d.net.as_deref())
+                        });
+
+                        egui::Grid::new("pcb_entity_drill_grid")
+                            .num_columns(2)
+                            .spacing([8.0, 4.0])
+                            .show(ui, |ui| {
+                                ui.weak("Type");
+                                ui.strong(if d.plated { "PTH Via" } else { "NPTH Hole" });
+                                ui.end_row();
+
+                                ui.weak("Net");
+                                ui.label(d.net.as_deref().unwrap_or("—"));
+                                ui.end_row();
+
+                                ui.weak("Drill Ø");
+                                ui.label(format!("{:.3} mm", d.drill_diameter_m * 1e3));
+                                ui.end_row();
+
+                                if let Some(pd) = pad_d {
+                                    ui.weak("Pad Ø");
+                                    ui.label(format!("{:.3} mm", pd * 1e3));
+                                    ui.end_row();
+                                }
+
+                                ui.weak("Barrel len");
+                                ui.label(format!("{:.3} mm", barrel_len_m * 1e3));
+                                ui.end_row();
+
+                                ui.weak("Span");
+                                ui.label(format!("{start_name} ↔ {end_name}"));
+                                ui.end_row();
+
+                                ui.weak("Centre");
+                                ui.label(format!(
+                                    "({:.3}, {:.3}) mm",
+                                    d.center[0] * 1e3,
+                                    d.center[1] * 1e3
+                                ));
+                                ui.end_row();
+                            });
+
+                        if let Some(net) = &d.net {
+                            ui.add_space(6.0);
+                            if ui.small_button(format!("Highlight {net}")).clicked() {
+                                highlight_request = Some(net.clone());
+                            }
+                        }
+                    }
+                }
+                HoveredItem::Feature {
+                    layer_idx,
+                    feat_idx,
+                } => {
+                    if let Some(layer) = self.board.layers.get(layer_idx)
+                        && let Some(f) = layer.features.get(feat_idx)
+                    {
+                        let cu_row = layer.stackup_row;
+                        let cu_t_um = self.board.stackup.layers[cu_row].thickness_m * 1e6;
+
+                        egui::Grid::new("pcb_entity_feat_grid")
+                            .num_columns(2)
+                            .spacing([8.0, 4.0])
+                            .show(ui, |ui| {
+                                ui.weak("Type");
+                                ui.strong(format!("{:?}", f.role));
+                                ui.end_row();
+
+                                ui.weak("Layer");
+                                ui.label(format!("{} (row {cu_row})", layer.name));
+                                ui.end_row();
+
+                                ui.weak("Net");
+                                ui.label(f.net.as_deref().unwrap_or("—"));
+                                ui.end_row();
+
+                                if let Some(r) = &f.refdes {
+                                    ui.weak("Component");
+                                    let pin_str = f
+                                        .pin
+                                        .as_deref()
+                                        .map_or_else(|| r.clone(), |p| format!("{r}:{p}"));
+                                    ui.label(pin_str);
+                                    ui.end_row();
+                                }
+
+                                ui.weak("Cu thickness");
+                                ui.label(format!("{cu_t_um:.1} µm ({:.2} oz)", cu_t_um / 35.0));
+                                ui.end_row();
+
+                                match &f.shape {
+                                    CopperShape::Segment { a, b, width_m } => {
+                                        let len = hypot2(b[0] - a[0], b[1] - a[1]);
+                                        ui.weak("Trace width");
+                                        ui.label(format!("{:.3} mm", width_m * 1e3));
+                                        ui.end_row();
+                                        ui.weak("Seg length");
+                                        ui.label(format!("{:.3} mm", len * 1e3));
+                                        ui.end_row();
+                                    }
+                                    CopperShape::Arc {
+                                        radius_m,
+                                        sweep_rad,
+                                        width_m,
+                                        ..
+                                    } => {
+                                        ui.weak("Trace width");
+                                        ui.label(format!("{:.3} mm", width_m * 1e3));
+                                        ui.end_row();
+                                        ui.weak("Arc R / len");
+                                        ui.label(format!(
+                                            "{:.3} / {:.3} mm",
+                                            radius_m * 1e3,
+                                            (radius_m * sweep_rad.abs()) * 1e3
+                                        ));
+                                        ui.end_row();
+                                    }
+                                    CopperShape::Circle { center, radius_m } => {
+                                        ui.weak("Diameter");
+                                        ui.label(format!("Ø{:.3} mm", 2.0 * radius_m * 1e3));
+                                        ui.end_row();
+                                        ui.weak("Centre");
+                                        ui.label(format!(
+                                            "({:.3}, {:.3}) mm",
+                                            center[0] * 1e3,
+                                            center[1] * 1e3
+                                        ));
+                                        ui.end_row();
+                                    }
+                                    CopperShape::RoundedRect {
+                                        center,
+                                        width_m,
+                                        height_m,
+                                        corner_radius_m,
+                                        ..
+                                    } => {
+                                        ui.weak("Size");
+                                        ui.label(format!(
+                                            "{:.3} × {:.3} mm",
+                                            width_m * 1e3,
+                                            height_m * 1e3
+                                        ));
+                                        ui.end_row();
+                                        ui.weak("Corner R");
+                                        ui.label(format!("{:.3} mm", corner_radius_m * 1e3));
+                                        ui.end_row();
+                                        ui.weak("Centre");
+                                        ui.label(format!(
+                                            "({:.3}, {:.3}) mm",
+                                            center[0] * 1e3,
+                                            center[1] * 1e3
+                                        ));
+                                        ui.end_row();
+                                    }
+                                    CopperShape::Polygon { outer, .. } => {
+                                        let area_mm2 = polygon_signed_area(outer).abs() * 1e6;
+                                        let (a, b) = f.shape.aabb();
+                                        ui.weak("Area");
+                                        ui.label(format!("{area_mm2:.2} mm²"));
+                                        ui.end_row();
+                                        ui.weak("Bounds");
+                                        ui.label(format!(
+                                            "{:.2} × {:.2} mm",
+                                            (b[0] - a[0]) * 1e3,
+                                            (b[1] - a[1]) * 1e3
+                                        ));
+                                        ui.end_row();
+                                        ui.weak("Vertices");
+                                        ui.label(outer.len().to_string());
+                                        ui.end_row();
+                                    }
+                                }
+                            });
+
+                        // Adjacent dielectrics from stackup (above & below this copper row)
+                        let adj_above = cu_row.checked_sub(1).and_then(|r| {
+                            self.board.stackup.layers.get(r).and_then(|l| match &l.kind {
+                                StackupLayerKind::Dielectric {
+                                    material,
+                                    epsilon_r,
+                                    ..
+                                } => Some((material.as_str(), l.thickness_m, *epsilon_r)),
+                                _ => None,
+                            })
+                        });
+                        let adj_below =
+                            self.board.stackup.layers.get(cu_row + 1).and_then(|l| match &l.kind {
+                                StackupLayerKind::Dielectric {
+                                    material,
+                                    epsilon_r,
+                                    ..
+                                } => Some((material.as_str(), l.thickness_m, *epsilon_r)),
+                                _ => None,
+                            });
+                        if adj_above.is_some() || adj_below.is_some() {
+                            ui.add_space(6.0);
+                            ui.separator();
+                            ui.weak("Adjacent Dielectrics");
+                            if let Some((mat, h, er)) = adj_above {
+                                ui.label(format!("Above: {mat} · {:.3} mm · εr={er:.2}", h * 1e3));
+                            }
+                            if let Some((mat, h, er)) = adj_below {
+                                ui.label(format!("Below: {mat} · {:.3} mm · εr={er:.2}", h * 1e3));
+                            }
+                        }
+
+                        if let Some(net) = &f.net {
+                            ui.add_space(6.0);
+                            if ui.small_button(format!("Highlight {net}")).clicked() {
+                                highlight_request = Some(net.clone());
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some(net) = highlight_request {
+                self.highlighted_net = Some(net);
+                self.preview3d.invalidate();
+            }
         });
     }
 
@@ -1141,6 +1478,21 @@ impl PcbImportPage {
                         self.preview3d.set_iso();
                     }
                     ui.separator();
+                    let mut diel_pct = (self.preview3d.dielectric_alpha * 100.0).round();
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut diel_pct)
+                                .prefix("Diel ")
+                                .suffix("%")
+                                .speed(2.0)
+                                .range(0.0..=100.0),
+                        )
+                        .on_hover_text("Dielectric & solder-mask opacity (0% = copper & vias only)")
+                        .changed()
+                    {
+                        self.preview3d.dielectric_alpha = diel_pct / 100.0;
+                        self.preview3d.invalidate();
+                    }
                     let mut z_scale = self.preview3d.z_scale;
                     if ui
                         .add(
@@ -1165,6 +1517,18 @@ impl PcbImportPage {
                     {
                         self.flip_bottom = !self.flip_bottom;
                     }
+                    if !show_solver_overlay {
+                        let btn = ui
+                            .selectable_label(self.measure_mode, "Ruler")
+                            .on_hover_text("Click two points on the 2D board to measure distance");
+                        if btn.clicked() {
+                            self.measure_mode = !self.measure_mode;
+                            if !self.measure_mode {
+                                self.measure_start = None;
+                                self.measure_end = None;
+                            }
+                        }
+                    }
                     if show_solver_overlay
                         && let Some(res) = &self.results
                         && let Some(s) = res.samples.get(self.selected_slice_idx)
@@ -1184,8 +1548,6 @@ impl PcbImportPage {
         });
 
         if !show_solver_overlay && self.view_mode == ViewMode::View3d {
-            self.cursor_board_m = None;
-            self.hovered_item = None;
             let opts = Mesh3dOptions {
                 layer_visible: &self.layer_visible,
                 show_pth_drills: self.show_pth_drills,
@@ -1193,14 +1555,72 @@ impl PcbImportPage {
                 fill_pours: self.fill_pours,
                 highlighted_net: self.highlighted_net.as_deref(),
                 z_scale: self.preview3d.z_scale,
+                dielectric_alpha: self.preview3d.dielectric_alpha,
             };
-            self.preview3d.ui(
+            let frame = self.preview3d.ui(
                 ui,
                 Vec2::new(size.x.max(200.0), (size.y - 24.0).max(160.0)),
                 &self.board,
                 &self.poly_cache,
                 &opts,
             );
+
+            // 3D hover ray picking + click-to-highlight (suppressed while over the axis triad)
+            if !frame.triad_hovered
+                && let Some(hpos) = frame.response.hover_pos()
+            {
+                let (hit, hit_xy) = self.hit_test_3d(&frame, hpos);
+                self.hovered_item = hit;
+                self.cursor_board_m = hit_xy;
+            } else {
+                self.hovered_item = None;
+                self.cursor_board_m = None;
+            }
+            if !frame.triad_hovered && frame.response.clicked() {
+                self.apply_inspector_click();
+            }
+
+            // Projected 3D pad labels (`J1:2`, `J2:3`, ...) & floating hover tag
+            let painter = ui.painter_at(frame.rect);
+            let z_spans = self.board.stackup.z_spans_from_bottom();
+            if self.show_pad_labels {
+                for (l_idx, layer) in self.board.layers.iter().enumerate() {
+                    if !self.layer_visible.get(l_idx).copied().unwrap_or(true) {
+                        continue;
+                    }
+                    let z_top = z_spans[layer.stackup_row].1;
+                    for f in &layer.features {
+                        if f.polarity != Polarity::Dark {
+                            continue;
+                        }
+                        if let (Some(r), Some(p)) = (&f.refdes, &f.pin) {
+                            let (a, b) = f.shape.aabb();
+                            let cx = 0.5 * (a[0] + b[0]);
+                            let cy = 0.5 * (a[1] + b[1]);
+                            if let Some(sp) = frame.project_board_point(cx, cy, z_top) {
+                                draw_label_pill(
+                                    &painter,
+                                    sp,
+                                    &format!("{r}:{p}"),
+                                    Color32::from_rgba_unmultiplied(15, 20, 26, 185),
+                                    Color32::WHITE,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(hpos) = frame.response.hover_pos()
+                && let Some(tag) = self.short_hover_tag()
+            {
+                draw_label_pill(
+                    &painter,
+                    Pos2::new(hpos.x + 12.0, hpos.y - 14.0),
+                    &tag,
+                    Color32::from_rgba_unmultiplied(24, 30, 38, 225),
+                    Color32::from_rgb(255, 230, 110),
+                );
+            }
             return;
         }
 
@@ -1418,9 +1838,43 @@ impl PcbImportPage {
         // 5. Auto-scaling metric scale bar in bottom-left corner
         draw_scale_bar(&painter, rect, self.view_scale, ui.visuals().dark_mode);
 
+        // 5b. 2D Ruler measurement overlay
+        if self.measure_mode
+            && let Some(p0) = self.measure_start
+            && let Some(p1) = self.measure_end.or(self.cursor_board_m)
+        {
+            let s0 = to_screen(p0);
+            let s1 = to_screen(p1);
+            let col = Color32::from_rgb(80, 225, 255);
+            painter.line_segment([s0, s1], Stroke::new(1.8, col));
+            painter.circle_filled(s0, 3.5, col);
+            painter.circle_filled(s1, 3.5, col);
+            let dx = (p1[0] - p0[0]) * 1e3;
+            let dy = (p1[1] - p0[1]) * 1e3;
+            let dist = dx.hypot(dy);
+            let ang = dy.atan2(dx).to_degrees();
+            let mid = Pos2::new(0.5 * (s0.x + s1.x), 0.5 * (s0.y + s1.y) - 12.0);
+            draw_label_pill(
+                &painter,
+                mid,
+                &format!("{dist:.3} mm (Δx={dx:+.3}, Δy={dy:+.3}, {ang:.1}°)"),
+                Color32::from_rgba_unmultiplied(15, 24, 34, 225),
+                col,
+            );
+        }
+
         // 6. Click interaction
         if resp.clicked() {
-            if show_solver_overlay
+            if self.measure_mode && !show_solver_overlay {
+                if let Some(bp) = self.cursor_board_m {
+                    if self.measure_start.is_none() || self.measure_end.is_some() {
+                        self.measure_start = Some(bp);
+                        self.measure_end = None;
+                    } else {
+                        self.measure_end = Some(bp);
+                    }
+                }
+            } else if show_solver_overlay
                 && let Some(res) = &self.results
                 && let Some(click_pos) = resp.interact_pointer_pos()
             {
@@ -1436,29 +1890,172 @@ impl PcbImportPage {
                     self.inspected_slice = None;
                 }
             } else {
-                // In Board Inspector: click any feature or drill to toggle-highlight its net!
-                let clicked_net = match &self.hovered_item {
-                    Some(HoveredItem::Drill(i)) => {
-                        self.board.drills.get(*i).and_then(|d| d.net.clone())
-                    }
-                    Some(HoveredItem::Feature {
-                        layer_idx,
-                        feat_idx,
-                    }) => self
-                        .board
-                        .layers
-                        .get(*layer_idx)
-                        .and_then(|l| l.features.get(*feat_idx))
-                        .and_then(|f| f.net.clone()),
-                    None => None,
-                };
-                if clicked_net == self.highlighted_net {
-                    self.highlighted_net = None;
-                } else {
-                    self.highlighted_net = clicked_net;
-                }
-                self.preview3d.invalidate();
+                self.apply_inspector_click();
             }
+        }
+    }
+
+    fn apply_inspector_click(&mut self) {
+        let clicked_net = match &self.hovered_item {
+            Some(HoveredItem::Drill(i)) => self.board.drills.get(*i).and_then(|d| d.net.clone()),
+            Some(HoveredItem::Feature {
+                layer_idx,
+                feat_idx,
+            }) => self
+                .board
+                .layers
+                .get(*layer_idx)
+                .and_then(|l| l.features.get(*feat_idx))
+                .and_then(|f| f.net.clone()),
+            None => None,
+        };
+        if self.hovered_item.is_some() && self.selected_item == self.hovered_item {
+            self.selected_item = None;
+            self.highlighted_net = None;
+        } else {
+            self.selected_item = self.hovered_item.clone();
+            self.highlighted_net = clicked_net;
+        }
+        self.preview3d.invalidate();
+    }
+
+    fn short_hover_tag(&self) -> Option<String> {
+        match self.hovered_item.as_ref()? {
+            HoveredItem::Drill(i) => {
+                let d = self.board.drills.get(*i)?;
+                let net = d.net.as_deref().unwrap_or("—");
+                Some(format!(
+                    "{} Ø{:.2} mm ({net})",
+                    if d.plated { "Via" } else { "Hole" },
+                    d.drill_diameter_m * 1e3
+                ))
+            }
+            HoveredItem::Feature {
+                layer_idx,
+                feat_idx,
+            } => {
+                let layer = self.board.layers.get(*layer_idx)?;
+                let f = layer.features.get(*feat_idx)?;
+                let net = f.net.as_deref().unwrap_or("—");
+                Some(format!("{} · {:?} · {net}", layer.name, f.role))
+            }
+        }
+    }
+
+    fn hit_test_3d(
+        &self,
+        frame: &Preview3dFrame,
+        screen_pos: Pos2,
+    ) -> (Option<HoveredItem>, Option<[f64; 2]>) {
+        let Some((orig, dir)) = frame.unproject_ray(screen_pos) else {
+            return (None, None);
+        };
+        let z_spans = self.board.stackup.z_spans_from_bottom();
+        let tol_m = (8.0 * frame.meters_per_pixel).clamp(0.04e-3, 0.5e-3);
+
+        // Track `(t_ray, priority, item, board_xy)` where lower priority wins ties on same plane.
+        let mut best: Option<(f64, u8, HoveredItem, [f64; 2])> = None;
+        let mut consider = |t: f64, prio: u8, item: HoveredItem, xy: [f64; 2]| {
+            if t <= 0.0 || !t.is_finite() {
+                return;
+            }
+            let better = match &best {
+                None => true,
+                Some((bt, bp, _, _)) => t < *bt - 1e-4 || ((t - *bt).abs() <= 1e-4 && prio < *bp),
+            };
+            if better {
+                best = Some((t, prio, item, xy));
+            }
+        };
+
+        // 1. Ray vs vertical PTH/NPTH drill cylinders in 3D
+        for (d_idx, d) in self.board.drills.iter().enumerate() {
+            if (d.plated && !self.show_pth_drills) || (!d.plated && !self.show_npth_drills) {
+                continue;
+            }
+            let lo = d.start_layer.min(d.end_layer);
+            let hi = d.start_layer.max(d.end_layer);
+            let z_top = z_spans[lo].1 * frame.z_scale - frame.center[2];
+            let z_bot = z_spans[hi].0 * frame.z_scale - frame.center[2];
+            let cx = d.center[0] - frame.center[0];
+            let cy = d.center[1] - frame.center[1];
+            let r = 0.5 * d.drill_diameter_m + 0.5 * tol_m;
+            if let Some(t) = ray_hit_z_cylinder(orig, dir, cx, cy, r, z_bot, z_top) {
+                consider(t, 0, HoveredItem::Drill(d_idx), d.center);
+            }
+        }
+
+        // 2. Ray vs each visible copper layer Z-plane
+        let mut fallback_xy: Option<(f64, [f64; 2])> = None;
+        if dir[2].abs() > 1e-7 {
+            for (l_idx, layer) in self.board.layers.iter().enumerate() {
+                if !self.layer_visible.get(l_idx).copied().unwrap_or(true) {
+                    continue;
+                }
+                let (z0, z1) = z_spans[layer.stackup_row];
+                let z_plane = 0.5 * (z0 + z1) * frame.z_scale - frame.center[2];
+                let t = (z_plane - orig[2]) / dir[2];
+                if t <= 0.0 || !t.is_finite() {
+                    continue;
+                }
+                let bx = orig[0] + t * dir[0] + frame.center[0];
+                let by = orig[1] + t * dir[1] + frame.center[1];
+                let bp = [bx, by];
+                if fallback_xy.is_none_or(|(ft, _)| t < ft) {
+                    fallback_xy = Some((t, bp));
+                }
+
+                // Traces & pads on this layer
+                let mut hit_tp = false;
+                for (f_idx, f) in layer.features.iter().enumerate().rev() {
+                    if f.polarity != Polarity::Dark || f.role == FeatureRole::Pour {
+                        continue;
+                    }
+                    if f.shape.distance_to_point(bp) <= tol_m {
+                        consider(
+                            t,
+                            1,
+                            HoveredItem::Feature {
+                                layer_idx: l_idx,
+                                feat_idx: f_idx,
+                            },
+                            bp,
+                        );
+                        hit_tp = true;
+                        break;
+                    }
+                }
+                if !hit_tp && self.fill_pours {
+                    let mut pour_hit: Option<usize> = None;
+                    for (f_idx, f) in layer.features.iter().enumerate() {
+                        if f.shape.contains_point(bp) {
+                            match f.polarity {
+                                Polarity::Dark if f.role == FeatureRole::Pour => {
+                                    pour_hit = Some(f_idx)
+                                }
+                                Polarity::Clear => pour_hit = None,
+                                _ => {}
+                            }
+                        }
+                    }
+                    if let Some(f_idx) = pour_hit {
+                        consider(
+                            t,
+                            2,
+                            HoveredItem::Feature {
+                                layer_idx: l_idx,
+                                feat_idx: f_idx,
+                            },
+                            bp,
+                        );
+                    }
+                }
+            }
+        }
+
+        match best {
+            Some((_, _, item, xy)) => (Some(item), Some(xy)),
+            None => (None, fallback_xy.map(|(_, xy)| xy)),
         }
     }
 
@@ -1924,4 +2521,64 @@ fn draw_scale_bar(painter: &egui::Painter, rect: Rect, scale_px_per_m: f64, dark
         egui::FontId::proportional(11.0),
         col,
     );
+}
+
+fn draw_label_pill(
+    painter: &egui::Painter,
+    pos: Pos2,
+    text: &str,
+    bg: Color32,
+    fg: Color32,
+) {
+    let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(10.0), fg);
+    let pad = Vec2::new(4.0, 1.5);
+    let r = Rect::from_center_size(pos, galley.size() + 2.0 * pad);
+    painter.rect_filled(r, 3.0, bg);
+    painter.galley(r.min + pad, galley, fg);
+}
+
+/// Ray intersection against a finite vertical Z-aligned cylinder `(cx, cy, r, z_bot..z_top)`.
+fn ray_hit_z_cylinder(
+    orig: [f64; 3],
+    dir: [f64; 3],
+    cx: f64,
+    cy: f64,
+    r: f64,
+    z_bot: f64,
+    z_top: f64,
+) -> Option<f64> {
+    let ox = orig[0] - cx;
+    let oy = orig[1] - cy;
+    let a = dir[0] * dir[0] + dir[1] * dir[1];
+    let mut best: Option<f64> = None;
+
+    if a > 1e-12 {
+        let b = 2.0 * (ox * dir[0] + oy * dir[1]);
+        let c = ox * ox + oy * oy - r * r;
+        let disc = b * b - 4.0 * a * c;
+        if disc >= 0.0 {
+            let s = disc.sqrt();
+            for t in [(-b - s) / (2.0 * a), (-b + s) / (2.0 * a)] {
+                if t > 0.0 {
+                    let z = orig[2] + t * dir[2];
+                    if z >= z_bot && z <= z_top {
+                        best = Some(best.map_or(t, |bt| bt.min(t)));
+                    }
+                }
+            }
+        }
+    }
+    if dir[2].abs() > 1e-9 {
+        for z_cap in [z_bot, z_top] {
+            let t = (z_cap - orig[2]) / dir[2];
+            if t > 0.0 {
+                let dx = ox + t * dir[0];
+                let dy = oy + t * dir[1];
+                if dx * dx + dy * dy <= r * r {
+                    best = Some(best.map_or(t, |bt| bt.min(t)));
+                }
+            }
+        }
+    }
+    best
 }
