@@ -45,7 +45,7 @@ use crate::{
 use optimiser_tab::OptimiserState;
 use via_design::ui::{
     TDR_RANGE_ROW, cards, readout_rows_ui,
-    tdr_view::{TdrLine, TdrView, TdrViewState, tdr_view_ui},
+    tdr_view::{TdrLine, TdrView, TdrViewState, mini_tdr_plot_ui, tdr_view_ui},
 };
 
 /// The via designer's page-specific view.
@@ -993,11 +993,16 @@ impl Via3dDriver {
             ui.separator();
             ui.add_space(4.0);
 
+            let preview_tdr = self
+                .simulated_draft()
+                .and_then(|(r, _)| r.tdr.as_ref())
+                .cloned();
+            let reserve_h = if preview_tdr.is_some() { 270.0 } else { 96.0 };
             let readout = self.build_impedance_readout();
             egui::ScrollArea::vertical()
                 .id_salt("via_3d:impedance_rows")
                 .auto_shrink([false, true])
-                .max_height((ui.available_height() - 96.0).max(120.0))
+                .max_height((ui.available_height() - reserve_h).max(120.0))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui::section_header(ui, "3D simulation (FDTD)");
@@ -1074,6 +1079,25 @@ impl Via3dDriver {
                     actions.push(Action::FocusTab(OPTIMISER_TAB));
                 }
             });
+
+            if let Some(tdr) = &preview_tdr {
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(4.0);
+                egui::Sides::new().show(
+                    ui,
+                    |ui| {
+                        ui::section_header(ui, "TDR preview");
+                    },
+                    |ui| {
+                        if ui.small_button("Full plots →").clicked() {
+                            actions.push(Action::FocusTab(PLOTS_TAB));
+                        }
+                    },
+                );
+                ui.add_space(2.0);
+                mini_tdr_plot_ui(ui, "via_3d:card", tdr, self.draft_config.port_ohms, 155.0);
+            }
         });
     }
 

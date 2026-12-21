@@ -2,11 +2,91 @@
 //! shaded physical sections of the via, next to a per-section impedance table.
 
 use egui_extras::{Size, StripBuilder};
-use egui_plot::{HLine, Legend, Line, LineStyle, Plot, PlotPoint, PlotPoints};
+use egui_plot::{HLine, Legend, Line, LineStyle, Plot, PlotPoint, PlotPoints, Polygon};
 use rf_math::TdrRegion;
 use visualiser_ui::ui::{self, Palette, ViewportPalette, theme};
 
 use crate::TdrResult;
+
+/// Compact inline TDR sparkline plot for the Impedance card in both `Via 2.5D` and `Via 3D`.
+///
+/// Shows the TDR impedance trace vs round-trip time, a dashed target line, and a subtle shaded
+/// band across the via body (`regions[1..=3]`).
+pub fn mini_tdr_plot_ui(
+    ui: &mut egui::Ui,
+    id: &str,
+    tdr: &TdrResult,
+    target_ohms: f64,
+    height: f32,
+) {
+    if tdr.by_time_ps.is_empty() {
+        return;
+    }
+    let dark = ui.visuals().dark_mode;
+    let pal = Palette::of_ui(ui);
+
+    // Compute a clean Y range around the data + target so the shaded via band fills vertically.
+    let mut y_lo = target_ohms * 0.85;
+    let mut y_hi = target_ohms * 1.15;
+    for &p in &tdr.by_time_ps {
+        if p[1].is_finite() {
+            y_lo = y_lo.min(p[1]);
+            y_hi = y_hi.max(p[1]);
+        }
+    }
+    let pad = ((y_hi - y_lo) * 0.12).max(2.0);
+    y_lo = (y_lo - pad).max(0.0);
+    y_hi += pad;
+
+    let via_band = (tdr.profile.regions.len() >= 4).then(|| {
+        (
+            tdr.profile.regions[1].start_s * 1e12,
+            tdr.profile.regions[3].end_s * 1e12,
+        )
+    });
+
+    Plot::new((id, "mini_tdr"))
+        .grid_color(pal.plot_axis)
+        .height(height)
+        .allow_scroll(false)
+        .allow_boxed_zoom(false)
+        .show_axes([true, true])
+        .x_axis_label("ps")
+        .y_axis_label("Ω")
+        .include_y(y_lo)
+        .include_y(y_hi)
+        .show(ui, |plot_ui| {
+            if let Some((t0, t1)) = via_band
+                && t1 > t0
+            {
+                let shade = pal.accent.linear_multiply(if dark { 0.12 } else { 0.08 });
+                plot_ui.polygon(
+                    Polygon::new(
+                        "",
+                        PlotPoints::from(vec![
+                            [t0, y_lo],
+                            [t1, y_lo],
+                            [t1, y_hi],
+                            [t0, y_hi],
+                        ]),
+                    )
+                    .fill_color(shade)
+                    .stroke(egui::Stroke::NONE),
+                );
+            }
+            plot_ui.hline(
+                HLine::new("", target_ohms)
+                    .width(1.1)
+                    .style(LineStyle::dashed_dense())
+                    .color(pal.text_muted),
+            );
+            plot_ui.line(
+                Line::new("TDR", PlotPoints::from(tdr.by_time_ps.clone()))
+                    .width(2.0)
+                    .color(theme::series(0, dark)),
+            );
+        });
+}
 
 /// Axis choice and table hover, shared so both tabs open the same way.
 #[derive(Default)]

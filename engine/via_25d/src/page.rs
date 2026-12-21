@@ -22,12 +22,12 @@ use via_design::{
     s11_limit_ghz,
     ui::{
         cards, readout_rows_ui,
-        tdr_view::{TdrCompare, TdrLine, TdrView, TdrViewState, tdr_view_ui},
+        tdr_view::{TdrCompare, TdrLine, TdrView, TdrViewState, mini_tdr_plot_ui, tdr_view_ui},
     },
 };
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
-    ui::{self, PresetPicker, StyleGallery, Tone, icon_text, icons, theme},
+    ui::{self, CalculateAction, PresetPicker, StyleGallery, Tone, icon_text, icons, theme},
 };
 
 use crate::{
@@ -686,7 +686,41 @@ impl Via25dPage {
     }
 
     fn impedance_card_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui::card(ui, Some("Impedance (2.5D)"), |ui| {
+        let validation = self.draft_config.validate();
+        let running = self.is_running();
+        let is_searching = self.search.is_running();
+        let is_optimising = self
+            .opt_runner
+            .as_ref()
+            .is_some_and(Via25dOptimiser::is_running);
+        let is_fresh = self.results.is_some() && self.draft_config == self.active_config;
+        let outdated = !is_fresh && !running && self.results.is_some();
+
+        ui::card(ui, None, |ui| {
+            egui::Sides::new().show(
+                ui,
+                |ui| {
+                    ui::section_header(ui, "Impedance");
+                },
+                |ui| {
+                    let badge = if is_optimising {
+                        "Optimising (2.5D)"
+                    } else if is_searching {
+                        "Searching (2.5D)"
+                    } else if running {
+                        "Solving..."
+                    } else if is_fresh {
+                        "Simulated (2.5D)"
+                    } else if outdated {
+                        "Design changed"
+                    } else {
+                        "Not simulated"
+                    };
+                    ui::chip(ui, badge);
+                },
+            );
+            ui.add_space(6.0);
+
             let is_diff = self.draft_config.via.is_differential();
             let mut target = self.draft_config.via.port_ohms;
             let target_lbl = if is_diff { "Zdiff target" } else { "Z0 target" };
@@ -712,19 +746,20 @@ impl Via25dPage {
                 .as_ref()
                 .filter(|_| self.draft_config == self.active_config);
             let dash = || "—".to_owned();
-            let fmt_z = |v: Option<f64>| v.map_or_else(dash, |z| format!("{z:.1} Ω"));
             let fmt_db = |v: Option<f64>| v.map_or_else(dash, |d| format!("{d:.1} dB"));
+            let fmt_db2 = |v: Option<f64>| v.map_or_else(dash, |d| format!("{d:.2} dB"));
 
             let lim = s11_limit_ghz(&self.draft_config.via);
+            let (s11_name, s21_name) = if is_diff {
+                ("Sdd11", "Sdd21")
+            } else {
+                ("S11", "S21")
+            };
             let sim_rows = vec![
-                (
-                    if is_diff { "Core Zdiff (2.5D)" } else { "Core Z0 (2.5D)" }.to_owned(),
-                    fmt_z(fresh.map(|r| r.network.core_z_ohms)),
-                ),
                 (
                     via_design::ui::TDR_RANGE_ROW.to_owned(),
                     match fresh.and_then(|r| r.tdr.z_min_ohms.zip(r.tdr.z_max_ohms)) {
-                        Some((lo, hi)) => format!("{lo:.1} – {hi:.1} Ω"),
+                        Some((lo, hi)) => format!("{lo:.1} / {hi:.1} Ω"),
                         None => dash(),
                     },
                 ),
@@ -736,24 +771,38 @@ impl Via25dPage {
                     },
                 ),
                 (
-                    format!("Worst |S11| (<{lim:.0} GHz)"),
+                    format!("Worst |{s11_name}| (≤ {lim:.0} GHz)"),
                     fmt_db(fresh.and_then(|r| r.sparams.worst_s11_db_below(lim))),
                 ),
                 (
-                    format!("Worst |S21| (<{lim:.0} GHz)"),
-                    fmt_db(fresh.and_then(|r| r.sparams.worst_s21_db_below(lim))),
-                ),
-                (
-                    "Total Side C".to_owned(),
-                    fresh.map_or_else(dash, |r| format!("{:.1} fF", r.total_side_capacitance_f * 1e15)),
+                    format!("Worst |{s21_name}| (≤ {lim:.0} GHz)"),
+                    fmt_db2(fresh.and_then(|r| r.sparams.worst_s21_db_below(lim))),
                 ),
             ];
+            ui::section_header(ui, "2.5D simulation");
+            ui.add_space(2.0);
             readout_rows_ui(ui, &sim_rows, false);
+            if outdated {
+                ui.colored_label(
+                    Tone::Warn.in_ui(ui),
+                    "Design changed. Click Calculate to update.",
+                );
+            }
 
             // Live 2D estimates
             ui.add_space(4.0);
             ui.separator();
             ui.add_space(4.0);
+            ui::section_header(ui, "Quick estimates (not simulated)").on_hover_text(
+                "Core barrel: infinite-length 2D BEM solve of the barrel and return vias. \
+                 Feed: 2D cross-section or formula. Neither includes pads, antipads, or stubs.",
+            );
+            ui.add_space(2.0);
+            let core_lbl = if is_diff {
+                "Core Barrel Zdiff (2D BEM)"
+            } else {
+                "Core Barrel Z0 (2D BEM)"
+            };
             let est_rows = vec![
                 (
                     "Feed Z (2D)".to_owned(),
@@ -763,7 +812,7 @@ impl Via25dPage {
                         .map_or_else(|_| dash(), |z| format!("≈ {z:.1} Ω")),
                 ),
                 (
-                    "Core Z (2D BEM)".to_owned(),
+                    core_lbl.to_owned(),
                     self.draft_config
                         .via
                         .coax_z0_2d()
@@ -777,9 +826,9 @@ impl Via25dPage {
             if let Some(err) = &self.last_error {
                 ui.add_space(6.0);
                 ui.colored_label(Tone::Fail.in_ui(ui), err);
-            } else if let Err(err) = self.draft_config.validate() {
+            } else if let Err(err) = &validation {
                 ui.add_space(6.0);
-                ui.colored_label(Tone::Warn.in_ui(ui), err);
+                ui.colored_label(ui.visuals().error_fg_color, err);
             }
             if let Some(res) = fresh
                 && !res.caveats.is_empty()
@@ -790,15 +839,14 @@ impl Via25dPage {
                 }
             }
 
-            ui.add_space(10.0);
-            let valid = self.draft_config.validate().is_ok();
-            let running = self.is_running();
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(valid && !running, egui::Button::new("Calculate"))
-                    .clicked()
-                {
-                    self.trigger_solve(ctx);
+            ui.add_space(8.0);
+            let valid = validation.is_ok();
+            let mut cancel_requested = false;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                match ui::calculate_button(ui, running, &validation) {
+                    Some(CalculateAction::Calculate) => self.trigger_solve(ctx),
+                    Some(CalculateAction::Cancel) => cancel_requested = true,
+                    None => {}
                 }
                 if ui
                     .add_enabled(valid, egui::Button::new("Open in Via 3D →"))
@@ -808,12 +856,47 @@ impl Via25dPage {
                     self.pending_open_in_3d = Some(self.draft_config.via.clone());
                 }
             });
+            if cancel_requested {
+                self.runner = None;
+                self.search.stop();
+                if let Some(opt) = &mut self.opt_runner {
+                    opt.stop();
+                }
+                self.profile_session = None;
+            }
             ui.add_space(4.0);
-            if ui
-                .add_enabled(valid && !running, egui::Button::new("Go to Optimiser →"))
-                .clicked()
-            {
-                self.sub_tab = PageSubTab::Optimiser;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                if ui
+                    .add_enabled(
+                        valid && !running,
+                        egui::Button::new(icon_text(icons::ICON_TUNE, "Go to Optimiser")),
+                    )
+                    .on_hover_text(
+                        "Opens the Optimiser tab to tune the traces and via body together.",
+                    )
+                    .clicked()
+                {
+                    self.sub_tab = PageSubTab::Optimiser;
+                }
+            });
+
+            if let Some(tdr) = self.results.as_ref().map(|r| &r.tdr).cloned() {
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(4.0);
+                egui::Sides::new().show(
+                    ui,
+                    |ui| {
+                        ui::section_header(ui, "TDR preview");
+                    },
+                    |ui| {
+                        if ui.small_button("Full plots →").clicked() {
+                            self.sub_tab = PageSubTab::Measurements;
+                        }
+                    },
+                );
+                ui.add_space(2.0);
+                mini_tdr_plot_ui(ui, "via_25d:card", &tdr, self.draft_config.via.port_ohms, 175.0);
             }
         });
     }
