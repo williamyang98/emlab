@@ -1,6 +1,8 @@
 //! Fast Joint TDR Optimiser for `via_25d`: fits the via body (return ring, pitch, antipad, pad)
 //! and traces together using damped Gauss–Newton with Broyden Jacobian updates over the synthetic
 //! TDR via window. Runs in ~1–2 seconds and also powers `via_3d`'s `ViaOptimiser` warm start.
+//!
+//! Design overview: @design(via_25d_solver).
 
 use rf_math::SearchDesign as _;
 use via_design::{FeedEnd, TraceWidth, ViaConfig, ViaSearchParam, s11_limit_ghz};

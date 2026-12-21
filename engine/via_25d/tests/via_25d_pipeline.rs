@@ -13,12 +13,12 @@ fn all_10_presets_solve_passively_with_valid_tdr_and_sparams() {
         let res = run_sync(&cfg).unwrap_or_else(|e| panic!("{preset:?} failed: {e}"));
         let dt_ms = t0.elapsed().as_secs_f64() * 1e3;
 
-        // 1. Lossless passivity: |S11|^2 + |S21|^2 == 1 at every frequency bin
+        // 1. Passivity: |S11|^2 + |S21|^2 <= 1 (<= 1 with parallel-plate radiation loss)
         assert!(!res.sparams.freqs_ghz.is_empty(), "{preset:?}: empty sparams");
         for (k, (&s11, &s21)) in res.sparams.s11.iter().zip(&res.sparams.s21).enumerate() {
             let energy = s11.norm_sqr() + s21.norm_sqr();
             assert!(
-                (energy - 1.0).abs() < 1e-9,
+                energy <= 1.0 + 1e-9 && energy >= 0.0,
                 "{preset:?} bin {k}: passivity violation |S11|^2+|S21|^2 = {energy}"
             );
         }

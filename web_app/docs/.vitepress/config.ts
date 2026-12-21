@@ -73,6 +73,7 @@ export default defineConfig({
         text: "Design",
         items: [
           { text: "Overview", link: "/design/" },
+          { text: "2.5D Via Solver", link: "/design/via_25d_solver" },
           { text: "3D Via Optimiser", link: "/design/via_3d_optimiser" },
         ],
       },

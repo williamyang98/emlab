@@ -6,11 +6,15 @@
 //! - Cartesian `(x, y)` Top Core & Antipad electrostatic slices,
 //! - Cylindrical `(r, z)` axisymmetric Side electrostatic slice with per-layer excess capacitance
 //!   de-embedding,
-//! - 2-port ABCD microwave cascade (including open-ended stubs) + synthetic Gaussian-pulse TDR.
+//! - 2-port ABCD microwave cascade (including open-ended stubs and parallel-plate $Z_{\text{pp}}$)
+//!   + synthetic Gaussian-pulse TDR.
+//!
+//! Design overview: @design(via_25d_solver).
 
 pub mod cascade;
 pub mod config;
 pub mod optimiser;
+pub mod parallel_plate;
 pub mod results;
 pub mod runner;
 pub mod search;
@@ -25,6 +29,7 @@ pub use optimiser::{
     Via25dOptimiseMetrics, Via25dOptimisePoint, Via25dOptimiseSpec, Via25dOptimiseStage,
     Via25dOptimiseStatus, Via25dOptimiseVar, Via25dOptimiser, optimise_via_25d, warm_start_via_3d,
 };
+pub use parallel_plate::ParallelPlateCavity;
 pub use results::{SolvedSlice2d, Via25dResults};
 pub use runner::run_sync;
 pub use via_design::{

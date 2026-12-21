@@ -1,5 +1,7 @@
 //! 2-port ABCD microwave network cascade and synthetic Gaussian-pulse TDR / S-parameter
 //! synthesis for a PCB via transition.
+//!
+//! Design overview: @design(via_25d_solver).
 
 use std::f64::consts::PI;
 
@@ -13,7 +15,10 @@ use via_design::{
     FeedEnd, FeedSolution, PortVoltages, SParamResult, TdrResult, ViaConfig, ViaImpedanceResult,
 };
 
-use crate::slices::SideModelGeometry;
+use crate::{
+    parallel_plate::ParallelPlateCavity,
+    slices::{SideModelGeometry, local_barrel_centres},
+};
 
 /// 2×2 complex ABCD (chain / transfer) matrix for a 2-port microwave element.
 #[derive(Clone, Copy, Debug)]
@@ -76,15 +81,21 @@ impl Abcd {
         Self::shunt_y(Complex64::new(0.0, 2.0 * PI * freq_hz * c_f))
     }
 
-    /// Series inductance `l_h` (Henries) at frequency `freq_hz`.
+    /// Series impedance `z` (Ohms).
     #[inline]
-    pub fn series_l(l_h: f64, freq_hz: f64) -> Self {
+    pub fn series_z(z: Complex64) -> Self {
         Self {
             a: Complex64::new(1.0, 0.0),
-            b: Complex64::new(0.0, 2.0 * PI * freq_hz * l_h),
+            b: z,
             c: Complex64::new(0.0, 0.0),
             d: Complex64::new(1.0, 0.0),
         }
+    }
+
+    /// Series inductance `l_h` (Henries) at frequency `freq_hz`.
+    #[inline]
+    pub fn series_l(l_h: f64, freq_hz: f64) -> Self {
+        Self::series_z(Complex64::new(0.0, 2.0 * PI * freq_hz * l_h))
     }
 
     /// Input admittance looking into port 1 when port 2 is open-circuited (`I_2 = 0`): `Y = C / A`.
@@ -108,7 +119,7 @@ impl Abcd {
 }
 
 /// One element along a vertical barrel or stub cascade.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum CascadeElement {
     /// Vertical barrel transmission line through a dielectric layer.
     BarrelLine {
@@ -116,6 +127,16 @@ pub enum CascadeElement {
         length_m: f64,
         z0_ohms: f64,
         vp_m_s: f64,
+    },
+    /// Vertical barrel section bounded by two solid ground planes, combining the 2D TEM
+    /// propagation delay with frequency-dependent radial parallel-plate impedance
+    /// $\Delta Z_{\text{pp}}(f) = Z_{\text{pp}}(f) - j\omega L_{\text{pp},0}$.
+    ParallelPlateBarrel {
+        layer_idx: usize,
+        length_m: f64,
+        z0_ohms: f64,
+        vp_m_s: f64,
+        cavity: ParallelPlateCavity,
     },
     /// Excess shunt discontinuity capacitance (pad, antipad rim, NFP, or stub tip).
     ShuntCap {
@@ -128,15 +149,30 @@ pub enum CascadeElement {
 
 impl CascadeElement {
     fn abcd(&self, freq_hz: f64) -> Abcd {
-        match *self {
-            Self::BarrelLine {
+        match self {
+            &Self::BarrelLine {
                 length_m,
                 z0_ohms,
                 vp_m_s,
                 ..
             } => Abcd::tline(z0_ohms, vp_m_s, length_m, freq_hz),
-            Self::ShuntCap { capacitance_f, .. } => Abcd::shunt_c(capacitance_f, freq_hz),
-            Self::SeriesInd { inductance_h } => Abcd::series_l(inductance_h, freq_hz),
+            Self::ParallelPlateBarrel {
+                length_m,
+                z0_ohms,
+                vp_m_s,
+                cavity,
+                ..
+            } => {
+                // Distributed 2D TEM barrel (preserving exact vertical propagation delay through
+                // thick cores) sandwiching the causal excess parallel-plate waveguide impedance
+                // ΔZ_pp(f) = Z_pp(f) - jω L_pp,0 (which vanishes at DC and adds radial radiation
+                // loss Re[Z_pp(f)] >= 0 when return vias are sparse).
+                let half = Abcd::tline(*z0_ohms, *vp_m_s, 0.5 * *length_m, freq_hz);
+                let dz = cavity.excess_impedance(freq_hz);
+                half.mul(Abcd::series_z(dz)).mul(half)
+            }
+            &Self::ShuntCap { capacitance_f, .. } => Abcd::shunt_c(capacitance_f, freq_hz),
+            &Self::SeriesInd { inductance_h } => Abcd::series_l(inductance_h, freq_hz),
         }
     }
 }
@@ -488,6 +524,54 @@ pub fn build_network_model(
         main_path.push(CascadeElement::SeriesInd { inductance_h: l_in });
     }
 
+    // Identify whether a dielectric layer sits between two solid ground planes (a parallel-plate
+    // cavity), and which return vias span both bounding planes.
+    // Differential pairs carry zero net monopole current so their radial parallel-plate excitation
+    // is dipole-suppressed; keep the exact 2D TEM differential BarrelLine for them.
+    let plane_indices: Vec<usize> = (0..via.stackup.layers.len())
+        .filter(|&i| via.stackup.layers[i].is_plane())
+        .collect();
+    let signal_pos = local_barrel_centres(via);
+    let ret_pos = via.return_via_positions_rel();
+    let ret_span = via.return_via_span_indices();
+    let make_barrel_el = |layer_idx: usize, len: f64, er: f64| -> CascadeElement {
+        let z0 = z_in_er(er);
+        let vp = vp_in_er(er);
+        if !is_diff {
+            let above_plane = plane_indices.iter().rev().copied().find(|&p| p < layer_idx);
+            let below_plane = plane_indices.iter().copied().find(|&p| p > layer_idx);
+            if let (Some(p_top), Some(p_bot)) = (above_plane, below_plane) {
+                let cavity_returns = match ret_span {
+                    Some((a, b)) if a <= p_top && b >= p_bot => ret_pos.clone(),
+                    _ => Vec::new(),
+                };
+                if !cavity_returns.is_empty() {
+                    let cavity = ParallelPlateCavity::new(
+                        len,
+                        er,
+                        via.barrel_radius_m,
+                        signal_pos.clone(),
+                        cavity_returns,
+                        via.return_vias.via.radius_m,
+                    );
+                    return CascadeElement::ParallelPlateBarrel {
+                        layer_idx,
+                        length_m: len,
+                        z0_ohms: z0,
+                        vp_m_s: vp,
+                        cavity,
+                    };
+                }
+            }
+        }
+        CascadeElement::BarrelLine {
+            layer_idx,
+            length_m: len,
+            z0_ohms: z0,
+            vp_m_s: vp,
+        }
+    };
+
     for idx in (entry_idx + 1)..exit_idx {
         let layer = &via.stackup.layers[idx];
         match layer.kind {
@@ -495,13 +579,7 @@ pub fn build_network_model(
                 let (z0, z1) = spans[idx];
                 let len = (z1 - z0).max(0.0);
                 if len > 0.0 {
-                    let er = f64::from(epsilon_r);
-                    main_path.push(CascadeElement::BarrelLine {
-                        layer_idx: idx,
-                        length_m: len,
-                        z0_ohms: z_in_er(er),
-                        vp_m_s: vp_in_er(er),
-                    });
+                    main_path.push(make_barrel_el(idx, len, f64::from(epsilon_r)));
                 }
             }
             StackupLayerKind::Copper { .. } => {

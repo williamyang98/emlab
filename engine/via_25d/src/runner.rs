@@ -1,4 +1,6 @@
 //! Solving a [`Via25dConfig`] synchronously (`run_sync`) or in the background (`prepare()?.start(...)`).
+//!
+//! Design overview: @design(via_25d_solver).
 
 use std::f64::consts::PI;
 
@@ -54,8 +56,8 @@ fn build_caveats(via: &ViaConfig) -> Vec<String> {
         );
     } else if n_ret <= 2 {
         caveats.push(format!(
-            "Only {n_ret} return via(s): radial parallel-plate wave spreading and cavity \
-             resonances between planes are not modelled in v1; verify |S21| / |S11| in Via 3D."
+            "Only {n_ret} return via(s): radial parallel-plate radiation is modelled (open-plane \
+             Z_pp), but finite board-edge cavity resonances are omitted; verify in Via 3D."
         ));
     }
     if via.f_max_hz > via.core_cutoff_hz() && via.core_cutoff_hz().is_finite() {
