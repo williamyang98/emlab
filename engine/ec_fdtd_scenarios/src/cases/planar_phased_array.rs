@@ -20,6 +20,7 @@ use phased_array_3d::{
     DEFAULT_RAMP_CYCLES, DEFAULT_TOTAL_CYCLES, PhasedArrayConfig, PhasedArrayProbeSet,
     PhasedArrayResults, PhasedArraySimulation,
 };
+#[cfg(feature = "ui")]
 use rf_math::ArrayTaper;
 
 use crate::{

@@ -1,4 +1,4 @@
-//! Headless GPU integration tests for `CsgGeomLayer` (analytical CSG sphere-tracing) and
+//! Headless GPU integration tests for `CsgGeomLayer` (hybrid analytical CSG rasterizer) and
 //! `YeeGridLayer` (non-uniform rectilinear Yee-grid 3D DDA raystepping).
 
 use cgmath::Vector3;
@@ -59,7 +59,7 @@ fn build_sample_rf_scene() -> (ContinuousScene, DiscreteScene, MeshReport) {
 }
 
 #[test]
-fn gpu_csg_raymarch_and_yee_dda_render_cleanly_on_gpu() {
+fn gpu_csg_raster_and_yee_dda_render_cleanly_on_gpu() {
     pollster::block_on(async {
         let ctx = get_test_context().await;
         let stream = ctx.stream(Some("geom_render_test"));
@@ -71,7 +71,7 @@ fn gpu_csg_raymarch_and_yee_dda_render_cleanly_on_gpu() {
 
         let (bmin, bmax) = grid_bounds_f32(&report);
 
-        // 1. Analytical CSG raymarcher
+        // 1. Hybrid analytical CSG rasterizer
         let mut csg = CsgGeomLayer::default();
         csg.clear_color = Some(bg);
         csg.background = bg;
@@ -81,7 +81,7 @@ fn gpu_csg_raymarch_and_yee_dda_render_cleanly_on_gpu() {
         let csg_lit = non_background_pixels(&csg_img_a.pixels, bg_u8);
         assert!(
             csg_lit > 1000,
-            "Expected CSG raymarcher to illuminate > 1000 pixels, got {csg_lit}"
+            "Expected CSG rasterizer to illuminate > 1000 pixels, got {csg_lit}"
         );
 
         // Orbiting camera produces a distinct frame
@@ -208,7 +208,7 @@ fn ray_box(o: Vector3<f32>, d: Vector3<f32>, lo: Vector3<f32>, hi: Vector3<f32>)
 }
 
 #[test]
-fn gpu_gizmos_depth_test_against_raymarched_csg() {
+fn gpu_gizmos_depth_test_against_csg_raster() {
     pollster::block_on(async {
         let ctx = get_test_context().await;
         let stream = ctx.stream(Some("gizmo_depth_test"));
@@ -344,9 +344,93 @@ fn gpu_gizmos_depth_test_against_raymarched_csg() {
             ghost[1] as i32 > hidden[1] as i32 + 40 && ghost[1] < 250,
             "X-ray gizmo must be dimmed but visible: {hidden:?} -> {ghost:?}"
         );
-        // The raymarched cube is unchanged by the depth pipeline away from the gizmos.
+        // The rasterized cube is unchanged by the depth pipeline away from the gizmos.
         let away = ((10 * w + 10) * 4) as usize;
         assert_eq!(no_xray[away..away + 4], xray[away..away + 4]);
+    });
+}
+
+/// Regression test for coplanar `Subtract` cutouts (e.g. via antipads and trace clearances
+/// sharing exact top/bottom Z bounds with a copper ground plane).
+#[test]
+fn gpu_csg_coplanar_antipad_and_trace_cutouts_carve_plane() {
+    pollster::block_on(async {
+        let ctx = get_test_context().await;
+        let stream = ctx.stream(Some("csg_coplanar_cutout_test"));
+
+        // 10 mm x 10 mm x 0.2 mm copper plane at z in [0.9, 1.1] mm, with:
+        // - a coplanar cylindrical antipad at center (5 mm, 5 mm), r = 1.5 mm
+        // - a coplanar cuboid clearance slot at x in [1.0, 3.0] mm, y in [4.0, 6.0] mm
+        // Both subtractions have identical Z bounds [0.9, 1.1] mm as the plane.
+        let mut scene = ContinuousScene::new();
+        scene.add(
+            Material::copper(),
+            Shape::cuboid([0.0, 0.0, 0.9e-3], [10e-3, 10e-3, 1.1e-3]),
+        );
+        scene.remove_from(
+            Material::copper(),
+            Shape::cylinder(Axis3D::Z, [5e-3, 5e-3, 1.0e-3], 1.5e-3, 0.2e-3),
+        );
+        scene.remove_from(
+            Material::copper(),
+            Shape::cuboid([1e-3, 4e-3, 0.9e-3], [3e-3, 6e-3, 1.1e-3]),
+        );
+
+        let bmin = Vector3::new(0.0f32, 0.0, 0.0);
+        let bmax = Vector3::new(10e-3f32, 10e-3, 2e-3);
+
+        let (w, h) = (160u32, 160u32);
+        let target = RenderTarget::rgba8(&ctx, w, h).unwrap();
+        let bg = [0.02, 0.03, 0.05, 1.0];
+        let bg_u8 = [5u8, 8, 13];
+
+        let mut csg = CsgGeomLayer::default();
+        csg.clear_color = Some(bg);
+        csg.background = bg;
+        csg.set_scene(&scene, bmin, bmax, true);
+        // Look down at the plane from above (keeping the fitted camera distance).
+        csg.camera.yaw = 0.0;
+        csg.camera.pitch = 1.1;
+
+        csg.render_to_target(&stream, &target).unwrap();
+        let img = target.read_to_cpu(&stream).unwrap().await.unwrap();
+
+        let aspect = w as f32 / h as f32;
+        let view = csg.physical_view(aspect);
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32));
+        let sample = |p: Vector3<f32>| {
+            let s = view.project_to_rect(rect, p).expect("point projects onto view");
+            let x = (s.x.round() as u32).min(w - 1);
+            let y = (s.y.round() as u32).min(h - 1);
+            let i = ((y * w + x) * 4) as usize;
+            [img.pixels[i], img.pixels[i + 1], img.pixels[i + 2]]
+        };
+        let is_bg = |px: [u8; 3]| {
+            (px[0] as i32 - bg_u8[0] as i32).abs() <= 8
+                && (px[1] as i32 - bg_u8[1] as i32).abs() <= 8
+                && (px[2] as i32 - bg_u8[2] as i32).abs() <= 8
+        };
+
+        // Inside the coplanar cylindrical antipad: must be carved open to background.
+        let antipad_px = sample(Vector3::new(5e-3, 5e-3, 1.1e-3));
+        assert!(
+            is_bg(antipad_px),
+            "Coplanar cylindrical antipad center must show background {bg_u8:?}, got {antipad_px:?}"
+        );
+
+        // Inside the coplanar cuboid clearance slot: must be carved open to background.
+        let slot_px = sample(Vector3::new(2e-3, 5e-3, 1.1e-3));
+        assert!(
+            is_bg(slot_px),
+            "Coplanar cuboid clearance center must show background {bg_u8:?}, got {slot_px:?}"
+        );
+
+        // On the uncut copper plane away from cutouts: must show warm copper (not background).
+        let plane_px = sample(Vector3::new(8e-3, 8e-3, 1.1e-3));
+        assert!(
+            !is_bg(plane_px) && plane_px[0] > 40 && plane_px[0] > plane_px[2] + 25,
+            "Uncut copper plane must be rendered, got {plane_px:?}"
+        );
     });
 }
 

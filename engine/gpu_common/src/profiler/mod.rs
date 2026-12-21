@@ -44,7 +44,9 @@ pub use cpu::{CpuLaneInfo, CpuScope, CpuScopeRecord, WaitRecord, record_external
 pub use export::{chrome_trace, write_chrome_trace};
 pub(crate) use gpu::{ActiveStreamGuard, DeviceProfiler, StreamTimings};
 pub(crate) use gpu::live_devices;
-pub use gpu::{ClockStatus, GpuScopeRecord, SubmissionRecord, begin_compute_pass};
+pub use gpu::{
+    ClockStatus, GpuScopeRecord, SubmissionRecord, begin_compute_pass, begin_render_pass,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use recorder::Recorder;
 pub use summary::{ProfileSummary, ScopeStats, SubmissionStats};

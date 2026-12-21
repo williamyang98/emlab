@@ -13,7 +13,7 @@
 //!
 //! `SceneComposer` stacks `FieldRenderShader` layers over a shared depth buffer: `VolumeLayer`,
 //! `Slice3DLayer`, `Lobe3DLayer`, `OverlayLayer`, `CsgGeomLayer` (the declared
-//! `ContinuousScene`, raymarched), `YeeGridLayer` (the meshed grid, optionally coloured per
+//! `ContinuousScene`, rasterized with analytical CSG clipping), `YeeGridLayer` (the meshed grid, optionally coloured per
 //! cell) and `GizmoLayer`. A `WorldFrame` (`frame`) places them in cells or in metres along the
 //! graded grid lines, so fields, geometry and mesh line up; `Camera3D` / `PhysicalView` is the
 //! one camera they share. `scene_pack` packs the CSG and Yee-grid buffers (@pitfall(PIT-003)).

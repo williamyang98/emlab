@@ -775,3 +775,44 @@ pub fn begin_compute_pass<'e>(
         timestamp_writes,
     })
 }
+
+/// Begins a render pass, timing it with GPU timestamps when profiling is on, the device
+/// supports `TIMESTAMP_QUERY`, `desc.timestamp_writes` is `None`, and `encoder` is the one a
+/// [`crate::GpuStream::with_encoder`] closure was given. Otherwise it is a plain
+/// `begin_render_pass`.
+///
+/// The pass shows up under `desc.label` (or `"compute pass"` fallback) in [`super::collect`].
+pub fn begin_render_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    desc: wgpu::RenderPassDescriptor<'_>,
+) -> wgpu::RenderPass<'e> {
+    let timed = if desc.timestamp_writes.is_none() {
+        ACTIVE
+            .try_with(|slot| {
+                let slot = slot.borrow();
+                let active = slot.as_ref()?;
+                let mut timings = active.timings.lock().unwrap_or_else(|e| e.into_inner());
+                timings.allocate(&active.profiler, desc.label)
+            })
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    let timestamp_writes =
+        timed
+            .as_ref()
+            .map(|(query_set, begin)| wgpu::RenderPassTimestampWrites {
+                query_set,
+                beginning_of_pass_write_index: Some(*begin),
+                end_of_pass_write_index: Some(*begin + 1),
+            });
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: desc.label,
+        color_attachments: desc.color_attachments,
+        depth_stencil_attachment: desc.depth_stencil_attachment,
+        timestamp_writes: timestamp_writes.or(desc.timestamp_writes),
+        occlusion_query_set: desc.occlusion_query_set,
+        multiview_mask: desc.multiview_mask,
+    })
+}
