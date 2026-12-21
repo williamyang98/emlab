@@ -16,6 +16,9 @@ pub mod path;
 pub mod profile;
 pub mod slicer;
 
+#[cfg(feature = "ui")]
+pub mod page;
+
 pub use board::{CopperLayer, DrillHole, PcbBoard, PortSpec};
 pub use connectivity::infer_missing_nets;
 pub use error::PcbImportError;
@@ -29,5 +32,9 @@ pub use profile::{
 };
 pub use slicer::{
     CachedSliceImpedance, CrossSectionConfig, SignalNets, SliceCache, SliceLayout, SliceResult,
-    build_cross_section_scene, solve_cross_section,
+    SolvedSliceInspector, build_cross_section_scene, solve_cross_section,
+    solve_slice_for_inspector,
 };
+
+#[cfg(feature = "ui")]
+pub use page::PcbImportPage;

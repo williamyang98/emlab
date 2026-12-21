@@ -9,8 +9,8 @@
 use std::collections::HashMap;
 
 use electrostatic_2d::{
-    Aabb2d, Axis2d, ContinuousScene2d, CoordSystem2d, Material2d, Mesher2d, NetId, OuterBoundary,
-    Shape2d, solve_tem,
+    Aabb2d, Axis2d, ContinuousScene2d, CoordSystem2d, DiscreteScene2d, Material2d, MeshReport2d,
+    Mesher2d, NetId, OuterBoundary, SceneSolver, Shape2d, Solution2d, solve_tem,
 };
 use pcb_stackup::{DielectricKind, StackupLayerKind};
 use rf_math::C0_SI;
@@ -380,6 +380,56 @@ pub fn solve_cross_section(
         vp_m_s: C0_SI / solved.eps_eff.sqrt(),
         trace_width_m: layout.trace_width_m,
         pair_gap_m: layout.pair_gap_m,
+    })
+}
+
+/// Full solved 2D electrostatic slice data for interactive inspection in `electrostatic_2d_ui`.
+#[derive(Clone, Debug)]
+pub struct SolvedSliceInspector {
+    pub scene: ContinuousScene2d,
+    pub discrete: DiscreteScene2d,
+    pub report: MeshReport2d,
+    pub solutions: Vec<(String, Solution2d)>,
+}
+
+/// Builds, meshes, and solves a single 2D cross-section cut, returning full field solutions
+/// (`Odd` / `Even` for differential, `Signal` for single-ended) for interactive inspection.
+pub fn solve_slice_for_inspector(
+    board: &PcbBoard,
+    center: [f64; 2],
+    cut_dir: [f64; 2],
+    signal_layer: usize,
+    signal_nets: SignalNets<'_>,
+    config: &CrossSectionConfig,
+) -> Result<SolvedSliceInspector, PcbImportError> {
+    let (scene, mesher, layout) =
+        build_cross_section_scene(board, center, cut_dir, signal_layer, signal_nets, config)?;
+    let (discrete, report) = mesher
+        .mesh(&scene)
+        .map_err(|e| PcbImportError::Electrostatic(e.to_string()))?;
+    let solver =
+        SceneSolver::new(discrete.clone()).map_err(|e| PcbImportError::Electrostatic(e.to_string()))?;
+    let mut solutions = Vec::new();
+    if let Some(net_n) = layout.net_n {
+        let odd = solver
+            .solve_nets(&[(layout._net_p, 0.5), (net_n, -0.5)])
+            .map_err(|e| PcbImportError::Electrostatic(e.to_string()))?;
+        let even = solver
+            .solve_nets(&[(layout._net_p, 1.0), (net_n, 1.0)])
+            .map_err(|e| PcbImportError::Electrostatic(e.to_string()))?;
+        solutions.push(("Odd (Differential)".to_owned(), odd));
+        solutions.push(("Even (Common)".to_owned(), even));
+    } else {
+        let single = solver
+            .solve_nets(&[(layout._net_p, 1.0)])
+            .map_err(|e| PcbImportError::Electrostatic(e.to_string()))?;
+        solutions.push(("Signal (+1 V)".to_owned(), single));
+    }
+    Ok(SolvedSliceInspector {
+        scene,
+        discrete,
+        report,
+        solutions,
     })
 }
 

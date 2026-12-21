@@ -7,6 +7,7 @@ use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use electrostatic_2d_scenarios::Scenario2dId;
 use page_tests_2d::Tests2dPage;
 use page_tests_3d::Tests3dPage;
+use pcb_import::PcbImportPage;
 use phased_array_3d::PhasedArray3dPage;
 use transmission_line_2d::TransmissionLine2dPage;
 use transmission_line_3d::TransmissionLine3dPage;
@@ -22,6 +23,7 @@ use visualiser_ui::{
 pub enum PageId {
     Tests3d,
     Tests2d,
+    PcbImport,
     PhasedArray3d,
     Via25d,
     Via3d,
@@ -33,6 +35,7 @@ impl PageId {
     pub const ALL: &'static [PageId] = &[
         PageId::Tests3d,
         PageId::Tests2d,
+        PageId::PcbImport,
         PageId::PhasedArray3d,
         PageId::Via25d,
         PageId::Via3d,
@@ -45,6 +48,7 @@ impl PageId {
             // "tests" was its name before: keep old links working.
             "tests-3d" | "tests" => Some(Self::Tests3d),
             "tests-2d" => Some(Self::Tests2d),
+            "pcb-import" => Some(Self::PcbImport),
             // "phased-array-2d" was its name before: keep old links working.
             "phased-array-3d" | "phased-array-2d" => Some(Self::PhasedArray3d),
             "via-25d" | "single-ended-via-side-2d" | "via-top-2d" => Some(Self::Via25d),
@@ -59,6 +63,7 @@ impl PageId {
         match self {
             Self::Tests3d => "tests-3d",
             Self::Tests2d => "tests-2d",
+            Self::PcbImport => "pcb-import",
             Self::PhasedArray3d => "phased-array-3d",
             Self::Via25d => "via-25d",
             Self::Via3d => "via-3d",
@@ -71,6 +76,7 @@ impl PageId {
         match self {
             Self::Tests3d => "Tests 3D",
             Self::Tests2d => "Tests 2D",
+            Self::PcbImport => "PCB Import",
             Self::PhasedArray3d => "Phased Array 3D",
             Self::Via25d => "Via 2.5D",
             Self::Via3d => "Via 3D",
@@ -83,6 +89,7 @@ impl PageId {
         match self {
             Self::Tests3d => icons::ICON_SCIENCE,
             Self::Tests2d => icons::ICON_SCIENCE,
+            Self::PcbImport => icons::ICON_LAYERS,
             Self::PhasedArray3d => icons::ICON_SETTINGS_INPUT_ANTENNA,
             Self::Via25d => icons::ICON_LAYERS,
             Self::Via3d => icons::ICON_LAYERS,
@@ -182,6 +189,16 @@ impl HostedPage for Tests2dPage {
     }
 }
 
+impl HostedPage for PcbImportPage {
+    fn set_profiler(&mut self, profiler: SharedProfiler) {
+        self.set_profiler(profiler);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _render_state: Option<&eframe::egui_wgpu::RenderState>) {
+        self.ui(ui);
+    }
+}
+
 impl HostedPage for PhasedArray3dPage {
     fn set_profiler(&mut self, profiler: SharedProfiler) {
         self.set_profiler(profiler);
@@ -239,6 +256,7 @@ pub struct WorkbenchApp {
     show_native_tabs: bool,
     tests_3d_page: Option<Result<Tests3dPage, String>>,
     tests_2d_page: Option<Result<Tests2dPage, String>>,
+    pcb_import_page: Option<Result<PcbImportPage, String>>,
     phased_array_3d_page: Option<Result<PhasedArray3dPage, String>>,
     via_25d_page: Option<Result<Via25dPage, String>>,
     via_3d_page: Option<Result<Via3dPage, String>>,
@@ -257,6 +275,7 @@ impl WorkbenchApp {
             show_native_tabs,
             tests_3d_page: None,
             tests_2d_page: None,
+            pcb_import_page: None,
             phased_array_3d_page: None,
             via_25d_page: None,
             via_3d_page: None,
@@ -363,6 +382,14 @@ impl eframe::App for WorkbenchApp {
                 ui,
                 "Failed to initialize Tests 2D Workbench",
                 |_| Ok(Tests2dPage::new(Scenario2dId::LineMicrostripSingle)),
+            ),
+            PageId::PcbImport => Self::render_page_slot(
+                &mut self.pcb_import_page,
+                &self.profiler,
+                render_state,
+                ui,
+                "Failed to initialize PCB Import",
+                |_| Ok(PcbImportPage::new()),
             ),
             PageId::PhasedArray3d => Self::render_page_slot(
                 &mut self.phased_array_3d_page,

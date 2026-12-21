@@ -4,12 +4,31 @@ version = "0.1.0"
 edition = "2024"
 description = "Canonical 2D-vector PCB board IR, manifest I/O, trace-path extraction, and fast 2D/2.5D cross-section + via-jump impedance analysis"
 
+[features]
+default = []
+ui = [
+    "dep:egui",
+    "dep:egui_plot",
+    "dep:electrostatic_2d_ui",
+    "dep:rfd",
+    "dep:visualiser_ui",
+    "pcb_stackup/ui",
+]
+
 [dependencies]
+egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
+egui_plot = { workspace = true, optional = true }
 electrostatic_2d = { path = "../electrostatic_2d" }
+electrostatic_2d_ui = { path = "../electrostatic_2d_ui", optional = true }
 pcb_stackup = { path = "../pcb_stackup" }
+rfd = { workspace = true, optional = true }
 rf_math = { path = "../rf_math" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 via_25d = { path = "../via_25d" }
 via_design = { path = "../via_design" }
+visualiser_ui = { path = "../visualiser_ui", optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures = { workspace = true }
