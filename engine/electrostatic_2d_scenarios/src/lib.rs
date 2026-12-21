@@ -20,6 +20,7 @@ pub enum Scenario2dCategory {
     TransmissionLine,
     ViaTop,
     ViaSide,
+    Via25d,
     Scaling,
 }
 
@@ -29,6 +30,7 @@ impl Scenario2dCategory {
         Self::TransmissionLine,
         Self::ViaTop,
         Self::ViaSide,
+        Self::Via25d,
         Self::Scaling,
     ];
 
@@ -38,6 +40,7 @@ impl Scenario2dCategory {
             Self::TransmissionLine => "Transmission Line 2D",
             Self::ViaTop => "Via Top 2D",
             Self::ViaSide => "Via Side 2D",
+            Self::Via25d => "Via 2.5D",
             Self::Scaling => "Scaling & Stress",
         }
     }
@@ -48,6 +51,7 @@ impl Scenario2dCategory {
             Self::TransmissionLine => "line_2d",
             Self::ViaTop => "via_top",
             Self::ViaSide => "via_side",
+            Self::Via25d => "via_25d",
             Self::Scaling => "scaling_2d",
         }
     }
@@ -71,6 +75,10 @@ pub enum Scenario2dId {
     ViaTopDiffAntipad,
     ViaSide3LayerFr4,
     ViaSide4LayerFr4,
+    Via25dFourLayerSingle,
+    Via25dFourLayerDiff,
+    Via25dSixLayerStub,
+    Via25dSixLayerBackdrilled,
     ScalingCoaxCoarse,
     ScalingCoaxMedium,
     ScalingCoaxFine,
@@ -94,6 +102,10 @@ impl Scenario2dId {
         Self::ViaTopDiffAntipad,
         Self::ViaSide3LayerFr4,
         Self::ViaSide4LayerFr4,
+        Self::Via25dFourLayerSingle,
+        Self::Via25dFourLayerDiff,
+        Self::Via25dSixLayerStub,
+        Self::Via25dSixLayerBackdrilled,
         Self::ScalingCoaxCoarse,
         Self::ScalingCoaxMedium,
         Self::ScalingCoaxFine,
@@ -116,6 +128,10 @@ impl Scenario2dId {
             | Self::ViaTopSingleAntipad
             | Self::ViaTopDiffAntipad => Scenario2dCategory::ViaTop,
             Self::ViaSide3LayerFr4 | Self::ViaSide4LayerFr4 => Scenario2dCategory::ViaSide,
+            Self::Via25dFourLayerSingle
+            | Self::Via25dFourLayerDiff
+            | Self::Via25dSixLayerStub
+            | Self::Via25dSixLayerBackdrilled => Scenario2dCategory::Via25d,
             Self::ScalingCoaxCoarse
             | Self::ScalingCoaxMedium
             | Self::ScalingCoaxFine
@@ -141,6 +157,10 @@ impl Scenario2dId {
             Self::ViaTopDiffAntipad => "via_top/diff_antipad",
             Self::ViaSide3LayerFr4 => "via_side/3layer_fr4",
             Self::ViaSide4LayerFr4 => "via_side/4layer_fr4",
+            Self::Via25dFourLayerSingle => "via_25d/4layer_single",
+            Self::Via25dFourLayerDiff => "via_25d/4layer_diff",
+            Self::Via25dSixLayerStub => "via_25d/6layer_stub",
+            Self::Via25dSixLayerBackdrilled => "via_25d/6layer_backdrilled",
             Self::ScalingCoaxCoarse => "scaling_2d/coax_coarse",
             Self::ScalingCoaxMedium => "scaling_2d/coax_medium",
             Self::ScalingCoaxFine => "scaling_2d/coax_fine",
@@ -166,6 +186,10 @@ impl Scenario2dId {
             Self::ViaTopDiffAntipad => "Via Top: Differential Antipad Plane",
             Self::ViaSide3LayerFr4 => "Via Side: 3-Layer FR-4 Axisymmetric",
             Self::ViaSide4LayerFr4 => "Via Side: 4-Layer FR-4 Axisymmetric",
+            Self::Via25dFourLayerSingle => "Via 2.5D: 4-Layer Single-Ended Through-Hole",
+            Self::Via25dFourLayerDiff => "Via 2.5D: 4-Layer Differential Through-Hole",
+            Self::Via25dSixLayerStub => "Via 2.5D: 6-Layer Through Via with Stub",
+            Self::Via25dSixLayerBackdrilled => "Via 2.5D: 6-Layer Backdrilled",
             Self::ScalingCoaxCoarse => "Scaling: Coax 2D Coarse (~4k DOF)",
             Self::ScalingCoaxMedium => "Scaling: Coax 2D Medium (~20k DOF)",
             Self::ScalingCoaxFine => "Scaling: Coax 2D Fine (~80k DOF)",

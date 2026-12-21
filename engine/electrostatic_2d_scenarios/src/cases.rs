@@ -7,10 +7,10 @@ use electrostatic_2d::{
     ProfiledSolveOutput, Shape2d, Solve2d, SolveJob, SolveOutput, TemResults2d,
 };
 use rf_math::ETA_0_SI;
-use sim_report::{InfoRow, MetricCheck, Report};
+use sim_report::{InfoRow, MetricCheck, PlotData, PlotSeries, Report};
 use transmission_line_2d::{LinePreset, TransmissionLine2dConfig};
 use via_25d::{
-    Via25dConfig, ViaConfig, ViaPreset,
+    Via25dConfig, ViaConfig, ViaPreset, s11_limit_ghz,
     slices::{mesh_side, mesh_top_antipad, mesh_top_core},
 };
 
@@ -53,6 +53,12 @@ pub(crate) fn build(id: Scenario2dId) -> Result<BuiltScenario2d, String> {
         }
         Scenario2dId::ViaSide4LayerFr4 => {
             build_via_side(id, Via25dConfig::from_preset(ViaPreset::SixLayerStub))
+        }
+        Scenario2dId::Via25dFourLayerSingle => build_via_25d(id, ViaPreset::FourLayer),
+        Scenario2dId::Via25dFourLayerDiff => build_via_25d(id, ViaPreset::FourLayerDifferential),
+        Scenario2dId::Via25dSixLayerStub => build_via_25d(id, ViaPreset::SixLayerStub),
+        Scenario2dId::Via25dSixLayerBackdrilled => {
+            build_via_25d(id, ViaPreset::SixLayerBackdrilled)
         }
         Scenario2dId::ScalingCoaxCoarse => build_coax_cartesian(id, 60e-6),
         Scenario2dId::ScalingCoaxMedium => build_coax_cartesian(id, 25e-6),
@@ -565,6 +571,206 @@ fn build_via_side(id: Scenario2dId, config: Via25dConfig) -> Result<BuiltScenari
             mesh: mesh_c,
             solutions: vec![("Via (+1 V)".to_owned(), dielectric)],
             profiles,
+            report,
+        })
+    });
+
+    Ok(BuiltScenario2d {
+        id,
+        scene,
+        discrete,
+        mesh,
+        solve,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// End-to-end Via 2.5D hybrid solver scenarios (slices + ABCD + Z_pp + TDR)
+// ---------------------------------------------------------------------------
+
+fn build_via_25d(id: Scenario2dId, preset: ViaPreset) -> Result<BuiltScenario2d, String> {
+    let config = Via25dConfig::from_preset(preset);
+    let (scene, discrete, mesh, _geom) = mesh_side(&config, config.via.return_vias.radius_m)?;
+    let target = config.via.port_ohms;
+    let lim = s11_limit_ghz(&config.via);
+    let has_stub = preset == ViaPreset::SixLayerStub;
+
+    let (scene_c, discrete_c, mesh_c) = (scene.clone(), discrete.clone(), mesh.clone());
+    let solve = config.prepare()?.map(move |res| {
+        let max_energy = res
+            .sparams
+            .s11
+            .iter()
+            .zip(&res.sparams.s21)
+            .map(|(s11, s21)| s11.norm_sqr() + s21.norm_sqr())
+            .fold(0.0_f64, f64::max);
+        let entry_z = res.tdr.entry_trace_ohms.unwrap_or(f64::NAN);
+        let exit_z = res.tdr.exit_trace_ohms.unwrap_or(f64::NAN);
+        let tdr_min = res.tdr.z_min_ohms.unwrap_or(f64::NAN);
+        let tdr_max = res.tdr.z_max_ohms.unwrap_or(f64::NAN);
+        let worst_s11 = res.sparams.worst_s11_db_below(lim).unwrap_or(f64::NAN);
+        let worst_s21 = res.sparams.worst_s21_db_below(lim).unwrap_or(f64::NAN);
+        let exit_tol = if has_stub { 10.0 } else { 5.0 };
+
+        let mut metrics = vec![
+            MetricCheck::evaluated(
+                "Passivity max(|S11|²+|S21|²)",
+                format!("{max_energy:.6}"),
+                "≤ 1.000000",
+                "ok",
+                max_energy.is_finite() && max_energy <= 1.0 + 1e-9,
+            ),
+            MetricCheck::evaluated(
+                "Entry feed TDR",
+                format!("{entry_z:.1} Ω"),
+                format!("{target:.1} ± 5.0 Ω"),
+                format!("{:+.1} Ω", entry_z - target),
+                (entry_z - target).abs() <= 5.0,
+            ),
+            MetricCheck::evaluated(
+                "Exit feed TDR",
+                format!("{exit_z:.1} Ω"),
+                format!("{target:.1} ± {exit_tol:.1} Ω"),
+                format!("{:+.1} Ω", exit_z - target),
+                (exit_z - target).abs() <= exit_tol,
+            ),
+        ];
+
+        match preset {
+            ViaPreset::FourLayer => {
+                metrics.push(MetricCheck::evaluated(
+                    "Via TDR range",
+                    format!("{tdr_min:.1} / {tdr_max:.1} Ω"),
+                    "35 .. 70 Ω",
+                    "ok",
+                    tdr_min >= 35.0 && tdr_max <= 70.0 && tdr_min < tdr_max,
+                ));
+                metrics.push(MetricCheck::evaluated(
+                    format!("Worst |S21| (≤ {lim:.0} GHz)"),
+                    format!("{worst_s21:.2} dB"),
+                    "-5.0 .. 0.0 dB",
+                    "ok",
+                    (-5.0..=0.0).contains(&worst_s21),
+                ));
+            }
+            ViaPreset::FourLayerDifferential => {
+                metrics.push(MetricCheck::evaluated(
+                    "Via TDR range",
+                    format!("{tdr_min:.1} / {tdr_max:.1} Ω"),
+                    "75 .. 115 Ω",
+                    "ok",
+                    tdr_min >= 75.0 && tdr_max <= 115.0 && tdr_min < tdr_max,
+                ));
+                metrics.push(MetricCheck::evaluated(
+                    format!("Worst |Sdd21| (≤ {lim:.0} GHz)"),
+                    format!("{worst_s21:.2} dB"),
+                    "> -1.0 dB",
+                    "ok",
+                    worst_s21 > -1.0 && worst_s21 <= 0.01,
+                ));
+            }
+            ViaPreset::SixLayerStub => {
+                let min_s21_25 = res.sparams.worst_s21_db_below(25.0).unwrap_or(0.0);
+                metrics.push(MetricCheck::evaluated(
+                    "Stub notch |S21| (≤ 25 GHz)",
+                    format!("{min_s21_25:.1} dB"),
+                    "< -15.0 dB",
+                    "ok",
+                    min_s21_25 < -15.0,
+                ));
+                metrics.push(MetricCheck::evaluated(
+                    "Capacitive stub TDR min",
+                    format!("{tdr_min:.1} Ω"),
+                    "< 35.0 Ω",
+                    "ok",
+                    tdr_min < 35.0,
+                ));
+            }
+            ViaPreset::SixLayerBackdrilled => {
+                metrics.push(MetricCheck::evaluated(
+                    format!("Worst |S11| (≤ {lim:.0} GHz)"),
+                    format!("{worst_s11:.1} dB"),
+                    "< -10.0 dB",
+                    "ok",
+                    worst_s11 < -10.0,
+                ));
+                metrics.push(MetricCheck::evaluated(
+                    format!("Worst |S21| (≤ {lim:.0} GHz)"),
+                    format!("{worst_s21:.2} dB"),
+                    "> -1.5 dB",
+                    "ok",
+                    worst_s21 > -1.5 && worst_s21 <= 0.01,
+                ));
+                metrics.push(MetricCheck::evaluated(
+                    "Backdrilled TDR min",
+                    format!("{tdr_min:.1} Ω"),
+                    "> 38.0 Ω",
+                    "ok",
+                    tdr_min > 38.0,
+                ));
+            }
+            _ => {}
+        }
+
+        let t_start = res.tdr.by_time_ps.first().map_or(0.0, |p| p[0]);
+        let t_end = res.tdr.by_time_ps.last().map_or(100.0, |p| p[0]);
+        let plots = vec![
+            PlotData {
+                title: "Synthetic TDR (2.5D)".to_owned(),
+                x_label: "Round-trip time (ps)".to_owned(),
+                y_label: "Impedance (Ω)".to_owned(),
+                series: vec![
+                    PlotSeries::solid("TDR (2.5D)", res.tdr.by_time_ps.clone()),
+                    PlotSeries::dashed(
+                        format!("Target ({target:.0} Ω)"),
+                        vec![[t_start, target], [t_end, target]],
+                    ),
+                ],
+            },
+            PlotData {
+                title: "S-Parameters (2.5D)".to_owned(),
+                x_label: "Frequency (GHz)".to_owned(),
+                y_label: "Magnitude (dB)".to_owned(),
+                series: vec![
+                    PlotSeries::solid("|S11| (dB)", res.sparams.s11_db()),
+                    PlotSeries::solid("|S21| (dB)", res.sparams.s21_db()),
+                ],
+            },
+        ];
+
+        // Use the solved Side Axisymmetric slice for the 2D field viewport.
+        let side_slice = res
+            .slices
+            .iter()
+            .find(|s| s.name.starts_with("Side"))
+            .or_else(|| res.slices.first());
+        let (vis_scene, vis_discrete, vis_mesh, vis_solutions) = match side_slice {
+            Some(s) => (
+                s.scene.clone(),
+                s.discrete.clone(),
+                s.mesh.clone(),
+                s.solutions.clone(),
+            ),
+            None => (scene_c, discrete_c, mesh_c, Vec::new()),
+        };
+
+        let report = Report {
+            summary: format!(
+                "TDR {tdr_min:.1}/{tdr_max:.1} Ω, S11 {worst_s11:.1} dB, S21 {worst_s21:.2} dB"
+            ),
+            info: grid_info(&vis_discrete),
+            metrics,
+            plots,
+            ..Default::default()
+        };
+
+        Ok(Scenario2dRun {
+            id,
+            scene: vis_scene,
+            discrete: vis_discrete,
+            mesh: vis_mesh,
+            solutions: vis_solutions,
+            profiles: res.profiles,
             report,
         })
     });
