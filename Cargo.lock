@@ -2942,7 +2942,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "page_tests"
+name = "page_tests_3d"
 version = "0.1.0"
 dependencies = [
  "cgmath",
@@ -5173,7 +5173,7 @@ dependencies = [
  "js-sys",
  "log",
  "mem_track",
- "page_tests",
+ "page_tests_3d",
  "phased_array_3d",
  "scope",
  "single_ended_via_side_2d",

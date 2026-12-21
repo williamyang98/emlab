@@ -1301,7 +1301,7 @@ fn toggle_highlight(vis: &mut OverlayVisibility, target: OverlayHighlight) {
 /// highlighting individual field probes, current sources, PEC sheets, and lumped elements.
 ///
 /// Used by both `page_remote::RemoteViewer` (`remote_workbench`) and
-/// `page_tests::scenario_ui::ScenarioDriver`.
+/// `page_tests_3d::scenario_ui::ScenarioDriver`.
 pub fn render_overlays_widget(
     ui: &mut egui::Ui,
     id_prefix: &str,

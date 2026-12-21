@@ -6,7 +6,7 @@ use gpu_common::{
     profiler::{self, SessionEdge},
     tests::get_test_harness,
 };
-use page_tests::scenario_ui::ScenarioDriver;
+use page_tests_3d::scenario_ui::ScenarioDriver;
 use visualiser_ui::driver::SimSource;
 
 #[pollster::test]

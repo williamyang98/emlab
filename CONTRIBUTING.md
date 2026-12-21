@@ -37,7 +37,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/visualiser_ui` | What the 3D pages share: layout, 3D scene, geometry inspector, mesher settings and shaders (`VisualiserUi`) |
 | `engine/electrostatic_2d_ui` | What the 2D pages share: layout, viewport, inspector, mesher settings and form widgets (`Workbench2dUi`) |
 | `engine/search_ui` | The Parameter Search tab that the design pages share (`SearchPanel`) |
-| `engine/page_tests` | Workbench page that runs the validation scenarios |
+| `engine/page_tests_3d` | Workbench page that runs the 3D EC-FDTD validation scenarios |
 | `engine/page_remote` | Workbench page (`RemoteViewer`) for live externally-driven simulations |
 | `engine/workbench_app` | Desktop and browser app hosting the workbench pages |
 | `engine/remote_workbench` | Native window host (`RemoteWindow`) for `page_remote`, used by the Python bindings |

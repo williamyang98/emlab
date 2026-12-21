@@ -1,9 +1,9 @@
-//! Interactive validation test page (`page_tests`) complementing headless
+//! Interactive 3D validation test page (`page_tests_3d`) complementing headless
 //! `cargo test -p ec_fdtd_scenarios`.
 //!
 //! Built on top of [`visualiser_ui`]'s reusable 3D/2D `egui` + `wgpu` widgets.
 //!
-//! `TestsPage` wraps a `VisualiserUi<ScenarioDriver>` that runs any of the built-in
+//! `Tests3dPage` wraps a `VisualiserUi<ScenarioDriver>` that runs any of the built-in
 //! scenarios, or the whole suite, with editable parameters. Declared scenarios also show their
 //! geometry, Yee mesh and the geometry inspector in the 3D scene. The mesh-convergence
 //! scenarios add a "Mesh comparison" tab (`mesh_comparison`): a table of each mesh's `Z0`
@@ -18,12 +18,12 @@ use visualiser_ui::app::VisualiserUi;
 
 use crate::scenario_ui::ScenarioDriver;
 
-/// Host-agnostic validation tests page wrapping [`VisualiserUi<ScenarioDriver>`].
-pub struct TestsPage {
+/// Host-agnostic 3D validation tests page wrapping [`VisualiserUi<ScenarioDriver>`].
+pub struct Tests3dPage {
     ui_app: VisualiserUi<ScenarioDriver>,
 }
 
-impl TestsPage {
+impl Tests3dPage {
     pub fn new(
         render_state: &egui_wgpu::RenderState,
         initial_scenario: ScenarioId,

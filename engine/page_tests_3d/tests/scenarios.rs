@@ -1,6 +1,6 @@
 use ec_fdtd_scenarios::ScenarioId;
 use gpu_common::tests::get_test_harness;
-use page_tests::scenario_ui::{
+use page_tests_3d::scenario_ui::{
     FAMILY_TAB, FOCUSED_TAB, MESH_TAB, PLOTS_TAB, SCENARIOS_VIEW, SUITE_TAB, ScenarioDriver,
     ScenarioRunState,
 };
@@ -283,7 +283,7 @@ async fn gpu_mesh_comparison_runs_every_mesh_and_renders_the_table_and_charts() 
     use ec_fdtd_scenarios::{
         cases::terminated_line::mesh_convergence_checks, report::MetricStatus,
     };
-    use page_tests::mesh_comparison;
+    use page_tests_3d::mesh_comparison;
 
     let (device, queue) = get_test_harness().await;
     let driver = ScenarioDriver::new(

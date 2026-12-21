@@ -1,5 +1,5 @@
 [package]
-name = "page_tests"
+name = "page_tests_3d"
 version = "0.1.0"
 edition = "2024"
 description = "Interactive RF & physics validation tests page for Impedance Lab workbench"

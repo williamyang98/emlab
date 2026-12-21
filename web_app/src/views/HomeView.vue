@@ -16,11 +16,11 @@ const docsUrl = computed(() => `${import.meta.env.BASE_URL}docs/`);
 
     <div class="grid gap-6 md:grid-cols-2">
       <RouterLink
-        to="/app/tests"
+        to="/app/tests-3d"
         class="card border border-base-300 bg-base-200 transition hover:border-primary"
       >
         <div class="card-body">
-          <h2 class="card-title">Validation Tests Workbench</h2>
+          <h2 class="card-title">Validation Tests 3D Workbench</h2>
           <p class="text-sm text-base-content/75">
             Run all 32 built-in RF &amp; physics validation scenarios directly in your browser using
             WebGPU and WASM, with live 3D volume, 2D slice, polar, and 3D radiation lobe views.
