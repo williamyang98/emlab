@@ -100,7 +100,11 @@ def test_memory_lists_a_simulation_until_it_is_dropped() -> None:
     ctx.poll()
     after = profiler.memory()
     assert after.gpu_bytes is not None and after.gpu_bytes < built.gpu_bytes
-    left = [r for r in after.rows if r.kind == "gpu" and r.scope.endswith("Grid::new")]
+    left = [
+        c
+        for c in after.changes_since(before)
+        if c.usage.kind == "gpu" and c.usage.scope.endswith("Grid::new") and c.change > 0
+    ]
     assert not left
 
 

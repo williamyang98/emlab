@@ -336,7 +336,7 @@ board_3d.add(Material.pec(), patch)
 patched = via_3d.simulate(context, via, scene=board_3d)
 before, after = (run.tdr.regions[0].min_ohms for run in (results, patched))
 print(f"entry: {before:.0f} ohm, {after:.0f} with the patch")
-# entry: 43 ohm, 33 with the patch
+# entry: 46 ohm, 33 with the patch
 ```
 
 Things to watch:
