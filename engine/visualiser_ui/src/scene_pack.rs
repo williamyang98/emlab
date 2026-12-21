@@ -193,6 +193,53 @@ fn flatten_shape(
                 inv_rot,
             )
         }
+        Shape::Extruded2d {
+            axis,
+            range,
+            profile,
+        } => {
+            let (lo, hi) = profile.aabb_2d();
+            let u_mid = 0.5 * (lo[0] + hi[0]);
+            let v_mid = 0.5 * (lo[1] + hi[1]);
+            let w_mid = 0.5 * (range.0 + range.1);
+            let local_center = sheet_point_to_3d(*axis, w_mid, u_mid, v_mid);
+            let world_center = parent_rot.rotate_vector(local_center) + parent_trans;
+            let inv_rot = axis_to_local_z_basis(*axis) * Matrix3::from(parent_rot.conjugate());
+            (
+                PRIM_BOX,
+                world_center,
+                [
+                    (0.5 * (hi[0] - lo[0])) as f32,
+                    (0.5 * (hi[1] - lo[1])) as f32,
+                    (0.5 * (range.1 - range.0)) as f32,
+                    0.0,
+                ],
+                inv_rot,
+            )
+        }
+        Shape::Sheet2d {
+            normal,
+            coord,
+            profile,
+        } => {
+            let (lo, hi) = profile.aabb_2d();
+            let u_mid = 0.5 * (lo[0] + hi[0]);
+            let v_mid = 0.5 * (lo[1] + hi[1]);
+            let local_center = sheet_point_to_3d(*normal, *coord, u_mid, v_mid);
+            let world_center = parent_rot.rotate_vector(local_center) + parent_trans;
+            let inv_rot = axis_to_local_z_basis(*normal) * Matrix3::from(parent_rot.conjugate());
+            (
+                PRIM_SHEET,
+                world_center,
+                [
+                    (0.5 * (hi[0] - lo[0])) as f32,
+                    (0.5 * (hi[1] - lo[1])) as f32,
+                    0.0,
+                    0.0,
+                ],
+                inv_rot,
+            )
+        }
     }
 }
 

@@ -101,7 +101,10 @@ pub(super) fn anchor_roles(
     let shape = op.shape();
     let flat = match shape {
         Shape::Box { .. } | Shape::Sheet { .. } => true,
-        Shape::Cylinder { axis: a, .. } | Shape::Frustum { axis: a, .. } => *a == axis,
+        Shape::Cylinder { axis: a, .. }
+        | Shape::Frustum { axis: a, .. }
+        | Shape::Extruded2d { axis: a, .. }
+        | Shape::Sheet2d { normal: a, .. } => *a == axis,
         Shape::Sphere { .. } | Shape::Transformed { .. } => false,
     };
     let hard = flat && (matches!(op, CsgOp::Add { .. }) || pins(scene, index));
@@ -151,10 +154,9 @@ pub(super) fn fixed_coords(scene: &ContinuousScene, axis: Axis3D) -> Vec<f64> {
 /// in-plane edges come from the outline instead.
 pub(super) fn replaces_anchors(scene: &ContinuousScene, index: usize, axis: Axis3D) -> bool {
     match &scene.ops()[index] {
-        CsgOp::Add {
-            shape: Shape::Sheet { normal, .. },
-            material,
-        } => *normal != axis && is_pec(scene, Some(*material)),
+        CsgOp::Add { shape, material } => shape
+            .sheet_plane()
+            .is_some_and(|(normal, _)| normal != axis && is_pec(scene, Some(*material))),
         _ => false,
     }
 }
@@ -178,17 +180,15 @@ pub(super) fn outline_edges(
 ) -> Vec<OutlineEdge> {
     let mut planes: Vec<(Axis3D, f64)> = Vec::new();
     for op in scene.ops() {
-        if let CsgOp::Add {
-            shape: Shape::Sheet { normal, coord, .. },
-            material,
-        } = op
-            && *normal != axis
+        if let CsgOp::Add { shape, material } = op
+            && let Some((normal, coord)) = shape.sheet_plane()
+            && normal != axis
             && is_pec(scene, Some(*material))
             && !planes
                 .iter()
-                .any(|&(n, c)| n == *normal && (c - coord).abs() <= sheet_tol)
+                .any(|&(n, c)| n == normal && (c - coord).abs() <= sheet_tol)
         {
-            planes.push((*normal, *coord));
+            planes.push((normal, coord));
         }
     }
 

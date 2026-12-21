@@ -485,6 +485,8 @@ fn prim_short_name(p: &Shape) -> &'static str {
         Shape::Cylinder { .. } => "Cylinder",
         Shape::Sphere { .. } => "Sphere",
         Shape::Frustum { .. } => "Frustum",
+        Shape::Extruded2d { .. } => "Extruded 2D",
+        Shape::Sheet2d { .. } => "2D Sheet",
         Shape::Transformed { .. } => "Transformed",
     }
 }

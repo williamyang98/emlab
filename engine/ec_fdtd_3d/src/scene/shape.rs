@@ -105,6 +105,209 @@ pub fn sheet_point_to_3d(normal: Axis3D, coord: f64, u: f64, v: f64) -> Vector3<
     }
 }
 
+/// Closed 2D profile in tangential `(u, v)` coordinates (metres), used by [`Shape::Extruded2d`]
+/// and [`Shape::Sheet2d`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Profile2d {
+    /// Simple closed polygon defined by its ordered `(u, v)` vertices (implicitly closed).
+    Polygon { vertices: Vec<[f64; 2]> },
+    /// Capsule (rounded-cap trace segment) from `a` to `b` with half-width `radius`.
+    Capsule {
+        a: [f64; 2],
+        b: [f64; 2],
+        radius: f64,
+    },
+    /// Axis-aligned rounded rectangle centred at `center` with half-extents `(half_u, half_v)`
+    /// and corner radius `corner_radius` (`0.0` = sharp rectangle).
+    RoundedRect {
+        center: [f64; 2],
+        half_u: f64,
+        half_v: f64,
+        corner_radius: f64,
+    },
+}
+
+impl Profile2d {
+    pub fn validate(&self) -> FdtdResult<()> {
+        match self {
+            Self::Polygon { vertices } => {
+                if vertices.len() < 3 {
+                    return Err(FdtdError::InvalidScene(format!(
+                        "Profile2d::Polygon requires at least 3 vertices (got {})",
+                        vertices.len()
+                    )));
+                }
+                if vertices.iter().any(|p| !p[0].is_finite() || !p[1].is_finite()) {
+                    return Err(FdtdError::InvalidScene(
+                        "Profile2d::Polygon has non-finite vertex coordinates".to_owned(),
+                    ));
+                }
+                Ok(())
+            }
+            Self::Capsule { a, b, radius } => {
+                if !a[0].is_finite()
+                    || !a[1].is_finite()
+                    || !b[0].is_finite()
+                    || !b[1].is_finite()
+                    || !radius.is_finite()
+                    || *radius <= 0.0
+                {
+                    return Err(FdtdError::InvalidScene(format!(
+                        "Profile2d::Capsule requires finite endpoints and positive radius (r={radius})"
+                    )));
+                }
+                Ok(())
+            }
+            Self::RoundedRect {
+                center,
+                half_u,
+                half_v,
+                corner_radius,
+            } => {
+                if !center[0].is_finite()
+                    || !center[1].is_finite()
+                    || !half_u.is_finite()
+                    || !half_v.is_finite()
+                    || !corner_radius.is_finite()
+                    || *half_u <= 0.0
+                    || *half_v <= 0.0
+                    || *corner_radius < 0.0
+                {
+                    return Err(FdtdError::InvalidScene(format!(
+                        "Profile2d::RoundedRect requires finite positive half-extents and non-negative corner_radius (hu={half_u}, hv={half_v}, r={corner_radius})"
+                    )));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Tight 2D axis-aligned bounding box `([u_min, v_min], [u_max, v_max])`.
+    pub fn aabb_2d(&self) -> ([f64; 2], [f64; 2]) {
+        match self {
+            Self::Polygon { vertices } => {
+                let mut lo = [f64::INFINITY; 2];
+                let mut hi = [f64::NEG_INFINITY; 2];
+                for p in vertices {
+                    lo[0] = lo[0].min(p[0]);
+                    lo[1] = lo[1].min(p[1]);
+                    hi[0] = hi[0].max(p[0]);
+                    hi[1] = hi[1].max(p[1]);
+                }
+                (lo, hi)
+            }
+            Self::Capsule { a, b, radius } => (
+                [a[0].min(b[0]) - *radius, a[1].min(b[1]) - *radius],
+                [a[0].max(b[0]) + *radius, a[1].max(b[1]) + *radius],
+            ),
+            Self::RoundedRect {
+                center,
+                half_u,
+                half_v,
+                ..
+            } => (
+                [center[0] - *half_u, center[1] - *half_v],
+                [center[0] + *half_u, center[1] + *half_v],
+            ),
+        }
+    }
+
+    /// Exact 2D area in m².
+    pub fn area(&self) -> f64 {
+        use std::f64::consts::PI;
+        match self {
+            Self::Polygon { vertices } => {
+                let n = vertices.len();
+                if n < 3 {
+                    return 0.0;
+                }
+                let mut sum = 0.0;
+                for i in 0..n {
+                    let a = vertices[i];
+                    let b = vertices[(i + 1) % n];
+                    sum += a[0] * b[1] - b[0] * a[1];
+                }
+                0.5 * sum.abs()
+            }
+            Self::Capsule { a, b, radius } => {
+                let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+                PI * radius * radius + 2.0 * radius * len
+            }
+            Self::RoundedRect {
+                half_u,
+                half_v,
+                corner_radius,
+                ..
+            } => {
+                let r = corner_radius.min(*half_u).min(*half_v);
+                4.0 * half_u * half_v - (4.0 - PI) * r * r
+            }
+        }
+    }
+
+    /// Exact 2D signed distance (`<= 0` inside).
+    pub fn sdf_2d(&self, u: f64, v: f64) -> f64 {
+        match self {
+            Self::Capsule { a, b, radius } => {
+                let dx = b[0] - a[0];
+                let dy = b[1] - a[1];
+                let len2 = dx * dx + dy * dy;
+                let t = if len2 <= 1e-30 {
+                    0.0
+                } else {
+                    (((u - a[0]) * dx + (v - a[1]) * dy) / len2).clamp(0.0, 1.0)
+                };
+                let cx = a[0] + t * dx;
+                let cy = a[1] + t * dy;
+                (u - cx).hypot(v - cy) - *radius
+            }
+            Self::RoundedRect {
+                center,
+                half_u,
+                half_v,
+                corner_radius,
+            } => {
+                let r = corner_radius.min(*half_u).min(*half_v);
+                let qx = (u - center[0]).abs() - (*half_u - r);
+                let qy = (v - center[1]).abs() - (*half_v - r);
+                qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+            }
+            Self::Polygon { vertices } => {
+                let n = vertices.len();
+                if n < 3 {
+                    return f64::INFINITY;
+                }
+                let mut min_d2 = f64::INFINITY;
+                let mut inside = false;
+                for i in 0..n {
+                    let a = vertices[i];
+                    let b = vertices[(i + 1) % n];
+                    let ex = b[0] - a[0];
+                    let ey = b[1] - a[1];
+                    let len2 = ex * ex + ey * ey;
+                    let t = if len2 <= 1e-30 {
+                        0.0
+                    } else {
+                        (((u - a[0]) * ex + (v - a[1]) * ey) / len2).clamp(0.0, 1.0)
+                    };
+                    let dx = u - (a[0] + t * ex);
+                    let dy = v - (a[1] + t * ey);
+                    min_d2 = min_d2.min(dx * dx + dy * dy);
+                    // Even-odd ray crossing along +u.
+                    if (a[1] > v) != (b[1] > v) {
+                        let x_int = a[0] + (v - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+                        if u < x_int {
+                            inside = !inside;
+                        }
+                    }
+                }
+                let dist = min_d2.sqrt();
+                if inside { -dist } else { dist }
+            }
+        }
+    }
+}
+
 /// Geometric primitives supported by the CSG painter's stack and Yee-grid mesher.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
@@ -138,6 +341,20 @@ pub enum Shape {
         r_bottom: f64,
         r_top: f64,
         height: f64,
+    },
+    /// 2D profile in `(u, v)` extruded along `axis` across `range = (lo, hi)` (metres).
+    /// Tangential `(u, v)` mapping matches [`sheet_tangential_axes`].
+    Extruded2d {
+        axis: Axis3D,
+        range: (f64, f64),
+        profile: Profile2d,
+    },
+    /// Zero-thickness 2D profile lying on a Cartesian plane (`normal` at `coord`).
+    /// Rasterised onto the nearest Yee grid plane as PEC sheets (matching [`Shape::Sheet`]).
+    Sheet2d {
+        normal: Axis3D,
+        coord: f64,
+        profile: Profile2d,
     },
     /// Rigid-transformed primitive (rotation applied first around origin, then translation).
     Transformed {
@@ -208,6 +425,22 @@ impl Shape {
         }
     }
 
+    pub fn extruded_xy(z_range: (f64, f64), profile: Profile2d) -> Self {
+        Self::Extruded2d {
+            axis: Axis3D::Z,
+            range: z_range,
+            profile,
+        }
+    }
+
+    pub fn sheet2d_xy(z: f64, profile: Profile2d) -> Self {
+        Self::Sheet2d {
+            normal: Axis3D::Z,
+            coord: z,
+            profile,
+        }
+    }
+
     pub fn transformed(self, translation: [f64; 3], rotation: Quaternion<f64>) -> Self {
         Self::Transformed {
             inner: Box::new(self),
@@ -217,7 +450,17 @@ impl Shape {
     }
 
     pub fn is_sheet(&self) -> bool {
-        matches!(self, Self::Sheet { .. })
+        matches!(self, Self::Sheet { .. } | Self::Sheet2d { .. })
+    }
+
+    /// Returns `(normal, coord)` if this shape is a zero-thickness planar sheet (`Sheet` or `Sheet2d`).
+    pub fn sheet_plane(&self) -> Option<(Axis3D, f64)> {
+        match self {
+            Self::Sheet { normal, coord, .. } | Self::Sheet2d { normal, coord, .. } => {
+                Some((*normal, *coord))
+            }
+            _ => None,
+        }
     }
 
     pub fn validate(&self) -> FdtdResult<()> {
@@ -312,6 +555,22 @@ impl Shape {
                 }
                 Ok(())
             }
+            Self::Extruded2d { range, profile, .. } => {
+                if !range.0.is_finite() || !range.1.is_finite() || range.0 >= range.1 {
+                    return Err(FdtdError::InvalidScene(format!(
+                        "Extruded2d requires finite range.0 < range.1 (got {range:?})"
+                    )));
+                }
+                profile.validate()
+            }
+            Self::Sheet2d { coord, profile, .. } => {
+                if !coord.is_finite() {
+                    return Err(FdtdError::InvalidScene(format!(
+                        "Sheet2d requires finite coord (got {coord})"
+                    )));
+                }
+                profile.validate()
+            }
             Self::Transformed {
                 inner,
                 translation,
@@ -383,6 +642,26 @@ impl Shape {
                 *half.get_axis_mut(*axis) = *height * 0.5;
                 Aabb::new(*center - half, *center + half)
             }
+            Self::Extruded2d {
+                axis,
+                range,
+                profile,
+            } => {
+                let (lo, hi) = profile.aabb_2d();
+                let min = sheet_point_to_3d(*axis, range.0, lo[0], lo[1]);
+                let max = sheet_point_to_3d(*axis, range.1, hi[0], hi[1]);
+                Aabb::new(min, max)
+            }
+            Self::Sheet2d {
+                normal,
+                coord,
+                profile,
+            } => {
+                let (lo, hi) = profile.aabb_2d();
+                let min = sheet_point_to_3d(*normal, *coord, lo[0], lo[1]);
+                let max = sheet_point_to_3d(*normal, *coord, hi[0], hi[1]);
+                Aabb::new(min, max)
+            }
             Self::Transformed {
                 inner,
                 translation,
@@ -425,6 +704,8 @@ impl Shape {
                 height,
                 ..
             } => PI * height / 3.0 * (r_bottom * r_bottom + r_bottom * r_top + r_top * r_top),
+            Self::Extruded2d { range, profile, .. } => profile.area() * (range.1 - range.0),
+            Self::Sheet2d { profile, .. } => profile.area(),
             Self::Transformed { inner, .. } => inner.measure(),
         }
     }
@@ -503,6 +784,29 @@ impl Shape {
                 let cb2 = cbx * cbx + cby * cby;
                 sign * ca2.min(cb2).sqrt()
             }
+            Self::Extruded2d {
+                axis,
+                range,
+                profile,
+            } => {
+                let (u_ax, v_ax) = sheet_tangential_axes(*axis);
+                let w = *p.get_axis(*axis);
+                let d2 = profile.sdf_2d(*p.get_axis(u_ax), *p.get_axis(v_ax));
+                let mid = 0.5 * (range.0 + range.1);
+                let half = 0.5 * (range.1 - range.0);
+                let dw = (w - mid).abs() - half;
+                d2.max(0.0).hypot(dw.max(0.0)) + d2.max(dw).min(0.0)
+            }
+            Self::Sheet2d {
+                normal,
+                coord,
+                profile,
+            } => {
+                let (u_ax, v_ax) = sheet_tangential_axes(*normal);
+                let dn = (*p.get_axis(*normal) - *coord).abs();
+                let d2 = profile.sdf_2d(*p.get_axis(u_ax), *p.get_axis(v_ax)).max(0.0);
+                dn.hypot(d2)
+            }
             Self::Transformed {
                 inner,
                 translation,
@@ -546,6 +850,15 @@ impl Shape {
                     && v >= v_range.0
                     && v <= v_range.1
             }
+            Self::Sheet2d {
+                normal: s_norm,
+                coord,
+                profile,
+            } => {
+                *s_norm == normal
+                    && (*coord - plane_coord).abs() <= tol
+                    && profile.sdf_2d(u, v) <= 0.0
+            }
             _ => false,
         }
     }
@@ -575,10 +888,22 @@ impl Shape {
                     out.push(v_range.1);
                 }
             }
-            Self::Cylinder { .. } | Self::Sphere { .. } | Self::Frustum { .. } => {
+            Self::Cylinder { .. }
+            | Self::Sphere { .. }
+            | Self::Frustum { .. }
+            | Self::Extruded2d { .. } => {
                 let (lo, hi) = self.aabb().axis_range(axis);
                 out.push(lo);
                 out.push(hi);
+            }
+            Self::Sheet2d { normal, coord, .. } => {
+                if axis == *normal {
+                    out.push(*coord);
+                } else {
+                    let (lo, hi) = self.aabb().axis_range(axis);
+                    out.push(lo);
+                    out.push(hi);
+                }
             }
             Self::Transformed {
                 inner,

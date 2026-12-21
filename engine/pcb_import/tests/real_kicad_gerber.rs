@@ -2,8 +2,10 @@
 
 use std::path::PathBuf;
 
+use ec_fdtd_3d::Mesher;
 use pcb_import::{
-    CopperShape, CrossSectionConfig, analyze_trace_differential, load_gerber_dir,
+    BoardCrop3d, CopperShape, CrossSectionConfig, analyze_trace_differential, build_fdtd_scene,
+    extract_trace_path, load_gerber_dir,
     triangulate::{polygon_signed_area, triangulate_ring},
 };
 
@@ -99,4 +101,70 @@ fn loads_and_profiles_real_kicad_2layer_differential_via_board() {
     );
     assert!(z_min > 50.0 && z_max < 200.0, "unexpected Z_diff range {z_min:.1}..{z_max:.1}");
     assert!(!res.tdr_by_distance_mm.is_empty());
+}
+
+#[test]
+fn lowers_and_meshes_cropped_real_kicad_board_into_3d_fdtd() {
+    let fixture_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("via_2_layer_differential")
+        .join("output");
+    let board = load_gerber_dir(&fixture_dir, None).expect("load real KiCad Gerber directory");
+    let path = extract_trace_path(&board, "/D+", None, None).expect("extract /D+ path");
+
+    // 1. Sheet-copper mode (zero-thickness Sheet2d copper + 3D Cylinder via barrels).
+    let mut crop = BoardCrop3d::around_path(&path, 1.5e-3).expect("crop around /D+");
+    crop.copper_as_sheets = true;
+    let built_sheet = build_fdtd_scene(&board, &crop).expect("build sheet-copper 3D FDTD scene");
+    assert!(built_sheet.copper_op_count > 10);
+    assert!(built_sheet.via_count >= 2, "expected signal + return vias in crop");
+
+    let (discrete_sheet, _report_sheet) = Mesher::new(10e9)
+        .cells_per_wavelength(10.0)
+        .min_cell(0.15e-3)
+        .max_ratio(1.5)
+        .padding(0.5e-3)
+        .pml(4)
+        .mesh(&built_sheet.scene)
+        .expect("mesh sheet-copper cropped PCB into DiscreteScene");
+
+    assert!(
+        !discrete_sheet.pec_sheets.is_empty(),
+        "expected greedy-merged PEC sheets from Sheet2d copper layers"
+    );
+    let max_er = discrete_sheet
+        .epsilon_r
+        .iter()
+        .copied()
+        .fold(0.0_f32, f32::max);
+    assert!(
+        (max_er - 4.5).abs() < 0.25,
+        "expected FR-4 core epsilon_r ≈ 4.5 in meshed volume, got {max_er}"
+    );
+
+    // 2. Extruded-copper mode (true-thickness Extruded2d copper + 3D Cylinder via barrels).
+    crop.copper_as_sheets = false;
+    let built_solid = build_fdtd_scene(&board, &crop).expect("build extruded-copper 3D FDTD scene");
+    let (discrete_solid, _report_solid) = Mesher::new(10e9)
+        .cells_per_wavelength(10.0)
+        .min_cell(0.15e-3)
+        .max_ratio(1.5)
+        .padding(0.5e-3)
+        .pml(4)
+        .mesh(&built_solid.scene)
+        .expect("mesh extruded-copper cropped PCB into DiscreteScene");
+
+    assert!(
+        !discrete_solid.lumped_elements.is_empty(),
+        "expected volumetric PEC edges from Extruded2d copper & via barrels"
+    );
+    eprintln!(
+        "Cropped KiCad 3D FDTD mesh: sheet_grid={:?} ({} PEC sheets), solid_grid={:?} ({} PEC edge blocks), vias={}",
+        discrete_sheet.epsilon_r.dim(),
+        discrete_sheet.pec_sheets.len(),
+        discrete_solid.epsilon_r.dim(),
+        discrete_solid.lumped_elements.len(),
+        built_sheet.via_count,
+    );
 }

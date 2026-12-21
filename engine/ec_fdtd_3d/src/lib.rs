@@ -78,7 +78,8 @@ pub use render::{
 };
 pub use runner::{Engine, MAX_INDUCTANCE, MAX_RESISTANCE, DiscreteScene, SourceHandle, SourceSpec};
 pub use scene::{
-    Aabb, ContinuousScene, FarFieldRegion, LinePort, Material, MaterialKind, Measure, Shape,
+    Aabb, ContinuousScene, FarFieldRegion, LinePort, Material, MaterialKind, Measure, Profile2d,
+    Shape,
 };
 pub use simulation::{Probe, ProbeRegistration, Simulation};
 pub use streamer::{FieldStreamer, OverflowPolicy, StreamChannelSpec, StreamFrame};

@@ -19,4 +19,7 @@ pub enum PcbImportError {
 
     #[error("2.5D via solver error: {0}")]
     Via25d(String),
+
+    #[error("3D FDTD scene error: {0}")]
+    Fdtd3d(String),
 }

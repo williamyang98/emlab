@@ -29,7 +29,7 @@ use crate::{
     runner::{DiscreteScene, SourceSpec},
     scene::{
         Aabb, ContinuousScene, CsgOp, FarFieldRegion, LinePort, MaterialId, MaterialKind, Measure,
-        Shape, sheet_tangential_axes,
+        sheet_tangential_axes,
     },
 };
 
@@ -337,12 +337,10 @@ fn sample_sheets(
 ) -> FdtdResult<Vec<SheetPlane>> {
     let mut planes: BTreeSet<(u8, usize)> = BTreeSet::new();
     for (id, op) in scene.shapes() {
-        if let CsgOp::Add {
-            shape: Shape::Sheet { normal, coord, .. },
-            ..
-        } = op
+        if let CsgOp::Add { shape, .. } = op
+            && let Some((normal, coord)) = shape.sheet_plane()
         {
-            let (line, err) = grid.nearest_line(*normal, *coord);
+            let (line, err) = grid.nearest_line(normal, coord);
             if err.abs() > tol {
                 return Err(FdtdError::Meshing(format!(
                     "{} at {}={coord} is {err} from the nearest grid line (tolerance {tol})",
@@ -350,7 +348,7 @@ fn sample_sheets(
                     normal.label()
                 )));
             }
-            planes.insert((*normal as u8, line));
+            planes.insert((normal as u8, line));
         }
     }
 

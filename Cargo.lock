@@ -3342,11 +3342,13 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "cgmath",
+ "ec_fdtd_3d",
  "egui",
  "egui-wgpu",
  "egui_plot",
  "electrostatic_2d",
  "electrostatic_2d_ui",
+ "gpu_common",
  "pcb_stackup",
  "rf_math",
  "rfd",

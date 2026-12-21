@@ -22,11 +22,13 @@ ui = [
 [dependencies]
 bytemuck = { workspace = true, optional = true }
 cgmath = { workspace = true, optional = true }
+ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
 egui_plot = { workspace = true, optional = true }
 egui-wgpu = { workspace = true, optional = true }
 electrostatic_2d = { path = "../electrostatic_2d" }
 electrostatic_2d_ui = { path = "../electrostatic_2d_ui", optional = true }
+gpu_common = { path = "../gpu_common" }
 pcb_stackup = { path = "../pcb_stackup" }
 rfd = { workspace = true, optional = true }
 rf_math = { path = "../rf_math" }
