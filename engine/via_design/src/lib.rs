@@ -1,0 +1,33 @@
+//! Shared PCB via geometry, presets, 2D feed solver, 3D preview widget, and reusable calculator UI.
+
+pub mod config;
+pub mod feed2d;
+pub mod preset;
+pub mod preview;
+pub mod results;
+pub mod search;
+
+#[cfg(feature = "ui")]
+mod ring_drag;
+#[cfg(feature = "ui")]
+pub mod preview3d;
+#[cfg(feature = "ui")]
+pub mod ui;
+
+pub use config::{
+    Backdrill, BoardSide, CoplanarPour, CoreVoltageLeg, Feed, FeedEnd, FeedLine, FenceLayout,
+    FenceMeshing, FencePitch, GroundViaObstacles, GroundViaSpec, LINE_CELLS_PER_WAVELENGTH,
+    MIN_COPPER_CLEARANCE_M, ReturnViaRing, RingAngles, SQUARE_VIA_EQUIVALENT_RADIUS,
+    StitchingFence, TraceWidth, TransitionMarker, VOLTAGE_PATHS, ViaConfig, ViaKind, ViaShape,
+    ViaSpan, ViaStub, ViaTopology,
+};
+pub use feed2d::{FEED_WIDTH_TOLERANCE_OHMS, FeedSizing, FeedSolution, feed_key};
+pub use preset::ViaPreset;
+pub use preview::{
+    Annotation, Axis, Dimension, Features, Measure, Part, PreviewDimension, PreviewLabel,
+    PreviewSolid, Step, ViaPreview, ZMap, ZStretch,
+};
+pub use results::{
+    PortVoltages, SParamResult, TdrResult, ViaImpedanceResult, ViaResults, s11_limit_ghz,
+};
+pub use search::{ViaSearchParam, ViaSearchTarget};

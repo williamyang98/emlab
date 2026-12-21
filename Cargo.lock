@@ -4455,6 +4455,30 @@ dependencies = [
  "rf_math",
  "search_ui",
  "transmission_line_2d",
+ "via_design",
+ "visualiser_ui",
+ "wgpu",
+]
+
+[[package]]
+name = "via_design"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "cgmath",
+ "ec_fdtd_3d",
+ "egui",
+ "egui-wgpu",
+ "egui_extras",
+ "egui_kittest",
+ "egui_plot",
+ "electrostatic_2d",
+ "gpu_common",
+ "pcb_stackup",
+ "pollster",
+ "rf_math",
+ "search_ui",
+ "transmission_line_2d",
  "visualiser_ui",
  "wgpu",
 ]

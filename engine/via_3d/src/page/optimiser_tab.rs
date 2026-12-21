@@ -16,10 +16,8 @@ use visualiser_ui::{
 
 use rf_math::SearchDesign as _;
 
-use super::{
-    Via3dDriver,
-    tdr_view::{TdrCompare, TdrLine, TdrView, TdrViewState, tdr_view_ui},
-};
+use super::Via3dDriver;
+use via_design::ui::tdr_view::{TdrCompare, TdrLine, TdrView, TdrViewState, tdr_view_ui};
 use crate::{
     FeedEnd, ViaConfig, ViaOptimiseOutcome, ViaOptimisePhase, ViaOptimisePoint, ViaOptimiseSpec,
     ViaOptimiseStage, ViaOptimiseStatus, ViaOptimiser, ViaResults, ViaSearchParam, s11_limit_ghz,

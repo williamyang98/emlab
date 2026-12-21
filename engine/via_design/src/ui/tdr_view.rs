@@ -10,41 +10,41 @@ use crate::TdrResult;
 
 /// Axis choice and table hover, shared so both tabs open the same way.
 #[derive(Default)]
-pub(super) struct TdrViewState {
+pub struct TdrViewState {
     /// Plot against distance along the path instead of round-trip time.
-    pub(super) by_distance: bool,
+    pub by_distance: bool,
     hovered_region: Option<usize>,
 }
 
 /// One impedance trace. An empty `name` keeps it out of the legend.
-pub(super) struct TdrLine<'a> {
-    pub(super) name: String,
-    pub(super) tdr: &'a TdrResult,
-    pub(super) color: egui::Color32,
-    pub(super) width: f32,
+pub struct TdrLine<'a> {
+    pub name: String,
+    pub tdr: &'a TdrResult,
+    pub color: egui::Color32,
+    pub width: f32,
 }
 
 /// The run the shaded one is compared with in the table.
-pub(super) struct TdrCompare<'a> {
-    pub(super) reference_name: String,
-    pub(super) reference: &'a TdrResult,
-    pub(super) shaded_name: String,
+pub struct TdrCompare<'a> {
+    pub reference_name: String,
+    pub reference: &'a TdrResult,
+    pub shaded_name: String,
 }
 
-pub(super) struct TdrView<'a> {
-    pub(super) id: &'static str,
+pub struct TdrView<'a> {
+    pub id: &'static str,
     /// Drawn in order, so the most important come last.
-    pub(super) lines: Vec<TdrLine<'a>>,
+    pub lines: Vec<TdrLine<'a>>,
     /// Run whose sections are shaded and listed. Section edges move with the geometry, so they
     /// only fit one run at a time.
-    pub(super) shaded: &'a TdrResult,
+    pub shaded: &'a TdrResult,
     /// Lists both runs' section impedances instead of one run's full statistics.
-    pub(super) compare: Option<TdrCompare<'a>>,
-    pub(super) target_ohms: Option<f64>,
+    pub compare: Option<TdrCompare<'a>>,
+    pub target_ohms: Option<f64>,
 }
 
 /// Draws `view` with an axis switch, or a hint when there is nothing measured yet.
-pub(super) fn tdr_view_ui(ui: &mut egui::Ui, state: &mut TdrViewState, view: Option<TdrView<'_>>) {
+pub fn tdr_view_ui(ui: &mut egui::Ui, state: &mut TdrViewState, view: Option<TdrView<'_>>) {
     ui.horizontal(|ui| {
         ui.label("TDR X-axis:");
         ui.selectable_value(&mut state.by_distance, false, "Round-trip time (ps)");

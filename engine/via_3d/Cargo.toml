@@ -6,7 +6,7 @@ description = "Headless 3D PCB via designer, FDTD simulation pipeline, and inter
 
 [features]
 default = []
-ui = ["dep:bytemuck", "dep:egui", "dep:egui_extras", "dep:egui_plot", "dep:egui-wgpu", "dep:search_ui", "dep:visualiser_ui", "pcb_stackup/ui"]
+ui = ["dep:bytemuck", "dep:egui", "dep:egui_extras", "dep:egui_plot", "dep:egui-wgpu", "dep:search_ui", "dep:visualiser_ui", "pcb_stackup/ui", "via_design/ui"]
 
 [dependencies]
 bytemuck = { workspace = true, optional = true }
@@ -23,6 +23,7 @@ pcb_stackup = { path = "../pcb_stackup" }
 rf_math = { path = "../rf_math" }
 electrostatic_2d = { path = "../electrostatic_2d" }
 transmission_line_2d = { path = "../transmission_line_2d" }
+via_design = { path = "../via_design" }
 search_ui = { path = "../search_ui", optional = true }
 visualiser_ui = { path = "../visualiser_ui", optional = true }
 

@@ -312,11 +312,7 @@ pub enum ViaOptimiseStatus {
     Failed(String),
 }
 
-/// Upper frequency (GHz) of the worst-case S-parameters in [`ViaOptimiseMetrics`]: half of the lower of `f_max`
-/// and the core's parallel-plate cutoff, above which plane resonances dominate `S11`.
-pub fn s11_limit_ghz(config: &ViaConfig) -> f64 {
-    0.5e-9 * config.f_max_hz.min(config.core_cutoff_hz())
-}
+pub use via_design::s11_limit_ghz;
 
 /// One run reduced to what the fit needs.
 struct Fit {

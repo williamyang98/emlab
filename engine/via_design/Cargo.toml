@@ -1,0 +1,33 @@
+[package]
+name = "via_design"
+version = "0.1.0"
+edition = "2024"
+description = "Shared PCB via geometry, presets, 2D feed solver, 3D preview widget, and reusable calculator UI"
+
+[features]
+default = []
+ui = ["dep:bytemuck", "dep:egui", "dep:egui_extras", "dep:egui_plot", "dep:egui-wgpu", "dep:search_ui", "dep:visualiser_ui", "pcb_stackup/ui"]
+
+[dependencies]
+bytemuck = { workspace = true, optional = true }
+cgmath = { workspace = true }
+egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
+egui_extras = { workspace = true, optional = true }
+egui_plot = { workspace = true, optional = true }
+egui-wgpu = { workspace = true, optional = true }
+wgpu = { workspace = true }
+# workspace crates
+ec_fdtd_3d = { path = "../ec_fdtd_3d" }
+gpu_common = { path = "../gpu_common" }
+pcb_stackup = { path = "../pcb_stackup" }
+rf_math = { path = "../rf_math" }
+electrostatic_2d = { path = "../electrostatic_2d" }
+transmission_line_2d = { path = "../transmission_line_2d" }
+search_ui = { path = "../search_ui", optional = true }
+visualiser_ui = { path = "../visualiser_ui", optional = true }
+
+[dev-dependencies]
+egui_kittest = { workspace = true }
+pollster = { workspace = true, features = ["macro"] }
+gpu_common = { path = "../gpu_common", features = ["tests"] }
+visualiser_ui = { path = "../visualiser_ui", features = ["tests"] }

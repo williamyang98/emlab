@@ -12,7 +12,7 @@ use crate::{
 };
 
 /// `L4 · Inner Signal` for copper layer `ordinal`, numbered by its row in the stackup.
-pub(super) fn layer_name(config: &ViaConfig, ordinal: usize) -> String {
+pub fn layer_name(config: &ViaConfig, ordinal: usize) -> String {
     match config.copper_idx(ordinal) {
         Some(i) => format!("L{i} · {}", config.stackup.layers[i].name),
         None => "—".to_owned(),
@@ -60,7 +60,7 @@ fn length_drag(
 }
 
 /// The via's layer settings. Returns `true` when any changed.
-pub(super) fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit) -> bool {
+pub fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit) -> bool {
     let copper = config.copper_indices();
     let signals: Vec<usize> = (0..copper.len())
         .filter(|&o| config.stackup.layers[copper[o]].is_signal())
@@ -216,7 +216,7 @@ pub(super) fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: Len
 }
 
 /// The ground pour on the signal layers and its clearances. Returns `true` when any changed.
-pub(super) fn ground_pour_ui(
+pub fn ground_pour_ui(
     ui: &mut egui::Ui,
     config: &mut ViaConfig,
     unit: LengthUnit,
@@ -282,7 +282,7 @@ pub(super) fn ground_pour_ui(
 }
 
 /// The fence of ground vias along the pour's edges. Returns `true` when any changed.
-pub(super) fn via_fence_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit) -> bool {
+pub fn via_fence_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit) -> bool {
     if config.pour_layer_indices().is_empty() {
         ui.label(RichText::new("Via fence").strong());
         ui.label(RichText::new("Needs the ground pour on the signal layers.").weak());
@@ -487,7 +487,7 @@ fn format_angles(deg: &[f64]) -> String {
 }
 
 /// The return vias' placement, shape and drill span. Returns `true` when any changed.
-pub(super) fn return_vias_ui(ui: &mut egui::Ui, config: &mut ViaConfig) -> bool {
+pub fn return_vias_ui(ui: &mut egui::Ui, config: &mut ViaConfig) -> bool {
     let mut changed = false;
     let n_copper = config.copper_indices().len();
     let is_diff = config.is_differential();

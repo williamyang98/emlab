@@ -1365,7 +1365,7 @@ impl ViaConfig {
     }
 
     /// Indices in `self.stackup.layers` of a ground via's top and bottom copper layers.
-    pub(crate) fn span_indices(&self, span: ViaSpan) -> Option<(usize, usize)> {
+    pub fn span_indices(&self, span: ViaSpan) -> Option<(usize, usize)> {
         let copper = self.copper_indices();
         match span {
             ViaSpan::Through => Some((*copper.first()?, *copper.last()?)),
@@ -1875,7 +1875,7 @@ impl ViaConfig {
 
     /// The exit trace's lower face and the entry trace's upper one, which the barrel carries the
     /// signal between. Any barrel past them is a stub.
-    pub(crate) fn feed_faces_z(&self) -> Option<(f64, f64)> {
+    pub fn feed_faces_z(&self) -> Option<(f64, f64)> {
         let spans = self.layer_z_spans()?;
         Some((spans[self.exit_signal_idx()?].0, spans[self.entry_signal_idx()?].1))
     }
@@ -2545,13 +2545,13 @@ impl ViaConfig {
 
     /// Standard deviation of the Gaussian TDR edge (seconds): the port pulse is 20 dB down at
     /// `f_max`.
-    pub(crate) fn tdr_edge_sigma_s(&self) -> f64 {
+    pub fn tdr_edge_sigma_s(&self) -> f64 {
         (2.0 * 10f64.ln()).sqrt() / (2.0 * PI * self.f_max_hz)
     }
 
     /// How far (seconds) a step at either end of the traces smears along the TDR curve, given
     /// [`Self::transitions`]: 2.35 sigma catches 98% of the edge. Never past the middle of a trace.
-    pub(crate) fn tdr_margin_s(&self, transitions: &[TransitionMarker]) -> f64 {
+    pub fn tdr_margin_s(&self, transitions: &[TransitionMarker]) -> f64 {
         let length = |k: usize| transitions[k + 1].round_trip_s - transitions[k].round_trip_s;
         (2.35 * self.tdr_edge_sigma_s())
             .min(0.5 * length(0))

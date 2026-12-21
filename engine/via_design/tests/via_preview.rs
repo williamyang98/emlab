@@ -3,7 +3,7 @@
 
 use cgmath::InnerSpace as _;
 use ec_fdtd_3d::Shape;
-use via_3d::{
+use via_design::{
     Annotation, BoardSide, Part, ReturnViaRing, RingAngles, Step, ViaConfig, ViaPreview, ZStretch,
 };
 
@@ -99,7 +99,7 @@ fn the_barrel_is_split_where_it_runs_past_the_feeds() {
     assert_eq!(stubs[0].part, Part::Stub { side: BoardSide::Bottom });
     // The stub meets the barrel at the exit layer, drawn.
     let barrel = p.parts(|part| *part == Part::Barrel).next().unwrap();
-    let exit_z = p.z_map.map(cfg.feed(via_3d::FeedEnd::Exit).unwrap().z_m);
+    let exit_z = p.z_map.map(cfg.feed(via_design::FeedEnd::Exit).unwrap().z_m);
     assert!((z_range(&barrel.shape).0 - exit_z).abs() < 1e-12);
     assert!((z_range(&stubs[0].shape).1 - exit_z).abs() < 1e-12);
     let core = p.labels.iter().find(|l| matches!(l.annotation, Annotation::Dielectric { layer: 7, .. })).unwrap();
@@ -165,7 +165,7 @@ fn a_return_via_on_the_trace_still_draws_flagged() {
 
 #[test]
 fn dimensions_measure_the_design_in_real_lengths() {
-    use via_3d::{Axis, Dimension, Measure};
+    use via_design::{Axis, Dimension, Measure};
     let find = |p: &ViaPreview, d: Dimension| p.dimensions.iter().find(|x| x.dimension == d).cloned();
     let cfg = ViaConfig::through_hole_4layer_default();
     let p = preview(&cfg);
@@ -174,8 +174,8 @@ fn dimensions_measure_the_design_in_real_lengths() {
         (Dimension::PadDiameter, Measure::Diameter, cfg.pad_diameter_m),
         (Dimension::AntipadDiameter, Measure::Diameter, 2.0 * cfg.antipad_radius_m),
         (Dimension::RingDiameter, Measure::Diameter, 2.0 * cfg.return_vias.radius_m),
-        (Dimension::TraceWidth { end: via_3d::FeedEnd::Entry, layer: 0 }, Measure::Along(Axis::Y), cfg.trace_width_at(via_3d::FeedEnd::Entry).unwrap()),
-        (Dimension::TraceWidth { end: via_3d::FeedEnd::Exit, layer: 6 }, Measure::Along(Axis::Y), cfg.trace_width_at(via_3d::FeedEnd::Exit).unwrap()),
+        (Dimension::TraceWidth { end: via_design::FeedEnd::Entry, layer: 0 }, Measure::Along(Axis::Y), cfg.trace_width_at(via_design::FeedEnd::Entry).unwrap()),
+        (Dimension::TraceWidth { end: via_design::FeedEnd::Exit, layer: 6 }, Measure::Along(Axis::Y), cfg.trace_width_at(via_design::FeedEnd::Exit).unwrap()),
         (Dimension::FencePitch, Measure::Along(Axis::X), cfg.fence_layout().unwrap().unwrap().pitch_m),
     ] {
         let dim = find(&p, d).unwrap_or_else(|| panic!("{d:?}"));
@@ -195,7 +195,7 @@ fn dimensions_measure_the_design_in_real_lengths() {
     // Sheets have no thickness, and solid copper its own, however it is drawn.
     let t0 = stack[0];
     assert_eq!((t0.from, t0.value_m), (t0.to, 0.0));
-    let solid = preview(&ViaConfig::from_preset(via_3d::ViaPreset::FourLayer));
+    let solid = preview(&ViaConfig::from_preset(via_design::ViaPreset::FourLayer));
     let t1 = find(&solid, Dimension::CopperThickness { layer: 2 }).unwrap();
     assert_eq!(t1.value_m, 35e-6);
     assert!(t1.to.z > t1.from.z);
@@ -217,7 +217,7 @@ fn dimensions_measure_the_design_in_real_lengths() {
 
 #[test]
 fn everything_drawn_belongs_to_a_feature() {
-    use via_3d::{Dimension, Features};
+    use via_design::{Dimension, Features};
     let cfg = ViaConfig::through_hole_4layer_default();
     let p = preview(&cfg);
     let of = |pred: &dyn Fn(&Part) -> bool| -> Features {
@@ -231,7 +231,7 @@ fn everything_drawn_belongs_to_a_feature() {
     let dim = |d: Dimension| p.dimensions.iter().find(|x| x.dimension == d).unwrap().features;
     assert_eq!(dim(Dimension::BarrelDiameter), Features::SIGNAL_VIA);
     assert_eq!(dim(Dimension::RingDiameter), Features::RETURN_VIAS);
-    assert_eq!(dim(Dimension::TraceWidth { end: via_3d::FeedEnd::Exit, layer: 6 }), Features::SIGNAL);
+    assert_eq!(dim(Dimension::TraceWidth { end: via_design::FeedEnd::Exit, layer: 6 }), Features::SIGNAL);
     assert_eq!(dim(Dimension::FencePitch), Features::FENCE);
     // Copper by its role: L1 signal, L2 a plane.
     assert_eq!(dim(Dimension::CopperThickness { layer: 0 }), Features::SIGNAL);

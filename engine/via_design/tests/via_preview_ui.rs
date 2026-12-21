@@ -4,7 +4,7 @@
 
 use cgmath::Vector3;
 use egui_kittest::{Harness, kittest::Queryable as _};
-use via_3d::{
+use via_design::{
     FeedEnd, ReturnViaRing, RingAngles, ViaConfig,
     preview3d::{self, OrbitCamera, PreviewView, Via3dPreview},
 };
@@ -164,7 +164,7 @@ fn gpu_opacity_settings_rerender_without_rebuilding_and_zero_hides_the_dielectri
     let rs = render_state();
     let config = ViaConfig::coax_4layer(0.1e-3);
     let mut h = harness(Some(&rs), config.clone(), PreviewView::Front);
-    h.state_mut().widget.settings = via_3d::preview3d::PreviewSettings::bare();
+    h.state_mut().widget.settings = via_design::preview3d::PreviewSettings::bare();
     h.run();
     let id = h.state().widget.id();
     // Halfway between the barrel and the board's end, inside the core.
@@ -223,7 +223,7 @@ fn looking_along_an_axis_draws_the_dimensions_round_the_picture() {
     assert!(has(&h, "H3"), "{:?}", h.state().widget.drawn_labels());
 
     // The whole board from the side fills its picture, narrow as it is.
-    h.state_mut().widget.set_focus(via_3d::preview3d::Focus::All);
+    h.state_mut().widget.set_focus(via_design::preview3d::Focus::All);
     h.state_mut().widget.camera = OrbitCamera::view(PreviewView::Side);
     h.run();
     h.run();
@@ -256,7 +256,7 @@ fn dragging_a_return_via_looks_down_moves_it_round_the_ring_and_turns_back() {
             Editing { widget: Via3dPreview::new(), config, changes: 0 },
         );
     h.run();
-    h.state_mut().widget.set_focus(via_3d::preview3d::Focus::Vias);
+    h.state_mut().widget.set_focus(via_design::preview3d::Focus::Vias);
     h.run();
     let iso = h.state().widget.camera;
 
@@ -299,7 +299,7 @@ fn gpu_focusing_zooms_to_a_group_and_draws_the_rest_faint() {
     let rs = render_state();
     let config = ViaConfig::through_hole_4layer_default();
     let mut h = harness(Some(&rs), config.clone(), PreviewView::Front);
-    h.state_mut().widget.settings = via_3d::preview3d::PreviewSettings::bare();
+    h.state_mut().widget.settings = via_design::preview3d::PreviewSettings::bare();
     h.run();
     let all_zoom = h.state().widget.camera.zoom;
     let (vx, vy) = config.via_centre();
@@ -313,13 +313,13 @@ fn gpu_focusing_zooms_to_a_group_and_draws_the_rest_faint() {
     h.get_by_label("Vias").click();
     h.run();
     h.run();
-    assert_eq!(h.state().widget.focus(), via_3d::preview3d::Focus::Vias);
+    assert_eq!(h.state().widget.focus(), via_design::preview3d::Focus::Vias);
     assert!(h.state().widget.camera.zoom > 2.0 * all_zoom, "{all_zoom} -> {:?}", h.state().widget.camera);
     let solid = barrel(&mut h);
     assert!(solid[0] > 150 && solid[0] > solid[2] + 60, "barrel in focus is copper: {solid:?}");
 
     // Focused on the ground instead, the barrel is faint: little copper colour over the board.
-    h.state_mut().widget.set_focus(via_3d::preview3d::Focus::Ground);
+    h.state_mut().widget.set_focus(via_design::preview3d::Focus::Ground);
     h.run();
     h.run();
     let faint = barrel(&mut h);
@@ -355,8 +355,8 @@ fn gpu_focusing_zooms_to_a_group_and_draws_the_rest_faint() {
 /// Every return via sits on a drawn circle, from above and at an angle, whatever its own angle.
 #[test]
 fn the_return_vias_are_on_a_ring_drawn_round_each_barrel() {
-    use via_3d::preview3d::Focus;
-    let mut pair = ViaConfig::from_preset(via_3d::ViaPreset::FourLayerToInnerDifferential);
+    use via_design::preview3d::Focus;
+    let mut pair = ViaConfig::from_preset(via_design::ViaPreset::FourLayerToInnerDifferential);
     pair.return_vias.angles = RingAngles::Explicit(vec![100.0]);
     for (config, rings) in [(ViaConfig::through_hole_4layer_default(), 1), (pair, 2)] {
         let mut h = harness(None, config, PreviewView::Top);
@@ -372,7 +372,7 @@ fn the_return_vias_are_on_a_ring_drawn_round_each_barrel() {
                 assert_eq!((size.x / size.y - 1.0).abs() < 0.02, round, "{size:?} from {view:?}");
             }
             let preview = w.preview().unwrap();
-            let is_ring = |d: &&via_3d::PreviewDimension| d.dimension == via_3d::Dimension::RingDiameter;
+            let is_ring = |d: &&via_design::PreviewDimension| d.dimension == via_design::Dimension::RingDiameter;
             let z = preview.dimensions.iter().find(is_ring).unwrap().from.z;
             for (x, y) in h.state().config.return_via_positions() {
                 let via = w.project(Vector3::new(x, y, z)).unwrap();
@@ -401,7 +401,7 @@ fn a_focus_shows_only_its_own_dimensions_and_labels() {
         h.run();
         h.state().widget.drawn_labels().to_vec()
     };
-    use via_3d::preview3d::Focus;
+    use via_design::preview3d::Focus;
     let all = shows(&mut h, Focus::All);
     for s in ["2Rb", "W0", "Pf", "P1"] {
         assert!(all.iter().any(|l| l == s), "{s} in {all:?}");
@@ -419,8 +419,8 @@ fn a_focus_shows_only_its_own_dimensions_and_labels() {
 
 #[test]
 fn editing_a_parameter_shows_just_that_and_then_the_view_comes_back() {
-    use via_3d::preview3d::Editing as E;
-    let config = ViaConfig::from_preset(via_3d::ViaPreset::FourLayerToInnerDifferential);
+    use via_design::preview3d::Editing as E;
+    let config = ViaConfig::from_preset(via_design::ViaPreset::FourLayerToInnerDifferential);
     let mut h = harness(None, config, PreviewView::Iso);
     let own = h.state().widget.camera;
     let before = h.state().widget.drawn_labels().to_vec();
