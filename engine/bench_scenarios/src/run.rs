@@ -217,7 +217,7 @@ fn run_once(
     profile: bool,
     profile_build: bool,
 ) -> Result<OnceResult, String> {
-    let _ = ctx.poll_once();
+    ctx.poll_once();
     mem_track::reset_peaks();
     let before_cpu = mem_track::snapshot();
     // Exclude profiler/tracking scopes (such as earlier reps' ProfileBatches kept by

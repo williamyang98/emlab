@@ -197,6 +197,7 @@ impl ProfileHistory {
             clocks: self.clocks.values().cloned().collect(),
             dropped: self.dropped,
             sessions: Vec::new(),
+            memory_samples: Vec::new(),
         }
     }
 }

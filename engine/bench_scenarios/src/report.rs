@@ -900,7 +900,7 @@ fn cpu_tree_block(out: &mut String, p: &Value, title: &str) {
     let _ = writeln!(out, "```");
 }
 
-fn holder_key<'a>(r: &'a Value) -> (&'a str, &'a str, &'a str, &'a str) {
+fn holder_key(r: &Value) -> (&str, &str, &str, &str) {
     let kind = r["kind"].as_str().unwrap_or("");
     let scope = r["scope"].as_str().unwrap_or("");
     let loc = r["location"].as_str().unwrap_or("");

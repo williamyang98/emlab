@@ -339,7 +339,7 @@ impl ReadbackDecoder for StreamFrameDecoder {
 }
 
 /// Encodes a pooled GPU-to-CPU extraction of any [`StreamChannelSpec`] from a borrowed
-/// [`FieldSliceRef`] directly onto `stream`.
+/// [`crate::grid::FieldSliceRef`] directly onto `stream`.
 pub fn encode_read_slice(
     stream: &GpuStream,
     kernel: &KernelExtractSubvolume,
