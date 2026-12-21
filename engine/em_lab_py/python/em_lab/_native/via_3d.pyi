@@ -269,6 +269,7 @@ class ViaConfig:
         barrel_radius_m: float = ...,
         pad_diameter_m: float = ...,
         antipad_radius_m: float = ...,
+        exit_antipad_radius_m: float | None = ...,
         entry_layer: int = ...,
         exit_layer: int = ...,
         drill: tuple[int, int] | None = ...,
@@ -313,7 +314,7 @@ class ViaConfig:
         - `resolution_m` is the cell size around the via. The default of 0.05 mm puts 8 cells
           across the default barrel; 0.1 mm is much faster and still within about 10%.
         - `duration_s` has to be long enough for the reflections to die down: see
-          `ViaResults.tail_pct_of_peak`.
+          `Via3dResults.tail_pct_of_peak`.
         """
     def replace(
         self,
@@ -324,6 +325,7 @@ class ViaConfig:
         barrel_radius_m: float = ...,
         pad_diameter_m: float = ...,
         antipad_radius_m: float = ...,
+        exit_antipad_radius_m: float | None = ...,
         entry_layer: int = ...,
         exit_layer: int = ...,
         drill: tuple[int, int] | None = ...,
@@ -396,6 +398,8 @@ class ViaConfig:
     def pad_diameter_m(self) -> float: ...
     @property
     def antipad_radius_m(self) -> float: ...
+    @property
+    def exit_antipad_radius_m(self) -> float | None: ...
     @property
     def entry_layer(self) -> int:
         """Copper layer of the entry trace (port 1), counted from 0 at the top."""
@@ -500,6 +504,8 @@ class ViaConfig:
     def core_analytics(self) -> CoaxAnalytics | DiffCoaxAnalytics | None:
         """The via between the inner planes as a long line, from a 2D boundary-element solution, or
         `None` for a single via that crosses fewer than two planes."""
+    def param_bounds(self, param: str) -> tuple[float, float]:
+        """Valid `(lo, hi)` search bounds (metres) for a geometric parameter on this config."""
     def tdr_path(self) -> list[TdrSection]:
         """The path from port 1 to port 2, with the feeds' velocities from the 2D solve (see
         `feed_solution`), for `em_lab.rf_math.tdr_profile`. Every via has five sections: the entry
@@ -515,7 +521,7 @@ class ViaConfig:
     def __eq__(self, other: object, /) -> bool: ...
 
 
-class ViaSimulation:
+class Via3dSimulation:
     """A `ViaConfig` on the GPU. Call `run`, or `step` it yourself, also through `simulation`, and
     read `results`.
 
@@ -531,7 +537,7 @@ class ViaSimulation:
         *,
         scene: ContinuousScene | None = None,
         mesher: Mesher | None = None,
-    ) -> ViaSimulation:
+    ) -> Via3dSimulation:
         """Meshes the design and bakes it onto `stream`. `scene` and `mesher` are as in
         `simulate`. Releases the GIL."""
     @property
@@ -568,14 +574,14 @@ class ViaSimulation:
         on each of `probes`, or poll `results().complete` at the end of the run."""
     def reset(self) -> None:
         """Clears the fields and probe histories, ready for step 0."""
-    def results(self) -> ViaResults:
+    def results(self) -> Via3dResults:
         """The results so far, from the samples that have been read back. Does not wait."""
-    def run(self) -> ViaResults:
+    def run(self) -> Via3dResults:
         """Runs the remaining steps, waits for every sample and returns the results. Releases the
         GIL."""
 
 
-class ViaResults:
+class Via3dResults:
     """What the ports and the probes in the via's core measured. Voltages, currents and impedances
     are differential for a pair. Fields that need the whole run are `None` until it is
     `complete`."""
@@ -639,7 +645,7 @@ def simulate(
     *,
     scene: ContinuousScene | None = None,
     mesher: Mesher | None = None,
-) -> ViaResults:
+) -> Via3dResults:
     """Meshes, bakes and runs a via. Releases the GIL.
 
     Pass `scene` to simulate your own version of `config.build()`, with shapes added or carved away.

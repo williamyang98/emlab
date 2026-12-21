@@ -38,7 +38,7 @@ from em_lab.via_3d import (
     ReturnViaRing,
     StitchingFence,
     ViaConfig,
-    ViaSimulation,
+    Via3dSimulation,
 )
 
 MM = 1e-3
@@ -395,7 +395,7 @@ def test_via_feeds_are_solved_in_2d() -> None:
 
 def test_via_run_returns_tdr_core_impedance_and_sparams(context: gpu.GpuContext) -> None:
     via = coarse_via()
-    run = ViaSimulation(context.stream(), via)
+    run = Via3dSimulation(context.stream(), via)
     run.step(64)
     assert (run.results().tdr, run.results().s11, run.results().complete) == (None, None, False)
     results = run.run()

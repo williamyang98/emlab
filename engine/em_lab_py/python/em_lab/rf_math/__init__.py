@@ -1,5 +1,8 @@
 """Analytical RF and antenna formulas, pulses, port spectra, TDR and S-parameters. Needs no GPU."""
 
+import numpy as np
+from numpy.typing import ArrayLike, NDArray
+
 from .._native.rf_math import (
     C0_SI,
     EPSILON_0_SI,
@@ -42,6 +45,12 @@ from .._native.rf_math import (
     tdr_step_impedance,
 )
 from .waveforms import gaussian_pulse, modulated_gaussian, sine_wave
+
+
+def to_db(x: ArrayLike, *, floor: float = 1e-12) -> NDArray[np.float64]:
+    """Magnitude in decibels: ``20 * log10(max(|x|, floor))`` for real or complex arrays."""
+    return 20.0 * np.log10(np.maximum(np.abs(np.asarray(x)), floor))
+
 
 __all__ = [
     "C0_SI",
@@ -86,4 +95,5 @@ __all__ = [
     "stripline_cohn",
     "tdr_profile",
     "tdr_step_impedance",
+    "to_db",
 ]

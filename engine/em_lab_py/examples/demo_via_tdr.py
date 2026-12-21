@@ -20,15 +20,15 @@ import time
 import numpy as np
 
 from em_lab import gpu
-from em_lab.rf_math import TdrProfile
+from em_lab.rf_math import TdrProfile, to_db
 from em_lab.via_25d import CoaxAnalytics
-from em_lab.via_3d import ViaConfig, ViaResults, ViaSimulation
+from em_lab.via_3d import Via3dResults, Via3dSimulation, ViaConfig
 
 MM = 1e-3
 
 
-def run(context: gpu.GpuContext, name: str, config: ViaConfig) -> ViaResults:
-    sim = ViaSimulation(context.stream(), config)
+def run(context: gpu.GpuContext, name: str, config: ViaConfig) -> Via3dResults:
+    sim = Via3dSimulation(context.stream(), config)
     nx, ny, nz = sim.simulation.size
     print(f"\n{name}: {nx} x {ny} x {nz} cells, {sim.total_steps} steps")
     start = time.perf_counter()
@@ -41,7 +41,7 @@ def run(context: gpu.GpuContext, name: str, config: ViaConfig) -> ViaResults:
     return results
 
 
-def report(results: ViaResults) -> TdrProfile:
+def report(results: Via3dResults) -> TdrProfile:
     tdr = results.tdr
     assert tdr is not None and results.freqs_hz is not None and results.s11 is not None
     print("  section               length    round trip      min    mean     max")
@@ -51,7 +51,7 @@ def report(results: ViaResults) -> TdrProfile:
             f"{(r.end_s - r.start_s) * 1e12:10.1f} ps"
             f"{r.min_ohms:10.1f}{r.mean_ohms:8.1f}{r.max_ohms:8.1f} ohm"
         )
-    s11_db = 20 * np.log10(np.abs(results.s11))
+    s11_db = to_db(results.s11)
     print(f"  worst |S11| below 10 GHz: {s11_db[results.freqs_hz < 10e9].max():.1f} dB")
     print(f"  ringing left at the end: {results.tail_pct_of_peak:.2f}% of the peak")
     return tdr

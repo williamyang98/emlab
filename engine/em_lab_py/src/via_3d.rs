@@ -4,10 +4,11 @@
 use num_complex::Complex64;
 use numpy::{IntoPyArray, PyArray1};
 use pyo3::{exceptions::PyTypeError, prelude::*, types::PyDict};
+use rf_math::SearchDesign as _;
 use via_3d::{
     Backdrill, BoardSide, CoplanarPour, FeedEnd, FenceMeshing, FencePitch, GroundViaSpec,
-    ReturnViaRing, RingAngles, StitchingFence, TraceWidth, ViaConfig, ViaProbeSet, ViaResults,
-    ViaPreset, ViaShape, ViaSimulation, ViaSpan, ViaTopology,
+    ReturnViaRing, RingAngles, StitchingFence, TraceWidth, ViaConfig, ViaPreset, ViaProbeSet,
+    ViaResults, ViaSearchParam, ViaShape, ViaSimulation, ViaSpan, ViaTopology,
 };
 
 use crate::{
@@ -597,6 +598,7 @@ fn changed(
             "barrel_radius_m" => c.barrel_radius_m = value.extract()?,
             "pad_diameter_m" => c.pad_diameter_m = value.extract()?,
             "antipad_radius_m" => c.antipad_radius_m = value.extract()?,
+            "exit_antipad_radius_m" => c.exit_antipad_radius_m = value.extract()?,
             "entry_layer" => c.entry_layer = value.extract()?,
             "exit_layer" => c.exit_layer = value.extract()?,
             "drill" => c.drill = span_from_py(value.extract()?),
@@ -773,6 +775,11 @@ impl PyViaConfig {
     #[getter]
     fn antipad_radius_m(&self) -> f64 {
         self.inner.antipad_radius_m
+    }
+
+    #[getter]
+    fn exit_antipad_radius_m(&self) -> Option<f64> {
+        self.inner.exit_antipad_radius_m
     }
 
     /// Copper layer of the entry trace (port 1), counted from 0 at the top.
@@ -1028,6 +1035,35 @@ impl PyViaConfig {
         analytics.transpose().map_err(value_err)
     }
 
+    /// Valid `(lo, hi)` search bounds (metres) for a geometric parameter on this config.
+    ///
+    /// Accepted names: `"ring_radius_m"`, `"antipad_radius_m"`, `"exit_antipad_radius_m"`,
+    /// `"via_pitch_m"`, `"trace_gap_m"`, `"barrel_radius_m"`, `"return_via_radius_m"`,
+    /// `"pad_diameter_m"`, `"trace_width_m"`, `"exit_trace_width_m"`.
+    fn param_bounds(&self, param: &str) -> PyResult<(f64, f64)> {
+        let p = match param {
+            "ring_radius_m" => ViaSearchParam::RingRadius,
+            "antipad_radius_m" => ViaSearchParam::AntipadRadius,
+            "exit_antipad_radius_m" => ViaSearchParam::ExitAntipadRadius,
+            "via_pitch_m" => ViaSearchParam::ViaPitch,
+            "trace_gap_m" => ViaSearchParam::TraceGap,
+            "barrel_radius_m" => ViaSearchParam::BarrelRadius,
+            "return_via_radius_m" => ViaSearchParam::ReturnViaRadius,
+            "pad_diameter_m" => ViaSearchParam::PadDiameter,
+            "trace_width_m" => ViaSearchParam::TraceWidth(FeedEnd::Entry),
+            "exit_trace_width_m" => ViaSearchParam::TraceWidth(FeedEnd::Exit),
+            _ => {
+                return Err(value_err(format!(
+                    "unknown parameter '{param}': expected one of ring_radius_m, \
+                     antipad_radius_m, exit_antipad_radius_m, via_pitch_m, trace_gap_m, \
+                     barrel_radius_m, return_via_radius_m, pad_diameter_m, trace_width_m, \
+                     exit_trace_width_m"
+                )));
+            }
+        };
+        Ok(self.inner.param_bounds(p))
+    }
+
     /// The path from port 1 to port 2, with the feeds' velocities from the 2D solve (see
     /// `feed_solution`), for `em_lab.rf_math.tdr_profile`. Every via has five sections: the entry
     /// trace, the transition over its pad or dogbone, the core down the barrel to the exit layer,
@@ -1101,7 +1137,7 @@ impl PyViaConfig {
 pulsed_simulation_class! {
     /// A `ViaConfig` on the GPU. Call `run`, or `step` it yourself, also through `simulation`,
     /// and read `results`.
-    PyViaSimulation, "ViaSimulation", "em_lab.via_3d",
+    PyViaSimulation, "Via3dSimulation", "em_lab.via_3d",
     config: PyViaConfig,
     results: PyViaResults,
     runs: ViaProbeSet,
@@ -1112,7 +1148,7 @@ type Reals = Py<PyArray1<f64>>;
 
 /// What the ports and the probes in the via's core measured. Voltages, currents and impedances are
 /// differential for a pair. Fields that need the whole run are `None` until it is `complete`.
-#[pyclass(name = "ViaResults", module = "em_lab.via_3d", frozen, get_all)]
+#[pyclass(name = "Via3dResults", module = "em_lab.via_3d", frozen, get_all)]
 pub struct PyViaResults {
     /// Whether the run is over and every sample has been read back.
     complete: bool,
@@ -1209,7 +1245,7 @@ impl PyViaResults {
         let core = self
             .core_z0_ohms
             .map_or_else(String::new, |z| format!(", core_z0_ohms={z:.2}"));
-        format!("ViaResults({progress}{core})")
+        format!("Via3dResults({progress}{core})")
     }
 }
 

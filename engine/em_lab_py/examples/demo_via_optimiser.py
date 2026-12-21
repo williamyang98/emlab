@@ -25,6 +25,7 @@ from collections.abc import Callable
 import numpy as np
 
 from em_lab import gpu, via_25d, via_3d
+from em_lab.rf_math import to_db
 from em_lab.via_25d import Via25dConfig, Via25dResults
 from em_lab.via_3d import ViaConfig
 
@@ -56,8 +57,7 @@ def custom_objective(results: Via25dResults, target_ohms: float) -> tuple[float,
     tdr_peak_err = max(abs(overall.min_ohms - target_ohms), abs(overall.max_ohms - target_ohms))
 
     in_band = (results.freqs_hz > 0.0) & (results.freqs_hz <= S11_BAND_HZ)
-    s11_mag = np.abs(results.s11[in_band])
-    worst_s11_db = float(20.0 * np.log10(max(float(s11_mag.max()), 1e-12)))
+    worst_s11_db = float(to_db(results.s11[in_band]).max())
 
     # Penalise |S11| worse than -20 dB alongside TDR ripple.
     s11_penalty = max(0.0, worst_s11_db + 20.0) * 0.5
@@ -147,15 +147,17 @@ def main() -> None:
     is_diff = base.via_pitch_m is not None
 
     print(f"Preset: {args.preset} (target {target:.0f} ohm)")
+    # Query valid geometric bounds directly from Rust's ViaConfig::param_bounds
+    param_names = ["ring_radius_m", "antipad_radius_m"]
+    x0_vals = [base.return_vias.radius_m, base.antipad_radius_m]
     if is_diff:
         assert base.via_pitch_m is not None
-        x0 = np.array([base.return_vias.radius_m, base.antipad_radius_m, base.via_pitch_m])
-        lo = np.array([0.55 * MM, 0.25 * MM, 0.65 * MM])
-        hi = np.array([2.20 * MM, 1.50 * MM, 2.20 * MM])
-    else:
-        x0 = np.array([base.return_vias.radius_m, base.antipad_radius_m])
-        lo = np.array([0.55 * MM, 0.25 * MM])
-        hi = np.array([2.20 * MM, 1.50 * MM])
+        param_names.append("via_pitch_m")
+        x0_vals.append(base.via_pitch_m)
+    bounds = [base.param_bounds(name) for name in param_names]
+    x0 = np.array(x0_vals)
+    lo = np.array([b[0] for b in bounds])
+    hi = np.array([b[1] for b in bounds])
 
     best_cfg: list[ViaConfig] = [base]
     best_score = [float("inf")]
@@ -204,7 +206,7 @@ def main() -> None:
             assert r3d.tdr is not None and r3d.tdr.overall is not None
             assert r3d.freqs_hz is not None and r3d.s11 is not None
             in_band = (r3d.freqs_hz > 0.0) & (r3d.freqs_hz <= S11_BAND_HZ)
-            s11_db = float(20.0 * np.log10(max(float(np.abs(r3d.s11[in_band]).max()), 1e-12)))
+            s11_db = float(to_db(r3d.s11[in_band]).max())
             print(
                 f"  {label:<10} TDR [{r3d.tdr.overall.min_ohms:.1f}, {r3d.tdr.overall.max_ohms:.1f}] ohm"
                 f"  worst |S11| (<15 GHz) = {s11_db:.1f} dB"
