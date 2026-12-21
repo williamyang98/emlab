@@ -1,0 +1,20 @@
+[package]
+name = "bench_render"
+version = "0.1.0"
+edition = "2024"
+description = "Headless GPU & CPU frame-time benchmark runner for 3D visualiser_ui render layers"
+
+[dependencies]
+clap = { workspace = true }
+pollster = { workspace = true }
+serde_json = { workspace = true }
+# workspace crates
+bench_common = { path = "../bench_common" }
+ec_fdtd_3d = { path = "../ec_fdtd_3d" }
+gpu_common = { path = "../gpu_common" }
+mem_track = { path = "../mem_track" }
+phased_array_3d = { path = "../phased_array_3d" }
+scope = { path = "../scope" }
+transmission_line_3d = { path = "../transmission_line_3d" }
+via_3d = { path = "../via_3d" }
+visualiser_ui = { path = "../visualiser_ui" }

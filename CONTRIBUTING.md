@@ -33,7 +33,9 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/single_ended_via_side_2d` | Design: a single-ended via from the side |
 | `engine/pcb_stackup` | The layers of a board, with presets and, with `ui`, a table editor and diagram |
 | `engine/ec_fdtd_scenarios` | The validation scenarios and their tests |
-| `engine/bench_scenarios` | Scenario benchmark runner and history tracking |
+| `engine/bench_common` | Shared benchmark run history, tagging, baseline diffing, call trees and churn helpers |
+| `engine/bench_render` | Headless GPU/CPU frame-time benchmark runner for `visualiser_ui` render layers |
+| `engine/bench_scenarios` | Scenario benchmark runner and history tracking (3D EC-FDTD and 2D electrostatic) |
 | `engine/sim_report` | Report data (metrics, plots, radiation patterns) shared by scenarios and UI |
 | `engine/visualiser_ui` | What the 3D pages share: layout, 3D scene, geometry inspector, mesher settings and shaders (`VisualiserUi`) |
 | `engine/electrostatic_2d_ui` | What the 2D pages share: layout, viewport, inspector, mesher settings and form widgets (`Workbench2dUi`) |
