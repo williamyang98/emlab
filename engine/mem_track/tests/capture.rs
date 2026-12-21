@@ -44,19 +44,26 @@ fn captured_memory_names_the_line_that_holds_it() {
         (usage[0].live_bytes, usage[0].live_allocations),
         (1 << 20, 1)
     );
+    assert!(!usage[0].stack.is_empty());
     let frame = program_frame(&usage[0]);
-    let (file, found_line) = frame.location.unwrap();
-    assert!(
-        file.replace('\\', "/")
-            .ends_with("mem_track/tests/capture.rs"),
-        "{file}"
-    );
-    assert_eq!(found_line, line);
-    assert!(
-        frame.function.contains("captured_memory_names"),
-        "{}",
-        frame.function
-    );
+    // Without debug info (default `--release`), binaries have no line tables or local symbols
+    // (on Windows MSVC, only OS frames like `BaseThreadInitThunk` resolve). Debug and `profiling`
+    // builds must resolve the exact source file, line and function name.
+    if let Some((file, found_line)) = frame.location {
+        assert!(
+            file.replace('\\', "/")
+                .ends_with("mem_track/tests/capture.rs"),
+            "{file}"
+        );
+        assert_eq!(found_line, line);
+        assert!(
+            frame.function.contains("captured_memory_names"),
+            "{}",
+            frame.function
+        );
+    } else if cfg!(debug_assertions) {
+        panic!("debug build must resolve file and line info for {frame:?}");
+    }
     assert!(
         held(before.0).is_empty(),
         "nothing was captured before it was on"
