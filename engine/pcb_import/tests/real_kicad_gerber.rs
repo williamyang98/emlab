@@ -120,6 +120,35 @@ fn lowers_and_meshes_cropped_real_kicad_board_into_3d_fdtd() {
     assert!(built_sheet.copper_op_count > 10);
     assert!(built_sheet.via_count >= 2, "expected signal + return vias in crop");
 
+    // Verify every via cylinder spans all the way between bottom and top copper planes.
+    let z_spans = board.stackup.z_spans_from_bottom();
+    let f_cu_z = {
+        let (a, b) = z_spans[board.layers[0].stackup_row];
+        0.5 * (a + b)
+    };
+    let b_cu_z = {
+        let (a, b) = z_spans[board.layers[1].stackup_row];
+        0.5 * (a + b)
+    };
+    let expected_h = (f_cu_z - b_cu_z).abs();
+    let mut checked_vias = 0usize;
+    for op in built_sheet.scene.ops() {
+        if let ec_fdtd_3d::scene::CsgOp::Add {
+            shape: ec_fdtd_3d::Shape::Cylinder { height, .. },
+            ..
+        } = op
+        {
+            assert!(
+                (*height - expected_h).abs() < 1e-6,
+                "via barrel height {:.4} mm does not span B.Cu..F.Cu ({:.4} mm)",
+                height * 1e3,
+                expected_h * 1e3
+            );
+            checked_vias += 1;
+        }
+    }
+    assert_eq!(checked_vias, built_sheet.via_count);
+
     let (discrete_sheet, _report_sheet) = Mesher::new(10e9)
         .cells_per_wavelength(10.0)
         .min_cell(0.15e-3)

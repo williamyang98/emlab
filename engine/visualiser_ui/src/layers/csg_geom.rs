@@ -295,7 +295,7 @@ impl CsgGeomLayer {
         self.materials = pack_materials(scene);
         self.bounds_min = bounds_min;
         self.bounds_max = bounds_max;
-        self.mesh = build_csg_raster_mesh(&self.ops, bounds_min, bounds_max);
+        self.mesh = build_csg_raster_mesh(scene, &self.ops, bounds_min, bounds_max);
         self.generation = self.generation.wrapping_add(1).max(1);
         self.mesh_generation = self.mesh_generation.wrapping_add(1).max(1);
         if fit_camera {

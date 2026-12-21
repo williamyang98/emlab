@@ -10,10 +10,14 @@ use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use cgmath::Vector3;
+use ec_fdtd_3d::{
+    ContinuousScene, Profile2d, Shape,
+    scene::{sheet_point_to_3d, sheet_tangential_axes},
+};
 use gpu_common::{
     bindings::{bind_gpu_buffer, layout_storage, layout_uniform},
     ndgpuarray::GpuBufferBinding,
-    primitives::Vec4f,
+    primitives::{Axis3D, Vec4f},
 };
 
 use crate::scene_pack::{
@@ -197,11 +201,176 @@ impl EmitCtx<'_> {
         idx
     }
 
+    fn push_world_vert(&mut self, position: [f32; 3], mut normal: [f32; 3]) -> u32 {
+        let idx = self.vertices.len() as u32;
+        if self.invert {
+            normal = [-normal[0], -normal[1], -normal[2]];
+        }
+        self.vertices.push(CsgVertex {
+            position,
+            normal,
+            op_index: self.op_index,
+            list_offset: self.list_offset,
+            list_count: self.list_count,
+            role: self.role,
+        });
+        idx
+    }
+
     fn push_tri(&mut self, a: u32, b: u32, c: u32) {
         if self.invert {
             self.indices.extend_from_slice(&[a, c, b]);
         } else {
             self.indices.extend_from_slice(&[a, b, c]);
+        }
+    }
+
+    /// Tessellates an exact 2D [`Profile2d`] extruded along `axis` across `[w_lo, w_hi]`.
+    fn emit_profile_2d(&mut self, profile: &Profile2d, axis: Axis3D, w_lo: f64, w_hi: f64) {
+        let to_world = |u: f64, v: f64, w: f64| -> [f32; 3] {
+            let p = sheet_point_to_3d(axis, w, u, v);
+            [p.x as f32, p.y as f32, p.z as f32]
+        };
+        let n_pos = {
+            let p = sheet_point_to_3d(axis, 1.0, 0.0, 0.0);
+            [p.x as f32, p.y as f32, p.z as f32]
+        };
+        let n_neg = [-n_pos[0], -n_pos[1], -n_pos[2]];
+        let (u_ax, v_ax) = sheet_tangential_axes(axis);
+        let flip_winding = {
+            let mut eu = Vector3::new(0.0_f64, 0.0, 0.0);
+            let mut ev = Vector3::new(0.0_f64, 0.0, 0.0);
+            let mut ew = Vector3::new(0.0_f64, 0.0, 0.0);
+            match u_ax {
+                Axis3D::X => eu.x = 1.0,
+                Axis3D::Y => eu.y = 1.0,
+                Axis3D::Z => eu.z = 1.0,
+            }
+            match v_ax {
+                Axis3D::X => ev.x = 1.0,
+                Axis3D::Y => ev.y = 1.0,
+                Axis3D::Z => ev.z = 1.0,
+            }
+            match axis {
+                Axis3D::X => ew.x = 1.0,
+                Axis3D::Y => ew.y = 1.0,
+                Axis3D::Z => ew.z = 1.0,
+            }
+            eu.cross(ev).x * ew.x + eu.cross(ev).y * ew.y + eu.cross(ev).z * ew.z < 0.0
+        };
+
+        let emit_extruded_loop = |this: &mut Self, loop_ccw: &[[f64; 2]], tris: &[[usize; 3]]| {
+            let n = loop_ccw.len();
+            if n < 3 {
+                return;
+            }
+            // Top cap (+axis)
+            let top_base = this.vertices.len() as u32;
+            for &p in loop_ccw {
+                this.push_world_vert(to_world(p[0], p[1], w_hi), n_pos);
+            }
+            for &[a, b, c] in tris {
+                if flip_winding {
+                    this.push_tri(top_base + a as u32, top_base + c as u32, top_base + b as u32);
+                } else {
+                    this.push_tri(top_base + a as u32, top_base + b as u32, top_base + c as u32);
+                }
+            }
+            // Bottom cap (-axis)
+            let bot_base = this.vertices.len() as u32;
+            for &p in loop_ccw {
+                this.push_world_vert(to_world(p[0], p[1], w_lo), n_neg);
+            }
+            for &[a, b, c] in tris {
+                if flip_winding {
+                    this.push_tri(bot_base + a as u32, bot_base + b as u32, bot_base + c as u32);
+                } else {
+                    this.push_tri(bot_base + a as u32, bot_base + c as u32, bot_base + b as u32);
+                }
+            }
+            // Side walls
+            for i in 0..n {
+                let a = loop_ccw[i];
+                let b = loop_ccw[(i + 1) % n];
+                let du = b[0] - a[0];
+                let dv = b[1] - a[1];
+                let len = du.hypot(dv);
+                if len <= 1e-12 {
+                    continue;
+                }
+                let (nu, nv) = (dv / len, -du / len);
+                let side_n = to_world(nu, nv, 0.0);
+                let v0 = this.push_world_vert(to_world(a[0], a[1], w_lo), side_n);
+                let v1 = this.push_world_vert(to_world(b[0], b[1], w_lo), side_n);
+                let v2 = this.push_world_vert(to_world(b[0], b[1], w_hi), side_n);
+                let v3 = this.push_world_vert(to_world(a[0], a[1], w_hi), side_n);
+                if flip_winding {
+                    this.push_tri(v0, v2, v1);
+                    this.push_tri(v0, v3, v2);
+                } else {
+                    this.push_tri(v0, v1, v2);
+                    this.push_tri(v0, v2, v3);
+                }
+            }
+        };
+
+        match profile {
+            Profile2d::Capsule { a, b, radius } => {
+                let r = *radius;
+                let dx = b[0] - a[0];
+                let dy = b[1] - a[1];
+                let len = dx.hypot(dy);
+                let segs = 12usize;
+                let mut ring = Vec::with_capacity(2 * (segs + 1));
+                if len <= 1e-12 {
+                    for i in 0..24 {
+                        let ang = std::f64::consts::TAU * (i as f64) / 24.0;
+                        ring.push([a[0] + r * ang.cos(), a[1] + r * ang.sin()]);
+                    }
+                } else {
+                    let base_ang = dy.atan2(dx);
+                    for i in 0..=segs {
+                        let ang = base_ang - std::f64::consts::FRAC_PI_2
+                            + std::f64::consts::PI * (i as f64 / segs as f64);
+                        ring.push([b[0] + r * ang.cos(), b[1] + r * ang.sin()]);
+                    }
+                    for i in 0..=segs {
+                        let ang = base_ang + std::f64::consts::FRAC_PI_2
+                            + std::f64::consts::PI * (i as f64 / segs as f64);
+                        ring.push([a[0] + r * ang.cos(), a[1] + r * ang.sin()]);
+                    }
+                }
+                let tris: Vec<[usize; 3]> = (1..ring.len() - 1).map(|i| [0, i, i + 1]).collect();
+                emit_extruded_loop(self, &ring, &tris);
+            }
+            Profile2d::RoundedRect {
+                center,
+                half_u,
+                half_v,
+                corner_radius,
+            } => {
+                let cr = corner_radius.clamp(0.0, half_u.min(*half_v));
+                let segs = if cr > 1e-9 { 4usize } else { 1 };
+                let corners = [
+                    (half_u - cr, half_v - cr, 0.0),
+                    (-(half_u - cr), half_v - cr, std::f64::consts::FRAC_PI_2),
+                    (-(half_u - cr), -(half_v - cr), std::f64::consts::PI),
+                    (half_u - cr, -(half_v - cr), 3.0 * std::f64::consts::FRAC_PI_2),
+                ];
+                let mut ring = Vec::with_capacity(4 * (segs + 1));
+                for (cu, cv, a0) in corners {
+                    for i in 0..=segs {
+                        let a = a0 + std::f64::consts::FRAC_PI_2 * (i as f64 / segs as f64);
+                        ring.push([center[0] + cu + cr * a.cos(), center[1] + cv + cr * a.sin()]);
+                    }
+                }
+                let tris: Vec<[usize; 3]> = (1..ring.len() - 1).map(|i| [0, i, i + 1]).collect();
+                emit_extruded_loop(self, &ring, &tris);
+            }
+            Profile2d::Polygon { vertices } => {
+                let (ring, tris) = triangulate_profile_ring(vertices);
+                emit_extruded_loop(self, &ring, &tris);
+            }
         }
     }
 
@@ -354,6 +523,7 @@ impl EmitCtx<'_> {
 
 /// Tessellates all `ops` into a single vertex/index buffer + AABB-culled `cut_lists` buffer.
 pub fn build_csg_raster_mesh(
+    scene: &ContinuousScene,
     ops: &[GpuCsgOp],
     bounds_min: Vector3<f32>,
     bounds_max: Vector3<f32>,
@@ -368,6 +538,36 @@ pub fn build_csg_raster_mesh(
     let aabbs: Vec<([f32; 3], [f32; 3])> = ops.iter().map(|op| op_world_aabb(op, sheet_half)).collect();
 
     let mut mesh = CsgRasterMesh::default();
+    let scene_ops = scene.ops();
+
+    let emit_shape = |ctx: &mut EmitCtx<'_>, idx: usize| {
+        if let Some(scene_op) = scene_ops.get(idx) {
+            // Tiny deterministic painter's-order stagger prevents coplanar Z-fighting between
+            // overlapping PCB pours, traces, and pads on the same copper layer.
+            let stagger = (idx as f64) * 1.5e-7;
+            match scene_op.shape() {
+                Shape::Extruded2d {
+                    axis,
+                    range,
+                    profile,
+                } => {
+                    ctx.emit_profile_2d(profile, *axis, range.0 - stagger, range.1 + stagger);
+                    return;
+                }
+                Shape::Sheet2d {
+                    normal,
+                    coord,
+                    profile,
+                } => {
+                    let h = f64::from(extent * 0.0005).clamp(1e-6, 12e-6) + stagger;
+                    ctx.emit_profile_2d(profile, *normal, *coord - h, *coord + h);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        ctx.emit_prim(sheet_half);
+    };
 
     for (idx, op) in ops.iter().enumerate() {
         if op.op_kind == OP_ADD {
@@ -392,7 +592,7 @@ pub fn build_csg_raster_mesh(
                 vertices: &mut mesh.vertices,
                 indices: &mut mesh.indices,
             };
-            ctx.emit_prim(sheet_half);
+            emit_shape(&mut ctx, idx);
         } else if op.op_kind == OP_SUBTRACT {
             // Collect earlier matching OP_ADD solids + later overlapping OP_SUBTRACT overrides.
             let list_offset = mesh.cut_lists.len() as u32;
@@ -426,7 +626,7 @@ pub fn build_csg_raster_mesh(
                     vertices: &mut mesh.vertices,
                     indices: &mut mesh.indices,
                 };
-                ctx.emit_prim(sheet_half);
+                emit_shape(&mut ctx, idx);
             }
 
             // 2. Outward-winding ghost cutter (only visible when OP_FLAG_HIGHLIGHT is active).
@@ -440,11 +640,175 @@ pub fn build_csg_raster_mesh(
                 vertices: &mut mesh.vertices,
                 indices: &mut mesh.indices,
             };
-            ghost_ctx.emit_prim(sheet_half);
+            emit_shape(&mut ghost_ctx, idx);
         }
     }
 
     mesh
+}
+
+/// Ear-clipping triangulator for arbitrary simple or keyhole-bridged 2D polygons.
+fn triangulate_profile_ring(raw: &[[f64; 2]]) -> (Vec<[f64; 2]>, Vec<[usize; 3]>) {
+    let mut pts: Vec<[f64; 2]> = Vec::with_capacity(raw.len());
+    for &p in raw {
+        if pts
+            .last()
+            .is_none_or(|&q| (p[0] - q[0]).hypot(p[1] - q[1]) > 1e-9)
+        {
+            pts.push(p);
+        }
+    }
+    if pts.len() >= 2
+        && (pts[0][0] - pts[pts.len() - 1][0]).hypot(pts[0][1] - pts[pts.len() - 1][1]) <= 1e-9
+    {
+        pts.pop();
+    }
+    if pts.len() < 3 {
+        return (pts, Vec::new());
+    }
+
+    let mut area2 = 0.0_f64;
+    for i in 0..pts.len() {
+        let a = pts[i];
+        let b = pts[(i + 1) % pts.len()];
+        area2 += a[0] * b[1] - b[0] * a[1];
+    }
+    if area2.abs() <= 1e-18 {
+        return (pts, Vec::new());
+    }
+    if area2 < 0.0 {
+        pts.reverse();
+    }
+
+    let dist_sq = |a: [f64; 2], b: [f64; 2]| -> f64 {
+        let dx = a[0] - b[0];
+        let dy = a[1] - b[1];
+        dx * dx + dy * dy
+    };
+    let cross = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| -> f64 {
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    };
+    let is_ear = |prev: usize,
+                  curr: usize,
+                  next: usize,
+                  ring: &[usize],
+                  pts: &[[f64; 2]],
+                  relaxed: bool|
+     -> bool {
+        let a = pts[prev];
+        let b = pts[curr];
+        let c = pts[next];
+        let area = cross(a, b, c);
+        if relaxed {
+            if area < -1e-15 {
+                return false;
+            }
+        } else if area <= 1e-16 {
+            return false;
+        }
+        let min_x = a[0].min(b[0]).min(c[0]) - 1e-12;
+        let max_x = a[0].max(b[0]).max(c[0]) + 1e-12;
+        let min_y = a[1].min(b[1]).min(c[1]) - 1e-12;
+        let max_y = a[1].max(b[1]).max(c[1]) + 1e-12;
+        for &k in ring {
+            if k == prev || k == curr || k == next {
+                continue;
+            }
+            let p = pts[k];
+            if p[0] < min_x || p[0] > max_x || p[1] < min_y || p[1] > max_y {
+                continue;
+            }
+            if dist_sq(p, a) <= 1e-18 || dist_sq(p, b) <= 1e-18 || dist_sq(p, c) <= 1e-18 {
+                continue;
+            }
+            let c1 = cross(a, b, p);
+            let c2 = cross(b, c, p);
+            let c3 = cross(c, a, p);
+            if relaxed {
+                if c1 > 1e-16 && c2 > 1e-16 && c3 > 1e-16 {
+                    return false;
+                }
+            } else if c1 >= -1e-16 && c2 >= -1e-16 && c3 >= -1e-16 {
+                return false;
+            }
+        }
+        true
+    };
+
+    let mut indices: Vec<usize> = (0..pts.len()).collect();
+    let mut tris: Vec<[usize; 3]> = Vec::with_capacity(pts.len().saturating_sub(2));
+    let mut i = 0usize;
+    let mut no_progress = 0usize;
+
+    while indices.len() > 3 {
+        let n = indices.len();
+        let pos = i % n;
+        let prev = indices[(pos + n - 1) % n];
+        let curr = indices[pos];
+        let next = indices[(pos + 1) % n];
+
+        if dist_sq(pts[prev], pts[next]) <= 1e-18 {
+            indices.remove(pos);
+            no_progress = 0;
+            i = pos.saturating_sub(1);
+            continue;
+        }
+        if is_ear(prev, curr, next, &indices, &pts, false) {
+            tris.push([prev, curr, next]);
+            indices.remove(pos);
+            no_progress = 0;
+            i = pos.saturating_sub(1);
+            continue;
+        }
+
+        i = (pos + 1) % n;
+        no_progress += 1;
+
+        if no_progress >= n {
+            let mut clipped = false;
+            for k in 0..n {
+                let p = indices[(k + n - 1) % n];
+                let c = indices[k];
+                let nx = indices[(k + 1) % n];
+                if is_ear(p, c, nx, &indices, &pts, true) {
+                    if cross(pts[p], pts[c], pts[nx]) > 1e-18 {
+                        tris.push([p, c, nx]);
+                    }
+                    indices.remove(k);
+                    i = k.saturating_sub(1);
+                    no_progress = 0;
+                    clipped = true;
+                    break;
+                }
+            }
+            if !clipped {
+                if let Some((k, p, c, nx)) = (0..n)
+                    .map(|k| {
+                        let p = indices[(k + n - 1) % n];
+                        let c = indices[k];
+                        let nx = indices[(k + 1) % n];
+                        (k, p, c, nx, cross(pts[p], pts[c], pts[nx]))
+                    })
+                    .filter(|t| t.4 >= -1e-14)
+                    .min_by(|a, b| a.4.total_cmp(&b.4))
+                    .map(|(k, p, c, nx, _)| (k, p, c, nx))
+                {
+                    if cross(pts[p], pts[c], pts[nx]) > 1e-18 {
+                        tris.push([p, c, nx]);
+                    }
+                    indices.remove(k);
+                    i = k.saturating_sub(1);
+                    no_progress = 0;
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    if indices.len() == 3 && cross(pts[indices[0]], pts[indices[1]], pts[indices[2]]) > 1e-18 {
+        tris.push([indices[0], indices[1], indices[2]]);
+    }
+    (pts, tris)
 }
 
 /// Pre-bound draw state for recording a hybrid CSG raster draw inside an active `wgpu::RenderPass`

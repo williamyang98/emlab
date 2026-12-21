@@ -194,8 +194,8 @@ impl HostedPage for PcbImportPage {
         self.set_profiler(profiler);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _render_state: Option<&eframe::egui_wgpu::RenderState>) {
-        self.ui(ui);
+    fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&eframe::egui_wgpu::RenderState>) {
+        self.ui(ui, render_state);
     }
 }
 

@@ -363,11 +363,11 @@ fn drill_z_span(
     z_spans: &[(f64, f64)],
     copper_as_sheets: bool,
 ) -> (f64, f64) {
-    let span_for = |cu_idx: usize| {
-        board
-            .layers
-            .get(cu_idx)
-            .map(|l| z_spans[l.stackup_row])
+    // `drill.start_layer` and `drill.end_layer` are stackup row indices (`0..z_spans.len()`).
+    let span_for = |row_idx: usize| {
+        z_spans
+            .get(row_idx)
+            .copied()
             .unwrap_or((0.0, board.stackup.total_thickness_m()))
     };
     let (s0, s1) = span_for(drill.start_layer);

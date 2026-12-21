@@ -6,13 +6,15 @@ use std::path::PathBuf;
 use num_complex::Complex64;
 use numpy::{IntoPyArray, PyArray1};
 use pcb_import::{
-    CrossSectionConfig, PcbBoard, SignalNets, SliceResult, TraceProfileResults, ViaJumpResult,
-    analyze_trace_differential, analyze_trace_single_ended, load_gerber_bundle, load_gerber_dir,
-    solve_cross_section,
+    BoardCrop3d, BoardFdtdPort, BoardFdtdScene, CrossSectionConfig, PcbBoard, SignalNets,
+    SliceResult, TraceProfileResults, ViaJumpResult, analyze_trace_differential,
+    analyze_trace_single_ended, build_fdtd_scene as rust_build_fdtd_scene, extract_trace_path,
+    load_gerber_bundle, load_gerber_dir, solve_cross_section,
 };
 use pyo3::{prelude::*, types::PyDict};
 
 use crate::{
+    fdtd_3d::{PyContinuousScene, PySceneId},
     fields::{class_repr, float_repr, set_fields},
     pcb_stackup::PyPcbStackup,
     rf_math::PyTdrProfile,
@@ -532,15 +534,242 @@ fn analyze_differential_pair(
     Ok(PyTraceProfileResults { inner })
 }
 
+/// Optional lumped port to place inside a cropped 3D FDTD board subsection.
+#[pyclass(name = "BoardFdtdPort", module = "em_lab.pcb_import", from_py_object)]
+#[derive(Clone)]
+pub struct PyBoardFdtdPort {
+    inner: BoardFdtdPort,
+}
+
+#[pymethods]
+impl PyBoardFdtdPort {
+    #[new]
+    #[pyo3(signature = (label, xy_m, signal_layer, reference_layer, width_m, impedance_ohms = 50.0, driven = true))]
+    fn new(
+        label: String,
+        xy_m: (f64, f64),
+        signal_layer: String,
+        reference_layer: String,
+        width_m: f64,
+        impedance_ohms: f64,
+        driven: bool,
+    ) -> Self {
+        Self {
+            inner: BoardFdtdPort {
+                label,
+                xy_m: [xy_m.0, xy_m.1],
+                signal_layer,
+                reference_layer,
+                width_m,
+                impedance_ohms,
+                driven,
+            },
+        }
+    }
+
+    #[getter]
+    fn label(&self) -> &str {
+        &self.inner.label
+    }
+
+    #[getter]
+    fn xy_m(&self) -> (f64, f64) {
+        (self.inner.xy_m[0], self.inner.xy_m[1])
+    }
+
+    #[getter]
+    fn signal_layer(&self) -> &str {
+        &self.inner.signal_layer
+    }
+
+    #[getter]
+    fn reference_layer(&self) -> &str {
+        &self.inner.reference_layer
+    }
+
+    #[getter]
+    fn width_m(&self) -> f64 {
+        self.inner.width_m
+    }
+
+    #[getter]
+    fn impedance_ohms(&self) -> f64 {
+        self.inner.impedance_ohms
+    }
+
+    #[getter]
+    fn driven(&self) -> bool {
+        self.inner.driven
+    }
+}
+
+/// Crop window and lowering options for [`build_fdtd_scene`].
+#[pyclass(name = "BoardCrop3d", module = "em_lab.pcb_import", from_py_object)]
+#[derive(Clone)]
+pub struct PyBoardCrop3d {
+    inner: BoardCrop3d,
+}
+
+#[pymethods]
+impl PyBoardCrop3d {
+    #[new]
+    #[pyo3(signature = (x_range_m, y_range_m, *, copper_as_sheets = true, include_dielectrics = true, include_solder_mask = false, ports = None))]
+    fn new(
+        x_range_m: (f64, f64),
+        y_range_m: (f64, f64),
+        copper_as_sheets: bool,
+        include_dielectrics: bool,
+        include_solder_mask: bool,
+        ports: Option<Vec<PyBoardFdtdPort>>,
+    ) -> Self {
+        Self {
+            inner: BoardCrop3d {
+                x_range_m,
+                y_range_m,
+                copper_as_sheets,
+                include_dielectrics,
+                include_solder_mask,
+                ports: ports.unwrap_or_default().into_iter().map(|p| p.inner).collect(),
+            },
+        }
+    }
+
+    /// Crop covering the full bounding box of `board`.
+    #[staticmethod]
+    fn full_board(board: &PyPcbBoard) -> PyResult<Self> {
+        let inner = BoardCrop3d::full_board(&board.inner).map_err(|e| value_err(e.to_string()))?;
+        Ok(Self { inner })
+    }
+
+    /// Crop tightly framing `net`'s extracted trace path plus `margin_m` on all sides in XY.
+    #[staticmethod]
+    #[pyo3(signature = (board, net, margin_m = 1.5e-3))]
+    fn around_net(board: &PyPcbBoard, net: &str, margin_m: f64) -> PyResult<Self> {
+        let path = extract_trace_path(&board.inner, net, None, None)
+            .map_err(|e| value_err(e.to_string()))?;
+        let inner =
+            BoardCrop3d::around_path(&path, margin_m).map_err(|e| value_err(e.to_string()))?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    fn x_range_m(&self) -> (f64, f64) {
+        self.inner.x_range_m
+    }
+
+    #[getter]
+    fn y_range_m(&self) -> (f64, f64) {
+        self.inner.y_range_m
+    }
+
+    #[getter]
+    fn copper_as_sheets(&self) -> bool {
+        self.inner.copper_as_sheets
+    }
+
+    #[setter]
+    fn set_copper_as_sheets(&mut self, value: bool) {
+        self.inner.copper_as_sheets = value;
+    }
+
+    #[getter]
+    fn include_dielectrics(&self) -> bool {
+        self.inner.include_dielectrics
+    }
+
+    #[setter]
+    fn set_include_dielectrics(&mut self, value: bool) {
+        self.inner.include_dielectrics = value;
+    }
+
+    #[getter]
+    fn include_solder_mask(&self) -> bool {
+        self.inner.include_solder_mask
+    }
+
+    #[setter]
+    fn set_include_solder_mask(&mut self, value: bool) {
+        self.inner.include_solder_mask = value;
+    }
+
+    /// Appends a lumped port to this crop configuration.
+    fn add_port(&mut self, port: &PyBoardFdtdPort) {
+        self.inner.ports.push(port.inner.clone());
+    }
+}
+
+/// Cropped 3D FDTD scene built from a `PcbBoard` and `BoardCrop3d`.
+#[pyclass(name = "BoardFdtdScene", module = "em_lab.pcb_import", frozen)]
+pub struct PyBoardFdtdScene {
+    inner: BoardFdtdScene,
+}
+
+#[pymethods]
+impl PyBoardFdtdScene {
+    /// Returns a mutable `em_lab.ec_fdtd_3d.ContinuousScene` you can add ports, probes, or
+    /// sources to before meshing with `Mesher`.
+    #[getter]
+    fn scene(&self) -> PyContinuousScene {
+        PyContinuousScene {
+            inner: self.inner.scene.clone(),
+        }
+    }
+
+    #[getter]
+    fn origin_xy_m(&self) -> (f64, f64) {
+        (self.inner.origin_xy_m[0], self.inner.origin_xy_m[1])
+    }
+
+    #[getter]
+    fn size_m(&self) -> (f64, f64, f64) {
+        (
+            self.inner.size_m[0],
+            self.inner.size_m[1],
+            self.inner.size_m[2],
+        )
+    }
+
+    #[getter]
+    fn copper_op_count(&self) -> usize {
+        self.inner.copper_op_count
+    }
+
+    #[getter]
+    fn via_count(&self) -> usize {
+        self.inner.via_count
+    }
+
+    #[getter]
+    fn port_ids(&self) -> Vec<PySceneId> {
+        self.inner
+            .port_ids
+            .iter()
+            .map(|&p| ec_fdtd_3d::SceneId::from(p).into())
+            .collect()
+    }
+}
+
+/// Lowers a cropped subsection of `board` into a 3D FDTD `ContinuousScene`.
+#[pyfunction]
+fn build_fdtd_scene(board: &PyPcbBoard, crop: &PyBoardCrop3d) -> PyResult<PyBoardFdtdScene> {
+    let inner =
+        rust_build_fdtd_scene(&board.inner, &crop.inner).map_err(|e| value_err(e.to_string()))?;
+    Ok(PyBoardFdtdScene { inner })
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyPcbBoard>()?;
     m.add_class::<PyCrossSectionConfig>()?;
     m.add_class::<PySliceResult>()?;
     m.add_class::<PyViaJumpResult>()?;
     m.add_class::<PyTraceProfileResults>()?;
+    m.add_class::<PyBoardFdtdPort>()?;
+    m.add_class::<PyBoardCrop3d>()?;
+    m.add_class::<PyBoardFdtdScene>()?;
     m.add_function(wrap_pyfunction!(slice_single, m)?)?;
     m.add_function(wrap_pyfunction!(slice_differential, m)?)?;
     m.add_function(wrap_pyfunction!(analyze_trace, m)?)?;
     m.add_function(wrap_pyfunction!(analyze_differential_pair, m)?)?;
+    m.add_function(wrap_pyfunction!(build_fdtd_scene, m)?)?;
     Ok(())
 }
