@@ -261,6 +261,38 @@ impl Camera3D {
         self.yaw = std::f32::consts::FRAC_PI_2;
         self.pitch = 0.0;
     }
+
+    /// Snaps the camera to look from a signed world axis (`±X`, `±Y`, `±Z`) towards `target`,
+    /// preserving `target` and `distance`.
+    pub fn snap_to_triad(&mut self, axis: crate::viewport_3d::TriadAxis) {
+        use crate::viewport_3d::TriadAxis;
+        match axis {
+            TriadAxis::PosX => {
+                self.yaw = std::f32::consts::FRAC_PI_2;
+                self.pitch = 0.0;
+            }
+            TriadAxis::NegX => {
+                self.yaw = -std::f32::consts::FRAC_PI_2;
+                self.pitch = 0.0;
+            }
+            TriadAxis::PosY => {
+                self.yaw = 0.0;
+                self.pitch = std::f32::consts::FRAC_PI_2;
+            }
+            TriadAxis::NegY => {
+                self.yaw = 0.0;
+                self.pitch = -std::f32::consts::FRAC_PI_2;
+            }
+            TriadAxis::PosZ => {
+                self.yaw = 0.0;
+                self.pitch = 0.0;
+            }
+            TriadAxis::NegZ => {
+                self.yaw = std::f32::consts::PI;
+                self.pitch = 0.0;
+            }
+        }
+    }
 }
 
 /// A pinhole camera in physical coordinates (metres), shared by the raymarched views, the gizmo

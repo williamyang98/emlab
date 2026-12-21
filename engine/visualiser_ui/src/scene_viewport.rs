@@ -167,6 +167,8 @@ pub struct SceneCanvas {
     pub response: egui::Response,
     /// The camera in metres for `rect`, matching the geometry layers' rays.
     pub view: Option<PhysicalView>,
+    /// True while the pointer is over the top-right clickable axis triad overlay.
+    pub triad_hovered: bool,
 }
 
 /// Interactive Photoshop-style 3D scene viewport with reorderable layers and per-layer controls.
@@ -687,6 +689,24 @@ impl SceneViewport {
             egui::Stroke::new(1.0, crate::ui::Palette::of_ui(ui).border_strong),
             egui::StrokeKind::Inside,
         );
+
+        let triad = {
+            let (_, forward, right, up) = self.composer().camera.basis();
+            crate::viewport_3d::draw_axis_triad(ui, rect, right, up, forward)
+        };
+        if let Some(axis) = triad.clicked {
+            if let Ok(mut composer) = self.composer.lock() {
+                composer.camera.snap_to_triad(axis);
+            }
+            self.camera_view = match axis {
+                crate::viewport_3d::TriadAxis::PosX => Some(CameraView::Axis(Axis3D::X)),
+                crate::viewport_3d::TriadAxis::PosY => Some(CameraView::Axis(Axis3D::Y)),
+                crate::viewport_3d::TriadAxis::PosZ => Some(CameraView::Axis(Axis3D::Z)),
+                _ => None,
+            };
+            ui.ctx().request_repaint();
+        }
+
         let aspect = rect.width() / rect.height().max(1.0);
         let view = {
             let c = self.composer();
@@ -696,6 +716,7 @@ impl SceneViewport {
             rect,
             response,
             view,
+            triad_hovered: triad.hovered,
         }
     }
 }

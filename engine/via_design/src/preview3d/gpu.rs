@@ -7,26 +7,11 @@ use std::{collections::HashMap, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
 use egui_wgpu::wgpu;
+use visualiser_ui::viewport_3d::{
+    MSAA_COLOR_FORMAT, MSAA_DEPTH_FORMAT, MSAA_SAMPLES, MsaaBlitPipeline, MsaaOffscreenTarget,
+};
 
 use super::mesh::{CpuMesh, CutPrimitive, Vertex};
-
-const OFFSCREEN: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const SAMPLES: u32 = 4;
-
-const BLIT: &str = r"
-@group(0) @binding(0) var src: texture_2d<f32>;
-@group(0) @binding(1) var smp: sampler;
-struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
-@vertex fn vs(@builtin(vertex_index) i: u32) -> Out {
-    var p = array<vec2<f32>, 3>(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
-    var o: Out;
-    o.pos = vec4(p[i], 0.0, 1.0);
-    o.uv = vec2(0.5 * (p[i].x + 1.0), 0.5 * (1.0 - p[i].y));
-    return o;
-}
-@fragment fn fs(o: Out) -> @location(0) vec4<f32> { return textureSample(src, smp, o.uv); }
-";
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
@@ -66,19 +51,11 @@ struct MeshBuffers {
     translucent: Vec<(u32, u32)>,
 }
 
-struct Target {
-    size: [u32; 2],
-    msaa: wgpu::TextureView,
-    depth: wgpu::TextureView,
-    resolved: wgpu::TextureView,
-    blit: wgpu::BindGroup,
-}
-
 struct Entry {
     globals: wgpu::Buffer,
     generation: Option<u64>,
     mesh: Option<MeshBuffers>,
-    target: Option<Target>,
+    target: Option<MsaaOffscreenTarget>,
     last: Option<FrameKey>,
     renders: u64,
 }
@@ -91,9 +68,7 @@ pub(crate) struct Renderer {
     /// Solid copper out of focus, faint.
     ghost: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
-    blit: wgpu::RenderPipeline,
-    blit_layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
+    blit: MsaaBlitPipeline,
     entries: HashMap<u64, Entry>,
 }
 
@@ -157,7 +132,7 @@ impl Renderer {
                     entry_point: Some(fragment),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format: OFFSCREEN,
+                        format: MSAA_COLOR_FORMAT,
                         blend: see_through.then_some(wgpu::BlendState::ALPHA_BLENDING),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
@@ -167,14 +142,14 @@ impl Renderer {
                     ..Default::default()
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH,
+                    format: MSAA_DEPTH_FORMAT,
                     depth_write_enabled: Some(!see_through),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
                 multisample: wgpu::MultisampleState {
-                    count: SAMPLES,
+                    count: MSAA_SAMPLES,
                     ..Default::default()
                 },
                 multiview_mask: None,
@@ -186,58 +161,7 @@ impl Renderer {
         let back_faces = pipeline("via preview back faces", Some(wgpu::Face::Front), true, "fs_main");
         let front_faces = pipeline("via preview front faces", Some(wgpu::Face::Back), true, "fs_main");
         let ghost = pipeline("via preview ghost", Some(wgpu::Face::Back), true, "fs_ghost");
-
-        let blit_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("via preview blit"),
-            source: wgpu::ShaderSource::Wgsl(BLIT.into()),
-        });
-        let blit_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("via preview blit"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-        let blit_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("via preview blit"),
-            bind_group_layouts: &[Some(&blit_layout)],
-            immediate_size: 0,
-        });
-        let blit = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("via preview blit"),
-            layout: Some(&blit_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &blit_module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &blit_module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(target_format.into())],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let blit = MsaaBlitPipeline::new(device, target_format, "via preview blit");
         Self {
             opaque,
             back_faces,
@@ -245,8 +169,6 @@ impl Renderer {
             ghost,
             layout,
             blit,
-            blit_layout,
-            sampler: device.create_sampler(&wgpu::SamplerDescriptor::default()),
             entries: HashMap::new(),
         }
     }
@@ -293,40 +215,6 @@ impl Renderer {
             translucent: mesh.translucent.iter().map(|t| (t.first_index, t.index_count)).collect(),
         }
     }
-
-    fn target(&self, device: &wgpu::Device, size: [u32; 2]) -> Target {
-        let texture = |format, samples, usage| {
-            device
-                .tracked_texture(&wgpu::TextureDescriptor {
-                    label: Some("via preview"),
-                    size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
-                    mip_level_count: 1,
-                    sample_count: samples,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
-        };
-        let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
-        let resolved = texture(OFFSCREEN, 1, attachment | wgpu::TextureUsages::TEXTURE_BINDING);
-        let blit = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("via preview blit"),
-            layout: &self.blit_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&resolved) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-            ],
-        });
-        Target {
-            size,
-            msaa: texture(OFFSCREEN, SAMPLES, attachment),
-            depth: texture(DEPTH, SAMPLES, attachment),
-            resolved,
-            blit,
-        }
-    }
 }
 
 impl egui_wgpu::CallbackTrait for Frame {
@@ -360,7 +248,7 @@ impl egui_wgpu::CallbackTrait for Frame {
                 entry.generation = Some(self.key.generation);
             }
             if entry.target.as_ref().is_none_or(|t| t.size != self.key.size) {
-                entry.target = Some(renderer.target(device, self.key.size));
+                entry.target = Some(renderer.blit.create_target(device, self.key.size, "via preview"));
             }
             queue.write_buffer(&entry.globals, 0, bytemuck::bytes_of(&self.key.globals));
             if let (Some(mesh), Some(target)) = (&entry.mesh, &entry.target) {
@@ -383,9 +271,7 @@ impl egui_wgpu::CallbackTrait for Frame {
         let Some(target) = renderer.entries.get(&self.id).and_then(|e| e.target.as_ref()) else {
             return;
         };
-        pass.set_pipeline(&renderer.blit);
-        pass.set_bind_group(0, &target.blit, &[]);
-        pass.draw(0..3, 0..1);
+        renderer.blit.blit(pass, target);
     }
 }
 
@@ -393,7 +279,7 @@ fn draw(
     renderer: &Renderer,
     encoder: &mut wgpu::CommandEncoder,
     mesh: &MeshBuffers,
-    target: &Target,
+    target: &MsaaOffscreenTarget,
     key: &FrameKey,
 ) {
     let [r, g, b, a] = key.clear.map(f64::from);

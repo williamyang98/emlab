@@ -904,7 +904,8 @@ impl GeometryInspector {
         // Rays and projections in scene coordinates.
         view.position += self.scene_offset(views.frame_origin.into());
         let rect = canvas.rect;
-        if canvas.response.clicked()
+        if !canvas.triad_hovered
+            && canvas.response.clicked()
             && let Some(pos) = canvas.response.interact_pointer_pos()
         {
             let id = self.pick_at(views, &view, rect, pos);
