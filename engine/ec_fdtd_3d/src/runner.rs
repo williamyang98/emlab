@@ -457,6 +457,15 @@ impl DiscreteScene {
 
     /// Allocates GPU grid & engine resources, uploads materials/CPML/PEC/lumped overrides, bakes
     /// equivalent-circuit coefficients (`R, C, L -> alpha, beta, phi`) onto `stream`, and returns
+    /// Exact byte size of the largest single GPU storage binding required to bake this scene.
+    ///
+    /// Callers (design pages, mesher checks, Python scripts) can compare this against
+    /// `min(limits.max_buffer_size, limits.max_storage_buffer_binding_size)` before baking.
+    pub fn max_gpu_binding_bytes(&self) -> Option<u64> {
+        Grid::max_storage_binding_bytes(self.size)
+    }
+
+    /// Validates, allocates, uploads, and bakes this [`DiscreteScene`] on the GPU, returning
     /// a live [`Simulation`] bound to `stream`, with the scene's sources, probes, ports, and
     /// far-field boxes registered (look them up by id with [`Simulation::source`],
     /// [`Simulation::probe`], [`Simulation::port`], and [`Simulation::far_field`]).
@@ -465,20 +474,20 @@ impl DiscreteScene {
         self.validate()?;
 
         let device = stream.device().clone();
-        // Pre-check largest per-field storage buffer size against WebGPU device limits so oversized
-        // grids return a clean `BufferTooLarge` error instead of panicking inside `wgpu`.
-        let max_elems = (self.size.x as u64 + 1)
-            .checked_mul(self.size.y as u64 + 1)
-            .and_then(|v| v.checked_mul(self.size.z as u64 + 1))
-            .ok_or_else(|| FdtdError::InvalidGrid("Grid element count overflowed u64".to_owned()))?;
-        let max_field_bytes = max_elems
-            .checked_mul(std::mem::size_of::<f32>() as u64)
-            .ok_or_else(|| FdtdError::InvalidGrid("Grid byte size overflowed u64".to_owned()))?;
-        let device_max = device.limits().max_buffer_size;
-        if max_field_bytes > device_max {
+        // Pre-check the largest packed storage buffer binding against both `max_buffer_size` and
+        // `max_storage_buffer_binding_size` so oversized grids return a clean `BufferTooLarge`
+        // error before allocating or binding anything (keeping the GPU device healthy).
+        let requested_bytes = self.max_gpu_binding_bytes().ok_or_else(|| {
+            FdtdError::InvalidGrid("Grid byte size overflowed u64".to_owned())
+        })?;
+        let limits = device.limits();
+        let max_bytes = limits
+            .max_buffer_size
+            .min(limits.max_storage_buffer_binding_size);
+        if requested_bytes > max_bytes {
             return Err(FdtdError::BufferTooLarge {
-                requested_bytes: max_field_bytes,
-                max_bytes: device_max,
+                requested_bytes,
+                max_bytes,
             });
         }
 

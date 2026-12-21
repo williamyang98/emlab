@@ -440,3 +440,41 @@ async fn gpu_engine_runs_within_webgpu_8_storage_buffer_limit() {
     let peak = vz.iter().copied().fold(0.0f32, |a, b| a.max(b.abs()));
     assert!(peak > 0.0);
 }
+
+#[pollster::test]
+async fn gpu_bake_returns_buffer_too_large_instead_of_panicking_when_binding_limit_exceeded() {
+    // Cap storage binding size to 256 KiB (well below max_buffer_size = 256 MiB) so a 32^3 grid's
+    // packed ~800 KiB buffer exceeds max_storage_buffer_binding_size, while a 4^3 grid fits.
+    let limits = wgpu::Limits {
+        max_storage_buffer_binding_size: 256 * 1024,
+        ..Default::default()
+    };
+    let ctx = get_test_context_with_limits(limits).await;
+
+    let too_big = DiscreteScene::new(Vector3::new(32, 32, 32));
+    let expected_bytes = too_big.max_gpu_binding_bytes().unwrap();
+    assert!(expected_bytes > 256 * 1024);
+
+    let err = too_big
+        .bake_simulation(ctx.stream(Some("oversized")))
+        .err()
+        .expect("oversized grid must return BufferTooLarge instead of panicking");
+    match err {
+        ec_fdtd_3d::FdtdError::BufferTooLarge {
+            requested_bytes,
+            max_bytes,
+        } => {
+            assert_eq!(requested_bytes, expected_bytes);
+            assert_eq!(max_bytes, 256 * 1024);
+        }
+        other => panic!("expected FdtdError::BufferTooLarge, got {other:?}"),
+    }
+
+    // The device context must remain completely usable after the rejected bake.
+    let small = DiscreteScene::new(Vector3::new(4, 4, 4));
+    let mut sim = small
+        .bake_simulation(ctx.stream(Some("small_after_err")))
+        .unwrap();
+    sim.step();
+    sim.sync().unwrap();
+}

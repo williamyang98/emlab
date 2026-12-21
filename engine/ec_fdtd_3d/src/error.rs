@@ -71,9 +71,9 @@ pub enum FdtdError {
         actual: Vec<usize>,
     },
 
-    /// Requested GPU buffer size exceeds the active device's `max_buffer_size` limit.
+    /// Requested GPU buffer or storage binding exceeds the active device's limit.
     #[error(
-        "Requested GPU buffer ({requested_bytes} bytes) exceeds device max_buffer_size ({max_bytes} bytes)"
+        "Requested GPU storage buffer ({requested_bytes} bytes) exceeds device limit ({max_bytes} bytes)"
     )]
     BufferTooLarge {
         requested_bytes: u64,

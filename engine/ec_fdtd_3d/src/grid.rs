@@ -314,6 +314,39 @@ pub struct Grid {
 }
 
 impl Grid {
+    /// Exact byte size of the largest single storage buffer binding allocated by [`Grid::new`] for
+    /// `size` (the 3-axis packed `vec2<f32>` / `CpmlPsi` buffers `bake_alpha_beta`, `psi_v`, and
+    /// `psi_i`, with 256-byte slice alignment matching [`NdGpuArray::new_packed`]).
+    ///
+    /// Returns `None` if the grid dimensions overflow `u64`.
+    pub fn max_storage_binding_bytes(size: Vector3<usize>) -> Option<u64> {
+        const PACKED_ALIGN: u64 = 256;
+        let packed_bytes = |shapes: [[usize; 3]; 3], elem_bytes: u64| -> Option<u64> {
+            let mut cursor = 0u64;
+            for shape in shapes {
+                let elems = (shape[0] as u64)
+                    .checked_mul(shape[1] as u64)?
+                    .checked_mul(shape[2] as u64)?;
+                let bytes = elems.checked_mul(elem_bytes)?.max(4);
+                let next = cursor.checked_add(bytes)?;
+                let rem = next % PACKED_ALIGN;
+                cursor = if rem == 0 {
+                    next
+                } else {
+                    next.checked_add(PACKED_ALIGN - rem)?
+                };
+            }
+            Some(cursor)
+        };
+        let edge_shapes = Axis3D::ALL.map(|axis| axis.edge_shape(size).into_ndarray_shape());
+        let face_shapes = Axis3D::ALL.map(|axis| axis.face_shape(size).into_ndarray_shape());
+        let elem_bytes = std::mem::size_of::<CpmlPsi>()
+            .max(std::mem::size_of::<[f32; 2]>()) as u64;
+        let edge_bytes = packed_bytes(edge_shapes, elem_bytes)?;
+        let face_bytes = packed_bytes(face_shapes, elem_bytes)?;
+        Some(edge_bytes.max(face_bytes))
+    }
+
     pub fn new(device: wgpu::Device, size: Vector3<usize>) -> Self {
         gpu_common::profile_scope!("Grid::new");
         let create_cell_array = |label: String| {
