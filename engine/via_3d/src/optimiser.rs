@@ -1039,7 +1039,20 @@ impl ViaOptimiser {
             let value = self.solve_core(base, i, self.spec.target_ohms * predicted / measured)?;
             Some(value / x[i] - 1.0)
         });
-        let mean_error: f64 = self.fits[origin].residual.iter().sum();
+        let res = &self.fits[origin].residual;
+        let split_antipad = self
+            .spec
+            .body
+            .iter()
+            .any(|v| v.param == ViaSearchParam::ExitAntipadRadius);
+        let half = (res.len() / 2).max(1);
+        // For split entry/exit antipads, steer each probe by its own half of the via window.
+        let slice = match var.param {
+            ViaSearchParam::AntipadRadius if split_antipad => &res[..half.min(res.len())],
+            ViaSearchParam::ExitAntipadRadius => &res[res.len().saturating_sub(half)..],
+            _ => res,
+        };
+        let mean_error: f64 = slice.iter().sum();
         // A larger pad adds capacitance; everything else here opens the via up.
         let raises_z = if var.param == ViaSearchParam::PadDiameter {
             -1.0

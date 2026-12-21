@@ -526,12 +526,24 @@ impl Via25dOptimiser {
         let x0 = self.fits[best_idx].x.clone();
         let n = self.spec.body.len();
 
+        let split_antipad = self
+            .spec
+            .body
+            .iter()
+            .any(|v| v.param == ViaSearchParam::ExitAntipadRadius);
         // 1. Finish probing any unprobed body parameter
         while self.jacobian.len() < n {
             let p_idx = self.jacobian.len();
             let var = self.spec.body[p_idx];
-            let mean_err: f64 = self.fits[best_idx].residual.iter().sum::<f64>()
-                / self.fits[best_idx].residual.len().max(1) as f64;
+            let res = &self.fits[best_idx].residual;
+            let half = (res.len() / 2).max(1);
+            // For split entry/exit antipads, steer each probe by its own half of the via window.
+            let slice = match var.param {
+                ViaSearchParam::AntipadRadius if split_antipad => &res[..half.min(res.len())],
+                ViaSearchParam::ExitAntipadRadius => &res[res.len().saturating_sub(half)..],
+                _ => res,
+            };
+            let mean_err: f64 = slice.iter().sum::<f64>() / slice.len().max(1) as f64;
             // Step in the direction that should reduce the mean error
             let raises_z = !matches!(var.param, ViaSearchParam::PadDiameter);
             let dir = if (mean_err > 0.0) == raises_z { -1.0 } else { 1.0 };

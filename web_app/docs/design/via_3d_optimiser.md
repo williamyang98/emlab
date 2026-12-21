@@ -164,10 +164,15 @@ The method is the same for every via. The kind of via decides which parameters t
 | Trace gap, instead of the widths | A pair whose two traces are the same kind of line | Off | Both traces |
 | Return ring radius | Always | On | The core |
 | Via pitch | A pair | On | The core |
-| Antipad radius | The drill passes a plane | On | The transitions |
-| Pad diameter | Always | Off: it does what the antipad does, the other way round | The transitions |
+| Antipad radius (`Ra`) | The drill passes a plane | On | Entry-side transitions (or all planes when `Ra2` is linked) |
+| Exit antipad radius (`Ra2`) | The drill passes both entry-side and exit-side planes (`has_exit_antipad`) | On when transitions are asymmetric (e.g. top-to-inner), off on symmetric boards | Exit-side transition and bottom stub |
+| Pad diameter (`Dp`) | Always | Off: real fabs use the minimum annular ring on all layers, and `Dp` opposes `Ra` | The transitions |
 
 `ViaOptimiseSpec::feed_choices` and `ViaOptimiseSpec::body_params` hold these rules. Either width can be tuned without the other, which then stays as drawn.
+
+### Why asymmetric transitions split `Ra` and `Ra2`
+
+On a symmetric board (for example top-to-bottom microstrips with equal prepregs), both transitions see the same capacitance, so a single shared `Ra` saves a probe run and avoids collinearity. On an asymmetric transition such as top microstrip to inner stripline, the inner exit pad sits between two ground planes and often has a short open stub piercing the bottom plane, giving it 2–3× the capacitance of the surface entry pad. Splitting `Ra` (entry-side planes by physical $z$-proximity) from `Ra2` (exit-side / stub planes) lets the optimiser open the exit antipad to lift the exit TDR dip without over-opening the entry side, and `plan_probe` steers each antipad probe by its own half of the via window. We intentionally stop at an entry/exit split rather than per-plane antipads: adjacent planes 0.2 mm apart are only ~3 ps apart in round-trip time and blur together under a 15–20 ps TDR edge.
 
 ### What the kind of via changes
 
