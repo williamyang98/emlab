@@ -27,6 +27,7 @@ struct VsIn {
     @location(2) color: vec4<f32>,
     @location(3) cuts: vec2<u32>,
     @location(4) kind: u32,
+    @location(5) priority: f32,
 };
 
 struct VsOut {
@@ -41,7 +42,13 @@ struct VsOut {
 @vertex
 fn vs_main(v: VsIn) -> VsOut {
     var o: VsOut;
-    o.clip = g.view_proj * vec4(v.position, 1.0);
+    var clip = g.view_proj * vec4(v.position, 1.0);
+    // Orthographic view-space depth priority (<= 1e-3 model units, ~1/18th of a copper sheet)
+    // driven by Dielectric < Pour/Plane < Trace < Pad < Via so coplanar faces never Z-fight.
+    if v.priority > 0.0 {
+        clip.z = max(clip.z - 2.0e-4 * v.priority, 0.0);
+    }
+    o.clip = clip;
     o.world = v.position;
     o.normal = v.normal;
     o.color = v.color;

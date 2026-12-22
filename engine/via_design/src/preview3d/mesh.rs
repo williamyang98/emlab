@@ -6,7 +6,7 @@ use bytemuck::{Pod, Zeroable};
 use cgmath::{InnerSpace, Quaternion, Rotation, Vector3};
 use ec_fdtd_3d::Shape;
 use gpu_common::primitives::Axis3D;
-use pcb_stackup::{DielectricAppearance, PcbTheme};
+use pcb_stackup::{DielectricAppearance, PcbRole, PcbTheme};
 
 use crate::preview::{Features, Part, Step, ViaPreview};
 
@@ -28,6 +28,9 @@ pub struct Vertex {
     /// [`Features`]) in the next; and above them the index of its layer in the stackup plus one,
     /// or 0 when it isn't on just one.
     pub class: u32,
+    /// Normalised view-space depth priority in `[0, 1]` (`Dielectric < Pour < Trace < Pad < Via`)
+    /// so coplanar faces and sidewalls never Z-fight in `preview.wgsl`.
+    pub priority: f32,
 }
 
 /// What sets a solid's opacity: solid copper is always opaque, the rest take the widget's
@@ -217,6 +220,18 @@ pub fn build_mesh_with_theme(preview: &ViaPreview, theme: PcbTheme) -> CpuMesh {
             diel_stripe += 1;
         }
         let color = part_color_with_theme(&solid.part, cu_ord, stripe, theme);
+        let tie = (i as f32) / (preview.solids.len().max(1) as f32);
+        let pcb_role = match solid.part {
+            Part::Dielectric { .. } => PcbRole::Dielectric,
+            Part::Plane { .. } | Part::Pour { .. } => PcbRole::Pour,
+            Part::Trace { .. } => PcbRole::Trace,
+            Part::Pad { .. } => PcbRole::Pad,
+            Part::Barrel | Part::Stub { .. } | Part::ReturnVia { .. } | Part::FenceVia { .. } => {
+                PcbRole::Via
+            }
+            _ => PcbRole::Other,
+        };
+        let priority = pcb_role.depth_priority(tie);
         let class = Class::of(&solid.part);
         let bit = solid.part.features().bit().unwrap_or(0);
         let layer = solid.part.layer().map_or(0, |l| l as u32 + 1);
@@ -228,6 +243,7 @@ pub fn build_mesh_with_theme(preview: &ViaPreview, theme: PcbTheme) -> CpuMesh {
         add_shape(&mut mesh, &mut indices, &solid.shape, sheet, color, cuts);
         for v in &mut mesh.vertices[first_vertex..] {
             v.class = class as u32 | bit << 8 | layer << 16;
+            v.priority = priority;
             let b = mesh.feature_bounds[bit as usize].get_or_insert([v.position; 2]);
             for k in 0..3 {
                 b[0][k] = b[0][k].min(v.position[k]);
@@ -388,6 +404,7 @@ fn add_quad(
             color,
             cuts,
             class: 0,
+            priority: 0.0,
         });
     }
     indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -420,6 +437,7 @@ fn add_cylinder(
                 color,
                 cuts,
                 class: 0,
+                priority: 0.0,
             });
         }
         indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -434,6 +452,7 @@ fn add_cylinder(
                     color,
                     cuts,
                     class: 0,
+                    priority: 0.0,
                 });
             }
             if flip {

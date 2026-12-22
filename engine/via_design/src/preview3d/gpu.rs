@@ -114,7 +114,7 @@ impl Renderer {
             array_stride: std::mem::size_of::<Vertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![
-                0 => Float32x3, 1 => Float32x3, 2 => Unorm8x4, 3 => Uint32x2, 4 => Uint32
+                0 => Float32x3, 1 => Float32x3, 2 => Unorm8x4, 3 => Uint32x2, 4 => Uint32, 5 => Float32
             ],
         };
         let pipeline = |label, cull: Option<wgpu::Face>, see_through: bool, fragment: &str| {
@@ -146,7 +146,15 @@ impl Renderer {
                     depth_write_enabled: Some(!see_through),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: Default::default(),
-                    bias: Default::default(),
+                    bias: if see_through {
+                        wgpu::DepthBiasState {
+                            constant: 2,
+                            slope_scale: 1.0,
+                            clamp: 0.0,
+                        }
+                    } else {
+                        Default::default()
+                    },
                 }),
                 multisample: wgpu::MultisampleState {
                     count: MSAA_SAMPLES,
