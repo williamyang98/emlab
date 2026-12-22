@@ -28,7 +28,7 @@ use cgmath::{InnerSpace, Matrix4, Point3, SquareMatrix as _, Vector3, Vector4};
 use egui::{
     Align, Align2, Color32, FontId, Layout, Pos2, Rect, Sense, Shape, Stroke, Ui, UiBuilder, Vec2, pos2, vec2,
 };
-use pcb_stackup::LengthUnit;
+use pcb_stackup::{LengthUnit, PcbTheme};
 use visualiser_ui::ui::{icon_text, icons};
 
 use crate::{
@@ -39,7 +39,7 @@ use crate::{
 
 use self::{
     gpu::{Frame, FrameKey, Globals, Renderer},
-    mesh::{CpuMesh, build_mesh},
+    mesh::{CpuMesh, build_mesh_with_theme},
     spotlight::{Glide, Shown},
 };
 pub use self::spotlight::Editing;
@@ -303,6 +303,8 @@ pub struct Via3dPreview {
     fitted: bool,
     /// Whether it has its buttons along the top (and keeps the picture clear of them).
     controls: bool,
+    /// Active shared PCB colour theme used when building the preview mesh.
+    pcb_theme: PcbTheme,
 }
 
 impl Default for Via3dPreview {
@@ -331,6 +333,7 @@ impl Via3dPreview {
             focus: Focus::All,
             fitted: true,
             controls: true,
+            pcb_theme: PcbTheme::default(),
         }
     }
 
@@ -375,7 +378,7 @@ impl Via3dPreview {
             return;
         }
         self.drawn = config.preview(self.stretch).map(|preview| {
-            let mesh = Arc::new(build_mesh(&preview));
+            let mesh = Arc::new(build_mesh_with_theme(&preview, self.pcb_theme));
             let ring = ring_tops(config, &preview);
             Drawn { preview, mesh, ring, barrels: config.barrel_centres() }
         });
@@ -491,6 +494,14 @@ impl Via3dPreview {
         unit: LengthUnit,
         mut config: Option<&mut ViaConfig>,
     ) -> (egui::Response, bool) {
+        let theme = pcb_stackup::ui::active_pcb_theme(ui.ctx());
+        if self.pcb_theme != theme {
+            self.pcb_theme = theme;
+            if let Ok(drawn) = &mut self.drawn {
+                drawn.mesh = Arc::new(build_mesh_with_theme(&drawn.preview, theme));
+                self.generation += 1;
+            }
+        }
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         let mut changed = false;
 

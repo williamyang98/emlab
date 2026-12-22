@@ -92,6 +92,7 @@ pub struct BoardPreview3d {
     pub camera: OrbitCamera3d,
     pub z_scale: f64,
     pub dielectric_alpha: f32,
+    last_theme: pcb_stackup::PcbTheme,
     mesh_gen: u64,
     mesh: Arc<BoardMesh3d>,
     dirty: bool,
@@ -110,6 +111,7 @@ impl BoardPreview3d {
             camera: OrbitCamera3d::default(),
             z_scale: 4.0,
             dielectric_alpha: 1.0,
+            last_theme: pcb_stackup::PcbTheme::default(),
             mesh_gen: 1,
             mesh: Arc::new(BoardMesh3d::default()),
             dirty: true,
@@ -151,8 +153,9 @@ impl BoardPreview3d {
         poly_cache: &[Vec<Option<CachedPolygon>>],
         opts: &Mesh3dOptions<'_>,
     ) -> Preview3dFrame {
-        if self.dirty {
+        if self.dirty || self.last_theme != opts.theme {
             self.mesh = Arc::new(build_board_mesh_3d(board, poly_cache, opts));
+            self.last_theme = opts.theme;
             self.mesh_gen = self.mesh_gen.wrapping_add(1);
             self.dirty = false;
         }

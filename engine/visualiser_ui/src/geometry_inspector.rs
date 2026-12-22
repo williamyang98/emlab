@@ -2290,6 +2290,7 @@ impl GeometryInspector {
     /// The panel: grid summary, layer toggles, display and cutaway controls, the painter's list,
     /// and the inspector sections.
     pub fn ui(&mut self, ui: &mut egui::Ui, composer: &mut SceneComposer) {
+        self.set_pcb_theme(pcb_stackup::ui::active_pcb_theme(ui.ctx()));
         self.poll_circuit(ui.ctx());
         if self.geometry.is_none() {
             ui.label(

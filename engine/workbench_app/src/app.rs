@@ -359,6 +359,8 @@ impl eframe::App for WorkbenchApp {
                         },
                         |ui| {
                             // On the web the Vue header owns the theme choice and posts it in.
+                            pcb_stackup::ui::pcb_theme_picker(ui);
+                            ui.add_space(4.0);
                             visualiser_ui::ui::theme_picker(ui);
                         },
                     );

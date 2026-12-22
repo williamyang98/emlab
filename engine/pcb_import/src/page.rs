@@ -1226,7 +1226,8 @@ impl PcbImportPage {
                         self.preview3d.invalidate();
                     }
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                    ui.painter().rect_filled(rect, 2.0, layer_color(idx));
+                    let theme = pcb_stackup::ui::active_pcb_theme(ui.ctx());
+                    ui.painter().rect_filled(rect, 2.0, layer_color(theme, idx));
                     ui.strong(&layer.name);
                     ui.weak(format!("{n_traces}t · {n_pads}p · {n_pours}z"));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1941,6 +1942,7 @@ impl PcbImportPage {
                 highlighted_net: self.highlighted_net.as_deref(),
                 z_scale: self.preview3d.z_scale,
                 dielectric_alpha: self.preview3d.dielectric_alpha,
+                theme: pcb_stackup::ui::active_pcb_theme(ui.ctx()),
             };
             let frame = self.preview3d.ui(
                 ui,
@@ -2097,12 +2099,13 @@ impl PcbImportPage {
         };
 
         let dim_non_highlighted = self.highlighted_net.is_some();
+        let pcb_theme = pcb_stackup::ui::active_pcb_theme(ui.ctx());
 
         for idx in layer_order {
             if !self.layer_visible.get(idx).copied().unwrap_or(true) {
                 continue;
             }
-            let base = layer_color(idx);
+            let base = layer_color(pcb_theme, idx);
             for (f_idx, feat) in self.board.layers[idx].features.iter().enumerate() {
                 let is_highlighted = self
                     .highlighted_net
@@ -2798,16 +2801,8 @@ fn describe_shape_dims(shape: &CopperShape) -> String {
     }
 }
 
-fn layer_color(idx: usize) -> Color32 {
-    const PALETTE: [Color32; 6] = [
-        Color32::from_rgb(220, 75, 70),  // F.Cu (red)
-        Color32::from_rgb(70, 150, 230), // In1 / B.Cu (blue)
-        Color32::from_rgb(75, 185, 115), // In2 (green)
-        Color32::from_rgb(215, 155, 55), // In3 / B.Cu (amber)
-        Color32::from_rgb(170, 105, 220),
-        Color32::from_rgb(70, 190, 195),
-    ];
-    PALETTE[idx % PALETTE.len()]
+fn layer_color(theme: pcb_stackup::PcbTheme, idx: usize) -> Color32 {
+    pcb_stackup::ui::rgb_to_color32(theme.palette().copper_layer_rgb(idx))
 }
 
 fn impedance_color(z: f64, target: f64) -> Color32 {

@@ -6,6 +6,7 @@ use bytemuck::{Pod, Zeroable};
 use cgmath::{InnerSpace, Quaternion, Rotation, Vector3};
 use ec_fdtd_3d::Shape;
 use gpu_common::primitives::Axis3D;
+use pcb_stackup::{DielectricAppearance, PcbTheme};
 
 use crate::preview::{Features, Part, Step, ViaPreview};
 
@@ -96,28 +97,68 @@ impl CpuMesh {
     }
 }
 
-/// The colour of a part. The opacity of the see-through classes is the widget's to set.
-pub fn part_color(part: &Part) -> [u8; 4] {
+fn rgb_to_u8(rgb: [f32; 3]) -> [u8; 4] {
+    [
+        (rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+        255,
+    ]
+}
+
+/// The colour of a part under `theme`. The opacity of the see-through classes is the widget's to
+/// set.
+pub fn part_color_with_theme(
+    part: &Part,
+    cu_ord: usize,
+    diel_stripe: usize,
+    theme: PcbTheme,
+) -> [u8; 4] {
+    let pal = theme.palette();
     match part {
-        Part::Dielectric { solder_mask: false, .. } => [96, 150, 64, 255],
-        Part::Dielectric { solder_mask: true, .. } => [36, 110, 70, 255],
-        Part::Plane { .. } => [196, 128, 52, 255],
-        Part::Pour { .. } => [178, 116, 48, 255],
-        Part::Trace { .. } => [244, 186, 86, 255],
-        Part::Pad { functional: true, .. } => [236, 172, 72, 255],
-        Part::Pad { functional: false, .. } => [168, 132, 96, 255],
-        Part::Barrel => [232, 162, 60, 255],
+        Part::Dielectric { solder_mask: false, .. } => {
+            let app = if diel_stripe.is_multiple_of(2) {
+                DielectricAppearance::Core
+            } else {
+                DielectricAppearance::Inner
+            };
+            let c = pal.dielectric_rgba(app);
+            rgb_to_u8([c[0], c[1], c[2]])
+        }
+        Part::Dielectric { solder_mask: true, .. } => {
+            let c = pal.dielectric_rgba(DielectricAppearance::SolderMask);
+            rgb_to_u8([c[0], c[1], c[2]])
+        }
+        Part::Plane { .. } | Part::Pour { .. } => rgb_to_u8(pal.copper_rgb(cu_ord, true)),
+        Part::Trace { .. } | Part::Pad { functional: true, .. } => {
+            rgb_to_u8(pal.copper_rgb(cu_ord, false))
+        }
+        Part::Pad { functional: false, .. } => {
+            let c = pal.copper_rgb(cu_ord, true);
+            rgb_to_u8([c[0] * 0.88, c[1] * 0.88, c[2] * 0.88])
+        }
+        Part::Barrel | Part::ReturnVia { problem: None, .. } | Part::FenceVia { .. } => {
+            rgb_to_u8(pal.via_gold)
+        }
         Part::Stub { .. } => [222, 76, 62, 255],
-        Part::ReturnVia { problem: None, .. } => [206, 140, 56, 255],
         Part::ReturnVia { problem: Some(_), .. } => [238, 48, 48, 255],
-        Part::FenceVia { .. } => [150, 112, 70, 255],
         Part::Other(_) => [160, 160, 160, 255],
         Part::Antipad { .. } | Part::PourClearance { .. } | Part::Backdrill { .. } => [0, 0, 0, 0],
     }
 }
 
-/// Builds the mesh of `preview`.
+/// The colour of a part under the default [`PcbTheme`].
+pub fn part_color(part: &Part) -> [u8; 4] {
+    part_color_with_theme(part, part.layer().unwrap_or(0), 0, PcbTheme::default())
+}
+
+/// Builds the mesh of `preview` using the default [`PcbTheme`].
 pub fn build_mesh(preview: &ViaPreview) -> CpuMesh {
+    build_mesh_with_theme(preview, PcbTheme::default())
+}
+
+/// Builds the mesh of `preview` coloured with `theme`.
+pub fn build_mesh_with_theme(preview: &ViaPreview, theme: PcbTheme) -> CpuMesh {
     let b = &preview.bounds;
     let centre = 0.5 * (b.min + b.max);
     let sheet = SHEET_SHARE * (b.max.z - b.min.z).max(1e-9);
@@ -146,11 +187,36 @@ pub fn build_mesh(preview: &ViaPreview) -> CpuMesh {
         }
     }
 
+    // Map stackup copper layer indices to 0-based copper ordinals (0 = top copper, 1 = next, ...).
+    let mut copper_layers: Vec<usize> = preview
+        .solids
+        .iter()
+        .filter_map(|s| match s.part {
+            Part::Plane { layer }
+            | Part::Pour { layer }
+            | Part::Trace { layer, .. }
+            | Part::Pad { layer, .. } => Some(layer),
+            _ => None,
+        })
+        .collect();
+    copper_layers.sort_unstable();
+    copper_layers.dedup();
+
     let mut opaque = Vec::new();
     let mut translucent = Vec::new();
+    let mut diel_stripe = 0usize;
     for (i, solid) in preview.solids.iter().enumerate() {
         let Step::Add { .. } = solid.step else { continue };
-        let color = part_color(&solid.part);
+        let cu_ord = solid
+            .part
+            .layer()
+            .and_then(|l| copper_layers.binary_search(&l).ok())
+            .unwrap_or(0);
+        let stripe = diel_stripe;
+        if matches!(solid.part, Part::Dielectric { solder_mask: false, .. }) {
+            diel_stripe += 1;
+        }
+        let color = part_color_with_theme(&solid.part, cu_ord, stripe, theme);
         let class = Class::of(&solid.part);
         let bit = solid.part.features().bit().unwrap_or(0);
         let layer = solid.part.layer().map_or(0, |l| l as u32 + 1);

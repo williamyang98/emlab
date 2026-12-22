@@ -12,6 +12,7 @@ use crate::model::{
     CopperContent, CopperWeight, DielectricKind, DielectricPreset,
     LengthUnit, PcbStackup, StackupLayer, StackupLayerKind,
 };
+use crate::palette::{DielectricAppearance, PcbTheme};
 
 /// Canonical PCB material colour palette shared by all 2D/3D schematics and stackup layer-row
 /// accent bars (`transmission_line_2d`, `transmission_line_3d`, `via_25d`, `via_3d`, and future
@@ -83,6 +84,63 @@ impl PcbMaterialPalette {
     #[inline]
     pub fn of_ui(ui: &egui::Ui) -> &'static Self {
         Self::of(ui.visuals().dark_mode)
+    }
+}
+
+const GLOBAL_PCB_THEME_ID: &str = "global_pcb_theme";
+
+/// Returns the active global [`PcbTheme`] stored in `ctx` (defaults to [`PcbTheme::KiCad`]).
+pub fn active_pcb_theme(ctx: &egui::Context) -> PcbTheme {
+    ctx.data(|d| {
+        d.get_temp::<PcbTheme>(egui::Id::unique(GLOBAL_PCB_THEME_ID))
+            .unwrap_or_default()
+    })
+}
+
+/// Sets the active global [`PcbTheme`] stored in `ctx` so every PCB viewer updates live.
+pub fn set_active_pcb_theme(ctx: &egui::Context, theme: PcbTheme) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(GLOBAL_PCB_THEME_ID), theme));
+}
+
+/// Converts a linear/display RGB `[f32; 3]` in `[0, 1]` to an opaque [`egui::Color32`].
+pub fn rgb_to_color32(rgb: [f32; 3]) -> Color32 {
+    Color32::from_rgb(
+        (rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+    )
+}
+
+/// Converts an RGBA `[f32; 4]` in `[0, 1]` to an unmultiplied [`egui::Color32`].
+pub fn rgba_to_color32(rgba: [f32; 4]) -> Color32 {
+    Color32::from_rgba_unmultiplied(
+        (rgba[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgba[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgba[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgba[3].clamp(0.0, 1.0) * 255.0).round() as u8,
+    )
+}
+
+/// Compact dropdown for switching the global [`PcbTheme`] (`KiCad`, `Altium`, `Copper`).
+/// Returns `true` when the user changed the theme.
+pub fn pcb_theme_picker(ui: &mut egui::Ui) -> bool {
+    let mut theme = active_pcb_theme(ui.ctx());
+    let prev = theme;
+    egui::ComboBox::from_id_salt("global_pcb_theme_picker")
+        .width(86.0)
+        .selected_text(theme.label())
+        .show_ui(ui, |ui| {
+            for &candidate in &PcbTheme::ALL {
+                ui.selectable_value(&mut theme, candidate, candidate.label());
+            }
+        })
+        .response
+        .on_hover_text("PCB stackup & 3D layer colour palette");
+    if theme != prev {
+        set_active_pcb_theme(ui.ctx(), theme);
+        true
+    } else {
+        false
     }
 }
 
@@ -311,7 +369,15 @@ fn layer_list_ui(
         if is_non_mask_diel {
             diel_stripe += 1;
         }
-        let swatch = layer_swatch_color(&stackup.layers[idx].kind, stripe_idx, is_active_sig, dark);
+        let cu_ord = (0..idx).filter(|&i| stackup.layers[i].is_copper()).count();
+        let swatch = layer_swatch_color(
+            &stackup.layers[idx],
+            cu_ord,
+            stripe_idx,
+            is_active_sig,
+            dark,
+            active_pcb_theme(ui.ctx()),
+        );
 
         // Symbols take the number of the layer's row.
         let layer = &stackup.layers[idx];
@@ -654,10 +720,22 @@ pub fn stackup_table_ui(
     let layer_count = stackup.layers.len();
     let dark = ui.visuals().dark_mode;
 
+    let mut next_cu_ord = 0usize;
     for (idx, layer) in stackup.layers.iter_mut().enumerate() {
         let is_selected = *selected_layer == Some(idx);
         let is_active_sig = tracked_sig == Some(idx);
-        let swatch = layer_swatch_color(&layer.kind, idx, is_active_sig, dark);
+        let cu_ord = next_cu_ord;
+        if layer.is_copper() {
+            next_cu_ord += 1;
+        }
+        let swatch = layer_swatch_color(
+            layer,
+            cu_ord,
+            idx,
+            is_active_sig,
+            dark,
+            active_pcb_theme(ui.ctx()),
+        );
 
         let frame_fill = if is_selected {
             ui.visuals().selection.bg_fill.gamma_multiply(0.35)
@@ -1142,7 +1220,7 @@ pub fn paint_stackup_diagram(
     } else {
         Color32::from_rgb(136, 98, 16)
     };
-    let mask_fill = dielectric_stripe_fill(DielectricKind::SolderMask, 0, dark);
+    let mask_fill = dielectric_stripe_fill(DielectricKind::SolderMask, "Solder Mask", "Mask", 0, dark);
 
     // 1. Draw layers
     let mut diel_stripe = 0usize;
@@ -1158,13 +1236,15 @@ pub fn paint_stackup_diagram(
 
         match &layer.kind {
             StackupLayerKind::Dielectric {
-                epsilon_r, kind, ..
+                epsilon_r,
+                kind,
+                material,
             } => {
                 let stripe = diel_stripe;
                 if *kind == DielectricKind::Dielectric {
                     diel_stripe += 1;
                 }
-                let fill = dielectric_stripe_fill(*kind, stripe, dark);
+                let fill = dielectric_stripe_fill(*kind, material, &layer.name, stripe, dark);
                 painter.rect_filled(*rect, 0.0, fill);
                 let outline = if is_selected {
                     Stroke::new(2.0, ui.visuals().selection.stroke.color)
@@ -1283,7 +1363,13 @@ pub fn paint_stackup_diagram(
                             let stripe = (0..cover)
                                 .filter(|&i| stackup.layers[i].is_dielectric() && !is_mask(i))
                                 .count();
-                            dielectric_stripe_fill(DielectricKind::Dielectric, stripe, dark)
+                            let (mat, lname) = match &stackup.layers[cover].kind {
+                                StackupLayerKind::Dielectric { material, .. } => {
+                                    (material.as_str(), stackup.layers[cover].name.as_str())
+                                }
+                                _ => ("FR-4", ""),
+                            };
+                            dielectric_stripe_fill(DielectricKind::Dielectric, mat, lname, stripe, dark)
                         } else {
                             bg
                         };
@@ -1847,32 +1933,57 @@ fn draw_h_arrow_dimension(
     );
 }
 
-fn dielectric_stripe_fill(kind: DielectricKind, stripe_idx: usize, dark: bool) -> Color32 {
+fn dielectric_stripe_fill(
+    kind: DielectricKind,
+    material: &str,
+    layer_name: &str,
+    stripe_idx: usize,
+    dark: bool,
+) -> Color32 {
     let pal = PcbMaterialPalette::of(dark);
-    match kind {
-        DielectricKind::SolderMask => pal.soldermask,
-        DielectricKind::Dielectric => {
-            if stripe_idx.is_multiple_of(2) {
-                pal.core
+    match DielectricAppearance::classify(kind, material, layer_name, stripe_idx, false) {
+        DielectricAppearance::SolderMask => pal.soldermask,
+        DielectricAppearance::Polyimide => {
+            if dark {
+                Color32::from_rgb(184, 136, 36)
             } else {
-                pal.prepreg
+                Color32::from_rgb(224, 174, 48)
             }
         }
+        DielectricAppearance::Air => {
+            if dark {
+                Color32::from_rgb(46, 54, 66)
+            } else {
+                Color32::from_rgb(220, 228, 236)
+            }
+        }
+        DielectricAppearance::Core => pal.core,
+        DielectricAppearance::Inner => pal.prepreg,
     }
 }
 
 fn layer_swatch_color(
-    kind: &StackupLayerKind,
+    layer: &StackupLayer,
+    cu_ord: usize,
     stripe_idx: usize,
     is_active_sig: bool,
     dark: bool,
+    theme: PcbTheme,
 ) -> Color32 {
-    let pal = PcbMaterialPalette::of(dark);
-    match kind {
-        StackupLayerKind::Copper { content, .. } if content.is_plane() => pal.copper_plane,
-        StackupLayerKind::Copper { .. } if is_active_sig => pal.copper_signal,
-        StackupLayerKind::Copper { .. } => pal.copper_signal.gamma_multiply(0.88),
-        StackupLayerKind::Dielectric { kind, .. } => dielectric_stripe_fill(*kind, stripe_idx, dark),
+    let pcb_pal = theme.palette();
+    match &layer.kind {
+        StackupLayerKind::Copper { content, .. } if content.is_plane() => {
+            rgb_to_color32(pcb_pal.copper_rgb(cu_ord, true))
+        }
+        StackupLayerKind::Copper { .. } if is_active_sig => {
+            rgb_to_color32(pcb_pal.copper_rgb(cu_ord, false))
+        }
+        StackupLayerKind::Copper { .. } => {
+            rgb_to_color32(pcb_pal.copper_rgb(cu_ord, false)).gamma_multiply(0.88)
+        }
+        StackupLayerKind::Dielectric { kind, material, .. } => {
+            dielectric_stripe_fill(*kind, material, &layer.name, stripe_idx, dark)
+        }
     }
 }
 

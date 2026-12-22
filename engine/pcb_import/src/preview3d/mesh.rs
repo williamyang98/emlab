@@ -4,7 +4,7 @@
 use std::f64::consts::TAU;
 
 use bytemuck::{Pod, Zeroable};
-use pcb_stackup::{DielectricKind, StackupLayerKind};
+use pcb_stackup::{DielectricAppearance, DielectricKind, PcbRole, PcbTheme, StackupLayerKind};
 
 use crate::{
     CopperShape, FeatureRole, PcbBoard, Polarity,
@@ -58,6 +58,8 @@ pub struct Mesh3dOptions<'a> {
     pub z_scale: f64,
     /// Opacity multiplier for translucent dielectric & solder-mask slabs (`0.0` = hidden, `1.0` = default).
     pub dielectric_alpha: f32,
+    /// Active shared PCB colour theme (`KiCad`, `Altium`, `Copper`).
+    pub theme: PcbTheme,
 }
 
 /// Builds a centred 3D GPU mesh for `board` (origin at the board's X–Y–Z centre, coordinates in
@@ -81,6 +83,7 @@ pub fn build_board_mesh_3d(
     let map_xy = |p: [f64; 2]| -> [f32; 2] { [(p[0] - cx) as f32, (p[1] - cy) as f32] };
 
     let dim_others = opts.highlighted_net.is_some();
+    let pal = opts.theme.palette();
 
     // -------------------------------------------------------------------------
     // 1. OPAQUE PASS: Copper layers + PTH via barrels
@@ -94,7 +97,6 @@ pub fn build_board_mesh_3d(
         let min_t = 0.015e-3;
         let base_z0 = map_z(z0_raw);
         let base_z1 = map_z(z1_raw.max(z0_raw + min_t));
-        let base_rgb = layer_rgb(l_idx);
 
         for (f_idx, feat) in layer.features.iter().enumerate() {
             if feat.polarity != Polarity::Dark {
@@ -106,25 +108,28 @@ pub fn build_board_mesh_3d(
             // Deterministic view-space depth priority per layer: Pour < Trace < Pad < Via, plus a
             // small per-feature tie-breaker so overlapping trace corners / teardrops never fight.
             let micro = ((f_idx % 64) as f32) / 64.0;
-            b.priority = match feat.role {
-                FeatureRole::Pour => 0.05 + 0.15 * micro,
-                FeatureRole::Trace | FeatureRole::Unknown => 0.25 + 0.20 * micro,
-                FeatureRole::Pad => 0.55 + 0.20 * micro,
+            let pcb_role = match feat.role {
+                FeatureRole::Pour => PcbRole::Pour,
+                FeatureRole::Trace => PcbRole::Trace,
+                FeatureRole::Pad => PcbRole::Pad,
+                FeatureRole::Unknown => PcbRole::Other,
             };
+            b.priority = pcb_role.depth_priority(micro);
             let z0 = base_z0;
             let z1 = base_z1;
             let is_hl = opts
                 .highlighted_net
                 .is_some_and(|hn| feat.net.as_deref() == Some(hn));
+            let is_pour = feat.role == FeatureRole::Pour;
             let col = if is_hl {
-                [1.0, 0.86, 0.25, 1.0]
+                let h = pal.highlight;
+                [h[0], h[1], h[2], 1.0]
             } else if dim_others {
-                let f = if feat.role == FeatureRole::Pour { 0.35 } else { 0.48 };
-                [base_rgb[0] * f, base_rgb[1] * f, base_rgb[2] * f, 1.0]
-            } else if feat.role == FeatureRole::Pour {
-                [base_rgb[0] * 0.80, base_rgb[1] * 0.80, base_rgb[2] * 0.80, 1.0]
+                let base = pal.copper_layer_rgb(l_idx);
+                let f = if is_pour { pal.dim_pour } else { pal.dim_signal };
+                [base[0] * f, base[1] * f, base[2] * f, 1.0]
             } else {
-                [base_rgb[0], base_rgb[1], base_rgb[2], 1.0]
+                pal.copper_rgba(l_idx, is_pour)
             };
 
             match &feat.shape {
@@ -191,16 +196,18 @@ pub fn build_board_mesh_3d(
             // Remember stackup rows are top-to-bottom (`lo` = higher Z, `hi` = lower Z).
             let z_top = map_z(z_spans[lo].1);
             let z_bot = map_z(z_spans[hi].0);
-            b.priority = 0.85 + 0.15 * ((d_idx % 64) as f32 / 64.0);
+            b.priority = PcbRole::Via.depth_priority((d_idx % 64) as f32 / 64.0);
             let is_hl = opts
                 .highlighted_net
                 .is_some_and(|hn| d.net.as_deref() == Some(hn));
             let col = if is_hl {
-                [1.0, 0.90, 0.30, 1.0]
+                let h = pal.via_highlight;
+                [h[0], h[1], h[2], 1.0]
             } else if dim_others {
-                [0.45, 0.38, 0.22, 1.0]
+                let dv = pal.dim_via;
+                [dv[0], dv[1], dv[2], 1.0]
             } else {
-                [0.92, 0.76, 0.28, 1.0]
+                pal.via_rgba()
             };
             b.push_cylinder(
                 map_xy(d.center),
@@ -231,10 +238,10 @@ pub fn build_board_mesh_3d(
     let (out_verts, out_tris) = triangulate_ring(&outline_ring);
 
     let mut diel_idx = 0usize;
-    b.priority = 0.0;
+    b.priority = PcbRole::Dielectric.depth_priority(0.0);
     if opts.dielectric_alpha > 0.005 {
         for (row, layer) in board.stackup.layers.iter().enumerate() {
-            if let StackupLayerKind::Dielectric { kind, .. } = layer.kind {
+            if let StackupLayerKind::Dielectric { kind, material, .. } = &layer.kind {
                 let (z0_raw, z1_raw) = z_spans[row];
                 if z1_raw - z0_raw <= 1e-12 {
                     continue;
@@ -242,14 +249,15 @@ pub fn build_board_mesh_3d(
                 let z0 = map_z(z0_raw);
                 let z1 = map_z(z1_raw);
                 let a = opts.dielectric_alpha.clamp(0.0, 1.0);
-                let col = match kind {
-                    DielectricKind::Dielectric if diel_idx.is_multiple_of(2) => {
-                        [0.18, 0.48, 0.26, 0.28 * a]
-                    }
-                    DielectricKind::Dielectric => [0.24, 0.56, 0.32, 0.24 * a],
-                    DielectricKind::SolderMask => [0.08, 0.44, 0.28, 0.16 * a],
-                };
-                if kind == DielectricKind::Dielectric {
+                let app = DielectricAppearance::classify(
+                    *kind,
+                    material,
+                    &layer.name,
+                    diel_idx,
+                    false,
+                );
+                let col = pal.dielectric_rgba_scaled(app, a);
+                if *kind == DielectricKind::Dielectric {
                     diel_idx += 1;
                 }
                 b.push_extruded_prism(&out_verts, &out_tris, cx, cy, z0, z1, col);
@@ -286,18 +294,6 @@ pub fn build_board_mesh_3d(
         opaque_index_count,
         radius_m,
     }
-}
-
-fn layer_rgb(idx: usize) -> [f32; 3] {
-    const PALETTE: [[f32; 3]; 6] = [
-        [0.86, 0.30, 0.27], // F.Cu
-        [0.27, 0.59, 0.90], // In1 / B.Cu
-        [0.29, 0.73, 0.45], // In2
-        [0.84, 0.61, 0.22], // In3 / B.Cu
-        [0.67, 0.41, 0.86],
-        [0.27, 0.75, 0.76],
-    ];
-    PALETTE[idx % PALETTE.len()]
 }
 
 #[derive(Default)]
