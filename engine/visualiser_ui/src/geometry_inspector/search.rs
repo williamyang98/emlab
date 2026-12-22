@@ -354,24 +354,38 @@ impl GeometryInspector {
         let has_scene = scene.is_some();
 
         // 1. Sticky search bar + filter chips
-        ui.horizontal(|ui| {
-            let resp = ui.add_sized(
-                [ui.available_width() - 28.0, 24.0],
-                egui::TextEdit::singleline(&mut self.search_state.query)
-                    .hint_text("Search nets, layers, roles, ports…"),
-            );
-            resp.on_hover_text(
-                "Filter by text or structured tokens: net:, layer:, role:, type: (port, src, probe, ntff, shape)",
-            );
-            if !self.search_state.query.is_empty()
-                && ui
-                    .small_button(icons::ICON_CLOSE)
-                    .on_hover_text("Clear search")
-                    .clicked()
-            {
-                self.search_state.query.clear();
-            }
-        });
+        // Use `Sides::shrink_left` so the clear button is measured first and the `TextEdit`
+        // never requests more than the remaining panel width (preventing SidePanel runaway growth).
+        let has_query = !self.search_state.query.is_empty();
+        let mut clear_query = false;
+        egui::Sides::new().shrink_left().show(
+            ui,
+            |ui| {
+                let w = (ui.available_width() - 2.0).max(40.0);
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.search_state.query)
+                        .desired_width(w)
+                        .clip_text(true)
+                        .hint_text("Search nets, layers, roles, ports…"),
+                );
+                resp.on_hover_text(
+                    "Filter by text or structured tokens: net:, layer:, role:, type: (port, src, probe, ntff, shape)",
+                );
+            },
+            |ui| {
+                if has_query
+                    && ui
+                        .small_button(icons::ICON_CLOSE)
+                        .on_hover_text("Clear search")
+                        .clicked()
+                {
+                    clear_query = true;
+                }
+            },
+        );
+        if clear_query {
+            self.search_state.query.clear();
+        }
 
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
@@ -433,6 +447,7 @@ impl GeometryInspector {
         // 2. Scrollable results list
         egui::ScrollArea::vertical()
             .id_salt("visualiser:search_panel_scroll")
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 let mut any_section_shown = false;
 
@@ -1006,5 +1021,33 @@ mod tests {
             .collect();
         assert_eq!(matched.len(), 1);
         assert_eq!(matched[0].overlay_hl, Some(OverlayHighlight::Probe(0)));
+    }
+
+    #[test]
+    fn search_bar_does_not_grow_right_side_panel_horizontally() {
+        let ctx = egui::Context::default();
+        let mut inspector = GeometryInspector::default();
+        inspector.search_state.query = "net:gnd layer:F.Cu port1".to_owned();
+        let mut vis = OverlayVisibility::default();
+        let mut widths = Vec::new();
+
+        for _ in 0..8 {
+            let mut panel_w = 0.0f32;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let resp = egui::Panel::right("test_search_panel")
+                    .default_size(260.0)
+                    .resizable(true)
+                    .show(ui, |ui| {
+                        inspector.search_panel_ui(ui, None, &mut vis);
+                    });
+                panel_w = resp.response.rect.width();
+            });
+            output.textures_delta.clear();
+            widths.push(panel_w);
+        }
+        assert!(
+            (widths.last().unwrap() - widths[1]).abs() < 1.0,
+            "right panel width grew across frames: {widths:?}"
+        );
     }
 }
