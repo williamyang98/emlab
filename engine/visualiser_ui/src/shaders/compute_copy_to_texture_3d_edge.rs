@@ -179,9 +179,9 @@ impl ComputeCopyToTexture3DEdge {
             layout: &self.bind_group_layout,
             entries: &[
                 bind_gpu_buffer(0, &params.gpu.data),
-                bind_gpu_buffer(1, &current.x.data),
-                bind_gpu_buffer(2, &current.y.data),
-                bind_gpu_buffer(3, &current.z.data),
+                current.x.bind_entry(1),
+                current.y.bind_entry(2),
+                current.z.bind_entry(3),
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: wgpu::BindingResource::TextureView(volume_view),
@@ -244,9 +244,9 @@ impl ComputeCopyToTexture3DEdge {
             layout: &self.bind_group_layout,
             entries: &[
                 bind_gpu_buffer(0, &params.gpu.data),
-                bind_gpu_buffer(1, &current.x.data),
-                bind_gpu_buffer(2, &current.y.data),
-                bind_gpu_buffer(3, &current.z.data),
+                current.x.bind_entry(1),
+                current.y.bind_entry(2),
+                current.z.bind_entry(3),
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: wgpu::BindingResource::TextureView(volume_view),

@@ -122,3 +122,81 @@ fn gpu_volume_and_slice_pipelined_camera_orbit_produces_distinct_frames() {
         );
     });
 }
+
+#[test]
+fn gpu_volume_reads_packed_voltage_y_and_z_at_nonzero_buffer_offsets() {
+    pollster::block_on(async {
+        let ctx = get_test_context().await;
+        let stream = ctx.stream(Some("packed_voltage_xyz_test"));
+
+        let setup =
+            DiscreteScene::uniform(Vector3::new(16, 16, 16), Vector3::new(1e-3, 1e-3, 1e-3))
+                .unwrap();
+        let mut sim = setup.bake_simulation(stream).unwrap();
+        // Excite ONLY a Y-directed source at the centre for 1 step so Vy is strongly non-zero
+        // while Vx remains identically zero (catches binding packed buffers at offset 0).
+        let _src = sim
+            .add_source(SourceSpec::new(
+                "src_y",
+                Vector3::new(8, 8, 8),
+                Vector3::new(1, 1, 1),
+                Axis3D::Y,
+                5.0,
+            ))
+            .unwrap();
+        sim.step();
+
+        let target = RenderTarget::rgba8(&ctx, 128, 96).unwrap();
+        let bg = [0.02, 0.03, 0.06, 1.0];
+        let mut vol = VolumeLayer::default();
+        vol.visible = true;
+        vol.quantity = Quantity::Voltage;
+        vol.scale_db = 40.0;
+        vol.density = 0.8;
+        vol.show_bounds = false;
+        vol.camera = Camera3D::fit_to_grid(sim.size());
+
+        vol.axis = Axis3D::X;
+        target.clear(&sim.stream(), bg);
+        sim.render(&mut vol, &target).unwrap();
+        let img_x = target.read_to_cpu(&sim.stream()).unwrap().await.unwrap();
+
+        vol.axis = Axis3D::Y;
+        target.clear(&sim.stream(), bg);
+        sim.render(&mut vol, &target).unwrap();
+        let img_y = target.read_to_cpu(&sim.stream()).unwrap().await.unwrap();
+
+        let lit_x = non_background_pixels(&img_x.pixels, [5, 8, 15]);
+        let lit_y = non_background_pixels(&img_y.pixels, [5, 8, 15]);
+        assert_eq!(lit_x, 0, "Unexcited Vx should be dark after 1 step, got {lit_x}");
+        assert!(lit_y > 20, "Excited Vy should illuminate > 20 pixels, got {lit_y}");
+
+        // Repeat with a Z-directed source to verify Vz's non-zero packed buffer offset too.
+        let mut sim_z = setup.bake_simulation(ctx.stream(Some("packed_voltage_z_test"))).unwrap();
+        let _src_z = sim_z
+            .add_source(SourceSpec::new(
+                "src_z",
+                Vector3::new(8, 8, 8),
+                Vector3::new(1, 1, 1),
+                Axis3D::Z,
+                5.0,
+            ))
+            .unwrap();
+        sim_z.step();
+
+        vol.axis = Axis3D::X;
+        target.clear(&sim_z.stream(), bg);
+        sim_z.render(&mut vol, &target).unwrap();
+        let img_zx = target.read_to_cpu(&sim_z.stream()).unwrap().await.unwrap();
+
+        vol.axis = Axis3D::Z;
+        target.clear(&sim_z.stream(), bg);
+        sim_z.render(&mut vol, &target).unwrap();
+        let img_zz = target.read_to_cpu(&sim_z.stream()).unwrap().await.unwrap();
+
+        let lit_zx = non_background_pixels(&img_zx.pixels, [5, 8, 15]);
+        let lit_zz = non_background_pixels(&img_zz.pixels, [5, 8, 15]);
+        assert_eq!(lit_zx, 0, "Unexcited Vx should be dark after 1 step, got {lit_zx}");
+        assert!(lit_zz > 20, "Excited Vz should illuminate > 20 pixels, got {lit_zz}");
+    });
+}

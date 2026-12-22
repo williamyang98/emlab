@@ -173,7 +173,7 @@ impl ComputeCopyToTexture3DVolume {
             layout: &self.bind_group_layout,
             entries: &[
                 bind_gpu_buffer(0, &params.gpu.data),
-                bind_gpu_buffer(1, &data.data),
+                data.bind_entry(1),
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::TextureView(volume_view),
@@ -234,7 +234,7 @@ impl ComputeCopyToTexture3DVolume {
             layout: &self.bind_group_layout,
             entries: &[
                 bind_gpu_buffer(0, &params.gpu.data),
-                bind_gpu_buffer(1, &data.data),
+                data.bind_entry(1),
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::TextureView(volume_view),
