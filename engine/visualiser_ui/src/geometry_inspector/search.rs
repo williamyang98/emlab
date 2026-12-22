@@ -272,11 +272,120 @@ fn format_lumped_kind(kind: LumpedKind) -> (&'static str, String) {
 
 fn format_measure(m: Measure) -> String {
     match m {
-        Measure::Electric(ax, red) => format!("E{ax:?} ({red:?})"),
-        Measure::Magnetic(ax, red) => format!("H{ax:?} ({red:?})"),
-        Measure::Voltage(ax) => format!("V{ax:?}"),
-        Measure::Current(ax) => format!("I{ax:?}"),
+        Measure::Electric(ax, red) => format!("Near-field E{ax:?} ({red:?})"),
+        Measure::Magnetic(ax, red) => format!("Near-field H{ax:?} ({red:?})"),
+        Measure::Voltage(ax) => format!("Voltage V{ax:?}"),
+        Measure::Current(ax) => format!("Current I{ax:?}"),
     }
+}
+
+/// One clickable lowered solver primitive belonging to a selected `Port` or `LinePort`.
+#[derive(Clone, Debug)]
+struct LoweredSubElement {
+    label: String,
+    highlight: OverlayHighlight,
+    aabb: Option<Aabb>,
+}
+
+fn cell_box_aabb(
+    report: &ec_fdtd_3d::MeshReport,
+    offset: [usize; 3],
+    size: [usize; 3],
+) -> Option<Aabb> {
+    let lines = &report.grid.lines;
+    let x0 = *lines.x.get(offset[0])?;
+    let y0 = *lines.y.get(offset[1])?;
+    let z0 = *lines.z.get(offset[2])?;
+    let x1 = *lines.x.get((offset[0] + size[0]).min(lines.x.len() - 1))?;
+    let y1 = *lines.y.get((offset[1] + size[1]).min(lines.y.len() - 1))?;
+    let z1 = *lines.z.get((offset[2] + size[2]).min(lines.z.len() - 1))?;
+    Some(Aabb::new([x0, y0, z0].into(), [x1, y1, z1].into()))
+}
+
+fn collect_port_lowered_overlays(
+    discrete: &ec_fdtd_3d::DiscreteScene,
+    report: &ec_fdtd_3d::MeshReport,
+    overlay: &SceneOverlay,
+    id: SceneId,
+) -> Vec<LoweredSubElement> {
+    let mut out = Vec::new();
+    match id {
+        SceneId::Port(pid) => {
+            let Some(spec) = discrete.ports.get(pid.index()) else {
+                return out;
+            };
+            let off = [
+                spec.offset.x as usize,
+                spec.offset.y as usize,
+                spec.offset.z as usize,
+            ];
+            let sz = [
+                spec.size.x as usize,
+                spec.size.y as usize,
+                spec.size.z as usize,
+            ];
+            if spec.driven
+                && let Some(src) = overlay
+                    .sources
+                    .iter()
+                    .find(|s| s.offset == off && s.size == sz && s.direction == spec.direction)
+            {
+                out.push(LoweredSubElement {
+                    label: format!("Source ({:?})", src.direction),
+                    highlight: OverlayHighlight::Source(src.index),
+                    aabb: cell_box_aabb(report, src.offset, src.size),
+                });
+            }
+            if let Some(lmp) = overlay
+                .lumped_elements
+                .iter()
+                .find(|e| e.offset == off && e.size == sz && e.direction == spec.direction)
+            {
+                out.push(LoweredSubElement {
+                    label: format!("Resistor ({})", lmp.kind_label),
+                    highlight: OverlayHighlight::Lumped(lmp.index),
+                    aabb: cell_box_aabb(report, lmp.offset, lmp.size),
+                });
+            }
+            let v_name = spec.voltage_probe().spec.label;
+            if let Some(vp) = overlay.probes.iter().find(|p| p.label == v_name) {
+                out.push(LoweredSubElement {
+                    label: format!("V probe ({})", vp.field_short()),
+                    highlight: OverlayHighlight::Probe(vp.id),
+                    aabb: cell_box_aabb(report, vp.offset, vp.size),
+                });
+            }
+            let i_name = spec.current_probe().spec.label;
+            if let Some(ip) = overlay.probes.iter().find(|p| p.label == i_name) {
+                out.push(LoweredSubElement {
+                    label: format!("I probe ({})", ip.field_short()),
+                    highlight: OverlayHighlight::Probe(ip.id),
+                    aabb: cell_box_aabb(report, ip.offset, ip.size),
+                });
+            }
+        }
+        SceneId::LinePort(lpid) => {
+            let Some(spec) = discrete.line_ports.get(lpid.index()) else {
+                return out;
+            };
+            if let Some(vp) = overlay.probes.iter().find(|p| p.label == spec.voltage.label) {
+                out.push(LoweredSubElement {
+                    label: format!("V gap probe ({})", vp.field_short()),
+                    highlight: OverlayHighlight::Probe(vp.id),
+                    aabb: cell_box_aabb(report, vp.offset, vp.size),
+                });
+            }
+            if let Some(ip) = overlay.probes.iter().find(|p| p.label == spec.current.label) {
+                out.push(LoweredSubElement {
+                    label: format!("I loop probe ({})", ip.field_short()),
+                    highlight: OverlayHighlight::Probe(ip.id),
+                    aabb: cell_box_aabb(report, ip.offset, ip.size),
+                });
+            }
+        }
+        _ => {}
+    }
+    out
 }
 
 fn collect_ports_and_probes(
@@ -948,17 +1057,18 @@ impl GeometryInspector {
                 }
 
                 // 3. Selected Entity card
-                self.selected_entity_card(ui, scene, overlay, overlay_vis);
+                self.selected_entity_card(ui, geometry.as_deref(), overlay, overlay_vis);
             });
     }
 
     fn selected_entity_card(
         &mut self,
         ui: &mut egui::Ui,
-        scene: Option<&ContinuousScene>,
+        geometry: Option<&super::SceneGeometry>,
         overlay: Option<&SceneOverlay>,
         overlay_vis: &mut OverlayVisibility,
     ) {
+        let scene = geometry.map(|g| &g.scene);
         if let (Some(id), Some(scene)) = (self.selected, scene) {
             ui.add_space(4.0);
             card(ui, Some("Selected entity"), |ui| {
@@ -984,12 +1094,6 @@ impl GeometryInspector {
                                 egui::RichText::new(format!("Port · {z0} · {mode} · {:?}", p.direction))
                                     .small(),
                             );
-                            let lowered = if p.driven {
-                                format!("Lowered: Source · {z0} Resistor · V probe · I probe")
-                            } else {
-                                format!("Lowered: {z0} Resistor · V probe · I probe")
-                            };
-                            ui.label(egui::RichText::new(lowered).small().weak());
                         }
                     }
                     SceneId::LinePort(lpid) => {
@@ -1001,11 +1105,6 @@ impl GeometryInspector {
                                     lp.at * 1e3
                                 ))
                                 .small(),
-                            );
-                            ui.label(
-                                egui::RichText::new("Lowered: V gap probe · I loop probe")
-                                    .small()
-                                    .weak(),
                             );
                         }
                     }
@@ -1047,6 +1146,31 @@ impl GeometryInspector {
                                     .small(),
                             );
                         }
+                    }
+                }
+                // Interactive lowered sub-elements for Ports and LinePorts (click to highlight & focus).
+                if matches!(id, SceneId::Port(_) | SceneId::LinePort(_))
+                    && let (Some(g), Some(ov)) = (geometry, overlay)
+                {
+                    let subs = collect_port_lowered_overlays(&g.discrete, &g.report, ov, id);
+                    if !subs.is_empty() {
+                        ui.add_space(2.0);
+                        ui.label(egui::RichText::new("Lowered elements (click to highlight):").small().weak());
+                        ui.horizontal_wrapped(|ui| {
+                            for sub in &subs {
+                                let active = overlay_vis.highlighted == Some(sub.highlight);
+                                if ui.selectable_label(active, &sub.label).clicked() {
+                                    if active {
+                                        overlay_vis.highlighted = None;
+                                    } else {
+                                        overlay_vis.highlighted = Some(sub.highlight);
+                                        if let Some(b) = sub.aabb {
+                                            self.focus = Some(b);
+                                        }
+                                    }
+                                }
+                            }
+                        });
                     }
                 }
                 if let Some(aabb) = scene.bounds_of(id) {
@@ -1322,5 +1446,79 @@ mod tests {
             (widths.last().unwrap() - widths[1]).abs() < 1.0,
             "right panel width grew across frames: {widths:?}"
         );
+    }
+
+    #[test]
+    fn port_lowered_sub_elements_resolve_source_resistor_and_vi_probes() {
+        let mut scene = ContinuousScene::new();
+        let fr4 = ec_fdtd_3d::Material::dielectric("FR4", 4.2, 0.0, 1.0, [0.3, 0.6, 0.3, 1.0]);
+        scene.add(fr4, ec_fdtd_3d::Shape::cuboid([0.0; 3], [4e-3, 4e-3, 1e-3]));
+        let port_id = scene.add_port(
+            Aabb::new([1.5e-3, 1.5e-3, 0.0].into(), [2.5e-3, 2.5e-3, 1e-3].into()),
+            Axis3D::Z,
+            50.0,
+        );
+        scene.label(port_id, "p1");
+        let (discrete, report) = ec_fdtd_3d::Mesher::new(20e9)
+            .padding(1e-3)
+            .mesh(&scene)
+            .unwrap();
+        let mut overlay = SceneOverlay::from_setup(&discrete);
+        let spec = &discrete.ports[0];
+        let off = [
+            spec.offset.x as usize,
+            spec.offset.y as usize,
+            spec.offset.z as usize,
+        ];
+        let sz = [
+            spec.size.x as usize,
+            spec.size.y as usize,
+            spec.size.z as usize,
+        ];
+        overlay.sources.push(SourceOverlay {
+            index: 0,
+            direction: spec.direction,
+            offset: off,
+            size: sz,
+            value: 1.0,
+        });
+        overlay.lumped_elements.push(crate::overlays::LumpedOverlay {
+            index: 0,
+            direction: spec.direction,
+            offset: off,
+            size: sz,
+            kind_label: "50 Ω".to_owned(),
+            group: None,
+        });
+        let vp = spec.voltage_probe().spec;
+        let ip = spec.current_probe().spec;
+        overlay.probes.push(ProbeOverlay {
+            id: 0,
+            label: vp.label,
+            field: vp.field,
+            offset: [vp.offset.x as usize, vp.offset.y as usize, vp.offset.z as usize],
+            size: [vp.size.x as usize, vp.size.y as usize, vp.size.z as usize],
+            reduction: vp.reduction,
+        });
+        overlay.probes.push(ProbeOverlay {
+            id: 1,
+            label: ip.label,
+            field: ip.field,
+            offset: [ip.offset.x as usize, ip.offset.y as usize, ip.offset.z as usize],
+            size: [ip.size.x as usize, ip.size.y as usize, ip.size.z as usize],
+            reduction: ip.reduction,
+        });
+        let subs =
+            collect_port_lowered_overlays(&discrete, &report, &overlay, SceneId::from(port_id));
+        assert_eq!(subs.len(), 4, "expected Source, Resistor, V probe, I probe: {subs:?}");
+        assert!(subs.iter().any(|s| matches!(s.highlight, OverlayHighlight::Source(_))));
+        assert!(subs.iter().any(|s| matches!(s.highlight, OverlayHighlight::Lumped(_))));
+        assert_eq!(
+            subs.iter()
+                .filter(|s| matches!(s.highlight, OverlayHighlight::Probe(_)))
+                .count(),
+            2
+        );
+        assert!(subs.iter().all(|s| s.aabb.is_some()));
     }
 }
