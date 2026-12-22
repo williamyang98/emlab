@@ -577,15 +577,12 @@ impl SceneViewport {
                 SceneLayer::Overlay(o) => {
                     let flags = &mut o.visibility;
                     let scene = &mut o.scene_overlay.as_ref();
-                    ui.weak("Per-category visibility (synced with side panel):");
-                    crate::ui::checkbox(ui, &mut flags.pec_sheets, format!("PEC sheets ({})", scene.map(|s| s.pec_sheets.len()).unwrap_or(0)));
-                    crate::ui::checkbox(ui, &mut flags.lumped_elements, format!("Lumped RLC ({})", scene.map(|s| s.lumped_elements.len()).unwrap_or(0)));
+                    ui.weak("Text labels, ports, probes and domain bounds:");
+                    crate::ui::checkbox(ui, &mut flags.labels, "Text labels");
                     crate::ui::checkbox(ui, &mut flags.sources, format!("Sources ({})", scene.map(|s| s.sources.len()).unwrap_or(0)));
                     crate::ui::checkbox(ui, &mut flags.probes, format!("Probes ({})", scene.map(|s| s.probes.len()).unwrap_or(0)));
                     crate::ui::checkbox(ui, &mut flags.ntff_boxes, format!("NTFF Huygens boxes ({})", scene.map(|s| s.ntff_probes.len()).unwrap_or(0)));
                     crate::ui::checkbox(ui, &mut flags.pml_bounds, "CPML bounds");
-                    crate::ui::checkbox(ui, &mut flags.axes, "X/Y/Z axis triad");
-                    crate::ui::checkbox(ui, &mut flags.labels,"Text labels");
                 }
                 SceneLayer::Geometry(g) => {
                     if !g.has_scene() {

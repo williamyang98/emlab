@@ -569,6 +569,9 @@ pub struct GeometryInspector {
     show_domain_boxes: bool,
     /// Text labels for features and the selection.
     show_labels: bool,
+    /// Mirrors the `Labels` layer's visibility (`overlay.visible && overlay.visibility.labels`),
+    /// synced each frame in [`Self::sync_composer`].
+    labels_layer_visible: bool,
     /// Every grid line per axis, cached per geometry.
     mesh_lines: [Vec<MeshLine>; 3],
     /// The grading ratio the rulers show red at.
@@ -623,6 +626,7 @@ impl Default for GeometryInspector {
             show_rulers: true,
             show_domain_boxes: true,
             show_labels: true,
+            labels_layer_visible: true,
             mesh_lines: [Vec::new(), Vec::new(), Vec::new()],
             ratio_limit: DEFAULT_RATIO_LIMIT,
             mesh_axis: Axis3D::Z,
@@ -970,7 +974,7 @@ impl GeometryInspector {
         {
             self.hovered_cell = Some(cell);
         }
-        if self.show_labels {
+        if self.show_labels && self.labels_layer_visible {
             self.draw_labels(ui, &view, rect);
         }
         if views.mesh {
@@ -2263,6 +2267,9 @@ impl GeometryInspector {
                             .then_some(self.cell_colors.as_slice());
                         l.set_cell_colors(colors);
                     }
+                }
+                SceneLayer::Overlay(o) => {
+                    self.labels_layer_visible = o.visible && o.visibility.labels;
                 }
                 SceneLayer::Gizmos(l) => l.segments = gizmos.take().unwrap_or_default(),
                 _ => {}

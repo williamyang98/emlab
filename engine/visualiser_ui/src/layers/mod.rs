@@ -132,7 +132,7 @@ impl SceneLayer {
             Self::Volume(_) => "3D Volume",
             Self::Slice3D(_) => "2D X-Ray Slice",
             Self::Lobe3D(_) => "3D Radiation Lobe",
-            Self::Overlay(_) => "Geometry & Labels",
+            Self::Overlay(_) => "Labels",
             Self::Geometry(_) => "Analytical Geometry",
             Self::Mesh(_) => "Meshed Yee Grid",
             Self::Gizmos(_) => "Inspector Gizmos",

@@ -178,8 +178,8 @@ impl Default for OverlayVisibility {
             probes: true,
             ntff_boxes: true,
             sources: true,
-            pec_sheets: true,
-            lumped_elements: true,
+            pec_sheets: false,
+            lumped_elements: false,
             pml_bounds: true,
             axes: true,
             labels: true,
@@ -723,87 +723,79 @@ pub fn paint_3d_overlays(
         }
     }
 
-    // 2. Zero-thickness 2D PEC sheets (3D wireframe bounding box + subtle translucent fill + label)
-    if vis.pec_sheets {
-        for pec in &overlay.pec_sheets {
-            let (is_hl, grouped) = member_highlight(
-                vis,
-                OverlayHighlight::PecSheet(pec.index),
-                pec.group,
-            );
-            let col = if is_hl { vp.highlight } else { vp.pec };
-            let width = if is_hl { 2.6 } else { 1.6 };
-            let fill = with_alpha(col, if is_hl { 60 } else { 26 });
-            let half_t = if is_hl { 0.16 } else { 0.08 };
-            let (min, max, quad_corners) = pec_box_bounds_3d(pec, half_t);
-            draw_quad_fill_3d(&clipped, proj, quad_corners, fill);
-            // A grouped sheet is just its fill: its group draws one outline and one label.
-            if grouped && !is_hl {
-                continue;
-            }
-            let tag = format!("PEC#{} ({:?}={})", pec.index, pec.normal, pec.plane_index);
-            let lbl = (!grouped && (vis.labels || is_hl)).then_some(tag.as_str());
-            draw_wire_box_3d(
-                &clipped,
-                proj,
-                min,
-                max,
-                egui::Stroke::new(width, col),
-                lbl,
-                vp,
-            );
-        }
-    }
-
-    // 3. Lumped RLC / PEC elements (3D wireframe bounding box + center dot + label + highlight)
-    if vis.lumped_elements {
-        for elem in &overlay.lumped_elements {
-            let (is_hl, grouped) = member_highlight(
-                vis,
-                OverlayHighlight::Lumped(elem.index),
-                elem.group,
-            );
-            // A grouped element shows only while its group (or itself) is picked.
-            if grouped && !is_hl {
-                continue;
-            }
-            let col = if is_hl { vp.highlight } else { vp.lumped };
-            let width = if is_hl { 2.8 } else { 1.8 };
-            let (min, max) = box_bounds_cells(elem.offset, elem.size);
-            let tag = format!("Lmp#{} {}", elem.index, elem.kind_label);
-            let lbl = (!grouped && (vis.labels || is_hl)).then_some(tag.as_str());
-            draw_wire_box_3d(
-                &clipped,
-                proj,
-                min,
-                max,
-                egui::Stroke::new(width, col),
-                lbl,
-                vp,
-            );
-            draw_compact_center_dot_3d(&clipped, proj, min, max, elem.size, col, is_hl);
-        }
-    }
-
-    // 3b. Declaration groups: one outline and one label for everything a shape produced
-    for g in &overlay.groups {
-        if !group_visible(g, vis) {
+    // 2. Zero-thickness 2D PEC sheets (drawn only when explicitly highlighted)
+    for pec in &overlay.pec_sheets {
+        let (is_hl, grouped) = member_highlight(
+            vis,
+            OverlayHighlight::PecSheet(pec.index),
+            pec.group,
+        );
+        if !is_hl {
             continue;
         }
-        let is_hl = vis.highlighted == Some(OverlayHighlight::Group(g.index));
-        let base = if g.lumped.is_empty() { vp.pec } else { vp.lumped };
-        let col = if is_hl { vp.highlight } else { base };
-        let min = g.offset.map(|v| v as f32);
-        let max = [0, 1, 2].map(|a| (g.offset[a] + g.size[a]) as f32);
-        let tag = g.tag();
-        let lbl = (vis.labels || is_hl).then_some(tag.as_str());
+        let col = vp.highlight;
+        let width = 2.6;
+        let fill = with_alpha(col, 60);
+        let half_t = 0.16;
+        let (min, max, quad_corners) = pec_box_bounds_3d(pec, half_t);
+        draw_quad_fill_3d(&clipped, proj, quad_corners, fill);
+        let tag = format!("PEC#{} ({:?}={})", pec.index, pec.normal, pec.plane_index);
+        let lbl = (!grouped).then_some(tag.as_str());
         draw_wire_box_3d(
             &clipped,
             proj,
             min,
             max,
-            egui::Stroke::new(if is_hl { 2.6 } else { 1.6 }, col),
+            egui::Stroke::new(width, col),
             lbl,
+            vp,
+        );
+    }
+
+    // 3. Lumped RLC / PEC elements (drawn only when explicitly highlighted)
+    for elem in &overlay.lumped_elements {
+        let (is_hl, grouped) = member_highlight(
+            vis,
+            OverlayHighlight::Lumped(elem.index),
+            elem.group,
+        );
+        if !is_hl {
+            continue;
+        }
+        let col = vp.highlight;
+        let width = 2.8;
+        let (min, max) = box_bounds_cells(elem.offset, elem.size);
+        let tag = format!("Lmp#{} {}", elem.index, elem.kind_label);
+        let lbl = (!grouped).then_some(tag.as_str());
+        draw_wire_box_3d(
+            &clipped,
+            proj,
+            min,
+            max,
+            egui::Stroke::new(width, col),
+            lbl,
+            vp,
+        );
+        draw_compact_center_dot_3d(&clipped, proj, min, max, elem.size, col, true);
+    }
+
+    // 3b. Declaration groups (drawn only when explicitly highlighted)
+    for g in &overlay.groups {
+        let is_hl = vis.highlighted == Some(OverlayHighlight::Group(g.index));
+        if !is_hl {
+            continue;
+        }
+        let col = vp.highlight;
+        let min = g.offset.map(|v| v as f32);
+        let max = [0, 1, 2].map(|a| (g.offset[a] + g.size[a]) as f32);
+        let tag = g.tag();
+        draw_wire_box_3d(
+            &clipped,
+            proj,
+            min,
+            max,
+            egui::Stroke::new(2.6, col),
+            Some(tag.as_str()),
             vp,
         );
     }
