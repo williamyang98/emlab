@@ -20,6 +20,7 @@ use super::mesh::{BoardMesh3d, BoardVertex};
 pub(crate) struct Globals {
     pub view_proj: [[f32; 4]; 4],
     pub light_dir: [f32; 4],
+    pub depth_params: [f32; 4],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,6 +111,11 @@ impl BoardGpuResources {
                     offset: 24,
                     shader_location: 2,
                     format: wgpu::VertexFormat::Float32x4,
+                },
+                wgpu::VertexAttribute {
+                    offset: 40,
+                    shader_location: 3,
+                    format: wgpu::VertexFormat::Float32,
                 },
             ],
         };

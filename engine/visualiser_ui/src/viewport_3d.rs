@@ -361,15 +361,22 @@ impl OrbitCamera3d {
         (eye, forward, right, up)
     }
 
+    /// Returns the `(near, far)` clip planes used by [`Self::view_proj`] for `radius_m`.
+    pub fn depth_range(&self, radius_m: f32) -> (f32, f32) {
+        let radius = radius_m.max(1e-3);
+        let dist = radius * self.distance_factor;
+        let near = (dist * 0.05).max(1e-4);
+        let far = dist * 8.0 + radius * 4.0;
+        (near, far)
+    }
+
     /// Builds a WebGPU (`z` in `[0, 1]`) view-projection matrix for `radius_m` and `aspect`.
     pub fn view_proj(&self, radius_m: f32, aspect: f32) -> Matrix4<f32> {
         let radius = radius_m.max(1e-3);
-        let dist = radius * self.distance_factor;
         let (eye, _, _, _) = self.basis(radius);
         let target = Point3::new(self.pan[0], self.pan[1], self.pan[2]);
         let view = Matrix4::look_at_rh(eye, target, Vector3::unit_z());
-        let near = (dist * 0.05).max(1e-4);
-        let far = dist * 8.0 + radius * 4.0;
+        let (near, far) = self.depth_range(radius);
         let proj = gl_to_wgpu_clip() * perspective(Deg(self.fov_deg), aspect, near, far);
         proj * view
     }

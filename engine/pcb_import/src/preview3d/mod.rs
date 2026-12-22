@@ -171,6 +171,7 @@ impl BoardPreview3d {
         let aspect = px_w as f32 / px_h as f32;
 
         let (_, forward, right, up) = self.camera.basis(radius);
+        let (near, far) = self.camera.depth_range(radius);
         let vp_mat = self.camera.view_proj(radius, aspect);
         let view_proj: [[f32; 4]; 4] = vp_mat.into();
         let light_dir = self.camera.key_light_dir();
@@ -190,6 +191,7 @@ impl BoardPreview3d {
                     globals: Globals {
                         view_proj,
                         light_dir,
+                        depth_params: [near, far, 0.0, 0.0],
                     },
                     size: [px_w, px_h],
                     bg,

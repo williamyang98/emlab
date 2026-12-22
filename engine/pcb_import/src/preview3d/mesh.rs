@@ -19,6 +19,9 @@ pub struct BoardVertex {
     pub pos: [f32; 3],
     pub normal: [f32; 3],
     pub color: [f32; 4],
+    /// Normalized depth-priority tie-breaker in `[0, 1]` (`Pour < Trace < Pad < Via`) applied as
+    /// a tiny view-space bias in `board3d.wgsl`.
+    pub priority: f32,
 }
 
 /// CPU-side indexed mesh split into opaque (`0..opaque_index_count`) and translucent
@@ -78,8 +81,6 @@ pub fn build_board_mesh_3d(
     let map_xy = |p: [f64; 2]| -> [f32; 2] { [(p[0] - cx) as f32, (p[1] - cy) as f32] };
 
     let dim_others = opts.highlighted_net.is_some();
-    // Small role-separation epsilon (visually invisible, ~100x above Depth32Float quantization).
-    let eps = (1.5e-6 * opts.z_scale.max(1.0)) as f32;
 
     // -------------------------------------------------------------------------
     // 1. OPAQUE PASS: Copper layers + PTH via barrels
@@ -102,16 +103,16 @@ pub fn build_board_mesh_3d(
             if feat.role == FeatureRole::Pour && !opts.fill_pours {
                 continue;
             }
-            // Deterministic Z-hierarchy per layer: Pour < Trace < Pad, plus tiny per-feature
-            // micro-stagger so overlapping trace corners / teardrops never Z-fight.
-            let role_off = match feat.role {
-                FeatureRole::Pour => 0.0,
-                FeatureRole::Trace | FeatureRole::Unknown => eps,
-                FeatureRole::Pad => 2.5 * eps,
+            // Deterministic view-space depth priority per layer: Pour < Trace < Pad < Via, plus a
+            // small per-feature tie-breaker so overlapping trace corners / teardrops never fight.
+            let micro = ((f_idx % 64) as f32) / 64.0;
+            b.priority = match feat.role {
+                FeatureRole::Pour => 0.05 + 0.15 * micro,
+                FeatureRole::Trace | FeatureRole::Unknown => 0.25 + 0.20 * micro,
+                FeatureRole::Pad => 0.55 + 0.20 * micro,
             };
-            let micro = ((f_idx % 64) as f32) * (0.012 * eps);
-            let z0 = base_z0 - role_off - micro;
-            let z1 = base_z1 + role_off + micro;
+            let z0 = base_z0;
+            let z1 = base_z1;
             let is_hl = opts
                 .highlighted_net
                 .is_some_and(|hn| feat.net.as_deref() == Some(hn));
@@ -181,16 +182,16 @@ pub fn build_board_mesh_3d(
 
     // PTH via barrels (opaque metallic gold cylinders)
     if opts.show_pth_drills {
-        for d in &board.drills {
+        for (d_idx, d) in board.drills.iter().enumerate() {
             if !d.plated {
                 continue;
             }
             let lo = d.start_layer.min(d.end_layer);
             let hi = d.start_layer.max(d.end_layer);
             // Remember stackup rows are top-to-bottom (`lo` = higher Z, `hi` = lower Z).
-            // Stand slightly proud of via pads (+4*eps) so barrel plating never Z-fights with pads.
-            let z_top = map_z(z_spans[lo].1) + 4.0 * eps;
-            let z_bot = map_z(z_spans[hi].0) - 4.0 * eps;
+            let z_top = map_z(z_spans[lo].1);
+            let z_bot = map_z(z_spans[hi].0);
+            b.priority = 0.85 + 0.15 * ((d_idx % 64) as f32 / 64.0);
             let is_hl = opts
                 .highlighted_net
                 .is_some_and(|hn| d.net.as_deref() == Some(hn));
@@ -230,6 +231,7 @@ pub fn build_board_mesh_3d(
     let (out_verts, out_tris) = triangulate_ring(&outline_ring);
 
     let mut diel_idx = 0usize;
+    b.priority = 0.0;
     if opts.dielectric_alpha > 0.005 {
         for (row, layer) in board.stackup.layers.iter().enumerate() {
             if let StackupLayerKind::Dielectric { kind, .. } = layer.kind {
@@ -237,12 +239,8 @@ pub fn build_board_mesh_3d(
                 if z1_raw - z0_raw <= 1e-12 {
                     continue;
                 }
-                let z0_raw_f = map_z(z0_raw);
-                let z1_raw_f = map_z(z1_raw);
-                // Inset dielectric slabs slightly away from adjacent copper faces so they never fight.
-                let inset = (2.0 * eps).min(0.15 * (z1_raw_f - z0_raw_f));
-                let z0 = z0_raw_f + inset;
-                let z1 = z1_raw_f - inset;
+                let z0 = map_z(z0_raw);
+                let z1 = map_z(z1_raw);
                 let a = opts.dielectric_alpha.clamp(0.0, 1.0);
                 let col = match kind {
                     DielectricKind::Dielectric if diel_idx.is_multiple_of(2) => {
@@ -306,12 +304,18 @@ fn layer_rgb(idx: usize) -> [f32; 3] {
 struct MeshBuilder {
     vertices: Vec<BoardVertex>,
     indices: Vec<u32>,
+    priority: f32,
 }
 
 impl MeshBuilder {
     fn push_vert(&mut self, pos: [f32; 3], normal: [f32; 3], color: [f32; 4]) -> u32 {
         let id = self.vertices.len() as u32;
-        self.vertices.push(BoardVertex { pos, normal, color });
+        self.vertices.push(BoardVertex {
+            pos,
+            normal,
+            color,
+            priority: self.priority,
+        });
         id
     }
 
