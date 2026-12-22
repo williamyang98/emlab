@@ -886,6 +886,11 @@ fn stretch_shape(shape: &Shape, z_map: &ZMap) -> Shape {
             u_range: *u_range,
             v_range: *v_range,
         },
+        Shape::Sheet2d { normal: Axis3D::Z, coord, profile } => Shape::Sheet2d {
+            normal: Axis3D::Z,
+            coord: z_map.map(*coord),
+            profile: profile.clone(),
+        },
         Shape::Cylinder { axis: Axis3D::Z, center, radius, height } => {
             let (z0, z1) = range(center.z - 0.5 * height, center.z + 0.5 * height);
             Shape::Cylinder {

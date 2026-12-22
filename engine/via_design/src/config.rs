@@ -8,8 +8,8 @@ use std::{
 
 use cgmath::{Quaternion, Rad, Rotation3};
 use ec_fdtd_3d::{
-    Aabb, ContinuousScene, DiscreteScene, Material, Measure, MeshGrid, MeshReport, Mesher, Shape,
-    cpml::PmlConfig,
+    Aabb, ContinuousScene, DiscreteScene, Material, Measure, MeshGrid, MeshReport, Mesher,
+    Profile2d, Shape, cpml::PmlConfig,
 };
 use gpu_common::primitives::{Axis3D, HasAxis3D};
 use pcb_stackup::{
@@ -2991,13 +2991,25 @@ impl ViaConfig {
         let (barrel_lo, barrel_hi) = self
             .barrel_z_range()
             .ok_or_else(|| "invalid drill span".to_owned())?;
-        let pad_z = |idx: usize| {
-            self.pad_z_range(idx).ok_or_else(|| "invalid stackup for via_3d".to_owned())
-        };
         // Copper over a rectangle of the layer at `idx`: a slab, or a sheet without thickness.
         let copper_rect = |idx: usize, x: (f64, f64), y: (f64, f64)| match spans[idx] {
             (z0, z1) if z1 > z0 => Shape::cuboid([x.0, y.0, z0], [x.1, y.1, z1]),
             (z, _) => Shape::sheet_xy(z, x, y),
+        };
+        // Copper over a circular disc on the layer at `idx`: a cylinder, or a 0-thickness Sheet2d.
+        let copper_disc = |idx: usize, cx: f64, cy: f64, radius: f64| match spans[idx] {
+            (z0, z1) if z1 > z0 => {
+                Shape::cylinder(Axis3D::Z, [cx, cy, 0.5 * (z0 + z1)], radius, z1 - z0)
+            }
+            (z, _) => Shape::Sheet2d {
+                normal: Axis3D::Z,
+                coord: z,
+                profile: Profile2d::Capsule {
+                    a: [cx, cy],
+                    b: [cx, cy],
+                    radius,
+                },
+            },
         };
         // `z` range of a cut through the copper of the layer at `idx`: a slab's own, so it adds no
         // grid lines, or for a sheet as far either side as no other copper layer is reached.
@@ -3209,8 +3221,6 @@ impl ViaConfig {
 
         // 5. Entry and exit traces, pads, 45° dogbone fanouts where a pair's traces miss its pads,
         // and barrels.
-        let z_dog_in = pad_z(feed_in.layer_idx)?;
-        let z_dog_out = pad_z(feed_out.layer_idx)?;
         for (idx, &(cx, cy)) in barrels.iter().enumerate() {
             let suffix = suffix(idx);
             let (ty_in, ty_out) = (ys_in[idx], ys_out[idx]);
@@ -3287,15 +3297,9 @@ impl ViaConfig {
                 } else {
                     continue;
                 };
-                let (z0, z1) = pad_z(layer_idx)?;
                 let id = scene.add(
                     Material::pec(),
-                    Shape::cylinder(
-                        Axis3D::Z,
-                        [cx, cy, 0.5 * (z0 + z1)],
-                        0.5 * self.pad_diameter_m,
-                        z1 - z0,
-                    ),
+                    copper_disc(layer_idx, cx, cy, 0.5 * self.pad_diameter_m),
                 );
                 scene.label(id, format!("{name}{suffix}"));
                 scene.set_meta(
@@ -3312,20 +3316,39 @@ impl ViaConfig {
             }
 
             // The dogbones after the pads, which would otherwise paint over a short one.
-            for (dogbone, x_elbow, ty, w, (z0, z1), name, feed_layer) in [
-                (dogbone_in, x_elbow_in, ty_in, w_in, z_dog_in, "top", feed_in.layer_idx),
-                (dogbone_out, x_elbow_out, ty_out, w_out, z_dog_out, "bottom", feed_out.layer_idx),
+            for (dogbone, x_elbow, ty, w, name, feed_layer) in [
+                (dogbone_in, x_elbow_in, ty_in, w_in, "top", feed_in.layer_idx),
+                (dogbone_out, x_elbow_out, ty_out, w_out, "bottom", feed_out.layer_idx),
             ] {
                 if dogbone <= 0.0 {
                     continue;
                 }
-                let (z, t) = (0.5 * (z0 + z1), z1 - z0);
-                let seg_len = dogbone.hypot(cy - ty);
-                let angle = (cy - ty).atan2(cx - x_elbow);
-                let elbow = scene.add(
-                    Material::pec(),
-                    Shape::cylinder(Axis3D::Z, [x_elbow, ty, z], 0.5 * w, t),
-                );
+                let (z0, z1) = spans[feed_layer];
+                let elbow_shape = copper_disc(feed_layer, x_elbow, ty, 0.5 * w);
+                let dog_shape = if z1 > z0 {
+                    let (z, t) = (0.5 * (z0 + z1), z1 - z0);
+                    let seg_len = dogbone.hypot(cy - ty);
+                    let angle = (cy - ty).atan2(cx - x_elbow);
+                    Shape::cuboid(
+                        [-0.5 * seg_len, -0.5 * w, -0.5 * t],
+                        [0.5 * seg_len, 0.5 * w, 0.5 * t],
+                    )
+                    .transformed(
+                        [0.5 * (x_elbow + cx), 0.5 * (ty + cy), z],
+                        Quaternion::from_angle_z(Rad(angle)),
+                    )
+                } else {
+                    Shape::Sheet2d {
+                        normal: Axis3D::Z,
+                        coord: z0,
+                        profile: Profile2d::Capsule {
+                            a: [x_elbow, ty],
+                            b: [cx, cy],
+                            radius: 0.5 * w,
+                        },
+                    }
+                };
+                let elbow = scene.add(Material::pec(), elbow_shape);
                 scene.label(elbow, format!("elbow_{name}{suffix}"));
                 scene.set_meta(
                     elbow,
@@ -3338,17 +3361,7 @@ impl ViaConfig {
                         color: None,
                     },
                 );
-                let dog = scene.add(
-                    Material::pec(),
-                    Shape::cuboid(
-                        [-0.5 * seg_len, -0.5 * w, -0.5 * t],
-                        [0.5 * seg_len, 0.5 * w, 0.5 * t],
-                    )
-                    .transformed(
-                        [0.5 * (x_elbow + cx), 0.5 * (ty + cy), z],
-                        Quaternion::from_angle_z(Rad(angle)),
-                    ),
-                );
+                let dog = scene.add(Material::pec(), dog_shape);
                 scene.label(dog, format!("dogbone_{name}{suffix}"));
                 scene.set_meta(
                     dog,

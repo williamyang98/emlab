@@ -3,8 +3,8 @@
 //! the board and scaled to fit a unit sphere.
 
 use bytemuck::{Pod, Zeroable};
-use cgmath::{InnerSpace, Quaternion, Rotation, Vector3};
-use ec_fdtd_3d::Shape;
+use cgmath::{InnerSpace, Quaternion, Rad, Rotation, Rotation3, Vector3};
+use ec_fdtd_3d::{Profile2d, Shape};
 use gpu_common::primitives::Axis3D;
 use pcb_stackup::{DielectricAppearance, PcbRole, PcbTheme};
 
@@ -334,6 +334,42 @@ fn add_shape(
             let min = Vector3::new(u_range.0, v_range.0, coord - 0.5 * sheet);
             let max = Vector3::new(u_range.1, v_range.1, coord + 0.5 * sheet);
             add_box(mesh, indices, min, max, Vector3::new(0.0, 0.0, 0.0), identity, color, cuts);
+        }
+        Shape::Sheet2d {
+            normal: Axis3D::Z,
+            coord,
+            profile: Profile2d::Capsule { a, b, radius },
+        } => {
+            let dx = b[0] - a[0];
+            let dy = b[1] - a[1];
+            let len = dx.hypot(dy);
+            if len <= 1e-12 {
+                add_cylinder(
+                    mesh,
+                    indices,
+                    Vector3::new(a[0], a[1], *coord),
+                    *radius,
+                    sheet,
+                    color,
+                    cuts,
+                );
+            } else {
+                let angle = dy.atan2(dx);
+                let rot = Quaternion::from_angle_z(Rad(angle));
+                let mid = Vector3::new(0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), *coord);
+                add_box(
+                    mesh,
+                    indices,
+                    Vector3::new(-0.5 * len, -*radius, -0.5 * sheet),
+                    Vector3::new(0.5 * len, *radius, 0.5 * sheet),
+                    mid,
+                    rot,
+                    color,
+                    cuts,
+                );
+                add_cylinder(mesh, indices, Vector3::new(a[0], a[1], *coord), *radius, sheet, color, cuts);
+                add_cylinder(mesh, indices, Vector3::new(b[0], b[1], *coord), *radius, sheet, color, cuts);
+            }
         }
         Shape::Cylinder { axis: Axis3D::Z, center, radius, height } => {
             add_cylinder(mesh, indices, *center, *radius, *height, color, cuts);
