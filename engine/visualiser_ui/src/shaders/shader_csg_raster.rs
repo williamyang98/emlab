@@ -11,9 +11,10 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    ContinuousScene, Profile2d, Shape,
+    ContinuousScene, Profile2d, Shape, ShapeRole,
     scene::{sheet_point_to_3d, sheet_tangential_axes},
 };
+use pcb_stackup::PcbRole;
 use gpu_common::{
     bindings::{bind_gpu_buffer, layout_storage, layout_uniform},
     ndgpuarray::GpuBufferBinding,
@@ -86,16 +87,20 @@ pub struct CsgVertex {
     pub list_offset: u32,
     pub list_count: u32,
     pub role: u32,
+    /// Normalised view-space depth priority in `[0, 1]` derived from `ShapeMeta::role` (or
+    /// `ShapeMeta::depth_priority` override).
+    pub priority: f32,
 }
 
 impl CsgVertex {
-    const ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+    const ATTRS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
         0 => Float32x3,
         1 => Float32x3,
         2 => Uint32,
         3 => Uint32,
         4 => Uint32,
         5 => Uint32,
+        6 => Float32,
     ];
 
     fn layout() -> wgpu::VertexBufferLayout<'static> {
@@ -180,6 +185,7 @@ struct EmitCtx<'a> {
     list_offset: u32,
     list_count: u32,
     role: u32,
+    priority: f32,
     invert: bool,
     vertices: &'a mut Vec<CsgVertex>,
     indices: &'a mut Vec<u32>,
@@ -200,6 +206,7 @@ impl EmitCtx<'_> {
             list_offset: self.list_offset,
             list_count: self.list_count,
             role: self.role,
+            priority: self.priority,
         });
         idx
     }
@@ -216,6 +223,7 @@ impl EmitCtx<'_> {
             list_offset: self.list_offset,
             list_count: self.list_count,
             role: self.role,
+            priority: self.priority,
         });
         idx
     }
@@ -542,6 +550,22 @@ pub fn build_csg_raster_mesh(
 
     let mut mesh = CsgRasterMesh::default();
     let scene_ops = scene.ops();
+    let shape_ids: Vec<_> = scene.shape_ids().collect();
+    let op_denom = ops.len().max(1) as f32;
+
+    let op_priority = |idx: usize| -> f32 {
+        let tie = (idx as f32) / op_denom;
+        let meta = shape_ids.get(idx).and_then(|&id| scene.meta(id));
+        let pcb_role = match meta.map(|m| m.role) {
+            Some(ShapeRole::Dielectric) => PcbRole::Dielectric,
+            Some(ShapeRole::Pour) => PcbRole::Pour,
+            Some(ShapeRole::Trace) => PcbRole::Trace,
+            Some(ShapeRole::Pad) => PcbRole::Pad,
+            Some(ShapeRole::Via) => PcbRole::Via,
+            Some(ShapeRole::Other) | None => PcbRole::Other,
+        };
+        pcb_role.resolve_depth_priority(tie, meta.and_then(|m| m.depth_priority))
+    };
 
     let emit_shape = |ctx: &mut EmitCtx<'_>, idx: usize| {
         if let Some(scene_op) = scene_ops.get(idx) {
@@ -588,6 +612,7 @@ pub fn build_csg_raster_mesh(
                 list_offset,
                 list_count,
                 role: ROLE_ADD,
+                priority: op_priority(idx),
                 invert: false,
                 vertices: &mut mesh.vertices,
                 indices: &mut mesh.indices,
@@ -622,6 +647,7 @@ pub fn build_csg_raster_mesh(
                     list_offset,
                     list_count,
                     role: ROLE_SUB_WALL,
+                    priority: 0.0,
                     invert: true,
                     vertices: &mut mesh.vertices,
                     indices: &mut mesh.indices,
@@ -636,6 +662,7 @@ pub fn build_csg_raster_mesh(
                 list_offset: 0,
                 list_count: 0,
                 role: ROLE_SUB_GHOST,
+                priority: 0.0,
                 invert: false,
                 vertices: &mut mesh.vertices,
                 indices: &mut mesh.indices,

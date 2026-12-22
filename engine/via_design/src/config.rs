@@ -2924,6 +2924,17 @@ impl ViaConfig {
             };
             let id = scene.add(Material::pec(), shape);
             scene.label(id, format!("fence_via_{k}"));
+            scene.set_meta(
+                id,
+                ec_fdtd_3d::ShapeMeta {
+                    net: Some("GND".to_owned()),
+                    layer: Some("Vias".to_owned()),
+                    layer_index: None,
+                    role: ec_fdtd_3d::ShapeRole::Via,
+                    depth_priority: None,
+                    color: None,
+                },
+            );
         }
         Ok(())
     }
@@ -3042,14 +3053,19 @@ impl ViaConfig {
                     ec_fdtd_3d::ShapeMeta {
                         net: None,
                         layer: Some(format!("L{idx}")),
+                        layer_index: None,
                         role: ec_fdtd_3d::ShapeRole::Dielectric,
-                        color: Some(material.visual.color),
+                        depth_priority: None,
+                        color: None,
                     },
                 );
             }
         }
 
         // 2. Every ground plane, with antipads where the drill passes through it.
+        let cu_ord = |stackup_idx: usize| -> Option<u16> {
+            copper.iter().position(|&c| c == stackup_idx).map(|i| i as u16)
+        };
         for plane_idx in (0..self.stackup.layers.len()).filter(|&i| self.stackup.layers[i].is_plane())
         {
             let name = format!("ground_L{plane_idx}");
@@ -3060,8 +3076,10 @@ impl ViaConfig {
                 ec_fdtd_3d::ShapeMeta {
                     net: Some("GND".to_owned()),
                     layer: Some(format!("L{plane_idx}")),
+                    layer_index: cu_ord(plane_idx),
                     role: ec_fdtd_3d::ShapeRole::Pour,
-                    color: Some([0.22, 0.72, 0.42, 1.0]),
+                    depth_priority: None,
+                    color: None,
                 },
             );
             if !(drill_top..=drill_bottom).contains(&plane_idx) {
@@ -3091,7 +3109,9 @@ impl ViaConfig {
                     ec_fdtd_3d::ShapeMeta {
                         net: Some("GND".to_owned()),
                         layer: Some(format!("L{layer_idx}")),
+                        layer_index: cu_ord(layer_idx),
                         role: ec_fdtd_3d::ShapeRole::Pour,
+                        depth_priority: None,
                         color: None,
                     },
                 );
@@ -3214,8 +3234,10 @@ impl ViaConfig {
                 ec_fdtd_3d::ShapeMeta {
                     net: Some(sig_net.to_owned()),
                     layer: Some(format!("L{}", feed_in.layer_idx)),
+                    layer_index: cu_ord(feed_in.layer_idx),
                     role: ec_fdtd_3d::ShapeRole::Trace,
-                    color: Some([0.84, 0.23, 0.22, 1.0]),
+                    depth_priority: None,
+                    color: None,
                 },
             );
 
@@ -3233,8 +3255,10 @@ impl ViaConfig {
                 ec_fdtd_3d::ShapeMeta {
                     net: Some(sig_net.to_owned()),
                     layer: Some(format!("L{}", feed_out.layer_idx)),
+                    layer_index: cu_ord(feed_out.layer_idx),
                     role: ec_fdtd_3d::ShapeRole::Trace,
-                    color: Some([0.24, 0.50, 0.88, 1.0]),
+                    depth_priority: None,
+                    color: None,
                 },
             );
 
@@ -3279,16 +3303,18 @@ impl ViaConfig {
                     ec_fdtd_3d::ShapeMeta {
                         net: Some(sig_net.to_owned()),
                         layer: Some(format!("L{layer_idx}")),
+                        layer_index: cu_ord(layer_idx),
                         role: ec_fdtd_3d::ShapeRole::Pad,
+                        depth_priority: None,
                         color: None,
                     },
                 );
             }
 
             // The dogbones after the pads, which would otherwise paint over a short one.
-            for (dogbone, x_elbow, ty, w, (z0, z1), name) in [
-                (dogbone_in, x_elbow_in, ty_in, w_in, z_dog_in, "top"),
-                (dogbone_out, x_elbow_out, ty_out, w_out, z_dog_out, "bottom"),
+            for (dogbone, x_elbow, ty, w, (z0, z1), name, feed_layer) in [
+                (dogbone_in, x_elbow_in, ty_in, w_in, z_dog_in, "top", feed_in.layer_idx),
+                (dogbone_out, x_elbow_out, ty_out, w_out, z_dog_out, "bottom", feed_out.layer_idx),
             ] {
                 if dogbone <= 0.0 {
                     continue;
@@ -3301,6 +3327,17 @@ impl ViaConfig {
                     Shape::cylinder(Axis3D::Z, [x_elbow, ty, z], 0.5 * w, t),
                 );
                 scene.label(elbow, format!("elbow_{name}{suffix}"));
+                scene.set_meta(
+                    elbow,
+                    ec_fdtd_3d::ShapeMeta {
+                        net: Some(sig_net.to_owned()),
+                        layer: Some(format!("L{feed_layer}")),
+                        layer_index: cu_ord(feed_layer),
+                        role: ec_fdtd_3d::ShapeRole::Trace,
+                        depth_priority: None,
+                        color: None,
+                    },
+                );
                 let dog = scene.add(
                     Material::pec(),
                     Shape::cuboid(
@@ -3313,6 +3350,17 @@ impl ViaConfig {
                     ),
                 );
                 scene.label(dog, format!("dogbone_{name}{suffix}"));
+                scene.set_meta(
+                    dog,
+                    ec_fdtd_3d::ShapeMeta {
+                        net: Some(sig_net.to_owned()),
+                        layer: Some(format!("L{feed_layer}")),
+                        layer_index: cu_ord(feed_layer),
+                        role: ec_fdtd_3d::ShapeRole::Trace,
+                        depth_priority: None,
+                        color: None,
+                    },
+                );
             }
 
             let id = scene.add(
@@ -3330,8 +3378,10 @@ impl ViaConfig {
                 ec_fdtd_3d::ShapeMeta {
                     net: Some(sig_net.to_owned()),
                     layer: Some("Vias".to_owned()),
+                    layer_index: None,
                     role: ec_fdtd_3d::ShapeRole::Via,
-                    color: Some([0.92, 0.74, 0.22, 1.0]),
+                    depth_priority: None,
+                    color: None,
                 },
             );
         }
@@ -3356,8 +3406,10 @@ impl ViaConfig {
                     ec_fdtd_3d::ShapeMeta {
                         net: Some("GND".to_owned()),
                         layer: Some("Vias".to_owned()),
+                        layer_index: None,
                         role: ec_fdtd_3d::ShapeRole::Via,
-                        color: Some([0.92, 0.74, 0.22, 1.0]),
+                        depth_priority: None,
+                        color: None,
                     },
                 );
             }

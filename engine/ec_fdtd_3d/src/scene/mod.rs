@@ -211,9 +211,15 @@ pub struct ShapeMeta {
     pub net: Option<String>,
     /// PCB or stackup layer name (e.g. `"F.Cu"`, `"B.Cu"`, `"In1.Cu"`).
     pub layer: Option<String>,
+    /// Optional 0-based copper layer index for shared PCB palette lookup (`0` = top copper, …).
+    pub layer_index: Option<u16>,
     /// Semantic role (trace, pad, pour, via, dielectric, other).
     pub role: ShapeRole,
-    /// Optional RGBA display colour override (e.g. KiCad layer colour or gold for vias).
+    /// Optional explicit view-space depth priority override in `[0.0, 1.0]`.
+    /// When `None`, 3D renderers derive priority from [`Self::role`].
+    pub depth_priority: Option<f32>,
+    /// Optional explicit RGBA display colour override.
+    /// When `None`, PCB views resolve colour live from the active `PcbTheme` palette.
     pub color: Option<[f32; 4]>,
 }
 

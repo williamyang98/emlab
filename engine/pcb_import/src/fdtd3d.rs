@@ -5,32 +5,13 @@
 
 use ec_fdtd_3d::{Aabb, ContinuousScene, Material, PortId, Profile2d, Shape, ShapeMeta, ShapeRole};
 use gpu_common::primitives::Axis3D;
-use pcb_stackup::{DielectricKind, StackupLayerKind};
+use pcb_stackup::{DielectricAppearance, DielectricKind, PcbTheme, StackupLayerKind};
 
 use crate::{
     FeatureRole, PcbBoard, PcbImportError,
     geometry::{CopperShape, Polarity},
     path::{TracePath, TracePathItem},
 };
-
-/// KiCad-inspired default RGBA colour palette for PCB copper layers (by copper-layer index).
-fn kicad_layer_color(cu_idx: usize, total_cu: usize) -> [f32; 4] {
-    if cu_idx == 0 {
-        [0.84, 0.23, 0.22, 1.0] // F.Cu: red
-    } else if cu_idx + 1 == total_cu {
-        [0.24, 0.50, 0.88, 1.0] // B.Cu: blue
-    } else {
-        const INNER: [[f32; 4]; 4] = [
-            [0.22, 0.72, 0.42, 1.0], // In1: green
-            [0.68, 0.36, 0.84, 1.0], // In2: purple
-            [0.88, 0.55, 0.20, 1.0], // In3: orange
-            [0.20, 0.74, 0.78, 1.0], // In4: cyan
-        ];
-        INNER[(cu_idx - 1) % INNER.len()]
-    }
-}
-
-const VIA_GOLD_COLOR: [f32; 4] = [0.92, 0.74, 0.22, 1.0];
 
 /// Optional lumped port to place inside a cropped 3D FDTD board subsection.
 #[derive(Clone, Debug, PartialEq)]
@@ -172,18 +153,31 @@ pub fn build_fdtd_scene(
     let pec = Material::pec();
 
     // 1. Dielectric stackup slabs across the crop window.
+    let pal = PcbTheme::default().palette();
+    let mut diel_stripe = 0usize;
     for (row_idx, layer) in board.stackup.layers.iter().enumerate() {
         let (z_lo, z_hi) = z_spans[row_idx];
         if z_hi <= z_lo {
             continue;
         }
-        let (emit, color) = match layer.kind {
-            StackupLayerKind::Dielectric {
-                kind: DielectricKind::SolderMask,
-                ..
-            } => (crop.include_solder_mask, [0.10, 0.42, 0.22, 0.35]),
-            StackupLayerKind::Dielectric { .. } => {
-                (crop.include_dielectrics, [0.16, 0.45, 0.24, 0.45])
+        let (emit, color) = match &layer.kind {
+            StackupLayerKind::Dielectric { kind, material, .. } => {
+                let emit = if *kind == DielectricKind::SolderMask {
+                    crop.include_solder_mask
+                } else {
+                    crop.include_dielectrics
+                };
+                let app = DielectricAppearance::classify(
+                    *kind,
+                    material,
+                    &layer.name,
+                    diel_stripe,
+                    false,
+                );
+                if *kind == DielectricKind::Dielectric {
+                    diel_stripe += 1;
+                }
+                (emit, pal.dielectric_rgba_scaled(app, 1.45))
             }
             StackupLayerKind::Copper { .. } => (false, [0.0; 4]),
         };
@@ -199,8 +193,10 @@ pub fn build_fdtd_scene(
             ShapeMeta {
                 net: None,
                 layer: Some(layer.name.clone()),
+                layer_index: None,
                 role: ShapeRole::Dielectric,
-                color: Some(color),
+                depth_priority: None,
+                color: None,
             },
         );
     }
@@ -235,12 +231,10 @@ pub fn build_fdtd_scene(
     let crop_lo = [x0, y0];
     let crop_hi = [x1, y1];
 
-    let total_cu = board.layers.len();
     for (cu_idx, layer) in board.layers.iter().enumerate() {
         let (z_lo, z_hi) = z_spans[layer.stackup_row];
         let z_mid = 0.5 * (z_lo + z_hi);
         let resin = adjacent_resin(layer.stackup_row);
-        let layer_col = kicad_layer_color(cu_idx, total_cu);
 
         for feat in &layer.features {
             let (flo, fhi) = feat.shape.aabb();
@@ -275,8 +269,10 @@ pub fn build_fdtd_scene(
                             ShapeMeta {
                                 net: feat.net.clone(),
                                 layer: Some(layer.name.clone()),
+                                layer_index: Some(cu_idx as u16),
                                 role,
-                                color: Some(layer_col),
+                                depth_priority: None,
+                                color: None,
                             },
                         );
                     }
@@ -332,8 +328,10 @@ pub fn build_fdtd_scene(
                 ShapeMeta {
                     net: drill.net.clone(),
                     layer: Some("Vias".to_owned()),
+                    layer_index: None,
                     role: ShapeRole::Via,
-                    color: Some(VIA_GOLD_COLOR),
+                    depth_priority: None,
+                    color: None,
                 },
             );
             via_count += 1;

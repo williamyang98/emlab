@@ -21,6 +21,7 @@ use gpu_common::{
     GpuContext,
     primitives::{Axis3D, HasAxis3D},
 };
+use pcb_stackup::{PcbPalette, PcbTheme};
 
 use crate::{
     camera::PhysicalView,
@@ -368,30 +369,31 @@ fn entity_color(id: impl Into<SceneId>) -> Rgba {
     [r + m, g + m, b + m, 1.0]
 }
 
-fn named_palette_color(name: &str) -> Rgba {
+fn named_palette_color(pal: &PcbPalette, name: &str) -> Rgba {
+    if let Some(idx) = PcbPalette::layer_index_from_name(name) {
+        return pal.copper_rgba(idx, false);
+    }
     let mut hash: u32 = 2_166_136_261;
     for b in name.bytes() {
         hash ^= u32::from(b);
         hash = hash.wrapping_mul(16_777_619);
     }
-    const PALETTE: [Rgba; 8] = [
-        [0.84, 0.23, 0.22, 1.0],
-        [0.24, 0.50, 0.88, 1.0],
-        [0.22, 0.72, 0.42, 1.0],
-        [0.68, 0.36, 0.84, 1.0],
-        [0.88, 0.55, 0.20, 1.0],
-        [0.20, 0.74, 0.78, 1.0],
-        [0.92, 0.74, 0.22, 1.0],
-        [0.82, 0.34, 0.62, 1.0],
-    ];
-    PALETTE[(hash as usize) % PALETTE.len()]
+    pal.copper_rgba(hash as usize, false)
 }
 
-fn net_palette_color(net: &str) -> Rgba {
-    if net.eq_ignore_ascii_case("GND") || net.eq_ignore_ascii_case("PGND") || net.eq_ignore_ascii_case("AGND") {
+fn net_palette_color(pal: &PcbPalette, net: &str) -> Rgba {
+    if net.eq_ignore_ascii_case("GND")
+        || net.eq_ignore_ascii_case("PGND")
+        || net.eq_ignore_ascii_case("AGND")
+    {
         return [0.22, 0.68, 0.42, 1.0];
     }
-    named_palette_color(net)
+    let mut hash: u32 = 2_166_136_261;
+    for b in net.bytes() {
+        hash ^= u32::from(b);
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    pal.net_rgba(hash as usize)
 }
 
 fn rgba_to_color32(c: Rgba) -> egui::Color32 {
@@ -545,6 +547,8 @@ pub struct GeometryInspector {
     /// Optional PCB net or layer highlight (from `ContinuousScene::meta`).
     highlighted_net: Option<String>,
     highlighted_layer: Option<String>,
+    /// Shared PCB colour theme (`KiCad`, `Altium`, `Copper`) used by `Layer` and `Net` views.
+    pcb_theme: PcbTheme,
     /// Cutaway box as fractions of the grid, applied to both geometry layers.
     clip_min: [f32; 3],
     clip_max: [f32; 3],
@@ -606,6 +610,7 @@ impl Default for GeometryInspector {
             solo_op: None,
             highlighted_net: None,
             highlighted_layer: None,
+            pcb_theme: PcbTheme::default(),
             clip_min: [0.0, 0.0, 0.0],
             clip_max: [1.0, 1.0, 1.0],
             summary: None,
@@ -1771,22 +1776,58 @@ impl GeometryInspector {
             });
     }
 
+    /// Returns the active PCB colour theme used by `Layer` and `Net` colouring modes.
+    pub fn pcb_theme(&self) -> PcbTheme {
+        self.pcb_theme
+    }
+
+    /// Switches the active PCB colour theme live (re-evaluates colours on the next frame with
+    /// zero re-meshing or CSG geometry rebuild).
+    pub fn set_pcb_theme(&mut self, theme: PcbTheme) {
+        if self.pcb_theme != theme {
+            self.pcb_theme = theme;
+            self.cell_colors_key = None;
+        }
+    }
+
     /// Resolves the semantic RGB override (`[r, g, b, 1.0]`) for `id` under the current
     /// `color_by` mode (`Layer` or `Net`), or `None` when material colour should be used.
     fn semantic_shape_color(&self, scene: &ContinuousScene, id: ShapeId) -> Option<Rgba> {
         let meta = scene.meta(id)?;
+        let pal = self.pcb_theme.palette();
         match self.color_by {
             ColorBy::Layer => {
                 if let Some(c) = meta.color {
                     return Some(c);
                 }
-                meta.layer.as_deref().map(named_palette_color)
+                match meta.role {
+                    ec_fdtd_3d::ShapeRole::Dielectric => None,
+                    ec_fdtd_3d::ShapeRole::Via => Some(pal.via_rgba()),
+                    ec_fdtd_3d::ShapeRole::Pour
+                    | ec_fdtd_3d::ShapeRole::Trace
+                    | ec_fdtd_3d::ShapeRole::Pad
+                    | ec_fdtd_3d::ShapeRole::Other => {
+                        let is_pour = meta.role == ec_fdtd_3d::ShapeRole::Pour;
+                        let layer_idx = meta.layer_index.map(usize::from).or_else(|| {
+                            meta.layer
+                                .as_deref()
+                                .and_then(PcbPalette::layer_index_from_name)
+                        });
+                        if let Some(idx) = layer_idx {
+                            Some(pal.copper_rgba(idx, is_pour))
+                        } else {
+                            meta.layer
+                                .as_deref()
+                                .map(|name| named_palette_color(pal, name))
+                        }
+                    }
+                }
             }
             ColorBy::Net => {
                 if meta.role == ec_fdtd_3d::ShapeRole::Dielectric {
                     return None;
                 }
-                meta.net.as_deref().map(net_palette_color)
+                meta.net.as_deref().map(|n| net_palette_color(pal, n))
             }
             _ => None,
         }
@@ -1918,6 +1959,7 @@ impl GeometryInspector {
                     }
                 }
 
+                let pal = self.pcb_theme.palette();
                 let legend = match self.color_by {
                     ColorBy::Layer => {
                         let swatches: Vec<(String, Rgba)> = scene
@@ -1928,11 +1970,24 @@ impl GeometryInspector {
                                     .shape_ids()
                                     .find_map(|id| {
                                         let m = scene.meta(id)?;
-                                        (m.layer.as_deref() == Some(layer.as_str()))
-                                            .then_some(m.color)
-                                            .flatten()
+                                        if m.layer.as_deref() != Some(layer.as_str()) {
+                                            return None;
+                                        }
+                                        // Prefer trace/pad swatch over darkened pour when both exist.
+                                        if m.role == ec_fdtd_3d::ShapeRole::Pour {
+                                            return None;
+                                        }
+                                        self.semantic_shape_color(scene, id)
                                     })
-                                    .unwrap_or_else(|| named_palette_color(&layer));
+                                    .or_else(|| {
+                                        scene.shape_ids().find_map(|id| {
+                                            let m = scene.meta(id)?;
+                                            (m.layer.as_deref() == Some(layer.as_str()))
+                                                .then(|| self.semantic_shape_color(scene, id))
+                                                .flatten()
+                                        })
+                                    })
+                                    .unwrap_or_else(|| named_palette_color(pal, &layer));
                                 (layer, col)
                             })
                             .collect();
@@ -1943,7 +1998,7 @@ impl GeometryInspector {
                             .net_names()
                             .into_iter()
                             .map(|net| {
-                                let col = net_palette_color(&net);
+                                let col = net_palette_color(pal, &net);
                                 (net, col)
                             })
                             .collect();
