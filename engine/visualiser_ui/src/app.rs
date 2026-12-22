@@ -114,23 +114,21 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         &self.geometry_inspector
     }
 
-    /// Whether the geometry inspector is showing: the left dock is open on its Geometry tab,
-    /// which is only offered while the 3D scene has a declared scene.
+    /// Whether the mesh/geometry inspector is showing: the right dock is open on its Mesh tab.
     pub fn show_inspector(&self) -> bool {
         let tabs = self.tabs();
         let layout = self.layout(ViewId::WORKBENCH);
-        layout.is_open(Dock::Left)
-            && layout.active(Dock::Left, &in_view(&tabs, ViewId::WORKBENCH))
-                == Some(TabId::GEOMETRY)
+        layout.is_open(Dock::Right)
+            && layout.active(Dock::Right, &in_view(&tabs, ViewId::WORKBENCH)) == Some(TabId::MESH)
     }
 
-    /// Opens the left dock on the geometry inspector, or closes the workbench's left dock.
+    /// Opens the right dock on the Mesh inspector, or closes the workbench's right dock.
     pub fn set_show_inspector(&mut self, show: bool) {
         if show {
-            self.focus_tab(TabId::GEOMETRY);
+            self.focus_tab(TabId::MESH);
         } else {
             self.layout_mut(ViewId::WORKBENCH)
-                .set_open(Dock::Left, false);
+                .set_open(Dock::Right, false);
         }
     }
 
@@ -270,17 +268,15 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
     }
 
     /// Every tab on offer this frame, in every view: the page's own tabs, then the shell's
-    /// workbench tabs: Setup (when an overlay exists), always the 3D scene's Layers, and
-    /// Geometry (when a declared scene is attached).
+    /// workbench tabs: Layers on the left, and Search + Mesh on the right.
     pub fn tabs(&self) -> Vec<TabSpec> {
         let mut tabs = self.driver.tabs();
-        if self.driver.scene_overlay().is_some() {
-            tabs.push(TabSpec::new(TabId::SETUP, "Setup", Dock::Right));
+        let has_scene_or_overlay = self.driver.scene_overlay().is_some() || self.inspecting();
+        if has_scene_or_overlay {
+            tabs.push(TabSpec::new(TabId::SEARCH, "Search", Dock::Right));
+            tabs.push(TabSpec::new(TabId::MESH, "Mesh", Dock::Right));
         }
         tabs.push(TabSpec::new(TabId::LAYERS, "Layers", Dock::Left));
-        if self.inspecting() {
-            tabs.push(TabSpec::new(TabId::GEOMETRY, "Geometry", Dock::Left));
-        }
         tabs
     }
 
@@ -378,21 +374,26 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
             let vis = &mut self.overlay_visibility;
             let actions = &mut actions;
             layout.show(ui, dock, &tabs, |ui, id| match id {
-                TabId::SETUP => {
+                TabId::SEARCH => {
+                    inspector.search_panel_ui(ui, overlay.as_ref(), vis);
+                }
+                TabId::MESH => {
                     let status = driver.status();
-                    if let Some(overlay) = &overlay {
-                        ui::setup_tab(ui, &status.title, overlay, status.current_step, vis);
-                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt("visualiser:mesh_inspector_scroll")
+                        .show(ui, |ui| {
+                            inspector.mesh_panel_ui(
+                                ui,
+                                &mut viewport.composer(),
+                                overlay.as_ref(),
+                                status.current_step,
+                            );
+                        });
                 }
                 TabId::LAYERS => {
                     egui::ScrollArea::vertical()
                         .id_salt("visualiser:layers_scroll")
                         .show(ui, |ui| viewport.layers_ui(ui));
-                }
-                TabId::GEOMETRY => {
-                    egui::ScrollArea::vertical()
-                        .id_salt("visualiser:geometry_inspector_scroll")
-                        .show(ui, |ui| inspector.ui(ui, &mut viewport.composer()));
                 }
                 _ => driver.tab_ui(id, ui, actions),
             });

@@ -83,19 +83,23 @@ pub struct TabId(pub &'static str);
 impl TabId {
     /// The 3D scene's layer stack, layer controls and camera.
     pub const LAYERS: TabId = TabId("workbench:layers");
-    /// The geometry inspector, for sources with a declared scene.
-    pub const GEOMETRY: TabId = TabId("workbench:geometry");
-    /// The source's grid, timing, boundaries and overlay elements.
-    pub const SETUP: TabId = TabId("workbench:setup");
+    /// Unified Search & Filter panel (Ports & Probes, Nets, Layers, Roles, Shapes).
+    pub const SEARCH: TabId = TabId("workbench:search");
+    /// Mesh diagnostics, cutaway, colour-by, grading rulers, mesh lines, and equivalent circuit.
+    pub const MESH: TabId = TabId("workbench:mesh");
+    /// Backwards-compatible alias for [`Self::SEARCH`].
+    pub const SETUP: TabId = Self::SEARCH;
+    /// Backwards-compatible alias for [`Self::MESH`].
+    pub const GEOMETRY: TabId = Self::MESH;
 
     /// Every tab the shell adds itself in [`ViewId::WORKBENCH`], whichever source it shows.
-    pub const BUILT_IN: [TabId; 3] = [TabId::SETUP, TabId::GEOMETRY, TabId::LAYERS];
+    pub const BUILT_IN: [TabId; 3] = [TabId::SEARCH, TabId::MESH, TabId::LAYERS];
 
     /// The dock a shell tab always lives in, or `None` for a page's own tab.
     pub fn built_in_dock(self) -> Option<Dock> {
         match self {
-            TabId::GEOMETRY | TabId::LAYERS => Some(Dock::Left),
-            TabId::SETUP => Some(Dock::Right),
+            TabId::LAYERS => Some(Dock::Left),
+            TabId::SEARCH | TabId::MESH => Some(Dock::Right),
             _ => None,
         }
     }
@@ -361,12 +365,15 @@ mod tests {
 
     #[test]
     fn built_in_tabs_have_fixed_docks_and_short_names() {
-        assert_eq!(TabId::SETUP.short_name(), "setup");
+        assert_eq!(TabId::SEARCH.short_name(), "search");
+        assert_eq!(TabId::MESH.short_name(), "mesh");
         assert_eq!(TabId("plain").short_name(), "plain");
         for id in TabId::BUILT_IN {
             assert!(id.built_in_dock().is_some(), "{id:?}");
         }
-        assert_eq!(TabId::GEOMETRY.built_in_dock(), Some(Dock::Left));
+        assert_eq!(TabId::LAYERS.built_in_dock(), Some(Dock::Left));
+        assert_eq!(TabId::SEARCH.built_in_dock(), Some(Dock::Right));
+        assert_eq!(TabId::MESH.built_in_dock(), Some(Dock::Right));
         assert_eq!(A.built_in_dock(), None);
     }
 }

@@ -224,9 +224,9 @@ async fn gpu_remote_viewer_starts_on_remote_view_and_separates_workbench() {
     ui_app.focus_tab(TABLES_TAB);
     run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
 
-    // Workbench tab stays focused on the 3D scene (Setup on Right, Layers on Left, no bottom dock).
+    // Workbench tab stays focused on the 3D scene (Search on Right, Layers on Left, no bottom dock).
     ui_app.set_view(ViewId::WORKBENCH);
-    assert_eq!(ui_app.active_tab(Dock::Right), Some(TabId::SETUP));
+    assert_eq!(ui_app.active_tab(Dock::Right), Some(TabId::SEARCH));
     assert_eq!(ui_app.active_tab(Dock::Left), Some(TabId::LAYERS));
     assert_eq!(ui_app.active_tab(Dock::Bottom), None);
 
@@ -299,7 +299,14 @@ async fn gpu_remote_viewer_shows_attached_scene_geometry_and_drops_it_on_swap() 
         .filter(|t| t.view == ViewId::WORKBENCH && t.dock == Dock::Left)
         .map(|t| t.id)
         .collect();
-    assert_eq!(left, [TabId::LAYERS, TabId::GEOMETRY]);
+    let right: Vec<TabId> = ui_app
+        .tabs()
+        .iter()
+        .filter(|t| t.view == ViewId::WORKBENCH && t.dock == Dock::Right)
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(left, [TabId::LAYERS]);
+    assert_eq!(right, [TabId::SEARCH, TabId::MESH]);
     ui_app.set_show_inspector(true);
     assert!(ui_app.show_inspector());
 

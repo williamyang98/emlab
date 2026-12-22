@@ -5740,6 +5740,7 @@ dependencies = [
  "page_tests_2d",
  "page_tests_3d",
  "pcb_import",
+ "pcb_stackup",
  "phased_array_3d",
  "scope",
  "transmission_line_2d",

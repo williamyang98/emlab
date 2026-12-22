@@ -33,6 +33,7 @@ use crate::{
 };
 
 mod inspect;
+mod search;
 
 use inspect::{
     CellHit, CellQuantity, InspectItem, ItemKind, LineKind, MeshLine, SceneInspector, Stage,
@@ -616,6 +617,8 @@ pub struct GeometryInspector {
     circuit_auto_bake: bool,
     /// A camera focus requested from the painter's list, applied at the next sync.
     focus: Option<Aabb>,
+    /// Persistent state for the Right-Dock `Search & Filter` panel.
+    search_state: search::SearchPanelState,
 }
 
 impl Default for GeometryInspector {
@@ -668,6 +671,7 @@ impl Default for GeometryInspector {
             circuit_view: CircuitView::default(),
             circuit_auto_bake: false,
             focus: None,
+            search_state: search::SearchPanelState::default(),
         }
     }
 }
@@ -2494,12 +2498,34 @@ impl GeometryInspector {
         self.cell_colors_pending = true;
     }
 
-    /// The panel: grid summary, layer toggles, display and cutaway controls, the painter's list,
-    /// and the inspector sections.
+    /// Backwards-compatible wrapper around [`Self::mesh_panel_ui`] with no overlay metadata.
     pub fn ui(&mut self, ui: &mut egui::Ui, composer: &mut SceneComposer) {
+        self.mesh_panel_ui(ui, composer, None, 0);
+    }
+
+    /// The Mesh & diagnostics panel: grid summary, display & cutaway controls, colour-by,
+    /// grading rulers, mesh lines, equivalent circuit, inspected cell, and painter's list.
+    pub fn mesh_panel_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        composer: &mut SceneComposer,
+        overlay: Option<&crate::overlays::SceneOverlay>,
+        current_step: usize,
+    ) {
         self.set_pcb_theme(pcb_stackup::ui::active_pcb_theme(ui.ctx()));
         self.poll_circuit(ui.ctx());
         if self.geometry.is_none() {
+            if let Some(ov) = overlay {
+                crate::ui::chrome::card(ui, Some("Simulation grid"), |ui| {
+                    crate::ui::info::sim_setup_grid(
+                        ui,
+                        "workbench:mesh_setup_grid",
+                        ov,
+                        current_step,
+                    );
+                });
+                ui.add_space(4.0);
+            }
             ui.label(
                 egui::RichText::new(
                     "This scenario is built cell by cell, so it has no declared scene to inspect.",
@@ -2555,137 +2581,6 @@ impl GeometryInspector {
                         s.dt_ps, s.pec_sheet_count
                     ));
                 });
-        }
-
-        if let Some(geometry) = self.geometry.clone() {
-            let scene = &geometry.scene;
-            let nets = scene.net_names();
-            let layers = scene.layer_names();
-            let roles = Self::present_roles(scene);
-            if !nets.is_empty() || !layers.is_empty() || !roles.is_empty() {
-                egui::CollapsingHeader::new("Nets, layers & roles")
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        if !nets.is_empty() {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.weak("Nets:");
-                                for net in &nets {
-                                    let active = self.highlighted_net.as_deref() == Some(net.as_str());
-                                    if ui.selectable_label(active, net).clicked() {
-                                        self.highlighted_net =
-                                            if active { None } else { Some(net.clone()) };
-                                    }
-                                }
-                            });
-                        }
-                        if !layers.is_empty() {
-                            ui.add_space(2.0);
-                            ui.weak("Layers:");
-                            for layer in &layers {
-                                let swatch = self.layer_swatch_color(scene, layer);
-                                let mut visible = !self.hidden_layers.contains(layer);
-                                let mut alpha = self
-                                    .layer_opacity
-                                    .get(layer)
-                                    .copied()
-                                    .unwrap_or(1.0);
-                                let active =
-                                    self.highlighted_layer.as_deref() == Some(layer.as_str());
-                                ui.horizontal(|ui| {
-                                    if crate::ui::checkbox(ui, &mut visible, "").changed() {
-                                        if visible {
-                                            self.hidden_layers.remove(layer);
-                                        } else {
-                                            self.hidden_layers.insert(layer.clone());
-                                        }
-                                    }
-                                    ui.colored_label(rgba_to_color32(swatch), "■");
-                                    if ui.selectable_label(active, layer).clicked() {
-                                        self.highlighted_layer =
-                                            if active { None } else { Some(layer.clone()) };
-                                    }
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            let prev = ui.spacing().slider_width;
-                                            ui.spacing_mut().slider_width = 56.0;
-                                            let resp = ui.add_enabled(
-                                                visible,
-                                                crate::ui::slider(&mut alpha, 0.05..=1.0)
-                                                    .show_value(false),
-                                            );
-                                            ui.spacing_mut().slider_width = prev;
-                                            if resp.changed() {
-                                                if alpha >= 0.995 {
-                                                    self.layer_opacity.remove(layer);
-                                                } else {
-                                                    self.layer_opacity.insert(layer.clone(), alpha);
-                                                }
-                                            }
-                                        },
-                                    );
-                                });
-                            }
-                        }
-                        if !roles.is_empty() {
-                            ui.add_space(2.0);
-                            ui.weak("Roles:");
-                            for role in &roles {
-                                let mut visible = !self.hidden_roles.contains(role);
-                                let mut alpha =
-                                    self.role_opacity.get(role).copied().unwrap_or(1.0);
-                                let active = self.highlighted_role == Some(*role);
-                                ui.horizontal(|ui| {
-                                    if crate::ui::checkbox(ui, &mut visible, "").changed() {
-                                        if visible {
-                                            self.hidden_roles.remove(role);
-                                        } else {
-                                            self.hidden_roles.insert(*role);
-                                        }
-                                    }
-                                    if ui.selectable_label(active, role.label()).clicked() {
-                                        self.highlighted_role =
-                                            if active { None } else { Some(*role) };
-                                    }
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            let prev = ui.spacing().slider_width;
-                                            ui.spacing_mut().slider_width = 56.0;
-                                            let resp = ui.add_enabled(
-                                                visible,
-                                                crate::ui::slider(&mut alpha, 0.05..=1.0)
-                                                    .show_value(false),
-                                            );
-                                            ui.spacing_mut().slider_width = prev;
-                                            if resp.changed() {
-                                                if alpha >= 0.995 {
-                                                    self.role_opacity.remove(role);
-                                                } else {
-                                                    self.role_opacity.insert(*role, alpha);
-                                                }
-                                            }
-                                        },
-                                    );
-                                });
-                            }
-                        }
-                        if self.has_highlight_filter() || self.has_visibility_or_opacity_filter() {
-                            ui.horizontal(|ui| {
-                                if self.has_highlight_filter()
-                                    && ui.small_button("Clear highlight").clicked()
-                                {
-                                    self.clear_highlights();
-                                }
-                                if self.has_visibility_or_opacity_filter()
-                                    && ui.small_button("Reset visibility").clicked()
-                                {
-                                    self.clear_visibility_filters();
-                                }
-                            });
-                        }
-                    });
-            }
         }
 
         egui::CollapsingHeader::new("Display & cutaway")

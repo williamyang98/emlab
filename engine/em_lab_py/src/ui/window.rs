@@ -38,18 +38,18 @@ fn parse_camera_view(s: &str) -> PyResult<CameraView> {
     }
 }
 
-/// A tab by its short name: `"overview"`, `"plots"`, `"tables"` (in Remote View), or `"setup"`,
-/// `"geometry"`, `"layers"` (in Workbench).
+/// A tab by its short name: `"overview"`, `"plots"`, `"tables"` (in Remote View), or `"search"` /
+/// `"setup"`, `"mesh"` / `"geometry"`, `"layers"` (in Workbench).
 fn parse_tab(s: &str) -> PyResult<TabId> {
     match s.to_ascii_lowercase().as_str() {
         "overview" => Ok(OVERVIEW_TAB),
         "plots" => Ok(PLOTS_TAB),
         "tables" => Ok(TABLES_TAB),
-        "setup" => Ok(TabId::SETUP),
-        "geometry" => Ok(TabId::GEOMETRY),
+        "search" | "setup" => Ok(TabId::SEARCH),
+        "mesh" | "geometry" => Ok(TabId::MESH),
         "layers" => Ok(TabId::LAYERS),
         _ => Err(PyValueError::new_err(format!(
-            "Invalid tab '{s}': expected 'overview', 'plots', 'tables', 'setup', 'geometry', or 'layers'"
+            "Invalid tab '{s}': expected 'overview', 'plots', 'tables', 'search', 'mesh', or 'layers'"
         ))),
     }
 }
