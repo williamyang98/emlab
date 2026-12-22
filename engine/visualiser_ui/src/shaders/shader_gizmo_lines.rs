@@ -62,6 +62,7 @@ struct Pass {
 pub struct ShaderGizmoLines {
     device: wgpu::Device,
     target_format: wgpu::TextureFormat,
+    sample_count: u32,
     visible: Pass,
     xray: Pass,
     instances: wgpu::Buffer,
@@ -71,6 +72,15 @@ pub struct ShaderGizmoLines {
 
 impl ShaderGizmoLines {
     pub fn new(device: wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+        Self::new_with_samples(device, target_format, 1)
+    }
+
+    pub fn new_with_samples(
+        device: wgpu::Device,
+        target_format: wgpu::TextureFormat,
+        sample_count: u32,
+    ) -> Self {
+        let sample_count = sample_count.max(1);
         let label = "shader_gizmo_lines";
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(label),
@@ -120,7 +130,10 @@ impl ShaderGizmoLines {
                     stencil: wgpu::StencilState::default(),
                     bias: wgpu::DepthBiasState::default(),
                 }),
-                multisample: wgpu::MultisampleState::default(),
+                multisample: wgpu::MultisampleState {
+                    count: sample_count,
+                    ..Default::default()
+                },
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
                     entry_point: Some("gizmo_fragment"),
@@ -160,6 +173,7 @@ impl ShaderGizmoLines {
         Self {
             device,
             target_format,
+            sample_count,
             visible,
             xray,
             instances,
@@ -170,6 +184,10 @@ impl ShaderGizmoLines {
 
     pub fn target_format(&self) -> wgpu::TextureFormat {
         self.target_format
+    }
+
+    pub fn sample_count(&self) -> u32 {
+        self.sample_count
     }
 
     fn instance_buffer(device: &wgpu::Device, segments: usize) -> wgpu::Buffer {

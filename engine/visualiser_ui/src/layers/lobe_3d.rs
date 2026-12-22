@@ -180,6 +180,7 @@ pub struct Lobe3DLayer {
     mesh_dirty: bool,
     last_scale_mode: LobeScaleMode,
     last_dynamic_range_db: f64,
+    pub sample_count: u32,
     gpu: Option<ShaderRadiationLobe>,
 }
 
@@ -206,6 +207,7 @@ impl Default for Lobe3DLayer {
             mesh_dirty: true,
             last_scale_mode: LobeScaleMode::Decibel,
             last_dynamic_range_db: 35.0,
+            sample_count: 1,
             gpu: None,
         }
     }
@@ -305,10 +307,10 @@ impl FieldRenderShader for Lobe3DLayer {
         }
 
         let device = stream.device().clone();
-        let gpu = self
-            .gpu
-            .get_or_insert_with(|| ShaderRadiationLobe::new(device.clone(), spec.format));
-        gpu.ensure_target_format(spec.format);
+        let gpu = self.gpu.get_or_insert_with(|| {
+            ShaderRadiationLobe::new_with_samples(device.clone(), spec.format, self.sample_count)
+        });
+        gpu.ensure_target_and_samples(spec.format, self.sample_count);
         gpu.ensure_offscreen_targets(spec.width, spec.height);
         gpu.upload_mesh(&self.mesh_vertices, &self.mesh_indices, self.mesh_version);
 

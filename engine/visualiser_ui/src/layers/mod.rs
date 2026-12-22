@@ -224,6 +224,19 @@ impl SceneLayer {
         }
     }
 
+    pub fn set_sample_count(&mut self, sample_count: u32) {
+        let count = sample_count.max(1);
+        match self {
+            Self::Volume(l) => l.sample_count = count,
+            Self::Slice3D(l) => l.sample_count = count,
+            Self::Lobe3D(l) => l.sample_count = count,
+            Self::Overlay(l) => l.sample_count = count,
+            Self::Geometry(l) => l.sample_count = count,
+            Self::Mesh(l) => l.sample_count = count,
+            Self::Gizmos(l) => l.sample_count = count,
+        }
+    }
+
     /// Whether the layer draws against the composer's depth buffer.
     fn uses_depth(&self) -> bool {
         matches!(self, Self::Geometry(_) | Self::Mesh(_) | Self::Gizmos(_))
@@ -269,8 +282,12 @@ pub struct SceneComposer {
     /// Where cells sit in the camera's world, shared by every layer. The geometry layers need
     /// [`WorldFrame::Metres`] to line up with the field layers.
     pub frame: WorldFrame,
-    /// Depth shared by the geometry and gizmo layers: `(texture view, size)`.
-    depth: Option<(wgpu::TextureView, [u32; 2])>,
+    /// Multisample anti-aliasing sample count (`1` = off, `4` = 4× MSAA).
+    pub sample_count: u32,
+    /// Multisampled colour target resolved into `target_view` at the end of `encode_render`.
+    msaa_color: Option<(wgpu::TextureView, [u32; 2], wgpu::TextureFormat, u32)>,
+    /// Depth shared by the geometry and gizmo layers: `(texture view, size, sample_count)`.
+    depth: Option<(wgpu::TextureView, [u32; 2], u32)>,
 }
 
 impl Default for SceneComposer {
@@ -297,6 +314,8 @@ impl SceneComposer {
                 SceneLayer::Overlay(OverlayLayer::default()),
             ],
             frame: WorldFrame::Cells,
+            sample_count: crate::viewport_3d::MSAA_SAMPLES,
+            msaa_color: None,
             depth: None,
         }
     }
@@ -410,9 +429,9 @@ impl SceneComposer {
         }
     }
 
-    /// Syncs the shared camera, colours and lobe colorbar range across all layers before
-    /// rendering.
-    fn sync_layers(&mut self) {
+    /// Syncs the shared camera, colours, sample count and lobe colorbar range across all layers
+    /// before rendering.
+    fn sync_layers(&mut self, sample_count: u32) {
         let mut lobe_colorbar = None;
         for layer in &self.layers {
             if let SceneLayer::Lobe3D(l) = layer
@@ -427,6 +446,7 @@ impl SceneComposer {
             layer.set_camera(self.camera);
             layer.set_clear_color(None);
             layer.set_frame(&self.frame);
+            layer.set_sample_count(sample_count);
             match layer {
                 // The volume fades zero field to the background it is composited over.
                 SceneLayer::Volume(l) => l.background = self.background,
@@ -443,10 +463,62 @@ impl SceneComposer {
         }
     }
 
-    /// The shared depth view for a `size` target, recreated when the size changes.
-    fn depth_view(&mut self, device: &wgpu::Device, size: [u32; 2]) -> wgpu::TextureView {
-        if let Some((view, at)) = &self.depth
+    fn supports_msaa_resolve(format: wgpu::TextureFormat) -> bool {
+        matches!(
+            format,
+            wgpu::TextureFormat::Rgba8Unorm
+                | wgpu::TextureFormat::Rgba8UnormSrgb
+                | wgpu::TextureFormat::Bgra8Unorm
+                | wgpu::TextureFormat::Bgra8UnormSrgb
+                | wgpu::TextureFormat::Rgba16Float
+        )
+    }
+
+    /// The multisampled colour view for `(size, format, sample_count)`, recreated on resize.
+    fn msaa_color_view(
+        &mut self,
+        device: &wgpu::Device,
+        size: [u32; 2],
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+    ) -> wgpu::TextureView {
+        if let Some((view, at, fmt, sc)) = &self.msaa_color
             && *at == size
+            && *fmt == format
+            && *sc == sample_count
+        {
+            return view.clone();
+        }
+        let texture = device.tracked_texture(&wgpu::TextureDescriptor {
+            label: Some("scene_composer:msaa_color"),
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.msaa_color = Some((view.clone(), size, format, sample_count));
+        view
+    }
+
+    /// The shared depth view for `(size, sample_count)`, recreated when size or sample count
+    /// changes.
+    fn depth_view(
+        &mut self,
+        device: &wgpu::Device,
+        size: [u32; 2],
+        sample_count: u32,
+    ) -> wgpu::TextureView {
+        if let Some((view, at, sc)) = &self.depth
+            && *at == size
+            && *sc == sample_count
         {
             return view.clone();
         }
@@ -458,14 +530,14 @@ impl SceneComposer {
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
-            sample_count: 1,
+            sample_count,
             dimension: wgpu::TextureDimension::D2,
             format: VIEW_DEPTH_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        self.depth = Some((view.clone(), size));
+        self.depth = Some((view.clone(), size, sample_count));
         view
     }
 }
@@ -478,19 +550,27 @@ impl FieldRenderShader for SceneComposer {
         target_view: &wgpu::TextureView,
         spec: TextureSpec,
     ) -> FdtdResult<()> {
-        // Clear target_view once to scene background (and the shared depth, when a depth-tested
-        // layer will draw), then composite every visible layer on top in painter's order
-        // (bottom -> top) using premultiplied alpha.
+        // Clear the colour target once to scene background (and the shared depth, when a
+        // depth-tested layer will draw), composite every visible layer on top in painter's order
+        // (bottom -> top) using premultiplied alpha, then resolve MSAA into `target_view`.
         let bg = self.background;
+        let size = [spec.width.max(1), spec.height.max(1)];
+        let samples = if Self::supports_msaa_resolve(spec.format) {
+            self.sample_count.max(1)
+        } else {
+            1
+        };
+        let msaa_view = (samples > 1)
+            .then(|| self.msaa_color_view(stream.device(), size, spec.format, samples));
+        let color_view = msaa_view.as_ref().unwrap_or(target_view);
         let needs_depth = self.frame.is_metres()
             && self.layers.iter().any(|l| l.uses_depth() && l.visible());
-        let depth = needs_depth
-            .then(|| self.depth_view(stream.device(), [spec.width.max(1), spec.height.max(1)]));
+        let depth = needs_depth.then(|| self.depth_view(stream.device(), size, samples));
         stream.with_encoder(|encoder| {
             let _ = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene_composer:clear"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target_view,
+                    view: color_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
@@ -519,23 +599,44 @@ impl FieldRenderShader for SceneComposer {
             });
         });
 
-        self.sync_layers();
+        self.sync_layers(samples);
         let grid_size = field_data.grid_size;
         for layer in &mut self.layers {
             match (layer, &depth) {
                 (SceneLayer::Geometry(l), Some(depth)) => {
-                    l.encode_with_depth(stream, target_view, depth, spec)
+                    l.encode_with_depth(stream, color_view, depth, spec)
                 }
                 (SceneLayer::Mesh(l), Some(depth)) => {
-                    l.encode_with_depth(stream, target_view, depth, spec)
+                    l.encode_with_depth(stream, color_view, depth, spec)
                 }
                 (SceneLayer::Gizmos(l), Some(depth)) => {
-                    l.encode_with_depth(stream, grid_size, target_view, depth, spec)
+                    l.encode_with_depth(stream, grid_size, color_view, depth, spec)
                 }
                 // The geometry is in metres: it cannot line up with a cell-frame stack.
                 (SceneLayer::Geometry(_) | SceneLayer::Mesh(_) | SceneLayer::Gizmos(_), None) => {}
-                (layer, _) => layer.encode_render(stream, field_data, target_view, spec)?,
+                (layer, _) => layer.encode_render(stream, field_data, color_view, spec)?,
             }
+        }
+
+        if let Some(msaa) = &msaa_view {
+            stream.with_encoder(|encoder| {
+                let _ = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("scene_composer:msaa_resolve"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: msaa,
+                        resolve_target: Some(target_view),
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Discard,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+            });
         }
         Ok(())
     }

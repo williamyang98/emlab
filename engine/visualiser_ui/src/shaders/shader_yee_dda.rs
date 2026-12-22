@@ -97,6 +97,7 @@ pub struct ShaderYeeDda {
     /// Lazily created variant writing `VIEW_DEPTH_FORMAT` depth (see [`Self::with_depth`]).
     pub depth_pipeline: Option<Arc<wgpu::RenderPipeline>>,
     pub target_format: wgpu::TextureFormat,
+    pub sample_count: u32,
 }
 
 impl ShaderYeeDda {
@@ -122,12 +123,14 @@ impl ShaderYeeDda {
             bind_group_layouts: &[Some(&bind_group_layout)],
             immediate_size: 0,
         });
+        let sample_count = 1;
         let pipeline = Arc::new(Self::create_pipeline(
             &device,
             &pipeline_layout,
             &shader_module,
             label,
             target_format,
+            sample_count,
             false,
         ));
         Self {
@@ -139,6 +142,7 @@ impl ShaderYeeDda {
             pipeline,
             depth_pipeline: None,
             target_format,
+            sample_count,
         }
     }
 
@@ -148,6 +152,7 @@ impl ShaderYeeDda {
         shader_module: &wgpu::ShaderModule,
         label: &str,
         target_format: wgpu::TextureFormat,
+        sample_count: u32,
         depth: bool,
     ) -> wgpu::RenderPipeline {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -175,7 +180,10 @@ impl ShaderYeeDda {
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState {
+                count: sample_count.max(1),
+                ..Default::default()
+            },
             fragment: Some(wgpu::FragmentState {
                 module: shader_module,
                 entry_point: Some(if depth { "dda_fragment_depth" } else { "dda_fragment" }),
@@ -192,17 +200,32 @@ impl ShaderYeeDda {
     }
 
     pub fn set_target_format(&mut self, target_format: wgpu::TextureFormat) {
-        if self.target_format != target_format {
+        self.set_target_format_and_samples(target_format, self.sample_count);
+    }
+
+    pub fn set_sample_count(&mut self, sample_count: u32) {
+        self.set_target_format_and_samples(self.target_format, sample_count.max(1));
+    }
+
+    pub fn set_target_format_and_samples(
+        &mut self,
+        target_format: wgpu::TextureFormat,
+        sample_count: u32,
+    ) {
+        let sample_count = sample_count.max(1);
+        if self.target_format != target_format || self.sample_count != sample_count {
             self.pipeline = Arc::new(Self::create_pipeline(
                 &self.device,
                 &self.pipeline_layout,
                 &self.shader_module,
                 &self.label,
                 target_format,
+                sample_count,
                 false,
             ));
             self.depth_pipeline = None;
             self.target_format = target_format;
+            self.sample_count = sample_count;
         }
     }
 
@@ -352,6 +375,7 @@ impl ShaderYeeDda {
                 &self.shader_module,
                 &self.label,
                 self.target_format,
+                self.sample_count,
                 true,
             ))
         });

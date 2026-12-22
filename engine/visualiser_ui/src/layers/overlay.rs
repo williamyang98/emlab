@@ -17,27 +17,39 @@ use crate::{
 
 struct HeadlessEguiCache {
     target_format: wgpu::TextureFormat,
+    sample_count: u32,
     ctx: egui::Context,
     renderer: egui_wgpu::Renderer,
 }
 
 impl HeadlessEguiCache {
-    fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+    fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat, sample_count: u32) -> Self {
+        let sample_count = sample_count.max(1);
         let renderer = egui_wgpu::Renderer::new(
             device,
             target_format,
-            egui_wgpu::RendererOptions::default(),
+            egui_wgpu::RendererOptions {
+                msaa_samples: sample_count,
+                ..Default::default()
+            },
         );
         Self {
             target_format,
+            sample_count,
             ctx: egui::Context::default(),
             renderer,
         }
     }
 
-    fn ensure_format(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
-        if self.target_format != format {
-            *self = Self::new(device, format);
+    fn ensure_format_and_samples(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+    ) {
+        let sample_count = sample_count.max(1);
+        if self.target_format != format || self.sample_count != sample_count {
+            *self = Self::new(device, format, sample_count);
         }
     }
 }
@@ -57,6 +69,7 @@ pub struct OverlayLayer {
     pub lobe_colorbar: Option<(f64, f64, f64)>,
     /// HUD and overlay colours (synced by [`super::SceneComposer`]).
     pub viewport: ViewportPalette,
+    pub sample_count: u32,
     egui_cache: Option<HeadlessEguiCache>,
 }
 
@@ -72,6 +85,7 @@ impl Default for OverlayLayer {
             visibility: OverlayVisibility::default(),
             lobe_colorbar: None,
             viewport: ViewportPalette::DARK,
+            sample_count: 1,
             egui_cache: None,
         }
     }
@@ -112,8 +126,8 @@ impl FieldRenderShader for OverlayLayer {
         let queue = stream.queue().clone();
         let cache = self
             .egui_cache
-            .get_or_insert_with(|| HeadlessEguiCache::new(&device, spec.format));
-        cache.ensure_format(&device, spec.format);
+            .get_or_insert_with(|| HeadlessEguiCache::new(&device, spec.format, self.sample_count));
+        cache.ensure_format_and_samples(&device, spec.format, self.sample_count);
 
         let w = spec.width.max(1);
         let h = spec.height.max(1);

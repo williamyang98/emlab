@@ -69,11 +69,14 @@ impl VolumeLayerGpu {
         }
     }
 
-    fn ensure_target_format(&mut self, format: wgpu::TextureFormat) {
-        if self.target_format != format {
-            self.shader_render_volume.set_target_format(format);
-            self.target_format = format;
-        }
+    fn ensure_target_format_and_samples(
+        &mut self,
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+    ) {
+        self.shader_render_volume
+            .set_target_format_and_samples(format, sample_count);
+        self.target_format = format;
     }
 
     fn ensure_volume_texture(&mut self, device: &wgpu::Device, shape: Vector3<usize>) {
@@ -127,6 +130,7 @@ pub struct VolumeLayer {
     pub clip_max: [f32; 3],
     pub show_bounds: bool,
     pub background: [f32; 4],
+    pub sample_count: u32,
     gpu: Option<VolumeLayerGpu>,
 }
 
@@ -147,6 +151,7 @@ impl Default for VolumeLayer {
             clip_max: [1.0, 1.0, 1.0],
             show_bounds: true,
             background: [0.02, 0.03, 0.06, 1.0],
+            sample_count: 1,
             gpu: None,
         }
     }
@@ -168,7 +173,7 @@ impl FieldRenderShader for VolumeLayer {
         let gpu = self
             .gpu
             .get_or_insert_with(|| VolumeLayerGpu::new(device.clone(), spec.format));
-        gpu.ensure_target_format(spec.format);
+        gpu.ensure_target_format_and_samples(spec.format, self.sample_count);
 
         let shape = field_data.grid_size;
         gpu.ensure_volume_texture(&device, shape);

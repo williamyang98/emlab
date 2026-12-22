@@ -45,6 +45,7 @@ pub struct LobeUniforms {
 pub struct ShaderRadiationLobe {
     device: wgpu::Device,
     target_format: wgpu::TextureFormat,
+    sample_count: u32,
     lobe_pipeline: wgpu::RenderPipeline,
     blit_pipeline: wgpu::RenderPipeline,
     uniform_buffer: wgpu::Buffer,
@@ -65,6 +66,15 @@ pub struct ShaderRadiationLobe {
 
 impl ShaderRadiationLobe {
     pub fn new(device: wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+        Self::new_with_samples(device, target_format, 1)
+    }
+
+    pub fn new_with_samples(
+        device: wgpu::Device,
+        target_format: wgpu::TextureFormat,
+        sample_count: u32,
+    ) -> Self {
+        let sample_count = sample_count.max(1);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("shader_radiation_lobe"),
             source: wgpu::ShaderSource::Wgsl(Cow::from(include_str!(
@@ -125,6 +135,7 @@ impl ShaderRadiationLobe {
             &uniform_bgl,
             &blit_bind_group_layout,
             target_format,
+            sample_count,
         );
 
         let init_uniforms = LobeUniforms::zeroed();
@@ -151,6 +162,7 @@ impl ShaderRadiationLobe {
         Self {
             device,
             target_format,
+            sample_count,
             lobe_pipeline,
             blit_pipeline,
             uniform_buffer,
@@ -176,6 +188,7 @@ impl ShaderRadiationLobe {
         uniform_bgl: &wgpu::BindGroupLayout,
         blit_bgl: &wgpu::BindGroupLayout,
         target_format: wgpu::TextureFormat,
+        sample_count: u32,
     ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
         let lobe_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("shader_radiation_lobe:lobe_layout"),
@@ -244,7 +257,10 @@ impl ShaderRadiationLobe {
             }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState {
+                count: sample_count.max(1),
+                ..Default::default()
+            },
             multiview_mask: None,
             cache: None,
         });
@@ -253,8 +269,13 @@ impl ShaderRadiationLobe {
     }
 
     pub fn ensure_target_format(&mut self, format: wgpu::TextureFormat) {
-        if self.target_format != format {
-            *self = Self::new(self.device.clone(), format);
+        self.ensure_target_and_samples(format, self.sample_count);
+    }
+
+    pub fn ensure_target_and_samples(&mut self, format: wgpu::TextureFormat, sample_count: u32) {
+        let sample_count = sample_count.max(1);
+        if self.target_format != format || self.sample_count != sample_count {
+            *self = Self::new_with_samples(self.device.clone(), format, sample_count);
         }
     }
 

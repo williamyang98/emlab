@@ -850,6 +850,7 @@ pub struct ShaderCsgRaster {
     pub opaque_pipeline: Arc<wgpu::RenderPipeline>,
     pub trans_pipeline: Arc<wgpu::RenderPipeline>,
     pub target_format: wgpu::TextureFormat,
+    pub sample_count: u32,
 }
 
 impl ShaderCsgRaster {
@@ -874,12 +875,14 @@ impl ShaderCsgRaster {
             bind_group_layouts: &[Some(&bind_group_layout)],
             immediate_size: 0,
         });
+        let sample_count = 1;
         let opaque_pipeline = Arc::new(Self::create_pipeline(
             &device,
             &pipeline_layout,
             &shader_module,
             label,
             target_format,
+            sample_count,
             true,
         ));
         let trans_pipeline = Arc::new(Self::create_pipeline(
@@ -888,6 +891,7 @@ impl ShaderCsgRaster {
             &shader_module,
             label,
             target_format,
+            sample_count,
             false,
         ));
         Self {
@@ -899,6 +903,7 @@ impl ShaderCsgRaster {
             opaque_pipeline,
             trans_pipeline,
             target_format,
+            sample_count,
         }
     }
 
@@ -908,6 +913,7 @@ impl ShaderCsgRaster {
         shader_module: &wgpu::ShaderModule,
         label: &str,
         target_format: wgpu::TextureFormat,
+        sample_count: u32,
         opaque: bool,
     ) -> wgpu::RenderPipeline {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -948,7 +954,10 @@ impl ShaderCsgRaster {
                     }
                 },
             }),
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState {
+                count: sample_count.max(1),
+                ..Default::default()
+            },
             fragment: Some(wgpu::FragmentState {
                 module: shader_module,
                 entry_point: Some(if opaque { "fs_opaque" } else { "fs_translucent" }),
@@ -965,13 +974,27 @@ impl ShaderCsgRaster {
     }
 
     pub fn set_target_format(&mut self, target_format: wgpu::TextureFormat) {
-        if self.target_format != target_format {
+        self.set_target_format_and_samples(target_format, self.sample_count);
+    }
+
+    pub fn set_sample_count(&mut self, sample_count: u32) {
+        self.set_target_format_and_samples(self.target_format, sample_count.max(1));
+    }
+
+    pub fn set_target_format_and_samples(
+        &mut self,
+        target_format: wgpu::TextureFormat,
+        sample_count: u32,
+    ) {
+        let sample_count = sample_count.max(1);
+        if self.target_format != target_format || self.sample_count != sample_count {
             self.opaque_pipeline = Arc::new(Self::create_pipeline(
                 &self.device,
                 &self.pipeline_layout,
                 &self.shader_module,
                 &self.label,
                 target_format,
+                sample_count,
                 true,
             ));
             self.trans_pipeline = Arc::new(Self::create_pipeline(
@@ -980,9 +1003,11 @@ impl ShaderCsgRaster {
                 &self.shader_module,
                 &self.label,
                 target_format,
+                sample_count,
                 false,
             ));
             self.target_format = target_format;
+            self.sample_count = sample_count;
         }
     }
 

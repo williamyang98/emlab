@@ -23,6 +23,7 @@ pub struct Slice3DUniforms {
 pub struct ShaderSlice3D {
     device: wgpu::Device,
     target_format: wgpu::TextureFormat,
+    sample_count: u32,
     pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -73,7 +74,9 @@ impl ShaderSlice3D {
             ],
         });
 
-        let pipeline = Self::create_pipeline(&device, &shader, &bind_group_layout, target_format);
+        let sample_count = 1;
+        let pipeline =
+            Self::create_pipeline(&device, &shader, &bind_group_layout, target_format, sample_count);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("shader_slice_3d:sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -87,6 +90,7 @@ impl ShaderSlice3D {
         Self {
             device,
             target_format,
+            sample_count,
             pipeline,
             bind_group_layout,
             sampler,
@@ -98,6 +102,7 @@ impl ShaderSlice3D {
         shader: &wgpu::ShaderModule,
         bgl: &wgpu::BindGroupLayout,
         target_format: wgpu::TextureFormat,
+        sample_count: u32,
     ) -> wgpu::RenderPipeline {
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("shader_slice_3d:layout"),
@@ -129,23 +134,41 @@ impl ShaderSlice3D {
                 ..Default::default()
             },
             depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState {
+                count: sample_count.max(1),
+                ..Default::default()
+            },
             multiview_mask: None,
             cache: None,
         })
     }
 
     pub fn set_target_format(&mut self, format: wgpu::TextureFormat) {
-        if self.target_format != format {
+        self.set_target_format_and_samples(format, self.sample_count);
+    }
+
+    pub fn set_target_format_and_samples(
+        &mut self,
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+    ) {
+        let sample_count = sample_count.max(1);
+        if self.target_format != format || self.sample_count != sample_count {
             let shader = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("shader_slice_3d"),
                 source: wgpu::ShaderSource::Wgsl(Cow::from(include_str!(
                     "../../shaders/shader_slice_3d.wgsl"
                 ))),
             });
-            self.pipeline =
-                Self::create_pipeline(&self.device, &shader, &self.bind_group_layout, format);
+            self.pipeline = Self::create_pipeline(
+                &self.device,
+                &shader,
+                &self.bind_group_layout,
+                format,
+                sample_count,
+            );
             self.target_format = format;
+            self.sample_count = sample_count;
         }
     }
 

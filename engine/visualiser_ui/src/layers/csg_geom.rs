@@ -119,11 +119,14 @@ impl CsgLayerGpu {
         }
     }
 
-    fn ensure_target_format(&mut self, format: wgpu::TextureFormat) {
-        if self.target_format != format {
-            self.shader.set_target_format(format);
-            self.target_format = format;
-        }
+    fn ensure_target_format_and_samples(
+        &mut self,
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+    ) {
+        self.shader
+            .set_target_format_and_samples(format, sample_count);
+        self.target_format = format;
     }
 
     fn ensure_internal_depth(
@@ -249,6 +252,7 @@ pub struct CsgGeomLayer {
     pub clip_min: [f32; 3],
     pub clip_max: [f32; 3],
     pub background: [f32; 4],
+    pub sample_count: u32,
     bounds_min: Vector3<f32>,
     bounds_max: Vector3<f32>,
     ops: Vec<GpuCsgOp>,
@@ -269,6 +273,7 @@ impl Default for CsgGeomLayer {
             clip_min: [0.0, 0.0, 0.0],
             clip_max: [1.0, 1.0, 1.0],
             background: [0.06, 0.08, 0.11, 1.0],
+            sample_count: 1,
             bounds_min: Vector3::new(0.0, 0.0, 0.0),
             bounds_max: Vector3::new(1.0, 1.0, 1.0),
             ops: Vec::new(),
@@ -430,7 +435,7 @@ impl CsgGeomLayer {
                 &self.mesh,
             )
         });
-        gpu.ensure_target_format(target_format);
+        gpu.ensure_target_format_and_samples(target_format, self.sample_count);
         gpu.sync_buffers(
             device,
             queue,
@@ -480,7 +485,7 @@ impl CsgGeomLayer {
                 &self.mesh,
             )
         });
-        gpu.ensure_target_format(spec.format);
+        gpu.ensure_target_format_and_samples(spec.format, 1);
         gpu.sync_buffers(
             &device,
             &queue,

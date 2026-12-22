@@ -24,6 +24,7 @@ pub struct GizmoLayer {
     pub style: GizmoStyle,
     /// Darkens the segment colours on a light scene (synced by [`super::SceneComposer`]).
     pub viewport: ViewportPalette,
+    pub sample_count: u32,
     gpu: Option<ShaderGizmoLines>,
     /// `segments` with their alpha scaled by `opacity`, as last uploaded.
     faded: Vec<GizmoSegment>,
@@ -39,6 +40,7 @@ impl Default for GizmoLayer {
             segments: Vec::new(),
             style: GizmoStyle::default(),
             viewport: ViewportPalette::DARK,
+            sample_count: 1,
             gpu: None,
             faded: Vec::new(),
         }
@@ -65,11 +67,12 @@ impl GizmoLayer {
             return;
         };
         let device = stream.device();
-        let gpu = self
-            .gpu
-            .get_or_insert_with(|| ShaderGizmoLines::new(device.clone(), spec.format));
-        if gpu.target_format() != spec.format {
-            *gpu = ShaderGizmoLines::new(device.clone(), spec.format);
+        let sample_count = self.sample_count.max(1);
+        let gpu = self.gpu.get_or_insert_with(|| {
+            ShaderGizmoLines::new_with_samples(device.clone(), spec.format, sample_count)
+        });
+        if gpu.target_format() != spec.format || gpu.sample_count() != sample_count {
+            *gpu = ShaderGizmoLines::new_with_samples(device.clone(), spec.format, sample_count);
         }
         let alpha = self.opacity.clamp(0.0, 1.0);
         self.faded.clear();

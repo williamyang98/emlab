@@ -117,6 +117,7 @@ pub struct ShaderVolumeRender {
     pub box_pipeline: Arc<wgpu::RenderPipeline>,
     pub sampler: wgpu::Sampler,
     pub target_format: wgpu::TextureFormat,
+    pub sample_count: u32,
 }
 
 impl ShaderVolumeRender {
@@ -159,8 +160,15 @@ impl ShaderVolumeRender {
             immediate_size: 0,
         });
 
-        let (volume_pipeline, box_pipeline) =
-            create_pipelines(&device, &pipeline_layout, &shader_module, label, target_format);
+        let sample_count = 1;
+        let (volume_pipeline, box_pipeline) = create_pipelines(
+            &device,
+            &pipeline_layout,
+            &shader_module,
+            label,
+            target_format,
+            sample_count,
+        );
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some(&format!("{label}:sampler")),
@@ -184,19 +192,36 @@ impl ShaderVolumeRender {
             box_pipeline,
             sampler,
             target_format,
+            sample_count,
         }
     }
 
     /// Updates the colour attachment target format, rebuilding pipelines if it changed.
     pub fn set_target_format(&mut self, target_format: wgpu::TextureFormat) {
-        if self.target_format != target_format {
+        self.set_target_format_and_samples(target_format, self.sample_count);
+    }
+
+    /// Updates the MSAA sample count, rebuilding pipelines if it changed.
+    pub fn set_sample_count(&mut self, sample_count: u32) {
+        self.set_target_format_and_samples(self.target_format, sample_count.max(1));
+    }
+
+    pub fn set_target_format_and_samples(
+        &mut self,
+        target_format: wgpu::TextureFormat,
+        sample_count: u32,
+    ) {
+        let sample_count = sample_count.max(1);
+        if self.target_format != target_format || self.sample_count != sample_count {
             self.target_format = target_format;
+            self.sample_count = sample_count;
             let (volume_pipeline, box_pipeline) = create_pipelines(
                 &self.device,
                 &self.pipeline_layout,
                 &self.shader_module,
                 &self.label,
                 target_format,
+                sample_count,
             );
             self.volume_pipeline = volume_pipeline;
             self.box_pipeline = box_pipeline;
@@ -350,7 +375,12 @@ fn create_pipelines(
     shader_module: &wgpu::ShaderModule,
     label: &str,
     target_format: wgpu::TextureFormat,
+    sample_count: u32,
 ) -> (Arc<wgpu::RenderPipeline>, Arc<wgpu::RenderPipeline>) {
+    let multisample = wgpu::MultisampleState {
+        count: sample_count.max(1),
+        ..Default::default()
+    };
     let volume_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(&format!("{label}:volume_pipeline")),
         layout: Some(pipeline_layout),
@@ -362,7 +392,7 @@ fn create_pipelines(
         },
         primitive: Default::default(),
         depth_stencil: None,
-        multisample: Default::default(),
+        multisample,
         fragment: Some(wgpu::FragmentState {
             module: shader_module,
             entry_point: Some("volume_fragment"),
@@ -390,7 +420,7 @@ fn create_pipelines(
             ..Default::default()
         },
         depth_stencil: None,
-        multisample: Default::default(),
+        multisample,
         fragment: Some(wgpu::FragmentState {
             module: shader_module,
             entry_point: Some("box_fragment"),

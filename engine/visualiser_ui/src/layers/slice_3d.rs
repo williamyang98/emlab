@@ -114,6 +114,7 @@ pub struct Slice3DLayer {
     pub show_border: bool,
     /// Neutral, material and border colours (synced by [`super::SceneComposer`]).
     pub viewport: ViewportPalette,
+    pub sample_count: u32,
     gpu: Option<Slice3DGpu>,
 }
 
@@ -133,6 +134,7 @@ impl Default for Slice3DLayer {
             xray_transparency: true,
             show_border: true,
             viewport: ViewportPalette::DARK,
+            sample_count: 1,
             gpu: None,
         }
     }
@@ -154,7 +156,8 @@ impl FieldRenderShader for Slice3DLayer {
         let gpu = self
             .gpu
             .get_or_insert_with(|| Slice3DGpu::new(device.clone(), spec.format));
-        gpu.shader_slice.set_target_format(spec.format);
+        gpu.shader_slice
+            .set_target_format_and_samples(spec.format, self.sample_count);
 
         let shape = field_data.grid_size;
         let grid_size = [shape.x, shape.y, shape.z];
