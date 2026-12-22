@@ -386,6 +386,7 @@ impl SceneComposer {
                 (SceneLayer::Geometry(l), None) => l.clear(),
                 (SceneLayer::Mesh(l), None) => l.clear(),
                 (SceneLayer::Gizmos(l), None) => l.segments.clear(),
+                (SceneLayer::Overlay(o), g) => o.suppress_declared_features = g.is_some(),
                 _ => {}
             }
         }

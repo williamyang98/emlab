@@ -2602,6 +2602,7 @@ impl GeometryInspector {
                 }
                 SceneLayer::Overlay(o) => {
                     self.labels_layer_visible = o.visible && o.visibility.labels;
+                    o.suppress_declared_features = self.geometry.is_some();
                 }
                 SceneLayer::Gizmos(l) => l.segments = gizmos.take().unwrap_or_default(),
                 _ => {}

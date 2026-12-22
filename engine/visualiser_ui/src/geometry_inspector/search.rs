@@ -6,7 +6,9 @@
 
 use std::collections::HashSet;
 
-use ec_fdtd_3d::{Aabb, ContinuousScene, SceneId, ShapeRole, scene::CsgOp};
+use ec_fdtd_3d::{
+    Aabb, ContinuousScene, LumpedKind, Measure, SceneId, ShapeRole, scene::CsgOp,
+};
 
 use super::{GeometryInspector, rgba_to_color32};
 use crate::{
@@ -23,15 +25,17 @@ pub(crate) enum SearchFilterChip {
     #[default]
     All,
     PortsAndProbes,
+    Lumped,
     Nets,
     Layers,
     Roles,
 }
 
 impl SearchFilterChip {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::All,
         Self::PortsAndProbes,
+        Self::Lumped,
         Self::Nets,
         Self::Layers,
         Self::Roles,
@@ -41,6 +45,7 @@ impl SearchFilterChip {
         match self {
             Self::All => "All",
             Self::PortsAndProbes => "Ports & Probes",
+            Self::Lumped => "Lumped",
             Self::Nets => "Nets",
             Self::Layers => "Layers",
             Self::Roles => "Roles",
@@ -148,6 +153,24 @@ impl ParsedQuery {
         self.matches_terms(&combined)
     }
 
+    fn matches_lumped(&self, kind_badge: &str, text: &str) -> bool {
+        if self.net.is_some() || self.layer.is_some() || self.role.is_some() {
+            return false;
+        }
+        let kb = kind_badge.to_ascii_lowercase();
+        if let Some(k) = self.kind.as_deref() {
+            let kind_ok = "load".contains(k)
+                || "lumped".contains(k)
+                || kb.contains(k)
+                || text.to_ascii_lowercase().contains(k);
+            if !kind_ok {
+                return false;
+            }
+        }
+        let combined = format!("load lumped {kb} {text}");
+        self.matches_terms(&combined)
+    }
+
     fn matches_shape(
         &self,
         label: &str,
@@ -207,6 +230,55 @@ fn feature_badge_and_tone(id: SceneId) -> (&'static str, Tone) {
     }
 }
 
+fn format_si_trim(val: f64, unit: &str) -> String {
+    let abs = val.abs();
+    let (scaled, prefix) = if abs >= 1e6 {
+        (val * 1e-6, "M")
+    } else if abs >= 1e3 {
+        (val * 1e-3, "k")
+    } else if abs >= 1.0 || abs == 0.0 {
+        (val, "")
+    } else if abs >= 1e-3 {
+        (val * 1e3, "m")
+    } else if abs >= 1e-6 {
+        (val * 1e6, "µ")
+    } else if abs >= 1e-9 {
+        (val * 1e9, "n")
+    } else if abs >= 1e-12 {
+        (val * 1e12, "p")
+    } else {
+        (val * 1e15, "f")
+    };
+    let s = if (scaled - scaled.round()).abs() < 1e-2 {
+        format!("{:.0}", scaled)
+    } else {
+        format!("{:.2}", scaled)
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned()
+    };
+    format!("{s} {prefix}{unit}")
+}
+
+fn format_lumped_kind(kind: LumpedKind) -> (&'static str, String) {
+    match kind {
+        LumpedKind::Resistor(r) => ("R", format_si_trim(f64::from(r), "Ω")),
+        LumpedKind::Capacitor(c) => ("C", format_si_trim(f64::from(c), "F")),
+        LumpedKind::Inductor(l) => ("L", format_si_trim(f64::from(l), "H")),
+        LumpedKind::Pec => ("PEC", "PEC".to_owned()),
+        LumpedKind::ParallelRlc { .. } => ("RLC", "Parallel RLC".to_owned()),
+    }
+}
+
+fn format_measure(m: Measure) -> String {
+    match m {
+        Measure::Electric(ax, red) => format!("E{ax:?} ({red:?})"),
+        Measure::Magnetic(ax, red) => format!("H{ax:?} ({red:?})"),
+        Measure::Voltage(ax) => format!("V{ax:?}"),
+        Measure::Current(ax) => format!("I{ax:?}"),
+    }
+}
+
 fn collect_ports_and_probes(
     scene: Option<&ContinuousScene>,
     overlay: Option<&SceneOverlay>,
@@ -214,6 +286,10 @@ fn collect_ports_and_probes(
     let mut rows = Vec::new();
     if let Some(scene) = scene {
         for id in scene.feature_ids() {
+            // Standalone lumped RLC elements live in their own `Lumped` section.
+            if matches!(id, SceneId::Load(_)) {
+                continue;
+            }
             let (badge, tone) = feature_badge_and_tone(id);
             let label = scene
                 .label_of(id)
@@ -222,22 +298,32 @@ fn collect_ports_and_probes(
                 SceneId::Port(p) => scene
                     .ports
                     .get(p.index())
-                    .map(|p| format!("{:.0} Ω", p.impedance_ohms))
+                    .map(|p| {
+                        let mode = if p.driven { "driven" } else { "passive" };
+                        format!("{} · {mode}", format_si_trim(p.impedance_ohms, "Ω"))
+                    })
                     .unwrap_or_default(),
                 SceneId::LinePort(lp) => scene
                     .line_ports
                     .get(lp.index())
                     .map(|p| format!("line {:?} @ {:.2} mm", p.axis, p.at * 1e3))
                     .unwrap_or_default(),
-                SceneId::Load(l) => scene
-                    .loads
-                    .get(l.index())
-                    .map(|_| "lumped".to_owned())
-                    .unwrap_or_default(),
-                SceneId::Source(_) => "excitation".to_owned(),
-                SceneId::Probe(_) => "field probe".to_owned(),
-                SceneId::FarField(_) => "far-field box".to_owned(),
-                SceneId::Shape(_) => String::new(),
+                SceneId::Source(s) => scene
+                    .sources
+                    .get(s.index())
+                    .map(|s| format!("excitation · {:?}", s.direction))
+                    .unwrap_or_else(|| "excitation".to_owned()),
+                SceneId::Probe(p) => scene
+                    .probes
+                    .get(p.index())
+                    .map(|p| format_measure(p.measure))
+                    .unwrap_or_else(|| "field probe".to_owned()),
+                SceneId::FarField(ff) => scene
+                    .far_fields
+                    .get(ff.index())
+                    .map(|ff| format!("Huygens · {} freqs", ff.freqs_hz.len()))
+                    .unwrap_or_else(|| "far-field box".to_owned()),
+                SceneId::Load(_) | SceneId::Shape(_) => String::new(),
             };
             rows.push(PortProbeRow {
                 badge,
@@ -303,6 +389,56 @@ fn collect_ports_and_probes(
                 detail: format!("{} freqs", ntff.num_freqs),
                 scene_id: None,
                 overlay_hl: Some(OverlayHighlight::Ntff(ntff.index)),
+                aabb: None,
+            });
+        }
+    }
+    rows
+}
+
+/// Collects standalone lumped RLC elements (from `ContinuousScene::loads`, or ungrouped
+/// `SceneOverlay::lumped_elements` when no declared scene is attached).
+fn collect_lumped_elements(
+    scene: Option<&ContinuousScene>,
+    overlay: Option<&SceneOverlay>,
+) -> Vec<PortProbeRow> {
+    let mut rows = Vec::new();
+    if let Some(scene) = scene {
+        for id in scene.feature_ids() {
+            let SceneId::Load(lid) = id else {
+                continue;
+            };
+            let Some(load) = scene.loads.get(lid.index()) else {
+                continue;
+            };
+            let (badge, val) = format_lumped_kind(load.kind);
+            let label = scene
+                .label_of(id)
+                .map_or_else(|| scene.describe(id), ToOwned::to_owned);
+            rows.push(PortProbeRow {
+                badge,
+                tone: Tone::Warn,
+                label,
+                detail: format!("{val} · {:?}", load.direction),
+                scene_id: Some(id),
+                overlay_hl: None,
+                aabb: Some(load.region),
+            });
+        }
+        return rows;
+    }
+    if let Some(ov) = overlay {
+        for elem in &ov.lumped_elements {
+            if elem.group.is_some() {
+                continue;
+            }
+            rows.push(PortProbeRow {
+                badge: "RLC",
+                tone: Tone::Warn,
+                label: format!("Lumped #{}", elem.index),
+                detail: format!("{} · {:?}", elem.kind_label, elem.direction),
+                scene_id: None,
+                overlay_hl: Some(OverlayHighlight::Lumped(elem.index)),
                 aabb: None,
             });
         }
@@ -387,11 +523,15 @@ impl GeometryInspector {
             self.search_state.query.clear();
         }
 
+        let all_lumped = collect_lumped_elements(scene, overlay);
+        let has_lumped = !all_lumped.is_empty();
+
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             for chip in SearchFilterChip::ALL {
                 let enabled = match chip {
                     SearchFilterChip::All | SearchFilterChip::PortsAndProbes => true,
+                    SearchFilterChip::Lumped => has_lumped,
                     SearchFilterChip::Nets | SearchFilterChip::Layers | SearchFilterChip::Roles => {
                         has_scene
                     }
@@ -437,6 +577,7 @@ impl GeometryInspector {
             chip,
             SearchFilterChip::All | SearchFilterChip::PortsAndProbes
         );
+        let show_lumped = has_lumped && matches!(chip, SearchFilterChip::All | SearchFilterChip::Lumped);
         let show_nets = has_scene && matches!(chip, SearchFilterChip::All | SearchFilterChip::Nets);
         let show_layers =
             has_scene && matches!(chip, SearchFilterChip::All | SearchFilterChip::Layers);
@@ -501,6 +642,64 @@ impl GeometryInspector {
                                             {
                                                 self.focus = Some(aabb);
                                                 if let Some(id) = row.scene_id {
+                                                    self.select(Some(id));
+                                                }
+                                            }
+                                        },
+                                    );
+                                }
+                            });
+                        }
+                        ui.add_space(6.0);
+                    }
+                }
+
+                // --- Lumped RLC components (standalone loads, separate from single-net shapes) ---
+                if show_lumped {
+                    let rows: Vec<&PortProbeRow> = all_lumped
+                        .iter()
+                        .filter(|r| {
+                            let text = format!("{} {}", r.label, r.detail);
+                            parsed.matches_lumped(r.badge, &text)
+                        })
+                        .collect();
+                    if !rows.is_empty() || chip == SearchFilterChip::Lumped {
+                        any_section_shown = true;
+                        section_header(ui, &format!("Lumped ({})", rows.len()));
+                        if rows.is_empty() {
+                            ui.weak("No matching lumped elements.");
+                        }
+                        for row in &rows {
+                            let selected = row
+                                .scene_id
+                                .is_some_and(|id| self.selected == Some(id))
+                                || row
+                                    .overlay_hl
+                                    .is_some_and(|hl| overlay_vis.highlighted == Some(hl));
+                            ui.horizontal(|ui| {
+                                ui.label(tone_text(ui, row.tone, row.badge).small().strong());
+                                let text = format!("{}  {}", row.label, row.detail);
+                                if ui.selectable_label(selected, text).clicked() {
+                                    if let Some(id) = row.scene_id {
+                                        self.clear_highlights();
+                                        self.select((!selected).then_some(id));
+                                        overlay_vis.highlighted = None;
+                                    } else if let Some(hl) = row.overlay_hl {
+                                        overlay_vis.highlighted = (!selected).then_some(hl);
+                                    }
+                                }
+                                if let Some(aabb) = row.aabb {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .small_button(icons::ICON_VISIBILITY)
+                                                .on_hover_text("Focus camera")
+                                                .clicked()
+                                            {
+                                                self.focus = Some(aabb);
+                                                if let Some(id) = row.scene_id {
+                                                    self.clear_highlights();
                                                     self.select(Some(id));
                                                 }
                                             }
@@ -764,17 +963,91 @@ impl GeometryInspector {
             ui.add_space(4.0);
             card(ui, Some("Selected entity"), |ui| {
                 ui.strong(scene.describe(id));
-                if let SceneId::Shape(sid) = id
-                    && let Some(meta) = scene.meta(sid)
-                {
-                    let mut parts = vec![format!("Role: {}", meta.role.label())];
-                    if let Some(layer) = meta.layer.as_deref() {
-                        parts.push(format!("Layer: {layer}"));
+                match id {
+                    SceneId::Shape(sid) => {
+                        if let Some(meta) = scene.meta(sid) {
+                            let mut parts = vec![format!("Role: {}", meta.role.label())];
+                            if let Some(layer) = meta.layer.as_deref() {
+                                parts.push(format!("Layer: {layer}"));
+                            }
+                            if let Some(net) = meta.net.as_deref() {
+                                parts.push(format!("Net: {net}"));
+                            }
+                            ui.label(egui::RichText::new(parts.join(" · ")).small());
+                        }
                     }
-                    if let Some(net) = meta.net.as_deref() {
-                        parts.push(format!("Net: {net}"));
+                    SceneId::Port(pid) => {
+                        if let Some(p) = scene.ports.get(pid.index()) {
+                            let z0 = format_si_trim(p.impedance_ohms, "Ω");
+                            let mode = if p.driven { "driven" } else { "passive" };
+                            ui.label(
+                                egui::RichText::new(format!("Port · {z0} · {mode} · {:?}", p.direction))
+                                    .small(),
+                            );
+                            let lowered = if p.driven {
+                                format!("Lowered: Source · {z0} Resistor · V probe · I probe")
+                            } else {
+                                format!("Lowered: {z0} Resistor · V probe · I probe")
+                            };
+                            ui.label(egui::RichText::new(lowered).small().weak());
+                        }
                     }
-                    ui.label(egui::RichText::new(parts.join(" · ")).small());
+                    SceneId::LinePort(lpid) => {
+                        if let Some(lp) = scene.line_ports.get(lpid.index()) {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Line port · {:?} @ {:.2} mm",
+                                    lp.axis,
+                                    lp.at * 1e3
+                                ))
+                                .small(),
+                            );
+                            ui.label(
+                                egui::RichText::new("Lowered: V gap probe · I loop probe")
+                                    .small()
+                                    .weak(),
+                            );
+                        }
+                    }
+                    SceneId::Load(lid) => {
+                        if let Some(load) = scene.loads.get(lid.index()) {
+                            let (badge, val) = format_lumped_kind(load.kind);
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Lumped ({badge}) · {val} · {:?}",
+                                    load.direction
+                                ))
+                                .small(),
+                            );
+                        }
+                    }
+                    SceneId::Probe(pid) => {
+                        if let Some(pr) = scene.probes.get(pid.index()) {
+                            ui.label(
+                                egui::RichText::new(format!("Probe · {}", format_measure(pr.measure)))
+                                    .small(),
+                            );
+                        }
+                    }
+                    SceneId::FarField(ffid) => {
+                        if let Some(ff) = scene.far_fields.get(ffid.index()) {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Huygens NTFF box · {} freqs",
+                                    ff.freqs_hz.len()
+                                ))
+                                .small(),
+                            );
+                        }
+                    }
+                    SceneId::Source(sid) => {
+                        if let Some(src) = scene.sources.get(sid.index()) {
+                            ui.label(
+                                egui::RichText::new(format!("Current source · {:?}", src.direction))
+                                    .small(),
+                            );
+                        }
+                    }
                 }
                 if let Some(aabb) = scene.bounds_of(id) {
                     let d = aabb.max - aabb.min;

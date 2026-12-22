@@ -65,6 +65,10 @@ pub struct OverlayLayer {
     pub frame: WorldFrame,
     pub scene_overlay: Option<SceneOverlay>,
     pub visibility: OverlayVisibility,
+    /// When `true`, a declared `ContinuousScene` is attached and `GeometryInspector` already draws
+    /// semantic feature gizmos/labels, so raw lowered `sources`, `probes`, and `ntff_boxes` are
+    /// suppressed unless explicitly highlighted.
+    pub suppress_declared_features: bool,
     /// Optional `(floor_db, ceil_db, peak_dbi)` colorbar badge painted in the bottom-right corner.
     pub lobe_colorbar: Option<(f64, f64, f64)>,
     /// HUD and overlay colours (synced by [`super::SceneComposer`]).
@@ -83,6 +87,7 @@ impl Default for OverlayLayer {
             frame: WorldFrame::Cells,
             scene_overlay: None,
             visibility: OverlayVisibility::default(),
+            suppress_declared_features: false,
             lobe_colorbar: None,
             viewport: ViewportPalette::DARK,
             sample_count: 1,
@@ -92,6 +97,16 @@ impl Default for OverlayLayer {
 }
 
 impl OverlayLayer {
+    fn effective_visibility(&self) -> OverlayVisibility {
+        let mut vis = self.visibility;
+        if self.suppress_declared_features {
+            vis.sources = false;
+            vis.probes = false;
+            vis.ntff_boxes = false;
+        }
+        vis
+    }
+
     /// Paints this overlay directly onto an `egui::Painter` for `rect`.
     pub fn paint_to_painter(&self, painter: &egui::Painter, rect: egui::Rect) {
         if !self.visible || self.opacity <= 1e-4 {
@@ -99,7 +114,7 @@ impl OverlayLayer {
         }
         if let Some(overlay) = &self.scene_overlay {
             let proj = self.frame.overlay_projection(&self.camera, overlay.metadata.grid_size, rect);
-            paint_3d_overlays(painter, &proj, overlay, self.visibility, &self.viewport);
+            paint_3d_overlays(painter, &proj, overlay, self.effective_visibility(), &self.viewport);
         }
         if let Some((floor_db, ceil_db, peak_dbi)) = self.lobe_colorbar {
             paint_lobe_colorbar(painter, rect, floor_db, ceil_db, peak_dbi, &self.viewport);
@@ -122,6 +137,7 @@ impl FieldRenderShader for OverlayLayer {
             return Ok(());
         }
 
+        let eff_vis = self.effective_visibility();
         let device = stream.device().clone();
         let queue = stream.queue().clone();
         let cache = self
@@ -145,7 +161,7 @@ impl FieldRenderShader for OverlayLayer {
         ));
         if let Some(overlay) = &self.scene_overlay {
             let proj = self.frame.overlay_projection(&self.camera, overlay.metadata.grid_size, rect);
-            paint_3d_overlays(&painter, &proj, overlay, self.visibility, &self.viewport);
+            paint_3d_overlays(&painter, &proj, overlay, eff_vis, &self.viewport);
         }
         if let Some((floor_db, ceil_db, peak_dbi)) = self.lobe_colorbar {
             paint_lobe_colorbar(&painter, rect, floor_db, ceil_db, peak_dbi, &self.viewport);

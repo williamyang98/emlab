@@ -801,72 +801,75 @@ pub fn paint_3d_overlays(
     }
 
     // 4. Current sources (3D wireframe bounding box + center dot + label + highlight)
-    if vis.sources {
-        for src in &overlay.sources {
-            let is_hl = vis.highlighted == Some(OverlayHighlight::Source(src.index));
-            let col = if is_hl { vp.highlight } else { vp.source };
-            let width = if is_hl { 2.8 } else { 2.0 };
-            let (min, max) = box_bounds_cells(src.offset, src.size);
-            let tag = format!("Src#{}({:?})", src.index, src.direction);
-            let lbl = (vis.labels || is_hl).then_some(tag.as_str());
-            draw_wire_box_3d(
-                &clipped,
-                proj,
-                min,
-                max,
-                egui::Stroke::new(width, col),
-                lbl,
-                vp,
-            );
-            draw_compact_center_dot_3d(&clipped, proj, min, max, src.size, col, is_hl);
+    for src in &overlay.sources {
+        let is_hl = vis.highlighted == Some(OverlayHighlight::Source(src.index));
+        if !vis.sources && !is_hl {
+            continue;
         }
+        let col = if is_hl { vp.highlight } else { vp.source };
+        let width = if is_hl { 2.8 } else { 2.0 };
+        let (min, max) = box_bounds_cells(src.offset, src.size);
+        let tag = format!("Src#{}({:?})", src.index, src.direction);
+        let lbl = (vis.labels || is_hl).then_some(tag.as_str());
+        draw_wire_box_3d(
+            &clipped,
+            proj,
+            min,
+            max,
+            egui::Stroke::new(width, col),
+            lbl,
+            vp,
+        );
+        draw_compact_center_dot_3d(&clipped, proj, min, max, src.size, col, is_hl);
     }
 
     // 5. Field probes (3D wireframe bounding box + center dot + label + highlight)
-    if vis.probes {
-        for probe in &overlay.probes {
-            let is_hl = vis.highlighted == Some(OverlayHighlight::Probe(probe.id));
-            let col = if is_hl {
-                vp.highlight
-            } else {
-                vp.probe(probe.id)
-            };
-            let width = if is_hl { 2.8 } else { 1.6 };
-            let (min, max) = box_bounds_cells(probe.offset, probe.size);
-            let tag = format!("{} [{}]", probe.label, probe.field_short());
-            let lbl = (vis.labels || is_hl).then_some(tag.as_str());
-            draw_wire_box_3d(
-                &clipped,
-                proj,
-                min,
-                max,
-                egui::Stroke::new(width, col),
-                lbl,
-                vp,
-            );
-            draw_compact_center_dot_3d(&clipped, proj, min, max, probe.size, col, is_hl);
+    for probe in &overlay.probes {
+        let is_hl = vis.highlighted == Some(OverlayHighlight::Probe(probe.id));
+        if !vis.probes && !is_hl {
+            continue;
         }
+        let col = if is_hl {
+            vp.highlight
+        } else {
+            vp.probe(probe.id)
+        };
+        let width = if is_hl { 2.8 } else { 1.6 };
+        let (min, max) = box_bounds_cells(probe.offset, probe.size);
+        let tag = format!("{} [{}]", probe.label, probe.field_short());
+        let lbl = (vis.labels || is_hl).then_some(tag.as_str());
+        draw_wire_box_3d(
+            &clipped,
+            proj,
+            min,
+            max,
+            egui::Stroke::new(width, col),
+            lbl,
+            vp,
+        );
+        draw_compact_center_dot_3d(&clipped, proj, min, max, probe.size, col, is_hl);
     }
 
     // 6. NTFF Huygens-box surfaces (distinct cyan 3D wireframe + label + highlight)
-    if vis.ntff_boxes {
-        for ntff in &overlay.ntff_probes {
-            let is_hl = vis.highlighted == Some(OverlayHighlight::Ntff(ntff.index));
-            let col = if is_hl { vp.highlight } else { vp.ntff };
-            let width = if is_hl { 2.8 } else { 1.8 };
-            let (min, max) = box_bounds_cells(ntff.offset, ntff.size);
-            let tag = format!("NTFF: {}", ntff.label);
-            let lbl = (vis.labels || is_hl).then_some(tag.as_str());
-            draw_wire_box_3d(
-                &clipped,
-                proj,
-                min,
-                max,
-                egui::Stroke::new(width, col),
-                lbl,
-                vp,
-            );
+    for ntff in &overlay.ntff_probes {
+        let is_hl = vis.highlighted == Some(OverlayHighlight::Ntff(ntff.index));
+        if !vis.ntff_boxes && !is_hl {
+            continue;
         }
+        let col = if is_hl { vp.highlight } else { vp.ntff };
+        let width = if is_hl { 2.8 } else { 1.8 };
+        let (min, max) = box_bounds_cells(ntff.offset, ntff.size);
+        let tag = format!("NTFF: {}", ntff.label);
+        let lbl = (vis.labels || is_hl).then_some(tag.as_str());
+        draw_wire_box_3d(
+            &clipped,
+            proj,
+            min,
+            max,
+            egui::Stroke::new(width, col),
+            lbl,
+            vp,
+        );
     }
 
     // 7. Screen-anchored 3D X/Y/Z orientation triad (bottom-left)
