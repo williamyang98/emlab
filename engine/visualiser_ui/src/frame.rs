@@ -153,11 +153,14 @@ impl WorldFrame {
         camera: &Camera3D,
         grid_size: Vector3<usize>,
     ) -> (Vector3<f32>, Vector3<f32>, Vector3<f32>, Vector3<f32>) {
+        let s = camera.safe_axis_scale();
         match self {
             Self::Cells => camera.basis(),
             Self::Metres(_) => {
                 let (lo, hi) = self.bounds(grid_size);
-                camera.basis_physical(lo, hi)
+                let s_lo = Vector3::new(lo.x * s[0], lo.y * s[1], lo.z * s[2]);
+                let s_hi = Vector3::new(hi.x * s[0], hi.y * s[1], hi.z * s[2]);
+                camera.basis_physical(s_lo, s_hi)
             }
         }
     }
@@ -185,7 +188,7 @@ impl WorldFrame {
         far: f32,
     ) -> Matrix4<f32> {
         let (position, forward, right, up) = self.basis(camera, grid_size);
-        view_proj_from_basis(
+        let vp = view_proj_from_basis(
             position,
             forward,
             right,
@@ -193,16 +196,21 @@ impl WorldFrame {
             camera.fov_rad(),
             aspect,
             near..far,
-        )
+        );
+        let s = camera.safe_axis_scale();
+        vp * Matrix4::from_nonuniform_scale(s[0], s[1], s[2])
     }
 
     /// Frames a grid of `grid_size` cells while keeping `yaw`, `pitch`, and `fov_deg`.
     pub fn fit_camera(&self, camera: &mut Camera3D, grid_size: Vector3<usize>) {
+        let s = camera.safe_axis_scale();
         match self {
             Self::Cells => camera.fit_in_place(grid_size),
             Self::Metres(_) => {
                 let (lo, hi) = self.bounds(grid_size);
-                let fit = Camera3D::fit_to_physical_bounds(lo, hi);
+                let s_lo = Vector3::new(lo.x * s[0], lo.y * s[1], lo.z * s[2]);
+                let s_hi = Vector3::new(hi.x * s[0], hi.y * s[1], hi.z * s[2]);
+                let fit = Camera3D::fit_to_physical_bounds(s_lo, s_hi);
                 camera.target = fit.target;
                 camera.distance = fit.distance;
             }
@@ -217,10 +225,19 @@ impl WorldFrame {
         lo: Vector3<f32>,
         hi: Vector3<f32>,
     ) {
-        let (origin, _) = self.bounds(grid_size);
-        let to_camera = 1.0 / self.camera_scale(grid_size);
-        let center = ((lo + hi) * 0.5 - origin) * to_camera;
-        let extent = (hi - lo) * to_camera;
+        let s = camera.safe_axis_scale();
+        let scale_v = |v: Vector3<f32>| Vector3::new(v.x * s[0], v.y * s[1], v.z * s[2]);
+        let (b_lo, b_hi) = self.bounds(grid_size);
+        let s_blo = scale_v(b_lo);
+        let s_bhi = scale_v(b_hi);
+        let to_camera = match self {
+            Self::Cells => 1.0,
+            Self::Metres(_) => crate::camera::physical_extent_and_scale(s_blo, s_bhi).1,
+        };
+        let s_lo = scale_v(lo);
+        let s_hi = scale_v(hi);
+        let center = ((s_lo + s_hi) * 0.5 - s_blo) * to_camera;
+        let extent = (s_hi - s_lo) * to_camera;
         camera.target = [center.x, center.y, center.z];
         camera.distance = (extent.magnitude() * 1.8).clamp(0.8, 1e5);
     }
@@ -242,6 +259,7 @@ impl WorldFrame {
             aspect_ratio: (rect.width() / rect.height().max(1.0)).max(1e-3),
             tan_half_fov: (0.5 * camera.fov_rad()).tan(),
             frame: self.clone(),
+            axis_scale: camera.safe_axis_scale(),
         }
     }
 }

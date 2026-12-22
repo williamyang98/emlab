@@ -240,6 +240,7 @@ impl FieldRenderShader for VolumeLayer {
             },
             opacity: self.opacity.clamp(0.0, 1.0),
             transparent_background: self.clear_color.is_none(),
+            axis_scale: self.camera.safe_axis_scale(),
         };
         let lines = &field_data.grid_lines;
         let prepared = gpu.shader_render_volume.prepare_draw_stream(

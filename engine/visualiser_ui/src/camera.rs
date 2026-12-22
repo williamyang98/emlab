@@ -250,6 +250,7 @@ impl Camera3D {
             aspect_ratio,
             tan_half_fov: (0.5 * self.fov_rad()).tan(),
             frame: crate::frame::WorldFrame::Cells,
+            axis_scale: self.safe_axis_scale(),
         }
     }
 

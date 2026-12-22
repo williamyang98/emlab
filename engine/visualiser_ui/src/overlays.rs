@@ -503,14 +503,22 @@ pub struct VolumeProjection3D {
     pub tan_half_fov: f32,
     /// Maps the cell-index points the overlays are drawn with into the camera's world.
     pub frame: crate::frame::WorldFrame,
+    /// Visual-only axis expansion `[sx, sy, sz]` matching `Camera3D::axis_scale`.
+    pub axis_scale: [f32; 3],
 }
 
 impl VolumeProjection3D {
     /// Screen position of a point in cell-index coordinates.
     pub fn project(&self, index: Vector3<f32>) -> Option<egui::Pos2> {
-        let rel = self.frame.to_world(index) - self.position;
+        let w = self.frame.to_world(index);
+        let ws = Vector3::new(
+            w.x * self.axis_scale[0],
+            w.y * self.axis_scale[1],
+            w.z * self.axis_scale[2],
+        );
+        let rel = ws - self.position;
         let depth = rel.dot(self.forward);
-        if depth <= 0.001 {
+        if depth <= 1e-6 {
             return None;
         }
         let ndc_x = rel.dot(self.right) / (depth * self.aspect_ratio * self.tan_half_fov);

@@ -53,9 +53,11 @@ pub struct Params {
     pub clip_min: Vec4f,
     pub clip_max: Vec4f,
     pub background: RGBA<f32>,
+    /// Visual-only axis expansion `(sx, sy, sz, 1.0)`.
+    pub axis_scale: Vec4f,
 }
 
-const _: () = assert!(std::mem::size_of::<Params>() == 192);
+const _: () = assert!(std::mem::size_of::<Params>() == 208);
 
 #[derive(Clone, Copy, Debug)]
 pub struct RenderSettings {
@@ -82,6 +84,8 @@ pub struct RenderSettings {
     /// When `true`, ray misses and empty air output transparent `(0, 0, 0, 0)` so this volume
     /// composites cleanly over lower layers; when `false`, fills background opaquely.
     pub transparent_background: bool,
+    /// Visual-only axis expansion `[sx, sy, sz]`.
+    pub axis_scale: [f32; 3],
 }
 
 /// Pre-bound draw state for recording a 3D volume ray-march (and optional wireframe bounds)
@@ -301,6 +305,12 @@ impl ShaderVolumeRender {
             w: 0.0,
         };
         params.cpu.background = settings.background;
+        params.cpu.axis_scale = Vec4f {
+            x: settings.axis_scale[0].max(1e-3),
+            y: settings.axis_scale[1].max(1e-3),
+            z: settings.axis_scale[2].max(1e-3),
+            w: 1.0,
+        };
     }
 
     fn build_prepared(

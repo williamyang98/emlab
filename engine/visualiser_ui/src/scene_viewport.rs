@@ -652,7 +652,9 @@ impl SceneViewport {
                 composer.camera.axis_scale = [1.0, 1.0, 1.0];
             }
         });
-        ui.weak("Drag: orbit  ·  Scroll: zoom  ·  Iso / X / Y / Z in the scene");
+        ui.weak(
+            "Drag: orbit  ·  Right-drag/Shift: pan  ·  Scroll: zoom  ·  Iso / X / Y / Z in the scene",
+        );
     }
 
     fn render_canvas(&mut self, ui: &mut egui::Ui) -> SceneCanvas {
@@ -678,9 +680,26 @@ impl SceneViewport {
             }
             if response.dragged() {
                 let delta = response.drag_delta();
-                composer.camera.yaw -= delta.x * 0.005;
-                composer.camera.pitch = (composer.camera.pitch + delta.y * 0.005).clamp(-1.55, 1.55);
-                self.camera_view = None;
+                let shift = ui.input(|i| i.modifiers.shift);
+                if response.dragged_by(egui::PointerButton::Secondary)
+                    || response.dragged_by(egui::PointerButton::Middle)
+                    || shift
+                {
+                    let (_, _, right, up) = composer.camera.basis();
+                    let tan_half = (0.5 * composer.camera.fov_rad()).tan();
+                    let units_per_px =
+                        composer.camera.distance * 2.0 * tan_half / rect.height().max(1.0);
+                    let shift_vec = -right * (delta.x * units_per_px)
+                        + up * (delta.y * units_per_px);
+                    composer.camera.target[0] += shift_vec.x;
+                    composer.camera.target[1] += shift_vec.y;
+                    composer.camera.target[2] += shift_vec.z;
+                } else {
+                    composer.camera.yaw -= delta.x * 0.005;
+                    composer.camera.pitch =
+                        (composer.camera.pitch + delta.y * 0.005).clamp(-1.55, 1.55);
+                    self.camera_view = None;
+                }
                 ui.ctx().request_repaint();
             }
         }

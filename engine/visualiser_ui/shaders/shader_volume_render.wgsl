@@ -50,6 +50,7 @@ struct Params {
     clip_min: Vec4f,   // normalised box min (0..1)
     clip_max: Vec4f,   // normalised box max (0..1)
     background: RGBA,
+    axis_scale: Vec4f, // visual-only axis expansion (sx, sy, sz, 1.0)
 }
 
 fn xyz(v: Vec4f) -> vec3<f32> {
@@ -157,12 +158,12 @@ fn volume_fragment(input: VertexOut) -> @location(0) vec4<f32> {
     let viewport_coords = input.viewport_coords;
     let tan_half_fov = params.projection.tan_half_fov;
     let aspect = params.projection.aspect_ratio;
-    let origin = xyz(params.camera_position);
-    let direction = normalize(
-        xyz(params.camera_forward) +
+    let s = max(xyz(params.axis_scale), vec3<f32>(1.0e-3));
+    let origin = xyz(params.camera_position) / s;
+    let dir_scaled = xyz(params.camera_forward) +
         xyz(params.camera_right) * (viewport_coords.x * aspect * tan_half_fov) +
-        xyz(params.camera_up) * (viewport_coords.y * tan_half_fov)
-    );
+        xyz(params.camera_up) * (viewport_coords.y * tan_half_fov);
+    let direction = normalize(dir_scaled / s);
 
     let clip_lower = clamp(xyz(params.clip_min), vec3<f32>(0.0), vec3<f32>(1.0));
     let clip_upper = clamp(xyz(params.clip_max), vec3<f32>(0.0), vec3<f32>(1.0));
@@ -290,12 +291,13 @@ const BOX_EDGES = array<vec2<u32>, 12>(
 fn box_vertex(@builtin(vertex_index) index: u32) -> BoxOut {
     let edge = BOX_EDGES[index / 2u];
     let corner_index = select(edge.x, edge.y, (index % 2u) == 1u);
-    let world = mix(xyz(params.bounds_min), xyz(params.bounds_max), BOX_CORNERS[corner_index]);
+    let world = mix(xyz(params.bounds_min), xyz(params.bounds_max), BOX_CORNERS[corner_index])
+        * max(xyz(params.axis_scale), vec3<f32>(1.0e-3));
     let relative = world - xyz(params.camera_position);
     let depth = dot(relative, xyz(params.camera_forward));
 
     var output: BoxOut;
-    if (depth <= 0.001) {
+    if (depth <= 1.0e-6) {
         output.position = vec4<f32>(2.0, 2.0, 0.0, 1.0);
         return output;
     }
