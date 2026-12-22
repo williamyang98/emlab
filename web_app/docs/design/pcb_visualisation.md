@@ -90,8 +90,46 @@ Because $\Delta z_{\text{ndc}} \approx (n / v_z)\,\delta_{\max}\, p$, the availa
 - Both renderers pair this with hardware `wgpu::DepthBiasState { constant: 2, slope_scale: 1.0, clamp: 0.0 }` on the **translucent** pass so translucent dielectrics step cleanly behind coplanar opaque copper at all viewing angles.
 
 ### Priority Assignment
-- **`CsgGeomLayer` (`shader_csg_raster.wgsl`)**: Painter's order $p = \text{op\_index} / \text{op\_count}$ for `ROLE_ADD` ops ($\delta_{\max} = 8\times 10^{-4}$).
-- **`BoardPreview3d` (`preview3d/mesh.rs` + `board3d.wgsl`)**: Semantic hierarchy `Pour` ($0.05\text{–}0.20$) $<$ `Trace` ($0.25\text{–}0.45$) $<$ `Pad` ($0.55\text{–}0.75$) $<$ `Via` ($0.85\text{–}1.00$) with a per-feature tie-breaker ($\delta_{\max} = 4\times 10^{-4}$), and $p = 0$ for translucent dielectric slabs.
+Both viewers derive depth priority from the shared `pcb_stackup::PcbRole::depth_priority` hierarchy (`Dielectric` $<$ `Pour` $<$ `Other` $<$ `Trace` $<$ `Pad` $<$ `Via`), with optional per-shape override (`ShapeMeta::depth_priority`):
+
+- **`CsgGeomLayer` (`shader_csg_raster.wgsl`)**: `PcbRole::depth_priority` plus a small painter's-order tie-breaker ($\delta_{\max} = 8\times 10^{-4}$).
+- **`BoardPreview3d` (`preview3d/mesh.rs` + `board3d.wgsl`)**: `PcbRole::depth_priority` with a per-feature tie-breaker ($\delta_{\max} = 4\times 10^{-4}$), and $p = 0$ for translucent dielectric slabs.
+
+---
+
+## 3D Workbench UX, Docks & Progressive Selection
+
+To keep the 3D workbench consistent with `BoardPreview3d` and prevent UI clutter as new PCB/EM workflows are added, `visualiser_ui` follows a fixed dock layout and selection contract.
+
+### Dock & Layer Layout
+- **Left Dock — `Layers` (`TabId::LAYERS`)**:
+  - 3D scene layer stack (`Labels`, `Inspector Gizmos`, `3D Radiation Lobe`, `2D X-Ray Slice`, `3D Volume`, `Meshed Yee Grid`, `Analytical Geometry`), camera controls, `Scale X/Y/Z`, and global PCB palette theme picker (`KiCad` / `Altium` / `Copper`).
+  - **`Labels` layer (`SceneLayer::Overlay`)**: single home for all projected text labels (`port1_p`, `pour_L0`, selection callouts), source/probe/NTFF markers, and CPML bounds. Toggling `Labels` (or its `Text labels` checkbox) hides *all* floating text labels, including `GeometryInspector::draw_labels`.
+  - Default PEC-sheet, lumped-element, and declaration-group wireframes are **off**; they render only when explicitly highlighted.
+- **Right Dock — `Search` (`TabId::SEARCH`) & `Mesh` (`TabId::MESH`)**:
+  - **`Search`** (primary): sticky search bar supporting free-text and structured tokens (`net:`, `layer:`, `role:`, `type:`), quick-filter chips (`All`, `Ports & Probes`, `Nets`, `Layers`, `Roles`), per-layer/per-role visibility checkboxes and opacity sliders (applied live to both `CsgGeomLayer` and `YeeGridLayer`), and a bottom **Selected entity / net** card. **Ports & Probes** are always searchable whether or not a `ContinuousScene` is attached.
+  - **`Mesh`** (secondary): grid summary, display & cutaway (`Clip X/Y/Z`, `Colour by`), grading rulers, mesh-line table, equivalent circuit R/C/L, inspected cell, and painter's list.
+
+### 3D Viewport Selection Priority & Drill-Down
+Clicking in the 3D viewport (`GeometryInspector::pick_at` + `apply_viewport_click`) follows two deterministic rules:
+
+1. **Hit resolution (ray picking)**:
+   - Hidden shapes (`hidden_layers`, `hidden_roles`, opacity $\le 0.01$, `show_dielectrics` / `show_conductors`, `solo_op`) are never pickable.
+   - **Ports & Probes (`Stage::Feature`) win** over overlapping geometry when `show_feature_gizmos` is enabled.
+   - Among coplanar or near-coplanar `AddOp` hits (within `2 * tol` of the nearest hit), ties break by `ShapeRole` priority: `Via > Pad > Trace > Pour > Other > Dielectric`.
+2. **Progressive drill-down (Option A)**:
+   - **Port / Probe hit** → selects that feature directly (clicking it again defocuses).
+   - **Netted shape hit** (1st click on a net) → **Level 1: Net** (`highlighted_net = Some(net)`).
+   - **Click again on the same highlighted net** → **Level 2: Net + Role** (`highlighted_net` + `highlighted_role`, e.g. all `Via`s or `Pad`s on that net).
+   - **Click again on the same Net + Role** → **Level 3: Specific Shape** (`selected = Some(shape_id)`).
+   - **Click the already-selected shape, click empty space, or press `Esc`** → **Level 0: Defocus** (clears selection and highlights).
+   - **Un-netted shape hit** (e.g. dielectric slab or non-PCB scenario) → toggles shape selection directly.
+
+### Design Invariants & Anti-Patterns to Avoid
+- **Never draw floating `egui::Painter` text labels outside the `Labels` layer**: every overlay label must respect `SceneLayer::Overlay` visibility and `OverlayVisibility::labels`.
+- **Never dump raw solver-lowered PEC strips or lumped RLC boxes into default overlays or side panels**: keep them internal to the solver/mesher and surface only semantic entities (`Ports & Probes`, `Nets`, `Layers`, `Roles`, `Shapes`).
+- **Always apply visibility, opacity, and highlight filters to both `CsgGeomLayer` and `YeeGridLayer`**: in `YeeGridLayer`, hide zero-thickness PEC sheet faces with `PEC_SHEET_HIDDEN` (`0x0000_0001u`, non-zero raw u32 with alpha `0`) so `shader_yee_dda.wgsl` skips them instead of falling back to `params.pec_color`.
+- **Never bind packed `NdGpuArray` buffers with `bind_gpu_buffer(..., &arr.data)`**: always use `arr.bind_entry(binding)` so non-zero buffer offsets (`Voltage Y/Z`, `Current Y/Z`) are preserved.
 
 ---
 

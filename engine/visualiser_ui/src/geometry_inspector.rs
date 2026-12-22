@@ -912,16 +912,51 @@ impl GeometryInspector {
         Some((at(self.clip_min), at(self.clip_max)))
     }
 
-    fn op_drawn(&self, id: SceneId) -> bool {
-        self.painter_ops.iter().enumerate().any(|(idx, o)| {
+    fn role_pick_priority(role: ShapeRole) -> u8 {
+        match role {
+            ShapeRole::Via => 5,
+            ShapeRole::Pad => 4,
+            ShapeRole::Trace => 3,
+            ShapeRole::Pour => 2,
+            ShapeRole::Other => 1,
+            ShapeRole::Dielectric => 0,
+        }
+    }
+
+    fn op_drawn(&self, scene: &ContinuousScene, id: SceneId) -> bool {
+        let drawn_in_list = self.painter_ops.iter().enumerate().any(|(idx, o)| {
             SceneId::from(o.id) == id
                 && o.visible
                 && !self.solo_op.is_some_and(|s| s != idx && o.is_add)
-        })
+        });
+        if !drawn_in_list {
+            return false;
+        }
+        if let SceneId::Shape(sid) = id {
+            if self.is_shape_hidden_by_filter(scene, sid)
+                || self.shape_filter_opacity(scene, sid) <= 0.01
+            {
+                return false;
+            }
+            if let Some(CsgOp::Add { material, .. }) = scene.ops().get(sid.index())
+                && let Some(meta) = self.material_meta.get(material.0 as usize)
+                && !meta.is_air
+            {
+                if meta.is_conductor && !self.show_conductors {
+                    return false;
+                }
+                if !meta.is_conductor && !self.show_dielectrics {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
-    /// The entity under `pos`: the nearest feature, or the nearest drawn shape (analytical view)
-    /// or cell owner (mesh view), all restricted to the cutaway.
+    /// The entity under `pos`: visible Ports & Probes win over overlapping geometry, and
+    /// coplanar/overlapping geometry hits break ties by [`ShapeRole`] priority
+    /// (`Via > Pad > Trace > Pour > Other > Dielectric`), all restricted to the cutaway and
+    /// active visibility filters.
     fn pick_at(
         &self,
         views: GeometryViews,
@@ -948,29 +983,118 @@ impl GeometryInspector {
                         .items_for(h.id)
                         .any(|i| i.stage == Stage::Feature)
             })
-            .map(|h| (h.id, h.t));
-        let geometry = if views.analytical {
-            hits.iter()
-                .find(|h| {
-                    in_clip(h.t)
-                        && matches!(h.kind, ItemKind::AddOp | ItemKind::RemoveOp)
-                        && self.op_drawn(h.id)
-                })
-                .map(|h| (h.id, h.t))
+            .map(|h| h.id);
+        if let Some(f) = feature {
+            return Some(f);
+        }
+        if views.analytical {
+            let mut best: Option<(SceneId, f64, u8)> = None;
+            let mut t_min = f64::INFINITY;
+            for h in &hits {
+                if !in_clip(h.t)
+                    || h.kind != ItemKind::AddOp
+                    || !self.op_drawn(scene, h.id)
+                {
+                    continue;
+                }
+                if h.t < t_min {
+                    t_min = h.t;
+                }
+            }
+            if t_min.is_finite() {
+                for h in &hits {
+                    if !in_clip(h.t)
+                        || h.kind != ItemKind::AddOp
+                        || h.t > t_min + 2.0 * tol
+                        || !self.op_drawn(scene, h.id)
+                    {
+                        continue;
+                    }
+                    let prio = match h.id {
+                        SceneId::Shape(sid) => {
+                            let role = scene.meta(sid).map_or(ShapeRole::Other, |m| m.role);
+                            Self::role_pick_priority(role)
+                        }
+                        _ => 0,
+                    };
+                    let replace = match best {
+                        None => true,
+                        Some((_, bt, bp)) => prio > bp || (prio == bp && h.t < bt),
+                    };
+                    if replace {
+                        best = Some((h.id, h.t, prio));
+                    }
+                }
+            }
+            best.map(|(id, _, _)| id)
         } else if views.mesh {
             let start = o + d * t_in;
             pick_cell(self.report()?, start, d)
                 .filter(|c| in_clip(t_in + c.t))
-                .and_then(|c| Some((SceneId::from(c.owner?), t_in + c.t)))
+                .and_then(|c| {
+                    let owner = c.owner?;
+                    let id = SceneId::from(owner);
+                    self.op_drawn(scene, id).then_some(id)
+                })
         } else {
             None
+        }
+    }
+
+    /// Applies the 3D viewport progressive click-selection state machine:
+    ///
+    /// - Empty space (`None`) → defocus (clear selection & highlights).
+    /// - Port / Probe / Feature → select directly (toggles off if already selected).
+    /// - Netted shape → Level 1: Net → Level 2: Net + Role → Level 3: Specific Shape → Defocus.
+    /// - Un-netted shape → toggle shape selection directly.
+    fn apply_viewport_click(&mut self, hit: Option<SceneId>) {
+        let Some(id) = hit else {
+            self.select(None);
+            self.clear_highlights();
+            return;
         };
-        // Features sit inside geometry (ports in substrate), so prefer them unless the
-        // geometry hit is clearly in front.
-        match (feature, geometry) {
-            (Some(f), Some(g)) if g.1 + 4.0 * tol < f.1 => Some(g.0),
-            (Some(f), _) => Some(f.0),
-            (None, g) => g.map(|g| g.0),
+        let SceneId::Shape(sid) = id else {
+            // Port, LinePort, Probe, Source, Load, or FarField: select directly.
+            let same = self.selected == Some(id);
+            self.clear_highlights();
+            self.select((!same).then_some(id));
+            return;
+        };
+
+        let meta_info = self.scene().and_then(|s| {
+            let m = s.meta(sid)?;
+            Some((m.net.clone(), m.role))
+        });
+
+        match meta_info {
+            Some((Some(net), role)) => {
+                if self.selected == Some(id) {
+                    // Already focused on this specific shape → defocus.
+                    self.select(None);
+                    self.clear_highlights();
+                } else if self.highlighted_net.as_deref() == Some(net.as_str())
+                    && self.highlighted_role == Some(role)
+                {
+                    // Level 3: narrow from Net + Role to this specific shape.
+                    self.clear_highlights();
+                    self.select(Some(id));
+                } else if self.highlighted_net.as_deref() == Some(net.as_str()) {
+                    // Level 2: narrow from Net to Net + Role.
+                    self.select(None);
+                    self.highlighted_role = Some(role);
+                } else {
+                    // Level 1: select the whole Net.
+                    self.select(None);
+                    self.clear_highlights();
+                    self.highlighted_net = Some(net);
+                }
+            }
+            _ => {
+                // Un-netted shape (e.g. dielectric or non-PCB geometry): toggle directly.
+                let same = self.selected == Some(id);
+                self.clear_highlights();
+                self.select((!same).then_some(id));
+            }
         }
     }
 
@@ -1002,7 +1126,11 @@ impl GeometryInspector {
             && let Some(pos) = canvas.response.interact_pointer_pos()
         {
             let id = self.pick_at(views, &view, rect, pos);
-            self.select(id);
+            self.apply_viewport_click(id);
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.select(None);
+            self.clear_highlights();
         }
         // The last cell hovered stays inspected (and outlined) until another is hovered, so the
         // panel's links to it remain clickable.
@@ -3247,5 +3375,83 @@ mod tests {
         let overrides = inspector.effective_op_overrides();
         assert_ne!(overrides[gnd.index()].1 & OP_FLAG_HIGHLIGHT, 0);
         assert_eq!(overrides[trace.index()].1 & OP_FLAG_HIGHLIGHT, 0);
+    }
+
+    #[test]
+    fn viewport_click_drills_down_net_role_shape_and_ports_win() {
+        let mut scene = ContinuousScene::new();
+        let fr4 = ec_fdtd_3d::Material::dielectric("FR4", 4.2, 0.0, 1.0, [0.3, 0.6, 0.3, 1.0]);
+        let sub = scene.add(fr4, Shape::cuboid([0.0, 0.0, 0.0], [4e-3, 4e-3, 1e-3]));
+        scene.set_meta(
+            sub,
+            ec_fdtd_3d::ShapeMeta {
+                role: ShapeRole::Dielectric,
+                ..Default::default()
+            },
+        );
+        let trace = scene.add(
+            ec_fdtd_3d::Material::pec(),
+            Shape::sheet_xy(1e-3, (0.5e-3, 3.5e-3), (1.5e-3, 2.5e-3)),
+        );
+        scene.set_meta(
+            trace,
+            ec_fdtd_3d::ShapeMeta {
+                layer: Some("F.Cu".to_owned()),
+                net: Some("SIG".to_owned()),
+                role: ShapeRole::Trace,
+                ..Default::default()
+            },
+        );
+        let port = scene.add_port(
+            ec_fdtd_3d::Aabb::new([0.5e-3, 1.5e-3, 0.0].into(), [0.6e-3, 2.5e-3, 1e-3].into()),
+            Axis3D::Z,
+            50.0,
+        );
+
+        let (discrete, report) = ec_fdtd_3d::Mesher::new(20e9)
+            .padding(1e-3)
+            .mesh(&scene)
+            .unwrap();
+        let mut inspector = GeometryInspector::default();
+        inspector.set_geometry(Some(Arc::new(SceneGeometry {
+            scene,
+            discrete,
+            report,
+        })));
+
+        // Level 1: 1st click on netted shape selects its net.
+        inspector.apply_viewport_click(Some(SceneId::from(trace)));
+        assert_eq!(inspector.highlighted_net.as_deref(), Some("SIG"));
+        assert_eq!(inspector.highlighted_role, None);
+        assert_eq!(inspector.selected, None);
+
+        // Level 2: 2nd click on same net narrows to Net + Role.
+        inspector.apply_viewport_click(Some(SceneId::from(trace)));
+        assert_eq!(inspector.highlighted_net.as_deref(), Some("SIG"));
+        assert_eq!(inspector.highlighted_role, Some(ShapeRole::Trace));
+        assert_eq!(inspector.selected, None);
+
+        // Level 3: 3rd click on same Net + Role selects that specific shape.
+        inspector.apply_viewport_click(Some(SceneId::from(trace)));
+        assert_eq!(inspector.selected, Some(SceneId::from(trace)));
+        assert_eq!(inspector.highlighted_net, None);
+        assert_eq!(inspector.highlighted_role, None);
+
+        // 4th click on already-selected shape defocuses.
+        inspector.apply_viewport_click(Some(SceneId::from(trace)));
+        assert_eq!(inspector.selected, None);
+        assert!(!inspector.has_highlight_filter());
+
+        // Clicking a Port selects it directly and clears any active net highlight.
+        inspector.apply_viewport_click(Some(SceneId::from(trace)));
+        assert_eq!(inspector.highlighted_net.as_deref(), Some("SIG"));
+        inspector.apply_viewport_click(Some(SceneId::from(port)));
+        assert_eq!(inspector.selected, Some(SceneId::from(port)));
+        assert_eq!(inspector.highlighted_net, None);
+
+        // Clicking empty space defocuses.
+        inspector.apply_viewport_click(None);
+        assert_eq!(inspector.selected, None);
+        assert!(!inspector.has_highlight_filter());
     }
 }

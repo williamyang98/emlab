@@ -796,6 +796,76 @@ impl GeometryInspector {
             return;
         }
 
+        if let (Some(net), Some(scene)) = (self.highlighted_net.clone(), scene) {
+            let role_filter = self.highlighted_role;
+            let mut count = 0usize;
+            let mut bounds: Option<Aabb> = None;
+            for (id, op) in scene.shape_ids().zip(scene.ops().iter()) {
+                if !matches!(op, CsgOp::Add { .. }) {
+                    continue;
+                }
+                let Some(meta) = scene.meta(id) else {
+                    continue;
+                };
+                if meta.net.as_deref() != Some(net.as_str()) {
+                    continue;
+                }
+                if role_filter.is_some_and(|r| meta.role != r) {
+                    continue;
+                }
+                count += 1;
+                let b = op.shape().aabb();
+                bounds = Some(bounds.map_or(b, |acc| acc.union(b)));
+            }
+            ui.add_space(4.0);
+            let title = if role_filter.is_some() {
+                "Selected net & role"
+            } else {
+                "Selected net"
+            };
+            card(ui, Some(title), |ui| {
+                let heading = match role_filter {
+                    Some(r) => format!("{net} · {} ({count})", r.label()),
+                    None => format!("{net} ({count} shapes)"),
+                };
+                ui.strong(heading);
+                if let Some(aabb) = bounds {
+                    let d = aabb.max - aabb.min;
+                    ui.monospace(
+                        egui::RichText::new(format!(
+                            "Span: {:.3} × {:.3} × {:.3} mm",
+                            d.x * 1e3,
+                            d.y * 1e3,
+                            d.z * 1e3
+                        ))
+                        .small(),
+                    );
+                }
+                let hint = if role_filter.is_some() {
+                    "Click a matching shape again to select it individually, or Esc to defocus."
+                } else {
+                    "Click a shape on this net again to narrow by role, or Esc to defocus."
+                };
+                ui.label(egui::RichText::new(hint).small().weak());
+                ui.horizontal(|ui| {
+                    if let Some(aabb) = bounds
+                        && ui
+                            .small_button(icon_text(icons::ICON_VISIBILITY, "Focus"))
+                            .clicked()
+                    {
+                        self.focus = Some(aabb);
+                    }
+                    if ui
+                        .small_button(icon_text(icons::ICON_CLOSE, "Clear"))
+                        .clicked()
+                    {
+                        self.clear_highlights();
+                    }
+                });
+            });
+            return;
+        }
+
         if let (Some(hl), Some(ov)) = (overlay_vis.highlighted, overlay) {
             ui.add_space(4.0);
             card(ui, Some("Selected overlay"), |ui| {
