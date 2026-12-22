@@ -3324,8 +3324,23 @@ impl ViaConfig {
                     continue;
                 }
                 let (z0, z1) = spans[feed_layer];
-                let elbow_shape = copper_disc(feed_layer, x_elbow, ty, 0.5 * w);
                 let dog_shape = if z1 > z0 {
+                    // For thick copper, add a cylindrical elbow disc to round the join between the
+                    // trace and the rotated cuboid dogbone.
+                    let elbow_shape = copper_disc(feed_layer, x_elbow, ty, 0.5 * w);
+                    let elbow = scene.add(Material::pec(), elbow_shape);
+                    scene.label(elbow, format!("elbow_{name}{suffix}"));
+                    scene.set_meta(
+                        elbow,
+                        ec_fdtd_3d::ShapeMeta {
+                            net: Some(sig_net.to_owned()),
+                            layer: Some(format!("L{feed_layer}")),
+                            layer_index: cu_ord(feed_layer),
+                            role: ec_fdtd_3d::ShapeRole::Trace,
+                            depth_priority: None,
+                            color: None,
+                        },
+                    );
                     let (z, t) = (0.5 * (z0 + z1), z1 - z0);
                     let seg_len = dogbone.hypot(cy - ty);
                     let angle = (cy - ty).atan2(cx - x_elbow);
@@ -3338,6 +3353,8 @@ impl ViaConfig {
                         Quaternion::from_angle_z(Rad(angle)),
                     )
                 } else {
+                    // For zero-thickness copper, `Profile2d::Capsule` already includes the rounded
+                    // cap at `[x_elbow, ty]`, so no separate elbow disc is needed.
                     Shape::Sheet2d {
                         normal: Axis3D::Z,
                         coord: z0,
@@ -3348,19 +3365,6 @@ impl ViaConfig {
                         },
                     }
                 };
-                let elbow = scene.add(Material::pec(), elbow_shape);
-                scene.label(elbow, format!("elbow_{name}{suffix}"));
-                scene.set_meta(
-                    elbow,
-                    ec_fdtd_3d::ShapeMeta {
-                        net: Some(sig_net.to_owned()),
-                        layer: Some(format!("L{feed_layer}")),
-                        layer_index: cu_ord(feed_layer),
-                        role: ec_fdtd_3d::ShapeRole::Trace,
-                        depth_priority: None,
-                        color: None,
-                    },
-                );
                 let dog = scene.add(Material::pec(), dog_shape);
                 scene.label(dog, format!("dogbone_{name}{suffix}"));
                 scene.set_meta(

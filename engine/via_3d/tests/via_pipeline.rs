@@ -242,19 +242,21 @@ fn cpu_mesh_places_ports_pads_and_coax_probes_across_resolutions() {
             .collect();
         assert!(unexpected.is_empty(), "{}: {unexpected:?}", cfg.label());
 
-        // Top and bottom pads keep their own layer of metal cells.
+        // Top and bottom zero-thickness pads own PEC sheet faces on their copper planes.
         let (vx, yc) = cfg.via_centre();
         let [l4, _, _, l1] = cfg.layers_z();
-        let t = cfg.z_step_m();
-        for (label, z) in [("pad_top", l1 + 0.5 * t), ("pad_bottom", l4 - 0.5 * t)] {
+        for (label, z) in [("pad_top", l1), ("pad_bottom", l4)] {
             let pad = scene.find_shape(label).unwrap();
             let cell = report
                 .grid
-                .cell_at(Vector3::new(vx + 0.25e-3, yc, z))
+                .cell_at(Vector3::new(vx + 0.25e-3, yc, z + 1e-6))
                 .unwrap();
-            assert_eq!(report.owner(cell), Some(pad), "{}: {label}", cfg.label());
-            let dz = report.grid.spacing.z[cell.z];
-            assert!((dz - t).abs() < 0.05 * t, "{}: {dz} vs {t}", cfg.label());
+            let owns_sheet = report.sheet_planes.iter().any(|plane| {
+                plane.normal == gpu_common::primitives::Axis3D::Z
+                    && (report.grid.lines.z[plane.plane_index] - z).abs() < 1e-6
+                    && plane.owner(cell.x, cell.y) == Some(pad)
+            });
+            assert!(owns_sheet, "{}: {label} missing sheet face at z={z}", cfg.label());
         }
     }
 }
@@ -1251,17 +1253,21 @@ fn differential_via_meshes_cleanly_with_dogbone_and_return_rings() {
         assert_ne!(report.owner(p), Some(rod_id));
     }
 
-    // Verify 45° dogbone copper owns cells outside the pad along the diagonal on L1
+    // Verify 45° zero-thickness dogbone copper owns sheet faces outside the pad along the diagonal on L1
     let trace_ys = cfg.trace_centres_y().unwrap();
-    let t = cfg.z_step_m();
     let dog_x_in = vx - 0.75 * dogbone_dx;
     let dog_y_p = trace_ys[0] + 0.25 * (barrels[0].1 - trace_ys[0]);
     let dog_top_p = scene.find_shape("dogbone_top_p").unwrap();
     let dog_cell = report
         .grid
-        .cell_at(Vector3::new(dog_x_in, dog_y_p, l1 + 0.5 * t))
+        .cell_at(Vector3::new(dog_x_in, dog_y_p, l1 + 1e-6))
         .unwrap();
-    assert_eq!(report.owner(dog_cell), Some(dog_top_p));
+    let owns_dog_sheet = report.sheet_planes.iter().any(|plane| {
+        plane.normal == gpu_common::primitives::Axis3D::Z
+            && (report.grid.lines.z[plane.plane_index] - l1).abs() < 1e-6
+            && plane.owner(dog_cell.x, dog_cell.y) == Some(dog_top_p)
+    });
+    assert!(owns_dog_sheet, "dogbone_top_p missing sheet face on L1");
     let _ = l4;
 }
 

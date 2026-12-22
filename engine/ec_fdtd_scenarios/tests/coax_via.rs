@@ -38,23 +38,20 @@ fn every_mesh_puts_the_barrel_stitching_vias_and_probes_on_the_grid() {
             .collect();
         assert!(unexpected.is_empty(), "{}: {unexpected:?}", spec.label());
 
-        // Each thin pad keeps its own layer of metal cells, inside its radius.
+        // Each zero-thickness pad owns PEC sheet faces on its copper plane inside its radius.
         let (vx, yc) = CoaxViaSpec::via_centre();
         let [l4, _, _, l1] = CoaxViaSpec::layers_z();
-        let t = spec.pad_thickness_m();
-        for (pad, z) in geom.pads.into_iter().zip([l1 + 0.5 * t, l4 - 0.5 * t]) {
+        for (pad, z) in geom.pads.into_iter().zip([l1, l4]) {
             let cell = report
                 .grid
-                .cell_at(Vector3::new(vx + 0.25e-3, yc, z))
+                .cell_at(Vector3::new(vx + 0.25e-3, yc, z + 1e-6))
                 .unwrap();
-            assert_eq!(
-                report.owner(cell),
-                Some(pad),
-                "{}: pad {pad:?}",
-                spec.label()
-            );
-            let dz = report.grid.spacing.z[cell.z];
-            assert!((dz - t).abs() < 0.05 * t, "{}: {dz} vs {t}", spec.label());
+            let owns_sheet = report.sheet_planes.iter().any(|plane| {
+                plane.normal == gpu_common::primitives::Axis3D::Z
+                    && (report.grid.lines.z[plane.plane_index] - z).abs() < 1e-6
+                    && plane.owner(cell.x, cell.y) == Some(pad)
+            });
+            assert!(owns_sheet, "{}: pad {pad:?} missing sheet face at z={z}", spec.label());
         }
     }
 }

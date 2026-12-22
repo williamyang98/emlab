@@ -104,10 +104,21 @@ fn gpu_the_entry_trace_shows_through_the_board_from_below() {
     h.run();
     let image = h.render().unwrap();
     // Halfway along the entry trace on the top layer, seen through every layer below it.
+    // Compare directly against the empty board right beside the trace so the check is independent
+    // of the active PCB colour theme (KiCad red trace through green/blue planes & dielectric).
     let x = 0.5 * (config.port1_x_m() + config.via_centre().0);
+    let y = config.via_centre().1;
     let z = config.feed(FeedEnd::Entry).unwrap().z_m;
-    let [r, g, b, _] = image.get_pixel(screen_of(&h, x, config.via_centre().1, z).0, screen_of(&h, x, config.via_centre().1, z).1).0;
-    assert!(r > g && g > b && r > 90, "trace through the dielectric: {:?}", [r, g, b]);
+    let on_px = screen_of(&h, x, y, z);
+    let off_px = screen_of(&h, x, y + 1.5e-3, z);
+    let [r, g, b, _] = image.get_pixel(on_px.0, on_px.1).0;
+    let [or, og, ob, _] = image.get_pixel(off_px.0, off_px.1).0;
+    assert!(
+        r > or.saturating_add(15),
+        "entry trace should shine through the dielectric from below: on={:?}, off={:?}",
+        [r, g, b],
+        [or, og, ob]
+    );
 }
 
 #[test]
