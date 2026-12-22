@@ -93,8 +93,8 @@ def test_window_docks_tabs_report_and_camera() -> None:
         # Focusing a Workbench tab switches to the Workbench view.
         win.focus_tab("geometry")
         assert _view(win) == "workbench"
-        assert _dock(win, "left") == {"open": True, "active": "geometry", "tabs": ["layers", "geometry"]}
-        assert _dock(win, "right") == {"open": True, "active": "setup", "tabs": ["setup"]}
+        assert _dock(win, "left") == {"open": True, "active": "layers", "tabs": ["layers"]}
+        assert _dock(win, "right") == {"open": True, "active": "mesh", "tabs": ["search", "mesh"]}
         assert _dock(win, "bottom")["tabs"] == []
 
         # Focusing Plots switches back to Remote View.
@@ -115,13 +115,13 @@ def test_window_docks_tabs_report_and_camera() -> None:
         win.set_view("remote")
         assert _dock(win, "center")["tabs"] == ["plots"]
 
-        # The inspector toggle switches to Workbench and opens/closes the left dock on Geometry.
+        # The inspector toggle switches to Workbench and opens/closes the right dock on Mesh.
         win.focus_tab("layers")
         assert _view(win) == "workbench"
         win.set_inspector(visible=False)
-        assert not _dock(win, "left")["open"]
+        assert not _dock(win, "right")["open"]
         win.set_inspector(visible=True)
-        assert _dock(win, "left")["open"] and _dock(win, "left")["active"] == "geometry"
+        assert _dock(win, "right")["open"] and _dock(win, "right")["active"] == "mesh"
 
         for view in ("x", "y", "z", "iso"):
             win.set_camera_view(view)

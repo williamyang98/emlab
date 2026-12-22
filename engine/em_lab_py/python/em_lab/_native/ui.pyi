@@ -22,7 +22,9 @@ from .gpu import GpuContext, GpuStream
 
 CameraViewName: TypeAlias = Literal["iso", "x", "y", "z"]
 DockName: TypeAlias = Literal["left", "right", "bottom", "center"]
-TabName: TypeAlias = Literal["overview", "plots", "tables", "setup", "geometry", "layers"]
+TabName: TypeAlias = Literal[
+    "overview", "plots", "tables", "search", "mesh", "layers", "setup", "geometry"
+]
 LobeScaleModeName: TypeAlias = Literal["dbi", "linear"]
 QuantityName: TypeAlias = Literal[
     "voltage", "face_current", "edge_current", "epsilon_r", "sigma_k", "mu_r"
@@ -350,7 +352,8 @@ class Window:
         """Opens or closes the docks around the 3D scene. `None` leaves a dock as it is."""
     def focus_tab(self, tab: TabName) -> None:
         """Opens the view and dock holding `tab` and selects it: `"overview"`, `"plots"`,
-        `"tables"` (in Remote View), or `"setup"`, `"geometry"`, `"layers"` (in Workbench)."""
+        `"tables"` (in Remote View), or `"search"`, `"mesh"`, `"layers"` (in Workbench;
+        `"setup"` and `"geometry"` are accepted as aliases)."""
     @property
     def view(self) -> Literal["remote", "workbench", "profiler"]:
         """The active page tab: `"remote"`, `"workbench"`, or `"profiler"`."""

@@ -31,13 +31,12 @@ pub use info::{data_table, info_grid, sim_setup_grid};
 pub use material::{checkbox, filled_button, icon_button, tone_button};
 pub use mesher_form::{Mesher3dFields, mesher_3d_form};
 pub use metrics::{MetricRow, metrics_table, overall_badge};
-pub use crate::overlays::render_overlays_widget as overlay_inspector;
 pub use plots::{PlotItem, cartesian_plot, plot_tabs, plot_view, tab_strip};
 pub use preset_picker::PresetPicker;
 pub use pcb_stackup::LengthUnit;
 pub use settings::{LengthSetting, foldable_card, setting_row, with_dirty_outline};
 pub use shell::{CalculateAction, calculate_button, camera_bar, cancel_button, playback_bar, run_progress_bar};
-pub use standard_tabs::{has_metrics, metrics_tab, plots_tab, setup_tab, tables_tab};
+pub use standard_tabs::{has_metrics, metrics_tab, plots_tab, tables_tab};
 pub use theme::{
     AccentSlider, MaterialIcon, Palette, Tone, ViewportPalette, icon_text, icons, legible,
     progress_bar, series, slider, theme_picker, bold_label, tone_label, tone_text, with_alpha,

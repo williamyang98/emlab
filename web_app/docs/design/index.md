@@ -12,4 +12,4 @@ A page names the functions, types and constants that matter, so that they can be
 | --- | --- | --- |
 | [via_25d_solver](./via_25d_solver) | `engine/via_25d/src/` | How the 2.5D via solver combines 2D electrostatic slices, excess-capacitance de-embedding, parallel-plate $Z_{\text{pp}}$, and ABCD cascades |
 | [via_3d_optimiser](./via_3d_optimiser) | `engine/via_3d/src/optimiser.rs` | How the 3D via optimiser tunes the traces and the via body together from the TDR curve |
-| [pcb_visualisation](./pcb_visualisation) | `engine/ec_fdtd_3d/src/scene/`, `engine/visualiser_ui/src/`, `engine/pcb_import/src/preview3d/` | Architecture of PCB & 3D scene visualisation: `ShapeMeta` layer/net colouring, visual axis scaling, 4× MSAA `SceneComposer`, and view-space depth bias against Z-fighting |
+| [pcb_visualisation](./pcb_visualisation) | `engine/ec_fdtd_3d/src/scene/`, `engine/visualiser_ui/src/`, `engine/pcb_import/src/preview3d/` | Architecture of PCB & 3D scene visualisation: `ShapeMeta` layer/net colouring, visual axis scaling, 4× MSAA `SceneComposer`, view-space depth bias, 3D workbench `Search`/`Mesh`/`Layers` docks, and progressive net→role→shape selection |

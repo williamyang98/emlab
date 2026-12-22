@@ -1,3 +1,4 @@
+// @design(pcb_visualisation)
 //! Unified Right-Dock `Search & Filter` panel for the 3D workbench.
 //!
 //! Searches **Ports & Probes** whether or not a [`ContinuousScene`] is attached, and adds

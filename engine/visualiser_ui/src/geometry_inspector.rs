@@ -1,3 +1,4 @@
+// @design(pcb_visualisation)
 //! Geometry inspector for the layered 3D scene ([`crate::scene_viewport::SceneViewport`]).
 //!
 //! Given the declared [`ContinuousScene`] behind a simulation and the mesh it was baked from, it

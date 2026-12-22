@@ -2,16 +2,14 @@
 
 Demonstrates using the optional live running-simulation workbench alongside a Python/NumPy
 + `asyncio` workflow (the same pattern used by KiCad 9+ IPC plugins and custom scripts):
-  - The Setup tab (right dock) shows the exact simulation setup sent from Python (grid
-    dimensions, physical domain, spacing, timestep `dt`, current step & physical time, CPML
-    slabs), and lists every probe, source, PEC sheet and lumped element; click one to highlight
-    its box in the 3D scene.
-  - The 3D scene draws boxes for all registered field probes (location + size), current sources,
-    PEC sheets, the lumped 50-ohm termination, and the CPML inner boundaries.
+  - The Search tab (right dock) searches and highlights ports, probes, lumped elements, nets,
+    layers, and roles; click any item to highlight or focus its 3D location.
+  - The Mesh tab (right dock) shows the simulation grid (dimensions, spacing, timestep `dt`,
+    CPML slabs), cutaway, colour-by, grading rulers, mesh lines, and per-cell materials and R/C/L.
   - Attaches the declared scene and its mesh (`Window(..., geometry=(scene, discrete, report))`):
-    the 3D scene's Geometry layer draws the shapes over the field, the Mesh layer the graded Yee
-    grid, and the Geometry tab (left dock) shows what each feature snapped to, every grid line
-    and what placed it, grading rulers, and per-cell materials and R/C/L (click or hover a cell).
+    the 3D scene's Analytical Geometry layer draws the shapes over the field, the Meshed Yee Grid
+    layer shows the graded cells, and the Layers tab (left dock) controls layer stack, camera, and
+    visual axis scaling.
   - When the run finishes, `Window.set_report` fills the Metrics tab with a run summary and the
     Plots tab with every probe's waveform, and `Window.focus_tab("plots")` brings it forward.
   - Runs non-blocking `asyncio` probe readbacks concurrently with live rendering (and shows

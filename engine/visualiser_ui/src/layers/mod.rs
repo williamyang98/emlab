@@ -301,7 +301,7 @@ impl SceneComposer {
     /// 1. `3D Volume` (visible, opacity 1.0)
     /// 2. `2D X-Ray Slice` (hidden by default, opacity 0.75)
     /// 3. `3D Radiation Lobe` (visible when pattern available, opacity 0.60)
-    /// 4. `Geometry & Labels` (visible, opacity 1.0)
+    /// 4. `Labels` (visible, opacity 1.0)
     pub fn default_3d() -> Self {
         Self {
             camera: Camera3D::default(),
@@ -326,7 +326,7 @@ impl SceneComposer {
     /// 2. `Meshed Yee Grid` (hidden by default)
     /// 3. to 5. the field layers
     /// 6. `Inspector Gizmos`
-    /// 7. `Geometry & Labels`
+    /// 7. `Labels`
     pub fn with_geometry() -> Self {
         let mut composer = Self::default_3d();
         let overlay = composer.layers.pop().expect("default_3d ends with the overlay");

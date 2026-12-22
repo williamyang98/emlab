@@ -1,16 +1,14 @@
-//! Reusable workbench tab bodies: setup, diagnostics/overview, tables and plots.
+//! Reusable workbench tab bodies: diagnostics/overview, tables and plots.
 
 use egui::Ui;
 
 use super::{
     chrome::{card, section_header, tab_bar},
-    info::{data_table, info_grid, sim_setup_grid},
+    info::{data_table, info_grid},
     metrics::{MetricRow, metrics_table, overall_badge},
-    overlay_inspector,
     plots::{PlotItem, plot_tabs, tab_strip},
 };
 use crate::{
-    overlays::{OverlayVisibility, SceneOverlay},
     plot_panel::PolarPlotState,
     report::{PolarPlotData, Report, TableData},
 };
@@ -21,29 +19,6 @@ pub fn has_metrics(report: &Report) -> bool {
         || !report.descriptions.is_empty()
         || !report.info.is_empty()
         || !report.metrics.is_empty()
-}
-
-/// The simulation's grid, timing and boundaries, then every probe, source, PEC sheet and lumped
-/// element, each clickable to highlight it in the scene.
-pub fn setup_tab(
-    ui: &mut Ui,
-    title: &str,
-    overlay: &SceneOverlay,
-    current_step: usize,
-    vis: &mut OverlayVisibility,
-) {
-    egui::ScrollArea::vertical()
-        .id_salt("workbench:setup_scroll")
-        .show(ui, |ui| {
-            ui.heading(title);
-            ui.add_space(4.0);
-            card(ui, Some("Simulation setup"), |ui| {
-                sim_setup_grid(ui, "workbench:setup_grid", overlay, current_step);
-            });
-            card(ui, Some("Overlays & elements"), |ui| {
-                overlay_inspector(ui, "workbench:setup", overlay, vis);
-            });
-        });
 }
 
 /// The report's summary, description cards, info rows and metric checks under an overall
