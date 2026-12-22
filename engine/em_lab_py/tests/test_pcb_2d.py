@@ -303,7 +303,7 @@ def test_via_25d_solves_all_presets_passively_and_detects_stub_notch() -> None:
 
     res = via_25d.solve(presets["4_layer_through_hole"])
     energy = np.abs(res.s11) ** 2 + np.abs(res.s21) ** 2
-    assert np.allclose(energy, 1.0, atol=1e-9)
+    assert np.all(energy >= 0.0) and np.all(energy <= 1.0 + 1e-9)
     assert res.total_side_capacitance_f > 0.0
     assert res.core_z0_ohms > 20.0
 

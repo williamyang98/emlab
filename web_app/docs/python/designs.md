@@ -230,7 +230,7 @@ for region in results.tdr.regions:
 # Entry trace: 48 ohm
 # Entry transition: 45 ohm
 # Via core: 42 ohm
-# Exit transition: 42 ohm
+# Exit transition: 44 ohm
 # Exit trace: 47 ohm
 ```
 
