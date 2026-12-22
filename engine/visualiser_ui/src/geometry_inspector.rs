@@ -6,14 +6,14 @@
 //! shapes, what each feature snapped to, per-cell materials and solver values, every grid line
 //! and what placed it, grading rulers, and the equivalent circuit's R, C, and L.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use cgmath::{InnerSpace, Vector3};
 use ec_fdtd_3d::{
     Aabb, CircuitArrays, CircuitQuantity, CircuitSlice, ContinuousScene, DiscreteScene, FieldData,
-    MaterialKind, MeshReport, OPEN_RESISTANCE, PendingCircuit, SceneId, Shape, ShapeId, Simulation,
-    format_circuit_value,
+    MaterialKind, MeshReport, OPEN_RESISTANCE, PendingCircuit, SceneId, Shape, ShapeId, ShapeRole,
+    Simulation, format_circuit_value,
     mesher::AnchorSource,
     scene::{CsgOp, MaterialId},
 };
@@ -38,6 +38,20 @@ use inspect::{
     CellHit, CellQuantity, InspectItem, ItemKind, LineKind, MeshLine, SceneInspector, Stage,
     cell_quantity, describe_source, entity_anchors, mesh_lines, pick_cell, solid_range,
 };
+
+/// Non-zero sentinel with alpha = 0 for hiding an owned zero-thickness PEC sheet face in
+/// `shader_yee_dda.wgsl` (0 means "unset, fall back to `pec_color`").
+const PEC_SHEET_HIDDEN: u32 = 0x0000_0001;
+
+/// Canonical display order for semantic shape roles.
+pub(crate) const ALL_SHAPE_ROLES: [ShapeRole; 6] = [
+    ShapeRole::Trace,
+    ShapeRole::Pad,
+    ShapeRole::Pour,
+    ShapeRole::Via,
+    ShapeRole::Dielectric,
+    ShapeRole::Other,
+];
 
 /// A simulation's declared scene and the mesh it was baked from.
 pub struct SceneGeometry {
@@ -544,9 +558,17 @@ pub struct GeometryInspector {
     selected_op: Option<usize>,
     hovered_op: Option<usize>,
     solo_op: Option<usize>,
-    /// Optional PCB net or layer highlight (from `ContinuousScene::meta`).
+    /// Optional PCB net, layer, role, or tag/label highlight (from `ContinuousScene::meta`).
     highlighted_net: Option<String>,
     highlighted_layer: Option<String>,
+    highlighted_role: Option<ShapeRole>,
+    highlighted_tag: Option<String>,
+    /// Layers and roles explicitly hidden across both Analytical Geometry and Meshed Yee Grid.
+    hidden_layers: HashSet<String>,
+    hidden_roles: HashSet<ShapeRole>,
+    /// Per-layer and per-role opacity multipliers in `(0, 1]` (absent means `1.0`).
+    layer_opacity: HashMap<String, f32>,
+    role_opacity: HashMap<ShapeRole, f32>,
     /// Shared PCB colour theme (`KiCad`, `Altium`, `Copper`) used by `Layer` and `Net` views.
     pcb_theme: PcbTheme,
     /// Cutaway box as fractions of the grid, applied to both geometry layers.
@@ -613,6 +635,12 @@ impl Default for GeometryInspector {
             solo_op: None,
             highlighted_net: None,
             highlighted_layer: None,
+            highlighted_role: None,
+            highlighted_tag: None,
+            hidden_layers: HashSet::new(),
+            hidden_roles: HashSet::new(),
+            layer_opacity: HashMap::new(),
+            role_opacity: HashMap::new(),
             pcb_theme: PcbTheme::default(),
             clip_min: [0.0, 0.0, 0.0],
             clip_max: [1.0, 1.0, 1.0],
@@ -825,6 +853,12 @@ impl GeometryInspector {
             self.solo_op = None;
             self.highlighted_net = None;
             self.highlighted_layer = None;
+            self.highlighted_role = None;
+            self.highlighted_tag = None;
+            self.hidden_layers.clear();
+            self.hidden_roles.clear();
+            self.layer_opacity.clear();
+            self.role_opacity.clear();
             if !scene.layer_names().is_empty() || !scene.net_names().is_empty() {
                 self.color_by = ColorBy::Layer;
             }
@@ -1837,21 +1871,138 @@ impl GeometryInspector {
         }
     }
 
-    /// Whether `id` matches the active net/layer highlight filter (returns `true` if no filter).
+    /// Whether any highlight filter (net, layer, role, or tag/label) is currently active.
+    pub fn has_highlight_filter(&self) -> bool {
+        self.highlighted_net.is_some()
+            || self.highlighted_layer.is_some()
+            || self.highlighted_role.is_some()
+            || self.highlighted_tag.is_some()
+    }
+
+    /// Whether any per-layer or per-role visibility or opacity override is currently active.
+    pub fn has_visibility_or_opacity_filter(&self) -> bool {
+        !self.hidden_layers.is_empty()
+            || !self.hidden_roles.is_empty()
+            || !self.layer_opacity.is_empty()
+            || !self.role_opacity.is_empty()
+    }
+
+    /// Clears all highlight filters (net, layer, role, tag).
+    pub fn clear_highlights(&mut self) {
+        self.highlighted_net = None;
+        self.highlighted_layer = None;
+        self.highlighted_role = None;
+        self.highlighted_tag = None;
+    }
+
+    /// Clears all per-layer and per-role visibility and opacity overrides.
+    pub fn clear_visibility_filters(&mut self) {
+        self.hidden_layers.clear();
+        self.hidden_roles.clear();
+        self.layer_opacity.clear();
+        self.role_opacity.clear();
+    }
+
+    /// Whether `id` is hidden by a per-layer or per-role visibility filter.
+    fn is_shape_hidden_by_filter(&self, scene: &ContinuousScene, id: ShapeId) -> bool {
+        let Some(meta) = scene.meta(id) else {
+            return self.hidden_roles.contains(&ShapeRole::Other);
+        };
+        if self.hidden_roles.contains(&meta.role) {
+            return true;
+        }
+        if let Some(layer) = meta.layer.as_deref()
+            && self.hidden_layers.contains(layer)
+        {
+            return true;
+        }
+        false
+    }
+
+    /// Combined per-layer and per-role opacity multiplier in `[0.0, 1.0]` for `id`.
+    fn shape_filter_opacity(&self, scene: &ContinuousScene, id: ShapeId) -> f32 {
+        let Some(meta) = scene.meta(id) else {
+            return self
+                .role_opacity
+                .get(&ShapeRole::Other)
+                .copied()
+                .unwrap_or(1.0)
+                .clamp(0.0, 1.0);
+        };
+        let layer_a = meta
+            .layer
+            .as_deref()
+            .and_then(|l| self.layer_opacity.get(l).copied())
+            .unwrap_or(1.0);
+        let role_a = self.role_opacity.get(&meta.role).copied().unwrap_or(1.0);
+        (layer_a * role_a).clamp(0.0, 1.0)
+    }
+
+    /// Whether `id` matches the active net/layer/role/tag highlight filter (returns `true` if no
+    /// filter is active).
     fn matches_highlight_filter(&self, scene: &ContinuousScene, id: ShapeId) -> bool {
         let meta = scene.meta(id);
-        self.highlighted_net
+        let net_ok = self
+            .highlighted_net
             .as_deref()
-            .is_none_or(|n| meta.and_then(|m| m.net.as_deref()) == Some(n))
-            && self
-                .highlighted_layer
-                .as_deref()
-                .is_none_or(|l| meta.and_then(|m| m.layer.as_deref()) == Some(l))
+            .is_none_or(|n| meta.and_then(|m| m.net.as_deref()) == Some(n));
+        let layer_ok = self
+            .highlighted_layer
+            .as_deref()
+            .is_none_or(|l| meta.and_then(|m| m.layer.as_deref()) == Some(l));
+        let role_ok = self
+            .highlighted_role
+            .is_none_or(|r| meta.map_or(ShapeRole::Other, |m| m.role) == r);
+        let tag_ok = self.highlighted_tag.as_deref().is_none_or(|q| {
+            let needle = q.to_ascii_lowercase();
+            scene
+                .label_of(id)
+                .is_some_and(|lbl| lbl.to_ascii_lowercase().contains(&needle))
+        });
+        net_ok && layer_ok && role_ok && tag_ok
+    }
+
+    /// Roles present among `Add` shapes in `scene`, in canonical display order.
+    fn present_roles(scene: &ContinuousScene) -> Vec<ShapeRole> {
+        let mut seen = HashSet::new();
+        for (id, op) in scene.shape_ids().zip(scene.ops().iter()) {
+            if matches!(op, CsgOp::Add { .. }) {
+                let role = scene.meta(id).map_or(ShapeRole::Other, |m| m.role);
+                seen.insert(role);
+            }
+        }
+        ALL_SHAPE_ROLES
+            .into_iter()
+            .filter(|r| seen.contains(r))
+            .collect()
+    }
+
+    /// Display colour swatch for a PCB layer name under the active theme.
+    fn layer_swatch_color(&self, scene: &ContinuousScene, layer: &str) -> Rgba {
+        let pal = self.pcb_theme.palette();
+        scene
+            .shape_ids()
+            .find_map(|id| {
+                let m = scene.meta(id)?;
+                if m.layer.as_deref() != Some(layer) || m.role == ShapeRole::Pour {
+                    return None;
+                }
+                self.semantic_shape_color(scene, id)
+            })
+            .or_else(|| {
+                scene.shape_ids().find_map(|id| {
+                    let m = scene.meta(id)?;
+                    (m.layer.as_deref() == Some(layer))
+                        .then(|| self.semantic_shape_color(scene, id))
+                        .flatten()
+                })
+            })
+            .unwrap_or_else(|| named_palette_color(pal, layer))
     }
 
     /// Per-cell colours for the current `color_by` mode (alpha from the material, so the
     /// dielectric opacity slider still applies), plus the legend. Empty in material mode when no
-    /// net/layer highlight is active.
+    /// highlight or layer/role filter is active.
     fn compute_cell_colors(&self) -> (Vec<u32>, Option<Legend>) {
         let Some(g) = self.geometry.as_deref() else {
             return (Vec::new(), None);
@@ -1871,10 +2022,12 @@ impl GeometryInspector {
             col[3] = alpha(m).max(1.0 / 255.0);
             pack_rgba8(col)
         };
-        let has_filter = self.highlighted_net.is_some() || self.highlighted_layer.is_some();
+        let has_highlight = self.has_highlight_filter();
+        let has_vis_filter = self.has_visibility_or_opacity_filter();
+        let needs_cell_colors = has_highlight || has_vis_filter;
 
         match self.color_by {
-            ColorBy::Material if !has_filter => (Vec::new(), None),
+            ColorBy::Material if !needs_cell_colors => (Vec::new(), None),
             ColorBy::Material | ColorBy::Layer | ColorBy::Net => {
                 let n = raster.cell_materials.len();
                 let mut colors = vec![0u32; 2 * n];
@@ -1891,10 +2044,17 @@ impl GeometryInspector {
                     if m == MaterialId::AIR.0 {
                         continue;
                     }
+                    if owner.is_some_and(|id| self.is_shape_hidden_by_filter(scene, id)) {
+                        continue;
+                    }
+                    let filter_a = owner.map_or(1.0, |id| self.shape_filter_opacity(scene, id));
+                    if filter_a <= 0.01 {
+                        continue;
+                    }
                     let base = owner
                         .and_then(|id| self.semantic_shape_color(scene, id))
                         .unwrap_or_else(|| mat_color(m));
-                    let mut col = if has_filter {
+                    let mut col = if has_highlight {
                         if owner.is_some_and(|id| self.matches_highlight_filter(scene, id)) {
                             hl_col
                         } else {
@@ -1907,9 +2067,12 @@ impl GeometryInspector {
                     } else {
                         base
                     };
-                    if !has_filter || col != dim_col {
-                        col[3] = alpha(m).max(1.0 / 255.0);
-                    }
+                    let base_a = if !has_highlight || col != dim_col {
+                        alpha(m)
+                    } else {
+                        col[3]
+                    };
+                    col[3] = (base_a * filter_a).max(1.0 / 255.0);
                     colors[i] = pack_rgba8(col);
                 }
 
@@ -1946,17 +2109,27 @@ impl GeometryInspector {
                                 continue;
                             }
                             let cell_idx = iz * stride_z + iy * sz.x + ix;
+                            let filter_a = self.shape_filter_opacity(scene, owner);
+                            if self.is_shape_hidden_by_filter(scene, owner) || filter_a <= 0.01 {
+                                colors[n + cell_idx] = PEC_SHEET_HIDDEN;
+                                continue;
+                            }
                             let base = self
                                 .semantic_shape_color(scene, owner)
                                 .unwrap_or([0.85, 0.65, 0.30, 1.0]);
-                            let col = if has_filter {
+                            let col = if has_highlight {
                                 if self.matches_highlight_filter(scene, owner) {
-                                    hl_col
+                                    [hl_col[0], hl_col[1], hl_col[2], filter_a.max(1.0 / 255.0)]
                                 } else {
-                                    [base[0] * 0.35, base[1] * 0.35, base[2] * 0.35, 0.25]
+                                    [
+                                        base[0] * 0.35,
+                                        base[1] * 0.35,
+                                        base[2] * 0.35,
+                                        (0.25 * filter_a).max(1.0 / 255.0),
+                                    ]
                                 }
                             } else {
-                                [base[0], base[1], base[2], 1.0]
+                                [base[0], base[1], base[2], filter_a.max(1.0 / 255.0)]
                             };
                             colors[n + cell_idx] = pack_rgba8(col);
                         }
@@ -2068,6 +2241,25 @@ impl GeometryInspector {
         }
         self.highlighted_net.hash(&mut h);
         self.highlighted_layer.hash(&mut h);
+        self.highlighted_role.hash(&mut h);
+        self.highlighted_tag.hash(&mut h);
+        let mut hidden_layers: Vec<&str> = self.hidden_layers.iter().map(String::as_str).collect();
+        hidden_layers.sort_unstable();
+        hidden_layers.hash(&mut h);
+        for role in ALL_SHAPE_ROLES {
+            self.hidden_roles.contains(&role).hash(&mut h);
+            self.role_opacity
+                .get(&role)
+                .map(|v| v.to_bits())
+                .hash(&mut h);
+        }
+        let mut layer_opacities: Vec<(&str, u32)> = self
+            .layer_opacity
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.to_bits()))
+            .collect();
+        layer_opacities.sort_unstable();
+        layer_opacities.hash(&mut h);
         let key = (self.color_by, self.generation, h.finish());
         if self.cell_colors_key != Some(key) {
             let (colors, legend) = self.compute_cell_colors();
@@ -2197,27 +2389,35 @@ impl GeometryInspector {
 
     fn effective_op_overrides(&self) -> Vec<(f32, u32, [f32; 4])> {
         let scene = self.scene();
-        let has_filter = self.highlighted_net.is_some() || self.highlighted_layer.is_some();
+        let has_highlight = self.has_highlight_filter();
         self.painter_ops
             .iter()
             .enumerate()
             .map(|(idx, item)| {
                 let hidden_by_solo = self.solo_op.is_some_and(|s| s != idx && item.is_add);
+                let hidden_by_filter = item.is_add
+                    && scene.is_some_and(|s| self.is_shape_hidden_by_filter(s, item.id));
+                let filter_opacity = if item.is_add {
+                    scene.map_or(1.0, |s| self.shape_filter_opacity(s, item.id))
+                } else {
+                    1.0
+                };
                 let mut flags = 0u32;
-                if !item.visible || hidden_by_solo {
+                if !item.visible || hidden_by_solo || hidden_by_filter || filter_opacity <= 0.01 {
                     flags |= OP_FLAG_HIDDEN;
                 }
-                let matches_filter = has_filter
+                let matches_filter = has_highlight
                     && item.is_add
                     && scene.is_some_and(|s| self.matches_highlight_filter(s, item.id));
 
                 if self.hovered_op == Some(idx) || self.selected_op == Some(idx) || matches_filter {
                     flags |= OP_FLAG_HIGHLIGHT;
                 }
-                let opacity = if has_filter && item.is_add && !matches_filter {
-                    (item.opacity * 0.16).min(0.20)
+                let base_opacity = item.opacity * filter_opacity;
+                let opacity = if has_highlight && item.is_add && !matches_filter {
+                    (base_opacity * 0.16).min(0.20)
                 } else {
-                    item.opacity
+                    base_opacity
                 };
                 let color_override = if item.is_add
                     && let Some(s) = scene
@@ -2357,11 +2557,13 @@ impl GeometryInspector {
                 });
         }
 
-        if let Some(scene) = self.scene() {
+        if let Some(geometry) = self.geometry.clone() {
+            let scene = &geometry.scene;
             let nets = scene.net_names();
             let layers = scene.layer_names();
-            if !nets.is_empty() || !layers.is_empty() {
-                egui::CollapsingHeader::new("Nets & layers")
+            let roles = Self::present_roles(scene);
+            if !nets.is_empty() || !layers.is_empty() || !roles.is_empty() {
+                egui::CollapsingHeader::new("Nets, layers & roles")
                     .default_open(true)
                     .show(ui, |ui| {
                         if !nets.is_empty() {
@@ -2377,23 +2579,110 @@ impl GeometryInspector {
                             });
                         }
                         if !layers.is_empty() {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.weak("Layers:");
-                                for layer in &layers {
-                                    let active =
-                                        self.highlighted_layer.as_deref() == Some(layer.as_str());
+                            ui.add_space(2.0);
+                            ui.weak("Layers:");
+                            for layer in &layers {
+                                let swatch = self.layer_swatch_color(scene, layer);
+                                let mut visible = !self.hidden_layers.contains(layer);
+                                let mut alpha = self
+                                    .layer_opacity
+                                    .get(layer)
+                                    .copied()
+                                    .unwrap_or(1.0);
+                                let active =
+                                    self.highlighted_layer.as_deref() == Some(layer.as_str());
+                                ui.horizontal(|ui| {
+                                    if crate::ui::checkbox(ui, &mut visible, "").changed() {
+                                        if visible {
+                                            self.hidden_layers.remove(layer);
+                                        } else {
+                                            self.hidden_layers.insert(layer.clone());
+                                        }
+                                    }
+                                    ui.colored_label(rgba_to_color32(swatch), "■");
                                     if ui.selectable_label(active, layer).clicked() {
                                         self.highlighted_layer =
                                             if active { None } else { Some(layer.clone()) };
                                     }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let prev = ui.spacing().slider_width;
+                                            ui.spacing_mut().slider_width = 56.0;
+                                            let resp = ui.add_enabled(
+                                                visible,
+                                                crate::ui::slider(&mut alpha, 0.05..=1.0)
+                                                    .show_value(false),
+                                            );
+                                            ui.spacing_mut().slider_width = prev;
+                                            if resp.changed() {
+                                                if alpha >= 0.995 {
+                                                    self.layer_opacity.remove(layer);
+                                                } else {
+                                                    self.layer_opacity.insert(layer.clone(), alpha);
+                                                }
+                                            }
+                                        },
+                                    );
+                                });
+                            }
+                        }
+                        if !roles.is_empty() {
+                            ui.add_space(2.0);
+                            ui.weak("Roles:");
+                            for role in &roles {
+                                let mut visible = !self.hidden_roles.contains(role);
+                                let mut alpha =
+                                    self.role_opacity.get(role).copied().unwrap_or(1.0);
+                                let active = self.highlighted_role == Some(*role);
+                                ui.horizontal(|ui| {
+                                    if crate::ui::checkbox(ui, &mut visible, "").changed() {
+                                        if visible {
+                                            self.hidden_roles.remove(role);
+                                        } else {
+                                            self.hidden_roles.insert(*role);
+                                        }
+                                    }
+                                    if ui.selectable_label(active, role.label()).clicked() {
+                                        self.highlighted_role =
+                                            if active { None } else { Some(*role) };
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let prev = ui.spacing().slider_width;
+                                            ui.spacing_mut().slider_width = 56.0;
+                                            let resp = ui.add_enabled(
+                                                visible,
+                                                crate::ui::slider(&mut alpha, 0.05..=1.0)
+                                                    .show_value(false),
+                                            );
+                                            ui.spacing_mut().slider_width = prev;
+                                            if resp.changed() {
+                                                if alpha >= 0.995 {
+                                                    self.role_opacity.remove(role);
+                                                } else {
+                                                    self.role_opacity.insert(*role, alpha);
+                                                }
+                                            }
+                                        },
+                                    );
+                                });
+                            }
+                        }
+                        if self.has_highlight_filter() || self.has_visibility_or_opacity_filter() {
+                            ui.horizontal(|ui| {
+                                if self.has_highlight_filter()
+                                    && ui.small_button("Clear highlight").clicked()
+                                {
+                                    self.clear_highlights();
+                                }
+                                if self.has_visibility_or_opacity_filter()
+                                    && ui.small_button("Reset visibility").clicked()
+                                {
+                                    self.clear_visibility_filters();
                                 }
                             });
-                        }
-                        if (self.highlighted_net.is_some() || self.highlighted_layer.is_some())
-                            && ui.small_button("Clear highlight").clicked()
-                        {
-                            self.highlighted_net = None;
-                            self.highlighted_layer = None;
                         }
                     });
             }
@@ -2973,5 +3262,95 @@ mod tests {
         inspector.sync_composer(&mut composer);
         assert_ne!(composer.camera.target, before.target);
         assert!(inspector.focus.is_none());
+    }
+
+    #[test]
+    fn layer_and_role_filters_apply_to_both_csg_and_yee_mesh() {
+        let mut scene = ContinuousScene::new();
+        let fr4 = ec_fdtd_3d::Material::dielectric("FR4", 4.2, 0.0, 1.0, [0.3, 0.6, 0.3, 1.0]);
+
+        let sub = scene.add(fr4, Shape::cuboid([0.0, 0.0, 0.0], [4e-3, 4e-3, 1e-3]));
+        scene.label(sub, "substrate");
+        scene.set_meta(
+            sub,
+            ec_fdtd_3d::ShapeMeta {
+                role: ShapeRole::Dielectric,
+                ..Default::default()
+            },
+        );
+
+        let trace = scene.add(
+            ec_fdtd_3d::Material::pec(),
+            Shape::sheet_xy(1e-3, (0.5e-3, 3.5e-3), (1.5e-3, 2.5e-3)),
+        );
+        scene.label(trace, "sig_trace");
+        scene.set_meta(
+            trace,
+            ec_fdtd_3d::ShapeMeta {
+                layer: Some("F.Cu".to_owned()),
+                net: Some("SIG".to_owned()),
+                role: ShapeRole::Trace,
+                ..Default::default()
+            },
+        );
+
+        let gnd = scene.add(
+            ec_fdtd_3d::Material::pec(),
+            Shape::sheet_xy(0.0, (0.0, 4e-3), (0.0, 4e-3)),
+        );
+        scene.label(gnd, "gnd_pour");
+        scene.set_meta(
+            gnd,
+            ec_fdtd_3d::ShapeMeta {
+                layer: Some("B.Cu".to_owned()),
+                net: Some("GND".to_owned()),
+                role: ShapeRole::Pour,
+                ..Default::default()
+            },
+        );
+
+        let (discrete, report) = ec_fdtd_3d::Mesher::new(20e9)
+            .padding(1e-3)
+            .mesh(&scene)
+            .unwrap();
+        let mut inspector = GeometryInspector::default();
+        inspector.set_geometry(Some(Arc::new(SceneGeometry {
+            scene,
+            discrete,
+            report,
+        })));
+        let n = inspector.report().unwrap().cell_materials.len();
+
+        // 1. Hiding layer "F.Cu" hides `trace` in CSG overrides and marks its PEC faces hidden.
+        inspector.hidden_layers.insert("F.Cu".to_owned());
+        let overrides = inspector.effective_op_overrides();
+        assert_ne!(overrides[trace.index()].1 & OP_FLAG_HIDDEN, 0);
+        assert_eq!(overrides[gnd.index()].1 & OP_FLAG_HIDDEN, 0);
+        inspector.refresh_cell_colors();
+        assert!(
+            inspector.cell_colors[n..].contains(&PEC_SHEET_HIDDEN),
+            "hidden PEC sheet layer should emit PEC_SHEET_HIDDEN sentinel"
+        );
+        inspector.clear_visibility_filters();
+
+        // 2. Role opacity scales both CSG opacity and Yee mesh alpha.
+        inspector.role_opacity.insert(ShapeRole::Dielectric, 0.25);
+        let overrides = inspector.effective_op_overrides();
+        assert!((overrides[sub.index()].0 - 0.25).abs() < 1e-5);
+        inspector.refresh_cell_colors();
+        assert!(inspector.cell_colors_pending);
+        inspector.clear_visibility_filters();
+
+        // 3. Role and tag highlighting match the expected shapes in CSG overrides.
+        inspector.highlighted_role = Some(ShapeRole::Trace);
+        let overrides = inspector.effective_op_overrides();
+        assert_ne!(overrides[trace.index()].1 & OP_FLAG_HIGHLIGHT, 0);
+        assert_eq!(overrides[gnd.index()].1 & OP_FLAG_HIGHLIGHT, 0);
+
+        inspector.clear_highlights();
+        inspector.highlighted_tag = Some("gnd".to_owned());
+        let overrides = inspector.effective_op_overrides();
+        assert_ne!(overrides[gnd.index()].1 & OP_FLAG_HIGHLIGHT, 0);
+        assert_eq!(overrides[trace.index()].1 & OP_FLAG_HIGHLIGHT, 0);
     }
 }

@@ -313,23 +313,26 @@ fn dda_shade(input: VertexOut) -> vec4<f32> {
                 hit_pec_face = (flag_val & PEC_FACE_NEG_Z) != 0u;
             }
             if (hit_pec_face && params.pec_color.a > 0.01) {
-                let hit_pos = origin + direction * t_cur;
-                let gf = compute_gridline_factor(hit_pos, cell, last_axis);
                 var pec_rgb = vec3<f32>(params.pec_color.r, params.pec_color.g, params.pec_color.b);
                 var a = clamp(params.pec_color.a, 0.0, 1.0);
                 if (params.cell_colors_mode.y != 0u) {
-                    let sc = unpack4x8unorm(cell_colors[total_cells + flag_idx]);
-                    if (sc.a > 0.004) {
+                    let raw = cell_colors[total_cells + flag_idx];
+                    if (raw != 0u) {
+                        let sc = unpack4x8unorm(raw);
                         pec_rgb = sc.rgb;
                         a = clamp(sc.a * params.pec_color.a, 0.0, 1.0);
                     }
                 }
-                let shaded = shade_face(pec_rgb, 1.0, normal, view_dir, gf);
-                accum_rgb = accum_rgb + (1.0 - accum_a) * shaded * a;
-                accum_a = accum_a + (1.0 - accum_a) * a;
-                mark_depth(accum_a, t_cur, direction);
-                if (accum_a >= 0.99) {
-                    break;
+                if (a > 0.004) {
+                    let hit_pos = origin + direction * t_cur;
+                    let gf = compute_gridline_factor(hit_pos, cell, last_axis);
+                    let shaded = shade_face(pec_rgb, 1.0, normal, view_dir, gf);
+                    accum_rgb = accum_rgb + (1.0 - accum_a) * shaded * a;
+                    accum_a = accum_a + (1.0 - accum_a) * a;
+                    mark_depth(accum_a, t_cur, direction);
+                    if (accum_a >= 0.99) {
+                        break;
+                    }
                 }
             }
         }
@@ -356,12 +359,14 @@ fn dda_shade(input: VertexOut) -> vec4<f32> {
                     metallic = 0.0;
                     a = c.a;
                 }
-                let shaded = shade_face(base_rgb, metallic, normal, view_dir, gf);
-                accum_rgb = accum_rgb + (1.0 - accum_a) * shaded * a;
-                accum_a = accum_a + (1.0 - accum_a) * a;
-                mark_depth(accum_a, t_cur, direction);
-                if (accum_a >= 0.99) {
-                    break;
+                if (a > 0.004) {
+                    let shaded = shade_face(base_rgb, metallic, normal, view_dir, gf);
+                    accum_rgb = accum_rgb + (1.0 - accum_a) * shaded * a;
+                    accum_a = accum_a + (1.0 - accum_a) * a;
+                    mark_depth(accum_a, t_cur, direction);
+                    if (accum_a >= 0.99) {
+                        break;
+                    }
                 }
             }
         }
