@@ -7,6 +7,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from .ec_fdtd_3d import ContinuousScene, SceneId
+from .gpu import GpuContext
 from .pcb_stackup import PcbStackup
 from .rf_math import TdrProfile
 
@@ -69,6 +70,14 @@ class CrossSectionConfig:
     def reference_nets(self) -> list[str] | None:
         """The nets that count as ground. `None` takes those of `PcbBoard.reference_nets()`. Other
         nets with a plane float: they carry no net charge or return current."""
+    @property
+    def range_m(self) -> tuple[float, float] | None:
+        """The stretch to profile, as distances along the first trace, to which vias add nothing. `None`
+        takes all of it."""
+    @property
+    def branches(self) -> bool:
+        """Counts branches as open stubs, and the pads on the way as capacitance. Without it, the profile is
+        that of the traces alone."""
 
 class SliceResult:
     @property
@@ -134,6 +143,26 @@ class ViaJumpResult:
     @property
     def via_pitch_m(self) -> float | None: ...
 
+class StubResult:
+    """A branch or a pad that loads the trace."""
+
+    @property
+    def net(self) -> str: ...
+    @property
+    def at(self) -> tuple[float, float]:
+        """Where it is on the trace."""
+    @property
+    def layer(self) -> int: ...
+    @property
+    def distance_m(self) -> float:
+        """Distance from port 1."""
+    @property
+    def length_m(self) -> float:
+        """Length of its traces. 0 for a pad on the way."""
+    @property
+    def capacitance_f(self) -> float:
+        """Its capacitance at low frequency, beyond that of the trace below a pad."""
+
 class TraceProfileResults:
     @property
     def net_names(self) -> list[str]: ...
@@ -149,6 +178,9 @@ class TraceProfileResults:
     def coverage(self) -> list[PathCoverage]: ...
     @property
     def via_jumps(self) -> list[ViaJumpResult]: ...
+    @property
+    def stubs(self) -> list[StubResult]:
+        """The branches and pads that load the trace, along the path."""
     @property
     def freqs_hz(self) -> NDArray[np.float64]: ...
     @property
@@ -214,6 +246,7 @@ class BoardFdtdPort:
         width_m: float,
         impedance_ohms: float = 50.0,
         driven: bool = True,
+        direction: tuple[float, float] | None = None,
     ) -> None: ...
     @property
     def label(self) -> str: ...
@@ -229,6 +262,9 @@ class BoardFdtdPort:
     def impedance_ohms(self) -> float: ...
     @property
     def driven(self) -> bool: ...
+    @property
+    def direction(self) -> tuple[float, float] | None:
+        """Along the trace, for a port that is a flat sheet across it. Without it the port is a block."""
 
 class BoardCrop3d:
     def __init__(
@@ -282,3 +318,62 @@ class BoardFdtdScene:
     def port_ids(self) -> list[SceneId]: ...
 
 def build_fdtd_scene(board: PcbBoard, crop: BoardCrop3d) -> BoardFdtdScene: ...
+
+class TraceSetup:
+    """A trace or a pair to test, from port 1 to port 2. The 2.5D profile and the 3D simulation both read
+    it, so that their results can be compared."""
+
+    @staticmethod
+    def single_ended(
+        board: PcbBoard,
+        net: str,
+        config: CrossSectionConfig | None = None,
+    ) -> TraceSetup: ...
+    @staticmethod
+    def differential(
+        board: PcbBoard,
+        net_p: str,
+        net_n: str,
+        config: CrossSectionConfig | None = None,
+    ) -> TraceSetup: ...
+    def between_ports(self) -> TraceSetup:
+        """The same traces between the first and the last place where a port of the 3D simulation fits:
+        on bare trace, with ground above or below it."""
+    @property
+    def nets(self) -> list[str]: ...
+    @property
+    def port_ohms(self) -> float:
+        """Impedance of the ports, of a pair the differential one."""
+    @property
+    def config(self) -> CrossSectionConfig: ...
+    def profile(self) -> TraceProfileResults:
+        """The 2.5D profile."""
+    def simulate(
+        self,
+        context: GpuContext,
+        *,
+        resolution_m: float | None = None,
+        margin_m: float | None = None,
+    ) -> Trace3dResults:
+        """Simulates the traces in 3D, which can take minutes. `CrossSectionConfig.branches` says whether they
+        have their branches and pads, as for the profile."""
+
+class Trace3dResults:
+    @property
+    def tdr(self) -> TdrProfile: ...
+    def compare(self, profile: TraceProfileResults) -> TdrDifference:
+        """Compares the TDR curve of the profile of the same setup with this one, except for the rise
+        time at each end. Raises `ValueError` if the trace is too short for that."""
+
+class TdrDifference:
+    """How far the 2.5D profile of a trace is from its 3D simulation."""
+
+    @property
+    def time_s(self) -> NDArray[np.float64]: ...
+    @property
+    def profile_ohms(self) -> NDArray[np.float64]: ...
+    @property
+    def simulated_ohms(self) -> NDArray[np.float64]: ...
+    @property
+    def worst(self) -> float:
+        """The largest error of the profile, as a fraction of the simulated impedance."""

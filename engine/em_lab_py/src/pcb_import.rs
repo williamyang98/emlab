@@ -1,14 +1,14 @@
 //! `em_lab.pcb_import`: canonical 2D-vector PCB board IR, JSON manifest I/O, perpendicular
 //! 2D cross-section slicing, and fast CPU trace + via-jump impedance profiling.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use num_complex::Complex64;
 use numpy::{IntoPyArray, PyArray1};
 use pcb_import::{
     BadFiles, BoardCrop3d, BoardFdtdPort, BoardFdtdScene, CrossSectionConfig, PathCoverage, PcbBoard,
-    SignalNets,
-    SliceResult, TraceProfileResults, ViaJumpResult, analyze_trace_differential,
+    SignalNets, SliceResult, TdrDifference, Trace3dConfig, Trace3dResults, Trace3dScene,
+    StubResult, TraceAnalysis, TraceProfileResults, TraceSetup, ViaJumpResult, analyze_trace_differential,
     analyze_trace_single_ended, build_fdtd_scene as rust_build_fdtd_scene, extract_trace_path,
     load_gerber_bundle, load_gerber_dir, net_pins, solve_cross_section,
 };
@@ -17,6 +17,7 @@ use pyo3::{prelude::*, types::PyDict};
 use crate::{
     fdtd_3d::{PyContinuousScene, PySceneId},
     fields::{class_repr, float_repr, set_fields},
+    gpu::PyGpuContext,
     pcb_stackup::PyPcbStackup,
     rf_math::PyTdrProfile,
     value_err,
@@ -187,6 +188,8 @@ fn changed_config(
             "f_max_hz" => cfg.f_max_hz = value.extract()?,
             "ends" => cfg.ends = value.extract::<Option<(String, String)>>()?.map(|(a, b)| [a, b]),
             "reference_nets" => cfg.reference_nets = value.extract()?,
+            "branches" => cfg.branches = value.extract()?,
+            "range_m" => cfg.range_m = value.extract::<Option<(f64, f64)>>()?.map(|(a, b)| [a, b]),
             _ => return Ok(false),
         }
         Ok(true)
@@ -242,6 +245,14 @@ impl PyCrossSectionConfig {
     #[getter]
     fn reference_nets(&self) -> Option<Vec<String>> {
         self.inner.reference_nets.clone()
+    }
+    #[getter]
+    fn range_m(&self) -> Option<(f64, f64)> {
+        self.inner.range_m.map(|[start, end]| (start, end))
+    }
+    #[getter]
+    fn branches(&self) -> bool {
+        self.inner.branches
     }
 
     fn __repr__(&self) -> String {
@@ -352,6 +363,46 @@ impl PyPathCoverage {
     }
 }
 
+/// A branch or a pad that loads the trace.
+#[pyclass(name = "StubResult", module = "em_lab.pcb_import", frozen, eq, get_all)]
+#[derive(Clone, PartialEq)]
+pub struct PyStubResult {
+    pub net: String,
+    pub at: (f64, f64),
+    pub layer: usize,
+    pub distance_m: f64,
+    pub length_m: f64,
+    pub capacitance_f: f64,
+}
+
+impl From<StubResult> for PyStubResult {
+    fn from(s: StubResult) -> Self {
+        Self {
+            net: s.net,
+            at: s.at.into(),
+            layer: s.layer,
+            distance_m: s.distance_m,
+            length_m: s.length_m,
+            capacitance_f: s.capacitance_f,
+        }
+    }
+}
+
+#[pymethods]
+impl PyStubResult {
+    fn __repr__(&self) -> String {
+        class_repr(
+            "StubResult",
+            &[
+                ("net", format!("{:?}", self.net)),
+                ("distance_m", float_repr(self.distance_m)),
+                ("length_m", float_repr(self.length_m)),
+                ("capacitance_f", float_repr(self.capacitance_f)),
+            ],
+        )
+    }
+}
+
 /// Summary of one via jump detected and solved along a trace path.
 #[pyclass(name = "ViaJumpResult", module = "em_lab.pcb_import", frozen, eq, get_all)]
 #[derive(Clone, PartialEq)]
@@ -449,6 +500,11 @@ impl PyTraceProfileResults {
             .cloned()
             .map(PyViaJumpResult::from)
             .collect()
+    }
+    /// The branches and pads that load the trace.
+    #[getter]
+    fn stubs(&self) -> Vec<PyStubResult> {
+        self.inner.stubs.iter().cloned().map(PyStubResult::from).collect()
     }
     #[getter]
     fn freqs_hz<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
@@ -642,7 +698,8 @@ pub struct PyBoardFdtdPort {
 #[pymethods]
 impl PyBoardFdtdPort {
     #[new]
-    #[pyo3(signature = (label, xy_m, signal_layer, reference_layer, width_m, impedance_ohms = 50.0, driven = true))]
+    #[pyo3(signature = (label, xy_m, signal_layer, reference_layer, width_m, impedance_ohms = 50.0, driven = true, direction = None))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         label: String,
         xy_m: (f64, f64),
@@ -651,6 +708,7 @@ impl PyBoardFdtdPort {
         width_m: f64,
         impedance_ohms: f64,
         driven: bool,
+        direction: Option<(f64, f64)>,
     ) -> Self {
         Self {
             inner: BoardFdtdPort {
@@ -661,6 +719,7 @@ impl PyBoardFdtdPort {
                 width_m,
                 impedance_ohms,
                 driven,
+                direction: direction.map(|(x, y)| [x, y]),
             },
         }
     }
@@ -698,6 +757,12 @@ impl PyBoardFdtdPort {
     #[getter]
     fn driven(&self) -> bool {
         self.inner.driven
+    }
+
+    /// Along the trace, for a port that is a flat sheet across it. Without it the port is a block.
+    #[getter]
+    fn direction(&self) -> Option<(f64, f64)> {
+        self.inner.direction.map(|[x, y]| (x, y))
     }
 }
 
@@ -855,16 +920,163 @@ fn build_fdtd_scene(board: &PyPcbBoard, crop: &PyBoardCrop3d) -> PyResult<PyBoar
     Ok(PyBoardFdtdScene { inner })
 }
 
+/// A trace or a pair to test, from port 1 to port 2. The 2.5D profile and the 3D simulation both read it.
+#[pyclass(name = "TraceSetup", module = "em_lab.pcb_import", frozen)]
+pub struct PyTraceSetup {
+    board: Arc<PcbBoard>,
+    inner: TraceSetup,
+}
+
+#[pymethods]
+impl PyTraceSetup {
+    #[staticmethod]
+    #[pyo3(signature = (board, net, config = None))]
+    fn single_ended(board: &PyPcbBoard, net: &str, config: Option<&PyCrossSectionConfig>) -> PyResult<Self> {
+        let config = config.map_or_else(CrossSectionConfig::default, |c| c.inner.clone());
+        let inner = TraceSetup::single_ended(&board.inner, net, &config).map_err(|e| value_err(e.to_string()))?;
+        Ok(Self { board: Arc::new(board.inner.clone()), inner })
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (board, net_p, net_n, config = None))]
+    fn differential(
+        board: &PyPcbBoard,
+        net_p: &str,
+        net_n: &str,
+        config: Option<&PyCrossSectionConfig>,
+    ) -> PyResult<Self> {
+        let config = config.map_or_else(CrossSectionConfig::default, |c| c.inner.clone());
+        let inner =
+            TraceSetup::differential(&board.inner, net_p, net_n, &config).map_err(|e| value_err(e.to_string()))?;
+        Ok(Self { board: Arc::new(board.inner.clone()), inner })
+    }
+
+    /// The same traces between the first and the last place where a port of the 3D simulation fits: on
+    /// bare trace, with ground above or below it.
+    fn between_ports(&self) -> PyResult<Self> {
+        let inner = self.inner.clone().between_ports(&self.board).map_err(|e| value_err(e.to_string()))?;
+        Ok(Self { board: self.board.clone(), inner })
+    }
+
+    #[getter]
+    fn nets(&self) -> Vec<String> {
+        self.inner.nets()
+    }
+    /// Impedance of the ports, of a pair the differential one.
+    #[getter]
+    fn port_ohms(&self) -> f64 {
+        self.inner.port_ohms
+    }
+    #[getter]
+    fn config(&self) -> PyCrossSectionConfig {
+        PyCrossSectionConfig { inner: self.inner.config.clone() }
+    }
+
+    /// The 2.5D profile.
+    fn profile(&self, py: Python<'_>) -> PyResult<PyTraceProfileResults> {
+        let inner = py
+            .detach(|| TraceAnalysis::new(self.board.clone(), &self.inner)?.run())
+            .map_err(|e| value_err(e.to_string()))?;
+        Ok(PyTraceProfileResults { inner })
+    }
+
+    /// Simulates the traces in 3D, which takes minutes, with or without their branches and pads as in the profile.
+    #[pyo3(signature = (context, *, resolution_m = None, margin_m = None))]
+    fn simulate(
+        &self,
+        py: Python<'_>,
+        context: &PyGpuContext,
+        resolution_m: Option<f64>,
+        margin_m: Option<f64>,
+    ) -> PyResult<PyTrace3dResults> {
+        let defaults = Trace3dConfig::default();
+        let config = Trace3dConfig {
+            resolution_m: resolution_m.unwrap_or(defaults.resolution_m),
+            margin_m: margin_m.unwrap_or(defaults.margin_m),
+            ..defaults
+        };
+        let inner = py
+            .detach(|| {
+                let simulation = Trace3dScene::new(&self.board, &self.inner, &config)?.simulation(&context.inner)?;
+                pollster::block_on(simulation.run())
+            })
+            .map_err(|e| value_err(e.to_string()))?;
+        Ok(PyTrace3dResults { inner })
+    }
+
+    fn __repr__(&self) -> String {
+        class_repr(
+            "TraceSetup",
+            &[
+                ("nets", format!("{:?}", self.inner.nets())),
+                ("port_ohms", float_repr(self.inner.port_ohms)),
+            ],
+        )
+    }
+}
+
+/// What [`PyTraceSetup::simulate`] measured.
+#[pyclass(name = "Trace3dResults", module = "em_lab.pcb_import", frozen)]
+pub struct PyTrace3dResults {
+    inner: Trace3dResults,
+}
+
+#[pymethods]
+impl PyTrace3dResults {
+    #[getter]
+    fn tdr(&self) -> PyTdrProfile {
+        PyTdrProfile { inner: self.inner.tdr.clone() }
+    }
+
+    /// Compares the TDR curve of the profile of the same setup with this one, except for the rise time at
+    /// each end.
+    fn compare(&self, profile: &PyTraceProfileResults) -> PyResult<PyTdrDifference> {
+        let inner = self.inner.compare(&profile.inner).map_err(|e| value_err(e.to_string()))?;
+        Ok(PyTdrDifference { inner })
+    }
+}
+
+/// How far the 2.5D profile of a trace is from its 3D simulation.
+#[pyclass(name = "TdrDifference", module = "em_lab.pcb_import", frozen)]
+pub struct PyTdrDifference {
+    inner: TdrDifference,
+}
+
+#[pymethods]
+impl PyTdrDifference {
+    #[getter]
+    fn time_s<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        self.inner.time_s.clone().into_pyarray(py)
+    }
+    #[getter]
+    fn profile_ohms<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        self.inner.profile_ohms.clone().into_pyarray(py)
+    }
+    #[getter]
+    fn simulated_ohms<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        self.inner.simulated_ohms.clone().into_pyarray(py)
+    }
+    /// The largest error of the profile, as a fraction of the simulated impedance.
+    #[getter]
+    fn worst(&self) -> f64 {
+        self.inner.worst()
+    }
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyPcbBoard>()?;
     m.add_class::<PyCrossSectionConfig>()?;
     m.add_class::<PySliceResult>()?;
     m.add_class::<PyViaJumpResult>()?;
+    m.add_class::<PyStubResult>()?;
     m.add_class::<PyPathCoverage>()?;
     m.add_class::<PyTraceProfileResults>()?;
     m.add_class::<PyBoardFdtdPort>()?;
     m.add_class::<PyBoardCrop3d>()?;
     m.add_class::<PyBoardFdtdScene>()?;
+    m.add_class::<PyTraceSetup>()?;
+    m.add_class::<PyTrace3dResults>()?;
+    m.add_class::<PyTdrDifference>()?;
     m.add_function(wrap_pyfunction!(slice_single, m)?)?;
     m.add_function(wrap_pyfunction!(slice_differential, m)?)?;
     m.add_function(wrap_pyfunction!(analyze_trace, m)?)?;

@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use ec_fdtd_3d::Mesher;
+use gpu_common::primitives::Axis3D;
 use pcb_import::{
     BadFiles, BoardCrop3d, CopperShape, CrossSectionConfig, DrillHole, PcbBoard,
     TraceProfileResults, analyze_trace_differential,
@@ -123,27 +124,17 @@ fn lowers_and_meshes_cropped_real_kicad_board_into_3d_fdtd() {
     assert!(built_sheet.via_count >= 2, "expected signal + return vias in crop");
 
     // Verify every via cylinder spans all the way between bottom and top copper planes.
-    let z_spans = board.stackup.z_spans_from_bottom();
-    let f_cu_z = {
-        let (a, b) = z_spans[board.layers[0].stackup_row];
-        0.5 * (a + b)
-    };
-    let b_cu_z = {
-        let (a, b) = z_spans[board.layers[1].stackup_row];
-        0.5 * (a + b)
-    };
-    let expected_h = (f_cu_z - b_cu_z).abs();
+    // Copper has no thickness in this mode, and what is between keeps its own.
+    let rows = [0, 1].map(|i| board.layers[i].stackup_row);
+    let expected_h: f64 = board.stackup.layers[rows[0] + 1..rows[1]].iter().map(|layer| layer.thickness_m).sum();
     let mut checked_vias = 0usize;
-    for op in built_sheet.scene.ops() {
-        if let ec_fdtd_3d::scene::CsgOp::Add {
-            shape: ec_fdtd_3d::Shape::Cylinder { height, .. },
-            ..
-        } = op
-        {
+    for (id, op) in built_sheet.scene.shapes() {
+        if built_sheet.scene.meta(id).is_some_and(|meta| meta.role == ec_fdtd_3d::ShapeRole::Via) {
+            let (z_lo, z_hi) = op.shape().aabb().axis_range(Axis3D::Z);
             assert!(
-                (*height - expected_h).abs() < 1e-6,
+                (z_hi - z_lo - expected_h).abs() < 1e-6,
                 "via barrel height {:.4} mm does not span B.Cu..F.Cu ({:.4} mm)",
-                height * 1e3,
+                (z_hi - z_lo) * 1e3,
                 expected_h * 1e3
             );
             checked_vias += 1;

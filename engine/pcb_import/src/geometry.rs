@@ -419,7 +419,8 @@ pub fn intersect_layer_cut(
 
 /// Like [`intersect_layer_cut`], but the traces of `nets` have their drawn width, also where the cut
 /// crosses them at a slant. The copper beyond the outermost of them moves along, so that its clearance
-/// is the one square to the trace.
+/// is the one square to the trace. Their pads and teardrops are left out where the cut
+/// crosses the trace itself.
 pub(crate) fn intersect_trace_cut(
     features: &[CopperFeature],
     origin: [f64; 2],
@@ -448,7 +449,13 @@ pub(crate) fn intersect_trace_cut(
         }
         let strokes = feat.shape.strokes();
         if strokes.is_empty() {
-            return hits;
+            // A pad or teardrop that the trace goes over is a load on the line and not a wider piece of it
+            let is_beside_trace = feat.role != FeatureRole::Pour
+                && crossed.iter().any(|&(net, at)| {
+                    let reach = hits.iter().map(|(u0, u1)| u0.abs().max(u1.abs())).fold(0.0, f64::max);
+                    is_of(feat.net.as_deref(), net) && at.abs() <= reach
+                });
+            return if is_beside_trace { Vec::new() } else { hits };
         }
         let mut square = Vec::new();
         for (a, b, width_m) in strokes {

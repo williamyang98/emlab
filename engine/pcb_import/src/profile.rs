@@ -16,15 +16,14 @@ use crate::{
     board::{DrillHole, PcbBoard},
     error::PcbImportError,
     geometry::{CutInterval, FeatureRole, hypot2, intersect_trace_cut},
-    path::{
-        PairPoint, PathCoverage, TracePath, TracePathItem, TraceSpan, ViaJump, extract_path_between,
-        extract_trace_path, part_of,
-    },
+    path::{PairPoint, PathCoverage, TracePath, TracePathItem, TraceSpan, ViaJump},
     reference::{ReferenceNets, is_ground_name},
     slicer::{
         CrossSectionConfig, SignalNets, SliceCache, SliceResult, SliceSignature, cut_layout,
         solve_cross_section,
     },
+    stubs::{Stub, StubResult, StubSolver, StubStep, stub_steps},
+    trace_setup::TraceSetup,
 };
 
 /// Summary of one via jump detected and solved along a traced path.
@@ -69,6 +68,11 @@ pub struct TraceProfileResults {
     pub samples: Vec<SliceResult>,
     /// Solved 2.5D via jumps along the path.
     pub via_jumps: Vec<ViaJumpResult>,
+    /// The branches and pads that load the trace, along the path. Empty without
+    /// [`CrossSectionConfig::branches`].
+    pub stubs: Vec<StubResult>,
+    /// Bandwidth of the TDR pulse (Hz), see [`CrossSectionConfig::f_max_hz`].
+    pub f_max_hz: f64,
     /// Broadband frequency grid (Hz) for `s11` and `s21`.
     pub freqs_hz: Vec<f64>,
     pub s11: Vec<Complex64>,
@@ -85,8 +89,13 @@ pub struct TraceProfileResults {
 
 /// One element in the full-board trace + via ABCD cascade.
 enum PathElement {
-    /// One of the samples.
-    Cut(usize),
+    /// Some length (metres) of one of the samples.
+    Cut { sample: usize, length_m: f64 },
+    Stub {
+        stub: Stub,
+        /// How much of its admittance the line sees.
+        share: f64,
+    },
     Via {
         network: Box<ViaNetworkModel>,
         length_m: f64,
@@ -98,9 +107,12 @@ enum PathElement {
 impl PathElement {
     fn abcd(&self, samples: &[SliceResult], freq_hz: f64) -> Abcd {
         match self {
-            Self::Cut(i) => {
-                let s = &samples[*i];
-                Abcd::tline(s.primary_z_ohms(), s.vp_m_s, s.length_m, freq_hz)
+            Self::Cut { sample, length_m } => {
+                let s = &samples[*sample];
+                Abcd::tline(s.primary_z_ohms(), s.vp_m_s, *length_m, freq_hz)
+            }
+            Self::Stub { stub, share } => {
+                Abcd::series_l(-stub.less_inductance_h, freq_hz) * Abcd::shunt_y(stub.admittance(freq_hz) * *share)
             }
             Self::Via { network, is_upwards, .. } => {
                 let down = network.via_only_abcd(freq_hz);
@@ -109,11 +121,13 @@ impl PathElement {
         }
     }
 
-    fn tdr_section(&self, samples: &[SliceResult]) -> TdrSection {
+    /// `None` for what has no length along the path.
+    fn tdr_section(&self, samples: &[SliceResult]) -> Option<TdrSection> {
         match self {
-            Self::Cut(i) => TdrSection::new("trace", samples[*i].length_m, samples[*i].vp_m_s),
+            Self::Cut { sample, length_m } => Some(TdrSection::new("trace", *length_m, samples[*sample].vp_m_s)),
+            Self::Stub { .. } => None,
             Self::Via { network, length_m, .. } => {
-                TdrSection::new("via", *length_m, C0_SI / network.core_er.sqrt())
+                Some(TdrSection::new("via", *length_m, C0_SI / network.core_er.sqrt()))
             }
         }
     }
@@ -136,6 +150,8 @@ const MAX_ACROSS_COPPER_M: f64 = 2.0e-3;
 const MIN_BRANCH_M: f64 = 0.2e-3;
 /// Closest that the via model lets the ground pour come (metres).
 const MIN_POUR_GAP_M: f64 = 0.05e-3;
+/// Pour further from the traces than this makes no difference, and has to fit on the board of the via model.
+const MAX_POUR_GAP_M: f64 = 3.0e-3;
 /// Halvings of a sample step to find where the cross-section changes: to 1/16 of the step.
 const EDGE_HALVINGS: usize = 4;
 /// Cuts that look like an earlier one, and so need no solve, in one [`TraceAnalysis::poll`].
@@ -344,6 +360,13 @@ enum Step {
         length_m: f64,
     },
     Via(Box<ViaStep>),
+    /// Comes after the cuts and vias.
+    Stub {
+        /// One of [`TraceAnalysis::paths`].
+        path: usize,
+        distance_m: f64,
+        stub: Box<StubStep>,
+    },
 }
 
 /// The last cut that was solved, to find out where the next one starts to differ.
@@ -388,6 +411,9 @@ pub struct TraceAnalysis {
     target_z0_ohms: f64,
     total_length_m: f64,
     runs: Vec<Run>,
+    /// Distance from port 1 to the start of each run (metres).
+    run_starts_m: Vec<f64>,
+    paths: Vec<TracePath>,
     steps: Vec<Step>,
     /// Steps done.
     done: usize,
@@ -396,6 +422,7 @@ pub struct TraceAnalysis {
     samples: Vec<SliceResult>,
     via_jumps: Vec<ViaJumpResult>,
     elements: Vec<PathElement>,
+    stubs: Vec<(StubResult, Stub)>,
     last_cut: Option<LastCut>,
     /// Cuts that couldn't be solved, and why the first couldn't.
     missed: usize,
@@ -412,17 +439,8 @@ impl TraceAnalysis {
         net: &str,
         config: &CrossSectionConfig,
     ) -> Result<Self, PcbImportError> {
-        board.validate()?;
-        let path = path_of(&board, net, config)?;
-        let mut this = Self::new(board, vec![net.to_owned()], config, 50.0)?;
-        this.note_branches(&path);
-        for (i, item) in path.items.iter().enumerate() {
-            match item {
-                TracePathItem::Span(span) => this.add_cuts(&path, i, span, None),
-                TracePathItem::ViaJump(jump) => this.add_via(&path, i, jump, None),
-            }
-        }
-        Ok(this)
+        let setup = TraceSetup::single_ended(&board, net, config)?;
+        Self::new(board, &setup)
     }
 
     /// Finds the path of the pair `(net_p, net_n)`, without solving anything yet.
@@ -432,59 +450,25 @@ impl TraceAnalysis {
         net_n: &str,
         config: &CrossSectionConfig,
     ) -> Result<Self, PcbImportError> {
-        board.validate()?;
-        if net_p == net_n {
-            return Err(PcbImportError::PathNotFound("a pair needs two different nets".into()));
-        }
-        let path_p = path_of(&board, net_p, config)?;
-        let path_n = run_beside(&path_p, path_of_partner(&board, net_n, &path_p)?);
-        let describe = |path: &TracePath| {
-            let vias = path.items.iter().filter(|i| matches!(i, TracePathItem::ViaJump(_))).count();
-            format!("'{}' has {vias} vias in {:.1} mm", path.net, path.total_planar_length_m * 1e3)
-        };
-        let unalike = |what: &str| {
-            let (p, n) = (describe(&path_p), describe(&path_n));
-            Err(PcbImportError::PathNotFound(format!(
-                "the traces of the pair don't run side by side: {what} ({p}, {n})"
-            )))
-        };
-        if path_p.items.len() != path_n.items.len() {
-            return unalike("they change layers in different places");
-        }
-        let mut this = Self::new(board, vec![net_p.to_owned(), net_n.to_owned()], config, 100.0)?;
-        this.note_branches(&path_p);
-        this.note_branches(&path_n);
-        for (i, items) in path_p.items.iter().zip(&path_n.items).enumerate() {
-            match items {
-                (TracePathItem::Span(p), TracePathItem::Span(n)) if p.layer == n.layer => {
-                    this.add_cuts(&path_p, i, p, Some(n));
-                }
-                (TracePathItem::ViaJump(p), TracePathItem::ViaJump(n)) => {
-                    this.add_via(&path_p, i, p, Some(n));
-                }
-                _ => return unalike("they are on different layers"),
-            }
-        }
-        Ok(this)
+        let setup = TraceSetup::differential(&board, net_p, net_n, config)?;
+        Self::new(board, &setup)
     }
 
-    fn new(
-        board: Arc<PcbBoard>,
-        net_names: Vec<String>,
-        config: &CrossSectionConfig,
-        default_target: f64,
-    ) -> Result<Self, PcbImportError> {
-        Ok(Self {
-            references: ReferenceNets::checked(&board, config)?,
+    /// The profile of `setup`, without solving anything yet.
+    pub fn new(board: Arc<PcbBoard>, setup: &TraceSetup) -> Result<Self, PcbImportError> {
+        let mut this = Self {
+            references: ReferenceNets::checked(&board, &setup.config)?,
             references_seen: BTreeSet::new(),
             floating_seen: BTreeSet::new(),
             board,
-            net_names,
+            net_names: setup.nets(),
             coverage: Vec::new(),
-            target_z0_ohms: config.target_z0_ohms.unwrap_or(default_target),
-            config: config.clone(),
+            target_z0_ohms: setup.port_ohms,
+            config: setup.config.clone(),
             total_length_m: 0.0,
             runs: Vec::new(),
+            run_starts_m: Vec::new(),
+            paths: setup.paths.clone(),
             steps: Vec::new(),
             done: 0,
             via_solve: None,
@@ -492,12 +476,44 @@ impl TraceAnalysis {
             samples: Vec::new(),
             via_jumps: Vec::new(),
             elements: Vec::new(),
+            stubs: Vec::new(),
             last_cut: None,
             missed: 0,
             first_miss: None,
             missed_length_m: 0.0,
             caveats: Vec::new(),
-        })
+        };
+        for path in &setup.paths {
+            this.note_branches(path);
+        }
+        if let Some([from, to]) = setup.config.range_m {
+            this.caveats.push(format!("Only {:.1} to {:.1} mm of the trace is profiled.", from * 1e3, to * 1e3));
+        }
+        for (i, item, partner) in setup.items() {
+            match (item, partner) {
+                (TracePathItem::Span(span), Some(TracePathItem::Span(partner))) => {
+                    this.add_cuts(&setup.paths[0], i, span, Some(partner));
+                }
+                (TracePathItem::Span(span), _) => this.add_cuts(&setup.paths[0], i, span, None),
+                (TracePathItem::ViaJump(jump), Some(TracePathItem::ViaJump(partner))) => {
+                    this.add_via(&setup.paths[0], i, jump, Some(partner));
+                }
+                (TracePathItem::ViaJump(jump), _) => this.add_via(&setup.paths[0], i, jump, None),
+            }
+        }
+        if setup.config.branches {
+            this.add_stubs();
+        }
+        Ok(this)
+    }
+
+    fn add_stubs(&mut self) {
+        for (path, trace) in self.paths.iter().enumerate() {
+            for stub in stub_steps(trace) {
+                let distance_m = self.run_starts_m[stub.span] + stub.along * self.runs[stub.span].length_m();
+                self.steps.push(Step::Stub { path, distance_m, stub: Box::new(stub) });
+            }
+        }
     }
 
     fn note_branches(&mut self, path: &TracePath) {
@@ -514,11 +530,15 @@ impl TraceAnalysis {
                 .map(String::as_str)
                 .collect();
             let to = if beside.is_empty() { String::new() } else { format!(" to {}", beside.join(", ")) };
-            self.caveats.push(format!(
-                "'{}' is profiled {way}, without {:.1} mm of branches{to}.",
-                path.net,
-                branch_length_m * 1e3
-            ));
+            let (net, length_mm) = (&path.net, branch_length_m * 1e3);
+            self.caveats.push(if self.config.branches {
+                format!(
+                    "'{net}' is profiled {way}. Its {length_mm:.1} mm of branches{to} count as open, without \
+                     the parts at their ends."
+                )
+            } else {
+                format!("'{net}' is profiled {way}, without {length_mm:.1} mm of branches{to}.")
+            });
         }
         if *across_copper_m > MAX_ACROSS_COPPER_M {
             self.caveats.push(format!(
@@ -573,6 +593,7 @@ impl TraceAnalysis {
             });
         }
         self.runs.push(run);
+        self.run_starts_m.push(self.total_length_m);
         self.total_length_m += run_length_m;
     }
 
@@ -709,6 +730,7 @@ impl TraceAnalysis {
                     let solve = self.via_config(&via).prepare().map_err(PcbImportError::Via25d)?;
                     self.record_via(&via, solve.run().map_err(PcbImportError::Via25d)?);
                 }
+                Step::Stub { path, distance_m, stub } => self.solve_stub(path, distance_m, &stub),
             }
         }
         self.finish()
@@ -744,6 +766,11 @@ impl TraceAnalysis {
                         self.via_solve = Some(solve.start(on_progress));
                         return Ok(false);
                     }
+                }
+                Step::Stub { path, distance_m, stub } => {
+                    self.solve_stub(path, distance_m, &stub);
+                    on_progress();
+                    return Ok(self.done == self.steps.len());
                 }
             }
         }
@@ -783,7 +810,7 @@ impl TraceAnalysis {
                 self.missed += 1;
                 self.first_miss.get_or_insert(e);
                 match self.elements.last() {
-                    Some(PathElement::Cut(i)) => self.samples[*i].length_m += length_m,
+                    Some(PathElement::Cut { sample, .. }) => self.samples[*sample].length_m += length_m,
                     _ => self.missed_length_m += length_m,
                 }
                 return true;
@@ -822,9 +849,81 @@ impl TraceAnalysis {
             slice.length_m -= shift_m;
         }
         self.last_cut = Some(LastCut { run: run_index, along, signature });
-        self.elements.push(PathElement::Cut(self.samples.len()));
+        // Its length can still change
+        self.elements.push(PathElement::Cut { sample: self.samples.len(), length_m: 0.0 });
         self.samples.push(slice);
         self.cache.len() > n_cached
+    }
+
+    /// Solves a [`Step::Stub`].
+    fn solve_stub(&mut self, path: usize, distance_m: f64, step: &StubStep) {
+        self.done += 1;
+        let solver = StubSolver {
+            board: &self.board,
+            path: &self.paths[path],
+            paths: &self.paths,
+            config: &self.config,
+            references: &self.references,
+        };
+        match solver.solve(step, &mut self.cache) {
+            // Such as the end of a trace inside a pad
+            Ok(stub) if stub.capacitance_f() <= 0.0 => {}
+            Ok(stub) => {
+                let result = StubResult {
+                    net: step.net.clone(),
+                    at: step.at,
+                    layer: step.layer,
+                    distance_m,
+                    length_m: stub.length_m(),
+                    capacitance_f: stub.capacitance_f(),
+                };
+                self.stubs.push((result, stub));
+            }
+            Err(why) => self.caveats.push(format!(
+                "What hangs off '{}' at {:.1} mm couldn't be solved, and is left out: {why}",
+                step.net,
+                distance_m * 1e3
+            )),
+        }
+    }
+
+    /// The elements in the order of the path, with each stub in its place.
+    fn place_stubs(&mut self) -> (Vec<PathElement>, Vec<StubResult>) {
+        let share = if self.net_names.len() == 2 { 0.25 } else { 1.0 };
+        self.stubs.sort_by(|a, b| a.0.distance_m.total_cmp(&b.0.distance_m));
+        let mut stubs = std::mem::take(&mut self.stubs).into_iter().peekable();
+        let (mut out, mut results, mut start_m) = (Vec::new(), Vec::new(), 0.0);
+        for element in std::mem::take(&mut self.elements) {
+            let mut place = |out: &mut Vec<PathElement>, (result, stub): (StubResult, Stub)| {
+                results.push(result);
+                out.push(PathElement::Stub { stub, share });
+            };
+            match element {
+                PathElement::Cut { sample, .. } => {
+                    let end_m = start_m + self.samples[sample].length_m;
+                    while let Some(next) = stubs.next_if(|(stub, _)| stub.distance_m <= end_m) {
+                        let at_m = next.0.distance_m.max(start_m);
+                        out.push(PathElement::Cut { sample, length_m: at_m - start_m });
+                        place(&mut out, next);
+                        start_m = at_m;
+                    }
+                    out.push(PathElement::Cut { sample, length_m: end_m - start_m });
+                    start_m = end_m;
+                }
+                via => {
+                    if let PathElement::Via { length_m, .. } = &via {
+                        start_m += length_m;
+                    }
+                    out.push(via);
+                }
+            }
+        }
+        // Rounding can put one just past the end
+        for (result, stub) in stubs {
+            results.push(result);
+            out.push(PathElement::Stub { stub, share });
+        }
+        (out, results)
     }
 
     fn record_via(&mut self, step: &ViaStep, results: Via25dResults) {
@@ -877,7 +976,7 @@ impl TraceAnalysis {
 
     /// The results, once [`Self::poll`] says that everything is done.
     pub fn finish(mut self) -> Result<TraceProfileResults, PcbImportError> {
-        if let Some(why) = self.first_miss {
+        if let Some(why) = self.first_miss.take() {
             let Some(last) = self.samples.last_mut() else {
                 return Err(why);
             };
@@ -905,6 +1004,7 @@ impl TraceAnalysis {
             ));
         }
         let is_differential = self.net_names.len() == 2;
+        let (elements, stubs) = self.place_stubs();
         synthesize_profile(
             self.net_names,
             self.coverage,
@@ -913,7 +1013,8 @@ impl TraceAnalysis {
             self.total_length_m,
             self.samples,
             self.via_jumps,
-            &self.elements,
+            stubs,
+            &elements,
             self.config.f_max_hz,
             self.caveats,
         )
@@ -930,40 +1031,6 @@ fn pad_diameter(board: &PcbBoard, jump: &ViaJump) -> f64 {
         .or_else(measured)
         .unwrap_or(drill.drill_diameter_m + 0.25e-3)
         .max(drill.drill_diameter_m + 0.10e-3)
-}
-
-fn path_of(board: &PcbBoard, net: &str, config: &CrossSectionConfig) -> Result<TracePath, PcbImportError> {
-    match &config.ends {
-        Some([start, end]) => extract_path_between(board, net, start, end),
-        None => extract_trace_path(board, net, None, None),
-    }
-}
-
-/// The path of the second trace of a pair: between the same parts as the first, if it has pins there.
-fn path_of_partner(board: &PcbBoard, net: &str, first: &TracePath) -> Result<TracePath, PcbImportError> {
-    if let [Some(start), Some(end)] = &first.coverage.ends
-        && let Ok(path) = extract_path_between(board, net, part_of(start), part_of(end))
-    {
-        return Ok(path);
-    }
-    extract_trace_path(board, net, None, None)
-}
-
-/// `path` from the end that is nearer to the start of `reference`. The ends of a path are picked for each
-/// net by itself, so the traces of a pair can come out in opposite directions.
-fn run_beside(reference: &TracePath, path: TracePath) -> TracePath {
-    let (Some([from, to]), Some([start, end])) = (reference.ends(), path.ends()) else {
-        return path;
-    };
-    // Another layer counts as far away
-    let apart = |a: ([f64; 2], usize), b: ([f64; 2], usize)| {
-        hypot2(a.0[0] - b.0[0], a.0[1] - b.0[1]) + if a.1 == b.1 { 0.0 } else { 1.0 }
-    };
-    if apart(from, end) + apart(to, start) < apart(from, start) + apart(to, end) {
-        path.reversed()
-    } else {
-        path
-    }
 }
 
 impl ViaStep {
@@ -1130,18 +1197,21 @@ impl TraceAnalysis {
             via_cfg.pour.pad_gap_m = (radius_m - 0.5 * pad_d).max(MIN_POUR_GAP_M);
         }
         if let Some(gap_m) = self.trace_pour_gap() {
-            via_cfg.pour.trace_gap_m = gap_m.max(MIN_POUR_GAP_M);
+            via_cfg.pour.trace_gap_m = gap_m.clamp(MIN_POUR_GAP_M, MAX_POUR_GAP_M);
         }
-        let is_unused_pad = |&row: &usize| {
+        let has_unused_pad = |&row: &usize| {
             let drill = &jump_p.drill;
             (drill.start_layer..=drill.end_layer).contains(&row)
                 && ![jump_p.entry_layer, jump_p.exit_layer].contains(&row)
-                && !via_cfg.stackup.layers[row].is_plane()
                 && board
                     .measure_pad_diameter_m(jump_p.center, row, drill.net.as_deref())
                     .is_some_and(|pad_d| pad_d > drill_d)
         };
-        via_cfg.non_functional_pads = copper_rows.iter().any(is_unused_pad);
+        let is_plane = |row: &usize| via_cfg.stackup.layers[*row].is_plane();
+        let (on_planes, on_signals): (Vec<usize>, Vec<usize>) =
+            copper_rows.iter().copied().filter(has_unused_pad).partition(is_plane);
+        via_cfg.plane_pads = !on_planes.is_empty();
+        via_cfg.non_functional_pads = !on_signals.is_empty();
         set_drill(&mut via_cfg, &jump_p.drill, &copper_rows);
         // The model needs two layers of ground
         if via_cfg.validate().is_err() {
@@ -1195,11 +1265,12 @@ fn synthesize_profile(
     total_length_m: f64,
     samples: Vec<SliceResult>,
     via_jumps: Vec<ViaJumpResult>,
+    stubs: Vec<StubResult>,
     elements: &[PathElement],
     f_max_hz: f64,
     caveats: Vec<String>,
 ) -> Result<TraceProfileResults, PcbImportError> {
-    let tdr_sections: Vec<TdrSection> = elements.iter().map(|el| el.tdr_section(&samples)).collect();
+    let tdr_sections: Vec<TdrSection> = elements.iter().filter_map(|el| el.tdr_section(&samples)).collect();
     let round_trip_s: f64 = tdr_sections
         .iter()
         .map(|s| 2.0 * s.length_m / s.velocity_m_s)
@@ -1239,6 +1310,8 @@ fn synthesize_profile(
         total_length_m,
         samples,
         via_jumps,
+        stubs,
+        f_max_hz,
         freqs_hz: response.freqs_hz,
         s11: response.s11,
         s21: response.s21,
@@ -1253,6 +1326,65 @@ fn synthesize_profile(
 mod tests {
     use super::*;
     use crate::geometry::CopperFeature;
+
+    /// A line of 20 mm with an open branch of 5 mm in its middle, and a pad on it, on the demo board.
+    fn board_with_a_branch() -> PcbBoard {
+        let mut board = PcbBoard::demo_4layer_single_ended();
+        let y = -5.0e-3;
+        let strokes = [[[0.0, y], [20e-3, y]], [[10e-3, y], [10e-3, y + 5e-3]]];
+        for layer in &mut board.layers {
+            layer.features = match layer.stackup_row {
+                0 => strokes.iter().map(|s| CopperFeature::trace_segment(s[0], s[1], 0.2e-3, "SIG1")).collect(),
+                2 | 4 => vec![CopperFeature::rect_pour([-9e-3; 2], [29e-3; 2], "GND")],
+                _ => Vec::new(),
+            };
+        }
+        board.drills.clear();
+        board.ports = [[0.0, y], [20e-3, y]]
+            .map(|pos| crate::PortSpec::SingleEnded {
+                name: String::new(),
+                pos,
+                layer: 0,
+                z0_ohms: 50.0,
+                net: Some("SIG1".into()),
+            })
+            .into();
+        board
+    }
+
+    /// An open branch is a short where it is a quarter of a wave long.
+    #[test]
+    fn a_branch_is_an_open_stub() {
+        let board = board_with_a_branch();
+        let with = analyze_trace_single_ended(&board, "SIG1", &CrossSectionConfig::default()).unwrap();
+        let [stub] = with.stubs.as_slice() else { panic!("{:?}", with.stubs) };
+        assert!((stub.distance_m - 10e-3).abs() < 0.02e-3 && (stub.length_m - 4.9e-3).abs() < 0.1e-3, "{stub:?}");
+        let line = &with.samples[0];
+        let expected_f = stub.length_m / (line.primary_z_ohms() * line.vp_m_s);
+        assert!((stub.capacitance_f / expected_f - 1.0).abs() < 0.03, "{stub:?} {expected_f:e}");
+
+        let quarter_wave_hz = line.vp_m_s / (4.0 * stub.length_m);
+        let through = with.freqs_hz.iter().zip(&with.s21).filter(|(f, _)| **f < 1.5 * quarter_wave_hz);
+        let (notch_hz, lowest) = through.min_by(|a, b| a.1.norm().total_cmp(&b.1.norm())).unwrap();
+        assert!((notch_hz / quarter_wave_hz - 1.0).abs() < 0.05 && lowest.norm() < 0.1, "{notch_hz:e} {lowest}");
+
+        let config = CrossSectionConfig { branches: false, ..Default::default() };
+        let without = analyze_trace_single_ended(&board, "SIG1", &config).unwrap();
+        assert!(without.stubs.is_empty() && without.s21.iter().all(|s| s.norm() > 0.5));
+        let says = |results: &TraceProfileResults, what: &str| results.caveats.iter().any(|c| c.contains(what));
+        assert!(says(&with, "count as open") && says(&without, "without 5.0 mm of branches"), "{:?}", with.caveats);
+    }
+
+    #[test]
+    fn a_stub_stays_where_it_is_and_changes_no_length() {
+        let board = board_with_a_branch();
+        let analysis = TraceAnalysis::single_ended(Arc::new(board), "SIG1", &CrossSectionConfig::default()).unwrap();
+        let total_m = analysis.total_length_m;
+        let results = analysis.run().unwrap();
+        let end = results.tdr.overall.as_ref().unwrap().end_s;
+        let trace_s: f64 = results.samples.iter().map(|s| 2.0 * s.length_m / s.vp_m_s).sum();
+        assert!((total_m - 20e-3).abs() < 1e-9 && (end / trace_s - 1.0).abs() < 1e-6, "{end:e} {trace_s:e}");
+    }
 
     #[test]
     fn profiles_demo_single_ended_trace_with_cutout_and_via_jump() {
@@ -1298,7 +1430,8 @@ mod tests {
         assert!(is_near(sections[1].start_m, 3.0e-3, 0.05e-3), "{:?}", sections[1]);
         assert!(is_near(sections[1].end_m(), 5.0e-3, 0.05e-3), "{:?}", sections[1]);
         assert!(is_near(sections[0].z_max_ohms, 51.6, 1.0), "{:?}", sections[0]);
-        assert!(is_near(sections[1].z_max_ohms, 128.0, 3.0), "{:?}", sections[1]);
+        // Converges to 114.5 in a wide window
+        assert!(is_near(sections[1].z_max_ohms, 115.0, 1.5), "{:?}", sections[1]);
         for pair in sections.windows(2) {
             assert!(is_near(pair[0].end_m(), pair[1].start_m, 1e-9), "{pair:?}");
         }
@@ -1320,6 +1453,23 @@ mod tests {
         let res = polled.finish().unwrap();
         assert_eq!(res.samples, expected.samples);
         assert_eq!(res.via_jumps, expected.via_jumps);
+    }
+
+    /// CAD tools draw a pad on every layer, also inside the antipads. That lowered the dip at the vias of a real
+    /// board by 5 to 7 ohms.
+    #[test]
+    fn pads_inside_the_antipads_load_the_via() {
+        let mut board = PcbBoard::demo_4layer_single_ended();
+        let (bare, without) = via_and_profile(board.clone());
+        assert!(!bare.via.plane_pads && !bare.via.non_functional_pads);
+        let center = without.via_jumps[0].center;
+        for layer in board.layers.iter_mut().filter(|layer| [2, 4].contains(&layer.stackup_row)) {
+            layer.features.push(CopperFeature::round_pad(center, without.via_jumps[0].pad_diameter_m, Some("SIG1".into())));
+        }
+        let (padded, with) = via_and_profile(board);
+        assert!(padded.via.plane_pads && !padded.via.non_functional_pads);
+        let lowest = |res: &TraceProfileResults| res.tdr.z_ohms.iter().copied().fold(f64::INFINITY, f64::min);
+        assert!(lowest(&with) < lowest(&without) - 1.0, "{} {}", lowest(&with), lowest(&without));
     }
 
     /// The demo board with its two lowest copper layers swapped: the trace leaves its via 1 mm above the
@@ -1344,7 +1494,7 @@ mod tests {
         let analysis = TraceAnalysis::single_ended(Arc::new(board), "SIG1", &cfg).unwrap();
         let via = analysis.steps.iter().find_map(|step| match step {
             Step::Via(via) => Some(analysis.via_config(via)),
-            Step::Cut { .. } => None,
+            Step::Cut { .. } | Step::Stub { .. } => None,
         });
         (via.unwrap(), analysis.run().unwrap())
     }
@@ -1371,7 +1521,7 @@ mod tests {
             let analysis = TraceAnalysis::single_ended(Arc::new(board.clone()), "SIG1", &config).unwrap();
             let via = analysis.steps.iter().find_map(|step| match step {
                 Step::Via(via) => Some(via.jump.clone()),
-                Step::Cut { .. } => None,
+                Step::Cut { .. } | Step::Stub { .. } => None,
             });
             let stackup = analysis.stackup_at(&via.unwrap(), false);
             [0, 2, 4, 6].map(|row| stackup.layers[row].copper_content().unwrap())
@@ -1476,16 +1626,6 @@ mod tests {
         let s21 = |res: &TraceProfileResults| res.s21.last().unwrap().norm();
         let [stub, none, short] = [&through_res, &blind_res, &backdrilled_res].map(s21);
         assert!(stub + 0.1 < none.min(short), "{stub:.3} {none:.3} {short:.3}");
-    }
-
-    /// The ends of each net are picked by position, so a net can come out the other way round.
-    #[test]
-    fn a_reversed_path_runs_beside_its_partner() {
-        let board = PcbBoard::demo_4layer_differential();
-        let p = extract_trace_path(&board, "USB_DP", None, None).unwrap();
-        let n = extract_trace_path(&board, "USB_DN", None, None).unwrap();
-        assert_eq!(run_beside(&p, n.clone()), n);
-        assert_eq!(run_beside(&p, n.clone().reversed()), n);
     }
 
     #[test]

@@ -12,6 +12,7 @@ use crate::{
     error::PcbImportError,
     geometry::{CopperShape, FeatureRole, Polarity, hypot2, point_to_segment_dist},
     net_graph::{EdgeKind, NetGraph},
+    stubs::is_around_a_hole,
 };
 
 /// One continuous trace span on a single copper layer.
@@ -129,7 +130,7 @@ impl TraceSpan {
     }
 
     /// Distance along this span to `point`, which is on it (metres).
-    fn distance_along(&self, point: [f64; 2]) -> f64 {
+    pub(crate) fn distance_along(&self, point: [f64; 2]) -> f64 {
         let (mut nearest, mut along, mut start) = (f64::INFINITY, 0.0, 0.0);
         for seg in self.points.windows(2) {
             let from_start = hypot2(point[0] - seg[0][0], point[1] - seg[0][1]);
@@ -142,6 +143,23 @@ impl TraceSpan {
             start += length;
         }
         along
+    }
+}
+
+impl TraceSpan {
+    /// The stretch from `from` to `to` along this span (metres).
+    pub(crate) fn part(&self, from: f64, to: f64) -> Self {
+        let ends = [from, to].map(|s| self.sample_at(s).0);
+        let (mut points, mut widths_m, mut start) = (vec![ends[0]], Vec::new(), 0.0);
+        for (seg, &width_m) in self.points.windows(2).zip(&self.widths_m) {
+            let end = start + hypot2(seg[1][0] - seg[0][0], seg[1][1] - seg[0][1]);
+            if end > from + 1e-9 && start < to - 1e-9 {
+                points.push(if end < to { seg[1] } else { ends[1] });
+                widths_m.push(width_m);
+            }
+            start = end;
+        }
+        Self { layer: self.layer, points, widths_m, length_m: to - from }
     }
 }
 
@@ -168,6 +186,42 @@ pub struct TracePath {
     pub items: Vec<TracePathItem>,
     pub total_planar_length_m: f64,
     pub coverage: PathCoverage,
+    /// What hangs off the path.
+    pub branches: Vec<Branch>,
+    /// The pads that the path goes over or ends in, and the teardrops there. Without the pads of vias.
+    pub pads: Vec<PathPad>,
+}
+
+/// One of [`TracePath::pads`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathPad {
+    pub layer: usize,
+    pub shape: CopperShape,
+}
+
+/// Copper of the net that leads away from its path and ends somewhere, such as at a part.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Branch {
+    /// Where it leaves the path, on the centre line of the trace (metres).
+    pub at: [f64; 2],
+    pub layer: usize,
+    /// Each comes after the one that it goes on from.
+    pub pieces: Vec<BranchPiece>,
+}
+
+/// One way on in a [`Branch`], and the pads at its far end.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BranchPiece {
+    /// Index of the piece that it goes on from. `None` at the path.
+    pub from: Option<usize>,
+    pub layer: usize,
+    pub start: [f64; 2],
+    pub end: [f64; 2],
+    /// Width of the trace (metres). `None` for a via or a way across a pad, which have no length of trace.
+    pub width_m: Option<f64>,
+    /// The hole that it goes through, if it is a via.
+    pub via: Option<DrillHole>,
+    pub pads: Vec<CopperShape>,
 }
 
 impl TracePath {
@@ -189,14 +243,16 @@ impl TracePath {
         self
     }
 
-    /// Where the path starts and ends, and on which stackup rows. `None` if it has no traces.
-    pub fn ends(&self) -> Option<[([f64; 2], usize); 2]> {
-        let mut spans = self.items.iter().filter_map(|item| match item {
+    pub(crate) fn spans(&self) -> impl Iterator<Item = &TraceSpan> {
+        self.items.iter().filter_map(|item| match item {
             TracePathItem::Span(span) => Some(span),
             TracePathItem::ViaJump(_) => None,
-        });
-        let first = spans.next()?;
-        let last = spans.next_back().unwrap_or(first);
+        })
+    }
+
+    /// Where the path starts and ends, and on which stackup rows. `None` if it has no traces.
+    pub fn ends(&self) -> Option<[([f64; 2], usize); 2]> {
+        let (first, last) = (self.spans().next()?, self.spans().last()?);
         Some([(*first.points.first()?, first.layer), (*last.points.last()?, last.layer)])
     }
 }
@@ -341,6 +397,7 @@ fn path_between(
         PcbImportError::PathNotFound(format!("net '{net}' is disconnected between start and end"))
     })?;
     let steps = routes.steps_to(end);
+    let (branches, pads) = branches_and_pads(board, net, graph, &steps, end);
     let start = steps.first().map_or(end, |&(node, _)| node);
 
     let pin_at = |node: usize| {
@@ -394,7 +451,107 @@ fn path_between(
     }
     items.extend(current_span.take().map(TracePathItem::Span));
 
-    Ok(TracePath { net: net.to_owned(), items, total_planar_length_m, coverage })
+    Ok(TracePath { net: net.to_owned(), items, total_planar_length_m, coverage, branches, pads })
+}
+
+/// Copper of `net` that is neither trace, pad nor pour, where the path of `steps` goes over it.
+fn teardrops(board: &PcbBoard, net: &str, graph: &NetGraph, steps: &[(usize, usize)]) -> Vec<PathPad> {
+    let mut out = Vec::new();
+    for layer in &board.layers {
+        let row = layer.stackup_row;
+        let is_crossed = |shape: &CopperShape| {
+            steps.iter().any(|&(from, edge)| {
+                let [a, b] = [&graph.nodes[from], &graph.nodes[graph.adj[from][edge].to]];
+                a.layer == row
+                    && b.layer == row
+                    && (0..=10).map(|k| f64::from(k) / 10.0).any(|t| {
+                        let p = [0, 1].map(|i| a.pos[i] + t * (b.pos[i] - a.pos[i]));
+                        shape.contains_point(p)
+                    })
+            })
+        };
+        for feat in &layer.features {
+            let is_other = !matches!(feat.role, FeatureRole::Pad | FeatureRole::Pour)
+                && !matches!(feat.shape, CopperShape::Segment { .. } | CopperShape::Arc { .. });
+            let is_of_net = feat.net.as_deref() == Some(net) && feat.polarity == Polarity::Dark;
+            if is_other && is_of_net && is_crossed(&feat.shape) {
+                out.push(PathPad { layer: row, shape: feat.shape.clone() });
+            }
+        }
+    }
+    out
+}
+
+/// What hangs off the path of `steps` to `end`, and the pads on it. A loop is cut open where its two ways are
+/// equally long.
+fn branches_and_pads(
+    board: &PcbBoard,
+    net: &str,
+    graph: &NetGraph,
+    steps: &[(usize, usize)],
+    end: usize,
+) -> (Vec<Branch>, Vec<PathPad>) {
+    let on_path: Vec<usize> = steps.iter().map(|&(node, _)| node).chain([end]).collect();
+    let routes = graph.routes_from(&on_path);
+    let mut away: Vec<usize> =
+        (0..graph.nodes.len()).filter(|n| !on_path.contains(n) && routes.distance_m(*n).is_some()).collect();
+    away.sort_by(|&a, &b| routes.distance_m(a).partial_cmp(&routes.distance_m(b)).expect("distances are finite"));
+
+    let mut pads: Vec<(usize, &CopperShape)> = Vec::new();
+    for layer in &board.layers {
+        let of_net = |f: &&crate::CopperFeature| f.net.as_deref() == Some(net) && f.polarity == Polarity::Dark;
+        let features = layer.features.iter().filter(of_net).filter(|f| f.role == FeatureRole::Pad);
+        pads.extend(features.map(|f| (layer.stackup_row, &f.shape)));
+    }
+    let mut take_pads = |node: usize| {
+        let node = &graph.nodes[node];
+        let is_here = |(layer, shape): &(usize, &CopperShape)| *layer == node.layer && shape.contains_point(node.pos);
+        let (here, rest): (Vec<_>, Vec<_>) = pads.drain(..).partition(is_here);
+        pads = rest;
+        here.into_iter().map(|(_, shape)| shape.clone()).collect::<Vec<_>>()
+    };
+    let mut on_way: Vec<PathPad> = Vec::new();
+    for &node in &on_path {
+        let layer = graph.nodes[node].layer;
+        let here = take_pads(node).into_iter().filter(|shape| !is_around_a_hole(board, net, shape));
+        on_way.extend(here.map(|shape| PathPad { layer, shape }));
+    }
+    on_way.extend(teardrops(board, net, graph, steps));
+
+    let mut found: Vec<(usize, Branch)> = Vec::new();
+    // Of each node: its branch and piece
+    let mut place: HashMap<usize, (usize, usize)> = HashMap::new();
+    for node in away {
+        // Nodes in the same place as one of the path have no way of their own
+        let Some(&(from, edge)) = routes.steps_to(node).last() else { continue };
+        let edge = &graph.adj[from][edge];
+        let (branch, before) = match place.get(&from) {
+            Some(&(branch, piece)) => (branch, Some(piece)),
+            None => {
+                let index = found.iter().position(|(root, _)| *root == from).unwrap_or_else(|| {
+                    let root = &graph.nodes[from];
+                    found.push((from, Branch { at: root.pos, layer: root.layer, pieces: Vec::new() }));
+                    found.len() - 1
+                });
+                (index, None)
+            }
+        };
+        let pieces = &mut found[branch].1.pieces;
+        place.insert(node, (branch, pieces.len()));
+        pieces.push(BranchPiece {
+            from: before,
+            layer: graph.nodes[node].layer,
+            start: graph.nodes[from].pos,
+            end: graph.nodes[node].pos,
+            width_m: (edge.kind == EdgeKind::Trace).then_some(edge.width_m),
+            via: match edge.kind {
+                EdgeKind::Via { drill_idx } => Some(board.drills[drill_idx].clone()),
+                _ => None,
+            },
+            pads: take_pads(node),
+        });
+    }
+    (found.into_iter().map(|(_, branch)| branch).collect(), on_way)
 }
 
 fn ports_for_net(board: &PcbBoard, net: &str) -> (Option<Place>, Option<Place>) {

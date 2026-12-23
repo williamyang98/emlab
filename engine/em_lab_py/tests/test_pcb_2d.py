@@ -363,3 +363,28 @@ def test_supply_plane_as_ground_or_floating() -> None:
         for f, g in zip(floating.samples, grounded.samples, strict=True)
     ]
     assert min(ratios) > 0.999 and max(ratios) > 1.01
+
+
+def test_stubs_of_a_trace_can_be_left_out() -> None:
+    board = pcb_import.PcbBoard.from_gerber_dir(Path(__file__).parents[2] / "pcb_import/tests/fixtures/olimex_esp32_poe_m2/gerbers")
+    profiles = []
+    for branches in (True, False):
+        config = pcb_import.CrossSectionConfig(range_m=(12 * MM, 14 * MM), branches=branches)
+        assert config.branches is branches
+        profiles.append(pcb_import.TraceSetup.single_ended(board, "/TD+", config).profile())
+    pad = max(profiles[0].stubs, key=lambda stub: stub.capacitance_f)
+    assert pad.net == "/TD+" and pad.length_m == 0.0 and 50e-15 < pad.capacitance_f < 200e-15
+    assert profiles[1].stubs == []
+
+
+def test_trace_setup_is_simulated_as_it_is_profiled() -> None:
+    board = pcb_import.PcbBoard.demo_4layer_single_ended()
+    config = pcb_import.CrossSectionConfig(range_m=(7 * MM, 16 * MM), target_z0_ohms=60.0)
+    setup = pcb_import.TraceSetup.single_ended(board, "SIG1", config)
+    assert setup.port_ohms == 60.0 and setup.config.range_m == (7 * MM, 16 * MM)
+    profile = setup.profile()
+    assert any(caveat.startswith("Only 7") for caveat in profile.caveats)
+    simulated = setup.simulate(em_lab.gpu.GpuContext(), resolution_m=0.1 * MM)
+    difference = simulated.compare(profile)
+    assert len(difference.time_s) == len(difference.profile_ohms) > 10
+    assert difference.worst < 0.1

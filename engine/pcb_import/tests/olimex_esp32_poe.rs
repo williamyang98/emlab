@@ -186,7 +186,8 @@ fn the_supply_plane_can_be_taken_out_of_the_ground() {
     // On the bottom layer, next to the 3.3 V plane
     let (grounded, floating) = (solve("/RD+", None).unwrap(), solve("/RD+", ground_only()).unwrap());
     assert!(has_caveat(&grounded, "+3.3V counts as ground"), "{:?}", grounded.caveats);
-    assert!(has_caveat(&floating, "+3.3V doesn't count as ground"), "{:?}", floating.caveats);
+    let is_named = floating.caveats.iter().any(|c| c.contains("+3.3V") && c.contains("doesn't count as ground"));
+    assert!(is_named, "{:?}", floating.caveats);
     // Copper that carries no net charge adds less capacitance than grounded copper, never more
     let pairs: Vec<(f64, f64)> =
         grounded.samples.iter().zip(&floating.samples).map(|(g, f)| (g.primary_z_ohms(), f.primary_z_ohms())).collect();

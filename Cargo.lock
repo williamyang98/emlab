@@ -3349,6 +3349,7 @@ dependencies = [
  "electrostatic_2d_ui",
  "gpu_common",
  "pcb_stackup",
+ "pollster 1.0.3",
  "rf_math",
  "rfd",
  "serde",

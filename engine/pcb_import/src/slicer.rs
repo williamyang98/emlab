@@ -35,7 +35,8 @@ pub struct CrossSectionConfig {
     pub resolution_m: f64,
     /// Maximum graded cell size far from signal traces (metres).
     pub max_cell_m: f64,
-    /// Air padding above the top layer and below the bottom layer (metres).
+    /// Air padding above the top layer and below the bottom layer (metres). The field stops at its edge,
+    /// so a few times the height of the trace over its plane is needed, or the impedance reads too high.
     pub air_margin_m: f64,
     /// Longitudinal sampling step along each trace span (metres).
     pub sample_step_m: f64,
@@ -49,23 +50,31 @@ pub struct CrossSectionConfig {
     ///
     /// [`extract_trace_path`]: crate::extract_trace_path
     pub ends: Option<[String; 2]>,
+    /// Only this stretch, from where to where along the traces of the path (metres). Vias add nothing to
+    /// this distance. For a pair, it is measured along the first trace. `None` takes it all.
+    pub range_m: Option<[f64; 2]>,
     /// The nets that count as ground, for the cross-sections and as return vias. `None` takes those of
     /// [`PcbBoard::reference_nets`]. Other nets with a plane float, see [`ReferenceNets`].
     pub reference_nets: Option<Vec<String>>,
+    /// Counts branches as open stubs, and the pads on the way as capacitance. Without it, the profile is that
+    /// of the traces alone.
+    pub branches: bool,
 }
 
 impl Default for CrossSectionConfig {
     fn default() -> Self {
         Self {
-            half_width_m: 4.0e-3,
+            half_width_m: 6.0e-3,
             resolution_m: 0.025e-3,
             max_cell_m: 0.25e-3,
-            air_margin_m: 0.8e-3,
+            air_margin_m: 3.0e-3,
             sample_step_m: 0.5e-3,
             target_z0_ohms: None,
             f_max_hz: 20.0e9,
             ends: None,
+            range_m: None,
             reference_nets: None,
+            branches: true,
         }
     }
 }
@@ -151,13 +160,14 @@ pub fn build_cross_section_scene(
     let mut scene = ContinuousScene2d::new(CoordSystem2d::Cartesian);
     let mut stripe = 0usize;
 
-    // 1. Add all dielectric layers from PcbStackup across [-hw, +hw].
+    // 1. Add all dielectric layers from PcbStackup across [-hw, +hw], also beside the copper.
+    let filled_spans = board.stackup.filled_z_spans_from_bottom();
     for (idx, layer) in board.stackup.layers.iter().enumerate() {
         if let StackupLayerKind::Dielectric {
             epsilon_r, kind, ..
         } = &layer.kind
         {
-            let (z0, z1) = z_spans[idx];
+            let (z0, z1) = filled_spans[idx];
             if z1 - z0 <= 1e-12 {
                 continue;
             }
@@ -662,7 +672,9 @@ mod tests {
     /// Over a gap in the plane the return current runs far out. The default window has to hold it.
     #[test]
     fn default_window_and_mesh_are_converged() {
-        let board = PcbBoard::demo_4layer_single_ended();
+        let mut board = PcbBoard::demo_4layer_single_ended();
+        // High over the plane, where the field reaches further
+        board.stackup.set_layer_thickness_m(1, 0.48e-3);
         let solve = |x: f64, cfg: &CrossSectionConfig| {
             let nets = SignalNets::Single("SIG1");
             let solved = solve_cross_section(&board, 0.0, [x, 0.0], [0.0, 1.0], 0, nets, cfg, None);
@@ -670,13 +682,14 @@ mod tests {
         };
         let default = CrossSectionConfig::default();
         let fine = CrossSectionConfig {
-            half_width_m: 8.0e-3,
+            half_width_m: 12.0e-3,
+            air_margin_m: 12.0e-3,
             resolution_m: 0.5 * default.resolution_m,
             ..default.clone()
         };
-        for x in [1.5e-3, 4.0e-3] {
+        for (x, tolerance) in [(1.5e-3, 0.01), (4.0e-3, 0.015)] {
             let (z, z_fine) = (solve(x, &default), solve(x, &fine));
-            assert!((z / z_fine - 1.0).abs() < 0.01, "{z:.2} against {z_fine:.2} at x = {x}");
+            assert!((z / z_fine - 1.0).abs() < tolerance, "{z:.2} against {z_fine:.2} at x = {x}");
         }
     }
 }

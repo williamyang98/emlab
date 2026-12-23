@@ -15,10 +15,14 @@ pub mod geometry;
 pub mod gerber;
 pub mod highlight;
 mod net_graph;
+mod patches;
 pub mod path;
 pub mod profile;
 pub mod reference;
 pub mod slicer;
+pub mod stubs;
+pub mod trace_3d;
+pub mod trace_setup;
 pub mod triangulate;
 
 #[cfg(feature = "ui")]
@@ -36,7 +40,7 @@ pub use geometry::{CopperFeature, CopperShape, CutInterval, FeatureRole, Polarit
 pub use gerber::{GerberFileFunction, ParsedGerber, parse_gerber};
 pub use highlight::Highlight;
 pub use path::{
-    PathCoverage, TracePath, TracePathItem, TraceSpan, ViaJump, extract_path_between, extract_trace_path,
+    Branch, BranchPiece, PathCoverage, PathPad, TracePath, TracePathItem, TraceSpan, ViaJump, extract_path_between, extract_trace_path,
     net_pins,
 };
 pub use profile::{
@@ -49,6 +53,10 @@ pub use slicer::{
     SolvedSliceInspector, build_cross_section_scene, solve_cross_section,
     solve_slice_for_inspector,
 };
+
+pub use stubs::StubResult;
+pub use trace_3d::{Trace3dConfig, Trace3dResults, Trace3dScene, Trace3dSimulation, TdrDifference};
+pub use trace_setup::{PortLead, TracePort, TraceSetup};
 
 #[cfg(feature = "ui")]
 pub use page::PcbImportPage;
