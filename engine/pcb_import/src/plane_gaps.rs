@@ -45,10 +45,16 @@ pub struct PlaneGapResult {
     pub range_m: [f64; 2],
     /// Middle of the trace over it, on the board (metres).
     pub at: [f64; 2],
+    /// Impedance of a line as long as the gap with the same inductance and capacitance (ohms). A pulse sees less of
+    /// it, the shorter the gap is.
+    pub z0_ohms: f64,
     /// What the detour of the return current adds, compared with a plane without the gap (henries).
     pub inductance_h: f64,
     /// Ground vias near it that take part of the current past it on the next plane.
     pub ground_vias: usize,
+    /// Its area as squares: their middles on the board, and their size (metres).
+    pub cells: Vec<[f64; 2]>,
+    pub cell_m: f64,
 }
 
 /// Where a gap is, before it is solved.
@@ -61,8 +67,8 @@ pub(crate) struct PlaneGap {
     pub at: [f64; 2],
     pub across: [f64; 2],
     pub width_m: f64,
-    cells: Vec<[f64; 2]>,
-    side_m: f64,
+    pub cells: Vec<[f64; 2]>,
+    pub side_m: f64,
 }
 
 /// A solved gap: how the trace over it differs from a plain line.

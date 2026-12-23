@@ -43,6 +43,8 @@ How `engine/pcb_import/src/profile.rs`, `slicer.rs` and `path.rs` find the imped
   - The current needs time to the ends of the gap and back, so the gap is a line in series with the trace that is shorted at its ends, not just an inductor. Vias make it shorter.
   - It also loses energy into the board. A resistance beside it stands for that, of the wave impedance in the dielectric (180 Ω for FR-4). This is the only value that isn't derived: it was chosen because it helps for all six gaps that were simulated, and anything from 100 to 400 Ω gives much the same.
   - Only for single traces. The two of a pair return each other's current, and over six gaps the cuts alone were within 5 % of 3D, against 12 % with a detour.
+  - The samples are the cuts, without the detour. `PlaneGapResult::z0_ohms` is the impedance with it: that of a line as long as the gap with the same inductance and capacitance. `sections()`, `share_within` and the page use it over a gap, 138 Ω instead of 115 Ω in the demo. The bump in the TDR curve is lower than either, as a pulse is longer than the gap.
+  - The page draws the gap on its plane, in 2D and 3D. It is a section of its own in the list, however short: a cut is moved to its middle if none was over it. Clicking on it selects that section.
   - A gap that goes on for more than 6 mm beside the trace isn't solved, and a caveat says where it is.
   - The samples of the cuts don't have the detour. The TDR curve and the S-parameters do.
 - **A cut that can't be solved doesn't end the analysis.** The ones next to it stand for it, and a caveat says how many there were.

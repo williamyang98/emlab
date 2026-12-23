@@ -160,11 +160,21 @@ class PlaneGapResult:
     def at(self) -> tuple[float, float]:
         """Middle of the trace over it, on the board."""
     @property
+    def z0_ohms(self) -> float:
+        """Impedance of a line as long as the gap with the same inductance and capacitance. A pulse sees less of it,
+        the shorter the gap is."""
+    @property
     def inductance_h(self) -> float:
         """What the detour adds, compared with a plane without the gap."""
     @property
     def ground_vias(self) -> int:
         """Ground vias near it that take part of the current past it on the next plane."""
+    @property
+    def cells(self) -> list[tuple[float, float]]:
+        """Its area as squares: their middles on the board."""
+    @property
+    def cell_m(self) -> float:
+        """Size of the squares."""
 
 class StubResult:
     """A branch or a pad that loads the trace."""

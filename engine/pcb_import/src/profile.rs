@@ -201,6 +201,8 @@ pub struct TraceSection {
     pub z_min_ohms: f64,
     pub z_max_ohms: f64,
     pub part: SectionPart,
+    /// The one of [`TraceProfileResults::plane_gaps`] that it is over. Its impedance is that of the gap.
+    pub gap: Option<usize>,
 }
 
 /// What a [`TraceSection`] is made of.
@@ -246,6 +248,18 @@ impl TraceProfileResults {
             .collect()
     }
 
+    /// The gap in the plane that one of the samples is over.
+    pub fn gap_at(&self, sample: usize) -> Option<usize> {
+        let at_m = self.samples.get(sample)?.distance_m;
+        self.plane_gaps.iter().position(|gap| (gap.range_m[0]..gap.range_m[1]).contains(&at_m))
+    }
+
+    /// The impedance of the trace where one of the samples is (ohms). Over a gap in the plane it is higher than
+    /// that of the cross-section, see [`PlaneGapResult::z0_ohms`].
+    pub fn impedance_at(&self, sample: usize) -> f64 {
+        self.gap_at(sample).map_or_else(|| self.samples[sample].primary_z_ohms(), |gap| self.plane_gaps[gap].z0_ohms)
+    }
+
     /// The path from port 1 to port 2 in as few parts as describe it.
     pub fn sections(&self) -> Vec<TraceSection> {
         let mut out: Vec<TraceSection> = Vec::new();
@@ -254,8 +268,9 @@ impl TraceProfileResults {
             while let Some((v, via)) = vias.next_if(|(_, via)| via.distance_m <= s.distance_m) {
                 out.push(TraceSection::of_via(v, via));
             }
-            let z = s.primary_z_ohms();
+            let (z, gap) = (self.impedance_at(i), self.gap_at(i));
             if let Some(last) = out.last_mut()
+                && last.gap == gap
                 && let SectionPart::Trace(samples) = &mut last.part
                 && self.samples[samples.start].layer == s.layer
                 && last.z_max_ohms.max(z) <= last.z_min_ohms.min(z) * (1.0 + SECTION_TOLERANCE)
@@ -271,6 +286,7 @@ impl TraceProfileResults {
                     z_min_ohms: z,
                     z_max_ohms: z,
                     part: SectionPart::Trace(i..i + 1),
+                    gap,
                 });
             }
         }
@@ -282,8 +298,8 @@ impl TraceProfileResults {
     /// Both are fractions.
     pub fn share_within(&self, tolerance: f64) -> f64 {
         let target = self.target_z0_ohms;
-        let is_within = |s: &&SliceResult| (s.primary_z_ohms() / target - 1.0).abs() <= tolerance;
-        let within: f64 = self.samples.iter().filter(is_within).map(|s| s.length_m).sum();
+        let is_within = |i: &usize| (self.impedance_at(*i) / target - 1.0).abs() <= tolerance;
+        let within: f64 = (0..self.samples.len()).filter(is_within).map(|i| self.samples[i].length_m).sum();
         let total: f64 = self.samples.iter().map(|s| s.length_m).sum();
         within / total.max(f64::MIN_POSITIVE)
     }
@@ -297,6 +313,7 @@ impl TraceSection {
             z_min_ohms: via.core_z_ohms,
             z_max_ohms: via.core_z_ohms,
             part: SectionPart::Via(index),
+            gap: None,
         }
     }
 }
@@ -576,6 +593,9 @@ impl TraceAnalysis {
             return;
         }
         let (gaps, endless) = self.plane_gaps();
+        for gap in &gaps {
+            self.cut_over(gap.range_m);
+        }
         self.steps.extend(gaps.into_iter().map(|gap| Step::Gap(Box::new(gap))));
         self.caveats.extend(endless.iter().map(|[from, to]| {
             format!(
@@ -585,6 +605,28 @@ impl TraceAnalysis {
                 to * 1e3
             )
         }));
+    }
+
+    /// Moves the closest cut to the middle of `range_m`, if it has none. It then stands for the gap there, as
+    /// where the cross-section changes is searched for.
+    fn cut_over(&mut self, range_m: [f64; 2]) {
+        let middle_m = 0.5 * (range_m[0] + range_m[1]);
+        let mut closest: Option<(f64, &mut f64, f64)> = None;
+        for step in &mut self.steps {
+            let Step::Cut { run, along, run_start_m, length_m } = step else { continue };
+            let run_length_m = self.runs[*run].length_m();
+            let at_m = *run_start_m + *along * run_length_m;
+            if (range_m[0]..range_m[1]).contains(&at_m) {
+                return;
+            }
+            let apart_m = (at_m - middle_m).abs();
+            if apart_m <= 0.5 * *length_m && closest.as_ref().is_none_or(|(least_m, ..)| apart_m < *least_m) {
+                closest = Some((apart_m, along, (middle_m - *run_start_m) / run_length_m));
+            }
+        }
+        if let Some((_, along, middle)) = closest {
+            *along = middle;
+        }
     }
 
     fn add_stubs(&mut self) {
@@ -992,14 +1034,22 @@ impl TraceAnalysis {
         match plain {
             Ok(plain) => {
                 let (detour, ground_vias) = gap.solve(&self.board, &self.references, &self.paths[0]);
+                let plain_h_per_m = plain.primary_z_ohms() / plain.vp_m_s;
+                let length_m = gap.range_m[1] - gap.range_m[0];
+                // The cut over it. There is none if it is inside the antipad of a via
+                let over = self.samples.iter().find(|s| (gap.range_m[0]..gap.range_m[1]).contains(&s.distance_m));
+                let cut = over.unwrap_or(&plain);
+                let c_f_per_m = 1.0 / (cut.primary_z_ohms() * cut.vp_m_s);
                 let result = PlaneGapResult {
                     layer: gap.layer,
                     range_m: gap.range_m,
                     at: gap.at,
+                    z0_ohms: ((plain_h_per_m + detour.inductance_h / length_m) / c_f_per_m).sqrt(),
                     inductance_h: detour.inductance_h,
                     ground_vias,
+                    cells: gap.cells.clone(),
+                    cell_m: gap.side_m,
                 };
-                let plain_h_per_m = plain.primary_z_ohms() / plain.vp_m_s;
                 self.gaps.push(SolvedGap { result, detour, plain_h_per_m });
             }
             Err(why) => self.caveats.push(format!(
@@ -1016,6 +1066,9 @@ impl TraceAnalysis {
         let mut start_m = 0.0;
         for element in elements {
             let PathElement::Cut { sample, length_m } = element else {
+                if let PathElement::Via { length_m, .. } = &element {
+                    start_m += length_m;
+                }
                 out.push(element);
                 continue;
             };
@@ -1501,7 +1554,6 @@ mod tests {
     use super::*;
     use crate::geometry::CopperFeature;
 
-    /// A line of 20 mm with an open branch of 5 mm in its middle, and a pad on it, on the demo board.
     /// The gap of the demo is found, and the antipad of its via isn't one. If the gap goes right across the board,
     /// it says so.
     #[test]
@@ -1524,6 +1576,48 @@ mod tests {
         assert!(results.caveats.iter().any(|caveat| caveat.contains("from 3.0 to 5.0 mm")), "{:?}", results.caveats);
     }
 
+    /// A gap of 0.3 mm behind the via, shorter than the step between cuts, is found where it is, and is a section
+    /// of its own.
+    #[test]
+    fn a_short_gap_behind_a_via_is_in_its_place() {
+        let mut board = PcbBoard::demo_4layer_single_ended();
+        for layer in board.layers.iter_mut().filter(|layer| layer.stackup_row == 4) {
+            layer.features.push(CopperFeature::clear_rect([15.1e-3, 0.0], [15.4e-3, 4.0e-3]));
+        }
+        let mut analysis =
+            TraceAnalysis::single_ended(Arc::new(board), "SIG1", &CrossSectionConfig::default()).unwrap();
+        while !analysis.poll(|| ()).unwrap() {
+            std::thread::yield_now();
+        }
+        let gap = analysis.gaps.iter().find(|gap| gap.result.layer == 4).unwrap().result.clone();
+        let (elements, _) = analysis.place_stubs();
+        let mut start_m = 0.0;
+        let mut found = Vec::new();
+        for element in analysis.place_gaps(elements) {
+            let length_m = match element {
+                PathElement::Cut { length_m, .. } | PathElement::Via { length_m, .. } => length_m,
+                PathElement::OverGap { length_m, .. } => {
+                    found.push(start_m);
+                    length_m
+                }
+                PathElement::Stub { .. } | PathElement::Coupling { .. } => 0.0,
+            };
+            start_m += length_m;
+        }
+        assert!(found.iter().any(|&m| is_near(m, gap.range_m[0], 1e-6)), "{found:?} {gap:?}");
+
+        analysis.elements = Vec::new();
+        let results = analysis.finish().unwrap();
+        let over: Vec<TraceSection> = results.sections().into_iter().filter(|part| part.gap.is_some()).collect();
+        let [_, short] = &over[..] else { panic!("{over:?}") };
+        assert!(is_near(short.start_m, gap.range_m[0], 0.05e-3) && is_near(short.length_m, 0.3e-3, 0.1e-3), "{short:?}");
+        let SectionPart::Trace(samples) = &short.part else { panic!("{short:?}") };
+        // The detour comes on top of the cut
+        assert_eq!(short.z_max_ohms, gap.z0_ohms);
+        assert!(gap.z0_ohms > 1.1 * results.samples[samples.start].primary_z_ohms(), "{gap:?}");
+    }
+
+    /// A line of 20 mm with an open branch of 5 mm in its middle, and a pad on it, on the demo board.
     fn board_with_a_branch() -> PcbBoard {
         let mut board = PcbBoard::demo_4layer_single_ended();
         let y = -5.0e-3;
@@ -1655,8 +1749,11 @@ mod tests {
         assert!(is_near(sections[1].start_m, 3.0e-3, 0.05e-3), "{:?}", sections[1]);
         assert!(is_near(sections[1].end_m(), 5.0e-3, 0.05e-3), "{:?}", sections[1]);
         assert!(is_near(sections[0].z_max_ohms, 51.6, 1.0), "{:?}", sections[0]);
-        // Converges to 114.5 in a wide window
-        assert!(is_near(sections[1].z_max_ohms, 115.0, 1.5), "{:?}", sections[1]);
+        // The cuts over the gap converge to 114.5 in a wide window, and the way round it comes on top
+        assert_eq!(sections.iter().map(|s| s.gap).collect::<Vec<_>>(), [None, Some(0), None, None, None]);
+        let SectionPart::Trace(over) = &sections[1].part else { panic!("{:?}", sections[1]) };
+        assert!(is_near(res.samples[over.start].primary_z_ohms(), 115.0, 1.5), "{:?}", res.samples[over.start]);
+        assert!(is_near(sections[1].z_max_ohms, 138.0, 2.0), "{:?}", sections[1]);
         for pair in sections.windows(2) {
             assert!(is_near(pair[0].end_m(), pair[1].start_m, 1e-9), "{pair:?}");
         }

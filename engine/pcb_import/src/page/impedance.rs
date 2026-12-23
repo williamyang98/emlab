@@ -7,10 +7,13 @@ use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints, Polygon, VLine, unifo
 use electrostatic_2d_ui::Workbench2dData;
 use visualiser_ui::ui::{self, CalculateAction, Tone, icons};
 
-use super::{BOARD_MIN_WIDTH, InspectorLeftTab, PageSubTab, PcbImportPage, count, draw::BoardColors};
+use super::{
+    BOARD_MIN_WIDTH, InspectorLeftTab, PageSubTab, PcbImportPage, count, draw::BoardColors, overlay::GapShape,
+};
 use crate::{
     CrossSectionConfig, PcbBoard, SectionPart, SignalNets, SliceResult, TraceAnalysis,
-    TraceProfileResults, TraceSection, ViaJumpResult, reference::is_ground_name, solve_slice_for_inspector,
+    PlaneGapResult, TraceProfileResults, TraceSection, ViaJumpResult, reference::is_ground_name,
+    solve_slice_for_inspector,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +57,8 @@ pub(super) struct SolvedProfile {
     pub(super) board: Arc<PcbBoard>,
     pub(super) results: TraceProfileResults,
     pub(super) sections: Vec<TraceSection>,
+    /// For each of its gaps in a plane.
+    pub(super) gaps: Vec<GapShape>,
 }
 
 /// What a click on a plot or in the list selects.
@@ -145,8 +150,9 @@ impl PcbImportPage {
         match is_done.and_then(|()| running.analysis.finish()) {
             Ok(results) => {
                 let sections = results.sections();
+                let gaps = results.plane_gaps.iter().map(GapShape::new).collect();
                 let RunningProfile { inputs, board, .. } = running;
-                self.profiles.insert(SolvedProfile { inputs, board, results, sections });
+                self.profiles.insert(SolvedProfile { inputs, board, results, sections, gaps });
                 self.clear_selection();
             }
             Err(e) => self.profile_error = Some(e.to_string()),
@@ -246,6 +252,12 @@ impl PcbImportPage {
         ] {
             let is_clicked = ui::title_bar(ui, title, |ui| {
                 let is_clicked = ui.button("Full plots").clicked();
+                if tab == PlotTab::Impedance
+                    && self.solved().is_some_and(|solved| !solved.results.plane_gaps.is_empty())
+                {
+                    ui.colored_label(BoardColors::of_ui(ui).plane_gap, "Gap")
+                        .on_hover_text("With the way of the return current round a gap in the plane");
+                }
                 // There is no room for a legend in the plot. From the right.
                 for (i, line) in lines.into_iter().enumerate().rev() {
                     let color = ui::ViewportPalette::of_ui(ui).probe(i);
@@ -465,7 +477,13 @@ impl PcbImportPage {
                         let is_selected =
                             self.selected_via.is_none() && range.contains(&self.selected_slice_idx);
                         let middle = Picked::Slice((range.start + range.end) / 2);
-                        (is_selected, format!("{from:.2} – {to:.2} mm  {layer}"), middle)
+                        let what = match section.gap {
+                            Some(gap) => {
+                                format!("{from:.2} – {to:.2} mm  Gap in {}", layer_name(res.plane_gaps[gap].layer))
+                            }
+                            None => format!("{from:.2} – {to:.2} mm  {layer}"),
+                        };
+                        (is_selected, what, middle)
                     }
                     SectionPart::Via(i) => {
                         let via = &res.via_jumps[*i];
@@ -488,7 +506,8 @@ impl PcbImportPage {
                         inspect |= match to_pick {
                             Picked::Slice(_) => {
                                 let sample = &res.samples[self.selected_slice_idx];
-                                trace_details_ui(ui, section, sample)
+                                let gap = section.gap.map(|gap| &res.plane_gaps[gap]);
+                                trace_details_ui(ui, section, sample, gap)
                             }
                             Picked::Via(i) => via_details_ui(ui, &res.via_jumps[i]),
                         };
@@ -543,7 +562,7 @@ impl PcbImportPage {
                     self.full_plots = false;
                 }
                 if let Some(solved) = self.profiles.shown() {
-                    let zs = || solved.results.samples.iter().map(|s| s.primary_z_ohms());
+                    let zs = || (0..solved.results.samples.len()).map(|i| solved.results.impedance_at(i));
                     let z_min = zs().fold(f64::INFINITY, f64::min);
                     let z_max = zs().fold(f64::NEG_INFINITY, f64::max);
                     ui.weak(format!("Traces: {z_min:.1} to {z_max:.1} Ω"));
@@ -608,6 +627,7 @@ impl PcbImportPage {
                 let [line_color, tdr_color] =
                     [0, 1].map(|i| ui::ViewportPalette::of_ui(ui).probe(i));
 
+                let gap_color = BoardColors::of_ui(ui).plane_gap;
                 let selected_via = self.selected_via;
                 let plot = new_plot("pcb_import_impedance", "Distance along trace (mm)", "Impedance (Ω)")
                     .show(ui, |p| {
@@ -631,6 +651,15 @@ impl PcbImportPage {
                                     // Would fill the area between the steps
                                     .allow_band(false)
                                     .color(line_color)
+                                    .width(2.0),
+                            );
+                        }
+                        for gap in &res.plane_gaps {
+                            let [from, to] = gap.range_m.map(|m| m * 1e3);
+                            let points = vec![[from, gap.z0_ohms], [to, gap.z0_ohms]];
+                            p.line(
+                                Line::new("With the way round a plane gap", PlotPoints::from(points))
+                                    .color(gap_color)
                                     .width(2.0),
                             );
                         }
@@ -774,9 +803,21 @@ fn detail_row(ui: &mut egui::Ui, label: &str, value: String) {
 }
 
 /// The selected cross-section of a stretch of trace. Returns whether its fields should be shown.
-fn trace_details_ui(ui: &mut egui::Ui, section: &TraceSection, s: &SliceResult) -> bool {
+fn trace_details_ui(
+    ui: &mut egui::Ui,
+    section: &TraceSection,
+    s: &SliceResult,
+    gap: Option<&PlaneGapResult>,
+) -> bool {
+    if let Some(gap) = gap {
+        detail_row(ui, "Detour of the return", format!("+{:.2} nH", gap.inductance_h * 1e9));
+        detail_row(ui, "Ground vias beside it", gap.ground_vias.to_string());
+        ui.label("The impedance is that of a line with this inductance. A pulse sees less of it, the shorter the gap is.");
+        ui.add_space(4.0);
+    }
     detail_row(ui, "Cross-section at", format!("{:.2} mm", s.distance_m * 1e3));
-    detail_row(ui, "Impedance", format!("{:.1} Ω", s.primary_z_ohms()));
+    let what = if gap.is_some() { "Without the detour" } else { "Impedance" };
+    detail_row(ui, what, format!("{:.1} Ω", s.primary_z_ohms()));
     if section.z_max_ohms - section.z_min_ohms >= 0.1 {
         let range = format!("{:.1} to {:.1} Ω", section.z_min_ohms, section.z_max_ohms);
         detail_row(ui, "In this section", range);

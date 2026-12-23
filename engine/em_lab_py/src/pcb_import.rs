@@ -370,8 +370,11 @@ pub struct PyPlaneGapResult {
     pub layer: usize,
     pub range_m: (f64, f64),
     pub at: (f64, f64),
+    pub z0_ohms: f64,
     pub inductance_h: f64,
     pub ground_vias: usize,
+    pub cells: Vec<(f64, f64)>,
+    pub cell_m: f64,
 }
 
 impl From<PlaneGapResult> for PyPlaneGapResult {
@@ -380,8 +383,11 @@ impl From<PlaneGapResult> for PyPlaneGapResult {
             layer: gap.layer,
             range_m: gap.range_m.into(),
             at: gap.at.into(),
+            z0_ohms: gap.z0_ohms,
             inductance_h: gap.inductance_h,
             ground_vias: gap.ground_vias,
+            cells: gap.cells.into_iter().map(Into::into).collect(),
+            cell_m: gap.cell_m,
         }
     }
 }
@@ -390,8 +396,8 @@ impl From<PlaneGapResult> for PyPlaneGapResult {
 impl PyPlaneGapResult {
     fn __repr__(&self) -> String {
         format!(
-            "PlaneGapResult(layer={}, range_m=({}, {}), inductance_h={:e}, ground_vias={})",
-            self.layer, self.range_m.0, self.range_m.1, self.inductance_h, self.ground_vias
+            "PlaneGapResult(layer={}, range_m=({}, {}), z0_ohms={:.2}, inductance_h={:e}, ground_vias={})",
+            self.layer, self.range_m.0, self.range_m.1, self.z0_ohms, self.inductance_h, self.ground_vias
         )
     }
 }

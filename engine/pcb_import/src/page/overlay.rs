@@ -3,14 +3,16 @@
 //!
 //! @design(trace_impedance)
 
-use egui::{Color32, Painter, Pos2, Shape, Stroke};
+use std::collections::BTreeSet;
+
+use egui::{Color32, Mesh, Painter, Pos2, Shape, Stroke};
 
 use super::{
     PcbImportPage,
     draw::{BoardColors, around},
     impedance::{Picked, SolvedProfile},
 };
-use crate::{DrillHole, PcbBoard, ViaJumpResult, geometry::hypot2, preview3d::Volume};
+use crate::{DrillHole, PcbBoard, PlaneGapResult, ViaJumpResult, geometry::hypot2, preview3d::Volume};
 
 /// How far a via's region sticks out of the copper that it connects, so that its top can be seen (metres).
 const VOLUME_MARGIN_M: f64 = 0.03e-3;
@@ -104,6 +106,50 @@ fn is_among(points: &[Pos2], pos: Pos2) -> bool {
     widest < std::f32::consts::PI
 }
 
+/// How a gap in a plane is drawn.
+pub(super) struct GapShape {
+    /// Rectangles that fill it: lowest and highest corner (metres).
+    strips: Vec<[[f64; 2]; 2]>,
+    /// The lines around it.
+    edges: Vec<[[f64; 2]; 2]>,
+}
+
+impl GapShape {
+    pub(super) fn new(gap: &PlaneGapResult) -> Self {
+        let Some(&first) = gap.cells.first() else {
+            return Self { strips: Vec::new(), edges: Vec::new() };
+        };
+        let side = gap.cell_m;
+        let index = |p: &[f64; 2]| [0, 1].map(|i| ((p[i] - first[i]) / side).round() as i32);
+        // Its lowest corner
+        let corner = |c: [i32; 2]| [0, 1].map(|i| first[i] + (f64::from(c[i]) - 0.5) * side);
+        let cells: BTreeSet<[i32; 2]> = gap.cells.iter().map(index).collect();
+        let mut out = Self { strips: Vec::new(), edges: Vec::new() };
+        // Cells that go on along y, which the set is sorted by within each x
+        for &[x, y] in cells.iter().filter(|[x, y]| !cells.contains(&[*x, y - 1])) {
+            let end = (y..).find(|&y| !cells.contains(&[x, y])).unwrap_or(y);
+            out.strips.push([corner([x, y]), corner([x + 1, end])]);
+        }
+        // Edges between a cell and what isn't one, as long as they go on
+        for axis in 0..2 {
+            for side in [0, 1] {
+                let step = |c: [i32; 2], axis: usize, by: i32| {
+                    let mut c = c;
+                    c[axis] += by;
+                    c
+                };
+                let is_edge = |c: [i32; 2]| cells.contains(&c) && !cells.contains(&step(c, axis, 2 * side - 1));
+                for &c in cells.iter().filter(|&&c| is_edge(c) && !is_edge(step(c, 1 - axis, -1))) {
+                    let from = step(c, axis, side);
+                    let length = (1..).find(|&n| !is_edge(step(c, 1 - axis, n))).unwrap_or(1);
+                    out.edges.push([corner(from), corner(step(from, 1 - axis, length))]);
+                }
+            }
+        }
+        out
+    }
+}
+
 impl PcbImportPage {
     /// The regions of the vias for the 3D view.
     pub(super) fn via_volumes(&self, colors: &BoardColors) -> Vec<Volume> {
@@ -138,9 +184,37 @@ impl PcbImportPage {
         for (i, via) in solved.results.via_jumps.iter().enumerate() {
             self.draw_via(painter, colors, view, solved, via, self.selected_via == Some(i));
         }
+        self.draw_gaps(painter, colors, view, solved);
         self.draw_sections(painter, colors, view, solved);
         self.draw_selected_cut(painter, colors, view, solved);
         self.draw_impedance_labels(painter, colors, view, painter.clip_rect().shrink(4.0));
+    }
+
+    /// The gaps in the planes that the return current goes round, on their layers.
+    fn draw_gaps(&self, painter: &Painter, colors: &BoardColors, view: &BoardView<'_>, solved: &SolvedProfile) {
+        let selected = solved.results.gap_at(self.selected_slice_idx).filter(|_| self.selected_via.is_none());
+        for (i, (gap, shape)) in solved.results.plane_gaps.iter().zip(&solved.gaps).enumerate() {
+            let z = trace_z_m(solved, gap.layer);
+            let (fill, width) = if selected == Some(i) { (0.4, 3.0) } else { (0.18, 1.5) };
+            let fill = colors.plane_gap.gamma_multiply(fill);
+            // One mesh, since polygons have soft edges that would show between the strips
+            let mut mesh = Mesh::default();
+            for &[min, max] in &shape.strips {
+                let corners = [min, [max[0], min[1]], max, [min[0], max[1]]];
+                if let Some(points) = view.project_all(&corners, z) {
+                    let first = mesh.vertices.len() as u32;
+                    points.into_iter().for_each(|point| mesh.colored_vertex(point, fill));
+                    mesh.add_triangle(first, first + 1, first + 2);
+                    mesh.add_triangle(first, first + 2, first + 3);
+                }
+            }
+            painter.add(mesh);
+            for edge in &shape.edges {
+                if let Some(points) = view.project_all(edge, z) {
+                    painter.line_segment([points[0], points[1]], Stroke::new(width, colors.plane_gap));
+                }
+            }
+        }
     }
 
     fn draw_via(
@@ -237,8 +311,7 @@ impl PcbImportPage {
             let t = (ranges[i][1] - a.distance_m) / (b.distance_m - a.distance_m).max(1e-9);
             let t = t.clamp(0.0, 1.0);
             let edge = [0, 1].map(|k| a.pos[k] + t * (b.pos[k] - a.pos[k]));
-            for (from, to, z) in
-                [(a.pos, edge, a.primary_z_ohms()), (edge, b.pos, b.primary_z_ohms())]
+            for (from, to, z) in [(a.pos, edge, res.impedance_at(i)), (edge, b.pos, res.impedance_at(i + 1))]
             {
                 if let (Some(from), Some(to)) = (project(i, from), project(i, to)) {
                     painter.line_segment([from, to], Stroke::new(2.0, color(z)));
@@ -262,7 +335,7 @@ impl PcbImportPage {
             let Some(at) = (view.project)([s.pos[0], s.pos[1], trace_z_m(solved, s.layer)]) else {
                 continue;
             };
-            let color = colors.impedance(s.primary_z_ohms(), res.target_z0_ohms, 0.01 * self.tolerance_pct);
+            let color = colors.impedance(res.impedance_at(i), res.target_z0_ohms, 0.01 * self.tolerance_pct);
             painter.circle_filled(at, if is_selected { 5.0 } else { 3.0 }, color);
             if is_selected {
                 painter.circle_stroke(at, 7.0, Stroke::new(1.5, colors.text));
@@ -347,7 +420,21 @@ fn pick(solved: &SolvedProfile, view: &BoardView<'_>, pos: Pos2) -> Option<(Pick
         })
     };
     let via = || solved.results.via_jumps.iter().position(is_on_via).map(|i| (Picked::Via(i), ON_DOT));
-    dot_within(ON_DOT).or_else(via).or_else(|| dot_within(NEAR_DOT))
+    // A gap is selected by a cross-section over it
+    let gap = || {
+        let mut gaps = solved.results.plane_gaps.iter().zip(&solved.gaps).enumerate();
+        let (index, _) = gaps.find(|(_, (gap, shape))| {
+            let z = trace_z_m(solved, gap.layer);
+            shape.strips.iter().any(|&[min, max]| {
+                let corners = [min, [max[0], min[1]], max, [min[0], max[1]]];
+                view.project_all(&corners, z).is_some_and(|points| is_among(&points, pos))
+            })
+        })?;
+        let over: Vec<usize> =
+            (0..solved.results.samples.len()).filter(|&i| solved.results.gap_at(i) == Some(index)).collect();
+        over.get(over.len() / 2).map(|&i| (Picked::Slice(i), ON_DOT))
+    };
+    dot_within(ON_DOT).or_else(via).or_else(|| dot_within(NEAR_DOT)).or_else(gap)
 }
 
 #[cfg(test)]
@@ -361,6 +448,49 @@ mod tests {
         assert!(is_among(&square, Pos2::new(1.5, 0.5)));
         assert!(!is_among(&square, Pos2::new(3.0, 1.0)));
         assert!(!is_among(&[], Pos2::ZERO));
+    }
+
+    /// An L of three squares has two strips and six edges.
+    #[test]
+    fn a_gap_is_drawn_with_as_few_lines_as_it_has() {
+        let gap = PlaneGapResult {
+            layer: 2,
+            range_m: [0.0, 1.0],
+            at: [0.0; 2],
+            z0_ohms: 100.0,
+            inductance_h: 1.0e-9,
+            ground_vias: 0,
+            cells: vec![[0.5, 0.5], [0.5, 1.5], [1.5, 0.5]],
+            cell_m: 1.0,
+        };
+        let shape = GapShape::new(&gap);
+        assert_eq!(shape.strips, [[[0.0, 0.0], [1.0, 2.0]], [[1.0, 0.0], [2.0, 1.0]]]);
+        assert_eq!(shape.edges.len(), 6, "{:?}", shape.edges);
+        let around: f64 = shape.edges.iter().map(|[a, b]| hypot2(b[0] - a[0], b[1] - a[1])).sum();
+        assert!((around - 8.0).abs() < 1e-9);
+    }
+
+    /// Beside the trace, a click in the gap still selects it. On the board next to it, it selects nothing.
+    #[test]
+    fn a_click_in_a_gap_selects_a_cut_over_it() {
+        let board = std::sync::Arc::new(PcbBoard::demo_4layer_single_ended());
+        let config = CrossSectionConfig::default();
+        let results = analyze_trace_single_ended(&board, "SIG1", &config).unwrap();
+        let solved = SolvedProfile {
+            inputs: crate::page::impedance::ProfileInputs { nets: vec!["SIG1".into()], config },
+            board,
+            sections: results.sections(),
+            gaps: results.plane_gaps.iter().map(GapShape::new).collect(),
+            results,
+        };
+        let pixels_per_m = 100.0e3;
+        let project = |[x, y, _]: [f64; 3]| Some(Pos2::new((x * pixels_per_m) as f32, (y * pixels_per_m) as f32));
+        let view = BoardView { project: &project, pixels_per_m, is_3d: false };
+        let [x, y] = solved.results.plane_gaps[0].at;
+        let click = |dx: f64| pick(&solved, &view, project([x + dx, y + 1.5e-3, 0.0]).unwrap());
+        let Some((Picked::Slice(i), _)) = click(0.0) else { panic!("nothing is selected") };
+        assert_eq!(solved.results.gap_at(i), Some(0));
+        assert!(click(-2.0e-3).is_none());
     }
 
     /// The stub is what the drill leaves beyond the traces, and a backdrill takes it away.

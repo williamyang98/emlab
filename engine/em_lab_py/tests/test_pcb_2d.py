@@ -373,6 +373,9 @@ def test_a_plane_gap_adds_inductance() -> None:
     # Counted from the start of the range
     assert gap.range_m == pytest.approx((2.7 * MM, 4.7 * MM), abs=0.05 * MM)
     assert gap.inductance_h == pytest.approx(1.27e-9, rel=0.03)
+    # The cuts over it have 115 ohms
+    assert gap.z0_ohms == pytest.approx(138, abs=2)
+    assert len(gap.cells) * gap.cell_m**2 == pytest.approx(8 * MM**2, rel=0.1)
 
 
 def test_stubs_of_a_trace_can_be_left_out() -> None:
