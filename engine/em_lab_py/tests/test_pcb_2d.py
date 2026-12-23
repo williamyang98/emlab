@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 import em_lab
-from em_lab import profiler, transmission_line_2d, via_25d
+from em_lab import pcb_import, profiler, transmission_line_2d, via_25d
 from em_lab.electrostatic_2d import Material2d, Shape2d
 from em_lab.pcb_stackup import COPPER_OZ_M, DIELECTRIC_EPSILON_R, PcbStackup, StackupLayer
 from em_lab.rf_math import (
@@ -327,3 +327,22 @@ def test_via_25d_accepts_via_3d_config_and_optimises() -> None:
     best_cfg, best_res = via_25d.optimise(cfg, target_ohms=50.0, max_runs=5)
     assert best_cfg.via.port_ohms == pytest.approx(50.0)
     assert len(best_res.freqs_hz) > 10
+
+
+# em_lab.pcb_import ---------------------------------------------------------------------------
+
+
+def test_trace_between_chosen_pins() -> None:
+    fixture = Path(__file__).parents[2] / "pcb_import/tests/fixtures/olimex_esp32_poe_m2/gerbers"
+    board = pcb_import.PcbBoard.from_gerber_dir(fixture)
+    assert sorted(board.net_pins("/RD+")) == ["LAN_CON1.3", "R11.2", "TVS1.1", "TVS3.1", "U4.31"]
+
+    config = pcb_import.CrossSectionConfig(ends=("U4", "LAN_CON1"), sample_step_m=5 * MM)
+    assert config.ends == ("U4", "LAN_CON1")
+    result = pcb_import.analyze_trace(board, "/RD+", config)
+    (coverage,) = result.coverage
+    assert coverage.ends == ("U4.31", "LAN_CON1.3")
+    assert coverage.unconnected_pins == [] and 1 * MM < coverage.branch_length_m < 2 * MM
+    assert result.total_length_m == pytest.approx(12 * MM, rel=0.05)
+    with pytest.raises(ValueError, match="no pin"):
+        pcb_import.analyze_trace(board, "/RD+", config.replace(ends=("U4", "U1")))

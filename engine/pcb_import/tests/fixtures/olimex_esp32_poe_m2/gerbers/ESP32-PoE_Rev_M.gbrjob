@@ -1,0 +1,72 @@
+{
+  "Header": {
+    "Comment": "Written for pcb_import's tests, not published by Olimex: see README.md"
+  },
+  "GeneralSpecs": {
+    "ProjectId": {
+      "Name": "ESP32-PoE_Rev_M2"
+    },
+    "LayerNumber": 4,
+    "BoardThickness": 1.6
+  },
+  "MaterialStackup": [
+    {
+      "Type": "SolderMask",
+      "Thickness": 0.01,
+      "Material": "Soldermask",
+      "DielectricConstant": "3.5",
+      "Name": "Top Solder Mask"
+    },
+    {
+      "Type": "Copper",
+      "Thickness": 0.035,
+      "Name": "F.Cu"
+    },
+    {
+      "Type": "Dielectric",
+      "Thickness": 0.48,
+      "Material": "FR4",
+      "DielectricConstant": "4.5",
+      "LossTangent": "0.02",
+      "Name": "F.Cu/In1.Cu"
+    },
+    {
+      "Type": "Copper",
+      "Thickness": 0.035,
+      "Name": "In1.Cu"
+    },
+    {
+      "Type": "Dielectric",
+      "Thickness": 0.48,
+      "Material": "FR4",
+      "DielectricConstant": "4.5",
+      "LossTangent": "0.02",
+      "Name": "In1.Cu/In2.Cu"
+    },
+    {
+      "Type": "Copper",
+      "Thickness": 0.035,
+      "Name": "In2.Cu"
+    },
+    {
+      "Type": "Dielectric",
+      "Thickness": 0.48,
+      "Material": "FR4",
+      "DielectricConstant": "4.5",
+      "LossTangent": "0.02",
+      "Name": "In2.Cu/B.Cu"
+    },
+    {
+      "Type": "Copper",
+      "Thickness": 0.035,
+      "Name": "B.Cu"
+    },
+    {
+      "Type": "SolderMask",
+      "Thickness": 0.01,
+      "Material": "Soldermask",
+      "DielectricConstant": "3.5",
+      "Name": "Bottom Solder Mask"
+    }
+  ]
+}

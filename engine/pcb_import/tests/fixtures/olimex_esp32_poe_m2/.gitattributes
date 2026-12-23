@@ -1,0 +1,4 @@
+# Byte for byte as published
+gerbers/*.gbr -text
+gerbers/*.drl -text
+LICENSE -text
