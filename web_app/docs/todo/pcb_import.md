@@ -23,10 +23,10 @@ along a trace. How that works is in [Trace Impedance](../design/trace_impedance)
 - **Decide where more analyses go.** The page has four tabs, and two of them, Impedance and 2D Cross-Section, are one
   tool. That is fine for now. The [style guide](../guide/egui_style_guide) allows no third row of navigation, so there
   are two ways to grow:
-  - Views of the same trace go in the strip above the full plots, next to Impedance & TDR and S-Parameters.
+  - Views of the same trace go in the strip above the plots, next to Impedance & TDR and S-Parameters.
   - Questions about the whole board go in one new "Analysis" tab, with a list of the analyses at the left.
 
-  Where: `PcbImportPage::ui` in `page/mod.rs`, and `full_plots_ui` in `page/impedance.rs`. Do this with the
+  Where: `PcbImportPage::ui` in `page/mod.rs`, and `plots_ui` in `page/plots.rs`. Do this with the
   first analysis below that doesn't fit next to the plots. Done when that one is in and the view bar has at most five tabs.
 - **Show the cross-section beside the board.** Moving along the trace and looking at the field means switching tabs.
   Where: `impedance_tab_ui` and `slice_inspector_ui`. Done when a click on the trace updates a small field view on the

@@ -14,6 +14,7 @@ mod labels;
 mod layers;
 mod load;
 mod overlay;
+mod plots;
 mod results;
 mod search;
 
@@ -32,7 +33,8 @@ use crate::{
     triangulate::triangulate_ring,
 };
 use canvas::HoveredItem;
-use impedance::{PlotTab, RunningProfile, TraceMode};
+use impedance::{RunningProfile, TraceMode};
+use plots::PlotTab;
 use results::Profiles;
 use search::BoardSearch;
 
@@ -162,8 +164,6 @@ pub struct PcbImportPage {
     selected_via: Option<usize>,
     /// Scrolls the list to what was selected on the board or in a plot.
     reveal_selection: bool,
-    /// Shows the plots below the board, instead of small ones beside it.
-    full_plots: bool,
     inspected_slice: Option<(usize, SolvedSliceInspector)>,
     viewport: Viewport2d,
 
@@ -258,7 +258,6 @@ impl PcbImportPage {
             selected_slice_idx: 0,
             selected_via: None,
             reveal_selection: false,
-            full_plots: false,
             inspected_slice: None,
             viewport: Viewport2d::default(),
             view_center: [0.0, 0.0],

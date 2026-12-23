@@ -226,9 +226,8 @@ The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
 - **The details of a selected row can open in the row itself**, if each row has only a few. They are then next to
   the click, and the column needs no panel for them. Scroll to the row when it is selected somewhere else, such as
   on the board (`impedance.rs` in `engine/pcb_import/src/page`).
-- **Small plots beside, full plots below**: `Full plots` in the title bar of a small plot opens a
-  `ui::Split::bottom` under the viewport, so that a click in the plot still shows its place there. The small plots
-  go away meanwhile.
+- **Plots go below what they are about**, in a `ui::Split::bottom` under the viewport with `ui::page_tabs_sides` on
+  top, so that a click in a plot shows its place in the viewport. Don't also put small copies in a column.
 - **An action that applies several panels** goes in a `ui::pinned_panel` below them, so that it is in view
   whichever was changed.
 
@@ -238,7 +237,7 @@ The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
 | --- | --- | --- |
 | Designer | What it is made of (left), its parameters (main), results and `Calculate` (right) | Calculators of lines and vias |
 | Canvas | Layers (left), viewport (main), inspector (right) | Workbenches and board views |
-| Board analysis | Layers (left), board (main), what to calculate, results and small plots (right) | Impedance along an imported trace |
+| Board analysis | Layers (left), board (main), what to calculate and results (right), plots (below the board) | Impedance along an imported trace |
 | Report | One `panel_stack` | Searches and metrics |
 
 **Why title bars.** Three other looks were tried, and should not come back:
