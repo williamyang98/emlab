@@ -12,6 +12,8 @@ use cgmath::{Deg, InnerSpace, Matrix4, Point3, Vector3, perspective};
 use egui::{Color32, FontId, Pos2, Rect, Response, Stroke, Ui};
 use gpu_common::memory::TrackedDevice as _;
 
+use crate::ui::ViewportPalette;
+
 /// Offscreen colour format used by [`MsaaOffscreenTarget`].
 pub const MSAA_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Offscreen depth format used by [`MsaaOffscreenTarget`].
@@ -71,18 +73,11 @@ pub fn draw_axis_triad(
     let center = Pos2::new(rect.right() - triad_r - 14.0, rect.top() + triad_r + 14.0);
     let painter = ui.painter_at(rect);
 
-    let bg = if ui.visuals().dark_mode {
-        Color32::from_rgba_unmultiplied(18, 22, 28, 150)
-    } else {
-        Color32::from_rgba_unmultiplied(245, 247, 250, 175)
-    };
-    let border = if ui.visuals().dark_mode {
-        Color32::from_rgba_unmultiplied(90, 100, 115, 110)
-    } else {
-        Color32::from_rgba_unmultiplied(140, 150, 165, 120)
-    };
-    painter.circle_filled(center, disk_r, bg);
-    painter.circle_stroke(center, disk_r, Stroke::new(1.0, border));
+    let pal = ViewportPalette::of_ui(ui);
+    // The negative half of an axis stands back
+    let faint = |color: Color32| color.lerp_to_gamma(pal.canvas(), 0.35);
+    painter.circle_filled(center, disk_r, pal.plate);
+    painter.circle_stroke(center, disk_r, Stroke::new(1.0, pal.plate_border));
 
     struct AxisSpec {
         axis: TriadAxis,
@@ -97,42 +92,42 @@ pub fn draw_axis_triad(
             axis: TriadAxis::PosX,
             dir: Vector3::unit_x(),
             label: "X",
-            color: Color32::from_rgb(235, 85, 80),
+            color: pal.axis_x,
             positive: true,
         },
         AxisSpec {
             axis: TriadAxis::NegX,
             dir: -Vector3::unit_x(),
             label: "-X",
-            color: Color32::from_rgb(165, 65, 62),
+            color: faint(pal.axis_x),
             positive: false,
         },
         AxisSpec {
             axis: TriadAxis::PosY,
             dir: Vector3::unit_y(),
             label: "Y",
-            color: Color32::from_rgb(80, 200, 105),
+            color: pal.axis_y,
             positive: true,
         },
         AxisSpec {
             axis: TriadAxis::NegY,
             dir: -Vector3::unit_y(),
             label: "-Y",
-            color: Color32::from_rgb(60, 135, 78),
+            color: faint(pal.axis_y),
             positive: false,
         },
         AxisSpec {
             axis: TriadAxis::PosZ,
             dir: Vector3::unit_z(),
             label: "Z",
-            color: Color32::from_rgb(85, 155, 245),
+            color: pal.axis_z,
             positive: true,
         },
         AxisSpec {
             axis: TriadAxis::NegZ,
             dir: -Vector3::unit_z(),
             label: "-Z",
-            color: Color32::from_rgb(62, 105, 165),
+            color: faint(pal.axis_z),
             positive: false,
         },
     ];

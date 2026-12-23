@@ -86,15 +86,16 @@ fn theory_ohms() -> f64 {
 }
 
 /// One colour per mesh, stable across the table and both charts.
-fn mesh_color(spec: &TerminatedLineSpec) -> Color32 {
+fn mesh_color(dark_mode: bool, spec: &TerminatedLineSpec) -> Color32 {
     let r = spec.resolution_m / TerminatedLineSpec::SCENARIOS_RESOLUTION_M;
-    match spec.mesh {
-        LineMeshKind::Graded if r < 0.75 => Color32::from_rgb(80, 200, 120),
-        LineMeshKind::Graded if r > 1.5 => Color32::from_rgb(240, 150, 60),
-        LineMeshKind::Graded => Color32::from_rgb(90, 160, 255),
-        LineMeshKind::Aggressive => Color32::from_rgb(190, 120, 240),
-        LineMeshKind::Uniform => Color32::from_rgb(230, 100, 150),
-    }
+    let index = match spec.mesh {
+        LineMeshKind::Graded if r < 0.75 => 2,
+        LineMeshKind::Graded if r > 1.5 => 1,
+        LineMeshKind::Graded => 0,
+        LineMeshKind::Aggressive => 3,
+        LineMeshKind::Uniform => 5,
+    };
+    ui::series(index, dark_mode)
 }
 
 /// Pass or fail colour of a check against its tolerance.
@@ -181,7 +182,7 @@ pub fn render_table(
                     row.set_selected(r.id == selected);
                     row.col(|ui| {
                         let text = RichText::new(format!("■ {}", r.spec.label()))
-                            .color(mesh_color(&r.spec));
+                            .color(mesh_color(ui.visuals().dark_mode, &r.spec));
                         if ui
                             .selectable_label(r.id == selected, text)
                             .on_hover_text(r.id.label())
@@ -346,6 +347,7 @@ pub fn render_cell_size_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
     let extrapolated = extrapolated_z0(&points);
 
     let theory_col = theory_color(ui);
+    let dark_mode = ui.visuals().dark_mode;
     Plot::new("mesh_comparison:cell_size")
         .grid_color(ui::Palette::of_ui(ui).plot_axis)
         .legend(Legend::default())
@@ -364,7 +366,7 @@ pub fn render_cell_size_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
             if sweep.len() >= 2 {
                 plot.line(
                     Line::new("Graded sweep", PlotPoints::from(sweep.clone()))
-                        .color(mesh_color(&TerminatedLineSpec::scenarios_mesh()))
+                        .color(mesh_color(dark_mode, &TerminatedLineSpec::scenarios_mesh()))
                         .width(1.5),
                 );
             }
@@ -396,7 +398,7 @@ pub fn render_cell_size_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
                         r.spec.label(),
                         PlotPoints::from(vec![[r.spec.resolution_m * 1e3, z]]),
                     )
-                    .color(mesh_color(&r.spec))
+                    .color(mesh_color(dark_mode, &r.spec))
                     .shape(shape)
                     .radius(radius)
                     .filled(filled),
@@ -409,6 +411,7 @@ pub fn render_cell_size_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
 pub fn render_spectrum_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
     let theory = theory_ohms();
     let theory_col = theory_color(ui);
+    let dark_mode = ui.visuals().dark_mode;
     Plot::new("mesh_comparison:spectrum")
         .grid_color(ui::Palette::of_ui(ui).plot_axis)
         .legend(Legend::default())
@@ -424,7 +427,7 @@ pub fn render_spectrum_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
             );
             for r in rows {
                 let Some(p) = r.point else { continue };
-                let color = mesh_color(&r.spec);
+                let color = mesh_color(dark_mode, &r.spec);
                 // The measured band has holes where the planes see the same voltage; draw each
                 // stretch on its own so the holes stay visible.
                 for segment in contiguous(&p.z0_curve) {
@@ -481,7 +484,7 @@ mod tests {
             .iter()
             .map(|&id| {
                 assert!(id.default_config().downcast_ref::<MeshConvergence>().is_some());
-                mesh_color(&MeshRow::new(id, &state, None).spec)
+                mesh_color(true, &MeshRow::new(id, &state, None).spec)
             })
             .collect();
         for (i, a) in colors.iter().enumerate() {

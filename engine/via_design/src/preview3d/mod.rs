@@ -29,7 +29,7 @@ use egui::{
     Align, Align2, Color32, FontId, Layout, Pos2, Rect, Sense, Shape, Stroke, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 use pcb_stackup::{LengthUnit, PcbTheme};
-use visualiser_ui::ui::{icon_text, icons};
+use visualiser_ui::ui::{checkbox, icon_text, icons, slider, toolbar_group};
 
 use crate::{
     BoardSide, FeedEnd, ViaConfig,
@@ -852,12 +852,15 @@ impl Via3dPreview {
             .on_hover_text("View settings");
         egui::Popup::menu(&settings).show(|ui| {
             ui.set_min_width(190.0);
-            ui.add(egui::Slider::new(&mut self.settings.dielectric_opacity, 0.0..=1.0).text("Dielectric"));
-            ui.checkbox(&mut self.settings.see_through_copper, "See-through planes");
-            ui.checkbox(&mut self.settings.labels, "Labels");
-            ui.checkbox(&mut self.settings.dimensions, "Dimensions");
+            ui.horizontal(|ui| {
+                ui.add(slider(&mut self.settings.dielectric_opacity, 0.0..=1.0));
+                ui.label("Dielectric");
+            });
+            checkbox(ui, &mut self.settings.see_through_copper, "See-through planes");
+            checkbox(ui, &mut self.settings.labels, "Labels");
+            checkbox(ui, &mut self.settings.dimensions, "Dimensions");
             ui.add_enabled_ui(self.settings.dimensions, |ui| {
-                ui.checkbox(&mut self.settings.numeric, "Dimensions as lengths");
+                checkbox(ui, &mut self.settings.numeric, "Dimensions as lengths");
             });
         });
     }
@@ -897,21 +900,16 @@ fn ring_tops(config: &ViaConfig, preview: &ViaPreview) -> Vec<(Vector3<f64>, f64
 /// Buttons side by side in one frame, the `current` one selected. Returns the one clicked.
 fn button_group<T: Copy + PartialEq>(ui: &mut Ui, items: &[(T, &str)], current: Option<T>) -> Option<T> {
     let mut picked = None;
-    let visuals = ui.visuals();
-    egui::Frame::new()
-        .fill(visuals.extreme_bg_color.gamma_multiply(0.9))
-        .stroke(visuals.widgets.noninteractive.bg_stroke)
-        .corner_radius(6.0)
-        .inner_margin(2.0)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 1.0;
-            ui.spacing_mut().button_padding = vec2(4.0, 2.0);
-            for &(value, label) in items {
-                if ui.selectable_label(current == Some(value), label).clicked() {
-                    picked = Some(value);
-                }
+    toolbar_group(ui, |ui| {
+        // Narrower than usual, to fit above the preview
+        ui.spacing_mut().button_padding = vec2(4.0, 2.0);
+        ui.spacing_mut().item_spacing.x = 1.0;
+        for &(value, label) in items {
+            if ui.selectable_label(current == Some(value), label).clicked() {
+                picked = Some(value);
             }
-        });
+        }
+    });
     picked
 }
 fn ndc_to_screen(rect: Rect, clip: Vector4<f32>) -> Pos2 {
@@ -1030,7 +1028,7 @@ impl<'a> Annotator<'a> {
                 Annotation::Port { number } => (format!("P{number}"), v.strong_text_color(), Align2::CENTER_BOTTOM),
                 Annotation::Stub { length_m, quarter_wave_hz, .. } => (
                     format!("stub {} · λ/4 {:.0} GHz", unit.format(*length_m), quarter_wave_hz / 1e9),
-                    Color32::from_rgb(232, 96, 80),
+                    v.error_fg_color,
                     Align2::LEFT_CENTER,
                 ),
                 Annotation::Backdrill { side } => (

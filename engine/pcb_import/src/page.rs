@@ -1860,6 +1860,7 @@ impl PcbImportPage {
             }
 
             // Projected 3D pad labels (`J1:2`, `J2:3`, ...) & floating hover tag
+            let colors = BoardColors::of_ui(ui);
             let painter = ui.painter_at(frame.rect);
             let z_spans = self.board.stackup.z_spans_from_bottom();
             if self.show_pad_labels {
@@ -1881,8 +1882,8 @@ impl PcbImportPage {
                                     &painter,
                                     sp,
                                     &format!("{r}:{p}"),
-                                    Color32::from_rgba_unmultiplied(15, 20, 26, 185),
-                                    Color32::WHITE,
+                                    colors.plate,
+                                    colors.text,
                                 );
                             }
                         }
@@ -1896,8 +1897,8 @@ impl PcbImportPage {
                     &painter,
                     Pos2::new(hpos.x + 12.0, hpos.y - 14.0),
                     &tag,
-                    Color32::from_rgba_unmultiplied(24, 30, 38, 225),
-                    Color32::from_rgb(255, 230, 110),
+                    colors.plate,
+                    colors.hover,
                 );
             }
             return;
@@ -1950,34 +1951,27 @@ impl PcbImportPage {
             .and_then(|bp| self.hit_test(bp, 8.0 / self.view_scale));
 
         let painter = ui.painter_at(rect);
-        let bg = if ui.visuals().dark_mode {
-            Color32::from_rgb(18, 22, 26)
-        } else {
-            Color32::from_rgb(242, 244, 247)
-        };
-        painter.rect_filled(rect, 4.0, bg);
+        let colors = BoardColors::of_ui(ui);
+        painter.rect_filled(rect, 0.0, colors.canvas);
 
         // 1. Board outline (`Edge.Cuts`) + dimension labels
         if self.show_outline && self.board.outline.len() >= 3 {
             let pts: Vec<Pos2> = self.board.outline.iter().map(|&p| to_screen(p)).collect();
-            let fill = if ui.visuals().dark_mode {
-                Color32::from_rgb(26, 39, 30)
-            } else {
-                Color32::from_rgb(228, 238, 229)
-            };
-            painter.add(egui::Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
+            painter.add(egui::Shape::convex_polygon(pts.clone(), colors.substrate, Stroke::NONE));
             painter.add(egui::Shape::closed_line(
                 pts,
-                Stroke::new(1.5, Color32::from_rgb(215, 188, 62)),
+                Stroke::new(1.5, colors.edge),
             ));
-            if let Some((bmin, bmax)) = self.board.bounds_m() {
+            // The size of the crop goes in the same place
+            let has_crop_label = self.crop_mode && !show_solver_overlay;
+            if !has_crop_label && let Some((bmin, bmax)) = self.board.bounds_m() {
                 let top_mid = to_screen([0.5 * (bmin[0] + bmax[0]), bmax[1]]);
                 painter.text(
                     Pos2::new(top_mid.x, top_mid.y - 10.0),
                     egui::Align2::CENTER_BOTTOM,
                     format!("{:.2} mm", (bmax[0] - bmin[0]) * 1e3),
                     egui::FontId::proportional(11.0),
-                    Color32::from_rgb(215, 188, 62),
+                    colors.edge,
                 );
             }
         }
@@ -2020,10 +2014,10 @@ impl PcbImportPage {
                     220
                 };
                 let col = match feat.polarity {
-                    Polarity::Clear => bg,
-                    Polarity::Dark if is_hovered => Color32::from_rgb(255, 255, 120),
-                    Polarity::Dark if is_highlighted => Color32::from_rgba_unmultiplied(255, 215, 65, alpha),
-                    Polarity::Dark => Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), alpha),
+                    Polarity::Clear => colors.canvas,
+                    Polarity::Dark if is_hovered => ui::with_alpha(colors.hover, alpha),
+                    Polarity::Dark if is_highlighted => ui::with_alpha(colors.highlight, alpha),
+                    Polarity::Dark => ui::with_alpha(base, alpha),
                 };
                 let cached_poly = self
                     .poly_cache
@@ -2076,16 +2070,16 @@ impl PcbImportPage {
                 .is_some_and(|hn| d.net.as_deref() == Some(hn));
             let is_hov = matches!(self.hovered_item, Some(HoveredItem::Drill(i)) if i == d_idx);
             let ring_col = if is_hov {
-                Color32::WHITE
+                colors.hover
             } else if is_hl {
-                Color32::from_rgb(255, 225, 80)
+                colors.via_highlight
             } else if d.plated {
-                Color32::from_rgb(235, 195, 75)
+                colors.via
             } else {
-                Color32::from_rgb(165, 165, 175)
+                colors.text_muted
             };
             painter.circle_filled(c, r_px + 1.4, ring_col);
-            painter.circle_filled(c, (r_px * 0.65).max(1.0), bg);
+            painter.circle_filled(c, (r_px * 0.65).max(1.0), colors.canvas);
         }
 
         // 4. Optional solver overlay (only on Impedance tab)
@@ -2093,11 +2087,11 @@ impl PcbImportPage {
             let target = res.target_z0_ohms;
             for (i, s) in res.samples.iter().enumerate() {
                 let c = to_screen(s.pos);
-                let z_col = impedance_color(s.primary_z_ohms(), target);
+                let z_col = colors.impedance(s.primary_z_ohms(), target);
                 let radius = if i == self.selected_slice_idx { 5.0 } else { 3.0 };
                 painter.circle_filled(c, radius, z_col);
                 if i == self.selected_slice_idx {
-                    painter.circle_stroke(c, 7.0, Stroke::new(1.5, Color32::WHITE));
+                    painter.circle_stroke(c, 7.0, Stroke::new(1.5, colors.text));
                     let hw = self.config.half_width_m;
                     let a = to_screen([
                         s.pos[0] - hw * s.cut_dir[0],
@@ -2107,18 +2101,18 @@ impl PcbImportPage {
                         s.pos[0] + hw * s.cut_dir[0],
                         s.pos[1] + hw * s.cut_dir[1],
                     ]);
-                    painter.line_segment([a, b], Stroke::new(1.5, Color32::from_rgb(80, 220, 255)));
+                    painter.line_segment([a, b], Stroke::new(1.5, colors.measure));
                 }
             }
             for vj in &res.via_jumps {
                 let c = to_screen(vj.center);
                 let r_ap = (vj.antipad_radius_m * self.view_scale).max(6.0) as f32;
-                painter.circle_stroke(c, r_ap, Stroke::new(1.5, Color32::from_rgb(255, 110, 180)));
+                painter.circle_stroke(c, r_ap, Stroke::new(1.5, colors.via_jump));
             }
         }
 
         // 5. Auto-scaling metric scale bar in bottom-left corner
-        draw_scale_bar(&painter, rect, self.view_scale, ui.visuals().dark_mode);
+        draw_scale_bar(&painter, rect, self.view_scale, colors.text);
 
         // 5b. 2D Ruler measurement overlay
         if self.measure_mode
@@ -2127,7 +2121,7 @@ impl PcbImportPage {
         {
             let s0 = to_screen(p0);
             let s1 = to_screen(p1);
-            let col = Color32::from_rgb(80, 225, 255);
+            let col = colors.measure;
             painter.line_segment([s0, s1], Stroke::new(1.8, col));
             painter.circle_filled(s0, 3.5, col);
             painter.circle_filled(s1, 3.5, col);
@@ -2140,7 +2134,7 @@ impl PcbImportPage {
                 &painter,
                 mid,
                 &format!("{dist:.3} mm (Δx={dx:+.3}, Δy={dy:+.3}, {ang:.1}°)"),
-                Color32::from_rgba_unmultiplied(15, 24, 34, 225),
+                colors.plate,
                 col,
             );
         }
@@ -2177,16 +2171,15 @@ impl PcbImportPage {
             let p0 = to_screen(c_lo);
             let p1 = to_screen(c_hi);
             let crop_screen = Rect::from_two_pos(p0, p1);
-            let amber = Color32::from_rgb(245, 165, 35);
             painter.rect_filled(
                 crop_screen,
                 0.0,
-                Color32::from_rgba_unmultiplied(245, 165, 35, 36),
+                ui::with_alpha(colors.crop, 36),
             );
             painter.rect_stroke(
                 crop_screen,
                 0.0,
-                Stroke::new(2.0, amber),
+                Stroke::new(2.0, colors.crop),
                 egui::StrokeKind::Middle,
             );
             draw_label_pill(
@@ -2197,8 +2190,8 @@ impl PcbImportPage {
                     (c_hi[0] - c_lo[0]) * 1e3,
                     (c_hi[1] - c_lo[1]) * 1e3
                 ),
-                Color32::from_rgba_unmultiplied(35, 24, 8, 230),
-                amber,
+                colors.plate,
+                colors.crop,
             );
         }
 
@@ -2702,14 +2695,71 @@ fn layer_color(theme: pcb_stackup::PcbTheme, idx: usize) -> Color32 {
     pcb_stackup::ui::rgb_to_color32(theme.palette().copper_layer_rgb(idx))
 }
 
-fn impedance_color(z: f64, target: f64) -> Color32 {
-    let rel = (z - target) / target.max(1.0);
-    if rel.abs() <= 0.05 {
-        Color32::from_rgb(65, 200, 110)
-    } else if rel < 0.0 {
-        Color32::from_rgb(70, 165, 250)
-    } else {
-        Color32::from_rgb(245, 95, 75)
+/// The colours of the board view, from the shared palettes so that they follow the light or dark theme
+/// and the chosen PCB colours.
+struct BoardColors {
+    canvas: Color32,
+    /// Behind labels.
+    plate: Color32,
+    text: Color32,
+    text_muted: Color32,
+    substrate: Color32,
+    /// The board's outline and its size.
+    edge: Color32,
+    /// The feature under the pointer.
+    hover: Color32,
+    /// The highlighted net.
+    highlight: Color32,
+    via: Color32,
+    via_highlight: Color32,
+    /// The ruler, and where the selected cross-section cuts.
+    measure: Color32,
+    /// Vias on the way of an analysed trace.
+    via_jump: Color32,
+    crop: Color32,
+    /// Impedances on, below and above the target.
+    on_target: Color32,
+    below_target: Color32,
+    above_target: Color32,
+}
+
+impl BoardColors {
+    fn of_ui(ui: &egui::Ui) -> Self {
+        let vp = ui::ViewportPalette::of_ui(ui);
+        let pcb = pcb_stackup::ui::active_pcb_theme(ui.ctx()).palette();
+        let rgb = pcb_stackup::ui::rgb_to_color32;
+        let canvas = vp.canvas();
+        let [r, g, b, _] = pcb.dielectric_core;
+        let [er, eg, eb, _] = vp.ink(pcb.via_rgba());
+        Self {
+            canvas,
+            plate: vp.plate,
+            text: vp.text,
+            text_muted: vp.text_muted,
+            substrate: canvas.lerp_to_gamma(rgb([r, g, b]), 0.15),
+            edge: rgb([er, eg, eb]),
+            hover: vp.highlight,
+            highlight: rgb(pcb.highlight),
+            via: rgb(pcb.via_gold),
+            via_highlight: rgb(pcb.via_highlight),
+            measure: vp.probe(0),
+            via_jump: vp.probe(6),
+            crop: Tone::Warn.in_ui(ui),
+            on_target: Tone::Pass.in_ui(ui),
+            below_target: vp.axis_z,
+            above_target: Tone::Fail.in_ui(ui),
+        }
+    }
+
+    fn impedance(&self, z: f64, target: f64) -> Color32 {
+        let rel = (z - target) / target.max(1.0);
+        if rel.abs() <= 0.05 {
+            self.on_target
+        } else if rel < 0.0 {
+            self.below_target
+        } else {
+            self.above_target
+        }
     }
 }
 
@@ -2813,7 +2863,7 @@ fn draw_copper_shape(
     }
 }
 
-fn draw_scale_bar(painter: &egui::Painter, rect: Rect, scale_px_per_m: f64, dark: bool) {
+fn draw_scale_bar(painter: &egui::Painter, rect: Rect, scale_px_per_m: f64, col: Color32) {
     const STEPS_MM: [f64; 9] = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0];
     let target_px = 90.0;
     let best_mm = STEPS_MM
@@ -2829,11 +2879,6 @@ fn draw_scale_bar(painter: &egui::Painter, rect: Rect, scale_px_per_m: f64, dark
     if bar_px < 15.0 || bar_px > rect.width() * 0.4 {
         return;
     }
-    let col = if dark {
-        Color32::from_rgb(200, 205, 212)
-    } else {
-        Color32::from_rgb(50, 56, 66)
-    };
     let x0 = rect.left() + 14.0;
     let y0 = rect.bottom() - 16.0;
     painter.line_segment([Pos2::new(x0, y0), Pos2::new(x0 + bar_px, y0)], Stroke::new(2.0, col));
