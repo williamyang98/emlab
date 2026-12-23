@@ -5,6 +5,8 @@
 //! (`Dark`/`Clear` painter's stack), combines the resulting 1D copper intervals with
 //! [`PcbBoard::stackup`], and builds a [`ContinuousScene2d`] + [`Mesher2d`] ready for
 //! [`electrostatic_2d::solve_tem`].
+//!
+//! @design(trace_impedance)
 
 use std::collections::HashMap;
 
@@ -24,9 +26,11 @@ use crate::{
 /// Settings controlling 2D cross-section slicing, meshing, and full-path impedance profiling.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CrossSectionConfig {
-    /// Half-width of the perpendicular 2D cross-section window (metres).
+    /// Half-width of the perpendicular 2D cross-section window (metres). Where the plane has a gap, the
+    /// return current runs far beside the trace, and a narrow window reads too high.
     pub half_width_m: f64,
-    /// Minimum cell size near signal traces in the 2D electrostatic mesh (metres).
+    /// Cell size near signal traces in the 2D electrostatic mesh (metres). It is 8 times finer at the
+    /// corners of the copper, where the field peaks.
     pub resolution_m: f64,
     /// Maximum graded cell size far from signal traces (metres).
     pub max_cell_m: f64,
@@ -44,7 +48,7 @@ pub struct CrossSectionConfig {
 impl Default for CrossSectionConfig {
     fn default() -> Self {
         Self {
-            half_width_m: 2.0e-3,
+            half_width_m: 4.0e-3,
             resolution_m: 0.025e-3,
             max_cell_m: 0.25e-3,
             air_margin_m: 0.8e-3,
@@ -80,6 +84,9 @@ pub struct SliceResult {
     pub trace_width_m: f64,
     /// Edge-to-edge gap between differential traces (metres), if differential.
     pub pair_gap_m: Option<f64>,
+    /// Length of trace that this cut stands for (metres), or 0 for a cut on its own. It reaches to
+    /// where the cross-section changes, so the cut isn't always in the middle.
+    pub length_m: f64,
 }
 
 impl SliceResult {
@@ -169,10 +176,18 @@ pub fn build_cross_section_scene(
     for cl in &board.layers {
         let (z0, z1) = z_spans[cl.stackup_row];
         let ivs = intersect_layer_cut(&cl.features, center, dir, hw);
-        for (k, iv) in ivs.into_iter().enumerate() {
+        // The net may come back beside itself, as in a serpentine. Only the leg at the cut's centre
+        // is the line that is solved: the wave is elsewhere on the others, so they are held at 0 V
+        // like the traces of other nets.
+        let is_line = |k: usize, net: &str| {
+            let beside = |iv: &CutInterval| iv.u0.max(-iv.u1).max(0.0);
+            let legs = ivs.iter().enumerate().filter(|(_, iv)| iv.net.as_deref() == Some(net));
+            legs.min_by(|a, b| beside(a.1).total_cmp(&beside(b.1))).is_some_and(|(i, _)| i == k)
+        };
+        for (k, iv) in ivs.iter().enumerate() {
             let (net_id, role_tag) = match signal_nets {
                 SignalNets::Single(net)
-                    if cl.stackup_row == signal_layer && iv.net.as_deref() == Some(net) =>
+                    if cl.stackup_row == signal_layer && is_line(k, net) =>
                 {
                     refine_lo = refine_lo.min(iv.u0);
                     refine_hi = refine_hi.max(iv.u1);
@@ -180,12 +195,12 @@ pub fn build_cross_section_scene(
                     (net_p_id, 1u8)
                 }
                 SignalNets::Differential { pos, neg } if cl.stackup_row == signal_layer => {
-                    if iv.net.as_deref() == Some(pos) {
+                    if is_line(k, pos) {
                         refine_lo = refine_lo.min(iv.u0);
                         refine_hi = refine_hi.max(iv.u1);
                         sig_p_ivs.push(iv.clone());
                         (net_p_id, 1u8)
-                    } else if iv.net.as_deref() == Some(neg) {
+                    } else if is_line(k, neg) {
                         refine_lo = refine_lo.min(iv.u0);
                         refine_hi = refine_hi.max(iv.u1);
                         sig_n_ivs.push(iv.clone());
@@ -252,12 +267,13 @@ pub fn build_cross_section_scene(
 
     let mesher = Mesher2d::new()
         .max_cell(config.max_cell_m)
-        .min_cell((config.resolution_m * 0.5).max(2.0e-6))
+        .min_cell(config.resolution_m / 8.0)
         .max_ratio(1.35)
         .padding_axis(Axis2d::X, 0.0, 0.0)
         .padding_axis(Axis2d::Y, config.air_margin_m, config.air_margin_m)
         .outer_boundary(outer)
-        .refine(refine_box, config.resolution_m);
+        .refine(refine_box, config.resolution_m)
+        .corner_cell(config.resolution_m / 8.0);
 
     let trace_width_m = sig_p_ivs
         .iter()
@@ -288,6 +304,20 @@ pub fn build_cross_section_scene(
         },
     };
     Ok((scene, mesher, layout))
+}
+
+/// What the cut at `center` along `cut_dir` looks like, without solving it.
+pub(crate) fn cut_signature(
+    board: &PcbBoard,
+    center: [f64; 2],
+    cut_dir: [f64; 2],
+    signal_layer: usize,
+    signal_nets: SignalNets<'_>,
+    config: &CrossSectionConfig,
+) -> Option<SliceSignature> {
+    build_cross_section_scene(board, center, cut_dir, signal_layer, signal_nets, config)
+        .ok()
+        .map(|(_, _, layout)| layout.signature)
 }
 
 /// Metadata extracted when building a 2D cross-section slice.
@@ -380,6 +410,7 @@ pub fn solve_cross_section(
         vp_m_s: C0_SI / solved.eps_eff.sqrt(),
         trace_width_m: layout.trace_width_m,
         pair_gap_m: layout.pair_gap_m,
+        length_m: 0.0,
     })
 }
 
@@ -436,6 +467,7 @@ pub fn solve_slice_for_inspector(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CopperFeature;
 
     #[test]
     fn ground_cutout_produces_clear_impedance_spike() {
@@ -503,5 +535,47 @@ mod tests {
             (85.0..=115.0).contains(&zd),
             "expected ~100 ohm diff pair, got {zd:.2}"
         );
+    }
+
+    fn at_1500um(board: &PcbBoard) -> SliceResult {
+        let (center, dir) = ([1.5e-3, 0.0], [0.0, 1.0]);
+        let cfg = CrossSectionConfig::default();
+        solve_cross_section(board, 0.0, center, dir, 0, SignalNets::Single("SIG1"), &cfg, None)
+            .unwrap()
+    }
+
+    /// A serpentine or U-turn: the wave isn't on both legs at once, so they aren't one wide line.
+    #[test]
+    fn a_net_that_comes_back_beside_itself_is_one_trace_wide() {
+        let mut board = PcbBoard::demo_4layer_single_ended();
+        let alone = at_1500um(&board);
+        let leg =
+            CopperFeature::trace_segment([-1.0e-3, 1.0e-3], [3.0e-3, 1.0e-3], 0.35e-3, "SIG1");
+        board.layers[0].features.push(leg);
+        let beside = at_1500um(&board);
+        assert!((beside.trace_width_m - alone.trace_width_m).abs() < 1e-6);
+        let (z, z_alone) = (beside.primary_z_ohms(), alone.primary_z_ohms());
+        assert!((z / z_alone - 1.0).abs() < 0.01, "{z:.2} beside itself, {z_alone:.2} alone");
+    }
+
+    /// Over a gap in the plane the return current runs far out. The default window has to hold it.
+    #[test]
+    fn default_window_and_mesh_are_converged() {
+        let board = PcbBoard::demo_4layer_single_ended();
+        let solve = |x: f64, cfg: &CrossSectionConfig| {
+            let nets = SignalNets::Single("SIG1");
+            let solved = solve_cross_section(&board, 0.0, [x, 0.0], [0.0, 1.0], 0, nets, cfg, None);
+            solved.unwrap().primary_z_ohms()
+        };
+        let default = CrossSectionConfig::default();
+        let fine = CrossSectionConfig {
+            half_width_m: 8.0e-3,
+            resolution_m: 0.5 * default.resolution_m,
+            ..default.clone()
+        };
+        for x in [1.5e-3, 4.0e-3] {
+            let (z, z_fine) = (solve(x, &default), solve(x, &fine));
+            assert!((z / z_fine - 1.0).abs() < 0.01, "{z:.2} against {z_fine:.2} at x = {x}");
+        }
     }
 }

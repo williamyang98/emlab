@@ -33,7 +33,8 @@ pub use geometry::{CopperFeature, CopperShape, CutInterval, FeatureRole, Polarit
 pub use gerber::{GerberFileFunction, ParsedGerber, parse_gerber};
 pub use path::{TracePath, TracePathItem, TraceSpan, ViaJump, extract_trace_path};
 pub use profile::{
-    TraceProfileResults, ViaJumpResult, analyze_trace_differential, analyze_trace_single_ended,
+    SectionPart, TraceAnalysis, TraceProfileResults, TraceSection, ViaJumpResult,
+    analyze_trace_differential, analyze_trace_single_ended,
 };
 pub use slicer::{
     CachedSliceImpedance, CrossSectionConfig, SignalNets, SliceCache, SliceLayout, SliceResult,

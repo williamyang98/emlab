@@ -3,8 +3,10 @@
 //! Builds a connectivity graph over trace strokes (`Segment` / `Arc`) and plated drill hits
 //! (`DrillHole`), then walks an ordered path of alternating [`TracePathItem::Span`]s and
 //! [`TracePathItem::ViaJump`]s from start to end.
+//!
+//! @design(trace_impedance)
 
-use std::collections::VecDeque;
+use std::{cmp::Reverse, collections::BinaryHeap};
 
 use crate::{
     board::{DrillHole, PcbBoard, PortSpec, is_ground_like_net},
@@ -14,6 +16,8 @@ use crate::{
 
 /// Maximum endpoint merge distance (metres) when stitching touching trace segments.
 const NODE_MERGE_TOL_M: f64 = 0.05e-3;
+/// Length that a via counts for when looking for the shortest path (metres).
+const VIA_COST_M: f64 = 0.5e-3;
 /// Search radius around a signal via for ground return vias (metres).
 pub const RETURN_VIA_SEARCH_RADIUS_M: f64 = 3.5e-3;
 
@@ -102,6 +106,38 @@ pub struct TracePath {
     pub net: String,
     pub items: Vec<TracePathItem>,
     pub total_planar_length_m: f64,
+    /// How many other ends the net's traces have, on branches that the path doesn't take.
+    pub other_ends: usize,
+}
+
+impl TracePath {
+    /// The same path from its end to its start.
+    pub fn reversed(mut self) -> Self {
+        self.items.reverse();
+        for item in &mut self.items {
+            match item {
+                TracePathItem::Span(span) => {
+                    span.points.reverse();
+                    span.widths_m.reverse();
+                }
+                TracePathItem::ViaJump(via) => {
+                    std::mem::swap(&mut via.entry_layer, &mut via.exit_layer);
+                }
+            }
+        }
+        self
+    }
+
+    /// Where the path starts and ends, and on which stackup rows. `None` if it has no traces.
+    pub fn ends(&self) -> Option<[([f64; 2], usize); 2]> {
+        let mut spans = self.items.iter().filter_map(|item| match item {
+            TracePathItem::Span(span) => Some(span),
+            TracePathItem::ViaJump(_) => None,
+        });
+        let first = spans.next()?;
+        let last = spans.next_back().unwrap_or(first);
+        Some([(*first.points.first()?, first.layer), (*last.points.last()?, last.layer)])
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -126,8 +162,9 @@ enum GraphEdge {
 /// Extracts an ordered [`TracePath`] for `net` across all copper layers and PTH vias in `board`.
 ///
 /// If `start_hint` / `end_hint` are `None`, matching [`PortSpec`] entries in `board.ports` are
-/// used when present; otherwise the graph's two degree-1 endpoints (or longest simple path) are
-/// selected automatically.
+/// used when present; otherwise the graph's two degree-1 endpoints are
+/// selected automatically: the leftmost and rightmost if there are more. The path is the shortest
+/// between them.
 pub fn extract_trace_path(
     board: &PcbBoard,
     net: &str,
@@ -262,10 +299,10 @@ pub fn extract_trace_path(
     let start_h = start_hint.or(port_start);
     let end_h = end_hint.or(port_end);
 
+    let mut leaves: Vec<usize> = (0..nodes.len()).filter(|&i| adj[i].len() == 1).collect();
     let (start_id, end_id) = match (start_h, end_h) {
         (Some(sh), Some(eh)) => (nearest_node(&nodes, sh), nearest_node(&nodes, eh)),
         _ => {
-            let mut leaves: Vec<usize> = (0..nodes.len()).filter(|&i| adj[i].len() == 1).collect();
             leaves.sort_by(|&a, &b| {
                 nodes[a].pos[0]
                     .total_cmp(&nodes[b].pos[0])
@@ -283,28 +320,35 @@ pub fn extract_trace_path(
         }
     };
 
-    // 4. BFS shortest path (in hop count) from start_id to end_id.
+    let other_ends = leaves.iter().filter(|&&i| i != start_id && i != end_id).count();
+
+    // 4. Shortest path (Dijkstra) from start_id to end_id, in whole nanometres.
     let mut prev: Vec<Option<(usize, usize)>> = vec![None; nodes.len()];
-    let mut visited = vec![false; nodes.len()];
-    let mut q = VecDeque::new();
-    visited[start_id] = true;
-    q.push_back(start_id);
-    while let Some(u) = q.pop_front() {
+    let mut distance_nm = vec![u64::MAX; nodes.len()];
+    let mut queue = BinaryHeap::new();
+    distance_nm[start_id] = 0;
+    queue.push(Reverse((0, start_id)));
+    while let Some(Reverse((distance, u))) = queue.pop() {
         if u == end_id {
             break;
         }
+        if distance > distance_nm[u] {
+            continue;
+        }
         for (edge_idx, edge) in adj[u].iter().enumerate() {
-            let v = match edge {
-                GraphEdge::Trace { to, .. } | GraphEdge::Via { to, .. } => *to,
+            let (v, length_m) = match edge {
+                GraphEdge::Trace { to, length_m, .. } => (*to, *length_m),
+                GraphEdge::Via { to, .. } => (*to, VIA_COST_M),
             };
-            if !visited[v] {
-                visited[v] = true;
+            let through_u = distance + (length_m * 1e9).round() as u64;
+            if through_u < distance_nm[v] {
+                distance_nm[v] = through_u;
                 prev[v] = Some((u, edge_idx));
-                q.push_back(v);
+                queue.push(Reverse((through_u, v)));
             }
         }
     }
-    if !visited[end_id] {
+    if distance_nm[end_id] == u64::MAX {
         return Err(PcbImportError::PathNotFound(format!(
             "net '{net}' is disconnected between start and end"
         )));
@@ -376,6 +420,7 @@ pub fn extract_trace_path(
         net: net.to_owned(),
         items,
         total_planar_length_m,
+        other_ends,
     })
 }
 
@@ -489,6 +534,7 @@ pub fn snap_to_nearest_trace(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geometry::CopperFeature;
 
     #[test]
     fn extracts_single_ended_path_with_via_jump() {
@@ -511,5 +557,25 @@ mod tests {
             TracePathItem::Span(s) => assert_eq!(s.layer, 6),
             other => panic!("expected Span on row 6, got {other:?}"),
         }
+    }
+
+    /// A short way of many pieces wins over a long way of few, and the ends left over are counted.
+    #[test]
+    fn takes_the_shortest_way_through_a_net_with_a_loop_and_a_branch() {
+        let mm = |x: f64, y: f64| [x * 1e-3, y * 1e-3];
+        let mut board = PcbBoard::demo_4layer_single_ended();
+        let mut add = |a, b| {
+            board.layers[0].features.push(CopperFeature::trace_segment(a, b, 0.2e-3, "LOOP"));
+        };
+        // Straight in five pieces, or around in two
+        for i in 0..5 {
+            add(mm(f64::from(i), 20.0), mm(f64::from(i) + 1.0, 20.0));
+        }
+        add(mm(1.0, 20.0), mm(2.5, 25.0));
+        add(mm(2.5, 25.0), mm(4.0, 20.0));
+        add(mm(2.0, 20.0), mm(2.0, 19.0));
+        let path = extract_trace_path(&board, "LOOP", None, None).unwrap();
+        assert!((path.total_planar_length_m - 5.0e-3).abs() < 1e-9);
+        assert_eq!(path.other_ends, 1);
     }
 }

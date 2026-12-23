@@ -245,6 +245,8 @@ pub struct PySliceResult {
     pub vp_m_s: f64,
     pub trace_width_m: f64,
     pub pair_gap_m: Option<f64>,
+    /// Length of trace that this cut stands for, or 0 for a cut on its own.
+    pub length_m: f64,
 }
 
 impl From<SliceResult> for PySliceResult {
@@ -262,6 +264,7 @@ impl From<SliceResult> for PySliceResult {
             vp_m_s: s.vp_m_s,
             trace_width_m: s.trace_width_m,
             pair_gap_m: s.pair_gap_m,
+            length_m: s.length_m,
         }
     }
 }
@@ -286,6 +289,8 @@ impl PySliceResult {
 #[derive(Clone, PartialEq)]
 pub struct PyViaJumpResult {
     pub distance_m: f64,
+    /// Height between the two trace layers.
+    pub length_m: f64,
     pub center: (f64, f64),
     pub entry_layer: usize,
     pub exit_layer: usize,
@@ -301,6 +306,7 @@ impl From<ViaJumpResult> for PyViaJumpResult {
     fn from(v: ViaJumpResult) -> Self {
         Self {
             distance_m: v.distance_m,
+            length_m: v.length_m,
             center: (v.center[0], v.center[1]),
             entry_layer: v.entry_layer,
             exit_layer: v.exit_layer,
