@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { normalizePath, type Plugin } from "vite";
 import { defineConfig } from "vitepress";
 import markdown_it_mathjax3 from "markdown-it-mathjax3";
 
@@ -15,14 +16,32 @@ const pythonModules = readdirSync(pythonApiDir)
 
 // Every page in `todo/` by its heading, so that a new one needs no change here
 const todoDir = fileURLToPath(new URL("../todo", import.meta.url));
-const todoPages = readdirSync(todoDir)
-  .filter((file) => file.endsWith(".md") && file !== "index.md")
-  .sort()
-  .map((file) => {
-    const name = file.replace(/\.md$/, "");
-    const heading = /^# (.+?)\r?$/m.exec(readFileSync(`${todoDir}/${file}`, "utf8"));
-    return { text: heading?.[1] ?? name, link: `/todo/${name}` };
-  });
+const listTodoPages = (): { text: string; link: string }[] =>
+  readdirSync(todoDir)
+    .filter((file) => file.endsWith(".md") && file !== "index.md")
+    .sort()
+    .map((file) => {
+      const name = file.replace(/\.md$/, "");
+      const heading = /^# (.+?)\r?$/m.exec(readFileSync(`${todoDir}/${file}`, "utf8"));
+      return { text: heading?.[1] ?? name, link: `/todo/${name}` };
+    });
+const todoPages = listTodoPages();
+
+// VitePress only reads this file again when it changes itself. So report it as changed when a page in
+// `todo/` is added, deleted or renamed, or the sidebar of a running server would keep the old list
+const refreshTodoSidebar: Plugin = {
+  name: "refresh-todo-sidebar",
+  configureServer(server) {
+    server.watcher.on("all", (_event, file) => {
+      if (
+        normalizePath(file).startsWith(`${normalizePath(todoDir)}/`) &&
+        JSON.stringify(listTodoPages()) !== JSON.stringify(todoPages)
+      ) {
+        server.watcher.emit("change", fileURLToPath(import.meta.url));
+      }
+    });
+  },
+};
 
 export default defineConfig({
   // site-level options
@@ -36,6 +55,7 @@ export default defineConfig({
       md.use(markdown_it_mathjax3);
     },
   },
+  vite: { plugins: [refreshTodoSidebar] },
   themeConfig: {
     nav: [
       { text: "Python", link: "/python/" },
