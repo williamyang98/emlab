@@ -11,7 +11,7 @@ use visualiser_ui::ui::{self, Tone, icons};
 use super::{
     PcbImportPage,
     field_view::CutFields,
-    impedance::{SolvedProfile, TraceMode},
+    impedance::{RunningProfile, SolvedProfile, TraceMode},
     ports::Ports,
 };
 use crate::PcbBoard;
@@ -72,10 +72,23 @@ impl Profiles {
     }
 }
 
+/// What there is of `running` if it is of `nets`, or else the one of `profiles`.
+pub(super) fn shown_profile<'a>(
+    profiles: &'a Profiles,
+    running: Option<&'a RunningProfile>,
+    nets: &[String],
+) -> Option<&'a SolvedProfile> {
+    match running.filter(|running| running.inputs.nets == nets) {
+        // The panels need something to select
+        Some(running) => Some(&running.partial).filter(|partial| !partial.results.samples.is_empty()),
+        None => profiles.shown(),
+    }
+}
+
 impl PcbImportPage {
-    /// The profile that the panels are about.
+    /// The profile that the panels are about, which can be only a part of it while it is being solved.
     pub(super) fn solved(&self) -> Option<&SolvedProfile> {
-        self.profiles.shown()
+        shown_profile(&self.profiles, self.running.as_ref(), &self.profile_inputs().nets)
     }
 
     /// Whether the stackup or the settings have changed since `profile` was calculated. The target and
@@ -205,6 +218,8 @@ mod tests {
             sections: results.sections(),
             gaps: Vec::new(),
             stops: Vec::new(),
+            waiting: Vec::new(),
+            beside: Vec::new(),
             results: results.clone(),
         };
         let nets = |p: &Profiles| p.shown().map(|p| p.inputs.nets.join(" "));

@@ -13,7 +13,7 @@ use super::{
     impedance::{Picked, SolvedProfile},
     timeline::{Stop, bar_color},
 };
-use crate::{DrillHole, PcbBoard, PlaneGapResult, ViaJumpResult, geometry::hypot2, preview3d::Volume};
+use crate::{DrillHole, PcbBoard, PlaneGapResult, PlannedPart, ViaJumpResult, geometry::hypot2, preview3d::Volume};
 
 /// Opacity of the paths of the traces that aren't the chosen one.
 const OTHER_PATH: f32 = 0.25;
@@ -154,7 +154,11 @@ fn path_lines(solved: &SolvedProfile) -> Vec<(Picked, [[f64; 3]; 2])> {
 
 /// The height that a trace on stackup row `layer` is drawn at.
 pub(super) fn trace_z_m(solved: &SolvedProfile, layer: usize) -> f64 {
-    let spans = solved.board.stackup.z_spans_from_bottom();
+    layer_z_m(&solved.board, layer)
+}
+
+fn layer_z_m(board: &PcbBoard, layer: usize) -> f64 {
+    let spans = board.stackup.z_spans_from_bottom();
     spans.get(layer).map_or(0.0, |(low, high)| 0.5 * (low + high))
 }
 
@@ -286,6 +290,11 @@ impl PcbImportPage {
     pub(super) fn draw_profile(&self, painter: &Painter, colors: &BoardColors, view: &BoardView<'_>) {
         for (_, other) in self.profiles.others() {
             self.draw_path(painter, colors, view, other, OTHER_PATH);
+        }
+        if let Some(running) = &self.running
+            && running.inputs.nets == self.profile_inputs().nets
+        {
+            draw_waiting(painter, colors, view, &running.partial);
         }
         let Some(solved) = self.solved() else {
             self.draw_ports(painter, colors, view);
@@ -467,6 +476,53 @@ impl PcbImportPage {
     }
 }
 
+/// Of the square around a pad, branch or gap that isn't solved yet (points).
+const BESIDE_SIZE: f32 = 13.0;
+
+/// The rest of a path that is being solved, in grey: its line, a dot for each cut, the region of each via, and a
+/// square for each pad, branch and gap.
+fn draw_waiting(painter: &Painter, colors: &BoardColors, view: &BoardView<'_>, partial: &SolvedProfile) {
+    let grey = colors.text_muted;
+    let z = |layer: usize| layer_z_m(&partial.board, layer);
+    // On from what is solved
+    let mut line: Vec<[f64; 3]> = path_stops(partial).last().and_then(|stop| stop.points.last().copied()).into_iter().collect();
+    let mut dots = Vec::new();
+    for stop in &partial.waiting {
+        match &stop.part {
+            PlannedPart::Cut { pos: [x, y], layer } => {
+                line.push([*x, *y, z(*layer)]);
+                dots.extend(line.last().copied());
+            }
+            PlannedPart::Via { center: [x, y], barrels, entry_layer, exit_layer, zone_radius_m } => {
+                let [entry, exit] = [z(*entry_layer), z(*exit_layer)];
+                dots.push([*x, *y, 0.5 * (entry + exit)]);
+                line.extend([[*x, *y, entry], [*x, *y, exit]]);
+                let outline = around(barrels, *zone_radius_m);
+                for z in [entry, exit] {
+                    if let Some(points) = view.project_all(&outline, z) {
+                        painter.add(Shape::closed_line(points, Stroke::new(1.5, grey)));
+                    }
+                }
+            }
+        }
+    }
+    for pair in line.windows(2) {
+        if let (Some(from), Some(to)) = ((view.project)(pair[0]), (view.project)(pair[1])) {
+            painter.line_segment([from, to], Stroke::new(1.5, grey));
+        }
+    }
+    for at in dots.into_iter().filter_map(view.project) {
+        painter.circle_filled(at, 3.0, grey);
+    }
+    // Over the path, which can be solved before them
+    for beside in partial.beside.iter().filter(|beside| !beside.is_solved) {
+        if let Some(at) = (view.project)([beside.at[0], beside.at[1], z(beside.layer)]) {
+            let square = egui::Rect::from_center_size(at, egui::Vec2::splat(BESIDE_SIZE));
+            painter.rect_stroke(square, 0, Stroke::new(1.5, grey), egui::StrokeKind::Middle);
+        }
+    }
+}
+
 /// The point of each cross-section and via.
 fn dots(solved: &SolvedProfile) -> impl Iterator<Item = (Picked, [f64; 3])> {
     let samples = solved.results.samples.iter().enumerate();
@@ -555,14 +611,8 @@ mod tests {
         let board = std::sync::Arc::new(PcbBoard::demo_4layer_single_ended());
         let config = CrossSectionConfig::default();
         let results = analyze_trace_single_ended(&board, "SIG1", &config).unwrap();
-        let solved = SolvedProfile {
-            inputs: crate::page::impedance::ProfileInputs { nets: vec!["SIG1".into()], config },
-            board,
-            sections: results.sections(),
-            gaps: results.plane_gaps.iter().map(GapShape::new).collect(),
-            stops: crate::page::timeline::stops(&results),
-            results,
-        };
+        let inputs = crate::page::impedance::ProfileInputs { nets: vec!["SIG1".into()], config };
+        let solved = SolvedProfile::new(inputs, board, results);
         // Its path is one line, which goes through the middle of the via
         let lines = path_lines(&solved);
         assert!(lines.windows(2).all(|pair| pair[0].1[1] == pair[1].1[0]));

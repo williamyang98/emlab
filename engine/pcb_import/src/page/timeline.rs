@@ -11,7 +11,7 @@ use super::{
     draw::BoardColors,
     impedance::{Picked, SolvedProfile},
 };
-use crate::{SectionPart, TraceProfileResults, ViaJumpResult, ViaPartKind};
+use crate::{PlannedPart, PlannedStop, SectionPart, TraceProfileResults, ViaJumpResult, ViaPartKind};
 
 const TRACK_HEIGHT: f32 = 16.0;
 const TRACK_PADDING: f32 = 9.0;
@@ -135,12 +135,20 @@ impl Timeline<'_> {
     fn title(&self) -> String {
         let results = &self.solved.results;
         match self.selected {
-            Picked::Slice(i) => format!("Cross-Section {} of {}", i + 1, results.samples.len()),
-            Picked::Via(i) => format!("Via {} of {}", i + 1, results.via_jumps.len()),
+            Picked::Slice(i) => {
+                format!("Cross-Section {} of {}", i + 1, results.samples.len() + self.waiting(false).count())
+            }
+            Picked::Via(i) => format!("Via {} of {}", i + 1, results.via_jumps.len() + self.waiting(true).count()),
             Picked::ViaPart(via, part) => {
                 format!("Via {}, Part {} of {}", via + 1, part + 1, results.via_jumps[via].parts.len())
             }
         }
+    }
+
+    /// The cuts or the vias that aren't solved yet.
+    fn waiting(&self, is_via: bool) -> impl Iterator<Item = &PlannedStop> {
+        let waiting = self.solved.waiting.iter();
+        waiting.filter(move |stop| matches!(stop.part, PlannedPart::Via { .. }) == is_via)
     }
 
     /// The impedance or other value that is selected, and where it is.
@@ -195,6 +203,15 @@ impl Timeline<'_> {
         let rect_of = |[left, right]: [f32; 2]| Rect::from_x_y_ranges(left..=right, track.y_range());
         // The vias last, as they can be wider than what they stand for
         for is_via in [false, true] {
+            let grey = panel.lerp_to_gamma(colors.text_muted, if is_via { 0.6 } else { 0.3 });
+            for stop in self.waiting(is_via) {
+                let picked = if is_via { Picked::Via(0) } else { Picked::Slice(0) };
+                let span = self::spans(&[Stop { picked, range_m: stop.range_m }], results.total_length_m, track)[0];
+                painter.rect_filled(rect_of(span), 0, grey);
+                if span[1] - span[0] >= 5.0 {
+                    painter.vline(span[0], track.y_range(), Stroke::new(1.0, panel));
+                }
+            }
             for (stop, span) in stops.iter().zip(&spans) {
                 let is_wanted = match stop.picked {
                     Picked::Slice(_) => !is_via,
@@ -260,13 +277,19 @@ impl Timeline<'_> {
         };
         let away = |via: &ViaJumpResult| (via.distance_m + 0.5 * via.length_m - at_m).abs();
         let vias = results.via_jumps.iter().enumerate();
-        let (index, via) = match self.selected {
-            Picked::Via(i) | Picked::ViaPart(i, _) => (i, &results.via_jumps[i]),
-            Picked::Slice(_) => vias.min_by(|a, b| away(a.1).total_cmp(&away(b.1)))?,
+        let size = vec2(ui.available_width(), PARTS_HEIGHT + TRACK_PADDING);
+        let found = match self.selected {
+            Picked::Via(i) | Picked::ViaPart(i, _) => Some((i, &results.via_jumps[i])),
+            Picked::Slice(_) => vias.min_by(|a, b| away(a.1).total_cmp(&away(b.1))),
+        };
+        let Some((index, via)) = found else {
+            if self.waiting(true).next().is_some() {
+                ui.allocate_exact_size(size, Sense::hover());
+            }
+            return None;
         };
         let is_selected = !matches!(self.selected, Picked::Slice(_));
 
-        let size = vec2(ui.available_width(), PARTS_HEIGHT + TRACK_PADDING);
         let (area, _) = ui.allocate_exact_size(size, Sense::hover());
         let row_of = |[left, right]: [f32; 2]| {
             let max = pos2(area.right() - right, area.top() + PARTS_HEIGHT);
@@ -397,6 +420,8 @@ mod tests {
             gaps: Vec::new(),
             stops: stops(&results),
             results,
+            waiting: Vec::new(),
+            beside: Vec::new(),
         };
         let ctx = egui::Context::default();
         ui::theme::install(&ctx);

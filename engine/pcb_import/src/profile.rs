@@ -4,7 +4,7 @@
 
 use std::{collections::BTreeSet, ops::Range, sync::Arc};
 
-use electrostatic_2d::RunningSolve2d;
+use electrostatic_2d::{RunningSolve2d, Solve2d};
 use pcb_stackup::{CopperContent, PcbStackup, StackupLayerKind};
 use rf_math::{C0_SI, Complex64, TdrProfile, TdrSection, tdr_distance_m};
 use via_25d::{Abcd, PulseResponse, SolvedSlice2d, Via25dConfig, Via25dResults, ViaNetworkModel};
@@ -13,6 +13,7 @@ use via_design::{
 };
 
 use crate::{
+    background::Background,
     via_parts::{ViaPart, via_parts},
     board::{DrillHole, PcbBoard},
     error::PcbImportError,
@@ -20,11 +21,11 @@ use crate::{
     path::{PairPoint, PathCoverage, TracePath, TracePathItem, TraceSpan, ViaJump},
     reference::{ReferenceNets, is_ground_name},
     slicer::{
-        CrossSectionConfig, SignalNets, SliceCache, SliceResult, SliceSignature, cut_layout,
-        solve_cross_section,
+        CachedSliceImpedance, CrossSectionConfig, SignalNets, SliceCache, SliceResult, SliceSignature,
+        build_cross_section_scene, cut_layout, prepare_impedance, solve_cross_section,
     },
     plane_gaps::{Detour, PathPoint, PlaneGap, PlaneGapResult, find_gaps},
-    stubs::{Stub, StubResult, StubSolver, StubStep, stub_steps},
+    stubs::{Stub, StubKind, StubResult, StubSolver, StubStep, stub_steps},
     trace_setup::TraceSetup,
 };
 
@@ -193,6 +194,8 @@ const MIN_POUR_GAP_M: f64 = 0.05e-3;
 const MAX_POUR_GAP_M: f64 = 3.0e-3;
 /// Halvings of a sample step to find where the cross-section changes: to 1/16 of the step.
 const EDGE_HALVINGS: usize = 4;
+/// Pads, branches and gaps that [`TraceAnalysis::poll`] solves at the same time.
+const MAX_BESIDE_AT_ONCE: usize = 4;
 /// Cuts that look like an earlier one, and so need no solve, in one [`TraceAnalysis::poll`].
 const MAX_CACHED_CUTS_PER_POLL: usize = 8;
 
@@ -455,11 +458,72 @@ struct ViaStep {
     exit_width_m: Option<f64>,
 }
 
+/// A cut or via on the path that [`TraceAnalysis`] solves, before it has a result.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlannedStop {
+    /// Where the stretch that it stands for starts and ends, in distance from port 1 (metres). Where the
+    /// cross-section changes, a cut's can still move by half its length.
+    pub range_m: [f64; 2],
+    pub part: PlannedPart,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlannedPart {
+    Cut {
+        pos: [f64; 2],
+        /// Stackup row of the trace.
+        layer: usize,
+    },
+    /// As in [`ViaJumpResult`].
+    Via { center: [f64; 2], barrels: Vec<[f64; 2]>, entry_layer: usize, exit_layer: usize, zone_radius_m: f64 },
+}
+
+/// Something beside the path that the TDR and the S-parameters wait for, see [`TraceAnalysis::beside`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlannedBeside {
+    pub kind: BesideKind,
+    pub at: [f64; 2],
+    /// Stackup row.
+    pub layer: usize,
+    pub is_solved: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BesideKind {
+    /// A pad on the way.
+    Pad,
+    Branch,
+    /// A gap in a plane under the trace.
+    Gap,
+}
+
 struct SolvedGap {
     result: PlaneGapResult,
     detour: Detour,
     /// Inductance of the line over a plane without the gap (henries per metre).
     plain_h_per_m: f64,
+}
+
+/// The result of a [`Step::Stub`] or [`Step::Gap`], before it has its place in the profile.
+enum Beside {
+    Stub(Result<Stub, PcbImportError>),
+    /// The cut there with the gap filled, the detour, and the ground vias that it takes.
+    Gap(Result<(SliceResult, Detour, Vec<[f64; 2]>), PcbImportError>),
+}
+
+/// How far a [`Step::Stub`] or [`Step::Gap`] is.
+enum BesideSolve {
+    Waiting,
+    Running(Background<Beside>),
+    Solved(Beside),
+    /// Its result has its place in the profile.
+    Recorded,
+}
+
+impl BesideSolve {
+    fn is_solved(&self) -> bool {
+        matches!(self, Self::Solved(_) | Self::Recorded)
+    }
 }
 
 /// The profile of a trace or pair while it is being solved. [`Self::run`] solves it all, and
@@ -480,9 +544,18 @@ pub struct TraceAnalysis {
     run_starts_m: Vec<f64>,
     paths: Vec<TracePath>,
     steps: Vec<Step>,
+    /// What the first of them are, up to those that come after the cuts and vias.
+    planned: Vec<PlannedStop>,
     /// Steps done.
     done: usize,
+    /// What [`Self::poll`] solves in the background for the current step.
     via_solve: Option<RunningSolve2d<Via25dResults>>,
+    /// The via, once it is solved, and what the traces and pads of a pair add to it.
+    via_coupling: Option<(Via25dResults, Background<[f64; 2]>)>,
+    cut_solve: Option<(SliceSignature, RunningSolve2d<CachedSliceImpedance>)>,
+    /// For each step after [`Self::planned`]. They don't need each other's results, so several are solved at the
+    /// same time.
+    beside: Vec<BesideSolve>,
     cache: SliceCache,
     samples: Vec<SliceResult>,
     via_jumps: Vec<ViaJumpResult>,
@@ -537,8 +610,12 @@ impl TraceAnalysis {
             run_starts_m: Vec::new(),
             paths: setup.paths.clone(),
             steps: Vec::new(),
+            planned: Vec::new(),
             done: 0,
             via_solve: None,
+            via_coupling: None,
+            cut_solve: None,
+            beside: Vec::new(),
             cache: SliceCache::new(),
             samples: Vec::new(),
             via_jumps: Vec::new(),
@@ -571,10 +648,89 @@ impl TraceAnalysis {
             }
         }
         this.add_gaps();
+        this.planned = this.plan();
         if setup.config.branches {
             this.add_stubs();
         }
+        this.beside = this.steps[this.planned.len()..].iter().map(|_| BesideSolve::Waiting).collect();
         Ok(this)
+    }
+
+    fn plan(&self) -> Vec<PlannedStop> {
+        let mut start_m = 0.0;
+        let mut stop = |length_m: f64, part: PlannedPart| {
+            let end_m = start_m + length_m;
+            Some(PlannedStop { range_m: [std::mem::replace(&mut start_m, end_m), end_m], part })
+        };
+        let planned = self.steps.iter().map_while(|step| match step {
+            Step::Cut { run, along, length_m, .. } => {
+                let run = &self.runs[*run];
+                stop(*length_m, PlannedPart::Cut { pos: run.cut_at(*along).0, layer: run.span.layer })
+            }
+            Step::Via(via) => stop(
+                via.length_m,
+                PlannedPart::Via {
+                    center: via.center(),
+                    barrels: via.barrels(),
+                    entry_layer: via.jump.entry_layer,
+                    exit_layer: via.jump.exit_layer,
+                    zone_radius_m: self.via_zone(&via.jump).radius_m,
+                },
+            ),
+            Step::Stub { .. } | Step::Gap(_) => None,
+        });
+        planned.collect()
+    }
+
+    /// The cuts and vias that have no result yet, in the order of the path, which is that of solving them.
+    pub fn waiting(&self) -> &[PlannedStop] {
+        &self.planned[self.done.min(self.planned.len())..]
+    }
+
+    /// The pads, branches and gaps, in the order of solving them. They come last, or for pads at the same time as
+    /// the cuts and vias.
+    pub fn beside(&self) -> Vec<PlannedBeside> {
+        let steps = self.steps[self.planned.len()..].iter().zip(&self.beside);
+        let beside = steps.filter_map(|(step, solve)| {
+            let (kind, at, layer) = match step {
+                Step::Stub { stub, .. } => {
+                    let is_pad = matches!(stub.kind, StubKind::Pad(_));
+                    (if is_pad { BesideKind::Pad } else { BesideKind::Branch }, stub.at, stub.layer)
+                }
+                Step::Gap(gap) => (BesideKind::Gap, gap.at, gap.layer),
+                Step::Cut { .. } | Step::Via(_) => return None,
+            };
+            Some(PlannedBeside { kind, at, layer, is_solved: solve.is_solved() })
+        });
+        beside.collect()
+    }
+
+    /// The results so far. The cuts and vias are those from port 1 up to [`Self::waiting`]. A cut over a gap in the
+    /// plane has the impedance without the detour until the gap is solved. The TDR and the S-parameters need the
+    /// whole path, so they are empty, and so are the caveats and stubs.
+    pub fn partial(&self) -> TraceProfileResults {
+        let mut plane_gaps: Vec<PlaneGapResult> = self.gaps.iter().map(|gap| gap.result.clone()).collect();
+        plane_gaps.sort_by(|a, b| a.range_m[0].total_cmp(&b.range_m[0]));
+        TraceProfileResults {
+            net_names: self.net_names.clone(),
+            coverage: self.coverage.clone(),
+            is_differential: self.net_names.len() == 2,
+            target_z0_ohms: self.target_z0_ohms,
+            total_length_m: self.total_length_m,
+            samples: self.samples.clone(),
+            via_jumps: self.via_jumps.clone(),
+            via_fields: self.via_fields.clone(),
+            stubs: Vec::new(),
+            plane_gaps,
+            f_max_hz: self.config.f_max_hz,
+            freqs_hz: Vec::new(),
+            s11: Vec::new(),
+            s21: Vec::new(),
+            tdr: TdrProfile::default(),
+            tdr_by_time_ps: Vec::new(),
+            tdr_by_distance_mm: Vec::new(),
+            caveats: Vec::new(),
+        }
     }
 
     /// The gaps in the planes under each run, and where they are too large to be solved.
@@ -848,7 +1004,9 @@ impl TraceAnalysis {
 
     /// The part that is done, from 0 to 1.
     pub fn progress(&self) -> f32 {
-        self.done as f32 / self.steps.len().max(1) as f32
+        // Those beside the path can be solved long before it is their turn
+        let ahead = self.beside.iter().filter(|solve| matches!(solve, BesideSolve::Solved(_))).count();
+        (self.done + ahead) as f32 / self.steps.len().max(1) as f32
     }
 
     /// Solves everything that is left.
@@ -860,76 +1018,156 @@ impl TraceAnalysis {
                 }
                 Step::Via(via) => {
                     let solve = self.via_config(&via).prepare().map_err(PcbImportError::Via25d)?;
-                    self.record_via(&via, solve.run().map_err(PcbImportError::Via25d)?);
+                    let results = solve.run().map_err(PcbImportError::Via25d)?;
+                    self.record_via(&via, results, self.prepare_coupling(&via)());
                 }
-                Step::Stub { path, distance_m, stub } => self.solve_stub(path, distance_m, &stub),
-                Step::Gap(gap) => self.solve_gap(&gap),
+                Step::Stub { .. } | Step::Gap(_) => {
+                    let solved = self.prepare_beside(&step)();
+                    self.record_beside(&step, solved);
+                }
             }
         }
         self.finish()
     }
 
-    /// Solves for a few milliseconds, or checks on a via that is solved in the background. Returns
-    /// whether everything is done, for [`Self::finish`]. `on_progress` is called when it is worth
-    /// polling again.
+    /// Starts to solve the next place in the background, or takes its result if it is there. That takes a few
+    /// milliseconds. Only the browser has no thread for stubs and gaps, and solves each of them at once. Returns
+    /// whether everything is done, for [`Self::finish`]. `on_progress` is called when it is worth polling again.
     pub fn poll(
         &mut self,
         on_progress: impl Fn() + Clone + Send + 'static,
     ) -> Result<bool, PcbImportError> {
+        if self.done < self.planned.len() {
+            self.poll_beside(&on_progress);
+        }
         let mut n_cuts = 0;
         while let Some(step) = self.steps.get(self.done).cloned() {
             match step {
                 Step::Cut { run, along, run_start_m, length_m } => {
                     n_cuts += 1;
-                    let is_new = self.solve_cut(run, along, run_start_m, length_m);
+                    let mut is_new = false;
+                    if let Some((signature, running)) = &mut self.cut_solve {
+                        let Some(solved) = running.poll() else {
+                            return Ok(false);
+                        };
+                        // If it failed, `solve_cut` finds out why
+                        if let Ok(solved) = solved {
+                            self.cache.insert(signature.clone(), solved);
+                        }
+                        self.cut_solve = None;
+                        is_new = true;
+                    } else if let Some((signature, solve)) = self.prepare_cut(run, along) {
+                        self.cut_solve = Some((signature, solve.start(on_progress)));
+                        return Ok(false);
+                    }
+                    self.solve_cut(run, along, run_start_m, length_m);
                     if is_new || n_cuts >= MAX_CACHED_CUTS_PER_POLL {
                         on_progress();
                         return Ok(self.done == self.steps.len());
                     }
                 }
                 Step::Via(via) => {
-                    if let Some(running) = &mut self.via_solve {
+                    if let Some((_, running)) = &mut self.via_coupling {
+                        let Some(pair_coupling_f) = running.poll() else {
+                            return Ok(false);
+                        };
+                        if let Some((results, _)) = self.via_coupling.take() {
+                            self.record_via(&via, results, pair_coupling_f);
+                        }
+                        on_progress();
+                        return Ok(self.done == self.steps.len());
+                    } else if let Some(running) = &mut self.via_solve {
                         let Some(results) = running.poll() else {
                             return Ok(false);
                         };
                         self.via_solve = None;
-                        self.record_via(&via, results.map_err(PcbImportError::Via25d)?);
+                        let results = results.map_err(PcbImportError::Via25d)?;
+                        let coupling = Background::start(self.prepare_coupling(&via), on_progress.clone());
+                        self.via_coupling = Some((results, coupling));
+                        on_progress();
+                        return Ok(false);
                     } else {
                         let solve = self.via_config(&via).prepare().map_err(PcbImportError::Via25d)?;
                         self.via_solve = Some(solve.start(on_progress));
                         return Ok(false);
                     }
                 }
-                Step::Stub { path, distance_m, stub } => {
-                    self.solve_stub(path, distance_m, &stub);
-                    on_progress();
-                    return Ok(self.done == self.steps.len());
-                }
-                Step::Gap(gap) => {
-                    self.solve_gap(&gap);
-                    on_progress();
-                    return Ok(self.done == self.steps.len());
+                Step::Stub { .. } | Step::Gap(_) => {
+                    self.poll_beside(&on_progress);
+                    let solve = &mut self.beside[self.done - self.planned.len()];
+                    match std::mem::replace(solve, BesideSolve::Recorded) {
+                        BesideSolve::Solved(solved) => self.record_beside(&step, solved),
+                        other => {
+                            *solve = other;
+                            return Ok(false);
+                        }
+                    }
                 }
             }
         }
         Ok(true)
     }
 
-    /// Solves a [`Step::Cut`]. Returns whether it was unlike all before it.
-    fn solve_cut(&mut self, run_index: usize, along: f64, run_start_m: f64, length_m: f64) -> bool {
+    /// Takes what is solved beside the path, and starts more of it.
+    fn poll_beside(&mut self, on_progress: &(impl Fn() + Clone + Send + 'static)) {
+        // The rest is for the cuts, the vias and the page
+        let max_running = if cfg!(target_arch = "wasm32") {
+            1
+        } else {
+            std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, MAX_BESIDE_AT_ONCE)
+        };
+        let first = self.planned.len();
+        let is_path_solved = self.done >= first;
+        for solve in &mut self.beside {
+            if let BesideSolve::Running(running) = solve
+                && let Some(solved) = running.poll()
+            {
+                *solve = BesideSolve::Solved(solved);
+            }
+        }
+        let mut n_running = self.beside.iter().filter(|solve| matches!(solve, BesideSolve::Running(_))).count();
+        for i in 0..self.beside.len() {
+            if n_running >= max_running {
+                return;
+            }
+            let step = &self.steps[first + i];
+            // Pads don't use the cache. The others get that of the whole path, so that their results don't depend on
+            // when they start. In the browser it would hold up the path
+            let is_pad = matches!(step, Step::Stub { stub, .. } if matches!(stub.kind, StubKind::Pad(_)));
+            let can_start = is_path_solved || (is_pad && !cfg!(target_arch = "wasm32"));
+            if can_start && matches!(self.beside[i], BesideSolve::Waiting) {
+                self.beside[i] =
+                    BesideSolve::Running(Background::start(self.prepare_beside(step), on_progress.clone()));
+                n_running += 1;
+            }
+        }
+    }
+
+    /// A [`Step::Cut`] to solve in the background. `None` if it looks like an earlier one, or if
+    /// [`Self::solve_cut`] will find that there is nothing to solve.
+    fn prepare_cut(&self, run: usize, along: f64) -> Option<(SliceSignature, Solve2d<CachedSliceImpedance>)> {
+        let run = &self.runs[run];
+        let (center, cut_dir) = run.cut_at(along);
+        let nets = signal_nets(&self.net_names)?;
+        let (scene, mesher, layout) =
+            build_cross_section_scene(&self.board, center, cut_dir, run.span.layer, nets, &self.config).ok()?;
+        if self.cache.contains_key(&layout.signature) {
+            return None;
+        }
+        let solve = prepare_impedance(&scene, &mesher, &layout).ok()?;
+        Some((layout.signature, solve))
+    }
+
+    /// Solves a [`Step::Cut`].
+    fn solve_cut(&mut self, run_index: usize, along: f64, run_start_m: f64, length_m: f64) {
         self.done += 1;
         let run = &self.runs[run_index];
         let layer = run.span.layer;
-        let nets = match self.net_names.as_slice() {
-            [pos, neg] => SignalNets::Differential { pos, neg },
-            [net, ..] => SignalNets::Single(net),
-            [] => return false,
-        };
+        let Some(nets) = signal_nets(&self.net_names) else { return };
         let layout_at = |along: f64| {
             let (center, cut_dir) = run.cut_at(along);
             cut_layout(&self.board, center, cut_dir, layer, nets, &self.config)
         };
-        let n_cached = self.cache.len();
         let (center, cut_dir) = run.cut_at(along);
         let run_length_m = run.length_m();
         let solved = solve_cross_section(
@@ -951,7 +1189,7 @@ impl TraceAnalysis {
                     Some(PathElement::Cut { sample, .. }) => self.samples[*sample].length_m += length_m,
                     _ => self.missed_length_m += length_m,
                 }
-                return true;
+                return;
             }
         };
         slice.length_m = length_m + std::mem::take(&mut self.missed_length_m);
@@ -990,60 +1228,78 @@ impl TraceAnalysis {
         // Its length can still change
         self.elements.push(PathElement::Cut { sample: self.samples.len(), length_m: 0.0 });
         self.samples.push(slice);
-        self.cache.len() > n_cached
     }
 
-    /// Solves a [`Step::Stub`].
-    fn solve_stub(&mut self, path: usize, distance_m: f64, step: &StubStep) {
+    /// The solve of a [`Step::Stub`] or [`Step::Gap`], for any thread.
+    fn prepare_beside(&self, step: &Step) -> impl FnOnce() -> Beside + Send + 'static + use<> {
+        let (board, config, step) = (self.board.clone(), self.config.clone(), step.clone());
+        let (paths, references, mut cache) = (self.paths.clone(), self.references.clone(), self.cache.clone());
+        move || {
+            match &step {
+                Step::Stub { path, stub, .. } => {
+                    let solver = StubSolver {
+                        board: &board,
+                        path: &paths[*path],
+                        paths: &paths,
+                        config: &config,
+                        references: &references,
+                    };
+                    Beside::Stub(solver.solve(stub, &mut cache))
+                }
+                Step::Gap(gap) => {
+                    // The same cut with the gap filled
+                    const FILL_M: f64 = 20.0e-3;
+                    let mut filled = (*board).clone();
+                    for layer in filled.layers.iter_mut().filter(|layer| layer.stackup_row == gap.layer) {
+                        let [min, max] = [-FILL_M, FILL_M].map(|d| gap.at.map(|v| v + d));
+                        let fill = CopperFeature::rect_pour(min, max, "");
+                        layer.features = vec![CopperFeature { net: None, ..fill }];
+                    }
+                    let nets = SignalNets::Single(&paths[0].net);
+                    let middle_m = 0.5 * (gap.range_m[0] + gap.range_m[1]);
+                    let plain = solve_cross_section(
+                        &filled,
+                        middle_m,
+                        gap.at,
+                        gap.across,
+                        gap.trace_layer,
+                        nets,
+                        &config,
+                        Some(&mut cache),
+                    );
+                    Beside::Gap(plain.map(|plain| {
+                        let (detour, ground_vias) = gap.solve(&board, &references, &paths[0]);
+                        (plain, detour, ground_vias)
+                    }))
+                }
+                Step::Cut { .. } | Step::Via(_) => unreachable!("cuts and vias are on the path"),
+            }
+        }
+    }
+
+    /// Takes the result of [`Self::prepare_beside`].
+    fn record_beside(&mut self, step: &Step, solved: Beside) {
         self.done += 1;
-        let solver = StubSolver {
-            board: &self.board,
-            path: &self.paths[path],
-            paths: &self.paths,
-            config: &self.config,
-            references: &self.references,
-        };
-        match solver.solve(step, &mut self.cache) {
+        match (step, solved) {
             // Such as the end of a trace inside a pad
-            Ok(stub) if stub.capacitance_f() <= 0.0 => {}
-            Ok(stub) => {
+            (Step::Stub { .. }, Beside::Stub(Ok(stub))) if stub.capacitance_f() <= 0.0 => {}
+            (Step::Stub { distance_m, stub: step, .. }, Beside::Stub(Ok(stub))) => {
                 let result = StubResult {
                     net: step.net.clone(),
                     at: step.at,
                     layer: step.layer,
-                    distance_m,
+                    distance_m: *distance_m,
                     length_m: stub.length_m(),
                     capacitance_f: stub.capacitance_f(),
                 };
                 self.stubs.push((result, stub));
             }
-            Err(why) => self.caveats.push(format!(
+            (Step::Stub { distance_m, stub, .. }, Beside::Stub(Err(why))) => self.caveats.push(format!(
                 "What hangs off '{}' at {:.1} mm couldn't be solved, and is left out: {why}",
-                step.net,
+                stub.net,
                 distance_m * 1e3
             )),
-        }
-    }
-
-    /// Solves a [`Step::Gap`].
-    fn solve_gap(&mut self, gap: &PlaneGap) {
-        self.done += 1;
-        // The same cut with the gap filled
-        const FILL_M: f64 = 20.0e-3;
-        let mut filled = (*self.board).clone();
-        for layer in filled.layers.iter_mut().filter(|layer| layer.stackup_row == gap.layer) {
-            let [min, max] = [-FILL_M, FILL_M].map(|d| gap.at.map(|v| v + d));
-            let fill = CopperFeature::rect_pour(min, max, "");
-            layer.features = vec![CopperFeature { net: None, ..fill }];
-        }
-        let nets = SignalNets::Single(&self.net_names[0]);
-        let cache = Some(&mut self.cache);
-        let middle_m = 0.5 * (gap.range_m[0] + gap.range_m[1]);
-        let plain =
-            solve_cross_section(&filled, middle_m, gap.at, gap.across, gap.trace_layer, nets, &self.config, cache);
-        match plain {
-            Ok(plain) => {
-                let (detour, ground_vias) = gap.solve(&self.board, &self.references, &self.paths[0]);
+            (Step::Gap(gap), Beside::Gap(Ok((plain, detour, ground_vias)))) => {
                 let plain_h_per_m = plain.primary_z_ohms() / plain.vp_m_s;
                 let length_m = gap.range_m[1] - gap.range_m[0];
                 // The cut over it. There is none if it is inside the antipad of a via
@@ -1062,11 +1318,12 @@ impl TraceAnalysis {
                 };
                 self.gaps.push(SolvedGap { result, detour, plain_h_per_m });
             }
-            Err(why) => self.caveats.push(format!(
+            (Step::Gap(gap), Beside::Gap(Err(why))) => self.caveats.push(format!(
                 "The way of the return current round the gap in the plane at {:.1} mm couldn't be solved, and is left \
                  out: {why}",
-                middle_m * 1e3
+                0.5 * (gap.range_m[0] + gap.range_m[1]) * 1e3
             )),
+            _ => unreachable!("the result is of another step"),
         }
     }
 
@@ -1144,20 +1401,29 @@ impl TraceAnalysis {
         (out, results)
     }
 
-    fn record_via(&mut self, step: &ViaStep, results: Via25dResults) {
+    /// [`ViaJumpResult::pair_coupling_f`] of a via, for any thread.
+    fn prepare_coupling(&self, step: &ViaStep) -> impl FnOnce() -> [f64; 2] + Send + 'static + use<> {
+        let (board, config, references) = (self.board.clone(), self.config.clone(), self.references.clone());
+        let (paths, barrels) = (self.paths.clone(), step.barrels());
+        let layers = [step.jump.entry_layer, step.jump.exit_layer];
+        move || {
+            let solver = StubSolver {
+                board: &board,
+                path: &paths[0],
+                paths: &paths,
+                config: &config,
+                references: &references,
+            };
+            layers.map(|layer| solver.via_coupling_f(layer, &barrels))
+        }
+    }
+
+    fn record_via(&mut self, step: &ViaStep, results: Via25dResults, pair_coupling_f: [f64; 2]) {
         let via = &results.config.via;
         let jump = &step.jump;
         let return_vias = step.return_vias(&self.board, &self.references, via.antipad_radius_m);
         let return_vias: Vec<[f64; 2]> = return_vias.into_iter().map(|via| via.center).collect();
-        let solver = StubSolver {
-            board: &self.board,
-            path: &self.paths[0],
-            paths: &self.paths,
-            config: &self.config,
-            references: &self.references,
-        };
         let barrels = step.barrels();
-        let pair_coupling_f = [jump.entry_layer, jump.exit_layer].map(|layer| solver.via_coupling_f(layer, &barrels));
         let [inductance_h, capacitance_f] = results.network.inductance_and_capacitance();
         self.via_jumps.push(ViaJumpResult {
             distance_m: step.distance_m,
@@ -1259,6 +1525,14 @@ impl TraceAnalysis {
         )?;
         results.via_fields = self.via_fields;
         Ok(results)
+    }
+}
+
+fn signal_nets(names: &[String]) -> Option<SignalNets<'_>> {
+    match names {
+        [pos, neg] => Some(SignalNets::Differential { pos, neg }),
+        [net, ..] => Some(SignalNets::Single(net)),
+        [] => None,
     }
 }
 
@@ -1985,5 +2259,46 @@ mod tests {
         assert!((res.via_jumps[0].via_pitch_m.unwrap() - 0.80e-3).abs() < 1e-6);
         assert_eq!(res.via_jumps[0].return_via_count, 4);
         assert!(!res.tdr_by_distance_mm.is_empty());
+    }
+
+    /// The page shows the path before anything is solved, and each result as it comes.
+    #[test]
+    fn partial_results_are_the_start_of_the_final_ones() {
+        let board = Arc::new(PcbBoard::demo_4layer_single_ended());
+        let config = CrossSectionConfig { sample_step_m: 1.0e-3, ..Default::default() };
+        let mut analysis = TraceAnalysis::single_ended(board, "SIG1", &config).unwrap();
+        let planned = analysis.waiting().to_vec();
+        assert_eq!(planned[0].range_m[0], 0.0);
+        assert!(planned.windows(2).all(|pair| pair[0].range_m[1] == pair[1].range_m[0]));
+        assert!((planned.last().unwrap().range_m[1] - analysis.partial().total_length_m).abs() < 1e-9);
+
+        let (mut partials, mut beside) = (Vec::new(), vec![analysis.beside()]);
+        assert!(beside[0].iter().any(|b| b.kind == BesideKind::Gap) && beside[0].iter().all(|b| !b.is_solved));
+        while !analysis.poll(|| ()).unwrap() {
+            let partial = analysis.partial();
+            let solved = partial.samples.len() + partial.via_jumps.len();
+            assert_eq!(planned[solved..], *analysis.waiting());
+            assert!(partial.tdr_by_distance_mm.is_empty());
+            beside.push(analysis.beside());
+            partials.push(partial);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(analysis.beside().iter().all(|b| b.is_solved));
+        assert_eq!(analysis.progress(), 1.0);
+        let n_solved: Vec<usize> = beside.iter().map(|all| all.iter().filter(|b| b.is_solved).count()).collect();
+        assert!(n_solved.is_sorted());
+        let results = analysis.finish().unwrap();
+        // Solved one after the other, in one go
+        let board = PcbBoard::demo_4layer_single_ended();
+        let in_one_go = analyze_trace_single_ended(&board, "SIG1", &config).unwrap();
+        assert_eq!((&in_one_go.stubs, &in_one_go.plane_gaps), (&results.stubs, &results.plane_gaps));
+        assert_eq!(in_one_go.tdr, results.tdr);
+        assert!(partials.iter().any(|p| p.via_jumps.is_empty() && !p.samples.is_empty()));
+        assert!(!results.tdr_by_distance_mm.is_empty());
+        for partial in partials {
+            assert_eq!(partial.via_jumps[..], results.via_jumps[..partial.via_jumps.len()]);
+            let zs = |samples: &[SliceResult]| samples.iter().map(SliceResult::primary_z_ohms).collect::<Vec<_>>();
+            assert_eq!(zs(&partial.samples), zs(&results.samples[..partial.samples.len()]));
+        }
     }
 }

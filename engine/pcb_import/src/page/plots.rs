@@ -2,12 +2,12 @@
 //!
 //! @design(trace_impedance)
 
-use egui::{Color32, Rect, Sense, Shape, Stroke, UiBuilder, vec2};
+use egui::{Color32, Rect, Sense, Shape, Stroke, StrokeKind, UiBuilder, vec2};
 use egui_plot::{Line, LineStyle, Plot, PlotPoints, Polygon, VLine, uniform_grid_spacer};
 use visualiser_ui::ui::{self, Tone};
 
-use super::{PcbImportPage, draw::BoardColors, impedance::Picked, timeline::{Stop, Timeline, bar_color}};
-use crate::{SliceResult, TraceProfileResults, ViaJumpResult};
+use super::{PcbImportPage, draw::BoardColors, impedance::Picked, results::shown_profile, timeline::{Stop, Timeline, bar_color}};
+use crate::{BesideKind, SliceResult, TraceProfileResults, ViaJumpResult};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PlotTab {
@@ -23,6 +23,8 @@ enum Mark {
     Line,
     Dashes,
     Area,
+    /// That of what is waiting on the board.
+    Square,
 }
 
 fn legend_row(ui: &mut egui::Ui, mark: Mark, color: Color32, name: &str, help: &str) {
@@ -38,6 +40,10 @@ fn legend_row(ui: &mut egui::Ui, mark: Mark, color: Color32, name: &str, help: &
             }
             Mark::Area => {
                 ui.painter().rect_filled(rect.shrink2(vec2(0.0, 2.0)), 0, color.gamma_multiply(0.3));
+            }
+            Mark::Square => {
+                let square = Rect::from_center_size(rect.center(), vec2(10.0, 10.0));
+                ui.painter().rect_stroke(square, 0, Stroke::new(1.5, color), StrokeKind::Middle);
             }
         }
         ui.label(name);
@@ -90,7 +96,25 @@ impl PcbImportPage {
         }
         let colors = BoardColors::of_ui(ui);
         let (target, tolerance) = (results.target_z0_ohms, self.tolerance_pct);
-        legend_row(ui, Mark::Line, first, "TDR", "What a pulse sees from port 1, with everything connected");
+        if solved.is_complete() {
+            legend_row(ui, Mark::Line, first, "TDR", "What a pulse sees from port 1, with everything connected");
+        } else {
+            let help = "It needs every place along the trace, and what is beside it";
+            legend_row(ui, Mark::Line, colors.text_muted, "TDR (waiting)", help);
+            let kinds = [
+                (BesideKind::Pad, "Pads", "What the pads on the way add to the trace"),
+                (BesideKind::Branch, "Branches", "What branches off the trace, with open ends"),
+                (BesideKind::Gap, "Gaps", "The way of the return current round gaps in the plane"),
+            ];
+            for (kind, name, help) in kinds {
+                let of_kind = || solved.beside.iter().filter(|beside| beside.kind == kind);
+                let (n, n_solved) = (of_kind().count(), of_kind().filter(|beside| beside.is_solved).count());
+                if n_solved < n {
+                    let text = format!("{name}: {n_solved} of {n}");
+                    legend_row(ui, Mark::Square, colors.text_muted, &text, help);
+                }
+            }
+        }
         let looks = [
             (colors.above_target, "Above target"),
             (colors.on_target, "On target"),
@@ -132,6 +156,7 @@ impl PcbImportPage {
             }
         }
         let shown = self.plot_tab;
+        let nets = self.profile_inputs().nets;
         ui::page_tabs_sides(
             ui,
             |ui| {
@@ -144,7 +169,8 @@ impl PcbImportPage {
                 }
             },
             |ui| {
-                if let Some(solved) = self.profiles.shown() {
+                let solved = shown_profile(&self.profiles, self.running.as_ref(), &nets);
+                if let Some(solved) = solved.filter(|solved| solved.is_complete()) {
                     let zs = || (0..solved.results.samples.len()).map(|i| solved.results.impedance_at(i));
                     let z_min = zs().fold(f64::INFINITY, f64::min);
                     let z_max = zs().fold(f64::NEG_INFINITY, f64::max);
@@ -163,10 +189,16 @@ impl PcbImportPage {
             },
         );
 
-        if self.solved().is_none() {
-            ui.centered_and_justified(|ui| {
-                ui.weak("Click Calculate to profile trace impedance & via jumps.");
-            });
+        let missing = match self.solved() {
+            None if self.running.is_some() => Some("Solving the first cross-section…"),
+            None => Some("Click Calculate to profile trace impedance & via jumps."),
+            Some(solved) if self.plot_tab == PlotTab::SParams && !solved.is_complete() => {
+                Some("Follows when every place along the trace is solved.")
+            }
+            Some(_) => None,
+        };
+        if let Some(missing) = missing {
+            ui.centered_and_justified(|ui| ui.weak(missing));
             return;
         }
         let panel = ui.max_rect().x_range();

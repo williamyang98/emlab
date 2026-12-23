@@ -13,7 +13,6 @@ use std::collections::HashMap;
 use electrostatic_2d::{
     Aabb2d, Axis2d, ContinuousScene2d, CoordSystem2d, DiscreteScene2d, Material2d, MeshReport2d,
     Mesher2d, NetId, OuterBoundary, Shape2d, Solution2d, Solve2d, SolveJob, SolveOutput,
-    solve_tem,
 };
 use pcb_stackup::{DielectricKind, StackupLayerKind};
 use rf_math::C0_SI;
@@ -404,6 +403,41 @@ pub struct CachedSliceImpedance {
 /// Cache mapping quantised cross-section signatures to solved TEM impedances.
 pub type SliceCache = HashMap<SliceSignature, CachedSliceImpedance>;
 
+/// The impedance of a cross-section, meshed and ready to solve on this thread or in the background. Goes into a
+/// [`SliceCache`] under the signature of `layout`.
+pub(crate) fn prepare_impedance(
+    scene: &ContinuousScene2d,
+    mesher: &Mesher2d,
+    layout: &SliceLayout,
+) -> Result<Solve2d<CachedSliceImpedance>, PcbImportError> {
+    let (discrete, _report) = mesher.mesh(scene).map_err(|e| PcbImportError::Electrostatic(e.to_string()))?;
+    let job = SolveJob::SolveTem { scene: discrete, reference: layout.gnd_net, field_excitations: Vec::new() };
+    let (floating, is_pair) = (layout.floating_ids(), layout.net_n.is_some());
+    Ok(Solve2d::new(vec![job], move |outputs| {
+        let Some(SolveOutput::Tem { tem, .. }) = outputs.into_iter().next().map(|job| job.output) else {
+            return Err("the solver returned something other than TEM parameters".to_owned());
+        };
+        let modes = tem.with_floating(&floating).modes();
+        if is_pair {
+            let diff = modes.differential().ok_or("differential solve produced no odd mode")?;
+            Ok(CachedSliceImpedance {
+                z0_ohms: None,
+                z_diff_ohms: Some(diff.z0_ohms),
+                z_common_ohms: modes.common().map(|c| c.z0_ohms),
+                eps_eff: diff.eps_eff,
+            })
+        } else {
+            let single = modes.single.ok_or("single-ended solve produced no single mode")?;
+            Ok(CachedSliceImpedance {
+                z0_ohms: Some(single.z0_ohms),
+                z_diff_ohms: None,
+                z_common_ohms: None,
+                eps_eff: single.eps_eff,
+            })
+        }
+    }))
+}
+
 /// Solves a single 2D cross-section cut at `(center, cut_dir)` on `signal_layer`.
 #[allow(clippy::too_many_arguments)]
 pub fn solve_cross_section(
@@ -422,34 +456,8 @@ pub fn solve_cross_section(
     let solved = if let Some(&cached) = cache.as_ref().and_then(|c| c.get(&layout.signature)) {
         cached
     } else {
-        let (discrete, _report) = mesher
-            .mesh(&scene)
-            .map_err(|e| PcbImportError::Electrostatic(e.to_string()))?;
-        let tem = solve_tem(&discrete, layout.gnd_net)
-            .map_err(|e| PcbImportError::Electrostatic(e.to_string()))?;
-        let modes = tem.with_floating(&layout.floating_ids()).modes();
-        let res = if layout.net_n.is_some() {
-            let diff = modes.differential().ok_or_else(|| {
-                PcbImportError::Electrostatic("differential solve produced no odd mode".into())
-            })?;
-            let common = modes.common();
-            CachedSliceImpedance {
-                z0_ohms: None,
-                z_diff_ohms: Some(diff.z0_ohms),
-                z_common_ohms: common.map(|c| c.z0_ohms),
-                eps_eff: diff.eps_eff,
-            }
-        } else {
-            let single = modes.single.ok_or_else(|| {
-                PcbImportError::Electrostatic("single-ended solve produced no single mode".into())
-            })?;
-            CachedSliceImpedance {
-                z0_ohms: Some(single.z0_ohms),
-                z_diff_ohms: None,
-                z_common_ohms: None,
-                eps_eff: single.eps_eff,
-            }
-        };
+        let solve = prepare_impedance(&scene, &mesher, &layout)?;
+        let res = solve.run().map_err(PcbImportError::Electrostatic)?;
         if let Some(c) = cache {
             c.insert(layout.signature, res);
         }

@@ -11,6 +11,7 @@ use visualiser_ui::ui::{self, Tone};
 use super::{
     PcbImportPage,
     impedance::{Picked, SolvedProfile},
+    results::shown_profile,
     timeline::{self, Timeline},
 };
 use crate::{SolvedSliceInspector, ViaField, prepare_slice_for_inspector, slicer::{SliceSignature, cut_layout}};
@@ -114,7 +115,9 @@ pub(super) fn view_of(field: ViaField) -> usize {
 
 impl PcbImportPage {
     pub(super) fn field_view_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(solved) = self.profiles.shown().filter(|solved| !solved.results.samples.is_empty()) else {
+        let nets = self.profile_inputs().nets;
+        let solved = shown_profile(&self.profiles, self.running.as_ref(), &nets);
+        let Some(solved) = solved.filter(|solved| !solved.results.samples.is_empty()) else {
             ui.centered_and_justified(|ui| {
                 ui.weak("Calculate a trace on the Impedance tab first. Then this shows the field at every place along it.");
             });
@@ -238,6 +241,8 @@ mod tests {
             gaps: Vec::new(),
             stops: Vec::new(),
             results,
+            waiting: Vec::new(),
+            beside: Vec::new(),
         };
         let ctx = egui::Context::default();
         let mut fields = CutFields::default();

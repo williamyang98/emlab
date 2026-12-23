@@ -9,7 +9,7 @@ use super::{
     timeline::{self, Stop},
 };
 use crate::{
-    CrossSectionConfig, PcbBoard, SignalNets, TraceAnalysis,
+    CrossSectionConfig, PcbBoard, PlannedBeside, PlannedStop, SignalNets, TraceAnalysis,
     TraceProfileResults, TraceSection, reference::is_ground_name,
 };
 
@@ -40,6 +40,23 @@ pub(super) struct RunningProfile {
     pub(super) inputs: ProfileInputs,
     pub(super) board: Arc<PcbBoard>,
     pub(super) analysis: TraceAnalysis,
+    /// What there is of it so far.
+    pub(super) partial: SolvedProfile,
+}
+
+impl RunningProfile {
+    fn new(inputs: ProfileInputs, board: Arc<PcbBoard>, analysis: TraceAnalysis) -> Self {
+        let mut partial = SolvedProfile::new(inputs.clone(), board.clone(), analysis.partial());
+        partial.waiting = analysis.waiting().to_vec();
+        partial.beside = analysis.beside();
+        Self { inputs, board, analysis, partial }
+    }
+
+    fn update_partial(&mut self) {
+        self.partial = SolvedProfile::new(self.inputs.clone(), self.board.clone(), self.analysis.partial());
+        self.partial.waiting = self.analysis.waiting().to_vec();
+        self.partial.beside = self.analysis.beside();
+    }
 }
 
 pub(super) struct SolvedProfile {
@@ -52,9 +69,31 @@ pub(super) struct SolvedProfile {
     pub(super) gaps: Vec<GapShape>,
     /// What the timeline steps through.
     pub(super) stops: Vec<Stop>,
+    /// What comes after them and isn't solved yet.
+    pub(super) waiting: Vec<PlannedStop>,
+    /// The pads, branches and gaps, while it is being solved.
+    pub(super) beside: Vec<PlannedBeside>,
 }
 
 impl SolvedProfile {
+    pub(super) fn new(inputs: ProfileInputs, board: Arc<PcbBoard>, results: TraceProfileResults) -> Self {
+        Self {
+            inputs,
+            board,
+            sections: results.sections(),
+            gaps: results.plane_gaps.iter().map(GapShape::new).collect(),
+            stops: timeline::stops(&results),
+            waiting: Vec::new(),
+            beside: Vec::new(),
+            results,
+        }
+    }
+
+    /// The TDR and the S-parameters come last, as they need the whole path.
+    pub(super) fn is_complete(&self) -> bool {
+        !self.results.tdr_by_distance_mm.is_empty()
+    }
+
     /// The name of a row of the stackup.
     pub(super) fn layer_name(&self, row: usize) -> &str {
         self.board.stackup.layers.get(row).map_or("?", |layer| layer.name.as_str())
@@ -147,7 +186,10 @@ impl PcbImportPage {
         };
         self.profile_error = None;
         match started {
-            Ok(analysis) => self.running = Some(RunningProfile { inputs, board, analysis }),
+            Ok(analysis) => {
+                self.running = Some(RunningProfile::new(inputs, board, analysis));
+                self.clear_selection();
+            }
             Err(e) => self.profile_error = Some(e.to_string()),
         }
     }
@@ -158,8 +200,14 @@ impl PcbImportPage {
             return;
         };
         let ctx = ctx.clone();
+        let before = running.analysis.progress();
         let is_done = match running.analysis.poll(move || ctx.request_repaint()) {
-            Ok(false) => return,
+            Ok(false) => {
+                if running.analysis.progress() != before {
+                    running.update_partial();
+                }
+                return;
+            }
             Ok(true) => Ok(()),
             Err(e) => Err(e),
         };
@@ -168,16 +216,14 @@ impl PcbImportPage {
         };
         match is_done.and_then(|()| running.analysis.finish()) {
             Ok(results) => {
-                let sections = results.sections();
-                let gaps = results.plane_gaps.iter().map(GapShape::new).collect();
-                let stops = timeline::stops(&results);
-                let RunningProfile { inputs, board, .. } = running;
-                self.profiles.insert(SolvedProfile { inputs, board, results, sections, gaps, stops });
-                // Others may have been chosen since
+                self.profiles.insert(SolvedProfile::new(running.inputs, running.board, results));
+                // Others may have been chosen since. What is selected stays, as it was in the partial results
                 self.profiles.show(&self.profile_inputs().nets);
+            }
+            Err(e) => {
+                self.profile_error = Some(e.to_string());
                 self.clear_selection();
             }
-            Err(e) => self.profile_error = Some(e.to_string()),
         }
     }
 
@@ -334,7 +380,11 @@ impl PcbImportPage {
             ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 28.0), right_to_left, |ui| {
                 match ui::calculate_button(ui, self.running.is_some(), &valid) {
                     Some(CalculateAction::Calculate) => self.start_analysis(),
-                    Some(CalculateAction::Cancel) => self.running = None,
+                    Some(CalculateAction::Cancel) => {
+                        self.running = None;
+                        // An earlier result shows again, which can be shorter
+                        self.clear_selection();
+                    }
                     None => {}
                 }
                 if let Some(running) = &self.running {
