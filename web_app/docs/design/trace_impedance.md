@@ -6,8 +6,8 @@ How `engine/pcb_import/src/profile.rs`, `slicer.rs` and `path.rs` find the imped
 
 1. **Path** (`extract_trace_path`). The net's traces and plated holes form a graph. The path is the shortest one between its ports, or between its leftmost and rightmost ends if it has none. Branches are left out, with a caveat. The second net of a pair is turned round if its ends were picked in the opposite order (`run_beside`), and the two have to change layers at the same places.
 2. **Cuts** (`TraceAnalysis`). The board is cut across the trace every `sample_step_m`, and each cut is solved as an infinitely long line with `electrostatic_2d`. Cuts that look the same (`SliceSignature`) are solved once.
-3. **Vias**. Each is measured on the board and solved with the [2.5D via solver](./via_25d_solver).
-4. **Cascade** (`synthesize_profile`). Traces and vias are multiplied together as ABCD matrices, which gives the S-parameters and the TDR curve.
+3. **Vias**. Each is measured on the board and solved with the [2.5D via solver](./via_25d_solver), without its feed lines (`via_only_abcd`). The drilled layers and a backdrill are kept (`set_drill`), since they decide how long the stub is. The return vias become an even ring at their mean distance.
+4. **Cascade** (`synthesize_profile`). Traces and vias are multiplied together as ABCD matrices, which gives the S-parameters and the TDR curve. `PulseResponse` does that for the Via 2.5D page too, so the same path gives the same curve. The pulse is 20 dB down at `f_max_hz`, 20 GHz here, so a via looks shallower than on that page with its default of 40 GHz.
 
 `TraceProfileResults::sections` then joins neighbouring cuts of about the same impedance, which is the list on the page.
 

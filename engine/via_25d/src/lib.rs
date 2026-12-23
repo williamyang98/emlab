@@ -23,7 +23,7 @@ pub mod slices;
 #[cfg(feature = "ui")]
 pub mod page;
 
-pub use cascade::{Abcd, CascadeElement, FeedSegment, StubCascade, ViaNetworkModel};
+pub use cascade::{Abcd, CascadeElement, FeedSegment, PulseResponse, StubCascade, ViaNetworkModel};
 pub use config::Via25dConfig;
 pub use optimiser::{
     Via25dOptimiseMetrics, Via25dOptimisePoint, Via25dOptimiseSpec, Via25dOptimiseStage,

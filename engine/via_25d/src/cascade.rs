@@ -21,6 +21,74 @@ use crate::{
     slices::{SideModelGeometry, local_barrel_centres},
 };
 
+/// What a TDR pulse does to a 2-port, and the 2-port's S-parameters in the band of the pulse.
+#[derive(Clone, Debug)]
+pub struct PulseResponse {
+    /// Time step of the waves (seconds).
+    pub dt_s: f64,
+    /// When the middle of the pulse is launched (seconds).
+    pub pulse_delay_s: f64,
+    pub incident: Vec<f64>,
+    pub reflected: Vec<f64>,
+    pub transmitted: Vec<f64>,
+    /// From 0.25 GHz to the pulse's bandwidth.
+    pub freqs_hz: Vec<f64>,
+    pub s11: Vec<Complex64>,
+    pub s21: Vec<Complex64>,
+}
+
+impl PulseResponse {
+    /// Launches the pulse of `via_3d`, which is 20 dB down at `f_max_hz`, into the 2-port whose
+    /// `(S11, S21)` is `sparams_at` a frequency. The waves last `min_duration_s` or longer.
+    pub fn new(
+        sparams_at: impl Fn(f64) -> (Complex64, Complex64),
+        is_differential: bool,
+        f_max_hz: f64,
+        min_duration_s: f64,
+    ) -> Self {
+        let dt_s = (1.0 / (40.0 * f_max_hz)).min(0.25e-12);
+        let n_steps =
+            ((min_duration_s / dt_s).ceil() as usize).next_power_of_two().clamp(4096, 32768);
+
+        let atten_db = 20.0;
+        let delay_sigmas = 4.0;
+        let pulse =
+            recommended_gaussian_pulse(dt_s, f_max_hz, n_steps, 1.0, atten_db, delay_sigmas);
+        let ln_factor = (atten_db / 20.0) * 10.0f64.ln();
+        let sigma_t = (2.0 * ln_factor).sqrt() / (2.0 * PI * f_max_hz);
+
+        let inc_scale = if is_differential { 1.0 } else { 0.5 };
+        let incident: Vec<f64> = pulse.iter().map(|&v| inc_scale * f64::from(v)).collect();
+
+        let (nfft, spectrum) = rfft_real(&incident, n_steps);
+        let bins = rfftfreq(nfft, dt_s);
+        let mut reflected = Vec::with_capacity(bins.len());
+        let mut transmitted = Vec::with_capacity(bins.len());
+        let (mut freqs_hz, mut s11, mut s21) = (Vec::new(), Vec::new(), Vec::new());
+        for (&f, a) in bins.iter().zip(&spectrum) {
+            let (s11_f, s21_f) = sparams_at(f);
+            reflected.push(s11_f * a);
+            transmitted.push(s21_f * a);
+            if (0.25e9..=f_max_hz).contains(&f) {
+                freqs_hz.push(f);
+                s11.push(s11_f);
+                s21.push(s21_f);
+            }
+        }
+        let in_time = |spectrum: &[Complex64]| irfft_real(spectrum, nfft)[..n_steps].to_vec();
+        Self {
+            dt_s,
+            pulse_delay_s: delay_sigmas * sigma_t,
+            incident,
+            reflected: in_time(&reflected),
+            transmitted: in_time(&transmitted),
+            freqs_hz,
+            s11,
+            s21,
+        }
+    }
+}
+
 /// 2×2 complex ABCD (chain / transfer) matrix for a 2-port microwave element.
 #[derive(Clone, Copy, Debug)]
 pub struct Abcd {
@@ -275,49 +343,26 @@ impl ViaNetworkModel {
         &self,
         via: &ViaConfig,
     ) -> Result<(PortVoltages, TdrResult, SParamResult, Option<ViaImpedanceResult>), String> {
-        // Choose dt fine enough for `f_max_hz` and long enough for the full path + ring-down.
         let path = via.tdr_path()?;
         let transitions = via.transitions()?;
         let round_trip_total_s = transitions.last().map_or(0.5e-9, |m| m.round_trip_s);
-        let dt = (1.0 / (40.0 * via.f_max_hz)).min(0.25e-12);
-        let min_duration = (round_trip_total_s + 0.6e-9).max(via.duration_s);
-        let n_steps = ((min_duration / dt).ceil() as usize)
-            .next_power_of_two()
-            .clamp(4096, 32768);
+        let PulseResponse {
+            dt_s: dt,
+            pulse_delay_s,
+            incident,
+            reflected,
+            transmitted: v2,
+            freqs_hz,
+            s11,
+            s21,
+        } = PulseResponse::new(
+            |f| self.sparams_at(f),
+            self.is_differential,
+            via.f_max_hz,
+            (round_trip_total_s + 0.6e-9).max(via.duration_s),
+        );
+        let n_steps = incident.len();
 
-        let atten_db = 20.0;
-        let delay_sigmas = 4.0;
-        let pulse_f32 = recommended_gaussian_pulse(dt, via.f_max_hz, n_steps, 1.0, atten_db, delay_sigmas);
-        let ln_factor = (atten_db / 20.0) * 10.0f64.ln();
-        let sigma_t = (2.0 * ln_factor).sqrt() / (2.0 * PI * via.f_max_hz);
-        let pulse_delay_s = delay_sigmas * sigma_t;
-
-        let inc_scale = if self.is_differential { 1.0 } else { 0.5 };
-        let incident: Vec<f64> = pulse_f32.iter().map(|&v| inc_scale * f64::from(v)).collect();
-
-        // Convolve incident pulse with S11(f) and S21(f) in frequency domain
-        let (nfft, a_spec) = rfft_real(&incident, n_steps);
-        let freqs = rfftfreq(nfft, dt);
-        let mut b1_spec = Vec::with_capacity(freqs.len());
-        let mut b2_spec = Vec::with_capacity(freqs.len());
-        let mut sp_freqs_ghz = Vec::new();
-        let mut sp_s11 = Vec::new();
-        let mut sp_s21 = Vec::new();
-        let band = |f: f64| (0.25e9..=via.f_max_hz).contains(&f);
-
-        for (k, &f) in freqs.iter().enumerate() {
-            let (s11, s21) = self.sparams_at(f);
-            b1_spec.push(s11 * a_spec[k]);
-            b2_spec.push(s21 * a_spec[k]);
-            if band(f) {
-                sp_freqs_ghz.push(f * 1e-9);
-                sp_s11.push(s11);
-                sp_s21.push(s21);
-            }
-        }
-
-        let reflected = irfft_real(&b1_spec, nfft)[..n_steps].to_vec();
-        let v2 = irfft_real(&b2_spec, nfft)[..n_steps].to_vec();
         let v1: Vec<f64> = incident
             .iter()
             .zip(&reflected)
@@ -360,9 +405,9 @@ impl ViaNetworkModel {
         );
 
         let sparams = SParamResult {
-            freqs_ghz: sp_freqs_ghz,
-            s11: sp_s11,
-            s21: sp_s21,
+            freqs_ghz: freqs_hz.iter().map(|f| f * 1e-9).collect(),
+            s11,
+            s21,
             port_ohms: self.port_ohms,
         };
 

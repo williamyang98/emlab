@@ -58,3 +58,6 @@ These need only the stackup and what is imported already.
 - **Impedance of a via.** The list shows its barrel's impedance alone. The KiCad test board's via says 141 Ω, while its
   dip in the TDR curve is to 95 Ω, because of the pads. Where: `ViaJumpResult::core_z_ohms`. Done when the list shows a
   number that can be compared with the target.
+- **Backdrills in Gerber files.** They are used when a board has them (`DrillHole::backdrill_to_layer`), but only a
+  board in JSON can: `load_gerber_bundle` reads a backdrill file as one more set of holes. Where: step 4 in
+  `gbrjob.rs`. Done when a backdrill file sets `backdrill_to_layer` on the vias it drills into.

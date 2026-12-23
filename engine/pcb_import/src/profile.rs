@@ -2,20 +2,17 @@
 //!
 //! @design(trace_impedance)
 
-use std::{f64::consts::PI, ops::Range, sync::Arc};
+use std::{ops::Range, sync::Arc};
 
 use electrostatic_2d::RunningSolve2d;
-use rf_math::{
-    C0_SI, Complex64, TdrProfile, TdrSection, irfft_real, recommended_gaussian_pulse, rfft_real,
-    rfftfreq, tdr_distance_m,
-};
-use via_25d::{Abcd, Via25dConfig, Via25dResults, ViaNetworkModel};
+use rf_math::{C0_SI, Complex64, TdrProfile, TdrSection, tdr_distance_m};
+use via_25d::{Abcd, PulseResponse, Via25dConfig, Via25dResults, ViaNetworkModel};
 use via_design::{
-    GroundViaSpec, ReturnViaRing, RingAngles, TraceWidth, ViaConfig, ViaShape, ViaSpan, ViaTopology,
+    Backdrill, GroundViaSpec, ReturnViaRing, RingAngles, TraceWidth, ViaConfig, ViaShape, ViaSpan, ViaTopology,
 };
 
 use crate::{
-    board::PcbBoard,
+    board::{DrillHole, PcbBoard},
     error::PcbImportError,
     geometry::hypot2,
     path::{TracePath, TracePathItem, TraceSpan, ViaJump, extract_trace_path, find_return_vias},
@@ -736,9 +733,11 @@ fn pad_diameter(board: &PcbBoard, jump: &ViaJump) -> f64 {
         .max(drill.drill_diameter_m + 0.10e-3)
 }
 
-/// The antipad radii of a via on the planes from the top down (metres), or a guess if there are none.
+/// The antipad radii of a via on the planes it is drilled through, from the top down (metres), or a
+/// guess if there are none.
 fn antipad_radii(board: &PcbBoard, jump: &ViaJump) -> Vec<f64> {
-    let rows = board.stackup.plane_layer_indices();
+    let mut rows = board.stackup.plane_layer_indices();
+    rows.retain(|row| (jump.drill.start_layer..=jump.drill.end_layer).contains(row));
     let measured = |&row: &usize| board.measure_antipad_radius_m(jump.center, row);
     let radii: Vec<f64> = rows.iter().filter_map(measured).collect();
     if radii.is_empty() {
@@ -892,7 +891,53 @@ impl TraceAnalysis {
             via_cfg.trace_width = TraceWidth::FixedM(width_m);
             via_cfg.exit_trace_width = Some(TraceWidth::FixedM(widths[1].unwrap_or(width_m)));
         }
+        let is_unused_pad = |&row: &usize| {
+            let drill = &jump_p.drill;
+            (drill.start_layer..=drill.end_layer).contains(&row)
+                && ![jump_p.entry_layer, jump_p.exit_layer].contains(&row)
+                && !board.stackup.layers[row].is_plane()
+                && board
+                    .measure_pad_diameter_m(jump_p.center, row, drill.net.as_deref())
+                    .is_some_and(|pad_d| pad_d > drill_d)
+        };
+        via_cfg.non_functional_pads = copper_rows.iter().any(is_unused_pad);
+        set_drill(&mut via_cfg, &jump_p.drill, &copper_rows);
         Via25dConfig::from_via(via_cfg)
+    }
+}
+
+/// Sets which layers `via` is drilled between, and what is drilled out of it again. `copper_rows` are the
+/// stackup rows of the copper layers.
+fn set_drill(via: &mut ViaConfig, drill: &DrillHole, copper_rows: &[usize]) {
+    let ordinal = |row: usize| copper_rows.iter().position(|&r| r == row);
+    let rows = [drill.start_layer, drill.end_layer];
+    let (Some(a), Some(b)) = (ordinal(rows[0]), ordinal(rows[1])) else {
+        return;
+    };
+    let (top, bottom) = (a.min(b), a.max(b));
+    if top > 0 || bottom + 1 < copper_rows.len() {
+        via.drill = ViaSpan::Layers { top, bottom };
+    }
+
+    let (Some(stop_row), Some(z)) = (drill.backdrill_to_layer, via.layer_z_spans()) else {
+        return;
+    };
+    let Some(stop) = ordinal(stop_row) else {
+        return;
+    };
+    // The barrel stays down to the layer where the backdrill stops, and a little past it
+    let mut backdrill = Backdrill::default();
+    let (entry, exit) = (copper_rows[via.entry_layer], copper_rows[via.exit_layer]);
+    if stop >= via.exit_layer {
+        backdrill.residual_stub_m += z[exit].0 - z[stop_row].0;
+        if backdrill.residual_stub_m < z[exit].0 - z[copper_rows[bottom]].0 {
+            via.backdrill_bottom = Some(backdrill);
+        }
+    } else if stop <= via.entry_layer {
+        backdrill.residual_stub_m += z[stop_row].1 - z[entry].1;
+        if backdrill.residual_stub_m < z[copper_rows[top]].1 - z[entry].1 {
+            via.backdrill_top = Some(backdrill);
+        }
     }
 }
 
@@ -913,52 +958,17 @@ fn synthesize_profile(
         .iter()
         .map(|s| 2.0 * s.length_m / s.velocity_m_s)
         .sum();
-    let dt = (1.0 / (40.0 * f_max_hz)).min(0.25e-12);
-    let min_duration = (round_trip_s + 0.6e-9).max(1.2e-9);
-    let n_steps = ((min_duration / dt).ceil() as usize)
-        .next_power_of_two()
-        .clamp(4096, 32768);
-
-    let atten_db = 20.0;
-    let delay_sigmas = 4.0;
-    let pulse_f32 = recommended_gaussian_pulse(dt, f_max_hz, n_steps, 1.0, atten_db, delay_sigmas);
-    let ln_factor = (atten_db / 20.0) * 10.0f64.ln();
-    let sigma_t = (2.0 * ln_factor).sqrt() / (2.0 * PI * f_max_hz);
-    let pulse_delay_s = delay_sigmas * sigma_t;
-
-    let inc_scale = if is_differential { 1.0 } else { 0.5 };
-    let incident: Vec<f64> = pulse_f32
-        .iter()
-        .map(|&v| inc_scale * f64::from(v))
-        .collect();
-
-    let (nfft, a_spec) = rfft_real(&incident, n_steps);
-    let freqs = rfftfreq(nfft, dt);
-    let mut b1_spec = Vec::with_capacity(freqs.len());
-    let mut sp_freqs_hz = Vec::new();
-    let mut sp_s11 = Vec::new();
-    let mut sp_s21 = Vec::new();
-
-    for (k, &f) in freqs.iter().enumerate() {
-        let mut abcd = Abcd::IDENTITY;
-        for el in elements {
-            abcd = abcd * el.abcd(&samples, f);
-        }
-        let (s11, s21) = abcd.to_sparams(target_z0_ohms);
-        b1_spec.push(s11 * a_spec[k]);
-        if (0.25e9..=f_max_hz).contains(&f) {
-            sp_freqs_hz.push(f);
-            sp_s11.push(s11);
-            sp_s21.push(s21);
-        }
-    }
-
-    let reflected = irfft_real(&b1_spec, nfft)[..n_steps].to_vec();
+    let sparams_at = |f: f64| {
+        let abcds = elements.iter().map(|el| el.abcd(&samples, f));
+        abcds.fold(Abcd::IDENTITY, |all, abcd| all * abcd).to_sparams(target_z0_ohms)
+    };
+    let min_duration_s = (round_trip_s + 0.6e-9).max(1.2e-9);
+    let response = PulseResponse::new(sparams_at, is_differential, f_max_hz, min_duration_s);
     let tdr = TdrProfile::new(
-        &incident,
-        &reflected,
-        dt,
-        pulse_delay_s,
+        &response.incident,
+        &response.reflected,
+        response.dt_s,
+        response.pulse_delay_s,
         target_z0_ohms,
         &tdr_sections,
     );
@@ -982,9 +992,9 @@ fn synthesize_profile(
         total_length_m,
         samples,
         via_jumps,
-        freqs_hz: sp_freqs_hz,
-        s11: sp_s11,
-        s21: sp_s21,
+        freqs_hz: response.freqs_hz,
+        s11: response.s11,
+        s21: response.s21,
         tdr,
         tdr_by_time_ps,
         tdr_by_distance_mm,
@@ -994,6 +1004,8 @@ fn synthesize_profile(
 
 #[cfg(test)]
 mod tests {
+    use pcb_stackup::{CopperContent, StackupLayerKind};
+
     use super::*;
 
     #[test]
@@ -1062,6 +1074,56 @@ mod tests {
         let res = polled.finish().unwrap();
         assert_eq!(res.samples, expected.samples);
         assert_eq!(res.via_jumps, expected.via_jumps);
+    }
+
+    /// The demo board with its two lowest copper layers swapped: the trace leaves its via 1 mm above the
+    /// bottom, which is a plane.
+    fn board_with_a_stub() -> PcbBoard {
+        let mut board = PcbBoard::demo_4layer_single_ended();
+        for (row, new) in [(4, CopperContent::SIGNAL), (6, CopperContent::GROUND)] {
+            if let StackupLayerKind::Copper { content, .. } = &mut board.stackup.layers[row].kind {
+                *content = new;
+            }
+        }
+        board.stackup.layers[5].thickness_m = 1.0e-3;
+        let [.., inner, bottom] = board.layers.as_mut_slice() else {
+            unreachable!("the demo has four copper layers");
+        };
+        std::mem::swap(&mut inner.features, &mut bottom.features);
+        board
+    }
+
+    fn via_and_profile(board: PcbBoard) -> (Via25dConfig, TraceProfileResults) {
+        let cfg = CrossSectionConfig { sample_step_m: 2.0e-3, ..Default::default() };
+        let analysis = TraceAnalysis::single_ended(Arc::new(board), "SIG1", &cfg).unwrap();
+        let via = analysis.steps.iter().find_map(|step| match step {
+            Step::Via(via) => Some(analysis.via_config(via)),
+            Step::Cut { .. } => None,
+        });
+        (via.unwrap(), analysis.run().unwrap())
+    }
+
+    /// A blind via has no stub, and a backdrilled one a short one. Neither is like a through via.
+    #[test]
+    fn vias_are_as_long_as_they_are_drilled() {
+        let (through, through_res) = via_and_profile(board_with_a_stub());
+        assert_eq!(through.via.drill, ViaSpan::Through);
+        assert_eq!(through.via.backdrill_bottom, None);
+
+        let mut board = board_with_a_stub();
+        board.drills[0].end_layer = 4;
+        let (blind, blind_res) = via_and_profile(board);
+        assert_eq!(blind.via.drill, ViaSpan::Layers { top: 0, bottom: 2 });
+
+        let mut board = board_with_a_stub();
+        board.drills[0].backdrill_to_layer = Some(4);
+        let (backdrilled, backdrilled_res) = via_and_profile(board);
+        assert_eq!(backdrilled.via.drill, ViaSpan::Through);
+        assert_eq!(backdrilled.via.backdrill_bottom, Some(Backdrill::default()));
+
+        let s21 = |res: &TraceProfileResults| res.s21.last().unwrap().norm();
+        let [stub, none, short] = [&through_res, &blind_res, &backdrilled_res].map(s21);
+        assert!(stub + 0.1 < none.min(short), "{stub:.3} {none:.3} {short:.3}");
     }
 
     /// The ends of each net are picked by position, so a net can come out the other way round.
