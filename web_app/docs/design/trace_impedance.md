@@ -117,7 +117,7 @@ Where the plane below the trace has a gap, the return current has to go round it
 - Ground vias beside the gap let part of the current past it, on the next plane.
 - A gap that goes on for more than 6 mm beside the trace isn't solved. A caveat says where it is.
 
-**In the code:** `plane_gaps.rs`. Why it is done this way: [the return current goes round a gap](./trace_impedance_accuracy#the-return-current-goes-round-a-gap).
+**In the code:** `plane_gaps.rs`, which also says what was tried and dropped.
 
 ## 4. Go through a via
 
@@ -144,13 +144,13 @@ A via is measured on the board, with its drill, pads, antipads and the ground vi
 
 A pad is wider than its trace, and so adds capacitance where the trace goes over it. A branch that leads away from the path is an open stub, without the part at its end. Both draw current from the trace at one place, and have no length along it.
 
-**Here:** there are none. On the Ethernet pair of a real board they matter: without them, the TDR curve was up to 20.6 % away from the 3D simulation, and with them 9.7 %.
+**Here:** there are none. On the Ethernet pair of a real board they matter: counting them halved the difference from the 3D simulation.
 
 **Good to know**
 - `TraceProfileResults::stubs` lists them all, with their place along the trace.
 - `CrossSectionConfig::branches` turns them off, for the bare trace.
 
-**In the code:** `stubs.rs` and `patches.rs`. Why it is done this way: [branches and pads are open stubs](./trace_impedance_accuracy#branches-and-pads-are-open-stubs).
+**In the code:** `stubs.rs` and `patches.rs`.
 
 ## 6. Join it all
 
@@ -168,12 +168,28 @@ Every cut, gap, via, pad and branch is now a small matrix (ABCD). Multiplied in 
 ## Running it
 
 - **All at once**, for tests and Python: `TraceAnalysis::run`. No UI is needed.
-- **Bit by bit**, for the app: `TraceAnalysis::poll`, once per frame. `partial` has the results so far, and `waiting` and `beside` what is still to come. What the app does with them is in [The Impedance Tab](./impedance_tab).
+- **Bit by bit**, for the app: `TraceAnalysis::poll`, once per frame. `partial` has the results so far, and `waiting` and `beside` what is still to come.
+
+This is the app with 8 of the 41 places left to solve. What is solved has its colour, and what is grey is still to come. The TDR curve needs everything, so it comes last.
+
+<img class="light-only" src="/screenshots/impedance_tab_light.png" alt="The Impedance tab while it solves the demo trace: the board, the timeline and the impedance plot are filled in up to the last few cuts, which are grey">
+<img class="dark-only" src="/screenshots/impedance_tab_dark.png" alt="The Impedance tab while it solves the demo trace: the board, the timeline and the impedance plot are filled in up to the last few cuts, which are grey">
 
 Both give the same results. The demo board takes 0.4 s. On a real board the surroundings change all the time, so few cuts look the same: its USB pair takes about 7 s in the app.
 
 ## How far to trust it
 
-On a real board, the TDR curve is within 10 % of a 3D simulation everywhere along the trace. How that was measured, and what it took, is in [2.5D Trace Impedance Against 3D](./trace_impedance_accuracy).
+The tests compare its TDR curve with that of a 3D FDTD simulation of the same copper. The largest difference anywhere along the trace:
+
+| Case | Bare traces | With branches and pads |
+| --- | --- | --- |
+| Straight line | 3.2 % | |
+| USB pair of a real board, with one via | 3.1 % | 4.0 % |
+| Ethernet pair of a real board, with bends and one via | 5.7 % | 6.6 % |
+| Gap in the plane, 2 × 4 mm | 5.1 % | |
+| Gap of 2 × 8 mm with ground vias beside it | 8.3 % | |
+| Pair over a gap of 2 × 4 mm | 3.8 % | |
+
+They allow 10 %, which is also the usual tolerance of a board maker. How the two are compared, and what can go wrong in 3D, is at the top of `engine/pcb_import/tests/trace_3d.rs`.
 
 It leaves out losses, coupling along the way to other traces, and parts on the trace. These are on the [to-do list](../todo/pcb_import).

@@ -12,7 +12,5 @@ A page names the functions, types and constants that matter, so that they can be
 | --- | --- | --- |
 | [via_25d_solver](./via_25d_solver) | `engine/via_25d/src/` | How the 2.5D via solver combines 2D electrostatic slices, excess-capacitance de-embedding, parallel-plate $Z_{\text{pp}}$, and ABCD cascades |
 | [via_3d_optimiser](./via_3d_optimiser) | `engine/via_3d/src/optimiser.rs`, `engine/via_design/src/optimise.rs` | How the 3D via optimiser tunes the traces and the via body together from the TDR curve |
-| [trace_impedance](./trace_impedance) | `engine/pcb_import/src/` (`path.rs`, `slicer.rs`, `profile.rs`) | How the impedance along a trace of an imported board is found, as a walk along one trace |
-| [impedance_tab](./impedance_tab) | `engine/pcb_import/src/page/` | What the Impedance tab of the import page shows, and how its board, timeline and plot work together |
-| [trace_impedance_accuracy](./trace_impedance_accuracy) | `engine/pcb_import/src/` (`stubs.rs`, `patches.rs`, `plane_gaps.rs`, `trace_setup.rs`, `trace_3d.rs`) | How that is compared with 3D simulations, and the corrections that bring it within 10 % |
+| [trace_impedance](./trace_impedance) | `engine/pcb_import/src/` | How the impedance along a trace of an imported board is found, as a walk along one trace |
 | [pcb_visualisation](./pcb_visualisation) | `engine/ec_fdtd_3d/src/scene/`, `engine/visualiser_ui/src/`, `engine/pcb_import/src/preview3d/` | Architecture of PCB & 3D scene visualisation: `ShapeMeta` layer/net colouring, visual axis scaling, 4× MSAA `SceneComposer`, view-space depth bias, 3D workbench `Search`/`Mesh`/`Layers` docks, and progressive net→role→shape selection |

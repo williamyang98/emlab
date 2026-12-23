@@ -172,7 +172,7 @@ impl PcbImportPage {
         ProfileInputs { nets, config }
     }
 
-    fn start_analysis(&mut self) {
+    pub(super) fn start_analysis(&mut self) {
         let inputs = self.profile_inputs();
         let copy = self.profiles.copy_of(&self.board);
         let board = copy.unwrap_or_else(|| Arc::new(self.board.clone()));

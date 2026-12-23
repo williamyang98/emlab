@@ -18,6 +18,8 @@ ui = [
     "dep:wgpu",
     "pcb_stackup/ui",
 ]
+# Renders the page in tests, for the pictures in the docs
+screenshots = ["ui", "visualiser_ui/tests"]
 
 [dependencies]
 bytemuck = { workspace = true, optional = true }

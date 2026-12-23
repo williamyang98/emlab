@@ -43,7 +43,12 @@ impl PcbImportPage {
 
             if let Some(v) = self.layer_visible.get_mut(idx) {
                 ui.horizontal(|ui| {
-                    if ui::checkbox(ui, v, "").changed() {
+                    let is_shown = ui::checkbox(ui, v, "");
+                    // Its name is after the colour, where a screen reader doesn't find it
+                    is_shown.widget_info(|| {
+                        egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *v, &layer.name)
+                    });
+                    if is_shown.changed() {
                         self.preview3d.invalidate();
                     }
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());

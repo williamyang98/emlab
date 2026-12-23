@@ -1,7 +1,7 @@
 //! The impedance profiles calculated so far, one for each net or pair, and the list that switches between
 //! them.
 //!
-//! @design(impedance_tab)
+//! @design(trace_impedance)
 
 use std::sync::Arc;
 

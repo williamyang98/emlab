@@ -1033,6 +1033,10 @@ impl TraceAnalysis {
     /// Starts to solve the next place in the background, or takes its result if it is there. That takes a few
     /// milliseconds. Only the browser has no thread for stubs and gaps, and solves each of them at once. Returns
     /// whether everything is done, for [`Self::finish`]. `on_progress` is called when it is worth polling again.
+    ///
+    /// Cuts and vias are solved one after the other. Pads need nothing from them, so they are solved at the same
+    /// time. Branches and gaps use the cuts of the whole path, so they come after it, several at once. A gap changes
+    /// the impedance of the cuts over it, which is that without the detour until then.
     pub fn poll(
         &mut self,
         on_progress: impl Fn() + Clone + Send + 'static,

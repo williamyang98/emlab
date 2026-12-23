@@ -1,7 +1,7 @@
 //! [`Trace3dScene`]: a [`TraceSetup`] on its board for the 3D solver, and the TDR curve it measures, to check
 //! the 2.5D profile with.
 //!
-//! @design(trace_impedance_accuracy)
+//! @design(trace_impedance)
 
 use std::{collections::HashSet, f64::consts::PI, sync::Arc};
 

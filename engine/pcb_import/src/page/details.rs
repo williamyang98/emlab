@@ -1,6 +1,6 @@
 //! The panel with the details of the cross-section or via that is selected.
 //!
-//! @design(impedance_tab)
+//! @design(trace_impedance)
 
 use visualiser_ui::ui::{self, Tone, icons};
 

@@ -2,7 +2,7 @@
 
 What is left of testing the trace impedance on the Olimex ESP32-PoE, in
 `engine/pcb_import/tests/fixtures/olimex_esp32_poe_m2`. How it is compared with 3D, and how close it is, is in
-[2.5D Trace Impedance Against 3D](../design/trace_impedance_accuracy).
+[2.5D Trace Impedance](../design/trace_impedance#how-far-to-trust-it).
 
 ## On the page
 

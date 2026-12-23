@@ -6,6 +6,38 @@
 //! ```sh
 //! SAVE_3D=1 cargo test --release -p pcb_import --test trace_3d -- --ignored --test-threads 1
 //! ```
+//!
+//! A curve can't notice a change of the FDTD solver itself. After one, run the ignored tests without `SAVE_3D`: they
+//! simulate again, and compare with the saved curves.
+//!
+//! # How the two are compared
+//!
+//! By their TDR curves, from a pulse of the same rise time. A 3D simulation has no impedance at a point, and that of
+//! a via or gap in the profile has no equal in it. A slower pulse would hide differences, and another shape of pulse
+//! would make some.
+//!
+//! What has to be the same in both:
+//! - A port goes from the trace to its closest ground, and is on bare trace with ground all round
+//!   ([`TraceSetup::between_ports`]).
+//! - Branches and pads count in both or in neither ([`CrossSectionConfig::branches`]).
+//! - Only copper connects the planes in 3D. The profile takes a supply plane as ground, because of the capacitors of
+//!   the board, which the simulation doesn't have.
+//!
+//! What is expected of the real board comes from its KiCad file or from 3D, never from an earlier profile.
+//!
+//! # When they don't agree, 3D can be wrong too
+//!
+//! The largest difference that ever showed up, about 30 %, was a mistake in 3D. What to look out for:
+//! - A port over the edge of a plane is only half connected. That was the 30 %.
+//! - A grid without lines on the edges of a gap under the trace: the bump varied by 7 % with the cell size. Without
+//!   lines at its far ends, it was up to 4 ohms too low, as the way round the gap was too short.
+//! - Too little board around the traces: the return current then has no way round a gap (`Trace3dConfig::margin_m`).
+//! - Stairs in slanted traces. At cells of 0.05 mm they change the impedance by less than 3 %.
+//! - It reads about 3 % low for a single trace, so part of each difference is its own.
+//!
+//! Two checks find most of these: late in the curve, the impedance has to settle at that of the load, and the curve
+//! has to stay the same with smaller cells. Do both before saving a curve. Otherwise, taking parts off the board one
+//! by one finds the cause sooner than smaller cells do.
 
 use std::{path::PathBuf, sync::Arc};
 

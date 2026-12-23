@@ -1,6 +1,6 @@
 //! The plots below the board: the impedance along the trace, and the S-parameters.
 //!
-//! @design(impedance_tab)
+//! @design(trace_impedance)
 
 use egui::{Color32, Rect, Sense, Shape, Stroke, StrokeKind, UiBuilder, vec2};
 use egui_plot::{Line, LineStyle, Plot, PlotPoints, Polygon, VLine, uniform_grid_spacer};

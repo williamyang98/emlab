@@ -6,7 +6,10 @@
 //! voltage, and half of its current is differential. Two alike, one on each trace, then make up a half, as
 //! between two traces in series.
 //!
-//! @design(trace_impedance_accuracy)
+//! The cuts leave out the pads on the path, as they are here. Letting the cuts see them was tried: it depends on
+//! where a cut happens to be, and takes a pad to go on forever.
+//!
+//! @design(trace_impedance)
 
 use std::f64::consts::TAU;
 
@@ -264,7 +267,8 @@ impl StubSolver<'_> {
             own.any(|feat| feat.shape.contains_point(barrel) && feat.shape.contains_point(at))
         };
         let middle = [0, 1].map(|i| 0.5 * (p[i] + n[i]));
-        // Often a hole in the closest plane, but that changes the result little, as the copper is so close together
+        // Often a hole in the closest plane, so that it isn't clear how far away the ground is. As the copper is so
+        // close together, anything from 0.6 to 3 mm changes the TDR curves of the real pairs by 1 % at most
         let around = self.surroundings(middle, layer);
         // Between two conductors: the energy with opposite voltages, less that with equal ones
         let between = |with_pads: bool| {

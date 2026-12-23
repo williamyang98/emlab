@@ -14,9 +14,6 @@ along a trace. How that works is in [Trace Impedance](../design/trace_impedance)
   gap, and nothing says why the impedance goes up. Where:
   `TraceAnalysis::plane_gaps` in `profile.rs`. Done when a pair's gaps are marked on the board, with the impedance of
   the cuts and without a detour.
-- **The checkboxes of the copper layers have no name.** Screen readers can't tell them apart, and egui's accessibility
-  check stops a headless render of the page. To see it: render the page with `visualiser_ui::kittest`. Where:
-  `page/layers.rs`. Done when the page renders with that check on.
 
 ## Layout of the page
 

@@ -38,6 +38,12 @@
   max-width: 100% !important;
 }
 
+/* Screenshots that have a version for each theme */
+.dark .light-only,
+html:not(.dark) .dark-only {
+  display: none;
+}
+
 /* MathJax overflow fixes */
 mjx-container.MathJax {
   overflow-y: hidden;

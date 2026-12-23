@@ -7,6 +7,8 @@
 
 mod canvas;
 mod details;
+#[cfg(all(test, feature = "screenshots", not(target_arch = "wasm32")))]
+mod docs_screenshot;
 mod draw;
 mod fdtd;
 mod field_view;

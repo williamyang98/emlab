@@ -3,7 +3,7 @@
 //! The copper is cut into square patches of even charge. Mirror images stand for the planes and the surface of
 //! the board. The copper has no thickness, and everything else on the layer is left out.
 //!
-//! @design(trace_impedance_accuracy)
+//! @design(trace_impedance)
 
 use std::f64::consts::PI;
 

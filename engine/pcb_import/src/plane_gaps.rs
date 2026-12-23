@@ -10,7 +10,15 @@
 //! Only for single traces. The two of a pair return each other's current, and simulated in 3D, what is left of the
 //! detour is made up for by the capacitance to the edges of the gap. The cuts alone are closer.
 //!
-//! @design(trace_impedance_accuracy)
+//! What was tried and dropped, each over the same six gaps in 3D:
+//! - A plain inductor. Without a delay, the bump peaked up to 10 ps too early, and was up to 22 % too high.
+//! - A shorted line without a loss. The bump comes at the right time, but was still up to 18 % too high.
+//! - The detour for pairs too. That was 6.5 to 11.8 % off, against 2.5 to 5.0 % with the cuts alone.
+//!
+//! Part of the first two errors was that of the 3D simulation, which read up to 4 ohms too low then: its grid had no
+//! lines at the far ends of a gap.
+//!
+//! @design(trace_impedance)
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -78,7 +86,9 @@ pub(crate) struct Detour {
     pub inductance_h: f64,
     /// For the current to get to an end of the gap (seconds).
     pub delay_s: f64,
-    /// What is lost into the board, as a resistance beside the gap.
+    /// What is lost into the board between the planes, as a resistance beside the gap. The only value of a profile
+    /// that was chosen, and not worked out from the board: the wave impedance in the dielectric, 180 ohms for FR-4.
+    /// It is closer to 3D than none for all six gaps that were simulated, and 100 to 400 ohms give much the same.
     pub loss_ohms: f64,
 }
 
@@ -294,7 +304,7 @@ impl PlaneGap {
         let [left_m, right_m] = [to_side(1.0), to_side(-1.0)];
         let epsilon_r = f64::from(board.stackup.max_epsilon_r());
         let to_ends_s = 2.0 * left_m * right_m / (left_m + right_m) * epsilon_r.sqrt() / C0_SI;
-        // Vias beside it end the gap earlier
+        // Vias beside it end the gap earlier. Without this, a gap with vias was 22.7 % off
         let delay_s = to_ends_s * (inductance_h / alone_h).clamp(0.01, 1.0);
         let detour = Detour { inductance_h, delay_s, loss_ohms: ETA_0_SI / epsilon_r.sqrt() };
         (detour, vias.into_iter().map(|(center, _)| center).collect())

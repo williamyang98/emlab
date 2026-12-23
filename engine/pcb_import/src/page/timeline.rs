@@ -1,7 +1,7 @@
 //! The timeline: every place along a trace that was solved, on a bar from port 1 to port 2, and what steps
 //! through them.
 //!
-//! @design(impedance_tab)
+//! @design(trace_impedance)
 
 use egui::{Color32, Key, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, WidgetInfo, pos2, vec2};
 use visualiser_ui::ui::{self, icons};

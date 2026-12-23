@@ -1,0 +1,37 @@
+//! The picture of the Impedance tab in the design page of the trace impedance. Run after visual changes:
+//!
+//! ```sh
+//! cargo test --release -p pcb_import --features screenshots --lib -- --ignored gpu_generate_impedance_tab
+//! ```
+
+use super::*;
+
+/// Places that still wait, so that the picture has solved ones and grey ones.
+const WAITING: usize = 8;
+
+#[test]
+#[ignore = "docs: regenerate the screenshots of the Impedance tab"]
+fn gpu_generate_impedance_tab_screenshots() {
+    let mut page = PcbImportPage::new(&visualiser_ui::kittest::shared_render_state());
+    page.set_board(PcbBoard::demo_4layer_single_ended(), "Demo");
+    page.sub_tab = PageSubTab::Impedance;
+    page.view_mode = ViewMode::View2d;
+    page.start_analysis();
+    let ctx = egui::Context::default();
+    while page.running.as_ref().is_some_and(|running| running.analysis.waiting().len() > WAITING) {
+        page.poll_analysis(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(page.running.is_some(), "it failed, or was done before the picture");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web_app/docs/public/screenshots");
+    for (theme, name) in [(egui::Theme::Light, "light"), (egui::Theme::Dark, "dark")] {
+        visualiser_ui::kittest::render_to_png_with_setup(
+            dir.join(format!("impedance_tab_{name}.png")),
+            [1400.0, 880.0],
+            theme,
+            crate::preview3d::install,
+            |ui| page.impedance_tab_ui(ui),
+        )
+        .unwrap();
+    }
+}
