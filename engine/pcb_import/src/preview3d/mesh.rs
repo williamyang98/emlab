@@ -7,7 +7,7 @@ use bytemuck::{Pod, Zeroable};
 use pcb_stackup::{DielectricAppearance, DielectricKind, PcbRole, PcbTheme, StackupLayerKind};
 
 use crate::{
-    CopperShape, FeatureRole, PcbBoard, Polarity,
+    CopperShape, FeatureRole, Highlight, PcbBoard, Polarity,
     geometry::{hypot2, sample_arc_points},
     triangulate::triangulate_ring,
 };
@@ -64,7 +64,7 @@ pub struct Mesh3dOptions<'a> {
     pub show_pth_drills: bool,
     pub show_npth_drills: bool,
     pub fill_pours: bool,
-    pub highlighted_net: Option<&'a str>,
+    pub highlight: &'a Highlight,
     pub z_scale: f64,
     /// Opacity multiplier for translucent dielectric & solder-mask slabs (`0.0` = hidden, `1.0` = default).
     pub dielectric_alpha: f32,
@@ -93,7 +93,7 @@ pub fn build_board_mesh_3d(
     let map_z = |z: f64| -> f32 { (z * opts.z_scale - cz) as f32 };
     let map_xy = |p: [f64; 2]| -> [f32; 2] { [(p[0] - cx) as f32, (p[1] - cy) as f32] };
 
-    let dim_others = opts.highlighted_net.is_some();
+    let dim_others = opts.highlight.is_some();
     let pal = opts.theme.palette();
 
     // -------------------------------------------------------------------------
@@ -128,9 +128,7 @@ pub fn build_board_mesh_3d(
             b.priority = pcb_role.depth_priority(micro);
             let z0 = base_z0;
             let z1 = base_z1;
-            let is_hl = opts
-                .highlighted_net
-                .is_some_and(|hn| feat.net.as_deref() == Some(hn));
+            let is_hl = opts.highlight.has_feature(feat);
             let is_pour = feat.role == FeatureRole::Pour;
             let col = if is_hl {
                 let h = pal.highlight;
@@ -208,9 +206,7 @@ pub fn build_board_mesh_3d(
             let z_top = map_z(z_spans[lo].1);
             let z_bot = map_z(z_spans[hi].0);
             b.priority = PcbRole::Via.depth_priority((d_idx % 64) as f32 / 64.0);
-            let is_hl = opts
-                .highlighted_net
-                .is_some_and(|hn| d.net.as_deref() == Some(hn));
+            let is_hl = opts.highlight.has_drill(d);
             let col = if is_hl {
                 let h = pal.via_highlight;
                 [h[0], h[1], h[2], 1.0]

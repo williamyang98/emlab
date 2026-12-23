@@ -98,6 +98,8 @@ impl PcbImportPage {
         }
         ui::checkbox(ui, &mut self.show_pad_labels, "Component Pad Labels (J1:2)");
         if self.sub_tab == PageSubTab::Impedance {
+            ui::checkbox(ui, &mut self.highlight_trace, "Highlight Chosen Trace")
+                .on_hover_text("Dims the rest of the board, and hides the labels of other pads.");
             ui::checkbox(ui, &mut self.show_impedance_labels, "Impedance Labels")
                 .on_hover_text("One for each section, where there is room. Zoom in for more.");
         }

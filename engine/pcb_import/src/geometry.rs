@@ -29,6 +29,18 @@ pub enum FeatureRole {
     Unknown,
 }
 
+impl FeatureRole {
+    /// In lower case.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Trace => "trace",
+            Self::Pad => "pad",
+            Self::Pour => "pour",
+            Self::Unknown => "copper",
+        }
+    }
+}
+
 /// Exact 2D vector copper shape in board coordinates (metres).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

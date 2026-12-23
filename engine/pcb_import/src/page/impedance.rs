@@ -7,7 +7,7 @@ use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints, Polygon, VLine, unifo
 use electrostatic_2d_ui::Workbench2dData;
 use visualiser_ui::ui::{self, CalculateAction, Tone, icons};
 
-use super::{BOARD_MIN_WIDTH, PageSubTab, PcbImportPage, count, draw::BoardColors};
+use super::{BOARD_MIN_WIDTH, InspectorLeftTab, PageSubTab, PcbImportPage, count, draw::BoardColors};
 use crate::{
     CrossSectionConfig, FeatureRole, PcbBoard, SectionPart, SignalNets, SliceResult, TraceAnalysis,
     TraceProfileResults, TraceSection, ViaJumpResult, board::is_ground_like_net, solve_slice_for_inspector,
@@ -198,9 +198,7 @@ impl PcbImportPage {
             .min_size(220.0)
             .leave(BOARD_MIN_WIDTH + RESULTS_MIN_WIDTH)
             .show(ui, |ui| {
-                ui::panel_stack(ui, "pcb_impedance:layers_scroll", |ui| {
-                    ui::panel(ui, "Layers", |ui| self.layers_panel_ui(ui));
-                });
+                self.board_tabs_ui(ui, &[InspectorLeftTab::Layers, InspectorLeftTab::Search]);
             });
         ui::Split::right("pcb_impedance:results")
             .default_size(330.0)
@@ -376,6 +374,7 @@ impl PcbImportPage {
             }
         });
         if self.profile_inputs().nets != nets_before {
+            self.clear_highlight();
             self.show_profile_of_nets();
         }
     }

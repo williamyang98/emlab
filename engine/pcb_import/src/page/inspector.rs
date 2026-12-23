@@ -6,7 +6,7 @@ use visualiser_ui::ui::{self, Tone, icons};
 
 use super::{BOARD_MIN_WIDTH, InspectorLeftTab, PcbImportPage, canvas::HoveredItem};
 use crate::{
-    CopperShape, ImportProblem, MissingPart, geometry::hypot2, triangulate::polygon_signed_area,
+    CopperShape, Highlight, ImportProblem, MissingPart, geometry::hypot2, triangulate::polygon_signed_area,
 };
 
 impl PcbImportPage {
@@ -15,10 +15,9 @@ impl PcbImportPage {
             .min_size(260.0)
             .leave(BOARD_MIN_WIDTH + 220.0)
             .show(ui, |ui| {
-                ui::panel_stack(ui, "pcb_inspector:source_scroll", |ui| {
-                    self.loader_ui(ui);
-                    self.inspector_sidebar_ui(ui);
-                });
+                self.loader_ui(ui);
+                use InspectorLeftTab::{Layers, Search, Stackup};
+                self.board_tabs_ui(ui, &[Layers, Search, Stackup]);
             });
         ui::Split::right("pcb_inspector:entity")
             .default_size(270.0)
@@ -51,9 +50,7 @@ impl PcbImportPage {
             if self.selected_item.is_some()
                 && ui.add(ui::icon_button(icons::ICON_CLOSE)).on_hover_text("Clear").clicked()
             {
-                self.selected_item = None;
-                self.highlighted_net = None;
-                self.preview3d.invalidate();
+                self.clear_highlight();
             }
         });
         ui::panel_body(ui, |ui| {
@@ -331,68 +328,31 @@ impl PcbImportPage {
             }
 
             if let Some(net) = highlight_request {
-                self.highlighted_net = Some(net);
-                self.preview3d.invalidate();
+                self.highlight = Highlight::Nets(vec![net]);
             }
         });
     }
 
-    fn inspector_sidebar_ui(&mut self, ui: &mut egui::Ui) {
-        sub_tab_bar(
-            ui,
-            &mut self.left_tab,
-            &[
-                (InspectorLeftTab::Layers, "Layers"),
-                (InspectorLeftTab::Netlist, &format!("Netlist ({})", self.net_stats.len())),
-                (InspectorLeftTab::Stackup, "Stackup"),
-            ],
-        );
-        ui::panel_body(ui, |ui| match self.left_tab {
-            InspectorLeftTab::Layers => self.layers_panel_ui(ui),
-            InspectorLeftTab::Netlist => self.netlist_panel_ui(ui),
-            InspectorLeftTab::Stackup => self.stackup_panel_ui(ui),
-        });
-    }
-
-    fn netlist_panel_ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.net_filter)
-                    .desired_width(ui.available_width() - 64.0)
-                    .hint_text("Filter nets…"),
-            );
-            if ui
-                .add_enabled(self.highlighted_net.is_some(), egui::Button::new("Clear"))
-                .clicked()
-            {
-                self.highlighted_net = None;
-                self.preview3d.invalidate();
-            }
-        });
-        ui.add_space(4.0);
-
-        let filter = self.net_filter.trim().to_ascii_lowercase();
-        let mut clicked: Option<String> = None;
-        for (net, st) in &self.net_stats {
-            if !filter.is_empty() && !net.to_ascii_lowercase().contains(&filter) {
-                continue;
-            }
-            let selected = self.highlighted_net.as_deref() == Some(net.as_str());
-            let label = format!(
-                "{net}   ({}t · {}p · {}z · {}v)",
-                st.traces, st.pads, st.pours, st.vias
-            );
-            if ui.selectable_label(selected, label).clicked() {
-                clicked = Some(net.clone());
-            }
+    /// The tabs beside the board, which fill the rest of the column.
+    pub(super) fn board_tabs_ui(&mut self, ui: &mut egui::Ui, tabs: &[InspectorLeftTab]) {
+        let label = |tab: InspectorLeftTab| match tab {
+            InspectorLeftTab::Layers => "Layers",
+            InspectorLeftTab::Search => "Search",
+            InspectorLeftTab::Stackup => "Stackup",
+        };
+        if !tabs.contains(&self.left_tab) {
+            self.left_tab = InspectorLeftTab::Layers;
         }
-        if let Some(net) = clicked {
-            if self.highlighted_net.as_deref() == Some(net.as_str()) {
-                self.highlighted_net = None;
-            } else {
-                self.highlighted_net = Some(net);
-            }
-            self.preview3d.invalidate();
+        let tabs: Vec<_> = tabs.iter().map(|&tab| (tab, label(tab))).collect();
+        sub_tab_bar(ui, &mut self.left_tab, &tabs);
+        match self.left_tab {
+            InspectorLeftTab::Search => self.search_tab_ui(ui),
+            tab => ui::panel_stack(ui, ("pcb_import:board_tab", label(tab)), |ui| {
+                ui::panel_body(ui, |ui| match tab {
+                    InspectorLeftTab::Stackup => self.stackup_panel_ui(ui),
+                    _ => self.layers_panel_ui(ui),
+                });
+            }),
         }
     }
 
@@ -492,7 +452,7 @@ impl PcbImportPage {
             } else {
                 ui.weak("Hover over board to inspect features, click to highlight net");
             }
-            if self.hovered_item.is_some() || self.highlighted_net.is_some() {
+            if self.hovered_item.is_some() || self.highlight.is_some() {
                 ui.separator();
             }
             match &self.hovered_item {
@@ -529,8 +489,8 @@ impl PcbImportPage {
                     }
                 }
                 None => {
-                    if let Some(net) = &self.highlighted_net {
-                        ui.weak(format!("Highlighted net: {net} (click empty space or Clear to reset)"));
+                    if self.highlight.is_some() {
+                        ui.weak(format!("Highlighted: {} (click empty space or press Esc to clear)", self.highlight));
                     }
                 }
             }

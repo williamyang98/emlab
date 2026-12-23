@@ -13,6 +13,7 @@ pub mod fdtd3d;
 pub mod gbrjob;
 pub mod geometry;
 pub mod gerber;
+pub mod highlight;
 pub mod path;
 pub mod profile;
 pub mod slicer;
@@ -31,6 +32,7 @@ pub use fdtd3d::{BoardCrop3d, BoardFdtdPort, BoardFdtdScene, build_fdtd_scene};
 pub use gbrjob::{BadFiles, ParsedGbrJob, PickedFile, load_board_files, load_gerber_bundle, load_gerber_dir, parse_gbrjob};
 pub use geometry::{CopperFeature, CopperShape, CutInterval, FeatureRole, Polarity};
 pub use gerber::{GerberFileFunction, ParsedGerber, parse_gerber};
+pub use highlight::Highlight;
 pub use path::{TracePath, TracePathItem, TraceSpan, ViaJump, extract_trace_path};
 pub use profile::{
     SectionPart, TraceAnalysis, TraceProfileResults, TraceSection, ViaJumpResult,

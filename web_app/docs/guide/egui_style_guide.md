@@ -26,6 +26,7 @@ need it:
 | View bar and docks | `engine/visualiser_ui/src/ui/view_bar.rs`, `dock.rs` |
 | Settings rows with hover help | `engine/visualiser_ui/src/ui/settings.rs` |
 | Mesher settings | `engine/visualiser_ui/src/ui/mesher_form.rs` (3D), `engine/electrostatic_2d_ui/src/mesher_form.rs` (2D) |
+| Searching a scene or board | `engine/visualiser_ui/src/ui/search.rs` |
 | Picking a preset by its drawing | `engine/visualiser_ui/src/ui/preset_picker.rs` |
 | 3D Workbench & Layers dock | `engine/visualiser_ui/src/scene_viewport.rs` |
 | 2D Workbench shell, viewport & form widgets | `engine/electrostatic_2d_ui/src/lib.rs`, `viewport.rs`, `widgets.rs` |

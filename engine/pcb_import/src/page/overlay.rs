@@ -312,7 +312,12 @@ impl PcbImportPage {
         hits.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(hit, _)| hit)
     }
 
-    pub(super) fn select_on_board(&mut self, hit: PickedOnBoard) {
+    /// Selects what was clicked, or clears what a search has highlighted if that is nothing.
+    pub(super) fn select_on_board(&mut self, hit: Option<PickedOnBoard>) {
+        self.clear_highlight();
+        let Some(hit) = hit else {
+            return;
+        };
         if let Some(index) = hit.other {
             self.show_profile(index);
         }

@@ -9,6 +9,7 @@ use cgmath::{Matrix4, SquareMatrix, Vector4};
 use egui::{Pos2, Rect, Response, Sense, Vec2};
 use visualiser_ui::viewport_3d::{OrbitCamera3d, draw_axis_triad};
 
+use crate::Highlight;
 use self::gpu::{Board3dCallback, FrameKey, Globals};
 pub use self::gpu::install;
 pub use self::mesh::{BoardMesh3d, CachedPolygon, Mesh3dOptions, Volume, build_board_mesh_3d};
@@ -98,6 +99,8 @@ pub struct BoardPreview3d {
     pub dielectric_alpha: f32,
     last_theme: pcb_stackup::PcbTheme,
     last_volumes: Vec<Volume>,
+    last_highlight: Highlight,
+    pending_focus: Option<([f64; 2], f64)>,
     mesh_gen: u64,
     mesh: Arc<BoardMesh3d>,
     dirty: bool,
@@ -118,6 +121,8 @@ impl BoardPreview3d {
             dielectric_alpha: 1.0,
             last_theme: pcb_stackup::PcbTheme::default(),
             last_volumes: Vec::new(),
+            last_highlight: Highlight::None,
+            pending_focus: None,
             mesh_gen: 1,
             mesh: Arc::new(BoardMesh3d::default()),
             dirty: true,
@@ -149,6 +154,20 @@ impl BoardPreview3d {
         self.camera.set_side();
     }
 
+    /// Moves the camera in the next frame to a circle on the board, without turning it. `center` is from the
+    /// board's middle (metres).
+    pub fn focus(&mut self, center: [f64; 2], circle_radius_m: f64) {
+        self.pending_focus = Some((center, circle_radius_m));
+    }
+
+    /// Needs the mesh of the board, for its size.
+    fn move_camera(&mut self, center: [f64; 2], circle_radius_m: f64) {
+        self.camera.pan = [center[0] as f32, center[1] as f32, 0.0];
+        let half_fov = (0.5 * self.camera.fov_deg).to_radians();
+        let distance = circle_radius_m as f32 / half_fov.tan();
+        self.camera.distance_factor = (distance / self.mesh.radius_m.max(1e-3)).clamp(0.4, 10.0);
+    }
+
     /// Rebuilds the CPU mesh if dirty, draws the interactive 3D GPU preview into `rect`, and
     /// returns [`Preview3dFrame`] for 3D ray picking and projected labels.
     pub fn ui(
@@ -159,12 +178,19 @@ impl BoardPreview3d {
         poly_cache: &[Vec<Option<CachedPolygon>>],
         opts: &Mesh3dOptions<'_>,
     ) -> Preview3dFrame {
-        if self.dirty || self.last_theme != opts.theme || self.last_volumes != opts.volumes {
+        let is_same = self.last_theme == opts.theme
+            && self.last_volumes == opts.volumes
+            && self.last_highlight == *opts.highlight;
+        if self.dirty || !is_same {
             self.mesh = Arc::new(build_board_mesh_3d(board, poly_cache, opts));
             self.last_theme = opts.theme;
             self.last_volumes = opts.volumes.to_vec();
+            self.last_highlight = opts.highlight.clone();
             self.mesh_gen = self.mesh_gen.wrapping_add(1);
             self.dirty = false;
+        }
+        if let Some((center, radius_m)) = self.pending_focus.take() {
+            self.move_camera(center, radius_m);
         }
 
         let (rect, resp) = ui.allocate_exact_size(

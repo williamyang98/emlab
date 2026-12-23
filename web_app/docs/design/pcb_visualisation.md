@@ -110,6 +110,14 @@ To keep the 3D workbench consistent with `BoardPreview3d` and prevent UI clutter
   - **`Search`** (primary): sticky search bar supporting free-text and structured tokens (`net:`, `layer:`, `role:`, `type:`), quick-filter chips (`All`, `Ports & Probes`, `Lumped`, `Nets`, `Layers`, `Roles`), per-layer/per-role visibility checkboxes and opacity sliders (applied live to both `CsgGeomLayer` and `YeeGridLayer`), and a bottom **Selected entity / net** panel (including port lowered composition `Source · Z0 Resistor · V probe · I probe`). **Ports & Probes** are always searchable whether or not a `ContinuousScene` is attached, and standalone lumped R/L/C elements (`SceneId::Load`) are their own class (separate from single-net shapes).
   - **`Mesh`** (secondary): grid summary, display & cutaway (`Clip X/Y/Z`, `Colour by`), grading rulers, mesh-line table, equivalent circuit R/C/L, inspected cell, and painter's list.
 
+### The Board Viewer of PCB Import
+The Board Inspector and the Impedance tab share one board view and the tabs beside it (`board_tabs_ui`).
+
+- **`Search`** (`page/search.rs`) finds nets, components, vias and holes, ports, and single pieces of copper. It has the search box and query of the 3D workbench (`ui::search_box`, `ui::SearchQuery`). A list of everything on the board is made once, when the board is loaded.
+- **Only one thing is highlighted** (`Highlight`): one or more nets, or a component. The rest of the board is dimmed, and labels of other pads are hidden, in 2D and 3D.
+- **On the Impedance tab the chosen net or pair is highlighted**, unless something else is picked in the search. `Highlight Chosen Trace` in the Layers tab turns that off.
+- A via or piece of copper that is picked also has a frame, because its whole net is highlighted.
+
 ### 3D Viewport Selection Priority & Drill-Down
 Clicking in the 3D viewport (`GeometryInspector::pick_at` + `apply_viewport_click`) follows two deterministic rules:
 

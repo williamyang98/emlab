@@ -17,6 +17,7 @@ pub mod metrics;
 pub mod panels;
 pub mod plots;
 pub mod preset_picker;
+pub mod search;
 pub mod settings;
 pub mod shell;
 pub mod standard_tabs;
@@ -42,6 +43,7 @@ pub use panels::{
 pub use plots::{PlotItem, cartesian_plot, plot_tabs, plot_view, tab_strip};
 pub use preset_picker::PresetPicker;
 pub use pcb_stackup::LengthUnit;
+pub use search::{SearchQuery, search_box};
 pub use settings::{LengthSetting, setting_row, with_dirty_outline};
 pub use shell::{CalculateAction, calculate_button, camera_bar, cancel_button, playback_bar, run_progress_bar};
 pub use standard_tabs::{has_metrics, metrics_tab, plots_tab, tables_tab};

@@ -15,7 +15,7 @@ use super::{GeometryInspector, rgba_to_color32};
 use crate::{
     overlays::{OverlayHighlight, OverlayVisibility, SceneOverlay},
     ui::{
-        Tone, icon_button, icon_text, icons, panel, panel_body, panel_stack, pinned_panel, title_bar,
+        SearchQuery, Tone, icon_button, icon_text, icons, panel, panel_body, panel_stack, pinned_panel, search_box, title_bar,
         tone_text,
     },
 };
@@ -61,61 +61,7 @@ pub(crate) struct SearchPanelState {
     pub chip: SearchFilterChip,
 }
 
-/// Parsed search query supporting optional structured prefixes (`net:`, `layer:`, `role:`,
-/// `type:`) alongside case-insensitive free-text terms.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ParsedQuery {
-    pub net: Option<String>,
-    pub layer: Option<String>,
-    pub role: Option<String>,
-    pub kind: Option<String>,
-    pub terms: Vec<String>,
-}
-
-impl ParsedQuery {
-    pub(crate) fn parse(raw: &str) -> Self {
-        let mut out = Self::default();
-        for token in raw.split_whitespace() {
-            let lower = token.to_ascii_lowercase();
-            if let Some(v) = lower.strip_prefix("net:") {
-                if !v.is_empty() {
-                    out.net = Some(v.to_owned());
-                }
-            } else if let Some(v) = lower.strip_prefix("layer:") {
-                if !v.is_empty() {
-                    out.layer = Some(v.to_owned());
-                }
-            } else if let Some(v) = lower.strip_prefix("role:") {
-                if !v.is_empty() {
-                    out.role = Some(v.to_owned());
-                }
-            } else if let Some(v) = lower.strip_prefix("type:") {
-                if !v.is_empty() {
-                    out.kind = Some(v.to_owned());
-                }
-            } else if !lower.is_empty() {
-                out.terms.push(lower);
-            }
-        }
-        out
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.net.is_none()
-            && self.layer.is_none()
-            && self.role.is_none()
-            && self.kind.is_none()
-            && self.terms.is_empty()
-    }
-
-    fn matches_terms(&self, haystack: &str) -> bool {
-        if self.terms.is_empty() {
-            return true;
-        }
-        let h = haystack.to_ascii_lowercase();
-        self.terms.iter().all(|t| h.contains(t.as_str()))
-    }
-
+impl SearchQuery {
     fn matches_net(&self, net: &str) -> bool {
         if self.layer.is_some() || self.role.is_some() || self.kind.is_some() {
             return false;
@@ -624,38 +570,12 @@ impl GeometryInspector {
 
         // 1. Search bar and filter chips. The selected tab is the title of this panel.
         panel_body(ui, |ui| {
-            // Use `Sides::shrink_left` so the clear button is measured first and the `TextEdit`
-            // never requests more than the remaining panel width (preventing SidePanel runaway growth).
-            let has_query = !self.search_state.query.is_empty();
-            let mut clear_query = false;
-            egui::Sides::new().shrink_left().show(
+            search_box(
                 ui,
-                |ui| {
-                    let w = (ui.available_width() - 2.0).max(40.0);
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.search_state.query)
-                            .desired_width(w)
-                            .clip_text(true)
-                            .hint_text("Search nets, layers, roles, ports…"),
-                    );
-                    resp.on_hover_text(
-                        "Filter by text or structured tokens: net:, layer:, role:, type: (port, src, probe, ntff, shape)",
-                    );
-                },
-                |ui| {
-                    if has_query
-                        && ui
-                            .small_button(icons::ICON_CLOSE)
-                            .on_hover_text("Clear search")
-                            .clicked()
-                    {
-                        clear_query = true;
-                    }
-                },
+                &mut self.search_state.query,
+                "Search nets, layers, roles, ports…",
+                "Filter by text or structured tokens: net:, layer:, role:, type: (port, src, probe, ntff, shape)",
             );
-            if clear_query {
-                self.search_state.query.clear();
-            }
 
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
@@ -701,7 +621,7 @@ impl GeometryInspector {
             }
         });
 
-        let parsed = ParsedQuery::parse(&self.search_state.query);
+        let parsed = SearchQuery::parse(&self.search_state.query);
         let chip = self.search_state.chip;
         let show_ports = matches!(
             chip,
@@ -1308,7 +1228,7 @@ mod tests {
 
     #[test]
     fn parsed_query_handles_structured_tokens_and_free_text() {
-        let q = ParsedQuery::parse("net:gnd layer:F.Cu role:pour via");
+        let q = SearchQuery::parse("net:gnd layer:F.Cu role:pour via");
         assert_eq!(q.net.as_deref(), Some("gnd"));
         assert_eq!(q.layer.as_deref(), Some("f.cu"));
         assert_eq!(q.role.as_deref(), Some("pour"));
@@ -1319,7 +1239,7 @@ mod tests {
         assert!(!q.matches_shape("via_pour", Some("GND"), Some("B.Cu"), ShapeRole::Pour));
         assert!(!q.matches_shape("via_pour", Some("GND"), Some("F.Cu"), ShapeRole::Trace));
 
-        let q_port = ParsedQuery::parse("type:probe v_out");
+        let q_port = SearchQuery::parse("type:probe v_out");
         assert!(q_port.matches_port_or_probe("Probe", "v_out Vx · sum"));
         assert!(!q_port.matches_port_or_probe("Src", "v_out"));
     }
@@ -1371,7 +1291,7 @@ mod tests {
 
         let rows = collect_ports_and_probes(None, Some(&overlay));
         assert_eq!(rows.len(), 2);
-        let q = ParsedQuery::parse("port1");
+        let q = SearchQuery::parse("port1");
         let matched: Vec<_> = rows
             .iter()
             .filter(|r| q.matches_port_or_probe(r.badge, &format!("{} {}", r.label, r.detail)))

@@ -9,9 +9,12 @@ use super::{
     overlay::BoardView,
 };
 use crate::{
-    BoardCrop3d, FeatureRole, Polarity, extract_trace_path, geometry::hypot2,
+    BoardCrop3d, CopperFeature, FeatureRole, Highlight, Polarity, extract_trace_path, geometry::hypot2,
     preview3d::{Mesh3dOptions, Preview3dFrame},
 };
+
+/// How much of the board is shown around what the view moves to (metres).
+const FOCUS_MARGIN_M: f64 = 1.0e-3;
 
 /// What the cursor is hovering over or has pinned on the 2D/3D board canvas.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,12 +117,13 @@ impl PcbImportPage {
                         }
                     }
                     if self.crop_mode {
-                        if let Some(net) = self.highlighted_net.clone()
+                        if let Highlight::Nets(nets) = &self.highlight
+                            && let [net] = nets.as_slice()
                             && ui
                                 .button("Net")
                                 .on_hover_text(format!("Crop tightly around net '{net}'"))
                                 .clicked()
-                            && let Ok(path) = extract_trace_path(&self.board, &net, None, None)
+                            && let Ok(path) = extract_trace_path(&self.board, net, None, None)
                             && let Ok(c) = BoardCrop3d::around_path(&path, 1.5e-3)
                         {
                             self.crop_rect_m = Some((
@@ -151,16 +155,30 @@ impl PcbImportPage {
             }
         });
         let size = ui.available_size().max(Vec2::new(200.0, 160.0));
+        let is_typing = ui.memory(|m| m.focused().is_some());
+        if !is_typing && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.clear_highlight();
+        }
+        let highlight = self.shown_highlight();
+        // Other labels would only be in the way
+        let has_label = |f: &CopperFeature| !highlight.is_some() || highlight.has_feature(f);
 
         if self.view_mode == ViewMode::View3d {
             let colors = BoardColors::of_ui(ui);
             let volumes = if show_solver_overlay { self.via_volumes(&colors) } else { Vec::new() };
+            if let Some((min, max)) = self.focus.take()
+                && let Some((bmin, bmax)) = self.board.bounds_m()
+            {
+                let center = [0, 1].map(|k| 0.5 * (min[k] + max[k] - bmin[k] - bmax[k]));
+                let radius_m = 0.5 * hypot2(max[0] - min[0], max[1] - min[1]);
+                self.preview3d.focus(center, 1.2 * radius_m + FOCUS_MARGIN_M);
+            }
             let opts = Mesh3dOptions {
                 layer_visible: &self.layer_visible,
                 show_pth_drills: self.show_pth_drills,
                 show_npth_drills: self.show_npth_drills,
                 fill_pours: self.fill_pours,
-                highlighted_net: self.highlighted_net.as_deref(),
+                highlight: &highlight,
                 z_scale: self.preview3d.z_scale,
                 dielectric_alpha: self.preview3d.dielectric_alpha,
                 theme: pcb_stackup::ui::active_pcb_theme(ui.ctx()),
@@ -199,7 +217,7 @@ impl PcbImportPage {
                     }
                     let z_top = z_spans[layer.stackup_row].1;
                     for f in &layer.features {
-                        if f.polarity != Polarity::Dark {
+                        if f.polarity != Polarity::Dark || !has_label(f) {
                             continue;
                         }
                         if let (Some(r), Some(p)) = (&f.refdes, &f.pin) {
@@ -219,19 +237,19 @@ impl PcbImportPage {
                     }
                 }
             }
+            let view = BoardView {
+                project: &|[x, y, z]| frame.project_unclipped(x, y, z),
+                pixels_per_m: 1.0 / frame.meters_per_pixel,
+                is_3d: true,
+            };
+            self.draw_selected_item(&painter, &colors, &view);
             if show_solver_overlay {
-                let view = BoardView {
-                    project: &|[x, y, z]| frame.project_unclipped(x, y, z),
-                    pixels_per_m: 1.0 / frame.meters_per_pixel,
-                    is_3d: true,
-                };
                 self.draw_profile(&painter, &colors, &view);
                 if !frame.triad_hovered
                     && frame.response.clicked()
                     && let Some(pos) = frame.response.interact_pointer_pos()
-                    && let Some(hit) = self.pick_on_profiles(&view, pos)
                 {
-                    self.select_on_board(hit);
+                    self.select_on_board(self.pick_on_profiles(&view, pos));
                 }
             }
             if let Some(hpos) = frame.response.hover_pos()
@@ -256,6 +274,13 @@ impl PcbImportPage {
             self.fit_board_to_rect(rect);
             self.needs_fit = false;
             self.fitted_size = Some(rect.size());
+        }
+        if let Some((min, max)) = self.focus.take() {
+            self.fitted_size = None;
+            self.view_center = [0, 1].map(|k| 0.5 * (min[k] + max[k]));
+            let scale = |pixels: f32, size_m: f64| f64::from(pixels) / (1.2 * size_m + 2.0 * FOCUS_MARGIN_M);
+            let scales = [scale(rect.width(), max[0] - min[0]), scale(rect.height(), max[1] - min[1])];
+            self.view_scale = scales[0].min(scales[1]).clamp(500.0, 2_000_000.0);
         }
 
         let x_sign = if self.flip_bottom { -1.0 } else { 1.0 };
@@ -331,8 +356,9 @@ impl PcbImportPage {
             (0..n_layers).rev().collect()
         };
 
-        let dim_non_highlighted = self.highlighted_net.is_some();
+        let dim_non_highlighted = highlight.is_some();
         let pcb_theme = pcb_stackup::ui::active_pcb_theme(ui.ctx());
+        let mut pad_labels: Vec<(Pos2, String, bool)> = Vec::new();
 
         for idx in layer_order {
             if !self.layer_visible.get(idx).copied().unwrap_or(true) {
@@ -340,10 +366,7 @@ impl PcbImportPage {
             }
             let base = layer_color(pcb_theme, idx);
             for (f_idx, feat) in self.board.layers[idx].features.iter().enumerate() {
-                let is_highlighted = self
-                    .highlighted_net
-                    .as_deref()
-                    .is_some_and(|hn| feat.net.as_deref() == Some(hn));
+                let is_highlighted = highlight.has_feature(feat);
                 let is_hovered = matches!(
                     self.hovered_item,
                     Some(HoveredItem::Feature { layer_idx, feat_idx })
@@ -384,20 +407,25 @@ impl PcbImportPage {
 
                 // Optional component pad labels (`J1:2`)
                 if self.show_pad_labels
+                    && has_label(feat)
                     && feat.polarity == Polarity::Dark
                     && let (Some(r), Some(p)) = (&feat.refdes, &feat.pin)
                     && self.view_scale >= 12_000.0
                 {
                     let (a, b) = feat.shape.aabb();
                     let c = to_screen([0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])]);
-                    painter.text(
-                        c,
-                        egui::Align2::CENTER_CENTER,
-                        format!("{r}:{p}"),
-                        egui::FontId::proportional(9.5),
-                        Color32::WHITE,
-                    );
+                    pad_labels.push((c, format!("{r}:{p}"), is_highlighted));
                 }
+            }
+        }
+
+        // Over all copper, because traces end on pads
+        for (at, text, is_highlighted) in pad_labels {
+            if is_highlighted {
+                draw_label_pill(&painter, at, &text, colors.plate, colors.text);
+            } else {
+                let font = egui::FontId::proportional(9.5);
+                painter.text(at, egui::Align2::CENTER_CENTER, text, font, Color32::WHITE);
             }
         }
 
@@ -411,15 +439,14 @@ impl PcbImportPage {
             }
             let c = to_screen(d.center);
             let r_px = (0.5 * d.drill_diameter_m * self.view_scale).max(2.0) as f32;
-            let is_hl = self
-                .highlighted_net
-                .as_deref()
-                .is_some_and(|hn| d.net.as_deref() == Some(hn));
+            let is_hl = highlight.has_drill(d);
             let is_hov = matches!(self.hovered_item, Some(HoveredItem::Drill(i)) if i == d_idx);
             let ring_col = if is_hov {
                 colors.hover
             } else if is_hl {
                 colors.via_highlight
+            } else if dim_non_highlighted {
+                ui::with_alpha(colors.via, 90)
             } else if d.plated {
                 colors.via
             } else {
@@ -435,6 +462,7 @@ impl PcbImportPage {
             pixels_per_m: self.view_scale,
             is_3d: false,
         };
+        self.draw_selected_item(&painter, &colors, &view);
         if show_solver_overlay {
             self.draw_profile(&painter, &colors, &view);
         }
@@ -537,7 +565,7 @@ impl PcbImportPage {
                 }
             } else if show_solver_overlay {
                 let clicked = resp.interact_pointer_pos();
-                hit = clicked.and_then(|pos| self.pick_on_profiles(&view, pos));
+                hit = clicked.map(|pos| self.pick_on_profiles(&view, pos));
             } else {
                 self.apply_inspector_click();
             }
@@ -548,27 +576,10 @@ impl PcbImportPage {
     }
 
     fn apply_inspector_click(&mut self) {
-        let clicked_net = match &self.hovered_item {
-            Some(HoveredItem::Drill(i)) => self.board.drills.get(*i).and_then(|d| d.net.clone()),
-            Some(HoveredItem::Feature {
-                layer_idx,
-                feat_idx,
-            }) => self
-                .board
-                .layers
-                .get(*layer_idx)
-                .and_then(|l| l.features.get(*feat_idx))
-                .and_then(|f| f.net.clone()),
-            None => None,
-        };
-        if self.hovered_item.is_some() && self.selected_item == self.hovered_item {
-            self.selected_item = None;
-            self.highlighted_net = None;
-        } else {
-            self.selected_item = self.hovered_item.clone();
-            self.highlighted_net = clicked_net;
+        match self.hovered_item.clone() {
+            Some(item) if self.selected_item.as_ref() != Some(&item) => self.highlight_item(item),
+            _ => self.clear_highlight(),
         }
-        self.preview3d.invalidate();
     }
 
     fn short_hover_tag(&self) -> Option<String> {

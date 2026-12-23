@@ -91,6 +91,7 @@ impl PcbImportPage {
     pub(super) fn show_profile(&mut self, index: usize) {
         self.profiles.shown = index;
         self.clear_selection();
+        self.clear_highlight();
         let Some(profile) = self.profiles.shown() else {
             return;
         };

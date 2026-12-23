@@ -15,6 +15,7 @@ mod layers;
 mod load;
 mod overlay;
 mod results;
+mod search;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -26,13 +27,14 @@ use visualiser_ui::{
 };
 
 use crate::{
-    CopperShape, CrossSectionConfig, FeatureRole, PcbBoard, Polarity,
+    CopperShape, CrossSectionConfig, FeatureRole, Highlight, PcbBoard, Polarity,
     SolvedSliceInspector, preview3d::{self, BoardPreview3d, CachedPolygon},
     triangulate::triangulate_ring,
 };
 use canvas::HoveredItem;
 use impedance::{PlotTab, RunningProfile, TraceMode};
 use results::Profiles;
+use search::BoardSearch;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{BadFiles, load_gerber_dir};
@@ -50,7 +52,7 @@ enum PageSubTab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InspectorLeftTab {
     Layers,
-    Netlist,
+    Search,
     Stackup,
 }
 
@@ -67,6 +69,12 @@ struct NetStats {
     pads: usize,
     pours: usize,
     vias: usize,
+}
+
+impl std::fmt::Display for NetStats {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}t · {}p · {}z · {}v", self.traces, self.pads, self.pours, self.vias)
+    }
 }
 
 /// Interactive PCB Board Inspector & Trace Impedance page hosted by `WorkbenchApp`.
@@ -94,8 +102,12 @@ pub struct PcbImportPage {
     flip_bottom: bool,
 
     // Interactive inspector selection
-    highlighted_net: Option<String>,
-    net_filter: String,
+    highlight: Highlight,
+    /// Highlights the trace that is chosen on the Impedance tab.
+    highlight_trace: bool,
+    search: BoardSearch,
+    /// Moves the view to this part of the board in the next frame.
+    focus: Option<([f64; 2], [f64; 2])>,
     hovered_item: Option<HoveredItem>,
     selected_item: Option<HoveredItem>,
     cursor_board_m: Option<[f64; 2]>,
@@ -200,8 +212,10 @@ impl PcbImportPage {
             show_impedance_labels: true,
             fill_pours: true,
             flip_bottom: false,
-            highlighted_net: None,
-            net_filter: String::new(),
+            highlight: Highlight::None,
+            highlight_trace: true,
+            search: BoardSearch::default(),
+            focus: None,
             hovered_item: None,
             selected_item: None,
             cursor_board_m: None,
@@ -281,9 +295,10 @@ impl PcbImportPage {
             if n_problems == 0 { Tone::Pass } else { Tone::Warn },
         ));
         self.board = board;
-        self.highlighted_net = None;
+        self.search = BoardSearch::of_board(&self.board);
+        self.clear_highlight();
+        self.focus = None;
         self.hovered_item = None;
-        self.selected_item = None;
         self.measure_start = None;
         self.measure_end = None;
         self.crop_drag_start = None;
@@ -320,7 +335,13 @@ impl PcbImportPage {
         let picked = ViewBar::new("pcb_import:view_bar", &tabs)
             .pcb_palette(true)
             .show(ui, self.sub_tab, &self.profiler, |_, _| ());
-        self.sub_tab = picked.unwrap_or(self.sub_tab);
+        if let Some(tab) = picked.filter(|tab| *tab != self.sub_tab) {
+            self.sub_tab = tab;
+            if tab == PageSubTab::Impedance {
+                // Its own trace stands out there
+                self.clear_highlight();
+            }
+        }
 
         if self.profiler.showing() {
             egui::CentralPanel::default().show(ui, |ui| self.profiler.ui(ui));
