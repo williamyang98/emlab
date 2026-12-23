@@ -108,6 +108,17 @@ impl PyPcbBoard {
         net_pins(&self.inner, net)
     }
 
+    /// The nets that count as ground unless `CrossSectionConfig.reference_nets` says otherwise: those
+    /// named like ground, and those named like a supply that have a plane.
+    fn reference_nets(&self) -> Vec<String> {
+        self.inner.reference_nets()
+    }
+
+    /// The nets with a pour large enough to carry a return current.
+    fn plane_nets(&self) -> Vec<String> {
+        self.inner.plane_nets()
+    }
+
     #[getter]
     fn name(&self) -> &str {
         &self.inner.name
@@ -175,6 +186,7 @@ fn changed_config(
             "target_z0_ohms" => cfg.target_z0_ohms = value.extract()?,
             "f_max_hz" => cfg.f_max_hz = value.extract()?,
             "ends" => cfg.ends = value.extract::<Option<(String, String)>>()?.map(|(a, b)| [a, b]),
+            "reference_nets" => cfg.reference_nets = value.extract()?,
             _ => return Ok(false),
         }
         Ok(true)
@@ -226,6 +238,10 @@ impl PyCrossSectionConfig {
     #[getter]
     fn ends(&self) -> Option<(String, String)> {
         self.inner.ends.clone().map(|[start, end]| (start, end))
+    }
+    #[getter]
+    fn reference_nets(&self) -> Option<Vec<String>> {
+        self.inner.reference_nets.clone()
     }
 
     fn __repr__(&self) -> String {

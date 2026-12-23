@@ -295,6 +295,7 @@ impl PcbImportPage {
             if n_problems == 0 { Tone::Pass } else { Tone::Warn },
         ));
         self.board = board;
+        self.config.reference_nets = None;
         self.search = BoardSearch::of_board(&self.board);
         self.clear_highlight();
         self.focus = None;

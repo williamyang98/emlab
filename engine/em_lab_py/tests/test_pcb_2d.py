@@ -346,3 +346,20 @@ def test_trace_between_chosen_pins() -> None:
     assert result.total_length_m == pytest.approx(12 * MM, rel=0.05)
     with pytest.raises(ValueError, match="no pin"):
         pcb_import.analyze_trace(board, "/RD+", config.replace(ends=("U4", "U1")))
+
+
+def test_supply_plane_as_ground_or_floating() -> None:
+    fixture = Path(__file__).parents[2] / "pcb_import/tests/fixtures/olimex_esp32_poe_m2/gerbers"
+    board = pcb_import.PcbBoard.from_gerber_dir(fixture)
+    assert board.reference_nets() == ["+3.3V", "GND"]
+    assert "Spare2" in board.plane_nets()
+
+    config = pcb_import.CrossSectionConfig(sample_step_m=1 * MM)
+    assert config.reference_nets is None
+    grounded = pcb_import.analyze_trace(board, "/RD+", config)
+    floating = pcb_import.analyze_trace(board, "/RD+", config.replace(reference_nets=["GND"]))
+    ratios = [
+        f.primary_z_ohms / g.primary_z_ohms
+        for f, g in zip(floating.samples, grounded.samples, strict=True)
+    ]
+    assert min(ratios) > 0.999 and max(ratios) > 1.01

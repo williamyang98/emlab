@@ -1,5 +1,5 @@
 use faer::Mat;
-use faer::linalg::solvers::DenseSolveCore;
+use faer::linalg::solvers::{DenseSolveCore, Solve};
 use rf_math::{LineMode, LineModes};
 use serde::{Deserialize, Serialize};
 
@@ -69,6 +69,30 @@ impl SceneSolver {
             }
         }
         self.factorized.solve_with_forcing(&forcing)
+    }
+
+    /// Like [`Self::solve_nets`], but each net of `floating` takes the voltage at which it has no net
+    /// charge. `reference` is one of the nets at `0.0` V.
+    pub fn solve_nets_with_floating(
+        &self,
+        reference: NetId,
+        net_voltages: &[(NetId, f64)],
+        floating: &[NetId],
+    ) -> Result<Solution2d, ElectrostaticError> {
+        if floating.is_empty() {
+            return self.solve_nets(net_voltages);
+        }
+        let capacitance = self.capacitance_matrix(Some(reference))?;
+        let (kept, floats, response) = capacitance.floating_response(floating);
+        let mut voltages = net_voltages.to_vec();
+        for (row, &f) in floats.iter().enumerate() {
+            let driven = kept.iter().enumerate().map(|(col, &k)| {
+                let of_net = net_voltages.iter().find(|(net, _)| *net == capacitance.nets[k].0);
+                response[(row, col)] * of_net.map_or(0.0, |(_, v)| *v)
+            });
+            voltages.push((capacitance.nets[f].0, driven.sum()));
+        }
+        self.solve_nets(&voltages)
     }
 
     /// Computes the $K \times K$ Maxwell capacitance matrix for all non-reference nets.
@@ -199,6 +223,32 @@ impl CapacitanceMatrix {
         self.data[row * n + col]
     }
 
+    /// The rows of the nets that are kept and of those that float, and the voltages of the latter for
+    /// 1 V on each of the former: $-C_{ff}^{-1} C_{fk}$, so that they have no net charge.
+    fn floating_response(&self, floating: &[NetId]) -> (Vec<usize>, Vec<usize>, Mat<f64>) {
+        let (floats, kept): (Vec<usize>, Vec<usize>) =
+            (0..self.len()).partition(|&i| floating.contains(&self.nets[i].0));
+        let among = Mat::from_fn(floats.len(), floats.len(), |r, c| self.get(floats[r], floats[c]));
+        let from_kept = Mat::from_fn(floats.len(), kept.len(), |r, c| -self.get(floats[r], kept[c]));
+        let response = among.full_piv_lu().solve(&from_kept);
+        (kept, floats, response)
+    }
+
+    /// The matrix of the other nets while those of `floating` have no net charge.
+    fn with_floating(&self, floating: &[NetId]) -> Self {
+        let (kept, floats, response) = self.floating_response(floating);
+        let entry = |r: usize, col: usize| {
+            let through = floats.iter().enumerate().map(|(k, &f)| self.get(r, f) * response[(k, col)]);
+            self.get(r, kept[col]) + through.sum::<f64>()
+        };
+        let data = kept.iter().flat_map(|&r| (0..kept.len()).map(move |col| (r, col)));
+        Self {
+            nets: kept.iter().map(|&i| self.nets[i].clone()).collect(),
+            data: data.map(|(r, col)| entry(r, col)).collect(),
+            ..*self
+        }
+    }
+
     /// Capacitance of all nets together to the reference.
     fn to_ground(&self) -> f64 {
         self.data.iter().sum()
@@ -257,6 +307,22 @@ impl TemParameters {
     pub fn inductance(&self, row: usize, col: usize) -> f64 {
         let n = self.len();
         self.inductance[row * n + col]
+    }
+
+    /// The parameters of the other nets while those of `floating` are copper that is connected to
+    /// nothing: without a net charge or current.
+    pub fn with_floating(&self, floating: &[NetId]) -> Self {
+        if floating.is_empty() {
+            return self.clone();
+        }
+        let kept: Vec<usize> =
+            (0..self.len()).filter(|&i| !floating.contains(&self.capacitance.nets[i].0)).collect();
+        let inductance = kept.iter().flat_map(|&r| kept.iter().map(move |&c| self.inductance(r, c)));
+        Self {
+            capacitance: self.capacitance.with_floating(floating),
+            capacitance_vacuum: self.capacitance_vacuum.with_floating(floating),
+            inductance: inductance.collect(),
+        }
     }
 
     /// Whether any field ends on ground. If not, the nets only return each other's current.

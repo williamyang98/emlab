@@ -9,8 +9,8 @@ use visualiser_ui::ui::{self, CalculateAction, Tone, icons};
 
 use super::{BOARD_MIN_WIDTH, InspectorLeftTab, PageSubTab, PcbImportPage, count, draw::BoardColors};
 use crate::{
-    CrossSectionConfig, FeatureRole, PcbBoard, SectionPart, SignalNets, SliceResult, TraceAnalysis,
-    TraceProfileResults, TraceSection, ViaJumpResult, board::is_ground_like_net, solve_slice_for_inspector,
+    CrossSectionConfig, PcbBoard, SectionPart, SignalNets, SliceResult, TraceAnalysis,
+    TraceProfileResults, TraceSection, ViaJumpResult, reference::is_ground_name, solve_slice_for_inspector,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,9 +95,7 @@ impl PcbImportPage {
     /// The nets that a trace can be of.
     fn signal_nets(&self) -> Vec<String> {
         let mut nets = self.board.net_names();
-        nets.retain(|n| {
-            !is_ground_like_net(Some(n), FeatureRole::Unknown) && !n.starts_with("PLANE_")
-        });
+        nets.retain(|n| !is_ground_name(n));
         nets
     }
 
@@ -347,6 +345,7 @@ impl PcbImportPage {
             if step.changed() {
                 self.config.sample_step_m = step_mm * 1e-3;
             }
+            self.reference_nets_ui(ui);
 
             ui.add_space(6.0);
             let valid = if self.net_primary.is_empty() {
@@ -377,6 +376,43 @@ impl PcbImportPage {
             self.clear_highlight();
             self.show_profile_of_nets();
         }
+    }
+
+    /// Which nets count as ground.
+    fn reference_nets_ui(&mut self, ui: &mut egui::Ui) {
+        let label = self.config.reference_nets.as_ref().map_or("automatic".to_owned(), |nets| nets.join(", "));
+        ui::setting_row(
+            ui,
+            "Ground nets",
+            "The nets that carry the return current: ground, and the supplies that capacitors tie to it. \
+             Planes of other nets float.",
+            |ui| {
+                egui::ComboBox::from_id_salt("pcb_import:reference_nets")
+                    .width(ui.available_width().min(180.0))
+                    .selected_text(label)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show_ui(ui, |ui| {
+                        let automatic = self.board.reference_nets();
+                        let mut chosen = self.config.reference_nets.clone().unwrap_or_else(|| automatic.clone());
+                        let mut nets = self.board.plane_nets();
+                        nets.extend(automatic.iter().chain(&chosen).cloned());
+                        nets.sort();
+                        nets.dedup();
+                        for net in nets {
+                            let mut is_chosen = chosen.contains(&net);
+                            if ui::checkbox(ui, &mut is_chosen, &net).changed() {
+                                chosen.retain(|name| *name != net);
+                                if is_chosen {
+                                    chosen.push(net);
+                                    chosen.sort();
+                                }
+                            }
+                        }
+                        self.config.reference_nets = (chosen != automatic).then_some(chosen);
+                    })
+                    .response
+            },
+        );
     }
 
     /// What was found along the trace, from port 1 to port 2.

@@ -407,3 +407,33 @@ fn an_uneven_pair_is_driven_with_balanced_currents() {
         assert!((z_diff / exact - 1.0).abs() < 5e-3, "{depth:?}: {z_diff:.3} vs {exact:.3}");
     }
 }
+
+/// A thin floating sheet between two plates is at the voltage that is there anyway, so it changes
+/// nothing. A grounded one takes all the field.
+#[test]
+fn a_floating_conductor_has_no_net_charge() {
+    let mm = 1e-3;
+    let mut scene = ContinuousScene2d::cartesian();
+    let [ground, signal, sheet] = ["gnd", "sig", "sheet"].map(|name| scene.add_net(name));
+    let dielectric = Material2d::dielectric("d", 4.0, [0.5; 4]);
+    scene.add_dielectric(dielectric, Shape2d::rect([0.0, 0.0], [mm, mm]));
+    for (net, y) in [(ground, 0.0), (sheet, 0.25 * mm), (signal, mm)] {
+        scene.add_conductor(net, Shape2d::segment([0.0, y], [mm, y]));
+    }
+    let mesher = Mesher2d::new().max_cell(0.05 * mm).padding_axis(Axis2d::X, 0.0, 0.0).padding_axis(Axis2d::Y, 0.0, 0.0);
+    let (discrete, _) = mesher.mesh(&scene).unwrap();
+
+    let tem = solve_tem(&discrete, ground).unwrap().with_floating(&[sheet]);
+    let mode = tem.modes().single.unwrap();
+    // C = 4 eps0 w / h with w = h
+    assert!((tem.capacitance.get(0, 0) / (4.0 * EPSILON_0) - 1.0).abs() < 1e-9);
+    assert!((mode.eps_eff - 4.0).abs() < 1e-9);
+    assert!((mode.z0_ohms / (376.730 / 2.0) - 1.0).abs() < 1e-4, "{}", mode.z0_ohms);
+
+    let solver = SceneSolver::new(discrete).unwrap();
+    let field = solver.solve_nets_with_floating(ground, &[(signal, 1.0)], &[sheet]).unwrap();
+    let on_sheet: Vec<(usize, usize)> = solver.scene().net_nodes(sheet).to_vec();
+    let (i, j) = on_sheet[0];
+    assert!((field.voltage(i, j) - 0.25).abs() < 1e-9);
+    assert!(field.conductor_charge(on_sheet).abs() < 1e-9 * EPSILON_0);
+}

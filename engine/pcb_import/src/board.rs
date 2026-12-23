@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     error::PcbImportError,
-    geometry::{CopperFeature, CopperShape, FeatureRole, Polarity, hypot2, intersect_layer_cut},
+    geometry::{CopperFeature, CopperShape, Polarity, hypot2, intersect_layer_cut},
+    reference::ReferenceNets,
 };
 
 /// One copper layer in a [`PcbBoard`], mapped to a copper row in [`PcbBoard::stackup`].
@@ -311,41 +312,17 @@ impl PcbBoard {
         names
     }
 
-    /// Measures the radial clearance (antipad radius) from `center` to the nearest ground/plane
-    /// copper on `stackup_row` by casting 16 radial rays across the exact 2D layer geometry.
-    pub fn measure_antipad_radius_m(&self, center: [f64; 2], stackup_row: usize) -> Option<f64> {
-        let layer = self.layer_by_row(stackup_row)?;
-        let max_search = 4.0e-3;
-        let mut radii = Vec::new();
-        for k in 0..16 {
-            let ang = TAU * (k as f64 / 16.0);
-            let dir = [ang.cos(), ang.sin()];
-            let ivs = intersect_layer_cut(&layer.features, center, dir, max_search);
-            // Look for the first copper interval strictly on the positive ray (u > 0).
-            if let Some(first_pos) = ivs.iter().find(|iv| iv.u1 > 1e-6)
-                && first_pos.u0 > 1e-6
-            {
-                radii.push(first_pos.u0);
-            }
-        }
-        if radii.is_empty() {
-            return None;
-        }
-        radii.sort_by(|a, b| a.total_cmp(b));
-        // Median is robust to a nearby differential antipad merge or trace slot in one direction.
-        Some(radii[radii.len() / 2])
-    }
-
-    /// Measures how far the ground pour on `stackup_row` stays from `center` (metres), past the pads and
-    /// traces of `signals`. `None` if there is no pour around it.
+    /// Measures how far the ground on `stackup_row`, a plane or a pour, stays from `center` (metres),
+    /// past the pads and traces of `signals`. `None` if there is none around it.
     ///
     /// This is the median of 16 directions, so that a trace that leaves the pad, or the clearance of the
     /// other via of a pair, doesn't count.
-    pub fn measure_pour_radius_m(
+    pub fn measure_ground_radius_m(
         &self,
         center: [f64; 2],
         stackup_row: usize,
         signals: &[&str],
+        references: &ReferenceNets,
     ) -> Option<f64> {
         const DIRECTIONS: usize = 16;
         const MAX_RADIUS_M: f64 = 4.0e-3;
@@ -356,13 +333,13 @@ impl PcbBoard {
                 let cut = intersect_layer_cut(&layer.features, center, [cos, sin], MAX_RADIUS_M);
                 let mut ground = cut.iter().filter(|iv| {
                     let is_signal = iv.net.as_deref().is_some_and(|net| signals.contains(&net));
-                    !is_signal && is_ground_like_net(iv.net.as_deref(), iv.role)
+                    !is_signal && references.holds_copper(iv.net.as_deref(), iv.role)
                 });
                 ground.find(|iv| iv.u1 > 1e-6).map(|iv| iv.u0.max(0.0))
             })
             .collect();
         radii.sort_by(f64::total_cmp);
-        // Pour on one side only isn't around it
+        // Ground on one side only isn't around it
         (radii.len() > DIRECTIONS / 2).then(|| radii[radii.len() / 2])
     }
 
@@ -665,17 +642,6 @@ impl PcbBoard {
     }
 }
 
-/// Helper to check whether a feature is a copper pour/plane rather than a signal trace.
-pub(crate) fn is_ground_like_net(net: Option<&str>, role: FeatureRole) -> bool {
-    if role == FeatureRole::Pour {
-        return true;
-    }
-    net.is_some_and(|n| {
-        let u = n.to_ascii_uppercase();
-        u == "GND" || u.starts_with("GND_") || u.ends_with("_GND") || u == "VSS" || u == "AGND"
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -696,8 +662,9 @@ mod tests {
     #[test]
     fn antipad_measurement_recovers_exact_radius() {
         let board = PcbBoard::demo_4layer_single_ended();
+        let references = ReferenceNets::new(&board, &crate::CrossSectionConfig::default());
         let r = board
-            .measure_antipad_radius_m([12.0e-3, 2.0e-3], 2)
+            .measure_ground_radius_m([12.0e-3, 2.0e-3], 2, &["SIG1"], &references)
             .expect("antipad on In1.Cu");
         assert!((r - 0.55e-3).abs() < 1e-6, "got {r}");
     }

@@ -21,6 +21,7 @@ use crate::{
     board::PcbBoard,
     error::PcbImportError,
     geometry::{CutInterval, intersect_layer_cut, intersect_trace_cut},
+    reference::ReferenceNets,
 };
 
 /// Settings controlling 2D cross-section slicing, meshing, and full-path impedance profiling.
@@ -48,6 +49,9 @@ pub struct CrossSectionConfig {
     ///
     /// [`extract_trace_path`]: crate::extract_trace_path
     pub ends: Option<[String; 2]>,
+    /// The nets that count as ground, for the cross-sections and as return vias. `None` takes those of
+    /// [`PcbBoard::reference_nets`]. Other nets with a plane float, see [`ReferenceNets`].
+    pub reference_nets: Option<Vec<String>>,
 }
 
 impl Default for CrossSectionConfig {
@@ -61,6 +65,7 @@ impl Default for CrossSectionConfig {
             target_z0_ohms: None,
             f_max_hz: 20.0e9,
             ends: None,
+            reference_nets: None,
         }
     }
 }
@@ -134,6 +139,11 @@ pub fn build_cross_section_scene(
         ));
     }
     let dir = [cut_dir[0] / dir_len, cut_dir[1] / dir_len];
+    let references = ReferenceNets::new(board, config);
+    let is_signal_net = |net: &str| match signal_nets {
+        SignalNets::Single(name) => net == name,
+        SignalNets::Differential { pos, neg } => net == pos || net == neg,
+    };
     let hw = config.half_width_m;
     let z_spans = board.stackup.z_spans_from_bottom();
     let total_h = board.stackup.total_thickness_m();
@@ -175,6 +185,8 @@ pub fn build_cross_section_scene(
     let mut sig_n_ivs: Vec<CutInterval> = Vec::new();
     let mut sig_intervals_for_key: Vec<(usize, u8, i64, i64)> = Vec::new();
     let mut has_ground = false;
+    let mut floating: Vec<(String, NetId)> = Vec::new();
+    let mut references_seen: Vec<String> = Vec::new();
 
     let mut refine_lo = f64::INFINITY;
     let mut refine_hi = f64::NEG_INFINITY;
@@ -199,6 +211,23 @@ pub fn build_cross_section_scene(
             legs.min_by(|a, b| beside(a.1).total_cmp(&beside(b.1))).is_some_and(|(i, _)| i == k)
         };
         for (k, iv) in ivs.iter().enumerate() {
+            let mut held = |scene: &mut ContinuousScene2d| {
+                if let Some(net) = iv.net.as_deref().filter(|net| !is_signal_net(net)) {
+                    if references.floats(net) {
+                        let known = floating.iter().position(|(name, _)| name == net);
+                        let index = known.unwrap_or_else(|| {
+                            floating.push((net.to_owned(), scene.add_net(net)));
+                            floating.len() - 1
+                        });
+                        return (floating[index].1, 3 + index as u8);
+                    }
+                    if references.holds(net) && !references_seen.iter().any(|name| name == net) {
+                        references_seen.push(net.to_owned());
+                    }
+                }
+                has_ground = true;
+                (gnd_net, 0u8)
+            };
             let (net_id, role_tag) = match signal_nets {
                 SignalNets::Single(net)
                     if cl.stackup_row == signal_layer && is_line(k, net) =>
@@ -220,15 +249,10 @@ pub fn build_cross_section_scene(
                         sig_n_ivs.push(iv.clone());
                         (net_n_id.expect("diff net"), 2u8)
                     } else {
-                        has_ground = true;
-                        (gnd_net, 0u8)
+                        held(&mut scene)
                     }
                 }
-                _ => {
-                    // Other layers (planes, pours, shielding traces) act as ground reference.
-                    has_ground = true;
-                    (gnd_net, 0u8)
-                }
+                _ => held(&mut scene),
             };
 
             sig_intervals_for_key.push((
@@ -312,6 +336,8 @@ pub fn build_cross_section_scene(
         net_n: net_n_id,
         trace_width_m,
         pair_gap_m,
+        floating,
+        references_seen,
         signature: SliceSignature {
             layer: signal_layer,
             intervals: sig_intervals_for_key,
@@ -321,17 +347,17 @@ pub fn build_cross_section_scene(
 }
 
 /// What the cut at `center` along `cut_dir` looks like, without solving it.
-pub(crate) fn cut_signature(
+pub(crate) fn cut_layout(
     board: &PcbBoard,
     center: [f64; 2],
     cut_dir: [f64; 2],
     signal_layer: usize,
     signal_nets: SignalNets<'_>,
     config: &CrossSectionConfig,
-) -> Option<SliceSignature> {
+) -> Option<SliceLayout> {
     build_cross_section_scene(board, center, cut_dir, signal_layer, signal_nets, config)
         .ok()
-        .map(|(_, _, layout)| layout.signature)
+        .map(|(_, _, layout)| layout)
 }
 
 /// Metadata extracted when building a 2D cross-section slice.
@@ -342,7 +368,17 @@ pub struct SliceLayout {
     pub(crate) net_n: Option<NetId>,
     pub trace_width_m: f64,
     pub pair_gap_m: Option<f64>,
+    /// Nets with a plane in this cut that don't count as ground.
+    pub(crate) floating: Vec<(String, NetId)>,
+    /// Nets in this cut that count as ground.
+    pub(crate) references_seen: Vec<String>,
     pub(crate) signature: SliceSignature,
+}
+
+impl SliceLayout {
+    fn floating_ids(&self) -> Vec<NetId> {
+        self.floating.iter().map(|&(_, id)| id).collect()
+    }
 }
 
 /// Cached 2D cross-section TEM impedance `(z0_ohms, z_diff_ohms, z_common_ohms, eps_eff)`.
@@ -380,7 +416,7 @@ pub fn solve_cross_section(
             .map_err(|e| PcbImportError::Electrostatic(e.to_string()))?;
         let tem = solve_tem(&discrete, layout.gnd_net)
             .map_err(|e| PcbImportError::Electrostatic(e.to_string()))?;
-        let modes = tem.modes();
+        let modes = tem.with_floating(&layout.floating_ids()).modes();
         let res = if layout.net_n.is_some() {
             let diff = modes.differential().ok_or_else(|| {
                 PcbImportError::Electrostatic("differential solve produced no odd mode".into())
@@ -454,20 +490,19 @@ pub fn solve_slice_for_inspector(
         .map_err(|e| PcbImportError::Electrostatic(e.to_string()))?;
     let solver =
         SceneSolver::new(discrete.clone()).map_err(|e| PcbImportError::Electrostatic(e.to_string()))?;
+    let solve = |voltages: &[(NetId, f64)]| {
+        solver
+            .solve_nets_with_floating(layout.gnd_net, voltages, &layout.floating_ids())
+            .map_err(|e| PcbImportError::Electrostatic(e.to_string()))
+    };
     let mut solutions = Vec::new();
     if let Some(net_n) = layout.net_n {
-        let odd = solver
-            .solve_nets(&[(layout._net_p, 0.5), (net_n, -0.5)])
-            .map_err(|e| PcbImportError::Electrostatic(e.to_string()))?;
-        let even = solver
-            .solve_nets(&[(layout._net_p, 1.0), (net_n, 1.0)])
-            .map_err(|e| PcbImportError::Electrostatic(e.to_string()))?;
+        let odd = solve(&[(layout._net_p, 0.5), (net_n, -0.5)])?;
+        let even = solve(&[(layout._net_p, 1.0), (net_n, 1.0)])?;
         solutions.push(("Odd (Differential)".to_owned(), odd));
         solutions.push(("Even (Common)".to_owned(), even));
     } else {
-        let single = solver
-            .solve_nets(&[(layout._net_p, 1.0)])
-            .map_err(|e| PcbImportError::Electrostatic(e.to_string()))?;
+        let single = solve(&[(layout._net_p, 1.0)])?;
         solutions.push(("Signal (+1 V)".to_owned(), single));
     }
     Ok(SolvedSliceInspector {

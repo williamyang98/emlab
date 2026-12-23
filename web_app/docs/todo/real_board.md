@@ -10,20 +10,6 @@ What was decided:
 - What is expected comes from the KiCad board file or from the 3D solver, never from an earlier result of ours.
 - A net either has a full profile, or its results say what was left out.
 
-## Reference planes
-
-- **Power planes as an option.** Every conductor in a cut except the trace is held at 0 V, whatever its net, while only
-  vias of nets named like ground count as return vias. Where: `build_cross_section_scene` in `slicer.rs`,
-  `is_ground_like_net` in `board.rs`, and `CrossSectionConfig`. Done when a list of reference nets can be set from Rust
-  and Python, `+3.3V` is in it by default with a caveat, and a power net that is taken out floats: it keeps its copper,
-  carries no net charge and no return current. Traces of other nets stay at 0 V.
-- **Pours of any net count as ground.** A layer with a pour becomes "signal and ground", also when the pour is `+3.3V`
-  or a signal. Where: the copper content in `load_sources` in `gbrjob.rs`. Done when the content depends on the
-  reference nets.
-- **Inner planes aren't recognised.** In1 is mostly `GND` but has some traces, so it isn't a plane to the via model, and
-  the caveat calls this board a "2-layer board without internal ground planes". Where: `StackupLayer::is_plane` and
-  `build_caveats` in `via_25d`. Done when a via through In1 is solved with the plane there.
-
 ## Branches and parts
 
 - **Branches as stubs.** Branches off the path are named in a caveat but left out of the cascade. Where:

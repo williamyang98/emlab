@@ -17,6 +17,7 @@ pub mod highlight;
 mod net_graph;
 pub mod path;
 pub mod profile;
+pub mod reference;
 pub mod slicer;
 pub mod triangulate;
 
@@ -42,6 +43,7 @@ pub use profile::{
     SectionPart, TraceAnalysis, TraceProfileResults, TraceSection, ViaJumpResult,
     analyze_trace_differential, analyze_trace_single_ended,
 };
+pub use reference::ReferenceNets;
 pub use slicer::{
     CachedSliceImpedance, CrossSectionConfig, SignalNets, SliceCache, SliceLayout, SliceResult,
     SolvedSliceInspector, build_cross_section_scene, solve_cross_section,

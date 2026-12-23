@@ -4,7 +4,7 @@
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use pcb_import::{
-    BadFiles, CopperShape, CrossSectionConfig, PcbBoard, TracePath, TracePathItem, analyze_trace_differential,
+    BadFiles, CopperShape, CrossSectionConfig, PcbBoard, TracePath, TracePathItem, TraceProfileResults, analyze_trace_differential,
     analyze_trace_single_ended, extract_path_between, extract_trace_path, load_gerber_dir, net_pins,
 };
 use serde::Deserialize;
@@ -157,7 +157,8 @@ fn vias_beside_traces_and_ground_vias_have_a_result() {
         for (net, return_vias) in [
             ("/D+", vec![1]),
             ("/GPI36\\U1RXD", vec![1, 0]),
-            ("/GPIO5\\SPI_CS", vec![0, 1, 2]),
+            // The first has only a 3.3 V via near it
+            ("/GPIO5\\SPI_CS", vec![1, 1, 2]),
             ("/GPIO26\\EMAC_RXD1(RMII)", vec![1, 0]),
         ] {
             let (board, config) = (&board, &config);
@@ -169,4 +170,36 @@ fn vias_beside_traces_and_ground_vias_have_a_result() {
             });
         }
     });
+}
+
+#[test]
+fn the_supply_plane_can_be_taken_out_of_the_ground() {
+    let board = board();
+    assert_eq!(board.reference_nets(), ["+3.3V", "GND"]);
+    let solve = |net: &str, reference_nets: Option<Vec<String>>| {
+        let config = CrossSectionConfig { sample_step_m: 1.0e-3, reference_nets, ..Default::default() };
+        analyze_trace_single_ended(&board, net, &config)
+    };
+    let ground_only = || Some(vec!["GND".to_owned()]);
+    let has_caveat = |res: &TraceProfileResults, text: &str| res.caveats.iter().any(|c| c.contains(text));
+
+    // On the bottom layer, next to the 3.3 V plane
+    let (grounded, floating) = (solve("/RD+", None).unwrap(), solve("/RD+", ground_only()).unwrap());
+    assert!(has_caveat(&grounded, "+3.3V counts as ground"), "{:?}", grounded.caveats);
+    assert!(has_caveat(&floating, "+3.3V doesn't count as ground"), "{:?}", floating.caveats);
+    // Copper that carries no net charge adds less capacitance than grounded copper, never more
+    let pairs: Vec<(f64, f64)> =
+        grounded.samples.iter().zip(&floating.samples).map(|(g, f)| (g.primary_z_ohms(), f.primary_z_ohms())).collect();
+    assert!(pairs.iter().all(|(g, f)| *f > g - 0.1), "{pairs:?}");
+    assert!(pairs.iter().any(|(g, f)| *f > 1.01 * g), "{pairs:?}");
+
+    // Both inner layers have traces elsewhere, but are planes where these vias go through
+    let with_vias = solve("/TD+", None).unwrap();
+    assert!(!has_caveat(&with_vias, "without internal ground planes"), "{:?}", with_vias.caveats);
+
+    let counts = |res: TraceProfileResults| res.via_jumps.iter().map(|v| v.return_via_count).collect::<Vec<_>>();
+    assert_eq!(counts(solve("/GPIO5\\SPI_CS", ground_only()).unwrap()), [0, 1, 2]);
+
+    let why = solve("/RD+", Some(vec!["+3V3".into()])).unwrap_err().to_string();
+    assert!(why.contains("'+3V3'") && why.contains("+3.3V"), "it names the planes there are: {why}");
 }

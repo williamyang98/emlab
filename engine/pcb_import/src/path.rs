@@ -8,14 +8,11 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    board::{DrillHole, PcbBoard, PortSpec, is_ground_like_net},
+    board::{DrillHole, PcbBoard, PortSpec},
     error::PcbImportError,
     geometry::{CopperShape, FeatureRole, Polarity, hypot2, point_to_segment_dist},
     net_graph::{EdgeKind, NetGraph},
 };
-
-/// Search radius around a signal via for ground return vias (metres).
-pub const RETURN_VIA_SEARCH_RADIUS_M: f64 = 3.5e-3;
 
 /// One continuous trace span on a single copper layer.
 #[derive(Clone, Debug, PartialEq)]
@@ -155,8 +152,6 @@ pub struct ViaJump {
     pub drill: DrillHole,
     pub entry_layer: usize,
     pub exit_layer: usize,
-    /// Nearby ground/return PTH drills within [`RETURN_VIA_SEARCH_RADIUS_M`].
-    pub nearby_return_vias: Vec<[f64; 2]>,
 }
 
 /// Ordered element along a single-ended trace path.
@@ -390,33 +385,16 @@ fn path_between(
         };
         items.extend(current_span.take().map(TracePathItem::Span));
         let drill = board.drills[drill_idx].clone();
-        let nearby_return_vias = find_return_vias(board, drill.center, Some(net)).map(|d| d.center).collect();
         items.push(TracePathItem::ViaJump(ViaJump {
             center: drill.center,
             drill,
             entry_layer: nodes[u].layer,
             exit_layer: nodes[edge.to].layer,
-            nearby_return_vias,
         }));
     }
     items.extend(current_span.take().map(TracePathItem::Span));
 
     Ok(TracePath { net: net.to_owned(), items, total_planar_length_m, coverage })
-}
-
-/// The plated ground holes within [`RETURN_VIA_SEARCH_RADIUS_M`] of `center`.
-pub(crate) fn find_return_vias<'a>(
-    board: &'a PcbBoard,
-    center: [f64; 2],
-    exclude_net: Option<&'a str>,
-) -> impl Iterator<Item = &'a DrillHole> {
-    board.drills.iter().filter(move |d| {
-        let apart = hypot2(d.center[0] - center[0], d.center[1] - center[1]);
-        d.plated
-            && !(exclude_net.is_some() && d.net.as_deref() == exclude_net)
-            && (1e-4..=RETURN_VIA_SEARCH_RADIUS_M).contains(&apart)
-            && is_ground_like_net(d.net.as_deref(), FeatureRole::Unknown)
-    })
 }
 
 fn ports_for_net(board: &PcbBoard, net: &str) -> (Option<Place>, Option<Place>) {
@@ -500,7 +478,6 @@ mod tests {
             TracePathItem::ViaJump(v) => {
                 assert_eq!(v.entry_layer, 0);
                 assert_eq!(v.exit_layer, 6);
-                assert_eq!(v.nearby_return_vias.len(), 2);
             }
             other => panic!("expected ViaJump, got {other:?}"),
         }
