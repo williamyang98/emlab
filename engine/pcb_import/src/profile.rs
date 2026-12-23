@@ -15,13 +15,14 @@ use via_design::{
 use crate::{
     board::{DrillHole, PcbBoard},
     error::PcbImportError,
-    geometry::{CutInterval, FeatureRole, hypot2, intersect_trace_cut},
+    geometry::{CopperFeature, CutInterval, FeatureRole, hypot2, intersect_trace_cut},
     path::{PairPoint, PathCoverage, TracePath, TracePathItem, TraceSpan, ViaJump},
     reference::{ReferenceNets, is_ground_name},
     slicer::{
         CrossSectionConfig, SignalNets, SliceCache, SliceResult, SliceSignature, cut_layout,
         solve_cross_section,
     },
+    plane_gaps::{Detour, PathPoint, PlaneGap, PlaneGapResult, find_gaps},
     stubs::{Stub, StubResult, StubSolver, StubStep, stub_steps},
     trace_setup::TraceSetup,
 };
@@ -74,6 +75,9 @@ pub struct TraceProfileResults {
     /// The branches and pads that load the trace, along the path. Empty without
     /// [`CrossSectionConfig::branches`].
     pub stubs: Vec<StubResult>,
+    /// Gaps in the planes under a single trace, which the return current goes round. The cuts over them don't have
+    /// that detour, but [`Self::tdr`] and the S-parameters do.
+    pub plane_gaps: Vec<PlaneGapResult>,
     /// Bandwidth of the TDR pulse (Hz), see [`CrossSectionConfig::f_max_hz`].
     pub f_max_hz: f64,
     /// Broadband frequency grid (Hz) for `s11` and `s21`.
@@ -94,6 +98,15 @@ pub struct TraceProfileResults {
 enum PathElement {
     /// Some length (metres) of one of the samples.
     Cut { sample: usize, length_m: f64 },
+    /// Some length of a sample over a gap in the plane.
+    OverGap {
+        length_m: f64,
+        /// Inductance over a plane without the gap, and capacitance over the gap (henries and farads per metre).
+        line: [f64; 2],
+        detour: Detour,
+        /// How much of the detour is in this length.
+        share: f64,
+    },
     /// Capacitance between the traces of a pair.
     Coupling { farads: f64 },
     Stub {
@@ -116,6 +129,14 @@ impl PathElement {
                 let s = &samples[*sample];
                 Abcd::tline(s.primary_z_ohms(), s.vp_m_s, *length_m, freq_hz)
             }
+            Self::OverGap { length_m, line: [l, c], detour, share } => {
+                const STEP_M: f64 = 0.2e-3;
+                let count = (length_m / STEP_M).ceil().max(1.0);
+                let half = Abcd::tline((l / c).sqrt(), 1.0 / (l * c).sqrt(), 0.5 * length_m / count, freq_hz);
+                let series = Abcd::series_z(detour.impedance(freq_hz) * (share / count));
+                let step = half * series * half;
+                (1..count as usize).fold(step, |all, _| all * step)
+            }
             Self::Coupling { farads } => Abcd::shunt_c(*farads, freq_hz),
             Self::Stub { stub, share } => {
                 Abcd::series_l(-stub.less_inductance_h, freq_hz) * Abcd::shunt_y(stub.admittance(freq_hz) * *share)
@@ -131,6 +152,10 @@ impl PathElement {
     fn tdr_section(&self, samples: &[SliceResult]) -> Option<TdrSection> {
         match self {
             Self::Cut { sample, length_m } => Some(TdrSection::new("trace", *length_m, samples[*sample].vp_m_s)),
+            Self::OverGap { length_m, line: [l, c], detour, share } => {
+                let l_all = l + detour.inductance_h * share / length_m;
+                Some(TdrSection::new("trace", *length_m, 1.0 / (l_all * c).sqrt()))
+            }
             Self::Stub { .. } | Self::Coupling { .. } => None,
             Self::Via { network, length_m, .. } => {
                 Some(TdrSection::new("via", *length_m, C0_SI / network.core_er.sqrt()))
@@ -373,6 +398,8 @@ enum Step {
         distance_m: f64,
         stub: Box<StubStep>,
     },
+    /// A gap in a plane under the path.
+    Gap(Box<PlaneGap>),
 }
 
 /// The last cut that was solved, to find out where the next one starts to differ.
@@ -403,6 +430,13 @@ struct ViaStep {
     exit_width_m: Option<f64>,
 }
 
+struct SolvedGap {
+    result: PlaneGapResult,
+    detour: Detour,
+    /// Inductance of the line over a plane without the gap (henries per metre).
+    plain_h_per_m: f64,
+}
+
 /// The profile of a trace or pair while it is being solved. [`Self::run`] solves it all, and
 /// [`Self::poll`] a little at a time, for a user interface.
 pub struct TraceAnalysis {
@@ -429,6 +463,7 @@ pub struct TraceAnalysis {
     via_jumps: Vec<ViaJumpResult>,
     elements: Vec<PathElement>,
     stubs: Vec<(StubResult, Stub)>,
+    gaps: Vec<SolvedGap>,
     last_cut: Option<LastCut>,
     /// Cuts that couldn't be solved, and why the first couldn't.
     missed: usize,
@@ -483,6 +518,7 @@ impl TraceAnalysis {
             via_jumps: Vec::new(),
             elements: Vec::new(),
             stubs: Vec::new(),
+            gaps: Vec::new(),
             last_cut: None,
             missed: 0,
             first_miss: None,
@@ -507,10 +543,48 @@ impl TraceAnalysis {
                 (TracePathItem::ViaJump(jump), _) => this.add_via(&setup.paths[0], i, jump, None),
             }
         }
+        this.add_gaps();
         if setup.config.branches {
             this.add_stubs();
         }
         Ok(this)
+    }
+
+    /// The gaps in the planes under each run, and where they are too large to be solved.
+    pub(crate) fn plane_gaps(&self) -> (Vec<PlaneGap>, Vec<[f64; 2]>) {
+        const STEP_M: f64 = 0.05e-3;
+        let mut found = (Vec::new(), Vec::new());
+        for (run, &start_m) in self.runs.iter().zip(&self.run_starts_m) {
+            let length_m = run.length_m();
+            let steps = (length_m / STEP_M).ceil().max(1.0) as usize;
+            let point = |i: usize| -> PathPoint {
+                let along = i as f64 / steps as f64;
+                let (at, across) = run.cut_at(along);
+                (start_m + along * length_m, at, across, run.span.sample_at(along * run.span.length_m).2)
+            };
+            let points: Vec<PathPoint> = (0..=steps).map(point).collect();
+            let (gaps, endless) = find_gaps(&self.board, &self.references, &self.paths, run.span.layer, &points);
+            found.0.extend(gaps);
+            found.1.extend(endless);
+        }
+        found
+    }
+
+    fn add_gaps(&mut self) {
+        // The two of a pair return each other's current, see `plane_gaps.rs`
+        if self.paths.len() != 1 {
+            return;
+        }
+        let (gaps, endless) = self.plane_gaps();
+        self.steps.extend(gaps.into_iter().map(|gap| Step::Gap(Box::new(gap))));
+        self.caveats.extend(endless.iter().map(|[from, to]| {
+            format!(
+                "The plane has a gap from {:.1} to {:.1} mm that goes on for more than 6 mm beside the trace. The \
+                 way of the return current round it isn't counted, so the impedance there is higher than shown.",
+                from * 1e3,
+                to * 1e3
+            )
+        }));
     }
 
     fn add_stubs(&mut self) {
@@ -737,6 +811,7 @@ impl TraceAnalysis {
                     self.record_via(&via, solve.run().map_err(PcbImportError::Via25d)?);
                 }
                 Step::Stub { path, distance_m, stub } => self.solve_stub(path, distance_m, &stub),
+                Step::Gap(gap) => self.solve_gap(&gap),
             }
         }
         self.finish()
@@ -775,6 +850,11 @@ impl TraceAnalysis {
                 }
                 Step::Stub { path, distance_m, stub } => {
                     self.solve_stub(path, distance_m, &stub);
+                    on_progress();
+                    return Ok(self.done == self.steps.len());
+                }
+                Step::Gap(gap) => {
+                    self.solve_gap(&gap);
                     on_progress();
                     return Ok(self.done == self.steps.len());
                 }
@@ -891,6 +971,75 @@ impl TraceAnalysis {
                 distance_m * 1e3
             )),
         }
+    }
+
+    /// Solves a [`Step::Gap`].
+    fn solve_gap(&mut self, gap: &PlaneGap) {
+        self.done += 1;
+        // The same cut with the gap filled
+        const FILL_M: f64 = 20.0e-3;
+        let mut filled = (*self.board).clone();
+        for layer in filled.layers.iter_mut().filter(|layer| layer.stackup_row == gap.layer) {
+            let [min, max] = [-FILL_M, FILL_M].map(|d| gap.at.map(|v| v + d));
+            let fill = CopperFeature::rect_pour(min, max, "");
+            layer.features = vec![CopperFeature { net: None, ..fill }];
+        }
+        let nets = SignalNets::Single(&self.net_names[0]);
+        let cache = Some(&mut self.cache);
+        let middle_m = 0.5 * (gap.range_m[0] + gap.range_m[1]);
+        let plain =
+            solve_cross_section(&filled, middle_m, gap.at, gap.across, gap.trace_layer, nets, &self.config, cache);
+        match plain {
+            Ok(plain) => {
+                let (detour, ground_vias) = gap.solve(&self.board, &self.references, &self.paths[0]);
+                let result = PlaneGapResult {
+                    layer: gap.layer,
+                    range_m: gap.range_m,
+                    at: gap.at,
+                    inductance_h: detour.inductance_h,
+                    ground_vias,
+                };
+                let plain_h_per_m = plain.primary_z_ohms() / plain.vp_m_s;
+                self.gaps.push(SolvedGap { result, detour, plain_h_per_m });
+            }
+            Err(why) => self.caveats.push(format!(
+                "The way of the return current round the gap in the plane at {:.1} mm couldn't be solved, and is left \
+                 out: {why}",
+                middle_m * 1e3
+            )),
+        }
+    }
+
+    /// Puts the detours round the gaps into the lengths of trace over them.
+    fn place_gaps(&self, elements: Vec<PathElement>) -> Vec<PathElement> {
+        let mut out = Vec::with_capacity(elements.len());
+        let mut start_m = 0.0;
+        for element in elements {
+            let PathElement::Cut { sample, length_m } = element else {
+                out.push(element);
+                continue;
+            };
+            let end_m = start_m + length_m;
+            let mut at_m = start_m;
+            let cut = &self.samples[sample];
+            for gap in &self.gaps {
+                let [from, to] = gap.result.range_m.map(|m| m.clamp(at_m, end_m));
+                if to - from <= 1.0e-9 {
+                    continue;
+                }
+                out.push(PathElement::Cut { sample, length_m: from - at_m });
+                out.push(PathElement::OverGap {
+                    length_m: to - from,
+                    line: [gap.plain_h_per_m, 1.0 / (cut.primary_z_ohms() * cut.vp_m_s)],
+                    detour: gap.detour,
+                    share: (to - from) / (gap.result.range_m[1] - gap.result.range_m[0]),
+                });
+                at_m = to;
+            }
+            out.push(PathElement::Cut { sample, length_m: end_m - at_m });
+            start_m = end_m;
+        }
+        out
     }
 
     /// The elements in the order of the path, with each stub in its place.
@@ -1024,6 +1173,9 @@ impl TraceAnalysis {
         }
         let is_differential = self.net_names.len() == 2;
         let (elements, stubs) = self.place_stubs();
+        self.gaps.sort_by(|a, b| a.result.range_m[0].total_cmp(&b.result.range_m[0]));
+        let elements = self.place_gaps(elements);
+        let plane_gaps = self.gaps.into_iter().map(|gap| gap.result).collect();
         synthesize_profile(
             self.net_names,
             self.coverage,
@@ -1033,6 +1185,7 @@ impl TraceAnalysis {
             self.samples,
             self.via_jumps,
             stubs,
+            plane_gaps,
             &elements,
             self.config.f_max_hz,
             self.caveats,
@@ -1285,6 +1438,7 @@ fn synthesize_profile(
     samples: Vec<SliceResult>,
     via_jumps: Vec<ViaJumpResult>,
     stubs: Vec<StubResult>,
+    plane_gaps: Vec<PlaneGapResult>,
     elements: &[PathElement],
     f_max_hz: f64,
     caveats: Vec<String>,
@@ -1330,6 +1484,7 @@ fn synthesize_profile(
         samples,
         via_jumps,
         stubs,
+        plane_gaps,
         f_max_hz,
         freqs_hz: response.freqs_hz,
         s11: response.s11,
@@ -1347,6 +1502,28 @@ mod tests {
     use crate::geometry::CopperFeature;
 
     /// A line of 20 mm with an open branch of 5 mm in its middle, and a pad on it, on the demo board.
+    /// The gap of the demo is found, and the antipad of its via isn't one. If the gap goes right across the board,
+    /// it says so.
+    #[test]
+    fn a_gap_is_solved_if_it_has_an_end() {
+        let profile = |board: &PcbBoard| {
+            analyze_trace_single_ended(board, "SIG1", &CrossSectionConfig::default()).unwrap()
+        };
+        let mut board = PcbBoard::demo_4layer_single_ended();
+        let results = profile(&board);
+        let [gap] = &results.plane_gaps[..] else { panic!("{:?}", results.plane_gaps) };
+        assert_eq!(gap.layer, 2);
+        assert!(is_near(gap.range_m[0], 3.0e-3, 0.05e-3) && is_near(gap.range_m[1], 5.0e-3, 0.05e-3), "{gap:?}");
+        assert!(!results.caveats.iter().any(|caveat| caveat.contains("return current round")));
+
+        for layer in board.layers.iter_mut().filter(|layer| layer.stackup_row == 2) {
+            layer.features.push(CopperFeature::clear_rect([3.0e-3, -9.0e-3], [5.0e-3, 9.0e-3]));
+        }
+        let results = profile(&board);
+        assert!(results.plane_gaps.is_empty());
+        assert!(results.caveats.iter().any(|caveat| caveat.contains("from 3.0 to 5.0 mm")), "{:?}", results.caveats);
+    }
+
     fn board_with_a_branch() -> PcbBoard {
         let mut board = PcbBoard::demo_4layer_single_ended();
         let y = -5.0e-3;
@@ -1542,7 +1719,7 @@ mod tests {
         let analysis = TraceAnalysis::single_ended(Arc::new(board), "SIG1", &cfg).unwrap();
         let via = analysis.steps.iter().find_map(|step| match step {
             Step::Via(via) => Some(analysis.via_config(via)),
-            Step::Cut { .. } | Step::Stub { .. } => None,
+            Step::Cut { .. } | Step::Stub { .. } | Step::Gap(_) => None,
         });
         (via.unwrap(), analysis.run().unwrap())
     }
@@ -1569,7 +1746,7 @@ mod tests {
             let analysis = TraceAnalysis::single_ended(Arc::new(board.clone()), "SIG1", &config).unwrap();
             let via = analysis.steps.iter().find_map(|step| match step {
                 Step::Via(via) => Some(via.jump.clone()),
-                Step::Cut { .. } | Step::Stub { .. } => None,
+                Step::Cut { .. } | Step::Stub { .. } | Step::Gap(_) => None,
             });
             let stackup = analysis.stackup_at(&via.unwrap(), false);
             [0, 2, 4, 6].map(|row| stackup.layers[row].copper_content().unwrap())
@@ -1673,7 +1850,7 @@ mod tests {
 
         let s21 = |res: &TraceProfileResults| res.s21.last().unwrap().norm();
         let [stub, none, short] = [&through_res, &blind_res, &backdrilled_res].map(s21);
-        assert!(stub + 0.1 < none.min(short), "{stub:.3} {none:.3} {short:.3}");
+        assert!(1.2 * stub < none.min(short), "{stub:.3} {none:.3} {short:.3}");
     }
 
     #[test]

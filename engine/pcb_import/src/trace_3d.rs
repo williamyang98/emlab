@@ -3,7 +3,7 @@
 //!
 //! @design(trace_impedance)
 
-use std::{collections::HashSet, f64::consts::PI};
+use std::{collections::HashSet, f64::consts::PI, sync::Arc};
 
 use ec_fdtd_3d::{
     Aabb, DiscreteScene, LumpedPortHandle, MeshReport, MeshSummary, Mesher, ShapeRole,
@@ -18,8 +18,9 @@ use rf_math::{C0_SI, TdrProfile, recommended_gaussian_pulse};
 
 use crate::{
     BoardCrop3d, BoardFdtdPort, BoardFdtdScene, CopperFeature, FeatureRole, PcbBoard, PcbImportError, Polarity,
-    TracePathItem, TraceProfileResults, TraceSpan, build_fdtd_scene,
+    TraceAnalysis, TracePathItem, TraceProfileResults, TraceSpan, build_fdtd_scene,
     geometry::{hypot2, point_to_segment_dist, sample_layer_point},
+    plane_gaps::PlaneGap,
     reference::ReferenceNets,
     trace_setup::TraceSetup,
 };
@@ -115,8 +116,9 @@ impl Trace3dScene {
         let slowest_m_s = C0_SI / f64::from(board.stackup.max_epsilon_r()).sqrt();
         let round_trip_s = 2.0 * length_m / slowest_m_s;
         let f_max_hz = setup.config.f_max_hz;
+        let (gaps, _) = TraceAnalysis::new(Arc::new(board.clone()), setup)?.plane_gaps();
         Ok(Self {
-            mesher: mesher(board, setup, config, &built),
+            mesher: mesher(board, setup, &gaps, config, &built),
             built,
             n_leads: setup.paths.len(),
             port_ohms: setup.port_ohms,
@@ -281,7 +283,13 @@ fn plane_edges(board: &PcbBoard, span: &TraceSpan, step_m: f64) -> impl Iterator
     })
 }
 
-fn mesher(board: &PcbBoard, setup: &TraceSetup, config: &Trace3dConfig, built: &BoardFdtdScene) -> Mesher {
+fn mesher(
+    board: &PcbBoard,
+    setup: &TraceSetup,
+    gaps: &[PlaneGap],
+    config: &Trace3dConfig,
+    built: &BoardFdtdScene,
+) -> Mesher {
     let res = config.resolution_m;
     let [lx, ly, _] = built.size_m;
     let local = |p: [f64; 2]| [p[0] - built.origin_xy_m[0], p[1] - built.origin_xy_m[1]];
@@ -307,7 +315,7 @@ fn mesher(board: &PcbBoard, setup: &TraceSetup, config: &Trace3dConfig, built: &
         }
     }
 
-    let mut fine = |min: [f64; 2], max: [f64; 2], axes: &[usize]| {
+    let mut fine = |min: [f64; 2], max: [f64; 2], axes: &[usize], cell_m: f64| {
         for &axis in axes {
             let size = [lx, ly][axis];
             let (mut a, mut b) = ([0.0; 3], [0.0; 3]);
@@ -315,7 +323,7 @@ fn mesher(board: &PcbBoard, setup: &TraceSetup, config: &Trace3dConfig, built: &
             b[axis] = max[axis].clamp(0.0, size);
             if b[axis] > a[axis] {
                 let axis = [Axis3D::X, Axis3D::Y][axis];
-                mesher = std::mem::replace(&mut mesher, Mesher::new(1.0)).max_step(Aabb::cuboid(a, b), axis, res);
+                mesher = std::mem::replace(&mut mesher, Mesher::new(1.0)).max_step(Aabb::cuboid(a, b), axis, cell_m);
             }
         }
     };
@@ -328,7 +336,7 @@ fn mesher(board: &PcbBoard, setup: &TraceSetup, config: &Trace3dConfig, built: &
             let runs_along = [max[1] - min[1] < 1e-7, max[0] - min[0] < 1e-7];
             // Lines at both edges, if it runs along an axis
             if let Some(across) = (0..2).find(|&axis| runs_along[1 - axis]) {
-                fine(min.map(|v| v - r), max.map(|v| v + r), &[across]);
+                fine(min.map(|v| v - r), max.map(|v| v + r), &[across], res);
             }
             // Along it, only a slanted trace needs fine cells
             let axes: &[usize] = match runs_along {
@@ -336,20 +344,32 @@ fn mesher(board: &PcbBoard, setup: &TraceSetup, config: &Trace3dConfig, built: &
                 [false, true] => &[0],
                 _ => &[0, 1],
             };
-            fine(min.map(|v| v - r - reach), max.map(|v| v + r + reach), axes);
+            fine(min.map(|v| v - r - reach), max.map(|v| v + r + reach), axes, res);
         }
     }
     // Lines where a plane starts or ends along the way, or the length of a gap depends on the cells
     for span in setup.spans() {
         for p in plane_edges(board, span, res).map(local) {
-            fine(p.map(|v| v - reach), p, &[0, 1]);
-            fine(p, p.map(|v| v + reach), &[0, 1]);
+            fine(p.map(|v| v - reach), p, &[0, 1], res);
+            fine(p, p.map(|v| v + reach), &[0, 1], res);
         }
     }
     for jump in setup.via_jumps() {
         let (c, r) = (local(jump.center), 1.5 * jump.drill.drill_diameter_m);
-        fine(c.map(|v| v - r), c, &[0, 1]);
-        fine(c, c.map(|v| v + r), &[0, 1]);
+        fine(c.map(|v| v - r), c, &[0, 1], res);
+        fine(c, c.map(|v| v + r), &[0, 1], res);
+    }
+    // The return current goes round a gap, so its far edges matter as much as those under the trace
+    for gap in gaps {
+        let ends = gap.outermost(board).map(local);
+        for (k, p) in ends.into_iter().enumerate() {
+            let axis = k / 2;
+            for (min, max) in [(p.map(|v| v - reach), p), (p, p.map(|v| v + reach))] {
+                fine(min, max, &[axis], 2.0 * res);
+            }
+        }
+        let [min, max] = [[ends[0][0], ends[2][1]], [ends[1][0], ends[3][1]]];
+        fine(min, max, &[0, 1], 2.0 * res);
     }
     for (id, _) in built.scene.shapes() {
         if built.scene.meta(id).is_none_or(|meta| meta.role != ShapeRole::Dielectric) {

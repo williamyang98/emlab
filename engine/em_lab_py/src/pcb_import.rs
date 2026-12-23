@@ -8,7 +8,7 @@ use numpy::{IntoPyArray, PyArray1};
 use pcb_import::{
     BadFiles, BoardCrop3d, BoardFdtdPort, BoardFdtdScene, CrossSectionConfig, PathCoverage, PcbBoard,
     SignalNets, SliceResult, TdrDifference, Trace3dConfig, Trace3dResults, Trace3dScene,
-    StubResult, TraceAnalysis, TraceProfileResults, TraceSetup, ViaJumpResult, analyze_trace_differential,
+    PlaneGapResult, StubResult, TraceAnalysis, TraceProfileResults, TraceSetup, ViaJumpResult, analyze_trace_differential,
     analyze_trace_single_ended, build_fdtd_scene as rust_build_fdtd_scene, extract_trace_path,
     load_gerber_bundle, load_gerber_dir, net_pins, solve_cross_section,
 };
@@ -364,6 +364,38 @@ impl PyPathCoverage {
 }
 
 /// A branch or a pad that loads the trace.
+#[pyclass(name = "PlaneGapResult", module = "em_lab.pcb_import", frozen, eq, get_all)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct PyPlaneGapResult {
+    pub layer: usize,
+    pub range_m: (f64, f64),
+    pub at: (f64, f64),
+    pub inductance_h: f64,
+    pub ground_vias: usize,
+}
+
+impl From<PlaneGapResult> for PyPlaneGapResult {
+    fn from(gap: PlaneGapResult) -> Self {
+        Self {
+            layer: gap.layer,
+            range_m: gap.range_m.into(),
+            at: gap.at.into(),
+            inductance_h: gap.inductance_h,
+            ground_vias: gap.ground_vias,
+        }
+    }
+}
+
+#[pymethods]
+impl PyPlaneGapResult {
+    fn __repr__(&self) -> String {
+        format!(
+            "PlaneGapResult(layer={}, range_m=({}, {}), inductance_h={:e}, ground_vias={})",
+            self.layer, self.range_m.0, self.range_m.1, self.inductance_h, self.ground_vias
+        )
+    }
+}
+
 #[pyclass(name = "StubResult", module = "em_lab.pcb_import", frozen, eq, get_all)]
 #[derive(Clone, PartialEq)]
 pub struct PyStubResult {
@@ -504,6 +536,11 @@ impl PyTraceProfileResults {
             .collect()
     }
     /// The branches and pads that load the trace.
+    #[getter]
+    fn plane_gaps(&self) -> Vec<PyPlaneGapResult> {
+        self.inner.plane_gaps.iter().cloned().map(PyPlaneGapResult::from).collect()
+    }
+
     #[getter]
     fn stubs(&self) -> Vec<PyStubResult> {
         self.inner.stubs.iter().cloned().map(PyStubResult::from).collect()
@@ -1070,6 +1107,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyCrossSectionConfig>()?;
     m.add_class::<PySliceResult>()?;
     m.add_class::<PyViaJumpResult>()?;
+    m.add_class::<PyPlaneGapResult>()?;
     m.add_class::<PyStubResult>()?;
     m.add_class::<PyPathCoverage>()?;
     m.add_class::<PyTraceProfileResults>()?;

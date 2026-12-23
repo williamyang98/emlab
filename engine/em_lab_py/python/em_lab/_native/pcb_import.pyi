@@ -147,6 +147,25 @@ class ViaJumpResult:
         """Capacitance between the two sides of a pair on the entry and on the exit layer: from each pad to
         the other pad and trace. 0 if single-ended."""
 
+class PlaneGapResult:
+    """A gap in the plane that a trace goes over. The return current has to go round it."""
+
+    @property
+    def layer(self) -> int:
+        """Stackup row of the plane."""
+    @property
+    def range_m(self) -> tuple[float, float]:
+        """From where to where along the path."""
+    @property
+    def at(self) -> tuple[float, float]:
+        """Middle of the trace over it, on the board."""
+    @property
+    def inductance_h(self) -> float:
+        """What the detour adds, compared with a plane without the gap."""
+    @property
+    def ground_vias(self) -> int:
+        """Ground vias near it that take part of the current past it on the next plane."""
+
 class StubResult:
     """A branch or a pad that loads the trace."""
 
@@ -185,6 +204,10 @@ class TraceProfileResults:
     @property
     def stubs(self) -> list[StubResult]:
         """The branches and pads that load the trace, along the path."""
+    @property
+    def plane_gaps(self) -> list[PlaneGapResult]:
+        """Gaps in the planes under a single trace. Their detours are in the TDR and the S-parameters, but not
+        in the samples."""
     @property
     def freqs_hz(self) -> NDArray[np.float64]: ...
     @property

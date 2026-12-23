@@ -17,6 +17,7 @@ pub mod highlight;
 mod net_graph;
 mod patches;
 pub mod path;
+pub mod plane_gaps;
 pub mod profile;
 pub mod reference;
 pub mod slicer;
@@ -43,6 +44,7 @@ pub use path::{
     Branch, BranchPiece, PathCoverage, PathPad, TracePath, TracePathItem, TraceSpan, ViaJump, extract_path_between, extract_trace_path,
     net_pins,
 };
+pub use plane_gaps::PlaneGapResult;
 pub use profile::{
     SectionPart, TraceAnalysis, TraceProfileResults, TraceSection, ViaJumpResult,
     analyze_trace_differential, analyze_trace_single_ended,

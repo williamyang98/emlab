@@ -38,20 +38,27 @@ How `engine/pcb_import/src/profile.rs`, `slicer.rs` and `path.rs` find the imped
   - Cuts leave out the pads that the trace goes over. They used to see them only if a sample happened to be there.
   - A stub on one trace of a pair loads the differential mode with a quarter of its admittance: it sees half of the voltage, and half of its current is differential.
 - **The two sides of a pair couple at a via** (`StubSolver::via_coupling_f`). The via model has the capacitance of each pad with the ground only. That from each pad to the other pad, and to the other trace that passes by, is solved with `patches.rs` too, on the entry and the exit layer, and goes between the traces at both ends of the via. What the traces alone have is taken off, since the cuts count it. The plane below hardly matters: with one at any height from 0.6 to 3 mm, the largest errors below change by 1 % at most.
+- **The return current goes round a gap in the plane** (`plane_gaps.rs`). A cut takes the gap to go on forever, and the planes below to be connected to the one with the gap, so it reads too low. `find_gaps` looks for gaps that a trace goes over, except for the antipads of its own vias. What the detour adds is the flux through the gap. It is solved like a pad, with magnetic charges in the gap that make up for the current that the plane would have had there.
+  - Ground vias near the gap let part of the current past it on the next plane. Their currents are those with the lowest energy.
+  - The current needs time to the ends of the gap and back, so the gap is a line in series with the trace that is shorted at its ends, not just an inductor. Vias make it shorter.
+  - It also loses energy into the board. A resistance beside it stands for that, of the wave impedance in the dielectric (180 Ω for FR-4). This is the only value that isn't derived: it was chosen because it helps for all six gaps that were simulated, and anything from 100 to 400 Ω gives much the same.
+  - Only for single traces. The two of a pair return each other's current, and over six gaps the cuts alone were within 5 % of 3D, against 12 % with a detour.
+  - A gap that goes on for more than 6 mm beside the trace isn't solved, and a caveat says where it is.
+  - The samples of the cuts don't have the detour. The TDR curve and the S-parameters do.
 - **A cut that can't be solved doesn't end the analysis.** The ones next to it stand for it, and a caveat says how many there were.
 
 ## Checking it in 3D
 
 `TraceSetup` says what is tested: the paths of one or two nets, the stretch of them (`range_m`) and the impedance of the ports. `TraceAnalysis::new` profiles it, and `Trace3dScene` builds the same thing for the FDTD solver, so both read one configuration. `Trace3dResults::compare` then compares the two TDR curves, which come from the same pulse.
 
-The curves of six simulations are saved in `engine/pcb_import/tests/fixtures/simulated_3d`, so the tests that compare profiles with them need no GPU and take seconds. Each file has a fingerprint of the 3D scene and grid settings. If the board, the ports or the grid change, the test says that the curve is out of date. It can't notice a change of the FDTD solver itself: run the ignored `gpu_` tests in `tests/trace_3d.rs` after one, which simulate again and compare. With `SAVE_3D=1` they save the new curves instead.
+The curves of eight simulations are saved in `engine/pcb_import/tests/fixtures/simulated_3d`, so the tests that compare profiles with them need no GPU and take seconds. Each file has a fingerprint of the 3D scene and grid settings. If the board, the ports or the grid change, the test says that the curve is out of date. It can't notice a change of the FDTD solver itself: run the ignored `gpu_` tests in `tests/trace_3d.rs` after one, which simulate again and compare. With `SAVE_3D=1` they save the new curves instead.
 
 - **A port goes from the trace to its closest ground**, straight up or down, at both ends of the stretch. `between_ports` moves the ends to where that is possible: on bare trace, with ground for 0.3 mm all round. A port over the edge of a plane is half connected, which once looked like a 30 % error of the profile.
 - **With or without branches and pads.** `CrossSectionConfig::branches` counts for both. With it, the tested nets keep all their copper in 3D, except for the path beyond the ports, or each port would drive a second line. Without it, they are bare traces with their vias. Other signals stay if they come within 1.5 mm. They and the planes go on into the absorbing boundary, so they are endless.
 - **Only copper connects the planes.** The profile takes a supply plane as ground. In 3D it isn't tied to it, as the board's capacitors aren't there.
 - **The rise time at each end isn't compared**, because the ports only exist in 3D. A trace has to be longer than that, about 6 mm.
 - **The board goes on for 4 mm around the traces** (`margin_m`), or the return current has no way round a gap in the plane.
-- **Grid lines lie on the edges of planes under the trace.** Without that, the length of a gap depended on where the cells fell, and its bump varied by 7 % between cell sizes. With it, cells of 0.03 to 0.07 mm agree within 2 %.
+- **Grid lines lie on the edges of gaps in the plane**, under the trace and at the far ends (`PlaneGap::outermost`). Without the first, the bump varied by 7 % between cell sizes. Without the second, it was up to 4 Ω too low, as the way round the gap was too short.
 
 A slanted trace has stairs in 3D. At the default cells of 0.05 mm, they change the impedance by less than 3 %. The 3D result is a little low, by 3 % for a single trace.
 
@@ -62,7 +69,9 @@ How far the profile is from 3D at worst, along the saved curves:
 | Straight line | 3.2 % | |
 | Olimex `/D±`, USB | 3.1 % | 4.0 % |
 | Olimex `/TD±`, Ethernet | 5.7 % | 6.6 % |
-| Peak over a 2 mm gap in the plane | 10.2 % | |
+| Gap in the plane, 2 × 4 mm | 5.1 % | |
+| Gap of 2 × 8 mm with ground vias beside it | 8.3 % | |
+| Pair over a gap of 2 × 4 mm | 3.8 % | |
 
 ## What it leaves out
 

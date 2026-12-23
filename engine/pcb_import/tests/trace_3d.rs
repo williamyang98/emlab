@@ -11,7 +11,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use gpu_common::GpuContext;
 use pcb_import::{
-    BadFiles, CopperFeature, CrossSectionConfig, PcbBoard, TdrDifference, Trace3dConfig,
+    BadFiles, CopperFeature, CrossSectionConfig, DrillHole, PcbBoard, TdrDifference, Trace3dConfig,
     Trace3dScene, TraceAnalysis, TraceProfileResults, TraceSetup, load_gerber_dir,
 };
 use pcb_stackup::PcbStackup;
@@ -35,6 +35,33 @@ fn line_board(degrees: f64) -> PcbBoard {
     }
     board.drills.clear();
     board.ports.clear();
+    board
+}
+
+/// 14 mm of trace or pair, 0.2 mm above a plane with a gap from 5 to 7 mm that is `across_m` long, and with a
+/// plane further down. Ground vias connect the planes 0.5 mm before and behind the gap, or nowhere.
+fn board_with_a_gap(nets: &[&str], across_m: f64, has_vias: bool) -> PcbBoard {
+    let mut board = PcbBoard::demo_4layer_single_ended();
+    let traces = nets.iter().zip([-0.25e-3, 0.25e-3]).map(|(net, y)| {
+        let y = if nets.len() == 2 { y } else { 0.0 };
+        CopperFeature::trace_segment([0.0, y], [14e-3, y], 0.3e-3, *net)
+    });
+    let traces: Vec<CopperFeature> = traces.collect();
+    let plane = CopperFeature::rect_pour([-9e-3; 2], [23e-3; 2], "GND");
+    let gap = CopperFeature::clear_rect([5e-3, -0.5 * across_m], [7e-3, 0.5 * across_m]);
+    for layer in &mut board.layers {
+        layer.features = match layer.stackup_row {
+            0 => traces.clone(),
+            2 => vec![plane.clone(), gap.clone()],
+            4 => vec![plane.clone()],
+            _ => Vec::new(),
+        };
+    }
+    board.ports.clear();
+    board.drills.retain(|drill| has_vias && drill.net.as_deref() == Some("GND"));
+    let via = board.drills.first().cloned();
+    let places = [4.5e-3, 7.5e-3].into_iter().flat_map(|x| [[x, -0.7e-3], [x, 0.7e-3]]);
+    board.drills = via.into_iter().flat_map(|via| places.clone().map(move |center| DrillHole { center, ..via.clone() })).collect();
     board
 }
 
@@ -151,6 +178,20 @@ impl Case {
         Self { name: "plane_gap", board, setup, config: Self::fine() }
     }
 
+    fn gap_with_vias() -> Self {
+        let board = board_with_a_gap(&["SIG1"], 8.0e-3, true);
+        let setup = TraceSetup::single_ended(&board, "SIG1", &CrossSectionConfig::default()).unwrap();
+        // The gap has to end inside
+        let config = Trace3dConfig { margin_m: 6.0e-3, ..Default::default() };
+        Self { name: "gap_with_vias", board, setup, config }
+    }
+
+    fn pair_over_gap() -> Self {
+        let board = board_with_a_gap(&["P", "N"], 4.0e-3, false);
+        let setup = TraceSetup::differential(&board, "P", "N", &CrossSectionConfig::default()).unwrap();
+        Self { name: "pair_over_gap", board, setup, config: Self::fine() }
+    }
+
     fn usb(as_built: bool) -> Self {
         let name = if as_built { "usb_as_built" } else { "usb" };
         Self::pair(name, ["/D+", "/D-"], as_built)
@@ -254,6 +295,8 @@ macro_rules! simulate_again {
 simulate_again! {
     gpu_line: Case::line();
     gpu_plane_gap: Case::plane_gap();
+    gpu_gap_with_vias: Case::gap_with_vias();
+    gpu_pair_over_gap: Case::pair_over_gap();
     gpu_usb: Case::usb(false);
     gpu_usb_as_built: Case::usb(true);
     gpu_ethernet: Case::ethernet(false);
@@ -287,14 +330,22 @@ fn a_line_is_as_in_3d() {
     assert_near(&Case::line(), 0.05);
 }
 
-/// The return current goes round a gap in the plane, so in 3D the bump lasts longer than the gap is long. It is
-/// almost as high: the profile is 10.2% lower.
+/// The return current goes round the gap, so the bump is higher and lasts longer than the cuts say.
 #[test]
-fn a_gap_in_the_plane_gives_as_high_a_bump_as_in_3d() {
-    let difference = Case::plane_gap().difference();
-    let highest = |ohms: &[f64]| ohms.iter().copied().fold(0.0, f64::max);
-    let [in_profile, in_3d] = [&difference.profile_ohms, &difference.simulated_ohms].map(|z| highest(z));
-    assert!((in_profile / in_3d - 1.0).abs() < 0.11, "{in_profile} {in_3d}:\n{}", table(&difference));
+fn a_gap_in_the_plane_is_as_in_3d() {
+    assert_near(&Case::plane_gap(), TOLERANCE);
+}
+
+/// The return current takes the vias to the next plane, instead of going to the ends of the gap 4 mm away.
+#[test]
+fn a_long_gap_with_ground_vias_beside_it_is_as_in_3d() {
+    assert_near(&Case::gap_with_vias(), TOLERANCE);
+}
+
+/// The traces return each other's current, so no detour is added for a pair.
+#[test]
+fn a_pair_over_a_gap_is_as_in_3d() {
+    assert_near(&Case::pair_over_gap(), TOLERANCE);
 }
 
 /// Most of a USB pair of a real board: a via with a ground via, and 3 mm without a plane below.

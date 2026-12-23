@@ -19,11 +19,10 @@ What was decided:
 
 ## Accuracy
 
-- **The way round a plane gap.** The return current goes round the gap, so in 3D the bump lasts longer. Over the 2 mm
-  long, 4 mm wide gap of the demo board the profile peaks at 77 Ω and 3D at 86 Ω, and 20 ps later it is 62 against 73 Ω.
-  Pairs hardly show it. Where: `synthesize_profile` cascades each cut as a line, and could add the inductance of the
-  detour. Done when the whole curve is within 10% in
-  `a_gap_in_the_plane_gives_as_high_a_bump_as_in_3d`, or a caveat says which gaps are affected.
+- **A plane that is split right across the board.** The way of the return current round it isn't counted if the gap goes
+  on for more than 6 mm beside the trace, and a caveat says so. To see it: a trace over the slot between two supply
+  planes. Where: `find_gaps` in `plane_gaps.rs`. A pulse only sees the first few millimetres of the slot, so it could be
+  cut off there. Done when such a slot is within 10% of a 3D simulation.
 - **A short trace between planes that end.** `/RD±` has no place for a 3D port, since its planes stop or change within
   0.3 mm all along. Where: `TraceSetup::between_ports`. Done when it can be simulated with a stretch of line added at each
   end, or this is ruled out.

@@ -365,6 +365,16 @@ def test_supply_plane_as_ground_or_floating() -> None:
     assert min(ratios) > 0.999 and max(ratios) > 1.01
 
 
+def test_a_plane_gap_adds_inductance() -> None:
+    board = pcb_import.PcbBoard.demo_4layer_single_ended()
+    config = pcb_import.CrossSectionConfig(range_m=(0.3 * MM, 10 * MM))
+    (gap,) = pcb_import.TraceSetup.single_ended(board, "SIG1", config).profile().plane_gaps
+    assert gap.layer == 2 and gap.ground_vias == 0
+    # Counted from the start of the range
+    assert gap.range_m == pytest.approx((2.7 * MM, 4.7 * MM), abs=0.05 * MM)
+    assert gap.inductance_h == pytest.approx(1.27e-9, rel=0.03)
+
+
 def test_stubs_of_a_trace_can_be_left_out() -> None:
     board = pcb_import.PcbBoard.from_gerber_dir(Path(__file__).parents[2] / "pcb_import/tests/fixtures/olimex_esp32_poe_m2/gerbers")
     profiles = []
