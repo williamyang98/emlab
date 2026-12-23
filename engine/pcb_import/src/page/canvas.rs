@@ -229,9 +229,9 @@ impl PcbImportPage {
                 if !frame.triad_hovered
                     && frame.response.clicked()
                     && let Some(pos) = frame.response.interact_pointer_pos()
-                    && let Some(picked) = self.pick_on_profile(&view, pos)
+                    && let Some(hit) = self.pick_on_profiles(&view, pos)
                 {
-                    self.select(picked);
+                    self.select_on_board(hit);
                 }
             }
             if let Some(hpos) = frame.response.hover_pos()
@@ -524,7 +524,7 @@ impl PcbImportPage {
         }
 
         // 6. Click interaction
-        let mut picked = None;
+        let mut hit = None;
         if resp.clicked() {
             if self.measure_mode && !show_solver_overlay {
                 if let Some(bp) = self.cursor_board_m {
@@ -537,13 +537,13 @@ impl PcbImportPage {
                 }
             } else if show_solver_overlay {
                 let clicked = resp.interact_pointer_pos();
-                picked = clicked.and_then(|pos| self.pick_on_profile(&view, pos));
+                hit = clicked.and_then(|pos| self.pick_on_profiles(&view, pos));
             } else {
                 self.apply_inspector_click();
             }
         }
-        if let Some(picked) = picked {
-            self.select(picked);
+        if let Some(hit) = hit {
+            self.select_on_board(hit);
         }
     }
 

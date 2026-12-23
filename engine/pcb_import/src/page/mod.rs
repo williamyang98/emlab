@@ -14,6 +14,7 @@ mod labels;
 mod layers;
 mod load;
 mod overlay;
+mod results;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -30,7 +31,8 @@ use crate::{
     triangulate::triangulate_ring,
 };
 use canvas::HoveredItem;
-use impedance::{PlotTab, RunningProfile, SolvedProfile, TraceMode};
+use impedance::{PlotTab, RunningProfile, TraceMode};
+use results::Profiles;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{BadFiles, load_gerber_dir};
@@ -140,7 +142,7 @@ pub struct PcbImportPage {
     /// How far from the target an impedance may be, in percent.
     tolerance_pct: f64,
     running: Option<RunningProfile>,
-    solved: Option<SolvedProfile>,
+    profiles: Profiles,
     /// Why the last profile couldn't be calculated.
     profile_error: Option<String>,
     selected_slice_idx: usize,
@@ -237,7 +239,7 @@ impl PcbImportPage {
             target_z0_ohms: 100.0,
             tolerance_pct: 10.0,
             running: None,
-            solved: None,
+            profiles: Profiles::default(),
             profile_error: None,
             selected_slice_idx: 0,
             selected_via: None,
@@ -289,11 +291,9 @@ impl PcbImportPage {
         self.fdtd_summary = None;
         self.fdtd_error = None;
         self.running = None;
-        self.solved = None;
+        self.profiles = Profiles::default();
         self.profile_error = None;
-        self.inspected_slice = None;
-        self.selected_slice_idx = 0;
-        self.selected_via = None;
+        self.clear_selection();
         self.selected_stackup_layer = None;
         self.needs_fit = true;
         self.preview3d.invalidate();

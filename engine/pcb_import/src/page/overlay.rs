@@ -31,6 +31,13 @@ impl BoardView<'_> {
     }
 }
 
+/// What a click on the board selects.
+pub(super) struct PickedOnBoard {
+    /// The profile that it is of, if that isn't the one that is shown.
+    other: Option<usize>,
+    picked: Picked,
+}
+
 /// A part of a via between two heights (metres from the bottom of the board).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ViaPart {
@@ -100,7 +107,7 @@ fn is_among(points: &[Pos2], pos: Pos2) -> bool {
 impl PcbImportPage {
     /// The regions of the vias for the 3D view.
     pub(super) fn via_volumes(&self, colors: &BoardColors) -> Vec<Volume> {
-        let Some(solved) = &self.solved else {
+        let Some(solved) = self.solved() else {
             return Vec::new();
         };
         let mut volumes = Vec::new();
@@ -122,7 +129,10 @@ impl PcbImportPage {
     }
 
     pub(super) fn draw_profile(&self, painter: &Painter, colors: &BoardColors, view: &BoardView<'_>) {
-        let Some(solved) = &self.solved else {
+        for (_, other) in self.profiles.others() {
+            self.draw_other(painter, colors, view, other);
+        }
+        let Some(solved) = self.solved() else {
             return;
         };
         for (i, via) in solved.results.via_jumps.iter().enumerate() {
@@ -179,18 +189,40 @@ impl PcbImportPage {
         }
     }
 
-    /// The path in the colour of its impedance, with a dot at each cross-section.
-    fn draw_sections(
+    /// A trace that isn't the one in the panels: its path and vias, without anything to select in them.
+    fn draw_other(
         &self,
         painter: &Painter,
         colors: &BoardColors,
         view: &BoardView<'_>,
         solved: &SolvedProfile,
     ) {
+        let alpha = if self.is_outdated(solved) { 0.4 } else { 1.0 };
+        let stroke = Stroke::new(1.0, colors.via_jump.gamma_multiply(alpha));
+        for via in &solved.results.via_jumps {
+            let outline = around(&via.barrels, via.zone_radius_m);
+            for z in via_z_m(&solved.board, via) {
+                if let Some(points) = view.project_all(&outline, z) {
+                    painter.add(Shape::closed_line(points, stroke));
+                }
+            }
+        }
+        self.draw_path(painter, colors, view, solved, alpha);
+    }
+
+    /// The path in the colour of its impedance.
+    fn draw_path(
+        &self,
+        painter: &Painter,
+        colors: &BoardColors,
+        view: &BoardView<'_>,
+        solved: &SolvedProfile,
+        alpha: f32,
+    ) {
         let res = &solved.results;
         let ranges = res.sample_ranges_m();
         let color = |z: f64| -> Color32 {
-            colors.impedance(z, res.target_z0_ohms, 0.01 * self.tolerance_pct)
+            colors.impedance(z, res.target_z0_ohms, 0.01 * self.tolerance_pct).gamma_multiply(alpha)
         };
         let project = |i: usize, p: [f64; 2]| {
             (view.project)([p[0], p[1], trace_z_m(solved, res.samples[i].layer)])
@@ -213,10 +245,25 @@ impl PcbImportPage {
                 }
             }
         }
+    }
+
+    /// The path, with a dot at each cross-section.
+    fn draw_sections(
+        &self,
+        painter: &Painter,
+        colors: &BoardColors,
+        view: &BoardView<'_>,
+        solved: &SolvedProfile,
+    ) {
+        self.draw_path(painter, colors, view, solved, 1.0);
+        let res = &solved.results;
         for (i, s) in res.samples.iter().enumerate() {
             let is_selected = self.selected_via.is_none() && i == self.selected_slice_idx;
-            let Some(at) = project(i, s.pos) else { continue };
-            painter.circle_filled(at, if is_selected { 5.0 } else { 3.0 }, color(s.primary_z_ohms()));
+            let Some(at) = (view.project)([s.pos[0], s.pos[1], trace_z_m(solved, s.layer)]) else {
+                continue;
+            };
+            let color = colors.impedance(s.primary_z_ohms(), res.target_z0_ohms, 0.01 * self.tolerance_pct);
+            painter.circle_filled(at, if is_selected { 5.0 } else { 3.0 }, color);
             if is_selected {
                 painter.circle_stroke(at, 7.0, Stroke::new(1.5, colors.text));
             }
@@ -253,31 +300,49 @@ impl PcbImportPage {
         }
     }
 
-    /// The cross-section or via that a click at `pos` is on.
-    pub(super) fn pick_on_profile(&self, view: &BoardView<'_>, pos: Pos2) -> Option<Picked> {
-        /// A click this near to a dot is meant for it, also where a via's region is in front of it.
-        const ON_DOT: f32 = 8.0;
-        const NEAR_DOT: f32 = 24.0;
-        let solved = self.solved.as_ref()?;
-        let samples = solved.results.samples.iter().enumerate();
-        let nearest = samples
-            .filter_map(|(i, s)| {
-                let at = (view.project)([s.pos[0], s.pos[1], trace_z_m(solved, s.layer)])?;
-                Some((i, at.distance(pos)))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1));
-        let dot_within =
-            |reach: f32| nearest.filter(|(_, d)| *d < reach).map(|(i, _)| Picked::Slice(i));
-        let is_on_via = |via: &ViaJumpResult| {
-            let outline = around(&via.barrels, via.zone_radius_m);
-            via_parts(&solved.board, via).iter().any(|part| {
-                let [low, high] = part.z.map(|z| view.project_all(&outline, z).unwrap_or_default());
-                is_among(&[low, high].concat(), pos)
-            })
-        };
-        let via = || solved.results.via_jumps.iter().position(is_on_via).map(Picked::Via);
-        dot_within(ON_DOT).or_else(via).or_else(|| dot_within(NEAR_DOT))
+    /// The cross-section or via that a click at `pos` is on, of any trace that has a profile.
+    pub(super) fn pick_on_profiles(&self, view: &BoardView<'_>, pos: Pos2) -> Option<PickedOnBoard> {
+        let shown = self.solved().map(|p| (None, p));
+        let others = self.profiles.others().map(|(i, p)| (Some(i), p));
+        let hits = shown.into_iter().chain(others).filter_map(|(other, profile)| {
+            let (picked, distance) = pick(profile, view, pos)?;
+            Some((PickedOnBoard { other, picked }, distance))
+        });
+        // The one that is shown, if several are as near
+        hits.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(hit, _)| hit)
     }
+
+    pub(super) fn select_on_board(&mut self, hit: PickedOnBoard) {
+        if let Some(index) = hit.other {
+            self.show_profile(index);
+        }
+        self.select(hit.picked);
+    }
+}
+
+/// The cross-section or via of a trace that a click at `pos` is on, and how far it is from it (points).
+fn pick(solved: &SolvedProfile, view: &BoardView<'_>, pos: Pos2) -> Option<(Picked, f32)> {
+    /// A click this near to a dot is meant for it, also where a via's region is in front of it.
+    const ON_DOT: f32 = 8.0;
+    const NEAR_DOT: f32 = 24.0;
+    let samples = solved.results.samples.iter().enumerate();
+    let nearest = samples
+        .filter_map(|(i, s)| {
+            let at = (view.project)([s.pos[0], s.pos[1], trace_z_m(solved, s.layer)])?;
+            Some((i, at.distance(pos)))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    let dot_within =
+        |reach: f32| nearest.filter(|(_, d)| *d < reach).map(|(i, d)| (Picked::Slice(i), d));
+    let is_on_via = |via: &ViaJumpResult| {
+        let outline = around(&via.barrels, via.zone_radius_m);
+        via_parts(&solved.board, via).iter().any(|part| {
+            let [low, high] = part.z.map(|z| view.project_all(&outline, z).unwrap_or_default());
+            is_among(&[low, high].concat(), pos)
+        })
+    };
+    let via = || solved.results.via_jumps.iter().position(is_on_via).map(|i| (Picked::Via(i), ON_DOT));
+    dot_within(ON_DOT).or_else(via).or_else(|| dot_within(NEAR_DOT))
 }
 
 #[cfg(test)]

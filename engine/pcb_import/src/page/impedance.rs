@@ -29,7 +29,7 @@ pub(super) enum PlotTab {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ProfileInputs {
     /// One net, or the two of a pair.
-    nets: Vec<String>,
+    pub(super) nets: Vec<String>,
     pub(super) config: CrossSectionConfig,
 }
 
@@ -101,7 +101,7 @@ impl PcbImportPage {
         nets
     }
 
-    fn profile_inputs(&self) -> ProfileInputs {
+    pub(super) fn profile_inputs(&self) -> ProfileInputs {
         let mut config = self.config.clone();
         config.target_z0_ohms = Some(self.target_z0_ohms);
         let mut nets = vec![self.net_primary.clone()];
@@ -111,16 +111,10 @@ impl PcbImportPage {
         ProfileInputs { nets, config }
     }
 
-    /// Whether the nets, settings or stackup have changed since the profile was calculated.
-    fn is_outdated(&self) -> bool {
-        self.solved.as_ref().is_some_and(|solved| {
-            solved.inputs != self.profile_inputs() || solved.board.stackup != self.board.stackup
-        })
-    }
-
     fn start_analysis(&mut self) {
         let inputs = self.profile_inputs();
-        let board = Arc::new(self.board.clone());
+        let copy = self.profiles.copy_of(&self.board);
+        let board = copy.unwrap_or_else(|| Arc::new(self.board.clone()));
         let started = match inputs.signal_nets() {
             SignalNets::Single(net) => {
                 TraceAnalysis::single_ended(board.clone(), net, &inputs.config)
@@ -154,10 +148,8 @@ impl PcbImportPage {
             Ok(results) => {
                 let sections = results.sections();
                 let RunningProfile { inputs, board, .. } = running;
-                self.solved = Some(SolvedProfile { inputs, board, results, sections });
-                self.selected_slice_idx = 0;
-                self.selected_via = None;
-                self.inspected_slice = None;
+                self.profiles.insert(SolvedProfile { inputs, board, results, sections });
+                self.clear_selection();
             }
             Err(e) => self.profile_error = Some(e.to_string()),
         }
@@ -177,7 +169,7 @@ impl PcbImportPage {
     }
 
     fn ensure_inspected_slice(&mut self) {
-        let Some(solved) = &self.solved else {
+        let Some(solved) = self.solved() else {
             return;
         };
         let idx = self.selected_slice_idx;
@@ -232,9 +224,10 @@ impl PcbImportPage {
         let panels = |page: &mut Self, ui: &mut egui::Ui| {
             page.trace_controls_ui(ui);
             page.incomplete_board_ui(ui);
+            page.results_list_ui(ui);
             page.profile_ui(ui);
         };
-        let has_small_plots = self.solved.is_some() && !self.full_plots;
+        let has_small_plots = self.solved().is_some() && !self.full_plots;
         if !has_small_plots {
             ui::panel_stack(ui, "pcb_impedance:results_scroll", |ui| panels(self, ui));
         } else if ui.available_height() >= SMALL_PLOTS_HEIGHT + 450.0 {
@@ -276,6 +269,7 @@ impl PcbImportPage {
     }
 
     fn trace_controls_ui(&mut self, ui: &mut egui::Ui) {
+        let nets_before = self.profile_inputs().nets;
         ui::panel(ui, "Trace", |ui| {
             ui.horizontal(|ui| {
                 if ui
@@ -381,14 +375,18 @@ impl PcbImportPage {
                 ui::tone_label(ui, Tone::Fail, error);
             }
         });
+        if self.profile_inputs().nets != nets_before {
+            self.show_profile_of_nets();
+        }
     }
 
     /// What was found along the trace, from port 1 to port 2.
     fn profile_ui(&mut self, ui: &mut egui::Ui) {
-        let is_outdated = self.is_outdated();
-        let Some(solved) = &self.solved else {
+        let Some(solved) = self.solved() else {
             return;
         };
+        let is_outdated = self.is_outdated(solved);
+        let is_other_trace = solved.inputs.nets != self.profile_inputs().nets;
         let (res, tolerance) = (&solved.results, 0.01 * self.tolerance_pct);
         let target = res.target_z0_ohms;
         let colors = BoardColors::of_ui(ui);
@@ -398,9 +396,12 @@ impl PcbImportPage {
         let mut inspect = false;
 
         ui::title_bar(ui, "Along the Trace", |ui| {
-            if is_outdated {
+            if is_other_trace {
+                ui::tone_chip(ui, Tone::Warn, "Other trace")
+                    .on_hover_text("The nets chosen above have no result yet. Click Calculate.");
+            } else if is_outdated {
                 ui::tone_chip(ui, Tone::Warn, "Outdated")
-                    .on_hover_text("The nets, settings or stackup have changed. Calculate again.");
+                    .on_hover_text("The settings or stackup have changed. Calculate again.");
             }
         });
         ui::panel_body(ui, |ui| {
@@ -506,7 +507,7 @@ impl PcbImportPage {
                 if close.on_hover_text("Close, and show the small plots").clicked() {
                     self.full_plots = false;
                 }
-                if let Some(solved) = &self.solved {
+                if let Some(solved) = self.profiles.shown() {
                     let zs = || solved.results.samples.iter().map(|s| s.primary_z_ohms());
                     let z_min = zs().fold(f64::INFINITY, f64::min);
                     let z_max = zs().fold(f64::NEG_INFINITY, f64::max);
@@ -515,7 +516,7 @@ impl PcbImportPage {
             },
         );
 
-        if self.solved.is_none() {
+        if self.solved().is_none() {
             ui.centered_and_justified(|ui| {
                 ui.weak("Click Calculate to profile trace impedance & via jumps.");
             });
@@ -528,7 +529,7 @@ impl PcbImportPage {
 
     /// One of the plots, and what was clicked in it. With a `height` it is a small one, without a legend.
     fn plot_ui(&self, ui: &mut egui::Ui, tab: PlotTab, height: Option<f32>) -> Option<Picked> {
-        let solved = self.solved.as_ref()?;
+        let solved = self.solved()?;
         let res = &solved.results;
         let is_small = height.is_some();
         let new_plot = |id: &str, x: &str, y: &str| {
@@ -656,7 +657,7 @@ impl PcbImportPage {
     }
 
     pub(super) fn slice_inspector_ui(&mut self, ui: &mut egui::Ui) {
-        let n_slices = self.solved.as_ref().map_or(0, |solved| solved.results.samples.len());
+        let n_slices = self.solved().map_or(0, |solved| solved.results.samples.len());
         if n_slices == 0 {
             ui.centered_and_justified(|ui| {
                 ui.weak("Run Calculate in Impedance (2D/2.5D) first, then select any slice to view its 2D electrostatic fields.");
@@ -665,14 +666,14 @@ impl PcbImportPage {
         }
         self.selected_slice_idx = self.selected_slice_idx.min(n_slices - 1);
         self.ensure_inspected_slice();
-        let is_outdated = self.is_outdated();
+        let is_outdated = self.solved().is_some_and(|solved| self.is_outdated(solved));
         let data = self.inspected_slice.as_ref().map(|(_, insp)| Workbench2dData {
             scene: Some(&insp.scene),
             discrete: &insp.discrete,
             report: &insp.report,
             solutions: &insp.solutions,
         });
-        let solved = self.solved.as_ref();
+        let solved = self.solved();
         let sample = solved.and_then(|solved| {
             let s = solved.results.samples.get(self.selected_slice_idx)?;
             Some((s, solved.board.stackup.layers.get(s.layer).map_or("?", |l| l.name.as_str())))
@@ -687,7 +688,8 @@ impl PcbImportPage {
             )
         });
         let mut one_based = self.selected_slice_idx + 1;
-        let title = format!("Slice {one_based} of {n_slices}");
+        let nets = solved.map_or_else(String::new, |solved| solved.results.net_names.join(" / "));
+        let title = format!("{nets} — Slice {one_based} of {n_slices}");
         let problems: Vec<String> = self
             .board
             .import_problems

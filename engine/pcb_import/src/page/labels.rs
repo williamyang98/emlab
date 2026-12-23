@@ -71,7 +71,7 @@ impl PcbImportPage {
         view: &BoardView<'_>,
         area: Rect,
     ) {
-        let Some(solved) = self.solved.as_ref().filter(|_| self.show_impedance_labels) else {
+        let Some(solved) = self.solved().filter(|_| self.show_impedance_labels) else {
             return;
         };
         let mut labels = self.impedance_labels(painter, colors, view, area, solved);

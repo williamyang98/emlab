@@ -5,9 +5,9 @@ along a trace. How that works is in [Trace Impedance](../design/trace_impedance)
 
 ## Impedance tab
 
-- **Keep the results of several nets.** So that traces can be compared, and coloured together on the board. Where:
-  `PcbImportPage::solved` holds one. Done when a list of calculated nets and pairs switches between them, and an edit
-  of the stackup marks all of them as outdated.
+- **A via without return vias ends the analysis.** A single net whose via has no ground via nearby gives the error "the
+  return via count must be at least 1". Where: `per_barrel_ret` in `profile.rs`. Done when the rest of the trace still
+  has its profile, and the page says what was assumed for the via.
 
 ## Layout of the page
 
