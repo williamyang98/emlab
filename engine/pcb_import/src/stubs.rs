@@ -6,7 +6,7 @@
 //! voltage, and half of its current is differential. Two alike, one on each trace, then make up a half, as
 //! between two traces in series.
 //!
-//! @design(trace_impedance)
+//! @design(trace_impedance_accuracy)
 
 use std::f64::consts::TAU;
 

@@ -1,7 +1,7 @@
 //! [`TraceSetup`]: which stretch of which traces is tested, and where its ports are. The 2.5D profile and
 //! the 3D simulation both read it, so that their results can be compared.
 //!
-//! @design(trace_impedance)
+//! @design(trace_impedance_accuracy)
 
 use std::f64::consts::TAU;
 

@@ -10,8 +10,8 @@ along a trace. How that works is in [Trace Impedance](../design/trace_impedance)
   Where: `via_config` in `profile.rs`, and `validate_return_vias` in `via_design`. Done when the rest of the trace still
   has its profile, and the page says how the via was treated.
 
-- **Gaps under a pair aren't shown.** A pair's profile has no `plane_gaps`, since the cuts alone are close enough to 3D
-  there. So the page has no outline or section for a gap, and nothing says why the impedance goes up. Where:
+- **Gaps under a pair aren't shown.** A pair's profile has no `plane_gaps`, so the page has no outline or section for a
+  gap, and nothing says why the impedance goes up. Where:
   `TraceAnalysis::plane_gaps` in `profile.rs`. Done when a pair's gaps are marked on the board, with the impedance of
   the cuts and without a detour.
 - **The checkboxes of the copper layers have no name.** Screen readers can't tell them apart, and egui's accessibility

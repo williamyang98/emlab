@@ -10,7 +10,7 @@
 //! Only for single traces. The two of a pair return each other's current, and simulated in 3D, what is left of the
 //! detour is made up for by the capacitance to the edges of the gap. The cuts alone are closer.
 //!
-//! @design(trace_impedance)
+//! @design(trace_impedance_accuracy)
 
 use std::{
     collections::{HashSet, VecDeque},
