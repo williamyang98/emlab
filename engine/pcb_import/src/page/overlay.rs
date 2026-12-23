@@ -1,7 +1,7 @@
 //! What the impedance profile adds to the board, in 2D and in 3D: the sections of the trace, the selected
 //! cut, and the region that each via's model stands for.
 //!
-//! @design(trace_impedance)
+//! @design(impedance_tab)
 
 use std::collections::BTreeSet;
 

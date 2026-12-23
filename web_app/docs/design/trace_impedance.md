@@ -1,96 +1,179 @@
 # 2.5D Trace Impedance
 
-How `engine/pcb_import` finds the impedance along a trace, or a pair, of an imported board without simulating it in 3D. It cuts the board across the trace every half millimetre, solves each cut in 2D, puts in a 2.5D model for each via, and multiplies them all together. Code that this page describes carries `@design(trace_impedance)`.
+How `engine/pcb_import` finds the impedance along a trace of an imported board without simulating it in 3D. This page follows one trace from port 1 to port 2, with a stop for everything that a signal meets on the way.
 
-This page is about how it works and what it takes a board to be. How close that is to a 3D simulation, and the corrections that it needed to get there, are in [2.5D Trace Impedance Against 3D](./trace_impedance_accuracy).
+The trace is `SIG1` of the built-in demo board: 22.5 mm long, meant to be 50 Ω, over a gap in its ground plane and then through a via to the other side. The bar is the timeline that the app shows for it. Click a number to go to its stop.
 
-## From a net to a profile
+<svg viewBox="0 0 760 300" role="img" aria-label="The demo trace as a timeline with six numbered stops, and its impedance and TDR curve below" style="width:100%;max-width:860px;font-family:inherit;font-size:12px">
+<rect x="60.0" y="44" width="12.9" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="73.9" y="44" width="12.9" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="87.8" y="44" width="12.9" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="101.8" y="44" width="12.9" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="115.7" y="44" width="12.9" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="129.6" y="44" width="14.2" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="144.8" y="44" width="11.6" height="16" fill="#e0484d" fill-opacity="0.65"/>
+<rect x="157.4" y="44" width="12.9" height="16" fill="#e0484d" fill-opacity="0.65"/>
+<rect x="171.3" y="44" width="12.9" height="16" fill="#e0484d" fill-opacity="0.65"/>
+<rect x="185.3" y="44" width="16.0" height="16" fill="#e0484d" fill-opacity="0.65"/>
+<rect x="202.2" y="44" width="9.9" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="213.1" y="44" width="12.9" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="227.0" y="44" width="12.9" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="240.9" y="44" width="12.9" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="254.9" y="44" width="12.9" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="268.8" y="44" width="12.9" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="282.7" y="44" width="12.9" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="296.6" y="44" width="12.9" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="310.5" y="44" width="12.9" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="324.5" y="44" width="12.9" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="338.4" y="44" width="12.9" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="352.3" y="44" width="12.9" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="366.2" y="44" width="12.9" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="380.1" y="44" width="12.9" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="394.0" y="44" width="29.3" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="472.8" y="44" width="29.0" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="502.8" y="44" width="13.1" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="516.9" y="44" width="13.1" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="531.0" y="44" width="13.1" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="545.0" y="44" width="13.1" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="559.1" y="44" width="13.1" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="573.2" y="44" width="13.1" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="587.3" y="44" width="13.1" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="601.4" y="44" width="13.1" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="615.5" y="44" width="13.1" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="629.6" y="44" width="13.1" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="643.7" y="44" width="13.1" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="657.7" y="44" width="13.1" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="671.8" y="44" width="13.1" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="685.9" y="44" width="13.1" height="16" fill="#22a35a" fill-opacity="0.65"/>
+<rect x="424.4" y="44" width="47.4" height="16" fill="#d6409f"/>
+<text x="52" y="56" text-anchor="end" style="fill:var(--vp-c-text-2)">Port 1</text><text x="708" y="56" style="fill:var(--vp-c-text-2)">Port 2</text>
+<line x1="60" x2="700" y1="235.7" y2="235.7" style="stroke:var(--vp-c-divider)"/><text x="52" y="239.7" text-anchor="end" style="fill:var(--vp-c-text-2)">50 Ω</text>
+<line x1="60" x2="700" y1="164.3" y2="164.3" style="stroke:var(--vp-c-divider)"/><text x="52" y="168.3" text-anchor="end" style="fill:var(--vp-c-text-2)">100 Ω</text>
+<text x="60.0" y="268" text-anchor="middle" style="fill:var(--vp-c-text-2)">0</text>
+<text x="202.0" y="268" text-anchor="middle" style="fill:var(--vp-c-text-2)">5</text>
+<text x="344.0" y="268" text-anchor="middle" style="fill:var(--vp-c-text-2)">10</text>
+<text x="486.0" y="268" text-anchor="middle" style="fill:var(--vp-c-text-2)">15</text>
+<text x="628.1" y="268" text-anchor="middle" style="fill:var(--vp-c-text-2)">20 mm</text>
+<polyline points="60.0,234.4 144.8,234.4" fill="none" stroke="#22a35a" stroke-width="2" stroke-dasharray="6 4"/>
+<polyline points="144.8,234.4 144.8,109.6 202.2,109.6 202.2,234.4" fill="none" stroke="#e0484d" stroke-width="2" stroke-dasharray="6 4"/>
+<polyline points="202.2,234.4 424.4,234.4" fill="none" stroke="#22a35a" stroke-width="2" stroke-dasharray="6 4"/>
+<polyline points="424.4,238.0 472.8,238.0" fill="none" stroke="#d6409f" stroke-width="2" stroke-dasharray="6 4"/>
+<polyline points="472.8,234.4 700.0,234.4" fill="none" stroke="#22a35a" stroke-width="2" stroke-dasharray="6 4"/>
+<polyline points="60.5,234.2 64.6,233.8 68.8,233.5 73.0,233.0 77.2,232.5 81.3,231.9 85.5,231.2 89.7,230.3 93.9,229.4 98.0,228.2 102.2,227.0 106.4,225.5 110.6,223.9 114.7,222.1 118.9,220.1 123.1,218.0 127.2,215.6 131.4,213.1 135.6,210.4 139.8,207.6 143.9,204.7 147.9,201.7 151.6,198.7 155.2,195.8 158.9,193.0 162.6,190.3 166.3,187.8 169.9,185.6 173.6,183.8 177.3,182.3 181.0,181.3 184.6,180.8 188.3,180.7 192.0,181.1 195.7,181.9 199.3,183.1 202.9,184.6 207.1,186.5 211.3,188.6 215.4,190.9 219.6,193.3 223.8,195.8 228.0,198.3 232.1,200.8 236.3,203.2 240.5,205.6 244.7,207.8 248.8,210.0 253.0,212.0 257.2,213.9 261.4,215.7 265.5,217.3 269.7,218.8 273.9,220.1 278.1,221.4 282.2,222.5 286.4,223.6 290.6,224.5 294.7,225.4 298.9,226.2 303.1,226.9 307.3,227.6 311.4,228.2 315.6,228.8 319.8,229.4 324.0,229.8 328.1,230.3 332.3,230.7 336.5,231.1 340.7,231.5 344.8,231.9 349.0,232.2 353.2,232.5 357.4,232.8 361.5,233.0 365.7,233.3 369.9,233.5 374.1,233.7 378.2,233.9 382.4,234.0 386.6,234.2 390.8,234.3 394.9,234.4 399.1,234.5 403.3,234.5 407.5,234.6 411.6,234.7 415.8,234.7 420.0,234.8 424.2,234.8 427.7,234.9 431.3,234.9 434.8,235.0 438.4,235.0 441.9,235.1 445.5,235.1 449.1,235.2 452.6,235.2 456.2,235.3 459.7,235.3 463.3,235.3 466.8,235.4 470.4,235.4 474.1,235.4 478.3,235.4 482.5,235.4 486.6,235.4 490.8,235.3 495.0,235.3 499.2,235.3 503.3,235.3 507.5,235.3 511.7,235.3 515.9,235.3 520.0,235.2 524.2,235.2 528.4,235.2 532.6,235.2 536.7,235.2 540.9,235.2 545.1,235.2 549.3,235.2 553.4,235.1 557.6,235.1 561.8,235.1 565.9,235.0 570.1,235.0 574.3,235.0 578.5,234.9 582.6,234.9 586.8,234.9 591.0,234.9 595.2,234.8 599.3,234.8 603.5,234.8 607.7,234.8 611.9,234.8 616.0,234.8 620.2,234.8 624.4,234.7 628.6,234.7 632.7,234.7 636.9,234.7 641.1,234.7 645.3,234.7 649.4,234.7 653.6,234.7 657.8,234.7 662.0,234.7 666.1,234.7 670.3,234.7 674.5,234.7 678.7,234.7 682.8,234.8 687.0,234.8 691.2,234.8 695.4,234.8 699.5,234.9" fill="none" style="stroke:var(--vp-c-brand-1)" stroke-width="2.5"/>
+<a href="#_1-find-the-path" style="text-decoration:none" aria-label="1. Find the path"><title>1. Find the path</title><circle cx="64.0" cy="24" r="11" style="fill:var(--vp-c-brand-1)"/><text x="64.0" y="28" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">1</text></a>
+<a href="#_2-cut-across-the-trace" style="text-decoration:none" aria-label="2. Cut across the trace"><title>2. Cut across the trace</title><circle cx="106.6" cy="24" r="11" style="fill:var(--vp-c-brand-1)"/><text x="106.6" y="28" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">2</text></a>
+<a href="#_3-cross-a-gap" style="text-decoration:none" aria-label="3. Cross a gap"><title>3. Cross a gap</title><circle cx="173.5" cy="24" r="11" style="fill:var(--vp-c-brand-1)"/><text x="173.5" y="28" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">3</text></a>
+<a href="#_4-go-through-a-via" style="text-decoration:none" aria-label="4. Go through a via"><title>4. Go through a via</title><circle cx="448.6" cy="24" r="11" style="fill:var(--vp-c-brand-1)"/><text x="448.6" y="28" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">4</text></a>
+<a href="#_5-pass-pads-and-branches" style="text-decoration:none" aria-label="5. Pass pads and branches"><title>5. Pass pads and branches</title><circle cx="696.0" cy="24" r="11" style="fill:var(--vp-c-brand-1)"/><text x="696.0" y="28" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">5</text></a>
+<a href="#_6-join-it-all" style="text-decoration:none" aria-label="6. Join it all"><title>6. Join it all</title><circle cx="219.3" cy="181" r="11" style="fill:var(--vp-c-brand-1)"/><text x="219.3" y="185" text-anchor="middle" font-weight="600" style="fill:var(--vp-c-bg)">6</text></a>
+<line x1="250" x2="274" y1="290" y2="290" stroke="#22a35a" stroke-width="2" stroke-dasharray="6 4"/><text x="280" y="294" style="fill:var(--vp-c-text-2)">impedance of each place</text><line x1="440" x2="464" y1="290" y2="290" style="stroke:var(--vp-c-brand-1)" stroke-width="2.5"/><text x="470" y="294" style="fill:var(--vp-c-text-2)">what a pulse sees (TDR)</text>
+</svg>
 
-```text
-net or pair ─► path ─┬─► cuts ─► 2D solutions ─────────┐
-                     ├─► vias ─► 2.5D via model ───────┼─► cascade
-                     └─► branches, pads, plane gaps ───┘      │
-                                                              ▼
-                                       TDR curve, S-parameters, sections
-```
+| Stop | What it finds | Here |
+| --- | --- | --- |
+| [1. Find the path](#_1-find-the-path) | Which copper the signal goes along | 22.5 mm, one via |
+| [2. Cut across the trace](#_2-cut-across-the-trace) | The impedance at one place | 50.9 Ω |
+| [3. Cross a gap](#_3-cross-a-gap) | The detour of the return current | 138 Ω |
+| [4. Go through a via](#_4-go-through-a-via) | The impedance of the way down | 48.4 Ω |
+| [5. Pass pads and branches](#_5-pass-pads-and-branches) | What else loads the trace | None here |
+| [6. Join it all](#_6-join-it-all) | What a pulse sees | 88.5 Ω at the gap |
 
-1. **Path** (`path.rs`, `extract_trace_path`). The net's copper forms a graph (`NetGraph`): traces, also where one ends on the side of another, and the pads, pours and plated holes that join them. The path is the shortest one between [two ends](#where-a-path-ends).
-2. **Cuts** (`slicer.rs`, `profile.rs`). The board is cut across the trace every `sample_step_m`, and each cut is solved as an infinitely long line with `electrostatic_2d`.
-3. **Vias**. Each is measured on the board and solved with the [2.5D via solver](./via_25d_solver), without its feed lines (`via_only_abcd`).
-4. **What a cut can't show**. [Branches and pads](./trace_impedance_accuracy#branches-and-pads-are-open-stubs), the [coupling at a via](./trace_impedance_accuracy#the-two-sides-of-a-pair-couple-at-a-via) and the [return current's way round a gap](./trace_impedance_accuracy#the-return-current-goes-round-a-gap) are solved from the shape of the copper.
-5. **Cascade** (`synthesize_profile`). All of these are ABCD matrices, multiplied in the order of the path. That gives the S-parameters and the TDR curve. `PulseResponse` does it for the Via 2.5D page too, so the same path gives the same curve. The pulse is 20 dB down at `f_max_hz`, 20 GHz here, so a via looks shallower than on that page with its default of 40 GHz.
+Everything is measured against **ground**, which is a list of nets (`ReferenceNets`). By default it has the nets named like ground, and those named like a supply that have a plane, since capacitors tie them to ground at these frequencies. Planes of other nets float and carry no return current.
 
-`TraceProfileResults::sections` then joins neighbouring cuts of about the same impedance, which are the labels on the board.
+## 1. Find the path
 
-None of this needs the UI. `TraceAnalysis::run` does it all in one go, for tests and Python. The page calls `poll` once per frame instead, which solves the path one place at a time in the background, and up to 4 pads at the same time. `waiting`, `beside` and `partial` say what is still to come and what is there so far.
+The copper of a net is a graph: traces, joined by pads, pours and plated holes. The path is the shortest way through it between two ends. For a pair, the second trace goes between the same parts as the first.
 
-### How long it takes
+**Here:** from (0, 0) along the top, down the via, and along the bottom to the other port. That gives 40 places to cut and one via to solve.
 
-The demo board takes 0.2 s, and the pairs of the real board 10 to 20 s. What keeps it down:
+**Good to know**
+- `CrossSectionConfig::ends` names the ends, by pin (`U4.29`) or by part (`U4`). Without it, they are the net's ports, or else the two pins that are furthest apart.
+- `TraceProfileResults::coverage` says which pins the path connects, and how much of the net it leaves out.
 
-- **Cuts that look the same are solved once** (`SliceSignature`, `SliceCache`). This is why the demo is fast. On a real board, what is beside the trace changes all the time, and each cut of a pair takes about 0.16 s.
-- **Where the cross-section changes is searched for without solving**, by comparing signatures between two cuts that differ. So an edge is found to 1/16 of the step, and the step can stay long. A change that is gradual, such as a pair that fans out, is put in the middle.
-- **Cells are 8 times finer at the corners of the copper only**, where the field peaks. That gives about 0.5 % at the default resolution, for less time than finer cells everywhere.
+**In the code:** `extract_trace_path` in `path.rs`, on the graph of `net_graph.rs`. Ground is in `reference.rs`.
 
-Branches and pads are about 40 % of the time for the USB pair, and can be turned off (`CrossSectionConfig::branches`).
+## 2. Cut across the trace
 
-## Where a path ends
+Every half millimetre, the board is cut straight across the trace. The copper and dielectrics in that cut are solved in 2D, as if they went on forever along the trace. That gives the impedance at that place.
 
-- **`CrossSectionConfig::ends` names the ends**, by pin (`U4.29`) or by part (`U4`), and `net_pins` lists what there is.
-- **Without that they are the net's ports**, or else the two pins that are furthest apart. Parts with more than two pins come first, because a resistor or capacitor is more often beside the signal's way than at its end.
-- **The second net of a pair goes between the same parts.** It is turned round if its ends were picked in the opposite order (`run_beside`), and the two have to change layers at the same places.
-- **`TraceProfileResults::coverage`** says which pins the path connects and how long its branches are, and a caveat repeats it.
+**Here:** every cut away from the gap has 50.9 Ω. Most of them look exactly the same, so only a few of the 40 have to be solved.
 
-## What counts as ground
+**Good to know**
+- Only the trace at the middle of the cut is driven. Other traces are at 0 V, also another leg of the same net.
+- A pair is cut where its two traces are level with each other, also in a bend.
+- Where two neighbouring cuts differ, the place where it changes is found to 1/16 of the step, by comparing them without solving.
+- No cuts are made inside a via's antipad. The trace is over a hole there, and the via's own model has it.
 
-- **Ground is a list of nets** (`ReferenceNets`). `CrossSectionConfig::reference_nets` names them. By default these are the nets named like ground, and those named like a supply that have a plane, because capacitors tie a supply to ground at these frequencies. A caveat says when that is assumed. They are at 0 V, their vias are return vias, and they make a layer a plane to a via.
-- **Planes of other nets float.** Their copper stays, at the voltage where it has no net charge (`TemParameters::with_floating`), and it carries no return current.
-- **A net has a plane if its pours on one layer have at least 25 mm² together**, since many boards draw pads and teardrops as pours too.
-- **All other copper is held at 0 V** by what drives it.
+**In the code:** `solve_cross_section` in `slicer.rs`, and `intersect_trace_cut` in `geometry.rs`.
 
-## How a cut is made
+## 3. Cross a gap
 
-- **Only the trace at the cut's centre is driven.** A serpentine or U-turn crosses the cut again, but the wave is elsewhere on that leg. Driving both legs would make them one wide line of half the impedance. Other legs, and the traces of other nets, are held at 0 V.
-- **A pair is cut straight across** (`TraceSpan::pair_at`). The cut goes through the points of the two traces that are level with each other: the line through them is perpendicular to their mean direction, and its middle is the pair's centre line. The closest point on the other trace is not level near a bend, because it stays at the corner. Near a bend two places can be level, and the right one is about as far along both traces.
-- **Slanted traces keep their drawn width** (`intersect_trace_cut`). Where a pair fans out, the cut can't be square to both traces. Each trace is then as wide as it is drawn, around the point where the cut crosses its centre line, and the ground beside it is as far away as it is square to the trace. The round end of a stroke doesn't count at a bend.
-- **The window has to hold the field and the return current**, see [why it is that large](./trace_impedance_accuracy#the-cuts-have-to-be-given-enough).
-- **A cut that can't be solved doesn't end the analysis.** The ones next to it stand for it, and a caveat says how many there were.
+Where the plane below the trace has a gap, the return current has to go round it. A cut can't show that, because it takes the gap to go on forever. So the detour is worked out from the shape of the gap, and added to the cuts over it.
 
-## How a via is measured
+**Here:** the gap is 2 mm along the trace and 4 mm across. The cut alone says 115 Ω, and the detour adds 1.26 nH. Together that is 138 Ω.
 
-- **It is as long as it is drilled** (`set_drill`), blind, buried or drilled back, since that decides how long the stub is.
-- **A layer counts as a plane if there is ground around this via on it** (`stackup_at`), whatever traces it has elsewhere. `measure_ground_radius_m` gives the clearance there. On the layers where the path leaves the via, that is the clearance of the pour, and the gap beside the traces is measured too.
-- **The return vias are where they are on the board**, relative to the via (`return_via_ring`, `RingAngles::Placed`): up to eight for each barrel, closest first, all with the mean of their drill sizes. An even ring instead has no room for them if a trace is in the way.
-- **A via with no ground via near it gets one at 2.5 mm** (`MAX_RETURN_VIA_DISTANCE_M`), because the via model needs one, and ground vias further away than that aren't counted. It is the best case, since the real return is further away, so a caveat says that the via's impedance is higher than shown.
-- **A via needs two layers of ground.** If fewer have some within 2 mm of it, those with ground anywhere on the board count too, and a caveat says so.
-- **There are no cuts inside its antipad** (`Run::clear_of_vias`). They would show a trace over a hole, which reads far too high, and the via's own model has the pad and antipad already. The nearest cut outside stands for that stretch.
+**Good to know**
+- Only a single trace has a detour. The two traces of a pair return each other's current.
+- Ground vias beside the gap let part of the current past it, on the next plane.
+- A gap that goes on for more than 6 mm beside the trace isn't solved. A caveat says where it is.
 
-## What the page shows
+**In the code:** `plane_gaps.rs`. Why it is done this way: [the return current goes round a gap](./trace_impedance_accuracy#the-return-current-goes-round-a-gap).
 
-- **Everything is drawn where it was calculated** (`page/overlay.rs`), in 2D and 3D: the path in the colour of its impedance, the region that each via's model stands for (`ViaJumpResult::zone_radius_m`), and gaps on their planes. In 3D a via's region is a see-through volume between the two trace layers, and what is drilled beyond them, the stub, has another colour.
-- **Vias of other nets only stand out with the place that they were used for** (`section_vias`), in its colour on the timeline: the return vias of the selected via, and the ground vias beside the selected gap. A cross-section uses none.
-- **A gap is a section of its own**, however short: a cut is moved to its middle if none was over it. Its impedance, colour and label have the detour (`PlaneGapResult::z0_ohms`), and so has `share_within`.
-- **Each section has a label** with its impedance furthest from the target (`page/labels.rs`). A label that would cover another one is hidden until there is room, sections off target being placed first. The labels of the selected section and of the worst one always show. Once a place is picked, on the board or on the timeline, only its own label is left, with the impedance at that point. A click beside the trace, or Esc, brings the others back.
-- **The path is one line from port 1 to port 2** (`path_lines` in `page/overlay.rs`). At a via it goes along the trace to the via's middle, and down to the other layer. The via has a point there, halfway down, which can be clicked like that of a cut.
-- **A click on a pad picks a port** (`page/ports.rs`). The first is port 1, the second port 2, and with both picked it starts again. A net with two pins needs one click. It also picks the net, and its partner if the names are those of a pair, whose ports are on the positive net. A pad comes before a cut or via that is under the pointer too. A click on other copper of a net picks only the net, and the ends of its longest way are found. Pads without a part and pin in the files can't be ports.
-- **A calculation shows itself as it goes.** The path is known before anything is solved, so it is on the board at once in grey: a dot for each cut (`TraceAnalysis::waiting`), and a circle for each via. From port 1 on, each place gets its colour when its result comes, on the board, on the timeline and in the plot (`TraceAnalysis::partial`). What is there can already be selected. The TDR and the S-parameters need the whole cascade, so they come last, after the pads, branches and gaps (`TraceAnalysis::beside`). Those that aren't solved yet have a grey square on the board, and the legend counts them. A cut over a gap has the impedance without the detour until its gap is solved.
-- **Solving never holds up the page for long.** Cuts and vias run on the field solver's worker, and stubs, gaps and the coupling of a via pair on a thread (`background.rs`). The browser has no such thread, so those still block it, for up to half a second each. Meshing stays on the page's thread. Pads need nothing from the path, so they start with it. Branches and gaps use its cross-sections, so they start when it is solved, several at once. They all get the same cross-sections, so the order in which they finish doesn't change a result.
-- **The timeline steps through everything that was solved** (`page/timeline.rs`): each cut and each via, from port 1 to port 2, in the order of the cascade. The board, the plots and the details follow it. It can be clicked and dragged, and the left and right arrow keys step. A via gets a least width, so that it can be hit on a long trace. The bar has the distance axis of the plot below it, unless that is zoomed.
-- **A via opens into the parts of its cascade** (`via_parts.rs`), in the order that the signal passes them. They are circuit elements that share a few field solutions, and not slices of their own:
+## 4. Go through a via
 
-  | Part | From |
-  | --- | --- |
-  | Barrel, one for each dielectric | The field from above, which is the same for each |
-  | Pad or inner copper, and stub | The field from the side. The heights whose charge counts as that of the layer (`layer_z_bins`) are marked |
-  | Bend | A formula |
-  | Coupling between the sides of a pair | The pads and traces of a layer, without a field of the via |
+A via is measured on the board, with its drill, pads, antipads and the ground vias around it, and solved with the [2.5D via solver](./via_25d_solver). The solver gives a chain of parts, in the order that the signal passes them:
 
-  The antipad's field isn't used by the cascade, and is only there to look at. The fields are kept with the results (`TraceProfileResults::via_fields`).
-- **2D Cross-Section shows the field at the timeline's place** (`page/field_view.rs`). Only the impedance of a cut is kept, so its field is solved again, in the background. While dragging, one cut is solved at a time and the last field stays until the next is there. Cuts that look the same share one.
-- **The plot has the TDR as its main line, over the impedance of each section** as dashed steps in the colours of the timeline (`page/plots.rs`). A gap in a plane has its impedance with the detour there too.
-- **A via has one impedance for its whole cascade** (`ViaJumpResult::z0_ohms`), on the board, on the timeline and in the plot: $\sqrt{L / C}$ of all its parts, read from the ABCD matrix at a low frequency (`ViaNetworkModel::inductance_and_capacitance`). The barrel alone (`core_z_ohms`) is too high, 139 instead of 88 Ω on the KiCad test board, because the pads and planes add capacitance. At 3 GHz a line of this impedance reflects like the full cascade to within 0.012 on all of the built-in vias, and the barrel alone is up to 0.24 off. The TDR goes less far than this number, because the pulse is longer than the via.
-- **One result is kept for each net or pair** (`page/results.rs`), until another board is loaded. The panels show that of the chosen nets, and nothing if it isn't calculated yet. On the board the paths of the others are faint, without their vias, gaps and labels, and a click on one switches to it. A changed stackup or sample step marks results as outdated instead of removing them. The target belongs to a trace, so changing it affects only that trace.
+| Part | It is | Found from |
+| --- | --- | --- |
+| Pad, or the edge of a plane | A capacitance | The field from the side |
+| Bend from the trace into the barrel | An inductance | A formula |
+| Barrel, one for each dielectric | A short line | The field from above |
+| Stub, drilled beyond the trace | A capacitance | The field from the side |
+| Coupling between the two sides of a pair | A capacitance | The pads and traces of the layer |
 
-## What it leaves out
+**Here:** the barrel alone is 63.7 Ω. The pads and the two planes that it goes through add capacitance, and bring the whole via down to 48.4 Ω.
 
-Losses, coupling along the way to other traces, and parts on the trace: see the [to-do list](../todo/pcb_import). What applies to the board at hand is in `TraceProfileResults::caveats`, which the page shows.
+**Good to know**
+- The impedance of a via is $\sqrt{L / C}$ of all its parts together (`ViaJumpResult::z0_ohms`).
+- A layer is a plane to the via if there is ground around it there, whatever else is on that layer.
+- The model needs a ground via. Without one within 2.5 mm, it takes one at that distance, and a caveat says that the real impedance is higher.
+
+**In the code:** `TraceAnalysis::via_config` in `profile.rs`, and `via_parts.rs`.
+
+## 5. Pass pads and branches
+
+A pad is wider than its trace, and so adds capacitance where the trace goes over it. A branch that leads away from the path is an open stub, without the part at its end. Both draw current from the trace at one place, and have no length along it.
+
+**Here:** there are none. On the Ethernet pair of a real board they matter: without them, the TDR curve was up to 20.6 % away from the 3D simulation, and with them 9.7 %.
+
+**Good to know**
+- `TraceProfileResults::stubs` lists them all, with their place along the trace.
+- `CrossSectionConfig::branches` turns them off, for the bare trace.
+
+**In the code:** `stubs.rs` and `patches.rs`. Why it is done this way: [branches and pads are open stubs](./trace_impedance_accuracy#branches-and-pads-are-open-stubs).
+
+## 6. Join it all
+
+Every cut, gap, via, pad and branch is now a small matrix (ABCD). Multiplied in the order of the path, they give the S-parameters of the whole trace. From those comes the TDR curve: what a short pulse from port 1 sees on its way.
+
+**Here:** the pulse sees 88.5 Ω at the gap, although the impedance there is 138 Ω. The gap is shorter than the pulse, so the curve doesn't get all the way up. For the same reason, the via hardly shows.
+
+**Good to know**
+- The pulse is 20 dB down at `f_max_hz`, 20 GHz by default. A higher value makes it shorter, and shows more.
+- `TraceProfileResults::sections` joins neighbouring cuts of about the same impedance. These are the labels on the board.
+- `TraceProfileResults::caveats` lists what was assumed or left out for this board.
+
+**In the code:** `synthesize_profile` in `profile.rs`, and `PulseResponse`, which the Via 2.5D page uses too.
+
+## Running it
+
+- **All at once**, for tests and Python: `TraceAnalysis::run`. No UI is needed.
+- **Bit by bit**, for the app: `TraceAnalysis::poll`, once per frame. `partial` has the results so far, and `waiting` and `beside` what is still to come. What the app does with them is in [The Impedance Tab](./impedance_tab).
+
+Both give the same results. The demo board takes 0.4 s. On a real board the surroundings change all the time, so few cuts look the same: its USB pair takes about 7 s in the app.
+
+## How far to trust it
+
+On a real board, the TDR curve is within 10 % of a 3D simulation everywhere along the trace. How that was measured, and what it took, is in [2.5D Trace Impedance Against 3D](./trace_impedance_accuracy).
+
+It leaves out losses, coupling along the way to other traces, and parts on the trace. These are on the [to-do list](../todo/pcb_import).

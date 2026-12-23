@@ -1,6 +1,6 @@
 //! The 2D Cross-Section tab: the electric field at the place that the timeline is at, in a cut or in a via.
 //!
-//! @design(trace_impedance)
+//! @design(impedance_tab)
 
 use std::sync::Arc;
 

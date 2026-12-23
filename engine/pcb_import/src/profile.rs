@@ -1591,7 +1591,7 @@ impl ViaStep {
 
     /// The return vias of the model: `vias` where they are, relative to the via's centre and turned so
     /// that a pair is along `y`. All have the mean of their sizes. Without any, one for each barrel is
-    /// assumed as far away as one still counts.
+    /// assumed as far away as one still counts. An even ring would have no room for them if a trace is in the way.
     fn return_via_ring(&self, vias: &[&DrillHole], barrel_radius_m: f64) -> ReturnViaRing {
         let (center, barrels) = (self.center(), self.barrels());
         let half_pitch_m = 0.5 * self.pitch_m().unwrap_or(0.0);

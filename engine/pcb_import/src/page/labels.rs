@@ -1,4 +1,6 @@
 //! The impedance of each section, written beside it on the board in 2D and in 3D.
+//!
+//! @design(impedance_tab)
 
 use std::sync::Arc;
 

@@ -76,6 +76,13 @@ These cost nothing but were wrong at first, and none of the 2D solver's own test
 - What the traces alone have is taken off, since the cuts count it.
 - The solver needs a plane below, and in the antipad it isn't clear where that is. It hardly matters: at any height from 0.6 to 3 mm, the largest errors change by 1 % at most.
 
+### One impedance for a whole via
+
+`ViaNetworkModel::inductance_and_capacitance`. The board, the timeline and the plot need one number for a via, and it is $\sqrt{L / C}$ of all its parts, read from the cascade at a low frequency. The cascade itself doesn't use it.
+
+- At 3 GHz, a line of this impedance reflects like the full cascade to within 0.012 on all of the built-in vias.
+- The barrel alone (`core_z_ohms`) is up to 0.24 off. On the KiCad test board it has 139 Ω, where the whole via has 88 Ω, because the pads and planes add capacitance.
+
 ### The return current goes round a gap
 
 `plane_gaps.rs`. A cut takes a gap to go on forever, and the planes below to be connected to the one with the gap. So it lets the current return straight below, on the next plane, and reads too low. In truth, the current goes to the ends of the gap and back.
@@ -92,7 +99,7 @@ These cost nothing but were wrong at first, and none of the 2D solver's own test
 - **Pairs have no detour.** The two traces return each other's current. Over six gaps, the cuts alone were within 5 % of 3D, and with a detour up to 12 % off. What is left of it seems to be made up for by the capacitance to the edges of the gap.
 - **A gap that goes on for more than 6 mm beside the trace isn't solved**, and a caveat says where it is.
 
-The cuts in `samples` don't have the detour. The TDR curve and the S-parameters do, and so does `PlaneGapResult::z0_ohms`: the impedance of a line as long as the gap with the same inductance and capacitance. In the demo the cut says 115 Ω, `z0_ohms` 138 Ω, and the TDR curve peaks at 88 Ω. The last is lower because the pulse is longer than the gap.
+The cuts in `samples` don't have the detour. The TDR curve and the S-parameters do, and so does `PlaneGapResult::z0_ohms`: the impedance of a line as long as the gap with the same inductance and capacitance. In the demo the cut says 115 Ω, `z0_ohms` 138 Ω, and the TDR curve peaks at 88.5 Ω. The last is lower because the pulse is longer than the gap.
 
 ## The 3D result can be wrong too
 

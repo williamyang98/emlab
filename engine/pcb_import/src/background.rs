@@ -1,6 +1,6 @@
 //! [`Background`]: work that would hold up a user interface, on a thread of its own.
 //!
-//! @design(trace_impedance)
+//! @design(impedance_tab)
 
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
