@@ -162,6 +162,14 @@ pub enum SolveJob {
         scene: DiscreteScene2d,
         excitations: Vec<Vec<(NetId, f64)>>,
     },
+    /// Like [`Self::SolveNets`], with the nets of `floating` at the voltage at which they have no net charge.
+    /// See [`SceneSolver::solve_nets_with_floating`].
+    SolveNetsWithFloating {
+        scene: DiscreteScene2d,
+        reference: NetId,
+        floating: Vec<NetId>,
+        excitations: Vec<Vec<(NetId, f64)>>,
+    },
     /// Factorise `scene` and its vacuum ($\varepsilon_r = 1$) copy sharing the symbolic Cholesky
     /// ordering, and solve `excitations` on both. Returns `[dielectric..., vacuum...]`.
     SolveNetsAndVacuum {
@@ -212,6 +220,16 @@ impl SolveJob {
         let mut rec = SpanRecorder::new();
         let job_start = rec.elapsed_ns();
         let (job_kind, output) = match self {
+            Self::SolveNetsWithFloating { scene, reference, floating, excitations } => {
+                let solver = rec
+                    .record(WorkerSpanKind::FactoriseDielectric, 1, || SceneSolver::new(scene))
+                    .map_err(|e| e.to_string())?;
+                let solve = |voltages: &Vec<_>| solver.solve_nets_with_floating(reference, voltages, &floating);
+                let solutions = rec
+                    .record(WorkerSpanKind::SolveExcitations, 1, || excitations.iter().map(solve).collect::<Result<_, _>>())
+                    .map_err(|e| e.to_string())?;
+                (WorkerSpanKind::SolveNetsJob, SolveOutput::Solutions(solutions))
+            }
             Self::SolveNets { scene, excitations } => {
                 let solver = rec
                     .record(WorkerSpanKind::FactoriseDielectric, 1, || {

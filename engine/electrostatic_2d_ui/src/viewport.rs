@@ -171,6 +171,8 @@ pub struct Viewport2d {
 
     // Last hovered sample for right-dock Inspector
     hover_probe: Option<ProbeSample>,
+    /// See [`Self::mark_heights`].
+    marked_y_m: Option<[f64; 2]>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -241,6 +243,7 @@ impl Default for Viewport2d {
             selected_layer_idx: 3, // Scalar field selected initially
             layers,
             hover_probe: None,
+            marked_y_m: None,
         }
     }
 }
@@ -249,6 +252,11 @@ impl Viewport2d {
     pub fn reset_camera(&mut self) {
         self.zoom = 1.0;
         self.pan = Vec2::ZERO;
+    }
+
+    /// Marks everything between two heights of the scene (metres), which can be infinite.
+    pub fn mark_heights(&mut self, y_m: Option<[f64; 2]>) {
+        self.marked_y_m = y_m;
     }
 
     /// The layers, canvas and inspector of `data`, side by side.
@@ -917,6 +925,17 @@ impl Viewport2d {
                 ],
                 Stroke::new(1.0, ui::with_alpha(vp.axis_y, 140)),
             );
+        }
+
+        if let Some([low, high]) = self.marked_y_m {
+            let [top, bottom] = [high, low].map(|y| to_screen(0.0, y.clamp(y_lo, y_hi)).y);
+            let xs = to_screen(x_lo, 0.0).x..=to_screen(x_hi, 0.0).x;
+            let band = Rect::from_x_y_ranges(xs.clone(), top..=bottom);
+            // Dims the rest, as a tint would change the colours of the field
+            for rest in [to_screen(0.0, y_hi).y..=top, bottom..=to_screen(0.0, y_lo).y] {
+                painter.rect_filled(Rect::from_x_y_ranges(xs.clone(), rest), 0.0, ui::with_alpha(vp.canvas(), 150));
+            }
+            painter.rect_stroke(band, 0.0, Stroke::new(1.5, vp.highlight), StrokeKind::Outside);
         }
 
         // Colorbar HUD plate (top-right, theme-aware)

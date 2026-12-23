@@ -10,6 +10,7 @@ use visualiser_ui::ui::{self, Tone, icons};
 
 use super::{
     PcbImportPage,
+    field_view::CutFields,
     impedance::{SolvedProfile, TraceMode},
 };
 use crate::PcbBoard;
@@ -113,7 +114,8 @@ impl PcbImportPage {
     pub(super) fn clear_selection(&mut self) {
         self.selected_slice_idx = 0;
         self.selected_via = None;
-        self.inspected_slice = None;
+        self.selected_part = None;
+        self.cut_fields = CutFields::default();
     }
 
     /// The calculated traces, if there is a choice.

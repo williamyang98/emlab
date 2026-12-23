@@ -26,6 +26,21 @@ pub fn physical_layer_z_spans(via: &ViaConfig) -> Option<Vec<(f64, f64)>> {
     Some(raw.into_iter().map(|(a, b)| (a - z_ref, b - z_ref)).collect())
 }
 
+/// For each copper layer from the top down, its row and the heights `[low, high]` whose charge on the barrel
+/// counts as that of the layer: up to half-way to the next copper, and without end at the top and bottom.
+/// `spans` is from [`physical_layer_z_spans`].
+pub fn layer_z_bins(via: &ViaConfig, spans: &[(f64, f64)]) -> Vec<(usize, [f64; 2])> {
+    let copper = via.copper_indices();
+    let mut high = f64::INFINITY;
+    let mut bins = Vec::with_capacity(copper.len());
+    for (i, &layer) in copper.iter().enumerate() {
+        let low = copper.get(i + 1).map_or(f64::NEG_INFINITY, |&next| 0.5 * (spans[layer].0 + spans[next].1));
+        bins.push((layer, [low, high]));
+        high = low;
+    }
+    bins
+}
+
 /// Signal barrel centres in local `(x, y)` metres relative to the via centre.
 /// Matches [`ViaConfig::return_via_positions_rel`]: differential barrels lie along `Y` at `(0, ±pitch/2)`.
 pub fn local_barrel_centres(via: &ViaConfig) -> Vec<(f64, f64)> {

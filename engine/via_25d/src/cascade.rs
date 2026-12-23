@@ -18,7 +18,7 @@ use via_design::{
 
 use crate::{
     parallel_plate::ParallelPlateCavity,
-    slices::{SideModelGeometry, local_barrel_centres},
+    slices::{SideModelGeometry, layer_z_bins, local_barrel_centres},
 };
 
 /// What a TDR pulse does to a 2-port, and the 2-port's S-parameters in the band of the pulse.
@@ -443,34 +443,16 @@ pub fn extract_side_excess_capacitances(
     solution: &Solution2d,
     via_net: electrostatic_2d::NetId,
 ) -> Vec<(usize, f64)> {
-    let cu_indices = via.copper_indices();
-    if cu_indices.is_empty() {
-        return Vec::new();
-    }
     let spans = &geom.layer_spans;
-    // Copper layers are ordered top-to-bottom (decreasing z). Build z-boundaries separating them.
-    // `z_mid[m]` is the z midpoint between copper layer `m` and copper layer `m + 1`.
-    let n_cu = cu_indices.len();
-    let mut z_mids = Vec::with_capacity(n_cu.saturating_sub(1));
-    for m in 0..n_cu.saturating_sub(1) {
-        let z_upper_bot = spans[cu_indices[m]].0;
-        let z_lower_top = spans[cu_indices[m + 1]].1;
-        z_mids.push(0.5 * (z_upper_bot + z_lower_top));
-    }
+    let bins = layer_z_bins(via, spans);
 
     // Assign each via node's charge to its copper layer's z-bin.
     let y_nodes = discrete.grid().y_lines();
-    let mut bin_c = vec![0.0_f64; n_cu];
+    let mut bin_c = vec![0.0_f64; bins.len()];
     for &(i, j) in discrete.net_nodes(via_net) {
         let z = y_nodes[j];
-        // Find the first copper layer (top-to-bottom) whose lower boundary is below z.
-        let mut ord = n_cu - 1;
-        for (m, &z_mid) in z_mids.iter().enumerate() {
-            if z >= z_mid {
-                ord = m;
-                break;
-            }
-        }
+        // The first copper layer from the top whose lower boundary is below z
+        let ord = bins.iter().position(|(_, [z_lo, _])| z >= *z_lo).unwrap_or(bins.len() - 1);
         bin_c[ord] += solution.node_charge(i, j);
     }
 
@@ -484,19 +466,8 @@ pub fn extract_side_excess_capacitances(
 
     // Integrate baseline coaxial capacitance over each copper layer's z-bin, restricted to the
     // vertical overlap of barrel and return cylinder.
-    let mut out = Vec::with_capacity(n_cu);
-    for (ord, &layer_idx) in cu_indices.iter().enumerate() {
-        let z_hi = if ord == 0 {
-            f64::INFINITY
-        } else {
-            z_mids[ord - 1]
-        };
-        let z_lo = if ord + 1 == n_cu {
-            f64::NEG_INFINITY
-        } else {
-            z_mids[ord]
-        };
-
+    let mut out = Vec::with_capacity(bins.len());
+    for (ord, &(layer_idx, [z_lo, z_hi])) in bins.iter().enumerate() {
         let mut baseline = 0.0_f64;
         for (idx, layer) in via.stackup.layers.iter().enumerate() {
             let StackupLayerKind::Dielectric { epsilon_r, .. } = layer.kind else {

@@ -7,12 +7,13 @@ use std::{collections::BTreeSet, ops::Range, sync::Arc};
 use electrostatic_2d::RunningSolve2d;
 use pcb_stackup::{CopperContent, PcbStackup, StackupLayerKind};
 use rf_math::{C0_SI, Complex64, TdrProfile, TdrSection, tdr_distance_m};
-use via_25d::{Abcd, PulseResponse, Via25dConfig, Via25dResults, ViaNetworkModel};
+use via_25d::{Abcd, PulseResponse, SolvedSlice2d, Via25dConfig, Via25dResults, ViaNetworkModel};
 use via_design::{
     Backdrill, GroundViaSpec, ReturnViaRing, RingAngles, TraceWidth, ViaConfig, ViaShape, ViaSpan, ViaTopology,
 };
 
 use crate::{
+    via_parts::{ViaPart, via_parts},
     board::{DrillHole, PcbBoard},
     error::PcbImportError,
     geometry::{CopperFeature, CutInterval, FeatureRole, hypot2, intersect_trace_cut},
@@ -56,6 +57,8 @@ pub struct ViaJumpResult {
     /// Capacitance between the two sides of a pair on the entry and on the exit layer (farads): from each pad to
     /// the other pad and trace. The core doesn't have it. 0 if single-ended.
     pub pair_coupling_f: [f64; 2],
+    /// What its model is a cascade of, from the entry to the exit.
+    pub parts: Vec<ViaPart>,
 }
 
 /// Complete output of profiling a single-ended or differential trace (with any via jumps) on a
@@ -72,6 +75,8 @@ pub struct TraceProfileResults {
     pub samples: Vec<SliceResult>,
     /// Solved 2.5D via jumps along the path.
     pub via_jumps: Vec<ViaJumpResult>,
+    /// The solved fields of each of the vias, in the order of [`ViaField`], and then that of an antipad if it has one.
+    pub via_fields: Vec<Arc<[SolvedSlice2d]>>,
     /// The branches and pads that load the trace, along the path. Empty without
     /// [`CrossSectionConfig::branches`].
     pub stubs: Vec<StubResult>,
@@ -478,6 +483,7 @@ pub struct TraceAnalysis {
     cache: SliceCache,
     samples: Vec<SliceResult>,
     via_jumps: Vec<ViaJumpResult>,
+    via_fields: Vec<Arc<[SolvedSlice2d]>>,
     elements: Vec<PathElement>,
     stubs: Vec<(StubResult, Stub)>,
     gaps: Vec<SolvedGap>,
@@ -533,6 +539,7 @@ impl TraceAnalysis {
             cache: SliceCache::new(),
             samples: Vec::new(),
             via_jumps: Vec::new(),
+            via_fields: Vec::new(),
             elements: Vec::new(),
             stubs: Vec::new(),
             gaps: Vec::new(),
@@ -1161,10 +1168,12 @@ impl TraceAnalysis {
             barrels,
             return_vias,
             zone_radius_m: self.via_zone(jump).radius_m,
+            parts: via_parts(via, &results.network, pair_coupling_f, [jump.entry_layer, jump.exit_layer]),
             core_z_ohms: results.network.core_z_ohms,
             via_pitch_m: step.pitch_m(),
             pair_coupling_f,
         });
+        self.via_fields.push(results.slices.into());
         let [before, after] = pair_coupling_f.map(|farads| PathElement::Coupling { farads });
         self.elements.push(before);
         self.elements.push(PathElement::Via {
@@ -1229,7 +1238,7 @@ impl TraceAnalysis {
         self.gaps.sort_by(|a, b| a.result.range_m[0].total_cmp(&b.result.range_m[0]));
         let elements = self.place_gaps(elements);
         let plane_gaps = self.gaps.into_iter().map(|gap| gap.result).collect();
-        synthesize_profile(
+        let mut results = synthesize_profile(
             self.net_names,
             self.coverage,
             is_differential,
@@ -1242,7 +1251,9 @@ impl TraceAnalysis {
             &elements,
             self.config.f_max_hz,
             self.caveats,
-        )
+        )?;
+        results.via_fields = self.via_fields;
+        Ok(results)
     }
 }
 
@@ -1536,6 +1547,7 @@ fn synthesize_profile(
         total_length_m,
         samples,
         via_jumps,
+        via_fields: Vec::new(),
         stubs,
         plane_gaps,
         f_max_hz,

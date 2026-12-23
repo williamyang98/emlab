@@ -7,13 +7,15 @@ use egui::{Color32, Key, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, WidgetInf
 use visualiser_ui::ui::{self, icons};
 
 use super::{
+    details::{part_name, part_value},
     draw::BoardColors,
     impedance::{Picked, SolvedProfile},
 };
-use crate::{SectionPart, TraceProfileResults};
+use crate::{SectionPart, TraceProfileResults, ViaJumpResult, ViaPartKind};
 
 const TRACK_HEIGHT: f32 = 16.0;
 const TRACK_PADDING: f32 = 9.0;
+const PARTS_HEIGHT: f32 = 22.0;
 /// A via is often shorter than what can be seen or clicked.
 const MIN_VIA_WIDTH: f32 = 7.0;
 /// Between the bar and the edges of its panel, if there is no plot to line up with.
@@ -27,7 +29,7 @@ pub(super) struct Stop {
     range_m: [f64; 2],
 }
 
-/// Every cut and via from port 1 to port 2.
+/// Every cut and via from port 1 to port 2, with the parts of a via after it.
 pub(super) fn stops(results: &TraceProfileResults) -> Vec<Stop> {
     let ranges = results.sample_ranges_m();
     let mut stops = Vec::new();
@@ -37,7 +39,10 @@ pub(super) fn stops(results: &TraceProfileResults) -> Vec<Stop> {
                 stops.extend(samples.map(|i| Stop { picked: Picked::Slice(i), range_m: ranges[i] }));
             }
             SectionPart::Via(i) => {
-                stops.push(Stop { picked: Picked::Via(i), range_m: [section.start_m, section.end_m()] });
+                let range_m = [section.start_m, section.end_m()];
+                stops.push(Stop { picked: Picked::Via(i), range_m });
+                let parts = 0..results.via_jumps[i].parts.len();
+                stops.extend(parts.map(|part| Stop { picked: Picked::ViaPart(i, part), range_m }));
             }
         }
     }
@@ -87,9 +92,15 @@ impl Timeline<'_> {
                 picked = worst(results);
             }
             ui.add_space(8.0);
-            let (z, where_) = self.readout();
-            let color = BoardColors::of_ui(ui).impedance(z, results.target_z0_ohms, self.tolerance);
-            ui.label(egui::RichText::new(format!("{z:.1} Ω")).color(color).strong());
+            let (value, where_) = self.readout();
+            let text = egui::RichText::new(value).strong();
+            // The value of a part can't be compared with the target
+            ui.label(match self.selected {
+                Picked::ViaPart(..) => text,
+                Picked::Slice(_) | Picked::Via(_) => {
+                    text.color(self.color(&BoardColors::of_ui(ui), self.selected, false))
+                }
+            });
             ui.add_space(8.0);
             if ui.available_width() > 420.0 {
                 ui.weak(where_);
@@ -104,7 +115,8 @@ impl Timeline<'_> {
                 }
             }
         }
-        self.track_ui(ui).or(picked)
+        let on_track = self.track_ui(ui);
+        self.parts_ui(ui).or(on_track).or(picked)
     }
 
     fn title(&self) -> String {
@@ -112,32 +124,44 @@ impl Timeline<'_> {
         match self.selected {
             Picked::Slice(i) => format!("Cross-Section {} of {}", i + 1, results.samples.len()),
             Picked::Via(i) => format!("Via {} of {}", i + 1, results.via_jumps.len()),
+            Picked::ViaPart(via, part) => {
+                format!("Via {}, Part {} of {}", via + 1, part + 1, results.via_jumps[via].parts.len())
+            }
         }
     }
 
-    /// The impedance that is selected, and where it is.
-    fn readout(&self) -> (f64, String) {
+    /// The impedance or other value that is selected, and where it is.
+    fn readout(&self) -> (String, String) {
         let results = &self.solved.results;
         match self.selected {
             Picked::Slice(i) => {
                 let sample = &results.samples[i];
                 let at = format!("{:.2} mm · {}", sample.distance_m * 1e3, self.solved.layer_name(sample.layer));
-                (results.impedance_at(i), at)
+                (format!("{:.1} Ω", results.impedance_at(i)), at)
             }
             Picked::Via(i) => {
                 let via = &results.via_jumps[i];
                 let [entry, exit] = [via.entry_layer, via.exit_layer].map(|row| self.solved.layer_name(row));
-                (via.core_z_ohms, format!("{:.2} mm · {entry} → {exit}", via.distance_m * 1e3))
+                let at = format!("{:.2} mm · {entry} → {exit}", via.distance_m * 1e3);
+                (format!("{:.1} Ω", via.core_z_ohms), at)
+            }
+            Picked::ViaPart(via, i) => {
+                let via = &results.via_jumps[via];
+                let part = &via.parts[i];
+                (part_value(part), format!("{} · {}", part_name(via, part), self.solved.layer_name(part.layer)))
             }
         }
     }
 
-    fn color(&self, colors: &BoardColors, picked: Picked) -> Color32 {
+    /// Of its impedance, or on the bar of what it is.
+    fn color(&self, colors: &BoardColors, picked: Picked, on_bar: bool) -> Color32 {
         let results = &self.solved.results;
-        match picked {
-            Picked::Slice(i) => colors.impedance(results.impedance_at(i), results.target_z0_ohms, self.tolerance),
-            Picked::Via(_) => colors.via_jump,
-        }
+        let z = match picked {
+            Picked::Slice(i) => results.impedance_at(i),
+            Picked::Via(i) if !on_bar => results.via_jumps[i].core_z_ohms,
+            Picked::Via(_) | Picked::ViaPart(..) => return colors.via_jump,
+        };
+        colors.impedance(z, results.target_z0_ohms, self.tolerance)
     }
 
     /// The bar from port 1 to port 2, which can be clicked and dragged along.
@@ -159,11 +183,16 @@ impl Timeline<'_> {
         // The vias last, as they can be wider than what they stand for
         for is_via in [false, true] {
             for (stop, span) in stops.iter().zip(&spans) {
-                if matches!(stop.picked, Picked::Via(_)) != is_via {
+                let is_wanted = match stop.picked {
+                    Picked::Slice(_) => !is_via,
+                    Picked::Via(_) => is_via,
+                    Picked::ViaPart(..) => false,
+                };
+                if !is_wanted {
                     continue;
                 }
                 // Paler, so that the vias stand out
-                let color = self.color(&colors, stop.picked);
+                let color = self.color(&colors, stop.picked, true);
                 let fill = if is_via { color } else { panel.lerp_to_gamma(color, 0.6) };
                 painter.rect_filled(rect_of(*span), 0, fill);
                 if span[1] - span[0] >= 5.0 {
@@ -183,7 +212,7 @@ impl Timeline<'_> {
             let [left, right] = spans[at];
             let x = 0.5 * (left + right);
             let ink = ui::Palette::of_ui(ui).text_strong;
-            if matches!(self.selected, Picked::Via(_)) {
+            if !matches!(self.selected, Picked::Slice(_)) {
                 painter.rect_stroke(rect_of(spans[at]), 0, Stroke::new(2.0, ink), StrokeKind::Outside);
             }
             painter.vline(x, area.y_range(), Stroke::new(2.0, ink));
@@ -200,12 +229,83 @@ impl Timeline<'_> {
         if let Some(hovered) = hovered
             && !is_held
         {
-            let (z, at) = Self { selected: hovered, ..*self }.readout();
-            response.clone().on_hover_text_at_pointer(format!("{at} · {z:.1} Ω"));
+            let (value, at) = Self { selected: hovered, ..*self }.readout();
+            response.clone().on_hover_text_at_pointer(format!("{at} · {value}"));
         }
         // On press, not on release, so that it follows the pointer
         let pressed = response.interact_pointer_pos().filter(|_| is_held).and_then(under);
         pressed.filter(|picked| *picked != self.selected)
+    }
+
+    /// The parts of the via that is selected, or of the nearest one. A via is too short to show them on the bar.
+    /// Always there on a trace with vias, so that nothing below moves.
+    fn parts_ui(&self, ui: &mut egui::Ui) -> Option<Picked> {
+        let results = &self.solved.results;
+        let at_m = match self.selected {
+            Picked::Slice(i) => results.samples[i].distance_m,
+            Picked::Via(i) | Picked::ViaPart(i, _) => results.via_jumps[i].distance_m,
+        };
+        let away = |via: &ViaJumpResult| (via.distance_m + 0.5 * via.length_m - at_m).abs();
+        let vias = results.via_jumps.iter().enumerate();
+        let (index, via) = match self.selected {
+            Picked::Via(i) | Picked::ViaPart(i, _) => (i, &results.via_jumps[i]),
+            Picked::Slice(_) => vias.min_by(|a, b| away(a.1).total_cmp(&away(b.1)))?,
+        };
+        let is_selected = !matches!(self.selected, Picked::Slice(_));
+
+        let size = vec2(ui.available_width(), PARTS_HEIGHT + TRACK_PADDING);
+        let (area, _) = ui.allocate_exact_size(size, Sense::hover());
+        let row = Rect::from_min_max(
+            pos2(area.left() + self.margins[0], area.top()),
+            pos2(area.right() - self.margins[1], area.top() + PARTS_HEIGHT),
+        );
+        let (pal, colors) = (ui::Palette::of_ui(ui), BoardColors::of_ui(ui));
+        let strength = if is_selected { 1.0 } else { 0.5 };
+
+        // Lines from the via on the bar to the ends of the row
+        let track = row.translate(vec2(0.0, -TRACK_PADDING));
+        let stop = Stop { picked: Picked::Via(index), range_m: [via.distance_m, via.distance_m + via.length_m] };
+        let [left, right] = spans(&[stop], results.total_length_m, track)[0];
+        let line = Stroke::new(1.0, colors.via_jump.gamma_multiply(0.7 * strength));
+        let y = area.top() - TRACK_PADDING;
+        let painter = ui.painter().clone();
+        painter.line_segment([pos2(left, y), row.left_top()], line);
+        painter.line_segment([pos2(right, y), row.right_top()], line);
+
+        let mut picked = None;
+        let width = row.width() / via.parts.len().max(1) as f32;
+        for (i, part) in via.parts.iter().enumerate() {
+            let min = pos2(row.left() + i as f32 * width, row.top());
+            let cell = Rect::from_min_size(min, vec2(width - 1.0, PARTS_HEIGHT));
+            let this = Picked::ViaPart(index, i);
+            let response = ui.interact(cell, ui.scope_id().with(("via_part", index, i)), Sense::click());
+            let color = match part.kind {
+                ViaPartKind::Barrel { .. } => colors.via_jump,
+                ViaPartKind::Stub { .. } => colors.stub,
+                _ => pal.text_muted,
+            };
+            let amount = if response.hovered() { 0.45 } else { 0.25 };
+            painter.rect_filled(cell, 0, pal.panel.lerp_to_gamma(color, amount * strength.max(0.6)));
+            let (name, value) = (part_name(via, part), part_value(part));
+            let ink = if is_selected { pal.text_strong } else { pal.text_muted };
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let layout = |text: String| painter.layout_no_wrap(text, font.clone(), ink);
+            // With its value if there is room
+            let texts = [format!("{name} {value}"), name.to_owned()];
+            let fitting = texts.into_iter().map(layout).find(|galley| galley.size().x <= cell.width() - 6.0);
+            if let Some(galley) = fitting {
+                painter.galley(cell.center() - 0.5 * galley.size(), galley, ink);
+            }
+            if this == self.selected {
+                painter.rect_stroke(cell, 0, Stroke::new(2.0, pal.text_strong), StrokeKind::Inside);
+            }
+            let help = format!("{name} · {} · {value}", self.solved.layer_name(part.layer));
+            response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &help));
+            if response.on_hover_text(help).clicked() {
+                picked = Some(this);
+            }
+        }
+        picked
     }
 }
 
@@ -228,7 +328,8 @@ fn spans(stops: &[Stop], length_m: f64, track: Rect) -> Vec<[f32; 2]> {
 fn stop_at(stops: &[Stop], spans: &[[f32; 2]], x: f32) -> Option<usize> {
     let distance = |i: usize| (spans[i][0] - x).max(x - spans[i][1]).max(0.0);
     let is_cut = |i: usize| matches!(stops[i].picked, Picked::Slice(_));
-    (0..stops.len()).min_by(|&a, &b| distance(a).total_cmp(&distance(b)).then(is_cut(a).cmp(&is_cut(b))))
+    let on_bar = (0..stops.len()).filter(|&i| !matches!(stops[i].picked, Picked::ViaPart(..)));
+    on_bar.min_by(|&a, &b| distance(a).total_cmp(&distance(b)).then(is_cut(a).cmp(&is_cut(b))))
 }
 
 #[cfg(test)]
@@ -241,8 +342,11 @@ mod tests {
         let board = PcbBoard::demo_4layer_single_ended();
         let results = analyze_trace_single_ended(&board, "SIG1", &CrossSectionConfig::default()).unwrap();
         let stops = stops(&results);
-        assert_eq!(stops.len(), results.samples.len() + results.via_jumps.len());
+        let parts = results.via_jumps[0].parts.len();
+        assert_eq!(stops.len(), results.samples.len() + results.via_jumps.len() + parts);
         assert_eq!(stops[0].range_m[0], 0.0);
+        let mut stops = stops;
+        stops.retain(|stop| !matches!(stop.picked, Picked::ViaPart(..)));
         for pair in stops.windows(2) {
             let (end, start) = (pair[0].range_m[1], pair[1].range_m[0]);
             assert!((end - start).abs() < 1e-9, "{:?} ends at {end}, and the next starts at {start}", pair[0]);
@@ -317,6 +421,10 @@ mod tests {
         assert_eq!(solved.results.gap_at(i), Some(0));
         assert_eq!(frame(vec![egui::Event::PointerMoved(at(13.7))]), Picked::Via(0), "it was dragged there");
         frame(vec![button(at(13.7), false)]);
+        assert_eq!(frame(press(Key::ArrowRight)), Picked::ViaPart(0, 0));
+        assert_eq!(frame(press(Key::ArrowRight)), Picked::ViaPart(0, 1));
+        assert_eq!(frame(press(Key::ArrowLeft)), Picked::ViaPart(0, 0));
+        assert_eq!(frame(press(Key::ArrowLeft)), Picked::Via(0));
         assert_eq!(frame(vec![egui::Event::PointerMoved(at(1.0))]), Picked::Via(0), "it was let go");
     }
 }

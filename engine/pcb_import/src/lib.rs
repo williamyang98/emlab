@@ -25,6 +25,7 @@ pub mod stubs;
 pub mod trace_3d;
 pub mod trace_setup;
 pub mod triangulate;
+mod via_parts;
 
 #[cfg(feature = "ui")]
 pub mod page;
@@ -53,11 +54,12 @@ pub use reference::ReferenceNets;
 pub use slicer::{
     CachedSliceImpedance, CrossSectionConfig, SignalNets, SliceCache, SliceLayout, SliceResult,
     SolvedSliceInspector, build_cross_section_scene, solve_cross_section,
-    solve_slice_for_inspector,
+    prepare_slice_for_inspector, solve_slice_for_inspector,
 };
 
 pub use stubs::StubResult;
 pub use trace_3d::{Trace3dConfig, Trace3dResults, Trace3dScene, Trace3dSimulation, TdrDifference};
+pub use via_parts::{ViaField, ViaPart, ViaPartKind};
 pub use trace_setup::{PortLead, TracePort, TraceSetup};
 
 #[cfg(feature = "ui")]

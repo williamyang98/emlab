@@ -71,6 +71,17 @@ Branches and pads are about 40 % of the time for the USB pair, and can be turned
 - **A gap is a section of its own**, however short: a cut is moved to its middle if none was over it. Its impedance, colour and label have the detour (`PlaneGapResult::z0_ohms`), and so has `share_within`.
 - **Each section has a label** with its impedance furthest from the target (`page/labels.rs`). A label that would cover another one is hidden until there is room, sections off target being placed first. The labels of the selected section and of the worst one always show. The worst is chosen among the traces only, because a via's number is that of its barrel alone.
 - **The timeline steps through everything that was solved** (`page/timeline.rs`): each cut and each via, from port 1 to port 2, in the order of the cascade. The board, the plots, the list and the details follow it. It can be clicked and dragged, and the left and right arrow keys step. A via gets a least width, so that it can be hit on a long trace. The bar has the distance axis of the plot below it, unless that is zoomed.
+- **A via opens into the parts of its cascade** (`via_parts.rs`), in the order that the signal passes them. They are circuit elements that share a few field solutions, and not slices of their own:
+
+  | Part | From |
+  | --- | --- |
+  | Barrel, one for each dielectric | The field from above, which is the same for each |
+  | Pad or inner copper, and stub | The field from the side. The heights whose charge counts as that of the layer (`layer_z_bins`) are marked |
+  | Bend | A formula |
+  | Coupling between the sides of a pair | The pads and traces of a layer, without a field of the via |
+
+  The antipad's field isn't used by the cascade, and is only there to look at. The fields are kept with the results (`TraceProfileResults::via_fields`).
+- **2D Cross-Section shows the field at the timeline's place** (`page/field_view.rs`). Only the impedance of a cut is kept, so its field is solved again, in the background. While dragging, one cut is solved at a time and the last field stays until the next is there. Cuts that look the same share one.
 - **One result is kept for each net or pair** (`page/results.rs`), until another board is loaded. The board shows all of them, and the panels one. A changed stackup or sample step marks results as outdated instead of removing them. The target belongs to a trace, so changing it affects only that trace.
 
 ## What it leaves out

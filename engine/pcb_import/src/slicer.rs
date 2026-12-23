@@ -12,7 +12,8 @@ use std::collections::HashMap;
 
 use electrostatic_2d::{
     Aabb2d, Axis2d, ContinuousScene2d, CoordSystem2d, DiscreteScene2d, Material2d, MeshReport2d,
-    Mesher2d, NetId, OuterBoundary, SceneSolver, Shape2d, Solution2d, solve_tem,
+    Mesher2d, NetId, OuterBoundary, Shape2d, Solution2d, Solve2d, SolveJob, SolveOutput,
+    solve_tem,
 };
 use pcb_stackup::{DielectricKind, StackupLayerKind};
 use rf_math::C0_SI;
@@ -483,8 +484,44 @@ pub struct SolvedSliceInspector {
     pub solutions: Vec<(String, Solution2d)>,
 }
 
-/// Builds, meshes, and solves a single 2D cross-section cut, returning full field solutions
-/// (`Odd` / `Even` for differential, `Signal` for single-ended) for interactive inspection.
+/// A single 2D cross-section cut, meshed and ready to solve with its fields, on this thread or in the background
+/// (`Odd` / `Even` for differential, `Signal` for single-ended).
+pub fn prepare_slice_for_inspector(
+    board: &PcbBoard,
+    center: [f64; 2],
+    cut_dir: [f64; 2],
+    signal_layer: usize,
+    signal_nets: SignalNets<'_>,
+    config: &CrossSectionConfig,
+) -> Result<Solve2d<SolvedSliceInspector>, PcbImportError> {
+    let (scene, mesher, layout) =
+        build_cross_section_scene(board, center, cut_dir, signal_layer, signal_nets, config)?;
+    let (discrete, report) = mesher
+        .mesh(&scene)
+        .map_err(|e| PcbImportError::Electrostatic(e.to_string()))?;
+    let (names, excitations) = match layout.net_n {
+        Some(net_n) => (
+            vec!["Odd (Differential)", "Even (Common)"],
+            vec![vec![(layout._net_p, 0.5), (net_n, -0.5)], vec![(layout._net_p, 1.0), (net_n, 1.0)]],
+        ),
+        None => (vec!["Signal (+1 V)"], vec![vec![(layout._net_p, 1.0)]]),
+    };
+    let job = SolveJob::SolveNetsWithFloating {
+        scene: discrete.clone(),
+        reference: layout.gnd_net,
+        floating: layout.floating_ids(),
+        excitations,
+    };
+    Ok(Solve2d::new(vec![job], move |outputs| {
+        let Some(SolveOutput::Solutions(solutions)) = outputs.into_iter().next().map(|job| job.output) else {
+            return Err("the solver returned something other than fields".to_owned());
+        };
+        let solutions = names.into_iter().map(str::to_owned).zip(solutions).collect();
+        Ok(SolvedSliceInspector { scene, discrete, report, solutions })
+    }))
+}
+
+/// Solves [`prepare_slice_for_inspector`] on this thread.
 pub fn solve_slice_for_inspector(
     board: &PcbBoard,
     center: [f64; 2],
@@ -493,34 +530,9 @@ pub fn solve_slice_for_inspector(
     signal_nets: SignalNets<'_>,
     config: &CrossSectionConfig,
 ) -> Result<SolvedSliceInspector, PcbImportError> {
-    let (scene, mesher, layout) =
-        build_cross_section_scene(board, center, cut_dir, signal_layer, signal_nets, config)?;
-    let (discrete, report) = mesher
-        .mesh(&scene)
-        .map_err(|e| PcbImportError::Electrostatic(e.to_string()))?;
-    let solver =
-        SceneSolver::new(discrete.clone()).map_err(|e| PcbImportError::Electrostatic(e.to_string()))?;
-    let solve = |voltages: &[(NetId, f64)]| {
-        solver
-            .solve_nets_with_floating(layout.gnd_net, voltages, &layout.floating_ids())
-            .map_err(|e| PcbImportError::Electrostatic(e.to_string()))
-    };
-    let mut solutions = Vec::new();
-    if let Some(net_n) = layout.net_n {
-        let odd = solve(&[(layout._net_p, 0.5), (net_n, -0.5)])?;
-        let even = solve(&[(layout._net_p, 1.0), (net_n, 1.0)])?;
-        solutions.push(("Odd (Differential)".to_owned(), odd));
-        solutions.push(("Even (Common)".to_owned(), even));
-    } else {
-        let single = solve(&[(layout._net_p, 1.0)])?;
-        solutions.push(("Signal (+1 V)".to_owned(), single));
-    }
-    Ok(SolvedSliceInspector {
-        scene,
-        discrete,
-        report,
-        solutions,
-    })
+    prepare_slice_for_inspector(board, center, cut_dir, signal_layer, signal_nets, config)?
+        .run()
+        .map_err(PcbImportError::Electrostatic)
 }
 
 #[cfg(test)]

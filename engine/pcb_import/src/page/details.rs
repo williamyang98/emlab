@@ -5,7 +5,7 @@
 use visualiser_ui::ui;
 
 use super::{PageSubTab, PcbImportPage, impedance::Picked};
-use crate::{PlaneGapResult, SliceResult, ViaJumpResult};
+use crate::{PlaneGapResult, SliceResult, ViaJumpResult, ViaPart, ViaPartKind};
 
 /// So that what is above it doesn't move with every step along the trace.
 const MIN_HEIGHT: f32 = 150.0;
@@ -23,12 +23,11 @@ impl PcbImportPage {
             let title = match selected {
                 Picked::Slice(_) => "Cross-Section",
                 Picked::Via(_) => "Via",
+                Picked::ViaPart(..) => "Part of a Via",
             };
             ui::title_bar(ui, title, |ui| {
-                if matches!(selected, Picked::Slice(_)) {
-                    let button = ui.button("Show field");
-                    is_field_wanted = button.on_hover_text("Shows its fields in 2D Cross-Section").clicked();
-                }
+                let button = ui.button("Show field");
+                is_field_wanted = button.on_hover_text("Shows its fields in 2D Cross-Section").clicked();
             });
             ui::panel_body(ui, |ui| {
                 ui.set_min_height(MIN_HEIGHT);
@@ -41,6 +40,11 @@ impl PcbImportPage {
                         cut_details_ui(ui, sample, solved.layer_name(sample.layer), gap);
                     }
                     Picked::Via(i) => via_details_ui(ui, &results.via_jumps[i]),
+                    Picked::ViaPart(via, i) => {
+                        let via = &results.via_jumps[via];
+                        let part = &via.parts[i];
+                        part_details_ui(ui, via, part, solved.layer_name(part.layer));
+                    }
                 }
             });
         });
@@ -91,4 +95,55 @@ fn via_details_ui(ui: &mut egui::Ui, via: &ViaJumpResult) {
         n => n.to_string(),
     };
     detail_row(ui, "Return vias", return_vias);
+}
+
+/// The name of a part in a few letters.
+pub(super) fn part_name(via: &ViaJumpResult, part: &ViaPart) -> &'static str {
+    match part.kind {
+        // The edge of a plane, or a pad that no trace is on
+        ViaPartKind::Pad { .. } if ![via.entry_layer, via.exit_layer].contains(&part.layer) => "Inner",
+        ViaPartKind::Coupling { .. } => "Coupling",
+        ViaPartKind::Pad { .. } => "Pad",
+        ViaPartKind::Bend { .. } => "Bend",
+        ViaPartKind::Barrel { .. } => "Barrel",
+        ViaPartKind::Stub { .. } => "Stub",
+    }
+}
+
+pub(super) fn part_value(part: &ViaPart) -> String {
+    match part.kind {
+        ViaPartKind::Coupling { farads } | ViaPartKind::Pad { farads } | ViaPartKind::Stub { farads } => {
+            format!("{:.0} fF", farads * 1e15)
+        }
+        ViaPartKind::Bend { henries } => format!("{:.0} pH", henries * 1e12),
+        ViaPartKind::Barrel { z0_ohms } => format!("{z0_ohms:.1} Ω"),
+    }
+}
+
+fn part_details_ui(ui: &mut egui::Ui, via: &ViaJumpResult, part: &ViaPart, layer: &str) {
+    let (what, from) = match part.kind {
+        ViaPartKind::Coupling { .. } => {
+            ("Capacitance", "Between the two sides of the pair on this layer. The pads and traces there have it, not the barrels.")
+        }
+        ViaPartKind::Pad { .. } => (
+            "Capacitance",
+            "What this layer adds to that of the barrel, from its pad or the edge of its plane. It is from the charge at the marked heights of the side view.",
+        ),
+        ViaPartKind::Bend { .. } => ("Inductance", "The turn from the trace into the barrel, from a formula."),
+        ViaPartKind::Barrel { .. } => (
+            "Impedance",
+            "A line through this dielectric. The field from above is the same for each of them, apart from the permittivity.",
+        ),
+        ViaPartKind::Stub { .. } => {
+            ("Capacitance", "Drilled beyond the trace, with an open end. The model has it as a line, and this is its capacitance at low frequency.")
+        }
+    };
+    detail_row(ui, "Part", part_name(via, part).to_owned());
+    detail_row(ui, "Layer", layer.to_owned());
+    detail_row(ui, what, part_value(part));
+    if part.length_m > 0.0 {
+        detail_row(ui, "Length", format!("{:.3} mm", part.length_m * 1e3));
+    }
+    ui.add_space(4.0);
+    ui.weak(from);
 }

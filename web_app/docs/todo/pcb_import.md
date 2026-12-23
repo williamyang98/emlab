@@ -29,7 +29,8 @@ along a trace. How that works is in [Trace Impedance](../design/trace_impedance)
   Where: `PcbImportPage::ui` in `page/mod.rs`, and `plots_ui` in `page/plots.rs`. Do this with the
   first analysis below that doesn't fit next to the plots. Done when that one is in and the view bar has at most five tabs.
 - **Show the cross-section beside the board.** Moving along the trace and looking at the field means switching tabs.
-  Where: `impedance_tab_ui` and `slice_inspector_ui`. Done when a click on the trace updates a small field view on the
+  The timeline is on both. Where: `impedance_tab_ui` in
+  `page/impedance.rs` and `field_view_ui` in `page/field_view.rs`. Done when a click on the trace updates a small field view on the
   Impedance tab, and the 2D Cross-Section tab is no longer needed.
 - **Open a cross-section or via in its own page.** The 2D Transmission Line and Via 2.5D pages have the optimisers, and
   this page shouldn't get copies. Where: `TraceAnalysis::via_config` already makes the via's design. Done when a button

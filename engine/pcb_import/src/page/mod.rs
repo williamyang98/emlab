@@ -9,6 +9,7 @@ mod canvas;
 mod details;
 mod draw;
 mod fdtd;
+mod field_view;
 mod impedance;
 mod inspector;
 mod labels;
@@ -31,10 +32,11 @@ use visualiser_ui::{
 
 use crate::{
     CopperShape, CrossSectionConfig, FeatureRole, Highlight, PcbBoard, Polarity,
-    SolvedSliceInspector, preview3d::{self, BoardPreview3d, CachedPolygon},
+    preview3d::{self, BoardPreview3d, CachedPolygon},
     triangulate::triangulate_ring,
 };
 use canvas::HoveredItem;
+use field_view::CutFields;
 use impedance::{RunningProfile, TraceMode};
 use plots::PlotTab;
 use results::Profiles;
@@ -166,7 +168,13 @@ pub struct PcbImportPage {
     selected_via: Option<usize>,
     /// Scrolls the list to what was selected on the board or in a plot.
     reveal_selection: bool,
-    inspected_slice: Option<(usize, SolvedSliceInspector)>,
+    /// One of the parts of that via.
+    selected_part: Option<usize>,
+    cut_fields: CutFields,
+    /// Which of the fields of a via to show.
+    via_view: usize,
+    /// Which of them is in the viewport, or `None` for that of a cut.
+    field_kind: Option<usize>,
     /// From the edges of the plots' panel to the ends of the trace in the plot, so that the timeline lines up.
     timeline_margins: [f32; 2],
     viewport: Viewport2d,
@@ -262,7 +270,10 @@ impl PcbImportPage {
             selected_slice_idx: 0,
             selected_via: None,
             reveal_selection: false,
-            inspected_slice: None,
+            selected_part: None,
+            cut_fields: CutFields::default(),
+            via_view: 0,
+            field_kind: None,
             timeline_margins: timeline::DEFAULT_MARGINS,
             viewport: Viewport2d::default(),
             view_center: [0.0, 0.0],
@@ -358,7 +369,7 @@ impl PcbImportPage {
                 PageSubTab::Inspector => self.standalone_inspector_ui(ui),
                 PageSubTab::Fdtd3d => self.fdtd3d_tab_ui(ui, render_state),
                 PageSubTab::Impedance => self.impedance_tab_ui(ui),
-                PageSubTab::Slice2d => self.slice_inspector_ui(ui),
+                PageSubTab::Slice2d => self.field_view_ui(ui),
             }
         });
     }

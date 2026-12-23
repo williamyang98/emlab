@@ -1,19 +1,17 @@
-//! The Impedance and 2D Cross-Section tabs: a trace's impedance profile, its plots, and one of its cuts.
+//! The Impedance tab: what to calculate, and the sections of the trace that was calculated.
 
 use std::sync::Arc;
 
 use egui::Sense;
-use electrostatic_2d_ui::Workbench2dData;
 use visualiser_ui::ui::{self, CalculateAction, Tone, icons};
 
 use super::{
-    BOARD_MIN_WIDTH, InspectorLeftTab, PcbImportPage, count, draw::BoardColors, overlay::GapShape,
+    BOARD_MIN_WIDTH, InspectorLeftTab, PcbImportPage, count, draw::BoardColors, field_view::view_of, overlay::GapShape,
     timeline::{self, Stop},
 };
 use crate::{
     CrossSectionConfig, PcbBoard, SectionPart, SignalNets, TraceAnalysis,
     TraceProfileResults, TraceSection, reference::is_ground_name,
-    solve_slice_for_inspector,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,7 +29,7 @@ pub(super) struct ProfileInputs {
 }
 
 impl ProfileInputs {
-    fn signal_nets(&self) -> SignalNets<'_> {
+    pub(super) fn signal_nets(&self) -> SignalNets<'_> {
         match self.nets.as_slice() {
             [pos, neg] => SignalNets::Differential { pos, neg },
             nets => SignalNets::Single(nets.first().map_or("", String::as_str)),
@@ -68,19 +66,34 @@ impl SolvedProfile {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Picked {
     Slice(usize),
+    /// A via as a whole.
     Via(usize),
+    /// One of the parts of a via.
+    ViaPart(usize, usize),
 }
 
 impl PcbImportPage {
     /// What the timeline is at, and the panels are about. There has to be a result.
     pub(super) fn selected(&self) -> Picked {
-        self.selected_via.map_or(Picked::Slice(self.selected_slice_idx), Picked::Via)
+        match (self.selected_via, self.selected_part) {
+            (None, _) => Picked::Slice(self.selected_slice_idx),
+            (Some(via), None) => Picked::Via(via),
+            (Some(via), Some(part)) => Picked::ViaPart(via, part),
+        }
     }
 
     pub(super) fn select(&mut self, picked: Picked) {
         match picked {
             Picked::Slice(index) => self.select_slice(index),
             Picked::Via(index) => self.select_via(Some(index)),
+            Picked::ViaPart(via, part) => {
+                self.select_via(Some(via));
+                self.selected_part = Some(part);
+                let field = self.solved().and_then(|solved| solved.results.via_jumps[via].parts[part].field());
+                if let Some(field) = field {
+                    self.via_view = view_of(field);
+                }
+            }
         }
     }
 
@@ -166,38 +179,13 @@ impl PcbImportPage {
 
     pub(super) fn select_via(&mut self, via: Option<usize>) {
         self.selected_via = via;
+        self.selected_part = None;
         self.reveal_selection = true;
     }
 
     pub(super) fn select_slice(&mut self, index: usize) {
         self.select_via(None);
-        if index != self.selected_slice_idx {
-            self.selected_slice_idx = index;
-            self.inspected_slice = None;
-        }
-    }
-
-    fn ensure_inspected_slice(&mut self) {
-        let Some(solved) = self.solved() else {
-            return;
-        };
-        let idx = self.selected_slice_idx;
-        if self.inspected_slice.as_ref().is_some_and(|(i, _)| *i == idx) {
-            return;
-        }
-        let Some(s) = solved.results.samples.get(idx) else {
-            return;
-        };
-        if let Ok(insp) = solve_slice_for_inspector(
-            &solved.board,
-            s.pos,
-            s.cut_dir,
-            s.layer,
-            solved.inputs.signal_nets(),
-            &solved.inputs.config,
-        ) {
-            self.inspected_slice = Some((idx, insp));
-        }
+        self.selected_slice_idx = index;
     }
 
     pub(super) fn impedance_tab_ui(&mut self, ui: &mut egui::Ui) {
@@ -216,8 +204,8 @@ impl PcbImportPage {
             .show(ui, |ui| self.results_column_ui(ui));
         ui::main_area(ui, |ui| {
             ui::Split::bottom("pcb_impedance:plots")
-                .default_size(0.4 * ui.available_height())
-                .min_size(240.0)
+                .default_size(0.42 * ui.available_height())
+                .min_size(270.0)
                 .leave(220.0)
                 .show(ui, |ui| self.plots_ui(ui));
             ui::main_area(ui, |ui| self.board_canvas_ui(ui, true));
@@ -487,73 +475,6 @@ impl PcbImportPage {
         }
     }
 
-    pub(super) fn slice_inspector_ui(&mut self, ui: &mut egui::Ui) {
-        let n_slices = self.solved().map_or(0, |solved| solved.results.samples.len());
-        if n_slices == 0 {
-            ui.centered_and_justified(|ui| {
-                ui.weak("Run Calculate in Impedance (2D/2.5D) first, then select any slice to view its 2D electrostatic fields.");
-            });
-            return;
-        }
-        self.selected_slice_idx = self.selected_slice_idx.min(n_slices - 1);
-        self.ensure_inspected_slice();
-        let is_outdated = self.solved().is_some_and(|solved| self.is_outdated(solved));
-        let data = self.inspected_slice.as_ref().map(|(_, insp)| Workbench2dData {
-            scene: Some(&insp.scene),
-            discrete: &insp.discrete,
-            report: &insp.report,
-            solutions: &insp.solutions,
-        });
-        let solved = self.solved();
-        let sample = solved.and_then(|solved| {
-            let s = solved.results.samples.get(self.selected_slice_idx)?;
-            Some((s, solved.board.stackup.layers.get(s.layer).map_or("?", |l| l.name.as_str())))
-        });
-        let readout = sample.map_or_else(String::new, |(s, layer)| {
-            format!(
-                "s = {:.2} mm  |  {}  |  Z = {:.2} Ω  |  ε_eff = {:.2}",
-                s.distance_m * 1e3,
-                layer,
-                s.primary_z_ohms(),
-                s.eps_eff
-            )
-        });
-        let mut one_based = self.selected_slice_idx + 1;
-        let nets = solved.map_or_else(String::new, |solved| solved.results.net_names.join(" / "));
-        let title = format!("{nets} — Slice {one_based} of {n_slices}");
-        let problems: Vec<String> = self
-            .board
-            .import_problems
-            .iter()
-            .filter(|p| p.affects_results())
-            .map(|p| format!("{p}. {}", p.effect()))
-            .collect();
-        self.viewport.ui_with_header(ui, data, false, |ui| {
-            ui::title_bar(ui, &title, |ui| {
-                if is_outdated {
-                    ui::tone_chip(ui, Tone::Warn, "Outdated").on_hover_text(
-                        "The nets, settings or stackup have changed. Calculate the trace again.",
-                    );
-                }
-                if !problems.is_empty() {
-                    ui::tone_chip(ui, Tone::Warn, "Incomplete board")
-                        .on_hover_text(problems.join("\n"));
-                }
-                // The bar goes from right to left, which would put the number before the slider
-                let left_to_right = egui::Layout::left_to_right(egui::Align::Center);
-                ui.allocate_ui_with_layout(egui::vec2(150.0, 24.0), left_to_right, |ui| {
-                    ui.add(ui::slider(&mut one_based, 1..=n_slices)).on_hover_text(&readout);
-                });
-                // Too narrow for both: the title stays, and the readout is in the slider's help
-                if ui.available_width() > 420.0 {
-                    ui.weak(&readout);
-                }
-            });
-        });
-        if one_based != self.selected_slice_idx + 1 {
-            self.select_slice(one_based - 1);
-        }
-    }
 }
 
 /// What the impedance of a row in the list is.
