@@ -115,6 +115,8 @@ impl PathElement {
 /// The antipad of a via is its own discontinuity up to this radius (metres). A larger opening is one
 /// in the plane, which the cuts have to see.
 const MAX_VIA_ZONE_M: f64 = 1.0e-3;
+/// Ground vias further from a via's barrel than this don't count as its return vias (metres).
+pub(crate) const MAX_RETURN_VIA_DISTANCE_M: f64 = 2.5e-3;
 /// Closest that the via model lets the ground pour come (metres).
 const MIN_POUR_GAP_M: f64 = 0.05e-3;
 /// Halvings of a sample step to find where the cross-section changes: to 1/16 of the step.
@@ -750,7 +752,14 @@ impl TraceAnalysis {
             network: Box::new(results.network),
             length_m: step.length_m,
         });
-        for caveat in results.caveats {
+        let assumed = self.via_jumps.last().is_some_and(|via| via.return_vias.is_empty()).then(|| {
+            format!(
+                "A via has no ground via within {:.1} mm of it. One was assumed at that distance, so \
+                 its impedance is higher than shown.",
+                MAX_RETURN_VIA_DISTANCE_M * 1e3
+            )
+        });
+        for caveat in results.caveats.into_iter().chain(assumed) {
             if !self.caveats.contains(&caveat) {
                 self.caveats.push(caveat);
             }
@@ -844,7 +853,7 @@ impl ViaStep {
         let mut vias: Vec<(f64, [f64; 2])> = vias
             .into_iter()
             .map(|at| (to_barrel(at), at))
-            .filter(|&(d, _)| d >= antipad_radius_m + 0.05e-3 && d <= 2.5e-3)
+            .filter(|&(d, _)| d >= antipad_radius_m + 0.05e-3 && d <= MAX_RETURN_VIA_DISTANCE_M)
             .collect();
         vias.sort_by(|a, b| a.0.total_cmp(&b.0));
         vias
@@ -873,7 +882,8 @@ impl TraceAnalysis {
             let take = ret_count.min(6);
             return_vias[..take].iter().map(|(distance, _)| distance).sum::<f64>() / take as f64
         } else {
-            antipad_r + 0.35e-3
+            // The model needs one. No nearer one exists, so this is the best case.
+            MAX_RETURN_VIA_DISTANCE_M
         };
 
         let copper_rows: Vec<usize> = board
@@ -900,7 +910,7 @@ impl TraceAnalysis {
         let per_barrel_ret = if via_pitch_m.is_some() {
             (ret_count / 2).clamp(1, 4)
         } else {
-            ret_count.min(8)
+            ret_count.clamp(1, 8)
         };
         let ring_r = mean_ring_r.max(antipad_r + 0.25e-3);
         let pitch = via_pitch_m.unwrap_or(0.0);

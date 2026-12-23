@@ -5,9 +5,10 @@ along a trace. How that works is in [Trace Impedance](../design/trace_impedance)
 
 ## Impedance tab
 
-- **A via without return vias ends the analysis.** A single net whose via has no ground via nearby gives the error "the
-  return via count must be at least 1". Where: `per_barrel_ret` in `profile.rs`. Done when the rest of the trace still
-  has its profile, and the page says what was assumed for the via.
+- **A via on a board with one ground layer ends the analysis.** The via model needs return vias between two ground
+  layers, so a net that changes layers there gives the error "return vias must connect at least two ground layers".
+  Where: `via_config` in `profile.rs`, and `validate_return_vias` in `via_design`. Done when the rest of the trace still
+  has its profile, and the page says how the via was treated.
 
 ## Layout of the page
 

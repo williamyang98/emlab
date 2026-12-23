@@ -762,7 +762,11 @@ fn via_details_ui(ui: &mut egui::Ui, via: &ViaJumpResult) -> bool {
     if let Some(pitch_m) = via.via_pitch_m {
         detail_row(ui, "Pitch", format!("{:.2} mm", pitch_m * 1e3));
     }
-    detail_row(ui, "Return vias", via.return_via_count.to_string());
+    let return_vias = match via.return_via_count {
+        0 => format!("None within {:.1} mm", crate::profile::MAX_RETURN_VIA_DISTANCE_M * 1e3),
+        n => n.to_string(),
+    };
+    detail_row(ui, "Return vias", return_vias);
     ui.label("The impedance is that of its barrel, without the capacitance of its pads.");
     false
 }

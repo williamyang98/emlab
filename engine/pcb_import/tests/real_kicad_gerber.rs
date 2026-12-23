@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use ec_fdtd_3d::Mesher;
 use pcb_import::{
-    BadFiles, BoardCrop3d, CopperShape, CrossSectionConfig, analyze_trace_differential,
+    BadFiles, BoardCrop3d, CopperShape, CrossSectionConfig, DrillHole, PcbBoard,
+    TraceProfileResults, analyze_trace_differential,
     analyze_trace_single_ended, build_fdtd_scene,
     extract_trace_path, load_gerber_dir,
     triangulate::{polygon_signed_area, triangulate_ring},
@@ -210,4 +211,32 @@ fn profiles_each_net_of_the_pair_alone() {
     let [z_pos, z_neg] = results.each_ref().map(|res| res.via_jumps[0].core_z_ohms);
     assert_eq!(results[0].via_jumps[0].return_via_count % 2, 1);
     assert!((z_pos / z_neg - 1.0).abs() < 0.02, "they mirror each other: {z_pos} and {z_neg}");
+}
+
+/// Such a via counts as one with a return via that is just near enough, and the results say so.
+#[test]
+fn a_via_without_ground_vias_still_has_a_result() {
+    let real = PcbBoard::demo_4layer_differential();
+    let is_ground = |d: &DrillHole| !matches!(d.net.as_deref(), Some("USB_DP" | "USB_DN"));
+    let mut bare = real.clone();
+    bare.drills.retain(|d| !is_ground(d));
+    let mut far = bare.clone();
+    let mut ground = real.drills.iter().find(|d| is_ground(d)).unwrap().clone();
+    let signal = bare.drills.iter().find(|d| d.net.as_deref() == Some("USB_DP")).unwrap();
+    ground.center = [signal.center[0] + 2.49e-3, signal.center[1]];
+    far.drills.push(ground);
+
+    let cfg = CrossSectionConfig { sample_step_m: 2.0e-3, ..Default::default() };
+    let single = |board| analyze_trace_single_ended(board, "USB_DP", &cfg).unwrap();
+    let pair = |board| analyze_trace_differential(board, "USB_DP", "USB_DN", &cfg).unwrap();
+    let is_assumed = |res: &TraceProfileResults| res.caveats.iter().any(|c| c.contains("no ground via"));
+    for (real, bare) in [(single(&real), single(&bare)), (pair(&real), pair(&bare))] {
+        assert!(!is_assumed(&real) && is_assumed(&bare));
+        assert_eq!(bare.via_jumps[0].return_via_count, 0);
+        assert!(bare.via_jumps[0].core_z_ohms > real.via_jumps[0].core_z_ohms);
+    }
+    let [far, bare] = [single(&far), single(&bare)];
+    assert!(!is_assumed(&far));
+    let ratio = far.via_jumps[0].core_z_ohms / bare.via_jumps[0].core_z_ohms;
+    assert!((ratio - 1.0).abs() < 0.01, "{ratio}");
 }
