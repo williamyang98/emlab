@@ -520,14 +520,19 @@ pub enum RingAngles {
     /// Angles in degrees from `+X`, counter-clockwise, round the barrel (the `+` barrel of a
     /// pair): set by hand, or by dragging the vias in the 3D preview.
     Explicit(Vec<f64>),
+    /// Centres of all return vias relative to [`ViaConfig::via_centre`] (metres), as on an existing
+    /// board: at any distance, and for a pair not mirrored. The traces of the board may go other ways
+    /// than those here, so the vias only have to be clear of the barrels and of each other.
+    Placed(Vec<(f64, f64)>),
 }
 
 impl RingAngles {
-    /// Number of vias round each barrel.
+    /// Number of vias round each barrel, or of all that are [`Self::Placed`].
     pub fn count(&self) -> usize {
         match self {
             Self::Auto { count, .. } => *count,
             Self::Explicit(deg) => deg.len(),
+            Self::Placed(at) => at.len(),
         }
     }
 }
@@ -1224,6 +1229,10 @@ impl ViaConfig {
                 }
                 return Ok(deg.iter().map(|d| d.to_radians()).collect());
             }
+            RingAngles::Placed(at) => {
+                let ((vx, yc), (bx, by)) = (self.via_centre(), self.barrel_centres()[0]);
+                return Ok(at.iter().map(|(x, y)| (yc + y - by).atan2(vx + x - bx)).collect());
+            }
             &RingAngles::Auto { count } => count,
         };
         // Keyed by the trace widths in use too: a 2D solve landing changes them without
@@ -1351,15 +1360,21 @@ impl ViaConfig {
         let obstacles = self.ground_via_obstacles(&ring.via);
         let (vx, yc) = self.via_centre();
         let reach = ring.via.reach_m();
+        let is_placed = matches!(ring.angles, RingAngles::Placed(_));
+        let barrels = self.barrel_centres();
         let n_plus = if self.is_differential() { positions.len() / 2 } else { positions.len() };
         positions
             .iter()
             .enumerate()
             .map(|(i, &(dx, dy))| {
-                if self.is_differential() && (if i < n_plus { dy } else { -dy }) <= reach {
+                if is_placed {
+                    let to_barrel = |b: &(f64, f64)| (vx + dx - b.0).hypot(yc + dy - b.1);
+                    if barrels.iter().any(|b| to_barrel(b) <= self.barrel_radius_m + reach) {
+                        return Some("meets the signal via".to_owned());
+                    }
+                } else if self.is_differential() && (if i < n_plus { dy } else { -dy }) <= reach {
                     return Some("crosses to the other barrel's side of the pair".to_owned());
-                }
-                if let Some(why) = obstacles.conflict((vx + dx, yc + dy)) {
+                } else if let Some(why) = obstacles.conflict((vx + dx, yc + dy)) {
                     return Some(why);
                 }
                 positions
@@ -1379,6 +1394,12 @@ impl ViaConfig {
 
     fn try_return_via_positions_rel(&self) -> Result<Vec<(f64, f64)>, String> {
         let ring = &self.return_vias;
+        if let RingAngles::Placed(at) = &ring.angles {
+            if at.is_empty() || at.iter().any(|(x, y)| !(x.is_finite() && y.is_finite())) {
+                return Err("placed return vias must have finite positions, and be at least one".to_owned());
+            }
+            return Ok(at.clone());
+        }
         let angles = self.ring_angles(ring)?;
         let (vx, yc) = self.via_centre();
         let (bx, by) = self.barrel_centres()[0];
@@ -2443,7 +2464,7 @@ impl ViaConfig {
         }
         let (rods, rod_r) = self.core_return_vias_rel();
         let n = rods.len();
-        if n == 0 {
+        if n == 0 || matches!(self.return_vias.angles, RingAngles::Placed(_)) {
             return None;
         }
         let mut angles: Vec<f64> = rods.iter().map(|&(x, y)| y.atan2(x).rem_euclid(TAU)).collect();

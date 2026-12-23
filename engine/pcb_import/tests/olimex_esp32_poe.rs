@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use pcb_import::{
     BadFiles, CopperShape, CrossSectionConfig, PcbBoard, TracePath, TracePathItem, analyze_trace_differential,
-    extract_path_between, extract_trace_path, load_gerber_dir, net_pins,
+    analyze_trace_single_ended, extract_path_between, extract_trace_path, load_gerber_dir, net_pins,
 };
 use serde::Deserialize;
 
@@ -146,4 +146,27 @@ fn the_ends_can_be_chosen() {
     let ends = |i: usize| pair.coverage[i].ends.clone().map(Option::unwrap);
     assert_eq!([ends(0), ends(1)], [["U4.29", "LAN_CON1.1"], ["U4.28", "LAN_CON1.2"]]);
     assert!((22.0e-3..27.0e-3).contains(&pair.total_length_m), "{}", pair.total_length_m);
+}
+
+#[test]
+fn vias_beside_traces_and_ground_vias_have_a_result() {
+    let board = board();
+    let config = CrossSectionConfig { sample_step_m: 20.0e-3, ..Default::default() };
+    // The ground vias of these are close to each other, to a trace, or on one side only
+    std::thread::scope(|scope| {
+        for (net, return_vias) in [
+            ("/D+", vec![1]),
+            ("/GPI36\\U1RXD", vec![1, 0]),
+            ("/GPIO5\\SPI_CS", vec![0, 1, 2]),
+            ("/GPIO26\\EMAC_RXD1(RMII)", vec![1, 0]),
+        ] {
+            let (board, config) = (&board, &config);
+            scope.spawn(move || {
+                let res = analyze_trace_single_ended(board, net, config).unwrap_or_else(|e| panic!("{net}: {e}"));
+                let counts: Vec<usize> = res.via_jumps.iter().map(|via| via.return_via_count).collect();
+                assert_eq!(counts, return_vias, "{net}");
+                assert!(res.via_jumps.iter().all(|via| (60.0..200.0).contains(&via.core_z_ohms)), "{net}");
+            });
+        }
+    });
 }

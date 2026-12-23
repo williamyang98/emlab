@@ -24,12 +24,6 @@ What was decided:
   the caveat calls this board a "2-layer board without internal ground planes". Where: `StackupLayer::is_plane` and
   `build_caveats` in `via_25d`. Done when a via through In1 is solved with the plane there.
 
-## Vias
-
-- **A via with no room for its return vias ends the analysis.** `/TD-`, `CRS_DV` and seven other signals give "no
-  room on the ring for a return via". Where: `via_config` in `profile.rs` spreads them evenly on a ring. Done when these nets have a result,
-  with the return vias where they are on the board or a caveat.
-
 ## Branches and parts
 
 - **Branches as stubs.** Branches off the path are named in a caveat but left out of the cascade. Where:

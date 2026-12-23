@@ -122,6 +122,10 @@ impl PathElement {
 const MAX_VIA_ZONE_M: f64 = 1.0e-3;
 /// Ground vias further from a via's barrel than this don't count as its return vias (metres).
 pub(crate) const MAX_RETURN_VIA_DISTANCE_M: f64 = 2.5e-3;
+/// More return vias than this hardly change the result.
+const MAX_RETURN_VIAS_PER_BARREL: usize = 8;
+/// Size of a return via that is assumed (metres).
+const DEFAULT_RETURN_VIA_RADIUS_M: f64 = 0.15e-3;
 /// A path that goes further across pads and pours than this isn't just a trace (metres).
 const MAX_ACROSS_COPPER_M: f64 = 2.0e-3;
 /// Branches shorter than this in total are the ends of traces inside pads (metres).
@@ -766,7 +770,7 @@ impl TraceAnalysis {
         let via = &results.config.via;
         let jump = &step.jump;
         let return_vias = step.return_vias(&self.board, via.antipad_radius_m);
-        let return_vias: Vec<[f64; 2]> = return_vias.into_iter().map(|(_, at)| at).collect();
+        let return_vias: Vec<[f64; 2]> = return_vias.into_iter().map(|via| via.center).collect();
         self.via_jumps.push(ViaJumpResult {
             distance_m: step.distance_m,
             length_m: step.length_m,
@@ -896,21 +900,68 @@ impl ViaStep {
         [Some(&self.jump), self.partner.as_ref()].into_iter().flatten().map(|b| b.center).collect()
     }
 
-    /// The ground vias around it and their distances to the nearest barrel, closest first.
-    fn return_vias(&self, board: &PcbBoard, antipad_radius_m: f64) -> Vec<(f64, [f64; 2])> {
+    /// The ground vias around it that the model takes into account, closest first.
+    fn return_vias<'a>(&self, board: &'a PcbBoard, antipad_radius_m: f64) -> Vec<&'a DrillHole> {
         let barrels = self.barrels();
-        let to_barrel = |p: [f64; 2]| {
-            let distances = barrels.iter().map(|b| hypot2(p[0] - b[0], p[1] - b[1]));
+        let to_barrel = |via: &DrillHole| {
+            let distances = barrels.iter().map(|b| hypot2(via.center[0] - b[0], via.center[1] - b[1]));
             distances.fold(f64::INFINITY, f64::min)
         };
-        let vias = find_return_vias(board, self.center(), self.jump.drill.net.as_deref());
-        let mut vias: Vec<(f64, [f64; 2])> = vias
-            .into_iter()
-            .map(|at| (to_barrel(at), at))
-            .filter(|&(d, _)| d >= antipad_radius_m + 0.05e-3 && d <= MAX_RETURN_VIA_DISTANCE_M)
+        let near = antipad_radius_m + 0.05e-3..=MAX_RETURN_VIA_DISTANCE_M;
+        let mut vias: Vec<&DrillHole> = find_return_vias(board, self.center(), None)
+            .filter(|via| near.contains(&to_barrel(via)))
             .collect();
-        vias.sort_by(|a, b| a.0.total_cmp(&b.0));
+        vias.sort_by(|a, b| to_barrel(a).total_cmp(&to_barrel(b)));
+        vias.truncate(MAX_RETURN_VIAS_PER_BARREL * barrels.len());
         vias
+    }
+
+    /// The return vias of the model: `vias` where they are, relative to the via's centre and turned so
+    /// that a pair is along `y`. All have the mean of their sizes. Without any, one for each barrel is
+    /// assumed as far away as one still counts.
+    fn return_via_ring(&self, vias: &[&DrillHole], barrel_radius_m: f64) -> ReturnViaRing {
+        let (center, barrels) = (self.center(), self.barrels());
+        let half_pitch_m = 0.5 * self.pitch_m().unwrap_or(0.0);
+        let up = match barrels.as_slice() {
+            [p, _] if half_pitch_m > 0.0 => {
+                [(p[0] - center[0]) / half_pitch_m, (p[1] - center[1]) / half_pitch_m]
+            }
+            _ => [0.0, 1.0],
+        };
+        let mut placed: Vec<(f64, f64)> = vias
+            .iter()
+            .map(|via| {
+                let d = [via.center[0] - center[0], via.center[1] - center[1]];
+                (d[0] * up[1] - d[1] * up[0], d[0] * up[0] + d[1] * up[1])
+            })
+            .collect();
+        let mut via_radius_m = DEFAULT_RETURN_VIA_RADIUS_M;
+        if placed.is_empty() {
+            let y = half_pitch_m + MAX_RETURN_VIA_DISTANCE_M;
+            placed.push((0.0, y));
+            if barrels.len() > 1 {
+                placed.push((0.0, -y));
+            }
+        } else {
+            via_radius_m = vias.iter().map(|via| 0.5 * via.drill_diameter_m).sum::<f64>() / vias.len() as f64;
+        }
+        let to_barrel = |&(x, y): &(f64, f64)| hypot2(x, y.abs() - half_pitch_m);
+        let nearest_m = placed.iter().map(to_barrel).fold(f64::INFINITY, f64::min);
+        let furthest_m = placed.iter().map(to_barrel).fold(0.0, f64::max);
+        // A large hole beside small ones, or close to the signal
+        via_radius_m = via_radius_m.min(0.8 * (nearest_m - barrel_radius_m)).max(0.05e-3);
+        let mut apart: Vec<(f64, f64)> = Vec::new();
+        for at in placed {
+            if apart.iter().all(|q| hypot2(at.0 - q.0, at.1 - q.1) > 2.1 * via_radius_m) {
+                apart.push(at);
+            }
+        }
+        ReturnViaRing {
+            radius_m: furthest_m,
+            via: GroundViaSpec { radius_m: via_radius_m, shape: ViaShape::Round, span: ViaSpan::Through },
+            angles: RingAngles::Placed(apart),
+            mirror: false,
+        }
     }
 }
 
@@ -930,16 +981,6 @@ impl TraceAnalysis {
             antipads.last().copied().filter(|exit_r| (exit_r - antipad_r).abs() > 0.03e-3);
 
         let return_vias = step.return_vias(board, antipad_r);
-        let ret_count = return_vias.len();
-        let mean_ring_r = if ret_count > 0 {
-            // Use the closest ring of return vias (up to 6).
-            let take = ret_count.min(6);
-            return_vias[..take].iter().map(|(distance, _)| distance).sum::<f64>() / take as f64
-        } else {
-            // The model needs one. No nearer one exists, so this is the best case.
-            MAX_RETURN_VIA_DISTANCE_M
-        };
-
         let copper_rows: Vec<usize> = board
             .stackup
             .layers
@@ -961,14 +1002,9 @@ impl TraceAnalysis {
             (exit_cu, entry_cu)
         };
 
-        let per_barrel_ret = if via_pitch_m.is_some() {
-            (ret_count / 2).clamp(1, 4)
-        } else {
-            ret_count.clamp(1, 8)
-        };
-        let ring_r = mean_ring_r.max(antipad_r + 0.25e-3);
+        let ring = step.return_via_ring(&return_vias, barrel_r);
         let pitch = via_pitch_m.unwrap_or(0.0);
-        let board_width_m = (pitch + 2.0 * ring_r + 4.0e-3).max(8.0e-3);
+        let board_width_m = (pitch + 2.0 * ring.radius_m + 4.0e-3).max(8.0e-3);
         let mut via_cfg = ViaConfig {
             stackup: board.stackup.clone(),
             entry_layer: top_cu,
@@ -980,19 +1016,7 @@ impl TraceAnalysis {
             port_ohms: self.target_z0_ohms,
             f_max_hz: self.config.f_max_hz,
             board_width_m,
-            return_vias: ReturnViaRing {
-                radius_m: ring_r,
-                via: GroundViaSpec {
-                    radius_m: 0.15e-3,
-                    shape: ViaShape::Round,
-                    span: ViaSpan::Through,
-                },
-                angles: RingAngles::Auto {
-                    count: per_barrel_ret,
-                },
-                // An odd one would have to be on the trace
-                mirror: per_barrel_ret % 2 == 0,
-            },
+            return_vias: ring,
             topology: match via_pitch_m {
                 Some(pitch) => ViaTopology::Differential {
                     via_pitch_m: pitch.max(pad_d + 0.10e-3),
@@ -1268,6 +1292,40 @@ mod tests {
     }
 
     /// A blind via has no stub, and a backdrilled one a short one. Neither is like a through via.
+    #[test]
+    fn return_vias_are_modelled_where_they_are() {
+        let hole = |x: f64, y: f64, drill_diameter_m: f64| DrillHole {
+            center: [x * 1e-3, y * 1e-3],
+            drill_diameter_m,
+            ..PcbBoard::demo_4layer_single_ended().drills[0].clone()
+        };
+        let jump = |x: f64, y: f64| {
+            let drill = hole(x, y, 0.3e-3);
+            ViaJump { center: drill.center, drill, entry_layer: 0, exit_layer: 6, nearby_return_vias: Vec::new() }
+        };
+        let step = |jump, partner| {
+            ViaStep { jump, partner, distance_m: 0.0, length_m: 0.0, entry_width_m: None, exit_width_m: None }
+        };
+        let placed = |ring: &ReturnViaRing| match &ring.angles {
+            RingAngles::Placed(at) => at.iter().map(|(x, y)| [x * 1e3, y * 1e3]).collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        let near = |a: [f64; 2], b: [f64; 2]| hypot2(a[0] - b[0], a[1] - b[1]) < 1e-6;
+
+        // A pair along x on the board is along y in the model, with distances and sides kept
+        let pair = step(jump(1.0, 0.0), Some(jump(-1.0, 0.0)));
+        let (beside_p, off_axis) = (hole(2.0, 0.0, 0.3e-3), hole(-1.0, 1.5, 0.5e-3));
+        let ring = pair.return_via_ring(&[&beside_p, &off_axis], 0.15e-3);
+        let at = placed(&ring);
+        assert!(near(at[0], [0.0, 2.0]) && near(at[1], [-1.5, -1.0]), "{at:?}");
+        assert!((ring.via.radius_m - 0.2e-3).abs() < 1e-9, "the mean size");
+
+        let single = step(jump(1.0, 0.0), None);
+        assert!(near(placed(&single.return_via_ring(&[&beside_p], 0.15e-3))[0], [1.0, 0.0]));
+        let assumed = placed(&single.return_via_ring(&[], 0.15e-3));
+        assert!(near(assumed[0], [0.0, MAX_RETURN_VIA_DISTANCE_M * 1e3]) && assumed.len() == 1);
+    }
+
     #[test]
     fn vias_are_as_long_as_they_are_drilled() {
         let (through, through_res) = via_and_profile(board_with_a_stub());

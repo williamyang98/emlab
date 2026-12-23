@@ -218,7 +218,7 @@ impl PyReturnViaRing {
     fn angles_deg(&self) -> Option<Vec<f64>> {
         match &self.inner.angles {
             RingAngles::Explicit(deg) => Some(deg.clone()),
-            RingAngles::Auto { .. } => None,
+            RingAngles::Auto { .. } | RingAngles::Placed(_) => None,
         }
     }
 
@@ -231,6 +231,7 @@ impl PyReturnViaRing {
         let angles = match &self.inner.angles {
             RingAngles::Auto { count } => ("count", count.to_string()),
             RingAngles::Explicit(deg) => ("angles_deg", format!("{deg:?}")),
+            RingAngles::Placed(at) => ("placed", format!("{at:?}")),
         };
         class_repr(
             "ReturnViaRing",

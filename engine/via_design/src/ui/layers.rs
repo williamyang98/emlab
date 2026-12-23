@@ -494,7 +494,7 @@ pub fn return_vias_ui(ui: &mut egui::Ui, config: &mut ViaConfig) -> bool {
     let snapshot = config.clone();
     let ring = &mut config.return_vias;
 
-    let mut manual = matches!(ring.angles, RingAngles::Explicit(_));
+    let mut manual = !matches!(ring.angles, RingAngles::Auto { .. });
     ui::setting_row(
         ui,
         "Placement",
@@ -517,9 +517,9 @@ pub fn return_vias_ui(ui: &mut egui::Ui, config: &mut ViaConfig) -> bool {
             ring.angles = RingAngles::Explicit(placed.clone().unwrap_or_else(|_| vec![90.0, 270.0]));
             changed = true;
         }
-        (false, RingAngles::Explicit(deg)) => {
+        (false, RingAngles::Explicit(_) | RingAngles::Placed(_)) => {
             ring.angles = RingAngles::Auto {
-                count: deg.len().max(1),
+                count: ring.angles.count().max(1),
             };
             changed = true;
         }
@@ -537,6 +537,9 @@ pub fn return_vias_ui(ui: &mut egui::Ui, config: &mut ViaConfig) -> bool {
                     r
                 },
             );
+        }
+        RingAngles::Placed(_) => {
+            ui.label(egui::RichText::new("The vias are where they are on the board.").weak());
         }
         RingAngles::Explicit(_) => {
             ui.label(

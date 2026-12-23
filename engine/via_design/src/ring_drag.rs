@@ -77,7 +77,7 @@ mod tests {
     fn angles(config: &ViaConfig) -> Vec<f64> {
         match &config.return_vias.angles {
             RingAngles::Explicit(deg) => deg.clone(),
-            RingAngles::Auto { .. } => panic!("still auto"),
+            other => panic!("{other:?}"),
         }
     }
 

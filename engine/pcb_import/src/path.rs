@@ -390,7 +390,7 @@ fn path_between(
         };
         items.extend(current_span.take().map(TracePathItem::Span));
         let drill = board.drills[drill_idx].clone();
-        let nearby_return_vias = find_return_vias(board, drill.center, Some(net));
+        let nearby_return_vias = find_return_vias(board, drill.center, Some(net)).map(|d| d.center).collect();
         items.push(TracePathItem::ViaJump(ViaJump {
             center: drill.center,
             drill,
@@ -404,31 +404,19 @@ fn path_between(
     Ok(TracePath { net: net.to_owned(), items, total_planar_length_m, coverage })
 }
 
-/// Finds all nearby ground/return plated drills within [`RETURN_VIA_SEARCH_RADIUS_M`] of `center`.
-pub(crate) fn find_return_vias(
-    board: &PcbBoard,
+/// The plated ground holes within [`RETURN_VIA_SEARCH_RADIUS_M`] of `center`.
+pub(crate) fn find_return_vias<'a>(
+    board: &'a PcbBoard,
     center: [f64; 2],
-    exclude_net: Option<&str>,
-) -> Vec<[f64; 2]> {
-    let mut out = Vec::new();
-    for d in &board.drills {
-        if !d.plated {
-            continue;
-        }
-        if let Some(ex) = exclude_net
-            && d.net.as_deref() == Some(ex)
-        {
-            continue;
-        }
-        let dist = hypot2(d.center[0] - center[0], d.center[1] - center[1]);
-        if dist < 1e-4 || dist > RETURN_VIA_SEARCH_RADIUS_M {
-            continue;
-        }
-        if is_ground_like_net(d.net.as_deref(), FeatureRole::Unknown) {
-            out.push(d.center);
-        }
-    }
-    out
+    exclude_net: Option<&'a str>,
+) -> impl Iterator<Item = &'a DrillHole> {
+    board.drills.iter().filter(move |d| {
+        let apart = hypot2(d.center[0] - center[0], d.center[1] - center[1]);
+        d.plated
+            && !(exclude_net.is_some() && d.net.as_deref() == exclude_net)
+            && (1e-4..=RETURN_VIA_SEARCH_RADIUS_M).contains(&apart)
+            && is_ground_like_net(d.net.as_deref(), FeatureRole::Unknown)
+    })
 }
 
 fn ports_for_net(board: &PcbBoard, net: &str) -> (Option<Place>, Option<Place>) {

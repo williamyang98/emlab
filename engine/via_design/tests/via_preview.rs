@@ -164,6 +164,25 @@ fn a_return_via_on_the_trace_still_draws_flagged() {
 }
 
 #[test]
+fn placed_return_vias_stay_where_they_are() {
+    let mut cfg = ViaConfig::coax_4layer_default();
+    let on_the_trace = (1.0e-3, 0.0);
+    cfg.return_vias.angles = RingAngles::Placed(vec![on_the_trace]);
+    cfg.validate().unwrap();
+    assert_eq!(cfg.return_via_positions_rel(), [on_the_trace]);
+
+    // One return via makes two parallel wires, which have an exact formula
+    let (a, b, d) = (cfg.barrel_radius_m, cfg.return_vias.via.radius_m, on_the_trace.0);
+    let exact = 59.96 / f64::from(cfg.core_er()).sqrt() * ((d * d - a * a - b * b) / (2.0 * a * b)).acosh();
+    let solved = cfg.coax_z0_2d().unwrap().unwrap();
+    assert!((solved / exact - 1.0).abs() < 0.01, "{solved:.2} {exact:.2}");
+
+    let inside_the_barrel = (0.5 * a, 0.0);
+    cfg.return_vias.angles = RingAngles::Placed(vec![on_the_trace, inside_the_barrel]);
+    assert!(cfg.validate().unwrap_err().contains("meets the signal via"));
+}
+
+#[test]
 fn dimensions_measure_the_design_in_real_lengths() {
     use via_design::{Axis, Dimension, Measure};
     let find = |p: &ViaPreview, d: Dimension| p.dimensions.iter().find(|x| x.dimension == d).cloned();
