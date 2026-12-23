@@ -10,6 +10,7 @@ mod draw;
 mod fdtd;
 mod impedance;
 mod inspector;
+mod labels;
 mod layers;
 mod load;
 mod overlay;
@@ -86,6 +87,7 @@ pub struct PcbImportPage {
     show_npth_drills: bool,
     show_outline: bool,
     show_pad_labels: bool,
+    show_impedance_labels: bool,
     fill_pours: bool,
     flip_bottom: bool,
 
@@ -193,6 +195,7 @@ impl PcbImportPage {
             show_npth_drills: true,
             show_outline: true,
             show_pad_labels: true,
+            show_impedance_labels: true,
             fill_pours: true,
             flip_bottom: false,
             highlighted_net: None,

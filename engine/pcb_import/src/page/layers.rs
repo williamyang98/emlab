@@ -3,7 +3,7 @@
 use egui::{Sense, Vec2};
 use visualiser_ui::ui::{self, Tone};
 
-use super::{PcbImportPage, draw::layer_color};
+use super::{PageSubTab, PcbImportPage, draw::layer_color};
 use crate::{FeatureRole, MissingPart, Polarity};
 
 impl PcbImportPage {
@@ -97,6 +97,10 @@ impl PcbImportPage {
             self.preview3d.invalidate();
         }
         ui::checkbox(ui, &mut self.show_pad_labels, "Component Pad Labels (J1:2)");
+        if self.sub_tab == PageSubTab::Impedance {
+            ui::checkbox(ui, &mut self.show_impedance_labels, "Impedance Labels")
+                .on_hover_text("One for each section, where there is room. Zoom in for more.");
+        }
         ui::checkbox(ui, &mut self.flip_bottom, "Flip View (Bottom Side)");
 
         if let Some((bmin, bmax)) = self.board.bounds_m() {

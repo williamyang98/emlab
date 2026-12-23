@@ -74,6 +74,17 @@ fn via_parts(board: &PcbBoard, via: &ViaJumpResult) -> Vec<ViaPart> {
     parts
 }
 
+/// The heights that `via` connects its traces between.
+pub(super) fn via_z_m(board: &PcbBoard, via: &ViaJumpResult) -> [f64; 2] {
+    via_parts(board, via)[0].z
+}
+
+/// The height that a trace on stackup row `layer` is drawn at.
+pub(super) fn trace_z_m(solved: &SolvedProfile, layer: usize) -> f64 {
+    let spans = solved.board.stackup.z_spans_from_bottom();
+    spans.get(layer).map_or(0.0, |(low, high)| 0.5 * (low + high))
+}
+
 /// Whether `pos` is inside the convex outline around `points`: seen from there, they are on all sides.
 fn is_among(points: &[Pos2], pos: Pos2) -> bool {
     let mut angles: Vec<f32> = points.iter().map(|&p| (p - pos).angle()).collect();
@@ -119,6 +130,7 @@ impl PcbImportPage {
         }
         self.draw_sections(painter, colors, view, solved);
         self.draw_selected_cut(painter, colors, view, solved);
+        self.draw_impedance_labels(painter, colors, view, painter.clip_rect().shrink(4.0));
     }
 
     fn draw_via(
@@ -167,12 +179,6 @@ impl PcbImportPage {
         }
     }
 
-    /// The height that a trace on stackup row `layer` is drawn at.
-    fn trace_z_m(solved: &SolvedProfile, layer: usize) -> f64 {
-        let spans = solved.board.stackup.z_spans_from_bottom();
-        spans.get(layer).map_or(0.0, |(low, high)| 0.5 * (low + high))
-    }
-
     /// The path in the colour of its impedance, with a dot at each cross-section.
     fn draw_sections(
         &self,
@@ -187,7 +193,7 @@ impl PcbImportPage {
             colors.impedance(z, res.target_z0_ohms, 0.01 * self.tolerance_pct)
         };
         let project = |i: usize, p: [f64; 2]| {
-            (view.project)([p[0], p[1], Self::trace_z_m(solved, res.samples[i].layer)])
+            (view.project)([p[0], p[1], trace_z_m(solved, res.samples[i].layer)])
         };
         for (i, pair) in res.samples.windows(2).enumerate() {
             let (a, b) = (&pair[0], &pair[1]);
@@ -256,7 +262,7 @@ impl PcbImportPage {
         let samples = solved.results.samples.iter().enumerate();
         let nearest = samples
             .filter_map(|(i, s)| {
-                let at = (view.project)([s.pos[0], s.pos[1], Self::trace_z_m(solved, s.layer)])?;
+                let at = (view.project)([s.pos[0], s.pos[1], trace_z_m(solved, s.layer)])?;
                 Some((i, at.distance(pos)))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1));

@@ -191,21 +191,6 @@ impl PcbImportPage {
 
             // Projected 3D pad labels (`J1:2`, `J2:3`, ...) & floating hover tag
             let painter = ui.painter_at(frame.rect);
-            if show_solver_overlay {
-                let view = BoardView {
-                    project: &|[x, y, z]| frame.project_unclipped(x, y, z),
-                    pixels_per_m: 1.0 / frame.meters_per_pixel,
-                    is_3d: true,
-                };
-                self.draw_profile(&painter, &colors, &view);
-                if !frame.triad_hovered
-                    && frame.response.clicked()
-                    && let Some(pos) = frame.response.interact_pointer_pos()
-                    && let Some(picked) = self.pick_on_profile(&view, pos)
-                {
-                    self.select(picked);
-                }
-            }
             let z_spans = self.board.stackup.z_spans_from_bottom();
             if self.show_pad_labels {
                 for (l_idx, layer) in self.board.layers.iter().enumerate() {
@@ -232,6 +217,21 @@ impl PcbImportPage {
                             }
                         }
                     }
+                }
+            }
+            if show_solver_overlay {
+                let view = BoardView {
+                    project: &|[x, y, z]| frame.project_unclipped(x, y, z),
+                    pixels_per_m: 1.0 / frame.meters_per_pixel,
+                    is_3d: true,
+                };
+                self.draw_profile(&painter, &colors, &view);
+                if !frame.triad_hovered
+                    && frame.response.clicked()
+                    && let Some(pos) = frame.response.interact_pointer_pos()
+                    && let Some(picked) = self.pick_on_profile(&view, pos)
+                {
+                    self.select(picked);
                 }
             }
             if let Some(hpos) = frame.response.hover_pos()

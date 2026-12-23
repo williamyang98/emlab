@@ -5,14 +5,9 @@ along a trace. How that works is in [Trace Impedance](../design/trace_impedance)
 
 ## Impedance tab
 
-In this order, each in its own commit:
-
-1. **Impedance labels on the board.** One per section. Labels that don't fit are hidden until there is room, except the
-   selected section's and the worst one's. Where: `draw_sections` in `page/overlay.rs`. Done in 2D and 3D,
-   with a switch in the display panel.
-2. **Keep the results of several nets.** So that traces can be compared, and coloured together on the board. Where:
-   `PcbImportPage::solved` holds one. Done when a list of calculated nets and pairs switches between them, and an edit
-   of the stackup marks all of them as outdated.
+- **Keep the results of several nets.** So that traces can be compared, and coloured together on the board. Where:
+  `PcbImportPage::solved` holds one. Done when a list of calculated nets and pairs switches between them, and an edit
+  of the stackup marks all of them as outdated.
 
 ## Layout of the page
 

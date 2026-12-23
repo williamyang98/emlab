@@ -13,6 +13,8 @@ pub(super) struct BoardColors {
     pub(super) canvas: Color32,
     /// Behind labels.
     pub(super) plate: Color32,
+    /// Behind labels that have to cover what is below them.
+    pub(super) label: Color32,
     pub(super) text: Color32,
     pub(super) text_muted: Color32,
     pub(super) substrate: Color32,
@@ -48,6 +50,7 @@ impl BoardColors {
         Self {
             canvas,
             plate: vp.plate,
+            label: vp.plate.to_opaque(),
             text: vp.text,
             text_muted: vp.text_muted,
             substrate: canvas.lerp_to_gamma(rgb([r, g, b]), 0.15),
