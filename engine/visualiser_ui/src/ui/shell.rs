@@ -18,6 +18,8 @@ use crate::{
 /// `status` allows. While there is nothing valid to run, `cannot_start` says why, and Start and
 /// Step are greyed out.
 ///
+/// `is_narrow` shows the buttons as icons, and leaves out the steps per frame if they have no room.
+///
 /// Pause always means a run that Start picks up again. A button that ends one for good says
 /// Cancel (see [`calculate_button`]).
 pub fn playback_bar(
@@ -25,31 +27,47 @@ pub fn playback_bar(
     status: &SourceStatus,
     cannot_start: Option<&str>,
     steps_per_frame: &mut usize,
+    is_narrow: bool,
     actions: &mut Actions,
 ) {
+    // The icon alone if there is no room for its name
+    let text = |icon, name| icon_text(icon, if is_narrow { "" } else { name });
+    let with_name = |response: egui::Response, name: &str, help: &str| {
+        if is_narrow {
+            let is_enabled = response.enabled();
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, is_enabled, name)
+            });
+            response.on_hover_text(format!("{name}: {help}"))
+        } else {
+            response.on_hover_text(help)
+        }
+    };
     if !status.can_step && !status.can_reset {
         return;
     }
     toolbar_group(ui, |ui| {
         if status.can_step {
             if status.is_running {
-                let pause = tone_button(ui, Tone::Warn, icon_text(icons::ICON_PAUSE, "Pause"));
-                if pause.on_hover_text("Hold the run here. Start carries on with it.").clicked() {
+                let pause = tone_button(ui, Tone::Warn, text(icons::ICON_PAUSE, "Pause"));
+                let help = "Hold the run here. Start carries on with it.";
+                if with_name(pause, "Pause", help).clicked() {
                     actions.push(Action::SetRunning(false));
                 }
             }
             ui.add_enabled_ui(status.is_running || cannot_start.is_none(), |ui| {
                 let why = cannot_start.unwrap_or_default();
-                if !status.is_running
-                    && tone_button(ui, Tone::Pass, icon_text(icons::ICON_PLAY_ARROW, "Start"))
+                if !status.is_running {
+                    let start = tone_button(ui, Tone::Pass, text(icons::ICON_PLAY_ARROW, "Start"));
+                    if with_name(start, "Start", "Run the simulation, or carry on with it")
                         .on_disabled_hover_text(why)
                         .clicked()
-                {
-                    actions.push(Action::SetRunning(true));
+                    {
+                        actions.push(Action::SetRunning(true));
+                    }
                 }
-                if ui
-                    .button(icon_text(icons::ICON_SKIP_NEXT, "Step"))
-                    .on_hover_text("Advance one simulation step")
+                let step = ui.button(text(icons::ICON_SKIP_NEXT, "Step"));
+                if with_name(step, "Step", "Advance one simulation step")
                     .on_disabled_hover_text(why)
                     .clicked()
                 {
@@ -57,20 +75,23 @@ pub fn playback_bar(
                 }
             });
         }
-        if status.can_reset
-            && ui
-                .button(icon_text(icons::ICON_RESTART_ALT, "Reset"))
-                .on_hover_text("Back to step 0")
-                .clicked()
-        {
-            actions.push(Action::Reset);
+        if status.can_reset {
+            let reset = ui.button(text(icons::ICON_RESTART_ALT, "Reset"));
+            if with_name(reset, "Reset", "Back to step 0").clicked() {
+                actions.push(Action::Reset);
+            }
         }
     });
     if status.can_step {
-        let label = ui.label("Steps/frame");
-        ui.add(egui::DragValue::new(steps_per_frame).range(1..=256))
-            .labelled_by(label.id)
-            .on_hover_text("Simulation steps run per drawn frame");
+        if is_narrow && ui.available_width() < 60.0 {
+            return;
+        }
+        let label = (!is_narrow).then(|| ui.label("Steps/frame").id);
+        let mut steps = ui.add(egui::DragValue::new(steps_per_frame).range(1..=256));
+        if let Some(id) = label {
+            steps = steps.labelled_by(id);
+        }
+        steps.on_hover_text("Steps/frame: simulation steps run per drawn frame");
     }
 }
 
@@ -109,13 +130,22 @@ pub fn cancel_button(ui: &mut Ui, label: &str) -> egui::Response {
 }
 
 /// The run's progress in what is left of the row, up to a comfortable width.
-pub fn run_progress_bar(ui: &mut Ui, progress: &RunProgress) -> egui::Response {
-    let width = ui.available_width().clamp(120.0, 340.0);
-    ui.add(
-        progress_bar(progress.fraction.unwrap_or(0.0))
-            .desired_width(width)
-            .text(progress.text.as_str()),
-    )
+///
+/// A narrow bar has none if there is no room for it.
+pub fn run_progress_bar(
+    ui: &mut Ui,
+    progress: &RunProgress,
+    is_narrow: bool,
+) -> Option<egui::Response> {
+    let available = ui.available_width();
+    if is_narrow && available < 80.0 {
+        return None;
+    }
+    let width = if is_narrow { available.min(340.0) } else { available.clamp(120.0, 340.0) };
+    let bar = progress_bar(progress.fraction.unwrap_or(0.0))
+        .desired_width(width)
+        .text(progress.text.as_str());
+    Some(ui.add(bar))
 }
 
 /// An Iso ⇄ Axis toggle, then one button per axis. `current` is the view the camera is on

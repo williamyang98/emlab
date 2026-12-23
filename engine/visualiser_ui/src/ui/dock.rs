@@ -52,6 +52,8 @@ impl ViewId {
 }
 
 /// A full-window view a page adds to the menu bar, before the workspace.
+///
+/// The bar shows it as one tab, or as its centre tabs if it has no side docks (see [`is_all_center`]).
 #[derive(Clone, Debug)]
 pub struct ViewSpec {
     pub id: ViewId,
@@ -148,6 +150,12 @@ impl TabSpec {
     }
 }
 
+/// Whether the view with these `tabs` is all main area. The view bar then has its tabs in place of the
+/// view's own, so that they need no strip below it.
+pub fn is_all_center(tabs: &[TabSpec]) -> bool {
+    !tabs.is_empty() && tabs.iter().all(|t| t.dock == Dock::Center)
+}
+
 /// Titles of the tabs in `dock`, joined, or `None` when it has none.
 pub fn dock_label(tabs: &[TabSpec], dock: Dock) -> Option<String> {
     let titles: Vec<&str> = tabs
@@ -220,7 +228,8 @@ impl DockLayout {
 
     /// Draws `dock` as a resizable panel holding its `tabs`: a tab bar with a hide button, then
     /// `body` for the active tab. Draws nothing when the dock is closed or empty. [`Dock::Center`]
-    /// draws its tab bar and body straight into `ui`, with no panel and no hide button. `ui` should have
+    /// draws its tab bar and body straight into `ui`, with no panel and no hide button, and without the tab
+    /// bar when the view bar has its tabs (see [`is_all_center`]). `ui` should have
     /// no padding: a body without panels gets its own.
     ///
     /// Only a clicked tab becomes the dock's selection: falling back to the first tab while the
@@ -243,26 +252,28 @@ impl DockLayout {
         let contents = |ui: &mut egui::Ui| {
             let (mut clicked, mut hide) = (None, false);
             let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 0.0);
-            tab_row_sides(
-                ui,
-                |ui| {
-                    ui.add_space(f32::from(AREA_PADDING));
-                    for spec in tabs.iter().filter(|t| t.dock == dock) {
-                        if tab(ui, active == spec.id, &spec.title).clicked() {
-                            clicked = Some(spec.id);
-                        }
-                    }
-                },
-                |ui| {
-                    if dock != Dock::Center {
+            if !is_all_center(tabs) {
+                tab_row_sides(
+                    ui,
+                    |ui| {
                         ui.add_space(f32::from(AREA_PADDING));
-                        hide = ui
-                            .add(egui::Button::new(icons::ICON_CLOSE).frame(false))
-                            .on_hover_text("Hide panel (reopen it from the Panels menu)")
-                            .clicked();
-                    }
-                },
-            );
+                        for spec in tabs.iter().filter(|t| t.dock == dock) {
+                            if tab(ui, active == spec.id, &spec.title).clicked() {
+                                clicked = Some(spec.id);
+                            }
+                        }
+                    },
+                    |ui| {
+                        if dock != Dock::Center {
+                            ui.add_space(f32::from(AREA_PADDING));
+                            hide = ui
+                                .add(egui::Button::new(icons::ICON_CLOSE).frame(false))
+                                .on_hover_text("Hide panel (reopen it from the Panels menu)")
+                                .clicked();
+                        }
+                    },
+                );
+            }
             ui.spacing_mut().item_spacing.y = spacing;
             let shown = clicked.unwrap_or(active);
             if tabs.iter().any(|t| t.id == shown && t.has_panels) {
@@ -373,6 +384,14 @@ mod tests {
         let tabs = tabs();
         assert_eq!(dock_label(&tabs, Dock::Left).as_deref(), Some("A · B"));
         assert_eq!(dock_label(&tabs, Dock::Right), None);
+    }
+
+    #[test]
+    fn only_a_view_without_side_docks_is_all_center() {
+        let center = [TabSpec::new(A, "A", Dock::Center), TabSpec::new(B, "B", Dock::Center)];
+        assert!(is_all_center(&center));
+        assert!(!is_all_center(&[]));
+        assert!(!is_all_center(&[center[0].clone(), TabSpec::new(C, "C", Dock::Left)]));
     }
 
     #[test]

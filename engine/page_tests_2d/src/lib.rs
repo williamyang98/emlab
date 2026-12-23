@@ -12,7 +12,7 @@ use electrostatic_2d_ui::{
 };
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
-    ui::{self, MaterialIcon, MetricRow, Tone, icons},
+    ui::{self, MetricRow, Tone, ViewTab, icons},
 };
 
 struct InFlight {
@@ -214,13 +214,13 @@ impl Tests2dDriver {
 }
 
 impl Page2d for Tests2dDriver {
-    fn page_title(&self) -> &'static str {
-        "Scenarios"
+    type Tab = ();
+
+    fn tabs(&self) -> Vec<ViewTab<()>> {
+        vec![ViewTab::new((), "Scenarios").icon(icons::ICON_SCIENCE)]
     }
 
-    fn page_icon(&self) -> MaterialIcon {
-        icons::ICON_SCIENCE
-    }
+    fn tab(&self) {}
 
     fn poll(&mut self, ctx: &egui::Context) {
         let finished = if let Some(in_flight) = self.in_flight.as_mut() {

@@ -17,7 +17,6 @@ mem_track = { path = "../mem_track" }
 page_tests_2d = { path = "../page_tests_2d" }
 page_tests_3d = { path = "../page_tests_3d" }
 pcb_import = { path = "../pcb_import", features = ["ui"] }
-pcb_stackup = { path = "../pcb_stackup", features = ["ui"] }
 phased_array_3d = { path = "../phased_array_3d", features = ["ui"] }
 scope = { path = "../scope" }
 transmission_line_2d = { path = "../transmission_line_2d", features = ["ui"] }

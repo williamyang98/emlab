@@ -34,17 +34,12 @@ use crate::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TopView {
-    Designer,
-    Workbench,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PageSubTab {
+enum PageView {
     Calculator,
     Optimiser,
     Search,
     Measurements,
+    Workbench,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,8 +64,7 @@ impl PlotKind {
 
 /// Interactive 2.5D Via Designer page hosted by `WorkbenchApp`.
 pub struct Via25dPage {
-    view: TopView,
-    sub_tab: PageSubTab,
+    view: PageView,
     draft_config: Via25dConfig,
     active_config: Via25dConfig,
     runner: Option<RunningSolve2d<Via25dResults>>,
@@ -127,8 +121,7 @@ impl Via25dPage {
         let search = SearchPanel::new(&config);
         let opt_enabled_params = Via25dOptimiseSpec::body_params(&config.via);
         Self {
-            view: TopView::Designer,
-            sub_tab: PageSubTab::Calculator,
+            view: PageView::Calculator,
             active_config: config.clone(),
             draft_config: config,
             runner: None,
@@ -423,12 +416,20 @@ impl Via25dPage {
         self.poll(ui.ctx());
         let is_running = self.is_running();
 
+        let opt_title = match &self.opt_runner {
+            Some(opt) if !opt.points().is_empty() => format!("Optimiser ({})", opt.points().len()),
+            _ => "Optimiser".to_owned(),
+        };
         let tabs = [
-            ViewTab::new(TopView::Designer, icons::ICON_LAYERS, "Via 2.5D"),
-            ViewTab::workbench(TopView::Workbench),
+            ViewTab::new(PageView::Calculator, "Calculator"),
+            ViewTab::new(PageView::Optimiser, opt_title),
+            ViewTab::new(PageView::Search, self.search.tab_title()),
+            ViewTab::new(PageView::Measurements, "Measurements"),
+            ViewTab::workbench(PageView::Workbench),
         ];
         let picked = ViewBar::new("via_25d_view_bar", &tabs)
-            .show(ui, self.view, &self.profiler, |ui| {
+            .pcb_palette(true)
+            .show(ui, self.view, &self.profiler, |ui, _| {
                 if is_running {
                     ui.add_space(10.0);
                     ui.spinner();
@@ -444,36 +445,15 @@ impl Via25dPage {
             return;
         }
 
-        match self.view {
-            TopView::Designer => self.designer_ui(ui),
-            TopView::Workbench => self.workbench_ui(ui, is_running),
+        if self.view == PageView::Workbench {
+            self.workbench_ui(ui, is_running);
+            return;
         }
-    }
-
-    fn designer_ui(&mut self, ui: &mut egui::Ui) {
-        let search_title = self.search.tab_title();
-        let opt_title = match &self.opt_runner {
-            Some(opt) if !opt.points().is_empty() => format!("Optimiser ({})", opt.points().len()),
-            _ => "Optimiser".to_owned(),
-        };
-        ui::main_area(ui, |ui| {
-            sub_tab_bar(
-                ui,
-                &mut self.sub_tab,
-                &[
-                    (PageSubTab::Calculator, "Calculator"),
-                    (PageSubTab::Optimiser, opt_title.as_str()),
-                    (PageSubTab::Search, search_title.as_str()),
-                    (PageSubTab::Measurements, "Measurements"),
-                ],
-            );
-
-            match self.sub_tab {
-                PageSubTab::Calculator => self.calculator_ui(ui),
-                PageSubTab::Optimiser => self.optimiser_ui(ui),
-                PageSubTab::Search => self.search_tab_ui(ui),
-                PageSubTab::Measurements => self.measurements_ui(ui),
-            }
+        ui::main_area(ui, |ui| match self.view {
+            PageView::Calculator | PageView::Workbench => self.calculator_ui(ui),
+            PageView::Optimiser => self.optimiser_ui(ui),
+            PageView::Search => self.search_tab_ui(ui),
+            PageView::Measurements => self.measurements_ui(ui),
         });
     }
 
@@ -634,7 +614,7 @@ impl Via25dPage {
         if let Some(tdr) = preview_tdr
             && tdr_preview_panel(ui, "via_25d:preview", &tdr, self.draft_config.via.port_ohms)
         {
-            self.sub_tab = PageSubTab::Measurements;
+            self.view = PageView::Measurements;
         }
     }
 
@@ -818,7 +798,7 @@ impl Via25dPage {
                     )
                     .clicked()
                 {
-                    self.sub_tab = PageSubTab::Optimiser;
+                    self.view = PageView::Optimiser;
                 }
             });
         });
@@ -952,7 +932,7 @@ impl Via25dPage {
                     self.draft_config = pt.config.clone();
                     self.active_config = pt.config;
                     self.results = Some(pt.results);
-                    self.sub_tab = PageSubTab::Calculator;
+                    self.view = PageView::Calculator;
                 }
             }
         }

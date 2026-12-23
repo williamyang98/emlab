@@ -145,6 +145,11 @@ pub trait WorkbenchPage: SimSource {
         Vec::new()
     }
 
+    /// Whether the page draws the layers of a board, so that the view bar offers their colours.
+    fn has_pcb_layers(&self) -> bool {
+        false
+    }
+
     /// Page menus, shown before the shell's "Panels" menu.
     fn menu_ui(&mut self, _ui: &mut egui::Ui, _actions: &mut Actions) {}
 }

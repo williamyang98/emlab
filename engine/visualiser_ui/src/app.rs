@@ -10,7 +10,7 @@ use crate::{
     scene_viewport::SceneViewport,
     ui::{
         self, Action, Actions, Dock, DockLayout, StyleGallery, TabId, TabSpec, Tone, ViewBar,
-        ViewId, ViewTab, dock_label,
+        ViewId, ViewTab, dock_label, is_all_center,
     },
 };
 
@@ -20,7 +20,7 @@ pub const GALLERY_SHORTCUT: egui::KeyboardShortcut = egui::KeyboardShortcut::new
     egui::Key::G,
 );
 
-/// Platform-agnostic EC-FDTD workbench shell: standardised `[<Page View>, Workbench, Profiler]`
+/// Platform-agnostic EC-FDTD workbench shell: standardised `[<Page Tabs>, Workbench, Profiler]`
 /// tabs, with docks of tabs around the 3D scene in `Workbench` and page-specific tabs (plots,
 /// tables, metrics, descriptions, controls) in the page's own view.
 ///
@@ -436,10 +436,11 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
 
     /// The end of the menu row, the same in every view and over the profiler: the run controls,
     /// then the progress of whatever is running, with the simulation's facts on hover.
-    fn render_run_controls(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
+    fn render_run_controls(&mut self, ui: &mut egui::Ui, is_narrow: bool, actions: &mut Actions) {
         let status = self.driver.status();
         let blocked = if status.is_running { None } else { self.driver.cannot_start() };
-        ui::playback_bar(ui, &status, blocked.as_deref(), &mut self.steps_per_frame, actions);
+        let steps = &mut self.steps_per_frame;
+        ui::playback_bar(ui, &status, blocked.as_deref(), steps, is_narrow, actions);
         let size = status.grid_size;
         let mut facts = format!(
             "{}\nGrid: {} × {} × {} cells\nCPML: {}",
@@ -455,7 +456,9 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
             let t = status.current_step as f64 * overlay.metadata.dt;
             facts += &format!("\nSimulated time: {}", format_time_si(t));
         }
-        ui::run_progress_bar(ui, &self.driver.run_progress()).on_hover_text(facts);
+        if let Some(bar) = ui::run_progress_bar(ui, &self.driver.run_progress(), is_narrow) {
+            bar.on_hover_text(facts);
+        }
     }
 
     /// Applies the actions queued this frame, in order.
@@ -549,24 +552,32 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
     }
 
     fn render_menu_bar(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
-        let page_views = self.driver.views();
-        let mut tabs: Vec<ViewTab<'_, ViewId>> = page_views
-            .iter()
-            .map(|v| ViewTab { id: v.id, icon: v.icon, title: &v.title, hover: &v.hover })
-            .collect();
-        tabs.push(ViewTab::workbench(ViewId::WORKBENCH));
+        // A view that is all main area has a tab in the bar for each of its own
+        let all_tabs = self.tabs();
+        let mut tabs: Vec<ViewTab<(ViewId, Option<TabId>)>> = Vec::new();
+        for spec in self.driver.views() {
+            let own = in_view(&all_tabs, spec.id);
+            if is_all_center(&own) {
+                tabs.extend(own.into_iter().map(|t| ViewTab::new((spec.id, Some(t.id)), t.title)));
+            } else {
+                tabs.push(ViewTab::new((spec.id, None), spec.title).icon(spec.icon).hover(spec.hover));
+            }
+        }
+        tabs.push(ViewTab::workbench((ViewId::WORKBENCH, None)));
         let (view, profiler) = (self.view(), self.profiler.clone());
+        let view_tabs = in_view(&all_tabs, view);
+        let shown_tab = if is_all_center(&view_tabs) { self.active_tab(Dock::Center) } else { None };
         let picked = ViewBar::new("visualiser:menu_bar", &tabs)
+            .pcb_palette(self.driver.has_pcb_layers())
             .theme_picker(self.standalone_chrome)
-            .show(ui, view, &profiler, |ui| {
+            .show(ui, (view, shown_tab), &profiler, |ui, is_narrow| {
                 ui.separator();
                 // Greyed out over the profiler, so that the run controls stay in place.
                 ui.add_enabled_ui(!profiler.showing(), |ui| {
                     self.driver.menu_ui(ui, actions);
-                    let tabs = in_view(&self.tabs(), view);
                     let docks: Vec<(Dock, String)> = Dock::ALL
                         .into_iter()
-                        .filter_map(|dock| Some((dock, dock_label(&tabs, dock)?)))
+                        .filter_map(|dock| Some((dock, dock_label(&view_tabs, dock)?)))
                         .collect();
                     // Greyed out in a view that is all main area
                     let menu = ui.add_enabled_ui(!docks.is_empty(), |ui| {
@@ -583,10 +594,13 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
                     menu.inner.response.on_disabled_hover_text("This view has no side panels");
                 });
                 ui.separator();
-                self.render_run_controls(ui, actions);
+                self.render_run_controls(ui, is_narrow, actions);
             });
-        if let Some(view) = picked {
+        if let Some((view, tab)) = picked {
             self.view = view;
+            if let Some(tab) = tab {
+                self.layout_mut(view).focus(Dock::Center, tab);
+            }
         }
     }
 }

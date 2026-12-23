@@ -3,7 +3,7 @@
 //!
 //! # The workbench
 //!
-//! `VisualiserUi` is the shell: standardised `[<Page View>, Workbench, Profiler]` tabs, with
+//! `VisualiserUi` is the shell: standardised `[<Page Tabs>, Workbench, Profiler]` tabs, with
 //! Geometry, Layers and Setup docks around the 3D scene in `Workbench`. What it shows comes from
 //! two traits in `driver`: `SimSource` (fields, status, stepping, overlay, report and the scene
 //! geometry) and `WorkbenchPage` (a page's own views, tabs, menus and toolbar). `PulsedDriver`

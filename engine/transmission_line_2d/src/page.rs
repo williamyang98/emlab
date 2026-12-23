@@ -15,7 +15,7 @@ use electrostatic_2d::{RunningSolve2d, TemResults2d};
 use electrostatic_2d_ui::{
     CpuScope, Mesher2dFields, Page2d, PresetPicker, ProfileSession, Workbench2dData, Workbench2dUi,
     mesher_2d_panel, param_dielectric_er_row, param_length_row, profile_session,
-    record_worker_profile, sub_tab_bar, with_dirty_outline,
+    record_worker_profile, with_dirty_outline,
 };
 use pcb_stackup::{
     CopperUnit, LengthUnit, StackupLayerKind,
@@ -28,7 +28,7 @@ use rf_math::{LineMode, LineParam, LineTarget};
 use search_ui::{SearchAction, SearchPage as _, SearchPanel, SearchView};
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
-    ui::{self, LengthSetting, MaterialIcon, Tone, icons},
+    ui::{self, LengthSetting, Tone, ViewTab, icons},
 };
 
 use crate::{CoplanarGuard2d, LinePreset, SignalTopology2d, TraceEtch, TransmissionLine2dConfig};
@@ -1213,12 +1213,25 @@ fn guard_width_row(
 }
 
 impl Page2d for TransmissionLine2dDriver {
-    fn page_title(&self) -> &'static str {
-        "Transmission Line"
+    type Tab = PageSubTab;
+
+    fn tabs(&self) -> Vec<ViewTab<PageSubTab>> {
+        vec![
+            ViewTab::new(PageSubTab::Calculator, "Calculator"),
+            ViewTab::new(PageSubTab::Search, self.search.tab_title()),
+        ]
     }
 
-    fn page_icon(&self) -> MaterialIcon {
-        icons::ICON_LINEAR_SCALE
+    fn tab(&self) -> PageSubTab {
+        self.sub_tab
+    }
+
+    fn set_tab(&mut self, tab: PageSubTab) {
+        self.sub_tab = tab;
+    }
+
+    fn has_pcb_layers(&self) -> bool {
+        true
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -1255,16 +1268,6 @@ impl Page2d for TransmissionLine2dDriver {
 
     fn page_ui(&mut self, ui: &mut egui::Ui) {
         ui::main_area(ui, |ui| {
-            let search_title = self.search.tab_title();
-            sub_tab_bar(
-                ui,
-                &mut self.sub_tab,
-                &[
-                    (PageSubTab::Calculator, "Calculator"),
-                    (PageSubTab::Search, &search_title),
-                ],
-            );
-
             match self.sub_tab {
                 PageSubTab::Calculator => self.calculator_ui(ui),
                 PageSubTab::Search => self.search_tab_ui(ui),
@@ -1340,19 +1343,30 @@ mod ui_tests {
 
     #[test]
     fn mount_does_not_autostart_and_renders_all_tabs() {
-        let mut h = harness(TransmissionLine2dDriver::new());
+        let mut h = Harness::builder()
+            .with_size([1280.0, 800.0])
+            .with_accessibility_check(false)
+            .with_context_setup(theme::install)
+            .build_ui_state(
+                |ui, page: &mut TransmissionLine2dPage| page.ui(ui),
+                TransmissionLine2dPage::new(),
+            );
         h.run();
-        assert!(h.state().runner.is_none(), "must not auto-start solve on mount");
-        assert!(h.state().results.is_none());
-        assert!(!h.state().search.is_running());
+        let driver = h.state().shell.driver();
+        assert!(driver.runner.is_none(), "must not auto-start solve on mount");
+        assert!(driver.results.is_none());
+        assert!(!driver.search.is_running());
 
-        h.get_by_label_contains("Parameter Search").click();
-        h.run();
-        assert_eq!(h.state().sub_tab, PageSubTab::Search);
-
-        h.get_by_label("Calculator").click();
-        h.run();
-        assert_eq!(h.state().sub_tab, PageSubTab::Calculator);
+        // The page's tabs are in the view bar, and lead back from the workbench too
+        let mut open = |title: &str| {
+            h.get_by_label_contains(title).click();
+            h.run();
+            h.state().shell.driver().sub_tab
+        };
+        assert_eq!(open("Parameter Search"), PageSubTab::Search);
+        assert_eq!(open("Workbench"), PageSubTab::Search);
+        assert_eq!(open("Calculator"), PageSubTab::Calculator);
+        assert!(h.query_by_label("Stackup").is_some());
     }
 
     #[test]

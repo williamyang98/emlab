@@ -157,10 +157,9 @@ fn the_view_bar_switches_views_and_the_profiler() {
         .with_context_setup(theme::install)
         .build_ui_state(
             |ui, page: &mut Page| {
-                let tabs =
-                    [ViewTab::new(0, ui::icons::ICON_TUNE, "Designer"), ViewTab::workbench(1)];
+                let tabs = [ViewTab::new(0, "Designer"), ViewTab::workbench(1)];
                 let picked =
-                    ViewBar::new("test:view_bar", &tabs).show(ui, page.view, &page.profiler, |ui| {
+                    ViewBar::new("test:view_bar", &tabs).show(ui, page.view, &page.profiler, |ui, _| {
                         ui.label("tools");
                     });
                 page.view = picked.unwrap_or(page.view);
@@ -205,4 +204,37 @@ fn panels_above_a_plot_end_at_their_contents_and_leave_it_room() {
     harness.state_mut().0 = 100;
     harness.run();
     assert!((harness.state().1 - REST).abs() < 1.0, "{} left below 100 lines", harness.state().1);
+}
+
+#[test]
+fn a_narrow_view_bar_shows_the_shared_tabs_as_icons() {
+    let mut harness = Harness::builder()
+        .with_size([900.0, 100.0])
+        .with_context_setup(theme::install)
+        .build_ui_state(
+            |ui, narrow: &mut bool| {
+                let tabs = [ViewTab::new(0, "Calculator"), ViewTab::workbench(1)];
+                let profiler = SharedProfiler::default();
+                let _ = ViewBar::new("test:narrow_bar", &tabs).show(ui, 0, &profiler, |ui, is_narrow| {
+                    *narrow = is_narrow;
+                    let width = if is_narrow { 100.0 } else { 200.0 };
+                    ui.allocate_space(egui::vec2(width, 20.0));
+                });
+            },
+            false,
+        );
+    let mut resize = |width: f32| {
+        harness.set_size(egui::vec2(width, 100.0));
+        harness.run();
+        let widths = ["Calculator", "Workbench"]
+            .map(|name| harness.get_by_label_contains(name).rect().width());
+        (*harness.state(), widths)
+    };
+    let (is_narrow, wide) = resize(900.0);
+    assert!(!is_narrow);
+    let (is_narrow, narrow) = resize(400.0);
+    assert!(is_narrow);
+    assert_eq!(narrow[0], wide[0], "the page's own tabs keep their titles");
+    assert!(narrow[1] < wide[1] / 2.0, "{narrow:?} {wide:?}");
+    assert_eq!(resize(900.0), (false, wide));
 }

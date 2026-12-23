@@ -121,13 +121,28 @@ readouts stay visually uniform.
 
 ## 4. Page Chrome & Layout
 
-### Top-Level & Sub-Tab Navigation
-- Host every solver page inside the standard shell (`VisualiserUi` for 3D, `Workbench2dUi` for 2D)
-  so the top view bar is always `[<Page View> | Workbench | Profiler]`. A page with a shell of its own draws
-  the same bar with `ui::ViewBar`.
-- When a page has multiple sub-views (e.g. `Calculator`, `Parameter Search (N)`, `Measurements`),
-  place them in a secondary tab strip (`WorkbenchPage::tabs()` in 3D, `electrostatic_2d_ui::sub_tab_bar`
-  in 2D). Every tab strip runs from edge to edge, and what is below touches it.
+### Navigation
+
+There are two rows, and no third:
+
+1. **The app row** switches between pages. The website draws it (`SiteHeader.vue`), so that pages have links and
+   work with the browser's back button. The desktop app draws its own (`workbench_app`). It has only what
+   both can offer: the pages and the light or dark theme.
+2. **The view bar** (`ui::ViewBar`) has all navigation within a page:
+   `[<Page Tabs> | Workbench | Profiler]`, then the page's tools. At the right are the PCB colours, if the page
+   draws the layers of a board, and the style gallery.
+
+- **A page's tabs go straight into the view bar** (e.g. `Calculator`, `Parameter Search (N)`, `Measurements`),
+  not in a strip below a tab with the name of the page, which the app row already shows.
+  - In 3D (`VisualiserUi`), a view whose tabs are all in `Dock::Center` gets this by itself. A view with side
+    docks stays one tab, with an icon.
+  - In 2D (`Workbench2dUi`), return them from `Page2d::tabs`. A page with a shell of its own passes them to
+    `ui::ViewBar`.
+- **A strip below the view bar only switches a part of what is shown**, such as the plots in `Measurements`.
+  It runs from edge to edge, and what is below touches it (`electrostatic_2d_ui::sub_tab_bar`).
+- **When the bar is too narrow, shared tabs and tools become icons**, and the page's own tabs keep their
+  titles. The bar tells its tools with `is_narrow`, and the steps per frame and progress go if they have no room. An icon alone needs a name for screen readers and a hover
+  text that starts with it.
 
 ### Layout: Splits, Panels and Groups
 

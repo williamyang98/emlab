@@ -661,6 +661,10 @@ impl SimSource for TransmissionLine3dDriver {
 }
 
 impl WorkbenchPage for TransmissionLine3dDriver {
+    fn has_pcb_layers(&self) -> bool {
+        true
+    }
+
     fn views(&self) -> Vec<ViewSpec> {
         vec![
             ViewSpec::new(

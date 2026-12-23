@@ -19,7 +19,7 @@ use visualiser_ui::{
     layers::SceneLayer,
     profiler_panel::SharedProfiler,
     scene_viewport::SceneViewport,
-    ui::{self, CalculateAction, Tone, icons},
+    ui::{self, CalculateAction, Tone, ViewBar, ViewTab, icons},
 };
 
 use crate::{
@@ -497,17 +497,23 @@ impl PcbImportPage {
             self.build_and_mesh_fdtd(render_state);
         }
 
+        let tabs = [
+            ViewTab::new(PageSubTab::Inspector, "Board Inspector"),
+            ViewTab::new(PageSubTab::Fdtd3d, "3D FDTD"),
+            ViewTab::new(PageSubTab::Impedance, "Impedance (2D/2.5D)"),
+            ViewTab::new(PageSubTab::Slice2d, "2D Cross-Section"),
+        ];
+        let picked = ViewBar::new("pcb_import:view_bar", &tabs)
+            .pcb_palette(true)
+            .show(ui, self.sub_tab, &self.profiler, |_, _| ());
+        self.sub_tab = picked.unwrap_or(self.sub_tab);
+
+        if self.profiler.showing() {
+            egui::CentralPanel::default().show(ui, |ui| self.profiler.ui(ui));
+            return;
+        }
+
         ui::main_area(ui, |ui| {
-            sub_tab_bar(
-                ui,
-                &mut self.sub_tab,
-                &[
-                    (PageSubTab::Inspector, "Board Inspector"),
-                    (PageSubTab::Fdtd3d, "3D FDTD"),
-                    (PageSubTab::Impedance, "Impedance (2D/2.5D)"),
-                    (PageSubTab::Slice2d, "2D Cross-Section"),
-                ],
-            );
             match self.sub_tab {
                 PageSubTab::Inspector => self.standalone_inspector_ui(ui),
                 PageSubTab::Fdtd3d => self.fdtd3d_tab_ui(ui, render_state),

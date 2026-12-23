@@ -621,6 +621,10 @@ impl SimSource for Via3dDriver {
 }
 
 impl WorkbenchPage for Via3dDriver {
+    fn has_pcb_layers(&self) -> bool {
+        true
+    }
+
     fn views(&self) -> Vec<ViewSpec> {
         vec![
             ViewSpec::new(VIA_DESIGN_VIEW, icons::ICON_LAYERS, "Via Designer")
@@ -1713,7 +1717,7 @@ mod tests {
                     let mut actions = Actions::default();
                     let (status, blocked) = (drv.status(), drv.cannot_start());
                     ui.horizontal(|ui| {
-                        ui::playback_bar(ui, &status, blocked.as_deref(), &mut 1, &mut actions);
+                        ui::playback_bar(ui, &status, blocked.as_deref(), &mut 1, false, &mut actions);
                     });
                     drv.impedance_ui(ui, &mut Actions::default());
                     for action in actions {

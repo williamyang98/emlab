@@ -11,6 +11,10 @@ use super::{
 use crate::mesh_comparison::{self, MeshRow, MeshChart};
 
 impl WorkbenchPage for ScenarioDriver {
+    fn has_pcb_layers(&self) -> bool {
+        true
+    }
+
     fn take_focus_requests(&mut self) -> Vec<TabId> {
         std::mem::take(&mut self.pending_focus)
     }

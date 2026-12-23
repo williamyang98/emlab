@@ -1,5 +1,5 @@
 //! Reusable 2D electrostatic Workbench shell (`Workbench2dUi<P>`) mirroring `visualiser_ui`'s
-//! `[<Page View> | Workbench | Profiler]` chrome for all 2D electrostatic pages
+//! `[<Page Tabs> | Workbench | Profiler]` chrome for all 2D electrostatic pages
 //! (`transmission_line_2d`, `via_25d`, …).
 
 mod mesher_form;
@@ -10,7 +10,7 @@ use electrostatic_2d::{ContinuousScene2d, DiscreteScene2d, MeshReport2d, Solutio
 use gpu_common::memory::{WorkerHeap, record_worker_memory};
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
-    ui::{self, MaterialIcon, ViewBar, ViewTab, icon_text, icons},
+    ui::{self, ViewBar, ViewTab, icon_text, icons},
 };
 
 pub use gpu_common::profiler::{CpuScope, ProfileSession, session as profile_session};
@@ -64,14 +64,21 @@ pub struct Workbench2dData<'a> {
 
 /// Trait implemented by each 2D electrostatic feature page (`transmission_line_2d`, `via_25d`, …).
 pub trait Page2d {
-    /// Label of the page-specific view tab (e.g. `"Calculator"`).
-    fn page_title(&self) -> &'static str {
-        "Calculator"
-    }
+    /// Which of the page's own tabs is meant, such as its calculator. `()` for a page with only one.
+    type Tab: Copy + PartialEq;
 
-    /// Icon for the page-specific view tab.
-    fn page_icon(&self) -> MaterialIcon {
-        icons::ICON_TUNE
+    /// The page's own tabs, which the view bar shows before the workbench.
+    fn tabs(&self) -> Vec<ViewTab<Self::Tab>>;
+
+    /// The tab that [`Self::page_ui`] draws.
+    fn tab(&self) -> Self::Tab;
+
+    /// Lets [`Self::page_ui`] draw `tab`, as its tab was clicked.
+    fn set_tab(&mut self, _tab: Self::Tab) {}
+
+    /// Whether the page draws the layers of a board, so that the view bar offers their colours.
+    fn has_pcb_layers(&self) -> bool {
+        false
     }
 
     /// Advances any in-flight background solves; called every frame regardless of active tab.
@@ -80,23 +87,24 @@ pub trait Page2d {
     /// Whether a background solve is currently running.
     fn is_running(&self) -> bool;
 
-    /// Renders the page-specific view (e.g. 3-column calculator).
+    /// Renders the page-specific view of the current tab (e.g. 3-column calculator).
     fn page_ui(&mut self, ui: &mut egui::Ui);
 
     /// Latest meshed scene and solved 2D fields for the shared `Workbench` viewport & inspector.
     fn workbench_data(&self) -> Option<Workbench2dData<'_>>;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ActiveView {
-    Page,
+/// What a tab of the view bar shows.
+#[derive(Clone, Copy, PartialEq)]
+enum View<T> {
+    Page(T),
     Workbench,
 }
 
-/// Standardised `[<Page View> | Workbench | Profiler]` shell hosting a [`Page2d`] driver.
+/// Standardised `[<Page Tabs> | Workbench | Profiler]` shell hosting a [`Page2d`] driver.
 pub struct Workbench2dUi<P: Page2d> {
     driver: P,
-    view: ActiveView,
+    is_workbench: bool,
     viewport: Viewport2d,
     profiler: SharedProfiler,
 }
@@ -105,7 +113,7 @@ impl<P: Page2d> Workbench2dUi<P> {
     pub fn new(driver: P) -> Self {
         Self {
             driver,
-            view: ActiveView::Page,
+            is_workbench: false,
             viewport: Viewport2d::default(),
             profiler: SharedProfiler::default(),
         }
@@ -127,19 +135,28 @@ impl<P: Page2d> Workbench2dUi<P> {
         self.driver.poll(ui.ctx());
         let is_running = self.driver.is_running();
 
-        let tabs = [
-            ViewTab::new(ActiveView::Page, self.driver.page_icon(), self.driver.page_title()),
-            ViewTab::workbench(ActiveView::Workbench),
-        ];
+        let mut tabs: Vec<_> =
+            self.driver.tabs().into_iter().map(|tab| tab.map_id(View::Page)).collect();
+        tabs.push(ViewTab::workbench(View::Workbench));
+        let view =
+            if self.is_workbench { View::Workbench } else { View::Page(self.driver.tab()) };
         let picked = ViewBar::new("workbench_2d_view_bar", &tabs)
-            .show(ui, self.view, &self.profiler, |ui| {
+            .pcb_palette(self.driver.has_pcb_layers())
+            .show(ui, view, &self.profiler, |ui, _| {
                 if is_running {
                     ui.add_space(10.0);
                     ui.spinner();
                     ui.label("Solving 2D field...");
                 }
             });
-        self.view = picked.unwrap_or(self.view);
+        match picked {
+            Some(View::Page(tab)) => {
+                self.is_workbench = false;
+                self.driver.set_tab(tab);
+            }
+            Some(View::Workbench) => self.is_workbench = true,
+            None => {}
+        }
 
         if self.profiler.showing() {
             egui::CentralPanel::default().show(ui, |ui| {
@@ -159,12 +176,11 @@ impl<P: Page2d> Workbench2dUi<P> {
             });
         }
 
-        match self.view {
-            ActiveView::Page => self.driver.page_ui(ui),
-            ActiveView::Workbench => {
-                let data = self.driver.workbench_data();
-                self.viewport.ui(ui, data, is_running);
-            }
+        if self.is_workbench {
+            let data = self.driver.workbench_data();
+            self.viewport.ui(ui, data, is_running);
+        } else {
+            self.driver.page_ui(ui);
         }
     }
 }
@@ -180,6 +196,14 @@ mod tests {
     struct MeshedPage(Meshed2d);
 
     impl Page2d for MeshedPage {
+        type Tab = ();
+
+        fn tabs(&self) -> Vec<ViewTab<()>> {
+            vec![ViewTab::new((), "Page")]
+        }
+
+        fn tab(&self) {}
+
         fn poll(&mut self, _: &egui::Context) {}
 
         fn is_running(&self) -> bool {
