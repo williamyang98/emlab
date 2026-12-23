@@ -49,6 +49,22 @@ const docsUrl = computed(() => `${import.meta.env.BASE_URL}docs/`);
       </RouterLink>
 
       <RouterLink
+        to="/app/pcb-import"
+        class="card border border-base-300 bg-base-200 transition hover:border-primary"
+      >
+        <div class="card-body">
+          <h2 class="card-title">PCB Import</h2>
+          <p class="text-sm text-base-content/75">
+            Open a board's Gerber files to inspect its layers, nets and stackup, then check trace
+            impedance and 2D cross-sections, and mesh a crop of the board for 3D FDTD.
+          </p>
+          <div class="card-actions justify-end pt-2">
+            <span class="btn btn-outline btn-sm">Open PCB Import</span>
+          </div>
+        </div>
+      </RouterLink>
+
+      <RouterLink
         to="/app/phased-array-3d"
         class="card border border-base-300 bg-base-200 transition hover:border-primary"
       >

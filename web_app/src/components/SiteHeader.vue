@@ -32,14 +32,14 @@ const _props = defineProps<{
     </nav>
   </div>
   <div class="site-header-right">
-    <a :href="`${siteBase}rustdocs/ec_fdtd_3d/`" class="site-header-docs-button" target="_blank" rel="noopener noreferrer">
+    <a :href="`${siteBase}rustdocs/ec_fdtd_3d/`" title="Rust Docs" class="site-header-docs-button" target="_blank" rel="noopener noreferrer">
       <CogIcon class="site-header-docs-icon"/>
-      <span>Rust Docs</span>
+      <span class="site-header-docs-label">Rust Docs</span>
       <ExternalLink class="site-header-external-icon"/>
     </a>
-    <a :href="`${siteBase}docs/`" class="site-header-docs-button" target="_blank" rel="noopener noreferrer">
+    <a :href="`${siteBase}docs/`" title="Extra Docs" class="site-header-docs-button" target="_blank" rel="noopener noreferrer">
       <BookOpen class="site-header-docs-icon"/>
-      <span>Extra Docs</span>
+      <span class="site-header-docs-label">Extra Docs</span>
       <ExternalLink class="site-header-external-icon"/>
     </a>
     <span class="site-header-divider" aria-hidden="true"></span>
@@ -97,6 +97,7 @@ const _props = defineProps<{
 
 .site-header-right {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 14px;
 }
@@ -105,10 +106,14 @@ const _props = defineProps<{
   display: flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
 .site-header-link {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   height: 32px;
   padding: 0 11px;
@@ -176,9 +181,21 @@ const _props = defineProps<{
 }
 
 .site-header-divider {
+  flex-shrink: 0;
   width: 1px;
   height: 20px;
   background: var(--site-border);
+}
+
+/* The page links need the room, so what is at the right becomes icons. */
+@media (max-width: 1520px) {
+  .site-header-docs-label {
+    display: none;
+  }
+
+  .site-header-right :deep(.toggle-label) {
+    display: none;
+  }
 }
 
 @media (max-width: 640px) {

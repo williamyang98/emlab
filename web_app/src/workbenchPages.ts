@@ -1,6 +1,7 @@
 export const WORKBENCH_PAGES = [
   { slug: "tests-3d", label: "Tests 3D" },
   { slug: "tests-2d", label: "Tests 2D" },
+  { slug: "pcb-import", label: "PCB Import" },
   { slug: "phased-array-3d", label: "Phased Array 3D" },
   { slug: "via-25d", label: "Via 2.5D" },
   { slug: "via-3d", label: "Via 3D" },
