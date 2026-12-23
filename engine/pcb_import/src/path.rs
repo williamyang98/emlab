@@ -1,23 +1,19 @@
 //! Trace path extraction across copper layers and PTH via jumps.
 //!
-//! Builds a connectivity graph over trace strokes (`Segment` / `Arc`) and plated drill hits
-//! (`DrillHole`), then walks an ordered path of alternating [`TracePathItem::Span`]s and
+//! Finds the way between two ends of a net in the graph of its copper, as an ordered path of alternating [`TracePathItem::Span`]s and
 //! [`TracePathItem::ViaJump`]s from start to end.
 //!
 //! @design(trace_impedance)
 
-use std::{cmp::Reverse, collections::BinaryHeap};
+use std::collections::{HashMap, HashSet};
 
 use crate::{
     board::{DrillHole, PcbBoard, PortSpec, is_ground_like_net},
     error::PcbImportError,
-    geometry::{CopperShape, FeatureRole, Polarity, hypot2, point_to_segment_dist, sample_arc_points},
+    geometry::{CopperShape, FeatureRole, Polarity, hypot2, point_to_segment_dist},
+    net_graph::{EdgeKind, NetGraph},
 };
 
-/// Maximum endpoint merge distance (metres) when stitching touching trace segments.
-const NODE_MERGE_TOL_M: f64 = 0.05e-3;
-/// Length that a via counts for when looking for the shortest path (metres).
-const VIA_COST_M: f64 = 0.5e-3;
 /// Search radius around a signal via for ground return vias (metres).
 pub const RETURN_VIA_SEARCH_RADIUS_M: f64 = 3.5e-3;
 
@@ -176,14 +172,14 @@ pub struct TracePath {
     pub net: String,
     pub items: Vec<TracePathItem>,
     pub total_planar_length_m: f64,
-    /// How many other ends the net's traces have, on branches that the path doesn't take.
-    pub other_ends: usize,
+    pub coverage: PathCoverage,
 }
 
 impl TracePath {
     /// The same path from its end to its start.
     pub fn reversed(mut self) -> Self {
         self.items.reverse();
+        self.coverage.ends.reverse();
         for item in &mut self.items {
             match item {
                 TracePathItem::Span(span) => {
@@ -210,288 +206,202 @@ impl TracePath {
     }
 }
 
-#[derive(Clone, Debug)]
-struct GraphNode {
-    pos: [f64; 2],
-    layer: usize,
+/// How a path was chosen, and what it leaves out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PathCoverage {
+    /// The pins at its start and end, such as `U4.29`, where the board names them.
+    pub ends: [Option<String>; 2],
+    /// The other pins of the net.
+    pub other_pins: Vec<String>,
+    /// Those of [`Self::other_pins`] that no copper connects to the path.
+    pub unconnected_pins: Vec<String>,
+    /// Length of the net's traces on branches that the path doesn't take (metres).
+    pub branch_length_m: f64,
+    /// How much of the path goes straight across pads and pours instead of along a trace (metres).
+    pub across_copper_m: f64,
 }
 
-#[derive(Clone, Debug)]
-enum GraphEdge {
-    Trace {
-        to: usize,
-        width_m: f64,
-        length_m: f64,
-    },
-    Via {
-        to: usize,
-        drill_idx: usize,
-    },
+/// The pins of `net`, such as `U4.29`: part and pad.
+pub fn net_pins(board: &PcbBoard, net: &str) -> Vec<String> {
+    NetGraph::new(board, net).pins.into_iter().map(|(name, _)| name).collect()
 }
+
+/// A place on the board: a position and a stackup row.
+type Place = ([f64; 2], usize);
 
 /// Extracts an ordered [`TracePath`] for `net` across all copper layers and PTH vias in `board`.
 ///
 /// If `start_hint` / `end_hint` are `None`, matching [`PortSpec`] entries in `board.ports` are
-/// used when present; otherwise the graph's two degree-1 endpoints are
-/// selected automatically: the leftmost and rightmost if there are more. The path is the shortest
-/// between them.
+/// used when present. Otherwise the path is the one between the two pins that are furthest apart
+/// along the traces, where pins of parts with more than two count first: a resistor or capacitor is
+/// more often beside the signal's way than at its end. Without named pins, it is between the ends of
+/// traces. It is always the shortest way, and starts at the left.
 pub fn extract_trace_path(
     board: &PcbBoard,
     net: &str,
-    start_hint: Option<([f64; 2], usize)>,
-    end_hint: Option<([f64; 2], usize)>,
+    start_hint: Option<Place>,
+    end_hint: Option<Place>,
 ) -> Result<TracePath, PcbImportError> {
-    let mut nodes: Vec<GraphNode> = Vec::new();
-    let mut adj: Vec<Vec<GraphEdge>> = Vec::new();
-
-    let find_or_add = |nodes: &mut Vec<GraphNode>,
-                       adj: &mut Vec<Vec<GraphEdge>>,
-                       pos: [f64; 2],
-                       layer: usize|
-     -> usize {
-        for (i, n) in nodes.iter().enumerate() {
-            if n.layer == layer && hypot2(n.pos[0] - pos[0], n.pos[1] - pos[1]) <= NODE_MERGE_TOL_M
-            {
-                return i;
-            }
-        }
-        let id = nodes.len();
-        nodes.push(GraphNode { pos, layer });
-        adj.push(Vec::new());
-        id
-    };
-
-    // 1. Add all trace strokes belonging to `net`.
-    for cl in &board.layers {
-        for feat in &cl.features {
-            if feat.polarity != Polarity::Dark || feat.role == FeatureRole::Pour {
-                continue;
-            }
-            if feat.net.as_deref() != Some(net) {
-                continue;
-            }
-            match &feat.shape {
-                CopperShape::Segment { a, b, width_m } => {
-                    let len = hypot2(b[0] - a[0], b[1] - a[1]);
-                    if len <= 1e-9 {
-                        continue;
-                    }
-                    let u = find_or_add(&mut nodes, &mut adj, *a, cl.stackup_row);
-                    let v = find_or_add(&mut nodes, &mut adj, *b, cl.stackup_row);
-                    if u != v {
-                        adj[u].push(GraphEdge::Trace {
-                            to: v,
-                            width_m: *width_m,
-                            length_m: len,
-                        });
-                        adj[v].push(GraphEdge::Trace {
-                            to: u,
-                            width_m: *width_m,
-                            length_m: len,
-                        });
-                    }
-                }
-                CopperShape::Arc {
-                    center,
-                    radius_m,
-                    start_rad,
-                    sweep_rad,
-                    width_m,
-                } => {
-                    let pts = sample_arc_points(*center, *radius_m, *start_rad, *sweep_rad);
-                    for w in pts.windows(2) {
-                        let len = hypot2(w[1][0] - w[0][0], w[1][1] - w[0][1]);
-                        if len <= 1e-9 {
-                            continue;
-                        }
-                        let u = find_or_add(&mut nodes, &mut adj, w[0], cl.stackup_row);
-                        let v = find_or_add(&mut nodes, &mut adj, w[1], cl.stackup_row);
-                        if u != v {
-                            adj[u].push(GraphEdge::Trace {
-                                to: v,
-                                width_m: *width_m,
-                                length_m: len,
-                            });
-                            adj[v].push(GraphEdge::Trace {
-                                to: u,
-                                width_m: *width_m,
-                                length_m: len,
-                            });
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    if nodes.is_empty() {
-        return Err(PcbImportError::PathNotFound(format!(
-            "no trace segments found for net '{net}'"
-        )));
-    }
-
-    // 2. Stitch copper layers vertically through plated drills belonging to (or touching) `net`.
-    for (drill_idx, drill) in board.drills.iter().enumerate() {
-        if !drill.plated {
-            continue;
-        }
-        let matches_net = drill.net.as_deref() == Some(net);
-        let touch_tol = (0.5 * drill.drill_diameter_m).max(0.15e-3) + 0.10e-3;
-        let lo = drill.start_layer.min(drill.end_layer);
-        let hi = drill.start_layer.max(drill.end_layer);
-
-        let mut connected_nodes: Vec<usize> = Vec::new();
-        for (i, n) in nodes.iter().enumerate() {
-            if n.layer < lo || n.layer > hi {
-                continue;
-            }
-            let dist = hypot2(n.pos[0] - drill.center[0], n.pos[1] - drill.center[1]);
-            if dist <= touch_tol && (matches_net || drill.net.is_none()) {
-                connected_nodes.push(i);
-            }
-        }
-        // Connect distinct-layer nodes touching this via.
-        for i in 0..connected_nodes.len() {
-            for j in (i + 1)..connected_nodes.len() {
-                let u = connected_nodes[i];
-                let v = connected_nodes[j];
-                if nodes[u].layer != nodes[v].layer {
-                    adj[u].push(GraphEdge::Via { to: v, drill_idx });
-                    adj[v].push(GraphEdge::Via { to: u, drill_idx });
-                }
-            }
-        }
-    }
-
-    // 3. Resolve start & end nodes from hints, board.ports, or degree-1 endpoints.
+    let graph = net_graph(board, net)?;
     let (port_start, port_end) = ports_for_net(board, net);
-    let start_h = start_hint.or(port_start);
-    let end_h = end_hint.or(port_end);
+    if let (Some(start), Some(end)) = (start_hint.or(port_start), end_hint.or(port_end)) {
+        let ends = [start, end].map(|place| graph.nearest_node(place).into_iter().collect::<Vec<_>>());
+        return path_between(board, net, &graph, &ends[0], &ends[1]);
+    }
 
-    let mut leaves: Vec<usize> = (0..nodes.len()).filter(|&i| adj[i].len() == 1).collect();
-    let (start_id, end_id) = match (start_h, end_h) {
-        (Some(sh), Some(eh)) => (nearest_node(&nodes, sh), nearest_node(&nodes, eh)),
-        _ => {
-            leaves.sort_by(|&a, &b| {
-                nodes[a].pos[0]
-                    .total_cmp(&nodes[b].pos[0])
-                    .then_with(|| nodes[a].pos[1].total_cmp(&nodes[b].pos[1]))
-            });
-            if leaves.len() >= 2 {
-                (leaves[0], *leaves.last().unwrap())
-            } else if nodes.len() >= 2 {
-                (0, nodes.len() - 1)
-            } else {
-                return Err(PcbImportError::PathNotFound(format!(
-                    "net '{net}' has fewer than 2 trace endpoints"
-                )));
+    let [start, end] = furthest_pins(board, &graph)
+        .or_else(|| furthest_apart(&graph, graph.loose_ends().into_iter().map(|node| (0, vec![node])).collect()))
+        .ok_or_else(|| PcbImportError::PathNotFound(format!("net '{net}' has fewer than 2 trace endpoints")))?;
+    let left_first = |a: &[usize], b: &[usize]| {
+        let [a, b] = [a, b].map(|nodes| graph.nodes[nodes[0]].pos);
+        a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])).is_le()
+    };
+    if left_first(&start, &end) {
+        path_between(board, net, &graph, &start, &end)
+    } else {
+        path_between(board, net, &graph, &end, &start)
+    }
+}
+
+/// The path of `net` between two places by name: a pin such as `U4.29`, or a part such as `U4` for the
+/// nearest of its pins.
+pub fn extract_path_between(
+    board: &PcbBoard,
+    net: &str,
+    start: &str,
+    end: &str,
+) -> Result<TracePath, PcbImportError> {
+    let graph = net_graph(board, net)?;
+    let find = |name: &str| {
+        let is_it = |pin: &str| pin == name || part_of(pin) == name;
+        let nodes: Vec<usize> =
+            graph.pins.iter().filter(|(pin, _)| is_it(pin)).flat_map(|(_, nodes)| nodes.clone()).collect();
+        if nodes.is_empty() {
+            let pins: Vec<&str> = graph.pins.iter().map(|(pin, _)| pin.as_str()).collect();
+            return Err(PcbImportError::PathNotFound(format!(
+                "'{name}' has no pin on net '{net}', which has {}",
+                if pins.is_empty() { "no named pins".into() } else { pins.join(", ") }
+            )));
+        }
+        Ok(nodes)
+    };
+    path_between(board, net, &graph, &find(start)?, &find(end)?)
+}
+
+/// `U4` of `U4.29`.
+pub(crate) fn part_of(pin: &str) -> &str {
+    pin.rsplit_once('.').map_or(pin, |(part, _)| part)
+}
+
+fn net_graph(board: &PcbBoard, net: &str) -> Result<NetGraph, PcbImportError> {
+    let graph = NetGraph::new(board, net);
+    if graph.adj.iter().flatten().any(|edge| edge.kind == EdgeKind::Trace) {
+        Ok(graph)
+    } else {
+        Err(PcbImportError::PathNotFound(format!("no trace segments found for net '{net}'")))
+    }
+}
+
+/// The nodes of the two pins to profile between, see [`extract_trace_path`].
+fn furthest_pins(board: &PcbBoard, graph: &NetGraph) -> Option<[Vec<usize>; 2]> {
+    let mut pins_of: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for feat in board.layers.iter().flat_map(|layer| &layer.features) {
+        if let (Some(part), Some(pin)) = (&feat.refdes, &feat.pin) {
+            pins_of.entry(part).or_default().insert(pin);
+        }
+    }
+    let is_large = |pin: &str| pins_of.get(part_of(pin)).is_some_and(|pins| pins.len() > 2);
+    let ranked = |(pin, nodes): &(String, Vec<usize>)| (usize::from(is_large(pin)), nodes.clone());
+    furthest_apart(graph, graph.pins.iter().map(ranked).collect())
+}
+
+/// Of `places`, each with a rank, the connected two with the highest ranks and then the longest way
+/// between them.
+fn furthest_apart(graph: &NetGraph, places: Vec<(usize, Vec<usize>)>) -> Option<[Vec<usize>; 2]> {
+    let mut best: Option<(usize, f64, [usize; 2])> = None;
+    for (i, (rank, from)) in places.iter().enumerate() {
+        let routes = graph.routes_from(from);
+        for (j, (other_rank, to)) in places.iter().enumerate().skip(i + 1) {
+            let Some((_, distance_m)) = routes.closest(to).filter(|&(_, d)| d > 0.0) else { continue };
+            let ranks = rank + other_rank;
+            if best.is_none_or(|(r, d, _)| ranks > r || (ranks == r && distance_m > d)) {
+                best = Some((ranks, distance_m, [i, j]));
             }
         }
+    }
+    best.map(|(_, _, ends)| ends.map(|i| places[i].1.clone()))
+}
+
+/// The shortest way from one of the nodes `starts` to one of `ends`.
+fn path_between(
+    board: &PcbBoard,
+    net: &str,
+    graph: &NetGraph,
+    starts: &[usize],
+    ends: &[usize],
+) -> Result<TracePath, PcbImportError> {
+    let nodes = &graph.nodes;
+    let routes = graph.routes_from(starts);
+    let (end, _) = routes.closest(ends).ok_or_else(|| {
+        PcbImportError::PathNotFound(format!("net '{net}' is disconnected between start and end"))
+    })?;
+    let steps = routes.steps_to(end);
+    let start = steps.first().map_or(end, |&(node, _)| node);
+
+    let pin_at = |node: usize| {
+        graph.pins.iter().find(|(_, nodes)| nodes.contains(&node)).map(|(pin, _)| pin.clone())
+    };
+    let end_pins = [pin_at(start), pin_at(end)];
+    let others = || graph.pins.iter().filter(|(pin, _)| !end_pins.iter().flatten().any(|e| e == pin));
+    let coverage = PathCoverage {
+        other_pins: others().map(|(pin, _)| pin.clone()).collect(),
+        unconnected_pins: others()
+            .filter(|(_, nodes)| routes.closest(nodes).is_none())
+            .map(|(pin, _)| pin.clone())
+            .collect(),
+        branch_length_m: graph.length_beside_m(&steps),
+        across_copper_m: steps
+            .iter()
+            .map(|&(u, i)| &graph.adj[u][i])
+            .filter(|edge| edge.kind == EdgeKind::Copper)
+            .map(|edge| edge.length_m)
+            .sum(),
+        ends: end_pins.clone(),
     };
 
-    let other_ends = leaves.iter().filter(|&&i| i != start_id && i != end_id).count();
-
-    // 4. Shortest path (Dijkstra) from start_id to end_id, in whole nanometres.
-    let mut prev: Vec<Option<(usize, usize)>> = vec![None; nodes.len()];
-    let mut distance_nm = vec![u64::MAX; nodes.len()];
-    let mut queue = BinaryHeap::new();
-    distance_nm[start_id] = 0;
-    queue.push(Reverse((0, start_id)));
-    while let Some(Reverse((distance, u))) = queue.pop() {
-        if u == end_id {
-            break;
-        }
-        if distance > distance_nm[u] {
-            continue;
-        }
-        for (edge_idx, edge) in adj[u].iter().enumerate() {
-            let (v, length_m) = match edge {
-                GraphEdge::Trace { to, length_m, .. } => (*to, *length_m),
-                GraphEdge::Via { to, .. } => (*to, VIA_COST_M),
-            };
-            let through_u = distance + (length_m * 1e9).round() as u64;
-            if through_u < distance_nm[v] {
-                distance_nm[v] = through_u;
-                prev[v] = Some((u, edge_idx));
-                queue.push(Reverse((through_u, v)));
-            }
-        }
-    }
-    if distance_nm[end_id] == u64::MAX {
-        return Err(PcbImportError::PathNotFound(format!(
-            "net '{net}' is disconnected between start and end"
-        )));
-    }
-
-    // Reconstruct path of (from_node, edge).
-    let mut steps: Vec<(usize, GraphEdge)> = Vec::new();
-    let mut cur = end_id;
-    while let Some((u, edge_idx)) = prev[cur] {
-        steps.push((u, adj[u][edge_idx].clone()));
-        cur = u;
-    }
-    steps.reverse();
-
-    // 5. Collapse consecutive Trace edges into TraceSpans and Via edges into ViaJumps.
+    // Runs on one layer become spans, and changes of layer via jumps
     let mut items: Vec<TracePathItem> = Vec::new();
     let mut total_planar_length_m = 0.0;
     let mut current_span: Option<TraceSpan> = None;
-
-    for (u, edge) in steps {
-        match edge {
-            GraphEdge::Trace {
-                to,
-                width_m,
-                length_m,
-            } => {
-                total_planar_length_m += length_m;
-                let layer = nodes[u].layer;
-                match &mut current_span {
-                    Some(span) if span.layer == layer => {
-                        span.points.push(nodes[to].pos);
-                        span.widths_m.push(width_m);
-                        span.length_m += length_m;
-                    }
-                    _ => {
-                        if let Some(done) = current_span.take() {
-                            items.push(TracePathItem::Span(done));
-                        }
-                        current_span = Some(TraceSpan {
-                            layer,
-                            points: vec![nodes[u].pos, nodes[to].pos],
-                            widths_m: vec![width_m],
-                            length_m,
-                        });
-                    }
-                }
-            }
-            GraphEdge::Via { to, drill_idx } => {
-                if let Some(done) = current_span.take() {
-                    items.push(TracePathItem::Span(done));
-                }
-                let drill = board.drills[drill_idx].clone();
-                let nearby_return_vias = find_return_vias(board, drill.center, Some(net));
-                items.push(TracePathItem::ViaJump(ViaJump {
-                    center: drill.center,
-                    drill,
-                    entry_layer: nodes[u].layer,
-                    exit_layer: nodes[to].layer,
-                    nearby_return_vias,
-                }));
-            }
-        }
+    for (u, edge_idx) in steps {
+        let edge = &graph.adj[u][edge_idx];
+        let EdgeKind::Via { drill_idx } = edge.kind else {
+            total_planar_length_m += edge.length_m;
+            let span = current_span.get_or_insert_with(|| TraceSpan {
+                layer: nodes[u].layer,
+                points: vec![nodes[u].pos],
+                widths_m: Vec::new(),
+                length_m: 0.0,
+            });
+            span.points.push(nodes[edge.to].pos);
+            span.widths_m.push(edge.width_m);
+            span.length_m += edge.length_m;
+            continue;
+        };
+        items.extend(current_span.take().map(TracePathItem::Span));
+        let drill = board.drills[drill_idx].clone();
+        let nearby_return_vias = find_return_vias(board, drill.center, Some(net));
+        items.push(TracePathItem::ViaJump(ViaJump {
+            center: drill.center,
+            drill,
+            entry_layer: nodes[u].layer,
+            exit_layer: nodes[edge.to].layer,
+            nearby_return_vias,
+        }));
     }
-    if let Some(done) = current_span.take() {
-        items.push(TracePathItem::Span(done));
-    }
+    items.extend(current_span.take().map(TracePathItem::Span));
 
-    Ok(TracePath {
-        net: net.to_owned(),
-        items,
-        total_planar_length_m,
-        other_ends,
-    })
+    Ok(TracePath { net: net.to_owned(), items, total_planar_length_m, coverage })
 }
 
 /// Finds all nearby ground/return plated drills within [`RETURN_VIA_SEARCH_RADIUS_M`] of `center`.
@@ -521,24 +431,7 @@ pub(crate) fn find_return_vias(
     out
 }
 
-fn nearest_node(nodes: &[GraphNode], hint: ([f64; 2], usize)) -> usize {
-    let (pos, layer) = hint;
-    nodes
-        .iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| {
-            let da = hypot2(a.pos[0] - pos[0], a.pos[1] - pos[1])
-                + if a.layer == layer { 0.0 } else { 1.0 };
-            let db = hypot2(b.pos[0] - pos[0], b.pos[1] - pos[1])
-                + if b.layer == layer { 0.0 } else { 1.0 };
-            da.total_cmp(&db)
-        })
-        .map_or(0, |(i, _)| i)
-}
-
-type PortHint = ([f64; 2], usize);
-
-fn ports_for_net(board: &PcbBoard, net: &str) -> (Option<PortHint>, Option<PortHint>) {
+fn ports_for_net(board: &PcbBoard, net: &str) -> (Option<Place>, Option<Place>) {
     let mut hits = Vec::new();
     for p in &board.ports {
         match p {
@@ -646,7 +539,8 @@ mod tests {
         add(mm(2.0, 20.0), mm(2.0, 19.0));
         let path = extract_trace_path(&board, "LOOP", None, None).unwrap();
         assert!((path.total_planar_length_m - 5.0e-3).abs() < 1e-9);
-        assert_eq!(path.other_ends, 1);
+        // One of the ways around, and the branch
+        assert!((path.coverage.branch_length_m - 11.44e-3).abs() < 0.01e-3);
     }
 
     fn span(points: &[[f64; 2]]) -> TraceSpan {

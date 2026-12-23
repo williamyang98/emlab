@@ -43,6 +43,11 @@ pub struct CrossSectionConfig {
     pub target_z0_ohms: Option<f64>,
     /// Upper frequency bound for broadband S-parameters and Gaussian TDR pulse (Hz).
     pub f_max_hz: f64,
+    /// Where the trace starts and ends: pins such as `U4.29`, or parts such as `U4`. For a pair, the
+    /// second trace is between the same parts. `None` picks them, see [`extract_trace_path`].
+    ///
+    /// [`extract_trace_path`]: crate::extract_trace_path
+    pub ends: Option<[String; 2]>,
 }
 
 impl Default for CrossSectionConfig {
@@ -55,6 +60,7 @@ impl Default for CrossSectionConfig {
             sample_step_m: 0.5e-3,
             target_z0_ohms: None,
             f_max_hz: 20.0e9,
+            ends: None,
         }
     }
 }

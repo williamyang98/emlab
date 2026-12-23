@@ -66,6 +66,8 @@ You can stop, look or take over at every arrow. Where to start depends on what y
 
 4. **Nothing below the front ends needs a window.** Solvers, designs and studies run in a test, a script
    and a browser. Work that takes long also has a form that does not block.
+   Every option and choice of an analysis is in its config, with a Rust test or Python script that sets it before a
+   page does. The page then calls the same function, so that a person can see, check and adjust what it does.
 
 5. **Front ends hold no physics.** They collect input and show results. If a page calculates something
    worth testing, move it to the design or the toolbox.

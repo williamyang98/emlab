@@ -14,6 +14,7 @@ pub mod gbrjob;
 pub mod geometry;
 pub mod gerber;
 pub mod highlight;
+mod net_graph;
 pub mod path;
 pub mod profile;
 pub mod slicer;
@@ -33,7 +34,10 @@ pub use gbrjob::{BadFiles, ParsedGbrJob, PickedFile, load_board_files, load_gerb
 pub use geometry::{CopperFeature, CopperShape, CutInterval, FeatureRole, Polarity};
 pub use gerber::{GerberFileFunction, ParsedGerber, parse_gerber};
 pub use highlight::Highlight;
-pub use path::{TracePath, TracePathItem, TraceSpan, ViaJump, extract_trace_path};
+pub use path::{
+    PathCoverage, TracePath, TracePathItem, TraceSpan, ViaJump, extract_path_between, extract_trace_path,
+    net_pins,
+};
 pub use profile::{
     SectionPart, TraceAnalysis, TraceProfileResults, TraceSection, ViaJumpResult,
     analyze_trace_differential, analyze_trace_single_ended,

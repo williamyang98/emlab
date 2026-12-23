@@ -159,16 +159,16 @@ pub fn parse_gerber(input: &str) -> Result<ParsedGerber, PcbImportError> {
                     pending_aper_role = parse_aper_role(rest.trim_end_matches('*'));
                 } else if let Some(rest) = s.strip_prefix("TO.N,") {
                     let net = rest.trim_end_matches('*').trim();
-                    current_net = (!net.is_empty()).then(|| net.to_owned());
+                    current_net = (!net.is_empty()).then(|| unescape(net));
                 } else if let Some(rest) = s.strip_prefix("TO.C,") {
                     let c = rest.trim_end_matches('*').trim();
-                    current_refdes = (!c.is_empty()).then(|| c.to_owned());
+                    current_refdes = (!c.is_empty()).then(|| unescape(c));
                 } else if let Some(rest) = s.strip_prefix("TO.P,") {
                     let p = rest.trim_end_matches('*').trim();
                     let mut parts = p.split(',');
                     if let (Some(r), Some(pin)) = (parts.next(), parts.next()) {
-                        current_refdes = Some(r.trim().to_owned());
-                        current_pin = Some(pin.trim().to_owned());
+                        current_refdes = Some(unescape(r.trim()));
+                        current_pin = Some(unescape(pin.trim()));
                     }
                 } else if let Some(rest) = s.strip_prefix("TD") {
                     let attr = rest.trim_end_matches('*').trim();
@@ -660,6 +660,28 @@ pub(crate) fn parse_file_function(rest: &str) -> Option<GerberFileFunction> {
         }
         other => Some(GerberFileFunction::Other(other.to_owned())),
     }
+}
+
+/// Text of an attribute, where `\u005C` stands for the character with that code. KiCad writes the `/`
+/// inside a name as `{slash}`.
+fn unescape(text: &str) -> String {
+    let text = text.replace("{slash}", "/");
+    let mut parts = text.split("\\u");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let code = part.get(..4).and_then(|hex| u32::from_str_radix(hex, 16).ok());
+        match code.and_then(char::from_u32) {
+            Some(c) => {
+                out.push(c);
+                out.push_str(&part[4..]);
+            }
+            None => {
+                out.push_str("\\u");
+                out.push_str(part);
+            }
+        }
+    }
+    out
 }
 
 fn parse_aper_role(s: &str) -> FeatureRole {

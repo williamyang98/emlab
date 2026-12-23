@@ -15,7 +15,10 @@ use crate::{
     board::{DrillHole, PcbBoard, is_ground_like_net},
     error::PcbImportError,
     geometry::{CutInterval, hypot2, intersect_trace_cut},
-    path::{PairPoint, TracePath, TracePathItem, TraceSpan, ViaJump, extract_trace_path, find_return_vias},
+    path::{
+        PairPoint, PathCoverage, TracePath, TracePathItem, TraceSpan, ViaJump, extract_path_between,
+        extract_trace_path, find_return_vias, part_of,
+    },
     slicer::{
         CrossSectionConfig, SignalNets, SliceCache, SliceResult, SliceSignature, cut_signature,
         solve_cross_section,
@@ -55,6 +58,8 @@ pub struct ViaJumpResult {
 #[derive(Clone, Debug)]
 pub struct TraceProfileResults {
     pub net_names: Vec<String>,
+    /// What the path of each of the nets covers, and what it leaves out.
+    pub coverage: Vec<PathCoverage>,
     pub is_differential: bool,
     pub target_z0_ohms: f64,
     pub total_length_m: f64,
@@ -117,6 +122,10 @@ impl PathElement {
 const MAX_VIA_ZONE_M: f64 = 1.0e-3;
 /// Ground vias further from a via's barrel than this don't count as its return vias (metres).
 pub(crate) const MAX_RETURN_VIA_DISTANCE_M: f64 = 2.5e-3;
+/// A path that goes further across pads and pours than this isn't just a trace (metres).
+const MAX_ACROSS_COPPER_M: f64 = 2.0e-3;
+/// Branches shorter than this in total are the ends of traces inside pads (metres).
+const MIN_BRANCH_M: f64 = 0.2e-3;
 /// Closest that the via model lets the ground pour come (metres).
 const MIN_POUR_GAP_M: f64 = 0.05e-3;
 /// Halvings of a sample step to find where the cross-section changes: to 1/16 of the step.
@@ -352,6 +361,7 @@ struct ViaStep {
 pub struct TraceAnalysis {
     board: Arc<PcbBoard>,
     net_names: Vec<String>,
+    coverage: Vec<PathCoverage>,
     config: CrossSectionConfig,
     target_z0_ohms: f64,
     total_length_m: f64,
@@ -381,7 +391,7 @@ impl TraceAnalysis {
         config: &CrossSectionConfig,
     ) -> Result<Self, PcbImportError> {
         board.validate()?;
-        let path = extract_trace_path(&board, net, None, None)?;
+        let path = path_of(&board, net, config)?;
         let mut this = Self::new(board, vec![net.to_owned()], config, 50.0);
         this.note_branches(&path);
         for (i, item) in path.items.iter().enumerate() {
@@ -404,8 +414,8 @@ impl TraceAnalysis {
         if net_p == net_n {
             return Err(PcbImportError::PathNotFound("a pair needs two different nets".into()));
         }
-        let path_p = extract_trace_path(&board, net_p, None, None)?;
-        let path_n = run_beside(&path_p, extract_trace_path(&board, net_n, None, None)?);
+        let path_p = path_of(&board, net_p, config)?;
+        let path_n = run_beside(&path_p, path_of_partner(&board, net_n, &path_p)?);
         let describe = |path: &TracePath| {
             let vias = path.items.iter().filter(|i| matches!(i, TracePathItem::ViaJump(_))).count();
             format!("'{}' has {vias} vias in {:.1} mm", path.net, path.total_planar_length_m * 1e3)
@@ -445,6 +455,7 @@ impl TraceAnalysis {
         Self {
             board,
             net_names,
+            coverage: Vec::new(),
             target_z0_ohms: config.target_z0_ohms.unwrap_or(default_target),
             config: config.clone(),
             total_length_m: 0.0,
@@ -465,12 +476,37 @@ impl TraceAnalysis {
     }
 
     fn note_branches(&mut self, path: &TracePath) {
-        if path.other_ends > 0 {
+        self.coverage.push(path.coverage.clone());
+        let PathCoverage { ends, other_pins, unconnected_pins, branch_length_m, across_copper_m } = &path.coverage;
+        let way = match ends {
+            [Some(start), Some(end)] => format!("from {start} to {end}"),
+            _ => "between two of its ends".into(),
+        };
+        if *branch_length_m > MIN_BRANCH_M {
+            let beside: Vec<&str> = other_pins
+                .iter()
+                .filter(|pin| !unconnected_pins.contains(pin))
+                .map(String::as_str)
+                .collect();
+            let to = if beside.is_empty() { String::new() } else { format!(" to {}", beside.join(", ")) };
             self.caveats.push(format!(
-                "'{}' branches: only the path between its leftmost and rightmost ends, or its ports, is \
-                 profiled, without the {} it passes.",
+                "'{}' is profiled {way}, without {:.1} mm of branches{to}.",
                 path.net,
-                if path.other_ends == 1 { "branch" } else { "branches" }
+                branch_length_m * 1e3
+            ));
+        }
+        if *across_copper_m > MAX_ACROSS_COPPER_M {
+            self.caveats.push(format!(
+                "'{}' goes {:.1} mm across pads and pours, which are profiled as if they were a trace.",
+                path.net,
+                across_copper_m * 1e3
+            ));
+        }
+        if !unconnected_pins.is_empty() {
+            self.caveats.push(format!(
+                "'{}' is profiled {way}, but no copper was found from there to {}.",
+                path.net,
+                unconnected_pins.join(", ")
             ));
         }
     }
@@ -784,6 +820,7 @@ impl TraceAnalysis {
         let is_differential = self.net_names.len() == 2;
         synthesize_profile(
             self.net_names,
+            self.coverage,
             is_differential,
             self.target_z0_ohms,
             self.total_length_m,
@@ -806,6 +843,23 @@ fn pad_diameter(board: &PcbBoard, jump: &ViaJump) -> f64 {
         .or_else(measured)
         .unwrap_or(drill.drill_diameter_m + 0.25e-3)
         .max(drill.drill_diameter_m + 0.10e-3)
+}
+
+fn path_of(board: &PcbBoard, net: &str, config: &CrossSectionConfig) -> Result<TracePath, PcbImportError> {
+    match &config.ends {
+        Some([start, end]) => extract_path_between(board, net, start, end),
+        None => extract_trace_path(board, net, None, None),
+    }
+}
+
+/// The path of the second trace of a pair: between the same parts as the first, if it has pins there.
+fn path_of_partner(board: &PcbBoard, net: &str, first: &TracePath) -> Result<TracePath, PcbImportError> {
+    if let [Some(start), Some(end)] = &first.coverage.ends
+        && let Ok(path) = extract_path_between(board, net, part_of(start), part_of(end))
+    {
+        return Ok(path);
+    }
+    extract_trace_path(board, net, None, None)
 }
 
 /// `path` from the end that is nearer to the start of `reference`. The ends of a path are picked for each
@@ -1016,6 +1070,7 @@ fn set_drill(via: &mut ViaConfig, drill: &DrillHole, copper_rows: &[usize]) {
 #[allow(clippy::too_many_arguments)]
 fn synthesize_profile(
     net_names: Vec<String>,
+    coverage: Vec<PathCoverage>,
     is_differential: bool,
     target_z0_ohms: f64,
     total_length_m: f64,
@@ -1059,6 +1114,7 @@ fn synthesize_profile(
 
     Ok(TraceProfileResults {
         net_names,
+        coverage,
         is_differential,
         target_z0_ohms,
         total_length_m,

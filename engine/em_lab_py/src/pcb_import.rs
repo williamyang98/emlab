@@ -6,10 +6,11 @@ use std::path::PathBuf;
 use num_complex::Complex64;
 use numpy::{IntoPyArray, PyArray1};
 use pcb_import::{
-    BadFiles, BoardCrop3d, BoardFdtdPort, BoardFdtdScene, CrossSectionConfig, PcbBoard, SignalNets,
+    BadFiles, BoardCrop3d, BoardFdtdPort, BoardFdtdScene, CrossSectionConfig, PathCoverage, PcbBoard,
+    SignalNets,
     SliceResult, TraceProfileResults, ViaJumpResult, analyze_trace_differential,
     analyze_trace_single_ended, build_fdtd_scene as rust_build_fdtd_scene, extract_trace_path,
-    load_gerber_bundle, load_gerber_dir, solve_cross_section,
+    load_gerber_bundle, load_gerber_dir, net_pins, solve_cross_section,
 };
 use pyo3::{prelude::*, types::PyDict};
 
@@ -102,6 +103,11 @@ impl PyPcbBoard {
         }
     }
 
+    /// The pins on `net`, such as `U4.29`: part and pad.
+    fn net_pins(&self, net: &str) -> Vec<String> {
+        net_pins(&self.inner, net)
+    }
+
     #[getter]
     fn name(&self) -> &str {
         &self.inner.name
@@ -168,6 +174,7 @@ fn changed_config(
             "sample_step_m" => cfg.sample_step_m = value.extract()?,
             "target_z0_ohms" => cfg.target_z0_ohms = value.extract()?,
             "f_max_hz" => cfg.f_max_hz = value.extract()?,
+            "ends" => cfg.ends = value.extract::<Option<(String, String)>>()?.map(|(a, b)| [a, b]),
             _ => return Ok(false),
         }
         Ok(true)
@@ -215,6 +222,10 @@ impl PyCrossSectionConfig {
     #[getter]
     fn f_max_hz(&self) -> f64 {
         self.inner.f_max_hz
+    }
+    #[getter]
+    fn ends(&self) -> Option<(String, String)> {
+        self.inner.ends.clone().map(|[start, end]| (start, end))
     }
 
     fn __repr__(&self) -> String {
@@ -279,6 +290,47 @@ impl PySliceResult {
                 ("layer", self.layer.to_string()),
                 ("primary_z_ohms", float_repr(self.primary_z_ohms)),
                 ("eps_eff", float_repr(self.eps_eff)),
+            ],
+        )
+    }
+}
+
+/// How the path of a net was chosen, and what it leaves out.
+#[pyclass(name = "PathCoverage", module = "em_lab.pcb_import", frozen, eq, get_all)]
+#[derive(Clone, PartialEq)]
+pub struct PyPathCoverage {
+    /// The pins at its start and end, such as `U4.29`, where the board names them.
+    pub ends: (Option<String>, Option<String>),
+    pub other_pins: Vec<String>,
+    /// Those of `other_pins` that no copper connects to the path.
+    pub unconnected_pins: Vec<String>,
+    /// Length of the net's traces on branches that the path doesn't take.
+    pub branch_length_m: f64,
+    /// How much of the path goes across pads and pours instead of along a trace.
+    pub across_copper_m: f64,
+}
+
+impl From<PathCoverage> for PyPathCoverage {
+    fn from(c: PathCoverage) -> Self {
+        let [start, end] = c.ends;
+        Self {
+            ends: (start, end),
+            other_pins: c.other_pins,
+            unconnected_pins: c.unconnected_pins,
+            branch_length_m: c.branch_length_m,
+            across_copper_m: c.across_copper_m,
+        }
+    }
+}
+
+#[pymethods]
+impl PyPathCoverage {
+    fn __repr__(&self) -> String {
+        class_repr(
+            "PathCoverage",
+            &[
+                ("ends", format!("{:?}", self.ends)),
+                ("branch_length_m", float_repr(self.branch_length_m)),
             ],
         )
     }
@@ -367,6 +419,11 @@ impl PyTraceProfileResults {
             .cloned()
             .map(PySliceResult::from)
             .collect()
+    }
+    /// What the path of each of `net_names` covers.
+    #[getter]
+    fn coverage(&self) -> Vec<PyPathCoverage> {
+        self.inner.coverage.iter().cloned().map(PyPathCoverage::from).collect()
     }
     #[getter]
     fn via_jumps(&self) -> Vec<PyViaJumpResult> {
@@ -787,6 +844,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyCrossSectionConfig>()?;
     m.add_class::<PySliceResult>()?;
     m.add_class::<PyViaJumpResult>()?;
+    m.add_class::<PyPathCoverage>()?;
     m.add_class::<PyTraceProfileResults>()?;
     m.add_class::<PyBoardFdtdPort>()?;
     m.add_class::<PyBoardCrop3d>()?;
