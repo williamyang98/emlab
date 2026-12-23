@@ -120,13 +120,9 @@ impl PcbImportPage {
                 tolerance: 0.01 * self.tolerance_pct,
                 margins: self.timeline_margins,
             };
-            let is_other_trace = solved.inputs.nets != self.profile_inputs().nets;
             let is_outdated = self.is_outdated(solved);
             let picked = timeline.show(ui, |ui| {
-                if is_other_trace {
-                    ui::tone_chip(ui, Tone::Warn, "Other trace")
-                        .on_hover_text("The nets chosen at the right have no result yet. Click Calculate.");
-                } else if is_outdated {
+                if is_outdated {
                     ui::tone_chip(ui, Tone::Warn, "Outdated")
                         .on_hover_text("The settings or stackup have changed. Calculate again.");
                 }

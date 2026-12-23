@@ -20,23 +20,24 @@ use crate::PcbBoard;
 #[derive(Default)]
 pub(super) struct Profiles {
     items: Vec<SolvedProfile>,
-    /// Index of the one in the panels, if there is any.
-    shown: usize,
+    /// Index of the one in the panels. None is if the chosen nets have no result yet.
+    shown: Option<usize>,
 }
 
 impl Profiles {
     pub(super) fn shown(&self) -> Option<&SolvedProfile> {
-        self.items.get(self.shown)
+        self.items.get(self.shown?)
     }
 
     pub(super) fn others(&self) -> impl Iterator<Item = (usize, &SolvedProfile)> {
-        self.items.iter().enumerate().filter(|(i, _)| *i != self.shown)
+        self.items.iter().enumerate().filter(|(i, _)| Some(*i) != self.shown)
     }
 
     /// Adds and shows `profile`, in place of an earlier one of the same trace.
     pub(super) fn insert(&mut self, profile: SolvedProfile) {
-        self.shown = self.find(&profile.inputs.nets).unwrap_or(self.items.len());
-        if let Some(earlier) = self.items.get_mut(self.shown) {
+        let index = self.find(&profile.inputs.nets).unwrap_or(self.items.len());
+        self.shown = Some(index);
+        if let Some(earlier) = self.items.get_mut(index) {
             *earlier = profile;
         } else {
             self.items.push(profile);
@@ -50,11 +51,16 @@ impl Profiles {
         })
     }
 
+    /// Shows the profile of `nets`, or none if there isn't one.
+    pub(super) fn show(&mut self, nets: &[String]) {
+        self.shown = self.find(nets);
+    }
+
     /// Removes the one that is shown, and shows the next one.
     fn remove_shown(&mut self) {
-        if self.shown < self.items.len() {
-            self.items.remove(self.shown);
-            self.shown = self.shown.min(self.items.len().saturating_sub(1));
+        if let Some(index) = self.shown {
+            self.items.remove(index);
+            self.shown = self.items.len().checked_sub(1).map(|last| index.min(last));
         }
     }
 
@@ -83,16 +89,20 @@ impl PcbImportPage {
         now.config != profile.inputs.config || profile.board.stackup != self.board.stackup
     }
 
-    /// Shows the profile of the nets that are chosen, if there is one.
+    /// Shows the profile of the nets that are chosen. Without one, the panels are empty, since another
+    /// trace's would be taken for theirs.
     pub(super) fn show_profile_of_nets(&mut self) {
         if let Some(index) = self.profiles.find(&self.profile_inputs().nets) {
             self.show_profile(index);
+        } else {
+            self.profiles.shown = None;
+            self.clear_selection();
         }
     }
 
     /// Shows a profile, with its trace in the controls.
     pub(super) fn show_profile(&mut self, index: usize) {
-        self.profiles.shown = index;
+        self.profiles.shown = Some(index);
         self.clear_selection();
         self.clear_highlight();
         let Some(profile) = self.profiles.shown() else {
@@ -124,14 +134,14 @@ impl PcbImportPage {
 
     /// The calculated traces, if there is a choice.
     pub(super) fn results_list_ui(&mut self, ui: &mut egui::Ui) {
-        if self.profiles.items.len() < 2 {
+        if self.profiles.items.len() < 2 && self.profiles.others().next().is_none() {
             return;
         }
         let (mut clicked, mut is_removed) = (None, false);
         ui::panel(ui, "Results", |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             for (i, profile) in self.profiles.items.iter().enumerate() {
-                let is_shown = i == self.profiles.shown;
+                let is_shown = Some(i) == self.profiles.shown;
                 let is_outdated = self.is_outdated(profile);
                 let share = profile.results.share_within(0.01 * self.tolerance_pct);
                 let row = ui::list_row(ui, is_shown).show(ui, |ui| {
@@ -168,7 +178,7 @@ impl PcbImportPage {
         });
         if is_removed {
             self.profiles.remove_shown();
-            clicked = Some(self.profiles.shown);
+            clicked = self.profiles.shown;
         }
         if let Some(index) = clicked {
             self.show_profile(index);
@@ -206,7 +216,10 @@ mod tests {
             assert_eq!(nets(&profiles), Some(trace.join(" ")));
         }
         assert_eq!(profiles.items.len(), 3, "the pair is the same in either order");
-        assert_eq!(profiles.shown, 0);
+        assert_eq!(profiles.shown, Some(0));
+        profiles.show(&["OTHER".to_owned()]);
+        assert!(profiles.shown().is_none(), "another trace's result isn't its own");
+        assert_eq!(profiles.others().count(), 3);
 
         // The board is held once, until the stackup is edited
         assert!(Arc::ptr_eq(&profiles.copy_of(&board).unwrap(), &board));
@@ -214,7 +227,7 @@ mod tests {
         edited.stackup.layers[0].thickness_m *= 2.0;
         assert!(profiles.copy_of(&edited).is_none());
 
-        profiles.shown = 2;
+        profiles.shown = Some(2);
         for left in [Some("P"), Some("N P"), None] {
             profiles.remove_shown();
             assert_eq!(nets(&profiles).as_deref(), left);

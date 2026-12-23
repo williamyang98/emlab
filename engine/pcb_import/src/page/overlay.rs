@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use egui::{Mesh, Painter, Pos2, Shape, Stroke};
+use egui::{Color32, Mesh, Painter, Pos2, Shape, Stroke};
 
 use super::{
     PcbImportPage,
@@ -14,6 +14,9 @@ use super::{
     timeline::{Stop, bar_color},
 };
 use crate::{DrillHole, PcbBoard, PlaneGapResult, ViaJumpResult, geometry::hypot2, preview3d::Volume};
+
+/// Opacity of the paths of the traces that aren't the chosen one.
+const OTHER_PATH: f32 = 0.25;
 
 /// How far a via's region sticks out of the copper that it connects, so that its top can be seen (metres).
 const VOLUME_MARGIN_M: f64 = 0.03e-3;
@@ -232,12 +235,57 @@ impl PcbImportPage {
                 });
             }
         }
+        let [r, g, b, _] = self.section_color(colors, solved).to_array().map(|c| f32::from(c) / 255.0);
+        for drill in self.section_vias(solved) {
+            let spans = solved.board.stackup.z_spans_from_bottom();
+            let (first, last) = (drill.start_layer.min(drill.end_layer), drill.start_layer.max(drill.end_layer));
+            volumes.push(Volume {
+                // Around the faint barrel
+                outline: around(&[drill.center], 0.5 * drill.drill_diameter_m + VOLUME_MARGIN_M),
+                z_m: [spans[last].0 - VOLUME_MARGIN_M, spans[first].1 + VOLUME_MARGIN_M],
+                color: [r, g, b, 0.7],
+            });
+        }
         volumes
+    }
+
+    /// The colour that the selected place has on the timeline.
+    fn section_color(&self, colors: &BoardColors, solved: &SolvedProfile) -> Color32 {
+        bar_color(colors, &solved.results, self.selected(), 0.01 * self.tolerance_pct)
+    }
+
+    /// Vias of other nets that the selected place was calculated with: the return vias of a via, and those
+    /// beside a gap in a plane. A cross-section has none.
+    fn section_vias<'a>(&self, solved: &'a SolvedProfile) -> Vec<&'a DrillHole> {
+        let results = &solved.results;
+        let centers: &[[f64; 2]] = match self.selected() {
+            Picked::Slice(i) => results.gap_at(i).map_or(&[], |gap| &results.plane_gaps[gap].ground_vias),
+            Picked::Via(i) | Picked::ViaPart(i, _) => &results.via_jumps[i].return_vias,
+        };
+        let drill_at = |&[x, y]: &[f64; 2]| {
+            let mut drills = solved.board.drills.iter();
+            drills.find(|d| hypot2(d.center[0] - x, d.center[1] - y) < 1e-6)
+        };
+        centers.iter().filter_map(drill_at).collect()
+    }
+
+    fn draw_section_vias(&self, painter: &Painter, colors: &BoardColors, view: &BoardView<'_>, solved: &SolvedProfile) {
+        // The mesh has them in 3D
+        if view.is_3d {
+            return;
+        }
+        let color = self.section_color(colors, solved);
+        for drill in self.section_vias(solved) {
+            if let Some(center) = (view.project)([drill.center[0], drill.center[1], 0.0]) {
+                let radius = (0.5 * drill.drill_diameter_m * view.pixels_per_m) as f32 + 5.0;
+                painter.circle(center, radius, color.gamma_multiply(0.35), Stroke::new(2.0, color));
+            }
+        }
     }
 
     pub(super) fn draw_profile(&self, painter: &Painter, colors: &BoardColors, view: &BoardView<'_>) {
         for (_, other) in self.profiles.others() {
-            self.draw_other(painter, colors, view, other);
+            self.draw_path(painter, colors, view, other, OTHER_PATH);
         }
         let Some(solved) = self.solved() else {
             self.draw_ports(painter, colors, view);
@@ -246,6 +294,7 @@ impl PcbImportPage {
         for (i, via) in solved.results.via_jumps.iter().enumerate() {
             self.draw_via(painter, colors, view, solved, via, self.selected_via == Some(i));
         }
+        self.draw_section_vias(painter, colors, view, solved);
         self.draw_gaps(painter, colors, view, solved);
         self.draw_sections(painter, colors, view, solved);
         self.draw_selected_cut(painter, colors, view, solved);
@@ -292,7 +341,6 @@ impl PcbImportPage {
         let (fill, width) = if is_selected { (0.4, 3.0) } else { (0.18, 1.5) };
         let outline = around(&via.barrels, via.zone_radius_m);
         let parts = via_parts(&solved.board, via);
-        let ring = Stroke::new(1.5, colors.via_jump);
         if view.is_3d {
             // The mesh has the volume itself
             for part in &parts {
@@ -313,38 +361,6 @@ impl PcbImportPage {
             let stroke = Stroke::new(width, colors.via_jump);
             painter.add(Shape::convex_polygon(points, colors.via_jump.gamma_multiply(fill), stroke));
         }
-
-        let top = solved.board.stackup.total_thickness_m();
-        for &[x, y] in &via.return_vias {
-            let is_same = |d: &&DrillHole| hypot2(d.center[0] - x, d.center[1] - y) < 1e-6;
-            let drill = solved.board.drills.iter().find(is_same);
-            let drill_m = drill.map_or(0.3e-3, |d| d.drill_diameter_m);
-            if let Some(center) = (view.project)([x, y, top]) {
-                let radius = (0.5 * drill_m * view.pixels_per_m) as f32 + 6.0;
-                painter.circle_stroke(center, radius, ring);
-            }
-        }
-    }
-
-    /// A trace that isn't the one in the panels: its path and vias, without anything to select in them.
-    fn draw_other(
-        &self,
-        painter: &Painter,
-        colors: &BoardColors,
-        view: &BoardView<'_>,
-        solved: &SolvedProfile,
-    ) {
-        let alpha = if self.is_outdated(solved) { 0.4 } else { 1.0 };
-        let stroke = Stroke::new(1.0, colors.via_jump.gamma_multiply(alpha));
-        for via in &solved.results.via_jumps {
-            let outline = around(&via.barrels, via.zone_radius_m);
-            for z in via_z_m(&solved.board, via) {
-                if let Some(points) = view.project_all(&outline, z) {
-                    painter.add(Shape::closed_line(points, stroke));
-                }
-            }
-        }
-        self.draw_path(painter, colors, view, solved, alpha);
     }
 
     /// The path in the colour of its impedance.
@@ -424,7 +440,12 @@ impl PcbImportPage {
         let shown = self.solved().map(|p| (None, p));
         let others = self.profiles.others().map(|(i, p)| (Some(i), p));
         let hits = shown.into_iter().chain(others).filter_map(|(other, profile)| {
-            let (picked, distance) = pick(profile, view, pos)?;
+            let (picked, distance) = if other.is_none() {
+                pick(profile, view, pos)
+            } else {
+                // Its vias and gaps aren't drawn
+                nearest_dot(profile, view, pos).filter(|(_, d)| *d < NEAR_DOT)
+            }?;
             Some((PickedOnBoard { other, picked }, distance))
         });
         // The one that is shown, if several are as near
@@ -454,14 +475,21 @@ fn dots(solved: &SolvedProfile) -> impl Iterator<Item = (Picked, [f64; 3])> {
     samples.chain(vias.map(|(i, via)| (Picked::Via(i), via_middle(solved, via))))
 }
 
+/// The one closest to `pos`, and how far it is from it (points).
+fn nearest_dot(solved: &SolvedProfile, view: &BoardView<'_>, pos: Pos2) -> Option<(Picked, f32)> {
+    dots(solved)
+        .filter_map(|(picked, at)| Some((picked, (view.project)(at)?.distance(pos))))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// A click within this of a dot selects it if nothing else is there (points).
+const NEAR_DOT: f32 = 24.0;
+
 /// The cross-section or via of a trace that a click at `pos` is on, and how far it is from it (points).
 fn pick(solved: &SolvedProfile, view: &BoardView<'_>, pos: Pos2) -> Option<(Picked, f32)> {
     /// A click this near to a dot is meant for it, also where a via's region is in front of it.
     const ON_DOT: f32 = 8.0;
-    const NEAR_DOT: f32 = 24.0;
-    let nearest = dots(solved)
-        .filter_map(|(picked, at)| Some((picked, (view.project)(at)?.distance(pos))))
-        .min_by(|a, b| a.1.total_cmp(&b.1));
+    let nearest = nearest_dot(solved, view, pos);
     let dot_within = |reach: f32| nearest.filter(|(_, d)| *d < reach);
     let is_on_via = |via: &ViaJumpResult| {
         let outline = around(&via.barrels, via.zone_radius_m);
@@ -510,7 +538,7 @@ mod tests {
             at: [0.0; 2],
             z0_ohms: 100.0,
             inductance_h: 1.0e-9,
-            ground_vias: 0,
+            ground_vias: Vec::new(),
             cells: vec![[0.5, 0.5], [0.5, 1.5], [1.5, 0.5]],
             cell_m: 1.0,
         };

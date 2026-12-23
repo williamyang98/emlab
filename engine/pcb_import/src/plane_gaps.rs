@@ -51,7 +51,8 @@ pub struct PlaneGapResult {
     /// What the detour of the return current adds, compared with a plane without the gap (henries).
     pub inductance_h: f64,
     /// Ground vias near it that take part of the current past it on the next plane.
-    pub ground_vias: usize,
+    /// Their middles (metres).
+    pub ground_vias: Vec<[f64; 2]>,
     /// Its area as squares: their middles on the board, and their size (metres).
     pub cells: Vec<[f64; 2]>,
     pub cell_m: f64,
@@ -244,7 +245,7 @@ impl PlaneGap {
         })
     }
 
-    pub fn solve(&self, board: &PcbBoard, references: &ReferenceNets, path: &TracePath) -> (Detour, usize) {
+    pub fn solve(&self, board: &PcbBoard, references: &ReferenceNets, path: &TracePath) -> (Detour, Vec<[f64; 2]>) {
         let spans = board.stackup.z_spans_from_bottom();
         let apart = |a: usize, b: usize| (spans[a].0 - spans[b].1).max(spans[b].0 - spans[a].1).max(1.0e-6);
         let has_plane = |row: usize| {
@@ -295,7 +296,8 @@ impl PlaneGap {
         let to_ends_s = 2.0 * left_m * right_m / (left_m + right_m) * epsilon_r.sqrt() / C0_SI;
         // Vias beside it end the gap earlier
         let delay_s = to_ends_s * (inductance_h / alone_h).clamp(0.01, 1.0);
-        (Detour { inductance_h, delay_s, loss_ohms: ETA_0_SI / epsilon_r.sqrt() }, vias.len())
+        let detour = Detour { inductance_h, delay_s, loss_ohms: ETA_0_SI / epsilon_r.sqrt() };
+        (detour, vias.into_iter().map(|(center, _)| center).collect())
     }
 
     /// The current in the plane if it had no gap, as a stream function in each cell, for 1 A in the trace.

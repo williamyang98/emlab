@@ -173,6 +173,8 @@ impl PcbImportPage {
                 let stops = timeline::stops(&results);
                 let RunningProfile { inputs, board, .. } = running;
                 self.profiles.insert(SolvedProfile { inputs, board, results, sections, gaps, stops });
+                // Others may have been chosen since
+                self.profiles.show(&self.profile_inputs().nets);
                 self.clear_selection();
             }
             Err(e) => self.profile_error = Some(e.to_string()),

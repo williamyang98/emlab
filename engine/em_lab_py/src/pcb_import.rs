@@ -385,7 +385,7 @@ impl From<PlaneGapResult> for PyPlaneGapResult {
             at: gap.at.into(),
             z0_ohms: gap.z0_ohms,
             inductance_h: gap.inductance_h,
-            ground_vias: gap.ground_vias,
+            ground_vias: gap.ground_vias.len(),
             cells: gap.cells.into_iter().map(Into::into).collect(),
             cell_m: gap.cell_m,
         }

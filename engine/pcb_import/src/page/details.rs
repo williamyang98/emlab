@@ -81,7 +81,7 @@ fn cut_details_ui(ui: &mut egui::Ui, s: &SliceResult, layer: &str, gap: Option<(
         detail_row(ui, "Impedance", format!("{:.1} Ω", gap.z0_ohms));
         detail_row(ui, "Without the detour", format!("{:.1} Ω", s.primary_z_ohms()));
         detail_row(ui, "Detour of the return", format!("+{:.2} nH", gap.inductance_h * 1e9));
-        detail_row(ui, "Ground vias beside it", gap.ground_vias.to_string());
+        detail_row(ui, "Ground vias beside it", gap.ground_vias.len().to_string());
     } else {
         detail_row(ui, "Impedance", format!("{:.1} Ω", s.primary_z_ohms()));
     }
