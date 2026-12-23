@@ -12,6 +12,7 @@ mod impedance;
 mod inspector;
 mod layers;
 mod load;
+mod overlay;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

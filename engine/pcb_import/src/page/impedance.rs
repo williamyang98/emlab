@@ -58,7 +58,7 @@ pub(super) struct SolvedProfile {
 
 /// What a click on a plot or in the list selects.
 #[derive(Clone, Copy)]
-enum Picked {
+pub(super) enum Picked {
     Slice(usize),
     Via(usize),
 }
@@ -68,7 +68,7 @@ const SMALL_PLOT_HEIGHT: f32 = 130.0;
 const SMALL_PLOTS_HEIGHT: f32 = 2.0 * (SMALL_PLOT_HEIGHT + 52.0);
 
 impl PcbImportPage {
-    fn select(&mut self, picked: Picked) {
+    pub(super) fn select(&mut self, picked: Picked) {
         match picked {
             Picked::Slice(index) => self.select_slice(index),
             Picked::Via(index) => self.select_via(Some(index)),

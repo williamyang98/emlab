@@ -28,6 +28,8 @@ pub(super) struct BoardColors {
     pub(super) measure: Color32,
     /// Vias on the way of an analysed trace.
     pub(super) via_jump: Color32,
+    /// The part of such a via that leads nowhere.
+    pub(super) stub: Color32,
     pub(super) crop: Color32,
     /// Impedances on, below and above the target.
     pub(super) on_target: Color32,
@@ -56,6 +58,7 @@ impl BoardColors {
             via_highlight: rgb(pcb.via_highlight),
             measure: vp.probe(0),
             via_jump: vp.probe(6),
+            stub: Tone::Warn.in_ui(ui),
             crop: Tone::Warn.in_ui(ui),
             on_target: Tone::Pass.in_ui(ui),
             below_target: vp.axis_z,

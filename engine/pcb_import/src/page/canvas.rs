@@ -5,11 +5,11 @@ use visualiser_ui::ui;
 
 use super::{
     PcbImportPage, ViewMode,
-    draw::{BoardColors, around, draw_copper_shape, draw_label_pill, draw_scale_bar, layer_color},
+    draw::{BoardColors, draw_copper_shape, draw_label_pill, draw_scale_bar, layer_color},
+    overlay::BoardView,
 };
 use crate::{
-    BoardCrop3d, DrillHole, FeatureRole, Polarity, ViaJumpResult, extract_trace_path,
-    geometry::{hypot2, point_to_segment_dist},
+    BoardCrop3d, FeatureRole, Polarity, extract_trace_path, geometry::hypot2,
     preview3d::{Mesh3dOptions, Preview3dFrame},
 };
 
@@ -23,7 +23,7 @@ pub(super) enum HoveredItem {
 impl PcbImportPage {
     /// The board under a bar with its tools. It fills the area.
     pub(super) fn board_canvas_ui(&mut self, ui: &mut egui::Ui, show_solver_overlay: bool) {
-        let side = if !show_solver_overlay && self.view_mode == ViewMode::View3d {
+        let side = if self.view_mode == ViewMode::View3d {
             "3D View"
         } else if self.flip_bottom {
             "Bottom View"
@@ -33,12 +33,10 @@ impl PcbImportPage {
         let title = format!("{} — {side}", self.board.name);
         ui::title_bar(ui, &title, |ui| {
             // From the right
-            if !show_solver_overlay {
-                ui.selectable_value(&mut self.view_mode, ViewMode::View3d, "3D");
-                ui.selectable_value(&mut self.view_mode, ViewMode::View2d, "2D");
-                ui.separator();
-            }
-            if !show_solver_overlay && self.view_mode == ViewMode::View3d {
+            ui.selectable_value(&mut self.view_mode, ViewMode::View3d, "3D");
+            ui.selectable_value(&mut self.view_mode, ViewMode::View2d, "2D");
+            ui.separator();
+            if self.view_mode == ViewMode::View3d {
                 if ui.button("Side").clicked() {
                     self.preview3d.set_side();
                 }
@@ -154,7 +152,9 @@ impl PcbImportPage {
         });
         let size = ui.available_size().max(Vec2::new(200.0, 160.0));
 
-        if !show_solver_overlay && self.view_mode == ViewMode::View3d {
+        if self.view_mode == ViewMode::View3d {
+            let colors = BoardColors::of_ui(ui);
+            let volumes = if show_solver_overlay { self.via_volumes(&colors) } else { Vec::new() };
             let opts = Mesh3dOptions {
                 layer_visible: &self.layer_visible,
                 show_pth_drills: self.show_pth_drills,
@@ -164,6 +164,7 @@ impl PcbImportPage {
                 z_scale: self.preview3d.z_scale,
                 dielectric_alpha: self.preview3d.dielectric_alpha,
                 theme: pcb_stackup::ui::active_pcb_theme(ui.ctx()),
+                volumes: &volumes,
             };
             let frame = self.preview3d.ui(
                 ui,
@@ -184,13 +185,27 @@ impl PcbImportPage {
                 self.hovered_item = None;
                 self.cursor_board_m = None;
             }
-            if !frame.triad_hovered && frame.response.clicked() {
+            if !show_solver_overlay && !frame.triad_hovered && frame.response.clicked() {
                 self.apply_inspector_click();
             }
 
             // Projected 3D pad labels (`J1:2`, `J2:3`, ...) & floating hover tag
-            let colors = BoardColors::of_ui(ui);
             let painter = ui.painter_at(frame.rect);
+            if show_solver_overlay {
+                let view = BoardView {
+                    project: &|[x, y, z]| frame.project_unclipped(x, y, z),
+                    pixels_per_m: 1.0 / frame.meters_per_pixel,
+                    is_3d: true,
+                };
+                self.draw_profile(&painter, &colors, &view);
+                if !frame.triad_hovered
+                    && frame.response.clicked()
+                    && let Some(pos) = frame.response.interact_pointer_pos()
+                    && let Some(picked) = self.pick_on_profile(&view, pos)
+                {
+                    self.select(picked);
+                }
+            }
             let z_spans = self.board.stackup.z_spans_from_bottom();
             if self.show_pad_labels {
                 for (l_idx, layer) in self.board.layers.iter().enumerate() {
@@ -415,52 +430,13 @@ impl PcbImportPage {
         }
 
         // 4. Optional solver overlay (only on Impedance tab)
-        if show_solver_overlay && let Some(solved) = &self.solved {
-            let res = &solved.results;
-            let target = res.target_z0_ohms;
-            for (i, s) in res.samples.iter().enumerate() {
-                let c = to_screen(s.pos);
-                let z_col = colors.impedance(s.primary_z_ohms(), target, 0.01 * self.tolerance_pct);
-                let is_selected = self.selected_via.is_none() && i == self.selected_slice_idx;
-                let radius = if is_selected { 5.0 } else { 3.0 };
-                painter.circle_filled(c, radius, z_col);
-                if is_selected {
-                    painter.circle_stroke(c, 7.0, Stroke::new(1.5, colors.text));
-                    let hw = solved.inputs.config.half_width_m;
-                    let a = to_screen([
-                        s.pos[0] - hw * s.cut_dir[0],
-                        s.pos[1] - hw * s.cut_dir[1],
-                    ]);
-                    let b = to_screen([
-                        s.pos[0] + hw * s.cut_dir[0],
-                        s.pos[1] + hw * s.cut_dir[1],
-                    ]);
-                    painter.line_segment([a, b], Stroke::new(1.5, colors.measure));
-                }
-            }
-            for (i, vj) in res.via_jumps.iter().enumerate() {
-                let is_selected = self.selected_via == Some(i);
-                let (fill, width) = if is_selected { (0.4, 3.0) } else { (0.18, 1.5) };
-                // Everything in here is in the via's own model, up to its antipads
-                let zone: Vec<Pos2> = around(&vj.barrels, vj.zone_radius_m)
-                    .into_iter()
-                    .map(to_screen)
-                    .collect();
-                painter.add(egui::Shape::convex_polygon(
-                    zone,
-                    colors.via_jump.gamma_multiply(fill),
-                    Stroke::new(width, colors.via_jump),
-                ));
-                for &return_via in &vj.return_vias {
-                    let is_same = |d: &&DrillHole| {
-                        hypot2(d.center[0] - return_via[0], d.center[1] - return_via[1]) < 1e-6
-                    };
-                    let drill_d = self.board.drills.iter().find(is_same).map_or(0.3e-3, |d| d.drill_diameter_m);
-                    let radius = (0.5 * drill_d * self.view_scale) as f32 + 6.0;
-                    let ring = Stroke::new(1.5, colors.via_jump);
-                    painter.circle_stroke(to_screen(return_via), radius, ring);
-                }
-            }
+        let view = BoardView {
+            project: &|[x, y, _]| Some(to_screen([x, y])),
+            pixels_per_m: self.view_scale,
+            is_3d: false,
+        };
+        if show_solver_overlay {
+            self.draw_profile(&painter, &colors, &view);
         }
 
         // 5. Auto-scaling metric scale bar in bottom-left corner
@@ -548,6 +524,7 @@ impl PcbImportPage {
         }
 
         // 6. Click interaction
+        let mut picked = None;
         if resp.clicked() {
             if self.measure_mode && !show_solver_overlay {
                 if let Some(bp) = self.cursor_board_m {
@@ -558,32 +535,15 @@ impl PcbImportPage {
                         self.measure_end = Some(bp);
                     }
                 }
-            } else if show_solver_overlay
-                && let Some(solved) = &self.solved
-                && let Some(click_pos) = resp.interact_pointer_pos()
-            {
-                let is_on = |vj: &ViaJumpResult| {
-                    let (Some(&a), Some(&b)) = (vj.barrels.first(), vj.barrels.last()) else {
-                        return false;
-                    };
-                    point_to_segment_dist(to_board(click_pos), a, b) <= vj.zone_radius_m
-                };
-                let via = solved.results.via_jumps.iter().position(is_on);
-                let mut best = None;
-                for (i, s) in solved.results.samples.iter().enumerate() {
-                    let d = to_screen(s.pos).distance(click_pos);
-                    if d < 24.0 && best.is_none_or(|(_, bd)| d < bd) {
-                        best = Some((i, d));
-                    }
-                }
-                if via.is_some() {
-                    self.select_via(via);
-                } else if let Some((i, _)) = best {
-                    self.select_slice(i);
-                }
+            } else if show_solver_overlay {
+                let clicked = resp.interact_pointer_pos();
+                picked = clicked.and_then(|pos| self.pick_on_profile(&view, pos));
             } else {
                 self.apply_inspector_click();
             }
+        }
+        if let Some(picked) = picked {
+            self.select(picked);
         }
     }
 

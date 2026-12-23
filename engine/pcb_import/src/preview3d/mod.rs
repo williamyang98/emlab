@@ -11,7 +11,7 @@ use visualiser_ui::viewport_3d::{OrbitCamera3d, draw_axis_triad};
 
 use self::gpu::{Board3dCallback, FrameKey, Globals};
 pub use self::gpu::install;
-pub use self::mesh::{BoardMesh3d, CachedPolygon, Mesh3dOptions, build_board_mesh_3d};
+pub use self::mesh::{BoardMesh3d, CachedPolygon, Mesh3dOptions, Volume, build_board_mesh_3d};
 
 /// Projection and interaction state returned by [`BoardPreview3d::ui`] for 3D ray picking and
 /// projected 2D overlays (pad labels, hover callouts).
@@ -34,6 +34,11 @@ impl Preview3dFrame {
     /// Converts a board-space 3D point `(x, y, z_real)` (metres) into screen coordinates, returning
     /// `None` if behind the camera or outside `self.rect`.
     pub fn project_board_point(&self, x: f64, y: f64, z_real: f64) -> Option<Pos2> {
+        self.project_unclipped(x, y, z_real).filter(|&pos| self.rect.contains(pos))
+    }
+
+    /// Like [`Self::project_board_point`], but also outside `self.rect`, for shapes that are partly in it.
+    pub fn project_unclipped(&self, x: f64, y: f64, z_real: f64) -> Option<Pos2> {
         let p = Vector4::new(
             (x - self.center[0]) as f32,
             (y - self.center[1]) as f32,
@@ -52,8 +57,7 @@ impl Preview3dFrame {
         }
         let sx = self.rect.left() + (0.5 * (ndc_x + 1.0)) * self.rect.width();
         let sy = self.rect.top() + (0.5 * (1.0 - ndc_y)) * self.rect.height();
-        let sp = Pos2::new(sx, sy);
-        self.rect.contains(sp).then_some(sp)
+        Some(Pos2::new(sx, sy))
     }
 
     /// Unprojects a screen position inside `self.rect` into a 3D ray `(origin, unit_dir)` in the
@@ -93,6 +97,7 @@ pub struct BoardPreview3d {
     pub z_scale: f64,
     pub dielectric_alpha: f32,
     last_theme: pcb_stackup::PcbTheme,
+    last_volumes: Vec<Volume>,
     mesh_gen: u64,
     mesh: Arc<BoardMesh3d>,
     dirty: bool,
@@ -112,6 +117,7 @@ impl BoardPreview3d {
             z_scale: 4.0,
             dielectric_alpha: 1.0,
             last_theme: pcb_stackup::PcbTheme::default(),
+            last_volumes: Vec::new(),
             mesh_gen: 1,
             mesh: Arc::new(BoardMesh3d::default()),
             dirty: true,
@@ -153,9 +159,10 @@ impl BoardPreview3d {
         poly_cache: &[Vec<Option<CachedPolygon>>],
         opts: &Mesh3dOptions<'_>,
     ) -> Preview3dFrame {
-        if self.dirty || self.last_theme != opts.theme {
+        if self.dirty || self.last_theme != opts.theme || self.last_volumes != opts.volumes {
             self.mesh = Arc::new(build_board_mesh_3d(board, poly_cache, opts));
             self.last_theme = opts.theme;
+            self.last_volumes = opts.volumes.to_vec();
             self.mesh_gen = self.mesh_gen.wrapping_add(1);
             self.dirty = false;
         }

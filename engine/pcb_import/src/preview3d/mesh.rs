@@ -48,6 +48,16 @@ pub struct CachedPolygon {
     pub tris: Vec<[usize; 3]>,
 }
 
+/// A see-through region with vertical sides, such as that of a via.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Volume {
+    /// Seen from above, in board coordinates (metres).
+    pub outline: Vec<[f64; 2]>,
+    /// Lowest and highest point, from the bottom of the board (metres).
+    pub z_m: [f64; 2],
+    pub color: [f32; 4],
+}
+
 /// Options controlling what is included in the 3D board mesh.
 pub struct Mesh3dOptions<'a> {
     pub layer_visible: &'a [bool],
@@ -60,6 +70,7 @@ pub struct Mesh3dOptions<'a> {
     pub dielectric_alpha: f32,
     /// Active shared PCB colour theme (`KiCad`, `Altium`, `Copper`).
     pub theme: PcbTheme,
+    pub volumes: &'a [Volume],
 }
 
 /// Builds a centred 3D GPU mesh for `board` (origin at the board's X–Y–Z centre, coordinates in
@@ -281,6 +292,13 @@ pub fn build_board_mesh_3d(
                 [0.62, 0.65, 0.70, 0.45],
             );
         }
+    }
+
+    // Last, so that the board doesn't cover them
+    for volume in opts.volumes {
+        let (verts, tris) = triangulate_ring(&volume.outline);
+        let [z0, z1] = volume.z_m.map(map_z);
+        b.push_extruded_prism(&verts, &tris, cx, cy, z0, z1, volume.color);
     }
 
     let rx = 0.5 * (bmax[0] - bmin[0]);
