@@ -69,6 +69,22 @@ pub enum CopperShape {
     },
 }
 
+impl CopperShape {
+    /// Whether every width, height and radius is a number that is not negative.
+    pub fn has_valid_size(&self) -> bool {
+        let sizes = match *self {
+            Self::Segment { width_m, .. } => [width_m, 0.0, 0.0],
+            Self::Arc { radius_m, width_m, .. } => [radius_m, width_m, 0.0],
+            Self::Circle { radius_m, .. } => [radius_m, 0.0, 0.0],
+            Self::RoundedRect { width_m, height_m, corner_radius_m, .. } => {
+                [width_m, height_m, corner_radius_m]
+            }
+            Self::Polygon { .. } => [0.0; 3],
+        };
+        sizes.iter().all(|v| v.is_finite() && *v >= 0.0)
+    }
+}
+
 /// One copper feature on a PCB layer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CopperFeature {

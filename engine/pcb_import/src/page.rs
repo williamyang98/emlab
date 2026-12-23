@@ -19,15 +19,15 @@ use visualiser_ui::{
     layers::SceneLayer,
     profiler_panel::SharedProfiler,
     scene_viewport::SceneViewport,
-    ui::{self, CalculateAction, Tone, ViewBar, ViewTab, icons},
+    ui::{self, CalculateAction, Toast, Tone, ViewBar, ViewTab, icons},
 };
 
 use crate::{
-    BoardCrop3d, CopperShape, CrossSectionConfig, FeatureRole, PcbBoard, Polarity, SignalNets,
+    BadFiles, BoardCrop3d, CopperShape, CrossSectionConfig, FeatureRole, ImportProblem, MissingPart, PcbBoard, PickedFile, Polarity, SignalNets,
     SolvedSliceInspector, TraceProfileResults, analyze_trace_differential,
     analyze_trace_single_ended, build_fdtd_scene, extract_trace_path,
     geometry::{hypot2, sample_arc_points},
-    load_gerber_bundle,
+    load_board_files,
     preview3d::{self, BoardPreview3d, CachedPolygon, Mesh3dOptions, Preview3dFrame},
     solve_slice_for_inspector,
     triangulate::{polygon_signed_area, triangulate_ring},
@@ -147,7 +147,7 @@ pub struct PcbImportPage {
     #[cfg(not(target_arch = "wasm32"))]
     folder_path: String,
     pending_async_load: Arc<Mutex<Option<Result<PcbBoard, String>>>>,
-    status_msg: Option<(String, bool)>,
+    status_msg: Option<(String, Tone)>,
 
     // Stackup editor state
     selected_stackup_layer: Option<usize>,
@@ -171,6 +171,23 @@ pub struct PcbImportPage {
     profiler: SharedProfiler,
 }
 
+/// The toast that says why a board couldn't be opened.
+const LOAD_TOAST: &str = "pcb_import:load";
+
+fn file_name(path: &std::path::Path) -> String {
+    path.file_name().map_or_else(|| "file".into(), |name| name.to_string_lossy().into_owned())
+}
+
+/// The board in the files that someone picked, or the message to show. It is kept if only some of the
+/// files can be read.
+fn load_files(files: &[PickedFile]) -> Result<PcbBoard, String> {
+    load_board_files(files, None, BadFiles::LeaveOut).map_err(|e| e.to_string())
+}
+
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
 impl PcbImportPage {
     pub fn new(render_state: &egui_wgpu::RenderState) -> Self {
         preview3d::install(render_state);
@@ -181,7 +198,7 @@ impl PcbImportPage {
                 "engine/pcb_import/tests/fixtures/via_2_layer_differential/output",
             );
             if fixture.is_dir() {
-                load_gerber_dir(&fixture, None).unwrap_or_else(|_| PcbBoard::demo_4layer_differential())
+                load_gerber_dir(&fixture, None, BadFiles::Reject).unwrap_or_else(|_| PcbBoard::demo_4layer_differential())
             } else {
                 PcbBoard::demo_4layer_differential()
             }
@@ -263,15 +280,20 @@ impl PcbImportPage {
         self.layer_visible = vec![true; board.layers.len()];
         self.poly_cache = build_poly_cache(&board);
         self.net_stats = build_net_stats(&board);
+        let n_problems = board.import_problems.len();
         self.status_msg = Some((
             format!(
-                "Loaded '{}' ({} layers, {} drills, {} nets) from {source_label}",
+                "Loaded '{}' ({} layers, {} drills, {} nets) from {source_label}{}",
                 board.name,
                 board.layers.len(),
                 board.drills.len(),
-                self.net_stats.len()
+                self.net_stats.len(),
+                match n_problems {
+                    0 => String::new(),
+                    n => format!(", with {}", count(n, "problem")),
+                }
             ),
-            false,
+            if n_problems == 0 { Tone::Pass } else { Tone::Warn },
         ));
         self.board = board;
         self.highlighted_net = None;
@@ -341,10 +363,10 @@ impl PcbImportPage {
                 self.results = Some(r);
                 self.selected_slice_idx = 0;
                 self.inspected_slice = None;
-                self.status_msg = Some((msg, false));
+                self.status_msg = Some((msg, Tone::Pass));
             }
             Err(e) => {
-                self.status_msg = Some((e.to_string(), true));
+                self.status_msg = Some((e.to_string(), Tone::Fail));
             }
         }
     }
@@ -381,6 +403,41 @@ impl PcbImportPage {
         }
     }
 
+    /// Opens the board that was loaded, or says why there is none and keeps the one that is open.
+    fn finish_load(&mut self, ctx: &egui::Context, loaded: Result<PcbBoard, String>, source_label: &str) {
+        match loaded {
+            Ok(board) => {
+                match board.import_problems.len() {
+                    0 => Toast::close(ctx, egui::Id::unique(LOAD_TOAST)),
+                    n => {
+                        const MAX_LINES: usize = 3;
+                        let problems = board.import_problems.iter().take(MAX_LINES);
+                        let mut lines: Vec<String> = problems.map(|p| p.to_string()).collect();
+                        if n > MAX_LINES {
+                            lines.push(format!("and {} more", n - MAX_LINES));
+                        }
+                        let title = format!("Board opened with {}", count(n, "problem"));
+                        Toast::new(Tone::Warn, title, lines.join("\n"))
+                            .show(ctx, egui::Id::unique(LOAD_TOAST));
+                    }
+                }
+                self.set_board(board, source_label);
+            }
+            Err(e) => {
+                let text = format!("{e}\n'{}' is still open.", self.board.name);
+                Toast::new(Tone::Fail, "Board not opened", text).show(ctx, egui::Id::unique(LOAD_TOAST));
+                self.status_msg = Some((e, Tone::Fail));
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load_folder(&mut self, ctx: &egui::Context, dir: &std::path::Path) {
+        self.folder_path = dir.display().to_string();
+        let loaded = load_gerber_dir(dir, None, BadFiles::LeaveOut).map_err(|e| e.to_string());
+        self.finish_load(ctx, loaded, &dir.display().to_string());
+    }
+
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         if dropped.is_empty() {
@@ -388,49 +445,18 @@ impl PcbImportPage {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if dropped.len() == 1 {
-                let path = dropped[0].path();
-                if path.is_dir() {
-                    self.folder_path = path.display().to_string();
-                    match load_gerber_dir(path, None) {
-                        Ok(b) => self.set_board(b, &path.display().to_string()),
-                        Err(e) => self.status_msg = Some((e.to_string(), true)),
-                    }
-                    return;
-                }
-            }
-
-            let mut owned: Vec<(String, String)> = Vec::new();
-            for f in &dropped {
-                let name = f
-                    .path()
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("file")
-                    .to_owned();
-                let text_opt = f
-                    .bytes()
-                    .ok()
-                    .and_then(|bytes| String::from_utf8(bytes).ok());
-                if let Some(text) = text_opt {
-                    owned.push((name, text));
-                }
-            }
-            if owned.len() == 1 && owned[0].0.to_ascii_lowercase().ends_with(".json") {
-                match PcbBoard::from_json(&owned[0].1) {
-                    Ok(b) => self.set_board(b, &owned[0].0),
-                    Err(e) => self.status_msg = Some((e.to_string(), true)),
-                }
+            if let [folder] = dropped.as_slice()
+                && folder.path().is_dir()
+            {
+                self.load_folder(ctx, folder.path());
                 return;
             }
-            if !owned.is_empty() {
-                let refs: Vec<(&str, &str)> =
-                    owned.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-                match load_gerber_bundle(&refs, None) {
-                    Ok(b) => self.set_board(b, &format!("{} dropped files", owned.len())),
-                    Err(e) => self.status_msg = Some((e.to_string(), true)),
-                }
-            }
+            let files: Vec<PickedFile> = dropped
+                .iter()
+                .map(|f| (file_name(f.path()), f.bytes().map_err(|e| e.to_string())))
+                .collect();
+            let label = count(dropped.len(), "dropped file");
+            self.finish_load(ctx, load_files(&files), &label);
         }
 
         #[cfg(target_arch = "wasm32")]
@@ -438,58 +464,33 @@ impl PcbImportPage {
             let slot = self.pending_async_load.clone();
             let ctx_clone = ctx.clone();
             wasm_bindgen_futures::spawn_local(async move {
-                let mut owned: Vec<(String, String)> = Vec::new();
+                let mut files: Vec<PickedFile> = Vec::with_capacity(dropped.len());
                 for f in dropped {
-                    let name = f
-                        .path()
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("file")
-                        .to_owned();
-                    if let Ok(bytes) = f.bytes_async().await
-                        && let Ok(text) = String::from_utf8(bytes)
-                    {
-                        owned.push((name, text));
-                    }
+                    let bytes = f.bytes_async().await.map_err(|e| e.to_string());
+                    files.push((file_name(f.path()), bytes));
                 }
-                if !owned.is_empty() {
-                    let res = if owned.len() == 1
-                        && owned[0].0.to_ascii_lowercase().ends_with(".json")
-                    {
-                        PcbBoard::from_json(&owned[0].1).map_err(|e| e.to_string())
-                    } else {
-                        let refs: Vec<(&str, &str)> = owned
-                            .iter()
-                            .map(|(k, v)| (k.as_str(), v.as_str()))
-                            .collect();
-                        load_gerber_bundle(&refs, None).map_err(|e| e.to_string())
-                    };
-                    if let Ok(mut g) = slot.lock() {
-                        *g = Some(res);
-                    }
-                    ctx_clone.request_repaint();
+                if let Ok(mut g) = slot.lock() {
+                    *g = Some(load_files(&files));
                 }
+                ctx_clone.request_repaint();
             });
         }
     }
 
-    fn poll_async_load(&mut self) {
+    fn poll_async_load(&mut self, ctx: &egui::Context) {
         let taken = self
             .pending_async_load
             .lock()
             .ok()
             .and_then(|mut g| g.take());
-        if let Some(res) = taken {
-            match res {
-                Ok(b) => self.set_board(b, "selected files"),
-                Err(e) => self.status_msg = Some((e, true)),
-            }
+        if let Some(loaded) = taken {
+            self.finish_load(ctx, loaded, "selected files");
         }
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
         self.handle_dropped_files(ui.ctx());
-        self.poll_async_load();
+        self.poll_async_load(ui.ctx());
 
         if self.pending_send_to_fdtd {
             self.pending_send_to_fdtd = false;
@@ -632,6 +633,7 @@ impl PcbImportPage {
             .show(ui, |ui| {
                 ui::panel_stack(ui, "pcb_fdtd3d:setup_scroll", |ui| {
                     self.fdtd_setup_ui(ui, render_state);
+                    self.incomplete_board_ui(ui);
                     if is_meshed {
                         ui::title_bar(ui, "Layers", |_| ());
                         self.fdtd_viewport.layers_ui(ui);
@@ -1171,7 +1173,13 @@ impl PcbImportPage {
                     let theme = pcb_stackup::ui::active_pcb_theme(ui.ctx());
                     ui.painter().rect_filled(rect, 2.0, layer_color(theme, idx));
                     ui.strong(&layer.name);
-                    ui.weak(format!("{n_traces}t · {n_pads}p · {n_pours}z"));
+                    let missing = MissingPart::CopperLayer { stackup_row: layer.stackup_row };
+                    let problem = self.board.import_problems.iter().find(|p| p.missing == missing);
+                    if let Some(problem) = problem {
+                        ui::tone_label(ui, Tone::Warn, "missing").on_hover_text(problem.to_string());
+                    } else {
+                        ui.weak(format!("{n_traces}t · {n_pads}p · {n_pours}z"));
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .small_button("S")
@@ -1282,20 +1290,43 @@ impl PcbImportPage {
         if stack_resp.changed {
             self.preview3d.invalidate();
         }
+        let is_guess = |p: &ImportProblem| p.missing == MissingPart::Stackup;
+        if self.board.import_problems.iter().any(is_guess) {
+            ui.add_space(4.0);
+            ui::tone_label(ui, Tone::Warn, "This stackup is a guess.");
+            if ui
+                .button("Values Are Right")
+                .on_hover_text("Removes the warnings about the stackup, once you have set its values")
+                .clicked()
+            {
+                self.board.import_problems.retain(|p| !is_guess(p));
+            }
+        }
         ui.add_space(12.0);
         ui.strong("Layer Properties");
+        let mut is_edited = false;
         egui::Grid::new("pcb_stackup_audit_grid")
             .num_columns(3)
-            .spacing([8.0, 2.0])
+            .spacing([8.0, 4.0])
             .show(ui, |ui| {
                 ui.weak("Layer");
                 ui.weak("Thickness");
                 ui.weak("Material / Role");
                 ui.end_row();
-                for (i, layer) in self.board.stackup.layers.iter().enumerate() {
+                for (i, layer) in self.board.stackup.layers.iter_mut().enumerate() {
                     ui.label(format!("L{i} {}", layer.name));
-                    ui.label(format!("{:.3} mm", layer.thickness_m * 1e3));
-                    match &layer.kind {
+                    let mut thickness_mm = layer.thickness_m * 1e3;
+                    let field = egui::DragValue::new(&mut thickness_mm)
+                        .range(0.001..=10.0)
+                        .clamp_existing_to_range(false)
+                        .speed(0.005)
+                        .fixed_decimals(3)
+                        .suffix(" mm");
+                    if ui.add(field).changed() {
+                        layer.thickness_m = thickness_mm * 1e-3;
+                        is_edited = true;
+                    }
+                    match &mut layer.kind {
                         StackupLayerKind::Copper { content, .. } => {
                             ui.label(content.label());
                         }
@@ -1304,12 +1335,28 @@ impl PcbImportPage {
                             epsilon_r,
                             ..
                         } => {
-                            ui.label(format!("{material} (εr={epsilon_r:.2})"));
+                            ui.horizontal(|ui| {
+                                let field = egui::DragValue::new(epsilon_r)
+                                    .range(1.0..=100.0)
+                                    .clamp_existing_to_range(false)
+                                    .speed(0.01)
+                                    .fixed_decimals(2)
+                                    .prefix("εr ");
+                                is_edited |= ui.add(field).changed();
+                                ui.label(material.as_str());
+                            });
                         }
                     }
                     ui.end_row();
                 }
             });
+        if is_edited {
+            // What was calculated or meshed is for the old values
+            self.preview3d.invalidate();
+            self.results = None;
+            self.inspected_slice = None;
+            self.fdtd_summary = None;
+        }
     }
 
     fn hover_audit_strip_ui(&self, ui: &mut egui::Ui) {
@@ -1382,6 +1429,7 @@ impl PcbImportPage {
             .show(ui, |ui| {
                 ui::panel_stack(ui, "pcb_impedance:setup_scroll", |ui| {
                     self.trace_controls_ui(ui);
+                    self.incomplete_board_ui(ui);
                     if let Some(res) = &self.results {
                         ui::panel(ui, "Via Jumps", |ui| {
                             if res.via_jumps.is_empty() {
@@ -1433,11 +1481,7 @@ impl PcbImportPage {
                     if ui.button("Open Folder…").clicked()
                         && let Some(dir) = rfd::FileDialog::new().pick_folder()
                     {
-                        self.folder_path = dir.display().to_string();
-                        match load_gerber_dir(&dir, None) {
-                            Ok(b) => self.set_board(b, &dir.display().to_string()),
-                            Err(e) => self.status_msg = Some((e.to_string(), true)),
-                        }
+                        self.load_folder(ui.ctx(), &dir);
                     }
                     if ui.button("Open Files…").clicked()
                         && let Some(files) = rfd::FileDialog::new()
@@ -1447,7 +1491,7 @@ impl PcbImportPage {
                             )
                             .pick_files()
                     {
-                        self.load_native_file_list(&files);
+                        self.load_native_file_list(ui.ctx(), &files);
                     }
                 });
                 ui.horizontal(|ui| {
@@ -1459,10 +1503,7 @@ impl PcbImportPage {
                     let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if ui.button("Load").clicked() || enter {
                         let p = std::path::PathBuf::from(self.folder_path.trim());
-                        match load_gerber_dir(&p, None) {
-                            Ok(b) => self.set_board(b, &p.display().to_string()),
-                            Err(e) => self.status_msg = Some((e.to_string(), true)),
-                        }
+                        self.load_folder(ui.ctx(), &p);
                     }
                 });
             }
@@ -1474,25 +1515,11 @@ impl PcbImportPage {
                     let ctx = ui.ctx().clone();
                     wasm_bindgen_futures::spawn_local(async move {
                         if let Some(handles) = rfd::AsyncFileDialog::new().pick_files().await {
-                            let mut owned = Vec::with_capacity(handles.len());
+                            let mut files = Vec::with_capacity(handles.len());
                             for h in handles {
-                                let name = h.file_name();
-                                let bytes = h.read().await;
-                                if let Ok(text) = String::from_utf8(bytes) {
-                                    owned.push((name, text));
-                                }
+                                files.push((h.file_name(), Ok(h.read().await)));
                             }
-                            let res = if owned.len() == 1
-                                && owned[0].0.to_ascii_lowercase().ends_with(".json")
-                            {
-                                PcbBoard::from_json(&owned[0].1).map_err(|e| e.to_string())
-                            } else {
-                                let refs: Vec<(&str, &str)> = owned
-                                    .iter()
-                                    .map(|(k, v)| (k.as_str(), v.as_str()))
-                                    .collect();
-                                load_gerber_bundle(&refs, None).map_err(|e| e.to_string())
-                            };
+                            let res = load_files(&files);
                             if let Ok(mut g) = slot.lock() {
                                 *g = Some(res);
                             }
@@ -1517,26 +1544,18 @@ impl PcbImportPage {
                         "engine/pcb_import/tests/fixtures/via_2_layer_differential/output",
                     );
                     if fixture.is_dir() && ui.small_button("KiCad 2L Diff").clicked() {
-                        self.folder_path = fixture.display().to_string();
-                        match load_gerber_dir(&fixture, None) {
-                            Ok(b) => self.set_board(b, "KiCad 2L fixture"),
-                            Err(e) => self.status_msg = Some((e.to_string(), true)),
-                        }
+                        self.load_folder(ui.ctx(), &fixture);
                     }
                 }
             });
 
-            if let Some((msg, is_err)) = &self.status_msg {
+            if let Some((msg, tone)) = &self.status_msg {
                 ui.add_space(4.0);
-                let color = if *is_err {
-                    ui.visuals().error_fg_color
-                } else {
-                    Tone::Pass.in_ui(ui)
-                };
-                ui.colored_label(color, msg);
+                ui::tone_label(ui, *tone, msg);
             }
         });
 
+        self.problems_ui(ui, "Import Problems", |_| true);
         let (files, warnings) = (&self.board.source_files, &self.board.import_warnings);
         if !files.is_empty() || !warnings.is_empty() {
             let title = format!("Import Audit ({} files, {} warnings)", files.len(), warnings.len());
@@ -1555,37 +1574,36 @@ impl PcbImportPage {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn load_native_file_list(&mut self, files: &[std::path::PathBuf]) {
-        if files.len() == 1
-            && files[0]
-                .extension()
-                .and_then(|s| s.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("json"))
-        {
-            match std::fs::read_to_string(&files[0])
-                .map_err(|e| e.to_string())
-                .and_then(|t| PcbBoard::from_json(&t).map_err(|e| e.to_string()))
-            {
-                Ok(b) => self.set_board(b, &files[0].display().to_string()),
-                Err(e) => self.status_msg = Some((e, true)),
-            }
+    fn load_native_file_list(&mut self, ctx: &egui::Context, paths: &[std::path::PathBuf]) {
+        let files: Vec<PickedFile> = paths
+            .iter()
+            .map(|path| (file_name(path), std::fs::read(path).map_err(|e| e.to_string())))
+            .collect();
+        let label = match paths {
+            [path] => path.display().to_string(),
+            _ => format!("{} files", paths.len()),
+        };
+        self.finish_load(ctx, load_files(&files), &label);
+    }
+
+    /// A panel with what is missing from the board, for the problems that `is_shown` picks.
+    fn problems_ui(&self, ui: &mut egui::Ui, title: &str, is_shown: impl Fn(&ImportProblem) -> bool) {
+        let problems: Vec<_> = self.board.import_problems.iter().filter(|p| is_shown(p)).collect();
+        if problems.is_empty() {
             return;
         }
-        let mut owned = Vec::new();
-        for p in files {
-            if let (Some(name), Ok(text)) = (
-                p.file_name().and_then(|s| s.to_str()),
-                std::fs::read_to_string(p),
-            ) {
-                owned.push((name.to_owned(), text));
+        ui::panel(ui, title, |ui| {
+            for problem in problems {
+                let text = ui::icon_text(icons::ICON_WARNING, problem.to_string());
+                ui::tone_label(ui, Tone::Warn, text);
+                ui.weak(problem.effect());
             }
-        }
-        let refs: Vec<(&str, &str)> =
-            owned.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        match load_gerber_bundle(&refs, None) {
-            Ok(b) => self.set_board(b, &format!("{} files", owned.len())),
-            Err(e) => self.status_msg = Some((e.to_string(), true)),
-        }
+        });
+    }
+
+    /// Warns where results are shown that they may be wrong.
+    fn incomplete_board_ui(&self, ui: &mut egui::Ui) {
+        self.problems_ui(ui, "Incomplete Board", ImportProblem::affects_results);
     }
 
     fn trace_controls_ui(&mut self, ui: &mut egui::Ui) {
@@ -2588,8 +2606,19 @@ impl PcbImportPage {
         });
         let mut one_based = self.selected_slice_idx + 1;
         let title = format!("Slice {one_based} of {n_slices}");
+        let problems: Vec<String> = self
+            .board
+            .import_problems
+            .iter()
+            .filter(|p| p.affects_results())
+            .map(|p| format!("{p}. {}", p.effect()))
+            .collect();
         self.viewport.ui_with_header(ui, data, false, |ui| {
             ui::title_bar(ui, &title, |ui| {
+                if !problems.is_empty() {
+                    ui::tone_chip(ui, Tone::Warn, "Incomplete board")
+                        .on_hover_text(problems.join("\n"));
+                }
                 // The bar goes from right to left, which would put the number before the slider
                 let left_to_right = egui::Layout::left_to_right(egui::Align::Center);
                 ui.allocate_ui_with_layout(egui::vec2(150.0, 24.0), left_to_right, |ui| {

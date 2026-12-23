@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use crate::error::PcbImportError;
+use crate::error::{PcbImportError, checked_length};
 
 /// One drilled hole hit from an Excellon file.
 #[derive(Clone, Debug, PartialEq)]
@@ -118,9 +118,10 @@ pub fn parse_excellon(input: &str) -> Result<ParsedDrillFile, PcbImportError> {
                         .chars()
                         .take_while(|c| c.is_ascii_digit() || *c == '.')
                         .collect();
-                    if let Ok(d) = diam_str.parse::<f64>() {
-                        tools.insert(tool_id, d * unit_scale_m);
-                    }
+                    let diam = diam_str.parse::<f64>().ok().filter(|&d| d > 0.0).ok_or_else(|| {
+                        PcbImportError::Unreadable(format!("tool T{tool_id} has no valid diameter"))
+                    })?;
+                    tools.insert(tool_id, checked_length(diam * unit_scale_m, &diam_str)?);
                 } else {
                     current_tool = if tool_id == 0 { None } else { Some(tool_id) };
                 }
@@ -136,11 +137,11 @@ pub fn parse_excellon(input: &str) -> Result<ParsedDrillFile, PcbImportError> {
             let (first_part, slot_part) = upper
                 .split_once("G85")
                 .map_or((upper.as_str(), None), |(a, b)| (a, Some(b)));
-            let (x1, y1) = parse_excellon_xy(first_part, dec_digits, trailing_zeros, unit_scale_m);
+            let (x1, y1) = parse_excellon_xy(first_part, dec_digits, trailing_zeros, unit_scale_m)?;
             let p1 = [x1.unwrap_or(cur[0]), y1.unwrap_or(cur[1])];
             cur = p1;
             if let Some(second) = slot_part {
-                let (x2, y2) = parse_excellon_xy(second, dec_digits, trailing_zeros, unit_scale_m);
+                let (x2, y2) = parse_excellon_xy(second, dec_digits, trailing_zeros, unit_scale_m)?;
                 let p2 = [x2.unwrap_or(cur[0]), y2.unwrap_or(cur[1])];
                 cur = p2;
                 hits.push(DrillHit {
@@ -168,9 +169,13 @@ fn parse_excellon_xy(
     dec_digits: i32,
     trailing_zeros: bool,
     unit_scale_m: f64,
-) -> (Option<f64>, Option<f64>) {
+) -> Result<(Option<f64>, Option<f64>), PcbImportError> {
     let mut x = None;
     let mut y = None;
+    // Without this, the byte positions below could be inside a character
+    if let Some(c) = s.chars().find(|c| !c.is_ascii()) {
+        return Err(PcbImportError::Unreadable(format!("unexpected character '{c}' in a drill position")));
+    }
     let bytes = s.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -190,6 +195,9 @@ fn parse_excellon_xy(
             i += 1;
         }
         let num = &s[start..i];
+        if num.is_empty() {
+            continue;
+        }
         let val = if num.contains('.') {
             num.parse::<f64>().ok()
         } else if trailing_zeros {
@@ -210,15 +218,17 @@ fn parse_excellon_xy(
                 if neg { -s } else { s }
             })
         };
-        if let Some(v) = val {
-            if tag == b'X' {
-                x = Some(v * unit_scale_m);
-            } else {
-                y = Some(v * unit_scale_m);
-            }
+        let val = val.ok_or_else(|| {
+            PcbImportError::Unreadable(format!("unreadable number '{num}' in a drill position"))
+        })?;
+        let val = checked_length(val * unit_scale_m, num)?;
+        if tag == b'X' {
+            x = Some(val);
+        } else {
+            y = Some(val);
         }
     }
-    (x, y)
+    Ok((x, y))
 }
 
 #[cfg(test)]

@@ -8,7 +8,14 @@ pub enum PcbImportError {
     #[error("invalid board: {0}")]
     InvalidBoard(String),
 
-    #[error("manifest serialisation error: {0}")]
+    /// A file or folder that can't be read. [`Self::in_file`] adds the name of the file.
+    #[error("{0}")]
+    Unreadable(String),
+
+    #[error("{file}: {reason}")]
+    File { file: String, reason: String },
+
+    #[error("unreadable JSON: {0}")]
     Manifest(#[from] serde_json::Error),
 
     #[error("trace path error: {0}")]
@@ -22,4 +29,26 @@ pub enum PcbImportError {
 
     #[error("3D FDTD scene error: {0}")]
     Fdtd3d(String),
+}
+
+impl PcbImportError {
+    /// Names the file that this error is about.
+    pub fn in_file(self, file: &str) -> Self {
+        Self::File {
+            file: file.to_owned(),
+            reason: self.to_string(),
+        }
+    }
+}
+
+/// Far larger than any board, so a coordinate beyond it was misread.
+const MAX_LENGTH_M: f64 = 10.0;
+
+/// `value_m`, unless it can't be a position or size on a board.
+pub(crate) fn checked_length(value_m: f64, text: &str) -> Result<f64, PcbImportError> {
+    if value_m.abs() <= MAX_LENGTH_M {
+        Ok(value_m)
+    } else {
+        Err(PcbImportError::Unreadable(format!("'{text}' is too large for a board")))
+    }
 }

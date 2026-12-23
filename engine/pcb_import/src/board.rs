@@ -99,6 +99,60 @@ pub struct SourceFileInfo {
     pub item_count: usize,
 }
 
+/// What a board lacks because one of its files couldn't be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MissingPart {
+    /// The stackup is a default one.
+    Stackup,
+    /// The copper layer on this stackup row is empty.
+    CopperLayer { stackup_row: usize },
+    Outline,
+    Drills,
+    /// It isn't known what the file was for.
+    Unknown,
+}
+
+/// A file that couldn't be used while the rest of the board was imported.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportProblem {
+    /// The file, unless the problem is that there is none.
+    pub file: Option<String>,
+    pub reason: String,
+    pub missing: MissingPart,
+}
+
+impl ImportProblem {
+    /// What this means for the board, as a sentence.
+    pub fn effect(&self) -> &'static str {
+        match self.missing {
+            MissingPart::Stackup => {
+                "The stackup is a guess: check its thicknesses and dielectric constants."
+            }
+            MissingPart::CopperLayer { .. } => "This copper layer is empty.",
+            MissingPart::Outline => "The board has no outline, so its size is that of the copper.",
+            MissingPart::Drills => "The vias and holes in this file are missing.",
+            MissingPart::Unknown => {
+                "It was left out. If it is a copper layer, others may be on the wrong stackup row."
+            }
+        }
+    }
+
+    /// Whether impedances and simulations of this board may be wrong.
+    pub fn affects_results(&self) -> bool {
+        self.missing != MissingPart::Outline
+    }
+}
+
+impl std::fmt::Display for ImportProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.file {
+            Some(file) => write!(f, "{file}: {}", self.reason),
+            None => f.write_str(&self.reason),
+        }
+    }
+}
+
 /// Canonical 2D-vector + stackup representation of a PCB.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PcbBoard {
@@ -121,6 +175,23 @@ pub struct PcbBoard {
     /// Non-fatal parser or import warnings recorded while loading this board.
     #[serde(default)]
     pub import_warnings: Vec<String>,
+    /// Files that couldn't be used, so that parts of this board are missing or guessed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub import_problems: Vec<ImportProblem>,
+}
+
+/// Rejects thicknesses and dielectric constants that no layer can have.
+pub(crate) fn check_stackup(stackup: &PcbStackup) -> Result<(), PcbImportError> {
+    for row in &stackup.layers {
+        let has_thickness = row.thickness_m.is_finite() && row.thickness_m >= 0.0;
+        if !has_thickness || row.epsilon_r().is_some_and(|er| !(er.is_finite() && er > 0.0)) {
+            return Err(PcbImportError::InvalidBoard(format!(
+                "stackup layer '{}' has an invalid thickness or dielectric constant",
+                row.name
+            )));
+        }
+    }
+    Ok(())
 }
 
 impl PcbBoard {
@@ -148,7 +219,14 @@ impl PcbBoard {
                 "board has no copper layers".into(),
             ));
         }
+        check_stackup(&self.stackup)?;
         for cl in &self.layers {
+            if let Some(idx) = cl.features.iter().position(|f| !f.shape.has_valid_size()) {
+                return Err(PcbImportError::InvalidBoard(format!(
+                    "shape #{idx} on copper layer '{}' has a negative or unreadable size",
+                    cl.name
+                )));
+            }
             let Some(row) = self.stackup.layers.get(cl.stackup_row) else {
                 return Err(PcbImportError::InvalidBoard(format!(
                     "copper layer '{}' references stackup row {} (len {})",
@@ -406,6 +484,7 @@ impl PcbBoard {
             origin_offset_m: [0.0, 0.0],
             source_files: Vec::new(),
             import_warnings: Vec::new(),
+            import_problems: Vec::new(),
         }
     }
 
@@ -551,6 +630,7 @@ impl PcbBoard {
             origin_offset_m: [0.0, 0.0],
             source_files: Vec::new(),
             import_warnings: Vec::new(),
+            import_problems: Vec::new(),
         }
     }
 }

@@ -3,6 +3,7 @@
 //! Works both from an in-memory file map ([`load_gerber_bundle`], WASM-safe and test-friendly)
 //! and from a directory on disk ([`load_gerber_dir`]).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -10,11 +11,14 @@ use pcb_stackup::{CopperContent, DielectricKind, PcbStackup, StackupLayer, Stack
 use serde::{Deserialize, Deserializer};
 
 use crate::{
-    board::{CopperLayer, DrillHole, PcbBoard, SourceFileInfo},
+    board::{
+        CopperLayer, DrillHole, ImportProblem, MissingPart, PcbBoard, SourceFileInfo, check_stackup,
+    },
     connectivity::infer_missing_nets,
     error::PcbImportError,
     excellon::parse_excellon,
-    gerber::{GerberFileFunction, parse_gerber},
+    geometry::CopperFeature,
+    gerber::{GerberFileFunction, find_file_function, parse_file_function, parse_gerber},
 };
 
 /// Minimal subset of the Ucamco Gerber Job File (`.gbrjob`) JSON schema needed for stackup and
@@ -171,6 +175,9 @@ pub fn parse_gbrjob(json: &str) -> Result<ParsedGbrJob, PcbImportError> {
     let stackup = (!stack_layers.is_empty()).then_some(PcbStackup {
         layers: stack_layers,
     });
+    if let Some(stackup) = &stackup {
+        check_stackup(stackup)?;
+    }
     Ok(ParsedGbrJob {
         project_name,
         stackup,
@@ -181,53 +188,161 @@ pub fn parse_gbrjob(json: &str) -> Result<ParsedGbrJob, PcbImportError> {
 /// Loads a complete [`PcbBoard`] from an in-memory slice of `(filename, text_contents)` pairs
 /// (Gerber copper/profile files, Excellon `.drl`/`.xln` files, and optional `.gbrjob` JSON).
 ///
+/// Files of any other type are skipped, and listed in [`PcbBoard::source_files`]. A file whose name
+/// says that it belongs to the board, but which can't be read as such, is an error.
+///
 /// Works identically on native, WASM, and Python without requiring disk access.
 pub fn load_gerber_bundle(
     files: &[(&str, &str)],
     stackup_override: Option<PcbStackup>,
+    bad_files: BadFiles,
+) -> Result<PcbBoard, PcbImportError> {
+    let sources: Vec<Source> =
+        files.iter().map(|&(name, text)| Source { name, text: Ok(text.into()) }).collect();
+    load_sources(&sources, stackup_override, bad_files)
+}
+
+/// What to do with a file that belongs to the board, but can't be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadFiles {
+    /// Fail with the reason.
+    Reject,
+    /// Import the rest, and list the file in [`PcbBoard::import_problems`]. A board needs at least one
+    /// copper layer that can be read. No part of a bad file is used: a position in it may depend on the
+    /// one before, so that the copper after an unreadable line could be in the wrong place.
+    LeaveOut,
+}
+
+/// One file, with its text or why the file couldn't be opened.
+struct Source<'a> {
+    name: &'a str,
+    text: Result<Cow<'a, str>, String>,
+}
+
+impl Source<'_> {
+    fn text(&self) -> Result<&str, PcbImportError> {
+        match &self.text {
+            Ok(text) => Ok(text),
+            Err(e) => Err(PcbImportError::Unreadable(format!("can't be opened: {e}"))),
+        }
+    }
+}
+
+/// A copper file, or the place of one that couldn't be read.
+struct ParsedCopper {
+    layer_num: usize,
+    name: String,
+    /// What was wrong with this file, or that it is missing.
+    features: Result<Vec<CopperFeature>, (String, String)>,
+}
+
+fn base_name(path: &str) -> String {
+    path.rsplit(['/', '\\']).next().unwrap_or(path).to_ascii_lowercase()
+}
+
+fn load_sources(
+    files: &[Source],
+    stackup_override: Option<PcbStackup>,
+    bad_files: BadFiles,
 ) -> Result<PcbBoard, PcbImportError> {
     let mut board_name = "imported_gerber_board".to_owned();
     let mut job_stackup: Option<PcbStackup> = None;
+    let mut job_file: Option<&str> = None;
     let mut job_file_funcs: HashMap<String, String> = HashMap::new();
     let mut source_files: Vec<SourceFileInfo> = Vec::new();
     let mut import_warnings: Vec<String> = Vec::new();
+    let mut problems: Vec<ImportProblem> = Vec::new();
+    let has_override = stackup_override.is_some();
 
     // 1. Parse `.gbrjob` if present.
-    for &(fname, content) in files {
-        if fname.to_ascii_lowercase().ends_with(".gbrjob") {
-            let parsed_job = parse_gbrjob(content)?;
-            if let Some(n) = parsed_job.project_name {
-                board_name = n;
+    for source in files.iter().filter(|f| f.name.to_ascii_lowercase().ends_with(".gbrjob")) {
+        let fname = source.name;
+        let parsed_job = match source.text().and_then(parse_gbrjob) {
+            Ok(job) => job,
+            Err(e) if bad_files == BadFiles::Reject => return Err(e.in_file(fname)),
+            Err(e) if has_override => {
+                import_warnings.push(format!("{fname}: {e}"));
+                continue;
             }
-            let n_layers = parsed_job.stackup.as_ref().map_or(0, |s| s.layers.len());
-            source_files.push(SourceFileInfo {
-                filename: fname.to_owned(),
-                role: "Job Stackup (.gbrjob)".into(),
-                item_count: n_layers,
-            });
-            job_stackup = parsed_job.stackup;
-            job_file_funcs = parsed_job.file_functions;
-            break;
+            Err(e) => {
+                problems.push(problem(fname, e, MissingPart::Stackup));
+                continue;
+            }
+        };
+        if let Some(n) = parsed_job.project_name {
+            board_name = n;
         }
+        let n_layers = parsed_job.stackup.as_ref().map_or(0, |s| s.layers.len());
+        source_files.push(SourceFileInfo {
+            filename: fname.to_owned(),
+            role: "Job Stackup (.gbrjob)".into(),
+            item_count: n_layers,
+        });
+        job_file = Some(fname);
+        job_stackup = parsed_job.stackup;
+        job_file_funcs = parsed_job
+            .file_functions
+            .into_iter()
+            .map(|(path, function)| (base_name(&path), function))
+            .collect();
+        break;
+    }
+    if job_stackup.is_some() {
+        // A second job file had what a damaged one lacked
+        problems.clear();
+    } else if !has_override && problems.is_empty() {
+        problems.push(ImportProblem {
+            file: job_file.map(str::to_owned),
+            reason: match job_file {
+                Some(_) => "it has no stackup".into(),
+                None => "There is no job file (.gbrjob)".into(),
+            },
+            missing: MissingPart::Stackup,
+        });
     }
 
     // 2. Parse all Gerber & Excellon files.
-    let mut parsed_copper: Vec<(usize, String, Vec<crate::geometry::CopperFeature>)> = Vec::new();
+    let mut parsed_copper: Vec<ParsedCopper> = Vec::new();
     let mut outline: Vec<[f64; 2]> = Vec::new();
     let mut drill_files: Vec<(String, crate::excellon::ParsedDrillFile)> = Vec::new();
+    let mut skipped = 0;
 
-    for &(fname, content) in files {
-        let lower = fname.to_ascii_lowercase();
-        let base = Path::new(fname)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(fname)
-            .to_ascii_lowercase();
-        if lower.ends_with(".gbrjob") || lower.ends_with(".json") {
+    for source in files {
+        let fname = source.name;
+        let base = base_name(fname);
+        if base.ends_with(".gbrjob") {
             continue;
         }
-        if lower.ends_with(".drl") || lower.ends_with(".xln") || lower.ends_with(".exc") {
-            let parsed = parse_excellon(content)?;
+        let is_named_drill =
+            base.ends_with(".drl") || base.ends_with(".xln") || base.ends_with(".exc");
+        let is_named_gerber = has_gerber_extension(&base) || job_file_funcs.contains_key(&base);
+        let content = source.text.as_deref().unwrap_or("");
+        let is_drill = is_named_drill || content.trim_start().starts_with("M48");
+        if !is_drill && !is_named_gerber && !has_gerber_content(content) {
+            skipped += 1;
+            source_files.push(SourceFileInfo {
+                filename: fname.to_owned(),
+                role: "Skipped, not a board file".into(),
+                item_count: 0,
+            });
+            continue;
+        }
+        if is_drill {
+            let parsed = source.text().and_then(|text| {
+                if has_drill_content(text) {
+                    parse_excellon(text)
+                } else {
+                    Err(PcbImportError::Unreadable("this is not a drill file".into()))
+                }
+            });
+            let parsed = match parsed {
+                Ok(parsed) => parsed,
+                Err(e) if bad_files == BadFiles::Reject => return Err(e.in_file(fname)),
+                Err(e) => {
+                    problems.push(problem(fname, e, MissingPart::Drills));
+                    continue;
+                }
+            };
             let is_pth = parsed.plated.unwrap_or_else(|| !base.contains("npth"));
             let span_str = parsed
                 .layer_span
@@ -240,7 +355,44 @@ pub fn load_gerber_bundle(
             drill_files.push((base, parsed));
             continue;
         }
-        let parsed = parse_gerber(content)?;
+        let parsed = source.text().and_then(|text| {
+            if has_gerber_content(text) {
+                parse_gerber(text)
+            } else {
+                Err(PcbImportError::Unreadable("this is not a Gerber file".into()))
+            }
+        });
+        let parsed = match parsed {
+            Ok(parsed) => parsed,
+            Err(e) if bad_files == BadFiles::Reject => return Err(e.in_file(fname)),
+            Err(e) => {
+                let function = find_file_function(content)
+                    .or_else(|| {
+                        let function = job_file_funcs.get(&base)?;
+                        parse_file_function(&format!("FileFunction,{function}"))
+                    })
+                    .or_else(|| classify_filename(&base));
+                match function {
+                    Some(GerberFileFunction::Copper { layer_num, .. }) => {
+                        parsed_copper.push(ParsedCopper {
+                            layer_num,
+                            name: copper_layer_name(layer_num, &base),
+                            features: Err((fname.to_owned(), e.to_string())),
+                        });
+                    }
+                    Some(GerberFileFunction::Profile) => {
+                        problems.push(problem(fname, e, MissingPart::Outline));
+                    }
+                    // Not used by the board in any case, such as a solder mask
+                    Some(_) => import_warnings.push(format!("{fname}: {e}")),
+                    None if is_fabrication_layer(&base) => {
+                        import_warnings.push(format!("{fname}: {e}"));
+                    }
+                    None => problems.push(problem(fname, e, MissingPart::Unknown)),
+                }
+                continue;
+            }
+        };
         for w in &parsed.warnings {
             import_warnings.push(format!("{fname}: {w}"));
         }
@@ -258,15 +410,19 @@ pub fn load_gerber_bundle(
                     role: format!("Copper {layer_name} (L{layer_num}, {side})"),
                     item_count: parsed.features.len(),
                 });
-                parsed_copper.push((layer_num, layer_name, parsed.features));
+                parsed_copper.push(ParsedCopper {
+                    layer_num,
+                    name: layer_name,
+                    features: Ok(parsed.features),
+                });
             }
-            Some(GerberFileFunction::Profile) if !parsed.outline.is_empty() => {
+            Some(GerberFileFunction::Profile) => {
+                outline = parsed.outline();
                 source_files.push(SourceFileInfo {
                     filename: fname.to_owned(),
                     role: "Board Outline (Profile)".into(),
-                    item_count: parsed.outline.len(),
+                    item_count: outline.len(),
                 });
-                outline = parsed.outline;
             }
             Some(other) => {
                 source_files.push(SourceFileInfo {
@@ -281,14 +437,59 @@ pub fn load_gerber_bundle(
         }
     }
 
-    if parsed_copper.is_empty() {
-        return Err(PcbImportError::InvalidBoard(
-            "no copper Gerber layers found in bundle".into(),
-        ));
+    if !parsed_copper.iter().any(|c| c.features.is_ok()) {
+        let first_bad = parsed_copper.into_iter().find_map(|c| c.features.err());
+        let first_bad = first_bad.or_else(|| {
+            problems.into_iter().find_map(|p| Some((p.file?, p.reason)))
+        });
+        if let Some((file, reason)) = first_bad {
+            return Err(PcbImportError::File { file, reason });
+        }
+        return Err(match files {
+            [file] if skipped == 1 => {
+                let reason = "this is not a Gerber, drill or job file";
+                PcbImportError::Unreadable(reason.into()).in_file(file.name)
+            }
+            _ if skipped == files.len() => PcbImportError::Unreadable(
+                "none of the files is a Gerber, drill or job file".into(),
+            ),
+            _ => PcbImportError::Unreadable("none of the files is a Gerber copper layer".into()),
+        });
     }
-    parsed_copper.sort_by_key(|(num, _, _)| *num);
+    if bad_files == BadFiles::LeaveOut {
+        // Without its place, the layers below a missing one would move up by a stackup row
+        let given: Vec<String> = files.iter().map(|f| base_name(f.name)).collect();
+        for (base, function) in job_file_funcs.iter().filter(|(base, _)| !given.contains(base)) {
+            if let Some(GerberFileFunction::Copper { layer_num, .. }) = classify_ff_str(function) {
+                let reason = "the job file lists it, but it is not among the files";
+                parsed_copper.push(ParsedCopper {
+                    layer_num,
+                    name: copper_layer_name(layer_num, base),
+                    features: Err((base.clone(), reason.into())),
+                });
+            }
+        }
+    }
+    parsed_copper.sort_by_key(|c| c.layer_num);
 
-    // 3. Resolve stackup (explicit override > .gbrjob > default 2/4-layer stackup).
+    // 3. Resolve stackup (explicit override > .gbrjob > default stackup).
+    if let Some(job) = &job_stackup
+        && !has_override
+        && bad_files == BadFiles::LeaveOut
+    {
+        let n_rows = job.layers.iter().filter(|l| l.is_copper()).count();
+        if n_rows < parsed_copper.len() {
+            problems.push(ImportProblem {
+                file: job_file.map(str::to_owned),
+                reason: format!(
+                    "its stackup has {n_rows} copper layers, but there are {} copper files",
+                    parsed_copper.len()
+                ),
+                missing: MissingPart::Stackup,
+            });
+            job_stackup = None;
+        }
+    }
     let mut stackup = stackup_override
         .or(job_stackup)
         .unwrap_or_else(|| default_stackup_for_copper_count(parsed_copper.len()));
@@ -310,8 +511,16 @@ pub fn load_gerber_bundle(
     let layers: Vec<CopperLayer> = parsed_copper
         .into_iter()
         .enumerate()
-        .map(|(idx, (_, name, features))| {
+        .map(|(idx, ParsedCopper { name, features, .. })| {
             let row = copper_rows[idx];
+            let features = features.unwrap_or_else(|(file, reason)| {
+                problems.push(ImportProblem {
+                    file: Some(file),
+                    reason,
+                    missing: MissingPart::CopperLayer { stackup_row: row },
+                });
+                Vec::new()
+            });
             // Refine stackup copper content from the actual Gerber features (e.g. a 2-layer
             // coplanar board has both signal traces and GND pours on F.Cu and B.Cu).
             let has_trace = features
@@ -374,20 +583,53 @@ pub fn load_gerber_bundle(
         origin_offset_m: [0.0, 0.0],
         source_files,
         import_warnings,
+        import_problems: problems,
     };
     infer_missing_nets(&mut board);
     board.validate()?;
     Ok(board)
 }
 
+fn problem(file: &str, error: PcbImportError, missing: MissingPart) -> ImportProblem {
+    ImportProblem { file: Some(file.to_owned()), reason: error.to_string(), missing }
+}
+
+/// A file that someone picked: its name, and its contents or why it couldn't be opened.
+pub type PickedFile = (String, Result<Vec<u8>, String>);
+
+/// Loads a board from picked files: a JSON manifest on its own, or a bundle as in
+/// [`load_gerber_bundle`].
+pub fn load_board_files(
+    files: &[PickedFile],
+    stackup_override: Option<PcbStackup>,
+    bad_files: BadFiles,
+) -> Result<PcbBoard, PcbImportError> {
+    // Lossy, as comments may be in an older encoding. Anywhere else, the parsers reject the
+    // replacement character
+    let sources: Vec<Source> = files
+        .iter()
+        .map(|(name, bytes)| Source {
+            name,
+            text: bytes.as_ref().map(|b| String::from_utf8_lossy(b)).map_err(Clone::clone),
+        })
+        .collect();
+    if let [source] = sources.as_slice()
+        && source.name.to_ascii_lowercase().ends_with(".json")
+    {
+        return source.text().and_then(PcbBoard::from_json).map_err(|e| e.in_file(source.name));
+    }
+    load_sources(&sources, stackup_override, bad_files)
+}
+
 /// Loads all Gerber, Excellon, and `.gbrjob` files from a directory on disk into a [`PcbBoard`].
 pub fn load_gerber_dir(
     dir: &Path,
     stackup_override: Option<PcbStackup>,
+    bad_files: BadFiles,
 ) -> Result<PcbBoard, PcbImportError> {
     let entries = std::fs::read_dir(dir)
-        .map_err(|e| PcbImportError::InvalidBoard(format!("failed to read {}: {e}", dir.display())))?;
-    let mut owned: Vec<(String, String)> = Vec::new();
+        .map_err(|e| PcbImportError::Unreadable(format!("can't open the folder {}: {e}", dir.display())))?;
+    let mut files: Vec<PickedFile> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_file() {
@@ -412,12 +654,50 @@ pub fn load_gerber_dir(
         if !is_supported {
             continue;
         }
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            owned.push((name.to_owned(), text));
-        }
+        files.push((name.to_owned(), std::fs::read(&path).map_err(|e| e.to_string())));
     }
-    let refs: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    load_gerber_bundle(&refs, stackup_override)
+    if files.is_empty() {
+        return Err(PcbImportError::Unreadable(format!(
+            "no Gerber, drill or job files in {}",
+            dir.display()
+        )));
+    }
+    load_board_files(&files, stackup_override, bad_files)
+}
+
+/// Whether a file with this name can only be a Gerber file.
+fn has_gerber_extension(lower: &str) -> bool {
+    let Some((_, ext)) = lower.rsplit_once('.') else {
+        return false;
+    };
+    // Inner layers are `.g2`, `.g2l` or `.gl2`
+    let inner = ext.strip_prefix("gl").or_else(|| ext.strip_prefix('g'));
+    let inner = inner.map(|n| n.strip_suffix('l').unwrap_or(n));
+    matches!(ext, "gbr" | "ger" | "gtl" | "gbl" | "gko" | "gm1" | "gts" | "gbs" | "gto" | "gbo")
+        || inner.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether this is a layer that the board doesn't use, such as a solder mask or the silkscreen.
+fn is_fabrication_layer(lower: &str) -> bool {
+    let ext = lower.rsplit_once('.').map_or("", |(_, ext)| ext);
+    matches!(ext, "gts" | "gbs" | "gto" | "gbo" | "gtp" | "gbp")
+        || ["mask", "paste", "silk", "courtyard", "_fab", "adhes"].iter().any(|s| lower.contains(s))
+}
+
+/// Whether the text has the commands that a Gerber file starts with.
+fn has_gerber_content(content: &str) -> bool {
+    !content.contains('\0') && ["%FS", "%MO", "%AD"].iter().any(|c| content.contains(c))
+}
+
+/// Whether the text has the header of a drill file, or picks a tool.
+fn has_drill_content(content: &str) -> bool {
+    !content.contains('\0')
+        && content.lines().map(str::trim).any(|line| {
+            line == "M48"
+                || line
+                    .strip_prefix('T')
+                    .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        })
 }
 
 fn classify_ff_str(s: &str) -> Option<GerberFileFunction> {
@@ -482,8 +762,24 @@ fn copper_layer_name(layer_num: usize, lower_filename: &str) -> String {
 fn default_stackup_for_copper_count(n_copper: usize) -> PcbStackup {
     if n_copper <= 2 {
         PcbStackup::microstrip_2layer(0.8e-3, 4.4, 35e-6, None)
-    } else {
+    } else if n_copper <= 4 {
         PcbStackup::standard_4layer(0.2e-3, 4.4, 1.2e-3, 4.4, 35e-6)
+    } else {
+        let mut layers = Vec::with_capacity(2 * n_copper - 1);
+        for idx in 0..n_copper {
+            let name = format!("L{}", idx + 1);
+            if idx == 0 || idx == n_copper - 1 {
+                layers.push(StackupLayer::signal(name, 35e-6));
+            } else {
+                layers.push(StackupLayer::plane(name, 35e-6));
+            }
+            if idx + 1 < n_copper {
+                let name = format!("Dielectric {}", idx + 1);
+                let kind = DielectricKind::Dielectric;
+                layers.push(StackupLayer::dielectric(name, "FR-4", 0.2e-3, 4.4, kind));
+            }
+        }
+        PcbStackup { layers }
     }
 }
 
@@ -545,7 +841,7 @@ mod tests {
     fn loads_and_analyzes_gerber_x2_bundle_with_via_jump() {
         let owned = synthetic_4layer_gerber_bundle(true);
         let refs: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let board = load_gerber_bundle(&refs, None).expect("load gerber bundle");
+        let board = load_gerber_bundle(&refs, None, BadFiles::Reject).expect("load gerber bundle");
         assert_eq!(board.name, "kicad_4layer_via_test");
         assert_eq!(board.layers.len(), 4);
         assert_eq!(board.drills.len(), 3);
@@ -564,7 +860,7 @@ mod tests {
     fn connectivity_scanner_infers_nets_on_plain_rs274x_without_x2() {
         let owned = synthetic_4layer_gerber_bundle(false);
         let refs: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let board = load_gerber_bundle(&refs, None).expect("load plain rs274x");
+        let board = load_gerber_bundle(&refs, None, BadFiles::Reject).expect("load plain rs274x");
         let nets = board.net_names();
         assert!(nets.iter().any(|n| n == "GND"), "expected GND in {nets:?}");
         let sig_net = nets

@@ -17,11 +17,15 @@ class PcbBoard:
     def from_gerber_dir(
         dir: str | PathLike[str],
         stackup: PcbStackup | None = None,
+        *,
+        keep_readable: bool = False,
     ) -> PcbBoard: ...
     @staticmethod
     def from_gerber_bundle(
         files: Mapping[str, str],
         stackup: PcbStackup | None = None,
+        *,
+        keep_readable: bool = False,
     ) -> PcbBoard: ...
     def to_json(self) -> str: ...
     @staticmethod
@@ -34,6 +38,8 @@ class PcbBoard:
     def layer_names(self) -> list[str]: ...
     @property
     def net_names(self) -> list[str]: ...
+    @property
+    def import_problems(self) -> list[str]: ...
     @property
     def drill_count(self) -> int: ...
 

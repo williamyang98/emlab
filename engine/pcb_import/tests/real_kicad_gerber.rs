@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use ec_fdtd_3d::Mesher;
 use pcb_import::{
-    BoardCrop3d, CopperShape, CrossSectionConfig, analyze_trace_differential, build_fdtd_scene,
+    BadFiles, BoardCrop3d, CopperShape, CrossSectionConfig, analyze_trace_differential, build_fdtd_scene,
     extract_trace_path, load_gerber_dir,
     triangulate::{polygon_signed_area, triangulate_ring},
 };
@@ -16,7 +16,7 @@ fn triangulates_real_kicad_keyhole_ground_pours_with_exact_area() {
         .join("fixtures")
         .join("via_2_layer_differential")
         .join("output");
-    let board = load_gerber_dir(&fixture_dir, None).expect("load real KiCad Gerber directory");
+    let board = load_gerber_dir(&fixture_dir, None, BadFiles::Reject).expect("load real KiCad Gerber directory");
 
     let mut checked = 0usize;
     for layer in &board.layers {
@@ -57,7 +57,7 @@ fn loads_and_profiles_real_kicad_2layer_differential_via_board() {
         .join("via_2_layer_differential")
         .join("output");
 
-    let board = load_gerber_dir(&fixture_dir, None).expect("load real KiCad Gerber directory");
+    let board = load_gerber_dir(&fixture_dir, None, BadFiles::Reject).expect("load real KiCad Gerber directory");
     assert_eq!(board.name, "via_2_layer_differential");
     assert_eq!(board.layers.len(), 2, "expected F.Cu and B.Cu");
     assert_eq!(board.drills.len(), 16, "expected 16 plated drills from PTH.drl");
@@ -110,7 +110,7 @@ fn lowers_and_meshes_cropped_real_kicad_board_into_3d_fdtd() {
         .join("fixtures")
         .join("via_2_layer_differential")
         .join("output");
-    let board = load_gerber_dir(&fixture_dir, None).expect("load real KiCad Gerber directory");
+    let board = load_gerber_dir(&fixture_dir, None, BadFiles::Reject).expect("load real KiCad Gerber directory");
     let path = extract_trace_path(&board, "/D+", None, None).expect("extract /D+ path");
 
     // 1. Sheet-copper mode (zero-thickness Sheet2d copper + 3D Cylinder via barrels).

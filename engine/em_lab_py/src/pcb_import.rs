@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use num_complex::Complex64;
 use numpy::{IntoPyArray, PyArray1};
 use pcb_import::{
-    BoardCrop3d, BoardFdtdPort, BoardFdtdScene, CrossSectionConfig, PcbBoard, SignalNets,
+    BadFiles, BoardCrop3d, BoardFdtdPort, BoardFdtdScene, CrossSectionConfig, PcbBoard, SignalNets,
     SliceResult, TraceProfileResults, ViaJumpResult, analyze_trace_differential,
     analyze_trace_single_ended, build_fdtd_scene as rust_build_fdtd_scene, extract_trace_path,
     load_gerber_bundle, load_gerber_dir, solve_cross_section,
@@ -20,6 +20,10 @@ use crate::{
     rf_math::PyTdrProfile,
     value_err,
 };
+
+fn bad_files(keep_readable: bool) -> BadFiles {
+    if keep_readable { BadFiles::LeaveOut } else { BadFiles::Reject }
+}
 
 /// Canonical 2D-vector + stackup representation of a PCB.
 #[pyclass(name = "PcbBoard", module = "em_lab.pcb_import", frozen, eq, from_py_object)]
@@ -38,21 +42,29 @@ impl PyPcbBoard {
     }
 
     /// Loads a `PcbBoard` from a directory of Gerber, Excellon drill, and `.gbrjob` files.
+    ///
+    /// A file that can't be read raises `ValueError`. With `keep_readable`, the rest of the board is
+    /// loaded instead, and `import_problems` says what is missing from it.
     #[staticmethod]
-    #[pyo3(signature = (dir, stackup = None))]
-    fn from_gerber_dir(dir: PathBuf, stackup: Option<&PyPcbStackup>) -> PyResult<Self> {
+    #[pyo3(signature = (dir, stackup = None, *, keep_readable = false))]
+    fn from_gerber_dir(
+        dir: PathBuf,
+        stackup: Option<&PyPcbStackup>,
+        keep_readable: bool,
+    ) -> PyResult<Self> {
         let st = stackup.map(|s| s.inner.clone());
-        let inner = load_gerber_dir(&dir, st).map_err(|e| value_err(e.to_string()))?;
+        let inner = load_gerber_dir(&dir, st, bad_files(keep_readable)).map_err(|e| value_err(e.to_string()))?;
         Ok(Self { inner })
     }
 
     /// Loads a `PcbBoard` from an in-memory mapping `{filename: text_contents}` of Gerber,
-    /// Excellon drill, and optional `.gbrjob` files.
+    /// Excellon drill, and optional `.gbrjob` files. `keep_readable` is as in `from_gerber_dir`.
     #[staticmethod]
-    #[pyo3(signature = (files, stackup = None))]
+    #[pyo3(signature = (files, stackup = None, *, keep_readable = false))]
     fn from_gerber_bundle(
         files: &Bound<'_, PyDict>,
         stackup: Option<&PyPcbStackup>,
+        keep_readable: bool,
     ) -> PyResult<Self> {
         let mut owned: Vec<(String, String)> = Vec::with_capacity(files.len());
         for (k, v) in files.iter() {
@@ -63,7 +75,7 @@ impl PyPcbBoard {
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
         let st = stackup.map(|s| s.inner.clone());
-        let inner = load_gerber_bundle(&refs, st).map_err(|e| value_err(e.to_string()))?;
+        let inner = load_gerber_bundle(&refs, st, bad_files(keep_readable)).map_err(|e| value_err(e.to_string()))?;
         Ok(Self { inner })
     }
 
@@ -103,6 +115,13 @@ impl PyPcbBoard {
     #[getter]
     fn net_names(&self) -> Vec<String> {
         self.inner.net_names()
+    }
+
+    /// What is missing from this board or guessed, because a file is missing or can't be read.
+    #[getter]
+    fn import_problems(&self) -> Vec<String> {
+        let problems = self.inner.import_problems.iter();
+        problems.map(|p| format!("{p}. {}", p.effect())).collect()
     }
 
     #[getter]
