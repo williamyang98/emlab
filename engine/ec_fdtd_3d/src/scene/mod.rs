@@ -747,9 +747,17 @@ impl ContinuousScene {
     /// The volumetric material at `p`, and the shape that last changed it (the `add` that painted
     /// it or the `remove` that carved it). Sheets are ignored.
     pub fn eval_volume(&self, p: Vector3<f64>) -> (MaterialId, Option<ShapeId>) {
+        Self::eval_volume_of(self.shapes(), p)
+    }
+
+    /// [`Self::eval_volume`] with only `shapes`, which must hold all that contain `p`, in order.
+    pub(crate) fn eval_volume_of<'a>(
+        shapes: impl Iterator<Item = (ShapeId, &'a CsgOp)>,
+        p: Vector3<f64>,
+    ) -> (MaterialId, Option<ShapeId>) {
         let mut current = MaterialId::AIR;
         let mut owner = None;
-        for (id, op) in self.shapes() {
+        for (id, op) in shapes {
             match op {
                 CsgOp::Add { shape, material } => {
                     if !shape.is_sheet() && shape.contains_volume(p) {

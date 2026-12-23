@@ -233,6 +233,23 @@ fn onto_interior(inner: &Aabb, p: Vector3<f64>) -> Vector3<f64> {
     })
 }
 
+/// A solid shape of the scene and its bounding box.
+struct Solid<'a> {
+    id: ShapeId,
+    op: &'a CsgOp,
+    bounds: Aabb,
+}
+
+impl Solid<'_> {
+    /// Whether the shape may contain a point of the interval from `lo` to `hi` along `axis`.
+    fn reaches(&self, axis: Axis3D, (lo, hi): (f64, f64)) -> bool {
+        /// More than rounding errors in a bounding box (metres).
+        const TOLERANCE_M: f64 = 1.0e-9;
+        let (min, max) = self.bounds.axis_range(axis);
+        lo <= max + TOLERANCE_M && hi >= min - TOLERANCE_M
+    }
+}
+
 /// Samples every cell at `n_sub³` points. The cell's material is the most-sampled one (ties to
 /// the higher id), its owner the shape owning most samples of that material (ties to the later
 /// shape), and ε/σ/μ the mean over all samples. Samples in the PML are taken on the domain face
@@ -256,16 +273,38 @@ pub(super) fn sample_volume(scene: &ContinuousScene, grid: &MeshGrid, n_sub: usi
     let mut counts: Vec<(MaterialId, u32)> = Vec::new();
     let mut owner_counts: Vec<(MaterialId, Option<ShapeId>, u32)> = Vec::new();
 
+    // Only the shapes that reach a cell matter to it. Most are small, or on another layer.
+    let solids: Vec<Solid> = scene
+        .shapes()
+        .filter(|(_, op)| !op.shape().is_sheet())
+        .map(|(id, op)| Solid { id, op, bounds: op.shape().aabb() })
+        .collect();
+    let extent = |axis: Axis3D, start: f64, width: f64| {
+        let (lo, hi) = inner.axis_range(axis);
+        (start.clamp(lo, hi), (start + width).clamp(lo, hi))
+    };
     for k in 0..grid.size.z {
         let (z0, dz) = (grid.lines.z[k], grid.spacing.z[k]);
+        let in_layer: Vec<&Solid> =
+            solids.iter().filter(|s| s.reaches(Axis3D::Z, extent(Axis3D::Z, z0, dz))).collect();
         for j in 0..grid.size.y {
             let (y0, dy) = (grid.lines.y[j], grid.spacing.y[j]);
+            let in_row: Vec<&Solid> = in_layer
+                .iter()
+                .copied()
+                .filter(|s| s.reaches(Axis3D::Y, extent(Axis3D::Y, y0, dy)))
+                .collect();
             for i in 0..grid.size.x {
                 let (x0, dx) = (grid.lines.x[i], grid.spacing.x[i]);
+                let along_x = extent(Axis3D::X, x0, dx);
+                let eval = |p: Vector3<f64>| {
+                    let in_cell = in_row.iter().filter(|s| s.reaches(Axis3D::X, along_x));
+                    ContinuousScene::eval_volume_of(in_cell.map(|s| (s.id, s.op)), p)
+                };
                 let idx = [k, j, i];
                 if n_sub == 1 {
                     let p = Vector3::new(x0 + 0.5 * dx, y0 + 0.5 * dy, z0 + 0.5 * dz);
-                    let (mat, owner) = scene.eval_volume(onto_interior(&inner, p));
+                    let (mat, owner) = eval(onto_interior(&inner, p));
                     let (er, sk, mr) = cell_props(scene, mat);
                     v.materials[idx] = mat.0;
                     v.owners[idx] = owner;
@@ -282,7 +321,7 @@ pub(super) fn sample_volume(scene: &ContinuousScene, grid: &MeshGrid, n_sub: usi
                         for sx in 0..n_sub {
                             let px = x0 + (sx as f64 + 0.5) * inv_n * dx;
                             let p = onto_interior(&inner, Vector3::new(px, py, pz));
-                            let (mat, owner) = scene.eval_volume(p);
+                            let (mat, owner) = eval(p);
                             match counts.iter_mut().find(|(m, _)| *m == mat) {
                                 Some(c) => c.1 += 1,
                                 None => counts.push((mat, 1)),
