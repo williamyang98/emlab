@@ -7,17 +7,12 @@ along a trace. How that works is in [Trace Impedance](../design/trace_impedance)
 
 In this order, each in its own commit:
 
-1. **The layout of the other solver pages.** Left: the layer and display panel of the Board Inspector, with the same
-   settings in both tabs. Right: Calculate, the result, the sections, and details of the selected one, with a small
-   impedance plot and a small S-parameter plot. A button expands the plots under the board, so that a click on them
-   still shows the place on the board. Where: `impedance_tab_ui`. Done when the plots are only under the board while
-   expanded.
-2. **3D view.** The board canvas has a 2D and 3D switch in the Board Inspector only. Where: `board_canvas_ui` and
+1. **3D view.** The board canvas has a 2D and 3D switch in the Board Inspector only. Where: `board_canvas_ui` and
    `preview3d`. Done when the Impedance tab has it too, with the sections coloured and each via's region as a see-through
    volume between its entry and exit layers, and its stub in another colour.
-3. **Impedance labels on the board.** One per section. Labels that don't fit are hidden until there is room, except the
+2. **Impedance labels on the board.** One per section. Labels that don't fit are hidden until there is room, except the
    selected section's and the worst one's. Done in 2D and 3D, with a switch in the display panel.
-4. **Keep the results of several nets.** So that traces can be compared, and coloured together on the board. Where:
+3. **Keep the results of several nets.** So that traces can be compared, and coloured together on the board. Where:
    `PcbImportPage::solved` holds one. Done when a list of calculated nets and pairs switches between them, and an edit
    of the stackup marks all of them as outdated.
 
@@ -26,10 +21,10 @@ In this order, each in its own commit:
 - **Decide where more analyses go.** The page has four tabs, and two of them, Impedance and 2D Cross-Section, are one
   tool. That is fine for now. The [style guide](../guide/egui_style_guide) allows no third row of navigation, so there
   are two ways to grow:
-  - Views of the same trace go in the strip above the plots, next to Impedance & TDR and S-Parameters.
+  - Views of the same trace go in the strip above the full plots, next to Impedance & TDR and S-Parameters.
   - Questions about the whole board go in one new "Analysis" tab, with a list of the analyses at the left.
 
-  Where: `PcbImportPage::ui` in `page/mod.rs`, and `plots_and_summary_ui` in `page/impedance.rs`. Do this with the
+  Where: `PcbImportPage::ui` in `page/mod.rs`, and `full_plots_ui` in `page/impedance.rs`. Do this with the
   first analysis below that doesn't fit next to the plots. Done when that one is in and the view bar has at most five tabs.
 - **Show the cross-section beside the board.** Moving along the trace and looking at the field means switching tabs.
   Where: `impedance_tab_ui` and `slice_inspector_ui`. Done when a click on the trace updates a small field view on the

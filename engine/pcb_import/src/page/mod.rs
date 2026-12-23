@@ -141,6 +141,12 @@ pub struct PcbImportPage {
     /// Why the last profile couldn't be calculated.
     profile_error: Option<String>,
     selected_slice_idx: usize,
+    /// A via that is selected instead of the cross-section.
+    selected_via: Option<usize>,
+    /// Scrolls the list to what was selected on the board or in a plot.
+    reveal_selection: bool,
+    /// Shows the plots below the board, instead of small ones beside it.
+    full_plots: bool,
     inspected_slice: Option<(usize, SolvedSliceInspector)>,
     viewport: Viewport2d,
 
@@ -148,6 +154,8 @@ pub struct PcbImportPage {
     view_center: [f64; 2],
     view_scale: f64,
     needs_fit: bool,
+    /// The size that the board was fitted to, until it is moved or zoomed.
+    fitted_size: Option<egui::Vec2>,
 
     profiler: SharedProfiler,
 }
@@ -228,11 +236,15 @@ impl PcbImportPage {
             solved: None,
             profile_error: None,
             selected_slice_idx: 0,
+            selected_via: None,
+            reveal_selection: false,
+            full_plots: false,
             inspected_slice: None,
             viewport: Viewport2d::default(),
             view_center: [0.0, 0.0],
             view_scale: 40_000.0,
             needs_fit: true,
+            fitted_size: None,
             profiler: SharedProfiler::default(),
         };
         page.set_board(initial, "startup");
@@ -277,6 +289,7 @@ impl PcbImportPage {
         self.profile_error = None;
         self.inspected_slice = None;
         self.selected_slice_idx = 0;
+        self.selected_via = None;
         self.selected_stackup_layer = None;
         self.needs_fit = true;
         self.preview3d.invalidate();

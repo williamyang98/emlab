@@ -3,14 +3,14 @@
 use std::sync::Arc;
 
 use egui::{Sense, Stroke};
-use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints, Polygon, VLine};
+use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints, Polygon, VLine, uniform_grid_spacer};
 use electrostatic_2d_ui::Workbench2dData;
 use visualiser_ui::ui::{self, CalculateAction, Tone, icons};
 
-use super::{BOARD_MIN_WIDTH, PcbImportPage, count, draw::BoardColors};
+use super::{BOARD_MIN_WIDTH, PageSubTab, PcbImportPage, count, draw::BoardColors};
 use crate::{
     CrossSectionConfig, FeatureRole, PcbBoard, SectionPart, SignalNets, SliceResult, TraceAnalysis,
-    TraceProfileResults, TraceSection, board::is_ground_like_net, solve_slice_for_inspector,
+    TraceProfileResults, TraceSection, ViaJumpResult, board::is_ground_like_net, solve_slice_for_inspector,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,7 +56,25 @@ pub(super) struct SolvedProfile {
     pub(super) sections: Vec<TraceSection>,
 }
 
+/// What a click on a plot or in the list selects.
+#[derive(Clone, Copy)]
+enum Picked {
+    Slice(usize),
+    Via(usize),
+}
+
+const SMALL_PLOT_HEIGHT: f32 = 130.0;
+/// Both small plots with their title bars.
+const SMALL_PLOTS_HEIGHT: f32 = 2.0 * (SMALL_PLOT_HEIGHT + 52.0);
+
 impl PcbImportPage {
+    fn select(&mut self, picked: Picked) {
+        match picked {
+            Picked::Slice(index) => self.select_slice(index),
+            Picked::Via(index) => self.select_via(Some(index)),
+        }
+    }
+
     pub(super) fn auto_select_nets(&mut self) {
         let nets = self.signal_nets();
         for net in &nets {
@@ -138,13 +156,20 @@ impl PcbImportPage {
                 let RunningProfile { inputs, board, .. } = running;
                 self.solved = Some(SolvedProfile { inputs, board, results, sections });
                 self.selected_slice_idx = 0;
+                self.selected_via = None;
                 self.inspected_slice = None;
             }
             Err(e) => self.profile_error = Some(e.to_string()),
         }
     }
 
+    pub(super) fn select_via(&mut self, via: Option<usize>) {
+        self.selected_via = via;
+        self.reveal_selection = true;
+    }
+
     pub(super) fn select_slice(&mut self, index: usize) {
+        self.select_via(None);
         if index != self.selected_slice_idx {
             self.selected_slice_idx = index;
             self.inspected_slice = None;
@@ -175,24 +200,79 @@ impl PcbImportPage {
     }
 
     pub(super) fn impedance_tab_ui(&mut self, ui: &mut egui::Ui) {
-        ui::Split::left("pcb_impedance:setup")
-            .min_size(280.0)
-            .leave(BOARD_MIN_WIDTH)
+        const RESULTS_MIN_WIDTH: f32 = 290.0;
+        ui::Split::left("pcb_impedance:layers")
+            .default_size(250.0)
+            .min_size(220.0)
+            .leave(BOARD_MIN_WIDTH + RESULTS_MIN_WIDTH)
             .show(ui, |ui| {
-                ui::panel_stack(ui, "pcb_impedance:setup_scroll", |ui| {
-                    self.trace_controls_ui(ui);
-                    self.incomplete_board_ui(ui);
-                    self.profile_ui(ui);
+                ui::panel_stack(ui, "pcb_impedance:layers_scroll", |ui| {
+                    ui::panel(ui, "Layers", |ui| self.layers_panel_ui(ui));
                 });
             });
+        ui::Split::right("pcb_impedance:results")
+            .default_size(330.0)
+            .min_size(RESULTS_MIN_WIDTH)
+            .leave(BOARD_MIN_WIDTH)
+            .show(ui, |ui| self.results_column_ui(ui));
         ui::main_area(ui, |ui| {
-            ui::Split::bottom("pcb_impedance:plots")
-                .default_size(0.45 * ui.available_height())
-                .min_size(180.0)
-                .leave(220.0)
-                .show(ui, |ui| self.plots_and_summary_ui(ui));
+            if self.full_plots {
+                ui::Split::bottom("pcb_impedance:plots")
+                    .default_size(0.45 * ui.available_height())
+                    .min_size(180.0)
+                    .leave(220.0)
+                    .show(ui, |ui| self.full_plots_ui(ui));
+            }
             ui::main_area(ui, |ui| self.board_canvas_ui(ui, true));
         });
+    }
+
+    /// The trace to calculate, and what was found. The small plots stay in view if there is room.
+    fn results_column_ui(&mut self, ui: &mut egui::Ui) {
+        let panels = |page: &mut Self, ui: &mut egui::Ui| {
+            page.trace_controls_ui(ui);
+            page.incomplete_board_ui(ui);
+            page.profile_ui(ui);
+        };
+        let has_small_plots = self.solved.is_some() && !self.full_plots;
+        if !has_small_plots {
+            ui::panel_stack(ui, "pcb_impedance:results_scroll", |ui| panels(self, ui));
+        } else if ui.available_height() >= SMALL_PLOTS_HEIGHT + 450.0 {
+            ui::panels_above(ui, SMALL_PLOTS_HEIGHT, |ui| {
+                ui::panel_stack(ui, "pcb_impedance:results_scroll", |ui| panels(self, ui));
+            });
+            self.small_plots_ui(ui);
+        } else {
+            ui::panel_stack(ui, "pcb_impedance:results_scroll", |ui| {
+                panels(self, ui);
+                self.small_plots_ui(ui);
+            });
+        }
+    }
+
+    fn small_plots_ui(&mut self, ui: &mut egui::Ui) {
+        for (tab, title, lines) in [
+            (PlotTab::Impedance, "Impedance (Ω)", ["Cuts", "TDR"]),
+            (PlotTab::SParams, "S-Parameters (dB)", ["S11", "S21"]),
+        ] {
+            let is_clicked = ui::title_bar(ui, title, |ui| {
+                let is_clicked = ui.button("Full plots").clicked();
+                // There is no room for a legend in the plot. From the right.
+                for (i, line) in lines.into_iter().enumerate().rev() {
+                    let color = ui::ViewportPalette::of_ui(ui).probe(i);
+                    ui.colored_label(ui::legible(ui, color), line);
+                }
+                is_clicked
+            });
+            if is_clicked {
+                self.plot_tab = tab;
+                self.full_plots = true;
+            }
+            let picked = ui::panel_body(ui, |ui| self.plot_ui(ui, tab, Some(SMALL_PLOT_HEIGHT)));
+            if let Some(picked) = picked {
+                self.select(picked);
+            }
+        }
     }
 
     fn trace_controls_ui(&mut self, ui: &mut egui::Ui) {
@@ -315,6 +395,7 @@ impl PcbImportPage {
         let layers = &solved.board.stackup.layers;
         let layer_name = |row: usize| layers.get(row).map_or("?", |layer| layer.name.as_str());
         let mut picked = None;
+        let mut inspect = false;
 
         ui::title_bar(ui, "Along the Trace", |ui| {
             if is_outdated {
@@ -338,39 +419,23 @@ impl PcbImportPage {
                 .on_hover_text("Share of the trace's length, without its vias");
             ui.add_space(4.0);
 
+            ui.spacing_mut().item_spacing.y = 4.0;
             for section in &solved.sections {
                 let z = section.worst_ohms(target);
-                let (from, to) = (section.start_m * 1e3, section.end_m() * 1e3);
-                let (is_selected, what, help) = match &section.part {
+                let (is_selected, what, to_pick) = match &section.part {
                     SectionPart::Trace(range) => {
-                        let s = &res.samples[range.start];
-                        let mut help = format!(
-                            "{:.1} to {:.1} Ω, {:.3} mm wide",
-                            section.z_min_ohms,
-                            section.z_max_ohms,
-                            s.trace_width_m * 1e3
-                        );
-                        if let Some(gap_m) = s.pair_gap_m {
-                            help += &format!(", {:.3} mm apart", gap_m * 1e3);
-                        }
-                        help += &format!(", ε_eff {:.2}\nClick to select its cross-section", s.eps_eff);
-                        let what = format!("{from:.2} – {to:.2} mm  {}", layer_name(s.layer));
-                        (range.contains(&self.selected_slice_idx), what, help)
+                        let (from, to) = (section.start_m * 1e3, section.end_m() * 1e3);
+                        let layer = layer_name(res.samples[range.start].layer);
+                        let is_selected =
+                            self.selected_via.is_none() && range.contains(&self.selected_slice_idx);
+                        let middle = Picked::Slice((range.start + range.end) / 2);
+                        (is_selected, format!("{from:.2} – {to:.2} mm  {layer}"), middle)
                     }
                     SectionPart::Via(i) => {
                         let via = &res.via_jumps[*i];
-                        let mut help = format!(
-                            "Its barrel, without the capacitance of its pads. At {from:.2} mm, drill Ø {:.2} mm, pad Ø {:.2} mm, antipad Ø {:.2} mm, {}",
-                            via.drill_diameter_m * 1e3,
-                            via.pad_diameter_m * 1e3,
-                            via.antipad_radius_m * 2e3,
-                            count(via.return_via_count, "return via")
-                        );
-                        if let Some(pitch_m) = via.via_pitch_m {
-                            help += &format!(", {:.2} mm pitch", pitch_m * 1e3);
-                        }
                         let [entry, exit] = [via.entry_layer, via.exit_layer].map(layer_name);
-                        (false, format!("Via  {entry} → {exit}"), help)
+                        let what = format!("Via  {entry} → {exit}");
+                        (self.selected_via == Some(*i), what, Picked::Via(*i))
                     }
                 };
                 let row = ui::list_row(ui, is_selected).show(ui, |ui| {
@@ -382,12 +447,26 @@ impl PcbImportPage {
                             ui.label(egui::RichText::new(format!("{z:.1} Ω")).color(color).strong())
                         },
                     );
+                    if is_selected {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        inspect |= match to_pick {
+                            Picked::Slice(_) => {
+                                let sample = &res.samples[self.selected_slice_idx];
+                                trace_details_ui(ui, section, sample)
+                            }
+                            Picked::Via(i) => via_details_ui(ui, &res.via_jumps[i]),
+                        };
+                    }
                 });
-                let row = row.response.on_hover_text(help);
-                if let SectionPart::Trace(range) = &section.part
-                    && row.interact(Sense::click()).clicked()
-                {
-                    picked = Some((range.start + range.end) / 2);
+                if is_selected {
+                    if self.reveal_selection {
+                        row.response.scroll_to_me(None);
+                    }
+                    continue;
+                }
+                let row = row.response.interact(Sense::click());
+                if row.on_hover_text("The worst impedance in it. Click for details.").clicked() {
+                    picked = Some(to_pick);
                 }
             }
 
@@ -401,12 +480,16 @@ impl PcbImportPage {
                 });
             }
         });
-        if let Some(index) = picked {
-            self.select_slice(index);
+        self.reveal_selection = false;
+        if let Some(picked) = picked {
+            self.select(picked);
+        }
+        if inspect {
+            self.sub_tab = PageSubTab::Slice2d;
         }
     }
 
-    fn plots_and_summary_ui(&mut self, ui: &mut egui::Ui) {
+    fn full_plots_ui(&mut self, ui: &mut egui::Ui) {
         ui::page_tabs_sides(
             ui,
             |ui| {
@@ -419,6 +502,10 @@ impl PcbImportPage {
                 }
             },
             |ui| {
+                let close = ui.add(ui::icon_button(icons::ICON_CLOSE));
+                if close.on_hover_text("Close, and show the small plots").clicked() {
+                    self.full_plots = false;
+                }
                 if let Some(solved) = &self.solved {
                     let zs = || solved.results.samples.iter().map(|s| s.primary_z_ohms());
                     let z_min = zs().fold(f64::INFINITY, f64::min);
@@ -428,16 +515,39 @@ impl PcbImportPage {
             },
         );
 
-        let mut picked = None;
-        let Some(solved) = &self.solved else {
+        if self.solved.is_none() {
             ui.centered_and_justified(|ui| {
                 ui.weak("Click Calculate to profile trace impedance & via jumps.");
             });
             return;
-        };
-        let res = &solved.results;
+        }
+        if let Some(picked) = ui::padded(ui, |ui| self.plot_ui(ui, self.plot_tab, None)) {
+            self.select(picked);
+        }
+    }
 
-        ui::padded(ui, |ui| match self.plot_tab {
+    /// One of the plots, and what was clicked in it. With a `height` it is a small one, without a legend.
+    fn plot_ui(&self, ui: &mut egui::Ui, tab: PlotTab, height: Option<f32>) -> Option<Picked> {
+        let solved = self.solved.as_ref()?;
+        let res = &solved.results;
+        let is_small = height.is_some();
+        let new_plot = |id: &str, x: &str, y: &str| {
+            let plot = Plot::new((id, is_small)).grid_color(ui::Palette::of_ui(ui).plot_axis);
+            match height {
+                // What scrolls is the column, and the title says what it is
+                Some(height) => plot
+                    .height(height)
+                    .allow_scroll(false)
+                    .allow_drag(false)
+                    .allow_zoom(false)
+                    .allow_boxed_zoom(false)
+                    .allow_double_click_reset(false),
+                None => plot.legend(Legend::default()).x_axis_label(x).y_axis_label(y),
+            }
+        };
+
+        let mut picked = None;
+        match tab {
             PlotTab::Impedance => {
                 // Flat over the stretch that each cross-section stands for, and open at the vias
                 let mut lines: Vec<Vec<[f64; 2]>> = Vec::new();
@@ -462,10 +572,8 @@ impl PcbImportPage {
                 let [line_color, tdr_color] =
                     [0, 1].map(|i| ui::ViewportPalette::of_ui(ui).probe(i));
 
-                let plot = Plot::new("pcb_import_impedance_plot")
-                    .legend(Legend::default())
-                    .x_axis_label("Distance along trace (mm)")
-                    .y_axis_label("Impedance (Ω)")
+                let selected_via = self.selected_via;
+                let plot = new_plot("pcb_import_impedance", "Distance along trace (mm)", "Impedance (Ω)")
                     .show(ui, |p| {
                         let band = vec![[0.0, low], [max_d, low], [max_d, high], [0.0, high]];
                         p.polygon(
@@ -490,14 +598,17 @@ impl PcbImportPage {
                                     .width(2.0),
                             );
                         }
-                        for vj in &res.via_jumps {
+                        for (i, vj) in res.via_jumps.iter().enumerate() {
+                            let is_selected = selected_via == Some(i);
                             p.vline(
                                 VLine::new("Vias", (vj.distance_m + 0.5 * vj.length_m) * 1e3)
-                                    .color(text.gamma_multiply(0.6))
+                                    .color(if is_selected { text } else { text.gamma_multiply(0.6) })
                                     .style(LineStyle::dashed_loose()),
                             );
                         }
-                        if let Some(s) = res.samples.get(self.selected_slice_idx) {
+                        if selected_via.is_none()
+                            && let Some(s) = res.samples.get(self.selected_slice_idx)
+                        {
                             p.vline(
                                 VLine::new("Selected cross-section", s.distance_m * 1e3).color(text),
                             );
@@ -508,8 +619,13 @@ impl PcbImportPage {
                 {
                     let clicked_m = plot.transform.value_from_position(pos).x * 1e-3;
                     let away = |s: &SliceResult| (s.distance_m - clicked_m).abs();
+                    let is_on = |vj: &ViaJumpResult| {
+                        (vj.distance_m..=vj.distance_m + vj.length_m).contains(&clicked_m)
+                    };
+                    let via = res.via_jumps.iter().position(is_on);
                     let samples = res.samples.iter().enumerate();
-                    picked = samples.min_by(|a, b| away(a.1).total_cmp(&away(b.1))).map(|(i, _)| i);
+                    let slice = samples.min_by(|a, b| away(a.1).total_cmp(&away(b.1)));
+                    picked = via.map(Picked::Via).or(slice.map(|(i, _)| Picked::Slice(i)));
                 }
             }
             PlotTab::SParams => {
@@ -525,19 +641,18 @@ impl PcbImportPage {
                     .zip(&res.s21)
                     .map(|(&f, &s)| [f * 1e-9, 20.0 * s.norm().max(1e-4).log10()])
                     .collect();
-                Plot::new("pcb_import_sparams_plot")
-                    .legend(Legend::default())
-                    .x_axis_label("Frequency (GHz)")
-                    .y_axis_label("Magnitude (dB)")
-                    .show(ui, |p| {
-                        p.line(Line::new("|S11|", PlotPoints::from(s11_db)));
-                        p.line(Line::new("|S21|", PlotPoints::from(s21_db)));
+                let [s11_color, s21_color] =
+                    [0, 1].map(|i| ui::ViewportPalette::of_ui(ui).probe(i));
+                let plot = new_plot("pcb_import_sparams", "Frequency (GHz)", "Magnitude (dB)");
+                // Numbers at every 20 dB, also in the small plot
+                let plot = plot.y_grid_spacer(uniform_grid_spacer(|_| [100.0, 20.0, 5.0]));
+                plot.show(ui, |p| {
+                        p.line(Line::new("|S11|", PlotPoints::from(s11_db)).color(s11_color));
+                        p.line(Line::new("|S21|", PlotPoints::from(s21_db)).color(s21_color));
                     });
             }
-        });
-        if let Some(index) = picked {
-            self.select_slice(index);
         }
+        picked
     }
 
     pub(super) fn slice_inspector_ui(&mut self, ui: &mut egui::Ui) {
@@ -615,6 +730,40 @@ fn pair_partner(nets: &[String], net: &str) -> Option<(String, bool)> {
         let as_positive = net.strip_suffix(pos).map(|name| (format!("{name}{neg}"), true));
         as_positive.or_else(as_negative).filter(|(partner, _)| nets.contains(partner))
     })
+}
+
+fn detail_row(ui: &mut egui::Ui, label: &str, value: String) {
+    egui::Sides::new().height(18.0).show(ui, |ui| ui.label(label), |ui| ui.strong(value));
+}
+
+/// The selected cross-section of a stretch of trace. Returns whether its fields should be shown.
+fn trace_details_ui(ui: &mut egui::Ui, section: &TraceSection, s: &SliceResult) -> bool {
+    detail_row(ui, "Cross-section at", format!("{:.2} mm", s.distance_m * 1e3));
+    detail_row(ui, "Impedance", format!("{:.1} Ω", s.primary_z_ohms()));
+    if section.z_max_ohms - section.z_min_ohms >= 0.1 {
+        let range = format!("{:.1} to {:.1} Ω", section.z_min_ohms, section.z_max_ohms);
+        detail_row(ui, "In this section", range);
+    }
+    detail_row(ui, "Trace width", format!("{:.3} mm", s.trace_width_m * 1e3));
+    if let Some(gap_m) = s.pair_gap_m {
+        detail_row(ui, "Gap between traces", format!("{:.3} mm", gap_m * 1e3));
+    }
+    detail_row(ui, "ε_eff", format!("{:.2}", s.eps_eff));
+    ui.add_space(4.0);
+    ui.button("Inspect cross-section").on_hover_text("Shows its fields in 2D Cross-Section").clicked()
+}
+
+fn via_details_ui(ui: &mut egui::Ui, via: &ViaJumpResult) -> bool {
+    detail_row(ui, "At", format!("{:.2} mm", via.distance_m * 1e3));
+    detail_row(ui, "Drill", format!("Ø {:.2} mm", via.drill_diameter_m * 1e3));
+    detail_row(ui, "Pad", format!("Ø {:.2} mm", via.pad_diameter_m * 1e3));
+    detail_row(ui, "Antipad", format!("Ø {:.2} mm", via.antipad_radius_m * 2e3));
+    if let Some(pitch_m) = via.via_pitch_m {
+        detail_row(ui, "Pitch", format!("{:.2} mm", pitch_m * 1e3));
+    }
+    detail_row(ui, "Return vias", via.return_via_count.to_string());
+    ui.label("The impedance is that of its barrel, without the capacitance of its pads.");
+    false
 }
 
 fn net_row(ui: &mut egui::Ui, label: &str, help: &str, nets: &[String], net: &mut String) {

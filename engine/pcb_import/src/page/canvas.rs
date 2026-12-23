@@ -4,11 +4,12 @@ use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use visualiser_ui::ui;
 
 use super::{
-    PageSubTab, PcbImportPage, ViewMode,
+    PcbImportPage, ViewMode,
     draw::{BoardColors, around, draw_copper_shape, draw_label_pill, draw_scale_bar, layer_color},
 };
 use crate::{
-    BoardCrop3d, DrillHole, FeatureRole, Polarity, extract_trace_path, geometry::hypot2,
+    BoardCrop3d, DrillHole, FeatureRole, Polarity, ViaJumpResult, extract_trace_path,
+    geometry::{hypot2, point_to_segment_dist},
     preview3d::{Mesh3dOptions, Preview3dFrame},
 };
 
@@ -149,20 +150,6 @@ impl PcbImportPage {
                         }
                     }
                 }
-                if show_solver_overlay
-                    && let Some(solved) = &self.solved
-                    && let Some(s) = solved.results.samples.get(self.selected_slice_idx)
-                {
-                    if ui.button("Inspect 2D Slice →").clicked() {
-                        self.sub_tab = PageSubTab::Slice2d;
-                    }
-                    ui.weak(format!(
-                        "Slice #{}: s={:.2} mm, Z={:.1} Ω",
-                        self.selected_slice_idx + 1,
-                        s.distance_m * 1e3,
-                        s.primary_z_ohms()
-                    ));
-                }
             }
         });
         let size = ui.available_size().max(Vec2::new(200.0, 160.0));
@@ -250,9 +237,10 @@ impl PcbImportPage {
             size,
             Sense::click_and_drag(),
         );
-        if self.needs_fit {
+        if self.needs_fit || self.fitted_size.is_some_and(|size| size != rect.size()) {
             self.fit_board_to_rect(rect);
             self.needs_fit = false;
+            self.fitted_size = Some(rect.size());
         }
 
         let x_sign = if self.flip_bottom { -1.0 } else { 1.0 };
@@ -262,12 +250,14 @@ impl PcbImportPage {
             !show_solver_overlay && self.crop_mode && resp.dragged_by(egui::PointerButton::Primary);
         if resp.dragged() && !primary_crop_drag {
             let d = resp.drag_delta();
+            self.fitted_size = None;
             self.view_center[0] -= (d.x as f64 / self.view_scale) * x_sign;
             self.view_center[1] += d.y as f64 / self.view_scale;
         }
         if resp.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll.abs() > 0.0 {
+                self.fitted_size = None;
                 let factor = (1.0 + f64::from(scroll) * 0.002).clamp(0.5, 2.0);
                 self.view_scale = (self.view_scale * factor).clamp(500.0, 2_000_000.0);
             }
@@ -431,9 +421,10 @@ impl PcbImportPage {
             for (i, s) in res.samples.iter().enumerate() {
                 let c = to_screen(s.pos);
                 let z_col = colors.impedance(s.primary_z_ohms(), target, 0.01 * self.tolerance_pct);
-                let radius = if i == self.selected_slice_idx { 5.0 } else { 3.0 };
+                let is_selected = self.selected_via.is_none() && i == self.selected_slice_idx;
+                let radius = if is_selected { 5.0 } else { 3.0 };
                 painter.circle_filled(c, radius, z_col);
-                if i == self.selected_slice_idx {
+                if is_selected {
                     painter.circle_stroke(c, 7.0, Stroke::new(1.5, colors.text));
                     let hw = solved.inputs.config.half_width_m;
                     let a = to_screen([
@@ -447,7 +438,9 @@ impl PcbImportPage {
                     painter.line_segment([a, b], Stroke::new(1.5, colors.measure));
                 }
             }
-            for vj in &res.via_jumps {
+            for (i, vj) in res.via_jumps.iter().enumerate() {
+                let is_selected = self.selected_via == Some(i);
+                let (fill, width) = if is_selected { (0.4, 3.0) } else { (0.18, 1.5) };
                 // Everything in here is in the via's own model, up to its antipads
                 let zone: Vec<Pos2> = around(&vj.barrels, vj.zone_radius_m)
                     .into_iter()
@@ -455,8 +448,8 @@ impl PcbImportPage {
                     .collect();
                 painter.add(egui::Shape::convex_polygon(
                     zone,
-                    colors.via_jump.gamma_multiply(0.18),
-                    Stroke::new(1.5, colors.via_jump),
+                    colors.via_jump.gamma_multiply(fill),
+                    Stroke::new(width, colors.via_jump),
                 ));
                 for &return_via in &vj.return_vias {
                     let is_same = |d: &&DrillHole| {
@@ -569,6 +562,13 @@ impl PcbImportPage {
                 && let Some(solved) = &self.solved
                 && let Some(click_pos) = resp.interact_pointer_pos()
             {
+                let is_on = |vj: &ViaJumpResult| {
+                    let (Some(&a), Some(&b)) = (vj.barrels.first(), vj.barrels.last()) else {
+                        return false;
+                    };
+                    point_to_segment_dist(to_board(click_pos), a, b) <= vj.zone_radius_m
+                };
+                let via = solved.results.via_jumps.iter().position(is_on);
                 let mut best = None;
                 for (i, s) in solved.results.samples.iter().enumerate() {
                     let d = to_screen(s.pos).distance(click_pos);
@@ -576,7 +576,9 @@ impl PcbImportPage {
                         best = Some((i, d));
                     }
                 }
-                if let Some((i, _)) = best {
+                if via.is_some() {
+                    self.select_via(via);
+                } else if let Some((i, _)) = best {
                     self.select_slice(i);
                 }
             } else {

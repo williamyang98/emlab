@@ -222,6 +222,12 @@ The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
   bottom edge below a short readout. Show the readout in `ui::panels_above`, and let the plot take the height
   that is left, up to a limit (`via_design::ui::tdr_view::tdr_preview_panel`). When space is short, the
   readout scrolls and the plot stays in view.
+- **The details of a selected row can open in the row itself**, if each row has only a few. They are then next to
+  the click, and the column needs no panel for them. Scroll to the row when it is selected somewhere else, such as
+  on the board (`impedance.rs` in `engine/pcb_import/src/page`).
+- **Small plots beside, full plots below**: `Full plots` in the title bar of a small plot opens a
+  `ui::Split::bottom` under the viewport, so that a click in the plot still shows its place there. The small plots
+  go away meanwhile.
 - **An action that applies several panels** goes in a `ui::pinned_panel` below them, so that it is in view
   whichever was changed.
 
@@ -231,6 +237,7 @@ The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
 | --- | --- | --- |
 | Designer | What it is made of (left), its parameters (main), results and `Calculate` (right) | Calculators of lines and vias |
 | Canvas | Layers (left), viewport (main), inspector (right) | Workbenches and board views |
+| Board analysis | Layers (left), board (main), what to calculate, results and small plots (right) | Impedance along an imported trace |
 | Report | One `panel_stack` | Searches and metrics |
 
 **Why title bars.** Three other looks were tried, and should not come back:
