@@ -1,4 +1,4 @@
-import { readdirSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitepress";
 import markdown_it_mathjax3 from "markdown-it-mathjax3";
@@ -12,6 +12,17 @@ const pythonModules = readdirSync(pythonApiDir)
   .map((file) => file.replace(/\.md$/, ""))
   .filter((name) => name !== "index")
   .sort();
+
+// Every page in `todo/` by its heading, so that a new one needs no change here
+const todoDir = fileURLToPath(new URL("../todo", import.meta.url));
+const todoPages = readdirSync(todoDir)
+  .filter((file) => file.endsWith(".md") && file !== "index.md")
+  .sort()
+  .map((file) => {
+    const name = file.replace(/\.md$/, "");
+    const heading = /^# (.+?)\r?$/m.exec(readFileSync(`${todoDir}/${file}`, "utf8"));
+    return { text: heading?.[1] ?? name, link: `/todo/${name}` };
+  });
 
 export default defineConfig({
   // site-level options
@@ -77,6 +88,10 @@ export default defineConfig({
           { text: "3D Via Optimiser", link: "/design/via_3d_optimiser" },
           { text: "PCB & 3D Visualisation", link: "/design/pcb_visualisation" },
         ],
+      },
+      {
+        text: "To Do",
+        items: [{ text: "Overview", link: "/todo/" }, ...todoPages],
       },
       {
         text: "Pitfalls",

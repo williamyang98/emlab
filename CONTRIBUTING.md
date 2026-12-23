@@ -262,6 +262,11 @@ How a larger piece of the code works, at the level of its parts and rules, is wr
 changing that code, and change the page in the same commit when the behaviour it describes changes.
 `python -m proofs.run_tests` checks that references and pages match.
 
+## To do
+
+Work left for later is in `web_app/docs/todo/`, with one page for each area. Read
+`web_app/docs/todo/index.md` before adding to it.
+
 ## Before a pull request
 
 With the venv active, from the repository root:
