@@ -429,6 +429,9 @@ pub fn build_side_scene(
                 );
             }
         } else if layer.is_plane() {
+            if in_drill && in_barrel && r_pad > r_barrel && via.has_plane_pad(layer_idx) {
+                add_copper_band(&mut scene, sig, r_barrel, r_pad, (z0, z1), format!("pad_L{layer_idx}"));
+            }
             let r_start = if in_drill {
                 via.antipad_radius_at(layer_idx).max(r_backdrill_max)
             } else {

@@ -628,6 +628,9 @@ pub struct ViaConfig {
     /// Pads on the signal layers the via passes through without connecting to. Fabs often
     /// remove them; kept, they load the barrel with extra capacitance.
     pub non_functional_pads: bool,
+    /// Pads on the planes the via passes through, inside their antipads. CAD tools often draw a pad
+    /// on every layer. They load the barrel too.
+    pub plane_pads: bool,
     /// Ground pour on the signal layers, cleared around the traces and pads. It is not tied to
     /// the planes yet, and an auto trace width does not account for it.
     pub pour: CoplanarPour,
@@ -696,6 +699,7 @@ impl ViaConfig {
             backdrill_top: None,
             backdrill_bottom: None,
             non_functional_pads: false,
+            plane_pads: false,
             pour: CoplanarPour::default(),
             barrel_radius_m: 0.2e-3,
             pad_diameter_m: 0.8e-3,
@@ -802,6 +806,7 @@ impl ViaConfig {
             backdrill_top: None,
             backdrill_bottom: None,
             non_functional_pads: false,
+            plane_pads: false,
             pour: CoplanarPour {
                 fence: Some(StitchingFence::default()),
                 ..CoplanarPour::default()
@@ -915,6 +920,7 @@ impl ViaConfig {
             backdrill_top: None,
             backdrill_bottom: None,
             non_functional_pads: false,
+            plane_pads: false,
             pour: CoplanarPour::default(),
             barrel_radius_m: 0.2e-3,
             pad_diameter_m: 0.7e-3,
@@ -985,6 +991,7 @@ impl ViaConfig {
             backdrill_top: None,
             backdrill_bottom: None,
             non_functional_pads: false,
+            plane_pads: false,
             pour: CoplanarPour::default(),
             return_vias: ReturnViaRing::default(),
             duration_s: 1.2e-9,
@@ -1035,6 +1042,7 @@ impl ViaConfig {
             backdrill_top: self.backdrill_top,
             backdrill_bottom: self.backdrill_bottom,
             non_functional_pads: self.non_functional_pads,
+            plane_pads: self.plane_pads,
             pour: self.pour,
             barrel_radius_m: self.barrel_radius_m,
             // The ring keeps its size and span, unless a wider trace needs a larger one. A pair's
@@ -1650,23 +1658,6 @@ impl ViaConfig {
         })
     }
 
-    /// The dielectric that fills the space beside solid copper on the layer at `layer_idx`: solder
-    /// mask over a surface layer, the dielectric above an inner one (as the 2D solve has it).
-    /// `None` on a bare surface layer, with air beside its copper.
-    fn copper_fill_idx(&self, layer_idx: usize) -> Option<usize> {
-        let kind = |i: usize| match self.stackup.layers.get(i)?.kind {
-            StackupLayerKind::Dielectric { kind, .. } => Some(kind),
-            StackupLayerKind::Copper { .. } => None,
-        };
-        let above = layer_idx.checked_sub(1);
-        match (above.and_then(kind), kind(layer_idx + 1)) {
-            (Some(DielectricKind::SolderMask), _) => above,
-            (_, Some(DielectricKind::SolderMask)) => Some(layer_idx + 1),
-            (Some(_), Some(_)) => above,
-            _ => None,
-        }
-    }
-
     /// Indices in `self.stackup.layers` of the copper layers, top to bottom: entry `n` is
     /// L`n + 1`.
     pub fn copper_indices(&self) -> Vec<usize> {
@@ -1766,6 +1757,13 @@ impl ViaConfig {
     pub fn core_planes(&self) -> Option<(usize, usize)> {
         let planes = self.inner_plane_indices();
         (planes.len() >= 2).then(|| (planes[0], planes[planes.len() - 1]))
+    }
+
+    /// Whether a barrel has a pad inside the antipad of the plane at `layer_idx`, see [`Self::plane_pads`].
+    pub fn has_plane_pad(&self, layer_idx: usize) -> bool {
+        self.plane_pads
+            && self.stackup.layers.get(layer_idx).is_some_and(|layer| layer.is_plane())
+            && 0.5 * self.pad_diameter_m < self.antipad_radius_at(layer_idx)
     }
 
     /// Whether the drill passes a ground plane, and so has an antipad.
@@ -3100,7 +3098,7 @@ impl ViaConfig {
             })
             .collect();
         // What flows into the holes and gaps of solid copper: a dielectric, or nothing.
-        let fill = |idx: usize| self.copper_fill_idx(idx).filter(|_| spans[idx].1 > spans[idx].0);
+        let fill = |idx: usize| self.stackup.copper_fill_index(idx).filter(|_| spans[idx].1 > spans[idx].0);
         let cut_copper = |scene: &mut ContinuousScene, idx: usize, shape: Shape| {
             match fill(idx).and_then(|i| dielectrics[i].clone()) {
                 Some(filler) => scene.replace(Material::pec(), filler, shape),
@@ -3346,7 +3344,8 @@ impl ViaConfig {
                 .iter()
                 .filter(|&&i| (drill_top..=drill_bottom).contains(&i))
             {
-                if !self.stackup.layers[layer_idx].is_signal() {
+                let has_plane_pad = self.has_plane_pad(layer_idx);
+                if !self.stackup.layers[layer_idx].is_signal() && !has_plane_pad {
                     continue;
                 }
                 let (z0, z1) = spans[layer_idx];
@@ -3360,7 +3359,7 @@ impl ViaConfig {
                     "pad_bottom".to_owned()
                 } else if at_end {
                     format!("pad_L{layer_idx}")
-                } else if self.non_functional_pads {
+                } else if has_plane_pad || self.non_functional_pads {
                     format!("nfp_L{layer_idx}")
                 } else {
                     continue;

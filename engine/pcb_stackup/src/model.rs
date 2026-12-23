@@ -579,6 +579,37 @@ impl PcbStackup {
         spans
     }
 
+    /// The dielectric that fills the space beside the copper of the layer at `layer_idx`: solder mask
+    /// over a surface layer, the dielectric above an inner one. `None` on a bare surface layer, with
+    /// air beside its copper.
+    pub fn copper_fill_index(&self, layer_idx: usize) -> Option<usize> {
+        let kind = |i: usize| match self.layers.get(i)?.kind {
+            StackupLayerKind::Dielectric { kind, .. } => Some(kind),
+            StackupLayerKind::Copper { .. } => None,
+        };
+        let above = layer_idx.checked_sub(1);
+        match (above.and_then(kind), kind(layer_idx + 1)) {
+            (Some(DielectricKind::SolderMask), _) => above,
+            (_, Some(DielectricKind::SolderMask)) => Some(layer_idx + 1),
+            (Some(_), Some(_)) => above,
+            _ => None,
+        }
+    }
+
+    /// [`Self::z_spans_from_bottom`], where each dielectric reaches through the copper layers that it
+    /// fills, see [`Self::copper_fill_index`].
+    pub fn filled_z_spans_from_bottom(&self) -> Vec<(f64, f64)> {
+        let spans = self.z_spans_from_bottom();
+        let mut filled = spans.clone();
+        for (idx, _) in self.layers.iter().enumerate().filter(|(_, layer)| layer.is_copper()) {
+            if let Some(fill) = self.copper_fill_index(idx) {
+                filled[fill].0 = filled[fill].0.min(spans[idx].0);
+                filled[fill].1 = filled[fill].1.max(spans[idx].1);
+            }
+        }
+        filled
+    }
+
     /// Maximum `epsilon_r` across all dielectric layers (defaults to `1.0`).
     pub fn max_epsilon_r(&self) -> f32 {
         self.layers

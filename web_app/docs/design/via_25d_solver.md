@@ -58,7 +58,7 @@ All 2D cross-sections are built in `engine/via_25d/src/slices.rs` and solved by 
 | --- | --- | --- | --- |
 | **Entry & exit feeds** | Cartesian `(x, y)` | `via_design::feed2d` (cached) | Feed trace $Z_0$ (or $Z_{\text{diff}}$) and phase velocity $v_p$ |
 | **Top Core** (`mesh_top_core`) | Cartesian `(x, y)` | `SolveTem` | Core vertical TEM characteristic impedance $Z_{\text{core}}$ (single-ended or differential) and electric field map |
-| **Side Axisymmetric** (`mesh_side`) | Cylindrical `(r, z)` | `SolveNets` | Per-layer excess shunt capacitance $\Delta C_k$ of pads, antipad rims, NFPs, and stub tips |
+| **Side Axisymmetric** (`mesh_side`) | Cylindrical `(r, z)` | `SolveNets` | Per-layer excess shunt capacitance $\Delta C_k$ of pads, antipad rims, NFPs, pads inside antipads (`plane_pads`), and stub tips |
 | **Top Antipad** (`mesh_top_antipad`, optional) | Cartesian `(x, y)` | `SolveTem` | Antipad plane clearance field visualisation (when `via.has_antipad()`) |
 
 ### Equivalent return cylinder for the axisymmetric side slice

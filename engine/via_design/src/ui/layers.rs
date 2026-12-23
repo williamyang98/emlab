@@ -212,6 +212,15 @@ pub fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit
     {
         changed = true;
     }
+    if ui::checkbox(ui, &mut config.plane_pads, "Pads on planes")
+        .on_hover_text(
+            "Keep pads on the planes the via passes through, inside their antipads. They add \
+             capacitance to the plane around them.",
+        )
+        .changed()
+    {
+        changed = true;
+    }
     changed
 }
 

@@ -276,6 +276,7 @@ class ViaConfig:
         backdrill_top: Backdrill | None = ...,
         backdrill_bottom: Backdrill | None = ...,
         non_functional_pads: bool = ...,
+        plane_pads: bool = ...,
         pour: CoplanarPour = ...,
         return_vias: ReturnViaRing = ...,
         port_ohms: float = ...,
@@ -332,6 +333,7 @@ class ViaConfig:
         backdrill_top: Backdrill | None = ...,
         backdrill_bottom: Backdrill | None = ...,
         non_functional_pads: bool = ...,
+        plane_pads: bool = ...,
         pour: CoplanarPour = ...,
         return_vias: ReturnViaRing = ...,
         port_ohms: float = ...,
@@ -414,6 +416,9 @@ class ViaConfig:
     def backdrill_top(self) -> Backdrill | None: ...
     @property
     def backdrill_bottom(self) -> Backdrill | None: ...
+    @property
+    def plane_pads(self) -> bool:
+        """Pads on the planes the via passes through, inside their antipads."""
     @property
     def non_functional_pads(self) -> bool:
         """Whether the barrel keeps pads on the signal layers it crosses without connecting."""

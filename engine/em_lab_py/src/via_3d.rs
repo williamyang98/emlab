@@ -612,6 +612,7 @@ fn changed(
                 c.backdrill_bottom = value.extract::<Option<PyBackdrill>>()?.map(|b| b.inner);
             }
             "non_functional_pads" => c.non_functional_pads = value.extract()?,
+            "plane_pads" => c.plane_pads = value.extract()?,
             "pour" => c.pour = value.extract::<PyCoplanarPour>()?.inner,
             "return_vias" => c.return_vias = value.extract::<PyReturnViaRing>()?.inner,
             "port_ohms" => c.port_ohms = value.extract()?,
@@ -815,6 +816,10 @@ impl PyViaConfig {
     #[getter]
     fn non_functional_pads(&self) -> bool {
         self.inner.non_functional_pads
+    }
+    #[getter]
+    fn plane_pads(&self) -> bool {
+        self.inner.plane_pads
     }
 
     /// The pour's clearances and fence, used on the layers the stackup pours.

@@ -398,6 +398,22 @@ fn non_functional_pads_sit_only_on_crossed_signal_layers() {
 }
 
 #[test]
+fn plane_pads_sit_inside_the_antipads() {
+    let mut cfg = ViaConfig::coax_4layer(0.05e-3);
+    let planes = cfg.stackup.plane_layer_indices();
+    let pads = |cfg: &ViaConfig| {
+        let scene = cfg.build().unwrap();
+        planes.iter().filter(|layer| scene.find_shape(&format!("nfp_L{layer}")).is_ok()).count()
+    };
+    assert_eq!(pads(&cfg), 0);
+    cfg.plane_pads = true;
+    assert_eq!(pads(&cfg), planes.len());
+    // One as large as its antipad would touch the plane
+    cfg.antipad_radius_m = 0.5 * cfg.pad_diameter_m;
+    assert!(!cfg.has_plane_pad(planes[0]));
+}
+
+#[test]
 fn layers_follow_the_stackup_when_it_changes() {
     let mut cfg = ViaConfig::stub_6layer_default();
     cfg.drill = ViaSpan::Layers { top: 0, bottom: 5 };
