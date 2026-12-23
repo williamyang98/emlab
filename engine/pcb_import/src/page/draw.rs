@@ -253,10 +253,11 @@ pub(super) fn draw_label_pill(
     text: &str,
     bg: Color32,
     fg: Color32,
-) {
+) -> Rect {
     let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(10.0), fg);
     let pad = Vec2::new(4.0, 1.5);
     let r = Rect::from_center_size(pos, galley.size() + 2.0 * pad);
     painter.rect_filled(r, 3.0, bg);
     painter.galley(r.min + pad, galley, fg);
+    r
 }

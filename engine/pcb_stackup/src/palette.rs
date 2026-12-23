@@ -164,12 +164,6 @@ pub struct PcbPalette {
     pub highlight: [f32; 3],
     /// Highlight RGB for selected vias.
     pub via_highlight: [f32; 3],
-    /// Dimming multiplier for unselected copper pours when a net is highlighted.
-    pub dim_pour: f32,
-    /// Dimming multiplier for unselected traces/pads when a net is highlighted.
-    pub dim_signal: f32,
-    /// Dimmed RGB for unselected vias when a net is highlighted.
-    pub dim_via: [f32; 3],
     /// Base RGBA for rigid core dielectrics (light green).
     pub dielectric_core: [f32; 4],
     /// Base RGBA for prepreg / inner dielectrics (regular green).
@@ -311,9 +305,6 @@ const KICAD_PALETTE: PcbPalette = PcbPalette {
     via_gold: [0.92, 0.76, 0.28],
     highlight: [1.0, 0.86, 0.25],
     via_highlight: [1.0, 0.92, 0.38],
-    dim_pour: 0.35,
-    dim_signal: 0.48,
-    dim_via: [0.45, 0.38, 0.22],
     dielectric_core: [0.28, 0.60, 0.34, 0.30],
     dielectric_inner: [0.18, 0.48, 0.26, 0.28],
     dielectric_soldermask: [0.08, 0.36, 0.20, 0.20],
@@ -337,9 +328,6 @@ const ALTIUM_PALETTE: PcbPalette = PcbPalette {
     via_gold: [0.94, 0.78, 0.26],
     highlight: [1.0, 0.88, 0.28],
     via_highlight: [1.0, 0.94, 0.42],
-    dim_pour: 0.34,
-    dim_signal: 0.46,
-    dim_via: [0.44, 0.37, 0.20],
     dielectric_core: [0.30, 0.62, 0.36, 0.30],
     dielectric_inner: [0.20, 0.50, 0.28, 0.28],
     dielectric_soldermask: [0.07, 0.38, 0.18, 0.20],
@@ -363,9 +351,6 @@ const COPPER_PALETTE: PcbPalette = PcbPalette {
     via_gold: [0.95, 0.80, 0.32],
     highlight: [0.28, 0.86, 1.0],
     via_highlight: [0.45, 0.92, 1.0],
-    dim_pour: 0.38,
-    dim_signal: 0.50,
-    dim_via: [0.48, 0.42, 0.24],
     dielectric_core: [0.28, 0.58, 0.34, 0.32],
     dielectric_inner: [0.18, 0.46, 0.26, 0.30],
     dielectric_soldermask: [0.08, 0.35, 0.20, 0.22],

@@ -12,6 +12,7 @@ use super::{
     PcbImportPage,
     field_view::CutFields,
     impedance::{SolvedProfile, TraceMode},
+    ports::Ports,
 };
 use crate::PcbBoard;
 
@@ -71,12 +72,13 @@ impl PcbImportPage {
         self.profiles.shown()
     }
 
-    /// Whether the stackup or the settings have changed since `profile` was calculated. The target belongs to
-    /// the trace, so another one's doesn't count.
+    /// Whether the stackup or the settings have changed since `profile` was calculated. The target and
+    /// the ports belong to the trace, so another one's don't count.
     pub(super) fn is_outdated(&self, profile: &SolvedProfile) -> bool {
         let mut now = self.profile_inputs();
         if now.nets != profile.inputs.nets {
             now.config.target_z0_ohms = profile.inputs.config.target_z0_ohms;
+            now.config.ends = profile.inputs.config.ends.clone();
         }
         now.config != profile.inputs.config || profile.board.stackup != self.board.stackup
     }
@@ -108,6 +110,7 @@ impl PcbImportPage {
             }
         }
         self.target_z0_ohms = inputs.config.target_z0_ohms.unwrap_or(self.target_z0_ohms);
+        self.ports = Ports::new(inputs.config.ends.clone());
         self.profile_error = None;
     }
 
@@ -115,6 +118,7 @@ impl PcbImportPage {
         self.selected_slice_idx = 0;
         self.selected_via = None;
         self.selected_part = None;
+        self.is_focused = false;
         self.cut_fields = CutFields::default();
     }
 

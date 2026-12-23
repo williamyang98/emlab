@@ -5,12 +5,13 @@
 
 use std::collections::BTreeSet;
 
-use egui::{Color32, Mesh, Painter, Pos2, Shape, Stroke};
+use egui::{Mesh, Painter, Pos2, Shape, Stroke};
 
 use super::{
     PcbImportPage,
     draw::{BoardColors, around},
     impedance::{Picked, SolvedProfile},
+    timeline::{Stop, bar_color},
 };
 use crate::{DrillHole, PcbBoard, PlaneGapResult, ViaJumpResult, geometry::hypot2, preview3d::Volume};
 
@@ -86,6 +87,66 @@ fn via_parts(board: &PcbBoard, via: &ViaJumpResult) -> Vec<ViaPart> {
 /// The heights that `via` connects its traces between.
 pub(super) fn via_z_m(board: &PcbBoard, via: &ViaJumpResult) -> [f64; 2] {
     via_parts(board, via)[0].z
+}
+
+/// The middle of `via` in all three directions, where its point on the path is.
+pub(super) fn via_middle(solved: &SolvedProfile, via: &ViaJumpResult) -> [f64; 3] {
+    let [low, high] = via_z_m(&solved.board, via);
+    [via.center[0], via.center[1], 0.5 * (low + high)]
+}
+
+/// A place on the path, with the points that the line goes through there.
+struct PathStop {
+    picked: Picked,
+    points: Vec<[f64; 3]>,
+    /// Where the stretch that it stands for ends, in distance from port 1 (metres).
+    end_m: f64,
+}
+
+/// The path from port 1 to port 2 as one line: through each cross-section, and down each via.
+fn path_stops(solved: &SolvedProfile) -> Vec<PathStop> {
+    let results = &solved.results;
+    let stop = |stop: &Stop| {
+        let points = match stop.picked {
+            Picked::Slice(i) => {
+                let s = &results.samples[i];
+                vec![[s.pos[0], s.pos[1], trace_z_m(solved, s.layer)]]
+            }
+            Picked::Via(i) => {
+                let via = &results.via_jumps[i];
+                let middle = via_middle(solved, via);
+                let at = |layer: usize| [middle[0], middle[1], trace_z_m(solved, layer)];
+                vec![at(via.entry_layer), middle, at(via.exit_layer)]
+            }
+            Picked::ViaPart(..) => return None,
+        };
+        Some(PathStop { picked: stop.picked, points, end_m: stop.range_m[1] })
+    };
+    solved.stops.iter().filter_map(stop).collect()
+}
+
+/// [`path_stops`] as straight lines, each with the place whose colour it has.
+fn path_lines(solved: &SolvedProfile) -> Vec<(Picked, [[f64; 3]; 2])> {
+    let stops = path_stops(solved);
+    let mut lines = Vec::new();
+    for (i, stop) in stops.iter().enumerate() {
+        lines.extend(stop.points.windows(2).map(|p| (stop.picked, [p[0], p[1]])));
+        let Some(next) = stops.get(i + 1) else { continue };
+        let (Some(&from), Some(&to)) = (stop.points.last(), next.points.first()) else { continue };
+        match (stop.picked, next.picked) {
+            (Picked::Slice(a), Picked::Slice(b)) => {
+                // The colour changes where the cross-section does
+                let [a, b] = [a, b].map(|i| solved.results.samples[i].distance_m);
+                let t = ((stop.end_m - a) / (b - a).max(1e-9)).clamp(0.0, 1.0);
+                let edge = [0, 1, 2].map(|k| from[k] + t * (to[k] - from[k]));
+                lines.extend([(stop.picked, [from, edge]), (next.picked, [edge, to])]);
+            }
+            // The trace goes on up to the via
+            (Picked::Slice(_), _) => lines.push((stop.picked, [from, to])),
+            _ => lines.push((next.picked, [from, to])),
+        }
+    }
+    lines
 }
 
 /// The height that a trace on stackup row `layer` is drawn at.
@@ -179,6 +240,7 @@ impl PcbImportPage {
             self.draw_other(painter, colors, view, other);
         }
         let Some(solved) = self.solved() else {
+            self.draw_ports(painter, colors, view);
             return;
         };
         for (i, via) in solved.results.via_jumps.iter().enumerate() {
@@ -187,7 +249,8 @@ impl PcbImportPage {
         self.draw_gaps(painter, colors, view, solved);
         self.draw_sections(painter, colors, view, solved);
         self.draw_selected_cut(painter, colors, view, solved);
-        self.draw_impedance_labels(painter, colors, view, painter.clip_rect().shrink(4.0));
+        let ports = self.draw_ports(painter, colors, view);
+        self.draw_impedance_labels(painter, colors, view, painter.clip_rect().shrink(4.0), ports);
     }
 
     /// The gaps in the planes that the return current goes round, on their layers.
@@ -293,34 +356,15 @@ impl PcbImportPage {
         solved: &SolvedProfile,
         alpha: f32,
     ) {
-        let res = &solved.results;
-        let ranges = res.sample_ranges_m();
-        let color = |z: f64| -> Color32 {
-            colors.impedance(z, res.target_z0_ohms, 0.01 * self.tolerance_pct).gamma_multiply(alpha)
-        };
-        let project = |i: usize, p: [f64; 2]| {
-            (view.project)([p[0], p[1], trace_z_m(solved, res.samples[i].layer)])
-        };
-        for (i, pair) in res.samples.windows(2).enumerate() {
-            let (a, b) = (&pair[0], &pair[1]);
-            // A via is between them
-            if a.layer != b.layer || (ranges[i][1] - ranges[i + 1][0]).abs() > 1e-9 {
-                continue;
-            }
-            // The colour changes where the cross-section does
-            let t = (ranges[i][1] - a.distance_m) / (b.distance_m - a.distance_m).max(1e-9);
-            let t = t.clamp(0.0, 1.0);
-            let edge = [0, 1].map(|k| a.pos[k] + t * (b.pos[k] - a.pos[k]));
-            for (from, to, z) in [(a.pos, edge, res.impedance_at(i)), (edge, b.pos, res.impedance_at(i + 1))]
-            {
-                if let (Some(from), Some(to)) = (project(i, from), project(i, to)) {
-                    painter.line_segment([from, to], Stroke::new(2.0, color(z)));
-                }
+        for (picked, line) in path_lines(solved) {
+            let color = bar_color(colors, &solved.results, picked, 0.01 * self.tolerance_pct).gamma_multiply(alpha);
+            if let [Some(from), Some(to)] = line.map(view.project) {
+                painter.line_segment([from, to], Stroke::new(2.0, color));
             }
         }
     }
 
-    /// The path, with a dot at each cross-section.
+    /// The path, with a dot at each cross-section and in the middle of each via.
     fn draw_sections(
         &self,
         painter: &Painter,
@@ -329,15 +373,17 @@ impl PcbImportPage {
         solved: &SolvedProfile,
     ) {
         self.draw_path(painter, colors, view, solved, 1.0);
-        let res = &solved.results;
-        for (i, s) in res.samples.iter().enumerate() {
-            let is_selected = self.selected_via.is_none() && i == self.selected_slice_idx;
-            let Some(at) = (view.project)([s.pos[0], s.pos[1], trace_z_m(solved, s.layer)]) else {
+        let selected = match self.selected() {
+            Picked::ViaPart(via, _) => Picked::Via(via),
+            picked => picked,
+        };
+        for (picked, at) in dots(solved) {
+            let Some(at) = (view.project)(at) else {
                 continue;
             };
-            let color = colors.impedance(res.impedance_at(i), res.target_z0_ohms, 0.01 * self.tolerance_pct);
-            painter.circle_filled(at, if is_selected { 5.0 } else { 3.0 }, color);
-            if is_selected {
+            let color = bar_color(colors, &solved.results, picked, 0.01 * self.tolerance_pct);
+            painter.circle_filled(at, if picked == selected { 5.0 } else { 3.0 }, color);
+            if picked == selected {
                 painter.circle_stroke(at, 7.0, Stroke::new(1.5, colors.text));
             }
         }
@@ -385,10 +431,12 @@ impl PcbImportPage {
         hits.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(hit, _)| hit)
     }
 
-    /// Selects what was clicked, or clears what a search has highlighted if that is nothing.
+    /// Selects what was clicked. If that is nothing, all labels show again, and what a search has highlighted
+    /// is cleared.
     pub(super) fn select_on_board(&mut self, hit: Option<PickedOnBoard>) {
         self.clear_highlight();
         let Some(hit) = hit else {
+            self.is_focused = false;
             return;
         };
         if let Some(index) = hit.other {
@@ -398,20 +446,23 @@ impl PcbImportPage {
     }
 }
 
+/// The point of each cross-section and via.
+fn dots(solved: &SolvedProfile) -> impl Iterator<Item = (Picked, [f64; 3])> {
+    let samples = solved.results.samples.iter().enumerate();
+    let samples = samples.map(|(i, s)| (Picked::Slice(i), [s.pos[0], s.pos[1], trace_z_m(solved, s.layer)]));
+    let vias = solved.results.via_jumps.iter().enumerate();
+    samples.chain(vias.map(|(i, via)| (Picked::Via(i), via_middle(solved, via))))
+}
+
 /// The cross-section or via of a trace that a click at `pos` is on, and how far it is from it (points).
 fn pick(solved: &SolvedProfile, view: &BoardView<'_>, pos: Pos2) -> Option<(Picked, f32)> {
     /// A click this near to a dot is meant for it, also where a via's region is in front of it.
     const ON_DOT: f32 = 8.0;
     const NEAR_DOT: f32 = 24.0;
-    let samples = solved.results.samples.iter().enumerate();
-    let nearest = samples
-        .filter_map(|(i, s)| {
-            let at = (view.project)([s.pos[0], s.pos[1], trace_z_m(solved, s.layer)])?;
-            Some((i, at.distance(pos)))
-        })
+    let nearest = dots(solved)
+        .filter_map(|(picked, at)| Some((picked, (view.project)(at)?.distance(pos))))
         .min_by(|a, b| a.1.total_cmp(&b.1));
-    let dot_within =
-        |reach: f32| nearest.filter(|(_, d)| *d < reach).map(|(i, d)| (Picked::Slice(i), d));
+    let dot_within = |reach: f32| nearest.filter(|(_, d)| *d < reach);
     let is_on_via = |via: &ViaJumpResult| {
         let outline = around(&via.barrels, via.zone_radius_m);
         via_parts(&solved.board, via).iter().any(|part| {
@@ -481,9 +532,15 @@ mod tests {
             board,
             sections: results.sections(),
             gaps: results.plane_gaps.iter().map(GapShape::new).collect(),
-            stops: Vec::new(),
+            stops: crate::page::timeline::stops(&results),
             results,
         };
+        // Its path is one line, which goes through the middle of the via
+        let lines = path_lines(&solved);
+        assert!(lines.windows(2).all(|pair| pair[0].1[1] == pair[1].1[0]));
+        let middle = via_middle(&solved, &solved.results.via_jumps[0]);
+        assert!(lines.iter().any(|(picked, line)| *picked == Picked::Via(0) && line[1] == middle));
+
         let pixels_per_m = 100.0e3;
         let project = |[x, y, _]: [f64; 3]| Some(Pos2::new((x * pixels_per_m) as f32, (y * pixels_per_m) as f32));
         let view = BoardView { project: &project, pixels_per_m, is_3d: false };

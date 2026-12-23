@@ -9,6 +9,7 @@ use pcb_stackup::{DielectricAppearance, DielectricKind, PcbRole, PcbTheme, Stack
 use crate::{
     CopperShape, FeatureRole, Highlight, PcbBoard, Polarity,
     geometry::{hypot2, sample_arc_points},
+    highlight::{FADED, FADED_POUR},
     triangulate::triangulate_ring,
 };
 
@@ -40,6 +41,9 @@ impl BoardMesh3d {
         self.opaque_index_count..self.indices.len() as u32
     }
 }
+
+/// What is left of the opacity of dielectrics while something is highlighted. There are several over each other.
+const FADED_DIELECTRIC: f32 = 0.3;
 
 /// Cached triangulation of one polygon (shared with the 2D Board Inspector).
 #[derive(Clone, Debug, Default)]
@@ -93,12 +97,13 @@ pub fn build_board_mesh_3d(
     let map_z = |z: f64| -> f32 { (z * opts.z_scale - cz) as f32 };
     let map_xy = |p: [f64; 2]| -> [f32; 2] { [(p[0] - cx) as f32, (p[1] - cy) as f32] };
 
-    let dim_others = opts.highlight.is_some();
+    let fades_others = opts.highlight.is_some();
     let pal = opts.theme.palette();
 
     // -------------------------------------------------------------------------
-    // 1. OPAQUE PASS: Copper layers + PTH via barrels
+    // 1. Copper layers + PTH via barrels: opaque, or see-through if something else is highlighted
     // -------------------------------------------------------------------------
+    let mut faded = MeshBuilder::default();
     for (l_idx, layer) in board.layers.iter().enumerate() {
         if !opts.layer_visible.get(l_idx).copied().unwrap_or(true) {
             continue;
@@ -125,18 +130,18 @@ pub fn build_board_mesh_3d(
                 FeatureRole::Pad => PcbRole::Pad,
                 FeatureRole::Unknown => PcbRole::Other,
             };
-            b.priority = pcb_role.depth_priority(micro);
             let z0 = base_z0;
             let z1 = base_z1;
             let is_hl = opts.highlight.has_feature(feat);
             let is_pour = feat.role == FeatureRole::Pour;
+            let b = if fades_others && !is_hl { &mut faded } else { &mut b };
+            b.priority = pcb_role.depth_priority(micro);
             let col = if is_hl {
                 let h = pal.highlight;
                 [h[0], h[1], h[2], 1.0]
-            } else if dim_others {
-                let base = pal.copper_layer_rgb(l_idx);
-                let f = if is_pour { pal.dim_pour } else { pal.dim_signal };
-                [base[0] * f, base[1] * f, base[2] * f, 1.0]
+            } else if fades_others {
+                let [r, g, b] = pal.copper_layer_rgb(l_idx);
+                [r, g, b, if is_pour { FADED_POUR } else { FADED }]
             } else {
                 pal.copper_rgba(l_idx, is_pour)
             };
@@ -205,14 +210,15 @@ pub fn build_board_mesh_3d(
             // Remember stackup rows are top-to-bottom (`lo` = higher Z, `hi` = lower Z).
             let z_top = map_z(z_spans[lo].1);
             let z_bot = map_z(z_spans[hi].0);
-            b.priority = PcbRole::Via.depth_priority((d_idx % 64) as f32 / 64.0);
             let is_hl = opts.highlight.has_drill(d);
+            let b = if fades_others && !is_hl { &mut faded } else { &mut b };
+            b.priority = PcbRole::Via.depth_priority((d_idx % 64) as f32 / 64.0);
             let col = if is_hl {
                 let h = pal.via_highlight;
                 [h[0], h[1], h[2], 1.0]
-            } else if dim_others {
-                let dv = pal.dim_via;
-                [dv[0], dv[1], dv[2], 1.0]
+            } else if fades_others {
+                let [r, g, b, _] = pal.via_rgba();
+                [r, g, b, FADED]
             } else {
                 pal.via_rgba()
             };
@@ -228,9 +234,10 @@ pub fn build_board_mesh_3d(
     }
 
     let opaque_index_count = b.indices.len() as u32;
+    b.append(faded);
 
     // -------------------------------------------------------------------------
-    // 2. TRANSLUCENT PASS: Dielectric slabs + Solder Mask + NPTH holes
+    // 2. TRANSLUCENT PASS: Faded copper + Dielectric slabs + Solder Mask + NPTH holes
     // -------------------------------------------------------------------------
     let outline_ring: Vec<[f64; 2]> = if board.outline.len() >= 3 {
         board.outline.clone()
@@ -255,7 +262,8 @@ pub fn build_board_mesh_3d(
                 }
                 let z0 = map_z(z0_raw);
                 let z1 = map_z(z1_raw);
-                let a = opts.dielectric_alpha.clamp(0.0, 1.0);
+                let fade = if fades_others { FADED_DIELECTRIC } else { 1.0 };
+                let a = fade * opts.dielectric_alpha.clamp(0.0, 1.0);
                 let app = DielectricAppearance::classify(
                     *kind,
                     material,
@@ -285,7 +293,7 @@ pub fn build_board_mesh_3d(
                 z_bot,
                 z_top,
                 16,
-                [0.62, 0.65, 0.70, 0.45],
+                [0.62, 0.65, 0.70, if fades_others { FADED } else { 0.45 }],
             );
         }
     }
@@ -318,6 +326,12 @@ struct MeshBuilder {
 }
 
 impl MeshBuilder {
+    fn append(&mut self, other: Self) {
+        let first = self.vertices.len() as u32;
+        self.vertices.extend(other.vertices);
+        self.indices.extend(other.indices.into_iter().map(|i| first + i));
+    }
+
     fn push_vert(&mut self, pos: [f32; 3], normal: [f32; 3], color: [f32; 4]) -> u32 {
         let id = self.vertices.len() as u32;
         self.vertices.push(BoardVertex {
@@ -621,6 +635,39 @@ impl MeshBuilder {
                 normal,
                 col,
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only what is highlighted hides what is behind it.
+    #[test]
+    fn everything_but_the_highlighted_net_is_see_through() {
+        let board = PcbBoard::demo_4layer_single_ended();
+        let mesh = |highlight: &Highlight| {
+            let opts = Mesh3dOptions {
+                layer_visible: &[],
+                show_pth_drills: true,
+                show_npth_drills: true,
+                fill_pours: true,
+                highlight,
+                z_scale: 1.0,
+                dielectric_alpha: 1.0,
+                theme: PcbTheme::default(),
+                volumes: &[],
+            };
+            build_board_mesh_3d(&board, &[], &opts)
+        };
+        let all = mesh(&Highlight::None);
+        let one = mesh(&Highlight::Nets(vec!["SIG1".into()]));
+        assert_eq!(one.indices.len(), all.indices.len());
+        assert!(0 < one.opaque_index_count && one.opaque_index_count < all.opaque_index_count);
+        let alpha = |mesh: &BoardMesh3d, i: usize| mesh.vertices[mesh.indices[i] as usize].color[3];
+        for i in 0..one.indices.len() {
+            assert_eq!(alpha(&one, i) == 1.0, i < one.opaque_index_count as usize);
         }
     }
 }

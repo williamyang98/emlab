@@ -10,6 +10,7 @@ use super::{
 };
 use crate::{
     BoardCrop3d, CopperFeature, FeatureRole, Highlight, Polarity, extract_trace_path, geometry::hypot2,
+    highlight::{FADED, FADED_POUR},
     preview3d::{Mesh3dOptions, Preview3dFrame},
 };
 
@@ -158,6 +159,7 @@ impl PcbImportPage {
         let is_typing = ui.memory(|m| m.focused().is_some());
         if !is_typing && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.clear_highlight();
+            self.is_focused = false;
         }
         let highlight = self.shown_highlight();
         // Other labels would only be in the way
@@ -249,11 +251,11 @@ impl PcbImportPage {
                     && frame.response.clicked()
                     && let Some(pos) = frame.response.interact_pointer_pos()
                 {
-                    self.select_on_board(self.pick_on_profiles(&view, pos));
+                    self.click_on_trace_board(&view, pos);
                 }
             }
             if let Some(hpos) = frame.response.hover_pos()
-                && let Some(tag) = self.short_hover_tag()
+                && let Some(tag) = self.port_hint().filter(|_| show_solver_overlay).or_else(|| self.short_hover_tag())
             {
                 draw_label_pill(
                     &painter,
@@ -303,12 +305,8 @@ impl PcbImportPage {
             }
         }
 
-        let to_screen = |p: [f64; 2]| -> Pos2 {
-            Pos2::new(
-                rect.center().x + ((p[0] - self.view_center[0]) * x_sign * self.view_scale) as f32,
-                rect.center().y - ((p[1] - self.view_center[1]) * self.view_scale) as f32,
-            )
-        };
+        let to_screen =
+            |p: [f64; 2]| -> Pos2 { board_to_screen(rect, self.view_center, self.view_scale, x_sign, p) };
         let to_board = |sp: Pos2| -> [f64; 2] {
             [
                 self.view_center[0] + ((sp.x - rect.center().x) as f64 / self.view_scale) * x_sign,
@@ -356,17 +354,25 @@ impl PcbImportPage {
             (0..n_layers).rev().collect()
         };
 
-        let dim_non_highlighted = highlight.is_some();
+        let fades_others = highlight.is_some();
         let pcb_theme = pcb_stackup::ui::active_pcb_theme(ui.ctx());
         let mut pad_labels: Vec<(Pos2, String, bool)> = Vec::new();
 
-        for idx in layer_order {
+        // What is highlighted goes over all layers
+        let on_top = layer_order.iter().map(|&idx| (true, idx)).filter(|_| fades_others);
+        let passes = layer_order.iter().map(|&idx| (false, idx)).chain(on_top);
+        for (is_on_top, idx) in passes {
             if !self.layer_visible.get(idx).copied().unwrap_or(true) {
                 continue;
             }
             let base = layer_color(pcb_theme, idx);
             for (f_idx, feat) in self.board.layers[idx].features.iter().enumerate() {
                 let is_highlighted = highlight.has_feature(feat);
+                // A pour stays below what is cut out of it
+                let goes_on_top = is_highlighted && feat.role != FeatureRole::Pour;
+                if goes_on_top != is_on_top {
+                    continue;
+                }
                 let is_hovered = matches!(
                     self.hovered_item,
                     Some(HoveredItem::Feature { layer_idx, feat_idx })
@@ -376,8 +382,9 @@ impl PcbImportPage {
                     255
                 } else if is_highlighted || is_hovered {
                     if feat.role == FeatureRole::Pour { 145 } else { 245 }
-                } else if dim_non_highlighted {
-                    if feat.role == FeatureRole::Pour { 28 } else { 65 }
+                } else if fades_others {
+                    let opacity = if feat.role == FeatureRole::Pour { FADED_POUR } else { FADED };
+                    (255.0 * opacity) as u8
                 } else if feat.role == FeatureRole::Pour {
                     82
                 } else {
@@ -445,8 +452,8 @@ impl PcbImportPage {
                 colors.hover
             } else if is_hl {
                 colors.via_highlight
-            } else if dim_non_highlighted {
-                ui::with_alpha(colors.via, 90)
+            } else if fades_others {
+                colors.via.gamma_multiply(FADED)
             } else if d.plated {
                 colors.via
             } else {
@@ -465,6 +472,11 @@ impl PcbImportPage {
         self.draw_selected_item(&painter, &colors, &view);
         if show_solver_overlay {
             self.draw_profile(&painter, &colors, &view);
+            if let Some(at) = resp.hover_pos()
+                && let Some(hint) = self.port_hint()
+            {
+                draw_label_pill(&painter, at + Vec2::new(12.0, -14.0), &hint, colors.plate, colors.hover);
+            }
         }
 
         // 5. Auto-scaling metric scale bar in bottom-left corner
@@ -552,7 +564,7 @@ impl PcbImportPage {
         }
 
         // 6. Click interaction
-        let mut hit = None;
+        let mut clicked = None;
         if resp.clicked() {
             if self.measure_mode && !show_solver_overlay {
                 if let Some(bp) = self.cursor_board_m {
@@ -564,14 +576,17 @@ impl PcbImportPage {
                     }
                 }
             } else if show_solver_overlay {
-                let clicked = resp.interact_pointer_pos();
-                hit = clicked.map(|pos| self.pick_on_profiles(&view, pos));
+                clicked = resp.interact_pointer_pos();
             } else {
                 self.apply_inspector_click();
             }
         }
-        if let Some(hit) = hit {
-            self.select_on_board(hit);
+        if let Some(pos) = clicked {
+            // The view borrows the page's own
+            let (center, scale) = (self.view_center, self.view_scale);
+            let project = move |[x, y, _]: [f64; 3]| Some(board_to_screen(rect, center, scale, x_sign, [x, y]));
+            let view = BoardView { project: &project, pixels_per_m: scale, is_3d: false };
+            self.click_on_trace_board(&view, pos);
         }
     }
 
@@ -797,6 +812,13 @@ impl PcbImportPage {
         let sy = (rect.height() as f64 * 0.86) / h;
         self.view_scale = sx.min(sy).clamp(500.0, 2_000_000.0);
     }
+}
+
+fn board_to_screen(rect: Rect, view_center: [f64; 2], scale: f64, x_sign: f64, p: [f64; 2]) -> Pos2 {
+    Pos2::new(
+        rect.center().x + ((p[0] - view_center[0]) * x_sign * scale) as f32,
+        rect.center().y - ((p[1] - view_center[1]) * scale) as f32,
+    )
 }
 
 /// Ray intersection against a finite vertical Z-aligned cylinder `(cx, cy, r, z_bot..z_top)`.

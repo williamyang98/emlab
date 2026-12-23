@@ -1,11 +1,16 @@
-//! Which part of a board stands out, while the rest is dimmed.
+//! Which part of a board stands out, while the rest is see-through.
 
 use crate::{board::DrillHole, geometry::CopperFeature};
+
+/// Opacity of the traces, pads and vias that aren't highlighted while something else is.
+pub(crate) const FADED: f32 = 0.09;
+/// That of pours, which cover a lot and lie over each other.
+pub(crate) const FADED_POUR: f32 = 0.04;
 
 /// The part of a board that is highlighted.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Highlight {
-    /// Nothing is, so nothing is dimmed either.
+    /// Nothing is, so nothing is faded either.
     #[default]
     None,
     /// All copper and drills of these nets, such as the two of a pair.

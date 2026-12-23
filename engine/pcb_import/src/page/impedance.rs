@@ -5,7 +5,7 @@ use std::sync::Arc;
 use visualiser_ui::ui::{self, CalculateAction, Tone};
 
 use super::{
-    BOARD_MIN_WIDTH, InspectorLeftTab, PcbImportPage, field_view::view_of, overlay::GapShape,
+    BOARD_MIN_WIDTH, InspectorLeftTab, PcbImportPage, field_view::view_of, overlay::GapShape, ports::Ports,
     timeline::{self, Stop},
 };
 use crate::{
@@ -82,6 +82,7 @@ impl PcbImportPage {
     }
 
     pub(super) fn select(&mut self, picked: Picked) {
+        self.is_focused = true;
         match picked {
             Picked::Slice(index) => self.select_slice(index),
             Picked::Via(index) => self.select_via(Some(index)),
@@ -97,6 +98,7 @@ impl PcbImportPage {
     }
 
     pub(super) fn auto_select_nets(&mut self) {
+        self.ports = Ports::default();
         let nets = self.signal_nets();
         for net in &nets {
             if let Some((partner, true)) = pair_partner(&nets, net) {
@@ -114,7 +116,7 @@ impl PcbImportPage {
     }
 
     /// The nets that a trace can be of.
-    fn signal_nets(&self) -> Vec<String> {
+    pub(super) fn signal_nets(&self) -> Vec<String> {
         let mut nets = self.board.net_names();
         nets.retain(|n| !is_ground_name(n));
         nets
@@ -123,6 +125,7 @@ impl PcbImportPage {
     pub(super) fn profile_inputs(&self) -> ProfileInputs {
         let mut config = self.config.clone();
         config.target_z0_ohms = Some(self.target_z0_ohms);
+        config.ends = self.ports.ends();
         let mut nets = vec![self.net_primary.clone()];
         if self.mode == TraceMode::Differential {
             nets.push(self.net_secondary.clone());
@@ -221,21 +224,29 @@ impl PcbImportPage {
         });
     }
 
+    /// With the target that is usual for it.
+    pub(super) fn set_mode(&mut self, mode: TraceMode) {
+        if self.mode != mode {
+            self.mode = mode;
+            self.target_z0_ohms = if mode == TraceMode::Differential { 100.0 } else { 50.0 };
+        }
+    }
+
+    /// Shows what there is of the nets that were just chosen.
+    pub(super) fn nets_changed(&mut self) {
+        self.ports = Ports::default();
+        self.clear_highlight();
+        self.show_profile_of_nets();
+    }
+
     fn trace_controls_ui(&mut self, ui: &mut egui::Ui) {
         let nets_before = self.profile_inputs().nets;
         ui::panel(ui, "Trace", |ui| {
             ui.horizontal(|ui| {
-                if ui
-                    .selectable_value(&mut self.mode, TraceMode::SingleEnded, "Single-Ended")
-                    .clicked()
-                {
-                    self.target_z0_ohms = 50.0;
-                }
-                if ui
-                    .selectable_value(&mut self.mode, TraceMode::Differential, "Differential")
-                    .clicked()
-                {
-                    self.target_z0_ohms = 100.0;
+                for (mode, name) in [(TraceMode::SingleEnded, "Single-Ended"), (TraceMode::Differential, "Differential")] {
+                    if ui.selectable_label(self.mode == mode, name).clicked() {
+                        self.set_mode(mode);
+                    }
                 }
             });
             let is_pair = self.mode == TraceMode::Differential;
@@ -257,6 +268,7 @@ impl PcbImportPage {
                 let help = "The negative net of the pair. It has to run beside the positive one.";
                 net_row(ui, "Net −", help, &nets, &mut self.net_secondary);
             }
+            self.ports_ui(ui);
             ui::setting_row(
                 ui,
                 "Target",
@@ -311,6 +323,8 @@ impl PcbImportPage {
                 Err("Select both + and − nets".to_owned())
             } else if is_pair && self.net_primary == self.net_secondary {
                 Err("Select two different nets".to_owned())
+            } else if let Some(missing) = self.ports.missing() {
+                Err(format!("Click a pad of the net for port {}", missing + 1))
             } else {
                 Ok(())
             };
@@ -330,8 +344,7 @@ impl PcbImportPage {
             }
         });
         if self.profile_inputs().nets != nets_before {
-            self.clear_highlight();
-            self.show_profile_of_nets();
+            self.nets_changed();
         }
     }
 
@@ -374,7 +387,7 @@ impl PcbImportPage {
 }
 
 /// The other net of a pair by the usual names, and whether `net` is the positive one.
-fn pair_partner(nets: &[String], net: &str) -> Option<(String, bool)> {
+pub(super) fn pair_partner(nets: &[String], net: &str) -> Option<(String, bool)> {
     [("+", "-"), ("_DP", "_DN"), ("_P", "_N")].iter().find_map(|(pos, neg)| {
         let as_negative = || net.strip_suffix(neg).map(|name| (format!("{name}{pos}"), false));
         let as_positive = net.strip_suffix(pos).map(|name| (format!("{name}{neg}"), true));

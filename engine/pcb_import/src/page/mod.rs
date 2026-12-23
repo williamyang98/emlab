@@ -17,6 +17,7 @@ mod layers;
 mod load;
 mod overlay;
 mod plots;
+mod ports;
 mod results;
 mod search;
 mod timeline;
@@ -39,6 +40,7 @@ use canvas::HoveredItem;
 use field_view::CutFields;
 use impedance::{RunningProfile, TraceMode};
 use plots::PlotTab;
+use ports::Ports;
 use results::Profiles;
 use search::BoardSearch;
 
@@ -155,6 +157,7 @@ pub struct PcbImportPage {
     mode: TraceMode,
     net_primary: String,
     net_secondary: String,
+    ports: Ports,
     config: CrossSectionConfig,
     target_z0_ohms: f64,
     /// How far from the target an impedance may be, in percent.
@@ -168,6 +171,8 @@ pub struct PcbImportPage {
     selected_via: Option<usize>,
     /// One of the parts of that via.
     selected_part: Option<usize>,
+    /// Whether that place was picked, so that only it has a label. Something is always selected.
+    is_focused: bool,
     cut_fields: CutFields,
     /// Which of the fields of a via to show.
     via_view: usize,
@@ -259,6 +264,7 @@ impl PcbImportPage {
             mode: TraceMode::Differential,
             net_primary: String::new(),
             net_secondary: String::new(),
+            ports: Ports::default(),
             config: CrossSectionConfig::default(),
             target_z0_ohms: 100.0,
             tolerance_pct: 10.0,
@@ -268,6 +274,7 @@ impl PcbImportPage {
             selected_slice_idx: 0,
             selected_via: None,
             selected_part: None,
+            is_focused: false,
             cut_fields: CutFields::default(),
             via_view: 0,
             field_kind: None,

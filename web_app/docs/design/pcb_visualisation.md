@@ -114,7 +114,7 @@ To keep the 3D workbench consistent with `BoardPreview3d` and prevent UI clutter
 The Board Inspector and the Impedance tab share one board view and the tabs beside it (`board_tabs_ui`).
 
 - **`Search`** (`page/search.rs`) finds nets, components, vias and holes, ports, and single pieces of copper. It has the search box and query of the 3D workbench (`ui::search_box`, `ui::SearchQuery`). A list of everything on the board is made once, when the board is loaded.
-- **Only one thing is highlighted** (`Highlight`): one or more nets, or a component. The rest of the board is dimmed, and labels of other pads are hidden, in 2D and 3D.
+- **Only one thing is highlighted** (`Highlight`): one or more nets, or a component. The rest of the board is see-through (`FADED` in `highlight.rs`), so that no layer covers it, and labels of other pads are hidden, in 2D and 3D. In 2D it is drawn over all layers, except for its pours, which stay below what is cut out of them.
 - **On the Impedance tab the chosen net or pair is highlighted**, unless something else is picked in the search. `Highlight Chosen Trace` in the Layers tab turns that off.
 - A via or piece of copper that is picked also has a frame, because its whole net is highlighted.
 

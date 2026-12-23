@@ -8,7 +8,7 @@ use super::{
     PcbImportPage,
     draw::BoardColors,
     impedance::SolvedProfile,
-    overlay::{BoardView, trace_z_m, via_z_m},
+    overlay::{BoardView, trace_z_m, via_middle},
 };
 use crate::{SectionPart, geometry::hypot2};
 
@@ -27,9 +27,9 @@ struct Wanted {
     is_required: bool,
 }
 
-/// Where each label goes, or `None` if there is no room for it. Earlier ones choose first.
-fn place(wanted: &[Wanted], area: Rect) -> Vec<Option<Rect>> {
-    let mut taken: Vec<Rect> = Vec::new();
+/// Where each label goes, or `None` if there is no room for it. Earlier ones choose first, and none goes over
+/// what is `taken`.
+fn place(wanted: &[Wanted], area: Rect, mut taken: Vec<Rect>) -> Vec<Option<Rect>> {
     let place_one = |w: &Wanted| {
         let steps = if w.is_required { 5 } else { 1 };
         let spot = |step: i32, sign: f32| {
@@ -70,6 +70,7 @@ impl PcbImportPage {
         colors: &BoardColors,
         view: &BoardView<'_>,
         area: Rect,
+        taken: Vec<Rect>,
     ) {
         let Some(solved) = self.solved().filter(|_| self.show_impedance_labels) else {
             return;
@@ -80,7 +81,7 @@ impl PcbImportPage {
             .into_iter()
             .map(|l| (l.wanted, (l.text, l.color, l.is_selected)))
             .unzip();
-        let spots = place(&wanted, area);
+        let spots = place(&wanted, area, taken);
         // The most important ones on top
         for ((spot, wanted), (text, color, is_selected)) in
             spots.into_iter().zip(&wanted).zip(labels).rev()
@@ -128,6 +129,10 @@ impl PcbImportPage {
                     let middle = (range.start + range.end) / 2;
                     let mut order: Vec<usize> = range.clone().collect();
                     order.sort_by_key(|&k| (Some(k) != selected, k.abs_diff(middle)));
+                    // A label for one point stays at it
+                    if self.is_focused {
+                        order.truncate(1);
+                    }
                     let k = order.into_iter().find(|&k| project(k).is_some())?;
                     let s = &res.samples[k];
                     let reach_m = 0.5 * s.pair_gap_m.map_or(s.trace_width_m, |gap| gap + 2.0 * s.trace_width_m);
@@ -136,7 +141,6 @@ impl PcbImportPage {
                 }
                 SectionPart::Via(v) => {
                     let via = &res.via_jumps[*v];
-                    let [z0, z1] = via_z_m(&solved.board, via);
                     let (a, b) = (via.barrels.first()?, via.barrels.last()?);
                     let length = hypot2(b[0] - a[0], b[1] - a[1]);
                     let across = if length > 1e-9 {
@@ -144,10 +148,12 @@ impl PcbImportPage {
                     } else {
                         [0.0, 1.0]
                     };
-                    let point = [via.center[0], via.center[1], 0.5 * (z0 + z1)];
-                    (self.selected_via == Some(*v), point, across, 0.5 * length + via.zone_radius_m)
+                    (self.selected_via == Some(*v), via_middle(solved, via), across, 0.5 * length + via.zone_radius_m)
                 }
             };
+            if self.is_focused && !is_selected {
+                return None;
+            }
             let at = (view.project)(point).filter(|&at| area.contains(at))?;
             let edge = (view.project)([
                 point[0] + reach_m * across[0],
@@ -160,7 +166,10 @@ impl PcbImportPage {
             // The upper side first
             let side = if side.y > 0.0 { -side } else { side };
 
-            let z = section.worst_ohms(target);
+            let z = match section.part {
+                SectionPart::Trace(_) if self.is_focused => res.impedance_at(self.selected_slice_idx),
+                _ => section.worst_ohms(target),
+            };
             let color = colors.impedance(z, target, tolerance);
             let text = painter.layout_no_wrap(format!("{z:.1} Ω"), FontId::proportional(11.0), color);
             let is_worst = worst == Some(i);
@@ -201,10 +210,10 @@ mod tests {
     fn labels_that_do_not_fit_are_left_out_but_for_the_required() {
         let area = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0));
         // Room for two at the same place: one on either side
-        let spots = place(&[wanted(100.0, false), wanted(105.0, false), wanted(95.0, false)], area);
+        let spots = place(&[wanted(100.0, false), wanted(105.0, false), wanted(95.0, false)], area, Vec::new());
         assert_eq!(spots.iter().map(Option::is_some).collect::<Vec<_>>(), [true, true, false]);
 
-        let spots = place(&[wanted(100.0, false), wanted(105.0, false), wanted(95.0, true)], area);
+        let spots = place(&[wanted(100.0, false), wanted(105.0, false), wanted(95.0, true)], area, Vec::new());
         let rects: Vec<Rect> = spots.into_iter().flatten().collect();
         assert_eq!(rects.len(), 3, "it goes further away");
         for (i, a) in rects.iter().enumerate() {
@@ -217,7 +226,7 @@ mod tests {
     #[test]
     fn a_required_label_stays_in_view() {
         let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(200.0, 20.0));
-        let spots = place(&[Wanted { at: Pos2::new(2.0, 10.0), ..wanted(0.0, true) }], area);
+        let spots = place(&[Wanted { at: Pos2::new(2.0, 10.0), ..wanted(0.0, true) }], area, Vec::new());
         assert!(area.contains_rect(spots[0].unwrap()));
     }
 }
