@@ -1,14 +1,13 @@
 //! `em_lab.via_25d`: fast 2.5D hybrid electrostatic + cascaded ABCD via solver sharing
 //! `em_lab.via_3d.ViaConfig`.
 
-use num_complex::Complex64;
-use numpy::{IntoPyArray, PyArray1};
 use pyo3::{prelude::*, types::PyDict};
 use via_25d::{Via25dConfig, Via25dOptimiseSpec, Via25dResults, ViaPreset, optimise_via_25d, run_sync};
 
 use crate::{
+    arrays::{Complexes, Reals, reals, scaled, sparam_arrays},
     electrostatic_2d::PyTemResults2d,
-    fields::{class_repr, float_repr, set_fields},
+    fields::{class_repr, float_repr, preset_named, set_fields},
     rf_math::PyTdrProfile,
     value_err,
     via_3d::PyViaConfig,
@@ -83,8 +82,7 @@ impl PyVia25dConfig {
 
     #[staticmethod]
     fn from_preset(name: &str) -> PyResult<Self> {
-        let preset = ViaPreset::from_name(name)
-            .ok_or_else(|| value_err(format!("unknown via preset '{name}'")))?;
+        let preset = preset_named(name, ViaPreset::from_name, &ViaPreset::ALL.map(ViaPreset::name))?;
         Ok(Via25dConfig::from_preset(preset).into())
     }
 
@@ -132,8 +130,6 @@ impl PyVia25dConfig {
     }
 }
 
-type Reals = Py<PyArray1<f64>>;
-
 /// Complete results of a 2.5D via solve: synthetic TDR, S-parameters, port waveforms, core Z0,
 /// and the solved Top Core 2D TEM cross-section.
 #[pyclass(name = "Via25dResults", module = "em_lab.via_25d", frozen, get_all)]
@@ -145,8 +141,8 @@ pub struct PyVia25dResults {
     reflected: Reals,
     tdr: Py<PyTdrProfile>,
     freqs_hz: Reals,
-    s11: Py<PyArray1<Complex64>>,
-    s21: Py<PyArray1<Complex64>>,
+    s11: Complexes,
+    s21: Complexes,
     z_ref_ohms: f64,
     core_z0_ohms: f64,
     total_side_capacitance_f: f64,
@@ -156,22 +152,23 @@ pub struct PyVia25dResults {
 
 impl PyVia25dResults {
     fn new(py: Python<'_>, res: Via25dResults) -> PyResult<Self> {
-        let reals = |x: Vec<f64>| -> Reals { x.into_pyarray(py).unbind() };
-        let scaled = |x: &[f64], scale: f64| reals(x.iter().map(|v| v * scale).collect());
+        let reals = |x| reals(py, x);
+        let z_ref_ohms = res.sparams.port_ohms;
+        let (freqs_hz, s11, s21) = sparam_arrays(py, res.sparams);
         let ports = res.port_voltages;
         let tdr = Py::new(py, PyTdrProfile { inner: res.tdr.profile })?;
         let top_core_tem = Py::new(py, PyTemResults2d::new(py, res.top_core_tem)?)?;
         Ok(Self {
-            time_s: scaled(&ports.time_ps, 1e-12),
+            time_s: scaled(py, &ports.time_ps, 1e-12),
             v1: reals(ports.v1),
             v2: reals(ports.v2),
             incident: reals(ports.incident),
             reflected: reals(ports.reflected),
             tdr,
-            freqs_hz: scaled(&res.sparams.freqs_ghz, 1e9),
-            s11: res.sparams.s11.into_pyarray(py).unbind(),
-            s21: res.sparams.s21.into_pyarray(py).unbind(),
-            z_ref_ohms: res.sparams.port_ohms,
+            freqs_hz,
+            s11,
+            s21,
+            z_ref_ohms,
             core_z0_ohms: res.network.core_z_ohms,
             total_side_capacitance_f: res.total_side_capacitance_f,
             top_core_tem,

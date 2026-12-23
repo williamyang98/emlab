@@ -25,11 +25,12 @@ It tunes dimensions only. It never changes the stackup, the layers the via conne
                      └──── 3D FDTD run ◄───────┘
 ```
 
-`ViaOptimiser` never simulates anything. It proposes a design, is given the results, and proposes the next. Two callers drive it:
+`ViaOptimiser` never simulates anything. It proposes a design, is given the results, and proposes the next. Three callers drive it:
 
 | Caller | Used by |
 | --- | --- |
-| `optimise_via_fdtd` runs to the end | Scripts and tests |
+| `optimise_via_fdtd` runs to the end | Rust tests |
+| [`em_lab.via_3d.optimise`](../python/designs.md#matching-a-via) (`engine/em_lab_py/src/via_3d.rs`) runs to the end or Ctrl-C, without the finer-mesh check | Python scripts |
 | The page's Optimiser tab (`engine/via_3d/src/page/optimiser_tab.rs`) runs a step per frame | The workbench. It shows every run live, and hands over results it already has for the original design |
 
 This split is also what lets the quick tests replace FDTD with a formula.

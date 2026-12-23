@@ -10,6 +10,7 @@ use pyo3::{prelude::*, types::PyDict};
 use rf_math::ArrayTaper;
 
 use crate::{
+    arrays::{Reals, reals},
     design_run::{DesignRun, mesh_scene, runtime_err},
     fdtd_3d::{
         PyContinuousScene, PyDiscreteScene, PyFarFieldResult, PyMeshReport, PyMesher,
@@ -484,8 +485,6 @@ impl PyPhasedArraySimulation {
     }
 }
 
-type Reals = Py<PyArray1<f64>>;
-
 /// Directivity of an array: two cuts through its beam next to the analytical pattern, and the
 /// whole sphere.
 #[pyclass(
@@ -526,7 +525,7 @@ pub struct PyPhasedArrayResults {
 
 impl PyPhasedArrayResults {
     fn new(py: Python<'_>, r: PhasedArrayResults) -> PyResult<Self> {
-        let reals = |x: Vec<f64>| -> Reals { x.into_pyarray(py).unbind() };
+        let reals = |x| reals(py, x);
         let far_field = |inner| Py::new(py, PyFarFieldResult { inner });
         Ok(Self {
             elevation_deg: reals(r.elevation_deg),

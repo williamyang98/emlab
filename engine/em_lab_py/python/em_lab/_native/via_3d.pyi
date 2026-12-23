@@ -652,3 +652,24 @@ def simulate(
     The results still take the pulse, the reference impedance and the sections of the TDR path from
     `config`, so it has to match where the ports, traces and planes are. `mesher` replaces `config.mesher()`, for
     example to refine around an added shape."""
+
+def optimise(
+    context: GpuContext,
+    config: ViaConfig,
+    *,
+    target_ohms: float | None = None,
+    max_runs: int = 10,
+) -> tuple[ViaConfig, Via3dResults]:
+    """Tunes the trace widths and the via's body together for a TDR trace that is flat at
+    `target_ohms`, and returns `(best_config, best_results)`. Releases the GIL, and stops on Ctrl-C.
+
+    The target is `config.port_ohms` unless given, and becomes the `port_ohms` of the design
+    returned. The body is the radius of the return ring, the antipads and a pair's pitch. Everything
+    else, such as the drill, the stackup and the mesh, stays as it is.
+
+    It simulates `config`, then a first guess from the solver of `em_lab.via_25d`, and learns from
+    each run what to try next. That is at most `max_runs` runs after the first, at least one, and
+    fewer if it converges. If none of them beats `config`, that is the design returned.
+
+    The mesh shifts the impedance, so simulate the design returned with a finer `resolution_m` before
+    trusting it."""

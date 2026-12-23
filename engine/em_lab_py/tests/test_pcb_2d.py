@@ -300,6 +300,9 @@ def test_via_25d_solves_all_presets_passively_and_detects_stub_notch() -> None:
     assert "4_layer_through_hole" in presets
     assert "6_layer_through_via_with_stub" in presets
     assert "6_layer_backdrilled" in presets
+    assert Via25dConfig.from_preset("6_Layer_Backdrilled") == presets["6_layer_backdrilled"]  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="Invalid preset 'coax'.*'4_layer_through_hole'"):
+        Via25dConfig.from_preset("coax")  # type: ignore[arg-type]
 
     res = via_25d.solve(presets["4_layer_through_hole"])
     energy = np.abs(res.s11) ** 2 + np.abs(res.s21) ** 2

@@ -1,20 +1,22 @@
 //! `em_lab.via_3d`: vias between microstrips simulated in 3D FDTD, from a config to a TDR trace,
 //! the impedance of the via's core and S-parameters.
 
-use num_complex::Complex64;
-use numpy::{IntoPyArray, PyArray1};
+use ec_fdtd_3d::PulsedRun as _;
 use pyo3::{exceptions::PyTypeError, prelude::*, types::PyDict};
 use rf_math::SearchDesign as _;
 use via_3d::{
     Backdrill, BoardSide, CoplanarPour, FeedEnd, FenceMeshing, FencePitch, GroundViaSpec,
-    ReturnViaRing, RingAngles, StitchingFence, TraceWidth, ViaConfig, ViaPreset, ViaProbeSet,
-    ViaResults, ViaSearchParam, ViaShape, ViaSimulation, ViaSpan, ViaTopology,
+    ReturnViaRing, RingAngles, StitchingFence, TraceWidth, ViaConfig, ViaOptimiseSpec,
+    ViaOptimiseStatus, ViaOptimiser, ViaPreset, ViaProbeSet, ViaResults, ViaSearchParam, ViaShape,
+    ViaSimulation, ViaSpan, ViaTopology,
 };
 
 use crate::{
-    design_run::pulsed_simulation_class,
+    arrays::{Complexes, Reals, reals, scaled, sparam_arrays},
+    design_run::{DesignRun, pulsed_simulation_class, runtime_err},
     fdtd_3d::{PyContinuousScene, PyDiscreteScene, PyMeshReport, PyMesher},
-    fields::{class_repr, float_repr, given, set_fields, short_f64},
+    fields::{class_repr, float_repr, given, preset_named, set_fields, short_f64},
+    gpu::PyGpuContext,
     pcb_stackup::PyPcbStackup,
     rf_math::{
         PyCoupledMicrostripAnalytics, PyDiffCoaxAnalytics, PyMicrostripAnalytics, PyTdrProfile,
@@ -723,10 +725,7 @@ impl PyViaConfig {
     /// The preset called `name`, as in `presets()`.
     #[staticmethod]
     fn from_preset(name: &str) -> PyResult<Self> {
-        let preset = ViaPreset::from_name(&name.to_ascii_lowercase()).ok_or_else(|| {
-            let names = ViaPreset::ALL.map(|preset| format!("'{}'", preset.name())).join(", ");
-            value_err(format!("Invalid preset '{name}': expected one of {names}"))
-        })?;
+        let preset = preset_named(name, ViaPreset::from_name, &ViaPreset::ALL.map(ViaPreset::name))?;
         Ok(ViaConfig::from_preset(preset).into())
     }
 
@@ -1144,8 +1143,6 @@ pulsed_simulation_class! {
     bake: ViaSimulation::from_meshed,
 }
 
-type Reals = Py<PyArray1<f64>>;
-
 /// What the ports and the probes in the via's core measured. Voltages, currents and impedances are
 /// differential for a pair. Fields that need the whole run are `None` until it is `complete`.
 #[pyclass(name = "Via3dResults", module = "em_lab.via_3d", frozen, get_all)]
@@ -1168,8 +1165,8 @@ pub struct PyViaResults {
     tdr: Option<Py<PyTdrProfile>>,
     /// Frequencies of `s11` and `s21`.
     freqs_hz: Option<Reals>,
-    s11: Option<Py<PyArray1<Complex64>>>,
-    s21: Option<Py<PyArray1<Complex64>>>,
+    s11: Option<Complexes>,
+    s21: Option<Complexes>,
     /// Reference impedance of the S-parameters: the config's `port_ohms`.
     z_ref_ohms: Option<f64>,
     /// Impedance of the via's core, from voltages and currents on two planes inside it: the median
@@ -1184,19 +1181,17 @@ pub struct PyViaResults {
 
 impl PyViaResults {
     fn new(py: Python<'_>, results: ViaResults) -> PyResult<Self> {
-        let reals = |x: Vec<f64>| -> Reals { x.into_pyarray(py).unbind() };
-        let scaled = |x: &[f64], scale: f64| reals(x.iter().map(|v| v * scale).collect());
+        let reals = |x| reals(py, x);
         let ports = results.port_voltages;
         let tdr = results
             .tdr
             .map(|tdr| Py::new(py, PyTdrProfile { inner: tdr.profile }));
         let z_ref_ohms = results.sparams.as_ref().map(|s| s.port_ohms);
         let (freqs_hz, s11, s21) = match results.sparams {
-            Some(s) => (
-                Some(scaled(&s.freqs_ghz, 1e9)),
-                Some(s.s11.into_pyarray(py).unbind()),
-                Some(s.s21.into_pyarray(py).unbind()),
-            ),
+            Some(sparams) => {
+                let (freqs_hz, s11, s21) = sparam_arrays(py, sparams);
+                (Some(freqs_hz), Some(s11), Some(s21))
+            }
             None => (None, None, None),
         };
         let (core_z0_ohms, core_z0_curve) = match results.via_impedance {
@@ -1215,7 +1210,7 @@ impl PyViaResults {
             steps_completed: results.steps_completed,
             total_steps: results.total_steps,
             dt_s: results.dt_s,
-            time_s: scaled(&ports.time_ps, 1e-12),
+            time_s: scaled(py, &ports.time_ps, 1e-12),
             v1: reals(ports.v1),
             i1: reals(ports.i1),
             v2: reals(ports.v2),
@@ -1249,6 +1244,58 @@ impl PyViaResults {
     }
 }
 
+/// Runs one candidate of the optimiser, stopping on Ctrl-C like `simulate`.
+fn run_candidate(
+    py: Python<'_>,
+    context: &PyGpuContext,
+    config: ViaConfig,
+) -> PyResult<ViaResults> {
+    let stream = context.inner.stream(Some("via_3d_optimise"));
+    let (simulation, scene, discrete, report) = py
+        .detach(|| ViaSimulation::from_config(stream, config))
+        .map_err(runtime_err)?;
+    let design = DesignRun::new(py, simulation.into_parts(), (scene, discrete, report))?;
+    design.finish(py)?;
+    let steps = design.current_step(py)?;
+    Ok(py.detach(|| design.run.results(steps)))
+}
+
+/// Tunes the trace widths and the via body together for a flat TDR trace at `target_ohms`, and
+/// returns `(best_config, best_results)`. Releases the GIL.
+#[pyfunction]
+#[pyo3(signature = (context, config, *, target_ohms = None, max_runs = 10))]
+fn optimise(
+    py: Python<'_>,
+    context: &PyGpuContext,
+    config: &PyViaConfig,
+    target_ohms: Option<f64>,
+    max_runs: usize,
+) -> PyResult<(PyViaConfig, PyViaResults)> {
+    let base = config.sized(py)?;
+    let mut spec = ViaOptimiseSpec::default_for(base);
+    if let Some(ohms) = target_ohms {
+        spec.target_ohms = ohms;
+    }
+    spec.max_runs = max_runs;
+    // Its results would be thrown away: only the best design's are returned.
+    spec.confirm_resolution_m = None;
+    let mut optimiser = py
+        .detach(|| ViaOptimiser::with_25d_warm_start(base, spec))
+        .map_err(value_err)?;
+    while let Some((_, candidate)) = optimiser.next_candidate() {
+        let results = run_candidate(py, context, candidate.clone())?;
+        py.detach(|| optimiser.record(results).clone());
+    }
+    if let ViaOptimiseStatus::Failed(message) = optimiser.status() {
+        return Err(runtime_err(message.clone()));
+    }
+    let best = optimiser
+        .best_index()
+        .and_then(|i| Some((optimiser.design(i)?, &optimiser.points()[i].results)));
+    let (config, results) = best.ok_or_else(|| runtime_err("the optimiser found no design"))?;
+    Ok((config.clone().into(), PyViaResults::new(py, results.clone())?))
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyGroundVia>()?;
     m.add_class::<PyReturnViaRing>()?;
@@ -1260,5 +1307,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyViaConfig>()?;
     m.add_class::<PyViaSimulation>()?;
     m.add_class::<PyViaResults>()?;
-    m.add_function(wrap_pyfunction!(simulate, m)?)
+    m.add_function(wrap_pyfunction!(simulate, m)?)?;
+    m.add_function(wrap_pyfunction!(optimise, m)?)
 }

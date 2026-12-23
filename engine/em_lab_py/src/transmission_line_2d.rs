@@ -11,7 +11,7 @@ use crate::{
     electrostatic_2d::{
         PyContinuousScene2d, PyDiscreteScene2d, PyMeshReport2d, PyMesher2d, PyTemResults2d,
     },
-    fields::{class_repr, float_repr, given, set_fields},
+    fields::{class_repr, float_repr, given, preset_named, set_fields},
     pcb_stackup::PyPcbStackup,
     rf_math::{
         PyCoupledMicrostripAnalytics, PyCoupledStriplineAnalytics, PyMicrostripAnalytics,
@@ -200,10 +200,7 @@ impl PyTransmissionLine2dConfig {
     /// The preset called `name`, as in `presets()`.
     #[staticmethod]
     fn from_preset(name: &str) -> PyResult<Self> {
-        let preset = LinePreset::from_name(&name.to_ascii_lowercase()).ok_or_else(|| {
-            let names = LinePreset::ALL.map(|preset| format!("'{}'", preset.name())).join(", ");
-            value_err(format!("Invalid preset '{name}': expected one of {names}"))
-        })?;
+        let preset = preset_named(name, LinePreset::from_name, &LinePreset::ALL.map(LinePreset::name))?;
         Ok(TransmissionLine2dConfig::from_preset(preset).into())
     }
 

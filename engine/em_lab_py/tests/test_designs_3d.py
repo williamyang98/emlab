@@ -38,6 +38,7 @@ from em_lab.via_3d import (
     ReturnViaRing,
     StitchingFence,
     ViaConfig,
+    Via3dResults,
     Via3dSimulation,
 )
 
@@ -420,6 +421,26 @@ def test_via_run_returns_tdr_core_impedance_and_sparams(context: gpu.GpuContext)
     )
     np.testing.assert_allclose(tdr.z_ohms, results.tdr.z_ohms, rtol=1e-12)
     assert tdr.regions[2].mean_ohms == pytest.approx(results.tdr.regions[2].mean_ohms, rel=1e-9)
+
+
+def test_via_optimiser_returns_the_best_design_and_its_results(context: gpu.GpuContext) -> None:
+    def error_ohms(results: Via3dResults) -> float:
+        assert results.tdr is not None
+        return max(abs(region.mean_ohms - 50.0) for region in results.tdr.regions)
+
+    via = coarse_via()
+    best, results = via_3d.optimise(context, via, target_ohms=50.0, max_runs=3)
+    assert results.complete and best != via
+    assert (best.port_ohms, best.resolution_m, best.stackup) == (50.0, via.resolution_m, via.stackup)
+    assert error_ohms(results) < error_ohms(via_3d.simulate(context, via))
+
+    # The results are those of the design returned
+    again = via_3d.simulate(context, best)
+    assert again.tdr is not None and results.tdr is not None
+    np.testing.assert_allclose(again.tdr.z_ohms, results.tdr.z_ohms, rtol=1e-6)
+
+    with pytest.raises(ValueError, match="target impedance must be finite and positive"):
+        via_3d.optimise(context, via, target_ohms=-1.0)
 
 
 def test_a_via_can_be_simulated_with_a_changed_scene(context: gpu.GpuContext) -> None:

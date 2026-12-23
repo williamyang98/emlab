@@ -66,4 +66,9 @@ def optimise(
     *,
     target_ohms: float | None = None,
     max_runs: int = 10,
-) -> tuple[Via25dConfig, Via25dResults]: ...
+) -> tuple[Via25dConfig, Via25dResults]:
+    """Tunes the via's body for a TDR trace that is flat at `target_ohms`, and returns
+    `(best_config, best_results)`. Releases the GIL.
+
+    The target is the via's `port_ohms` unless given. It takes at most `max_runs` solves after the
+    first. `em_lab.via_3d.optimise` does the same with full 3D simulations."""

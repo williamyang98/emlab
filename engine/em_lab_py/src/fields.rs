@@ -7,6 +7,8 @@ use pyo3::{
     types::{PyAny, PyDict},
 };
 
+use crate::value_err;
+
 /// Passes each keyword argument of `function` to `set`, which returns `false` for a name it does
 /// not know. A `TypeError` from `set` is reported with the argument's name.
 pub(crate) fn set_fields(
@@ -34,6 +36,18 @@ pub(crate) fn set_fields(
         }
     }
     Ok(())
+}
+
+/// `from_name` of `name` in lower case, or a `ValueError` that lists `names`.
+pub(crate) fn preset_named<P>(
+    name: &str,
+    from_name: impl Fn(&str) -> Option<P>,
+    names: &[String],
+) -> PyResult<P> {
+    from_name(&name.to_ascii_lowercase()).ok_or_else(|| {
+        let names = names.join("', '");
+        value_err(format!("Invalid preset '{name}': expected one of '{names}'"))
+    })
 }
 
 /// Whether `fields` has a value, even `None`, for `name`.

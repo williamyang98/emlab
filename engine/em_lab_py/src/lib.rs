@@ -7,6 +7,7 @@
 //! Without the `ui` feature (on by default), `em_lab.ui` is missing and nothing here links `egui` or
 //! `winit`.
 
+mod arrays;
 mod design_run;
 mod electrostatic_2d;
 mod fdtd_3d;

@@ -1,6 +1,6 @@
 //! `em_lab.transmission_line_3d`: PCB lines simulated in 3D FDTD, from a config to impedances.
 
-use numpy::{IntoPyArray, PyArray1};
+use numpy::IntoPyArray;
 use pyo3::{
     exceptions::PyTypeError,
     prelude::*,
@@ -13,6 +13,7 @@ use transmission_line_3d::{
 };
 
 use crate::{
+    arrays::{Reals, reals, scaled},
     design_run::pulsed_simulation_class,
     fdtd_3d::{PyContinuousScene, PyDiscreteScene, PyMeshReport, PyMesher},
     fields::{class_repr, float_repr, given, set_fields},
@@ -557,7 +558,7 @@ pub struct PyTransmissionLineResults {
     total_steps: usize,
     dt_s: f64,
     /// Time of each sample of `waveforms`.
-    time_s: Py<PyArray1<f64>>,
+    time_s: Reals,
     /// Voltages (and, for a single trace, currents) at the ports: `v1`, `i1`, `v2`, `i2`, or
     /// `v1_a`, `v1_b`, `v2_a`, `v2_b`.
     waveforms: Py<PyDict>,
@@ -595,7 +596,7 @@ impl PyTransmissionLineResults {
             steps_completed: results.steps_completed,
             total_steps: results.total_steps,
             dt_s: results.dt_s,
-            time_s: Vec::new().into_pyarray(py).unbind(),
+            time_s: reals(py, Vec::new()),
             waveforms: waveforms.clone().unbind(),
             network: None,
             even_network: None,
@@ -611,10 +612,6 @@ impl PyTransmissionLineResults {
             eps_eff_odd: None,
             coupling_k: None,
         };
-        let seconds = |ns: Vec<f64>| -> Py<PyArray1<f64>> {
-            let s: Vec<f64> = ns.into_iter().map(|t| t * 1e-9).collect();
-            s.into_pyarray(py).unbind()
-        };
         Ok(match results.kind {
             LineResultKind::SingleEnded(line) => {
                 for (name, samples) in [
@@ -627,7 +624,7 @@ impl PyTransmissionLineResults {
                 }
                 let measured = !line.network.freqs_hz.is_empty();
                 Self {
-                    time_s: seconds(line.time_ns),
+                    time_s: scaled(py, &line.time_ns, 1e-9),
                     network: network(measured.then_some(line.network))?,
                     z0_ohms: line.median_z0_ohms,
                     eps_eff: line.median_eps_eff,
@@ -644,7 +641,7 @@ impl PyTransmissionLineResults {
                     add(name, samples)?;
                 }
                 Self {
-                    time_s: seconds(pair.time_ns),
+                    time_s: scaled(py, &pair.time_ns, 1e-9),
                     even_network: network(pair.even_network)?,
                     odd_network: network(pair.odd_network)?,
                     z0_even_ohms: pair.median_z0e_ohms,

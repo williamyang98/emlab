@@ -205,7 +205,7 @@ print(f"{second / MM:.1f} mm: {simulated_z0(fine_line, second):.0f} ohm on the f
 
 To tune several fields at once, use an optimiser such as `least_squares` in SciPy, with
 `diff_step=0.1`. The mesh follows the geometry, so results jump slightly as a dimension changes, and a
-slope taken over a tiny step can be far off.
+slope taken over a tiny step can be far off. For a via, use the [one made for it](#matching-a-via).
 
 ## A via, from its TDR
 
@@ -301,6 +301,43 @@ for preset in ("stub_6layer", "backdrilled_6layer", "blind_6layer"):
 
 To make a TDR trace from waves you recorded yourself, use `tdr_profile` in
 [`em_lab.rf_math`](./api/rf_math.md#tdr_profile).
+
+## Matching a via
+
+`optimise` finds the dimensions for you. It compares the whole TDR trace with the target, and tunes the
+trace widths, the return ring, the antipads and a pair's pitch together:
+
+```python
+def worst_error(results):
+    return max(abs(region.mean_ohms - 50.0) for region in results.tdr.regions)
+
+
+best, matched = via_3d.optimise(context, via, target_ohms=50.0)
+print(f"off by up to {worst_error(results):.0f} ohm, then {worst_error(matched):.0f}")
+print(f"antipad: {via.antipad_radius_m / MM:.1f} mm, then {best.antipad_radius_m / MM:.1f}")
+print(f"ring: {via.return_vias.radius_m / MM:.1f} mm, then {best.return_vias.radius_m / MM:.1f}")
+# off by up to 7 ohm, then 2
+# antipad: 0.7 mm, then 0.9
+# ring: 1.1 mm, then 1.4
+```
+
+It takes up to `max_runs` simulations after the first, 10 unless you say otherwise. On a mesh fine
+enough to trust, each can take a minute or more. The mesh shifts the answer here too, so simulate the
+result once more with a smaller `resolution_m`.
+
+`via_25d.optimise` does the same with the fast 2.5D solver, on the CPU in a second or two. It is less
+accurate, but good for comparing many vias. `via_3d.optimise` starts from that solver's answer by
+itself, so there is no need to run it first:
+
+```python
+from em_lab import via_25d
+
+quick, estimate = via_25d.optimise(via, target_ohms=50.0)
+print(type(quick).__name__, type(quick.via).__name__)
+# Via25dConfig ViaConfig
+```
+
+[How the optimiser works](../design/via_3d_optimiser.md) explains what it does in each run.
 
 ## Customising a design
 

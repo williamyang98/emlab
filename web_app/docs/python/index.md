@@ -48,6 +48,7 @@ say so: `width_m`, `f_max_hz`, `z0_ohms`.
 | Fast 2.5D TDR, S-parameters, and core Z0 of a via | [`em_lab.via_25d`](./api/via_25d.md) | CPU, ~0.1–0.3 s |
 | S-parameters and dispersion of a trace | [`em_lab.transmission_line_3d`](./api/transmission_line_3d.md) | GPU, seconds |
 | TDR and S-parameters of a via with its traces | [`em_lab.via_3d`](./api/via_3d.md) | GPU, a minute or more |
+| Via dimensions that match an impedance | [`optimise`](./designs.md#matching-a-via) in `via_25d` or `via_3d` | CPU, seconds, or GPU, minutes |
 | The pattern of a patch array | [`em_lab.phased_array_3d`](./api/phased_array_3d.md) | GPU, seconds |
 | Any other cross-section | [`em_lab.electrostatic_2d`](./api/electrostatic_2d.md) | CPU |
 | Any other 3D geometry | [`em_lab.ec_fdtd_3d`](./api/ec_fdtd_3d.md) | GPU |
