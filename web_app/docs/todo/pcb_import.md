@@ -10,6 +10,14 @@ along a trace. How that works is in [Trace Impedance](../design/trace_impedance)
   Where: `via_config` in `profile.rs`, and `validate_return_vias` in `via_design`. Done when the rest of the trace still
   has its profile, and the page says how the via was treated.
 
+- **Gaps under a pair aren't shown.** A pair's profile has no `plane_gaps`, since the cuts alone are close enough to 3D
+  there. So the page has no outline or section for a gap, and nothing says why the impedance goes up. Where:
+  `TraceAnalysis::plane_gaps` in `profile.rs`. Done when a pair's gaps are marked on the board, with the impedance of
+  the cuts and without a detour.
+- **The checkboxes of the copper layers have no name.** Screen readers can't tell them apart, and egui's accessibility
+  check stops a headless render of the page. To see it: render the page with `visualiser_ui::kittest`. Where:
+  `page/layers.rs`. Done when the page renders with that check on.
+
 ## Layout of the page
 
 - **Decide where more analyses go.** The page has four tabs, and two of them, Impedance and 2D Cross-Section, are one
@@ -41,9 +49,10 @@ These need only the stackup and what is imported already.
   pair and a group. Done when a group can be picked and shows its longest difference in ps.
 - **Tolerance of the board maker.** Impedance with the dielectric thickness, permittivity, width and copper thickness at
   their limits. Done when the plot can show the range beside the nominal value.
-- **Return path check.** Places where a trace crosses a gap in its plane, or changes layers with no ground via near.
-  Where: `SliceSignature` and `find_return_vias` have what is needed. Done when the crossings are listed and marked on
-  the board without solving any fields.
+- **Return path check.** Places on the whole board where a trace crosses a gap in its plane, or changes layers with no
+  ground via near. The Impedance tab shows the gaps under the one trace that was calculated. Where: `find_gaps` and
+  `find_return_vias` find them without solving any fields. Done when the crossings of every net are listed and marked
+  on the board, without a profile.
 - **Crosstalk.** Near and far-end coupling between a trace and its neighbours, from the capacitance matrix of the same
   cut. Where: `build_cross_section_scene` holds other nets at 0 V now. Done when the closest aggressor of a trace is
   named with its coupling.

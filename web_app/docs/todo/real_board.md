@@ -10,6 +10,13 @@ What was decided:
 - What is expected comes from the KiCad board file or from the 3D solver, never from an earlier result of ours.
 - A net either has a full profile, or its results say what was left out.
 
+## On the page
+
+- **Look at the board in the app.** Gaps in the planes, branches and the pads of vias were only looked at on the demo
+  board, or tested without the page. Many small gaps close together could crowd the labels and the list of sections. To
+  see it: load the Gerber files, and calculate `/TD+` and the USB pair. Done when both can be read in 2D and 3D, in the
+  dark and light theme, and what is wrong has its own item.
+
 ## Branches and parts
 
 - **Parts on the way.** The ESD protection chip and the 49.9 Ω resistors hang off the Ethernet pairs. Done when a
