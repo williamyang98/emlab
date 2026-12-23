@@ -70,7 +70,7 @@ impl CutFields {
         let cut = &solved.results.samples[index];
         let (nets, config) = (solved.inputs.signal_nets(), &solved.inputs.config);
         if self.wanted.as_ref().is_none_or(|(i, _)| *i != index) {
-            let Some(layout) = cut_layout(&solved.board, cut.pos, cut.cut_dir, cut.layer, nets, config) else {
+            let Ok(layout) = cut_layout(&solved.board, cut.pos, cut.cut_dir, cut.layer, nets, config) else {
                 return CutState::Failed("There is no cross-section here".to_owned());
             };
             self.wanted = Some((index, layout.signature));

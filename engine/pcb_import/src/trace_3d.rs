@@ -3,7 +3,7 @@
 //!
 //! @design(trace_impedance)
 
-use std::{collections::HashSet, f64::consts::PI, sync::Arc};
+use std::{collections::HashSet, f64::consts::PI};
 
 use ec_fdtd_3d::{
     Aabb, DiscreteScene, LumpedPortHandle, MeshReport, MeshSummary, Mesher, ShapeRole,
@@ -18,10 +18,11 @@ use rf_math::{C0_SI, TdrProfile, recommended_gaussian_pulse};
 
 use crate::{
     BoardCrop3d, BoardFdtdPort, BoardFdtdScene, CopperFeature, FeatureRole, PcbBoard, PcbImportError, Polarity,
-    TraceAnalysis, TracePathItem, TraceProfileResults, TraceSpan, build_fdtd_scene,
+    TracePathItem, TraceProfileResults, TraceSpan, build_fdtd_scene,
     geometry::{hypot2, point_to_segment_dist, sample_layer_point},
     plane_gaps::PlaneGap,
     reference::ReferenceNets,
+    trace_plan::Tracer,
     trace_setup::TraceSetup,
 };
 
@@ -116,7 +117,7 @@ impl Trace3dScene {
         let slowest_m_s = C0_SI / f64::from(board.stackup.max_epsilon_r()).sqrt();
         let round_trip_s = 2.0 * length_m / slowest_m_s;
         let f_max_hz = setup.config.f_max_hz;
-        let (gaps, _) = TraceAnalysis::new(Arc::new(board.clone()), setup)?.plane_gaps();
+        let (gaps, _) = Tracer::new(board, setup)?.plane_gaps();
         Ok(Self {
             mesher: mesher(board, setup, &gaps, config, &built),
             built,

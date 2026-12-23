@@ -11,7 +11,7 @@ use super::{
     draw::BoardColors,
     impedance::{Picked, SolvedProfile},
 };
-use crate::{PlannedPart, PlannedStop, SectionPart, TraceProfileResults, ViaJumpResult, ViaPartKind};
+use crate::{SectionPart, TraceProfileResults, TraceSegment, ViaJumpResult, ViaPartKind};
 
 const TRACK_HEIGHT: f32 = 16.0;
 const TRACK_PADDING: f32 = 9.0;
@@ -146,9 +146,9 @@ impl Timeline<'_> {
     }
 
     /// The cuts or the vias that aren't solved yet.
-    fn waiting(&self, is_via: bool) -> impl Iterator<Item = &PlannedStop> {
+    fn waiting(&self, is_via: bool) -> impl Iterator<Item = &TraceSegment> {
         let waiting = self.solved.waiting.iter();
-        waiting.filter(move |stop| matches!(stop.part, PlannedPart::Via { .. }) == is_via)
+        waiting.filter(move |stop| matches!(stop, TraceSegment::ViaJump(_)) == is_via)
     }
 
     /// The impedance or other value that is selected, and where it is.
@@ -206,7 +206,7 @@ impl Timeline<'_> {
             let grey = panel.lerp_to_gamma(colors.text_muted, if is_via { 0.6 } else { 0.3 });
             for stop in self.waiting(is_via) {
                 let picked = if is_via { Picked::Via(0) } else { Picked::Slice(0) };
-                let span = self::spans(&[Stop { picked, range_m: stop.range_m }], results.total_length_m, track)[0];
+                let span = self::spans(&[Stop { picked, range_m: stop.range_m() }], results.total_length_m, track)[0];
                 painter.rect_filled(rect_of(span), 0, grey);
                 if span[1] - span[0] >= 5.0 {
                     painter.vline(span[0], track.y_range(), Stroke::new(1.0, panel));

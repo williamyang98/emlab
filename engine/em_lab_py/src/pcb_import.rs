@@ -1,18 +1,25 @@
 //! `em_lab.pcb_import`: canonical 2D-vector PCB board IR, JSON manifest I/O, perpendicular
 //! 2D cross-section slicing, and fast CPU trace + via-jump impedance profiling.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use num_complex::Complex64;
 use numpy::{IntoPyArray, PyArray1};
 use pcb_import::{
-    BadFiles, BoardCrop3d, BoardFdtdPort, BoardFdtdScene, CrossSectionConfig, PathCoverage, PcbBoard,
+    BadFiles, BoardCrop3d, BoardFdtdPort, BoardFdtdScene, CopperPart, CrossSectionConfig, CrossSectionPlan, CutCopper,
+    CachedSliceImpedance, LumpedKind, LumpedPlan, PcbImportError, SliceCache, SolvedLumped, SolvedSegment, SolvedVia,
+    TraceSegment, ViaJumpPlan, PathCoverage, PcbBoard,
     SignalNets, SliceResult, TdrDifference, Trace3dConfig, Trace3dResults, Trace3dScene,
-    PlaneGapResult, StubResult, TraceAnalysis, TraceProfileResults, TraceSetup, ViaJumpResult, analyze_trace_differential,
+    PlaneGapResult, StubResult, TraceAnalysis, TracePlan, TraceProfileResults, TraceSetup, ViaJumpResult, analyze_trace_differential,
     analyze_trace_single_ended, build_fdtd_scene as rust_build_fdtd_scene, extract_trace_path,
     load_gerber_bundle, load_gerber_dir, net_pins, solve_cross_section,
 };
 use pyo3::{prelude::*, types::PyDict};
+
+use via_25d::Via25dConfig;
 
 use crate::{
     fdtd_3d::{PyContinuousScene, PySceneId},
@@ -21,6 +28,7 @@ use crate::{
     pcb_stackup::PyPcbStackup,
     rf_math::PyTdrProfile,
     value_err,
+    via_25d::PyVia25dConfig,
 };
 
 fn bad_files(keep_readable: bool) -> BadFiles {
@@ -699,6 +707,650 @@ fn slice_differential(
     Ok(res.into())
 }
 
+/// A piece of copper in a cut across a trace.
+#[pyclass(name = "CutCopper", module = "em_lab.pcb_import", frozen, eq, get_all)]
+#[derive(Clone, PartialEq)]
+pub struct PyCutCopper {
+    pub layer: usize,
+    pub net: Option<String>,
+    /// What it is on the board: `trace`, `pad`, `pour` or `copper`.
+    pub role: &'static str,
+    /// What it is to the trace: `signal`, `partner`, `ground`, `floating` or `other`.
+    pub part: &'static str,
+    pub across_m: (f64, f64),
+}
+
+#[pymethods]
+impl PyCutCopper {
+    fn __repr__(&self) -> String {
+        class_repr(
+            "CutCopper",
+            &[
+                ("layer", self.layer.to_string()),
+                ("net", self.net.as_ref().map_or("None".into(), |net| format!("{net:?}"))),
+                ("part", format!("{:?}", self.part)),
+                ("across_m", format!("({}, {})", float_repr(self.across_m.0), float_repr(self.across_m.1))),
+            ],
+        )
+    }
+}
+
+impl From<&CutCopper> for PyCutCopper {
+    fn from(c: &CutCopper) -> Self {
+        let part = match c.part {
+            CopperPart::Signal => "signal",
+            CopperPart::Partner => "partner",
+            CopperPart::Ground => "ground",
+            CopperPart::Floating => "floating",
+            CopperPart::Other => "other",
+        };
+        Self { layer: c.layer, net: c.net.clone(), role: c.role.label(), part, across_m: c.across_m.into() }
+    }
+}
+
+/// A cut across the trace, and the stretch of it that the cut stands for.
+#[pyclass(name = "CrossSectionPlan", module = "em_lab.pcb_import", frozen, eq)]
+#[derive(Clone, PartialEq)]
+pub struct PyCrossSectionPlan {
+    #[pyo3(get)]
+    pub distance_m: f64,
+    #[pyo3(get)]
+    pub range_m: (f64, f64),
+    #[pyo3(get)]
+    pub pos: (f64, f64),
+    #[pyo3(get)]
+    pub cut_dir: (f64, f64),
+    #[pyo3(get)]
+    pub layer: usize,
+    #[pyo3(get)]
+    pub trace_width_m: f64,
+    #[pyo3(get)]
+    pub pair_gap_m: Option<f64>,
+    #[pyo3(get)]
+    pub copper: Vec<PyCutCopper>,
+    #[pyo3(get)]
+    pub ground_above: Option<usize>,
+    #[pyo3(get)]
+    pub ground_below: Option<usize>,
+    place: Place,
+}
+
+#[pymethods]
+impl PyCrossSectionPlan {
+    /// Solves this cut alone, for `TracePlan.cascade`.
+    fn solve(&self, py: Python<'_>) -> PyResult<PySolvedCrossSection> {
+        let inner = py.detach(|| self.place.solve_cut()).map_err(|e| value_err(e.to_string()))?;
+        Ok(PySolvedCrossSection { piece: self.clone(), inner })
+    }
+
+    fn __repr__(&self) -> String {
+        class_repr(
+            "CrossSectionPlan",
+            &[
+                ("distance_m", float_repr(self.distance_m)),
+                ("layer", self.layer.to_string()),
+                ("trace_width_m", float_repr(self.trace_width_m)),
+                ("ground_above", option_repr(self.ground_above)),
+                ("ground_below", option_repr(self.ground_below)),
+            ],
+        )
+    }
+}
+
+impl PyCrossSectionPlan {
+    fn new(cut: &CrossSectionPlan, place: Place) -> Self {
+        Self {
+            distance_m: cut.distance_m,
+            range_m: cut.range_m.into(),
+            pos: cut.pos.into(),
+            cut_dir: cut.cut_dir.into(),
+            layer: cut.layer,
+            trace_width_m: cut.trace_width_m,
+            pair_gap_m: cut.pair_gap_m,
+            copper: cut.copper.iter().map(Into::into).collect(),
+            ground_above: cut.ground_above,
+            ground_below: cut.ground_below,
+            place,
+        }
+    }
+}
+
+/// A copper layer at a via.
+#[pyclass(name = "ViaLayerPlan", module = "em_lab.pcb_import", frozen, eq, get_all)]
+#[derive(Clone, PartialEq)]
+pub struct PyViaLayerPlan {
+    pub layer: usize,
+    pub is_drilled: bool,
+    pub has_pad: bool,
+    pub is_plane: bool,
+    pub ground_radius_m: Option<f64>,
+}
+
+#[pymethods]
+impl PyViaLayerPlan {
+    fn __repr__(&self) -> String {
+        let bool_repr = |value: bool| if value { "True" } else { "False" }.to_owned();
+        class_repr(
+            "ViaLayerPlan",
+            &[
+                ("layer", self.layer.to_string()),
+                ("is_drilled", bool_repr(self.is_drilled)),
+                ("has_pad", bool_repr(self.has_pad)),
+                ("is_plane", bool_repr(self.is_plane)),
+                ("ground_radius_m", self.ground_radius_m.map_or("None".into(), float_repr)),
+            ],
+        )
+    }
+}
+
+/// A via of the trace, or the two of a pair, as the 2.5D via solver gets it.
+#[pyclass(name = "ViaJumpPlan", module = "em_lab.pcb_import", frozen, eq)]
+#[derive(Clone, PartialEq)]
+pub struct PyViaJumpPlan {
+    #[pyo3(get)]
+    pub distance_m: f64,
+    #[pyo3(get)]
+    pub range_m: (f64, f64),
+    #[pyo3(get)]
+    pub length_m: f64,
+    #[pyo3(get)]
+    pub center: (f64, f64),
+    #[pyo3(get)]
+    pub barrels: Vec<(f64, f64)>,
+    #[pyo3(get)]
+    pub via_pitch_m: Option<f64>,
+    #[pyo3(get)]
+    pub entry_layer: usize,
+    #[pyo3(get)]
+    pub exit_layer: usize,
+    #[pyo3(get)]
+    pub drill_diameter_m: f64,
+    #[pyo3(get)]
+    pub pad_diameter_m: f64,
+    #[pyo3(get)]
+    pub layers: Vec<PyViaLayerPlan>,
+    #[pyo3(get)]
+    pub return_vias: Vec<(f64, f64)>,
+    #[pyo3(get)]
+    pub zone_radius_m: f64,
+    #[pyo3(get)]
+    pub model: PyVia25dConfig,
+    place: Place,
+}
+
+#[pymethods]
+impl PyViaJumpPlan {
+    /// Solves this via alone, for `TracePlan.cascade`. Another `model` shows what it would do to the trace.
+    #[pyo3(signature = (model = None))]
+    fn solve(&self, py: Python<'_>, model: Option<&PyVia25dConfig>) -> PyResult<PySolvedViaJump> {
+        let model = &model.unwrap_or(&self.model).inner;
+        let inner = py.detach(|| self.place.solve_via(model)).map_err(|e| value_err(e.to_string()))?;
+        Ok(PySolvedViaJump { piece: self.clone(), inner })
+    }
+
+    fn __repr__(&self) -> String {
+        class_repr(
+            "ViaJumpPlan",
+            &[
+                ("distance_m", float_repr(self.distance_m)),
+                ("center", format!("({}, {})", float_repr(self.center.0), float_repr(self.center.1))),
+                ("entry_layer", self.entry_layer.to_string()),
+                ("exit_layer", self.exit_layer.to_string()),
+                ("return_vias", format!("<{} vias>", self.return_vias.len())),
+            ],
+        )
+    }
+}
+
+impl PyViaJumpPlan {
+    fn new(via: &ViaJumpPlan, place: Place) -> Self {
+        let layers = via.layers.iter().map(|layer| PyViaLayerPlan {
+            layer: layer.layer,
+            is_drilled: layer.is_drilled,
+            has_pad: layer.has_pad,
+            is_plane: layer.is_plane,
+            ground_radius_m: layer.ground_radius_m,
+        });
+        let points = |points: &[[f64; 2]]| points.iter().map(|&p| p.into()).collect();
+        Self {
+            distance_m: via.distance_m,
+            range_m: (via.distance_m, via.distance_m + via.length_m),
+            length_m: via.length_m,
+            center: via.center.into(),
+            barrels: points(&via.barrels),
+            via_pitch_m: via.via_pitch_m,
+            entry_layer: via.entry_layer,
+            exit_layer: via.exit_layer,
+            drill_diameter_m: via.drill_diameter_m,
+            pad_diameter_m: via.pad_diameter_m,
+            layers: layers.collect(),
+            return_vias: points(&via.return_vias),
+            zone_radius_m: via.zone_radius_m,
+            model: via.model.clone().into(),
+            place,
+        }
+    }
+}
+
+/// Something that loads the trace, but is no stretch of it.
+#[pyclass(name = "LumpedPlan", module = "em_lab.pcb_import", frozen, eq)]
+#[derive(Clone, PartialEq)]
+pub struct PyLumpedPlan {
+    /// `pad`, `branch` or `plane_gap`.
+    #[pyo3(get)]
+    pub kind: &'static str,
+    #[pyo3(get)]
+    pub net: String,
+    #[pyo3(get)]
+    pub at: (f64, f64),
+    #[pyo3(get)]
+    pub layer: usize,
+    #[pyo3(get)]
+    pub trace_layer: usize,
+    #[pyo3(get)]
+    pub range_m: (f64, f64),
+    #[pyo3(get)]
+    pub branch_length_m: f64,
+    place: Place,
+}
+
+#[pymethods]
+impl PyLumpedPlan {
+    /// Solves this pad, branch or gap alone, for `TracePlan.cascade`.
+    fn solve(&self, py: Python<'_>) -> PyResult<PySolvedLumped> {
+        let inner = py.detach(|| self.place.solve_lumped()).map_err(|e| value_err(e.to_string()))?;
+        Ok(PySolvedLumped { piece: self.clone(), inner })
+    }
+
+    fn __repr__(&self) -> String {
+        class_repr(
+            "LumpedPlan",
+            &[
+                ("kind", format!("{:?}", self.kind)),
+                ("net", format!("{:?}", self.net)),
+                ("layer", self.layer.to_string()),
+                ("range_m", format!("({}, {})", float_repr(self.range_m.0), float_repr(self.range_m.1))),
+            ],
+        )
+    }
+}
+
+impl PyLumpedPlan {
+    fn new(lumped: &LumpedPlan, place: Place) -> Self {
+        Self {
+            kind: match lumped.kind {
+                LumpedKind::Pad => "pad",
+                LumpedKind::Branch => "branch",
+                LumpedKind::PlaneGap => "plane_gap",
+            },
+            net: lumped.net.clone(),
+            at: lumped.at.into(),
+            layer: lumped.layer,
+            trace_layer: lumped.trace_layer,
+            range_m: lumped.range_m.into(),
+            branch_length_m: lumped.branch_length_m,
+            place,
+        }
+    }
+}
+
+/// A plan, and the cuts of it that were solved piece by piece, for those that look the same.
+struct PlanOfPieces {
+    plan: TracePlan,
+    cache: Mutex<SliceCache>,
+}
+
+/// Where a piece is in its plan.
+#[derive(Clone)]
+struct Place {
+    plan: Arc<PlanOfPieces>,
+    /// Of the segments, or of the lumped elements.
+    index: usize,
+}
+
+/// Two pieces are equal if they look the same, also in different plans.
+impl PartialEq for Place {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Place {
+    /// A copy, so that several pieces can be solved at the same time.
+    fn cache(&self) -> SliceCache {
+        self.plan.cache.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn solve_cut(&self) -> Result<CachedSliceImpedance, PcbImportError> {
+        let TraceSegment::CrossSection(cut) = &self.plan.plan.segments[self.index] else {
+            unreachable!("a cross-section has the place of one");
+        };
+        let mut cache = self.cache();
+        let solved = self.plan.plan.solve_cut(cut, &mut cache)?;
+        let mut shared = self.plan.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.into_iter().for_each(|(signature, solved)| {
+            shared.entry(signature).or_insert(solved);
+        });
+        Ok(solved)
+    }
+
+    fn solve_via(&self, model: &Via25dConfig) -> Result<SolvedVia, PcbImportError> {
+        let TraceSegment::ViaJump(via) = &self.plan.plan.segments[self.index] else {
+            unreachable!("a via has the place of one");
+        };
+        self.plan.plan.solve_via(via, model)
+    }
+
+    fn solve_lumped(&self) -> Result<SolvedLumped, PcbImportError> {
+        self.plan.plan.solve_lumped(&self.plan.plan.lumped[self.index], &mut self.cache())
+    }
+}
+
+/// The impedance of a cut.
+#[pyclass(name = "SolvedCrossSection", module = "em_lab.pcb_import", frozen, from_py_object)]
+#[derive(Clone)]
+pub struct PySolvedCrossSection {
+    #[pyo3(get)]
+    piece: PyCrossSectionPlan,
+    inner: CachedSliceImpedance,
+}
+
+#[pymethods]
+impl PySolvedCrossSection {
+    /// Of a pair, the differential one.
+    #[getter]
+    fn z0_ohms(&self) -> f64 {
+        self.inner.z_diff_ohms.or(self.inner.z0_ohms).unwrap_or(f64::NAN)
+    }
+    #[getter]
+    fn z_common_ohms(&self) -> Option<f64> {
+        self.inner.z_common_ohms
+    }
+    #[getter]
+    fn eps_eff(&self) -> f64 {
+        self.inner.eps_eff
+    }
+
+    /// A copy with other values, to see what they do to the trace.
+    #[pyo3(signature = (*, z0_ohms = None, eps_eff = None))]
+    fn replace(&self, z0_ohms: Option<f64>, eps_eff: Option<f64>) -> PyResult<Self> {
+        let is_ok = |value: Option<f64>, lowest: f64| value.is_none_or(|v| v.is_finite() && v >= lowest);
+        if !is_ok(z0_ohms, f64::MIN_POSITIVE) || !is_ok(eps_eff, 1.0) {
+            return Err(value_err("z0_ohms has to be above 0, and eps_eff at least 1"));
+        }
+        let mut new = self.clone();
+        if let Some(z0_ohms) = z0_ohms {
+            let of_pair = new.inner.z_diff_ohms.is_some();
+            *(if of_pair { &mut new.inner.z_diff_ohms } else { &mut new.inner.z0_ohms }) = Some(z0_ohms);
+        }
+        new.inner.eps_eff = eps_eff.unwrap_or(new.inner.eps_eff);
+        Ok(new)
+    }
+
+    fn __repr__(&self) -> String {
+        class_repr(
+            "SolvedCrossSection",
+            &[
+                ("distance_m", float_repr(self.piece.distance_m)),
+                ("z0_ohms", float_repr(self.z0_ohms())),
+                ("eps_eff", float_repr(self.inner.eps_eff)),
+            ],
+        )
+    }
+}
+
+/// The model of a via with its values.
+#[pyclass(name = "SolvedViaJump", module = "em_lab.pcb_import", frozen, from_py_object)]
+#[derive(Clone)]
+pub struct PySolvedViaJump {
+    #[pyo3(get)]
+    piece: PyViaJumpPlan,
+    inner: SolvedVia,
+}
+
+#[pymethods]
+impl PySolvedViaJump {
+    /// What was solved: that of `piece`, or another one in its place.
+    #[getter]
+    fn model(&self) -> PyVia25dConfig {
+        self.inner.model.clone().into()
+    }
+    #[getter]
+    fn core_z_ohms(&self) -> f64 {
+        self.inner.network.core_z_ohms
+    }
+    #[getter]
+    fn z0_ohms(&self) -> f64 {
+        self.inner.z0_ohms()
+    }
+    #[getter]
+    fn pair_coupling_f(&self) -> (f64, f64) {
+        self.inner.pair_coupling_f.into()
+    }
+    #[getter]
+    fn caveats(&self) -> Vec<String> {
+        self.inner.caveats.clone()
+    }
+
+    fn __repr__(&self) -> String {
+        class_repr(
+            "SolvedViaJump",
+            &[("distance_m", float_repr(self.piece.distance_m)), ("z0_ohms", float_repr(self.z0_ohms()))],
+        )
+    }
+}
+
+/// What a pad, branch or gap adds to the trace.
+#[pyclass(name = "SolvedLumped", module = "em_lab.pcb_import", frozen, from_py_object)]
+#[derive(Clone)]
+pub struct PySolvedLumped {
+    #[pyo3(get)]
+    piece: PyLumpedPlan,
+    inner: SolvedLumped,
+}
+
+#[pymethods]
+impl PySolvedLumped {
+    /// Of a pad or a branch, at low frequency.
+    #[getter]
+    fn capacitance_f(&self) -> Option<f64> {
+        self.inner.capacitance_f()
+    }
+    /// Of a gap.
+    #[getter]
+    fn inductance_h(&self) -> Option<f64> {
+        self.inner.inductance_h()
+    }
+
+    fn __repr__(&self) -> String {
+        let repr = |value: Option<f64>| value.map_or("None".into(), float_repr);
+        class_repr(
+            "SolvedLumped",
+            &[
+                ("kind", format!("{:?}", self.piece.kind)),
+                ("capacitance_f", repr(self.capacitance_f())),
+                ("inductance_h", repr(self.inductance_h())),
+            ],
+        )
+    }
+}
+
+/// What `TracePlan.cascade` takes.
+#[derive(FromPyObject)]
+#[expect(clippy::large_enum_variant, reason = "there are few of them")]
+enum PySolvedPiece {
+    CrossSection(PySolvedCrossSection),
+    ViaJump(PySolvedViaJump),
+    Lumped(PySolvedLumped),
+}
+
+/// One of the segments of a `TracePlan`.
+#[derive(IntoPyObject)]
+#[expect(clippy::large_enum_variant, reason = "it becomes a Python object at once")]
+pub enum PyTraceSegment {
+    CrossSection(PyCrossSectionPlan),
+    ViaJump(PyViaJumpPlan),
+}
+
+/// What is solved to get the impedance of a trace or a pair, measured on the board without solving a field.
+#[pyclass(name = "TracePlan", module = "em_lab.pcb_import", frozen)]
+pub struct PyTracePlan {
+    inner: Arc<PlanOfPieces>,
+}
+
+impl PyTracePlan {
+    fn place(&self, index: usize) -> Place {
+        Place { plan: self.inner.clone(), index }
+    }
+}
+
+#[pymethods]
+impl PyTracePlan {
+    #[getter]
+    fn net_names(&self) -> Vec<String> {
+        self.inner.plan.net_names.clone()
+    }
+    #[getter]
+    fn is_differential(&self) -> bool {
+        self.inner.plan.is_differential()
+    }
+    #[getter]
+    fn port_ohms(&self) -> f64 {
+        self.inner.plan.port_ohms
+    }
+    #[getter]
+    fn total_length_m(&self) -> f64 {
+        self.inner.plan.total_length_m
+    }
+    #[getter]
+    fn coverage(&self) -> Vec<PyPathCoverage> {
+        self.inner.plan.coverage.iter().cloned().map(Into::into).collect()
+    }
+    /// The way of the signal, in its order.
+    #[getter]
+    fn segments(&self) -> Vec<PyTraceSegment> {
+        let segments = self.inner.plan.segments.iter().enumerate().map(|(i, segment)| match segment {
+            TraceSegment::CrossSection(cut) => {
+                PyTraceSegment::CrossSection(PyCrossSectionPlan::new(cut, self.place(i)))
+            }
+            TraceSegment::ViaJump(via) => PyTraceSegment::ViaJump(PyViaJumpPlan::new(via, self.place(i))),
+        });
+        segments.collect()
+    }
+    /// The cuts among the segments.
+    #[getter]
+    fn cross_sections(&self) -> Vec<PyCrossSectionPlan> {
+        self.segments().into_iter().filter_map(|segment| match segment {
+            PyTraceSegment::CrossSection(cut) => Some(cut),
+            PyTraceSegment::ViaJump(_) => None,
+        }).collect()
+    }
+    /// The vias among the segments.
+    #[getter]
+    fn via_jumps(&self) -> Vec<PyViaJumpPlan> {
+        self.segments().into_iter().filter_map(|segment| match segment {
+            PyTraceSegment::ViaJump(via) => Some(via),
+            PyTraceSegment::CrossSection(_) => None,
+        }).collect()
+    }
+    /// What loads the trace beside its way.
+    #[getter]
+    fn lumped(&self) -> Vec<PyLumpedPlan> {
+        self.inner.plan.lumped.iter().enumerate().map(|(i, lumped)| PyLumpedPlan::new(lumped, self.place(i))).collect()
+    }
+    #[getter]
+    fn caveats(&self) -> Vec<String> {
+        self.inner.plan.caveats.clone()
+    }
+
+    /// Solves all of it and joins the results.
+    fn solve(&self, py: Python<'_>) -> PyResult<PyTraceProfileResults> {
+        let inner =
+            py.detach(|| TraceAnalysis::new(self.inner.plan.clone()).run()).map_err(|e| value_err(e.to_string()))?;
+        Ok(PyTraceProfileResults { inner })
+    }
+
+    /// Joins pieces of this plan that were solved one by one, in any order.
+    fn cascade(&self, py: Python<'_>, solved: Vec<PySolvedPiece>) -> PyResult<PyTraceProfileResults> {
+        let plan = &self.inner.plan;
+        let mut segments: Vec<Option<SolvedSegment>> = plan.segments.iter().map(|_| None).collect();
+        let mut lumped: Vec<Option<SolvedLumped>> = plan.lumped.iter().map(|_| None).collect();
+        for piece in solved {
+            let place = match &piece {
+                PySolvedPiece::CrossSection(cut) => &cut.piece.place,
+                PySolvedPiece::ViaJump(via) => &via.piece.place,
+                PySolvedPiece::Lumped(lumped) => &lumped.piece.place,
+            };
+            if !Arc::ptr_eq(&place.plan, &self.inner) {
+                return Err(value_err("a piece belongs to another plan"));
+            }
+            let index = place.index;
+            let is_twice = match piece {
+                PySolvedPiece::CrossSection(cut) => {
+                    segments[index].replace(SolvedSegment::CrossSection(cut.inner)).is_some()
+                }
+                PySolvedPiece::ViaJump(via) => {
+                    segments[index].replace(SolvedSegment::ViaJump(Box::new(via.inner))).is_some()
+                }
+                PySolvedPiece::Lumped(one) => lumped[index].replace(one.inner).is_some(),
+            };
+            if is_twice {
+                return Err(value_err("a piece is in the list twice"));
+            }
+        }
+        if let Some(i) = segments.iter().position(Option::is_none) {
+            let [from, to] = plan.segments[i].range_m().map(|m| m * 1e3);
+            return Err(value_err(format!("the segment from {from:.2} to {to:.2} mm is missing")));
+        }
+        let segments: Vec<_> = segments.into_iter().flatten().map(Ok).collect();
+        let lumped: Vec<_> = lumped.into_iter().map(|one| Ok(one.unwrap_or(SolvedLumped::LEFT_OUT))).collect();
+        let inner = py.detach(|| plan.cascade(&segments, &lumped)).map_err(|e| value_err(e.to_string()))?;
+        Ok(PyTraceProfileResults { inner })
+    }
+
+    fn __repr__(&self) -> String {
+        class_repr(
+            "TracePlan",
+            &[
+                ("net_names", format!("{:?}", self.inner.plan.net_names)),
+                ("total_length_m", float_repr(self.inner.plan.total_length_m)),
+                ("cross_sections", format!("<{}>", self.inner.plan.cross_sections().count())),
+                ("via_jumps", format!("<{}>", self.inner.plan.via_jumps().count())),
+                ("lumped", format!("<{}>", self.inner.plan.lumped.len())),
+            ],
+        )
+    }
+}
+
+fn option_repr(value: Option<usize>) -> String {
+    value.map_or("None".into(), |value| value.to_string())
+}
+
+/// Splits a trace into the places to solve, without solving them.
+#[pyfunction]
+#[pyo3(signature = (board, net, config = None))]
+fn plan_trace(
+    py: Python<'_>,
+    board: &PyPcbBoard,
+    net: &str,
+    config: Option<&PyCrossSectionConfig>,
+) -> PyResult<PyTracePlan> {
+    PyTraceSetup::single_ended(board, net, config)?.plan(py)
+}
+
+/// Like `plan_trace`, for the pair `(net_p, net_n)`.
+#[pyfunction]
+#[pyo3(signature = (board, net_p, net_n, config = None))]
+fn plan_differential_pair(
+    py: Python<'_>,
+    board: &PyPcbBoard,
+    net_p: &str,
+    net_n: &str,
+    config: Option<&PyCrossSectionConfig>,
+) -> PyResult<PyTracePlan> {
+    PyTraceSetup::differential(board, net_p, net_n, config)?.plan(py)
+}
+
 /// Profiles a single-ended trace (and all its via jumps) on `board`.
 #[pyfunction]
 #[pyo3(signature = (board, net, config = None))]
@@ -1021,10 +1673,17 @@ impl PyTraceSetup {
         PyCrossSectionConfig { inner: self.inner.config.clone() }
     }
 
+    /// What the 2.5D profile solves, without solving it.
+    fn plan(&self, py: Python<'_>) -> PyResult<PyTracePlan> {
+        let inner =
+            py.detach(|| TracePlan::new(self.board.clone(), &self.inner)).map_err(|e| value_err(e.to_string()))?;
+        Ok(PyTracePlan { inner: Arc::new(PlanOfPieces { plan: inner, cache: Mutex::default() }) })
+    }
+
     /// The 2.5D profile.
     fn profile(&self, py: Python<'_>) -> PyResult<PyTraceProfileResults> {
         let inner = py
-            .detach(|| TraceAnalysis::new(self.board.clone(), &self.inner)?.run())
+            .detach(|| TraceAnalysis::new(TracePlan::new(self.board.clone(), &self.inner)?).run())
             .map_err(|e| value_err(e.to_string()))?;
         Ok(PyTraceProfileResults { inner })
     }
@@ -1125,10 +1784,21 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyBoardCrop3d>()?;
     m.add_class::<PyBoardFdtdScene>()?;
     m.add_class::<PyTraceSetup>()?;
+    m.add_class::<PyTracePlan>()?;
+    m.add_class::<PyCrossSectionPlan>()?;
+    m.add_class::<PyCutCopper>()?;
+    m.add_class::<PyViaJumpPlan>()?;
+    m.add_class::<PyViaLayerPlan>()?;
+    m.add_class::<PyLumpedPlan>()?;
+    m.add_class::<PySolvedCrossSection>()?;
+    m.add_class::<PySolvedViaJump>()?;
+    m.add_class::<PySolvedLumped>()?;
     m.add_class::<PyTrace3dResults>()?;
     m.add_class::<PyTdrDifference>()?;
     m.add_function(wrap_pyfunction!(slice_single, m)?)?;
     m.add_function(wrap_pyfunction!(slice_differential, m)?)?;
+    m.add_function(wrap_pyfunction!(plan_trace, m)?)?;
+    m.add_function(wrap_pyfunction!(plan_differential_pair, m)?)?;
     m.add_function(wrap_pyfunction!(analyze_trace, m)?)?;
     m.add_function(wrap_pyfunction!(analyze_differential_pair, m)?)?;
     m.add_function(wrap_pyfunction!(build_fdtd_scene, m)?)?;

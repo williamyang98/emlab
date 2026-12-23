@@ -224,6 +224,14 @@ pub struct BranchPiece {
     pub pads: Vec<CopperShape>,
 }
 
+impl Branch {
+    /// Of all its traces (metres).
+    pub fn length_m(&self) -> f64 {
+        let traces = self.pieces.iter().filter(|piece| piece.width_m.is_some());
+        traces.map(|piece| hypot2(piece.end[0] - piece.start[0], piece.end[1] - piece.start[1])).sum()
+    }
+}
+
 impl TracePath {
     /// The same path from its end to its start.
     pub fn reversed(mut self) -> Self {

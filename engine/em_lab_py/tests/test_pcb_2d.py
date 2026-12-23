@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 import math
 from pathlib import Path
@@ -346,6 +347,62 @@ def test_trace_between_chosen_pins() -> None:
     assert result.total_length_m == pytest.approx(12 * MM, rel=0.05)
     with pytest.raises(ValueError, match="no pin"):
         pcb_import.analyze_trace(board, "/RD+", config.replace(ends=("U4", "U1")))
+
+
+def test_a_trace_is_planned_before_it_is_solved() -> None:
+    board = pcb_import.PcbBoard.demo_4layer_single_ended()
+    plan = pcb_import.plan_trace(board, "SIG1")
+    kinds = [type(segment) for segment in plan.segments]
+    assert kinds.count(pcb_import.CrossSectionPlan) == len(plan.cross_sections) == 40
+    (via,) = [segment for segment in plan.segments if isinstance(segment, pcb_import.ViaJumpPlan)]
+    assert via.center == pytest.approx((12 * MM, 2 * MM)) and (via.entry_layer, via.exit_layer) == (0, 6)
+    assert len(via.return_vias) == 2 and [layer.layer for layer in via.layers if layer.is_plane] == [2, 4]
+    assert [(item.kind, item.layer) for item in plan.lumped] == [("plane_gap", 2)]
+
+    first = plan.cross_sections[0]
+    assert first.cut_dir == pytest.approx((0, 1)) and first.ground_below == 2 and first.ground_above is None
+    (trace,) = [copper for copper in first.copper if copper.part == "signal"]
+    assert trace.net == "SIG1" and trace.across_m == pytest.approx((-0.17 * MM, 0.17 * MM), abs=1e-6)
+
+    # Each piece can be solved on its own, or all at once
+    cut = pcb_import.slice_single(board, *first.pos, *first.cut_dir, first.layer, "SIG1")
+    result = plan.solve()
+    assert cut.z0_ohms == pytest.approx(result.samples[0].z0_ohms)
+    assert via_25d.solve(via.model).core_z0_ohms == pytest.approx(result.via_jumps[0].core_z_ohms)
+    assert result.tdr_z_ohms == pytest.approx(pcb_import.analyze_trace(board, "SIG1").tdr_z_ohms)
+
+
+def test_pieces_are_solved_changed_and_cascaded() -> None:
+    board = pcb_import.PcbBoard.demo_4layer_single_ended()
+    plan = pcb_import.plan_trace(board, "SIG1", pcb_import.CrossSectionConfig(sample_step_m=2 * MM))
+    segments = [segment.solve() for segment in plan.segments]
+    (gap,) = [lumped.solve() for lumped in plan.lumped]
+    whole = plan.solve()
+    # In any order
+    joined = plan.cascade([gap, *reversed(segments)])
+    assert np.array_equal(joined.tdr_z_ohms, whole.tdr_z_ohms) and joined.caveats == whole.caveats
+    assert gap.inductance_h == whole.plane_gaps[0].inductance_h and gap.capacitance_f is None
+
+    def highest(solved: Sequence[pcb_import.SolvedCrossSection | pcb_import.SolvedViaJump | pcb_import.SolvedLumped]) -> float:
+        return float(np.max(plan.cascade(solved).tdr_z_ohms))
+
+    assert highest(segments) < highest([*segments, gap]) - 3.0
+    even = [s.replace(z0_ohms=50.0) if isinstance(s, pcb_import.SolvedCrossSection) else s for s in segments]
+    assert highest(even) == pytest.approx(50.0, abs=1.5)
+
+    (via,) = [s for s in segments if isinstance(s, pcb_import.SolvedViaJump)]
+    thinner = via.model.via.replace(barrel_radius_m=0.5 * via.model.via.barrel_radius_m)
+    changed = via.piece.solve(via.model.replace(via=thinner))
+    assert changed.z0_ohms > via.z0_ohms + 2.0
+    with_changed = plan.cascade([changed if s is via else s for s in segments])
+    assert with_changed.via_jumps[0].z0_ohms == changed.z0_ohms
+
+    with pytest.raises(ValueError, match="is missing"):
+        plan.cascade(segments[1:])
+    with pytest.raises(ValueError, match="twice"):
+        plan.cascade([*segments, segments[0]])
+    with pytest.raises(ValueError, match="another plan"):
+        pcb_import.plan_trace(board, "SIG1").cascade(segments)
 
 
 def test_supply_plane_as_ground_or_floating() -> None:

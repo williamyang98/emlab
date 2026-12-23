@@ -27,6 +27,10 @@ pub enum PcbImportError {
     #[error("2.5D via solver error: {0}")]
     Via25d(String),
 
+    /// Solved pieces that don't belong to the plan that they are joined for.
+    #[error("wrong pieces for this trace: {0}")]
+    WrongPieces(String),
+
     #[error("3D FDTD scene error: {0}")]
     Fdtd3d(String),
 }

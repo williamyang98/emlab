@@ -104,7 +104,7 @@ Every half millimetre, the board is cut straight across the trace. The copper an
 - Where two neighbouring cuts differ, the place where it changes is found to 1/16 of the step, by comparing them without solving.
 - No cuts are made inside a via's antipad. The trace is over a hole there, and the via's own model has it.
 
-**In the code:** `solve_cross_section` in `slicer.rs`, and `intersect_trace_cut` in `geometry.rs`.
+**In the code:** `Tracer::segments` in `trace_plan.rs`, `solve_cross_section` in `slicer.rs`, and `intersect_trace_cut` in `geometry.rs`.
 
 ## 3. Cross a gap
 
@@ -138,7 +138,7 @@ A via is measured on the board, with its drill, pads, antipads and the ground vi
 - A layer is a plane to the via if there is ground around it there, whatever else is on that layer.
 - The model needs a ground via. Without one within 2.5 mm, it takes one at that distance, and a caveat says that the real impedance is higher.
 
-**In the code:** `TraceAnalysis::via_config` in `profile.rs`, and `via_parts.rs`.
+**In the code:** `Tracer::via_plan` in `via_plan.rs`, and `via_parts.rs`.
 
 ## 5. Pass pads and branches
 
@@ -163,9 +163,51 @@ Every cut, gap, via, pad and branch is now a small matrix (ABCD). Multiplied in 
 - `TraceProfileResults::sections` joins neighbouring cuts of about the same impedance. These are the labels on the board.
 - `TraceProfileResults::caveats` lists what was assumed or left out for this board.
 
-**In the code:** `synthesize_profile` in `profile.rs`, and `PulseResponse`, which the Via 2.5D page uses too.
+**In the code:** `TracePlan::cascade` in `cascade.rs`, and `PulseResponse`, which the Via 2.5D page uses too.
 
 ## Running it
+
+It goes in three steps: split the trace into pieces, solve each of them on its own, and join the results.
+
+| Step | What it does |
+| --- | --- |
+| Plan | `TracePlan` has the pieces, measured on the board without solving a field. `segments`, in the order of the signal: each is a `CrossSectionPlan` (stop 2) or a `ViaJumpPlan` (stop 4). `lumped`: the gaps, pads and branches (stops 3 and 5) |
+| Solve | Each piece gets its impedance, or its capacitance or inductance, from its own fields. A piece doesn't change what another one is |
+| Cascade | Everything gets its place along the path, and `TraceProfileResults` has the TDR curve (stop 6). No field is solved, so this takes milliseconds |
+
+A plan says what the solver is going to see: the layer, position and direction of each cut, the copper in it and the closest ground above and below, and for each via its layers and the ground vias around it. So most mistakes can be found there, in a fraction of a second. In Python:
+
+```python
+from em_lab import pcb_import
+
+board = pcb_import.PcbBoard.demo_4layer_single_ended()
+plan = pcb_import.plan_trace(board, "SIG1")
+for segment in plan.segments:
+    match segment:
+        case pcb_import.CrossSectionPlan():
+            print(segment.pos, segment.layer, segment.ground_above, segment.ground_below)
+        case pcb_import.ViaJumpPlan():
+            print(segment.center, segment.entry_layer, segment.exit_layer, len(segment.return_vias))
+```
+
+The pieces can be changed before they are joined. That shows what a fix would do to the whole trace, and only the changed piece is solved again:
+
+```python
+segments = [segment.solve() for segment in plan.segments]
+lumped = [item.solve() for item in plan.lumped]
+result = plan.cascade(segments + lumped)
+
+without_gap = plan.cascade(segments)  # what is not in the list of lumped elements is left out
+at_50_ohm = [s.replace(z0_ohms=50) if isinstance(s, pcb_import.SolvedCrossSection) else s for s in segments]
+only_the_via = plan.cascade(at_50_ohm)
+
+via = plan.via_jumps[0]
+design = via.model.via.replace(barrel_radius_m=0.1e-3)
+thinner = via.solve(via.model.replace(via=design))
+thinner_drill = plan.cascade([thinner if s.piece == via else s for s in segments] + lumped)
+```
+
+In Rust these are `TracePlan::solve_segment`, `solve_via`, `solve_lumped` and `cascade`. `plan.solve()` solves and joins everything, and `pcb_import.analyze_trace(board, "SIG1")` also makes the plan. `TraceAnalysis` does the same for the app and the tests, in one of two ways:
 
 - **All at once**, for tests and Python: `TraceAnalysis::run`. No UI is needed.
 - **Bit by bit**, for the app: `TraceAnalysis::poll`, once per frame. `partial` has the results so far, and `waiting` and `beside` what is still to come.

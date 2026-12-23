@@ -9,8 +9,8 @@ use super::{
     timeline::{self, Stop},
 };
 use crate::{
-    CrossSectionConfig, PcbBoard, PlannedBeside, PlannedStop, SignalNets, TraceAnalysis,
-    TraceProfileResults, TraceSection, reference::is_ground_name,
+    CrossSectionConfig, PcbBoard, LumpedPlan, SignalNets, TraceAnalysis,
+    TraceProfileResults, TraceSection, TraceSegment, reference::is_ground_name,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,15 +48,19 @@ impl RunningProfile {
     fn new(inputs: ProfileInputs, board: Arc<PcbBoard>, analysis: TraceAnalysis) -> Self {
         let mut partial = SolvedProfile::new(inputs.clone(), board.clone(), analysis.partial());
         partial.waiting = analysis.waiting().to_vec();
-        partial.beside = analysis.beside();
+        partial.beside = beside_of(&analysis);
         Self { inputs, board, analysis, partial }
     }
 
     fn update_partial(&mut self) {
         self.partial = SolvedProfile::new(self.inputs.clone(), self.board.clone(), self.analysis.partial());
         self.partial.waiting = self.analysis.waiting().to_vec();
-        self.partial.beside = self.analysis.beside();
+        self.partial.beside = beside_of(&self.analysis);
     }
+}
+
+fn beside_of(analysis: &TraceAnalysis) -> Vec<(LumpedPlan, bool)> {
+    analysis.beside().map(|(lumped, is_solved)| (lumped.clone(), is_solved)).collect()
 }
 
 pub(super) struct SolvedProfile {
@@ -70,9 +74,9 @@ pub(super) struct SolvedProfile {
     /// What the timeline steps through.
     pub(super) stops: Vec<Stop>,
     /// What comes after them and isn't solved yet.
-    pub(super) waiting: Vec<PlannedStop>,
-    /// The pads, branches and gaps, while it is being solved.
-    pub(super) beside: Vec<PlannedBeside>,
+    pub(super) waiting: Vec<TraceSegment>,
+    /// The pads, branches and gaps while it is being solved, and whether they are.
+    pub(super) beside: Vec<(LumpedPlan, bool)>,
 }
 
 impl SolvedProfile {

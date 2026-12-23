@@ -1,0 +1,586 @@
+//! [`ViaJumpPlan`]: a via of a trace as measured on the board, and the model of it for the 2.5D via solver.
+//!
+//! @design(trace_impedance)
+
+use pcb_stackup::{CopperContent, PcbStackup, StackupLayerKind};
+use via_25d::Via25dConfig;
+use via_design::{
+    Backdrill, GroundViaSpec, ReturnViaRing, RingAngles, TraceWidth, ViaConfig, ViaShape, ViaSpan, ViaTopology,
+};
+
+use crate::{
+    board::{DrillHole, PcbBoard},
+    geometry::{CutInterval, FeatureRole, hypot2, intersect_trace_cut},
+    path::ViaJump,
+    reference::ReferenceNets,
+    trace_plan::{CrossSectionPlan, Tracer},
+};
+
+/// The antipad of a via is its own discontinuity up to this radius (metres). A larger opening is one
+/// in the plane, which the cuts have to see.
+const MAX_VIA_ZONE_M: f64 = 1.0e-3;
+/// Ground vias further from a via's barrel than this don't count as its return vias (metres).
+pub(crate) const MAX_RETURN_VIA_DISTANCE_M: f64 = 2.5e-3;
+/// More return vias than this hardly change the result.
+const MAX_RETURN_VIAS_PER_BARREL: usize = 8;
+/// Size of a return via that is assumed (metres).
+const DEFAULT_RETURN_VIA_RADIUS_M: f64 = 0.15e-3;
+/// Ground that starts further from a via than this isn't a plane that it goes through (metres).
+const MAX_ANTIPAD_RADIUS_M: f64 = 2.0e-3;
+/// Closest that the via model lets the ground pour come (metres).
+const MIN_POUR_GAP_M: f64 = 0.05e-3;
+/// Pour further from the traces than this makes no difference, and has to fit on the board of the via model.
+const MAX_POUR_GAP_M: f64 = 3.0e-3;
+
+/// Where the 2.5D model of a via stands for the traces too.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ViaZone {
+    pub center: [f64; 2],
+    pub radius_m: f64,
+}
+
+/// A via of a [`crate::TracePlan`], or the two of a pair, as the 2.5D via solver gets it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViaJumpPlan {
+    /// Distance from port 1 (metres).
+    pub distance_m: f64,
+    /// Height between the two trace layers (metres).
+    pub length_m: f64,
+    /// Its centre, or the middle of a pair (metres).
+    pub center: [f64; 2],
+    /// Centre of each barrel.
+    pub barrels: Vec<[f64; 2]>,
+    /// Between the barrels of a pair.
+    pub via_pitch_m: Option<f64>,
+    /// Stackup rows where the trace enters and leaves.
+    pub entry_layer: usize,
+    pub exit_layer: usize,
+    pub drill_diameter_m: f64,
+    pub pad_diameter_m: f64,
+    /// Each copper layer of the board, from the top down.
+    pub layers: Vec<ViaLayerPlan>,
+    /// Middles of the ground vias that the model takes into account, closest first. Without any, the model assumes one.
+    pub return_vias: Vec<[f64; 2]>,
+    /// The model stands for the traces up to this far from each barrel (metres). No cuts are made there.
+    pub zone_radius_m: f64,
+    /// What the via solver gets. It goes from the top down, whichever way the signal goes.
+    pub model: Via25dConfig,
+}
+
+/// A copper layer at a [`ViaJumpPlan`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViaLayerPlan {
+    /// Stackup row.
+    pub layer: usize,
+    /// The hole goes through it.
+    pub is_drilled: bool,
+    pub has_pad: bool,
+    /// The model takes it for a ground plane.
+    pub is_plane: bool,
+    /// How far the ground stays from the via's centre (metres): the radius of its antipad, or of the clearance beside
+    /// the traces. `None` without ground around it.
+    pub ground_radius_m: Option<f64>,
+}
+
+/// A copper layer where a via goes through it or past it.
+struct LayerAtVia {
+    row: usize,
+    /// The path leaves the via here.
+    has_traces: bool,
+    is_drilled: bool,
+    /// How far the ground stays from the via's centre (metres). `None` without ground around it.
+    ground_radius_m: Option<f64>,
+}
+
+/// A via, or the two of a pair, and the traces that lead to it.
+#[derive(Clone, Debug)]
+pub(crate) struct ViaStep {
+    pub jump: ViaJump,
+    pub partner: Option<ViaJump>,
+    pub distance_m: f64,
+    pub length_m: f64,
+    pub entry_width_m: Option<f64>,
+    pub exit_width_m: Option<f64>,
+}
+
+impl Tracer<'_> {
+    pub fn via_zone(&self, jump: &ViaJump) -> ViaZone {
+        let antipads = self.antipad_radii(jump);
+        let radius_m = antipads.into_iter().chain(self.pour_radius(jump)).fold(0.0, f64::max);
+        ViaZone { center: jump.center, radius_m: radius_m.min(MAX_VIA_ZONE_M) }
+    }
+
+    /// The ground around `jump` on each copper layer.
+    fn ground_around(&self, jump: &ViaJump) -> Vec<LayerAtVia> {
+        let nets: Vec<&str> = self.net_names.iter().map(String::as_str).collect();
+        let layers = self.board.stackup.layers.iter().enumerate();
+        layers
+            .filter(|(_, layer)| layer.is_copper())
+            .map(|(row, _)| LayerAtVia {
+                row,
+                has_traces: row == jump.entry_layer || row == jump.exit_layer,
+                is_drilled: (jump.drill.start_layer..=jump.drill.end_layer).contains(&row),
+                ground_radius_m: self
+                    .board
+                    .measure_ground_radius_m(jump.center, row, &nets, &self.references)
+                    .filter(|&radius_m| radius_m <= MAX_ANTIPAD_RADIUS_M),
+            })
+            .collect()
+    }
+
+    /// How far the ground beside the traces of a via stays from its centre (metres). `None` without
+    /// ground there. The via model has one clearance for all layers, so this is their mean.
+    fn pour_radius(&self, jump: &ViaJump) -> Option<f64> {
+        let layers = self.ground_around(jump).into_iter().filter(|l| l.has_traces);
+        let radii: Vec<f64> = layers.filter_map(|l| l.ground_radius_m).collect();
+        (!radii.is_empty()).then(|| radii.iter().sum::<f64>() / radii.len() as f64)
+    }
+
+    /// The antipad radii of a via on the planes it is drilled through, from the top down (metres).
+    /// Without planes, it is the clearance of the pour, or a guess.
+    fn antipad_radii(&self, jump: &ViaJump) -> Vec<f64> {
+        let layers = self.ground_around(jump).into_iter().filter(|l| l.is_drilled && !l.has_traces);
+        let radii: Vec<f64> = layers.filter_map(|l| l.ground_radius_m).collect();
+        if radii.is_empty() {
+            let guess = || {
+                let barrel_r = 0.5 * jump.drill.drill_diameter_m;
+                (0.5 * pad_diameter(self.board, jump) + 0.20e-3).max(barrel_r + 0.25e-3)
+            };
+            return vec![self.pour_radius(jump).unwrap_or_else(guess)];
+        }
+        radii
+    }
+
+    /// The stackup as it is around `jump`. A layer that is ground there is a plane to the via, whatever
+    /// traces it has elsewhere. With `is_ground_far_off`, so is one with ground anywhere on the board.
+    pub fn stackup_at(&self, jump: &ViaJump, is_ground_far_off: bool) -> PcbStackup {
+        let has_ground = |row: usize| {
+            self.board.layer_by_row(row).is_some_and(|layer| {
+                let mut pours = layer.features.iter().filter(|f| f.role == FeatureRole::Pour);
+                pours.any(|f| self.references.holds_copper(f.net.as_deref(), f.role))
+            })
+        };
+        let mut stackup = self.board.stackup.clone();
+        for layer in self.ground_around(jump) {
+            let is_ground = layer.ground_radius_m.is_some() || (is_ground_far_off && has_ground(layer.row));
+            if let StackupLayerKind::Copper { content, .. } = &mut stackup.layers[layer.row].kind {
+                *content = match (layer.has_traces, is_ground) {
+                    (true, true) => CopperContent::SIGNAL_AND_GROUND,
+                    (false, true) => CopperContent::GROUND,
+                    (_, false) => CopperContent::SIGNAL,
+                };
+            }
+        }
+        stackup
+    }
+
+    /// Clearance from the outer edges of the traces to the ground pour beside them in `cut` (metres), on the closer
+    /// side. `None` without pour.
+    fn trace_pour_gap(&self, cut: &CrossSectionPlan) -> Option<f64> {
+        let layer = self.board.layer_by_row(cut.layer)?;
+        let reach = self.config.half_width_m;
+        let nets: Vec<&str> = self.net_names.iter().map(String::as_str).collect();
+        let intervals =
+            intersect_trace_cut(&layer.features, cut.pos, cut.cut_dir, reach, &nets);
+        // The traces of the cut, from the outer edge of one to that of the other
+        let half = 0.5 * cut.pair_gap_m.map_or(cut.trace_width_m, |gap| gap + 2.0 * cut.trace_width_m);
+        let is_signal = |iv: &CutInterval| {
+            iv.net.as_ref().is_some_and(|net| self.net_names.contains(net))
+        };
+        let gaps = intervals
+            .iter()
+            .filter(|iv| !is_signal(iv) && self.references.holds_copper(iv.net.as_deref(), iv.role))
+            .map(|iv| iv.u0.max(-iv.u1) - half);
+        gaps.filter(|&gap| gap > 0.0).min_by(f64::total_cmp)
+    }
+}
+
+/// The pad of a via as drilled, drawn or guessed (metres).
+fn pad_diameter(board: &PcbBoard, jump: &ViaJump) -> f64 {
+    let drill = &jump.drill;
+    let measured =
+        || board.measure_pad_diameter_m(jump.center, jump.entry_layer, drill.net.as_deref());
+    drill
+        .pad_diameter_m
+        .or_else(measured)
+        .unwrap_or(drill.drill_diameter_m + 0.25e-3)
+        .max(drill.drill_diameter_m + 0.10e-3)
+}
+
+impl ViaStep {
+    /// The via's centre, or the middle of a pair.
+    fn center(&self) -> [f64; 2] {
+        let p = self.jump.center;
+        let n = self.partner.as_ref().map_or(p, |n| n.center);
+        [0.5 * (p[0] + n[0]), 0.5 * (p[1] + n[1])]
+    }
+
+    fn pitch_m(&self) -> Option<f64> {
+        let (p, n) = (self.jump.center, self.partner.as_ref()?.center);
+        Some(hypot2(p[0] - n[0], p[1] - n[1]))
+    }
+
+    fn barrels(&self) -> Vec<[f64; 2]> {
+        [Some(&self.jump), self.partner.as_ref()].into_iter().flatten().map(|b| b.center).collect()
+    }
+
+    /// The ground vias around it that the model takes into account, closest first.
+    fn return_vias<'a>(
+        &self,
+        board: &'a PcbBoard,
+        references: &ReferenceNets,
+        antipad_radius_m: f64,
+    ) -> Vec<&'a DrillHole> {
+        let barrels = self.barrels();
+        let to_barrel = |via: &DrillHole| {
+            let distances = barrels.iter().map(|b| hypot2(via.center[0] - b[0], via.center[1] - b[1]));
+            distances.fold(f64::INFINITY, f64::min)
+        };
+        let near = antipad_radius_m + 0.05e-3..=MAX_RETURN_VIA_DISTANCE_M;
+        let is_ground = |via: &DrillHole| via.net.as_deref().is_some_and(|net| references.holds(net));
+        let mut vias: Vec<&DrillHole> = board
+            .drills
+            .iter()
+            .filter(|via| via.plated && is_ground(via) && near.contains(&to_barrel(via)))
+            .collect();
+        vias.sort_by(|a, b| to_barrel(a).total_cmp(&to_barrel(b)));
+        vias.truncate(MAX_RETURN_VIAS_PER_BARREL * barrels.len());
+        vias
+    }
+
+    /// The return vias of the model: `vias` where they are, relative to the via's centre and turned so
+    /// that a pair is along `y`. All have the mean of their sizes. Without any, one for each barrel is
+    /// assumed as far away as one still counts. An even ring would have no room for them if a trace is in the way.
+    fn return_via_ring(&self, vias: &[&DrillHole], barrel_radius_m: f64) -> ReturnViaRing {
+        let (center, barrels) = (self.center(), self.barrels());
+        let half_pitch_m = 0.5 * self.pitch_m().unwrap_or(0.0);
+        let up = match barrels.as_slice() {
+            [p, _] if half_pitch_m > 0.0 => {
+                [(p[0] - center[0]) / half_pitch_m, (p[1] - center[1]) / half_pitch_m]
+            }
+            _ => [0.0, 1.0],
+        };
+        let mut placed: Vec<(f64, f64)> = vias
+            .iter()
+            .map(|via| {
+                let d = [via.center[0] - center[0], via.center[1] - center[1]];
+                (d[0] * up[1] - d[1] * up[0], d[0] * up[0] + d[1] * up[1])
+            })
+            .collect();
+        let mut via_radius_m = DEFAULT_RETURN_VIA_RADIUS_M;
+        if placed.is_empty() {
+            let y = half_pitch_m + MAX_RETURN_VIA_DISTANCE_M;
+            placed.push((0.0, y));
+            if barrels.len() > 1 {
+                placed.push((0.0, -y));
+            }
+        } else {
+            via_radius_m = vias.iter().map(|via| 0.5 * via.drill_diameter_m).sum::<f64>() / vias.len() as f64;
+        }
+        let to_barrel = |&(x, y): &(f64, f64)| hypot2(x, y.abs() - half_pitch_m);
+        let nearest_m = placed.iter().map(to_barrel).fold(f64::INFINITY, f64::min);
+        let furthest_m = placed.iter().map(to_barrel).fold(0.0, f64::max);
+        // A large hole beside small ones, or close to the signal
+        via_radius_m = via_radius_m.min(0.8 * (nearest_m - barrel_radius_m)).max(0.05e-3);
+        let mut apart: Vec<(f64, f64)> = Vec::new();
+        for at in placed {
+            if apart.iter().all(|q| hypot2(at.0 - q.0, at.1 - q.1) > 2.1 * via_radius_m) {
+                apart.push(at);
+            }
+        }
+        ReturnViaRing {
+            radius_m: furthest_m,
+            via: GroundViaSpec { radius_m: via_radius_m, shape: ViaShape::Round, span: ViaSpan::Through },
+            angles: RingAngles::Placed(apart),
+            mirror: false,
+        }
+    }
+}
+
+impl Tracer<'_> {
+    /// `step` as measured on the board, and what was assumed for it. `before` is the last cut on the way to it.
+    pub fn via_plan(&self, step: &ViaStep, before: Option<&CrossSectionPlan>) -> (ViaJumpPlan, Vec<String>) {
+        let (model, return_vias) = self.via_config(step, before);
+        let jump = &step.jump;
+        let layers = self.ground_around(jump).into_iter().map(|layer| ViaLayerPlan {
+            layer: layer.row,
+            is_drilled: layer.is_drilled,
+            has_pad: layer.has_traces || (layer.is_drilled && self.has_drawn_pad(jump, layer.row)),
+            is_plane: model.via.stackup.layers[layer.row].is_plane(),
+            ground_radius_m: layer.ground_radius_m,
+        });
+        let mut caveats = Vec::new();
+        if return_vias.is_empty() {
+            caveats.push(format!(
+                "A via has no ground via within {:.1} mm of it. One was assumed at that distance, so \
+                 its impedance is higher than shown.",
+                MAX_RETURN_VIA_DISTANCE_M * 1e3
+            ));
+        }
+        if model.via.stackup != self.stackup_at(jump, false) {
+            caveats.push(format!(
+                "A via has ground within {:.1} mm of it on fewer layers than its model needs. The ground \
+                 that is further off is taken to reach it, so its impedance is higher than shown.",
+                MAX_ANTIPAD_RADIUS_M * 1e3
+            ));
+        }
+        let plan = ViaJumpPlan {
+            distance_m: step.distance_m,
+            length_m: step.length_m,
+            center: step.center(),
+            barrels: step.barrels(),
+            via_pitch_m: step.pitch_m(),
+            entry_layer: jump.entry_layer,
+            exit_layer: jump.exit_layer,
+            drill_diameter_m: jump.drill.drill_diameter_m,
+            pad_diameter_m: model.via.pad_diameter_m,
+            layers: layers.collect(),
+            return_vias,
+            zone_radius_m: self.via_zone(jump).radius_m,
+            model,
+        };
+        (plan, caveats)
+    }
+
+    /// Whether the board has a pad for the via of `jump` on `row`.
+    fn has_drawn_pad(&self, jump: &ViaJump, row: usize) -> bool {
+        let pad_m = self.board.measure_pad_diameter_m(jump.center, row, jump.drill.net.as_deref());
+        pad_m.is_some_and(|pad_m| pad_m > jump.drill.drill_diameter_m)
+    }
+
+    /// The model of `step`, and the middles of the ground vias in it.
+    fn via_config(&self, step: &ViaStep, before: Option<&CrossSectionPlan>) -> (Via25dConfig, Vec<[f64; 2]>) {
+        let (board, jump_p) = (self.board, &step.jump);
+        let via_pitch_m = step.pitch_m();
+        let drill_d = jump_p.drill.drill_diameter_m;
+        let barrel_r = 0.5 * drill_d;
+        let pad_d = pad_diameter(board, jump_p);
+
+        let trace_gap_m = before.and_then(|cut| cut.pair_gap_m);
+        let antipads = self.antipad_radii(jump_p);
+        let antipad_r = antipads[0];
+        let exit_antipad_r =
+            antipads.last().copied().filter(|exit_r| (exit_r - antipad_r).abs() > 0.03e-3);
+
+        let return_vias = step.return_vias(board, &self.references, antipad_r);
+        let copper_rows: Vec<usize> = board
+            .stackup
+            .layers
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| l.is_copper().then_some(i))
+            .collect();
+        let entry_cu = copper_rows
+            .iter()
+            .position(|&r| r == jump_p.entry_layer)
+            .unwrap_or(0);
+        let exit_cu = copper_rows
+            .iter()
+            .position(|&r| r == jump_p.exit_layer)
+            .unwrap_or(copper_rows.len().saturating_sub(1));
+        let (top_cu, bot_cu) = if entry_cu <= exit_cu {
+            (entry_cu, exit_cu)
+        } else {
+            (exit_cu, entry_cu)
+        };
+
+        let ring = step.return_via_ring(&return_vias, barrel_r);
+        let pitch = via_pitch_m.unwrap_or(0.0);
+        let board_width_m = (pitch + 2.0 * ring.radius_m + 4.0e-3).max(8.0e-3);
+        let mut via_cfg = ViaConfig {
+            stackup: self.stackup_at(jump_p, false),
+            entry_layer: top_cu,
+            exit_layer: bot_cu,
+            barrel_radius_m: barrel_r,
+            pad_diameter_m: pad_d,
+            antipad_radius_m: antipad_r.max(barrel_r + 0.10e-3),
+            exit_antipad_radius_m: exit_antipad_r,
+            port_ohms: self.port_ohms,
+            f_max_hz: self.config.f_max_hz,
+            board_width_m,
+            return_vias: ring,
+            topology: match via_pitch_m {
+                Some(pitch) => ViaTopology::Differential {
+                    via_pitch_m: pitch.max(pad_d + 0.10e-3),
+                    trace_gap_m: trace_gap_m.unwrap_or(0.18e-3).max(0.05e-3),
+                },
+                None => ViaTopology::SingleEnded,
+            },
+            ..Default::default()
+        };
+        // The model goes from the top down
+        let mut widths = [step.entry_width_m, step.exit_width_m];
+        if entry_cu > exit_cu {
+            widths.reverse();
+        }
+        if let Some(width_m) = widths[0].or(widths[1]) {
+            via_cfg.trace_width = TraceWidth::FixedM(width_m);
+            via_cfg.exit_trace_width = Some(TraceWidth::FixedM(widths[1].unwrap_or(width_m)));
+        }
+        if let Some(radius_m) = self.pour_radius(jump_p) {
+            via_cfg.pour.pad_gap_m = (radius_m - 0.5 * pad_d).max(MIN_POUR_GAP_M);
+        }
+        if let Some(gap_m) = before.and_then(|cut| self.trace_pour_gap(cut)) {
+            via_cfg.pour.trace_gap_m = gap_m.clamp(MIN_POUR_GAP_M, MAX_POUR_GAP_M);
+        }
+        let has_unused_pad = |&row: &usize| {
+            let drill = &jump_p.drill;
+            (drill.start_layer..=drill.end_layer).contains(&row)
+                && ![jump_p.entry_layer, jump_p.exit_layer].contains(&row)
+                && self.has_drawn_pad(jump_p, row)
+        };
+        let is_plane = |row: &usize| via_cfg.stackup.layers[*row].is_plane();
+        let (on_planes, on_signals): (Vec<usize>, Vec<usize>) =
+            copper_rows.iter().copied().filter(has_unused_pad).partition(is_plane);
+        via_cfg.plane_pads = !on_planes.is_empty();
+        via_cfg.non_functional_pads = !on_signals.is_empty();
+        set_drill(&mut via_cfg, &jump_p.drill, &copper_rows);
+        // The model needs two layers of ground
+        if via_cfg.validate().is_err() {
+            via_cfg.stackup = self.stackup_at(jump_p, true);
+        }
+        (Via25dConfig::from_via(via_cfg), return_vias.iter().map(|via| via.center).collect())
+    }
+}
+
+/// Sets which layers `via` is drilled between, and what is drilled out of it again. `copper_rows` are the
+/// stackup rows of the copper layers.
+fn set_drill(via: &mut ViaConfig, drill: &DrillHole, copper_rows: &[usize]) {
+    let ordinal = |row: usize| copper_rows.iter().position(|&r| r == row);
+    let rows = [drill.start_layer, drill.end_layer];
+    let (Some(a), Some(b)) = (ordinal(rows[0]), ordinal(rows[1])) else {
+        return;
+    };
+    let (top, bottom) = (a.min(b), a.max(b));
+    if top > 0 || bottom + 1 < copper_rows.len() {
+        via.drill = ViaSpan::Layers { top, bottom };
+    }
+
+    let (Some(stop_row), Some(z)) = (drill.backdrill_to_layer, via.layer_z_spans()) else {
+        return;
+    };
+    let Some(stop) = ordinal(stop_row) else {
+        return;
+    };
+    // The barrel stays down to the layer where the backdrill stops, and a little past it
+    let mut backdrill = Backdrill::default();
+    let (entry, exit) = (copper_rows[via.entry_layer], copper_rows[via.exit_layer]);
+    if stop >= via.exit_layer {
+        backdrill.residual_stub_m += z[exit].0 - z[stop_row].0;
+        if backdrill.residual_stub_m < z[exit].0 - z[copper_rows[bottom]].0 {
+            via.backdrill_bottom = Some(backdrill);
+        }
+    } else if stop <= via.entry_layer {
+        backdrill.residual_stub_m += z[stop_row].1 - z[entry].1;
+        if backdrill.residual_stub_m < z[copper_rows[top]].1 - z[entry].1 {
+            via.backdrill_top = Some(backdrill);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::{CopperFeature, CrossSectionConfig, TracePlan, TraceSetup};
+
+    fn is_near(value: f64, expected: f64) -> bool {
+        (value - expected).abs() <= 1e-6
+    }
+
+    /// In1 also has a trace somewhere else, and In2 is a supply.
+    #[test]
+    fn a_layer_is_a_plane_to_the_vias_that_have_ground_around_them() {
+        let mut board = PcbBoard::demo_4layer_single_ended();
+        for layer in &mut board.layers {
+            let (is_in1, is_in2) = (layer.stackup_row == 2, layer.stackup_row == 4);
+            if is_in1 {
+                layer.features.push(CopperFeature::trace_segment([0.0, 7.0e-3], [2.0e-3, 7.0e-3], 0.2e-3, "OTHER"));
+            }
+            if let StackupLayerKind::Copper { content, .. } = &mut board.stackup.layers[layer.stackup_row].kind {
+                *content = CopperContent::SIGNAL_AND_GROUND;
+            }
+            for feat in layer.features.iter_mut().filter(|f| is_in2 && f.net.is_some()) {
+                feat.net = Some("+3V3".into());
+            }
+        }
+        assert_eq!(board.reference_nets(), ["+3V3", "GND"]);
+        let contents = |board: &PcbBoard, reference_nets: Option<Vec<String>>| {
+            let config = CrossSectionConfig { reference_nets, ..Default::default() };
+            let setup = TraceSetup::single_ended(board, "SIG1", &config).unwrap();
+            let stackup = Tracer::new(board, &setup).unwrap().stackup_at(setup.via_jumps().next().unwrap(), false);
+            [0, 2, 4, 6].map(|row| stackup.layers[row].copper_content().unwrap())
+        };
+        let (signal, plane) = (CopperContent::SIGNAL, CopperContent::GROUND);
+        assert_eq!(contents(&board, None), [signal, plane, plane, signal]);
+        assert_eq!(contents(&board, Some(vec!["GND".into()])), [signal, plane, signal, signal]);
+
+        let hole = CopperFeature::clear_circle([12.0e-3, 2.0e-3], 3.0e-3);
+        board.layers[1].features.push(hole);
+        assert_eq!(contents(&board, None), [signal, signal, plane, signal]);
+    }
+
+    /// Ground poured on the top layer, 0.7 mm from the via's centre and 0.2 mm from the 0.34 mm trace.
+    #[test]
+    fn the_via_model_gets_the_clearances_of_the_pour() {
+        let mut board = PcbBoard::demo_4layer_single_ended();
+        if let StackupLayerKind::Copper { content, .. } = &mut board.stackup.layers[0].kind {
+            *content = CopperContent::SIGNAL_AND_GROUND;
+        }
+        let mm = |x: f64, y: f64| [x * 1e-3, y * 1e-3];
+        let mut top = vec![
+            CopperFeature::rect_pour(mm(-4.0, -6.0), mm(24.0, 8.0), "GND"),
+            CopperFeature::clear_rect(mm(-1.0, -0.37), mm(7.0, 0.37)),
+            CopperFeature::clear_rect(mm(5.5, -0.37), mm(8.5, 2.37)),
+            CopperFeature::clear_rect(mm(8.0, 1.63), mm(12.0, 2.37)),
+            CopperFeature::clear_circle(mm(12.0, 2.0), 0.7e-3),
+        ];
+        top.append(&mut board.layers[0].features);
+        board.layers[0].features = top;
+        let references = ReferenceNets::new(&board, &CrossSectionConfig::default());
+        assert!(board.measure_ground_radius_m(mm(12.0, 2.0), 0, &["SIG1"], &references).is_some());
+
+        let cfg = CrossSectionConfig { sample_step_m: 2.0e-3, ..Default::default() };
+        let plan = TracePlan::single_ended(Arc::new(board), "SIG1", &cfg).unwrap();
+        let via = plan.via_jumps().next().unwrap();
+        let pour = &via.model.via.pour;
+        assert!(is_near(pour.pad_gap_m, 0.4e-3), "{pour:?}");
+        assert!(is_near(pour.trace_gap_m, 0.2e-3), "{pour:?}");
+        assert!(is_near(via.zone_radius_m, 0.7e-3));
+    }
+
+    #[test]
+    fn return_vias_are_modelled_where_they_are() {
+        let hole = |x: f64, y: f64, drill_diameter_m: f64| DrillHole {
+            center: [x * 1e-3, y * 1e-3],
+            drill_diameter_m,
+            ..PcbBoard::demo_4layer_single_ended().drills[0].clone()
+        };
+        let jump = |x: f64, y: f64| {
+            let drill = hole(x, y, 0.3e-3);
+            ViaJump { center: drill.center, drill, entry_layer: 0, exit_layer: 6 }
+        };
+        let step = |jump, partner| {
+            ViaStep { jump, partner, distance_m: 0.0, length_m: 0.0, entry_width_m: None, exit_width_m: None }
+        };
+        let placed = |ring: &ReturnViaRing| match &ring.angles {
+            RingAngles::Placed(at) => at.iter().map(|(x, y)| [x * 1e3, y * 1e3]).collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        let near = |a: [f64; 2], b: [f64; 2]| hypot2(a[0] - b[0], a[1] - b[1]) < 1e-6;
+
+        // A pair along x on the board is along y in the model, with distances and sides kept
+        let pair = step(jump(1.0, 0.0), Some(jump(-1.0, 0.0)));
+        let (beside_p, off_axis) = (hole(2.0, 0.0, 0.3e-3), hole(-1.0, 1.5, 0.5e-3));
+        let ring = pair.return_via_ring(&[&beside_p, &off_axis], 0.15e-3);
+        let at = placed(&ring);
+        assert!(near(at[0], [0.0, 2.0]) && near(at[1], [-1.5, -1.0]), "{at:?}");
+        assert!((ring.via.radius_m - 0.2e-3).abs() < 1e-9, "the mean size");
+
+        let single = step(jump(1.0, 0.0), None);
+        assert!(near(placed(&single.return_via_ring(&[&beside_p], 0.15e-3))[0], [1.0, 0.0]));
+        let assumed = placed(&single.return_via_ring(&[], 0.15e-3));
+        assert!(near(assumed[0], [0.0, MAX_RETURN_VIA_DISTANCE_M * 1e3]) && assumed.len() == 1);
+    }
+}

@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from os import PathLike
-from typing import Any
+from typing import Any, Literal
 import numpy as np
 from numpy.typing import NDArray
 
@@ -10,6 +10,7 @@ from .ec_fdtd_3d import ContinuousScene, SceneId
 from .gpu import GpuContext
 from .pcb_stackup import PcbStackup
 from .rf_math import TdrProfile
+from .via_25d import Via25dConfig
 
 class PcbBoard:
     @staticmethod
@@ -265,6 +266,241 @@ def slice_differential(
     config: CrossSectionConfig | None = None,
 ) -> SliceResult: ...
 
+class CutCopper:
+    """A piece of copper in a cut across a trace."""
+
+    @property
+    def layer(self) -> int:
+        """Stackup row."""
+    @property
+    def net(self) -> str | None: ...
+    @property
+    def role(self) -> Literal["trace", "pad", "pour", "copper"]:
+        """What it is on the board."""
+    @property
+    def part(self) -> Literal["signal", "partner", "ground", "floating", "other"]:
+        """What it is to the trace. `partner` is the negative trace of a pair. `floating` is a plane that doesn't
+        count as ground. `other` is at 0 V like ground: traces of other nets, and other legs of the same one."""
+    @property
+    def across_m(self) -> tuple[float, float]:
+        """Where it starts and ends along the cut, from its middle."""
+
+class CrossSectionPlan:
+    """A cut across the trace, and the stretch of it that the cut stands for."""
+
+    @property
+    def distance_m(self) -> float:
+        """Distance of the cut from port 1."""
+    @property
+    def range_m(self) -> tuple[float, float]:
+        """Where the stretch starts and ends, in distance from port 1."""
+    @property
+    def pos(self) -> tuple[float, float]:
+        """Middle of the trace, or between the two of a pair."""
+    @property
+    def cut_dir(self) -> tuple[float, float]:
+        """Direction of the cut as a unit vector, straight across the trace."""
+    @property
+    def layer(self) -> int:
+        """Stackup row of the trace."""
+    @property
+    def trace_width_m(self) -> float: ...
+    @property
+    def pair_gap_m(self) -> float | None: ...
+    @property
+    def copper(self) -> list[CutCopper]:
+        """All the copper in the cut."""
+    @property
+    def ground_above(self) -> int | None:
+        """Stackup row of the closest ground straight above the trace."""
+    @property
+    def ground_below(self) -> int | None: ...
+    def solve(self) -> SolvedCrossSection:
+        """Solves this cut alone, for `TracePlan.cascade`."""
+
+class ViaLayerPlan:
+    """A copper layer at a via."""
+
+    @property
+    def layer(self) -> int:
+        """Stackup row."""
+    @property
+    def is_drilled(self) -> bool:
+        """The hole goes through it."""
+    @property
+    def has_pad(self) -> bool: ...
+    @property
+    def is_plane(self) -> bool:
+        """The model takes it for a ground plane."""
+    @property
+    def ground_radius_m(self) -> float | None:
+        """How far the ground stays from the via's centre: the radius of its antipad, or of the clearance beside
+        the traces. `None` without ground around it."""
+
+class ViaJumpPlan:
+    """A via of the trace, or the two of a pair, as the 2.5D via solver gets it."""
+
+    @property
+    def distance_m(self) -> float:
+        """Distance from port 1."""
+    @property
+    def range_m(self) -> tuple[float, float]: ...
+    @property
+    def length_m(self) -> float:
+        """Height between the two trace layers."""
+    @property
+    def center(self) -> tuple[float, float]:
+        """Its centre, or the middle of a pair."""
+    @property
+    def barrels(self) -> list[tuple[float, float]]: ...
+    @property
+    def via_pitch_m(self) -> float | None: ...
+    @property
+    def entry_layer(self) -> int: ...
+    @property
+    def exit_layer(self) -> int: ...
+    @property
+    def drill_diameter_m(self) -> float: ...
+    @property
+    def pad_diameter_m(self) -> float: ...
+    @property
+    def layers(self) -> list[ViaLayerPlan]:
+        """Each copper layer of the board, from the top down."""
+    @property
+    def return_vias(self) -> list[tuple[float, float]]:
+        """The ground vias that the model takes into account, closest first. Without any, it assumes one."""
+    @property
+    def zone_radius_m(self) -> float:
+        """The model stands for the traces up to this far from each barrel. No cuts are made there."""
+    @property
+    def model(self) -> Via25dConfig:
+        """What the via solver gets, for `em_lab.via_25d.solve`. It goes from the top down, whichever way the signal
+        goes."""
+    def solve(self, model: Via25dConfig | None = None) -> SolvedViaJump:
+        """Solves this via alone, for `TracePlan.cascade`. Another `model` shows what it would do to the trace."""
+
+class LumpedPlan:
+    """Something that loads the trace, but is no stretch of it."""
+
+    @property
+    def kind(self) -> Literal["pad", "branch", "plane_gap"]:
+        """A gap in a plane changes the cross-sections over it."""
+    @property
+    def net(self) -> str: ...
+    @property
+    def at(self) -> tuple[float, float]:
+        """Where it is on the trace."""
+    @property
+    def layer(self) -> int:
+        """Stackup row: of the pad, of the start of the branch, or of the plane with the gap."""
+    @property
+    def trace_layer(self) -> int: ...
+    @property
+    def range_m(self) -> tuple[float, float]:
+        """Distance from port 1. Only a gap has a length along the trace."""
+    @property
+    def branch_length_m(self) -> float:
+        """Length of the traces of a branch."""
+    def solve(self) -> SolvedLumped:
+        """Solves this pad, branch or gap alone, for `TracePlan.cascade`. If the cuts are solved before it, the result
+        is that of `TracePlan.solve`. Else it can differ in the last digits."""
+
+class SolvedCrossSection:
+    """The impedance of a cut."""
+
+    @property
+    def piece(self) -> CrossSectionPlan: ...
+    @property
+    def z0_ohms(self) -> float:
+        """Of a pair, the differential one."""
+    @property
+    def z_common_ohms(self) -> float | None: ...
+    @property
+    def eps_eff(self) -> float: ...
+    def replace(self, *, z0_ohms: float | None = None, eps_eff: float | None = None) -> SolvedCrossSection:
+        """A copy with other values, to see what they do to the trace."""
+
+class SolvedViaJump:
+    """The model of a via with its values."""
+
+    @property
+    def piece(self) -> ViaJumpPlan: ...
+    @property
+    def model(self) -> Via25dConfig:
+        """What was solved: that of `piece`, or another one in its place."""
+    @property
+    def core_z_ohms(self) -> float:
+        """Impedance of its barrel alone."""
+    @property
+    def z0_ohms(self) -> float:
+        """Impedance of the whole via, see `ViaJumpResult.z0_ohms`."""
+    @property
+    def pair_coupling_f(self) -> tuple[float, float]: ...
+    @property
+    def caveats(self) -> list[str]: ...
+
+class SolvedLumped:
+    """What a pad, branch or gap adds to the trace."""
+
+    @property
+    def piece(self) -> LumpedPlan: ...
+    @property
+    def capacitance_f(self) -> float | None:
+        """Of a pad or a branch, at low frequency."""
+    @property
+    def inductance_h(self) -> float | None:
+        """Of a gap."""
+
+class TracePlan:
+    """What is solved to get the impedance of a trace or a pair, from port 1 to port 2. It is measured on the board
+    without solving a field, so it is quick to make and to check."""
+
+    @property
+    def net_names(self) -> list[str]: ...
+    @property
+    def is_differential(self) -> bool: ...
+    @property
+    def port_ohms(self) -> float: ...
+    @property
+    def total_length_m(self) -> float: ...
+    @property
+    def coverage(self) -> list[PathCoverage]: ...
+    @property
+    def segments(self) -> list[CrossSectionPlan | ViaJumpPlan]:
+        """The way of the signal, in its order. Each starts where the one before ends."""
+    @property
+    def cross_sections(self) -> list[CrossSectionPlan]:
+        """The cuts among the segments."""
+    @property
+    def via_jumps(self) -> list[ViaJumpPlan]:
+        """The vias among the segments."""
+    @property
+    def lumped(self) -> list[LumpedPlan]:
+        """What loads the trace beside its way."""
+    @property
+    def caveats(self) -> list[str]: ...
+    def solve(self) -> TraceProfileResults:
+        """Solves all of it and joins the results, like `analyze_trace`."""
+    def cascade(
+        self, solved: Sequence[SolvedCrossSection | SolvedViaJump | SolvedLumped]
+    ) -> TraceProfileResults:
+        """Joins pieces of this plan that were solved one by one, in any order. Every segment has to be there. The
+        lumped elements that are missing are left out of the trace."""
+
+def plan_trace(
+    board: PcbBoard,
+    net: str,
+    config: CrossSectionConfig | None = None,
+) -> TracePlan:
+    """Splits a trace into the places to solve, without solving them."""
+
+def plan_differential_pair(
+    board: PcbBoard,
+    net_p: str,
+    net_n: str,
+    config: CrossSectionConfig | None = None,
+) -> TracePlan: ...
+
 def analyze_trace(
     board: PcbBoard,
     net: str,
@@ -388,6 +624,8 @@ class TraceSetup:
         """Impedance of the ports, of a pair the differential one."""
     @property
     def config(self) -> CrossSectionConfig: ...
+    def plan(self) -> TracePlan:
+        """What the 2.5D profile solves, without solving it."""
     def profile(self) -> TraceProfileResults:
         """The 2.5D profile."""
     def simulate(

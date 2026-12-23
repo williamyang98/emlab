@@ -20,7 +20,7 @@ use rf_math::C0_SI;
 use crate::{
     board::PcbBoard,
     error::PcbImportError,
-    geometry::{CutInterval, intersect_layer_cut, intersect_trace_cut},
+    geometry::{CutInterval, FeatureRole, intersect_layer_cut, intersect_trace_cut},
     reference::ReferenceNets,
 };
 
@@ -133,6 +133,47 @@ pub struct SliceSignature {
     intervals: Vec<(usize, u8, i64, i64)>,
 }
 
+/// A piece of copper in a cut across a trace.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CutCopper {
+    /// Stackup row.
+    pub layer: usize,
+    pub net: Option<String>,
+    pub role: FeatureRole,
+    pub part: CopperPart,
+    /// Where it starts and ends along the cut, from its middle (metres).
+    pub across_m: [f64; 2],
+}
+
+/// What a [`CutCopper`] is to the trace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopperPart {
+    /// The trace, or the positive one of a pair.
+    Signal,
+    /// The negative one of a pair.
+    Partner,
+    /// Carries the return current, at 0 V.
+    Ground,
+    /// A plane that doesn't count as ground, without a net charge.
+    Floating,
+    /// At 0 V like ground: traces of other nets, and other legs of the same one.
+    Other,
+}
+
+/// The rows of the closest of `copper` that is ground straight above and below the middle of each trace.
+fn closest_ground(copper: &[CutCopper], signal_layer: usize) -> [Option<usize>; 2] {
+    let is_signal = |c: &&CutCopper| matches!(c.part, CopperPart::Signal | CopperPart::Partner);
+    let middles: Vec<f64> = copper.iter().filter(is_signal).map(|c| 0.5 * (c.across_m[0] + c.across_m[1])).collect();
+    let is_ground = |row: usize| {
+        middles.iter().all(|middle| {
+            let mut on_row = copper.iter().filter(|c| c.layer == row && c.part == CopperPart::Ground);
+            on_row.any(|c| (c.across_m[0]..=c.across_m[1]).contains(middle))
+        })
+    };
+    let last = copper.iter().map(|c| c.layer).max().unwrap_or(signal_layer);
+    [(0..signal_layer).rev().find(|&row| is_ground(row)), (signal_layer + 1..=last).find(|&row| is_ground(row))]
+}
+
 /// Builds a [`ContinuousScene2d`] and [`Mesher2d`] for a single perpendicular 2D cross-section
 /// cut across `board` at `center` along `cut_dir` (unit vector).
 pub fn build_cross_section_scene(
@@ -199,6 +240,7 @@ pub fn build_cross_section_scene(
     let mut has_ground = false;
     let mut floating: Vec<(String, NetId)> = Vec::new();
     let mut references_seen: Vec<String> = Vec::new();
+    let mut copper: Vec<CutCopper> = Vec::new();
 
     let mut refine_lo = f64::INFINITY;
     let mut refine_hi = f64::NEG_INFINITY;
@@ -267,6 +309,20 @@ pub fn build_cross_section_scene(
                 _ => held(&mut scene),
             };
 
+            let part = match role_tag {
+                1 => CopperPart::Signal,
+                2 => CopperPart::Partner,
+                0 if references.holds_copper(iv.net.as_deref(), iv.role) => CopperPart::Ground,
+                0 => CopperPart::Other,
+                _ => CopperPart::Floating,
+            };
+            copper.push(CutCopper {
+                layer: cl.stackup_row,
+                net: iv.net.clone(),
+                role: iv.role,
+                part,
+                across_m: [iv.u0, iv.u1],
+            });
             sig_intervals_for_key.push((
                 cl.stackup_row,
                 role_tag,
@@ -342,6 +398,7 @@ pub fn build_cross_section_scene(
         None
     };
 
+    let [ground_above, ground_below] = closest_ground(&copper, signal_layer);
     let layout = SliceLayout {
         gnd_net,
         _net_p: net_p_id,
@@ -350,6 +407,9 @@ pub fn build_cross_section_scene(
         pair_gap_m,
         floating,
         references_seen,
+        copper,
+        ground_above,
+        ground_below,
         signature: SliceSignature {
             layer: signal_layer,
             intervals: sig_intervals_for_key,
@@ -366,10 +426,8 @@ pub(crate) fn cut_layout(
     signal_layer: usize,
     signal_nets: SignalNets<'_>,
     config: &CrossSectionConfig,
-) -> Option<SliceLayout> {
-    build_cross_section_scene(board, center, cut_dir, signal_layer, signal_nets, config)
-        .ok()
-        .map(|(_, _, layout)| layout)
+) -> Result<SliceLayout, PcbImportError> {
+    build_cross_section_scene(board, center, cut_dir, signal_layer, signal_nets, config).map(|(_, _, layout)| layout)
 }
 
 /// Metadata extracted when building a 2D cross-section slice.
@@ -384,6 +442,10 @@ pub struct SliceLayout {
     pub(crate) floating: Vec<(String, NetId)>,
     /// Nets in this cut that count as ground.
     pub(crate) references_seen: Vec<String>,
+    pub(crate) copper: Vec<CutCopper>,
+    /// Stackup row of the closest ground straight above the traces.
+    pub(crate) ground_above: Option<usize>,
+    pub(crate) ground_below: Option<usize>,
     pub(crate) signature: SliceSignature,
 }
 

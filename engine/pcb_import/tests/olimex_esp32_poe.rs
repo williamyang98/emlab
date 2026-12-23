@@ -1,10 +1,10 @@
 //! A real board with branches, through-hole pins, and vias far from ground: see the fixture's README.
 //! What is expected comes from its KiCad file.
 
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{collections::BTreeMap, fs, path::PathBuf, sync::Arc};
 
 use pcb_import::{
-    BadFiles, CopperShape, CrossSectionConfig, PcbBoard, TracePath, TracePathItem, TraceProfileResults, analyze_trace_differential,
+    BadFiles, CopperPart, CopperShape, CrossSectionConfig, PcbBoard, TracePath, TracePlan, TraceSegment, TracePathItem, TraceProfileResults, analyze_trace_differential,
     analyze_trace_single_ended, extract_path_between, extract_trace_path, load_gerber_dir, net_pins,
 };
 use serde::Deserialize;
@@ -102,6 +102,61 @@ fn every_net_has_a_path_that_accounts_for_all_its_traces() {
         if name.starts_with('/') {
             assert!(missing < 0.6, "{name}: {missing} mm missing");
         }
+    }
+}
+
+/// The cuts and vias of every signal, without solving them: they follow each other on the same layers, the cuts are
+/// straight across the trace and in its middle, and the vias have the ground vias of the board around them.
+#[test]
+fn the_plan_of_every_signal_fits_the_board() {
+    let board = Arc::new(board());
+    let nets: Vec<String> = kicad_nets().into_keys().filter(|net| net.starts_with('/')).collect();
+    let config = CrossSectionConfig { sample_step_m: 2.0e-3, ..Default::default() };
+    std::thread::scope(|scope| {
+        for nets in nets.chunks(nets.len().div_ceil(6)) {
+            let (board, config) = (&board, &config);
+            scope.spawn(move || nets.iter().for_each(|net| check_plan(board, net, config)));
+        }
+    });
+}
+
+fn check_plan(board: &Arc<PcbBoard>, net: &str, config: &CrossSectionConfig) {
+    let plan = TracePlan::single_ended(board.clone(), net, config).unwrap_or_else(|e| panic!("{net}: {e}"));
+    let path = extract_trace_path(board, net, None, None).unwrap();
+    assert_eq!(plan.via_jumps().count(), vias(&path), "{net}");
+    let ends = |s: &TraceSegment| match s {
+        TraceSegment::CrossSection(cut) => [cut.layer; 2],
+        TraceSegment::ViaJump(via) => [via.entry_layer, via.exit_layer],
+    };
+    for pair in plan.segments.windows(2) {
+        assert_eq!(ends(&pair[0])[1], ends(&pair[1])[0], "{net} changes layers without a via");
+        assert!((pair[0].range_m()[1] - pair[1].range_m()[0]).abs() < 1e-9, "{net}: {pair:?}");
+    }
+    for cut in plan.cross_sections() {
+        let at = format!("{net} at {:.2} mm", cut.distance_m * 1e3);
+        let signal: Vec<_> = cut.copper.iter().filter(|c| c.part == CopperPart::Signal).collect();
+        let [trace] = signal[..] else { panic!("{at}: {signal:?}") };
+        assert_eq!((trace.layer, trace.net.as_deref()), (cut.layer, Some(net)), "{at}");
+        assert!(trace.across_m[0] < 0.0 && trace.across_m[1] > 0.0, "{at}: {trace:?}");
+        let middle = 0.5 * (trace.across_m[0] + trace.across_m[1]);
+        let is_ground = |row: usize| {
+            let mut copper = cut.copper.iter().filter(|c| c.layer == row && c.part == CopperPart::Ground);
+            copper.any(|c| c.across_m[0] <= middle && c.across_m[1] >= middle)
+        };
+        assert!(cut.ground_above.is_none_or(|row| row < cut.layer && is_ground(row)), "{at}: {cut:?}");
+        assert!(cut.ground_below.is_none_or(|row| row > cut.layer && is_ground(row)), "{at}: {cut:?}");
+    }
+    for via in plan.via_jumps() {
+        let is_hole = |at: &[f64; 2], is_ground: bool| {
+            board.drills.iter().any(|d| {
+                d.center == *at && d.net.as_deref().is_some_and(|n| if is_ground { n == "GND" || n == "+3.3V" } else { n == net })
+            })
+        };
+        assert!(via.barrels.len() == 1 && is_hole(&via.barrels[0], false), "{net}: {via:?}");
+        assert!(via.return_vias.iter().all(|at| is_hole(at, true)), "{net}: {via:?}");
+        let to_via = |at: &[f64; 2]| (at[0] - via.center[0]).hypot(at[1] - via.center[1]);
+        assert!(via.return_vias.iter().map(to_via).is_sorted_by(|a, b| a <= b && *b <= 2.5e-3 + 1e-9), "{net}");
+        assert_eq!(via.layers.len(), 4, "{net}");
     }
 }
 

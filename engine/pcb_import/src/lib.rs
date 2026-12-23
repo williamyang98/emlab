@@ -7,6 +7,7 @@
 
 mod background;
 pub mod board;
+mod cascade;
 pub mod connectivity;
 pub mod error;
 pub mod excellon;
@@ -22,11 +23,14 @@ pub mod plane_gaps;
 pub mod profile;
 pub mod reference;
 pub mod slicer;
+pub mod solved;
 pub mod stubs;
 pub mod trace_3d;
+pub mod trace_plan;
 pub mod trace_setup;
 pub mod triangulate;
 mod via_parts;
+pub mod via_plan;
 
 #[cfg(feature = "ui")]
 pub mod page;
@@ -48,18 +52,21 @@ pub use path::{
 };
 pub use plane_gaps::PlaneGapResult;
 pub use profile::{
-    SectionPart, BesideKind, PlannedBeside, PlannedPart, PlannedStop, TraceAnalysis, TraceProfileResults, TraceSection, ViaJumpResult,
+    SectionPart, TraceAnalysis, TraceProfileResults, TraceSection, ViaJumpResult,
     analyze_trace_differential, analyze_trace_single_ended,
 };
 pub use reference::ReferenceNets;
 pub use slicer::{
-    CachedSliceImpedance, CrossSectionConfig, SignalNets, SliceCache, SliceLayout, SliceResult,
+    CachedSliceImpedance, CopperPart, CrossSectionConfig, CutCopper, SignalNets, SliceCache, SliceLayout, SliceResult,
     SolvedSliceInspector, build_cross_section_scene, solve_cross_section,
     prepare_slice_for_inspector, solve_slice_for_inspector,
 };
 
+pub use solved::{SolvedLumped, SolvedSegment, SolvedVia};
 pub use stubs::StubResult;
 pub use trace_3d::{Trace3dConfig, Trace3dResults, Trace3dScene, Trace3dSimulation, TdrDifference};
+pub use trace_plan::{CrossSectionPlan, LumpedKind, LumpedPlan, TracePlan, TraceSegment};
+pub use via_plan::{ViaJumpPlan, ViaLayerPlan};
 pub use via_parts::{ViaField, ViaPart, ViaPartKind};
 pub use trace_setup::{PortLead, TracePort, TraceSetup};
 

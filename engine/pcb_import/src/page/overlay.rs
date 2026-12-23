@@ -13,7 +13,7 @@ use super::{
     impedance::{Picked, SolvedProfile},
     timeline::{Stop, bar_color},
 };
-use crate::{DrillHole, PcbBoard, PlaneGapResult, PlannedPart, ViaJumpResult, geometry::hypot2, preview3d::Volume};
+use crate::{DrillHole, PcbBoard, PlaneGapResult, TraceSegment, ViaJumpResult, geometry::hypot2, preview3d::Volume};
 
 /// Opacity of the paths of the traces that aren't the chosen one.
 const OTHER_PATH: f32 = 0.25;
@@ -488,16 +488,17 @@ fn draw_waiting(painter: &Painter, colors: &BoardColors, view: &BoardView<'_>, p
     let mut line: Vec<[f64; 3]> = path_stops(partial).last().and_then(|stop| stop.points.last().copied()).into_iter().collect();
     let mut dots = Vec::new();
     for stop in &partial.waiting {
-        match &stop.part {
-            PlannedPart::Cut { pos: [x, y], layer } => {
-                line.push([*x, *y, z(*layer)]);
+        match stop {
+            TraceSegment::CrossSection(cut) => {
+                line.push([cut.pos[0], cut.pos[1], z(cut.layer)]);
                 dots.extend(line.last().copied());
             }
-            PlannedPart::Via { center: [x, y], barrels, entry_layer, exit_layer, zone_radius_m } => {
-                let [entry, exit] = [z(*entry_layer), z(*exit_layer)];
-                dots.push([*x, *y, 0.5 * (entry + exit)]);
-                line.extend([[*x, *y, entry], [*x, *y, exit]]);
-                let outline = around(barrels, *zone_radius_m);
+            TraceSegment::ViaJump(via) => {
+                let [entry, exit] = [z(via.entry_layer), z(via.exit_layer)];
+                let [x, y] = via.center;
+                dots.push([x, y, 0.5 * (entry + exit)]);
+                line.extend([[x, y, entry], [x, y, exit]]);
+                let outline = around(&via.barrels, via.zone_radius_m);
                 for z in [entry, exit] {
                     if let Some(points) = view.project_all(&outline, z) {
                         painter.add(Shape::closed_line(points, Stroke::new(1.5, grey)));
@@ -515,7 +516,7 @@ fn draw_waiting(painter: &Painter, colors: &BoardColors, view: &BoardView<'_>, p
         painter.circle_filled(at, 3.0, grey);
     }
     // Over the path, which can be solved before them
-    for beside in partial.beside.iter().filter(|beside| !beside.is_solved) {
+    for (beside, _) in partial.beside.iter().filter(|(_, is_solved)| !is_solved) {
         if let Some(at) = (view.project)([beside.at[0], beside.at[1], z(beside.layer)]) {
             let square = egui::Rect::from_center_size(at, egui::Vec2::splat(BESIDE_SIZE));
             painter.rect_stroke(square, 0, Stroke::new(1.5, grey), egui::StrokeKind::Middle);

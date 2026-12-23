@@ -7,12 +7,12 @@ along a trace. How that works is in [Trace Impedance](../design/trace_impedance)
 
 - **A via on a board with one ground layer ends the analysis.** The via model needs return vias between two ground
   layers, so a net that changes layers there gives the error "return vias must connect at least two ground layers".
-  Where: `via_config` in `profile.rs`, and `validate_return_vias` in `via_design`. Done when the rest of the trace still
+  Where: `via_config` in `via_plan.rs`, and `validate_return_vias` in `via_design`. Done when the rest of the trace still
   has its profile, and the page says how the via was treated.
 
 - **Gaps under a pair aren't shown.** A pair's profile has no `plane_gaps`, so the page has no outline or section for a
   gap, and nothing says why the impedance goes up. Where:
-  `TraceAnalysis::plane_gaps` in `profile.rs`. Done when a pair's gaps are marked on the board, with the impedance of
+  `Tracer::plane_gaps` in `trace_plan.rs`. Done when a pair's gaps are marked on the board, with the impedance of
   the cuts and without a detour.
 
 ## Layout of the page
@@ -30,7 +30,7 @@ along a trace. How that works is in [Trace Impedance](../design/trace_impedance)
   `page/impedance.rs` and `field_view_ui` in `page/field_view.rs`. Done when a click on the trace updates a small field view on the
   Impedance tab, and the 2D Cross-Section tab is no longer needed.
 - **Open a cross-section or via in its own page.** The 2D Transmission Line and Via 2.5D pages have the optimisers, and
-  this page shouldn't get copies. Where: `TraceAnalysis::via_config` already makes the via's design. Done when a button
+  this page shouldn't get copies. Where: `ViaJumpPlan::model` already makes the via's design. Done when a button
   on a section opens the other page with its stackup, widths and gap filled in.
 
 ## Analyses from the stackup
@@ -58,14 +58,14 @@ These need only the stackup and what is imported already.
 ## Accuracy of the trace impedance
 
 - **Losses.** Lines are lossless, so long traces show too little |S21| loss. The stackup needs a loss tangent and copper
-  roughness first. Where: `PathElement::abcd` in `profile.rs`. Done when |S21| of a long line agrees with a measured or
+  roughness first. Where: `PathElement::abcd` in `cascade.rs`. Done when |S21| of a long line agrees with a measured or
   published board.
 - **Pairs that aren't side by side.** A pair whose nets change layers at different places is refused, and one with an
-  uneven number of vias too. Where: `TraceAnalysis::differential`. Done when the stretches that are side by side are
+  uneven number of vias too. Where: `TracePlan::differential`. Done when the stretches that are side by side are
   solved as a pair, and the rest as two single traces.
 - **One pour clearance for all layers.** The via model has a single `CoplanarPour`, so it gets the mean of the clearances
   on the layers that the via is drilled through, and the trace gap of the entry side. Where: `pour_radius` and
-  `trace_pour_gap` in `profile.rs`. Done when a via whose layers have different clearances gets each of them.
+  `trace_pour_gap` in `via_plan.rs`. Done when a via whose layers have different clearances gets each of them.
 - **Backdrills in Gerber files.** They are used when a board has them (`DrillHole::backdrill_to_layer`), but only a
   board in JSON can: `load_gerber_bundle` reads a backdrill file as one more set of holes. Where: step 4 in
   `gbrjob.rs`. Done when a backdrill file sets `backdrill_to_layer` on the vias it drills into.

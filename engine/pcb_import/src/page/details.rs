@@ -107,7 +107,7 @@ fn via_details_ui(ui: &mut egui::Ui, via: &ViaJumpResult) {
         detail_row(ui, "Pitch", format!("{:.2} mm", pitch_m * 1e3));
     }
     let return_vias = match via.return_via_count {
-        0 => format!("None within {:.1} mm", crate::profile::MAX_RETURN_VIA_DISTANCE_M * 1e3),
+        0 => format!("None within {:.1} mm", crate::via_plan::MAX_RETURN_VIA_DISTANCE_M * 1e3),
         n => n.to_string(),
     };
     detail_row(ui, "Return vias", return_vias);

@@ -7,7 +7,7 @@ use egui_plot::{Line, LineStyle, Plot, PlotPoints, Polygon, VLine, uniform_grid_
 use visualiser_ui::ui::{self, Tone};
 
 use super::{PcbImportPage, draw::BoardColors, impedance::Picked, results::shown_profile, timeline::{Stop, Timeline, bar_color}};
-use crate::{BesideKind, SliceResult, TraceProfileResults, ViaJumpResult};
+use crate::{LumpedKind, SliceResult, TraceProfileResults, ViaJumpResult};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PlotTab {
@@ -102,13 +102,13 @@ impl PcbImportPage {
             let help = "It needs every place along the trace, and what is beside it";
             legend_row(ui, Mark::Line, colors.text_muted, "TDR (waiting)", help);
             let kinds = [
-                (BesideKind::Pad, "Pads", "What the pads on the way add to the trace"),
-                (BesideKind::Branch, "Branches", "What branches off the trace, with open ends"),
-                (BesideKind::Gap, "Gaps", "The way of the return current round gaps in the plane"),
+                (LumpedKind::Pad, "Pads", "What the pads on the way add to the trace"),
+                (LumpedKind::Branch, "Branches", "What branches off the trace, with open ends"),
+                (LumpedKind::PlaneGap, "Gaps", "The way of the return current round gaps in the plane"),
             ];
             for (kind, name, help) in kinds {
-                let of_kind = || solved.beside.iter().filter(|beside| beside.kind == kind);
-                let (n, n_solved) = (of_kind().count(), of_kind().filter(|beside| beside.is_solved).count());
+                let of_kind = || solved.beside.iter().filter(|(lumped, _)| lumped.kind == kind);
+                let (n, n_solved) = (of_kind().count(), of_kind().filter(|(_, is_solved)| *is_solved).count());
                 if n_solved < n {
                     let text = format!("{name}: {n_solved} of {n}");
                     legend_row(ui, Mark::Square, colors.text_muted, &text, help);

@@ -44,7 +44,7 @@ use std::{path::PathBuf, sync::Arc};
 use gpu_common::GpuContext;
 use pcb_import::{
     BadFiles, CopperFeature, CrossSectionConfig, DrillHole, PcbBoard, TdrDifference, Trace3dConfig,
-    Trace3dScene, TraceAnalysis, TraceProfileResults, TraceSetup, load_gerber_dir,
+    Trace3dScene, TraceAnalysis, TracePlan, TraceProfileResults, TraceSetup, load_gerber_dir,
 };
 use pcb_stackup::PcbStackup;
 use rf_math::TdrProfile;
@@ -103,7 +103,7 @@ fn olimex() -> PcbBoard {
 }
 
 fn profile(board: &PcbBoard, setup: &TraceSetup) -> TraceProfileResults {
-    TraceAnalysis::new(Arc::new(board.clone()), setup).unwrap().run().unwrap()
+    TraceAnalysis::new(TracePlan::new(Arc::new(board.clone()), setup).unwrap()).run().unwrap()
 }
 
 async fn simulate(scene: &Trace3dScene) -> TdrProfile {
