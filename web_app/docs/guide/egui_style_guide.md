@@ -195,6 +195,9 @@ The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
   a dock gets padding, unless it says with `TabSpec::with_panels` that it has panels.
 - **A viewport fills the `main_area`** to its edges, without padding. The tools of a board or canvas go in a
   title bar above it, and what is under the pointer in a strip of fixed height below it.
+- **What chooses the scene in a viewport goes right above it**, not across the whole page, so that the columns
+  beside it start at the top: `ui::page_tabs` for a few named scenes, or a title bar with a slider for many.
+  For the 2D viewport, pass it to `Viewport2d::ui_with_header`.
 - **No gap between panels in a column.** Empty space belongs at its bottom, so don't pin a plot to the
   bottom edge below a short readout. Show the readout in `ui::panels_above`, and let the plot take the height
   that is left, up to a limit (`via_design::ui::tdr_view::tdr_preview_panel`). When space is short, the

@@ -251,9 +251,23 @@ impl Viewport2d {
         self.pan = Vec2::ZERO;
     }
 
+    /// The layers, canvas and inspector of `data`, side by side.
     pub fn ui(&mut self, ui: &mut egui::Ui, data: Option<Workbench2dData<'_>>, is_running: bool) {
+        self.ui_with_header(ui, data, is_running, |_| ());
+    }
+
+    /// [`Self::ui`] with `add_header` right above the canvas, for what chooses the scene in it. Use
+    /// [`ui::page_tabs`] or [`ui::title_bar`], as the column has no padding. It also shows without `data`.
+    pub fn ui_with_header(
+        &mut self,
+        ui: &mut egui::Ui,
+        data: Option<Workbench2dData<'_>>,
+        is_running: bool,
+        add_header: impl FnOnce(&mut egui::Ui),
+    ) {
         let Some(data) = data else {
-            egui::CentralPanel::default().show(ui, |ui| {
+            ui::main_area(ui, |ui| {
+                add_header(ui);
                 ui.centered_and_justified(|ui| {
                     ui.label(if is_running {
                         "Solving 2D electrostatic scene..."
@@ -293,7 +307,10 @@ impl Viewport2d {
             });
 
         // Central interactive 2D canvas
-        ui::main_area(ui, |ui| self.canvas_ui(ui, &data, coord));
+        ui::main_area(ui, |ui| {
+            add_header(ui);
+            self.canvas_ui(ui, &data, coord);
+        });
     }
 
     fn layers_dock_ui(

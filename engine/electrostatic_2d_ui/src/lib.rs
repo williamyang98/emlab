@@ -241,4 +241,37 @@ mod tests {
         harness.run();
         assert!(harness.query_by_label_contains("Mesh:").is_none());
     }
+
+    #[test]
+    fn a_header_is_only_above_the_canvas() {
+        let mut scene = ContinuousScene2d::cartesian();
+        let plate = scene.add_net("plate");
+        scene.add_conductor(plate, Shape2d::rect([0.0, 0.0], [1e-3, 1e-3]));
+        let (discrete, report) = Mesher2d::new().max_cell(0.5e-3).mesh(&scene).unwrap();
+        let mut harness = Harness::builder()
+            .with_size([1200.0, 800.0])
+            .with_accessibility_check(false)
+            .with_context_setup(visualiser_ui::ui::theme::install)
+            .build_ui_state(
+                |ui, (viewport, page, has_data): &mut (Viewport2d, MeshedPage, bool)| {
+                    let data = page.workbench_data().filter(|_| *has_data);
+                    viewport.ui_with_header(ui, data, false, |ui| {
+                        ui::title_bar(ui, "Slice", |_| ());
+                    });
+                },
+                (Viewport2d::default(), MeshedPage((scene, discrete, report)), true),
+            );
+        harness.run();
+        let title = |h: &Harness<'_, _>, name: &str| h.get_by_label(name).rect();
+        let [layers, slice, probe] =
+            ["Layers", "Slice", "Cursor Probe"].map(|name| title(&harness, name));
+        assert!(layers.right() < slice.left() && slice.right() < probe.left());
+        assert!((layers.center().y - slice.center().y).abs() < 1.0);
+
+        // It must stay when the chosen scene can't be shown, so that another can be chosen
+        harness.state_mut().2 = false;
+        harness.run();
+        assert!(harness.query_by_label("Slice").is_some());
+        assert!(harness.query_by_label("Layers").is_none());
+    }
 }

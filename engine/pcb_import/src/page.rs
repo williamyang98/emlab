@@ -2570,30 +2570,6 @@ impl PcbImportPage {
             return;
         }
         self.selected_slice_idx = self.selected_slice_idx.min(n_slices - 1);
-        egui::Panel::top("pcb_import:slice_bar").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.weak("Slice:");
-                let mut one_based = self.selected_slice_idx + 1;
-                if ui
-                    .add(ui::slider(&mut one_based, 1..=n_slices))
-                    .changed()
-                {
-                    self.selected_slice_idx = one_based - 1;
-                    self.inspected_slice = None;
-                }
-                if let Some(res) = &self.results
-                    && let Some(s) = res.samples.get(self.selected_slice_idx)
-                {
-                    ui.label(format!(
-                        "s = {:.2} mm  |  row {}  |  Z = {:.2} Ω  |  ε_eff = {:.2}",
-                        s.distance_m * 1e3,
-                        s.layer,
-                        s.primary_z_ohms(),
-                        s.eps_eff
-                    ));
-                }
-            });
-        });
         self.ensure_inspected_slice();
         let data = self.inspected_slice.as_ref().map(|(_, insp)| Workbench2dData {
             scene: Some(&insp.scene),
@@ -2601,7 +2577,35 @@ impl PcbImportPage {
             report: &insp.report,
             solutions: &insp.solutions,
         });
-        self.viewport.ui(ui, data, false);
+        let sample = self.results.as_ref().and_then(|r| r.samples.get(self.selected_slice_idx));
+        let readout = sample.map_or_else(String::new, |s| {
+            format!(
+                "s = {:.2} mm  |  row {}  |  Z = {:.2} Ω  |  ε_eff = {:.2}",
+                s.distance_m * 1e3,
+                s.layer,
+                s.primary_z_ohms(),
+                s.eps_eff
+            )
+        });
+        let mut one_based = self.selected_slice_idx + 1;
+        let title = format!("Slice {one_based} of {n_slices}");
+        self.viewport.ui_with_header(ui, data, false, |ui| {
+            ui::title_bar(ui, &title, |ui| {
+                // The bar goes from right to left, which would put the number before the slider
+                let left_to_right = egui::Layout::left_to_right(egui::Align::Center);
+                ui.allocate_ui_with_layout(egui::vec2(150.0, 24.0), left_to_right, |ui| {
+                    ui.add(ui::slider(&mut one_based, 1..=n_slices)).on_hover_text(&readout);
+                });
+                // Too narrow for both: the title stays, and the readout is in the slider's help
+                if ui.available_width() > 420.0 {
+                    ui.weak(&readout);
+                }
+            });
+        });
+        if one_based != self.selected_slice_idx + 1 {
+            self.selected_slice_idx = one_based - 1;
+            self.inspected_slice = None;
+        }
     }
 }
 

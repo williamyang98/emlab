@@ -1079,18 +1079,8 @@ impl Via25dPage {
             .displayed_results()
             .map(|r| r.slices.iter().map(|s| s.name.clone()).collect())
             .unwrap_or_default();
-        if !slice_names.is_empty() {
-            if self.selected_slice >= slice_names.len() {
-                self.selected_slice = 0;
-            }
-            egui::Panel::top("via_25d_slice_bar").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.weak("2D Slice:");
-                    for (i, name) in slice_names.iter().enumerate() {
-                        ui.selectable_value(&mut self.selected_slice, i, name);
-                    }
-                });
-            });
+        if self.selected_slice >= slice_names.len() {
+            self.selected_slice = 0;
         }
         let res = self
             .search
@@ -1106,6 +1096,13 @@ impl Via25dPage {
                 solutions: &s.solutions,
             })
         });
-        self.viewport.ui(ui, data, is_running);
+        self.viewport.ui_with_header(ui, data, is_running, |ui| {
+            if !slice_names.is_empty() {
+                ui::page_tabs(ui, |ui| {
+                    let names = slice_names.iter().map(String::as_str);
+                    ui::tab_strip(ui, "via_25d:slices", names, &mut self.selected_slice, true);
+                });
+            }
+        });
     }
 }
