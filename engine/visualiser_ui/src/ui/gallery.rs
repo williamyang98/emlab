@@ -13,6 +13,7 @@ use super::panels::{
 use super::theme::{
     self, Palette, Tone, ViewportPalette, icon_text, icons, progress_bar, slider, tone_label,
 };
+use super::toast::Toast;
 
 /// The interactive state behind the gallery's sample widgets.
 #[derive(Clone, Debug)]
@@ -215,6 +216,7 @@ impl StyleGallery {
                 tone_chip(ui, Tone::Warn, "Outdated");
                 tone_chip(ui, Tone::Pass, "Solved");
             });
+            Toast::new(Tone::Fail, "Board not opened", "report.txt: this is not a Gerber file").ui(ui);
         });
     }
 }

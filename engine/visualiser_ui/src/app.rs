@@ -331,6 +331,7 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
     pub fn render_ui(&mut self, ui: &mut egui::Ui) {
         if self.standalone_chrome {
             StyleGallery::window_ui(ui.ctx());
+            crate::ui::Toast::window_ui(ui.ctx());
         }
         if !self.profiler_managed_by_host {
             if ui.ctx().input_mut(|i| i.consume_shortcut(&profiler_panel::SHORTCUT)) {

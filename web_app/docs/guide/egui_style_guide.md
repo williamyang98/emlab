@@ -67,9 +67,13 @@ different from what you fill in. Use the plain egui widget unless the table name
 | On or off | `ui::checkbox(ui, &mut on, ...)` | Box filled with the accent |
 | Progress | `ui.add(ui::progress_bar(fraction))` | Bar with the corners of a button |
 | A fact, or a status | `ui::chip(ui, ...)`, `ui::tone_chip(ui, tone, ...)` | Filled label |
+| Something failed, away from where the user looks | `ui::Toast::new(tone, title, text).show(ctx, id)` | Message at the bottom right |
 | Toggles and actions that belong together | `ui::toolbar_group(ui, ...)` | Outlined strip |
 | A row of a list that can be selected | `ui::list_row(ui, is_selected)` | Rounded row |
 
+- **A toast says what failed, the file or thing it was about, and why.** An error stays until it is closed; the
+  others close by themselves. Use the same `id` for the same action, so that a second try replaces the first
+  message, and `ui::Toast::close` when it succeeds. Also keep the message in the panel that it belongs to.
 - **One filled button per panel**, so that it stands out.
 - **Don't set radii, fills or strokes on a control.** Change `material.rs` instead, which changes every
   page. A stroke set in `ui.visuals_mut().widgets` still wins, for `ui::with_dirty_outline`.

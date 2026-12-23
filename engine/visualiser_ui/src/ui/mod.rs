@@ -21,6 +21,7 @@ pub mod settings;
 pub mod shell;
 pub mod standard_tabs;
 pub mod theme;
+pub mod toast;
 pub mod view_bar;
 
 pub use actions::{Action, Actions};
@@ -48,4 +49,5 @@ pub use theme::{
     AccentSlider, MaterialIcon, Palette, Tone, ViewportPalette, icon_text, icons, legible,
     progress_bar, series, slider, theme_picker, bold_label, tone_label, tone_text, with_alpha,
 };
+pub use toast::Toast;
 pub use view_bar::{ViewBar, ViewTab};

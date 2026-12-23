@@ -15,7 +15,7 @@ use via_25d::Via25dPage;
 use via_3d::Via3dPage;
 use visualiser_ui::{
     profiler_panel::{self, SharedProfiler},
-    ui::{self, MaterialIcon, StyleGallery, icon_text, icons},
+    ui::{self, MaterialIcon, StyleGallery, Toast, icon_text, icons},
 };
 
 /// Registered top-level pages hosted by [`WorkbenchApp`].
@@ -331,6 +331,7 @@ impl eframe::App for WorkbenchApp {
         }
         let _page = scope::Scope::enter(self.active_page.slug());
         StyleGallery::window_ui(ui.ctx());
+        Toast::window_ui(ui.ctx());
         self.profiler_frame(ui.ctx());
 
         if self.show_native_tabs {
