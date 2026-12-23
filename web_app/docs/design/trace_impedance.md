@@ -20,7 +20,7 @@ net or pair ─► path ─┬─► cuts ─► 2D solutions ──────
 4. **What a cut can't show**. [Branches and pads](./trace_impedance_accuracy#branches-and-pads-are-open-stubs), the [coupling at a via](./trace_impedance_accuracy#the-two-sides-of-a-pair-couple-at-a-via) and the [return current's way round a gap](./trace_impedance_accuracy#the-return-current-goes-round-a-gap) are solved from the shape of the copper.
 5. **Cascade** (`synthesize_profile`). All of these are ABCD matrices, multiplied in the order of the path. That gives the S-parameters and the TDR curve. `PulseResponse` does it for the Via 2.5D page too, so the same path gives the same curve. The pulse is 20 dB down at `f_max_hz`, 20 GHz here, so a via looks shallower than on that page with its default of 40 GHz.
 
-`TraceProfileResults::sections` then joins neighbouring cuts of about the same impedance, which is the list on the page.
+`TraceProfileResults::sections` then joins neighbouring cuts of about the same impedance, which are the labels on the board.
 
 None of this needs the UI. `TraceAnalysis::run` does it all in one go, for tests and Python. The page calls `poll` once per frame instead: it solves one new cut at a time, and vias in the background.
 
@@ -69,8 +69,8 @@ Branches and pads are about 40 % of the time for the USB pair, and can be turned
 
 - **Everything is drawn where it was calculated** (`page/overlay.rs`), in 2D and 3D: the path in the colour of its impedance, the region that each via's model stands for (`ViaJumpResult::zone_radius_m`), the return vias it counts, and gaps on their planes. In 3D a via's region is a see-through volume between the two trace layers, and what is drilled beyond them, the stub, has another colour.
 - **A gap is a section of its own**, however short: a cut is moved to its middle if none was over it. Its impedance, colour and label have the detour (`PlaneGapResult::z0_ohms`), and so has `share_within`.
-- **Each section has a label** with its impedance furthest from the target (`page/labels.rs`). A label that would cover another one is hidden until there is room, sections off target being placed first. The labels of the selected section and of the worst one always show. The worst is chosen among the traces only, because a via's number is that of its barrel alone.
-- **The timeline steps through everything that was solved** (`page/timeline.rs`): each cut and each via, from port 1 to port 2, in the order of the cascade. The board, the plots, the list and the details follow it. It can be clicked and dragged, and the left and right arrow keys step. A via gets a least width, so that it can be hit on a long trace. The bar has the distance axis of the plot below it, unless that is zoomed.
+- **Each section has a label** with its impedance furthest from the target (`page/labels.rs`). A label that would cover another one is hidden until there is room, sections off target being placed first. The labels of the selected section and of the worst one always show.
+- **The timeline steps through everything that was solved** (`page/timeline.rs`): each cut and each via, from port 1 to port 2, in the order of the cascade. The board, the plots and the details follow it. It can be clicked and dragged, and the left and right arrow keys step. A via gets a least width, so that it can be hit on a long trace. The bar has the distance axis of the plot below it, unless that is zoomed.
 - **A via opens into the parts of its cascade** (`via_parts.rs`), in the order that the signal passes them. They are circuit elements that share a few field solutions, and not slices of their own:
 
   | Part | From |
@@ -82,6 +82,8 @@ Branches and pads are about 40 % of the time for the USB pair, and can be turned
 
   The antipad's field isn't used by the cascade, and is only there to look at. The fields are kept with the results (`TraceProfileResults::via_fields`).
 - **2D Cross-Section shows the field at the timeline's place** (`page/field_view.rs`). Only the impedance of a cut is kept, so its field is solved again, in the background. While dragging, one cut is solved at a time and the last field stays until the next is there. Cuts that look the same share one.
+- **The plot has the TDR as its main line, over the impedance of each section** as dashed steps in the colours of the timeline (`page/plots.rs`). A gap in a plane has its impedance with the detour there too.
+- **A via has one impedance for its whole cascade** (`ViaJumpResult::z0_ohms`), on the board, on the timeline and in the plot: $\sqrt{L / C}$ of all its parts, read from the ABCD matrix at a low frequency (`ViaNetworkModel::inductance_and_capacitance`). The barrel alone (`core_z_ohms`) is too high, 139 instead of 88 Ω on the KiCad test board, because the pads and planes add capacitance. At 3 GHz a line of this impedance reflects like the full cascade to within 0.012 on all of the built-in vias, and the barrel alone is up to 0.24 off. The TDR goes less far than this number, because the pulse is longer than the via.
 - **One result is kept for each net or pair** (`page/results.rs`), until another board is loaded. The board shows all of them, and the panels one. A changed stackup or sample step marks results as outdated instead of removing them. The target belongs to a trace, so changing it affects only that trace.
 
 ## What it leaves out

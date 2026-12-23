@@ -26,7 +26,7 @@ pub(super) const DEFAULT_MARGINS: [f32; 2] = [12.0, 12.0];
 pub(super) struct Stop {
     pub(super) picked: Picked,
     /// Where the stretch that it stands for starts and ends, in distance from port 1 (metres).
-    range_m: [f64; 2],
+    pub(super) range_m: [f64; 2],
 }
 
 /// Every cut and via from port 1 to port 2, with the parts of a via after it.
@@ -49,12 +49,25 @@ pub(super) fn stops(results: &TraceProfileResults) -> Vec<Stop> {
     stops
 }
 
-/// The cut whose impedance is furthest from the target. A via's is that of its barrel alone, which can't be
-/// compared with the target.
+/// The cut or via whose impedance is furthest from the target.
 fn worst(results: &TraceProfileResults) -> Option<Picked> {
-    let away = |i: usize| (results.impedance_at(i) - results.target_z0_ohms).abs();
-    let worst = (0..results.samples.len()).max_by(|&a, &b| away(a).total_cmp(&away(b)));
-    worst.map(Picked::Slice)
+    let cuts = (0..results.samples.len()).map(|i| (Picked::Slice(i), results.impedance_at(i)));
+    let vias = results.via_jumps.iter().enumerate().map(|(i, via)| (Picked::Via(i), via.z0_ohms));
+    let away = |z: f64| (z - results.target_z0_ohms).abs();
+    cuts.chain(vias).max_by(|a, b| away(a.1).total_cmp(&away(b.1))).map(|(picked, _)| picked)
+}
+
+/// That of a cut's impedance, and one colour for all vias. The plot has the same.
+pub(super) fn bar_color(
+    colors: &BoardColors,
+    results: &TraceProfileResults,
+    picked: Picked,
+    tolerance: f64,
+) -> Color32 {
+    match picked {
+        Picked::Slice(i) => colors.impedance(results.impedance_at(i), results.target_z0_ohms, tolerance),
+        Picked::Via(_) | Picked::ViaPart(..) => colors.via_jump,
+    }
 }
 
 pub(super) struct Timeline<'a> {
@@ -87,7 +100,7 @@ impl Timeline<'_> {
                     picked = to;
                 }
             }
-            let help = "Goes to the cross-section whose impedance is furthest from the target";
+            let help = "Goes to the cross-section or via whose impedance is furthest from the target";
             if ui.button("Worst").on_hover_text(help).clicked() {
                 picked = worst(results);
             }
@@ -143,7 +156,7 @@ impl Timeline<'_> {
                 let via = &results.via_jumps[i];
                 let [entry, exit] = [via.entry_layer, via.exit_layer].map(|row| self.solved.layer_name(row));
                 let at = format!("{:.2} mm · {entry} → {exit}", via.distance_m * 1e3);
-                (format!("{:.1} Ω", via.core_z_ohms), at)
+                (format!("{:.1} Ω", via.z0_ohms), at)
             }
             Picked::ViaPart(via, i) => {
                 let via = &results.via_jumps[via];
@@ -156,12 +169,12 @@ impl Timeline<'_> {
     /// Of its impedance, or on the bar of what it is.
     fn color(&self, colors: &BoardColors, picked: Picked, on_bar: bool) -> Color32 {
         let results = &self.solved.results;
-        let z = match picked {
-            Picked::Slice(i) => results.impedance_at(i),
-            Picked::Via(i) if !on_bar => results.via_jumps[i].core_z_ohms,
-            Picked::Via(_) | Picked::ViaPart(..) => return colors.via_jump,
-        };
-        colors.impedance(z, results.target_z0_ohms, self.tolerance)
+        match picked {
+            Picked::Via(i) if !on_bar => {
+                colors.impedance(results.via_jumps[i].z0_ohms, results.target_z0_ohms, self.tolerance)
+            }
+            _ => bar_color(colors, results, picked, self.tolerance),
+        }
     }
 
     /// The bar from port 1 to port 2, which can be clicked and dragged along.
@@ -255,15 +268,17 @@ impl Timeline<'_> {
 
         let size = vec2(ui.available_width(), PARTS_HEIGHT + TRACK_PADDING);
         let (area, _) = ui.allocate_exact_size(size, Sense::hover());
-        let row = Rect::from_min_max(
-            pos2(area.left() + self.margins[0], area.top()),
-            pos2(area.right() - self.margins[1], area.top() + PARTS_HEIGHT),
-        );
+        let row_of = |[left, right]: [f32; 2]| {
+            let max = pos2(area.right() - right, area.top() + PARTS_HEIGHT);
+            Rect::from_min_max(pos2(area.left() + left, area.top()), max)
+        };
+        // All of the width, as it isn't on the axis of the plot
+        let row = row_of(DEFAULT_MARGINS);
         let (pal, colors) = (ui::Palette::of_ui(ui), BoardColors::of_ui(ui));
         let strength = if is_selected { 1.0 } else { 0.5 };
 
         // Lines from the via on the bar to the ends of the row
-        let track = row.translate(vec2(0.0, -TRACK_PADDING));
+        let track = row_of(self.margins);
         let stop = Stop { picked: Picked::Via(index), range_m: [via.distance_m, via.distance_m + via.length_m] };
         let [left, right] = spans(&[stop], results.total_length_m, track)[0];
         let line = Stroke::new(1.0, colors.via_jump.gamma_multiply(0.7 * strength));

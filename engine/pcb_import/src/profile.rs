@@ -52,6 +52,9 @@ pub struct ViaJumpResult {
     pub zone_radius_m: f64,
     /// Core impedance (`Z0` or `Z_diff`) predicted by `via_25d` (ohms).
     pub core_z_ohms: f64,
+    /// Impedance of the whole via (ohms), from the inductance and capacitance of all of [`Self::parts`]. A pulse
+    /// sees less of it, the shorter the via is.
+    pub z0_ohms: f64,
     /// Differential via pitch (metres), if differential.
     pub via_pitch_m: Option<f64>,
     /// Capacitance between the two sides of a pair on the entry and on the exit layer (farads): from each pad to
@@ -315,8 +318,8 @@ impl TraceSection {
         Self {
             start_m: via.distance_m,
             length_m: via.length_m,
-            z_min_ohms: via.core_z_ohms,
-            z_max_ohms: via.core_z_ohms,
+            z_min_ohms: via.z0_ohms,
+            z_max_ohms: via.z0_ohms,
             part: SectionPart::Via(index),
             gap: None,
         }
@@ -1155,6 +1158,7 @@ impl TraceAnalysis {
         };
         let barrels = step.barrels();
         let pair_coupling_f = [jump.entry_layer, jump.exit_layer].map(|layer| solver.via_coupling_f(layer, &barrels));
+        let [inductance_h, capacitance_f] = results.network.inductance_and_capacitance();
         self.via_jumps.push(ViaJumpResult {
             distance_m: step.distance_m,
             length_m: step.length_m,
@@ -1170,6 +1174,7 @@ impl TraceAnalysis {
             zone_radius_m: self.via_zone(jump).radius_m,
             parts: via_parts(via, &results.network, pair_coupling_f, [jump.entry_layer, jump.exit_layer]),
             core_z_ohms: results.network.core_z_ohms,
+            z0_ohms: (inductance_h / (capacitance_f + pair_coupling_f.iter().sum::<f64>())).sqrt(),
             via_pitch_m: step.pitch_m(),
             pair_coupling_f,
         });

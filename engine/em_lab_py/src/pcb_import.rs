@@ -455,7 +455,10 @@ pub struct PyViaJumpResult {
     pub pad_diameter_m: f64,
     pub antipad_radius_m: f64,
     pub return_via_count: usize,
+    /// Impedance of its barrel alone.
     pub core_z_ohms: f64,
+    /// Impedance of the whole via, from the inductance and capacitance of all its parts.
+    pub z0_ohms: f64,
     pub via_pitch_m: Option<f64>,
     pub pair_coupling_f: (f64, f64),
 }
@@ -473,6 +476,7 @@ impl From<ViaJumpResult> for PyViaJumpResult {
             antipad_radius_m: v.antipad_radius_m,
             return_via_count: v.return_via_count,
             core_z_ohms: v.core_z_ohms,
+            z0_ohms: v.z0_ohms,
             via_pitch_m: v.via_pitch_m,
             pair_coupling_f: v.pair_coupling_f.into(),
         }
@@ -488,7 +492,7 @@ impl PyViaJumpResult {
                 ("distance_m", float_repr(self.distance_m)),
                 ("entry_layer", self.entry_layer.to_string()),
                 ("exit_layer", self.exit_layer.to_string()),
-                ("core_z_ohms", float_repr(self.core_z_ohms)),
+                ("z0_ohms", float_repr(self.z0_ohms)),
             ],
         )
     }

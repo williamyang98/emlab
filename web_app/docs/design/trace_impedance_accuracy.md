@@ -33,7 +33,7 @@ Everything in the profile is worked out from the shape of the board, except for 
 
 ## How the two are compared
 
-**By their TDR curves, with the same rise time.** Impedances can't be compared directly: a 3D simulation has no impedance at a point, and what the profile gives for a via is that of its barrel alone. Both curves come from a pulse that is 20 dB down at `f_max_hz`. A slower pulse would hide differences, and one of another shape would make some.
+**By their TDR curves, with the same rise time.** Impedances can't be compared directly: a 3D simulation has no impedance at a point, and what the profile gives for a via is one number for all of its parts. Both curves come from a pulse that is 20 dB down at `f_max_hz`. A slower pulse would hide differences, and one of another shape would make some.
 
 **From one configuration.** `TraceSetup` says what is tested: the paths of one or two nets, the stretch of them (`range_m`) and the impedance of the ports. `TraceAnalysis::new` profiles it and `Trace3dScene` builds it for the FDTD solver. `Trace3dResults::compare` gives a `TdrDifference`, whose `worst` is what the table above lists.
 

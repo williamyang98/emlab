@@ -139,7 +139,12 @@ class ViaJumpResult:
     @property
     def return_via_count(self) -> int: ...
     @property
-    def core_z_ohms(self) -> float: ...
+    def core_z_ohms(self) -> float:
+        """Impedance of its barrel alone."""
+    @property
+    def z0_ohms(self) -> float:
+        """Impedance of the whole via, from the inductance and capacitance of all its parts. A pulse sees less
+        of it, the shorter the via is."""
     @property
     def via_pitch_m(self) -> float | None: ...
     @property

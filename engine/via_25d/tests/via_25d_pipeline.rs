@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use via_25d::{Via25dConfig, ViaPreset, run_sync, s11_limit_ghz};
+use via_25d::{Abcd, Via25dConfig, ViaPreset, run_sync, s11_limit_ghz};
 
 #[test]
 fn all_10_presets_solve_passively_with_valid_tdr_and_sparams() {
@@ -57,6 +57,31 @@ fn all_10_presets_solve_passively_with_valid_tdr_and_sparams() {
                 .worst_s21_db_below(s11_limit_ghz(&cfg.via))
                 .unwrap_or(f64::NAN),
         );
+    }
+}
+
+/// The inductance and capacitance of all parts say how a via reflects, which its barrel alone doesn't.
+#[test]
+fn a_via_reflects_like_a_line_of_its_whole_inductance_and_capacitance() {
+    const FREQ_HZ: f64 = 3.0e9;
+    for preset in ViaPreset::ALL {
+        let network = run_sync(&Via25dConfig::from_preset(preset)).unwrap().network;
+        let [l, c] = network.inductance_and_capacitance();
+        let whole_z = (l / c).sqrt();
+        let delay_s = (l * c).sqrt();
+        let s11 = |abcd: Abcd| abcd.to_sparams(network.port_ohms).0;
+        let exact = s11(network.via_only_abcd(FREQ_HZ));
+        let line = s11(Abcd::tline(whole_z, 1.0, delay_s, FREQ_HZ));
+        let barrel = s11(Abcd::tline(network.core_z_ohms, 1.0, delay_s, FREQ_HZ));
+        let (off, barrel_off) = ((exact - line).norm(), (exact - barrel).norm());
+        eprintln!(
+            "{:<40} | core {:6.1} Ω | whole {whole_z:6.1} Ω | |S11| {:.4} | off {off:.4}, barrel {barrel_off:.4}",
+            preset.label(),
+            network.core_z_ohms,
+            exact.norm(),
+        );
+        assert!(off < 0.02, "{preset:?}: S11 is off by {off:.4} of {:.4}", exact.norm());
+        assert!(off < barrel_off, "{preset:?}: the barrel alone is as good");
     }
 }
 

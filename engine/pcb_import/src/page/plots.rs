@@ -2,12 +2,12 @@
 //!
 //! @design(trace_impedance)
 
-use egui::{Rect, Stroke};
+use egui::{Color32, Rect, Sense, Shape, Stroke, UiBuilder, vec2};
 use egui_plot::{Line, LineStyle, Plot, PlotPoints, Polygon, VLine, uniform_grid_spacer};
 use visualiser_ui::ui::{self, Tone};
 
-use super::{PcbImportPage, draw::BoardColors, impedance::Picked, timeline::Timeline};
-use crate::{SliceResult, ViaJumpResult};
+use super::{PcbImportPage, draw::BoardColors, impedance::Picked, timeline::{Stop, Timeline, bar_color}};
+use crate::{SliceResult, TraceProfileResults, ViaJumpResult};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PlotTab {
@@ -15,7 +15,102 @@ pub(super) enum PlotTab {
     SParams,
 }
 
+const LEGEND_WIDTH: f32 = 150.0;
+
+/// How a line or area of a plot looks in its legend.
+#[derive(Clone, Copy)]
+enum Mark {
+    Line,
+    Dashes,
+    Area,
+}
+
+fn legend_row(ui: &mut egui::Ui, mark: Mark, color: Color32, name: &str, help: &str) {
+    let row = ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(24.0, 14.0), Sense::hover());
+        let ends = [rect.left_center(), rect.right_center()];
+        match mark {
+            Mark::Line => {
+                ui.painter().line_segment(ends, Stroke::new(2.5, color));
+            }
+            Mark::Dashes => {
+                ui.painter().extend(Shape::dashed_line(&ends, Stroke::new(2.0, color), 6.0, 3.0));
+            }
+            Mark::Area => {
+                ui.painter().rect_filled(rect.shrink2(vec2(0.0, 2.0)), 0, color.gamma_multiply(0.3));
+            }
+        }
+        ui.label(name);
+    });
+    row.response.on_hover_text(help);
+}
+
+fn impedance_of(results: &TraceProfileResults, picked: Picked) -> f64 {
+    match picked {
+        Picked::Slice(i) => results.impedance_at(i),
+        Picked::Via(i) | Picked::ViaPart(i, _) => results.via_jumps[i].z0_ohms,
+    }
+}
+
+/// The impedance from port 1 to port 2 as steps `[mm, ohms]`: a line for each stretch of one colour, which starts
+/// where the one before it ends.
+fn steps<C: Copy + PartialEq>(stops: &[Stop], look: impl Fn(Picked) -> (C, f64)) -> Vec<(C, Vec<[f64; 2]>)> {
+    let mut lines: Vec<(C, Vec<[f64; 2]>)> = Vec::new();
+    for stop in stops.iter().filter(|stop| !matches!(stop.picked, Picked::ViaPart(..))) {
+        let (color, z) = look(stop.picked);
+        let [from, to] = stop.range_m.map(|m| m * 1e3);
+        let end = lines.last().and_then(|(_, line)| line.last().copied());
+        if lines.last().is_none_or(|(last, _)| *last != color) {
+            lines.push((color, end.into_iter().collect()));
+        }
+        let Some((_, line)) = lines.last_mut() else { continue };
+        match line.last_mut() {
+            // Longer dashes than in many short pieces
+            Some(end) if end[1] == z => end[0] = to,
+            _ => line.extend([[from, z], [to, z]]),
+        }
+    }
+    lines
+}
+
 impl PcbImportPage {
+    /// What the lines of the plot are, as far as it has them.
+    fn legend_ui(&self, ui: &mut egui::Ui) {
+        let Some(solved) = self.solved() else {
+            return;
+        };
+        let results = &solved.results;
+        let probe = |i| ui::ViewportPalette::of_ui(ui).probe(i);
+        let [first, second] = [probe(0), probe(1)];
+        ui.spacing_mut().item_spacing.y = 4.0;
+        if self.plot_tab == PlotTab::SParams {
+            legend_row(ui, Mark::Line, first, "|S11|", "What is reflected at port 1");
+            legend_row(ui, Mark::Line, second, "|S21|", "What gets through from port 1 to port 2");
+            return;
+        }
+        let colors = BoardColors::of_ui(ui);
+        let (target, tolerance) = (results.target_z0_ohms, self.tolerance_pct);
+        legend_row(ui, Mark::Line, first, "TDR", "What a pulse sees from port 1, with everything connected");
+        let looks = [
+            (colors.above_target, "Above target"),
+            (colors.on_target, "On target"),
+            (colors.below_target, "Below target"),
+        ];
+        for (color, name) in looks {
+            let is_there = |i| bar_color(&colors, results, Picked::Slice(i), 0.01 * tolerance) == color;
+            if (0..results.samples.len()).any(is_there) {
+                let help = "The impedance of the trace's cross-sections, with the detour of the return current over a gap in the plane";
+                legend_row(ui, Mark::Dashes, color, name, help);
+            }
+        }
+        if !results.via_jumps.is_empty() {
+            let help = "The impedance of all of its parts together: barrel, pads, planes, bends and stubs";
+            legend_row(ui, Mark::Dashes, colors.via_jump, "Via", help);
+        }
+        let band = format!("{target:.0} Ω ±{tolerance} %");
+        legend_row(ui, Mark::Area, colors.on_target, &band, "The target and its tolerance");
+    }
+
     /// The timeline, and the plots below it.
     pub(super) fn plots_ui(&mut self, ui: &mut egui::Ui) {
         if let Some(solved) = self.solved() {
@@ -25,7 +120,18 @@ impl PcbImportPage {
                 tolerance: 0.01 * self.tolerance_pct,
                 margins: self.timeline_margins,
             };
-            if let Some(picked) = timeline.show(ui, |_| ()) {
+            let is_other_trace = solved.inputs.nets != self.profile_inputs().nets;
+            let is_outdated = self.is_outdated(solved);
+            let picked = timeline.show(ui, |ui| {
+                if is_other_trace {
+                    ui::tone_chip(ui, Tone::Warn, "Other trace")
+                        .on_hover_text("The nets chosen at the right have no result yet. Click Calculate.");
+                } else if is_outdated {
+                    ui::tone_chip(ui, Tone::Warn, "Outdated")
+                        .on_hover_text("The settings or stackup have changed. Calculate again.");
+                }
+            });
+            if let Some(picked) = picked {
                 self.select(picked);
             }
         }
@@ -47,27 +153,15 @@ impl PcbImportPage {
                     let z_min = zs().fold(f64::INFINITY, f64::min);
                     let z_max = zs().fold(f64::NEG_INFINITY, f64::max);
                     if shown == PlotTab::Impedance {
-                        ui.weak(format!("{z_min:.1} to {z_max:.1} Ω"));
-                        ui.add_space(8.0);
-                    }
-                    // A legend in the plot would cover it. From the right.
-                    let line = |ui: &mut egui::Ui, i: usize, name: &str, help: &str| {
-                        let color = ui::ViewportPalette::of_ui(ui).probe(i);
-                        ui.colored_label(ui::legible(ui, color), name).on_hover_text(help);
-                    };
-                    match shown {
-                        PlotTab::Impedance => {
-                            if !solved.results.plane_gaps.is_empty() {
-                                ui.colored_label(BoardColors::of_ui(ui).plane_gap, "Gap")
-                                    .on_hover_text("With the way of the return current round a gap in the plane");
-                            }
-                            line(ui, 1, "TDR", "What a time-domain reflectometer sees from port 1");
-                            line(ui, 0, "Cross-sections", "The impedance of each cut alone");
-                        }
-                        PlotTab::SParams => {
-                            line(ui, 1, "|S21|", "What gets through from port 1 to port 2");
-                            line(ui, 0, "|S11|", "What is reflected at port 1");
-                        }
+                        let share = solved.results.share_within(0.01 * self.tolerance_pct);
+                        let tone = if share >= 1.0 { Tone::Pass } else { Tone::Warn };
+                        // Rounded down, so that 100 % is all of it
+                        let percent = (share * 100.0 + 1e-6).floor();
+                        ui::tone_label(ui, tone, format!("{percent:.0} % within ±{} %", self.tolerance_pct))
+                            .on_hover_text(format!(
+                                "Share of the trace's length that is near {:.0} Ω, without its vias. It has {z_min:.1} to {z_max:.1} Ω.",
+                                solved.results.target_z0_ohms
+                            ));
                     }
                 }
             },
@@ -80,7 +174,15 @@ impl PcbImportPage {
             return;
         }
         let panel = ui.max_rect().x_range();
-        let (picked, frame) = ui::padded(ui, |ui| self.plot_ui(ui));
+        let (picked, frame) = ui::padded(ui, |ui| {
+            // Beside the plot, as it would cover a low one
+            let mut area = ui.available_rect_before_wrap();
+            let mut legend = area;
+            area.max.x -= LEGEND_WIDTH;
+            legend.min.x = area.max.x + 12.0;
+            ui.scope_builder(UiBuilder::new().max_rect(legend), |ui| self.legend_ui(ui));
+            ui.scope_builder(UiBuilder::new().max_rect(area), |ui| self.plot_ui(ui)).inner
+        });
         if self.plot_tab == PlotTab::Impedance
             && let Some(frame) = frame
         {
@@ -108,30 +210,18 @@ impl PcbImportPage {
         let frame;
         match self.plot_tab {
             PlotTab::Impedance => {
-                // Flat over the stretch that each cross-section stands for, and open at the vias
-                let mut lines: Vec<Vec<[f64; 2]>> = Vec::new();
-                for (s, [from, to]) in res.samples.iter().zip(res.sample_ranges_m()) {
-                    let (from, to, z) = (from * 1e3, to * 1e3, s.primary_z_ohms());
-                    let line = lines.last_mut().filter(|line| {
-                        line.last().is_some_and(|end| (from - end[0]).abs() < 1e-6)
-                    });
-                    match line {
-                        Some(line) => match line.last_mut() {
-                            Some(end) if end[1] == z => end[0] = to,
-                            _ => line.extend([[from, z], [to, z]]),
-                        },
-                        None => lines.push(vec![[from, z], [to, z]]),
-                    }
-                }
+                let colors = BoardColors::of_ui(ui);
+                let steps = steps(&solved.stops, |picked| {
+                    let color = bar_color(&colors, res, picked, 0.01 * self.tolerance_pct);
+                    (color, impedance_of(res, picked))
+                });
                 let target = res.target_z0_ohms;
                 let max_d = res.total_length_m * 1e3;
                 let [low, high] =
                     [-1.0, 1.0].map(|side| target * (1.0 + side * 0.01 * self.tolerance_pct));
                 let [pass, text] = [Tone::Pass.in_ui(ui), ui.visuals().text_color()];
-                let [line_color, tdr_color] =
-                    [0, 1].map(|i| ui::ViewportPalette::of_ui(ui).probe(i));
+                let tdr_color = ui::ViewportPalette::of_ui(ui).probe(0);
 
-                let gap_color = BoardColors::of_ui(ui).plane_gap;
                 let selected_via = self.selected_via;
                 // A zoom isn't kept for a trace of another length
                 let id = format!("pcb_import_impedance:{max_d}");
@@ -150,35 +240,24 @@ impl PcbImportPage {
                             .stroke(Stroke::new(1.0, pass.gamma_multiply(0.5)))
                             .allow_hover(false),
                         );
-                        p.line(
-                            Line::new("TDR", PlotPoints::from(res.tdr_by_distance_mm.clone()))
-                                .color(tdr_color),
-                        );
-                        for line in lines {
+                        for (color, points) in steps {
                             p.line(
-                                Line::new("2D cross-sections", PlotPoints::from(line))
+                                Line::new("Impedance", PlotPoints::from(points))
                                     // Would fill the area between the steps
                                     .allow_band(false)
-                                    .color(line_color)
+                                    .style(LineStyle::Dashed { length: 7.0 })
+                                    .color(color)
                                     .width(2.0),
                             );
                         }
-                        for gap in &res.plane_gaps {
-                            let [from, to] = gap.range_m.map(|m| m * 1e3);
-                            let points = vec![[from, gap.z0_ohms], [to, gap.z0_ohms]];
-                            p.line(
-                                Line::new("With the way round a plane gap", PlotPoints::from(points))
-                                    .color(gap_color)
-                                    .width(2.0),
-                            );
-                        }
-                        for (i, vj) in res.via_jumps.iter().enumerate() {
-                            let is_selected = selected_via == Some(i);
-                            p.vline(
-                                VLine::new("Vias", (vj.distance_m + 0.5 * vj.length_m) * 1e3)
-                                    .color(if is_selected { text } else { text.gamma_multiply(0.6) })
-                                    .style(LineStyle::dashed_loose()),
-                            );
+                        p.line(
+                            Line::new("TDR", PlotPoints::from(res.tdr_by_distance_mm.clone()))
+                                .color(tdr_color)
+                                .width(2.5),
+                        );
+                        if let Some(via) = selected_via.and_then(|i| res.via_jumps.get(i)) {
+                            let middle_m = via.distance_m + 0.5 * via.length_m;
+                            p.vline(VLine::new("Selected via", middle_m * 1e3).color(text));
                         }
                         if selected_via.is_none()
                             && let Some(s) = res.samples.get(self.selected_slice_idx)
@@ -229,5 +308,31 @@ impl PcbImportPage {
             }
         }
         (picked, Some(frame))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CrossSectionConfig, PcbBoard, analyze_trace_single_ended, page::timeline};
+
+    #[test]
+    fn the_impedance_is_one_path_through_the_trace_its_gap_and_its_via() {
+        let board = PcbBoard::demo_4layer_single_ended();
+        let results = analyze_trace_single_ended(&board, "SIG1", &CrossSectionConfig::default()).unwrap();
+        let kind = |picked| match picked {
+            Picked::Slice(i) if results.gap_at(i).is_some() => "gap",
+            Picked::Slice(_) => "trace",
+            _ => "via",
+        };
+        let lines = steps(&timeline::stops(&results), |picked| (kind(picked), impedance_of(&results, picked)));
+        let kinds: Vec<&str> = lines.iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(kinds, ["trace", "gap", "trace", "via", "trace"]);
+        assert!(lines.windows(2).all(|pair| pair[0].1.last() == pair[1].1.first()));
+        assert_eq!(lines[0].1[0][0], 0.0);
+        let end = lines[4].1.last().unwrap();
+        assert!((end[0] - results.total_length_m * 1e3).abs() < 1e-6);
+        assert_eq!(lines[1].1.last().unwrap()[1], results.plane_gaps[0].z0_ohms);
+        assert_eq!(lines[3].1.last().unwrap()[1], results.via_jumps[0].z0_ohms);
     }
 }

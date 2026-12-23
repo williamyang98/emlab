@@ -92,11 +92,12 @@ fn loads_and_profiles_real_kicad_2layer_differential_via_board() {
     let z_max = zs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     eprintln!(
         "Real KiCad 2-layer diff board: len={:.2} mm, slices={}, 2D Z_diff={:.1}..{:.1} ohm, \
-         via core Z={:.1} ohm (pitch={:.2} mm, antipad={:.2} mm, ret_vias={})",
+         via Z={:.1} ohm, of its barrel {:.1} ohm (pitch={:.2} mm, antipad={:.2} mm, ret_vias={})",
         res.total_length_m * 1e3,
         res.samples.len(),
         z_min,
         z_max,
+        res.via_jumps[0].z0_ohms,
         res.via_jumps[0].core_z_ohms,
         res.via_jumps[0].via_pitch_m.unwrap() * 1e3,
         res.via_jumps[0].antipad_radius_m * 1e3,
@@ -104,6 +105,9 @@ fn loads_and_profiles_real_kicad_2layer_differential_via_board() {
     );
     assert!(z_min > 50.0 && z_max < 200.0, "unexpected Z_diff range {z_min:.1}..{z_max:.1}");
     assert!(!res.tdr_by_distance_mm.is_empty());
+    // Its pads make up for much of what its barrel is too high
+    let via = &res.via_jumps[0];
+    assert!(via.z0_ohms < 0.9 * via.core_z_ohms && via.z0_ohms > 80.0, "{} ohm", via.z0_ohms);
 }
 
 #[test]

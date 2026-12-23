@@ -166,8 +166,6 @@ pub struct PcbImportPage {
     selected_slice_idx: usize,
     /// A via that is selected instead of the cross-section.
     selected_via: Option<usize>,
-    /// Scrolls the list to what was selected on the board or in a plot.
-    reveal_selection: bool,
     /// One of the parts of that via.
     selected_part: Option<usize>,
     cut_fields: CutFields,
@@ -269,7 +267,6 @@ impl PcbImportPage {
             profile_error: None,
             selected_slice_idx: 0,
             selected_via: None,
-            reveal_selection: false,
             selected_part: None,
             cut_fields: CutFields::default(),
             via_view: 0,

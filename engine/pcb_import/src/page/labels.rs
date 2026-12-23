@@ -106,13 +106,10 @@ impl PcbImportPage {
         let res = &solved.results;
         let (target, tolerance) = (res.target_z0_ohms, 0.01 * self.tolerance_pct);
         let away = |z: f64| (z - target).abs();
-        let is_trace = |part: &SectionPart| matches!(part, SectionPart::Trace(_));
-        // A via's impedance is that of its barrel alone, which can't be compared with the target
         let worst = solved
             .sections
             .iter()
             .enumerate()
-            .filter(|(_, s)| is_trace(&s.part))
             .max_by(|a, b| away(a.1.worst_ohms(target)).total_cmp(&away(b.1.worst_ohms(target))))
             .map(|(i, _)| i);
 
@@ -168,7 +165,7 @@ impl PcbImportPage {
             let text = painter.layout_no_wrap(format!("{z:.1} Ω"), FontId::proportional(11.0), color);
             let is_worst = worst == Some(i);
             // Then what is off target, before what is long
-            let is_off = is_trace(&section.part) && away(z) > tolerance * target;
+            let is_off = away(z) > tolerance * target;
             let rank = f64::from(u8::from(is_selected)) * 4.0
                 + f64::from(u8::from(is_worst)) * 2.0
                 + f64::from(u8::from(is_off))

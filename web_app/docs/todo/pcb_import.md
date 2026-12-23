@@ -69,9 +69,6 @@ These need only the stackup and what is imported already.
 - **Pairs that aren't side by side.** A pair whose nets change layers at different places is refused, and one with an
   uneven number of vias too. Where: `TraceAnalysis::differential`. Done when the stretches that are side by side are
   solved as a pair, and the rest as two single traces.
-- **Impedance of a via.** The list shows its barrel's impedance alone. The KiCad test board's via says 141 Ω, while the
-  TDR curve stays between 100 and 104 Ω. Where: `ViaJumpResult::core_z_ohms`. Done when the list shows a
-  number that can be compared with the target.
 - **One pour clearance for all layers.** The via model has a single `CoplanarPour`, so it gets the mean of the clearances
   on the layers that the via is drilled through, and the trace gap of the entry side. Where: `pour_radius` and
   `trace_pour_gap` in `profile.rs`. Done when a via whose layers have different clearances gets each of them.

@@ -1,16 +1,15 @@
-//! The Impedance tab: what to calculate, and the sections of the trace that was calculated.
+//! The Impedance tab: what to calculate, and the columns around the board.
 
 use std::sync::Arc;
 
-use egui::Sense;
-use visualiser_ui::ui::{self, CalculateAction, Tone, icons};
+use visualiser_ui::ui::{self, CalculateAction, Tone};
 
 use super::{
-    BOARD_MIN_WIDTH, InspectorLeftTab, PcbImportPage, count, draw::BoardColors, field_view::view_of, overlay::GapShape,
+    BOARD_MIN_WIDTH, InspectorLeftTab, PcbImportPage, field_view::view_of, overlay::GapShape,
     timeline::{self, Stop},
 };
 use crate::{
-    CrossSectionConfig, PcbBoard, SectionPart, SignalNets, TraceAnalysis,
+    CrossSectionConfig, PcbBoard, SignalNets, TraceAnalysis,
     TraceProfileResults, TraceSection, reference::is_ground_name,
 };
 
@@ -180,7 +179,6 @@ impl PcbImportPage {
     pub(super) fn select_via(&mut self, via: Option<usize>) {
         self.selected_via = via;
         self.selected_part = None;
-        self.reveal_selection = true;
     }
 
     pub(super) fn select_slice(&mut self, index: usize) {
@@ -212,14 +210,14 @@ impl PcbImportPage {
         });
     }
 
-    /// The trace to calculate, what was found, and the details of what is selected.
+    /// The trace to calculate, the details of what is selected, and what to know about the result.
     fn results_column_ui(&mut self, ui: &mut egui::Ui) {
-        self.details_ui(ui);
         ui::panel_stack(ui, "pcb_impedance:results_scroll", |ui| {
             self.trace_controls_ui(ui);
             self.incomplete_board_ui(ui);
             self.results_list_ui(ui);
-            self.profile_ui(ui);
+            self.details_ui(ui);
+            self.warnings_ui(ui);
         });
     }
 
@@ -372,120 +370,6 @@ impl PcbImportPage {
                     .response
             },
         );
-    }
-
-    /// What was found along the trace, from port 1 to port 2.
-    fn profile_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(solved) = self.solved() else {
-            return;
-        };
-        let is_outdated = self.is_outdated(solved);
-        let is_other_trace = solved.inputs.nets != self.profile_inputs().nets;
-        let (res, tolerance) = (&solved.results, 0.01 * self.tolerance_pct);
-        let target = res.target_z0_ohms;
-        let colors = BoardColors::of_ui(ui);
-        let layer_name = |row: usize| solved.layer_name(row);
-        let mut picked = None;
-
-        ui::title_bar(ui, "Along the Trace", |ui| {
-            if is_other_trace {
-                ui::tone_chip(ui, Tone::Warn, "Other trace")
-                    .on_hover_text("The nets chosen above have no result yet. Click Calculate.");
-            } else if is_outdated {
-                ui::tone_chip(ui, Tone::Warn, "Outdated")
-                    .on_hover_text("The settings or stackup have changed. Calculate again.");
-            }
-        });
-        ui::panel_body(ui, |ui| {
-            ui.label(format!(
-                "{} · {:.2} mm · {}",
-                res.net_names.join(" / "),
-                res.total_length_m * 1e3,
-                count(res.via_jumps.len(), "via")
-            ));
-            let share = res.share_within(tolerance);
-            let tone = if share >= 1.0 { Tone::Pass } else { Tone::Warn };
-            // Rounded down, so that 100 % is all of it
-            let percent = (share * 100.0 + 1e-6).floor();
-            let summary = format!("{percent:.0} % within ±{} % of {target:.0} Ω", self.tolerance_pct);
-            ui::tone_label(ui, tone, summary)
-                .on_hover_text("Share of the trace's length, without its vias");
-            ui.add_space(4.0);
-
-            ui.spacing_mut().item_spacing.y = 4.0;
-            for section in &solved.sections {
-                let z = section.worst_ohms(target);
-                let (is_selected, what, to_pick) = match &section.part {
-                    SectionPart::Trace(range) => {
-                        let (from, to) = (section.start_m * 1e3, section.end_m() * 1e3);
-                        let layer = layer_name(res.samples[range.start].layer);
-                        let is_selected =
-                            self.selected_via.is_none() && range.contains(&self.selected_slice_idx);
-                        let middle = Picked::Slice((range.start + range.end) / 2);
-                        let what = match section.gap {
-                            Some(gap) => {
-                                format!("{from:.2} – {to:.2} mm  Gap in {}", layer_name(res.plane_gaps[gap].layer))
-                            }
-                            None => format!("{from:.2} – {to:.2} mm  {layer}"),
-                        };
-                        (is_selected, what, middle)
-                    }
-                    SectionPart::Via(i) => {
-                        let via = &res.via_jumps[*i];
-                        let [entry, exit] = [via.entry_layer, via.exit_layer].map(layer_name);
-                        let what = format!("Via  {entry} → {exit}");
-                        (self.selected_via == Some(*i), what, Picked::Via(*i))
-                    }
-                };
-                let row = ui::list_row(ui, is_selected).show(ui, |ui| {
-                    egui::Sides::new().shrink_left().truncate().show(
-                        ui,
-                        |ui| ui.label(what),
-                        |ui| {
-                            let color = colors.impedance(z, target, tolerance);
-                            ui.label(egui::RichText::new(format!("{z:.1} Ω")).color(color).strong())
-                        },
-                    );
-                });
-                if is_selected {
-                    if self.reveal_selection {
-                        row.response.scroll_to_me(None);
-                    }
-                    continue;
-                }
-                let row = row.response.interact(Sense::click());
-                if row.on_hover_text(range_text(section)).clicked() {
-                    picked = Some(to_pick);
-                }
-            }
-
-            if !res.caveats.is_empty() {
-                ui.add_space(6.0);
-            }
-            for caveat in &res.caveats {
-                ui.horizontal_wrapped(|ui| {
-                    ui::tone_label(ui, Tone::Warn, icons::ICON_WARNING.codepoint);
-                    ui.weak(caveat);
-                });
-            }
-        });
-        self.reveal_selection = false;
-        if let Some(picked) = picked {
-            self.select(picked);
-        }
-    }
-
-}
-
-/// What the impedance of a row in the list is.
-fn range_text(section: &TraceSection) -> String {
-    let (low, high) = (section.z_min_ohms, section.z_max_ohms);
-    if matches!(section.part, SectionPart::Via(_)) {
-        "The impedance of its barrel, without the capacitance of its pads".to_owned()
-    } else if high - low >= 0.1 {
-        format!("{low:.1} to {high:.1} Ω. The number is the one furthest from the target.")
-    } else {
-        "The impedance of its cross-sections".to_owned()
     }
 }
 

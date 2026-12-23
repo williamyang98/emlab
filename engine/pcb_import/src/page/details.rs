@@ -2,55 +2,70 @@
 //!
 //! @design(trace_impedance)
 
-use visualiser_ui::ui;
+use visualiser_ui::ui::{self, Tone, icons};
 
 use super::{PageSubTab, PcbImportPage, impedance::Picked};
 use crate::{PlaneGapResult, SliceResult, ViaJumpResult, ViaPart, ViaPartKind};
 
-/// So that what is above it doesn't move with every step along the trace.
+/// So that what is below it doesn't move with every step along the trace.
 const MIN_HEIGHT: f32 = 150.0;
 
 impl PcbImportPage {
-    /// At the bottom of its column. Shows nothing without a result.
+    /// Shows nothing without a result.
     pub(super) fn details_ui(&mut self, ui: &mut egui::Ui) {
         let Some(solved) = self.solved() else {
             return;
         };
         let results = &solved.results;
         let mut is_field_wanted = false;
-        ui::pinned_panel(ui, "pcb_impedance:details", |ui| {
-            let selected = self.selected();
-            let title = match selected {
-                Picked::Slice(_) => "Cross-Section",
-                Picked::Via(_) => "Via",
-                Picked::ViaPart(..) => "Part of a Via",
-            };
-            ui::title_bar(ui, title, |ui| {
-                let button = ui.button("Show field");
-                is_field_wanted = button.on_hover_text("Shows its fields in 2D Cross-Section").clicked();
-            });
-            ui::panel_body(ui, |ui| {
-                ui.set_min_height(MIN_HEIGHT);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                match selected {
-                    Picked::Slice(i) => {
-                        let sample = &results.samples[i];
-                        let gap = results.gap_at(i).map(|gap| &results.plane_gaps[gap]);
-                        let gap = gap.map(|gap| (gap, solved.layer_name(gap.layer)));
-                        cut_details_ui(ui, sample, solved.layer_name(sample.layer), gap);
-                    }
-                    Picked::Via(i) => via_details_ui(ui, &results.via_jumps[i]),
-                    Picked::ViaPart(via, i) => {
-                        let via = &results.via_jumps[via];
-                        let part = &via.parts[i];
-                        part_details_ui(ui, via, part, solved.layer_name(part.layer));
-                    }
+        let selected = self.selected();
+        let title = match selected {
+            Picked::Slice(_) => "Cross-Section",
+            Picked::Via(_) => "Via",
+            Picked::ViaPart(..) => "Part of a Via",
+        };
+        ui::title_bar(ui, title, |ui| {
+            let button = ui.button("Show field");
+            is_field_wanted = button.on_hover_text("Shows its fields in 2D Cross-Section").clicked();
+        });
+        ui::panel_body(ui, |ui| {
+            ui.set_min_height(MIN_HEIGHT);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            match selected {
+                Picked::Slice(i) => {
+                    let sample = &results.samples[i];
+                    let gap = results.gap_at(i).map(|gap| &results.plane_gaps[gap]);
+                    let gap = gap.map(|gap| (gap, solved.layer_name(gap.layer)));
+                    cut_details_ui(ui, sample, solved.layer_name(sample.layer), gap);
                 }
-            });
+                Picked::Via(i) => via_details_ui(ui, &results.via_jumps[i]),
+                Picked::ViaPart(via, i) => {
+                    let via = &results.via_jumps[via];
+                    let part = &via.parts[i];
+                    part_details_ui(ui, via, part, solved.layer_name(part.layer));
+                }
+            }
         });
         if is_field_wanted {
             self.sub_tab = PageSubTab::Slice2d;
         }
+    }
+}
+
+impl PcbImportPage {
+    /// What the analysis had to assume or leave out.
+    pub(super) fn warnings_ui(&self, ui: &mut egui::Ui) {
+        let Some(solved) = self.solved().filter(|solved| !solved.results.caveats.is_empty()) else {
+            return;
+        };
+        ui::panel(ui, "Warnings", |ui| {
+            for caveat in &solved.results.caveats {
+                ui.horizontal_wrapped(|ui| {
+                    ui::tone_label(ui, Tone::Warn, icons::ICON_WARNING.codepoint);
+                    ui.weak(caveat);
+                });
+            }
+        });
     }
 }
 
@@ -83,7 +98,8 @@ fn cut_details_ui(ui: &mut egui::Ui, s: &SliceResult, layer: &str, gap: Option<(
 
 fn via_details_ui(ui: &mut egui::Ui, via: &ViaJumpResult) {
     detail_row(ui, "At", format!("{:.2} mm", via.distance_m * 1e3));
-    detail_row(ui, "Impedance of its barrel", format!("{:.1} Ω", via.core_z_ohms));
+    detail_row(ui, "Impedance", format!("{:.1} Ω", via.z0_ohms));
+    detail_row(ui, "Of its barrel alone", format!("{:.1} Ω", via.core_z_ohms));
     detail_row(ui, "Drill", format!("Ø {:.2} mm", via.drill_diameter_m * 1e3));
     detail_row(ui, "Pad", format!("Ø {:.2} mm", via.pad_diameter_m * 1e3));
     detail_row(ui, "Antipad", format!("Ø {:.2} mm", via.antipad_radius_m * 2e3));

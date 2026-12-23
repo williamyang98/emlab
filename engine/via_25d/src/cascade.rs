@@ -315,6 +315,15 @@ impl ViaNetworkModel {
         m
     }
 
+    /// Series inductance and shunt capacitance of the via transition itself (henries and farads), with everything
+    /// that [`Self::via_only_abcd`] has. A via is short, so `sqrt(L / C)` is about the impedance that a signal
+    /// sees in it.
+    pub fn inductance_and_capacitance(&self) -> [f64; 2] {
+        const LOW_HZ: f64 = 1.0e7;
+        let m = self.via_only_abcd(LOW_HZ);
+        [m.b, m.c].map(|value| value.im / (2.0 * PI * LOW_HZ))
+    }
+
     /// Evaluates the full 2-port ABCD matrix from Port 1 to Port 2 at `freq_hz`.
     pub fn abcd(&self, freq_hz: f64) -> Abcd {
         let m = Abcd::tline(

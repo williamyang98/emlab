@@ -226,11 +226,11 @@ The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
 - **Results along a path get a timeline**: a title bar with the place, its value and buttons to step, and a bar below
   it that can be clicked and dragged. It goes above the plot over the same path, and lines up with its axis. It is
   docked, because a floating bar would cover the viewport (`timeline.rs` in `engine/pcb_import/src/page`).
-- **The details of what is selected go in one `ui::pinned_panel`** at the bottom of the column. They stay in view
-  while the list above scrolls to what was selected somewhere else, such as on the board or the timeline.
+- **The details of what is selected go in one panel**, whose height doesn't change with every step. Below a list it
+  is a `ui::pinned_panel`, so that it stays in view while the list scrolls. Don't list what a timeline shows already.
 - **Plots go below what they are about**, in a `ui::Split::bottom` under the viewport with `ui::page_tabs_sides` on
   top, so that a click in a plot shows its place in the viewport. Don't also put small copies in a column. A legend in a
-  low plot covers it: put the names in the colours of the lines at the right of the tabs.
+  low plot covers it: give it a column at the right of the plot, with a sample of each line.
 - **An action that applies several panels** goes in a `ui::pinned_panel` below them, so that it is in view
   whichever was changed.
 
