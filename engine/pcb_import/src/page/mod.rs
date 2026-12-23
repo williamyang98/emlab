@@ -1,0 +1,376 @@
+//! Interactive `PCB Import` workbench page (`PcbImportPage`):
+//! - **Board Inspector** (primary): standalone fabrication-file visualiser for verifying imported
+//!   copper layers (filled concave pours, traces, arcs, pads, cutouts), drills/vias, board outline,
+//!   netlist connectivity, and dielectric stackup.
+//! - **Impedance (2D/2.5D)** & **2D Cross-Section**: optional fast CPU solver tabs attached to the
+//!   imported [`PcbBoard`].
+
+mod canvas;
+mod draw;
+mod fdtd;
+mod impedance;
+mod inspector;
+mod layers;
+mod load;
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use electrostatic_2d_ui::Viewport2d;
+use visualiser_ui::{
+    geometry_inspector::GeometryInspector, profiler_panel::SharedProfiler,
+    scene_viewport::SceneViewport, ui::{self, Tone, ViewBar, ViewTab},
+};
+
+use crate::{
+    CopperShape, CrossSectionConfig, FeatureRole, PcbBoard, Polarity,
+    SolvedSliceInspector, preview3d::{self, BoardPreview3d, CachedPolygon},
+    triangulate::triangulate_ring,
+};
+use canvas::HoveredItem;
+use impedance::{PlotTab, RunningProfile, SolvedProfile, TraceMode};
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{BadFiles, load_gerber_dir};
+
+const BOARD_MIN_WIDTH: f32 = 420.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageSubTab {
+    Inspector,
+    Fdtd3d,
+    Impedance,
+    Slice2d,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InspectorLeftTab {
+    Layers,
+    Netlist,
+    Stackup,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ViewMode {
+    View2d,
+    View3d,
+}
+
+/// Netlist summary row computed once on board load.
+#[derive(Clone, Debug, Default)]
+struct NetStats {
+    traces: usize,
+    pads: usize,
+    pours: usize,
+    vias: usize,
+}
+
+/// Interactive PCB Board Inspector & Trace Impedance page hosted by `WorkbenchApp`.
+pub struct PcbImportPage {
+    board: PcbBoard,
+    /// Per-layer, per-feature cached polygon triangulation (`Some` for `CopperShape::Polygon`).
+    poly_cache: Vec<Vec<Option<CachedPolygon>>>,
+    /// Per-net counts computed once on board load.
+    net_stats: BTreeMap<String, NetStats>,
+
+    sub_tab: PageSubTab,
+    left_tab: InspectorLeftTab,
+    plot_tab: PlotTab,
+    view_mode: ViewMode,
+    preview3d: BoardPreview3d,
+
+    // Visibility & view toggles
+    layer_visible: Vec<bool>,
+    show_pth_drills: bool,
+    show_npth_drills: bool,
+    show_outline: bool,
+    show_pad_labels: bool,
+    fill_pours: bool,
+    flip_bottom: bool,
+
+    // Interactive inspector selection
+    highlighted_net: Option<String>,
+    net_filter: String,
+    hovered_item: Option<HoveredItem>,
+    selected_item: Option<HoveredItem>,
+    cursor_board_m: Option<[f64; 2]>,
+
+    // 2D point-to-point ruler tool
+    measure_mode: bool,
+    measure_start: Option<[f64; 2]>,
+    measure_end: Option<[f64; 2]>,
+
+    // 2D Crop -> 3D FDTD state
+    crop_mode: bool,
+    crop_drag_start: Option<[f64; 2]>,
+    crop_rect_m: Option<([f64; 2], [f64; 2])>,
+    fdtd_copper_as_sheets: bool,
+    fdtd_include_dielectrics: bool,
+    fdtd_include_solder_mask: bool,
+    fdtd_f_max_ghz: f64,
+    fdtd_min_cell_mm: f64,
+    fdtd_max_ratio: f64,
+    fdtd_padding_mm: f64,
+    fdtd_pml: usize,
+    fdtd_viewport: SceneViewport,
+    fdtd_inspector: GeometryInspector,
+    fdtd_viewport_inited: bool,
+    fdtd_summary: Option<String>,
+    fdtd_error: Option<String>,
+    pending_send_to_fdtd: bool,
+
+    // Board loading state
+    #[cfg(not(target_arch = "wasm32"))]
+    folder_path: String,
+    pending_async_load: Arc<Mutex<Option<Result<PcbBoard, String>>>>,
+    status_msg: Option<(String, Tone)>,
+
+    // Stackup editor state
+    selected_stackup_layer: Option<usize>,
+
+    // Solver controls (Impedance tab)
+    mode: TraceMode,
+    net_primary: String,
+    net_secondary: String,
+    config: CrossSectionConfig,
+    target_z0_ohms: f64,
+    /// How far from the target an impedance may be, in percent.
+    tolerance_pct: f64,
+    running: Option<RunningProfile>,
+    solved: Option<SolvedProfile>,
+    /// Why the last profile couldn't be calculated.
+    profile_error: Option<String>,
+    selected_slice_idx: usize,
+    inspected_slice: Option<(usize, SolvedSliceInspector)>,
+    viewport: Viewport2d,
+
+    // 2D board pan/zoom state (board coords in metres)
+    view_center: [f64; 2],
+    view_scale: f64,
+    needs_fit: bool,
+
+    profiler: SharedProfiler,
+}
+
+impl PcbImportPage {
+    pub fn new(render_state: &egui_wgpu::RenderState) -> Self {
+        preview3d::install(render_state);
+        // On native, prefer loading the real KiCad 2L fixture if present; else built-in demo.
+        #[cfg(not(target_arch = "wasm32"))]
+        let initial = {
+            let fixture = std::path::PathBuf::from(
+                "engine/pcb_import/tests/fixtures/via_2_layer_differential/output",
+            );
+            if fixture.is_dir() {
+                load_gerber_dir(&fixture, None, BadFiles::Reject).unwrap_or_else(|_| PcbBoard::demo_4layer_differential())
+            } else {
+                PcbBoard::demo_4layer_differential()
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
+        let initial = PcbBoard::demo_4layer_differential();
+
+        let mut page = Self {
+            layer_visible: Vec::new(),
+            poly_cache: Vec::new(),
+            net_stats: BTreeMap::new(),
+            board: initial.clone(),
+            sub_tab: PageSubTab::Inspector,
+            left_tab: InspectorLeftTab::Layers,
+            plot_tab: PlotTab::Impedance,
+            view_mode: ViewMode::View2d,
+            preview3d: BoardPreview3d::new(),
+            show_pth_drills: true,
+            show_npth_drills: true,
+            show_outline: true,
+            show_pad_labels: true,
+            fill_pours: true,
+            flip_bottom: false,
+            highlighted_net: None,
+            net_filter: String::new(),
+            hovered_item: None,
+            selected_item: None,
+            cursor_board_m: None,
+            measure_mode: false,
+            measure_start: None,
+            measure_end: None,
+            crop_mode: false,
+            crop_drag_start: None,
+            crop_rect_m: None,
+            fdtd_copper_as_sheets: true,
+            fdtd_include_dielectrics: true,
+            fdtd_include_solder_mask: false,
+            fdtd_f_max_ghz: 10.0,
+            fdtd_min_cell_mm: 0.15,
+            fdtd_max_ratio: 1.5,
+            fdtd_padding_mm: 0.5,
+            fdtd_pml: 4,
+            fdtd_viewport: SceneViewport::new(render_state.device.clone()),
+            fdtd_inspector: GeometryInspector::default(),
+            fdtd_viewport_inited: false,
+            fdtd_summary: None,
+            fdtd_error: None,
+            pending_send_to_fdtd: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            folder_path: String::from(
+                "engine/pcb_import/tests/fixtures/via_2_layer_differential/output",
+            ),
+            pending_async_load: Arc::new(Mutex::new(None)),
+            status_msg: None,
+            selected_stackup_layer: None,
+            mode: TraceMode::Differential,
+            net_primary: String::new(),
+            net_secondary: String::new(),
+            config: CrossSectionConfig::default(),
+            target_z0_ohms: 100.0,
+            tolerance_pct: 10.0,
+            running: None,
+            solved: None,
+            profile_error: None,
+            selected_slice_idx: 0,
+            inspected_slice: None,
+            viewport: Viewport2d::default(),
+            view_center: [0.0, 0.0],
+            view_scale: 40_000.0,
+            needs_fit: true,
+            profiler: SharedProfiler::default(),
+        };
+        page.set_board(initial, "startup");
+        page
+    }
+
+    pub fn set_profiler(&mut self, profiler: SharedProfiler) {
+        self.profiler = profiler;
+    }
+
+    fn set_board(&mut self, board: PcbBoard, source_label: &str) {
+        self.layer_visible = vec![true; board.layers.len()];
+        self.poly_cache = build_poly_cache(&board);
+        self.net_stats = build_net_stats(&board);
+        let n_problems = board.import_problems.len();
+        self.status_msg = Some((
+            format!(
+                "Loaded '{}' ({} layers, {} drills, {} nets) from {source_label}{}",
+                board.name,
+                board.layers.len(),
+                board.drills.len(),
+                self.net_stats.len(),
+                match n_problems {
+                    0 => String::new(),
+                    n => format!(", with {}", count(n, "problem")),
+                }
+            ),
+            if n_problems == 0 { Tone::Pass } else { Tone::Warn },
+        ));
+        self.board = board;
+        self.highlighted_net = None;
+        self.hovered_item = None;
+        self.selected_item = None;
+        self.measure_start = None;
+        self.measure_end = None;
+        self.crop_drag_start = None;
+        self.crop_rect_m = self.board.bounds_m();
+        self.fdtd_summary = None;
+        self.fdtd_error = None;
+        self.running = None;
+        self.solved = None;
+        self.profile_error = None;
+        self.inspected_slice = None;
+        self.selected_slice_idx = 0;
+        self.selected_stackup_layer = None;
+        self.needs_fit = true;
+        self.preview3d.invalidate();
+        self.auto_select_nets();
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
+        self.handle_dropped_files(ui.ctx());
+        self.poll_async_load(ui.ctx());
+        self.poll_analysis(ui.ctx());
+
+        if self.pending_send_to_fdtd {
+            self.pending_send_to_fdtd = false;
+            self.sub_tab = PageSubTab::Fdtd3d;
+            self.build_and_mesh_fdtd(render_state);
+        }
+
+        let tabs = [
+            ViewTab::new(PageSubTab::Inspector, "Board Inspector"),
+            ViewTab::new(PageSubTab::Fdtd3d, "3D FDTD"),
+            ViewTab::new(PageSubTab::Impedance, "Impedance (2D/2.5D)"),
+            ViewTab::new(PageSubTab::Slice2d, "2D Cross-Section"),
+        ];
+        let picked = ViewBar::new("pcb_import:view_bar", &tabs)
+            .pcb_palette(true)
+            .show(ui, self.sub_tab, &self.profiler, |_, _| ());
+        self.sub_tab = picked.unwrap_or(self.sub_tab);
+
+        if self.profiler.showing() {
+            egui::CentralPanel::default().show(ui, |ui| self.profiler.ui(ui));
+            return;
+        }
+
+        ui::main_area(ui, |ui| {
+            match self.sub_tab {
+                PageSubTab::Inspector => self.standalone_inspector_ui(ui),
+                PageSubTab::Fdtd3d => self.fdtd3d_tab_ui(ui, render_state),
+                PageSubTab::Impedance => self.impedance_tab_ui(ui),
+                PageSubTab::Slice2d => self.slice_inspector_ui(ui),
+            }
+        });
+    }
+}
+
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+fn build_poly_cache(board: &PcbBoard) -> Vec<Vec<Option<CachedPolygon>>> {
+    board
+        .layers
+        .iter()
+        .map(|layer| {
+            layer
+                .features
+                .iter()
+                .map(|f| match &f.shape {
+                    CopperShape::Polygon { outer, .. } => {
+                        let (verts, tris) = triangulate_ring(outer);
+                        Some(CachedPolygon { verts, tris })
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn build_net_stats(board: &PcbBoard) -> BTreeMap<String, NetStats> {
+    let mut map: BTreeMap<String, NetStats> = BTreeMap::new();
+    for layer in &board.layers {
+        for f in &layer.features {
+            if f.polarity != Polarity::Dark {
+                continue;
+            }
+            let Some(net) = &f.net else { continue };
+            if net.is_empty() {
+                continue;
+            }
+            let entry = map.entry(net.clone()).or_default();
+            match f.role {
+                FeatureRole::Trace => entry.traces += 1,
+                FeatureRole::Pad => entry.pads += 1,
+                FeatureRole::Pour => entry.pours += 1,
+                FeatureRole::Unknown => {}
+            }
+        }
+    }
+    for d in &board.drills {
+        if let Some(net) = &d.net
+            && !net.is_empty()
+        {
+            map.entry(net.clone()).or_default().vias += 1;
+        }
+    }
+    map
+}

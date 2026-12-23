@@ -1,0 +1,271 @@
+//! The 3D FDTD tab: a crop of the board as a scene for the 3D solver.
+
+use std::sync::Arc;
+
+use ec_fdtd_3d::Mesher;
+use gpu_common::{GpuContext, PollMode};
+use visualiser_ui::{
+    geometry_inspector::{GeometryViews, SceneGeometry}, layers::SceneLayer, ui::{self, Tone},
+};
+
+use super::{PageSubTab, PcbImportPage, ViewMode};
+use crate::{BoardCrop3d, build_fdtd_scene};
+
+/// What the 3D view and a board view need to be usable.
+const FDTD_VIEW_MIN_WIDTH: f32 = 300.0;
+
+impl PcbImportPage {
+    pub(super) fn build_and_mesh_fdtd(&mut self, render_state: Option<&egui_wgpu::RenderState>) {
+        let Some((lo, hi)) = self.crop_rect_m.or_else(|| self.board.bounds_m()) else {
+            self.fdtd_error = Some("No board geometry available to crop.".to_owned());
+            return;
+        };
+        let crop = BoardCrop3d {
+            x_range_m: (lo[0], hi[0]),
+            y_range_m: (lo[1], hi[1]),
+            copper_as_sheets: self.fdtd_copper_as_sheets,
+            include_dielectrics: self.fdtd_include_dielectrics,
+            include_solder_mask: self.fdtd_include_solder_mask,
+            ports: Vec::new(),
+        };
+        let built = match build_fdtd_scene(&self.board, &crop) {
+            Ok(b) => b,
+            Err(e) => {
+                self.fdtd_error = Some(e.to_string());
+                return;
+            }
+        };
+        let (discrete, report) = match Mesher::new(self.fdtd_f_max_ghz * 1e9)
+            .cells_per_wavelength(10.0)
+            .min_cell(self.fdtd_min_cell_mm * 1e-3)
+            .max_ratio(self.fdtd_max_ratio)
+            .padding(self.fdtd_padding_mm * 1e-3)
+            .pml(self.fdtd_pml)
+            .mesh(&built.scene)
+        {
+            Ok(m) => m,
+            Err(e) => {
+                self.fdtd_error = Some(e.to_string());
+                return;
+            }
+        };
+
+        let dim = discrete.epsilon_r.dim();
+        let summary = format!(
+            "Crop {:.2} × {:.2} mm · Grid {}×{}×{} ({} cells) · {} PEC sheets · {} solid PEC blocks · {} vias",
+            built.size_m[0] * 1e3,
+            built.size_m[1] * 1e3,
+            dim.0,
+            dim.1,
+            dim.2,
+            dim.0 * dim.1 * dim.2,
+            discrete.pec_sheets.len(),
+            discrete.lumped_elements.len(),
+            built.via_count,
+        );
+
+        let Some(rs) = render_state else {
+            self.fdtd_summary = Some(summary);
+            self.fdtd_error = Some("WebGPU render state unavailable for 3D FDTD viewport.".to_owned());
+            return;
+        };
+
+        let ctx = GpuContext::from_device_queue(rs.device.clone(), rs.queue.clone(), PollMode::Manual);
+        let stream = ctx.stream(Some("pcb_import_fdtd_bake"));
+        let sim = match discrete.bake_simulation(stream) {
+            Ok(s) => s,
+            Err(e) => {
+                self.fdtd_error = Some(e.to_string());
+                return;
+            }
+        };
+
+        self.fdtd_viewport.set_field_data(sim.field_data());
+        let geom = Arc::new(SceneGeometry {
+            scene: built.scene,
+            discrete,
+            report,
+        });
+        self.fdtd_inspector.set_geometry(Some(geom.clone()));
+        {
+            let mut composer = self.fdtd_viewport.composer();
+            composer.set_geometry(Some((&geom.scene, &geom.discrete, &geom.report)));
+            // Show the exact meshed Yee grid by default so copper pours, traces, and vias are
+            // immediately inspectable in 3D.
+            for layer in &mut composer.layers {
+                let show = matches!(layer, SceneLayer::Mesh(_) | SceneLayer::Gizmos(_));
+                layer.set_visible(show);
+            }
+            self.fdtd_inspector.sync_composer(&mut composer);
+        }
+        {
+            let mut r = rs.renderer.write();
+            if !self.fdtd_viewport_inited {
+                self.fdtd_viewport.on_egui_init(&mut r, rs.target_format);
+                self.fdtd_viewport_inited = true;
+            } else {
+                self.fdtd_viewport.sync_renderer(&mut r);
+            }
+        }
+        self.fdtd_summary = Some(summary);
+        self.fdtd_error = None;
+    }
+
+    pub(super) fn fdtd3d_tab_ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
+        let is_meshed = self.fdtd_summary.is_some();
+        let inspector_width = if is_meshed { 260.0 } else { 0.0 };
+        ui::Split::left("pcb_fdtd3d:setup")
+            .min_size(260.0)
+            .leave(FDTD_VIEW_MIN_WIDTH + inspector_width)
+            .show(ui, |ui| {
+                ui::panel_stack(ui, "pcb_fdtd3d:setup_scroll", |ui| {
+                    self.fdtd_setup_ui(ui, render_state);
+                    self.incomplete_board_ui(ui);
+                    if is_meshed {
+                        ui::title_bar(ui, "Layers", |_| ());
+                        self.fdtd_viewport.layers_ui(ui);
+                    }
+                });
+            });
+        if is_meshed {
+            ui::Split::right("pcb_fdtd3d:inspector")
+                .min_size(inspector_width)
+                .leave(FDTD_VIEW_MIN_WIDTH)
+                .show(ui, |ui| {
+                    ui::panel_stack(ui, "pcb_fdtd3d:inspector_scroll", |ui| {
+                        ui::title_bar(ui, "Mesh", |_| ());
+                        self.fdtd_inspector.ui(ui, &mut self.fdtd_viewport.composer());
+                    });
+                });
+        }
+        ui::main_area(ui, |ui| {
+            if !is_meshed {
+                ui.centered_and_justified(|ui| {
+                    ui.weak(
+                        "Set the crop at the left, or with \"Crop 3D\" in the Board Inspector. Then \
+                         click \"Build & Mesh\".",
+                    );
+                });
+            } else if let Some(canvas) = self.fdtd_viewport.render(ui) {
+                let views = {
+                    let mut c = self.fdtd_viewport.composer();
+                    self.fdtd_inspector.sync_composer(&mut c);
+                    let analytical = c
+                        .layers
+                        .iter()
+                        .any(|l| matches!(l, SceneLayer::Geometry(g) if g.visible));
+                    let mesh = c
+                        .layers
+                        .iter()
+                        .any(|l| matches!(l, SceneLayer::Mesh(m) if m.visible));
+                    GeometryViews {
+                        analytical,
+                        mesh,
+                        frame_origin: c.frame.origin().into(),
+                    }
+                };
+                self.fdtd_inspector.on_canvas(ui, &canvas, views);
+            }
+        });
+    }
+
+    /// The part of the board to simulate, and how to mesh it.
+    fn fdtd_setup_ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
+        ui::panel(ui, "Crop", |ui| {
+            if let Some((lo, hi)) = &mut self.crop_rect_m {
+                let mut x0_mm = lo[0] * 1e3;
+                let mut x1_mm = hi[0] * 1e3;
+                let mut y0_mm = lo[1] * 1e3;
+                let mut y1_mm = hi[1] * 1e3;
+                egui::Grid::new("pcb_fdtd_crop_grid")
+                    .num_columns(3)
+                    .spacing([6.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label("X (mm)");
+                        ui.add(egui::DragValue::new(&mut x0_mm).speed(0.1).fixed_decimals(2));
+                        ui.add(egui::DragValue::new(&mut x1_mm).speed(0.1).fixed_decimals(2));
+                        ui.end_row();
+                        ui.label("Y (mm)");
+                        ui.add(egui::DragValue::new(&mut y0_mm).speed(0.1).fixed_decimals(2));
+                        ui.add(egui::DragValue::new(&mut y1_mm).speed(0.1).fixed_decimals(2));
+                        ui.end_row();
+                    });
+                if x1_mm > x0_mm {
+                    lo[0] = x0_mm * 1e-3;
+                    hi[0] = x1_mm * 1e-3;
+                }
+                if y1_mm > y0_mm {
+                    lo[1] = y0_mm * 1e-3;
+                    hi[1] = y1_mm * 1e-3;
+                }
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Full board").clicked() {
+                    self.crop_rect_m = self.board.bounds_m();
+                }
+                if ui.button("Edit in 2D").clicked() {
+                    self.crop_mode = true;
+                    self.view_mode = ViewMode::View2d;
+                    self.sub_tab = PageSubTab::Inspector;
+                }
+            });
+        });
+        ui::panel(ui, "Mesher", |ui| {
+            ui::checkbox(ui, &mut self.fdtd_copper_as_sheets, "Sheet Cu (zero-thickness PEC)")
+                .on_hover_text("Fast coarse meshing; uncheck for true-thickness Extruded2d copper");
+            ui::checkbox(ui, &mut self.fdtd_include_dielectrics, "Include dielectrics");
+            ui::checkbox(ui, &mut self.fdtd_include_solder_mask, "Include solder mask");
+            egui::Grid::new("pcb_fdtd_mesh_grid")
+                .num_columns(2)
+                .spacing([6.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("f_max (GHz)");
+                    ui.add(
+                        egui::DragValue::new(&mut self.fdtd_f_max_ghz)
+                            .speed(0.5)
+                            .range(1.0..=60.0),
+                    );
+                    ui.end_row();
+                    ui.label("min_cell (mm)");
+                    ui.add(
+                        egui::DragValue::new(&mut self.fdtd_min_cell_mm)
+                            .speed(0.01)
+                            .range(0.02..=2.0)
+                            .fixed_decimals(3),
+                    );
+                    ui.end_row();
+                    ui.label("max_ratio");
+                    ui.add(
+                        egui::DragValue::new(&mut self.fdtd_max_ratio)
+                            .speed(0.05)
+                            .range(1.1..=2.5)
+                            .fixed_decimals(2),
+                    );
+                    ui.end_row();
+                    ui.label("Padding (mm)");
+                    ui.add(
+                        egui::DragValue::new(&mut self.fdtd_padding_mm)
+                            .speed(0.1)
+                            .range(0.0..=10.0)
+                            .fixed_decimals(2),
+                    );
+                    ui.end_row();
+                    ui.label("PML cells");
+                    ui.add(egui::DragValue::new(&mut self.fdtd_pml).range(0..=12));
+                    ui.end_row();
+                });
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                if ui.add(ui::filled_button("Build & Mesh")).clicked() {
+                    self.build_and_mesh_fdtd(render_state);
+                }
+            });
+            if let Some(err) = &self.fdtd_error {
+                ui.colored_label(Tone::Fail.in_ui(ui), err);
+            }
+            if let Some(summary) = &self.fdtd_summary {
+                ui.weak(summary);
+            }
+        });
+    }
+}
