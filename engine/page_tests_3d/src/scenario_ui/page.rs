@@ -36,7 +36,13 @@ impl WorkbenchPage for ScenarioDriver {
         if mesh_comparison::is_mesh_scenario(self.selected_id) {
             tabs.push(TabSpec::new(MESH_TAB, "📊 Mesh comparison", Dock::Center));
         }
-        tabs.into_iter().map(|t| t.in_view(SCENARIOS_VIEW)).collect()
+        tabs.into_iter()
+            .map(|t| {
+                let t = t.in_view(SCENARIOS_VIEW);
+                // What a family draws in its own tab has no panels
+                if t.id == FAMILY_TAB { t } else { t.with_panels() }
+            })
+            .collect()
     }
 
     fn tab_ui(&mut self, id: TabId, ui: &mut egui::Ui, _actions: &mut Actions) {
@@ -67,7 +73,7 @@ impl ScenarioDriver {
         }
 
         let samples = self.recorded_samples();
-        ui::tab_bar_sides(
+        ui::page_tabs_sides(
             ui,
             |ui| {
                 ui.strong(self.selected_id.label());
@@ -92,22 +98,14 @@ impl ScenarioDriver {
         let id_salt = format!("scenario_plot:{:?}", self.selected_id);
         let idx = self.selected_plot_idx;
         if let Some(plot) = self.last_report.plots.get(idx) {
-            ui::plot_view(
-                ui,
-                id_salt,
-                PlotItem::Cartesian(plot),
-                &mut self.polar_plot_state,
-            );
+            let plot = PlotItem::Cartesian(plot);
+            ui::padded(ui, |ui| ui::plot_view(ui, id_salt, plot, &mut self.polar_plot_state));
         } else if let Some(polar) = idx
             .checked_sub(n_cartesian)
             .and_then(|i| self.last_polar_plots.get(i))
         {
-            ui::plot_view(
-                ui,
-                id_salt,
-                PlotItem::Polar(polar),
-                &mut self.polar_plot_state,
-            );
+            let plot = PlotItem::Polar(polar);
+            ui::padded(ui, |ui| ui::plot_view(ui, id_salt, plot, &mut self.polar_plot_state));
         } else {
             ui.centered_and_justified(|ui| {
                 ui.weak(
@@ -127,34 +125,35 @@ impl ScenarioDriver {
             .collect();
 
         let mut focus = None;
-        ui.horizontal(|ui| {
+        ui::page_tabs(ui, |ui| {
             ui::tab_strip(
                 ui,
                 "mesh_comparison_tab_strip",
                 ["Table", "Chart"],
-                &mut self.selected_mesh_tab_index, 
+                &mut self.selected_mesh_tab_index,
                 true,
             );
         });
         match self.selected_mesh_tab_index {
             0 => {
-                egui::ScrollArea::vertical()
-                    .id_salt("mesh_comparison:left")
-                    .show(ui, |ui| {
+                ui::panel_stack(ui, "mesh_comparison:left", |ui| {
+                    ui::panel_body(ui, |ui| {
                         focus = mesh_comparison::render_table(ui, &rows, self.selected_id);
-                        ui.add_space(6.0);
-                        mesh_comparison::render_checks(ui, &rows);
                     });
+                    ui::panel(ui, "Checks", |ui| mesh_comparison::render_checks(ui, &rows));
+                });
             },
             _ => {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.mesh_chart, MeshChart::CellSize, "Z0 vs cell size");
-                    ui.selectable_value(&mut self.mesh_chart, MeshChart::Spectrum, "Z0(f) per mesh");
+                ui::padded(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.mesh_chart, MeshChart::CellSize, "Z0 vs cell size");
+                        ui.selectable_value(&mut self.mesh_chart, MeshChart::Spectrum, "Z0(f) per mesh");
+                    });
+                    match self.mesh_chart {
+                        MeshChart::CellSize => mesh_comparison::render_cell_size_chart(ui, &rows),
+                        MeshChart::Spectrum => mesh_comparison::render_spectrum_chart(ui, &rows),
+                    }
                 });
-                match self.mesh_chart {
-                    MeshChart::CellSize => mesh_comparison::render_cell_size_chart(ui, &rows),
-                    MeshChart::Spectrum => mesh_comparison::render_spectrum_chart(ui, &rows),
-                }
             },
         }
 

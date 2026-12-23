@@ -9,8 +9,8 @@ use crate::{
     profiler_panel::{self, SharedProfiler},
     scene_viewport::SceneViewport,
     ui::{
-        self, Action, Actions, Dock, DockLayout, StyleGallery, TabId, TabSpec, Tone, ViewId,
-        dock_label,
+        self, Action, Actions, Dock, DockLayout, StyleGallery, TabId, TabSpec, Tone, ViewBar,
+        ViewId, ViewTab, dock_label,
     },
 };
 
@@ -273,10 +273,10 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         let mut tabs = self.driver.tabs();
         let has_scene_or_overlay = self.driver.scene_overlay().is_some() || self.inspecting();
         if has_scene_or_overlay {
-            tabs.push(TabSpec::new(TabId::SEARCH, "Search", Dock::Right));
-            tabs.push(TabSpec::new(TabId::MESH, "Mesh", Dock::Right));
+            tabs.push(TabSpec::new(TabId::SEARCH, "Search", Dock::Right).with_panels());
+            tabs.push(TabSpec::new(TabId::MESH, "Mesh", Dock::Right).with_panels());
         }
-        tabs.push(TabSpec::new(TabId::LAYERS, "Layers", Dock::Left));
+        tabs.push(TabSpec::new(TabId::LAYERS, "Layers", Dock::Left).with_panels());
         tabs
     }
 
@@ -361,6 +361,7 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         }
 
         self.sync_scene_geometry();
+        let frame = egui::Frame::central_panel(ui.style()).inner_margin(0);
         let view = self.view();
         let overlay = self.grouped_overlay();
         let tabs = in_view(&self.tabs(), view);
@@ -379,29 +380,25 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
                 }
                 TabId::MESH => {
                     let status = driver.status();
-                    egui::ScrollArea::vertical()
-                        .id_salt("visualiser:mesh_inspector_scroll")
-                        .show(ui, |ui| {
-                            inspector.mesh_panel_ui(
-                                ui,
-                                &mut viewport.composer(),
-                                overlay.as_ref(),
-                                status.current_step,
-                            );
-                        });
+                    ui::panel_stack(ui, "visualiser:mesh_inspector_scroll", |ui| {
+                        inspector.mesh_panel_ui(
+                            ui,
+                            &mut viewport.composer(),
+                            overlay.as_ref(),
+                            status.current_step,
+                        );
+                    });
                 }
                 TabId::LAYERS => {
-                    egui::ScrollArea::vertical()
-                        .id_salt("visualiser:layers_scroll")
-                        .show(ui, |ui| viewport.layers_ui(ui));
+                    ui::panel_stack(ui, "visualiser:layers_scroll", |ui| viewport.layers_ui(ui));
                 }
                 _ => driver.tab_ui(id, ui, actions),
             });
         }
 
         if view != ViewId::WORKBENCH {
-            // A page's view: its centre tabs, under the header.
-            egui::CentralPanel::default().show(ui, |ui| {
+            // A page's view: its centre tabs, under the header. They have their own padding.
+            egui::CentralPanel::default().frame(frame).show(ui, |ui| {
                 self.render_error(ui);
                 let layout = layout_in(&mut self.layouts, view);
                 let driver = &mut self.driver;
@@ -414,7 +411,7 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
             return;
         }
 
-        egui::CentralPanel::default().show(ui, |ui| {
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             self.render_error(ui);
             self.apply_actions(actions, ui.ctx());
             self.poll_driver(ui.ctx());
@@ -432,10 +429,8 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
     /// Why the last run failed, if it did.
     fn render_error(&self, ui: &mut egui::Ui) {
         if let Some(err) = &self.driver.status().last_error {
-            ui.colored_label(
-                Tone::Fail.in_ui(ui),
-                ui::icon_text(ui::icons::ICON_ERROR, format!("Error: {err}")),
-            );
+            let text = ui::icon_text(ui::icons::ICON_ERROR, format!("Error: {err}"));
+            ui::padded(ui, |ui| ui.colored_label(Tone::Fail.in_ui(ui), text));
         }
     }
 
@@ -554,92 +549,45 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
     }
 
     fn render_menu_bar(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
-        let standalone_chrome = self.standalone_chrome;
-        egui::Panel::top("visualiser:menu_bar").show(ui, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
-                egui::Sides::new().shrink_left().show(
-                    ui,
-                    |ui| {
-                        let page_views = self.driver.views();
-                        let showing_profiler = self.profiler.showing();
-                        let current = self.view();
-                        let mut picked = None;
-                        for v in &page_views {
-                            let tab = ui::tab(
-                                ui,
-                                !showing_profiler && current == v.id,
-                                ui::icon_text(v.icon, v.title.as_str()),
-                            );
-                            let tab = if v.hover.is_empty() {
-                                tab
-                            } else {
-                                tab.on_hover_text(&v.hover)
-                            };
-                            if tab.clicked() {
-                                picked = Some(v.id);
-                            }
-                        }
-                        if ui::tab(
-                            ui,
-                            !showing_profiler && current == ViewId::WORKBENCH,
-                            ui::icon_text(ui::icons::ICON_DASHBOARD, "Workbench"),
-                        )
-                        .on_hover_text("The simulation's 3D scene, geometry, layers and setup")
-                        .clicked()
-                        {
-                            picked = Some(ViewId::WORKBENCH);
-                        }
-                        if let Some(view) = picked {
-                            self.view = view;
-                            self.profiler.show(false);
-                        }
-
-                        let shortcut = ui.ctx().format_shortcut(&profiler_panel::SHORTCUT);
-                        if ui::tab(
-                            ui,
-                            showing_profiler,
-                            ui::icon_text(ui::icons::ICON_SPEED, "Profiler"),
-                        )
-                        .on_hover_text(format!(
-                            "CPU and GPU time on one timeline, a flamegraph, and why the GPU sat \
-                             idle: {shortcut}"
-                        ))
-                        .clicked()
-                        {
-                            self.profiler.show(true);
-                        }
-
-                        ui.separator();
-                        // Greyed out over the profiler, so that the run controls stay in place.
-                        ui.add_enabled_ui(!showing_profiler, |ui| {
-                            self.driver.menu_ui(ui, actions);
-                            ui.menu_button("Panels", |ui| {
-                                let view = self.view();
-                                let tabs = in_view(&self.tabs(), view);
-                                for dock in Dock::ALL {
-                                    let Some(label) = dock_label(&tabs, dock) else {
-                                        continue;
-                                    };
-                                    let mut open = self.layout(view).is_open(dock);
-                                    let text = format!("{}: {label}", dock.name());
-                                    if crate::ui::checkbox(ui, &mut open, text).changed() {
-                                        actions.push(Action::ShowDock(dock, open));
-                                    }
+        let page_views = self.driver.views();
+        let mut tabs: Vec<ViewTab<'_, ViewId>> = page_views
+            .iter()
+            .map(|v| ViewTab { id: v.id, icon: v.icon, title: &v.title, hover: &v.hover })
+            .collect();
+        tabs.push(ViewTab::workbench(ViewId::WORKBENCH));
+        let (view, profiler) = (self.view(), self.profiler.clone());
+        let picked = ViewBar::new("visualiser:menu_bar", &tabs)
+            .theme_picker(self.standalone_chrome)
+            .show(ui, view, &profiler, |ui| {
+                ui.separator();
+                // Greyed out over the profiler, so that the run controls stay in place.
+                ui.add_enabled_ui(!profiler.showing(), |ui| {
+                    self.driver.menu_ui(ui, actions);
+                    let tabs = in_view(&self.tabs(), view);
+                    let docks: Vec<(Dock, String)> = Dock::ALL
+                        .into_iter()
+                        .filter_map(|dock| Some((dock, dock_label(&tabs, dock)?)))
+                        .collect();
+                    // Greyed out in a view that is all main area
+                    let menu = ui.add_enabled_ui(!docks.is_empty(), |ui| {
+                        ui.menu_button("Panels", |ui| {
+                            for (dock, label) in &docks {
+                                let mut open = self.layout(view).is_open(*dock);
+                                let text = format!("{}: {label}", dock.name());
+                                if ui::checkbox(ui, &mut open, text).changed() {
+                                    actions.push(Action::ShowDock(*dock, open));
                                 }
-                            });
-                        });
-                        ui.separator();
-                        self.render_run_controls(ui, actions);
-                    },
-                    |ui| {
-                        if standalone_chrome {
-                            ui::theme_picker(ui);
-                        }
-                        StyleGallery::button(ui);
-                    },
-                );
+                            }
+                        })
+                    });
+                    menu.inner.response.on_disabled_hover_text("This view has no side panels");
+                });
+                ui.separator();
+                self.render_run_controls(ui, actions);
             });
-        });
+        if let Some(view) = picked {
+            self.view = view;
+        }
     }
 }
 

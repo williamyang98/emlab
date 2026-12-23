@@ -15,8 +15,8 @@ use super::{GeometryInspector, rgba_to_color32};
 use crate::{
     overlays::{OverlayHighlight, OverlayVisibility, SceneOverlay},
     ui::{
-        chrome::{card, section_header},
-        theme::{Tone, icon_text, icons, tone_text},
+        Tone, icon_button, icon_text, icons, panel, panel_body, panel_stack, pinned_panel, title_bar,
+        tone_text,
     },
 };
 
@@ -581,6 +581,26 @@ fn net_shape_count(scene: &ContinuousScene, net: &str) -> usize {
         .count()
 }
 
+/// The panel of what is selected.
+const SELECTED_PANEL: &str = "visualiser:selected";
+
+/// The title bar over what is selected, and whether its buttons for focusing the camera and for clearing
+/// the selection were clicked.
+fn selection_bar(ui: &mut egui::Ui, title: &str, can_focus: bool) -> (bool, bool) {
+    title_bar(ui, title, |ui| {
+        let clear = ui.add(icon_button(icons::ICON_CLOSE)).on_hover_text("Clear selection (Esc)");
+        let focus = can_focus
+            && ui.add(icon_button(icons::ICON_VISIBILITY)).on_hover_text("Focus camera").clicked();
+        (focus, clear.clicked())
+    })
+}
+
+/// The line with the extent of `bounds`.
+fn extent_label(ui: &mut egui::Ui, name: &str, bounds: Aabb) {
+    let d = (bounds.max - bounds.min) * 1e3;
+    ui.label(format!("{name}: {:.3} × {:.3} × {:.3} mm", d.x, d.y, d.z));
+}
+
 impl GeometryInspector {
     /// Unified Right-Dock `Search & Filter` panel.
     ///
@@ -599,87 +619,87 @@ impl GeometryInspector {
         let scene = geometry.as_ref().map(|g| &g.scene);
         let has_scene = scene.is_some();
 
-        // 1. Sticky search bar + filter chips
-        // Use `Sides::shrink_left` so the clear button is measured first and the `TextEdit`
-        // never requests more than the remaining panel width (preventing SidePanel runaway growth).
-        let has_query = !self.search_state.query.is_empty();
-        let mut clear_query = false;
-        egui::Sides::new().shrink_left().show(
-            ui,
-            |ui| {
-                let w = (ui.available_width() - 2.0).max(40.0);
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.search_state.query)
-                        .desired_width(w)
-                        .clip_text(true)
-                        .hint_text("Search nets, layers, roles, ports…"),
-                );
-                resp.on_hover_text(
-                    "Filter by text or structured tokens: net:, layer:, role:, type: (port, src, probe, ntff, shape)",
-                );
-            },
-            |ui| {
-                if has_query
-                    && ui
-                        .small_button(icons::ICON_CLOSE)
-                        .on_hover_text("Clear search")
-                        .clicked()
-                {
-                    clear_query = true;
-                }
-            },
-        );
-        if clear_query {
-            self.search_state.query.clear();
-        }
-
         let all_lumped = collect_lumped_elements(scene, overlay);
         let has_lumped = !all_lumped.is_empty();
 
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            for chip in SearchFilterChip::ALL {
-                let enabled = match chip {
-                    SearchFilterChip::All | SearchFilterChip::PortsAndProbes => true,
-                    SearchFilterChip::Lumped => has_lumped,
-                    SearchFilterChip::Nets | SearchFilterChip::Layers | SearchFilterChip::Roles => {
-                        has_scene
+        // 1. Search bar and filter chips. The selected tab is the title of this panel.
+        panel_body(ui, |ui| {
+            // Use `Sides::shrink_left` so the clear button is measured first and the `TextEdit`
+            // never requests more than the remaining panel width (preventing SidePanel runaway growth).
+            let has_query = !self.search_state.query.is_empty();
+            let mut clear_query = false;
+            egui::Sides::new().shrink_left().show(
+                ui,
+                |ui| {
+                    let w = (ui.available_width() - 2.0).max(40.0);
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.search_state.query)
+                            .desired_width(w)
+                            .clip_text(true)
+                            .hint_text("Search nets, layers, roles, ports…"),
+                    );
+                    resp.on_hover_text(
+                        "Filter by text or structured tokens: net:, layer:, role:, type: (port, src, probe, ntff, shape)",
+                    );
+                },
+                |ui| {
+                    if has_query
+                        && ui
+                            .small_button(icons::ICON_CLOSE)
+                            .on_hover_text("Clear search")
+                            .clicked()
+                    {
+                        clear_query = true;
                     }
-                };
-                if !enabled {
-                    continue;
-                }
-                let active = self.search_state.chip == chip;
-                if ui.selectable_label(active, chip.label()).clicked() {
-                    self.search_state.chip = chip;
-                }
+                },
+            );
+            if clear_query {
+                self.search_state.query.clear();
             }
-        });
 
-        let has_any_hl = self.has_highlight_filter() || overlay_vis.highlighted.is_some();
-        let has_any_vis = self.has_visibility_or_opacity_filter();
-        if has_any_hl || has_any_vis {
-            ui.add_space(2.0);
+            ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                if has_any_hl
-                    && ui
-                        .small_button(icon_text(icons::ICON_CLOSE, "Clear highlight"))
-                        .clicked()
-                {
-                    self.clear_highlights();
-                    overlay_vis.highlighted = None;
-                }
-                if has_any_vis
-                    && ui
-                        .small_button(icon_text(icons::ICON_RESTART_ALT, "Reset visibility"))
-                        .clicked()
-                {
-                    self.clear_visibility_filters();
+                for chip in SearchFilterChip::ALL {
+                    let enabled = match chip {
+                        SearchFilterChip::All | SearchFilterChip::PortsAndProbes => true,
+                        SearchFilterChip::Lumped => has_lumped,
+                        SearchFilterChip::Nets | SearchFilterChip::Layers | SearchFilterChip::Roles => {
+                            has_scene
+                        }
+                    };
+                    if !enabled {
+                        continue;
+                    }
+                    let active = self.search_state.chip == chip;
+                    if ui.selectable_label(active, chip.label()).clicked() {
+                        self.search_state.chip = chip;
+                    }
                 }
             });
-        }
 
-        ui.separator();
+            let has_any_hl = self.has_highlight_filter() || overlay_vis.highlighted.is_some();
+            let has_any_vis = self.has_visibility_or_opacity_filter();
+            if has_any_hl || has_any_vis {
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    if has_any_hl
+                        && ui
+                            .small_button(icon_text(icons::ICON_CLOSE, "Clear highlight"))
+                            .clicked()
+                    {
+                        self.clear_highlights();
+                        overlay_vis.highlighted = None;
+                    }
+                    if has_any_vis
+                        && ui
+                            .small_button(icon_text(icons::ICON_RESTART_ALT, "Reset visibility"))
+                            .clicked()
+                    {
+                        self.clear_visibility_filters();
+                    }
+                });
+            }
+        });
 
         let parsed = ParsedQuery::parse(&self.search_state.query);
         let chip = self.search_state.chip;
@@ -695,25 +715,25 @@ impl GeometryInspector {
             has_scene && matches!(chip, SearchFilterChip::All | SearchFilterChip::Roles);
         let show_shapes = has_scene && chip == SearchFilterChip::All && !parsed.is_empty();
 
-        // 2. Scrollable results list
-        egui::ScrollArea::vertical()
-            .id_salt("visualiser:search_panel_scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let mut any_section_shown = false;
+        // 2. What is selected, below the results so that it stays in view
+        self.selected_panel(ui, geometry.as_deref(), overlay, overlay_vis);
 
-                // --- Ports & Probes (always searchable, with or without ContinuousScene) ---
-                if show_ports {
-                    let rows: Vec<PortProbeRow> = collect_ports_and_probes(scene, overlay)
-                        .into_iter()
-                        .filter(|r| {
-                            let text = format!("{} {}", r.label, r.detail);
-                            parsed.matches_port_or_probe(r.badge, &text)
-                        })
-                        .collect();
-                    if !rows.is_empty() || chip == SearchFilterChip::PortsAndProbes {
-                        any_section_shown = true;
-                        section_header(ui, &format!("Ports & Probes ({})", rows.len()));
+        // 3. Scrollable results list
+        panel_stack(ui, "visualiser:search_panel_scroll", |ui| {
+            let mut any_section_shown = false;
+
+            // --- Ports & Probes (always searchable, with or without ContinuousScene) ---
+            if show_ports {
+                let rows: Vec<PortProbeRow> = collect_ports_and_probes(scene, overlay)
+                    .into_iter()
+                    .filter(|r| {
+                        let text = format!("{} {}", r.label, r.detail);
+                        parsed.matches_port_or_probe(r.badge, &text)
+                    })
+                    .collect();
+                if !rows.is_empty() || chip == SearchFilterChip::PortsAndProbes {
+                    any_section_shown = true;
+                    panel(ui, &format!("Ports & Probes ({})", rows.len()), |ui| {
                         if rows.is_empty() {
                             ui.weak("No matching ports or probes.");
                         }
@@ -760,22 +780,22 @@ impl GeometryInspector {
                                 }
                             });
                         }
-                        ui.add_space(6.0);
-                    }
+                    });
                 }
+            }
 
-                // --- Lumped RLC components (standalone loads, separate from single-net shapes) ---
-                if show_lumped {
-                    let rows: Vec<&PortProbeRow> = all_lumped
-                        .iter()
-                        .filter(|r| {
-                            let text = format!("{} {}", r.label, r.detail);
-                            parsed.matches_lumped(r.badge, &text)
-                        })
-                        .collect();
-                    if !rows.is_empty() || chip == SearchFilterChip::Lumped {
-                        any_section_shown = true;
-                        section_header(ui, &format!("Lumped ({})", rows.len()));
+            // --- Lumped RLC components (standalone loads, separate from single-net shapes) ---
+            if show_lumped {
+                let rows: Vec<&PortProbeRow> = all_lumped
+                    .iter()
+                    .filter(|r| {
+                        let text = format!("{} {}", r.label, r.detail);
+                        parsed.matches_lumped(r.badge, &text)
+                    })
+                    .collect();
+                if !rows.is_empty() || chip == SearchFilterChip::Lumped {
+                    any_section_shown = true;
+                    panel(ui, &format!("Lumped ({})", rows.len()), |ui| {
                         if rows.is_empty() {
                             ui.weak("No matching lumped elements.");
                         }
@@ -818,20 +838,20 @@ impl GeometryInspector {
                                 }
                             });
                         }
-                        ui.add_space(6.0);
-                    }
+                    });
                 }
+            }
 
-                // --- Nets ---
-                if show_nets && let Some(scene) = scene {
-                    let nets: Vec<String> = scene
-                        .net_names()
-                        .into_iter()
-                        .filter(|n| parsed.matches_net(n))
-                        .collect();
-                    if !nets.is_empty() || chip == SearchFilterChip::Nets {
-                        any_section_shown = true;
-                        section_header(ui, &format!("Nets ({})", nets.len()));
+            // --- Nets ---
+            if show_nets && let Some(scene) = scene {
+                let nets: Vec<String> = scene
+                    .net_names()
+                    .into_iter()
+                    .filter(|n| parsed.matches_net(n))
+                    .collect();
+                if !nets.is_empty() || chip == SearchFilterChip::Nets {
+                    any_section_shown = true;
+                    panel(ui, &format!("Nets ({})", nets.len()), |ui| {
                         if nets.is_empty() {
                             ui.weak("No matching nets.");
                         }
@@ -865,20 +885,20 @@ impl GeometryInspector {
                                 );
                             });
                         }
-                        ui.add_space(6.0);
-                    }
+                    });
                 }
+            }
 
-                // --- Layers ---
-                if show_layers && let Some(scene) = scene {
-                    let layers: Vec<String> = scene
-                        .layer_names()
-                        .into_iter()
-                        .filter(|l| parsed.matches_layer(l))
-                        .collect();
-                    if !layers.is_empty() || chip == SearchFilterChip::Layers {
-                        any_section_shown = true;
-                        section_header(ui, &format!("Layers ({})", layers.len()));
+            // --- Layers ---
+            if show_layers && let Some(scene) = scene {
+                let layers: Vec<String> = scene
+                    .layer_names()
+                    .into_iter()
+                    .filter(|l| parsed.matches_layer(l))
+                    .collect();
+                if !layers.is_empty() || chip == SearchFilterChip::Layers {
+                    any_section_shown = true;
+                    panel(ui, &format!("Layers ({})", layers.len()), |ui| {
                         if layers.is_empty() {
                             ui.weak("No matching layers.");
                         }
@@ -924,19 +944,19 @@ impl GeometryInspector {
                                 );
                             });
                         }
-                        ui.add_space(6.0);
-                    }
+                    });
                 }
+            }
 
-                // --- Roles ---
-                if show_roles && let Some(scene) = scene {
-                    let roles: Vec<ShapeRole> = Self::present_roles(scene)
-                        .into_iter()
-                        .filter(|&r| parsed.matches_role(r))
-                        .collect();
-                    if !roles.is_empty() || chip == SearchFilterChip::Roles {
-                        any_section_shown = true;
-                        section_header(ui, &format!("Roles ({})", roles.len()));
+            // --- Roles ---
+            if show_roles && let Some(scene) = scene {
+                let roles: Vec<ShapeRole> = Self::present_roles(scene)
+                    .into_iter()
+                    .filter(|&r| parsed.matches_role(r))
+                    .collect();
+                if !roles.is_empty() || chip == SearchFilterChip::Roles {
+                    any_section_shown = true;
+                    panel(ui, &format!("Roles ({})", roles.len()), |ui| {
                         if roles.is_empty() {
                             ui.weak("No matching roles.");
                         }
@@ -978,49 +998,49 @@ impl GeometryInspector {
                                 );
                             });
                         }
-                        ui.add_space(6.0);
-                    }
+                    });
                 }
+            }
 
-                // --- Matching Shapes / Tags (when searching) ---
-                if show_shapes && let Some(scene) = scene {
-                    let matches: Vec<(usize, SceneId, String, Aabb)> = self
-                        .painter_ops
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, item)| {
-                            let meta = scene.meta(item.id);
-                            let role = meta.map_or(ShapeRole::Other, |m| m.role);
-                            let net = meta.and_then(|m| m.net.as_deref());
-                            let layer = meta.and_then(|m| m.layer.as_deref());
-                            let label = scene.label_of(item.id).unwrap_or(item.label.as_str());
-                            parsed.matches_shape(label, net, layer, role)
-                        })
-                        .map(|(idx, item)| {
-                            (idx, SceneId::from(item.id), item.label.clone(), item.aabb)
-                        })
-                        .collect();
+            // --- Matching Shapes / Tags (when searching) ---
+            if show_shapes && let Some(scene) = scene {
+                let matches: Vec<(usize, SceneId, String, Aabb)> = self
+                    .painter_ops
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| {
+                        let meta = scene.meta(item.id);
+                        let role = meta.map_or(ShapeRole::Other, |m| m.role);
+                        let net = meta.and_then(|m| m.net.as_deref());
+                        let layer = meta.and_then(|m| m.layer.as_deref());
+                        let label = scene.label_of(item.id).unwrap_or(item.label.as_str());
+                        parsed.matches_shape(label, net, layer, role)
+                    })
+                    .map(|(idx, item)| {
+                        (idx, SceneId::from(item.id), item.label.clone(), item.aabb)
+                    })
+                    .collect();
 
-                    if !matches.is_empty() {
-                        any_section_shown = true;
-                        ui.horizontal(|ui| {
-                            section_header(ui, &format!("Shapes ({})", matches.len()));
-                            if !parsed.terms.is_empty() {
-                                let tag_query = parsed.terms.join(" ");
-                                let tag_active =
-                                    self.highlighted_tag.as_deref() == Some(tag_query.as_str());
-                                if ui
-                                    .selectable_label(tag_active, "Highlight tags")
-                                    .on_hover_text(
-                                        "Highlight all shapes whose label matches the search text",
-                                    )
-                                    .clicked()
-                                {
-                                    self.highlighted_tag =
-                                        if tag_active { None } else { Some(tag_query) };
-                                }
+                if !matches.is_empty() {
+                    any_section_shown = true;
+                    title_bar(ui, &format!("Shapes ({})", matches.len()), |ui| {
+                        if !parsed.terms.is_empty() {
+                            let tag_query = parsed.terms.join(" ");
+                            let tag_active =
+                                self.highlighted_tag.as_deref() == Some(tag_query.as_str());
+                            if ui
+                                .selectable_label(tag_active, "Highlight tags")
+                                .on_hover_text(
+                                    "Highlight all shapes whose label matches the search text",
+                                )
+                                .clicked()
+                            {
+                                self.highlighted_tag =
+                                    if tag_active { None } else { Some(tag_query) };
                             }
-                        });
+                        }
+                    });
+                    panel_body(ui, |ui| {
                         for &(idx, id, ref label, aabb) in matches.iter().take(64) {
                             let selected = self.selected == Some(id);
                             ui.horizontal(|ui| {
@@ -1049,20 +1069,18 @@ impl GeometryInspector {
                         if matches.len() > 64 {
                             ui.weak(format!("… and {} more shapes", matches.len() - 64));
                         }
-                        ui.add_space(6.0);
-                    }
+                    });
                 }
+            }
 
-                if !any_section_shown {
-                    ui.weak("No matching items.");
-                }
-
-                // 3. Selected Entity card
-                self.selected_entity_card(ui, geometry.as_deref(), overlay, overlay_vis);
-            });
+            if !any_section_shown {
+                panel_body(ui, |ui| ui.weak("No matching items."));
+            }
+        });
     }
 
-    fn selected_entity_card(
+    /// What is selected, in a panel at the bottom edge.
+    fn selected_panel(
         &mut self,
         ui: &mut egui::Ui,
         geometry: Option<&super::SceneGeometry>,
@@ -1071,141 +1089,105 @@ impl GeometryInspector {
     ) {
         let scene = geometry.map(|g| &g.scene);
         if let (Some(id), Some(scene)) = (self.selected, scene) {
-            ui.add_space(4.0);
-            card(ui, Some("Selected entity"), |ui| {
-                ui.strong(scene.describe(id));
-                match id {
-                    SceneId::Shape(sid) => {
-                        if let Some(meta) = scene.meta(sid) {
-                            let mut parts = vec![format!("Role: {}", meta.role.label())];
-                            if let Some(layer) = meta.layer.as_deref() {
-                                parts.push(format!("Layer: {layer}"));
+            let bounds = scene.bounds_of(id);
+            let (focus, clear) = pinned_panel(ui, SELECTED_PANEL, |ui| {
+                let clicked = selection_bar(ui, "Selected Entity", bounds.is_some());
+                panel_body(ui, |ui| {
+                    ui.strong(scene.describe(id));
+                    match id {
+                        SceneId::Shape(sid) => {
+                            if let Some(meta) = scene.meta(sid) {
+                                let mut parts = vec![format!("Role: {}", meta.role.label())];
+                                if let Some(layer) = meta.layer.as_deref() {
+                                    parts.push(format!("Layer: {layer}"));
+                                }
+                                if let Some(net) = meta.net.as_deref() {
+                                    parts.push(format!("Net: {net}"));
+                                }
+                                ui.label(parts.join(" · "));
                             }
-                            if let Some(net) = meta.net.as_deref() {
-                                parts.push(format!("Net: {net}"));
+                        }
+                        SceneId::Port(pid) => {
+                            if let Some(p) = scene.ports.get(pid.index()) {
+                                let z0 = format_si_trim(p.impedance_ohms, "Ω");
+                                let mode = if p.driven { "driven" } else { "passive" };
+                                ui.label(format!("Port · {z0} · {mode} · {:?}", p.direction));
                             }
-                            ui.label(egui::RichText::new(parts.join(" · ")).small());
                         }
-                    }
-                    SceneId::Port(pid) => {
-                        if let Some(p) = scene.ports.get(pid.index()) {
-                            let z0 = format_si_trim(p.impedance_ohms, "Ω");
-                            let mode = if p.driven { "driven" } else { "passive" };
-                            ui.label(
-                                egui::RichText::new(format!("Port · {z0} · {mode} · {:?}", p.direction))
-                                    .small(),
-                            );
-                        }
-                    }
-                    SceneId::LinePort(lpid) => {
-                        if let Some(lp) = scene.line_ports.get(lpid.index()) {
-                            ui.label(
-                                egui::RichText::new(format!(
+                        SceneId::LinePort(lpid) => {
+                            if let Some(lp) = scene.line_ports.get(lpid.index()) {
+                                ui.label(format!(
                                     "Line port · {:?} @ {:.2} mm",
                                     lp.axis,
                                     lp.at * 1e3
-                                ))
-                                .small(),
-                            );
+                                ));
+                            }
                         }
-                    }
-                    SceneId::Load(lid) => {
-                        if let Some(load) = scene.loads.get(lid.index()) {
-                            let (badge, val) = format_lumped_kind(load.kind);
-                            ui.label(
-                                egui::RichText::new(format!(
+                        SceneId::Load(lid) => {
+                            if let Some(load) = scene.loads.get(lid.index()) {
+                                let (badge, val) = format_lumped_kind(load.kind);
+                                ui.label(format!(
                                     "Lumped ({badge}) · {val} · {:?}",
                                     load.direction
-                                ))
-                                .small(),
-                            );
+                                ));
+                            }
                         }
-                    }
-                    SceneId::Probe(pid) => {
-                        if let Some(pr) = scene.probes.get(pid.index()) {
-                            ui.label(
-                                egui::RichText::new(format!("Probe · {}", format_measure(pr.measure)))
-                                    .small(),
-                            );
+                        SceneId::Probe(pid) => {
+                            if let Some(pr) = scene.probes.get(pid.index()) {
+                                ui.label(format!("Probe · {}", format_measure(pr.measure)));
+                            }
                         }
-                    }
-                    SceneId::FarField(ffid) => {
-                        if let Some(ff) = scene.far_fields.get(ffid.index()) {
-                            ui.label(
-                                egui::RichText::new(format!(
+                        SceneId::FarField(ffid) => {
+                            if let Some(ff) = scene.far_fields.get(ffid.index()) {
+                                ui.label(format!(
                                     "Huygens NTFF box · {} freqs",
                                     ff.freqs_hz.len()
-                                ))
-                                .small(),
-                            );
+                                ));
+                            }
+                        }
+                        SceneId::Source(sid) => {
+                            if let Some(src) = scene.sources.get(sid.index()) {
+                                ui.label(format!("Current source · {:?}", src.direction));
+                            }
                         }
                     }
-                    SceneId::Source(sid) => {
-                        if let Some(src) = scene.sources.get(sid.index()) {
-                            ui.label(
-                                egui::RichText::new(format!("Current source · {:?}", src.direction))
-                                    .small(),
-                            );
-                        }
-                    }
-                }
-                // Interactive lowered sub-elements for Ports and LinePorts (click to highlight & focus).
-                if matches!(id, SceneId::Port(_) | SceneId::LinePort(_))
-                    && let (Some(g), Some(ov)) = (geometry, overlay)
-                {
-                    let subs = collect_port_lowered_overlays(&g.discrete, &g.report, ov, id);
-                    if !subs.is_empty() {
-                        ui.add_space(2.0);
-                        ui.label(egui::RichText::new("Lowered elements (click to highlight):").small().weak());
-                        ui.horizontal_wrapped(|ui| {
-                            for sub in &subs {
-                                let active = overlay_vis.highlighted == Some(sub.highlight);
-                                if ui.selectable_label(active, &sub.label).clicked() {
-                                    if active {
-                                        overlay_vis.highlighted = None;
-                                    } else {
-                                        overlay_vis.highlighted = Some(sub.highlight);
-                                        if let Some(b) = sub.aabb {
-                                            self.focus = Some(b);
+                    // Interactive lowered sub-elements for Ports and LinePorts (click to highlight & focus).
+                    if matches!(id, SceneId::Port(_) | SceneId::LinePort(_))
+                        && let (Some(g), Some(ov)) = (geometry, overlay)
+                    {
+                        let subs = collect_port_lowered_overlays(&g.discrete, &g.report, ov, id);
+                        if !subs.is_empty() {
+                            ui.add_space(2.0);
+                            ui.weak("Lowered elements (click to highlight):");
+                            ui.horizontal_wrapped(|ui| {
+                                for sub in &subs {
+                                    let active = overlay_vis.highlighted == Some(sub.highlight);
+                                    if ui.selectable_label(active, &sub.label).clicked() {
+                                        if active {
+                                            overlay_vis.highlighted = None;
+                                        } else {
+                                            overlay_vis.highlighted = Some(sub.highlight);
+                                            if let Some(b) = sub.aabb {
+                                                self.focus = Some(b);
+                                            }
                                         }
                                     }
                                 }
-                            }
-                        });
+                            });
+                        }
                     }
-                }
-                if let Some(aabb) = scene.bounds_of(id) {
-                    let d = aabb.max - aabb.min;
-                    ui.monospace(
-                        egui::RichText::new(format!(
-                            "Size: {:.3} × {:.3} × {:.3} mm",
-                            d.x * 1e3,
-                            d.y * 1e3,
-                            d.z * 1e3
-                        ))
-                        .small(),
-                    );
-                    ui.horizontal(|ui| {
-                        if ui
-                            .small_button(icon_text(icons::ICON_VISIBILITY, "Focus"))
-                            .clicked()
-                        {
-                            self.focus = Some(aabb);
-                        }
-                        if ui
-                            .small_button(icon_text(icons::ICON_CLOSE, "Clear"))
-                            .clicked()
-                        {
-                            self.select(None);
-                        }
-                    });
-                } else if ui
-                    .small_button(icon_text(icons::ICON_CLOSE, "Clear"))
-                    .clicked()
-                {
-                    self.select(None);
-                }
+                    if let Some(bounds) = bounds {
+                        extent_label(ui, "Size", bounds);
+                    }
+                });
+                clicked
             });
+            if focus {
+                self.focus = bounds;
+            }
+            if clear {
+                self.select(None);
+            }
             return;
         }
 
@@ -1230,58 +1212,37 @@ impl GeometryInspector {
                 let b = op.shape().aabb();
                 bounds = Some(bounds.map_or(b, |acc| acc.union(b)));
             }
-            ui.add_space(4.0);
-            let title = if role_filter.is_some() {
-                "Selected net & role"
-            } else {
-                "Selected net"
-            };
-            card(ui, Some(title), |ui| {
-                let heading = match role_filter {
-                    Some(r) => format!("{net} · {} ({count})", r.label()),
-                    None => format!("{net} ({count} shapes)"),
-                };
-                ui.strong(heading);
-                if let Some(aabb) = bounds {
-                    let d = aabb.max - aabb.min;
-                    ui.monospace(
-                        egui::RichText::new(format!(
-                            "Span: {:.3} × {:.3} × {:.3} mm",
-                            d.x * 1e3,
-                            d.y * 1e3,
-                            d.z * 1e3
-                        ))
-                        .small(),
-                    );
-                }
-                let hint = if role_filter.is_some() {
-                    "Click a matching shape again to select it individually, or Esc to defocus."
-                } else {
-                    "Click a shape on this net again to narrow by role, or Esc to defocus."
-                };
-                ui.label(egui::RichText::new(hint).small().weak());
-                ui.horizontal(|ui| {
-                    if let Some(aabb) = bounds
-                        && ui
-                            .small_button(icon_text(icons::ICON_VISIBILITY, "Focus"))
-                            .clicked()
-                    {
-                        self.focus = Some(aabb);
+            let title = if role_filter.is_some() { "Selected Net & Role" } else { "Selected Net" };
+            let (focus, clear) = pinned_panel(ui, SELECTED_PANEL, |ui| {
+                let clicked = selection_bar(ui, title, bounds.is_some());
+                panel_body(ui, |ui| {
+                    ui.strong(match role_filter {
+                        Some(r) => format!("{net} · {} ({count})", r.label()),
+                        None => format!("{net} ({count} shapes)"),
+                    });
+                    if let Some(bounds) = bounds {
+                        extent_label(ui, "Span", bounds);
                     }
-                    if ui
-                        .small_button(icon_text(icons::ICON_CLOSE, "Clear"))
-                        .clicked()
-                    {
-                        self.clear_highlights();
-                    }
+                    ui.weak(if role_filter.is_some() {
+                        "Click a matching shape again to select it individually, or Esc to defocus."
+                    } else {
+                        "Click a shape on this net again to narrow by role, or Esc to defocus."
+                    });
                 });
+                clicked
             });
+            if focus {
+                self.focus = bounds;
+            }
+            if clear {
+                self.clear_highlights();
+            }
             return;
         }
 
         if let (Some(hl), Some(ov)) = (overlay_vis.highlighted, overlay) {
-            ui.add_space(4.0);
-            card(ui, Some("Selected overlay"), |ui| {
+            let (_, clear) = pinned_panel(ui, SELECTED_PANEL, |ui| {
+                let clicked = selection_bar(ui, "Selected Overlay", false);
                 let desc = match hl {
                     OverlayHighlight::Source(i) => ov
                         .sources
@@ -1321,14 +1282,12 @@ impl GeometryInspector {
                     OverlayHighlight::Lumped(i) => format!("Lumped Element #{i}"),
                     OverlayHighlight::Group(i) => format!("Declaration Group #{i}"),
                 };
-                ui.label(desc);
-                if ui
-                    .small_button(icon_text(icons::ICON_CLOSE, "Clear"))
-                    .clicked()
-                {
-                    overlay_vis.highlighted = None;
-                }
+                panel_body(ui, |ui| ui.label(desc));
+                clicked
             });
+            if clear {
+                overlay_vis.highlighted = None;
+            }
         }
     }
 

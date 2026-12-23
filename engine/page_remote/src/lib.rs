@@ -217,25 +217,23 @@ impl RemoteViewer {
         if ui::has_metrics(&self.report) {
             ui::metrics_tab(ui, &self.report);
         } else {
-            egui::ScrollArea::vertical()
-                .id_salt("remote:overview_empty_scroll")
-                .show(ui, |ui| {
-                    ui::card(ui, Some("Simulation setup"), |ui| {
-                        ui::sim_setup_grid(
-                            ui,
-                            "remote:overview_setup_grid",
-                            &self.overlay,
-                            self.current_step,
-                        );
-                    });
-                    ui::card(ui, Some("Remote content"), |ui| {
-                        ui.weak(
-                            "Push summary, descriptions, info rows, metrics, tables, or plots \
-                             from Python or Rust to populate this view. Switch to Workbench for \
-                             the live 3D scene.",
-                        );
-                    });
+            ui::panel_stack(ui, "remote:overview_empty_scroll", |ui| {
+                ui::panel(ui, "Simulation Setup", |ui| {
+                    ui::sim_setup_grid(
+                        ui,
+                        "remote:overview_setup_grid",
+                        &self.overlay,
+                        self.current_step,
+                    );
                 });
+                ui::panel(ui, "Remote Content", |ui| {
+                    ui.weak(
+                        "Push summary, descriptions, info rows, metrics, tables, or plots \
+                         from Python or Rust to populate this view. Switch to Workbench for \
+                         the live 3D scene.",
+                    );
+                });
+            });
         }
     }
 }
@@ -292,11 +290,14 @@ impl WorkbenchPage for RemoteViewer {
 
     fn tabs(&self) -> Vec<TabSpec> {
         let mut tabs = vec![
-            TabSpec::new(OVERVIEW_TAB, "Overview", Dock::Right).in_view(REMOTE_VIEW),
-            TabSpec::new(PLOTS_TAB, "Plots", Dock::Center).in_view(REMOTE_VIEW),
+            TabSpec::new(OVERVIEW_TAB, "Overview", Dock::Right)
+                .in_view(REMOTE_VIEW)
+                .with_panels(),
+            TabSpec::new(PLOTS_TAB, "Plots", Dock::Center).in_view(REMOTE_VIEW).with_panels(),
         ];
         if !self.report.tables.is_empty() {
-            tabs.push(TabSpec::new(TABLES_TAB, "Tables", Dock::Center).in_view(REMOTE_VIEW));
+            let tables = TabSpec::new(TABLES_TAB, "Tables", Dock::Center);
+            tabs.push(tables.in_view(REMOTE_VIEW).with_panels());
         }
         tabs
     }

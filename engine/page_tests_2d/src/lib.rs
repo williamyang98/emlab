@@ -10,10 +10,9 @@ use electrostatic_2d_scenarios::{Scenario2dCategory, Scenario2dId, Scenario2dRun
 use electrostatic_2d_ui::{
     Page2d, ProfileSession, Workbench2dData, Workbench2dUi, profile_session, record_worker_profile,
 };
-use sim_report::MetricStatus;
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
-    ui::{MaterialIcon, Tone, icons},
+    ui::{self, MaterialIcon, MetricRow, Tone, icons},
 };
 
 struct InFlight {
@@ -99,145 +98,118 @@ impl Tests2dDriver {
     }
 
     fn render_catalog(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let running = self.is_running();
-            if ui
-                .add_enabled(!running, egui::Button::new("Run Selected"))
-                .clicked()
-            {
-                self.run_selected(ui.ctx());
-            }
-            if running {
-                if ui.button("Stop").clicked() {
-                    self.stop();
+        ui::title_bar(ui, "Suite", |_| ());
+        ui::panel_body(ui, |ui| {
+            ui.horizontal(|ui| {
+                let running = self.is_running();
+                if ui
+                    .add_enabled(!running, egui::Button::new("Run Selected"))
+                    .clicked()
+                {
+                    self.run_selected(ui.ctx());
                 }
-            } else if ui
-                .button(format!("Run All ({})", Scenario2dId::ALL.len()))
-                .clicked()
-            {
-                self.run_all(ui.ctx());
+                if running {
+                    if ui.button("Stop").clicked() {
+                        self.stop();
+                    }
+                } else if ui
+                    .button(format!("Run All ({})", Scenario2dId::ALL.len()))
+                    .clicked()
+                {
+                    self.run_all(ui.ctx());
+                }
+            });
+
+            let passed = self
+                .outcomes
+                .values()
+                .filter(|o| matches!(o, ScenarioOutcome::Done(r) if r.all_passed()))
+                .count();
+            let finished = self.outcomes.len();
+            if finished > 0 {
+                ui.add_space(4.0);
+                ui.label(format!(
+                    "Suite: {passed}/{finished} passed ({} total)",
+                    Scenario2dId::ALL.len()
+                ));
             }
         });
 
-        let passed = self
-            .outcomes
-            .values()
-            .filter(|o| matches!(o, ScenarioOutcome::Done(r) if r.all_passed()))
-            .count();
-        let finished = self.outcomes.len();
-        if finished > 0 {
-            ui.add_space(4.0);
-            ui.label(format!(
-                "Suite: {passed}/{finished} passed ({} total)",
-                Scenario2dId::ALL.len()
-            ));
-        }
-
-        ui.separator();
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        ui::panel_stack(ui, "tests_2d:catalog_scroll", |ui| {
             for &cat in Scenario2dCategory::ALL {
-                ui.add_space(6.0);
-                ui.strong(cat.label());
-                for &id in Scenario2dId::ALL {
-                    if id.category() != cat {
-                        continue;
-                    }
-                    let selected = self.selected == id;
-                    let (badge, tone) = self.status_badge(id);
-                    ui.horizontal(|ui| {
-                        ui.colored_label(tone.color(ui.visuals().dark_mode), format!("[{badge}]"));
-                        if ui.selectable_label(selected, id.title()).clicked() {
-                            self.selected = id;
-                            if !self.is_running() && !self.outcomes.contains_key(&id) {
-                                self.start_scenario(id, ui.ctx());
-                            }
+                ui::panel(ui, cat.label(), |ui| {
+                    for &id in Scenario2dId::ALL {
+                        if id.category() != cat {
+                            continue;
                         }
-                    });
-                }
+                        let selected = self.selected == id;
+                        let (badge, tone) = self.status_badge(id);
+                        ui.horizontal(|ui| {
+                            ui.colored_label(tone.in_ui(ui), format!("[{badge}]"));
+                            if ui.selectable_label(selected, id.title()).clicked() {
+                                self.selected = id;
+                                if !self.is_running() && !self.outcomes.contains_key(&id) {
+                                    self.start_scenario(id, ui.ctx());
+                                }
+                            }
+                        });
+                    }
+                });
             }
         });
     }
 
     fn render_details(&mut self, ui: &mut egui::Ui) {
         let id = self.selected;
-        ui.heading(id.title());
-        ui.weak(format!("{} · {}", id.slug(), id.category().label()));
-        ui.add_space(6.0);
-
-        if self.in_flight.as_ref().is_some_and(|f| f.id == id) {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Solving 2D electrostatic problem…");
-            });
-            return;
-        }
-
-        match self.outcomes.get(&id) {
-            None => {
-                ui.label("Not run yet. Click \"Run Selected\" or \"Run All\" to solve and validate.");
+        let (badge, tone) = self.status_badge(id);
+        let is_solving = self.in_flight.as_ref().is_some_and(|f| f.id == id);
+        ui::title_bar(ui, id.title(), |ui| {
+            if self.outcomes.contains_key(&id) && !is_solving {
+                ui::tone_chip(ui, tone, badge);
             }
-            Some(ScenarioOutcome::Error(err)) => {
-                ui.colored_label(
-                    Tone::Fail.color(ui.visuals().dark_mode),
-                    format!("Error: {err}"),
-                );
-            }
-            Some(ScenarioOutcome::Done(run)) => {
-                let (label, tone) = if run.all_passed() {
-                    ("PASS", Tone::Pass)
-                } else {
-                    ("FAIL", Tone::Fail)
-                };
+        });
+        ui::panel_body(ui, |ui| {
+            ui.weak(format!("{} · {}", id.slug(), id.category().label()));
+            ui.add_space(6.0);
+            if is_solving {
                 ui.horizontal(|ui| {
-                    ui.colored_label(tone.color(ui.visuals().dark_mode), format!("[{label}]"));
-                    ui.strong(&run.report.summary);
+                    ui.spinner();
+                    ui.label("Solving 2D electrostatic problem…");
                 });
-                ui.add_space(8.0);
-
-                if !run.report.info.is_empty() {
-                    egui::Grid::new("tests_2d_info")
-                        .num_columns(2)
-                        .striped(true)
-                        .show(ui, |ui| {
-                            for row in &run.report.info {
-                                ui.weak(&row.label);
-                                ui.label(&row.value);
-                                ui.end_row();
-                            }
-                        });
-                    ui.add_space(10.0);
-                }
-
-                ui.strong("Validation Checks");
-                ui.add_space(4.0);
-                egui::Grid::new("tests_2d_metrics")
-                    .num_columns(5)
-                    .striped(true)
-                    .show(ui, |ui| {
-                        ui.strong("Metric");
-                        ui.strong("Measured");
-                        ui.strong("Expected");
-                        ui.strong("Error");
-                        ui.strong("Status");
-                        ui.end_row();
-                        for m in &run.report.metrics {
-                            let (st, tone) = match m.status {
-                                MetricStatus::Pass => ("PASS", Tone::Pass),
-                                MetricStatus::Fail => ("FAIL", Tone::Fail),
-                                MetricStatus::Pending => ("PENDING", Tone::Warn),
-                            };
-                            ui.label(&m.name);
-                            ui.label(&m.measured);
-                            ui.label(&m.expected);
-                            ui.label(&m.error);
-                            ui.colored_label(tone.color(ui.visuals().dark_mode), st);
-                            ui.end_row();
-                        }
-                    });
-                ui.add_space(10.0);
-                ui.weak("Switch to the Workbench tab above to inspect the 2D potential / E-field and mesh.");
+                return;
             }
+            match self.outcomes.get(&id) {
+                None => {
+                    ui.label(
+                        "Not run yet. Click \"Run Selected\" or \"Run All\" to solve and validate.",
+                    );
+                }
+                Some(ScenarioOutcome::Error(err)) => {
+                    ui.colored_label(Tone::Fail.in_ui(ui), format!("Error: {err}"));
+                }
+                Some(ScenarioOutcome::Done(run)) => {
+                    ui.strong(&run.report.summary);
+                    ui.weak("The Workbench shows the potential, the E-field and the mesh.");
+                }
+            }
+        });
+
+        let Some(ScenarioOutcome::Done(run)) = self.outcomes.get(&id).filter(|_| !is_solving) else {
+            return;
+        };
+        if !run.report.info.is_empty() {
+            ui::panel(ui, "Setup", |ui| {
+                ui::info_grid(
+                    ui,
+                    "tests_2d_info",
+                    run.report.info.iter().map(|row| (&row.label, &row.value)),
+                );
+            });
         }
+        ui::panel(ui, "Validation Checks", |ui| {
+            let rows = run.report.metrics.iter().map(MetricRow::from);
+            ui::metrics_table(ui, "tests_2d_metrics", "Metric", rows);
+        });
     }
 }
 
@@ -282,17 +254,12 @@ impl Page2d for Tests2dDriver {
     }
 
     fn page_ui(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("tests_2d_catalog")
-            .resizable(true)
-            .default_size(320.0)
+        ui::Split::left("tests_2d_catalog")
+            .default_size(380.0)
             .min_size(240.0)
-            .show(ui, |ui| {
-                self.render_catalog(ui);
-            });
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                self.render_details(ui);
-            });
+            .show(ui, |ui| self.render_catalog(ui));
+        ui::main_area(ui, |ui| {
+            ui::panel_stack(ui, "tests_2d:details_scroll", |ui| self.render_details(ui));
         });
     }
 

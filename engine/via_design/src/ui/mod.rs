@@ -1,8 +1,8 @@
-//! Reusable Calculator UI widgets (parameters card, via card, layer controls, trace width
+//! Reusable Calculator UI widgets (parameters panel, via panel, layer controls, trace width
 //! controls, and annotated TDR plot) shared by `via_25d` and `via_3d`.
 
-pub mod cards;
 pub mod layers;
+pub mod panels;
 mod search;
 pub mod tdr_view;
 
@@ -92,7 +92,7 @@ pub fn trace_widths_ui(
         let what = Editing::TraceWidth {
             layer: config.copper_idx(layer).unwrap_or(0),
         };
-        cards::watch_edit(ui, editing, what, |ui| {
+        panels::watch_edit(ui, editing, what, |ui| {
             egui::Sides::new().shrink_left().show(
                 ui,
                 |ui| {
@@ -140,8 +140,11 @@ pub fn trace_widths_ui(
                             std::mem::discriminant(mode) == std::mem::discriminant(&before)
                         };
                         let shown = modes.iter().find(|(mode, ..)| is(mode)).map_or("", |m| m.1);
+                        // Leaves room for the symbol and the width in a narrow column.
+                        let combo_w = (ui.available_width() - 110.0).clamp(56.0, 110.0);
                         egui::ComboBox::from_id_salt("via_design:exit_trace_width")
-                            .width(110.0)
+                            .width(combo_w)
+                            .truncate()
                             .selected_text(shown)
                             .show_ui(ui, |ui| {
                                 for (mode, label, hint) in &modes {

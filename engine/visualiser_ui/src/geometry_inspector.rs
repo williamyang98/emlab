@@ -1379,96 +1379,94 @@ impl GeometryInspector {
             return;
         };
         let scene = &geometry.scene;
-        egui::CollapsingHeader::new("Mesh lines")
-            .default_open(false)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for axis in Axis3D::ALL {
-                        ui.selectable_value(&mut self.mesh_axis, axis, axis.label());
-                    }
-                    if self.selected_line.is_some()
-                        && ui
-                            .small_button(icon_text(icons::ICON_CLOSE, "Clear plane"))
-                            .clicked()
-                    {
-                        self.selected_line = None;
-                    }
-                });
-                let axis = self.mesh_axis;
-                let lines = &self.mesh_lines[axis as usize];
-                let count = |k: LineKind| lines.iter().filter(|l| l.kind == k).count();
-                let max_ratio = lines
-                    .iter()
-                    .filter(|l| l.kind != LineKind::Boundary)
-                    .map(MeshLine::ratio)
-                    .fold(1.0, f64::max);
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{} lines: {} anchors, {} fill, {} PML; max ratio {max_ratio:.3}",
-                        lines.len(),
-                        count(LineKind::Anchor),
-                        count(LineKind::Fill),
-                        count(LineKind::Boundary),
-                    ))
-                    .small(),
-                );
-                let selected_source = self.selected.map(AnchorSource::Declared);
-                let from_selection =
-                    |l: &MeshLine| selected_source.is_some_and(|s| l.sources.contains(&s));
-                ui.label(
-                    egui::RichText::new("   #   pos (mm)  below/above (µm)  ratio  why")
-                        .monospace()
-                        .small()
-                        .weak(),
-                );
-                let row_h = ui.text_style_height(&egui::TextStyle::Small) + 2.0;
-                let mut clicked = None;
-                egui::ScrollArea::vertical()
-                    .id_salt("mesh_lines_table")
-                    .max_height(220.0)
-                    .show_rows(ui, row_h, lines.len(), |ui, range| {
-                        for line in &lines[range] {
-                            let um = |w: Option<f64>| {
-                                w.map_or("     -".to_owned(), |w| format!("{:>6.1}", w * 1e6))
-                            };
-                            let text = format!(
-                                "{:>4} {:>9.4} {}/{} {:>6.3} {}",
-                                line.index,
-                                line.coord * 1e3,
-                                um(line.cell_below),
-                                um(line.cell_above),
-                                line.ratio(),
-                                kind_label(line),
-                            );
-                            let [r, g, b, _] = if from_selection(line) {
-                                GIZMO_SELECTED
-                            } else {
-                                line_color(line)
-                            }
-                            .map(|c| (c * 255.0) as u8);
-                            let rich = egui::RichText::new(text)
-                                .monospace()
-                                .small()
-                                .color(legible(ui, egui::Color32::from_rgb(r, g, b)));
-                            let selected = self.selected_line == Some((axis, line.index));
-                            let mut resp = ui.selectable_label(selected, rich);
-                            if !line.sources.is_empty() {
-                                let why: Vec<String> = line
-                                    .sources
-                                    .iter()
-                                    .map(|&src| describe_source(scene, src))
-                                    .collect();
-                                resp = resp.on_hover_text(why.join("\n"));
-                            }
-                            if resp.clicked() {
-                                clicked = Some((!selected).then_some((axis, line.index)));
-                            }
-                        }
-                    });
-                if let Some(line) = clicked {
-                    self.selected_line = line;
+        crate::ui::folded_panel(ui, "inspector:mesh_lines", "Mesh Lines", |ui| {
+            ui.horizontal(|ui| {
+                for axis in Axis3D::ALL {
+                    ui.selectable_value(&mut self.mesh_axis, axis, axis.label());
+                }
+                if self.selected_line.is_some()
+                    && ui
+                        .small_button(icon_text(icons::ICON_CLOSE, "Clear plane"))
+                        .clicked()
+                {
+                    self.selected_line = None;
                 }
             });
+            let axis = self.mesh_axis;
+            let lines = &self.mesh_lines[axis as usize];
+            let count = |k: LineKind| lines.iter().filter(|l| l.kind == k).count();
+            let max_ratio = lines
+                .iter()
+                .filter(|l| l.kind != LineKind::Boundary)
+                .map(MeshLine::ratio)
+                .fold(1.0, f64::max);
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} lines: {} anchors, {} fill, {} PML; max ratio {max_ratio:.3}",
+                    lines.len(),
+                    count(LineKind::Anchor),
+                    count(LineKind::Fill),
+                    count(LineKind::Boundary),
+                ))
+                .small(),
+            );
+            let selected_source = self.selected.map(AnchorSource::Declared);
+            let from_selection =
+                |l: &MeshLine| selected_source.is_some_and(|s| l.sources.contains(&s));
+            ui.label(
+                egui::RichText::new("   #   pos (mm)  below/above (µm)  ratio  why")
+                    .monospace()
+                    .small()
+                    .weak(),
+            );
+            let row_h = ui.text_style_height(&egui::TextStyle::Small) + 2.0;
+            let mut clicked = None;
+            egui::ScrollArea::vertical()
+                .id_salt("mesh_lines_table")
+                .max_height(220.0)
+                .show_rows(ui, row_h, lines.len(), |ui, range| {
+                    for line in &lines[range] {
+                        let um = |w: Option<f64>| {
+                            w.map_or("     -".to_owned(), |w| format!("{:>6.1}", w * 1e6))
+                        };
+                        let text = format!(
+                            "{:>4} {:>9.4} {}/{} {:>6.3} {}",
+                            line.index,
+                            line.coord * 1e3,
+                            um(line.cell_below),
+                            um(line.cell_above),
+                            line.ratio(),
+                            kind_label(line),
+                        );
+                        let [r, g, b, _] = if from_selection(line) {
+                            GIZMO_SELECTED
+                        } else {
+                            line_color(line)
+                        }
+                        .map(|c| (c * 255.0) as u8);
+                        let rich = egui::RichText::new(text)
+                            .monospace()
+                            .small()
+                            .color(legible(ui, egui::Color32::from_rgb(r, g, b)));
+                        let selected = self.selected_line == Some((axis, line.index));
+                        let mut resp = ui.selectable_label(selected, rich);
+                        if !line.sources.is_empty() {
+                            let why: Vec<String> = line
+                                .sources
+                                .iter()
+                                .map(|&src| describe_source(scene, src))
+                                .collect();
+                            resp = resp.on_hover_text(why.join("\n"));
+                        }
+                        if resp.clicked() {
+                            clicked = Some((!selected).then_some((axis, line.index)));
+                        }
+                    }
+                });
+            if let Some(line) = clicked {
+                self.selected_line = line;
+            }
+        });
     }
 
     /// Features, the inspected cell, mesh lines, the equivalent circuit, and the selection's
@@ -1481,108 +1479,104 @@ impl GeometryInspector {
         let mut select: Option<Option<SceneId>> = None;
         let mut clear_cell = false;
 
-        egui::CollapsingHeader::new("Features")
-            .default_open(true)
-            .show(ui, |ui| {
-                if scene.feature_ids().next().is_none() {
-                    ui.label(egui::RichText::new("(none in this scene)").weak());
+        crate::ui::foldable_panel(ui, "inspector:features", "Features", false, |ui| {
+            if scene.feature_ids().next().is_none() {
+                ui.label(egui::RichText::new("(none in this scene)").weak());
+            }
+            for id in scene.feature_ids() {
+                let selected = self.selected == Some(id);
+                if ui.selectable_label(selected, scene.describe(id)).clicked() {
+                    select = Some(if selected { None } else { Some(id) });
                 }
-                for id in scene.feature_ids() {
-                    let selected = self.selected == Some(id);
-                    if ui.selectable_label(selected, scene.describe(id)).clicked() {
-                        select = Some(if selected { None } else { Some(id) });
+            }
+        });
+
+        if let Some(cell) = self.hovered_cell {
+            crate::ui::foldable_panel(ui, "inspector:inspected_cell", "Inspected Cell", false, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Last hovered with the mesh shown").small());
+                    if ui
+                        .small_button(icon_text(icons::ICON_CLOSE, "Clear"))
+                        .clicked()
+                    {
+                        clear_cell = true;
+                    }
+                });
+                let [i, j, k] = [cell.cell.x, cell.cell.y, cell.cell.z];
+                let lines = &r.grid.lines;
+                ui.monospace(format!("cell ({i}, {j}, {k})"));
+                ui.monospace(format!(
+                    "x {:.3}..{:.3} mm\ny {:.3}..{:.3} mm\nz {:.3}..{:.3} mm",
+                    lines.x[i] * 1e3,
+                    lines.x[i + 1] * 1e3,
+                    lines.y[j] * 1e3,
+                    lines.y[j + 1] * 1e3,
+                    lines.z[k] * 1e3,
+                    lines.z[k + 1] * 1e3,
+                ));
+                let mat_name =
+                    |m: MaterialId| scene.material(m).map_or("?", |m| m.name.as_str());
+                let composition = r.cell_composition(cell.cell);
+                if composition.len() > 1 {
+                    let parts: Vec<String> = composition
+                        .iter()
+                        .map(|&(m, f)| format!("{} {:.0}%", mat_name(m), f * 100.0))
+                        .collect();
+                    ui.monospace(format!("mixed: {}", parts.join(" · ")));
+                    ui.monospace(format!("dominant {}", mat_name(cell.material)));
+                } else {
+                    ui.monospace(format!("material {}", mat_name(cell.material)));
+                }
+                ui.monospace(format!(
+                    "eps_r {:.3}  sigma {:.3e}  mu_r {:.3}",
+                    d.epsilon_r[[k, j, i]],
+                    d.sigma_k[[k, j, i]],
+                    d.mu_r[[k, j, i]],
+                ));
+                if let Some(owner) = cell.owner {
+                    ui.horizontal(|ui| {
+                        ui.monospace("owner");
+                        if ui.link(scene.describe(owner)).clicked() {
+                            select = Some(Some(owner.into()));
+                        }
+                    });
+                }
+                // Why the cell has this size: its six bounding grid lines.
+                ui.label(egui::RichText::new("Bounded by").small().strong());
+                for axis in Axis3D::ALL {
+                    let lo = *cell.cell.get_axis(axis);
+                    for idx in [lo, lo + 1] {
+                        let Some(line) = self.mesh_lines[axis as usize].get(idx) else {
+                            continue;
+                        };
+                        let why = if line.sources.is_empty() {
+                            kind_label(line).to_owned()
+                        } else {
+                            line.sources
+                                .iter()
+                                .map(|&src| describe_source(scene, src))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        };
+                        let text = format!(
+                            "{}[{idx}] {:.3} mm  {why}",
+                            axis.label(),
+                            line.coord * 1e3
+                        );
+                        if ui
+                            .add(
+                                egui::Label::new(egui::RichText::new(text).monospace().small())
+                                    .sense(egui::Sense::click()),
+                            )
+                            .on_hover_text("Click to show this grid plane")
+                            .clicked()
+                        {
+                            self.selected_line = Some((axis, idx));
+                            self.mesh_axis = axis;
+                        }
                     }
                 }
             });
-
-        if let Some(cell) = self.hovered_cell {
-            egui::CollapsingHeader::new("Inspected cell")
-                .default_open(true)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Last hovered with the mesh shown").small());
-                        if ui
-                            .small_button(icon_text(icons::ICON_CLOSE, "Clear"))
-                            .clicked()
-                        {
-                            clear_cell = true;
-                        }
-                    });
-                    let [i, j, k] = [cell.cell.x, cell.cell.y, cell.cell.z];
-                    let lines = &r.grid.lines;
-                    ui.monospace(format!("cell ({i}, {j}, {k})"));
-                    ui.monospace(format!(
-                        "x {:.3}..{:.3} mm\ny {:.3}..{:.3} mm\nz {:.3}..{:.3} mm",
-                        lines.x[i] * 1e3,
-                        lines.x[i + 1] * 1e3,
-                        lines.y[j] * 1e3,
-                        lines.y[j + 1] * 1e3,
-                        lines.z[k] * 1e3,
-                        lines.z[k + 1] * 1e3,
-                    ));
-                    let mat_name =
-                        |m: MaterialId| scene.material(m).map_or("?", |m| m.name.as_str());
-                    let composition = r.cell_composition(cell.cell);
-                    if composition.len() > 1 {
-                        let parts: Vec<String> = composition
-                            .iter()
-                            .map(|&(m, f)| format!("{} {:.0}%", mat_name(m), f * 100.0))
-                            .collect();
-                        ui.monospace(format!("mixed: {}", parts.join(" · ")));
-                        ui.monospace(format!("dominant {}", mat_name(cell.material)));
-                    } else {
-                        ui.monospace(format!("material {}", mat_name(cell.material)));
-                    }
-                    ui.monospace(format!(
-                        "eps_r {:.3}  sigma {:.3e}  mu_r {:.3}",
-                        d.epsilon_r[[k, j, i]],
-                        d.sigma_k[[k, j, i]],
-                        d.mu_r[[k, j, i]],
-                    ));
-                    if let Some(owner) = cell.owner {
-                        ui.horizontal(|ui| {
-                            ui.monospace("owner");
-                            if ui.link(scene.describe(owner)).clicked() {
-                                select = Some(Some(owner.into()));
-                            }
-                        });
-                    }
-                    // Why the cell has this size: its six bounding grid lines.
-                    ui.label(egui::RichText::new("Bounded by").small().strong());
-                    for axis in Axis3D::ALL {
-                        let lo = *cell.cell.get_axis(axis);
-                        for idx in [lo, lo + 1] {
-                            let Some(line) = self.mesh_lines[axis as usize].get(idx) else {
-                                continue;
-                            };
-                            let why = if line.sources.is_empty() {
-                                kind_label(line).to_owned()
-                            } else {
-                                line.sources
-                                    .iter()
-                                    .map(|&src| describe_source(scene, src))
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            };
-                            let text = format!(
-                                "{}[{idx}] {:.3} mm  {why}",
-                                axis.label(),
-                                line.coord * 1e3
-                            );
-                            if ui
-                                .add(
-                                    egui::Label::new(egui::RichText::new(text).monospace().small())
-                                        .sense(egui::Sense::click()),
-                                )
-                                .on_hover_text("Click to show this grid plane")
-                                .clicked()
-                            {
-                                self.selected_line = Some((axis, idx));
-                                self.mesh_axis = axis;
-                            }
-                        }
-                    }
-                });
         }
 
         if clear_cell {
@@ -1592,34 +1586,32 @@ impl GeometryInspector {
         self.circuit_ui(ui);
 
         if let Some(id) = self.selected {
-            egui::CollapsingHeader::new("Selection")
-                .default_open(true)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(scene.describe(id)).small().strong());
-                        if ui
-                            .small_button(icon_text(icons::ICON_CLOSE, "Clear"))
-                            .clicked()
-                        {
-                            select = Some(None);
-                        }
-                    });
-                    egui::ScrollArea::horizontal()
-                        .id_salt("inspector_explain")
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(r.trace(id).map_or_else(
-                                        || format!("{id}: not meshed"),
-                                        |t| t.to_string(),
-                                    ))
-                                    .monospace()
-                                    .small(),
-                                )
-                                .wrap_mode(egui::TextWrapMode::Extend),
-                            );
-                        });
+            crate::ui::foldable_panel(ui, "inspector:selection", "Selection", false, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(scene.describe(id)).small().strong());
+                    if ui
+                        .small_button(icon_text(icons::ICON_CLOSE, "Clear"))
+                        .clicked()
+                    {
+                        select = Some(None);
+                    }
                 });
+                egui::ScrollArea::horizontal()
+                    .id_salt("inspector_explain")
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(r.trace(id).map_or_else(
+                                    || format!("{id}: not meshed"),
+                                    |t| t.to_string(),
+                                ))
+                                .monospace()
+                                .small(),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Extend),
+                        );
+                    });
+            });
         }
 
         if let Some(sel) = select {
@@ -1759,192 +1751,190 @@ impl GeometryInspector {
     /// The circuit section: bake status, family and slice pickers, a heatmap of the slice with
     /// hover readout, and the inspected cell's 18 element values.
     fn circuit_ui(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("Equivalent circuit")
-            .default_open(false)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let busy = self.circuit.pending.is_some();
-                    let enabled = self.gpu.is_some() && self.geometry.is_some() && !busy;
-                    if ui
-                        .add_enabled(enabled, egui::Button::new("Bake & read back"))
-                        .on_hover_text(
-                            "Bakes the meshed scene on the GPU and reads back every edge R/C and \
-                             face L the solver uses (PEC and lumped overrides included)",
-                        )
-                        .clicked()
-                    {
-                        self.start_circuit_bake();
-                    }
-                    crate::ui::checkbox(ui, &mut self.circuit_auto_bake, "Auto")
-                        .on_hover_text("Bake again whenever the scenario changes");
-                    if busy {
-                        ui.spinner();
-                    }
-                });
-                if let Some(err) = &self.circuit.error {
-                    ui.colored_label(Tone::Fail.in_ui(ui), err);
+        crate::ui::folded_panel(ui, "inspector:equivalent_circuit", "Equivalent Circuit", |ui| {
+            ui.horizontal(|ui| {
+                let busy = self.circuit.pending.is_some();
+                let enabled = self.gpu.is_some() && self.geometry.is_some() && !busy;
+                if ui
+                    .add_enabled(enabled, egui::Button::new("Bake & read back"))
+                    .on_hover_text(
+                        "Bakes the meshed scene on the GPU and reads back every edge R/C and \
+                         face L the solver uses (PEC and lumped overrides included)",
+                    )
+                    .clicked()
+                {
+                    self.start_circuit_bake();
                 }
-                if self.circuit.arrays.is_some() && self.circuit_arrays().is_none() {
-                    ui.label(
-                        egui::RichText::new("Stale: the scene changed since the bake.")
-                            .small()
-                            .weak(),
-                    );
-                }
-                let Some(size) = self.circuit_arrays().map(|a| a.size) else {
-                    return;
-                };
-
-                let v = &mut self.circuit_view;
-                ui.horizontal(|ui| {
-                    for q in CircuitQuantity::ALL {
-                        ui.selectable_value(&mut v.quantity, q, q.label());
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label(if v.quantity.on_faces() {
-                        "normal"
-                    } else {
-                        "along"
-                    });
-                    for a in Axis3D::ALL {
-                        ui.selectable_value(&mut v.axis, a, a.label());
-                    }
-                    ui.separator();
-                    ui.label("slice ⊥");
-                    for a in Axis3D::ALL {
-                        ui.selectable_value(&mut v.normal, a, a.label());
-                    }
-                });
-                let extent = *v.quantity.shape(v.axis, size).get_axis(v.normal);
-                v.plane = v.plane.min(extent.saturating_sub(1));
-                ui.add(crate::ui::slider(&mut v.plane, 0..=extent.saturating_sub(1)).text("plane"));
-                ui.horizontal(|ui| {
-                    crate::ui::checkbox(ui, &mut v.show_slice_glyphs, "Slice in 3D");
-                    crate::ui::checkbox(ui, &mut v.show_cell_glyphs, "Cell glyphs");
-                });
-
-                let Some(slice) = self.circuit_slice() else {
-                    return;
-                };
-                let range = slice_log_range(&slice);
-                let view = self.circuit_view;
-                let stale = self
-                    .circuit
-                    .texture
-                    .as_ref()
-                    .is_none_or(|(_, v, g)| *v != view || *g != self.generation);
-                if stale {
-                    let (rows, cols) = slice.values.dim();
-                    // Row 0 at the bottom, so +row points up like the 3D axes.
-                    let pixels = (0..rows)
-                        .rev()
-                        .flat_map(|r| (0..cols).map(move |c| (r, c)))
-                        .map(|(r, c)| {
-                            rgba_to_color32(circuit_color(
-                                slice.quantity,
-                                slice.values[[r, c]],
-                                range,
-                            ))
-                        })
-                        .collect();
-                    let image = egui::ColorImage::new([cols, rows], pixels);
-                    let tex = ui.ctx().load_texture(
-                        "geometry_circuit_slice",
-                        image,
-                        egui::TextureOptions::NEAREST,
-                    );
-                    self.circuit.texture = Some((tex, view, self.generation));
-                }
-                let Some((tex, _, _)) = &self.circuit.texture else {
-                    return;
-                };
-                let (rows, cols) = slice.values.dim();
-                let width = ui.available_width().min(280.0);
-                let height = (width * rows as f32 / cols.max(1) as f32).min(260.0);
-                let resp = ui.add(
-                    egui::Image::new((tex.id(), egui::vec2(width, height)))
-                        .sense(egui::Sense::hover()),
-                );
-                if let Some(pos) = resp.hover_pos() {
-                    let u = ((pos.x - resp.rect.left()) / resp.rect.width() * cols as f32) as usize;
-                    let w =
-                        ((resp.rect.bottom() - pos.y) / resp.rect.height() * rows as f32) as usize;
-                    let (r, c) = (w.min(rows - 1), u.min(cols - 1));
-                    let value = slice.values[[r, c]];
-                    resp.on_hover_text(format!(
-                        "{}{}[{} = {r}, {} = {c}]: {}",
-                        match slice.quantity {
-                            CircuitQuantity::Resistance => "R",
-                            CircuitQuantity::Capacitance => "C",
-                            CircuitQuantity::Inductance => "L",
-                        },
-                        slice.axis.label().to_lowercase(),
-                        slice.row_axis.label(),
-                        slice.col_axis.label(),
-                        format_circuit_value(slice.quantity, value),
-                    ));
-                }
-                let fmt = |x: f32| format_circuit_value(slice.quantity, 10f32.powf(x));
-                ui.label(
-                    egui::RichText::new(match range {
-                        Some((lo, hi)) => format!(
-                            "{} x {} ({} down, {} across); log scale {} .. {}",
-                            rows,
-                            cols,
-                            slice.row_axis.label(),
-                            slice.col_axis.label(),
-                            fmt(lo),
-                            fmt(hi)
-                        ),
-                        None => format!("{rows} x {cols}: no finite values"),
-                    })
-                    .small(),
-                );
-
-                if let (Some(cell), Some(arrays)) = (self.hovered_cell, self.circuit_arrays()) {
-                    ui.label(egui::RichText::new("Inspected cell").small().strong());
-                    let cc = arrays.cell(cell.cell);
-                    for e in &cc.edges {
-                        let idx = e.index;
-                        ui.monospace(
-                            egui::RichText::new(format!(
-                                "{}-edge ({}, {}, {})  R {}  C {}",
-                                e.axis.label(),
-                                idx.x,
-                                idx.y,
-                                idx.z,
-                                format_circuit_value(
-                                    CircuitQuantity::Resistance,
-                                    e.resistance.unwrap_or(f32::NAN)
-                                ),
-                                format_circuit_value(
-                                    CircuitQuantity::Capacitance,
-                                    e.capacitance.unwrap_or(f32::NAN)
-                                ),
-                            ))
-                            .small(),
-                        );
-                    }
-                    for f in &cc.faces {
-                        let idx = f.index;
-                        ui.monospace(
-                            egui::RichText::new(format!(
-                                "{}-face ({}, {}, {})  L {}",
-                                f.axis.label(),
-                                idx.x,
-                                idx.y,
-                                idx.z,
-                                format_circuit_value(
-                                    CircuitQuantity::Inductance,
-                                    f.inductance.unwrap_or(f32::NAN)
-                                ),
-                            ))
-                            .small(),
-                        );
-                    }
+                crate::ui::checkbox(ui, &mut self.circuit_auto_bake, "Auto")
+                    .on_hover_text("Bake again whenever the scenario changes");
+                if busy {
+                    ui.spinner();
                 }
             });
+            if let Some(err) = &self.circuit.error {
+                ui.colored_label(Tone::Fail.in_ui(ui), err);
+            }
+            if self.circuit.arrays.is_some() && self.circuit_arrays().is_none() {
+                ui.label(
+                    egui::RichText::new("Stale: the scene changed since the bake.")
+                        .small()
+                        .weak(),
+                );
+            }
+            let Some(size) = self.circuit_arrays().map(|a| a.size) else {
+                return;
+            };
+
+            let v = &mut self.circuit_view;
+            ui.horizontal(|ui| {
+                for q in CircuitQuantity::ALL {
+                    ui.selectable_value(&mut v.quantity, q, q.label());
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(if v.quantity.on_faces() {
+                    "normal"
+                } else {
+                    "along"
+                });
+                for a in Axis3D::ALL {
+                    ui.selectable_value(&mut v.axis, a, a.label());
+                }
+                ui.separator();
+                ui.label("slice ⊥");
+                for a in Axis3D::ALL {
+                    ui.selectable_value(&mut v.normal, a, a.label());
+                }
+            });
+            let extent = *v.quantity.shape(v.axis, size).get_axis(v.normal);
+            v.plane = v.plane.min(extent.saturating_sub(1));
+            ui.add(crate::ui::slider(&mut v.plane, 0..=extent.saturating_sub(1)).text("plane"));
+            ui.horizontal(|ui| {
+                crate::ui::checkbox(ui, &mut v.show_slice_glyphs, "Slice in 3D");
+                crate::ui::checkbox(ui, &mut v.show_cell_glyphs, "Cell glyphs");
+            });
+
+            let Some(slice) = self.circuit_slice() else {
+                return;
+            };
+            let range = slice_log_range(&slice);
+            let view = self.circuit_view;
+            let stale = self
+                .circuit
+                .texture
+                .as_ref()
+                .is_none_or(|(_, v, g)| *v != view || *g != self.generation);
+            if stale {
+                let (rows, cols) = slice.values.dim();
+                // Row 0 at the bottom, so +row points up like the 3D axes.
+                let pixels = (0..rows)
+                    .rev()
+                    .flat_map(|r| (0..cols).map(move |c| (r, c)))
+                    .map(|(r, c)| {
+                        rgba_to_color32(circuit_color(
+                            slice.quantity,
+                            slice.values[[r, c]],
+                            range,
+                        ))
+                    })
+                    .collect();
+                let image = egui::ColorImage::new([cols, rows], pixels);
+                let tex = ui.ctx().load_texture(
+                    "geometry_circuit_slice",
+                    image,
+                    egui::TextureOptions::NEAREST,
+                );
+                self.circuit.texture = Some((tex, view, self.generation));
+            }
+            let Some((tex, _, _)) = &self.circuit.texture else {
+                return;
+            };
+            let (rows, cols) = slice.values.dim();
+            let width = ui.available_width().min(280.0);
+            let height = (width * rows as f32 / cols.max(1) as f32).min(260.0);
+            let resp = ui.add(
+                egui::Image::new((tex.id(), egui::vec2(width, height)))
+                    .sense(egui::Sense::hover()),
+            );
+            if let Some(pos) = resp.hover_pos() {
+                let u = ((pos.x - resp.rect.left()) / resp.rect.width() * cols as f32) as usize;
+                let w =
+                    ((resp.rect.bottom() - pos.y) / resp.rect.height() * rows as f32) as usize;
+                let (r, c) = (w.min(rows - 1), u.min(cols - 1));
+                let value = slice.values[[r, c]];
+                resp.on_hover_text(format!(
+                    "{}{}[{} = {r}, {} = {c}]: {}",
+                    match slice.quantity {
+                        CircuitQuantity::Resistance => "R",
+                        CircuitQuantity::Capacitance => "C",
+                        CircuitQuantity::Inductance => "L",
+                    },
+                    slice.axis.label().to_lowercase(),
+                    slice.row_axis.label(),
+                    slice.col_axis.label(),
+                    format_circuit_value(slice.quantity, value),
+                ));
+            }
+            let fmt = |x: f32| format_circuit_value(slice.quantity, 10f32.powf(x));
+            ui.label(
+                egui::RichText::new(match range {
+                    Some((lo, hi)) => format!(
+                        "{} x {} ({} down, {} across); log scale {} .. {}",
+                        rows,
+                        cols,
+                        slice.row_axis.label(),
+                        slice.col_axis.label(),
+                        fmt(lo),
+                        fmt(hi)
+                    ),
+                    None => format!("{rows} x {cols}: no finite values"),
+                })
+                .small(),
+            );
+
+            if let (Some(cell), Some(arrays)) = (self.hovered_cell, self.circuit_arrays()) {
+                ui.label(egui::RichText::new("Inspected cell").small().strong());
+                let cc = arrays.cell(cell.cell);
+                for e in &cc.edges {
+                    let idx = e.index;
+                    ui.monospace(
+                        egui::RichText::new(format!(
+                            "{}-edge ({}, {}, {})  R {}  C {}",
+                            e.axis.label(),
+                            idx.x,
+                            idx.y,
+                            idx.z,
+                            format_circuit_value(
+                                CircuitQuantity::Resistance,
+                                e.resistance.unwrap_or(f32::NAN)
+                            ),
+                            format_circuit_value(
+                                CircuitQuantity::Capacitance,
+                                e.capacitance.unwrap_or(f32::NAN)
+                            ),
+                        ))
+                        .small(),
+                    );
+                }
+                for f in &cc.faces {
+                    let idx = f.index;
+                    ui.monospace(
+                        egui::RichText::new(format!(
+                            "{}-face ({}, {}, {})  L {}",
+                            f.axis.label(),
+                            idx.x,
+                            idx.y,
+                            idx.z,
+                            format_circuit_value(
+                                CircuitQuantity::Inductance,
+                                f.inductance.unwrap_or(f32::NAN)
+                            ),
+                        ))
+                        .small(),
+                    );
+                }
+            }
+        });
     }
 
     /// Returns the active PCB colour theme used by `Layer` and `Net` colouring modes.
@@ -2633,7 +2623,7 @@ impl GeometryInspector {
         self.mesh_panel_ui(ui, composer, None, 0);
     }
 
-    /// The Mesh & diagnostics panel: grid summary, display & cutaway controls, colour-by,
+    /// The panels of the Mesh tab: grid summary, display & cutaway controls, colour-by,
     /// grading rulers, mesh lines, equivalent circuit, inspected cell, and painter's list.
     pub fn mesh_panel_ui(
         &mut self,
@@ -2646,7 +2636,7 @@ impl GeometryInspector {
         self.poll_circuit(ui.ctx());
         if self.geometry.is_none() {
             if let Some(ov) = overlay {
-                crate::ui::chrome::card(ui, Some("Simulation grid"), |ui| {
+                crate::ui::panel(ui, "Simulation Grid", |ui| {
                     crate::ui::info::sim_setup_grid(
                         ui,
                         "workbench:mesh_setup_grid",
@@ -2654,144 +2644,137 @@ impl GeometryInspector {
                         current_step,
                     );
                 });
-                ui.add_space(4.0);
             }
-            ui.label(
-                egui::RichText::new(
+            crate::ui::panel_body(ui, |ui| {
+                ui.weak(
                     "This scenario is built cell by cell, so it has no declared scene to inspect.",
-                )
-                .weak(),
-            );
+                );
+            });
             return;
         }
 
-        ui.horizontal_wrapped(|ui| {
-            for layer in &mut composer.layers {
-                if matches!(
-                    layer,
-                    SceneLayer::Geometry(_) | SceneLayer::Mesh(_) | SceneLayer::Gizmos(_)
-                ) {
-                    let mut visible = layer.visible();
-                    if crate::ui::checkbox(ui, &mut visible, layer.name()).changed() {
-                        layer.set_visible(visible);
-                    }
-                }
-            }
-        });
-        ui.label(
-            egui::RichText::new(
-                "Click in the 3D view to select. With the mesh shown, hover to inspect a cell.",
-            )
-            .small()
-            .weak(),
-        );
-
-        if let Some(s) = &self.summary {
-            egui::CollapsingHeader::new("Yee grid")
-                .default_open(true)
-                .show(ui, |ui| {
-                    for warn in &self.warnings {
-                        ui.colored_label(
-                            Tone::Warn.in_ui(ui),
-                            icon_text(icons::ICON_WARNING, warn),
-                        );
-                    }
-                    ui.label(format!(
-                        "Cells: {} × {} × {} ({})",
-                        s.size.x, s.size.y, s.size.z, s.total_cells
-                    ));
-                    for (axis, i) in [("dx", 0), ("dy", 1), ("dz", 2)] {
-                        ui.label(format!(
-                            "{axis}: {:.3}..{:.3} mm (max r = {:.2})",
-                            s.min_spacing_mm[i], s.max_spacing_mm[i], s.max_ratio[i]
-                        ));
-                    }
-                    ui.label(format!(
-                        "CFL dt: {:.3} ps | PEC sheets: {}",
-                        s.dt_ps, s.pec_sheet_count
-                    ));
-                });
-        }
-
-        egui::CollapsingHeader::new("Display & cutaway")
-            .default_open(true)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    crate::ui::checkbox(ui, &mut self.show_dielectrics, "Dielectrics");
-                    crate::ui::checkbox(ui, &mut self.show_conductors, "Conductors / PEC");
-                });
-                if self.show_dielectrics {
-                    ui.add(
-                        crate::ui::slider(&mut self.dielectric_opacity, 0.05..=1.0)
-                            .text("Dielectric opacity")
-                            .fixed_decimals(2),
-                    );
-                }
-                ui.horizontal_wrapped(|ui| {
-                    crate::ui::checkbox(ui, &mut self.show_feature_gizmos, "Feature gizmos");
-                    crate::ui::checkbox(ui, &mut self.show_lowered_gizmos, "Lowered items");
-                    crate::ui::checkbox(ui, &mut self.show_labels, "Labels");
-                    crate::ui::checkbox(ui, &mut self.show_rulers, "Grading rulers")
-                        .on_hover_text(
-                            "Cells along the domain edges coloured by grading ratio (green 1 → \
-                             red at the limit, violet PML); ticks per grid line, long for anchors \
-                             (white op, cyan feature, pink override)",
-                        );
-                    crate::ui::checkbox(ui, &mut self.show_domain_boxes, "Domain / PML");
-                });
-                if self.show_rulers {
-                    ui.add(
-                        crate::ui::slider(&mut self.ratio_limit, 1.05..=2.0)
-                            .text("Ratio limit")
-                            .fixed_decimals(2),
-                    )
-                    .on_hover_text("The grading ratio the rulers show red at");
-                }
-                ui.horizontal(|ui| {
-                    ui.label("Colour by");
-                    egui::ComboBox::from_id_salt("geom_color_by")
-                        .selected_text(self.color_by.label())
-                        .show_ui(ui, |ui| {
-                            for mode in ColorBy::ALL {
-                                ui.selectable_value(&mut self.color_by, mode, mode.label());
-                            }
-                        });
-                })
-                .response
-                .on_hover_text(
-                    "Material, PCB Layer, and Netlist apply to both Analytical Geometry and \
-                     Meshed Yee Grid. εr/σ/μr and mixed cells apply to the Mesh layer.",
-                );
-                for (axis_i, label) in [(0, "Clip X"), (1, "Clip Y"), (2, "Clip Z")] {
-                    ui.horizontal(|ui| {
-                        ui.label(label);
-                        ui.add(
-                            crate::ui::slider(&mut self.clip_min[axis_i], 0.0..=0.95)
-                                .max_decimals(2)
-                                .show_value(false),
-                        );
-                        ui.add(
-                            crate::ui::slider(&mut self.clip_max[axis_i], 0.05..=1.0)
-                                .max_decimals(2)
-                                .show_value(false),
-                        );
-                        if self.clip_min[axis_i] >= self.clip_max[axis_i] {
-                            self.clip_min[axis_i] = (self.clip_max[axis_i] - 0.05).max(0.0);
+        // The selected tab is the title of this panel
+        crate::ui::panel_body(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for layer in &mut composer.layers {
+                    if matches!(
+                        layer,
+                        SceneLayer::Geometry(_) | SceneLayer::Mesh(_) | SceneLayer::Gizmos(_)
+                    ) {
+                        let mut visible = layer.visible();
+                        if crate::ui::checkbox(ui, &mut visible, layer.name()).changed() {
+                            layer.set_visible(visible);
                         }
-                    });
-                }
-                if ui
-                    .small_button(icon_text(icons::ICON_RESTART_ALT, "Reset cutaway"))
-                    .clicked()
-                {
-                    self.clip_min = [0.0, 0.0, 0.0];
-                    self.clip_max = [1.0, 1.0, 1.0];
+                    }
                 }
             });
+            ui.weak(
+                "Click in the 3D view to select. With the mesh shown, hover to inspect a cell.",
+            );
+        });
 
-        egui::CollapsingHeader::new("Painter's list (CSG ops)")
-            .default_open(true)
-            .show(ui, |ui| self.painter_list_ui(ui));
+        if let Some(s) = &self.summary {
+            crate::ui::foldable_panel(ui, "inspector:yee_grid", "Yee Grid", false, |ui| {
+                for warn in &self.warnings {
+                    ui.colored_label(
+                        Tone::Warn.in_ui(ui),
+                        icon_text(icons::ICON_WARNING, warn),
+                    );
+                }
+                ui.label(format!(
+                    "Cells: {} × {} × {} ({})",
+                    s.size.x, s.size.y, s.size.z, s.total_cells
+                ));
+                for (axis, i) in [("dx", 0), ("dy", 1), ("dz", 2)] {
+                    ui.label(format!(
+                        "{axis}: {:.3}..{:.3} mm (max r = {:.2})",
+                        s.min_spacing_mm[i], s.max_spacing_mm[i], s.max_ratio[i]
+                    ));
+                }
+                ui.label(format!(
+                    "CFL dt: {:.3} ps | PEC sheets: {}",
+                    s.dt_ps, s.pec_sheet_count
+                ));
+            });
+        }
+
+        crate::ui::foldable_panel(ui, "inspector:display_cutaway", "Display & Cutaway", false, |ui| {
+            ui.horizontal(|ui| {
+                crate::ui::checkbox(ui, &mut self.show_dielectrics, "Dielectrics");
+                crate::ui::checkbox(ui, &mut self.show_conductors, "Conductors / PEC");
+            });
+            if self.show_dielectrics {
+                ui.add(
+                    crate::ui::slider(&mut self.dielectric_opacity, 0.05..=1.0)
+                        .text("Dielectric opacity")
+                        .fixed_decimals(2),
+                );
+            }
+            ui.horizontal_wrapped(|ui| {
+                crate::ui::checkbox(ui, &mut self.show_feature_gizmos, "Feature gizmos");
+                crate::ui::checkbox(ui, &mut self.show_lowered_gizmos, "Lowered items");
+                crate::ui::checkbox(ui, &mut self.show_labels, "Labels");
+                crate::ui::checkbox(ui, &mut self.show_rulers, "Grading rulers")
+                    .on_hover_text(
+                        "Cells along the domain edges coloured by grading ratio (green 1 → \
+                         red at the limit, violet PML); ticks per grid line, long for anchors \
+                         (white op, cyan feature, pink override)",
+                    );
+                crate::ui::checkbox(ui, &mut self.show_domain_boxes, "Domain / PML");
+            });
+            if self.show_rulers {
+                ui.add(
+                    crate::ui::slider(&mut self.ratio_limit, 1.05..=2.0)
+                        .text("Ratio limit")
+                        .fixed_decimals(2),
+                )
+                .on_hover_text("The grading ratio the rulers show red at");
+            }
+            ui.horizontal(|ui| {
+                ui.label("Colour by");
+                egui::ComboBox::from_id_salt("geom_color_by")
+                    .selected_text(self.color_by.label())
+                    .show_ui(ui, |ui| {
+                        for mode in ColorBy::ALL {
+                            ui.selectable_value(&mut self.color_by, mode, mode.label());
+                        }
+                    });
+            })
+            .response
+            .on_hover_text(
+                "Material, PCB Layer, and Netlist apply to both Analytical Geometry and \
+                 Meshed Yee Grid. εr/σ/μr and mixed cells apply to the Mesh layer.",
+            );
+            for (axis_i, label) in [(0, "Clip X"), (1, "Clip Y"), (2, "Clip Z")] {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    ui.add(
+                        crate::ui::slider(&mut self.clip_min[axis_i], 0.0..=0.95)
+                            .max_decimals(2)
+                            .show_value(false),
+                    );
+                    ui.add(
+                        crate::ui::slider(&mut self.clip_max[axis_i], 0.05..=1.0)
+                            .max_decimals(2)
+                            .show_value(false),
+                    );
+                    if self.clip_min[axis_i] >= self.clip_max[axis_i] {
+                        self.clip_min[axis_i] = (self.clip_max[axis_i] - 0.05).max(0.0);
+                    }
+                });
+            }
+            if ui
+                .small_button(icon_text(icons::ICON_RESTART_ALT, "Reset cutaway"))
+                .clicked()
+            {
+                self.clip_min = [0.0, 0.0, 0.0];
+                self.clip_max = [1.0, 1.0, 1.0];
+            }
+        });
+
+        crate::ui::foldable_panel(ui, "inspector:painters_list", "Painter's List", false, |ui| {
+            self.painter_list_ui(ui);
+        });
 
         self.inspector_ui(ui);
     }

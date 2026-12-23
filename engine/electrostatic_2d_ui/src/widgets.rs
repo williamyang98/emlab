@@ -4,19 +4,17 @@
 use pcb_stackup::LengthUnit;
 use visualiser_ui::ui::{self, Tone};
 
-/// Renders a compact horizontal sub-tab strip (e.g. `Calculator | Parameter Search (N)`)
-/// styled consistently with `visualiser_ui`'s top bar.
+/// The strip that switches between the tabs of a page (e.g. `Calculator | Parameter Search (N)`), from
+/// edge to edge. Give the area around it no padding: below the strip, a tab has either panels, which reach
+/// the edges too, or [`ui::padded`] contents.
 pub fn sub_tab_bar<T: Copy + PartialEq>(ui: &mut egui::Ui, active: &mut T, tabs: &[(T, &str)]) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
+    ui::page_tabs(ui, |ui| {
         for &(id, label) in tabs {
             if ui::tab(ui, *active == id, label).clicked() {
                 *active = id;
             }
         }
     });
-    ui.separator();
-    ui.add_space(4.0);
 }
 
 /// Symbolic parameter input row for length dimensions with `egui::Sides` alignment, an optional

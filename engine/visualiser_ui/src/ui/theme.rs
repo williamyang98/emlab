@@ -18,11 +18,16 @@ use super::material::MaterialStyle;
 pub const WIDGET_RADIUS: u8 = 4;
 /// Corner radius of menus, chips and the rows of a list.
 pub const ITEM_RADIUS: u8 = 8;
-/// Corner radius of cards and windows.
-pub const CARD_RADIUS: u8 = 12;
-/// Gap between cards, both between columns and down a column. It is also the gap between widgets
-/// beside each other, so columns in an `egui_extras::StripBuilder` have it by themselves.
-pub const CARD_GAP: f32 = 8.0;
+/// Corner radius of windows.
+pub const WINDOW_RADIUS: u8 = 12;
+/// Gap between widgets beside each other.
+const ITEM_GAP: f32 = 8.0;
+/// Padding between the edges of a panel and its contents.
+pub const PANEL_PADDING: i8 = 12;
+/// Space around contents that are not in a panel.
+pub const AREA_PADDING: i8 = 8;
+/// Height of the strip with the title of a panel.
+pub const TITLE_BAR_HEIGHT: f32 = 32.0;
 /// Height of buttons and fields.
 pub const CONTROL_HEIGHT: f32 = 24.0;
 
@@ -31,6 +36,8 @@ pub const CONTROL_HEIGHT: f32 = 24.0;
 pub struct Palette {
     /// Behind the docks and panels.
     pub panel: Color32,
+    /// The strip with the title of a panel.
+    pub title_bar: Color32,
     /// Floating windows, menus and popups.
     pub window: Color32,
     /// Text fields, plot backgrounds and other recessed wells.
@@ -41,7 +48,7 @@ pub struct Palette {
     pub surface: Color32,
     pub surface_hover: Color32,
     pub surface_active: Color32,
-    /// Separators and card outlines.
+    /// Separators, and the edges of panels.
     pub border: Color32,
     /// Outlines that must stand out, such as the viewport frame.
     pub border_strong: Color32,
@@ -69,6 +76,7 @@ pub struct Palette {
 impl Palette {
     pub const DARK: Palette = Palette {
         panel: Color32::from_rgb(24, 26, 32),
+        title_bar: Color32::from_rgb(34, 38, 47),
         window: Color32::from_rgb(30, 33, 40),
         well: Color32::from_rgb(16, 18, 23),
         stripe: Color32::from_rgb(29, 32, 39),
@@ -93,6 +101,7 @@ impl Palette {
 
     pub const LIGHT: Palette = Palette {
         panel: Color32::from_rgb(244, 245, 248),
+        title_bar: Color32::from_rgb(228, 232, 239),
         window: Color32::from_rgb(255, 255, 255),
         well: Color32::from_rgb(236, 239, 244),
         stripe: Color32::from_rgb(236, 238, 242),
@@ -322,7 +331,7 @@ pub fn style(theme: Theme) -> Style {
     };
 
     let spacing = &mut style.spacing;
-    spacing.item_spacing = vec2(CARD_GAP, 6.0);
+    spacing.item_spacing = vec2(ITEM_GAP, 6.0);
     spacing.button_padding = vec2(10.0, 4.0);
     spacing.interact_size.y = CONTROL_HEIGHT;
     spacing.icon_width = 16.0;
@@ -378,7 +387,7 @@ fn visuals(theme: Theme) -> Visuals {
     v.selection.bg_fill = p.selection;
     v.selection.stroke = Stroke::new(1.0, p.accent);
 
-    v.window_corner_radius = CornerRadius::same(CARD_RADIUS);
+    v.window_corner_radius = CornerRadius::same(WINDOW_RADIUS);
     v.menu_corner_radius = CornerRadius::same(ITEM_RADIUS);
     v.window_shadow = Shadow {
         offset: [0, 6],

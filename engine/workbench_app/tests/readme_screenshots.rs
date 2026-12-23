@@ -125,7 +125,7 @@ fn gpu_generate_readme_screenshots() {
                     }
                     thread::sleep(Duration::from_millis(25));
                 }
-                // Trigger the 3D FDTD calculation so the Impedance card is populated.
+                // Trigger the 3D FDTD calculation so the Impedance panel is populated.
                 if let Some(btn) = h.query(
                     egui_kittest::kittest::By::new()
                         .role(egui::accesskit::Role::Button)
@@ -136,7 +136,7 @@ fn gpu_generate_readme_screenshots() {
                 let sim_start = Instant::now();
                 while sim_start.elapsed() < Duration::from_secs(60) {
                     h.step();
-                    // Both the card and the toolbar's progress bar say these.
+                    // Both the panel and the toolbar's progress bar say these.
                     if h.query_all_by_label_contains("Not simulated").next().is_none()
                         && h.query_all_by_label_contains("Simulating").next().is_none()
                     {

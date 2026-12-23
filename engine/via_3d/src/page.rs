@@ -18,7 +18,6 @@ mod optimiser_tab;
 use std::sync::Arc;
 
 use ec_fdtd_3d::{PulsedRun as _, grid::FieldData};
-use egui_extras::{Size, StripBuilder};
 use gpu_common::{GpuContext, PollMode};
 use pcb_stackup::LengthUnit;
 use search_ui::{SearchAction, SearchPanel, SearchView};
@@ -44,8 +43,8 @@ use crate::{
 };
 use optimiser_tab::OptimiserState;
 use via_design::ui::{
-    TDR_RANGE_ROW, cards, readout_rows_ui,
-    tdr_view::{TdrLine, TdrView, TdrViewState, mini_tdr_plot_ui, tdr_view_ui},
+    TDR_RANGE_ROW, panels, readout_rows_ui,
+    tdr_view::{TdrLine, TdrView, TdrViewState, TDR_PREVIEW_MIN_HEIGHT, tdr_preview_panel, tdr_view_ui},
 };
 
 /// The via designer's page-specific view.
@@ -87,7 +86,7 @@ enum CachedVia2dEstimate {
     Differential(Option<rf_math::DiffCoaxAnalytics>),
 }
 
-/// `(label, value)` rows of the Impedance card, grouped by where the numbers come from.
+/// `(label, value)` rows of the Impedance panel, grouped by where the numbers come from.
 struct ImpedanceReadout {
     /// 3D FDTD results of the draft design: `—` until it has been simulated.
     simulated: Vec<(String, String)>,
@@ -632,12 +631,19 @@ impl WorkbenchPage for Via3dDriver {
     fn tabs(&self) -> Vec<TabSpec> {
         let search_title = self.search.tab_title();
         vec![
-            TabSpec::new(CALCULATOR_TAB, "Calculator", Dock::Center).in_view(VIA_DESIGN_VIEW),
+            TabSpec::new(CALCULATOR_TAB, "Calculator", Dock::Center)
+                .in_view(VIA_DESIGN_VIEW)
+                .with_panels(),
             TabSpec::new(OPTIMISER_TAB, self.optimiser.tab_title(), Dock::Center)
-                .in_view(VIA_DESIGN_VIEW),
-            TabSpec::new(SEARCH_TAB, search_title, Dock::Center).in_view(VIA_DESIGN_VIEW),
-            TabSpec::new(PLOTS_TAB, "Measurements", Dock::Center).in_view(VIA_DESIGN_VIEW),
-            TabSpec::new(LIVE_SUMMARY_TAB, "Via Run", Dock::Right),
+                .in_view(VIA_DESIGN_VIEW)
+                .with_panels(),
+            TabSpec::new(SEARCH_TAB, search_title, Dock::Center)
+                .in_view(VIA_DESIGN_VIEW)
+                .with_panels(),
+            TabSpec::new(PLOTS_TAB, "Measurements", Dock::Center)
+                .in_view(VIA_DESIGN_VIEW)
+                .with_panels(),
+            TabSpec::new(LIVE_SUMMARY_TAB, "Via Run", Dock::Right).with_panels(),
         ]
     }
 
@@ -654,7 +660,6 @@ impl WorkbenchPage for Via3dDriver {
 }
 
 impl Via3dDriver {
-    /// Full-width 3-column Calculator layout: Via Stackup (Top + Side 2D views) | Parameters | Impedance.
     /// Keeps the 2D feed solve for the draft design going in the background: drops a solve the
     /// design has moved on from, starts one once the design holds still, and polls it.
     fn drive_feed_sizing(&mut self, ctx: &egui::Context) {
@@ -719,213 +724,59 @@ impl Via3dDriver {
         let was_editing = self.editing.take();
         self.preview3d.set_editing(was_editing);
 
-        StripBuilder::new(ui)
-            .size(Size::relative(0.35).at_least(220.0))
-            .size(Size::relative(0.37).at_least(240.0))
-            .size(Size::remainder().at_least(200.0))
-            .clip(true)
-            .horizontal(|mut strip| {
-                // =====================================================================
-                // COLUMN 1: VIA STACKUP (stackup editor above the 3D preview)
-                // =====================================================================
-                strip.cell(|ui| {
-                    ui::card(ui, None, |ui| {
-                        egui::Sides::new().show(
-                            ui,
-                            |ui| {
-                                ui::section_header(ui, "Stackup");
-                            },
-                            |ui| {
-                                let eye = if self.show_numeric_dimensions {
-                                    icons::ICON_VISIBILITY
-                                } else {
-                                    icons::ICON_VISIBILITY_OFF
-                                };
-                                if ui
-                                    .add(ui::icon_button(eye))
-                                    .on_hover_text(if self.show_numeric_dimensions {
-                                        "Showing numeric values (click for symbolic labels)"
-                                    } else {
-                                        "Showing symbolic labels (click for numeric values)"
-                                    })
-                                    .clicked()
-                                {
-                                    self.show_numeric_dimensions = !self.show_numeric_dimensions;
-                                }
-                            },
-                        );
-                        ui.add_space(4.0);
+        ui::Split::designer_left("via_3d:stackup").show(ui, |ui| {
+            let height = ui.available_height();
+            ui::panel_stack(ui, "via_3d:stackup_scroll", |ui| self.stackup_ui(ui, height));
+        });
+        ui::Split::designer_right("via_3d:impedance")
+            .show(ui, |ui| self.impedance_ui(ui, actions));
+        ui::main_area(ui, |ui| {
+            ui::panel_stack(ui, "via_3d:params_scroll", |ui| {
+                let searched = self.search.searched_param();
+                let can_search = !self.is_searching();
+                let params_resp = panels::parameters_ui(
+                    ui,
+                    &mut self.draft_config,
+                    &mut self.unit,
+                    searched,
+                    can_search,
+                    &mut self.editing,
+                );
+                let via_resp = panels::via_ui(
+                    ui,
+                    &mut self.draft_config,
+                    self.unit,
+                    searched,
+                    can_search,
+                    &mut self.editing,
+                );
+                if params_resp.changed || via_resp.changed {
+                    self.search.sync_with_config(&self.draft_config);
+                }
+                pending_search_param =
+                    params_resp.search_param.or(via_resp.search_param);
 
-                        // Preset picker: shows which preset the design still matches, if any.
-                        let presets = ViaConfig::presets();
-                        let res = self.draft_config.resolution_m;
-                        let current = presets.iter().position(|(_, p)| {
-                            ViaConfig { resolution_m: res, ..p.clone() } == self.draft_config
-                        });
-                        let label = current.map_or("Custom design", |i| presets[i].0);
-                        let unit = self.unit;
-                        let tiles = std::cell::RefCell::new(&mut self.preset_tiles);
-                        let picked = self.preset_picker.show(
-                            ui,
-                            "via_3d",
-                            label,
-                            || ViaConfig::presets().into_iter().enumerate().collect::<Vec<_>>(),
-                            |(_, (name, _))| name,
-                            |ui, rect, (i, (_, config))| {
-                                let mut tiles = tiles.borrow_mut();
-                                if tiles.len() <= *i {
-                                    tiles.resize_with(i + 1, crate::preview3d::Via3dPreview::thumbnail);
-                                }
-                                tiles[*i].set_config(config);
-                                tiles[*i].paint(ui, rect, unit);
-                            },
-                        );
-                        // Starting from a preset keeps the cell size.
-                        if let Some((i, _)) = picked
-                            && Some(i) != current
-                            && let Some(next) = ViaConfig::preset_at_resolution(i, res)
-                        {
-                            self.search.form.target_value = next.port_ohms;
-                            self.draft_config = next;
-                            self.selected_layer = None;
-                            self.search.sync_with_config(&self.draft_config);
-                        }
-                        ui.add_space(4.0);
-
-                        // Single-ended / Differential selector
-                        let was_diff = self.draft_config.is_differential();
-                        let mut want_diff = was_diff;
-                        egui::ComboBox::from_id_salt("via_3d:topology")
-                            .width(ui.available_width())
-                            .selected_text(if want_diff {
-                                "differential"
-                            } else {
-                                "single-ended"
-                            })
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut want_diff, false, "single-ended");
-                                ui.selectable_value(&mut want_diff, true, "differential");
-                            });
-                        if want_diff != was_diff {
-                            let res = self.draft_config.resolution_m;
-                            let old = &self.draft_config;
-                            let mut next = ViaConfig::fab_through_hole(
-                                old.stackup.clone(),
-                                old.entry_layer,
-                                old.exit_layer,
-                                want_diff,
-                                false,
-                                res,
-                            );
-                            let target = if want_diff { 100.0 } else { 50.0 };
-                            next.stackup = old.stackup.clone();
-                            next.entry_layer = old.entry_layer;
-                            next.exit_layer = old.exit_layer;
-                            next.drill = old.drill;
-                            next.backdrill_top = old.backdrill_top;
-                            next.backdrill_bottom = old.backdrill_bottom;
-                            next.non_functional_pads = old.non_functional_pads;
-                            next.pour = old.pour;
-                            next.barrel_radius_m = old.barrel_radius_m;
-                            // The ring keeps its size and span; its angles start from the
-                            // preset's, as a pair's ring differs from a single via's.
-                            next.return_vias = ReturnViaRing {
-                                angles: next.return_vias.angles,
-                                ..old.return_vias.clone()
-                            };
-                            self.draft_config = next;
-                            self.search.form.target_value = target;
-                            self.search.sync_with_config(&self.draft_config);
-                        }
-                        ui.add_space(4.0);
-
-                        // Shared compact stackup editor + 3D preview
-                        egui::ScrollArea::vertical()
-                            .id_salt("via_3d:diagrams_scroll")
-                            .show(ui, |ui| {
-                                let table_resp = pcb_stackup::ui::compact_stackup_list_ui(
-                                    ui,
-                                    &mut self.draft_config.stackup,
-                                    &mut self.selected_layer,
-                                    None,
-                                );
-                                if table_resp.changed {
-                                    self.draft_config.fit_layers_to_stackup();
-                                    self.search.sync_with_config(&self.draft_config);
-                                }
-                                ui.add_space(6.0);
-                                self.preview3d.settings.numeric = self.show_numeric_dimensions;
-                                let size = egui::vec2(ui.available_width().max(240.0), 380.0);
-                                let (_, changed) =
-                                    self.preview3d.edit(ui, &mut self.draft_config, size, self.unit);
-                                self.show_numeric_dimensions = self.preview3d.settings.numeric;
-                                if changed {
-                                    self.search.sync_with_config(&self.draft_config);
-                                }
-                            });
-                    });
-                });
-
-                // =====================================================================
-                // COLUMN 2: PARAMETERS (2-column aligned grid + inline 🔍)
-                // =====================================================================
-                strip.cell(|ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("via_3d:params_scroll")
-                        .show(ui, |ui| {
-                                let searched = self.search.searched_param();
-                                let can_search = !self.is_searching();
-                                let params_resp = cards::parameters_card_ui(
-                                    ui,
-                                    &mut self.draft_config,
-                                    &mut self.unit,
-                                    searched,
-                                    can_search,
-                                    &mut self.editing,
-                                );
-                                let via_resp = cards::via_card_ui(
-                                    ui,
-                                    &mut self.draft_config,
-                                    self.unit,
-                                    searched,
-                                    can_search,
-                                    &mut self.editing,
-                                );
-                                if params_resp.changed || via_resp.changed {
-                                    self.search.sync_with_config(&self.draft_config);
-                                }
-                                pending_search_param =
-                                    params_resp.search_param.or(via_resp.search_param);
-
-                                ui::foldable_card(ui, "via_3d:mesher", "Mesher", false, |ui| {
-                                    ui::mesher_3d_form(
-                                        ui,
-                                        self.unit,
-                                        mesher_fields(&mut self.draft_config),
-                                        None,
-                                    );
-                                    ui.add_space(4.0);
-                                    ui.separator();
-                                    let profile = ui::setting_row(
-                                        ui,
-                                        "Profile runs",
-                                        "Records how long each part of a run takes, for the Profiler tab.",
-                                        |ui| ui::checkbox(ui, &mut self.live.profile_runs, ""),
-                                    );
-                                    if profile.changed() {
-                                        self.live.sync_profile_session();
-                                    }
-                                });
-                            });
-                });
-
-                // =====================================================================
-                // COLUMN 3: IMPEDANCE (Z0 target + Key-Value Readout + Calculate)
-                // =====================================================================
-                strip.cell(|ui| {
-                    self.impedance_card_ui(ui, actions);
+                ui::foldable_panel(ui, "via_3d:mesher", "Mesher", false, |ui| {
+                    ui::mesher_3d_form(
+                        ui,
+                        self.unit,
+                        mesher_fields(&mut self.draft_config),
+                        None,
+                    );
+                    ui.add_space(4.0);
+                    ui.separator();
+                    let profile = ui::setting_row(
+                        ui,
+                        "Profile runs",
+                        "Records how long each part of a run takes, for the Profiler tab.",
+                        |ui| ui::checkbox(ui, &mut self.live.profile_runs, ""),
+                    );
+                    if profile.changed() {
+                        self.live.sync_profile_session();
+                    }
                 });
             });
+        });
 
         if self.editing != was_editing {
             ui.ctx().request_repaint();
@@ -935,37 +786,158 @@ impl Via3dDriver {
         }
     }
 
-    fn impedance_card_ui(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
+    /// The preset, layers and preview, in a column of `height`.
+    fn stackup_ui(&mut self, ui: &mut egui::Ui, height: f32) {
+        let top = ui.cursor().top();
+        ui::title_bar(ui, "Stackup", |ui| {
+            ui::numbers_button(ui, &mut self.show_numeric_dimensions);
+        });
+        ui::panel_body(ui, |ui| {
+            // Preset picker: shows which preset the design still matches, if any.
+            let presets = ViaConfig::presets();
+            let res = self.draft_config.resolution_m;
+            let current = presets.iter().position(|(_, p)| {
+                ViaConfig { resolution_m: res, ..p.clone() } == self.draft_config
+            });
+            let label = current.map_or("Custom design", |i| presets[i].0);
+            let unit = self.unit;
+            let tiles = std::cell::RefCell::new(&mut self.preset_tiles);
+            let picked = self.preset_picker.show(
+                ui,
+                "via_3d",
+                label,
+                || ViaConfig::presets().into_iter().enumerate().collect::<Vec<_>>(),
+                |(_, (name, _))| name,
+                |ui, rect, (i, (_, config))| {
+                    let mut tiles = tiles.borrow_mut();
+                    if tiles.len() <= *i {
+                        tiles.resize_with(i + 1, crate::preview3d::Via3dPreview::thumbnail);
+                    }
+                    tiles[*i].set_config(config);
+                    tiles[*i].paint(ui, rect, unit);
+                },
+            );
+            // Starting from a preset keeps the cell size.
+            if let Some((i, _)) = picked
+                && Some(i) != current
+                && let Some(next) = ViaConfig::preset_at_resolution(i, res)
+            {
+                self.search.form.target_value = next.port_ohms;
+                self.draft_config = next;
+                self.selected_layer = None;
+                self.search.sync_with_config(&self.draft_config);
+            }
+            ui.add_space(4.0);
+
+            // Single-ended / Differential selector
+            let was_diff = self.draft_config.is_differential();
+            let mut want_diff = was_diff;
+            egui::ComboBox::from_id_salt("via_3d:topology")
+                .width(ui.available_width())
+                .selected_text(if want_diff {
+                    "differential"
+                } else {
+                    "single-ended"
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut want_diff, false, "single-ended");
+                    ui.selectable_value(&mut want_diff, true, "differential");
+                });
+            if want_diff != was_diff {
+                let res = self.draft_config.resolution_m;
+                let old = &self.draft_config;
+                let mut next = ViaConfig::fab_through_hole(
+                    old.stackup.clone(),
+                    old.entry_layer,
+                    old.exit_layer,
+                    want_diff,
+                    false,
+                    res,
+                );
+                let target = if want_diff { 100.0 } else { 50.0 };
+                next.stackup = old.stackup.clone();
+                next.entry_layer = old.entry_layer;
+                next.exit_layer = old.exit_layer;
+                next.drill = old.drill;
+                next.backdrill_top = old.backdrill_top;
+                next.backdrill_bottom = old.backdrill_bottom;
+                next.non_functional_pads = old.non_functional_pads;
+                next.pour = old.pour;
+                next.barrel_radius_m = old.barrel_radius_m;
+                // The ring keeps its size and span; its angles start from the
+                // preset's, as a pair's ring differs from a single via's.
+                next.return_vias = ReturnViaRing {
+                    angles: next.return_vias.angles,
+                    ..old.return_vias.clone()
+                };
+                self.draft_config = next;
+                self.search.form.target_value = target;
+                self.search.sync_with_config(&self.draft_config);
+            }
+            ui.add_space(4.0);
+
+            let table_resp = pcb_stackup::ui::compact_stackup_list_ui(
+                ui,
+                &mut self.draft_config.stackup,
+                &mut self.selected_layer,
+                None,
+            );
+            if table_resp.changed {
+                self.draft_config.fit_layers_to_stackup();
+                self.search.sync_with_config(&self.draft_config);
+            }
+            ui.add_space(6.0);
+            self.preview3d.settings.numeric = self.show_numeric_dimensions;
+            // The rest of the column, less the padding below it
+            let rest = height
+                - (ui.cursor().top() - top)
+                - f32::from(theme::PANEL_PADDING);
+            let size =
+                egui::vec2(ui.available_width().max(240.0), rest.max(300.0));
+            let (_, changed) =
+                self.preview3d.edit(ui, &mut self.draft_config, size, self.unit);
+            self.show_numeric_dimensions = self.preview3d.settings.numeric;
+            if changed {
+                self.search.sync_with_config(&self.draft_config);
+            }
+        });
+    }
+
+    fn impedance_ui(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
+        let preview_tdr = self.simulated_draft().and_then(|(r, _)| r.tdr.clone());
+        let rest = if preview_tdr.is_some() { TDR_PREVIEW_MIN_HEIGHT } else { 0.0 };
+        ui::panels_above(ui, rest, |ui| self.impedance_results_ui(ui, actions));
+        if let Some(tdr) = &preview_tdr
+            && tdr_preview_panel(ui, "via_3d:preview", tdr, self.draft_config.port_ohms)
+        {
+            actions.push(Action::FocusTab(PLOTS_TAB));
+        }
+    }
+
+    fn impedance_results_ui(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
         let is_searching = self.is_searching();
         let validation = self.draft_config.validate();
         let simulated = self.simulated_draft().is_some();
         let outdated =
             !simulated && !self.live.is_running() && !is_searching && self.live.results().complete;
 
-        ui::card(ui, None, |ui| {
-            egui::Sides::new().show(
-                ui,
-                |ui| {
-                    ui::section_header(ui, "Impedance");
-                },
-                |ui| {
-                    let badge = if is_searching && self.search_paused {
-                        "Search paused"
-                    } else if is_searching {
-                        "Searching (FDTD)"
-                    } else if self.live.is_running() {
-                        "Simulating..."
-                    } else if simulated {
-                        "Simulated (3D FDTD)"
-                    } else if outdated {
-                        "Design changed"
-                    } else {
-                        "Not simulated"
-                    };
-                    ui::chip(ui, badge);
-                },
-            );
-            ui.add_space(6.0);
+        ui::title_bar(ui, "Impedance", |ui| {
+            let badge = if is_searching && self.search_paused {
+                "Search paused"
+            } else if is_searching {
+                "Searching (FDTD)"
+            } else if self.live.is_running() {
+                "Simulating..."
+            } else if simulated {
+                "Simulated (3D FDTD)"
+            } else if outdated {
+                "Design changed"
+            } else {
+                "Not simulated"
+            };
+            ui::chip(ui, badge);
+        });
+        ui::panel_body(ui, |ui| {
 
             // Z0 / Zdiff target input (syncs port_ohms, Auto feed width, and inline 🔍 buttons!)
             ui.horizontal(|ui| {
@@ -993,19 +965,14 @@ impl Via3dDriver {
             ui.separator();
             ui.add_space(4.0);
 
-            let preview_tdr = self
-                .simulated_draft()
-                .and_then(|(r, _)| r.tdr.as_ref())
-                .cloned();
-            let reserve_h = if preview_tdr.is_some() { 270.0 } else { 96.0 };
             let readout = self.build_impedance_readout();
             egui::ScrollArea::vertical()
                 .id_salt("via_3d:impedance_rows")
                 .auto_shrink([false, true])
-                .max_height((ui.available_height() - reserve_h).max(120.0))
+                .max_height((ui.available_height() - 96.0).max(120.0))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui::section_header(ui, "3D simulation (FDTD)");
+                        ui.strong("3D simulation (FDTD)");
                         if let Some(source) = &readout.source {
                             ui.weak(source);
                         }
@@ -1019,20 +986,16 @@ impl Via3dDriver {
                         );
                     }
 
-                    ui.add_space(4.0);
-                    ui.separator();
-                    ui.add_space(4.0);
-                    ui::section_header(ui, "Quick estimates (not simulated)").on_hover_text(
+                    ui.add_space(12.0);
+                    ui.strong("Quick estimates (not simulated)").on_hover_text(
                         "Via: 2D field solve of the core cross-section. Traces: closed-form \
                          formulas. Neither includes the pads, antipads or layer transitions.",
                     );
                     ui.add_space(2.0);
                     readout_rows_ui(ui, &readout.estimates, true);
 
-                    ui.add_space(4.0);
-                    ui.separator();
-                    ui.add_space(4.0);
-                    ui::section_header(ui, "Geometry and mesh");
+                    ui.add_space(12.0);
+                    ui.strong("Geometry and mesh");
                     ui.add_space(2.0);
                     readout_rows_ui(ui, &readout.geometry, false);
                 });
@@ -1079,25 +1042,6 @@ impl Via3dDriver {
                     actions.push(Action::FocusTab(OPTIMISER_TAB));
                 }
             });
-
-            if let Some(tdr) = &preview_tdr {
-                ui.add_space(6.0);
-                ui.separator();
-                ui.add_space(4.0);
-                egui::Sides::new().show(
-                    ui,
-                    |ui| {
-                        ui::section_header(ui, "TDR preview");
-                    },
-                    |ui| {
-                        if ui.small_button("Full plots →").clicked() {
-                            actions.push(Action::FocusTab(PLOTS_TAB));
-                        }
-                    },
-                );
-                ui.add_space(2.0);
-                mini_tdr_plot_ui(ui, "via_3d:card", tdr, self.draft_config.port_ohms, 155.0);
-            }
         });
     }
 
@@ -1349,13 +1293,11 @@ impl Via3dDriver {
             _ => None,
         };
         if let Some(label) = inspecting {
-            ui.horizontal(|ui| {
-                ui::chip(ui, label);
-                if ui.small_button("Return to Live Run").clicked() {
+            ui::title_bar(ui, &label, |ui| {
+                if ui.button("Return to Live Run").clicked() {
                     self.clear_inspection();
                 }
             });
-            ui.add_space(4.0);
         }
 
         let plots = self.build_plots();
@@ -1364,7 +1306,7 @@ impl Via3dDriver {
             self.selected_plot_index = 0;
         }
 
-        ui::tab_bar(ui, |ui| {
+        ui::page_tabs(ui, |ui| {
             ui::tab_strip(
                 ui,
                 ("via_3d_plots", "tab_strip"),
@@ -1391,20 +1333,15 @@ impl Via3dDriver {
             });
             tdr_view_ui(ui, &mut self.tdr_view, view);
         } else {
-            ui::plot_view(
-                ui,
-                "via_3d_plots",
-                items[self.selected_plot_index],
-                &mut self.polar_state,
-            );
+            let plot = items[self.selected_plot_index];
+            ui::padded(ui, |ui| ui::plot_view(ui, "via_3d_plots", plot, &mut self.polar_state));
         }
     }
 
     fn live_summary_ui(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical()
-            .id_salt("via_3d:live_summary_scroll")
-            .show(ui, |ui| {
-                ui.heading("Simulation");
+        // The selected tab is the title of this panel
+        ui::panel_stack(ui, "via_3d:live_summary_scroll", |ui| {
+            ui::panel_body(ui, |ui| {
                 let m = &self.live.run().mesh;
                 ui.weak(format!(
                     "Grid: {}×{}×{} ({} cells)  |  dt = {:.1} fs",
@@ -1423,6 +1360,7 @@ impl Via3dDriver {
                     metrics.iter().map(MetricRow::from),
                 );
             });
+        });
     }
 }
 
@@ -1684,6 +1622,30 @@ mod tests {
         assert_eq!(driver.build_impedance_readout().simulated, after.simulated);
     }
 
+    /// The designer view is all main area, so its Panels menu would be empty.
+    #[pollster::test]
+    async fn gpu_the_panels_menu_is_disabled_without_side_panels() {
+        use egui::accesskit::Role;
+        use egui_kittest::{Harness, kittest::{By, NodeT as _, Queryable as _}};
+
+        let ctx = get_test_context().await;
+        let driver = Via3dDriver::new(ctx.device.clone(), ctx.queue.clone()).unwrap();
+        let app = VisualiserUi::with_driver(ctx.device.clone(), driver);
+        let mut h = Harness::builder()
+            .with_size([1280.0, 800.0])
+            .with_accessibility_check(false)
+            .with_context_setup(theme::install)
+            .build_ui_state(|ui, app: &mut VisualiserUi<Via3dDriver>| app.render_ui(ui), app);
+        let is_disabled = |h: &Harness<'_, VisualiserUi<Via3dDriver>>| {
+            h.get(By::new().role(Role::Button).label("Panels")).accesskit_node().is_disabled()
+        };
+        h.run_steps(3);
+        assert!(is_disabled(&h));
+        h.get(By::new().role(Role::Tab).label_contains("Workbench")).click();
+        h.run_steps(3);
+        assert!(!is_disabled(&h));
+    }
+
     /// Dragging a field turns the preview to it, and letting go turns it back.
     #[pollster::test]
     async fn gpu_dragging_a_field_puts_the_preview_on_it_and_back() {
@@ -1733,7 +1695,7 @@ mod tests {
         assert!(h.state().draft_config != *h.state().active_config(), "the drags changed the design");
     }
 
-    /// The toolbar starts, pauses and resets the design as edited; the card calculates and cancels.
+    /// The toolbar starts, pauses and resets the design as edited; the panel calculates and cancels.
     #[pollster::test]
     async fn gpu_toolbar_and_card_run_the_draft() {
         use egui_kittest::{Harness, kittest::{NodeT as _, Queryable as _}};
@@ -1753,7 +1715,7 @@ mod tests {
                     ui.horizontal(|ui| {
                         ui::playback_bar(ui, &status, blocked.as_deref(), &mut 1, &mut actions);
                     });
-                    drv.impedance_card_ui(ui, &mut Actions::default());
+                    drv.impedance_ui(ui, &mut Actions::default());
                     for action in actions {
                         match action {
                             Action::SetRunning(running) => drv.set_running(running),
@@ -1815,7 +1777,7 @@ mod tests {
         click(&mut h, "Cancel");
         assert!(!h.state().is_searching() && !h.state().status().is_running);
 
-        // An impossible design can't be started, in the toolbar or the card.
+        // An impossible design can't be started, in the toolbar or the panel.
         let loaded = h.state().active_config().clone();
         for label in ["Start", "Step", "Calculate"] {
             h.run();

@@ -1,18 +1,36 @@
 //! Annotated TDR plot shared by the Measurements and Optimiser tabs: impedance traces over the
 //! shaded physical sections of the via, next to a per-section impedance table.
 
-use egui_extras::{Size, StripBuilder};
 use egui_plot::{HLine, Legend, Line, LineStyle, Plot, PlotPoint, PlotPoints, Polygon};
 use rf_math::TdrRegion;
 use visualiser_ui::ui::{self, Palette, ViewportPalette, theme};
 
 use crate::TdrResult;
 
-/// Compact inline TDR sparkline plot for the Impedance card in both `Via 2.5D` and `Via 3D`.
+/// The least height that [`tdr_preview_panel`] needs, to leave for it with [`ui::panels_above`].
+pub const TDR_PREVIEW_MIN_HEIGHT: f32 = 215.0;
+
+/// The TDR plot below the results of a calculator. It fills the height that is left, up to a limit that
+/// keeps the plot from getting much higher than wide. Returns whether "Full plots" was clicked.
+pub fn tdr_preview_panel(
+    ui: &mut egui::Ui,
+    id: &str,
+    tdr: &TdrResult,
+    target_ohms: f64,
+) -> bool {
+    let is_clicked = ui::title_bar(ui, "TDR Preview", |ui| ui.button("Full plots").clicked());
+    ui::panel_body(ui, |ui| {
+        let height = ui.available_height().clamp(140.0, 360.0);
+        mini_tdr_plot_ui(ui, id, tdr, target_ohms, height);
+    });
+    is_clicked
+}
+
+/// Compact inline TDR sparkline plot for the calculator in both `Via 2.5D` and `Via 3D`.
 ///
 /// Shows the TDR impedance trace vs round-trip time, a dashed target line, and a subtle shaded
 /// band across the via body (`regions[1..=3]`).
-pub fn mini_tdr_plot_ui(
+fn mini_tdr_plot_ui(
     ui: &mut egui::Ui,
     id: &str,
     tdr: &TdrResult,
@@ -93,7 +111,10 @@ pub fn mini_tdr_plot_ui(
 pub struct TdrViewState {
     /// Plot against distance along the path instead of round-trip time.
     pub by_distance: bool,
+    /// The section under the pointer in the table.
     hovered_region: Option<usize>,
+    /// The section under the pointer in the plot.
+    plot_hovered_region: Option<usize>,
 }
 
 /// One impedance trace. An empty `name` keeps it out of the legend.
@@ -123,15 +144,9 @@ pub struct TdrView<'a> {
     pub target_ohms: Option<f64>,
 }
 
-/// Draws `view` with an axis switch, or a hint when there is nothing measured yet.
+/// Draws `view` with an axis switch, or a hint when there is nothing measured yet. It fills its area to
+/// the edges: the plot, and the sections in a panel at the right.
 pub fn tdr_view_ui(ui: &mut egui::Ui, state: &mut TdrViewState, view: Option<TdrView<'_>>) {
-    ui.horizontal(|ui| {
-        ui.label("TDR X-axis:");
-        ui.selectable_value(&mut state.by_distance, false, "Round-trip time (ps)");
-        ui.selectable_value(&mut state.by_distance, true, "Distance along path (mm)");
-    });
-    ui.add_space(4.0);
-
     let Some(view) = view else {
         ui.centered_and_justified(|ui| {
             ui.weak("Click Calculate in the Calculator tab to populate measurements.");
@@ -151,212 +166,216 @@ pub fn tdr_view_ui(ui: &mut egui::Ui, state: &mut TdrViewState, view: Option<Tdr
     let pal = Palette::of_ui(ui);
     let vp = ViewportPalette::of_ui(ui);
     let prev_table_hover = state.hovered_region;
+    let prev_plot_hover = state.plot_hovered_region;
     let mut plot_hovered_region: Option<usize> = None;
     let mut table_hovered_region: Option<usize> = None;
 
-    StripBuilder::new(ui)
-        .size(Size::remainder().at_least(300.0))
-        .size(Size::exact(410.0))
-        .clip(true)
-        .horizontal(|mut strip| {
-            // Left: TDR plot with shaded physical regions
-            strip.cell(|ui| {
-                let plot_resp = Plot::new((view.id, "Reflectometer (TDR)", by_distance))
-                    .grid_color(ui::Palette::of_ui(ui).plot_axis)
-                    .legend(Legend::default())
-                    .x_axis_label(x_label)
-                    .y_axis_label("Z (Ω)")
-                    .height(ui.available_height().max(160.0))
-                    .show(ui, |plot_ui| {
-                        for line in &view.lines {
-                            let trace = if by_distance {
-                                &line.tdr.by_distance_mm
-                            } else {
-                                &line.tdr.by_time_ps
-                            };
-                            plot_ui.line(
-                                Line::new(&line.name, PlotPoints::from(trace.clone()))
-                                    .width(line.width)
-                                    .color(line.color),
-                            );
-                        }
-                        if view.compare.is_none() && !ideal_series.is_empty() {
-                            plot_ui.line(
-                                Line::new("Ideal sections", PlotPoints::from(ideal_series.clone()))
-                                    .width(1.6)
-                                    .style(LineStyle::dashed_dense())
-                                    .color(theme::series(1, dark)),
-                            );
-                        }
-                        if let Some(target) = view.target_ohms {
-                            plot_ui.hline(
-                                HLine::new(format!("Target ({target:.1} Ω)"), target)
-                                    .width(1.2)
-                                    .style(LineStyle::dashed_dense())
-                                    .color(pal.text_muted),
-                            );
-                        }
-                        plot_ui.pointer_coordinate()
-                    });
-
-                if let Some(ptr) = plot_resp.inner {
+    // The sections need the plot's hover state, and the plot what the sections leave: so the table shows
+    // what was hovered in the last frame.
+    let active_region = prev_plot_hover.or(prev_table_hover);
+    ui::Split::right(view.id).default_size(434.0).min_size(300.0).leave(300.0).show(ui, |ui| {
+        ui::title_bar(ui, "Section Impedance (Ω)", |_| ());
+        ui::panel_stack(ui, "via_3d:tdr_regions_table", |ui| {
+            ui::panel_body(ui, |ui| {
+                if let Some(compare) = &view.compare {
+                    table_hovered_region = compare_table_ui(
+                        ui,
+                        compare,
+                        tdr,
+                        view.target_ohms,
+                        active_region,
+                    );
+                } else {
+                    tdr_stats_header_row(ui, by_distance);
+                    ui.separator();
                     for (idx, reg) in tdr.profile.regions.iter().enumerate() {
-                        let (x0, x1) = x_range(reg, by_distance);
-                        if ptr.x >= x0 && ptr.x <= x1 {
-                            plot_hovered_region = Some(idx);
-                            break;
+                        let is_active = active_region == Some(idx);
+                        let hovered = tdr_stats_row(
+                            ui,
+                            reg,
+                            by_distance,
+                            Some(tdr_region_color(idx, dark)),
+                            is_active,
+                            idx % 2 == 1,
+                            pal,
+                        );
+                        if hovered {
+                            table_hovered_region = Some(idx);
                         }
                     }
-                }
-
-                let active_region = plot_hovered_region.or(prev_table_hover);
-                let transform = plot_resp.transform;
-                let frame = *transform.frame();
-                let painter = ui.painter_at(frame);
-                let label_font = egui::FontId::proportional(10.5);
-
-                for (idx, reg) in tdr.profile.regions.iter().enumerate() {
-                    let (x0, x1) = x_range(reg, by_distance);
-                    let sx0 = transform.position_from_point(&PlotPoint::new(x0, 0.0)).x;
-                    let sx1 = transform.position_from_point(&PlotPoint::new(x1, 0.0)).x;
-                    let left = sx0.min(sx1).max(frame.left());
-                    let right = sx0.max(sx1).min(frame.right());
-                    if right <= left {
-                        continue;
-                    }
-
-                    let base_col = tdr_region_color(idx, dark);
-                    let is_active = active_region == Some(idx);
-                    let fill_alpha = match (is_active, dark) {
-                        (true, true) => 68,
-                        (true, false) => 56,
-                        (false, true) => 26,
-                        (false, false) => 22,
-                    };
-                    let band = egui::Rect::from_min_max(
-                        egui::pos2(left, frame.top()),
-                        egui::pos2(right, frame.bottom()),
-                    );
-                    painter.rect_filled(band, 0.0, ui::with_alpha(base_col, fill_alpha));
-
-                    // Subtle boundary hairlines
-                    let border_alpha = if is_active { 150 } else { 65 };
-                    let border_stroke =
-                        egui::Stroke::new(1.0, ui::with_alpha(base_col, border_alpha));
-                    if sx0 >= frame.left() && sx0 <= frame.right() {
-                        painter.line_segment(
-                            [
-                                egui::pos2(sx0, frame.top()),
-                                egui::pos2(sx0, frame.bottom()),
-                            ],
-                            border_stroke,
+                    if let Some(overall) = &tdr.profile.overall {
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.add_space(2.0);
+                        tdr_stats_row(
+                            ui,
+                            overall,
+                            by_distance,
+                            None,
+                            false,
+                            false,
+                            pal,
                         );
                     }
-                    if sx1 >= frame.left() && sx1 <= frame.right() {
-                        painter.line_segment(
-                            [
-                                egui::pos2(sx1, frame.top()),
-                                egui::pos2(sx1, frame.bottom()),
-                            ],
-                            border_stroke,
-                        );
-                    }
-
-                    // Highlight top accent bar when active
-                    if is_active {
-                        let bar = egui::Rect::from_min_max(
-                            egui::pos2(left, frame.top()),
-                            egui::pos2(right, frame.top() + 3.0),
-                        );
-                        painter.rect_filled(bar, 0.0, ui::with_alpha(base_col, 220));
-                    }
-
-                    // Section label near the top of the shaded band. The via's sections are often
-                    // narrower than their names, which then step down to stay clear of each other.
-                    let width_px = right - left;
-                    let row = if width_px >= 98.0 { 0 } else { idx };
-                    let text_col = if is_active { vp.text } else { vp.text_muted };
-                    painter.text(
-                        egui::pos2(0.5 * (left + right), frame.top() + 8.0 + 13.0 * row as f32),
-                        egui::Align2::CENTER_TOP,
-                        &reg.name,
-                        label_font.clone(),
-                        text_col,
-                    );
                 }
-
-                // Floating stats callout when hovering a region on the plot
-                if let Some(idx) = plot_hovered_region
-                    && let Some(reg) = tdr.profile.regions.get(idx)
-                {
-                    paint_tdr_region_callout(
-                        &painter,
-                        frame,
-                        reg,
-                        tdr_region_color(idx, dark),
-                        by_distance,
-                        vp,
-                    );
-                }
-            });
-
-            // Right: Adjacent per-region impedance statistics table
-            strip.cell(|ui| {
-                ui::card(ui, Some("Section Impedance (Ω)"), |ui| {
-                    let active_region = plot_hovered_region.or(prev_table_hover);
-                    egui::ScrollArea::vertical()
-                        .id_salt("via_3d:tdr_regions_table")
-                        .show(ui, |ui| {
-                            if let Some(compare) = &view.compare {
-                                table_hovered_region = compare_table_ui(
-                                    ui,
-                                    compare,
-                                    tdr,
-                                    view.target_ohms,
-                                    active_region,
-                                );
-                            } else {
-                                tdr_stats_header_row(ui, by_distance);
-                                ui.separator();
-                                for (idx, reg) in tdr.profile.regions.iter().enumerate() {
-                                    let is_active = active_region == Some(idx);
-                                    let hovered = tdr_stats_row(
-                                        ui,
-                                        reg,
-                                        by_distance,
-                                        Some(tdr_region_color(idx, dark)),
-                                        is_active,
-                                        idx % 2 == 1,
-                                        pal,
-                                    );
-                                    if hovered {
-                                        table_hovered_region = Some(idx);
-                                    }
-                                }
-                                if let Some(overall) = &tdr.profile.overall {
-                                    ui.add_space(4.0);
-                                    ui.separator();
-                                    ui.add_space(2.0);
-                                    tdr_stats_row(
-                                        ui,
-                                        overall,
-                                        by_distance,
-                                        None,
-                                        false,
-                                        false,
-                                        pal,
-                                    );
-                                }
-                            }
-                            ui.add_space(6.0);
-                            ui.weak("Hover a section or row to highlight its TDR window.");
-                        });
-                });
+                ui.add_space(6.0);
+                ui.weak("Hover a section or row to highlight its TDR window.");
             });
         });
+    });
 
-    if table_hovered_region != prev_table_hover {
+    // The plot, with the sections shaded
+    ui::main_area(ui, |ui| {
+        ui::padded(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("X-axis:");
+                ui.selectable_value(&mut state.by_distance, false, "Round-trip time (ps)");
+                ui.selectable_value(&mut state.by_distance, true, "Distance along path (mm)");
+            });
+            ui.add_space(4.0);
+            let plot_resp = Plot::new((view.id, "Reflectometer (TDR)", by_distance))
+                .grid_color(ui::Palette::of_ui(ui).plot_axis)
+                .legend(Legend::default())
+                .x_axis_label(x_label)
+                .y_axis_label("Z (Ω)")
+                .height(ui.available_height().max(160.0))
+                .show(ui, |plot_ui| {
+                    for line in &view.lines {
+                        let trace = if by_distance {
+                            &line.tdr.by_distance_mm
+                        } else {
+                            &line.tdr.by_time_ps
+                        };
+                        plot_ui.line(
+                            Line::new(&line.name, PlotPoints::from(trace.clone()))
+                                .width(line.width)
+                                .color(line.color),
+                        );
+                    }
+                    if view.compare.is_none() && !ideal_series.is_empty() {
+                        plot_ui.line(
+                            Line::new("Ideal sections", PlotPoints::from(ideal_series.clone()))
+                                .width(1.6)
+                                .style(LineStyle::dashed_dense())
+                                .color(theme::series(1, dark)),
+                        );
+                    }
+                    if let Some(target) = view.target_ohms {
+                        plot_ui.hline(
+                            HLine::new(format!("Target ({target:.1} Ω)"), target)
+                                .width(1.2)
+                                .style(LineStyle::dashed_dense())
+                                .color(pal.text_muted),
+                        );
+                    }
+                    plot_ui.pointer_coordinate()
+                });
+
+            if let Some(ptr) = plot_resp.inner {
+                for (idx, reg) in tdr.profile.regions.iter().enumerate() {
+                    let (x0, x1) = x_range(reg, by_distance);
+                    if ptr.x >= x0 && ptr.x <= x1 {
+                        plot_hovered_region = Some(idx);
+                        break;
+                    }
+                }
+            }
+
+            let active_region = plot_hovered_region.or(prev_table_hover);
+            let transform = plot_resp.transform;
+            let frame = *transform.frame();
+            let painter = ui.painter_at(frame);
+            let label_font = egui::FontId::proportional(10.5);
+
+            for (idx, reg) in tdr.profile.regions.iter().enumerate() {
+                let (x0, x1) = x_range(reg, by_distance);
+                let sx0 = transform.position_from_point(&PlotPoint::new(x0, 0.0)).x;
+                let sx1 = transform.position_from_point(&PlotPoint::new(x1, 0.0)).x;
+                let left = sx0.min(sx1).max(frame.left());
+                let right = sx0.max(sx1).min(frame.right());
+                if right <= left {
+                    continue;
+                }
+
+                let base_col = tdr_region_color(idx, dark);
+                let is_active = active_region == Some(idx);
+                let fill_alpha = match (is_active, dark) {
+                    (true, true) => 68,
+                    (true, false) => 56,
+                    (false, true) => 26,
+                    (false, false) => 22,
+                };
+                let band = egui::Rect::from_min_max(
+                    egui::pos2(left, frame.top()),
+                    egui::pos2(right, frame.bottom()),
+                );
+                painter.rect_filled(band, 0.0, ui::with_alpha(base_col, fill_alpha));
+
+                // Subtle boundary hairlines
+                let border_alpha = if is_active { 150 } else { 65 };
+                let border_stroke =
+                    egui::Stroke::new(1.0, ui::with_alpha(base_col, border_alpha));
+                if sx0 >= frame.left() && sx0 <= frame.right() {
+                    painter.line_segment(
+                        [
+                            egui::pos2(sx0, frame.top()),
+                            egui::pos2(sx0, frame.bottom()),
+                        ],
+                        border_stroke,
+                    );
+                }
+                if sx1 >= frame.left() && sx1 <= frame.right() {
+                    painter.line_segment(
+                        [
+                            egui::pos2(sx1, frame.top()),
+                            egui::pos2(sx1, frame.bottom()),
+                        ],
+                        border_stroke,
+                    );
+                }
+
+                // Highlight top accent bar when active
+                if is_active {
+                    let bar = egui::Rect::from_min_max(
+                        egui::pos2(left, frame.top()),
+                        egui::pos2(right, frame.top() + 3.0),
+                    );
+                    painter.rect_filled(bar, 0.0, ui::with_alpha(base_col, 220));
+                }
+
+                // Section label near the top of the shaded band. The via's sections are often
+                // narrower than their names, which then step down to stay clear of each other.
+                let width_px = right - left;
+                let row = if width_px >= 98.0 { 0 } else { idx };
+                let text_col = if is_active { vp.text } else { vp.text_muted };
+                painter.text(
+                    egui::pos2(0.5 * (left + right), frame.top() + 8.0 + 13.0 * row as f32),
+                    egui::Align2::CENTER_TOP,
+                    &reg.name,
+                    label_font.clone(),
+                    text_col,
+                );
+            }
+
+            // Floating stats callout when hovering a region on the plot
+            if let Some(idx) = plot_hovered_region
+                && let Some(reg) = tdr.profile.regions.get(idx)
+            {
+                paint_tdr_region_callout(
+                    &painter,
+                    frame,
+                    reg,
+                    tdr_region_color(idx, dark),
+                    by_distance,
+                    vp,
+                );
+            }
+        });
+    });
+
+    if table_hovered_region != prev_table_hover || plot_hovered_region != prev_plot_hover {
         state.hovered_region = table_hovered_region;
+        state.plot_hovered_region = plot_hovered_region;
         ui.ctx().request_repaint();
     }
 }

@@ -740,28 +740,26 @@ impl Via3dDriver {
 
     pub(super) fn optimiser_tab_ui(&mut self, ui: &mut egui::Ui) {
         self.optimiser.sync_with_config(&self.draft_config);
-        egui::ScrollArea::vertical()
-            .id_salt("via_3d:optimiser_scroll")
-            .show(ui, |ui| {
-                ui::card(ui, Some("What to Tune"), |ui| {
-                    ui.weak(
-                        "Fits every selected parameter to the whole TDR curve at once. Each run \
-                         is one full 3D FDTD simulation. Your design stays as it is until you \
-                         apply a result.",
-                    );
-                    ui.add_space(4.0);
-                    let idle = !self.is_searching() && !self.live.is_running();
-                    ui.add_enabled_ui(idle, |ui| self.optimiser_form_ui(ui));
-                    ui.add_space(6.0);
-                    self.optimiser_controls_ui(ui);
-                });
-                self.optimiser_progress_ui(ui);
-                if self.optimiser.points().is_empty() {
-                    return;
-                }
-                self.optimiser_summary_ui(ui);
-                self.optimiser_graphs_ui(ui);
+        ui::panel_stack(ui, "via_3d:optimiser_scroll", |ui| {
+            ui::panel(ui, "What to Tune", |ui| {
+                ui.weak(
+                    "Fits every selected parameter to the whole TDR curve at once. Each run \
+                     is one full 3D FDTD simulation. Your design stays as it is until you \
+                     apply a result.",
+                );
+                ui.add_space(4.0);
+                let idle = !self.is_searching() && !self.live.is_running();
+                ui.add_enabled_ui(idle, |ui| self.optimiser_form_ui(ui));
+                ui.add_space(6.0);
+                self.optimiser_controls_ui(ui);
             });
+            self.optimiser_progress_ui(ui);
+            if self.optimiser.points().is_empty() {
+                return;
+            }
+            self.optimiser_summary_ui(ui);
+            self.optimiser_graphs_ui(ui);
+        });
     }
 
     fn optimiser_form_ui(&mut self, ui: &mut egui::Ui) {
@@ -896,100 +894,93 @@ impl Via3dDriver {
         let best = &engine.points()[best_index];
         let idle = !self.is_searching() && !self.live.is_running();
         let mut adopt = None;
-        ui::card(
-            ui,
-            Some(if engine.is_running() {
-                "Best Design So Far"
-            } else {
-                "Best Design Found"
-            }),
-            |ui| {
-                if best_index == 0 {
-                    ui.label(if engine.is_running() {
-                        "No run has beaten your original design yet."
-                    } else {
-                        "No run beat your original design, so there is nothing to apply."
-                    });
+        let title =
+            if engine.is_running() { "Best Design So Far" } else { "Best Design Found" };
+        ui::panel(ui, title, |ui| {
+            if best_index == 0 {
+                ui.label(if engine.is_running() {
+                    "No run has beaten your original design yet."
                 } else {
-                    let rows = summary_rows(engine.spec(), original, best, self.unit);
-                    egui::Grid::new("via_3d:optimiser_summary")
-                        .striped(true)
-                        .num_columns(4)
-                        .spacing([24.0, 4.0])
-                        .show(ui, |ui| {
-                            ui.strong("");
-                            ui.strong("Original");
-                            ui.strong(format!("Best (run {})", best_index + 1));
-                            ui.strong("Change");
-                            ui.end_row();
-                            for row in rows {
-                                ui.label(row.label);
-                                ui.label(row.original);
-                                ui.label(row.best);
-                                match row.better {
-                                    Some(true) => {
-                                        ui.colored_label(ui::Tone::Pass.in_ui(ui), row.change)
-                                    }
-                                    Some(false) => {
-                                        ui.colored_label(ui::Tone::Warn.in_ui(ui), row.change)
-                                    }
-                                    None => ui.label(row.change),
-                                };
-                                ui.end_row();
-                            }
-                        });
-                }
-                if let Some(check) =
-                    (engine.points().iter()).find(|p| p.stage == ViaOptimiseStage::Confirm)
-                {
-                    let s11 = check
-                        .metrics
-                        .worst_s11_db
-                        .map_or_else(String::new, |db| format!(", worst S11 {db:.1} dB"));
-                    ui.add_space(4.0);
-                    ui.label(format!(
-                        "Finer-mesh check ({} cells): score {:.2} Ω{s11}.",
-                        self.unit.format(check.config.resolution_m),
-                        check.metrics.score_ohms,
-                    ));
-                }
-
-                if let Some(i) = engine.better_s11_run()
-                    && let Some(s11) = engine.points()[i].metrics.worst_s11_db
-                {
-                    ui.add_space(4.0);
-                    ui.colored_label(
-                        ui::Tone::Warn.in_ui(ui),
-                        format!(
-                            "Run {} has a lower worst S11 ({s11:.1} dB) but a larger TDR error.",
-                            i + 1
-                        ),
-                    );
-                }
-
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    let mut button = |ui: &mut egui::Ui, index: usize, text: &str, done: &str| {
-                        let Some(design) = engine.design(index) else {
-                            return;
-                        };
-                        let current = *design == self.draft_config;
-                        let label = if current { done } else { text };
-                        if ui
-                            .add_enabled(idle && !current, egui::Button::new(label))
-                            .clicked()
-                        {
-                            adopt = Some(design.clone());
-                        }
-                    };
-                    if best_index != 0 {
-                        button(ui, best_index, "Apply Best Design", "Best Design in Use");
-                    }
-                    button(ui, 0, "Restore Original", "Original in Use");
+                    "No run beat your original design, so there is nothing to apply."
                 });
-            },
-        );
-        ui.add_space(6.0);
+            } else {
+                let rows = summary_rows(engine.spec(), original, best, self.unit);
+                egui::Grid::new("via_3d:optimiser_summary")
+                    .striped(true)
+                    .num_columns(4)
+                    .spacing([24.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.strong("");
+                        ui.strong("Original");
+                        ui.strong(format!("Best (run {})", best_index + 1));
+                        ui.strong("Change");
+                        ui.end_row();
+                        for row in rows {
+                            ui.label(row.label);
+                            ui.label(row.original);
+                            ui.label(row.best);
+                            match row.better {
+                                Some(true) => {
+                                    ui.colored_label(ui::Tone::Pass.in_ui(ui), row.change)
+                                }
+                                Some(false) => {
+                                    ui.colored_label(ui::Tone::Warn.in_ui(ui), row.change)
+                                }
+                                None => ui.label(row.change),
+                            };
+                            ui.end_row();
+                        }
+                    });
+            }
+            if let Some(check) =
+                (engine.points().iter()).find(|p| p.stage == ViaOptimiseStage::Confirm)
+            {
+                let s11 = check
+                    .metrics
+                    .worst_s11_db
+                    .map_or_else(String::new, |db| format!(", worst S11 {db:.1} dB"));
+                ui.add_space(4.0);
+                ui.label(format!(
+                    "Finer-mesh check ({} cells): score {:.2} Ω{s11}.",
+                    self.unit.format(check.config.resolution_m),
+                    check.metrics.score_ohms,
+                ));
+            }
+
+            if let Some(i) = engine.better_s11_run()
+                && let Some(s11) = engine.points()[i].metrics.worst_s11_db
+            {
+                ui.add_space(4.0);
+                ui.colored_label(
+                    ui::Tone::Warn.in_ui(ui),
+                    format!(
+                        "Run {} has a lower worst S11 ({s11:.1} dB) but a larger TDR error.",
+                        i + 1
+                    ),
+                );
+            }
+
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                let mut button = |ui: &mut egui::Ui, index: usize, text: &str, done: &str| {
+                    let Some(design) = engine.design(index) else {
+                        return;
+                    };
+                    let current = *design == self.draft_config;
+                    let label = if current { done } else { text };
+                    if ui
+                        .add_enabled(idle && !current, egui::Button::new(label))
+                        .clicked()
+                    {
+                        adopt = Some(design.clone());
+                    }
+                };
+                if best_index != 0 {
+                    button(ui, best_index, "Apply Best Design", "Best Design in Use");
+                }
+                button(ui, 0, "Restore Original", "Original in Use");
+            });
+        });
         if let Some(config) = adopt {
             self.adopt_design(config);
         }
@@ -1014,19 +1005,17 @@ impl Via3dDriver {
         let graph = &mut self.optimiser.graph;
         let full_band = &mut self.optimiser.full_band;
         let tdr_view = &mut self.tdr_view;
-        ui::card(ui, Some(&title), |ui| {
-            ui::tab_bar(ui, |ui| {
-                ui::tab_strip(ui, "via_3d:optimiser_graphs", GRAPHS, graph, true);
-            });
-            let size = egui::vec2(ui.available_width(), GRAPH_HEIGHT);
-            let layout = egui::Layout::top_down(egui::Align::LEFT);
-            ui.allocate_ui_with_layout(size, layout, |ui| match *graph {
-                0 => tdr_graph_ui(ui, tdr_view, engine, shown),
-                1 => sparam_graph_ui(ui, full_band, engine, shown),
-                _ => score_graph_ui(ui, engine, shown),
-            });
+        ui::title_bar(ui, &title, |_| ());
+        ui::page_tabs(ui, |ui| {
+            ui::tab_strip(ui, "via_3d:optimiser_graphs", GRAPHS, graph, true);
         });
-        ui.add_space(6.0);
+        let size = egui::vec2(ui.available_width(), GRAPH_HEIGHT);
+        let layout = egui::Layout::top_down(egui::Align::LEFT);
+        ui.allocate_ui_with_layout(size, layout, |ui| match *graph {
+            0 => tdr_graph_ui(ui, tdr_view, engine, shown),
+            1 => ui::padded(ui, |ui| sparam_graph_ui(ui, full_band, engine, shown)),
+            _ => ui::padded(ui, |ui| score_graph_ui(ui, engine, shown)),
+        });
     }
 
     /// Every stage of the optimiser: those done with their scores, the one running, and those to
@@ -1034,19 +1023,13 @@ impl Via3dDriver {
     fn optimiser_progress_ui(&mut self, ui: &mut egui::Ui) {
         let mut detailed = self.optimiser.detailed;
         let (mut inspect, mut apply) = (None, None);
-        ui::card(ui, None, |ui| {
-            ui.horizontal(|ui| {
-                ui::section_header(ui, "Progress");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui::toolbar_group(ui, |ui| {
-                        // From the right.
-                        ui.selectable_value(&mut detailed, true, "Detailed")
-                            .on_hover_text("Adds the dimensions and measurements of each run");
-                        ui.selectable_value(&mut detailed, false, "Simple");
-                    });
-                });
-            });
-            ui.add_space(4.0);
+        ui::title_bar(ui, "Progress", |ui| {
+            // From the right
+            ui.selectable_value(&mut detailed, true, "Detailed")
+                .on_hover_text("Adds the dimensions and measurements of each run");
+            ui.selectable_value(&mut detailed, false, "Simple");
+        });
+        ui::panel_body(ui, |ui| {
             egui::ScrollArea::horizontal()
                 .id_salt("via_3d:optimiser_table_scroll")
                 .show(ui, |ui| inspect = self.optimiser_table_ui(ui, detailed));

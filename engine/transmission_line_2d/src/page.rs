@@ -5,17 +5,16 @@
 //! - `Calculator` (default): full-width 3-column workspace — **Stackup** (presets + topology +
 //!   coplanar guard + compact layer list + 2D schematic cross-section), **Parameters** (2-column
 //!   symbolic inputs with orange dirty outlines and inline `🔍` goal-seek buttons, with
-//!   the mesher settings in a card below), and **Impedance** (`Z0 target` + live key-value readout table + explicit
+//!   the mesher settings in a panel below), and **Impedance** (`Z0 target` + live key-value readout table + explicit
 //!   `Calculate`).
 //! - `Parameter Search (N)`: non-blocking weighted binary search (analytical warm-start + 2D
 //!   worker solves), convergence graph, and saved search-point table (`Inspect` in Workbench /
 //!   `Apply`).
 
-use egui_extras::{Size, StripBuilder};
 use electrostatic_2d::{RunningSolve2d, TemResults2d};
 use electrostatic_2d_ui::{
     CpuScope, Mesher2dFields, Page2d, PresetPicker, ProfileSession, Workbench2dData, Workbench2dUi,
-    mesher_2d_card, param_dielectric_er_row, param_length_row, profile_session,
+    mesher_2d_panel, param_dielectric_er_row, param_length_row, profile_session,
     record_worker_profile, sub_tab_bar, with_dirty_outline,
 };
 use pcb_stackup::{
@@ -313,70 +312,31 @@ impl TransmissionLine2dDriver {
         }
     }
 
-    // =========================================================================
-    // CALCULATOR TAB (3-Column StripBuilder + Cards matching transmission_line_3d)
-    // =========================================================================
-
     fn calculator_ui(&mut self, ui: &mut egui::Ui) {
         self.search.sync_with_config(&self.draft_config);
         let ctx = ui.ctx().clone();
         let mut pending_search_param: Option<LineParam> = None;
 
-        StripBuilder::new(ui)
-            .size(Size::relative(0.34).at_least(220.0))
-            .size(Size::relative(0.37).at_least(240.0))
-            .size(Size::remainder().at_least(200.0))
-            .clip(true)
-            .horizontal(|mut strip| {
-                // COLUMN 1: STACKUP
-                strip.cell(|ui| {
-                    self.stackup_card_ui(ui, &ctx);
-                });
-
-                // COLUMN 2: PARAMETERS
-                strip.cell(|ui| {
-                    self.parameters_card_ui(ui, &mut pending_search_param);
-                });
-
-                // COLUMN 3: IMPEDANCE
-                strip.cell(|ui| {
-                    self.impedance_card_ui(ui, &ctx);
-                });
+        ui::Split::designer_left("tline_2d:stackup").show(ui, |ui| {
+            ui::panel_stack(ui, "tline_2d:stackup_scroll", |ui| self.stackup_ui(ui, &ctx));
+        });
+        ui::Split::designer_right("tline_2d:impedance").show(ui, |ui| self.impedance_ui(ui, &ctx));
+        ui::main_area(ui, |ui| {
+            ui::panel_stack(ui, "tline_2d:params_scroll", |ui| {
+                self.parameters_ui(ui, &mut pending_search_param);
             });
+        });
 
         if let Some(param) = pending_search_param {
             self.trigger_param_search(Some(param), &ctx);
         }
     }
 
-    fn stackup_card_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui::card(ui, None, |ui| {
-            egui::Sides::new().show(
-                ui,
-                |ui| {
-                    ui::section_header(ui, "Stackup");
-                },
-                |ui| {
-                    let eye = if self.show_numeric_diagram {
-                        icons::ICON_VISIBILITY
-                    } else {
-                        icons::ICON_VISIBILITY_OFF
-                    };
-                    if ui
-                        .add(ui::icon_button(eye))
-                        .on_hover_text(if self.show_numeric_diagram {
-                            "Showing numeric values (click for symbolic H1/W/ER1)"
-                        } else {
-                            "Showing symbolic labels (click for numeric values)"
-                        })
-                        .clicked()
-                    {
-                        self.show_numeric_diagram = !self.show_numeric_diagram;
-                    }
-                },
-            );
-            ui.add_space(6.0);
-
+    fn stackup_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui::title_bar(ui, "Stackup", |ui| {
+            ui::numbers_button(ui, &mut self.show_numeric_diagram);
+        });
+        ui::panel_body(ui, |ui| {
             // Preset selector
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Preset").weak());
@@ -564,7 +524,7 @@ impl TransmissionLine2dDriver {
         }
     }
 
-    fn parameters_card_ui(
+    fn parameters_ui(
         &mut self,
         ui: &mut egui::Ui,
         pending_search_param: &mut Option<LineParam>,
@@ -594,467 +554,453 @@ impl TransmissionLine2dDriver {
         let sig_idx = self.draft_config.signal_layer_index;
         let cu_dirty = self.layer_thickness_is_dirty(sig_idx);
 
-        egui::ScrollArea::vertical()
-            .id_salt("tline_2d:params_scroll")
-            .show(ui, |ui| {
-                ui::card(ui, Some("Parameters"), |ui| {
-                    ui.add_space(4.0);
-                    ui.columns(2, |cols| {
-                        // --- LEFT SUB-COLUMN: Size Unit, Dielectric Heights (H1..), ER1.. ---
-                        {
-                            let ui = &mut cols[0];
-                            ui.label(egui::RichText::new("Size Unit").strong());
-                            egui::ComboBox::from_id_salt("tline_2d:size_unit")
-                                .width(ui.available_width())
-                                .selected_text(self.unit.label())
-                                .show_ui(ui, |ui| {
-                                    for &u in &LengthUnit::ALL {
-                                        ui.selectable_value(&mut self.unit, u, u.label());
-                                    }
-                                });
-                            ui.add_space(8.0);
-
-                            for (layer_idx, name, h_dirty, _) in &diel_indices {
-                                let title = format!("{name} Height ({})", self.unit.label());
-                                ui.label(egui::RichText::new(title).strong());
-                                let param = LineParam::LayerThickness(*layer_idx);
-                                let mut val_m =
-                                    self.draft_config.stackup.layers[*layer_idx].thickness_m;
-                                let (changed, search_clicked) = param_length_row(
-                                    ui,
-                                    &format!("H{layer_idx}"),
-                                    &mut val_m,
-                                    self.unit,
-                                    0.005e-3..=10.0e-3,
-                                    active_search_param == Some(param),
-                                    !is_searching,
-                                    *h_dirty,
-                                );
-                                if changed {
-                                    self.draft_config.stackup.layers[*layer_idx].thickness_m =
-                                        val_m;
-                                }
-                                if search_clicked {
-                                    *pending_search_param = Some(param);
-                                }
-                                ui.add_space(6.0);
+        ui::panel(ui, "Parameters", |ui| {
+            ui.columns(2, |cols| {
+                // --- LEFT SUB-COLUMN: Size Unit, Dielectric Heights (H1..), ER1.. ---
+                {
+                    let ui = &mut cols[0];
+                    ui.label(egui::RichText::new("Size Unit").strong());
+                    egui::ComboBox::from_id_salt("tline_2d:size_unit")
+                        .width(ui.available_width())
+                        .selected_text(self.unit.label())
+                        .show_ui(ui, |ui| {
+                            for &u in &LengthUnit::ALL {
+                                ui.selectable_value(&mut self.unit, u, u.label());
                             }
+                        });
+                    ui.add_space(8.0);
 
-                            if !diel_indices.is_empty() {
-                                ui.label(
-                                    egui::RichText::new("Dielectric Constant").strong(),
-                                );
-                                for (layer_idx, _, _, er_dirty) in &diel_indices {
-                                    let param = LineParam::LayerEpsilonR(*layer_idx);
-                                    let (mut er, mut mat_name) = match &self
-                                        .draft_config
-                                        .stackup
-                                        .layers[*layer_idx]
-                                        .kind
-                                    {
-                                        StackupLayerKind::Dielectric {
-                                            epsilon_r,
-                                            material,
-                                            ..
-                                        } => (*epsilon_r, material.clone()),
-                                        _ => continue,
-                                    };
-                                    let (changed, search_clicked) = param_dielectric_er_row(
-                                        ui,
-                                        &format!("ER{layer_idx}"),
-                                        &mut er,
-                                        &mut mat_name,
-                                        active_search_param == Some(param),
-                                        !is_searching,
-                                        *er_dirty,
-                                    );
-                                    if changed
-                                        && let StackupLayerKind::Dielectric {
-                                            epsilon_r,
-                                            material,
-                                            ..
-                                        } = &mut self.draft_config.stackup.layers[*layer_idx].kind
-                                    {
-                                        *epsilon_r = er;
-                                        *material = mat_name;
-                                    }
-                                    if search_clicked {
-                                        *pending_search_param = Some(param);
-                                    }
-                                    ui.add_space(4.0);
-                                }
-                            }
+                    for (layer_idx, name, h_dirty, _) in &diel_indices {
+                        let title = format!("{name} Height ({})", self.unit.label());
+                        ui.label(egui::RichText::new(title).strong());
+                        let param = LineParam::LayerThickness(*layer_idx);
+                        let mut val_m =
+                            self.draft_config.stackup.layers[*layer_idx].thickness_m;
+                        let (changed, search_clicked) = param_length_row(
+                            ui,
+                            &format!("H{layer_idx}"),
+                            &mut val_m,
+                            self.unit,
+                            0.005e-3..=10.0e-3,
+                            active_search_param == Some(param),
+                            !is_searching,
+                            *h_dirty,
+                        );
+                        if changed {
+                            self.draft_config.stackup.layers[*layer_idx].thickness_m =
+                                val_m;
                         }
+                        if search_clicked {
+                            *pending_search_param = Some(param);
+                        }
+                        ui.add_space(6.0);
+                    }
 
-                        // --- RIGHT SUB-COLUMN: Copper Unit, W, S, CS, CW, T, Etch ---
-                        {
-                            let ui = &mut cols[1];
-                            ui.label(egui::RichText::new("Copper Pour Unit").strong());
-                            egui::ComboBox::from_id_salt("tline_2d:copper_unit")
-                                .width(ui.available_width())
-                                .selected_text(self.copper_unit.label())
-                                .show_ui(ui, |ui| {
-                                    for &u in &CopperUnit::ALL {
-                                        ui.selectable_value(&mut self.copper_unit, u, u.label());
-                                    }
-                                });
-                            ui.add_space(8.0);
-
-                            // Trace Width (W)
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "Trace Width ({})",
-                                    self.unit.label()
-                                ))
-                                .strong(),
-                            );
-                            let mut w_m = match self.draft_config.topology {
-                                SignalTopology2d::SingleEnded { width_m }
-                                | SignalTopology2d::DifferentialPair { width_m, .. } => width_m,
-                            };
-                            let (w_changed, w_search) = param_length_row(
-                                ui,
-                                "W",
-                                &mut w_m,
-                                self.unit,
-                                0.05e-3..=8.0e-3,
-                                active_search_param == Some(LineParam::TraceWidth),
-                                !is_searching,
-                                width_dirty,
-                            );
-                            if w_changed {
-                                match &mut self.draft_config.topology {
-                                    SignalTopology2d::SingleEnded { width_m }
-                                    | SignalTopology2d::DifferentialPair { width_m, .. } => {
-                                        *width_m = w_m;
-                                    }
-                                }
-                            }
-                            if w_search {
-                                *pending_search_param = Some(LineParam::TraceWidth);
-                            }
-                            ui.add_space(6.0);
-
-                            // Pair Spacing (S)
-                            if let SignalTopology2d::DifferentialPair { gap_m, .. } =
-                                &mut self.draft_config.topology
-                            {
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "Spacing ({})",
-                                        self.unit.label()
-                                    ))
-                                    .strong(),
-                                );
-                                let (_, s_search) = param_length_row(
-                                    ui,
-                                    "S",
-                                    gap_m,
-                                    self.unit,
-                                    0.05e-3..=5.0e-3,
-                                    active_search_param == Some(LineParam::PairGap),
-                                    !is_searching,
-                                    gap_dirty,
-                                );
-                                if s_search {
-                                    *pending_search_param = Some(LineParam::PairGap);
-                                }
-                                ui.add_space(6.0);
-                            }
-
-                            // Offset of the lower layer (BS)
-                            if let Some(broadside) = &mut self.draft_config.broadside {
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "Broadside Spacing ({})",
-                                        self.unit.label()
-                                    ))
-                                    .strong(),
-                                )
-                                .on_hover_text(
-                                    "Sideways distance from the centre of an upper trace to that of the trace below it",
-                                );
-                                let (_, bs_search) = param_length_row(
-                                    ui,
-                                    "BS",
-                                    &mut broadside.offset_m,
-                                    self.unit,
-                                    0.0..=5.0e-3,
-                                    active_search_param == Some(LineParam::BroadsideOffset),
-                                    !is_searching,
-                                    broadside_dirty,
-                                );
-                                if bs_search {
-                                    *pending_search_param = Some(LineParam::BroadsideOffset);
-                                }
-                                ui.add_space(6.0);
-                            }
-
-                            // Coplanar guard gap (CS) and width (CW)
-                            if let Some(guard) = &mut self.draft_config.coplanar_guard {
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "Guard Gap ({})",
-                                        self.unit.label()
-                                    ))
-                                    .strong(),
-                                );
-                                let (_, g_search) = param_length_row(
-                                    ui,
-                                    "CS",
-                                    &mut guard.gap_m,
-                                    self.unit,
-                                    0.05e-3..=4.0e-3,
-                                    active_search_param == Some(LineParam::GuardGap),
-                                    !is_searching,
-                                    guard_dirty,
-                                );
-                                if g_search {
-                                    *pending_search_param = Some(LineParam::GuardGap);
-                                }
-                                ui.add_space(6.0);
-
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "Guard Width ({})",
-                                        self.unit.label()
-                                    ))
-                                    .strong(),
-                                );
-                                guard_width_row(
-                                    ui,
-                                    &mut guard.guard_width_m,
-                                    trace_width_m,
-                                    self.unit,
-                                    guard_width_dirty,
-                                );
-                                ui.add_space(6.0);
-                            }
-
-                            // Trace Height (T) + PEC zero-thickness checkbox
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "Trace Height ({})",
-                                    self.copper_unit.label()
-                                ))
-                                .strong(),
-                            );
-                            let t_label = match self.draft_config.signal_layers() {
-                                Ok(layers) if self.draft_config.broadside.is_some() => {
-                                    layers.iter().map(|i| format!("T{i}")).collect::<Vec<_>>().join(", ")
-                                }
-                                _ => format!("T{sig_idx}"),
-                            };
-                            if let Some(cur_t_m) = self
+                    if !diel_indices.is_empty() {
+                        ui.label(
+                            egui::RichText::new("Dielectric Constant").strong(),
+                        );
+                        for (layer_idx, _, _, er_dirty) in &diel_indices {
+                            let param = LineParam::LayerEpsilonR(*layer_idx);
+                            let (mut er, mut mat_name) = match &self
                                 .draft_config
                                 .stackup
-                                .layers
-                                .get(sig_idx)
-                                .map(|l| l.thickness_m)
+                                .layers[*layer_idx]
+                                .kind
                             {
-                                let mut drag_t: Option<f64> = None;
-                                let mut pec_t: Option<f64> = None;
-                                let mut pec = self.draft_config.uses_pec_sheets();
-                                egui::Sides::new().shrink_left().show(
-                                    ui,
-                                    |ui| {
-                                        ui.add_sized(
-                                            [36.0, 24.0],
-                                            egui::Label::new(egui::RichText::new(t_label).weak()),
-                                        );
-                                        let mut val = self.copper_unit.from_m(cur_t_m);
-                                        let input_w = ui.available_width().max(54.0);
-                                        if with_dirty_outline(ui, cu_dirty, |ui| {
-                                            ui.add_sized(
-                                                [input_w, 24.0],
-                                                egui::DragValue::new(&mut val)
-                                                    .speed(self.copper_unit.drag_speed_in_unit())
-                                                    .range(
-                                                        0.0..=self.copper_unit.from_m(1.0e-3),
-                                                    ),
-                                            )
-                                        })
-                                        .changed()
-                                        {
-                                            drag_t = Some(self.copper_unit.to_m(val).max(0.0));
-                                        }
-                                    },
-                                    |ui| {
-                                        if ui::checkbox(ui, &mut pec, "PEC")
-                                            .on_hover_text("Use zero-thickness 2D PEC sheets")
-                                            .changed()
-                                        {
-                                            pec_t = Some(if pec { 0.0 } else { 0.035e-3 });
-                                        }
-                                    },
-                                );
-                                if let Some(t_m) = pec_t.or(drag_t) {
-                                    self.draft_config
-                                        .stackup
-                                        .set_all_copper_thickness_m(t_m);
-                                }
-                                ui.add_space(6.0);
-                            }
-
-                            // Trace etch taper (default: sidewall angle θ; toggleable to top width W0)
-                            let w_bot = self.draft_config.trace_bottom_width_m();
-                            let t_cu = self.draft_config.signal_thickness_m();
-                            let is_angle_mode =
-                                matches!(self.draft_config.trace_etch, TraceEtch::AngleDeg(_));
-                            egui::Sides::new().show(
+                                StackupLayerKind::Dielectric {
+                                    epsilon_r,
+                                    material,
+                                    ..
+                                } => (*epsilon_r, material.clone()),
+                                _ => continue,
+                            };
+                            let (changed, search_clicked) = param_dielectric_er_row(
                                 ui,
-                                |ui| {
-                                    ui.label(egui::RichText::new("Trace Etch").strong());
-                                },
-                                |ui| {
-                                    if ui
-                                        .selectable_label(!is_angle_mode, "W0")
-                                        .on_hover_text(
-                                            "Set the width of the trace at its top, W0",
-                                        )
-                                        .clicked()
-                                        && is_angle_mode
-                                    {
-                                        self.draft_config.trace_etch = self
-                                            .draft_config
-                                            .trace_etch
-                                            .to_top_width_mode(w_bot, t_cu);
-                                    }
-                                    if ui
-                                        .selectable_label(is_angle_mode, "Angle")
-                                        .on_hover_text(
-                                            "Sidewall etch angle θ from horizontal (90° = rectangular; physically invariant during sweeps)",
-                                        )
-                                        .clicked()
-                                        && !is_angle_mode
-                                    {
-                                        self.draft_config.trace_etch = self
-                                            .draft_config
-                                            .trace_etch
-                                            .to_angle_mode(w_bot, t_cu);
-                                    }
-                                },
+                                &format!("ER{layer_idx}"),
+                                &mut er,
+                                &mut mat_name,
+                                active_search_param == Some(param),
+                                !is_searching,
+                                *er_dirty,
                             );
+                            if changed
+                                && let StackupLayerKind::Dielectric {
+                                    epsilon_r,
+                                    material,
+                                    ..
+                                } = &mut self.draft_config.stackup.layers[*layer_idx].kind
+                            {
+                                *epsilon_r = er;
+                                *material = mat_name;
+                            }
+                            if search_clicked {
+                                *pending_search_param = Some(param);
+                            }
+                            ui.add_space(4.0);
+                        }
+                    }
+                }
 
-                            let has_thickness = t_cu > 1e-12;
-                            ui.add_enabled_ui(has_thickness, |ui| {
-                                egui::Sides::new().shrink_left().show(
-                                    ui,
-                                    |ui| match &mut self.draft_config.trace_etch {
-                                        TraceEtch::AngleDeg(deg) => {
-                                            ui.add_sized(
-                                                [36.0, 24.0],
-                                                egui::Label::new(egui::RichText::new("θ").weak()),
-                                            );
-                                            let input_w = ui.available_width().max(54.0);
-                                            with_dirty_outline(ui, etch_dirty, |ui| {
-                                                ui.add_sized(
-                                                    [input_w, 24.0],
-                                                    egui::DragValue::new(deg)
-                                                        .speed(0.5)
-                                                        .range(30.0..=90.0)
-                                                        .fixed_decimals(1)
-                                                        .suffix("°"),
-                                                )
-                                            })
-                                            .on_hover_text(
-                                                "Copper sidewall etch angle from horizontal, for the trace and the guards (90° = rectangular, 65°–75° = typical FR-4 acid etch)",
-                                            );
-                                        }
-                                        TraceEtch::TopWidthM(w_top) => {
-                                            ui.add_sized(
-                                                [36.0, 24.0],
-                                                egui::Label::new(egui::RichText::new("W0").weak()),
-                                            );
-                                            let input_w = ui.available_width().max(54.0);
-                                            let mut disp = self.unit.from_m(*w_top);
-                                            let hi = self.unit.from_m(w_bot).max(0.01);
-                                            let lo = self.unit.from_m(0.005e-3).min(hi);
-                                            if with_dirty_outline(ui, etch_dirty, |ui| {
-                                                ui.add_sized(
-                                                    [input_w, 24.0],
-                                                    egui::DragValue::new(&mut disp)
-                                                        .speed(self.unit.drag_speed_in_unit())
-                                                        .range(lo..=hi),
-                                                )
-                                            })
-                                            .on_hover_text(
-                                                "Width of the trace at its top (W0 = W is rectangular). Guards get the same slope.",
-                                            )
-                                            .changed()
-                                            {
-                                                *w_top = self.unit.to_m(disp);
-                                            }
-                                        }
-                                    },
-                                    |_ui| {},
-                                );
-                            });
+                // --- RIGHT SUB-COLUMN: Copper Unit, W, S, CS, CW, T, Etch ---
+                {
+                    let ui = &mut cols[1];
+                    ui.label(egui::RichText::new("Copper Pour Unit").strong());
+                    egui::ComboBox::from_id_salt("tline_2d:copper_unit")
+                        .width(ui.available_width())
+                        .selected_text(self.copper_unit.label())
+                        .show_ui(ui, |ui| {
+                            for &u in &CopperUnit::ALL {
+                                ui.selectable_value(&mut self.copper_unit, u, u.label());
+                            }
+                        });
+                    ui.add_space(8.0);
 
-                            if !has_thickness {
-                                ui.weak("Set copper thickness T > 0 to enable taper.");
-                            } else if let Some(ef) = self.draft_config.trace_etch_factor() {
-                                let w_top = self.draft_config.trace_top_width_m();
-                                let deg = self.draft_config.trace_etch_angle_deg();
-                                let summary = match self.draft_config.trace_etch {
-                                    TraceEtch::AngleDeg(_) => {
-                                        format!("W0 = {} (EF {ef:.2})", self.unit.format(w_top))
-                                    }
-                                    TraceEtch::TopWidthM(_) => {
-                                        format!("θ = {deg:.1}° (EF {ef:.2})")
-                                    }
-                                };
-                                ui.weak(summary);
+                    // Trace Width (W)
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Trace Width ({})",
+                            self.unit.label()
+                        ))
+                        .strong(),
+                    );
+                    let mut w_m = match self.draft_config.topology {
+                        SignalTopology2d::SingleEnded { width_m }
+                        | SignalTopology2d::DifferentialPair { width_m, .. } => width_m,
+                    };
+                    let (w_changed, w_search) = param_length_row(
+                        ui,
+                        "W",
+                        &mut w_m,
+                        self.unit,
+                        0.05e-3..=8.0e-3,
+                        active_search_param == Some(LineParam::TraceWidth),
+                        !is_searching,
+                        width_dirty,
+                    );
+                    if w_changed {
+                        match &mut self.draft_config.topology {
+                            SignalTopology2d::SingleEnded { width_m }
+                            | SignalTopology2d::DifferentialPair { width_m, .. } => {
+                                *width_m = w_m;
                             }
                         }
-                    });
-                });
+                    }
+                    if w_search {
+                        *pending_search_param = Some(LineParam::TraceWidth);
+                    }
+                    ui.add_space(6.0);
 
-                let mut solved = self.results.is_some().then(|| self.active_config.clone());
-                mesher_2d_card(
-                    ui,
-                    "tline_2d:mesher",
-                    self.unit,
-                    mesher_fields(&mut self.draft_config),
-                    solved.as_mut().map(mesher_fields),
-                );
+                    // Pair Spacing (S)
+                    if let SignalTopology2d::DifferentialPair { gap_m, .. } =
+                        &mut self.draft_config.topology
+                    {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Spacing ({})",
+                                self.unit.label()
+                            ))
+                            .strong(),
+                        );
+                        let (_, s_search) = param_length_row(
+                            ui,
+                            "S",
+                            gap_m,
+                            self.unit,
+                            0.05e-3..=5.0e-3,
+                            active_search_param == Some(LineParam::PairGap),
+                            !is_searching,
+                            gap_dirty,
+                        );
+                        if s_search {
+                            *pending_search_param = Some(LineParam::PairGap);
+                        }
+                        ui.add_space(6.0);
+                    }
+
+                    // Offset of the lower layer (BS)
+                    if let Some(broadside) = &mut self.draft_config.broadside {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Broadside Spacing ({})",
+                                self.unit.label()
+                            ))
+                            .strong(),
+                        )
+                        .on_hover_text(
+                            "Sideways distance from the centre of an upper trace to that of the trace below it",
+                        );
+                        let (_, bs_search) = param_length_row(
+                            ui,
+                            "BS",
+                            &mut broadside.offset_m,
+                            self.unit,
+                            0.0..=5.0e-3,
+                            active_search_param == Some(LineParam::BroadsideOffset),
+                            !is_searching,
+                            broadside_dirty,
+                        );
+                        if bs_search {
+                            *pending_search_param = Some(LineParam::BroadsideOffset);
+                        }
+                        ui.add_space(6.0);
+                    }
+
+                    // Coplanar guard gap (CS) and width (CW)
+                    if let Some(guard) = &mut self.draft_config.coplanar_guard {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Guard Gap ({})",
+                                self.unit.label()
+                            ))
+                            .strong(),
+                        );
+                        let (_, g_search) = param_length_row(
+                            ui,
+                            "CS",
+                            &mut guard.gap_m,
+                            self.unit,
+                            0.05e-3..=4.0e-3,
+                            active_search_param == Some(LineParam::GuardGap),
+                            !is_searching,
+                            guard_dirty,
+                        );
+                        if g_search {
+                            *pending_search_param = Some(LineParam::GuardGap);
+                        }
+                        ui.add_space(6.0);
+
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Guard Width ({})",
+                                self.unit.label()
+                            ))
+                            .strong(),
+                        );
+                        guard_width_row(
+                            ui,
+                            &mut guard.guard_width_m,
+                            trace_width_m,
+                            self.unit,
+                            guard_width_dirty,
+                        );
+                        ui.add_space(6.0);
+                    }
+
+                    // Trace Height (T) + PEC zero-thickness checkbox
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Trace Height ({})",
+                            self.copper_unit.label()
+                        ))
+                        .strong(),
+                    );
+                    let t_label = match self.draft_config.signal_layers() {
+                        Ok(layers) if self.draft_config.broadside.is_some() => {
+                            layers.iter().map(|i| format!("T{i}")).collect::<Vec<_>>().join(", ")
+                        }
+                        _ => format!("T{sig_idx}"),
+                    };
+                    if let Some(cur_t_m) = self
+                        .draft_config
+                        .stackup
+                        .layers
+                        .get(sig_idx)
+                        .map(|l| l.thickness_m)
+                    {
+                        let mut drag_t: Option<f64> = None;
+                        let mut pec_t: Option<f64> = None;
+                        let mut pec = self.draft_config.uses_pec_sheets();
+                        egui::Sides::new().shrink_left().show(
+                            ui,
+                            |ui| {
+                                ui.add_sized(
+                                    [36.0, 24.0],
+                                    egui::Label::new(egui::RichText::new(t_label).weak()),
+                                );
+                                let mut val = self.copper_unit.from_m(cur_t_m);
+                                let input_w = ui.available_width().max(54.0);
+                                if with_dirty_outline(ui, cu_dirty, |ui| {
+                                    ui.add_sized(
+                                        [input_w, 24.0],
+                                        egui::DragValue::new(&mut val)
+                                            .speed(self.copper_unit.drag_speed_in_unit())
+                                            .range(
+                                                0.0..=self.copper_unit.from_m(1.0e-3),
+                                            ),
+                                    )
+                                })
+                                .changed()
+                                {
+                                    drag_t = Some(self.copper_unit.to_m(val).max(0.0));
+                                }
+                            },
+                            |ui| {
+                                if ui::checkbox(ui, &mut pec, "PEC")
+                                    .on_hover_text("Use zero-thickness 2D PEC sheets")
+                                    .changed()
+                                {
+                                    pec_t = Some(if pec { 0.0 } else { 0.035e-3 });
+                                }
+                            },
+                        );
+                        if let Some(t_m) = pec_t.or(drag_t) {
+                            self.draft_config
+                                .stackup
+                                .set_all_copper_thickness_m(t_m);
+                        }
+                        ui.add_space(6.0);
+                    }
+
+                    // Trace etch taper (default: sidewall angle θ; toggleable to top width W0)
+                    let w_bot = self.draft_config.trace_bottom_width_m();
+                    let t_cu = self.draft_config.signal_thickness_m();
+                    let is_angle_mode =
+                        matches!(self.draft_config.trace_etch, TraceEtch::AngleDeg(_));
+                    egui::Sides::new().show(
+                        ui,
+                        |ui| {
+                            ui.label(egui::RichText::new("Trace Etch").strong());
+                        },
+                        |ui| {
+                            if ui
+                                .selectable_label(!is_angle_mode, "W0")
+                                .on_hover_text(
+                                    "Set the width of the trace at its top, W0",
+                                )
+                                .clicked()
+                                && is_angle_mode
+                            {
+                                self.draft_config.trace_etch = self
+                                    .draft_config
+                                    .trace_etch
+                                    .to_top_width_mode(w_bot, t_cu);
+                            }
+                            if ui
+                                .selectable_label(is_angle_mode, "Angle")
+                                .on_hover_text(
+                                    "Sidewall etch angle θ from horizontal (90° = rectangular; physically invariant during sweeps)",
+                                )
+                                .clicked()
+                                && !is_angle_mode
+                            {
+                                self.draft_config.trace_etch = self
+                                    .draft_config
+                                    .trace_etch
+                                    .to_angle_mode(w_bot, t_cu);
+                            }
+                        },
+                    );
+
+                    let has_thickness = t_cu > 1e-12;
+                    ui.add_enabled_ui(has_thickness, |ui| {
+                        egui::Sides::new().shrink_left().show(
+                            ui,
+                            |ui| match &mut self.draft_config.trace_etch {
+                                TraceEtch::AngleDeg(deg) => {
+                                    ui.add_sized(
+                                        [36.0, 24.0],
+                                        egui::Label::new(egui::RichText::new("θ").weak()),
+                                    );
+                                    let input_w = ui.available_width().max(54.0);
+                                    with_dirty_outline(ui, etch_dirty, |ui| {
+                                        ui.add_sized(
+                                            [input_w, 24.0],
+                                            egui::DragValue::new(deg)
+                                                .speed(0.5)
+                                                .range(30.0..=90.0)
+                                                .fixed_decimals(1)
+                                                .suffix("°"),
+                                        )
+                                    })
+                                    .on_hover_text(
+                                        "Copper sidewall etch angle from horizontal, for the trace and the guards (90° = rectangular, 65°–75° = typical FR-4 acid etch)",
+                                    );
+                                }
+                                TraceEtch::TopWidthM(w_top) => {
+                                    ui.add_sized(
+                                        [36.0, 24.0],
+                                        egui::Label::new(egui::RichText::new("W0").weak()),
+                                    );
+                                    let input_w = ui.available_width().max(54.0);
+                                    let mut disp = self.unit.from_m(*w_top);
+                                    let hi = self.unit.from_m(w_bot).max(0.01);
+                                    let lo = self.unit.from_m(0.005e-3).min(hi);
+                                    if with_dirty_outline(ui, etch_dirty, |ui| {
+                                        ui.add_sized(
+                                            [input_w, 24.0],
+                                            egui::DragValue::new(&mut disp)
+                                                .speed(self.unit.drag_speed_in_unit())
+                                                .range(lo..=hi),
+                                        )
+                                    })
+                                    .on_hover_text(
+                                        "Width of the trace at its top (W0 = W is rectangular). Guards get the same slope.",
+                                    )
+                                    .changed()
+                                    {
+                                        *w_top = self.unit.to_m(disp);
+                                    }
+                                }
+                            },
+                            |_ui| {},
+                        );
+                    });
+
+                    if !has_thickness {
+                        ui.weak("Set copper thickness T > 0 to enable taper.");
+                    } else if let Some(ef) = self.draft_config.trace_etch_factor() {
+                        let w_top = self.draft_config.trace_top_width_m();
+                        let deg = self.draft_config.trace_etch_angle_deg();
+                        let summary = match self.draft_config.trace_etch {
+                            TraceEtch::AngleDeg(_) => {
+                                format!("W0 = {} (EF {ef:.2})", self.unit.format(w_top))
+                            }
+                            TraceEtch::TopWidthM(_) => {
+                                format!("θ = {deg:.1}° (EF {ef:.2})")
+                            }
+                        };
+                        ui.weak(summary);
+                    }
+                }
             });
+        });
+
+        let mut solved = self.results.is_some().then(|| self.active_config.clone());
+        mesher_2d_panel(
+            ui,
+            "tline_2d:mesher",
+            self.unit,
+            mesher_fields(&mut self.draft_config),
+            solved.as_mut().map(mesher_fields),
+        );
     }
 
-    fn impedance_card_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn impedance_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let is_searching = self.search.is_running();
         let is_running = self.runner.is_some();
         let dirty = self.is_dirty();
         let validation = self.draft_config.validate();
 
-        ui::card(ui, None, |ui| {
-            // Header + status badge
-            egui::Sides::new().show(
-                ui,
-                |ui| {
-                    ui::section_header(ui, "Impedance");
-                },
-                |ui| {
-                    let (badge, warn_badge) = if is_searching {
-                        ("Searching (2D)", false)
-                    } else if is_running {
-                        ("Solving...", false)
-                    } else if !dirty {
-                        ("2D Solver", false)
-                    } else if self.results.is_none() {
-                        ("Not calculated", true)
-                    } else {
-                        ("Outdated", true)
-                    };
-                    if warn_badge {
-                        ui::tone_chip(ui, Tone::Warn, badge);
-                    } else {
-                        ui::chip(ui, badge);
-                    }
-                },
-            );
-            ui.add_space(6.0);
-
+        ui::title_bar(ui, "Impedance", |ui| {
+            let (badge, warn_badge) = if is_searching {
+                ("Searching (2D)", false)
+            } else if is_running {
+                ("Solving...", false)
+            } else if !dirty {
+                ("2D Solver", false)
+            } else if self.results.is_none() {
+                ("Not calculated", true)
+            } else {
+                ("Outdated", true)
+            };
+            if warn_badge {
+                ui::tone_chip(ui, Tone::Warn, badge);
+            } else {
+                ui::chip(ui, badge);
+            }
+        });
+        ui::panel_body(ui, |ui| {
             // Z0 / Target value input (drives every inline 🔍 button!)
             ui.horizontal(|ui| {
                 let target_lbl = match self.search.form.target {
@@ -1308,7 +1254,7 @@ impl Page2d for TransmissionLine2dDriver {
     }
 
     fn page_ui(&mut self, ui: &mut egui::Ui) {
-        egui::CentralPanel::default().show(ui, |ui| {
+        ui::main_area(ui, |ui| {
             let search_title = self.search.tab_title();
             sub_tab_bar(
                 ui,

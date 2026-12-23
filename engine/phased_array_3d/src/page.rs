@@ -599,10 +599,16 @@ impl WorkbenchPage for PhasedArray3dDriver {
 
     fn tabs(&self) -> Vec<TabSpec> {
         vec![
-            TabSpec::new(CONTROLS_TAB, "Array Controls", Dock::Left).in_view(PHASED_ARRAY_VIEW),
-            TabSpec::new(METRICS_TAB, "Error Metrics", Dock::Right).in_view(PHASED_ARRAY_VIEW),
-            TabSpec::new(PATTERN_TAB, "Radiation Pattern", Dock::Center).in_view(PHASED_ARRAY_VIEW),
-            TabSpec::new(LIVE_STEERING_TAB, "Beam Steering", Dock::Right),
+            TabSpec::new(CONTROLS_TAB, "Array Controls", Dock::Left)
+                .in_view(PHASED_ARRAY_VIEW)
+                .with_panels(),
+            TabSpec::new(METRICS_TAB, "Error Metrics", Dock::Right)
+                .in_view(PHASED_ARRAY_VIEW)
+                .with_panels(),
+            TabSpec::new(PATTERN_TAB, "Radiation Pattern", Dock::Center)
+                .in_view(PHASED_ARRAY_VIEW)
+                .with_panels(),
+            TabSpec::new(LIVE_STEERING_TAB, "Beam Steering", Dock::Right).with_panels(),
         ]
     }
 
@@ -619,7 +625,6 @@ impl WorkbenchPage for PhasedArray3dDriver {
 
 impl PhasedArray3dDriver {
     fn steering_controls_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Live Beam Steering (No Rebake)");
         let mut steering_changed = false;
         {
             let cfg = self.runner.config_mut();
@@ -649,7 +654,7 @@ impl PhasedArray3dDriver {
             });
 
             let (bx, by) = cfg.progressive_phases_rad();
-            ui.small(format!(
+            ui.weak(format!(
                 "Phase shift: βx = {:+.1}°, βy = {:+.1}°",
                 bx.to_degrees(),
                 by.to_degrees()
@@ -674,18 +679,47 @@ impl PhasedArray3dDriver {
     }
 
     fn live_steering_ui(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical()
-            .id_salt("phased_array:live_steering_scroll")
-            .show(ui, |ui| {
-                self.steering_controls_ui(ui);
-            });
+        // The selected tab is the title of this panel
+        ui::panel_stack(ui, "phased_array:live_steering_scroll", |ui| {
+            ui::panel_body(ui, |ui| self.steering_controls_ui(ui));
+        });
     }
 
     fn controls_ui(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical()
-            .id_salt("phased_array:controls_scroll")
-            .show(ui, |ui| {
-                ui.heading("Playback");
+        // In view whichever settings are changed, as it applies those of two panels
+        ui::pinned_panel(ui, "phased_array:grid", |ui| {
+            ui::panel(ui, "Grid", |ui| {
+                let gs = self.runner.sim().size();
+                ui.label(format!(
+                    "{}×{}×{} cells  |  f₀ = {:.1} GHz  |  Leaky NTFF τ = {:.1} cycles",
+                    gs.x,
+                    gs.y,
+                    gs.z,
+                    self.runner.config().freq_hz * 1e-9,
+                    self.decay_cycles
+                ));
+                let next = self.next_config();
+                let valid = next.validate();
+                if ui
+                    .add_enabled(
+                        valid.is_ok() && next != *self.runner.config(),
+                        ui::filled_button(format!(
+                            "Apply & Rebake {}×{} Array",
+                            next.nx_elements, next.ny_elements
+                        )),
+                    )
+                    .on_disabled_hover_text("Change the array or the mesher settings first")
+                    .clicked()
+                {
+                    self.rebake_draft();
+                }
+                if let Err(message) = valid {
+                    ui.colored_label(ui.visuals().error_fg_color, message);
+                }
+            });
+        });
+        ui::panel_stack(ui, "phased_array:controls_scroll", |ui| {
+            ui::panel(ui, "Playback", |ui| {
                 ui.horizontal(|ui| {
                     let label = if self.is_running {
                         ui::icon_text(ui::icons::ICON_PAUSE, "Pause")
@@ -736,84 +770,45 @@ impl PhasedArray3dDriver {
                     self.runner.sim().dt() * 1e12,
                     status_hint
                 ));
-
-                ui.separator();
-                self.steering_controls_ui(ui);
-
-                ui.separator();
-                ui.heading("Array Geometry (Rebakes Grid)");
+            });
+            ui::panel(ui, "Beam Steering", |ui| self.steering_controls_ui(ui));
+            ui::panel(ui, "Array Geometry", |ui| {
                 ui.add(ui::slider(&mut self.draft.nx_elements, 1..=6).text("M (X elements)"));
                 ui.add(ui::slider(&mut self.draft.ny_elements, 1..=6).text("N (Y elements)"));
-                ui.add_space(4.0);
-                ui::foldable_card(ui, "phased_array:mesher", "Mesher", false, |ui| {
-                    ui::mesher_3d_form(ui, LengthUnit::Mm, mesher_fields(&mut self.draft), None);
-                });
-                let next = self.next_config();
-                let valid = next.validate();
-                if ui
-                    .add_enabled(
-                        valid.is_ok() && next != *self.runner.config(),
-                        egui::Button::new(format!(
-                            "Apply & Rebake {}×{} Array",
-                            next.nx_elements, next.ny_elements
-                        )),
-                    )
-                    .on_disabled_hover_text("Change the array or the mesher settings first")
-                    .clicked()
-                {
-                    self.rebake_draft();
-                }
-                if let Err(message) = valid {
-                    ui.colored_label(ui.visuals().error_fg_color, message);
-                }
-                let gs = self.runner.sim().size();
-                ui.small(format!(
-                    "Grid: {}×{}×{}  |  f₀ = {:.1} GHz  |  Leaky NTFF τ = {:.1} cycles",
-                    gs.x,
-                    gs.y,
-                    gs.z,
-                    self.runner.config().freq_hz * 1e-9,
-                    self.decay_cycles
-                ));
             });
+            ui::foldable_panel(ui, "phased_array:mesher", "Mesher", false, |ui| {
+                ui::mesher_3d_form(ui, LengthUnit::Mm, mesher_fields(&mut self.draft), None);
+            });
+        });
     }
 
     fn metrics_ui(&mut self, ui: &mut egui::Ui) {
         let metrics = self.build_metrics();
-        egui::ScrollArea::vertical()
-            .id_salt("phased_array:metrics_scroll")
-            .show(ui, |ui| {
-                ui::card(ui, None, |ui| {
-                    egui::Sides::new().shrink_left().show(
-                        ui,
-                        |ui| {
-                            ui::section_header(ui, "Live vs. Theoretical Errors");
-                        },
-                        |ui| {
-                            ui::overall_badge(ui, metrics.iter().map(|m| m.status));
-                        },
-                    );
-                    ui.add_space(4.0);
-                    ui::metrics_table(
-                        ui,
-                        "phased_array_3d_metrics",
-                        "Metric",
-                        metrics.iter().map(MetricRow::from),
-                    );
-                });
-                ui::card(ui, Some("Model Notes"), |ui| {
-                    ui.small(
-                        "Solid: live leaky-NTFF (finite ground plane, includes back-lobe edge \
-                         diffraction). Dashed: analytical Balanis AF × patch EF (infinite ground \
-                         plane, |θ| ≤ 90°).",
-                    );
-                });
+        ui::panel_stack(ui, "phased_array:metrics_scroll", |ui| {
+            ui::title_bar(ui, "Live vs. Theory", |ui| {
+                ui::overall_badge(ui, metrics.iter().map(|m| m.status));
             });
+            ui::panel_body(ui, |ui| {
+                ui::metrics_table(
+                    ui,
+                    "phased_array_3d_metrics",
+                    "Metric",
+                    metrics.iter().map(MetricRow::from),
+                );
+            });
+            ui::panel(ui, "Model Notes", |ui| {
+                ui.label(
+                    "Solid: live leaky-NTFF (finite ground plane, includes back-lobe edge \
+                     diffraction). Dashed: analytical Balanis AF × patch EF (infinite ground \
+                     plane, |θ| ≤ 90°).",
+                );
+            });
+        });
     }
 
     fn pattern_ui(&mut self, ui: &mut egui::Ui) {
         let (elev_plot, azim_plot) = self.build_plots();
-        ui.horizontal(|ui| {
+        ui::page_tabs(ui, |ui| {
             ui::tab_strip(
                 ui,
                 "polar_plots_tab_strip",
@@ -822,10 +817,10 @@ impl PhasedArray3dDriver {
                 true,
             );
         });
-        match self.selected_plot_index {
+        ui::padded(ui, |ui| match self.selected_plot_index {
             0 => render_polar_plot(ui, &elev_plot, &mut self.elev_plot_state),
             _ => render_polar_plot(ui, &azim_plot, &mut self.azim_plot_state),
-        };
+        });
     }
 }
 

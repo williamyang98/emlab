@@ -99,7 +99,7 @@ Both viewers derive depth priority from the shared `pcb_stackup::PcbRole::depth_
 
 ## 3D Workbench UX, Docks & Progressive Selection
 
-To keep the 3D workbench consistent with `BoardPreview3d` and prevent UI clutter as new PCB/EM workflows are added, `visualiser_ui` follows a fixed dock layout and selection contract.
+To keep the 3D workbench consistent with `BoardPreview3d` and prevent UI clutter as new PCB/EM workflows are added, `visualiser_ui` follows a fixed dock layout and selection contract. What applies to every page (which dock holds what, how selecting works, labels, and showing only what the user declared) is in the [egui Style Guide](../guide/egui_style_guide). This section is how the 3D workbench does it.
 
 ### Dock & Layer Layout
 - **Left Dock — `Layers` (`TabId::LAYERS`)**:
@@ -107,7 +107,7 @@ To keep the 3D workbench consistent with `BoardPreview3d` and prevent UI clutter
   - **`Labels` layer (`SceneLayer::Overlay`)**: single home for all projected text labels (`port1_p`, `pour_L0`, selection callouts), source/probe/NTFF markers, and CPML bounds. Toggling `Labels` (or its `Text labels` checkbox) hides *all* floating text labels, including `GeometryInspector::draw_labels`. When a `ContinuousScene` is attached, `OverlayLayer` suppresses its raw lowered `sources` / `probes` / `ntff_boxes` boxes and labels (unless explicitly highlighted) so declared features are never drawn twice.
   - Default PEC-sheet, lumped-element, and declaration-group wireframes are **off**; they render only when explicitly highlighted.
 - **Right Dock — `Search` (`TabId::SEARCH`) & `Mesh` (`TabId::MESH`)**:
-  - **`Search`** (primary): sticky search bar supporting free-text and structured tokens (`net:`, `layer:`, `role:`, `type:`), quick-filter chips (`All`, `Ports & Probes`, `Lumped`, `Nets`, `Layers`, `Roles`), per-layer/per-role visibility checkboxes and opacity sliders (applied live to both `CsgGeomLayer` and `YeeGridLayer`), and a bottom **Selected entity / net** card (including port lowered composition `Source · Z0 Resistor · V probe · I probe`). **Ports & Probes** are always searchable whether or not a `ContinuousScene` is attached, and standalone lumped R/L/C elements (`SceneId::Load`) are their own class (separate from single-net shapes).
+  - **`Search`** (primary): sticky search bar supporting free-text and structured tokens (`net:`, `layer:`, `role:`, `type:`), quick-filter chips (`All`, `Ports & Probes`, `Lumped`, `Nets`, `Layers`, `Roles`), per-layer/per-role visibility checkboxes and opacity sliders (applied live to both `CsgGeomLayer` and `YeeGridLayer`), and a bottom **Selected entity / net** panel (including port lowered composition `Source · Z0 Resistor · V probe · I probe`). **Ports & Probes** are always searchable whether or not a `ContinuousScene` is attached, and standalone lumped R/L/C elements (`SceneId::Load`) are their own class (separate from single-net shapes).
   - **`Mesh`** (secondary): grid summary, display & cutaway (`Clip X/Y/Z`, `Colour by`), grading rulers, mesh-line table, equivalent circuit R/C/L, inspected cell, and painter's list.
 
 ### 3D Viewport Selection Priority & Drill-Down
@@ -126,8 +126,6 @@ Clicking in the 3D viewport (`GeometryInspector::pick_at` + `apply_viewport_clic
    - **Un-netted shape hit** (e.g. dielectric slab or non-PCB scenario) → toggles shape selection directly.
 
 ### Design Invariants & Anti-Patterns to Avoid
-- **Never draw floating `egui::Painter` text labels outside the `Labels` layer**: every overlay label must respect `SceneLayer::Overlay` visibility and `OverlayVisibility::labels`.
-- **Never dump raw solver-lowered PEC strips or lumped RLC boxes into default overlays or side panels**: keep them internal to the solver/mesher and surface only semantic entities (`Ports & Probes`, `Nets`, `Layers`, `Roles`, `Shapes`).
 - **Always apply visibility, opacity, and highlight filters to both `CsgGeomLayer` and `YeeGridLayer`**: in `YeeGridLayer`, hide zero-thickness PEC sheet faces with `PEC_SHEET_HIDDEN` (`0x0000_0001u`, non-zero raw u32 with alpha `0`) so `shader_yee_dda.wgsl` skips them instead of falling back to `params.pec_color`.
 - **Never bind packed `NdGpuArray` buffers with `bind_gpu_buffer(..., &arr.data)`**: always use `arr.bind_entry(binding)` so non-zero buffer offsets (`Voltage Y/Z`, `Current Y/Z`) are preserved.
 

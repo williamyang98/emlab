@@ -1,4 +1,4 @@
-//! Settings forms: labelled rows with help on hover, and a card that folds away.
+//! Settings forms: labelled rows with help on hover, and what folds a group of them away.
 
 use std::ops::RangeInclusive;
 
@@ -6,7 +6,7 @@ use egui::{DragValue, Id, Response, Sides, Stroke, Ui, vec2};
 use pcb_stackup::LengthUnit;
 
 use super::theme::CONTROL_HEIGHT;
-use super::{Tone, card, icon_button, icons, section_header};
+use super::{Tone, icon_button, icons};
 
 /// The size of a number in a settings form, so that they line up down a column.
 const NUMBER_SIZE: egui::Vec2 = vec2(84.0, CONTROL_HEIGHT);
@@ -14,46 +14,34 @@ const COLUMN_GAP: f32 = 20.0;
 /// Below this width, [`setting_columns`] puts its groups under each other.
 const TWO_COLUMNS_WIDTH: f32 = 420.0;
 
-/// A [`card`] that a button in its header folds away. It starts open. `changed` outlines that button,
-/// so that a change stays visible when the card is folded.
+/// Being replaced by [`super::foldable_panel`]: don't use it in new code.
 ///
-/// `id` is what the card's state is kept under, so it must be unique in the app.
-pub fn foldable_card(
+/// The button that folds what is under `title`, and whether that is open. `toggle` does the same as a
+/// click on it.
+pub(super) fn fold_button(
     ui: &mut Ui,
     id: &str,
     title: &str,
     changed: bool,
-    add_contents: impl FnOnce(&mut Ui),
-) {
-    let id = Id::unique(("foldable_card", id));
-    let mut open = ui.data(|data| data.get_temp(id)).unwrap_or(true);
-    card(ui, None, |ui| {
-        Sides::new().show(
-            ui,
-            |ui| section_header(ui, title),
-            |ui| {
-                let (icon, hover) = if open {
-                    (icons::ICON_EXPAND_LESS, format!("Hide {title}"))
-                } else {
-                    (icons::ICON_EXPAND_MORE, format!("Show {title}"))
-                };
-                let button = with_dirty_outline(ui, changed && !open, |ui| {
-                    ui.add(icon_button(icon)).on_hover_text(&hover)
-                });
-                button.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, &hover)
-                });
-                if button.clicked() {
-                    open = !open;
-                    ui.data_mut(|data| data.insert_temp(id, open));
-                }
-            },
-        );
-        if open {
-            ui.add_space(4.0);
-            add_contents(ui);
-        }
+    starts_open: bool,
+    toggle: bool,
+) -> bool {
+    let id = Id::unique(("fold", id));
+    let mut open = ui.data(|data| data.get_temp(id)).unwrap_or(starts_open);
+    let (icon, hover) = if open {
+        (icons::ICON_EXPAND_LESS, format!("Hide {title}"))
+    } else {
+        (icons::ICON_EXPAND_MORE, format!("Show {title}"))
+    };
+    let button = with_dirty_outline(ui, changed && !open, |ui| {
+        ui.add(icon_button(icon)).on_hover_text(&hover)
     });
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &hover));
+    if button.clicked() || toggle {
+        open = !open;
+        ui.data_mut(|data| data.insert_temp(id, open));
+    }
+    open
 }
 
 /// Outlines the inputs that `add_contents` draws in the warning colour while `is_dirty`, to show that

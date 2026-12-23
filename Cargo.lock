@@ -3278,7 +3278,6 @@ dependencies = [
  "electrostatic_2d",
  "electrostatic_2d_scenarios",
  "electrostatic_2d_ui",
- "sim_report",
  "visualiser_ui",
 ]
 
@@ -4688,7 +4687,6 @@ name = "transmission_line_2d"
 version = "0.1.0"
 dependencies = [
  "egui",
- "egui_extras",
  "egui_kittest",
  "electrostatic_2d",
  "electrostatic_2d_ui",
@@ -4706,7 +4704,6 @@ dependencies = [
  "ec_fdtd_3d",
  "egui",
  "egui-wgpu",
- "egui_extras",
  "egui_kittest",
  "gpu_common",
  "pcb_stackup",
@@ -4890,7 +4887,6 @@ version = "0.1.0"
 dependencies = [
  "egui",
  "egui-wgpu",
- "egui_extras",
  "egui_plot",
  "electrostatic_2d",
  "electrostatic_2d_ui",
@@ -4913,7 +4909,6 @@ dependencies = [
  "ec_fdtd_3d",
  "egui",
  "egui-wgpu",
- "egui_extras",
  "egui_kittest",
  "egui_plot",
  "electrostatic_2d",
@@ -4938,7 +4933,6 @@ dependencies = [
  "ec_fdtd_3d",
  "egui",
  "egui-wgpu",
- "egui_extras",
  "egui_kittest",
  "egui_plot",
  "electrostatic_2d",

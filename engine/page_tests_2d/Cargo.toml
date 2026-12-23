@@ -10,5 +10,4 @@ egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
 electrostatic_2d = { path = "../electrostatic_2d" }
 electrostatic_2d_scenarios = { path = "../electrostatic_2d_scenarios" }
 electrostatic_2d_ui = { path = "../electrostatic_2d_ui" }
-sim_report = { path = "../sim_report" }
 visualiser_ui = { path = "../visualiser_ui" }

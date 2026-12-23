@@ -3,20 +3,34 @@
 Visual, layout, and interaction standards for `egui` pages, shared UI crates (`visualiser_ui`,
 `electrostatic_2d_ui`, `pcb_stackup`), and custom 2D/3D viewports in the workbench.
 
-Use these rules for any new page or widget, and compare against the existing reference
-implementations when in doubt:
+Use these rules for any new page or widget. In short:
+
+1. **A page is columns of panels.** Each panel has a tinted title bar and 1 px edges, whether it is beside
+   or below another ([Layout](#layout-splits-panels-and-groups)).
+2. **Colours, sizes and text styles come from `visualiser_ui::ui`**, never from a page
+   ([Theme](#_1-theme-colours-light-dark-system)).
+3. **Reuse the shared form, run controls and search tab** instead of writing them again ([Forms](#forms),
+   [Runs](#_5-explicit-run-dirty-state-feedback)).
+4. **What can be selected, and what a dock holds, is the same on every page**
+   ([Workbench](#_6-workbench-viewport-docks)).
+5. **Look at the result in both themes** before finishing ([Inspection](#_9-visual-inspection-iterating-on-ui)).
+
+Where a rule is missing, follow the reference implementation, and add the rule here if other pages will
+need it:
 
 | Area | Reference |
 | --- | --- |
 | Theme, palettes, chrome, sliders | `engine/visualiser_ui/src/ui/theme.rs`, `chrome.rs` |
 | Buttons, fields and checkboxes | `engine/visualiser_ui/src/ui/material.rs` |
-| Settings rows with hover help, foldable cards | `engine/visualiser_ui/src/ui/settings.rs` |
+| Splits, panels and title bars | `engine/visualiser_ui/src/ui/panels.rs` |
+| View bar and docks | `engine/visualiser_ui/src/ui/view_bar.rs`, `dock.rs` |
+| Settings rows with hover help | `engine/visualiser_ui/src/ui/settings.rs` |
 | Mesher settings | `engine/visualiser_ui/src/ui/mesher_form.rs` (3D), `engine/electrostatic_2d_ui/src/mesher_form.rs` (2D) |
 | Picking a preset by its drawing | `engine/visualiser_ui/src/ui/preset_picker.rs` |
 | 3D Workbench & Layers dock | `engine/visualiser_ui/src/scene_viewport.rs` |
 | 2D Workbench shell, viewport & form widgets | `engine/electrostatic_2d_ui/src/lib.rs`, `viewport.rs`, `widgets.rs` |
 | `Parameter Search` tab | `engine/search_ui/src/panel.rs` |
-| Multi-column Designer + Search pages | `engine/transmission_line_3d/src/page.rs`, `engine/transmission_line_2d/src/page.rs`, `engine/via_25d/src/page.rs`, `engine/via_3d/src/page.rs` |
+| Designer + Search page | `engine/transmission_line_3d/src/page.rs` |
 
 ---
 
@@ -27,7 +41,7 @@ automatically.
 
 - **Never hardcode RGB values** for backgrounds, borders, text, gridlines, or status states.
 - Select colours by semantic role from `visualiser_ui::ui`:
-  - `Palette::of_ui(ui)` for UI chrome (`panel`, `window`, `well`, `stripe`, `border`,
+  - `Palette::of_ui(ui)` for UI chrome (`panel`, `title_bar`, `window`, `well`, `stripe`, `border`,
     `border_strong`, `outline`, `text`, `text_strong`, `text_muted`, `accent`, `on_accent`,
     `selection`).
   - `ViewportPalette::of_ui(ui)` for 2D/3D canvases (`canvas()`, `plate`, `plate_border`, `guide`,
@@ -45,7 +59,7 @@ different from what you fill in. Use the plain egui widget unless the table name
 
 | For | Use | Looks like |
 | --- | --- | --- |
-| The main action of a card | `ui.add(ui::filled_button(...))` | Accent fill |
+| The main action of a panel | `ui.add(ui::filled_button(...))` | Accent fill |
 | Any other action | `ui.button(...)` | Tonal fill |
 | Start, stop and other actions with a status | `ui::tone_button(ui, tone, ...)` | Fill tinted by the tone |
 | An action that its icon explains | `ui.add(ui::icon_button(icon)).on_hover_text(...)` | Just the icon, filled on hover |
@@ -56,7 +70,7 @@ different from what you fill in. Use the plain egui widget unless the table name
 | Toggles and actions that belong together | `ui::toolbar_group(ui, ...)` | Outlined strip |
 | A row of a list that can be selected | `ui::list_row(ui, is_selected)` | Rounded row |
 
-- **One filled button per card**, so that it stands out.
+- **One filled button per panel**, so that it stands out.
 - **Don't set radii, fills or strokes on a control.** Change `material.rs` instead, which changes every
   page. A stroke set in `ui.visuals_mut().widgets` still wins, for `ui::with_dirty_outline`.
 - **Buttons and fields are `theme::CONTROL_HEIGHT` (24 px) high**, also where `add_sized` sets a size.
@@ -74,7 +88,7 @@ readouts stay visually uniform.
 
 | Role | Use | Avoid |
 | --- | --- | --- |
-| Card / section title | `ui::section_header(ui, "Title")` (or `ui::card(ui, Some("Title"), ...)`) | Hardcoded `.size(...)` |
+| Panel title | `ui::panel(ui, "Title", ...)` or `ui::title_bar` | Hardcoded `.size(...)` |
 | Group label / readout key | `ui.strong(...)` | `.strong().small()` |
 | Input / readout value / table cell | `ui.label(...)` | `ui.monospace(...)` or `.small()` |
 | Short symbol tag / muted hint | `ui.weak(...)` | `.monospace().small().weak()` or `ui.small(...)` |
@@ -85,8 +99,8 @@ readouts stay visually uniform.
 - **Avoid `monospace` in regular UI**: `TextStyle::Monospace` switches both font family (JetBrains
   Mono) and size (12 px), clashing with numeric inputs that already render in Inter 13 px. Reserve
   monospace strictly for actual code, logs, or raw telemetry.
-- **Always use `ui::section_header(ui, ...)` for card headers** so heading typography can be
-  adjusted globally in one place (`visualiser_ui/src/ui/chrome.rs`).
+- **Never size a title yourself**: `ui::section_header` draws them all, so that they can be
+  adjusted in one place (`visualiser_ui/src/ui/chrome.rs`).
 
 ---
 
@@ -97,7 +111,7 @@ readouts stay visually uniform.
 - **Never use raw Unicode symbol characters** (such as `"▾"`, `"⚙"`, `"🔍"`, `"▶"`): Inter does not
   include many geometric/symbol glyphs and renders missing-glyph boxes (`▯`). Prefer:
   - `ICON_ARROW_DROP_DOWN` for preset/menu dropdowns
-  - `ICON_EXPAND_LESS` / `ICON_EXPAND_MORE` for folding a card (`ui::foldable_card`)
+  - `ICON_EXPAND_LESS` / `ICON_EXPAND_MORE` for folding a panel (`ui::foldable_panel`)
   - `ICON_SEARCH` for inline goal-seek triggers
   - `ICON_VISIBILITY` / `ICON_VISIBILITY_OFF` for diagram label/mode toggles
   - `ICON_PLAY_ARROW` / `ICON_STOP` for primary run/stop actions
@@ -105,29 +119,112 @@ readouts stay visually uniform.
 
 ---
 
-## 4. Page Chrome & Multi-Column Layout
+## 4. Page Chrome & Layout
 
 ### Top-Level & Sub-Tab Navigation
 - Host every solver page inside the standard shell (`VisualiserUi` for 3D, `Workbench2dUi` for 2D)
-  so the top view bar is always `[<Page View> | Workbench | Profiler]`.
+  so the top view bar is always `[<Page View> | Workbench | Profiler]`. A page with a shell of its own draws
+  the same bar with `ui::ViewBar`.
 - When a page has multiple sub-views (e.g. `Calculator`, `Parameter Search (N)`, `Measurements`),
   place them in a secondary tab strip (`WorkbenchPage::tabs()` in 3D, `electrostatic_2d_ui::sub_tab_bar`
-  in 2D).
+  in 2D). Every tab strip runs from edge to edge, and what is below touches it.
 
-### Multi-Column Designer Workspaces
-- Use `egui_extras::StripBuilder` with `.clip(true)` rather than
-  nested `egui::Panel`s for equal-weight card columns, so narrow viewports clip cleanly instead of
-  pushing the rightmost column off-screen.
-- **Don't add space between cards.** `ui::card` and the strip leave `theme::CARD_GAP` (8 px) by
-  themselves, below a card and between columns. A spacer cell gets that gap on both of its sides.
-- Wrap each column in `ui::card` with a `ui::section_header` title (and optional right-aligned
-  header icon button via `egui::Sides`).
+### Layout: Splits, Panels and Groups
+
+A page has three levels. Each has its own kind of cue, so that none needs a thicker line than another:
+
+| Level | Looks like | Example |
+| --- | --- | --- |
+| **Panel** | Tinted title bar from edge to edge, 1 px edges | Stackup, Parameters, Mesher |
+| **Group** in a panel | Bold label (`ui.strong`) and the space around it | Cells, Domain |
+| **Split in a group** | 1 px line inside the padding (`ui.separator()`) | Above "Profile runs" |
+
+```text
+| Split::left  | main_area   | Split::right |
+|--------------|-------------|--------------|
+| [title bar]  | [title bar] | [title bar]  |
+| body         | body        | body         |
+|              |-------------|              |
+|              | [title bar] |              |
+|              | body        |              |
+```
+
+The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
+
+| For | Use |
+| --- | --- |
+| A resizable column | `ui::Split::left(id)`, `ui::Split::right(id)` |
+| The outer columns of a designer page | `ui::Split::designer_left(id)`, `ui::Split::designer_right(id)` |
+| What the columns leave | `ui::main_area` |
+| Panels below each other, which scroll together | `ui::panel_stack` |
+| A panel | `ui::panel(ui, "Title", ...)` |
+| A panel with actions or a status in its title bar | `ui::title_bar`, then `ui::panel_body` |
+| A panel that can be folded away | `ui::foldable_panel`, or `ui::folded_panel` to start folded |
+| A panel that stays in view below a list, such as what is selected | `ui::pinned_panel`, before the list |
+| Results above a plot that fills the rest of the column | `ui::panels_above`, then the plot's panel |
+| A tab with one thing and no panels, such as a plot | `ui::padded` |
+| A tab strip within a page | `ui::page_tabs`, or `ui::page_tabs_sides` with a status at the right |
+| Numbers or symbols in a diagram | `ui::numbers_button` in its title bar |
+
+**Panels**
+- **Every panel has a title bar**, at the top of a column as well as in a stack. The exceptions are a
+  viewport or plot that fills its area, and the first panel below a tab strip, where the selected tab is the
+  title: use `ui::panel_body` alone there.
+- **A title bar holds the title, then at the right a status chip, icon buttons and the fold button.** Put the
+  main action, such as `Calculate`, at the end of the body.
+- **Groups have space between them, not a line**: `ui.add_space(12.0)`, then the `ui.strong` label.
+- **Don't nest panels**, or draw a frame around a group. If a group needs actions or folding, make it a
+  panel in the stack.
+- **Fold with `ui::foldable_panel`, not `egui::CollapsingHeader`**, which looks like neither a panel nor a
+  group. A click anywhere on the title bar folds it.
+- **Titles are one or two words in title case** that name the contents: "Impedance", not "Results of the
+  impedance calculation".
+
+**Columns**
+- **Columns touch**: no gap, no rounded corners. Don't work out widths by hand, or use an
+  `egui_extras::StripBuilder` for them.
+- **Show the splits from the outside in, then the `main_area`**, which holds what gains most from a larger
+  window. Give each split the `min_size` at which it is still legible, and `leave` the sum of what comes
+  after it needs, so that nothing is pushed off a narrow window.
+- **Stack panels, don't split them.** A form or readout has a natural height, so a split would only give
+  each part a scrollbar. Use `ui::Split::bottom` where the contents need a height of their own: a table
+  below a plot, or graphs below a board.
+- **One scrollbar per column.** Put a `panel_stack` in it, and no `ScrollArea` in its panels. The exception
+  is a readout with actions that must stay in view below it: scroll the readout alone.
+- **The padding is in the bodies, never around the panels**, so that title bars reach both edges. A tab in
+  a dock gets padding, unless it says with `TabSpec::with_panels` that it has panels.
+- **A viewport fills the `main_area`** to its edges, without padding. The tools of a board or canvas go in a
+  title bar above it, and what is under the pointer in a strip of fixed height below it.
+- **No gap between panels in a column.** Empty space belongs at its bottom, so don't pin a plot to the
+  bottom edge below a short readout. Show the readout in `ui::panels_above`, and let the plot take the height
+  that is left, up to a limit (`via_design::ui::tdr_view::tdr_preview_panel`). When space is short, the
+  readout scrolls and the plot stays in view.
+- **An action that applies several panels** goes in a `ui::pinned_panel` below them, so that it is in view
+  whichever was changed.
+
+**Which columns a page has**
+
+| Layout | Columns | For |
+| --- | --- | --- |
+| Designer | What it is made of (left), its parameters (main), results and `Calculate` (right) | Calculators of lines and vias |
+| Canvas | Layers (left), viewport (main), inspector (right) | Workbenches and board views |
+| Report | One `panel_stack` | Searches and metrics |
+
+**Why title bars.** Three other looks were tried, and should not come back:
+
+- *Cards* (rounded boxes with gaps) spend space on frames and gaps, and don't resize.
+- *A thick divider* between stacked panels outweighs the 1 px edges between columns, although it separates
+  less. It also shows where a panel ends, but not what the panel is.
+- *Only 1 px lines* look the same between panels as within a group.
+
+### Forms
+
 - Keep the primary parameter workspace uncluttered:
   - Group related inputs in a compact 2-column grid with explicit unit selectors (`pcb_stackup::LengthUnit`,
     `CopperUnit`, etc.) where physical units apply.
-  - Put mesher settings in their own "Mesher" card below the Parameters card, open by default. Don't
-    write the form again: use `ui::mesher_3d_form` in a `ui::foldable_card` for 3D and
-    `electrostatic_2d_ui::mesher_2d_card` for 2D, and give them the config's fields and the margins
+  - Put mesher settings in their own "Mesher" panel below the parameters, open by default. Don't
+    write the form again: use `ui::mesher_3d_form` in a `ui::foldable_panel` for 3D and
+    `electrostatic_2d_ui::mesher_2d_panel` for 2D, and give them the config's fields and the margins
     that only this design has.
   - Give every setting help on hover that says what it is and what changing it does
     (`ui::setting_row`, `ui::LengthSetting`).
@@ -148,8 +245,8 @@ readouts stay visually uniform.
 - **Make stale/dirty state obvious**:
   - Highlight modified inputs with a `Tone::Warn` border (`electrostatic_2d_ui::with_dirty_outline`),
     and make `Calculate` a `ui::filled_button` while there is something to calculate.
-  - Display a clear status indicator (`ui::tone_chip`) in the results card when the draft diverges from the last
-    solve, falling back to live analytical/closed-form previews when available.
+  - Display a clear status indicator (`ui::tone_chip`) in the title bar of the results when the draft
+    diverges from the last solve, falling back to live analytical/closed-form previews when available.
 - **Parametric / Goal-Seek Searches**:
   - Pair inline `ICON_SEARCH` buttons on searchable parameters with a dedicated `Parameter Search`
     sub-tab. Use `search_ui::SearchPanel` for it, which has the search form, a convergence plot, and a
@@ -158,23 +255,40 @@ readouts stay visually uniform.
 
 ---
 
-## 6. Workbench Viewport & Layers Dock
+## 6. Workbench Viewport & Docks
+
+- **Each dock answers one question**, on every page:
+
+  | Dock | Question | Tabs |
+  | --- | --- | --- |
+  | Left | How is it drawn? | `Layers`: layer stack, controls of the selected layer, camera |
+  | Right | What is in it? | `Search` and `Mesh` in 3D, `Inspector` in 2D: objects, nets, mesh, probes |
+  | Bottom | What came out? | Plots and metrics |
 
 - **Canvas**: Clear with `vp.canvas()`, frame with a 1 px `pal.border_strong` border
   (`StrokeKind::Inside`), and place floating HUD legends/colorbars on translucent `vp.plate` /
   `vp.plate_border` plates.
-- **Left Dock (`Layers, top to bottom`)**:
+- **Left Dock (`Layers`)**:
   - Use a Photoshop-style reorderable layer stack stored bottom-to-top in render order and listed
     top-to-bottom in the UI.
   - Render each layer row in a `ui::list_row` with a visibility checkbox, selectable layer name, `↓`/`↑` reorder buttons, and a
     compact `α` `ui::slider`.
-  - Show controls only for the currently selected layer (`<Layer> Controls`) below a separator,
-    followed by a `Camera` section (`Fit` button, zoom/FOV, interaction hint).
+  - Below it, show one panel with the controls of the selected layer only (`<Layer> Controls`), then a
+    `Camera` panel (`Fit` button, zoom/FOV, interaction hint).
   - Choose sensible defaults so declared geometry, mesh/gridlines (themed via `vp.guide`), and the
     primary field can be read together cleanly (for example, offering a `Transparent zero` / X-ray
     fade on scalar overlays so underlying geometry stays visible).
-- **Right Dock (`Inspector`)**: Group live cursor probes, net/object tables, and mesh statistics
-  inside `ui::card` sections.
+- **Right Dock**: One panel each for the live cursor probe, the net/object table and the mesh statistics.
+  What is selected gets a `ui::pinned_panel` at the bottom, with buttons to focus on it and to clear the
+  selection in its title bar.
+- **Selecting works the same in every viewport**: a click selects what is on top, clicking it again goes one
+  level deeper (net, then the role on that net, then the shape), and `Esc` or a click on empty space clears
+  the selection. What is hidden can't be clicked. The exact order in 3D is in
+  [PCB & 3D Visualisation](../design/pcb_visualisation).
+- **Text over a viewport belongs to the `Labels` layer.** Never draw floating `egui::Painter` labels outside
+  it: every label must follow `SceneLayer::Overlay` visibility and `OverlayVisibility::labels`.
+- **Show what the user declared, not what the solver made of it.** Overlays and panels list ports, probes,
+  nets, layers, roles and shapes, never raw PEC strips or lumped RLC boxes.
 
 ---
 
@@ -204,7 +318,7 @@ palette and the stackup model/editor from `pcb_stackup`:
     dielectrics, antipad resin clearances, via fills, and solder mask visually distinct across every
     diagram.
 - Render stackup layer lists with `pcb_stackup::ui::compact_stackup_list_ui` (which builds on
-  `stackup_layer_row`, giving every row the same rounded card chrome and 6×16 px coloured material
+  `stackup_layer_row`, giving every row the same rounded row chrome and 6×16 px coloured material
   accent bar) backed by `pcb_stackup::PcbStackup`:
   - **Two physical layer types**: `Copper`, whose `CopperContent` bitflags say whether it carries
     signal, ground or both (a signal layer poured with ground, "Sig + GND"), and `Dielectric` (`Dielectric`
@@ -231,7 +345,7 @@ palette and the stackup model/editor from `pcb_stackup`:
 
 ## 9. Visual Inspection & Iterating on UI
 
-When creating, modifying, or removing `egui` widgets, cards, diagrams, or full pages, visually
+When creating, modifying, or removing `egui` widgets, panels, diagrams, or full pages, visually
 inspect the result in both **Dark** and **Light** themes before finishing.
 
 - **Interactive desktop review:** Run `cargo run --release -p workbench_app` (and open the

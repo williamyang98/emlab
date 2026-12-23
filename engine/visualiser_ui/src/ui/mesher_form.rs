@@ -153,7 +153,7 @@ mod tests {
     use egui_kittest::{Harness, kittest::Queryable as _};
 
     use super::*;
-    use crate::ui::{foldable_card, theme};
+    use crate::ui::{foldable_panel, theme};
 
     struct State {
         resolution_m: f64,
@@ -171,7 +171,7 @@ mod tests {
             .with_context_setup(theme::install)
             .build_ui_state(
                 |ui, s: &mut State| {
-                    foldable_card(ui, "test:mesher", "Mesher", false, |ui| {
+                    foldable_panel(ui, "test:mesher", "Mesher", false, |ui| {
                         let fields = Mesher3dFields {
                             resolution_m: &mut s.resolution_m,
                             resolution_range_m: 0.02e-3..=0.5e-3,

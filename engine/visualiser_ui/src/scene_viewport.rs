@@ -320,107 +320,106 @@ impl SceneViewport {
             return;
         };
 
-        crate::ui::section_header(ui, "Layers, top to bottom");
-        ui.add_space(2.0);
+        // The selected tab is the title of this panel
+        crate::ui::panel_body(ui, |ui| {
+            ui.weak("Top to bottom");
 
-        let n_layers = composer.layers.len();
-        if self.selected_layer_idx >= n_layers {
-            self.selected_layer_idx = n_layers.saturating_sub(1);
-        }
+            let n_layers = composer.layers.len();
+            if self.selected_layer_idx >= n_layers {
+                self.selected_layer_idx = n_layers.saturating_sub(1);
+            }
 
-        let mut move_up: Option<usize> = None;
-        let mut move_down: Option<usize> = None;
+            let mut move_up: Option<usize> = None;
+            let mut move_down: Option<usize> = None;
 
-        // Photoshop convention: top-most composited layer (last index) shown at the top of the list.
-        for idx in (0..n_layers).rev() {
-            let is_selected = self.selected_layer_idx == idx;
-            crate::ui::list_row(ui, is_selected)
-                .show(ui, |ui| {
-                    egui::Sides::new().shrink_left().truncate().show(
-                        ui,
-                        |ui| {
-                            let mut vis = composer.layers[idx].visible();
-                            if crate::ui::checkbox(ui, &mut vis, "").changed() {
-                                composer.layers[idx].set_visible(vis);
-                            }
-                            let name = composer.layers[idx].name();
+            // Photoshop convention: top-most composited layer (last index) shown at the top of the list.
+            for idx in (0..n_layers).rev() {
+                let is_selected = self.selected_layer_idx == idx;
+                crate::ui::list_row(ui, is_selected)
+                    .show(ui, |ui| {
+                        egui::Sides::new().shrink_left().truncate().show(
+                            ui,
+                            |ui| {
+                                let mut vis = composer.layers[idx].visible();
+                                if crate::ui::checkbox(ui, &mut vis, "").changed() {
+                                    composer.layers[idx].set_visible(vis);
+                                }
+                                let name = composer.layers[idx].name();
+                                if ui
+                                    .add(egui::Button::selectable(is_selected, name).truncate())
+                                    .clicked()
+                                {
+                                    self.selected_layer_idx = idx;
+                                }
+                            },
+                            |ui| {
+                                if ui
+                                    .add_enabled(
+                                        idx > 0,
+                                        crate::ui::icon_button(icons::ICON_ARROW_DOWNWARD),
+                                    )
+                                    .on_hover_text("Move layer down")
+                                    .clicked()
+                                {
+                                    move_down = Some(idx);
+                                }
+                                if ui
+                                    .add_enabled(
+                                        idx + 1 < n_layers,
+                                        crate::ui::icon_button(icons::ICON_ARROW_UPWARD),
+                                    )
+                                    .on_hover_text("Move layer up")
+                                    .clicked()
+                                {
+                                    move_up = Some(idx);
+                                }
+                            },
+                        );
+
+                        // Compact per-layer opacity slider
+                        let mut op = composer.layers[idx].opacity();
+                        ui.horizontal(|ui| {
+                            ui.weak("α");
                             if ui
-                                .add(egui::Button::selectable(is_selected, name).truncate())
-                                .clicked()
-                            {
-                                self.selected_layer_idx = idx;
-                            }
-                        },
-                        |ui| {
-                            if ui
-                                .add_enabled(
-                                    idx > 0,
-                                    crate::ui::icon_button(icons::ICON_ARROW_DOWNWARD),
+                                .add(
+                                    crate::ui::slider(&mut op, 0.0..=1.0)
+                                        .show_value(false)
+                                        .clamping(egui::SliderClamping::Always),
                                 )
-                                .on_hover_text("Move layer down")
-                                .clicked()
+                                .changed()
                             {
-                                move_down = Some(idx);
+                                composer.layers[idx].set_opacity(op);
                             }
-                            if ui
-                                .add_enabled(
-                                    idx + 1 < n_layers,
-                                    crate::ui::icon_button(icons::ICON_ARROW_UPWARD),
-                                )
-                                .on_hover_text("Move layer up")
-                                .clicked()
-                            {
-                                move_up = Some(idx);
-                            }
-                        },
-                    );
-
-                    // Compact per-layer opacity slider
-                    let mut op = composer.layers[idx].opacity();
-                    ui.horizontal(|ui| {
-                        ui.weak("α");
-                        if ui
-                            .add(
-                                crate::ui::slider(&mut op, 0.0..=1.0)
-                                    .show_value(false)
-                                    .clamping(egui::SliderClamping::Always),
-                            )
-                            .changed()
-                        {
-                            composer.layers[idx].set_opacity(op);
-                        }
-                        ui.monospace(format!("{:.0}%", op * 100.0));
+                            ui.monospace(format!("{:.0}%", op * 100.0));
+                        });
                     });
-                });
-            ui.add_space(2.0);
-        }
-
-        if let Some(idx) = move_up
-            && let Some(new_idx) = composer.move_layer_up(idx)
-        {
-            if self.selected_layer_idx == idx {
-                self.selected_layer_idx = new_idx;
-            } else if self.selected_layer_idx == new_idx {
-                self.selected_layer_idx = idx;
+                ui.add_space(2.0);
             }
-        }
-        if let Some(idx) = move_down
-            && let Some(new_idx) = composer.move_layer_down(idx)
-        {
-            if self.selected_layer_idx == idx {
-                self.selected_layer_idx = new_idx;
-            } else if self.selected_layer_idx == new_idx {
-                self.selected_layer_idx = idx;
-            }
-        }
 
-        ui.separator();
+            if let Some(idx) = move_up
+                && let Some(new_idx) = composer.move_layer_up(idx)
+            {
+                if self.selected_layer_idx == idx {
+                    self.selected_layer_idx = new_idx;
+                } else if self.selected_layer_idx == new_idx {
+                    self.selected_layer_idx = idx;
+                }
+            }
+            if let Some(idx) = move_down
+                && let Some(new_idx) = composer.move_layer_down(idx)
+            {
+                if self.selected_layer_idx == idx {
+                    self.selected_layer_idx = new_idx;
+                } else if self.selected_layer_idx == new_idx {
+                    self.selected_layer_idx = idx;
+                }
+            }
+        });
 
         // Selected Layer Inspector
         if let Some(layer) = composer.layers.get_mut(self.selected_layer_idx) {
-            ui.strong(format!("{} Controls", layer.name()));
-            ui.add_space(2.0);
-            match layer {
+            let title = format!("{} Controls", layer.name());
+            crate::ui::panel(ui, &title, |ui| match layer {
                 SceneLayer::Volume(v) => {
                     egui::Grid::new("scene_vp:vol_ctrl")
                         .num_columns(2)
@@ -611,47 +610,47 @@ impl SceneViewport {
                     )
                     .on_hover_text("Opacity of gizmo parts hidden behind geometry");
                 }
-            }
+            });
         }
 
-        ui.separator();
-        ui.strong("Camera");
-        ui.horizontal(|ui| {
-            if ui
-                .small_button(icon_text(icons::ICON_FIT_SCREEN, "Fit"))
-                .on_hover_text("Frame the whole grid, keeping the view direction")
-                .clicked()
-            {
-                let c = &mut *composer;
-                c.frame.fit_camera(&mut c.camera, self.grid_size);
-            }
-            ui.add(
-                crate::ui::slider(&mut composer.camera.fov_deg, 15.0..=110.0)
-                    .prefix("FOV ")
-                    .suffix("°")
-                    .fixed_decimals(0),
+        crate::ui::panel(ui, "Camera", |ui| {
+            ui.horizontal(|ui| {
+                if ui
+                    .small_button(icon_text(icons::ICON_FIT_SCREEN, "Fit"))
+                    .on_hover_text("Frame the whole grid, keeping the view direction")
+                    .clicked()
+                {
+                    let c = &mut *composer;
+                    c.frame.fit_camera(&mut c.camera, self.grid_size);
+                }
+                ui.add(
+                    crate::ui::slider(&mut composer.camera.fov_deg, 15.0..=110.0)
+                        .prefix("FOV ")
+                        .suffix("°")
+                        .fixed_decimals(0),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("Scale");
+                for (idx, prefix) in [(0, "X×"), (1, "Y×"), (2, "Z×")] {
+                    ui.add(
+                        egui::DragValue::new(&mut composer.camera.axis_scale[idx])
+                            .prefix(prefix)
+                            .speed(0.1)
+                            .range(0.25..=20.0)
+                            .fixed_decimals(1),
+                    );
+                }
+                if composer.camera.axis_scale != [1.0, 1.0, 1.0]
+                    && ui.small_button("1:1").on_hover_text("Reset axis scale to 1:1:1").clicked()
+                {
+                    composer.camera.axis_scale = [1.0, 1.0, 1.0];
+                }
+            });
+            ui.weak(
+                "Drag: orbit  ·  Right-drag/Shift: pan  ·  Scroll: zoom  ·  Iso / X / Y / Z in the scene",
             );
         });
-        ui.horizontal(|ui| {
-            ui.label("Scale");
-            for (idx, prefix) in [(0, "X×"), (1, "Y×"), (2, "Z×")] {
-                ui.add(
-                    egui::DragValue::new(&mut composer.camera.axis_scale[idx])
-                        .prefix(prefix)
-                        .speed(0.1)
-                        .range(0.25..=20.0)
-                        .fixed_decimals(1),
-                );
-            }
-            if composer.camera.axis_scale != [1.0, 1.0, 1.0]
-                && ui.small_button("1:1").on_hover_text("Reset axis scale to 1:1:1").clicked()
-            {
-                composer.camera.axis_scale = [1.0, 1.0, 1.0];
-            }
-        });
-        ui.weak(
-            "Drag: orbit  ·  Right-drag/Shift: pan  ·  Scroll: zoom  ·  Iso / X / Y / Z in the scene",
-        );
     }
 
     fn render_canvas(&mut self, ui: &mut egui::Ui) -> SceneCanvas {

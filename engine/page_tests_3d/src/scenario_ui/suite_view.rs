@@ -11,126 +11,130 @@ impl ScenarioDriver {
     pub(super) fn render_suite_overview(&mut self, ui: &mut egui::Ui) {
         let summary = self.suite_summary();
 
-        ui.horizontal(|ui| {
-            if let Some((idx, total, _)) = self.suite_progress() {
-                if ui::cancel_button(ui, &format!("Cancel Suite ({idx}/{total})")).clicked()
+        // The selected tab is the title of this panel
+        ui::panel_body(ui, |ui| {
+            ui.horizontal(|ui| {
+                if let Some((idx, total, _)) = self.suite_progress() {
+                    if ui::cancel_button(ui, &format!("Cancel Suite ({idx}/{total})")).clicked()
+                    {
+                        self.stop_suite();
+                    }
+                } else if ui::tone_button(ui, Tone::Pass, ui::icon_text(icons::ICON_PLAY_ARROW, format!("Run All {} Tests", summary.total)))
+                    .on_hover_text(format!(
+                        "Run all {} built-in RF & physics validation scenarios sequentially",
+                        ScenarioId::ALL.len()
+                    ))
+                    .clicked()
                 {
-                    self.stop_suite();
+                    self.start_run_all();
+                    ui.ctx().request_repaint();
                 }
-            } else if ui::tone_button(ui, Tone::Pass, ui::icon_text(icons::ICON_PLAY_ARROW, format!("Run All {} Tests", summary.total)))
-                .on_hover_text(format!(
-                    "Run all {} built-in RF & physics validation scenarios sequentially",
-                    ScenarioId::ALL.len()
-                ))
-                .clicked()
-            {
-                self.start_run_all();
-                ui.ctx().request_repaint();
-            }
 
-            let can_rerun_failed = !self.is_suite_running() && summary.failed > 0;
-            if ui
-                .add_enabled(
-                    can_rerun_failed,
-                    egui::Button::new(ui::icon_text(
-                        icons::ICON_REPLAY,
-                        format!("Re-run Failed ({}/{})", summary.failed, summary.total),
-                    )),
+                let can_rerun_failed = !self.is_suite_running() && summary.failed > 0;
+                if ui
+                    .add_enabled(
+                        can_rerun_failed,
+                        egui::Button::new(ui::icon_text(
+                            icons::ICON_REPLAY,
+                            format!("Re-run Failed ({}/{})", summary.failed, summary.total),
+                        )),
+                    )
+                    .clicked()
+                {
+                    self.start_rerun_failed();
+                    ui.ctx().request_repaint();
+                }
+            });
+
+            ui.add_space(4.0);
+
+            // Overall suite summary strip & progress bar
+            let frac = if let Some((idx, total, active_id)) = self.suite_progress() {
+                let rec = self.record_for(active_id);
+                let sub = if rec.target_steps > 0 {
+                    (rec.steps_completed as f32 / rec.target_steps as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                ((idx.saturating_sub(1) as f32 + sub) / total.max(1) as f32).clamp(0.0, 1.0)
+            } else {
+                (summary.completed() as f32 / summary.total.max(1) as f32).clamp(0.0, 1.0)
+            };
+
+            let bar_text = if let Some((idx, total, active_id)) = self.suite_progress() {
+                let rec = self.record_for(active_id);
+                format!(
+                    "Running {idx}/{total}: {} ({}/{})",
+                    active_id.label(),
+                    rec.steps_completed,
+                    rec.target_steps
                 )
-                .clicked()
-            {
-                self.start_rerun_failed();
-                ui.ctx().request_repaint();
-            }
-        });
-
-        ui.add_space(4.0);
-
-        // Overall suite summary strip & progress bar
-        let frac = if let Some((idx, total, active_id)) = self.suite_progress() {
-            let rec = self.record_for(active_id);
-            let sub = if rec.target_steps > 0 {
-                (rec.steps_completed as f32 / rec.target_steps as f32).clamp(0.0, 1.0)
+            } else if summary.completed() == 0 {
+                format!("0 / {} tests run", summary.total)
+            } else if summary.failed == 0 && summary.passed == summary.total {
+                format!("All {} / {} tests PASSED", summary.passed, summary.total)
             } else {
-                0.0
+                format!(
+                    "{} / {} completed ({} pass, {} fail)",
+                    summary.completed(),
+                    summary.total,
+                    summary.passed,
+                    summary.failed
+                )
             };
-            ((idx.saturating_sub(1) as f32 + sub) / total.max(1) as f32).clamp(0.0, 1.0)
-        } else {
-            (summary.completed() as f32 / summary.total.max(1) as f32).clamp(0.0, 1.0)
-        };
+            ui.add(
+                ui::progress_bar(frac)
+                    .text(bar_text)
+                    .animate(self.is_suite_running()),
+            );
 
-        let bar_text = if let Some((idx, total, active_id)) = self.suite_progress() {
-            let rec = self.record_for(active_id);
-            format!(
-                "Running {idx}/{total}: {} ({}/{})",
-                active_id.label(),
-                rec.steps_completed,
-                rec.target_steps
-            )
-        } else if summary.completed() == 0 {
-            format!("0 / {} tests run", summary.total)
-        } else if summary.failed == 0 && summary.passed == summary.total {
-            format!("All {} / {} tests PASSED", summary.passed, summary.total)
-        } else {
-            format!(
-                "{} / {} completed ({} pass, {} fail)",
-                summary.completed(),
-                summary.total,
-                summary.passed,
-                summary.failed
-            )
-        };
-        ui.add(
-            ui::progress_bar(frac)
-                .text(bar_text)
-                .animate(self.is_suite_running()),
-        );
+            ui.horizontal(|ui| {
+                ui.colored_label(Tone::Pass.in_ui(ui), format!("PASS: {}", summary.passed));
+                ui.separator();
+                let fail_tone = if summary.failed > 0 {
+                    Tone::Fail
+                } else {
+                    Tone::Neutral
+                };
+                ui.colored_label(fail_tone.in_ui(ui), format!("FAIL: {}", summary.failed));
+                ui.separator();
+                ui.weak(format!(
+                    "PENDING: {}",
+                    summary.not_run + summary.queued + summary.running
+                ));
+            });
 
-        ui.horizontal(|ui| {
-            ui.colored_label(Tone::Pass.in_ui(ui), format!("PASS: {}", summary.passed));
-            ui.separator();
-            let fail_tone = if summary.failed > 0 {
-                Tone::Fail
-            } else {
-                Tone::Neutral
-            };
-            ui.colored_label(fail_tone.in_ui(ui), format!("FAIL: {}", summary.failed));
-            ui.separator();
-            ui.weak(format!(
-                "PENDING: {}",
-                summary.not_run + summary.queued + summary.running
-            ));
         });
 
-        ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.suite_filter, SuiteFilter::All, "All");
-            ui.selectable_value(
-                &mut self.suite_filter,
-                SuiteFilter::Failed,
-                format!("Failed ({})", summary.failed),
-            );
-            ui.selectable_value(
-                &mut self.suite_filter,
-                SuiteFilter::Passed,
-                format!("Passed ({})", summary.passed),
-            );
-            ui.selectable_value(
-                &mut self.suite_filter,
-                SuiteFilter::NotRun,
-                format!("Not Run ({})", summary.not_run + summary.queued),
-            );
+        ui::title_bar(ui, "Scenarios", |_| ());
+        ui::padded(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.suite_filter, SuiteFilter::All, "All");
+                ui.selectable_value(
+                    &mut self.suite_filter,
+                    SuiteFilter::Failed,
+                    format!("Failed ({})", summary.failed),
+                );
+                ui.selectable_value(
+                    &mut self.suite_filter,
+                    SuiteFilter::Passed,
+                    format!("Passed ({})", summary.passed),
+                );
+                ui.selectable_value(
+                    &mut self.suite_filter,
+                    SuiteFilter::NotRun,
+                    format!("Not Run ({})", summary.not_run + summary.queued),
+                );
+            });
         });
-        ui.separator();
 
         // Collect actions to execute after immutable iteration over records.
         let mut focus_request: Option<ScenarioId> = None;
         let mut run_one_request: Option<ScenarioId> = None;
         let mut compare_meshes_request = false;
 
-        egui::ScrollArea::vertical()
-            .id_salt("scenario_driver:suite_overview_scroll")
-            .show(ui, |ui| {
+        ui::panel_stack(ui, "scenario_driver:suite_overview_scroll", |ui| {
+            ui::padded(ui, |ui| {
                 let mut last_category = "";
                 for rec in &self.records {
                     let visible = match self.suite_filter {
@@ -173,12 +177,7 @@ impl ScenarioDriver {
                     }
 
                     let is_active = rec.id == self.selected_id;
-                    let mut frame = egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(6));
-                    if is_active {
-                        frame = frame.stroke(egui::Stroke::new(1.2, Tone::Active.in_ui(ui)));
-                    }
-
-                    frame.show(ui, |ui| {
+                    ui::list_row(ui, is_active).show(ui, |ui| {
                         egui::Sides::new().shrink_left().truncate().show(
                             ui,
                             |ui| {
@@ -250,6 +249,7 @@ impl ScenarioDriver {
                     });
                 }
             });
+        });
 
         if compare_meshes_request {
             self.start_mesh_comparison();

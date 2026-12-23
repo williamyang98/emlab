@@ -9,8 +9,9 @@
 //! The shell gathers [`TabSpec`]s from the driver and its own built-in tabs every frame, and a
 //! [`DockLayout`] per view remembers which docks are open and which tab each one shows.
 
-use super::chrome::{tab, tab_bar, tab_bar_sides};
-use super::theme::icons;
+use super::chrome::{tab, tab_row_sides};
+use super::panels::{Split, padded};
+use super::theme::{AREA_PADDING, icons};
 
 /// A panel around the viewport.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -118,6 +119,9 @@ pub struct TabSpec {
     pub dock: Dock,
     /// The view it is in: [`ViewId::WORKBENCH`] unless the page moves it to its own.
     pub view: ViewId,
+    /// Whether the tab is drawn without padding, because it is divided into
+    /// [`panel`](super::panel())s.
+    pub has_panels: bool,
 }
 
 impl TabSpec {
@@ -127,7 +131,14 @@ impl TabSpec {
             title: title.into(),
             dock,
             view: ViewId::WORKBENCH,
+            has_panels: false,
         }
+    }
+
+    /// Lets the tab fill its dock to the edges with [`panel`](super::panel())s.
+    pub fn with_panels(mut self) -> Self {
+        self.has_panels = true;
+        self
     }
 
     /// Puts the tab in a page's own `view` instead of the workspace.
@@ -209,7 +220,8 @@ impl DockLayout {
 
     /// Draws `dock` as a resizable panel holding its `tabs`: a tab bar with a hide button, then
     /// `body` for the active tab. Draws nothing when the dock is closed or empty. [`Dock::Center`]
-    /// draws its tab bar and body straight into `ui`, with no panel and no hide button.
+    /// draws its tab bar and body straight into `ui`, with no panel and no hide button. `ui` should have
+    /// no padding: a body without panels gets its own.
     ///
     /// Only a clicked tab becomes the dock's selection: falling back to the first tab while the
     /// selected one is not offered changes nothing, so a tab that appears later (Geometry once the
@@ -227,38 +239,14 @@ impl DockLayout {
         let Some(active) = self.active(dock, tabs) else {
             return;
         };
-        let mut clicked = None;
-        if dock == Dock::Center {
-            tab_bar(ui, |ui| {
-                for spec in tabs.iter().filter(|t| t.dock == dock) {
-                    if tab(ui, active == spec.id, &spec.title).clicked() {
-                        clicked = Some(spec.id);
-                    }
-                }
-            });
-            body(ui, clicked.unwrap_or(active));
-            if let Some(id) = clicked {
-                self.state_mut(dock).selected = Some(id);
-            }
-            return;
-        }
-        let panel = match dock {
-            Dock::Left => egui::Panel::left("workbench:dock_left")
-                .default_size(340.0)
-                .min_size(260.0),
-            Dock::Right => egui::Panel::right("workbench:dock_right")
-                .default_size(400.0)
-                .min_size(300.0),
-            Dock::Bottom => egui::Panel::bottom("workbench:dock_bottom")
-                .default_size(240.0)
-                .min_size(140.0),
-            Dock::Center => unreachable!("drawn above"),
-        };
-        let mut hide = false;
-        panel.resizable(true).show(ui, |ui| {
-            tab_bar_sides(
+        // Draws the strip and the active tab, and returns the clicked tab and whether to hide the dock
+        let contents = |ui: &mut egui::Ui| {
+            let (mut clicked, mut hide) = (None, false);
+            let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 0.0);
+            tab_row_sides(
                 ui,
                 |ui| {
+                    ui.add_space(f32::from(AREA_PADDING));
                     for spec in tabs.iter().filter(|t| t.dock == dock) {
                         if tab(ui, active == spec.id, &spec.title).clicked() {
                             clicked = Some(spec.id);
@@ -266,14 +254,38 @@ impl DockLayout {
                     }
                 },
                 |ui| {
-                    hide = ui
-                        .add(egui::Button::new(icons::ICON_CLOSE).frame(false))
-                        .on_hover_text("Hide panel (reopen it from the Panels menu)")
-                        .clicked();
+                    if dock != Dock::Center {
+                        ui.add_space(f32::from(AREA_PADDING));
+                        hide = ui
+                            .add(egui::Button::new(icons::ICON_CLOSE).frame(false))
+                            .on_hover_text("Hide panel (reopen it from the Panels menu)")
+                            .clicked();
+                    }
                 },
             );
-            body(ui, clicked.unwrap_or(active));
-        });
+            ui.spacing_mut().item_spacing.y = spacing;
+            let shown = clicked.unwrap_or(active);
+            if tabs.iter().any(|t| t.id == shown && t.has_panels) {
+                body(ui, shown);
+            } else {
+                padded(ui, |ui| body(ui, shown));
+            }
+            (clicked, hide)
+        };
+        let split = match dock {
+            Dock::Left => Some(Split::left("workbench:dock_left").default_size(340.0).min_size(260.0)),
+            Dock::Right => {
+                Some(Split::right("workbench:dock_right").default_size(400.0).min_size(300.0))
+            }
+            Dock::Bottom => {
+                Some(Split::bottom("workbench:dock_bottom").default_size(240.0).min_size(140.0))
+            }
+            Dock::Center => None,
+        };
+        let (clicked, hide) = match split {
+            Some(split) => split.show(ui, contents).inner,
+            None => contents(ui),
+        };
         if let Some(id) = clicked {
             self.state_mut(dock).selected = Some(id);
         }

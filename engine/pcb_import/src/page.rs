@@ -19,7 +19,7 @@ use visualiser_ui::{
     layers::SceneLayer,
     profiler_panel::SharedProfiler,
     scene_viewport::SceneViewport,
-    ui::{self, CalculateAction, icon_text, icons},
+    ui::{self, CalculateAction, Tone, icons},
 };
 
 use crate::{
@@ -35,6 +35,10 @@ use crate::{
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::load_gerber_dir;
+
+/// What the 3D view and a board view need to be usable.
+const FDTD_VIEW_MIN_WIDTH: f32 = 300.0;
+const BOARD_MIN_WIDTH: f32 = 420.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PageSubTab {
@@ -493,7 +497,7 @@ impl PcbImportPage {
             self.build_and_mesh_fdtd(render_state);
         }
 
-        egui::CentralPanel::default().show(ui, |ui| {
+        ui::main_area(ui, |ui| {
             sub_tab_bar(
                 ui,
                 &mut self.sub_tab,
@@ -504,8 +508,6 @@ impl PcbImportPage {
                     (PageSubTab::Slice2d, "2D Cross-Section"),
                 ],
             );
-            ui.add_space(4.0);
-
             match self.sub_tab {
                 PageSubTab::Inspector => self.standalone_inspector_ui(ui),
                 PageSubTab::Fdtd3d => self.fdtd3d_tab_ui(ui, render_state),
@@ -616,181 +618,159 @@ impl PcbImportPage {
     }
 
     fn fdtd3d_tab_ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
-        let avail = ui.available_size();
-        let left_w = (avail.x * 0.25).clamp(260.0, 340.0);
-        let center_w = (avail.x - left_w - 8.0).max(280.0);
-
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(
-                Vec2::new(left_w, avail.y),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("pcb_fdtd3d_left_scroll")
-                        .show(ui, |ui| {
-                            ui::card(ui, Some("3D FDTD Crop & Mesher"), |ui| {
-                                if let Some((lo, hi)) = &mut self.crop_rect_m {
-                                    let mut x0_mm = lo[0] * 1e3;
-                                    let mut x1_mm = hi[0] * 1e3;
-                                    let mut y0_mm = lo[1] * 1e3;
-                                    let mut y1_mm = hi[1] * 1e3;
-                                    egui::Grid::new("pcb_fdtd_crop_grid")
-                                        .num_columns(3)
-                                        .spacing([6.0, 4.0])
-                                        .show(ui, |ui| {
-                                            ui.label("X (mm)");
-                                            ui.add(egui::DragValue::new(&mut x0_mm).speed(0.1).fixed_decimals(2));
-                                            ui.add(egui::DragValue::new(&mut x1_mm).speed(0.1).fixed_decimals(2));
-                                            ui.end_row();
-                                            ui.label("Y (mm)");
-                                            ui.add(egui::DragValue::new(&mut y0_mm).speed(0.1).fixed_decimals(2));
-                                            ui.add(egui::DragValue::new(&mut y1_mm).speed(0.1).fixed_decimals(2));
-                                            ui.end_row();
-                                        });
-                                    if x1_mm > x0_mm {
-                                        lo[0] = x0_mm * 1e-3;
-                                        hi[0] = x1_mm * 1e-3;
-                                    }
-                                    if y1_mm > y0_mm {
-                                        lo[1] = y0_mm * 1e-3;
-                                        hi[1] = y1_mm * 1e-3;
-                                    }
-                                }
-                                ui.horizontal(|ui| {
-                                    if ui.small_button("Full board").clicked() {
-                                        self.crop_rect_m = self.board.bounds_m();
-                                    }
-                                    if ui.small_button("← Edit crop in 2D").clicked() {
-                                        self.crop_mode = true;
-                                        self.view_mode = ViewMode::View2d;
-                                        self.sub_tab = PageSubTab::Inspector;
-                                    }
-                                });
-                                ui.separator();
-                                ui.checkbox(&mut self.fdtd_copper_as_sheets, "Sheet Cu (zero-thickness PEC)")
-                                    .on_hover_text("Fast coarse meshing; uncheck for true-thickness Extruded2d copper");
-                                ui.checkbox(&mut self.fdtd_include_dielectrics, "Include dielectrics");
-                                ui.checkbox(&mut self.fdtd_include_solder_mask, "Include solder mask");
-                                egui::Grid::new("pcb_fdtd_mesh_grid")
-                                    .num_columns(2)
-                                    .spacing([6.0, 4.0])
-                                    .show(ui, |ui| {
-                                        ui.label("f_max (GHz)");
-                                        ui.add(
-                                            egui::DragValue::new(&mut self.fdtd_f_max_ghz)
-                                                .speed(0.5)
-                                                .range(1.0..=60.0),
-                                        );
-                                        ui.end_row();
-                                        ui.label("min_cell (mm)");
-                                        ui.add(
-                                            egui::DragValue::new(&mut self.fdtd_min_cell_mm)
-                                                .speed(0.01)
-                                                .range(0.02..=2.0)
-                                                .fixed_decimals(3),
-                                        );
-                                        ui.end_row();
-                                        ui.label("max_ratio");
-                                        ui.add(
-                                            egui::DragValue::new(&mut self.fdtd_max_ratio)
-                                                .speed(0.05)
-                                                .range(1.1..=2.5)
-                                                .fixed_decimals(2),
-                                        );
-                                        ui.end_row();
-                                        ui.label("Padding (mm)");
-                                        ui.add(
-                                            egui::DragValue::new(&mut self.fdtd_padding_mm)
-                                                .speed(0.1)
-                                                .range(0.0..=10.0)
-                                                .fixed_decimals(2),
-                                        );
-                                        ui.end_row();
-                                        ui.label("PML cells");
-                                        ui.add(egui::DragValue::new(&mut self.fdtd_pml).range(0..=12));
-                                        ui.end_row();
-                                    });
-                                ui.add_space(6.0);
-                                if ui
-                                    .add_sized(
-                                        [ui.available_width(), 28.0],
-                                        egui::Button::new(
-                                            egui::RichText::new("Build & Mesh 3D FDTD")
-                                                .color(Color32::WHITE)
-                                                .strong(),
-                                        )
-                                        .fill(Color32::from_rgb(35, 115, 215)),
-                                    )
-                                    .clicked()
-                                {
-                                    self.build_and_mesh_fdtd(render_state);
-                                }
-                                if let Some(err) = &self.fdtd_error {
-                                    ui.add_space(4.0);
-                                    ui.colored_label(Color32::from_rgb(230, 85, 85), err);
-                                }
-                                if let Some(summary) = &self.fdtd_summary {
-                                    ui.add_space(4.0);
-                                    ui.small(summary);
-                                }
-                            });
-                            ui.add_space(8.0);
-                            ui::card(ui, Some("Geometry & Nets"), |ui| {
-                                let mut c = self.fdtd_viewport.composer();
-                                self.fdtd_inspector.ui(ui, &mut c);
-                            });
-                            ui.add_space(8.0);
-                            ui::card(ui, Some("3D Scene Layers"), |ui| {
-                                self.fdtd_viewport.layers_ui(ui);
-                            });
-                        });
-                },
-            );
-
-            ui.add_space(8.0);
-
-            ui.allocate_ui_with_layout(
-                Vec2::new(center_w, avail.y),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    if self.fdtd_summary.is_none() {
-                        ui::card(ui, None, |ui| {
-                            ui.vertical_centered(|ui| {
-                                ui.add_space(40.0);
-                                ui.heading("Cropped 3D FDTD Workbench");
-                                ui.add_space(6.0);
-                                ui.weak(
-                                    "Use 'Crop 3D' in Board Inspector (or adjust the crop bounds on the left) and click 'Build & Mesh 3D FDTD'.",
-                                );
-                                ui.add_space(12.0);
-                                if ui.button("Build & Mesh Current Crop").clicked() {
-                                    self.build_and_mesh_fdtd(render_state);
-                                }
-                                ui.add_space(40.0);
-                            });
-                        });
-                    } else if let Some(canvas) = self.fdtd_viewport.render(ui) {
-                        let views = {
-                            let mut c = self.fdtd_viewport.composer();
-                            self.fdtd_inspector.sync_composer(&mut c);
-                            let analytical = c
-                                .layers
-                                .iter()
-                                .any(|l| matches!(l, SceneLayer::Geometry(g) if g.visible));
-                            let mesh = c
-                                .layers
-                                .iter()
-                                .any(|l| matches!(l, SceneLayer::Mesh(m) if m.visible));
-                            GeometryViews {
-                                analytical,
-                                mesh,
-                                frame_origin: c.frame.origin().into(),
-                            }
-                        };
-                        self.fdtd_inspector.on_canvas(ui, &canvas, views);
+        let is_meshed = self.fdtd_summary.is_some();
+        let inspector_width = if is_meshed { 260.0 } else { 0.0 };
+        ui::Split::left("pcb_fdtd3d:setup")
+            .min_size(260.0)
+            .leave(FDTD_VIEW_MIN_WIDTH + inspector_width)
+            .show(ui, |ui| {
+                ui::panel_stack(ui, "pcb_fdtd3d:setup_scroll", |ui| {
+                    self.fdtd_setup_ui(ui, render_state);
+                    if is_meshed {
+                        ui::title_bar(ui, "Layers", |_| ());
+                        self.fdtd_viewport.layers_ui(ui);
                     }
-                },
-            );
+                });
+            });
+        if is_meshed {
+            ui::Split::right("pcb_fdtd3d:inspector")
+                .min_size(inspector_width)
+                .leave(FDTD_VIEW_MIN_WIDTH)
+                .show(ui, |ui| {
+                    ui::panel_stack(ui, "pcb_fdtd3d:inspector_scroll", |ui| {
+                        ui::title_bar(ui, "Mesh", |_| ());
+                        self.fdtd_inspector.ui(ui, &mut self.fdtd_viewport.composer());
+                    });
+                });
+        }
+        ui::main_area(ui, |ui| {
+            if !is_meshed {
+                ui.centered_and_justified(|ui| {
+                    ui.weak(
+                        "Set the crop at the left, or with \"Crop 3D\" in the Board Inspector. Then \
+                         click \"Build & Mesh\".",
+                    );
+                });
+            } else if let Some(canvas) = self.fdtd_viewport.render(ui) {
+                let views = {
+                    let mut c = self.fdtd_viewport.composer();
+                    self.fdtd_inspector.sync_composer(&mut c);
+                    let analytical = c
+                        .layers
+                        .iter()
+                        .any(|l| matches!(l, SceneLayer::Geometry(g) if g.visible));
+                    let mesh = c
+                        .layers
+                        .iter()
+                        .any(|l| matches!(l, SceneLayer::Mesh(m) if m.visible));
+                    GeometryViews {
+                        analytical,
+                        mesh,
+                        frame_origin: c.frame.origin().into(),
+                    }
+                };
+                self.fdtd_inspector.on_canvas(ui, &canvas, views);
+            }
+        });
+    }
+
+    /// The part of the board to simulate, and how to mesh it.
+    fn fdtd_setup_ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
+        ui::panel(ui, "Crop", |ui| {
+            if let Some((lo, hi)) = &mut self.crop_rect_m {
+                let mut x0_mm = lo[0] * 1e3;
+                let mut x1_mm = hi[0] * 1e3;
+                let mut y0_mm = lo[1] * 1e3;
+                let mut y1_mm = hi[1] * 1e3;
+                egui::Grid::new("pcb_fdtd_crop_grid")
+                    .num_columns(3)
+                    .spacing([6.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label("X (mm)");
+                        ui.add(egui::DragValue::new(&mut x0_mm).speed(0.1).fixed_decimals(2));
+                        ui.add(egui::DragValue::new(&mut x1_mm).speed(0.1).fixed_decimals(2));
+                        ui.end_row();
+                        ui.label("Y (mm)");
+                        ui.add(egui::DragValue::new(&mut y0_mm).speed(0.1).fixed_decimals(2));
+                        ui.add(egui::DragValue::new(&mut y1_mm).speed(0.1).fixed_decimals(2));
+                        ui.end_row();
+                    });
+                if x1_mm > x0_mm {
+                    lo[0] = x0_mm * 1e-3;
+                    hi[0] = x1_mm * 1e-3;
+                }
+                if y1_mm > y0_mm {
+                    lo[1] = y0_mm * 1e-3;
+                    hi[1] = y1_mm * 1e-3;
+                }
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Full board").clicked() {
+                    self.crop_rect_m = self.board.bounds_m();
+                }
+                if ui.button("Edit in 2D").clicked() {
+                    self.crop_mode = true;
+                    self.view_mode = ViewMode::View2d;
+                    self.sub_tab = PageSubTab::Inspector;
+                }
+            });
+        });
+        ui::panel(ui, "Mesher", |ui| {
+            ui::checkbox(ui, &mut self.fdtd_copper_as_sheets, "Sheet Cu (zero-thickness PEC)")
+                .on_hover_text("Fast coarse meshing; uncheck for true-thickness Extruded2d copper");
+            ui::checkbox(ui, &mut self.fdtd_include_dielectrics, "Include dielectrics");
+            ui::checkbox(ui, &mut self.fdtd_include_solder_mask, "Include solder mask");
+            egui::Grid::new("pcb_fdtd_mesh_grid")
+                .num_columns(2)
+                .spacing([6.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("f_max (GHz)");
+                    ui.add(
+                        egui::DragValue::new(&mut self.fdtd_f_max_ghz)
+                            .speed(0.5)
+                            .range(1.0..=60.0),
+                    );
+                    ui.end_row();
+                    ui.label("min_cell (mm)");
+                    ui.add(
+                        egui::DragValue::new(&mut self.fdtd_min_cell_mm)
+                            .speed(0.01)
+                            .range(0.02..=2.0)
+                            .fixed_decimals(3),
+                    );
+                    ui.end_row();
+                    ui.label("max_ratio");
+                    ui.add(
+                        egui::DragValue::new(&mut self.fdtd_max_ratio)
+                            .speed(0.05)
+                            .range(1.1..=2.5)
+                            .fixed_decimals(2),
+                    );
+                    ui.end_row();
+                    ui.label("Padding (mm)");
+                    ui.add(
+                        egui::DragValue::new(&mut self.fdtd_padding_mm)
+                            .speed(0.1)
+                            .range(0.0..=10.0)
+                            .fixed_decimals(2),
+                    );
+                    ui.end_row();
+                    ui.label("PML cells");
+                    ui.add(egui::DragValue::new(&mut self.fdtd_pml).range(0..=12));
+                    ui.end_row();
+                });
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                if ui.add(ui::filled_button("Build & Mesh")).clicked() {
+                    self.build_and_mesh_fdtd(render_state);
+                }
+            });
+            if let Some(err) = &self.fdtd_error {
+                ui.colored_label(Tone::Fail.in_ui(ui), err);
+            }
+            if let Some(summary) = &self.fdtd_summary {
+                ui.weak(summary);
+            }
         });
     }
 
@@ -799,91 +779,52 @@ impl PcbImportPage {
     // -------------------------------------------------------------------------
 
     fn standalone_inspector_ui(&mut self, ui: &mut egui::Ui) {
-        let avail = ui.available_size();
-        let left_w = (avail.x * 0.24).clamp(250.0, 330.0);
-        let right_w = (avail.x * 0.21).clamp(220.0, 275.0);
-        let center_w = (avail.x - left_w - right_w - 16.0).max(280.0);
-
-        ui.horizontal_top(|ui| {
-            // Left panel: Board Source + [Layers | Netlist | Stackup]
-            ui.allocate_ui_with_layout(
-                Vec2::new(left_w, avail.y),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("pcb_inspector_left_scroll")
-                        .show(ui, |ui| {
-                            self.loader_card_ui(ui);
-                            ui.add_space(8.0);
-                            self.inspector_sidebar_card_ui(ui);
-                        });
-                },
-            );
-
-            ui.add_space(8.0);
-
-            // Center: Full-height 2D / 3D Board Canvas + Bottom Cursor Strip
-            let strip_h = 28.0;
-            ui.allocate_ui_with_layout(
-                Vec2::new(center_w, avail.y),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui::card(ui, None, |ui| {
-                        self.board_canvas_ui(
-                            ui,
-                            Vec2::new(ui.available_width(), (avail.y - strip_h - 32.0).max(240.0)),
-                            false,
-                        );
-                    });
-                    ui.add_space(4.0);
-                    self.hover_audit_strip_ui(ui);
-                },
-            );
-
-            ui.add_space(8.0);
-
-            // Right panel: Dedicated Entity Inspector (Hovered / Selected PCB feature details)
-            ui.allocate_ui_with_layout(
-                Vec2::new(right_w, avail.y),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("pcb_inspector_right_scroll")
-                        .show(ui, |ui| {
-                            self.entity_inspector_card_ui(ui);
-                        });
-                },
-            );
+        ui::Split::left("pcb_inspector:source")
+            .min_size(260.0)
+            .leave(BOARD_MIN_WIDTH + 220.0)
+            .show(ui, |ui| {
+                ui::panel_stack(ui, "pcb_inspector:source_scroll", |ui| {
+                    self.loader_ui(ui);
+                    self.inspector_sidebar_ui(ui);
+                });
+            });
+        ui::Split::right("pcb_inspector:entity")
+            .default_size(270.0)
+            .min_size(220.0)
+            .leave(BOARD_MIN_WIDTH)
+            .show(ui, |ui| {
+                ui::panel_stack(ui, "pcb_inspector:entity_scroll", |ui| self.entity_ui(ui));
+            });
+        ui::main_area(ui, |ui| {
+            // Its height is fixed, so that the board stays in place when the pointer moves over it
+            egui::Panel::bottom("pcb_inspector:status")
+                .exact_size(32.0)
+                .show(ui, |ui| self.hover_audit_strip_ui(ui));
+            ui::main_area(ui, |ui| self.board_canvas_ui(ui, false));
         });
     }
 
-    fn entity_inspector_card_ui(&mut self, ui: &mut egui::Ui) {
-        ui::card(ui, None, |ui| {
-            let (is_hover, item) = match (&self.hovered_item, &self.selected_item) {
-                (Some(h), _) => (true, Some(h.clone())),
-                (None, Some(s)) => (false, Some(s.clone())),
-                (None, None) => (false, None),
-            };
-
-            ui.horizontal(|ui| {
-                let heading = match (&item, is_hover) {
-                    (Some(_), true) => "Hovered Entity",
-                    (Some(_), false) => "Selected Entity",
-                    (None, _) => "Entity Inspector",
-                };
-                ui.strong(heading);
-                if self.selected_item.is_some() {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Clear").clicked() {
-                            self.selected_item = None;
-                            self.highlighted_net = None;
-                            self.preview3d.invalidate();
-                        }
-                    });
-                }
-            });
-            ui.separator();
-
+    fn entity_ui(&mut self, ui: &mut egui::Ui) {
+        let (is_hover, item) = match (&self.hovered_item, &self.selected_item) {
+            (Some(h), _) => (true, Some(h.clone())),
+            (None, Some(s)) => (false, Some(s.clone())),
+            (None, None) => (false, None),
+        };
+        let title = match (&item, is_hover) {
+            (Some(_), true) => "Hovered Entity",
+            (Some(_), false) => "Selected Entity",
+            (None, _) => "Entity",
+        };
+        ui::title_bar(ui, title, |ui| {
+            if self.selected_item.is_some()
+                && ui.add(ui::icon_button(icons::ICON_CLOSE)).on_hover_text("Clear").clicked()
+            {
+                self.selected_item = None;
+                self.highlighted_net = None;
+                self.preview3d.invalidate();
+            }
+        });
+        ui::panel_body(ui, |ui| {
             let Some(item) = item else {
                 ui.weak("Hover any trace, pad, pour, or via in 2D or 3D to inspect its geometry. Click to pin & highlight its net.");
                 ui.add_space(8.0);
@@ -1138,8 +1079,7 @@ impl PcbImportPage {
                             });
                         if adj_above.is_some() || adj_below.is_some() {
                             ui.add_space(6.0);
-                            ui.separator();
-                            ui.weak("Adjacent Dielectrics");
+                            ui.strong("Adjacent Dielectrics");
                             if let Some((mat, h, er)) = adj_above {
                                 ui.label(format!("Above: {mat} · {:.3} mm · εr={er:.2}", h * 1e3));
                             }
@@ -1165,24 +1105,20 @@ impl PcbImportPage {
         });
     }
 
-    fn inspector_sidebar_card_ui(&mut self, ui: &mut egui::Ui) {
-        ui::card(ui, None, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.left_tab, InspectorLeftTab::Layers, "Layers");
-                ui.selectable_value(
-                    &mut self.left_tab,
-                    InspectorLeftTab::Netlist,
-                    format!("Netlist ({})", self.net_stats.len()),
-                );
-                ui.selectable_value(&mut self.left_tab, InspectorLeftTab::Stackup, "Stackup");
-            });
-            ui.separator();
-
-            match self.left_tab {
-                InspectorLeftTab::Layers => self.layers_panel_ui(ui),
-                InspectorLeftTab::Netlist => self.netlist_panel_ui(ui),
-                InspectorLeftTab::Stackup => self.stackup_panel_ui(ui),
-            }
+    fn inspector_sidebar_ui(&mut self, ui: &mut egui::Ui) {
+        sub_tab_bar(
+            ui,
+            &mut self.left_tab,
+            &[
+                (InspectorLeftTab::Layers, "Layers"),
+                (InspectorLeftTab::Netlist, &format!("Netlist ({})", self.net_stats.len())),
+                (InspectorLeftTab::Stackup, "Stackup"),
+            ],
+        );
+        ui::panel_body(ui, |ui| match self.left_tab {
+            InspectorLeftTab::Layers => self.layers_panel_ui(ui),
+            InspectorLeftTab::Netlist => self.netlist_panel_ui(ui),
+            InspectorLeftTab::Stackup => self.stackup_panel_ui(ui),
         });
     }
 
@@ -1222,7 +1158,7 @@ impl PcbImportPage {
 
             if let Some(v) = self.layer_visible.get_mut(idx) {
                 ui.horizontal(|ui| {
-                    if ui.checkbox(v, "").changed() {
+                    if ui::checkbox(ui, v, "").changed() {
                         self.preview3d.invalidate();
                     }
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
@@ -1249,31 +1185,28 @@ impl PcbImportPage {
             self.preview3d.invalidate();
         }
 
-        ui.add_space(6.0);
-        ui.separator();
+        ui.add_space(12.0);
         ui.strong("Objects & Display");
         ui.add_space(2.0);
 
         let pth_count = self.board.drills.iter().filter(|d| d.plated).count();
         let npth_count = self.board.drills.len() - pth_count;
-        if ui
-            .checkbox(&mut self.show_pth_drills, format!("PTH Drills / Vias ({pth_count})"))
+        if ui::checkbox(ui, &mut self.show_pth_drills, format!("PTH Drills / Vias ({pth_count})"))
             .changed()
         {
             self.preview3d.invalidate();
         }
-        if ui
-            .checkbox(&mut self.show_npth_drills, format!("NPTH Holes ({npth_count})"))
+        if ui::checkbox(ui, &mut self.show_npth_drills, format!("NPTH Holes ({npth_count})"))
             .changed()
         {
             self.preview3d.invalidate();
         }
-        ui.checkbox(&mut self.show_outline, "Board Outline (Edge.Cuts)");
-        if ui.checkbox(&mut self.fill_pours, "Fill Copper Pours").changed() {
+        ui::checkbox(ui, &mut self.show_outline, "Board Outline (Edge.Cuts)");
+        if ui::checkbox(ui, &mut self.fill_pours, "Fill Copper Pours").changed() {
             self.preview3d.invalidate();
         }
-        ui.checkbox(&mut self.show_pad_labels, "Component Pad Labels (J1:2)");
-        ui.checkbox(&mut self.flip_bottom, "Flip View (Bottom Side)");
+        ui::checkbox(ui, &mut self.show_pad_labels, "Component Pad Labels (J1:2)");
+        ui::checkbox(ui, &mut self.flip_bottom, "Flip View (Bottom Side)");
 
         if let Some((bmin, bmax)) = self.board.bounds_m() {
             ui.add_space(6.0);
@@ -1290,7 +1223,7 @@ impl PcbImportPage {
         ui.horizontal(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.net_filter)
-                    .desired_width(ui.available_width() - 56.0)
+                    .desired_width(ui.available_width() - 64.0)
                     .hint_text("Filter nets…"),
             );
             if ui
@@ -1343,8 +1276,7 @@ impl PcbImportPage {
         if stack_resp.changed {
             self.preview3d.invalidate();
         }
-        ui.add_space(6.0);
-        ui.separator();
+        ui.add_space(12.0);
         ui.strong("Layer Properties");
         egui::Grid::new("pcb_stackup_audit_grid")
             .num_columns(3)
@@ -1388,7 +1320,9 @@ impl PcbImportPage {
             } else {
                 ui.weak("Hover over board to inspect features, click to highlight net");
             }
-            ui.separator();
+            if self.hovered_item.is_some() || self.highlighted_net.is_some() {
+                ui.separator();
+            }
             match &self.hovered_item {
                 Some(HoveredItem::Drill(d_idx)) => {
                     if let Some(d) = self.board.drills.get(*d_idx) {
@@ -1436,94 +1370,57 @@ impl PcbImportPage {
     // -------------------------------------------------------------------------
 
     fn impedance_tab_ui(&mut self, ui: &mut egui::Ui) {
-        let avail = ui.available_size();
-        let left_w = (avail.x * 0.27).clamp(280.0, 380.0);
-
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(
-                Vec2::new(left_w, avail.y),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("pcb_impedance_left_scroll")
-                        .show(ui, |ui| {
-                            self.trace_controls_card_ui(ui);
-                            ui.add_space(8.0);
-                            if let Some(res) = &self.results {
-                                ui::card(ui, None, |ui| {
-                                    ui.strong("Detected Via Jumps");
-                                    ui.add_space(4.0);
-                                    if res.via_jumps.is_empty() {
-                                        ui.weak("No via jumps along this trace.");
-                                    }
-                                    for (i, vj) in res.via_jumps.iter().enumerate() {
-                                        ui.label(format!(
-                                            "Via #{} @ {:.2} mm (L{}→L{})",
-                                            i + 1,
-                                            vj.distance_m * 1e3,
-                                            vj.entry_layer,
-                                            vj.exit_layer
-                                        ));
-                                        let pitch = vj.via_pitch_m.map_or(String::new(), |p| {
-                                            format!(", pitch {:.2} mm", p * 1e3)
-                                        });
-                                        ui.weak(format!(
-                                            "  core {:.1} Ω, drill Ø{:.2} mm, antipad {:.2} mm, {} ret vias{pitch}",
-                                            vj.core_z_ohms,
-                                            vj.drill_diameter_m * 1e3,
-                                            vj.antipad_radius_m * 1e3,
-                                            vj.return_via_count
-                                        ));
-                                    }
+        ui::Split::left("pcb_impedance:setup")
+            .min_size(280.0)
+            .leave(BOARD_MIN_WIDTH)
+            .show(ui, |ui| {
+                ui::panel_stack(ui, "pcb_impedance:setup_scroll", |ui| {
+                    self.trace_controls_ui(ui);
+                    if let Some(res) = &self.results {
+                        ui::panel(ui, "Via Jumps", |ui| {
+                            if res.via_jumps.is_empty() {
+                                ui.weak("No via jumps along this trace.");
+                            }
+                            for (i, vj) in res.via_jumps.iter().enumerate() {
+                                ui.label(format!(
+                                    "Via #{} @ {:.2} mm (L{}→L{})",
+                                    i + 1,
+                                    vj.distance_m * 1e3,
+                                    vj.entry_layer,
+                                    vj.exit_layer
+                                ));
+                                let pitch = vj.via_pitch_m.map_or(String::new(), |p| {
+                                    format!(", pitch {:.2} mm", p * 1e3)
                                 });
+                                ui.weak(format!(
+                                    "  core {:.1} Ω, drill Ø{:.2} mm, antipad {:.2} mm, {} ret vias{pitch}",
+                                    vj.core_z_ohms,
+                                    vj.drill_diameter_m * 1e3,
+                                    vj.antipad_radius_m * 1e3,
+                                    vj.return_via_count
+                                ));
                             }
                         });
-                },
-            );
-
-            ui.add_space(8.0);
-
-            let right_w = ui.available_width().max(320.0);
-            let canvas_h = (avail.y * 0.50).max(220.0);
-            let plot_h = (avail.y - canvas_h - 12.0).max(180.0);
-
-            ui.allocate_ui_with_layout(
-                Vec2::new(right_w, avail.y),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui::card(ui, None, |ui| {
-                        self.board_canvas_ui(
-                            ui,
-                            Vec2::new(ui.available_width(), canvas_h - 24.0),
-                            true,
-                        );
-                    });
-                    ui.add_space(8.0);
-                    ui::card(ui, None, |ui| {
-                        self.plots_and_summary_ui(
-                            ui,
-                            Vec2::new(ui.available_width(), plot_h - 24.0),
-                        );
-                    });
-                },
-            );
+                    }
+                });
+            });
+        ui::main_area(ui, |ui| {
+            ui::Split::bottom("pcb_impedance:plots")
+                .default_size(0.45 * ui.available_height())
+                .min_size(180.0)
+                .leave(220.0)
+                .show(ui, |ui| self.plots_and_summary_ui(ui));
+            ui::main_area(ui, |ui| self.board_canvas_ui(ui, true));
         });
     }
 
     // -------------------------------------------------------------------------
-    // Shared Cards & 2D Board Canvas
+    // Shared Panels & 2D Board Canvas
     // -------------------------------------------------------------------------
 
-    fn loader_card_ui(&mut self, ui: &mut egui::Ui) {
-        ui::card(ui, None, |ui| {
-            ui.horizontal(|ui| {
-                ui.strong(icon_text(icons::ICON_LAYERS, "Board Source"));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.weak("or drag & drop");
-                });
-            });
-            ui.add_space(4.0);
-
+    fn loader_ui(&mut self, ui: &mut egui::Ui) {
+        ui::title_bar(ui, "Board Source", |ui| ui.weak("or drag & drop"));
+        ui::panel_body(ui, |ui| {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 ui.horizontal(|ui| {
@@ -1550,7 +1447,7 @@ impl PcbImportPage {
                 ui.horizontal(|ui| {
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.folder_path)
-                            .desired_width(ui.available_width() - 52.0)
+                            .desired_width(ui.available_width() - 60.0)
                             .hint_text("Path to Gerber folder…"),
                     );
                     let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -1628,31 +1525,27 @@ impl PcbImportPage {
                 let color = if *is_err {
                     ui.visuals().error_fg_color
                 } else {
-                    Color32::from_rgb(55, 175, 100)
+                    Tone::Pass.in_ui(ui)
                 };
                 ui.colored_label(color, msg);
             }
-
-            if !self.board.source_files.is_empty() || !self.board.import_warnings.is_empty() {
-                ui.add_space(4.0);
-                let title = format!(
-                    "Import Audit ({} files, {} warnings)",
-                    self.board.source_files.len(),
-                    self.board.import_warnings.len()
-                );
-                egui::CollapsingHeader::new(title).show(ui, |ui| {
-                    for sf in &self.board.source_files {
-                        ui.horizontal(|ui| {
-                            ui.strong(&sf.filename);
-                            ui.weak(format!("— {} ({})", sf.role, sf.item_count));
-                        });
-                    }
-                    for w in &self.board.import_warnings {
-                        ui.colored_label(Color32::from_rgb(230, 165, 50), w);
-                    }
-                });
-            }
         });
+
+        let (files, warnings) = (&self.board.source_files, &self.board.import_warnings);
+        if !files.is_empty() || !warnings.is_empty() {
+            let title = format!("Import Audit ({} files, {} warnings)", files.len(), warnings.len());
+            ui::folded_panel(ui, "pcb_import:audit", &title, |ui| {
+                for sf in files {
+                    ui.horizontal(|ui| {
+                        ui.strong(&sf.filename);
+                        ui.weak(format!("— {} ({})", sf.role, sf.item_count));
+                    });
+                }
+                for w in warnings {
+                    ui.colored_label(Tone::Warn.in_ui(ui), w);
+                }
+            });
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1689,11 +1582,8 @@ impl PcbImportPage {
         }
     }
 
-    fn trace_controls_card_ui(&mut self, ui: &mut egui::Ui) {
-        ui::card(ui, None, |ui| {
-            ui.strong("Trace Impedance Analysis");
-            ui.add_space(4.0);
-
+    fn trace_controls_ui(&mut self, ui: &mut egui::Ui) {
+        ui::panel(ui, "Trace Impedance", |ui| {
             ui.horizontal(|ui| {
                 if ui
                     .selectable_value(&mut self.mode, TraceMode::SingleEnded, "Single-Ended")
@@ -1782,156 +1672,152 @@ impl PcbImportPage {
         });
     }
 
-    fn board_canvas_ui(&mut self, ui: &mut egui::Ui, size: Vec2, show_solver_overlay: bool) {
-        ui.horizontal(|ui| {
+    /// The board under a bar with its tools. It fills the area.
+    fn board_canvas_ui(&mut self, ui: &mut egui::Ui, show_solver_overlay: bool) {
+        let side = if !show_solver_overlay && self.view_mode == ViewMode::View3d {
+            "3D View"
+        } else if self.flip_bottom {
+            "Bottom View"
+        } else {
+            "Top View"
+        };
+        let title = format!("{} — {side}", self.board.name);
+        ui::title_bar(ui, &title, |ui| {
+            // From the right
             if !show_solver_overlay {
-                ui.selectable_value(&mut self.view_mode, ViewMode::View2d, "2D");
                 ui.selectable_value(&mut self.view_mode, ViewMode::View3d, "3D");
+                ui.selectable_value(&mut self.view_mode, ViewMode::View2d, "2D");
                 ui.separator();
             }
-            let side = if !show_solver_overlay && self.view_mode == ViewMode::View3d {
-                "3D View"
-            } else if self.flip_bottom {
-                "Bottom View"
+            if !show_solver_overlay && self.view_mode == ViewMode::View3d {
+                if ui.button("Side").clicked() {
+                    self.preview3d.set_side();
+                }
+                if ui.button("Front").clicked() {
+                    self.preview3d.set_front();
+                }
+                if ui.button("Top").clicked() {
+                    self.preview3d.set_top();
+                }
+                if ui.button("Iso").clicked() {
+                    self.preview3d.set_iso();
+                }
+                ui.separator();
+                let mut diel_pct = (self.preview3d.dielectric_alpha * 100.0).round();
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut diel_pct)
+                            .prefix("Diel ")
+                            .suffix("%")
+                            .speed(2.0)
+                            .range(0.0..=100.0),
+                    )
+                    .on_hover_text("Dielectric & solder-mask opacity (0% = copper & vias only)")
+                    .changed()
+                {
+                    self.preview3d.dielectric_alpha = diel_pct / 100.0;
+                    self.preview3d.invalidate();
+                }
+                let mut z_scale = self.preview3d.z_scale;
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut z_scale)
+                            .prefix("Z×")
+                            .speed(0.1)
+                            .range(1.0..=20.0),
+                    )
+                    .changed()
+                {
+                    self.preview3d.z_scale = z_scale;
+                    self.preview3d.invalidate();
+                }
             } else {
-                "Top View"
-            };
-            ui.strong(format!("{} — {side}", self.board.name));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !show_solver_overlay && self.view_mode == ViewMode::View3d {
-                    if ui.small_button("Side").clicked() {
-                        self.preview3d.set_side();
-                    }
-                    if ui.small_button("Front").clicked() {
-                        self.preview3d.set_front();
-                    }
-                    if ui.small_button("Top").clicked() {
-                        self.preview3d.set_top();
-                    }
-                    if ui.small_button("Iso").clicked() {
-                        self.preview3d.set_iso();
-                    }
-                    ui.separator();
-                    let mut diel_pct = (self.preview3d.dielectric_alpha * 100.0).round();
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut diel_pct)
-                                .prefix("Diel ")
-                                .suffix("%")
-                                .speed(2.0)
-                                .range(0.0..=100.0),
-                        )
-                        .on_hover_text("Dielectric & solder-mask opacity (0% = copper & vias only)")
-                        .changed()
-                    {
-                        self.preview3d.dielectric_alpha = diel_pct / 100.0;
-                        self.preview3d.invalidate();
-                    }
-                    let mut z_scale = self.preview3d.z_scale;
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut z_scale)
-                                .prefix("Z×")
-                                .speed(0.1)
-                                .range(1.0..=20.0),
-                        )
-                        .changed()
-                    {
-                        self.preview3d.z_scale = z_scale;
-                        self.preview3d.invalidate();
-                    }
-                } else {
-                    if ui.small_button("Fit").clicked() {
-                        self.needs_fit = true;
-                    }
-                    if ui
-                        .small_button(if self.flip_bottom { "Top" } else { "Flip" })
-                        .on_hover_text("Flip board between Top and Bottom view")
-                        .clicked()
-                    {
-                        self.flip_bottom = !self.flip_bottom;
-                    }
-                    if !show_solver_overlay {
-                        let btn = ui
-                            .selectable_label(self.measure_mode, "Ruler")
-                            .on_hover_text("Click two points on the 2D board to measure distance");
-                        if btn.clicked() {
-                            self.measure_mode = !self.measure_mode;
-                            if self.measure_mode {
-                                self.crop_mode = false;
-                            } else {
-                                self.measure_start = None;
-                                self.measure_end = None;
-                            }
+                if ui.button("Fit").clicked() {
+                    self.needs_fit = true;
+                }
+                if ui
+                    .button(if self.flip_bottom { "Top" } else { "Flip" })
+                    .on_hover_text("Flip board between Top and Bottom view")
+                    .clicked()
+                {
+                    self.flip_bottom = !self.flip_bottom;
+                }
+                if !show_solver_overlay {
+                    let btn = ui
+                        .selectable_label(self.measure_mode, "Ruler")
+                        .on_hover_text("Click two points on the 2D board to measure distance");
+                    if btn.clicked() {
+                        self.measure_mode = !self.measure_mode;
+                        if self.measure_mode {
+                            self.crop_mode = false;
+                        } else {
+                            self.measure_start = None;
+                            self.measure_end = None;
                         }
-                        let crop_btn = ui
-                            .selectable_label(self.crop_mode, "Crop 3D")
-                            .on_hover_text(
-                                "Drag a rectangle on the 2D board to crop a subsection for 3D FDTD",
-                            );
-                        if crop_btn.clicked() {
-                            self.crop_mode = !self.crop_mode;
-                            if self.crop_mode {
-                                self.measure_mode = false;
-                            }
-                        }
+                    }
+                    let crop_btn = ui
+                        .selectable_label(self.crop_mode, "Crop 3D")
+                        .on_hover_text(
+                            "Drag a rectangle on the 2D board to crop a subsection for 3D FDTD",
+                        );
+                    if crop_btn.clicked() {
+                        self.crop_mode = !self.crop_mode;
                         if self.crop_mode {
-                            if let Some(net) = self.highlighted_net.clone()
-                                && ui
-                                    .small_button("Net")
-                                    .on_hover_text(format!("Crop tightly around net '{net}'"))
-                                    .clicked()
-                                && let Ok(path) = extract_trace_path(&self.board, &net, None, None)
-                                && let Ok(c) = BoardCrop3d::around_path(&path, 1.5e-3)
-                            {
-                                self.crop_rect_m = Some((
-                                    [c.x_range_m.0, c.y_range_m.0],
-                                    [c.x_range_m.1, c.y_range_m.1],
-                                ));
-                            }
-                            if ui
-                                .small_button("Full")
-                                .on_hover_text("Set crop box to full board bounds")
-                                .clicked()
-                            {
-                                self.crop_rect_m = self.board.bounds_m();
-                            }
-                            if self.crop_rect_m.is_some()
-                                && ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new("Send to 3D FDTD →")
-                                                .color(Color32::WHITE)
-                                                .strong(),
-                                        )
-                                        .fill(Color32::from_rgb(35, 115, 215)),
-                                    )
-                                    .on_hover_text(
-                                        "Lower this crop window into a 3D FDTD scene and open the 3D FDTD tab",
-                                    )
-                                    .clicked()
-                            {
-                                self.pending_send_to_fdtd = true;
-                            }
+                            self.measure_mode = false;
                         }
                     }
-                    if show_solver_overlay
-                        && let Some(res) = &self.results
-                        && let Some(s) = res.samples.get(self.selected_slice_idx)
-                    {
-                        if ui.small_button("Inspect 2D Slice →").clicked() {
-                            self.sub_tab = PageSubTab::Slice2d;
+                    if self.crop_mode {
+                        if let Some(net) = self.highlighted_net.clone()
+                            && ui
+                                .button("Net")
+                                .on_hover_text(format!("Crop tightly around net '{net}'"))
+                                .clicked()
+                            && let Ok(path) = extract_trace_path(&self.board, &net, None, None)
+                            && let Ok(c) = BoardCrop3d::around_path(&path, 1.5e-3)
+                        {
+                            self.crop_rect_m = Some((
+                                [c.x_range_m.0, c.y_range_m.0],
+                                [c.x_range_m.1, c.y_range_m.1],
+                            ));
                         }
-                        ui.weak(format!(
-                            "Slice #{}: s={:.2} mm, Z={:.1} Ω",
-                            self.selected_slice_idx + 1,
-                            s.distance_m * 1e3,
-                            s.primary_z_ohms()
-                        ));
+                        if ui
+                            .button("Full")
+                            .on_hover_text("Set crop box to full board bounds")
+                            .clicked()
+                        {
+                            self.crop_rect_m = self.board.bounds_m();
+                        }
+                        if self.crop_rect_m.is_some()
+                            && ui
+                                .add(
+                                    ui::filled_button("Send to 3D FDTD"),
+                                )
+                                .on_hover_text(
+                                    "Lower this crop window into a 3D FDTD scene and open the 3D FDTD tab",
+                                )
+                                .clicked()
+                        {
+                            self.pending_send_to_fdtd = true;
+                        }
                     }
                 }
-            });
+                if show_solver_overlay
+                    && let Some(res) = &self.results
+                    && let Some(s) = res.samples.get(self.selected_slice_idx)
+                {
+                    if ui.button("Inspect 2D Slice →").clicked() {
+                        self.sub_tab = PageSubTab::Slice2d;
+                    }
+                    ui.weak(format!(
+                        "Slice #{}: s={:.2} mm, Z={:.1} Ω",
+                        self.selected_slice_idx + 1,
+                        s.distance_m * 1e3,
+                        s.primary_z_ohms()
+                    ));
+                }
+            }
         });
+        let size = ui.available_size().max(Vec2::new(200.0, 160.0));
 
         if !show_solver_overlay && self.view_mode == ViewMode::View3d {
             let opts = Mesh3dOptions {
@@ -1946,7 +1832,7 @@ impl PcbImportPage {
             };
             let frame = self.preview3d.ui(
                 ui,
-                Vec2::new(size.x.max(200.0), (size.y - 24.0).max(160.0)),
+                size,
                 &self.board,
                 &self.poly_cache,
                 &opts,
@@ -2012,7 +1898,7 @@ impl PcbImportPage {
         }
 
         let (rect, resp) = ui.allocate_exact_size(
-            Vec2::new(size.x.max(200.0), (size.y - 24.0).max(160.0)),
+            size,
             Sense::click_and_drag(),
         );
         if self.needs_fit {
@@ -2582,37 +2468,39 @@ impl PcbImportPage {
         self.view_scale = sx.min(sy).clamp(500.0, 2_000_000.0);
     }
 
-    fn plots_and_summary_ui(&mut self, ui: &mut egui::Ui, size: Vec2) {
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.plot_tab, PlotTab::Impedance, "Impedance & TDR");
-            ui.selectable_value(&mut self.plot_tab, PlotTab::SParams, "S-Parameters");
-            if let Some(res) = &self.results {
-                ui.separator();
-                let zs: Vec<f64> = res.samples.iter().map(|s| s.primary_z_ohms()).collect();
-                let z_min = zs.iter().copied().fold(f64::INFINITY, f64::min);
-                let z_max = zs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                ui.weak(format!(
-                    "2D Z: {:.1}..{:.1} Ω  |  Vias: {}",
-                    z_min,
-                    z_max,
-                    res.via_jumps.len()
-                ));
-            }
-        });
+    fn plots_and_summary_ui(&mut self, ui: &mut egui::Ui) {
+        ui::page_tabs_sides(
+            ui,
+            |ui| {
+                for (tab, title) in
+                    [(PlotTab::Impedance, "Impedance & TDR"), (PlotTab::SParams, "S-Parameters")]
+                {
+                    if ui::tab(ui, self.plot_tab == tab, title).clicked() {
+                        self.plot_tab = tab;
+                    }
+                }
+            },
+            |ui| {
+                if let Some(res) = &self.results {
+                    let zs: Vec<f64> = res.samples.iter().map(|s| s.primary_z_ohms()).collect();
+                    let z_min = zs.iter().copied().fold(f64::INFINITY, f64::min);
+                    let z_max = zs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    ui.weak(format!(
+                        "2D Z: {z_min:.1}..{z_max:.1} Ω  |  Vias: {}",
+                        res.via_jumps.len()
+                    ));
+                }
+            },
+        );
 
         let Some(res) = &self.results else {
-            ui.allocate_ui_with_layout(
-                Vec2::new(size.x, (size.y - 24.0).max(100.0)),
-                egui::Layout::centered_and_justified(egui::Direction::TopDown),
-                |ui| {
-                    ui.weak("Click Calculate to profile trace impedance & via jumps.");
-                },
-            );
+            ui.centered_and_justified(|ui| {
+                ui.weak("Click Calculate to profile trace impedance & via jumps.");
+            });
             return;
         };
 
-        let plot_h = (size.y - 28.0).max(120.0);
-        match self.plot_tab {
+        ui::padded(ui, |ui| match self.plot_tab {
             PlotTab::Impedance => {
                 let slice_pts: Vec<[f64; 2]> = res
                     .samples
@@ -2624,7 +2512,6 @@ impl PcbImportPage {
                 let max_d = res.total_length_m * 1e3;
 
                 Plot::new("pcb_import_impedance_plot")
-                    .height(plot_h)
                     .legend(Legend::default())
                     .x_axis_label("Distance along trace (mm)")
                     .y_axis_label("Impedance (Ω)")
@@ -2663,7 +2550,6 @@ impl PcbImportPage {
                     .map(|(&f, &s)| [f * 1e-9, 20.0 * s.norm().max(1e-6).log10()])
                     .collect();
                 Plot::new("pcb_import_sparams_plot")
-                    .height(plot_h)
                     .legend(Legend::default())
                     .x_axis_label("Frequency (GHz)")
                     .y_axis_label("Magnitude (dB)")
@@ -2672,7 +2558,7 @@ impl PcbImportPage {
                         p.line(Line::new("|S21|", PlotPoints::from(s21_db)));
                     });
             }
-        }
+        });
     }
 
     fn slice_inspector_ui(&mut self, ui: &mut egui::Ui) {
@@ -2684,29 +2570,30 @@ impl PcbImportPage {
             return;
         }
         self.selected_slice_idx = self.selected_slice_idx.min(n_slices - 1);
-        ui.horizontal(|ui| {
-            ui.weak("Slice:");
-            let mut one_based = self.selected_slice_idx + 1;
-            if ui
-                .add(egui::Slider::new(&mut one_based, 1..=n_slices))
-                .changed()
-            {
-                self.selected_slice_idx = one_based - 1;
-                self.inspected_slice = None;
-            }
-            if let Some(res) = &self.results
-                && let Some(s) = res.samples.get(self.selected_slice_idx)
-            {
-                ui.label(format!(
-                    "s = {:.2} mm  |  row {}  |  Z = {:.2} Ω  |  ε_eff = {:.2}",
-                    s.distance_m * 1e3,
-                    s.layer,
-                    s.primary_z_ohms(),
-                    s.eps_eff
-                ));
-            }
+        egui::Panel::top("pcb_import:slice_bar").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.weak("Slice:");
+                let mut one_based = self.selected_slice_idx + 1;
+                if ui
+                    .add(ui::slider(&mut one_based, 1..=n_slices))
+                    .changed()
+                {
+                    self.selected_slice_idx = one_based - 1;
+                    self.inspected_slice = None;
+                }
+                if let Some(res) = &self.results
+                    && let Some(s) = res.samples.get(self.selected_slice_idx)
+                {
+                    ui.label(format!(
+                        "s = {:.2} mm  |  row {}  |  Z = {:.2} Ω  |  ε_eff = {:.2}",
+                        s.distance_m * 1e3,
+                        s.layer,
+                        s.primary_z_ohms(),
+                        s.eps_eff
+                    ));
+                }
+            });
         });
-        ui.add_space(4.0);
         self.ensure_inspected_slice();
         let data = self.inspected_slice.as_ref().map(|(_, insp)| Workbench2dData {
             scene: Some(&insp.scene),

@@ -5,8 +5,11 @@ use egui::{Color32, CornerRadius, Frame, Margin, Sense, Stroke, Theme, Ui, Vec2,
 
 use crate::app::GALLERY_SHORTCUT;
 
-use super::chrome::{card, chip, section_header, tab, tab_bar, tone_chip, toolbar_group};
+use super::chrome::{chip, page_tabs, section_header, tab, tone_chip, toolbar_group};
 use super::material::{checkbox, filled_button, icon_button, tone_button};
+use super::panels::{
+    Split, foldable_panel, main_area, padded, panel, panel_body, panel_stack, title_bar,
+};
 use super::theme::{
     self, Palette, Tone, ViewportPalette, icon_text, icons, progress_bar, slider, tone_label,
 };
@@ -118,24 +121,23 @@ impl StyleGallery {
             .fill(pal.panel)
             .stroke(Stroke::new(1.0, pal.border))
             .corner_radius(8)
-            .inner_margin(Margin::same(12))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.heading(match theme {
+                padded(ui, |ui| ui.heading(match theme {
                     Theme::Dark => "Dark",
                     Theme::Light => "Light",
-                });
-                ui.add_space(6.0);
-                palette_card(ui, pal);
-                colours_card(ui);
-                text_card(ui);
-                self.controls_card(ui);
-                self.chrome_card(ui);
+                }));
+                palette_panel(ui, pal);
+                colours_panel(ui);
+                text_panel(ui);
+                self.controls_panel(ui);
+                self.chrome_panel(ui);
+                layout_panel(ui);
             });
     }
 
-    fn controls_card(&mut self, ui: &mut Ui) {
-        card(ui, Some("Controls"), |ui| {
+    fn controls_panel(&mut self, ui: &mut Ui) {
+        panel(ui, "Controls", |ui| {
             ui.horizontal_wrapped(|ui| {
                 let _ = ui.add(filled_button(icon_text(icons::ICON_PLAY_ARROW, "Main")));
                 let _ = ui.button(icon_text(icons::ICON_SKIP_NEXT, "Button"));
@@ -180,19 +182,13 @@ impl StyleGallery {
                     .labelled_by(label.id);
             });
             ui.add(progress_bar(self.slider).text("Step 400 / 1000"));
-            egui::CollapsingHeader::new("Collapsing header")
-                .id_salt("gallery:collapsing")
-                .default_open(true)
-                .show(ui, |ui| {
-                    ui.label("Contents");
-                });
             ui.hyperlink_to("Hyperlink", "https://github.com/emilk/egui");
         });
     }
 
-    fn chrome_card(&mut self, ui: &mut Ui) {
-        card(ui, Some("Chrome"), |ui| {
-            tab_bar(ui, |ui| {
+    fn chrome_panel(&mut self, ui: &mut Ui) {
+        panel(ui, "Chrome", |ui| {
+            page_tabs(ui, |ui| {
                 for (idx, title) in ["Setup", "Metrics", "Plots"].into_iter().enumerate() {
                     if tab(ui, self.tab == idx, title).clicked() {
                         self.tab = idx;
@@ -223,10 +219,40 @@ impl StyleGallery {
     }
 }
 
+/// A small page: panels beside and below each other.
+fn layout_panel(ui: &mut Ui) {
+    panel(ui, "Splits and Panels", |ui| {
+        let size = vec2(ui.available_width(), 230.0);
+        ui.allocate_ui(size, |ui| {
+            ui.set_min_size(size);
+            Split::left("gallery:left").default_size(200.0).min_size(120.0).show(ui, |ui| {
+                panel_stack(ui, "gallery:panels", |ui| {
+                    panel(ui, "Panel", |ui| {
+                        ui.strong("Group");
+                        ui.label("Drag its edge to resize.");
+                        ui.separator();
+                        ui.label("Split within a group");
+                    });
+                    foldable_panel(ui, "gallery:fold", "Foldable panel", false, |ui| {
+                        ui.label("Contents");
+                    });
+                });
+            });
+            let bottom = Split::bottom("gallery:bottom").default_size(90.0).min_size(60.0);
+            bottom.leave(60.0).show(ui, |ui| panel(ui, "Bottom", |ui| ui.label("Such as a table")));
+            main_area(ui, |ui| {
+                title_bar(ui, "Main area", |ui| tone_chip(ui, Tone::Pass, "Solved"));
+                panel_body(ui, |ui| ui.label("Such as a plot"));
+            });
+        });
+    });
+}
+
 /// Every [`Palette`] role as a named swatch.
-fn palette_card(ui: &mut Ui, pal: &Palette) {
+fn palette_panel(ui: &mut Ui, pal: &Palette) {
     let roles = [
         ("panel", pal.panel),
+        ("title_bar", pal.title_bar),
         ("window", pal.window),
         ("well", pal.well),
         ("stripe", pal.stripe),
@@ -248,7 +274,7 @@ fn palette_card(ui: &mut Ui, pal: &Palette) {
         ("plot_grid", pal.plot_grid),
         ("plot_axis", pal.plot_axis),
     ];
-    card(ui, Some("Palette"), |ui| {
+    panel(ui, "Palette", |ui| {
         egui::Grid::new("gallery:palette")
             .num_columns(4)
             .spacing(vec2(10.0, 4.0))
@@ -265,10 +291,10 @@ fn palette_card(ui: &mut Ui, pal: &Palette) {
 }
 
 /// Tones, the plot series and the fixed viewport colours.
-fn colours_card(ui: &mut Ui) {
+fn colours_panel(ui: &mut Ui) {
     let dark = ui.visuals().dark_mode;
     let border = Palette::of(dark).border_strong;
-    card(ui, Some("Tones, series and viewport"), |ui| {
+    panel(ui, "Tones, series and viewport", |ui| {
         ui.horizontal_wrapped(|ui| {
             for (tone, word) in [
                 (Tone::Pass, "PASS"),
@@ -338,8 +364,8 @@ fn colours_card(ui: &mut Ui) {
 }
 
 /// Each text style, the text colours and an inline icon.
-fn text_card(ui: &mut Ui) {
-    card(ui, Some("Text"), |ui| {
+fn text_panel(ui: &mut Ui) {
+    panel(ui, "Text", |ui| {
         ui.heading("Heading");
         ui.label("Body text in Inter, 13 px.");
         ui.strong("Strong text");

@@ -5,7 +5,7 @@ use egui::RichText;
 use pcb_stackup::{CopperContent, LengthUnit};
 use visualiser_ui::ui;
 
-use super::cards::watch_edit;
+use super::panels::watch_edit;
 use crate::{
     Backdrill, BoardSide, FenceMeshing, FencePitch, RingAngles, StitchingFence,
     ViaConfig, ViaShape, ViaSpan, preview3d::Editing,

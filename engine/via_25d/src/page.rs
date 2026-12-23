@@ -1,5 +1,5 @@
 //! Interactive 2.5D Via Designer page (`Via25dPage`), sharing `via_design`'s 3D pre-visualiser,
-//! presets, and calculator cards while offering:
+//! presets, and calculator panels while offering:
 //! - Fast multi-slice 2D electrostatic + ABCD cascade solving (~50–150 ms)
 //! - Fast Joint TDR Optimiser (~1–2 s)
 //! - 1D Parametric Search
@@ -7,11 +7,10 @@
 //! - Multi-slice 2D `Workbench` field inspector (Side R–Z, Core Top X–Y, Antipad Top X–Y)
 //! - One-click **"Open in Via 3D"** handoff
 
-use egui_extras::{Size, StripBuilder};
 use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints};
 use electrostatic_2d::RunningSolve2d;
 use electrostatic_2d_ui::{
-    CpuScope, Mesher2dFields, ProfileSession, Viewport2d, Workbench2dData, mesher_2d_card,
+    CpuScope, Mesher2dFields, ProfileSession, Viewport2d, Workbench2dData, mesher_2d_panel,
     profile_session, record_worker_profile, sub_tab_bar,
 };
 use pcb_stackup::{LengthUnit, ui::compact_stackup_list_ui};
@@ -21,13 +20,13 @@ use via_design::{
     preview3d::{self, Editing, Via3dPreview},
     s11_limit_ghz,
     ui::{
-        cards, readout_rows_ui,
-        tdr_view::{TdrCompare, TdrLine, TdrView, TdrViewState, mini_tdr_plot_ui, tdr_view_ui},
+        panels, readout_rows_ui,
+        tdr_view::{TdrCompare, TdrLine, TdrView, TdrViewState, TDR_PREVIEW_MIN_HEIGHT, tdr_preview_panel, tdr_view_ui},
     },
 };
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
-    ui::{self, CalculateAction, PresetPicker, StyleGallery, Tone, icon_text, icons, theme},
+    ui::{self, CalculateAction, PresetPicker, Tone, ViewBar, ViewTab, icon_text, icons, theme},
 };
 
 use crate::{
@@ -423,51 +422,20 @@ impl Via25dPage {
     pub fn ui(&mut self, ui: &mut egui::Ui, _render_state: Option<&egui_wgpu::RenderState>) {
         self.poll(ui.ctx());
         let is_running = self.is_running();
-        let showing_profiler = self.profiler.showing();
 
-        // Top view bar matching Workbench2dUi / VisualiserUi
-        let frame =
-            egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(8, 0));
-        egui::Panel::top("via_25d_view_bar")
-            .frame(frame)
-            .show(ui, |ui| {
-                egui::Sides::new().shrink_left().show(
-                    ui,
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        let on_page = !showing_profiler && self.view == TopView::Designer;
-                        if ui::tab(ui, on_page, icon_text(icons::ICON_LAYERS, "Via 2.5D"))
-                            .clicked()
-                        {
-                            self.view = TopView::Designer;
-                            self.profiler.show(false);
-                        }
-                        let on_wb = !showing_profiler && self.view == TopView::Workbench;
-                        if ui::tab(ui, on_wb, icon_text(icons::ICON_LAYERS, "Workbench")).clicked()
-                        {
-                            self.view = TopView::Workbench;
-                            self.profiler.show(false);
-                        }
-                        if ui::tab(
-                            ui,
-                            showing_profiler,
-                            icon_text(icons::ICON_SPEED, "Profiler"),
-                        )
-                        .clicked()
-                        {
-                            self.profiler.show(true);
-                        }
-                        if is_running {
-                            ui.add_space(10.0);
-                            ui.spinner();
-                            ui.label("Solving 2.5D via...");
-                        }
-                    },
-                    |ui| {
-                        StyleGallery::button(ui);
-                    },
-                );
+        let tabs = [
+            ViewTab::new(TopView::Designer, icons::ICON_LAYERS, "Via 2.5D"),
+            ViewTab::workbench(TopView::Workbench),
+        ];
+        let picked = ViewBar::new("via_25d_view_bar", &tabs)
+            .show(ui, self.view, &self.profiler, |ui| {
+                if is_running {
+                    ui.add_space(10.0);
+                    ui.spinner();
+                    ui.label("Solving 2.5D via...");
+                }
             });
+        self.view = picked.unwrap_or(self.view);
 
         if self.profiler.showing() {
             egui::CentralPanel::default().show(ui, |ui| {
@@ -488,7 +456,7 @@ impl Via25dPage {
             Some(opt) if !opt.points().is_empty() => format!("Optimiser ({})", opt.points().len()),
             _ => "Optimiser".to_owned(),
         };
-        egui::CentralPanel::default().show(ui, |ui| {
+        ui::main_area(ui, |ui| {
             sub_tab_bar(
                 ui,
                 &mut self.sub_tab,
@@ -516,109 +484,81 @@ impl Via25dPage {
         let was_editing = self.editing.take();
         self.preview3d.set_editing(was_editing);
 
-        StripBuilder::new(ui)
-            .size(Size::relative(0.35).at_least(220.0))
-            .size(Size::relative(0.37).at_least(240.0))
-            .size(Size::remainder().at_least(200.0))
-            .clip(true)
-            .horizontal(|mut strip| {
-                strip.cell(|ui| self.stackup_card_ui(ui));
-                strip.cell(|ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("via_25d:params_scroll")
-                        .show(ui, |ui| {
-                            let searched = self.search.searched_param();
-                            let can_search = !self.is_running();
-                            let p_resp = cards::parameters_card_ui(
-                                ui,
-                                &mut self.draft_config.via,
-                                &mut self.unit,
-                                searched,
-                                can_search,
-                                &mut self.editing,
+        ui::Split::designer_left("via_25d:stackup").show(ui, |ui| {
+            let height = ui.available_height();
+            ui::panel_stack(ui, "via_25d:stackup_scroll", |ui| self.stackup_ui(ui, height));
+        });
+        ui::Split::designer_right("via_25d:impedance").show(ui, |ui| self.impedance_ui(ui, &ctx));
+        ui::main_area(ui, |ui| {
+            ui::panel_stack(ui, "via_25d:params_scroll", |ui| {
+                let searched = self.search.searched_param();
+                let can_search = !self.is_running();
+                let p_resp = panels::parameters_ui(
+                    ui,
+                    &mut self.draft_config.via,
+                    &mut self.unit,
+                    searched,
+                    can_search,
+                    &mut self.editing,
+                );
+                let v_resp = panels::via_ui(
+                    ui,
+                    &mut self.draft_config.via,
+                    self.unit,
+                    searched,
+                    can_search,
+                    &mut self.editing,
+                );
+                if p_resp.changed || v_resp.changed {
+                    self.search.sync_with_config(&self.draft_config);
+                }
+                pending_search_param = p_resp.search_param.or(v_resp.search_param);
+
+                ui::foldable_panel(ui, "via_25d:solver", "2.5D Solver & Mesh", false, |ui| {
+                    let mut f_ghz = self.draft_config.via.f_max_hz * 1e-9;
+                    ui::setting_row(
+                        ui,
+                        "Max frequency",
+                        "Upper frequency of the S-parameter sweep and Gaussian TDR pulse",
+                        |ui| {
+                            let r = ui.add(
+                                egui::DragValue::new(&mut f_ghz)
+                                    .speed(0.5)
+                                    .range(5.0..=100.0)
+                                    .suffix(" GHz"),
                             );
-                            let v_resp = cards::via_card_ui(
-                                ui,
-                                &mut self.draft_config.via,
-                                self.unit,
-                                searched,
-                                can_search,
-                                &mut self.editing,
-                            );
-                            if p_resp.changed || v_resp.changed {
-                                self.search.sync_with_config(&self.draft_config);
+                            if r.changed() {
+                                self.draft_config.via.f_max_hz = f_ghz * 1e9;
                             }
-                            pending_search_param = p_resp.search_param.or(v_resp.search_param);
-
-                            // f_max + 2D mesher card
-                            ui::foldable_card(ui, "via_25d:solver", "2.5D Solver & Mesh", false, |ui| {
-                                let mut f_ghz = self.draft_config.via.f_max_hz * 1e-9;
-                                ui::setting_row(
-                                    ui,
-                                    "Max frequency",
-                                    "Upper frequency of the S-parameter sweep and Gaussian TDR pulse",
-                                    |ui| {
-                                        let r = ui.add(
-                                            egui::DragValue::new(&mut f_ghz)
-                                                .speed(0.5)
-                                                .range(5.0..=100.0)
-                                                .suffix(" GHz"),
-                                        );
-                                        if r.changed() {
-                                            self.draft_config.via.f_max_hz = f_ghz * 1e9;
-                                        }
-                                        r
-                                    },
-                                );
-                            });
-
-                            let mut solved =
-                                self.results.is_some().then(|| self.active_config.clone());
-                            mesher_2d_card(
-                                ui,
-                                "via_25d:mesher",
-                                self.unit,
-                                mesher_fields(&mut self.draft_config),
-                                solved.as_mut().map(mesher_fields),
-                            );
-                        });
+                            r
+                        },
+                    );
                 });
-                strip.cell(|ui| self.impedance_card_ui(ui, &ctx));
+
+                let mut solved =
+                    self.results.is_some().then(|| self.active_config.clone());
+                mesher_2d_panel(
+                    ui,
+                    "via_25d:mesher",
+                    self.unit,
+                    mesher_fields(&mut self.draft_config),
+                    solved.as_mut().map(mesher_fields),
+                );
             });
+        });
 
         if let Some(param) = pending_search_param {
             self.trigger_param_search(Some(param), &ctx);
         }
     }
 
-    fn stackup_card_ui(&mut self, ui: &mut egui::Ui) {
-        ui::card(ui, None, |ui| {
-            egui::Sides::new().show(
-                ui,
-                |ui| {
-                    ui::section_header(ui, "Stackup");
-                },
-                |ui| {
-                    let eye = if self.show_numeric_dimensions {
-                        icons::ICON_VISIBILITY
-                    } else {
-                        icons::ICON_VISIBILITY_OFF
-                    };
-                    if ui
-                        .add(ui::icon_button(eye))
-                        .on_hover_text(if self.show_numeric_dimensions {
-                            "Showing numeric values (click for symbolic labels)"
-                        } else {
-                            "Showing symbolic labels (click for numeric values)"
-                        })
-                        .clicked()
-                    {
-                        self.show_numeric_dimensions = !self.show_numeric_dimensions;
-                    }
-                },
-            );
-            ui.add_space(4.0);
-
+    /// The preset, layers and preview, in a column of `height`.
+    fn stackup_ui(&mut self, ui: &mut egui::Ui, height: f32) {
+        let top = ui.cursor().top();
+        ui::title_bar(ui, "Stackup", |ui| {
+            ui::numbers_button(ui, &mut self.show_numeric_dimensions);
+        });
+        ui::panel_body(ui, |ui| {
             // Reuse Via 3D's exact 3D preset picker with rendered thumbnails!
             let presets = ViaConfig::presets();
             let res = self.draft_config.via.resolution_m;
@@ -657,25 +597,22 @@ impl Via25dPage {
             }
 
             ui.add_space(6.0);
-            egui::ScrollArea::vertical()
-                .id_salt("via_25d:layers_scroll")
-                .max_height(185.0)
-                .show(ui, |ui| {
-                    let resp = compact_stackup_list_ui(
-                        ui,
-                        &mut self.draft_config.via.stackup,
-                        &mut self.selected_layer,
-                        None,
-                    );
-                    if resp.changed {
-                        self.draft_config.via.fit_layers_to_stackup();
-                        self.search.sync_with_config(&self.draft_config);
-                    }
-                });
+            let resp = compact_stackup_list_ui(
+                ui,
+                &mut self.draft_config.via.stackup,
+                &mut self.selected_layer,
+                None,
+            );
+            if resp.changed {
+                self.draft_config.via.fit_layers_to_stackup();
+                self.search.sync_with_config(&self.draft_config);
+            }
 
             ui.add_space(6.0);
             self.preview3d.settings.numeric = self.show_numeric_dimensions;
-            let size = egui::vec2(ui.available_width().max(180.0), ui.available_height().max(220.0));
+            // The rest of the column, less the padding below it
+            let rest = height - (ui.cursor().top() - top) - f32::from(theme::PANEL_PADDING);
+            let size = egui::vec2(ui.available_width().max(180.0), rest.max(280.0));
             let (_, dragged) = self
                 .preview3d
                 .edit(ui, &mut self.draft_config.via, size, self.unit);
@@ -685,7 +622,23 @@ impl Via25dPage {
         });
     }
 
-    fn impedance_card_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn impedance_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let preview_tdr = self.results.as_ref().map(|r| r.tdr.clone());
+        let rest = if preview_tdr.is_some() { TDR_PREVIEW_MIN_HEIGHT } else { 0.0 };
+        ui::panels_above(ui, rest, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("via_25d:impedance_scroll")
+                .auto_shrink([false, true])
+                .show(ui, |ui| self.impedance_results_ui(ui, ctx));
+        });
+        if let Some(tdr) = preview_tdr
+            && tdr_preview_panel(ui, "via_25d:preview", &tdr, self.draft_config.via.port_ohms)
+        {
+            self.sub_tab = PageSubTab::Measurements;
+        }
+    }
+
+    fn impedance_results_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let validation = self.draft_config.validate();
         let running = self.is_running();
         let is_searching = self.search.is_running();
@@ -696,30 +649,23 @@ impl Via25dPage {
         let is_fresh = self.results.is_some() && self.draft_config == self.active_config;
         let outdated = !is_fresh && !running && self.results.is_some();
 
-        ui::card(ui, None, |ui| {
-            egui::Sides::new().show(
-                ui,
-                |ui| {
-                    ui::section_header(ui, "Impedance");
-                },
-                |ui| {
-                    let badge = if is_optimising {
-                        "Optimising (2.5D)"
-                    } else if is_searching {
-                        "Searching (2.5D)"
-                    } else if running {
-                        "Solving..."
-                    } else if is_fresh {
-                        "Simulated (2.5D)"
-                    } else if outdated {
-                        "Design changed"
-                    } else {
-                        "Not simulated"
-                    };
-                    ui::chip(ui, badge);
-                },
-            );
-            ui.add_space(6.0);
+        ui::title_bar(ui, "Impedance", |ui| {
+            let badge = if is_optimising {
+                "Optimising (2.5D)"
+            } else if is_searching {
+                "Searching (2.5D)"
+            } else if running {
+                "Solving..."
+            } else if is_fresh {
+                "Simulated (2.5D)"
+            } else if outdated {
+                "Design changed"
+            } else {
+                "Not simulated"
+            };
+            ui::chip(ui, badge);
+        });
+        ui::panel_body(ui, |ui| {
 
             let is_diff = self.draft_config.via.is_differential();
             let mut target = self.draft_config.via.port_ohms;
@@ -737,9 +683,7 @@ impl Via25dPage {
                 r
             });
 
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(4.0);
+            ui.add_space(12.0);
 
             let fresh = self
                 .results
@@ -779,7 +723,7 @@ impl Via25dPage {
                     fmt_db2(fresh.and_then(|r| r.sparams.worst_s21_db_below(lim))),
                 ),
             ];
-            ui::section_header(ui, "2.5D simulation");
+            ui.strong("2.5D simulation");
             ui.add_space(2.0);
             readout_rows_ui(ui, &sim_rows, false);
             if outdated {
@@ -790,10 +734,8 @@ impl Via25dPage {
             }
 
             // Live 2D estimates
-            ui.add_space(4.0);
-            ui.separator();
-            ui.add_space(4.0);
-            ui::section_header(ui, "Quick estimates (not simulated)").on_hover_text(
+            ui.add_space(12.0);
+            ui.strong("Quick estimates (not simulated)").on_hover_text(
                 "Core barrel: infinite-length 2D BEM solve of the barrel and return vias. \
                  Feed: 2D cross-section or formula. Neither includes pads, antipads, or stubs.",
             );
@@ -879,25 +821,6 @@ impl Via25dPage {
                     self.sub_tab = PageSubTab::Optimiser;
                 }
             });
-
-            if let Some(tdr) = self.results.as_ref().map(|r| &r.tdr).cloned() {
-                ui.add_space(6.0);
-                ui.separator();
-                ui.add_space(4.0);
-                egui::Sides::new().show(
-                    ui,
-                    |ui| {
-                        ui::section_header(ui, "TDR preview");
-                    },
-                    |ui| {
-                        if ui.small_button("Full plots →").clicked() {
-                            self.sub_tab = PageSubTab::Measurements;
-                        }
-                    },
-                );
-                ui.add_space(2.0);
-                mini_tdr_plot_ui(ui, "via_25d:card", &tdr, self.draft_config.via.port_ohms, 175.0);
-            }
         });
     }
 
@@ -905,114 +828,104 @@ impl Via25dPage {
         self.sync_opt_params();
         let ctx = ui.ctx().clone();
         let running = self.is_running();
-        StripBuilder::new(ui)
-            .size(Size::exact(310.0))
-            .size(Size::remainder().at_least(320.0))
-            .clip(true)
-            .horizontal(|mut strip| {
-                strip.cell(|ui| {
-                    ui::card(ui, Some("Fast Joint TDR Optimiser"), |ui| {
-                        ui.label("Parameters to tune:");
-                        ui.add_space(4.0);
-                        for (param, on) in &mut self.opt_enabled_params {
-                            ui::checkbox(ui, on, param.label(&self.draft_config.via));
-                        }
-                        ui.add_space(6.0);
-                        ui::setting_row(ui, "Max runs", "Maximum 2.5D evaluations", |ui| {
-                            ui.add(egui::DragValue::new(&mut self.opt_max_runs).range(2..=30))
-                        });
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            if running {
-                                if ui.button("Stop").clicked()
-                                    && let Some(opt) = &mut self.opt_runner
-                                {
-                                    opt.stop();
-                                    self.runner = None;
-                                }
-                            } else if ui.button("Start Optimiser").clicked() {
-                                self.start_optimiser(&ctx);
-                            }
-                            if let Some(best) = self
-                                .opt_runner
-                                .as_ref()
-                                .and_then(Via25dOptimiser::best)
-                                .cloned()
-                                && !running
-                                && ui.button("Apply Best").clicked()
+        ui::Split::left("via_25d:optimiser").min_size(260.0).leave(600.0).show(ui, |ui| {
+            ui::panel_stack(ui, "via_25d:optimiser_scroll", |ui| {
+                ui::panel(ui, "What to Tune", |ui| {
+                    ui.label("Parameters to tune:");
+                    ui.add_space(4.0);
+                    for (param, on) in &mut self.opt_enabled_params {
+                        ui::checkbox(ui, on, param.label(&self.draft_config.via));
+                    }
+                    ui.add_space(6.0);
+                    ui::setting_row(ui, "Max runs", "Maximum 2.5D evaluations", |ui| {
+                        ui.add(egui::DragValue::new(&mut self.opt_max_runs).range(2..=30))
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if running {
+                            if ui.button("Stop").clicked()
+                                && let Some(opt) = &mut self.opt_runner
                             {
-                                self.draft_config = best.config.clone();
-                                self.active_config = best.config;
-                                self.results = Some(best.results);
+                                opt.stop();
+                                self.runner = None;
                             }
-                        });
-
-                        if let Some(opt) = &self.opt_runner {
-                            ui.add_space(8.0);
-                            ui.separator();
-                            let status = match opt.status() {
-                                Via25dOptimiseStatus::Running => "Running...",
-                                Via25dOptimiseStatus::Converged => "Converged",
-                                Via25dOptimiseStatus::RunLimit => "Run limit reached",
-                                Via25dOptimiseStatus::Stopped => "Stopped",
-                                Via25dOptimiseStatus::Failed(e) => e.as_str(),
-                            };
-                            ui.strong(format!("Status: {status}"));
-                            ui.add_space(4.0);
-                            egui::ScrollArea::vertical()
-                                .id_salt("via_25d:opt_runs")
-                                .show(ui, |ui| {
-                                    for (i, pt) in opt.points().iter().enumerate() {
-                                        let is_best = opt.best_index() == Some(i);
-                                        let tag = if is_best { " ★" } else { "" };
-                                        ui.label(format!(
-                                            "{}. {} — RMS {:.2} Ω (S11 {}){tag}",
-                                            i + 1,
-                                            pt.stage.label(),
-                                            pt.metrics.score_ohms,
-                                            pt.metrics
-                                                .worst_s11_db
-                                                .map_or_else(|| "—".to_owned(), |d| format!("{d:.1} dB")),
-                                        ));
-                                    }
-                                });
+                        } else if ui.button("Start Optimiser").clicked() {
+                            self.start_optimiser(&ctx);
+                        }
+                        if let Some(best) = self
+                            .opt_runner
+                            .as_ref()
+                            .and_then(Via25dOptimiser::best)
+                            .cloned()
+                            && !running
+                            && ui.button("Apply Best").clicked()
+                        {
+                            self.draft_config = best.config.clone();
+                            self.active_config = best.config;
+                            self.results = Some(best.results);
                         }
                     });
                 });
-                strip.cell(|ui| {
-                    let dark = ui.visuals().dark_mode;
-                    let view = self.opt_runner.as_ref().and_then(|opt| {
-                        let first = opt.points().first()?;
-                        let best = opt.best()?;
-                        let mut lines = vec![TdrLine {
-                            name: "Original".to_owned(),
-                            tdr: &first.results.tdr,
-                            color: theme::series(1, dark),
-                            width: 1.5,
-                        }];
-                        if opt.best_index() != Some(0) {
-                            lines.push(TdrLine {
-                                name: "Best".to_owned(),
-                                tdr: &best.results.tdr,
-                                color: theme::series(0, dark),
-                                width: 2.2,
-                            });
+                if let Some(opt) = &self.opt_runner {
+                    let status = match opt.status() {
+                        Via25dOptimiseStatus::Running => "Running...",
+                        Via25dOptimiseStatus::Converged => "Converged",
+                        Via25dOptimiseStatus::RunLimit => "Run limit reached",
+                        Via25dOptimiseStatus::Stopped => "Stopped",
+                        Via25dOptimiseStatus::Failed(e) => e.as_str(),
+                    };
+                    ui::title_bar(ui, "Runs", |ui| ui::chip(ui, status));
+                    ui::panel_body(ui, |ui| {
+                        for (i, pt) in opt.points().iter().enumerate() {
+                            let is_best = opt.best_index() == Some(i);
+                            let tag = if is_best { " ★" } else { "" };
+                            ui.label(format!(
+                                "{}. {} — RMS {:.2} Ω (S11 {}){tag}",
+                                i + 1,
+                                pt.stage.label(),
+                                pt.metrics.score_ohms,
+                                pt.metrics
+                                    .worst_s11_db
+                                    .map_or_else(|| "—".to_owned(), |d| format!("{d:.1} dB")),
+                            ));
                         }
-                        Some(TdrView {
-                            id: "via_25d:opt_tdr",
-                            lines,
-                            shaded: &best.results.tdr,
-                            compare: (opt.best_index() != Some(0)).then(|| TdrCompare {
-                                reference_name: "Original".to_owned(),
-                                reference: &first.results.tdr,
-                                shaded_name: "Best".to_owned(),
-                            }),
-                            target_ohms: Some(opt.spec().target_ohms),
-                        })
                     });
-                    tdr_view_ui(ui, &mut self.opt_tdr_view, view);
-                });
+                }
             });
+        });
+        ui::main_area(ui, |ui| {
+            let dark = ui.visuals().dark_mode;
+            let view = self.opt_runner.as_ref().and_then(|opt| {
+                let first = opt.points().first()?;
+                let best = opt.best()?;
+                let mut lines = vec![TdrLine {
+                    name: "Original".to_owned(),
+                    tdr: &first.results.tdr,
+                    color: theme::series(1, dark),
+                    width: 1.5,
+                }];
+                if opt.best_index() != Some(0) {
+                    lines.push(TdrLine {
+                        name: "Best".to_owned(),
+                        tdr: &best.results.tdr,
+                        color: theme::series(0, dark),
+                        width: 2.2,
+                    });
+                }
+                Some(TdrView {
+                    id: "via_25d:opt_tdr",
+                    lines,
+                    shaded: &best.results.tdr,
+                    compare: (opt.best_index() != Some(0)).then(|| TdrCompare {
+                        reference_name: "Original".to_owned(),
+                        reference: &first.results.tdr,
+                        shaded_name: "Best".to_owned(),
+                    }),
+                    target_ohms: Some(opt.spec().target_ohms),
+                })
+            });
+            tdr_view_ui(ui, &mut self.opt_tdr_view, view);
+        });
     }
 
     fn search_tab_ui(&mut self, ui: &mut egui::Ui) {
@@ -1046,12 +959,7 @@ impl Via25dPage {
     }
 
     fn measurements_ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            for kind in PlotKind::ALL {
-                ui.selectable_value(&mut self.plot_kind, kind, kind.label());
-            }
-        });
-        ui.separator();
+        sub_tab_bar(ui, &mut self.plot_kind, &PlotKind::ALL.map(|kind| (kind, kind.label())));
 
         let dark = ui.visuals().dark_mode;
         match self.plot_kind {
@@ -1082,14 +990,16 @@ impl Via25dPage {
                     });
                     return;
                 };
-                Plot::new("via_25d:port_voltages")
-                    .legend(Legend::default())
-                    .x_axis_label("Time (ps)")
-                    .y_axis_label("V")
-                    .show(ui, |p| {
-                        p.line(Line::new("V1(t)", PlotPoints::from(res.port_voltages.v1_trace())));
-                        p.line(Line::new("V2(t)", PlotPoints::from(res.port_voltages.v2_trace())));
-                    });
+                ui::padded(ui, |ui| {
+                    Plot::new("via_25d:port_voltages")
+                        .legend(Legend::default())
+                        .x_axis_label("Time (ps)")
+                        .y_axis_label("V")
+                        .show(ui, |p| {
+                            p.line(Line::new("V1(t)", PlotPoints::from(res.port_voltages.v1_trace())));
+                            p.line(Line::new("V2(t)", PlotPoints::from(res.port_voltages.v2_trace())));
+                        });
+                });
             }
             PlotKind::CoreZ0 => {
                 let Some(res) = self.displayed_results() else {
@@ -1098,26 +1008,28 @@ impl Via25dPage {
                     });
                     return;
                 };
-                Plot::new("via_25d:core_z0")
-                    .legend(Legend::default())
-                    .x_axis_label("Frequency (GHz)")
-                    .y_axis_label("Z0 (Ω)")
-                    .show(ui, |p| {
-                        if let Some(vz) = &res.via_impedance {
-                            p.line(Line::new(
-                                "2.5D Core Z",
-                                PlotPoints::from(vz.curve_ghz_ohms.clone()),
-                            ));
-                            if let Some(z2d) = vz.theory_2d_ohms {
-                                let flat: Vec<[f64; 2]> =
-                                    vz.curve_ghz_ohms.iter().map(|pt| [pt[0], z2d]).collect();
-                                p.line(
-                                    Line::new("Approx. (2D BEM)", PlotPoints::from(flat))
-                                        .style(LineStyle::dashed_dense()),
-                                );
+                ui::padded(ui, |ui| {
+                    Plot::new("via_25d:core_z0")
+                        .legend(Legend::default())
+                        .x_axis_label("Frequency (GHz)")
+                        .y_axis_label("Z0 (Ω)")
+                        .show(ui, |p| {
+                            if let Some(vz) = &res.via_impedance {
+                                p.line(Line::new(
+                                    "2.5D Core Z",
+                                    PlotPoints::from(vz.curve_ghz_ohms.clone()),
+                                ));
+                                if let Some(z2d) = vz.theory_2d_ohms {
+                                    let flat: Vec<[f64; 2]> =
+                                        vz.curve_ghz_ohms.iter().map(|pt| [pt[0], z2d]).collect();
+                                    p.line(
+                                        Line::new("Approx. (2D BEM)", PlotPoints::from(flat))
+                                            .style(LineStyle::dashed_dense()),
+                                    );
+                                }
                             }
-                        }
-                    });
+                        });
+                });
             }
             PlotKind::SParams => {
                 let Some(res) = self.displayed_results() else {
@@ -1126,36 +1038,38 @@ impl Via25dPage {
                     });
                     return;
                 };
-                Plot::new("via_25d:sparams")
-                    .legend(Legend::default())
-                    .x_axis_label("Frequency (GHz)")
-                    .y_axis_label("dB")
-                    .show(ui, |p| {
-                        p.line(Line::new("|S11|", PlotPoints::from(res.sparams.s11_db())));
-                        p.line(Line::new("|S21|", PlotPoints::from(res.sparams.s21_db())));
-                        let cutoff_ghz = res.config.via.core_cutoff_hz() * 1e-9;
-                        if cutoff_ghz.is_finite() {
-                            p.line(
-                                Line::new(
-                                    "Core parallel-plate cutoff",
-                                    PlotPoints::from(vec![[cutoff_ghz, -40.0], [cutoff_ghz, 0.0]]),
-                                )
-                                .style(LineStyle::dashed_dense()),
-                            );
-                        }
-                        for stub in res.config.via.stubs() {
-                            let f_ghz = stub.quarter_wave_hz * 1e-9;
-                            if f_ghz <= 1e-9 * res.config.via.f_max_hz {
+                ui::padded(ui, |ui| {
+                    Plot::new("via_25d:sparams")
+                        .legend(Legend::default())
+                        .x_axis_label("Frequency (GHz)")
+                        .y_axis_label("dB")
+                        .show(ui, |p| {
+                            p.line(Line::new("|S11|", PlotPoints::from(res.sparams.s11_db())));
+                            p.line(Line::new("|S21|", PlotPoints::from(res.sparams.s21_db())));
+                            let cutoff_ghz = res.config.via.core_cutoff_hz() * 1e-9;
+                            if cutoff_ghz.is_finite() {
                                 p.line(
                                     Line::new(
-                                        format!("{} stub λ/4", stub.side.label()),
-                                        PlotPoints::from(vec![[f_ghz, -40.0], [f_ghz, 0.0]]),
+                                        "Core parallel-plate cutoff",
+                                        PlotPoints::from(vec![[cutoff_ghz, -40.0], [cutoff_ghz, 0.0]]),
                                     )
                                     .style(LineStyle::dashed_dense()),
                                 );
                             }
-                        }
-                    });
+                            for stub in res.config.via.stubs() {
+                                let f_ghz = stub.quarter_wave_hz * 1e-9;
+                                if f_ghz <= 1e-9 * res.config.via.f_max_hz {
+                                    p.line(
+                                        Line::new(
+                                            format!("{} stub λ/4", stub.side.label()),
+                                            PlotPoints::from(vec![[f_ghz, -40.0], [f_ghz, 0.0]]),
+                                        )
+                                        .style(LineStyle::dashed_dense()),
+                                    );
+                                }
+                            }
+                        });
+                });
             }
         }
     }

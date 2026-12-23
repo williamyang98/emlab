@@ -10,12 +10,12 @@ use electrostatic_2d::{ContinuousScene2d, DiscreteScene2d, MeshReport2d, Solutio
 use gpu_common::memory::{WorkerHeap, record_worker_memory};
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
-    ui::{self, MaterialIcon, StyleGallery, icon_text, icons},
+    ui::{self, MaterialIcon, ViewBar, ViewTab, icon_text, icons},
 };
 
 pub use gpu_common::profiler::{CpuScope, ProfileSession, session as profile_session};
 pub use viewport::{FieldComponent2d, Viewport2d};
-pub use mesher_form::{Mesher2dFields, mesher_2d_card};
+pub use mesher_form::{Mesher2dFields, mesher_2d_panel};
 // Moved to the shared UI crate; kept here for the pages that import it from this one.
 pub use visualiser_ui::ui::PresetPicker;
 pub use visualiser_ui::ui::with_dirty_outline;
@@ -126,58 +126,20 @@ impl<P: Page2d> Workbench2dUi<P> {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         self.driver.poll(ui.ctx());
         let is_running = self.driver.is_running();
-        let showing_profiler = self.profiler.showing();
 
-        // Standardised view bar matching 3D VisualiserUi (`<Page> | Workbench | Profiler`)
-        let frame =
-            egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(8, 0));
-        egui::Panel::top("workbench_2d_view_bar")
-            .frame(frame)
-            .show(ui, |ui| {
-                egui::Sides::new().shrink_left().show(
-                    ui,
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-
-                        let on_page = !showing_profiler && self.view == ActiveView::Page;
-                        if ui::tab(
-                            ui,
-                            on_page,
-                            icon_text(self.driver.page_icon(), self.driver.page_title()),
-                        )
-                        .clicked()
-                        {
-                            self.view = ActiveView::Page;
-                            self.profiler.show(false);
-                        }
-
-                        let on_wb = !showing_profiler && self.view == ActiveView::Workbench;
-                        if ui::tab(ui, on_wb, icon_text(icons::ICON_LAYERS, "Workbench")).clicked() {
-                            self.view = ActiveView::Workbench;
-                            self.profiler.show(false);
-                        }
-
-                        if ui::tab(
-                            ui,
-                            showing_profiler,
-                            icon_text(icons::ICON_SPEED, "Profiler"),
-                        )
-                        .clicked()
-                        {
-                            self.profiler.show(true);
-                        }
-
-                        if is_running {
-                            ui.add_space(10.0);
-                            ui.spinner();
-                            ui.label("Solving 2D field...");
-                        }
-                    },
-                    |ui| {
-                        StyleGallery::button(ui);
-                    },
-                );
+        let tabs = [
+            ViewTab::new(ActiveView::Page, self.driver.page_icon(), self.driver.page_title()),
+            ViewTab::workbench(ActiveView::Workbench),
+        ];
+        let picked = ViewBar::new("workbench_2d_view_bar", &tabs)
+            .show(ui, self.view, &self.profiler, |ui| {
+                if is_running {
+                    ui.add_space(10.0);
+                    ui.spinner();
+                    ui.label("Solving 2D field...");
+                }
             });
+        self.view = picked.unwrap_or(self.view);
 
         if self.profiler.showing() {
             egui::CentralPanel::default().show(ui, |ui| {
@@ -211,6 +173,7 @@ impl<P: Page2d> Workbench2dUi<P> {
 mod tests {
     use electrostatic_2d::{Mesher2d, Meshed2d, Shape2d};
     use egui_kittest::{Harness, kittest::Queryable as _};
+    use visualiser_ui::ui::StyleGallery;
 
     use super::*;
 

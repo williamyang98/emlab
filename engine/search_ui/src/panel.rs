@@ -261,37 +261,36 @@ impl<D: SearchPage> SearchPanel<D> {
     pub fn ui(&mut self, ui: &mut Ui, config: &D, view: SearchView<'_>) -> Option<SearchAction> {
         self.sync_with_config(config);
         let mut action = None;
-        egui::ScrollArea::vertical()
-            .id_salt(id::<D>("search_scroll"))
-            .show(ui, |ui| {
-                ui::card(ui, Some("Weighted Binary Parametric Search"), |ui| {
-                    let is_busy = view.is_busy || self.is_running();
-                    ui.add_enabled_ui(!is_busy, |ui| self.form_ui(ui, config, view.unit));
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| action = self.run_ui(ui, &view));
-                    if let Some(text) = self.estimate_text(config, view.unit) {
-                        ui.weak(text);
-                    }
-                    self.status_ui(ui, view.unit);
-                });
-
-                if let Some(plot) = self.plot(config, view.unit) {
-                    ui::card(ui, Some("Search Results Graph"), |ui| {
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(ui.available_width(), 240.0),
-                            egui::Layout::top_down(egui::Align::LEFT),
-                            |ui| ui::cartesian_plot(ui, id::<D>("search_plot"), &plot),
-                        );
-                    });
+        ui::panel_stack(ui, id::<D>("search_scroll"), |ui| {
+            // The selected tab is the title of this panel
+            ui::panel_body(ui, |ui| {
+                let is_busy = view.is_busy || self.is_running();
+                ui.add_enabled_ui(!is_busy, |ui| self.form_ui(ui, config, view.unit));
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| action = self.run_ui(ui, &view));
+                if let Some(text) = self.estimate_text(config, view.unit) {
+                    ui.weak(text);
                 }
-
-                if !self.points().is_empty() {
-                    ui::card(ui, Some("Evaluated Search Points (Saved Configs)"), |ui| {
-                        action = self.points_ui(ui, config, view.unit).or(action);
-                    });
-                    self.inspected_ui(ui, view.unit);
-                }
+                self.status_ui(ui, view.unit);
             });
+
+            if let Some(plot) = self.plot(config, view.unit) {
+                ui::panel(ui, "Convergence", |ui| {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(ui.available_width(), 240.0),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| ui::cartesian_plot(ui, id::<D>("search_plot"), &plot),
+                    );
+                });
+            }
+
+            if !self.points().is_empty() {
+                ui::panel(ui, "Evaluated Points", |ui| {
+                    action = self.points_ui(ui, config, view.unit).or(action);
+                });
+                self.inspected_ui(ui, view.unit);
+            }
+        });
         action
     }
 
@@ -485,20 +484,14 @@ impl<D: SearchPage> SearchPanel<D> {
             target_text::<D>(spec.target, point.measured_value),
             D::grid_label(&point.results),
         );
-        let mut clear = false;
-        ui::card(
-            ui,
-            Some(&format!("Saved Config — Search Point #{}", i + 1)),
-            |ui| {
-                ui.horizontal(|ui| {
-                    ui.weak(summary);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        clear = ui.small_button("Clear Inspection").clicked();
-                    });
-                });
-                ui.weak(D::LABELS.inspect_hint);
-            },
-        );
+        let title = format!("Inspected Point #{}", i + 1);
+        let clear = ui::title_bar(ui, &title, |ui| {
+            ui.add(ui::icon_button(icons::ICON_CLOSE)).on_hover_text("Clear inspection").clicked()
+        });
+        ui::panel_body(ui, |ui| {
+            ui.label(summary);
+            ui.weak(D::LABELS.inspect_hint);
+        });
         if clear {
             self.clear_inspection();
         }

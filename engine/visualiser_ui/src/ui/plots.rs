@@ -3,7 +3,8 @@
 use egui::{AsIdSalt, Ui};
 use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints};
 
-use super::chrome::{tab, tab_bar};
+use super::chrome::{page_tabs, tab};
+use super::panels::padded;
 use super::theme::{self, Palette};
 
 use crate::{
@@ -29,7 +30,7 @@ impl PlotItem<'_> {
 
 /// Row of [`tab`]s, one per title. With `active == false` no tab shows as selected, for when a
 /// tab outside this strip owns the selection. Returns `true` when a tab was clicked. Wrap it in
-/// [`tab_bar`] for the hairline underneath.
+/// [`page_tabs`] for the hairline underneath.
 pub fn tab_strip<'a>(
     ui: &mut Ui,
     id_salt: impl AsIdSalt,
@@ -87,7 +88,8 @@ pub fn plot_view(
     }
 }
 
-/// Tab strip over `items` and the selected plot below it, or `empty_hint` when there are none.
+/// Tab strip over `items` and the selected plot below it, or `empty_hint` when there are none. For a tab
+/// [with panels](super::TabSpec::with_panels): the strip reaches both edges.
 pub fn plot_tabs(
     ui: &mut Ui,
     id_salt: impl AsIdSalt + Copy,
@@ -105,7 +107,7 @@ pub fn plot_tabs(
     if *selected >= items.len() {
         *selected = 0;
     }
-    tab_bar(ui, |ui| {
+    page_tabs(ui, |ui| {
         tab_strip(
             ui,
             (id_salt, "tab_strip"),
@@ -114,5 +116,5 @@ pub fn plot_tabs(
             true,
         );
     });
-    plot_view(ui, id_salt, items[*selected], polar);
+    padded(ui, |ui| plot_view(ui, id_salt, items[*selected], polar));
 }

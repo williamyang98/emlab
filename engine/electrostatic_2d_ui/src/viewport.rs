@@ -150,6 +150,9 @@ impl Layer2d {
     }
 }
 
+const DOCK_MIN_WIDTH: f32 = 220.0;
+const CANVAS_MIN_WIDTH: f32 = 240.0;
+
 /// Interactive 2D Workbench viewport with pan/zoom camera, theme-aware rendering, reorderable
 /// Photoshop-style 5-layer stack, and Inspector dock.
 pub struct Viewport2d {
@@ -268,31 +271,29 @@ impl Viewport2d {
         let coord = data.discrete.coord_system();
 
         // Left dock: Photoshop-style Layers & Camera
-        egui::Panel::left("workbench_2d_layers")
-            .resizable(true)
-            .default_size(265.0)
-            .min_size(220.0)
+        ui::Split::left("workbench_2d_layers")
+            .default_size(280.0)
+            .min_size(DOCK_MIN_WIDTH)
+            .leave(CANVAS_MIN_WIDTH + DOCK_MIN_WIDTH)
             .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                ui::panel_stack(ui, "workbench_2d_layers", |ui| {
                     self.layers_dock_ui(ui, &data, coord);
                 });
             });
 
         // Right dock: Probe & Scene Inspector
-        egui::Panel::right("workbench_2d_inspector")
-            .resizable(true)
-            .default_size(265.0)
-            .min_size(210.0)
+        ui::Split::right("workbench_2d_inspector")
+            .default_size(280.0)
+            .min_size(DOCK_MIN_WIDTH)
+            .leave(CANVAS_MIN_WIDTH)
             .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                ui::panel_stack(ui, "workbench_2d_inspector", |ui| {
                     self.inspector_dock_ui(ui, &data, coord);
                 });
             });
 
         // Central interactive 2D canvas
-        egui::CentralPanel::default().show(ui, |ui| {
-            self.canvas_ui(ui, &data, coord);
-        });
+        ui::main_area(ui, |ui| self.canvas_ui(ui, &data, coord));
     }
 
     fn layers_dock_ui(
@@ -301,110 +302,106 @@ impl Viewport2d {
         data: &Workbench2dData<'_>,
         coord: CoordSystem2d,
     ) {
-        ui.add_space(6.0);
-        ui::section_header(ui, "Layers, top to bottom");
-        ui.add_space(2.0);
+        ui::panel(ui, "Layers", |ui| {
+            ui.weak("Top to bottom");
+            let n_layers = self.layers.len();
+            if self.selected_layer_idx >= n_layers {
+                self.selected_layer_idx = n_layers.saturating_sub(1);
+            }
 
-        let n_layers = self.layers.len();
-        if self.selected_layer_idx >= n_layers {
-            self.selected_layer_idx = n_layers.saturating_sub(1);
-        }
+            let mut move_up: Option<usize> = None;
+            let mut move_down: Option<usize> = None;
 
-        let mut move_up: Option<usize> = None;
-        let mut move_down: Option<usize> = None;
+            // Photoshop convention: top-most composited layer (last index) shown at the top.
+            for idx in (0..n_layers).rev() {
+                let is_selected = self.selected_layer_idx == idx;
+                ui::list_row(ui, is_selected)
+                    .show(ui, |ui| {
+                        egui::Sides::new().shrink_left().truncate().show(
+                            ui,
+                            |ui| {
+                                let mut vis = self.layers[idx].visible();
+                                if ui::checkbox(ui, &mut vis, "").changed() {
+                                    self.layers[idx].set_visible(vis);
+                                }
+                                let name = self.layers[idx].name();
+                                if ui
+                                    .add(egui::Button::selectable(is_selected, name).truncate())
+                                    .clicked()
+                                {
+                                    self.selected_layer_idx = idx;
+                                }
+                            },
+                            |ui| {
+                                if ui
+                                    .add_enabled(
+                                        idx > 0,
+                                        ui::icon_button(icons::ICON_ARROW_DOWNWARD),
+                                    )
+                                    .on_hover_text("Move layer down")
+                                    .clicked()
+                                {
+                                    move_down = Some(idx);
+                                }
+                                if ui
+                                    .add_enabled(
+                                        idx + 1 < n_layers,
+                                        ui::icon_button(icons::ICON_ARROW_UPWARD),
+                                    )
+                                    .on_hover_text("Move layer up")
+                                    .clicked()
+                                {
+                                    move_up = Some(idx);
+                                }
+                            },
+                        );
 
-        // Photoshop convention: top-most composited layer (last index) shown at the top.
-        for idx in (0..n_layers).rev() {
-            let is_selected = self.selected_layer_idx == idx;
-            ui::list_row(ui, is_selected)
-                .show(ui, |ui| {
-                    egui::Sides::new().shrink_left().truncate().show(
-                        ui,
-                        |ui| {
-                            let mut vis = self.layers[idx].visible();
-                            if ui::checkbox(ui, &mut vis, "").changed() {
-                                self.layers[idx].set_visible(vis);
-                            }
-                            let name = self.layers[idx].name();
+                        // Compact per-layer opacity slider (AccentSlider stays visible on selection)
+                        let mut op = self.layers[idx].opacity();
+                        ui.horizontal(|ui| {
+                            ui.weak("α");
                             if ui
-                                .add(egui::Button::selectable(is_selected, name).truncate())
-                                .clicked()
-                            {
-                                self.selected_layer_idx = idx;
-                            }
-                        },
-                        |ui| {
-                            if ui
-                                .add_enabled(
-                                    idx > 0,
-                                    ui::icon_button(icons::ICON_ARROW_DOWNWARD),
+                                .add(
+                                    ui::slider(&mut op, 0.0..=1.0)
+                                        .show_value(false)
+                                        .clamping(egui::SliderClamping::Always),
                                 )
-                                .on_hover_text("Move layer down")
-                                .clicked()
+                                .changed()
                             {
-                                move_down = Some(idx);
+                                self.layers[idx].set_opacity(op);
                             }
-                            if ui
-                                .add_enabled(
-                                    idx + 1 < n_layers,
-                                    ui::icon_button(icons::ICON_ARROW_UPWARD),
-                                )
-                                .on_hover_text("Move layer up")
-                                .clicked()
-                            {
-                                move_up = Some(idx);
-                            }
-                        },
-                    );
-
-                    // Compact per-layer opacity slider (AccentSlider stays visible on selection)
-                    let mut op = self.layers[idx].opacity();
-                    ui.horizontal(|ui| {
-                        ui.weak("α");
-                        if ui
-                            .add(
-                                ui::slider(&mut op, 0.0..=1.0)
-                                    .show_value(false)
-                                    .clamping(egui::SliderClamping::Always),
-                            )
-                            .changed()
-                        {
-                            self.layers[idx].set_opacity(op);
-                        }
-                        ui.label(format!("{:.0}%", op * 100.0));
+                            ui.label(format!("{:.0}%", op * 100.0));
+                        });
                     });
-                });
-            ui.add_space(2.0);
-        }
-
-        if let Some(idx) = move_up
-            && idx + 1 < n_layers
-        {
-            self.layers.swap(idx, idx + 1);
-            if self.selected_layer_idx == idx {
-                self.selected_layer_idx = idx + 1;
-            } else if self.selected_layer_idx == idx + 1 {
-                self.selected_layer_idx = idx;
+                ui.add_space(2.0);
             }
-        }
-        if let Some(idx) = move_down
-            && idx > 0
-        {
-            self.layers.swap(idx, idx - 1);
-            if self.selected_layer_idx == idx {
-                self.selected_layer_idx = idx - 1;
-            } else if self.selected_layer_idx == idx - 1 {
-                self.selected_layer_idx = idx;
-            }
-        }
 
-        ui.separator();
+            if let Some(idx) = move_up
+                && idx + 1 < n_layers
+            {
+                self.layers.swap(idx, idx + 1);
+                if self.selected_layer_idx == idx {
+                    self.selected_layer_idx = idx + 1;
+                } else if self.selected_layer_idx == idx + 1 {
+                    self.selected_layer_idx = idx;
+                }
+            }
+            if let Some(idx) = move_down
+                && idx > 0
+            {
+                self.layers.swap(idx, idx - 1);
+                if self.selected_layer_idx == idx {
+                    self.selected_layer_idx = idx - 1;
+                } else if self.selected_layer_idx == idx - 1 {
+                    self.selected_layer_idx = idx;
+                }
+            }
+        });
 
         // Selected Layer Controls (matching SceneViewport::layers_ui)
         if let Some(layer) = self.layers.get_mut(self.selected_layer_idx) {
-            ui.strong(format!("{} Controls", layer.name()));
-            ui.add_space(4.0);
-            match layer {
+            let title = format!("{} Controls", layer.name());
+            ui::panel(ui, &title, |ui| match layer {
                 Layer2d::AnalyticalGeometry {
                     show_dielectrics,
                     show_conductors,
@@ -545,27 +542,26 @@ impl Viewport2d {
                             ui.end_row();
                         });
                 }
-            }
+            });
         }
 
-        ui.separator();
-        ui.strong("Camera");
-        ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            if ui
-                .small_button(icon_text(icons::ICON_FIT_SCREEN, "Fit"))
-                .on_hover_text("Frame the whole 2D cross-section")
-                .clicked()
-            {
-                self.reset_camera();
+        ui::panel(ui, "Camera", |ui| {
+            ui.horizontal(|ui| {
+                if ui
+                    .small_button(icon_text(icons::ICON_FIT_SCREEN, "Fit"))
+                    .on_hover_text("Frame the whole 2D cross-section")
+                    .clicked()
+                {
+                    self.reset_camera();
+                }
+                ui.label(format!("{:.0}%", self.zoom * 100.0));
+            });
+            ui::checkbox(ui, &mut self.show_axis_indicator, "Axis indicator");
+            if coord == CoordSystem2d::Cylindrical {
+                ui::checkbox(ui, &mut self.mirror_cylindrical, "Mirror axisymmetric (r = 0)");
             }
-            ui.label(format!("{:.0}%", self.zoom * 100.0));
+            ui.weak("Drag: pan  ·  Scroll: zoom  ·  Double-click: fit");
         });
-        ui::checkbox(ui, &mut self.show_axis_indicator, "Axis indicator");
-        if coord == CoordSystem2d::Cylindrical {
-            ui::checkbox(ui, &mut self.mirror_cylindrical, "Mirror axisymmetric (r = 0)");
-        }
-        ui.weak("Drag: pan  ·  Scroll: zoom  ·  Double-click: fit");
     }
 
     fn inspector_dock_ui(
@@ -574,12 +570,7 @@ impl Viewport2d {
         data: &Workbench2dData<'_>,
         coord: CoordSystem2d,
     ) {
-        ui.add_space(6.0);
-        ui::section_header(ui, "Inspector");
-        ui.add_space(4.0);
-
-        // Cursor probe
-        ui::card(ui, Some("Cursor Probe"), |ui| {
+        ui::panel(ui, "Cursor Probe", |ui| {
             if let Some(p) = self.hover_probe {
                 let (ax, ay) = match coord {
                     CoordSystem2d::Cartesian => ("x", "y"),
@@ -625,7 +616,7 @@ impl Viewport2d {
             }
         });
 
-        ui::card(ui, Some("Conductor Nets"), |ui| {
+        ui::panel(ui, "Conductor Nets", |ui| {
             let sol = data.solutions.get(self.selected_solution).map(|(_, s)| s);
             let q_unit = match coord {
                 CoordSystem2d::Cartesian => "pC/m",
@@ -663,7 +654,7 @@ impl Viewport2d {
                 });
         });
 
-        ui::card(ui, Some("Mesh"), |ui| {
+        ui::panel(ui, "Mesh", |ui| {
             egui::Grid::new("wb2d_mesh_info")
                 .num_columns(2)
                 .striped(true)

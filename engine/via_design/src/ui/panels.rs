@@ -1,4 +1,4 @@
-//! The calculator's Parameters card (stackup values, traces and ground pour) and the Via card
+//! The calculator's Parameters panel (stackup values, traces and ground pour) and the Via panel
 //! under it (signal via, return vias and via fence), reusable across `via_25d` and `via_3d`.
 
 use egui::RichText;
@@ -10,9 +10,9 @@ use super::{
 };
 use crate::{ViaConfig, ViaSearchParam, ViaTopology, preview3d::Editing};
 
-/// Result of rendering the Parameters or Via card.
+/// Result of rendering the Parameters or Via panel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CardResponse {
+pub struct PanelResponse {
     /// Parameter whose inline `🔍` search button was clicked, if any.
     pub search_param: Option<ViaSearchParam>,
     /// True when structural settings (pour, layers, return vias, fence) changed.
@@ -113,14 +113,14 @@ impl Fields {
 }
 
 /// The stackup's heights, thicknesses and dielectric constants, the traces and the ground pour.
-pub fn parameters_card_ui(
+pub fn parameters_ui(
     ui: &mut egui::Ui,
     config: &mut ViaConfig,
     unit: &mut LengthUnit,
     searched: Option<ViaSearchParam>,
     can_search: bool,
     editing_out: &mut Option<Editing>,
-) -> CardResponse {
+) -> PanelResponse {
     let mut fields = Fields {
         unit: *unit,
         searched,
@@ -129,8 +129,7 @@ pub fn parameters_card_ui(
         editing: None,
     };
     let mut changed = false;
-    ui::card(ui, Some("Parameters"), |ui| {
-        ui.add_space(4.0);
+    ui::panel(ui, "Parameters", |ui| {
         ui.columns(2, |cols| {
             stackup_fields_ui(&mut cols[0], config, unit, &mut fields);
             trace_fields_ui(&mut cols[1], config, &mut fields);
@@ -139,21 +138,21 @@ pub fn parameters_card_ui(
         changed |= layers::ground_pour_ui(ui, config, *unit, &mut fields.editing);
     });
     *editing_out = editing_out.or(fields.editing);
-    CardResponse {
+    PanelResponse {
         search_param: fields.picked,
         changed,
     }
 }
 
 /// The signal via, the return vias round it and the fence along the traces.
-pub fn via_card_ui(
+pub fn via_ui(
     ui: &mut egui::Ui,
     config: &mut ViaConfig,
     unit: LengthUnit,
     searched: Option<ViaSearchParam>,
     can_search: bool,
     editing_out: &mut Option<Editing>,
-) -> CardResponse {
+) -> PanelResponse {
     let mut fields = Fields {
         unit,
         searched,
@@ -162,7 +161,7 @@ pub fn via_card_ui(
         editing: None,
     };
     let mut changed = false;
-    ui::card(ui, Some("Via"), |ui| {
+    ui::panel(ui, "Via", |ui| {
         ui.label(RichText::new("Signal via").strong());
         ui.add_space(4.0);
         signal_via_sizes_ui(ui, config, &mut fields);
@@ -170,8 +169,7 @@ pub fn via_card_ui(
             layers::via_layers_ui(ui, config, unit)
         });
 
-        ui.add_space(4.0);
-        ui.separator();
+        ui.add_space(12.0);
         ui.label(RichText::new("Return vias").strong()).on_hover_text(
             "Ground vias on a ring round the signal via, carrying its return current between \
              the planes. Through-hole vias are placed on the arcs clear of the traces, pads \
@@ -203,14 +201,13 @@ pub fn via_card_ui(
             layers::return_vias_ui(ui, config)
         });
 
-        ui.add_space(4.0);
-        ui.separator();
+        ui.add_space(12.0);
         changed |= watch_edit(ui, &mut fields.editing, Editing::Fence, |ui| {
             layers::via_fence_ui(ui, config, unit)
         });
     });
     *editing_out = editing_out.or(fields.editing);
-    CardResponse {
+    PanelResponse {
         search_param: fields.picked,
         changed,
     }

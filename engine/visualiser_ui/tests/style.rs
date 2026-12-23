@@ -7,7 +7,8 @@
 use egui_kittest::{Harness, kittest::Queryable as _};
 use visualiser_ui::{
     kittest::gpu_setup,
-    ui::{self, StyleGallery, theme},
+    profiler_panel::SharedProfiler,
+    ui::{self, StyleGallery, ViewBar, ViewTab, theme},
 };
 
 #[test]
@@ -35,7 +36,7 @@ fn chrome_tabs_are_tabs_that_select_on_click() {
         .with_context_setup(theme::install)
         .build_ui_state(
             |ui, selected: &mut usize| {
-                ui::tab_bar(ui, |ui| {
+                ui::page_tabs(ui, |ui| {
                     for (idx, title) in ["Setup", "Metrics"].into_iter().enumerate() {
                         if ui::tab(ui, *selected == idx, title).clicked() {
                             *selected = idx;
@@ -50,4 +51,158 @@ fn chrome_tabs_are_tabs_that_select_on_click() {
         .click();
     harness.run();
     assert_eq!(*harness.state(), 1);
+}
+
+#[test]
+fn dragging_the_edge_of_a_split_resizes_it_within_its_limits() {
+    let mut harness = Harness::builder()
+        .with_size([800.0, 300.0])
+        .with_context_setup(theme::install)
+        .build_ui_state(
+            |ui, edge: &mut f32| {
+                let split = ui::Split::left("test:split").default_size(300.0).min_size(200.0).leave(400.0);
+                *edge = split.show(ui, |ui| ui.max_rect().right()).inner;
+                ui::main_area(ui, |ui| ui.label("rest"));
+            },
+            0.0,
+        );
+    harness.run();
+    let start = *harness.state();
+    let mut drag_to = |x: f32| {
+        harness.drag_at(egui::pos2(*harness.state(), 150.0));
+        harness.run();
+        harness.hover_at(egui::pos2(x, 150.0));
+        harness.run();
+        harness.drop_at(egui::pos2(x, 150.0));
+        harness.run();
+        *harness.state()
+    };
+    assert!((drag_to(start + 50.0) - (start + 50.0)).abs() <= 2.0);
+    let narrowest = drag_to(0.0);
+    assert!((narrowest - (start - 100.0)).abs() <= 2.0, "{narrowest}");
+    let widest = drag_to(790.0);
+    assert!(widest > start + 50.0 && widest <= 408.0, "{widest}");
+}
+
+#[test]
+fn a_click_on_the_title_bar_or_its_button_folds_a_panel() {
+    let mut harness = Harness::builder()
+        .with_size([400.0, 300.0])
+        .with_context_setup(theme::install)
+        .build_ui(|ui| {
+            ui::foldable_panel(ui, "test:open", "Open", false, |ui| {
+                ui.label("first body");
+            });
+            ui::folded_panel(ui, "test:folded", "Folded", |ui| {
+                ui.label("second body");
+            });
+        });
+    harness.run();
+    assert!(harness.query_by_label("first body").is_some());
+    assert!(harness.query_by_label("second body").is_none());
+
+    // Both titles are left of their button
+    for title in ["Open", "Folded"] {
+        let bar = harness.get_by_label(title).rect().center() + egui::vec2(60.0, 0.0);
+        harness.drag_at(bar);
+        harness.drop_at(bar);
+        harness.run();
+    }
+    assert!(harness.query_by_label("first body").is_none());
+    assert!(harness.query_by_label("second body").is_some());
+
+    harness.get_by_label("Show Open").click();
+    harness.run();
+    assert!(harness.query_by_label("first body").is_some());
+}
+
+#[test]
+fn a_pinned_panel_is_as_high_as_its_contents() {
+    let mut harness = Harness::builder()
+        .with_size([400.0, 600.0])
+        .with_context_setup(theme::install)
+        .build_ui_state(
+            |ui, (lines, top): &mut (usize, f32)| {
+                ui::pinned_panel(ui, "test:pinned", |ui| {
+                    *top = ui.max_rect().top();
+                    ui::panel(ui, "Selected", |ui| {
+                        for _ in 0..*lines {
+                            ui.label("line");
+                        }
+                    });
+                });
+                ui::panel_stack(ui, "test:rest", |ui| ui.label("rest"));
+            },
+            (1, 0.0),
+        );
+    let mut top_with = |lines: usize| {
+        harness.state_mut().0 = lines;
+        harness.run_steps(4);
+        harness.state().1
+    };
+    let (one, five) = (top_with(1), top_with(5));
+    assert!(five < one - 50.0, "{one} {five}");
+    assert_eq!(top_with(1), one, "it shrinks again");
+    assert!(top_with(100) > 100.0, "it leaves room for the rest");
+}
+
+#[test]
+fn the_view_bar_switches_views_and_the_profiler() {
+    struct Page {
+        view: u8,
+        profiler: SharedProfiler,
+    }
+    let mut harness = Harness::builder()
+        .with_size([700.0, 100.0])
+        .with_context_setup(theme::install)
+        .build_ui_state(
+            |ui, page: &mut Page| {
+                let tabs =
+                    [ViewTab::new(0, ui::icons::ICON_TUNE, "Designer"), ViewTab::workbench(1)];
+                let picked =
+                    ViewBar::new("test:view_bar", &tabs).show(ui, page.view, &page.profiler, |ui| {
+                        ui.label("tools");
+                    });
+                page.view = picked.unwrap_or(page.view);
+            },
+            Page { view: 0, profiler: SharedProfiler::default() },
+        );
+    let mut click = |title: &str| {
+        harness.get_by_label_contains(title).click();
+        harness.run();
+        assert!(harness.query_by_label("tools").is_some());
+        (harness.state().view, harness.state().profiler.showing())
+    };
+    assert_eq!(click("Workbench"), (1, false));
+    assert_eq!(click("Profiler"), (1, true));
+    assert_eq!(click("Designer"), (0, false));
+}
+
+#[test]
+fn panels_above_a_plot_end_at_their_contents_and_leave_it_room() {
+    const REST: f32 = 200.0;
+    let mut harness = Harness::builder()
+        .with_size([400.0, 600.0])
+        .with_context_setup(theme::install)
+        .build_ui_state(
+            |ui, (lines, plot_height): &mut (usize, f32)| {
+                ui::panels_above(ui, REST, |ui| {
+                    egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+                        ui::panel(ui, "Results", |ui| {
+                            for _ in 0..*lines {
+                                ui.label("line");
+                            }
+                        });
+                    });
+                });
+                *plot_height = ui.available_height();
+            },
+            (2, 0.0),
+        );
+    harness.run();
+    assert!(harness.state().1 > 400.0, "{} left below two lines", harness.state().1);
+
+    harness.state_mut().0 = 100;
+    harness.run();
+    assert!((harness.state().1 - REST).abs() < 1.0, "{} left below 100 lines", harness.state().1);
 }

@@ -81,7 +81,7 @@ pub enum CalculateAction {
     Cancel,
 }
 
-/// For the results card of a page that simulates a design: `Calculate`, disabled with the reason
+/// For the results panel of a page that simulates a design: `Calculate`, disabled with the reason
 /// while the design is not `valid`, or `Cancel` while a run or search is going or paused (`busy`).
 pub fn calculate_button(
     ui: &mut Ui,

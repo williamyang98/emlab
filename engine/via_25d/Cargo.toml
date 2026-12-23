@@ -6,11 +6,10 @@ description = "Fast 2.5D hybrid electrostatic + cascaded ABCD solver for PCB via
 
 [features]
 default = []
-ui = ["dep:egui", "dep:egui_extras", "dep:egui_plot", "dep:egui-wgpu", "dep:electrostatic_2d_ui", "dep:search_ui", "dep:visualiser_ui", "pcb_stackup/ui", "via_design/ui"]
+ui = ["dep:egui", "dep:egui_plot", "dep:egui-wgpu", "dep:electrostatic_2d_ui", "dep:search_ui", "dep:visualiser_ui", "pcb_stackup/ui", "via_design/ui"]
 
 [dependencies]
 egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
-egui_extras = { workspace = true, optional = true }
 egui_plot = { workspace = true, optional = true }
 egui-wgpu = { workspace = true, optional = true }
 # workspace crates

@@ -6,12 +6,11 @@ description = "Composable 3D PCB transmission-line designer (microstrip, stripli
 
 [features]
 default = []
-ui = ["dep:egui", "dep:egui_extras", "dep:egui-wgpu", "dep:search_ui", "dep:visualiser_ui", "pcb_stackup/ui"]
+ui = ["dep:egui", "dep:egui-wgpu", "dep:search_ui", "dep:visualiser_ui", "pcb_stackup/ui"]
 
 [dependencies]
 cgmath = { workspace = true }
 egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
-egui_extras = { workspace = true, optional = true }
 egui-wgpu = { workspace = true, optional = true }
 wgpu = { workspace = true }
 # workspace crates

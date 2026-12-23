@@ -4,11 +4,12 @@ use std::ops::RangeInclusive;
 
 use egui::{DragValue, Ui};
 use pcb_stackup::LengthUnit;
-use visualiser_ui::ui::settings::{
-    LengthSetting, foldable_card, length_differs, number_row, setting_columns,
+use visualiser_ui::ui::{
+    foldable_panel,
+    settings::{LengthSetting, length_differs, number_row, setting_columns},
 };
 
-/// The mesher settings of a 2D design, as [`mesher_2d_card`] edits them.
+/// The mesher settings of a 2D design, as [`mesher_2d_panel`] edits them.
 pub struct Mesher2dFields<'a> {
     pub resolution_m: &'a mut f64,
     pub resolution_range_m: RangeInclusive<f64>,
@@ -20,10 +21,10 @@ pub struct Mesher2dFields<'a> {
     pub domain: Vec<LengthSetting<'a>>,
 }
 
-/// The card for a design's mesher settings: cells on the left and the domain on the right. `id` must be
+/// The panel for a design's mesher settings: cells on the left and the domain on the right. `id` must be
 /// unique in the app. `solved` are the settings behind the results, if there are any: what differs from
 /// them is outlined.
-pub fn mesher_2d_card(
+pub fn mesher_2d_panel(
     ui: &mut Ui,
     id: &str,
     unit: LengthUnit,
@@ -44,7 +45,7 @@ pub fn mesher_2d_card(
     let any_dirty =
         resolution_dirty || max_cell_dirty || ratio_dirty || domain_dirty.contains(&true);
 
-    foldable_card(ui, id, "Mesher", any_dirty, |ui| {
+    foldable_panel(ui, id, "Mesher", any_dirty, |ui| {
         setting_columns(
             ui,
             ("Cells", |ui: &mut Ui| {
@@ -114,7 +115,7 @@ mod tests {
                             range_m: 0.0..=20.0e-3,
                         }],
                     };
-                    mesher_2d_card(ui, "test:mesher", LengthUnit::Um, fields, None);
+                    mesher_2d_panel(ui, "test:mesher", LengthUnit::Um, fields, None);
                 },
                 config,
             );

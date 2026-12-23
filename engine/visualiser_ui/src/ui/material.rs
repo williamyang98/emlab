@@ -7,7 +7,7 @@
 //! | Widget | Look |
 //! | --- | --- |
 //! | `Button` | Tonal fill |
-//! | [`filled_button`] | Accent fill: the one main action of a card |
+//! | [`filled_button`] | Accent fill: the one main action of a panel |
 //! | [`tone_button`] | Fill tinted by a [`Tone`] |
 //! | [`icon_button`] | Just the icon, with a fill on hover |
 //! | `DragValue`, `ComboBox`, `TextEdit` | Outlined field, with an accent outline in focus |
@@ -157,7 +157,7 @@ impl StyleProvider<CheckboxStyle> for MaterialStyle {
     }
 }
 
-/// The main action of a card or page, such as `Calculate`, filled with the accent. Use one per card,
+/// The main action of a panel or page, such as `Calculate`, filled with the accent. Use one per panel,
 /// so that it stands out.
 pub fn filled_button<'a>(content: impl IntoAtoms<'a>) -> Button<'a> {
     Button::new(content).with_class(CLASS_FILLED)
