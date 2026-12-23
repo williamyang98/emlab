@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use ec_fdtd_3d::Mesher;
 use pcb_import::{
-    BadFiles, BoardCrop3d, CopperShape, CrossSectionConfig, analyze_trace_differential, build_fdtd_scene,
+    BadFiles, BoardCrop3d, CopperShape, CrossSectionConfig, analyze_trace_differential,
+    analyze_trace_single_ended, build_fdtd_scene,
     extract_trace_path, load_gerber_dir,
     triangulate::{polygon_signed_area, triangulate_ring},
 };
@@ -196,4 +197,17 @@ fn lowers_and_meshes_cropped_real_kicad_board_into_3d_fdtd() {
         discrete_solid.lumped_elements.len(),
         built_sheet.via_count,
     );
+}
+
+/// The via of a single net has an odd number of return vias here, with no room for one on the trace.
+#[test]
+fn profiles_each_net_of_the_pair_alone() {
+    let fixture_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/via_2_layer_differential/output");
+    let board = load_gerber_dir(&fixture_dir, None, BadFiles::Reject).unwrap();
+    let cfg = CrossSectionConfig { sample_step_m: 2.0e-3, ..Default::default() };
+    let results = ["/D+", "/D-"].map(|net| analyze_trace_single_ended(&board, net, &cfg).unwrap());
+    let [z_pos, z_neg] = results.each_ref().map(|res| res.via_jumps[0].core_z_ohms);
+    assert_eq!(results[0].via_jumps[0].return_via_count % 2, 1);
+    assert!((z_pos / z_neg - 1.0).abs() < 0.02, "they mirror each other: {z_pos} and {z_neg}");
 }

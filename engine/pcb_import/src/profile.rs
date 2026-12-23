@@ -926,7 +926,8 @@ impl TraceAnalysis {
                 angles: RingAngles::Auto {
                     count: per_barrel_ret,
                 },
-                mirror: true,
+                // An odd one would have to be on the trace
+                mirror: per_barrel_ret % 2 == 0,
             },
             topology: match via_pitch_m {
                 Some(pitch) => ViaTopology::Differential {
