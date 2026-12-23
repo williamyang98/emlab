@@ -20,7 +20,7 @@ use rf_math::C0_SI;
 use crate::{
     board::PcbBoard,
     error::PcbImportError,
-    geometry::{CutInterval, intersect_layer_cut},
+    geometry::{CutInterval, intersect_layer_cut, intersect_trace_cut},
 };
 
 /// Settings controlling 2D cross-section slicing, meshing, and full-path impedance profiling.
@@ -175,7 +175,15 @@ pub fn build_cross_section_scene(
 
     for cl in &board.layers {
         let (z0, z1) = z_spans[cl.stackup_row];
-        let ivs = intersect_layer_cut(&cl.features, center, dir, hw);
+        let ivs = match signal_nets {
+            _ if cl.stackup_row != signal_layer => {
+                intersect_layer_cut(&cl.features, center, dir, hw)
+            }
+            SignalNets::Single(net) => intersect_trace_cut(&cl.features, center, dir, hw, &[net]),
+            SignalNets::Differential { pos, neg } => {
+                intersect_trace_cut(&cl.features, center, dir, hw, &[pos, neg])
+            }
+        };
         // The net may come back beside itself, as in a serpentine. Only the leg at the cut's centre
         // is the line that is solved: the wave is elsewhere on the others, so they are held at 0 V
         // like the traces of other nets.
@@ -556,6 +564,58 @@ mod tests {
         assert!((beside.trace_width_m - alone.trace_width_m).abs() < 1e-6);
         let (z, z_alone) = (beside.primary_z_ohms(), alone.primary_z_ohms());
         assert!((z / z_alone - 1.0).abs() < 0.01, "{z:.2} beside itself, {z_alone:.2} alone");
+    }
+
+    /// A cut that isn't square to a trace gives the same impedance, with ground beside it and without.
+    #[test]
+    fn a_slanted_cut_gives_the_impedance_of_a_square_one() {
+        let solve = |board: &PcbBoard, degrees: f64| {
+            let dir = [-degrees.to_radians().sin(), degrees.to_radians().cos()];
+            let nets = SignalNets::Single("SIG1");
+            let cfg = CrossSectionConfig::default();
+            solve_cross_section(board, 0.0, [1.5e-3, 0.0], dir, 0, nets, &cfg, None).unwrap()
+        };
+        let mut board = PcbBoard::demo_4layer_single_ended();
+        // Planes without gaps
+        for layer in board.layers.iter_mut().filter(|l| l.stackup_row != 0) {
+            layer.features.retain(|f| f.polarity == crate::Polarity::Dark);
+        }
+        let mut poured = board.clone();
+        let mut features = vec![
+            CopperFeature::rect_pour([-9.0e-3, -9.0e-3], [12.0e-3, 9.0e-3], "GND"),
+            CopperFeature::clear_rect([-9.0e-3, -0.3e-3], [12.0e-3, 0.3e-3]),
+        ];
+        features.append(&mut poured.layers[0].features);
+        poured.layers[0].features = features;
+        for board in [board, poured] {
+            let square = solve(&board, 0.0);
+            for degrees in [-45.0, 20.0, 45.0] {
+                let slanted = solve(&board, degrees);
+                assert!((slanted.trace_width_m - square.trace_width_m).abs() < 1e-7);
+                let (z, z_square) = (slanted.primary_z_ohms(), square.primary_z_ohms());
+                assert!((z / z_square - 1.0).abs() < 0.01, "{degrees}: {z:.2} for {z_square:.2}");
+            }
+        }
+    }
+
+    /// Through a bend, the trace is as wide as before and after it.
+    #[test]
+    fn a_trace_keeps_its_width_through_a_bend() {
+        let mut board = PcbBoard::demo_4layer_single_ended();
+        let mm = |x: f64, y: f64| [x * 1e-3, y * 1e-3];
+        board.layers[0].features = vec![
+            CopperFeature::trace_segment(mm(0.0, 0.0), mm(3.0, 0.0), 0.35e-3, "SIG1"),
+            CopperFeature::trace_segment(mm(3.0, 0.0), mm(5.0, 2.0), 0.35e-3, "SIG1"),
+        ];
+        let cfg = CrossSectionConfig::default();
+        for i in 0..=20 {
+            let x = 2.5 + 0.05 * f64::from(i);
+            let center = mm(x, (x - 3.0).max(0.0));
+            let nets = SignalNets::Single("SIG1");
+            let cut = build_cross_section_scene(&board, center, [0.0, 1.0], 0, nets, &cfg).unwrap();
+            let width_m = cut.2.trace_width_m;
+            assert!((width_m - 0.35e-3).abs() < 1e-8, "{width_m:e} at x = {x} mm");
+        }
     }
 
     /// Over a gap in the plane the return current runs far out. The default window has to hold it.

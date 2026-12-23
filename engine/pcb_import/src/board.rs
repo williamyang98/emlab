@@ -336,6 +336,36 @@ impl PcbBoard {
         Some(radii[radii.len() / 2])
     }
 
+    /// Measures how far the ground pour on `stackup_row` stays from `center` (metres), past the pads and
+    /// traces of `signals`. `None` if there is no pour around it.
+    ///
+    /// This is the median of 16 directions, so that a trace that leaves the pad, or the clearance of the
+    /// other via of a pair, doesn't count.
+    pub fn measure_pour_radius_m(
+        &self,
+        center: [f64; 2],
+        stackup_row: usize,
+        signals: &[&str],
+    ) -> Option<f64> {
+        const DIRECTIONS: usize = 16;
+        const MAX_RADIUS_M: f64 = 4.0e-3;
+        let layer = self.layer_by_row(stackup_row)?;
+        let mut radii: Vec<f64> = (0..DIRECTIONS)
+            .filter_map(|k| {
+                let (sin, cos) = (TAU * k as f64 / DIRECTIONS as f64).sin_cos();
+                let cut = intersect_layer_cut(&layer.features, center, [cos, sin], MAX_RADIUS_M);
+                let mut ground = cut.iter().filter(|iv| {
+                    let is_signal = iv.net.as_deref().is_some_and(|net| signals.contains(&net));
+                    !is_signal && is_ground_like_net(iv.net.as_deref(), iv.role)
+                });
+                ground.find(|iv| iv.u1 > 1e-6).map(|iv| iv.u0.max(0.0))
+            })
+            .collect();
+        radii.sort_by(f64::total_cmp);
+        // Pour on one side only isn't around it
+        (radii.len() > DIRECTIONS / 2).then(|| radii[radii.len() / 2])
+    }
+
     /// Measures the circular pad diameter at `center` on `stackup_row` (if a circular pad sits there).
     pub fn measure_pad_diameter_m(
         &self,

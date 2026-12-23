@@ -12,10 +12,10 @@ use via_design::{
 };
 
 use crate::{
-    board::{DrillHole, PcbBoard},
+    board::{DrillHole, PcbBoard, is_ground_like_net},
     error::PcbImportError,
-    geometry::hypot2,
-    path::{TracePath, TracePathItem, TraceSpan, ViaJump, extract_trace_path, find_return_vias},
+    geometry::{CutInterval, hypot2, intersect_trace_cut},
+    path::{PairPoint, TracePath, TracePathItem, TraceSpan, ViaJump, extract_trace_path, find_return_vias},
     slicer::{
         CrossSectionConfig, SignalNets, SliceCache, SliceResult, SliceSignature, cut_signature,
         solve_cross_section,
@@ -37,6 +37,13 @@ pub struct ViaJumpResult {
     pub pad_diameter_m: f64,
     pub antipad_radius_m: f64,
     pub return_via_count: usize,
+    /// Centre of the via, or of the two of a pair, in board coordinates (metres).
+    pub barrels: Vec<[f64; 2]>,
+    /// Centres of the ground vias that the model takes into account (metres).
+    pub return_vias: Vec<[f64; 2]>,
+    /// The via's model stands for everything within this radius of its barrels (metres). There are no
+    /// cross-sections there.
+    pub zone_radius_m: f64,
     /// Core impedance (`Z0` or `Z_diff`) predicted by `via_25d` (ohms).
     pub core_z_ohms: f64,
     /// Differential via pitch (metres), if differential.
@@ -108,6 +115,8 @@ impl PathElement {
 /// The antipad of a via is its own discontinuity up to this radius (metres). A larger opening is one
 /// in the plane, which the cuts have to see.
 const MAX_VIA_ZONE_M: f64 = 1.0e-3;
+/// Closest that the via model lets the ground pour come (metres).
+const MIN_POUR_GAP_M: f64 = 0.05e-3;
 /// Halvings of a sample step to find where the cross-section changes: to 1/16 of the step.
 const EDGE_HALVINGS: usize = 4;
 /// Cuts that look like an earlier one, and so need no solve, in one [`TraceAnalysis::poll`].
@@ -261,18 +270,19 @@ impl Run {
 
     /// Centre and direction of the cut at `along` the run, from 0 to 1.
     fn cut_at(&self, along: f64) -> ([f64; 2], [f64; 2]) {
-        let (pos, tangent, _) = self.span.sample_at(along * self.span.length_m);
+        let s = along * self.span.length_m;
+        let (pos, tangent, _) = self.span.sample_at(s);
         let across = [-tangent[1], tangent[0]];
         let Some(partner) = &self.partner else {
             return (pos, across);
         };
-        // Through both traces, where they are closest
-        let (other, distance) = partner.closest_point(pos);
-        let center = [0.5 * (pos[0] + other[0]), 0.5 * (pos[1] + other[1])];
+        let PairPoint { on_span: p, on_partner: n } = self.span.pair_at(partner, s);
+        let center = [0.5 * (p[0] + n[0]), 0.5 * (p[1] + n[1])];
+        let distance = hypot2(p[0] - n[0], p[1] - n[1]);
         if distance <= 1e-6 {
             return (center, across);
         }
-        (center, [(pos[0] - other[0]) / distance, (pos[1] - other[1]) / distance])
+        (center, [(p[0] - n[0]) / distance, (p[1] - n[1]) / distance])
     }
 
     /// The part of the run, from 0 to 1, that is outside the circles around the vias at its ends.
@@ -504,8 +514,59 @@ impl TraceAnalysis {
     }
 
     fn via_zone(&self, jump: &ViaJump) -> ViaZone {
-        let radius_m = antipad_radii(&self.board, jump).into_iter().fold(0.0, f64::max);
+        let antipads = self.antipad_radii(jump);
+        let radius_m = antipads.into_iter().chain(self.pour_radius(jump)).fold(0.0, f64::max);
         ViaZone { center: jump.center, radius_m: radius_m.min(MAX_VIA_ZONE_M) }
+    }
+
+    /// How far the ground pour on the signal layers stays from the centre of a via (metres). `None`
+    /// without pour. The via model has one clearance for all layers, so this is their mean.
+    fn pour_radius(&self, jump: &ViaJump) -> Option<f64> {
+        let nets: Vec<&str> = self.net_names.iter().map(String::as_str).collect();
+        let radii: Vec<f64> = (jump.drill.start_layer..=jump.drill.end_layer)
+            .filter(|&row| self.board.stackup.layers[row].is_poured_signal())
+            .filter_map(|row| self.board.measure_pour_radius_m(jump.center, row, &nets))
+            .collect();
+        (!radii.is_empty()).then(|| radii.iter().sum::<f64>() / radii.len() as f64)
+    }
+
+    /// The antipad radii of a via on the planes it is drilled through, from the top down (metres).
+    /// Without planes, it is the clearance of the pour, or a guess.
+    fn antipad_radii(&self, jump: &ViaJump) -> Vec<f64> {
+        let board = &self.board;
+        let mut rows = board.stackup.plane_layer_indices();
+        rows.retain(|row| (jump.drill.start_layer..=jump.drill.end_layer).contains(row));
+        let measured = |&row: &usize| board.measure_antipad_radius_m(jump.center, row);
+        let radii: Vec<f64> = rows.iter().filter_map(measured).collect();
+        if radii.is_empty() {
+            let guess = || {
+                let barrel_r = 0.5 * jump.drill.drill_diameter_m;
+                (0.5 * pad_diameter(board, jump) + 0.20e-3).max(barrel_r + 0.25e-3)
+            };
+            return vec![self.pour_radius(jump).unwrap_or_else(guess)];
+        }
+        radii
+    }
+
+    /// Clearance from the outer edges of the traces to the ground pour beside them in the last cut
+    /// before the via (metres), on the closer side. `None` without pour.
+    fn trace_pour_gap(&self) -> Option<f64> {
+        let cut = self.samples.last()?;
+        let layer = self.board.layer_by_row(cut.layer)?;
+        let reach = self.config.half_width_m;
+        let nets: Vec<&str> = self.net_names.iter().map(String::as_str).collect();
+        let intervals =
+            intersect_trace_cut(&layer.features, cut.pos, cut.cut_dir, reach, &nets);
+        // The traces of the cut, from the outer edge of one to that of the other
+        let half = 0.5 * cut.pair_gap_m.map_or(cut.trace_width_m, |gap| gap + 2.0 * cut.trace_width_m);
+        let is_signal = |iv: &CutInterval| {
+            iv.net.as_ref().is_some_and(|net| self.net_names.contains(net))
+        };
+        let gaps = intervals
+            .iter()
+            .filter(|iv| !is_signal(iv) && is_ground_like_net(iv.net.as_deref(), iv.role))
+            .map(|iv| iv.u0.max(-iv.u1) - half);
+        gaps.filter(|&gap| gap > 0.0).min_by(f64::total_cmp)
     }
 
     /// The via that is item `index` of `path`.
@@ -666,6 +727,8 @@ impl TraceAnalysis {
     fn record_via(&mut self, step: &ViaStep, results: Via25dResults) {
         let via = &results.config.via;
         let jump = &step.jump;
+        let return_vias = step.return_vias(&self.board, via.antipad_radius_m);
+        let return_vias: Vec<[f64; 2]> = return_vias.into_iter().map(|(_, at)| at).collect();
         self.via_jumps.push(ViaJumpResult {
             distance_m: step.distance_m,
             length_m: step.length_m,
@@ -675,7 +738,10 @@ impl TraceAnalysis {
             drill_diameter_m: jump.drill.drill_diameter_m,
             pad_diameter_m: via.pad_diameter_m,
             antipad_radius_m: via.antipad_radius_m,
-            return_via_count: step.return_via_distances(&self.board, via.antipad_radius_m).len(),
+            return_via_count: return_vias.len(),
+            barrels: step.barrels(),
+            return_vias,
+            zone_radius_m: self.via_zone(jump).radius_m,
             core_z_ohms: results.network.core_z_ohms,
             via_pitch_m: step.pitch_m(),
         });
@@ -733,20 +799,6 @@ fn pad_diameter(board: &PcbBoard, jump: &ViaJump) -> f64 {
         .max(drill.drill_diameter_m + 0.10e-3)
 }
 
-/// The antipad radii of a via on the planes it is drilled through, from the top down (metres), or a
-/// guess if there are none.
-fn antipad_radii(board: &PcbBoard, jump: &ViaJump) -> Vec<f64> {
-    let mut rows = board.stackup.plane_layer_indices();
-    rows.retain(|row| (jump.drill.start_layer..=jump.drill.end_layer).contains(row));
-    let measured = |&row: &usize| board.measure_antipad_radius_m(jump.center, row);
-    let radii: Vec<f64> = rows.iter().filter_map(measured).collect();
-    if radii.is_empty() {
-        let barrel_r = 0.5 * jump.drill.drill_diameter_m;
-        return vec![(0.5 * pad_diameter(board, jump) + 0.20e-3).max(barrel_r + 0.25e-3)];
-    }
-    radii
-}
-
 /// `path` from the end that is nearer to the start of `reference`. The ends of a path are picked for each
 /// net by itself, so the traces of a pair can come out in opposite directions.
 fn run_beside(reference: &TracePath, path: TracePath) -> TracePath {
@@ -777,22 +829,25 @@ impl ViaStep {
         Some(hypot2(p[0] - n[0], p[1] - n[1]))
     }
 
-    /// Distances from the ground vias around it to the nearest barrel, closest first.
-    fn return_via_distances(&self, board: &PcbBoard, antipad_radius_m: f64) -> Vec<f64> {
-        let barrels = [Some(&self.jump), self.partner.as_ref()];
-        let to_barrel = |p: &[f64; 2]| {
-            let barrels = barrels.iter().flatten();
-            let distances = barrels.map(|b| hypot2(p[0] - b.center[0], p[1] - b.center[1]));
+    fn barrels(&self) -> Vec<[f64; 2]> {
+        [Some(&self.jump), self.partner.as_ref()].into_iter().flatten().map(|b| b.center).collect()
+    }
+
+    /// The ground vias around it and their distances to the nearest barrel, closest first.
+    fn return_vias(&self, board: &PcbBoard, antipad_radius_m: f64) -> Vec<(f64, [f64; 2])> {
+        let barrels = self.barrels();
+        let to_barrel = |p: [f64; 2]| {
+            let distances = barrels.iter().map(|b| hypot2(p[0] - b[0], p[1] - b[1]));
             distances.fold(f64::INFINITY, f64::min)
         };
         let vias = find_return_vias(board, self.center(), self.jump.drill.net.as_deref());
-        let mut distances: Vec<f64> = vias
-            .iter()
-            .map(to_barrel)
-            .filter(|&d| d >= antipad_radius_m + 0.05e-3 && d <= 2.5e-3)
+        let mut vias: Vec<(f64, [f64; 2])> = vias
+            .into_iter()
+            .map(|at| (to_barrel(at), at))
+            .filter(|&(d, _)| d >= antipad_radius_m + 0.05e-3 && d <= 2.5e-3)
             .collect();
-        distances.sort_by(f64::total_cmp);
-        distances
+        vias.sort_by(|a, b| a.0.total_cmp(&b.0));
+        vias
     }
 }
 
@@ -806,17 +861,17 @@ impl TraceAnalysis {
         let pad_d = pad_diameter(board, jump_p);
 
         let trace_gap_m = self.samples.last().and_then(|s| s.pair_gap_m);
-        let antipads = antipad_radii(board, jump_p);
+        let antipads = self.antipad_radii(jump_p);
         let antipad_r = antipads[0];
         let exit_antipad_r =
             antipads.last().copied().filter(|exit_r| (exit_r - antipad_r).abs() > 0.03e-3);
 
-        let local_ret_dists = step.return_via_distances(board, antipad_r);
-        let ret_count = local_ret_dists.len();
+        let return_vias = step.return_vias(board, antipad_r);
+        let ret_count = return_vias.len();
         let mean_ring_r = if ret_count > 0 {
             // Use the closest ring of return vias (up to 6).
             let take = ret_count.min(6);
-            local_ret_dists[..take].iter().sum::<f64>() / take as f64
+            return_vias[..take].iter().map(|(distance, _)| distance).sum::<f64>() / take as f64
         } else {
             antipad_r + 0.35e-3
         };
@@ -890,6 +945,12 @@ impl TraceAnalysis {
         if let Some(width_m) = widths[0].or(widths[1]) {
             via_cfg.trace_width = TraceWidth::FixedM(width_m);
             via_cfg.exit_trace_width = Some(TraceWidth::FixedM(widths[1].unwrap_or(width_m)));
+        }
+        if let Some(radius_m) = self.pour_radius(jump_p) {
+            via_cfg.pour.pad_gap_m = (radius_m - 0.5 * pad_d).max(MIN_POUR_GAP_M);
+        }
+        if let Some(gap_m) = self.trace_pour_gap() {
+            via_cfg.pour.trace_gap_m = gap_m.max(MIN_POUR_GAP_M);
         }
         let is_unused_pad = |&row: &usize| {
             let drill = &jump_p.drill;
@@ -1007,6 +1068,7 @@ mod tests {
     use pcb_stackup::{CopperContent, StackupLayerKind};
 
     use super::*;
+    use crate::geometry::CopperFeature;
 
     #[test]
     fn profiles_demo_single_ended_trace_with_cutout_and_via_jump() {
@@ -1101,6 +1163,41 @@ mod tests {
             Step::Cut { .. } => None,
         });
         (via.unwrap(), analysis.run().unwrap())
+    }
+
+    /// Ground poured on the top layer, 0.7 mm from the via's centre and 0.2 mm from the 0.34 mm trace.
+    #[test]
+    fn the_via_model_gets_the_clearances_of_the_pour() {
+        let mut board = PcbBoard::demo_4layer_single_ended();
+        if let StackupLayerKind::Copper { content, .. } = &mut board.stackup.layers[0].kind {
+            *content = CopperContent::SIGNAL_AND_GROUND;
+        }
+        let mm = |x: f64, y: f64| [x * 1e-3, y * 1e-3];
+        let mut top = vec![
+            CopperFeature::rect_pour(mm(-4.0, -6.0), mm(24.0, 8.0), "GND"),
+            CopperFeature::clear_rect(mm(-1.0, -0.37), mm(7.0, 0.37)),
+            CopperFeature::clear_rect(mm(5.5, -0.37), mm(8.5, 2.37)),
+            CopperFeature::clear_rect(mm(8.0, 1.63), mm(12.0, 2.37)),
+            CopperFeature::clear_circle(mm(12.0, 2.0), 0.7e-3),
+        ];
+        top.append(&mut board.layers[0].features);
+        board.layers[0].features = top;
+        assert!(board.measure_pour_radius_m(mm(12.0, 2.0), 0, &["SIG1"]).is_some());
+
+        let cfg = CrossSectionConfig { sample_step_m: 2.0e-3, ..Default::default() };
+        let mut analysis = TraceAnalysis::single_ended(Arc::new(board), "SIG1", &cfg).unwrap();
+        while let Some(&Step::Cut { run, along, run_start_m, length_m }) =
+            analysis.steps.get(analysis.done)
+        {
+            analysis.solve_cut(run, along, run_start_m, length_m);
+        }
+        let Some(Step::Via(via)) = analysis.steps.get(analysis.done) else {
+            panic!("the via comes after the first traces");
+        };
+        let pour = analysis.via_config(via).via.pour;
+        assert!(is_near(pour.pad_gap_m, 0.4e-3, 1e-6), "{pour:?}");
+        assert!(is_near(pour.trace_gap_m, 0.2e-3, 1e-6), "{pour:?}");
+        assert!(is_near(analysis.via_zone(&via.jump).radius_m, 0.7e-3, 1e-6));
     }
 
     /// A blind via has no stub, and a backdrilled one a short one. Neither is like a through via.

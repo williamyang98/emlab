@@ -82,6 +82,76 @@ impl TraceSpan {
     }
 }
 
+/// Where a cut goes through both traces of a pair.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PairPoint {
+    pub on_span: [f64; 2],
+    pub on_partner: [f64; 2],
+}
+
+impl TraceSpan {
+    /// The point of `partner` that is level with distance `s` along this span: the line through both is
+    /// perpendicular to the mean direction of the two traces. Their middle is then on the pair's
+    /// centre line, also where the pair bends or fans out. The closest point isn't, as it stays at the
+    /// corner of a bend.
+    pub(crate) fn pair_at(&self, partner: &TraceSpan, s: f64) -> PairPoint {
+        /// Steps on either side of the closest point to search.
+        const STEPS: i32 = 60;
+        let (pos, tangent, _) = self.sample_at(s);
+        let (closest, distance) = partner.closest_point(pos);
+        let closest_s = partner.distance_along(closest);
+        // How far ahead of `pos` the partner is there
+        let ahead = |s: f64| {
+            let (other, other_tangent, _) = partner.sample_at(s);
+            let mean = [tangent[0] + other_tangent[0], tangent[1] + other_tangent[1]];
+            (other[0] - pos[0]) * mean[0] + (other[1] - pos[1]) * mean[1]
+        };
+        let at = |i: i32| {
+            let reach = 1.5 * distance.max(1e-5);
+            (closest_s + reach * f64::from(i) / f64::from(STEPS)).clamp(0.0, partner.length_m)
+        };
+        // Near a bend there can be two such places. The right one is about as far along the partner, from
+        // the start, or from the end if one of the two has a detour in between to match their lengths.
+        let mismatch = |other: f64| {
+            let from_end = (partner.length_m - other) - (self.length_m - s);
+            (other - s).abs().min(from_end.abs())
+        };
+        let mut level: Option<f64> = None;
+        for i in -STEPS..STEPS {
+            let [mut behind, mut past] = [at(i), at(i + 1)];
+            if past <= behind || ahead(behind) > 0.0 || ahead(past) < 0.0 {
+                continue;
+            }
+            for _ in 0..30 {
+                let half = 0.5 * (behind + past);
+                if ahead(half) <= 0.0 { behind = half } else { past = half }
+            }
+            if level.is_none_or(|best| mismatch(behind) < mismatch(best)) {
+                level = Some(behind);
+            }
+        }
+        // At the ends, one trace can reach a little further than the other
+        let on_partner = level.map_or(closest, |s| partner.sample_at(s).0);
+        PairPoint { on_span: pos, on_partner }
+    }
+
+    /// Distance along this span to `point`, which is on it (metres).
+    fn distance_along(&self, point: [f64; 2]) -> f64 {
+        let (mut nearest, mut along, mut start) = (f64::INFINITY, 0.0, 0.0);
+        for seg in self.points.windows(2) {
+            let from_start = hypot2(point[0] - seg[0][0], point[1] - seg[0][1]);
+            let distance = point_to_segment_dist(point, seg[0], seg[1]);
+            let length = hypot2(seg[1][0] - seg[0][0], seg[1][1] - seg[0][1]);
+            if distance < nearest {
+                nearest = distance;
+                along = start + from_start.min(length);
+            }
+            start += length;
+        }
+        along
+    }
+}
+
 /// One vertical via transition along a traced net.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ViaJump {
@@ -577,5 +647,62 @@ mod tests {
         let path = extract_trace_path(&board, "LOOP", None, None).unwrap();
         assert!((path.total_planar_length_m - 5.0e-3).abs() < 1e-9);
         assert_eq!(path.other_ends, 1);
+    }
+
+    fn span(points: &[[f64; 2]]) -> TraceSpan {
+        let points: Vec<[f64; 2]> = points.iter().map(|p| [p[0] * 1e-3, p[1] * 1e-3]).collect();
+        let length = |w: &[[f64; 2]]| hypot2(w[1][0] - w[0][0], w[1][1] - w[0][1]);
+        TraceSpan {
+            layer: 0,
+            widths_m: vec![0.2e-3; points.len() - 1],
+            length_m: points.windows(2).map(length).sum(),
+            points,
+        }
+    }
+
+    /// Where the traces of a pair fan in from a connector or out to their vias, each mirrors the other, so the centre line stays
+    /// straight and the cuts go right across it.
+    #[test]
+    fn the_centre_line_of_a_pair_that_fans_in_and_out_is_straight() {
+        let p = span(&[[0.5, 0.63], [1.78, 0.63], [2.02, 0.39], [5.0, 0.39], [6.0, 1.39]]);
+        let n = span(&[[0.5, -0.63], [1.78, -0.63], [2.02, -0.39], [5.0, -0.39], [6.0, -1.39]]);
+        for i in 0..=100 {
+            let pair = p.pair_at(&n, p.length_m * f64::from(i) / 100.0);
+            let [a, b] = [pair.on_span, pair.on_partner];
+            assert!((a[0] - b[0]).abs() < 1e-8 && (a[1] + b[1]).abs() < 1e-8, "{i}: {pair:?}");
+        }
+    }
+
+    /// In a bend of both traces, the centre line stays as far from one as from the other.
+    #[test]
+    fn the_centre_line_of_a_pair_in_a_bend_is_in_the_middle() {
+        // 0.4 mm apart, turning left by 45 degrees
+        let shift = 0.2 * (std::f64::consts::PI / 8.0).tan();
+        let d = 0.2 / 2f64.sqrt();
+        let p = span(&[[0.0, 0.2], [5.0 - shift, 0.2], [8.0 - d, 3.0 + d]]);
+        let n = span(&[[0.0, -0.2], [5.0 + shift, -0.2], [8.0 + d, 3.0 - d]]);
+        for i in 1..100 {
+            let pair = p.pair_at(&n, p.length_m * f64::from(i) / 100.0);
+            let [a, b] = [pair.on_span, pair.on_partner];
+            let middle = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+            let to = |s: &TraceSpan| s.closest_point(middle).1;
+            assert!((to(&p) - to(&n)).abs() < 0.01e-3, "{i}: {:e} {:e}", to(&p), to(&n));
+            assert!(hypot2(a[0] - b[0], a[1] - b[1]) < 0.45e-3, "{i}: {pair:?}");
+        }
+    }
+
+    /// A detour in one trace doesn't tilt the cuts beyond it.
+    #[test]
+    fn a_length_matching_detour_leaves_the_rest_of_the_pair_alone() {
+        let p = span(&[[0.0, 0.3], [3.0, 0.3], [3.0, 1.3], [3.5, 1.3], [3.5, 0.3], [8.0, 0.3], [9.0, 1.3]]);
+        let n = span(&[[0.0, -0.3], [8.0, -0.3], [9.0, -1.3]]);
+        for i in 0..=100 {
+            let s = p.length_m * f64::from(i) / 100.0;
+            let pair = p.pair_at(&n, s);
+            let [a, b] = [pair.on_span, pair.on_partner];
+            if !(2.5e-3..=6.0e-3).contains(&s) {
+                assert!((a[0] - b[0]).abs() < 1e-8, "{i}: {pair:?}");
+            }
+        }
     }
 }

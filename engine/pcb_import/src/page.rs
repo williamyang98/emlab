@@ -23,7 +23,7 @@ use visualiser_ui::{
 };
 
 use crate::{
-    BadFiles, BoardCrop3d, CopperShape, CrossSectionConfig, FeatureRole, ImportProblem, MissingPart, PcbBoard, PickedFile, Polarity, SignalNets, SliceResult,
+    BadFiles, BoardCrop3d, CopperShape, CrossSectionConfig, DrillHole, FeatureRole, ImportProblem, MissingPart, PcbBoard, PickedFile, Polarity, SignalNets, SliceResult,
     SectionPart, SolvedSliceInspector, TraceAnalysis, TraceProfileResults, TraceSection,
     board::is_ground_like_net,
     build_fdtd_scene, extract_trace_path,
@@ -2289,9 +2289,25 @@ impl PcbImportPage {
                 }
             }
             for vj in &res.via_jumps {
-                let c = to_screen(vj.center);
-                let r_ap = (vj.antipad_radius_m * self.view_scale).max(6.0) as f32;
-                painter.circle_stroke(c, r_ap, Stroke::new(1.5, colors.via_jump));
+                // Everything in here is in the via's own model, up to its antipads
+                let zone: Vec<Pos2> = around(&vj.barrels, vj.zone_radius_m)
+                    .into_iter()
+                    .map(to_screen)
+                    .collect();
+                painter.add(egui::Shape::convex_polygon(
+                    zone,
+                    colors.via_jump.gamma_multiply(0.18),
+                    Stroke::new(1.5, colors.via_jump),
+                ));
+                for &return_via in &vj.return_vias {
+                    let is_same = |d: &&DrillHole| {
+                        hypot2(d.center[0] - return_via[0], d.center[1] - return_via[1]) < 1e-6
+                    };
+                    let drill_d = self.board.drills.iter().find(is_same).map_or(0.3e-3, |d| d.drill_diameter_m);
+                    let radius = (0.5 * drill_d * self.view_scale) as f32 + 6.0;
+                    let ring = Stroke::new(1.5, colors.via_jump);
+                    painter.circle_stroke(to_screen(return_via), radius, ring);
+                }
             }
         }
 
@@ -3128,6 +3144,23 @@ fn draw_copper_shape(
             }
         }
     }
+}
+
+/// The convex outline around circles of `radius` at one point, or at two.
+fn around(centers: &[[f64; 2]], radius: f64) -> Vec<[f64; 2]> {
+    const STEPS: usize = 48;
+    let (Some(&a), Some(&b)) = (centers.first(), centers.last()) else {
+        return Vec::new();
+    };
+    let apart = [b[0] - a[0], b[1] - a[1]];
+    (0..STEPS)
+        .map(|k| {
+            let (sin, cos) = (std::f64::consts::TAU * k as f64 / STEPS as f64).sin_cos();
+            // The half that faces away from `a` is around `b`
+            let c = if cos * apart[0] + sin * apart[1] > 0.0 { b } else { a };
+            [c[0] + radius * cos, c[1] + radius * sin]
+        })
+        .collect()
 }
 
 fn draw_scale_bar(painter: &egui::Painter, rect: Rect, scale_px_per_m: f64, col: Color32) {
