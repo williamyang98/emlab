@@ -3,9 +3,12 @@
 //! Each FDTD run returns a full TDR curve, so the traces and the via are fitted at once instead of
 //! one after another or through a single scalar. How it works, how it differs between kinds of via
 //! and how to extend it: @design(via_3d_optimiser). Keep that page in step with this file.
+//! The fit itself is `via_design::optimise`, shared with `via_25d`.
 
 use gpu_common::GpuContext;
 use rf_math::{SearchDesign as _, SearchEstimate, SearchSpec};
+pub use via_design::{ViaOptimiseStatus, ViaOptimiseVar, s11_limit_ghz};
+use via_design::optimise::{self, ANTIPAD_TO_ROD_M, FitPoint, Jacobian, MAX_STALLS, MAX_STEP, TdrFit, dot};
 
 use crate::{
     config::{FeedEnd, TraceWidth, ViaConfig},
@@ -14,32 +17,14 @@ use crate::{
     search::{ViaSearchParam, ViaSearchTarget},
 };
 
-/// Clearance kept between the antipad edge and the return vias when both can move (metres).
-const ANTIPAD_TO_ROD_M: f64 = 0.05e-3;
-/// Spacing of the resampled TDR residual (picoseconds).
-const SAMPLE_PS: f64 = 1.0;
 /// Relative parameter change of a probe run, large enough to stand clear of remeshing noise.
 const PROBE_STEP: f64 = 0.1;
-/// Largest relative parameter change of one Gauss–Newton step.
-const MAX_STEP: f64 = 0.25;
 /// Steps below this relative size are within remeshing noise and end the optimisation.
 const MIN_STEP: f64 = 0.015;
-/// Levenberg damping relative to the most sensitive parameter: holds back trades between
-/// parameters that do nearly the same thing (pitch and ring, pad and antipad).
-const DAMPING: f64 = 0.03;
 /// Relative score improvement below which a refinement counts as stalled.
 const MIN_GAIN: f64 = 0.05;
-/// Stalled refinements that end the optimisation: what is left is remeshing noise.
-const MAX_STALLS: usize = 2;
 /// Relative error of the line impedance below which the trace is left alone.
 const FEED_DEADBAND: f64 = 0.0075;
-
-/// One tuned parameter and the range it may move in (metres).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ViaOptimiseVar {
-    pub param: ViaSearchParam,
-    pub bounds: (f64, f64),
-}
 
 /// What [`ViaOptimiser`] tunes and when it stops.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,24 +60,8 @@ impl ViaOptimiseSpec {
     }
 
     /// Via body parameters of `config` that can be fitted, with whether each is tuned by default.
-    ///
-    /// The pad defaults to fixed because it trades off one-for-one against the antipad. A pair
-    /// tunes both pitch and ring: either one alone stops raising the core once it outgrows the
-    /// other. A board without planes has no antipad to tune.
     pub fn body_params(config: &ViaConfig) -> Vec<(ViaSearchParam, bool)> {
-        let mut out = vec![(ViaSearchParam::RingRadius, true)];
-        if config.is_differential() {
-            out.push((ViaSearchParam::ViaPitch, true));
-        }
-        if config.has_antipad() {
-            out.push((ViaSearchParam::AntipadRadius, true));
-        }
-        if config.has_exit_antipad() {
-            let asymmetric = !config.feeds_match() || config.exit_antipad_radius_m.is_some();
-            out.push((ViaSearchParam::ExitAntipadRadius, asymmetric));
-        }
-        out.push((ViaSearchParam::PadDiameter, false));
-        out
+        optimise::body_params(config)
     }
 
     /// Builds a spec tuning `feed` and `body`, with bounds derived from `config`'s clearances.
@@ -111,13 +80,7 @@ impl ViaOptimiseSpec {
                     bounds: config.param_bounds(param),
                 })
                 .collect(),
-            body: body
-                .iter()
-                .map(|&param| ViaOptimiseVar {
-                    param,
-                    bounds: joint_bounds(param, config, body),
-                })
-                .collect(),
+            body: optimise::body_vars(config, body),
             max_runs: 10,
             confirm_resolution_m: (config.resolution_m >= 0.1e-3 - 1e-9)
                 .then_some(0.5 * config.resolution_m),
@@ -126,10 +89,7 @@ impl ViaOptimiseSpec {
 
     /// The recommended parameters for `config`, targeting its `port_ohms`.
     pub fn default_for(config: &ViaConfig) -> Self {
-        let body: Vec<_> = Self::body_params(config)
-            .into_iter()
-            .filter_map(|(p, on)| on.then_some(p))
-            .collect();
+        let body = optimise::default_body(config);
         Self::new(config, config.port_ohms, &Self::TRACE_WIDTHS, &body)
     }
 
@@ -147,38 +107,6 @@ impl ViaOptimiseSpec {
         }
         out
     }
-}
-
-/// [`SearchDesign::param_bounds`](rf_math::SearchDesign::param_bounds), except that a clearance to
-/// another *tuned* parameter is taken at that parameter's far end: the two move together and are
-/// re-checked on every candidate.
-fn joint_bounds(param: ViaSearchParam, config: &ViaConfig, body: &[ViaSearchParam]) -> (f64, f64) {
-    let mut c = config.clone();
-    let tuned = |p| body.contains(&p);
-    match param {
-        ViaSearchParam::RingRadius
-            if tuned(ViaSearchParam::AntipadRadius) || tuned(ViaSearchParam::ExitAntipadRadius) =>
-        {
-            let lo = config.param_bounds(ViaSearchParam::AntipadRadius).0;
-            if tuned(ViaSearchParam::AntipadRadius) {
-                c.antipad_radius_m = lo;
-            }
-            if tuned(ViaSearchParam::ExitAntipadRadius) {
-                c.exit_antipad_radius_m = Some(lo);
-            }
-        }
-        ViaSearchParam::AntipadRadius | ViaSearchParam::ExitAntipadRadius
-            if tuned(ViaSearchParam::RingRadius) =>
-        {
-            let hi = config.param_bounds(ViaSearchParam::RingRadius).1;
-            c.set_param(ViaSearchParam::RingRadius, hi);
-        }
-        ViaSearchParam::PadDiameter if tuned(ViaSearchParam::AntipadRadius) => {
-            c.antipad_radius_m = joint_bounds(ViaSearchParam::AntipadRadius, config, body).1;
-        }
-        _ => {}
-    }
-    c.param_bounds(param)
 }
 
 /// Why a run was made.
@@ -199,12 +127,7 @@ impl ViaOptimiseStage {
         match self {
             Self::Original => "Original",
             Self::WarmStart => "Warm start",
-            Self::Probe(ViaSearchParam::RingRadius) => "Probe ring",
-            Self::Probe(ViaSearchParam::ViaPitch) => "Probe pitch",
-            Self::Probe(ViaSearchParam::AntipadRadius) => "Probe antipad",
-            Self::Probe(ViaSearchParam::ExitAntipadRadius) => "Probe exit antipad",
-            Self::Probe(ViaSearchParam::PadDiameter) => "Probe pad",
-            Self::Probe(_) => "Probe",
+            Self::Probe(param) => optimise::probe_label(param),
             Self::Refine => "Refine",
             Self::Confirm => "Finer-mesh check",
         }
@@ -314,69 +237,6 @@ pub enum ViaOptimiseOutcome {
 /// Smallest `|S11|` advantage (dB) worth pointing out: less is within remeshing noise.
 const S11_MARGIN_DB: f64 = 0.5;
 
-/// Progress of a [`ViaOptimiser`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ViaOptimiseStatus {
-    Running,
-    /// No step is predicted to improve the best design beyond remeshing noise.
-    Converged,
-    /// `max_runs` was reached.
-    RunLimit,
-    /// [`ViaOptimiser::stop`] was called.
-    Stopped,
-    Failed(String),
-}
-
-pub use via_design::s11_limit_ghz;
-
-/// One run reduced to what the fit needs.
-struct Fit {
-    /// `Z - Z_target` across the via, with the traces' own errors removed.
-    residual: Vec<f64>,
-    /// Body parameter values, in [`ViaOptimiseSpec::body`] order.
-    x: Vec<f64>,
-}
-
-/// Where the fit's window sits on the TDR time axis (picoseconds).
-struct Window {
-    via_start: f64,
-    via_end: f64,
-    margin: f64,
-    sigma: f64,
-}
-
-impl Window {
-    fn of(config: &ViaConfig) -> Result<Self, String> {
-        let transitions = config.transitions()?;
-        Ok(Self {
-            via_start: transitions[1].round_trip_s * 1e12,
-            via_end: transitions[4].round_trip_s * 1e12,
-            margin: config.tdr_margin_s(&transitions) * 1e12,
-            sigma: config.tdr_edge_sigma_s() * 1e12,
-        })
-    }
-
-    fn samples(&self) -> impl Iterator<Item = f64> + '_ {
-        let n = ((self.via_end - self.via_start + 2.0 * self.margin) / SAMPLE_PS).round() as usize;
-        (0..=n).map(|k| self.via_start - self.margin + k as f64 * SAMPLE_PS)
-    }
-
-    /// Shares of the reading at `t` that still see the entry trace and already see the exit trace,
-    /// instead of the via: 1 on that trace, falling to 0 inside the via over one TDR edge (logistic
-    /// stand-in for the Gaussian CDF).
-    fn line_shares(&self, t: f64) -> [f64; 2] {
-        let cdf = |u: f64| 1.0 / (1.0 + (-1.702 * u).exp());
-        [1.0 - cdf((t - self.via_start) / self.sigma), cdf((t - self.via_end) / self.sigma)]
-    }
-}
-
-fn sample_trace(trace: &[[f64; 2]], t: f64) -> f64 {
-    let i = trace.partition_point(|p| p[0] < t).clamp(1, trace.len() - 1);
-    let (a, b) = (trace[i - 1], trace[i]);
-    let frac = ((t - a[0]) / (b[0] - a[0])).clamp(0.0, 1.0);
-    a[1] + frac * (b[1] - a[1])
-}
-
 /// Reduces a run to its metrics and the trace-corrected residual across the via.
 fn measure(
     config: &ViaConfig,
@@ -394,19 +254,8 @@ fn measure(
     let exit_ohms = (tdr.exit_trace_ohms)
         .filter(|z| z.is_finite())
         .ok_or("the TDR curve does not resolve the exit trace")?;
-    let window = Window::of(config)?;
     let line_errors = [entry_ohms - target, exit_ohms - target];
-    let (mut sum_sq, mut peak, mut residual) = (0.0, 0.0f64, Vec::new());
-    for t in window.samples() {
-        let error = sample_trace(&tdr.by_time_ps, t) - target;
-        if !error.is_finite() {
-            return Err("the TDR curve has non-finite samples".to_owned());
-        }
-        sum_sq += error * error;
-        peak = peak.max(error.abs());
-        residual.push(error - dot(&line_errors, &window.line_shares(t)));
-    }
-    let via_rms_ohms = (sum_sq / residual.len() as f64).sqrt();
+    let fit = TdrFit::new(config, &tdr.by_time_ps, line_errors, target)?;
     let core_ohms = results
         .via_impedance
         .as_ref()
@@ -418,8 +267,8 @@ fn measure(
             entry_ohms,
             exit_ohms,
             core_ohms,
-            via_rms_ohms,
-            via_peak_ohms: peak,
+            via_rms_ohms: fit.via_rms_ohms,
+            via_peak_ohms: fit.via_peak_ohms,
             worst_s11_db: results
                 .sparams
                 .as_ref()
@@ -428,42 +277,11 @@ fn measure(
                 .sparams
                 .as_ref()
                 .and_then(|s| s.worst_s21_db_below(s11_limit_ghz(config))),
-            score_ohms: via_rms_ohms.hypot((0.5 * dot(&line_errors, &line_errors)).sqrt()),
+            score_ohms: (fit.via_rms_ohms)
+                .hypot((0.5 * dot(&line_errors, &line_errors)).sqrt()),
         },
-        residual,
+        fit.residual,
     ))
-}
-
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
-}
-
-/// Minimises `|r + J u|² + λ|u|²` inside the box `lo..hi` by coordinate descent. `λ` ([`DAMPING`])
-/// settles parameters whose columns are nearly parallel.
-fn bounded_least_squares(
-    jacobian: &[Vec<f64>],
-    residual: &[f64],
-    lo: &[f64],
-    hi: &[f64],
-) -> Vec<f64> {
-    let n = jacobian.len();
-    let h: Vec<Vec<f64>> = jacobian
-        .iter()
-        .map(|a| jacobian.iter().map(|b| dot(a, b)).collect())
-        .collect();
-    let g: Vec<f64> = jacobian.iter().map(|a| dot(a, residual)).collect();
-    let damping = DAMPING * (0..n).map(|i| h[i][i]).fold(0.0, f64::max);
-    let mut u = vec![0.0; n];
-    for _ in 0..500 {
-        for i in 0..n {
-            let curvature = h[i][i] + damping;
-            if curvature > 0.0 {
-                let slope = g[i] + dot(&h[i], &u) - h[i][i] * u[i];
-                u[i] = (-slope / curvature).clamp(lo[i], hi[i]);
-            }
-        }
-    }
-    u
 }
 
 /// Textbook impedance of the trace that `param` sets (either one for the gap, which only tunes
@@ -507,7 +325,7 @@ fn solve_feed(
 pub struct ViaOptimiser {
     spec: ViaOptimiseSpec,
     points: Vec<ViaOptimisePoint>,
-    fits: Vec<Fit>,
+    fits: Vec<FitPoint>,
     pending: Option<(ViaOptimiseStage, ViaConfig)>,
     /// The starting design as given, before its trace widths were pinned.
     original: ViaConfig,
@@ -519,8 +337,7 @@ pub struct ViaOptimiser {
     best: Option<usize>,
     /// `best` as it stood after each run.
     best_history: Vec<Option<usize>>,
-    /// `d(residual) / d(relative change)` per body parameter; filled in by the probes.
-    jacobian: Vec<Vec<f64>>,
+    jacobian: Jacobian,
     trust: f64,
     /// Refinements so far that gained less than [`MIN_GAIN`].
     stalls: usize,
@@ -586,7 +403,7 @@ impl ViaOptimiser {
             origin: 0,
             best: None,
             best_history: Vec::new(),
-            jacobian: Vec::new(),
+            jacobian: Jacobian::default(),
             trust: MAX_STEP,
             stalls: 0,
             status: ViaOptimiseStatus::Running,
@@ -600,18 +417,13 @@ impl ViaOptimiser {
             let value = solve_feed(&start, feed.param, model, feed.bounds)?;
             start.set_param(feed.param, value);
         }
-        let mut x: Vec<f64> = this
-            .spec
-            .body
-            .iter()
-            .map(|v| start.param_value(v.param).unwrap_or(v.bounds.0))
-            .collect();
+        let mut x = optimise::body_values(&this.spec.body, &start);
         if let Some(scale) = this.solve_core_scale(&start, this.spec.target_ohms) {
             for i in this.core_params() {
                 x[i] *= scale;
             }
         }
-        let warm = this.with_body(&start, &x);
+        let warm = optimise::with_body(&this.spec.body, &start, &x);
         // A fixed neighbour can rule the 2D solution out; the starting geometry is then the best
         // valid guess.
         let warm = if warm.validate().is_ok() { warm } else { start };
@@ -729,7 +541,7 @@ impl ViaOptimiser {
         for (i, var) in self.spec.body.iter().enumerate() {
             let stage = Stage::Probe(var.param);
             let probe = made(stage).unwrap_or_else(|| {
-                if i < self.jacobian.len() {
+                if i < self.jacobian.probed() {
                     return Phase::Skipped("No room to move");
                 }
                 tuning_over.unwrap_or_else(|| Phase::one_of(&mut budget))
@@ -906,9 +718,9 @@ impl ViaOptimiser {
             self.finish(self.tuning_end.clone().unwrap_or(ViaOptimiseStatus::Converged));
             return &self.status;
         }
-        self.fits.push(Fit {
+        self.fits.push(FitPoint {
             residual,
-            x: self.body_values(&self.points[index].config),
+            x: optimise::body_values(&self.spec.body, &self.points[index].config),
         });
         // An original outside the allowed ranges is a reference only, not a design to return.
         let eligible = stage != ViaOptimiseStage::Original
@@ -921,24 +733,16 @@ impl ViaOptimiser {
 
         match stage {
             ViaOptimiseStage::Probe(_) => {
-                let i = self.jacobian.len();
-                let u = self.relative_step(self.origin, index)[i];
-                let column = self.fits[index]
-                    .residual
-                    .iter()
-                    .zip(&self.fits[self.origin].residual)
-                    .map(|(new, old)| (new - old) / u)
-                    .collect();
-                self.jacobian.push(column);
+                self.jacobian.push_probe(&self.fits[self.origin], &self.fits[index]);
             }
             ViaOptimiseStage::Refine => {
-                self.broyden_update(self.origin, index);
+                self.jacobian.update(&self.fits[self.origin], &self.fits[index]);
                 let before = self.points[self.origin].metrics.score_ohms;
                 if score > (1.0 - MIN_GAIN) * before {
                     self.stalls += 1;
                 }
                 if !improved {
-                    let step = self.relative_step(self.origin, index);
+                    let step = self.fits[self.origin].relative_step(&self.fits[index]);
                     self.trust = 0.5 * step.iter().fold(0.0f64, |m, u| m.max(u.abs()));
                 }
             }
@@ -984,15 +788,14 @@ impl ViaOptimiser {
         self.origin = origin;
         let base = self.retuned_feed(origin)?;
 
-        while self.jacobian.len() < self.spec.body.len() {
-            let i = self.jacobian.len();
+        while self.jacobian.probed() < self.spec.body.len() {
+            let i = self.jacobian.probed();
             if let Some(config) = self.plan_probe(&base, origin, i) {
                 let param = self.spec.body[i].param;
                 return Ok(Some((ViaOptimiseStage::Probe(param), config)));
             }
             // No room to move either way: a zero column holds the parameter where it is.
-            self.jacobian
-                .push(vec![0.0; self.fits[origin].residual.len()]);
+            self.jacobian.push_fixed(&self.fits[origin]);
         }
 
         let feed_moved = base != self.points[origin].config;
@@ -1007,22 +810,10 @@ impl ViaOptimiser {
                 Ok(None)
             };
         }
-        let x = &self.fits[origin].x;
-        let (lo, hi): (Vec<f64>, Vec<f64>) = self
-            .spec
-            .body
-            .iter()
-            .zip(x)
-            .map(|(v, &x)| {
-                (
-                    (v.bounds.0 / x - 1.0).clamp(-self.trust, 0.0),
-                    (v.bounds.1 / x - 1.0).clamp(0.0, self.trust),
-                )
-            })
-            .unzip();
-        let u = bounded_least_squares(&self.jacobian, &self.fits[origin].residual, &lo, &hi);
-        match self.valid_step(&base, x, &u) {
-            Some(config) if self.largest_change(x, &config) >= MIN_STEP => refine(config),
+        let (body, fit) = (&self.spec.body, &self.fits[origin]);
+        let u = self.jacobian.best_step(body, fit, self.trust);
+        match optimise::valid_step(body, &base, &fit.x, &u) {
+            Some(config) if self.largest_change(&fit.x, &config) >= MIN_STEP => refine(config),
             // Retuning the trace again after it did not help would repeat the same run.
             _ if feed_moved && self.points.iter().all(|p| p.config != base) => refine(base),
             _ => Ok(None),
@@ -1031,35 +822,15 @@ impl ViaOptimiser {
 
     /// Candidate that moves only body parameter `i`, in the direction that should help.
     fn plan_probe(&self, base: &ViaConfig, origin: usize, i: usize) -> Option<ViaConfig> {
-        let x = &self.fits[origin].x;
-        let var = self.spec.body[i];
+        let (body, x) = (&self.spec.body, &self.fits[origin].x);
+        let var = body[i];
         // The core's 2D model says how far to go once its bias against 3D is known.
         let modelled = self.points[origin].metrics.core_ohms.and_then(|measured| {
             let predicted = base.coax_z0_2d()?.ok()?;
             let value = self.solve_core(base, i, self.spec.target_ohms * predicted / measured)?;
             Some(value / x[i] - 1.0)
         });
-        let res = &self.fits[origin].residual;
-        let split_antipad = self
-            .spec
-            .body
-            .iter()
-            .any(|v| v.param == ViaSearchParam::ExitAntipadRadius);
-        let half = (res.len() / 2).max(1);
-        // For split entry/exit antipads, steer each probe by its own half of the via window.
-        let slice = match var.param {
-            ViaSearchParam::AntipadRadius if split_antipad => &res[..half.min(res.len())],
-            ViaSearchParam::ExitAntipadRadius => &res[res.len().saturating_sub(half)..],
-            _ => res,
-        };
-        let mean_error: f64 = slice.iter().sum();
-        // A larger pad adds capacitance; everything else here opens the via up.
-        let raises_z = if var.param == ViaSearchParam::PadDiameter {
-            -1.0
-        } else {
-            1.0
-        };
-        let direction = if mean_error < 0.0 { raises_z } else { -raises_z };
+        let direction = optimise::probe_direction(body, i, &self.fits[origin].residual);
         let first = match modelled {
             Some(u) if u.abs() >= 0.5 * PROBE_STEP => u.clamp(-MAX_STEP, MAX_STEP),
             _ => direction * PROBE_STEP,
@@ -1069,51 +840,10 @@ impl ViaOptimiser {
             .find_map(|u| {
                 let mut step = vec![0.0; x.len()];
                 step[i] = u.clamp(var.bounds.0 / x[i] - 1.0, var.bounds.1 / x[i] - 1.0);
-                let config = self.valid_step(base, x, &step)?;
-                let moved = self.body_values(&config)[i] / x[i] - 1.0;
+                let config = optimise::valid_step(body, base, x, &step)?;
+                let moved = optimise::body_values(body, &config)[i] / x[i] - 1.0;
                 (moved.abs() >= 0.3 * PROBE_STEP).then_some(config)
             })
-    }
-
-    /// `base` with the body at `x * (1 + u)`, backing off towards `x` until the geometry is valid.
-    fn valid_step(&self, base: &ViaConfig, x: &[f64], u: &[f64]) -> Option<ViaConfig> {
-        (0..5).find_map(|halvings| {
-            let scale = 0.5f64.powi(halvings);
-            let moved: Vec<f64> = x
-                .iter()
-                .zip(u)
-                .map(|(x, u)| x * (1.0 + scale * u))
-                .collect();
-            let config = self.with_body(base, &moved);
-            config.validate().is_ok().then_some(config)
-        })
-    }
-
-    /// Sets the body parameters on a copy of `base`, keeping a tuned antipad clear of the rods.
-    fn with_body(&self, base: &ViaConfig, x: &[f64]) -> ViaConfig {
-        let mut config = base.clone();
-        for (var, &value) in self.spec.body.iter().zip(x) {
-            config.set_param(var.param, value.clamp(var.bounds.0, var.bounds.1));
-        }
-        let limit = config.return_vias.inner_radius_m() - ANTIPAD_TO_ROD_M;
-        if self
-            .spec
-            .body
-            .iter()
-            .any(|v| v.param == ViaSearchParam::AntipadRadius)
-        {
-            config.antipad_radius_m = config.antipad_radius_m.min(limit);
-        }
-        if self
-            .spec
-            .body
-            .iter()
-            .any(|v| v.param == ViaSearchParam::ExitAntipadRadius)
-            && let Some(r_exit) = &mut config.exit_antipad_radius_m
-        {
-            *r_exit = (*r_exit).min(limit);
-        }
-        config
     }
 
     fn within_bounds(&self, config: &ViaConfig) -> bool {
@@ -1124,51 +854,12 @@ impl ViaOptimiser {
         })
     }
 
-    fn body_values(&self, config: &ViaConfig) -> Vec<f64> {
-        self.spec
-            .body
-            .iter()
-            .map(|v| config.param_value(v.param).unwrap_or(f64::NAN))
-            .collect()
-    }
-
     fn largest_change(&self, x: &[f64], config: &ViaConfig) -> f64 {
-        self.body_values(config)
+        optimise::body_values(&self.spec.body, config)
             .iter()
             .zip(x)
             .map(|(new, old)| (new / old - 1.0).abs())
             .fold(0.0, f64::max)
-    }
-
-    fn relative_step(&self, from: usize, to: usize) -> Vec<f64> {
-        self.fits[to]
-            .x
-            .iter()
-            .zip(&self.fits[from].x)
-            .map(|(new, old)| new / old - 1.0)
-            .collect()
-    }
-
-    /// Corrects the Jacobian so it reproduces the step `from -> to` exactly.
-    fn broyden_update(&mut self, from: usize, to: usize) {
-        let u = self.relative_step(from, to);
-        let norm_sq = dot(&u, &u);
-        if norm_sq < 1e-8 {
-            return;
-        }
-        // Short lines can clip the window by a sample between runs, so stop at the shortest.
-        let samples = (self.jacobian.iter().map(Vec::len))
-            .chain([from, to].map(|i| self.fits[i].residual.len()))
-            .min()
-            .unwrap_or(0);
-        for k in 0..samples {
-            let actual = self.fits[to].residual[k] - self.fits[from].residual[k];
-            let predicted: f64 = self.jacobian.iter().zip(&u).map(|(c, u)| c[k] * u).sum();
-            let miss = (actual - predicted) / norm_sq;
-            for (column, u) in self.jacobian.iter_mut().zip(&u) {
-                column[k] += miss * u;
-            }
-        }
     }
 
     /// Run `index`'s design with the best traces known, each found on its own.
@@ -1314,7 +1005,7 @@ mod tests {
     /// off their analytical values, each kind of line by its own amount, and each pad adds a dip that a larger antipad (or smaller pad)
     /// removes, smeared by the TDR edge.
     fn fake_run(config: &ViaConfig) -> ViaResults {
-        let w = Window::of(config).unwrap();
+        let w = optimise::TdrWindow::of(config).unwrap();
         let line = 0.982 * config.feed_impedance_ohms().unwrap();
         let exit_bias = if config.feeds_match_but_for_width() { 0.982 } else { 0.95 };
         let exit = exit_bias * config.exit_feed_impedance_ohms().unwrap();
@@ -1823,14 +1514,5 @@ mod tests {
         assert_eq!(opt.better_s11_run(), None, "within noise");
         opt.points[other].metrics.worst_s11_db = Some(-24.0);
         assert_eq!(opt.better_s11_run(), Some(other));
-    }
-
-    #[test]
-    fn bounded_least_squares_respects_the_box() {
-        let j = vec![vec![1.0, 0.0], vec![0.0, 2.0]];
-        let u = bounded_least_squares(&j, &[-1.0, -1.0], &[-0.2, -1.0], &[0.2, 1.0]);
-        assert!((u[0] - 0.2).abs() < 1e-12);
-        // Undamped minimum 0.5, pulled in by the damping on the stronger column.
-        assert!((u[1] - 0.5 / (1.0 + DAMPING)).abs() < 1e-12);
     }
 }

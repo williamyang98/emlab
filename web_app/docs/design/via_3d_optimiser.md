@@ -2,6 +2,8 @@
 
 How `engine/via_3d/src/optimiser.rs` turns a 3D via into one that matches a target impedance. Code that this page describes carries `@design(via_3d_optimiser)`.
 
+The fit of the via body is `engine/via_design/src/optimise.rs`, which the [2.5D optimiser](./via_25d_solver) uses too: which parameters there are and their ranges, the via window and its residual, the Jacobian, and the bounded step. A change there reaches both. What stays in `via_3d` is the traces, the stages, the score, the 2D core model, and the limits that depend on how noisy a run is (`PROBE_STEP`, `MIN_STEP`, `MIN_GAIN`).
+
 Symbols are numbered by stackup row, as in the app: `W0` is the width of the trace on row 0.
 
 ## What it does
@@ -67,7 +69,7 @@ The sections are used in two different ways:
 - **The traces are long**, so each is read on its own: the median over the middle of its section, clear of the via and the port.
 - **The via is short.** Its sections last a few picoseconds, less than the edge of the test pulse, so they blur into each other. Reading the pad, then the core, then the other pad one by one is not possible. The whole **via window**, `t[1]` to `t[4]` and one pulse edge (`margin`) either side, is fitted as a curve instead.
 
-Near its ends the window still sees the traces. If the entry trace is 3 Ω high, so is the start of the window, and that is not the via's fault. `Window::line_shares` estimates how much of each sample belongs to a trace, and that share of the trace's error is taken out before the via is fitted.
+Near its ends the window still sees the traces. If the entry trace is 3 Ω high, so is the start of the window, and that is not the via's fault. `TdrWindow::line_shares` estimates how much of each sample belongs to a trace, and that share of the trace's error is taken out before the via is fitted.
 
 ## Why everything is tuned at once
 
@@ -168,11 +170,11 @@ The method is the same for every via. The kind of via decides which parameters t
 | Exit antipad radius (`Ra2`) | The drill passes both entry-side and exit-side planes (`has_exit_antipad`) | On when transitions are asymmetric (e.g. top-to-inner), off on symmetric boards | Exit-side transition and bottom stub |
 | Pad diameter (`Dp`) | Always | Off: real fabs use the minimum annular ring on all layers, and `Dp` opposes `Ra` | The transitions |
 
-`ViaOptimiseSpec::feed_choices` and `ViaOptimiseSpec::body_params` hold these rules. Either width can be tuned without the other, which then stays as drawn.
+`ViaOptimiseSpec::feed_choices` and `via_design::optimise::body_params` hold these rules. Either width can be tuned without the other, which then stays as drawn.
 
 ### Why asymmetric transitions split `Ra` and `Ra2`
 
-On a symmetric board (for example top-to-bottom microstrips with equal prepregs), both transitions see the same capacitance, so a single shared `Ra` saves a probe run and avoids collinearity. On an asymmetric transition such as top microstrip to inner stripline, the inner exit pad sits between two ground planes and often has a short open stub piercing the bottom plane, giving it 2–3× the capacitance of the surface entry pad. Splitting `Ra` (entry-side planes by physical $z$-proximity) from `Ra2` (exit-side / stub planes) lets the optimiser open the exit antipad to lift the exit TDR dip without over-opening the entry side, and `plan_probe` steers each antipad probe by its own half of the via window. We intentionally stop at an entry/exit split rather than per-plane antipads: adjacent planes 0.2 mm apart are only ~3 ps apart in round-trip time and blur together under a 15–20 ps TDR edge.
+On a symmetric board (for example top-to-bottom microstrips with equal prepregs), both transitions see the same capacitance, so a single shared `Ra` saves a probe run and avoids collinearity. On an asymmetric transition such as top microstrip to inner stripline, the inner exit pad sits between two ground planes and often has a short open stub piercing the bottom plane, giving it 2–3× the capacitance of the surface entry pad. Splitting `Ra` (entry-side planes by physical $z$-proximity) from `Ra2` (exit-side / stub planes) lets the optimiser open the exit antipad to lift the exit TDR dip without over-opening the entry side, and `probe_direction` steers each antipad probe by its own half of the via window. We intentionally stop at an entry/exit split rather than per-plane antipads: adjacent planes 0.2 mm apart are only ~3 ps apart in round-trip time and blur together under a 15–20 ps TDR edge.
 
 ### What the kind of via changes
 
@@ -199,11 +201,11 @@ The 2D core model describes the barrel between the first and last plane **crosse
 
 | To add | Do this |
 | --- | --- |
-| A via body parameter | Add it to `ViaSearchParam` with its getter, setter and bounds, then to `body_params` with the condition under which it exists. Probing and fitting need nothing more. Say in `plan_probe` if raising it lowers the impedance. If it changes a clearance, see `joint_bounds` |
+| A via body parameter | Add it to `ViaSearchParam` with its getter, setter and bounds, then to `body_params` with the condition under which it exists. All three are in `via_design`, so the 2.5D optimiser gets it as well. Probing and fitting need nothing more. Say in `probe_direction` if raising it lowers the impedance. If it changes a clearance, see `joint_bounds` |
 | A parameter that sets the core's 2D cross-section | The above, and `core_params`, so that the warm start uses it |
 | A way to tune the traces | `feed_choices`, and how the impedance moves with it in `solve_feed` |
 | A new kind of via | Nothing, if `tdr_path` describes it. Check what `body_params` offers, and add it to the slow tests |
-| Something else to aim for | `measure`. Anything that adds samples to the residual is fitted as it is; a number added only to the score picks the best run but does not steer the steps |
+| Something else to aim for | `TdrFit` for the residual, `measure` for the score. Anything that adds samples to the residual is fitted as it is; a number added only to the score picks the best run but does not steer the steps |
 
 Update this page in the same commit.
 
@@ -211,6 +213,7 @@ Update this page in the same commit.
 
 | Tests | Cover |
 | --- | --- |
+| Unit tests in `engine/via_design/src/optimise.rs` | The shared fit: the bounded step, the Jacobian, and what a step may change |
 | Unit tests in `engine/via_3d/src/optimiser.rs` | The rules on this page, on a formula instead of FDTD. They need no GPU |
 | `gpu_optimiser_…` in `engine/via_3d/tests/via_pipeline.rs` | One quick run of the whole loop on FDTD |
 | `engine/via_3d/tests/via_optimiser.rs` | Every kind of via above on FDTD: slow, so only run when asked for |

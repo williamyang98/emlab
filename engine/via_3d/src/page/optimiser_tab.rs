@@ -764,7 +764,7 @@ impl Via3dDriver {
 
     fn optimiser_form_ui(&mut self, ui: &mut egui::Ui) {
         let config = &self.draft_config;
-        let unit = self.unit;
+        let unit = self.designer.unit;
         let target = self.search.form.target_value;
         let mut new_target = target;
         let resolved = self.optimiser.spec(config, target);
@@ -904,7 +904,7 @@ impl Via3dDriver {
                     "No run beat your original design, so there is nothing to apply."
                 });
             } else {
-                let rows = summary_rows(engine.spec(), original, best, self.unit);
+                let rows = summary_rows(engine.spec(), original, best, self.designer.unit);
                 egui::Grid::new("via_3d:optimiser_summary")
                     .striped(true)
                     .num_columns(4)
@@ -942,7 +942,7 @@ impl Via3dDriver {
                 ui.add_space(4.0);
                 ui.label(format!(
                     "Finer-mesh check ({} cells): score {:.2} Ω{s11}.",
-                    self.unit.format(check.config.resolution_m),
+                    self.designer.unit.format(check.config.resolution_m),
                     check.metrics.score_ohms,
                 ));
             }
@@ -1064,7 +1064,7 @@ impl Via3dDriver {
         let better_s11 = engine.and_then(ViaOptimiser::better_s11_run);
         let shown = (!points.is_empty()).then(|| self.shown_run());
         let reused = engine.is_none() && self.reusable_original().is_some();
-        let unit = self.unit;
+        let unit = self.designer.unit;
         let params: Vec<ViaSearchParam> = (spec.feed.iter().chain(&spec.body))
             .map(|v| v.param)
             .collect();

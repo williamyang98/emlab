@@ -31,6 +31,7 @@ need it:
 | 2D Workbench shell, viewport & form widgets | `engine/electrostatic_2d_ui/src/lib.rs`, `viewport.rs`, `widgets.rs` |
 | `Parameter Search` tab | `engine/search_ui/src/panel.rs` |
 | Designer + Search page | `engine/transmission_line_3d/src/page.rs` |
+| Stackup column and parameter panels of a via | `engine/via_design/src/ui/designer.rs` (both via pages) |
 
 ---
 

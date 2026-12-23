@@ -27,14 +27,14 @@ pub use cascade::{Abcd, CascadeElement, FeedSegment, StubCascade, ViaNetworkMode
 pub use config::Via25dConfig;
 pub use optimiser::{
     Via25dOptimiseMetrics, Via25dOptimisePoint, Via25dOptimiseSpec, Via25dOptimiseStage,
-    Via25dOptimiseStatus, Via25dOptimiseVar, Via25dOptimiser, optimise_via_25d, warm_start_via_3d,
+    Via25dOptimiser, optimise_via_25d, warm_start_via_3d,
 };
 pub use parallel_plate::ParallelPlateCavity;
 pub use results::{SolvedSlice2d, Via25dResults};
 pub use runner::run_sync;
 pub use via_design::{
-    PortVoltages, SParamResult, TdrResult, ViaConfig, ViaImpedanceResult, ViaPreset,
-    ViaSearchParam, ViaSearchTarget, s11_limit_ghz,
+    PortVoltages, SParamResult, TdrResult, ViaConfig, ViaImpedanceResult, ViaOptimiseStatus,
+    ViaOptimiseVar, ViaPreset, ViaSearchParam, ViaSearchTarget, s11_limit_ghz,
 };
 
 #[cfg(feature = "ui")]

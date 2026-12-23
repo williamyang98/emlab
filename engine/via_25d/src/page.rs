@@ -13,24 +13,23 @@ use electrostatic_2d_ui::{
     CpuScope, Mesher2dFields, ProfileSession, Viewport2d, Workbench2dData, mesher_2d_panel,
     profile_session, record_worker_profile, sub_tab_bar,
 };
-use pcb_stackup::{LengthUnit, ui::compact_stackup_list_ui};
 use search_ui::{SearchAction, SearchPanel, SearchView};
 use via_design::{
-    FeedEnd, FeedSizing, TraceWidth, ViaConfig, ViaPreset, ViaSearchParam,
-    preview3d::{self, Editing, Via3dPreview},
+    ViaConfig, ViaOptimiseStatus, ViaPreset, ViaSearchParam,
+    preview3d,
     s11_limit_ghz,
     ui::{
-        panels, readout_rows_ui,
+        designer::ViaDesigner, readout_rows_ui,
         tdr_view::{TdrCompare, TdrLine, TdrView, TdrViewState, TDR_PREVIEW_MIN_HEIGHT, tdr_preview_panel, tdr_view_ui},
     },
 };
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
-    ui::{self, CalculateAction, PresetPicker, Tone, ViewBar, ViewTab, icon_text, icons, theme},
+    ui::{self, CalculateAction, Tone, ViewBar, ViewTab, icon_text, icons, theme},
 };
 
 use crate::{
-    Via25dConfig, Via25dOptimiseSpec, Via25dOptimiseStatus, Via25dOptimiser, Via25dResults,
+    Via25dConfig, Via25dOptimiseSpec, Via25dOptimiser, Via25dResults,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,16 +71,7 @@ pub struct Via25dPage {
     last_error: Option<String>,
     profile_session: Option<ProfileSession>,
 
-    // Calculator & 3D preview state
-    unit: LengthUnit,
-    selected_layer: Option<usize>,
-    show_numeric_dimensions: bool,
-    preview3d: Via3dPreview,
-    editing: Option<Editing>,
-    preset_picker: PresetPicker,
-    preset_tiles: Vec<Via3dPreview>,
-    feed_sizing: Option<FeedSizing>,
-    feed_wanted: Option<(String, f64)>,
+    designer: ViaDesigner,
 
     // Search & Optimiser state
     search: SearchPanel<Via25dConfig>,
@@ -100,8 +90,6 @@ pub struct Via25dPage {
     /// Set when the user clicks "Open in Via 3D"; consumed by `WorkbenchApp`.
     pending_open_in_3d: Option<ViaConfig>,
 }
-
-const FEED_SOLVE_DEBOUNCE_S: f64 = 0.35;
 
 fn mesher_fields(config: &mut Via25dConfig) -> Mesher2dFields<'_> {
     Mesher2dFields {
@@ -128,15 +116,7 @@ impl Via25dPage {
             results: None,
             last_error: None,
             profile_session: None,
-            unit: LengthUnit::Mm,
-            selected_layer: Some(0),
-            show_numeric_dimensions: false,
-            preview3d: Via3dPreview::new(),
-            editing: None,
-            preset_picker: PresetPicker::default(),
-            preset_tiles: Vec::new(),
-            feed_sizing: None,
-            feed_wanted: None,
+            designer: ViaDesigner::default(),
             search,
             opt_enabled_params,
             opt_max_runs: 10,
@@ -168,13 +148,7 @@ impl Via25dPage {
 
     fn set_target_ohms(&mut self, target: f64) {
         self.search.form.target_value = target;
-        self.draft_config.via.port_ohms = target;
-        let cfg = &mut self.draft_config.via;
-        for width in [Some(&mut cfg.trace_width), cfg.exit_trace_width.as_mut()] {
-            if let Some(TraceWidth::AutoTargetOhms(z)) = width {
-                *z = target;
-            }
-        }
+        self.draft_config.via.set_target_ohms(target);
     }
 
     fn sync_opt_params(&mut self) {
@@ -275,54 +249,10 @@ impl Via25dPage {
         }
     }
 
-    fn drive_feed_sizing(&mut self, ctx: &egui::Context) {
-        let cfg = &self.draft_config.via;
-        let wanted = FeedEnd::ALL
-            .into_iter()
-            .find(|&end| cfg.has_auto_width(end) && cfg.solved_feed(end).is_none())
-            .filter(|_| cfg.validate().is_ok())
-            .and_then(|end| Some((end, via_design::feed_key(cfg, end)?)));
-        if self
-            .feed_sizing
-            .as_ref()
-            .is_some_and(|s| wanted.as_ref().is_none_or(|(_, k)| k != s.key()))
-        {
-            self.feed_sizing = None;
-        }
-        let now = ctx.input(|i| i.time);
-        match (&wanted, &self.feed_sizing) {
-            (None, _) => self.feed_wanted = None,
-            (Some((end, key)), None) => {
-                let since = match &self.feed_wanted {
-                    Some((k, t)) if k == key || k.is_empty() => *t,
-                    _ => {
-                        self.feed_wanted = Some((key.clone(), now));
-                        now
-                    }
-                };
-                if now - since >= FEED_SOLVE_DEBOUNCE_S {
-                    self.feed_sizing = FeedSizing::new(cfg, *end).ok();
-                } else {
-                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(
-                        FEED_SOLVE_DEBOUNCE_S - (now - since),
-                    ));
-                }
-            }
-            (Some(_), Some(_)) => {}
-        }
-        if let Some(sizing) = &mut self.feed_sizing {
-            let repaint = ctx.clone();
-            if sizing.poll(move || repaint.request_repaint()).is_some() {
-                self.feed_sizing = None;
-                self.feed_wanted = Some((String::new(), f64::NEG_INFINITY));
-                self.search.sync_with_config(&self.draft_config);
-                ctx.request_repaint();
-            }
-        }
-    }
-
     fn poll(&mut self, ctx: &egui::Context) {
-        self.drive_feed_sizing(ctx);
+        if self.designer.drive_feed_sizing(ctx, &self.draft_config.via) {
+            self.search.sync_with_config(&self.draft_config);
+        }
         let Some(runner) = &mut self.runner else {
             return;
         };
@@ -461,38 +391,27 @@ impl Via25dPage {
         self.search.sync_with_config(&self.draft_config);
         let ctx = ui.ctx().clone();
         let mut pending_search_param: Option<ViaSearchParam> = None;
-        let was_editing = self.editing.take();
-        self.preview3d.set_editing(was_editing);
 
-        ui::Split::designer_left("via_25d:stackup").show(ui, |ui| {
-            let height = ui.available_height();
-            ui::panel_stack(ui, "via_25d:stackup_scroll", |ui| self.stackup_ui(ui, height));
-        });
+        let design = &mut self.draft_config.via;
+        let edit = self.designer.stackup_column(ui, "via_25d:stackup", design);
+        if edit.retargeted {
+            self.search.form.target_value = self.draft_config.via.port_ohms;
+            self.sync_opt_params();
+        }
+        if edit.changed {
+            self.search.sync_with_config(&self.draft_config);
+        }
         ui::Split::designer_right("via_25d:impedance").show(ui, |ui| self.impedance_ui(ui, &ctx));
         ui::main_area(ui, |ui| {
             ui::panel_stack(ui, "via_25d:params_scroll", |ui| {
                 let searched = self.search.searched_param();
                 let can_search = !self.is_running();
-                let p_resp = panels::parameters_ui(
-                    ui,
-                    &mut self.draft_config.via,
-                    &mut self.unit,
-                    searched,
-                    can_search,
-                    &mut self.editing,
-                );
-                let v_resp = panels::via_ui(
-                    ui,
-                    &mut self.draft_config.via,
-                    self.unit,
-                    searched,
-                    can_search,
-                    &mut self.editing,
-                );
-                if p_resp.changed || v_resp.changed {
+                let design = &mut self.draft_config.via;
+                let edit = self.designer.parameter_panels(ui, design, searched, can_search);
+                if edit.changed {
                     self.search.sync_with_config(&self.draft_config);
                 }
-                pending_search_param = p_resp.search_param.or(v_resp.search_param);
+                pending_search_param = edit.search_param;
 
                 ui::foldable_panel(ui, "via_25d:solver", "2.5D Solver & Mesh", false, |ui| {
                     let mut f_ghz = self.draft_config.via.f_max_hz * 1e-9;
@@ -520,7 +439,7 @@ impl Via25dPage {
                 mesher_2d_panel(
                     ui,
                     "via_25d:mesher",
-                    self.unit,
+                    self.designer.unit,
                     mesher_fields(&mut self.draft_config),
                     solved.as_mut().map(mesher_fields),
                 );
@@ -530,82 +449,6 @@ impl Via25dPage {
         if let Some(param) = pending_search_param {
             self.trigger_param_search(Some(param), &ctx);
         }
-    }
-
-    /// The preset, layers and preview, in a column of `height`.
-    fn stackup_ui(&mut self, ui: &mut egui::Ui, height: f32) {
-        let top = ui.cursor().top();
-        ui::title_bar(ui, "Stackup", |ui| {
-            ui::numbers_button(ui, &mut self.show_numeric_dimensions);
-        });
-        ui::panel_body(ui, |ui| {
-            // Reuse Via 3D's exact 3D preset picker with rendered thumbnails!
-            let presets = ViaConfig::presets();
-            let res = self.draft_config.via.resolution_m;
-            let current = presets.iter().position(|(_, p)| {
-                ViaConfig {
-                    resolution_m: res,
-                    ..p.clone()
-                } == self.draft_config.via
-            });
-            let label = current.map_or("Custom design", |i| presets[i].0);
-            let unit = self.unit;
-            let tiles = std::cell::RefCell::new(&mut self.preset_tiles);
-            let picked = self.preset_picker.show(
-                ui,
-                "via_25d",
-                label,
-                || ViaConfig::presets().into_iter().enumerate().collect::<Vec<_>>(),
-                |(_, (name, _))| name,
-                |ui, rect, (i, (_, config))| {
-                    let mut tiles = tiles.borrow_mut();
-                    if tiles.len() <= *i {
-                        tiles.resize_with(*i + 1, Via3dPreview::thumbnail);
-                    }
-                    tiles[*i].set_config(config);
-                    tiles[*i].paint(ui, rect, unit);
-                },
-            );
-            if let Some((i, _)) = picked
-                && let Some(next) = ViaConfig::preset_at_resolution(i, res)
-            {
-                self.draft_config.via = next;
-                self.set_target_ohms(self.draft_config.via.port_ohms);
-                self.selected_layer = Some(0);
-                self.search.sync_with_config(&self.draft_config);
-                self.sync_opt_params();
-            }
-
-            ui.add_space(4.0);
-            if panels::topology_picker(ui, &mut self.draft_config.via) {
-                self.search.form.target_value = self.draft_config.via.port_ohms;
-                self.search.sync_with_config(&self.draft_config);
-                self.sync_opt_params();
-            }
-            ui.add_space(4.0);
-            let resp = compact_stackup_list_ui(
-                ui,
-                &mut self.draft_config.via.stackup,
-                &mut self.selected_layer,
-                None,
-            );
-            if resp.changed {
-                self.draft_config.via.fit_layers_to_stackup();
-                self.search.sync_with_config(&self.draft_config);
-            }
-
-            ui.add_space(6.0);
-            self.preview3d.settings.numeric = self.show_numeric_dimensions;
-            // The rest of the column, less the padding below it
-            let rest = height - (ui.cursor().top() - top) - f32::from(theme::PANEL_PADDING);
-            let size = egui::vec2(ui.available_width().max(180.0), rest.max(280.0));
-            let (_, dragged) = self
-                .preview3d
-                .edit(ui, &mut self.draft_config.via, size, self.unit);
-            if dragged {
-                self.search.sync_with_config(&self.draft_config);
-            }
-        });
     }
 
     fn impedance_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -854,11 +697,11 @@ impl Via25dPage {
                 });
                 if let Some(opt) = &self.opt_runner {
                     let status = match opt.status() {
-                        Via25dOptimiseStatus::Running => "Running...",
-                        Via25dOptimiseStatus::Converged => "Converged",
-                        Via25dOptimiseStatus::RunLimit => "Run limit reached",
-                        Via25dOptimiseStatus::Stopped => "Stopped",
-                        Via25dOptimiseStatus::Failed(e) => e.as_str(),
+                        ViaOptimiseStatus::Running => "Running...",
+                        ViaOptimiseStatus::Converged => "Converged",
+                        ViaOptimiseStatus::RunLimit => "Run limit reached",
+                        ViaOptimiseStatus::Stopped => "Stopped",
+                        ViaOptimiseStatus::Failed(e) => e.as_str(),
                     };
                     ui::title_bar(ui, "Runs", |ui| ui::chip(ui, status));
                     ui::panel_body(ui, |ui| {
@@ -920,7 +763,7 @@ impl Via25dPage {
             ui,
             &self.draft_config,
             SearchView {
-                unit: self.unit,
+                unit: self.designer.unit,
                 can_run: self.draft_config.validate().is_ok(),
                 is_busy: self.is_running() && !self.search.is_running(),
                 progress: self.runner.is_some().then_some("Solving 2.5D..."),

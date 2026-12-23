@@ -20,10 +20,12 @@ Dependencies strictly point downward (see [Architecture](../guide/architecture))
   (shared config,   (2D slices,   (3D EC-FDTD,
    presets, 3D       ABCD cascade,  3D optimiser
    preview, feed2d,  Z_pp cavity,   with 2.5D
-   result types)     fast optimiser) warm start)
+   TDR fit, results) fast optimiser) warm start)
 ```
 
 `via_3d` re-exports `via_design::*`, so downstream crates and Python bindings see one unified `ViaConfig` and `ViaPreset` across both solvers.
+
+The `Via 2.5D` and `Via 3D` pages share their calculator as well: `ViaDesigner` (`engine/via_design/src/ui/designer.rs`) has the Stackup column, the parameter panels, and the trace widths solved in the background. Each page adds its results, its solver settings and what it runs.
 
 ## Pipeline overview
 
@@ -151,7 +153,7 @@ Because `ViaConfig::transitions` and `ViaConfig::tdr_margin_s` live in `via_desi
 
 ## Fast Joint TDR Optimiser and `via_3d` warm start
 
-`Via25dOptimiser` (`engine/via_25d/src/optimiser.rs`) uses the same damped Gauss–Newton + Broyden Jacobian strategy as `via_3d`'s `ViaOptimiser` (see [3D Via Optimiser](./via_3d_optimiser)), running over the synthetic 2.5D TDR via window:
+`Via25dOptimiser` (`engine/via_25d/src/optimiser.rs`) uses the same damped Gauss–Newton + Broyden Jacobian fit as `via_3d`'s `ViaOptimiser` (`engine/via_design/src/optimise.rs`, see [3D Via Optimiser](./via_3d_optimiser)), running over the synthetic 2.5D TDR via window:
 
 1. **Trace auto-sizing**: Entry and exit trace widths are solved directly with `via_design::feed2d` to hit `target_ohms`.
 2. **Body probing & refinement**: Return ring radius, differential pitch, antipad radius, and (optionally) pad diameter are probed once each and then jointly refined until `MIN_STEP`, `MAX_STALLS`, or `max_runs` is reached.
@@ -193,7 +195,7 @@ Measured across all 10 `ViaPreset`s against `via_3d` GPU FDTD at 0.1 mm resoluti
 | A new 2D slice or field view | Add a builder in `engine/via_25d/src/slices.rs`, append a `SolveJob` in `runner.rs`, and store it in `Via25dResults::slices` |
 | A new network element in the vertical path | Add a variant to `CascadeElement` in `engine/via_25d/src/cascade.rs` and handle it in `CascadeElement::abcd` |
 | Dielectric or conductor loss | Replace lossless `Abcd::tline` with complex $\gamma = \alpha + j\beta$ and complex $k$ in `ParallelPlateCavity::impedance` |
-| A new tuned parameter | Add it to `ViaSearchParam` in `via_design`, then include it in `Via25dOptimiseSpec::body_params` |
+| A new tuned parameter | Add it to `ViaSearchParam` in `via_design`, then include it in `via_design::optimise::body_params`, which the 3D optimiser shares |
 
 Update this page in the same commit when changing the model.
 

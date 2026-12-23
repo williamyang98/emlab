@@ -29,7 +29,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/via_3d` | Design: vias between microstrips, in 3D, with the TDR optimiser |
 | `engine/phased_array_3d` | Design: 1D and 2D patch arrays, in 3D |
 | `engine/transmission_line_2d` | Design: the cross-section of a trace or pair |
-| `engine/via_design` | Shared via config, stackup presets, 3D preview, 2D feed solver, and result types |
+| `engine/via_design` | Shared via config, stackup presets, 3D preview, 2D feed solver, TDR optimiser fit, calculator panels, and result types |
 | `engine/via_25d` | Design: fast 2.5D hybrid electrostatic + ABCD via solver and joint TDR optimiser |
 | `engine/pcb_stackup` | The layers of a board, with presets and, with `ui`, a table editor and diagram |
 | `engine/ec_fdtd_scenarios` | The validation scenarios and their tests |

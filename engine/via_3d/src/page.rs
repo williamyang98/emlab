@@ -19,7 +19,6 @@ use std::sync::Arc;
 
 use ec_fdtd_3d::{PulsedRun as _, grid::FieldData};
 use gpu_common::{GpuContext, PollMode};
-use pcb_stackup::LengthUnit;
 use search_ui::{SearchAction, SearchPanel, SearchView};
 use visualiser_ui::{
     app::VisualiserUi,
@@ -36,13 +35,11 @@ use visualiser_ui::{
 };
 
 use crate::{
-    FeedEnd, FeedSizing, TraceWidth, ViaConfig, ViaProbeSet, ViaResults, ViaSearchParam, ViaSimulation,
-    s11_limit_ghz,
-    preview3d::Editing,
+    FeedEnd, ViaConfig, ViaProbeSet, ViaResults, ViaSearchParam, ViaSimulation, s11_limit_ghz,
 };
 use optimiser_tab::OptimiserState;
 use via_design::ui::{
-    TDR_RANGE_ROW, panels, readout_rows_ui,
+    TDR_RANGE_ROW, designer::ViaDesigner, readout_rows_ui,
     tdr_view::{TdrLine, TdrView, TdrViewState, TDR_PREVIEW_MIN_HEIGHT, tdr_preview_panel, tdr_view_ui},
 };
 
@@ -108,32 +105,13 @@ pub struct Via3dDriver {
     selected_plot_index: usize,
     polar_state: PolarPlotState,
 
-    // Calculator UI state
-    unit: LengthUnit,
-    selected_layer: Option<usize>,
-    show_numeric_dimensions: bool,
-    /// The 3D preview of the design, where the return vias are dragged.
-    preview3d: crate::preview3d::Via3dPreview,
-    /// The parameter being edited, which the preview puts the spotlight on.
-    editing: Option<Editing>,
-    preset_picker: visualiser_ui::ui::PresetPicker,
-    /// Each preset's picture in the picker, by its index, kept so it's drawn once.
-    preset_tiles: Vec<crate::preview3d::Via3dPreview>,
+    designer: ViaDesigner,
     cached_2d_estimate: Option<(ViaConfig, CachedVia2dEstimate)>,
 
     search: SearchPanel<ViaConfig>,
 
     optimiser: OptimiserState,
-
-    /// The feed width solve running in the background, if any.
-    feed_sizing: Option<FeedSizing>,
-    /// The feed cross-section wanted next and when it was first wanted (UI seconds): a solve
-    /// starts once it has held still for [`FEED_SOLVE_DEBOUNCE_S`].
-    feed_wanted: Option<(String, f64)>,
 }
-
-/// How long the feed cross-section must stay unchanged before its 2D solve starts (seconds).
-const FEED_SOLVE_DEBOUNCE_S: f64 = 0.4;
 
 /// What the shared mesher form edits.
 fn mesher_fields(config: &mut ViaConfig) -> Mesher3dFields<'_> {
@@ -191,18 +169,10 @@ impl Via3dDriver {
             tdr_view: TdrViewState::default(),
             selected_plot_index: 1, // Start on Reflectometer (TDR)
             polar_state: PolarPlotState::default(),
-            unit: LengthUnit::Mm,
-            selected_layer: Some(0),
-            show_numeric_dimensions: false,
-            preview3d: crate::preview3d::Via3dPreview::new(),
-            editing: None,
-            preset_picker: visualiser_ui::ui::PresetPicker::default(),
-            preset_tiles: Vec::new(),
+            designer: ViaDesigner::default(),
             cached_2d_estimate: None,
             search,
             optimiser: OptimiserState::default(),
-            feed_sizing: None,
-            feed_wanted: None,
         })
     }
 
@@ -280,13 +250,7 @@ impl Via3dDriver {
     /// Sets the impedance target everywhere it applies: ports, automatic trace width, searches.
     fn set_target_ohms(&mut self, target: f64) {
         self.search.form.target_value = target;
-        self.draft_config.port_ohms = target;
-        let config = &mut self.draft_config;
-        for width in [Some(&mut config.trace_width), config.exit_trace_width.as_mut()] {
-            if let Some(TraceWidth::AutoTargetOhms(z)) = width {
-                *z = target;
-            }
-        }
+        self.draft_config.set_target_ohms(target);
     }
 
     /// Loads the draft, paused at step 0, unless it is what the live simulation already holds.
@@ -663,106 +627,37 @@ impl WorkbenchPage for Via3dDriver {
 }
 
 impl Via3dDriver {
-    /// Keeps the 2D feed solve for the draft design going in the background: drops a solve the
-    /// design has moved on from, starts one once the design holds still, and polls it.
-    fn drive_feed_sizing(&mut self, ctx: &egui::Context) {
-        let cfg = &self.draft_config;
-        let wanted = FeedEnd::ALL
-            .into_iter()
-            .find(|&end| cfg.has_auto_width(end) && cfg.solved_feed(end).is_none())
-            .filter(|_| cfg.validate().is_ok())
-            .and_then(|end| Some((end, crate::feed2d::feed_key(cfg, end)?)));
-        if self
-            .feed_sizing
-            .as_ref()
-            .is_some_and(|s| wanted.as_ref().is_none_or(|(_, k)| k != s.key()))
-        {
-            self.feed_sizing = None;
-        }
-        let now = ctx.input(|i| i.time);
-        match (&wanted, &self.feed_sizing) {
-            (None, _) => self.feed_wanted = None,
-            (Some((end, key)), None) => {
-                let since = match &self.feed_wanted {
-                    Some((k, t)) if k == key || k.is_empty() => *t,
-                    _ => {
-                        self.feed_wanted = Some((key.clone(), now));
-                        now
-                    }
-                };
-                if now - since >= FEED_SOLVE_DEBOUNCE_S {
-                    self.feed_sizing = FeedSizing::new(cfg, *end).ok();
-                } else {
-                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(
-                        FEED_SOLVE_DEBOUNCE_S - (now - since),
-                    ));
-                }
-            }
-            (Some(_), Some(_)) => {}
-        }
-        if let Some(sizing) = &mut self.feed_sizing {
-            let repaint = ctx.clone();
-            if sizing.poll(move || repaint.request_repaint()).is_some() {
-                self.feed_sizing = None;
-                // The other feed, if it still needs solving, starts at once: the design has
-                // already held still.
-                self.feed_wanted = Some((String::new(), f64::NEG_INFINITY));
-                // The width changed under the design: the search's 2D estimate follows it.
-                self.search.sync_with_config(&self.draft_config);
-                ctx.request_repaint();
-            }
-        }
-    }
-
-    /// Whether a 2D feed solve is waiting or running for the draft design.
-    fn feed_solving(&self) -> bool {
-        self.feed_sizing.is_some() || self.feed_wanted.is_some()
-    }
-
     fn calculator_ui(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
-        self.drive_feed_sizing(ui.ctx());
+        self.designer.drive_feed_sizing(ui.ctx(), &self.draft_config);
+        // Also after a feed solve: the search's 2D estimate follows the width.
         self.search.sync_with_config(&self.draft_config);
         let mut pending_search_param: Option<ViaSearchParam> = None;
-        // As of the last frame: the fields come after the preview.
-        let was_editing = self.editing.take();
-        self.preview3d.set_editing(was_editing);
 
-        ui::Split::designer_left("via_3d:stackup").show(ui, |ui| {
-            let height = ui.available_height();
-            ui::panel_stack(ui, "via_3d:stackup_scroll", |ui| self.stackup_ui(ui, height));
-        });
+        let design = &mut self.draft_config;
+        let edit = self.designer.stackup_column(ui, "via_3d:stackup", design);
+        if edit.retargeted {
+            self.search.form.target_value = self.draft_config.port_ohms;
+        }
+        if edit.changed {
+            self.search.sync_with_config(&self.draft_config);
+        }
         ui::Split::designer_right("via_3d:impedance")
             .show(ui, |ui| self.impedance_ui(ui, actions));
         ui::main_area(ui, |ui| {
             ui::panel_stack(ui, "via_3d:params_scroll", |ui| {
                 let searched = self.search.searched_param();
                 let can_search = !self.is_searching();
-                let params_resp = panels::parameters_ui(
-                    ui,
-                    &mut self.draft_config,
-                    &mut self.unit,
-                    searched,
-                    can_search,
-                    &mut self.editing,
-                );
-                let via_resp = panels::via_ui(
-                    ui,
-                    &mut self.draft_config,
-                    self.unit,
-                    searched,
-                    can_search,
-                    &mut self.editing,
-                );
-                if params_resp.changed || via_resp.changed {
+                let design = &mut self.draft_config;
+                let edit = self.designer.parameter_panels(ui, design, searched, can_search);
+                if edit.changed {
                     self.search.sync_with_config(&self.draft_config);
                 }
-                pending_search_param =
-                    params_resp.search_param.or(via_resp.search_param);
+                pending_search_param = edit.search_param;
 
                 ui::foldable_panel(ui, "via_3d:mesher", "Mesher", false, |ui| {
                     ui::mesher_3d_form(
                         ui,
-                        self.unit,
+                        self.designer.unit,
                         mesher_fields(&mut self.draft_config),
                         None,
                     );
@@ -781,88 +676,9 @@ impl Via3dDriver {
             });
         });
 
-        if self.editing != was_editing {
-            ui.ctx().request_repaint();
-        }
         if let Some(param) = pending_search_param {
             self.trigger_param_search(Some(param));
         }
-    }
-
-    /// The preset, layers and preview, in a column of `height`.
-    fn stackup_ui(&mut self, ui: &mut egui::Ui, height: f32) {
-        let top = ui.cursor().top();
-        ui::title_bar(ui, "Stackup", |ui| {
-            ui::numbers_button(ui, &mut self.show_numeric_dimensions);
-        });
-        ui::panel_body(ui, |ui| {
-            // Preset picker: shows which preset the design still matches, if any.
-            let presets = ViaConfig::presets();
-            let res = self.draft_config.resolution_m;
-            let current = presets.iter().position(|(_, p)| {
-                ViaConfig { resolution_m: res, ..p.clone() } == self.draft_config
-            });
-            let label = current.map_or("Custom design", |i| presets[i].0);
-            let unit = self.unit;
-            let tiles = std::cell::RefCell::new(&mut self.preset_tiles);
-            let picked = self.preset_picker.show(
-                ui,
-                "via_3d",
-                label,
-                || ViaConfig::presets().into_iter().enumerate().collect::<Vec<_>>(),
-                |(_, (name, _))| name,
-                |ui, rect, (i, (_, config))| {
-                    let mut tiles = tiles.borrow_mut();
-                    if tiles.len() <= *i {
-                        tiles.resize_with(i + 1, crate::preview3d::Via3dPreview::thumbnail);
-                    }
-                    tiles[*i].set_config(config);
-                    tiles[*i].paint(ui, rect, unit);
-                },
-            );
-            // Starting from a preset keeps the cell size.
-            if let Some((i, _)) = picked
-                && Some(i) != current
-                && let Some(next) = ViaConfig::preset_at_resolution(i, res)
-            {
-                self.search.form.target_value = next.port_ohms;
-                self.draft_config = next;
-                self.selected_layer = None;
-                self.search.sync_with_config(&self.draft_config);
-            }
-            ui.add_space(4.0);
-
-            if panels::topology_picker(ui, &mut self.draft_config) {
-                self.search.form.target_value = self.draft_config.port_ohms;
-                self.search.sync_with_config(&self.draft_config);
-            }
-            ui.add_space(4.0);
-
-            let table_resp = pcb_stackup::ui::compact_stackup_list_ui(
-                ui,
-                &mut self.draft_config.stackup,
-                &mut self.selected_layer,
-                None,
-            );
-            if table_resp.changed {
-                self.draft_config.fit_layers_to_stackup();
-                self.search.sync_with_config(&self.draft_config);
-            }
-            ui.add_space(6.0);
-            self.preview3d.settings.numeric = self.show_numeric_dimensions;
-            // The rest of the column, less the padding below it
-            let rest = height
-                - (ui.cursor().top() - top)
-                - f32::from(theme::PANEL_PADDING);
-            let size =
-                egui::vec2(ui.available_width().max(240.0), rest.max(300.0));
-            let (_, changed) =
-                self.preview3d.edit(ui, &mut self.draft_config, size, self.unit);
-            self.show_numeric_dimensions = self.preview3d.settings.numeric;
-            if changed {
-                self.search.sync_with_config(&self.draft_config);
-            }
-        });
     }
 
     fn impedance_ui(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
@@ -1118,7 +934,7 @@ impl Via3dDriver {
             let source = match &solved {
                 Some(Some(Ok(_))) => "2D",
                 Some(Some(Err(_))) => "formula; 2D failed",
-                Some(None) if self.feed_solving() => "formula; 2D solving…",
+                Some(None) if self.designer.feed_solving() => "formula; 2D solving…",
                 _ => "formula",
             };
             let name = match ends.len() {
@@ -1154,7 +970,7 @@ impl Via3dDriver {
                         (Some(_), Ok(Some(l))) if l.vias().count() > 0 => format!(
                             "{} fence vias at {}",
                             l.vias().count(),
-                            self.unit.format(l.pitch_m)
+                            self.designer.unit.format(l.pitch_m)
                         ),
                         (Some(_), Err(_)) => "fence settings invalid".to_owned(),
                         (Some(_), _) => "no room for a fence".to_owned(),
@@ -1174,7 +990,7 @@ impl Via3dDriver {
                 format!("Stub ({})", stub.side.label()),
                 format!(
                     "{} · λ/4 ≈ {:.1} GHz",
-                    self.unit.format(stub.length_m),
+                    self.designer.unit.format(stub.length_m),
                     stub.quarter_wave_hz * 1e-9
                 ),
             ));
@@ -1184,17 +1000,17 @@ impl Via3dDriver {
             cfg.trace_width_at(FeedEnd::Exit),
         ) {
             (Ok(a), Ok(b)) if (a - b).abs() > 1e-9 => {
-                geometry.push((format!("Trace Width {}", cfg.trace_width_symbol(FeedEnd::Entry)), self.unit.format(a)));
-                geometry.push((format!("Trace Width {}", cfg.trace_width_symbol(FeedEnd::Exit)), self.unit.format(b)));
+                geometry.push((format!("Trace Width {}", cfg.trace_width_symbol(FeedEnd::Entry)), self.designer.unit.format(a)));
+                geometry.push((format!("Trace Width {}", cfg.trace_width_symbol(FeedEnd::Exit)), self.designer.unit.format(b)));
             }
-            (Ok(w), _) => geometry.push(("Trace Width".to_owned(), self.unit.format(w))),
+            (Ok(w), _) => geometry.push(("Trace Width".to_owned(), self.designer.unit.format(w))),
             _ => {}
         }
         if is_diff && let Ok(dx) = cfg.dogbone_dx_m() {
             geometry.push((
                 "Dogbone Fanout".to_owned(),
                 if dx > 1e-9 {
-                    format!("45° ({})", self.unit.format(dx))
+                    format!("45° ({})", self.designer.unit.format(dx))
                 } else {
                     "Straight".to_owned()
                 },
@@ -1226,7 +1042,7 @@ impl Via3dDriver {
         let step = self.live.sim().current_step();
         let progress = format!("step {step}/{}", self.live.run().total_steps());
         let view = SearchView {
-            unit: self.unit,
+            unit: self.designer.unit,
             can_run: self.draft_config.validate().is_ok(),
             is_busy: self.is_searching(),
             progress: Some(&progress),
@@ -1368,8 +1184,10 @@ impl Via3dPage {
 #[cfg(test)]
 mod tests {
     use gpu_common::tests::get_test_context;
+    use pcb_stackup::LengthUnit;
 
     use super::*;
+    use crate::{TraceWidth, preview3d::Editing};
 
     #[pollster::test]
     async fn gpu_driver_starts_paused_serves_scene_geometry_and_rebakes() {
@@ -1442,7 +1260,7 @@ mod tests {
         assert!((entry.z_ohms - 47.0).abs() <= 2.0 * crate::FEED_WIDTH_TOLERANCE_OHMS);
         assert_eq!(cfg.trace_width_at(FeedEnd::Entry).unwrap(), entry.width_m);
         h.get_by_label_contains("Trace Z0 (2D)");
-        assert!(!h.state().feed_solving());
+        assert!(!h.state().designer.feed_solving());
     }
 
     #[test]
@@ -1628,7 +1446,7 @@ mod tests {
                 driver,
             );
         h.run_steps(4);
-        let own = h.state().preview3d.camera;
+        let own = h.state().designer.preview3d.camera;
         for (title, editing) in [
             ("Core Height (mm)", Editing::Dielectric { layer: 3 }),
             ("Barrel Radius (mm)", Editing::BarrelRadius),
@@ -1641,8 +1459,8 @@ mod tests {
             h.hover_at(at + egui::vec2(12.0, 0.0));
             h.run_steps(4);
             let drv = h.state();
-            assert_eq!(drv.editing, Some(editing), "{title}");
-            let seen = drv.preview3d.camera;
+            assert_eq!(drv.designer.editing, Some(editing), "{title}");
+            let seen = drv.designer.preview3d.camera;
             assert_eq!((seen.yaw, seen.pitch), {
                 let view = own.turned_to(editing.view());
                 (view.yaw, view.pitch)
@@ -1650,8 +1468,8 @@ mod tests {
             h.drop_at(at + egui::vec2(12.0, 0.0));
             h.run_steps(5);
             let drv = h.state();
-            assert_eq!(drv.editing, None, "{title}");
-            let back = drv.preview3d.camera;
+            assert_eq!(drv.designer.editing, None, "{title}");
+            let back = drv.designer.preview3d.camera;
             assert_eq!((back.yaw, back.pitch), (own.yaw, own.pitch), "{title}");
         }
         assert!(h.state().draft_config != *h.state().active_config(), "the drags changed the design");
@@ -1926,7 +1744,7 @@ mod tests {
         h.get_by_label(first).click();
         h.run();
         h.render().unwrap();
-        let tiles = &h.state().preset_tiles;
+        let tiles = &h.state().designer.preset_tiles;
         assert_eq!(tiles.len(), presets.len(), "a picture per preset");
         for (tile, (name, _)) in tiles.iter().zip(&presets) {
             assert_eq!(crate::preview3d::render_count(&rs, tile.id()), Some(1), "{name}");
@@ -1935,7 +1753,7 @@ mod tests {
         // Drawn again, unchanged: not rendered again.
         h.run();
         h.render().unwrap();
-        let id = h.state().preset_tiles[1].id();
+        let id = h.state().designer.preset_tiles[1].id();
         assert_eq!(crate::preview3d::render_count(&rs, id), Some(1));
 
         let (name, preset) = &presets[5];

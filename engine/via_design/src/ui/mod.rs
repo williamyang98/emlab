@@ -1,6 +1,7 @@
 //! Reusable Calculator UI widgets (parameters panel, via panel, layer controls, trace width
 //! controls, and annotated TDR plot) shared by `via_25d` and `via_3d`.
 
+pub mod designer;
 pub mod layers;
 pub mod panels;
 mod search;

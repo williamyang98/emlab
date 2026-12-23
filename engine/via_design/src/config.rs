@@ -2150,6 +2150,17 @@ impl ViaConfig {
         }
     }
 
+    /// Sets the impedance wanted along the whole path: at the ports, and of every trace whose width
+    /// is solved for a target.
+    pub fn set_target_ohms(&mut self, ohms: f64) {
+        self.port_ohms = ohms;
+        for width in [Some(&mut self.trace_width), self.exit_trace_width.as_mut()] {
+            if let Some(TraceWidth::AutoTargetOhms(z)) = width {
+                *z = ohms;
+            }
+        }
+    }
+
     /// Whether the width of the trace at `end` is solved for a target impedance.
     pub fn has_auto_width(&self, end: FeedEnd) -> bool {
         matches!(self.trace_width_setting(end), TraceWidth::AutoTargetOhms(_))
