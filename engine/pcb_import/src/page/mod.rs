@@ -6,6 +6,7 @@
 //!   imported [`PcbBoard`].
 
 mod canvas;
+mod details;
 mod draw;
 mod fdtd;
 mod impedance;
@@ -17,6 +18,7 @@ mod overlay;
 mod plots;
 mod results;
 mod search;
+mod timeline;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -165,6 +167,8 @@ pub struct PcbImportPage {
     /// Scrolls the list to what was selected on the board or in a plot.
     reveal_selection: bool,
     inspected_slice: Option<(usize, SolvedSliceInspector)>,
+    /// From the edges of the plots' panel to the ends of the trace in the plot, so that the timeline lines up.
+    timeline_margins: [f32; 2],
     viewport: Viewport2d,
 
     // 2D board pan/zoom state (board coords in metres)
@@ -259,6 +263,7 @@ impl PcbImportPage {
             selected_via: None,
             reveal_selection: false,
             inspected_slice: None,
+            timeline_margins: timeline::DEFAULT_MARGINS,
             viewport: Viewport2d::default(),
             view_center: [0.0, 0.0],
             view_scale: 40_000.0,

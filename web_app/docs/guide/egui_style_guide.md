@@ -223,11 +223,14 @@ The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
   bottom edge below a short readout. Show the readout in `ui::panels_above`, and let the plot take the height
   that is left, up to a limit (`via_design::ui::tdr_view::tdr_preview_panel`). When space is short, the
   readout scrolls and the plot stays in view.
-- **The details of a selected row can open in the row itself**, if each row has only a few. They are then next to
-  the click, and the column needs no panel for them. Scroll to the row when it is selected somewhere else, such as
-  on the board (`impedance.rs` in `engine/pcb_import/src/page`).
+- **Results along a path get a timeline**: a title bar with the place, its value and buttons to step, and a bar below
+  it that can be clicked and dragged. It goes above the plot over the same path, and lines up with its axis. It is
+  docked, because a floating bar would cover the viewport (`timeline.rs` in `engine/pcb_import/src/page`).
+- **The details of what is selected go in one `ui::pinned_panel`** at the bottom of the column. They stay in view
+  while the list above scrolls to what was selected somewhere else, such as on the board or the timeline.
 - **Plots go below what they are about**, in a `ui::Split::bottom` under the viewport with `ui::page_tabs_sides` on
-  top, so that a click in a plot shows its place in the viewport. Don't also put small copies in a column.
+  top, so that a click in a plot shows its place in the viewport. Don't also put small copies in a column. A legend in a
+  low plot covers it: put the names in the colours of the lines at the right of the tabs.
 - **An action that applies several panels** goes in a `ui::pinned_panel` below them, so that it is in view
   whichever was changed.
 
@@ -237,7 +240,7 @@ The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
 | --- | --- | --- |
 | Designer | What it is made of (left), its parameters (main), results and `Calculate` (right) | Calculators of lines and vias |
 | Canvas | Layers (left), viewport (main), inspector (right) | Workbenches and board views |
-| Board analysis | Layers (left), board (main), what to calculate and results (right), plots (below the board) | Impedance along an imported trace |
+| Board analysis | Layers (left), board (main), what to calculate and results (right), timeline and plots (below the board) | Impedance along an imported trace |
 | Report | One `panel_stack` | Searches and metrics |
 
 **Why title bars.** Three other looks were tried, and should not come back:

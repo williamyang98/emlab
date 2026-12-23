@@ -7,11 +7,12 @@ use electrostatic_2d_ui::Workbench2dData;
 use visualiser_ui::ui::{self, CalculateAction, Tone, icons};
 
 use super::{
-    BOARD_MIN_WIDTH, InspectorLeftTab, PageSubTab, PcbImportPage, count, draw::BoardColors, overlay::GapShape,
+    BOARD_MIN_WIDTH, InspectorLeftTab, PcbImportPage, count, draw::BoardColors, overlay::GapShape,
+    timeline::{self, Stop},
 };
 use crate::{
-    CrossSectionConfig, PcbBoard, SectionPart, SignalNets, SliceResult, TraceAnalysis,
-    PlaneGapResult, TraceProfileResults, TraceSection, ViaJumpResult, reference::is_ground_name,
+    CrossSectionConfig, PcbBoard, SectionPart, SignalNets, TraceAnalysis,
+    TraceProfileResults, TraceSection, reference::is_ground_name,
     solve_slice_for_inspector,
 };
 
@@ -52,16 +53,30 @@ pub(super) struct SolvedProfile {
     pub(super) sections: Vec<TraceSection>,
     /// For each of its gaps in a plane.
     pub(super) gaps: Vec<GapShape>,
+    /// What the timeline steps through.
+    pub(super) stops: Vec<Stop>,
 }
 
-/// What a click on a plot or in the list selects.
-#[derive(Clone, Copy)]
+impl SolvedProfile {
+    /// The name of a row of the stackup.
+    pub(super) fn layer_name(&self, row: usize) -> &str {
+        self.board.stackup.layers.get(row).map_or("?", |layer| layer.name.as_str())
+    }
+}
+
+/// A place along the trace that can be selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Picked {
     Slice(usize),
     Via(usize),
 }
 
 impl PcbImportPage {
+    /// What the timeline is at, and the panels are about. There has to be a result.
+    pub(super) fn selected(&self) -> Picked {
+        self.selected_via.map_or(Picked::Slice(self.selected_slice_idx), Picked::Via)
+    }
+
     pub(super) fn select(&mut self, picked: Picked) {
         match picked {
             Picked::Slice(index) => self.select_slice(index),
@@ -140,8 +155,9 @@ impl PcbImportPage {
             Ok(results) => {
                 let sections = results.sections();
                 let gaps = results.plane_gaps.iter().map(GapShape::new).collect();
+                let stops = timeline::stops(&results);
                 let RunningProfile { inputs, board, .. } = running;
-                self.profiles.insert(SolvedProfile { inputs, board, results, sections, gaps });
+                self.profiles.insert(SolvedProfile { inputs, board, results, sections, gaps, stops });
                 self.clear_selection();
             }
             Err(e) => self.profile_error = Some(e.to_string()),
@@ -200,16 +216,17 @@ impl PcbImportPage {
             .show(ui, |ui| self.results_column_ui(ui));
         ui::main_area(ui, |ui| {
             ui::Split::bottom("pcb_impedance:plots")
-                .default_size(0.36 * ui.available_height())
-                .min_size(180.0)
+                .default_size(0.4 * ui.available_height())
+                .min_size(240.0)
                 .leave(220.0)
                 .show(ui, |ui| self.plots_ui(ui));
             ui::main_area(ui, |ui| self.board_canvas_ui(ui, true));
         });
     }
 
-    /// The trace to calculate, and what was found.
+    /// The trace to calculate, what was found, and the details of what is selected.
     fn results_column_ui(&mut self, ui: &mut egui::Ui) {
+        self.details_ui(ui);
         ui::panel_stack(ui, "pcb_impedance:results_scroll", |ui| {
             self.trace_controls_ui(ui);
             self.incomplete_board_ui(ui);
@@ -379,10 +396,8 @@ impl PcbImportPage {
         let (res, tolerance) = (&solved.results, 0.01 * self.tolerance_pct);
         let target = res.target_z0_ohms;
         let colors = BoardColors::of_ui(ui);
-        let layers = &solved.board.stackup.layers;
-        let layer_name = |row: usize| layers.get(row).map_or("?", |layer| layer.name.as_str());
+        let layer_name = |row: usize| solved.layer_name(row);
         let mut picked = None;
-        let mut inspect = false;
 
         ui::title_bar(ui, "Along the Trace", |ui| {
             if is_other_trace {
@@ -443,17 +458,6 @@ impl PcbImportPage {
                             ui.label(egui::RichText::new(format!("{z:.1} Ω")).color(color).strong())
                         },
                     );
-                    if is_selected {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        inspect |= match to_pick {
-                            Picked::Slice(_) => {
-                                let sample = &res.samples[self.selected_slice_idx];
-                                let gap = section.gap.map(|gap| &res.plane_gaps[gap]);
-                                trace_details_ui(ui, section, sample, gap)
-                            }
-                            Picked::Via(i) => via_details_ui(ui, &res.via_jumps[i]),
-                        };
-                    }
                 });
                 if is_selected {
                     if self.reveal_selection {
@@ -462,7 +466,7 @@ impl PcbImportPage {
                     continue;
                 }
                 let row = row.response.interact(Sense::click());
-                if row.on_hover_text("The worst impedance in it. Click for details.").clicked() {
+                if row.on_hover_text(range_text(section)).clicked() {
                     picked = Some(to_pick);
                 }
             }
@@ -480,9 +484,6 @@ impl PcbImportPage {
         self.reveal_selection = false;
         if let Some(picked) = picked {
             self.select(picked);
-        }
-        if inspect {
-            self.sub_tab = PageSubTab::Slice2d;
         }
     }
 
@@ -555,6 +556,18 @@ impl PcbImportPage {
     }
 }
 
+/// What the impedance of a row in the list is.
+fn range_text(section: &TraceSection) -> String {
+    let (low, high) = (section.z_min_ohms, section.z_max_ohms);
+    if matches!(section.part, SectionPart::Via(_)) {
+        "The impedance of its barrel, without the capacitance of its pads".to_owned()
+    } else if high - low >= 0.1 {
+        format!("{low:.1} to {high:.1} Ω. The number is the one furthest from the target.")
+    } else {
+        "The impedance of its cross-sections".to_owned()
+    }
+}
+
 /// The other net of a pair by the usual names, and whether `net` is the positive one.
 fn pair_partner(nets: &[String], net: &str) -> Option<(String, bool)> {
     [("+", "-"), ("_DP", "_DN"), ("_P", "_N")].iter().find_map(|(pos, neg)| {
@@ -562,56 +575,6 @@ fn pair_partner(nets: &[String], net: &str) -> Option<(String, bool)> {
         let as_positive = net.strip_suffix(pos).map(|name| (format!("{name}{neg}"), true));
         as_positive.or_else(as_negative).filter(|(partner, _)| nets.contains(partner))
     })
-}
-
-fn detail_row(ui: &mut egui::Ui, label: &str, value: String) {
-    egui::Sides::new().height(18.0).show(ui, |ui| ui.label(label), |ui| ui.strong(value));
-}
-
-/// The selected cross-section of a stretch of trace. Returns whether its fields should be shown.
-fn trace_details_ui(
-    ui: &mut egui::Ui,
-    section: &TraceSection,
-    s: &SliceResult,
-    gap: Option<&PlaneGapResult>,
-) -> bool {
-    if let Some(gap) = gap {
-        detail_row(ui, "Detour of the return", format!("+{:.2} nH", gap.inductance_h * 1e9));
-        detail_row(ui, "Ground vias beside it", gap.ground_vias.to_string());
-        ui.label("The impedance is that of a line with this inductance. A pulse sees less of it, the shorter the gap is.");
-        ui.add_space(4.0);
-    }
-    detail_row(ui, "Cross-section at", format!("{:.2} mm", s.distance_m * 1e3));
-    let what = if gap.is_some() { "Without the detour" } else { "Impedance" };
-    detail_row(ui, what, format!("{:.1} Ω", s.primary_z_ohms()));
-    if section.z_max_ohms - section.z_min_ohms >= 0.1 {
-        let range = format!("{:.1} to {:.1} Ω", section.z_min_ohms, section.z_max_ohms);
-        detail_row(ui, "In this section", range);
-    }
-    detail_row(ui, "Trace width", format!("{:.3} mm", s.trace_width_m * 1e3));
-    if let Some(gap_m) = s.pair_gap_m {
-        detail_row(ui, "Gap between traces", format!("{:.3} mm", gap_m * 1e3));
-    }
-    detail_row(ui, "ε_eff", format!("{:.2}", s.eps_eff));
-    ui.add_space(4.0);
-    ui.button("Inspect cross-section").on_hover_text("Shows its fields in 2D Cross-Section").clicked()
-}
-
-fn via_details_ui(ui: &mut egui::Ui, via: &ViaJumpResult) -> bool {
-    detail_row(ui, "At", format!("{:.2} mm", via.distance_m * 1e3));
-    detail_row(ui, "Drill", format!("Ø {:.2} mm", via.drill_diameter_m * 1e3));
-    detail_row(ui, "Pad", format!("Ø {:.2} mm", via.pad_diameter_m * 1e3));
-    detail_row(ui, "Antipad", format!("Ø {:.2} mm", via.antipad_radius_m * 2e3));
-    if let Some(pitch_m) = via.via_pitch_m {
-        detail_row(ui, "Pitch", format!("{:.2} mm", pitch_m * 1e3));
-    }
-    let return_vias = match via.return_via_count {
-        0 => format!("None within {:.1} mm", crate::profile::MAX_RETURN_VIA_DISTANCE_M * 1e3),
-        n => n.to_string(),
-    };
-    detail_row(ui, "Return vias", return_vias);
-    ui.label("The impedance is that of its barrel, without the capacitance of its pads.");
-    false
 }
 
 fn net_row(ui: &mut egui::Ui, label: &str, help: &str, nets: &[String], net: &mut String) {

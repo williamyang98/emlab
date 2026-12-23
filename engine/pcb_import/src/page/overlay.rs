@@ -481,6 +481,7 @@ mod tests {
             board,
             sections: results.sections(),
             gaps: results.plane_gaps.iter().map(GapShape::new).collect(),
+            stops: Vec::new(),
             results,
         };
         let pixels_per_m = 100.0e3;

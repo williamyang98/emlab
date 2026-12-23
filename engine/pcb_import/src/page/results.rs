@@ -188,6 +188,7 @@ mod tests {
             board: board.clone(),
             sections: results.sections(),
             gaps: Vec::new(),
+            stops: Vec::new(),
             results: results.clone(),
         };
         let nets = |p: &Profiles| p.shown().map(|p| p.inputs.nets.join(" "));
