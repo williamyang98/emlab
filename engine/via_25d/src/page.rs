@@ -576,7 +576,13 @@ impl Via25dPage {
                 self.sync_opt_params();
             }
 
-            ui.add_space(6.0);
+            ui.add_space(4.0);
+            if panels::topology_picker(ui, &mut self.draft_config.via) {
+                self.search.form.target_value = self.draft_config.via.port_ohms;
+                self.search.sync_with_config(&self.draft_config);
+                self.sync_opt_params();
+            }
+            ui.add_space(4.0);
             let resp = compact_stackup_list_ui(
                 ui,
                 &mut self.draft_config.via.stackup,

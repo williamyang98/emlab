@@ -50,6 +50,26 @@ pub fn watch_edit<R>(
     inner.inner
 }
 
+/// The choice between a single-ended via and a differential pair, below the preset. Returns whether it
+/// changed `config`, which then has another impedance and other parameters to search.
+pub fn topology_picker(ui: &mut egui::Ui, config: &mut ViaConfig) -> bool {
+    let label = |pair| if pair { "differential" } else { "single-ended" };
+    let was_pair = config.is_differential();
+    let mut pair = was_pair;
+    egui::ComboBox::from_id_salt("via_topology")
+        .width(ui.available_width())
+        .selected_text(label(pair))
+        .show_ui(ui, |ui| {
+            for choice in [false, true] {
+                ui.selectable_value(&mut pair, choice, label(choice));
+            }
+        });
+    if pair != was_pair {
+        *config = config.with_differential(pair);
+    }
+    pair != was_pair
+}
+
 /// How the preview shows `param` while it is edited.
 fn editing(param: ViaSearchParam) -> Option<Editing> {
     Some(match param {
@@ -392,4 +412,33 @@ fn pad_diameter_ui(ui: &mut egui::Ui, diameter_m: &mut f64, unit: LengthUnit) {
             *diameter_m = unit.to_m(d);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::{Harness, kittest::Queryable as _};
+
+    use super::*;
+
+    #[test]
+    fn the_topology_picker_switches_the_design_to_a_pair_and_back() {
+        // The combo box has no name of its own, as elsewhere in these panels
+        let mut harness = Harness::builder().with_accessibility_check(false).build_ui_state(
+            |ui, (config, changes): &mut (ViaConfig, u32)| {
+                *changes += u32::from(topology_picker(ui, config));
+            },
+            (ViaConfig::through_hole_4layer_default(), 0),
+        );
+        for (from, to, ohms) in
+            [("single-ended", "differential", 100.0), ("differential", "single-ended", 50.0)]
+        {
+            let before = harness.state().1;
+            harness.get_by_value(from).click();
+            harness.run();
+            harness.get_by_label(to).click();
+            harness.run();
+            let (config, changes) = harness.state();
+            assert_eq!((config.port_ohms, *changes), (ohms, before + 1));
+        }
+    }
 }

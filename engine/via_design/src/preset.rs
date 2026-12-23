@@ -123,6 +123,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_preset_can_switch_between_a_pair_and_a_single_via() {
+        let mut failures = Vec::new();
+        for (name, preset) in ViaConfig::presets() {
+            let pair = preset.is_differential();
+            let other = preset.with_differential(!pair);
+            assert_eq!(preset.with_differential(pair), preset);
+            assert_eq!(other.is_differential(), !pair);
+            assert_eq!((&other.stackup, other.drill), (&preset.stackup, preset.drill));
+            for (step, config) in [("there", &other), ("back", &other.with_differential(pair))] {
+                if let Err(err) = config.validate() {
+                    failures.push(format!("{name}, {step}: {err}"));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    #[test]
     fn presets_are_found_by_name() {
         for preset in ViaPreset::ALL {
             assert_eq!(ViaPreset::from_name(&preset.name()), Some(preset));

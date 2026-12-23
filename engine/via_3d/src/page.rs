@@ -36,7 +36,6 @@ use visualiser_ui::{
 };
 
 use crate::{
-    ReturnViaRing,
     FeedEnd, FeedSizing, TraceWidth, ViaConfig, ViaProbeSet, ViaResults, ViaSearchParam, ViaSimulation,
     s11_limit_ghz,
     preview3d::Editing,
@@ -833,49 +832,8 @@ impl Via3dDriver {
             }
             ui.add_space(4.0);
 
-            // Single-ended / Differential selector
-            let was_diff = self.draft_config.is_differential();
-            let mut want_diff = was_diff;
-            egui::ComboBox::from_id_salt("via_3d:topology")
-                .width(ui.available_width())
-                .selected_text(if want_diff {
-                    "differential"
-                } else {
-                    "single-ended"
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut want_diff, false, "single-ended");
-                    ui.selectable_value(&mut want_diff, true, "differential");
-                });
-            if want_diff != was_diff {
-                let res = self.draft_config.resolution_m;
-                let old = &self.draft_config;
-                let mut next = ViaConfig::fab_through_hole(
-                    old.stackup.clone(),
-                    old.entry_layer,
-                    old.exit_layer,
-                    want_diff,
-                    false,
-                    res,
-                );
-                let target = if want_diff { 100.0 } else { 50.0 };
-                next.stackup = old.stackup.clone();
-                next.entry_layer = old.entry_layer;
-                next.exit_layer = old.exit_layer;
-                next.drill = old.drill;
-                next.backdrill_top = old.backdrill_top;
-                next.backdrill_bottom = old.backdrill_bottom;
-                next.non_functional_pads = old.non_functional_pads;
-                next.pour = old.pour;
-                next.barrel_radius_m = old.barrel_radius_m;
-                // The ring keeps its size and span; its angles start from the
-                // preset's, as a pair's ring differs from a single via's.
-                next.return_vias = ReturnViaRing {
-                    angles: next.return_vias.angles,
-                    ..old.return_vias.clone()
-                };
-                self.draft_config = next;
-                self.search.form.target_value = target;
+            if panels::topology_picker(ui, &mut self.draft_config) {
+                self.search.form.target_value = self.draft_config.port_ohms;
                 self.search.sync_with_config(&self.draft_config);
             }
             ui.add_space(4.0);

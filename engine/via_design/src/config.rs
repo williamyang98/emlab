@@ -1008,6 +1008,42 @@ impl ViaConfig {
         }
     }
 
+    /// This design as a differential `pair` or a single-ended via, or itself if it is that already.
+    ///
+    /// The board, the layers, the drilling and the return vias stay. The traces, pads and impedance
+    /// start from [`Self::fab_through_hole`], as those of the other kind don't suit it.
+    pub fn with_differential(&self, pair: bool) -> Self {
+        if pair == self.is_differential() {
+            return self.clone();
+        }
+        let next = Self::fab_through_hole(
+            self.stackup.clone(),
+            self.entry_layer,
+            self.exit_layer,
+            pair,
+            !self.pour_layer_indices().is_empty(),
+            self.resolution_m,
+        );
+        Self {
+            stackup: self.stackup.clone(),
+            drill: self.drill,
+            backdrill_top: self.backdrill_top,
+            backdrill_bottom: self.backdrill_bottom,
+            non_functional_pads: self.non_functional_pads,
+            pour: self.pour,
+            barrel_radius_m: self.barrel_radius_m,
+            // The ring keeps its size and span, unless a wider trace needs a larger one. A pair's
+            // angles differ from a single via's.
+            return_vias: ReturnViaRing {
+                radius_m: self.return_vias.radius_m.max(next.return_vias.radius_m),
+                angles: next.return_vias.angles.clone(),
+                ..self.return_vias.clone()
+            },
+            f_max_hz: self.f_max_hz,
+            ..next
+        }
+    }
+
     pub fn is_differential(&self) -> bool {
         matches!(self.topology, ViaTopology::Differential { .. })
     }
