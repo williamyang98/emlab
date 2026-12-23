@@ -240,6 +240,46 @@ impl StubSolver<'_> {
         Ok(Some([slice.primary_z_ohms(), slice.vp_m_s, clear_m]))
     }
 
+    /// The capacitance between the two sides of a pair at a via on `layer`, beyond that between their traces
+    /// (farads): from each pad to the other, and to the other trace that passes by. 0 for a single trace.
+    ///
+    /// The model of a via only has the capacitance of each pad with the ground.
+    pub fn via_coupling_f(&self, layer: usize, barrels: &[[f64; 2]]) -> f64 {
+        /// Copper around the barrels that is taken into account (metres).
+        const MARGIN_M: f64 = 1.2e-3;
+        const PATCH_M: f64 = 0.05e-3;
+        let ([path_p, path_n], [p, n]) = (self.paths, barrels) else { return 0.0 };
+        let min = [0, 1].map(|i| p[i].min(n[i]) - MARGIN_M);
+        let max = [0, 1].map(|i| p[i].max(n[i]) + MARGIN_M);
+        let on_trace = |path: &TracePath, at: [f64; 2]| {
+            path.spans().filter(|span| span.layer == layer).any(|span| {
+                let mut strokes = span.points.windows(2).zip(&span.widths_m);
+                strokes.any(|(s, width_m)| point_to_segment_dist(at, s[0], s[1]) <= 0.5 * width_m)
+            })
+        };
+        let features = self.board.layer_by_row(layer).into_iter().flat_map(|row| &row.features);
+        let pads: Vec<&CopperFeature> = features.filter(|feat| feat.role == FeatureRole::Pad).collect();
+        let on_pad = |path: &TracePath, barrel: [f64; 2], at: [f64; 2]| {
+            let mut own = pads.iter().filter(|feat| feat.net.as_deref() == Some(&path.net));
+            own.any(|feat| feat.shape.contains_point(barrel) && feat.shape.contains_point(at))
+        };
+        let middle = [0, 1].map(|i| 0.5 * (p[i] + n[i]));
+        // Often a hole in the closest plane, but that changes the result little, as the copper is so close together
+        let around = self.surroundings(middle, layer);
+        // Between two conductors: the energy with opposite voltages, less that with equal ones
+        let between = |with_pads: bool| {
+            let stored = |volts_n: f64| {
+                let volts_at = |at: [f64; 2]| {
+                    let is_on = |path, barrel| on_trace(path, at) || (with_pads && on_pad(path, barrel, at));
+                    if is_on(path_p, *p) { Some(0.5) } else { is_on(path_n, *n).then_some(volts_n) }
+                };
+                Patches::new(min, max, PATCH_M, volts_at).charge_times_volts(around)
+            };
+            stored(-0.5) - stored(0.5)
+        };
+        (between(true) - between(false)).max(0.0)
+    }
+
     /// The capacitance that `pad` adds to that of the traces and of the pads before it (farads). Of a pair, it is
     /// what a trace alone would need for the same effect, see the top of this file.
     fn pad_capacitance_f(&self, layer: usize, pad: &CopperShape) -> f64 {

@@ -37,6 +37,7 @@ How `engine/pcb_import/src/profile.rs`, `slicer.rs` and `path.rs` find the imped
   - Where the trace runs along a pad, its inductance falls too, because the current spreads out. It spreads to each side by no more than half the way that it has in the pad.
   - Cuts leave out the pads that the trace goes over. They used to see them only if a sample happened to be there.
   - A stub on one trace of a pair loads the differential mode with a quarter of its admittance: it sees half of the voltage, and half of its current is differential.
+- **The two sides of a pair couple at a via** (`StubSolver::via_coupling_f`). The via model has the capacitance of each pad with the ground only. That from each pad to the other pad, and to the other trace that passes by, is solved with `patches.rs` too, on the entry and the exit layer, and goes between the traces at both ends of the via. What the traces alone have is taken off, since the cuts count it. The plane below hardly matters: with one at any height from 0.6 to 3 mm, the largest errors below change by 1 % at most.
 - **A cut that can't be solved doesn't end the analysis.** The ones next to it stand for it, and a caveat says how many there were.
 
 ## Checking it in 3D
@@ -59,11 +60,9 @@ How far the profile is from 3D at worst, along the saved curves:
 | Case | Bare traces | With branches and pads |
 | --- | --- | --- |
 | Straight line | 3.2 % | |
-| Olimex `/D±`, USB | 5.8 % | 3.8 % |
-| Olimex `/TD±`, Ethernet | 11.5 % | 9.7 % |
+| Olimex `/D±`, USB | 3.1 % | 4.0 % |
+| Olimex `/TD±`, Ethernet | 5.7 % | 6.6 % |
 | Peak over a 2 mm gap in the plane | 10.2 % | |
-
-The Ethernet pair is worst at its via, where each trace passes 0.15 mm from the via pad of the other: see the [to-do list](../todo/real_board).
 
 ## What it leaves out
 

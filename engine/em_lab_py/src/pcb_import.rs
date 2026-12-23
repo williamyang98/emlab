@@ -419,6 +419,7 @@ pub struct PyViaJumpResult {
     pub return_via_count: usize,
     pub core_z_ohms: f64,
     pub via_pitch_m: Option<f64>,
+    pub pair_coupling_f: (f64, f64),
 }
 
 impl From<ViaJumpResult> for PyViaJumpResult {
@@ -435,6 +436,7 @@ impl From<ViaJumpResult> for PyViaJumpResult {
             return_via_count: v.return_via_count,
             core_z_ohms: v.core_z_ohms,
             via_pitch_m: v.via_pitch_m,
+            pair_coupling_f: v.pair_coupling_f.into(),
         }
     }
 }

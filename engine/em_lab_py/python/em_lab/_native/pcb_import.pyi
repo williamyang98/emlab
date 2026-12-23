@@ -142,6 +142,10 @@ class ViaJumpResult:
     def core_z_ohms(self) -> float: ...
     @property
     def via_pitch_m(self) -> float | None: ...
+    @property
+    def pair_coupling_f(self) -> tuple[float, float]:
+        """Capacitance between the two sides of a pair on the entry and on the exit layer: from each pad to
+        the other pad and trace. 0 if single-ended."""
 
 class StubResult:
     """A branch or a pad that loads the trace."""

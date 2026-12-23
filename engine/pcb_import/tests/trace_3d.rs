@@ -304,10 +304,10 @@ fn a_usb_pair_is_as_in_3d() {
 }
 
 /// 12 mm of an Ethernet pair, with bends all along and a via. Each of its traces passes close by the via pad of
-/// the other, which the profile leaves out, so it is a little over the usual tolerance there.
+/// the other.
 #[test]
 fn an_ethernet_pair_is_as_in_3d() {
-    assert_near(&Case::ethernet(false), 0.12);
+    assert_near(&Case::ethernet(false), TOLERANCE);
 }
 
 #[test]

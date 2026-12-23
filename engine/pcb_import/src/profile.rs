@@ -52,6 +52,9 @@ pub struct ViaJumpResult {
     pub core_z_ohms: f64,
     /// Differential via pitch (metres), if differential.
     pub via_pitch_m: Option<f64>,
+    /// Capacitance between the two sides of a pair on the entry and on the exit layer (farads): from each pad to
+    /// the other pad and trace. The core doesn't have it. 0 if single-ended.
+    pub pair_coupling_f: [f64; 2],
 }
 
 /// Complete output of profiling a single-ended or differential trace (with any via jumps) on a
@@ -91,6 +94,8 @@ pub struct TraceProfileResults {
 enum PathElement {
     /// Some length (metres) of one of the samples.
     Cut { sample: usize, length_m: f64 },
+    /// Capacitance between the traces of a pair.
+    Coupling { farads: f64 },
     Stub {
         stub: Stub,
         /// How much of its admittance the line sees.
@@ -111,6 +116,7 @@ impl PathElement {
                 let s = &samples[*sample];
                 Abcd::tline(s.primary_z_ohms(), s.vp_m_s, *length_m, freq_hz)
             }
+            Self::Coupling { farads } => Abcd::shunt_c(*farads, freq_hz),
             Self::Stub { stub, share } => {
                 Abcd::series_l(-stub.less_inductance_h, freq_hz) * Abcd::shunt_y(stub.admittance(freq_hz) * *share)
             }
@@ -125,7 +131,7 @@ impl PathElement {
     fn tdr_section(&self, samples: &[SliceResult]) -> Option<TdrSection> {
         match self {
             Self::Cut { sample, length_m } => Some(TdrSection::new("trace", *length_m, samples[*sample].vp_m_s)),
-            Self::Stub { .. } => None,
+            Self::Stub { .. } | Self::Coupling { .. } => None,
             Self::Via { network, length_m, .. } => {
                 Some(TdrSection::new("via", *length_m, C0_SI / network.core_er.sqrt()))
             }
@@ -931,6 +937,15 @@ impl TraceAnalysis {
         let jump = &step.jump;
         let return_vias = step.return_vias(&self.board, &self.references, via.antipad_radius_m);
         let return_vias: Vec<[f64; 2]> = return_vias.into_iter().map(|via| via.center).collect();
+        let solver = StubSolver {
+            board: &self.board,
+            path: &self.paths[0],
+            paths: &self.paths,
+            config: &self.config,
+            references: &self.references,
+        };
+        let barrels = step.barrels();
+        let pair_coupling_f = [jump.entry_layer, jump.exit_layer].map(|layer| solver.via_coupling_f(layer, &barrels));
         self.via_jumps.push(ViaJumpResult {
             distance_m: step.distance_m,
             length_m: step.length_m,
@@ -941,17 +956,21 @@ impl TraceAnalysis {
             pad_diameter_m: via.pad_diameter_m,
             antipad_radius_m: via.antipad_radius_m,
             return_via_count: return_vias.len(),
-            barrels: step.barrels(),
+            barrels,
             return_vias,
             zone_radius_m: self.via_zone(jump).radius_m,
             core_z_ohms: results.network.core_z_ohms,
             via_pitch_m: step.pitch_m(),
+            pair_coupling_f,
         });
+        let [before, after] = pair_coupling_f.map(|farads| PathElement::Coupling { farads });
+        self.elements.push(before);
         self.elements.push(PathElement::Via {
             is_upwards: jump.entry_layer > jump.exit_layer,
             network: Box::new(results.network),
             length_m: step.length_m,
         });
+        self.elements.push(after);
         let assumed = self.via_jumps.last().is_some_and(|via| via.return_vias.is_empty()).then(|| {
             format!(
                 "A via has no ground via within {:.1} mm of it. One was assumed at that distance, so \
@@ -1350,6 +1369,35 @@ mod tests {
             })
             .into();
         board
+    }
+
+    /// The model of a via has no capacitance between the two pads of a pair. It falls as they move apart.
+    #[test]
+    fn the_pads_of_a_pair_couple_at_its_via() {
+        let coupling_f = |board: PcbBoard, nets: [&str; 2]| {
+            let config = CrossSectionConfig { sample_step_m: 2.0e-3, ..Default::default() };
+            let results = analyze_trace_differential(&board, nets[0], nets[1], &config).unwrap();
+            results.via_jumps[0].pair_coupling_f
+        };
+        let board = PcbBoard::demo_4layer_differential();
+        let nets = ["USB_DP", "USB_DN"];
+        let drawn = coupling_f(board.clone(), nets);
+        let mut smaller = board;
+        for feat in smaller.layers.iter_mut().flat_map(|layer| &mut layer.features) {
+            let is_of_pair = feat.net.as_deref().is_some_and(|net| nets.contains(&net));
+            if let crate::CopperShape::Circle { radius_m, .. } = &mut feat.shape
+                && is_of_pair
+            {
+                *radius_m *= 0.8;
+            }
+        }
+        let apart = coupling_f(smaller, nets);
+        for (drawn, apart) in drawn.into_iter().zip(apart) {
+            assert!((1e-15..50e-15).contains(&drawn) && apart < 0.9 * drawn, "{drawn:e} {apart:e}");
+        }
+        let single = PcbBoard::demo_4layer_single_ended();
+        let single = analyze_trace_single_ended(&single, "SIG1", &CrossSectionConfig::default()).unwrap();
+        assert_eq!(single.via_jumps[0].pair_coupling_f, [0.0; 2]);
     }
 
     /// An open branch is a short where it is a quarter of a wave long.

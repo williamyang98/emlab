@@ -24,10 +24,6 @@ What was decided:
   Pairs hardly show it. Where: `synthesize_profile` cascades each cut as a line, and could add the inductance of the
   detour. Done when the whole curve is within 10% in
   `a_gap_in_the_plane_gives_as_high_a_bump_as_in_3d`, or a caveat says which gaps are affected.
-- **A trace beside the other's via.** Each trace of `/TD±` passes 0.15 mm from the via pad of the other one. The
-  capacitance between them is in neither the cuts nor the via model, so the profile is 11.5% too high at that via without
-  pads and branches, and 9.7% with them. Where: `patches.rs` can solve it, and `record_via` in `profile.rs` is where it
-  would be added. Done when `an_ethernet_pair_is_as_in_3d` passes at 10%.
 - **A short trace between planes that end.** `/RD±` has no place for a 3D port, since its planes stop or change within
   0.3 mm all along. Where: `TraceSetup::between_ports`. Done when it can be simulated with a stretch of line added at each
   end, or this is ruled out.
