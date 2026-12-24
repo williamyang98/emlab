@@ -28,6 +28,7 @@ ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
 egui_plot = { workspace = true, optional = true }
 egui-wgpu = { workspace = true, optional = true }
+faer = { workspace = true }
 electrostatic_2d = { path = "../electrostatic_2d" }
 electrostatic_2d_ui = { path = "../electrostatic_2d_ui", optional = true }
 gpu_common = { path = "../gpu_common" }

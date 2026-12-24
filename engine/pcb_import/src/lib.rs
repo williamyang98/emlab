@@ -8,6 +8,7 @@
 pub mod board;
 mod cascade;
 pub mod connectivity;
+mod dense;
 pub mod error;
 pub mod excellon;
 pub mod fdtd3d;

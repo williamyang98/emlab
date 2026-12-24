@@ -3365,6 +3365,7 @@ dependencies = [
  "egui_plot",
  "electrostatic_2d",
  "electrostatic_2d_ui",
+ "faer",
  "gpu_common",
  "job_pool",
  "pcb_stackup",

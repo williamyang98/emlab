@@ -30,6 +30,7 @@ use rf_math::{C0_SI, Complex64, ETA_0_SI, MU_0_SI};
 
 use crate::{
     board::PcbBoard,
+    dense::{Cholesky, dot},
     geometry::{CopperFeature, FeatureRole, hypot2, sample_layer_point},
     path::{TracePath, TraceSpan},
     reference::ReferenceNets,
@@ -404,12 +405,12 @@ impl PlaneGap {
             let images = of_images[low] + part * (of_images[low + 1] - of_images[low]);
             (2.0 / r.max(own_m) + images + constant) / (TAU * MU_0_SI)
         };
-        let lower = cholesky(n, |i, j| potential(self.cells[i], self.cells[j]));
+        let lower = Cholesky::new(n, |i, j| potential(self.cells[i], self.cells[j]));
         // Without what a constant does
-        let ones = forward(&lower, n, &vec![1.0; n]);
+        let ones = lower.solve_lower(&vec![1.0; n]);
         let ones_2 = dot(&ones, &ones);
         let response = |drive: &[f64]| {
-            let mut out = forward(&lower, n, drive);
+            let mut out = lower.solve_lower(drive);
             let part = dot(&out, &ones) / ones_2;
             out.iter_mut().zip(&ones).for_each(|(v, one)| *v -= part * one);
             out
@@ -439,37 +440,11 @@ impl PlaneGap {
         };
         // What goes down one via comes up the last one
         let m = vias.len() - 1;
-        let loops = cholesky(m, |i, j| between(i, j) - between(i, m) - between(m, j) + between(m, m));
+        let loops = Cholesky::new(m, |i, j| between(i, j) - between(i, m) - between(m, j) + between(m, m));
         let drive: Vec<f64> = (0..m).map(|i| dot(&of_vias[i], &of_trace) - dot(&of_vias[m], &of_trace)).collect();
-        let saved = forward(&loops, m, &drive);
+        let saved = loops.solve_lower(&drive);
         [alone_h, (alone_h - dot(&saved, &saved)).max(0.0)]
     }
-}
-
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(a, b)| a * b).sum()
-}
-
-/// The lower triangle whose product with its transpose is the symmetric matrix of `entry`.
-fn cholesky(n: usize, entry: impl Fn(usize, usize) -> f64) -> Vec<f64> {
-    let mut lower = vec![0.0; n * n];
-    for i in 0..n {
-        for j in 0..=i {
-            let left = entry(i, j) - dot(&lower[i * n..i * n + j], &lower[j * n..j * n + j]);
-            lower[i * n + j] = if i == j { left.max(f64::MIN_POSITIVE).sqrt() } else { left / lower[j * n + j] };
-        }
-    }
-    lower
-}
-
-/// Solves `lower x = right`.
-fn forward(lower: &[f64], n: usize, right: &[f64]) -> Vec<f64> {
-    let mut out: Vec<f64> = Vec::with_capacity(n);
-    for i in 0..n {
-        let known = dot(&lower[i * n..i * n + i], &out);
-        out.push((right[i] - known) / lower[i * n + i]);
-    }
-    out
 }
 
 #[cfg(test)]

@@ -21,7 +21,7 @@ use crate::{
     board::{DrillHole, PcbBoard},
     error::PcbImportError,
     geometry::{CopperFeature, CopperShape, FeatureRole, hypot2, point_to_segment_dist, sample_layer_point},
-    patches::{Patches, Surroundings},
+    patches::{Copper, Patches, Surroundings},
     path::{Branch, BranchPiece, TracePath, TracePathItem, TraceSpan, ViaJump},
     reference::ReferenceNets,
     slicer::{CrossSectionConfig, SignalNets, SliceCache, solve_cross_section},
@@ -273,17 +273,14 @@ impl StubSolver<'_> {
         // close together, anything from 0.6 to 3 mm changes the TDR curves of the real pairs by 1 % at most
         let around = self.surroundings(middle, layer);
         // Between two conductors: the energy with opposite voltages, less that with equal ones
-        let between = |with_pads: bool| {
-            let stored = |volts_n: f64| {
-                let volts_at = |at: [f64; 2]| {
-                    let is_on = |path, barrel| on_trace(path, at) || (with_pads && on_pad(path, barrel, at));
-                    if is_on(path_p, *p) { Some(0.5) } else { is_on(path_n, *n).then_some(volts_n) }
-                };
-                Patches::new(min, max, PATCH_M, volts_at).charge_times_volts(around)
-            };
-            stored(-0.5) - stored(0.5)
+        const VOLTS: [[f64; 2]; 2] = [[0.5, 0.5], [-0.5, 0.5]];
+        let copper_at = |at: [f64; 2]| {
+            let side = if on_trace(path_p, at) { Some(0) } else { on_trace(path_n, at).then_some(1) };
+            let pad = || if on_pad(path_p, *p, at) { Some(0) } else { on_pad(path_n, *n, at).then_some(1) };
+            Some(Copper { volts: VOLTS[side.or_else(pad)?], is_added: side.is_none() })
         };
-        (between(true) - between(false)).max(0.0)
+        let [opposite, equal] = Patches::new(min, max, PATCH_M, copper_at).added_energy(around);
+        (opposite - equal).max(0.0)
     }
 
     /// The capacitance that `pad` adds to that of the traces and of the pads before it (farads). Of a pair, it is
@@ -323,12 +320,14 @@ impl StubSolver<'_> {
             let stroke = strokes.iter().find(|(s, r, _)| point_to_segment_dist(p, s[0], s[1]) <= *r).map(|s| s.2);
             stroke.or_else(|| shapes.iter().find(|(shape, _)| shape.contains_point(p)).map(|s| s.1))
         };
-        let with_pad =
-            Patches::new(min, max, PATCH_M, |p| volts_at(p).or_else(|| pad.contains_point(p).then_some(own_volts)));
-        let without = Patches::new(min, max, with_pad.side_m(), volts_at);
+        let copper_at = |p: [f64; 2]| {
+            let copper = |volts: f64, is_added: bool| Copper { volts: [volts], is_added };
+            let before = volts_at(p).map(|volts| copper(volts, false));
+            before.or_else(|| pad.contains_point(p).then_some(copper(own_volts, true)))
+        };
         let around = self.surroundings(center_of(pad), layer);
-        let added = with_pad.charge_times_volts(around) - without.charge_times_volts(around);
-        (added / (own_volts * own_volts)).max(0.0)
+        let [energy] = Patches::new(min, max, PATCH_M, copper_at).added_energy(around);
+        energy / (own_volts * own_volts)
     }
 
     /// How much the inductance of the trace falls where it goes along pad `index` of the path (henries). The
