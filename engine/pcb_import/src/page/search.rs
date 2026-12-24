@@ -21,7 +21,7 @@ use crate::{Highlight, PcbBoard, Polarity, PortSpec};
 /// More rows than this in a group aren't of use, and would take long to draw.
 const MAX_ROWS: usize = 50;
 
-type Bounds = ([f64; 2], [f64; 2]);
+pub(super) type Bounds = ([f64; 2], [f64; 2]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Group {

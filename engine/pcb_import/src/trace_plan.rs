@@ -213,6 +213,13 @@ impl TracePlan {
         self.net_names.len() == 2
     }
 
+    /// Around the whole path, or both of a pair (metres).
+    pub fn bounds_m(&self) -> Option<([f64; 2], [f64; 2])> {
+        self.paths.iter().filter_map(TracePath::bounds_m).reduce(|a, b| {
+            ([0, 1].map(|k| a.0[k].min(b.0[k])), [0, 1].map(|k| a.1[k].max(b.1[k])))
+        })
+    }
+
     pub fn cross_sections(&self) -> impl Iterator<Item = &CrossSectionPlan> {
         self.segments.iter().filter_map(|segment| match segment {
             TraceSegment::CrossSection(cut) => Some(&**cut),

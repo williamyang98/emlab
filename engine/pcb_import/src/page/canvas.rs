@@ -53,6 +53,7 @@ impl PcbImportPage {
                 if ui.button("Iso").clicked() {
                     self.preview3d.set_iso();
                 }
+                self.trace_button_ui(ui, show_solver_overlay);
                 ui.separator();
                 let mut diel_pct = (self.preview3d.dielectric_alpha * 100.0).round();
                 if ui
@@ -83,9 +84,10 @@ impl PcbImportPage {
                     self.preview3d.invalidate();
                 }
             } else {
-                if ui.button("Fit").clicked() {
+                if ui.button("Fit").on_hover_text("Show the whole board").clicked() {
                     self.needs_fit = true;
                 }
+                self.trace_button_ui(ui, show_solver_overlay);
                 if ui
                     .button(if self.flip_bottom { "Top" } else { "Flip" })
                     .on_hover_text("Flip board between Top and Bottom view")
@@ -165,16 +167,18 @@ impl PcbImportPage {
         // Other labels would only be in the way
         let has_label = |f: &CopperFeature| !highlight.is_some() || highlight.has_feature(f);
 
+        // Both views move, so that the other one is there too when it is opened
+        if let Some((min, max)) = self.focus.take()
+            && let Some((bmin, bmax)) = self.board.bounds_m()
+        {
+            let center = [0, 1].map(|k| 0.5 * (min[k] + max[k] - bmin[k] - bmax[k]));
+            let radius_m = 0.5 * hypot2(max[0] - min[0], max[1] - min[1]);
+            self.preview3d.focus(center, 1.2 * radius_m + FOCUS_MARGIN_M);
+            self.focus_2d = Some((min, max));
+        }
         if self.view_mode == ViewMode::View3d {
             let colors = BoardColors::of_ui(ui);
             let volumes = if show_solver_overlay { self.via_volumes(&colors) } else { Vec::new() };
-            if let Some((min, max)) = self.focus.take()
-                && let Some((bmin, bmax)) = self.board.bounds_m()
-            {
-                let center = [0, 1].map(|k| 0.5 * (min[k] + max[k] - bmin[k] - bmax[k]));
-                let radius_m = 0.5 * hypot2(max[0] - min[0], max[1] - min[1]);
-                self.preview3d.focus(center, 1.2 * radius_m + FOCUS_MARGIN_M);
-            }
             let opts = Mesh3dOptions {
                 layer_visible: &self.layer_visible,
                 show_pth_drills: self.show_pth_drills,
@@ -277,7 +281,7 @@ impl PcbImportPage {
             self.needs_fit = false;
             self.fitted_size = Some(rect.size());
         }
-        if let Some((min, max)) = self.focus.take() {
+        if let Some((min, max)) = self.focus_2d.take() {
             self.fitted_size = None;
             self.view_center = [0, 1].map(|k| 0.5 * (min[k] + max[k]));
             let scale = |pixels: f32, size_m: f64| f64::from(pixels) / (1.2 * size_m + 2.0 * FOCUS_MARGIN_M);
@@ -813,6 +817,16 @@ impl PcbImportPage {
             }
         }
         None
+    }
+
+    /// The way back to the trace from anywhere on the board.
+    fn trace_button_ui(&mut self, ui: &mut egui::Ui, is_trace_board: bool) {
+        if is_trace_board
+            && self.solved().is_some()
+            && ui.button("Trace").on_hover_text("Show the whole trace").clicked()
+        {
+            self.look_at_trace();
+        }
     }
 
     fn fit_board_to_rect(&mut self, rect: Rect) {

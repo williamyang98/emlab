@@ -136,6 +136,11 @@ impl PcbImportPage {
         self.profile_error = None;
     }
 
+    /// Moves the view to all of the trace that is shown.
+    pub(super) fn look_at_trace(&mut self) {
+        self.focus = self.solved().and_then(|solved| solved.bounds).or(self.focus);
+    }
+
     pub(super) fn clear_selection(&mut self) {
         self.selected_slice_idx = 0;
         self.selected_via = None;
@@ -194,6 +199,9 @@ impl PcbImportPage {
         }
         if let Some(index) = clicked {
             self.show_profile(index);
+            if !is_removed {
+                self.look_at_trace();
+            }
         }
     }
 }
@@ -214,6 +222,7 @@ mod tests {
                 config: config.clone(),
             },
             board: board.clone(),
+            bounds: None,
             sections: results.sections(),
             gaps: Vec::new(),
             stops: Vec::new(),

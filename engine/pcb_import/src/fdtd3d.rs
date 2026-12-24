@@ -12,7 +12,7 @@ use pcb_stackup::{DielectricAppearance, DielectricKind, PcbTheme, StackupLayerKi
 use crate::{
     FeatureRole, PcbBoard, PcbImportError,
     geometry::{CopperShape, Polarity},
-    path::{TracePath, TracePathItem},
+    path::TracePath,
 };
 
 /// Optional lumped port to place inside a cropped 3D FDTD board subsection.
@@ -75,31 +75,11 @@ impl BoardCrop3d {
 
     /// Builds a crop tightly framing a [`TracePath`] plus `margin_m` on all four sides in XY.
     pub fn around_path(path: &TracePath, margin_m: f64) -> Result<Self, PcbImportError> {
-        let mut lo = [f64::INFINITY; 2];
-        let mut hi = [f64::NEG_INFINITY; 2];
-        for item in &path.items {
-            match item {
-                TracePathItem::Span(s) => {
-                    for &p in &s.points {
-                        lo[0] = lo[0].min(p[0]);
-                        lo[1] = lo[1].min(p[1]);
-                        hi[0] = hi[0].max(p[0]);
-                        hi[1] = hi[1].max(p[1]);
-                    }
-                }
-                TracePathItem::ViaJump(v) => {
-                    lo[0] = lo[0].min(v.center[0]);
-                    lo[1] = lo[1].min(v.center[1]);
-                    hi[0] = hi[0].max(v.center[0]);
-                    hi[1] = hi[1].max(v.center[1]);
-                }
-            }
-        }
-        if !lo[0].is_finite() {
+        let Some((lo, hi)) = path.bounds_m() else {
             return Err(PcbImportError::Fdtd3d(
                 "cannot crop around an empty TracePath".to_owned(),
             ));
-        }
+        };
         let m = margin_m.max(0.0);
         Ok(Self {
             x_range_m: (lo[0] - m, hi[0] + m),

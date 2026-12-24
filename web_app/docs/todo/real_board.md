@@ -6,10 +6,14 @@ What is left of testing the trace impedance on the Olimex ESP32-PoE, in
 
 ## On the page
 
-- **Look at the board in the app.** Gaps in the planes, branches and the pads of vias were only looked at on the demo
-  board, or tested without the page. Many small gaps close together could crowd the labels and the list of sections. To
-  see it: load the Gerber files, and calculate `/TD+` and the USB pair. Done when both can be read in 2D and 3D, in the
-  dark and light theme, and what is wrong has its own item.
+- **Labels cover each other.** Impedance labels go over the names of pins, and the names of pins that are close, such as
+  `TVS2:1` and `TVS2:2`, over each other. `/TD+` has 30 sections, as each change of 2 % starts one, and most get a label.
+  Where: `place` in `page/labels.rs`, which isn't told where the names of pins are, and `SECTION_TOLERANCE` in
+  `profile.rs`. Done when the pins at both ports can be read, and labels that say nearly the same are one.
+- **Nothing says why a trace that starts beside its plane is so high.** The planes are cleared around the pins of the
+  Ethernet jack, so `/TD+` has 144 Ω in its second millimetre, and about 83 Ω after it. There is no gap on the board and
+  no caveat, as `find_gaps` in `plane_gaps.rs` needs a plane before and after a gap. The value wasn't compared with 3D.
+  Done when the stretch is marked, and compared.
 
 ## Branches and parts
 

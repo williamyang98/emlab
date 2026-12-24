@@ -6,7 +6,7 @@ use visualiser_ui::ui::{self, CalculateAction, Tone};
 
 use super::{
     BOARD_MIN_WIDTH, InspectorLeftTab, PcbImportPage, field_view::view_of, overlay::GapShape, ports::Ports,
-    timeline::{self, Stop},
+    search::Bounds, timeline::{self, Stop},
 };
 use crate::{
     CrossSectionConfig, LumpedPlan, PcbBoard, PcbImportError, PlanTrace, SignalNets, TraceAnalysis,
@@ -40,6 +40,8 @@ pub(super) struct RunningProfile {
     pub(super) inputs: ProfileInputs,
     board: Shared<PcbBoard>,
     stage: Stage,
+    /// The view moves to the trace once its path is known.
+    is_to_be_shown: bool,
     /// The profiler records while there is one.
     _session: ProfileSession,
 }
@@ -102,6 +104,8 @@ pub(super) struct SolvedProfile {
     pub(super) inputs: ProfileInputs,
     /// The board as it was then: its stackup can be edited since.
     pub(super) board: Shared<PcbBoard>,
+    /// Around the whole trace. `None` if it has no length.
+    pub(super) bounds: Option<Bounds>,
     pub(super) results: TraceProfileResults,
     pub(super) sections: Vec<TraceSection>,
     /// For each of its gaps in a plane.
@@ -115,10 +119,16 @@ pub(super) struct SolvedProfile {
 }
 
 impl SolvedProfile {
-    pub(super) fn new(inputs: ProfileInputs, board: Shared<PcbBoard>, results: TraceProfileResults) -> Self {
+    pub(super) fn new(
+        inputs: ProfileInputs,
+        board: Shared<PcbBoard>,
+        bounds: Option<Bounds>,
+        results: TraceProfileResults,
+    ) -> Self {
         Self {
             inputs,
             board,
+            bounds,
             sections: results.sections(),
             gaps: results.plane_gaps.iter().map(GapShape::new).collect(),
             stops: timeline::stops(&results),
@@ -133,7 +143,7 @@ impl SolvedProfile {
         Self {
             waiting: analysis.waiting().to_vec(),
             beside: beside_of(analysis),
-            ..Self::new(inputs.clone(), board.clone(), analysis.partial())
+            ..Self::new(inputs.clone(), board.clone(), analysis.plan().bounds_m(), analysis.partial())
         }
     }
 
@@ -228,21 +238,40 @@ impl PcbImportPage {
         let plan = PlanTrace { board: board.clone(), nets: inputs.nets.clone(), config: inputs.config.clone() };
         let ctx = ctx.clone();
         let job = submit_with(Priority::First, plan).on_done(move || ctx.request_repaint());
-        self.running = Some(RunningProfile { inputs, board, stage: Stage::Planning(job), _session: session });
+        // With other settings for the same trace, the view stays as it was set
+        let is_to_be_shown = self.solved().is_none_or(|shown| {
+            shown.inputs.nets != inputs.nets || shown.inputs.config.ends != inputs.config.ends
+        });
+        let stage = Stage::Planning(job);
+        self.running = Some(RunningProfile { inputs, board, stage, is_to_be_shown, _session: session });
         self.profile_error = None;
         self.clear_selection();
     }
 
     /// Takes what is solved of the running profile. Call it in each frame.
     pub(super) fn poll_analysis(&mut self, ctx: &egui::Context) {
+        if self.running.is_none() {
+            return;
+        }
+        let chosen = self.profile_inputs().nets;
         let Some(running) = &mut self.running else {
             return;
         };
-        match running.poll(ctx) {
+        let progress = running.poll(ctx);
+        if running.is_to_be_shown
+            && let Some(bounds) = running.partial().map(|partial| partial.bounds)
+        {
+            running.is_to_be_shown = false;
+            if running.inputs.nets == chosen {
+                self.focus = bounds;
+            }
+        }
+        match progress {
             Ok(None) => {}
             Ok(Some(results)) => {
-                let Some(RunningProfile { inputs, board, .. }) = self.running.take() else { return };
-                self.profiles.insert(SolvedProfile::new(inputs, board, results));
+                let Some(running) = self.running.take() else { return };
+                let bounds = running.partial().and_then(|partial| partial.bounds);
+                self.profiles.insert(SolvedProfile::new(running.inputs, running.board, bounds, results));
                 // Others may have been chosen since. What is selected stays, as it was in the partial results
                 self.profiles.show(&self.profile_inputs().nets);
             }

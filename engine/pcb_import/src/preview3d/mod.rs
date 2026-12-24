@@ -136,6 +136,7 @@ impl BoardPreview3d {
 
     pub fn set_iso(&mut self) {
         self.camera.set_iso();
+        self.pending_focus = None;
     }
 
     pub fn set_top(&mut self) {
@@ -155,17 +156,20 @@ impl BoardPreview3d {
     }
 
     /// Moves the camera in the next frame to a circle on the board, without turning it. `center` is from the
-    /// board's middle (metres).
+    /// board's middle (metres). The circle fits into the view on each layer.
     pub fn focus(&mut self, center: [f64; 2], circle_radius_m: f64) {
         self.pending_focus = Some((center, circle_radius_m));
     }
 
-    /// Needs the mesh of the board, for its size.
-    fn move_camera(&mut self, center: [f64; 2], circle_radius_m: f64) {
+    /// Needs the mesh of the board, for its size. `aspect` is the width of the view by its height.
+    fn move_camera(&mut self, center: [f64; 2], circle_radius_m: f64, thickness_m: f64, aspect: f32) {
         self.camera.pan = [center[0] as f32, center[1] as f32, 0.0];
         let half_fov = (0.5 * self.camera.fov_deg).to_radians();
-        let distance = circle_radius_m as f32 / half_fov.tan();
-        self.camera.distance_factor = (distance / self.mesh.radius_m.max(1e-3)).clamp(0.4, 10.0);
+        let half_angle = (half_fov.tan() * aspect.min(1.0)).atan();
+        // Of a ball around the circle at the top and the bottom of the board, as it is stretched
+        let ball_radius_m = circle_radius_m.hypot(0.5 * thickness_m * self.z_scale);
+        let distance = ball_radius_m as f32 / half_angle.sin();
+        self.camera.distance_factor = (distance / self.mesh.radius_m.max(1e-3)).clamp(OrbitCamera3d::CLOSEST, OrbitCamera3d::FURTHEST);
     }
 
     /// Rebuilds the CPU mesh if dirty, draws the interactive 3D GPU preview into `rect`, and
@@ -190,7 +194,7 @@ impl BoardPreview3d {
             self.dirty = false;
         }
         if let Some((center, radius_m)) = self.pending_focus.take() {
-            self.move_camera(center, radius_m);
+            self.move_camera(center, radius_m, board.stackup.total_thickness_m(), size.x / size.y.max(1.0));
         }
 
         let (rect, resp) = ui.allocate_exact_size(
@@ -283,6 +287,36 @@ impl BoardPreview3d {
             z_scale: self.z_scale,
             meters_per_pixel,
             triad_hovered: triad.hovered,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_circle_is_in_view_on_the_top_and_the_bottom_from_everywhere() {
+        let (center, radius_m, thickness_m) = ([40.0e-3, -20.0e-3], 3.0e-3, 1.6e-3);
+        let mut preview = BoardPreview3d::new();
+        // Of a board with 300 x 100 mm
+        preview.mesh = Arc::new(BoardMesh3d { radius_m: 0.158, ..Default::default() });
+        for turn in [BoardPreview3d::set_iso, BoardPreview3d::set_top, BoardPreview3d::set_front, BoardPreview3d::set_side] {
+            for aspect in [0.6, 2.0] {
+                turn(&mut preview);
+                preview.move_camera(center, radius_m, thickness_m, aspect);
+                let view_proj = preview.camera.view_proj(preview.mesh.radius_m, aspect);
+                let mut furthest = 0.0_f32;
+                for (i, z) in (0..32).flat_map(|i| [(i, -0.5), (i, 0.5)]) {
+                    let angle = f64::from(i) * std::f64::consts::TAU / 32.0;
+                    let [x, y] = [center[0] + radius_m * angle.cos(), center[1] + radius_m * angle.sin()];
+                    let at = Vector4::new(x as f32, y as f32, (z * thickness_m * preview.z_scale) as f32, 1.0);
+                    let clip = view_proj * at;
+                    assert!(clip.w > 0.0);
+                    furthest = furthest.max((clip.x / clip.w).abs()).max((clip.y / clip.w).abs());
+                }
+                assert!((0.5..=1.0).contains(&furthest), "{furthest}");
+            }
         }
     }
 }

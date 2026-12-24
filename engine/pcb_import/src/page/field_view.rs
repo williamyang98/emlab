@@ -238,6 +238,7 @@ mod tests {
             inputs: ProfileInputs { nets: vec!["SIG1".into()], config },
             board,
             sections: Vec::new(),
+            bounds: None,
             gaps: Vec::new(),
             stops: Vec::new(),
             results,

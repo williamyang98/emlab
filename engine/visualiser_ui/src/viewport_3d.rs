@@ -243,6 +243,10 @@ impl Default for OrbitCamera3d {
 }
 
 impl OrbitCamera3d {
+    /// Limits of `distance_factor`. The closest shows a trace of a few millimetres on a large board.
+    pub const CLOSEST: f32 = 0.05;
+    pub const FURTHEST: f32 = 10.0;
+
     pub fn set_iso(&mut self) {
         self.yaw_rad = -0.58;
         self.pitch_rad = 0.62;
@@ -334,7 +338,7 @@ impl OrbitCamera3d {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll.abs() > 0.0 {
                 let factor = (1.0 - scroll * 0.002).clamp(0.6, 1.5);
-                self.distance_factor = (self.distance_factor * factor).clamp(0.4, 10.0);
+                self.distance_factor = (self.distance_factor * factor).clamp(Self::CLOSEST, Self::FURTHEST);
             }
         }
     }

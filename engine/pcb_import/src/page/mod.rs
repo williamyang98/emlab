@@ -23,6 +23,8 @@ mod ports;
 mod results;
 mod search;
 mod timeline;
+#[cfg(all(test, feature = "screenshots", not(target_arch = "wasm32")))]
+mod view_tests;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -43,7 +45,7 @@ use impedance::{RunningProfile, TraceMode};
 use plots::PlotTab;
 use ports::Ports;
 use results::Profiles;
-use search::BoardSearch;
+use search::{BoardSearch, Bounds};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{BadFiles, load_gerber_dir};
@@ -119,7 +121,9 @@ pub struct PcbImportPage {
     highlight_trace: bool,
     search: BoardSearch,
     /// Moves the view to this part of the board in the next frame.
-    focus: Option<([f64; 2], [f64; 2])>,
+    focus: Option<Bounds>,
+    /// The same for the 2D view, until it is open.
+    focus_2d: Option<Bounds>,
     hovered_item: Option<HoveredItem>,
     selected_item: Option<HoveredItem>,
     cursor_board_m: Option<[f64; 2]>,
@@ -237,6 +241,7 @@ impl PcbImportPage {
             highlight_trace: true,
             search: BoardSearch::default(),
             focus: None,
+            focus_2d: None,
             hovered_item: None,
             selected_item: None,
             cursor_board_m: None,
@@ -326,6 +331,8 @@ impl PcbImportPage {
         self.search = BoardSearch::of_board(&self.board);
         self.clear_highlight();
         self.focus = None;
+        self.focus_2d = None;
+        self.preview3d.set_iso();
         self.hovered_item = None;
         self.measure_start = None;
         self.measure_end = None;

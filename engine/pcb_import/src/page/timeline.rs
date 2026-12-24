@@ -417,6 +417,7 @@ mod tests {
             inputs: crate::page::impedance::ProfileInputs { nets: vec!["SIG1".into()], config },
             board,
             sections: results.sections(),
+            bounds: None,
             gaps: Vec::new(),
             stops: stops(&results),
             results,

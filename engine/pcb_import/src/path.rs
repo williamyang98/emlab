@@ -234,6 +234,18 @@ impl Branch {
 }
 
 impl TracePath {
+    /// Around the middle of its traces and vias (metres).
+    pub fn bounds_m(&self) -> Option<([f64; 2], [f64; 2])> {
+        let points = self.items.iter().flat_map(|item| match item {
+            TracePathItem::Span(span) => span.points.as_slice(),
+            TracePathItem::ViaJump(via) => std::slice::from_ref(&via.center),
+        });
+        let first = *points.clone().next()?;
+        Some(points.fold((first, first), |(min, max), p| {
+            ([0, 1].map(|k| min[k].min(p[k])), [0, 1].map(|k| max[k].max(p[k])))
+        }))
+    }
+
     /// The same path from its end to its start.
     pub fn reversed(mut self) -> Self {
         self.items.reverse();

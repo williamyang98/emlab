@@ -614,7 +614,7 @@ mod tests {
         let config = CrossSectionConfig::default();
         let results = analyze_trace_single_ended(&board, "SIG1", &config).unwrap();
         let inputs = crate::page::impedance::ProfileInputs { nets: vec!["SIG1".into()], config };
-        let solved = SolvedProfile::new(inputs, board, results);
+        let solved = SolvedProfile::new(inputs, board, None, results);
         // Its path is one line, which goes through the middle of the via
         let lines = path_lines(&solved);
         assert!(lines.windows(2).all(|pair| pair[0].1[1] == pair[1].1[0]));
