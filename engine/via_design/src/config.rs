@@ -44,6 +44,11 @@ pub const VOLTAGE_PATHS: [(Axis3D, f64); 4] = [
 static CORES: Kept<Result<f64, String>> = Kept::new();
 static PAIR_CORES: Kept<Result<DiffCoaxAnalytics, String>> = Kept::new();
 
+pub(crate) fn forget_cores() {
+    CORES.clear();
+    PAIR_CORES.clear();
+}
+
 /// One axis-aligned leg of a core voltage path ([`ViaConfig::core_voltage_paths`]), from `from`
 /// to `to` relative to the via centre. A probe along it reads the voltage from its low end to its
 /// high end; `sign` turns that into the voltage from `from` to `to`.
@@ -2436,6 +2441,7 @@ impl ViaConfig {
                 }
                 let (barrel_r, er) = (self.barrel_radius_m, f64::from(self.core_er()));
                 Some(CORES.get_or_solve(format!("{barrel_r:?} {rods:?} {rod_r:?} {er:?}"), || {
+                    gpu_common::profile_scope!("coax_rods_impedance_2d");
                     coax_rods_impedance_2d(barrel_r, &rods, rod_r, er, 64)
                 }))
             }
@@ -2454,6 +2460,7 @@ impl ViaConfig {
         let (rods, rod_r) = self.core_return_vias_rel();
         let (barrel_r, er) = (self.barrel_radius_m, f64::from(self.core_er()));
         Some(PAIR_CORES.get_or_solve(format!("{barrel_r:?} {via_pitch_m:?} {rods:?} {rod_r:?} {er:?}"), || {
+            gpu_common::profile_scope!("diff_coax_cage_impedance_2d");
             diff_coax_cage_impedance_2d(barrel_r, via_pitch_m, &rods, rod_r, er, 32)
         }))
     }

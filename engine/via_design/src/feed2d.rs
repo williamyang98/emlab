@@ -68,6 +68,12 @@ enum Ask {
 
 static SOLVED: Kept<Result<FeedSolution, String>> = Kept::new();
 
+/// Forgets the traces and barrels that were solved before, for a benchmark that solves the same via again.
+pub fn forget_solutions() {
+    SOLVED.clear();
+    crate::config::forget_cores();
+}
+
 impl ViaConfig {
     /// The 2D cross-section of the feed at `end` with traces `width_m` wide.
     pub fn feed_line_2d(&self, end: FeedEnd, width_m: f64) -> Result<TransmissionLine2dConfig, String> {

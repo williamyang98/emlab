@@ -2,10 +2,11 @@
 name = "bench_scenarios"
 version = "0.1.0"
 edition = "2024"
-description = "Runs the RF validation scenarios, checks each passes, and reports their timing and GPU profile as text, JSON and Chrome traces"
+description = "Runs the RF validation scenarios and the work of the job pool, checks each passes, and reports their timing and GPU profile as text, JSON and Chrome traces"
 
 [dependencies]
 clap = { workspace = true }
+num_cpus = { workspace = true }
 pollster = { workspace = true }
 serde_json = { workspace = true }
 # workspace crates
@@ -13,6 +14,10 @@ bench_common = { path = "../bench_common" }
 ec_fdtd_scenarios = { path = "../ec_fdtd_scenarios", default-features = false }
 electrostatic_2d_scenarios = { path = "../electrostatic_2d_scenarios" }
 gpu_common = { path = "../gpu_common" }
+job_pool = { path = "../job_pool" }
 mem_track = { path = "../mem_track" }
+pcb_import = { path = "../pcb_import" }
 scope = { path = "../scope" }
 sim_report = { path = "../sim_report" }
+via_25d = { path = "../via_25d" }
+via_design = { path = "../via_design" }

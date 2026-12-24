@@ -155,7 +155,7 @@ CI does **not** run `gpu_*` Rust tests, `#[ignore]` slow tests, or `pytest` for 
 RUSTC_BOOTSTRAP=1 <program> -Z unstable-options --report-time --test-threads=1
 ```
 
-For repeatable solver timings and comparisons across runs, use `bench_scenarios` (see [Benchmarking](./benchmark)).
+For repeatable solver timings and comparisons across runs, use `bench_scenarios` (see [Benchmarking](./benchmark)). It also shows [how well a calculation uses the threads](./benchmark#parallelism).
 
 ## Related pitfalls
 

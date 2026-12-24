@@ -17,12 +17,15 @@ use serde_json::{Value, json};
 use sim_report::MetricStatus;
 
 use crate::{
-    run::{RepMemory, RepRetention, ScenarioRun, is_overhead_scope},
-    tree::{cpu_tree, tree_json},
+    parallel::{self, Alone, Timeline, parallel_json, parallel_markdown},
+    run::{BenchTarget, RepMemory, RepRetention, ScenarioRun, is_overhead_scope},
+    tree::{cpu_tree, cpu_tree_by, tree_json},
 };
 
 pub use bench_common::fmt::fmt_s;
 pub use bench_common::history::SCHEMA;
+/// Name of all threads of the job pool together, in the call tree.
+const WORKERS: &str = "workers";
 /// Longest sync stalls listed per device.
 const STALLS: usize = 3;
 /// Largest holders of memory listed per scenario.
@@ -39,6 +42,9 @@ const NOISE_REPEATED: f64 = 0.03;
 const NOISE_MEMORY: f64 = 0.05;
 /// Minimum cross-repetition memory growth flagged as a retention warning.
 const RETENTION_WARN_BYTES: i64 = 64 << 10;
+/// The matrix library keeps a buffer of this size on each thread that has factorised a large matrix, so the memory
+/// grows until every worker of the job pool has one.
+const WORKER_BUFFER_BYTES: i64 = 4 << 20;
 /// Single runs of short, submit-bound scenarios vary by up to about this much from run to run
 /// with the same code (measured on the microstrip lines), so only larger changes are flagged.
 const NOISE_SINGLE: f64 = 0.25;
@@ -112,6 +118,7 @@ fn profile_json(
     wall_ns: f64,
     steps: usize,
     trace: Option<&str>,
+    parallel: Value,
 ) -> Value {
     let gpu: Vec<Value> = summary
         .utilisation
@@ -165,10 +172,22 @@ fn profile_json(
             })
         })
         .collect();
+    let is_worker = |name: &str| parallel.is_object() && parallel::is_worker(name);
+    let tree = if parallel.is_object() {
+        // All workers as one, relative to what they did together
+        let nodes = cpu_tree_by(batch, |name| if is_worker(name) { WORKERS.to_owned() } else { name.to_owned() });
+        let (workers, others): (Vec<_>, Vec<_>) = nodes.into_iter().partition(|node| node.lane == WORKERS);
+        let work_ns = parallel["work_s"].as_f64().unwrap_or(0.0) * 1e9;
+        let trees = [tree_json(&others, wall_ns, TREE_MIN_SHARE), tree_json(&workers, work_ns, TREE_MIN_SHARE)];
+        trees.iter().filter_map(Value::as_array).flatten().cloned().collect()
+    } else {
+        tree_json(&cpu_tree(batch), wall_ns, TREE_MIN_SHARE)
+    };
     let threads: Vec<Value> = summary
         .utilisation
         .lanes
         .iter()
+        .filter(|l| !is_worker(&l.name))
         .map(|l| {
             json!({
                 "name": l.name.to_string(),
@@ -186,7 +205,8 @@ fn profile_json(
         "gpu": gpu,
         "cpu_threads": threads,
         "gpu_passes": passes_json(&summary.gpu, steps),
-        "cpu_tree": tree_json(&cpu_tree(batch), wall_ns, TREE_MIN_SHARE),
+        "cpu_tree": tree,
+        "parallel": parallel,
         "submissions": {
             "count": subs.count,
             "per_1000_steps": subs.count as f64 * 1000.0 / steps.max(1) as f64,
@@ -378,15 +398,26 @@ pub fn scenario_json(
     let steps_per_s = median.steps as f64 / median.run_s.max(1e-12);
     let profile = batch.map(|b| {
         let summary = b.summary();
-        profile_json(&summary, b, median.run_s * 1e9, median.steps, trace)
+        let parallel = match (target, &run.alone) {
+            (BenchTarget::Pool(_), Some(alone)) => {
+                let alone = Alone { run_s: alone.run_s, timeline: alone.timeline.as_ref() };
+                let workers = job_pool::status().max_workers;
+                parallel_json(&Timeline::from_batch(b), Some(alone), workers, num_cpus::get_physical())
+            }
+            _ => Value::Null,
+        };
+        profile_json(&summary, b, median.run_s * 1e9, median.steps, trace, parallel)
     });
     let build_profile = build_batch.map(|b| {
         let summary = b.summary();
-        profile_json(&summary, b, median.build_s * 1e9, 1, build_trace)
+        profile_json(&summary, b, median.build_s * 1e9, 1, build_trace, Value::Null)
     });
     let verdict = profile
         .as_ref()
-        .and_then(|p| p["gpu"].as_array()?.first().map(verdict));
+        .and_then(|p| match &p["parallel"]["verdict"] {
+            Value::Null => p["gpu"].as_array()?.first().map(verdict),
+            parallel => Some(parallel.clone()),
+        });
     let kdof_per_s = run
         .nodes
         .map(|n| (n as f64 * 1e-3) / median.run_s.max(1e-12));
@@ -401,6 +432,8 @@ pub fn scenario_json(
         "steps_per_s": steps_per_s,
         "mcell_updates_per_s": steps_per_s * cells as f64 * 1e-6,
         "kdof_per_s": kdof_per_s,
+        "workers": matches!(target, BenchTarget::Pool(_)).then(|| job_pool::status().max_workers),
+        "alone_s": run.alone.as_ref().map(|alone| alone.run_s),
         "verdict": verdict,
         "memory": memory_json(&median.memory, run.retention, cells, median.steps),
         "metrics": median.metrics.iter().map(|m| json!({
@@ -521,6 +554,11 @@ fn verdict_short(s: &Value) -> String {
         (Some("pass_gaps"), Some(x)) => format!("pass gaps {}", pct(Some(x))),
         (Some("submit"), Some(x)) => format!("submit {}", pct(Some(x))),
         (Some("queue"), Some(x)) => format!("queued {}", pct(Some(x))),
+        (Some("chain"), Some(x)) => format!("long jobs {}", pct(Some(x))),
+        (Some("work"), Some(x)) => format!("work {}", pct(Some(x))),
+        (Some("caller"), Some(x)) => format!("no jobs {}", pct(Some(x))),
+        (Some("later_jobs"), Some(x)) => format!("jobs wait {}", pct(Some(x))),
+        (Some("nothing_left"), Some(x)) => format!("last jobs {}", pct(Some(x))),
         _ => dash(),
     }
 }
@@ -589,9 +627,11 @@ pub fn markdown(results: &Value, baseline: Option<&Value>, brief: bool) -> Strin
             NOISE_REPEATED * 100.0,
         );
     }
-    let (scenarios_2d, scenarios_3d): (Vec<&Value>, Vec<&Value>) = scenarios
-        .iter()
-        .partition(|s| s["solver"].as_str() == Some("electrostatic_2d"));
+    let of = |solver: &str| -> Vec<&Value> { scenarios.iter().filter(|s| s["solver"] == solver).collect() };
+    let (scenarios_2d, scenarios_pool) = (of("electrostatic_2d"), of("job_pool"));
+    // Older results don't say
+    let is_3d = |s: &&Value| !["electrostatic_2d", "job_pool"].iter().any(|solver| s["solver"] == *solver);
+    let scenarios_3d: Vec<&Value> = scenarios.iter().filter(is_3d).collect();
 
     if !scenarios_3d.is_empty() {
         let _ = writeln!(
@@ -665,6 +705,40 @@ pub fn markdown(results: &Value, baseline: Option<&Value>, brief: bool) -> Strin
                 f(&s["build_s"]).map_or_else(dash, fmt_s),
                 f(&s["run_s"]["median"]).map_or_else(dash, fmt_s),
                 f(&s["kdof_per_s"]).map_or_else(dash, |v| format!("{v:.1}")),
+                vs_baseline(s, baseline_entry(baseline, slug)),
+            );
+        }
+    }
+
+    if !scenarios_pool.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nLimited by: long jobs = jobs that wait for each other take most of the run; work = the workers are busy; otherwise the biggest reason for idle workers, and how much of their time it is."
+        );
+        let _ = writeln!(
+            out,
+            "\n| scenario (job pool) | result | jobs | run (median) | one thread | speedup | workers busy | limited by | vs baseline |\n|---|---|---:|---:|---:|---:|---:|---|---|"
+        );
+        for s in &scenarios_pool {
+            let slug = s["slug"].as_str().unwrap_or("?");
+            let result = if s["passed"] == true {
+                "PASS"
+            } else if s["error"].is_string() {
+                "ERROR"
+            } else {
+                "FAIL"
+            };
+            let p = &s["profile"]["parallel"];
+            let (run, alone) = (f(&s["run_s"]["median"]), f(&s["alone_s"]));
+            let _ = writeln!(
+                out,
+                "| {slug} | {result} | {} | {} | {} | {} | {} | {} | {} |",
+                p["jobs"].as_u64().map_or_else(dash, |n| n.to_string()),
+                run.map_or_else(dash, fmt_s),
+                alone.map_or_else(dash, fmt_s),
+                run.zip(alone).map_or_else(dash, |(run, alone)| format!("{:.1}x", alone / run)),
+                f(&p["busy"]).map_or_else(dash, |busy| format!("{busy:.1} of {}", p["workers"])),
+                verdict_short(s),
                 vs_baseline(s, baseline_entry(baseline, slug)),
             );
         }
@@ -809,6 +883,24 @@ fn comparison_table(out: &mut String, s: &Value, base: &Value) {
             "| CPU allocs per step | {then:.1} | {now:.1} | {} |",
             change(now, then, NOISE_MEMORY)
         );
+    }
+    let (p, bp) = (&s["profile"]["parallel"], &base["profile"]["parallel"]);
+    for (label, value) in [
+        ("speedup over one thread", &(|p: &Value| f(&p["speedup"])) as &dyn Fn(&Value) -> Option<f64>),
+        ("workers busy", &|p| f(&p["busy"])),
+        ("steps slower than alone", &|p| f(&p["slowdown"]["ratio"])),
+    ] {
+        if let (Some(now), Some(then)) = (value(p), value(bp)) {
+            let _ = writeln!(out, "| {label} | {then:.1} | {now:.1} | {} |", change(now, then, n));
+        }
+    }
+    let kinds = |p: &Value| p["kinds"].as_array().cloned().unwrap_or_default();
+    for kind in kinds(p) {
+        let before = kinds(bp).into_iter().find(|before| before["name"] == kind["name"]);
+        if let (Some(now), Some(then)) = (f(&kind["total_s"]), before.and_then(|before| f(&before["total_s"]))) {
+            let name = kind["name"].as_str().unwrap_or("?");
+            let _ = writeln!(out, "| all of \"{name}\" | {} | {} | {} |", fmt_s(then), fmt_s(now), change(now, then, n));
+        }
     }
     let (g, bg) = (first_gpu(s), first_gpu(base));
     let share_row = |out: &mut String, label: &str, key: &dyn Fn(&Value) -> Option<f64>| {
@@ -1075,7 +1167,10 @@ fn scenario_markdown(out: &mut String, s: &Value, base: Option<&Value>) {
                 .join("×")
         })
         .unwrap_or_else(|| "?".to_owned());
-    if is_2d {
+    let is_pool = s["solver"] == "job_pool";
+    if is_pool {
+        let _ = writeln!(out, "{}", s["label"].as_str().unwrap_or(""));
+    } else if is_2d {
         let _ = writeln!(
             out,
             "{} · grid {grid} ({} nodes) · solver: electrostatic_2d",
@@ -1106,7 +1201,15 @@ fn scenario_markdown(out: &mut String, s: &Value, base: Option<&Value>) {
     } else {
         String::new()
     };
-    if is_2d {
+    if is_pool {
+        let _ = writeln!(
+            out,
+            "\n- run: {}{spread}, on one thread {}; build {}",
+            fmt_s(median),
+            f(&s["alone_s"]).map_or_else(dash, fmt_s),
+            fmt_s(f(&s["build_s"]).unwrap_or(0.0)),
+        );
+    } else if is_2d {
         let _ = writeln!(
             out,
             "\n- solve: {}{spread} ({:.1} kDOF/s); build {}",
@@ -1152,7 +1255,8 @@ fn scenario_markdown(out: &mut String, s: &Value, base: Option<&Value>) {
         if m["retention"].is_object() {
             let cpu_d = m["retention"]["cpu_delta_bytes"].as_i64().unwrap_or(0);
             let gpu_d = m["retention"]["gpu_delta_bytes"].as_i64().unwrap_or(0);
-            if cpu_d >= RETENTION_WARN_BYTES || gpu_d >= RETENTION_WARN_BYTES {
+            let buffers = s["workers"].as_i64().unwrap_or(0) * WORKER_BUFFER_BYTES;
+            if cpu_d >= RETENTION_WARN_BYTES + buffers || gpu_d >= RETENTION_WARN_BYTES {
                 let _ = writeln!(
                     out,
                     "- **retention warning** (across {} reps): CPU {}, GPU {}",
@@ -1308,11 +1412,19 @@ fn scenario_markdown(out: &mut String, s: &Value, base: Option<&Value>) {
     if let Some(t) = p["trace"].as_str() {
         let _ = writeln!(out, "- trace: {t}");
     }
+    if is_pool {
+        let slug = s["slug"].as_str().unwrap_or("?");
+        let _ = writeln!(out, "- what each thread did, and when: `timeline {slug} --from 0 --to 100` (milliseconds)");
+    }
     if let Some(b) = base {
         comparison_table(out, s, b);
     }
+    if p["parallel"].is_object() {
+        parallel_markdown(out, &p["parallel"]);
+    }
     passes_table(out, s, base);
-    cpu_tree_block(out, p, "CPU call tree");
+    let title = if is_pool { "CPU call tree (that of the workers relative to all of their work)" } else { "CPU call tree" };
+    cpu_tree_block(out, p, title);
     let bp = &s["build_profile"];
     if bp.is_object() {
         if let Some(t) = bp["trace"].as_str() {
@@ -1470,6 +1582,35 @@ mod tests {
             "{md}"
         );
         assert!(!markdown(&results, None, true).contains("## a/fast"));
+    }
+
+    #[test]
+    fn the_job_pool_has_its_own_table_and_comparison() {
+        let of = |run_s: f64, busy: f64| {
+            let mut s = scenario("pool_trace/pair", run_s, 1, true);
+            s["solver"] = json!("job_pool");
+            s["alone_s"] = json!(4.0);
+            s["verdict"] = json!({"kind": "chain", "share": 0.99, "text": "one long job"});
+            s["profile"]["gpu"] = json!([]);
+            s["profile"]["parallel"] = json!({
+                "jobs": 24, "workers": 15, "cores": 8, "busy": busy, "run_s": run_s, "alone_s": 4.0,
+                "speedup": 4.0 / run_s, "idle": {},
+                "kinds": [{"name": "solve a via", "count": 1, "total_s": run_s, "share": 1.0, "longest_s": run_s,
+                           "unnamed_share": 0.0, "is_mostly_unnamed": false}],
+            });
+            s
+        };
+        let results = json!({"passed": 1, "options": {}, "run": {}, "scenarios": [of(0.5, 9.0)]});
+        let baseline = json!({"mode": "named", "runs": [], "scenarios": [of(1.0, 6.0)]});
+        let md = markdown(&results, Some(&baseline), false);
+        assert!(
+            md.contains("| pool_trace/pair | PASS | 24 | 500.0 ms | 4.00 s | 8.0x | 9.0 of 15 | long jobs 99.0% | -50.0% |"),
+            "{md}"
+        );
+        assert!(!md.contains("| scenario | result | steps"), "no table of 3D scenarios: {md}");
+        assert!(md.contains("| workers busy | 6.0 | 9.0 | +50.0% |"), "{md}");
+        assert!(md.contains("| all of \"solve a via\" | 1.00 s | 500.0 ms | -50.0% |"), "{md}");
+        assert!(md.contains("### Parallelism") && md.contains("`timeline pool_trace/pair"), "{md}");
     }
 
     #[test]

@@ -114,6 +114,7 @@ pub(crate) fn find_gaps(
     trace_layer: usize,
     points: &[PathPoint],
 ) -> (Vec<PlaneGap>, Vec<[f64; 2]>) {
+    gpu_common::profile_scope!("find_gaps");
     let (mut found, mut endless) = (Vec::new(), Vec::new());
     let mut min = [f64::INFINITY; 2];
     let mut max = [f64::NEG_INFINITY; 2];
@@ -313,6 +314,7 @@ impl PlaneGap {
 
     /// The current in the plane if it had no gap, as a stream function in each cell, for 1 A in the trace.
     fn plane_current(&self, path: &TracePath, heights: Heights) -> Vec<f64> {
+        gpu_common::profile_scope!("PlaneGap::plane_current");
         const STRANDS: i32 = 5;
         /// As good as endless (metres).
         const FAR_M: f64 = 1.0;
@@ -376,6 +378,7 @@ impl PlaneGap {
     /// The charges `q` have the potential `G q = current + c`, with a `c` for which they add up to 0, as no flux
     /// is left over. The currents in the vias are those with the lowest energy.
     fn inductance_h(&self, current: &[f64], heights: Heights, vias: &[([f64; 2], f64)]) -> [f64; 2] {
+        gpu_common::profile_scope!("PlaneGap::inductance_h");
         let n = self.cells.len();
         let own_m = self.side_m / (4.0 * 1f64.asinh());
         let reach_m = 2.1 * MAX_REACH_M;

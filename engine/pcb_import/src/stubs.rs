@@ -249,6 +249,7 @@ impl StubSolver<'_> {
     ///
     /// The model of a via only has the capacitance of each pad with the ground.
     pub fn via_coupling_f(&self, layer: usize, barrels: &[[f64; 2]]) -> f64 {
+        gpu_common::profile_scope!("StubSolver::via_coupling_f");
         /// Copper around the barrels that is taken into account (metres).
         const MARGIN_M: f64 = 1.2e-3;
         const PATCH_M: f64 = 0.05e-3;
@@ -288,6 +289,7 @@ impl StubSolver<'_> {
     /// The capacitance that `pad` adds to that of the traces and of the pads before it (farads). Of a pair, it is
     /// what a trace alone would need for the same effect, see the top of this file.
     fn pad_capacitance_f(&self, layer: usize, pad: &CopperShape) -> f64 {
+        gpu_common::profile_scope!("StubSolver::pad_capacitance_f");
         /// Copper around the pad that can shield it or couple to it (metres).
         const MARGIN_M: f64 = 1.0e-3;
         const PATCH_M: f64 = 0.05e-3;
@@ -332,6 +334,7 @@ impl StubSolver<'_> {
     /// How much the inductance of the trace falls where it goes along pad `index` of the path (henries). The
     /// current spreads out in the pad, but no further to each side than half of the way that it has there.
     fn less_inductance_h(&self, layer: usize, index: usize) -> Result<f64, PcbImportError> {
+        gpu_common::profile_scope!("StubSolver::less_inductance_h");
         const STEP_M: f64 = 0.02e-3;
         let pad = &self.path.pads[index].shape;
         let before = &self.path.pads[..index];
@@ -409,6 +412,7 @@ impl StubSolver<'_> {
     /// The capacitance of the barrel and pads of a via with the planes that it goes through (farads), after
     /// Johnson and Graham, High-Speed Digital Design, section 7.
     fn via_capacitance_f(&self, drill: &DrillHole) -> f64 {
+        gpu_common::profile_scope!("StubSolver::via_capacitance_f");
         let stackup = &self.board.stackup;
         let nets = [self.path.net.as_str()];
         let rows = drill.start_layer.min(drill.end_layer)..=drill.start_layer.max(drill.end_layer);

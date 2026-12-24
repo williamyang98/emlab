@@ -1,11 +1,12 @@
 //! Running one scenario: optional warm-up runs, then timed repetitions, each checked against the
-//! scenario's report and profiled as one session.
+//! scenario's report and profiled as one session. A scenario of the job pool also runs on one thread, to compare.
 
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     time::Instant,
 };
 
+use bench_common::parallel::Timeline;
 pub use bench_common::memory::{PhaseChurn, ScopeChurn, is_overhead_scope, phase_churn};
 use ec_fdtd_scenarios::{ScenarioId, StopRule};
 use electrostatic_2d_scenarios::Scenario2dId;
@@ -15,6 +16,8 @@ use gpu_common::{
     profiler::{self, ProfileBatch, Recorder},
 };
 use sim_report::{MetricCheck, MetricStatus};
+
+use crate::pool::PoolScenarioId;
 
 /// The memory of one repetition, not counting what the program held before it.
 #[derive(Clone, Debug)]
@@ -76,6 +79,7 @@ impl Rep {
 pub enum BenchTarget {
     Fdtd3d(ScenarioId),
     Electrostatic2d(Scenario2dId),
+    Pool(PoolScenarioId),
 }
 
 impl BenchTarget {
@@ -83,6 +87,7 @@ impl BenchTarget {
         match self {
             Self::Fdtd3d(id) => id.slug(),
             Self::Electrostatic2d(id) => id.slug(),
+            Self::Pool(id) => id.slug(),
         }
     }
 
@@ -90,6 +95,7 @@ impl BenchTarget {
         match self {
             Self::Fdtd3d(id) => id.label(),
             Self::Electrostatic2d(id) => id.title(),
+            Self::Pool(id) => id.title(),
         }
     }
 
@@ -97,6 +103,7 @@ impl BenchTarget {
         match self {
             Self::Fdtd3d(id) => id.namespace(),
             Self::Electrostatic2d(id) => id.category().slug(),
+            Self::Pool(id) => id.namespace(),
         }
     }
 
@@ -104,12 +111,21 @@ impl BenchTarget {
         match self {
             Self::Fdtd3d(_) => "ec_fdtd_3d",
             Self::Electrostatic2d(_) => "electrostatic_2d",
+            Self::Pool(_) => "job_pool",
         }
     }
 
-    pub fn is_2d(self) -> bool {
-        matches!(self, Self::Electrostatic2d(_))
+    pub fn needs_gpu(self) -> bool {
+        matches!(self, Self::Fdtd3d(_))
     }
+}
+
+/// A scenario of the job pool on one thread.
+#[derive(Clone, Debug)]
+pub struct AloneRun {
+    pub run_s: f64,
+    /// If profiling was on.
+    pub timeline: Option<Timeline>,
 }
 
 /// One scenario's repetitions and the profile of its median one.
@@ -129,6 +145,8 @@ pub struct ScenarioRun {
     pub profile: Option<ProfileBatch>,
     /// The median repetition's build profile, if `--profile-build` was on.
     pub build_profile: Option<ProfileBatch>,
+    /// Only of a scenario of the job pool.
+    pub alone: Option<AloneRun>,
 }
 
 impl ScenarioRun {
@@ -167,10 +185,11 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "panicked".to_owned())
 }
 
-struct OnceResult {
+struct Once {
     rep: Rep,
-    rule: StopRule,
-    cells: [usize; 3],
+    stop: Option<StopRule>,
+    cells: Option<[usize; 3]>,
+    nodes: Option<usize>,
     before_cpu_bytes: u64,
     before_gpu_bytes: u64,
     batch: Option<ProfileBatch>,
@@ -185,7 +204,7 @@ fn run_once(
     stop: Option<StopRule>,
     profile: bool,
     profile_build: bool,
-) -> Result<OnceResult, String> {
+) -> Result<Once, String> {
     ctx.poll_once();
     mem_track::reset_peaks();
     let before_cpu = mem_track::snapshot();
@@ -270,10 +289,11 @@ fn run_once(
         memory,
         metrics: report.metrics,
     };
-    Ok(OnceResult {
+    Ok(Once {
         rep,
-        rule,
-        cells: [size.x, size.y, size.z],
+        stop: Some(rule),
+        cells: Some([size.x, size.y, size.z]),
+        nodes: None,
         before_cpu_bytes,
         before_gpu_bytes,
         batch,
@@ -281,16 +301,17 @@ fn run_once(
     })
 }
 
-/// Runs `id` as `options` say. A panic in a build or run ends the scenario with an error, not
-/// the whole bench.
-pub fn run_scenario(ctx: &GpuContext, id: ScenarioId, options: RunOptions) -> ScenarioRun {
+/// Runs `once` as often as `options` say, with whether to profile it. A panic in a build or run ends the scenario
+/// with an error, not the whole bench.
+fn repeat(
+    target: BenchTarget,
+    stop: Option<StopRule>,
+    options: RunOptions,
+    mut once: impl FnMut(bool) -> Result<Once, String>,
+) -> ScenarioRun {
     let mut out = ScenarioRun {
-        target: BenchTarget::Fdtd3d(id),
-        stop: Some(
-            options
-                .stop
-                .unwrap_or_else(|| id.default_config().stop_rule()),
-        ),
+        target,
+        stop,
         cells: None,
         nodes: None,
         reps: Vec::new(),
@@ -298,21 +319,20 @@ pub fn run_scenario(ctx: &GpuContext, id: ScenarioId, options: RunOptions) -> Sc
         error: None,
         profile: None,
         build_profile: None,
+        alone: None,
     };
     let mut profiles = Vec::new();
     let mut build_profiles = Vec::new();
     let mut timed_before: Vec<(u64, u64)> = Vec::new();
     for i in 0..options.warmup + options.reps.max(1) {
         let timed = i >= options.warmup;
-        let profile = timed && options.profile;
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            run_once(ctx, id, options.stop, profile, options.profile_build)
-        }))
-        .unwrap_or_else(|payload| Err(panic_message(payload.as_ref())));
+        let result = catch_unwind(AssertUnwindSafe(|| once(timed && options.profile)))
+            .unwrap_or_else(|payload| Err(panic_message(payload.as_ref())));
         match result {
             Ok(once) => {
-                out.stop = Some(once.rule);
-                out.cells = Some(once.cells);
+                out.stop = once.stop;
+                out.cells = once.cells;
+                out.nodes = once.nodes;
                 if timed {
                     timed_before.push((once.before_cpu_bytes, once.before_gpu_bytes));
                     out.reps.push(once.rep);
@@ -342,20 +362,24 @@ pub fn run_scenario(ctx: &GpuContext, id: ScenarioId, options: RunOptions) -> Sc
     out
 }
 
-struct OnceResult2d {
-    rep: Rep,
-    cells: [usize; 3],
-    nodes: usize,
-    before_cpu_bytes: u64,
-    batch: Option<ProfileBatch>,
-    build_batch: Option<ProfileBatch>,
+/// Runs `id` as `options` say.
+pub fn run_scenario(ctx: &GpuContext, id: ScenarioId, options: RunOptions) -> ScenarioRun {
+    let stop = options
+        .stop
+        .unwrap_or_else(|| id.default_config().stop_rule());
+    repeat(BenchTarget::Fdtd3d(id), Some(stop), options, |profile| {
+        run_once(ctx, id, options.stop, profile, options.profile_build)
+    })
 }
 
-fn run_once_2d(
-    id: Scenario2dId,
+/// Builds and runs something once that doesn't need the GPU. [`Once::rep`] has no metrics yet.
+fn measure_on_cpu<B, O>(
+    slug: &str,
     profile: bool,
     profile_build: bool,
-) -> Result<OnceResult2d, String> {
+    build: impl FnOnce() -> Result<B, String>,
+    run: impl FnOnce(B) -> Result<O, String>,
+) -> Result<(O, Once), String> {
     mem_track::reset_peaks();
     let before_cpu = mem_track::snapshot();
     let before_cpu_bytes: u64 = before_cpu
@@ -368,13 +392,11 @@ fn run_once_2d(
     let build_recorder = (profile && profile_build).then(Recorder::start);
     let build_session = (profile && profile_build).then(|| profiler::session("build"));
     let build_start = Instant::now();
-    let built = id.build().map_err(|e| format!("build failed: {e}"))?;
+    let built = build().map_err(|e| format!("build failed: {e}"))?;
     let build_s = build_start.elapsed().as_secs_f64();
     drop(build_session);
     let build_batch = build_recorder.map(Recorder::finish);
 
-    let [nx, ny] = built.grid_dims();
-    let nodes = built.num_nodes();
     let build_peak = mem_track::peak_bytes();
     let after_build_cpu = mem_track::snapshot();
     let build_churn = phase_churn(&before_cpu, &after_build_cpu);
@@ -383,9 +405,9 @@ fn run_once_2d(
     let before_run_cpu = mem_track::snapshot();
 
     let recorder = profile.then(Recorder::start);
-    let session = profile.then(|| profiler::session(id.slug()));
+    let session = profile.then(|| profiler::session(slug));
     let run_start = Instant::now();
-    let outcome = built.run_sync().map_err(|e| format!("solve failed: {e}"))?;
+    let outcome = run(built).map_err(|e| format!("solve failed: {e}"))?;
     let run_s = run_start.elapsed().as_secs_f64();
     drop(session);
     let end = MemorySnapshot::take();
@@ -419,70 +441,83 @@ fn run_once_2d(
         sim_time_s: 0.0,
         converged: true,
         memory,
-        metrics: outcome.report.metrics,
+        metrics: Vec::new(),
     };
-    Ok(OnceResult2d {
+    let once = Once {
         rep,
-        cells: [nx, ny, 1],
-        nodes,
+        stop: None,
+        cells: None,
+        nodes: None,
         before_cpu_bytes,
+        before_gpu_bytes: 0,
         batch,
         build_batch,
-    })
+    };
+    Ok((outcome, once))
 }
 
 /// Runs a 2D electrostatic scenario (CPU-only, no GPU required).
 pub fn run_scenario_2d(id: Scenario2dId, options: RunOptions) -> ScenarioRun {
-    let mut out = ScenarioRun {
-        target: BenchTarget::Electrostatic2d(id),
-        stop: None,
-        cells: None,
-        nodes: None,
-        reps: Vec::new(),
-        retention: None,
-        error: None,
-        profile: None,
-        build_profile: None,
-    };
-    let mut profiles = Vec::new();
-    let mut build_profiles = Vec::new();
-    let mut timed_before: Vec<u64> = Vec::new();
-    for i in 0..options.warmup + options.reps.max(1) {
-        let timed = i >= options.warmup;
-        let profile = timed && options.profile;
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            run_once_2d(id, profile, options.profile_build)
-        }))
-        .unwrap_or_else(|payload| Err(panic_message(payload.as_ref())));
-        match result {
-            Ok(once) => {
-                out.cells = Some(once.cells);
-                out.nodes = Some(once.nodes);
-                if timed {
-                    timed_before.push(once.before_cpu_bytes);
-                    out.reps.push(once.rep);
-                    profiles.push(once.batch);
-                    build_profiles.push(once.build_batch);
-                }
-            }
-            Err(e) => {
-                out.error = Some(e);
-                break;
+    repeat(BenchTarget::Electrostatic2d(id), None, options, |profile| {
+        let ((dims, nodes, outcome), mut once) = measure_on_cpu(
+            id.slug(),
+            profile,
+            options.profile_build,
+            || id.build(),
+            |built| Ok((built.grid_dims(), built.num_nodes(), built.run_sync()?)),
+        )?;
+        once.cells = Some([dims[0], dims[1], 1]);
+        once.nodes = Some(nodes);
+        once.rep.metrics = outcome.report.metrics;
+        Ok(once)
+    })
+}
+
+/// Runs a scenario on the job pool, and before that on this thread alone, to compare. It passes if both have the same
+/// result.
+pub fn run_scenario_pool(id: PoolScenarioId, options: RunOptions) -> ScenarioRun {
+    /// Runs on one thread are repeated up to this long, so that the last one doesn't count what only the first does.
+    const ALONE_S: f64 = 1.0;
+    let target = BenchTarget::Pool(id);
+    let run_alone = || {
+        let built = id.build()?;
+        let started = Instant::now();
+        loop {
+            id.forget();
+            let recorder = options.profile.then(Recorder::start);
+            let session = options.profile.then(|| profiler::session(id.slug()));
+            let start = Instant::now();
+            let result = built.run_here()?;
+            let run_s = start.elapsed().as_secs_f64();
+            drop(session);
+            let timeline = recorder.map(|recorder| Timeline::from_batch(&recorder.finish()));
+            if started.elapsed().as_secs_f64() > ALONE_S {
+                return Ok((result, AloneRun { run_s, timeline }));
             }
         }
-    }
-    if timed_before.len() >= 2 {
-        let first = timed_before[0];
-        let last = timed_before[timed_before.len() - 1];
-        out.retention = Some(RepRetention {
-            reps: timed_before.len(),
-            cpu_delta_bytes: last as i64 - first as i64,
-            gpu_delta_bytes: 0,
-        });
-    }
-    if let Some(i) = out.median_index() {
-        out.profile = profiles.swap_remove(i);
-        out.build_profile = build_profiles.swap_remove(i);
-    }
+    };
+    let alone = catch_unwind(AssertUnwindSafe(run_alone)).unwrap_or_else(|payload| Err(panic_message(payload.as_ref())));
+    let (expected, alone) = match alone {
+        Ok((expected, alone)) => (expected, alone),
+        Err(e) => {
+            let mut out = repeat(target, None, options, |_| Err("not run".to_owned()));
+            out.error = Some(format!("on one thread: {e}"));
+            return out;
+        }
+    };
+    let mut out = repeat(target, None, options, |profile| {
+        id.forget();
+        let ((result, _), mut once) = measure_on_cpu(
+            id.slug(),
+            profile,
+            options.profile_build,
+            || id.build(),
+            // Dropping the board isn't part of the run
+            |built| Ok((built.run_in_pool()?, built)),
+        )?;
+        once.rep.metrics = vec![result.compare(&expected)];
+        Ok(once)
+    });
+    out.alone = Some(alone);
     out
 }

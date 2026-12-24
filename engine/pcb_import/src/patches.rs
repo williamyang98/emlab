@@ -59,6 +59,7 @@ impl Patches {
     /// Covers the copper from `min` to `max` where `volts_at` gives a voltage. The patches are no larger than
     /// `side_m`, unless there would be too many.
     pub fn new(min: [f64; 2], max: [f64; 2], side_m: f64, volts_at: impl Fn([f64; 2]) -> Option<f64>) -> Self {
+        gpu_common::profile_scope!("Patches::new");
         let mut side_m = side_m;
         loop {
             let count = [0, 1].map(|i| ((max[i] - min[i]) / side_m).ceil() as usize);
@@ -86,6 +87,7 @@ impl Patches {
     /// The sum of charge times voltage (joules). With 1 V between two conductors, it is the capacitance between
     /// them (farads).
     pub fn charge_times_volts(&self, surroundings: Surroundings) -> f64 {
+        gpu_common::profile_scope!("Patches::charge_times_volts");
         let images = surroundings.images();
         let n = self.at.len();
         // The mean of 1/r over a square, from its middle, is that of a distance of side / 3.525

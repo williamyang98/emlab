@@ -3,8 +3,10 @@
 use crate::{board::DrillHole, geometry::CopperFeature};
 
 /// Opacity of the traces, pads and vias that aren't highlighted while something else is.
+#[cfg(feature = "ui")]
 pub(crate) const FADED: f32 = 0.09;
 /// That of pours, which cover a lot and lie over each other.
+#[cfg(feature = "ui")]
 pub(crate) const FADED_POUR: f32 = 0.04;
 
 /// The part of a board that is highlighted.

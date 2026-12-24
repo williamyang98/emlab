@@ -1,0 +1,32 @@
+//! A scenario of the job pool from start to end. Apart from the other tests, as recording is on or off for the whole
+//! program.
+
+use bench_scenarios::{
+    pool::PoolScenarioId,
+    report::scenario_json,
+    run::{RunOptions, run_scenario_pool},
+};
+use gpu_common::profiler;
+
+#[test]
+fn a_via_in_the_pool_is_compared_with_one_thread() {
+    profiler::set_sessions_only(true);
+    profiler::set_enabled(true);
+    let options = RunOptions { warmup: 0, reps: 1, stop: None, profile: true, profile_build: false };
+    let run = run_scenario_pool(PoolScenarioId::ViaFourLayer, options);
+    profiler::set_enabled(false);
+    assert!(run.passed(), "{:?} {:?}", run.error, run.reps);
+
+    let results = scenario_json(&run, run.profile.as_ref(), None, None, None);
+    let parallel = &results["profile"]["parallel"];
+    // It solves the trace too, although the run on one thread has solved it before
+    assert_eq!(parallel["jobs"], 4, "{parallel:#}");
+    assert_eq!(parallel["chain"]["jobs"][0], "solve a via's trace");
+    let of = |key: &str| parallel[key].as_f64().unwrap();
+    assert!(of("busy") > 0.5 && of("busy") <= of("workers"), "{parallel:#}");
+    assert!(of("speedup") > 0.0 && of("work_s") > 0.0);
+    // Every job's time has a name
+    for kind in parallel["kinds"].as_array().unwrap() {
+        assert_eq!(kind["is_mostly_unnamed"], false, "{kind}");
+    }
+}

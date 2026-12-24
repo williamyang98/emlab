@@ -166,6 +166,7 @@ impl TracePlan {
     }
 
     pub fn new(board: impl Into<Shared<PcbBoard>>, setup: &TraceSetup) -> Result<Self, PcbImportError> {
+        gpu_common::profile_scope!("TracePlan::new");
         let board = board.into();
         let mut tracer = Tracer::new(&board, setup)?;
         let mut caveats = Vec::new();

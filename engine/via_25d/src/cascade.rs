@@ -354,6 +354,7 @@ impl ViaNetworkModel {
         &self,
         via: &ViaConfig,
     ) -> Result<(PortVoltages, TdrResult, SParamResult, Option<ViaImpedanceResult>), String> {
+        gpu_common::profile_scope!("ViaNetworkModel::synthesize");
         let path = via.tdr_path()?;
         let transitions = via.transitions()?;
         let round_trip_total_s = transitions.last().map_or(0.5e-9, |m| m.round_trip_s);

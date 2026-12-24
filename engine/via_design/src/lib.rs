@@ -23,7 +23,7 @@ pub use config::{
     StitchingFence, TraceWidth, TransitionMarker, VOLTAGE_PATHS, ViaConfig, ViaKind, ViaShape,
     ViaSpan, ViaStub, ViaTopology,
 };
-pub use feed2d::{FEED_WIDTH_TOLERANCE_OHMS, FeedSizing, FeedSolution, KnownFeeds, feed_key};
+pub use feed2d::{FEED_WIDTH_TOLERANCE_OHMS, FeedSizing, FeedSolution, KnownFeeds, feed_key, forget_solutions};
 pub use optimise::{ViaOptimiseStatus, ViaOptimiseVar};
 pub use preset::ViaPreset;
 pub use preview::{

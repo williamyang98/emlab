@@ -18,6 +18,7 @@
 //! cargo run -p bench_scenarios --release -- -s antenna/patch_10ghz -m "fused kernels" --tag fused
 //! cargo run -p bench_scenarios --release -- --list
 //! cargo run -p bench_scenarios --release -- runs
+//! cargo run -p bench_scenarios --release -- timeline pool_trace/two_layer_pair --from 200 --to 500
 //! cargo run -p bench_scenarios --release -- diff before-fusion fused   # two saved runs, no GPU
 //! ```
 use std::{
@@ -28,8 +29,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use bench_scenarios::run::{BenchTarget, RunOptions, run_scenario, run_scenario_2d};
-use bench_scenarios::{history, report};
+use bench_scenarios::run::{BenchTarget, RunOptions, run_scenario, run_scenario_2d, run_scenario_pool};
+use bench_scenarios::{history, parallel::{Timeline, timeline_text}, pool::PoolScenarioId, report};
 use clap::{Parser, Subcommand, ValueEnum, builder::PossibleValuesParser};
 use ec_fdtd_scenarios::{ScenarioId, StopRule, Tier};
 use electrostatic_2d_scenarios::Scenario2dId;
@@ -52,7 +53,7 @@ enum Format {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum SolverFilter {
-    /// Both 3D EC-FDTD and 2D electrostatic scenarios.
+    /// Everything.
     All,
     /// Only 3D EC-FDTD scenarios (GPU).
     #[value(name = "3d", alias = "ec_fdtd_3d")]
@@ -60,6 +61,9 @@ enum SolverFilter {
     /// Only 2D electrostatic scenarios (CPU-only, no GPU needed).
     #[value(name = "2d", alias = "electrostatic_2d")]
     Electrostatic2d,
+    /// Only what the app runs on its job pool, and how well it uses the threads (CPU-only).
+    #[value(name = "pool", alias = "job_pool")]
+    Pool,
 }
 
 fn all_targets() -> Vec<BenchTarget> {
@@ -73,6 +77,7 @@ fn all_targets() -> Vec<BenchTarget> {
                 .copied()
                 .map(BenchTarget::Electrostatic2d),
         )
+        .chain(PoolScenarioId::ALL.map(BenchTarget::Pool))
         .collect()
 }
 
@@ -117,6 +122,20 @@ enum Cmd {
         /// List what would be deleted, and delete nothing.
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Show what every thread did between two times of a saved run: a chart, and each thread's jobs with their longest
+    /// steps. Runs nothing.
+    Timeline {
+        /// A scenario's slug, or a `.trace.json` file.
+        scenario: String,
+        /// A tag, a run id or a unique prefix of one [default: the newest with a trace of the scenario].
+        #[arg(long)]
+        run: Option<String>,
+        /// Milliseconds since the start of the run.
+        #[arg(long)]
+        from: Option<f64>,
+        #[arg(long)]
+        to: Option<f64>,
     },
     /// Compare two saved runs without running anything: the summary of NEW against BASE. Each is
     /// a tag, a run id or a unique prefix of one, or a `results.json` path.
@@ -183,7 +202,8 @@ struct Args {
     #[arg(long)]
     steps: Option<usize>,
 
-    /// Also write each scenario's median repetition as a Chrome trace (ui.perfetto.dev).
+    /// Also write each scenario's median repetition as a Chrome trace (ui.perfetto.dev). Scenarios of the job pool
+    /// always do, as theirs are small.
     #[arg(long)]
     trace: bool,
 
@@ -242,7 +262,7 @@ fn select(args: &Args) -> Result<Vec<BenchTarget>, String> {
         .into_iter()
         .filter(|t| match t {
             BenchTarget::Fdtd3d(id) => id.bench().tier <= max_tier,
-            BenchTarget::Electrostatic2d(_) => true,
+            BenchTarget::Electrostatic2d(_) | BenchTarget::Pool(_) => true,
         })
         .collect())
 }
@@ -252,8 +272,9 @@ fn select_by_name(args: &Args) -> Result<Vec<BenchTarget>, String> {
         .into_iter()
         .filter(|t| match args.solver {
             SolverFilter::All => true,
-            SolverFilter::Fdtd3d => !t.is_2d(),
-            SolverFilter::Electrostatic2d => t.is_2d(),
+            SolverFilter::Fdtd3d => matches!(t, BenchTarget::Fdtd3d(_)),
+            SolverFilter::Electrostatic2d => matches!(t, BenchTarget::Electrostatic2d(_)),
+            SolverFilter::Pool => matches!(t, BenchTarget::Pool(_)),
         })
         .collect();
     if args.namespace.is_empty() && args.scenario.is_empty() {
@@ -300,7 +321,7 @@ fn stop_rule_text(rule: StopRule) -> String {
 }
 
 fn list(solver: SolverFilter) {
-    if solver != SolverFilter::Electrostatic2d {
+    if matches!(solver, SolverFilter::All | SolverFilter::Fdtd3d) {
         let mut ns = "";
         for id in ScenarioId::ALL {
             if id.namespace() != ns {
@@ -316,13 +337,23 @@ fn list(solver: SolverFilter) {
             );
         }
     }
-    if solver != SolverFilter::Fdtd3d {
+    if matches!(solver, SolverFilter::All | SolverFilter::Electrostatic2d) {
         let mut ns = "";
         for &id in Scenario2dId::ALL {
             let cur_ns = id.category().slug();
             if cur_ns != ns {
                 ns = cur_ns;
                 println!("\n{ns}  ({} · electrostatic_2d)", id.category().label());
+            }
+            println!("  {:<36} {:<48} cpu", id.slug(), id.title());
+        }
+    }
+    if matches!(solver, SolverFilter::All | SolverFilter::Pool) {
+        let mut ns = "";
+        for id in PoolScenarioId::ALL {
+            if id.namespace() != ns {
+                ns = id.namespace();
+                println!("\n{ns}  (job_pool)");
             }
             println!("  {:<36} {:<48} cpu", id.slug(), id.title());
         }
@@ -429,6 +460,45 @@ fn tag(dir: &Path, run: &str, name: &str, remove: bool) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: can't write tags: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn trace_name(slug: &str) -> String {
+    format!("{}.trace.json", slug.replace('/', "__"))
+}
+
+/// The trace of `scenario` in the run of that name, or in the newest run that has one.
+fn find_trace(dir: &Path, scenario: &str, run: Option<&str>) -> Result<PathBuf, String> {
+    if scenario.ends_with(".trace.json") {
+        return Ok(PathBuf::from(scenario));
+    }
+    let index = history::read_index(dir);
+    let runs: Vec<&Value> = match run {
+        Some(name) => vec![history::find_run(dir, &index, name)?],
+        None => index.iter().rev().collect(),
+    };
+    let traces = runs.iter().filter_map(|run| Some(dir.join(run["folder"].as_str()?).join(trace_name(scenario))));
+    traces.into_iter().find(|path| path.exists()).ok_or_else(|| {
+        format!("no trace of `{scenario}` there; run `-s {scenario} --trace` first, and see --list for the names")
+    })
+}
+
+/// `bench_scenarios timeline`.
+fn timeline(dir: &Path, scenario: &str, run: Option<&str>, window_ms: [Option<f64>; 2]) -> ExitCode {
+    let text = find_trace(dir, scenario, run).and_then(|path| {
+        let trace = fs::read_to_string(&path).map_err(|e| format!("can't read {}: {e}", path.display()))?;
+        let text = timeline_text(&Timeline::from_chrome_trace(&trace)?, window_ms.map(|ms| ms.map(|ms| ms * 1e-3)))?;
+        Ok(format!("{}\n{text}", path.display()))
+    });
+    match text {
+        Ok(text) => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
             ExitCode::from(2)
         }
     }
@@ -608,6 +678,9 @@ fn main() -> ExitCode {
             traces_only,
             dry_run,
         }) => return prune(&dir, *keep, *traces_only, *dry_run),
+        Some(Cmd::Timeline { scenario, run, from, to }) => {
+            return timeline(&dir, scenario, run.as_deref(), [*from, *to]);
+        }
         Some(Cmd::Diff {
             base,
             new,
@@ -629,8 +702,8 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let all_2d = ids.iter().all(|t| t.is_2d());
-    let focused = ids.len() == 1 || all_2d;
+    let needs_gpu = ids.iter().any(|t| t.needs_gpu());
+    let focused = ids.len() == 1 || !needs_gpu;
     let options = RunOptions {
         warmup: args.warmup.unwrap_or(if focused { 1 } else { 0 }),
         reps: args.reps.unwrap_or(if focused { 3 } else { 1 }).max(1),
@@ -640,7 +713,6 @@ fn main() -> ExitCode {
     };
     mem_track::capture::set_capturing(args.memory_lines);
 
-    let needs_gpu = ids.iter().any(|t| !t.is_2d());
     let ctx = if needs_gpu {
         match pollster::block_on(GpuContext::new(None, Some("bench_scenarios"))) {
             Ok(ctx) => Some(ctx),
@@ -724,10 +796,11 @@ fn main() -> ExitCode {
                 run_scenario(ctx.as_ref().expect("GPU context initialized for 3D"), id, options)
             }
             BenchTarget::Electrostatic2d(id) => run_scenario_2d(id, options),
+            BenchTarget::Pool(id) => run_scenario_pool(id, options),
         };
-        let trace = match (&run.profile, args.trace) {
+        let trace = match (&run.profile, args.trace || matches!(target, BenchTarget::Pool(_))) {
             (Some(batch), true) => {
-                let path = out_dir.join(format!("{}.trace.json", target.slug().replace('/', "__")));
+                let path = out_dir.join(trace_name(target.slug()));
                 match fs::write(&path, profiler::chrome_trace(batch)) {
                     Ok(()) => Some(path.display().to_string()),
                     Err(e) => {
@@ -828,7 +901,7 @@ mod tests {
     fn selects_all_by_namespace_by_slug_and_by_prefix_in_registry_order() {
         assert_eq!(
             select(&args(&[])).unwrap().len(),
-            ScenarioId::ALL.len() + Scenario2dId::ALL.len()
+            ScenarioId::ALL.len() + Scenario2dId::ALL.len() + PoolScenarioId::ALL.len()
         );
         assert_eq!(
             select(&args(&["--solver", "3d"])).unwrap().len(),
@@ -837,6 +910,10 @@ mod tests {
         assert_eq!(
             select(&args(&["--solver", "2d"])).unwrap().len(),
             Scenario2dId::ALL.len()
+        );
+        assert_eq!(
+            select(&args(&["--solver", "pool"])).unwrap(),
+            PoolScenarioId::ALL.map(BenchTarget::Pool)
         );
         assert_eq!(
             select(&args(&["-n", "antenna"])).unwrap(),
@@ -877,6 +954,8 @@ mod tests {
         let listed = args(&["--dir", "elsewhere", "runs", "--limit", "3"]);
         assert_eq!(listed.dir.as_deref(), Some(Path::new("elsewhere")));
         assert!(matches!(listed.command, Some(Cmd::Runs { limit: 3 })));
+        let t = args(&["timeline", "pool_trace/two_layer_pair", "--from", "200", "--to", "500"]);
+        assert!(matches!(t.command, Some(Cmd::Timeline { from: Some(200.0), to: Some(500.0), run: None, .. })));
         let d = args(&["diff", "before", "after", "-n", "lumped", "--brief"]);
         assert!(
             matches!(d.command, Some(Cmd::Diff { ref base, brief: true, .. }) if base == "before")

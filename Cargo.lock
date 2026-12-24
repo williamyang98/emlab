@@ -467,11 +467,16 @@ dependencies = [
  "ec_fdtd_scenarios",
  "electrostatic_2d_scenarios",
  "gpu_common",
+ "job_pool",
  "mem_track",
+ "num_cpus",
+ "pcb_import",
  "pollster 1.0.3",
  "scope",
  "serde_json",
  "sim_report",
+ "via_25d",
+ "via_design",
 ]
 
 [[package]]

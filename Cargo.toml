@@ -85,6 +85,7 @@ faer = { version = "0.24.4", default-features = false, features = ["std", "spars
 futures = { version = "0.3.34" }
 js-sys = { version = "0.3.107" }
 log = { version = "0.4.35" }
+num_cpus = { version = "1.17" }
 ndarray = { version = "0.17.2" }
 num-complex = { version = "0.4.6" }
 backtrace = { version = "0.3.76" }

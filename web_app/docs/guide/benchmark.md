@@ -1,26 +1,29 @@
 # Benchmarking
 
 Two release-mode benchmark harnesses track solver and renderer performance over time, sharing
-history, tagging, baseline diffing, call-tree, and memory-tracking plumbing via `bench_common`
+history, tagging, baseline diffing, call-tree, parallelism and memory-tracking plumbing via `bench_common`
 (`engine/bench_common`):
 
 - **`bench_scenarios`** (`engine/bench_scenarios`) runs the 3D EC-FDTD (`ec_fdtd_scenarios`) and
   2D electrostatic (`electrostatic_2d_scenarios`) validation scenarios, checks that each still passes,
-  and reports wall/GPU/CPU time and memory.
+  and reports wall/GPU/CPU time and memory. It also runs what the app hands to its
+  [job pool](../design/web_workers), such as the impedance of a trace on a board, and reports
+  [how well that uses the threads](#parallelism).
 - **`bench_render`** (`engine/bench_render`) benchmarks headless 3D `visualiser_ui` render layers
   (`CsgGeomLayer` and `YeeGridLayer`) with wall and GPU frame times.
 
 Both write a Markdown summary meant to be read by people and by agents, a JSON file for scripts,
-and (for `bench_scenarios`) an optional Chrome trace per scenario for
+and (for `bench_scenarios`) a Chrome trace per scenario, if asked for, for
 [Perfetto](https://ui.perfetto.dev). Every run is kept and indexed, so later runs can be compared
 against it.
 
 Always build with `--release`: debug timings say little about release performance.
 
 ```sh
-cargo run -p bench_scenarios --release                           # every 3D scenario, once
+cargo run -p bench_scenarios --release                           # every scenario, once
+cargo run -p bench_scenarios --release -- --solver 3d            # every 3D scenario
 cargo run -p bench_scenarios --release -- --solver 2d            # every 2D electrostatic scenario (CPU-only)
-cargo run -p bench_scenarios --release -- --solver all           # both 3D and 2D scenarios
+cargo run -p bench_scenarios --release -- --solver pool          # what runs on the job pool (CPU-only)
 cargo run -p bench_scenarios --release -- -s antenna/patch_10ghz
 cargo run -p bench_render --release                              # all 3D render layer cases
 cargo run -p bench_scenarios --release -- --help
@@ -32,7 +35,7 @@ cargo run -p bench_scenarios --release -- --help
 validation test does, as a regression and timing sweep. All of them take about five minutes
 on an RTX 5060 Ti. Use it to check nothing broke or slowed down, and to find where to look next.
 
-**Focus mode** (exactly one scenario) is the optimisation loop: one untimed warm-up run, then
+**Focus mode** (exactly one scenario, or only some that don't need the GPU) is the optimisation loop: one untimed warm-up run, then
 three timed repetitions, reported as their median with the spread. Make a change, run it again,
 read the comparison, repeat. `--reps` and `--warmup` change the counts.
 
@@ -45,9 +48,10 @@ Every scenario has a slug, `<namespace>/<case>`, such as `microstrip/fr4_50ohm`.
 
 | flag | selects |
 |---|---|
-| none | every 3D scenario (`--solver 3d` is the default) |
+| none | every scenario (`--solver all` is the default) |
+| `--solver 3d` | every 3D scenario |
 | `--solver 2d` | every 2D electrostatic scenario (CPU-only; never initialises a GPU) |
-| `--solver all` | every 3D and 2D scenario |
+| `--solver pool` | every scenario of the job pool (CPU-only) |
 | `-n microstrip coax_via` | every scenario in those namespaces |
 | `-s microstrip/fr4_50ohm` | that scenario |
 | `-s coax_via/cells_*` | every slug starting with `coax_via/cells_` |
@@ -65,6 +69,15 @@ A change that alters how quickly a run decays changes its step count, so compari
 step. `--steps N` instead runs exactly `N` steps everywhere, for identical work between runs (the
 pass/fail result may then mean little).
 
+A scenario of the job pool runs as its page does, without the user interface. It also runs on one thread, to
+compare, and passes if both give the same result:
+
+| scenario | what it solves |
+|---|---|
+| `pool_trace/two_layer_pair` | a pair with one via, on a small board with 2 layers |
+| `pool_trace/olimex_usb_pair` | the USB pair of the Olimex ESP32-PoE, a dense board with 4 layers |
+| `pool_via/four_layer` | the first design of the Via 2.5D page |
+
 ## What a run writes
 
 ```text
@@ -74,7 +87,7 @@ target/bench/                          or $BENCH_DIR, or --dir
 └── 2026-12-12T14-34-05Z_42043e8/      one folder per run, named by its id
     ├── summary.md                     the digest, also printed to stdout
     ├── results.json                   everything in the digest, and more, as JSON
-    └── antenna__patch_10ghz.trace.json   with --trace
+    └── antenna__patch_10ghz.trace.json   with --trace, and always for the job pool
 ```
 
 A **run id** is the UTC start time and the commit, with `-dirty` if the working tree had
@@ -185,6 +198,81 @@ submit-bound. The `energy decay check` is time spent awaiting the decay readback
 
 The profiler's background collector shows up as the `profiler collector` thread; its cost is real
 but small.
+
+## Parallelism
+
+A call tree says what the CPU time went to. It adds up each thread, so it can't say *when* things ran: whether the
+threads worked at the same time, or waited for each other. For a scenario of the job pool, the summary has a
+**Parallelism** section for that. It is calculated from when each job began and ended.
+
+### The verdict
+
+The **bottleneck** of such a scenario is the first of these that fits:
+
+| in the table | it means | so look at |
+|---|---|---|
+| long jobs | one job, or a few that wait for each other, take at least 70% of the run. More threads can't help | the jobs that it names: split them, make them faster, or let them start earlier |
+| work | the workers are busy at least 85% of the time | the call tree: less or faster work is what's left |
+| no jobs | the workers are idle, mostly as no job was there | the thread that hands them out: what it does could be a job |
+| jobs wait | mostly as the next jobs need the results of the ones that run | which results they really need |
+| last jobs | mostly as only the last few jobs still run | the order: long jobs first. Or split them |
+
+For example, `pool_trace/two_layer_pair` once had this one:
+
+> one long job: "solve a via" takes 99% of the run, so more workers can't make it faster; split that job or make it
+> faster
+
+### What the section has
+
+- **Speedup** over the same work on one thread. It can't be more than the number of cores by much, as two threads
+  of one core share it.
+- **How much longer the same steps take while others run.** Threads share the memory, the cache and the cores, so
+  each of them is slower than alone. This is lost time that no timeline shows, as every worker looks busy. A table
+  at the end has it for the largest steps, per call.
+- **What the workers did with their time**: busy, or idle for one of the three reasons above.
+- **No name for much of a job**: that much time of a kind of job is in none of its steps. In the timeline this looks
+  like a gap, although the worker is busy. It is listed from 20% of the job's time on. Put a
+  `gpu_common::profile_scope!("name")` in the functions that it calls.
+- **Workers busy**: for how long how many of them ran at once.
+- **Where the most time of workers is lost**: when, for which reason, and what ran meanwhile.
+- **Kinds of jobs**, and **the last jobs to end** with their longest steps. These hold up the end of the run.
+
+The call tree of such a scenario has all workers together, with shares of all of their work.
+
+### Looking at a part of the run
+
+The summary leaves out most of what was recorded. `timeline` shows what every thread did between two times, in
+milliseconds since the start of the run. It reads the trace of the newest run and runs nothing:
+
+```sh
+cargo run -p bench_scenarios --release -- timeline pool_trace/two_layer_pair --from 200 --to 500
+cargo run -p bench_scenarios --release -- timeline pool_trace/two_layer_pair --run before-fix   # all of it
+cargo run -p bench_scenarios --release -- timeline mine.trace.json                             # a file
+```
+
+It has a row for each thread, then its jobs in that window with their longest steps:
+
+```text
+200.0–500.0 ms of 859.7 ms, 3.75 ms for each column, `.` is idle
+  a = solve a pad, branch or gap (2.06 s)
+  b = solve a via (300.0 ms)
+
+job_pool_8  bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+job_pool_12 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa................................................
+
+job_pool_12
+      43.3 – 320.6    solve a pad, branch or gap (277.3 ms)
+                         45.5 ms Patches::charge_times_volts
+                         30.6 ms sp_cholesky_numeric
+```
+
+A trace that Python has written with `recording.profile.write_chrome_trace("mine.trace.json")` works as well.
+
+::: tip What this can't show
+It is about the threads of the desktop app. The browser has at most four workers, which start more slowly and get
+their data as copies. Watch those in the **Profiler** and its **Workers** tab, see
+[Profiling the jobs](../design/web_workers#profiling-the-jobs).
+:::
 
 ## Comparing runs
 
@@ -313,6 +401,10 @@ An agent or a person optimising the patch antenna:
 7. Before committing, run the whole suite (`cargo run -p bench_scenarios --release`) to check
    nothing else broke or slowed down.
 
+For the job pool it is the same, with the [parallelism](#parallelism) in place of the GPU's time: read the verdict,
+look at the window that it names with `timeline`, change the code, and compare the speedup and the time of each kind
+of job.
+
 For an agent, `--format json` or the run folder's `summary.md` are the inputs; the digest is
 already pre-computed, so there is no need to read the trace except to answer a specific question.
 
@@ -335,7 +427,11 @@ cargo run -p bench_render --release -- prune --keep 20
 
 ## Adding a scenario
 
-A scenario is a `Variant` of a `ScenarioFamily` (`ec_fdtd_scenarios/src/family.rs`). Add it to the family's
+One for the job pool is a variant of `PoolScenarioId` (`bench_scenarios/src/pool.rs`), which has to be able to run in
+the pool and on one thread. If its solver keeps results, let `forget` drop them, or only the first repetition does the
+work.
+
+Any other scenario is a `Variant` of a `ScenarioFamily` (`ec_fdtd_scenarios/src/family.rs`). Add it to the family's
 `variants()` and to `ScenarioId`, and a new family to `family_variants()`. It then appears in the bench, the
 workbench and the tests. A family runs its recommended steps unless it declares a `stop_rule`. If that waits for a pulse's energy to decay,
 implement `LiveRun::pulse_duration_s` too, so that a run never stops before the pulse ends.

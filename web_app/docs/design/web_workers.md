@@ -158,7 +158,7 @@ scope::scope!("Mesher2d::mesh"); // until the end of the block
 
 The 2D mesher and solver have them. They also say what memory is used for, so the same line does both.
 
-It works without the app: `gpu_common::profiler::Recorder` in Rust and `em_lab.profiler` in Python get the same records. The app's profiler records while a page has a session open, which it does for a calculation. Turn off **Only during runs** to record everything.
+It works without the app: `gpu_common::profiler::Recorder` in Rust and `em_lab.profiler` in Python get the same records. A [benchmark](../guide/benchmark#parallelism) calculates from them how well the jobs of a trace or via use the threads, and what holds them up. The app's profiler records while a page has a session open, which it does for a calculation. Turn off **Only during runs** to record everything.
 
 **In the browser**, the worker records, and sends the times with the result. Its clock starts when the worker does, so the page moves them to its own clock. Browsers say when each clock started, but not exactly. So a job is never placed before the page sent it, or after its result came. Two steps show there which native doesn't have: reading the job, and writing the result.
 

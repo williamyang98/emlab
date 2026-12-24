@@ -31,6 +31,7 @@ impl TracePlan {
         segments: &[Result<SolvedSegment, PcbImportError>],
         lumped: &[Result<SolvedLumped, PcbImportError>],
     ) -> Result<TraceProfileResults, PcbImportError> {
+        gpu_common::profile_scope!("TracePlan::cascade");
         if segments.len() != self.segments.len() || lumped.len() != self.lumped.len() {
             return Err(PcbImportError::WrongPieces(format!(
                 "the trace has {} segments and {} lumped elements, not {} and {}",

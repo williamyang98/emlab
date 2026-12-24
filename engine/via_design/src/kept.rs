@@ -26,6 +26,12 @@ impl<T: Clone> Kept<T> {
         }
     }
 
+    pub fn clear(&self) {
+        if let Ok(mut kept) = self.0.lock() {
+            kept.clear();
+        }
+    }
+
     pub fn get_or_solve(&self, key: String, solve: impl FnOnce() -> T) -> T {
         self.get(&key).unwrap_or_else(|| {
             let value = solve();
