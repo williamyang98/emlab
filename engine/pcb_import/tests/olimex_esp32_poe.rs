@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, fs, path::PathBuf, sync::Arc};
 use pcb_import::{
     BadFiles, CopperPart, CopperShape, CrossSectionConfig, PcbBoard, TracePath, TracePlan, TraceSegment, TracePathItem, TraceProfileResults, analyze_trace_differential,
     analyze_trace_single_ended, extract_path_between, extract_trace_path, load_gerber_dir, net_pins,
+    triangulate::{polygon_signed_area, triangulate_polygon},
 };
 use serde::Deserialize;
 
@@ -272,4 +273,22 @@ fn the_supply_plane_can_be_taken_out_of_the_ground() {
 
     let why = solve("/RD+", Some(vec!["+3V3".into()])).unwrap_err().to_string();
     assert!(why.contains("'+3V3'") && why.contains("+3.3V"), "it names the planes there are: {why}");
+}
+
+/// The planes are one ring each, where cuts of no width go to every hole. Triangles that cover a hole make them larger.
+#[test]
+fn every_pour_is_filled_up_to_its_holes() {
+    let mut most_corners = 0;
+    for layer in &board().layers {
+        for feature in &layer.features {
+            let CopperShape::Polygon { outer, holes } = &feature.shape else { continue };
+            let (corners, triangles) = triangulate_polygon(outer, holes);
+            let filled: f64 = triangles.iter().map(|t| polygon_signed_area(&t.map(|i| corners[i])).abs()).sum();
+            let holes: f64 = holes.iter().map(|hole| polygon_signed_area(hole).abs()).sum();
+            let area = polygon_signed_area(outer).abs() - holes;
+            assert!((filled / area - 1.0).abs() < 1e-5, "{}, {} corners: {filled} {area}", layer.name, outer.len());
+            most_corners = most_corners.max(outer.len());
+        }
+    }
+    assert!(most_corners > 5000);
 }

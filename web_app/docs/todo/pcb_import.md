@@ -16,9 +16,6 @@ calculates the impedance along a trace. How that works is in [Trace Impedance](.
 
 ## Drawing the board
 
-- **Large pours are filled wrongly.** Some pours with more than about 3,000 corners get triangles over their gaps or
-  outside the board, on 11 of 16 of KiCad's demo boards. Only the 2D and 3D views use them, not the solvers. Where:
-  `triangulate_ring` in `triangulate.rs`. Done when the triangles of every pour have the same area as the pour.
 - **Copper over a cut-out.** The 2D view hides it and the 3D simulation takes it away, but the 3D view shows it. A board
   that passes KiCad's checks has none. Where: `build_board_mesh_3d` in `preview3d/mesh.rs`.
 

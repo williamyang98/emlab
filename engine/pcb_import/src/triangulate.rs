@@ -1,120 +1,210 @@
 //! Pure-Rust ear-clipping triangulator for concave 2D copper pour polygons (including KiCad's
 //! keyhole-cut `G36`/`G37` region polygons).
 
-/// Triangulates a simple (possibly concave or keyhole-bridged) 2D polygon ring into triangle
-/// index triples referencing a cleaned vertex list `(vertices, triangles)`.
+/// Triangulates a polygon ring that may have notches, into its vertices and three indices for each triangle.
 ///
-/// Handles duplicate consecutive vertices, collinear runs, reversed (CW) winding, and KiCad's
-/// coincident-edge keyhole bridges without dropping triangles.
+/// The ring may touch itself, as KiCad's pours do where a cut of no width links a hole to the edge. Repeated
+/// vertices are left out, and either winding gives counter-clockwise triangles.
 pub fn triangulate_ring(raw: &[[f64; 2]]) -> (Vec<[f64; 2]>, Vec<[usize; 3]>) {
-    // 1. Remove consecutive duplicate vertices.
     let mut pts: Vec<[f64; 2]> = Vec::with_capacity(raw.len());
     for &p in raw {
-        if pts
-            .last()
-            .is_none_or(|&q| (p[0] - q[0]).hypot(p[1] - q[1]) > 1e-9)
-        {
+        if pts.last().is_none_or(|&q| dist_sq(p, q) > 1e-18) {
             pts.push(p);
         }
     }
-    if pts.len() >= 2
-        && (pts[0][0] - pts[pts.len() - 1][0]).hypot(pts[0][1] - pts[pts.len() - 1][1]) <= 1e-9
-    {
+    while pts.len() > 1 && dist_sq(pts[0], pts[pts.len() - 1]) <= 1e-18 {
         pts.pop();
     }
-    if pts.len() < 3 {
+    if pts.len() < 3 || !pts.iter().flatten().all(|v| v.is_finite()) {
         return (pts, Vec::new());
     }
-
-    // 2. Ensure counter-clockwise winding.
-    let area2 = signed_area2(&pts);
-    if area2.abs() <= 1e-18 {
-        return (pts, Vec::new());
-    }
-    if area2 < 0.0 {
+    if signed_area2(&pts) < 0.0 {
         pts.reverse();
     }
-
-    // 3. Ear-clipping loop with strict pass followed by collinear/sliver fallback.
-    let mut indices: Vec<usize> = (0..pts.len()).collect();
-    let mut tris: Vec<[usize; 3]> = Vec::with_capacity(pts.len().saturating_sub(2));
-
-    let mut i = 0usize;
-    let mut no_progress = 0usize;
-    while indices.len() > 3 {
-        let n = indices.len();
-        let pos = i % n;
-        let prev = indices[(pos + n - 1) % n];
-        let curr = indices[pos];
-        let next = indices[(pos + 1) % n];
-
-        // Collapse zero-area backtracks (e.g. keyhole bridge tips where prev == next).
-        if dist_sq(pts[prev], pts[next]) <= 1e-18 {
-            indices.remove(pos);
-            no_progress = 0;
-            i = pos.saturating_sub(1);
-            continue;
-        }
-
-        if is_ear(prev, curr, next, &indices, &pts, false) {
-            tris.push([prev, curr, next]);
-            indices.remove(pos);
-            no_progress = 0;
-            i = pos.saturating_sub(1);
-            continue;
-        }
-
-        i = (pos + 1) % n;
-        no_progress += 1;
-
-        if no_progress >= n {
-            // Relaxed pass: clip any collinear/sliver or bridge-touching ear so we never stall.
-            let mut clipped = false;
-            for k in 0..n {
-                let p = indices[(k + n - 1) % n];
-                let c = indices[k];
-                let nx = indices[(k + 1) % n];
-                if is_ear(p, c, nx, &indices, &pts, true) {
-                    if cross(pts[p], pts[c], pts[nx]) > 1e-18 {
-                        tris.push([p, c, nx]);
-                    }
-                    indices.remove(k);
-                    i = k.saturating_sub(1);
-                    no_progress = 0;
-                    clipped = true;
-                    break;
-                }
-            }
-            if !clipped {
-                // Final fallback: remove the smallest-area non-reflex vertex to break deadlock.
-                if let Some((k, p, c, nx)) = (0..n)
-                    .map(|k| {
-                        let p = indices[(k + n - 1) % n];
-                        let c = indices[k];
-                        let nx = indices[(k + 1) % n];
-                        (k, p, c, nx, cross(pts[p], pts[c], pts[nx]))
-                    })
-                    .filter(|t| t.4 >= -1e-14)
-                    .min_by(|a, b| a.4.total_cmp(&b.4))
-                    .map(|(k, p, c, nx, _)| (k, p, c, nx))
-                {
-                    if cross(pts[p], pts[c], pts[nx]) > 1e-18 {
-                        tris.push([p, c, nx]);
-                    }
-                    indices.remove(k);
-                    i = k.saturating_sub(1);
-                    no_progress = 0;
-                } else {
-                    break;
-                }
-            }
-        }
-    }
-    if indices.len() == 3 && cross(pts[indices[0]], pts[indices[1]], pts[indices[2]]) > 1e-18 {
-        tris.push([indices[0], indices[1], indices[2]]);
-    }
-
+    let tris = Ears::new(&pts).clip();
     (pts, tris)
+}
+
+/// A place in whole units of [`UNITS_PER_M`], so that no test is off by rounding.
+type Place = [i64; 2];
+
+/// KiCad's and most Gerber files' nanometres are whole numbers of units too.
+const UNITS_PER_M: f64 = 1e9 * 64.0;
+
+/// Far beyond any board. Products of two distances still fit.
+const MAX_PLACE: f64 = (1_u64 << 60) as f64;
+
+/// Twice the area of a triangle, positive if it is counter-clockwise.
+fn turn(a: Place, b: Place, c: Place) -> i128 {
+    let d = |p: Place, k: usize| i128::from(p[k]) - i128::from(a[k]);
+    d(b, 0) * d(c, 1) - d(b, 1) * d(c, 0)
+}
+
+/// Whether part of the line from `p` to `q` is inside a counter-clockwise triangle. Touching its sides isn't.
+fn line_enters([p, q]: [Place; 2], [a, b, c]: [Place; 3]) -> bool {
+    let is_beyond = |from: Place, to: Place| turn(from, to, p) <= 0 && turn(from, to, q) <= 0;
+    if is_beyond(a, b) || is_beyond(b, c) || is_beyond(c, a) {
+        return false;
+    }
+    let sides = [a, b, c].map(|corner| turn(p, q, corner));
+    sides.iter().any(|s| *s > 0) && sides.iter().any(|s| *s < 0)
+}
+
+/// Whether `p` is on the line from `a` to `b`, but not at its ends.
+fn is_between(p: Place, a: Place, b: Place) -> bool {
+    let is_in_bounds = (0..2).all(|k| p[k] >= a[k].min(b[k]) && p[k] <= a[k].max(b[k]));
+    is_in_bounds && p != a && p != b && turn(a, b, p) == 0
+}
+
+/// Clips ears off a ring until nothing is left. An ear is a corner whose triangle no line of the ring enters.
+struct Ears {
+    places: Vec<Place>,
+    /// The vertices before and after each one that is left.
+    prev: Vec<usize>,
+    next: Vec<usize>,
+    grid: LineGrid,
+}
+
+impl Ears {
+    fn new(pts: &[[f64; 2]]) -> Self {
+        let n = pts.len();
+        let places: Vec<Place> = pts.iter().map(|p| p.map(|v| (v * UNITS_PER_M).round().clamp(-MAX_PLACE, MAX_PLACE) as i64)).collect();
+        let mut grid = LineGrid::new(&places);
+        for i in 0..n {
+            grid.add(i, (i + 1) % n, &places);
+        }
+        Self {
+            prev: (0..n).map(|i| (i + n - 1) % n).collect(),
+            next: (0..n).map(|i| (i + 1) % n).collect(),
+            places,
+            grid,
+        }
+    }
+
+    fn turn_at(&self, i: usize) -> i128 {
+        turn(self.places[self.prev[i]], self.places[i], self.places[self.next[i]])
+    }
+
+    /// Whether a corner without an area is the tip of a line that goes back over itself.
+    fn turns_back(&self, i: usize) -> bool {
+        let [a, b, c] = [self.prev[i], i, self.next[i]].map(|k| self.places[k]);
+        let along = |k: usize| i128::from(b[k] - a[k]) * i128::from(c[k] - b[k]);
+        along(0) + along(1) <= 0
+    }
+
+    /// With `is_picky`, the new side that the ear leaves mustn't go through another corner either.
+    fn is_ear(&self, i: usize, is_picky: bool) -> bool {
+        let corners = [self.prev[i], i, self.next[i]];
+        let triangle = corners.map(|k| self.places[k]);
+        let (low, high) = bounds(&triangle);
+        !self.grid.lines_near(low, high).any(|(from, to)| {
+            // Lines that are gone stay in the grid
+            let is_side = from == corners[0] || from == i;
+            !is_side
+                && self.next[from] == to
+                && (line_enters([self.places[from], self.places[to]], triangle)
+                    || is_picky && is_between(self.places[from], triangle[2], triangle[0]))
+        })
+    }
+
+    fn remove(&mut self, i: usize) {
+        let (before, after) = (self.prev[i], self.next[i]);
+        self.next[before] = after;
+        self.prev[after] = before;
+        self.next[i] = usize::MAX;
+        self.grid.add(before, after, &self.places);
+    }
+
+    fn clip(mut self) -> Vec<[usize; 3]> {
+        let mut tris = Vec::with_capacity(self.places.len().saturating_sub(2));
+        let (mut left, mut at, mut misses) = (self.places.len(), 0, 0);
+        while left > 2 {
+            let mut area = self.turn_at(at);
+            // Corners in the middle of a longer side can leave hairline gaps, so only if there is no other way
+            let is_picky = misses < left;
+            let mut is_clipped = match area.signum() {
+                0 => !is_picky || self.turns_back(at),
+                1 => self.is_ear(at, is_picky),
+                _ => false,
+            };
+            if !is_clipped && misses >= 2 * left {
+                // The ring crosses itself, so the smallest corner goes, whatever it covers
+                let ring = std::iter::successors(Some(at), |&i| Some(self.next[i])).take(left);
+                at = ring.min_by_key(|&i| self.turn_at(i).unsigned_abs()).unwrap_or(at);
+                area = self.turn_at(at);
+                is_clipped = true;
+            }
+            if !is_clipped {
+                at = self.next[at];
+                misses += 1;
+                continue;
+            }
+            let (before, after) = (self.prev[at], self.next[at]);
+            if area > 0 {
+                tris.push([before, at, after]);
+            }
+            self.remove(at);
+            left -= 1;
+            misses = 0;
+            // On the other side of the new line, so that triangles don't all fan out from one corner
+            at = self.next[after];
+        }
+        tris
+    }
+}
+
+fn bounds(places: &[Place]) -> (Place, Place) {
+    places.iter().fold(([i64::MAX; 2], [i64::MIN; 2]), |(low, high), p| {
+        ([0, 1].map(|k| low[k].min(p[k])), [0, 1].map(|k| high[k].max(p[k])))
+    })
+}
+
+/// The lines of a ring by where they are, to find those near a triangle.
+struct LineGrid {
+    low: Place,
+    cell: [i64; 2],
+    size: usize,
+    cells: Vec<Vec<(usize, usize)>>,
+}
+
+impl LineGrid {
+    fn new(places: &[Place]) -> Self {
+        let (low, high) = bounds(places);
+        let size = ((places.len() as f64 / 4.0).sqrt() as usize).clamp(1, 256);
+        let cell = [0, 1].map(|k| high[k].saturating_sub(low[k]) / size as i64 + 1);
+        Self { low, cell, size, cells: vec![Vec::new(); size * size] }
+    }
+
+    fn cell_of(&self, value: i64, axis: usize) -> usize {
+        (((value.saturating_sub(self.low[axis])) / self.cell[axis]) as usize).min(self.size - 1)
+    }
+
+    /// Adds the line to all cells that it goes through.
+    fn add(&mut self, from: usize, to: usize, places: &[Place]) {
+        let (mut a, mut b) = (places[from], places[to]);
+        if a[1] > b[1] {
+            (a, b) = (b, a);
+        }
+        let x_at = |y: i64| {
+            let part = (y - a[1]) as f64 / (b[1] - a[1]) as f64;
+            a[0].saturating_add(((b[0] - a[0]) as f64 * part) as i64)
+        };
+        for row in self.cell_of(a[1], 1)..=self.cell_of(b[1], 1) {
+            let bottom = self.low[1] + row as i64 * self.cell[1];
+            let (y0, y1) = (bottom.max(a[1]), (bottom + self.cell[1]).min(b[1]));
+            let ends = if a[1] == b[1] { [a[0], b[0]] } else { [x_at(y0), x_at(y1)] };
+            // One more for the rounding
+            let first = self.cell_of((ends[0].min(ends[1]) - 1).max(self.low[0]), 0);
+            for column in first..=self.cell_of(ends[0].max(ends[1]) + 1, 0) {
+                self.cells[row * self.size + column].push((from, to));
+            }
+        }
+    }
+
+    fn lines_near(&self, low: Place, high: Place) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let [columns, rows] = [0, 1].map(|k| self.cell_of(low[k], k)..=self.cell_of(high[k], k));
+        rows.flat_map(move |row| columns.clone().flat_map(move |column| &self.cells[row * self.size + column])).copied()
+    }
 }
 
 /// Triangulates a polygon with holes inside it, like [`triangulate_ring`].
@@ -197,77 +287,31 @@ fn cross(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
     (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
 }
 
-fn is_ear(
-    prev: usize,
-    curr: usize,
-    next: usize,
-    ring: &[usize],
-    pts: &[[f64; 2]],
-    relaxed: bool,
-) -> bool {
-    let a = pts[prev];
-    let b = pts[curr];
-    let c = pts[next];
-    let area = cross(a, b, c);
-    if relaxed {
-        if area < -1e-15 {
-            return false;
-        }
-    } else if area <= 1e-16 {
-        return false;
-    }
-
-    // Bounding box of triangle (a, b, c) for fast rejection.
-    let min_x = a[0].min(b[0]).min(c[0]) - 1e-12;
-    let max_x = a[0].max(b[0]).max(c[0]) + 1e-12;
-    let min_y = a[1].min(b[1]).min(c[1]) - 1e-12;
-    let max_y = a[1].max(b[1]).max(c[1]) + 1e-12;
-
-    for &idx in ring {
-        if idx == prev || idx == curr || idx == next {
-            continue;
-        }
-        let p = pts[idx];
-        if p[0] < min_x || p[0] > max_x || p[1] < min_y || p[1] > max_y {
-            continue;
-        }
-        // Coincident vertex (e.g. opposite side of a keyhole bridge) is not strictly inside.
-        if dist_sq(p, a) <= 1e-18 || dist_sq(p, b) <= 1e-18 || dist_sq(p, c) <= 1e-18 {
-            continue;
-        }
-        if relaxed {
-            if point_strictly_in_triangle(p, a, b, c) {
-                return false;
-            }
-        } else if point_in_triangle_or_diagonal(p, a, b, c) {
-            return false;
-        }
-    }
-    true
-}
-
-#[inline]
-fn point_in_triangle_or_diagonal(p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> bool {
-    let c1 = cross(a, b, p);
-    let c2 = cross(b, c, p);
-    let c3 = cross(c, a, p);
-    c1 >= -1e-15 && c2 >= -1e-15 && c3 >= -1e-15
-}
-
-#[inline]
-fn point_strictly_in_triangle(p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> bool {
-    let c1 = cross(a, b, p);
-    let c2 = cross(b, c, p);
-    let c3 = cross(c, a, p);
-    c1 > 1e-14 && c2 > 1e-14 && c3 > 1e-14
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn point_strictly_in_triangle(p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> bool {
+        cross(a, b, p) > 1e-14 && cross(b, c, p) > 1e-14 && cross(c, a, p) > 1e-14
+    }
+
     fn area(pts: &[[f64; 2]], tris: &[[usize; 3]]) -> f64 {
         tris.iter().map(|&[i, j, k]| 0.5 * cross(pts[i], pts[j], pts[k]).abs()).sum()
+    }
+
+    #[test]
+    fn rings_that_no_board_has_dont_hang_or_overflow() {
+        let mut state = 1_u64;
+        let mut random = |size: f64| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            ((state >> 33) as f64 / f64::from(1_u32 << 31) - 0.5) * size
+        };
+        for size in [1e-9, 0.1, 1e300] {
+            let ring: Vec<[f64; 2]> = (0..300).map(|_| [random(size), random(size)]).collect();
+            let (pts, tris) = triangulate_ring(&ring);
+            assert!(tris.iter().flatten().all(|&i| i < pts.len()));
+        }
+        assert!(triangulate_ring(&[[0.0, 0.0], [f64::NAN, 1.0], [1.0, f64::INFINITY]]).1.is_empty());
     }
 
     #[test]
