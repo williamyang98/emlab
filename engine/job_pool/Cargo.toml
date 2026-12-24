@@ -6,13 +6,13 @@ description = "Runs heavy work on threads, or in Web Workers in the browser, beh
 
 [dependencies]
 rmp-serde = { workspace = true }
+scope = { path = "../scope" }
 serde = { workspace = true }
 thiserror = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = { workspace = true }
 mem_track = { path = "../mem_track" }
-scope = { path = "../scope" }
 wasm-bindgen = { workspace = true }
 web-sys = { workspace = true, features = ["Document", "Element", "ErrorEvent", "Location", "MessageEvent", "Navigator", "Performance", "Url", "Window", "Worker", "WorkerOptions", "WorkerType", "console"] }
 

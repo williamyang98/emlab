@@ -1,4 +1,4 @@
-//! [`SolveJob`]: a 2D electrostatic solve as a job for the [`job_pool`], and how long each of its phases took.
+//! [`SolveJob`]: a 2D electrostatic solve as a job for the [`job_pool`].
 //!
 //! @design(web_workers)
 
@@ -9,105 +9,6 @@ use crate::{
     CapacitanceMatrix, DiscreteScene2d, NetId, SceneSolver, Solution2d, TemParameters,
     results::solve_tem_with_solver,
 };
-
-/// Named phase timed inside a 2D electrostatic worker solve.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum WorkerSpanKind {
-    SolveNetsJob,
-    CapacitanceJob,
-    SolveTemJob,
-    FactoriseDielectric,
-    SolveExcitations,
-    ExtractCapacitance,
-    SolveTemParams,
-    SolveFieldPlots,
-}
-
-impl WorkerSpanKind {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::SolveNetsJob => "es2d::solve_nets",
-            Self::CapacitanceJob => "es2d::capacitance_matrix",
-            Self::SolveTemJob => "es2d::solve_tem",
-            Self::FactoriseDielectric => "es2d::factorise",
-            Self::SolveExcitations => "es2d::solve_excitations",
-            Self::ExtractCapacitance => "es2d::extract_capacitance",
-            Self::SolveTemParams => "es2d::solve_tem_c_c0_l",
-            Self::SolveFieldPlots => "es2d::solve_field_plots",
-        }
-    }
-}
-
-/// One timed phase recorded inside the background worker (native thread or WASM Web Worker),
-/// with nanosecond offsets relative to the start of the job.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub struct WorkerSpan {
-    pub kind: WorkerSpanKind,
-    pub depth: u16,
-    pub start_offset_ns: u64,
-    pub end_offset_ns: u64,
-}
-
-/// Complete timing breakdown of one worker solve.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct SolveProfile {
-    pub total_ns: u64,
-    pub spans: Vec<WorkerSpan>,
-}
-
-struct SpanRecorder {
-    #[cfg(not(target_arch = "wasm32"))]
-    origin: std::time::Instant,
-    #[cfg(target_arch = "wasm32")]
-    origin_ms: f64,
-    spans: Vec<WorkerSpan>,
-}
-
-impl SpanRecorder {
-    fn new() -> Self {
-        Self {
-            #[cfg(not(target_arch = "wasm32"))]
-            origin: std::time::Instant::now(),
-            #[cfg(target_arch = "wasm32")]
-            origin_ms: js_sys::Date::now(),
-            spans: Vec::with_capacity(8),
-        }
-    }
-
-    fn elapsed_ns(&self) -> u64 {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.origin.elapsed().as_nanos().min(u64::MAX as u128) as u64
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            ((js_sys::Date::now() - self.origin_ms).max(0.0) * 1_000_000.0) as u64
-        }
-    }
-
-    /// Runs `f` as a [`scope`] named after `kind`, and times it.
-    #[track_caller]
-    fn record<T>(&mut self, kind: WorkerSpanKind, depth: u16, f: impl FnOnce() -> T) -> T {
-        let _scope = scope::Scope::enter(kind.as_str());
-        let start = self.elapsed_ns();
-        let out = f();
-        let end = self.elapsed_ns();
-        self.spans.push(WorkerSpan {
-            kind,
-            depth,
-            start_offset_ns: start,
-            end_offset_ns: end.max(start),
-        });
-        out
-    }
-
-    fn finish(self) -> SolveProfile {
-        SolveProfile {
-            total_ns: self.elapsed_ns(),
-            spans: self.spans,
-        }
-    }
-}
 
 /// A self-contained, serialisable 2D electrostatic compute job.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -153,142 +54,79 @@ pub enum SolveOutput {
     Tem {
         tem: TemParameters,
         solutions: Vec<Solution2d>,
+        /// How long it took (seconds).
+        solve_s: f64,
     },
-}
-
-/// Output paired with its worker-side timing breakdown.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ProfiledSolveOutput {
-    pub output: SolveOutput,
-    pub profile: SolveProfile,
 }
 
 impl Job for SolveJob {
     const NAME: &'static str = "2D solve";
-    type Output = ProfiledSolveOutput;
+    type Output = SolveOutput;
     type Error = String;
 
-    fn run(self, _: &JobContext) -> Result<ProfiledSolveOutput, JobError<String>> {
-        self.execute_profiled().map_err(JobError::Failed)
+    fn run(self, _: &JobContext) -> Result<SolveOutput, JobError<String>> {
+        self.execute().map_err(JobError::Failed)
     }
 }
 
 impl SolveJob {
     /// Executes the job synchronously on the current thread.
     pub fn execute(self) -> Result<SolveOutput, String> {
-        self.execute_profiled().map(|p| p.output)
-    }
-
-    /// Executes the job synchronously and returns both the output and worker-side timing spans.
-    pub fn execute_profiled(self) -> Result<ProfiledSolveOutput, String> {
         scope::scope!("SolveJob");
-        let mut rec = SpanRecorder::new();
-        let job_start = rec.elapsed_ns();
-        let (job_kind, output) = match self {
+        let started_ns = scope::timing::now_ns();
+        let factorise = |scene| {
+            scope::scope!("es2d::factorise");
+            SceneSolver::new(scene).map_err(|e| e.to_string())
+        };
+        let solve_all = |solver: &SceneSolver, excitations: &[Vec<(NetId, f64)>]| {
+            let solve = |excitation: &Vec<_>| solver.solve_nets(excitation).map_err(|e| e.to_string());
+            excitations.iter().map(solve).collect::<Result<Vec<_>, String>>()
+        };
+        Ok(match self {
             Self::SolveNetsWithFloating { scene, reference, floating, excitations } => {
-                let solver = rec
-                    .record(WorkerSpanKind::FactoriseDielectric, 1, || SceneSolver::new(scene))
-                    .map_err(|e| e.to_string())?;
+                let solver = factorise(scene)?;
+                scope::scope!("es2d::solve_excitations");
                 let solve = |voltages: &Vec<_>| solver.solve_nets_with_floating(reference, voltages, &floating);
-                let solutions = rec
-                    .record(WorkerSpanKind::SolveExcitations, 1, || excitations.iter().map(solve).collect::<Result<_, _>>())
-                    .map_err(|e| e.to_string())?;
-                (WorkerSpanKind::SolveNetsJob, SolveOutput::Solutions(solutions))
+                let solutions = excitations.iter().map(solve).collect::<Result<_, _>>();
+                SolveOutput::Solutions(solutions.map_err(|e| e.to_string())?)
             }
             Self::SolveNets { scene, excitations } => {
-                let solver = rec
-                    .record(WorkerSpanKind::FactoriseDielectric, 1, || {
-                        SceneSolver::new(scene)
-                    })
-                    .map_err(|e| e.to_string())?;
-                let solutions = rec.record(WorkerSpanKind::SolveExcitations, 1, || {
-                    let mut sols = Vec::with_capacity(excitations.len());
-                    for exc in &excitations {
-                        sols.push(solver.solve_nets(exc).map_err(|e| e.to_string())?);
-                    }
-                    Ok::<_, String>(sols)
-                })?;
-                (WorkerSpanKind::SolveNetsJob, SolveOutput::Solutions(solutions))
+                let solver = factorise(scene)?;
+                scope::scope!("es2d::solve_excitations");
+                SolveOutput::Solutions(solve_all(&solver, &excitations)?)
             }
             Self::SolveNetsAndVacuum { scene, excitations } => {
                 let vacuum_scene = scene.with_vacuum_dielectric();
-                let solver_diel = rec
-                    .record(WorkerSpanKind::FactoriseDielectric, 1, || {
-                        SceneSolver::new(scene)
-                    })
-                    .map_err(|e| e.to_string())?;
-                let mut solutions = rec.record(WorkerSpanKind::SolveExcitations, 1, || {
-                    let mut sols = Vec::with_capacity(2 * excitations.len());
-                    for exc in &excitations {
-                        sols.push(solver_diel.solve_nets(exc).map_err(|e| e.to_string())?);
-                    }
-                    Ok::<_, String>(sols)
-                })?;
-                let solver_vac = rec
-                    .record(WorkerSpanKind::FactoriseDielectric, 1, || {
-                        SceneSolver::new_with_symbolic_from(vacuum_scene, &solver_diel)
-                    })
-                    .map_err(|e| e.to_string())?;
-                rec.record(WorkerSpanKind::SolveExcitations, 1, || {
-                    for exc in &excitations {
-                        solutions.push(solver_vac.solve_nets(exc).map_err(|e| e.to_string())?);
-                    }
-                    Ok::<_, String>(())
-                })?;
-                (WorkerSpanKind::SolveNetsJob, SolveOutput::Solutions(solutions))
+                let solver = factorise(scene)?;
+                let mut solutions = {
+                    scope::scope!("es2d::solve_excitations");
+                    solve_all(&solver, &excitations)?
+                };
+                let vacuum_solver = {
+                    scope::scope!("es2d::factorise");
+                    SceneSolver::new_with_symbolic_from(vacuum_scene, &solver).map_err(|e| e.to_string())?
+                };
+                scope::scope!("es2d::solve_excitations");
+                solutions.extend(solve_all(&vacuum_solver, &excitations)?);
+                SolveOutput::Solutions(solutions)
             }
             Self::CapacitanceMatrix { scene, reference } => {
-                let solver = rec
-                    .record(WorkerSpanKind::FactoriseDielectric, 1, || {
-                        SceneSolver::new(scene)
-                    })
-                    .map_err(|e| e.to_string())?;
-                let cap = rec
-                    .record(WorkerSpanKind::ExtractCapacitance, 1, || {
-                        solver.capacitance_matrix(reference)
-                    })
-                    .map_err(|e| e.to_string())?;
-                (WorkerSpanKind::CapacitanceJob, SolveOutput::Capacitance(cap))
+                let solver = factorise(scene)?;
+                scope::scope!("es2d::extract_capacitance");
+                SolveOutput::Capacitance(solver.capacitance_matrix(reference).map_err(|e| e.to_string())?)
             }
-            Self::SolveTem {
-                scene,
-                reference,
-                field_excitations,
-            } => {
-                let (tem, solver) = rec
-                    .record(WorkerSpanKind::SolveTemParams, 1, || {
-                        solve_tem_with_solver(&scene, reference)
-                    })
-                    .map_err(|e| e.to_string())?;
-                let mut solutions = Vec::with_capacity(field_excitations.len());
-                if !field_excitations.is_empty() {
-                    solutions = rec.record(WorkerSpanKind::SolveFieldPlots, 1, || {
-                        let mut sols = Vec::with_capacity(field_excitations.len());
-                        for exc in &field_excitations {
-                            sols.push(solver.solve_nets(exc).map_err(|e| e.to_string())?);
-                        }
-                        Ok::<_, String>(sols)
-                    })?;
-                }
-                (
-                    WorkerSpanKind::SolveTemJob,
-                    SolveOutput::Tem { tem, solutions },
-                )
+            Self::SolveTem { scene, reference, field_excitations } => {
+                let (tem, solver) = {
+                    scope::scope!("es2d::solve_tem_c_c0_l");
+                    solve_tem_with_solver(&scene, reference).map_err(|e| e.to_string())?
+                };
+                let solutions = {
+                    scope::scope!("es2d::solve_field_plots");
+                    solve_all(&solver, &field_excitations)?
+                };
+                let solve_s = 1e-9 * (scope::timing::now_ns() - started_ns) as f64;
+                SolveOutput::Tem { tem, solutions, solve_s }
             }
-        };
-        let job_end = rec.elapsed_ns();
-        rec.spans.insert(
-            0,
-            WorkerSpan {
-                kind: job_kind,
-                depth: 0,
-                start_offset_ns: job_start,
-                end_offset_ns: job_end.max(job_start),
-            },
-        );
-        Ok(ProfiledSolveOutput {
-            output,
-            profile: rec.finish(),
         })
     }
 }

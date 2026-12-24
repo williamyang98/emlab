@@ -9,7 +9,6 @@ pub mod cases;
 
 use electrostatic_2d::{
     ContinuousScene2d, CoordSystem2d, DiscreteScene2d, MeshReport2d, RunningSolve2d, Solution2d, Solve2d,
-    SolveProfile,
 };
 use via_25d::{RunningVia25d, Via25dConfig, Via25dResults};
 use sim_report::Report;
@@ -306,7 +305,6 @@ pub struct Scenario2dRun {
     pub discrete: DiscreteScene2d,
     pub mesh: MeshReport2d,
     pub solutions: Vec<(String, Solution2d)>,
-    pub profiles: Vec<SolveProfile>,
     pub report: Report,
 }
 

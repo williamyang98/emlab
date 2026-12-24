@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use electrostatic_2d::{
-    ContinuousScene2d, DiscreteScene2d, MeshReport2d, Solution2d, SolveProfile, TemResults2d,
+    ContinuousScene2d, DiscreteScene2d, MeshReport2d, Solution2d, TemResults2d,
 };
 use via_design::{
     FeedSolution, PortVoltages, SParamResult, TdrResult, ViaImpedanceResult,
@@ -48,6 +48,4 @@ pub struct Via25dResults {
     pub slices: Vec<SolvedSlice2d>,
     /// Honest model-assumption caveats (e.g. sparse return vias, parallel-plate leakage, 2-layer).
     pub caveats: Vec<String>,
-    /// Worker timing profiles for `SharedProfiler`.
-    pub profiles: Vec<SolveProfile>,
 }

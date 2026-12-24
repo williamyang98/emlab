@@ -10,12 +10,13 @@ use std::{
 };
 
 use crate::{
-    Job, JobContext, JobError, JobHandle, PoolStatus, Priority, WorkerState, WorkerStatus, handle::Completer,
+    Job, JobContext, JobError, JobHandle, JobStats, PoolStatus, Priority, WorkerState, WorkerStatus, handle::Completer,
 };
 
 struct Task {
     id: u64,
     name: &'static str,
+    submitted: Instant,
     /// Whether it crashed.
     run: Box<dyn FnOnce() -> bool + Send>,
 }
@@ -33,6 +34,7 @@ struct Queue {
     workers: Vec<Worker>,
     next_id: u64,
     crashed: u64,
+    jobs: Vec<JobStats>,
     trouble: Option<String>,
     is_closed: bool,
 }
@@ -65,6 +67,17 @@ impl Inner {
         self.queue.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Runs a job on this thread, with the queue free meanwhile.
+    fn run(&self, task: Task) -> MutexGuard<'_, Queue> {
+        let started = Instant::now();
+        let has_crashed = (task.run)();
+        let ran_s = started.elapsed().as_secs_f64();
+        let mut queue = self.lock();
+        queue.crashed += u64::from(has_crashed);
+        JobStats::add(&mut queue.jobs, task.name, (started - task.submitted).as_secs_f64(), ran_s);
+        queue
+    }
+
     fn work(&self, index: usize) {
         IS_WORKER.set(true);
         let mut queue = self.lock();
@@ -75,9 +88,7 @@ impl Inner {
             };
             queue.workers[index].enter(WorkerState::Running(task.name));
             drop(queue);
-            let has_crashed = (task.run)();
-            queue = self.lock();
-            queue.crashed += u64::from(has_crashed);
+            queue = self.run(task);
             queue.workers[index].jobs_done += 1;
             queue.workers[index].enter(WorkerState::Idle);
         }
@@ -119,7 +130,7 @@ impl JobPool {
             drop(queue);
         };
         let (handle, completer) = JobHandle::new(JobContext::default(), cancel);
-        let task = Task { id, name: J::NAME, run: Box::new(move || run(job, completer)) };
+        let task = Task { id, name: J::NAME, submitted: Instant::now(), run: Box::new(move || run(job, completer)) };
         match priority {
             Priority::First => queue.first.push_back(task),
             Priority::Normal => queue.normal.push_back(task),
@@ -133,7 +144,7 @@ impl JobPool {
         drop(queue);
         self.0.has_work.notify_one();
         if let Some(task) = task {
-            (task.run)();
+            drop(self.0.run(task));
         }
         handle
     }
@@ -163,6 +174,7 @@ impl JobPool {
             crashed: queue.crashed,
             replaced: 0,
             trouble: queue.trouble.clone(),
+            jobs: queue.jobs.clone(),
         }
     }
 }
@@ -182,7 +194,11 @@ fn run<J: Job>(job: J, completer: Completer<J>) -> bool {
     if completer.context().check_stop().is_err() {
         return false;
     }
-    let result = catch_unwind(AssertUnwindSafe(|| job.run(completer.context())));
+    // The scope ends before the result is there, so that whoever waits for that finds it in the profiler
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        scope::scope!(J::NAME);
+        job.run(completer.context())
+    }));
     let result = result.unwrap_or_else(|panic| Err(JobError::Crashed(panic_message(&*panic))));
     let has_crashed = matches!(result, Err(JobError::Crashed(_)));
     completer.complete(result);

@@ -15,6 +15,35 @@ pub struct PoolStatus {
     pub replaced: u64,
     /// Why jobs run on the page's own thread, if they do.
     pub trouble: Option<String>,
+    /// What was done since the start, for each kind of job.
+    pub jobs: Vec<JobStats>,
+}
+
+/// All jobs of one kind that ran to their end.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JobStats {
+    /// [`crate::Job::NAME`]
+    pub name: &'static str,
+    pub done: u64,
+    /// How long all of them together waited for a worker (seconds).
+    pub waited_s: f64,
+    /// How long all of them together ran (seconds).
+    pub ran_s: f64,
+    pub longest_s: f64,
+}
+
+impl JobStats {
+    pub(crate) fn add(all: &mut Vec<Self>, name: &'static str, waited_s: f64, ran_s: f64) {
+        let at = all.iter().position(|stats| stats.name == name).unwrap_or_else(|| {
+            all.push(Self { name, done: 0, waited_s: 0.0, ran_s: 0.0, longest_s: 0.0 });
+            all.len() - 1
+        });
+        let stats = &mut all[at];
+        stats.done += 1;
+        stats.waited_s += waited_s;
+        stats.ran_s += ran_s;
+        stats.longest_s = stats.longest_s.max(ran_s);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

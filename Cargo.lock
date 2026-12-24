@@ -4143,6 +4143,9 @@ dependencies = [
 [[package]]
 name = "scope"
 version = "0.1.0"
+dependencies = [
+ "wasm-bindgen",
+]
 
 [[package]]
 name = "scoped-tls"

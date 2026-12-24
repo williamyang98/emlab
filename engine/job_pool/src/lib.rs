@@ -3,6 +3,8 @@
 //! A [`Job`] is plain data that says what to do. [`submit`] returns a [`JobHandle`] at once, which gives the result as
 //! a value whatever happens to the job: see [`JobError`]. It knows nothing of who uses it.
 //!
+//! Each job is a [`scope`] of its [`Job::NAME`], so the profiler shows when it ran, and its steps if they are scopes.
+//!
 //! In the browser, [`register`] every kind of job at the start of the program, in the page and in the workers.
 //!
 //! @design(web_workers)
@@ -12,6 +14,8 @@ mod shared;
 mod status;
 #[cfg(not(target_arch = "wasm32"))]
 mod threads;
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+mod times;
 #[cfg(target_arch = "wasm32")]
 mod web;
 mod wire;
@@ -28,7 +32,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 pub use handle::JobHandle;
 pub use shared::{Shared, SharedData, register_shared};
-pub use status::{PoolStatus, ScopeMemory, WorkerMemory, WorkerState, WorkerStatus};
+pub use status::{JobStats, PoolStatus, ScopeMemory, WorkerMemory, WorkerState, WorkerStatus};
 #[cfg(not(target_arch = "wasm32"))]
 pub use threads::JobPool;
 #[cfg(target_arch = "wasm32")]

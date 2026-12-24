@@ -553,7 +553,7 @@ pub async fn run_scenario_until_decayed<S: Scenario + ?Sized>(
     let mut quiet_streak = 0usize;
     let mut converged = false;
 
-    let _scope = gpu_common::profiler::CpuScope::new("run_scenario_until_decayed");
+    let _scope = gpu_common::profiler::CpuScope::enter("run_scenario_until_decayed");
     // Double-buffer the decay check: enqueue the next chunk onto the GPU BEFORE awaiting the
     // previous chunk's energy readback, so the GPU never sits idle waiting on CPU sync stalls.
     let mut pending = if steps_run < max_steps {
@@ -583,7 +583,7 @@ pub async fn run_scenario_until_decayed<S: Scenario + ?Sized>(
             None
         };
 
-        let _check = gpu_common::profiler::CpuScope::new("energy decay check");
+        let _check = gpu_common::profiler::CpuScope::enter("energy decay check");
         if let Ok(Some(batch)) = ticket.await
             && let Some(sample) = batch.last()
         {

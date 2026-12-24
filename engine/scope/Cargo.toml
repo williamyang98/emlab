@@ -4,4 +4,5 @@ version = "0.1.0"
 edition = "2024"
 description = "Named, nested scopes with source locations, which timing and memory tracking attribute work to"
 
-[dependencies]
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { workspace = true }

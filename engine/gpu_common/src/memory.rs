@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn a_tag_gives_back_the_label_and_the_site() {
-        scope::scope!("tagging");
+        let _scope = scope::Scope::enter_untimed("tagging");
         let line = line!() + 1;
         let name = tagged(Some("ntff [x]"));
         let (label, site) = untagged(&name);

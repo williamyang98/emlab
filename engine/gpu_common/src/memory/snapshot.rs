@@ -170,7 +170,7 @@ impl MemorySnapshot {
     /// Reads everything. Takes well under a millisecond for hundreds of scopes and allocations, so
     /// a few times a second is fine, but not every frame.
     pub fn take() -> Self {
-        scope::scope!("MemorySnapshot::take");
+        let _scope = scope::Scope::enter_untimed("MemorySnapshot::take");
         let cpu_peak_bytes = mem_track::peak_bytes();
         let cpu = mem_track::snapshot();
         let cpu_bytes = cpu.iter().map(|u| u.live_bytes).sum();

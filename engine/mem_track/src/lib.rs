@@ -288,7 +288,7 @@ pub struct ScopeUsage {
 /// [`TrackingAllocator`] is not the global allocator. What this allocates itself counts for a scope
 /// of its own, not for the caller's.
 pub fn snapshot() -> Vec<ScopeUsage> {
-    scope::scope!("mem_track::snapshot");
+    let _scope = scope::Scope::enter_untimed("mem_track::snapshot");
     (0..scope::count())
         .filter_map(|i| {
             let sum = |count: fn(&Counter) -> &AtomicU64| -> u64 {

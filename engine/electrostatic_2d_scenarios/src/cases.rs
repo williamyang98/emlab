@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 
 use electrostatic_2d::{
     Aabb2d, ContinuousScene2d, CoordSystem2d, EPSILON_0, Material2d, Mesher2d, OuterBoundary,
-    ProfiledSolveOutput, Shape2d, Solve2d, SolveJob, SolveOutput, TemResults2d,
+    Shape2d, Solve2d, SolveJob, SolveOutput, TemResults2d,
 };
 use rf_math::ETA_0_SI;
 use sim_report::{InfoRow, MetricCheck, PlotData, PlotSeries, Report};
@@ -131,7 +131,7 @@ fn build_parallel_plate(id: Scenario2dId) -> Result<BuiltScenario2d, String> {
         excitations: vec![vec![(sig, 1.0)]],
     };
     let solve = Solve2d::new(vec![job], move |outputs| {
-        let Ok([ProfiledSolveOutput { output: SolveOutput::Solutions(mut sols), profile }]) =
+        let Ok([SolveOutput::Solutions(mut sols)]) =
             <[_; 1]>::try_from(outputs)
         else {
             return Err("unexpected solver output".to_owned());
@@ -152,7 +152,6 @@ fn build_parallel_plate(id: Scenario2dId) -> Result<BuiltScenario2d, String> {
             discrete: solve_discrete,
             mesh: solve_mesh,
             solutions: vec![("Signal (+1 V)".to_owned(), sol)],
-            profiles: vec![profile],
             report,
         })
     });
@@ -217,7 +216,6 @@ fn build_coax_cartesian(id: Scenario2dId, resolution_m: f64) -> Result<BuiltScen
                 discrete: res.discrete,
                 mesh: res.mesh,
                 solutions: res.solutions,
-                profiles: vec![res.profile],
                 report,
             })
         });
@@ -261,7 +259,7 @@ fn build_coax_cylindrical(id: Scenario2dId) -> Result<BuiltScenario2d, String> {
         excitations: vec![vec![(sig, 1.0)]],
     };
     let solve = Solve2d::new(vec![job], move |outputs| {
-        let Ok([ProfiledSolveOutput { output: SolveOutput::Solutions(mut sols), profile }]) =
+        let Ok([SolveOutput::Solutions(mut sols)]) =
             <[_; 1]>::try_from(outputs)
         else {
             return Err("unexpected solver output".to_owned());
@@ -280,7 +278,6 @@ fn build_coax_cylindrical(id: Scenario2dId) -> Result<BuiltScenario2d, String> {
             discrete: solve_discrete,
             mesh: solve_mesh,
             solutions: vec![("Inner (+1 V)".to_owned(), sol)],
-            profiles: vec![profile],
             report,
         })
     });
@@ -362,7 +359,6 @@ fn build_line_preset(id: Scenario2dId, preset: LinePreset) -> Result<BuiltScenar
             discrete: res.discrete,
             mesh: res.mesh,
             solutions: res.solutions,
-            profiles: vec![res.profile],
             report,
         })
     });
@@ -437,7 +433,6 @@ fn build_via_top_core(id: Scenario2dId, config: Via25dConfig) -> Result<BuiltSce
             discrete: res.discrete,
             mesh: res.mesh,
             solutions: res.solutions,
-            profiles: vec![res.profile],
             report,
         })
     });
@@ -500,7 +495,6 @@ fn build_via_top_antipad(id: Scenario2dId, config: Via25dConfig) -> Result<Built
             discrete: res.discrete,
             mesh: res.mesh,
             solutions: res.solutions,
-            profiles: vec![res.profile],
             report,
         })
     });
@@ -528,13 +522,9 @@ fn build_via_side(id: Scenario2dId, config: Via25dConfig) -> Result<BuiltScenari
     let (scene_c, discrete_c, mesh_c) = (scene.clone(), discrete.clone(), mesh.clone());
 
     let solve = Solve2d::new(vec![job], move |outputs| {
-        let (mut solutions, mut profiles) = (Vec::new(), Vec::new());
-        for ProfiledSolveOutput { output, profile } in outputs {
-            if let SolveOutput::Solutions(solved) = output {
-                solutions.extend(solved);
-            }
-            profiles.push(profile);
-        }
+        let Ok([SolveOutput::Solutions(solutions)]) = <[_; 1]>::try_from(outputs) else {
+            return Err("unexpected solver output".to_owned());
+        };
         let [dielectric, vacuum] = <[_; 2]>::try_from(solutions)
             .map_err(|_| "expected dielectric and vacuum solutions".to_owned())?;
         let nodes = || discrete_c.net_nodes(via).iter().copied();
@@ -570,7 +560,6 @@ fn build_via_side(id: Scenario2dId, config: Via25dConfig) -> Result<BuiltScenari
             discrete: discrete_c,
             mesh: mesh_c,
             solutions: vec![("Via (+1 V)".to_owned(), dielectric)],
-            profiles,
             report,
         })
     });
@@ -770,7 +759,6 @@ fn build_via_25d(id: Scenario2dId, preset: ViaPreset) -> Result<BuiltScenario2d,
             discrete: vis_discrete,
             mesh: vis_mesh,
             solutions: vis_solutions,
-            profiles: res.profiles,
             report,
         })
     };
@@ -841,7 +829,7 @@ fn build_coupled_bus_8(id: Scenario2dId) -> Result<BuiltScenario2d, String> {
         field_excitations: vec![alternating],
     };
     let solve = Solve2d::new(vec![job], move |outputs| {
-        let Ok([ProfiledSolveOutput { output: SolveOutput::Tem { tem, solutions }, profile }]) =
+        let Ok([SolveOutput::Tem { tem, solutions, .. }]) =
             <[_; 1]>::try_from(outputs)
         else {
             return Err("unexpected solver output".to_owned());
@@ -909,7 +897,6 @@ fn build_coupled_bus_8(id: Scenario2dId) -> Result<BuiltScenario2d, String> {
             discrete: solve_discrete,
             mesh: solve_mesh,
             solutions: named,
-            profiles: vec![profile],
             report,
         })
     });

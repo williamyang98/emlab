@@ -5,7 +5,7 @@
 use std::f64::consts::PI;
 
 use electrostatic_2d::{
-    EPSILON_0, ProfiledSolveOutput, Solve2d, SolveJob, SolveOutput, SolveProfile, TemResults2d,
+    EPSILON_0, Solve2d, SolveJob, SolveOutput, TemResults2d,
 };
 use job_pool::{Job, JobContext, JobError, JobHandle, Priority, submit_with};
 use serde::{Deserialize, Serialize};
@@ -98,7 +98,6 @@ pub(crate) struct SolvedSide {
     capacitance_f: f64,
     /// What each copper row adds to that of the plain barrel.
     excess_caps: Vec<(usize, f64)>,
-    profile: SolveProfile,
 }
 
 /// Meshes and solves one cut of a via.
@@ -145,8 +144,7 @@ impl Via25dConfig {
         let (scene, discrete, mesh, geometry) = mesh_side(self, initial_return_cyl_r(&self.via))?;
         let barrel = scene.net_by_name("via").ok_or("the side cut has no net 'via'")?;
         let job = SolveJob::SolveNets { scene: discrete.clone(), excitations: vec![vec![(barrel, 1.0)]] };
-        let ProfiledSolveOutput { output: SolveOutput::Solutions(mut solutions), profile } = job.execute_profiled()?
-        else {
+        let SolveOutput::Solutions(mut solutions) = job.execute()? else {
             return Err("the side cut gave something other than fields".to_owned());
         };
         let field = solutions.pop().ok_or("the side cut gave no field")?;
@@ -161,7 +159,6 @@ impl Via25dConfig {
                 solutions: vec![("Via (+1 V)".to_owned(), field)],
             },
             geometry,
-            profile,
         })
     }
 
@@ -199,10 +196,8 @@ impl Via25dConfig {
             mesh: tem.mesh.clone(),
             solutions: tem.solutions.clone(),
         };
-        let mut profiles = vec![core.profile.clone(), side.profile];
         let mut slices = vec![side.slice, from_above("Via Core Top (X–Y)", &core)];
         if let Some(antipad) = &antipad {
-            profiles.push(antipad.profile.clone());
             slices.push(from_above("Plane Antipad Top (X–Y)", antipad));
         }
         Ok(Via25dResults {
@@ -219,7 +214,6 @@ impl Via25dConfig {
             total_side_capacitance_f: side.capacitance_f,
             slices,
             caveats: build_caveats(via),
-            profiles,
         })
     }
 

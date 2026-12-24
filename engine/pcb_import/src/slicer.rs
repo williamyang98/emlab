@@ -588,7 +588,7 @@ pub(crate) fn prepare_impedance(
     let job = SolveJob::SolveTem { scene: discrete, reference: layout.gnd_net, field_excitations: Vec::new() };
     let (floating, is_pair) = (layout.floating_ids(), layout.net_n.is_some());
     Ok(Solve2d::new(vec![job], move |outputs| {
-        let Some(SolveOutput::Tem { tem, .. }) = outputs.into_iter().next().map(|job| job.output) else {
+        let Some(SolveOutput::Tem { tem, .. }) = outputs.into_iter().next() else {
             return Err("the solver returned something other than TEM parameters".to_owned());
         };
         let modes = tem.with_floating(&floating).modes();
@@ -696,7 +696,7 @@ pub fn prepare_slice_for_inspector(
         excitations,
     };
     Ok(Solve2d::new(vec![job], move |outputs| {
-        let Some(SolveOutput::Solutions(solutions)) = outputs.into_iter().next().map(|job| job.output) else {
+        let Some(SolveOutput::Solutions(solutions)) = outputs.into_iter().next() else {
             return Err("the solver returned something other than fields".to_owned());
         };
         let solutions = names.into_iter().map(str::to_owned).zip(solutions).collect();

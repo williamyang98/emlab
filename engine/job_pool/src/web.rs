@@ -9,13 +9,15 @@ use std::{
     sync::Arc,
 };
 
+use scope::timing::{self, now_ns};
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast as _, JsValue, closure::Closure, prelude::wasm_bindgen};
 use web_sys::{ErrorEvent, MessageEvent, Url, Worker, WorkerOptions, WorkerType, console};
 
 use crate::{
-    Job, JobContext, JobError, JobHandle, PoolStatus, Priority, WorkerMemory, WorkerState, WorkerStatus,
+    Job, JobContext, JobError, JobHandle, JobStats, PoolStatus, Priority, WorkerMemory, WorkerState, WorkerStatus,
     shared::{self, AnyShared},
+    times::JobTimes,
     wire,
 };
 
@@ -41,6 +43,7 @@ struct Task {
     name: &'static str,
     bytes: Vec<u8>,
     shared: Vec<Arc<dyn AnyShared>>,
+    submitted_ns: u64,
     finish: Finish,
 }
 
@@ -48,11 +51,15 @@ struct Running {
     id: u64,
     name: &'static str,
     finish: Finish,
+    submitted_ns: u64,
+    sent_ns: u64,
     stopped_ms: Option<f64>,
 }
 
 struct PoolWorker {
     id: u64,
+    /// The lowest number that no other worker has, from 1. The profiler has a lane for each.
+    lane: usize,
     worker: Worker,
     is_ready: bool,
     running: Option<Running>,
@@ -75,6 +82,7 @@ struct Pool {
     failed_starts: u32,
     crashed: u64,
     replaced: u64,
+    jobs: Vec<JobStats>,
     trouble: Option<String>,
     /// Something is about to run on the page's thread.
     runs_here: bool,
@@ -91,6 +99,7 @@ thread_local! {
         failed_starts: 0,
         crashed: 0,
         replaced: 0,
+        jobs: Vec::new(),
         trouble: None,
         runs_here: false,
     });
@@ -106,6 +115,12 @@ fn max_workers() -> usize {
 
 fn now_ms() -> f64 {
     web_sys::window().and_then(|window| window.performance()).map_or(0.0, |performance| performance.now())
+}
+
+/// When `now_ns` was 0 here, on a clock that is the same for the page and all workers (milliseconds).
+fn origin_ms() -> f64 {
+    let performance = Reflect::get(&js_sys::global(), &"performance".into());
+    performance.map_or(0.0, |performance| performance.unchecked_into::<web_sys::Performance>().time_origin())
 }
 
 /// Calls `f` on the page's thread, after it had time to draw.
@@ -130,7 +145,7 @@ pub(crate) fn submit<J: Job>(priority: Priority, job: J) -> JobHandle<J> {
     match wire::encode(&job) {
         Ok(encoded) => {
             let finish = Box::new(move |bytes| completer.complete(wire::decode_result::<J>(bytes)));
-            let task = Task { id, name: J::NAME, bytes: encoded.bytes, shared: encoded.shared, finish };
+            let task = Task { id, name: J::NAME, bytes: encoded.bytes, shared: encoded.shared, submitted_ns: now_ns(), finish };
             POOL.with_borrow_mut(|pool| match priority {
                 Priority::First => pool.first.push_back(task),
                 Priority::Normal => pool.normal.push_back(task),
@@ -206,9 +221,17 @@ fn run_here() {
         pool.next()
     });
     if let Some(task) = task {
-        (task.finish)(wire::run_named(task.name, &task.bytes));
+        let started_ns = now_ns();
+        let result = wire::run_named(task.name, &task.bytes);
+        let (waited_s, ran_s) = (seconds(task.submitted_ns, started_ns), seconds(started_ns, now_ns()));
+        POOL.with_borrow_mut(|pool| JobStats::add(&mut pool.jobs, task.name, waited_s, ran_s));
+        (task.finish)(result);
     }
     dispatch();
+}
+
+fn seconds(from_ns: u64, to_ns: u64) -> f64 {
+    1e-9 * to_ns.saturating_sub(from_ns) as f64
 }
 
 /// Ends workers that nobody needs, or whose job was stopped and still runs.
@@ -270,14 +293,20 @@ fn lost(id: u64, why: String) {
     dispatch();
 }
 
-fn done(id: u64, bytes: Vec<u8>, memory: &[u8]) {
+fn done(id: u64, bytes: Vec<u8>, memory: &[u8], times: &[u8]) {
+    let received_ns = now_ns();
     let running = POOL.with_borrow_mut(|pool| {
         let worker = pool.workers.iter_mut().find(|worker| worker.id == id)?;
         worker.memory = wire::decode(memory).ok().or(worker.memory.take());
         worker.jobs_done += 1;
         worker.since_ms = now_ms();
         after(IDLE_MS, tidy);
-        worker.running.take()
+        let running = worker.running.take()?;
+        let times: JobTimes = wire::decode(times).unwrap_or_default();
+        times.record(&format!("job_pool_{}", worker.lane), origin_ms(), [running.sent_ns, received_ns]);
+        let waited_s = seconds(running.submitted_ns, running.sent_ns);
+        JobStats::add(&mut pool.jobs, running.name, waited_s, times.ran_s());
+        Some(running)
     });
     // The next job first: reading a result can take a while
     dispatch();
@@ -304,10 +333,19 @@ fn post_bytes(worker: &Worker, kind: &str, fields: &[(&str, JsValue)], bytes: &[
 
 impl PoolWorker {
     fn start(&mut self, task: Task) -> Result<(), String> {
+        let sent_ns = now_ns();
         let sent = self.share(&task.shared).and_then(|()| {
-            post_bytes(&self.worker, "job", &[("name", task.name.into())], &task.bytes)
+            let fields = [("name", task.name.into()), ("isRecording", timing::is_enabled().into())];
+            post_bytes(&self.worker, "job", &fields, &task.bytes)
         });
-        self.running = Some(Running { id: task.id, name: task.name, finish: task.finish, stopped_ms: None });
+        self.running = Some(Running {
+            id: task.id,
+            name: task.name,
+            finish: task.finish,
+            submitted_ns: task.submitted_ns,
+            sent_ns,
+            stopped_ms: None,
+        });
         self.since_ms = now_ms();
         sent
     }
@@ -336,10 +374,13 @@ impl Pool {
     fn start_worker(&mut self) {
         self.next_worker += 1;
         let id = self.next_worker;
+        let is_free = |lane: &usize| self.workers.iter().all(|worker| worker.lane != *lane);
+        let lane = (1..).find(is_free).unwrap_or(1);
         match new_worker(id) {
             Ok((worker, callbacks)) => {
                 self.workers.push(PoolWorker {
                     id,
+                    lane,
                     worker,
                     is_ready: false,
                     running: None,
@@ -418,7 +459,7 @@ fn receive(id: u64, data: &JsValue) {
             });
             dispatch();
         }
-        Some("result") => done(id, bytes("bytes"), &bytes("memory")),
+        Some("result") => done(id, bytes("bytes"), &bytes("memory"), &bytes("times")),
         Some("lost") => lost(id, field("message").as_string().unwrap_or_default()),
         _ => lost(id, "it sent something that can't be read".to_owned()),
     }
@@ -445,6 +486,7 @@ pub(crate) fn status() -> PoolStatus {
             crashed: pool.crashed,
             replaced: pool.replaced,
             trouble: pool.trouble.clone(),
+            jobs: pool.jobs.clone(),
         }
     })
 }
@@ -453,6 +495,7 @@ pub(crate) fn status() -> PoolStatus {
 
 thread_local! {
     static KEPT: RefCell<std::collections::BTreeMap<u64, Arc<dyn AnyShared>>> = RefCell::default();
+    static TIMES: RefCell<JobTimes> = RefCell::default();
 }
 
 /// Call this in the program's `main` when there is no window, after registering all jobs. The program does nothing
@@ -470,9 +513,17 @@ pub fn start_worker() {
 
 /// Runs a job. An error is a mistake of the program, and ends the worker.
 #[wasm_bindgen]
-pub fn job_pool_run(name: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
+pub fn job_pool_run(name: &str, bytes: &[u8], is_recording: bool) -> Result<Vec<u8>, String> {
     mem_track::reset_peaks();
-    wire::run_named(name, bytes)
+    let (result, times) = JobTimes::of(origin_ms(), is_recording, || wire::run_named(name, bytes));
+    TIMES.set(times);
+    result
+}
+
+/// When the last job ran, as a [`JobTimes`].
+#[wasm_bindgen]
+pub fn job_pool_times() -> Result<Vec<u8>, String> {
+    Ok(wire::encode(&TIMES.take())?.bytes)
 }
 
 /// The memory of this worker, as a [`WorkerMemory`].

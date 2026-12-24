@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 
 use electrostatic_2d_scenarios::{RunningScenario, Scenario2dCategory, Scenario2dId, Scenario2dRun};
 use electrostatic_2d_ui::{
-    Page2d, ProfileSession, Workbench2dData, Workbench2dUi, profile_session, record_worker_profile,
+    Page2d, ProfileSession, Workbench2dData, Workbench2dUi, profile_session,
 };
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
@@ -230,9 +230,6 @@ impl Page2d for Tests2dDriver {
             self.in_flight = None;
             match res {
                 Ok(run) => {
-                    for profile in &run.profiles {
-                        record_worker_profile(profile);
-                    }
                     self.outcomes.insert(id, ScenarioOutcome::Done(Box::new(run)));
                 }
                 Err(err) => {

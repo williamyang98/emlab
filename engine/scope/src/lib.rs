@@ -1,7 +1,8 @@
 //! Named, nested scopes: what a thread is working on right now, and where in the source that began.
 //!
 //! [`Scope::enter`] opens a scope until its guard drops, and [`current`] says which one is open.
-//! Trackers (CPU memory, GPU memory, timing) read it to say who caused what they measured.
+//! Trackers (CPU memory, GPU memory) read it to say who caused what they measured. [`timing`] records when each scope
+//! began and ended.
 //!
 //! A [`ScopeId`] stands for a whole path, such as `via build > Simulation::new`, so the same scope
 //! reached from two callers has two ids. [`info`] and [`path`] describe an id.
@@ -11,6 +12,8 @@
 //!
 //! The current scope belongs to the thread. Held across an `.await`, a scope also covers whatever
 //! else the executor runs on that thread meanwhile.
+
+pub mod timing;
 
 use std::{
     cell::{Cell, RefCell},
@@ -133,10 +136,19 @@ struct CacheKey {
     location: usize,
 }
 
+struct OpenScope {
+    /// Its guard holds the same.
+    ticket: u64,
+    id: ScopeId,
+    name: &'static str,
+    /// If it is timed.
+    start_ns: Option<u64>,
+}
+
 struct ThreadScopes {
     ids: HashMap<CacheKey, ScopeId>,
-    /// The open scopes, innermost last, each with the ticket its guard holds.
-    open: Vec<(u64, ScopeId)>,
+    /// Innermost last.
+    open: Vec<OpenScope>,
     /// Unique for the process, so a guard dropped on another thread closes nothing there.
     next_ticket: u64,
 }
@@ -175,9 +187,20 @@ pub struct Scope {
 }
 
 impl Scope {
-    /// Opens `name` inside the current scope, located at the caller.
+    /// Opens `name` inside the current scope, located at the caller. Timed while [`timing`] is on.
     #[track_caller]
     pub fn enter(name: &'static str) -> Self {
+        Self::open(name, timing::is_enabled())
+    }
+
+    /// Like [`Self::enter`], but never timed: for memory only, such as that of the profiler itself.
+    #[track_caller]
+    pub fn enter_untimed(name: &'static str) -> Self {
+        Self::open(name, false)
+    }
+
+    #[track_caller]
+    fn open(name: &'static str, is_timed: bool) -> Self {
         let location = Location::caller();
         let parent = current();
         // `try_with`: a scope can open while the thread's locals are being torn down.
@@ -194,7 +217,7 @@ impl Scope {
                 .or_insert_with(|| intern((parent, name, location)));
             let ticket = thread.next_ticket;
             thread.next_ticket += 1;
-            thread.open.push((ticket, id));
+            thread.open.push(OpenScope { ticket, id, name, start_ns: is_timed.then(timing::now_ns) });
             CURRENT.set(id);
             ticket
         });
@@ -209,13 +232,19 @@ impl Drop for Scope {
         let Some(ticket) = self.ticket else {
             return;
         };
-        let _ = THREAD.try_with(|thread| {
+        let timed = THREAD.try_with(|thread| {
             let open = &mut thread.borrow_mut().open;
-            if let Some(i) = open.iter().rposition(|&(t, _)| t == ticket) {
-                open.remove(i);
-            }
-            CURRENT.set(open.last().map_or(ScopeId::ROOT, |&(_, id)| id));
+            let at = open.iter().rposition(|scope| scope.ticket == ticket);
+            let closed = at.map(|at| (open.remove(at), at));
+            CURRENT.set(open.last().map_or(ScopeId::ROOT, |scope| scope.id));
+            let (closed, at) = closed?;
+            let depth = open[..at].iter().filter(|scope| scope.start_ns.is_some()).count();
+            Some((closed.name, depth as u16, closed.start_ns?))
         });
+        // After the borrow, as this opens a scope of its own now and then
+        if let Ok(Some((name, depth, start_ns))) = timed {
+            timing::record(name, depth, start_ns);
+        }
     }
 }
 

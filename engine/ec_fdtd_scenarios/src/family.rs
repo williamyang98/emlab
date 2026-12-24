@@ -528,7 +528,7 @@ pub struct FamilyScenario<F: ScenarioFamily> {
 impl<F: ScenarioFamily> FamilyScenario<F> {
     pub fn build(spec: F::Spec, stream: GpuStream) -> Result<(Simulation, Self), String> {
         let (sim, run) = {
-            let _scope = CpuScope::new("scenario build");
+            let _scope = CpuScope::enter("scenario build");
             F::build(&spec, stream)?
         };
         Ok((sim, Self::from_run(spec, run)))
@@ -640,7 +640,7 @@ impl<F: ScenarioFamily> Scenario for FamilyScenario<F> {
     }
 
     fn evaluate(&self, current_step: usize, dt: f64) -> Report {
-        let _scope = CpuScope::new("scenario evaluate");
+        let _scope = CpuScope::enter("scenario evaluate");
         let cx = self.cx(current_step, dt);
         let info = F::info(cx);
         let expectations = F::expectations(&self.spec);

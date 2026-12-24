@@ -1,6 +1,7 @@
 //! CPU scopes and GPU pass timestamps on one timeline.
 //!
-//! - **CPU scopes**: [`crate::profile_scope!`] records a named span on the calling thread.
+//! - **CPU scopes**: [`crate::profile_scope!`] records a named span on the calling thread. `scope::scope!` does the
+//!   same in crates without this one, and the [`job_pool`] opens one for each job.
 //! - **GPU passes**: [`begin_compute_pass`], called on the encoder a
 //!   [`crate::GpuStream::with_encoder`] closure receives, times the pass with timestamp queries.
 //!   This needs `wgpu::Features::TIMESTAMP_QUERY`, which [`crate::GpuContext::new`] requests when
@@ -23,7 +24,6 @@
 //! the background poller does on native and the browser does on `wasm32`; with
 //! [`crate::PollMode::Manual`] the host's `poll_once` calls drive it.
 
-mod clock;
 mod cpu;
 mod export;
 mod gpu;
@@ -38,9 +38,9 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 
-pub use clock::now_ns;
+pub use scope::timing::now_ns;
 pub(crate) use cpu::record_wait;
-pub use cpu::{CpuLaneInfo, CpuScope, CpuScopeRecord, WaitRecord, record_external_spans};
+pub use cpu::{CpuLaneInfo, CpuScope, CpuScopeRecord, WaitRecord};
 pub use export::{chrome_trace, write_chrome_trace};
 pub(crate) use gpu::{ActiveStreamGuard, DeviceProfiler, StreamTimings};
 pub(crate) use gpu::live_devices;
@@ -60,20 +60,17 @@ pub use utilisation::{
 pub const OPTIONAL_FEATURES: wgpu::Features =
     wgpu::Features::TIMESTAMP_QUERY.union(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
 
-/// Whether recording happens right now: what [`set_enabled`] asked for, gated by sessions when
-/// [`set_sessions_only`] is on.
-static ENABLED: AtomicBool = AtomicBool::new(false);
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 static SESSIONS_ONLY: AtomicBool = AtomicBool::new(false);
 static OPEN_SESSIONS: AtomicUsize = AtomicUsize::new(0);
-/// Serialises updates of [`ENABLED`] from the three values above.
+/// Serialises updates of [`is_enabled`] from the three values above.
 static GATE: Mutex<()> = Mutex::new(());
 
 fn refresh_enabled() {
     let _gate = GATE.lock().unwrap_or_else(|e| e.into_inner());
     let on = REQUESTED.load(Ordering::Relaxed)
         && (!SESSIONS_ONLY.load(Ordering::Relaxed) || OPEN_SESSIONS.load(Ordering::Relaxed) > 0);
-    ENABLED.store(on, Ordering::Relaxed);
+    scope::timing::set_enabled(on);
 }
 
 /// Turns recording on or off for the whole process.
@@ -87,9 +84,10 @@ pub fn is_requested() -> bool {
     REQUESTED.load(Ordering::Relaxed)
 }
 
-/// Whether anything is being recorded right now.
+/// Whether anything is being recorded right now: what [`set_enabled`] asked for, gated by sessions when
+/// [`set_sessions_only`] is on.
 pub fn is_enabled() -> bool {
-    ENABLED.load(Ordering::Relaxed)
+    scope::timing::is_enabled()
 }
 
 /// With `true`, recording (once [`set_enabled`]) happens only while a [`ProfileSession`] is
@@ -242,7 +240,7 @@ pub fn collect() -> ProfileBatch {
 }
 
 fn collect_from(devices: &[Arc<DeviceProfiler>]) -> ProfileBatch {
-    let _scope = CpuScope::new("profiler::collect");
+    let _scope = CpuScope::enter("profiler::collect");
     let mut batch = ProfileBatch::default();
     for profiler in devices {
         profiler.collect_into(&mut batch);
@@ -253,10 +251,10 @@ fn collect_from(devices: &[Arc<DeviceProfiler>]) -> ProfileBatch {
 }
 
 /// Records a CPU scope named `$name` (a `&'static str`) from here to the end of the enclosing
-/// block, while profiling is on. Opens a `scope::Scope` of that name either way.
+/// block, while profiling is on. It opens a `scope::Scope`, so memory is always attributed to it.
 #[macro_export]
 macro_rules! profile_scope {
     ($name:expr) => {
-        let _gpu_common_profile_scope = $crate::profiler::CpuScope::new($name);
+        let _gpu_common_profile_scope = $crate::profiler::CpuScope::enter($name);
     };
 }

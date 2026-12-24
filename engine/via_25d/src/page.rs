@@ -10,7 +10,7 @@
 use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints};
 use electrostatic_2d_ui::{
     CpuScope, Mesher2dFields, ProfileSession, Viewport2d, Workbench2dData, mesher_2d_panel,
-    profile_session, record_worker_profile, sub_tab_bar,
+    profile_session, sub_tab_bar,
 };
 use search_ui::{SearchAction, SearchPanel, SearchView};
 use via_design::{
@@ -163,7 +163,7 @@ impl Via25dPage {
     }
 
     fn spawn_solve(&mut self, cfg: &Via25dConfig, ctx: &egui::Context) -> bool {
-        let _scope = CpuScope::new("via_25d::start");
+        let _scope = CpuScope::enter("via_25d::start");
         let repaint = ctx.clone();
         match cfg.start(move || repaint.request_repaint()) {
             Ok(running) => {
@@ -261,9 +261,6 @@ impl Via25dPage {
         self.runner = None;
         match outcome {
             Ok(res) => {
-                for p in &res.profiles {
-                    record_worker_profile(p);
-                }
                 self.last_error = None;
                 if self.search.is_running() {
                     self.results = Some(res.clone());

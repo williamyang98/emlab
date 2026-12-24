@@ -15,7 +15,7 @@ use electrostatic_2d::{RunningSolve2d, TemResults2d};
 use electrostatic_2d_ui::{
     CpuScope, Mesher2dFields, Page2d, PresetPicker, ProfileSession, Workbench2dData, Workbench2dUi,
     mesher_2d_panel, param_dielectric_er_row, param_length_row, profile_session,
-    record_worker_profile, with_dirty_outline,
+    with_dirty_outline,
 };
 use pcb_stackup::{
     CopperUnit, LengthUnit, StackupLayerKind,
@@ -159,7 +159,7 @@ impl TransmissionLine2dDriver {
     }
 
     fn spawn_solve(&mut self, cfg: &TransmissionLine2dConfig, ctx: &egui::Context) -> bool {
-        let _mesh_scope = CpuScope::new("build_and_mesh_2d");
+        let _mesh_scope = CpuScope::enter("build_and_mesh_2d");
         let repaint_ctx = ctx.clone();
         match cfg.prepare() {
             Ok(solve) => {
@@ -198,7 +198,7 @@ impl TransmissionLine2dDriver {
         let title = self.search.title(&self.draft_config);
         self.profile_session = Some(profile_session(format!("2D TLine Search: {title}")));
         let first = {
-            let _estimate_scope = CpuScope::new("analytical_warm_start");
+            let _estimate_scope = CpuScope::enter("analytical_warm_start");
             self.search.start(&self.draft_config)
         };
         match first {
@@ -1134,7 +1134,7 @@ impl TransmissionLine2dDriver {
         }
 
         if let Some(res) = res {
-            row("Worker Time", Some(format!("{:.2} ms", res.profile.total_ns as f64 * 1e-6)));
+            row("Solver Time", Some(format!("{:.2} ms", 1e3 * res.solve_s)));
         }
         rows
     }
@@ -1241,7 +1241,6 @@ impl Page2d for TransmissionLine2dDriver {
             self.runner = None;
             match outcome {
                 Ok(res) => {
-                    record_worker_profile(&res.profile);
                     self.last_error = None;
                     if self.search.is_running() {
                         self.handle_search_result(res, ctx);

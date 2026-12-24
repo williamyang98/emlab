@@ -6,7 +6,8 @@
 
 interface Program {
   default: (options?: { module_or_path?: string }) => Promise<unknown>;
-  job_pool_run: (name: string, bytes: Uint8Array) => Uint8Array;
+  job_pool_run: (name: string, bytes: Uint8Array, isRecording: boolean) => Uint8Array;
+  job_pool_times: () => Uint8Array;
   job_pool_memory: () => Uint8Array;
   job_pool_share: (id: number, kind: string, bytes: Uint8Array) => void;
   job_pool_forget: (id: number) => void;
@@ -16,11 +17,11 @@ type PageMessage =
   | { type: "init"; moduleUrl: string; wasmUrl?: string }
   | { type: "share"; id: number; kind: string; bytes: ArrayBuffer }
   | { type: "forget"; id: number }
-  | { type: "job"; name: string; bytes: ArrayBuffer };
+  | { type: "job"; name: string; isRecording: boolean; bytes: ArrayBuffer };
 
 type WorkerMessage =
   | { type: "ready" }
-  | { type: "result"; bytes: ArrayBuffer; memory: ArrayBuffer }
+  | { type: "result"; bytes: ArrayBuffer; memory: ArrayBuffer; times: ArrayBuffer }
   | { type: "lost"; message: string };
 
 const scope = self as unknown as DedicatedWorkerGlobalScope & { jobPoolPanic?: string };
@@ -49,9 +50,11 @@ async function handle(message: PageMessage): Promise<void> {
       program.job_pool_forget(message.id);
       break;
     case "job": {
-      const bytes = program.job_pool_run(message.name, new Uint8Array(message.bytes)).buffer as ArrayBuffer;
+      const job = new Uint8Array(message.bytes);
+      const bytes = program.job_pool_run(message.name, job, message.isRecording).buffer as ArrayBuffer;
       const memory = program.job_pool_memory().buffer as ArrayBuffer;
-      post({ type: "result", bytes, memory }, [bytes, memory]);
+      const times = program.job_pool_times().buffer as ArrayBuffer;
+      post({ type: "result", bytes, memory, times }, [bytes, memory, times]);
       break;
     }
   }

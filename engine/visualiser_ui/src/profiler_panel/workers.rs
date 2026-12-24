@@ -2,7 +2,7 @@
 
 use egui::Ui;
 use gpu_common::memory::byte_label;
-use job_pool::{PoolStatus, WorkerState};
+use job_pool::{JobStats, PoolStatus, WorkerState};
 
 use super::{memory::table, time_label};
 use crate::ui::Palette;
@@ -29,6 +29,29 @@ pub(super) fn workers_ui(ui: &mut Ui, status: &PoolStatus) {
         ui.colored_label(palette.warn, trouble);
     }
     ui.add_space(6.0);
+    table_of_workers(ui, status);
+    if !status.jobs.is_empty() {
+        ui.add_space(6.0);
+        table_of_jobs(ui, &status.jobs);
+    }
+}
+
+/// What was done since the start of the app. When each job ran is in the timeline.
+fn table_of_jobs(ui: &mut Ui, jobs: &[JobStats]) {
+    table(ui, "jobs", &["Job", "Done", "Mean wait", "Mean time", "Longest"], |ui| {
+        for job in jobs {
+            let mean = |all_s: f64| time_label(1e9 * all_s / job.done.max(1) as f64);
+            ui.label(job.name);
+            ui.label(job.done.to_string());
+            ui.label(mean(job.waited_s));
+            ui.label(mean(job.ran_s));
+            ui.label(time_label(1e9 * job.longest_s));
+            ui.end_row();
+        }
+    });
+}
+
+fn table_of_workers(ui: &mut Ui, status: &PoolStatus) {
     if status.workers.is_empty() {
         ui.weak(if status.max_workers == 0 {
             "Jobs run on the app's own thread, until the page is loaded again."
@@ -82,6 +105,7 @@ mod tests {
             crashed: 1,
             replaced: 1,
             trouble: Some("a worker didn't start: 404".to_owned()),
+            jobs: vec![JobStats { name: "plan a trace", done: 4, waited_s: 0.02, ran_s: 0.48, longest_s: 0.3 }],
         };
         let harness = Harness::new_ui(move |ui| workers_ui(ui, &status));
         for text in [
@@ -90,6 +114,9 @@ mod tests {
             "a worker didn't start: 404",
             "solve a cut",
             "starting",
+            "plan a trace",
+            &time_label(5e6),
+            &time_label(120e6),
             &byte_label(94_000_000),
         ] {
             harness.get_by_label(text);

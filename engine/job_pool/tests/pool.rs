@@ -163,3 +163,17 @@ fn threads_are_reused_and_limited() {
     receiver.recv_timeout(Duration::from_secs(1)).unwrap();
     drop(handle);
 }
+
+#[test]
+fn the_status_has_totals_for_each_kind_of_job() {
+    let pool = JobPool::new(1);
+    let jobs = [30, 10].map(|ms| pool.submit(Do::Sleep { ms }));
+    for job in jobs {
+        job.wait().unwrap();
+    }
+    until(|| pool.status().jobs.first().is_some_and(|stats| stats.done == 2));
+    let [stats] = <[_; 1]>::try_from(pool.status().jobs).unwrap();
+    assert_eq!(stats.name, "do");
+    assert!(stats.waited_s >= 0.03, "the second one waits for the first: {stats:?}");
+    assert!(stats.ran_s >= 0.04 && stats.longest_s >= 0.03 && stats.longest_s < stats.ran_s, "{stats:?}");
+}

@@ -144,7 +144,25 @@ Each worker has a memory of its own, which the app can't see into. So a worker r
 
 The heap of a worker never shrinks. A worker that has been idle for 30 seconds is ended, which gives the memory back.
 
-The pool also counts the jobs that wait, those that crashed, and the workers that it had to replace. The **Workers** tab of the profiler shows all this, and `job_pool::status()` gives it to a test. On native it shows the threads, without memory, as they share that of the app.
+The pool also counts the jobs that wait, those that crashed, and the workers that it had to replace. For each kind of job it adds up how many were done, how long they waited for a worker, and how long they ran. The **Workers** tab of the profiler shows all this, and `job_pool::status()` gives it to a test. On native it shows the threads, without memory, as they share that of the app.
+
+## Profiling the jobs
+
+Every job is in the timeline of the profiler, under its name and on the lane of its worker. The pool does that, so nothing has to be written for a new job, neither in it nor where it is submitted.
+
+Its steps are there too, where the code has a `scope!`:
+
+```rust
+scope::scope!("Mesher2d::mesh"); // until the end of the block
+```
+
+The 2D mesher and solver have them. They also say what memory is used for, so the same line does both.
+
+It works without the app: `gpu_common::profiler::Recorder` in Rust and `em_lab.profiler` in Python get the same records. The app's profiler records while a page has a session open, which it does for a calculation. Turn off **Only during runs** to record everything.
+
+**In the browser**, the worker records, and sends the times with the result. Its clock starts when the worker does, so the page moves them to its own clock. Browsers say when each clock started, but not exactly. So a job is never placed before the page sent it, or after its result came. Two steps show there which native doesn't have: reading the job, and writing the result.
+
+Jobs that were stopped or lost in the browser aren't in the timeline, as nothing comes back from them.
 
 ## What goes through it
 
@@ -182,7 +200,7 @@ If that changes, they can replace the workers behind the same handle.
 
 ## In the code
 
-- `engine/job_pool/src/lib.rs`: `Job`, `submit`, `JobError`. `handle.rs`: the handle. `shared.rs`: data that many jobs need. `status.rs`: what the monitor shows.
+- `engine/job_pool/src/lib.rs`: `Job`, `submit`, `JobError`. `handle.rs`: the handle. `shared.rs`: data that many jobs need. `status.rs`: what the monitor shows. `times.rs`: what a worker sends to the profiler. `engine/scope/src/timing.rs`: where all scopes are recorded.
 - `threads.rs`: the native pool. `web.rs`: the pool in the browser, and what a worker calls. `engine/workbench_app/job_worker.ts`: the worker's side of the messages. How it finds the program is [PIT-008](../pitfalls/PIT-008).
 - Jobs: `SolveJob` in `electrostatic_2d`, `jobs.rs` in `pcb_import`, `SolveFeed` in `via_design`, `SolveCut` in `via_25d`, and `PrepareOptimiser` in `via_3d`.
 

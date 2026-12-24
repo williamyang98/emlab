@@ -7,10 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ContinuousScene2d, DiscreteScene2d, MeshReport2d, Meshed2d,
-    ProfiledSolveOutput, Solution2d, SolveJob, SolveOutput, SolveProfile, TemParameters,
+    Solution2d, SolveJob, SolveOutput, TemParameters,
 };
 
-type Finish<R> = Box<dyn FnOnce(Vec<ProfiledSolveOutput>) -> Result<R, String> + Send>;
+type Finish<R> = Box<dyn FnOnce(Vec<SolveOutput>) -> Result<R, String> + Send>;
 
 /// Solver jobs and how to turn their outputs into results. [`Self::run`] and [`Self::start`] give
 /// the same results.
@@ -23,7 +23,7 @@ impl<R> Solve2d<R> {
     /// `finish` gets the output of each job, in the order of `jobs`.
     pub fn new(
         jobs: Vec<SolveJob>,
-        finish: impl FnOnce(Vec<ProfiledSolveOutput>) -> Result<R, String> + Send + 'static,
+        finish: impl FnOnce(Vec<SolveOutput>) -> Result<R, String> + Send + 'static,
     ) -> Self {
         Self { jobs, finish: Box::new(finish) }
     }
@@ -47,7 +47,7 @@ impl<R> Solve2d<R> {
     /// Solves on this thread.
     pub fn run(self) -> Result<R, String> {
         let outputs: Result<_, String> =
-            self.jobs.into_iter().map(SolveJob::execute_profiled).collect();
+            self.jobs.into_iter().map(SolveJob::execute).collect();
         (self.finish)(outputs?)
     }
 
@@ -92,7 +92,7 @@ impl Solve2d<TemResults2d> {
             field_excitations,
         };
         Ok(Self::new(vec![job], move |outputs| {
-            let Ok([ProfiledSolveOutput { output: SolveOutput::Tem { tem, solutions }, profile }]) =
+            let Ok([SolveOutput::Tem { tem, solutions, solve_s }]) =
                 <[_; 1]>::try_from(outputs)
             else {
                 return Err("the solver returned something other than TEM parameters".to_owned());
@@ -105,13 +105,13 @@ impl Solve2d<TemResults2d> {
                 mesh,
                 tem,
                 solutions: labels.into_iter().map(str::to_owned).zip(solutions).take(fields).collect(),
-                profile,
+                solve_s,
             })
         }))
     }
 }
 
-type JobOutput = Result<ProfiledSolveOutput, String>;
+type JobOutput = Result<SolveOutput, String>;
 
 /// A [`Solve2d`] in the background. Dropping it stops it.
 pub struct RunningSolve2d<R> {
@@ -147,8 +147,8 @@ pub struct TemResults2d {
     pub tem: TemParameters,
     /// Named fields: the signal at 1 V, or for a pair the differential and then the common mode.
     pub solutions: Vec<(String, Solution2d)>,
-    /// How long each phase took.
-    pub profile: SolveProfile,
+    /// How long the solver took (seconds).
+    pub solve_s: f64,
 }
 
 impl TemResults2d {

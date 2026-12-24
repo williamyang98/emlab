@@ -8,6 +8,7 @@ use egui_plot::{
     uniform_grid_spacer,
 };
 use ec_fdtd_3d::PulsedRun as _;
+use gpu_common::profiler::{self, ProfileSession};
 use pcb_stackup::LengthUnit;
 use visualiser_ui::{
     driver::SimSource as _,
@@ -59,6 +60,8 @@ struct Preparing {
     engine: PreparingOptimiser,
     /// Results of the original, if it was simulated before.
     original: Option<ViaResults>,
+    /// The profiler records while there is one.
+    _session: ProfileSession,
 }
 
 const GRAPHS: [&str; 3] = ["TDR", "S-parameters", "Score per Run"];
@@ -700,11 +703,12 @@ impl Via3dDriver {
             .spec(&self.draft_config, self.search.form.target_value);
         let original = self.reusable_original().cloned();
         // The page draws all the time while it searches, so it needs no call to do so
+        let session = profiler::session("Via 3D: first guess");
         match ViaOptimiser::prepare(&self.draft_config, spec, || ()) {
             Ok(engine) => {
                 self.optimiser.start_error = None;
                 self.optimiser.engine = None;
-                self.optimiser.preparing = Some(Preparing { engine, original });
+                self.optimiser.preparing = Some(Preparing { engine, original, _session: session });
                 self.search_paused = false;
             }
             Err(err) => self.optimiser.start_error = Some(err),

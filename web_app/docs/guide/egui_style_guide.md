@@ -370,8 +370,8 @@ palette and the stackup model/editor from `pcb_stackup`:
 - Never block the UI thread on native or `wasm32` (`PIT-005`). Run heavy work on the CPU as a
   job of the [job pool](../design/web_workers), which uses threads or Web Workers, and step a 3D FDTD on the
   GPU without blocking.
-- Replay off-thread solve timings into `SharedProfiler` (e.g. `record_worker_profile`) so the
-  `Profiler` tab works consistently across all solvers.
+- Keep a `gpu_common::profiler::session` open during a calculation, so the `Profiler` tab records it. Jobs of the
+  [pool](../design/web_workers#profiling-the-jobs) show up in it by themselves.
 - Check UI changes on both native and `wasm32-unknown-unknown` targets with `cargo clippy`.
 
 ---

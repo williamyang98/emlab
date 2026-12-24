@@ -6,7 +6,7 @@ mod mesher_form;
 mod viewport;
 pub mod widgets;
 
-use electrostatic_2d::{ContinuousScene2d, DiscreteScene2d, MeshReport2d, Solution2d, SolveProfile};
+use electrostatic_2d::{ContinuousScene2d, DiscreteScene2d, MeshReport2d, Solution2d};
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
     ui::{self, ViewBar, ViewTab, icon_text, icons},
@@ -19,29 +19,6 @@ pub use mesher_form::{Mesher2dFields, mesher_2d_panel};
 pub use visualiser_ui::ui::PresetPicker;
 pub use visualiser_ui::ui::with_dirty_outline;
 pub use widgets::{param_dielectric_er_row, param_length_row, sub_tab_bar};
-
-/// Replays a finished [`SolveProfile`] of the [`job_pool`](electrostatic_2d::SolveJob) onto the `"job_pool"` lane of
-/// [`gpu_common::profiler`].
-pub fn record_worker_profile(profile: &SolveProfile) {
-    if profile.spans.is_empty() {
-        return;
-    }
-    let end_ns = gpu_common::profiler::now_ns();
-    let base_ns = end_ns.saturating_sub(profile.total_ns);
-    let spans: Vec<(&'static str, u16, u64, u64)> = profile
-        .spans
-        .iter()
-        .map(|s| {
-            (
-                s.kind.as_str(),
-                s.depth,
-                base_ns.saturating_add(s.start_offset_ns),
-                base_ns.saturating_add(s.end_offset_ns),
-            )
-        })
-        .collect();
-    gpu_common::profiler::record_external_spans("job_pool", &spans);
-}
 
 /// Snapshot of the latest declared & meshed 2D scene and solved fields exposed to the shared
 /// `Workbench` tab.

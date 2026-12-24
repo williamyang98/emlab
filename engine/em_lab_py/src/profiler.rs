@@ -107,7 +107,7 @@ impl PyProfileScope {
     }
 
     fn __enter__(mut slf: PyRefMut<'_, Self>) -> PyRefMut<'_, Self> {
-        let scope = CpuScope::new(slf.name);
+        let scope = CpuScope::enter(slf.name);
         slf.open.push(scope);
         slf
     }

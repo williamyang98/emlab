@@ -241,7 +241,7 @@ impl ProfilerPanel {
             return;
         }
         // What the history holds is the profiler's, not the page's.
-        scope::scope!("ProfilerPanel::collect");
+        let _scope = scope::Scope::enter_untimed("ProfilerPanel::collect");
         let batch = profiler::collect();
         if self.frozen {
             return;

@@ -56,7 +56,13 @@ pub(crate) fn run_named(name: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 fn run_bytes<J: Job>(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let result: JobResult<J> = decode::<J>(bytes)?.run(&JobContext::default());
+    scope::scope!(J::NAME);
+    let job = {
+        scope::scope!("read the job");
+        decode::<J>(bytes)?
+    };
+    let result: JobResult<J> = job.run(&JobContext::default());
+    scope::scope!("write the result");
     Ok(encode(&result)?.bytes)
 }
 

@@ -315,7 +315,7 @@ mod native {
 
     /// Every call stack that still holds captured memory, in no particular order.
     pub fn captured() -> Vec<StackUsage> {
-        scope::scope!("mem_track::captured");
+        let _scope = scope::Scope::enter_untimed("mem_track::captured");
         TABLE
             .iter()
             .filter(|site| site.ready.load(Acquire))
@@ -340,7 +340,7 @@ mod native {
     /// first lookup loads the debug info, which can take a second.
     pub fn resolve(address: usize) -> Arc<[Frame]> {
         static KNOWN: Mutex<Option<HashMap<usize, Arc<[Frame]>>>> = Mutex::new(None);
-        scope::scope!("mem_track::resolve");
+        let _scope = scope::Scope::enter_untimed("mem_track::resolve");
         let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
         let known = known.get_or_insert_default();
         let frames = known.entry(address).or_insert_with(|| {
