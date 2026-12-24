@@ -31,6 +31,26 @@ pub struct GpuContext {
     profiler: Arc<DeviceProfiler>,
 }
 
+/// An adapter from the first of `attempts` that has a real GPU. The last one may also give a software adapter.
+async fn first_gpu(attempts: &[wgpu::Backends]) -> Result<(wgpu::Instance, wgpu::Adapter), GpuError> {
+    let mut why = String::from("nothing to try");
+    for (i, &backends) in attempts.iter().enumerate() {
+        let is_last = i + 1 == attempts.len();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        match instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await {
+            Ok(adapter) if is_last || adapter.get_info().device_type != wgpu::DeviceType::Cpu => {
+                return Ok((instance, adapter));
+            }
+            Ok(_) => {}
+            Err(err) => why = err.to_string(),
+        }
+    }
+    Err(GpuError::Init(format!("Failed to find a suitable wgpu adapter: {why}")))
+}
+
 impl GpuContext {
     pub async fn new(
         limits: Option<wgpu::Limits>,
@@ -45,22 +65,15 @@ impl GpuContext {
         poll_mode: PollMode,
     ) -> Result<Self, GpuError> {
         #[cfg(target_arch = "wasm32")]
-        let backends = wgpu::Backends::BROWSER_WEBGPU;
+        let attempts = [wgpu::Backends::BROWSER_WEBGPU];
+        // DirectX 12 takes over a second to list its adapters, so it is only asked if the first two have no GPU
         #[cfg(not(target_arch = "wasm32"))]
-        let backends = wgpu::Backends::VULKAN
-            | wgpu::Backends::GL
-            | wgpu::Backends::METAL
-            | wgpu::Backends::DX12;
-
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions::default())
-            .await
-            .map_err(|err| GpuError::Init(format!("Failed to find a suitable wgpu adapter: {err}")))?;
+        let attempts = [
+            wgpu::Backends::VULKAN | wgpu::Backends::METAL,
+            wgpu::Backends::DX12,
+            wgpu::Backends::VULKAN | wgpu::Backends::METAL | wgpu::Backends::DX12 | wgpu::Backends::GL,
+        ];
+        let (instance, adapter) = first_gpu(&attempts).await?;
 
         let required_limits = limits.unwrap_or_else(|| adapter.limits());
         let (device, queue) = adapter
@@ -171,5 +184,21 @@ impl GpuContext {
 
     pub(crate) fn poller(&self) -> &PollDriver {
         &self.poller
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gpu_is_searched_for_until_a_backend_has_one() {
+        let native = wgpu::Backends::VULKAN | wgpu::Backends::METAL;
+        let (_, expected) = pollster::block_on(first_gpu(&[native])).unwrap();
+        // The first attempt has no adapters at all
+        let attempts = [wgpu::Backends::empty(), native];
+        let (_, found) = pollster::block_on(first_gpu(&attempts)).unwrap();
+        assert_eq!(found.get_info().name, expected.get_info().name);
+        assert!(pollster::block_on(first_gpu(&[wgpu::Backends::empty()])).is_err());
     }
 }

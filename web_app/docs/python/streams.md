@@ -14,7 +14,7 @@ sim = DiscreteScene(size=(64, 64, 32), cell_spacing=(1e-3, 1e-3, 1e-3), pml=6).b
 source = sim.add_source((32, 32, 16), direction="z")
 ```
 
-- A [`GpuContext`](./api/gpu.md#gpucontext) is the GPU. Make one and share it.
+- A [`GpuContext`](./api/gpu.md#gpucontext) is the GPU. Make one and share it. It uses Vulkan or Metal, and looks for a DirectX 12 or OpenGL GPU only if they have none.
 - A [`GpuStream`](./api/gpu.md#gpustream) is an ordered queue on it. Everything put on one stream
   happens in the order you wrote it, so you never synchronise steps, writes and reads yourself.
 - A [`Simulation`](./api/ec_fdtd_3d.md#simulation) puts its work on the stream it was baked on.
