@@ -19,7 +19,7 @@ pub use shape::{Aabb2d, Shape2d};
 use crate::{CoordSystem2d, ElectrostaticError};
 
 /// Handle to a declared shape / CSG operation in [`ContinuousScene2d`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ShapeId(pub u32);
 
 impl ShapeId {
@@ -41,7 +41,7 @@ impl NetId {
 }
 
 /// Any labelled declaration in a [`ContinuousScene2d`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SceneId {
     Shape(ShapeId),
     Net(NetId),
@@ -69,7 +69,7 @@ impl fmt::Display for SceneId {
 }
 
 /// Target filter for [`CsgOp2d::Remove`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RemoveTarget {
     /// Only carve dielectric cells currently matching this material.
     Dielectric(MaterialId),
@@ -78,7 +78,7 @@ pub enum RemoveTarget {
 }
 
 /// One painter's step in a [`ContinuousScene2d`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum CsgOp2d {
     /// Paints dielectric `material` inside `shape`.
     AddDielectric {
@@ -107,7 +107,7 @@ impl CsgOp2d {
 
 /// A 2D electrostatic scene in metres: dielectric regions, named conductor nets, and CSG cutouts
 /// in painter's order.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ContinuousScene2d {
     coord_system: CoordSystem2d,
     materials: Vec<Material2d>,

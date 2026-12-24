@@ -190,7 +190,10 @@ impl PcbImportPage {
         );
 
         let missing = match self.solved() {
-            None if self.running.is_some() => Some("Solving the first cross-section…"),
+            None if let Some(running) = &self.running => Some(match running.partial() {
+                Some(_) => "Solving the first cross-section…",
+                None => "Following the trace across the board…",
+            }),
             None => Some("Click Calculate to profile trace impedance & via jumps."),
             Some(solved) if self.plot_tab == PlotTab::SParams && !solved.is_complete() => {
                 Some("Follows when every place along the trace is solved.")

@@ -13,6 +13,7 @@ mod memory;
 mod shared;
 mod stalls;
 mod timeline;
+mod workers;
 
 use std::{cell::RefCell, collections::HashMap, time::Duration};
 
@@ -100,6 +101,7 @@ enum View {
     Utilisation,
     Table,
     Memory,
+    Workers,
 }
 
 /// Which records the flamegraph and table summarise.
@@ -291,6 +293,7 @@ impl ProfilerPanel {
             View::Utilisation => self.utilisation_ui(ui),
             View::Table => self.table_ui(ui),
             View::Memory => self.memory.ui(ui, self.recording && !self.frozen),
+            View::Workers => workers::workers_ui(ui, &job_pool::status()),
         }
     }
 
@@ -337,6 +340,7 @@ impl ProfilerPanel {
                 View::Utilisation,
                 View::Table,
                 View::Memory,
+                View::Workers,
             ] {
                 let title = match view {
                     View::Timeline => "Timeline",
@@ -344,6 +348,7 @@ impl ProfilerPanel {
                     View::Utilisation => "Utilisation",
                     View::Table => "Table",
                     View::Memory => "Memory",
+                    View::Workers => "Workers",
                 };
                 if tab(ui, self.view == view, title).clicked() {
                     self.view = view;
@@ -352,6 +357,7 @@ impl ProfilerPanel {
             ui.separator();
             match self.view {
                 View::Memory => self.memory.toolbar(ui),
+                View::Workers => {}
                 View::Timeline => {
                     ui.label("Window");
                     for (label, ns) in WINDOWS {

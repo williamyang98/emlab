@@ -220,14 +220,16 @@ thinner_drill = plan.cascade([thinner if s.piece == via else s for s in segments
 In Rust these are `TracePlan::solve_segment`, `solve_via`, `solve_lumped` and `cascade`. `plan.solve()` solves and joins everything, and `pcb_import.analyze_trace(board, "SIG1")` also makes the plan. `TraceAnalysis` does the same for the app and the tests, in one of two ways:
 
 - **All at once**, for tests and Python: `TraceAnalysis::run`. No UI is needed.
-- **Bit by bit**, for the app: `TraceAnalysis::poll`, once per frame. `partial` has the results so far, and `waiting` and `beside` what is still to come.
+- **Bit by bit**, for the app: `TraceAnalysis::poll`, once per frame. `partial` has the results so far, and `waiting` and `beside` what is still to come. The plan is made in the background too.
+
+Either way, the pieces are solved at the same time, on threads or in Web Workers: see [Job Pool & Web Workers](./web_workers). They can be done in any order, but the results are always the same, and the app shows them from port 1 onwards.
 
 This is the app with 8 of the 41 places left to solve. What is solved has its colour, and what is grey is still to come. The TDR curve needs everything, so it comes last.
 
 <img class="light-only" src="/screenshots/impedance_tab_light.png" alt="The Impedance tab while it solves the demo trace: the board, the timeline and the impedance plot are filled in up to the last few cuts, which are grey">
 <img class="dark-only" src="/screenshots/impedance_tab_dark.png" alt="The Impedance tab while it solves the demo trace: the board, the timeline and the impedance plot are filled in up to the last few cuts, which are grey">
 
-Both give the same results. The demo board takes 0.4 s. On a real board the surroundings change all the time, so few cuts look the same: its USB pair takes about 6 s in the app.
+Both give the same results. The demo board takes 0.4 s. On a real board the surroundings change all the time, so few cuts look the same: its USB pair takes about 2 s in the native app, and 5 s in the browser.
 
 ## How far to trust it
 

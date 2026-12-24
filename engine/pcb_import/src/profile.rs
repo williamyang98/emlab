@@ -3,25 +3,24 @@
 //!
 //! @design(trace_impedance)
 
-use std::{ops::Range, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
-use electrostatic_2d::RunningSolve2d;
+use job_pool::{Job, JobHandle, Shared, submit};
 use rf_math::{Complex64, TdrProfile};
-use via_25d::{SolvedSlice2d, Via25dResults};
+use via_25d::SolvedSlice2d;
 
 use crate::{
-    background::Background,
     board::PcbBoard,
     cascade::Joined,
     error::PcbImportError,
+    jobs::{SolveCut, SolveLumped, SolveVia},
     path::PathCoverage,
     plane_gaps::PlaneGapResult,
-    slicer::{CachedSliceImpedance, CrossSectionConfig, SliceCache, SliceResult},
-    solved::{SolvedLumped, SolvedSegment, SolvedVia},
+    slicer::{CrossSectionConfig, SliceCache, SliceResult},
+    solved::{SolvedLumped, SolvedSegment},
     stubs::StubResult,
-    trace_plan::{CrossSectionPlan, LumpedKind, LumpedPlan, TracePlan, TraceSegment},
+    trace_plan::{LumpedKind, LumpedPlan, TracePlan, TraceSegment},
     via_parts::ViaPart,
-    via_plan::ViaJumpPlan,
 };
 
 /// Summary of one via jump detected and solved along a traced path.
@@ -98,10 +97,6 @@ pub struct TraceProfileResults {
     pub caveats: Vec<String>,
 }
 
-/// Pads, branches and gaps that [`TraceAnalysis::poll`] solves at the same time.
-const MAX_BESIDE_AT_ONCE: usize = 4;
-/// Cuts that look like an earlier one, and so need no solve, in one [`TraceAnalysis::poll`].
-const MAX_CACHED_CUTS_PER_POLL: usize = 8;
 
 /// Impedance changes smaller than this, relative, belong to the same [`TraceSection`].
 const SECTION_TOLERANCE: f64 = 0.02;
@@ -239,7 +234,7 @@ pub fn analyze_trace_single_ended(
     net: &str,
     config: &CrossSectionConfig,
 ) -> Result<TraceProfileResults, PcbImportError> {
-    TraceAnalysis::single_ended(Arc::new(board.clone()), net, config)?.run()
+    TraceAnalysis::single_ended(board.clone(), net, config)?.run()
 }
 
 /// Profiles a coupled differential pair `(net_p, net_n)` across its trace spans and via jumps.
@@ -249,54 +244,69 @@ pub fn analyze_trace_differential(
     net_n: &str,
     config: &CrossSectionConfig,
 ) -> Result<TraceProfileResults, PcbImportError> {
-    TraceAnalysis::differential(Arc::new(board.clone()), net_p, net_n, config)?.run()
+    TraceAnalysis::differential(board.clone(), net_p, net_n, config)?.run()
 }
 
-/// How far a [`LumpedPlan`] is.
-enum BesideSolve {
+/// A job for a piece of the trace.
+enum Piece<J: Job> {
+    /// It needs the cuts of the whole path.
     Waiting,
-    Running(Background<Result<SolvedLumped, PcbImportError>>),
-    Solved(Result<SolvedLumped, PcbImportError>),
-    /// Its result is in [`TraceAnalysis::lumped`].
-    Recorded,
+    Running(JobHandle<J>),
+    /// Nothing is left of it once [`TraceAnalysis`] has the result in its list.
+    Solved(Option<Result<J::Output, PcbImportError>>),
 }
 
-impl BesideSolve {
+impl<J: Job<Error = PcbImportError>> Piece<J> {
+    fn start(job: J, on_done: impl FnOnce() + Send + 'static) -> Self {
+        Self::Running(submit(job).on_done(on_done))
+    }
+
+    fn update(&mut self) {
+        if let Self::Running(job) = self
+            && let Some(result) = job.try_take()
+        {
+            *self = Self::Solved(Some(result.map_err(PcbImportError::from)));
+        }
+    }
+
     fn is_solved(&self) -> bool {
-        matches!(self, Self::Solved(_) | Self::Recorded)
+        matches!(self, Self::Solved(_))
+    }
+
+    fn take(&mut self) -> Option<Result<J::Output, PcbImportError>> {
+        if let Self::Solved(result) = self { result.take() } else { None }
     }
 }
 
-/// The profile of a trace or pair while it is being solved. [`Self::run`] solves it all, and
-/// [`Self::poll`] a little at a time, for a user interface.
-pub struct TraceAnalysis {
-    plan: Arc<TracePlan>,
-    /// What [`Self::poll`] solves in the background for the current segment.
-    via_solve: Option<RunningSolve2d<Via25dResults>>,
-    /// The via, once it is solved, and what the traces and pads of a pair add to it.
-    via_coupling: Option<(Via25dResults, Background<[f64; 2]>)>,
-    cut_solve: Option<RunningSolve2d<CachedSliceImpedance>>,
-    /// For each of [`TracePlan::lumped`]. They don't need each other's results, so several are solved at the same time.
-    beside: Vec<BesideSolve>,
-    cache: SliceCache,
-    /// The results, in the order of the plan.
-    segments: Vec<Result<SolvedSegment, PcbImportError>>,
-    lumped: Vec<Result<SolvedLumped, PcbImportError>>,
+/// Where the result of one of [`TracePlan::segments`] comes from.
+enum PathPiece {
+    Cut(Piece<SolveCut>),
+    /// It looks the same as this earlier one.
+    SameAs(usize),
+    Via(Piece<SolveVia>),
 }
 
-/// One thing to solve.
-#[derive(Clone, Copy)]
-enum Step<'a> {
-    Cut(&'a CrossSectionPlan),
-    Via(&'a ViaJumpPlan),
-    /// One of [`TracePlan::lumped`].
-    Lumped(usize),
+/// The profile of a trace or pair while it is being solved. [`Self::run`] solves it all, and [`Self::poll`] gives the
+/// results as they come, for a user interface. Dropping it stops what is left.
+///
+/// Every piece is a job of its own on the [`job_pool`], and they can finish in any order. The results are the same as
+/// one after the other. Cuts, vias and pads need nothing from each other. Branches and gaps use the cuts of the whole
+/// path, so they come after it.
+pub struct TraceAnalysis {
+    plan: Shared<TracePlan>,
+    /// For each of [`TracePlan::segments`]. Empty before the first [`Self::poll`].
+    path: Vec<PathPiece>,
+    /// For each of [`TracePlan::lumped`].
+    beside: Vec<Piece<SolveLumped>>,
+    /// The results, in the order of the plan and without a gap.
+    segments: Vec<Result<SolvedSegment, PcbImportError>>,
+    lumped: Vec<Result<SolvedLumped, PcbImportError>>,
 }
 
 impl TraceAnalysis {
     /// Finds the path of `net`, without solving anything yet.
     pub fn single_ended(
-        board: Arc<PcbBoard>,
+        board: impl Into<Shared<PcbBoard>>,
         net: &str,
         config: &CrossSectionConfig,
     ) -> Result<Self, PcbImportError> {
@@ -305,7 +315,7 @@ impl TraceAnalysis {
 
     /// Finds the path of the pair `(net_p, net_n)`, without solving anything yet.
     pub fn differential(
-        board: Arc<PcbBoard>,
+        board: impl Into<Shared<PcbBoard>>,
         net_p: &str,
         net_n: &str,
         config: &CrossSectionConfig,
@@ -316,14 +326,11 @@ impl TraceAnalysis {
     /// The profile of `plan`, without solving anything yet.
     pub fn new(plan: TracePlan) -> Self {
         Self {
-            via_solve: None,
-            via_coupling: None,
-            cut_solve: None,
-            beside: plan.lumped.iter().map(|_| BesideSolve::Waiting).collect(),
-            cache: SliceCache::new(),
+            path: Vec::new(),
+            beside: plan.lumped.iter().map(|_| Piece::Waiting).collect(),
             segments: Vec::new(),
             lumped: Vec::new(),
-            plan: Arc::new(plan),
+            plan: Shared::new(plan),
         }
     }
 
@@ -331,15 +338,15 @@ impl TraceAnalysis {
         &self.plan
     }
 
-    /// The cuts and vias that have no result yet, in the order of the path, which is that of solving them.
+    /// The cuts and vias from the first one that has no result yet, in the order of the path.
     pub fn waiting(&self) -> &[TraceSegment] {
         &self.plan.segments[self.segments.len()..]
     }
 
-    /// The pads, branches and gaps, and whether they are solved. They come last, or for pads at the same time as the
-    /// cuts and vias.
+    /// The pads, branches and gaps, and whether they are solved. Pads are solved at the
+    /// same time as the cuts and vias, and the others after them.
     pub fn beside(&self) -> impl Iterator<Item = (&LumpedPlan, bool)> {
-        self.plan.lumped.iter().zip(self.beside.iter().map(BesideSolve::is_solved))
+        self.plan.lumped.iter().zip(self.beside.iter().map(Piece::is_solved))
     }
 
     /// The results so far. The cuts and vias are those from port 1 up to [`Self::waiting`]. A cut over a gap in the
@@ -355,175 +362,155 @@ impl TraceAnalysis {
         self.plan.segments.len() + self.plan.lumped.len()
     }
 
-    /// How many of them have their result.
-    fn done(&self) -> usize {
-        self.segments.len() + self.lumped.len()
-    }
-
     /// The part that is done, from 0 to 1.
     pub fn progress(&self) -> f32 {
-        // Those beside the path can be solved long before it is their turn
-        let ahead = self.beside.iter().filter(|solve| matches!(solve, BesideSolve::Solved(_))).count();
-        (self.done() + ahead) as f32 / self.n_steps().max(1) as f32
+        let solved_ahead = self.path.iter().skip(self.segments.len()).filter(|piece| match piece {
+            PathPiece::Cut(cut) => cut.is_solved(),
+            PathPiece::Via(via) => via.is_solved(),
+            PathPiece::SameAs(_) => false,
+        });
+        let beside = self.beside.iter().filter(|piece| piece.is_solved());
+        let done = self.segments.len() + solved_ahead.count() + beside.count();
+        done as f32 / self.n_steps().max(1) as f32
     }
 
-    /// Solves everything that is left.
+    /// Solves everything that is left on the [`job_pool`], and waits for it. A job must not wait for others, so it
+    /// calls [`Self::run_here`]. So does the browser, where nothing can wait.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn run(mut self) -> Result<TraceProfileResults, PcbImportError> {
-        let plan = self.plan.clone();
-        for segment in &plan.segments[self.segments.len()..] {
-            match plan.solve_segment(segment, &mut self.cache) {
-                // Nothing can stand for a via
-                Err(why) if matches!(segment, TraceSegment::ViaJump(_)) => return Err(why),
-                solved => self.segments.push(solved),
-            }
-        }
-        for lumped in &plan.lumped[self.lumped.len()..] {
-            // Each gets the cuts of the path alone, so that its result doesn't depend on the others
-            self.lumped.push(plan.solve_lumped(lumped, &mut self.cache.clone()));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let on_progress = move || {
+            // Nobody listens any more after an error
+            let _ = sender.send(());
+        };
+        while !self.poll(on_progress.clone())? {
+            let _ = receiver.recv();
         }
         self.finish()
     }
 
-    /// Starts to solve the next place in the background, or takes its result if it is there. That takes a few
-    /// milliseconds. Only the browser has no thread for stubs and gaps, and solves each of them at once. Returns
-    /// whether everything is done, for [`Self::finish`]. `on_progress` is called when it is worth polling again.
-    ///
-    /// Cuts and vias are solved one after the other. Pads need nothing from them, so they are solved at the same
-    /// time. Branches and gaps use the cuts of the whole path, so they come after it, several at once. A gap changes
-    /// the impedance of the cuts over it, which is that without the detour until then.
-    pub fn poll(
-        &mut self,
-        on_progress: impl Fn() + Clone + Send + 'static,
-    ) -> Result<bool, PcbImportError> {
-        if self.segments.len() < self.plan.segments.len() {
-            self.poll_beside(&on_progress);
-        }
-        let (mut n_cuts, plan) = (0, self.plan.clone());
-        while let Some(step) = plan.step(self.done()) {
-            match step {
-                Step::Cut(cut) => {
-                    n_cuts += 1;
-                    let is_new = self.cut_solve.is_some();
-                    let solved = if let Some(running) = &mut self.cut_solve {
-                        let Some(solved) = running.poll() else {
-                            return Ok(false);
-                        };
-                        self.cut_solve = None;
-                        if let Ok(solved) = solved {
-                            self.cache.insert(cut.signature.clone(), solved);
-                        }
-                        solved.map_err(PcbImportError::Electrostatic)
-                    } else if let Some(solved) = self.cache.get(&cut.signature) {
-                        Ok(*solved)
-                    } else {
-                        match plan.prepare_cut(cut) {
-                            Ok(solve) => {
-                                self.cut_solve = Some(solve.start(on_progress));
-                                return Ok(false);
-                            }
-                            Err(why) => Err(why),
-                        }
-                    };
-                    self.segments.push(solved.map(SolvedSegment::CrossSection));
-                    if is_new || n_cuts >= MAX_CACHED_CUTS_PER_POLL {
-                        on_progress();
-                        return Ok(self.done() == self.n_steps());
-                    }
-                }
-                Step::Via(via) => {
-                    if let Some((_, running)) = &mut self.via_coupling {
-                        let Some(pair_coupling_f) = running.poll() else {
-                            return Ok(false);
-                        };
-                        if let Some((results, _)) = self.via_coupling.take() {
-                            let solved = SolvedVia::new(results, pair_coupling_f);
-                            self.segments.push(Ok(SolvedSegment::ViaJump(Box::new(solved))));
-                        }
-                        on_progress();
-                        return Ok(self.done() == self.n_steps());
-                    } else if let Some(running) = &mut self.via_solve {
-                        let Some(results) = running.poll() else {
-                            return Ok(false);
-                        };
-                        self.via_solve = None;
-                        let results = results.map_err(PcbImportError::Via25d)?;
-                        let (plan, via) = (self.plan.clone(), via.clone());
-                        let coupling = Background::start(move || plan.via_coupling_f(&via), on_progress.clone());
-                        self.via_coupling = Some((results, coupling));
-                        on_progress();
-                        return Ok(false);
-                    } else {
-                        let solve = via.model.prepare().map_err(PcbImportError::Via25d)?;
-                        self.via_solve = Some(solve.start(on_progress));
-                        return Ok(false);
-                    }
-                }
-                Step::Lumped(index) => {
-                    self.poll_beside(&on_progress);
-                    let solve = &mut self.beside[index];
-                    match std::mem::replace(solve, BesideSolve::Recorded) {
-                        BesideSolve::Solved(solved) => self.lumped.push(solved),
-                        other => {
-                            *solve = other;
-                            return Ok(false);
-                        }
-                    }
-                }
-            }
-        }
-        Ok(true)
+    #[cfg(target_arch = "wasm32")]
+    pub fn run(self) -> Result<TraceProfileResults, PcbImportError> {
+        self.run_here()
     }
 
-    /// Takes what is solved beside the path, and starts more of it.
-    fn poll_beside(&mut self, on_progress: &(impl Fn() + Clone + Send + 'static)) {
-        // The rest is for the cuts, the vias and the page
-        let max_running = if cfg!(target_arch = "wasm32") {
-            1
-        } else {
-            std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, MAX_BESIDE_AT_ONCE)
-        };
-        let is_path_solved = self.segments.len() >= self.plan.segments.len();
-        for solve in &mut self.beside {
-            if let BesideSolve::Running(running) = solve
-                && let Some(solved) = running.poll()
-            {
-                *solve = BesideSolve::Solved(solved);
+    /// Solves everything on this thread, one after the other.
+    pub fn run_here(mut self) -> Result<TraceProfileResults, PcbImportError> {
+        let (plan, mut cuts) = (self.plan.clone(), SliceCache::new());
+        self.segments.clear();
+        self.lumped.clear();
+        for segment in &plan.segments {
+            let solved = plan.solve_segment(segment, &mut cuts);
+            self.push_segment(solved)?;
+        }
+        for lumped in &plan.lumped {
+            // Each gets the cuts of the path alone, so that its result doesn't depend on the others
+            self.lumped.push(plan.solve_lumped(lumped, &mut cuts.clone()));
+        }
+        self.finish()
+    }
+
+    /// Takes the results that are there, and hands out what can be solved now. Never blocks. Returns whether
+    /// everything is done, for [`Self::finish`]. `on_progress` is called when it is worth polling again.
+    ///
+    /// A gap changes the impedance of the cuts over it, which is that without the detour until then.
+    pub fn poll(&mut self, on_progress: impl Fn() + Clone + Send + 'static) -> Result<bool, PcbImportError> {
+        if self.path.is_empty() {
+            self.start_path(&on_progress);
+        }
+        for piece in &mut self.path {
+            match piece {
+                PathPiece::Cut(cut) => cut.update(),
+                PathPiece::Via(via) => via.update(),
+                PathPiece::SameAs(_) => {}
             }
         }
-        let mut n_running = self.beside.iter().filter(|solve| matches!(solve, BesideSolve::Running(_))).count();
-        for i in 0..self.beside.len() {
-            if n_running >= max_running {
-                return;
+        while let Some(piece) = self.path.get_mut(self.segments.len()) {
+            let solved = match piece {
+                PathPiece::Cut(cut) => cut.take().map(|solved| solved.map(SolvedSegment::CrossSection)),
+                PathPiece::Via(via) => via.take().map(|solved| solved.map(SolvedSegment::ViaJump)),
+                PathPiece::SameAs(earlier) => Some(self.segments[*earlier].clone()),
+            };
+            let Some(solved) = solved else { break };
+            self.push_segment(solved)?;
+        }
+        if self.segments.len() == self.plan.segments.len() {
+            self.start_beside(&on_progress);
+        }
+        for piece in &mut self.beside {
+            piece.update();
+        }
+        while let Some(solved) = self.beside.get_mut(self.lumped.len()).and_then(Piece::take) {
+            self.lumped.push(solved);
+        }
+        Ok(self.segments.len() + self.lumped.len() == self.n_steps())
+    }
+
+    fn push_segment(&mut self, solved: Result<SolvedSegment, PcbImportError>) -> Result<(), PcbImportError> {
+        // A cut without a result has its neighbour's, but nothing can stand for a via
+        if let (Err(why), TraceSegment::ViaJump(_)) = (&solved, &self.plan.segments[self.segments.len()]) {
+            return Err(why.clone());
+        }
+        self.segments.push(solved);
+        Ok(())
+    }
+
+    /// Hands out everything that doesn't need the cuts of the path.
+    fn start_path(&mut self, on_progress: &(impl Fn() + Clone + Send + 'static)) {
+        let mut first_of = HashMap::new();
+        for (i, segment) in self.plan.segments.iter().enumerate() {
+            let plan = self.plan.clone();
+            self.path.push(match segment {
+                TraceSegment::ViaJump(_) => {
+                    PathPiece::Via(Piece::start(SolveVia { plan, segment: i }, on_progress.clone()))
+                }
+                TraceSegment::CrossSection(cut) => match first_of.get(&cut.signature) {
+                    Some(&earlier) => PathPiece::SameAs(earlier),
+                    None => {
+                        first_of.insert(&cut.signature, i);
+                        PathPiece::Cut(Piece::start(SolveCut { plan, segment: i }, on_progress.clone()))
+                    }
+                },
+            });
+        }
+        for (i, piece) in self.beside.iter_mut().enumerate() {
+            if self.plan.lumped[i].kind == LumpedKind::Pad {
+                let job = SolveLumped { plan: self.plan.clone(), lumped: i, cuts: SliceCache::new() };
+                *piece = Piece::start(job, on_progress.clone());
             }
-            // Pads don't use the cache. The others get that of the whole path, so that their results don't depend on
-            // when they start. In the browser it would hold up the path
-            let is_pad = self.plan.lumped[i].kind == LumpedKind::Pad;
-            let can_start = is_path_solved || (is_pad && !cfg!(target_arch = "wasm32"));
-            if can_start && matches!(self.beside[i], BesideSolve::Waiting) {
-                let (plan, mut cache) = (self.plan.clone(), self.cache.clone());
-                let solve = move || plan.solve_lumped(&plan.lumped[i], &mut cache);
-                self.beside[i] = BesideSolve::Running(Background::start(solve, on_progress.clone()));
-                n_running += 1;
+        }
+    }
+
+    /// Hands out the branches and gaps, once the path is solved.
+    fn start_beside(&mut self, on_progress: &(impl Fn() + Clone + Send + 'static)) {
+        if !self.beside.iter().any(|piece| matches!(piece, Piece::Waiting)) {
+            return;
+        }
+        let solved = self.plan.segments.iter().zip(&self.segments);
+        let cuts: SliceCache = solved
+            .filter_map(|pair| match pair {
+                (TraceSegment::CrossSection(cut), Ok(SolvedSegment::CrossSection(solved))) => {
+                    Some((cut.signature.clone(), *solved))
+                }
+                _ => None,
+            })
+            .collect();
+        for (i, piece) in self.beside.iter_mut().enumerate() {
+            if matches!(piece, Piece::Waiting) {
+                let job = SolveLumped { plan: self.plan.clone(), lumped: i, cuts: cuts.clone() };
+                *piece = Piece::start(job, on_progress.clone());
             }
         }
     }
 
     /// The results, once [`Self::poll`] says that everything is done.
     pub fn finish(self) -> Result<TraceProfileResults, PcbImportError> {
-        self.plan.cascade(&self.segments, &self.lumped)
+        self.results()
     }
-}
 
-impl TracePlan {
-    fn step(&self, index: usize) -> Option<Step<'_>> {
-        match self.segments.get(index) {
-            Some(TraceSegment::CrossSection(cut)) => Some(Step::Cut(cut)),
-            Some(TraceSegment::ViaJump(via)) => Some(Step::Via(via)),
-            None => {
-                let index = index - self.segments.len();
-                (index < self.lumped.len()).then_some(Step::Lumped(index))
-            }
-        }
+    /// See [`Self::finish`].
+    pub(crate) fn results(&self) -> Result<TraceProfileResults, PcbImportError> {
+        self.plan.cascade(&self.segments, &self.lumped)
     }
 }
 
@@ -707,7 +694,7 @@ mod tests {
         let board = Arc::new(PcbBoard::demo_4layer_differential());
         let cfg = CrossSectionConfig { sample_step_m: 2.0e-3, ..Default::default() };
         let new = || TraceAnalysis::differential(board.clone(), "USB_DP", "USB_DN", &cfg).unwrap();
-        let expected = new().run().unwrap();
+        let expected = new().run_here().unwrap();
         let mut polled = new();
         while !polled.poll(|| ()).unwrap() {
             std::thread::sleep(std::time::Duration::from_millis(1));
@@ -716,6 +703,68 @@ mod tests {
         let res = polled.finish().unwrap();
         assert_eq!(res.samples, expected.samples);
         assert_eq!(res.via_jumps, expected.via_jumps);
+        assert_eq!(res.tdr, expected.tdr);
+        assert_eq!(new().run().unwrap().tdr, expected.tdr);
+    }
+
+    /// A Web Worker gets the board, the plan and the pieces as bytes, and gives its results back like that.
+    #[test]
+    fn what_goes_to_a_web_worker_and_back_stays_the_same() {
+        use job_pool::copy_through_bytes;
+
+        for (board, pair) in [
+            (PcbBoard::demo_4layer_single_ended(), false),
+            (PcbBoard::demo_4layer_differential(), true),
+            (board_with_a_branch(), false),
+        ] {
+            assert_eq!(copy_through_bytes(&board).unwrap(), board);
+            let config = CrossSectionConfig { sample_step_m: 2.0e-3, ..Default::default() };
+            let plan = if pair {
+                TracePlan::differential(board, "USB_DP", "USB_DN", &config)
+            } else {
+                TracePlan::single_ended(board, "SIG1", &config)
+            };
+            let plan = plan.unwrap();
+            let sent = copy_through_bytes(&plan).unwrap();
+            assert_eq!(format!("{sent:?}"), format!("{plan:?}"));
+
+            let mut cuts = SliceCache::new();
+            let segments: Vec<_> = sent
+                .segments
+                .iter()
+                .map(|segment| match sent.solve_segment(segment, &mut cuts).unwrap() {
+                    SolvedSegment::CrossSection(cut) => SolvedSegment::CrossSection(copy_through_bytes(&cut).unwrap()),
+                    SolvedSegment::ViaJump(via) => SolvedSegment::ViaJump(copy_through_bytes(&via).unwrap()),
+                })
+                .map(Ok)
+                .collect();
+            let cuts = copy_through_bytes(&cuts).unwrap();
+            let lumped: Vec<_> = sent
+                .lumped
+                .iter()
+                .map(|lumped| Ok(copy_through_bytes(&sent.solve_lumped(lumped, &mut cuts.clone()).unwrap()).unwrap()))
+                .collect();
+            let results = plan.cascade(&segments, &lumped).unwrap();
+            let expected = TraceAnalysis::new(plan).run_here().unwrap();
+            assert_eq!((results.tdr, results.s21), (expected.tdr, expected.s21));
+        }
+        let error = PcbImportError::from(serde_json::from_str::<u8>("?").unwrap_err());
+        assert_eq!(copy_through_bytes(&error), Ok(error));
+    }
+
+    /// A pair without a partner beside it has no cross-section, and a crash is an error like any other.
+    #[test]
+    fn a_job_that_fails_says_why() {
+        let board = Shared::new(PcbBoard::demo_4layer_single_ended());
+        let plan = |net: &str| {
+            let config = CrossSectionConfig::default();
+            submit(crate::PlanTrace { board: board.clone(), nets: vec![net.to_owned()], config }).wait()
+        };
+        let why = PcbImportError::from(plan("NOTHING").unwrap_err());
+        assert!(matches!(why, PcbImportError::PathNotFound(_)), "{why}");
+        let plan = Shared::new(plan("SIG1").unwrap());
+        let crashed = submit(SolveCut { plan, segment: usize::MAX }).wait().unwrap_err();
+        assert!(matches!(PcbImportError::from(crashed), PcbImportError::Job(_)));
     }
 
     /// CAD tools draw a pad on every layer, also inside the antipads. That lowered the dip at the vias of a real

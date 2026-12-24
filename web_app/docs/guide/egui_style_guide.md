@@ -367,9 +367,9 @@ palette and the stackup model/editor from `pcb_stackup`:
 
 ## 8. Responsiveness & WASM Portability
 
-- Never block the UI thread on native or `wasm32` (`PIT-005`). Run heavy solves off-thread or in
-  non-blocking steps (e.g. `electrostatic_2d::BackgroundSolve` on native threads / browser
-  Dedicated Web Workers, or non-blocking GPU stepping for 3D FDTD).
+- Never block the UI thread on native or `wasm32` (`PIT-005`). Run heavy work on the CPU as a
+  job of the [job pool](../design/web_workers), which uses threads or Web Workers, and step a 3D FDTD on the
+  GPU without blocking.
 - Replay off-thread solve timings into `SharedProfiler` (e.g. `record_worker_profile`) so the
   `Profiler` tab works consistently across all solvers.
 - Check UI changes on both native and `wasm32-unknown-unknown` targets with `cargo clippy`.

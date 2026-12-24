@@ -1,0 +1,181 @@
+# Job Pool & Web Workers
+
+How heavy work leaves the thread that draws the app: on threads in the native app, and in Web Workers in the browser. The code that asks for the work is the same for both.
+
+## In short
+
+1. You submit a **job**, which is data, and get a **handle** at once.
+2. You await the handle, or ask it once per frame. Either gives you a `Result`.
+3. **Nothing that goes wrong in a job panics in your code.** You get an error value.
+4. You can stop a job. Its result is then `Stopped`.
+
+```rust
+let mut job = job_pool::submit(SolveCut { plan, segment });
+
+// Get the result in one of three ways. In async code, which uses up the handle:
+let solved = job.await?;
+
+// In egui, once per frame. It gives `None` until the job is done:
+if let Some(result) = job.try_take() { /* ... */ }
+
+// In tests and Python, but not in the browser, where the page must never block:
+let solved = job.wait()?;
+
+// Or give up on it. Dropping it does the same:
+job.stop();
+```
+
+## A job is data
+
+A Web Worker has its own memory, so it can't be given a closure, a reference or a function: only bytes. What gets sent is in effect an enum: which kind of job it is, and its data. The worker runs the same build of the app, so it already has the code. It matches on the kind and calls that code.
+
+In Rust, each kind is a type of its own:
+
+```rust
+#[derive(Serialize, Deserialize)]
+struct SolveCut { /* ... */ }
+
+impl Job for SolveCut {
+    const NAME: &'static str = "solve a cut";
+    type Output = CutImpedance;
+    type Error = PcbImportError;
+
+    fn run(self, context: &JobContext) -> Result<CutImpedance, JobError<PcbImportError>> { /* ... */ }
+}
+```
+
+Why not one large enum in the code as well?
+
+- **The result has the right type.** `submit(SolveCut)` gives a `CutImpedance`. With one enum, each caller would get an enum of all results, and have to handle those that can't happen.
+- **The pool stays independent.** It is at the bottom, and doesn't know the crates that use it. Each crate has its own jobs, and the app lists them all once at the start, in `workbench_app::register_jobs`. That list is the `match`.
+
+A native thread gets the job as it is, without turning it into bytes.
+
+## What can happen to a job
+
+| Result | When |
+| --- | --- |
+| `Ok(output)` | It is done |
+| `Err(Failed(error))` | The work itself returned an error, such as a cut without ground |
+| `Err(Stopped)` | Somebody stopped it |
+| `Err(Crashed(message))` | It panicked, ran out of memory, or its worker was lost |
+| `Err(Taken)` | `try_take` has already given the result away |
+
+**The result is moved out, once.** Results can be large, so the pool keeps no copy. `await` and `wait` take the handle itself, so the compiler won't let you use it again. `try_take` can't do that, as a page asks in every frame, so after the result it only returns `None`.
+
+A crashed job isn't tried again, as it would most likely crash again.
+
+## No panics
+
+The pool never panics, and never hides that something went wrong. Every submitted job ends in one of the results above, so nobody waits forever.
+
+| | Native | Browser |
+| --- | --- | --- |
+| **A job panics** | `catch_unwind` catches it. The thread goes on | The whole worker is unusable afterwards, as Rust can't clean up there. It is replaced, and jobs that waited go to another |
+| **A job runs out of memory** | The app ends. This can't be caught | Like a panic: only that worker is lost |
+| **A worker doesn't start** | | Another one is tried. After two in a row, those that run do its work. If there are none, jobs run on the page's thread until the page is loaded again, and the monitor says so |
+
+What this can't cover:
+
+- **A panic on the page's thread in the browser** ends the app. That includes a job that runs there because no worker started.
+- **A browser may end a worker without telling the page**, for example when memory is short. The monitor shows how long each job has been running, so that this can be seen.
+
+Jobs still return errors for what can be expected to go wrong. `Crashed` is for mistakes in the code, and should be fixed like one.
+
+## Stopping a job
+
+`stop` can be called at any time, and the handle gives `Stopped` straight away. If the job was done before that, you get its result. Dropping the handle stops the job too, so a closed page leaves nothing running.
+
+What it does to the work depends on where the job is:
+
+| The job is | Native | Browser |
+| --- | --- | --- |
+| Waiting | Removed | Removed |
+| Running | A flag is set, and the job stops where it next looks at it | The worker may go on for half a second. If the job still runs then, the worker is ended |
+
+**The flag** is for work with a loop, which looks at it once per round:
+
+```rust
+for step in steps {
+    context.check_stop()?; // returns `Stopped`
+    // ...
+}
+```
+
+Work without a loop, such as solving one matrix, runs to its end on native. Its thread is busy until then, but nobody waits for it.
+
+**The browser can't use a flag.** A worker only receives messages between jobs, so "please stop" would arrive after the job is done. A flag that both can see needs shared memory, which [we don't have](#why-not-shared-memory). Ending the worker works for every job, with or without a loop. But a new one has to start and get its [shared data](#large-data) again, and most jobs are done within the half second, so it is only done to those that aren't.
+
+## Rules
+
+1. **A job starts no other job, and waits for none.** Its caller does. Otherwise all workers could be busy waiting for jobs that have no worker left.
+2. **Results don't depend on timing.** They are the same with one worker and with eight. If two cuts look the same, the caller submits the first one of the plan, and uses its result for both.
+3. **Two priorities:** what somebody is waiting for, such as a cut that was clicked, goes before the rest. Within each, first come, first served.
+4. **The pool knows nothing of egui or boards.** It runs in tests and Python without a user interface.
+5. **One pool for the app.** Native uses one thread less than the processor has, and the browser up to 4 workers, because of their memory. Libraries that a job calls start no threads of their own.
+
+## Sending data
+
+This is for the browser only.
+
+**As binary, not as text.** The data is only copied within the computer, so its size hardly matters, but turning it into text and back takes time. For one cut of a real board, writing the text took 12 ms on the page's thread and reading it 8 ms in the worker. Both sides are the same build of the app, so the format can change at any time and needs no version.
+
+**Send what the work starts from, not what can be worked out from it.** A cut is about 20 pieces of copper, but 72 000 cells once it has a mesh. So a worker makes the mesh itself, which also takes that off the page's thread.
+
+### Large data
+
+Many jobs need the same board. `Shared<PcbBoard>` is like an `Arc`: on native, all jobs use the one there is. In the browser it is sent to each worker once, before the first job there that needs it, and jobs only have its number. A worker forgets it when the last one on the page is gone.
+
+A test sends jobs and results through bytes and back, and checks that they stay the same: `copy_through_bytes`.
+
+## Watching the workers
+
+Each worker has a memory of its own, which the app can't see into. So a worker reports with each result, and the pool keeps the latest report of each:
+
+- its state: starting, idle or running, since when, and which job
+- how many jobs it has done
+- the size of its heap, the most it used during its last job, and the use of each part of the code
+
+The heap of a worker never shrinks. A worker that has been idle for 30 seconds is ended, which gives the memory back.
+
+The pool also counts the jobs that wait, those that crashed, and the workers that it had to replace. The **Workers** tab of the profiler shows all this, and `job_pool::status()` gives it to a test. On native it shows the threads, without memory, as they share that of the app.
+
+## What goes through it
+
+| Work | Jobs |
+| --- | --- |
+| Planning a trace | One |
+| Cuts, vias and pads of a trace | One each, all at once. A cut makes its mesh in the job. Cuts that look the same are solved once |
+| Branches and gaps of a trace | One each, once all cuts are there, as they use them |
+| 2D solves of the other pages and their optimisers | One for each field. Their mesh is still made on the app's thread |
+
+The 3D solver isn't part of it, as it runs on the GPU.
+
+## How much it helps
+
+Traces of a real board, the Olimex ESP32-PoE, on a processor with 8 cores:
+
+| Trace | One piece at a time | Native, 15 threads | Browser, 4 workers |
+| --- | --- | --- | --- |
+| USB pair `/D±`, 28 cuts | 7.8 s | 1.8 s | 4.6 s |
+| Ethernet pair `/TD±`, 42 cuts | 16 s | 3.8 s | |
+
+The first column adds up the time of each piece on native. In the browser, the page never took more than 60 ms for a frame meanwhile. The board has 1.3 MB as bytes, and the results of all pieces together 5.2 MB, nearly all of it the fields of the via.
+
+## Why not shared memory
+
+Threads that share memory also exist in the browser, and would be closer to native. As of December 2026 they need:
+
+- a nightly Rust compiler that builds the standard library again
+- special headers from the web server, which GitHub Pages can't send
+- changes to `visualiser_ui`, which keeps GPU objects where threads could reach them, and `wgpu` doesn't allow that
+
+If that changes, they can replace the workers behind the same handle.
+
+## In the code
+
+- `engine/job_pool/src/lib.rs`: `Job`, `submit`, `JobError`. `handle.rs`: the handle. `shared.rs`: data that many jobs need. `status.rs`: what the monitor shows.
+- `threads.rs`: the native pool. `web.rs`: the pool in the browser, and what a worker calls. `engine/workbench_app/job_worker.ts`: the worker's side of the messages. How it finds the program is [PIT-008](../pitfalls/PIT-008).
+- Jobs: `SolveJob` in `electrostatic_2d`, and `jobs.rs` in `pcb_import`.
+
+**To add a kind of job**, implement `Job` for a type with its data, and add it to `workbench_app::register_jobs`. A test there has the list. Without that, it works on native but crashes in the browser, where the error says that it isn't registered.

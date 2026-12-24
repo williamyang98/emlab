@@ -1,7 +1,6 @@
 //! The Impedance tab: what to calculate, and the columns around the board.
 
-use std::sync::Arc;
-
+use job_pool::{JobHandle, Priority, Shared, submit_with};
 use visualiser_ui::ui::{self, CalculateAction, Tone};
 
 use super::{
@@ -9,7 +8,7 @@ use super::{
     timeline::{self, Stop},
 };
 use crate::{
-    CrossSectionConfig, PcbBoard, LumpedPlan, SignalNets, TraceAnalysis,
+    CrossSectionConfig, LumpedPlan, PcbBoard, PcbImportError, PlanTrace, SignalNets, TraceAnalysis,
     TraceProfileResults, TraceSection, TraceSegment, reference::is_ground_name,
 };
 
@@ -38,24 +37,57 @@ impl ProfileInputs {
 
 pub(super) struct RunningProfile {
     pub(super) inputs: ProfileInputs,
-    pub(super) board: Arc<PcbBoard>,
-    pub(super) analysis: TraceAnalysis,
-    /// What there is of it so far.
-    pub(super) partial: SolvedProfile,
+    board: Shared<PcbBoard>,
+    stage: Stage,
+}
+
+enum Stage {
+    Planning(JobHandle<PlanTrace>),
+    Solving {
+        analysis: Box<TraceAnalysis>,
+        /// What there is of it so far.
+        partial: Box<SolvedProfile>,
+    },
 }
 
 impl RunningProfile {
-    fn new(inputs: ProfileInputs, board: Arc<PcbBoard>, analysis: TraceAnalysis) -> Self {
-        let mut partial = SolvedProfile::new(inputs.clone(), board.clone(), analysis.partial());
-        partial.waiting = analysis.waiting().to_vec();
-        partial.beside = beside_of(&analysis);
-        Self { inputs, board, analysis, partial }
+    /// What there is of it so far. `None` until its path is known.
+    pub(super) fn partial(&self) -> Option<&SolvedProfile> {
+        match &self.stage {
+            Stage::Planning(_) => None,
+            Stage::Solving { partial, .. } => Some(partial),
+        }
     }
 
-    fn update_partial(&mut self) {
-        self.partial = SolvedProfile::new(self.inputs.clone(), self.board.clone(), self.analysis.partial());
-        self.partial.waiting = self.analysis.waiting().to_vec();
-        self.partial.beside = beside_of(&self.analysis);
+    /// The part that is done, from 0 to 1.
+    fn progress(&self) -> f32 {
+        match &self.stage {
+            Stage::Planning(_) => 0.0,
+            Stage::Solving { analysis, .. } => analysis.progress(),
+        }
+    }
+
+    /// Takes what is done. Gives the results once that is everything.
+    fn poll(&mut self, ctx: &egui::Context) -> Result<Option<TraceProfileResults>, PcbImportError> {
+        let on_progress = {
+            let ctx = ctx.clone();
+            move || ctx.request_repaint()
+        };
+        if let Stage::Planning(job) = &mut self.stage {
+            let Some(plan) = job.try_take() else { return Ok(None) };
+            let analysis = Box::new(TraceAnalysis::new(plan?));
+            let partial = Box::new(SolvedProfile::partial(&self.inputs, &self.board, &analysis));
+            self.stage = Stage::Solving { analysis, partial };
+        }
+        let Stage::Solving { analysis, partial } = &mut self.stage else { return Ok(None) };
+        let before = analysis.progress();
+        if analysis.poll(on_progress)? {
+            return analysis.results().map(Some);
+        }
+        if analysis.progress() != before {
+            **partial = SolvedProfile::partial(&self.inputs, &self.board, analysis);
+        }
+        Ok(None)
     }
 }
 
@@ -66,7 +98,7 @@ fn beside_of(analysis: &TraceAnalysis) -> Vec<(LumpedPlan, bool)> {
 pub(super) struct SolvedProfile {
     pub(super) inputs: ProfileInputs,
     /// The board as it was then: its stackup can be edited since.
-    pub(super) board: Arc<PcbBoard>,
+    pub(super) board: Shared<PcbBoard>,
     pub(super) results: TraceProfileResults,
     pub(super) sections: Vec<TraceSection>,
     /// For each of its gaps in a plane.
@@ -80,7 +112,7 @@ pub(super) struct SolvedProfile {
 }
 
 impl SolvedProfile {
-    pub(super) fn new(inputs: ProfileInputs, board: Arc<PcbBoard>, results: TraceProfileResults) -> Self {
+    pub(super) fn new(inputs: ProfileInputs, board: Shared<PcbBoard>, results: TraceProfileResults) -> Self {
         Self {
             inputs,
             board,
@@ -90,6 +122,15 @@ impl SolvedProfile {
             waiting: Vec::new(),
             beside: Vec::new(),
             results,
+        }
+    }
+
+    /// What there is of `analysis` so far.
+    fn partial(inputs: &ProfileInputs, board: &Shared<PcbBoard>, analysis: &TraceAnalysis) -> Self {
+        Self {
+            waiting: analysis.waiting().to_vec(),
+            beside: beside_of(analysis),
+            ..Self::new(inputs.clone(), board.clone(), analysis.partial())
         }
     }
 
@@ -176,55 +217,33 @@ impl PcbImportPage {
         ProfileInputs { nets, config }
     }
 
-    pub(super) fn start_analysis(&mut self) {
+    pub(super) fn start_analysis(&mut self, ctx: &egui::Context) {
         let inputs = self.profile_inputs();
         let copy = self.profiles.copy_of(&self.board);
-        let board = copy.unwrap_or_else(|| Arc::new(self.board.clone()));
-        let started = match inputs.signal_nets() {
-            SignalNets::Single(net) => {
-                TraceAnalysis::single_ended(board.clone(), net, &inputs.config)
-            }
-            SignalNets::Differential { pos, neg } => {
-                TraceAnalysis::differential(board.clone(), pos, neg, &inputs.config)
-            }
-        };
+        let board = copy.unwrap_or_else(|| self.board.clone().into());
+        let plan = PlanTrace { board: board.clone(), nets: inputs.nets.clone(), config: inputs.config.clone() };
+        let ctx = ctx.clone();
+        let job = submit_with(Priority::First, plan).on_done(move || ctx.request_repaint());
+        self.running = Some(RunningProfile { inputs, board, stage: Stage::Planning(job) });
         self.profile_error = None;
-        match started {
-            Ok(analysis) => {
-                self.running = Some(RunningProfile::new(inputs, board, analysis));
-                self.clear_selection();
-            }
-            Err(e) => self.profile_error = Some(e.to_string()),
-        }
+        self.clear_selection();
     }
 
-    /// Solves a little more of the running profile in each frame.
+    /// Takes what is solved of the running profile. Call it in each frame.
     pub(super) fn poll_analysis(&mut self, ctx: &egui::Context) {
         let Some(running) = &mut self.running else {
             return;
         };
-        let ctx = ctx.clone();
-        let before = running.analysis.progress();
-        let is_done = match running.analysis.poll(move || ctx.request_repaint()) {
-            Ok(false) => {
-                if running.analysis.progress() != before {
-                    running.update_partial();
-                }
-                return;
-            }
-            Ok(true) => Ok(()),
-            Err(e) => Err(e),
-        };
-        let Some(running) = self.running.take() else {
-            return;
-        };
-        match is_done.and_then(|()| running.analysis.finish()) {
-            Ok(results) => {
-                self.profiles.insert(SolvedProfile::new(running.inputs, running.board, results));
+        match running.poll(ctx) {
+            Ok(None) => {}
+            Ok(Some(results)) => {
+                let Some(RunningProfile { inputs, board, .. }) = self.running.take() else { return };
+                self.profiles.insert(SolvedProfile::new(inputs, board, results));
                 // Others may have been chosen since. What is selected stays, as it was in the partial results
                 self.profiles.show(&self.profile_inputs().nets);
             }
             Err(e) => {
+                self.running = None;
                 self.profile_error = Some(e.to_string());
                 self.clear_selection();
             }
@@ -383,7 +402,7 @@ impl PcbImportPage {
             let right_to_left = egui::Layout::right_to_left(egui::Align::Center);
             ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 28.0), right_to_left, |ui| {
                 match ui::calculate_button(ui, self.running.is_some(), &valid) {
-                    Some(CalculateAction::Calculate) => self.start_analysis(),
+                    Some(CalculateAction::Calculate) => self.start_analysis(ui.ctx()),
                     Some(CalculateAction::Cancel) => {
                         self.running = None;
                         // An earlier result shows again, which can be shorter
@@ -392,7 +411,7 @@ impl PcbImportPage {
                     None => {}
                 }
                 if let Some(running) = &self.running {
-                    ui.add(ui::progress_bar(running.analysis.progress()));
+                    ui.add(ui::progress_bar(running.progress()));
                 }
             });
             if let Some(error) = &self.profile_error {

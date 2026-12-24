@@ -231,7 +231,7 @@ mod tests {
 
     #[test]
     fn cuts_that_look_the_same_are_solved_once_and_never_block() {
-        let board = Arc::new(PcbBoard::demo_4layer_single_ended());
+        let board = job_pool::Shared::new(PcbBoard::demo_4layer_single_ended());
         let config = CrossSectionConfig::default();
         let results = analyze_trace_single_ended(&board, "SIG1", &config).unwrap();
         let solved = SolvedProfile {

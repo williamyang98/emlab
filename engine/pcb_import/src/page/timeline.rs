@@ -410,7 +410,7 @@ mod tests {
 
     #[test]
     fn it_follows_the_arrow_keys_and_the_pointer() {
-        let board = std::sync::Arc::new(PcbBoard::demo_4layer_single_ended());
+        let board = job_pool::Shared::new(PcbBoard::demo_4layer_single_ended());
         let config = CrossSectionConfig::default();
         let results = analyze_trace_single_ended(&board, "SIG1", &config).unwrap();
         let solved = SolvedProfile {

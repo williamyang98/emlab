@@ -10,5 +10,5 @@
     "outDir": "gen",
     "rootDir": "."
   },
-  "files": ["electrostatic_worker.ts"]
+  "files": ["job_worker.ts"]
 }

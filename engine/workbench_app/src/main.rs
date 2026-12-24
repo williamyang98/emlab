@@ -121,9 +121,10 @@ fn install_web_bridges(window: &web_sys::Window, ctx: egui::Context, route_handl
 fn main() {
     use wasm_bindgen::JsCast as _;
 
-    // When loaded inside a Dedicated Web Worker (no `window`), skip starting the egui app;
-    // the worker invokes `electrostatic_2d::worker::run_electrostatic_job` directly.
+    workbench_app::register_jobs();
+    // A Web Worker of the job pool runs this too, but it has no window, and only does what the page sends it
     if web_sys::window().is_none() {
+        job_pool::start_worker();
         return;
     }
 

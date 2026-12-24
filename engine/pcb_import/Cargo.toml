@@ -31,10 +31,12 @@ egui-wgpu = { workspace = true, optional = true }
 electrostatic_2d = { path = "../electrostatic_2d" }
 electrostatic_2d_ui = { path = "../electrostatic_2d_ui", optional = true }
 gpu_common = { path = "../gpu_common" }
+job_pool = { path = "../job_pool" }
 pcb_stackup = { path = "../pcb_stackup" }
 rfd = { workspace = true, optional = true }
 rf_math = { path = "../rf_math" }
-serde = { workspace = true }
+# `rc`: the fields of a via are shared
+serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 via_25d = { path = "../via_25d" }

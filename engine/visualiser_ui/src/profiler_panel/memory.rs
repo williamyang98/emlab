@@ -341,7 +341,7 @@ fn kind_help(kind: MemoryKind) -> &'static str {
              dropped ones stay until JavaScript's garbage collector runs."
         }
         MemoryKind::Worker => {
-            "The heap of the Web Worker that solves in 2D, as it was after its last solve"
+            "The heaps of the Web Workers, as they were after their last job"
         }
     }
 }
@@ -404,13 +404,13 @@ fn totals_ui(ui: &mut Ui, s: &MemorySnapshot) {
             ),
         }
         if let Some(w) = s.worker {
-            let peak = format!("heap, peak {} in use", byte_label(w.peak_bytes));
-            total("Worker", byte_label(w.heap_bytes), peak);
+            let peak = format!("heaps of {} workers, peak {} in use", w.workers, byte_label(w.peak_bytes));
+            total("Workers", byte_label(w.heap_bytes), peak);
         }
     });
 }
 
-fn table(ui: &mut Ui, id: &str, headers: &[&str], add_rows: impl FnOnce(&mut Ui)) {
+pub(super) fn table(ui: &mut Ui, id: &str, headers: &[&str], add_rows: impl FnOnce(&mut Ui)) {
     egui::Grid::new(("profiler:memory", id))
         .striped(true)
         .num_columns(headers.len())

@@ -1,10 +1,11 @@
 //! [`Solve2d`]: a design's meshed scene, ready to solve on this thread or in the background, and
 //! [`TemResults2d`], what that gives for the cross-section of a line.
 
+use job_pool::{JobError, JobHandle, Priority, submit_with};
 use rf_math::LineModes;
 
 use crate::{
-    BackgroundSolve, ContinuousScene2d, DiscreteScene2d, MeshReport2d, Meshed2d,
+    ContinuousScene2d, DiscreteScene2d, MeshReport2d, Meshed2d,
     ProfiledSolveOutput, Solution2d, SolveJob, SolveOutput, SolveProfile, TemParameters,
 };
 
@@ -49,13 +50,13 @@ impl<R> Solve2d<R> {
         (self.finish)(outputs?)
     }
 
-    /// Solves in the background: on threads, or in a Web Worker in the browser. `on_progress` is
-    /// called after each job, for example to request a repaint. Poll for the results then.
+    /// Solves on the [`job_pool`]. `on_progress` is called after each job, for example to request a
+    /// repaint. Poll for the results then.
     pub fn start(self, on_progress: impl Fn() + Clone + Send + 'static) -> RunningSolve2d<R> {
         let jobs = self
             .jobs
             .into_iter()
-            .map(|job| (BackgroundSolve::spawn(job, on_progress.clone()), None))
+            .map(|job| (submit_with(Priority::First, job).on_done(on_progress.clone()), None))
             .collect();
         RunningSolve2d { jobs, finish: Some(self.finish) }
     }
@@ -109,9 +110,12 @@ impl Solve2d<TemResults2d> {
     }
 }
 
-/// A [`Solve2d`] in the background. Dropping it ignores its results.
+type JobOutput = Result<ProfiledSolveOutput, String>;
+
+/// A [`Solve2d`] in the background. Dropping it stops it.
 pub struct RunningSolve2d<R> {
-    jobs: Vec<(BackgroundSolve, Option<Result<ProfiledSolveOutput, String>>)>,
+    /// With the output of those that are done.
+    jobs: Vec<(JobHandle<SolveJob>, Option<JobOutput>)>,
     finish: Option<Finish<R>>,
 }
 
@@ -120,7 +124,7 @@ impl<R> RunningSolve2d<R> {
     pub fn poll(&mut self) -> Option<Result<R, String>> {
         for (job, output) in &mut self.jobs {
             if output.is_none() {
-                *output = job.try_take_profiled();
+                *output = job.try_take().map(|result| result.map_err(|e: JobError<String>| e.to_string()));
             }
         }
         if self.jobs.iter().any(|(_, output)| output.is_none()) {
@@ -128,7 +132,7 @@ impl<R> RunningSolve2d<R> {
         }
         let finish = self.finish.take()?;
         let outputs: Result<_, String> =
-            self.jobs.drain(..).filter_map(|(_, output)| output).collect();
+            std::mem::take(&mut self.jobs).into_iter().filter_map(|(_, output)| output).collect();
         Some(outputs.and_then(finish))
     }
 }

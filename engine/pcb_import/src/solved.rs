@@ -2,6 +2,7 @@
 //!
 //! @design(trace_impedance)
 
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 use electrostatic_2d::Solve2d;
@@ -28,7 +29,7 @@ pub enum SolvedSegment {
 }
 
 /// The result of a [`ViaJumpPlan`].
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SolvedVia {
     /// What was solved: [`ViaJumpPlan::model`], or another one in its place.
     pub model: Via25dConfig,
@@ -40,10 +41,10 @@ pub struct SolvedVia {
 }
 
 /// The result of a [`LumpedPlan`].
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SolvedLumped(pub(crate) SolvedPart);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum SolvedPart {
     /// Of a pad or a branch.
     Stub(Stub),

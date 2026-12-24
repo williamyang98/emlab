@@ -3,6 +3,7 @@
 //!
 //! @design(trace_impedance)
 
+use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
 
 use crate::{
@@ -29,7 +30,7 @@ pub struct TraceSetup {
 }
 
 /// One end of a [`TraceSetup`], where a source or a load goes from the trace to its reference plane.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TracePort {
     /// One for each trace.
     pub leads: Vec<PortLead>,
@@ -42,7 +43,7 @@ pub struct TracePort {
 }
 
 /// Where a [`TracePort`] is on one trace.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PortLead {
     pub position_m: [f64; 2],
     pub width_m: f64,

@@ -293,8 +293,9 @@ impl PcbImportPage {
         }
         if let Some(running) = &self.running
             && running.inputs.nets == self.profile_inputs().nets
+            && let Some(partial) = running.partial()
         {
-            draw_waiting(painter, colors, view, &running.partial);
+            draw_waiting(painter, colors, view, partial);
         }
         let Some(solved) = self.solved() else {
             self.draw_ports(painter, colors, view);
@@ -609,7 +610,7 @@ mod tests {
     /// Beside the trace, a click in the gap still selects it. On the board next to it, it selects nothing.
     #[test]
     fn a_click_in_a_gap_selects_a_cut_over_it() {
-        let board = std::sync::Arc::new(PcbBoard::demo_4layer_single_ended());
+        let board = job_pool::Shared::new(PcbBoard::demo_4layer_single_ended());
         let config = CrossSectionConfig::default();
         let results = analyze_trace_single_ended(&board, "SIG1", &config).unwrap();
         let inputs = crate::page::impedance::ProfileInputs { nets: vec!["SIG1".into()], config };

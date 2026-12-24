@@ -42,7 +42,7 @@ pub struct Vec4f {
 unsafe impl Pod for Vec4f {}
 
 #[repr(i32)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Enum)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Enum, serde::Serialize, serde::Deserialize)]
 pub enum Axis3D {
     X = 0,
     Y = 1,

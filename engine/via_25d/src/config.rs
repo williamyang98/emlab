@@ -1,11 +1,12 @@
 //! [`Via25dConfig`]: configuration for the fast 2.5D hybrid electrostatic + cascaded ABCD via
 //! solver, wrapping [`via_design::ViaConfig`] with 2D meshing settings.
 
+use serde::{Deserialize, Serialize};
 use via_design::{ViaConfig, ViaPreset};
 
 /// Complete descriptor for a 2.5D via solve: a [`ViaConfig`] geometry plus 2D electrostatic
 /// meshing parameters for the top and side cross-section slices.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Via25dConfig {
     /// Physical PCB via geometry, stackup, feeds, return vias, and frequency band (`f_max_hz`).
     pub via: ViaConfig,

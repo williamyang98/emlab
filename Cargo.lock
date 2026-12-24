@@ -1182,16 +1182,12 @@ name = "electrostatic_2d"
 version = "0.1.0"
 dependencies = [
  "faer",
+ "job_pool",
  "js-sys",
- "mem_track",
  "rf_math",
  "scope",
  "serde",
- "serde_json",
  "thiserror 2.0.21",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
 ]
 
 [[package]]
@@ -2009,11 +2005,13 @@ dependencies = [
  "cgmath",
  "enum-map",
  "futures",
+ "job_pool",
  "js-sys",
  "mem_track",
  "ndarray",
  "pollster 1.0.3",
  "scope",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
  "wasm-bindgen",
@@ -2371,6 +2369,21 @@ checksum = "38c0b942f458fe50cdac086d2f946512305e5631e720728f2a61aabcd47a6264"
 dependencies = [
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "job_pool"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "mem_track",
+ "pollster 1.0.3",
+ "rmp-serde",
+ "scope",
+ "serde",
+ "thiserror 2.0.21",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
@@ -3348,6 +3361,7 @@ dependencies = [
  "electrostatic_2d",
  "electrostatic_2d_ui",
  "gpu_common",
+ "job_pool",
  "pcb_stackup",
  "pollster 1.0.3",
  "rf_math",
@@ -4023,6 +4037,25 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "rmp"
+version = "0.8.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ba8be72d372b2c9b35542551678538b562e7cf86c3315773cae48dfbfe7790c"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
+name = "rmp-serde"
+version = "1.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72f81bee8c8ef9b577d1681a70ebbc962c232461e397b22c208c43c04b67a155"
+dependencies = [
+ "rmp",
+ "serde",
 ]
 
 [[package]]
@@ -4896,6 +4929,7 @@ dependencies = [
  "pollster 1.0.3",
  "rf_math",
  "search_ui",
+ "serde",
  "transmission_line_2d",
  "via_design",
  "visualiser_ui",
@@ -4942,6 +4976,7 @@ dependencies = [
  "pollster 1.0.3",
  "rf_math",
  "search_ui",
+ "serde",
  "transmission_line_2d",
  "visualiser_ui",
  "wgpu",
@@ -4962,6 +4997,7 @@ dependencies = [
  "egui_plot",
  "futures",
  "gpu_common",
+ "job_pool",
  "log",
  "mem_track",
  "ndarray",
@@ -5726,9 +5762,11 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "egui_kittest",
+ "electrostatic_2d",
  "electrostatic_2d_scenarios",
  "env_logger",
  "gpu_common",
+ "job_pool",
  "js-sys",
  "log",
  "mem_track",

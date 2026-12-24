@@ -7,6 +7,7 @@
 //!
 //! Design overview: @design(via_25d_solver).
 
+use serde::{Deserialize, Serialize};
 use std::f64::consts::{FRAC_PI_4, PI};
 
 use rf_math::{C0_SI, Complex64, MU_0_SI};
@@ -135,7 +136,7 @@ fn solve_complex_linear(
 
 /// Parallel-plate cavity formed by two solid ground planes separated by `height_m` of dielectric
 /// `epsilon_r`, pierced by signal barrel(s) and shorted by return via posts.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ParallelPlateCavity {
     pub height_m: f64,
     pub epsilon_r: f64,

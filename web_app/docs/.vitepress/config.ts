@@ -108,6 +108,7 @@ export default defineConfig({
           { text: "3D Via Optimiser", link: "/design/via_3d_optimiser" },
           { text: "2.5D Trace Impedance", link: "/design/trace_impedance" },
           { text: "PCB & 3D Visualisation", link: "/design/pcb_visualisation" },
+          { text: "Job Pool & Web Workers", link: "/design/web_workers" },
         ],
       },
       {

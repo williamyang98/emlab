@@ -1,9 +1,11 @@
 //! Error types for PCB board import, validation, path tracing, and cross-section solving.
 
+use job_pool::JobError;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Errors returned by [`crate::PcbBoard`] validation, manifest I/O, path tracing, and solving.
-#[derive(Debug, Error)]
+#[derive(Clone, Debug, PartialEq, Error, Serialize, Deserialize)]
 pub enum PcbImportError {
     #[error("invalid board: {0}")]
     InvalidBoard(String),
@@ -16,7 +18,7 @@ pub enum PcbImportError {
     File { file: String, reason: String },
 
     #[error("unreadable JSON: {0}")]
-    Manifest(#[from] serde_json::Error),
+    Manifest(String),
 
     #[error("trace path error: {0}")]
     PathNotFound(String),
@@ -33,6 +35,25 @@ pub enum PcbImportError {
 
     #[error("3D FDTD scene error: {0}")]
     Fdtd3d(String),
+
+    /// A job was stopped or crashed.
+    #[error("the calculation didn't finish: {0}")]
+    Job(String),
+}
+
+impl From<serde_json::Error> for PcbImportError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Manifest(error.to_string())
+    }
+}
+
+impl From<JobError<Self>> for PcbImportError {
+    fn from(error: JobError<Self>) -> Self {
+        match error {
+            JobError::Failed(error) => error,
+            other => Self::Job(other.to_string()),
+        }
+    }
 }
 
 impl PcbImportError {

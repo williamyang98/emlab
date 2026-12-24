@@ -1,7 +1,7 @@
 use crate::scene::NetId;
 
 /// Summary and diagnostic report produced by [`Mesher2d::mesh`](super::Mesher2d::mesh).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct MeshReport2d {
     pub nx: usize,
     pub ny: usize,

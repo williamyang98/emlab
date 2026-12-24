@@ -4,12 +4,14 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+serde = { workspace = true }
 bytemuck = { workspace = true, features = ["derive"] }
 cgmath = { workspace = true }
 enum-map = { workspace = true }
 ndarray = { workspace = true }
 thiserror = { workspace = true }
 wgpu = { workspace = true }
+job_pool = { path = "../job_pool" }
 mem_track = { path = "../mem_track" }
 scope = { path = "../scope" }
 pollster = { workspace = true, optional = true }

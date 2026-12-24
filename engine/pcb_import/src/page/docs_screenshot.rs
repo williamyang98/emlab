@@ -16,9 +16,10 @@ fn gpu_generate_impedance_tab_screenshots() {
     page.set_board(PcbBoard::demo_4layer_single_ended(), "Demo");
     page.sub_tab = PageSubTab::Impedance;
     page.view_mode = ViewMode::View2d;
-    page.start_analysis();
     let ctx = egui::Context::default();
-    while page.running.as_ref().is_some_and(|running| running.analysis.waiting().len() > WAITING) {
+    page.start_analysis(&ctx);
+    let waiting = |running: &impedance::RunningProfile| running.partial().map_or(usize::MAX, |p| p.waiting.len());
+    while page.running.as_ref().is_some_and(|running| waiting(running) > WAITING) {
         page.poll_analysis(&ctx);
         std::thread::sleep(std::time::Duration::from_millis(1));
     }

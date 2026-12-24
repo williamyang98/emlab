@@ -11,8 +11,10 @@ log = { workspace = true }
 wgpu = { workspace = true }
 # workspace crates
 ec_fdtd_scenarios = { path = "../ec_fdtd_scenarios" }
+electrostatic_2d = { path = "../electrostatic_2d" }
 electrostatic_2d_scenarios = { path = "../electrostatic_2d_scenarios" }
 gpu_common = { path = "../gpu_common" }
+job_pool = { path = "../job_pool" }
 mem_track = { path = "../mem_track" }
 page_tests_2d = { path = "../page_tests_2d" }
 page_tests_3d = { path = "../page_tests_3d" }

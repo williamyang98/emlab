@@ -1,0 +1,20 @@
+[package]
+name = "job_pool"
+version = "0.1.0"
+edition = "2024"
+description = "Runs heavy work on threads, or in Web Workers in the browser, behind one handle"
+
+[dependencies]
+rmp-serde = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = { workspace = true }
+mem_track = { path = "../mem_track" }
+scope = { path = "../scope" }
+wasm-bindgen = { workspace = true }
+web-sys = { workspace = true, features = ["Document", "Element", "ErrorEvent", "Location", "MessageEvent", "Navigator", "Performance", "Url", "Window", "Worker", "WorkerOptions", "WorkerType", "console"] }
+
+[dev-dependencies]
+pollster = { workspace = true }

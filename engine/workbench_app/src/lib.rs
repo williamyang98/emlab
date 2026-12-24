@@ -2,3 +2,22 @@
 //! for both native desktop (`eframe::run_native`) and browser WebGPU/WASM (`eframe::WebRunner`).
 
 pub mod app;
+
+/// Everything that a Web Worker can be asked to do. The page and its workers both call this first.
+///
+/// @design(web_workers)
+pub fn register_jobs() {
+    job_pool::register::<electrostatic_2d::SolveJob>();
+    pcb_import::register_jobs();
+}
+
+#[cfg(test)]
+mod tests {
+    /// Without it, the job only fails in the browser. Add new kinds of jobs to `register_jobs`.
+    #[test]
+    fn web_workers_know_every_job() {
+        super::register_jobs();
+        let expected = ["2D solve", "plan a trace", "solve a cut", "solve a pad, branch or gap", "solve a via"];
+        assert_eq!(job_pool::registered(), expected);
+    }
+}

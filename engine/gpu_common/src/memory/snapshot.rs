@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     fmt,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::Arc,
 };
 
 use mem_track::capture::{self, Frame, StackUsage};
@@ -18,7 +18,7 @@ pub enum MemoryKind {
     Cpu,
     /// Buffers and textures of every device with a [`crate::GpuContext`].
     Gpu,
-    /// The heap of a browser Web Worker, as it last reported it: see [`record_worker_memory`].
+    /// The heaps of the browser's Web Workers, as they were after their last job: see [`job_pool`].
     Worker,
 }
 
@@ -86,40 +86,36 @@ impl MemoryChange {
     }
 }
 
-/// A Web Worker's heap.
+/// The heaps of all Web Workers together.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WorkerHeap {
-    /// Size of its WebAssembly memory, which never shrinks.
+    /// How many there are.
+    pub workers: usize,
+    /// Size of their WebAssembly memories, which never shrink.
     pub heap_bytes: u64,
+    /// The most that each used during its last job.
     pub peak_bytes: u64,
 }
 
-static WORKER: Mutex<Option<(WorkerHeap, Vec<MemoryRow>)>> = Mutex::new(None);
-
-fn worker() -> MutexGuard<'static, Option<(WorkerHeap, Vec<MemoryRow>)>> {
-    WORKER.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Keeps what a Web Worker reported of its own heap, which this program can't see, for later
-/// [`MemorySnapshot`]s. Replaces the report before. The rows are a scope's path, live and peak bytes.
-pub fn record_worker_memory(
-    heap: WorkerHeap,
-    scopes: impl IntoIterator<Item = (String, u64, u64)>,
-) {
-    let rows = scopes
-        .into_iter()
-        .map(|(scope, bytes, peak_bytes)| MemoryRow {
+/// What the workers of the [`job_pool`] reported of their own heaps, which this program can't see.
+fn worker_memory() -> (Option<WorkerHeap>, Vec<MemoryRow>) {
+    let (mut heap, mut rows) = (WorkerHeap::default(), Vec::new());
+    for memory in job_pool::status().workers.into_iter().filter_map(|worker| worker.memory) {
+        heap.workers += 1;
+        heap.heap_bytes += memory.heap_bytes;
+        heap.peak_bytes += memory.peak_bytes;
+        rows.extend(memory.scopes.into_iter().map(|scope| MemoryRow {
             kind: MemoryKind::Worker,
-            scope,
+            scope: scope.path,
             label: String::new(),
             location: None,
-            bytes,
+            bytes: scope.live_bytes,
             allocations: 0,
-            peak_bytes: Some(peak_bytes),
+            peak_bytes: Some(scope.peak_bytes),
             stack: None,
-        });
-    let rows = rows.collect();
-    *worker() = Some((heap, rows));
+        }));
+    }
+    ((heap.workers > 0).then_some(heap), rows)
 }
 
 /// Total memory at one moment, cheap enough to read many times a second.
@@ -216,10 +212,8 @@ impl MemorySnapshot {
         });
         rows.extend(gpu);
 
-        let worker = worker().as_ref().map(|(heap, worker_rows)| {
-            rows.extend(worker_rows.iter().cloned());
-            *heap
-        });
+        let (worker, worker_rows) = worker_memory();
+        rows.extend(worker_rows);
         Self {
             time_ns: now_ns(),
             rows: merged(rows),
@@ -400,7 +394,7 @@ impl fmt::Display for MemorySnapshot {
         }
         if let Some(heap) = self.worker {
             let (heap, peak) = (byte_label(heap.heap_bytes), byte_label(heap.peak_bytes));
-            write!(f, ", worker heap {heap} (peak {peak})")?;
+            write!(f, ", worker heaps {heap} (peak {peak})")?;
         }
         writeln!(
             f,

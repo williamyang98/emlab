@@ -2,6 +2,7 @@
 //!
 //! @design(trace_impedance)
 
+use serde::{Deserialize, Serialize};
 use pcb_stackup::{CopperContent, PcbStackup, StackupLayerKind};
 use via_25d::Via25dConfig;
 use via_design::{
@@ -40,7 +41,7 @@ pub(crate) struct ViaZone {
 }
 
 /// A via of a [`crate::TracePlan`], or the two of a pair, as the 2.5D via solver gets it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ViaJumpPlan {
     /// Distance from port 1 (metres).
     pub distance_m: f64,
@@ -68,7 +69,7 @@ pub struct ViaJumpPlan {
 }
 
 /// A copper layer at a [`ViaJumpPlan`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ViaLayerPlan {
     /// Stackup row.
     pub layer: usize,

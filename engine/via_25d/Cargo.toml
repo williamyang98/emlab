@@ -9,6 +9,7 @@ default = []
 ui = ["dep:egui", "dep:egui_plot", "dep:egui-wgpu", "dep:electrostatic_2d_ui", "dep:search_ui", "dep:visualiser_ui", "pcb_stackup/ui", "via_design/ui"]
 
 [dependencies]
+serde = { workspace = true }
 egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
 egui_plot = { workspace = true, optional = true }
 egui-wgpu = { workspace = true, optional = true }

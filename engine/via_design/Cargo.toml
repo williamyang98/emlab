@@ -9,6 +9,7 @@ default = []
 ui = ["dep:bytemuck", "dep:egui", "dep:egui_plot", "dep:egui-wgpu", "dep:search_ui", "dep:visualiser_ui", "pcb_stackup/ui"]
 
 [dependencies]
+serde = { workspace = true }
 bytemuck = { workspace = true, optional = true }
 cgmath = { workspace = true }
 egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }

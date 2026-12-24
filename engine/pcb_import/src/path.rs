@@ -5,6 +5,7 @@
 //!
 //! @design(trace_impedance)
 
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 use crate::{
@@ -16,7 +17,7 @@ use crate::{
 };
 
 /// One continuous trace span on a single copper layer.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TraceSpan {
     /// Copper stackup row index.
     pub layer: usize,
@@ -77,7 +78,7 @@ impl TraceSpan {
 }
 
 /// Where a cut goes through both traces of a pair.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct PairPoint {
     pub on_span: [f64; 2],
     pub on_partner: [f64; 2],
@@ -164,7 +165,7 @@ impl TraceSpan {
 }
 
 /// One vertical via transition along a traced net.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ViaJump {
     pub center: [f64; 2],
     pub drill: DrillHole,
@@ -173,14 +174,14 @@ pub struct ViaJump {
 }
 
 /// Ordered element along a single-ended trace path.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum TracePathItem {
     Span(TraceSpan),
     ViaJump(ViaJump),
 }
 
 /// Complete ordered path for one net from start to end.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TracePath {
     pub net: String,
     pub items: Vec<TracePathItem>,
@@ -193,14 +194,14 @@ pub struct TracePath {
 }
 
 /// One of [`TracePath::pads`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PathPad {
     pub layer: usize,
     pub shape: CopperShape,
 }
 
 /// Copper of the net that leads away from its path and ends somewhere, such as at a part.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Branch {
     /// Where it leaves the path, on the centre line of the trace (metres).
     pub at: [f64; 2],
@@ -210,7 +211,7 @@ pub struct Branch {
 }
 
 /// One way on in a [`Branch`], and the pads at its far end.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BranchPiece {
     /// Index of the piece that it goes on from. `None` at the path.
     pub from: Option<usize>,
@@ -266,7 +267,7 @@ impl TracePath {
 }
 
 /// How a path was chosen, and what it leaves out.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PathCoverage {
     /// The pins at its start and end, such as `U4.29`, where the board names them.
     pub ends: [Option<String>; 2],

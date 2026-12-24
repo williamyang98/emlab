@@ -39,8 +39,8 @@ pub use solution::Solution2d;
 pub use solve2d::{RunningSolve2d, Solve2d, TemResults2d};
 pub use solver::{FactorizedSolver, solve};
 pub use worker::{
-    BackgroundSolve, ProfiledSolveOutput, SolveJob, SolveOutput, SolveProfile, WorkerMemory,
-    WorkerScopeMemory, WorkerSpan, WorkerSpanKind,
+    ProfiledSolveOutput, SolveJob, SolveOutput, SolveProfile,
+    WorkerSpan, WorkerSpanKind,
 };
 
 /// Vacuum permittivity $\varepsilon_0$ in $\mathrm{F/m}$ (CODATA 2018 / SI exact).

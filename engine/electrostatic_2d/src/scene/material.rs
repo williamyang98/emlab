@@ -17,7 +17,7 @@ impl MaterialId {
 }
 
 /// Visual appearance metadata for 2D cross-section rendering.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MaterialVisual {
     pub color: [f32; 4],
     pub visible: bool,
@@ -30,7 +30,7 @@ impl MaterialVisual {
 }
 
 /// Named dielectric material for [`ContinuousScene2d`](super::ContinuousScene2d).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Material2d {
     pub name: String,
     pub epsilon_r: f64,

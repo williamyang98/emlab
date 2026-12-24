@@ -1,6 +1,7 @@
 //! Pure-CPU result structures for a 2.5D via solve, including all solved 2D electrostatic slices
 //! for the multi-slice `Workbench` inspector and `via_design`-compatible TDR & S-parameters.
 
+use serde::{Deserialize, Serialize};
 use electrostatic_2d::{
     ContinuousScene2d, DiscreteScene2d, MeshReport2d, Solution2d, SolveProfile, TemResults2d,
 };
@@ -11,7 +12,7 @@ use via_design::{
 use crate::{Via25dConfig, cascade::ViaNetworkModel};
 
 /// One solved 2D electrostatic cross-section of the via, ready for `electrostatic_2d_ui::Viewport2d`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SolvedSlice2d {
     pub name: String,
     pub scene: ContinuousScene2d,

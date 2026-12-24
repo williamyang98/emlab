@@ -31,7 +31,7 @@ use wgpu::util::DeviceExt as _;
 
 pub use snapshot::{
     MemoryChange, MemoryKind, MemoryRow, MemorySample, MemorySnapshot, WorkerHeap,
-    byte_change_label, byte_label, record_worker_memory,
+    byte_change_label, byte_label,
 };
 
 /// Where an allocation was made.

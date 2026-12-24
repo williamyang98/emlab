@@ -3,6 +3,7 @@
 //!
 //! Design overview: @design(via_25d_solver).
 
+use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 use std::ops::Mul;
 
@@ -192,7 +193,7 @@ impl Mul for Abcd {
 }
 
 /// One element along a vertical barrel or stub cascade.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum CascadeElement {
     /// Vertical barrel transmission line through a dielectric layer.
     BarrelLine {
@@ -251,7 +252,7 @@ impl CascadeElement {
 }
 
 /// Feed trace segment connecting a port to the via transition.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FeedSegment {
     pub z0_ohms: f64,
     pub vp_m_s: f64,
@@ -259,7 +260,7 @@ pub struct FeedSegment {
 }
 
 /// Open-ended vertical stub hanging off the entry or exit junction.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StubCascade {
     /// Ordered from the junction outward to the open tip.
     pub elements: Vec<CascadeElement>,
@@ -278,7 +279,7 @@ impl StubCascade {
 }
 
 /// Complete inspectable 2.5D equivalent microwave network extracted from the 2D electrostatic slices.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ViaNetworkModel {
     pub port_ohms: f64,
     pub is_differential: bool,

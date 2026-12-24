@@ -4,7 +4,9 @@
 //!
 //! @design(trace_impedance)
 
-use std::{collections::BTreeSet, sync::Arc};
+use job_pool::Shared;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 use crate::{
     board::PcbBoard,
@@ -27,7 +29,7 @@ const MIN_BRANCH_M: f64 = 0.2e-3;
 const EDGE_HALVINGS: usize = 4;
 
 /// What is solved to get the impedance of a trace or a pair, from port 1 to port 2. [`crate::TraceAnalysis`] solves it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TracePlan {
     /// One net, or the two of a pair.
     pub net_names: Vec<String>,
@@ -42,21 +44,21 @@ pub struct TracePlan {
     pub lumped: Vec<LumpedPlan>,
     /// What was assumed or left out.
     pub caveats: Vec<String>,
-    pub(crate) board: Arc<PcbBoard>,
+    pub(crate) board: Shared<PcbBoard>,
     pub(crate) config: CrossSectionConfig,
     pub(crate) references: ReferenceNets,
     pub(crate) paths: Vec<TracePath>,
 }
 
 /// A piece of a [`TracePlan`] that has a length along the trace.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum TraceSegment {
     CrossSection(Box<CrossSectionPlan>),
     ViaJump(Box<ViaJumpPlan>),
 }
 
 /// A cut across the trace, and the stretch of it that the cut stands for.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CrossSectionPlan {
     /// Distance of the cut from port 1 (metres).
     pub distance_m: f64,
@@ -84,7 +86,7 @@ pub struct CrossSectionPlan {
 }
 
 /// Something that loads the trace, but is no stretch of it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LumpedPlan {
     pub kind: LumpedKind,
     /// The net that it is on. For a gap, that of the trace.
@@ -102,7 +104,7 @@ pub struct LumpedPlan {
     pub(crate) work: LumpedWork,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LumpedKind {
     /// A pad on the way.
     Pad,
@@ -113,7 +115,7 @@ pub enum LumpedKind {
 }
 
 /// What is needed to solve a [`LumpedPlan`].
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum LumpedWork {
     Stub {
         /// One of [`TracePlan::paths`].
@@ -141,23 +143,30 @@ impl CrossSectionPlan {
 }
 
 impl TracePlan {
-    pub fn single_ended(board: Arc<PcbBoard>, net: &str, config: &CrossSectionConfig) -> Result<Self, PcbImportError> {
+    pub fn single_ended(
+        board: impl Into<Shared<PcbBoard>>,
+        net: &str,
+        config: &CrossSectionConfig,
+    ) -> Result<Self, PcbImportError> {
+        let board = board.into();
         let setup = TraceSetup::single_ended(&board, net, config)?;
         Self::new(board, &setup)
     }
 
     /// Of the pair `(net_p, net_n)`.
     pub fn differential(
-        board: Arc<PcbBoard>,
+        board: impl Into<Shared<PcbBoard>>,
         net_p: &str,
         net_n: &str,
         config: &CrossSectionConfig,
     ) -> Result<Self, PcbImportError> {
+        let board = board.into();
         let setup = TraceSetup::differential(&board, net_p, net_n, config)?;
         Self::new(board, &setup)
     }
 
-    pub fn new(board: Arc<PcbBoard>, setup: &TraceSetup) -> Result<Self, PcbImportError> {
+    pub fn new(board: impl Into<Shared<PcbBoard>>, setup: &TraceSetup) -> Result<Self, PcbImportError> {
+        let board = board.into();
         let mut tracer = Tracer::new(&board, setup)?;
         let mut caveats = Vec::new();
         for path in &setup.paths {
@@ -677,7 +686,7 @@ mod tests {
     /// (12, 2) mm with two ground vias, and on along the bottom.
     #[test]
     fn the_plan_of_the_demo_trace_is_what_is_drawn() {
-        let board = Arc::new(PcbBoard::demo_4layer_single_ended());
+        let board = Shared::new(PcbBoard::demo_4layer_single_ended());
         let plan = TracePlan::single_ended(board.clone(), "SIG1", &CrossSectionConfig::default()).unwrap();
         assert!(!plan.is_differential() && plan.port_ohms == 50.0);
         assert_eq!((plan.cross_sections().count(), plan.via_jumps().count()), (40, 1));
@@ -712,7 +721,7 @@ mod tests {
     /// A cut goes through both traces of a pair, with its middle between them.
     #[test]
     fn the_cuts_of_a_pair_have_it_in_their_middle() {
-        let board = Arc::new(PcbBoard::demo_4layer_differential());
+        let board = Shared::new(PcbBoard::demo_4layer_differential());
         let plan = TracePlan::differential(board, "USB_DP", "USB_DN", &CrossSectionConfig::default()).unwrap();
         assert!(plan.is_differential());
         for cut in plan.cross_sections() {

@@ -20,6 +20,7 @@
 //!
 //! @design(trace_impedance)
 
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashSet, VecDeque},
     f64::consts::TAU,
@@ -67,7 +68,7 @@ pub struct PlaneGapResult {
 }
 
 /// Where a gap is, before it is solved.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct PlaneGap {
     pub layer: usize,
     pub trace_layer: usize,
@@ -81,7 +82,7 @@ pub(crate) struct PlaneGap {
 }
 
 /// A solved gap: how the trace over it differs from a plain line.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Detour {
     pub inductance_h: f64,
     /// For the current to get to an end of the gap (seconds).

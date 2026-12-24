@@ -3,9 +3,8 @@
 //!
 //! @design(trace_impedance)
 
-use std::sync::Arc;
-
 use egui::Sense;
+use job_pool::Shared;
 use visualiser_ui::ui::{self, Tone, icons};
 
 use super::{
@@ -65,7 +64,7 @@ impl Profiles {
     }
 
     /// The copy of `board` that a profile was calculated from, to hold big boards only once.
-    pub(super) fn copy_of(&self, board: &PcbBoard) -> Option<Arc<PcbBoard>> {
+    pub(super) fn copy_of(&self, board: &PcbBoard) -> Option<Shared<PcbBoard>> {
         // Another board clears the list, and only the stackup can be edited
         let is_same = |p: &&SolvedProfile| p.board.stackup == board.stackup;
         self.items.iter().find(is_same).map(|p| p.board.clone())
@@ -80,7 +79,7 @@ pub(super) fn shown_profile<'a>(
 ) -> Option<&'a SolvedProfile> {
     match running.filter(|running| running.inputs.nets == nets) {
         // The panels need something to select
-        Some(running) => Some(&running.partial).filter(|partial| !partial.results.samples.is_empty()),
+        Some(running) => running.partial().filter(|partial| !partial.results.samples.is_empty()),
         None => profiles.shown(),
     }
 }
@@ -206,7 +205,7 @@ mod tests {
 
     #[test]
     fn a_trace_has_one_result() {
-        let board = Arc::new(PcbBoard::demo_4layer_single_ended());
+        let board = job_pool::Shared::new(PcbBoard::demo_4layer_single_ended());
         let config = CrossSectionConfig { sample_step_m: 5.0e-3, ..Default::default() };
         let results = analyze_trace_single_ended(&board, "SIG1", &config).unwrap();
         let of = |nets: &[&str]| SolvedProfile {
@@ -237,7 +236,7 @@ mod tests {
         assert_eq!(profiles.others().count(), 3);
 
         // The board is held once, until the stackup is edited
-        assert!(Arc::ptr_eq(&profiles.copy_of(&board).unwrap(), &board));
+        assert!(std::sync::Arc::ptr_eq(profiles.copy_of(&board).unwrap().as_arc(), board.as_arc()));
         let mut edited = PcbBoard::clone(&board);
         edited.stackup.layers[0].thickness_m *= 2.0;
         assert!(profiles.copy_of(&edited).is_none());

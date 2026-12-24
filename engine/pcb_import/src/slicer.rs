@@ -8,6 +8,7 @@
 //!
 //! @design(trace_impedance)
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use electrostatic_2d::{
@@ -25,7 +26,7 @@ use crate::{
 };
 
 /// Settings controlling 2D cross-section slicing, meshing, and full-path impedance profiling.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CrossSectionConfig {
     /// The furthest that a cut reaches to each side (metres). Where the plane has a gap, the return current runs far
     /// beside the trace, and a narrow window reads too high. The default is within 1 % for a gap that is 4 mm wide.
@@ -88,7 +89,7 @@ impl Default for CrossSectionConfig {
 }
 
 /// Electrical result of solving one perpendicular 2D cross-section slice.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SliceResult {
     /// Distance along the trace path from Port 1 (metres).
     pub distance_m: f64,
@@ -144,7 +145,7 @@ impl<'a> SignalNets<'a> {
 }
 
 /// Quantised cross-section signature for caching identical slices along uniform trace segments.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SliceSignature {
     layer: usize,
     half_width_um: i64,
@@ -153,7 +154,7 @@ pub struct SliceSignature {
 }
 
 /// A piece of copper in a cut across a trace.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CutCopper {
     /// Stackup row.
     pub layer: usize,
@@ -165,7 +166,7 @@ pub struct CutCopper {
 }
 
 /// What a [`CutCopper`] is to the trace.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CopperPart {
     /// The trace, or the positive one of a pair.
     Signal,
@@ -565,7 +566,7 @@ impl SliceLayout {
 }
 
 /// Cached 2D cross-section TEM impedance `(z0_ohms, z_diff_ohms, z_common_ohms, eps_eff)`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct CachedSliceImpedance {
     pub z0_ohms: Option<f64>,
     pub z_diff_ohms: Option<f64>,
@@ -877,7 +878,7 @@ mod tests {
         assert_eq!(layout(&board, 4.0e-3, &config).half_width_m, config.half_width_m);
         let pair = SignalNets::Differential { pos: "USB_DP", neg: "USB_DN" };
         let of_pair = PcbBoard::demo_4layer_differential();
-        let of_pair = TracePlan::differential(of_pair.into(), "USB_DP", "USB_DN", &config).unwrap();
+        let of_pair = TracePlan::differential(of_pair, "USB_DP", "USB_DN", &config).unwrap();
         let cut = of_pair.cross_sections().next().unwrap();
         assert!((1.0e-3..1.6e-3).contains(&cut.half_width_m), "{}", cut.half_width_m);
         let (scene, mesher, wide) =

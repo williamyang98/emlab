@@ -11,6 +11,7 @@
 //!
 //! @design(trace_impedance)
 
+use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
 
 use rf_math::{Complex64, EPSILON_0_SI};
@@ -47,7 +48,7 @@ pub struct StubResult {
 }
 
 /// What a [`StubResult`] is made of.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum StubKind {
     Branch(Branch),
     /// One of [`TracePath::pads`].
@@ -55,7 +56,7 @@ pub(crate) enum StubKind {
 }
 
 /// A stub to solve.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct StubStep {
     pub kind: StubKind,
     pub net: String,
@@ -93,7 +94,7 @@ pub(crate) fn stub_steps(path: &TracePath) -> Vec<StubStep> {
 }
 
 /// One of the pieces of a [`Stub`], from the end that is closer to the path.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Piece {
     from: Option<usize>,
     /// Impedance (ohms), velocity (m/s) and length (metres).
@@ -103,7 +104,7 @@ struct Piece {
 }
 
 /// A solved branch or pad.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Stub {
     pieces: Vec<Piece>,
     /// How much lower the inductance of the trace is there (henries).

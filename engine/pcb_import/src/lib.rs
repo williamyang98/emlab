@@ -5,7 +5,6 @@
 //! lower into [`PcbBoard`]. Downstream solvers consume [`PcbBoard`] without knowing where the
 //! geometry came from.
 
-mod background;
 pub mod board;
 mod cascade;
 pub mod connectivity;
@@ -16,6 +15,7 @@ pub mod gbrjob;
 pub mod geometry;
 pub mod gerber;
 pub mod highlight;
+mod jobs;
 mod net_graph;
 mod patches;
 pub mod path;
@@ -46,6 +46,7 @@ pub use gbrjob::{BadFiles, ParsedGbrJob, PickedFile, load_board_files, load_gerb
 pub use geometry::{CopperFeature, CopperShape, CutInterval, FeatureRole, Polarity};
 pub use gerber::{GerberFileFunction, ParsedGerber, parse_gerber};
 pub use highlight::Highlight;
+pub use jobs::{PlanTrace, register_jobs};
 pub use path::{
     Branch, BranchPiece, PathCoverage, PathPad, TracePath, TracePathItem, TraceSpan, ViaJump, extract_path_between, extract_trace_path,
     net_pins,

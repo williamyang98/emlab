@@ -62,7 +62,7 @@ impl Aabb2d {
 
 /// 2D geometric primitives supported by [`ContinuousScene2d`](super::ContinuousScene2d) and
 /// [`Mesher2d`](crate::Mesher2d).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Shape2d {
     /// Axis-aligned rectangle `[min, max]`.
     Rect { min: [f64; 2], max: [f64; 2] },

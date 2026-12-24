@@ -2,6 +2,7 @@
 //!
 //! @design(trace_impedance)
 
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::{
@@ -16,7 +17,7 @@ const MIN_PLANE_AREA_M2: f64 = 25.0e-6;
 ///
 /// The other nets with a plane float: their copper stays, without a net charge or return current. What
 /// is left are traces, whose drivers hold them at 0 V too.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReferenceNets {
     /// `None` goes by the names.
     chosen: Option<Vec<String>>,

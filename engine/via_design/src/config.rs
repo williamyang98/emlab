@@ -1,6 +1,7 @@
 //! [`ViaConfig`]: the pure-data descriptor for a 3D PCB via transition, owning validation,
 //! analytical reference formulas, [`ContinuousScene`] construction, and [`Mesher`] setup.
 
+use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
     f64::consts::{PI, TAU},
@@ -40,7 +41,7 @@ pub const VOLTAGE_PATHS: [(Axis3D, f64); 4] = [
 /// One axis-aligned leg of a core voltage path ([`ViaConfig::core_voltage_paths`]), from `from`
 /// to `to` relative to the via centre. A probe along it reads the voltage from its low end to its
 /// high end; `sign` turns that into the voltage from `from` to `to`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CoreVoltageLeg {
     pub axis: Axis3D,
     pub sign: f64,
@@ -50,7 +51,7 @@ pub struct CoreVoltageLeg {
 
 /// Single-ended via or edge-coupled differential via pair with independent trace gap and 45°
 /// dogbone fanout.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ViaTopology {
     /// Single signal barrel with single-ended entry/exit microstrips.
     SingleEnded,
@@ -66,7 +67,7 @@ pub enum ViaTopology {
 }
 
 /// How the width of a feed trace is chosen.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum TraceWidth {
     /// The width that gives this impedance (`Z0`, or `Z_diff` for a pair) on the trace's own
     /// layer, from the 2D solver.
@@ -79,7 +80,7 @@ pub enum TraceWidth {
 
 /// Ground copper poured over a signal layer around its traces and pads, as on a grounded
 /// coplanar (GCPW) board.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CoplanarPour {
     /// Clearance from a trace's edge (or a pair's outer edges) to the pour (metres).
     pub trace_gap_m: f64,
@@ -104,7 +105,7 @@ impl Default for CoplanarPour {
 /// fence's pitch, starting at the port and running in towards the via until it meets the via's
 /// clearances or return vias, so as little of each trace as possible goes unfenced. Spots that
 /// would meet signal copper or a return via are left empty rather than moving the rest.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StitchingFence {
     /// Centre-to-centre spacing along a row.
     pub pitch: FencePitch,
@@ -136,7 +137,7 @@ impl Default for StitchingFence {
 }
 
 /// How a [`StitchingFence`]'s pitch is chosen.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FencePitch {
     /// A set centre-to-centre spacing (metres).
     Fixed(f64),
@@ -154,7 +155,7 @@ impl FencePitch {
 }
 
 /// How a [`StitchingFence`] meets the mesh.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FenceMeshing {
     /// The vias where the layout puts them, evenly spaced. Their faces become grid lines like
     /// any other shape's; square vias keep that to a few lines per via.
@@ -185,7 +186,7 @@ impl FenceLayout {
 }
 
 /// A face of the board.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BoardSide {
     Top,
     Bottom,
@@ -221,7 +222,7 @@ impl FeedEnd {
 
 /// Copper layers the signal via is drilled between. Layers are counted among the copper layers
 /// only, from the top: `0` is L1, whatever dielectrics sit between them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ViaSpan {
     /// Drilled through the whole board, from the top copper layer to the bottom one.
     Through,
@@ -253,7 +254,7 @@ impl ViaKind {
 
 /// Drilling the plating back out of the unused end of a via from one face of the board, to
 /// shorten its stub.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Backdrill {
     /// Barrel the fab leaves past the feed layer so it never cuts into it (metres).
     pub residual_stub_m: f64,
@@ -474,7 +475,7 @@ pub const MIN_COPPER_CLEARANCE_M: f64 = 0.1e-3;
 pub const SQUARE_VIA_EQUIVALENT_RADIUS: f64 = 0.5902;
 
 /// Cross-section of a ground via.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ViaShape {
     Round,
     /// A grid-aligned square of the same equivalent radius: meshes without staircasing.
@@ -482,7 +483,7 @@ pub enum ViaShape {
 }
 
 /// Size, shape and drill span of a ground via.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GroundViaSpec {
     /// Drill radius (metres). A square via has side `radius_m / SQUARE_VIA_EQUIVALENT_RADIUS`.
     pub radius_m: f64,
@@ -510,7 +511,7 @@ impl GroundViaSpec {
 }
 
 /// Where the return vias sit round each signal barrel.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum RingAngles {
     /// `count` vias per barrel, spread evenly over the arcs of the ring where a via is allowed:
     /// clear of the traces, pads and pour gaps on every layer it is drilled through, and of the
@@ -539,7 +540,7 @@ impl RingAngles {
 
 /// Ground vias on a ring round each signal barrel, returning its current between the planes. A
 /// differential pair has a ring round each barrel, the `−` one the mirror image of the `+` one.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReturnViaRing {
     /// Distance from the signal barrel's centre to each return via's centre (metres).
     pub radius_m: f64,
@@ -604,7 +605,7 @@ fn substrate_material(label: &str, epsilon_r: f32, kind: DielectricKind, stripe_
 ///
 /// Designed as the stable front-end of the pipeline:
 /// `ViaConfig::validate()` + `ViaConfig::build()` → [`ContinuousScene`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ViaConfig {
     /// Single-ended or differential via pair topology.
     pub topology: ViaTopology,
