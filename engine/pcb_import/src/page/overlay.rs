@@ -11,6 +11,7 @@ use super::{
     PcbImportPage,
     draw::{BoardColors, around},
     impedance::{Picked, SolvedProfile},
+    labels::PinName,
     timeline::{Stop, bar_color},
 };
 use crate::{DrillHole, PcbBoard, PlaneGapResult, TraceSegment, ViaJumpResult, geometry::hypot2, preview3d::Volume};
@@ -32,7 +33,7 @@ pub(super) struct BoardView<'a> {
 
 impl BoardView<'_> {
     /// The points at height `z`, or nothing if one of them can't be seen.
-    fn project_all(&self, points: &[[f64; 2]], z: f64) -> Option<Vec<Pos2>> {
+    pub(super) fn project_all(&self, points: &[[f64; 2]], z: f64) -> Option<Vec<Pos2>> {
         points.iter().map(|p| (self.project)([p[0], p[1], z])).collect()
     }
 }
@@ -287,7 +288,14 @@ impl PcbImportPage {
         }
     }
 
-    pub(super) fn draw_profile(&self, painter: &Painter, colors: &BoardColors, view: &BoardView<'_>) {
+    /// `pins` are the names of the pins on the trace.
+    pub(super) fn draw_profile(
+        &self,
+        painter: &Painter,
+        colors: &BoardColors,
+        view: &BoardView<'_>,
+        pins: Vec<PinName>,
+    ) {
         for (_, other) in self.profiles.others() {
             self.draw_path(painter, colors, view, other, OTHER_PATH);
         }
@@ -298,7 +306,7 @@ impl PcbImportPage {
             draw_waiting(painter, colors, view, partial);
         }
         let Some(solved) = self.solved() else {
-            self.draw_ports(painter, colors, view);
+            self.draw_labels(painter, colors, view, pins);
             return;
         };
         for (i, via) in solved.results.via_jumps.iter().enumerate() {
@@ -308,8 +316,7 @@ impl PcbImportPage {
         self.draw_gaps(painter, colors, view, solved);
         self.draw_sections(painter, colors, view, solved);
         self.draw_selected_cut(painter, colors, view, solved);
-        let ports = self.draw_ports(painter, colors, view);
-        self.draw_impedance_labels(painter, colors, view, painter.clip_rect().shrink(4.0), ports);
+        self.draw_labels(painter, colors, view, pins);
     }
 
     /// The gaps in the planes that the return current goes round, on their layers.

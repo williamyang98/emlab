@@ -1,6 +1,6 @@
 //! The board in 2D or 3D: drawing it, moving the view, and picking what is under the cursor.
 
-use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use egui::{Pos2, Rect, Sense, Stroke, Vec2};
 use visualiser_ui::ui;
 
 use super::{
@@ -9,7 +9,7 @@ use super::{
     overlay::BoardView,
 };
 use crate::{
-    BoardCrop3d, CopperFeature, FeatureRole, Highlight, Polarity, extract_trace_path, geometry::hypot2,
+    BoardCrop3d, FeatureRole, Highlight, Polarity, extract_trace_path, geometry::hypot2,
     highlight::{FADED, FADED_POUR},
     preview3d::{Mesh3dOptions, Preview3dFrame},
 };
@@ -164,8 +164,6 @@ impl PcbImportPage {
             self.is_focused = false;
         }
         let highlight = self.shown_highlight();
-        // Other labels would only be in the way
-        let has_label = |f: &CopperFeature| !highlight.is_some() || highlight.has_feature(f);
 
         // Both views move, so that the other one is there too when it is opened
         if let Some((min, max)) = self.focus.take()
@@ -213,44 +211,16 @@ impl PcbImportPage {
                 self.apply_inspector_click();
             }
 
-            // Projected 3D pad labels (`J1:2`, `J2:3`, ...) & floating hover tag
             let painter = ui.painter_at(frame.rect);
-            let z_spans = self.board.stackup.z_spans_from_bottom();
-            if self.show_pad_labels {
-                for (l_idx, layer) in self.board.layers.iter().enumerate() {
-                    if !self.layer_visible.get(l_idx).copied().unwrap_or(true) {
-                        continue;
-                    }
-                    let z_top = z_spans[layer.stackup_row].1;
-                    for f in &layer.features {
-                        if f.polarity != Polarity::Dark || !has_label(f) {
-                            continue;
-                        }
-                        if let (Some(r), Some(p)) = (&f.refdes, &f.pin) {
-                            let (a, b) = f.shape.aabb();
-                            let cx = 0.5 * (a[0] + b[0]);
-                            let cy = 0.5 * (a[1] + b[1]);
-                            if let Some(sp) = frame.project_board_point(cx, cy, z_top) {
-                                draw_label_pill(
-                                    &painter,
-                                    sp,
-                                    &format!("{r}:{p}"),
-                                    colors.plate,
-                                    colors.text,
-                                );
-                            }
-                        }
-                    }
-                }
-            }
             let view = BoardView {
                 project: &|[x, y, z]| frame.project_unclipped(x, y, z),
                 pixels_per_m: 1.0 / frame.meters_per_pixel,
                 is_3d: true,
             };
+            let pins = self.show_pad_labels.then(|| self.draw_pin_names(&painter, &colors, &view, show_solver_overlay));
             self.draw_selected_item(&painter, &colors, &view);
             if show_solver_overlay {
-                self.draw_profile(&painter, &colors, &view);
+                self.draw_profile(&painter, &colors, &view, pins.unwrap_or_default());
                 if !frame.triad_hovered
                     && frame.response.clicked()
                     && let Some(pos) = frame.response.interact_pointer_pos()
@@ -357,7 +327,6 @@ impl PcbImportPage {
 
         let fades_others = highlight.is_some();
         let pcb_theme = pcb_stackup::ui::active_pcb_theme(ui.ctx());
-        let mut pad_labels: Vec<(Pos2, String, bool)> = Vec::new();
 
         // What is highlighted goes over all layers
         let on_top = layer_order.iter().map(|&idx| (true, idx)).filter(|_| fades_others);
@@ -412,28 +381,6 @@ impl PcbImportPage {
                     self.view_scale,
                     &to_screen,
                 );
-
-                // Optional component pad labels (`J1:2`)
-                if self.show_pad_labels
-                    && has_label(feat)
-                    && feat.polarity == Polarity::Dark
-                    && let (Some(r), Some(p)) = (&feat.refdes, &feat.pin)
-                    && self.view_scale >= 12_000.0
-                {
-                    let (a, b) = feat.shape.aabb();
-                    let c = to_screen([0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])]);
-                    pad_labels.push((c, format!("{r}:{p}"), is_highlighted));
-                }
-            }
-        }
-
-        // Over all copper, because traces end on pads
-        for (at, text, is_highlighted) in pad_labels {
-            if is_highlighted {
-                draw_label_pill(&painter, at, &text, colors.plate, colors.text);
-            } else {
-                let font = egui::FontId::proportional(9.5);
-                painter.text(at, egui::Align2::CENTER_CENTER, text, font, Color32::WHITE);
             }
         }
 
@@ -484,9 +431,11 @@ impl PcbImportPage {
             pixels_per_m: self.view_scale,
             is_3d: false,
         };
+        let has_names = self.show_pad_labels && self.view_scale >= 12_000.0;
+        let pins = has_names.then(|| self.draw_pin_names(&painter, &colors, &view, show_solver_overlay));
         self.draw_selected_item(&painter, &colors, &view);
         if show_solver_overlay {
-            self.draw_profile(&painter, &colors, &view);
+            self.draw_profile(&painter, &colors, &view, pins.unwrap_or_default());
             if let Some(at) = resp.hover_pos()
                 && let Some(hint) = self.port_hint()
             {

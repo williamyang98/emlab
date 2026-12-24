@@ -100,7 +100,7 @@ pub struct TraceProfileResults {
 
 
 /// Impedance changes smaller than this, relative, belong to the same [`TraceSection`].
-const SECTION_TOLERANCE: f64 = 0.02;
+const SECTION_TOLERANCE: f64 = 0.05;
 
 /// A stretch of the path with the same impedance, or one via.
 #[derive(Clone, Debug, PartialEq)]

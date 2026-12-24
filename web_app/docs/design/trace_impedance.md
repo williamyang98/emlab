@@ -172,7 +172,7 @@ Every cut, gap, via, pad and branch is now a small matrix (ABCD). Multiplied in 
 
 **Good to know**
 - The pulse is 20 dB down at `f_max_hz`, 20 GHz by default. A higher value makes it shorter, and shows more.
-- `TraceProfileResults::sections` joins neighbouring cuts of about the same impedance. These are the labels on the board.
+- `TraceProfileResults::sections` joins neighbouring cuts whose impedances are within 5 % of each other. These are the labels on the board.
 - `TraceProfileResults::caveats` lists what was assumed or left out for this board.
 
 **In the code:** `TracePlan::cascade` in `cascade.rs`, and `PulseResponse`, which the Via 2.5D page uses too.

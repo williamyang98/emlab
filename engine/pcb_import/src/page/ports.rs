@@ -3,12 +3,12 @@
 //!
 //! @design(trace_impedance)
 
-use egui::{Painter, Pos2, Rect};
+use egui::{Painter, Pos2};
 
 use super::{
     PcbImportPage,
     canvas::HoveredItem,
-    draw::{BoardColors, draw_label_pill},
+    draw::{BoardColors, Pill},
     impedance::{TraceMode, pair_partner},
     overlay::BoardView,
 };
@@ -211,7 +211,7 @@ impl PcbImportPage {
     }
 
     /// The pins that the path goes between: the picked ones, or those that were found for the result.
-    fn shown_ports(&self) -> [Option<&str>; 2] {
+    pub(super) fn shown_ports(&self) -> [Option<&str>; 2] {
         let found = self.solved().filter(|p| {
             self.ports == Ports::default()
                 && p.inputs.config.ends.is_none()
@@ -221,10 +221,10 @@ impl PcbImportPage {
         [0, 1].map(|i| self.ports.get(i).or_else(|| found?.ends[i].as_deref()))
     }
 
-    /// Marks the ports on the board. Returns what that covers.
-    pub(super) fn draw_ports(&self, painter: &Painter, colors: &BoardColors, view: &BoardView<'_>) -> Vec<Rect> {
+    /// The marks of the ports on the board.
+    pub(super) fn port_pills(&self, painter: &Painter, colors: &BoardColors, view: &BoardView<'_>) -> Vec<Pill> {
         let spans = self.board.stackup.z_spans_from_bottom();
-        let mut covered = Vec::new();
+        let mut pills = Vec::new();
         for (i, pin) in self.shown_ports().into_iter().enumerate() {
             let Some((_, layer, pad)) = pin.and_then(|pin| {
                 pads(&self.board, &self.net_primary).find(|(name, ..)| name == pin)
@@ -250,10 +250,10 @@ impl PcbImportPage {
                 // Clear of the pad's own name too
                 let label = Pos2::new(point.x, point.y + side * (point.distance(edge) + 14.0));
                 let text = format!("Port {}", i + 1);
-                covered.push(draw_label_pill(painter, label, &text, colors.text, colors.label));
+                pills.push(Pill::new(painter, label, &text, colors.label));
             }
         }
-        covered
+        pills
     }
 
     /// The two ends, below the nets. Boards without named pins have nothing to pick.

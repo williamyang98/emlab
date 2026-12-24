@@ -1,6 +1,8 @@
 //! Colours and shapes of the board views.
 
-use egui::{Color32, Pos2, Rect, Stroke, Vec2};
+use std::sync::Arc;
+
+use egui::{Color32, Galley, Pos2, Rect, Stroke, Vec2};
 use visualiser_ui::ui::{self, Tone};
 
 use crate::{
@@ -266,11 +268,24 @@ pub(super) fn draw_label_pill(
     text: &str,
     bg: Color32,
     fg: Color32,
-) -> Rect {
-    let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(10.0), fg);
-    let pad = Vec2::new(4.0, 1.5);
-    let r = Rect::from_center_size(pos, galley.size() + 2.0 * pad);
-    painter.rect_filled(r, 3.0, bg);
-    painter.galley(r.min + pad, galley, fg);
-    r
+) {
+    Pill::new(painter, pos, text, fg).draw(painter, bg);
+}
+
+/// A short text on a plate, to be drawn once it is known what else is there.
+pub(super) struct Pill {
+    pub(super) rect: Rect,
+    text: Arc<Galley>,
+}
+
+impl Pill {
+    pub(super) fn new(painter: &egui::Painter, center: Pos2, text: &str, color: Color32) -> Self {
+        let text = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(10.0), color);
+        Self { rect: Rect::from_center_size(center, text.size() + Vec2::new(8.0, 3.0)), text }
+    }
+
+    pub(super) fn draw(self, painter: &egui::Painter, plate: Color32) {
+        painter.rect_filled(self.rect, 3.0, plate);
+        painter.galley(self.rect.center() - 0.5 * self.text.size(), self.text, Color32::PLACEHOLDER);
+    }
 }
