@@ -16,7 +16,7 @@ use crate::{
     },
     connectivity::infer_missing_nets,
     error::PcbImportError,
-    excellon::parse_excellon,
+    excellon::{DrillHit, ParsedDrillFile, parse_excellon},
     geometry::CopperFeature,
     gerber::{GerberFileFunction, find_file_function, parse_file_function, parse_gerber},
 };
@@ -304,7 +304,7 @@ fn load_sources(
     // 2. Parse all Gerber & Excellon files.
     let mut parsed_copper: Vec<ParsedCopper> = Vec::new();
     let mut outline: Vec<[f64; 2]> = Vec::new();
-    let mut drill_files: Vec<(String, crate::excellon::ParsedDrillFile)> = Vec::new();
+    let mut drill_files: Vec<(String, ParsedDrillFile)> = Vec::new();
     let mut skipped = 0;
 
     for source in files {
@@ -343,13 +343,29 @@ fn load_sources(
                     continue;
                 }
             };
-            let is_pth = parsed.plated.unwrap_or_else(|| !base.contains("npth"));
+            for (tool, holes) in &parsed.sizeless {
+                let missing = MissingPart::SomeDrills;
+                let error = PcbImportError::Unreadable(format!(
+                    "tool T{tool} has no valid diameter, so its {holes} holes are left out"
+                ));
+                if bad_files == BadFiles::Reject {
+                    return Err(error.in_file(fname));
+                }
+                problems.push(problem(fname, error, missing));
+            }
+            import_warnings.extend(parsed.warnings.iter().map(|w| format!("{fname}: {w}")));
+            let is_plated = |hit: &DrillHit| is_plated(&base, &parsed, hit);
+            let kind = match (parsed.hits.iter().any(is_plated), parsed.hits.iter().all(is_plated)) {
+                (true, false) => "PTH and NPTH Drill",
+                (_, true) if parsed.plated != Some(false) => "PTH Drill",
+                _ => "NPTH Drill",
+            };
             let span_str = parsed
                 .layer_span
                 .map_or(String::new(), |(a, b)| format!(" (L{a}..L{b})"));
             source_files.push(SourceFileInfo {
                 filename: fname.to_owned(),
-                role: format!("{}{span_str}", if is_pth { "PTH Drill" } else { "NPTH Drill" }),
+                role: format!("{kind}{span_str}"),
                 item_count: parsed.hits.len(),
             });
             drill_files.push((base, parsed));
@@ -417,7 +433,9 @@ fn load_sources(
                 });
             }
             Some(GerberFileFunction::Profile) => {
-                outline = parsed.outline();
+                let warnings;
+                (outline, warnings) = parsed.outline();
+                import_warnings.extend(warnings.iter().map(|w| format!("{fname}: {w}")));
                 source_files.push(SourceFileInfo {
                     filename: fname.to_owned(),
                     role: "Board Outline (Profile)".into(),
@@ -550,7 +568,6 @@ fn load_sources(
     let bot_row = *copper_rows.last().unwrap();
     let mut drills = Vec::new();
     for (fname, df) in drill_files {
-        let plated = df.plated.unwrap_or_else(|| !fname.contains("npth"));
         let (start_layer, end_layer) = match df.layer_span {
             Some((a, b)) => {
                 let sa = copper_rows.get(a.saturating_sub(1)).copied().unwrap_or(top_row);
@@ -559,12 +576,13 @@ fn load_sources(
             }
             None => (top_row, bot_row),
         };
-        for hit in df.hits {
+        for hit in &df.hits {
             drills.push(DrillHole {
                 center: hit.center,
                 drill_diameter_m: hit.diameter_m,
+                slot_half_m: hit.slot_half_m,
                 pad_diameter_m: None,
-                plated,
+                plated: is_plated(&fname, &df, hit),
                 start_layer,
                 end_layer,
                 backdrill_to_layer: None,
@@ -588,6 +606,11 @@ fn load_sources(
     infer_missing_nets(&mut board);
     board.validate()?;
     Ok(board)
+}
+
+/// Whether a hole is plated, from its tool, its file, or else the name of the file.
+fn is_plated(lower_name: &str, file: &ParsedDrillFile, hit: &DrillHit) -> bool {
+    hit.plated.or(file.plated).unwrap_or_else(|| !lower_name.contains("npth"))
 }
 
 fn problem(file: &str, error: PcbImportError, missing: MissingPart) -> ImportProblem {

@@ -5,6 +5,7 @@
 //! lower into [`PcbBoard`]. Downstream solvers consume [`PcbBoard`] without knowing where the
 //! geometry came from.
 
+mod aperture_macro;
 pub mod board;
 mod cascade;
 pub mod connectivity;

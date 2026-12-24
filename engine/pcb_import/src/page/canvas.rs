@@ -444,7 +444,7 @@ impl PcbImportPage {
             if !d.plated && !self.show_npth_drills {
                 continue;
             }
-            let c = to_screen(d.center);
+            let ends = d.ends().map(to_screen);
             let r_px = (0.5 * d.drill_diameter_m * self.view_scale).max(2.0) as f32;
             let is_hl = highlight.has_drill(d);
             let is_hov = matches!(self.hovered_item, Some(HoveredItem::Drill(i)) if i == d_idx);
@@ -459,8 +459,13 @@ impl PcbImportPage {
             } else {
                 colors.text_muted
             };
-            painter.circle_filled(c, r_px + 1.4, ring_col);
-            painter.circle_filled(c, (r_px * 0.65).max(1.0), colors.canvas);
+            for (radius, color) in [(r_px + 1.4, ring_col), ((r_px * 0.65).max(1.0), colors.canvas)] {
+                painter.circle_filled(ends[0], radius, color);
+                if d.slot_half_m.is_some() {
+                    painter.line_segment(ends, Stroke::new(2.0 * radius, color));
+                    painter.circle_filled(ends[1], radius, color);
+                }
+            }
         }
 
         // 4. Optional solver overlay (only on Impedance tab)
@@ -603,9 +608,9 @@ impl PcbImportPage {
                 let d = self.board.drills.get(*i)?;
                 let net = d.net.as_deref().unwrap_or("—");
                 Some(format!(
-                    "{} Ø{:.2} mm ({net})",
+                    "{} {} ({net})",
                     if d.plated { "Via" } else { "Hole" },
-                    d.drill_diameter_m * 1e3
+                    d.size_label()
                 ))
             }
             HoveredItem::Feature {
@@ -655,11 +660,17 @@ impl PcbImportPage {
             let hi = d.start_layer.max(d.end_layer);
             let z_top = z_spans[lo].1 * frame.z_scale - frame.center[2];
             let z_bot = z_spans[hi].0 * frame.z_scale - frame.center[2];
-            let cx = d.center[0] - frame.center[0];
-            let cy = d.center[1] - frame.center[1];
             let r = 0.5 * d.drill_diameter_m + 0.5 * tol_m;
-            if let Some(t) = ray_hit_z_cylinder(orig, dir, cx, cy, r, z_bot, z_top) {
-                consider(t, 0, HoveredItem::Drill(d_idx), d.center);
+            // A slot as a row of holes that overlap
+            let [a, b] = d.ends();
+            let steps = (hypot2(b[0] - a[0], b[1] - a[1]) / r).ceil().clamp(0.0, 64.0) as usize;
+            for step in 0..=steps {
+                let t = step as f64 / steps.max(1) as f64;
+                let cx = a[0] + t * (b[0] - a[0]) - frame.center[0];
+                let cy = a[1] + t * (b[1] - a[1]) - frame.center[1];
+                if let Some(t) = ray_hit_z_cylinder(orig, dir, cx, cy, r, z_bot, z_top) {
+                    consider(t, 0, HoveredItem::Drill(d_idx), d.center);
+                }
             }
         }
 
@@ -743,8 +754,7 @@ impl PcbImportPage {
             if (d.plated && !self.show_pth_drills) || (!d.plated && !self.show_npth_drills) {
                 continue;
             }
-            if hypot2(bp[0] - d.center[0], bp[1] - d.center[1]) <= 0.5 * d.drill_diameter_m + tol_m
-            {
+            if d.shape().distance_to_point(bp) <= tol_m {
                 return Some(HoveredItem::Drill(i));
             }
         }

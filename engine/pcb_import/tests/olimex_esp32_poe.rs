@@ -86,6 +86,20 @@ fn has_the_copper_of_the_kicad_board() {
     }
 }
 
+/// R26 is turned by 45°, and is 0.50 × 0.55 mm in the KiCad file.
+#[test]
+fn a_turned_part_has_turned_pads() {
+    let board = board();
+    let pads = board.layers.iter().flat_map(|l| &l.features).filter(|f| f.refdes.as_deref() == Some("R26"));
+    let shapes: Vec<_> = pads.map(|pad| &pad.shape).collect();
+    assert_eq!(shapes.len(), 2);
+    for shape in shapes {
+        let &CopperShape::RoundedRect { width_m, height_m, rotation_rad, .. } = shape else { panic!("{shape:?}") };
+        let sides = [width_m.min(height_m), width_m.max(height_m)].map(|v| (v * 1e6).round());
+        assert_eq!((sides, rotation_rad.to_degrees().abs().round()), ([500.0, 550.0], 45.0));
+    }
+}
+
 /// A path and its branches together are all traces of the net, so nothing is left out in silence.
 #[test]
 fn every_net_has_a_path_that_accounts_for_all_its_traces() {

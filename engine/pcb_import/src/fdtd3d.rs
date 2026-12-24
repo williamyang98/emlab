@@ -292,11 +292,8 @@ pub fn build_fdtd_scene(
     let mut via_count = 0usize;
     for drill in &board.drills {
         let r = 0.5 * drill.drill_diameter_m;
-        if drill.center[0] + r < x0
-            || drill.center[0] - r > x1
-            || drill.center[1] + r < y0
-            || drill.center[1] - r > y1
-        {
+        let (min, max) = drill.shape().aabb();
+        if max[0] < x0 || min[0] > x1 || max[1] < y0 || min[1] > y1 {
             continue;
         }
         let (z_lo, z_hi) = drill_z_span(drill, &z_spans, total_z);
@@ -306,10 +303,11 @@ pub fn build_fdtd_scene(
         let cx = drill.center[0] - x0;
         let cy = drill.center[1] - y0;
         let is_inside = cx >= r && cy >= r && cx + r <= lx && cy + r <= ly;
-        let cyl = if is_inside {
+        let cyl = if is_inside && drill.slot_half_m.is_none() {
             Shape::cylinder(Axis3D::Z, [cx, cy, 0.5 * (z_lo + z_hi)], r, z_hi - z_lo)
         } else {
-            let round = Profile2d::Capsule { a: [cx, cy], b: [cx, cy], radius: r };
+            let [a, b] = drill.ends().map(|[x, y]| [x - x0, y - y0]);
+            let round = Profile2d::Capsule { a, b, radius: r };
             let Some(part) = clip_profile(round, [lx, ly]) else { continue };
             Shape::extruded_xy((z_lo, z_hi), part)
         };

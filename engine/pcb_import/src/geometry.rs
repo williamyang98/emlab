@@ -216,6 +216,20 @@ pub struct CutInterval {
 }
 
 impl CopperShape {
+    /// This shape, moved by `by` (metres).
+    pub(crate) fn moved_by(&self, by: [f64; 2]) -> Self {
+        let mut shape = self.clone();
+        let points: Vec<&mut [f64; 2]> = match &mut shape {
+            Self::Segment { a, b, .. } => vec![a, b],
+            Self::Arc { center, .. } | Self::Circle { center, .. } | Self::RoundedRect { center, .. } => vec![center],
+            Self::Polygon { outer, holes } => outer.iter_mut().chain(holes.iter_mut().flatten()).collect(),
+        };
+        for p in points {
+            *p = [p[0] + by[0], p[1] + by[1]];
+        }
+        shape
+    }
+
     /// Axis-aligned bounding box `(min, max)` in metres.
     pub fn aabb(&self) -> ([f64; 2], [f64; 2]) {
         match self {

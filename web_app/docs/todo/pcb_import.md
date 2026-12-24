@@ -3,6 +3,14 @@
 The import page (`engine/pcb_import`) reads Gerber and drill files, shows the board, and calculates the impedance
 along a trace. How that works is in [Trace Impedance](../design/trace_impedance).
 
+## Reading the files
+
+- **Cut-outs in the board.** Only the largest ring of the outline is used, and a warning counts the others. Where:
+  `ParsedGerber::outline` in `gerber.rs`, and `PcbBoard::outline`. Done when a cut-out is a hole in the board in 2D, 3D
+  and the 3D simulation.
+- **Copper that is repeated or turned by a command.** `%SR`, `%AB`, `%LM`, `%LR` and `%LS` only give a warning. KiCad
+  doesn't write them. Where: `unsupported_command` in `gerber.rs`. Done when a panel with `%SR` has all its copies.
+
 ## Impedance tab
 
 - **Gaps under a pair aren't shown.** A pair's profile has no `plane_gaps`, so the page has no outline or section for a

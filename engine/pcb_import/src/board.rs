@@ -26,13 +26,17 @@ pub struct CopperLayer {
     pub features: Vec<CopperFeature>,
 }
 
-/// A plated (PTH) or non-plated (NPTH) drill hole / via spanning copper layers.
+/// A plated (PTH) or non-plated (NPTH) drill hole, slot or via spanning copper layers.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DrillHole {
     /// Centre `(x, y)` in board coordinates (metres).
     pub center: [f64; 2],
-    /// Finished drill / barrel outer diameter (metres).
+    /// Finished drill / barrel outer diameter, or the width of a slot (metres).
     pub drill_diameter_m: f64,
+    /// For a slot, how far its rounded ends are from the middle: they are at `center` ± this (metres).
+    /// Vias are calculated as if they were round.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_half_m: Option<[f64; 2]>,
     /// Optional via pad diameter (metres). When `None`, measured from circular pads at `center`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pad_diameter_m: Option<f64>,
@@ -49,6 +53,29 @@ pub struct DrillHole {
     /// Optional net name (from CAD / Gerber X2 / connectivity scan).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub net: Option<String>,
+}
+
+impl DrillHole {
+    /// The rounded ends of a slot. Both are the centre for a round hole.
+    pub fn ends(&self) -> [[f64; 2]; 2] {
+        let ([x, y], [dx, dy]) = (self.center, self.slot_half_m.unwrap_or_default());
+        [[x - dx, y - dy], [x + dx, y + dy]]
+    }
+
+    /// The hole, seen from above.
+    pub fn shape(&self) -> CopperShape {
+        let [a, b] = self.ends();
+        CopperShape::Segment { a, b, width_m: self.drill_diameter_m }
+    }
+
+    /// Its size as text, such as `Ø0.30 mm`, or `0.60 × 1.40 mm` for a slot.
+    pub fn size_label(&self) -> String {
+        let width_mm = self.drill_diameter_m * 1e3;
+        match self.slot_half_m {
+            Some([dx, dy]) => format!("{width_mm:.2} × {:.2} mm", width_mm + 2e3 * hypot2(dx, dy)),
+            None => format!("Ø{width_mm:.2} mm"),
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -110,6 +137,8 @@ pub enum MissingPart {
     CopperLayer { stackup_row: usize },
     Outline,
     Drills,
+    /// Some holes of a drill file, while the others are there.
+    SomeDrills,
     /// It isn't known what the file was for.
     Unknown,
 }
@@ -133,6 +162,9 @@ impl ImportProblem {
             MissingPart::CopperLayer { .. } => "This copper layer is empty.",
             MissingPart::Outline => "The board has no outline, so its size is that of the copper.",
             MissingPart::Drills => "The vias and holes in this file are missing.",
+            MissingPart::SomeDrills => {
+                "The other vias and holes in this file are there. Traces that need the missing ones end early."
+            }
             MissingPart::Unknown => {
                 "It was left out. If it is a copper layer, others may be on the wrong stackup row."
             }
@@ -249,6 +281,9 @@ impl PcbBoard {
                     "drill #{idx} has non-positive diameter {}",
                     drill.drill_diameter_m
                 )));
+            }
+            if drill.slot_half_m.is_some_and(|half| !half.iter().all(|v| v.is_finite())) {
+                return Err(PcbImportError::InvalidBoard(format!("slot #{idx} has an unreadable length")));
             }
             if drill.start_layer >= self.stackup.layers.len()
                 || drill.end_layer >= self.stackup.layers.len()
@@ -427,6 +462,7 @@ impl PcbBoard {
             DrillHole {
                 center: via_pos,
                 drill_diameter_m: 0.30 * mm,
+                slot_half_m: None,
                 pad_diameter_m: Some(0.60 * mm),
                 plated: true,
                 start_layer: 0,
@@ -437,6 +473,7 @@ impl PcbBoard {
             DrillHole {
                 center: [via_pos[0], via_pos[1] + r_ring],
                 drill_diameter_m: 0.30 * mm,
+                slot_half_m: None,
                 pad_diameter_m: Some(0.55 * mm),
                 plated: true,
                 start_layer: 0,
@@ -447,6 +484,7 @@ impl PcbBoard {
             DrillHole {
                 center: [via_pos[0], via_pos[1] - r_ring],
                 drill_diameter_m: 0.30 * mm,
+                slot_half_m: None,
                 pad_diameter_m: Some(0.55 * mm),
                 plated: true,
                 start_layer: 0,
@@ -561,6 +599,7 @@ impl PcbBoard {
             DrillHole {
                 center: via_p,
                 drill_diameter_m: 0.25 * mm,
+                slot_half_m: None,
                 pad_diameter_m: Some(0.55 * mm),
                 plated: true,
                 start_layer: 0,
@@ -571,6 +610,7 @@ impl PcbBoard {
             DrillHole {
                 center: via_n,
                 drill_diameter_m: 0.25 * mm,
+                slot_half_m: None,
                 pad_diameter_m: Some(0.55 * mm),
                 plated: true,
                 start_layer: 0,
@@ -589,6 +629,7 @@ impl PcbBoard {
             drills.push(DrillHole {
                 center: [via_x + dx, dy],
                 drill_diameter_m: 0.30 * mm,
+                slot_half_m: None,
                 pad_diameter_m: Some(0.55 * mm),
                 plated: true,
                 start_layer: 0,

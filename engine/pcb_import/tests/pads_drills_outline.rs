@@ -1,0 +1,124 @@
+//! Pads, holes and outlines as board tools write them, on small boards made here.
+
+use ec_fdtd_3d::ShapeRole;
+use gpu_common::primitives::Axis3D;
+use pcb_import::{BadFiles, BoardCrop3d, CopperShape, MissingPart, PcbBoard, build_fdtd_scene, load_gerber_bundle};
+
+const PLAIN: &str = "%ADD10C,0.2*%\nD10*\nX0Y0D02*\nX1000000Y0D01*";
+const SQUARE: &str = "X0Y0D02*\nX9000000Y0D01*\nX9000000Y9000000D01*\nX0Y9000000D01*\nX0Y0D01*";
+
+/// A board with this top copper, outline and drill file.
+fn load(copper: &str, outline: &str, drills: &str, bad_files: BadFiles) -> Result<PcbBoard, String> {
+    let gerber = |body: &str| format!("%FSLAX46Y46*%\n%MOMM*%\n{body}\nM02*\n");
+    let (copper, outline) = (gerber(copper), gerber(&format!("%ADD10C,0.1*%\nD10*\n{outline}")));
+    let drills = format!("M48\nMETRIC\n{drills}\nM30\n");
+    let files = [("a-F_Cu.gbr", &*copper), ("a-B_Cu.gbr", &copper), ("a-Edge_Cuts.gbr", &outline), ("a.drl", &drills)];
+    load_gerber_bundle(&files, None, bad_files).map_err(|e| e.to_string())
+}
+
+fn board(copper: &str, outline: &str, drills: &str) -> PcbBoard {
+    load(copper, outline, drills, BadFiles::Reject).unwrap()
+}
+
+fn size_mm(board: &PcbBoard) -> [f64; 2] {
+    let (min, max) = board.bounds_m().unwrap();
+    [0, 1].map(|k| ((max[k] - min[k]) * 1e6).round() / 1e3)
+}
+
+#[test]
+fn a_custom_pad_has_its_own_shape_and_not_the_size_of_its_angle() {
+    let pad = "%AMFreePoly0*4,1,4,-0.5,-0.2,0.5,-0.2,0.5,0.2,-0.5,0.2,-0.5,-0.2,$1*%\n\
+        %ADD11FreePoly0,90.000000*%\n%TO.N,A*%\n%TO.P,U1,3*%\nD11*\nX5000000Y5000000D03*";
+    let board = board(pad, SQUARE, "T1C0.3");
+    assert!(board.import_warnings.is_empty(), "{:?}", board.import_warnings);
+    let [pad] = board.layers[0].features.as_slice() else { panic!("{:?}", board.layers[0].features) };
+    assert_eq!((pad.net.as_deref(), pad.refdes.as_deref(), pad.pin.as_deref()), (Some("A"), Some("U1"), Some("3")));
+    let (min, max) = pad.shape.aabb();
+    for (value, expected) in [(min[0], 4.8e-3), (max[0], 5.2e-3), (min[1], 4.5e-3), (max[1], 5.5e-3)] {
+        assert!((value - expected).abs() < 1e-9, "{min:?} {max:?}");
+    }
+}
+
+#[test]
+fn what_is_not_supported_gives_a_warning() {
+    for (command, text) in [
+        ("%AMOld*6,0,0,5,0.5,0.5,2,0.1,6,0*%\n%ADD11Old*%", "a-F_Cu.gbr: pads with the aperture 'D11Old' are left out"),
+        ("%ADD11Unknown,1*%", "its shape isn't defined"),
+        ("%SRX3Y1I5.0J0*%", "%SR"),
+        ("%ABD12*%", "%AB"),
+        ("%LR45*%\n%LR45*%", "%LR"),
+        ("%LMX*%", "%LM"),
+        ("%LS0.5*%", "%LS"),
+    ] {
+        let board = board(&format!("{PLAIN}\n{command}"), SQUARE, "T1C0.3");
+        let mentions = board.import_warnings.iter().filter(|w| w.contains(text) && w.starts_with("a-F_Cu")).count();
+        assert_eq!(mentions, 1, "{command}: {:?}", board.import_warnings);
+    }
+    // As they are when nothing is changed
+    let copper = format!("{PLAIN}\n%SRX1Y1I0J0*%\n%SR*%\n%LR0*%\n%LMN*%\n%LS1.0*%");
+    assert_eq!(board(&copper, SQUARE, "T1C0.3").import_warnings, Vec::<String>::new());
+}
+
+#[test]
+fn the_outline_is_the_largest_ring() {
+    let cutout = "X1000000Y1000000D02*\nX2000000Y1000000D01*\nX2000000Y3000000D01*\nX1000000Y1000000D01*";
+    for outline in [format!("{cutout}\n{SQUARE}"), format!("{SQUARE}\n{cutout}")] {
+        let board = board(PLAIN, &outline, "T1C0.3");
+        assert_eq!((size_mm(&board), board.outline.len()), ([9.0, 9.0], 4));
+        assert!(board.import_warnings[0].contains("are left out: 1"), "{:?}", board.import_warnings);
+    }
+    // Lines in any order and direction, the first in the middle of the ring
+    let mixed = "X9000000Y0D02*\nX9000000Y9000000D01*\nX0Y0D02*\nX0Y9000000D01*\n\
+        X0Y0D02*\nX9000000Y0D01*\nX9000000Y9000000D02*\nX0Y9000000D01*";
+    let whole = board(PLAIN, mixed, "T1C0.3");
+    assert_eq!((size_mm(&whole), whole.outline.len(), whole.import_warnings.len()), ([9.0, 9.0], 4, 0));
+
+    let open = SQUARE.rsplit_once('\n').unwrap().0;
+    let with_gap = board(PLAIN, &format!("{cutout}\n{open}"), "T1C0.3");
+    assert_eq!(size_mm(&with_gap), [9.0, 9.0]);
+    assert!(with_gap.import_warnings[0].contains("has a gap"), "{:?}", with_gap.import_warnings);
+}
+
+#[test]
+fn plated_and_unplated_holes_can_share_a_file() {
+    let drills = "; #@! TF.FileFunction,MixedPlating,1,2\n; #@! TA.AperFunction,Plated,PTH,ViaDrill\nT1C0.3\n\
+        ; #@! TA.AperFunction,NonPlated,NPTH,ComponentDrill\nT2C2.5\n%\nT1\nX1.0Y0.0\nT2\nX5.0Y5.0";
+    let board = board(PLAIN, SQUARE, drills);
+    assert_eq!(board.drills.iter().map(|d| d.plated).collect::<Vec<_>>(), [true, false]);
+    // A hole without copper is on no net
+    assert!(board.drills[0].net.is_some() && board.drills[1].net.is_none());
+    assert!(board.source_files.iter().any(|f| f.role == "PTH and NPTH Drill (L1..L2)"), "{:?}", board.source_files);
+}
+
+#[test]
+fn a_slot_keeps_its_length() {
+    let board = board(PLAIN, SQUARE, "T1C0.6\n%\nT1\nX3.0Y4.0G85X5.0Y4.0");
+    let [slot] = board.drills.as_slice() else { panic!("{:?}", board.drills) };
+    assert_eq!(slot.size_label(), "0.60 × 2.60 mm");
+    let CopperShape::Segment { a, b, width_m } = slot.shape() else { panic!("{:?}", slot.shape()) };
+    assert_eq!([a, b].map(|p| p.map(|v| (v * 1e6).round())), [[3000.0, 4000.0], [5000.0, 4000.0]]);
+    assert!((width_m - 0.6e-3).abs() < 1e-12);
+    assert_eq!(PcbBoard::from_json(&board.to_json().unwrap()).unwrap().drills, board.drills);
+
+    let built = build_fdtd_scene(&board, &BoardCrop3d::full_board(&board).unwrap()).unwrap();
+    let is_via = |id| built.scene.meta(id).is_some_and(|meta| meta.role == ShapeRole::Via);
+    let (_, op) = built.scene.shapes().find(|(id, _)| is_via(*id)).expect("a barrel");
+    for (axis, length_m) in [(Axis3D::X, 2.6e-3), (Axis3D::Y, 0.6e-3)] {
+        let (low, high) = op.shape().aabb().axis_range(axis);
+        assert!((high - low - length_m).abs() < 1e-5, "{axis:?}: {low} {high}");
+    }
+}
+
+#[test]
+fn a_tool_without_a_size_only_loses_its_own_holes() {
+    let drills = "T1C0.000\nT2C0.3\nT3C0\n%\nT1\nX1.0Y1.0\nX2.0Y1.0\nT2\nX3.0Y1.0";
+    let board = load(PLAIN, SQUARE, drills, BadFiles::LeaveOut).unwrap();
+    assert_eq!(board.drills.len(), 1);
+    let problems: Vec<_> = board.import_problems.iter().filter(|p| p.missing == MissingPart::SomeDrills).collect();
+    // The third tool has no holes
+    let [problem] = problems.as_slice() else { panic!("{:?}", board.import_problems) };
+    assert_eq!(problem.to_string(), "a.drl: tool T1 has no valid diameter, so its 2 holes are left out");
+    assert!(problem.affects_results());
+    let error = load(PLAIN, SQUARE, drills, BadFiles::Reject).unwrap_err();
+    assert!(error.starts_with("a.drl: tool T1 has no valid diameter"), "{error}");
+}

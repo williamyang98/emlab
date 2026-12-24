@@ -4,16 +4,19 @@
 //! - Format specifications (`%FSLA...*%` / `%FSTA...*%`, absolute & incremental),
 //! - Units (`%MOMM*%`, `%MOIN*%`),
 //! - Polarity (`%LPD*%`, `%LPC*%`),
-//! - Standard apertures (`C`, `R`, `O`, `P`) and KiCad `RoundRect` / macro fallbacks (`%AM...*%`),
+//! - Standard apertures (`C`, `R`, `O`, `P`) and aperture macros (`%AM...*%`),
 //! - Linear (`G01`) and circular arc (`G02`/`G03`, `G74`/`G75`) interpolation,
 //! - Polygon region fills (`G36`/`G37`),
 //! - Gerber X2 file (`%TF.FileFunction*%`), aperture (`%TA.AperFunction*%`), and object
 //!   (`%TO.N*%`, `%TO.C*%`, `%TO.P*%`, `%TD*%`) attributes.
+//!
+//! Anything else that changes the copper gives a warning.
 
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 
 use crate::{
+    aperture_macro,
     error::{PcbImportError, checked_length},
     geometry::{CopperFeature, CopperShape, FeatureRole, Polarity, hypot2, sample_arc_points},
 };
@@ -39,9 +42,28 @@ pub struct ParsedGerber {
 }
 
 impl ParsedGerber {
-    /// The polygon that the lines and arcs of this file make, for a file that holds the board outline.
-    pub fn outline(&self) -> Vec<[f64; 2]> {
-        chain_outline_polygon(&self.segments)
+    /// The polygon that the lines and arcs of this file make, for a file that holds the board outline,
+    /// and warnings about what is wrong with it or left out. It is the largest one, as others are cut-outs.
+    pub fn outline(&self) -> (Vec<[f64; 2]>, Vec<String>) {
+        let size = |ring: &[[f64; 2]]| {
+            let (min, max) = CopperShape::Polygon { outer: ring.to_vec(), holes: Vec::new() }.aabb();
+            (max[0] - min[0]) * (max[1] - min[1])
+        };
+        let mut rings = chain_rings(&self.segments);
+        rings.retain(|(ring, _)| ring.len() >= 3 && size(ring) > 0.0);
+        let Some(largest) = (0..rings.len()).max_by(|&a, &b| size(&rings[a].0).total_cmp(&size(&rings[b].0)))
+        else {
+            return (Vec::new(), Vec::new());
+        };
+        let (ring, is_closed) = rings.swap_remove(largest);
+        let mut warnings = Vec::new();
+        if !is_closed {
+            warnings.push("the board outline has a gap, which was closed with a straight line".into());
+        }
+        if !rings.is_empty() {
+            warnings.push(format!("other rings in the outline, such as cut-outs, are left out: {}", rings.len()));
+        }
+        (ring, warnings)
     }
 }
 
@@ -63,10 +85,9 @@ enum ApertureDef {
         vertices: usize,
         rotation_deg: f64,
     },
-    RoundedRect {
-        width_m: f64,
-        height_m: f64,
-        corner_radius_m: f64,
+    /// The shapes of an aperture macro, around the origin.
+    Macro {
+        shapes: Vec<CopperShape>,
     },
 }
 
@@ -146,10 +167,18 @@ pub fn parse_gerber(input: &str) -> Result<ParsedGerber, PcbImportError> {
                         macro_names.insert(name.trim().to_owned(), body.to_owned());
                     }
                 } else if let Some(rest) = s.strip_prefix("AD") {
-                    if let Some((code, def)) = parse_ad(rest, unit_scale_m, &macro_names)? {
-                        apertures.insert(code, (def, pending_aper_role));
-                    } else {
-                        warnings.push(format!("unsupported aperture definition: %{s}%"));
+                    match parse_ad(rest, unit_scale_m, &macro_names)? {
+                        Ok((code, def)) => {
+                            apertures.insert(code, (def, pending_aper_role));
+                        }
+                        Err(reason) => warnings.push(format!(
+                            "pads with the aperture '{}' are left out: {reason}",
+                            excerpt(rest.trim_end_matches('*'))
+                        )),
+                    }
+                } else if let Some(what) = unsupported_command(s) {
+                    if !warnings.iter().any(|w| w == what) {
+                        warnings.push(what.to_owned());
                     }
                 } else if let Some(rest) = s.strip_prefix("TF.") {
                     if let Some(ff) = parse_file_function(rest) {
@@ -356,14 +385,14 @@ pub fn parse_gerber(input: &str) -> Result<ParsedGerber, PcbImportError> {
                             } else {
                                 *aper_role
                             };
-                            features.push(CopperFeature {
-                                shape: aperture_to_shape(def, cur),
+                            features.extend(aperture_to_shapes(def, cur).into_iter().map(|shape| CopperFeature {
+                                shape,
                                 polarity,
                                 net: current_net.clone(),
                                 refdes: current_refdes.clone(),
                                 pin: current_pin.clone(),
                                 role,
-                            });
+                            }));
                         }
                     }
                     _ => {}
@@ -445,19 +474,42 @@ fn parse_fs(s: &str, fmt: &mut CoordFormat) -> Result<(), PcbImportError> {
     Ok(())
 }
 
+/// What is wrong with the copper after a command that isn't supported.
+fn unsupported_command(s: &str) -> Option<&'static str> {
+    let s = s.trim_end_matches('*');
+    let value = |prefix: &str| s.strip_prefix(prefix).map(str::trim);
+    let is_number = |text: &str, expected: f64| text.parse::<f64>().is_ok_and(|v| v == expected);
+    if let Some(repeat) = value("SR") {
+        let counts = repeat.split(['X', 'Y', 'I', 'J']).skip(1).take(2);
+        (!repeat.is_empty() && counts.clone().any(|n| !is_number(n, 1.0)))
+            .then_some("copper that is repeated in steps (%SR) is only there once")
+    } else if value("AB").is_some_and(|code| !code.is_empty()) {
+        Some("blocks of copper (%AB) are not supported, so copper is missing or in the wrong place")
+    } else if value("LM").is_some_and(|mirror| mirror != "N") {
+        Some("mirrored pads (%LM) are not mirrored")
+    } else if value("LR").is_some_and(|degrees| !is_number(degrees, 0.0)) {
+        Some("rotated pads (%LR) are not rotated")
+    } else if value("LS").is_some_and(|scale| !is_number(scale, 1.0)) {
+        Some("scaled pads (%LS) are not scaled")
+    } else {
+        None
+    }
+}
+
+/// The number and shape of an aperture, or why its pads can't be made.
 fn parse_ad(
     s: &str,
     unit_scale_m: f64,
     macros: &HashMap<String, String>,
-) -> Result<Option<(u32, ApertureDef)>, PcbImportError> {
+) -> Result<Result<(u32, ApertureDef), String>, PcbImportError> {
     let s = s.trim_end_matches('*');
     let error = |what: &str| PcbImportError::Unreadable(format!("{what} in aperture '%AD{s}%'"));
     let Some(rest) = s.strip_prefix('D') else {
-        return Ok(None);
+        return Ok(Err("it has no number".into()));
     };
     let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
     let Ok(code) = rest[..digits].parse::<u32>() else {
-        return Ok(None);
+        return Ok(Err("it has no number".into()));
     };
     let spec = &rest[digits..];
     let (kind, params_str) = spec.split_once(',').unwrap_or((spec, ""));
@@ -494,80 +546,50 @@ fn parse_ad(
                 rotation_deg: params.get(2).copied().unwrap_or(0.0),
             }
         }
-        name if name.starts_with("RoundRect") || macros.contains_key(name) => {
-            // KiCad exports rounded-rectangle pads via `%AMRoundRect...*` with parameters
-            // `(corner_radius, x1, y1, x2, y2, ...)` or bounding extents.
-            if params.len() >= 3 && name.starts_with("RoundRect") {
-                let r = params[0] * unit_scale_m;
-                let xs = params[1..].iter().step_by(2).copied();
-                let ys = params[2..].iter().step_by(2).copied();
-                let (min_x, max_x) = xs.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
-                    (a.min(v), b.max(v))
-                });
-                let (min_y, max_y) = ys.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
-                    (a.min(v), b.max(v))
-                });
-                let w = ((max_x - min_x) * unit_scale_m + 2.0 * r).max(2.0 * r);
-                let h = ((max_y - min_y) * unit_scale_m + 2.0 * r).max(2.0 * r);
-                ApertureDef::RoundedRect {
-                    width_m: w,
-                    height_m: h,
-                    corner_radius_m: r,
-                }
-            } else {
-                // Fallback for generic aperture macros: bounding circle from first positive param.
-                let d = params
-                    .iter()
-                    .copied()
-                    .find(|&v| v > 0.0)
-                    .unwrap_or(0.2)
-                    * unit_scale_m;
-                ApertureDef::Circle { diameter_m: d }
+        name => {
+            let Some(body) = macros.get(name) else {
+                return Ok(Err("its shape isn't defined".into()));
+            };
+            match aperture_macro::evaluate(body, &params, unit_scale_m) {
+                Ok(shapes) => ApertureDef::Macro { shapes },
+                Err(reason) => return Ok(Err(reason)),
             }
         }
-        _ => return Ok(None),
     };
-    let sizes = match def {
-        ApertureDef::Circle { diameter_m } => [diameter_m, 0.0, 0.0],
-        ApertureDef::Rect { width_m, height_m } | ApertureDef::Obround { width_m, height_m } => {
-            [width_m, height_m, 0.0]
-        }
-        ApertureDef::RoundedRect { width_m, height_m, corner_radius_m } => {
-            [width_m, height_m, corner_radius_m]
-        }
-        ApertureDef::RegularPolygon { outer_diameter_m, .. } => [outer_diameter_m, 0.0, 0.0],
-    };
-    for size in sizes {
-        if checked_length(size, "").is_err() {
-            return Err(error("size too large"));
-        }
-        if size < 0.0 {
+    for shape in aperture_to_shapes(&def, [0.0; 2]) {
+        if !shape.has_valid_size() {
             return Err(error("negative size"));
         }
+        let (min, max) = shape.aabb();
+        if [min, max].as_flattened().iter().any(|&v| checked_length(v, "").is_err()) {
+            return Err(error("size too large"));
+        }
     }
-    Ok(Some((code, def)))
+    Ok(Ok((code, def)))
 }
 
 fn aperture_stroke_width(def: &ApertureDef) -> f64 {
     match def {
         ApertureDef::Circle { diameter_m } => *diameter_m,
         ApertureDef::Rect { width_m, height_m }
-        | ApertureDef::Obround { width_m, height_m }
-        | ApertureDef::RoundedRect {
-            width_m, height_m, ..
-        } => width_m.min(*height_m),
+        | ApertureDef::Obround { width_m, height_m } => width_m.min(*height_m),
         ApertureDef::RegularPolygon {
             outer_diameter_m, ..
         } => *outer_diameter_m,
+        // The format doesn't allow lines with these
+        ApertureDef::Macro { shapes } => shapes
+            .iter()
+            .map(|shape| {
+                let (min, max) = shape.aabb();
+                (max[0] - min[0]).min(max[1] - min[1])
+            })
+            .fold(0.0, f64::max),
     }
 }
 
-fn aperture_to_shape(def: &ApertureDef, center: [f64; 2]) -> CopperShape {
-    match def {
-        ApertureDef::Circle { diameter_m } => CopperShape::Circle {
-            center,
-            radius_m: 0.5 * diameter_m,
-        },
+fn aperture_to_shapes(def: &ApertureDef, center: [f64; 2]) -> Vec<CopperShape> {
+    let shape = match def {
+        ApertureDef::Circle { diameter_m } => CopperShape::Circle { center, radius_m: 0.5 * diameter_m },
         ApertureDef::Rect { width_m, height_m } => CopperShape::RoundedRect {
             center,
             width_m: *width_m,
@@ -580,17 +602,6 @@ fn aperture_to_shape(def: &ApertureDef, center: [f64; 2]) -> CopperShape {
             width_m: *width_m,
             height_m: *height_m,
             corner_radius_m: 0.5 * width_m.min(*height_m),
-            rotation_rad: 0.0,
-        },
-        ApertureDef::RoundedRect {
-            width_m,
-            height_m,
-            corner_radius_m,
-        } => CopperShape::RoundedRect {
-            center,
-            width_m: *width_m,
-            height_m: *height_m,
-            corner_radius_m: *corner_radius_m,
             rotation_rad: 0.0,
         },
         ApertureDef::RegularPolygon {
@@ -606,12 +617,11 @@ fn aperture_to_shape(def: &ApertureDef, center: [f64; 2]) -> CopperShape {
                     [center[0] + r * ang.cos(), center[1] + r * ang.sin()]
                 })
                 .collect();
-            CopperShape::Polygon {
-                outer,
-                holes: Vec::new(),
-            }
+            CopperShape::Polygon { outer, holes: Vec::new() }
         }
-    }
+        ApertureDef::Macro { shapes } => return shapes.iter().map(|shape| shape.moved_by(center)).collect(),
+    };
+    vec![shape]
 }
 
 /// The layer function that a Gerber file gives, even if the rest of it can't be read.
@@ -896,47 +906,45 @@ fn flush_region(
     }
 }
 
-fn chain_outline_polygon(segments: &[([f64; 2], [f64; 2])]) -> Vec<[f64; 2]> {
-    if segments.is_empty() {
-        return Vec::new();
-    }
-    let mut used = vec![false; segments.len()];
-    let mut poly = vec![segments[0].0, segments[0].1];
-    used[0] = true;
-    let tol = 0.05e-3;
-    for _ in 1..segments.len() {
-        let tip = *poly.last().unwrap();
-        let mut found = None;
-        for (idx, &(a, b)) in segments.iter().enumerate() {
-            if used[idx] {
-                continue;
-            }
-            if hypot2(a[0] - tip[0], a[1] - tip[1]) <= tol {
-                found = Some((idx, b));
+/// Joins the lines of an outline end to end. Each ring is given with whether it closes.
+fn chain_rings(segments: &[([f64; 2], [f64; 2])]) -> Vec<(Vec<[f64; 2]>, bool)> {
+    const JOIN_M: f64 = 0.05e-3;
+    let distance = |p: [f64; 2], q: [f64; 2]| hypot2(p[0] - q[0], p[1] - q[1]);
+    let mut left: Vec<([f64; 2], [f64; 2])> = segments.to_vec();
+    let mut rings = Vec::new();
+    while let Some((start, mut tip)) = left.pop() {
+        let mut ring = vec![start, tip];
+        let mut is_closed = false;
+        let mut is_turned = false;
+        loop {
+            // The nearest line, as those of a small arc are shorter than the gap that is allowed
+            let ends = left.iter().enumerate().flat_map(|(i, &(a, b))| [(i, a, b), (i, b, a)]);
+            let nearest = ends
+                .map(|(i, near, far)| (distance(near, tip), i, far))
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .filter(|(gap, ..)| *gap <= JOIN_M);
+            let to_start = distance(tip, ring[0]);
+            if ring.len() > 3 && to_start <= JOIN_M && nearest.is_none_or(|(gap, ..)| to_start <= gap) {
+                ring.pop();
+                is_closed = true;
                 break;
             }
-            if hypot2(b[0] - tip[0], b[1] - tip[1]) <= tol {
-                found = Some((idx, a));
+            if let Some((_, i, far)) = nearest {
+                left.swap_remove(i);
+                ring.push(far);
+                tip = far;
+            } else if is_turned {
                 break;
+            } else {
+                // It may go on from where it started
+                ring.reverse();
+                tip = start;
+                is_turned = true;
             }
         }
-        match found {
-            Some((idx, next)) => {
-                used[idx] = true;
-                poly.push(next);
-            }
-            None => break,
-        }
+        rings.push((ring, is_closed));
     }
-    if poly.len() >= 2
-        && hypot2(
-            poly[0][0] - poly[poly.len() - 1][0],
-            poly[0][1] - poly[poly.len() - 1][1],
-        ) <= tol
-    {
-        poly.pop();
-    }
-    poly
+    rings
 }
 
 #[cfg(test)]

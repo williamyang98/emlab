@@ -193,8 +193,7 @@ fn collect_items(board: &PcbBoard) -> Vec<BoardItem> {
     let layer_name = |row: usize| board.layer_by_row(row).map_or("?", |layer| layer.name.as_str());
     let mut drills = Vec::new();
     for (i, d) in board.drills.iter().enumerate() {
-        let r = 0.5 * d.drill_diameter_m;
-        let bounds = (d.center.map(|c| c - r), d.center.map(|c| c + r));
+        let bounds = d.shape().aabb();
         let (start, end) = (d.start_layer.min(d.end_layer), d.start_layer.max(d.end_layer));
         if let Some(net) = d.net.as_deref().filter(|net| !net.is_empty()) {
             nets.entry(net).or_default().add(bounds, None);
@@ -206,10 +205,10 @@ fn collect_items(board: &PcbBoard) -> Vec<BoardItem> {
             kind,
             name: d.net.clone().unwrap_or_else(|| kind.to_owned()),
             detail: format!(
-                "({:.2}, {:.2}) · Ø{:.2} mm · {} – {}",
+                "({:.2}, {:.2}) · {} · {} – {}",
                 d.center[0] * 1e3,
                 d.center[1] * 1e3,
-                d.drill_diameter_m * 1e3,
+                d.size_label(),
                 layer_name(start),
                 layer_name(end)
             ),
@@ -458,7 +457,7 @@ impl PcbImportPage {
                 let row = d.start_layer.min(d.end_layer);
                 let measured = || self.board.measure_pad_diameter_m(d.center, row, d.net.as_deref());
                 let pad = d.pad_diameter_m.or_else(measured).unwrap_or(d.drill_diameter_m);
-                (around(&[d.center], 0.5 * pad + margin), row)
+                (around(&d.ends(), 0.5 * pad + margin), row)
             }
             Some(HoveredItem::Feature { layer_idx, feat_idx }) => {
                 let Some(layer) = self.board.layers.get(layer_idx) else { return };

@@ -222,14 +222,7 @@ pub fn build_board_mesh_3d(
             } else {
                 pal.via_rgba()
             };
-            b.push_cylinder(
-                map_xy(d.center),
-                (0.5 * d.drill_diameter_m) as f32,
-                z_bot,
-                z_top,
-                16,
-                col,
-            );
+            b.push_hole(d.ends().map(map_xy), (0.5 * d.drill_diameter_m) as f32, z_bot, z_top, col);
         }
     }
 
@@ -287,14 +280,8 @@ pub fn build_board_mesh_3d(
             if d.plated {
                 continue;
             }
-            b.push_cylinder(
-                map_xy(d.center),
-                (0.5 * d.drill_diameter_m) as f32,
-                z_bot,
-                z_top,
-                16,
-                [0.62, 0.65, 0.70, if fades_others { FADED } else { 0.45 }],
-            );
+            let col = [0.62, 0.65, 0.70, if fades_others { FADED } else { 0.45 }];
+            b.push_hole(d.ends().map(map_xy), (0.5 * d.drill_diameter_m) as f32, z_bot, z_top, col);
         }
     }
 
@@ -492,6 +479,15 @@ impl MeshBuilder {
                 normal,
                 col,
             );
+        }
+    }
+
+    /// A round hole, or a slot if its ends are apart.
+    fn push_hole(&mut self, [a, b]: [[f32; 2]; 2], r: f32, z0: f32, z1: f32, col: [f32; 4]) {
+        if a == b {
+            self.push_cylinder(a, r, z0, z1, 16, col);
+        } else {
+            self.push_extruded_capsule(a, b, r, z0, z1, col);
         }
     }
 

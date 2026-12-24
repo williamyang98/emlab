@@ -127,8 +127,8 @@ impl PcbImportPage {
                                 ui.label(d.net.as_deref().unwrap_or("—"));
                                 ui.end_row();
 
-                                ui.weak("Drill Ø");
-                                ui.label(format!("{:.3} mm", d.drill_diameter_m * 1e3));
+                                ui.weak(if d.slot_half_m.is_some() { "Slot" } else { "Drill" });
+                                ui.label(d.size_label());
                                 ui.end_row();
 
                                 if let Some(pd) = pad_d {
@@ -461,8 +461,8 @@ impl PcbImportPage {
                         let kind = if d.plated { "PTH Via" } else { "NPTH Drill" };
                         let net = d.net.as_deref().unwrap_or("—");
                         ui.strong(format!(
-                            "{kind} | Net: {net} | Ø{:.3} mm | Span: row {}↔{}",
-                            d.drill_diameter_m * 1e3,
+                            "{kind} | Net: {net} | {} | Span: row {}↔{}",
+                            d.size_label(),
                             d.start_layer,
                             d.end_layer
                         ));
