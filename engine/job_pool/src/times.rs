@@ -36,7 +36,10 @@ impl JobTimes {
             start_ns: s.start_ns,
             end_ns: s.end_ns,
         };
-        let scopes = timing::collect().scopes.into_iter().map(scope).collect();
+        // Recording is on for all threads, but only this one ran the job
+        let lane = timing::current_lane();
+        let own = timing::collect().scopes.into_iter().filter(|s| Some(s.lane) == lane);
+        let scopes = own.map(scope).collect();
         (result, Self { origin_ms, start_ns, end_ns, scopes })
     }
 
@@ -100,9 +103,10 @@ mod tests {
 
         let page = timing::collect();
         let lane = page.lanes.iter().find(|l| &*l.name == "worker of this test").unwrap().lane;
-        let scopes: Vec<_> = page.scopes.iter().filter(|s| s.lane == lane).map(|s| (s.name, s.depth)).collect();
-        assert_eq!(scopes, [("a step of it", 1), ("a job", 0)]);
-        assert!(page.scopes.iter().all(|s| s.start_ns >= times.start_ns && s.end_ns <= times.end_ns));
+        let scopes: Vec<_> = page.scopes.iter().filter(|s| s.lane == lane).collect();
+        let steps: Vec<_> = scopes.iter().map(|s| (s.name, s.depth)).collect();
+        assert_eq!(steps, [("a step of it", 1), ("a job", 0)]);
+        assert!(scopes.iter().all(|s| s.start_ns >= times.start_ns && s.end_ns <= times.end_ns));
 
         let ((), times) = JobTimes::of(5.0, false, || {
             scope::scope!("not recorded");
