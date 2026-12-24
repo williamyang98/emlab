@@ -1,9 +1,10 @@
-use faer::{Mat, Side};
-use faer::linalg::solvers::Solve;
-use faer::sparse::linalg::solvers::{Llt, SymbolicLlt};
+use faer::Mat;
 use faer::sparse::{SparseColMat, SymbolicSparseColMat};
 
-use crate::{ElectrostaticError, OuterBoundary, Problem2d, Solution2d};
+use crate::{
+    ElectrostaticError, OuterBoundary, Problem2d, Solution2d,
+    cholesky::{Cholesky, grid_order},
+};
 
 /// Pre-factorised 2D electrostatic solver.
 ///
@@ -17,8 +18,8 @@ pub struct FactorizedSolver {
     node_to_free: Vec<Option<usize>>,
     /// Maps each free-DOF index `0..F` back to its grid node index `0..M`.
     free_to_node: Vec<usize>,
-    symbolic: Option<SymbolicLlt<usize>>,
-    cholesky: Option<Llt<usize, f64>>,
+    /// `None` if no node is free.
+    cholesky: Option<Cholesky>,
 }
 
 impl FactorizedSolver {
@@ -28,39 +29,16 @@ impl FactorizedSolver {
         scope::scope!("FactorizedSolver::new");
         problem.validate()?;
         let (node_to_free, free_to_node) = build_free_map(&problem);
-        if free_to_node.is_empty() {
-            return Ok(Self {
-                problem,
-                node_to_free,
-                free_to_node,
-                symbolic: None,
-                cholesky: None,
-            });
+        let mut cholesky = None;
+        if !free_to_node.is_empty() {
+            let matrix = assemble_matrix(&problem, &node_to_free, free_to_node.len())?;
+            let order = grid_order(problem.grid().mx(), problem.grid().my(), &node_to_free);
+            cholesky = Some(Cholesky::new(&matrix, &order)?);
         }
-        let a = {
-            scope::scope!("assemble_matrix");
-            assemble_matrix(&problem, &node_to_free, free_to_node.len())?
-        };
-        let symbolic = {
-            scope::scope!("sp_cholesky_symbolic");
-            SymbolicLlt::try_new(a.symbolic(), Side::Lower)
-                .map_err(|e| ElectrostaticError::Factorisation(format!("{e:?}")))?
-        };
-        let cholesky = {
-            scope::scope!("sp_cholesky_numeric");
-            Llt::try_new_with_symbolic(symbolic.clone(), a.as_ref(), Side::Lower)
-                .map_err(|e| ElectrostaticError::Factorisation(format!("{e:?}")))?
-        };
-        Ok(Self {
-            problem,
-            node_to_free,
-            free_to_node,
-            symbolic: Some(symbolic),
-            cholesky: Some(cholesky),
-        })
+        Ok(Self { problem, node_to_free, free_to_node, cholesky })
     }
 
-    /// Factorises `problem` reusing a precomputed [`SymbolicLlt`] from another problem with the
+    /// Factorises `problem` reusing where the factor of another problem has entries. That one has the
     /// exact same grid, conductor mask, and outer boundary conditions (e.g. vacuum vs dielectric).
     pub(crate) fn new_with_symbolic(
         problem: Problem2d,
@@ -70,31 +48,12 @@ impl FactorizedSolver {
         problem.validate()?;
         let node_to_free = template.node_to_free.clone();
         let free_to_node = template.free_to_node.clone();
-        let Some(symbolic) = template.symbolic.clone() else {
-            return Ok(Self {
-                problem,
-                node_to_free,
-                free_to_node,
-                symbolic: None,
-                cholesky: None,
-            });
-        };
-        let a = {
-            scope::scope!("assemble_matrix");
-            assemble_matrix(&problem, &node_to_free, free_to_node.len())?
-        };
-        let cholesky = {
-            scope::scope!("sp_cholesky_numeric");
-            Llt::try_new_with_symbolic(symbolic.clone(), a.as_ref(), Side::Lower)
-                .map_err(|e| ElectrostaticError::Factorisation(format!("{e:?}")))?
-        };
-        Ok(Self {
-            problem,
-            node_to_free,
-            free_to_node,
-            symbolic: Some(symbolic),
-            cholesky: Some(cholesky),
-        })
+        let mut cholesky = None;
+        if let Some(template) = &template.cholesky {
+            let matrix = assemble_matrix(&problem, &node_to_free, free_to_node.len())?;
+            cholesky = Some(template.of_same_pattern(&matrix)?);
+        }
+        Ok(Self { problem, node_to_free, free_to_node, cholesky })
     }
 
     /// Reference to the problem this solver was factorised for.
@@ -275,6 +234,7 @@ fn assemble_matrix(
     node_to_free: &[Option<usize>],
     num_free: usize,
 ) -> Result<SparseColMat<usize, f64>, ElectrostaticError> {
+    scope::scope!("assemble_matrix");
     let grid = problem.grid();
     let (mx, my) = (grid.mx(), grid.my());
     let (nx, ny) = (grid.nx(), grid.ny());

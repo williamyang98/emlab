@@ -298,7 +298,7 @@ Since every edge permittivity $\bar{\varepsilon} > 0$ and every spacing $\Delta 
 
 ## Iterative vs direct solvers
 The electrostatic system $A\mathbf{v} = \mathbf{b}$ can be solved directly or iteratively:
-- **2D direct solver (`engine/electrostatic_2d`)**: For 2D cross-sections with $M = (N_x+1)(N_y+1) < 100{,}000$ nodes, we assemble $A$ as a sparse CSC matrix and solve directly with **`faer`**'s pure-Rust sparse Cholesky solver in `f64`, after making it symmetric as above (which compiles natively to both desktop CPUs and WebAssembly).
+- **2D direct solver (`engine/electrostatic_2d`)**: For 2D cross-sections with $M = (N_x+1)(N_y+1) < 100{,}000$ nodes, we assemble $A$ as a sparse CSC matrix and solve directly with **`faer`**'s pure-Rust sparse Cholesky solver in `f64`, after making it symmetric as above (which compiles natively to both desktop CPUs and WebAssembly). The order in which the nodes are eliminated decides how many entries the factor has. We use nested dissection along the diagonals of the grid (`cholesky.rs`): a node is only connected to the four next to it, so a diagonal line of nodes parts the grid in two, with $\sqrt{2}$ times fewer nodes for the same area than a straight one.
 - **3D iterative solver (`engine/electrostatic_3d`)**: For large 3D grids where direct factorisation has a prohibitive memory footprint, WebGPU compute shaders solve the system iteratively (Jacobi / multigrid).
 
 ### Jacobi method
