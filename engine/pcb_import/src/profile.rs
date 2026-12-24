@@ -73,7 +73,7 @@ pub struct TraceProfileResults {
     pub samples: Vec<SliceResult>,
     /// Solved 2.5D via jumps along the path.
     pub via_jumps: Vec<ViaJumpResult>,
-    /// The solved fields of each of the vias, in the order of [`ViaField`], and then that of an antipad if it has one.
+    /// The solved fields of each of the vias, in the order of [`ViaField`](crate::ViaField), and then that of an antipad if it has one.
     pub via_fields: Vec<Arc<[SolvedSlice2d]>>,
     /// The branches and pads that load the trace, along the path. Empty without
     /// [`CrossSectionConfig::branches`].

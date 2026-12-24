@@ -1016,6 +1016,23 @@ fn entry_and_exit_widths_are_set_apart() {
     assert!(ViaConfig::from_preset(ViaPreset::FourLayer).feeds_match());
 }
 
+/// Whether equal traces count as equal must not depend on which of them the 2D solver has done yet.
+#[test]
+fn equal_traces_share_their_solve_and_match_before_it() {
+    for (name, cfg) in ViaConfig::presets() {
+        // A target that no other test solves
+        let mut cfg = cfg;
+        cfg.set_target_ohms(if cfg.is_differential() { 97.0 } else { 48.0 });
+        let is_match = cfg.feeds_match();
+        cfg.solve_feed_2d(FeedEnd::Entry).unwrap();
+        assert_eq!(cfg.feeds_match(), is_match, "{name}: with only the entry solved");
+        let is_top_to_bottom = cfg.feed_idx(FeedEnd::Exit) == cfg.stackup.layers.iter().rposition(|l| l.is_copper());
+        if is_match && is_top_to_bottom {
+            assert!(cfg.solved_feed(FeedEnd::Exit).is_some(), "{name}: the exit needs a solve of its own");
+        }
+    }
+}
+
 /// `None` for copper.
 fn relative_permittivity(m: &ec_fdtd_3d::Material) -> Option<f32> {
     match m.kind {

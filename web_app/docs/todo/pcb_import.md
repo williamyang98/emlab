@@ -49,7 +49,7 @@ These need only the stackup and what is imported already.
   their limits. Done when the plot can show the range beside the nominal value.
 - **Return path check.** Places on the whole board where a trace crosses a gap in its plane, or changes layers with no
   ground via near. The Impedance tab shows the gaps under the one trace that was calculated. Where: `find_gaps` and
-  `find_return_vias` find them without solving any fields. Done when the crossings of every net are listed and marked
+  `ViaStep::return_vias` find them without solving any fields. Done when the crossings of every net are listed and marked
   on the board, without a profile.
 - **Crosstalk.** Near and far-end coupling between a trace and its neighbours, from the capacitance matrix of the same
   cut. Where: `build_cross_section_scene` holds other nets at 0 V now. Done when the closest aggressor of a trace is

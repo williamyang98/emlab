@@ -2188,10 +2188,14 @@ impl ViaConfig {
 
     /// Whether the traces are the same line at both ends: same width, copper, dielectric and pour.
     pub fn feeds_match(&self) -> bool {
+        // Two traces for the same target are compared by the formula's widths, as the 2D solve may have
+        // done only one of them yet.
+        let is_same_ask = self.trace_width_setting(FeedEnd::Entry) == self.trace_width_setting(FeedEnd::Exit);
         let line = |end| {
-            let (z, v) = self.formula_feed_line_analytics(end).ok()?;
-            let gap = self.coplanar_gap_at(end).unwrap_or(0.0);
-            Some([z, v, self.trace_width_at(end).ok()?, self.feed_thickness_m(end), gap])
+            let width_m = if is_same_ask { self.formula_trace_width_at(end) } else { self.trace_width_at(end) }.ok()?;
+            let (thickness_m, gap_m) = (self.feed_thickness_m(end), self.coplanar_gap_at(end));
+            let (z, v) = self.line_analytics(self.feed(end)?.line, width_m, thickness_m, gap_m).ok()?;
+            Some([z, v, width_m, thickness_m, gap_m.unwrap_or(0.0)])
         };
         match (line(FeedEnd::Entry), line(FeedEnd::Exit)) {
             (Some(a), Some(b)) => a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 2e-3 * b),

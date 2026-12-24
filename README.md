@@ -71,7 +71,7 @@ space.
 
 ## Try it
 
-Run the desktop workbench (requires Rust 1.85+ and a Vulkan, DX12, Metal, or OpenGL GPU):
+Run the desktop workbench (requires Rust 1.95+ and a Vulkan, DX12, Metal, or OpenGL GPU):
 
 ```bash
 cargo run --release -p workbench_app

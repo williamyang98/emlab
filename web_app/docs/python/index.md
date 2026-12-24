@@ -9,7 +9,7 @@ step by step when one call is not enough.
 You need Python 3.10 or later. Solving in 3D also needs a GPU with Vulkan, DirectX 12 or Metal, and
 its usual driver. There is no CUDA to install.
 
-There is no release on PyPI yet. Build a wheel with [Rust](https://rustup.rs) 1.85+ and
+There is no release on PyPI yet. Build a wheel with [Rust](https://rustup.rs) 1.95+ and
 [maturin](https://www.maturin.rs), from the root of the repository:
 
 ```bash

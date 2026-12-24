@@ -20,10 +20,11 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | --- | --- |
 | `engine/scope` | Named, nested scopes with source locations, which timing and memory tracking attribute work to |
 | `engine/mem_track` | A global allocator that counts live CPU memory by scope |
+| `engine/job_pool` | Runs heavy CPU work on threads or in Web Workers, behind one handle |
 | `engine/gpu_common` | WebGPU plumbing: context, streams, events, readbacks, buffer pools, polling, GPU memory reports |
 | `engine/rf_math` | Textbook line, via and antenna formulas, TDR, S-parameters, FFT, and the parametric search (`ParamSearch`) |
 | `engine/ec_fdtd_3d` | The solver: `ContinuousScene` → `Mesher` → `DiscreteScene` → GPU `Simulation` |
-| `engine/electrostatic_2d` | The 2D electrostatic solver, on the CPU, with a background worker for native and WASM |
+| `engine/electrostatic_2d` | The 2D electrostatic solver, on the CPU, which can run in the background as a job of `job_pool` |
 | `engine/electrostatic_2d_scenarios` | The 2D electrostatic validation and scaling scenarios |
 | `engine/transmission_line_3d` | Design: traces and differential pairs, in 3D |
 | `engine/via_3d` | Design: vias between microstrips, in 3D, with the TDR optimiser |
@@ -31,6 +32,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/transmission_line_2d` | Design: the cross-section of a trace or pair |
 | `engine/via_design` | Shared via config, stackup presets, 3D preview, 2D feed solver, TDR optimiser fit, calculator panels, and result types |
 | `engine/via_25d` | Design: fast 2.5D hybrid electrostatic + ABCD via solver and joint TDR optimiser |
+| `engine/pcb_import` | Reads Gerber and drill files, shows the board, and finds the impedance along a trace |
 | `engine/pcb_stackup` | The layers of a board, with presets and, with `ui`, a table editor and diagram |
 | `engine/ec_fdtd_scenarios` | The validation scenarios and their tests |
 | `engine/bench_common` | Shared benchmark run history, tagging, baseline diffing, call trees and churn helpers |
@@ -61,7 +63,7 @@ How these fit together, and where new code should go, is in `web_app/docs/guide/
 
 | You need | For |
 | --- | --- |
-| Rust 1.85+ (edition 2024) and a GPU with Vulkan, DirectX 12, Metal or OpenGL | Everything |
+| Rust 1.95+ (edition 2024) and a GPU with Vulkan, DirectX 12, Metal or OpenGL | Everything |
 | Python 3.13+ in a `venv` (the `em_lab` package itself supports 3.10+) | `cargo test` (see below), the Python bindings and `proofs/` |
 | `wasm32-unknown-unknown` target and [Trunk](https://trunkrs.dev/) | The browser build |
 | Node.js (version in `web_app/package.json`) and npm 10+ | The website and docs |

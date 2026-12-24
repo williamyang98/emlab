@@ -14,7 +14,7 @@ NumPy arrays in and out.
 ## Install
 
 You need Python 3.10 or later. There is no release on PyPI yet, so build a wheel with
-[Rust](https://rustup.rs) 1.85+ and [maturin](https://www.maturin.rs), from the repository root:
+[Rust](https://rustup.rs) 1.95+ and [maturin](https://www.maturin.rs), from the repository root:
 
 ```bash
 pip install maturin

@@ -120,7 +120,7 @@ readouts stay visually uniform.
   - `ICON_EXPAND_LESS` / `ICON_EXPAND_MORE` for folding a panel (`ui::foldable_panel`)
   - `ICON_SEARCH` for inline goal-seek triggers
   - `ICON_VISIBILITY` / `ICON_VISIBILITY_OFF` for diagram label/mode toggles
-  - `ICON_PLAY_ARROW` / `ICON_STOP` for primary run/stop actions
+  - `ICON_PLAY_ARROW` / `ICON_CANCEL` for primary run/cancel actions
   - `ICON_FIT_SCREEN`, `ICON_ARROW_UPWARD`, `ICON_ARROW_DOWNWARD` for camera and layer controls
 
 ---

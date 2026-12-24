@@ -129,7 +129,9 @@ impl ViaConfig {
             l.name = format!("layer {i}");
         }
         // Cells fine enough for the trace's height above its plane, which sets its field.
-        let h = (feed.z_m - feed.ref_z_m).abs().max(10e-6);
+        // Rounded to a nanometre: the error in subtracting heights differs from layer to layer, and would give
+        // equal lines a solve each.
+        let h = (((feed.z_m - feed.ref_z_m).abs() * 1e9).round() / 1e9).max(10e-6);
         let base = TransmissionLine2dConfig::default();
         Ok(TransmissionLine2dConfig {
             label: "via feed".to_owned(),

@@ -37,16 +37,16 @@ struct SolveCut { /* ... */ }
 
 impl Job for SolveCut {
     const NAME: &'static str = "solve a cut";
-    type Output = CutImpedance;
+    type Output = CachedSliceImpedance;
     type Error = PcbImportError;
 
-    fn run(self, context: &JobContext) -> Result<CutImpedance, JobError<PcbImportError>> { /* ... */ }
+    fn run(self, context: &JobContext) -> Result<CachedSliceImpedance, JobError<PcbImportError>> { /* ... */ }
 }
 ```
 
 Why not one large enum in the code as well?
 
-- **The result has the right type.** `submit(SolveCut)` gives a `CutImpedance`. With one enum, each caller would get an enum of all results, and have to handle those that can't happen.
+- **The result has the right type.** `submit(SolveCut)` gives a `CachedSliceImpedance`. With one enum, each caller would get an enum of all results, and have to handle those that can't happen.
 - **The pool stays independent.** It is at the bottom, and doesn't know the crates that use it. Each crate has its own jobs, and the app lists them all once at the start, in `workbench_app::register_jobs`. That list is the `match`.
 
 A native thread gets the job as it is, without turning it into bytes.
