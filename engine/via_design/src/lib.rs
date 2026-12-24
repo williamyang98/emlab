@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod feed2d;
+mod kept;
 pub mod optimise;
 pub mod preset;
 pub mod preview;
@@ -22,7 +23,7 @@ pub use config::{
     StitchingFence, TraceWidth, TransitionMarker, VOLTAGE_PATHS, ViaConfig, ViaKind, ViaShape,
     ViaSpan, ViaStub, ViaTopology,
 };
-pub use feed2d::{FEED_WIDTH_TOLERANCE_OHMS, FeedSizing, FeedSolution, feed_key};
+pub use feed2d::{FEED_WIDTH_TOLERANCE_OHMS, FeedSizing, FeedSolution, KnownFeeds, feed_key};
 pub use optimise::{ViaOptimiseStatus, ViaOptimiseVar};
 pub use preset::ViaPreset;
 pub use preview::{
@@ -33,3 +34,8 @@ pub use results::{
     PortVoltages, SParamResult, TdrResult, ViaImpedanceResult, ViaResults, s11_limit_ghz,
 };
 pub use search::{ViaSearchParam, ViaSearchTarget};
+
+/// Lets Web Workers run this crate's jobs.
+pub fn register_jobs() {
+    job_pool::register::<feed2d::SolveFeed>();
+}

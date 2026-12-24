@@ -3,10 +3,13 @@
 //! Each FDTD run returns a full TDR curve, so the traces and the via are fitted at once instead of
 //! one after another or through a single scalar. How it works, how it differs between kinds of via
 //! and how to extend it: @design(via_3d_optimiser). Keep that page in step with this file.
-//! The fit itself is `via_design::optimise`, shared with `via_25d`.
+//! The fit itself is `via_design::optimise`, shared with `via_25d`. Its start can be a job: @design(web_workers).
 
 use gpu_common::GpuContext;
+use job_pool::{Job, JobContext, JobError, JobHandle, Priority, submit_with};
 use rf_math::{SearchDesign as _, SearchEstimate, SearchSpec};
+use serde::{Deserialize, Serialize};
+use via_design::KnownFeeds;
 pub use via_design::{ViaOptimiseStatus, ViaOptimiseVar, s11_limit_ghz};
 use via_design::optimise::{self, ANTIPAD_TO_ROD_M, FitPoint, Jacobian, MAX_STALLS, MAX_STEP, TdrFit, dot};
 
@@ -27,7 +30,7 @@ const MIN_GAIN: f64 = 0.05;
 const FEED_DEADBAND: f64 = 0.0075;
 
 /// What [`ViaOptimiser`] tunes and when it stops.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ViaOptimiseSpec {
     /// Impedance wanted along the whole path (`Z0` or `Z_diff`); also becomes `port_ohms`.
     pub target_ohms: f64,
@@ -351,6 +354,14 @@ impl ViaOptimiser {
     /// anything. The first candidate is `base` itself, so results already at hand can be
     /// [recorded](Self::record) straight away.
     pub fn new(base: &ViaConfig, spec: ViaOptimiseSpec) -> Result<Self, String> {
+        let mut this = Self::without_warm_start(base, spec)?;
+        let warm = this.warm_start_2d(base)?;
+        this.set_warm_start(warm);
+        Ok(this)
+    }
+
+    /// Checks `spec`, and has `base` as the only run so far. Solves nothing.
+    fn without_warm_start(base: &ViaConfig, spec: ViaOptimiseSpec) -> Result<Self, String> {
         if !spec.target_ohms.is_finite() || spec.target_ohms <= 0.0 {
             return Err("target impedance must be finite and positive".to_owned());
         }
@@ -387,16 +398,15 @@ impl ViaOptimiser {
         // Pin the widths first, or automatic ones would be re-solved as the gap moves.
         let mut original = base.clone();
         original.port_ohms = spec.target_ohms;
-        let mut start = original.clone();
-        start.trace_width = TraceWidth::FixedM(base.trace_width_at(FeedEnd::Entry)?);
-        start.exit_trace_width = Some(TraceWidth::FixedM(base.trace_width_at(FeedEnd::Exit)?));
-        let reference = start.clone();
+        let mut reference = original.clone();
+        reference.trace_width = TraceWidth::FixedM(base.trace_width_at(FeedEnd::Entry)?);
+        reference.exit_trace_width = Some(TraceWidth::FixedM(base.trace_width_at(FeedEnd::Exit)?));
 
-        let mut this = Self {
+        Ok(Self {
             spec,
             points: Vec::new(),
             fits: Vec::new(),
-            pending: None,
+            pending: Some((ViaOptimiseStage::Original, reference)),
             original,
             warm: None,
             has_warm_start: false,
@@ -408,36 +418,49 @@ impl ViaOptimiser {
             stalls: 0,
             status: ViaOptimiseStatus::Running,
             tuning_end: None,
-        };
-        for feed in &this.spec.feed {
+        })
+    }
+
+    /// The traces and the core at the target, from the 2D models.
+    fn warm_start_2d(&self, base: &ViaConfig) -> Result<ViaConfig, String> {
+        let mut start = self.reference().clone();
+        for feed in &self.spec.feed {
             // Where the 2D solver has been over the original's trace, the formula is taken relative
             // to it, so a width already solved for the target stays.
             let solved = base.feed_line_analytics(end_of(feed.param))?.0;
-            let model = model_ohms(&start, feed.param)? * this.spec.target_ohms / solved;
+            let model = model_ohms(&start, feed.param)? * self.spec.target_ohms / solved;
             let value = solve_feed(&start, feed.param, model, feed.bounds)?;
             start.set_param(feed.param, value);
         }
-        let mut x = optimise::body_values(&this.spec.body, &start);
-        if let Some(scale) = this.solve_core_scale(&start, this.spec.target_ohms) {
-            for i in this.core_params() {
+        let mut x = optimise::body_values(&self.spec.body, &start);
+        if let Some(scale) = self.solve_core_scale(&start, self.spec.target_ohms) {
+            for i in self.core_params() {
                 x[i] *= scale;
             }
         }
-        let warm = optimise::with_body(&this.spec.body, &start, &x);
+        let warm = optimise::with_body(&self.spec.body, &start, &x);
         // A fixed neighbour can rule the 2D solution out; the starting geometry is then the best
         // valid guess.
         let warm = if warm.validate().is_ok() { warm } else { start };
         warm.validate()?;
-        let moved = this.spec.feed.iter().chain(&this.spec.body).any(|v| {
+        Ok(warm)
+    }
+
+    /// The original with its widths pinned, until its results are recorded.
+    fn reference(&self) -> &ViaConfig {
+        self.pending.as_ref().map_or(&self.original, |(_, config)| config)
+    }
+
+    /// Leaves `warm` out if it is the same design as the original.
+    fn set_warm_start(&mut self, warm: ViaConfig) {
+        let reference = self.reference();
+        self.has_warm_start = self.spec.feed.iter().chain(&self.spec.body).any(|v| {
             match (reference.param_value(v.param), warm.param_value(v.param)) {
                 (Some(from), Some(to)) => (to / from - 1.0).abs() >= MIN_STEP,
                 _ => true,
             }
         });
-        this.has_warm_start = moved;
-        this.warm = moved.then_some(warm);
-        this.pending = Some((ViaOptimiseStage::Original, reference));
-        Ok(this)
+        self.warm = self.has_warm_start.then_some(warm);
     }
 
     /// Like [`Self::new`], but refines the `WarmStart` candidate using the fast `via_25d` solver
@@ -450,17 +473,26 @@ impl ViaOptimiser {
         if let Ok(fitted) = via_25d::warm_start_via_3d(seed, this.spec.target_ohms, &body_params, 6)
             && fitted.validate().is_ok()
         {
-            let reference = this.pending.as_ref().map(|(_, c)| c).unwrap_or(&this.original);
-            let moved = this.spec.feed.iter().chain(&this.spec.body).any(|v| {
-                match (reference.param_value(v.param), fitted.param_value(v.param)) {
-                    (Some(from), Some(to)) => (to / from - 1.0).abs() >= MIN_STEP,
-                    _ => true,
-                }
-            });
-            this.has_warm_start = moved;
-            this.warm = moved.then_some(fitted);
+            this.set_warm_start(fitted);
         }
         Ok(this)
+    }
+
+    /// Starts [`Self::with_25d_warm_start`] in the background, as it can take a second. Solves automatic trace
+    /// widths first. `on_done` is called when there is a result, for example to request a repaint.
+    pub fn prepare(
+        base: &ViaConfig,
+        spec: ViaOptimiseSpec,
+        on_done: impl FnOnce() + Send + 'static,
+    ) -> Result<PreparingOptimiser, String> {
+        Self::without_warm_start(base, spec.clone())?;
+        let job = PrepareOptimiser { base: base.clone(), spec: spec.clone(), known: KnownFeeds::of(base) };
+        Ok(PreparingOptimiser { spec, original: base.clone(), job: submit_with(Priority::First, job).on_done(on_done) })
+    }
+
+    /// The first guess from the 2D models, until it is up for simulating. `None` if that is the original.
+    pub fn warm_start(&self) -> Option<&ViaConfig> {
+        self.warm.as_ref()
     }
 
     pub fn spec(&self) -> &ViaOptimiseSpec {
@@ -966,6 +998,59 @@ impl ViaOptimiser {
             }
         }
         Some((lo * hi).sqrt())
+    }
+}
+
+/// Finds where a [`ViaOptimiser`] starts.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct PrepareOptimiser {
+    base: ViaConfig,
+    spec: ViaOptimiseSpec,
+    known: KnownFeeds,
+}
+
+/// The first two runs of a [`ViaOptimiser`].
+#[derive(Serialize, Deserialize)]
+pub(crate) struct FirstRuns {
+    reference: ViaConfig,
+    warm: Option<ViaConfig>,
+}
+
+impl Job for PrepareOptimiser {
+    const NAME: &'static str = "prepare the 3D via optimiser";
+    type Output = FirstRuns;
+    type Error = String;
+
+    fn run(self, context: &JobContext) -> Result<FirstRuns, JobError<String>> {
+        self.known.keep();
+        self.base.solve_auto_widths_2d().map_err(JobError::Failed)?;
+        context.check_stop()?;
+        let optimiser = ViaOptimiser::with_25d_warm_start(&self.base, self.spec).map_err(JobError::Failed)?;
+        Ok(FirstRuns { reference: optimiser.reference().clone(), warm: optimiser.warm })
+    }
+}
+
+/// A [`ViaOptimiser`] that is being prepared. Dropping it stops that.
+pub struct PreparingOptimiser {
+    original: ViaConfig,
+    spec: ViaOptimiseSpec,
+    job: JobHandle<PrepareOptimiser>,
+}
+
+impl PreparingOptimiser {
+    /// The optimiser once it is ready, and `None` before and after that. Never blocks.
+    pub fn poll(&mut self) -> Option<Result<ViaOptimiser, String>> {
+        let first = match self.job.try_take()? {
+            Ok(first) => first,
+            Err(e) => return Some(Err(e.to_string())),
+        };
+        let optimiser = ViaOptimiser::without_warm_start(&self.original, self.spec.clone());
+        Some(optimiser.map(|optimiser| ViaOptimiser {
+            pending: Some((ViaOptimiseStage::Original, first.reference)),
+            has_warm_start: first.warm.is_some(),
+            warm: first.warm,
+            ..optimiser
+        }))
     }
 }
 

@@ -19,6 +19,7 @@ wgpu = { workspace = true }
 # workspace crates
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 gpu_common = { path = "../gpu_common" }
+job_pool = { path = "../job_pool" }
 pcb_stackup = { path = "../pcb_stackup" }
 rf_math = { path = "../rf_math" }
 electrostatic_2d = { path = "../electrostatic_2d" }

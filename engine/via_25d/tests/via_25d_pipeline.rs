@@ -165,3 +165,31 @@ fn optimiser_handles_pad_diameter_window_length_changes() {
     );
     assert!(best <= orig + 1e-9);
 }
+
+/// The page and Python get the same results. The exit takes its width from the entry in one of them, so it has to
+/// wait for it.
+#[test]
+fn background_solve_gives_the_same_as_on_this_thread() {
+    use via_design::TraceWidth;
+    let mut linked = Via25dConfig::from_preset(ViaPreset::FourLayerToInner);
+    linked.via.exit_trace_width = Some(TraceWidth::SameAsEntry);
+    // A target that no other test solves, so that the traces are solved here
+    linked.via.set_target_ohms(53.0);
+    for config in [linked, Via25dConfig::from_preset(ViaPreset::SixLayerStub)] {
+        let mut running = config.start(|| ()).unwrap();
+        let started = std::time::Instant::now();
+        let results = loop {
+            if let Some(results) = running.poll() {
+                break results.unwrap();
+            }
+            assert!(started.elapsed().as_secs() < 60, "it never finished");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        assert!(running.poll().is_none(), "the results are given once");
+        let expected = run_sync(&config).unwrap();
+        assert_eq!(results.network, expected.network);
+        assert_eq!(results.tdr, expected.tdr);
+        let names = |r: &via_25d::Via25dResults| r.slices.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&results), names(&expected));
+    }
+}

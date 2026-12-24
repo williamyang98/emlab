@@ -10,25 +10,25 @@
 //! cross-section and the width or target, in a cache shared by every thread. Anything that only
 //! draws or checks the design uses the solved width when there is one and the formula until then
 //! ([`ViaConfig::trace_width_at`]). [`ViaConfig::build`] solves first, so a simulation always gets
-//! the solved width. [`FeedSizing`] runs a solve step by step in the background for the page.
+//! the solved width. [`FeedSizing`] runs a solve in the background, as a `SolveFeed` job.
 
-use std::{
-    collections::HashMap,
-    sync::{Mutex, OnceLock},
-};
-
-use electrostatic_2d::{RunningSolve2d, TemResults2d};
-use rf_math::{LineParam, LineTarget, ParamSearch, SearchSpec, SearchStatus};
+use electrostatic_2d::TemResults2d;
+use job_pool::{Job, JobContext, JobError, JobHandle, Priority, submit_with};
 use pcb_stackup::CopperContent;
+use rf_math::{LineParam, LineTarget, ParamSearch, SearchSpec, SearchStatus};
+use serde::{Deserialize, Serialize};
 use transmission_line_2d::{CoplanarGuard2d, SignalTopology2d, TransmissionLine2dConfig};
 
-use crate::config::{FeedEnd, TraceWidth, ViaConfig, ViaTopology};
+use crate::{
+    config::{FeedEnd, TraceWidth, ViaConfig, ViaTopology},
+    kept::Kept,
+};
 
 /// Impedance tolerance of a width solve (ohms).
 pub const FEED_WIDTH_TOLERANCE_OHMS: f64 = 0.25;
 
 /// A feed line from the 2D solver.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FeedSolution {
     /// Trace width (metres): solved for the target, or as set.
     pub width_m: f64,
@@ -66,26 +66,7 @@ enum Ask {
     Width(f64),
 }
 
-type Cache = Mutex<HashMap<String, Result<FeedSolution, String>>>;
-
-fn cache() -> &'static Cache {
-    static CACHE: OnceLock<Cache> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn cached(key: &str) -> Option<Result<FeedSolution, String>> {
-    cache().lock().ok()?.get(key).cloned()
-}
-
-fn store(key: String, value: Result<FeedSolution, String>) {
-    if let Ok(mut c) = cache().lock() {
-        // Plenty for a session of edits; dropping everything now and then is fine.
-        if c.len() >= 256 {
-            c.clear();
-        }
-        c.insert(key, value);
-    }
-}
+static SOLVED: Kept<Result<FeedSolution, String>> = Kept::new();
 
 impl ViaConfig {
     /// The 2D cross-section of the feed at `end` with traces `width_m` wide.
@@ -165,24 +146,62 @@ impl ViaConfig {
 
     /// The 2D solution of the feed at `end` if it has been solved (`None` until then).
     pub fn solved_feed(&self, end: FeedEnd) -> Option<Result<FeedSolution, String>> {
-        cached(&self.feed_key(end).ok()?)
+        SOLVED.get(&self.feed_key(end).ok()?)
     }
 
     /// Solves the feed at `end` on this thread (or returns the kept solution): the width for the
     /// target impedance, or the impedance of the set width.
     pub fn solve_feed_2d(&self, end: FeedEnd) -> Result<FeedSolution, String> {
         let key = self.feed_key(end)?;
-        if let Some(hit) = cached(&key) {
+        if let Some(hit) = SOLVED.get(&key) {
             return hit;
         }
-        let mut sizing = FeedSizing::new(self, end)?;
-        let solution = loop {
-            if let Some(done) = sizing.step_blocking() {
-                break done;
-            }
-        };
-        store(key, solution.clone());
+        let solution = self.solve_feed_anew(end, &JobContext::default());
+        SOLVED.insert(key, solution.clone());
         solution
+    }
+
+    /// Gives up between two cross-sections if `context` is stopped.
+    fn solve_feed_anew(&self, end: FeedEnd, context: &JobContext) -> Result<FeedSolution, String> {
+        let solve = |line: &TransmissionLine2dConfig| {
+            context.check_stop().map_err(|_| "the 2D feed solve was stopped".to_owned())?;
+            line.prepare().and_then(|solve| solve.run()).map_err(|e| format!("2D feed solve failed: {e}"))
+        };
+        let target_ohms = match self.feed_ask(end)? {
+            Ask::Width(width_m) => {
+                return FeedSolution::from_results(width_m, &solve(&self.feed_line_2d(end, width_m)?)?);
+            }
+            Ask::Target(ohms) => ohms,
+        };
+        // Starts from the formula's width
+        let base = self.feed_line_2d(end, self.formula_trace_width_at(end)?)?;
+        let target = if self.is_differential() { LineTarget::ZDiff } else { LineTarget::Z0 };
+        let spec = SearchSpec::new(&base, LineParam::TraceWidth, target, target_ohms, FEED_WIDTH_TOLERANCE_OHMS);
+        let mut search = ParamSearch::new(&base, spec)?;
+        while let Some(line) = search.next_config() {
+            let results = solve(&line)?;
+            search.record(line, results)?;
+        }
+        let best = search.best().ok_or("the width search found nothing")?;
+        let is_converged = matches!(search.status(), SearchStatus::Converged { .. });
+        if !is_converged && best.target_error.abs() > 2.0 * FEED_WIDTH_TOLERANCE_OHMS {
+            return Err(format!(
+                "no trace width gives {target_ohms:.1} Ω here: the nearest is {:.1} Ω",
+                best.measured_value
+            ));
+        }
+        FeedSolution::from_results(best.param_value, &best.results)
+    }
+
+    /// Sets both widths to those of `feeds`, solved for this design, so that they stay when it changes.
+    pub fn pin_feeds(&mut self, [entry, exit]: [FeedSolution; 2]) {
+        self.trace_width = TraceWidth::FixedM(entry.width_m);
+        self.exit_trace_width = Some(TraceWidth::FixedM(exit.width_m));
+        for (end, solution) in FeedEnd::ALL.into_iter().zip([entry, exit]) {
+            if let Ok(key) = self.feed_key(end) {
+                SOLVED.insert(key, Ok(solution));
+            }
+        }
     }
 
     /// Solves the traces whose width is for a target impedance, on this thread (see
@@ -197,132 +216,70 @@ impl ViaConfig {
     }
 }
 
-/// A feed solve driven a step at a time: [`Self::poll`] in the background for the page, or
-/// [`ViaConfig::solve_feed_2d`] on this thread.
+/// The feeds of a design that were solved before, for a job: a Web Worker keeps its own, and would otherwise solve
+/// them again, or take the formula's widths.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct KnownFeeds(Vec<(String, FeedSolution)>);
+
+impl KnownFeeds {
+    pub fn of(config: &ViaConfig) -> Self {
+        let known = |end| Some((config.feed_key(end).ok()?, config.solved_feed(end)?.ok()?));
+        Self(FeedEnd::ALL.into_iter().filter_map(known).collect())
+    }
+
+    /// Makes them known where this is called.
+    pub fn keep(self) {
+        for (key, solution) in self.0 {
+            SOLVED.insert(key, Ok(solution));
+        }
+    }
+}
+
+/// [`ViaConfig::solve_feed_2d`] as a job.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SolveFeed {
+    config: ViaConfig,
+    end: FeedEnd,
+    /// The width at the exit can be that of the entry.
+    known: KnownFeeds,
+}
+
+impl Job for SolveFeed {
+    const NAME: &'static str = "solve a via's trace";
+    type Output = FeedSolution;
+    type Error = String;
+
+    fn run(self, context: &JobContext) -> Result<FeedSolution, JobError<String>> {
+        self.known.keep();
+        let solution = self.config.solve_feed_anew(self.end, context);
+        context.check_stop()?;
+        solution.map_err(JobError::Failed)
+    }
+}
+
+/// A feed solve in the background. Dropping it stops it.
 pub struct FeedSizing {
     key: String,
-    ask: Ask,
-    search: Option<ParamSearch<TransmissionLine2dConfig>>,
-    /// The cross-section being solved now, and its background solve when polled.
-    current: Option<(TransmissionLine2dConfig, Option<RunningSolve2d<TemResults2d>>)>,
-    done: Option<Result<FeedSolution, String>>,
+    job: JobHandle<SolveFeed>,
 }
 
 impl FeedSizing {
-    /// Sets up the solve of the feed at `end`, from the formula's width when solving for a
-    /// target.
-    pub fn new(config: &ViaConfig, end: FeedEnd) -> Result<Self, String> {
+    /// Solves the feed at `end`. `on_done` is called when there is a result, for example to request a repaint.
+    pub fn start(config: &ViaConfig, end: FeedEnd, on_done: impl FnOnce() + Send + 'static) -> Result<Self, String> {
         let key = config.feed_key(end)?;
-        let ask = config.feed_ask(end)?;
-        let (search, first) = match ask {
-            Ask::Width(w) => (None, config.feed_line_2d(end, w)?),
-            Ask::Target(z) => {
-                let base = config.feed_line_2d(end, config.formula_trace_width_at(end)?)?;
-                let target = if config.is_differential() { LineTarget::ZDiff } else { LineTarget::Z0 };
-                let spec = SearchSpec::new(
-                    &base,
-                    LineParam::TraceWidth,
-                    target,
-                    z,
-                    FEED_WIDTH_TOLERANCE_OHMS,
-                );
-                let search = ParamSearch::new(&base, spec)?;
-                let first = search.next_config().ok_or("the width search has nothing to try")?;
-                (Some(search), first)
-            }
-        };
-        Ok(Self {
-            key,
-            ask,
-            search,
-            current: Some((first, None)),
-            done: None,
-        })
+        let job = SolveFeed { config: config.clone(), end, known: KnownFeeds::of(config) };
+        Ok(Self { key, job: submit_with(Priority::First, job).on_done(on_done) })
     }
 
-    /// Takes in the results of the cross-section being solved: the finished solution, or `None`
-    /// with the next cross-section lined up.
-    fn record(
-        &mut self,
-        line: TransmissionLine2dConfig,
-        results: Result<TemResults2d, String>,
-    ) -> Option<Result<FeedSolution, String>> {
-        let width = match line.topology {
-            SignalTopology2d::SingleEnded { width_m }
-            | SignalTopology2d::DifferentialPair { width_m, .. } => width_m,
-        };
-        let finish = |r: Result<FeedSolution, String>| Some(r);
-        let results = match results {
-            Ok(r) => r,
-            Err(e) => return finish(Err(format!("2D feed solve failed: {e}"))),
-        };
-        let Some(search) = &mut self.search else {
-            return finish(FeedSolution::from_results(width, &results));
-        };
-        if let Err(e) = search.record(line, results) {
-            return finish(Err(e));
-        }
-        if let Some(next) = search.next_config() {
-            self.current = Some((next, None));
-            return None;
-        }
-        let converged = matches!(search.status(), SearchStatus::Converged { .. });
-        let Some(best) = search.best() else {
-            return finish(Err("the width search found nothing".to_owned()));
-        };
-        let target = match self.ask {
-            Ask::Target(z) => z,
-            Ask::Width(_) => unreachable!("a set width needs no search"),
-        };
-        if !converged && best.target_error.abs() > 2.0 * FEED_WIDTH_TOLERANCE_OHMS {
-            return finish(Err(format!(
-                "no trace width gives {target:.1} Ω here: the nearest is {:.1} Ω",
-                best.measured_value
-            )));
-        }
-        finish(FeedSolution::from_results(best.param_value, &best.results))
+    /// The solution once it is done, and `None` before and after that. From then on, [`ViaConfig::solved_feed`]
+    /// has it too. Never blocks.
+    pub fn poll(&mut self) -> Option<Result<FeedSolution, String>> {
+        let solution = self.job.try_take()?.map_err(|e| e.to_string());
+        SOLVED.insert(self.key.clone(), solution.clone());
+        Some(solution)
     }
 
-    /// Solves the next cross-section on this thread.
-    fn step_blocking(&mut self) -> Option<Result<FeedSolution, String>> {
-        if let Some(done) = &self.done {
-            return Some(done.clone());
-        }
-        let (line, _) = self.current.take()?;
-        let results = line.prepare().and_then(|s| s.run());
-        let out = self.record(line, results);
-        self.done.clone_from(&out);
-        out
-    }
-
-    /// Advances the solve in the background without blocking. `on_progress` is called when a
-    /// solve step finishes (to request a repaint). Returns the solution once it is done, and
-    /// keeps it in the shared cache.
-    pub fn poll(&mut self, on_progress: impl Fn() + Clone + Send + 'static) -> Option<Result<FeedSolution, String>> {
-        if let Some(done) = &self.done {
-            return Some(done.clone());
-        }
-        let (line, running) = self.current.as_mut()?;
-        if running.is_none() {
-            match line.prepare() {
-                Ok(solve) => *running = Some(solve.start(on_progress)),
-                Err(e) => {
-                    let out = Err(format!("2D feed solve failed: {e}"));
-                    self.done = Some(out.clone());
-                    store(self.key.clone(), out.clone());
-                    return Some(out);
-                }
-            }
-        }
-        let results = running.as_mut()?.poll()?;
-        let (line, _) = self.current.take()?;
-        let out = self.record(line, results)?;
-        self.done = Some(out.clone());
-        store(self.key.clone(), out.clone());
-        Some(out)
-    }
-
-    /// The cache key this solve fills, to tell whether it is still the one wanted.
+    /// Names what is solved, to tell whether it is still what is wanted.
     pub fn key(&self) -> &str {
         &self.key
     }
@@ -331,4 +288,28 @@ impl FeedSizing {
 /// The cache key of the feed at `end` of `config`, or `None` when it has no valid feed.
 pub fn feed_key(config: &ViaConfig, end: FeedEnd) -> Option<String> {
     config.feed_key(end).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use job_pool::copy_through_bytes;
+
+    /// A worker finds what the page sent under the same key. If it didn't, nothing would fail: it would use the
+    /// formula's width.
+    #[test]
+    fn solved_feeds_are_known_after_they_were_sent_to_a_worker() {
+        let mut config = ViaConfig::coax_4layer(ViaConfig::SWEEP_M[0]);
+        // No other test has this target
+        config.set_target_ohms(47.3);
+        assert!(config.solved_feed(FeedEnd::Entry).is_none());
+
+        let solution = FeedSolution { width_m: 0.123e-3, z_ohms: 47.3, eps_eff: 3.1 };
+        let sent = KnownFeeds(vec![(config.feed_key(FeedEnd::Entry).unwrap(), solution)]);
+        copy_through_bytes(&sent).unwrap().keep();
+
+        let received: ViaConfig = copy_through_bytes(&config).unwrap();
+        assert_eq!(received.solved_feed(FeedEnd::Entry), Some(Ok(solution)));
+        assert_eq!(received.trace_width_at(FeedEnd::Entry), Ok(solution.width_m));
+    }
 }

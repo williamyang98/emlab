@@ -10,11 +10,11 @@ use rf_math::ETA_0_SI;
 use sim_report::{InfoRow, MetricCheck, PlotData, PlotSeries, Report};
 use transmission_line_2d::{LinePreset, TransmissionLine2dConfig};
 use via_25d::{
-    Via25dConfig, ViaConfig, ViaPreset, s11_limit_ghz,
+    Via25dConfig, Via25dResults, ViaConfig, ViaPreset, s11_limit_ghz,
     slices::{mesh_side, mesh_top_antipad, mesh_top_core},
 };
 
-use crate::{BuiltScenario2d, Scenario2dId, Scenario2dRun};
+use crate::{BuiltScenario2d, Scenario2dId, Scenario2dRun, ScenarioSolve};
 
 const DIEL_COLOR: [f32; 4] = [0.24, 0.56, 0.38, 1.0];
 const PTFE_COLOR: [f32; 4] = [0.85, 0.88, 0.92, 1.0];
@@ -162,7 +162,7 @@ fn build_parallel_plate(id: Scenario2dId) -> Result<BuiltScenario2d, String> {
         scene,
         discrete,
         mesh,
-        solve,
+        solve: ScenarioSolve::Fields(solve),
     })
 }
 
@@ -227,7 +227,7 @@ fn build_coax_cartesian(id: Scenario2dId, resolution_m: f64) -> Result<BuiltScen
         scene,
         discrete,
         mesh,
-        solve,
+        solve: ScenarioSolve::Fields(solve),
     })
 }
 
@@ -290,7 +290,7 @@ fn build_coax_cylindrical(id: Scenario2dId) -> Result<BuiltScenario2d, String> {
         scene,
         discrete,
         mesh,
-        solve,
+        solve: ScenarioSolve::Fields(solve),
     })
 }
 
@@ -372,7 +372,7 @@ fn build_line_preset(id: Scenario2dId, preset: LinePreset) -> Result<BuiltScenar
         scene,
         discrete,
         mesh,
-        solve,
+        solve: ScenarioSolve::Fields(solve),
     })
 }
 
@@ -447,7 +447,7 @@ fn build_via_top_core(id: Scenario2dId, config: Via25dConfig) -> Result<BuiltSce
         scene,
         discrete,
         mesh,
-        solve,
+        solve: ScenarioSolve::Fields(solve),
     })
 }
 
@@ -510,7 +510,7 @@ fn build_via_top_antipad(id: Scenario2dId, config: Via25dConfig) -> Result<Built
         scene,
         discrete,
         mesh,
-        solve,
+        solve: ScenarioSolve::Fields(solve),
     })
 }
 
@@ -580,7 +580,7 @@ fn build_via_side(id: Scenario2dId, config: Via25dConfig) -> Result<BuiltScenari
         scene,
         discrete,
         mesh,
-        solve,
+        solve: ScenarioSolve::Fields(solve),
     })
 }
 
@@ -596,7 +596,7 @@ fn build_via_25d(id: Scenario2dId, preset: ViaPreset) -> Result<BuiltScenario2d,
     let has_stub = preset == ViaPreset::SixLayerStub;
 
     let (scene_c, discrete_c, mesh_c) = (scene.clone(), discrete.clone(), mesh.clone());
-    let solve = config.prepare()?.map(move |res| {
+    let finish = move |res: Via25dResults| {
         let max_energy = res
             .sparams
             .s11
@@ -773,14 +773,14 @@ fn build_via_25d(id: Scenario2dId, preset: ViaPreset) -> Result<BuiltScenario2d,
             profiles: res.profiles,
             report,
         })
-    });
+    };
 
     Ok(BuiltScenario2d {
         id,
         scene,
         discrete,
         mesh,
-        solve,
+        solve: ScenarioSolve::Via { config: Box::new(config), finish: Box::new(finish) },
     })
 }
 
@@ -919,6 +919,6 @@ fn build_coupled_bus_8(id: Scenario2dId) -> Result<BuiltScenario2d, String> {
         scene,
         discrete,
         mesh,
-        solve,
+        solve: ScenarioSolve::Fields(solve),
     })
 }

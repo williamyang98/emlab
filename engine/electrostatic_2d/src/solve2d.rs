@@ -3,6 +3,7 @@
 
 use job_pool::{JobError, JobHandle, Priority, submit_with};
 use rf_math::LineModes;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     ContinuousScene2d, DiscreteScene2d, MeshReport2d, Meshed2d,
@@ -138,7 +139,7 @@ impl<R> RunningSolve2d<R> {
 }
 
 /// The solved cross-section of a line.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TemResults2d {
     pub scene: ContinuousScene2d,
     pub discrete: DiscreteScene2d,

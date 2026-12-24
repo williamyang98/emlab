@@ -128,6 +128,12 @@ Many jobs need the same board. `Shared<PcbBoard>` is like an `Arc`: on native, a
 
 A test sends jobs and results through bytes and back, and checks that they stay the same: `copy_through_bytes`.
 
+### What a worker doesn't know
+
+Some results are kept for the whole program, such as the width of a trace that was solved for 50 Ω (`ViaConfig::solved_feed`). On native, all threads share them. A worker has its own memory, so it doesn't know what the page has solved, and would use the width of the textbook formula instead. No error says so: the result is only slightly off.
+
+So a job takes along what it needs: `KnownFeeds` has the solved traces of a via, and the job keeps them first.
+
 ## Watching the workers
 
 Each worker has a memory of its own, which the app can't see into. So a worker reports with each result, and the pool keeps the latest report of each:
@@ -147,7 +153,9 @@ The pool also counts the jobs that wait, those that crashed, and the workers tha
 | Planning a trace | One |
 | Cuts, vias and pads of a trace | One each, all at once. A cut makes its mesh in the job. Cuts that look the same are solved once |
 | Branches and gaps of a trace | One each, once all cuts are there, as they use them |
-| 2D solves of the other pages and their optimisers | One for each field. Their mesh is still made on the app's thread |
+| A 2.5D via, also in its optimiser | One for each trace that wasn't solved before, then one for each cut, with its mesh |
+| The start of the 3D via optimiser | One, for its first guess from the 2.5D model |
+| 2D solves of the other pages | One for each field. Their mesh is still made on the app's thread |
 
 The 3D solver isn't part of it, as it runs on the GPU.
 
@@ -176,6 +184,6 @@ If that changes, they can replace the workers behind the same handle.
 
 - `engine/job_pool/src/lib.rs`: `Job`, `submit`, `JobError`. `handle.rs`: the handle. `shared.rs`: data that many jobs need. `status.rs`: what the monitor shows.
 - `threads.rs`: the native pool. `web.rs`: the pool in the browser, and what a worker calls. `engine/workbench_app/job_worker.ts`: the worker's side of the messages. How it finds the program is [PIT-008](../pitfalls/PIT-008).
-- Jobs: `SolveJob` in `electrostatic_2d`, and `jobs.rs` in `pcb_import`.
+- Jobs: `SolveJob` in `electrostatic_2d`, `jobs.rs` in `pcb_import`, `SolveFeed` in `via_design`, `SolveCut` in `via_25d`, and `PrepareOptimiser` in `via_3d`.
 
 **To add a kind of job**, implement `Job` for a type with its data, and add it to `workbench_app::register_jobs`. A test there has the list. Without that, it works on native but crashes in the browser, where the error says that it isn't registered.

@@ -17,6 +17,7 @@ egui-wgpu = { workspace = true, optional = true }
 electrostatic_2d = { path = "../electrostatic_2d" }
 electrostatic_2d_ui = { path = "../electrostatic_2d_ui", optional = true }
 gpu_common = { path = "../gpu_common" }
+job_pool = { path = "../job_pool" }
 pcb_stackup = { path = "../pcb_stackup" }
 rf_math = { path = "../rf_math" }
 transmission_line_2d = { path = "../transmission_line_2d" }

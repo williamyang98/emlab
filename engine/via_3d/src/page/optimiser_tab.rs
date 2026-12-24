@@ -19,7 +19,7 @@ use rf_math::SearchDesign as _;
 use super::Via3dDriver;
 use via_design::ui::tdr_view::{TdrCompare, TdrLine, TdrView, TdrViewState, tdr_view_ui};
 use crate::{
-    FeedEnd, ViaConfig, ViaOptimiseOutcome, ViaOptimisePhase, ViaOptimisePoint, ViaOptimiseSpec,
+    FeedEnd, PreparingOptimiser, ViaConfig, ViaOptimiseOutcome, ViaOptimisePhase, ViaOptimisePoint, ViaOptimiseSpec,
     ViaOptimiseStage, ViaOptimiseStatus, ViaOptimiser, ViaResults, ViaSearchParam, s11_limit_ghz,
 };
 
@@ -41,6 +41,8 @@ pub(super) struct OptimiserState {
     pub(super) max_runs: usize,
     /// Re-run the best design on a finer mesh at the end.
     pub(super) confirm: bool,
+    /// The next engine, while its first runs are worked out.
+    preparing: Option<Preparing>,
     engine: Option<ViaOptimiser>,
     start_error: Option<String>,
     /// Saved run shown in the Measurements tab instead of the live one.
@@ -51,6 +53,12 @@ pub(super) struct OptimiserState {
     detailed: bool,
     /// Plot S-parameters over all simulated frequencies, not just the scored range.
     full_band: bool,
+}
+
+struct Preparing {
+    engine: PreparingOptimiser,
+    /// Results of the original, if it was simulated before.
+    original: Option<ViaResults>,
 }
 
 const GRAPHS: [&str; 3] = ["TDR", "S-parameters", "Score per Run"];
@@ -64,6 +72,7 @@ impl Default for OptimiserState {
             body: Vec::new(),
             max_runs: 10,
             confirm: true,
+            preparing: None,
             engine: None,
             start_error: None,
             inspected: None,
@@ -374,10 +383,16 @@ fn score_graph_ui(ui: &mut egui::Ui, engine: &ViaOptimiser, shown: usize) {
 
 impl OptimiserState {
     pub(super) fn is_running(&self) -> bool {
-        self.engine.as_ref().is_some_and(ViaOptimiser::is_running)
+        self.is_preparing() || self.engine.as_ref().is_some_and(ViaOptimiser::is_running)
+    }
+
+    /// Whether there is no run to simulate yet.
+    pub(super) fn is_preparing(&self) -> bool {
+        self.preparing.is_some()
     }
 
     pub(super) fn stop(&mut self) {
+        self.preparing = None;
         if let Some(engine) = &mut self.engine {
             engine.stop();
         }
@@ -414,6 +429,9 @@ impl OptimiserState {
 
     /// `"Run 3: Probe antipad"` while optimising.
     pub(super) fn progress_label(&self) -> Option<String> {
+        if self.is_preparing() {
+            return Some("Preparing".to_owned());
+        }
         let engine = self.engine.as_ref()?;
         let (stage, _) = engine.next_candidate()?;
         Some(format!("Run {}: {}", engine.points().len() + 1, stage.label()))
@@ -672,7 +690,8 @@ fn summary_rows(
 }
 
 impl Via3dDriver {
-    /// Starts optimising the draft configuration on the live simulation.
+    /// Starts optimising the draft configuration on the live simulation, once [`Self::poll_optimiser_start`] has its
+    /// first runs.
     pub(super) fn start_optimiser(&mut self) {
         self.optimiser.sync_with_config(&self.draft_config);
         self.clear_inspection();
@@ -680,14 +699,29 @@ impl Via3dDriver {
             .optimiser
             .spec(&self.draft_config, self.search.form.target_value);
         let original = self.reusable_original().cloned();
-        match ViaOptimiser::with_25d_warm_start(&self.draft_config, spec) {
+        // The page draws all the time while it searches, so it needs no call to do so
+        match ViaOptimiser::prepare(&self.draft_config, spec, || ()) {
+            Ok(engine) => {
+                self.optimiser.start_error = None;
+                self.optimiser.engine = None;
+                self.optimiser.preparing = Some(Preparing { engine, original });
+                self.search_paused = false;
+            }
+            Err(err) => self.optimiser.start_error = Some(err),
+        }
+    }
+
+    pub(super) fn poll_optimiser_start(&mut self) {
+        let Some(engine) = self.optimiser.preparing.as_mut().and_then(|p| p.engine.poll()) else {
+            return;
+        };
+        let original = self.optimiser.preparing.take().and_then(|p| p.original);
+        match engine {
             Ok(mut engine) => {
                 if let Some(results) = original {
                     engine.record(results);
                 }
-                self.optimiser.start_error = None;
                 self.optimiser.engine = Some(engine);
-                self.search_paused = false;
                 self.run_optimiser_candidate();
             }
             Err(err) => self.optimiser.start_error = Some(err),
@@ -860,6 +894,12 @@ impl Via3dDriver {
         if self.optimiser.is_running() {
             if ui::cancel_button(ui, "Cancel").clicked() {
                 self.reset();
+            }
+            if self.optimiser.is_preparing() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.weak("Working out a first guess with the 2.5D model");
+                });
             }
             return;
         }

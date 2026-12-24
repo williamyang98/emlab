@@ -130,7 +130,7 @@ impl TracePlan {
         if model.via.is_differential() != self.is_differential() {
             return Err(PcbImportError::WrongPieces("a pair needs the model of a pair of vias, a trace that of one".into()));
         }
-        let results = model.prepare().and_then(|solve| solve.run()).map_err(PcbImportError::Via25d)?;
+        let results = via_25d::run_sync(model).map_err(PcbImportError::Via25d)?;
         Ok(SolvedVia::new(results, self.via_coupling_f(via)))
     }
 

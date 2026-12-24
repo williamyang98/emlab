@@ -5,8 +5,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use electrostatic_2d::RunningSolve2d;
-use electrostatic_2d_scenarios::{Scenario2dCategory, Scenario2dId, Scenario2dRun};
+use electrostatic_2d_scenarios::{RunningScenario, Scenario2dCategory, Scenario2dId, Scenario2dRun};
 use electrostatic_2d_ui::{
     Page2d, ProfileSession, Workbench2dData, Workbench2dUi, profile_session, record_worker_profile,
 };
@@ -17,7 +16,7 @@ use visualiser_ui::{
 
 struct InFlight {
     id: Scenario2dId,
-    runner: RunningSolve2d<Scenario2dRun>,
+    runner: RunningScenario,
     _session: ProfileSession,
 }
 
@@ -46,10 +45,9 @@ impl Tests2dDriver {
 
     fn start_scenario(&mut self, id: Scenario2dId, ctx: &egui::Context) {
         let session = profile_session(id.slug());
-        match id.build() {
-            Ok(built) => {
-                let wake = ctx.clone();
-                let runner = built.solve.start(move || wake.request_repaint());
+        let wake = ctx.clone();
+        match id.build().and_then(|built| built.solve.start(move || wake.request_repaint())) {
+            Ok(runner) => {
                 self.in_flight = Some(InFlight {
                     id,
                     runner,

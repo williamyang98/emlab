@@ -29,8 +29,8 @@ pub use via_design::{
 pub use via_design::preview3d;
 
 pub use optimiser::{
-    ViaOptimiseMetrics, ViaOptimiseOutcome, ViaOptimisePhase, ViaOptimisePoint, ViaOptimiseSpec,
-    ViaOptimiseStage, ViaOptimiseStatus, ViaOptimiseVar, ViaOptimiser, optimise_via_fdtd,
+    PreparingOptimiser, ViaOptimiseMetrics, ViaOptimiseOutcome, ViaOptimisePhase, ViaOptimisePoint,
+    ViaOptimiseSpec, ViaOptimiseStage, ViaOptimiseStatus, ViaOptimiseVar, ViaOptimiser, optimise_via_fdtd,
 };
 pub use runner::{BakedCoaxProbes, BakedViaPorts, ViaProbeSet, ViaSimulation, simulate_via};
 
@@ -39,3 +39,9 @@ pub use page::{
     CALCULATOR_TAB, LIVE_SUMMARY_TAB, OPTIMISER_TAB, PLOTS_TAB, SEARCH_TAB, VIA_DESIGN_VIEW,
     Via3dDriver, Via3dPage,
 };
+
+/// Lets Web Workers run this crate's jobs, and those of `via_25d` and `via_design`.
+pub fn register_jobs() {
+    via_25d::register_jobs();
+    job_pool::register::<optimiser::PrepareOptimiser>();
+}

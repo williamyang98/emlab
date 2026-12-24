@@ -24,7 +24,7 @@ pub enum ViaSearchTarget {
 }
 
 /// Design parameter on [`ViaConfig`] that can be varied during parametric search.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ViaSearchParam {
     ViaPitch,
     TraceGap,

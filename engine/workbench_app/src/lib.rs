@@ -9,6 +9,7 @@ pub mod app;
 pub fn register_jobs() {
     job_pool::register::<electrostatic_2d::SolveJob>();
     pcb_import::register_jobs();
+    via_3d::register_jobs();
 }
 
 #[cfg(test)]
@@ -17,7 +18,16 @@ mod tests {
     #[test]
     fn web_workers_know_every_job() {
         super::register_jobs();
-        let expected = ["2D solve", "plan a trace", "solve a cut", "solve a pad, branch or gap", "solve a via"];
+        let expected = [
+            "2D solve",
+            "plan a trace",
+            "prepare the 3D via optimiser",
+            "solve a cut",
+            "solve a cut of a via",
+            "solve a pad, branch or gap",
+            "solve a via",
+            "solve a via's trace",
+        ];
         assert_eq!(job_pool::registered(), expected);
     }
 }

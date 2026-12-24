@@ -346,7 +346,9 @@ $$
 
 ## Running it
 
-`Via25dConfig::prepare` sets up all the solves, and `run_sync` runs them. This via takes 0.06 s, once its traces are kept.
+`run_sync` solves everything on one thread, for tests and Python. This via takes 0.06 s, once its traces are kept.
+
+The app uses `Via25dConfig::start`, which gives the same results from [jobs in the background](./web_workers): first the traces that aren't kept, then the core, the side and the antipad at the same time. The cuts wait for the traces because return vias keep clear of them, so where they are depends on the widths.
 
 That is fast enough to try many designs. `Via25dOptimiser` changes the return ring, the antipad, the distance of a pair and the pad until the TDR curve is as close to the target as it gets, in 1–2 seconds. The [3D optimiser](./via_3d_optimiser) has the same fit, and starts from the 2.5D result.
 

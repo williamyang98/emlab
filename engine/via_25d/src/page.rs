@@ -8,7 +8,6 @@
 //! - One-click **"Open in Via 3D"** handoff
 
 use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints};
-use electrostatic_2d::RunningSolve2d;
 use electrostatic_2d_ui::{
     CpuScope, Mesher2dFields, ProfileSession, Viewport2d, Workbench2dData, mesher_2d_panel,
     profile_session, record_worker_profile, sub_tab_bar,
@@ -29,7 +28,7 @@ use visualiser_ui::{
 };
 
 use crate::{
-    Via25dConfig, Via25dOptimiseSpec, Via25dOptimiser, Via25dResults,
+    RunningVia25d, Via25dConfig, Via25dOptimiseSpec, Via25dOptimiser, Via25dResults,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,7 +65,7 @@ pub struct Via25dPage {
     view: PageView,
     draft_config: Via25dConfig,
     active_config: Via25dConfig,
-    runner: Option<RunningSolve2d<Via25dResults>>,
+    runner: Option<RunningVia25d>,
     results: Option<Via25dResults>,
     last_error: Option<String>,
     profile_session: Option<ProfileSession>,
@@ -164,11 +163,11 @@ impl Via25dPage {
     }
 
     fn spawn_solve(&mut self, cfg: &Via25dConfig, ctx: &egui::Context) -> bool {
-        let _scope = CpuScope::new("via_25d::prepare");
+        let _scope = CpuScope::new("via_25d::start");
         let repaint = ctx.clone();
-        match cfg.prepare() {
-            Ok(solve) => {
-                self.runner = Some(solve.start(move || repaint.request_repaint()));
+        match cfg.start(move || repaint.request_repaint()) {
+            Ok(running) => {
+                self.runner = Some(running);
                 self.last_error = None;
                 true
             }

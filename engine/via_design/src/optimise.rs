@@ -22,7 +22,7 @@ pub const MAX_STEP: f64 = 0.25;
 pub const MAX_STALLS: usize = 2;
 
 /// One tuned parameter and the range it may move in (metres).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ViaOptimiseVar {
     pub param: ViaSearchParam,
     pub bounds: (f64, f64),

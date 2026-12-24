@@ -245,7 +245,7 @@ pub fn mesh_top_antipad(config: &Via25dConfig) -> Result<Meshed2d, String> {
 
 /// Geometry summary of the axisymmetric side `(r, z)` model, needed to de-embed excess
 /// discontinuity capacitances cleanly without double-counting the uniform barrel capacitance.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SideModelGeometry {
     /// Physical `(z0, z1)` for every layer in `via.stackup.layers`.
     pub layer_spans: Vec<(f64, f64)>,

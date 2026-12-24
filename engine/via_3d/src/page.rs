@@ -539,7 +539,7 @@ impl SimSource for Via3dDriver {
         if self.is_searching() {
             self.search_paused = !running;
             // A finished run only waits for its results; starting it would run it again.
-            if !self.live.is_finished() {
+            if !self.live.is_finished() && !self.optimiser.is_preparing() {
                 self.live.set_running(running);
             }
         } else if !running || self.load_draft() {
@@ -548,6 +548,9 @@ impl SimSource for Via3dDriver {
     }
 
     fn step(&mut self, steps: usize) {
+        if self.optimiser.is_preparing() {
+            return;
+        }
         if !self.live.is_running() {
             let between_runs = self.is_searching() && !self.search_paused;
             if between_runs || (!self.is_searching() && !self.load_draft()) {
@@ -567,11 +570,12 @@ impl SimSource for Via3dDriver {
     }
 
     fn poll(&mut self) -> SourceEvents {
+        self.poll_optimiser_start();
         let readback = self.live.poll_readback();
         let mut repaint = readback.updated || !readback.drained;
         if self.is_searching() {
             repaint = true;
-            if readback.drained && self.live.results().complete {
+            if readback.drained && self.live.results().complete && !self.optimiser.is_preparing() {
                 if self.optimiser.is_running() {
                     self.advance_optimiser();
                 } else {
@@ -1590,7 +1594,21 @@ mod tests {
                 .unwrap();
         driver.optimiser.confirm = false;
         driver.optimiser.max_runs = 3;
+        let start = |driver: &mut Via3dDriver| {
+            driver.start_optimiser();
+            assert!(driver.is_searching() && !driver.live.is_running(), "it prepares first");
+            while driver.optimiser.is_preparing() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                driver.poll();
+            }
+        };
         driver.start_optimiser();
+        assert!(driver.optimiser.is_preparing());
+        driver.cancel_search();
+        driver.poll();
+        assert!(!driver.is_searching() && !driver.live.is_running(), "cancelled while it prepares");
+
+        start(&mut driver);
         assert!(driver.is_searching() && driver.live.is_running());
 
         let started = std::time::Instant::now();
@@ -1656,7 +1674,7 @@ mod tests {
 
         // The original is already simulated, so starting again goes straight to tuning.
         let driver = h.state_mut();
-        driver.start_optimiser();
+        start(driver);
         assert_eq!(driver.optimiser.points().len(), 1);
         assert!(driver.is_searching() && driver.live.is_running());
         driver.cancel_search();

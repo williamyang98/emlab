@@ -1,19 +1,21 @@
-//! Solving a [`Via25dConfig`] synchronously (`run_sync`) or in the background (`prepare()?.start(...)`).
+//! Solving a [`Via25dConfig`] on this thread ([`run_sync`]) or in the background ([`Via25dConfig::start`]).
 //!
-//! Design overview: @design(via_25d_solver).
+//! Design overview: @design(via_25d_solver), and @design(web_workers) for the jobs.
 
 use std::f64::consts::PI;
 
 use electrostatic_2d::{
-    EPSILON_0, ProfiledSolveOutput, Solve2d, SolveJob, SolveOutput, TemResults2d,
+    EPSILON_0, ProfiledSolveOutput, Solve2d, SolveJob, SolveOutput, SolveProfile, TemResults2d,
 };
-use via_design::{FeedEnd, ViaConfig};
+use job_pool::{Job, JobContext, JobError, JobHandle, Priority, submit_with};
+use serde::{Deserialize, Serialize};
+use via_design::{FeedEnd, FeedSizing, FeedSolution, KnownFeeds, TraceWidth, ViaConfig, feed_key};
 
 use crate::{
     Via25dConfig,
     cascade::{build_network_model, extract_side_excess_capacitances},
     results::{SolvedSlice2d, Via25dResults},
-    slices::{mesh_side, mesh_top_antipad, mesh_top_core},
+    slices::{SideModelGeometry, mesh_side, mesh_top_antipad, mesh_top_core},
 };
 
 /// Estimates the equivalent coaxial return radius `r_cyl` for the axisymmetric side solve from
@@ -71,252 +73,252 @@ fn build_caveats(via: &ViaConfig) -> Vec<String> {
     caveats
 }
 
-impl Via25dConfig {
-    /// Meshes the 2D electrostatic cross-sections (Top Core, Side Axisymmetric, and optional Top
-    /// Antipad) and returns a composable [`Solve2d`] that can be run synchronously or on background
-    /// worker threads.
-    pub fn prepare(&self) -> Result<Solve2d<Via25dResults>, String> {
-        self.validate()?;
-        let via = &self.via;
+/// One of the cuts through a via that are solved, each on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Cut {
+    /// The barrels and return vias from above.
+    Core,
+    /// The barrel from the side.
+    Side,
+    /// A plane's antipad from above.
+    Antipad,
+}
 
-        // Solve (or hit cache for) the 2D entry and exit feed lines.
-        let entry_feed = via.solve_feed_2d(FeedEnd::Entry)?;
-        let exit_feed = via.solve_feed_2d(FeedEnd::Exit)?;
+#[derive(Serialize, Deserialize)]
+pub(crate) enum SolvedCut {
+    FromAbove(Box<TemResults2d>),
+    Side(Box<SolvedSide>),
+}
 
-        // Mesh Top Core (X-Y)
-        let (top_scene, top_discrete, top_mesh) = mesh_top_core(self)?;
-        let top_gnd = top_scene
-            .net_by_name("gnd")
-            .ok_or("top core scene missing 'gnd'")?;
-        let (top_excitations, top_labels) = if via.is_differential() {
-            let p = top_scene
-                .net_by_name("sig_p")
-                .ok_or("top core scene missing 'sig_p'")?;
-            let n = top_scene
-                .net_by_name("sig_n")
-                .ok_or("top core scene missing 'sig_n'")?;
-            (
-                vec![vec![(p, 0.5), (n, -0.5)], vec![(p, 1.0), (n, 1.0)]],
-                vec!["Differential (+0.5 V / -0.5 V)", "Common (+1 V / +1 V)"],
-            )
-        } else {
-            let s = top_scene
-                .net_by_name("sig")
-                .ok_or("top core scene missing 'sig'")?;
-            (vec![vec![(s, 1.0)]], vec!["Signal (+1 V)"])
-        };
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SolvedSide {
+    slice: SolvedSlice2d,
+    geometry: SideModelGeometry,
+    /// Of one barrel to everything else (farads).
+    capacitance_f: f64,
+    /// What each copper row adds to that of the plain barrel.
+    excess_caps: Vec<(usize, f64)>,
+    profile: SolveProfile,
+}
 
-        // Mesh Side Axisymmetric (R-Z)
-        let r_cyl = initial_return_cyl_r(via);
-        let (side_scene, side_discrete, side_mesh, side_geom) = mesh_side(self, r_cyl)?;
-        let side_via = side_scene
-            .net_by_name("via")
-            .ok_or("side scene missing 'via'")?;
+/// Meshes and solves one cut of a via.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SolveCut {
+    config: Via25dConfig,
+    cut: Cut,
+    /// Return vias keep clear of the traces, so where they are depends on the widths.
+    feeds: KnownFeeds,
+}
 
-        let mut jobs = vec![
-            SolveJob::SolveTem {
-                scene: top_discrete.clone(),
-                reference: top_gnd,
-                field_excitations: top_excitations,
-            },
-            SolveJob::SolveNets {
-                scene: side_discrete.clone(),
-                excitations: vec![vec![(side_via, 1.0)]],
-            },
-        ];
+impl Job for SolveCut {
+    const NAME: &'static str = "solve a cut of a via";
+    type Output = SolvedCut;
+    type Error = String;
 
-        // Optional Top Antipad (X-Y) slice when the drill crosses a ground plane
-        let antipad_meshed = if via.has_antipad() {
-            let (ap_scene, ap_discrete, ap_mesh) = mesh_top_antipad(self)?;
-            let ap_gnd = ap_scene
-                .net_by_name("gnd")
-                .ok_or("antipad scene missing 'gnd'")?;
-            let ap_excitations = if via.is_differential() {
-                let p = ap_scene.net_by_name("sig_p").ok_or("missing 'sig_p'")?;
-                let n = ap_scene.net_by_name("sig_n").ok_or("missing 'sig_n'")?;
-                vec![vec![(p, 0.5), (n, -0.5)], vec![(p, 1.0), (n, 1.0)]]
-            } else {
-                let s = ap_scene.net_by_name("sig").ok_or("missing 'sig'")?;
-                vec![vec![(s, 1.0)]]
-            };
-            jobs.push(SolveJob::SolveTem {
-                scene: ap_discrete.clone(),
-                reference: ap_gnd,
-                field_excitations: ap_excitations,
-            });
-            Some((ap_scene, ap_discrete, ap_mesh))
-        } else {
-            None
-        };
-
-        let config = self.clone();
-        Ok(Solve2d::new(jobs, move |outputs| {
-            let mut profiles = Vec::with_capacity(outputs.len());
-            let mut iter = outputs.into_iter();
-
-            // 1. Top Core TEM
-            let ProfiledSolveOutput {
-                output: top_out,
-                profile: top_prof,
-            } = iter.next().ok_or("missing top core output")?;
-            profiles.push(top_prof.clone());
-            let SolveOutput::Tem {
-                tem: top_tem,
-                solutions: top_sols,
-            } = top_out
-            else {
-                return Err("expected TEM output for top core slice".to_owned());
-            };
-            let top_fields = if top_tem.is_grounded() {
-                top_sols.len()
-            } else {
-                1
-            };
-            let top_named: Vec<(String, _)> = top_labels
-                .iter()
-                .map(|&s| s.to_owned())
-                .zip(top_sols)
-                .take(top_fields)
-                .collect();
-            let top_core_tem = TemResults2d {
-                scene: top_scene.clone(),
-                discrete: top_discrete.clone(),
-                mesh: top_mesh.clone(),
-                tem: top_tem,
-                solutions: top_named.clone(),
-                profile: top_prof,
-            };
-
-            // 2. Side Axisymmetric
-            let ProfiledSolveOutput {
-                output: side_out,
-                profile: side_prof,
-            } = iter.next().ok_or("missing side slice output")?;
-            profiles.push(side_prof);
-            let SolveOutput::Solutions(mut side_sols) = side_out else {
-                return Err("expected Solutions output for side slice".to_owned());
-            };
-            let side_sol = side_sols
-                .pop()
-                .ok_or("side slice returned no field solution")?;
-
-            // 3. Optional Top Antipad TEM
-            let top_antipad_tem = if let Some((ap_scene, ap_discrete, ap_mesh)) = antipad_meshed {
-                let ProfiledSolveOutput {
-                    output: ap_out,
-                    profile: ap_prof,
-                } = iter.next().ok_or("missing antipad output")?;
-                profiles.push(ap_prof.clone());
-                let SolveOutput::Tem {
-                    tem: ap_tem,
-                    solutions: ap_sols,
-                } = ap_out
-                else {
-                    return Err("expected TEM output for antipad slice".to_owned());
-                };
-                let ap_fields = if ap_tem.is_grounded() {
-                    ap_sols.len()
-                } else {
-                    1
-                };
-                let ap_named: Vec<(String, _)> = top_labels
-                    .iter()
-                    .map(|&s| s.to_owned())
-                    .zip(ap_sols)
-                    .take(ap_fields)
-                    .collect();
-                Some(TemResults2d {
-                    scene: ap_scene,
-                    discrete: ap_discrete,
-                    mesh: ap_mesh,
-                    tem: ap_tem,
-                    solutions: ap_named,
-                    profile: ap_prof,
-                })
-            } else {
-                None
-            };
-
-            let modes = top_core_tem.modes();
-            let core_mode = if config.via.is_differential() {
-                modes.differential()
-            } else {
-                modes.single
-            }
-            .ok_or("top core TEM solve produced no driven mode")?;
-            let core_z_ohms = core_mode.z0_ohms;
-            let core_er = f64::from(config.via.core_er());
-
-            let total_side_capacitance_f =
-                side_sol.conductor_charge(side_discrete.net_nodes(side_via).iter().copied());
-            let excess_caps = extract_side_excess_capacitances(
-                &config.via,
-                &side_geom,
-                &side_discrete,
-                &side_sol,
-                side_via,
-            );
-
-            let network = build_network_model(
-                &config.via,
-                &side_geom,
-                entry_feed,
-                exit_feed,
-                core_z_ohms,
-                core_er,
-                &excess_caps,
-            )?;
-
-            let (port_voltages, tdr, sparams, via_impedance) = network.synthesize(&config.via)?;
-            let caveats = build_caveats(&config.via);
-
-            let mut slices = vec![
-                SolvedSlice2d {
-                    name: "Via Side (R–Z)".to_owned(),
-                    scene: side_scene,
-                    discrete: side_discrete,
-                    mesh: side_mesh,
-                    solutions: vec![("Via (+1 V)".to_owned(), side_sol)],
-                },
-                SolvedSlice2d {
-                    name: "Via Core Top (X–Y)".to_owned(),
-                    scene: top_scene,
-                    discrete: top_discrete,
-                    mesh: top_mesh,
-                    solutions: top_named,
-                },
-            ];
-            if let Some(ap) = &top_antipad_tem {
-                slices.push(SolvedSlice2d {
-                    name: "Plane Antipad Top (X–Y)".to_owned(),
-                    scene: ap.scene.clone(),
-                    discrete: ap.discrete.clone(),
-                    mesh: ap.mesh.clone(),
-                    solutions: ap.solutions.clone(),
-                });
-            }
-
-            Ok(Via25dResults {
-                config,
-                network,
-                port_voltages,
-                tdr,
-                via_impedance,
-                sparams,
-                entry_feed,
-                exit_feed,
-                top_core_tem,
-                top_antipad_tem,
-                total_side_capacitance_f,
-                slices,
-                caveats,
-                profiles,
-            })
-        }))
+    fn run(self, _: &JobContext) -> Result<SolvedCut, JobError<String>> {
+        self.feeds.keep();
+        self.config.solve_cut(self.cut).map_err(JobError::Failed)
     }
 }
 
-/// Meshes and solves a 2.5D via synchronously on the current thread.
+impl Via25dConfig {
+    fn cuts(&self) -> Vec<Cut> {
+        let mut cuts = vec![Cut::Core, Cut::Side];
+        // Where the drill goes through a plane
+        cuts.extend(self.via.has_antipad().then_some(Cut::Antipad));
+        cuts
+    }
+
+    fn solve_cut(&self, cut: Cut) -> Result<SolvedCut, String> {
+        let from_above = |meshed| {
+            let signals: &[&str] = if self.via.is_differential() { &["sig_p", "sig_n"] } else { &["sig"] };
+            Ok(SolvedCut::FromAbove(Box::new(Solve2d::tem(meshed, "gnd", signals)?.run()?)))
+        };
+        match cut {
+            Cut::Core => from_above(mesh_top_core(self)?),
+            Cut::Antipad => from_above(mesh_top_antipad(self)?),
+            Cut::Side => Ok(SolvedCut::Side(Box::new(self.solve_side()?))),
+        }
+    }
+
+    fn solve_side(&self) -> Result<SolvedSide, String> {
+        let (scene, discrete, mesh, geometry) = mesh_side(self, initial_return_cyl_r(&self.via))?;
+        let barrel = scene.net_by_name("via").ok_or("the side cut has no net 'via'")?;
+        let job = SolveJob::SolveNets { scene: discrete.clone(), excitations: vec![vec![(barrel, 1.0)]] };
+        let ProfiledSolveOutput { output: SolveOutput::Solutions(mut solutions), profile } = job.execute_profiled()?
+        else {
+            return Err("the side cut gave something other than fields".to_owned());
+        };
+        let field = solutions.pop().ok_or("the side cut gave no field")?;
+        Ok(SolvedSide {
+            capacitance_f: field.conductor_charge(discrete.net_nodes(barrel).iter().copied()),
+            excess_caps: extract_side_excess_capacitances(&self.via, &geometry, &discrete, &field, barrel),
+            slice: SolvedSlice2d {
+                name: "Via Side (R–Z)".to_owned(),
+                scene,
+                discrete,
+                mesh,
+                solutions: vec![("Via (+1 V)".to_owned(), field)],
+            },
+            geometry,
+            profile,
+        })
+    }
+
+    /// The circuit of the via and what it does to a signal, from the traces at both ends and the solved
+    /// [`Self::cuts`]. Solves no field.
+    fn join(&self, [entry_feed, exit_feed]: [FeedSolution; 2], cuts: Vec<SolvedCut>) -> Result<Via25dResults, String> {
+        let via = &self.via;
+        let mut cuts = cuts.into_iter();
+        let (Some(SolvedCut::FromAbove(core)), Some(SolvedCut::Side(side))) = (cuts.next(), cuts.next()) else {
+            return Err("a cut of the via is missing".to_owned());
+        };
+        let antipad = match cuts.next() {
+            Some(SolvedCut::FromAbove(antipad)) => Some(*antipad),
+            _ => None,
+        };
+        let modes = core.modes();
+        let core_z_ohms = if via.is_differential() { modes.differential() } else { modes.single }
+            .ok_or("top core TEM solve produced no driven mode")?
+            .z0_ohms;
+        let network = build_network_model(
+            via,
+            &side.geometry,
+            entry_feed,
+            exit_feed,
+            core_z_ohms,
+            f64::from(via.core_er()),
+            &side.excess_caps,
+        )?;
+        let (port_voltages, tdr, sparams, via_impedance) = network.synthesize(via)?;
+
+        let from_above = |name: &str, tem: &TemResults2d| SolvedSlice2d {
+            name: name.to_owned(),
+            scene: tem.scene.clone(),
+            discrete: tem.discrete.clone(),
+            mesh: tem.mesh.clone(),
+            solutions: tem.solutions.clone(),
+        };
+        let mut profiles = vec![core.profile.clone(), side.profile];
+        let mut slices = vec![side.slice, from_above("Via Core Top (X–Y)", &core)];
+        if let Some(antipad) = &antipad {
+            profiles.push(antipad.profile.clone());
+            slices.push(from_above("Plane Antipad Top (X–Y)", antipad));
+        }
+        Ok(Via25dResults {
+            config: self.clone(),
+            network,
+            port_voltages,
+            tdr,
+            via_impedance,
+            sparams,
+            entry_feed,
+            exit_feed,
+            top_core_tem: *core,
+            top_antipad_tem: antipad,
+            total_side_capacitance_f: side.capacitance_f,
+            slices,
+            caveats: build_caveats(via),
+            profiles,
+        })
+    }
+
+    /// Solves on the [`job_pool`]: first the traces that weren't solved before, then all cuts at once.
+    /// `on_progress` is called after each, for example to request a repaint. Gives the same as [`run_sync`].
+    pub fn start(&self, on_progress: impl Fn() + Clone + Send + 'static) -> Result<RunningVia25d, String> {
+        self.validate()?;
+        let mut running = RunningVia25d {
+            config: self.clone(),
+            feeds: [None; 2],
+            solving_feeds: [None, None],
+            cuts: Vec::new(),
+            on_progress: Box::new(move || Box::new(on_progress.clone())),
+            is_done: false,
+        };
+        running.poll_parts()?;
+        Ok(running)
+    }
+}
+
+type OnDone = Box<dyn FnOnce() + Send>;
+
+/// A 2.5D via that is solved in the background. Dropping it stops it.
+pub struct RunningVia25d {
+    config: Via25dConfig,
+    feeds: [Option<FeedSolution>; 2],
+    solving_feeds: [Option<FeedSizing>; 2],
+    /// Empty until the feeds are there.
+    cuts: Vec<(JobHandle<SolveCut>, Option<SolvedCut>)>,
+    on_progress: Box<dyn Fn() -> OnDone>,
+    is_done: bool,
+}
+
+impl RunningVia25d {
+    /// The results once everything is done, and `None` before and after that. Never blocks.
+    pub fn poll(&mut self) -> Option<Result<Via25dResults, String>> {
+        if self.is_done {
+            return None;
+        }
+        let results = self.poll_parts().transpose()?;
+        self.is_done = true;
+        self.solving_feeds = [None, None];
+        self.cuts.clear();
+        Some(results)
+    }
+
+    fn poll_parts(&mut self) -> Result<Option<Via25dResults>, String> {
+        self.poll_feeds()?;
+        let [Some(entry), Some(exit)] = self.feeds else { return Ok(None) };
+        if self.cuts.is_empty() {
+            self.cuts = self.config.cuts().into_iter().map(|cut| (self.submit(cut), None)).collect();
+            return Ok(None);
+        }
+        for (job, cut) in &mut self.cuts {
+            if let Some(result) = job.try_take() {
+                *cut = Some(result.map_err(|e| e.to_string())?);
+            }
+        }
+        if self.cuts.iter().any(|(_, cut)| cut.is_none()) {
+            return Ok(None);
+        }
+        let cuts = std::mem::take(&mut self.cuts).into_iter().filter_map(|(_, cut)| cut).collect();
+        self.config.join([entry, exit], cuts).map(Some)
+    }
+
+    fn submit(&self, cut: Cut) -> JobHandle<SolveCut> {
+        let feeds = KnownFeeds::of(&self.config.via);
+        let job = SolveCut { config: self.config.clone(), cut, feeds };
+        submit_with(Priority::First, job).on_done((self.on_progress)())
+    }
+
+    fn poll_feeds(&mut self) -> Result<(), String> {
+        let via = &self.config.via;
+        for (i, end) in FeedEnd::ALL.into_iter().enumerate() {
+            if self.feeds[i].is_some() {
+                continue;
+            }
+            // The exit may be the same line as the entry, or take its width from it
+            let needs_entry = via.exit_trace_width == Some(TraceWidth::SameAsEntry)
+                || feed_key(via, FeedEnd::Exit) == feed_key(via, FeedEnd::Entry);
+            if end == FeedEnd::Exit && self.feeds[0].is_none() && needs_entry {
+                continue;
+            }
+            if let Some(solving) = &mut self.solving_feeds[i] {
+                self.feeds[i] = solving.poll().transpose()?;
+            } else if let Some(known) = via.solved_feed(end) {
+                self.feeds[i] = Some(known?);
+            } else {
+                self.solving_feeds[i] = Some(FeedSizing::start(via, end, (self.on_progress)())?);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Meshes and solves a 2.5D via on this thread.
 pub fn run_sync(config: &Via25dConfig) -> Result<Via25dResults, String> {
-    config.prepare()?.run()
+    config.validate()?;
+    let feeds = [config.via.solve_feed_2d(FeedEnd::Entry)?, config.via.solve_feed_2d(FeedEnd::Exit)?];
+    let cuts = config.cuts().into_iter().map(|cut| config.solve_cut(cut)).collect::<Result<_, _>>()?;
+    config.join(feeds, cuts)
 }

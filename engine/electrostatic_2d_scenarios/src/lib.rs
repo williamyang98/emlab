@@ -8,9 +8,10 @@
 pub mod cases;
 
 use electrostatic_2d::{
-    ContinuousScene2d, CoordSystem2d, DiscreteScene2d, MeshReport2d, Solution2d, Solve2d,
+    ContinuousScene2d, CoordSystem2d, DiscreteScene2d, MeshReport2d, RunningSolve2d, Solution2d, Solve2d,
     SolveProfile,
 };
+use via_25d::{RunningVia25d, Via25dConfig, Via25dResults};
 use sim_report::Report;
 
 /// Logical category grouping 2D electrostatic scenarios.
@@ -223,7 +224,54 @@ pub struct BuiltScenario2d {
     pub scene: ContinuousScene2d,
     pub discrete: DiscreteScene2d,
     pub mesh: MeshReport2d,
-    pub solve: Solve2d<Scenario2dRun>,
+    pub solve: ScenarioSolve,
+}
+
+type FinishVia = Box<dyn FnOnce(Via25dResults) -> Result<Scenario2dRun, String> + Send>;
+
+pub enum ScenarioSolve {
+    Fields(Solve2d<Scenario2dRun>),
+    /// A whole 2.5D via, which makes its own meshes.
+    Via { config: Box<Via25dConfig>, finish: FinishVia },
+}
+
+impl ScenarioSolve {
+    /// Solves on this thread.
+    pub fn run(self) -> Result<Scenario2dRun, String> {
+        match self {
+            Self::Fields(solve) => solve.run(),
+            Self::Via { config, finish } => finish(via_25d::run_sync(&config)?),
+        }
+    }
+
+    /// Solves in the background. `on_progress` is called now and then, for example to request a repaint.
+    pub fn start(self, on_progress: impl Fn() + Clone + Send + 'static) -> Result<RunningScenario, String> {
+        Ok(match self {
+            Self::Fields(solve) => RunningScenario::Fields(solve.start(on_progress)),
+            Self::Via { config, finish } => {
+                RunningScenario::Via { via: Box::new(config.start(on_progress)?), finish: Some(finish) }
+            }
+        })
+    }
+}
+
+/// A [`ScenarioSolve`] in the background. Dropping it stops it.
+pub enum RunningScenario {
+    Fields(RunningSolve2d<Scenario2dRun>),
+    Via { via: Box<RunningVia25d>, finish: Option<FinishVia> },
+}
+
+impl RunningScenario {
+    /// The results once they are there, and `None` before and after that. Never blocks.
+    pub fn poll(&mut self) -> Option<Result<Scenario2dRun, String>> {
+        match self {
+            Self::Fields(running) => running.poll(),
+            Self::Via { via, finish } => {
+                let results = via.poll()?;
+                Some(results.and_then(finish.take()?))
+            }
+        }
+    }
 }
 
 impl BuiltScenario2d {

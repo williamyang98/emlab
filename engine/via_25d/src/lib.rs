@@ -31,7 +31,14 @@ pub use optimiser::{
 };
 pub use parallel_plate::ParallelPlateCavity;
 pub use results::{SolvedSlice2d, Via25dResults};
-pub use runner::run_sync;
+pub use runner::{RunningVia25d, run_sync};
+
+/// Lets Web Workers run this crate's jobs, and those of `via_design`.
+pub fn register_jobs() {
+    via_design::register_jobs();
+    job_pool::register::<runner::SolveCut>();
+}
+
 pub use via_design::{
     PortVoltages, SParamResult, TdrResult, ViaConfig, ViaImpedanceResult, ViaOptimiseStatus,
     ViaOptimiseVar, ViaPreset, ViaSearchParam, ViaSearchTarget, s11_limit_ghz,

@@ -88,7 +88,8 @@ impl ViaDesigner {
                     }
                 };
                 if now - since >= FEED_SOLVE_DEBOUNCE_S {
-                    self.feed_sizing = FeedSizing::new(config, *end).ok();
+                    let repaint = ctx.clone();
+                    self.feed_sizing = FeedSizing::start(config, *end, move || repaint.request_repaint()).ok();
                 } else {
                     ctx.request_repaint_after(Duration::from_secs_f64(
                         FEED_SOLVE_DEBOUNCE_S - (now - since),
@@ -100,8 +101,7 @@ impl ViaDesigner {
         let Some(sizing) = &mut self.feed_sizing else {
             return false;
         };
-        let repaint = ctx.clone();
-        if sizing.poll(move || repaint.request_repaint()).is_none() {
+        if sizing.poll().is_none() {
             return false;
         }
         self.feed_sizing = None;

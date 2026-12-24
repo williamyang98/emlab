@@ -24,6 +24,8 @@ use rf_math::{
     microstrip_width_for_z0,
 };
 
+use crate::kept::Kept;
+
 /// Cells per wavelength at the pulse's highest frequency, away from the conductors.
 pub const LINE_CELLS_PER_WAVELENGTH: f64 = 15.0;
 
@@ -37,6 +39,10 @@ pub const VOLTAGE_PATHS: [(Axis3D, f64); 4] = [
     (Axis3D::X, -1.0),
     (Axis3D::Y, -1.0),
 ];
+
+// These solves take up to 20 ms, and pages show their results in every frame.
+static CORES: Kept<Result<f64, String>> = Kept::new();
+static PAIR_CORES: Kept<Result<DiffCoaxAnalytics, String>> = Kept::new();
 
 /// One axis-aligned leg of a core voltage path ([`ViaConfig::core_voltage_paths`]), from `from`
 /// to `to` relative to the via centre. A probe along it reads the voltage from its low end to its
@@ -202,7 +208,7 @@ impl BoardSide {
 }
 
 /// One end of the signal path: the entry trace (port 1) or the exit trace (port 2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FeedEnd {
     Entry,
     Exit,
@@ -2428,13 +2434,10 @@ impl ViaConfig {
                 if rods.is_empty() {
                     return None;
                 }
-                Some(coax_rods_impedance_2d(
-                    self.barrel_radius_m,
-                    &rods,
-                    rod_r,
-                    f64::from(self.core_er()),
-                    64,
-                ))
+                let (barrel_r, er) = (self.barrel_radius_m, f64::from(self.core_er()));
+                Some(CORES.get_or_solve(format!("{barrel_r:?} {rods:?} {rod_r:?} {er:?}"), || {
+                    coax_rods_impedance_2d(barrel_r, &rods, rod_r, er, 64)
+                }))
             }
             ViaTopology::Differential { .. } => {
                 self.diff_coax_2d().map(|r| r.map(|a| a.z_diff_ohms))
@@ -2449,14 +2452,10 @@ impl ViaConfig {
             return None;
         };
         let (rods, rod_r) = self.core_return_vias_rel();
-        Some(diff_coax_cage_impedance_2d(
-            self.barrel_radius_m,
-            via_pitch_m,
-            &rods,
-            rod_r,
-            f64::from(self.core_er()),
-            32,
-        ))
+        let (barrel_r, er) = (self.barrel_radius_m, f64::from(self.core_er()));
+        Some(PAIR_CORES.get_or_solve(format!("{barrel_r:?} {via_pitch_m:?} {rods:?} {rod_r:?} {er:?}"), || {
+            diff_coax_cage_impedance_2d(barrel_r, via_pitch_m, &rods, rod_r, er, 32)
+        }))
     }
 
     /// Coaxial section impedance from the closed-form approximation: single-ended only, and only

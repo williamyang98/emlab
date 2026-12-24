@@ -6,7 +6,7 @@
 //! Design overview: @design(via_25d_solver).
 
 use via_design::{
-    FeedEnd, TraceWidth, ViaConfig, ViaOptimiseStatus, ViaOptimiseVar, ViaSearchParam,
+    ViaConfig, ViaOptimiseStatus, ViaOptimiseVar, ViaSearchParam,
     optimise::{self, FitPoint, Jacobian, MAX_STALLS, MAX_STEP, TdrFit},
     s11_limit_ghz,
 };
@@ -133,11 +133,6 @@ impl Via25dOptimiser {
 
         let mut start = base.clone();
         start.via.set_target_ohms(spec.target_ohms);
-        // Pin solved feed widths so they don't re-search every step
-        let w_in = start.via.solve_feed_2d(FeedEnd::Entry)?.width_m;
-        let w_out = start.via.solve_feed_2d(FeedEnd::Exit)?.width_m;
-        start.via.trace_width = TraceWidth::FixedM(w_in);
-        start.via.exit_trace_width = Some(TraceWidth::FixedM(w_out));
 
         Ok(Self {
             spec,
@@ -195,9 +190,13 @@ impl Via25dOptimiser {
 
     /// Records the results of [`Self::next_candidate`] and plans the next run.
     pub fn record(&mut self, results: Via25dResults) -> Result<(), String> {
-        let Some((stage, config)) = self.pending.take() else {
+        let Some((stage, mut config)) = self.pending.take() else {
             return Ok(());
         };
+        if stage == Via25dOptimiseStage::Original {
+            // Its widths stay as they were solved, or every step would search for them again
+            config.via.pin_feeds([results.entry_feed, results.exit_feed]);
+        }
         let (metrics, residual) = measure(&config, &results, self.spec.target_ohms)?;
         let x = optimise::body_values(&self.spec.body, &config.via);
         let fit = FitPoint { residual, x };
