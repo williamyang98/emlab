@@ -72,6 +72,8 @@ pub struct CrossSectionPlan {
     pub trace_width_m: f64,
     /// Between the two traces of a pair.
     pub pair_gap_m: Option<f64>,
+    /// How far the cut reaches to each side (metres), see [`CrossSectionConfig::half_width_m`].
+    pub half_width_m: f64,
     /// All the copper in the cut.
     pub copper: Vec<CutCopper>,
     /// Stackup row of the closest ground straight above the trace. `None` without any.
@@ -593,6 +595,7 @@ impl<'a> Tracer<'a> {
                 layer: run.span.layer,
                 trace_width_m: layout.trace_width_m,
                 pair_gap_m: layout.pair_gap_m,
+                half_width_m: layout.half_width_m,
                 copper: layout.copper,
                 ground_above: layout.ground_above,
                 ground_below: layout.ground_below,

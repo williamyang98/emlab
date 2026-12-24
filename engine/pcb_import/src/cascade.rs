@@ -132,6 +132,7 @@ impl<'a> Joined<'a> {
             vp_m_s: C0_SI / solved.eps_eff.sqrt(),
             trace_width_m: cut.trace_width_m,
             pair_gap_m: cut.pair_gap_m,
+            half_width_m: cut.half_width_m,
             length_m: cut.length_m() + std::mem::take(&mut self.missed_length_m),
         });
     }

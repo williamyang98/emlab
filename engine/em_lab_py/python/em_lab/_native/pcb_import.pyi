@@ -104,6 +104,9 @@ class SliceResult:
     @property
     def trace_width_m(self) -> float: ...
     @property
+    def half_width_m(self) -> float:
+        """How far the cut reaches to each side. Less than that of the config with ground close to the trace."""
+    @property
     def pair_gap_m(self) -> float | None: ...
     @property
     def length_m(self) -> float: ...
@@ -305,6 +308,9 @@ class CrossSectionPlan:
         """Stackup row of the trace."""
     @property
     def trace_width_m(self) -> float: ...
+    @property
+    def half_width_m(self) -> float:
+        """How far the cut reaches to each side. Less than that of the config with ground close to the trace."""
     @property
     def pair_gap_m(self) -> float | None: ...
     @property

@@ -290,6 +290,7 @@ pub struct PySliceResult {
     pub eps_eff: f64,
     pub vp_m_s: f64,
     pub trace_width_m: f64,
+    pub half_width_m: f64,
     pub pair_gap_m: Option<f64>,
     /// Length of trace that this cut stands for, or 0 for a cut on its own.
     pub length_m: f64,
@@ -309,6 +310,7 @@ impl From<SliceResult> for PySliceResult {
             eps_eff: s.eps_eff,
             vp_m_s: s.vp_m_s,
             trace_width_m: s.trace_width_m,
+            half_width_m: s.half_width_m,
             pair_gap_m: s.pair_gap_m,
             length_m: s.length_m,
         }
@@ -765,6 +767,8 @@ pub struct PyCrossSectionPlan {
     #[pyo3(get)]
     pub trace_width_m: f64,
     #[pyo3(get)]
+    pub half_width_m: f64,
+    #[pyo3(get)]
     pub pair_gap_m: Option<f64>,
     #[pyo3(get)]
     pub copper: Vec<PyCutCopper>,
@@ -806,6 +810,7 @@ impl PyCrossSectionPlan {
             cut_dir: cut.cut_dir.into(),
             layer: cut.layer,
             trace_width_m: cut.trace_width_m,
+            half_width_m: cut.half_width_m,
             pair_gap_m: cut.pair_gap_m,
             copper: cut.copper.iter().map(Into::into).collect(),
             ground_above: cut.ground_above,

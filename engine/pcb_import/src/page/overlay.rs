@@ -428,7 +428,7 @@ impl PcbImportPage {
         if self.selected_via.is_some() {
             return;
         }
-        let half_width = solved.inputs.config.half_width_m;
+        let half_width = s.half_width_m;
         let [a, b] = [-half_width, half_width]
             .map(|u| [s.pos[0] + u * s.cut_dir[0], s.pos[1] + u * s.cut_dir[1]]);
         let stroke = Stroke::new(1.5, colors.measure);

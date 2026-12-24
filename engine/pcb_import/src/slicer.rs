@@ -27,9 +27,9 @@ use crate::{
 /// Settings controlling 2D cross-section slicing, meshing, and full-path impedance profiling.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CrossSectionConfig {
-    /// Half-width of the perpendicular 2D cross-section window (metres). Where the plane has a gap, the
-    /// return current runs far beside the trace, and a narrow window reads too high. The default is within 1 % for
-    /// a gap that is 4 mm wide.
+    /// The furthest that a cut reaches to each side (metres). Where the plane has a gap, the return current runs far
+    /// beside the trace, and a narrow window reads too high. The default is within 1 % for a gap that is 4 mm wide.
+    /// With ground right above or below the trace, a cut is narrower.
     pub half_width_m: f64,
     /// Cell size near signal traces in the 2D electrostatic mesh (metres). It is 8 times finer at the
     /// corners of the copper, where the field peaks.
@@ -62,6 +62,12 @@ pub struct CrossSectionConfig {
     /// of the traces alone.
     pub branches: bool,
 }
+
+/// How far beyond the traces a cut goes if the next copper layer is ground: in heights of the trace over that ground,
+/// and at least so far (metres). That is within 0.2 % of a wide cut for heights of 0.1 to 0.48 mm. The fields of the
+/// two traces of a pair cancel a little way off, those of a single trace go on: with 5 heights, it reads 1 to 3 % high.
+const PAIR_REACH: (f64, f64) = (5.0, 1.0e-3);
+const SINGLE_REACH: (f64, f64) = (10.0, 3.0e-3);
 
 impl Default for CrossSectionConfig {
     fn default() -> Self {
@@ -106,6 +112,8 @@ pub struct SliceResult {
     pub trace_width_m: f64,
     /// Edge-to-edge gap between differential traces (metres), if differential.
     pub pair_gap_m: Option<f64>,
+    /// How far the cut reaches to each side (metres).
+    pub half_width_m: f64,
     /// Length of trace that this cut stands for (metres), or 0 for a cut on its own. It reaches to
     /// where the cross-section changes, so the cut isn't always in the middle.
     pub length_m: f64,
@@ -125,10 +133,21 @@ pub enum SignalNets<'a> {
     Differential { pos: &'a str, neg: &'a str },
 }
 
+impl<'a> SignalNets<'a> {
+    fn names(self) -> impl Iterator<Item = &'a str> {
+        let (first, second) = match self {
+            Self::Single(net) => (net, None),
+            Self::Differential { pos, neg } => (pos, Some(neg)),
+        };
+        std::iter::once(first).chain(second)
+    }
+}
+
 /// Quantised cross-section signature for caching identical slices along uniform trace segments.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SliceSignature {
     layer: usize,
+    half_width_um: i64,
     /// `(stackup_row, role_tag, u0_um, u1_um)` per copper interval across all layers.
     intervals: Vec<(usize, u8, i64, i64)>,
 }
@@ -174,6 +193,76 @@ fn closest_ground(copper: &[CutCopper], signal_layer: usize) -> [Option<usize>; 
     [(0..signal_layer).rev().find(|&row| is_ground(row)), (signal_layer + 1..=last).find(|&row| is_ground(row))]
 }
 
+/// Whether one of `copper` is the line that is solved, and not another leg of the net or of its partner.
+///
+/// The net may come back beside itself, as in a serpentine. Only the leg at the cut's centre is that line: the wave is
+/// elsewhere on the others, so they are held at 0 V like the traces of other nets.
+fn is_line(copper: &[CutInterval], index: usize, net: &str) -> bool {
+    let beside = |iv: &CutInterval| iv.u0.max(-iv.u1).max(0.0);
+    let legs = copper.iter().enumerate().filter(|(_, iv)| iv.net.as_deref() == Some(net));
+    legs.min_by(|a, b| beside(a.1).total_cmp(&beside(b.1))).is_some_and(|(i, _)| i == index)
+}
+
+/// How far a cut has to reach to each side of its centre (metres), from all the copper within
+/// [`CrossSectionConfig::half_width_m`]. The field stays near the traces if the next copper layer above or below is
+/// ground all the way across them.
+fn needed_half_width_m(
+    board: &PcbBoard,
+    references: &ReferenceNets,
+    copper: &[(usize, Vec<CutInterval>)],
+    signal_layer: usize,
+    signal_nets: SignalNets<'_>,
+    widest_m: f64,
+) -> f64 {
+    let Some((_, on_layer)) = copper.iter().find(|(row, _)| *row == signal_layer) else {
+        return widest_m;
+    };
+    let lines = on_layer.iter().enumerate().filter(|(i, _)| signal_nets.names().any(|net| is_line(on_layer, *i, net)));
+    let [low, high] = lines.fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], (_, iv)| {
+        [low.min(iv.u0), high.max(iv.u1)]
+    });
+    let is_ground_across = |row: usize| {
+        let on_row = copper.iter().filter(|(r, _)| *r == row).flat_map(|(_, intervals)| intervals);
+        let mut ground: Vec<[f64; 2]> =
+            on_row.filter(|iv| references.holds_copper(iv.net.as_deref(), iv.role)).map(|iv| [iv.u0, iv.u1]).collect();
+        ground.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut up_to = low;
+        for [from, to] in ground {
+            if from <= up_to + 1.0e-6 {
+                up_to = up_to.max(to);
+            }
+        }
+        up_to >= high - 1.0e-6
+    };
+    let rows = || copper.iter().map(|(row, _)| *row);
+    let next = [rows().filter(|&row| row < signal_layer).max(), rows().filter(|&row| row > signal_layer).min()];
+    let spans = board.stackup.z_spans_from_bottom();
+    let apart = |row: usize| {
+        let [a, b] = [spans[row], spans[signal_layer]];
+        (a.0 - b.1).max(b.0 - a.1)
+    };
+    let heights = next.into_iter().flatten().filter(|&row| is_ground_across(row)).map(apart);
+    let Some(height_m) = heights.min_by(f64::total_cmp) else {
+        return widest_m;
+    };
+    let (in_heights, least_m) = match signal_nets {
+        SignalNets::Single(_) => SINGLE_REACH,
+        SignalNets::Differential { .. } => PAIR_REACH,
+    };
+    let needed_m = high.max(-low) + (in_heights * height_m).max(least_m);
+    // In steps, so that rounding makes no difference between cuts that look the same
+    const STEP_M: f64 = 0.1e-3;
+    ((needed_m / STEP_M - 1.0e-3).ceil() * STEP_M).min(widest_m)
+}
+
+/// Where a piece of copper starts or ends, as far as it matters to the impedance: far from the traces, which are
+/// within `reach_m` of the centre, in steps of 50 µm.
+fn edge_key(at_m: f64, reach_m: f64) -> i64 {
+    const NEAR_M: f64 = 0.5e-3;
+    let step = if at_m.abs() < reach_m + NEAR_M { 1.0 } else { 50.0 };
+    ((at_m * 1e6 / step).round() * step) as i64
+}
+
 /// Builds a [`ContinuousScene2d`] and [`Mesher2d`] for a single perpendicular 2D cross-section
 /// cut across `board` at `center` along `cut_dir` (unit vector).
 pub fn build_cross_section_scene(
@@ -183,6 +272,19 @@ pub fn build_cross_section_scene(
     signal_layer: usize,
     signal_nets: SignalNets<'_>,
     config: &CrossSectionConfig,
+) -> Result<(ContinuousScene2d, Mesher2d, SliceLayout), PcbImportError> {
+    build_scene(board, center, cut_dir, signal_layer, signal_nets, config, false)
+}
+
+/// [`build_cross_section_scene`]. With `is_widest`, it always reaches as far as `config` lets it.
+fn build_scene(
+    board: &PcbBoard,
+    center: [f64; 2],
+    cut_dir: [f64; 2],
+    signal_layer: usize,
+    signal_nets: SignalNets<'_>,
+    config: &CrossSectionConfig,
+    is_widest: bool,
 ) -> Result<(ContinuousScene2d, Mesher2d, SliceLayout), PcbImportError> {
     let dir_len = (cut_dir[0] * cut_dir[0] + cut_dir[1] * cut_dir[1]).sqrt();
     if dir_len <= 1e-12 {
@@ -196,7 +298,28 @@ pub fn build_cross_section_scene(
         SignalNets::Single(name) => net == name,
         SignalNets::Differential { pos, neg } => net == pos || net == neg,
     };
-    let hw = config.half_width_m;
+    let widest_m = config.half_width_m;
+    let mut on_layers: Vec<(usize, Vec<CutInterval>)> = Vec::with_capacity(board.layers.len());
+    for layer in &board.layers {
+        let copper = if layer.stackup_row == signal_layer {
+            let nets: Vec<&str> = signal_nets.names().collect();
+            intersect_trace_cut(&layer.features, center, dir, widest_m, &nets)
+        } else {
+            intersect_layer_cut(&layer.features, center, dir, widest_m)
+        };
+        on_layers.push((layer.stackup_row, copper));
+    }
+    let hw = if is_widest {
+        widest_m
+    } else {
+        needed_half_width_m(board, &references, &on_layers, signal_layer, signal_nets, widest_m)
+    };
+    for (_, copper) in &mut on_layers {
+        copper.retain(|iv| iv.u1 > -hw + 1.0e-9 && iv.u0 < hw - 1.0e-9);
+        for iv in copper {
+            (iv.u0, iv.u1) = (iv.u0.max(-hw), iv.u1.min(hw));
+        }
+    }
     let z_spans = board.stackup.z_spans_from_bottom();
     let total_h = board.stackup.total_thickness_m();
 
@@ -236,7 +359,7 @@ pub fn build_cross_section_scene(
     // 3. Intersect every copper layer with the cut line and place exact copper rects/segments.
     let mut sig_p_ivs: Vec<CutInterval> = Vec::new();
     let mut sig_n_ivs: Vec<CutInterval> = Vec::new();
-    let mut sig_intervals_for_key: Vec<(usize, u8, i64, i64)> = Vec::new();
+    let mut tags: Vec<u8> = Vec::new();
     let mut has_ground = false;
     let mut floating: Vec<(String, NetId)> = Vec::new();
     let mut references_seen: Vec<String> = Vec::new();
@@ -245,25 +368,10 @@ pub fn build_cross_section_scene(
     let mut refine_lo = f64::INFINITY;
     let mut refine_hi = f64::NEG_INFINITY;
 
-    for cl in &board.layers {
-        let (z0, z1) = z_spans[cl.stackup_row];
-        let ivs = match signal_nets {
-            _ if cl.stackup_row != signal_layer => {
-                intersect_layer_cut(&cl.features, center, dir, hw)
-            }
-            SignalNets::Single(net) => intersect_trace_cut(&cl.features, center, dir, hw, &[net]),
-            SignalNets::Differential { pos, neg } => {
-                intersect_trace_cut(&cl.features, center, dir, hw, &[pos, neg])
-            }
-        };
-        // The net may come back beside itself, as in a serpentine. Only the leg at the cut's centre
-        // is the line that is solved: the wave is elsewhere on the others, so they are held at 0 V
-        // like the traces of other nets.
-        let is_line = |k: usize, net: &str| {
-            let beside = |iv: &CutInterval| iv.u0.max(-iv.u1).max(0.0);
-            let legs = ivs.iter().enumerate().filter(|(_, iv)| iv.net.as_deref() == Some(net));
-            legs.min_by(|a, b| beside(a.1).total_cmp(&beside(b.1))).is_some_and(|(i, _)| i == k)
-        };
+    for (row, ivs) in &on_layers {
+        let row = *row;
+        let (z0, z1) = z_spans[row];
+        let is_line = |k: usize, net: &str| is_line(ivs, k, net);
         for (k, iv) in ivs.iter().enumerate() {
             let mut held = |scene: &mut ContinuousScene2d| {
                 if let Some(net) = iv.net.as_deref().filter(|net| !is_signal_net(net)) {
@@ -284,14 +392,14 @@ pub fn build_cross_section_scene(
             };
             let (net_id, role_tag) = match signal_nets {
                 SignalNets::Single(net)
-                    if cl.stackup_row == signal_layer && is_line(k, net) =>
+                    if row == signal_layer && is_line(k, net) =>
                 {
                     refine_lo = refine_lo.min(iv.u0);
                     refine_hi = refine_hi.max(iv.u1);
                     sig_p_ivs.push(iv.clone());
                     (net_p_id, 1u8)
                 }
-                SignalNets::Differential { pos, neg } if cl.stackup_row == signal_layer => {
+                SignalNets::Differential { pos, neg } if row == signal_layer => {
                     if is_line(k, pos) {
                         refine_lo = refine_lo.min(iv.u0);
                         refine_hi = refine_hi.max(iv.u1);
@@ -317,18 +425,13 @@ pub fn build_cross_section_scene(
                 _ => CopperPart::Floating,
             };
             copper.push(CutCopper {
-                layer: cl.stackup_row,
+                layer: row,
                 net: iv.net.clone(),
                 role: iv.role,
                 part,
                 across_m: [iv.u0, iv.u1],
             });
-            sig_intervals_for_key.push((
-                cl.stackup_row,
-                role_tag,
-                (iv.u0 * 1e6).round() as i64,
-                (iv.u1 * 1e6).round() as i64,
-            ));
+            tags.push(role_tag);
 
             let shape = if z1 - z0 <= 1e-9 {
                 Shape2d::segment([iv.u0, z0], [iv.u1, z0])
@@ -336,7 +439,7 @@ pub fn build_cross_section_scene(
                 Shape2d::rect([iv.u0, z0], [iv.u1, z1])
             };
             let id = scene.add_conductor(net_id, shape);
-            scene.label(id, format!("cu_{}_{k}", cl.stackup_row));
+            scene.label(id, format!("cu_{row}_{k}"));
         }
     }
 
@@ -398,6 +501,12 @@ pub fn build_cross_section_scene(
         None
     };
 
+    let reach_m = refine_hi.max(-refine_lo);
+    let keys = copper.iter().zip(tags).map(|(c, tag)| {
+        let [from, to] = c.across_m.map(|at| edge_key(at, reach_m));
+        (c.layer, tag, from, to)
+    });
+    let signature = SliceSignature { layer: signal_layer, half_width_um: (hw * 1e6).round() as i64, intervals: keys.collect() };
     let [ground_above, ground_below] = closest_ground(&copper, signal_layer);
     let layout = SliceLayout {
         gnd_net,
@@ -410,10 +519,8 @@ pub fn build_cross_section_scene(
         copper,
         ground_above,
         ground_below,
-        signature: SliceSignature {
-            layer: signal_layer,
-            intervals: sig_intervals_for_key,
-        },
+        half_width_m: hw,
+        signature,
     };
     Ok((scene, mesher, layout))
 }
@@ -443,6 +550,8 @@ pub struct SliceLayout {
     /// Nets in this cut that count as ground.
     pub(crate) references_seen: Vec<String>,
     pub(crate) copper: Vec<CutCopper>,
+    /// How far the cut reaches to each side (metres).
+    pub half_width_m: f64,
     /// Stackup row of the closest ground straight above the traces.
     pub(crate) ground_above: Option<usize>,
     pub(crate) ground_below: Option<usize>,
@@ -543,6 +652,7 @@ pub fn solve_cross_section(
         vp_m_s: C0_SI / solved.eps_eff.sqrt(),
         trace_width_m: layout.trace_width_m,
         pair_gap_m: layout.pair_gap_m,
+        half_width_m: layout.half_width_m,
         length_m: 0.0,
     })
 }
@@ -610,6 +720,7 @@ pub fn solve_slice_for_inspector(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::TracePlan;
     use crate::CopperFeature;
 
     #[test]
@@ -753,6 +864,48 @@ mod tests {
         }
     }
 
+    /// Narrow over a plane, and as wide as it may be over the gap from 3 to 5 mm.
+    #[test]
+    fn a_cut_is_as_wide_as_it_has_to_be() {
+        let mut board = PcbBoard::demo_4layer_single_ended();
+        let layout = |board: &PcbBoard, x: f64, config: &CrossSectionConfig| {
+            cut_layout(board, [x, 0.0], [0.0, 1.0], 0, SignalNets::Single("SIG1"), config).unwrap()
+        };
+        let config = CrossSectionConfig::default();
+        let over_plane = layout(&board, 1.5e-3, &config);
+        assert!((3.0e-3..4.0e-3).contains(&over_plane.half_width_m), "{}", over_plane.half_width_m);
+        assert_eq!(layout(&board, 4.0e-3, &config).half_width_m, config.half_width_m);
+        let pair = SignalNets::Differential { pos: "USB_DP", neg: "USB_DN" };
+        let of_pair = PcbBoard::demo_4layer_differential();
+        let of_pair = TracePlan::differential(of_pair.into(), "USB_DP", "USB_DN", &config).unwrap();
+        let cut = of_pair.cross_sections().next().unwrap();
+        assert!((1.0e-3..1.6e-3).contains(&cut.half_width_m), "{}", cut.half_width_m);
+        let (scene, mesher, wide) =
+            build_scene(&of_pair.board, cut.pos, cut.cut_dir, cut.layer, pair, &config, true).unwrap();
+        let expected = prepare_impedance(&scene, &mesher, &wide).unwrap().run().unwrap().z_diff_ohms.unwrap();
+        let z = of_pair.solve_cut(cut, &mut SliceCache::new()).unwrap().z_diff_ohms.unwrap();
+        assert!((z / expected - 1.0).abs() < 2.0e-3, "{z:.2} against {expected:.2}");
+
+        let narrower = CrossSectionConfig { half_width_m: 1.0e-3, ..config.clone() };
+        assert_eq!(layout(&board, 1.5e-3, &narrower).half_width_m, 1.0e-3);
+
+        // Copper of others beyond it changes nothing, and further in it does
+        let with_trace_at = |board: &PcbBoard, y: f64| {
+            let mut board = board.clone();
+            let trace = crate::CopperFeature::trace_segment([0.0, y], [3.0e-3, y], 0.2e-3, "OTHER");
+            board.layers[0].features.push(trace);
+            layout(&board, 1.5e-3, &config).signature
+        };
+        assert_eq!(with_trace_at(&board, 5.0e-3), over_plane.signature);
+        assert_ne!(with_trace_at(&board, 1.0e-3), over_plane.signature);
+        assert_eq!(with_trace_at(&board, 1.5e-3), with_trace_at(&board, 1.51e-3));
+        assert_ne!(with_trace_at(&board, 0.4e-3), with_trace_at(&board, 0.41e-3));
+
+        // The field reaches further if the plane is
+        board.stackup.set_layer_thickness_m(1, 0.48e-3);
+        assert!(layout(&board, 1.5e-3, &config).half_width_m > 4.5e-3);
+    }
+
     /// Over a gap in the plane the return current runs far out. The default window has to hold it.
     #[test]
     fn default_window_and_mesh_are_converged() {
@@ -771,8 +924,14 @@ mod tests {
             resolution_m: 0.5 * default.resolution_m,
             ..default.clone()
         };
+        let solve_widest = |x: f64, cfg: &CrossSectionConfig| {
+            let nets = SignalNets::Single("SIG1");
+            let (scene, mesher, layout) = build_scene(&board, [x, 0.0], [0.0, 1.0], 0, nets, cfg, true).unwrap();
+            assert_eq!(layout.half_width_m, 12.0e-3);
+            prepare_impedance(&scene, &mesher, &layout).unwrap().run().unwrap().z0_ohms.unwrap()
+        };
         for (x, tolerance) in [(1.5e-3, 0.01), (4.0e-3, 0.015)] {
-            let (z, z_fine) = (solve(x, &default), solve(x, &fine));
+            let (z, z_fine) = (solve(x, &default), solve_widest(x, &fine));
             assert!((z / z_fine - 1.0).abs() < tolerance, "{z:.2} against {z_fine:.2} at x = {x}");
         }
     }

@@ -72,11 +72,11 @@ The trace is `SIG1` of the built-in demo board: 22.5 mm long, meant to be 50 Ω,
 | Stop | What it finds | Here |
 | --- | --- | --- |
 | [1. Find the path](#_1-find-the-path) | Which copper the signal goes along | 22.5 mm, one via |
-| [2. Cut across the trace](#_2-cut-across-the-trace) | The impedance at one place | 50.9 Ω |
+| [2. Cut across the trace](#_2-cut-across-the-trace) | The impedance at one place | 51.0 Ω |
 | [3. Cross a gap](#_3-cross-a-gap) | The detour of the return current | 138 Ω |
 | [4. Go through a via](#_4-go-through-a-via) | The impedance of the way down | 48.4 Ω |
 | [5. Pass pads and branches](#_5-pass-pads-and-branches) | What else loads the trace | None here |
-| [6. Join it all](#_6-join-it-all) | What a pulse sees | 88.5 Ω at the gap |
+| [6. Join it all](#_6-join-it-all) | What a pulse sees | 88.6 Ω at the gap |
 
 Everything is measured against **ground**, which is a list of nets (`ReferenceNets`). By default it has the nets named like ground, and those named like a supply that have a plane, since capacitors tie them to ground at these frequencies. Planes of other nets float and carry no return current.
 
@@ -96,11 +96,21 @@ The copper of a net is a graph: traces, joined by pads, pours and plated holes. 
 
 Every half millimetre, the board is cut straight across the trace. The copper and dielectrics in that cut are solved in 2D, as if they went on forever along the trace. That gives the impedance at that place.
 
-**Here:** every cut away from the gap has 50.9 Ω. Most of them look exactly the same, so only a few of the 40 have to be solved.
+A cut only goes as far to each side as the field does. With ground right above or below the trace, that is a few times the height of the trace over it, and copper further away is left out. Without, the return current can run far away, and the cut goes 6 mm to each side:
+
+| Closest copper layer | Single trace | Pair |
+| --- | --- | --- |
+| Ground all the way across the trace | 10 heights, at least 3 mm | 5 heights, at least 1 mm |
+| Anything else | 6 mm | 6 mm |
+
+A pair needs less, as the fields of its two traces cancel a little way off. On a real board, these cuts are within 0.11 % of those of 6 mm, and those of pairs are solved in less than half the time.
+
+**Here:** every cut away from the gap has 51.0 Ω. Most of them look exactly the same, so only a few of the 40 have to be solved.
 
 **Good to know**
 - Only the trace at the middle of the cut is driven. Other traces are at 0 V, also another leg of the same net.
 - A pair is cut where its two traces are level with each other, also in a bend.
+- Copper that moves by less than 0.05 mm, more than 0.5 mm away from the trace, counts as the same cut.
 - Where two neighbouring cuts differ, the place where it changes is found to 1/16 of the step, by comparing them without solving.
 - No cuts are made inside a via's antipad. The trace is over a hole there, and the via's own model has it.
 
@@ -156,7 +166,7 @@ A pad is wider than its trace, and so adds capacitance where the trace goes over
 
 Every cut, gap, via, pad and branch is now a small matrix (ABCD). Multiplied in the order of the path, they give the S-parameters of the whole trace. From those comes the TDR curve: what a short pulse from port 1 sees on its way.
 
-**Here:** the pulse sees 88.5 Ω at the gap, although the impedance there is 138 Ω. The gap is shorter than the pulse, so the curve doesn't get all the way up. For the same reason, the via hardly shows.
+**Here:** the pulse sees 88.6 Ω at the gap, although the impedance there is 138 Ω. The gap is shorter than the pulse, so the curve doesn't get all the way up. For the same reason, the via hardly shows.
 
 **Good to know**
 - The pulse is 20 dB down at `f_max_hz`, 20 GHz by default. A higher value makes it shorter, and shows more.
@@ -217,7 +227,7 @@ This is the app with 8 of the 41 places left to solve. What is solved has its co
 <img class="light-only" src="/screenshots/impedance_tab_light.png" alt="The Impedance tab while it solves the demo trace: the board, the timeline and the impedance plot are filled in up to the last few cuts, which are grey">
 <img class="dark-only" src="/screenshots/impedance_tab_dark.png" alt="The Impedance tab while it solves the demo trace: the board, the timeline and the impedance plot are filled in up to the last few cuts, which are grey">
 
-Both give the same results. The demo board takes 0.4 s. On a real board the surroundings change all the time, so few cuts look the same: its USB pair takes about 7 s in the app.
+Both give the same results. The demo board takes 0.4 s. On a real board the surroundings change all the time, so few cuts look the same: its USB pair takes about 6 s in the app.
 
 ## How far to trust it
 
@@ -228,9 +238,9 @@ The tests compare its TDR curve with that of a 3D FDTD simulation of the same co
 | Straight line | 3.2 % | |
 | USB pair of a real board, with one via | 3.1 % | 4.0 % |
 | Ethernet pair of a real board, with bends and one via | 5.7 % | 6.6 % |
-| Gap in the plane, 2 × 4 mm | 5.1 % | |
-| Gap of 2 × 8 mm with ground vias beside it | 8.3 % | |
-| Pair over a gap of 2 × 4 mm | 3.8 % | |
+| Gap in the plane, 2 × 4 mm | 5.3 % | |
+| Gap of 2 × 8 mm with ground vias beside it | 8.5 % | |
+| Pair over a gap of 2 × 4 mm | 3.9 % | |
 
 They allow 10 %, which is also the usual tolerance of a board maker. How the two are compared, and what can go wrong in 3D, is at the top of `engine/pcb_import/tests/trace_3d.rs`.
 

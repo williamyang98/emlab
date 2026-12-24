@@ -21,8 +21,9 @@ What is left of testing the trace impedance on the Olimex ESP32-PoE, in
 ## Speed
 
 - **A pair takes 10 to 20 s.** The demo board takes 0.2 s, as most of its cuts look the same. Few do on this board. To see
-  it: profile `/TD±`. The USB pair takes 10 s for 28 cuts, 8 stubs and one via: about 0.16 s for each cut, and 4 s for the
-  stubs. Where: `TraceAnalysis::poll` solves one cut at a time, and `StubSolver` is the other large part. Done when
+  it: profile `/TD±`. The USB pair takes 6 s for 28 cuts, 8 stubs and one via: 0.1 s for each cut close to ground and 0.3 s
+  for the others, and about as long again for the stubs, several at once. Where: `TraceAnalysis::poll` solves one cut at
+  a time, and `StubSolver` is the other large part. Done when
   `/TD±` takes less than 5 s with the same result.
 
 ## Accuracy
