@@ -916,7 +916,7 @@ fn intersect_line_ring(origin: [f64; 2], dir: [f64; 2], ring: &[[f64; 2]]) -> Ve
     intervals
 }
 
-fn point_in_ring(p: [f64; 2], ring: &[[f64; 2]]) -> bool {
+pub(crate) fn point_in_ring(p: [f64; 2], ring: &[[f64; 2]]) -> bool {
     let n = ring.len();
     let mut inside = false;
     for i in 0..n {
@@ -931,7 +931,7 @@ fn point_in_ring(p: [f64; 2], ring: &[[f64; 2]]) -> bool {
     inside
 }
 
-fn ring_edge_dist(p: [f64; 2], ring: &[[f64; 2]]) -> f64 {
+pub(crate) fn ring_edge_dist(p: [f64; 2], ring: &[[f64; 2]]) -> f64 {
     let n = ring.len();
     let mut best = f64::INFINITY;
     for i in 0..n {

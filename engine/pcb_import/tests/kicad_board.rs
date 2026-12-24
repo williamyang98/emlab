@@ -15,10 +15,10 @@ const STACKUP: &str = r#"(setup (stackup
     (layer "F.SilkS" (type "Top Silk Screen"))
     (layer "F.Mask" (type "Top Solder Mask") (thickness 0.015) (epsilon_r 3.8))
     (layer "F.Cu" (type "copper") (thickness 0.05))
-    (layer "dielectric 1" (type "prepreg") (thickness 0.1) (material "A") (epsilon_r 4.1)
-        addsublayer (thickness 0.2) (material "B") (epsilon_r 3.9))
+    (layer "dielectric 1" (type "prepreg") (thickness 0.1) (material "A") (epsilon_r 4.1) (loss_tangent 0.02)
+        addsublayer (thickness 0.2) (material "B") (epsilon_r 3.9) (loss_tangent 0.004))
     (layer "In1.Cu" (type "copper") (thickness 0.0175))
-    (layer "dielectric 2" (type "core") (thickness 0.8) (material "FR4") (epsilon_r 4.6))
+    (layer "dielectric 2" (type "core") (thickness 0.8) (material "FR4") (epsilon_r 4.6) (loss_tangent 0))
     (layer "In2.Cu" (type "copper") (thickness 0.0175))
     (layer "dielectric 3" (type "prepreg") (thickness 0.1) (material "A") (epsilon_r 4.1))
     (layer "B.Cu" (type "copper") (thickness 0.05))
@@ -63,9 +63,10 @@ fn a_board_is_the_same_as_its_gerber_files() {
 
     let rows = |b: &PcbBoard| -> Vec<_> {
         let layers = b.stackup.layers.iter();
-        layers.map(|l| ((l.thickness_m * 1e9).round(), l.epsilon_r(), l.copper_content())).collect()
+        layers.map(|l| ((l.thickness_m * 1e9).round(), l.epsilon_r(), l.loss_tangent(), l.copper_content())).collect()
     };
     assert_eq!(rows(&kicad), rows(&gerber));
+    assert!(gerber.stackup.layers.iter().any(|l| l.loss_tangent() == Some(0.02)));
 
     assert_eq!(kicad.drills.len(), gerber.drills.len());
     for hole in &gerber.drills {
@@ -128,6 +129,11 @@ fn the_stackup_has_every_sheet_and_its_dielectric_constant() {
         copper[0],
     ];
     assert_eq!(rows, expected);
+    let losses: Vec<_> = board.stackup.layers.iter().filter_map(|l| l.loss_tangent()).collect();
+    assert_eq!(losses, [0.02, 0.004]);
+    assert_eq!(PcbBoard::from_json(&board.to_json().unwrap()).unwrap().stackup, board.stackup);
+    let negative = text(&STACKUP.replace("(loss_tangent 0.02)", "(loss_tangent -1)"), "");
+    assert!(error(&negative).contains("loss tangent"), "{}", error(&negative));
     assert_eq!(board.layers.iter().map(|l| l.stackup_row).collect::<Vec<_>>(), [1, 4, 6, 8]);
 }
 
@@ -200,6 +206,27 @@ fn vias_have_their_layers_and_pads() {
     assert_eq!(copper_at(&board, [4.0, 2.2]), ["F.Cu", "In2.Cu", "B.Cu"]);
     assert_eq!(copper_at(&board, [6.0, 2.25]), ["F.Cu", "B.Cu"]);
     assert_eq!(copper_at(&board, [6.0, 2.45]), ["B.Cu"]);
+}
+
+#[test]
+fn rings_inside_the_outline_are_cut_out() {
+    let edge = r#"(stroke (width 0.1) (type default)) (fill no) (layer "Edge.Cuts")"#;
+    // The hole of a part that is turned has its place on the board
+    let board = load(&format!(
+        r#"(gr_circle (center 5 5) (end 7 5) {edge})
+        (footprint "slot" (layer "F.Cu") (at 14 10 90) (fp_rect (start -2 -1) (end 2 1) {edge}))"#
+    ));
+    assert!(board.import_warnings.is_empty(), "{:?}", board.import_warnings);
+    let mut bounds: Vec<_> = board
+        .cutouts
+        .iter()
+        .map(|ring| {
+            let (min, max) = CopperShape::Polygon { outer: ring.clone(), holes: Vec::new() }.aabb();
+            [min[0], -max[1], max[0], -min[1]].map(|v| (v * 1e5).round() / 100.0)
+        })
+        .collect();
+    bounds.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    assert_eq!(bounds, [[3.0, 3.0, 7.0, 7.0], [13.0, 8.0, 15.0, 12.0]]);
 }
 
 #[test]

@@ -648,6 +648,7 @@ impl TransmissionLineConfig {
                 material,
                 epsilon_r,
                 kind,
+                ..
             } = &layer.kind
             {
                 let (mut z0, mut z1) = z.layer_spans[idx];

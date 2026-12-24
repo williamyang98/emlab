@@ -18,7 +18,7 @@ use std::f64::consts::{PI, TAU};
 use crate::{
     aperture_macro,
     error::{PcbImportError, checked_length},
-    geometry::{CopperFeature, CopperShape, FeatureRole, Polarity, hypot2, sample_arc_points},
+    geometry::{CopperFeature, CopperShape, FeatureRole, Polarity, hypot2, point_in_ring, ring_edge_dist, sample_arc_points},
 };
 
 /// Parsed Gerber X2 `%TF.FileFunction*%` classification.
@@ -42,15 +42,26 @@ pub struct ParsedGerber {
 }
 
 impl ParsedGerber {
-    /// The polygon that the lines and arcs of this file make, for a file that holds the board outline,
-    /// and warnings about what is wrong with it or left out. It is the largest one, as others are cut-outs.
-    pub fn outline(&self) -> (Vec<[f64; 2]>, Vec<String>) {
+    /// The shape that the lines and arcs of this file make, for a file that holds the board outline.
+    pub fn outline(&self) -> Outline {
         outline_of(&self.segments)
     }
 }
 
-/// The largest ring that lines make when they are joined end to end, and warnings about gaps and other rings.
-pub(crate) fn outline_of(lines: &[([f64; 2], [f64; 2])]) -> (Vec<[f64; 2]>, Vec<String>) {
+/// The shape of a board.
+#[derive(Clone, Debug, Default)]
+pub struct Outline {
+    /// The edge of the board. Empty if there is none.
+    pub ring: Vec<[f64; 2]>,
+    /// Rings inside it where there is no board.
+    pub cutouts: Vec<Vec<[f64; 2]>>,
+    /// What is wrong with the lines, or left out.
+    pub warnings: Vec<String>,
+}
+
+/// The rings that lines make when they are joined end to end. The largest is the edge of the board, and those
+/// inside it are cut-outs.
+pub(crate) fn outline_of(lines: &[([f64; 2], [f64; 2])]) -> Outline {
     let size = |ring: &[[f64; 2]]| {
         let (min, max) = CopperShape::Polygon { outer: ring.to_vec(), holes: Vec::new() }.aabb();
         (max[0] - min[0]) * (max[1] - min[1])
@@ -59,17 +70,32 @@ pub(crate) fn outline_of(lines: &[([f64; 2], [f64; 2])]) -> (Vec<[f64; 2]>, Vec<
     rings.retain(|(ring, _)| ring.len() >= 3 && size(ring) > 0.0);
     let Some(largest) = (0..rings.len()).max_by(|&a, &b| size(&rings[a].0).total_cmp(&size(&rings[b].0)))
     else {
-        return (Vec::new(), Vec::new());
+        return Outline::default();
     };
     let (ring, is_closed) = rings.swap_remove(largest);
     let mut warnings = Vec::new();
     if !is_closed {
         warnings.push("the board outline has a gap, which was closed with a straight line".into());
     }
-    if !rings.is_empty() {
-        warnings.push(format!("other rings in the outline, such as cut-outs, are left out: {}", rings.len()));
+    // Larger ones first, as a ring inside a cut-out is not one more
+    rings.sort_by(|(a, _), (b, _)| size(b).total_cmp(&size(a)));
+    let is_on_edge = |p, outer: &[[f64; 2]]| ring_edge_dist(p, outer) <= JOIN_M;
+    let is_within = |inner: &[[f64; 2]], outer: &[[f64; 2]]| inner.iter().all(|&p| is_on_edge(p, outer) || point_in_ring(p, outer));
+    let mut cutouts: Vec<Vec<[f64; 2]>> = Vec::new();
+    let mut left_out = 0;
+    for (other, is_closed) in rings {
+        // One that was drawn twice isn't a cut-out
+        let is_edge = other.iter().all(|&p| is_on_edge(p, &ring));
+        if is_closed && !is_edge && is_within(&other, &ring) && !cutouts.iter().any(|cutout| is_within(&other, cutout)) {
+            cutouts.push(other);
+        } else {
+            left_out += 1;
+        }
     }
-    (ring, warnings)
+    if left_out > 0 {
+        warnings.push(format!("rings in the outline that are open, or not cut-outs of one board, are left out: {left_out}"));
+    }
+    Outline { ring, cutouts, warnings }
 }
 
 #[derive(Clone, Debug)]
@@ -911,9 +937,11 @@ fn flush_region(
     }
 }
 
+/// How far apart the ends of two lines of an outline can be when they are meant to meet.
+const JOIN_M: f64 = 0.05e-3;
+
 /// Joins the lines of an outline end to end. Each ring is given with whether it closes.
 fn chain_rings(segments: &[([f64; 2], [f64; 2])]) -> Vec<(Vec<[f64; 2]>, bool)> {
-    const JOIN_M: f64 = 0.05e-3;
     let distance = |p: [f64; 2], q: [f64; 2]| hypot2(p[0] - q[0], p[1] - q[1]);
     let mut left: Vec<([f64; 2], [f64; 2])> = segments.to_vec();
     let mut rings = Vec::new();

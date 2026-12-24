@@ -414,17 +414,23 @@ impl PcbImportPage {
                         StackupLayerKind::Dielectric {
                             material,
                             epsilon_r,
+                            loss_tangent,
                             ..
                         } => {
-                            ui.horizontal(|ui| {
-                                let field = egui::DragValue::new(epsilon_r)
-                                    .range(1.0..=100.0)
-                                    .clamp_existing_to_range(false)
-                                    .speed(0.01)
-                                    .fixed_decimals(2)
-                                    .prefix("εr ");
-                                is_edited |= ui.add(field).changed();
-                                ui.label(material.as_str());
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    let field = egui::DragValue::new(epsilon_r)
+                                        .range(1.0..=100.0)
+                                        .clamp_existing_to_range(false)
+                                        .speed(0.01)
+                                        .fixed_decimals(2)
+                                        .prefix("εr ");
+                                    is_edited |= ui.add(field).changed();
+                                    ui.label(material.as_str());
+                                });
+                                if let Some(tan) = loss_tangent {
+                                    ui.weak(format!("tan δ {tan}"));
+                                }
                             });
                         }
                     }

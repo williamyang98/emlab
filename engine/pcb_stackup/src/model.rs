@@ -293,6 +293,9 @@ pub enum StackupLayerKind {
     Dielectric {
         material: String,
         epsilon_r: f32,
+        /// Share of the field's energy that turns into heat, `tan δ`. `None` if it isn't known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        loss_tangent: Option<f32>,
         kind: DielectricKind,
     },
 }
@@ -354,9 +357,18 @@ impl StackupLayer {
             kind: StackupLayerKind::Dielectric {
                 material: material.into(),
                 epsilon_r,
+                loss_tangent: None,
                 kind,
             },
         }
+    }
+
+    /// This layer with a loss tangent, if it is a dielectric.
+    pub fn with_loss_tangent(mut self, value: Option<f32>) -> Self {
+        if let StackupLayerKind::Dielectric { loss_tangent, .. } = &mut self.kind {
+            *loss_tangent = value;
+        }
+        self
     }
 
     pub fn is_copper(&self) -> bool {
@@ -398,6 +410,14 @@ impl StackupLayer {
     pub fn epsilon_r(&self) -> Option<f32> {
         match self.kind {
             StackupLayerKind::Dielectric { epsilon_r, .. } => Some(epsilon_r),
+            StackupLayerKind::Copper { .. } => None,
+        }
+    }
+
+    /// `None` for copper, and if it isn't known.
+    pub fn loss_tangent(&self) -> Option<f32> {
+        match self.kind {
+            StackupLayerKind::Dielectric { loss_tangent, .. } => loss_tangent,
             StackupLayerKind::Copper { .. } => None,
         }
     }
@@ -778,7 +798,7 @@ impl PcbStackup {
                         ));
                     }
                 }
-                StackupLayerKind::Dielectric { epsilon_r, kind, .. } => {
+                StackupLayerKind::Dielectric { epsilon_r, loss_tangent, kind, .. } => {
                     if layer.thickness_m <= 0.0 {
                         return Err(format!(
                             "dielectric layer {} ('{}') thickness must be positive",
@@ -789,6 +809,13 @@ impl PcbStackup {
                     if !epsilon_r.is_finite() || *epsilon_r < 1.0 {
                         return Err(format!(
                             "dielectric layer {} ('{}') epsilon_r must be >= 1.0",
+                            i + 1,
+                            layer.name
+                        ));
+                    }
+                    if loss_tangent.is_some_and(|tan| !tan.is_finite() || tan < 0.0) {
+                        return Err(format!(
+                            "dielectric layer {} ('{}') loss_tangent must be >= 0",
                             i + 1,
                             layer.name
                         ));
@@ -992,12 +1019,15 @@ impl PcbStackup {
             if below + 1 == self.layers.len()
                 && let Some(StackupLayer {
                     thickness_m,
-                    kind: StackupLayerKind::Dielectric { kind: DielectricKind::SolderMask, epsilon_r, .. },
+                    kind: StackupLayerKind::Dielectric { kind: DielectricKind::SolderMask, epsilon_r, loss_tangent, .. },
                     ..
                 }) = self.layers.first()
             {
-                let (thickness_m, epsilon_r) = (*thickness_m, *epsilon_r);
-                self.insert_bottom_soldermask(thickness_m, epsilon_r);
+                let (thickness_m, epsilon_r, loss) = (*thickness_m, *epsilon_r, *loss_tangent);
+                if self.insert_bottom_soldermask(thickness_m, epsilon_r) {
+                    let mask = self.layers.pop().map(|mask| mask.with_loss_tangent(loss));
+                    self.layers.extend(mask);
+                }
             }
         }
         self.broadside_layers()
@@ -1016,6 +1046,7 @@ impl PcbStackup {
         let StackupLayerKind::Dielectric {
             material,
             epsilon_r,
+            loss_tangent,
             kind,
         } = &mut layer.kind
         else {
@@ -1025,6 +1056,7 @@ impl PcbStackup {
             return false;
         }
         *kind = new_kind;
+        *loss_tangent = None;
         match new_kind {
             DielectricKind::SolderMask => {
                 *material = "Solder Mask".to_owned();

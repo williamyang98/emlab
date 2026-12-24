@@ -199,6 +199,9 @@ pub struct PcbBoard {
     /// Closed board outline polygon (`Edge.Cuts`) in metres.
     #[serde(default)]
     pub outline: Vec<[f64; 2]>,
+    /// Closed rings inside [`Self::outline`] where there is no board (metres).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cutouts: Vec<Vec<[f64; 2]>>,
     pub layers: Vec<CopperLayer>,
     #[serde(default)]
     pub drills: Vec<DrillHole>,
@@ -218,13 +221,14 @@ pub struct PcbBoard {
     pub import_problems: Vec<ImportProblem>,
 }
 
-/// Rejects thicknesses and dielectric constants that no layer can have.
+/// Rejects thicknesses, dielectric constants and loss tangents that no layer can have.
 pub(crate) fn check_stackup(stackup: &PcbStackup) -> Result<(), PcbImportError> {
     for row in &stackup.layers {
         let has_thickness = row.thickness_m.is_finite() && row.thickness_m >= 0.0;
-        if !has_thickness || row.epsilon_r().is_some_and(|er| !(er.is_finite() && er > 0.0)) {
+        let has_loss = row.loss_tangent().is_none_or(|tan| tan.is_finite() && tan >= 0.0);
+        if !has_thickness || !has_loss || row.epsilon_r().is_some_and(|er| !(er.is_finite() && er > 0.0)) {
             return Err(PcbImportError::InvalidBoard(format!(
-                "stackup layer '{}' has an invalid thickness or dielectric constant",
+                "stackup layer '{}' has an invalid thickness, dielectric constant or loss tangent",
                 row.name
             )));
         }
@@ -292,6 +296,9 @@ impl PcbBoard {
                     cl.name, cl.stackup_row, row.name
                 )));
             }
+        }
+        if let Some(idx) = self.cutouts.iter().position(|ring| ring.len() < 3) {
+            return Err(PcbImportError::InvalidBoard(format!("cut-out #{idx} has fewer than 3 corners")));
         }
         for (idx, drill) in self.drills.iter().enumerate() {
             if !drill.drill_diameter_m.is_finite() || drill.drill_diameter_m <= 0.0 {
@@ -521,6 +528,7 @@ impl PcbBoard {
                 [24.0 * mm, 8.0 * mm],
                 [-4.0 * mm, 8.0 * mm],
             ],
+            cutouts: Vec::new(),
             layers: vec![f_cu, in1_cu, in2_cu, b_cu],
             drills,
             ports: vec![
@@ -666,6 +674,7 @@ impl PcbBoard {
                 [24.0 * mm, 6.0 * mm],
                 [-4.0 * mm, 6.0 * mm],
             ],
+            cutouts: Vec::new(),
             layers: vec![f_cu, in1_cu, in2_cu, b_cu],
             drills,
             ports: vec![

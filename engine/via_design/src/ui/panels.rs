@@ -303,6 +303,7 @@ fn trace_fields_ui(ui: &mut egui::Ui, config: &mut ViaConfig, fields: &mut Field
         let StackupLayerKind::Dielectric {
             epsilon_r,
             material,
+            loss_tangent,
             ..
         } = &mut config.stackup.layers[layer_idx].kind
         else {
@@ -312,7 +313,12 @@ fn trace_fields_ui(ui: &mut egui::Ui, config: &mut ViaConfig, fields: &mut Field
         let can_search = fields.can_search;
         let (_, search) = fields.watch(ui, param, |ui| {
             let symbol = format!("ER{layer_idx}");
-            param_dielectric_er_row(ui, &symbol, epsilon_r, material, active, can_search)
+            let changed = param_dielectric_er_row(ui, &symbol, epsilon_r, material, active, can_search);
+            if changed.0 {
+                // It was that of the material before
+                *loss_tangent = None;
+            }
+            changed
         });
         if search {
             fields.picked = Some(param);

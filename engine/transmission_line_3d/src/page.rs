@@ -978,6 +978,7 @@ impl TransmissionLine3dDriver {
                                 if let StackupLayerKind::Dielectric {
                                     epsilon_r,
                                     material,
+                                    loss_tangent,
                                     ..
                                 } = &mut self.draft_config.stackup.layers
                                     [*layer_idx]
@@ -985,6 +986,7 @@ impl TransmissionLine3dDriver {
                                 {
                                     *epsilon_r = er;
                                     *material = mat_name;
+                                    *loss_tangent = None;
                                 }
                                 solver_dirty = true;
                             }

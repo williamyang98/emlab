@@ -660,11 +660,15 @@ pub fn stackup_diagram_ui(
                 StackupLayerKind::Dielectric {
                     material,
                     epsilon_r,
+                    loss_tangent,
                     kind,
                 } => {
                     ui.label(format!("{} ({})", material, kind.label()));
                     ui.label(format!("Thickness: {}", unit.format(layer.thickness_m)));
                     ui.label(format!("εr = {epsilon_r:.3}"));
+                    if let Some(tan) = loss_tangent {
+                        ui.label(format!("tan δ = {tan}"));
+                    }
                 }
             }
         });
@@ -873,6 +877,7 @@ pub fn paint_stackup_diagram(
                 epsilon_r,
                 kind,
                 material,
+                ..
             } => {
                 let stripe = diel_stripe;
                 if *kind == DielectricKind::Dielectric {

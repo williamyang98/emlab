@@ -48,10 +48,13 @@ fn changed_layer(
             ("epsilon_r", StackupLayerKind::Dielectric { epsilon_r, .. }) => {
                 *epsilon_r = value.extract()?;
             }
+            ("loss_tangent", StackupLayerKind::Dielectric { loss_tangent, .. }) => {
+                *loss_tangent = value.extract()?;
+            }
             ("conductivity_s_m", _) => {
                 return Err(value_err(format!("dielectric layer '{name}' has no {field}")));
             }
-            ("material" | "epsilon_r", _) => {
+            ("material" | "epsilon_r" | "loss_tangent", _) => {
                 return Err(value_err(format!("copper layer '{name}' has no {field}")));
             }
             _ => return Ok(false),
@@ -85,15 +88,16 @@ impl PyStackupLayer {
     }
 
     /// A dielectric of `material` (by default, `name`). A solder mask can only be the top or
-    /// bottom layer, and is draped over the copper next to it.
+    /// bottom layer, and is draped over the copper next to it. No solver uses the `loss_tangent` yet.
     #[staticmethod]
-    #[pyo3(signature = (name, thickness_m, epsilon_r, material = None, solder_mask = false))]
+    #[pyo3(signature = (name, thickness_m, epsilon_r, material = None, solder_mask = false, loss_tangent = None))]
     fn dielectric(
         name: &str,
         thickness_m: f64,
         epsilon_r: f32,
         material: Option<&str>,
         solder_mask: bool,
+        loss_tangent: Option<f32>,
     ) -> Self {
         let kind = if solder_mask {
             DielectricKind::SolderMask
@@ -102,7 +106,8 @@ impl PyStackupLayer {
         };
         let material = material.unwrap_or(name);
         Self {
-            inner: StackupLayer::dielectric(name, material, thickness_m, epsilon_r, kind),
+            inner: StackupLayer::dielectric(name, material, thickness_m, epsilon_r, kind)
+                .with_loss_tangent(loss_tangent),
         }
     }
 
@@ -148,6 +153,12 @@ impl PyStackupLayer {
         self.inner.epsilon_r().map(short_f64)
     }
 
+    /// `None` for copper, and if it isn't known.
+    #[getter]
+    fn loss_tangent(&self) -> Option<f64> {
+        self.inner.loss_tangent().map(short_f64)
+    }
+
     /// `None` for copper.
     #[getter]
     fn material(&self) -> Option<&str> {
@@ -169,11 +180,14 @@ impl PyStackupLayer {
             ("name", format!("{:?}", l.name)),
             ("thickness_m", float_repr(l.thickness_m)),
         ];
-        if let StackupLayerKind::Dielectric { material, epsilon_r, kind } = &l.kind {
+        if let StackupLayerKind::Dielectric { material, epsilon_r, loss_tangent, kind } = &l.kind {
             fields.push(("epsilon_r", format!("{epsilon_r:?}")));
             fields.push(("material", format!("{material:?}")));
             if *kind == DielectricKind::SolderMask {
                 fields.push(("solder_mask", "True".to_owned()));
+            }
+            if let Some(tan) = loss_tangent {
+                fields.push(("loss_tangent", format!("{tan:?}")));
             }
         }
         let constructor = if l.is_copper() { self.kind() } else { "dielectric" };

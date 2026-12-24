@@ -275,6 +275,7 @@ fn microstrip_edited_into_stripline_matches_stripline_preset_scene() {
         edited.stackup.layers[idx].kind = StackupLayerKind::Dielectric {
             material: "FR-4".to_owned(),
             epsilon_r: 4.4,
+            loss_tangent: None,
             kind: DielectricKind::Dielectric,
         };
     }

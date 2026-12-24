@@ -1,6 +1,6 @@
 //! Pads, holes and outlines as board tools write them, on small boards made here.
 
-use ec_fdtd_3d::ShapeRole;
+use ec_fdtd_3d::{ShapeRole, scene::{MaterialId, sheet_point_to_3d}};
 use gpu_common::primitives::Axis3D;
 use pcb_import::{BadFiles, BoardCrop3d, CopperShape, MissingPart, PcbBoard, build_fdtd_scene, load_gerber_bundle};
 
@@ -65,7 +65,8 @@ fn the_outline_is_the_largest_ring() {
     for outline in [format!("{cutout}\n{SQUARE}"), format!("{SQUARE}\n{cutout}")] {
         let board = board(PLAIN, &outline, "T1C0.3");
         assert_eq!((size_mm(&board), board.outline.len()), ([9.0, 9.0], 4));
-        assert!(board.import_warnings[0].contains("are left out: 1"), "{:?}", board.import_warnings);
+        assert_eq!(board.cutouts.iter().map(Vec::len).collect::<Vec<_>>(), [3]);
+        assert!(board.import_warnings.is_empty(), "{:?}", board.import_warnings);
     }
     // Lines in any order and direction, the first in the middle of the ring
     let mixed = "X9000000Y0D02*\nX9000000Y9000000D01*\nX0Y0D02*\nX0Y9000000D01*\n\
@@ -77,6 +78,54 @@ fn the_outline_is_the_largest_ring() {
     let with_gap = board(PLAIN, &format!("{cutout}\n{open}"), "T1C0.3");
     assert_eq!(size_mm(&with_gap), [9.0, 9.0]);
     assert!(with_gap.import_warnings[0].contains("has a gap"), "{:?}", with_gap.import_warnings);
+}
+
+/// A closed square of this size in mm.
+fn square(x: u32, y: u32, size: u32) -> String {
+    let [x0, y0, x1, y1] = [x, y, x + size, y + size].map(|v| v * 1_000_000);
+    format!("X{x0}Y{y0}D02*\nX{x1}Y{y0}D01*\nX{x1}Y{y1}D01*\nX{x0}Y{y1}D01*\nX{x0}Y{y0}D01*\n")
+}
+
+#[test]
+fn only_closed_rings_inside_the_board_are_cut_out() {
+    let line = "X7000000Y1000000D02*\nX8000000Y1000000D01*\nX8000000Y2000000D01*\n";
+    // Two cut-outs, a piece inside one of them, another board, and an open line
+    let outline = [square(2, 2, 1), square(1, 1, 4), square(6, 6, 2), square(20, 0, 5), line.into(), SQUARE.into()].concat();
+    let board = board(PLAIN, &outline, "T1C0.3");
+    let corners = |ring: &Vec<[f64; 2]>| ring.iter().map(|p| p.map(|v| (v * 1e3).round())).fold([9.0_f64; 2], |a, p| [a[0].min(p[0]), a[1].min(p[1])]);
+    assert_eq!(board.cutouts.iter().map(corners).collect::<Vec<_>>(), [[1.0, 1.0], [6.0, 6.0]]);
+    assert_eq!(size_mm(&board), [9.0, 9.0]);
+    assert!(board.import_warnings[0].ends_with("are left out: 3"), "{:?}", board.import_warnings);
+    assert_eq!(PcbBoard::from_json(&board.to_json().unwrap()).unwrap().cutouts, board.cutouts);
+}
+
+#[test]
+fn a_cutout_is_air_in_the_simulation() {
+    // Copper all over the board, also where the cut-out is
+    let copper = format!("G36*\n{SQUARE}\nG37*");
+    let board = board(&copper, &format!("{SQUARE}\n{}", square(3, 3, 2)), "T1C0.3\n%\nT1\nX3.0Y4.0");
+    let whole = PcbBoard { cutouts: Vec::new(), ..board.clone() };
+    for copper_as_sheets in [true, false] {
+        // The second crop ends inside the cut-out
+        for x_range_m in [(0.0, 9e-3), (2e-3, 4.5e-3)] {
+            let crop = BoardCrop3d { copper_as_sheets, x_range_m, ..BoardCrop3d::full_board(&board).unwrap() };
+            let [cut, whole] = [&board, &whole].map(|b| build_fdtd_scene(b, &crop).unwrap());
+            let height = cut.size_m[2];
+            for (x, is_hole) in [(2.5e-3, false), (3.05e-3, true), (4.4e-3, true)] {
+                let x = x - x_range_m.0;
+                for step in 0..=20 {
+                    let z = height * (f64::from(step) * 0.999 + 0.01) / 20.0;
+                    let at = |scene: &pcb_import::BoardFdtdScene| scene.scene.eval_volume(sheet_point_to_3d(Axis3D::Z, z, x, 4e-3)).0;
+                    assert_ne!(at(&whole), MaterialId::AIR, "x={x} z={z}");
+                    assert_eq!(at(&cut) == MaterialId::AIR, is_hole, "x={x} z={z}");
+                }
+                for z in [0.0, height].into_iter().filter(|_| copper_as_sheets) {
+                    let has_sheet = |scene: &pcb_import::BoardFdtdScene| scene.scene.eval_sheet(Axis3D::Z, z, x, 4e-3, 1e-9).0.is_some();
+                    assert_eq!((has_sheet(&whole), has_sheet(&cut)), (true, !is_hole), "x={x} z={z}");
+                }
+            }
+        }
+    }
 }
 
 #[test]

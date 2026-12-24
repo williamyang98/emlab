@@ -89,6 +89,28 @@ pub(super) fn layer_color(theme: pcb_stackup::PcbTheme, idx: usize) -> Color32 {
     pcb_stackup::ui::rgb_to_color32(theme.palette().copper_layer_rgb(idx))
 }
 
+/// Fills a polygon of any shape. egui's own fill is only for convex ones.
+pub(super) fn fill_polygon(
+    painter: &egui::Painter,
+    polygon: &CachedPolygon,
+    color: Color32,
+    to_screen: &impl Fn([f64; 2]) -> Pos2,
+) {
+    if polygon.tris.is_empty() {
+        return;
+    }
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.reserve(polygon.verts.len());
+    for &v in &polygon.verts {
+        mesh.colored_vertex(to_screen(v), color);
+    }
+    mesh.indices.reserve(polygon.tris.len() * 3);
+    for &[a, b, c] in &polygon.tris {
+        mesh.add_triangle(a as u32, b as u32, c as u32);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_copper_shape(
     painter: &egui::Painter,
@@ -154,26 +176,17 @@ pub(super) fn draw_copper_shape(
                 painter.add(egui::Shape::convex_polygon(corners, color, Stroke::NONE));
             }
         }
-        CopperShape::Polygon { outer, .. } => {
+        CopperShape::Polygon { outer, holes } => {
             let should_fill = fill_pours || role != FeatureRole::Pour;
             if should_fill
                 && let Some(poly) = cached_poly
-                && !poly.tris.is_empty()
             {
-                let mut mesh = egui::Mesh::default();
-                mesh.vertices.reserve(poly.verts.len());
-                for &v in &poly.verts {
-                    mesh.colored_vertex(to_screen(v), color);
-                }
-                mesh.indices.reserve(poly.tris.len() * 3);
-                for &[a, b, c] in &poly.tris {
-                    mesh.add_triangle(a as u32, b as u32, c as u32);
-                }
-                painter.add(egui::Shape::mesh(mesh));
+                fill_polygon(painter, poly, color, to_screen);
             }
-            if role == FeatureRole::Pour && !fill_pours && outer.len() >= 3 {
-                let mut pts: Vec<Pos2> = Vec::with_capacity(outer.len());
-                for &p in outer {
+            let rings = std::iter::once(outer).chain(holes).filter(|_| role == FeatureRole::Pour && !fill_pours);
+            for ring in rings {
+                let mut pts: Vec<Pos2> = Vec::with_capacity(ring.len());
+                for &p in ring {
                     let sp = to_screen(p);
                     if pts.last().is_none_or(|last| {
                         hypot2((sp.x - last.x) as f64, (sp.y - last.y) as f64) >= 0.75

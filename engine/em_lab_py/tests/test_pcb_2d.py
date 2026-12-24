@@ -59,6 +59,10 @@ def test_stackup_is_immutable_and_checked() -> None:
     assert bare.with_copper_thickness(0.0).layers[0].thickness_m == 0.0
 
     mask = StackupLayer.dielectric("Mask", 25e-6, 3.5, solder_mask=True)
+    lossy = mask.replace(loss_tangent=0.025)
+    assert (mask.loss_tangent, lossy.loss_tangent) == (None, 0.025)
+    assert lossy == StackupLayer.dielectric("Mask", 25e-6, 3.5, solder_mask=True, loss_tangent=0.025)
+    assert "loss_tangent=0.025" in repr(lossy)
     covered = PcbStackup([mask, *bare.layers])
     assert covered.layers[0].kind == "solder_mask" and covered.layers[0].material == "Mask"
     coverlay = covered.coverlay_above(1)

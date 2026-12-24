@@ -10,7 +10,7 @@ use crate::{
     CopperShape, FeatureRole, Highlight, PcbBoard, Polarity,
     geometry::{hypot2, sample_arc_points},
     highlight::{FADED, FADED_POUR},
-    triangulate::triangulate_ring,
+    triangulate::{polygon_signed_area, triangulate_polygon},
 };
 
 /// One GPU vertex for the 3D board preview.
@@ -50,6 +50,14 @@ const FADED_DIELECTRIC: f32 = 0.3;
 pub struct CachedPolygon {
     pub verts: Vec<[f64; 2]>,
     pub tris: Vec<[usize; 3]>,
+}
+
+impl CachedPolygon {
+    /// Triangulates a closed ring, which may have notches, with holes inside it.
+    pub fn of_polygon(outer: &[[f64; 2]], holes: &[Vec<[f64; 2]>]) -> Self {
+        let (verts, tris) = triangulate_polygon(outer, holes);
+        Self { verts, tris }
+    }
 }
 
 /// A see-through region with vertical sides, such as that of a via.
@@ -242,7 +250,7 @@ pub fn build_board_mesh_3d(
             [bmin[0], bmax[1]],
         ]
     };
-    let (out_verts, out_tris) = triangulate_ring(&outline_ring);
+    let board_shape = CachedPolygon::of_polygon(&outline_ring, &board.cutouts);
 
     let mut diel_idx = 0usize;
     b.priority = PcbRole::Dielectric.depth_priority(0.0);
@@ -268,7 +276,7 @@ pub fn build_board_mesh_3d(
                 if *kind == DielectricKind::Dielectric {
                     diel_idx += 1;
                 }
-                b.push_extruded_prism(&out_verts, &out_tris, cx, cy, z0, z1, col);
+                b.push_extruded_prism(&board_shape, &outline_ring, &board.cutouts, [cx, cy], [z0, z1], col);
             }
         }
     }
@@ -287,9 +295,8 @@ pub fn build_board_mesh_3d(
 
     // Last, so that the board doesn't cover them
     for volume in opts.volumes {
-        let (verts, tris) = triangulate_ring(&volume.outline);
-        let [z0, z1] = volume.z_m.map(map_z);
-        b.push_extruded_prism(&verts, &tris, cx, cy, z0, z1, volume.color);
+        let shape = CachedPolygon::of_polygon(&volume.outline, &[]);
+        b.push_extruded_prism(&shape, &volume.outline, &[], [cx, cy], volume.z_m.map(map_z), volume.color);
     }
 
     let rx = 0.5 * (bmax[0] - bmin[0]);
@@ -593,29 +600,34 @@ impl MeshBuilder {
         }
     }
 
-    /// Full extruded prism (top + bottom + outer perimeter side walls) for dielectric slabs.
-    #[allow(clippy::too_many_arguments)]
+    /// Full extruded prism (top + bottom + side walls, also round `holes`) for dielectric slabs. `shape` is
+    /// the triangulated polygon.
     fn push_extruded_prism(
         &mut self,
-        verts: &[[f64; 2]],
-        tris: &[[usize; 3]],
-        cx: f64,
-        cy: f64,
-        z0: f32,
-        z1: f32,
+        shape: &CachedPolygon,
+        outer: &[[f64; 2]],
+        holes: &[Vec<[f64; 2]>],
+        [cx, cy]: [f64; 2],
+        [z0, z1]: [f32; 2],
         col: [f32; 4],
     ) {
-        self.push_triangulated_slab(verts, tris, cx, cy, z0, z1, col);
-        let n = verts.len();
+        self.push_triangulated_slab(&shape.verts, &shape.tris, cx, cy, z0, z1, col);
+        self.push_walls(outer, true, [cx, cy], [z0, z1], col);
+        for hole in holes {
+            self.push_walls(hole, false, [cx, cy], [z0, z1], col);
+        }
+    }
+
+    /// Side walls along a ring that face away from it, or with `faces_out` off, into it.
+    fn push_walls(&mut self, ring: &[[f64; 2]], faces_out: bool, [cx, cy]: [f64; 2], [z0, z1]: [f32; 2], col: [f32; 4]) {
+        let n = ring.len();
         if n < 3 {
             return;
         }
+        let is_forward = (polygon_signed_area(ring) > 0.0) == faces_out;
         for i in 0..n {
-            let a = [(verts[i][0] - cx) as f32, (verts[i][1] - cy) as f32];
-            let b = [
-                (verts[(i + 1) % n][0] - cx) as f32,
-                (verts[(i + 1) % n][1] - cy) as f32,
-            ];
+            let ends = if is_forward { [i, (i + 1) % n] } else { [(i + 1) % n, i] };
+            let [a, b] = ends.map(|k| [(ring[k][0] - cx) as f32, (ring[k][1] - cy) as f32]);
             let ex = b[0] - a[0];
             let ey = b[1] - a[1];
             let len = ex.hypot(ey);
@@ -638,6 +650,65 @@ impl MeshBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_notch_in_an_outline_is_not_filled() {
+        // Both windings, as an outline can have either
+        let mut ring = vec![[0.0, 0.0], [9.0, 0.0], [9.0, 6.0], [6.0, 6.0], [6.0, 2.0], [3.0, 2.0], [3.0, 6.0], [0.0, 6.0]];
+        for _ in 0..2 {
+            let polygon = CachedPolygon::of_polygon(&ring, &[]);
+            let is_filled = |p: [f64; 2]| {
+                polygon.tris.iter().any(|tri| {
+                    let [a, b, c] = tri.map(|i| polygon.verts[i]);
+                    let side = |a: [f64; 2], b: [f64; 2]| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+                    let sides = [side(a, b), side(b, c), side(c, a)];
+                    sides.iter().all(|s| *s >= 0.0) || sides.iter().all(|s| *s <= 0.0)
+                })
+            };
+            assert!(!is_filled([4.5, 4.0]));
+            assert!([[1.5, 5.0], [7.5, 5.0], [4.5, 1.0]].into_iter().all(is_filled));
+            ring.reverse();
+        }
+    }
+
+    #[test]
+    fn cutouts_go_through_the_board() {
+        let mut board = PcbBoard::demo_4layer_single_ended();
+        let cutout = vec![[1e-3, 3e-3], [3e-3, 3e-3], [3e-3, 5e-3], [1e-3, 5e-3]];
+        let mesh = |board: &PcbBoard| {
+            let opts = Mesh3dOptions {
+                layer_visible: &[false; 4],
+                show_pth_drills: false,
+                show_npth_drills: false,
+                fill_pours: true,
+                highlight: &Highlight::default(),
+                z_scale: 1.0,
+                dielectric_alpha: 1.0,
+                theme: PcbTheme::default(),
+                volumes: &[],
+            };
+            build_board_mesh_3d(board, &[], &opts)
+        };
+        // Area of the triangles that face up, over all dielectrics, and of the walls of 2 mm
+        let areas = |mesh: &BoardMesh3d| {
+            let (mut up, mut walls) = (0.0, 0.0);
+            for tri in mesh.indices.as_chunks::<3>().0 {
+                let [a, b, c] = [0, 1, 2].map(|k| &mesh.vertices[tri[k] as usize]);
+                let [u, v] = [b, c].map(|p| [0, 1, 2].map(|k| f64::from(p.pos[k] - a.pos[k])));
+                let cross = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+                let area = 0.5 * cross.iter().map(|x| x * x).sum::<f64>().sqrt();
+                if a.normal[2] > 0.5 { up += area } else if a.normal[2].abs() < 0.5 { walls += area }
+            }
+            (up, walls)
+        };
+        let whole = areas(&mesh(&board));
+        board.cutouts.push(cutout);
+        let cut = areas(&mesh(&board));
+        let dielectrics = board.stackup.layers.iter().filter(|l| l.is_dielectric());
+        let (n, height) = dielectrics.fold((0.0, 0.0), |(n, h), l| (n + 1.0, h + l.thickness_m));
+        assert!((whole.0 - cut.0 - n * 4e-6).abs() < 1e-9, "{whole:?} {cut:?}");
+        assert!((cut.1 - whole.1 - height * 8e-3).abs() < 1e-9, "{whole:?} {cut:?}");
+    }
 
     /// Only what is highlighted hides what is behind it.
     #[test]

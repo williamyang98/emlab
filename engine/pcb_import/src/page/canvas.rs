@@ -5,7 +5,7 @@ use visualiser_ui::ui;
 
 use super::{
     PcbImportPage, ViewMode,
-    draw::{BoardColors, draw_copper_shape, draw_label_pill, draw_scale_bar, layer_color},
+    draw::{BoardColors, draw_copper_shape, draw_label_pill, draw_scale_bar, fill_polygon, layer_color},
     overlay::BoardView,
 };
 use crate::{
@@ -327,11 +327,8 @@ impl PcbImportPage {
         // 1. Board outline (`Edge.Cuts`) + dimension labels
         if self.show_outline && self.board.outline.len() >= 3 {
             let pts: Vec<Pos2> = self.board.outline.iter().map(|&p| to_screen(p)).collect();
-            painter.add(egui::Shape::convex_polygon(pts.clone(), colors.substrate, Stroke::NONE));
-            painter.add(egui::Shape::closed_line(
-                pts,
-                Stroke::new(1.5, colors.edge),
-            ));
+            fill_polygon(&painter, &self.outline_poly, colors.substrate, &to_screen);
+            painter.add(egui::Shape::closed_line(pts, Stroke::new(1.5, colors.edge)));
             // The size of the crop goes in the same place
             let has_crop_label = self.crop_mode && !show_solver_overlay;
             if !has_crop_label && let Some((bmin, bmax)) = self.board.bounds_m() {
@@ -468,7 +465,16 @@ impl PcbImportPage {
             }
         }
 
-        // 4. Optional solver overlay (only on Impedance tab)
+        // 4. Cut-outs, over the copper and vias that they take away
+        if self.show_outline {
+            for (ring, polygon) in self.board.cutouts.iter().zip(&self.cutout_polys) {
+                fill_polygon(&painter, polygon, colors.canvas, &to_screen);
+                let ring = ring.iter().map(|&p| to_screen(p)).collect();
+                painter.add(egui::Shape::closed_line(ring, Stroke::new(1.5, colors.edge)));
+            }
+        }
+
+        // 5. Optional solver overlay (only on Impedance tab)
         let view = BoardView {
             project: &|[x, y, _]| Some(to_screen([x, y])),
             pixels_per_m: self.view_scale,
@@ -484,10 +490,10 @@ impl PcbImportPage {
             }
         }
 
-        // 5. Auto-scaling metric scale bar in bottom-left corner
+        // 6. Auto-scaling metric scale bar in bottom-left corner
         draw_scale_bar(&painter, rect, self.view_scale, colors.text);
 
-        // 5b. 2D Ruler measurement overlay
+        // 6b. 2D Ruler measurement overlay
         if self.measure_mode
             && let Some(p0) = self.measure_start
             && let Some(p1) = self.measure_end.or(self.cursor_board_m)
@@ -568,7 +574,7 @@ impl PcbImportPage {
             );
         }
 
-        // 6. Click interaction
+        // 7. Click interaction
         let mut clicked = None;
         if resp.clicked() {
             if self.measure_mode && !show_solver_overlay {

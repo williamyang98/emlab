@@ -32,9 +32,10 @@ class StackupLayer:
         epsilon_r: float,
         material: str | None = None,
         solder_mask: bool = False,
+        loss_tangent: float | None = None,
     ) -> StackupLayer:
         """A dielectric of `material` (by default, `name`). A solder mask can only be the top or
-        bottom layer, and is draped over the copper next to it."""
+        bottom layer, and is draped over the copper next to it. No solver uses the `loss_tangent` yet."""
     @property
     def kind(self) -> Literal["signal", "poured_signal", "plane", "dielectric", "solder_mask"]:
         """`'signal'`, `'poured_signal'`, `'plane'`, `'dielectric'` or `'solder_mask'`."""
@@ -51,6 +52,9 @@ class StackupLayer:
     def epsilon_r(self) -> float | None:
         """`None` for copper."""
     @property
+    def loss_tangent(self) -> float | None:
+        """`None` for copper, and if it isn't known."""
+    @property
     def material(self) -> str | None:
         """`None` for copper."""
     def replace(
@@ -61,9 +65,10 @@ class StackupLayer:
         conductivity_s_m: float = ...,
         material: str = ...,
         epsilon_r: float = ...,
+        loss_tangent: float | None = ...,
     ) -> StackupLayer:
-        """A copy with the given fields changed. The kind of layer stays, so `conductivity_s_m` is
-        only for copper, and `material` and `epsilon_r` only for a dielectric."""
+        """A copy with the given fields changed. The kind of layer stays, so `conductivity_s_m` is only for
+        copper, and `material`, `epsilon_r` and `loss_tangent` only for a dielectric."""
     def __eq__(self, other: object, /) -> bool: ...
 
 

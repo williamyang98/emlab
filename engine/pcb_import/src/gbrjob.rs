@@ -19,7 +19,7 @@ use crate::{
     excellon::{DrillHit, ParsedDrillFile, parse_excellon},
     geometry::CopperFeature,
     kicad::load_kicad_pcb,
-    gerber::{GerberFileFunction, find_file_function, parse_file_function, parse_gerber},
+    gerber::{GerberFileFunction, Outline, find_file_function, parse_file_function, parse_gerber},
 };
 
 /// Minimal subset of the Ucamco Gerber Job File (`.gbrjob`) JSON schema needed for stackup and
@@ -90,6 +90,8 @@ struct GbrJobMaterialLayer {
         deserialize_with = "deserialize_opt_f64"
     )]
     dielectric_constant: Option<f64>,
+    #[serde(rename = "LossTangent", default, deserialize_with = "deserialize_opt_f64")]
+    loss_tangent: Option<f64>,
 }
 
 /// Parsed contents of a Ucamco `.gbrjob` file.
@@ -153,7 +155,7 @@ pub fn parse_gbrjob(json: &str) -> Result<ParsedGbrJob, PcbImportError> {
                     t_m,
                     er,
                     DielectricKind::Dielectric,
-                ));
+                ).with_loss_tangent(m.loss_tangent.map(|tan| tan as f32)));
             }
             "soldermask" | "solder mask" => {
                 if let Some(t_mm) = m.thickness_mm
@@ -166,7 +168,7 @@ pub fn parse_gbrjob(json: &str) -> Result<ParsedGbrJob, PcbImportError> {
                         t_mm * 1e-3,
                         er,
                         DielectricKind::SolderMask,
-                    ));
+                    ).with_loss_tangent(m.loss_tangent.map(|tan| tan as f32)));
                 }
             }
             _ => {}
@@ -304,7 +306,7 @@ fn load_sources(
 
     // 2. Parse all Gerber & Excellon files.
     let mut parsed_copper: Vec<ParsedCopper> = Vec::new();
-    let mut outline: Vec<[f64; 2]> = Vec::new();
+    let mut outline = Outline::default();
     let mut drill_files: Vec<(String, ParsedDrillFile)> = Vec::new();
     let mut skipped = 0;
 
@@ -434,13 +436,12 @@ fn load_sources(
                 });
             }
             Some(GerberFileFunction::Profile) => {
-                let warnings;
-                (outline, warnings) = parsed.outline();
-                import_warnings.extend(warnings.iter().map(|w| format!("{fname}: {w}")));
+                outline = parsed.outline();
+                import_warnings.extend(outline.warnings.iter().map(|w| format!("{fname}: {w}")));
                 source_files.push(SourceFileInfo {
                     filename: fname.to_owned(),
                     role: "Board Outline (Profile)".into(),
-                    item_count: outline.len(),
+                    item_count: outline.ring.len(),
                 });
             }
             Some(other) => {
@@ -578,7 +579,8 @@ fn load_sources(
     let mut board = PcbBoard {
         name: board_name,
         stackup,
-        outline,
+        outline: outline.ring,
+        cutouts: outline.cutouts,
         layers,
         drills,
         ports: Vec::new(),

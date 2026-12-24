@@ -47,7 +47,7 @@ pub use excellon::{DrillHit, ParsedDrillFile, parse_excellon};
 pub use fdtd3d::{BoardCrop3d, BoardFdtdPort, BoardFdtdScene, build_fdtd_scene};
 pub use gbrjob::{BadFiles, ParsedGbrJob, PickedFile, load_board_dir, load_board_files, load_gerber_bundle, load_gerber_dir, parse_gbrjob};
 pub use geometry::{CopperFeature, CopperShape, CutInterval, FeatureRole, Polarity};
-pub use gerber::{GerberFileFunction, ParsedGerber, parse_gerber};
+pub use gerber::{GerberFileFunction, Outline, ParsedGerber, parse_gerber};
 pub use highlight::Highlight;
 pub use kicad::load_kicad_pcb;
 pub use jobs::{PlanTrace, register_jobs};

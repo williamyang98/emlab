@@ -36,7 +36,6 @@ use visualiser_ui::{
 use crate::{
     CopperShape, CrossSectionConfig, FeatureRole, Highlight, PcbBoard, Polarity,
     preview3d::{self, BoardPreview3d, CachedPolygon},
-    triangulate::triangulate_ring,
 };
 use canvas::HoveredItem;
 use field_view::CutFields;
@@ -92,6 +91,9 @@ pub struct PcbImportPage {
     board: PcbBoard,
     /// Per-layer, per-feature cached polygon triangulation (`Some` for `CopperShape::Polygon`).
     poly_cache: Vec<Vec<Option<CachedPolygon>>>,
+    /// The board's outline, to fill it.
+    outline_poly: CachedPolygon,
+    cutout_polys: Vec<CachedPolygon>,
     /// Per-net counts computed once on board load.
     net_stats: BTreeMap<String, NetStats>,
 
@@ -215,6 +217,8 @@ impl PcbImportPage {
         let mut page = Self {
             layer_visible: Vec::new(),
             poly_cache: Vec::new(),
+            outline_poly: CachedPolygon::default(),
+            cutout_polys: Vec::new(),
             net_stats: BTreeMap::new(),
             board: initial.clone(),
             sub_tab: PageSubTab::Inspector,
@@ -299,6 +303,8 @@ impl PcbImportPage {
     fn set_board(&mut self, board: PcbBoard, source_label: &str) {
         self.layer_visible = vec![true; board.layers.len()];
         self.poly_cache = build_poly_cache(&board);
+        self.outline_poly = CachedPolygon::of_polygon(&board.outline, &[]);
+        self.cutout_polys = board.cutouts.iter().map(|ring| CachedPolygon::of_polygon(ring, &[])).collect();
         self.net_stats = build_net_stats(&board);
         let n_problems = board.import_problems.len();
         self.status_msg = Some((
@@ -394,10 +400,7 @@ fn build_poly_cache(board: &PcbBoard) -> Vec<Vec<Option<CachedPolygon>>> {
                 .features
                 .iter()
                 .map(|f| match &f.shape {
-                    CopperShape::Polygon { outer, .. } => {
-                        let (verts, tris) = triangulate_ring(outer);
-                        Some(CachedPolygon { verts, tris })
-                    }
+                    CopperShape::Polygon { outer, holes } => Some(CachedPolygon::of_polygon(outer, holes)),
                     _ => None,
                 })
                 .collect()

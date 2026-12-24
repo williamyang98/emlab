@@ -5,9 +5,6 @@ calculates the impedance along a trace. How that works is in [Trace Impedance](.
 
 ## Reading the files
 
-- **Cut-outs in the board.** Only the largest ring of the outline is used, and a warning counts the others. Where:
-  `outline_of` in `gerber.rs`, and `PcbBoard::outline`. Done when a cut-out is a hole in the board in 2D, 3D
-  and the 3D simulation.
 - **Copper that is repeated or turned by a command.** `%SR`, `%AB`, `%LM`, `%LR` and `%LS` only give a warning. KiCad
   doesn't write them. Where: `unsupported_command` in `gerber.rs`. Done when a panel with `%SR` has all its copies.
 - **Pads without a net in Gerber files.** KiCad gives them all the net `N/C`, so they count as one net, and the page
@@ -16,8 +13,14 @@ calculates the impedance along a trace. How that works is in [Trace Impedance](.
 - **Text on the copper of a KiCad board.** It is left out with a warning, as its shape needs KiCad's font. Where:
   `Import::graphic` in `kicad.rs`. Done when the text is there as in the Gerber files, or it is decided that a warning
   is enough.
-- **Loss of the dielectrics.** A KiCad board and a job file can give the loss tangent, but a stackup has no place for it.
-  Where: `StackupLayerKind::Dielectric` in `pcb_stackup`. Do this with the first solver that can use it.
+
+## Drawing the board
+
+- **Large pours are filled wrongly.** Some pours with more than about 3,000 corners get triangles over their gaps or
+  outside the board, on 11 of 16 of KiCad's demo boards. Only the 2D and 3D views use them, not the solvers. Where:
+  `triangulate_ring` in `triangulate.rs`. Done when the triangles of every pour have the same area as the pour.
+- **Copper over a cut-out.** The 2D view hides it and the 3D simulation takes it away, but the 3D view shows it. A board
+  that passes KiCad's checks has none. Where: `build_board_mesh_3d` in `preview3d/mesh.rs`.
 
 ## Impedance tab
 
@@ -68,9 +71,13 @@ These need only the stackup and what is imported already.
 
 ## Accuracy of the trace impedance
 
-- **Losses.** Lines are lossless, so long traces show too little |S21| loss. The stackup needs a loss tangent and copper
-  roughness first. Where: `PathElement::abcd` in `cascade.rs`. Done when |S21| of a long line agrees with a measured or
-  published board.
+- **The edge of the board.** The 3D simulation has dielectric up to the edge of the crop, also beyond the board's outline
+  and in its notches. Only cut-outs are air. The cross-sections of a trace have dielectric everywhere, also in a cut-out.
+  Where: step 1 of `build_fdtd_scene` in `fdtd3d.rs`, and `build_cross_section_scene` in `slicer.rs`. Done when a trace
+  beside a slot or the edge has air there in both.
+- **Losses.** Lines are lossless, so long traces show too little |S21| loss. The stackup has the loss tangent of a KiCad
+  board or job file (`StackupLayer::loss_tangent`), but no copper roughness. Where: `PathElement::abcd` in
+  `cascade.rs`. Done when |S21| of a long line agrees with a measured or published board.
 - **Pairs that aren't side by side.** A pair whose nets change layers at different places is refused, and one with an
   uneven number of vias too. Where: `TracePlan::differential`. Done when the stretches that are side by side are
   solved as a pair, and the rest as two single traces.

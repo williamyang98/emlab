@@ -103,9 +103,9 @@ fn load(
     if import.texts > 0 {
         warnings.push(format!("{file_name}: text on copper layers is left out: {}", import.texts));
     }
-    let (outline, outline_warnings) = outline_of(&outline_lines(&board));
-    warnings.extend(outline_warnings.iter().map(|w| format!("{file_name}: {w}")));
-    if outline.is_empty() {
+    let outline = outline_of(&outline_lines(&board));
+    warnings.extend(outline.warnings.iter().map(|w| format!("{file_name}: {w}")));
+    if outline.ring.is_empty() {
         problem("it has no board outline".into(), MissingPart::Outline);
     }
 
@@ -128,7 +128,8 @@ fn load(
     let mut board = PcbBoard {
         name: file_name.rsplit_once('.').map_or(file_name, |(stem, _)| stem).to_owned(),
         stackup,
-        outline,
+        outline: outline.ring,
+        cutouts: outline.cutouts,
         source_files: vec![SourceFileInfo {
             filename: file_name.to_owned(),
             role: format!("KiCad Board{version}"),
@@ -265,12 +266,15 @@ fn stackup_of(board: &Board, names: &[String]) -> Option<PcbStackup> {
     for layer in stackup.children("layer") {
         let name = layer.arg(0)?.text();
         let thickness_m = |items: &[Node]| number(items, "thickness").map(|mm| mm * 1e-3);
+        // KiCad saves one that wasn't set as 0
+        let loss_tangent = |items: &[Node]| number(items, "loss_tangent").filter(|tan| *tan != 0.0).map(|tan| tan as f32);
         if is_copper(&name) {
             layers.push(StackupLayer::signal(name, thickness_m(&layer.items).unwrap_or(35e-6)));
         } else if name.ends_with(".Mask") {
             let thickness_m = thickness_m(&layer.items).unwrap_or(10e-6);
             if thickness_m > 0.0 {
-                layers.push(solder_mask(name, thickness_m, number(&layer.items, "epsilon_r")));
+                let mask = solder_mask(name, thickness_m, number(&layer.items, "epsilon_r"));
+                layers.push(mask.with_loss_tangent(loss_tangent(&layer.items)));
             }
         } else if name.starts_with("dielectric") {
             // One dielectric can be made of several sheets
@@ -281,7 +285,8 @@ fn stackup_of(board: &Board, names: &[String]) -> Option<PcbStackup> {
                 let material = child(sheet, "material").and_then(|m| m.arg(0)).map_or("FR4".into(), Atom::text);
                 let epsilon_r = number(sheet, "epsilon_r").unwrap_or(4.5) as f32;
                 let kind = DielectricKind::Dielectric;
-                layers.push(StackupLayer::dielectric(name, material, thickness_m(sheet)?, epsilon_r, kind));
+                let row = StackupLayer::dielectric(name, material, thickness_m(sheet)?, epsilon_r, kind);
+                layers.push(row.with_loss_tangent(loss_tangent(sheet)));
             }
         }
     }

@@ -333,7 +333,22 @@ pub fn build_fdtd_scene(
         }
     }
 
-    // 4. Optional lumped ports bridging signal copper to reference ground plane.
+    // 4. Cut-outs in the board take away all layers, and half of a hole on their edge.
+    for cutout in &board.cutouts {
+        let vertices = cutout.iter().map(|p| [p[0] - x0, p[1] - y0]).collect();
+        let Some(part) = clip_profile(Profile2d::Polygon { vertices }, [lx, ly]) else { continue };
+        if crop.copper_as_sheets {
+            // A solid leaves a sheet that only touches it, as on the outer layers
+            let mut planes: Vec<f64> = board.layers.iter().map(|l| z_spans[l.stackup_row].0).collect();
+            planes.dedup();
+            for z in planes {
+                scene.remove(Shape::sheet2d_xy(z, part.clone()));
+            }
+        }
+        scene.remove(Shape::extruded_xy((0.0, total_z), part));
+    }
+
+    // 5. Optional lumped ports bridging signal copper to reference ground plane.
     let mut port_ids = Vec::with_capacity(crop.ports.len());
     for port in &crop.ports {
         let sig_row = board
