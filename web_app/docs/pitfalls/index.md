@@ -21,3 +21,4 @@ In source code, enforcement points carry a concise inline annotation such as `//
 | [PIT-011](./PIT-011) | GPU / wgpu | Never tell devices apart with `==`: `wgpu` handles from different instances compare equal |
 | [PIT-012](./PIT-012) | GPU / wgpu | Never give `device.poll` a wait with a timeout while another thread uses the device |
 | [PIT-013](./PIT-013) | UI / Testing | Only attach `wgpu` in `gpu_`-prefixed `egui_kittest` rendering tests, rank all native backends, and share or serialise GPU devices |
+| [PIT-014](./PIT-014) | GPU / wgpu | Create every native `wgpu::Instance` from `gpu_common::instance_descriptor()` |

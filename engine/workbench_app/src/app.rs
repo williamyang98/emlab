@@ -128,8 +128,8 @@ pub fn wgpu_configuration() -> WgpuConfiguration {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        create_new.instance_descriptor.backends =
-            wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
+        let backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
+        create_new.instance_descriptor = gpu_common::instance_descriptor(backends);
     }
     create_new.power_preference =
         wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance);

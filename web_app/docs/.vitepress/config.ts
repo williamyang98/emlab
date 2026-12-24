@@ -132,6 +132,7 @@ export default defineConfig({
           { text: "PIT-011: wgpu Handle Equality", link: "/pitfalls/PIT-011" },
           { text: "PIT-012: Timed Device Polls", link: "/pitfalls/PIT-012" },
           { text: "PIT-013: kittest GPU Setup", link: "/pitfalls/PIT-013" },
+          { text: "PIT-014: DirectX 12 Shader Compiler", link: "/pitfalls/PIT-014" },
         ],
       },
     ],

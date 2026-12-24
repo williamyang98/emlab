@@ -162,3 +162,4 @@ For repeatable solver timings and comparisons across runs, use `bench_scenarios`
 - [PIT-009](../pitfalls/PIT-009) — Vulkan validation layer race in multi-threaded debug tests (`catalog.rs`).
 - [PIT-012](../pitfalls/PIT-012) — Timed `device.poll` panics on slow or software GPUs.
 - [PIT-013](../pitfalls/PIT-013) — `egui_kittest` GPU setup, backend selection, and headless CI.
+- [PIT-014](../pitfalls/PIT-014) — Shader compiler on DirectX 12, and how to test on it.

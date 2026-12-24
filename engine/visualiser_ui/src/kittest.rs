@@ -38,7 +38,7 @@ pub fn gpu_setup() -> egui_wgpu::WgpuSetup {
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     let mut backends = wgpu::Backends::from_env().unwrap_or(setup.instance_descriptor.backends);
     backends.remove(wgpu::Backends::BROWSER_WEBGPU);
-    setup.instance_descriptor.backends = backends;
+    setup.instance_descriptor = gpu_common::instance_descriptor(backends);
     setup.native_adapter_selector = Some(Arc::new(|adapters, _surface| {
         adapters
             .iter()
@@ -58,10 +58,7 @@ fn shared_gpu() -> (wgpu::Instance, wgpu::Adapter, wgpu::Device, wgpu::Queue) {
         .get_or_init(|| {
             let mut backends = wgpu::Backends::from_env().unwrap_or_else(wgpu::Backends::all);
             backends.remove(wgpu::Backends::BROWSER_WEBGPU);
-            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-                backends,
-                ..wgpu::InstanceDescriptor::new_without_display_handle()
-            });
+            let instance = wgpu::Instance::new(gpu_common::instance_descriptor(backends));
             let adapters = pollster::block_on(instance.enumerate_adapters(backends));
             let adapter = adapters
                 .into_iter()

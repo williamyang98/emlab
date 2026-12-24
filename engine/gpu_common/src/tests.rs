@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 use ndarray::Array3;
-use crate::{GpuContext, PollMode};
+use crate::{GpuContext, PollMode, instance_descriptor};
 
 static TEST_ADAPTER: LazyLock<wgpu::Adapter> = LazyLock::new(|| {
     // One backend: starting them all takes seconds, in every test binary. `WGPU_BACKEND` picks
@@ -11,10 +11,7 @@ static TEST_ADAPTER: LazyLock<wgpu::Adapter> = LazyLock::new(|| {
         wgpu::Backends::VULKAN
     };
     let request = |backends| {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
+        let instance = wgpu::Instance::new(instance_descriptor(backends));
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
     };
     request(wgpu::Backends::from_env().unwrap_or(native))

@@ -27,7 +27,7 @@ pub mod profiler;
 pub mod staging;
 pub mod stream;
 
-pub use context::GpuContext;
+pub use context::{GpuContext, instance_descriptor};
 pub use error::{GpuError, MaybeSend, MaybeSync};
 pub use poller::PollMode;
 pub use staging::{StagingPool, StagingPoolStats, UploadArenaPool, UploadPoolStats};

@@ -31,15 +31,23 @@ pub struct GpuContext {
     profiler: Arc<DeviceProfiler>,
 }
 
+/// How to create a [`wgpu::Instance`] here. The `WGPU_*` environment variables can change it, except for the backends.
+///
+/// DirectX 12 compiles shaders with FXC, which is part of Windows. By default, `wgpu` takes any `dxcompiler.dll` on
+/// the `PATH` instead, and that can be one whose shaders the GPU refuses (`@pitfall(PIT-014)`).
+pub fn instance_descriptor(backends: wgpu::Backends) -> wgpu::InstanceDescriptor {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    descriptor.backends = backends;
+    descriptor.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc.with_env();
+    descriptor
+}
+
 /// An adapter from the first of `attempts` that has a real GPU. The last one may also give a software adapter.
 async fn first_gpu(attempts: &[wgpu::Backends]) -> Result<(wgpu::Instance, wgpu::Adapter), GpuError> {
     let mut why = String::from("nothing to try");
     for (i, &backends) in attempts.iter().enumerate() {
         let is_last = i + 1 == attempts.len();
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
+        let instance = wgpu::Instance::new(instance_descriptor(backends));
         match instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await {
             Ok(adapter) if is_last || adapter.get_info().device_type != wgpu::DeviceType::Cpu => {
                 return Ok((instance, adapter));
