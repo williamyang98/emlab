@@ -22,3 +22,4 @@ In source code, enforcement points carry a concise inline annotation such as `//
 | [PIT-012](./PIT-012) | GPU / wgpu | Never give `device.poll` a wait with a timeout while another thread uses the device |
 | [PIT-013](./PIT-013) | UI / Testing | Only attach `wgpu` in `gpu_`-prefixed `egui_kittest` rendering tests, rank all native backends, and share or serialise GPU devices |
 | [PIT-014](./PIT-014) | GPU / wgpu | Create every native `wgpu::Instance` from `gpu_common::instance_descriptor()` |
+| [PIT-015](./PIT-015) | GPU / wgpu | Turn off `zero_initialize_workgroup_memory` for shaders that write a `var<workgroup>` array before they read it |

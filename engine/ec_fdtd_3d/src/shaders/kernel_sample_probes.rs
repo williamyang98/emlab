@@ -81,7 +81,11 @@ impl KernelSampleProbes {
             module: &shader_module,
             entry_point: Some("main"),
             cache: None,
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                // Every thread writes its entry before any is read (@pitfall(PIT-015))
+                zero_initialize_workgroup_memory: false,
+                ..Default::default()
+            },
         });
 
         Self {

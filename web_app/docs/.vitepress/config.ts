@@ -133,6 +133,7 @@ export default defineConfig({
           { text: "PIT-012: Timed Device Polls", link: "/pitfalls/PIT-012" },
           { text: "PIT-013: kittest GPU Setup", link: "/pitfalls/PIT-013" },
           { text: "PIT-014: DirectX 12 Shader Compiler", link: "/pitfalls/PIT-014" },
+          { text: "PIT-015: Cleared Workgroup Arrays", link: "/pitfalls/PIT-015" },
         ],
       },
     ],

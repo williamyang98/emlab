@@ -57,7 +57,11 @@ impl KernelSampleEdgeCurrentProbes {
                 module: &shader_module,
                 entry_point: Some(entry),
                 cache: None,
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    // Every thread writes its entry before any is read (@pitfall(PIT-015))
+                    zero_initialize_workgroup_memory: false,
+                    ..Default::default()
+                },
             })
         };
         let pipeline_x = make_pipeline("sample_edge_x");

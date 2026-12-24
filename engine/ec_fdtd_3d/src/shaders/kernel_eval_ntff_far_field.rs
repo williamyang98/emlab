@@ -101,13 +101,19 @@ impl KernelEvalNtffFarField {
             bind_group_layouts: &[Some(&bind_group_layout)],
             immediate_size: 0,
         });
+        // Every thread writes its entry before any is read. Clearing them first takes DirectX 12's compiler 10 s
+        // (@pitfall(PIT-015)).
+        let compilation_options = wgpu::PipelineCompilationOptions {
+            zero_initialize_workgroup_memory: false,
+            ..Default::default()
+        };
         let p_rad_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(&format!("{label}:eval_p_rad")),
             layout: Some(&pipeline_layout),
             module: &shader_module,
             entry_point: Some("eval_p_rad"),
             cache: None,
-            compilation_options: Default::default(),
+            compilation_options: compilation_options.clone(),
         });
         let far_field_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(&format!("{label}:eval_far_field")),
@@ -115,7 +121,7 @@ impl KernelEvalNtffFarField {
             module: &shader_module,
             entry_point: Some("eval_far_field"),
             cache: None,
-            compilation_options: Default::default(),
+            compilation_options,
         });
 
         Self {
