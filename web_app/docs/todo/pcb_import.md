@@ -5,11 +5,6 @@ along a trace. How that works is in [Trace Impedance](../design/trace_impedance)
 
 ## Impedance tab
 
-- **A via on a board with one ground layer ends the analysis.** The via model needs return vias between two ground
-  layers, so a net that changes layers there gives the error "return vias must connect at least two ground layers".
-  Where: `via_config` in `via_plan.rs`, and `validate_return_vias` in `via_design`. Done when the rest of the trace still
-  has its profile, and the page says how the via was treated.
-
 - **Gaps under a pair aren't shown.** A pair's profile has no `plane_gaps`, so the page has no outline or section for a
   gap, and nothing says why the impedance goes up. Where:
   `Tracer::plane_gaps` in `trace_plan.rs`. Done when a pair's gaps are marked on the board, with the impedance of

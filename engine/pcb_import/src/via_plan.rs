@@ -93,6 +93,16 @@ struct LayerAtVia {
     ground_radius_m: Option<f64>,
 }
 
+/// Ground that isn't around a via, but which its model gets if it has too little without. It needs two layers of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExtraGround {
+    None,
+    /// Layers with ground anywhere on the board.
+    FarOff,
+    /// Those too, and a pour on the layers where the traces are, which the board doesn't have.
+    BesideTraces,
+}
+
 /// A via, or the two of a pair, and the traces that lead to it.
 #[derive(Clone, Debug)]
 pub(crate) struct ViaStep {
@@ -153,8 +163,8 @@ impl Tracer<'_> {
     }
 
     /// The stackup as it is around `jump`. A layer that is ground there is a plane to the via, whatever
-    /// traces it has elsewhere. With `is_ground_far_off`, so is one with ground anywhere on the board.
-    pub fn stackup_at(&self, jump: &ViaJump, is_ground_far_off: bool) -> PcbStackup {
+    /// traces it has elsewhere.
+    pub fn stackup_at(&self, jump: &ViaJump, extra: ExtraGround) -> PcbStackup {
         let has_ground = |row: usize| {
             self.board.layer_by_row(row).is_some_and(|layer| {
                 let mut pours = layer.features.iter().filter(|f| f.role == FeatureRole::Pour);
@@ -163,7 +173,12 @@ impl Tracer<'_> {
         };
         let mut stackup = self.board.stackup.clone();
         for layer in self.ground_around(jump) {
-            let is_ground = layer.ground_radius_m.is_some() || (is_ground_far_off && has_ground(layer.row));
+            let is_extra = match extra {
+                ExtraGround::None => false,
+                ExtraGround::FarOff => has_ground(layer.row),
+                ExtraGround::BesideTraces => has_ground(layer.row) || layer.has_traces,
+            };
+            let is_ground = layer.ground_radius_m.is_some() || is_extra;
             if let StackupLayerKind::Copper { content, .. } = &mut stackup.layers[layer.row].kind {
                 *content = match (layer.has_traces, is_ground) {
                     (true, true) => CopperContent::SIGNAL_AND_GROUND,
@@ -318,12 +333,20 @@ impl Tracer<'_> {
                 MAX_RETURN_VIA_DISTANCE_M * 1e3
             ));
         }
-        if model.via.stackup != self.stackup_at(jump, false) {
+        if model.via.stackup == self.stackup_at(jump, ExtraGround::None) {
+            // As it is on the board
+        } else if model.via.stackup == self.stackup_at(jump, ExtraGround::FarOff) {
             caveats.push(format!(
                 "A via has ground within {:.1} mm of it on fewer layers than its model needs. The ground \
                  that is further off is taken to reach it, so its impedance is higher than shown.",
                 MAX_ANTIPAD_RADIUS_M * 1e3
             ));
+        } else {
+            caveats.push(
+                "The board has ground on fewer layers than the model of a via needs. Ground beside the traces was \
+                 assumed where they meet the via, so its impedance is higher than shown."
+                    .to_owned(),
+            );
         }
         let plan = ViaJumpPlan {
             distance_m: step.distance_m,
@@ -389,7 +412,7 @@ impl Tracer<'_> {
         let pitch = via_pitch_m.unwrap_or(0.0);
         let board_width_m = (pitch + 2.0 * ring.radius_m + 4.0e-3).max(8.0e-3);
         let mut via_cfg = ViaConfig {
-            stackup: self.stackup_at(jump_p, false),
+            stackup: self.stackup_at(jump_p, ExtraGround::None),
             entry_layer: top_cu,
             exit_layer: bot_cu,
             barrel_radius_m: barrel_r,
@@ -437,8 +460,11 @@ impl Tracer<'_> {
         via_cfg.non_functional_pads = !on_signals.is_empty();
         set_drill(&mut via_cfg, &jump_p.drill, &copper_rows);
         // The model needs two layers of ground
-        if via_cfg.validate().is_err() {
-            via_cfg.stackup = self.stackup_at(jump_p, true);
+        for extra in [ExtraGround::FarOff, ExtraGround::BesideTraces] {
+            if via_cfg.validate().is_ok() {
+                break;
+            }
+            via_cfg.stackup = self.stackup_at(jump_p, extra);
         }
         (Via25dConfig::from_via(via_cfg), return_vias.iter().map(|via| via.center).collect())
     }
@@ -484,7 +510,9 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::{CopperFeature, CrossSectionConfig, TracePlan, TraceSetup};
+    use crate::{
+        CopperFeature, CrossSectionConfig, TracePlan, TraceSetup, analyze_trace_differential, analyze_trace_single_ended,
+    };
 
     fn is_near(value: f64, expected: f64) -> bool {
         (value - expected).abs() <= 1e-6
@@ -510,7 +538,7 @@ mod tests {
         let contents = |board: &PcbBoard, reference_nets: Option<Vec<String>>| {
             let config = CrossSectionConfig { reference_nets, ..Default::default() };
             let setup = TraceSetup::single_ended(board, "SIG1", &config).unwrap();
-            let stackup = Tracer::new(board, &setup).unwrap().stackup_at(setup.via_jumps().next().unwrap(), false);
+            let stackup = Tracer::new(board, &setup).unwrap().stackup_at(setup.via_jumps().next().unwrap(), ExtraGround::None);
             [0, 2, 4, 6].map(|row| stackup.layers[row].copper_content().unwrap())
         };
         let (signal, plane) = (CopperContent::SIGNAL, CopperContent::GROUND);
@@ -520,6 +548,26 @@ mod tests {
         let hole = CopperFeature::clear_circle([12.0e-3, 2.0e-3], 3.0e-3);
         board.layers[1].features.push(hole);
         assert_eq!(contents(&board, None), [signal, signal, plane, signal]);
+    }
+
+    /// The model of a via needs two layers of ground. With one, the rest of the trace still has its impedance.
+    #[test]
+    fn a_via_on_a_board_with_one_ground_layer_is_solved() {
+        let cfg = CrossSectionConfig { sample_step_m: 2.0e-3, ..Default::default() };
+        for (mut board, is_pair) in
+            [(PcbBoard::demo_4layer_single_ended(), false), (PcbBoard::demo_4layer_differential(), true)]
+        {
+            board.layers.iter_mut().find(|layer| layer.stackup_row == 4).unwrap().features.clear();
+            let results = if is_pair {
+                let nets: Vec<String> = board.net_names().into_iter().filter(|net| net != "GND").collect();
+                analyze_trace_differential(&board, &nets[0], &nets[1], &cfg).unwrap()
+            } else {
+                analyze_trace_single_ended(&board, "SIG1", &cfg).unwrap()
+            };
+            assert_eq!(results.via_jumps.len(), 1);
+            assert!((20.0..150.0).contains(&results.via_jumps[0].z0_ohms), "{}", results.via_jumps[0].z0_ohms);
+            assert!(results.caveats.iter().any(|c| c.contains("Ground beside the traces was assumed")));
+        }
     }
 
     /// Ground poured on the top layer, 0.7 mm from the via's centre and 0.2 mm from the 0.34 mm trace.

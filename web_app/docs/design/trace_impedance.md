@@ -147,6 +147,7 @@ A via is measured on the board, with its drill, pads, antipads and the ground vi
 - The impedance of a via is $\sqrt{L / C}$ of all its parts together (`ViaJumpResult::z0_ohms`).
 - A layer is a plane to the via if there is ground around it there, whatever else is on that layer.
 - The model needs a ground via. Without one within 2.5 mm, it takes one at that distance, and a caveat says that the real impedance is higher.
+- It also needs two layers of ground. If fewer reach the via, it takes ground that is further off, and then ground beside the traces that isn't there. A caveat says which.
 
 **In the code:** `Tracer::via_plan` in `via_plan.rs`, and `via_parts.rs`.
 
@@ -229,7 +230,7 @@ This is the app with 8 of the 41 places left to solve. What is solved has its co
 <img class="light-only" src="/screenshots/impedance_tab_light.png" alt="The Impedance tab while it solves the demo trace: the board, the timeline and the impedance plot are filled in up to the last few cuts, which are grey">
 <img class="dark-only" src="/screenshots/impedance_tab_dark.png" alt="The Impedance tab while it solves the demo trace: the board, the timeline and the impedance plot are filled in up to the last few cuts, which are grey">
 
-Both give the same results. The demo trace takes 0.2 s in the native app, and 0.4 s in the browser. On a real board the surroundings change all the time, so few cuts look the same: its USB pair takes about 2 s in the native app, and 5 s in the browser.
+Both give the same results. The demo trace takes a fraction of a second. On a real board the surroundings change all the time, so few cuts look the same: its USB pair takes about 1.2 s in the native app, and longer in the browser, which has fewer workers.
 
 ## How far to trust it
 
