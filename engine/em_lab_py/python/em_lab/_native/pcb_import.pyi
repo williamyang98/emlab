@@ -242,6 +242,13 @@ class TraceProfileResults:
         """Gaps in the planes under a single trace. Their detours are in the TDR and the S-parameters, but not
         in the samples."""
     @property
+    def mean_ohms(self) -> float:
+        """The mean impedance of the trace by length, without its vias."""
+    def share_within(self, tolerance: float, ohms: float | None = None) -> float:
+        """The share of the trace's length, without its vias, whose impedance is within `tolerance` of `ohms`, or of
+        `target_z0_ohms` without it. The share and `tolerance` are fractions. With `mean_ohms`, it says how even the
+        impedance is, whatever the target."""
+    @property
     def freqs_hz(self) -> NDArray[np.float64]: ...
     @property
     def s11(self) -> NDArray[np.complex128]: ...

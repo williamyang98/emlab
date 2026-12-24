@@ -357,6 +357,13 @@ fn load_sources(
                 problems.push(problem(fname, error, missing));
             }
             import_warnings.extend(parsed.warnings.iter().map(|w| format!("{fname}: {w}")));
+            // KiCad names both the file and its tools after them
+            if base.contains("backdrill") || content.to_ascii_lowercase().contains("backdrill") {
+                import_warnings.push(format!(
+                    "{fname}: backdrills are read as holes of their own, so the vias keep their whole stubs. A KiCad \
+                     board has them on its vias"
+                ));
+            }
             let is_plated = |hit: &DrillHit| is_plated(&base, &parsed, hit);
             let kind = match (parsed.hits.iter().any(is_plated), parsed.hits.iter().all(is_plated)) {
                 (true, false) => "PTH and NPTH Drill",

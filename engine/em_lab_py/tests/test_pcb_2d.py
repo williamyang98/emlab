@@ -360,6 +360,11 @@ def test_trace_between_chosen_pins() -> None:
     assert coverage.ends == ("U4.31", "LAN_CON1.3")
     assert coverage.unconnected_pins == [] and 1 * MM < coverage.branch_length_m < 2 * MM
     assert result.total_length_m == pytest.approx(12 * MM, rel=0.05)
+    # Relative to the target, unless it is given another impedance
+    mean = result.mean_ohms
+    assert min(result.tdr_z_ohms) < mean < max(result.tdr_z_ohms)
+    assert result.share_within(0.1) == result.share_within(0.1, result.target_z0_ohms)
+    assert result.share_within(1.0, mean) == 1.0 and result.share_within(0.0, mean) == 0.0
     with pytest.raises(ValueError, match="no pin"):
         pcb_import.analyze_trace(board, "/RD+", config.replace(ends=("U4", "U1")))
 

@@ -168,6 +168,8 @@ pub fn parse_gerber(input: &str) -> Result<ParsedGerber, PcbImportError> {
     let mut macro_names: HashMap<String, String> = HashMap::new();
     let mut pending_aper_role = FeatureRole::Unknown;
 
+    // As in the file, and for the copper that follows
+    let mut net_attribute: Option<String> = None;
     let mut current_net: Option<String> = None;
     let mut current_refdes: Option<String> = None;
     let mut current_pin: Option<String> = None;
@@ -219,7 +221,7 @@ pub fn parse_gerber(input: &str) -> Result<ParsedGerber, PcbImportError> {
                     pending_aper_role = parse_aper_role(rest.trim_end_matches('*'));
                 } else if let Some(rest) = s.strip_prefix("TO.N,") {
                     let net = rest.trim_end_matches('*').trim();
-                    current_net = (!net.is_empty()).then(|| unescape(net));
+                    net_attribute = (!net.is_empty()).then(|| unescape(net));
                 } else if let Some(rest) = s.strip_prefix("TO.C,") {
                     let c = rest.trim_end_matches('*').trim();
                     current_refdes = (!c.is_empty()).then(|| unescape(c));
@@ -233,12 +235,12 @@ pub fn parse_gerber(input: &str) -> Result<ParsedGerber, PcbImportError> {
                 } else if let Some(rest) = s.strip_prefix("TD") {
                     let attr = rest.trim_end_matches('*').trim();
                     if attr.is_empty() {
-                        current_net = None;
+                        net_attribute = None;
                         current_refdes = None;
                         current_pin = None;
                         pending_aper_role = FeatureRole::Unknown;
                     } else if attr == ".N" {
-                        current_net = None;
+                        net_attribute = None;
                     } else if attr == ".C" {
                         current_refdes = None;
                     } else if attr == ".P" {
@@ -247,6 +249,12 @@ pub fn parse_gerber(input: &str) -> Result<ParsedGerber, PcbImportError> {
                         pending_aper_role = FeatureRole::Unknown;
                     }
                 }
+                // KiCad gives all pads without a net the same one. On inner layers it doesn't say which pin they are,
+                // so they get the net of what they are connected to
+                current_net = net_attribute.clone().filter(|net| net != "N/C").or_else(|| {
+                    net_attribute.as_ref()?;
+                    Some(format!("unconnected-({}-Pad{})", current_refdes.as_ref()?, current_pin.as_ref()?))
+                });
             }
             GerberToken::Word(word) => {
                 let w = word.trim();

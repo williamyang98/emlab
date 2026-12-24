@@ -572,12 +572,24 @@ impl PyTraceProfileResults {
             .map(PyViaJumpResult::from)
             .collect()
     }
-    /// The branches and pads that load the trace.
+    /// The gaps in the planes under the trace.
     #[getter]
     fn plane_gaps(&self) -> Vec<PyPlaneGapResult> {
         self.inner.plane_gaps.iter().cloned().map(PyPlaneGapResult::from).collect()
     }
+    /// The mean impedance of the trace by length, without its vias (ohms).
+    #[getter]
+    fn mean_ohms(&self) -> f64 {
+        self.inner.mean_ohms()
+    }
+    /// The share of the trace's length, without its vias, whose impedance is within `tolerance` of `ohms`, or of the
+    /// target without it. The share and `tolerance` are fractions. With `mean_ohms`, it says how even the impedance is.
+    #[pyo3(signature = (tolerance, ohms = None))]
+    fn share_within(&self, tolerance: f64, ohms: Option<f64>) -> f64 {
+        self.inner.share_near(ohms.unwrap_or(self.inner.target_z0_ohms), tolerance)
+    }
 
+    /// The branches and pads that load the trace.
     #[getter]
     fn stubs(&self) -> Vec<PyStubResult> {
         self.inner.stubs.iter().cloned().map(PyStubResult::from).collect()

@@ -192,6 +192,7 @@ The 2D core model describes the barrel between the first and last plane **crosse
 
 ## Limits
 
+- **Only drilled vias with a straight barrel.** `ViaSpan` can't describe laser-drilled microvias, which taper, are one dielectric deep, and can be stacked or staggered.
 - **The TDR and `S11` can disagree.** The score sees errors inside the via window. Resonances of the planes, the pour or a stub come later or not at all in it, and they can dominate `S11`. The more energy the via loses, the less the two agree. `better_s11_run` and `caveats` point out when another run was better by that measure.
 - **It finds the nearest good design**, not the best one in the whole range. Vias are smooth enough for this to be enough in practice.
 - **The core reading is only a hint.** In a thin core (about 1 mm) the two-plane measurement only works at high frequencies, where it can be 25 % away from what the TDR shows. It sizes the first probe of a core parameter, and is shown to the user, but it is not part of the score. Trust the TDR.

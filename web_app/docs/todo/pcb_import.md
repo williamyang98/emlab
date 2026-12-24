@@ -3,22 +3,6 @@
 The import page (`engine/pcb_import`) reads KiCad boards, and Gerber and drill files, shows the board, and
 calculates the impedance along a trace. How that works is in [Trace Impedance](../design/trace_impedance).
 
-## Reading the files
-
-- **Copper that is repeated or turned by a command.** `%SR`, `%AB`, `%LM`, `%LR` and `%LS` only give a warning. KiCad
-  doesn't write them. Where: `unsupported_command` in `gerber.rs`. Done when a panel with `%SR` has all its copies.
-- **Pads without a net in Gerber files.** KiCad gives them all the net `N/C`, so they count as one net, and the page
-  lists it. A KiCad board gives each its own name. Where: `parse_gerber`, which could leave the net out. Done when
-  two such pads have two names.
-- **Text on the copper of a KiCad board.** It is left out with a warning, as its shape needs KiCad's font. Where:
-  `Import::graphic` in `kicad.rs`. Done when the text is there as in the Gerber files, or it is decided that a warning
-  is enough.
-
-## Drawing the board
-
-- **Copper over a cut-out.** The 2D view hides it and the 3D simulation takes it away, but the 3D view shows it. A board
-  that passes KiCad's checks has none. Where: `build_board_mesh_3d` in `preview3d/mesh.rs`.
-
 ## Impedance tab
 
 - **Gaps under a pair aren't shown.** A pair's profile has no `plane_gaps`, so the page has no outline or section for a
@@ -28,21 +12,10 @@ calculates the impedance along a trace. How that works is in [Trace Impedance](.
 
 ## Layout of the page
 
-- **Decide where more analyses go.** The page has four tabs, and two of them, Impedance and 2D Cross-Section, are one
-  tool. That is fine for now. The [style guide](../guide/egui_style_guide) allows no third row of navigation, so there
-  are two ways to grow:
-  - Views of the same trace go in the strip above the plots, next to Impedance & TDR and S-Parameters.
-  - Questions about the whole board go in one new "Analysis" tab, with a list of the analyses at the left.
-
-  Where: `PcbImportPage::ui` in `page/mod.rs`, and `plots_ui` in `page/plots.rs`. Do this with the
-  first analysis below that doesn't fit next to the plots. Done when that one is in and the view bar has at most five tabs.
 - **Show the cross-section beside the board.** Moving along the trace and looking at the field means switching tabs.
   The timeline is on both. Where: `impedance_tab_ui` in
   `page/impedance.rs` and `field_view_ui` in `page/field_view.rs`. Done when a click on the trace updates a small field view on the
   Impedance tab, and the 2D Cross-Section tab is no longer needed.
-- **Open a cross-section or via in its own page.** The 2D Transmission Line and Via 2.5D pages have the optimisers, and
-  this page shouldn't get copies. Where: `ViaJumpPlan::model` already makes the via's design. Done when a button
-  on a section opens the other page with its stackup, widths and gap filled in.
 
 ## Analyses from the stackup
 
@@ -78,9 +51,3 @@ These need only the stackup and what is imported already.
 - **Pairs that aren't side by side.** A pair whose nets change layers at different places is refused, and one with an
   uneven number of vias too. Where: `TracePlan::differential`. Done when the stretches that are side by side are
   solved as a pair, and the rest as two single traces.
-- **One pour clearance for all layers.** The via model has a single `CoplanarPour`, so it gets the mean of the clearances
-  on the layers that the via is drilled through, and the trace gap of the entry side. Where: `pour_radius` and
-  `trace_pour_gap` in `via_plan.rs`. Done when a via whose layers have different clearances gets each of them.
-- **Backdrills in Gerber files.** They are used when a board has them (`DrillHole::backdrill_to_layer`), but only a
-  KiCad board or one in JSON can: `load_gerber_bundle` reads a backdrill file as one more set of holes. Where: step 4 in
-  `gbrjob.rs`. Done when a backdrill file sets `backdrill_to_layer` on the vias it drills into.

@@ -24,9 +24,3 @@ What is left of testing the trace impedance on the Olimex ESP32-PoE, in
   trace over the slot between two supply planes, which has a caveat. Where: `find_gaps` in `plane_gaps.rs`. A pulse only
   sees the first few millimetres of the slot, so it could be cut off there. Done when such a slot is within 10% of a 3D
   simulation.
-- **A short trace between planes that end.** `/RD±` has no place for a 3D port, since its planes stop or change within
-  0.3 mm all along. Where: `TraceSetup::between_ports`. Done when it can be simulated with a stretch of line added at each
-  end, or this is ruled out.
-- **How even the board's own impedance is.** Whether each net stays within 10% of its mean, weighted by length, and how
-  far it is from its target: 100 Ω for Ethernet, 90 Ω for USB. This is a finding about the board, not a test. Where:
-  `TraceProfileResults::share_within`. Done when it can be read from Rust and Python.

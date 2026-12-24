@@ -171,3 +171,42 @@ fn a_tool_without_a_size_only_loses_its_own_holes() {
     let error = load(PLAIN, SQUARE, drills, BadFiles::Reject).unwrap_err();
     assert!(error.starts_with("a.drl: tool T1 has no valid diameter"), "{error}");
 }
+
+/// KiCad gives all pads without a net the net `N/C`, and leaves it out if the next pad has it too.
+#[test]
+fn unconnected_pads_dont_share_a_net() {
+    let copper = format!(
+        "{PLAIN}\n%TO.P,U1,2*%\n%TO.N,N/C*%\nX5000000Y5000000D03*\n%TO.P,U1,3*%\nX7000000Y5000000D03*\n\
+         %TO.P,U1,4*%\n%TO.N,A*%\nX7000000Y7000000D03*"
+    );
+    let board = board(&copper, SQUARE, "T1C0.3");
+    let of_pin = |pin: &str| {
+        let pad = board.layers[0].features.iter().find(|f| f.pin.as_deref() == Some(pin));
+        pad.and_then(|pad| pad.net.as_deref())
+    };
+    let nets = ["2", "3", "4"].map(of_pin);
+    assert_eq!(nets, [Some("unconnected-(U1-Pad2)"), Some("unconnected-(U1-Pad3)"), Some("A")]);
+
+    // As on an inner layer, where the pin is missing
+    let gerber = |body: &str| format!("%FSLAX46Y46*%\n%MOMM*%\n{PLAIN}\n{body}\nM02*\n");
+    let files = [
+        ("a-F_Cu.gbr", gerber("%TO.P,J1,1*%\n%TO.N,N/C*%\nX5000000Y5000000D03*")),
+        ("a-B_Cu.gbr", gerber("%TO.N,N/C*%\n%TO.C,J1*%\nX5000000Y5000000D03*")),
+        ("a.drl", "M48\nMETRIC\nT1C0.3\n%\nT1\nX5.0Y5.0\nM30\n".to_owned()),
+    ];
+    let files = files.each_ref().map(|(name, text)| (*name, &**text));
+    let board = load_gerber_bundle(&files, None, BadFiles::Reject).unwrap();
+    for layer in &board.layers {
+        let pad = layer.features.iter().find(|f| f.refdes.as_deref() == Some("J1")).unwrap();
+        assert_eq!(pad.net.as_deref(), Some("unconnected-(J1-Pad1)"), "{}", layer.name);
+    }
+}
+
+/// The header is KiCad's.
+#[test]
+fn a_backdrill_file_gives_a_warning() {
+    let header = "; #@! TF.FileFunction,NonPlated,1,2,Blind\n; #@! TA.AperFunction,NonPlated,BackDrill\nT1C0.6";
+    let board = board(PLAIN, SQUARE, &format!("{header}\n%\nT1\nX1.0Y0.0"));
+    let [warning] = board.import_warnings.as_slice() else { panic!("{:?}", board.import_warnings) };
+    assert!(warning.starts_with("a.drl: backdrills are read as holes of their own"), "{warning}");
+}

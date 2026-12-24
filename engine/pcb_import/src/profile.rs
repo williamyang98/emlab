@@ -208,11 +208,24 @@ impl TraceProfileResults {
     /// The share of the trace's length, without its vias, that is within `tolerance` of the target.
     /// Both are fractions.
     pub fn share_within(&self, tolerance: f64) -> f64 {
-        let target = self.target_z0_ohms;
-        let is_within = |i: &usize| (self.impedance_at(*i) / target - 1.0).abs() <= tolerance;
-        let within: f64 = (0..self.samples.len()).filter(is_within).map(|i| self.samples[i].length_m).sum();
-        let total: f64 = self.samples.iter().map(|s| s.length_m).sum();
-        within / total.max(f64::MIN_POSITIVE)
+        self.share_near(self.target_z0_ohms, tolerance)
+    }
+
+    /// Like [`Self::share_within`], but within `tolerance` of `ohms`. With [`Self::mean_ohms`], it says how even the
+    /// impedance is, whatever the target.
+    pub fn share_near(&self, ohms: f64, tolerance: f64) -> f64 {
+        self.mean_over_length(|z| f64::from((z / ohms - 1.0).abs() <= tolerance))
+    }
+
+    /// The mean impedance of the trace by length, without its vias (ohms).
+    pub fn mean_ohms(&self) -> f64 {
+        self.mean_over_length(|z| z)
+    }
+
+    fn mean_over_length(&self, value: impl Fn(f64) -> f64) -> f64 {
+        let sum: f64 = self.samples.iter().enumerate().map(|(i, s)| value(self.impedance_at(i)) * s.length_m).sum();
+        let length_m: f64 = self.samples.iter().map(|s| s.length_m).sum();
+        sum / length_m.max(f64::MIN_POSITIVE)
     }
 }
 
@@ -738,6 +751,10 @@ mod tests {
         }
         assert!(is_near(sections[4].end_m(), res.total_length_m, 1e-9));
         assert!(is_near(res.share_within(0.1), 1.0 - 2.0 / 20.8, 0.01), "{}", res.share_within(0.1));
+        // 2 of 20.8 mm are at 138 ohms, and the rest at about 51.6
+        let mean = res.mean_ohms();
+        assert!(is_near(mean, 51.6 + (138.0 - 51.6) * 2.0 / 20.8, 1.5), "{mean}");
+        assert_eq!((res.share_near(mean, 0.0), res.share_near(mean, 2.0)), (0.0, 1.0));
     }
 
     #[test]

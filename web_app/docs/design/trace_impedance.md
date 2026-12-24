@@ -147,6 +147,7 @@ A via is measured on the board, with its drill, pads, antipads and the ground vi
 - The impedance of a via is $\sqrt{L / C}$ of all its parts together (`ViaJumpResult::z0_ohms`).
 - A layer is a plane to the via if there is ground around it there, whatever else is on that layer.
 - The model needs a ground via. Without one within 2.5 mm, it takes one at that distance, and a caveat says that the real impedance is higher.
+- The model has one clearance for the ground beside the traces on all layers, so it gets their mean.
 - It also needs two layers of ground. If fewer reach the via, it takes ground that is further off, and then ground beside the traces that isn't there. A caveat says which.
 
 **In the code:** `Tracer::via_plan` in `via_plan.rs`, and `via_parts.rs`.
@@ -247,4 +248,4 @@ The tests compare its TDR curve with that of a 3D FDTD simulation of the same co
 
 They allow 10 %, which is also the usual tolerance of a board maker. How the two are compared, and what can go wrong in 3D, is at the top of `engine/pcb_import/tests/trace_3d.rs`.
 
-It leaves out losses, coupling along the way to other traces, and parts on the trace. These are on the [to-do list](../todo/pcb_import).
+It leaves out losses and coupling along the way to other traces, which are on the [to-do list of the import](../todo/pcb_import). Parts on the trace are on that of the [real board](../todo/real_board).
