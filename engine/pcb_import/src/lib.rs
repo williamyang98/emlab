@@ -1,7 +1,7 @@
 //! Canonical 2D-vector PCB board IR, JSON manifest I/O, trace-path extraction, and fast CPU
 //! 2D cross-section + 2.5D via-jump impedance profiling.
 //!
-//! All board importers (Gerber/Excellon/`.gbrjob`, JSON manifests, and Python/KiCad builders)
+//! All board importers (KiCad boards, Gerber/Excellon/`.gbrjob`, JSON manifests, and Python builders)
 //! lower into [`PcbBoard`]. Downstream solvers consume [`PcbBoard`] without knowing where the
 //! geometry came from.
 
@@ -18,6 +18,7 @@ pub mod geometry;
 pub mod gerber;
 pub mod highlight;
 mod jobs;
+pub mod kicad;
 mod net_graph;
 mod patches;
 pub mod path;
@@ -44,10 +45,11 @@ pub use connectivity::infer_missing_nets;
 pub use error::PcbImportError;
 pub use excellon::{DrillHit, ParsedDrillFile, parse_excellon};
 pub use fdtd3d::{BoardCrop3d, BoardFdtdPort, BoardFdtdScene, build_fdtd_scene};
-pub use gbrjob::{BadFiles, ParsedGbrJob, PickedFile, load_board_files, load_gerber_bundle, load_gerber_dir, parse_gbrjob};
+pub use gbrjob::{BadFiles, ParsedGbrJob, PickedFile, load_board_dir, load_board_files, load_gerber_bundle, load_gerber_dir, parse_gbrjob};
 pub use geometry::{CopperFeature, CopperShape, CutInterval, FeatureRole, Polarity};
 pub use gerber::{GerberFileFunction, ParsedGerber, parse_gerber};
 pub use highlight::Highlight;
+pub use kicad::load_kicad_pcb;
 pub use jobs::{PlanTrace, register_jobs};
 pub use path::{
     Branch, BranchPiece, PathCoverage, PathPad, TracePath, TracePathItem, TraceSpan, ViaJump, extract_path_between, extract_trace_path,

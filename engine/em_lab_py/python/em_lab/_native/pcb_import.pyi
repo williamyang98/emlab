@@ -16,6 +16,20 @@ class PcbBoard:
     @staticmethod
     def from_json(json: str) -> PcbBoard: ...
     @staticmethod
+    def from_kicad_pcb(
+        path: str | PathLike[str],
+        stackup: PcbStackup | None = None,
+        *,
+        keep_readable: bool = False,
+    ) -> PcbBoard:
+        """
+        Loads a KiCad board file (`.kicad_pcb`), with its stackup and nets.
+
+        Zones have the copper that they were saved with, so fill them in KiCad first. `import_problems` says if some
+        have none. With `keep_readable`, holes without a valid diameter are listed there too, and don't raise
+        `ValueError`.
+        """
+    @staticmethod
     def from_gerber_dir(
         dir: str | PathLike[str],
         stackup: PcbStackup | None = None,

@@ -15,7 +15,7 @@ use pcb_import::{
     SignalNets, SliceResult, TdrDifference, Trace3dConfig, Trace3dResults, Trace3dScene,
     PlaneGapResult, StubResult, TraceAnalysis, TracePlan, TraceProfileResults, TraceSetup, ViaJumpResult, analyze_trace_differential,
     analyze_trace_single_ended, build_fdtd_scene as rust_build_fdtd_scene, extract_trace_path,
-    load_gerber_bundle, load_gerber_dir, net_pins, solve_cross_section,
+    load_gerber_bundle, load_gerber_dir, load_kicad_pcb, net_pins, solve_cross_section,
 };
 use pyo3::{prelude::*, types::PyDict};
 
@@ -48,6 +48,23 @@ impl PyPcbBoard {
     #[staticmethod]
     fn from_json(json: &str) -> PyResult<Self> {
         let inner = PcbBoard::from_json(json).map_err(|e| value_err(e.to_string()))?;
+        Ok(Self { inner })
+    }
+
+    /// Loads a `PcbBoard` from a KiCad board file (`.kicad_pcb`), with its stackup and nets.
+    ///
+    /// Zones have the copper that they were saved with, so fill them in KiCad first. `import_problems` says
+    /// if some have none. With `keep_readable`, holes without a valid diameter are listed there too, and
+    /// don't raise `ValueError`.
+    #[staticmethod]
+    #[pyo3(signature = (path, stackup = None, *, keep_readable = false))]
+    fn from_kicad_pcb(path: PathBuf, stackup: Option<&PyPcbStackup>, keep_readable: bool) -> PyResult<Self> {
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| value_err(format!("{} can't be opened: {e}", path.display())))?;
+        let name = path.file_name().map_or_else(|| "board".into(), |name| name.to_string_lossy());
+        let stackup = stackup.map(|s| s.inner.clone());
+        let inner =
+            load_kicad_pcb(&name, &text, stackup, bad_files(keep_readable)).map_err(|e| value_err(e.to_string()))?;
         Ok(Self { inner })
     }
 

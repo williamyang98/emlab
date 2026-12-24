@@ -7,17 +7,18 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 
-use pcb_stackup::{CopperContent, DielectricKind, PcbStackup, StackupLayer, StackupLayerKind};
+use pcb_stackup::{DielectricKind, PcbStackup, StackupLayer};
 use serde::{Deserialize, Deserializer};
 
 use crate::{
     board::{
-        CopperLayer, DrillHole, ImportProblem, MissingPart, PcbBoard, SourceFileInfo, check_stackup,
+        CopperLayer, DrillHole, ImportProblem, MissingPart, PcbBoard, SourceFileInfo, check_stackup, set_copper_content,
     },
     connectivity::infer_missing_nets,
     error::PcbImportError,
     excellon::{DrillHit, ParsedDrillFile, parse_excellon},
     geometry::CopperFeature,
+    kicad::load_kicad_pcb,
     gerber::{GerberFileFunction, find_file_function, parse_file_function, parse_gerber},
 };
 
@@ -465,11 +466,11 @@ fn load_sources(
         }
         return Err(match files {
             [file] if skipped == 1 => {
-                let reason = "this is not a Gerber, drill or job file";
+                let reason = "this is not a KiCad board, or a Gerber, drill or job file";
                 PcbImportError::Unreadable(reason.into()).in_file(file.name)
             }
             _ if skipped == files.len() => PcbImportError::Unreadable(
-                "none of the files is a Gerber, drill or job file".into(),
+                "none of the files is a KiCad board, or a Gerber, drill or job file".into(),
             ),
             _ => PcbImportError::Unreadable("none of the files is a Gerber copper layer".into()),
         });
@@ -539,27 +540,10 @@ fn load_sources(
                 });
                 Vec::new()
             });
-            // Refine stackup copper content from the actual Gerber features (e.g. a 2-layer
-            // coplanar board has both signal traces and GND pours on F.Cu and B.Cu).
-            let has_trace = features
-                .iter()
-                .any(|f| f.role == crate::geometry::FeatureRole::Trace);
-            let has_pour = features
-                .iter()
-                .any(|f| f.role == crate::geometry::FeatureRole::Pour);
-            if let StackupLayerKind::Copper { content, .. } = &mut stackup.layers[row].kind {
-                *content = match (has_trace, has_pour) {
-                    (true, true) => CopperContent::SIGNAL_AND_GROUND,
-                    (true, false) => CopperContent::SIGNAL,
-                    (false, true) => CopperContent::GROUND,
-                    (false, false) => *content,
-                };
-            }
-            CopperLayer {
-                name,
-                stackup_row: row,
-                features,
-            }
+            let layer = CopperLayer { name, stackup_row: row, features };
+            // A layer can have both, such as traces with ground poured round them
+            set_copper_content(&mut stackup, &layer);
+            layer
         })
         .collect();
 
@@ -620,7 +604,7 @@ fn problem(file: &str, error: PcbImportError, missing: MissingPart) -> ImportPro
 /// A file that someone picked: its name, and its contents or why it couldn't be opened.
 pub type PickedFile = (String, Result<Vec<u8>, String>);
 
-/// Loads a board from picked files: a JSON manifest on its own, or a bundle as in
+/// Loads a board from picked files: a JSON manifest on its own, a KiCad board, or a bundle as in
 /// [`load_gerber_bundle`].
 pub fn load_board_files(
     files: &[PickedFile],
@@ -641,7 +625,46 @@ pub fn load_board_files(
     {
         return source.text().and_then(PcbBoard::from_json).map_err(|e| e.in_file(source.name));
     }
-    load_sources(&sources, stackup_override, bad_files)
+    let is_board = |s: &&Source| s.name.to_ascii_lowercase().ends_with(".kicad_pcb");
+    match sources.iter().filter(is_board).collect::<Vec<_>>()[..] {
+        [] => load_sources(&sources, stackup_override, bad_files),
+        [source] => {
+            let text = source.text().map_err(|e| e.in_file(source.name))?;
+            let mut board = load_kicad_pcb(source.name, text, stackup_override, bad_files)?;
+            // It has all that the others could add
+            for other in sources.iter().filter(|s| !is_board(s)) {
+                board.source_files.push(SourceFileInfo {
+                    filename: other.name.to_owned(),
+                    role: "Skipped, as there is a KiCad board".into(),
+                    item_count: 0,
+                });
+            }
+            Ok(board)
+        }
+        [first, second, ..] => Err(PcbImportError::Unreadable(format!(
+            "there are several KiCad boards, such as {} and {}: open one of them",
+            first.name, second.name
+        ))),
+    }
+}
+
+/// Loads the KiCad board in a folder, or else its Gerber files as in [`load_gerber_dir`].
+pub fn load_board_dir(
+    dir: &Path,
+    stackup_override: Option<PcbStackup>,
+    bad_files: BadFiles,
+) -> Result<PcbBoard, PcbImportError> {
+    let paths = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path());
+    let boards: Vec<PickedFile> = paths
+        .filter(|path| path.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("kicad_pcb")))
+        .filter_map(|path| Some((path.file_name()?.to_str()?.to_owned(), std::fs::read(&path).map_err(|e| e.to_string()))))
+        // A copy that KiCad saves while the board is being edited
+        .filter(|(name, _)| !name.starts_with("_autosave-"))
+        .collect();
+    if boards.is_empty() {
+        return load_gerber_dir(dir, stackup_override, bad_files);
+    }
+    load_board_files(&boards, stackup_override, bad_files)
 }
 
 /// Loads all Gerber, Excellon, and `.gbrjob` files from a directory on disk into a [`PcbBoard`].

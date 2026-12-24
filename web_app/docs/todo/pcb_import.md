@@ -1,15 +1,23 @@
 # PCB Import
 
-The import page (`engine/pcb_import`) reads Gerber and drill files, shows the board, and calculates the impedance
-along a trace. How that works is in [Trace Impedance](../design/trace_impedance).
+The import page (`engine/pcb_import`) reads KiCad boards, and Gerber and drill files, shows the board, and
+calculates the impedance along a trace. How that works is in [Trace Impedance](../design/trace_impedance).
 
 ## Reading the files
 
 - **Cut-outs in the board.** Only the largest ring of the outline is used, and a warning counts the others. Where:
-  `ParsedGerber::outline` in `gerber.rs`, and `PcbBoard::outline`. Done when a cut-out is a hole in the board in 2D, 3D
+  `outline_of` in `gerber.rs`, and `PcbBoard::outline`. Done when a cut-out is a hole in the board in 2D, 3D
   and the 3D simulation.
 - **Copper that is repeated or turned by a command.** `%SR`, `%AB`, `%LM`, `%LR` and `%LS` only give a warning. KiCad
   doesn't write them. Where: `unsupported_command` in `gerber.rs`. Done when a panel with `%SR` has all its copies.
+- **Pads without a net in Gerber files.** KiCad gives them all the net `N/C`, so they count as one net, and the page
+  lists it. A KiCad board gives each its own name. Where: `parse_gerber`, which could leave the net out. Done when
+  two such pads have two names.
+- **Text on the copper of a KiCad board.** It is left out with a warning, as its shape needs KiCad's font. Where:
+  `Import::graphic` in `kicad.rs`. Done when the text is there as in the Gerber files, or it is decided that a warning
+  is enough.
+- **Loss of the dielectrics.** A KiCad board and a job file can give the loss tangent, but a stackup has no place for it.
+  Where: `StackupLayerKind::Dielectric` in `pcb_stackup`. Do this with the first solver that can use it.
 
 ## Impedance tab
 
@@ -70,5 +78,5 @@ These need only the stackup and what is imported already.
   on the layers that the via is drilled through, and the trace gap of the entry side. Where: `pour_radius` and
   `trace_pour_gap` in `via_plan.rs`. Done when a via whose layers have different clearances gets each of them.
 - **Backdrills in Gerber files.** They are used when a board has them (`DrillHole::backdrill_to_layer`), but only a
-  board in JSON can: `load_gerber_bundle` reads a backdrill file as one more set of holes. Where: step 4 in
+  KiCad board or one in JSON can: `load_gerber_bundle` reads a backdrill file as one more set of holes. Where: step 4 in
   `gbrjob.rs`. Done when a backdrill file sets `backdrill_to_layer` on the vias it drills into.

@@ -45,26 +45,31 @@ impl ParsedGerber {
     /// The polygon that the lines and arcs of this file make, for a file that holds the board outline,
     /// and warnings about what is wrong with it or left out. It is the largest one, as others are cut-outs.
     pub fn outline(&self) -> (Vec<[f64; 2]>, Vec<String>) {
-        let size = |ring: &[[f64; 2]]| {
-            let (min, max) = CopperShape::Polygon { outer: ring.to_vec(), holes: Vec::new() }.aabb();
-            (max[0] - min[0]) * (max[1] - min[1])
-        };
-        let mut rings = chain_rings(&self.segments);
-        rings.retain(|(ring, _)| ring.len() >= 3 && size(ring) > 0.0);
-        let Some(largest) = (0..rings.len()).max_by(|&a, &b| size(&rings[a].0).total_cmp(&size(&rings[b].0)))
-        else {
-            return (Vec::new(), Vec::new());
-        };
-        let (ring, is_closed) = rings.swap_remove(largest);
-        let mut warnings = Vec::new();
-        if !is_closed {
-            warnings.push("the board outline has a gap, which was closed with a straight line".into());
-        }
-        if !rings.is_empty() {
-            warnings.push(format!("other rings in the outline, such as cut-outs, are left out: {}", rings.len()));
-        }
-        (ring, warnings)
+        outline_of(&self.segments)
     }
+}
+
+/// The largest ring that lines make when they are joined end to end, and warnings about gaps and other rings.
+pub(crate) fn outline_of(lines: &[([f64; 2], [f64; 2])]) -> (Vec<[f64; 2]>, Vec<String>) {
+    let size = |ring: &[[f64; 2]]| {
+        let (min, max) = CopperShape::Polygon { outer: ring.to_vec(), holes: Vec::new() }.aabb();
+        (max[0] - min[0]) * (max[1] - min[1])
+    };
+    let mut rings = chain_rings(lines);
+    rings.retain(|(ring, _)| ring.len() >= 3 && size(ring) > 0.0);
+    let Some(largest) = (0..rings.len()).max_by(|&a, &b| size(&rings[a].0).total_cmp(&size(&rings[b].0)))
+    else {
+        return (Vec::new(), Vec::new());
+    };
+    let (ring, is_closed) = rings.swap_remove(largest);
+    let mut warnings = Vec::new();
+    if !is_closed {
+        warnings.push("the board outline has a gap, which was closed with a straight line".into());
+    }
+    if !rings.is_empty() {
+        warnings.push(format!("other rings in the outline, such as cut-outs, are left out: {}", rings.len()));
+    }
+    (ring, warnings)
 }
 
 #[derive(Clone, Debug)]

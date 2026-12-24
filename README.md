@@ -39,8 +39,9 @@ written in Rust on WebGPU compute shaders.
   port-1 TDR along the full signal path, two-plane core `Z0(f)`, and 2-port S-parameters. An
   optimiser tunes the traces, cage, pitch and antipad together until the whole TDR curve sits on the target impedance.
   A 2.5D solver gives a first answer for the same designs in a fraction of a second.
-- **Check an imported board**: open its Gerber files, pick a net or pair, and see the impedance and TDR curve along
-  the trace, with its vias, gaps in the ground plane, pads and branches, in seconds and without a 3D simulation.
+- **Check an imported board**: open a KiCad board or its Gerber files, pick a net or pair, and see the
+  impedance and TDR curve along the trace, with its vias, gaps in the ground plane, pads and branches, in
+  seconds and without a 3D simulation.
 - **Simulate antennas**: patch and slot antennas and 1D/2D phased arrays, with their far-field
   radiation pattern in 3D and in polar cuts. The phased array page steers the beam live.
 - **See inside the simulation**: the field as a 3D volume or slice, the declared geometry, the

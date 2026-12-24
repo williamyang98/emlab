@@ -33,6 +33,8 @@ electrostatic_2d = { path = "../electrostatic_2d" }
 electrostatic_2d_ui = { path = "../electrostatic_2d_ui", optional = true }
 gpu_common = { path = "../gpu_common" }
 job_pool = { path = "../job_pool" }
+# Pinned, as it is new and changes a lot. Only `kicad.rs` uses it
+kicad-pcb = "=0.1.1"
 pcb_stackup = { path = "../pcb_stackup" }
 rfd = { workspace = true, optional = true }
 rf_math = { path = "../rf_math" }

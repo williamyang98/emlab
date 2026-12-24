@@ -6,12 +6,12 @@
 
 use std::f64::consts::TAU;
 
-use pcb_stackup::{PcbStackup, StackupLayerKind};
+use pcb_stackup::{CopperContent, PcbStackup, StackupLayerKind};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     error::PcbImportError,
-    geometry::{CopperFeature, CopperShape, Polarity, hypot2, intersect_layer_cut},
+    geometry::{CopperFeature, CopperShape, FeatureRole, Polarity, hypot2, intersect_layer_cut},
     reference::ReferenceNets,
 };
 
@@ -139,6 +139,8 @@ pub enum MissingPart {
     Drills,
     /// Some holes of a drill file, while the others are there.
     SomeDrills,
+    /// Zones of a KiCad board that were saved without their copper.
+    Pours,
     /// It isn't known what the file was for.
     Unknown,
 }
@@ -164,6 +166,9 @@ impl ImportProblem {
             MissingPart::Drills => "The vias and holes in this file are missing.",
             MissingPart::SomeDrills => {
                 "The other vias and holes in this file are there. Traces that need the missing ones end early."
+            }
+            MissingPart::Pours => {
+                "Their copper is missing. Fill all zones in KiCad, save the board and open it again."
             }
             MissingPart::Unknown => {
                 "It was left out. If it is a copper layer, others may be on the wrong stackup row."
@@ -225,6 +230,19 @@ pub(crate) fn check_stackup(stackup: &PcbStackup) -> Result<(), PcbImportError> 
         }
     }
     Ok(())
+}
+
+/// Sets whether the layer's row in the stackup carries signals, ground or both, from its copper.
+pub(crate) fn set_copper_content(stackup: &mut PcbStackup, layer: &CopperLayer) {
+    let has = |role| layer.features.iter().any(|f| f.role == role);
+    if let StackupLayerKind::Copper { content, .. } = &mut stackup.layers[layer.stackup_row].kind {
+        *content = match (has(FeatureRole::Trace), has(FeatureRole::Pour)) {
+            (true, true) => CopperContent::SIGNAL_AND_GROUND,
+            (true, false) => CopperContent::SIGNAL,
+            (false, true) => CopperContent::GROUND,
+            (false, false) => *content,
+        };
+    }
 }
 
 impl PcbBoard {

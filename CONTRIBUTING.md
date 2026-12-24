@@ -32,7 +32,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/transmission_line_2d` | Design: the cross-section of a trace or pair |
 | `engine/via_design` | Shared via config, stackup presets, 3D preview, 2D feed solver, TDR optimiser fit, calculator panels, and result types |
 | `engine/via_25d` | Design: fast 2.5D hybrid electrostatic + ABCD via solver and joint TDR optimiser |
-| `engine/pcb_import` | Reads Gerber and drill files, shows the board, and finds the impedance along a trace |
+| `engine/pcb_import` | Reads KiCad boards, and Gerber and drill files, shows the board, and finds the impedance along a trace |
 | `engine/pcb_stackup` | The layers of a board, with presets and, with `ui`, a table editor and diagram |
 | `engine/ec_fdtd_scenarios` | The validation scenarios and their tests |
 | `engine/bench_common` | Shared benchmark run history, tagging, baseline diffing, call trees, parallelism and churn helpers |

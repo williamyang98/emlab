@@ -6,7 +6,7 @@ use super::{PcbImportPage, count};
 use crate::{BadFiles, ImportProblem, PcbBoard, PickedFile, load_board_files};
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::load_gerber_dir;
+use crate::load_board_dir;
 
 /// The toast that says why a board couldn't be opened.
 const LOAD_TOAST: &str = "pcb_import:load";
@@ -43,7 +43,7 @@ impl PcbImportPage {
     #[cfg(not(target_arch = "wasm32"))]
     fn load_folder(&mut self, ctx: &egui::Context, dir: &std::path::Path) {
         self.folder_path = dir.display().to_string();
-        let loaded = load_gerber_dir(dir, None, BadFiles::LeaveOut).map_err(|e| e.to_string());
+        let loaded = load_board_dir(dir, None, BadFiles::LeaveOut).map_err(|e| e.to_string());
         self.finish_load(ctx, loaded, &dir.display().to_string());
     }
 
@@ -111,8 +111,8 @@ impl PcbImportPage {
                     if ui.button("Open Files…").clicked()
                         && let Some(files) = rfd::FileDialog::new()
                             .add_filter(
-                                "Gerber / Drill / Manifest",
-                                &["gbr", "gbrjob", "drl", "xln", "gtl", "gbl", "gko", "json"],
+                                "KiCad / Gerber / Drill / Manifest",
+                                &["kicad_pcb", "gbr", "gbrjob", "drl", "xln", "gtl", "gbl", "gko", "json"],
                             )
                             .pick_files()
                     {
@@ -123,19 +123,23 @@ impl PcbImportPage {
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.folder_path)
                             .desired_width(ui.available_width() - 60.0)
-                            .hint_text("Path to Gerber folder…"),
+                            .hint_text("Path to a KiCad board or a folder…"),
                     );
                     let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if ui.button("Load").clicked() || enter {
                         let p = std::path::PathBuf::from(self.folder_path.trim());
-                        self.load_folder(ui.ctx(), &p);
+                        if p.is_file() {
+                            self.load_native_file_list(ui.ctx(), &[p]);
+                        } else {
+                            self.load_folder(ui.ctx(), &p);
+                        }
                     }
                 });
             }
 
             #[cfg(target_arch = "wasm32")]
             {
-                if ui.button("Open Gerber Files…").clicked() {
+                if ui.button("Open Files…").clicked() {
                     let slot = self.pending_async_load.clone();
                     let ctx = ui.ctx().clone();
                     wasm_bindgen_futures::spawn_local(async move {
@@ -166,7 +170,7 @@ impl PcbImportPage {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     let fixture = std::path::PathBuf::from(
-                        "engine/pcb_import/tests/fixtures/via_2_layer_differential/output",
+                        "engine/pcb_import/tests/fixtures/via_2_layer_differential",
                     );
                     if fixture.is_dir() && ui.small_button("KiCad 2L Diff").clicked() {
                         self.load_folder(ui.ctx(), &fixture);

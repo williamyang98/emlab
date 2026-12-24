@@ -8,7 +8,7 @@ Both viewers share camera, triad, and MSAA helpers in `visualiser_ui::viewport_3
 
 | Viewer | Input | Role |
 | --- | --- | --- |
-| `pcb_import::preview3d::BoardPreview3d` | Raw `PcbBoard` (Gerber/Excellon) | Fast full-board CAD inspection in 2 draw calls (opaque + translucent), 4× MSAA, native `CopperFeature` / `DrillHole` ray picking for the Entity Inspector, and projected 2D pad labels |
+| `pcb_import::preview3d::BoardPreview3d` | Raw `PcbBoard` (KiCad or Gerber/Excellon) | Fast full-board CAD inspection in 2 draw calls (opaque + translucent), 4× MSAA, native `CopperFeature` / `DrillHole` ray picking for the Entity Inspector, and projected 2D pad labels |
 | `visualiser_ui::SceneComposer` (`SceneViewport`) | `ContinuousScene` + `DiscreteScene` + `MeshReport` | Cropped 3D FDTD simulation workbench: analytical CSG (`CsgGeomLayer`), meshed Yee grid (`YeeGridLayer`), 3D fields, radiation lobes, cutaways, and depth-tested gizmos (`GizmoLayer`) |
 
 ---

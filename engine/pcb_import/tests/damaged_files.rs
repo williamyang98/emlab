@@ -114,7 +114,7 @@ fn other_files_are_skipped_and_listed() {
 fn files_that_are_no_board_give_an_error() {
     let text = "Rotated 90° for the café".as_bytes().to_vec();
     let one = |name: &str| vec![(name.to_owned(), text.clone())];
-    assert_eq!(error(&one("report.txt")), "report.txt: this is not a Gerber, drill or job file");
+    assert_eq!(error(&one("report.txt")), "report.txt: this is not a KiCad board, or a Gerber, drill or job file");
     assert_eq!(error(&one("a-F_Cu.gbr")), "a-F_Cu.gbr: this is not a Gerber file");
     assert_eq!(error(&one("a.drl")), "a.drl: this is not a drill file");
     assert!(error(&one("a.gbrjob")).starts_with("a.gbrjob: "));

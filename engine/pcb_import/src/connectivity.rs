@@ -49,6 +49,7 @@ struct FeatRef {
     feat_idx: usize,
     min: [f64; 2],
     max: [f64; 2],
+    is_named: bool,
 }
 
 /// Assigns net names to any unlabeled `Dark` copper features and plated drills on `board` via
@@ -57,6 +58,7 @@ struct FeatRef {
 /// Features that already carry a net name keep it (and propagate it to touching unlabeled
 /// copper/drills).
 pub fn infer_missing_nets(board: &mut PcbBoard) {
+    let is_named = |net: &Option<String>| net.as_ref().is_some_and(|n| !n.is_empty());
     // Index all Dark copper features across all layers, plus all plated drills.
     let mut feat_refs: Vec<FeatRef> = Vec::new();
     for (l_idx, cl) in board.layers.iter().enumerate() {
@@ -68,6 +70,7 @@ pub fn infer_missing_nets(board: &mut PcbBoard) {
                     feat_idx: f_idx,
                     min,
                     max,
+                    is_named: is_named(&f.net),
                 });
             }
         }
@@ -86,11 +89,15 @@ pub fn infer_missing_nets(board: &mut PcbBoard) {
 
     let mut uf = UnionFind::new(total);
 
-    // 1. Same-layer pairwise connectivity (AABB-filtered).
+    // 1. Same-layer pairwise connectivity (AABB-filtered). Two features with a name have nothing to pass on, and
+    // testing them takes most of the time on a large board.
     for (i, ri) in feat_refs.iter().enumerate() {
         let shape_i = &board.layers[ri.layer_idx].features[ri.feat_idx].shape;
         for (j, rj) in feat_refs.iter().enumerate().skip(i + 1) {
             if ri.layer_idx != rj.layer_idx {
+                break;
+            }
+            if ri.is_named && rj.is_named {
                 continue;
             }
             if !aabb_overlaps(ri.min, ri.max, rj.min, rj.max, TOUCH_TOL_M) {
@@ -128,7 +135,11 @@ pub fn infer_missing_nets(board: &mut PcbBoard) {
         let r_touch = 0.5 * drill.drill_diameter_m + 0.05e-3;
         let drill_node = n_feats + d_slot;
 
+        let has_name = is_named(&drill.net);
         for (i, ri) in feat_refs.iter().enumerate() {
+            if has_name && ri.is_named {
+                continue;
+            }
             let row = board.layers[ri.layer_idx].stackup_row;
             if row < lo || row > hi {
                 continue;

@@ -333,6 +333,17 @@ def test_via_25d_accepts_via_3d_config_and_optimises() -> None:
 # em_lab.pcb_import ---------------------------------------------------------------------------
 
 
+def test_kicad_board_is_the_same_as_its_gerber_files() -> None:
+    fixture = Path(__file__).parents[2] / "pcb_import/tests/fixtures/via_2_layer_differential"
+    path = fixture / "via_2_layer_differential.kicad_pcb"
+    board = pcb_import.PcbBoard.from_kicad_pcb(path)
+    gerber = pcb_import.PcbBoard.from_gerber_dir(fixture / "output")
+    assert board.import_problems == []
+    assert (board.net_names, board.drill_count) == (gerber.net_names, gerber.drill_count)
+    with pytest.raises(ValueError, match="can't be opened"):
+        pcb_import.PcbBoard.from_kicad_pcb(fixture / "none.kicad_pcb")
+
+
 def test_trace_between_chosen_pins() -> None:
     fixture = Path(__file__).parents[2] / "pcb_import/tests/fixtures/olimex_esp32_poe_m2/gerbers"
     board = pcb_import.PcbBoard.from_gerber_dir(fixture)
