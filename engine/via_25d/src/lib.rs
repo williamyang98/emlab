@@ -30,8 +30,8 @@ pub use optimiser::{
     Via25dOptimiser, optimise_via_25d, warm_start_via_3d,
 };
 pub use parallel_plate::ParallelPlateCavity;
-pub use results::{SolvedSlice2d, Via25dResults};
-pub use runner::{RunningVia25d, run_sync};
+pub use results::{SolvedSlice2d, SolvedVia25d, Via25dResults};
+pub use runner::{RunningVia25d, run_sync, solve_sync};
 
 /// Lets Web Workers run this crate's jobs, and those of `via_design`.
 pub fn register_jobs() {

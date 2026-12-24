@@ -4,9 +4,17 @@ use rf_math::{LineMode, LineModes};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    C_0, CoordSystem2d, DiscreteScene2d, ElectrostaticError, FactorizedSolver, Solution2d,
+    C_0, CoordSystem2d, DiscreteScene2d, ElectrostaticError, FactorizedSolver, OuterBoundary, Solution2d,
     scene::NetId, solution::node_charge_from,
 };
+
+/// The potential of every node with 1 V on one net and 0 V on the others, for each of some nets.
+///
+/// The field of any other voltages is a sum of them.
+pub(crate) struct UnitFields {
+    nets: Vec<NetId>,
+    volts: Vec<Vec<f64>>,
+}
 
 /// Pre-factorised solver bound to a [`DiscreteScene2d`].
 ///
@@ -46,6 +54,45 @@ impl SceneSolver {
     /// Solves for the voltage and electric field with the specified net excitations.
     /// Any net not listed in `net_voltages` is grounded at `0.0` V.
     pub fn solve_nets(&self, net_voltages: &[(NetId, f64)]) -> Result<Solution2d, ElectrostaticError> {
+        let voltages = self.voltage_of_each(net_voltages)?;
+        let grid = self.scene.grid();
+        let mut forcing = vec![None; grid.num_nodes()];
+        for (net_idx, nodes) in self.scene.net_nodes.iter().enumerate() {
+            let v = voltages[net_idx];
+            for &(i, j) in nodes {
+                forcing[grid.node_index(i, j)] = Some(v);
+            }
+        }
+        self.factorized.solve_with_forcing(&forcing)
+    }
+
+    /// Like [`Self::solve_nets`], as a sum of `units` where it is one. That takes no solve.
+    pub(crate) fn solve_nets_from(
+        &self,
+        units: &UnitFields,
+        net_voltages: &[(NetId, f64)],
+    ) -> Result<Solution2d, ElectrostaticError> {
+        let voltages = self.voltage_of_each(net_voltages)?;
+        let problem = self.scene.to_problem(net_voltages)?;
+        let bounds = problem.outer_boundaries();
+        // A wall with a voltage adds a field of its own
+        let has_live_wall = [bounds.neg_x, bounds.pos_x, bounds.neg_y, bounds.pos_y]
+            .into_iter()
+            .any(|edge| matches!(edge, OuterBoundary::Dirichlet(volts) if volts != 0.0));
+        let is_known = |net: usize| voltages[net] == 0.0 || units.nets.iter().any(|unit| unit.index() == net);
+        if has_live_wall || !(0..voltages.len()).all(is_known) {
+            return self.solve_nets(net_voltages);
+        }
+        let mut sum = vec![0.0; self.scene.grid().num_nodes()];
+        for (net, unit) in units.nets.iter().zip(&units.volts) {
+            let volts = voltages[net.index()];
+            sum.iter_mut().zip(unit).for_each(|(sum, unit)| *sum += volts * unit);
+        }
+        Ok(Solution2d::new(problem, sum))
+    }
+
+    /// The voltage of every net, 0 for those that aren't listed.
+    fn voltage_of_each(&self, net_voltages: &[(NetId, f64)]) -> Result<Vec<f64>, ElectrostaticError> {
         let mut voltages = vec![0.0; self.scene.num_nets()];
         for &(net, v) in net_voltages {
             if net.index() >= voltages.len() {
@@ -59,16 +106,7 @@ impl SceneSolver {
             }
             voltages[net.index()] = v;
         }
-
-        let grid = self.scene.grid();
-        let mut forcing = vec![None; grid.num_nodes()];
-        for (net_idx, nodes) in self.scene.net_nodes.iter().enumerate() {
-            let v = voltages[net_idx];
-            for &(i, j) in nodes {
-                forcing[grid.node_index(i, j)] = Some(v);
-            }
-        }
-        self.factorized.solve_with_forcing(&forcing)
+        Ok(voltages)
     }
 
     /// Like [`Self::solve_nets`], but each net of `floating` takes the voltage at which it has no net
@@ -107,6 +145,14 @@ impl SceneSolver {
         &self,
         reference: Option<NetId>,
     ) -> Result<CapacitanceMatrix, ElectrostaticError> {
+        Ok(self.capacitance_and_fields(reference)?.0)
+    }
+
+    /// [`Self::capacitance_matrix`], and the fields that it is from.
+    fn capacitance_and_fields(
+        &self,
+        reference: Option<NetId>,
+    ) -> Result<(CapacitanceMatrix, UnitFields), ElectrostaticError> {
         scope::scope!("SceneSolver::capacitance_matrix");
         if let Some(r) = reference
             && r.index() >= self.scene.num_nets()
@@ -124,6 +170,7 @@ impl SceneSolver {
 
         let k = nets.len();
         let mut data = vec![0.0; k * k];
+        let mut units = UnitFields { nets: nets.iter().map(|net| net.0).collect(), volts: Vec::new() };
         if k > 0 {
             let problem = self.factorized.problem();
             let grid = problem.grid();
@@ -163,9 +210,8 @@ impl SceneSolver {
             }
 
             let sol_mat = self.factorized.solve_multi_rhs(&rhs);
-            let mut col_v = vec![0.0; m];
             for (col, &(excited_net, _)) in nets.iter().enumerate() {
-                col_v.fill(0.0);
+                let mut col_v = vec![0.0; m];
                 for &(i, j) in self.scene.net_nodes(excited_net) {
                     col_v[grid.node_index(i, j)] = 1.0;
                 }
@@ -181,15 +227,12 @@ impl SceneSolver {
                         .sum();
                     data[row * k + col] = q;
                 }
+                units.volts.push(col_v);
             }
         }
 
-        Ok(CapacitanceMatrix {
-            nets,
-            reference,
-            coord_system: self.scene.coord_system(),
-            data,
-        })
+        let coord_system = self.scene.coord_system();
+        Ok((CapacitanceMatrix { nets, reference, coord_system, data }, units))
     }
 }
 
@@ -371,16 +414,15 @@ pub fn solve_tem(
     discrete: &DiscreteScene2d,
     reference: NetId,
 ) -> Result<TemParameters, ElectrostaticError> {
-    let (tem, _) = solve_tem_with_solver(discrete, reference)?;
-    Ok(tem)
+    Ok(solve_tem_with_solver(discrete, reference)?.0)
 }
 
-/// Like [`solve_tem`], also returning the factorised dielectric [`SceneSolver`] so callers (such
-/// as [`crate::SolveJob::SolveTem`]) can compute field plots without factorising a third time.
+/// Like [`solve_tem`], also returning the factorised dielectric [`SceneSolver`] and its fields, so that
+/// [`crate::SolveJob::SolveTem`] can plot them without solving again.
 pub(crate) fn solve_tem_with_solver(
     discrete: &DiscreteScene2d,
     reference: NetId,
-) -> Result<(TemParameters, SceneSolver), ElectrostaticError> {
+) -> Result<(TemParameters, SceneSolver, UnitFields), ElectrostaticError> {
     scope::scope!("solve_tem");
     if discrete.coord_system() != CoordSystem2d::Cartesian {
         return Err(ElectrostaticError::InvalidScene(
@@ -389,12 +431,17 @@ pub(crate) fn solve_tem_with_solver(
     }
 
     let solver_diel = SceneSolver::new(discrete.clone())?;
-    let capacitance = solver_diel.capacitance_matrix(Some(reference))?;
+    let (capacitance, units) = solver_diel.capacitance_and_fields(Some(reference))?;
 
-    // Dielectric and vacuum share the exact same sparsity pattern, so reuse the symbolic LLT.
-    let solver_vac =
-        SceneSolver::new_with_symbolic_from(discrete.with_vacuum_dielectric(), &solver_diel)?;
-    let capacitance_vacuum = solver_vac.capacitance_matrix(Some(reference))?;
+    let capacitance_vacuum = if let Some(eps_r) = discrete.uniform_eps_r() {
+        // The field is the same without the material, and the charge that much smaller
+        let data = capacitance.data.iter().map(|c| c / eps_r).collect();
+        CapacitanceMatrix { data, ..capacitance.clone() }
+    } else {
+        // Dielectric and vacuum share the exact same sparsity pattern, so reuse the symbolic LLT.
+        let vacuum = discrete.with_vacuum_dielectric();
+        SceneSolver::new_with_symbolic_from(vacuum, &solver_diel)?.capacitance_matrix(Some(reference))?
+    };
 
     let n = capacitance_vacuum.len();
     let inv_c0_sq = 1.0 / (C_0 * C_0);
@@ -413,6 +460,7 @@ pub(crate) fn solve_tem_with_solver(
                 inductance: vec![l, -l, -l, l],
             },
             solver_diel,
+            units,
         ));
     }
     let mut c0_mat = Mat::<f64>::zeros(n, n);
@@ -438,5 +486,6 @@ pub(crate) fn solve_tem_with_solver(
             inductance,
         },
         solver_diel,
+        units,
     ))
 }

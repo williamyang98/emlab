@@ -21,6 +21,42 @@ pub struct SolvedSlice2d {
     pub solutions: Vec<(String, Solution2d)>,
 }
 
+/// The solved fields of a via and the circuit that they give, for [`Self::synthesize`] or a longer cascade.
+#[derive(Clone, Debug)]
+pub struct SolvedVia25d {
+    pub config: Via25dConfig,
+    pub network: ViaNetworkModel,
+    pub entry_feed: FeedSolution,
+    pub exit_feed: FeedSolution,
+    pub top_core_tem: TemResults2d,
+    pub top_antipad_tem: Option<TemResults2d>,
+    pub total_side_capacitance_f: f64,
+    pub slices: Vec<SolvedSlice2d>,
+    pub caveats: Vec<String>,
+}
+
+impl SolvedVia25d {
+    /// What the via does to a signal. Solves no field.
+    pub fn synthesize(self) -> Result<Via25dResults, String> {
+        let (port_voltages, tdr, sparams, via_impedance) = self.network.synthesize(&self.config.via)?;
+        Ok(Via25dResults {
+            config: self.config,
+            network: self.network,
+            port_voltages,
+            tdr,
+            via_impedance,
+            sparams,
+            entry_feed: self.entry_feed,
+            exit_feed: self.exit_feed,
+            top_core_tem: self.top_core_tem,
+            top_antipad_tem: self.top_antipad_tem,
+            total_side_capacitance_f: self.total_side_capacitance_f,
+            slices: self.slices,
+            caveats: self.caveats,
+        })
+    }
+}
+
 /// Complete output of a 2.5D hybrid electrostatic + cascaded ABCD via solve.
 #[derive(Clone, Debug)]
 pub struct Via25dResults {

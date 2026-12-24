@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 use electrostatic_2d::Solve2d;
-use via_25d::{SolvedSlice2d, Via25dConfig, Via25dResults, ViaNetworkModel};
+use via_25d::{SolvedSlice2d, SolvedVia25d, Via25dConfig, ViaNetworkModel};
 
 use crate::{
     error::PcbImportError,
@@ -59,13 +59,13 @@ pub(crate) enum SolvedPart {
 }
 
 impl SolvedVia {
-    pub(crate) fn new(results: Via25dResults, pair_coupling_f: [f64; 2]) -> Self {
+    pub(crate) fn new(solved: SolvedVia25d, pair_coupling_f: [f64; 2]) -> Self {
         Self {
-            model: results.config,
-            network: results.network,
+            model: solved.config,
+            network: solved.network,
             pair_coupling_f,
-            caveats: results.caveats,
-            fields: results.slices.into(),
+            caveats: solved.caveats,
+            fields: solved.slices.into(),
         }
     }
 
@@ -130,8 +130,8 @@ impl TracePlan {
         if model.via.is_differential() != self.is_differential() {
             return Err(PcbImportError::WrongPieces("a pair needs the model of a pair of vias, a trace that of one".into()));
         }
-        let results = via_25d::run_sync(model).map_err(PcbImportError::Via25d)?;
-        Ok(SolvedVia::new(results, self.via_coupling_f(via)))
+        let solved = via_25d::solve_sync(model).map_err(PcbImportError::Via25d)?;
+        Ok(SolvedVia::new(solved, self.via_coupling_f(via)))
     }
 
     /// Solves one of [`Self::lumped`]. With the cuts of the whole path in `cache`, its result is that of

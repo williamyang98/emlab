@@ -116,13 +116,14 @@ impl SolveJob {
                 SolveOutput::Capacitance(solver.capacitance_matrix(reference).map_err(|e| e.to_string())?)
             }
             Self::SolveTem { scene, reference, field_excitations } => {
-                let (tem, solver) = {
+                let (tem, solver, units) = {
                     scope::scope!("es2d::solve_tem_c_c0_l");
                     solve_tem_with_solver(&scene, reference).map_err(|e| e.to_string())?
                 };
                 let solutions = {
                     scope::scope!("es2d::solve_field_plots");
-                    solve_all(&solver, &field_excitations)?
+                    let plots = field_excitations.iter().map(|voltages| solver.solve_nets_from(&units, voltages));
+                    plots.collect::<Result<_, _>>().map_err(|e| e.to_string())?
                 };
                 let solve_s = 1e-9 * (scope::timing::now_ns() - started_ns) as f64;
                 SolveOutput::Tem { tem, solutions, solve_s }

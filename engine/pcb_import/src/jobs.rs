@@ -9,7 +9,7 @@ use job_pool::{Job, JobContext, JobError, Shared, SharedData};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    PcbImportError, SolvedLumped, SolvedVia, TracePlan, TraceSegment,
+    PcbImportError, SolvedLumped, TracePlan, TraceSegment,
     board::PcbBoard,
     slicer::{CachedSliceImpedance, CrossSectionConfig, SliceCache},
 };
@@ -37,9 +37,10 @@ pub(crate) struct SolveCut {
     pub segment: usize,
 }
 
-/// One of the vias in [`TracePlan::segments`].
+/// [`SolvedVia::pair_coupling_f`](crate::SolvedVia::pair_coupling_f) of one of the vias in [`TracePlan::segments`]. The
+/// fields of a via are jobs of [`via_25d`].
 #[derive(Serialize, Deserialize)]
-pub(crate) struct SolveVia {
+pub(crate) struct SolveViaCoupling {
     pub plan: Shared<TracePlan>,
     pub segment: usize,
 }
@@ -53,13 +54,14 @@ pub(crate) struct SolveLumped {
     pub cuts: SliceCache,
 }
 
-/// Lets Web Workers run them.
+/// Lets Web Workers run them, and those of the vias.
 pub fn register_jobs() {
+    via_25d::register_jobs();
     job_pool::register_shared::<PcbBoard>();
     job_pool::register_shared::<TracePlan>();
     job_pool::register::<PlanTrace>();
     job_pool::register::<SolveCut>();
-    job_pool::register::<SolveVia>();
+    job_pool::register::<SolveViaCoupling>();
     job_pool::register::<SolveLumped>();
 }
 
@@ -96,16 +98,16 @@ impl Job for SolveCut {
     }
 }
 
-impl Job for SolveVia {
-    const NAME: &'static str = "solve a via";
-    type Output = Box<SolvedVia>;
+impl Job for SolveViaCoupling {
+    const NAME: &'static str = "solve the coupling at a via";
+    type Output = [f64; 2];
     type Error = PcbImportError;
 
-    fn run(self, _: &JobContext) -> Result<Box<SolvedVia>, JobError<PcbImportError>> {
+    fn run(self, _: &JobContext) -> Result<[f64; 2], JobError<PcbImportError>> {
         let Some(TraceSegment::ViaJump(via)) = self.plan.segments.get(self.segment) else {
             return Err(wrong_piece());
         };
-        self.plan.solve_via(via, &via.model).map(Box::new).map_err(JobError::Failed)
+        Ok(self.plan.via_coupling_f(via))
     }
 }
 

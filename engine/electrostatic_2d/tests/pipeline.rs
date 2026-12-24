@@ -2,7 +2,8 @@ use std::f64::consts::PI;
 
 use electrostatic_2d::{
     Aabb2d, Axis2d, ContinuousScene2d, CoordSystem2d, EPSILON_0, ElectrostaticError, Grid2d, Material2d,
-    Mesher2d, NetId, Problem2d, SceneSolver, Shape2d, Solution2d, TemParameters, solve, solve_tem,
+    Mesher2d, NetId, Problem2d, SceneSolver, Shape2d, Solution2d, SolveJob, SolveOutput, TemParameters, solve,
+    solve_tem,
 };
 use rf_math::LineMode;
 
@@ -436,4 +437,45 @@ fn a_floating_conductor_has_no_net_charge() {
     let (i, j) = on_sheet[0];
     assert!((field.voltage(i, j) - 0.25).abs() < 1e-9);
     assert!(field.conductor_charge(on_sheet).abs() < 1e-9 * EPSILON_0);
+}
+
+/// Where a line has one material everywhere, the vacuum isn't solved, and no field is solved again for a plot. Both
+/// have to be what a solve gives.
+#[test]
+fn what_a_tem_solve_skips_is_what_a_solve_would_give() {
+    for eps_below in [4.2, 3.1] {
+        let mut scene = ContinuousScene2d::cartesian();
+        let [gnd, p, n] = ["gnd", "p", "n"].map(|name| scene.add_net(name));
+        scene.add_dielectric(Material2d::dielectric("above", 4.2, [0.5; 4]), Shape2d::rect([-1e-3; 2], [1e-3; 2]));
+        let below = Material2d::dielectric("below", eps_below, [0.5; 4]);
+        scene.add_dielectric(below, Shape2d::rect([-1e-3; 2], [1e-3, 0.0]));
+        scene.add_conductor(gnd, Shape2d::segment([-1e-3, -1e-3], [1e-3, -1e-3]));
+        scene.add_conductor(p, Shape2d::circle([-0.3e-3, 0.1e-3], 0.15e-3));
+        scene.add_conductor(n, Shape2d::circle([0.4e-3, 0.0], 0.1e-3));
+        let mesher = Mesher2d::new().max_cell(0.05e-3).padding_axis(Axis2d::X, 0.0, 0.0).padding_axis(Axis2d::Y, 0.0, 0.0);
+        let (discrete, _) = mesher.mesh(&scene).unwrap();
+
+        // The last one drives the reference too
+        let voltages = [vec![(p, 0.5), (n, -0.5)], vec![(p, 1.0), (n, 1.0)], vec![(n, 2.0), (gnd, 0.7)]];
+        let job = SolveJob::SolveTem {
+            scene: discrete.clone(),
+            reference: gnd,
+            field_excitations: voltages.to_vec(),
+        };
+        let SolveOutput::Tem { tem, solutions, .. } = job.execute().unwrap() else { panic!("not a line") };
+
+        let vacuum = SceneSolver::new(discrete.with_vacuum_dielectric()).unwrap();
+        let expected = vacuum.capacitance_matrix(Some(gnd)).unwrap();
+        for (c, expected) in tem.capacitance_vacuum.data.iter().zip(&expected.data) {
+            assert!((c / expected - 1.0).abs() < 1e-10, "{c:e} {expected:e}");
+        }
+        let solver = SceneSolver::new(discrete).unwrap();
+        for (voltages, field) in voltages.iter().zip(&solutions) {
+            let expected = solver.solve_nets(voltages).unwrap();
+            for (v, expected) in field.voltages().iter().zip(expected.voltages()) {
+                assert!((v - expected).abs() < 1e-10, "{v} {expected}");
+            }
+            assert!((field.field_energy() / expected.field_energy() - 1.0).abs() < 1e-10);
+        }
+    }
 }

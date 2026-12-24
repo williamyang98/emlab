@@ -25,8 +25,8 @@ mod tests {
             "solve a cut",
             "solve a cut of a via",
             "solve a pad, branch or gap",
-            "solve a via",
             "solve a via's trace",
+            "solve the coupling at a via",
         ];
         assert_eq!(job_pool::registered(), expected);
     }

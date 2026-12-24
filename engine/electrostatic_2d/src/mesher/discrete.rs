@@ -105,6 +105,13 @@ impl DiscreteScene2d {
         copy
     }
 
+    /// The relative permittivity, if it is the same everywhere.
+    pub(crate) fn uniform_eps_r(&self) -> Option<f64> {
+        let first = *self.eps_r.first()?;
+        // The mean over the shapes in a cell is off by rounding
+        self.eps_r.iter().all(|eps_r| (eps_r / first - 1.0).abs() < 1.0e-12).then_some(first)
+    }
+
     /// Builds a [`Problem2d`] assigning the given voltages to each [`NetId`].
     /// Any declared net not listed in `net_voltages` defaults to `0.0` V (grounded).
     pub fn to_problem(&self, net_voltages: &[(NetId, f64)]) -> Result<Problem2d, ElectrostaticError> {

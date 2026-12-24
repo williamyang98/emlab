@@ -7,20 +7,21 @@ use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use job_pool::{Job, JobHandle, Shared, submit};
 use rf_math::{Complex64, TdrProfile};
-use via_25d::SolvedSlice2d;
+use via_25d::{RunningVia25d, SolvedSlice2d, SolvedVia25d};
 
 use crate::{
     board::PcbBoard,
     cascade::Joined,
     error::PcbImportError,
-    jobs::{SolveCut, SolveLumped, SolveVia},
+    jobs::{SolveCut, SolveLumped, SolveViaCoupling},
     path::PathCoverage,
     plane_gaps::PlaneGapResult,
     slicer::{CrossSectionConfig, SliceCache, SliceResult},
-    solved::{SolvedLumped, SolvedSegment},
+    solved::{SolvedLumped, SolvedSegment, SolvedVia},
     stubs::StubResult,
     trace_plan::{LumpedKind, LumpedPlan, TracePlan, TraceSegment},
     via_parts::ViaPart,
+    via_plan::ViaJumpPlan,
 };
 
 /// Summary of one via jump detected and solved along a traced path.
@@ -278,18 +279,68 @@ impl<J: Job<Error = PcbImportError>> Piece<J> {
     }
 }
 
+/// The jobs for a via of the trace.
+struct ViaPiece {
+    /// `None` once it is solved.
+    running: Option<RunningVia25d>,
+    solved: Option<Result<SolvedVia25d, PcbImportError>>,
+    coupling: Piece<SolveViaCoupling>,
+}
+
+impl ViaPiece {
+    fn start(
+        plan: &Shared<TracePlan>,
+        segment: usize,
+        via: &ViaJumpPlan,
+        on_progress: &(impl Fn() + Clone + Send + 'static),
+    ) -> Self {
+        let (running, solved) = match via.model.start(on_progress.clone()) {
+            Ok(running) => (Some(running), None),
+            Err(why) => (None, Some(Err(PcbImportError::Via25d(why)))),
+        };
+        // A single trace has none
+        let coupling = if plan.is_differential() {
+            Piece::start(SolveViaCoupling { plan: plan.clone(), segment }, on_progress.clone())
+        } else {
+            Piece::Solved(Some(Ok([0.0; 2])))
+        };
+        Self { running, solved, coupling }
+    }
+
+    fn update(&mut self) {
+        if let Some(solved) = self.running.as_mut().and_then(RunningVia25d::poll_solved) {
+            self.running = None;
+            self.solved = Some(solved.map_err(PcbImportError::Via25d));
+        }
+        self.coupling.update();
+    }
+
+    fn is_solved(&self) -> bool {
+        self.running.is_none() && self.coupling.is_solved()
+    }
+
+    /// Nothing is left of it after that.
+    fn take(&mut self) -> Option<Result<SolvedVia, PcbImportError>> {
+        if !self.is_solved() {
+            return None;
+        }
+        let (solved, coupling_f) = (self.solved.take()?, self.coupling.take()?);
+        Some(solved.and_then(|solved| Ok(SolvedVia::new(solved, coupling_f?))))
+    }
+}
+
 /// Where the result of one of [`TracePlan::segments`] comes from.
 enum PathPiece {
     Cut(Piece<SolveCut>),
     /// It looks the same as this earlier one.
     SameAs(usize),
-    Via(Piece<SolveVia>),
+    Via(Box<ViaPiece>),
 }
 
 /// The profile of a trace or pair while it is being solved. [`Self::run`] solves it all, and [`Self::poll`] gives the
 /// results as they come, for a user interface. Dropping it stops what is left.
 ///
-/// Every piece is a job of its own on the [`job_pool`], and they can finish in any order. The results are the same as
+/// Every piece has its own jobs on the [`job_pool`], and they can finish in any order. The results are the same as
 /// one after the other. Cuts, vias and pads need nothing from each other. Branches and gaps use the cuts of the whole
 /// path, so they come after it.
 pub struct TraceAnalysis {
@@ -428,7 +479,7 @@ impl TraceAnalysis {
         while let Some(piece) = self.path.get_mut(self.segments.len()) {
             let solved = match piece {
                 PathPiece::Cut(cut) => cut.take().map(|solved| solved.map(SolvedSegment::CrossSection)),
-                PathPiece::Via(via) => via.take().map(|solved| solved.map(SolvedSegment::ViaJump)),
+                PathPiece::Via(via) => via.take().map(|solved| solved.map(|via| SolvedSegment::ViaJump(Box::new(via)))),
                 PathPiece::SameAs(earlier) => Some(self.segments[*earlier].clone()),
             };
             let Some(solved) = solved else { break };
@@ -461,8 +512,8 @@ impl TraceAnalysis {
         for (i, segment) in self.plan.segments.iter().enumerate() {
             let plan = self.plan.clone();
             self.path.push(match segment {
-                TraceSegment::ViaJump(_) => {
-                    PathPiece::Via(Piece::start(SolveVia { plan, segment: i }, on_progress.clone()))
+                TraceSegment::ViaJump(via) => {
+                    PathPiece::Via(Box::new(ViaPiece::start(&plan, i, via, on_progress)))
                 }
                 TraceSegment::CrossSection(cut) => match first_of.get(&cut.signature) {
                     Some(&earlier) => PathPiece::SameAs(earlier),

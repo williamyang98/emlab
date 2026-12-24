@@ -169,9 +169,10 @@ Jobs that were stopped or lost in the browser aren't in the timeline, as nothing
 | Work | Jobs |
 | --- | --- |
 | Planning a trace | One |
-| Cuts, vias and pads of a trace | One each, all at once. A cut makes its mesh in the job. Cuts that look the same are solved once |
+| Cuts and pads of a trace | One each, all at once. A cut makes its mesh in the job. Cuts that look the same are solved once |
+| Vias of a trace | Those of a 2.5D via, at the same time as the cuts and pads. A pair has one more, for the coupling between its sides |
 | Branches and gaps of a trace | One each, once all cuts are there, as they use them |
-| A 2.5D via, also in its optimiser | One for each trace that wasn't solved before, then one for each cut, with its mesh |
+| A 2.5D via, also in its optimiser | One for each trace that wasn't solved before, and one for each cut, with its mesh. The cuts wait for the traces if a width isn't known yet |
 | The start of the 3D via optimiser | One, for its first guess from the 2.5D model |
 | 2D solves of the other pages | One for each field. Their mesh is still made on the app's thread |
 
