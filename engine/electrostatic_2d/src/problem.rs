@@ -69,11 +69,6 @@ impl Problem2d {
         self.coord_system
     }
 
-    pub fn set_coord_system(&mut self, coord_system: CoordSystem2d) -> &mut Self {
-        self.coord_system = coord_system;
-        self
-    }
-
     #[inline]
     pub fn outer_boundaries(&self) -> EdgeSpec<OuterBoundary> {
         self.outer_boundary
@@ -95,12 +90,6 @@ impl Problem2d {
     #[inline]
     pub fn cell_eps_r(&self, i: usize, j: usize) -> f64 {
         self.eps_r[self.grid.cell_index(i, j)]
-    }
-
-    /// Raw per-cell relative permittivity slice in row-major cell order.
-    #[inline]
-    pub fn eps_r_slice(&self) -> &[f64] {
-        &self.eps_r
     }
 
     /// Sets the relative permittivity $\varepsilon_r$ of cell `(i, j)`.
@@ -150,13 +139,6 @@ impl Problem2d {
     pub fn set_forcing(&mut self, i: usize, j: usize, voltage: f64) -> &mut Self {
         let idx = self.grid.node_index(i, j);
         self.forcing[idx] = Some(voltage);
-        self
-    }
-
-    /// Clears any explicit forcing potential at node `(i, j)`.
-    pub fn clear_forcing(&mut self, i: usize, j: usize) -> &mut Self {
-        let idx = self.grid.node_index(i, j);
-        self.forcing[idx] = None;
         self
     }
 

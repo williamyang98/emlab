@@ -704,20 +704,6 @@ pub fn prepare_slice_for_inspector(
     }))
 }
 
-/// Solves [`prepare_slice_for_inspector`] on this thread.
-pub fn solve_slice_for_inspector(
-    board: &PcbBoard,
-    center: [f64; 2],
-    cut_dir: [f64; 2],
-    signal_layer: usize,
-    signal_nets: SignalNets<'_>,
-    config: &CrossSectionConfig,
-) -> Result<SolvedSliceInspector, PcbImportError> {
-    prepare_slice_for_inspector(board, center, cut_dir, signal_layer, signal_nets, config)?
-        .run()
-        .map_err(PcbImportError::Electrostatic)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

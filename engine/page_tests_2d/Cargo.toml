@@ -7,7 +7,6 @@ description = "Interactive 2D electrostatic validation tests page for Impedance 
 [dependencies]
 egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
 # workspace crates
-electrostatic_2d = { path = "../electrostatic_2d" }
 electrostatic_2d_scenarios = { path = "../electrostatic_2d_scenarios" }
 electrostatic_2d_ui = { path = "../electrostatic_2d_ui" }
 visualiser_ui = { path = "../visualiser_ui" }

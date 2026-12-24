@@ -23,7 +23,7 @@ use crate::{
     rf_math::{
         C0_SI, MicrostripAnalytics, TwoPortNetworkResult, bipolar_gaussian_pulse_timed,
         extract_two_port_network, gaussian_pulse_steps, median, microstrip_hammerstad_jensen,
-        microstrip_wheeler, recommended_gaussian_pulse,
+        recommended_gaussian_pulse,
     },
 };
 
@@ -194,15 +194,6 @@ impl MicrostripSpec {
 
     pub fn hammerstad_jensen(&self) -> Result<MicrostripAnalytics, String> {
         microstrip_hammerstad_jensen(
-            self.trace_width_m,
-            self.substrate_height_m,
-            self.epsilon_r as f64,
-            self.metal_thickness_m,
-        )
-    }
-
-    pub fn wheeler(&self) -> Result<MicrostripAnalytics, String> {
-        microstrip_wheeler(
             self.trace_width_m,
             self.substrate_height_m,
             self.epsilon_r as f64,

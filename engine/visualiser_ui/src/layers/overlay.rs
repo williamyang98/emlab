@@ -106,20 +106,6 @@ impl OverlayLayer {
         }
         vis
     }
-
-    /// Paints this overlay directly onto an `egui::Painter` for `rect`.
-    pub fn paint_to_painter(&self, painter: &egui::Painter, rect: egui::Rect) {
-        if !self.visible || self.opacity <= 1e-4 {
-            return;
-        }
-        if let Some(overlay) = &self.scene_overlay {
-            let proj = self.frame.overlay_projection(&self.camera, overlay.metadata.grid_size, rect);
-            paint_3d_overlays(painter, &proj, overlay, self.effective_visibility(), &self.viewport);
-        }
-        if let Some((floor_db, ceil_db, peak_dbi)) = self.lobe_colorbar {
-            paint_lobe_colorbar(painter, rect, floor_db, ceil_db, peak_dbi, &self.viewport);
-        }
-    }
 }
 
 impl FieldRenderShader for OverlayLayer {

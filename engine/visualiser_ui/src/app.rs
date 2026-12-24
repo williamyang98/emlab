@@ -101,10 +101,6 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         self.overlay_visibility = vis;
     }
 
-    pub fn overlay_visibility_mut(&mut self) -> &mut OverlayVisibility {
-        &mut self.overlay_visibility
-    }
-
     /// Lets the geometry inspector bake and read back the equivalent circuit on `gpu`.
     pub fn set_inspector_gpu(&mut self, gpu: GpuContext) {
         self.geometry_inspector.set_gpu(gpu);

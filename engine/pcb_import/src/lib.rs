@@ -61,7 +61,7 @@ pub use reference::ReferenceNets;
 pub use slicer::{
     CachedSliceImpedance, CopperPart, CrossSectionConfig, CutCopper, SignalNets, SliceCache, SliceLayout, SliceResult,
     SolvedSliceInspector, build_cross_section_scene, solve_cross_section,
-    prepare_slice_for_inspector, solve_slice_for_inspector,
+    prepare_slice_for_inspector,
 };
 
 pub use solved::{SolvedLumped, SolvedSegment, SolvedVia};

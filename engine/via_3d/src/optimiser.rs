@@ -490,11 +490,6 @@ impl ViaOptimiser {
         Ok(PreparingOptimiser { spec, original: base.clone(), job: submit_with(Priority::First, job).on_done(on_done) })
     }
 
-    /// The first guess from the 2D models, until it is up for simulating. `None` if that is the original.
-    pub fn warm_start(&self) -> Option<&ViaConfig> {
-        self.warm.as_ref()
-    }
-
     pub fn spec(&self) -> &ViaOptimiseSpec {
         &self.spec
     }

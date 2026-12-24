@@ -47,10 +47,6 @@ impl Tests3dPage {
         &self.ui_app
     }
 
-    pub fn ui_app_mut(&mut self) -> &mut VisualiserUi<ScenarioDriver> {
-        &mut self.ui_app
-    }
-
     /// Offers the host's profiler as a tab beside the workspace.
     pub fn set_profiler(&mut self, profiler: visualiser_ui::profiler_panel::SharedProfiler) {
         self.ui_app.set_profiler(profiler);

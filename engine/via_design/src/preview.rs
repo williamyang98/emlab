@@ -80,11 +80,6 @@ impl ZMap {
             s0 + (z - r0) / (r1 - r0) * (s1 - s0)
         }
     }
-
-    /// Drawn height per real height outside the board (1 at true scale).
-    pub fn outside_scale(&self) -> f64 {
-        self.outside
-    }
 }
 
 /// Which features of the design something belongs to, as a bit mask: the preview's solids,

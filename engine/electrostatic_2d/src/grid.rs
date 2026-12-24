@@ -302,10 +302,4 @@ impl Grid2d {
         debug_assert!(i < self.nx() && j < self.ny());
         i + j * self.nx()
     }
-
-    /// Returns `true` if node `(i, j)` lies on the outer perimeter of the grid.
-    #[inline]
-    pub fn is_perimeter_node(&self, i: usize, j: usize) -> bool {
-        i == 0 || i == self.nx() || j == 0 || j == self.ny()
-    }
 }

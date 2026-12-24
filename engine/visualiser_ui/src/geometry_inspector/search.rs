@@ -5,7 +5,6 @@
 //! **Nets**, **Layers**, **Roles**, and **Shapes** filtering/highlighting when a declared scene
 //! is present.
 
-use std::collections::HashSet;
 
 use ec_fdtd_3d::{
     Aabb, ContinuousScene, LumpedKind, Measure, SceneId, ShapeRole, scene::CsgOp,
@@ -1209,12 +1208,6 @@ impl GeometryInspector {
                 overlay_vis.highlighted = None;
             }
         }
-    }
-
-    /// Helper used by tests to verify every unique role present in `scene`.
-    #[allow(dead_code)]
-    pub(crate) fn unique_roles(scene: &ContinuousScene) -> HashSet<ShapeRole> {
-        Self::present_roles(scene).into_iter().collect()
     }
 }
 

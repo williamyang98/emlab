@@ -22,7 +22,7 @@ const docsUrl = computed(() => `${import.meta.env.BASE_URL}docs/`);
         <div class="card-body">
           <h2 class="card-title">Validation Tests 3D Workbench</h2>
           <p class="text-sm text-base-content/75">
-            Run all 32 built-in RF &amp; physics validation scenarios directly in your browser using
+            Run all built-in RF &amp; physics validation scenarios directly in your browser using
             WebGPU and WASM, with live 3D volume, 2D slice, polar, and 3D radiation lobe views.
           </p>
           <div class="card-actions justify-end pt-2">

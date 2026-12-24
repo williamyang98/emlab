@@ -965,7 +965,6 @@ dependencies = [
  "bytemuck",
  "cgmath",
  "enum-map",
- "futures",
  "gpu_common",
  "ndarray",
  "num-complex",
@@ -988,11 +987,9 @@ dependencies = [
  "phased_array_3d",
  "pollster 1.0.3",
  "rf_math",
- "rustfft",
  "sim_report",
  "transmission_line_3d",
  "via_3d",
- "wgpu",
 ]
 
 [[package]]
@@ -1188,7 +1185,6 @@ version = "0.1.0"
 dependencies = [
  "faer",
  "job_pool",
- "js-sys",
  "rf_math",
  "scope",
  "serde",
@@ -3293,7 +3289,6 @@ name = "page_tests_2d"
 version = "0.1.0"
 dependencies = [
  "egui",
- "electrostatic_2d",
  "electrostatic_2d_scenarios",
  "electrostatic_2d_ui",
  "visualiser_ui",
@@ -3303,7 +3298,6 @@ dependencies = [
 name = "page_tests_3d"
 version = "0.1.0"
 dependencies = [
- "cgmath",
  "ec_fdtd_3d",
  "ec_fdtd_scenarios",
  "egui",
@@ -3312,7 +3306,6 @@ dependencies = [
  "egui_plot",
  "gpu_common",
  "log",
- "ndarray",
  "pollster 1.0.3",
  "visualiser_ui",
  "wgpu",
@@ -3430,7 +3423,6 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "gpu_common",
- "ndarray",
  "pollster 1.0.3",
  "rf_math",
  "visualiser_ui",
@@ -4936,11 +4928,9 @@ dependencies = [
  "gpu_common",
  "job_pool",
  "pcb_stackup",
- "pollster 1.0.3",
  "rf_math",
  "search_ui",
  "serde",
- "transmission_line_2d",
  "via_design",
  "visualiser_ui",
 ]
@@ -4949,14 +4939,12 @@ dependencies = [
 name = "via_3d"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
  "cgmath",
  "ec_fdtd_3d",
  "egui",
  "egui-wgpu",
  "egui_kittest",
  "egui_plot",
- "electrostatic_2d",
  "gpu_common",
  "job_pool",
  "pcb_stackup",
@@ -4964,7 +4952,6 @@ dependencies = [
  "rf_math",
  "search_ui",
  "serde",
- "transmission_line_2d",
  "via_25d",
  "via_design",
  "visualiser_ui",
@@ -4986,7 +4973,6 @@ dependencies = [
  "gpu_common",
  "job_pool",
  "pcb_stackup",
- "pollster 1.0.3",
  "rf_math",
  "search_ui",
  "serde",
@@ -5008,7 +4994,6 @@ dependencies = [
  "egui_kittest",
  "egui_material_icons",
  "egui_plot",
- "futures",
  "gpu_common",
  "job_pool",
  "log",

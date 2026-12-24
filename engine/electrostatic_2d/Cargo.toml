@@ -11,6 +11,3 @@ rf_math = { path = "../rf_math" }
 scope = { path = "../scope" }
 serde = { workspace = true }
 thiserror = { workspace = true }
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-js-sys = { workspace = true }

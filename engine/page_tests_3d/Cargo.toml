@@ -5,13 +5,11 @@ edition = "2024"
 description = "Interactive RF & physics validation tests page for Impedance Lab workbench"
 
 [dependencies]
-cgmath = { workspace = true }
 egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
 egui_extras = { workspace = true }
 egui_plot = { workspace = true }
 egui-wgpu = { workspace = true }
 log = { workspace = true }
-ndarray = { workspace = true }
 wgpu = { workspace = true }
 # workspace crates
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }

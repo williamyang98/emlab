@@ -143,12 +143,6 @@ impl Mesher2d {
         self
     }
 
-    /// Per-edge open-air padding.
-    pub fn padding_edges(mut self, padding: EdgeSpec<f64>) -> Self {
-        self.padding = padding;
-        self
-    }
-
     /// Same outer boundary condition on all four edges.
     pub fn outer_boundary(mut self, boundary: OuterBoundary) -> Self {
         self.outer_boundaries = EdgeSpec::uniform(boundary);

@@ -230,14 +230,6 @@ impl<'a> CustomSimulationDriver<'a> {
         }
     }
 
-    pub fn from_owned(
-        title: impl Into<String>,
-        sim: Simulation,
-        action: StepAction<'a>,
-    ) -> Self {
-        Self::new(title, SimulationRef::Owned(Box::new(sim)), action)
-    }
-
     pub fn from_borrowed(
         title: impl Into<String>,
         sim: &'a mut Simulation,
@@ -272,17 +264,6 @@ impl<'a> CustomSimulationDriver<'a> {
 
     pub fn simulation(&self) -> &Simulation {
         &self.sim
-    }
-
-    pub fn simulation_mut(&mut self) -> &mut Simulation {
-        &mut self.sim
-    }
-
-    pub fn into_simulation(self) -> Option<Simulation> {
-        match self.sim {
-            SimulationRef::Owned(sim) => Some(*sim),
-            SimulationRef::Borrowed(_) => None,
-        }
     }
 }
 
@@ -407,11 +388,6 @@ impl FieldDataInspector {
 
     pub fn with_suggested_z_slice(mut self, z: usize) -> Self {
         self.suggested_z = z.min(self.field_data.grid_size.z.saturating_sub(1));
-        self
-    }
-
-    pub fn with_overlay(mut self, overlay: SceneOverlay) -> Self {
-        self.overlay = overlay;
         self
     }
 

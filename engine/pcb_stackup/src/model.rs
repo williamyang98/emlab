@@ -177,13 +177,6 @@ impl DielectricPreset {
             Self::Air => 1.0,
         }
     }
-
-    pub fn default_kind(self) -> DielectricKind {
-        match self {
-            Self::SolderMask => DielectricKind::SolderMask,
-            _ => DielectricKind::Dielectric,
-        }
-    }
 }
 
 /// Standard PCB copper weights (plus 0-thickness 2D PEC sheet).
@@ -234,11 +227,6 @@ impl CopperContent {
 
     pub const fn bits(self) -> u8 {
         self.0
-    }
-
-    /// `None` unless `bits` is one of [`Self::ALL`].
-    pub fn from_bits(bits: u8) -> Option<Self> {
-        Self::ALL.into_iter().find(|c| c.0 == bits)
     }
 
     pub const fn contains(self, other: Self) -> bool {

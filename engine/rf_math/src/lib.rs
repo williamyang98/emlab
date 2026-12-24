@@ -509,23 +509,6 @@ pub fn gaussian_pulse_steps(
     ((window / dt).ceil() as usize + 1).max(2)
 }
 
-/// Evaluates one sample of `recommended_gaussian_pulse` at step `n` (streaming generator form).
-pub fn sample_gaussian_pulse(
-    step: usize,
-    dt: f64,
-    f_max_hz: f64,
-    amplitude: f64,
-    attenuation_db_at_fmax: f64,
-    delay_sigmas: f64,
-) -> f32 {
-    let ln_factor = (attenuation_db_at_fmax / 20.0) * 10.0f64.ln();
-    let sigma_t = (2.0 * ln_factor).sqrt() / (2.0 * PI * f_max_hz);
-    let t0 = delay_sigmas * sigma_t;
-    let t = (step as f64) * dt;
-    let arg = (t - t0) / sigma_t;
-    (amplitude * (-0.5 * arg * arg).exp()) as f32
-}
-
 /// Zero-DC-mean differentiated Gaussian pulse (normalized to peak 1.0) avoiding CFS-CPML
 /// ultra-low-frequency crawl during long decay-stop runs, `num_steps` long.
 pub fn bipolar_gaussian_pulse(dt: f64, f_max_hz: f64, num_steps: usize) -> Vec<f32> {

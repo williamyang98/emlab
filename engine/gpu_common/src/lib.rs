@@ -13,15 +13,13 @@
 //!   `GpuContext::poll_once` or a blocking wait.
 //! - **Profiling**: `profiler` records CPU scopes (`profile_scope!`) and GPU pass timestamps
 //!   (`profiler::begin_compute_pass`), and places both on one CPU clock.
-//! - **Other**: `Camera2D`, and with the `tests` feature a shared test device
+//! - **Other**: with the `tests` feature, a shared test device
 //!   (`tests::get_test_context`).
 
 pub mod bindings;
-pub mod camera_2d;
 pub mod context;
 pub mod error;
 pub mod memory;
-pub mod mesh;
 pub mod ndgpuarray;
 pub mod poller;
 pub mod primitives;

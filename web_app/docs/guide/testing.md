@@ -6,7 +6,7 @@ How tests are organised across Rust, `egui_kittest`, Python, proofs, and the web
 
 | Test type | What it covers | GPU | Display | In CI? | Filter / control |
 | --- | --- | --- | --- | --- | --- |
-| Rust CPU | Unit, mesher, math, config, 2D BEM | No | No | Yes | Default |
+| Rust CPU | Unit, mesher, math, config, 2D solvers | No | No | Yes | Default |
 | Rust UI (headless) | `egui_kittest` layout, input, state, labels | No | No | Yes | Default |
 | Rust UI (GPU) | `egui_kittest` PNG snapshots & pixel/callback probes | Yes | No | No | `--skip gpu_` (`UPDATE_SNAPSHOTS=1`) |
 | Rust GPU (quick) | Shaders, FDTD pipelines, scenario catalog | Yes | No | No | `--skip gpu_` |
@@ -22,7 +22,7 @@ Two axes separate almost every test:
 
 ## Running tests locally
 
-Build Rust tests with `--release`: FDTD and 2D BEM runs are much faster in release mode.
+Build Rust tests with `--release`: FDTD and 2D solver runs are much faster in release mode.
 
 ### Fast iteration (inner loop)
 

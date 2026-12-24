@@ -9,7 +9,7 @@ With a Python virtual environment active (see [Setup](#setup)):
 ```bash
 cargo run --release -p workbench_app                 # the workbench
 cargo test --release                                 # every Rust test but the slow ones
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 ```
 
 Before a pull request, run the [checklist](#before-a-pull-request).
@@ -48,7 +48,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/workbench_app` | Desktop and browser app hosting the workbench pages |
 | `engine/remote_workbench` | Native window host (`RemoteWindow`) for `page_remote`, used by the Python bindings |
 | `engine/em_lab_py` | Python / NumPy bindings (the `em_lab` package) |
-| `engine/electrostatic_3d` | Placeholder for an electrostatic solver; only draft shaders so far |
+| `engine/electrostatic_3d` | Placeholder for a 3D electrostatic solver; only draft shaders so far |
 | `proofs/` | SymPy derivations of the update equations, and the cross-reference checks |
 | `web_app/` | Vue site with the browser workbench and the VitePress docs (`web_app/docs/`), including the `em_lab` guide (`web_app/docs/python/`) |
 | `pdfs/` | Reference papers and lecture notes |
@@ -180,9 +180,8 @@ PyO3 and NumPy features that need a newer Python. The minimum is set twice, by `
 the `abi3-py310` feature in `Cargo.toml`. A Linux wheel needs the same glibc or a newer one, so build
 those to share in maturin's `manylinux` container. `python -m maturin sdist` packs the source.
 
-`web_app/docs/python/index.md` (Python library on the docs site) lists the modules. `em_lab.via_2d` binds
-both `via_top_2d` and `single_ended_via_side_2d`, and `em_lab.ui` needs the `ui` cargo feature, which
-is on by default.
+`web_app/docs/python/index.md` (Python library on the docs site) lists the modules. `em_lab.ui` needs the
+`ui` cargo feature, which is on by default.
 
 Everything compiled lives in one extension, `em_lab._native`, with a submodule per Python module.
 To add a class or function, register it in its Rust module's `register`, add it to the matching
@@ -240,7 +239,6 @@ npm run build        # the full site into dist/; set VITE_BASE_URL=/<repo>/ for 
 npm run preview      # serve dist/ at http://localhost:4173
 npm run type-check
 npm run lint         # fixes what it can; lint:check only reports
-npm run test
 ```
 
 `npm run build:wasm`, `npm run build:rustdocs` and `npm run build:pydocs` rebuild just the workbench,
@@ -274,7 +272,7 @@ Work left for later is in `web_app/docs/todo/`, with one page for each area. Rea
 With the venv active, from the repository root:
 
 ```bash
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo clippy -p workbench_app --target wasm32-unknown-unknown -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 cargo test --release --workspace --all-features --exclude em_lab_py

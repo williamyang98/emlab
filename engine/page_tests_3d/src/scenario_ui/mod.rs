@@ -195,10 +195,6 @@ impl ScenarioDriver {
         &self.draft_config
     }
 
-    pub fn draft_config_mut(&mut self) -> &mut ScenarioConfig {
-        &mut self.draft_config
-    }
-
     pub fn built(&self) -> &BuiltScenario {
         &self.built
     }
@@ -219,19 +215,8 @@ impl ScenarioDriver {
         self.auto_stop_at_target
     }
 
-    pub fn set_auto_stop_at_target(&mut self, auto_stop: bool) {
-        self.auto_stop_at_target = auto_stop;
-    }
-
     pub fn profile_runs(&self) -> bool {
         self.profile_runs
-    }
-
-    pub fn set_profile_runs(&mut self, enabled: bool) {
-        self.profile_runs = enabled;
-        if !enabled {
-            self.profile_session = None;
-        }
     }
 
     /// Switches to `scenario_id` using its default configuration and rebuilds the GPU simulation.

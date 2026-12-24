@@ -348,10 +348,6 @@ impl ViaSimulation {
         &mut self.sim
     }
 
-    pub fn mesh_summary(&self) -> &MeshSummary {
-        &self.handles.mesh
-    }
-
     pub fn ports(&self) -> &BakedViaPorts {
         &self.handles.ports
     }

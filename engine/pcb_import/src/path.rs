@@ -596,36 +596,6 @@ fn ports_for_net(board: &PcbBoard, net: &str) -> (Option<Place>, Option<Place>) 
     }
 }
 
-/// Checks whether a point is near any trace segment on `layer` (helper for snap diagnostics).
-pub fn snap_to_nearest_trace(
-    board: &PcbBoard,
-    pos: [f64; 2],
-    stackup_row: usize,
-) -> Option<(Option<String>, [f64; 2], f64)> {
-    let layer = board.layer_by_row(stackup_row)?;
-    let mut best: Option<(Option<String>, [f64; 2], f64)> = None;
-    for feat in &layer.features {
-        if feat.polarity != Polarity::Dark || feat.role == FeatureRole::Pour {
-            continue;
-        }
-        if let CopperShape::Segment { a, b, .. } = feat.shape {
-            let d = point_to_segment_dist(pos, a, b);
-            let ab = [b[0] - a[0], b[1] - a[1]];
-            let len2 = ab[0] * ab[0] + ab[1] * ab[1];
-            let t = if len2 <= 1e-24 {
-                0.0
-            } else {
-                (((pos[0] - a[0]) * ab[0] + (pos[1] - a[1]) * ab[1]) / len2).clamp(0.0, 1.0)
-            };
-            let proj = [a[0] + t * ab[0], a[1] + t * ab[1]];
-            if best.as_ref().is_none_or(|b| d < b.2) {
-                best = Some((feat.net.clone(), proj, d));
-            }
-        }
-    }
-    best
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

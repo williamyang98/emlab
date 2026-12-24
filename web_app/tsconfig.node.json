@@ -2,11 +2,7 @@
   "extends": "@tsconfig/node22/tsconfig.json",
   "include": [
     "vite.config.*",
-    "vitest.config.*",
     "docs/.vitepress/config.ts",
-    "cypress.config.*",
-    "nightwatch.conf.*",
-    "playwright.config.*",
     "eslint.config.*"
   ],
   "compilerOptions": {

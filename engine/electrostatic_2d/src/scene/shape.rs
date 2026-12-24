@@ -92,13 +92,6 @@ impl Shape2d {
         Self::Polygon { vertices }
     }
 
-    /// Triangle with vertices `a`, `b`, `c`.
-    pub fn triangle(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Self {
-        Self::Polygon {
-            vertices: vec![a, b, c],
-        }
-    }
-
     /// Symmetric horizontal trapezoid (e.g., an etched copper PCB trace) centred at `x_center`,
     /// spanning `y_bottom..y_top` with bottom width `w_bottom` and top width `w_top`.
     pub fn trapezoid(

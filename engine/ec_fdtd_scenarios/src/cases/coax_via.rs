@@ -70,11 +70,6 @@ impl CoaxViaSpec {
         self.to_via_config().cells_across_barrel()
     }
 
-    /// Thickness of the pads on the zero-thickness copper layers: one `z` cell.
-    pub fn pad_thickness_m(&self) -> f64 {
-        self.to_via_config().z_step_m()
-    }
-
     pub fn layers_z() -> [f64; 4] {
         ViaConfig::coax_4layer_default().layers_z()
     }

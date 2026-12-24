@@ -168,7 +168,7 @@ struct Args {
     #[arg(long, global = true)]
     dir: Option<PathBuf>,
 
-    /// Restrict to one solver (`3d`, `2d`, or `all`).
+    /// Restrict to one solver (`3d`, `2d` or `pool`).
     #[arg(long, value_enum, default_value_t = SolverFilter::All)]
     solver: SolverFilter,
 

@@ -1,9 +1,7 @@
-/// <reference types="vitest/config" />
 import { defineConfig, loadEnv, ProxyOptions } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import vueDevTools from 'vite-plugin-vue-devtools'
 import tailwindcss from '@tailwindcss/vite';
-import svgLoader from 'vite-svg-loader';
 
 interface HttpServerConfig {
   ip: string;
@@ -64,11 +62,10 @@ export default defineConfig(({ mode }) => {
       vue(),
       vueDevTools(),
       tailwindcss(),
-      svgLoader(),
     ],
     server: {
       watch: {
-        ignored: ["test/**", "public/app/**", "public/rustdocs/**"],
+        ignored: ["public/app/**", "public/rustdocs/**"],
       },
       proxy: {
         // proxy to vitepress server running on ```dev:docs```
@@ -87,9 +84,6 @@ export default defineConfig(({ mode }) => {
     },
     preview: {
       proxy: {},
-    },
-    test: {
-      include: ["test/**/*.test.ts"],
     },
     base,
   }

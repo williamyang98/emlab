@@ -1651,25 +1651,6 @@ impl ViaConfig {
         if t <= 1e-12 { 0.0 } else { t.max(0.5 * self.min_z_step_m) }
     }
 
-    /// `z` range of the pads and dogbones on the copper layer at `layer_idx`: the layer's own. On
-    /// a sheet, where the mesher has no round or turned shapes, they are one `z` cell thick: proud
-    /// of the board on a surface layer, centred on an inner one.
-    pub fn pad_z_range(&self, layer_idx: usize) -> Option<(f64, f64)> {
-        let (lo, hi) = *self.layer_z_spans()?.get(layer_idx)?;
-        if hi > lo {
-            return Some((lo, hi));
-        }
-        let t = self.z_step_m();
-        let copper = self.copper_indices();
-        Some(if copper.first() == Some(&layer_idx) {
-            (hi, hi + t)
-        } else if copper.last() == Some(&layer_idx) {
-            (lo - t, lo)
-        } else {
-            (lo - 0.5 * t, lo + 0.5 * t)
-        })
-    }
-
     /// Indices in `self.stackup.layers` of the copper layers, top to bottom: entry `n` is
     /// L`n + 1`.
     pub fn copper_indices(&self) -> Vec<usize> {
@@ -1685,11 +1666,6 @@ impl ViaConfig {
     /// Index in `self.stackup.layers` of copper layer `ordinal` (`0` = L1).
     pub fn copper_idx(&self, ordinal: usize) -> Option<usize> {
         self.copper_indices().get(ordinal).copied()
-    }
-
-    /// Copper ordinal (`0` = L1) of the layer at `layer_idx`, when it is copper.
-    pub fn copper_ordinal(&self, layer_idx: usize) -> Option<usize> {
-        self.copper_indices().iter().position(|&i| i == layer_idx)
     }
 
     /// `entry_layer` as an index in `self.stackup.layers`, when it names a `Signal` layer.
@@ -2060,15 +2036,6 @@ impl ViaConfig {
     /// Dielectric between the entry trace and its reference plane.
     pub fn top_prepreg_summary(&self) -> Option<DielectricSummary> {
         let f = self.feed(FeedEnd::Entry)?;
-        self.stackup.dielectric_between(
-            f.layer_idx.min(f.ref_plane_idx),
-            f.layer_idx.max(f.ref_plane_idx),
-        )
-    }
-
-    /// Dielectric between the exit trace and its reference plane.
-    pub fn bot_prepreg_summary(&self) -> Option<DielectricSummary> {
-        let f = self.feed(FeedEnd::Exit)?;
         self.stackup.dielectric_between(
             f.layer_idx.min(f.ref_plane_idx),
             f.layer_idx.max(f.ref_plane_idx),

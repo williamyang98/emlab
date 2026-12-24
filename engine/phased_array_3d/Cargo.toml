@@ -12,7 +12,6 @@ ui = ["dep:egui", "dep:egui-wgpu", "dep:visualiser_ui"]
 cgmath = { workspace = true }
 egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
 egui-wgpu = { workspace = true, optional = true }
-ndarray = { workspace = true }
 wgpu = { workspace = true }
 # workspace crates
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }

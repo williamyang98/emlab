@@ -253,19 +253,19 @@ cargo run -p bench_scenarios --release -- timeline mine.trace.json              
 It has a row for each thread, then its jobs in that window with their longest steps:
 
 ```text
-0.0–160.0 ms of 255.7 ms, 2.00 ms for each column, `.` is idle
-  a = solve a cut (814.7 ms)
-  b = solve a pad, branch or gap (801.2 ms)
-  c = solve a cut of a via (176.6 ms)
+0.0–160.0 ms of 179.2 ms, 2.00 ms for each column, `.` is idle
+  a = solve a pad, branch or gap (769.5 ms)
+  b = solve a cut (634.2 ms)
+  c = solve a cut of a via (175.3 ms)
 
-job_pool_4  .aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa..............................................
-job_pool_5  .aaaaaaaaaaaaaaaaaaaaaabbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb......
-job_pool_9  .ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+job_pool_2  .bbbbbbbbbbbbbbbbbbbbbbbaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...
+job_pool_5  .ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+job_pool_15 ..cccccccccbbbbbbbbbbbbbbbbbbbbbbb..............................................
 
-job_pool_9
-       3.0 – 245.5    solve a cut of a via (242.6 ms)
-                        134.3 ms sp_cholesky_symbolic
-                          9.8 ms assemble_matrix
+job_pool_5
+       3.0 – 168.6    solve a cut of a via (165.7 ms)
+                         81.2 ms sp_cholesky_numeric
+                         27.1 ms sp_cholesky_symbolic
 ```
 
 A trace that Python has written with `recording.profile.write_chrome_trace("mine.trace.json")` works as well.

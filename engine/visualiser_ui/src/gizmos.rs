@@ -1,20 +1,10 @@
 //! Debug gizmos for 3D views: a CPU-side list of world-space line segments (boxes, arrows,
-//! crosses) built per frame, plus an offscreen colour + depth target so raymarched layers and
-//! gizmos depth-test against each other.
-//!
-//! The usual frame:
-//! 1. [`ViewTarget::ensure`] to the viewport's pixel size,
-//! 2. render geometry into it with a depth pipeline (`ShaderCsgRaster` / `ShaderYeeDda::with_depth`),
-//!    which writes each pixel's surface depth,
-//! 3. draw a [`GizmoList`] with [`ShaderGizmoLines`] in the same pass (or a later one that loads
-//!    the depth),
-//! 4. blit the colour texture into the UI.
+//! crosses) built per frame, which [`ShaderGizmoLines`] draws into a pass with a depth buffer.
 
 use cgmath::{InnerSpace, Vector3};
-use gpu_common::memory::TrackedDevice as _;
 
 pub use crate::shaders::shader_gizmo_lines::{GizmoStyle, ShaderGizmoLines};
-use crate::shaders::{VIEW_DEPTH_FORMAT, shader_gizmo_lines::GizmoSegment};
+use crate::shaders::shader_gizmo_lines::GizmoSegment;
 
 /// Straight RGBA colour.
 pub type Rgba = [f32; 4];
@@ -110,106 +100,5 @@ impl GizmoList {
         for axis in [Vector3::unit_x(), Vector3::unit_y(), Vector3::unit_z()] {
             self.line(p - axis * half, p + axis * half, color, width_px);
         }
-    }
-}
-
-/// An offscreen colour texture plus a [`VIEW_DEPTH_FORMAT`] depth texture of one size, for
-/// views that composite raymarched layers with depth-tested geometry, then blit to the UI.
-pub struct ViewTarget {
-    pub size: [u32; 2],
-    pub color_format: wgpu::TextureFormat,
-    pub color: wgpu::Texture,
-    pub color_view: wgpu::TextureView,
-    pub depth: wgpu::Texture,
-    pub depth_view: wgpu::TextureView,
-}
-
-impl ViewTarget {
-    pub fn new(device: &wgpu::Device, size: [u32; 2], color_format: wgpu::TextureFormat) -> Self {
-        let size = [size[0].max(1), size[1].max(1)];
-        let extent = wgpu::Extent3d {
-            width: size[0],
-            height: size[1],
-            depth_or_array_layers: 1,
-        };
-        let color = device.tracked_texture(&wgpu::TextureDescriptor {
-            label: Some("view_target:color"),
-            size: extent,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: color_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let depth = device.tracked_texture(&wgpu::TextureDescriptor {
-            label: Some("view_target:depth"),
-            size: extent,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: VIEW_DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-        Self {
-            size,
-            color_format,
-            color_view: color.create_view(&wgpu::TextureViewDescriptor::default()),
-            color,
-            depth_view: depth.create_view(&wgpu::TextureViewDescriptor::default()),
-            depth,
-        }
-    }
-
-    /// Recreates the textures if the size or format changed; returns whether it did (any bind
-    /// groups on the colour view must then be rebuilt).
-    pub fn ensure(
-        this: &mut Option<Self>,
-        device: &wgpu::Device,
-        size: [u32; 2],
-        color_format: wgpu::TextureFormat,
-    ) -> bool {
-        let size = [size[0].max(1), size[1].max(1)];
-        let stale = this
-            .as_ref()
-            .is_none_or(|t| t.size != size || t.color_format != color_format);
-        if stale {
-            *this = Some(Self::new(device, size, color_format));
-        }
-        stale
-    }
-
-    /// Begins a pass that clears colour to `clear` and depth to the far plane.
-    pub fn begin_pass<'e>(
-        &self,
-        encoder: &'e mut wgpu::CommandEncoder,
-        clear: wgpu::Color,
-    ) -> wgpu::RenderPass<'e> {
-        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("view_target:pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &self.color_view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(clear),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &self.depth_view,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Store,
-                }),
-                stencil_ops: None,
-            }),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        })
     }
 }

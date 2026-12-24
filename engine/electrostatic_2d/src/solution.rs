@@ -67,12 +67,6 @@ impl Solution2d {
         node_charge_from(&self.problem, &self.voltage, i, j)
     }
 
-    /// Alias for [`node_charge`](Self::node_charge) (in $\mathrm{C/m}$ for Cartesian grids).
-    #[inline]
-    pub fn node_charge_per_meter(&self, i: usize, j: usize) -> f64 {
-        self.node_charge(i, j)
-    }
-
     /// Total free charge summed over an iterator of `(i, j)` nodes ($\mathrm{C/m}$ for Cartesian,
     /// $\mathrm{C}$ for Cylindrical).
     pub fn conductor_charge(&self, nodes: impl IntoIterator<Item = (usize, usize)>) -> f64 {

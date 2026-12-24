@@ -180,21 +180,6 @@ impl TransmissionLineConfig {
         }
     }
 
-    /// Zero-thickness 2D PEC sheet microstrip preset.
-    pub fn microstrip_pec_sheet(
-        label: impl Into<String>,
-        width_m: f64,
-        height_m: f64,
-        epsilon_r: f32,
-        resolution_m: f64,
-    ) -> Self {
-        let mut cfg = Self::microstrip_volumetric(label, width_m, height_m, epsilon_r, resolution_m);
-        cfg.stackup.set_all_copper_thickness_m(0.0);
-        cfg.f_max_hz = C0_SI / (10.0 * f64::from(epsilon_r).sqrt() * resolution_m);
-        cfg.board_past_port2_m = 12.0 * resolution_m;
-        cfg
-    }
-
     /// Standard ~100 Ω FR-4 differential microstrip pair (PEC sheets, modal decomposition).
     pub fn diff_microstrip_100ohm_fr4() -> Self {
         let r = 0.15e-3;

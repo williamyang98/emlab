@@ -13,19 +13,6 @@ pub struct RGBA<T> {
 
 unsafe impl<T: Pod> Pod for RGBA<T> {}
 
-/// Two-component shader vector with named fields.
-///
-/// This mirrors `vec2<f32>` in WGSL and `Vector2<f32>` in cgmath while
-/// staying directly usable in `#[repr(C)]` storage and uniform buffers.
-#[repr(C)]
-#[derive(Clone, Copy, Default, PartialEq, Zeroable, Debug)]
-pub struct Vec2f {
-    pub x: f32,
-    pub y: f32,
-}
-
-unsafe impl Pod for Vec2f {}
-
 /// Four-component shader vector with named fields.
 ///
 /// This mirrors `vec4<f32>` in WGSL and `Vector4<f32>` in cgmath while
@@ -137,8 +124,6 @@ impl Topology3D {
         Self::Cell,
     ];
 
-    pub const EDGE: [Self; 3] = [Self::EdgeX, Self::EdgeY, Self::EdgeZ];
-
     pub fn axis(self) -> Option<Axis3D> {
         match self {
             Self::EdgeX | Self::FaceX => Some(Axis3D::X),
@@ -150,14 +135,6 @@ impl Topology3D {
 
     pub fn is_edge(self) -> bool {
         matches!(self, Self::EdgeX | Self::EdgeY | Self::EdgeZ)
-    }
-
-    pub fn is_face(self) -> bool {
-        matches!(self, Self::FaceX | Self::FaceY | Self::FaceZ)
-    }
-
-    pub fn is_cell(self) -> bool {
-        matches!(self, Self::Cell)
     }
 }
 

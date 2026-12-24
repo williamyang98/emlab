@@ -180,14 +180,14 @@ The 3D solver isn't part of it, as it runs on the GPU.
 
 ## How much it helps
 
-Traces of a real board, the Olimex ESP32-PoE, on a processor with 8 cores:
+Two traces in the native app, on a processor with 8 cores:
 
-| Trace | One piece at a time | Native, 15 threads | Browser, 4 workers |
-| --- | --- | --- | --- |
-| USB pair `/D±`, 28 cuts | 7.8 s | 1.8 s | 4.6 s |
-| Ethernet pair `/TD±`, 42 cuts | 16 s | 3.8 s | |
+| Trace | One thread | 15 threads |
+| --- | --- | --- |
+| Pair with a via, on a small board with 2 layers | 0.76 s | 0.18 s |
+| USB pair of the Olimex ESP32-PoE, with 4 layers | 6.4 s | 1.2 s |
 
-The first column adds up the time of each piece on native. In the browser, the page never took more than 60 ms for a frame meanwhile. The board has 1.3 MB as bytes, and the results of all pieces together 5.2 MB, nearly all of it the fields of the via.
+`bench_scenarios --solver pool` [measures them](../guide/benchmark#parallelism), and says what keeps them from being faster. The browser takes longer, as it has at most 4 workers, but its page stays responsive: when the USB pair was measured there, no frame took more than 60 ms. The board has 1.3 MB as bytes, and the results of all its pieces together 5.2 MB, nearly all of it the fields of the via.
 
 ## Why not shared memory
 

@@ -268,10 +268,6 @@ impl ShaderRadiationLobe {
         (lobe_pipeline, blit_pipeline)
     }
 
-    pub fn ensure_target_format(&mut self, format: wgpu::TextureFormat) {
-        self.ensure_target_and_samples(format, self.sample_count);
-    }
-
     pub fn ensure_target_and_samples(&mut self, format: wgpu::TextureFormat, sample_count: u32) {
         let sample_count = sample_count.max(1);
         if self.target_format != format || self.sample_count != sample_count {

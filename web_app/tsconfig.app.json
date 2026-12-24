@@ -4,7 +4,6 @@
     "env.d.ts",
     "src/**/*",
     "src/**/*.vue",
-    "test/**/*",
     "docs/.vitepress/theme/*",
     "docs/.vitepress/theme/*.vue",
   ],
@@ -20,7 +19,7 @@
     "target": "es2024",
     "module": "es2022",
     "lib": ["ES2024", "DOM", "DOM.Iterable"],
-    "types": ["@webgpu/types", "vite/client"],
+    "types": ["vite/client"],
     "noImplicitReturns": true
   }
 }

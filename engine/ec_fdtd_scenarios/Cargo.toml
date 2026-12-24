@@ -14,8 +14,6 @@ cgmath = { workspace = true }
 egui = { workspace = true, optional = true }
 egui_plot = { workspace = true, optional = true }
 ndarray = { workspace = true }
-rustfft = { workspace = true }
-wgpu = { workspace = true }
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 gpu_common = { path = "../gpu_common" }
 phased_array_3d = { path = "../phased_array_3d" }

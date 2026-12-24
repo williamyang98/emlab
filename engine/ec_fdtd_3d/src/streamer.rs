@@ -387,23 +387,6 @@ pub fn encode_read_slice(
     }
 }
 
-/// Encodes a pooled GPU-to-CPU extraction of any [`StreamChannelSpec`] from [`FieldData`]
-/// directly onto `stream`.
-pub fn encode_read_channel(
-    stream: &GpuStream,
-    kernel: &KernelExtractSubvolume,
-    field_data: &FieldData,
-    spec: &StreamChannelSpec,
-) -> FdtdResult<GpuReadback<ArrayD<f32>>> {
-    let src = field_data.try_target_slice(spec.field).ok_or_else(|| {
-        FdtdError::InvalidRange(format!(
-            "{:?} buffers are discarded after baking; use Simulation::read_data",
-            spec.field
-        ))
-    })?;
-    encode_read_slice(stream, kernel, src, spec)
-}
-
 struct RegisteredChannel {
     spec: StreamChannelSpec,
     dst_offset: usize,

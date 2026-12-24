@@ -150,11 +150,6 @@ pub fn part_color_with_theme(
     }
 }
 
-/// The colour of a part under the default [`PcbTheme`].
-pub fn part_color(part: &Part) -> [u8; 4] {
-    part_color_with_theme(part, part.layer().unwrap_or(0), 0, PcbTheme::default())
-}
-
 /// Builds the mesh of `preview` using the default [`PcbTheme`].
 pub fn build_mesh(preview: &ViaPreview) -> CpuMesh {
     build_mesh_with_theme(preview, PcbTheme::default())

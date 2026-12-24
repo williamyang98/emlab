@@ -292,11 +292,6 @@ impl PcbBoard {
         self.layers.iter().find(|l| l.stackup_row == stackup_row)
     }
 
-    /// Finds the copper layer named `name`.
-    pub fn layer_by_name(&self, name: &str) -> Option<&CopperLayer> {
-        self.layers.iter().find(|l| l.name == name)
-    }
-
     /// Lists all distinct non-empty net names referenced by features or drills.
     pub fn net_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self

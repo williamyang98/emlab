@@ -90,11 +90,6 @@ impl TabId {
     pub const SEARCH: TabId = TabId("workbench:search");
     /// Mesh diagnostics, cutaway, colour-by, grading rulers, mesh lines, and equivalent circuit.
     pub const MESH: TabId = TabId("workbench:mesh");
-    /// Backwards-compatible alias for [`Self::SEARCH`].
-    pub const SETUP: TabId = Self::SEARCH;
-    /// Backwards-compatible alias for [`Self::MESH`].
-    pub const GEOMETRY: TabId = Self::MESH;
-
     /// Every tab the shell adds itself in [`ViewId::WORKBENCH`], whichever source it shows.
     pub const BUILT_IN: [TabId; 3] = [TabId::SEARCH, TabId::MESH, TabId::LAYERS];
 

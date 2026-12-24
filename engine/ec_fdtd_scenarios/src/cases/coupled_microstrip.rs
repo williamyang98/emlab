@@ -15,7 +15,6 @@ use ec_fdtd_3d::{
     simulation::Simulation,
 };
 use gpu_common::GpuStream;
-use ndarray::Array2;
 use transmission_line_3d::{
     PcbStackup, SignalTopology, StackupLayerKind, TransmissionLineConfig,
 };
@@ -421,16 +420,6 @@ impl CoupledMicrostripScenario {
 
     pub fn expected(&self) -> &CoupledMicrostripAnalytics {
         &self.expected
-    }
-
-    /// Builds the `(2, total_steps)` waveform matrix for Sources A and B.
-    pub fn waveform_matrix(&self, total_steps: usize) -> Array2<f32> {
-        let mut wf = Array2::<f32>::zeros((2, total_steps));
-        for step in 0..total_steps {
-            wf[[0, step]] = self.source_sample(step, 0);
-            wf[[1, step]] = self.source_sample(step, 1);
-        }
-        wf
     }
 
     fn valid_bin(net: &TwoPortNetworkResult, k: usize, peak_v1: f64) -> bool {
