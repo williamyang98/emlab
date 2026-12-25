@@ -23,11 +23,5 @@ transmission_line_3d = { path = "../transmission_line_3d" }
 via_3d = { path = "../via_3d" }
 
 [dev-dependencies]
-libtest-mimic = "0.8"
 pollster = { workspace = true, features = ["macro"] }
 gpu_common = { path = "../gpu_common", features = ["tests"] }
-
-# One test per declared scenario variant, named by its slug.
-[[test]]
-name = "catalog"
-harness = false

@@ -16,8 +16,7 @@ use gpu_common::{
     profiler::{self, ProfileBatch, Recorder},
 };
 use sim_report::{MetricCheck, MetricStatus};
-
-use crate::pool::PoolScenarioId;
+use test_catalog::{TestId, pool::PoolScenarioId};
 
 /// The memory of one repetition, not counting what the program held before it.
 #[derive(Clone, Debug)]
@@ -74,52 +73,6 @@ impl Rep {
     }
 }
 
-/// Which solver scenario a benchmark run targets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BenchTarget {
-    Fdtd3d(ScenarioId),
-    Electrostatic2d(Scenario2dId),
-    Pool(PoolScenarioId),
-}
-
-impl BenchTarget {
-    pub fn slug(self) -> &'static str {
-        match self {
-            Self::Fdtd3d(id) => id.slug(),
-            Self::Electrostatic2d(id) => id.slug(),
-            Self::Pool(id) => id.slug(),
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Fdtd3d(id) => id.label(),
-            Self::Electrostatic2d(id) => id.title(),
-            Self::Pool(id) => id.title(),
-        }
-    }
-
-    pub fn namespace(self) -> &'static str {
-        match self {
-            Self::Fdtd3d(id) => id.namespace(),
-            Self::Electrostatic2d(id) => id.category().slug(),
-            Self::Pool(id) => id.namespace(),
-        }
-    }
-
-    pub fn solver(self) -> &'static str {
-        match self {
-            Self::Fdtd3d(_) => "ec_fdtd_3d",
-            Self::Electrostatic2d(_) => "electrostatic_2d",
-            Self::Pool(_) => "job_pool",
-        }
-    }
-
-    pub fn needs_gpu(self) -> bool {
-        matches!(self, Self::Fdtd3d(_))
-    }
-}
-
 /// A scenario of the job pool on one thread.
 #[derive(Clone, Debug)]
 pub struct AloneRun {
@@ -130,7 +83,7 @@ pub struct AloneRun {
 
 /// One scenario's repetitions and the profile of its median one.
 pub struct ScenarioRun {
-    pub target: BenchTarget,
+    pub target: TestId,
     pub stop: Option<StopRule>,
     /// Grid cells (`[nx, ny, nz]` for 3D, `[nx, ny, 1]` for 2D).
     pub cells: Option<[usize; 3]>,
@@ -304,7 +257,7 @@ fn run_once(
 /// Runs `once` as often as `options` say, with whether to profile it. A panic in a build or run ends the scenario
 /// with an error, not the whole bench.
 fn repeat(
-    target: BenchTarget,
+    target: TestId,
     stop: Option<StopRule>,
     options: RunOptions,
     mut once: impl FnMut(bool) -> Result<Once, String>,
@@ -367,7 +320,7 @@ pub fn run_scenario(ctx: &GpuContext, id: ScenarioId, options: RunOptions) -> Sc
     let stop = options
         .stop
         .unwrap_or_else(|| id.default_config().stop_rule());
-    repeat(BenchTarget::Fdtd3d(id), Some(stop), options, |profile| {
+    repeat(TestId::Fdtd3d(id), Some(stop), options, |profile| {
         run_once(ctx, id, options.stop, profile, options.profile_build)
     })
 }
@@ -458,7 +411,7 @@ fn measure_on_cpu<B, O>(
 
 /// Runs a 2D electrostatic scenario (CPU-only, no GPU required).
 pub fn run_scenario_2d(id: Scenario2dId, options: RunOptions) -> ScenarioRun {
-    repeat(BenchTarget::Electrostatic2d(id), None, options, |profile| {
+    repeat(TestId::Electrostatic2d(id), None, options, |profile| {
         let ((dims, nodes, outcome), mut once) = measure_on_cpu(
             id.slug(),
             profile,
@@ -478,7 +431,7 @@ pub fn run_scenario_2d(id: Scenario2dId, options: RunOptions) -> ScenarioRun {
 pub fn run_scenario_pool(id: PoolScenarioId, options: RunOptions) -> ScenarioRun {
     /// Runs on one thread are repeated up to this long, so that the last one doesn't count what only the first does.
     const ALONE_S: f64 = 1.0;
-    let target = BenchTarget::Pool(id);
+    let target = TestId::Pool(id);
     let run_alone = || {
         let built = id.build()?;
         let started = Instant::now();

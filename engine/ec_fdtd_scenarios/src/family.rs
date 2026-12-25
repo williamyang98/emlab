@@ -2,7 +2,7 @@
 //!
 //! A [`ScenarioFamily`] is one kind of scenario (one `Spec` type) and its named [`Variant`]s. Its
 //! module declares everything about it: how it builds, when a run stops, what it measures, which
-//! [`Expect`]ations those measurements must meet, its plots, how it is benchmarked and, with the
+//! [`Expect`]ations those measurements must meet, its plots, how long it takes and, with the
 //! `ui` feature, its parameter editor and an optional workbench tab. Tests, the workbench and
 //! `bench_scenarios` read those declarations; none of them holds per-scenario code.
 //!
@@ -24,7 +24,7 @@ use ec_fdtd_3d::{
 use gpu_common::{GpuContext, GpuStream, profiler::CpuScope};
 
 use crate::{
-    BuiltScenario, CompiledScene, Scenario, StopRule,
+    BuiltScenario, ComparedWith, CompiledScene, Scenario, StopRule, Tier,
     cases::{coax_via::CoaxViaPoint, terminated_line::MeshConvergencePoint},
     report::{InfoRow, MetricCheck, PlotData, PolarPlotData, RadiationPattern3D, Report},
 };
@@ -297,41 +297,6 @@ impl<M> Expect<M> {
     }
 }
 
-/// How long a scenario takes to run, so a bench can leave out the long ones.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Tier {
-    /// Seconds.
-    Quick,
-    #[default]
-    Standard,
-    /// Minutes: fine meshes and large domains.
-    Long,
-}
-
-impl Tier {
-    pub const ALL: [Self; 3] = [Self::Quick, Self::Standard, Self::Long];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Quick => "quick",
-            Self::Standard => "standard",
-            Self::Long => "long",
-        }
-    }
-}
-
-/// How `bench_scenarios` treats a scenario.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct BenchDecl {
-    pub tier: Tier,
-}
-
-impl BenchDecl {
-    pub const fn tier(tier: Tier) -> Self {
-        Self { tier }
-    }
-}
-
 /// Everything about one kind of scenario. See the [module docs](self).
 pub trait ScenarioFamily: Sized + 'static {
     type Spec: Clone + fmt::Debug + PartialEq + 'static;
@@ -343,6 +308,7 @@ pub trait ScenarioFamily: Sized + 'static {
     /// The workbench's grouping, such as `5. Lumped Elements & Loads`.
     const CATEGORY: &'static str;
     const DESCRIPTION: &'static str;
+    const COMPARED_WITH: ComparedWith;
 
     /// The family's named presets, in catalogue order.
     fn variants() -> &'static [&'static Variant<Self>];
@@ -397,8 +363,8 @@ pub trait ScenarioFamily: Sized + 'static {
         String::new()
     }
 
-    fn bench() -> BenchDecl {
-        BenchDecl::default()
+    fn tier(_spec: &Self::Spec) -> Tier {
+        Tier::Quick
     }
 
     /// Edits a draft of the spec, applied by rebuilding the scenario.
@@ -476,7 +442,8 @@ pub trait AnyVariant: Sync {
     /// Its [`Variant::brief`] and then its spec's expectations, such as
     /// `150 Ω lumped mismatched load · Reflection |Γ| 0.500 (±0.080)`.
     fn brief(&self) -> String;
-    fn bench(&self) -> BenchDecl;
+    fn tier(&self) -> Tier;
+    fn compared_with(&self) -> ComparedWith;
 }
 
 impl<F: ScenarioFamily> AnyVariant for Variant<F> {
@@ -508,8 +475,12 @@ impl<F: ScenarioFamily> AnyVariant for Variant<F> {
         }
     }
 
-    fn bench(&self) -> BenchDecl {
-        F::bench()
+    fn tier(&self) -> Tier {
+        F::tier(&(self.spec)())
+    }
+
+    fn compared_with(&self) -> ComparedWith {
+        F::COMPARED_WITH
     }
 }
 

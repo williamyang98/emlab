@@ -1,0 +1,27 @@
+[package]
+name = "test_catalog"
+version = "0.1.0"
+edition = "2024"
+description = "The list of all validation tests and what runs them, without waiting and without a user interface"
+
+[dependencies]
+serde = { workspace = true }
+# workspace crates
+ec_fdtd_scenarios = { path = "../ec_fdtd_scenarios", default-features = false }
+electrostatic_2d_scenarios = { path = "../electrostatic_2d_scenarios" }
+gpu_common = { path = "../gpu_common" }
+job_pool = { path = "../job_pool" }
+pcb_import = { path = "../pcb_import" }
+sim_report = { path = "../sim_report" }
+via_25d = { path = "../via_25d" }
+via_design = { path = "../via_design" }
+
+[dev-dependencies]
+gpu_common = { path = "../gpu_common", features = ["tests"] }
+libtest-mimic = "0.8"
+pollster = { workspace = true, features = ["macro"] }
+
+# One test for each on the list, named by its slug.
+[[test]]
+name = "catalog"
+harness = false

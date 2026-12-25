@@ -15,10 +15,11 @@ use gpu_common::{
 };
 use serde_json::{Value, json};
 use sim_report::MetricStatus;
+use test_catalog::TestId;
 
 use crate::{
     parallel::{self, Alone, Timeline, parallel_json, parallel_markdown},
-    run::{BenchTarget, RepMemory, RepRetention, ScenarioRun, is_overhead_scope},
+    run::{RepMemory, RepRetention, ScenarioRun, is_overhead_scope},
     tree::{cpu_tree, cpu_tree_by, tree_json},
 };
 
@@ -379,9 +380,9 @@ pub fn scenario_json(
     let target = run.target;
     let mut v = json!({
         "slug": target.slug(),
-        "label": target.label(),
+        "label": target.title(),
         "namespace": target.namespace(),
-        "solver": target.solver(),
+        "solver": target.solver().name(),
         "passed": run.passed(),
         "error": run.error,
         "stop": run.stop.map(stop_json),
@@ -399,7 +400,7 @@ pub fn scenario_json(
     let profile = batch.map(|b| {
         let summary = b.summary();
         let parallel = match (target, &run.alone) {
-            (BenchTarget::Pool(_), Some(alone)) => {
+            (TestId::Pool(_), Some(alone)) => {
                 let alone = Alone { run_s: alone.run_s, timeline: alone.timeline.as_ref() };
                 let workers = job_pool::status().max_workers;
                 parallel_json(&Timeline::from_batch(b), Some(alone), workers, num_cpus::get_physical())
@@ -432,7 +433,7 @@ pub fn scenario_json(
         "steps_per_s": steps_per_s,
         "mcell_updates_per_s": steps_per_s * cells as f64 * 1e-6,
         "kdof_per_s": kdof_per_s,
-        "workers": matches!(target, BenchTarget::Pool(_)).then(|| job_pool::status().max_workers),
+        "workers": matches!(target, TestId::Pool(_)).then(|| job_pool::status().max_workers),
         "alone_s": run.alone.as_ref().map(|alone| alone.run_s),
         "verdict": verdict,
         "memory": memory_json(&median.memory, run.retention, cells, median.steps),

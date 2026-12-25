@@ -34,7 +34,8 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/via_25d` | Design: fast 2.5D hybrid electrostatic + ABCD via solver and joint TDR optimiser |
 | `engine/pcb_import` | Reads KiCad boards, and Gerber and drill files, shows the board, and finds the impedance along a trace |
 | `engine/pcb_stackup` | The layers of a board, with presets and, with `ui`, a table editor and diagram |
-| `engine/ec_fdtd_scenarios` | The validation scenarios and their tests |
+| `engine/ec_fdtd_scenarios` | The 3D EC-FDTD validation scenarios |
+| `engine/test_catalog` | The list of all validation tests, and what runs them for `cargo test` or in an app, without a UI |
 | `engine/bench_common` | Shared benchmark run history, tagging, baseline diffing, call trees, parallelism and churn helpers |
 | `engine/bench_render` | Headless GPU/CPU frame-time benchmark runner for `visualiser_ui` render layers |
 | `engine/bench_scenarios` | Scenario benchmark runner and history tracking (3D EC-FDTD, 2D electrostatic, and the job pool) |

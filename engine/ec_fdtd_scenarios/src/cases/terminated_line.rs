@@ -23,7 +23,7 @@ use ec_fdtd_3d::{
 use gpu_common::{GpuStream, primitives::Axis3D};
 
 use crate::{
-    CompiledScene,
+    ComparedWith, CompiledScene, Tier,
     family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
     line_mesh::{LineFeatures, line_mesher},
     materials::substrate,
@@ -552,11 +552,16 @@ impl ScenarioFamily for MeshConvergence {
     const NAMESPACE: &'static str = "mesh_convergence";
     const CATEGORY: &'static str = "8. Mesh Convergence";
     const DESCRIPTION: &'static str = "FR-4 microstrip terminated in 50 Ω at both ends; Z0 read from two planes on the line, compared with Hammerstad-Jensen and with the same line on other meshes.";
+    const COMPARED_WITH: ComparedWith = ComparedWith::Formula;
 
     fn variants() -> &'static [&'static Variant<Self>] {
         static VARIANTS: [&Variant<MeshConvergence>; 5] =
             [&GRADED, &FINER, &COARSER, &AGGRESSIVE, &UNIFORM];
         &VARIANTS
+    }
+
+    fn tier(spec: &TerminatedLineSpec) -> Tier {
+        if spec.resolution_m < TerminatedLineSpec::SCENARIOS_RESOLUTION_M { Tier::Standard } else { Tier::Quick }
     }
 
     fn title(spec: &TerminatedLineSpec) -> String {

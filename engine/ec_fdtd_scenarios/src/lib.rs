@@ -1,7 +1,7 @@
 //! Unified validation scenarios, RF analytical formulas, and benchmark suite for `ec_fdtd_3d`.
 //!
 //! Each scenario serves as a single source of truth shared between:
-//! - Headless automated physics verification (`cargo test -p ec_fdtd_scenarios`)
+//! - Headless automated physics verification (`cargo test -p test_catalog`, and those that compare several meshes here)
 //! - Interactive 3D/2D field + live `egui_plot` + error-metric inspection in `visualiser_ui`
 //!   (both desktop and WASM).
 //!
@@ -414,9 +414,12 @@ impl ScenarioId {
         self.variant().brief()
     }
 
-    /// How `bench_scenarios` treats it.
-    pub fn bench(self) -> BenchDecl {
-        self.variant().bench()
+    pub fn tier(self) -> Tier {
+        self.variant().tier()
+    }
+
+    pub fn compared_with(self) -> ComparedWith {
+        self.variant().compared_with()
     }
 }
 
@@ -725,7 +728,8 @@ impl BuiltScenario {
 }
 
 pub use cases::lumped_load::LumpedLoadKind as LoadTerminationKind;
-pub use family::{AnyVariant, BenchDecl, ScenarioConfig, Tier};
+pub use family::{AnyVariant, ScenarioConfig};
+pub use sim_report::{ComparedWith, Tier};
 
 #[cfg(test)]
 mod registry_tests {

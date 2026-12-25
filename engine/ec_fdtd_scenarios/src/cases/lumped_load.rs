@@ -16,8 +16,8 @@ use crate::family::TabCx;
 use crate::line_mesh::{LineFeatures, line_mesher};
 use crate::materials::substrate;
 use crate::{
-    CompiledScene, steps_for,
-    family::{BenchDecl, Cx, Expect, LiveRun, Pending, ScenarioFamily, Tier, Variant},
+    ComparedWith, CompiledScene, steps_for,
+    family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
     report::{InfoRow, PlotData, PlotSeries},
     rf_math::{
         Complex64, bipolar_gaussian_pulse_timed, compute_port_spectrum, median,
@@ -425,6 +425,7 @@ impl ScenarioFamily for LumpedLoad {
     const NAMESPACE: &'static str = "lumped";
     const CATEGORY: &'static str = "5. Lumped Elements & Loads";
     const DESCRIPTION: &'static str = "Zero-thickness 50 Ω PEC microstrip driven from a 50 Ω lumped source port and terminated in a lumped resistor or PEC short.";
+    const COMPARED_WITH: ComparedWith = ComparedWith::Formula;
 
     fn variants() -> &'static [&'static Variant<Self>] {
         static VARIANTS: [&Variant<LumpedLoad>; 3] = [&MATCHED_50OHM, &MISMATCHED_150OHM, &PEC_SHORT];
@@ -548,10 +549,6 @@ impl ScenarioFamily for LumpedLoad {
             cx.spec.expected_gamma(),
             m.samples
         )
-    }
-
-    fn bench() -> BenchDecl {
-        BenchDecl::tier(Tier::Quick)
     }
 
     #[cfg(feature = "ui")]

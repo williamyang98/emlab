@@ -1,5 +1,5 @@
 //! Interactive 2D electrostatic validation test page (`page_tests_2d`) complementing headless
-//! `cargo test -p electrostatic_2d_scenarios` and `bench_scenarios --solver 2d`.
+//! `cargo test -p test_catalog` and `bench_scenarios --solver 2d`.
 //!
 //! Built on top of [`electrostatic_2d_ui::Workbench2dUi`] (`Scenarios | Workbench | Profiler`).
 

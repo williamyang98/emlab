@@ -19,6 +19,7 @@ use gpu_common::{GpuStream, primitives::Axis3D};
 use ndarray::s;
 
 use crate::{
+    ComparedWith,
     family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
     reflection_steps,
     report::{InfoRow, PlotData, PlotSeries},
@@ -351,6 +352,7 @@ impl ScenarioFamily for CpmlLine {
     const NAMESPACE: &'static str = "core";
     const CATEGORY: &'static str = "1. Core Verification";
     const DESCRIPTION: &'static str = "Single-ended FR-4 microstrip extending into both CPML ends along X, Y, or Z to verify full energy absorption with zero boundary lingering or rebound.";
+    const COMPARED_WITH: ComparedWith = ComparedWith::Limits;
 
     fn variants() -> &'static [&'static Variant<Self>] {
         static VARIANTS: [&Variant<CpmlLine>; 3] = [&ALONG_X, &ALONG_Y, &ALONG_Z];

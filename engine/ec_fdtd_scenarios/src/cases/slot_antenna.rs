@@ -22,7 +22,7 @@ use ec_fdtd_3d::{
 use gpu_common::{GpuStream, primitives::Axis3D};
 
 use crate::{
-    CompiledScene, StopRule, steps_for,
+    ComparedWith, CompiledScene, StopRule, Tier, steps_for,
     family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
     report::{
         InfoRow, PlotData, PlotSeries, PolarPlotData, PolarPlotSeries,
@@ -616,10 +616,15 @@ impl ScenarioFamily for SlotAntenna {
     const NAMESPACE: &'static str = "antenna";
     const CATEGORY: &'static str = "7. Antennas (NTFF)";
     const DESCRIPTION: &'static str = "10 GHz center-fed half-wave rectangular slot antenna in a finite XY PEC sheet (Babinet dual of a half-wave dipole), validating broadband S11(f)/Z_in(f) against Booker's relation and bidirectional GPU NTFF radiation patterns.";
+    const COMPARED_WITH: ComparedWith = ComparedWith::Formula;
 
     fn variants() -> &'static [&'static Variant<Self>] {
         static VARIANTS: [&Variant<SlotAntenna>; 1] = [&SLOT_10GHZ];
         &VARIANTS
+    }
+
+    fn tier(_spec: &SlotAntennaSpec) -> Tier {
+        Tier::Standard
     }
 
     fn title(spec: &SlotAntennaSpec) -> String {

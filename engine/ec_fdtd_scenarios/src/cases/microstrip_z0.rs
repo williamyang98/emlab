@@ -16,7 +16,7 @@ use transmission_line_3d::{
 };
 
 use crate::{
-    CompiledScene, StopRule,
+    ComparedWith, CompiledScene, StopRule,
     family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
     transit_steps,
     report::{InfoRow, PlotData, PlotSeries},
@@ -534,6 +534,7 @@ impl ScenarioFamily for MicrostripZ0 {
     const NAMESPACE: &'static str = "microstrip";
     const CATEGORY: &'static str = "2. Microstrip Impedance";
     const DESCRIPTION: &'static str = "Uniform microstrip line comparing extracted Z0(f), eps_eff(f), S11(f), and S21(f) against Hammerstad & Jensen (1980).";
+    const COMPARED_WITH: ComparedWith = ComparedWith::Formula;
 
     fn variants() -> &'static [&'static Variant<Self>] {
         static VARIANTS: [&Variant<MicrostripZ0>; 7] = [

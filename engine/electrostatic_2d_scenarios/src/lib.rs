@@ -1,7 +1,7 @@
 //! Validation and scaling benchmark scenarios for [`electrostatic_2d`].
 //!
 //! Each scenario is shared between:
-//! - Headless automated physics verification (`cargo test -p electrostatic_2d_scenarios`)
+//! - Headless automated physics verification (`cargo test -p test_catalog`)
 //! - Performance & memory profiling (`cargo run --release -p bench_scenarios -- 2d`)
 //! - Interactive 2D inspection in the workbench (`page_tests_2d`).
 
@@ -11,7 +11,7 @@ use electrostatic_2d::{
     ContinuousScene2d, CoordSystem2d, DiscreteScene2d, MeshReport2d, RunningSolve2d, Solution2d, Solve2d,
 };
 use via_25d::{RunningVia25d, Via25dConfig, Via25dResults};
-use sim_report::Report;
+use sim_report::{ComparedWith, Report, Tier};
 
 /// Logical category grouping 2D electrostatic scenarios.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -197,6 +197,38 @@ impl Scenario2dId {
         }
     }
 
+    pub const fn tier(self) -> Tier {
+        Tier::Quick
+    }
+
+    pub const fn compared_with(self) -> ComparedWith {
+        match self {
+            Self::AnalyticalParallelPlate
+            | Self::AnalyticalCoaxCartesian
+            | Self::AnalyticalCoaxCylindrical
+            | Self::LineMicrostripSingle
+            | Self::LineMicrostripDiff
+            | Self::LineStriplineSingle
+            | Self::LineStriplineDiff
+            | Self::ViaTopSingleAntipad
+            | Self::ScalingCoaxCoarse
+            | Self::ScalingCoaxMedium
+            | Self::ScalingCoaxFine => ComparedWith::Formula,
+            Self::ViaTopSingleCage | Self::ViaTopDiffCage => ComparedWith::OtherSolver,
+            // No formula has guards or traces above each other, so these have the impedance they are designed for
+            Self::LineMicrostripCpw
+            | Self::LineStriplineBroadside
+            | Self::ViaTopDiffAntipad
+            | Self::ViaSide3LayerFr4
+            | Self::ViaSide4LayerFr4
+            | Self::Via25dFourLayerSingle
+            | Self::Via25dFourLayerDiff
+            | Self::Via25dSixLayerStub
+            | Self::Via25dSixLayerBackdrilled
+            | Self::ScalingCoupledBus8 => ComparedWith::Limits,
+        }
+    }
+
     pub fn from_slug(slug: &str) -> Option<Self> {
         let stripped = slug.strip_prefix("2d/").unwrap_or(slug);
         Self::ALL.iter().copied().find(|id| id.slug() == stripped)
@@ -207,12 +239,6 @@ impl Scenario2dId {
     pub fn build(self) -> Result<BuiltScenario2d, String> {
         scope::scope!("scenario build");
         cases::build(self)
-    }
-
-    /// Convenience helper: builds and runs the scenario synchronously on this thread.
-    pub fn run_sync(self) -> Result<Scenario2dRun, String> {
-        let built = self.build()?;
-        built.run_sync()
     }
 }
 

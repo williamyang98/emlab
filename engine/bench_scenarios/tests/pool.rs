@@ -2,11 +2,11 @@
 //! program.
 
 use bench_scenarios::{
-    pool::PoolScenarioId,
     report::scenario_json,
     run::{RunOptions, run_scenario_pool},
 };
 use gpu_common::profiler;
+use test_catalog::pool::PoolScenarioId;
 
 #[test]
 fn a_via_in_the_pool_is_compared_with_one_thread() {

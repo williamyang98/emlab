@@ -85,9 +85,28 @@ npm --prefix web_app run build:pydocs && npm --prefix web_app run build:vitepres
 
 ### Naming and placement rules
 
-- **`gpu_` prefix.** Give every Rust test that needs a GPU a name starting with `gpu_`, and no other test. `ec_fdtd_scenarios/tests/catalog.rs` adds the prefix to scenarios automatically.
+- **`gpu_` prefix.** Give every Rust test that needs a GPU a name starting with `gpu_`, and no other test. `test_catalog/tests/catalog.rs` adds the prefix to scenarios automatically.
 - **Slow tests.** Mark tests that take over a minute with `#[ignore = "slow: …"]`, and keep a quick test beside them that covers the same code.
-- **A scenario runs once.** `ec_fdtd_scenarios/tests/catalog.rs` runs every registered scenario and checks what it declares. Add it to its page in [Validation](../validation/), too. Write a separate test only for something the catalog cannot check (such as comparing several runs). When a new test replaces old ones, delete the old ones in the same commit.
+- **A scenario runs once.** `test_catalog/tests/catalog.rs` runs every scenario on [the list](#the-list-of-validation-tests) and checks what it declares. Add it to its page in [Validation](../validation/), too. Write a separate test only for something the catalog cannot check (such as comparing several runs). When a new test replaces old ones, delete the old ones in the same commit.
+
+### The list of validation tests
+
+`engine/test_catalog` has one list of all validation tests: the 3D scenarios, the 2D ones, and the traces and vias that run on the job pool. `cargo test` and `bench_scenarios` take the tests from it, so none is defined twice. It doesn't depend on any UI, and an app can use it in the same way:
+
+- `TestId` says what a test is: its slug, title, solver and category, how long it takes (`Tier`), what it is compared with (`ComparedWith`), and whether it needs a GPU or files from the repository.
+- `TestId::run` runs one and waits for it. `TestId::start` returns a `RunningTest` to `poll` each frame, which never waits, as nothing can wait in the browser. Dropping it stops the test.
+- `TestRunner` runs several, one at a time. It keeps each `TestResult` (the report, times, steps, cells and memory), but drops the fields and frees the memory of a test before it builds the next one.
+
+```bash
+# All of them, or those whose name has this in it
+cargo test --release -p test_catalog --test catalog
+cargo test --release -p test_catalog --test catalog lumped/
+
+# Only those that don't need a GPU
+cargo test --release -p test_catalog --test catalog -- --skip gpu_
+```
+
+The meshes of the terminated line and the two finest coaxial vias are on the list, but this test leaves them out: `ec_fdtd_scenarios/tests/mesh_convergence.rs` and `coax_via.rs` run them, to compare them with each other.
 
 ### `egui_kittest` UI tests
 
@@ -111,7 +130,7 @@ For any GPU `egui_kittest` test, enable `visualiser_ui = { path = "../visualiser
 
 Non-UI Rust GPU tests should use `gpu_common::tests::get_test_context()` (or `get_test_harness()`), which shares a single test adapter and device across the binary, honours `WGPU_BACKEND`, and falls back across all backends.
 
-Note that `ec_fdtd_scenarios/tests/catalog.rs` defaults to one thread because older Vulkan validation layers can race on multi-threaded debug runs ([PIT-009](../pitfalls/PIT-009)).
+Note that `test_catalog/tests/catalog.rs` defaults to one thread because older Vulkan validation layers can race on multi-threaded debug runs ([PIT-009](../pitfalls/PIT-009)).
 
 ### Python tests
 

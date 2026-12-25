@@ -22,7 +22,7 @@ use gpu_common::{GpuStream, primitives::Axis3D};
 
 use crate::materials::substrate;
 use crate::{
-    CompiledScene, StopRule, steps_for,
+    ComparedWith, CompiledScene, StopRule, Tier, steps_for,
     family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
     report::{
         InfoRow, PlotData, PlotSeries, PolarPlotData, PolarPlotSeries,
@@ -658,10 +658,15 @@ impl ScenarioFamily for PatchAntenna {
     const NAMESPACE: &'static str = "antenna";
     const CATEGORY: &'static str = "7. Antennas (NTFF)";
     const DESCRIPTION: &'static str = "10 GHz inset-fed rectangular microstrip patch antenna with matched 50 Ω Norton feed, broadband S11(f) return-loss extraction, and full-GPU NTFF Huygens-box E/H-plane far-field directivity.";
+    const COMPARED_WITH: ComparedWith = ComparedWith::Formula;
 
     fn variants() -> &'static [&'static Variant<Self>] {
         static VARIANTS: [&Variant<PatchAntenna>; 1] = [&PATCH_10GHZ];
         &VARIANTS
+    }
+
+    fn tier(_spec: &PatchAntennaSpec) -> Tier {
+        Tier::Standard
     }
 
     fn title(spec: &PatchAntennaSpec) -> String {

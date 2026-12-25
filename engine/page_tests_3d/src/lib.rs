@@ -1,5 +1,5 @@
 //! Interactive 3D validation test page (`page_tests_3d`) complementing headless
-//! `cargo test -p ec_fdtd_scenarios`.
+//! `cargo test -p test_catalog`.
 //!
 //! Built on top of [`visualiser_ui`]'s reusable 3D/2D `egui` + `wgpu` widgets.
 //!

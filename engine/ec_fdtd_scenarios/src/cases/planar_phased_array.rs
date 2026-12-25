@@ -24,7 +24,7 @@ use phased_array_3d::{
 use rf_math::ArrayTaper;
 
 use crate::{
-    CompiledScene,
+    ComparedWith, CompiledScene, Tier,
     family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
     report::{
         InfoRow, PlotData, PlotSeries, PolarPlotData, PolarPlotSeries, RadiationPattern3D,
@@ -307,6 +307,7 @@ impl ScenarioFamily for PlanarPhasedArray {
     const NAMESPACE: &'static str = "phased_array";
     const CATEGORY: &'static str = "6. Phased Array Antennas";
     const DESCRIPTION: &'static str = "2D planar M×N microstrip patch array on Rogers RO4350B over a finite ground plane, with coaxial probe feeds and full-GPU NTFF 3D sphere + elevation/azimuth cuts validated against Balanis planar AF×EF.";
+    const COMPARED_WITH: ComparedWith = ComparedWith::Formula;
 
     fn variants() -> &'static [&'static Variant<Self>] {
         static VARIANTS: [&Variant<PlanarPhasedArray>; 6] = [
@@ -318,6 +319,10 @@ impl ScenarioFamily for PlanarPhasedArray {
             &PLANAR_STEERED_30X45,
         ];
         &VARIANTS
+    }
+
+    fn tier(spec: &PlanarPhasedArraySpec) -> Tier {
+        if spec.nx_elements.min(spec.ny_elements) > 1 { Tier::Standard } else { Tier::Quick }
     }
 
     fn title(spec: &PlanarPhasedArraySpec) -> String {

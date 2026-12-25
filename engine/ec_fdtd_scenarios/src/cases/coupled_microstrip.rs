@@ -22,7 +22,7 @@ use transmission_line_3d::{
 pub use transmission_line_3d::CoupledExcitationMode;
 
 use crate::{
-    CompiledScene,
+    ComparedWith, CompiledScene,
     family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
     reflection_steps,
     report::{InfoRow, PlotData, PlotSeries},
@@ -692,6 +692,7 @@ impl ScenarioFamily for CoupledMicrostrip {
     const NAMESPACE: &'static str = "diff_pair";
     const CATEGORY: &'static str = "3. Differential Pairs";
     const DESCRIPTION: &'static str = "Edge-coupled differential microstrip pair validating Z0e, Z0o, Z_diff, Z_comm, coupling coefficient k, and modal eps_eff against Kirschning & Jansen (1984).";
+    const COMPARED_WITH: ComparedWith = ComparedWith::Formula;
 
     fn variants() -> &'static [&'static Variant<Self>] {
         static VARIANTS: [&Variant<CoupledMicrostrip>; 4] = [

@@ -14,6 +14,7 @@ use ec_fdtd_3d::{
 use gpu_common::{GpuStream, primitives::Axis3D};
 
 use crate::{
+    ComparedWith,
     family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
     report::{InfoRow, PlotData, PlotSeries},
 };
@@ -160,6 +161,7 @@ impl ScenarioFamily for LumpedRc {
     const NAMESPACE: &'static str = "lumped";
     const CATEGORY: &'static str = "5. Lumped Elements & Loads";
     const DESCRIPTION: &'static str = "Isolated lumped parallel RC edge driven by a constant current step validating V(t) = R·I·(1 - exp(-t/RC)).";
+    const COMPARED_WITH: ComparedWith = ComparedWith::Formula;
 
     fn variants() -> &'static [&'static Variant<Self>] {
         static VARIANTS: [&Variant<LumpedRc>; 1] = [&RC_STEP];
@@ -434,6 +436,7 @@ impl ScenarioFamily for LumpedLc {
     const NAMESPACE: &'static str = "lumped";
     const CATEGORY: &'static str = "5. Lumped Elements & Loads";
     const DESCRIPTION: &'static str = "Lossless parallel lumped LC tank driven by an impulse validating symplectic Yee oscillation frequency.";
+    const COMPARED_WITH: ComparedWith = ComparedWith::Formula;
 
     fn variants() -> &'static [&'static Variant<Self>] {
         static VARIANTS: [&Variant<LumpedLc>; 1] = [&LC_RESONATOR];

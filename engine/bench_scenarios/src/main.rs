@@ -22,20 +22,20 @@
 //! cargo run -p bench_scenarios --release -- diff before-fusion fused   # two saved runs, no GPU
 //! ```
 use std::{
-    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     process::ExitCode,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use bench_scenarios::run::{BenchTarget, RunOptions, run_scenario, run_scenario_2d, run_scenario_pool};
-use bench_scenarios::{history, parallel::{Timeline, timeline_text}, pool::PoolScenarioId, report};
+use bench_scenarios::run::{RunOptions, run_scenario, run_scenario_2d, run_scenario_pool};
+use bench_scenarios::{history, parallel::{Timeline, timeline_text}, report};
 use clap::{Parser, Subcommand, ValueEnum, builder::PossibleValuesParser};
-use ec_fdtd_scenarios::{ScenarioId, StopRule, Tier};
-use electrostatic_2d_scenarios::Scenario2dId;
+use ec_fdtd_scenarios::StopRule;
 use gpu_common::{GpuContext, profiler};
 use serde_json::{Value, json};
+use sim_report::Tier;
+use test_catalog::{Solver, TestId, slug_matches};
 
 /// Counts memory by the scope that allocated it, for `mem_track::snapshot`.
 #[global_allocator]
@@ -66,30 +66,16 @@ enum SolverFilter {
     Pool,
 }
 
-fn all_targets() -> Vec<BenchTarget> {
-    ScenarioId::ALL
-        .iter()
-        .copied()
-        .map(BenchTarget::Fdtd3d)
-        .chain(
-            Scenario2dId::ALL
-                .iter()
-                .copied()
-                .map(BenchTarget::Electrostatic2d),
-        )
-        .chain(PoolScenarioId::ALL.map(BenchTarget::Pool))
-        .collect()
-}
-
-fn namespaces() -> Vec<&'static str> {
-    let mut seen = Vec::new();
-    for t in all_targets() {
-        let ns = t.namespace();
-        if !seen.contains(&ns) {
-            seen.push(ns);
-        }
+impl SolverFilter {
+    fn has(self, target: TestId) -> bool {
+        let solver = match self {
+            Self::All => return true,
+            Self::Fdtd3d => Solver::Fdtd3d,
+            Self::Electrostatic2d => Solver::Electrostatic2d,
+            Self::Pool => Solver::Pool,
+        };
+        target.solver() == solver
     }
-    seen
 }
 
 #[derive(Subcommand, Debug)]
@@ -143,7 +129,7 @@ enum Cmd {
         base: String,
         new: String,
         /// Only these namespaces.
-        #[arg(short, long, num_args = 1.., value_parser = PossibleValuesParser::new(namespaces()))]
+        #[arg(short, long, num_args = 1.., value_parser = PossibleValuesParser::new(TestId::namespaces()))]
         namespace: Vec<String>,
         /// Only these scenarios, by slug; a trailing `*` matches a prefix.
         #[arg(short, long, num_args = 1..)]
@@ -173,7 +159,7 @@ struct Args {
     solver: SolverFilter,
 
     /// Run every scenario in these namespaces (the part of a slug before '/'). See --list.
-    #[arg(short, long, num_args = 1.., value_parser = PossibleValuesParser::new(namespaces()))]
+    #[arg(short, long, num_args = 1.., value_parser = PossibleValuesParser::new(TestId::namespaces()))]
     namespace: Vec<String>,
 
     /// Run these scenarios, by slug such as `microstrip/fr4_50ohm`. A trailing `*` matches a
@@ -252,58 +238,28 @@ struct Args {
 
 /// The scenarios `args` selects, in registry order (all of them if it names none), without
 /// those slower than `--max-tier`.
-fn select(args: &Args) -> Result<Vec<BenchTarget>, String> {
+fn select(args: &Args) -> Result<Vec<TestId>, String> {
     let max_tier = args
         .max_tier
         .as_deref()
         .and_then(|name| Tier::ALL.into_iter().find(|t| t.name() == name))
         .unwrap_or(Tier::Long);
-    Ok(select_by_name(args)?
-        .into_iter()
-        .filter(|t| match t {
-            BenchTarget::Fdtd3d(id) => id.bench().tier <= max_tier,
-            BenchTarget::Electrostatic2d(_) | BenchTarget::Pool(_) => true,
-        })
-        .collect())
+    Ok(select_by_name(args)?.into_iter().filter(|target| target.tier() <= max_tier).collect())
 }
 
-fn select_by_name(args: &Args) -> Result<Vec<BenchTarget>, String> {
-    let pool: Vec<BenchTarget> = all_targets()
-        .into_iter()
-        .filter(|t| match args.solver {
-            SolverFilter::All => true,
-            SolverFilter::Fdtd3d => matches!(t, BenchTarget::Fdtd3d(_)),
-            SolverFilter::Electrostatic2d => matches!(t, BenchTarget::Electrostatic2d(_)),
-            SolverFilter::Pool => matches!(t, BenchTarget::Pool(_)),
-        })
-        .collect();
+fn select_by_name(args: &Args) -> Result<Vec<TestId>, String> {
+    let targets: Vec<TestId> = TestId::all().filter(|&target| args.solver.has(target)).collect();
     if args.namespace.is_empty() && args.scenario.is_empty() {
-        return Ok(pool);
+        return Ok(targets);
     }
-    let mut chosen = BTreeSet::new();
-    for ns in &args.namespace {
-        chosen.extend(
-            pool.iter()
-                .enumerate()
-                .filter(|(_, t)| t.namespace() == ns)
-                .map(|(i, _)| i),
-        );
+    if let Some(pattern) = args.scenario.iter().find(|pattern| !targets.iter().any(|t| t.matches(pattern))) {
+        return Err(format!("no scenario matches `{pattern}`; run with --list to see them"));
     }
-    for pattern in &args.scenario {
-        let matches: Vec<usize> = pool
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| slug_matches(t.slug(), pattern))
-            .map(|(i, _)| i)
-            .collect();
-        if matches.is_empty() {
-            return Err(format!(
-                "no scenario matches `{pattern}`; run with --list to see them"
-            ));
-        }
-        chosen.extend(matches);
-    }
-    Ok(chosen.into_iter().map(|i| pool[i]).collect())
+    let is_chosen = |target: &TestId| {
+        args.namespace.iter().any(|namespace| target.namespace() == namespace)
+            || args.scenario.iter().any(|pattern| target.matches(pattern))
+    };
+    Ok(targets.into_iter().filter(is_chosen).collect())
 }
 
 fn stop_rule_text(rule: StopRule) -> String {
@@ -321,42 +277,17 @@ fn stop_rule_text(rule: StopRule) -> String {
 }
 
 fn list(solver: SolverFilter) {
-    if matches!(solver, SolverFilter::All | SolverFilter::Fdtd3d) {
-        let mut ns = "";
-        for id in ScenarioId::ALL {
-            if id.namespace() != ns {
-                ns = id.namespace();
-                println!("\n{ns}  ({} · ec_fdtd_3d)", id.category());
-            }
-            println!(
-                "  {:<36} {:<48} {:<9} {}",
-                id.slug(),
-                id.label(),
-                id.bench().tier.name(),
-                stop_rule_text(id.default_config().stop_rule())
-            );
+    let mut namespace = "";
+    for target in TestId::all().filter(|&target| solver.has(target)) {
+        if target.namespace() != namespace {
+            namespace = target.namespace();
+            println!("\n{namespace}  ({} · {})", target.category(), target.solver().name());
         }
-    }
-    if matches!(solver, SolverFilter::All | SolverFilter::Electrostatic2d) {
-        let mut ns = "";
-        for &id in Scenario2dId::ALL {
-            let cur_ns = id.category().slug();
-            if cur_ns != ns {
-                ns = cur_ns;
-                println!("\n{ns}  ({} · electrostatic_2d)", id.category().label());
-            }
-            println!("  {:<36} {:<48} cpu", id.slug(), id.title());
-        }
-    }
-    if matches!(solver, SolverFilter::All | SolverFilter::Pool) {
-        let mut ns = "";
-        for id in PoolScenarioId::ALL {
-            if id.namespace() != ns {
-                ns = id.namespace();
-                println!("\n{ns}  (job_pool)");
-            }
-            println!("  {:<36} {:<48} cpu", id.slug(), id.title());
-        }
+        let stop = match target {
+            TestId::Fdtd3d(id) => stop_rule_text(id.default_config().stop_rule()),
+            TestId::Electrostatic2d(_) | TestId::Pool(_) => "cpu".to_owned(),
+        };
+        println!("  {:<36} {:<48} {:<9} {stop}", target.slug(), target.title(), target.tier().name());
     }
 }
 
@@ -576,14 +507,6 @@ fn prune(dir: &Path, keep: usize, traces_only: bool, dry_run: bool) -> ExitCode 
     }
 }
 
-/// Whether `slug` is `pattern`, or starts with it when it ends in `*`.
-fn slug_matches(slug: &str, pattern: &str) -> bool {
-    match pattern.strip_suffix('*') {
-        Some(prefix) => slug.starts_with(prefix),
-        None => slug == pattern,
-    }
-}
-
 /// `new`'s results cut to the scenarios selected by namespace and slug (all if neither is
 /// given).
 fn filter_scenarios(results: &mut Value, namespaces: &[String], patterns: &[String]) {
@@ -792,13 +715,13 @@ fn main() -> ExitCode {
     for (i, &target) in ids.iter().enumerate() {
         eprint!("[{}/{}] {} ... ", i + 1, ids.len(), target.slug());
         let run = match target {
-            BenchTarget::Fdtd3d(id) => {
+            TestId::Fdtd3d(id) => {
                 run_scenario(ctx.as_ref().expect("GPU context initialized for 3D"), id, options)
             }
-            BenchTarget::Electrostatic2d(id) => run_scenario_2d(id, options),
-            BenchTarget::Pool(id) => run_scenario_pool(id, options),
+            TestId::Electrostatic2d(id) => run_scenario_2d(id, options),
+            TestId::Pool(id) => run_scenario_pool(id, options),
         };
-        let trace = match (&run.profile, args.trace || matches!(target, BenchTarget::Pool(_))) {
+        let trace = match (&run.profile, args.trace || matches!(target, TestId::Pool(_))) {
             (Some(batch), true) => {
                 let path = out_dir.join(trace_name(target.slug()));
                 match fs::write(&path, profiler::chrome_trace(batch)) {
@@ -890,6 +813,10 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use ec_fdtd_scenarios::ScenarioId;
+    use electrostatic_2d_scenarios::Scenario2dId;
+    use test_catalog::pool::PoolScenarioId;
+
     use super::*;
 
     fn args(cli: &[&str]) -> Args {
@@ -913,30 +840,30 @@ mod tests {
         );
         assert_eq!(
             select(&args(&["--solver", "pool"])).unwrap(),
-            PoolScenarioId::ALL.map(BenchTarget::Pool)
+            PoolScenarioId::ALL.map(TestId::Pool)
         );
         assert_eq!(
             select(&args(&["-n", "antenna"])).unwrap(),
             [
-                BenchTarget::Fdtd3d(ScenarioId::PatchAntenna10Ghz),
-                BenchTarget::Fdtd3d(ScenarioId::SlotAntenna10Ghz),
+                TestId::Fdtd3d(ScenarioId::PatchAntenna10Ghz),
+                TestId::Fdtd3d(ScenarioId::SlotAntenna10Ghz),
             ]
         );
         assert_eq!(
             select(&args(&["-n", "via_side"])).unwrap(),
             [
-                BenchTarget::Electrostatic2d(Scenario2dId::ViaSide3LayerFr4),
-                BenchTarget::Electrostatic2d(Scenario2dId::ViaSide4LayerFr4),
+                TestId::Electrostatic2d(Scenario2dId::ViaSide3LayerFr4),
+                TestId::Electrostatic2d(Scenario2dId::ViaSide4LayerFr4),
             ]
         );
         assert_eq!(
             select(&args(&["-s", "coax_via/cells_*", "core/dipole"])).unwrap(),
             [
-                BenchTarget::Fdtd3d(ScenarioId::Dipole),
-                BenchTarget::Fdtd3d(ScenarioId::CoaxVia200um),
-                BenchTarget::Fdtd3d(ScenarioId::CoaxVia100um),
-                BenchTarget::Fdtd3d(ScenarioId::CoaxVia50um),
-                BenchTarget::Fdtd3d(ScenarioId::CoaxVia25um),
+                TestId::Fdtd3d(ScenarioId::Dipole),
+                TestId::Fdtd3d(ScenarioId::CoaxVia200um),
+                TestId::Fdtd3d(ScenarioId::CoaxVia100um),
+                TestId::Fdtd3d(ScenarioId::CoaxVia50um),
+                TestId::Fdtd3d(ScenarioId::CoaxVia25um),
             ]
         );
         assert!(select(&args(&["-s", "no/such"])).is_err());

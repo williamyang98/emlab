@@ -20,7 +20,7 @@ use rf_math::MicrostripAnalytics;
 use via_3d::{ViaConfig, ViaProbeSet, ViaSimulation};
 
 use crate::{
-    CompiledScene,
+    ComparedWith, CompiledScene, Tier,
     family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
     report::{InfoRow, MetricCheck, PlotData, PlotSeries},
 };
@@ -382,11 +382,16 @@ impl ScenarioFamily for CoaxVia {
     const NAMESPACE: &'static str = "coax_via";
     const CATEGORY: &'static str = "9. Coaxial Via";
     const DESCRIPTION: &'static str = "50 Ω microstrip on L1 through a via, caged by 8 buried return vias between the L2/L3 grounds into a coaxial section, to a 50 Ω microstrip on L4. The via's Z0 from two planes in the core against a 2D solve, and a TDR trace from port 1 locating each mismatch.";
+    const COMPARED_WITH: ComparedWith = ComparedWith::OtherSolver;
 
     fn variants() -> &'static [&'static Variant<Self>] {
         static VARIANTS: [&Variant<CoaxVia>; 4] =
             [&CELLS_200UM, &CELLS_100UM, &CELLS_50UM, &CELLS_25UM];
         &VARIANTS
+    }
+
+    fn tier(spec: &CoaxViaSpec) -> Tier {
+        if spec.resolution_m < 75.0e-6 { Tier::Long } else { Tier::Standard }
     }
 
     fn title(spec: &CoaxViaSpec) -> String {

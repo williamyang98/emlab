@@ -13,7 +13,7 @@ use ec_fdtd_3d::{
 use gpu_common::GpuStream;
 
 use crate::{
-    CompiledScene,
+    ComparedWith, CompiledScene,
     family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
     report::{InfoRow, PlotData, PlotSeries},
     setups::{
@@ -167,6 +167,7 @@ impl ScenarioFamily for Dipole {
     const NAMESPACE: &'static str = "core";
     const CATEGORY: &'static str = "1. Core Verification";
     const DESCRIPTION: &'static str = "Centered dipole current source in free space verifying isotropic wave propagation, stability, and full CPML absorption.";
+    const COMPARED_WITH: ComparedWith = ComparedWith::Limits;
 
     fn variants() -> &'static [&'static Variant<Self>] {
         static VARIANTS: [&Variant<Dipole>; 1] = [&DIPOLE];
@@ -528,6 +529,7 @@ impl ScenarioFamily for SingleEndedMicrostrip {
     const NAMESPACE: &'static str = "core";
     const CATEGORY: &'static str = "1. Core Verification";
     const DESCRIPTION: &'static str = "Single-ended copper microstrip over FR-4 substrate verifying guided quasi-TEM mode confinement under the trace.";
+    const COMPARED_WITH: ComparedWith = ComparedWith::Limits;
 
     fn variants() -> &'static [&'static Variant<Self>] {
         static VARIANTS: [&Variant<SingleEndedMicrostrip>; 1] = [&SINGLE_ENDED];
@@ -747,6 +749,7 @@ impl ScenarioFamily for DifferentialPair {
     const NAMESPACE: &'static str = "core";
     const CATEGORY: &'static str = "1. Core Verification";
     const DESCRIPTION: &'static str = "Coupled differential pair driven out-of-phase verifying odd-mode antisymmetry (V+ = -V-) and virtual ground on the midplane.";
+    const COMPARED_WITH: ComparedWith = ComparedWith::Limits;
 
     fn variants() -> &'static [&'static Variant<Self>] {
         static VARIANTS: [&Variant<DifferentialPair>; 1] = [&DIFFERENTIAL];

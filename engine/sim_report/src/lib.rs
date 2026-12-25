@@ -5,6 +5,12 @@
 //! produces and asserts on reports) and the workbench UI (`visualiser_ui`, which draws them), so
 //! a report travels from a scenario, a Rust loop or a Python script to the screen unconverted.
 
+mod kind;
+
+use std::fmt;
+
+pub use kind::{ComparedWith, Tier};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MetricStatus {
     /// Not enough samples recorded yet to evaluate this check.
@@ -51,6 +57,13 @@ impl MetricCheck {
                 MetricStatus::Fail
             },
         }
+    }
+}
+
+impl fmt::Display for MetricCheck {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { name, measured, expected, error, status } = self;
+        write!(f, "[{status:?}] {name}: measured={measured} | expected={expected} | {error}")
     }
 }
 
@@ -241,12 +254,7 @@ impl Report {
             let details: Vec<String> = self
                 .metrics
                 .iter()
-                .map(|m| {
-                    format!(
-                        "  [{:?}] {}: measured={} | expected={} | {}",
-                        m.status, m.name, m.measured, m.expected, m.error
-                    )
-                })
+                .map(|m| format!("  {m}"))
                 .collect();
             panic!(
                 "Scenario '{scenario_name}' failed validation ({}):\n{}",

@@ -15,7 +15,7 @@ use gpu_common::{GpuStream, primitives::Axis3D};
 use crate::line_mesh::{LineFeatures, line_mesher};
 use crate::materials::{conductor, substrate};
 use crate::{
-    CompiledScene, StopRule,
+    ComparedWith, CompiledScene, StopRule,
     family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
     steps_for,
     report::{InfoRow, PlotData, PlotSeries},
@@ -438,6 +438,7 @@ impl ScenarioFamily for SteppedMicrostrip {
     const NAMESPACE: &'static str = "sparams";
     const CATEGORY: &'static str = "4. 2-Port S-Parameters";
     const DESCRIPTION: &'static str = "50 Ω feed -> ~28 Ω wide section -> 50 Ω exit microstrip validating |S11(f)| and |S21(f)| against analytical 2-port ABCD.";
+    const COMPARED_WITH: ComparedWith = ComparedWith::Formula;
 
     fn variants() -> &'static [&'static Variant<Self>] {
         static VARIANTS: [&Variant<SteppedMicrostrip>; 1] = [&STEPPED_IMPEDANCE];

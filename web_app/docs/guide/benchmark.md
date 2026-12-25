@@ -8,7 +8,8 @@ history, tagging, baseline diffing, call-tree, parallelism and memory-tracking p
   2D electrostatic (`electrostatic_2d_scenarios`) validation scenarios, checks that each still passes,
   and reports wall/GPU/CPU time and memory. It also runs what the app hands to its
   [job pool](../design/web_workers), such as the impedance of a trace on a board, and reports
-  [how well that uses the threads](#parallelism).
+  [how well that uses the threads](#parallelism). All of them are on
+  [the list of validation tests](./testing#the-list-of-validation-tests).
 - **`bench_render`** (`engine/bench_render`) benchmarks headless 3D `visualiser_ui` render layers
   (`CsgGeomLayer` and `YeeGridLayer`) with wall and GPU frame times.
 
@@ -55,7 +56,8 @@ Every scenario has a slug, `<namespace>/<case>`, such as `microstrip/fr4_50ohm`.
 | `-n microstrip coax_via` | every scenario in those namespaces |
 | `-s microstrip/fr4_50ohm` | that scenario |
 | `-s coax_via/cells_*` | every slug starting with `coax_via/cells_` |
-| `--list` | prints every scenario, its label and its stop rule, and exits |
+| `--max-tier quick` | only those that take about a second; `standard` leaves out only those over 10 seconds |
+| `--list` | prints every scenario, its label, its tier and its stop rule, and exits |
 
 For 2D electrostatic scenarios (`--solver 2d`), the summary prints a dedicated 2D table with
 `DOFs`, `mesh`, `solve`, `total`, `CPU peak`, and `vs baseline`, plus the CPU call tree and memory
@@ -430,16 +432,19 @@ cargo run -p bench_render --release -- prune --keep 20
 
 ## Adding a scenario
 
-One for the job pool is a variant of `PoolScenarioId` (`bench_scenarios/src/pool.rs`), which has to be able to run in
+One for the job pool is a variant of `PoolScenarioId` (`test_catalog/src/pool.rs`), which has to be able to run in
 the pool and on one thread. If its solver keeps results, let `forget` drop them, or only the first repetition does the
 work.
 
-Any other scenario is a `Variant` of a `ScenarioFamily` (`ec_fdtd_scenarios/src/family.rs`). Add it to the family's
+A 2D scenario is a variant of `Scenario2dId` (`electrostatic_2d_scenarios/src/lib.rs`), built in `cases.rs`.
+
+A 3D scenario is a `Variant` of a `ScenarioFamily` (`ec_fdtd_scenarios/src/family.rs`). Add it to the family's
 `variants()` and to `ScenarioId`, and a new family to `family_variants()`. It then appears in the bench, the
-workbench and the tests. A family runs its recommended steps unless it declares a `stop_rule`. If that waits for a pulse's energy to decay,
+workbench and the tests. The family also says what it is compared with (`COMPARED_WITH`), and `tier` if it takes
+more than about a second. A family runs its recommended steps unless it declares a `stop_rule`. If that waits for a pulse's energy to decay,
 implement `LiveRun::pulse_duration_s` too, so that a run never stops before the pulse ends.
 
-It needs no test of its own: `ec_fdtd_scenarios/tests/catalog.rs` runs every scenario and checks what it
+None of them needs a test of its own: `test_catalog/tests/catalog.rs` runs every scenario and checks what it
 declares. Write one only for what that cannot see, such as how several runs compare, and then add those
 scenarios to `RUN_ELSEWHERE` in `catalog.rs` so that they don't run twice. If one takes over a minute,
 leave it out of the everyday tests: see "Slow tests" in [Contributing](./contributing.md#rust).
