@@ -153,9 +153,8 @@ fn gpu_optimiser_single_ended_top_to_inner() {
 fn gpu_optimiser_differential_top_to_inner() {
     let config = preset(ViaPreset::FourLayerToInnerDifferential);
     let expect = Expect { score_ratio: 0.35, via_peak: 0.12, trace: 0.025 };
-    // It has the most parameters, and takes all of the usual 10 runs to converge
-    let spec = ViaOptimiseSpec { max_runs: 12, ..default_spec(&config) };
-    let opt = optimise(&config, spec, &expect);
+    // It has the most parameters, and takes all of the 10 runs to converge
+    let opt = optimise(&config, default_spec(&config), &expect);
     assert!(warm_started(&opt));
 }
 

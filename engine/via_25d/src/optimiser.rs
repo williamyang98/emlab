@@ -238,15 +238,15 @@ impl Via25dOptimiser {
         });
 
         self.plan_next();
+        let tuning_runs = self.points.len() - 1;
+        if self.pending.is_some() && tuning_runs >= self.spec.max_runs {
+            self.pending = None;
+            self.status = ViaOptimiseStatus::RunLimit;
+        }
         Ok(())
     }
 
     fn plan_next(&mut self) {
-        let tuning_runs = self.points.len().saturating_sub(1);
-        if tuning_runs >= self.spec.max_runs {
-            self.status = ViaOptimiseStatus::RunLimit;
-            return;
-        }
         if self.stalls >= MAX_STALLS {
             self.status = ViaOptimiseStatus::Converged;
             return;

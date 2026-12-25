@@ -34,7 +34,7 @@ pub enum ViaOptimiseStatus {
     Running,
     /// No step is predicted to improve the best design beyond remeshing noise.
     Converged,
-    /// `max_runs` was reached.
+    /// `max_runs` was reached, and another run was planned.
     RunLimit,
     /// The user ended it.
     Stopped,

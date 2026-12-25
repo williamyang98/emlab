@@ -789,12 +789,12 @@ impl ViaOptimiser {
 
         if let Some(warm) = self.warm.take() {
             self.pending = Some((ViaOptimiseStage::WarmStart, warm));
-        } else if index >= self.spec.max_runs.max(1) {
-            self.conclude(ViaOptimiseStatus::RunLimit);
         } else {
+            let was_last = index >= self.spec.max_runs.max(1);
             match self.plan_next() {
-                Ok(Some(next)) => self.pending = Some(next),
                 Ok(None) => self.conclude(ViaOptimiseStatus::Converged),
+                _ if was_last => self.conclude(ViaOptimiseStatus::RunLimit),
+                Ok(Some(next)) => self.pending = Some(next),
                 Err(message) => self.fail(message),
             }
         }
@@ -1364,6 +1364,19 @@ mod tests {
 
         let antipad = ViaOptimiseSpec::new(&config, 100.0, &[], &[ViaSearchParam::AntipadRadius]);
         assert!(ViaOptimiser::new(&config, antipad).is_err());
+    }
+
+    #[test]
+    fn the_run_limit_only_counts_when_another_run_was_wanted() {
+        let config = ViaConfig::coax_4layer(0.1e-3);
+        let limited = |max_runs| run_fake(&config, ViaOptimiseSpec { max_runs, ..spec_for(&config) });
+        let runs = limited(10).points().len() - 1;
+        assert!(runs < 10);
+        for (max_runs, status) in [(runs, ViaOptimiseStatus::Converged), (runs - 1, ViaOptimiseStatus::RunLimit)] {
+            let opt = limited(max_runs);
+            assert_eq!(opt.points().len() - 1, max_runs);
+            assert_eq!(*opt.status(), status);
+        }
     }
 
     #[test]

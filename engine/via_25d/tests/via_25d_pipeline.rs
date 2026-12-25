@@ -166,6 +166,22 @@ fn optimiser_handles_pad_diameter_window_length_changes() {
     assert!(best <= orig + 1e-9);
 }
 
+#[test]
+fn optimiser_only_reports_the_run_limit_when_another_run_was_wanted() {
+    use via_25d::{Via25dOptimiseSpec, ViaOptimiseStatus};
+    let cfg = Via25dConfig::from_preset(ViaPreset::FourLayer);
+    let limited = |max_runs| {
+        let spec = Via25dOptimiseSpec { max_runs, ..Via25dOptimiseSpec::default_for(&cfg.via) };
+        let opt = via_25d::optimise_via_25d(&cfg, spec).unwrap();
+        (opt.points().len() - 1, opt.status().clone())
+    };
+    let (runs, status) = limited(30);
+    assert_eq!(status, ViaOptimiseStatus::Converged);
+    assert!((2..30).contains(&runs), "{runs}");
+    assert_eq!(limited(runs), (runs, ViaOptimiseStatus::Converged));
+    assert_eq!(limited(runs - 1), (runs - 1, ViaOptimiseStatus::RunLimit));
+}
+
 /// The page and Python get the same results. The exit takes its width from the entry in one of them, so it has to
 /// wait for it.
 #[test]

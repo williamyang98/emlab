@@ -149,7 +149,7 @@ After a refinement:
 | Status | When |
 | --- | --- |
 | `Converged` | `MAX_STALLS` stalls, or the next step would be smaller than `MIN_STEP`: what is left is mostly noise from remeshing |
-| `RunLimit` | `max_runs` is used up. The original and the confirmation are not counted |
+| `RunLimit` | `max_runs` is used up, and another run was planned. The original and the confirmation are not counted |
 | `Stopped` | The user cancelled it |
 | `Failed` | A design could not be simulated or its curve could not be read. Earlier runs are kept |
 
