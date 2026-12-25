@@ -15,13 +15,13 @@ Tests that would show more than the ones we have. What is compared now, and how 
   `gpu_hertzian_dipole_ntff_matches_analytic_directivity_pattern_and_poynting_power` in `ec_fdtd_3d/tests/ntff.rs`. Done
   when `core/dipole` compares them, and the validation page of antennas names it.
 
-## The formula for thick striplines
+## The formula for narrow striplines
 
-- **It reads too high, and more so the thicker the copper is.** By 2 % for a trace of 0.36 mm with 35 µm of copper, and
-  by 12 % with 200 µm. Our `cohn_fringing_cf` in `rf_math/src/lib.rs` lacks a factor of 1 / (1 − t / b) that the
-  textbooks have. With it, 2D is within 0.05 % of the formula for traces of 0.8 mm and wider, and within 0.4 % for one of
-  0.36 mm, with 1 to 200 µm of copper. The formula is in the pages of lines and vias, in Python, and in the 2D and 3D
-  tests of striplines. Done when it has the factor, a test with thick copper, and those tests have tighter limits.
+- **It jumps by 1.2 % where a trace is 0.35 times as wide as the space between the planes that its copper leaves**, as
+  another formula takes over there. Narrower traces of thick copper are off by more: by 3 % with a width of 0.2 and
+  copper of 0.1 times the plane spacing, compared with Wheeler's formula. Where: `symmetric_stripline_z0_air` in
+  `rf_math/src/lib.rs`. Wheeler's covers all of them, and is in `rf_math/tests/rf_formulas.rs`. Done when
+  `cohn_stripline_matches_wheeler_for_thick_copper` passes for narrow traces too.
 
 ## Curved dielectrics in 2D
 
@@ -48,9 +48,6 @@ Tests that would show more than the ones we have. What is compared now, and how 
   each has a reference, or a limit just above what it gives now.
 - **The bus of 8 traces** only checks signs and symmetry. Where: `build_coupled_bus_8` in the same file. Done when the
   coupling of two neighbours is compared with something.
-- **The effective εr of the 3D stripline** is 0.2 % off with a limit of 8 %. Where: `expectations` in
-  `ec_fdtd_scenarios/src/cases/stripline.rs`.
-
 - **The impedance of a via with only two return vias** isn't what the 2D cut says: 3D is 10 % below it for a single via,
   and 18 % for a pair. With 6 return vias it is 3 %, and with 8 it is 1 %. So the check on the Via 3D page fails for the
   first two. Where: `coax_z0_2d` and `coax_z0_tolerance` in `via_design/src/config.rs`. Done when the page only checks

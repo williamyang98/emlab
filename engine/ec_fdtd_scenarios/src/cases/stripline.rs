@@ -143,7 +143,8 @@ impl ScenarioFamily for Stripline {
         rows
     }
 
-    /// Within 8 % of Cohn, and 10 % for a pair, whose formula has an error of its own.
+    /// Just above the differences. The copper has no thickness, so the formulas are exact, and the rest is from the
+    /// cells: with a third of their size, 2.0 % becomes 0.9 % for the trace, and 3.8 % becomes 1.4 % for the pair.
     fn expectations(spec: &TransmissionLineConfig) -> Vec<Expect<StriplineMeasured>> {
         let Some((main, common)) = cohn(spec) else { return Vec::new() };
         let near = |name, value: fn(&StriplineMeasured) -> f64, target: f64, limit: f64| {
@@ -151,12 +152,12 @@ impl ScenarioFamily for Stripline {
         };
         match common {
             None => vec![
-                near("Z0 vs Cohn", |m| m.main.z0_ohms, main.z0_ohms, 0.08).digits(2).unit("Ω"),
-                near("eps_eff vs the board", |m| m.main.eps_eff, main.eps_eff, 0.08),
+                near("Z0 vs Cohn", |m| m.main.z0_ohms, main.z0_ohms, 0.025).digits(2).unit("Ω"),
+                near("eps_eff vs the board", |m| m.main.eps_eff, main.eps_eff, 0.005),
             ],
             Some(common) => vec![
-                near("Z_diff vs Cohn", |m| m.main.z0_ohms, main.z0_ohms, 0.10).digits(2).unit("Ω"),
-                near("Z_comm vs Cohn", |m| m.common.map_or(f64::NAN, |c| c.z0_ohms), common.z0_ohms, 0.10)
+                near("Z_diff vs Cohn", |m| m.main.z0_ohms, main.z0_ohms, 0.045).digits(2).unit("Ω"),
+                near("Z_comm vs Cohn", |m| m.common.map_or(f64::NAN, |c| c.z0_ohms), common.z0_ohms, 0.025)
                     .digits(2)
                     .unit("Ω"),
             ],

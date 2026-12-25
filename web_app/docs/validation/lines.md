@@ -9,16 +9,25 @@ A straight line is the best tested structure: there are formulas for it, and bot
 | Microstrip | 2D | Hammerstad-Jensen | 1.9 % | 6 % |
 | Microstrip, thick copper, 33 to 82 Ω | 3D | Hammerstad-Jensen | −2.5 to −7.7 % | 8 % |
 | Microstrip, copper without thickness, 50 and 85 Ω | 3D | Hammerstad-Jensen | −0.5 and −1.5 % | 6 % |
-| Stripline | 2D | Cohn | −2.2 % | 6 % |
-| Stripline | 3D | Cohn | −2.0 % | 8 % |
+| Stripline, copper of 35 µm | 2D | Cohn | +0.1 % | 0.5 % |
+| Stripline, copper of 18 to 200 µm, traces of 0.8 mm and wider | 2D | Cohn | −0.02 to −0.05 % | 0.1 % |
+| Stripline, copper without thickness | 3D | Cohn | −2.0 % | 2.5 % |
 | Microstrip pair, 100 Ω | 2D | Kirschning-Jansen | −0.5 % | 7 % |
 | Microstrip pair, 85 to 130 Ω | 3D | Kirschning-Jansen | −2.0 to −2.3 % | 8 % |
-| Stripline pair | 2D | Cohn | −4.2 % | 7 % |
-| Stripline pair | 3D | Cohn | −3.8 % | 10 % |
+| Stripline pair, copper of 35 µm | 2D | Cohn | −2.0 % | 2.5 % |
+| Stripline pair, copper without thickness | 3D | Cohn | −3.8 % | 4.5 % |
 
 Pairs have their differential impedance here. The tests also check the common mode and the coupling.
 
-**Finer cells help.** With cells of 0.4, 0.2 and 0.1 mm, a 3D line is off by −2.1 %, −0.3 % and +0.6 %. The formula itself is only good to about 1 %.
+**Finer cells help.** With cells of 0.4, 0.2 and 0.1 mm, a 3D line is off by −2.1 %, −0.3 % and +0.6 %. The formula itself is only good to about 1 %. For the striplines it is exact, as their copper has no thickness, so all of the difference is from the cells and the ports:
+
+| Cells | Stripline | Pair, differential | Pair, common |
+| ---: | ---: | ---: | ---: |
+| 0.15 mm, as in the tests | −2.0 % | −3.8 % | −1.9 % |
+| 0.1 mm | −1.4 % | −2.3 % | −1.2 % |
+| 0.05 mm | −0.9 % | −1.4 % | −0.9 % |
+
+**For a pair of thick copper, the formula is only close.** It takes the thickness into account as if each trace were alone, without the sides that face each other. In 2D, the pair is 0.4 % off without thickness, and 2.0 % with 35 µm.
 
 ## Coaxial cable
 
@@ -60,7 +69,7 @@ This is what sets how fast a signal is. In 3D, from the phase between two ports.
 | Microstrip in air | Exactly 1 | 0.9 % | 2 % |
 | Microstrip on a board, 33 to 82 Ω | Hammerstad-Jensen | 2.6 to 3.7 % | 5 % |
 | Microstrip pair, 85 to 130 Ω | Kirschning-Jansen | 0.1 to 1.8 % | 4 % |
-| Stripline | Exactly that of the board | 0.2 % | 8 % |
+| Stripline | Exactly that of the board | 0.2 % | 0.5 % |
 
 Part of what is left is real: εr rises with frequency, and the formulas are for low ones. Our 2D solver, which is also for low ones, is 0.8 to 1.1 % above the formula for the same lines.
 
@@ -80,7 +89,6 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 
 ## What to be careful with
 
-- **Our formula for striplines is too high for thick copper**, so most of the 2 to 4 % above aren't from the solvers. Without thickness, 2D is within 0.4 % of it. [What is wrong with it](../todo/validation#the-formula-for-thick-striplines) is on the to-do list.
 - **Thick copper reads low in 3D**, most of all for a narrow trace on FR-4: −7.7 % at 81 Ω, which is close to the limit. About half of it is the formula, as our 2D solver gives 78.4 Ω there. The rest is mostly the cells, of which there is only one in the copper: compared with 2D, 3D is 2 to 4 % low, and 1 to 2 % with cells of half the size. Copper without thickness is within 2 % of the formula.
 - **Very fine cells also move the two ports closer together**, as that distance is still a number of cells. This makes the phase between them harder to measure. For a coplanar line with cells of 0.05 mm, εr was 3 % higher than with ports 3 mm apart. The two microstrips we tried changed by less than 0.3 %.
 

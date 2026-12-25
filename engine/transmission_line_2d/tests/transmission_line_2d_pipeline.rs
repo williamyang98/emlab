@@ -96,7 +96,7 @@ fn bare_stripline_matches_cohn() {
 
     let z0_err = ((z0 - ref_s.z0_ohms) / ref_s.z0_ohms).abs();
     assert!(
-        z0_err < 0.06,
+        z0_err < 0.005,
         "stripline Z0={z0:.2} ohm vs Cohn {:.2} ohm ({:.1}% err)",
         ref_s.z0_ohms,
         z0_err * 100.0
@@ -131,6 +131,24 @@ fn bare_pair_matches_kirschning_jensen() {
     assert_eq!(res.solutions.len(), 2);
 }
 
+/// The formula's part for the edges grows with the copper. It is for wide traces: narrow ones are up to 0.4 % off.
+#[test]
+fn stripline_matches_cohn_for_thick_copper() {
+    let h = 0.4e-3;
+    for (thickness_m, width_m) in [(0.018e-3, 0.8e-3), (0.035e-3, 1.6e-3), (0.1e-3, 0.8e-3), (0.2e-3, 0.8e-3)] {
+        let cfg = TransmissionLine2dConfig {
+            stackup: PcbStackup::stripline_3layer(h, 4.4, h, 4.4, thickness_m),
+            topology: SignalTopology2d::SingleEnded { width_m },
+            resolution_m: 0.008e-3,
+            max_cell_m: 0.05e-3,
+            ..bare_stripline()
+        };
+        let z0 = run_sync(&cfg).unwrap().modes().single.unwrap().z0_ohms;
+        let cohn = cfg.analytics().unwrap().unwrap().modes().single.unwrap().z0_ohms;
+        assert!((z0 / cohn - 1.0).abs() < 1e-3, "{thickness_m} thick, {width_m} wide: {z0} and {cohn}");
+    }
+}
+
 #[test]
 fn bare_stripline_pair_matches_cohn() {
     let cfg = bare_stripline_pair();
@@ -143,7 +161,7 @@ fn bare_stripline_pair_matches_cohn() {
 
     let z_diff_err = ((z_diff - ref_s.z_diff_ohms) / ref_s.z_diff_ohms).abs();
     assert!(
-        z_diff_err < 0.07,
+        z_diff_err < 0.025,
         "diff stripline Z_diff={z_diff:.2} ohm vs Cohn {:.2} ohm ({:.1}% err)",
         ref_s.z_diff_ohms,
         z_diff_err * 100.0

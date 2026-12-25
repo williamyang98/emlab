@@ -311,6 +311,12 @@ fn build_line_preset(id: Scenario2dId, preset: LinePreset) -> Result<BuiltScenar
     let is_coupled = config.is_coupled();
     let expected_nom = if is_coupled { 100.0 } else { 50.0 };
     let analytics = config.analytics().transpose().ok().flatten();
+    // The presets have etched copper, and microstrips have solder mask, which the formulas don't
+    let limit_pct = match preset {
+        LinePreset::StriplineSingle => 2.5,
+        LinePreset::StriplineDifferential => 4.0,
+        _ => 12.0,
+    };
 
     let solve = config.prepare_meshed(meshed)?.map(move |res: TemResults2d| {
         let modes = res.tem.modes();
@@ -324,8 +330,7 @@ fn build_line_preset(id: Scenario2dId, preset: LinePreset) -> Result<BuiltScenar
                 .as_ref()
                 .and_then(|a| a.modes().differential().map(|m| m.z0_ohms))
                 .unwrap_or(expected_nom);
-            // Presets include etched trapezoidal copper + solder mask; allow 12% vs ideal formula.
-            metrics.push(rel_err_check("Z_diff", z_diff, target, "Ω", 12.0));
+            metrics.push(rel_err_check("Z_diff", z_diff, target, "Ω", limit_pct));
             if let Some(even) = modes.even {
                 metrics.push(MetricCheck::evaluated(
                     "Z_even finite",
@@ -342,7 +347,7 @@ fn build_line_preset(id: Scenario2dId, preset: LinePreset) -> Result<BuiltScenar
                 .as_ref()
                 .and_then(|a| a.modes().single.map(|s| s.z0_ohms))
                 .unwrap_or(expected_nom);
-            metrics.push(rel_err_check("Z0", single.z0_ohms, target, "Ω", 12.0));
+            metrics.push(rel_err_check("Z0", single.z0_ohms, target, "Ω", limit_pct));
             metrics.push(MetricCheck::evaluated(
                 "Effective εr",
                 format!("{:.3}", single.eps_eff),

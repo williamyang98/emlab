@@ -267,6 +267,31 @@ fn cohn_stripline_and_coupled_stripline_match_textbook_limits() {
     assert!((tight.z_common_ohms - 0.5 * tight.z0_even_ohms).abs() < 1e-12);
 }
 
+/// H. A. Wheeler, "Transmission-Line Properties of a Strip Line Between Parallel Planes", 1978. It is for any thickness,
+/// and shares nothing with Cohn's formula.
+fn stripline_wheeler_air(w: f64, b: f64, t: f64) -> f64 {
+    let pi = std::f64::consts::PI;
+    let x = t / b;
+    let m = 2.0 / (1.0 + 2.0 / 3.0 * x / (1.0 - x));
+    let edges = (x / (2.0 - x)).powi(2) + (0.0796 * x / (w / b + 1.1 * x)).powf(m);
+    let widening = x / (pi * (1.0 - x)) * (1.0 - 0.5 * edges.ln());
+    let q = 8.0 / pi / (w / (b - t) + widening);
+    30.0 * (1.0 + 0.5 * q * (q + (q * q + 6.27).sqrt())).ln()
+}
+
+#[test]
+fn cohn_stripline_matches_wheeler_for_thick_copper() {
+    let b = 1.0;
+    for t in [0.01, 0.04, 0.1, 0.2] {
+        for w in [0.45, 0.7, 1.0, 2.0] {
+            let half = 0.5 * (b - t);
+            let cohn = rf_math::stripline_cohn(w, half, 1.0, half, 1.0, t).unwrap().z0_ohms;
+            let wheeler = stripline_wheeler_air(w, b, t);
+            assert!((cohn / wheeler - 1.0).abs() < 0.006, "w {w} t {t}: {cohn} and {wheeler}");
+        }
+    }
+}
+
 #[test]
 fn box_and_coax_formulas_match_textbook_values() {
     // The standing wave of a cube is as long as the diagonal of its face

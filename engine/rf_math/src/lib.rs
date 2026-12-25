@@ -1454,10 +1454,9 @@ fn cohn_fringing_cf(t_over_b: f64) -> f64 {
     if t_over_b <= 1e-12 {
         return (2.0 / PI) * 2.0_f64.ln();
     }
-    let x = t_over_b.clamp(1e-12, 0.999);
-    let one_minus_x = 1.0 - x;
-    (2.0 / PI) * (1.0 / one_minus_x + 1.0).ln()
-        - (x / PI) * (1.0 / (one_minus_x * one_minus_x) - 1.0).ln()
+    // b / (b - t)
+    let x = 1.0 / (1.0 - t_over_b.clamp(1e-12, 0.999));
+    (2.0 * x * (x + 1.0).ln() - (x - 1.0) * (x * x - 1.0).ln()) / PI
 }
 
 /// Air-filled symmetric stripline impedance `Z0_air` for width `w`, total plane spacing `b`, and
