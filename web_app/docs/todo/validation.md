@@ -56,14 +56,6 @@ These take milliseconds and run in CI. Where: `electrostatic_2d_scenarios/src/ca
   first two. Where: `coax_z0_2d` and `coax_z0_tolerance` in `via_design/src/config.rs`. Done when the page only checks
   vias that look like a coaxial cable, or when it is known why the two differ.
 
-## Slow tests that fail
-
-- **Three of the nine slow tests of the 3D via optimiser.** Its designs are good, but the tests are out of date. Two say
-  that there is no warm start without a core, and now there always is one, from the 2.5D solver. Setting the parameters
-  back to compare them with the original also leaves an antipad of its own at the exit. And the pair from the top to an
-  inner layer now uses up its 10 runs, with a better result than before (1.7 Ω instead of 3.0 Ω). Where: `check` and the
-  three tests in `via_3d/tests/via_optimiser.rs`. Done when all nine pass.
-
 ## Speed
 
 - **The backdrilled via takes three times as long as the same via with its stub** (46 s and 14 s). One slice of its mesh

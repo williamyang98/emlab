@@ -4,10 +4,11 @@
 //! rules without a GPU.
 //!
 //! ```bash
-//! cargo test --release -p via_3d --test via_optimiser -- --ignored --nocapture --test-threads=1
+//! cargo test --release -p via_3d --test via_optimiser -- --ignored --nocapture --test-threads=3
 //! ```
 //!
-//! One thread, because the tests share one GPU; all of them take about 45 minutes. With `--nocapture` each prints its runs.
+//! All of them take about 13 minutes like this. More at once share the same GPU. With `--nocapture` each prints its
+//! runs.
 
 use gpu_common::tests::get_test_context;
 use rf_math::SearchDesign as _;
@@ -95,12 +96,16 @@ fn check(config: &ViaConfig, opt: &ViaOptimiser, expect: &Expect) {
             assert!((0.9999 * lo..=1.0001 * hi).contains(&x), "{:?} {:?} = {x}", p.stage, var.param);
         }
     }
-    // Nothing but the chosen parameters moved.
-    let mut undone = best.config.clone();
-    for var in spec.feed.iter().chain(&spec.body) {
-        undone.set_param(var.param, first.config.param_value(var.param).unwrap());
-    }
-    assert_eq!(undone, first.config);
+    // Nothing but the chosen parameters moved. They are set in both designs, as the original may leave one out, such as
+    // the antipad at the exit, which is that of the entry then.
+    let [undone, original] = [best, first].map(|p| {
+        let mut design = p.config.clone();
+        for var in spec.feed.iter().chain(&spec.body) {
+            design.set_param(var.param, first.config.param_value(var.param).unwrap());
+        }
+        design
+    });
+    assert_eq!(undone, original);
     assert_eq!(opt.original(), config);
 
     // No run was spent on a design already tried.
@@ -142,14 +147,16 @@ fn gpu_optimiser_single_ended_top_to_inner() {
     assert!(width(FeedEnd::Exit) < 0.8 * width(FeedEnd::Entry));
 }
 
-/// A pair that changes to a stripline.
+/// A pair that changes to a stripline. The 2D core model can't describe it, so the warm start is from 2.5D.
 #[test]
 #[ignore = "slow: 11 minutes"]
 fn gpu_optimiser_differential_top_to_inner() {
     let config = preset(ViaPreset::FourLayerToInnerDifferential);
     let expect = Expect { score_ratio: 0.35, via_peak: 0.12, trace: 0.025 };
-    let opt = optimise(&config, default_spec(&config), &expect);
-    assert!(!warm_started(&opt), "no core for the 2D model to describe");
+    // It has the most parameters, and takes all of the usual 10 runs to converge
+    let spec = ViaOptimiseSpec { max_runs: 12, ..default_spec(&config) };
+    let opt = optimise(&config, spec, &expect);
+    assert!(warm_started(&opt));
 }
 
 /// Stripline to stripline with no plane between them, and stubs above and below.
@@ -160,14 +167,14 @@ fn gpu_optimiser_inner_to_inner() {
     optimise(&config, default_spec(&config), &Expect { score_ratio: 0.8, via_peak: 0.1, trace: 0.02 });
 }
 
-/// No planes at all: no core and no antipad.
+/// No planes at all: no core and no antipad. The warm start is from 2.5D here too.
 #[test]
 #[ignore = "slow: 5 minutes"]
 fn gpu_optimiser_two_layer_differential() {
     let config = preset(ViaPreset::TwoLayerDifferential);
     let expect = Expect { score_ratio: 0.3, via_peak: 0.06, trace: 0.025 };
     let opt = optimise(&config, default_spec(&config), &expect);
-    assert!(!warm_started(&opt));
+    assert!(warm_started(&opt));
     assert!(opt.spec().body.iter().all(|v| v.param != Param::AntipadRadius));
 }
 
