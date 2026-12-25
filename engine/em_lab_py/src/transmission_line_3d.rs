@@ -282,8 +282,8 @@ impl PyTransmissionLineConfig {
         validated(config)
     }
 
-    /// A copy meshed with `resolution_m` cells, with the bandwidth, margins and port positions
-    /// that go with them.
+    /// A copy meshed with `resolution_m` cells, with the margins that go with them. The bandwidth and the
+    /// distance from the launch to the first port come from the board, so finer cells measure the same thing.
     fn with_resolution(&self, resolution_m: f64) -> PyResult<Self> {
         let mut config = self.inner.clone();
         config.resolution_m = resolution_m;

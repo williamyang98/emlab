@@ -12,7 +12,7 @@ use ec_fdtd_3d::{
 };
 use gpu_common::GpuStream;
 use transmission_line_3d::{
-    PcbStackup, SignalTopology, StackupLayerKind, TransmissionLineConfig,
+    LAUNCH_HEIGHTS, PcbStackup, SignalTopology, StackupLayerKind, TransmissionLineConfig, line_f_max_hz,
 };
 
 use crate::{
@@ -21,9 +21,8 @@ use crate::{
     transit_steps,
     report::{InfoRow, PlotData, PlotSeries},
     rf_math::{
-        C0_SI, MicrostripAnalytics, TwoPortNetworkResult, bipolar_gaussian_pulse_timed,
-        extract_two_port_network, gaussian_pulse_steps, median, microstrip_hammerstad_jensen,
-        recommended_gaussian_pulse,
+        MicrostripAnalytics, TwoPortNetworkResult, bipolar_gaussian_pulse_timed,
+        extract_two_port_network, median, microstrip_hammerstad_jensen,
     },
 };
 
@@ -68,8 +67,8 @@ impl Default for MicrostripSpec {
 
 impl MicrostripSpec {
     /// A copper line one `resolution_m` thick, meshed with `resolution_m` cells in the substrate.
-    /// The pulse reaches the frequency with 20 cells per wavelength there, and the layout
-    /// distances are multiples of `resolution_m`.
+    /// The margins are multiples of `resolution_m`. The pulse and the distance from the launch to
+    /// port 1 come from the height instead, so that the cells don't change what is measured.
     pub fn volumetric(
         label: impl Into<String>,
         trace_width_m: f64,
@@ -77,7 +76,6 @@ impl MicrostripSpec {
         epsilon_r: f32,
         resolution_m: f64,
     ) -> Self {
-        let cpw = 20.0;
         let r = resolution_m;
         Self {
             label: label.into(),
@@ -86,14 +84,14 @@ impl MicrostripSpec {
             metal_thickness_m: r,
             epsilon_r,
             conductor_sigma: COPPER_SIGMA,
-            f_max_hz: C0_SI / (cpw * f64::from(epsilon_r).sqrt() * r),
+            f_max_hz: line_f_max_hz(substrate_height_m, epsilon_r.into()),
             resolution_m: r,
             pml_cells: [10, 10, 8],
             air_below_m: 2.0 * r,
             air_above_m: 12.0 * r,
             side_margin_m: 10.0 * r,
             launch_x_m: 4.0 * r,
-            port1_from_launch_m: 16.0 * r,
+            port1_from_launch_m: LAUNCH_HEIGHTS * substrate_height_m,
             port_separation_m: 20.0 * r,
             board_past_port2_m: 10.0 * r,
             loop_margin_across_m: 2.0 * r,
@@ -101,9 +99,8 @@ impl MicrostripSpec {
         }
     }
 
-    /// Zero-thickness PEC sheets, meshed with `resolution_m` cells in the substrate. The pulse
-    /// reaches the frequency with 10 cells per wavelength there, and the layout distances are
-    /// multiples of `resolution_m`.
+    /// Zero-thickness PEC sheets, meshed with `resolution_m` cells in the substrate. The
+    /// pulse reaches twice the frequency of that of [`Self::volumetric`].
     pub fn pec_sheet(
         label: impl Into<String>,
         trace_width_m: f64,
@@ -111,10 +108,9 @@ impl MicrostripSpec {
         epsilon_r: f32,
         resolution_m: f64,
     ) -> Self {
-        let cpw = 10.0;
         Self {
             metal_thickness_m: 0.0,
-            f_max_hz: C0_SI / (cpw * f64::from(epsilon_r).sqrt() * resolution_m),
+            f_max_hz: 2.0 * line_f_max_hz(substrate_height_m, epsilon_r.into()),
             board_past_port2_m: 12.0 * resolution_m,
             ..Self::volumetric(
                 label,
@@ -359,12 +355,8 @@ impl MicrostripZ0Scenario {
             .z;
 
         let f_max_hz = spec.f_max_hz;
-        let pulse = if spec.uses_pec_sheets() {
-            bipolar_gaussian_pulse_timed(dt, f_max_hz)
-        } else {
-            let n = gaussian_pulse_steps(dt, f_max_hz, 20.0, 5.0);
-            recommended_gaussian_pulse(dt, f_max_hz, n, 1.0, 20.0, 5.0)
-        };
+        // A one-sided pulse would leave a charge on the trace, which takes long to drain
+        let pulse = bipolar_gaussian_pulse_timed(dt, f_max_hz);
 
         Ok((
             sim,
@@ -632,7 +624,9 @@ impl ScenarioFamily for MicrostripZ0 {
             Expect::below("Im(Z0) / Re(Z0)", |m| m.z0_imag_ratio, 0.08),
         ];
         if !spec.uses_pec_sheets() {
-            checks.push(Expect::near("eps_eff vs HJ", |m| m.eps_eff, hj.eps_eff, 0.10 * hj.eps_eff));
+            // In air it has to be exactly 1, elsewhere the formula and the dispersion add to it
+            let limit = if spec.epsilon_r == 1.0 { 0.02 } else { 0.05 };
+            checks.push(Expect::near("eps_eff vs HJ", |m| m.eps_eff, hj.eps_eff, limit * hj.eps_eff));
         }
         checks.extend([
             Expect::below("Matched |S11|", |m: &MicrostripZ0Measured| m.s11, 0.10),

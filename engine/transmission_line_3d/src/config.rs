@@ -17,6 +17,20 @@ use rf_math::{
 /// Cells per wavelength at the pulse's highest frequency, away from the conductors.
 pub const LINE_CELLS_PER_WAVELENGTH: f64 = 15.0;
 
+/// From the launch to the first port, in heights of the trace above its plane, for a line that is open above.
+/// The launch also excites fields that don't belong to the line. At 4 heights they still made the
+/// effective permittivity 5% too high in air, and at 12 about 1%.
+pub const LAUNCH_HEIGHTS: f64 = 12.0;
+/// The same between two planes, in distances between the planes. The other fields fade much sooner there.
+const LAUNCH_PLANE_SPACINGS: f64 = 2.0;
+
+/// The highest frequency to excite on a line: where a wave in the dielectric is 8 times as long as the trace
+/// is high above its plane. It doesn't depend on the cells, as finer cells would then measure something else:
+/// the permittivity and the impedance of a line that is open above rise with frequency.
+pub fn line_f_max_hz(height_m: f64, epsilon_r: f64) -> f64 {
+    C0_SI / (8.0 * height_m * epsilon_r.max(1.0).sqrt())
+}
+
 /// Excitation mode for a symmetric edge-coupled pair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CoupledExcitationMode {
@@ -157,81 +171,26 @@ impl TransmissionLineConfig {
         epsilon_r: f32,
         resolution_m: f64,
     ) -> Self {
-        let r = resolution_m;
-        Self {
-            label: label.into(),
-            stackup: PcbStackup::microstrip_2layer(height_m, epsilon_r, r, None),
-            signal_layer_index: 0,
-            topology: SignalTopology::SingleEnded { width_m },
-            coplanar_guard: None,
-            f_max_hz: C0_SI / (20.0 * f64::from(epsilon_r).sqrt() * r),
-            resolution_m: r,
-            pml_cells: [10, 10, 8],
-            air_below_m: 2.0 * r,
-            air_above_m: 12.0 * r,
-            side_margin_m: 10.0 * r,
-            launch_x_m: 4.0 * r,
-            port1_from_launch_m: 16.0 * r,
-            port_separation_m: 20.0 * r,
-            board_past_port2_m: 10.0 * r,
-            loop_margin_across_m: 2.0 * r,
-            loop_margin_above_m: 2.0 * r,
-            max_reflections: 2.0,
-        }
+        let stackup = PcbStackup::microstrip_2layer(height_m, epsilon_r, resolution_m, None);
+        Self::new(label, stackup, 0, SignalTopology::SingleEnded { width_m }, None, resolution_m)
     }
 
     /// Standard ~100 Ω FR-4 differential microstrip pair (PEC sheets, modal decomposition).
     pub fn diff_microstrip_100ohm_fr4() -> Self {
-        let r = 0.15e-3;
-        Self {
-            label: "FR-4 ~100 Ω Diff Microstrip (Modal)".to_owned(),
-            stackup: PcbStackup::microstrip_2layer(0.9e-3, FR4_EPSILON_R, 0.0, None),
-            signal_layer_index: 0,
-            topology: SignalTopology::DifferentialPair {
-                width_m: 1.2e-3,
-                gap_m: 0.9e-3,
-                excitation: CoupledExcitationMode::SingleEndedModal,
-            },
-            coplanar_guard: None,
-            f_max_hz: C0_SI / (20.0 * f64::from(FR4_EPSILON_R).sqrt() * r),
-            resolution_m: r,
-            pml_cells: [10, 10, 8],
-            air_below_m: 2.0 * r,
-            air_above_m: 12.0 * r,
-            side_margin_m: 10.0 * r,
-            launch_x_m: 4.0 * r,
-            port1_from_launch_m: 14.0 * r,
-            port_separation_m: 20.0 * r,
-            board_past_port2_m: 12.0 * r,
-            loop_margin_across_m: 2.0 * r,
-            loop_margin_above_m: 2.0 * r,
-            max_reflections: 2.0,
-        }
+        let topology = SignalTopology::DifferentialPair {
+            width_m: 1.2e-3,
+            gap_m: 0.9e-3,
+            excitation: CoupledExcitationMode::SingleEndedModal,
+        };
+        let stackup = PcbStackup::microstrip_2layer(0.9e-3, FR4_EPSILON_R, 0.0, None);
+        Self::new("FR-4 ~100 Ω Diff Microstrip (Modal)", stackup, 0, topology, None, 0.15e-3)
     }
 
     /// Symmetric ~50 Ω FR-4 stripline (`h_below = h_above = 0.8 mm`, `b = 1.6 mm`, `W = 0.75 mm`).
     pub fn stripline_50ohm_fr4() -> Self {
-        let r = 0.15e-3;
-        Self {
-            label: "FR-4 ~50 Ω Symmetric Stripline".to_owned(),
-            stackup: PcbStackup::stripline_3layer(0.8e-3, FR4_EPSILON_R, 0.8e-3, FR4_EPSILON_R, 0.0),
-            signal_layer_index: 2,
-            topology: SignalTopology::SingleEnded { width_m: 0.75e-3 },
-            coplanar_guard: None,
-            f_max_hz: C0_SI / (20.0 * f64::from(FR4_EPSILON_R).sqrt() * r),
-            resolution_m: r,
-            pml_cells: [10, 10, 8],
-            air_below_m: 2.0 * r,
-            air_above_m: 2.0 * r,
-            side_margin_m: 10.0 * r,
-            launch_x_m: 4.0 * r,
-            port1_from_launch_m: 14.0 * r,
-            port_separation_m: 20.0 * r,
-            board_past_port2_m: 12.0 * r,
-            loop_margin_across_m: 2.0 * r,
-            loop_margin_above_m: 2.0 * r,
-            max_reflections: 2.0,
-        }
+        let topology = SignalTopology::SingleEnded { width_m: 0.75e-3 };
+        let stackup = PcbStackup::stripline_3layer(0.8e-3, FR4_EPSILON_R, 0.8e-3, FR4_EPSILON_R, 0.0);
+        Self::new("FR-4 ~50 Ω Symmetric Stripline", stackup, 2, topology, None, 0.15e-3)
     }
 
     /// Symmetric ~100 Ω FR-4 differential stripline (`h = 0.8 mm`, `W = 0.6 mm`, `S = 0.45 mm`).
@@ -248,72 +207,81 @@ impl TransmissionLineConfig {
 
     /// Grounded Coplanar Waveguide (GCPW) on FR-4 with periodic ground stitching vias.
     pub fn gcpw_50ohm_fr4() -> Self {
-        let r = 0.15e-3;
-        Self {
-            label: "FR-4 GCPW with Stitching Vias".to_owned(),
-            stackup: PcbStackup::microstrip_2layer(0.8e-3, FR4_EPSILON_R, 0.0, None),
-            signal_layer_index: 0,
-            topology: SignalTopology::SingleEnded { width_m: 1.2e-3 },
-            coplanar_guard: Some(CoplanarGuard {
-                gap_m: 0.45e-3,
-                guard_width_m: None,
-                stitching: Some(GuardStitchingVias {
-                    pitch_m: 1.5e-3,
-                    via_radius_m: 0.15e-3,
-                    inset_from_edge_m: 0.45e-3,
-                }),
+        let guard = CoplanarGuard {
+            gap_m: 0.45e-3,
+            guard_width_m: None,
+            stitching: Some(GuardStitchingVias {
+                pitch_m: 1.5e-3,
+                via_radius_m: 0.15e-3,
+                inset_from_edge_m: 0.45e-3,
             }),
-            f_max_hz: C0_SI / (20.0 * f64::from(FR4_EPSILON_R).sqrt() * r),
-            resolution_m: r,
-            pml_cells: [10, 10, 8],
-            air_below_m: 2.0 * r,
-            air_above_m: 12.0 * r,
-            side_margin_m: 12.0 * r,
-            launch_x_m: 4.0 * r,
-            port1_from_launch_m: 14.0 * r,
-            port_separation_m: 20.0 * r,
-            board_past_port2_m: 12.0 * r,
-            loop_margin_across_m: 2.0 * r,
-            loop_margin_above_m: 2.0 * r,
-            max_reflections: 2.0,
-        }
+        };
+        let topology = SignalTopology::SingleEnded { width_m: 1.2e-3 };
+        let stackup = PcbStackup::microstrip_2layer(0.8e-3, FR4_EPSILON_R, 0.0, None);
+        Self::new("FR-4 GCPW with Stitching Vias", stackup, 0, topology, Some(guard), 0.15e-3)
     }
 
     /// Standard 4-layer FR-4 PCB stackup with a top microstrip over a ground plane.
     pub fn four_layer_microstrip_50ohm() -> Self {
-        let r = 0.10e-3;
-        Self {
-            label: "4-Layer PCB (Top Microstrip ~50 Ω)".to_owned(),
-            stackup: PcbStackup::standard_4layer(0.25e-3, 4.2, 0.8e-3, 4.4, 0.0),
-            signal_layer_index: 0,
-            topology: SignalTopology::SingleEnded { width_m: 0.48e-3 },
-            coplanar_guard: None,
-            f_max_hz: C0_SI / (20.0 * 4.4_f64.sqrt() * r),
-            resolution_m: r,
-            pml_cells: [10, 10, 8],
-            air_below_m: 2.0 * r,
-            air_above_m: 12.0 * r,
-            side_margin_m: 10.0 * r,
-            launch_x_m: 4.0 * r,
-            port1_from_launch_m: 14.0 * r,
-            port_separation_m: 20.0 * r,
-            board_past_port2_m: 12.0 * r,
-            loop_margin_across_m: 2.0 * r,
-            loop_margin_above_m: 2.0 * r,
-            max_reflections: 2.0,
-        }
+        let topology = SignalTopology::SingleEnded { width_m: 0.48e-3 };
+        let stackup = PcbStackup::standard_4layer(0.25e-3, 4.2, 0.8e-3, 4.4, 0.0);
+        Self::new("4-Layer PCB (Top Microstrip ~50 Ω)", stackup, 0, topology, None, 0.10e-3)
     }
 
-    /// Recomputes solver frequency and domain margins from `resolution_m` and `max_epsilon_r()`.
+    /// With the solver settings of [`Self::sync_solver_from_resolution`].
+    fn new(
+        label: impl Into<String>,
+        stackup: PcbStackup,
+        signal_layer_index: usize,
+        topology: SignalTopology,
+        coplanar_guard: Option<CoplanarGuard>,
+        resolution_m: f64,
+    ) -> Self {
+        let mut config = Self {
+            label: label.into(),
+            stackup,
+            signal_layer_index,
+            topology,
+            coplanar_guard,
+            resolution_m,
+            pml_cells: [10, 10, 8],
+            max_reflections: 2.0,
+            f_max_hz: 0.0,
+            air_below_m: 0.0,
+            air_above_m: 0.0,
+            side_margin_m: 0.0,
+            launch_x_m: 0.0,
+            port1_from_launch_m: 0.0,
+            port_separation_m: 0.0,
+            board_past_port2_m: 0.0,
+            loop_margin_across_m: 0.0,
+            loop_margin_above_m: 0.0,
+        };
+        config.sync_solver_from_resolution();
+        config
+    }
+
+    /// Recomputes the solver settings that go with the cells and the board. The margins are a number of cells.
+    /// The highest frequency and the distance from the launch to the first port come from the board, so that
+    /// finer cells measure the same thing. Only cells of more than half the height of the trace lower the
+    /// frequency, to keep 10 of them in a wavelength.
     pub fn sync_solver_from_resolution(&mut self) {
         let r = self.resolution_m.max(1e-6);
         let er = f64::from(self.max_epsilon_r()).max(1.0);
-        self.f_max_hz = C0_SI / (20.0 * er.sqrt() * r);
+        // While the board isn't valid yet, as if there were 4 cells below the trace
+        let (height_m, launch_m) = self
+            .stack_z_levels()
+            .filter(|z| z.z_sig_lo > 0.0)
+            .map_or((4.0 * r, LAUNCH_HEIGHTS * 4.0 * r), |z| match z.z_gnd_top_lo {
+                Some(top) => (z.z_sig_lo.min((top - z.z_sig_hi).max(r)), LAUNCH_PLANE_SPACINGS * top),
+                None => (z.z_sig_lo, LAUNCH_HEIGHTS * z.z_sig_lo),
+            });
+        self.f_max_hz = line_f_max_hz(height_m, er).min(C0_SI / (10.0 * er.sqrt() * r));
+        self.port1_from_launch_m = launch_m.max(14.0 * r);
         self.air_below_m = 2.0 * r;
         self.air_above_m = if self.is_stripline() { 2.0 * r } else { 12.0 * r };
         self.side_margin_m = if self.coplanar_guard.is_some() { 12.0 * r } else { 10.0 * r };
         self.launch_x_m = 4.0 * r;
-        self.port1_from_launch_m = 14.0 * r;
         self.port_separation_m = 20.0 * r;
         self.board_past_port2_m = 12.0 * r;
         self.loop_margin_across_m = 2.0 * r;

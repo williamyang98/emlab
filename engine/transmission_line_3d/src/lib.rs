@@ -19,8 +19,8 @@ mod search;
 pub mod page;
 
 pub use config::{
-    CoplanarGuard, CoupledExcitationMode, GuardStitchingVias, LINE_CELLS_PER_WAVELENGTH,
-    SignalTopology, StackZLevels, TransmissionLineConfig,
+    CoplanarGuard, CoupledExcitationMode, GuardStitchingVias, LAUNCH_HEIGHTS, LINE_CELLS_PER_WAVELENGTH,
+    SignalTopology, StackZLevels, TransmissionLineConfig, line_f_max_hz,
 };
 pub use pcb_stackup::{
     CopperContent, CopperUnit, CopperWeight, DielectricKind, DielectricPreset, DielectricSummary,

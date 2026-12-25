@@ -9,7 +9,7 @@ use ec_fdtd_scenarios::{
     cases::coupled_microstrip::{
         CoupledExcitationMode, CoupledMicrostrip, CoupledMicrostripSpec,
     },
-    flush_scenario_probes, step_scenario,
+    Scenario, flush_scenario_probes, step_scenario,
 };
 use gpu_common::tests::get_test_context;
 
@@ -47,7 +47,7 @@ async fn gpu_differential_pair_gap_sweep_and_even_odd_superposition_match_theory
         let (mut sim, scenario) =
             build(ctx.stream(Some("gap")), spec).unwrap();
         let dt = sim.dt();
-        step_scenario(&mut sim, &scenario, 1100);
+        step_scenario(&mut sim, &scenario, scenario.recommended_steps());
         flush_scenario_probes(&mut sim, &scenario).await;
         let sum = scenario.run().extract_summary(dt, 4096);
 
@@ -94,7 +94,7 @@ async fn gpu_differential_pair_gap_sweep_and_even_odd_superposition_match_theory
         CoupledMicrostripSpec::fr4_100ohm_modal(),
     )
     .unwrap();
-    step_scenario(&mut modal_sim, &modal_sc, 1100);
+    step_scenario(&mut modal_sim, &modal_sc, modal_sc.recommended_steps());
     flush_scenario_probes(&mut modal_sim, &modal_sc).await;
     let modal_sum = modal_sc.run().extract_summary(modal_sim.dt(), 4096);
 
@@ -102,7 +102,7 @@ async fn gpu_differential_pair_gap_sweep_and_even_odd_superposition_match_theory
     odd_spec.excitation_mode = CoupledExcitationMode::OddDifferential;
     let (mut odd_sim, odd_sc) =
         build(ctx.stream(Some("odd")), odd_spec).unwrap();
-    step_scenario(&mut odd_sim, &odd_sc, 1100);
+    step_scenario(&mut odd_sim, &odd_sc, odd_sc.recommended_steps());
     flush_scenario_probes(&mut odd_sim, &odd_sc).await;
     let odd_sum = odd_sc.run().extract_summary(odd_sim.dt(), 4096);
 
@@ -110,7 +110,7 @@ async fn gpu_differential_pair_gap_sweep_and_even_odd_superposition_match_theory
     even_spec.excitation_mode = CoupledExcitationMode::EvenCommon;
     let (mut even_sim, even_sc) =
         build(ctx.stream(Some("even")), even_spec).unwrap();
-    step_scenario(&mut even_sim, &even_sc, 1100);
+    step_scenario(&mut even_sim, &even_sc, even_sc.recommended_steps());
     flush_scenario_probes(&mut even_sim, &even_sc).await;
     let even_sum = even_sc.run().extract_summary(even_sim.dt(), 4096);
 

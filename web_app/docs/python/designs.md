@@ -118,7 +118,7 @@ network = results.network
 passband = (network.freqs_hz > 1e9) & (network.freqs_hz < 5e9)
 print(f"{results.z0_ohms:.1f} ohm")
 print(f"worst |S21|: {np.abs(network.s21[passband]).min():.2f}")
-# 45.9 ohm
+# 46.7 ohm
 # worst |S21|: 1.00
 ```
 
@@ -131,12 +131,12 @@ across the trace.
 them in 3D makes a run roughly 16 times as much work: eight times the cells, and twice the steps.
 
 Start coarse, then halve the resolution until the answer stops moving by more than you care about.
-For a 3D line use `with_resolution`, which also scales the bandwidth and the margins:
+For a 3D line use `with_resolution`, which also scales the margins:
 
 ```python
 finer = line_3d.simulate(context, line.with_resolution(0.2 * MM))
 print(f"{finer.z0_ohms:.1f} ohm")
-# 49.1 ohm
+# 48.1 ohm
 ```
 
 ## Hitting a target
@@ -195,12 +195,12 @@ fine_line = line.with_resolution(0.2 * MM)
 first = find_value(coarse_z0, target=50.0, guess=line.width_m, tolerance=0.5)
 fine_z0 = simulated_z0(fine_line, first)
 print(f"{first / MM:.1f} mm: {fine_z0:.0f} ohm on the finer mesh")
-# 1.3 mm: 53 ohm on the finer mesh
+# 1.3 mm: 52 ohm on the finer mesh
 
 mesh_shift = fine_z0 - coarse_z0(first)
 second = find_value(coarse_z0, target=50.0 - mesh_shift, guess=first, tolerance=0.5)
 print(f"{second / MM:.1f} mm: {simulated_z0(fine_line, second):.0f} ohm on the finer mesh")
-# 1.5 mm: 50 ohm on the finer mesh
+# 1.4 mm: 50 ohm on the finer mesh
 ```
 
 To tune several fields at once, use an optimiser such as `least_squares` in SciPy, with

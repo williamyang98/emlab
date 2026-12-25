@@ -1,8 +1,8 @@
 //! What a search can vary and read on this line. [`ParamSearch`](rf_math::ParamSearch) does the
 //! searching, starting from the textbook formula when one applies.
 //!
-//! The solver's frequency range and margins depend on the board's permittivity but don't follow it
-//! by themselves. When searching over a permittivity, call
+//! The solver's frequency range and margins depend on the board's permittivity and heights but don't
+//! follow them by themselves. When searching over one of these, call
 //! [`TransmissionLineConfig::sync_solver_from_resolution`] on each config before running it, and
 //! give the adjusted config to [`ParamSearch::record`](rf_math::ParamSearch::record).
 

@@ -7,18 +7,32 @@ A straight line is the best tested structure: there are formulas for it, and bot
 | Structure | Solver | Formula | Difference | Limit |
 | --- | --- | --- | --- | --- |
 | Microstrip | 2D | Hammerstad-Jensen | 1.9 % | 6 % |
-| Microstrip, thick copper, 33 to 82 Ω | 3D | Hammerstad-Jensen | −2.5 to −6.7 % | 8 % |
-| Microstrip, copper without thickness, 50 and 85 Ω | 3D | Hammerstad-Jensen | 0.7 % | 6 % |
+| Microstrip, thick copper, 33 to 82 Ω | 3D | Hammerstad-Jensen | −2.5 to −7.7 % | 8 % |
+| Microstrip, copper without thickness, 50 and 85 Ω | 3D | Hammerstad-Jensen | −0.1 and −1.6 % | 6 % |
 | Stripline | 2D | Cohn | −2.2 % | 6 % |
 | Stripline | 3D | Cohn | −2.0 % | 8 % |
 | Microstrip pair, 100 Ω | 2D | Kirschning-Jansen | −0.5 % | 7 % |
-| Microstrip pair, 85 to 130 Ω | 3D | Kirschning-Jansen | −1.7 to −2.0 % | 8 % |
+| Microstrip pair, 85 to 130 Ω | 3D | Kirschning-Jansen | −1.9 to −2.2 % | 8 % |
 | Stripline pair | 2D | Cohn | −4.2 % | 7 % |
-| Stripline pair | 3D | Cohn | −3.9 % | 10 % |
+| Stripline pair | 3D | Cohn | −3.8 % | 10 % |
 
 Pairs have their differential impedance here. The tests also check the common mode and the coupling.
 
 **Finer cells help.** With cells of 0.4, 0.2 and 0.1 mm, a 3D line is off by −2.1 %, −0.3 % and +0.7 %. The formula itself is only good to about 1 %.
+
+## Effective εr
+
+This is what sets how fast a signal is. In 3D, from the phase between two ports.
+
+| Structure | Formula | Difference | Limit |
+| --- | --- | --- | --- |
+| Microstrip in air | Exactly 1 | 0.9 % | 2 % |
+| Microstrip on a board, 33 to 82 Ω | Hammerstad-Jensen | 2.7 to 3.8 % | 5 % |
+| Microstrip pair, 85 to 130 Ω | Kirschning-Jansen | 0.1 to 1.8 % | 4 % |
+
+Part of what is left is real: εr rises with frequency, and the formulas are for low ones. Our 2D solver, which is also for low ones, is 0.8 to 1.1 % above the formula for the same lines.
+
+**The first port has to be far from the launch**, 12 times the height of the trace above its plane. The launch also excites fields that aren't part of the signal. At 4 heights they made εr 5 % too high in air. The highest frequency also comes from the height, and not from the cells. So finer cells measure the same thing, only better.
 
 ## Reflection and transmission
 
@@ -34,8 +48,8 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 
 ## What to be careful with
 
-- **The effective εr in 3D is too high**, by 6 to 11 %, so signals seem slower than they are. In air it has to be exactly 1, and 3D reads 1.05. So at least part of this is our error and not that of the formula. The limits are 10 % for a line and 12 % for a pair, so there is little room left. The cause isn't known.
-- **Thick copper reads low in 3D**, most of all for a narrow trace on FR-4: −6.7 % at 81 Ω. Without thickness, the same solver is within 1 %.
+- **Thick copper reads low in 3D**, most of all for a narrow trace on FR-4: −7.7 % at 81 Ω, which is close to the limit. About half of it is the formula, as our 2D solver gives 78.4 Ω there. The rest is mostly the cells, of which there is only one in the copper: compared with 2D, 3D is 2 to 4 % low, and 1 to 2 % with cells of half the size. Copper without thickness is within 2 % of the formula.
+- **Very fine cells also move the two ports closer together**, as that distance is still a number of cells. This makes the phase between them harder to measure. For a coplanar line with cells of 0.05 mm, εr was 3 % higher than with ports 3 mm apart. The two microstrips we tried changed by less than 0.3 %.
 
 ## What is missing
 

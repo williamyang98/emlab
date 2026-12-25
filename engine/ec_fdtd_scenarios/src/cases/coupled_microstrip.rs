@@ -16,7 +16,7 @@ use ec_fdtd_3d::{
 };
 use gpu_common::GpuStream;
 use transmission_line_3d::{
-    PcbStackup, SignalTopology, StackupLayerKind, TransmissionLineConfig,
+    LAUNCH_HEIGHTS, PcbStackup, SignalTopology, StackupLayerKind, TransmissionLineConfig, line_f_max_hz,
 };
 
 pub use transmission_line_3d::CoupledExcitationMode;
@@ -27,7 +27,7 @@ use crate::{
     reflection_steps,
     report::{InfoRow, PlotData, PlotSeries},
     rf_math::{
-        C0_SI, CoupledMicrostripAnalytics, TwoPortNetworkResult,
+        CoupledMicrostripAnalytics, TwoPortNetworkResult,
         coupled_microstrip_kirschning_jensen, extract_two_port_network, median,
         recommended_gaussian_pulse,
     },
@@ -100,14 +100,14 @@ impl CoupledMicrostripSpec {
             epsilon_r,
             conductor_sigma: COPPER_SIGMA,
             excitation_mode,
-            f_max_hz: C0_SI / (20.0 * f64::from(epsilon_r).sqrt() * r),
+            f_max_hz: line_f_max_hz(substrate_height_m, epsilon_r.into()),
             resolution_m: r,
             pml_cells: [10, 10, 8],
             air_below_m: 2.0 * r,
             air_above_m: 12.0 * r,
             side_margin_m: 10.0 * r,
             launch_x_m: 4.0 * r,
-            port1_from_launch_m: 14.0 * r,
+            port1_from_launch_m: LAUNCH_HEIGHTS * substrate_height_m,
             port_separation_m: 20.0 * r,
             board_past_port2_m: 12.0 * r,
             loop_margin_above_m: 2.0 * r,
@@ -769,7 +769,7 @@ impl ScenarioFamily for CoupledMicrostrip {
             Expect::near(name, value, target, 0.08 * target).digits(2).unit("Ω")
         };
         let eps = |name: &str, value: fn(&M) -> f64, target: f64| {
-            Expect::near(name, value, target, 0.12 * target)
+            Expect::near(name, value, target, 0.04 * target)
         };
         let even = [
             z("Z0e (even)", |m| or_nan(m.summary.z0_even_ohms), exp.z0_even_ohms),

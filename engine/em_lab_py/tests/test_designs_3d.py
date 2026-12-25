@@ -61,8 +61,10 @@ def test_line_margins_follow_the_resolution_unless_given() -> None:
     line = coarse_line()
     assert line.side_margin_m == pytest.approx(10 * 0.4 * MM)
     assert line.port_separation_m == pytest.approx(20 * 0.4 * MM)
+    # Finer cells measure the same thing: the same band, and as far from the launch
     halved = TransmissionLineConfig(resolution_m=0.2 * MM)
-    assert halved.f_max_hz == pytest.approx(2 * line.f_max_hz)
+    assert halved.f_max_hz == pytest.approx(line.f_max_hz)
+    assert halved.port1_from_launch_m == pytest.approx(line.port1_from_launch_m)
 
     wide = TransmissionLineConfig(resolution_m=0.4 * MM, side_margin_m=9 * MM)
     assert (wide.side_margin_m, wide.air_above_m) == (9 * MM, line.air_above_m)
@@ -70,7 +72,7 @@ def test_line_margins_follow_the_resolution_unless_given() -> None:
     assert wide.replace(resolution_m=0.2 * MM).f_max_hz == wide.f_max_hz
     fine = wide.with_resolution(0.2 * MM)
     assert fine.side_margin_m == pytest.approx(2 * MM)
-    assert fine.f_max_hz == pytest.approx(2 * wide.f_max_hz)
+    assert fine.f_max_hz == pytest.approx(wide.f_max_hz)
 
 
 def test_line_topology_fields() -> None:

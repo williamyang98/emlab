@@ -152,6 +152,50 @@ fn config_validation_rejects_invalid_stackups_topologies_and_guards() {
     assert!(via_overflow_outer.validate().is_err());
 }
 
+/// The effective permittivity used to rise with finer cells, up to more than that of the board: they moved
+/// the first port closer to the launch and raised the frequency.
+#[pollster::test]
+async fn gpu_finer_cells_measure_the_same_line() {
+    let ctx = get_test_context().await;
+    let mut eps_eff = Vec::new();
+    for resolution_m in [0.2e-3, 0.1e-3] {
+        let mut config = TransmissionLineConfig::microstrip_50ohm_fr4();
+        config.resolution_m = resolution_m;
+        config.sync_solver_from_resolution();
+        let results = simulate_transmission_line(&ctx, &config).await.unwrap();
+        let LineResultKind::SingleEnded(line) = &results.kind else {
+            unreachable!("a single trace")
+        };
+        eps_eff.push(line.median_eps_eff.unwrap());
+    }
+    assert!((eps_eff[1] / eps_eff[0] - 1.0).abs() < 0.03, "{eps_eff:?}");
+}
+
+#[test]
+fn the_board_and_not_the_cells_sets_the_band_and_the_launch() {
+    let presets = [
+        TransmissionLineConfig::microstrip_50ohm_fr4(),
+        TransmissionLineConfig::diff_microstrip_100ohm_fr4(),
+        TransmissionLineConfig::stripline_50ohm_fr4(),
+        TransmissionLineConfig::gcpw_50ohm_fr4(),
+        TransmissionLineConfig::four_layer_microstrip_50ohm(),
+    ];
+    for preset in presets {
+        let mut finer = preset.clone();
+        finer.resolution_m *= 0.25;
+        finer.sync_solver_from_resolution();
+        assert_eq!(finer.f_max_hz, preset.f_max_hz, "{}", preset.label);
+        assert_eq!(finer.port1_from_launch_m, preset.port1_from_launch_m, "{}", preset.label);
+        assert!(finer.side_margin_m < preset.side_margin_m, "{}", preset.label);
+    }
+    // Cells that are too big for the band lower it
+    let mut coarse = TransmissionLineConfig::microstrip_50ohm_fr4();
+    let f_max_hz = coarse.f_max_hz;
+    coarse.resolution_m *= 5.0;
+    coarse.sync_solver_from_resolution();
+    assert!(coarse.f_max_hz < f_max_hz);
+}
+
 #[test]
 fn discrete_scene_verifies_differential_gap_solder_mask_flow_and_gcpw_guards() {
     // 1. Differential microstrip: both traces PEC, gap between them NOT PEC, ground at z=0

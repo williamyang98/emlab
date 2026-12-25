@@ -87,8 +87,8 @@ pub fn mesher_3d_form(
                 cells_changed |= setting_row(
                     ui,
                     "Scale the rest with it",
-                    "Sets the highest frequency and the domain from the fine cell. Turn this off to \
-                     set them yourself.",
+                    "Sets the highest frequency and the domain to go with the fine cell and the board. \
+                     Turn this off to set them yourself.",
                     |ui| super::checkbox(ui, auto, ""),
                 )
                 .changed();
