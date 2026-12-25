@@ -1366,7 +1366,8 @@ async fn gpu_simulate_diff_via_e2e_matches_2d_zdiff() {
 #[pollster::test]
 async fn gpu_optimiser_matches_the_single_ended_preset_on_fdtd() {
     let ctx = get_test_context().await;
-    let cfg = ViaConfig::coax_4layer(ViaConfig::SWEEP_M[0]);
+    // Coarser cells round the width of a trace too much to match it
+    let cfg = ViaConfig::coax_4layer(ViaConfig::SWEEP_M[1]);
     let spec = ViaOptimiseSpec {
         confirm_resolution_m: None,
         ..ViaOptimiseSpec::default_for(&cfg)
@@ -1379,9 +1380,9 @@ async fn gpu_optimiser_matches_the_single_ended_preset_on_fdtd() {
     let (first, best) = (&opt.points()[0].metrics, &opt.best().unwrap().metrics);
     assert!((best.entry_ohms - 50.0).abs() < 0.5, "{best:?}");
     assert!((best.exit_ohms - 50.0).abs() < 0.5, "{best:?}");
-    // Original ~4 ohm, best ~1.5 ohm RMS; S11 improves from about -20 to -28 dB.
-    assert!(best.score_ohms < 2.0, "{best:?}");
-    assert!(best.score_ohms < 0.5 * first.score_ohms, "{first:?} -> {best:?}");
+    // The original is close already: 2.3 ohm RMS, and the best 1.2 ohm. S11 improves from -23 to -30 dB.
+    assert!(best.score_ohms < 1.5, "{best:?}");
+    assert!(best.score_ohms < 0.6 * first.score_ohms, "{first:?} -> {best:?}");
     assert!(
         best.worst_s11_db.unwrap() < first.worst_s11_db.unwrap() - 4.0,
         "{first:?} -> {best:?}"

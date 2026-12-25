@@ -9,8 +9,8 @@ Each cell has the largest difference. "Missing" is where a new case would help.
 | | Formula | Another of our solvers | Someone else's solver | Real layout | Measurement |
 | --- | --- | --- | --- | --- | --- |
 | [Single line](./lines) | 2D: 2.2 %, 3D: 7.7 % | 2.5D and 3D: 3.2 % | Missing | Missing | Missing |
-| [Pair](./lines) | 2D: 4.2 %, 3D: 3.8 % | 2.5D and 3D, over a gap: 3.9 % | Missing | USB and Ethernet, against 3D: 6.9 % | Missing |
-| [Via](./vias) | Only for its return vias | 2.5D and 3D: 0.6 to 8.9 Ω | Impedance in 2.5D: 22 %, in 3D: 17 % | Only as part of those two pairs | Missing |
+| [Pair](./lines) | 2D: 4.2 %, 3D: 3.8 % | 2.5D and 3D, over a gap: 3.9 % | Missing | USB and Ethernet, against 3D: 6.5 % | Missing |
+| [Via](./vias) | Only for its return vias | 2.5D and 3D: 1.2 to 7.6 Ω | Impedance in 2.5D: 22 %, in 3D: 7 % | Only as part of those two pairs | Missing |
 | [Branch](./traces) | Missing | Only on a real layout | Missing | Open stub, against 3D: 8.2 % | The same stub: about 10 % in frequency |
 | [Gap in a plane](./traces) | Missing | 2.5D and 3D: 8.5 % | Missing | Only as part of the USB pair | Missing |
 | [Antenna](./antennas) | 3D: 5 % in frequency | Missing | Missing | Missing | Missing |
@@ -50,7 +50,7 @@ What every other result depends on.
 | Metal box, 3D: three resonances, with the field along X, Y and Z | Exact formula | −0.15 %, with half the cell size −0.04 % | 0.25 %, 0.06 % |
 | The same box with FR-4 that conducts: how fast it fades | Exact formula | 0.01 % | 0.1 % |
 | The same box with a filling of μr 2: resonances | Exact formula | −0.20 % | 0.25 % |
-| [Round and square coaxial cable](./lines#coaxial-cable), 3D: impedance | Exact formula | −7.1 to −0.3 % | 9 to 0.75 % |
+| [Round and square coaxial cable](./lines#coaxial-cable), 3D: impedance | Exact formula | −2.2 to +1.2 % | 3 to 0.56 % |
 | Line into the absorbing boundary, along X, Y and Z: what is left inside | Nothing should be left | −57 dB | −50 dB |
 | Dipole in free space: energy that is left | Nothing should be left | −58 dB | −15 dB |
 

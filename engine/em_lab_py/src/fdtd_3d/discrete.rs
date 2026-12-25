@@ -305,6 +305,8 @@ impl PyDiscreteScene {
 
     fn clear_pec_sheets(&mut self) {
         self.inner.pec_sheets.clear();
+        // The free parts of edges near round copper would keep it otherwise
+        self.inner.cut_copper = Default::default();
     }
 
     #[pyo3(signature = (offset, size = (1, 1, 1), direction = "z", r_ohms = 50.0))]
@@ -406,6 +408,7 @@ impl PyDiscreteScene {
 
     fn clear_lumped_elements(&mut self) {
         self.inner.lumped_elements.clear();
+        self.inner.cut_copper = Default::default();
     }
 
     /// Cell widths `(dx, dy, dz)` in metres (`n` per axis).

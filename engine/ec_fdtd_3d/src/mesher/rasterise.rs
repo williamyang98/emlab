@@ -9,12 +9,13 @@ use gpu_common::primitives::{AsNdArrayShape, Axis3D, HasAxis3D};
 use ndarray::{Array1, Array3};
 
 use super::{
-    Mesher,
+    Mesher, cut,
     grid::{IndexBlock, MeshGrid, NodeBox},
     report::{MeshReport, SheetPlane},
 };
 use crate::{
     cpml::{PmlConfig, PmlFaceThickness},
+    cut_copper::CutCopper,
     error::{FdtdError, FdtdResult},
     features::{
         FarFieldId, LinePortId, LinePortSpec, LoadId, LumpedPortSpec, PortId, ProbeId,
@@ -53,10 +54,15 @@ pub(super) fn discretise(
     mut warnings: Vec<String>,
 ) -> FdtdResult<(DiscreteScene, MeshReport)> {
     gpu_common::profile_scope!("Mesher::rasterise");
-    let volume = sample_volume(scene, &grid, mesher.subcell_samples);
+    let mut volume = sample_volume(scene, &grid, mesher.subcell_samples);
     let sheet_planes = sample_sheets(scene, &grid, mesher.sheet_tolerance)?;
     let (pec_sheets, pec_sheet_sources) = pec_sheets(scene, &sheet_planes);
     let (pec_edges, pec_edge_sources) = solid_pec_edges(scene, &volume);
+    let cut_copper = if mesher.cut_copper {
+        cut::cut_copper(scene, &grid, &mut volume, &sheet_planes, mesher)
+    } else {
+        CutCopper::default()
+    };
 
     let mut d = DiscreteScene::new(grid.size);
     let spacing = |a: Axis3D| Array1::from_iter(grid.spacing.get_axis(a).iter().map(|&v| v as f32));
@@ -74,6 +80,9 @@ pub(super) fn discretise(
         d.add_lumped_element(element)?;
         lumped_sources.push(sources.into_iter().map(SceneId::from).collect());
     }
+
+    // After the sheets and the solid copper, as it replaces a part of them
+    d.cut_copper = cut_copper;
 
     let mut f = Features {
         scene,
@@ -193,7 +202,7 @@ fn pml_config(grid: &MeshGrid, settings: &PmlConfig) -> PmlConfig {
 
 /// FDTD `(epsilon_r, sigma_k, mu_r)` of a material. Volumetric PEC is applied as PEC edges, so
 /// its cells stay air.
-fn cell_props(scene: &ContinuousScene, id: MaterialId) -> (f32, f32, f32) {
+pub(super) fn cell_props(scene: &ContinuousScene, id: MaterialId) -> (f32, f32, f32) {
     match scene.material(id).expect("scene materials are valid").kind {
         MaterialKind::Dielectric {
             epsilon_r,
@@ -204,7 +213,7 @@ fn cell_props(scene: &ContinuousScene, id: MaterialId) -> (f32, f32, f32) {
     }
 }
 
-fn is_pec(scene: &ContinuousScene, id: MaterialId) -> bool {
+pub(super) fn is_pec(scene: &ContinuousScene, id: MaterialId) -> bool {
     scene
         .material(id)
         .is_some_and(|m| matches!(m.kind, MaterialKind::Pec))
@@ -213,7 +222,7 @@ fn is_pec(scene: &ContinuousScene, id: MaterialId) -> bool {
 /// From the centre of the first interior cell to the centre of the last, per axis. Clamping onto
 /// cell centres rather than onto the interior's faces keeps the point strictly inside shapes
 /// that end on a domain face, which contain their `min` face but not their `max`.
-fn interior_bounds(grid: &MeshGrid) -> Aabb {
+pub(super) fn interior_bounds(grid: &MeshGrid) -> Aabb {
     let inner = grid.interior();
     let centre = |n: Vector3<usize>| Vector3::from_axes(|a| grid.cell_center(a, *n.get_axis(a)));
     Aabb::new(
@@ -226,7 +235,7 @@ fn interior_bounds(grid: &MeshGrid) -> Aabb {
 /// boundary cell takes the material of the domain-face cell it extends: structures that reach
 /// the face (a line, a substrate, a ground plane) continue through the absorber instead of
 /// stopping at it.
-fn onto_interior(inner: &Aabb, p: Vector3<f64>) -> Vector3<f64> {
+pub(super) fn onto_interior(inner: &Aabb, p: Vector3<f64>) -> Vector3<f64> {
     Vector3::from_axes(|a| {
         let (lo, hi) = inner.axis_range(a);
         p.get_axis(a).clamp(lo, hi)
@@ -234,15 +243,21 @@ fn onto_interior(inner: &Aabb, p: Vector3<f64>) -> Vector3<f64> {
 }
 
 /// A solid shape of the scene and its bounding box.
-struct Solid<'a> {
-    id: ShapeId,
-    op: &'a CsgOp,
+pub(super) struct Solid<'a> {
+    pub id: ShapeId,
+    pub op: &'a CsgOp,
     bounds: Aabb,
 }
 
-impl Solid<'_> {
+impl<'a> Solid<'a> {
+    /// The solid shapes of `scene`, in its order.
+    pub fn all_of(scene: &'a ContinuousScene) -> Vec<Self> {
+        let solids = scene.shapes().filter(|(_, op)| !op.shape().is_sheet());
+        solids.map(|(id, op)| Self { id, op, bounds: op.shape().aabb() }).collect()
+    }
+
     /// Whether the shape may contain a point of the interval from `lo` to `hi` along `axis`.
-    fn reaches(&self, axis: Axis3D, (lo, hi): (f64, f64)) -> bool {
+    pub fn reaches(&self, axis: Axis3D, (lo, hi): (f64, f64)) -> bool {
         /// More than rounding errors in a bounding box (metres).
         const TOLERANCE_M: f64 = 1.0e-9;
         let (min, max) = self.bounds.axis_range(axis);
@@ -274,11 +289,7 @@ pub(super) fn sample_volume(scene: &ContinuousScene, grid: &MeshGrid, n_sub: usi
     let mut owner_counts: Vec<(MaterialId, Option<ShapeId>, u32)> = Vec::new();
 
     // Only the shapes that reach a cell matter to it. Most are small, or on another layer.
-    let solids: Vec<Solid> = scene
-        .shapes()
-        .filter(|(_, op)| !op.shape().is_sheet())
-        .map(|(id, op)| Solid { id, op, bounds: op.shape().aabb() })
-        .collect();
+    let solids = Solid::all_of(scene);
     let extent = |axis: Axis3D, start: f64, width: f64| {
         let (lo, hi) = inner.axis_range(axis);
         (start.clamp(lo, hi), (start + width).clamp(lo, hi))
@@ -299,7 +310,7 @@ pub(super) fn sample_volume(scene: &ContinuousScene, grid: &MeshGrid, n_sub: usi
                 let along_x = extent(Axis3D::X, x0, dx);
                 let eval = |p: Vector3<f64>| {
                     let in_cell = in_row.iter().filter(|s| s.reaches(Axis3D::X, along_x));
-                    ContinuousScene::eval_volume_of(in_cell.map(|s| (s.id, s.op)), p)
+                    ContinuousScene::eval_volume_of(in_cell.map(|s| (s.id, s.op)), |_| p)
                 };
                 let idx = [k, j, i];
                 if n_sub == 1 {

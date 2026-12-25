@@ -31,12 +31,15 @@ These take milliseconds and run in CI. Where: `electrostatic_2d_scenarios/src/ca
   It is for copper without thickness: tried on three lines, 2D is 0.2 to 1.6 % below it with copper of 1 µm, and 5 to 12
   % with 35 µm.
 
-## Round copper in 3D
+## Copper in 3D that doesn't follow the grid
 
-- **Its steps make the impedance too low.** A round coaxial cable is 7.1 % low with 8 cells across its inner conductor,
-  and 2.0 % with 32. The capacitance of vias is too high too. Where: `solid_pec_edges` and `sample_volume` in
-  `ec_fdtd_3d/src/mesher/rasterise.rs`, which make each cell either copper or not. Done when cells can be partly copper,
-  and the round cable is about as close as the square one.
+- **Slanted tracks and polygons are still made of steps.** Only round copper cuts through cells: cylinders, discs,
+  spheres and cones. At 45° a trace differs by less than 3 % from a straight one. Where: `Round::new` in
+  `ec_fdtd_3d/src/mesher/cut.rs`. Done when a line at 45° has the same impedance as a straight one to within 1 %.
+- **A round cable is slightly too slow.** Its effective εr is 2.0 % too high with 8 cells across the inner conductor,
+  as small faces get more inductance to stay stable. Where: `CutCopper::stable_with` in
+  `ec_fdtd_3d/src/cut_copper.rs`. A method that borrows area from the next cell instead may be closer. Done when it is
+  within 1 %.
 
 ## Tests that pass too easily
 
@@ -47,6 +50,19 @@ These take milliseconds and run in CI. Where: `electrostatic_2d_scenarios/src/ca
   coupling of two neighbours is compared with something.
 - **The effective εr of the 3D stripline** is 0.2 % off with a limit of 8 %. Where: `expectations` in
   `ec_fdtd_scenarios/src/cases/stripline.rs`.
+
+- **The impedance of a via with only two return vias** isn't what the 2D cut says: 3D is 10 % below it for a single via,
+  and 18 % for a pair. With 6 return vias it is 3 %, and with 8 it is 1 %. So the check on the Via 3D page fails for the
+  first two. Where: `coax_z0_2d` and `coax_z0_tolerance` in `via_design/src/config.rs`. Done when the page only checks
+  vias that look like a coaxial cable, or when it is known why the two differ.
+
+## Slow tests that fail
+
+- **Three of the nine slow tests of the 3D via optimiser.** Its designs are good, but the tests are out of date. Two say
+  that there is no warm start without a core, and now there always is one, from the 2.5D solver. Setting the parameters
+  back to compare them with the original also leaves an antipad of its own at the exit. And the pair from the top to an
+  inner layer now uses up its 10 runs, with a better result than before (1.7 Ω instead of 3.0 Ω). Where: `check` and the
+  three tests in `via_3d/tests/via_optimiser.rs`. Done when all nine pass.
 
 ## Speed
 

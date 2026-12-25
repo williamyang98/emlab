@@ -17,6 +17,7 @@
 //!    enabled, independently of how it was generated, and the report lists what it finds.
 
 mod check;
+mod cut;
 mod grade;
 mod grid;
 mod rasterise;
@@ -137,6 +138,8 @@ pub struct Mesher {
     pub unanchored: Vec<ShapeId>,
     /// Material samples per cell per axis; ε/σ/μ are averaged over them.
     pub subcell_samples: usize,
+    /// Whether round copper cuts through cells ([`crate::cut_copper`]). Without it, each cell is either copper or not.
+    pub cut_copper: bool,
     /// Sheets snap to a grid plane within this distance (metres).
     pub sheet_tolerance: f64,
     /// Courant number of the produced [`DiscreteScene`].
@@ -169,6 +172,7 @@ impl Mesher {
             refinements: Vec::new(),
             unanchored: Vec::new(),
             subcell_samples: 1,
+            cut_copper: true,
             sheet_tolerance: 1e-7,
             courant_number: DEFAULT_COURANT_NUMBER,
             pml_settings: PmlConfig::disabled(),
@@ -370,6 +374,12 @@ impl Mesher {
 
     pub fn subcell_samples(mut self, n: usize) -> Self {
         self.subcell_samples = n;
+        self
+    }
+
+    /// Whether round copper cuts through cells, or is made of steps (see [`cut_copper`](Self::cut_copper)).
+    pub fn cut_copper(mut self, on: bool) -> Self {
+        self.cut_copper = on;
         self
     }
 

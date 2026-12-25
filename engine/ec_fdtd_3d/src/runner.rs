@@ -9,6 +9,7 @@ use ndarray::{Array1, Array3};
 
 use crate::{
     cpml::{EPSILON_0, PmlConfig},
+    cut_copper::CutCopper,
     error::{FdtdError, FdtdResult},
     features::{
         FarFieldId, LinePortId, LinePortSpec, LumpedPortSpec, PortId, ProbeId, ScaledProbeSpec,
@@ -20,6 +21,7 @@ use crate::{
         kernel_apply_current_source::{
             I_SOURCE_BYTE_OFFSET, KernelApplyCurrentSource, Params as ParamsCurrentSource,
         },
+        kernel_apply_cut_faces::{KernelApplyCutFaces, Params as ParamsCutFaces},
         kernel_apply_edge_overrides::{KernelApplyEdgeOverrides, Params as ParamsEdgeOverrides},
         kernel_bake_alpha_beta::{KernelBakeAlphaBeta, Params as ParamsBakeAlphaBeta},
         kernel_bake_phi::{KernelBakePhi, Params as ParamsBakePhi},
@@ -188,6 +190,8 @@ pub struct DiscreteScene {
     pub dt: f64,
     pub pec_sheets: Vec<PecSheet>,
     pub lumped_elements: Vec<LumpedElement>,
+    /// Edges and faces near round copper. They replace what the sheets and the solid copper above make of them.
+    pub cut_copper: CutCopper,
     /// Current sources, registered at bake in order; [`SourceId`] indexes this list.
     pub sources: Vec<SourceSpec>,
     /// Probes, registered at bake in order; [`ProbeId`] indexes this list.
@@ -216,6 +220,7 @@ impl DiscreteScene {
             dt: 0.0,
             pec_sheets: Vec::new(),
             lumped_elements: Vec::new(),
+            cut_copper: CutCopper::default(),
             sources: Vec::new(),
             probes: Vec::new(),
             ports: Vec::new(),
@@ -388,8 +393,12 @@ impl DiscreteScene {
         self.calculate_minimum_timestep_with_courant(self.courant_number)
     }
 
+    /// Adds a sheet of copper, also over edges near round copper that the mesher made.
     pub fn add_pec_sheet(&mut self, sheet: PecSheet) -> FdtdResult<usize> {
         sheet.validate(self.size)?;
+        for axis in Axis3D::ALL {
+            self.cut_copper.forget_edges(axis, self.size, |at| sheet.covers_edge(axis, at));
+        }
         let idx = self.pec_sheets.len();
         self.pec_sheets.push(sheet);
         Ok(idx)
@@ -400,6 +409,9 @@ impl DiscreteScene {
         element.validate(self.size)?;
         let idx = self.lumped_elements.len();
         let is_coil = element.kind.has_inductance();
+        if element.kind == LumpedKind::Pec {
+            self.cut_copper.forget_edges(element.direction, self.size, |at| element.covers_edge(at));
+        }
         self.lumped_elements.push(element);
         if is_coil {
             self.dt = self.dt.min(self.calculate_minimum_timestep());
@@ -553,6 +565,7 @@ impl DiscreteScene {
         grid.mu_r.cpu.assign(&self.mu_r);
 
         let lumped_elements = self.baked_lumped_elements();
+        let cut_copper = self.cut_copper.stable_with(self.dt, &self.grid_spacing);
         let mut engine = Engine::new(device);
         let mut lumped_inductors = LumpedInductorGpuState::default();
         engine.encode_bake_materials(
@@ -560,19 +573,18 @@ impl DiscreteScene {
             &mut grid,
             &self.pec_sheets,
             &lumped_elements,
+            &cut_copper,
             &mut lumped_inductors,
         )?;
         engine.stage_field_uniforms(&stream, &grid)?;
-        let step_bind_groups = engine.create_step_bind_groups(&grid, &lumped_inductors);
-
         let mut sim = Simulation::from_baked(
             stream,
             engine,
             grid,
             lumped_inductors,
-            step_bind_groups,
             self.pec_sheets.clone(),
             lumped_elements,
+            cut_copper,
         );
         sim.register_scene_features(self)?;
         Ok(sim)
@@ -591,6 +603,7 @@ pub(crate) struct StepBindGroups {
 pub struct Engine {
     pub device: wgpu::Device,
     pub kernel_apply_current_source: KernelApplyCurrentSource,
+    pub kernel_apply_cut_faces: KernelApplyCutFaces,
     pub kernel_apply_edge_overrides: KernelApplyEdgeOverrides,
     pub kernel_bake_alpha_beta: KernelBakeAlphaBeta,
     pub kernel_bake_phi: KernelBakePhi,
@@ -603,6 +616,7 @@ pub struct Engine {
     pub params_bake_alpha_beta: GpuBufferBinding<ParamsBakeAlphaBeta>,
     pub params_bake_phi: GpuBufferBinding<ParamsBakePhi>,
     pub params_bake_rlc: GpuBufferBinding<ParamsBakeRlc>,
+    pub params_cut_faces: Vector3<GpuBufferBinding<ParamsCutFaces>>,
     pub params_edge_overrides: Vector3<GpuBufferBinding<ParamsEdgeOverrides>>,
     pub params_update_voltage: GpuBufferBinding<ParamsUpdateVoltage>,
     pub params_update_current: GpuBufferBinding<ParamsUpdateCurrent>,
@@ -620,6 +634,7 @@ impl Engine {
                 device.clone(),
                 workgroup_size,
             ),
+            kernel_apply_cut_faces: KernelApplyCutFaces::new(device.clone()),
             kernel_apply_edge_overrides: KernelApplyEdgeOverrides::new(device.clone()),
             kernel_bake_alpha_beta: KernelBakeAlphaBeta::new(device.clone(), workgroup_size),
             kernel_bake_phi: KernelBakePhi::new(device.clone(), workgroup_size),
@@ -647,6 +662,14 @@ impl Engine {
                 uniform_usage,
                 None,
             ),
+            params_cut_faces: Vector3::from_axes(|axis| {
+                GpuBufferBinding::new(
+                    device.clone(),
+                    Some(&format!("params_cut_faces_{}:uniform", axis.label())),
+                    uniform_usage,
+                    None,
+                )
+            }),
             params_edge_overrides: Vector3::from_axes(|axis| {
                 GpuBufferBinding::new(
                     device.clone(),
@@ -676,6 +699,7 @@ impl Engine {
         grid: &mut Grid,
         pec_sheets: &[PecSheet],
         lumped_elements: &[LumpedElement],
+        cut_copper: &CutCopper,
         lumped_inductors: &mut LumpedInductorGpuState,
     ) -> FdtdResult<()> {
         gpu_common::profile_scope!("Engine::encode_bake_materials");
@@ -713,13 +737,14 @@ impl Engine {
             );
         });
 
-        if !pec_sheets.is_empty() || !lumped_elements.is_empty() {
-            let compiled = CompiledLumpedData::compile(
+        if !pec_sheets.is_empty() || !lumped_elements.is_empty() || !cut_copper.is_empty() {
+            let mut compiled = CompiledLumpedData::compile(
                 grid.size,
                 grid.dt_f32(),
                 pec_sheets,
                 lumped_elements,
             )?;
+            compiled.cut(cut_copper);
 
             for axis in Axis3D::ALL {
                 let overrides = compiled.edge_overrides.get_axis(axis);
@@ -755,6 +780,14 @@ impl Engine {
         } else {
             *lumped_inductors = LumpedInductorGpuState::default();
         }
+
+        for axis in Axis3D::ALL {
+            let params = self.params_cut_faces.get_axis_mut(axis);
+            params.cpu.count = cut_copper.faces.get_axis(axis).len() as u32;
+            params.cpu.max_inductance = MAX_INDUCTANCE;
+            params.stage_write(stream)?;
+        }
+        self.encode_cut_faces(stream, &rlc, cut_copper);
 
         // resistance, capacitance -> alpha, beta
         self.params_bake_alpha_beta.cpu.size_x = grid.size.x as u32;
@@ -797,6 +830,28 @@ impl Engine {
         Ok(())
     }
 
+    /// Lowers the inductance of the faces that are partly inside copper. Their counts are in `params_cut_faces`.
+    fn encode_cut_faces(&self, stream: &GpuStream, rlc: &RlcBuffers, cut_copper: &CutCopper) {
+        for axis in Axis3D::ALL {
+            let faces = cut_copper.faces.get_axis(axis);
+            if faces.is_empty() {
+                continue;
+            }
+            let bytes: &[u8] = bytemuck::cast_slice(faces);
+            let buffer = self.device.tracked_buffer(&wgpu::BufferDescriptor {
+                label: Some(&format!("cut_faces:{axis:?}")),
+                size: bytes.len() as wgpu::BufferAddress,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            stream.queue().write_buffer(&buffer, 0, bytes);
+            stream.with_encoder(|encoder| {
+                let params = self.params_cut_faces.get_axis(axis);
+                self.kernel_apply_cut_faces.create_pass(encoder, params, &buffer, rlc.inductance.get_axis(axis));
+            });
+        }
+    }
+
     /// Re-allocates and bakes `R`, `C`, `L` on `stream` from `grid`'s cell materials, PEC sheets,
     /// and lumped elements (used on demand by `Simulation::read_data` / `write_data`).
     pub(crate) fn encode_materialize_rlc(
@@ -805,6 +860,7 @@ impl Engine {
         grid: &Grid,
         pec_sheets: &[PecSheet],
         lumped_elements: &[LumpedElement],
+        cut_copper: &CutCopper,
     ) -> FdtdResult<RlcBuffers> {
         let rlc = RlcBuffers::new(self.device.clone(), grid.size);
         stream.with_encoder(|encoder| {
@@ -821,13 +877,14 @@ impl Engine {
             );
         });
 
-        if !pec_sheets.is_empty() || !lumped_elements.is_empty() {
-            let compiled = CompiledLumpedData::compile(
+        if !pec_sheets.is_empty() || !lumped_elements.is_empty() || !cut_copper.is_empty() {
+            let mut compiled = CompiledLumpedData::compile(
                 grid.size,
                 grid.dt_f32(),
                 pec_sheets,
                 lumped_elements,
             )?;
+            compiled.cut(cut_copper);
             let queue = stream.queue().clone();
             for axis in Axis3D::ALL {
                 let overrides = compiled.edge_overrides.get_axis(axis);
@@ -854,6 +911,7 @@ impl Engine {
                 });
             }
         }
+        self.encode_cut_faces(stream, &rlc, cut_copper);
         Ok(rlc)
     }
 

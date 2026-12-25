@@ -213,6 +213,41 @@ $$
 
 We use 0.98 of this. `calculate_minimum_timestep` has the formula, and `tests/time_step.rs` checks that waves stay as large as they are with it, and grow with 1.03 of the limit.
 
+## Round Copper
+
+A cell that is either copper or not makes steps of round copper. So the cells that its surface goes through are cut, after [Dey and Mittra](https://doi.org/10.1109/75.622536). In the circuit, only three values change:
+
+| Where | Free part | Change |
+| --- | --- | --- |
+| An edge that is partly in copper | $f$ of its length | $C_e / f$ and $G_e / f$ |
+| An edge that is all in copper | $f = 0$ | Copper: its voltage is 0 |
+| A face that is partly in copper | $a$ of its area | $a \, L_f$ |
+
+- **The voltage is the one across the free part.** It is $f \, \Delta z \, E_z$, and the same $E_z$ still charges the whole area around the edge. So the same current makes a voltage that is $f$ times as large.
+- **Less magnetic field goes through a smaller face**, so its current changes faster with the same voltage around it.
+- **The update equations stay as they are**, and cells without round copper aren't touched.
+
+The area of a face follows from the free parts of its four edges, with a straight line from cut to cut.
+
+**Small faces would need a shorter time step.** A face with little area left has a small $L$, and rings faster than the limit above allows. We don't make the step shorter, but the face larger. For a face with the widths $\Delta u$ and $\Delta v$ across it, and the widths $\Delta u'$, $\Delta v'$ and $\Delta w'$ from the middle of one cell to the next, the part that it needs is
+
+$$
+a_{\min} = \frac{\frac{1}{2 \Delta v} \sum_{u\text{-edges}} \frac{f}{\Delta v'} + \frac{1}{2 \Delta u} \sum_{v\text{-edges}} \frac{f}{\Delta u'}}{\frac{1}{(c_0 \Delta t)^2} - \frac{1}{\Delta w'^2}}
+$$
+
+- **It is an estimate**, for waves that go across the face as well as along its normal. A whole face needs less than 1, so whole ones never change.
+- **A face with less than that gets more than it lacks:** $a + 2 (a_{\min} - a)$, but at most $1.5 \, a_{\min}$. We tried 400 round shapes at different places in the cells. All of them were stable, with at least 0.4 % to spare.
+- **It costs some accuracy**, as these faces have a little too much inductance.
+
+What stays as it was:
+
+- **Boxes, sheets and tracks** follow the grid, which has lines on their sides. Copper with other sides that are slanted, such as a track at 45° or a polygon, is still made of steps.
+- **Copper that is thinner than a cell** stays whole cells, as no corner of the grid may be in it to carry a current.
+- **Along the axis of a cylinder**, a cell is either in or out.
+- **The mesh view in the app** draws each cell as either copper or not.
+
+`mesher/cut.rs` finds the free parts, `cut_copper.rs` has the rule for small faces, and `tests/cut_copper.rs` compares the free parts with the circle's and checks that runs are stable. How much closer it gets is in [Lines and pairs](../validation/lines#coaxial-cable). `Mesher::cut_copper(false)` turns it off.
+
 ## Circuit Interpretation of the Equivalent-Circuit Yee Cell
 
 The voltage update is **Kirchhoff's Current Law (KCL)** at each cell edge:

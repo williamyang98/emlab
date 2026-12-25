@@ -1,5 +1,5 @@
-//! A coaxial line, round and square: both have an exact impedance. The square one follows the cells, so what the round
-//! one is off by on top of it comes from the steps in its copper.
+//! A coaxial line, round and square: both have an exact impedance. The square one follows the cells, and the round one
+//! tests cells that are partly copper.
 //!
 //! The line runs into the absorber at both ends. The launch is four sources around the inner conductor, as one alone
 //! would also start waves that go round it.
@@ -90,14 +90,17 @@ impl CoaxLineSpec {
         2.0 * self.shape.radii_m()[0] / self.cell_m
     }
 
-    /// Just above what the cells are off by now, as a part of the impedance. It falls with their size, so a result that
-    /// doesn't get closer with smaller ones fails.
-    fn z0_tolerance(&self) -> f64 {
-        let with_8_cells = match self.shape {
-            CoaxShape::Round => 0.09,
-            CoaxShape::Square => 0.03,
-        };
-        with_8_cells * self.cell_m / Self::CELL_M
+    /// Just above what the impedance and the permittivity are off by now, as a part of them. It falls with the size of
+    /// the cells, so a result that doesn't get closer with smaller ones fails.
+    ///
+    /// Round copper cuts cells, and those with little left get a bit too much inductance to stay stable. This also slows
+    /// down the wave, and gets less with finer cells more slowly than what the square line is off by.
+    fn tolerances(&self) -> [f64; 2] {
+        let finer = self.cell_m / Self::CELL_M;
+        match self.shape {
+            CoaxShape::Round => [0.014, 0.023].map(|with_8_cells| with_8_cells * finer.powf(2.0 / 3.0)),
+            CoaxShape::Square => [0.03 * finer, 0.002],
+        }
     }
 
     fn geometry(&self) -> (ContinuousScene, CoaxFeatures) {
@@ -304,11 +307,12 @@ impl ScenarioFamily for CoaxLine {
 
     fn expectations(spec: &CoaxLineSpec) -> Vec<Expect<CoaxLineMeasured>> {
         let (z0_ohms, er) = (spec.z0_ohms(), f64::from(CoaxLineSpec::EPSILON_R));
+        let [z0_tolerance, er_tolerance] = spec.tolerances();
         vec![
-            Expect::near("Z0", |m: &CoaxLineMeasured| m.z0_ohms, z0_ohms, spec.z0_tolerance() * z0_ohms)
+            Expect::near("Z0", |m: &CoaxLineMeasured| m.z0_ohms, z0_ohms, z0_tolerance * z0_ohms)
                 .digits(2)
                 .unit("Ω"),
-            Expect::near("eps_eff", |m: &CoaxLineMeasured| m.eps_eff, er, 0.002 * er),
+            Expect::near("eps_eff", |m: &CoaxLineMeasured| m.eps_eff, er, er_tolerance * er),
         ]
     }
 

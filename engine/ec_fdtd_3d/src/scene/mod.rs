@@ -747,20 +747,21 @@ impl ContinuousScene {
     /// The volumetric material at `p`, and the shape that last changed it (the `add` that painted
     /// it or the `remove` that carved it). Sheets are ignored.
     pub fn eval_volume(&self, p: Vector3<f64>) -> (MaterialId, Option<ShapeId>) {
-        Self::eval_volume_of(self.shapes(), p)
+        Self::eval_volume_of(self.shapes(), |_| p)
     }
 
-    /// [`Self::eval_volume`] with only `shapes`, which must hold all that contain `p`, in order.
+    /// [`Self::eval_volume`] with only `shapes`, which must hold all that contain the point, in order, and with a point
+    /// for each of them.
     pub(crate) fn eval_volume_of<'a>(
         shapes: impl Iterator<Item = (ShapeId, &'a CsgOp)>,
-        p: Vector3<f64>,
+        at: impl Fn(&Shape) -> Vector3<f64>,
     ) -> (MaterialId, Option<ShapeId>) {
         let mut current = MaterialId::AIR;
         let mut owner = None;
         for (id, op) in shapes {
             match op {
                 CsgOp::Add { shape, material } => {
-                    if !shape.is_sheet() && shape.contains_volume(p) {
+                    if !shape.is_sheet() && shape.contains_volume(at(shape)) {
                         current = *material;
                         owner = Some(id);
                     }
@@ -768,7 +769,7 @@ impl ContinuousScene {
                 CsgOp::Remove { shape, target, fill } => {
                     if !shape.is_sheet()
                         && target.is_none_or(|t| t == current)
-                        && shape.contains_volume(p)
+                        && shape.contains_volume(at(shape))
                     {
                         current = *fill;
                         owner = Some(id);
@@ -791,10 +792,21 @@ impl ContinuousScene {
         v: f64,
         tol: f64,
     ) -> (Option<MaterialId>, Option<ShapeId>) {
+        self.eval_sheet_with(normal, plane_coord, |_| (u, v), tol)
+    }
+
+    /// [`Self::eval_sheet`] with a point for each shape.
+    pub(crate) fn eval_sheet_with(
+        &self,
+        normal: Axis3D,
+        plane_coord: f64,
+        at: impl Fn(&Shape) -> (f64, f64),
+        tol: f64,
+    ) -> (Option<MaterialId>, Option<ShapeId>) {
         let mut current: Option<MaterialId> = None;
         let mut owner = None;
-        let p3 = sheet_point_to_3d(normal, plane_coord, u, v);
         for (id, op) in self.shapes() {
+            let (u, v) = at(op.shape());
             match op {
                 CsgOp::Add { shape, material } => {
                     if shape.contains_sheet_point(normal, plane_coord, u, v, tol) {
@@ -807,7 +819,7 @@ impl ContinuousScene {
                     let hit = if shape.is_sheet() {
                         shape.contains_sheet_point(normal, plane_coord, u, v, tol)
                     } else {
-                        shape.sdf(p3) < -tol
+                        shape.sdf(sheet_point_to_3d(normal, plane_coord, u, v)) < -tol
                     };
                     if matches && hit {
                         current = None;

@@ -737,6 +737,12 @@ impl PyMesher {
         }
     }
 
+    fn cut_copper(&self, on: bool) -> Self {
+        Self {
+            inner: self.inner.clone().cut_copper(on),
+        }
+    }
+
     fn courant_number(&self, c: f64) -> Self {
         Self {
             inner: self.inner.clone().courant_number(c),

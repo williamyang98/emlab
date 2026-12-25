@@ -572,7 +572,7 @@ pub fn return_vias_ui(ui: &mut egui::Ui, config: &mut ViaConfig) -> bool {
     ui::setting_row(
         ui,
         "Shape",
-        "A square via of the same equivalent radius meshes without staircasing",
+        "A square via of the same equivalent radius, whose sides follow the grid",
         |ui| {
             let before = ring.via.shape;
             let r = egui::ComboBox::from_id_salt("via_3d:ring_shape")

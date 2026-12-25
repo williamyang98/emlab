@@ -9,6 +9,7 @@ use gpu_common::{
 };
 
 use crate::{
+    cut_copper::{CutCopper, MIN_FREE_EDGE},
     error::{FdtdError, FdtdResult},
     shaders::{
         kernel_apply_edge_overrides::EdgeOverride,
@@ -62,6 +63,24 @@ impl PecSheet {
             u_range: y_range,
             v_range: z_range,
         }
+    }
+
+    /// Whether the sheet makes the edge along `axis` at `at` copper.
+    pub(crate) fn covers_edge(&self, axis: Axis3D, at: Vector3<usize>) -> bool {
+        let (u, v) = match self.normal {
+            Axis3D::X => (Axis3D::Y, Axis3D::Z),
+            Axis3D::Y => (Axis3D::X, Axis3D::Z),
+            Axis3D::Z => (Axis3D::X, Axis3D::Y),
+        };
+        // An edge lies on one cell along itself, and on a line across, which the last cell also ends at
+        let holds = |along: Axis3D, range: &Range<usize>| {
+            let i = *at.get_axis(along);
+            i >= range.start && (i < range.end || (along != axis && i == range.end))
+        };
+        axis != self.normal
+            && *at.get_axis(self.normal) == self.plane_index
+            && holds(u, &self.u_range)
+            && holds(v, &self.v_range)
     }
 
     pub fn validate(&self, size: Vector3<usize>) -> FdtdResult<()> {
@@ -245,6 +264,14 @@ impl LumpedElement {
         }
     }
 
+    /// Whether the edge along [`direction`](Self::direction) at `at` is one of its edges.
+    pub(crate) fn covers_edge(&self, at: Vector3<usize>) -> bool {
+        Axis3D::ALL.iter().all(|&a| {
+            let (start, size) = (*self.offset.get_axis(a) as usize, *self.size.get_axis(a) as usize);
+            (start..start + size).contains(at.get_axis(a))
+        })
+    }
+
     pub fn validate(&self, grid_size: Vector3<usize>) -> FdtdResult<()> {
         self.kind.validate()?;
         if self.size.x == 0 || self.size.y == 0 || self.size.z == 0 {
@@ -316,6 +343,7 @@ impl CompiledLumpedData {
                 added_conductance: 0.0,
                 added_capacitance: 0.0,
                 is_pec: 0,
+                free: 1.0,
             });
             entry.is_pec = 1;
         };
@@ -411,6 +439,7 @@ impl CompiledLumpedData {
                                 added_conductance: 0.0,
                                 added_capacitance: 0.0,
                                 is_pec: 0,
+                                free: 1.0,
                             });
                             if is_pec {
                                 entry.is_pec = 1;
@@ -453,6 +482,26 @@ impl CompiledLumpedData {
                 z: to_ind_vec(ind_maps.z),
             },
         })
+    }
+
+    /// Lets the edges near round copper replace what sheets and solid copper made of them. Resistors and capacitors on
+    /// them stay.
+    pub(crate) fn cut(&mut self, cuts: &CutCopper) {
+        for axis in Axis3D::ALL {
+            let cuts = cuts.edges.get_axis(axis);
+            if cuts.is_empty() {
+                continue;
+            }
+            let overrides = self.edge_overrides.get_axis_mut(axis);
+            let mut by_edge: BTreeMap<u32, EdgeOverride> = overrides.drain(..).map(|o| (o.edge_idx, o)).collect();
+            for cut in cuts {
+                let entry = by_edge.entry(cut.edge_idx).or_default();
+                entry.edge_idx = cut.edge_idx;
+                entry.is_pec = u32::from(cut.free <= 0.0);
+                entry.free = if cut.free > 0.0 { cut.free.max(MIN_FREE_EDGE) } else { 1.0 };
+            }
+            *overrides = by_edge.into_values().collect();
+        }
     }
 }
 

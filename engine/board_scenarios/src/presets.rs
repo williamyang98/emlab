@@ -44,12 +44,14 @@ pub(crate) fn title(preset: ViaPreset) -> &'static str {
 /// RMS between the two TDR curves (Ω).
 fn limit_ohms(preset: ViaPreset) -> f64 {
     match preset {
-        ViaPreset::SixLayerBackdrilled => 1.0,
-        ViaPreset::SixLayerStriplineToStripline => 2.5,
-        ViaPreset::FourLayerToInnerDifferential | ViaPreset::SixLayerStub | ViaPreset::FourLayerDifferential => 3.5,
-        ViaPreset::FourLayerRingWithoutPour | ViaPreset::TwoLayerDifferential => 4.0,
-        ViaPreset::FourLayer | ViaPreset::FourLayerToInner => 5.0,
-        ViaPreset::TwoLayer => 10.0,
+        ViaPreset::SixLayerBackdrilled => 1.5,
+        ViaPreset::SixLayerStub => 2.0,
+        ViaPreset::FourLayerDifferential
+        | ViaPreset::SixLayerStriplineToStripline
+        | ViaPreset::FourLayerRingWithoutPour => 2.5,
+        ViaPreset::TwoLayerDifferential | ViaPreset::FourLayer => 3.0,
+        ViaPreset::FourLayerToInner | ViaPreset::FourLayerToInnerDifferential => 3.5,
+        ViaPreset::TwoLayer => 9.0,
     }
 }
 

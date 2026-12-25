@@ -12,8 +12,8 @@ The largest difference between the two TDR curves, anywhere along the trace. All
 | Gap in the plane, 2 × 4 mm | Made up | 5.3 % | |
 | Gap of 2 × 8 mm with ground vias beside it | Made up | 8.5 % | |
 | Pair over a gap of 2 × 4 mm | Made up | 3.9 % | |
-| USB pair, with one via and 3 mm without a plane | Olimex ESP32-PoE | 3.1 % | 4.0 % |
-| Ethernet pair, with bends and one via | Olimex ESP32-PoE | 5.7 % | 6.9 % |
+| USB pair, with one via and 3 mm without a plane | Olimex ESP32-PoE | 4.6 % | 5.5 % |
+| Ethernet pair, with bends and one via | Olimex ESP32-PoE | 5.6 % | 6.5 % |
 | Line with an open stub of 8.35 mm | Antmicro | | 8.2 % |
 
 The 3D curves are saved in `data/simulated`, so these tests need no GPU. How the two are compared, and what can go wrong in 3D, is at the top of `engine/board_scenarios/src/traces.rs`.

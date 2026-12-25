@@ -22,11 +22,13 @@ pub struct EdgeOverride {
     pub added_conductance: f32,
     pub added_capacitance: f32,
     pub is_pec: u32,
+    /// The part of the edge outside of the copper.
+    pub free: f32,
 }
 
 const _: () = {
     assert!(std::mem::size_of::<Params>() == 16);
-    assert!(std::mem::size_of::<EdgeOverride>() == 16);
+    assert!(std::mem::size_of::<EdgeOverride>() == 20);
 };
 
 const WORKGROUP_SIZE: u32 = 64;

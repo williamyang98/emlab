@@ -489,7 +489,7 @@ pub const SQUARE_VIA_EQUIVALENT_RADIUS: f64 = 0.5902;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ViaShape {
     Round,
-    /// A grid-aligned square of the same equivalent radius: meshes without staircasing.
+    /// A square of the same equivalent radius, which ends on grid lines and so cuts no cells.
     Square,
 }
 
@@ -2534,13 +2534,11 @@ impl ViaConfig {
     pub fn coax_z0_tolerance(&self) -> f64 {
         let cells = self.cells_across_barrel();
         if cells >= 16.0 {
-            0.04
+            0.015
         } else if cells >= 8.0 {
-            0.06
-        } else if cells >= 4.0 {
-            0.08
+            0.02
         } else {
-            0.15
+            0.04
         }
     }
 

@@ -207,12 +207,12 @@ pub fn coax_via_checks(points: &[CoaxViaPoint]) -> Vec<MetricCheck> {
             MetricCheck::evaluated(
                 name,
                 format!("{z:.2} Ω"),
-                format!("{theory:.2} Ω 2D solve (±2.5%)"),
+                format!("{theory:.2} Ω 2D solve (±1%)"),
                 format!("{:+.2}%", 100.0 * err),
-                err.abs() < 0.025,
+                err.abs() < 0.01,
             )
         }
-        _ => MetricCheck::pending(name, "within 2.5% of the 2D solve"),
+        _ => MetricCheck::pending(name, "within 1% of the 2D solve"),
     });
     checks
 }
@@ -661,7 +661,7 @@ mod editor {
         });
         let cfg = spec.to_via_config();
         ui.weak(format!(
-            "Cells at the via, traces and ports: {:.1} across the Ø{:.1} mm barrel. Allowed via Z0 error at this resolution: ±{:.0}%.",
+            "Cells at the via, traces and ports: {:.1} across the Ø{:.1} mm barrel. Allowed via Z0 error at this resolution: ±{:.1}%.",
             cfg.cells_across_barrel(),
             2e3 * cfg.barrel_radius_m,
             100.0 * cfg.coax_z0_tolerance()

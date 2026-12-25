@@ -13,6 +13,7 @@ use gpu_common::{
 use ndarray::{Array3, ArrayD};
 
 use crate::{
+    cut_copper::CutCopper,
     cpml::PmlConfig,
     error::{FdtdError, FdtdResult},
     features::{
@@ -51,6 +52,7 @@ pub struct Simulation {
     ntff: NtffBank,
     pec_sheets: Vec<PecSheet>,
     lumped_elements: Vec<LumpedElement>,
+    cut_copper: CutCopper,
     current_step: Arc<AtomicUsize>,
     /// Handles for the baked scene's declared features, indexed by their ids.
     scene: SceneHandles,
@@ -62,14 +64,15 @@ impl Simulation {
         engine: Engine,
         grid: Grid,
         lumped_inductors: LumpedInductorGpuState,
-        step_bind_groups: StepBindGroups,
         pec_sheets: Vec<PecSheet>,
         lumped_elements: Vec<LumpedElement>,
+        cut_copper: CutCopper,
     ) -> Self {
         let current_step = Arc::new(AtomicUsize::new(0));
         let field_data = FieldData::from_grid(&grid, Arc::clone(&current_step));
         let probes = ProbeBank::new(stream.device().clone());
         let ntff = NtffBank::new(stream.device().clone());
+        let step_bind_groups = engine.create_step_bind_groups(&grid, &lumped_inductors);
         Self {
             stream,
             field_data,
@@ -82,6 +85,7 @@ impl Simulation {
             ntff,
             pec_sheets,
             lumped_elements,
+            cut_copper,
             current_step,
             scene: SceneHandles::default(),
         }
@@ -494,6 +498,7 @@ impl Simulation {
                 &self.grid,
                 &self.pec_sheets,
                 &self.lumped_elements,
+                &self.cut_copper,
             )?;
             self.field_data.rlc = Some(rlc.clone());
             self.grid.bake_rlc = Some(rlc);
@@ -642,6 +647,7 @@ impl Simulation {
                 &self.grid,
                 &self.pec_sheets,
                 &self.lumped_elements,
+                &self.cut_copper,
             )?;
             let src = rlc
                 .slice_for(spec.field)

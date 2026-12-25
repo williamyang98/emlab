@@ -1,5 +1,6 @@
 pub mod kernel_accumulate_ntff_dft;
 pub mod kernel_apply_current_source;
+pub mod kernel_apply_cut_faces;
 pub mod kernel_apply_edge_overrides;
 pub mod kernel_bake_alpha_beta;
 pub mod kernel_bake_phi;

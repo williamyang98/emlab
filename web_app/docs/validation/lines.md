@@ -22,16 +22,17 @@ Pairs have their differential impedance here. The tests also check the common mo
 
 ## Coaxial cable
 
-In 3D, with PTFE. Both shapes have an exact formula, so all of the difference is ours. The square one follows the cells, and the round one can't.
+In 3D, with PTFE. Both shapes have an exact formula, so all of the difference is ours. The square one follows the cells, and the round one [cuts through them](../derivations/3d_ec_fdtd#round-copper).
 
 | Cells across the inner conductor | Round, 51.83 Ω | Limit | Square, 25.40 Ω | Limit |
 | ---: | ---: | ---: | ---: | ---: |
-| 8 | −7.1 % | 9 % | −2.2 % | 3 % |
-| 16 | −4.2 % | 4.5 % | −0.8 % | 1.5 % |
-| 32 | −2.0 % | 2.25 % | −0.3 % | 0.75 % |
+| 8 | +1.2 % | 1.4 % | −2.2 % | 3 % |
+| 16 | +0.7 % | 0.88 % | −0.8 % | 1.5 % |
+| 32 | +0.4 % | 0.56 % | −0.3 % | 0.75 % |
 
-**Round copper reads low in 3D, because it is made of steps.** Our 2D solver gives the same impedance as 3D to within 0.2 % if it gets the same steps and the same cells. With much finer cells but still the steps of the first row, it stays about 4 % low. So the steps are more than half of the difference, and the cells are the rest.
+**The round cable is a bit too slow.** Its effective εr is 2.0, 1.2 and 0.8 % too high with 8, 16 and 32 cells, with limits of 2.3, 1.45 and 0.91 %. Cells that the copper leaves only a small corner of would need a shorter time step. We give them some inductance instead, and that is also why the impedance is too high. The εr of the square cable is that of PTFE to within 0.02 %, with a limit of 0.2 %.
 
+Before cells could be cut, round copper was made of steps, and the impedance was 7.1, 4.2 and 2.0 % too low.
 The effective εr is that of PTFE to within 0.02 %. The limit is 0.2 %.
 
 ## Effective εr

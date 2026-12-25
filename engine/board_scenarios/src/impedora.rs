@@ -19,7 +19,7 @@ use crate::{checks, running::Env};
 
 /// The cells in 3D, which also set some sizes of the 2.5D config.
 pub const CELL_M: f64 = ViaConfig::SWEEP_M[2];
-/// Half of that. Slower by an order of magnitude, and closer.
+/// Half of that. Slower by a factor of 5, and only slightly closer.
 pub const FINE_CELL_M: f64 = ViaConfig::SWEEP_M[3];
 
 const CREDIT: &str = "Impedora validation data, impedora.com, CC BY 4.0. We joined two halves of a via and took their \
@@ -420,15 +420,14 @@ pub(crate) async fn compare_3d(env: Env, via: ImpedoraVia, cell_m: f64) -> Resul
         values[next - 1] + (values[next] - values[next - 1]) * ((f - a) / (b - a))
     };
     let ours = reference.iter().map(|&(f, _)| [at(&curves.s11, f), at(&curves.s21, f)]).collect();
-    // Coarse cells add the most capacitance to this one (28 %), and with it delay, which only counts with the phase
-    let is_late = via == ImpedoraVia::Ms1aMs1a && cell_m >= CELL_M;
+    // Both are a bit too high for most vias, which makes the delay too long. That only counts with the phase.
     let limits = Limits {
-        inductance: 0.85..=1.15,
-        // Finer cells bring it closer
-        capacitance: 1.0..=1.35,
-        impedance: None,
-        size: [None, Some(0.12)],
-        s: [None, Some(if is_late { 0.35 } else { 0.25 })],
+        inductance: 0.95..=1.12,
+        // The two ports add 4 to 5 %
+        capacitance: 1.0..=1.2,
+        impedance: Some(0.1),
+        size: [None, Some(0.04)],
+        s: [None, Some(0.2)],
     };
     Ok(Difference::new(ours, &reference, &network).report(via, &limits, "3D"))
 }

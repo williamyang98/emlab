@@ -444,7 +444,7 @@ impl Via3dDriver {
             metrics.push(MetricCheck {
                 name: "Via Z0 (two-plane)".to_owned(),
                 measured: format!("{z0:.2} Ω"),
-                expected: format!("{theory:.2} Ω (±{:.0}%)", 100.0 * tol),
+                expected: format!("{theory:.2} Ω (±{:.1}%)", 100.0 * tol),
                 error: format!("{:+.2}%", 100.0 * err),
                 status: if err.abs() <= tol {
                     MetricStatus::Pass

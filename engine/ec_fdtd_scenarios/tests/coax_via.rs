@@ -4,8 +4,8 @@
 //!
 //! Each mesh must read the via's impedance (two planes in the core) within its tolerance of a 2D
 //! quasi-static solve of the cage, and see both microstrips at their Hammerstad-Jensen impedance
-//! on the reflectometer trace. Across meshes the via's error must close in as the staircased
-//! barrel gains cells, and extrapolate to the 2D solve.
+//! on the reflectometer trace. Across meshes the via's error must close in as the round barrel
+//! gets more cells, and extrapolate to the 2D solve.
 
 use cgmath::Vector3;
 use ec_fdtd_scenarios::{

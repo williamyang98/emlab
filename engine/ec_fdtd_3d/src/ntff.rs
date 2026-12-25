@@ -46,7 +46,7 @@ use crate::{
 
 const EPSILON_0_SI: f64 = 8.854_187_812_8e-12;
 const MU_0_SI: f64 = 4.0 * PI * 1.0e-7;
-const C0_SI: f64 = 299_792_458.0;
+pub(crate) const C0_SI: f64 = 299_792_458.0;
 const ETA_0_SI: f64 = 376.730_313_668;
 const _: () = {
     let _ = (EPSILON_0_SI, MU_0_SI);

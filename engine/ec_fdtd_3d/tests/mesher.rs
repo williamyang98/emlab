@@ -308,7 +308,8 @@ fn discretised_scenes_match_golden_hashes() {
     ];
     let mut actual = Vec::new();
     for (name, scene, mesher) in cases {
-        let (d, report) = mesher.courant_number(0.98).mesh(&scene).unwrap();
+        // Without cuts, which `cut_copper.rs` tests
+        let (d, report) = mesher.courant_number(0.98).cut_copper(false).mesh(&scene).unwrap();
         let h = scene_hash(&d, &report);
         println!(
             "(\"{name}\", 0x{h:016x}), // sheets {} lumped {}",

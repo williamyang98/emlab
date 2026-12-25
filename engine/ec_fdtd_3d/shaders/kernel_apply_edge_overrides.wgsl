@@ -14,6 +14,7 @@ struct EdgeOverride {
     added_conductance: f32, // G_add = sum(1 / R_lump_edge) [S]
     added_capacitance: f32, // C_add = sum(C_lump_edge) [F]
     is_pec: u32,            // 1 => force R = 0.0 (zero-thickness PEC edge)
+    free: f32,              // part of the edge outside of the copper: C / free, G / free
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -31,6 +32,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let ov = overrides[i];
     let idx = ov.edge_idx;
+
+    if (ov.free < 1.0) {
+        C_buf[idx] = C_buf[idx] / ov.free;
+        if (R_buf[idx] < params.max_R) {
+            R_buf[idx] = R_buf[idx] * ov.free;
+        }
+    }
 
     if (ov.is_pec != 0u) {
         R_buf[idx] = 0.0;
