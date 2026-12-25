@@ -132,7 +132,9 @@ A test sends jobs and results through bytes and back, and checks that they stay 
 
 Some results are kept for the whole program, such as the width of a trace that was solved for 50 Ω (`ViaConfig::solved_feed`). On native, all threads share them. A worker has its own memory, so it doesn't know what the page has solved, and would use the width of the textbook formula instead. No error says so: the result is only slightly off.
 
-So a job takes along what it needs: `KnownFeeds` has the solved traces of a via, and the job keeps them first.
+So a job takes along what it needs: `KnownFeeds` has the solved traces of a via, and the job runs in its `with`, where they count as solved.
+
+The same can happen without a worker, as the store is emptied when it has 256 results. So a 2.5D via also takes its solved traces along from one step to the next.
 
 ## Watching the workers
 

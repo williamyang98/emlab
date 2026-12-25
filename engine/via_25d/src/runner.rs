@@ -115,8 +115,7 @@ impl Job for SolveCut {
     type Error = String;
 
     fn run(self, _: &JobContext) -> Result<SolvedCut, JobError<String>> {
-        self.feeds.keep();
-        self.config.solve_cut(self.cut).map_err(JobError::Failed)
+        self.feeds.with(|| self.config.solve_cut(self.cut)).map_err(JobError::Failed)
     }
 }
 
@@ -162,7 +161,8 @@ impl Via25dConfig {
         })
     }
 
-    /// The circuit of the via, from the traces at both ends and the solved [`Self::cuts`]. Solves no field.
+    /// The circuit of the via, from the traces at both ends and the solved [`Self::cuts`]. Solves no field. Has to be
+    /// called with [`KnownFeeds`] of these traces.
     fn join(&self, [entry_feed, exit_feed]: [FeedSolution; 2], cuts: Vec<SolvedCut>) -> Result<SolvedVia25d, String> {
         let via = &self.via;
         let mut cuts = cuts.into_iter();
@@ -262,6 +262,15 @@ impl RunningVia25d {
 
     fn poll_parts(&mut self) -> Result<Option<SolvedVia25d>, String> {
         self.poll_feeds()?;
+        // Each step uses the same widths, also if the cache was emptied since the last one
+        self.known_feeds().with(|| self.poll_cuts())
+    }
+
+    fn known_feeds(&self) -> KnownFeeds {
+        KnownFeeds::new(&self.config.via, self.feeds)
+    }
+
+    fn poll_cuts(&mut self) -> Result<Option<SolvedVia25d>, String> {
         let is_width_known = |(end, feed): (FeedEnd, &Option<_>)| feed.is_some() || !self.config.via.has_auto_width(end);
         if self.cuts.is_empty() {
             if !FeedEnd::ALL.into_iter().zip(&self.feeds).all(is_width_known) {
@@ -290,24 +299,28 @@ impl RunningVia25d {
     }
 
     fn poll_feeds(&mut self) -> Result<(), String> {
-        let via = &self.config.via;
         for (i, end) in FeedEnd::ALL.into_iter().enumerate() {
-            if self.feeds[i].is_some() {
-                continue;
+            if self.feeds[i].is_none() {
+                self.known_feeds().with(|| self.poll_feed(i, end))?;
             }
-            // The exit may be the same line as the entry, or take its width from it
-            let needs_entry = via.exit_trace_width == Some(TraceWidth::SameAsEntry)
-                || feed_key(via, FeedEnd::Exit) == feed_key(via, FeedEnd::Entry);
-            if end == FeedEnd::Exit && self.feeds[0].is_none() && needs_entry {
-                continue;
-            }
-            if let Some(solving) = &mut self.solving_feeds[i] {
-                self.feeds[i] = solving.poll().transpose()?;
-            } else if let Some(known) = via.solved_feed(end) {
-                self.feeds[i] = Some(known?);
-            } else {
-                self.solving_feeds[i] = Some(FeedSizing::start(via, end, (self.on_progress)())?);
-            }
+        }
+        Ok(())
+    }
+
+    fn poll_feed(&mut self, i: usize, end: FeedEnd) -> Result<(), String> {
+        let via = &self.config.via;
+        // The exit may be the same line as the entry, or take its width from it
+        let needs_entry = via.exit_trace_width == Some(TraceWidth::SameAsEntry)
+            || feed_key(via, FeedEnd::Exit) == feed_key(via, FeedEnd::Entry);
+        if end == FeedEnd::Exit && self.feeds[0].is_none() && needs_entry {
+            return Ok(());
+        }
+        if let Some(solving) = &mut self.solving_feeds[i] {
+            self.feeds[i] = solving.poll().transpose()?;
+        } else if let Some(known) = via.solved_feed(end) {
+            self.feeds[i] = Some(known?);
+        } else {
+            self.solving_feeds[i] = Some(FeedSizing::start(via, end, (self.on_progress)())?);
         }
         Ok(())
     }
@@ -321,9 +334,14 @@ pub fn run_sync(config: &Via25dConfig) -> Result<Via25dResults, String> {
 /// Like [`run_sync`], for a via that is a part of something longer.
 pub fn solve_sync(config: &Via25dConfig) -> Result<SolvedVia25d, String> {
     config.validate()?;
-    let feeds = [config.via.solve_feed_2d(FeedEnd::Entry)?, config.via.solve_feed_2d(FeedEnd::Exit)?];
-    let cuts = config.cuts().into_iter().map(|cut| config.solve_cut(cut)).collect::<Result<_, _>>()?;
-    config.join(feeds, cuts)
+    let via = &config.via;
+    let entry = via.solve_feed_2d(FeedEnd::Entry)?;
+    // The exit can have the width of the entry
+    let exit = KnownFeeds::new(via, [Some(entry), None]).with(|| via.solve_feed_2d(FeedEnd::Exit))?;
+    KnownFeeds::new(via, [Some(entry), Some(exit)]).with(|| {
+        let cuts = config.cuts().into_iter().map(|cut| config.solve_cut(cut)).collect::<Result<_, _>>()?;
+        config.join([entry, exit], cuts)
+    })
 }
 
 #[cfg(test)]

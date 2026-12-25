@@ -6,7 +6,7 @@ use electrostatic_2d::{
     ContinuousScene2d, DiscreteScene2d, MeshReport2d, Solution2d, TemResults2d,
 };
 use via_design::{
-    FeedSolution, PortVoltages, SParamResult, TdrResult, ViaImpedanceResult,
+    FeedSolution, KnownFeeds, PortVoltages, SParamResult, TdrResult, ViaImpedanceResult,
 };
 
 use crate::{Via25dConfig, cascade::ViaNetworkModel};
@@ -38,7 +38,9 @@ pub struct SolvedVia25d {
 impl SolvedVia25d {
     /// What the via does to a signal. Solves no field.
     pub fn synthesize(self) -> Result<Via25dResults, String> {
-        let (port_voltages, tdr, sparams, via_impedance) = self.network.synthesize(&self.config.via)?;
+        let feeds = KnownFeeds::new(&self.config.via, [Some(self.entry_feed), Some(self.exit_feed)]);
+        let (port_voltages, tdr, sparams, via_impedance) =
+            feeds.with(|| self.network.synthesize(&self.config.via))?;
         Ok(Via25dResults {
             config: self.config,
             network: self.network,

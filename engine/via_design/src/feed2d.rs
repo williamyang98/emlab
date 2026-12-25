@@ -11,6 +11,11 @@
 //! draws or checks the design uses the solved width when there is one and the formula until then
 //! ([`ViaConfig::trace_width_at`]). [`ViaConfig::build`] solves first, so a simulation always gets
 //! the solved width. [`FeedSizing`] runs a solve in the background, as a `SolveFeed` job.
+//!
+//! The cache is emptied when it is full, which can be at any time. So something with several steps that need the same
+//! width takes it along as [`KnownFeeds`], or a later step would silently use the formula's.
+
+use std::cell::RefCell;
 
 use electrostatic_2d::TemResults2d;
 use job_pool::{Job, JobContext, JobError, JobHandle, Priority, submit_with};
@@ -67,6 +72,16 @@ enum Ask {
 }
 
 static SOLVED: Kept<Result<FeedSolution, String>> = Kept::new();
+
+thread_local! {
+    /// Those of each [`KnownFeeds::with`] that is running, the innermost last.
+    static IN_USE: RefCell<Vec<KnownFeeds>> = const { RefCell::new(Vec::new()) };
+}
+
+fn find_solved(key: &str) -> Option<Result<FeedSolution, String>> {
+    let in_use = IN_USE.with_borrow(|in_use| in_use.iter().rev().find_map(|known| known.get(key)));
+    in_use.map(Ok).or_else(|| SOLVED.get(key))
+}
 
 /// Forgets the traces and barrels that were solved before, for a benchmark that solves the same via again.
 pub fn forget_solutions() {
@@ -152,14 +167,14 @@ impl ViaConfig {
 
     /// The 2D solution of the feed at `end` if it has been solved (`None` until then).
     pub fn solved_feed(&self, end: FeedEnd) -> Option<Result<FeedSolution, String>> {
-        SOLVED.get(&self.feed_key(end).ok()?)
+        find_solved(&self.feed_key(end).ok()?)
     }
 
     /// Solves the feed at `end` on this thread (or returns the kept solution): the width for the
     /// target impedance, or the impedance of the set width.
     pub fn solve_feed_2d(&self, end: FeedEnd) -> Result<FeedSolution, String> {
         let key = self.feed_key(end)?;
-        if let Some(hit) = SOLVED.get(&key) {
+        if let Some(hit) = find_solved(&key) {
             return hit;
         }
         let solution = self.solve_feed_anew(end, &JobContext::default());
@@ -222,18 +237,54 @@ impl ViaConfig {
     }
 }
 
-/// The feeds of a design that were solved before, for a job: a Web Worker keeps its own, and would otherwise solve
-/// them again, or take the formula's widths.
+/// Solved feeds of a design that something takes along, so that it doesn't depend on what is still in the cache. A job
+/// needs them too: a Web Worker has a cache of its own, and would otherwise solve them again, or take the formula's
+/// widths.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct KnownFeeds(Vec<(String, FeedSolution)>);
 
 impl KnownFeeds {
-    pub fn of(config: &ViaConfig) -> Self {
-        let known = |end| Some((config.feed_key(end).ok()?, config.solved_feed(end)?.ok()?));
-        Self(FeedEnd::ALL.into_iter().filter_map(known).collect())
+    /// `solutions` are those of the entry and the exit of `config`, as far as they are solved.
+    pub fn new(config: &ViaConfig, solutions: [Option<FeedSolution>; 2]) -> Self {
+        let mut known = Self::default();
+        for (end, solution) in FeedEnd::ALL.into_iter().zip(solutions) {
+            // The width at the exit can be that of the entry
+            if let Some(solution) = solution
+                && let Ok(key) = known.with(|| config.feed_key(end))
+            {
+                known.0.push((key, solution));
+            }
+        }
+        known
     }
 
-    /// Makes them known where this is called.
+    /// Those of `config` that were solved before.
+    pub fn of(config: &ViaConfig) -> Self {
+        let solved = |end| config.solved_feed(end)?.ok();
+        let entry = solved(FeedEnd::Entry);
+        let exit = Self::new(config, [entry, None]).with(|| solved(FeedEnd::Exit));
+        Self::new(config, [entry, exit])
+    }
+
+    fn get(&self, key: &str) -> Option<FeedSolution> {
+        self.0.iter().find(|(known, _)| known == key).map(|(_, solution)| *solution)
+    }
+
+    /// Runs `f`, in which these are solved whatever happens to the cache. Only on this thread.
+    pub fn with<R>(&self, f: impl FnOnce() -> R) -> R {
+        /// Also after a panic, as a thread of the job pool goes on after one.
+        struct Leave;
+        impl Drop for Leave {
+            fn drop(&mut self) {
+                IN_USE.with_borrow_mut(Vec::pop);
+            }
+        }
+        IN_USE.with_borrow_mut(|in_use| in_use.push(self.clone()));
+        let _leave = Leave;
+        f()
+    }
+
+    /// Puts them in the cache where this is called.
     pub fn keep(self) {
         for (key, solution) in self.0 {
             SOLVED.insert(key, Ok(solution));
@@ -256,8 +307,7 @@ impl Job for SolveFeed {
     type Error = String;
 
     fn run(self, context: &JobContext) -> Result<FeedSolution, JobError<String>> {
-        self.known.keep();
-        let solution = self.config.solve_feed_anew(self.end, context);
+        let solution = self.known.with(|| self.config.solve_feed_anew(self.end, context));
         context.check_stop()?;
         solution.map_err(JobError::Failed)
     }
@@ -312,10 +362,16 @@ mod tests {
 
         let solution = FeedSolution { width_m: 0.123e-3, z_ohms: 47.3, eps_eff: 3.1 };
         let sent = KnownFeeds(vec![(config.feed_key(FeedEnd::Entry).unwrap(), solution)]);
-        copy_through_bytes(&sent).unwrap().keep();
+        let known = copy_through_bytes(&sent).unwrap();
 
         let received: ViaConfig = copy_through_bytes(&config).unwrap();
-        assert_eq!(received.solved_feed(FeedEnd::Entry), Some(Ok(solution)));
-        assert_eq!(received.trace_width_at(FeedEnd::Entry), Ok(solution.width_m));
+        let is_known = || {
+            received.solved_feed(FeedEnd::Entry) == Some(Ok(solution))
+                && received.trace_width_at(FeedEnd::Entry) == Ok(solution.width_m)
+        };
+        assert!(known.with(is_known));
+        assert!(!is_known(), "only in `with`");
+        known.keep();
+        assert!(is_known());
     }
 }
