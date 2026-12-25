@@ -41,9 +41,9 @@ const CELLS_PER_DIELECTRIC: usize = 8;
 /// [`CrossSectionConfig::branches`]: crate::CrossSectionConfig::branches
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trace3dConfig {
-    /// Cell size at the traces (metres).
+    /// Cell size at the traces, and at their branches if those count (metres).
     pub resolution_m: f64,
-    /// Board around the traces on every side (metres).
+    /// Board around the traces and those branches on every side (metres).
     pub margin_m: f64,
     /// Air above and below the board (metres).
     pub air_margin_m: f64,
@@ -95,6 +95,12 @@ impl Trace3dScene {
             let join = |a: (f64, f64), b: (f64, f64)| (a.0.min(b.0), a.1.max(b.1));
             crop.x_range_m = join(crop.x_range_m, other.x_range_m);
             crop.y_range_m = join(crop.y_range_m, other.y_range_m);
+        }
+        // A branch that is cut off would go on into the absorbing boundary, instead of being open
+        for [x, y] in setup.branch_pieces().flat_map(|piece| [piece.start, piece.end]) {
+            let around = |range: (f64, f64), v: f64| (range.0.min(v - config.margin_m), range.1.max(v + config.margin_m));
+            crop.x_range_m = around(crop.x_range_m, x);
+            crop.y_range_m = around(crop.y_range_m, y);
         }
         let layer_name = |row: usize| board.layer_by_row(row).map(|layer| layer.name.clone()).unwrap_or_default();
         for (i, port) in ports.iter().enumerate() {
@@ -329,24 +335,35 @@ fn mesher(
         }
     };
     let reach = 3.0 * res;
-    for span in setup.spans() {
-        for (s, &width_m) in span.points.windows(2).zip(&span.widths_m) {
-            let (a, b, r) = (local(s[0]), local(s[1]), 0.5 * width_m);
-            let min = [a[0].min(b[0]), a[1].min(b[1])];
-            let max = [a[0].max(b[0]), a[1].max(b[1])];
-            let runs_along = [max[1] - min[1] < 1e-7, max[0] - min[0] < 1e-7];
-            // Lines at both edges, if it runs along an axis
-            if let Some(across) = (0..2).find(|&axis| runs_along[1 - axis]) {
-                fine(min.map(|v| v - r), max.map(|v| v + r), &[across], res);
-            }
-            // Along it, only a slanted trace needs fine cells
-            let axes: &[usize] = match runs_along {
-                [true, false] => &[1],
-                [false, true] => &[0],
-                _ => &[0, 1],
-            };
-            fine(min.map(|v| v - r - reach), max.map(|v| v + r + reach), axes, res);
+    let on_path = setup.spans().flat_map(|span| {
+        span.points.windows(2).zip(&span.widths_m).map(|(ends, &width_m)| ([ends[0], ends[1]], width_m))
+    });
+    // A branch resonates at its length, so it needs the same cells
+    let on_branches = setup.branch_pieces().filter_map(|piece| Some(([piece.start, piece.end], piece.width_m?)));
+    for (ends, width_m) in on_path.chain(on_branches) {
+        let ([a, b], r) = (ends.map(local), 0.5 * width_m);
+        let min = [a[0].min(b[0]), a[1].min(b[1])];
+        let max = [a[0].max(b[0]), a[1].max(b[1])];
+        let runs_along = [max[1] - min[1] < 1e-7, max[0] - min[0] < 1e-7];
+        // Lines at both edges, if it runs along an axis
+        if let Some(across) = (0..2).find(|&axis| runs_along[1 - axis]) {
+            fine(min.map(|v| v - r), max.map(|v| v + r), &[across], res);
         }
+        // Along it, only a slanted trace needs fine cells
+        let axes: &[usize] = match runs_along {
+            [true, false] => &[1],
+            [false, true] => &[0],
+            _ => &[0, 1],
+        };
+        fine(min.map(|v| v - r - reach), max.map(|v| v + r + reach), axes, res);
+    }
+    // In coarse cells, a pad grows until it touches the copper beside it
+    for pad in setup.branch_pieces().flat_map(|piece| &piece.pads) {
+        let (min, max) = pad.aabb();
+        let (min, max) = (local(min), local(max));
+        fine(min.map(|v| v - 2.0 * reach), min, &[0, 1], res);
+        fine(min, max, &[0, 1], res);
+        fine(max, max.map(|v| v + 2.0 * reach), &[0, 1], res);
     }
     // Lines where a plane starts or ends along the way, or the length of a gap depends on the cells
     for span in setup.spans() {
@@ -355,8 +372,9 @@ fn mesher(
             fine(p, p.map(|v| v + reach), &[0, 1], res);
         }
     }
-    for jump in setup.via_jumps() {
-        let (c, r) = (local(jump.center), 1.5 * jump.drill.drill_diameter_m);
+    let drills = setup.via_jumps().map(|jump| &jump.drill);
+    for drill in drills.chain(setup.branch_pieces().filter_map(|piece| piece.via.as_ref())) {
+        let (c, r) = (local(drill.center), 1.5 * drill.drill_diameter_m);
         fine(c.map(|v| v - r), c, &[0, 1], res);
         fine(c, c.map(|v| v + r), &[0, 1], res);
     }

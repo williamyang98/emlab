@@ -33,7 +33,8 @@
 //!   lines at its far ends, it was up to 4 ohms too low, as the way round the gap was too short.
 //! - Too little board around the traces: the return current then has no way round a gap (`Trace3dConfig::margin_m`).
 //! - Stairs in slanted traces. At cells of 0.05 mm they change the impedance by less than 3 %.
-//! - Long branches: only the cells at the tested trace are fine. A branch of 8 mm resonated 15 % too low or 80 % too high.
+//! - Coarse cells at a branch or the pad at its end. An open stub of 8 mm resonated 15 % too low or 80 % too high, as
+//!   the pad grew until it touched the ground beside it.
 //! - It reads about 3 % low for a single trace, so part of each difference is its own.
 //!
 //! Two checks find most of these: late in the curve, the impedance has to settle at that of the load, and the curve
@@ -225,6 +226,16 @@ impl Case {
         Self { name: "pair_over_gap", board, setup, config: Self::fine() }
     }
 
+    /// The measured board of `measured.rs`.
+    fn open_stub() -> Self {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let dir = dir.join("../../data/measured/antmicro_si_board/stub_short/gerbers");
+        let board = load_gerber_dir(&dir, None, BadFiles::Reject).unwrap();
+        let setup = TraceSetup::single_ended(&board, "Net-(J10-Pad1)", &CrossSectionConfig::default()).unwrap();
+        let setup = setup.between_ports(&board).unwrap();
+        Self { name: "open_stub", board, setup, config: Self::fine() }
+    }
+
     fn usb(as_built: bool) -> Self {
         let name = if as_built { "usb_as_built" } else { "usb" };
         Self::pair(name, ["/D+", "/D-"], as_built)
@@ -318,7 +329,7 @@ async fn gpu_a_line_has_the_impedance_of_its_profile_in_any_direction() {
 macro_rules! simulate_again {
     ($($test:ident: $case:expr;)*) => {$(
         #[pollster::test]
-        #[ignore = "slow: up to 3 minutes"]
+        #[ignore = "slow: up to 5 minutes"]
         async fn $test() {
             $case.simulate().await;
         }
@@ -330,6 +341,7 @@ simulate_again! {
     gpu_plane_gap: Case::plane_gap();
     gpu_gap_with_vias: Case::gap_with_vias();
     gpu_pair_over_gap: Case::pair_over_gap();
+    gpu_open_stub: Case::open_stub();
     gpu_usb: Case::usb(false);
     gpu_usb_as_built: Case::usb(true);
     gpu_ethernet: Case::ethernet(false);
@@ -379,6 +391,12 @@ fn a_long_gap_with_ground_vias_beside_it_is_as_in_3d() {
 #[test]
 fn a_pair_over_a_gap_is_as_in_3d() {
     assert_near(&Case::pair_over_gap(), TOLERANCE);
+}
+
+/// A branch of 8.35 mm, which halves the impedance until its end reflects the pulse.
+#[test]
+fn an_open_stub_is_as_in_3d() {
+    assert_near(&Case::open_stub(), TOLERANCE);
 }
 
 /// Most of a USB pair of a real board: a via with a ground via, and 3 mm without a plane below.

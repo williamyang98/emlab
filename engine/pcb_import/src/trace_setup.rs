@@ -10,7 +10,7 @@ use crate::{
     CrossSectionConfig, FeatureRole, PcbBoard, PcbImportError,
     geometry::{hypot2, sample_layer_point},
     path::{
-        TracePath, TracePathItem, TraceSpan, ViaJump, extract_path_between, extract_trace_path, part_of,
+        BranchPiece, TracePath, TracePathItem, TraceSpan, ViaJump, extract_path_between, extract_trace_path, part_of,
     },
     reference::ReferenceNets,
 };
@@ -131,6 +131,12 @@ impl TraceSetup {
             TracePathItem::ViaJump(jump) => Some(jump),
             TracePathItem::Span(_) => None,
         })
+    }
+
+    /// What the branches are made of. None if they don't count.
+    pub(crate) fn branch_pieces(&self) -> impl Iterator<Item = &BranchPiece> {
+        let paths = self.paths.iter().filter(|_| self.config.branches);
+        paths.flat_map(|path| &path.branches).flat_map(|branch| &branch.pieces)
     }
 
     pub(crate) fn spans(&self) -> impl Iterator<Item = &TraceSpan> {

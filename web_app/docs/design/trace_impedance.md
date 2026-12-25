@@ -241,7 +241,8 @@ The tests compare its TDR curve with that of a 3D FDTD simulation of the same co
 | --- | --- | --- |
 | Straight line | 3.2 % | |
 | USB pair of a real board, with one via | 3.1 % | 4.0 % |
-| Ethernet pair of a real board, with bends and one via | 5.7 % | 6.6 % |
+| Ethernet pair of a real board, with bends and one via | 5.7 % | 6.9 % |
+| Line with an open stub of 8.35 mm | | 8.2 % |
 | Gap in the plane, 2 × 4 mm | 5.3 % | |
 | Gap of 2 × 8 mm with ground vias beside it | 8.5 % | |
 | Pair over a gap of 2 × 4 mm | 3.9 % | |
