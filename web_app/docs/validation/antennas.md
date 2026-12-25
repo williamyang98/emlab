@@ -1,0 +1,50 @@
+# Antennas
+
+Compared with textbook formulas only, which are estimates for an ideal antenna. So the limits are wide, and a pass says that a result is sensible, not that it is exact.
+
+## Single antennas at 10 GHz
+
+| Antenna | Result | Expected | Ours | Limit |
+| --- | --- | --- | --- | --- |
+| Patch | Resonance | 10.59 GHz (Balanis) | 10.70 GHz, +1.0 % | 8 % |
+| | Directivity | | 7.6 dBi | 5 to 9.5 dBi |
+| | Front to back | | 29.5 dB | Above 8 dB |
+| Slot in a plate | Resonance | 9.99 GHz (half a wave) | 9.59 GHz, −4.0 % | 8 % |
+| | Resistance | 486 Ω (Booker) | 429 Ω | 250 to 750 Ω |
+| | Directivity | 2.15 dBi, in an endless plate | 5.8 dBi | 1.5 to 6 dBi |
+| | Same to both sides | 0 dB | 0.0 dB | 0.5 dB |
+
+## Arrays of patches
+
+The direction of the beam, and how much the shape of the pattern is like that of the formula by Balanis (1 is the same).
+
+| Array | Beam should be at | Beam is at | Limit | Same shape |
+| --- | ---: | ---: | ---: | ---: |
+| Row, straight ahead | 0° | 0° | 5° | 0.999 |
+| Row, steered | 30° | 26° | 5° | 0.995 |
+| Row, weaker at its ends | 0° | 0° | 5° | 0.999 |
+| Row, too far apart (second beam) | 20° | 19° | 5° | 0.987 |
+| Grid, straight ahead | 0° | 0° | 4° | 0.999 |
+| Grid, steered | 30° | 27° | 4° | 0.999 |
+
+A steered beam falls short by 3 to 4°. That is expected: each patch sends most of its power straight ahead, which pulls the beam back.
+
+## What to be careful with
+
+- **The slot's directivity** is 5.8 dBi with a limit of 6 dBi, and far from the 2.15 dBi of the formula. The formula is for an endless plate, and ours has edges. Nothing here proves that this explains all of it.
+
+## What is missing
+
+- **A measurement**, of an antenna whose dimensions and pattern or S11 are published.
+- **A second solver.** None of our others can do antennas, so a result of another program would help too.
+- **How strongly the patches of an array affect each other.** No test checks it.
+
+## Where
+
+| Where | What | In CI? |
+| --- | --- | --- |
+| `engine/ec_fdtd_scenarios/src/cases/patch_antenna.rs` | Patch | No, needs a GPU |
+| `engine/ec_fdtd_scenarios/src/cases/slot_antenna.rs` | Slot | No, needs a GPU |
+| `engine/ec_fdtd_scenarios/src/cases/planar_phased_array.rs` | Arrays | No, needs a GPU |
+| `engine/phased_array_3d/tests/phased_array_pipeline.rs` | Array of 2 × 2, from the array design | Meshes only |
+| `engine/rf_math/tests/rf_formulas.rs` | The formulas themselves | Yes |

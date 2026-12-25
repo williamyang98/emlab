@@ -62,6 +62,7 @@ export default defineConfig({
       { text: "Derivations", link: "/derivations/3d_ec_fdtd" },
       { text: "Contributing", link: "/guide/contributing" },
       { text: "Design", link: "/design/" },
+      { text: "Validation", link: "/validation/" },
       { text: "Pitfalls", link: "/pitfalls/" },
     ],
     sidebar: [
@@ -109,6 +110,16 @@ export default defineConfig({
           { text: "2.5D Trace Impedance", link: "/design/trace_impedance" },
           { text: "PCB & 3D Visualisation", link: "/design/pcb_visualisation" },
           { text: "Job Pool & Web Workers", link: "/design/web_workers" },
+        ],
+      },
+      {
+        text: "Validation",
+        items: [
+          { text: "Overview", link: "/validation/" },
+          { text: "Lines and Pairs", link: "/validation/lines" },
+          { text: "Vias", link: "/validation/vias" },
+          { text: "Traces on Imported Boards", link: "/validation/traces" },
+          { text: "Antennas", link: "/validation/antennas" },
         ],
       },
       {

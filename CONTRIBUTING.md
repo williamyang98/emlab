@@ -263,6 +263,11 @@ How a larger piece of the code works, at the level of its parts and rules, is wr
 changing that code, and change the page in the same commit when the behaviour it describes changes.
 `python -m proofs.run_tests` checks that references and pages match.
 
+## Validation
+
+What the solvers are compared with, how close they are and what is missing is in `web_app/docs/validation/`. Add a
+new scenario, test board or measured case to its page there. `python -m proofs.run_tests` checks that all are listed.
+
 ## To do
 
 Work left for later is in `web_app/docs/todo/`, with one page for each area. Read

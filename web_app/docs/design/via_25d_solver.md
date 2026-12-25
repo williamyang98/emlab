@@ -354,22 +354,7 @@ That is fast enough to try many designs. `Via25dOptimiser` changes the return ri
 
 ## How far to trust it
 
-Each preset against the 3D FDTD simulation on a 0.1 mm mesh. The difference is the RMS between the two TDR curves over the via, and $S_{21}$ is the lowest value in the band that the app judges a via by (`s11_limit_ghz`):
-
-| Preset | 2.5D time | 3D time | Speedup | TDR difference | $S_{21}$ (2.5D / 3D) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 6-layer, backdrilled | 50 ms | 70,288 ms | 1,392× | **0.56 Ω** | −0.48 / −0.26 dB |
-| 6-layer, stripline to stripline | 58 ms | 19,725 ms | 338× | **1.83 Ω** | −1.28 / −1.77 dB |
-| 4-layer, top to inner, differential | 136 ms | 31,885 ms | 235× | **2.36 Ω** | −0.18 / −0.24 dB |
-| 6-layer, through via with stub | 132 ms | 24,039 ms | 182× | **2.51 Ω** | −24.45 / −28.08 dB |
-| 4-layer, through-hole, differential | 111 ms | 29,230 ms | 262× | **2.67 Ω** | −0.07 / −0.22 dB |
-| 4-layer, return ring without pour (6 ret. vias) | 58 ms | 12,312 ms | 210× | **3.00 Ω** | −0.30 / −0.10 dB |
-| 2-layer, through-hole, differential | 297 ms | 31,229 ms | 105× | **3.16 Ω** | −0.03 / −3.46 dB |
-| 4-layer, through-hole (2 ret. vias + RF fence) | 117 ms | 14,783 ms | 126× | **4.04 Ω** | −1.87 / −0.12 dB |
-| 4-layer, top to inner (2 ret. vias + RF fence) | 79 ms | 16,500 ms | 210× | **4.24 Ω** | −1.91 / −0.13 dB |
-| 2-layer, through-hole (0 planes) | 150 ms | 13,920 ms | 93× | **8.94 Ω** | −4.61 / −7.42 dB |
-
-The command that measures this is at the top of `engine/via_3d/tests/via_25d_benchmark.rs`.
+Over most vias, its TDR curve is within 0.6 to 4.2 Ω of a 3D FDTD simulation (RMS), and takes 0.04 to 0.3 s instead of 12 to 70 s. [Vias](../validation/vias) has the numbers for each preset.
 
 The app shows a caveat for the first three of these:
 

@@ -46,6 +46,11 @@ def test_designs() -> int:
     from .test_design_refs import test
     return test()
 
+@register_test("validation")
+def test_validation() -> int:
+    from .test_validation_refs import test
+    return test()
+
 @register_test("doc_paths")
 def test_doc_paths() -> int:
     from .test_doc_paths import test

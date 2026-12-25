@@ -1,6 +1,7 @@
 # Boards and curves to test with
 
-What the tests compare our solvers with. It is grouped by where the expected result comes from.
+What the tests compare our solvers with. How close they are, and which cases are still missing, is in
+`web_app/docs/validation/`. The files are grouped by where the expected result comes from.
 
 | Folder | The board | Compared with | Contents |
 | --- | --- | --- | --- |

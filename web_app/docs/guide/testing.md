@@ -15,15 +15,7 @@ How tests are organised across Rust, `egui_kittest`, Python, proofs, and the web
 | Proofs (`proofs/`) | SymPy derivations, `@equation`, `@pitfall` & `@design` refs | No | No | Yes | `python -m proofs.run_tests -n <name>` |
 | Web / Docs (`web_app/`) | ESLint, `vue-tsc`, pydocs, VitePress link check | No | No | Yes | `npm --prefix web_app run <script>` |
 
-### What the physics is compared with
-
-| Level | The board | Compared with | Where | In CI? |
-| --- | --- | --- | --- | --- |
-| 1. Synthetic | Made up in code | Formulas, or our 3D solver | Most tests: `ec_fdtd_scenarios`, `electrostatic_2d`, `via_3d`, ... | Without a GPU only |
-| 2. Real board | A real layout, in `data/boards` | Its KiCad file, or our 3D solver | `pcb_import`: `olimex_esp32_poe`, `real_kicad_gerber`, `kicad_board`, `trace_3d` | Yes, 3D as saved curves |
-| 3. Measured | A real layout, in `data/measured` | A measurement by others | `pcb_import`: `measured` | Yes |
-
-A higher level is closer to reality, but says less about where a difference comes from: a real board isn't quite as its files say. So when a measured case fails, compare it with 3D before changing a solver. `data/README.md` has the files, and how to add a board.
+What the solvers are compared with, how close they are and what is still missing is in [Validation](../validation/).
 
 Two axes separate almost every test:
 
@@ -52,7 +44,7 @@ cargo test --release -p via_3d --features ui --test via_preview_ui -- --skip gpu
 cargo test --release -p via_3d --features ui --lib gpu_preset_picker
 
 # Fast cross-reference checks without re-running SymPy derivations
-python -m proofs.run_tests -n pitfalls equations doc_paths
+python -m proofs.run_tests -n pitfalls equations doc_paths validation
 ```
 
 ### Running in an agent or sandboxed harness
@@ -95,7 +87,7 @@ npm --prefix web_app run build:pydocs && npm --prefix web_app run build:vitepres
 
 - **`gpu_` prefix.** Give every Rust test that needs a GPU a name starting with `gpu_`, and no other test. `ec_fdtd_scenarios/tests/catalog.rs` adds the prefix to scenarios automatically.
 - **Slow tests.** Mark tests that take over a minute with `#[ignore = "slow: …"]`, and keep a quick test beside them that covers the same code.
-- **A scenario runs once.** `ec_fdtd_scenarios/tests/catalog.rs` runs every registered scenario and checks what it declares. Write a separate test only for something the catalog cannot check (such as comparing several runs). When a new test replaces old ones, delete the old ones in the same commit.
+- **A scenario runs once.** `ec_fdtd_scenarios/tests/catalog.rs` runs every registered scenario and checks what it declares. Add it to its page in [Validation](../validation/), too. Write a separate test only for something the catalog cannot check (such as comparing several runs). When a new test replaces old ones, delete the old ones in the same commit.
 
 ### `egui_kittest` UI tests
 
@@ -143,7 +135,7 @@ Alongside runtime tests, CI enforces these static checks (all must pass with zer
 | Web (JS/TS/Vue) | ESLint | `npm --prefix web_app run lint:check` (`lint` to auto-fix) |
 | Web (TypeScript) | `vue-tsc` type-check | `npm --prefix web_app run type-check` |
 | Docs (VitePress) | Dead links & Python API stubs | `npm --prefix web_app run build:pydocs && npm --prefix web_app run build:vitepress` |
-| Cross-references | `@equation`, `@pitfall`, `@design`, and doc file paths | `python -m proofs.run_tests -n equations pitfalls designs doc_paths` |
+| Cross-references | `@equation`, `@pitfall`, `@design`, doc file paths, and that [Validation](../validation/) lists every scenario and case | `python -m proofs.run_tests -n equations pitfalls designs doc_paths validation` |
 
 ## How GitHub CI runs tests
 
