@@ -1,6 +1,6 @@
 //! The 2.5D profile of a trace against a 3D simulation of the same [`TraceSetup`].
 //!
-//! The curves of the 3D simulations are saved in `fixtures/simulated_3d`, so that most tests need no GPU. When one
+//! The curves of the 3D simulations are saved in `data/simulated/trace_3d`, so that most tests need no GPU. When one
 //! says that a curve is out of date, simulate it again:
 //!
 //! ```sh
@@ -33,6 +33,7 @@
 //!   lines at its far ends, it was up to 4 ohms too low, as the way round the gap was too short.
 //! - Too little board around the traces: the return current then has no way round a gap (`Trace3dConfig::margin_m`).
 //! - Stairs in slanted traces. At cells of 0.05 mm they change the impedance by less than 3 %.
+//! - Long branches: only the cells at the tested trace are fine. A branch of 8 mm resonated 15 % too low or 80 % too high.
 //! - It reads about 3 % low for a single trace, so part of each difference is its own.
 //!
 //! Two checks find most of these: late in the curve, the impedance has to settle at that of the load, and the curve
@@ -98,7 +99,7 @@ fn board_with_a_gap(nets: &[&str], across_m: f64, has_vias: bool) -> PcbBoard {
 }
 
 fn olimex() -> PcbBoard {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/olimex_esp32_poe_m2/gerbers");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/boards/olimex_esp32_poe_m2/gerbers");
     load_gerber_dir(&dir, None, BadFiles::Reject).unwrap()
 }
 
@@ -239,7 +240,7 @@ impl Case {
     }
 
     fn file(&self) -> PathBuf {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/simulated_3d");
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/simulated/trace_3d");
         dir.join(format!("{}.json", self.name))
     }
 

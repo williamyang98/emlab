@@ -8,7 +8,7 @@ use pcb_import::{
 };
 
 fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/via_2_layer_differential")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/boards/via_2_layer_differential")
 }
 
 const STACKUP: &str = r#"(setup (stackup

@@ -15,10 +15,7 @@ use pcb_import::{
 #[test]
 fn triangulates_real_kicad_keyhole_ground_pours_with_exact_area() {
     let fixture_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join("via_2_layer_differential")
-        .join("output");
+        .join("../../data/boards/via_2_layer_differential/output");
     let board = load_gerber_dir(&fixture_dir, None, BadFiles::Reject).expect("load real KiCad Gerber directory");
 
     let mut checked = 0usize;
@@ -55,10 +52,7 @@ fn triangulates_real_kicad_keyhole_ground_pours_with_exact_area() {
 #[test]
 fn loads_and_profiles_real_kicad_2layer_differential_via_board() {
     let fixture_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join("via_2_layer_differential")
-        .join("output");
+        .join("../../data/boards/via_2_layer_differential/output");
 
     let board = load_gerber_dir(&fixture_dir, None, BadFiles::Reject).expect("load real KiCad Gerber directory");
     assert_eq!(board.name, "via_2_layer_differential");
@@ -113,10 +107,7 @@ fn loads_and_profiles_real_kicad_2layer_differential_via_board() {
 #[test]
 fn lowers_and_meshes_cropped_real_kicad_board_into_3d_fdtd() {
     let fixture_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join("via_2_layer_differential")
-        .join("output");
+        .join("../../data/boards/via_2_layer_differential/output");
     let board = load_gerber_dir(&fixture_dir, None, BadFiles::Reject).expect("load real KiCad Gerber directory");
     let path = extract_trace_path(&board, "/D+", None, None).expect("extract /D+ path");
 
@@ -199,7 +190,7 @@ fn lowers_and_meshes_cropped_real_kicad_board_into_3d_fdtd() {
 #[test]
 fn profiles_each_net_of_the_pair_alone() {
     let fixture_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/via_2_layer_differential/output");
+        .join("../../data/boards/via_2_layer_differential/output");
     let board = load_gerber_dir(&fixture_dir, None, BadFiles::Reject).unwrap();
     let cfg = CrossSectionConfig { sample_step_m: 2.0e-3, ..Default::default() };
     let results = ["/D+", "/D-"].map(|net| analyze_trace_single_ended(&board, net, &cfg).unwrap());

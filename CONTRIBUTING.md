@@ -49,6 +49,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/remote_workbench` | Native window host (`RemoteWindow`) for `page_remote`, used by the Python bindings |
 | `engine/em_lab_py` | Python / NumPy bindings (the `em_lab` package) |
 | `engine/electrostatic_3d` | Placeholder for a 3D electrostatic solver; only draft shaders so far |
+| `data/` | Boards, saved curves and measurements that the tests compare with: see `data/README.md` |
 | `proofs/` | SymPy derivations of the update equations, and the cross-reference checks |
 | `web_app/` | Vue site with the browser workbench and the VitePress docs (`web_app/docs/`), including the `em_lab` guide (`web_app/docs/python/`) |
 | `pdfs/` | Reference papers and lecture notes |
@@ -221,7 +222,7 @@ the docs.
 python -m proofs.run_tests               # derivations and all cross-reference checks
 python -m proofs.run_tests -n equations  # only the equation-number check
 python -m proofs.print_equations         # regenerate proofs/equations.tex
-python -m mypy                           # type-check proofs/
+python -m mypy                           # type-check proofs/ and the scripts in data/
 ```
 
 To change an equation: edit the derivation in `proofs/`, regenerate `equations.tex`, update the

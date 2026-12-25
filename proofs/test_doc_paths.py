@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 
 INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
-REPO_PREFIXES = ("engine/", "web_app/", "proofs/", ".github/", "pdfs/")
+REPO_PREFIXES = ("data/", "engine/", "web_app/", "proofs/", ".github/", "pdfs/")
 BUILD_ONLY_PREFIXES = (
     "web_app/dist",
     "web_app/public/app",

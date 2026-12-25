@@ -24,7 +24,7 @@ impl KicadNet {
 }
 
 fn fixture() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/olimex_esp32_poe_m2")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/boards/olimex_esp32_poe_m2")
 }
 
 fn board() -> PcbBoard {

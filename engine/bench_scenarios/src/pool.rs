@@ -54,7 +54,7 @@ impl PoolScenarioId {
     /// Reads the board.
     pub fn build(self) -> Result<PoolScenario, String> {
         let trace = |files: &str| {
-            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../pcb_import/tests/fixtures").join(files);
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/boards").join(files);
             let board = load_gerber_dir(&dir, None, BadFiles::Reject).map_err(|e| e.to_string())?;
             Ok(PoolScenario::Trace { board: board.into(), nets: ["/D+", "/D-"], config: CrossSectionConfig::default() })
         };

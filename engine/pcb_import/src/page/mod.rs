@@ -207,7 +207,7 @@ impl PcbImportPage {
         #[cfg(not(target_arch = "wasm32"))]
         let initial = {
             let fixture = std::path::PathBuf::from(
-                "engine/pcb_import/tests/fixtures/via_2_layer_differential/output",
+                "data/boards/via_2_layer_differential/output",
             );
             if fixture.is_dir() {
                 load_gerber_dir(&fixture, None, BadFiles::Reject).unwrap_or_else(|_| PcbBoard::demo_4layer_differential())
@@ -267,7 +267,7 @@ impl PcbImportPage {
             pending_send_to_fdtd: false,
             #[cfg(not(target_arch = "wasm32"))]
             folder_path: String::from(
-                "engine/pcb_import/tests/fixtures/via_2_layer_differential/output",
+                "data/boards/via_2_layer_differential/output",
             ),
             pending_async_load: Arc::new(Mutex::new(None)),
             status_msg: None,

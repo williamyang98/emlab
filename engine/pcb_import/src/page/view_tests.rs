@@ -32,7 +32,7 @@ fn show(page: &mut PcbImportPage, view_mode: ViewMode, name: &str) {
 #[test]
 fn gpu_a_new_trace_is_shown_in_full_and_the_view_then_stays() {
     let mut page = PcbImportPage::new(&visualiser_ui::kittest::shared_render_state());
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/olimex_esp32_poe_m2/gerbers");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/boards/olimex_esp32_poe_m2/gerbers");
     page.set_board(load_gerber_dir(&dir, None, BadFiles::Reject).unwrap(), "test");
     page.sub_tab = PageSubTab::Impedance;
     page.config.sample_step_m = 5.0e-3;

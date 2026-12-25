@@ -11,7 +11,7 @@ type Files = Vec<(String, Vec<u8>)>;
 
 fn fixture() -> Files {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/via_2_layer_differential/output");
+        .join("../../data/boards/via_2_layer_differential/output");
     let mut files: Files = std::fs::read_dir(dir)
         .unwrap()
         .map(|entry| {

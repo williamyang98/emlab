@@ -15,6 +15,16 @@ How tests are organised across Rust, `egui_kittest`, Python, proofs, and the web
 | Proofs (`proofs/`) | SymPy derivations, `@equation`, `@pitfall` & `@design` refs | No | No | Yes | `python -m proofs.run_tests -n <name>` |
 | Web / Docs (`web_app/`) | ESLint, `vue-tsc`, pydocs, VitePress link check | No | No | Yes | `npm --prefix web_app run <script>` |
 
+### What the physics is compared with
+
+| Level | The board | Compared with | Where | In CI? |
+| --- | --- | --- | --- | --- |
+| 1. Synthetic | Made up in code | Formulas, or our 3D solver | Most tests: `ec_fdtd_scenarios`, `electrostatic_2d`, `via_3d`, ... | Without a GPU only |
+| 2. Real board | A real layout, in `data/boards` | Its KiCad file, or our 3D solver | `pcb_import`: `olimex_esp32_poe`, `real_kicad_gerber`, `kicad_board`, `trace_3d` | Yes, 3D as saved curves |
+| 3. Measured | A real layout, in `data/measured` | A measurement by others | `pcb_import`: `measured` | Yes |
+
+A higher level is closer to reality, but says less about where a difference comes from: a real board isn't quite as its files say. So when a measured case fails, compare it with 3D before changing a solver. `data/README.md` has the files, and how to add a board.
+
 Two axes separate almost every test:
 
 - **Headless vs windowed.** Every Rust test — including `egui_kittest` UI and GPU rendering tests — runs headlessly with no OS window. Only `engine/em_lab_py/tests/test_window.py` opens a native window.
@@ -128,7 +138,7 @@ Alongside runtime tests, CI enforces these static checks (all must pass with zer
 | Rust (native) | Clippy (`-D warnings`) | `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
 | Rust (WASM) | Clippy for `wasm32` | `cargo clippy -p workbench_app --target wasm32-unknown-unknown -- -D warnings` |
 | Rust docs | Rustdoc links & warnings | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features` |
-| Python (proofs) | `mypy` type-check | `python -m mypy` |
+| Python (proofs, data scripts) | `mypy` type-check | `python -m mypy` |
 | Python (`em_lab_py`) | `mypy` on package, tests, examples | `python -m mypy engine/em_lab_py/python engine/em_lab_py/tests engine/em_lab_py/examples` |
 | Web (JS/TS/Vue) | ESLint | `npm --prefix web_app run lint:check` (`lint` to auto-fix) |
 | Web (TypeScript) | `vue-tsc` type-check | `npm --prefix web_app run type-check` |

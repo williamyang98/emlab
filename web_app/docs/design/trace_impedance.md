@@ -248,4 +248,6 @@ The tests compare its TDR curve with that of a 3D FDTD simulation of the same co
 
 They allow 10 %, which is also the usual tolerance of a board maker. How the two are compared, and what can go wrong in 3D, is at the top of `engine/pcb_import/tests/trace_3d.rs`.
 
+One case is compared with a measurement: a 50 Ω line with an open stub of 8.35 mm on a test board by Antmicro (`data/measured/antmicro_si_board`). The size of S11 differs by 0.12 (RMS) up to 6 GHz. The stub resonates at 4.65 GHz in the profile and in 3D, but at about 5.1 GHz on the board, for a reason that isn't known.
+
 It leaves out losses and coupling along the way to other traces, which are on the [to-do list of the import](../todo/pcb_import). Parts on the trace are on that of the [real board](../todo/real_board).

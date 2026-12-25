@@ -170,7 +170,7 @@ impl PcbImportPage {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     let fixture = std::path::PathBuf::from(
-                        "engine/pcb_import/tests/fixtures/via_2_layer_differential",
+                        "data/boards/via_2_layer_differential",
                     );
                     if fixture.is_dir() && ui.small_button("KiCad 2L Diff").clicked() {
                         self.load_folder(ui.ctx(), &fixture);

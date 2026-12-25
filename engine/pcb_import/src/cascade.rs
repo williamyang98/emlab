@@ -441,6 +441,9 @@ impl PathElement<'_> {
     }
 }
 
+/// Step of the S-parameters (Hz). That of the pulse is about ten times as coarse, and misses the notch of a branch.
+const SPARAM_STEP_HZ: f64 = 50.0e6;
+
 /// Fills in what a pulse sees of the whole path.
 fn synthesize(
     elements: &[PathElement<'_>],
@@ -458,6 +461,9 @@ fn synthesize(
     };
     let min_duration_s = (round_trip_s + 0.6e-9).max(1.2e-9);
     let response = PulseResponse::new(sparams_at, is_differential, f_max_hz, min_duration_s);
+    let count = (f_max_hz / SPARAM_STEP_HZ * (1.0 + 1.0e-9)) as usize;
+    let freqs_hz: Vec<f64> = (1..=count).map(|i| i as f64 * SPARAM_STEP_HZ).collect();
+    let (s11, s21) = freqs_hz.iter().map(|&f| sparams_at(f)).unzip();
     let tdr = TdrProfile::new(
         &response.incident,
         &response.reflected,
@@ -480,9 +486,9 @@ fn synthesize(
         .collect();
 
     TraceProfileResults {
-        freqs_hz: response.freqs_hz,
-        s11: response.s11,
-        s21: response.s21,
+        freqs_hz,
+        s11,
+        s21,
         tdr,
         tdr_by_time_ps,
         tdr_by_distance_mm,

@@ -1,0 +1,72 @@
+{
+  "Header": {
+    "Comment": "Written by convert.py, not published by Antmicro: see README.md"
+  },
+  "GeneralSpecs": {
+    "ProjectId": {
+      "Name": "si-simulation-test-board"
+    },
+    "LayerNumber": 4,
+    "BoardThickness": 1.6
+  },
+  "MaterialStackup": [
+    {
+      "Type": "SolderMask",
+      "Thickness": 0.01,
+      "Material": "Soldermask",
+      "DielectricConstant": "3.5",
+      "Name": "F.Mask"
+    },
+    {
+      "Type": "Copper",
+      "Thickness": 0.035,
+      "Name": "F.Cu"
+    },
+    {
+      "Type": "Dielectric",
+      "Thickness": 0.12,
+      "Material": "FR4",
+      "DielectricConstant": "4.18",
+      "LossTangent": "0.02",
+      "Name": "F.Cu/In1.Cu"
+    },
+    {
+      "Type": "Copper",
+      "Thickness": 0.035,
+      "Name": "In1.Cu"
+    },
+    {
+      "Type": "Dielectric",
+      "Thickness": 1.2,
+      "Material": "FR4",
+      "DielectricConstant": "4.18",
+      "LossTangent": "0.02",
+      "Name": "In1.Cu/In2.Cu"
+    },
+    {
+      "Type": "Copper",
+      "Thickness": 0.035,
+      "Name": "In2.Cu"
+    },
+    {
+      "Type": "Dielectric",
+      "Thickness": 0.12,
+      "Material": "FR4",
+      "DielectricConstant": "4.18",
+      "LossTangent": "0.02",
+      "Name": "In2.Cu/B.Cu"
+    },
+    {
+      "Type": "Copper",
+      "Thickness": 0.035,
+      "Name": "B.Cu"
+    },
+    {
+      "Type": "SolderMask",
+      "Thickness": 0.01,
+      "Material": "Soldermask",
+      "DielectricConstant": "3.5",
+      "Name": "B.Mask"
+    }
+  ]
+}

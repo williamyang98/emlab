@@ -338,7 +338,7 @@ def test_via_25d_accepts_via_3d_config_and_optimises() -> None:
 
 
 def test_kicad_board_is_the_same_as_its_gerber_files() -> None:
-    fixture = Path(__file__).parents[2] / "pcb_import/tests/fixtures/via_2_layer_differential"
+    fixture = Path(__file__).parents[3] / "data/boards/via_2_layer_differential"
     path = fixture / "via_2_layer_differential.kicad_pcb"
     board = pcb_import.PcbBoard.from_kicad_pcb(path)
     gerber = pcb_import.PcbBoard.from_gerber_dir(fixture / "output")
@@ -349,7 +349,7 @@ def test_kicad_board_is_the_same_as_its_gerber_files() -> None:
 
 
 def test_trace_between_chosen_pins() -> None:
-    fixture = Path(__file__).parents[2] / "pcb_import/tests/fixtures/olimex_esp32_poe_m2/gerbers"
+    fixture = Path(__file__).parents[3] / "data/boards/olimex_esp32_poe_m2/gerbers"
     board = pcb_import.PcbBoard.from_gerber_dir(fixture)
     assert sorted(board.net_pins("/RD+")) == ["LAN_CON1.3", "R11.2", "TVS1.1", "TVS3.1", "U4.31"]
 
@@ -426,7 +426,7 @@ def test_pieces_are_solved_changed_and_cascaded() -> None:
 
 
 def test_supply_plane_as_ground_or_floating() -> None:
-    fixture = Path(__file__).parents[2] / "pcb_import/tests/fixtures/olimex_esp32_poe_m2/gerbers"
+    fixture = Path(__file__).parents[3] / "data/boards/olimex_esp32_poe_m2/gerbers"
     board = pcb_import.PcbBoard.from_gerber_dir(fixture)
     assert board.reference_nets() == ["+3.3V", "GND"]
     assert "Spare2" in board.plane_nets()
@@ -456,7 +456,7 @@ def test_a_plane_gap_adds_inductance() -> None:
 
 
 def test_stubs_of_a_trace_can_be_left_out() -> None:
-    board = pcb_import.PcbBoard.from_gerber_dir(Path(__file__).parents[2] / "pcb_import/tests/fixtures/olimex_esp32_poe_m2/gerbers")
+    board = pcb_import.PcbBoard.from_gerber_dir(Path(__file__).parents[3] / "data/boards/olimex_esp32_poe_m2/gerbers")
     profiles = []
     for branches in (True, False):
         config = pcb_import.CrossSectionConfig(range_m=(12 * MM, 14 * MM), branches=branches)
@@ -468,7 +468,7 @@ def test_stubs_of_a_trace_can_be_left_out() -> None:
 
 
 def test_a_trace_without_a_plane_names_what_stands_in_for_ground() -> None:
-    board = pcb_import.PcbBoard.from_gerber_dir(Path(__file__).parents[2] / "pcb_import/tests/fixtures/olimex_esp32_poe_m2/gerbers")
+    board = pcb_import.PcbBoard.from_gerber_dir(Path(__file__).parents[3] / "data/boards/olimex_esp32_poe_m2/gerbers")
     config = pcb_import.CrossSectionConfig(range_m=(4 * MM, 10 * MM), sample_step_m=1 * MM)
     profile = pcb_import.TraceSetup.single_ended(board, "/TD+", config).profile()
     assert [profile.samples[0].borrowed_ground, profile.samples[-1].borrowed_ground] == ["/TD-", None]
