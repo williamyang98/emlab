@@ -361,4 +361,5 @@ The app shows a caveat for the first three of these:
 - **No ground planes inside the board.** The return current goes through the pour and the return vias, which a cut can't show. A single via on a 2-layer board can be off by 9 Ω.
 - **Two return vias or fewer.** The leak is worked out for planes that never end. The edges of the board and the fence of vias around it would reflect some of it, so the loss is too high on boards with a fence.
 - **Above the cutoff of the core** (`core_cutoff_hz`). Other waves between the planes take over there.
+- **The delay is too long.** The trace goes to the middle of the via, and the pad has its full capacitance on top. So the stretch over the pad counts twice. The inductance is up to 40 % and the capacitance up to 63 % too high, against [someone else's 3D solver](../validation/vias#the-whole-via-someone-else-s-3d). The impedance is still within 9 %, unless the holes in the planes are much wider than the pads.
 - **No losses** in the copper and the dielectric. Only the leak takes away energy.

@@ -6,20 +6,21 @@ What the results of our solvers are compared with, how close they are, and what 
 
 Each cell has the largest difference. "Missing" is where a new case would help.
 
-| | Formula | Another of our solvers | Real layout | Measurement |
-| --- | --- | --- | --- | --- |
-| [Single line](./lines) | 2D: 2.2 %, 3D: 7.7 % | 2.5D and 3D: 3.2 % | Missing | Missing |
-| [Pair](./lines) | 2D: 4.2 %, 3D: 3.8 % | 2.5D and 3D, over a gap: 3.9 % | USB and Ethernet, against 3D: 6.9 % | Missing |
-| [Via](./vias) | Only for its return vias | 2.5D and 3D: 0.6 to 8.9 Ω | Only as part of those two pairs | Missing |
-| [Branch](./traces) | Missing | Only on a real layout | Open stub, against 3D: 8.2 % | The same stub: about 10 % in frequency |
-| [Gap in a plane](./traces) | Missing | 2.5D and 3D: 8.5 % | Only as part of the USB pair | Missing |
-| [Antenna](./antennas) | 3D: 4 % in frequency | Missing | Missing | Missing |
-| Losses | Missing | Missing | Missing | Missing |
+| | Formula | Another of our solvers | Someone else's solver | Real layout | Measurement |
+| --- | --- | --- | --- | --- | --- |
+| [Single line](./lines) | 2D: 2.2 %, 3D: 7.7 % | 2.5D and 3D: 3.2 % | Missing | Missing | Missing |
+| [Pair](./lines) | 2D: 4.2 %, 3D: 3.8 % | 2.5D and 3D, over a gap: 3.9 % | Missing | USB and Ethernet, against 3D: 6.9 % | Missing |
+| [Via](./vias) | Only for its return vias | 2.5D and 3D: 0.6 to 8.9 Ω | Impedance in 2.5D: 22 %, in 3D: 17 % | Only as part of those two pairs | Missing |
+| [Branch](./traces) | Missing | Only on a real layout | Missing | Open stub, against 3D: 8.2 % | The same stub: about 10 % in frequency |
+| [Gap in a plane](./traces) | Missing | 2.5D and 3D: 8.5 % | Missing | Only as part of the USB pair | Missing |
+| [Antenna](./antennas) | 3D: 4 % in frequency | Missing | Missing | Missing | Missing |
+| Losses | Missing | Missing | Missing | Missing | Missing |
 
 The columns are in order of how much they prove:
 
 - **A formula** is independent of our code, but only exists for simple shapes, and has an error of its own.
 - **Another of our solvers** can do any shape. But both could share a mistake, such as the wrong idea of what a port is.
+- **Someone else's solver** shares no code with ours, and can do any shape too. It still solves what we think the board is, and can have mistakes of its own.
 - **A real layout** has what nobody thinks of making up: teardrops, slanted traces, pads that touch. The expected result is still our own.
 - **A measurement** is the only one that includes everything we left out. It is also the hardest to learn from, as a real board isn't quite as its files say. So when a measured case fails, compare it with 3D before changing a solver.
 
@@ -60,7 +61,7 @@ What every other result depends on.
 
 - **What belongs here:** tests that compare a result, such as an impedance, S-parameters or a radiation pattern. Tests of the mesh, the settings or the UI don't.
 - **Where:** on the page of what is simulated. Name its file under "Where", and update the table above if it fills a gap or changes the largest difference.
-- **What stays elsewhere:** the setup of a measured board is in its README in `data/measured`, and the limits are in the tests. Only change the numbers here after running the case.
+- **What stays elsewhere:** the setup of a measured board, or of someone else's simulation, is in its README in `data/`, and the limits are in the tests. Only change the numbers here after running the case.
 - **What is checked:** `python -m proofs.run_tests -n validation` fails if a 3D scenario or something in `data/` isn't on any of these pages. It can't check the numbers, or find other tests.
 
 To see the differences of all scenarios again:

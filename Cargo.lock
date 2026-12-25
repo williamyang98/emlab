@@ -5150,6 +5150,7 @@ dependencies = [
  "rf_math",
  "search_ui",
  "serde",
+ "serde_json",
  "via_25d",
  "via_design",
  "visualiser_ui",

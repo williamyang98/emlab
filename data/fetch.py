@@ -1,4 +1,4 @@
-"""Downloads the original files of the measured boards to `data/raw/`, which git ignores.
+"""Downloads the original files of others, such as measured boards, to `data/raw/`, which git ignores.
 
     python data/fetch.py                 # all sources
     python data/fetch.py gerber2ems      # one of them
@@ -39,6 +39,12 @@ SOURCES = {
         commit="61136c9299acc6f844f48b40b02c4dbb6ff01b14",
         licence="Apache-2.0",
         sha256="55bd54f224b12eb13ad1dffd749eb5643bba1fe7624e625174f41741f4309064",
+    ),
+    "impedora": Source(
+        repository="impedora/validation",
+        commit="30e23c5e58441ec6ac533a0107921cb37255cf0c",
+        licence="CC-BY-4.0",
+        sha256="9472264e0f5f7ae70f7cef943cebfa4931d4907b670e851165ae4c5105621d57",
     ),
 }
 
@@ -82,7 +88,7 @@ def fetch(name: str) -> Path:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Downloads the original files of the measured boards.")
+    parser = argparse.ArgumentParser(description="Downloads the original files of others.")
     parser.add_argument("sources", nargs="*", metavar="source", help=f"any of: {', '.join(SOURCES)}")
     names = parser.parse_args().sources or list(SOURCES)
     if unknown := set(names) - set(SOURCES):

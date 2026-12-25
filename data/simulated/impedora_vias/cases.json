@@ -1,0 +1,1051 @@
+{
+  "ms1_ms1": {
+    "title": "Through the board, 50 Ω microstrips at both ends",
+    "layers": [
+      {
+        "kind": "signal",
+        "thickness_mm": 0.0
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.2,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.8,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.07
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.8,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.2,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "signal",
+        "thickness_mm": 0.0
+      }
+    ],
+    "is_through": true,
+    "drill_mm": 0.25,
+    "pad_mm": 0.5,
+    "antipad_mm": 0.7,
+    "return_vias_mm": [
+      [
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0
+      ],
+      [
+        -1.0,
+        0.0
+      ],
+      [
+        0.0,
+        -1.0
+      ]
+    ],
+    "trace_widths_mm": [
+      0.38,
+      0.38
+    ],
+    "trace_lengths_mm": [
+      1.5,
+      1.5
+    ],
+    "uncertainty": {
+      "10 GHz": 0.011,
+      "20 GHz": 0.031,
+      "30 GHz": 0.081
+    }
+  },
+  "ms1a_ms1a": {
+    "title": "As ms1_ms1, with holes in the planes no larger than the pads",
+    "layers": [
+      {
+        "kind": "signal",
+        "thickness_mm": 0.0
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.2,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.8,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.07
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.8,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.2,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "signal",
+        "thickness_mm": 0.0
+      }
+    ],
+    "is_through": true,
+    "drill_mm": 0.25,
+    "pad_mm": 0.5,
+    "antipad_mm": 0.5,
+    "return_vias_mm": [
+      [
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0
+      ],
+      [
+        -1.0,
+        0.0
+      ],
+      [
+        0.0,
+        -1.0
+      ]
+    ],
+    "trace_widths_mm": [
+      0.38,
+      0.38
+    ],
+    "trace_lengths_mm": [
+      1.5,
+      1.5
+    ],
+    "uncertainty": {
+      "10 GHz": 0.011,
+      "20 GHz": 0.034,
+      "30 GHz": 0.089
+    }
+  },
+  "ms1b_ms1b": {
+    "title": "As ms1_ms1, with larger holes in the planes",
+    "layers": [
+      {
+        "kind": "signal",
+        "thickness_mm": 0.0
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.2,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.8,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.07
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.8,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.2,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "signal",
+        "thickness_mm": 0.0
+      }
+    ],
+    "is_through": true,
+    "drill_mm": 0.25,
+    "pad_mm": 0.5,
+    "antipad_mm": 1.0,
+    "return_vias_mm": [
+      [
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0
+      ],
+      [
+        -1.0,
+        0.0
+      ],
+      [
+        0.0,
+        -1.0
+      ]
+    ],
+    "trace_widths_mm": [
+      0.38,
+      0.38
+    ],
+    "trace_lengths_mm": [
+      1.5,
+      1.5
+    ],
+    "uncertainty": {
+      "10 GHz": 0.01,
+      "20 GHz": 0.03,
+      "30 GHz": 0.074
+    }
+  },
+  "ms2_ms2": {
+    "title": "Through a thinner board with a thinner drill",
+    "layers": [
+      {
+        "kind": "signal",
+        "thickness_mm": 0.0
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.1,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.5,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.07
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.5,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.1,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "signal",
+        "thickness_mm": 0.0
+      }
+    ],
+    "is_through": true,
+    "drill_mm": 0.2,
+    "pad_mm": 0.45,
+    "antipad_mm": 0.6,
+    "return_vias_mm": [
+      [
+        0.8,
+        0.0
+      ],
+      [
+        0.0,
+        0.8
+      ],
+      [
+        -0.8,
+        0.0
+      ],
+      [
+        0.0,
+        -0.8
+      ]
+    ],
+    "trace_widths_mm": [
+      0.19,
+      0.19
+    ],
+    "trace_lengths_mm": [
+      1.2,
+      1.2
+    ],
+    "uncertainty": {
+      "10 GHz": 0.007,
+      "20 GHz": 0.017,
+      "30 GHz": 0.042
+    }
+  },
+  "ms2a_ms2a": {
+    "title": "As ms2_ms2, with holes in the planes no larger than the pads",
+    "layers": [
+      {
+        "kind": "signal",
+        "thickness_mm": 0.0
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.1,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.5,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.07
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.5,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.1,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "signal",
+        "thickness_mm": 0.0
+      }
+    ],
+    "is_through": true,
+    "drill_mm": 0.2,
+    "pad_mm": 0.45,
+    "antipad_mm": 0.45,
+    "return_vias_mm": [
+      [
+        0.8,
+        0.0
+      ],
+      [
+        0.0,
+        0.8
+      ],
+      [
+        -0.8,
+        0.0
+      ],
+      [
+        0.0,
+        -0.8
+      ]
+    ],
+    "trace_widths_mm": [
+      0.19,
+      0.19
+    ],
+    "trace_lengths_mm": [
+      1.2,
+      1.2
+    ],
+    "uncertainty": {
+      "10 GHz": 0.008,
+      "20 GHz": 0.02,
+      "30 GHz": 0.046
+    }
+  },
+  "ms2b_ms2b": {
+    "title": "As ms2_ms2, with larger holes in the planes",
+    "layers": [
+      {
+        "kind": "signal",
+        "thickness_mm": 0.0
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.1,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.5,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.07
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.5,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.1,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "signal",
+        "thickness_mm": 0.0
+      }
+    ],
+    "is_through": true,
+    "drill_mm": 0.2,
+    "pad_mm": 0.45,
+    "antipad_mm": 0.85,
+    "return_vias_mm": [
+      [
+        0.8,
+        0.0
+      ],
+      [
+        0.0,
+        0.8
+      ],
+      [
+        -0.8,
+        0.0
+      ],
+      [
+        0.0,
+        -0.8
+      ]
+    ],
+    "trace_widths_mm": [
+      0.19,
+      0.19
+    ],
+    "trace_lengths_mm": [
+      1.2,
+      1.2
+    ],
+    "uncertainty": {
+      "10 GHz": 0.005,
+      "20 GHz": 0.012,
+      "30 GHz": 0.031
+    }
+  },
+  "ms1_bl1": {
+    "title": "Blind, from the top to a stripline",
+    "layers": [
+      {
+        "kind": "signal",
+        "thickness_mm": 0.0
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.2,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.8,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.07
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.3,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.2,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "signal",
+        "thickness_mm": 0.0
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.4,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      }
+    ],
+    "is_through": false,
+    "drill_mm": 0.25,
+    "pad_mm": 0.5,
+    "antipad_mm": 0.7,
+    "return_vias_mm": [
+      [
+        0.7071,
+        0.7071
+      ],
+      [
+        -0.7071,
+        0.7071
+      ],
+      [
+        -0.7071,
+        -0.7071
+      ],
+      [
+        0.7071,
+        -0.7071
+      ],
+      [
+        1.5,
+        0.32
+      ],
+      [
+        1.5,
+        -0.32
+      ],
+      [
+        1.82,
+        0.0
+      ]
+    ],
+    "trace_widths_mm": [
+      0.38,
+      0.14
+    ],
+    "trace_lengths_mm": [
+      1.5,
+      1.5
+    ],
+    "uncertainty": {
+      "10 GHz": 0.011,
+      "20 GHz": 0.032,
+      "30 GHz": 0.139
+    }
+  },
+  "ms2_bl2": {
+    "title": "Blind, from the top to a stripline close below a plane",
+    "layers": [
+      {
+        "kind": "signal",
+        "thickness_mm": 0.0
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.1,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.5,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.07
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.15,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "signal",
+        "thickness_mm": 0.0
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.25,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      }
+    ],
+    "is_through": false,
+    "drill_mm": 0.2,
+    "pad_mm": 0.45,
+    "antipad_mm": 0.6,
+    "return_vias_mm": [
+      [
+        0.5657,
+        0.5657
+      ],
+      [
+        -0.5657,
+        0.5657
+      ],
+      [
+        -0.5657,
+        -0.5657
+      ],
+      [
+        0.5657,
+        -0.5657
+      ],
+      [
+        1.2,
+        0.3
+      ],
+      [
+        1.2,
+        -0.3
+      ],
+      [
+        1.5,
+        0.0
+      ]
+    ],
+    "trace_widths_mm": [
+      0.19,
+      0.1
+    ],
+    "trace_lengths_mm": [
+      1.2,
+      1.2
+    ],
+    "uncertainty": {
+      "10 GHz": 0.01,
+      "20 GHz": 0.013,
+      "30 GHz": 0.044
+    }
+  },
+  "ms2_bl5": {
+    "title": "Blind, from the top to a stripline close above a plane",
+    "layers": [
+      {
+        "kind": "signal",
+        "thickness_mm": 0.0
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.1,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.5,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.07
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.25,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "signal",
+        "thickness_mm": 0.0
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.15,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      }
+    ],
+    "is_through": false,
+    "drill_mm": 0.2,
+    "pad_mm": 0.45,
+    "antipad_mm": 0.6,
+    "return_vias_mm": [
+      [
+        0.5657,
+        0.5657
+      ],
+      [
+        -0.5657,
+        0.5657
+      ],
+      [
+        -0.5657,
+        -0.5657
+      ],
+      [
+        0.5657,
+        -0.5657
+      ],
+      [
+        1.2,
+        0.3
+      ],
+      [
+        1.2,
+        -0.3
+      ],
+      [
+        1.5,
+        0.0
+      ]
+    ],
+    "trace_widths_mm": [
+      0.19,
+      0.1
+    ],
+    "trace_lengths_mm": [
+      1.2,
+      1.2
+    ],
+    "uncertainty": {
+      "10 GHz": 0.009,
+      "20 GHz": 0.012,
+      "30 GHz": 0.051
+    }
+  },
+  "ms1_th1": {
+    "title": "To a stripline, and 0.8 mm further as a stub",
+    "layers": [
+      {
+        "kind": "signal",
+        "thickness_mm": 0.0
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.2,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.8,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.07
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.3,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.2,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "signal",
+        "thickness_mm": 0.0
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.4,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.3,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      }
+    ],
+    "is_through": true,
+    "drill_mm": 0.25,
+    "pad_mm": 0.5,
+    "antipad_mm": 0.7,
+    "return_vias_mm": [
+      [
+        0.7071,
+        0.7071
+      ],
+      [
+        -0.7071,
+        0.7071
+      ],
+      [
+        -0.7071,
+        -0.7071
+      ],
+      [
+        0.7071,
+        -0.7071
+      ],
+      [
+        1.5,
+        0.32
+      ],
+      [
+        1.5,
+        -0.32
+      ],
+      [
+        1.82,
+        0.0
+      ]
+    ],
+    "trace_widths_mm": [
+      0.38,
+      0.14
+    ],
+    "trace_lengths_mm": [
+      1.5,
+      1.5
+    ],
+    "uncertainty": {
+      "10 GHz": 0.008,
+      "20 GHz": 0.05,
+      "30 GHz": 0.263
+    }
+  },
+  "ms2_th2": {
+    "title": "To a stripline, and 1.3 mm further as a stub",
+    "layers": [
+      {
+        "kind": "signal",
+        "thickness_mm": 0.0
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.1,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.5,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.07
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.15,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "signal",
+        "thickness_mm": 0.0
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.25,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 1.0,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      }
+    ],
+    "is_through": true,
+    "drill_mm": 0.2,
+    "pad_mm": 0.45,
+    "antipad_mm": 0.6,
+    "return_vias_mm": [
+      [
+        0.5657,
+        0.5657
+      ],
+      [
+        -0.5657,
+        0.5657
+      ],
+      [
+        -0.5657,
+        -0.5657
+      ],
+      [
+        0.5657,
+        -0.5657
+      ],
+      [
+        1.2,
+        0.3
+      ],
+      [
+        1.2,
+        -0.3
+      ],
+      [
+        1.5,
+        0.0
+      ]
+    ],
+    "trace_widths_mm": [
+      0.19,
+      0.1
+    ],
+    "trace_lengths_mm": [
+      1.2,
+      1.2
+    ],
+    "uncertainty": {
+      "10 GHz": 0.007,
+      "20 GHz": 0.035,
+      "30 GHz": 0.13
+    }
+  },
+  "md1_md1": {
+    "title": "A pair through the board, microstrips at both ends",
+    "layers": [
+      {
+        "kind": "signal",
+        "thickness_mm": 0.0
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.2,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.8,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.07
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.8,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "plane",
+        "thickness_mm": 0.035
+      },
+      {
+        "kind": "dielectric",
+        "thickness_mm": 0.2,
+        "epsilon_r": 4.2
+      },
+      {
+        "kind": "signal",
+        "thickness_mm": 0.0
+      }
+    ],
+    "is_through": true,
+    "drill_mm": 0.25,
+    "pad_mm": 0.5,
+    "antipad_mm": 0.6,
+    "pitch_mm": 0.8,
+    "return_vias_mm": [
+      [
+        0.0,
+        1.2
+      ],
+      [
+        0.0,
+        -1.2
+      ]
+    ],
+    "trace_widths_mm": [
+      0.38,
+      0.38
+    ],
+    "trace_lengths_mm": [
+      1.5,
+      1.5
+    ],
+    "uncertainty": {
+      "10 GHz": 0.006,
+      "20 GHz": 0.018,
+      "30 GHz": 0.041
+    }
+  }
+}
