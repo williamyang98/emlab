@@ -1,0 +1,22 @@
+[package]
+name = "board_scenarios"
+version = "0.1.0"
+edition = "2024"
+description = "Validation scenarios for vias and traces on boards, against 3D, the solver of someone else and a measurement"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+# workspace crates
+ec_fdtd_3d = { path = "../ec_fdtd_3d" }
+gpu_common = { path = "../gpu_common" }
+pcb_import = { path = "../pcb_import" }
+pcb_stackup = { path = "../pcb_stackup" }
+rf_math = { path = "../rf_math" }
+sim_report = { path = "../sim_report" }
+via_25d = { path = "../via_25d" }
+via_3d = { path = "../via_3d" }
+
+[dev-dependencies]
+gpu_common = { path = "../gpu_common", features = ["tests"] }
+pollster = { workspace = true, features = ["macro"] }

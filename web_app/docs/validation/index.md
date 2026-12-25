@@ -68,5 +68,6 @@ To see the differences of all scenarios again:
 
 ```bash
 cargo run --release -p bench_scenarios -- --solver 2d --brief   # seconds
+cargo run --release -p bench_scenarios -- --solver 25d --brief  # minutes, needs a GPU for some
 cargo run --release -p bench_scenarios -- --solver 3d --brief   # minutes, needs a GPU
 ```

@@ -1,6 +1,6 @@
 //! The summary: every test in a table, what is known of the selected one, and the buttons that run them.
 
-use egui::{Align, Button, ComboBox, Label, Layout, Role, Sense, Ui, WidgetInfo};
+use egui::{Align, Button, ComboBox, Label, Layout, Role, Sense, Ui, Vec2, WidgetInfo};
 use egui_extras::{Column, TableBuilder, TableRow};
 use sim_report::{ComparedWith, Tier};
 use test_catalog::{Solver, TestId};
@@ -93,7 +93,8 @@ impl Summary {
             if run.clicked() {
                 *action = Some(Action::Run(tests));
             }
-            let long = "Also run the two finest meshes, which take about 0.5 and 1.5 minutes on a fast GPU";
+            let long = "Also run those that take over 20 seconds, such as most vias in 3D. All of them take about 15 \
+                        minutes on a fast GPU";
             ui::checkbox(ui, &mut self.has_long, "Long tests").on_hover_text(long);
         });
     }
@@ -185,6 +186,10 @@ impl Summary {
                 let compared = match id.compared_with() {
                     ComparedWith::Formula => "Compared with a formula from the literature.",
                     ComparedWith::OtherSolver => "Compared with our other solver, which can share a mistake.",
+                    ComparedWith::OtherProgram => {
+                        "Compared with the solver of someone else, which shares no code with ours."
+                    }
+                    ComparedWith::Measurement => "Compared with a real board that someone measured.",
                     ComparedWith::OneThread => {
                         "Compared with the same solver on one thread. It says that the workers do the same, not that \
                          the result is right."
@@ -216,6 +221,13 @@ impl Summary {
                 let metrics = report.metrics.iter().map(MetricRow::from);
                 ui::metrics_table(ui, "tests:metrics", "Check", metrics);
             });
+            // The others show theirs on their own page
+            for plot in report.plots.iter().filter(|_| !has_page(id)) {
+                ui::panel(ui, &plot.title, |ui| {
+                    let size = Vec2::new(ui.available_width(), PLOT_HEIGHT);
+                    ui.allocate_ui(size, |ui| ui::cartesian_plot(ui, "tests:plot", plot));
+                });
+            }
             if !report.info.is_empty() {
                 ui::panel(ui, "Setup", |ui| {
                     ui::info_grid(ui, "tests:setup", report.info.iter().map(|row| (&row.label, &row.value)));
@@ -225,11 +237,15 @@ impl Summary {
     }
 }
 
+const PLOT_HEIGHT: f32 = 220.0;
 const OPEN_HELP: &str = "Show it on its own page, with its fields, mesh and plots";
 
 /// Whether the fields of a test can be shown.
 fn has_page(id: TestId) -> bool {
-    !matches!(id, TestId::Pool(_))
+    match id {
+        TestId::Fdtd3d(_) | TestId::Electrostatic2d(_) => true,
+        TestId::Board(_) | TestId::Pool(_) => false,
+    }
 }
 
 fn tone(verdict: Verdict) -> Tone {

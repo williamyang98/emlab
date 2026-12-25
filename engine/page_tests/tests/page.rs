@@ -134,3 +134,22 @@ fn gpu_a_search_and_a_click_choose_what_runs() {
     let ran: Vec<_> = h.state().page.rows().iter().filter(|row| row.result.is_some()).map(|row| row.id).collect();
     assert!(ran == [id("lumped/rc_step")], "{ran:?}");
 }
+
+#[test]
+fn gpu_the_details_have_the_curves_of_a_test_without_a_page() {
+    let mut h = harness();
+    let pair = id("trace_3d/pair_over_gap");
+    h.state_mut().page.run([pair]);
+    run_to_end(&mut h);
+    h.get_by_role(egui::accesskit::Role::TextInput).focus();
+    h.run_steps(2);
+    h.get_by_role(egui::accesskit::Role::TextInput).type_text("pair_over_gap");
+    h.run_steps(3);
+    assert!(h.query_by_label("TDR").is_none());
+    h.get_by_label(pair.title()).click();
+    h.run_steps(3);
+    for text in ["Largest TDR difference", "TDR"] {
+        assert!(h.query_by_label(text).is_some(), "{text}");
+    }
+    assert!(h.query_by_label_contains("Show fields").is_none());
+}

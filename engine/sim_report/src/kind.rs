@@ -6,7 +6,7 @@ pub enum Tier {
     /// About a second or less.
     #[default]
     Quick,
-    /// Up to about 10 seconds.
+    /// Up to about 20 seconds.
     Standard,
     /// Longer: fine meshes and large domains.
     Long,
@@ -31,6 +31,10 @@ pub enum ComparedWith {
     Formula,
     /// Another solver of ours, which can share a mistake.
     OtherSolver,
+    /// The solver of someone else, which shares no code with ours.
+    OtherProgram,
+    /// A real board that someone measured.
+    Measurement,
     /// The same solver on one thread.
     OneThread,
     /// Only a range that the results have to be in, such as fields that decay or a passive network.
@@ -38,12 +42,21 @@ pub enum ComparedWith {
 }
 
 impl ComparedWith {
-    pub const ALL: [Self; 4] = [Self::Formula, Self::OtherSolver, Self::OneThread, Self::Limits];
+    pub const ALL: [Self; 6] = [
+        Self::Formula,
+        Self::OtherSolver,
+        Self::OtherProgram,
+        Self::Measurement,
+        Self::OneThread,
+        Self::Limits,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Formula => "Formula",
             Self::OtherSolver => "Our other solver",
+            Self::OtherProgram => "Another program",
+            Self::Measurement => "Measurement",
             Self::OneThread => "One thread",
             Self::Limits => "Limits",
         }

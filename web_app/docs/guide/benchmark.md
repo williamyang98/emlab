@@ -24,6 +24,7 @@ Always build with `--release`: debug timings say little about release performanc
 cargo run -p bench_scenarios --release                           # every scenario, once
 cargo run -p bench_scenarios --release -- --solver 3d            # every 3D scenario
 cargo run -p bench_scenarios --release -- --solver 2d            # every 2D electrostatic scenario (CPU-only)
+cargo run -p bench_scenarios --release -- --solver 25d           # vias and traces on boards in 2.5D
 cargo run -p bench_scenarios --release -- --solver pool          # what runs on the job pool (CPU-only)
 cargo run -p bench_scenarios --release -- -s antenna/patch_10ghz
 cargo run -p bench_render --release                              # all 3D render layer cases
@@ -52,11 +53,12 @@ Every scenario has a slug, `<namespace>/<case>`, such as `microstrip/fr4_50ohm`.
 | none | every scenario (`--solver all` is the default) |
 | `--solver 3d` | every 3D scenario |
 | `--solver 2d` | every 2D electrostatic scenario (CPU-only; never initialises a GPU) |
+| `--solver 25d` | every via and trace on a board in 2.5D (some are compared with a 3D simulation, which needs a GPU) |
 | `--solver pool` | every scenario of the job pool (CPU-only) |
 | `-n microstrip coax_via` | every scenario in those namespaces |
 | `-s microstrip/fr4_50ohm` | that scenario |
 | `-s coax_via/cells_*` | every slug starting with `coax_via/cells_` |
-| `--max-tier quick` | only those that take about a second; `standard` leaves out only those over 10 seconds |
+| `--max-tier quick` | only those that take about a second; `standard` leaves out only those over 20 seconds, such as most vias in 3D |
 | `--list` | prints every scenario, its label, its tier and its stop rule, and exits |
 
 For 2D electrostatic scenarios (`--solver 2d`), the summary prints a dedicated 2D table with
@@ -435,6 +437,9 @@ cargo run -p bench_render --release -- prune --keep 20
 One for the job pool is a variant of `PoolScenarioId` (`test_catalog/src/pool.rs`), which has to be able to run in
 the pool and on one thread. If its solver keeps results, let `forget` drop them, or only the first repetition does the
 work.
+
+One for a via or a trace on a board is a variant of `BoardScenarioId` (`board_scenarios/src/lib.rs`). It is an `async`
+function that returns a report, and waits only with the methods of its `Env`, so that a page can draw meanwhile.
 
 A 2D scenario is a variant of `Scenario2dId` (`electrostatic_2d_scenarios/src/lib.rs`), built in `cases.rs`.
 

@@ -1,12 +1,15 @@
 //! Runs every test on the list and checks what it declares: one for each, with its slug as the name, after `gpu_` if it
 //! needs a GPU. So `cargo test --release -p test_catalog --test catalog lumped/` runs one namespace.
 //!
+//! Those that take long ([`Tier::Long`]) only run with `--ignored`.
+//!
 //! A new scenario is tested here by itself. Don't write a test that only runs one and checks that it
 //! passes: it would run twice. `scenarios_run_once` fails when a test file does.
 
 use ec_fdtd_scenarios::ScenarioId;
 use gpu_common::tests::get_test_context;
 use libtest_mimic::{Arguments, Failed, Trial};
+use sim_report::Tier;
 use test_catalog::TestId;
 
 /// Scenarios that another test runs, to compare their meshes: `mesh_convergence.rs`, and, for the
@@ -65,7 +68,8 @@ fn main() {
         .filter(|id| !RUN_ELSEWHERE.iter().any(|pattern| id.matches(pattern)))
         .map(|id| {
             let prefix = if id.needs_gpu() { "gpu_" } else { "" };
-            Trial::test(format!("{prefix}{}", id.slug()), move || run(id))
+            let is_slow = id.tier() == Tier::Long;
+            Trial::test(format!("{prefix}{}", id.slug()), move || run(id)).with_ignored_flag(is_slow)
         })
         .chain([Trial::test("scenarios_run_once", scenarios_run_once)])
         .collect();

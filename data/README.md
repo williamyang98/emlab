@@ -6,7 +6,7 @@ What the tests compare our solvers with. How close they are, and which cases are
 | Folder | The board | Compared with | Contents |
 | --- | --- | --- | --- |
 | `boards/` | Real layouts | Their own KiCad files, formulas or our 3D solver | `olimex_esp32_poe_m2`: ESP32 board with USB and Ethernet pairs. `via_2_layer_differential`: a pair with vias, from KiCad |
-| `simulated/` | Made up | Saved 3D curves, of our solver or someone else's | `trace_3d`: ours, for `engine/pcb_import/tests/trace_3d.rs`, which also says how to make them again. `impedora_vias`: twelve vias by Impedora |
+| `simulated/` | Made up | Saved 3D curves, of our solver or someone else's | `trace_3d`: ours, for `engine/board_scenarios/src/traces.rs`, which also says how to make them again. `impedora_vias`: twelve vias by Impedora |
 | `measured/` | Real layouts | Measurements by others | `antmicro_si_board`: S-parameters of an open stub |
 | `raw/` | | | Downloads. Ignored by git, and no test needs it. |
 

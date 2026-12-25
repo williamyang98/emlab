@@ -1,0 +1,159 @@
+//! Validation scenarios for vias and for traces on boards: our 2.5D solvers against 3D, both against the solver of
+//! someone else, and the 2.5D profile against a measurement.
+//!
+//! [`BoardScenarioId`] lists them, and `test_catalog` runs them with all others, for `cargo test`, `bench_scenarios`
+//! and the app. How close they are is in `web_app/docs/validation/vias.md` and `traces.md`.
+//!
+//! Nothing here draws or waits: [`BoardScenarioId::start`] returns something to poll.
+
+mod checks;
+mod files;
+pub mod impedora;
+mod measured;
+mod presets;
+mod running;
+pub mod traces;
+
+use std::sync::{Arc, LazyLock};
+
+use gpu_common::GpuContext;
+use sim_report::{ComparedWith, Tier};
+use via_25d::ViaPreset;
+
+use impedora::ImpedoraVia;
+pub use running::{RunningBoardScenario, Work};
+use traces::TraceCase;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BoardScenarioId {
+    /// A 2.5D via against that of Impedora.
+    Via25dImpedora(ImpedoraVia),
+    /// A 3D via against that of Impedora.
+    Via3dImpedora(ImpedoraVia),
+    /// The same with cells of half the size.
+    Via3dImpedoraFine(ImpedoraVia),
+    /// A built-in via in 2.5D and 3D.
+    Via25dAnd3d(ViaPreset),
+    /// A 2.5D profile against the saved curve of a 3D simulation.
+    Trace(TraceCase),
+    /// The same line along the grid and at 45 degrees, in 2.5D and 3D.
+    TraceDirections,
+    /// A line with an open stub, which Antmicro measured.
+    MeasuredStub,
+}
+
+static ALL: LazyLock<Vec<BoardScenarioId>> = LazyLock::new(|| {
+    use BoardScenarioId as Id;
+    let vias_3d = ImpedoraVia::ALL.into_iter().map(Id::Via3dImpedora);
+    let fine = ImpedoraVia::FINE.into_iter().map(Id::Via3dImpedoraFine);
+    let presets = ViaPreset::ALL.into_iter().map(Id::Via25dAnd3d);
+    let vias = ImpedoraVia::ALL.into_iter().map(Id::Via25dImpedora).chain(vias_3d).chain(fine).chain(presets);
+    let traces = TraceCase::ALL.into_iter().map(Id::Trace).chain([Id::TraceDirections, Id::MeasuredStub]);
+    vias.chain(traces).collect()
+});
+
+impl BoardScenarioId {
+    /// Every scenario, in the order to show them.
+    pub fn all() -> impl ExactSizeIterator<Item = Self> {
+        ALL.iter().copied()
+    }
+
+    /// `<namespace>/<case>`.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Via25dImpedora(via) => via.slug_25d(),
+            Self::Via3dImpedora(via) => via.slug_3d(),
+            Self::Via3dImpedoraFine(via) => via.slug_3d_fine(),
+            Self::Via25dAnd3d(preset) => presets::slug(preset),
+            Self::Trace(case) => case.slug(),
+            Self::TraceDirections => "trace_3d/line_directions",
+            Self::MeasuredStub => "trace_measured/antmicro_stub_short",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Via25dImpedora(via) => via.title_25d(),
+            Self::Via3dImpedora(via) => via.title_3d(),
+            Self::Via3dImpedoraFine(via) => via.title_3d_fine(),
+            Self::Via25dAnd3d(preset) => presets::title(preset),
+            Self::Trace(case) => case.title(),
+            Self::TraceDirections => "Straight line at 0° and 45°",
+            Self::MeasuredStub => "Line with an open stub, measured",
+        }
+    }
+
+    pub fn category(self) -> &'static str {
+        match self {
+            Self::Via25dImpedora(_) => "Vias in 2.5D and Impedora's",
+            Self::Via3dImpedora(_) | Self::Via3dImpedoraFine(_) => "Vias in 3D and Impedora's",
+            Self::Via25dAnd3d(_) => "Vias in 2.5D and 3D",
+            Self::Trace(_) | Self::TraceDirections => "Traces in 2.5D and 3D",
+            Self::MeasuredStub => "Measured traces",
+        }
+    }
+
+    pub fn tier(self) -> Tier {
+        match self {
+            Self::Via25dImpedora(_) | Self::Trace(_) | Self::MeasuredStub => Tier::Quick,
+            Self::TraceDirections => Tier::Standard,
+            // One through the board, one blind and one with a stub, as each takes 10 to 20 seconds
+            Self::Via3dImpedora(ImpedoraVia::Ms2Ms2 | ImpedoraVia::Ms2Bl5 | ImpedoraVia::Ms2Th2) => Tier::Standard,
+            Self::Via3dImpedora(_) | Self::Via3dImpedoraFine(_) | Self::Via25dAnd3d(_) => Tier::Long,
+        }
+    }
+
+    pub fn compared_with(self) -> ComparedWith {
+        match self {
+            Self::Via25dImpedora(_) | Self::Via3dImpedora(_) | Self::Via3dImpedoraFine(_) => ComparedWith::OtherProgram,
+            Self::Via25dAnd3d(_) | Self::Trace(_) | Self::TraceDirections => ComparedWith::OtherSolver,
+            Self::MeasuredStub => ComparedWith::Measurement,
+        }
+    }
+
+    /// Whether the 3D solver is what it tests, and not 2.5D.
+    pub fn is_3d(self) -> bool {
+        matches!(self, Self::Via3dImpedora(_) | Self::Via3dImpedoraFine(_))
+    }
+
+    pub fn needs_gpu(self) -> bool {
+        self.is_3d() || matches!(self, Self::Via25dAnd3d(_) | Self::TraceDirections)
+    }
+
+    /// Whether it reads a board from the repository.
+    pub fn needs_repository(self) -> bool {
+        match self {
+            Self::Trace(case) => case.needs_repository(),
+            Self::MeasuredStub => true,
+            _ => false,
+        }
+    }
+
+    /// Whether the files that it needs are there.
+    pub fn is_available(self) -> bool {
+        !self.needs_repository() || files::is_available()
+    }
+
+    /// Those with [`Self::needs_gpu`] need `ctx`. `on_progress` is called when it is worth polling again, on any
+    /// thread, but not while something runs on the GPU: poll those each frame.
+    pub fn start(self, ctx: Option<&GpuContext>, on_progress: Arc<dyn Fn() + Send + Sync>) -> RunningBoardScenario {
+        let ctx = ctx.filter(|_| self.needs_gpu()).cloned();
+        match self {
+            Self::Via25dImpedora(via) => {
+                RunningBoardScenario::new(ctx, on_progress, |env| impedora::compare_25d(env, via))
+            }
+            Self::Via3dImpedora(via) => {
+                RunningBoardScenario::new(ctx, on_progress, |env| impedora::compare_3d(env, via, impedora::CELL_M))
+            }
+            Self::Via3dImpedoraFine(via) => {
+                RunningBoardScenario::new(ctx, on_progress, |env| impedora::compare_3d(env, via, impedora::FINE_CELL_M))
+            }
+            Self::Via25dAnd3d(preset) => {
+                RunningBoardScenario::new(ctx, on_progress, |env| presets::compare(env, preset))
+            }
+            Self::Trace(case) => RunningBoardScenario::new(ctx, on_progress, |env| traces::compare_saved(env, case)),
+            Self::TraceDirections => RunningBoardScenario::new(ctx, on_progress, traces::compare_directions),
+            Self::MeasuredStub => RunningBoardScenario::new(ctx, on_progress, measured::compare_short_stub),
+        }
+    }
+}

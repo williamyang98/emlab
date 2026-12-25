@@ -6,6 +6,7 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
+use board_scenarios::RunningBoardScenario;
 use ec_fdtd_scenarios::{BuiltScenario, RunToStop};
 use electrostatic_2d_scenarios::RunningScenario;
 use gpu_common::{GpuContext, memory::MemorySample, profiler::now_ns};
@@ -29,7 +30,7 @@ pub struct TestResult {
     pub build_s: f64,
     /// From the first step to the last result. Without the comparison on one thread.
     pub run_s: f64,
-    /// Steps in time, of a 3D test.
+    /// Steps in time, of a test with a 3D simulation. All of them together if there are several.
     pub steps: Option<usize>,
     /// Along x, y and z, with one along z in 2D. `None` for one with several grids.
     pub cells: Option<[usize; 3]>,
@@ -99,6 +100,7 @@ impl MemoryWatch {
 enum Work {
     Fdtd3d(Box<FdtdWork>),
     Electrostatic2d(Box<RunningScenario>),
+    Board(RunningBoardScenario),
     Pool(Box<PoolWork>),
     Done,
 }
@@ -244,6 +246,13 @@ impl RunningTest {
                 let [nx, ny] = built.grid_dims();
                 (Work::Electrostatic2d(Box::new(built.solve.start(notify)?)), Some([nx, ny, 1]))
             }
+            // It builds what it needs as it goes
+            TestId::Board(id) => {
+                if id.needs_gpu() && ctx.is_none() {
+                    return Err("it needs a GPU".to_owned());
+                }
+                (Work::Board(id.start(ctx, on_progress.clone())), None)
+            }
             TestId::Pool(id) => {
                 let scenario = id.build()?;
                 let solving = job_pool::submit(SolveOnOneThread { id }).on_done(notify);
@@ -264,6 +273,7 @@ impl RunningTest {
     pub fn progress(&self) -> Option<f32> {
         match &self.work {
             Work::Fdtd3d(fdtd) => Some(fdtd.steps as f32 / fdtd.expected_steps.max(1) as f32),
+            Work::Board(board) => board.work().progress,
             _ => None,
         }
     }
@@ -273,7 +283,13 @@ impl RunningTest {
     pub fn poll(&mut self, max_steps: usize) -> Option<Result<TestResult, String>> {
         self.memory.sample_now_and_then();
         let finished = self.poll_work(max_steps).transpose()?;
-        let run_s = seconds(self.started_ns, now_ns());
+        let mut run_s = seconds(self.started_ns, now_ns());
+        if let Work::Board(board) = &self.work {
+            let work = board.work();
+            self.build_s += work.build_s;
+            run_s -= work.build_s;
+            self.cells = work.cells;
+        }
         self.work = Work::Done;
         Some(finished.map(|Finished { report, converged, steps }| TestResult {
             report,
@@ -292,6 +308,11 @@ impl RunningTest {
             Work::Fdtd3d(fdtd) => Ok(fdtd.poll(max_steps)),
             Work::Electrostatic2d(solving) => {
                 Ok(solving.poll().transpose()?.map(|solved| Finished::of_cpu(solved.report)))
+            }
+            Work::Board(board) => {
+                let Some(report) = board.poll(max_steps).transpose()? else { return Ok(None) };
+                let steps = Some(board.work().steps).filter(|&steps| steps > 0);
+                Ok(Some(Finished { report, converged: true, steps }))
             }
             Work::Pool(pool) => {
                 let notify = notifier(&self.on_progress);

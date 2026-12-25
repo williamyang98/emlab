@@ -11,6 +11,7 @@ pollster = { workspace = true }
 serde_json = { workspace = true }
 # workspace crates
 bench_common = { path = "../bench_common" }
+board_scenarios = { path = "../board_scenarios" }
 ec_fdtd_scenarios = { path = "../ec_fdtd_scenarios", default-features = false }
 electrostatic_2d_scenarios = { path = "../electrostatic_2d_scenarios" }
 gpu_common = { path = "../gpu_common" }
@@ -19,3 +20,4 @@ mem_track = { path = "../mem_track" }
 scope = { path = "../scope" }
 sim_report = { path = "../sim_report" }
 test_catalog = { path = "../test_catalog" }
+via_design = { path = "../via_design" }

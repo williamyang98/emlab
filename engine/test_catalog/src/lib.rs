@@ -1,6 +1,7 @@
 //! Every validation test in one list, and what runs them.
 //!
-//! The tests are declared where their solver is: [`ec_fdtd_scenarios`], [`electrostatic_2d_scenarios`] and [`pool`].
+//! The tests are declared where their solver is: [`ec_fdtd_scenarios`] and [`electrostatic_2d_scenarios`], and in
+//! [`board_scenarios`] for vias and traces on boards, which several solvers can do. Those in [`pool`] are here.
 //! [`TestId`] puts them together, with what a list of them shows. `cargo test`, `bench_scenarios` and an app take them
 //! from here, so all of them run the same ones.
 //!
@@ -13,6 +14,7 @@ pub mod pool;
 mod runner;
 mod running;
 
+use board_scenarios::BoardScenarioId;
 use ec_fdtd_scenarios::ScenarioId;
 use electrostatic_2d_scenarios::Scenario2dId;
 use sim_report::{ComparedWith, Tier};
@@ -26,18 +28,21 @@ pub use running::{PeakMemory, RunningTest, TestResult};
 pub enum Solver {
     Fdtd3d,
     Electrostatic2d,
+    /// Vias and traces, from many 2D cuts that are joined to a circuit.
+    Joined25d,
     /// What the app hands to the job pool: traces on boards and 2.5D vias.
     Pool,
 }
 
 impl Solver {
-    pub const ALL: [Self; 3] = [Self::Fdtd3d, Self::Electrostatic2d, Self::Pool];
+    pub const ALL: [Self; 4] = [Self::Fdtd3d, Self::Electrostatic2d, Self::Joined25d, Self::Pool];
 
-    /// The name of its crate, which saved bench results have.
+    /// Its name in saved bench results: that of a crate.
     pub fn name(self) -> &'static str {
         match self {
             Self::Fdtd3d => "ec_fdtd_3d",
             Self::Electrostatic2d => "electrostatic_2d",
+            Self::Joined25d => "via_25d",
             Self::Pool => "job_pool",
         }
     }
@@ -46,6 +51,7 @@ impl Solver {
         match self {
             Self::Fdtd3d => "3D FDTD",
             Self::Electrostatic2d => "2D electrostatic",
+            Self::Joined25d => "2.5D",
             Self::Pool => "Job pool",
         }
     }
@@ -56,6 +62,7 @@ impl Solver {
 pub enum TestId {
     Fdtd3d(ScenarioId),
     Electrostatic2d(Scenario2dId),
+    Board(BoardScenarioId),
     Pool(PoolScenarioId),
 }
 
@@ -64,7 +71,8 @@ impl TestId {
     pub fn all() -> impl Iterator<Item = Self> {
         let fdtd = ScenarioId::ALL.into_iter().map(Self::Fdtd3d);
         let electrostatic = Scenario2dId::ALL.iter().copied().map(Self::Electrostatic2d);
-        fdtd.chain(electrostatic).chain(PoolScenarioId::ALL.map(Self::Pool))
+        let boards = BoardScenarioId::all().map(Self::Board);
+        fdtd.chain(electrostatic).chain(boards).chain(PoolScenarioId::ALL.map(Self::Pool))
     }
 
     /// Every [`Self::namespace`], in the order of the list.
@@ -79,6 +87,7 @@ impl TestId {
         match self {
             Self::Fdtd3d(id) => id.slug(),
             Self::Electrostatic2d(id) => id.slug(),
+            Self::Board(id) => id.slug(),
             Self::Pool(id) => id.slug(),
         }
     }
@@ -100,6 +109,7 @@ impl TestId {
         match self {
             Self::Fdtd3d(id) => id.label(),
             Self::Electrostatic2d(id) => id.title(),
+            Self::Board(id) => id.title(),
             Self::Pool(id) => id.title(),
         }
     }
@@ -108,6 +118,7 @@ impl TestId {
         match self {
             Self::Fdtd3d(id) => id.category(),
             Self::Electrostatic2d(id) => id.category().label(),
+            Self::Board(id) => id.category(),
             Self::Pool(id) => id.category(),
         }
     }
@@ -116,6 +127,8 @@ impl TestId {
         match self {
             Self::Fdtd3d(_) => Solver::Fdtd3d,
             Self::Electrostatic2d(_) => Solver::Electrostatic2d,
+            Self::Board(id) if id.is_3d() => Solver::Fdtd3d,
+            Self::Board(_) => Solver::Joined25d,
             Self::Pool(_) => Solver::Pool,
         }
     }
@@ -124,6 +137,7 @@ impl TestId {
         match self {
             Self::Fdtd3d(id) => id.tier(),
             Self::Electrostatic2d(id) => id.tier(),
+            Self::Board(id) => id.tier(),
             Self::Pool(id) => id.tier(),
         }
     }
@@ -132,23 +146,33 @@ impl TestId {
         match self {
             Self::Fdtd3d(id) => id.compared_with(),
             Self::Electrostatic2d(id) => id.compared_with(),
+            Self::Board(id) => id.compared_with(),
             Self::Pool(_) => ComparedWith::OneThread,
         }
     }
 
     pub fn needs_gpu(self) -> bool {
-        matches!(self, Self::Fdtd3d(_))
+        match self {
+            Self::Fdtd3d(_) => true,
+            Self::Board(id) => id.needs_gpu(),
+            Self::Electrostatic2d(_) | Self::Pool(_) => false,
+        }
     }
 
     /// Whether it reads files that are only in the repository, so not in the browser or a downloaded app.
     pub fn needs_repository(self) -> bool {
-        matches!(self, Self::Pool(id) if id.needs_repository())
+        match self {
+            Self::Fdtd3d(_) | Self::Electrostatic2d(_) => false,
+            Self::Board(id) => id.needs_repository(),
+            Self::Pool(id) => id.needs_repository(),
+        }
     }
 
     /// Whether it can run here: it has the files that it needs. It may still need a GPU.
     pub fn is_available(self) -> bool {
         match self {
             Self::Fdtd3d(_) | Self::Electrostatic2d(_) => true,
+            Self::Board(id) => id.is_available(),
             Self::Pool(id) => id.is_available(),
         }
     }
@@ -194,8 +218,9 @@ mod tests {
     }
 
     #[test]
-    fn only_the_finest_vias_are_long() {
-        let long: Vec<_> = TestId::all().filter(|id| id.tier() == Tier::Long).map(TestId::slug).collect();
-        assert_eq!(long, ["coax_via/cells_50um", "coax_via/cells_25um"]);
+    fn only_vias_in_3d_are_long() {
+        let long: Vec<_> = TestId::all().filter(|id| id.tier() == Tier::Long).collect();
+        assert!(long.iter().all(|id| id.needs_gpu() && id.namespace().contains("via")), "{long:?}");
+        assert_eq!(long.iter().filter(|id| id.namespace() == "coax_via").count(), 2);
     }
 }

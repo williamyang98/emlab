@@ -91,7 +91,7 @@ npm --prefix web_app run build:pydocs && npm --prefix web_app run build:vitepres
 
 ### The list of validation tests
 
-`engine/test_catalog` has one list of all validation tests: the 3D scenarios, the 2D ones, and the traces and vias that run on the job pool. `cargo test`, `bench_scenarios` and the [Tests page](#the-tests-page) take the tests from it, so none is defined twice. It doesn't depend on any UI:
+`engine/test_catalog` has one list of all validation tests: the 3D scenarios, the 2D ones, the vias and traces on boards (`engine/board_scenarios`), and what checks the job pool. `cargo test`, `bench_scenarios` and the [Tests page](#the-tests-page) take the tests from it, so none is defined twice. It doesn't depend on any UI:
 
 - `TestId` says what a test is: its slug, title, solver and category, how long it takes (`Tier`), what it is compared with (`ComparedWith`), and whether it needs a GPU or files from the repository.
 - `TestId::run` runs one and waits for it. `TestId::start` returns a `RunningTest` to `poll` each frame, which never waits, as nothing can wait in the browser. Dropping it stops the test.
@@ -106,16 +106,18 @@ cargo test --release -p test_catalog --test catalog lumped/
 cargo test --release -p test_catalog --test catalog -- --skip gpu_
 ```
 
+Most vias in 3D take 20 seconds or more. Those only run with `--ignored`, and the page has a checkbox for them.
+
 The meshes of the terminated line and the two finest coaxial vias are on the list, but this test leaves them out: `ec_fdtd_scenarios/tests/mesh_convergence.rs` and `coax_via.rs` run them, to compare them with each other.
 
 ### The Tests page
 
 The `Tests` page of the workbench (`engine/page_tests`) runs the same list, on the desktop and in the browser. Use it to see whether everything works on a computer, or to look at a test that fails:
 
-- **`Summary`** has every test in a table: its result, how many checks passed, what it is compared with, how long it took, how busy the GPU was or how many workers there were, and its memory. `Run all` leaves out the two finest coaxial vias, unless `Long tests` is on. Search or filter first to run only some. The copy button copies the table as Markdown, with the name of the GPU.
-- **`3D FDTD` and `2D`** show one test with its plots, and their workbenches show its fields and mesh. `Show fields` in the summary opens a test there. A result counts in the summary and on these pages.
+- **`Summary`** has every test in a table: its result, how many checks passed, what it is compared with, how long it took, how busy the GPU was or how many workers there were, and its memory. `Run all` leaves out those that take over 20 seconds, such as most vias in 3D, unless `Long tests` is on. Search or filter first to run only some. The copy button copies the table as Markdown, with the name of the GPU.
+- **`3D FDTD` and `2D`** show one test with its plots, and their workbenches show its fields and mesh. `Show fields` in the summary opens a test there. A result counts in the summary and on these pages. Vias and traces on boards have no page of their own: the details in the summary show their curves.
 
-The tests go on while another page shows. Two of those on the job pool read a board from the repository, so they can't run in the browser. The time of a test depends little on that of a frame, as a frame has as many steps as the GPU can do meanwhile. Use [`bench_scenarios`](./benchmark) to compare times.
+The tests go on while another page shows. Those with a real board read it from the repository, so they can't run in the browser. The time of a test depends little on that of a frame, as a frame has as many steps as the GPU can do meanwhile. Use [`bench_scenarios`](./benchmark) to compare times.
 
 What the table shows, its filters and the copied text are in `page_tests/src/rows.rs`, which draws nothing.
 

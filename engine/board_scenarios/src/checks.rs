@@ -1,0 +1,40 @@
+//! The checks that the scenarios share, with their numbers as text.
+
+use std::ops::RangeInclusive;
+
+use sim_report::MetricCheck;
+
+/// Such as `+4.2 %`.
+pub(crate) fn percent(ratio: f64) -> String {
+    format!("{:+.1} %", 100.0 * (ratio - 1.0))
+}
+
+/// Whether `ours` divided by `theirs` is in a range. `unit` is of the numbers times `scale`.
+pub(crate) fn ratio(
+    name: &str,
+    [ours, theirs]: [f64; 2],
+    (scale, unit): (f64, &str),
+    limits: RangeInclusive<f64>,
+) -> MetricCheck {
+    let ratio = ours / theirs;
+    let [low, high] = [limits.start(), limits.end()].map(|limit| format!("{:+.0} %", 100.0 * (limit - 1.0)));
+    MetricCheck::evaluated(
+        name,
+        format!("{:.3} {unit}", ours * scale),
+        format!("{:.3} {unit}, {low} to {high}", theirs * scale),
+        percent(ratio),
+        limits.contains(&ratio),
+    )
+}
+
+/// Whether `value` is below `limit`, with `digits` after the point.
+pub(crate) fn below(name: &str, value: f64, limit: f64, unit: &str, digits: usize) -> MetricCheck {
+    let text = |number: f64| format!("{number:.digits$} {unit}").trim_end().to_owned();
+    MetricCheck::evaluated(
+        name,
+        text(value),
+        format!("below {}", text(limit)),
+        format!("{:.0} % of the limit", 100.0 * value / limit),
+        value < limit,
+    )
+}

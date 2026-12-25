@@ -35,10 +35,11 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/pcb_import` | Reads KiCad boards, and Gerber and drill files, shows the board, and finds the impedance along a trace |
 | `engine/pcb_stackup` | The layers of a board, with presets and, with `ui`, a table editor and diagram |
 | `engine/ec_fdtd_scenarios` | The 3D EC-FDTD validation scenarios |
+| `engine/board_scenarios` | The validation scenarios for vias and traces on boards, against 3D, someone else's solver and a measurement |
 | `engine/test_catalog` | The list of all validation tests, and what runs them for `cargo test` or in the app, without a UI |
 | `engine/bench_common` | Shared benchmark run history, tagging, baseline diffing, call trees, parallelism and churn helpers |
 | `engine/bench_render` | Headless GPU/CPU frame-time benchmark runner for `visualiser_ui` render layers |
-| `engine/bench_scenarios` | Scenario benchmark runner and history tracking (3D EC-FDTD, 2D electrostatic, and the job pool) |
+| `engine/bench_scenarios` | Scenario benchmark runner and history tracking (3D EC-FDTD, 2D electrostatic, vias and traces on boards, and the job pool) |
 | `engine/sim_report` | Report data (metrics, plots, radiation patterns) shared by scenarios and UI |
 | `engine/visualiser_ui` | What the 3D pages share: layout, 3D scene, geometry inspector, mesher settings and shaders (`VisualiserUi`) |
 | `engine/electrostatic_2d_ui` | What the 2D pages share: layout, viewport, inspector, mesher settings and form widgets (`Workbench2dUi`) |

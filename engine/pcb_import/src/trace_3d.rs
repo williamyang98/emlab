@@ -462,6 +462,11 @@ impl Trace3dSimulation {
         self.run.total_steps()
     }
 
+    /// The simulation, and what drives and measures it, to step it without waiting.
+    pub fn into_parts(self) -> (Simulation, impl PulsedRun<Results = Trace3dResults>) {
+        (self.sim, self.run)
+    }
+
     pub async fn run(mut self) -> Result<Trace3dResults, PcbImportError> {
         run_to_completion(&self.run, &mut self.sim).await.map_err(PcbImportError::Fdtd3d)?;
         Ok(self.run.results(self.run.total_steps()))

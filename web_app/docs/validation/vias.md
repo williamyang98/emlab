@@ -58,11 +58,10 @@ Each preset, with cells of 0.1 mm in 3D. The difference is the RMS between the t
 
 The bold ones are where 2.5D shouldn't be trusted. [2.5D via solver](../design/via_25d_solver#how-far-to-trust-it) says why, and which of them the app warns about.
 
-::: warning No test holds these numbers
-The comparison only prints this table, so it never fails. Run it after changing either solver:
+The limits are only a bit above these numbers. As neither solver is known to be right, they show when one of the two changes, not when it gets worse. $S_{21}$ has no limit. Run them after changing either solver:
 
 ```bash
-cargo test --release -p via_3d --test via_25d_benchmark -- --ignored --nocapture   # 5 minutes, needs a GPU
+cargo run --release -p bench_scenarios -- -n via_25d_3d --brief   # minutes, needs a GPU
 ```
 :::
 
@@ -86,7 +85,6 @@ The formula for a ring of thin return vias is within 0.5 % of the 2D solver. Wit
 - **A via of someone else with two return vias or fewer.** All of Impedora's that we can use have four, or two for the pair. So nobody can tell yet if 2.5D or 3D is right for the bold rows of the second table.
 
 - **A measurement**, best of all of the same via with and without its stub.
-- **Limits for the table at the top.** Until then, a change that makes 2.5D worse goes unnoticed.
 - **A real layout of its own.** The USB and Ethernet pairs of a [real board](./traces) go through one via each, but it is only a small part of their curves. The KiCad board with a pair of vias only checks that its impedance is sensible.
 - **The capacitance of the pads and the barrel.** The tests only check that it is between 50 and 2000 fF.
 
@@ -94,9 +92,9 @@ The formula for a ring of thin return vias is within 0.5 % of the 2D solver. Wit
 
 | Where | What | In CI? |
 | --- | --- | --- |
-| `engine/via_3d/tests/impedora.rs` | 2.5D and 3D against Impedora. The ignored test prints the tables. | 2.5D only |
+| `engine/board_scenarios/src/impedora.rs` | 2.5D and 3D against Impedora | 2.5D only |
 | `data/simulated/impedora_vias/cases.json` | Impedora's vias, with their curves beside it | Yes |
-| `engine/via_3d/tests/via_25d_benchmark.rs` | 2.5D and 3D, for all presets | No, needs a GPU |
+| `engine/board_scenarios/src/presets.rs` | 2.5D and 3D, for all presets | No, needs a GPU |
 | `engine/via_3d/tests/via_pipeline.rs` | 3D and 2D, also for a pair | Meshes only |
 | `engine/ec_fdtd_scenarios/src/cases/coax_via.rs` | 3D and 2D, with four cell sizes | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/tests/coax_via.rs` | How they get closer with finer cells | No, needs a GPU |

@@ -16,7 +16,7 @@ The largest difference between the two TDR curves, anywhere along the trace. All
 | Ethernet pair, with bends and one via | Olimex ESP32-PoE | 5.7 % | 6.9 % |
 | Line with an open stub of 8.35 mm | Antmicro | | 8.2 % |
 
-The 3D curves are saved in `data/simulated`, so these tests need no GPU. How the two are compared, and what can go wrong in 3D, is at the top of `engine/pcb_import/tests/trace_3d.rs`.
+The 3D curves are saved in `data/simulated`, so these tests need no GPU. How the two are compared, and what can go wrong in 3D, is at the top of `engine/board_scenarios/src/traces.rs`.
 
 ## Against a measurement
 
@@ -40,8 +40,9 @@ The 50 Ω line with an open stub, on a test board by Antmicro:
 
 | Where | What | In CI? |
 | --- | --- | --- |
-| `engine/pcb_import/tests/trace_3d.rs` | Against the saved 3D curves | Yes. Simulating them again needs a GPU |
-| `engine/pcb_import/tests/measured.rs` | Against the measurement | Yes |
+| `engine/board_scenarios/src/traces.rs` | Against the saved 3D curves, and a line at 0° and 45° in 3D | Yes, but not the line in two directions, which needs a GPU |
+| `engine/board_scenarios/tests/saved_curves.rs` | Simulates the saved curves again | No, needs a GPU |
+| `engine/board_scenarios/src/measured.rs` | Against the measurement | Yes |
 
 | Files | Case |
 | --- | --- |

@@ -328,8 +328,10 @@ mod tests {
 
     #[test]
     fn a_run_leaves_out_the_long_ones_unless_asked() {
-        let rows = all();
-        assert_eq!(to_run(&rows, true).len(), to_run(&rows, false).len() + 2);
+        let (rows, coax) = (all(), id("coax_via/cells_25um"));
+        let [quick, every] = [false, true].map(|has_long| to_run(&rows, has_long));
+        assert!(!quick.contains(&coax) && every.contains(&coax));
+        assert!(every.iter().all(|id| quick.contains(id) == (id.tier() != Tier::Long)));
     }
 
     #[test]

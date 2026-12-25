@@ -463,6 +463,7 @@ name = "bench_scenarios"
 version = "0.1.0"
 dependencies = [
  "bench_common",
+ "board_scenarios",
  "clap",
  "ec_fdtd_scenarios",
  "electrostatic_2d_scenarios",
@@ -475,6 +476,7 @@ dependencies = [
  "serde_json",
  "sim_report",
  "test_catalog",
+ "via_design",
 ]
 
 [[package]]
@@ -533,6 +535,23 @@ dependencies = [
  "futures-io",
  "futures-lite",
  "piper",
+]
+
+[[package]]
+name = "board_scenarios"
+version = "0.1.0"
+dependencies = [
+ "ec_fdtd_3d",
+ "gpu_common",
+ "pcb_import",
+ "pcb_stackup",
+ "pollster 1.0.3",
+ "rf_math",
+ "serde",
+ "serde_json",
+ "sim_report",
+ "via_25d",
+ "via_3d",
 ]
 
 [[package]]
@@ -3522,7 +3541,6 @@ dependencies = [
  "job_pool",
  "kicad-pcb",
  "pcb_stackup",
- "pollster 1.0.3",
  "rf_math",
  "rfd",
  "serde",
@@ -4761,6 +4779,7 @@ dependencies = [
 name = "test_catalog"
 version = "0.1.0"
 dependencies = [
+ "board_scenarios",
  "ec_fdtd_scenarios",
  "electrostatic_2d_scenarios",
  "gpu_common",
@@ -5182,7 +5201,6 @@ dependencies = [
  "rf_math",
  "search_ui",
  "serde",
- "serde_json",
  "via_25d",
  "via_design",
  "visualiser_ui",
