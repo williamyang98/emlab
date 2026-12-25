@@ -548,6 +548,10 @@ impl Grid {
         }
     }
 
+    /// `courant_number` times the largest stable timestep of these cells, `1 / (c √(1/dx² + 1/dy² + 1/dz²))` with the
+    /// smallest cell along each axis. That is exact when the cells are even, and a little low when they aren't.
+    /// Materials, resistors and capacitors only allow more. Coils allow less, which
+    /// [`DiscreteScene`](crate::DiscreteScene) adds in its own `calculate_minimum_timestep_with_courant`.
     pub fn try_calculate_cfl_timestep(
         dx: &Array1<f32>,
         dy: &Array1<f32>,
@@ -579,7 +583,7 @@ impl Grid {
             ));
         }
         const SPEED_OF_LIGHT: f64 = 299_792_458.0;
-        let k_max = 1.0 / dx_min + 1.0 / dy_min + 1.0 / dz_min;
+        let k_max = (dx_min.powi(-2) + dy_min.powi(-2) + dz_min.powi(-2)).sqrt();
         Ok(courant_number / (SPEED_OF_LIGHT * k_max))
     }
 

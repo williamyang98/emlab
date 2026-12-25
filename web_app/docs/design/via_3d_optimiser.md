@@ -220,7 +220,7 @@ Update this page in the same commit.
 | `gpu_optimiser_…` in `engine/via_3d/tests/via_pipeline.rs` | One quick run of the whole loop on FDTD |
 | `engine/via_3d/tests/via_optimiser.rs` | Every kind of via above on FDTD: slow, so only run when asked for |
 
-The slow tests check what matters to a user: the design returned is buildable, is better than the original by a set factor, and has both traces on target. Together they take about 45 minutes, and each prints its runs; add a name such as `inner_to_inner` for just one. Run them after changing the optimiser, the via's geometry or how the TDR is read:
+The slow tests check what matters to a user: the design returned is buildable, is better than the original by a set factor, and has both traces on target. Together they took about 45 minutes before 3D got a longer time step, which made vias about 1.7 times faster, and each prints its runs; add a name such as `inner_to_inner` for just one. Run them after changing the optimiser, the via's geometry or how the TDR is read:
 
 ```bash
 cargo test --release -p via_3d --test via_optimiser -- --ignored --nocapture --test-threads=1

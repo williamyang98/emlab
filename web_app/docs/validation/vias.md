@@ -46,15 +46,15 @@ Each preset, with cells of 0.1 mm in 3D. The difference is the RMS between the t
 | Preset | TDR difference | $S_{21}$ in 2.5D | $S_{21}$ in 3D |
 | --- | ---: | ---: | ---: |
 | 6-layer, backdrilled | 0.56 Ω | −0.48 dB | −0.26 dB |
-| 6-layer, stripline to stripline | 1.83 Ω | −1.28 dB | −1.77 dB |
+| 6-layer, stripline to stripline | 1.82 Ω | −1.28 dB | −1.77 dB |
 | 4-layer, top to inner, differential | 2.36 Ω | −0.18 dB | −0.24 dB |
-| 6-layer, through via with stub | 2.51 Ω | −24.45 dB | −28.08 dB |
+| 6-layer, through via with stub | 2.52 Ω | −24.45 dB | −28.08 dB |
 | 4-layer, through-hole, differential | 2.67 Ω | −0.07 dB | −0.22 dB |
 | 4-layer, return ring without pour (6 return vias) | 3.00 Ω | −0.30 dB | −0.10 dB |
 | 2-layer, through-hole, differential | 3.16 Ω | −0.03 dB | **−3.46 dB** |
-| 4-layer, through-hole (2 return vias and a fence) | 4.04 Ω | **−1.87 dB** | −0.12 dB |
-| 4-layer, top to inner (2 return vias and a fence) | 4.24 Ω | **−1.91 dB** | −0.13 dB |
-| 2-layer, through-hole (no planes) | **8.94 Ω** | −4.61 dB | −7.42 dB |
+| 4-layer, through-hole (2 return vias and a fence) | 4.05 Ω | **−1.87 dB** | −0.12 dB |
+| 4-layer, top to inner (2 return vias and a fence) | 4.25 Ω | **−1.91 dB** | −0.13 dB |
+| 2-layer, through-hole (no planes) | **8.93 Ω** | −4.61 dB | −7.42 dB |
 
 The bold ones are where 2.5D shouldn't be trusted. [2.5D via solver](../design/via_25d_solver#how-far-to-trust-it) says why, and which of them the app warns about.
 

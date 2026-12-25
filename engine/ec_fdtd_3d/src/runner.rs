@@ -8,14 +8,14 @@ use gpu_common::{
 use ndarray::{Array1, Array3};
 
 use crate::{
-    cpml::PmlConfig,
+    cpml::{EPSILON_0, PmlConfig},
     error::{FdtdError, FdtdResult},
     features::{
         FarFieldId, LinePortId, LinePortSpec, LumpedPortSpec, PortId, ProbeId, ScaledProbeSpec,
         SourceId, next_id,
     },
     grid::{AIR_EPSILON_R, DEFAULT_COURANT_NUMBER, Grid, RlcBuffers, VACUUM_MU_R},
-    lumped::{CompiledLumpedData, LumpedElement, LumpedInductorGpuState, PecSheet, voltage_edge_shape},
+    lumped::{CompiledLumpedData, LumpedElement, LumpedInductorGpuState, LumpedKind, PecSheet, voltage_edge_shape},
     shaders::{
         kernel_apply_current_source::{
             I_SOURCE_BYTE_OFFSET, KernelApplyCurrentSource, Params as ParamsCurrentSource,
@@ -328,22 +328,60 @@ impl DiscreteScene {
             )));
         }
         self.courant_number = courant_number;
-        self.dt = Grid::try_calculate_cfl_timestep(
-            &self.grid_spacing.x,
-            &self.grid_spacing.y,
-            &self.grid_spacing.z,
-            courant_number,
-        )?;
+        self.dt = self.calculate_minimum_timestep();
         Ok(self.dt)
     }
 
+    /// `courant_number` times the largest stable timestep of the cells and the lumped coils.
     pub fn calculate_minimum_timestep_with_courant(&self, courant_number: f64) -> f64 {
-        Grid::calculate_cfl_timestep(
+        let cells = Grid::calculate_cfl_timestep(
             &self.grid_spacing.x,
             &self.grid_spacing.y,
             &self.grid_spacing.z,
-            courant_number,
-        )
+            1.0,
+        );
+        courant_number / (cells.powi(-2) + self.stiffest_coil()).sqrt()
+    }
+
+    /// The largest `1 / (4 L C)` of the edges with a coil (1/s²), and 0 without any. A coil and the capacitance of its
+    /// edge ring by themselves, and `dt² / (4 L C) < 1` would keep that stable. Together with the waves in the cells,
+    /// the sum of both has to stay below 1.
+    fn stiffest_coil(&self) -> f64 {
+        if !self.lumped_elements.iter().any(|element| element.kind.has_inductance()) {
+            return 0.0;
+        }
+        // Solid copper is lots of elements, and doesn't matter here
+        let is_copper = |element: &&LumpedElement| element.kind == LumpedKind::Pec;
+        let elements: Vec<_> = self.lumped_elements.iter().filter(|e| !is_copper(e)).cloned().collect();
+        // With a timestep of 1, `dt_over_l` is 1 / L
+        let Ok(compiled) = CompiledLumpedData::compile(self.size, 1.0, &[], &elements) else {
+            return 0.0; // An element that isn't valid, which the bake refuses
+        };
+        let mut stiffest = 0.0f64;
+        for axis in Axis3D::ALL {
+            let added = compiled.edge_overrides.get_axis(axis);
+            for coil in compiled.inductors.get_axis(axis) {
+                let found = added.binary_search_by_key(&coil.edge_idx, |edge| edge.edge_idx);
+                let capacitor = found.map_or(0.0, |i| f64::from(added[i].added_capacitance));
+                let capacitance = self.edge_capacitance_in_vacuum(axis, coil.edge_idx as usize) + capacitor;
+                stiffest = stiffest.max(f64::from(coil.dt_over_l) / (4.0 * capacitance));
+            }
+        }
+        stiffest
+    }
+
+    /// The least that an edge along `axis` can have, as materials only add to it (F).
+    fn edge_capacitance_in_vacuum(&self, axis: Axis3D, edge_idx: usize) -> f64 {
+        let shape = voltage_edge_shape(self.size, axis);
+        let at = Vector3::new(edge_idx % shape.x, edge_idx / shape.x % shape.y, edge_idx / (shape.x * shape.y));
+        let cell = |a: Axis3D, i: usize| self.grid_spacing.get_axis(a).get(i).map_or(0.0, |&d| f64::from(d));
+        // Half of the cell on either side. There is none outside of the grid.
+        let width = |a: Axis3D| {
+            let i = *at.get_axis(a);
+            0.5 * (cell(a, i) + i.checked_sub(1).map_or(0.0, |before| cell(a, before)))
+        };
+        let (u, v) = axis.curl_axes();
+        f64::from(EPSILON_0) * width(u) * width(v) / cell(axis, *at.get_axis(axis))
     }
 
     pub fn calculate_minimum_timestep(&self) -> f64 {
@@ -357,10 +395,15 @@ impl DiscreteScene {
         Ok(idx)
     }
 
+    /// Adds a lumped element. A coil can need a shorter timestep than the cells, and lowers `dt` if so.
     pub fn add_lumped_element(&mut self, element: LumpedElement) -> FdtdResult<usize> {
         element.validate(self.size)?;
         let idx = self.lumped_elements.len();
+        let is_coil = element.kind.has_inductance();
         self.lumped_elements.push(element);
+        if is_coil {
+            self.dt = self.dt.min(self.calculate_minimum_timestep());
+        }
         Ok(idx)
     }
 

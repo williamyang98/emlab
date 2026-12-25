@@ -106,7 +106,7 @@ cargo test --release -p test_catalog --test catalog lumped/
 cargo test --release -p test_catalog --test catalog -- --skip gpu_
 ```
 
-Most vias in 3D take 20 seconds or more. Those only run with `--ignored`, and the page has a checkbox for them.
+Most vias in 3D take 7 to 60 seconds. Those only run with `--ignored`, and the page has a checkbox for them.
 
 The meshes of the terminated line and the two finest coaxial vias are on the list, but this test leaves them out: `ec_fdtd_scenarios/tests/mesh_convergence.rs` and `coax_via.rs` run them, to compare them with each other.
 

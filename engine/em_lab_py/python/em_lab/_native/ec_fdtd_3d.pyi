@@ -110,7 +110,7 @@ class DiscreteScene:
     @property
     def num_lumped_elements(self) -> int: ...
     def calculate_minimum_timestep(self, courant_number: float | None = None) -> float:
-        """The timestep in seconds that a Courant number gives on this grid."""
+        """The timestep in seconds that a Courant number gives on this grid with its lumped inductors."""
     @property
     def epsilon_r(self) -> NDArray[np.float32]:
         """Relative permittivity per cell, shape `(nz, ny, nx)`. The array is live: writing into it

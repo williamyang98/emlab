@@ -354,7 +354,7 @@ That is fast enough to try many designs. `Via25dOptimiser` changes the return ri
 
 ## How far to trust it
 
-Over most vias, its TDR curve is within 0.6 to 4.2 Ω of a 3D FDTD simulation (RMS), and takes 0.04 to 0.3 s instead of 12 to 70 s. [Vias](../validation/vias) has the numbers for each preset.
+Over most vias, its TDR curve is within 0.6 to 4.2 Ω of a 3D FDTD simulation (RMS), and takes 0.04 to 0.3 s instead of 7 to 46 s. [Vias](../validation/vias) has the numbers for each preset.
 
 The app shows a caveat for the first three of these:
 

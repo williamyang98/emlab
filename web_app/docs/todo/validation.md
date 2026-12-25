@@ -50,12 +50,8 @@ These take milliseconds and run in CI. Where: `electrostatic_2d_scenarios/src/ca
 
 ## Speed
 
-- **The time step in 3D is smaller than it has to be**, up to 1.7 times when the smallest cell is as long in all three
-  directions. It is `1 / (c (1/dx + 1/dy + 1/dz))`, but the limit is `1 / (c √(1/dx² + 1/dy² + 1/dz²))`. Where:
-  `try_calculate_cfl_timestep` in `ec_fdtd_3d/src/grid.rs`. Done when all 3D tests pass with the limit, with absorbers,
-  thin copper and lumped parts, or when it is known why they can't.
-- **The backdrilled via takes three times as long as the same via with its stub** (70 s and 24 s). One slice of its mesh
-  is 7.5 µm thick, and the thinnest cell of the other is 25 µm, so it needs 2.4 times as many steps. To see it:
+- **The backdrilled via takes three times as long as the same via with its stub** (46 s and 14 s). One slice of its mesh
+  is 7.5 µm thick, and the thinnest cell of the other is 25 µm, so it needs 2.7 times as many steps. To see it:
   `bench_scenarios -s via_25d_3d/six_layer_backdrilled --reps 1 --warmup 0`. Done when it takes about as long as the
   other, with the same result.
 - **CI runs nothing in 3D**, as its machines have no GPU. Done when the quick ones run there on a software GPU, or when

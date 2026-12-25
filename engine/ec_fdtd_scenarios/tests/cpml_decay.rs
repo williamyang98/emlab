@@ -14,7 +14,7 @@ async fn gpu_transmission_line_scenarios_decay_cleanly_without_cpml_rebound() {
         (ScenarioId::SingleEndedMicrostrip, 0.35e-9, -50.0f64, -40.0f64),
         (ScenarioId::DifferentialPair, 0.35e-9, -50.0, -40.0),
         (ScenarioId::Microstrip50OhmFr4, 0.52e-9, -55.0, -45.0),
-        (ScenarioId::DiffPair100OhmFr4, 0.39e-9, -55.0, -45.0),
+        (ScenarioId::DiffPair100OhmFr4, 0.56e-9, -55.0, -45.0),
     ];
 
     for (id, time_s, min_final_db, min_late_max_db) in cases {

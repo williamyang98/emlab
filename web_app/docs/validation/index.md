@@ -13,8 +13,8 @@ Each cell has the largest difference. "Missing" is where a new case would help.
 | [Via](./vias) | Only for its return vias | 2.5D and 3D: 0.6 to 8.9 Ω | Impedance in 2.5D: 22 %, in 3D: 17 % | Only as part of those two pairs | Missing |
 | [Branch](./traces) | Missing | Only on a real layout | Missing | Open stub, against 3D: 8.2 % | The same stub: about 10 % in frequency |
 | [Gap in a plane](./traces) | Missing | 2.5D and 3D: 8.5 % | Missing | Only as part of the USB pair | Missing |
-| [Antenna](./antennas) | 3D: 4 % in frequency | Missing | Missing | Missing | Missing |
-| Losses | In a material, 3D: 0.004 %. In copper: missing | Missing | Missing | Missing | Missing |
+| [Antenna](./antennas) | 3D: 5 % in frequency | Missing | Missing | Missing | Missing |
+| Losses | In a material, 3D: 0.01 %. In copper: missing | Missing | Missing | Missing | Missing |
 
 The columns are in order of how much they prove:
 
@@ -24,7 +24,7 @@ The columns are in order of how much they prove:
 - **A real layout** has what nobody thinks of making up: teardrops, slanted traces, pads that touch. The expected result is still our own.
 - **A measurement** is the only one that includes everything we left out. It is also the hardest to learn from, as a real board isn't quite as its files say. So when a measured case fails, compare it with 3D before changing a solver.
 
-The differences are from 25 December 2026. The tests only hold the limits, so a difference can change without a test failing.
+The differences are from 26 December 2026. The tests only hold the limits, so a difference can change without a test failing.
 
 ## What would help most
 
@@ -45,14 +45,14 @@ What every other result depends on.
 | Capacitance between two plates, 2D | Exact formula | 0.0 % | 0.5 % |
 | Coaxial cable, 2D: impedance | Exact formula | 0.02 % | 3 % |
 | Coaxial cylinder, 2D: capacitance | Exact formula | 0.1 % | 1.5 % |
-| Resistor and capacitor, 3D: rise and final voltage | Exact formula | 0.02 % | 3 % and 0.1 % |
-| Coil and capacitor, 3D: resonance | Exact formula | 0.005 % | 1 % |
-| Metal box, 3D: three resonances, with the field along X, Y and Z | Exact formula | −0.22 %, with half the cell size −0.05 % | 0.25 %, 0.06 % |
-| The same box with FR-4 that conducts: how fast it fades | Exact formula | 0.004 % | 0.1 % |
-| The same box with a filling of μr 2: resonances | Exact formula | −0.23 % | 0.25 % |
+| Resistor and capacitor, 3D: rise and final voltage | Exact formula | 0.01 % | 3 % and 0.1 % |
+| Coil and capacitor, 3D: resonance | Exact formula | 0.015 % | 1 % |
+| Metal box, 3D: three resonances, with the field along X, Y and Z | Exact formula | −0.15 %, with half the cell size −0.04 % | 0.25 %, 0.06 % |
+| The same box with FR-4 that conducts: how fast it fades | Exact formula | 0.01 % | 0.1 % |
+| The same box with a filling of μr 2: resonances | Exact formula | −0.20 % | 0.25 % |
 | [Round and square coaxial cable](./lines#coaxial-cable), 3D: impedance | Exact formula | −7.1 to −0.3 % | 9 to 0.75 % |
-| Line into the absorbing boundary, along X, Y and Z: what is left inside | Nothing should be left | −60 dB | −50 dB |
-| Dipole in free space: energy that is left | Nothing should be left | −17 dB | −15 dB |
+| Line into the absorbing boundary, along X, Y and Z: what is left inside | Nothing should be left | −57 dB | −50 dB |
+| Dipole in free space: energy that is left | Nothing should be left | −58 dB | −15 dB |
 
 **The box is off by exactly what its cells explain.** Waves in a grid are a little slow. In air, theory gives the same three frequencies as our solver to 0.1 MHz, for both cell sizes. The limits are what theory allows for cells of this size, so they weren't fitted to the results.
 

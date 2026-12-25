@@ -408,6 +408,8 @@ pub static STEPPED_IMPEDANCE: Variant<SteppedMicrostrip> = Variant {
 
 /// Probe samples needed before the S-parameters can be read.
 const MIN_SAMPLES: usize = 300;
+/// Largest distance between the points of the spectrum.
+const SPECTRUM_BIN_HZ: f64 = 50e6;
 
 /// The 2-port's S-parameters against the analytical cascade.
 #[derive(Clone, Debug)]
@@ -517,7 +519,9 @@ impl ScenarioFamily for SteppedMicrostrip {
                 "Stepped-impedance ringdown ({n} / {MIN_SAMPLES} steps before S-params)..."
             )));
         }
-        let net = run.extract_network(cx.dt, Some(run.feed_hj.z0_ohms), 4096);
+        // The largest error is that of one of the points, so their distance is set in Hz and not by the timestep
+        let min_nfft = (1.0 / (cx.dt * SPECTRUM_BIN_HZ)).ceil() as usize;
+        let net = run.extract_network(cx.dt, Some(run.feed_hj.z0_ohms), min_nfft);
         let (s11_th, s21_th) = cascaded_line_sparams(
             &net.freqs_hz,
             run.feed_hj.z0_ohms,

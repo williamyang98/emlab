@@ -177,7 +177,10 @@ async fn gpu_basic_scenarios_pass_through_unified_evaluator() {
         .build(ctx.clone())
         .unwrap();
     let default_dipole_steps = default_dipole.target_steps();
-    assert!(default_dipole_steps > 160);
+    // Long enough for the wave to get from the middle to the farthest corner, with cells of 1 m
+    let to_corner_m = (32f64.powi(2) + 32f64.powi(2) + 16f64.powi(2)).sqrt();
+    let run_time_s = default_dipole_steps as f64 * default_dipole.sim.dt();
+    assert!(run_time_s > to_corner_m / ec_fdtd_scenarios::rf_math::C0_SI);
     let rep_default = default_dipole.run_and_evaluate(default_dipole_steps).await;
     rep_default.assert_all_passed("dipole_default");
 

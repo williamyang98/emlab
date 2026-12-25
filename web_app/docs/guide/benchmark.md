@@ -58,7 +58,7 @@ Every scenario has a slug, `<namespace>/<case>`, such as `microstrip/fr4_50ohm`.
 | `-n microstrip coax_via` | every scenario in those namespaces |
 | `-s microstrip/fr4_50ohm` | that scenario |
 | `-s coax_via/cells_*` | every slug starting with `coax_via/cells_` |
-| `--max-tier quick` | only those that take about a second; `standard` leaves out only those over 20 seconds, such as most vias in 3D |
+| `--max-tier quick` | only those that take about a second; `standard` leaves out only the slowest, such as most vias in 3D |
 | `--list` | prints every scenario, its label, its tier and its stop rule, and exits |
 
 For 2D electrostatic scenarios (`--solver 2d`), the summary prints a dedicated 2D table with

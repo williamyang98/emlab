@@ -6,11 +6,11 @@ Compared with textbook formulas only, which are estimates for an ideal antenna. 
 
 | Antenna | Result | Expected | Ours | Limit |
 | --- | --- | --- | --- | --- |
-| Patch | Resonance | 10.59 GHz (Balanis) | 10.70 GHz, +1.0 % | 8 % |
+| Patch | Resonance | 10.59 GHz (Balanis) | 10.69 GHz, +0.9 % | 8 % |
 | | Directivity | | 7.6 dBi | 5 to 9.5 dBi |
 | | Front to back | | 29.5 dB | Above 8 dB |
-| Slot in a plate | Resonance | 9.99 GHz (half a wave) | 9.59 GHz, −4.0 % | 8 % |
-| | Resistance | 486 Ω (Booker) | 429 Ω | 250 to 750 Ω |
+| Slot in a plate | Resonance | 9.99 GHz (half a wave) | 9.50 GHz, −5.0 % | 8 % |
+| | Resistance | 486 Ω (Booker) | 441 Ω | 250 to 750 Ω |
 | | Directivity | 2.15 dBi, in an endless plate | 5.8 dBi | 1.5 to 6 dBi |
 | | Same to both sides | 0 dB | 0.0 dB | 0.5 dB |
 

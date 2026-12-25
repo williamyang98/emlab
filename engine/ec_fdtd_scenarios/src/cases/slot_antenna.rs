@@ -204,6 +204,8 @@ pub struct SlotAntennaGeometry {
     pub far_field: FarFieldId,
 }
 
+/// Largest distance between the points of the spectrum.
+const SPECTRUM_BIN_HZ: f64 = 50e6;
 const SLOT_SPHERE_N_THETA: usize = 49;
 const SLOT_SPHERE_N_PHI: usize = 97;
 const SLOT_CUT_HALF_SAMPLES: usize = 181;
@@ -280,7 +282,8 @@ impl SlotAntennaScenario {
             *slot = self.waveform.get(k).copied().unwrap_or(0.0) as f64;
         }
 
-        let min_nfft = (n * 4).max(4096);
+        // The resonance is one of the points, so their distance is set in Hz and not by the timestep
+        let min_nfft = (1.0 / (dt * SPECTRUM_BIN_HZ)).ceil() as usize;
         let (nfft, v_f) = rfft_real(&v_t, min_nfft);
         let (_, i_src_f) = rfft_real(&i_src_t, nfft);
         let freqs = rfftfreq(nfft, dt);

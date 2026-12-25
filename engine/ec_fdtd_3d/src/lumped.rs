@@ -112,6 +112,10 @@ pub enum LumpedKind {
 }
 
 impl LumpedKind {
+    pub(crate) fn has_inductance(&self) -> bool {
+        matches!(self, Self::Inductor(_) | Self::ParallelRlc { l_henries: Some(_), .. })
+    }
+
     pub fn validate(&self) -> FdtdResult<()> {
         let check_pos = |name: &str, v: f32| -> FdtdResult<()> {
             if !v.is_finite() || v <= 0.0 {

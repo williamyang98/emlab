@@ -8,17 +8,17 @@ A straight line is the best tested structure: there are formulas for it, and bot
 | --- | --- | --- | --- | --- |
 | Microstrip | 2D | Hammerstad-Jensen | 1.9 % | 6 % |
 | Microstrip, thick copper, 33 to 82 Ω | 3D | Hammerstad-Jensen | −2.5 to −7.7 % | 8 % |
-| Microstrip, copper without thickness, 50 and 85 Ω | 3D | Hammerstad-Jensen | −0.1 and −1.6 % | 6 % |
+| Microstrip, copper without thickness, 50 and 85 Ω | 3D | Hammerstad-Jensen | −0.5 and −1.5 % | 6 % |
 | Stripline | 2D | Cohn | −2.2 % | 6 % |
 | Stripline | 3D | Cohn | −2.0 % | 8 % |
 | Microstrip pair, 100 Ω | 2D | Kirschning-Jansen | −0.5 % | 7 % |
-| Microstrip pair, 85 to 130 Ω | 3D | Kirschning-Jansen | −1.9 to −2.2 % | 8 % |
+| Microstrip pair, 85 to 130 Ω | 3D | Kirschning-Jansen | −2.0 to −2.3 % | 8 % |
 | Stripline pair | 2D | Cohn | −4.2 % | 7 % |
 | Stripline pair | 3D | Cohn | −3.8 % | 10 % |
 
 Pairs have their differential impedance here. The tests also check the common mode and the coupling.
 
-**Finer cells help.** With cells of 0.4, 0.2 and 0.1 mm, a 3D line is off by −2.1 %, −0.3 % and +0.7 %. The formula itself is only good to about 1 %.
+**Finer cells help.** With cells of 0.4, 0.2 and 0.1 mm, a 3D line is off by −2.1 %, −0.3 % and +0.6 %. The formula itself is only good to about 1 %.
 
 ## Coaxial cable
 
@@ -41,7 +41,7 @@ This is what sets how fast a signal is. In 3D, from the phase between two ports.
 | Structure | Formula | Difference | Limit |
 | --- | --- | --- | --- |
 | Microstrip in air | Exactly 1 | 0.9 % | 2 % |
-| Microstrip on a board, 33 to 82 Ω | Hammerstad-Jensen | 2.7 to 3.8 % | 5 % |
+| Microstrip on a board, 33 to 82 Ω | Hammerstad-Jensen | 2.6 to 3.7 % | 5 % |
 | Microstrip pair, 85 to 130 Ω | Kirschning-Jansen | 0.1 to 1.8 % | 4 % |
 | Stripline | Exactly that of the board | 0.2 % | 8 % |
 
@@ -59,7 +59,7 @@ In 3D. The reflection is 1 if everything comes back, and 0 if nothing does.
 | 150 Ω | 0.51 | 0.50 | ± 0.08 |
 | Short | 1.00 | 1.00 | Above 0.90 |
 
-With a wide piece in the middle of the line, the size of S11 and S21 is off by up to 0.02 from the formula for three lines in a row, from 1 to 7 GHz. The limit is 0.07.
+With a wide piece in the middle of the line, the size of S11 and S21 is off by up to 0.03 from the formula for three lines in a row, from 1 to 7 GHz. The limit is 0.07.
 
 ## What to be careful with
 

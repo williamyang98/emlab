@@ -199,6 +199,20 @@ $$
 
 All six formatted updates (`(3.4.1)`–`(3.4.6)`) are symbolically verified to have zero residual against the raw EC-FDTD substitution in `proofs/equations.tex` (`(3.5.1)`–`(3.5.6)`).
 
+## Time Step
+
+The updates are only stable up to a certain time step. Every cell is a circuit of coils and capacitors that can ring, and a step may not be longer than what the fastest of these waves allows:
+
+$$
+\Delta t < \frac{1}{c_0 \sqrt{\frac{1}{\Delta x_{\min}^2} + \frac{1}{\Delta y_{\min}^2} + \frac{1}{\Delta z_{\min}^2}}}
+$$
+
+- **It is exact for even cells in vacuum.** For uneven ones it is a little short, as the smallest cells along the three axes needn't meet.
+- **Materials only allow more.** They make $C$ and $L$ larger, and so the waves slower. Resistors and conductive materials use the mean of the old and the new voltage, which is stable with any step.
+- **A lumped coil allows less.** It rings with the capacitance $C_e$ of its edge, on top of the waves in the cells. So its $\frac{1}{4 L_e C_e}$ is added to $c_0^2$ times the sum under the root. A coil of 0.1 nH across one cell of 1 mm makes the step 30 % shorter. A capacitor in parallel to it makes up for that.
+
+We use 0.98 of this. `calculate_minimum_timestep` has the formula, and `tests/time_step.rs` checks that waves stay as large as they are with it, and grow with 1.03 of the limit.
+
 ## Circuit Interpretation of the Equivalent-Circuit Yee Cell
 
 The voltage update is **Kirchhoff's Current Law (KCL)** at each cell edge:
