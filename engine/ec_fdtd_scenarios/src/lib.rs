@@ -57,7 +57,7 @@ use crate::{
     cases::{
         basic, coax_via, coax_via::CoaxViaPoint, coupled_microstrip, cpml_line, lumped_circuits,
         lumped_load, microstrip_z0, patch_antenna, planar_phased_array,
-        slot_antenna, stepped_sparams, terminated_line,
+        slot_antenna, stepped_sparams, stripline, terminated_line,
         terminated_line::MeshConvergencePoint,
     },
     report::{PolarPlotData, RadiationPattern3D, Report},
@@ -286,10 +286,12 @@ pub enum ScenarioId {
     CoaxVia100um,
     CoaxVia50um,
     CoaxVia25um,
+    Stripline50OhmFr4,
+    StriplinePair100OhmFr4,
 }
 
 impl ScenarioId {
-    pub const ALL: [Self; 40] = [
+    pub const ALL: [Self; 42] = [
         Self::Dipole,
         Self::SingleEndedMicrostrip,
         Self::DifferentialPair,
@@ -330,6 +332,8 @@ impl ScenarioId {
         Self::CoaxVia100um,
         Self::CoaxVia50um,
         Self::CoaxVia25um,
+        Self::Stripline50OhmFr4,
+        Self::StriplinePair100OhmFr4,
     ];
 
     /// The family [`Variant`](family::Variant) declaring this scenario: its slug, label,
@@ -376,6 +380,8 @@ impl ScenarioId {
             Self::CoaxVia100um => &coax_via::CELLS_100UM,
             Self::CoaxVia50um => &coax_via::CELLS_50UM,
             Self::CoaxVia25um => &coax_via::CELLS_25UM,
+            Self::Stripline50OhmFr4 => &stripline::FR4_50OHM,
+            Self::StriplinePair100OhmFr4 => &stripline::FR4_100OHM_PAIR,
         }
     }
 
@@ -441,6 +447,7 @@ pub fn family_variants() -> Vec<&'static dyn AnyVariant> {
         .chain(entries::<slot_antenna::SlotAntenna>())
         .chain(entries::<terminated_line::MeshConvergence>())
         .chain(entries::<coax_via::CoaxVia>())
+        .chain(entries::<stripline::Stripline>())
         .collect()
 }
 

@@ -9,4 +9,5 @@ pub mod patch_antenna;
 pub mod planar_phased_array;
 pub mod slot_antenna;
 pub mod stepped_sparams;
+pub mod stripline;
 pub mod terminated_line;

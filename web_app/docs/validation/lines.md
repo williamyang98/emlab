@@ -29,6 +29,7 @@ This is what sets how fast a signal is. In 3D, from the phase between two ports.
 | Microstrip in air | Exactly 1 | 0.9 % | 2 % |
 | Microstrip on a board, 33 to 82 Ω | Hammerstad-Jensen | 2.7 to 3.8 % | 5 % |
 | Microstrip pair, 85 to 130 Ω | Kirschning-Jansen | 0.1 to 1.8 % | 4 % |
+| Stripline | Exactly that of the board | 0.2 % | 8 % |
 
 Part of what is left is real: εr rises with frequency, and the formulas are for low ones. Our 2D solver, which is also for low ones, is 0.8 to 1.1 % above the formula for the same lines.
 
@@ -64,9 +65,10 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 | `engine/transmission_line_2d/tests/transmission_line_2d_pipeline.rs` | Lines and pairs in 2D | Yes |
 | `engine/electrostatic_2d_scenarios/src/cases.rs` | The presets of the 2D page | Yes |
 | `engine/rf_math/tests/rf_formulas.rs` | The formulas themselves | Yes |
-| `engine/transmission_line_3d/tests/transmission_line_pipeline.rs` | Striplines in 3D | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/microstrip_z0.rs` | Microstrips in 3D | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/coupled_microstrip.rs` | Microstrip pairs in 3D | No, needs a GPU |
+| `engine/ec_fdtd_scenarios/src/cases/stripline.rs` | Striplines in 3D | No, needs a GPU |
+| `engine/transmission_line_3d/tests/transmission_line_pipeline.rs` | That finer cells measure the same line | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/terminated_line.rs` | The same line with five meshes | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/stepped_sparams.rs` | The wide piece | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/lumped_load.rs` | What is at the end of the line | No, needs a GPU |

@@ -1,11 +1,11 @@
 //! Pure-CPU meshing tests and GPU end-to-end tests for `transmission_line_3d`:
-//! microstrip, symmetric/offset stripline, differential pair, and GCPW with stitching vias.
+//! microstrip, symmetric/offset stripline, differential pair, and GCPW with stitching vias. How close lines are to the
+//! formulas is checked by `ec_fdtd_scenarios`.
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{MaterialKind, MeshReport};
 use gpu_common::{primitives::Axis3D, tests::get_test_context};
 use pcb_stackup::StackupLayer;
-use rf_math::LineAnalytics;
 use transmission_line_3d::{
     CoplanarGuard, GuardStitchingVias, LineResultKind, PcbStackup, SignalTopology,
     TransmissionLineConfig, simulate_transmission_line,
@@ -382,58 +382,4 @@ fn cpu_mesh_supports_all_composable_stackup_variants() {
         assert_eq!(discrete.sources.len(), expected_sources, "{}", cfg.label);
         assert!(report.grid.size.x > 0 && report.grid.size.y > 0 && report.grid.size.z > 0);
     }
-}
-
-#[pollster::test]
-async fn gpu_simulate_symmetric_stripline_matches_cohn_z0_and_eps_eff() {
-    let ctx = get_test_context().await;
-    let cfg = TransmissionLineConfig::stripline_50ohm_fr4();
-    let res = simulate_transmission_line(&ctx, &cfg).await.unwrap();
-
-    let LineAnalytics::Stripline(theory) = res.analytics.expect("Cohn stripline theory") else {
-        panic!("expected stripline analytics");
-    };
-    let LineResultKind::SingleEnded(se) = &res.kind else {
-        panic!("expected single-ended result");
-    };
-    let z0 = se.median_z0_ohms.expect("measured stripline Z0");
-    let eps = se.median_eps_eff.expect("measured stripline eps_eff");
-    assert!(
-        (z0 - theory.z0_ohms).abs() / theory.z0_ohms < 0.08,
-        "stripline Z0 {z0:.2} vs Cohn {:.2}",
-        theory.z0_ohms
-    );
-    assert!(
-        (eps - theory.eps_eff).abs() / theory.eps_eff < 0.08,
-        "stripline eps_eff {eps:.3} vs {:.3}",
-        theory.eps_eff
-    );
-}
-
-#[pollster::test]
-async fn gpu_simulate_diff_stripline_matches_cohn_z_diff_and_z_comm() {
-    let ctx = get_test_context().await;
-    let cfg = TransmissionLineConfig::diff_stripline_100ohm_fr4();
-    let res = simulate_transmission_line(&ctx, &cfg).await.unwrap();
-
-    let LineAnalytics::CoupledStripline(theory) =
-        res.analytics.expect("Cohn coupled stripline theory")
-    else {
-        panic!("expected coupled stripline analytics");
-    };
-    let LineResultKind::Coupled(c) = &res.kind else {
-        panic!("expected coupled result");
-    };
-    let z_diff = c.median_z_diff_ohms.expect("measured Z_diff");
-    let z_comm = c.median_z_comm_ohms.expect("measured Z_comm");
-    assert!(
-        (z_diff - theory.z_diff_ohms).abs() / theory.z_diff_ohms < 0.10,
-        "diff stripline Z_diff {z_diff:.2} vs Cohn {:.2}",
-        theory.z_diff_ohms
-    );
-    assert!(
-        (z_comm - theory.z_common_ohms).abs() / theory.z_common_ohms < 0.10,
-        "diff stripline Z_comm {z_comm:.2} vs Cohn {:.2}",
-        theory.z_common_ohms
-    );
 }
