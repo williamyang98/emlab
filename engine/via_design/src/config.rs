@@ -24,7 +24,7 @@ use rf_math::{
     microstrip_width_for_z0,
 };
 
-use crate::kept::Kept;
+use crate::{feed2d::KnownFeeds, kept::Kept};
 
 /// Cells per wavelength at the pulse's highest frequency, away from the conductors.
 pub const LINE_CELLS_PER_WAVELENGTH: f64 = 15.0;
@@ -2919,11 +2919,19 @@ impl ViaConfig {
     ///   rest of the board meshes to; see [`FenceMeshing`])
     pub fn build(&self) -> Result<ContinuousScene, String> {
         gpu_common::profile_scope!("ViaConfig::build");
-        // A target impedance is met with the 2D solver's width, not the formula's.
+        self.solve_known_feeds()?.with(|| self.build_with_solved_widths())
+    }
+
+    /// The solved traces to build and mesh this with. A target impedance is met with the 2D solver's width, not the
+    /// formula's.
+    fn solve_known_feeds(&self) -> Result<KnownFeeds, String> {
         if FeedEnd::ALL.iter().any(|&end| self.has_auto_width(end)) {
             self.validate()?;
-            self.solve_auto_widths_2d()?;
         }
+        KnownFeeds::solve_auto(self)
+    }
+
+    fn build_with_solved_widths(&self) -> Result<ContinuousScene, String> {
         let mut scene = self.build_without_fence()?;
         let Some(fence) = self.fence() else {
             return Ok(scene);
@@ -3703,9 +3711,11 @@ impl ViaConfig {
     /// Convenience helper: `build()` followed by `mesher().mesh(&scene)`.
     pub fn mesh(&self) -> Result<(ContinuousScene, DiscreteScene, MeshReport), String> {
         gpu_common::profile_scope!("ViaConfig::mesh");
-        let scene = self.build()?;
-        let mesher = self.mesher_for(&scene)?;
-        let (discrete, report) = mesher.mesh(&scene)?;
-        Ok((scene, discrete, report))
+        // The mesher has to use the widths of the scene
+        self.solve_known_feeds()?.with(|| {
+            let scene = self.build_with_solved_widths()?;
+            let (discrete, report) = self.mesher_for(&scene)?.mesh(&scene)?;
+            Ok((scene, discrete, report))
+        })
     }
 }

@@ -134,7 +134,7 @@ Some results are kept for the whole program, such as the width of a trace that w
 
 So a job takes along what it needs: `KnownFeeds` has the solved traces of a via, and the job runs in its `with`, where they count as solved.
 
-The same can happen without a worker, as the store is emptied when it has 256 results. So a 2.5D via also takes its solved traces along from one step to the next.
+The same can happen without a worker, as the store is emptied when it has 256 results. So 2.5D and 3D vias also take their solved traces along from one step to the next, from the mesh to the results.
 
 ## Watching the workers
 

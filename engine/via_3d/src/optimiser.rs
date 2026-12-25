@@ -465,8 +465,13 @@ impl ViaOptimiser {
 
     /// Like [`Self::new`], but refines the `WarmStart` candidate using the fast `via_25d` solver
     /// across all tuned body parameters (return ring, pitch, antipad, pad) before spending 3D FDTD
-    /// runs. Falls back cleanly to [`Self::new`]'s 2D core warm start if 2.5D cannot improve it.
+    /// runs. Falls back cleanly to [`Self::new`]'s 2D core warm start if 2.5D cannot improve it. Solves automatic trace
+    /// widths first, so that it starts from those that `base` is simulated with.
     pub fn with_25d_warm_start(base: &ViaConfig, spec: ViaOptimiseSpec) -> Result<Self, String> {
+        KnownFeeds::solve_auto(base)?.with(|| Self::with_25d_warm_start_of_solved(base, spec))
+    }
+
+    fn with_25d_warm_start_of_solved(base: &ViaConfig, spec: ViaOptimiseSpec) -> Result<Self, String> {
         let mut this = Self::new(base, spec)?;
         let body_params: Vec<_> = this.spec.body.iter().map(|v| v.param).collect();
         let seed = this.warm.as_ref().unwrap_or(&this.original);
@@ -478,8 +483,8 @@ impl ViaOptimiser {
         Ok(this)
     }
 
-    /// Starts [`Self::with_25d_warm_start`] in the background, as it can take a second. Solves automatic trace
-    /// widths first. `on_done` is called when there is a result, for example to request a repaint.
+    /// Starts [`Self::with_25d_warm_start`] in the background, as it can take a second. `on_done` is called when
+    /// there is a result, for example to request a repaint.
     pub fn prepare(
         base: &ViaConfig,
         spec: ViaOptimiseSpec,
@@ -1017,10 +1022,10 @@ impl Job for PrepareOptimiser {
     type Error = String;
 
     fn run(self, context: &JobContext) -> Result<FirstRuns, JobError<String>> {
-        self.known.keep();
-        self.base.solve_auto_widths_2d().map_err(JobError::Failed)?;
+        let feeds = self.known.with(|| KnownFeeds::solve_auto(&self.base)).map_err(JobError::Failed)?;
         context.check_stop()?;
-        let optimiser = ViaOptimiser::with_25d_warm_start(&self.base, self.spec).map_err(JobError::Failed)?;
+        let optimiser =
+            feeds.with(|| ViaOptimiser::with_25d_warm_start(&self.base, self.spec)).map_err(JobError::Failed)?;
         Ok(FirstRuns { reference: optimiser.reference().clone(), warm: optimiser.warm })
     }
 }
@@ -1055,8 +1060,6 @@ pub async fn optimise_via_fdtd(
     base: &ViaConfig,
     spec: ViaOptimiseSpec,
 ) -> Result<ViaOptimiser, String> {
-    // The optimiser starts from the widths the original simulates with.
-    base.solve_auto_widths_2d()?;
     let mut optimiser = ViaOptimiser::with_25d_warm_start(base, spec)?;
     while let Some((_, config)) = optimiser.next_candidate() {
         let results = simulate_via(ctx, config).await?;

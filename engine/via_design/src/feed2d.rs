@@ -228,12 +228,7 @@ impl ViaConfig {
     /// Solves the traces whose width is for a target impedance, on this thread (see
     /// [`Self::solve_feed_2d`]).
     pub fn solve_auto_widths_2d(&self) -> Result<(), String> {
-        for end in FeedEnd::ALL {
-            if self.has_auto_width(end) {
-                self.solve_feed_2d(end)?;
-            }
-        }
-        Ok(())
+        KnownFeeds::solve_auto(self).map(|_| ())
     }
 }
 
@@ -266,6 +261,20 @@ impl KnownFeeds {
         Self::new(config, [entry, exit])
     }
 
+    /// Solves the traces of `config` whose width is for a target impedance, on this thread. A trace with a set width is
+    /// only among them if it was solved before.
+    pub fn solve_auto(config: &ViaConfig) -> Result<Self, String> {
+        let solve = |end| {
+            if config.has_auto_width(end) {
+                return config.solve_feed_2d(end).map(Some);
+            }
+            Ok(config.solved_feed(end).and_then(Result::ok))
+        };
+        let entry = solve(FeedEnd::Entry)?;
+        let exit = Self::new(config, [entry, None]).with(|| solve(FeedEnd::Exit))?;
+        Ok(Self::new(config, [entry, exit]))
+    }
+
     fn get(&self, key: &str) -> Option<FeedSolution> {
         self.0.iter().find(|(known, _)| known == key).map(|(_, solution)| *solution)
     }
@@ -282,13 +291,6 @@ impl KnownFeeds {
         IN_USE.with_borrow_mut(|in_use| in_use.push(self.clone()));
         let _leave = Leave;
         f()
-    }
-
-    /// Puts them in the cache where this is called.
-    pub fn keep(self) {
-        for (key, solution) in self.0 {
-            SOLVED.insert(key, Ok(solution));
-        }
     }
 }
 
@@ -371,7 +373,5 @@ mod tests {
         };
         assert!(known.with(is_known));
         assert!(!is_known(), "only in `with`");
-        known.keep();
-        assert!(is_known());
     }
 }

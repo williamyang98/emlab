@@ -14,6 +14,7 @@ use ec_fdtd_3d::{
 };
 use gpu_common::{GpuContext, GpuStream};
 use rf_math::recommended_gaussian_pulse;
+use via_design::KnownFeeds;
 
 use crate::{
     config::{ViaConfig, ViaTopology},
@@ -60,6 +61,8 @@ pub struct ViaProbeSet {
     pub pulse: Vec<f32>,
     pub pulse_delay_s: f64,
     pub core_z_mid: usize,
+    /// The solved traces that this was meshed with, for the results.
+    pub feeds: KnownFeeds,
 }
 
 impl PulsedRun for ViaProbeSet {
@@ -175,20 +178,10 @@ impl PulsedRun for ViaProbeSet {
                 i_n: [probe_values(&i_n[0]), probe_values(&i_n[1])],
             },
         });
-        compute_results(
-            &self.config,
-            self.mesh.clone(),
-            &self.pulse,
-            self.pulse_delay_s,
-            steps_completed,
-            RawViaSamples {
-                v1,
-                i1,
-                v2,
-                i2,
-                coax,
-            },
-        )
+        let raw = RawViaSamples { v1, i1, v2, i2, coax };
+        self.feeds.with(|| {
+            compute_results(&self.config, self.mesh.clone(), &self.pulse, self.pulse_delay_s, steps_completed, raw)
+        })
     }
 }
 
@@ -208,9 +201,13 @@ impl ViaSimulation {
         config: ViaConfig,
     ) -> Result<(Self, ContinuousScene, DiscreteScene, MeshReport), String> {
         gpu_common::profile_scope!("ViaSimulation::from_config");
-        let (scene, discrete, report) = config.mesh()?;
-        let runner = Self::from_meshed(stream, config, &scene, discrete.clone(), &report)?;
-        Ok((runner, scene, discrete, report))
+        // The mesh, the ports and the results use the same widths, also if the cache is emptied in between
+        config.validate()?;
+        KnownFeeds::solve_auto(&config)?.with(|| {
+            let (scene, discrete, report) = config.mesh()?;
+            let runner = Self::from_meshed(stream, config.clone(), &scene, discrete.clone(), &report)?;
+            Ok((runner, scene, discrete, report))
+        })
     }
 
     /// Bakes an already-meshed [`DiscreteScene`] into a [`ViaSimulation`], resolving `"port1"`,
@@ -223,6 +220,7 @@ impl ViaSimulation {
         report: &MeshReport,
     ) -> Result<Self, String> {
         gpu_common::profile_scope!("ViaSimulation::from_meshed");
+        let feeds = KnownFeeds::solve_auto(&config)?;
         let sim = discrete
             .bake_simulation(stream)
             .map_err(|e| e.to_string())?;
@@ -327,6 +325,7 @@ impl ViaSimulation {
                 pulse,
                 pulse_delay_s: delay_sigmas * sigma_t,
                 core_z_mid,
+                feeds,
             },
         })
     }
