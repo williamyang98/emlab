@@ -45,6 +45,9 @@ What every other result depends on.
 | Capacitance between two plates, 2D | Exact formula | 0.0 % | 0.5 % |
 | Coaxial cable, 2D: impedance | Exact formula | 0.02 % | 3 % |
 | Coaxial cylinder, 2D: capacitance | Exact formula | 0.1 % | 1.5 % |
+| Sphere in a sphere, 2D around an axis: capacitance | Exact formula | 0.00 % | 0.05 % |
+| Thin disc over a plane, 2D around an axis: capacitance | Love's equation, which is exact | 0.12 % | 0.2 % |
+| [Round wires, cables and thin striplines](./lines#exact-cross-sections-in-2d), 2D: impedance | Exact formula | −0.4 to +0.01 % | 0.05 to 0.6 % |
 | Resistor and capacitor, 3D: rise and final voltage | Exact formula | 0.01 % | 3 % and 0.1 % |
 | Coil and capacitor, 3D: resonance | Exact formula | 0.015 % | 1 % |
 | Metal box, 3D: three resonances, with the field along X, Y and Z | Exact formula | −0.15 %, with half the cell size −0.04 % | 0.25 %, 0.06 % |
@@ -58,7 +61,7 @@ What every other result depends on.
 
 | Where | In CI? |
 | --- | --- |
-| `engine/electrostatic_2d_scenarios/src/cases.rs` | Yes |
+| `engine/electrostatic_2d_scenarios/src/cases.rs` and `exact.rs` | Yes |
 | `engine/ec_fdtd_scenarios/src/cases/basic.rs` | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/cpml_line.rs` | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/lumped_circuits.rs` | No, needs a GPU |

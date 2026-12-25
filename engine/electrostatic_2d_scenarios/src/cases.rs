@@ -14,16 +14,25 @@ use via_25d::{
     slices::{mesh_side, mesh_top_antipad, mesh_top_core},
 };
 
-use crate::{BuiltScenario2d, Scenario2dId, Scenario2dRun, ScenarioSolve};
+use crate::{BuiltScenario2d, Scenario2dId, Scenario2dRun, ScenarioSolve, exact};
 
-const DIEL_COLOR: [f32; 4] = [0.24, 0.56, 0.38, 1.0];
-const PTFE_COLOR: [f32; 4] = [0.85, 0.88, 0.92, 1.0];
+pub(crate) const DIEL_COLOR: [f32; 4] = [0.24, 0.56, 0.38, 1.0];
+pub(crate) const PTFE_COLOR: [f32; 4] = [0.85, 0.88, 0.92, 1.0];
 
 pub(crate) fn build(id: Scenario2dId) -> Result<BuiltScenario2d, String> {
     match id {
         Scenario2dId::AnalyticalParallelPlate => build_parallel_plate(id),
         Scenario2dId::AnalyticalCoaxCartesian => build_coax_cartesian(id, 40e-6),
         Scenario2dId::AnalyticalCoaxCylindrical => build_coax_cylindrical(id),
+        Scenario2dId::AnalyticalWireOverPlane => exact::wire_over_plane(id),
+        Scenario2dId::AnalyticalTwoWires => exact::two_wires(id),
+        Scenario2dId::AnalyticalOffsetCoax => exact::offset_coax(id),
+        Scenario2dId::AnalyticalLayeredCoax => exact::layered_coax(id),
+        Scenario2dId::AnalyticalSpheres => exact::spheres(id),
+        Scenario2dId::AnalyticalDiscOverPlane => exact::disc_over_plane(id),
+        Scenario2dId::AnalyticalStripline => exact::stripline(id),
+        Scenario2dId::AnalyticalStriplinePair => exact::stripline_pair(id),
+        Scenario2dId::AnalyticalCoplanar => exact::coplanar(id),
         Scenario2dId::LineMicrostripSingle => build_line_preset(id, LinePreset::MicrostripSingle),
         Scenario2dId::LineMicrostripDiff => {
             build_line_preset(id, LinePreset::MicrostripDifferential)
@@ -67,7 +76,7 @@ pub(crate) fn build(id: Scenario2dId) -> Result<BuiltScenario2d, String> {
     }
 }
 
-fn rel_err_check(
+pub(crate) fn rel_err_check(
     name: &str,
     measured: f64,
     expected: f64,
@@ -79,13 +88,13 @@ fn rel_err_check(
     MetricCheck::evaluated(
         name,
         format!("{measured:.3} {unit}"),
-        format!("{expected:.3} {unit} (±{tol_pct:.1}%)"),
+        format!("{expected:.3} {unit} (±{tol_pct}%)"),
         format!("{err_pct:.2}%"),
         passed,
     )
 }
 
-fn grid_info(discrete: &electrostatic_2d::DiscreteScene2d) -> Vec<InfoRow> {
+pub(crate) fn grid_info(discrete: &electrostatic_2d::DiscreteScene2d) -> Vec<InfoRow> {
     let g = discrete.grid();
     let coord = match discrete.coord_system() {
         CoordSystem2d::Cartesian => "Cartesian (x, y)",

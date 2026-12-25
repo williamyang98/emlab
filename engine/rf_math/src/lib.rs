@@ -787,6 +787,58 @@ pub fn round_coax_z0(inner_m: f64, outer_m: f64, epsilon_r: f64) -> f64 {
     ETA_0_SI / (2.0 * PI * epsilon_r.sqrt()) * (outer_m / inner_m).ln()
 }
 
+/// Impedance of a coaxial line like that of [`round_coax_z0`], with the centres of its circles `offset_m` apart. Exact.
+pub fn offset_coax_z0(inner_m: f64, outer_m: f64, offset_m: f64, epsilon_r: f64) -> f64 {
+    let ratio = (inner_m.powi(2) + outer_m.powi(2) - offset_m.powi(2)) / (2.0 * inner_m * outer_m);
+    ETA_0_SI / (2.0 * PI * epsilon_r.sqrt()) * ratio.acosh()
+}
+
+/// A coaxial line with two dielectrics. `radii_m` are those of the inner conductor, of where the dielectrics meet, and
+/// of the outer conductor, and `epsilon_r` has the inner dielectric first. Exact at low frequencies.
+pub fn two_layer_coax(radii_m: [f64; 3], epsilon_r: [f64; 2]) -> LineMode {
+    let logs = [(radii_m[1] / radii_m[0]).ln(), (radii_m[2] / radii_m[1]).ln()];
+    let eps_eff = (logs[0] + logs[1]) / (logs[0] / epsilon_r[0] + logs[1] / epsilon_r[1]);
+    LineMode { z0_ohms: round_coax_z0(radii_m[0], radii_m[2], eps_eff), eps_eff }
+}
+
+/// Impedance of a round wire whose centre is `height_m` over a plane. Exact. Two wires that are twice as far apart have
+/// twice the impedance.
+pub fn wire_over_plane_z0(radius_m: f64, height_m: f64, epsilon_r: f64) -> f64 {
+    ETA_0_SI / (2.0 * PI * epsilon_r.sqrt()) * (height_m / radius_m).acosh()
+}
+
+/// Capacitance between two spheres with the same centre (F). Exact.
+pub fn spheres_capacitance_f(inner_m: f64, outer_m: f64, epsilon_r: f64) -> f64 {
+    let epsilon = epsilon_r / (ETA_0_SI * C0_SI);
+    4.0 * PI * epsilon * inner_m * outer_m / (outer_m - inner_m)
+}
+
+/// Capacitance of a thin disc over a plane, with the same material all around (F). Solves Love's integral equation for
+/// two discs, of which the second is the reflection of the first (E. R. Love, 1949). Exact for any height, but here it
+/// is for heights over a hundredth of the radius: lower discs need more `POINTS`.
+pub fn disc_over_plane_capacitance_f(radius_m: f64, height_m: f64, epsilon_r: f64) -> f64 {
+    const POINTS: usize = 400;
+    let distance = 2.0 * height_m / radius_m;
+    // f(x) = 1 + 1/pi ∫ f(t) distance / (distance² + (x - t)²) dt, for x and t from -1 to 1
+    let step = 2.0 / POINTS as f64;
+    let kernel: Vec<f64> = (0..POINTS)
+        .map(|i| step / PI * distance / (distance.powi(2) + (i as f64 * step).powi(2)))
+        .collect();
+    let mut f = vec![1.0; POINTS];
+    loop {
+        let next: Vec<f64> = (0..POINTS)
+            .map(|i| 1.0 + f.iter().enumerate().map(|(j, f)| f * kernel[i.abs_diff(j)]).sum::<f64>())
+            .collect();
+        let change = f.iter().zip(&next).map(|(a, b)| (b / a - 1.0).abs()).fold(0.0, f64::max);
+        f = next;
+        if change < 1e-9 {
+            break;
+        }
+    }
+    let epsilon = epsilon_r / (ETA_0_SI * C0_SI);
+    4.0 * epsilon * radius_m * step * f.iter().sum::<f64>()
+}
+
 /// Impedance of a coaxial line between squares with sides of `inner_m` and `outer_m`. Each side of the inner one has the
 /// field of a parallel plate capacitor, and each corner adds as much as `1 - 2 ln(2) / pi` of a square piece of it
 /// (from conformal mapping). That is exact when the sides are long compared with the gap. When they are twice the gap,

@@ -15,21 +15,21 @@ Tests that would show more than the ones we have. What is compared now, and how 
   `gpu_hertzian_dipole_ntff_matches_analytic_directivity_pattern_and_poynting_power` in `ec_fdtd_3d/tests/ntff.rs`. Done
   when `core/dipole` compares them, and the validation page of antennas names it.
 
-## Exact formulas in 2D
+## The formula for thick striplines
 
-These take milliseconds and run in CI. Where: `electrostatic_2d_scenarios/src/cases.rs`.
+- **It reads too high, and more so the thicker the copper is.** By 2 % for a trace of 0.36 mm with 35 µm of copper, and
+  by 12 % with 200 µm. Our `cohn_fringing_cf` in `rf_math/src/lib.rs` lacks a factor of 1 / (1 − t / b) that the
+  textbooks have. With it, 2D is within 0.05 % of the formula for traces of 0.8 mm and wider, and within 0.4 % for one of
+  0.36 mm, with 1 to 200 µm of copper. The formula is in the pages of lines and vias, in Python, and in the 2D and 3D
+  tests of striplines. Done when it has the factor, a test with thick copper, and those tests have tighter limits.
 
-- **A round wire over a plane, and two wires.** Tests round copper, and how much air around them is enough.
-- **A coaxial cable that is off-centre.** The same without the open edge.
-- **A coaxial cable with two dielectrics.** Tests a curved boundary between them.
-- **Two spheres, one in the other.** Tests the axisymmetric solver with a boundary that is curved in both directions.
-- **A disc over a plane**, with Kirchhoff's formula. It is approximate, but it is the only one for the capacitance of a
-  pad.
-- **A stripline without thickness.** Cohn's formula is exact then. It would show if the 2 to 4 % that ours are off are
-  from us or from what the formula adds for the thickness.
-- **A coplanar line.** `grounded_cpw_z0` in `rf_math` has the formula, but the validation page says that there is none.
-  It is for copper without thickness: tried on three lines, 2D is 0.2 to 1.6 % below it with copper of 1 µm, and 5 to 12
-  % with 35 µm.
+## Curved dielectrics in 2D
+
+- **The effective εr is too high where a boundary between dielectrics is curved**, by 0.9 % in a cable with two of them
+  and 16 cells across the radius of the inner conductor. It halves with the size of the cells. Each cell on the boundary
+  gets the average εr of both, which is only right for a field along the boundary. Where: `rasterise` in
+  `electrostatic_2d/src/mesher/mod.rs`, and `layered_coax` in `electrostatic_2d_scenarios/src/exact.rs`. Boards have
+  flat boundaries, which are on grid lines, so this matters little. Done when the cable is within 0.2 %.
 
 ## Copper in 3D that doesn't follow the grid
 

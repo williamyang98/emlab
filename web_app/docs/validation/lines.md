@@ -33,7 +33,23 @@ In 3D, with PTFE. Both shapes have an exact formula, so all of the difference is
 **The round cable is a bit too slow.** Its effective εr is 2.0, 1.2 and 0.8 % too high with 8, 16 and 32 cells, with limits of 2.3, 1.45 and 0.91 %. Cells that the copper leaves only a small corner of would need a shorter time step. We give them some inductance instead, and that is also why the impedance is too high. The εr of the square cable is that of PTFE to within 0.02 %, with a limit of 0.2 %.
 
 Before cells could be cut, round copper was made of steps, and the impedance was 7.1, 4.2 and 2.0 % too low.
-The effective εr is that of PTFE to within 0.02 %. The limit is 0.2 %.
+
+## Exact cross-sections in 2D
+
+These have an exact formula too, except for the coplanar line, whose formula is only close. So the difference is ours.
+
+| Structure | Formula | Impedance | Limit | Effective εr | Limit |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Round wire over a plane, 106 Ω | Exact | −0.02 % | 0.05 % | 0.00 % | 0.001 % |
+| Two round wires, 211 Ω | Exact | −0.02 % | 0.05 % | 0.00 % | 0.001 % |
+| Coaxial cable, off-centre, 41 Ω | Exact | +0.01 % | 0.05 % | 0.00 % | 0.001 % |
+| Coaxial cable with two dielectrics, 59 Ω | Exact | −0.4 % | 0.6 % | +0.9 % | 1.2 % |
+| Stripline without thickness, 51 Ω | Cohn | −0.2 % | 0.3 % | 0.00 % | 0.001 % |
+| Stripline pair without thickness, 93 Ω | Cohn | −0.4 % | 0.5 % | 0.00 % | 0.001 % |
+| The same pair, common mode, 34 Ω | Cohn | −0.2 % | 0.5 % | 0.00 % | 0.001 % |
+| Coplanar line without thickness, over a plane, 48 Ω | Wadell | −0.3 % | 0.5 % | −0.1 % | 0.3 % |
+
+**Air has to reach 20 heights around a wire** for its impedance to be within 0.2 %. With 10 heights it is 0.8 % too high, and with 5 heights 3 %. **Cells should grow slowly away from the copper.** They grow by 1.1 times here. With the usual 1.3 times, the wires are off by 0.4 %, and the pair by 0.7 %.
 
 ## Effective εr
 
@@ -64,13 +80,14 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 
 ## What to be careful with
 
+- **Our formula for striplines is too high for thick copper**, so most of the 2 to 4 % above aren't from the solvers. Without thickness, 2D is within 0.4 % of it. [What is wrong with it](../todo/validation#the-formula-for-thick-striplines) is on the to-do list.
 - **Thick copper reads low in 3D**, most of all for a narrow trace on FR-4: −7.7 % at 81 Ω, which is close to the limit. About half of it is the formula, as our 2D solver gives 78.4 Ω there. The rest is mostly the cells, of which there is only one in the copper: compared with 2D, 3D is 2 to 4 % low, and 1 to 2 % with cells of half the size. Copper without thickness is within 2 % of the formula.
 - **Very fine cells also move the two ports closer together**, as that distance is still a number of cells. This makes the phase between them harder to measure. For a coplanar line with cells of 0.05 mm, εr was 3 % higher than with ports 3 mm apart. The two microstrips we tried changed by less than 0.3 %.
 
 ## What is missing
 
 - **A measurement** of a line or a pair, and one that is long enough for losses.
-- **Traces between grounds in the same layer** (coplanar), and pairs on top of each other (broadside). The tests only check that they are sensible, as there is no formula in the code for them.
+- **Coplanar lines of thick copper**, and pairs on top of each other (broadside). The tests only check that they are sensible. The formula for coplanar lines is for copper without thickness, and 35 µm lower the impedance by 5 to 12 %.
 - **Traces with slanted sides and solder mask.** The formulas don't have them.
 
 ## Where
@@ -79,6 +96,7 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 | --- | --- | --- |
 | `engine/transmission_line_2d/tests/transmission_line_2d_pipeline.rs` | Lines and pairs in 2D | Yes |
 | `engine/electrostatic_2d_scenarios/src/cases.rs` | The presets of the 2D page | Yes |
+| `engine/electrostatic_2d_scenarios/src/exact.rs` | Exact cross-sections in 2D | Yes |
 | `engine/rf_math/tests/rf_formulas.rs` | The formulas themselves | Yes |
 | `engine/ec_fdtd_scenarios/src/cases/microstrip_z0.rs` | Microstrips in 3D | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/coupled_microstrip.rs` | Microstrip pairs in 3D | No, needs a GPU |

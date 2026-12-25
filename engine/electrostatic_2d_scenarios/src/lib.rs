@@ -6,6 +6,7 @@
 //! - Interactive 2D inspection in the workbench (`page_tests_2d`).
 
 pub mod cases;
+mod exact;
 
 use electrostatic_2d::{
     ContinuousScene2d, CoordSystem2d, DiscreteScene2d, MeshReport2d, RunningSolve2d, Solution2d, Solve2d,
@@ -63,6 +64,15 @@ pub enum Scenario2dId {
     AnalyticalParallelPlate,
     AnalyticalCoaxCartesian,
     AnalyticalCoaxCylindrical,
+    AnalyticalWireOverPlane,
+    AnalyticalTwoWires,
+    AnalyticalOffsetCoax,
+    AnalyticalLayeredCoax,
+    AnalyticalSpheres,
+    AnalyticalDiscOverPlane,
+    AnalyticalStripline,
+    AnalyticalStriplinePair,
+    AnalyticalCoplanar,
     LineMicrostripSingle,
     LineMicrostripDiff,
     LineStriplineSingle,
@@ -90,6 +100,15 @@ impl Scenario2dId {
         Self::AnalyticalParallelPlate,
         Self::AnalyticalCoaxCartesian,
         Self::AnalyticalCoaxCylindrical,
+        Self::AnalyticalWireOverPlane,
+        Self::AnalyticalTwoWires,
+        Self::AnalyticalOffsetCoax,
+        Self::AnalyticalLayeredCoax,
+        Self::AnalyticalSpheres,
+        Self::AnalyticalDiscOverPlane,
+        Self::AnalyticalStripline,
+        Self::AnalyticalStriplinePair,
+        Self::AnalyticalCoplanar,
         Self::LineMicrostripSingle,
         Self::LineMicrostripDiff,
         Self::LineStriplineSingle,
@@ -116,7 +135,16 @@ impl Scenario2dId {
         match self {
             Self::AnalyticalParallelPlate
             | Self::AnalyticalCoaxCartesian
-            | Self::AnalyticalCoaxCylindrical => Scenario2dCategory::Analytical,
+            | Self::AnalyticalCoaxCylindrical
+            | Self::AnalyticalWireOverPlane
+            | Self::AnalyticalTwoWires
+            | Self::AnalyticalOffsetCoax
+            | Self::AnalyticalLayeredCoax
+            | Self::AnalyticalSpheres
+            | Self::AnalyticalDiscOverPlane
+            | Self::AnalyticalStripline
+            | Self::AnalyticalStriplinePair
+            | Self::AnalyticalCoplanar => Scenario2dCategory::Analytical,
             Self::LineMicrostripSingle
             | Self::LineMicrostripDiff
             | Self::LineStriplineSingle
@@ -145,6 +173,15 @@ impl Scenario2dId {
             Self::AnalyticalParallelPlate => "analytical/parallel_plate",
             Self::AnalyticalCoaxCartesian => "analytical/coax_cartesian",
             Self::AnalyticalCoaxCylindrical => "analytical/coax_cylindrical",
+            Self::AnalyticalWireOverPlane => "analytical/wire_over_plane",
+            Self::AnalyticalTwoWires => "analytical/two_wires",
+            Self::AnalyticalOffsetCoax => "analytical/offset_coax",
+            Self::AnalyticalLayeredCoax => "analytical/layered_coax",
+            Self::AnalyticalSpheres => "analytical/spheres",
+            Self::AnalyticalDiscOverPlane => "analytical/disc_over_plane",
+            Self::AnalyticalStripline => "analytical/stripline_thin",
+            Self::AnalyticalStriplinePair => "analytical/stripline_pair_thin",
+            Self::AnalyticalCoplanar => "analytical/coplanar_thin",
             Self::LineMicrostripSingle => "line_2d/microstrip_single",
             Self::LineMicrostripDiff => "line_2d/microstrip_diff",
             Self::LineStriplineSingle => "line_2d/stripline_single",
@@ -174,6 +211,15 @@ impl Scenario2dId {
             Self::AnalyticalParallelPlate => "Parallel-Plate Capacitor (Cartesian)",
             Self::AnalyticalCoaxCartesian => "Coaxial Cable (Cartesian 2D)",
             Self::AnalyticalCoaxCylindrical => "Coaxial Cylinder (Axisymmetric r,z)",
+            Self::AnalyticalWireOverPlane => "Round Wire over a Plane",
+            Self::AnalyticalTwoWires => "Two Round Wires",
+            Self::AnalyticalOffsetCoax => "Coaxial Cable, Off-Centre",
+            Self::AnalyticalLayeredCoax => "Coaxial Cable with Two Dielectrics",
+            Self::AnalyticalSpheres => "Sphere in a Sphere (Axisymmetric r,z)",
+            Self::AnalyticalDiscOverPlane => "Disc over a Plane (Axisymmetric r,z)",
+            Self::AnalyticalStripline => "Stripline without Thickness",
+            Self::AnalyticalStriplinePair => "Stripline Pair without Thickness",
+            Self::AnalyticalCoplanar => "Coplanar Line without Thickness",
             Self::LineMicrostripSingle => "Microstrip 50 Ω Single-Ended",
             Self::LineMicrostripDiff => "Microstrip 100 Ω Differential Pair",
             Self::LineStriplineSingle => "Stripline 50 Ω Single-Ended",
@@ -206,6 +252,15 @@ impl Scenario2dId {
             Self::AnalyticalParallelPlate
             | Self::AnalyticalCoaxCartesian
             | Self::AnalyticalCoaxCylindrical
+            | Self::AnalyticalWireOverPlane
+            | Self::AnalyticalTwoWires
+            | Self::AnalyticalOffsetCoax
+            | Self::AnalyticalLayeredCoax
+            | Self::AnalyticalSpheres
+            | Self::AnalyticalDiscOverPlane
+            | Self::AnalyticalStripline
+            | Self::AnalyticalStriplinePair
+            | Self::AnalyticalCoplanar
             | Self::LineMicrostripSingle
             | Self::LineMicrostripDiff
             | Self::LineStriplineSingle

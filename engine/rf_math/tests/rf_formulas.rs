@@ -3,7 +3,8 @@
 use rf_math::{
     C0_SI, Complex64, ETA_0_SI, box_resonance_hz, cascaded_line_sparams, coupled_microstrip_kirschning_jensen,
     fft_inplace, ifft_inplace, irfft_real, microstrip_hammerstad_jensen, microstrip_wheeler,
-    parallel_plate_impedance, rfft_real, round_coax_z0, square_coax_z0,
+    disc_over_plane_capacitance_f, offset_coax_z0, parallel_plate_impedance, rfft_real, round_coax_z0,
+    spheres_capacitance_f, square_coax_z0, two_layer_coax, wire_over_plane_z0,
 };
 
 #[test]
@@ -278,4 +279,41 @@ fn box_and_coax_formulas_match_textbook_values() {
     // The square in a square of twice its size has a capacitance of 10.2341 ε per metre
     let capacitance = ETA_0_SI / square_coax_z0(1.0, 2.0, 1.0);
     assert!((capacitance / 10.2341 - 1.0).abs() < 1.5e-4, "{capacitance}");
+}
+
+#[test]
+fn offset_and_layered_coax_become_the_plain_one_and_a_wire_over_a_plane() {
+    let close = |a: f64, b: f64, tol: f64| assert!((a / b - 1.0).abs() < tol, "{a} is not {b}");
+    let plain = round_coax_z0(0.5, 1.8, 2.25);
+    close(offset_coax_z0(0.5, 1.8, 0.0, 2.25), plain, 1e-12);
+    assert!(offset_coax_z0(0.5, 1.8, 0.8, 2.25) < plain);
+    // The wall of a huge cable looks flat from a wire that is 3 from it
+    let outer = 1e6;
+    close(offset_coax_z0(1.0, outer, outer - 3.0, 1.0), wire_over_plane_z0(1.0, 3.0, 1.0), 1e-5);
+    // The textbook approximation 60 ln(2 h / a) for a thin wire
+    close(wire_over_plane_z0(1.0, 1000.0, 1.0), 59.958 * 2000f64.ln(), 1e-5);
+
+    // The same dielectric twice is one, and the same thickness (as a ratio) of each puts them in series
+    let same = two_layer_coax([0.5, 1.0, 1.8], [2.25, 2.25]);
+    close(same.z0_ohms, plain, 1e-12);
+    close(same.eps_eff, 2.25, 1e-12);
+    close(two_layer_coax([1.0, 2.0, 4.0], [3.0, 1.0]).eps_eff, 1.5, 1e-12);
+}
+
+#[test]
+fn sphere_and_disc_capacitances_match_textbook_values() {
+    // A sphere of 1 m on its own has 111.27 pF
+    let alone = spheres_capacitance_f(1.0, 1e9, 1.0);
+    assert!((alone * 1e12 - 111.265).abs() < 1e-3, "{alone}");
+    assert!((spheres_capacitance_f(1.0, 2.0, 3.0) / alone - 6.0).abs() < 1e-6);
+    // Far from the plane, a disc has 8 ε a
+    let disc = |height: f64| disc_over_plane_capacitance_f(1.0, height, 1.0) * ETA_0_SI * C0_SI;
+    assert!((disc(1e4) / 8.0 - 1.0).abs() < 1e-3, "{}", disc(1e4));
+    // Near it, it has what Kirchhoff's formula says, which is for low discs
+    for (height, tol) in [(0.1, 0.025), (0.05, 0.01), (0.02, 0.004)] {
+        let pi = std::f64::consts::PI;
+        let kirchhoff = pi / height * (1.0 + 2.0 * height / pi * ((8.0 * pi / height).ln() - 1.0));
+        let above = disc(height) / kirchhoff - 1.0;
+        assert!((0.0..tol).contains(&above), "{height}: {above}");
+    }
 }
