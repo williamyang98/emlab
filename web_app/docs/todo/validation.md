@@ -15,13 +15,15 @@ Tests that would show more than the ones we have. What is compared now, and how 
   `gpu_hertzian_dipole_ntff_matches_analytic_directivity_pattern_and_poynting_power` in `ec_fdtd_3d/tests/ntff.rs`. Done
   when `core/dipole` compares them, and the validation page of antennas names it.
 
-## The formula for narrow striplines
+## The formula for stripline pairs of thick copper
 
-- **It jumps by 1.2 % where a trace is 0.35 times as wide as the space between the planes that its copper leaves**, as
-  another formula takes over there. Narrower traces of thick copper are off by more: by 3 % with a width of 0.2 and
-  copper of 0.1 times the plane spacing, compared with Wheeler's formula. Where: `symmetric_stripline_z0_air` in
-  `rf_math/src/lib.rs`. Wheeler's covers all of them, and is in `rf_math/tests/rf_formulas.rs`. Done when
-  `cohn_stripline_matches_wheeler_for_thick_copper` passes for narrow traces too.
+- **The differential impedance is too high, most of all for close pairs.** With 35 µm of copper between planes 0.8 mm
+  apart, by 2.4 % for traces of 0.28 mm with a gap of 0.3 mm, by 6 % with a gap of 0.15 mm, and by 12 % for traces and
+  a gap of 0.1 mm. The common impedance is 1 to 4 % too low. Without thickness, both are exact. We only scale both modes
+  as the thickness changes a single trace, which leaves out the sides that face each other. Cohn (1955) has another rule
+  for close gaps, which adds `2 t / (η₀ s)` for them, and is 0.6 to 2.1 % too high in the same cases. Where:
+  `coupled_stripline_cohn` in `rf_math/src/lib.rs`. Done when a test compares it with 2D for several gaps, to
+  within 2.5 %.
 
 ## Curved dielectrics in 2D
 

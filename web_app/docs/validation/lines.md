@@ -9,12 +9,12 @@ A straight line is the best tested structure: there are formulas for it, and bot
 | Microstrip | 2D | Hammerstad-Jensen | 1.9 % | 6 % |
 | Microstrip, thick copper, 33 to 82 Ω | 3D | Hammerstad-Jensen | −2.5 to −7.7 % | 8 % |
 | Microstrip, copper without thickness, 50 and 85 Ω | 3D | Hammerstad-Jensen | −0.5 and −1.5 % | 6 % |
-| Stripline, copper of 35 µm | 2D | Cohn | +0.1 % | 0.5 % |
-| Stripline, copper of 18 to 200 µm, traces of 0.8 mm and wider | 2D | Cohn | −0.02 to −0.05 % | 0.1 % |
+| Stripline, copper of 35 µm, normal cells | 2D | Wheeler and Cohn | −0.4 % | 0.5 % |
+| Stripline, copper of 18 to 200 µm, traces of 0.08 to 1.6 mm, fine cells | 2D | Wheeler and Cohn | −0.02 to −0.16 % | 0.2 % |
 | Stripline, copper without thickness | 3D | Cohn | −2.0 % | 2.5 % |
 | Microstrip pair, 100 Ω | 2D | Kirschning-Jansen | −0.5 % | 7 % |
 | Microstrip pair, 85 to 130 Ω | 3D | Kirschning-Jansen | −2.0 to −2.3 % | 8 % |
-| Stripline pair, copper of 35 µm | 2D | Cohn | −2.0 % | 2.5 % |
+| Stripline pair, copper of 35 µm | 2D | Cohn | −2.6 % | 3 % |
 | Stripline pair, copper without thickness | 3D | Cohn | −3.8 % | 4.5 % |
 
 Pairs have their differential impedance here. The tests also check the common mode and the coupling.
@@ -27,7 +27,9 @@ Pairs have their differential impedance here. The tests also check the common mo
 | 0.1 mm | −1.4 % | −2.3 % | −1.2 % |
 | 0.05 mm | −0.9 % | −1.4 % | −0.9 % |
 
-**For a pair of thick copper, the formula is only close.** It takes the thickness into account as if each trace were alone, without the sides that face each other. In 2D, the pair is 0.4 % off without thickness, and 2.0 % with 35 µm.
+**For a pair of thick copper, the formula is only close.** It takes the thickness into account as if each trace were alone, without the sides that face each other. In 2D, the pair is 0.4 % off without thickness, and 2.6 % with 35 µm. Closer pairs are [off by more](../todo/validation#the-formula-for-stripline-pairs-of-thick-copper).
+
+**For a single trace, we take the better of two.** The exact formula for thin copper, with a trace as much wider as Wheeler says that thick copper makes it, is for narrow traces. Cohn's formula for wide traces is better for very thick copper. Together they are within 0.35 % of a very fine 2D solve, for traces wider than a tenth of the space between the planes and copper of up to a fifth of it.
 
 ## Coaxial cable
 

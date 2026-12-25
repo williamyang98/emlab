@@ -279,16 +279,51 @@ fn stripline_wheeler_air(w: f64, b: f64, t: f64) -> f64 {
     30.0 * (1.0 + 0.5 * q * (q + (q * q + 6.27).sqrt())).ln()
 }
 
+/// In air, with a plane spacing of 1.
+fn stripline_air(w: f64, t: f64) -> f64 {
+    let half = 0.5 * (1.0 - t);
+    rf_math::stripline_cohn(w, half, 1.0, half, 1.0, t).unwrap().z0_ohms
+}
+
 #[test]
-fn cohn_stripline_matches_wheeler_for_thick_copper() {
-    let b = 1.0;
+fn stripline_matches_wheeler_and_a_fine_2d_solve_for_thick_copper() {
     for t in [0.01, 0.04, 0.1, 0.2] {
-        for w in [0.45, 0.7, 1.0, 2.0] {
-            let half = 0.5 * (b - t);
-            let cohn = rf_math::stripline_cohn(w, half, 1.0, half, 1.0, t).unwrap().z0_ohms;
-            let wheeler = stripline_wheeler_air(w, b, t);
-            assert!((cohn / wheeler - 1.0).abs() < 0.006, "w {w} t {t}: {cohn} and {wheeler}");
+        for w in [0.1, 0.2, 0.3, 0.45, 0.7, 1.0, 2.0] {
+            let (z0, wheeler) = (stripline_air(w, t), stripline_wheeler_air(w, 1.0, t));
+            assert!((z0 / wheeler - 1.0).abs() < 0.006, "w {w} t {t}: {z0} and {wheeler}");
         }
+    }
+    // From `electrostatic_2d` with cells of 0.0001 at the corners, good to 0.05 %
+    for (w, t, solved, limit) in [
+        (0.1, 0.02, 176.57, 0.002),
+        (0.1, 0.1, 142.63, 0.003),
+        (0.3, 0.1, 103.90, 0.001),
+        (0.1, 0.2, 118.56, 0.0035),
+        (0.45, 0.4, 56.46, 0.001),
+        (0.2, 0.4, 75.48, 0.0075),
+    ] {
+        let z0 = stripline_air(w, t);
+        assert!((z0 / solved - 1.0).abs() < limit, "w {w} t {t}: {z0} and {solved}");
+    }
+}
+
+/// The formula used to change to another one at a width of 0.35 times the gap. A search for a width needs one that only
+/// falls.
+#[test]
+fn stripline_impedance_falls_steadily_with_width_and_thickness() {
+    for t in [0.0, 1e-13, 0.01, 0.04, 0.1, 0.2, 0.4] {
+        let mut last = stripline_air(0.03, t);
+        for k in 1..900 {
+            let z0 = stripline_air(0.03 * 1.01f64.powi(k), t);
+            // 1 % wider is at most 1 % lower
+            assert!((0.989..1.0).contains(&(z0 / last)), "t {t}, step {k}: {last} to {z0}");
+            last = z0;
+        }
+    }
+    for w in [0.05, 0.3, 2.0] {
+        let z0 = [0.0, 1e-6, 1e-3, 0.01, 0.1, 0.3].map(|t| stripline_air(w, t));
+        assert!(z0.is_sorted_by(|a, b| a > b), "{w}: {z0:?}");
+        assert!((z0[1] / z0[0] - 1.0).abs() < 1e-3, "{w}: {z0:?}");
     }
 }
 

@@ -248,7 +248,9 @@ def stripline_cohn(
     """A centred or offset stripline between two planes, with a dielectric on each side.
 
     S. B. Cohn, "Characteristic Impedance of the Shielded-Strip Transmission Line", IRE Trans.
-    MTT-2, 1954; offset and mixed dielectrics after B. C. Wadell, 1991, Ch. 3.5."""
+    MTT-2, 1954, and H. A. Wheeler, "Transmission-Line Properties of a Strip Line Between Parallel
+    Planes", IEEE Trans. MTT-26, 1978, for thick copper; offset and mixed dielectrics after
+    B. C. Wadell, 1991, Ch. 3.5."""
 
 
 def coupled_stripline_cohn(

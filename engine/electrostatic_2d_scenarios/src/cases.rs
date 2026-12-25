@@ -313,8 +313,8 @@ fn build_line_preset(id: Scenario2dId, preset: LinePreset) -> Result<BuiltScenar
     let analytics = config.analytics().transpose().ok().flatten();
     // The presets have etched copper, and microstrips have solder mask, which the formulas don't
     let limit_pct = match preset {
-        LinePreset::StriplineSingle => 2.5,
-        LinePreset::StriplineDifferential => 4.0,
+        LinePreset::StriplineSingle => 1.5,
+        LinePreset::StriplineDifferential => 2.0,
         _ => 12.0,
     };
 
