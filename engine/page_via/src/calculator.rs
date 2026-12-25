@@ -34,7 +34,11 @@ impl ViaPage {
         ui::Split::designer_right("via:results").default_size(384.0).show(ui, |ui| self.results_ui(ui));
         ui::main_area(ui, |ui| {
             ui::panel_stack(ui, "via:params_scroll", |ui| {
-                self.designer.parameter_panels(ui, &mut self.design.via, None, false);
+                let (searched, can_search) = self.inline_search();
+                let edit = self.designer.parameter_panels(ui, &mut self.design.via, searched, can_search);
+                if let Some(param) = edit.search_param {
+                    self.search_param(&ui.ctx().clone(), param);
+                }
                 self.solver_panels_ui(ui);
             });
         });
@@ -128,6 +132,14 @@ impl ViaPage {
         {
             ui.add_space(4.0);
             ui.colored_label(warn, format!("3D is of the design before: {changes}"));
+        }
+        if let Some((name, _)) = self.searches_3d.run_of(&self.design.via) {
+            ui.add_space(4.0);
+            ui.weak(format!("3D is from {name}"));
+        }
+        if let Some((tone, text)) = self.inline_search_outcome() {
+            ui.add_space(4.0);
+            ui.colored_label(tone.in_ui(ui), text);
         }
         let validation = self.design.validate();
         let failed = [validation.as_ref().err().map(String::as_str), self.cuts.error(), self.error_3d()];

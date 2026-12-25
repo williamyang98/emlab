@@ -7,29 +7,30 @@
 //! - Multi-slice 2D `Workbench` field inspector (Side R–Z, Core Top X–Y, Antipad Top X–Y)
 //! - One-click **"Open in Via 3D"** handoff
 
+pub mod optimiser_tab;
+
 use electrostatic_2d_ui::{
     CpuScope, Mesher2dFields, ProfileSession, Viewport2d, Workbench2dData, mesher_2d_panel,
     profile_session,
 };
 use search_ui::{SearchAction, SearchPanel, SearchView};
 use via_design::{
-    ViaConfig, ViaOptimiseStatus, ViaPreset, ViaReading, ViaSearchParam,
+    ViaConfig, ViaPreset, ViaReading, ViaSearchParam,
     preview3d,
     ui::{
         designer::ViaDesigner,
         measurements::{MeasurementsState, measurements_ui},
         readout_rows_ui,
-        tdr_view::{TdrCompare, TdrLine, TdrView, TdrViewState, TDR_PREVIEW_MIN_HEIGHT, tdr_preview_panel, tdr_view_ui},
+        tdr_view::{TDR_PREVIEW_MIN_HEIGHT, tdr_preview_panel},
     },
 };
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
-    ui::{self, CalculateAction, Tone, ViewBar, ViewTab, icon_text, icons, theme},
+    ui::{self, CalculateAction, Tone, ViewBar, ViewTab, icon_text, icons},
 };
 
-use crate::{
-    RunningVia25d, Via25dConfig, Via25dOptimiseSpec, Via25dOptimiser, Via25dResults,
-};
+use crate::{RunningVia25d, Via25dConfig, Via25dResults};
+use optimiser_tab::{OptimiserAction, OptimiserPanel};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PageView {
@@ -53,10 +54,7 @@ pub struct Via25dPage {
 
     // Search & Optimiser state
     search: SearchPanel<Via25dConfig>,
-    opt_enabled_params: Vec<(ViaSearchParam, bool)>,
-    opt_max_runs: usize,
-    opt_runner: Option<Via25dOptimiser>,
-    opt_tdr_view: TdrViewState,
+    optimiser: OptimiserPanel,
 
     // Measurements & 2D Workbench state
     measurements: MeasurementsState,
@@ -84,7 +82,6 @@ impl Via25dPage {
         preview3d::install(render_state);
         let config = Via25dConfig::from_preset(ViaPreset::FourLayer);
         let search = SearchPanel::new(&config);
-        let opt_enabled_params = Via25dOptimiseSpec::body_params(&config.via);
         Self {
             view: PageView::Calculator,
             active_config: config.clone(),
@@ -95,10 +92,7 @@ impl Via25dPage {
             profile_session: None,
             designer: ViaDesigner::default(),
             search,
-            opt_enabled_params,
-            opt_max_runs: 10,
-            opt_runner: None,
-            opt_tdr_view: TdrViewState::default(),
+            optimiser: OptimiserPanel::default(),
             measurements: MeasurementsState::default(),
             selected_slice: 0,
             viewport: Viewport2d::default(),
@@ -117,26 +111,12 @@ impl Via25dPage {
     }
 
     fn is_running(&self) -> bool {
-        self.runner.is_some()
-            || self.search.is_running()
-            || self.opt_runner.as_ref().is_some_and(Via25dOptimiser::is_running)
+        self.runner.is_some() || self.search.is_running() || self.optimiser.is_running()
     }
 
     fn set_target_ohms(&mut self, target: f64) {
         self.search.form.target_value = target;
         self.draft_config.via.set_target_ohms(target);
-    }
-
-    fn sync_opt_params(&mut self) {
-        let wanted = Via25dOptimiseSpec::body_params(&self.draft_config.via);
-        let same = wanted.len() == self.opt_enabled_params.len()
-            && wanted
-                .iter()
-                .zip(&self.opt_enabled_params)
-                .all(|((a, _), (b, _))| a == b);
-        if !same {
-            self.opt_enabled_params = wanted;
-        }
     }
 
     fn spawn_solve(&mut self, cfg: &Via25dConfig, ctx: &egui::Context) -> bool {
@@ -158,10 +138,8 @@ impl Via25dPage {
 
     fn trigger_solve(&mut self, ctx: &egui::Context) {
         self.search.stop();
-        self.search.clear_inspection();
-        if let Some(opt) = &mut self.opt_runner {
-            opt.stop();
-        }
+        self.clear_inspection();
+        self.optimiser.stop();
         let next = self.draft_config.clone();
         self.profile_session = Some(profile_session(format!("Via 2.5D: {}", next.via.label())));
         if self.spawn_solve(&next, ctx) {
@@ -179,9 +157,8 @@ impl Via25dPage {
             self.last_error = Some(err);
             return;
         }
-        if let Some(opt) = &mut self.opt_runner {
-            opt.stop();
-        }
+        self.optimiser.stop();
+        self.optimiser.inspected = None;
         let title = self.search.title(&self.draft_config);
         self.profile_session = Some(profile_session(format!("Via 2.5D Search: {title}")));
         match self.search.start(&self.draft_config) {
@@ -201,28 +178,25 @@ impl Via25dPage {
 
     fn start_optimiser(&mut self, ctx: &egui::Context) {
         self.search.stop();
-        self.sync_opt_params();
-        let body: Vec<_> = self
-            .opt_enabled_params
-            .iter()
-            .filter_map(|&(p, on)| on.then_some(p))
-            .collect();
-        let mut spec =
-            Via25dOptimiseSpec::new(&self.draft_config.via, self.draft_config.via.port_ohms, &body);
-        spec.max_runs = self.opt_max_runs;
-        match Via25dOptimiser::new(&self.draft_config, spec) {
-            Ok(opt) => {
-                if let Some(cand) = opt.next_candidate().cloned() {
-                    self.opt_runner = Some(opt);
-                    if self.spawn_solve(&cand, ctx) {
-                        self.active_config = cand;
-                    } else if let Some(opt) = &mut self.opt_runner {
-                        opt.fail(self.last_error.clone().unwrap_or_default());
-                    }
-                }
-            }
-            Err(err) => self.last_error = Some(err),
+        self.clear_inspection();
+        self.optimiser.start(&self.draft_config);
+        self.run_optimiser_candidate(ctx);
+    }
+
+    fn run_optimiser_candidate(&mut self, ctx: &egui::Context) {
+        let Some(config) = self.optimiser.next_config().cloned() else {
+            return;
+        };
+        if self.spawn_solve(&config, ctx) {
+            self.active_config = config;
+        } else {
+            self.optimiser.fail(self.last_error.as_deref().unwrap_or_default());
         }
+    }
+
+    fn clear_inspection(&mut self) {
+        self.search.clear_inspection();
+        self.optimiser.inspected = None;
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -262,30 +236,14 @@ impl Via25dPage {
                             self.profile_session = None;
                         }
                     }
-                } else if self
-                    .opt_runner
-                    .as_ref()
-                    .is_some_and(Via25dOptimiser::is_running)
-                {
-                    self.results = Some(res.clone());
-                    let next = {
-                        let opt = self.opt_runner.as_mut().unwrap();
-                        if let Err(err) = opt.record(res) {
-                            opt.fail(err);
-                            None
-                        } else {
-                            opt.next_candidate().cloned()
-                        }
-                    };
-                    if let Some(cand) = next {
-                        if self.spawn_solve(&cand, ctx) {
-                            self.active_config = cand;
-                        } else if let Some(opt) = &mut self.opt_runner {
-                            opt.fail(self.last_error.clone().unwrap_or_default());
-                        }
-                    } else if let Some(best) =
-                        self.opt_runner.as_ref().and_then(Via25dOptimiser::best)
+                } else if self.optimiser.is_running() {
+                    self.optimiser.record(res.clone());
+                    self.results = Some(res);
+                    self.run_optimiser_candidate(ctx);
+                    if !self.optimiser.is_running()
+                        && let Some(best) = self.optimiser.best()
                     {
+                        self.active_config = best.config.clone();
                         self.results = Some(best.results.clone());
                     }
                 } else {
@@ -298,34 +256,25 @@ impl Via25dPage {
                 if self.search.is_running() {
                     self.search.fail(err.clone());
                 }
-                if let Some(opt) = &mut self.opt_runner
-                    && opt.is_running()
-                {
-                    opt.fail(err);
-                }
+                self.optimiser.fail(&err);
                 self.profile_session = None;
             }
         }
     }
 
     fn displayed_results(&self) -> Option<&Via25dResults> {
-        if let Some((_, pt)) = self.search.inspected() {
-            return Some(&pt.results);
-        }
-        self.results.as_ref()
+        let searched = self.search.inspected().map(|(_, point)| &point.results);
+        let optimised = self.optimiser.inspected_point().map(|point| &point.results);
+        optimised.or(searched).or(self.results.as_ref())
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, _render_state: Option<&egui_wgpu::RenderState>) {
         self.poll(ui.ctx());
         let is_running = self.is_running();
 
-        let opt_title = match &self.opt_runner {
-            Some(opt) if !opt.points().is_empty() => format!("Optimiser ({})", opt.points().len()),
-            _ => "Optimiser".to_owned(),
-        };
         let tabs = [
             ViewTab::new(PageView::Calculator, "Calculator"),
-            ViewTab::new(PageView::Optimiser, opt_title),
+            ViewTab::new(PageView::Optimiser, self.optimiser.tab_title()),
             ViewTab::new(PageView::Search, self.search.tab_title()),
             ViewTab::new(PageView::Measurements, "Measurements"),
             ViewTab::workbench(PageView::Workbench),
@@ -369,7 +318,6 @@ impl Via25dPage {
         let edit = self.designer.stackup_column(ui, "via_25d:stackup", design);
         if edit.retargeted {
             self.search.form.target_value = self.draft_config.via.port_ohms;
-            self.sync_opt_params();
         }
         if edit.changed {
             self.search.sync_with_config(&self.draft_config);
@@ -445,10 +393,7 @@ impl Via25dPage {
         let validation = self.draft_config.validate();
         let running = self.is_running();
         let is_searching = self.search.is_running();
-        let is_optimising = self
-            .opt_runner
-            .as_ref()
-            .is_some_and(Via25dOptimiser::is_running);
+        let is_optimising = self.optimiser.is_running();
         let is_fresh = self.results.is_some() && self.draft_config == self.active_config;
         let outdated = !is_fresh && !running && self.results.is_some();
 
@@ -577,9 +522,7 @@ impl Via25dPage {
             if cancel_requested {
                 self.runner = None;
                 self.search.stop();
-                if let Some(opt) = &mut self.opt_runner {
-                    opt.stop();
-                }
+                self.optimiser.stop();
                 self.profile_session = None;
             }
             ui.add_space(4.0);
@@ -601,108 +544,23 @@ impl Via25dPage {
     }
 
     fn optimiser_ui(&mut self, ui: &mut egui::Ui) {
-        self.sync_opt_params();
-        let ctx = ui.ctx().clone();
-        let running = self.is_running();
-        ui::Split::left("via_25d:optimiser").min_size(260.0).leave(600.0).show(ui, |ui| {
-            ui::panel_stack(ui, "via_25d:optimiser_scroll", |ui| {
-                ui::panel(ui, "What to Tune", |ui| {
-                    ui.label("Parameters to tune:");
-                    ui.add_space(4.0);
-                    for (param, on) in &mut self.opt_enabled_params {
-                        ui::checkbox(ui, on, param.label(&self.draft_config.via));
-                    }
-                    ui.add_space(6.0);
-                    ui::setting_row(ui, "Max runs", "Maximum 2.5D evaluations", |ui| {
-                        ui.add(egui::DragValue::new(&mut self.opt_max_runs).range(2..=30))
-                    });
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if running {
-                            if ui.button("Stop").clicked()
-                                && let Some(opt) = &mut self.opt_runner
-                            {
-                                opt.stop();
-                                self.runner = None;
-                            }
-                        } else if ui.button("Start Optimiser").clicked() {
-                            self.start_optimiser(&ctx);
-                        }
-                        if let Some(best) = self
-                            .opt_runner
-                            .as_ref()
-                            .and_then(Via25dOptimiser::best)
-                            .cloned()
-                            && !running
-                            && ui.button("Apply Best").clicked()
-                        {
-                            self.draft_config = best.config.clone();
-                            self.active_config = best.config;
-                            self.results = Some(best.results);
-                        }
-                    });
-                });
-                if let Some(opt) = &self.opt_runner {
-                    let status = match opt.status() {
-                        ViaOptimiseStatus::Running => "Running...",
-                        ViaOptimiseStatus::Converged => "Converged",
-                        ViaOptimiseStatus::RunLimit => "Run limit reached",
-                        ViaOptimiseStatus::Stopped => "Stopped",
-                        ViaOptimiseStatus::Failed(e) => e.as_str(),
-                    };
-                    ui::title_bar(ui, "Runs", |ui| ui::chip(ui, status));
-                    ui::panel_body(ui, |ui| {
-                        for (i, pt) in opt.points().iter().enumerate() {
-                            let is_best = opt.best_index() == Some(i);
-                            let tag = if is_best { " ★" } else { "" };
-                            ui.label(format!(
-                                "{}. {} — RMS {:.2} Ω (S11 {}){tag}",
-                                i + 1,
-                                pt.stage.label(),
-                                pt.metrics.score_ohms,
-                                pt.metrics
-                                    .worst_s11_db
-                                    .map_or_else(|| "—".to_owned(), |d| format!("{d:.1} dB")),
-                            ));
-                        }
-                    });
+        let is_idle = self.runner.is_none() && !self.search.is_running();
+        match self.optimiser.ui(ui, &self.draft_config, is_idle) {
+            Some(OptimiserAction::Start) => self.start_optimiser(ui.ctx()),
+            Some(OptimiserAction::Cancel) => {
+                self.optimiser.stop();
+                self.runner = None;
+            }
+            Some(OptimiserAction::Use(config)) => {
+                if let Some(point) = self.optimiser.points().iter().find(|p| p.config == *config) {
+                    self.results = Some(point.results.clone());
                 }
-            });
-        });
-        ui::main_area(ui, |ui| {
-            let dark = ui.visuals().dark_mode;
-            let view = self.opt_runner.as_ref().and_then(|opt| {
-                let first = opt.points().first()?;
-                let best = opt.best()?;
-                let mut lines = vec![TdrLine {
-                    name: "Original".to_owned(),
-                    tdr: &first.results.tdr,
-                    color: theme::series(1, dark),
-                    width: 1.5,
-                }];
-                if opt.best_index() != Some(0) {
-                    lines.push(TdrLine {
-                        name: "Best".to_owned(),
-                        tdr: &best.results.tdr,
-                        color: theme::series(0, dark),
-                        width: 2.2,
-                    });
-                }
-                Some(TdrView {
-                    id: "via_25d:opt_tdr",
-                    lines,
-                    shaded: &best.results.tdr,
-                    compare: (opt.best_index() != Some(0)).then(|| TdrCompare {
-                        reference_name: "Original".to_owned(),
-                        reference: &first.results.tdr,
-                        shaded_name: "Best".to_owned(),
-                        is_progress: true,
-                    }),
-                    target_ohms: Some(opt.spec().target_ohms),
-                })
-            });
-            tdr_view_ui(ui, &mut self.opt_tdr_view, view);
-        });
+                self.active_config = (*config).clone();
+                self.draft_config = *config;
+            }
+            Some(OptimiserAction::Inspect) => self.search.clear_inspection(),
+            None => {}
+        }
     }
 
     fn search_tab_ui(&mut self, ui: &mut egui::Ui) {
@@ -736,10 +594,12 @@ impl Via25dPage {
     }
 
     fn measurements_ui(&mut self, ui: &mut egui::Ui) {
-        let inspected = self.search.inspected().map(|(_, pt)| &pt.results);
-        let run = inspected.or(self.results.as_ref()).map(Via25dResults::measurements);
+        // Taken out, as it is drawn while the results are borrowed
+        let mut state = std::mem::take(&mut self.measurements);
+        let run = self.displayed_results().map(Via25dResults::measurements);
         let target_ohms = run.map(|run| run.config.port_ohms);
-        measurements_ui(ui, "via_25d:measurements", &mut self.measurements, run, target_ohms);
+        measurements_ui(ui, "via_25d:measurements", &mut state, run, target_ohms);
+        self.measurements = state;
     }
 
     fn workbench_ui(&mut self, ui: &mut egui::Ui, is_running: bool) {
@@ -750,11 +610,10 @@ impl Via25dPage {
         if self.selected_slice >= slice_names.len() {
             self.selected_slice = 0;
         }
-        let res = self
-            .search
-            .inspected()
-            .map(|(_, pt)| &pt.results)
-            .or(self.results.as_ref());
+        // Not `displayed_results`, which would borrow the viewport too
+        let searched = self.search.inspected().map(|(_, point)| &point.results);
+        let optimised = self.optimiser.inspected_point().map(|point| &point.results);
+        let res = optimised.or(searched).or(self.results.as_ref());
         let data = res.and_then(|r| {
             let s = r.slices.get(self.selected_slice)?;
             Some(Workbench2dData {

@@ -1,7 +1,7 @@
 # One Page for Vias
 
-A plan, with the first two of its four [steps](#steps) built. The pages Via 2.5D and Via 3D become one page, **Via**, with one design and the results of both
-solvers beside each other.
+A plan, with the first three of its four [steps](#steps) built. The pages Via 2.5D and Via 3D become one page, **Via**,
+with one design and the results of both solvers beside each other.
 
 **Why.** Both pages already edit the same `ViaConfig` with the same panels, but each has its own copy of the design, and
 even starts with a different via. To compare the solvers, you copy the design over and switch between pages. And a
@@ -302,11 +302,14 @@ The app works after each step, and each is a commit.
 1. **One view of the results** in `via_design`, used by both pages of today. Done: `ViaMeasurements` has the rows and
    plots, and `measurements_ui` the tab.
 2. **The page with Calculator, Measurements and both workbenches**, beside the old pages. Done: it is
-   `engine/page_via`, at `/app/via`. It still takes `bake`, `mesher_fields` and `run_summary_ui` from the page of
-   `via_3d`, so step 4 has to move them.
-3. **Optimiser and Parameter Search** with a choice of the solver. Done when everything that the old pages can do works here.
-4. **Remove the old pages.** Done when `/app/via-25d` and `/app/via-3d` lead to `/app/via`, and the home page, the
-   screenshots and the docs show one page.
+   `engine/page_via`, at `/app/via`.
+3. **Optimiser and Parameter Search** with a choice of the solver. Done: `searches.rs` in `page_via` starts one run after
+   the other, and the forms are the `OptimiserPanel` of each solver and the `SearchPanel` of `search_ui`. The buttons
+   beside the parameters search with the solver chosen in Parameter Search. A saved run can be looked at in Measurements
+   and the workbenches, until the design is edited.
+4. **Remove the old pages.** The new page still takes from them `bake`, `mesher_fields` and `run_summary_ui` of `via_3d`,
+   and both `page/optimiser_tab.rs`, so these have to move first. Done when `/app/via-25d` and `/app/via-3d` lead to
+   `/app/via`, and the home page, the screenshots and the docs show one page.
 
 ## Decided
 

@@ -1,4 +1,4 @@
-//! The 3D run of the design, and the results of the runs before it. The page of the 3D Workbench.
+//! The 3D run of the design or of a search, and the results of the runs before it. The page of the 3D Workbench.
 
 use std::sync::Arc;
 
@@ -25,6 +25,31 @@ pub struct Going {
     /// From 0 to 1.
     pub fraction: f32,
     pub is_paused: bool,
+    /// It is one of the runs of a search or the optimiser.
+    pub is_search: bool,
+}
+
+/// A saved run that is looked at in place of the live one.
+pub struct InspectedRun {
+    pub name: String,
+    pub config: ViaConfig,
+    pub results: ViaResults,
+}
+
+/// Runs of other designs, one after the other, for a search or the optimiser.
+struct Job {
+    /// What it is doing, for the progress bar.
+    label: String,
+    /// Also holds between two runs.
+    is_paused: bool,
+    run: JobRun,
+}
+
+enum JobRun {
+    /// For the next design.
+    Waiting,
+    Running,
+    Done(Result<Box<ViaResults>, String>),
 }
 
 pub struct FdtdDriver {
@@ -34,6 +59,13 @@ pub struct FdtdDriver {
     unit: LengthUnit,
     /// Results by their design, the newest last.
     finished: Vec<(ViaConfig, ViaResults)>,
+    job: Option<Job>,
+    /// The live run is, or was, one of a [`Job`].
+    is_live_of_job: bool,
+    /// The results of the live run are in `finished`.
+    is_live_kept: bool,
+    /// The checks are of this run. The fields and the mesh stay those of the live run, as those aren't saved.
+    pub inspected: Option<InspectedRun>,
 }
 
 impl FdtdDriver {
@@ -41,7 +73,16 @@ impl FdtdDriver {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, design: ViaConfig) -> Result<Self, String> {
         let ctx = GpuContext::from_device_queue(device, queue, PollMode::default_for_target());
         let baked = bake(&ctx, &design)?;
-        Ok(Self { live: PulsedDriver::new(ctx, baked), design, unit: LengthUnit::Mm, finished: Vec::new() })
+        Ok(Self {
+            live: PulsedDriver::new(ctx, baked),
+            design,
+            unit: LengthUnit::Mm,
+            finished: Vec::new(),
+            job: None,
+            is_live_of_job: false,
+            is_live_kept: false,
+            inspected: None,
+        })
     }
 
     pub fn gpu_context(&self) -> &GpuContext {
@@ -66,13 +107,71 @@ impl FdtdDriver {
         self.going().map(|_| (self.live_design(), self.live.results()))
     }
 
+    /// The step that the live run is at, and how many it takes.
+    pub fn steps(&self) -> (usize, usize) {
+        (self.live.sim().current_step(), self.live.run().total_steps())
+    }
+
+    /// Starts to run other designs than the page's, until [`Self::end_job`] or a reset. `label` says what for.
+    pub fn begin_job(&mut self, label: &str) {
+        self.live.halt();
+        self.job = Some(Job { label: label.to_owned(), is_paused: false, run: JobRun::Waiting });
+    }
+
+    pub fn has_job(&self) -> bool {
+        self.job.is_some()
+    }
+
+    /// Runs `config`, once the job isn't paused. [`Self::take_job_results`] has what comes of it.
+    pub fn run_in_job(&mut self, config: &ViaConfig, label: String) {
+        let Some(job) = &mut self.job else {
+            return;
+        };
+        let baked = bake(self.live.gpu_context(), config);
+        let is_started = self.live.replace(baked, !job.is_paused);
+        job.label = label;
+        job.run = if is_started {
+            self.is_live_of_job = true;
+            JobRun::Running
+        } else {
+            JobRun::Done(Err(self.live.last_error.clone().unwrap_or_default()))
+        };
+    }
+
+    /// The results of [`Self::run_in_job`], once.
+    pub fn take_job_results(&mut self) -> Option<Result<ViaResults, String>> {
+        let run = &mut self.job.as_mut()?.run;
+        match std::mem::replace(run, JobRun::Waiting) {
+            JobRun::Done(results) => Some(results.map(|results| *results)),
+            other => {
+                *run = other;
+                None
+            }
+        }
+    }
+
+    /// The simulation stays at the last run.
+    pub fn end_job(&mut self) {
+        if self.job.take().is_some() {
+            self.live.halt();
+        }
+    }
+
     pub fn going(&self) -> Option<Going> {
         let step = self.live.status().current_step;
+        if let Some(job) = &self.job {
+            let fraction = match job.run {
+                JobRun::Waiting => 0.0,
+                _ => (step as f32 / self.live.run().total_steps().max(1) as f32).min(1.0),
+            };
+            return Some(Going { fraction, is_paused: job.is_paused, is_search: true });
+        }
         // The last samples can still be on their way after the last step
         let is_going = self.live.is_running() || (step > 0 && !self.live.results().complete);
         is_going.then(|| Going {
             fraction: (step as f32 / self.live.run().total_steps().max(1) as f32).min(1.0),
             is_paused: !self.live.is_running() && !self.live.is_finished(),
+            is_search: false,
         })
     }
 
@@ -88,7 +187,7 @@ impl FdtdDriver {
 
     /// Shows the geometry and mesh of the design, unless there are fields to look at.
     pub fn show_design(&mut self) {
-        if !self.live.is_running() && self.live.status().current_step == 0 {
+        if self.job.is_none() && !self.live.is_running() && self.live.status().current_step == 0 {
             self.load_design();
         }
     }
@@ -107,17 +206,17 @@ impl FdtdDriver {
             return true;
         }
         let baked = self.design.validate().and_then(|()| bake(self.live.gpu_context(), &self.design));
+        self.is_live_of_job = false;
         self.live.replace(baked, false)
     }
 
-    fn keep_results(&mut self) {
-        let config = self.live_design();
+    /// Takes the results of a run into those that [`Self::results_of`] finds, as the [latest](Self::latest).
+    pub fn keep(&mut self, config: &ViaConfig, results: &ViaResults) {
         if self.finished.last().is_some_and(|(last, _)| last == config) {
             return;
         }
-        let kept = (config.clone(), self.live.results().clone());
-        self.finished.retain(|(config, _)| *config != kept.0);
-        self.finished.push(kept);
+        self.finished.retain(|(kept, _)| kept != config);
+        self.finished.push((config.clone(), results.clone()));
         if self.finished.len() > MAX_KEPT {
             self.finished.remove(0);
         }
@@ -130,15 +229,27 @@ impl SimSource for FdtdDriver {
     }
 
     fn status(&self) -> SourceStatus {
-        self.live.status()
+        let mut status = self.live.status();
+        if let Some(job) = &self.job {
+            // Between two runs too
+            status.is_running = !job.is_paused;
+        }
+        status
     }
 
+    /// A search goes on whatever the design is.
     fn cannot_start(&self) -> Option<String> {
+        if self.job.is_some() {
+            return None;
+        }
         self.design.validate().err()
     }
 
     fn run_progress(&self) -> RunProgress {
-        self.live.run_progress()
+        match &self.job {
+            Some(Job { label, run: JobRun::Waiting, .. }) => RunProgress { text: label.clone(), fraction: None },
+            job => self.live.progress_of(job.as_ref().map(|job| job.label.as_str())),
+        }
     }
 
     fn suggested_z_slice(&self) -> usize {
@@ -153,29 +264,52 @@ impl SimSource for FdtdDriver {
         self.live.scene_geometry()
     }
 
-    /// Starts the design if it was changed, and otherwise carries on.
+    /// Starts the design if it was changed, and otherwise carries on. A search is paused and resumed instead.
     fn set_running(&mut self, running: bool) {
-        if !running || self.load_design() {
+        if let Some(job) = &mut self.job {
+            job.is_paused = !running;
+            // A finished run only waits for its results, and starting it would run it again
+            if matches!(job.run, JobRun::Running) && !self.live.is_finished() {
+                self.live.set_running(running);
+            }
+        } else if !running || self.load_design() {
             self.live.set_running(running);
         }
     }
 
     fn step(&mut self, steps: usize) {
-        if self.live.is_running() || self.load_design() {
+        if let Some(job) = &mut self.job {
+            if matches!(job.run, JobRun::Running)
+                && (self.live.is_running() || job.is_paused)
+                && let Err(why) = self.live.try_step(steps)
+            {
+                job.run = JobRun::Done(Err(why));
+            }
+        } else if self.live.is_running() || self.load_design() {
             self.live.step(steps);
         }
     }
 
+    /// Back to step 0, paused. Ends a search.
     fn reset(&mut self) {
+        self.job = None;
         self.live.reset();
     }
 
     fn poll(&mut self) -> SourceEvents {
         let readback = self.live.poll_readback();
-        if readback.drained && self.live.results().complete {
-            self.keep_results();
+        let is_complete = readback.drained && self.live.results().complete;
+        self.is_live_kept &= is_complete;
+        if let Some(job) = &mut self.job {
+            if is_complete && matches!(job.run, JobRun::Running) {
+                job.run = JobRun::Done(Ok(Box::new(self.live.results().clone())));
+            }
+        } else if is_complete && !self.is_live_of_job && !self.is_live_kept {
+            self.is_live_kept = true;
+            let (config, results) = (self.live_design().clone(), self.live.results().clone());
+            self.keep(&config, &results);
         }
-        self.live.take_events(readback.updated || !readback.drained)
+        self.live.take_events(readback.updated || !readback.drained || self.job.is_some())
     }
 }
 
@@ -197,11 +331,22 @@ impl WorkbenchPage for FdtdDriver {
             ui::panel_body(ui, |ui| {
                 let changes = self.design.changes_since(self.live_design(), self.unit);
                 if !changes.is_empty() {
-                    let text = format!("Fields of the design before: {}. Start runs the new one.", changes.join(", "));
+                    let changes = changes.join(", ");
+                    let text = if self.is_live_of_job {
+                        format!("Fields of a run of the search or optimiser. Your design differs: {changes}.")
+                    } else {
+                        format!("Fields of the design before: {changes}. Start runs the new one.")
+                    };
                     ui.colored_label(ui::Tone::Warn.in_ui(ui), text);
                     ui.separator();
                 }
-                run_summary_ui(ui, self.live.run(), (self.live_design(), self.live.results()));
+                let mut shown = (self.live_design(), self.live.results());
+                if let Some(InspectedRun { name, config, results }) = &self.inspected {
+                    ui.label(format!("The checks are of {name}. The mesh and fields are of the last run."));
+                    ui.separator();
+                    shown = (config, results);
+                }
+                run_summary_ui(ui, self.live.run(), shown);
             });
         });
     }

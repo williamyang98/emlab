@@ -3500,6 +3500,7 @@ dependencies = [
  "electrostatic_2d_ui",
  "gpu_common",
  "pcb_stackup",
+ "search_ui",
  "via_25d",
  "via_3d",
  "via_design",

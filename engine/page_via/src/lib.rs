@@ -1,18 +1,21 @@
 //! The Via page of the workbench: one design, and what 2.5D and 3D give for it, beside each other.
 //!
 //! 2.5D follows the design ([`cuts`]), as it takes a fraction of a second. 3D runs when it is asked to ([`fdtd`]), and
-//! goes on whichever tab shows. The 3D Workbench has the shell of the other 3D pages, and the page draws the rest.
+//! goes on whichever tab shows. The searches and optimisers of both ([`searches`]) run beside that, and 3D does
+//! one thing at a time. The 3D Workbench has the shell of the other 3D pages, and the page draws the rest.
 
 mod calculator;
 pub mod cuts;
 pub mod fdtd;
+mod search_tabs;
+pub mod searches;
 pub mod status;
 
 use egui_wgpu::RenderState;
 use electrostatic_2d_ui::{Viewport2d, Workbench2dData};
 use via_25d::Via25dConfig;
 use via_design::{
-    ComparedRun, ViaConfig, ViaPreset, preview3d,
+    ComparedRun, ViaConfig, ViaPreset, ViaSolver, preview3d,
     ui::{
         designer::ViaDesigner,
         measurements::{MeasurementsState, compared_measurements_ui},
@@ -27,50 +30,40 @@ use visualiser_ui::{
 
 use cuts::FollowingCuts;
 use fdtd::{FdtdDriver, Going};
+use searches::{Searches3d, Searches25d};
 use status::{Fit, Status, short_list};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Calculator,
+    Optimiser,
+    Search,
     Measurements,
     Workbench25d,
     Workbench3d,
 }
 
 impl Tab {
-    pub const ALL: [Self; 4] = [Self::Calculator, Self::Measurements, Self::Workbench25d, Self::Workbench3d];
+    pub const ALL: [Self; 6] = [
+        Self::Calculator,
+        Self::Optimiser,
+        Self::Search,
+        Self::Measurements,
+        Self::Workbench25d,
+        Self::Workbench3d,
+    ];
 
     /// Which workbench it is, if it is one.
     fn workbench_of(self) -> &'static str {
         match self {
-            Self::Calculator | Self::Measurements => "",
+            Self::Calculator | Self::Optimiser | Self::Search | Self::Measurements => "",
             Self::Workbench25d => "2.5D",
             Self::Workbench3d => "3D",
         }
     }
 
-    fn view_tab(self) -> ViewTab<()> {
-        let workbench = |hover| {
-            OtherParts { workbench_of: self.workbench_of(), ..OtherParts::default() }.workbench(()).hover(hover)
-        };
-        match self {
-            Self::Calculator => ViewTab::new((), "Calculator"),
-            Self::Measurements => ViewTab::new((), "Measurements"),
-            Self::Workbench25d => workbench("The cuts that 2.5D solves, with their mesh and fields"),
-            Self::Workbench3d => workbench("The 3D scene, its layers and mesh, and the fields in it"),
-        }
-    }
-
     fn others(self) -> impl Iterator<Item = Self> {
         Self::ALL.into_iter().filter(move |&tab| tab != self)
-    }
-
-    /// The tabs beside this one, for the bar that it is in.
-    fn other_parts(self) -> OtherParts {
-        let first = Self::ALL.iter().position(|&tab| tab == self).unwrap_or(0);
-        let mut before: Vec<_> = self.others().map(Self::view_tab).collect();
-        let after = before.split_off(first);
-        OtherParts { before, after, workbench_of: self.workbench_of() }
     }
 }
 
@@ -85,6 +78,16 @@ pub struct ViaPage {
     fdtd: Option<VisualiserUi<FdtdDriver>>,
     /// Why there is no 3D.
     fdtd_error: Option<String>,
+    pub searches_25d: Searches25d,
+    pub searches_3d: Searches3d,
+    /// What the Optimiser works with.
+    pub optimiser_solver: ViaSolver,
+    /// What the Parameter Search works with, and the buttons beside the parameters.
+    pub search_solver: ViaSolver,
+    /// The last search was started beside its parameter, and the design wasn't edited since.
+    has_inline_search: bool,
+    /// The design that [`Self::follow_design`] has seen last.
+    followed_design: Via25dConfig,
     measurements: MeasurementsState,
     cuts_viewport: Viewport2d,
     shown_cut: usize,
@@ -95,10 +98,18 @@ impl ViaPage {
     pub fn new(render_state: &RenderState) -> Self {
         preview3d::install(render_state);
         let first = ViaConfig { resolution_m: ViaConfig::SWEEP_M[1], ..ViaConfig::from_preset(ViaPreset::FourLayer) };
+        let design = Via25dConfig::from_via(first);
         Self {
             render_state: render_state.clone(),
             tab: Tab::Calculator,
-            design: Via25dConfig::from_via(first),
+            searches_25d: Searches25d::new(&design),
+            searches_3d: Searches3d::new(&design.via),
+            // It starts from a fit in 2.5D anyway
+            optimiser_solver: ViaSolver::Fdtd3d,
+            search_solver: ViaSolver::Cuts25d,
+            has_inline_search: false,
+            followed_design: design.clone(),
+            design,
             designer: ViaDesigner::default(),
             cuts: FollowingCuts::default(),
             fdtd: None,
@@ -167,6 +178,7 @@ impl ViaPage {
 
     fn cancel_3d(&mut self) {
         if let Some(shell) = &mut self.fdtd {
+            self.searches_3d.cancel(shell.driver_mut());
             shell.driver_mut().reset();
         }
     }
@@ -204,7 +216,6 @@ impl ViaPage {
         shell.set_inspector_gpu(gpu);
         shell.on_egui_init(&mut self.render_state.renderer.write(), self.render_state.target_format);
         shell.set_profiler(self.profiler.clone());
-        shell.set_other_parts(Tab::Workbench3d.other_parts());
         Ok(shell)
     }
 
@@ -275,15 +286,46 @@ impl ViaPage {
         self.fdtd_error.as_deref().or_else(|| self.driver()?.error())
     }
 
+    fn view_tab(&self, tab: Tab) -> ViewTab<()> {
+        let workbench = |hover| {
+            OtherParts { workbench_of: tab.workbench_of(), ..OtherParts::default() }.workbench(()).hover(hover)
+        };
+        match tab {
+            Tab::Calculator => ViewTab::new((), "Calculator"),
+            Tab::Optimiser => ViewTab::new((), self.optimiser_title())
+                .hover("Tunes several parameters at once, until the TDR is as close to the target as it gets"),
+            Tab::Search => ViewTab::new((), self.search_title())
+                .hover("Changes one parameter until one number is what you want"),
+            Tab::Measurements => ViewTab::new((), "Measurements"),
+            Tab::Workbench25d => workbench("The cuts that 2.5D solves, with their mesh and fields"),
+            Tab::Workbench3d => workbench("The 3D scene, its layers and mesh, and the fields in it"),
+        }
+    }
+
+    /// The tabs beside the one that shows, for the bar that it is in.
+    fn other_parts(&self) -> OtherParts {
+        let first = Tab::ALL.iter().position(|&tab| tab == self.tab).unwrap_or(0);
+        let mut before: Vec<_> = self.tab.others().map(|tab| self.view_tab(tab)).collect();
+        let after = before.split_off(first);
+        OtherParts { before, after, workbench_of: self.tab.workbench_of() }
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&RenderState>) {
         let ctx = ui.ctx().clone();
+        let inspected = self.inspected_runs();
+        if self.design != self.followed_design {
+            self.has_inline_search &= self.searches_25d.search.is_running() || self.searches_3d.search.is_running();
+            self.follow_design();
+        }
         self.designer.drive_feed_sizing(&ctx, &self.design.via);
         let repaint = ctx.clone();
         self.cuts.follow(&self.design, ctx.input(|i| i.time), move || repaint.request_repaint());
         self.sync_design();
 
+        let parts = self.other_parts();
         let picked = match (self.tab, &mut self.fdtd) {
             (Tab::Workbench3d, Some(shell)) => {
+                shell.set_other_parts(parts);
                 shell.render_ui(ui);
                 if let Some(render_state) = render_state {
                     shell.sync_renderer(&mut render_state.renderer.write());
@@ -294,9 +336,12 @@ impl ViaPage {
                 if let Some(shell) = shell {
                     shell.advance(&ctx);
                 }
-                self.own_ui(ui)
+                self.own_ui(ui, parts)
             }
         };
+        self.advance_searches(&ctx);
+        self.keep_newest_inspection(inspected);
+        self.show_inspected_checks();
         if let Some(tab) = picked.and_then(|i| self.tab.others().nth(i)) {
             self.show(tab);
             ctx.request_repaint();
@@ -304,14 +349,20 @@ impl ViaPage {
     }
 
     /// The tabs without the shell of the 3D Workbench. Returns which of the other tabs was clicked.
-    fn own_ui(&mut self, ui: &mut egui::Ui) -> Option<usize> {
+    fn own_ui(&mut self, ui: &mut egui::Ui, parts: OtherParts) -> Option<usize> {
         let progress = self.driver().filter(|d| d.going().is_some()).map(|d| d.run_progress());
-        let tabs = self.tab.other_parts().around(vec![self.tab.view_tab()]);
+        let progress_25d = self.searches_25d.progress_label();
+        let tabs = parts.around(vec![self.view_tab(self.tab)]);
         let picked = ViewBar::new("via:view_bar", &tabs).pcb_palette(true).show(
             ui,
             PartView::Own(()),
             &self.profiler,
             |ui, is_narrow| {
+                if let Some(label) = &progress_25d {
+                    ui.separator();
+                    ui.spinner();
+                    ui.label(format!("2.5D: {label}"));
+                }
                 if let Some(progress) = &progress {
                     ui.separator();
                     ui.label("3D");
@@ -324,6 +375,8 @@ impl ViaPage {
         } else {
             match self.tab {
                 Tab::Calculator => ui::main_area(ui, |ui| self.calculator_ui(ui)),
+                Tab::Optimiser => ui::main_area(ui, |ui| self.optimiser_ui(ui)),
+                Tab::Search => ui::main_area(ui, |ui| self.search_tab_ui(ui)),
                 Tab::Measurements => ui::main_area(ui, |ui| self.measurements_ui(ui)),
                 Tab::Workbench25d => self.workbench_25d_ui(ui),
                 Tab::Workbench3d => ui::main_area(ui, |ui| {
@@ -346,6 +399,15 @@ impl ViaPage {
     fn measurements_ui(&mut self, ui: &mut egui::Ui) {
         // Out of `self`, because the runs borrow the results
         let mut state = std::mem::take(&mut self.measurements);
+        if let Some((name, changes, run)) = self.inspected_run() {
+            let is_done = Self::inspection_bar(ui, &name, &changes);
+            compared_measurements_ui(ui, "via:measurements", &mut state, &[run], run.run.config.port_ohms);
+            self.measurements = state;
+            if is_done {
+                self.back_to_design();
+            }
+            return;
+        }
         let status = self.status(ui.input(|i| i.time));
         let fdtd = self.fdtd_run_so_far();
         let runs: Vec<_> = [self.cuts_run(&status), fdtd].into_iter().flatten().collect();
@@ -359,24 +421,36 @@ impl ViaPage {
     }
 
     fn workbench_25d_ui(&mut self, ui: &mut egui::Ui) {
-        let results = self.cuts.results();
+        // Taken out, as they are drawn while the results are borrowed
+        let mut viewport = std::mem::take(&mut self.cuts_viewport);
+        let mut shown = self.shown_cut;
+        let mut is_done = false;
+        let inspected = self.inspected_cuts().is_some().then(|| self.inspected_run()).flatten();
+        // Of the run that is looked at, or else of the design
+        let results = self.inspected_cuts().map(|(_, results)| results).or(self.cuts.results());
         let names: Vec<&str> = results.iter().flat_map(|r| &r.slices).map(|s| s.name.as_str()).collect();
-        if self.shown_cut >= names.len() {
-            self.shown_cut = 0;
+        if shown >= names.len() {
+            shown = 0;
         }
-        let data = results.and_then(|r| r.slices.get(self.shown_cut)).map(|cut| Workbench2dData {
+        let data = results.and_then(|r| r.slices.get(shown)).map(|cut| Workbench2dData {
             scene: Some(&cut.scene),
             discrete: &cut.discrete,
             report: &cut.mesh,
             solutions: &cut.solutions,
         });
-        let shown = &mut self.shown_cut;
-        self.cuts_viewport.ui_with_header(ui, data, self.cuts.is_solving(), |ui| {
+        viewport.ui_with_header(ui, data, self.cuts.is_solving(), |ui| {
+            if let Some((name, changes, _)) = &inspected {
+                is_done = Self::inspection_bar(ui, name, changes);
+            }
             if !names.is_empty() {
                 ui::page_tabs(ui, |ui| {
-                    ui::tab_strip(ui, "via:cuts", names.iter().copied(), shown, true);
+                    ui::tab_strip(ui, "via:cuts", names.iter().copied(), &mut shown, true);
                 });
             }
         });
+        (self.cuts_viewport, self.shown_cut) = (viewport, shown);
+        if is_done {
+            self.back_to_design();
+        }
     }
 }

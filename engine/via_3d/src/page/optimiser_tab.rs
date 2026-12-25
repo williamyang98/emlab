@@ -1,23 +1,19 @@
 //! `Optimiser` tab: the parameters to tune, run control, the progress through every stage, the
-//! original-against-best summary, and the TDR, S-parameter and score graphs for a [`ViaOptimiser`]
-//! driven by the page's live simulation. The draft design only changes when a result is applied.
+//! original-against-best summary, and the TDR, S-parameter and score graphs for a [`ViaOptimiser`].
+//! The page simulates each [`OptimiserPanel::next_config`] and hands back its results. The design
+//! only changes when a result is applied.
 //! The optimiser itself: @design(via_3d_optimiser).
 
 use egui_plot::{
     Axis, Corner, Legend, Line, LineStyle, MarkerShape, Plot, PlotPoints, Points, Span,
     uniform_grid_spacer,
 };
-use ec_fdtd_3d::PulsedRun as _;
 use gpu_common::profiler::{self, ProfileSession};
 use pcb_stackup::LengthUnit;
-use visualiser_ui::{
-    driver::SimSource as _,
-    ui::{self, Palette, icons, theme},
-};
+use visualiser_ui::ui::{self, Palette, icons, theme};
 
 use rf_math::SearchDesign as _;
 
-use super::Via3dDriver;
 use via_design::ui::tdr_view::{TdrCompare, TdrLine, TdrView, TdrViewState, tdr_view_ui};
 use crate::{
     FeedEnd, PreparingOptimiser, ViaConfig, ViaOptimiseOutcome, ViaOptimisePhase, ViaOptimisePoint, ViaOptimiseSpec,
@@ -32,28 +28,57 @@ struct ParamRow {
     bounds: Option<(f64, f64)>,
 }
 
-/// Form and progress of the page's optimiser.
-pub(super) struct OptimiserState {
+/// What the page tells [`OptimiserPanel::ui`] about itself.
+pub struct OptimiserView<'a> {
+    /// The design being edited, which the next start optimises.
+    pub design: &'a ViaConfig,
+    pub target_ohms: f64,
+    pub unit: LengthUnit,
+    /// Nothing else is running in 3D.
+    pub is_idle: bool,
+    pub is_paused: bool,
+    /// How far the current run is, and how many steps it takes.
+    pub steps: (usize, usize),
+    /// `design` was simulated before.
+    pub is_original_known: bool,
+}
+
+/// What the user asked for in [`OptimiserPanel::ui`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum OptimiserAction {
+    Start,
+    /// End it for good, keeping its finished runs.
+    Cancel,
+    SetTarget(f64),
+    /// Make this the design.
+    Use(Box<ViaConfig>),
+    /// A run was picked: [`OptimiserPanel::inspected`].
+    Inspect,
+}
+
+/// The form, the optimiser that is running or ended last, and the run being looked at.
+pub struct OptimiserPanel {
     /// Topology `(differential, with an antipad)` the rows below were built for.
     rows_for: Option<(bool, bool)>,
     /// Both widths, then the gap of a pair. The gap is never enabled together with a width.
     feed: Vec<ParamRow>,
     body: Vec<ParamRow>,
-    pub(super) max_runs: usize,
+    pub max_runs: usize,
     /// Re-run the best design on a finer mesh at the end.
-    pub(super) confirm: bool,
+    pub confirm: bool,
     /// The next engine, while its first runs are worked out.
     preparing: Option<Preparing>,
     engine: Option<ViaOptimiser>,
     start_error: Option<String>,
-    /// Saved run shown in the Measurements tab instead of the live one.
-    pub(super) inspected: Option<usize>,
+    /// The saved run that the page should show instead of its latest one.
+    pub inspected: Option<usize>,
     /// Selected tab of [`GRAPHS`].
     graph: usize,
     /// Show every value of each run in the progress table, not just its score.
     detailed: bool,
     /// Plot S-parameters over all simulated frequencies, not just the scored range.
     full_band: bool,
+    tdr: TdrViewState,
 }
 
 struct Preparing {
@@ -67,7 +92,7 @@ struct Preparing {
 const GRAPHS: [&str; 3] = ["TDR", "S-parameters", "Score per Run"];
 const GRAPH_HEIGHT: f32 = 360.0;
 
-impl Default for OptimiserState {
+impl Default for OptimiserPanel {
     fn default() -> Self {
         Self {
             rows_for: None,
@@ -82,6 +107,7 @@ impl Default for OptimiserState {
             graph: 0,
             detailed: false,
             full_band: false,
+            tdr: TdrViewState::default(),
         }
     }
 }
@@ -385,17 +411,72 @@ fn score_graph_ui(ui: &mut egui::Ui, engine: &ViaOptimiser, shown: usize) {
         });
 }
 
-impl OptimiserState {
-    pub(super) fn is_running(&self) -> bool {
+impl OptimiserPanel {
+    /// Starts to optimise `design`. Its first runs are worked out in the background: see [`Self::poll_start`].
+    /// `original` is what `design` gave before, which saves simulating it again.
+    pub fn start(&mut self, design: &ViaConfig, target_ohms: f64, original: Option<ViaResults>) {
+        self.sync_with_config(design);
+        let spec = self.spec(design, target_ohms);
+        // The page draws all the time while it searches, so it needs no call to do so
+        let session = profiler::session("Via 3D: first guess");
+        match ViaOptimiser::prepare(design, spec, || ()) {
+            Ok(engine) => {
+                (self.engine, self.start_error, self.inspected) = (None, None, None);
+                self.preparing = Some(Preparing { engine, original, _session: session });
+            }
+            Err(err) => self.start_error = Some(err),
+        }
+    }
+
+    /// Returns whether the first run has just become ready.
+    pub fn poll_start(&mut self) -> bool {
+        let Some(engine) = self.preparing.as_mut().and_then(|p| p.engine.poll()) else {
+            return false;
+        };
+        let original = self.preparing.take().and_then(|p| p.original);
+        match engine {
+            Ok(mut engine) => {
+                if let Some(results) = original {
+                    engine.record(results);
+                }
+                self.engine = Some(engine);
+                true
+            }
+            Err(err) => {
+                self.start_error = Some(err);
+                false
+            }
+        }
+    }
+
+    /// The config to simulate next, while it is running.
+    pub fn next_config(&self) -> Option<&ViaConfig> {
+        Some(self.engine.as_ref()?.next_candidate()?.1)
+    }
+
+    /// Takes the results of [`Self::next_config`]. After the last run the best one is inspected.
+    pub fn record(&mut self, results: ViaResults) {
+        let Some(engine) = self.engine.as_mut().filter(|e| e.is_running()) else {
+            return;
+        };
+        engine.record(results);
+        if !engine.is_running() && !matches!(engine.status(), ViaOptimiseStatus::Failed(_)) {
+            self.inspected = engine.best_index();
+        }
+    }
+
+    /// Also while its first runs are worked out.
+    pub fn is_running(&self) -> bool {
         self.is_preparing() || self.engine.as_ref().is_some_and(ViaOptimiser::is_running)
     }
 
     /// Whether there is no run to simulate yet.
-    pub(super) fn is_preparing(&self) -> bool {
+    pub fn is_preparing(&self) -> bool {
         self.preparing.is_some()
     }
 
-    pub(super) fn stop(&mut self) {
+    /// Ends it early and keeps its runs.
+    pub fn stop(&mut self) {
         self.preparing = None;
         if let Some(engine) = &mut self.engine {
             engine.stop();
@@ -403,28 +484,29 @@ impl OptimiserState {
     }
 
     /// Ends a running optimisation because its simulation failed.
-    pub(super) fn fail(&mut self, message: &str) {
+    pub fn fail(&mut self, message: &str) {
         if let Some(engine) = self.engine.as_mut().filter(|e| e.is_running()) {
             engine.fail(message.to_owned());
         }
     }
 
-    pub(super) fn points(&self) -> &[ViaOptimisePoint] {
+    pub fn points(&self) -> &[ViaOptimisePoint] {
         self.engine.as_ref().map_or(&[], ViaOptimiser::points)
     }
 
     /// The saved run that simulated exactly `config`, and its index.
-    pub(super) fn run_of(&self, config: &ViaConfig) -> Option<(usize, &ViaOptimisePoint)> {
+    pub fn run_of(&self, config: &ViaConfig) -> Option<(usize, &ViaOptimisePoint)> {
         let engine = self.engine.as_ref()?;
         (engine.points().iter().enumerate())
             .find(|(i, p)| p.config == *config || engine.design(*i) == Some(config))
     }
 
-    pub(super) fn inspected_point(&self) -> Option<&ViaOptimisePoint> {
+    pub fn inspected_point(&self) -> Option<&ViaOptimisePoint> {
         self.points().get(self.inspected?)
     }
 
-    pub(super) fn tab_title(&self) -> String {
+    /// Title for the tab, with the number of saved runs.
+    pub fn tab_title(&self) -> String {
         match self.points().len() {
             0 => "Optimiser".to_owned(),
             n => format!("Optimiser ({n})"),
@@ -432,7 +514,7 @@ impl OptimiserState {
     }
 
     /// `"Run 3: Probe antipad"` while optimising.
-    pub(super) fn progress_label(&self) -> Option<String> {
+    pub fn progress_label(&self) -> Option<String> {
         if self.is_preparing() {
             return Some("Preparing".to_owned());
         }
@@ -480,7 +562,7 @@ impl OptimiserState {
         }
     }
 
-    pub(super) fn spec(&self, config: &ViaConfig, target_ohms: f64) -> ViaOptimiseSpec {
+    pub fn spec(&self, config: &ViaConfig, target_ohms: f64) -> ViaOptimiseSpec {
         let [feed, body] = [&self.feed, &self.body].map(|rows| {
             let enabled = rows.iter().filter(|r| r.enabled);
             enabled.map(|r| r.param).collect::<Vec<_>>()
@@ -693,92 +775,11 @@ fn summary_rows(
     rows
 }
 
-impl Via3dDriver {
-    /// Starts optimising the draft configuration on the live simulation, once [`Self::poll_optimiser_start`] has its
-    /// first runs.
-    pub(super) fn start_optimiser(&mut self) {
-        self.optimiser.sync_with_config(&self.draft_config);
-        self.clear_inspection();
-        let spec = self
-            .optimiser
-            .spec(&self.draft_config, self.search.form.target_value);
-        let original = self.reusable_original().cloned();
-        // The page draws all the time while it searches, so it needs no call to do so
-        let session = profiler::session("Via 3D: first guess");
-        match ViaOptimiser::prepare(&self.draft_config, spec, || ()) {
-            Ok(engine) => {
-                self.optimiser.start_error = None;
-                self.optimiser.engine = None;
-                self.optimiser.preparing = Some(Preparing { engine, original, _session: session });
-                self.search_paused = false;
-            }
-            Err(err) => self.optimiser.start_error = Some(err),
-        }
-    }
-
-    pub(super) fn poll_optimiser_start(&mut self) {
-        let Some(engine) = self.optimiser.preparing.as_mut().and_then(|p| p.engine.poll()) else {
-            return;
-        };
-        let original = self.optimiser.preparing.take().and_then(|p| p.original);
-        match engine {
-            Ok(mut engine) => {
-                if let Some(results) = original {
-                    engine.record(results);
-                }
-                self.optimiser.engine = Some(engine);
-                self.run_optimiser_candidate();
-            }
-            Err(err) => self.optimiser.start_error = Some(err),
-        }
-    }
-
-    /// Results of the draft design from an earlier run, which save simulating it again.
-    fn reusable_original(&self) -> Option<&ViaResults> {
-        let same_ports = self.draft_config.port_ohms == self.search.form.target_value;
-        let (results, _) = self.simulated_draft().filter(|_| same_ports)?;
-        Some(results)
-    }
-
-    /// Makes `config` the draft design, with the impedance target it was made for.
-    fn adopt_design(&mut self, config: ViaConfig) {
-        self.search.form.target_value = config.port_ohms;
-        self.draft_config = config;
-    }
-
-    /// Records the completed run and launches the next one, or selects the best design.
-    pub(super) fn advance_optimiser(&mut self) {
-        let Some(engine) = &mut self.optimiser.engine else {
-            return;
-        };
-        engine.record(self.live.results().clone());
-        if engine.is_running() {
-            self.run_optimiser_candidate();
-            return;
-        }
-        self.live.halt();
-        if !matches!(engine.status(), ViaOptimiseStatus::Failed(_)) {
-            self.optimiser.inspected = engine.best_index();
-        }
-    }
-
-    pub(super) fn run_optimiser_candidate(&mut self) {
-        let Some((_, config)) = self
-            .optimiser
-            .engine
-            .as_ref()
-            .and_then(ViaOptimiser::next_candidate)
-        else {
-            return;
-        };
-        self.rebake_with_run_state(config.clone(), !self.search_paused, false);
-        if let Some(err) = self.live.last_error.clone() {
-            self.optimiser.fail(&err);
-        }
-    }
-
-    pub(super) fn optimiser_tab_ui(&mut self, ui: &mut egui::Ui) {
-        self.optimiser.sync_with_config(&self.draft_config);
+impl OptimiserPanel {
+    /// The whole tab.
+    pub fn ui(&mut self, ui: &mut egui::Ui, view: &OptimiserView<'_>) -> Option<OptimiserAction> {
+        self.sync_with_config(view.design);
+        let mut action = None;
         ui::panel_stack(ui, "via_3d:optimiser_scroll", |ui| {
             ui::panel(ui, "What to Tune", |ui| {
                 ui.weak(
@@ -787,28 +788,31 @@ impl Via3dDriver {
                      apply a result.",
                 );
                 ui.add_space(4.0);
-                let idle = !self.is_searching() && !self.live.is_running();
-                ui.add_enabled_ui(idle, |ui| self.optimiser_form_ui(ui));
+                let target = ui.add_enabled_ui(self.is_idle(view), |ui| self.form_ui(ui, view)).inner;
                 ui.add_space(6.0);
-                self.optimiser_controls_ui(ui);
+                action = self.controls_ui(ui, view).or(target.map(OptimiserAction::SetTarget));
             });
-            self.optimiser_progress_ui(ui);
-            if self.optimiser.points().is_empty() {
+            action = self.progress_ui(ui, view).or(action.take());
+            if self.points().is_empty() {
                 return;
             }
-            self.optimiser_summary_ui(ui);
-            self.optimiser_graphs_ui(ui);
+            action = self.summary_ui(ui, view).map(OptimiserAction::Use).or(action.take());
+            self.graphs_ui(ui);
         });
+        action
     }
 
-    fn optimiser_form_ui(&mut self, ui: &mut egui::Ui) {
-        let config = &self.draft_config;
-        let unit = self.designer.unit;
-        let target = self.search.form.target_value;
+    /// Whether a design can be started or used.
+    fn is_idle(&self, view: &OptimiserView<'_>) -> bool {
+        view.is_idle && !self.is_running()
+    }
+
+    /// Returns the target, if it was changed.
+    fn form_ui(&mut self, ui: &mut egui::Ui, view: &OptimiserView<'_>) -> Option<f64> {
+        let &OptimiserView { design: config, target_ohms: target, unit, .. } = view;
         let mut new_target = target;
-        let resolved = self.optimiser.spec(config, target);
-        let original_known = self.reusable_original().is_some();
-        let state = &mut self.optimiser;
+        let resolved = self.spec(config, target);
+        let state = self;
         // The best values found, for the parameters that were tuned.
         let found: Vec<(ViaSearchParam, f64)> = match &state.engine {
             Some(engine) => (engine.spec().feed.iter().chain(&engine.spec().body))
@@ -881,7 +885,7 @@ impl Via3dDriver {
         if confirm {
             plan.push("1 finer-mesh check".to_owned());
         }
-        ui.weak(if original_known {
+        ui.weak(if view.is_original_known {
             format!(
                 "Simulates {}. Your original design is already simulated and is reused.",
                 plan.join(" and ")
@@ -890,54 +894,39 @@ impl Via3dDriver {
             plan.insert(0, "your original design".to_owned());
             format!("Simulates {}.", plan.join(", then "))
         });
-        if new_target != target {
-            self.set_target_ohms(new_target);
-        }
+        (new_target != target).then_some(new_target)
     }
 
-    fn optimiser_controls_ui(&mut self, ui: &mut egui::Ui) {
-        if self.optimiser.is_running() {
-            if ui::cancel_button(ui, "Cancel").clicked() {
-                self.reset();
-            }
-            if self.optimiser.is_preparing() {
+    fn controls_ui(&self, ui: &mut egui::Ui, view: &OptimiserView<'_>) -> Option<OptimiserAction> {
+        if self.is_running() {
+            let is_cancelled = ui::cancel_button(ui, "Cancel").clicked();
+            if self.is_preparing() {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.weak("Working out a first guess with the 2.5D model");
                 });
             }
-            return;
+            return is_cancelled.then_some(OptimiserAction::Cancel);
         }
-        let valid = self.draft_config.validate();
-        let idle = !self.is_searching() && !self.live.is_running();
-        if ui
-            .add_enabled(
-                idle && valid.is_ok(),
-                egui::Button::new(ui::icon_text(icons::ICON_SEARCH, "Optimise")),
-            )
-            .clicked()
-        {
-            self.start_optimiser();
-        }
+        let valid = view.design.validate();
+        let button = egui::Button::new(ui::icon_text(icons::ICON_SEARCH, "Optimise"));
+        let is_started = ui.add_enabled(view.is_idle && valid.is_ok(), button).clicked();
         if let Err(err) = &valid {
             ui.colored_label(ui::Tone::Fail.in_ui(ui), err);
         }
-        if let Some(err) = &self.optimiser.start_error {
+        if let Some(err) = &self.start_error {
             ui.colored_label(ui::Tone::Fail.in_ui(ui), err);
         }
+        is_started.then_some(OptimiserAction::Start)
     }
 
-    /// Original against best design, with the buttons that put either into the Calculator.
-    fn optimiser_summary_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(engine) = &self.optimiser.engine else {
-            return;
-        };
-        let (Some(best_index), Some(original)) = (engine.best_index(), engine.points().first())
-        else {
-            return;
-        };
+    /// Original against best design, with the buttons that put either into the Calculator. Returns the design of the
+    /// one clicked.
+    fn summary_ui(&self, ui: &mut egui::Ui, view: &OptimiserView<'_>) -> Option<Box<ViaConfig>> {
+        let engine = self.engine.as_ref()?;
+        let (best_index, original) = (engine.best_index()?, engine.points().first()?);
         let best = &engine.points()[best_index];
-        let idle = !self.is_searching() && !self.live.is_running();
+        let idle = self.is_idle(view);
         let mut adopt = None;
         let title =
             if engine.is_running() { "Best Design So Far" } else { "Best Design Found" };
@@ -949,7 +938,7 @@ impl Via3dDriver {
                     "No run beat your original design, so there is nothing to apply."
                 });
             } else {
-                let rows = summary_rows(engine.spec(), original, best, self.designer.unit);
+                let rows = summary_rows(engine.spec(), original, best, view.unit);
                 egui::Grid::new("via_3d:optimiser_summary")
                     .striped(true)
                     .num_columns(4)
@@ -987,7 +976,7 @@ impl Via3dDriver {
                 ui.add_space(4.0);
                 ui.label(format!(
                     "Finer-mesh check ({} cells): score {:.2} Ω{s11}.",
-                    self.designer.unit.format(check.config.resolution_m),
+                    view.unit.format(check.config.resolution_m),
                     check.metrics.score_ohms,
                 ));
             }
@@ -1011,13 +1000,13 @@ impl Via3dDriver {
                     let Some(design) = engine.design(index) else {
                         return;
                     };
-                    let current = *design == self.draft_config;
+                    let current = design == view.design;
                     let label = if current { done } else { text };
                     if ui
                         .add_enabled(idle && !current, egui::Button::new(label))
                         .clicked()
                     {
-                        adopt = Some(design.clone());
+                        adopt = Some(Box::new(design.clone()));
                     }
                 };
                 if best_index != 0 {
@@ -1026,30 +1015,27 @@ impl Via3dDriver {
                 button(ui, 0, "Restore Original", "Original in Use");
             });
         });
-        if let Some(config) = adopt {
-            self.adopt_design(config);
-        }
+        adopt
     }
 
     /// The run highlighted in the graphs: the inspected one, or else the best so far.
     fn shown_run(&self) -> usize {
-        let best = self.optimiser.engine.as_ref().and_then(|e| e.best_index());
-        let inspected = self.optimiser.inspected;
-        inspected
-            .filter(|&i| i < self.optimiser.points().len())
+        let best = self.engine.as_ref().and_then(|e| e.best_index());
+        self.inspected
+            .filter(|&i| i < self.points().len())
             .or(best)
             .unwrap_or(0)
     }
 
-    fn optimiser_graphs_ui(&mut self, ui: &mut egui::Ui) {
+    fn graphs_ui(&mut self, ui: &mut egui::Ui) {
         let shown = self.shown_run();
-        let Some(engine) = &self.optimiser.engine else {
+        let Some(engine) = &self.engine else {
             return;
         };
         let title = format!("Graphs: {}", run_name(engine, shown));
-        let graph = &mut self.optimiser.graph;
-        let full_band = &mut self.optimiser.full_band;
-        let tdr_view = &mut self.measurements.tdr;
+        let graph = &mut self.graph;
+        let full_band = &mut self.full_band;
+        let tdr_view = &mut self.tdr;
         ui::title_bar(ui, &title, |_| ());
         ui::page_tabs(ui, |ui| {
             ui::tab_strip(ui, "via_3d:optimiser_graphs", GRAPHS, graph, true);
@@ -1065,8 +1051,8 @@ impl Via3dDriver {
 
     /// Every stage of the optimiser: those done with their scores, the one running, and those to
     /// come. Without a run yet, the plan for the ticked parameters.
-    fn optimiser_progress_ui(&mut self, ui: &mut egui::Ui) {
-        let mut detailed = self.optimiser.detailed;
+    fn progress_ui(&mut self, ui: &mut egui::Ui, view: &OptimiserView<'_>) -> Option<OptimiserAction> {
+        let mut detailed = self.detailed;
         let (mut inspect, mut apply) = (None, None);
         ui::title_bar(ui, "Progress", |ui| {
             // From the right
@@ -1077,47 +1063,44 @@ impl Via3dDriver {
         ui::panel_body(ui, |ui| {
             egui::ScrollArea::horizontal()
                 .id_salt("via_3d:optimiser_table_scroll")
-                .show(ui, |ui| inspect = self.optimiser_table_ui(ui, detailed));
+                .show(ui, |ui| inspect = self.table_ui(ui, view, detailed));
             ui.add_space(4.0);
-            apply = self.optimiser_outcome_ui(ui);
+            apply = self.outcome_ui(ui, view);
         });
 
-        self.optimiser.detailed = detailed;
-        if let Some(config) = apply {
-            self.adopt_design(config);
+        self.detailed = detailed;
+        if inspect.is_some() {
+            self.inspected = inspect;
+            return Some(OptimiserAction::Inspect);
         }
-        if let Some(i) = inspect {
-            self.clear_inspection();
-            self.optimiser.inspected = Some(i);
-        }
+        apply.map(OptimiserAction::Use)
     }
 
     /// The table of stages, with every measurement if `detailed`. Returns the run clicked.
-    fn optimiser_table_ui(&self, ui: &mut egui::Ui, detailed: bool) -> Option<usize> {
-        let engine = self.optimiser.engine.as_ref();
+    fn table_ui(&self, ui: &mut egui::Ui, view: &OptimiserView<'_>, detailed: bool) -> Option<usize> {
+        let engine = self.engine.as_ref();
         let plan;
         let (spec, phases, config) = match engine {
             Some(engine) => (engine.spec(), engine.phases(), engine.original()),
             None => {
-                let target = self.search.form.target_value;
-                plan = self.optimiser.spec(&self.draft_config, target);
-                (&plan, plan.phases(), &self.draft_config)
+                plan = self.spec(view.design, view.target_ohms);
+                (&plan, plan.phases(), view.design)
             }
         };
-        let points = self.optimiser.points();
+        let points = self.points();
         let best = engine.and_then(ViaOptimiser::best_index);
         let better_s11 = engine.and_then(ViaOptimiser::better_s11_run);
         let shown = (!points.is_empty()).then(|| self.shown_run());
-        let reused = engine.is_none() && self.reusable_original().is_some();
-        let unit = self.designer.unit;
+        let reused = engine.is_none() && view.is_original_known;
+        let unit = view.unit;
         let params: Vec<ViaSearchParam> = (spec.feed.iter().chain(&spec.body))
             .map(|v| v.param)
             .collect();
         let running = format!(
             "{}, {}/{} steps",
-            if self.search_paused { "Paused" } else { "Running" },
-            self.live.sim().current_step(),
-            self.live.run().total_steps()
+            if view.is_paused { "Paused" } else { "Running" },
+            view.steps.0,
+            view.steps.1
         );
         let cell = |ui: &mut egui::Ui, text: Option<String>| {
             match text {
@@ -1287,8 +1270,8 @@ impl Via3dDriver {
 
     /// Why the optimiser ended, what to know about its result, and the button to apply the run
     /// shown. Returns the design to apply.
-    fn optimiser_outcome_ui(&self, ui: &mut egui::Ui) -> Option<ViaConfig> {
-        let Some(engine) = &self.optimiser.engine else {
+    fn outcome_ui(&self, ui: &mut egui::Ui, view: &OptimiserView<'_>) -> Option<Box<ViaConfig>> {
+        let Some(engine) = &self.engine else {
             ui.weak("This is the plan for the parameters ticked above. It fills in as it runs.");
             return None;
         };
@@ -1323,18 +1306,18 @@ impl Via3dDriver {
 
         let shown = self.shown_run();
         let design = engine.design(shown)?;
-        let idle = !self.is_searching() && !self.live.is_running();
+        let idle = self.is_idle(view);
         ui.horizontal_wrapped(|ui| {
             let button = egui::Button::new(format!("Apply Run {}", shown + 1));
             let clicked = ui
-                .add_enabled(idle && *design != self.draft_config, button)
+                .add_enabled(idle && design != view.design, button)
                 .on_hover_text("Copies this design into the Calculator")
                 .clicked();
             ui.weak(
                 "Click a run to show it in the graphs and under Measurements. A probe only measures \
                  an effect, so its score may go up.",
             );
-            clicked.then(|| design.clone())
+            clicked.then(|| Box::new(design.clone()))
         })
         .inner
     }

@@ -172,10 +172,15 @@ impl<D: SearchPage> SearchPanel<D> {
         }
     }
 
+    /// The config to run next, while a search is running.
+    pub fn next_config(&self) -> Option<D> {
+        self.search.as_ref().filter(|s| s.is_running())?.next_config()
+    }
+
     /// Takes the results of the last config from [`Self::start`] or this, and returns the next
     /// one. After the last run the best one is inspected.
     pub fn record(&mut self, results: D::Results) -> Result<Option<D>, String> {
-        let config = self.search.as_ref().and_then(ParamSearch::next_config);
+        let config = self.next_config();
         self.record_adjusted(config.ok_or("no search is running")?, results)
     }
 
@@ -271,7 +276,9 @@ impl<D: SearchPage> SearchPanel<D> {
                 if let Some(text) = self.estimate_text(config, view.unit) {
                     ui.weak(text);
                 }
-                self.status_ui(ui, view.unit);
+                if let Some((tone, text)) = self.outcome(view.unit) {
+                    ui.colored_label(tone.in_ui(ui), text);
+                }
             });
 
             if let Some(plot) = self.plot(config, view.unit) {
@@ -389,15 +396,14 @@ impl<D: SearchPage> SearchPanel<D> {
         clicked.then_some(SearchAction::Cancel)
     }
 
-    fn status_ui(&self, ui: &mut Ui, unit: LengthUnit) {
+    /// How the last search ended, or why it did not start.
+    pub fn outcome(&self, unit: LengthUnit) -> Option<(Tone, String)> {
         if let Some(error) = &self.error {
-            ui.colored_label(Tone::Fail.in_ui(ui), error);
+            return Some((Tone::Fail, error.clone()));
         }
-        let Some(search) = &self.search else { return };
-        let best = |ui: &mut Ui, tone: Tone, outcome: &str| {
-            let (Some(i), Some(point)) = (search.best_index(), search.best()) else {
-                return;
-            };
+        let search = self.search.as_ref()?;
+        let best = |tone: Tone, outcome: &str| {
+            let (i, point) = (search.best_index()?, search.best()?);
             let spec = search.spec();
             let text = format!(
                 "{outcome} #{}: {} = {} → {} (Δ {:+.2})",
@@ -407,21 +413,15 @@ impl<D: SearchPage> SearchPanel<D> {
                 target_text::<D>(spec.target, point.measured_value),
                 point.target_error,
             );
-            ui.colored_label(tone.in_ui(ui), text);
+            Some((tone, text))
         };
         match search.status() {
-            SearchStatus::Running => {}
-            SearchStatus::Converged { .. } => best(ui, Tone::Pass, "Converged at"),
-            SearchStatus::MaxIterationsReached { .. } => {
-                best(ui, Tone::Warn, "Used every run — best");
-            }
-            SearchStatus::Stopped { .. } => best(ui, Tone::Warn, "Cancelled — best"),
-            SearchStatus::OutOfBounds { message, .. } => {
-                ui.colored_label(Tone::Warn.in_ui(ui), message);
-            }
-            SearchStatus::Failed(error) => {
-                ui.colored_label(Tone::Fail.in_ui(ui), error);
-            }
+            SearchStatus::Running => None,
+            SearchStatus::Converged { .. } => best(Tone::Pass, "Converged at"),
+            SearchStatus::MaxIterationsReached { .. } => best(Tone::Warn, "Used every run — best"),
+            SearchStatus::Stopped { .. } => best(Tone::Warn, "Cancelled — best"),
+            SearchStatus::OutOfBounds { message, .. } => Some((Tone::Warn, message.clone())),
+            SearchStatus::Failed(error) => Some((Tone::Fail, error.clone())),
         }
     }
 

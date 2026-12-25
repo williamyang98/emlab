@@ -13,7 +13,7 @@
 //! - `Measurements`: Port voltages, TDR (time or distance), Via `Z0(f)`, and S-parameters.
 //! - Built-in `Workbench` & `Profiler` views for 3D FDTD / Geometry / Mesh inspection.
 
-mod optimiser_tab;
+pub mod optimiser_tab;
 
 use std::sync::Arc;
 
@@ -34,7 +34,7 @@ use visualiser_ui::{
 };
 
 use crate::{FeedEnd, ViaConfig, ViaProbeSet, ViaResults, ViaSearchParam, ViaSimulation};
-use optimiser_tab::OptimiserState;
+use optimiser_tab::{OptimiserAction, OptimiserPanel, OptimiserView};
 use via_design::{
     ViaReading,
     ui::{
@@ -112,7 +112,7 @@ pub struct Via3dDriver {
 
     search: SearchPanel<ViaConfig>,
 
-    optimiser: OptimiserState,
+    optimiser: OptimiserPanel,
 }
 
 /// What the shared mesher form edits.
@@ -172,7 +172,7 @@ impl Via3dDriver {
             designer: ViaDesigner::default(),
             cached_2d_estimate: None,
             search,
-            optimiser: OptimiserState::default(),
+            optimiser: OptimiserPanel::default(),
         })
     }
 
@@ -277,6 +277,41 @@ impl Via3dDriver {
         if self.search.is_running() {
             self.search.stop();
             self.live.halt();
+        }
+    }
+
+    /// Starts optimising the draft configuration on the live simulation, once [`Self::poll`] has its first runs.
+    fn start_optimiser(&mut self) {
+        self.clear_inspection();
+        let original = self.reusable_original().cloned();
+        self.optimiser.start(&self.draft_config, self.search.form.target_value, original);
+        self.search_paused = false;
+    }
+
+    /// Results of the draft design from an earlier run, which save simulating it again.
+    fn reusable_original(&self) -> Option<&ViaResults> {
+        let same_ports = self.draft_config.port_ohms == self.search.form.target_value;
+        let (results, _) = self.simulated_draft().filter(|_| same_ports)?;
+        Some(results)
+    }
+
+    /// Records the completed run and launches the next one, if any.
+    fn advance_optimiser(&mut self) {
+        self.optimiser.record(self.live.results().clone());
+        if self.optimiser.is_running() {
+            self.run_optimiser_candidate();
+        } else {
+            self.live.halt();
+        }
+    }
+
+    fn run_optimiser_candidate(&mut self) {
+        let Some(config) = self.optimiser.next_config().cloned() else {
+            return;
+        };
+        self.rebake_with_run_state(config, !self.search_paused, false);
+        if let Some(err) = self.live.last_error.clone() {
+            self.optimiser.fail(&err);
         }
     }
 
@@ -475,7 +510,9 @@ impl SimSource for Via3dDriver {
     }
 
     fn poll(&mut self) -> SourceEvents {
-        self.poll_optimiser_start();
+        if self.optimiser.poll_start() {
+            self.run_optimiser_candidate();
+        }
         let readback = self.live.poll_readback();
         let mut repaint = readback.updated || !readback.drained;
         if self.is_searching() {
@@ -843,6 +880,30 @@ impl Via3dDriver {
             source: source.flatten(),
             estimates,
             geometry,
+        }
+    }
+
+    fn optimiser_tab_ui(&mut self, ui: &mut egui::Ui) {
+        let view = OptimiserView {
+            design: &self.draft_config,
+            target_ohms: self.search.form.target_value,
+            unit: self.designer.unit,
+            is_idle: !self.search.is_running() && !self.live.is_running(),
+            is_paused: self.search_paused,
+            steps: (self.live.sim().current_step(), self.live.run().total_steps()),
+            is_original_known: self.reusable_original().is_some(),
+        };
+        match self.optimiser.ui(ui, &view) {
+            Some(OptimiserAction::Start) => self.start_optimiser(),
+            Some(OptimiserAction::Cancel) => self.reset(),
+            Some(OptimiserAction::SetTarget(target)) => self.set_target_ohms(target),
+            Some(OptimiserAction::Use(config)) => {
+                // With the target that it was made for
+                self.search.form.target_value = config.port_ohms;
+                self.draft_config = *config;
+            }
+            Some(OptimiserAction::Inspect) => self.search.clear_inspection(),
+            None => {}
         }
     }
 
