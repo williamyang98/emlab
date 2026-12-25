@@ -1,5 +1,5 @@
 //! Reusable Calculator UI widgets (parameters panel, via panel, layer controls, trace width
-//! controls, and annotated TDR plot) shared by `via_25d` and `via_3d`.
+//! controls, and annotated TDR plot) of the page for vias.
 
 pub mod designer;
 pub mod geometry;
@@ -12,27 +12,11 @@ pub mod tdr_view;
 use pcb_stackup::LengthUnit;
 use visualiser_ui::ui;
 
-use crate::{FeedEnd, TraceWidth, ViaConfig, ViaReading, preview3d::Editing};
+use crate::{FeedEnd, TraceWidth, ViaConfig, preview3d::Editing};
 
-pub fn readout_rows_ui(ui: &mut egui::Ui, rows: &[(String, String)], estimate: bool) {
+pub fn readout_rows_ui(ui: &mut egui::Ui, rows: &[(String, String)]) {
     for (label, value) in rows {
-        egui::Sides::new().show(
-            ui,
-            |ui| {
-                let text = egui::RichText::new(label);
-                let response = ui.label(if estimate { text.weak() } else { text.strong() });
-                if label == ViaReading::TDR_RANGE {
-                    response.on_hover_text(
-                        "Lowest and highest impedance between the ports, traces included. Leaves out the \
-                         spikes at the ports themselves.",
-                    );
-                }
-            },
-            |ui| {
-                let value = egui::RichText::new(value);
-                ui.label(if estimate { value.weak() } else { value });
-            },
-        );
+        egui::Sides::new().show(ui, |ui| ui.strong(label), |ui| ui.label(value));
         ui.add_space(2.0);
     }
 }

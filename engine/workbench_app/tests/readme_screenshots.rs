@@ -13,9 +13,9 @@ use std::{
 };
 
 use egui_kittest::{Harness, kittest::Queryable as _};
+use page_via::{Tab, ViaPage};
 use phased_array_3d::PhasedArray3dPage;
 use transmission_line_2d::TransmissionLine2dPage;
-use via_3d::Via3dPage;
 use visualiser_ui::{kittest, ui::theme};
 
 fn screenshots_dir() -> PathBuf {
@@ -71,13 +71,23 @@ fn save_both_themes<S: 'static>(
     eprintln!("saved {}", dark_path.display());
 }
 
+fn step_until(h: &mut Harness<'static, ViaPage>, is_done: impl Fn(&ViaPage) -> bool) {
+    let start = Instant::now();
+    while !is_done(h.state()) {
+        assert!(start.elapsed() < Duration::from_secs(90), "it takes too long");
+        h.step();
+        thread::sleep(Duration::from_millis(1));
+    }
+    h.run_steps(3);
+}
+
 #[test]
 #[ignore = "readme: regenerate README screenshots"]
 fn gpu_generate_readme_screenshots() {
-    // 1. Hero: 3D Workbench tab of Via3dPage with a live 3D FDTD wave propagating through the via.
+    // 1. Hero: the 3D Workbench of the Via page, with a wave travelling through the via.
     {
         let rs = kittest::shared_render_state();
-        let page = Via3dPage::new(&rs).unwrap();
+        let page = ViaPage::new(&rs);
         let rs_draw = rs.clone();
         save_both_themes(
             "workbench_3d",
@@ -86,15 +96,11 @@ fn gpu_generate_readme_screenshots() {
             page,
             move |ui, page| page.ui(ui, Some(&rs_draw)),
             |h| {
-                // Switch to the 3D Workbench tab and start the simulation so the wave travels through the via.
-                h.get_by_label_contains("Workbench").click();
-                h.run_steps(3);
-                if let Some(btn) = h.query_by_label_contains("Start") {
-                    btn.click();
-                }
-                for _ in 0..35 {
-                    h.step();
-                }
+                step_until(h, ViaPage::is_25d_solved);
+                h.state_mut().run_3d();
+                h.state_mut().show(Tab::Workbench3d);
+                // When the pulse is at the via
+                step_until(h, |page| page.going_3d().is_some_and(|going| going.fraction > 0.15));
                 // Pause so Light and Dark capture the exact same wave frame.
                 if let Some(btn) = h.query_by_label_contains("Pause") {
                     btn.click();
@@ -104,45 +110,21 @@ fn gpu_generate_readme_screenshots() {
         );
     }
 
-    // 2. 3D PCB Via Designer: Calculator tab with 3D via preview & solved 3D FDTD impedance.
+    // 2. Via designer: the Calculator, with the results of both solvers.
     {
         let rs = kittest::shared_render_state();
-        let page = Via3dPage::new(&rs).unwrap();
+        let page = ViaPage::new(&rs);
         let rs_draw = rs.clone();
         save_both_themes(
-            "via_3d",
+            "via",
             [1920.0, 1020.0],
             &rs,
             page,
             move |ui, page| page.ui(ui, Some(&rs_draw)),
             |h| {
-                // Wait for the background 2D BEM feed-width solve first.
-                let start = Instant::now();
-                while start.elapsed() < Duration::from_secs(15) {
-                    h.step();
-                    if h.query_by_label_contains("2D solving").is_none() {
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(25));
-                }
-                // Trigger the 3D FDTD calculation so the Impedance panel is populated.
-                if let Some(btn) = h.query(
-                    egui_kittest::kittest::By::new()
-                        .role(egui::accesskit::Role::Button)
-                        .label_contains("Calculate"),
-                ) {
-                    btn.click();
-                }
-                let sim_start = Instant::now();
-                while sim_start.elapsed() < Duration::from_secs(60) {
-                    h.step();
-                    // Both the panel and the toolbar's progress bar say these.
-                    if h.query_all_by_label_contains("Not simulated").next().is_none()
-                        && h.query_all_by_label_contains("Simulating").next().is_none()
-                    {
-                        break;
-                    }
-                }
+                step_until(h, ViaPage::is_25d_solved);
+                h.state_mut().run_3d();
+                step_until(h, |page| page.going_3d().is_none());
             },
         );
     }

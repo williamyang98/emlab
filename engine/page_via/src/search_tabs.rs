@@ -1,12 +1,17 @@
 //! The Optimiser and the Parameter Search, with a choice of the solver, and the runs of both that are looked at.
 
 use search_ui::{SearchAction, SearchPage, SearchPanel, SearchView};
-use via_25d::{Via25dConfig, Via25dResults, page::optimiser_tab::OptimiserAction as Action25d};
-use via_3d::page::optimiser_tab::{OptimiserAction as Action3d, OptimiserView};
+use via_25d::{Via25dConfig, Via25dResults};
 use via_design::{ComparedRun, ViaSearchParam, ViaSolver};
 use visualiser_ui::ui::{self, Tone};
 
-use crate::{Tab, ViaPage, fdtd::InspectedRun, status::short_list};
+use crate::{
+    Tab, ViaPage,
+    fdtd::InspectedRun,
+    optimiser_3d::{OptimiserAction as Action3d, OptimiserView},
+    optimiser_25d::OptimiserAction as Action25d,
+    status::short_list,
+};
 
 /// The panels with saved runs to look at. Only one of them has a run that is looked at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

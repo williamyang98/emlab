@@ -26,6 +26,11 @@ export const router = createRouter({
       redirect: "/app/tests",
     },
     {
+      // Each solver had a page of its own before: keep old links working.
+      path: "/app/:old(via-25d|via-3d)",
+      redirect: "/app/via",
+    },
+    {
       path: `/app/:page(${workbenchRoutePattern()})`,
       name: "workbench",
       component: WorkbenchView,

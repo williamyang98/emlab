@@ -31,7 +31,7 @@ It tunes dimensions only. It never changes the stackup, the layers the via conne
 | --- | --- |
 | `optimise_via_fdtd` runs to the end | Rust tests |
 | [`em_lab.via_3d.optimise`](../python/designs.md#matching-a-via) (`engine/em_lab_py/src/via_3d.rs`) runs to the end or Ctrl-C, without the finer-mesh check | Python scripts |
-| The Optimiser tab (`engine/via_3d/src/page/optimiser_tab.rs`) of the pages Via and Via 3D runs a step per frame | The workbench. It works out the warm start [in the background](./web_workers) with `ViaOptimiser::prepare`, shows every run live, and hands over results it already has for the original design |
+| The Optimiser tab of the [Via page](./via_page) (`engine/page_via/src/optimiser_3d.rs`) runs a step per frame | The workbench. It works out the warm start [in the background](./web_workers) with `ViaOptimiser::prepare`, shows every run live, and hands over results it already has for the original design |
 
 This split is also what lets the quick tests replace FDTD with a formula.
 

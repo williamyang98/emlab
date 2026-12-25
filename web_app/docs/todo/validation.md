@@ -51,9 +51,9 @@ Tests that would show more than the ones we have. What is compared now, and how 
 - **The bus of 8 traces** only checks signs and symmetry. Where: `build_coupled_bus_8` in the same file. Done when the
   coupling of two neighbours is compared with something.
 - **The impedance of a via with only two return vias** isn't what the 2D cut says: 3D is 10 % below it for a single via,
-  and 18 % for a pair. With 6 return vias it is 3 %, and with 8 it is 1 %. So the check on the Via 3D page fails for the
-  first two. Where: `coax_z0_2d` and `coax_z0_tolerance` in `via_design/src/config.rs`. Done when the page only checks
-  vias that look like a coaxial cable, or when it is known why the two differ.
+  and 18 % for a pair. With 6 return vias it is 3 %, and with 8 it is 1 %. So the check in the 3D Workbench of the Via
+  page fails for the first two. Where: `coax_z0_2d` and `coax_z0_tolerance` in `via_design/src/config.rs`. Done when the
+  page only checks vias that look like a coaxial cable, or when it is known why the two differ.
 
 ## Speed
 

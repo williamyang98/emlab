@@ -5,15 +5,17 @@ use std::sync::Arc;
 use ec_fdtd_3d::{PulsedRun as _, grid::FieldData};
 use gpu_common::{GpuContext, PollMode};
 use pcb_stackup::LengthUnit;
-use via_3d::{ViaProbeSet, page::{bake, run_summary_ui}};
+use via_3d::{ViaProbeSet, ViaSimulation};
 use via_design::{ViaConfig, ViaResults};
 use visualiser_ui::{
     driver::{RunProgress, SimSource, SourceEvents, SourceStatus, WorkbenchPage},
     geometry_inspector::SceneGeometry,
     overlays::SceneOverlay,
-    pulsed_driver::PulsedDriver,
+    pulsed_driver::{PulsedBake, PulsedDriver},
     ui::{self, Actions, Dock, TabId, TabSpec},
 };
+
+use crate::run_summary::run_summary_ui;
 
 const RUN_TAB: TabId = TabId("via:run");
 /// How many designs keep their results.
@@ -27,6 +29,24 @@ pub struct Going {
     pub is_paused: bool,
     /// It is one of the runs of a search or the optimiser.
     pub is_search: bool,
+}
+
+/// The simulation of `config` at step 0, with what the workbench shows of it.
+pub fn bake(ctx: &GpuContext, config: &ViaConfig) -> Result<PulsedBake<ViaProbeSet>, String> {
+    let stream = ctx.stream(Some("via_page"));
+    let (simulation, scene, discrete, report) = ViaSimulation::from_config(stream, config.clone())?;
+    let (sim, run) = simulation.into_parts();
+    Ok(PulsedBake {
+        title: format!("3D Via ({})", config.label()),
+        z_slice: run.core_z_mid,
+        sim,
+        run,
+        geometry: SceneGeometry {
+            scene,
+            discrete,
+            report,
+        },
+    })
 }
 
 /// A saved run that is looked at in place of the live one.
@@ -349,5 +369,145 @@ impl WorkbenchPage for FdtdDriver {
                 run_summary_ui(ui, self.live.run(), shown);
             });
         });
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use egui_kittest::{Harness, kittest::{NodeT as _, Queryable as _}};
+    use visualiser_ui::{kittest::shared_render_state, ui::{Action, theme}};
+
+    use super::*;
+
+    /// A driver below the toolbar of the 3D Workbench.
+    fn harness() -> Harness<'static, FdtdDriver> {
+        let rs = shared_render_state();
+        let design = ViaConfig::coax_4layer(ViaConfig::SWEEP_M[0]);
+        let driver = FdtdDriver::new(rs.device.clone(), rs.queue.clone(), design).unwrap();
+        Harness::builder()
+            .with_size([900.0, 200.0])
+            .with_accessibility_check(false)
+            .with_context_setup(theme::install)
+            .build_ui_state(
+                |ui, driver: &mut FdtdDriver| {
+                    let mut actions = Actions::default();
+                    let (status, blocked) = (driver.status(), driver.cannot_start());
+                    ui.horizontal(|ui| {
+                        ui::playback_bar(ui, &status, blocked.as_deref(), &mut 1, false, &mut actions);
+                    });
+                    for action in actions {
+                        match action {
+                            Action::SetRunning(running) => driver.set_running(running),
+                            Action::Step(steps) => driver.step(steps),
+                            Action::Reset => driver.reset(),
+                            _ => {}
+                        }
+                    }
+                },
+                driver,
+            )
+    }
+
+    fn click(h: &mut Harness<'_, FdtdDriver>, label: &str) {
+        h.run();
+        // The first match: "Step" is also in "Steps/frame"
+        h.get_all_by_label_contains(label).next().unwrap().click();
+        h.run();
+    }
+
+    fn text(h: &Harness<'_, FdtdDriver>) -> String {
+        h.state().run_progress().text
+    }
+
+    /// Changes the antipad of the design, which the page does before each frame.
+    fn edit(h: &mut Harness<'_, FdtdDriver>, radius_m: f64) {
+        let design = ViaConfig { antipad_radius_m: radius_m, ..h.state().design.clone() };
+        h.state_mut().set_design(&design, LengthUnit::Mm);
+    }
+
+    #[test]
+    fn gpu_the_scene_fits_the_fields_of_every_run() {
+        let mut h = harness();
+        let driver = h.state_mut();
+        assert!(!driver.status().is_running, "it waits to be started");
+        let first = driver.scene_geometry().expect("the scene of the design");
+        first.check_matches(&driver.field_data()).unwrap();
+        assert!(Arc::ptr_eq(&first, &driver.scene_geometry().unwrap()));
+        edit(&mut h, 0.6e-3);
+        let driver = h.state_mut();
+        driver.set_running(true);
+        assert_eq!(driver.error(), None);
+        let second = driver.scene_geometry().unwrap();
+        assert!(!Arc::ptr_eq(&first, &second));
+        second.check_matches(&driver.field_data()).unwrap();
+    }
+
+    #[test]
+    fn gpu_the_toolbar_runs_the_design_as_it_is_now() {
+        let mut h = harness();
+        assert_eq!(text(&h), "Not simulated");
+        let good = h.state().design.antipad_radius_m;
+
+        // Start takes the edit, then pauses and resumes the same run
+        edit(&mut h, 0.95 * good);
+        click(&mut h, "Start");
+        assert!(h.state().live.is_running() && h.state().design == *h.state().live_design());
+        h.state_mut().step(10);
+        assert!(text(&h).starts_with("Simulating — 10/"), "{}", text(&h));
+        click(&mut h, "Pause");
+        assert!(text(&h).starts_with("Paused — 10/"), "{}", text(&h));
+        click(&mut h, "Start");
+        assert!(text(&h).starts_with("Simulating — 10/"), "it carries on: {}", text(&h));
+        // Reset goes back to the start and waits there
+        click(&mut h, "Reset");
+        assert_eq!(text(&h), "Not simulated");
+        click(&mut h, "Step");
+        assert!(text(&h).starts_with("Paused — 1/"), "{}", text(&h));
+        edit(&mut h, 0.9 * good);
+        click(&mut h, "Step");
+        assert!(text(&h).starts_with("Paused — 1/"), "an edit is stepped from the start: {}", text(&h));
+        assert!(h.state().design == *h.state().live_design());
+
+        // An impossible design can't be started
+        let loaded = h.state().live_design().clone();
+        edit(&mut h, 1.0);
+        for label in ["Start", "Step"] {
+            h.run();
+            let is_disabled = h.get_all_by_label_contains(label).next().unwrap().accesskit_node().is_disabled();
+            assert!(is_disabled, "{label}");
+        }
+        h.state_mut().set_running(true);
+        assert!(!h.state().live.is_running() && h.state().error().is_some());
+        assert_eq!(*h.state().live_design(), loaded);
+        // But a run can be paused meanwhile
+        edit(&mut h, good);
+        click(&mut h, "Start");
+        assert!(h.state().live.is_running());
+        edit(&mut h, 1.0);
+        click(&mut h, "Pause");
+        assert!(!h.state().live.is_running());
+    }
+
+    #[test]
+    fn gpu_a_paused_search_holds_between_its_runs_whatever_the_design_is() {
+        let mut h = harness();
+        let design = h.state().design.clone();
+        h.state_mut().begin_job("Search");
+        h.state_mut().run_in_job(&design, "Search 1/4".to_owned());
+        assert!(text(&h).starts_with("Search 1/4 — "), "{}", text(&h));
+        click(&mut h, "Pause");
+        assert!(text(&h).starts_with("Paused, Search 1/4 — "), "{}", text(&h));
+        h.state_mut().run_in_job(&design, "Search 2/4".to_owned());
+        assert!(!h.state().live.is_running() && !h.state().status().is_running);
+        edit(&mut h, 1.0);
+        click(&mut h, "Start");
+        assert!(h.state().live.is_running() && h.state().has_job());
+        // Its results are its own, also when it can't run what it is given
+        assert!(h.state_mut().take_job_results().is_none());
+        let impossible = h.state().design.clone();
+        h.state_mut().run_in_job(&impossible, "Search 3/4".to_owned());
+        assert!(h.state_mut().take_job_results().unwrap().is_err());
+        click(&mut h, "Reset");
+        assert!(!h.state().has_job() && !h.state().status().is_running);
     }
 }

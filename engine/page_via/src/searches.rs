@@ -4,11 +4,13 @@
 
 use electrostatic_2d_ui::{ProfileSession, profile_session};
 use search_ui::SearchPanel;
-use via_25d::{RunningVia25d, Via25dConfig, Via25dResults, page::optimiser_tab::OptimiserPanel as OptimiserPanel25d};
-use via_3d::page::optimiser_tab::OptimiserPanel as OptimiserPanel3d;
+use via_25d::{RunningVia25d, Via25dConfig, Via25dResults};
 use via_design::{ViaConfig, ViaResults};
 
-use crate::fdtd::FdtdDriver;
+use crate::{
+    fdtd::FdtdDriver, optimiser_3d::OptimiserPanel as OptimiserPanel3d,
+    optimiser_25d::OptimiserPanel as OptimiserPanel25d,
+};
 
 /// In 2.5D, on other threads. It has nothing to do with the solves that follow the design.
 pub struct Searches25d {

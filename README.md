@@ -52,11 +52,11 @@ It handles arbitrary materials (permittivity, conductivity, permeability), zero-
 sheets, lumped resistors, capacitors and inductors, and absorbing boundaries (CFS-CPML) for open
 space.
 
-### 3D PCB via designer
+### PCB via designer
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="web_app/docs/public/screenshots/via_3d_dark.png">
-  <img alt="3D Coaxial Via Designer with interactive 3D preview, stackup editor, and 3D FDTD impedance results" src="web_app/docs/public/screenshots/via_3d_light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="web_app/docs/public/screenshots/via_dark.png">
+  <img alt="Via designer with a stackup editor, a 3D preview, and the results of the 2.5D and 3D solvers beside each other" src="web_app/docs/public/screenshots/via_light.png">
 </picture>
 
 ### 2D transmission line cross-section solver

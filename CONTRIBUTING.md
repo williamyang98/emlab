@@ -106,7 +106,7 @@ needs a WebGPU browser: Chrome or Edge 113+, Firefox Nightly or Safari 18+.
 cargo run --release -p workbench_app    # the workbench
 cargo run -p remote_workbench           # the standalone remote workbench window demo
 
-cargo test --release --features via_3d/ui -p via_3d                                # one crate while iterating
+cargo test --release --features transmission_line_3d/ui -p transmission_line_3d    # one crate while iterating
 cargo test --release --workspace --all-features --exclude em_lab_py                # everything but slow tests
 cargo test --release --workspace --all-features --exclude em_lab_py -- --skip gpu_ # without a GPU
 ```
@@ -128,7 +128,8 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 ### Adding a new workbench page
 
 A page is the front end of a design, in the same crate: the architecture guide says what a design is.
-`via_3d`, `phased_array_3d` and `transmission_line_3d` are examples in 3D, `transmission_line_2d` in 2D.
+`phased_array_3d` and `transmission_line_3d` are examples in 3D, `transmission_line_2d` in 2D. A page for several
+solvers has a crate of its own, such as `page_via`.
 
 1. **Create `engine/<name>`**, with `default = []` and a `ui` feature that turns on the optional UI
    crates (`egui`, `egui-wgpu`, `visualiser_ui`):

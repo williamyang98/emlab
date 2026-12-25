@@ -6,7 +6,7 @@ use visualiser_ui::ui::{self, Palette, theme};
 use super::tdr_view::{TdrCompare, TdrLine, TdrView, TdrViewState, tdr_view_ui};
 use crate::{
     ViaConfig,
-    measurements::{ComparedRun, ViaMeasurements, ViaPlot, ViaReading, ViaSolver},
+    measurements::{ComparedRun, ViaPlot, ViaReading, ViaSolver},
 };
 
 /// Which plot is open, and how the TDR is shown.
@@ -98,17 +98,22 @@ pub fn compared_readings_ui(ui: &mut egui::Ui, config: &ViaConfig, runs: [Option
     let dark = ui.visuals().dark_mode;
     // Room for the longest label beside both numbers
     let is_narrow = ui.available_width() < 2.0 * COLUMN + 165.0;
-    let row = |ui: &mut egui::Ui, label: egui::RichText, cells: [egui::RichText; 2]| {
+    let with_hover = |label: egui::Response, hover: &str| {
+        if !hover.is_empty() {
+            label.on_hover_text(hover);
+        }
+    };
+    let row = |ui: &mut egui::Ui, label: egui::RichText, hover: &str, cells: [egui::RichText; 2]| {
         let height = ui.text_style_height(&egui::TextStyle::Body);
         let label = if is_narrow && !label.is_empty() {
-            ui.label(label.color(pal.text_muted));
+            with_hover(ui.label(label.color(pal.text_muted)), hover);
             egui::RichText::new("")
         } else {
             label
         };
         egui::Sides::new().shrink_left().truncate().show(
             ui,
-            |ui| ui.label(label),
+            |ui| with_hover(ui.label(label), hover),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 // From the right
@@ -126,7 +131,7 @@ pub fn compared_readings_ui(ui: &mut egui::Ui, config: &ViaConfig, runs: [Option
     let head = |solver: ViaSolver| {
         egui::RichText::new(solver.name()).strong().color(solver_color(solver, true, dark))
     };
-    row(ui, egui::RichText::new(""), [head(ViaSolver::Cuts25d), head(ViaSolver::Fdtd3d)]);
+    row(ui, egui::RichText::new(""), "", [head(ViaSolver::Cuts25d), head(ViaSolver::Fdtd3d)]);
     let readings =
         [ViaReading::TdrRange, ViaReading::Traces, ViaReading::WorstS11, ViaReading::WorstS21, ViaReading::Core];
     for reading in readings {
@@ -135,36 +140,13 @@ pub fn compared_readings_ui(ui: &mut egui::Ui, config: &ViaConfig, runs: [Option
             let text = egui::RichText::new(reading.value(&run.run).unwrap_or_else(|| "n/a".to_owned()));
             if run.is_current { text } else { text.color(pal.text_muted).italics() }
         });
-        row(ui, egui::RichText::new(reading.label(config)), cells);
-    }
-}
-
-/// A strip with the plots of `run`, and the one that is open. `target_ohms` is drawn over the TDR.
-pub fn measurements_ui(
-    ui: &mut egui::Ui,
-    id: &'static str,
-    state: &mut MeasurementsState,
-    run: Option<ViaMeasurements<'_>>,
-    target_ohms: Option<f64>,
-) {
-    state.strip_ui(ui, id, |plot| run.is_none_or(|run| plot.is_offered(&run)));
-    if state.plot == ViaPlot::Tdr {
-        let view = run.and_then(|run| {
-            let tdr = run.tdr?;
-            let line = TdrLine {
-                name: run.solver.tdr_label().to_owned(),
-                tdr,
-                color: theme::series(0, ui.visuals().dark_mode),
-                width: 2.0,
-            };
-            Some(TdrView { id, lines: vec![line], shaded: tdr, compare: None, target_ohms })
-        });
-        tdr_view_ui(ui, &mut state.tdr, view);
-    } else if let Some(data) = run.and_then(|run| state.plot.data(&run)) {
-        ui::padded(ui, |ui| ui::cartesian_plot(ui, id, &data));
-    } else {
-        ui.centered_and_justified(|ui| {
-            ui.weak("Click Calculate in the Calculator tab to populate measurements.");
-        });
+        let hover = match reading {
+            ViaReading::TdrRange => {
+                "Lowest and highest impedance between the ports, traces included. Leaves out the spikes at the ports \
+                 themselves."
+            }
+            _ => "",
+        };
+        row(ui, egui::RichText::new(reading.label(config)), hover, cells);
     }
 }

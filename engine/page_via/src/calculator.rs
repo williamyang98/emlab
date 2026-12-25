@@ -1,15 +1,14 @@
 //! The Calculator: the design, and the results of both solvers in one table.
 
 use electrostatic_2d_ui::{Mesher2dFields, mesher_2d_panel};
-use via_3d::page::mesher_fields as mesher_3d_fields;
 use via_25d::Via25dConfig;
-use via_design::ui::{
+use via_design::{ViaConfig, ui::{
     geometry::geometry_rows,
     measurements::{compared_readings_ui, solver_color},
     readout_rows_ui,
     tdr_view::{TDR_PREVIEW_MIN_HEIGHT, TdrLine, tdr_lines_preview_panel},
-};
-use visualiser_ui::ui::{self, Mesher3dFields, Tone, icon_text, icons};
+}};
+use visualiser_ui::ui::{self, LengthSetting, Mesher3dFields, Tone, icon_text, icons};
 
 use crate::{
     Tab, ViaPage,
@@ -24,6 +23,38 @@ fn mesher_2d_fields(config: &mut Via25dConfig) -> Mesher2dFields<'_> {
         largest_max_cell_m: 1.0e-3,
         max_ratio: &mut config.max_ratio_2d,
         domain: Vec::new(),
+    }
+}
+
+/// What the shared mesher form edits.
+fn mesher_3d_fields(config: &mut ViaConfig) -> Mesher3dFields<'_> {
+    Mesher3dFields {
+        resolution_m: &mut config.resolution_m,
+        resolution_range_m: 0.025e-3..=0.4e-3,
+        presets_m: &ViaConfig::SWEEP_M,
+        min_z_step_m: Some(&mut config.min_z_step_m),
+        f_max_hz: Some(&mut config.f_max_hz),
+        domain: vec![
+            LengthSetting {
+                label: "Board width",
+                help: "Width of the board across the traces. It must hold the via and its return vias.",
+                value_m: &mut config.board_width_m,
+                range_m: 1.0e-3..=30.0e-3,
+            },
+            LengthSetting {
+                label: "Past the ports",
+                help: "Board between each port and the absorbing layer, along the traces.",
+                value_m: &mut config.port_margin_m,
+                range_m: 0.2e-3..=10.0e-3,
+            },
+            LengthSetting {
+                label: "Air above/below",
+                help: "Air between the board and the absorbing layers.",
+                value_m: &mut config.air_padding_m,
+                range_m: 0.2e-3..=20.0e-3,
+            },
+        ],
+        pml_cells: &mut [],
     }
 }
 
@@ -88,7 +119,7 @@ impl ViaPage {
                 });
                 ui::panel_body(ui, |ui| self.impedance_ui(ui, &status));
                 ui::folded_panel(ui, "via:geometry", "Geometry", |ui| {
-                    readout_rows_ui(ui, &geometry_rows(&self.design.via, self.designer.unit), false);
+                    readout_rows_ui(ui, &geometry_rows(&self.design.via, self.designer.unit));
                 });
             });
         });

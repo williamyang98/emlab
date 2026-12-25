@@ -1,4 +1,5 @@
 //! The Via page of the workbench: one design, and what 2.5D and 3D give for it, beside each other.
+//! @design(via_page)
 //!
 //! 2.5D follows the design ([`cuts`]), as it takes a fraction of a second. 3D runs when it is asked to ([`fdtd`]), and
 //! goes on whichever tab shows. The searches and optimisers of both ([`searches`]) run beside that, and 3D does
@@ -7,6 +8,9 @@
 mod calculator;
 pub mod cuts;
 pub mod fdtd;
+pub mod optimiser_25d;
+pub mod optimiser_3d;
+mod run_summary;
 mod search_tabs;
 pub mod searches;
 pub mod status;
@@ -147,6 +151,11 @@ impl ViaPage {
 
     pub fn design_mut(&mut self) -> &mut ViaConfig {
         &mut self.design.via
+    }
+
+    /// The panels that edit the design.
+    pub fn designer(&self) -> &ViaDesigner {
+        &self.designer
     }
 
     /// Whether the 2.5D results are of the design.

@@ -2,18 +2,11 @@
 name = "via_3d"
 version = "0.1.0"
 edition = "2024"
-description = "Headless 3D PCB via designer, FDTD simulation pipeline, and interactive WorkbenchPage"
-
-[features]
-default = []
-ui = ["dep:egui", "dep:egui_plot", "dep:egui-wgpu", "dep:search_ui", "dep:visualiser_ui", "pcb_stackup/ui", "via_design/ui"]
+description = "Headless 3D PCB via designer, FDTD simulation pipeline and optimiser"
 
 [dependencies]
 serde = { workspace = true }
 cgmath = { workspace = true }
-egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
-egui_plot = { workspace = true, optional = true }
-egui-wgpu = { workspace = true, optional = true }
 wgpu = { workspace = true }
 # workspace crates
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
@@ -23,11 +16,7 @@ pcb_stackup = { path = "../pcb_stackup" }
 rf_math = { path = "../rf_math" }
 via_25d = { path = "../via_25d" }
 via_design = { path = "../via_design" }
-search_ui = { path = "../search_ui", optional = true }
-visualiser_ui = { path = "../visualiser_ui", optional = true }
 
 [dev-dependencies]
-egui_kittest = { workspace = true }
 pollster = { workspace = true, features = ["macro"] }
 gpu_common = { path = "../gpu_common", features = ["tests"] }
-visualiser_ui = { path = "../visualiser_ui", features = ["tests"] }

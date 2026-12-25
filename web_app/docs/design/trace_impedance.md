@@ -175,7 +175,7 @@ Every cut, gap, via, pad and branch is now a small matrix (ABCD). Multiplied in 
 - `TraceProfileResults::sections` joins neighbouring cuts whose impedances are within 5 % of each other. These are the labels on the board.
 - `TraceProfileResults::caveats` lists what was assumed or left out for this board.
 
-**In the code:** `TracePlan::cascade` in `cascade.rs`, and `PulseResponse`, which the Via 2.5D page uses too.
+**In the code:** `TracePlan::cascade` in `cascade.rs`, and `PulseResponse`, which the 2.5D via solver uses too.
 
 ## Running it
 

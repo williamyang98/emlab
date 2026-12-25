@@ -112,11 +112,6 @@ impl ViaDesigner {
         true
     }
 
-    /// Whether a 2D feed solve is waiting or running.
-    pub fn feed_solving(&self) -> bool {
-        self.feed_sizing.is_some() || self.feed_wanted.is_some()
-    }
-
     /// The left column of the page: the preset, layers and 3D preview of `config`. Show it before
     /// [`Self::parameter_panels`].
     pub fn stackup_column(

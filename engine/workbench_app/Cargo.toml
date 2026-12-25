@@ -22,8 +22,7 @@ scope = { path = "../scope" }
 test_catalog = { path = "../test_catalog" }
 transmission_line_2d = { path = "../transmission_line_2d", features = ["ui"] }
 transmission_line_3d = { path = "../transmission_line_3d", features = ["ui"] }
-via_25d = { path = "../via_25d", features = ["ui"] }
-via_3d = { path = "../via_3d", features = ["ui"] }
+via_3d = { path = "../via_3d" }
 visualiser_ui = { path = "../visualiser_ui" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

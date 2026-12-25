@@ -22,7 +22,7 @@ pub enum PoolScenarioId {
     TraceTwoLayerPair,
     /// The USB pair of the Olimex ESP32-PoE, a dense board with four layers.
     TraceOlimexUsb,
-    /// What the Via 2.5D page calculates.
+    /// What the Via page calculates in 2.5D.
     ViaFourLayer,
 }
 

@@ -20,9 +20,6 @@ pub mod runner;
 pub mod search;
 pub mod slices;
 
-#[cfg(feature = "ui")]
-pub mod page;
-
 pub use cascade::{Abcd, CascadeElement, FeedSegment, PulseResponse, StubCascade, ViaNetworkModel};
 pub use config::Via25dConfig;
 pub use optimiser::{
@@ -43,6 +40,3 @@ pub use via_design::{
     PortVoltages, SParamResult, TdrResult, ViaConfig, ViaImpedanceResult, ViaOptimiseStatus,
     ViaOptimiseVar, ViaPreset, ViaSearchParam, ViaSearchTarget, s11_limit_ghz,
 };
-
-#[cfg(feature = "ui")]
-pub use page::Via25dPage;

@@ -5,7 +5,10 @@ use std::time::{Duration, Instant};
 
 use egui_kittest::{Harness, kittest::{NodeT as _, Queryable as _}};
 use page_via::{Tab, ViaPage, status::Fit};
-use via_design::{ViaConfig, ViaSearchParam, ViaSearchTarget, ViaSolver};
+use via_design::{
+    FEED_WIDTH_TOLERANCE_OHMS, FeedEnd, TraceWidth, ViaConfig, ViaSearchParam, ViaSearchTarget, ViaSolver,
+    preview3d::{self, Editing},
+};
 use visualiser_ui::{kittest, profiler_panel::SharedProfiler, ui::theme};
 
 struct State {
@@ -23,7 +26,10 @@ impl State {
 type Page = Harness<'static, State>;
 
 fn harness() -> Page {
-    let rs = kittest::shared_render_state();
+    harness_on(kittest::shared_render_state())
+}
+
+fn harness_on(rs: egui_wgpu::RenderState) -> Page {
     let rs_draw = rs.clone();
     let profiler = SharedProfiler::default();
     let mut page = ViaPage::new(&rs);
@@ -368,6 +374,19 @@ fn gpu_the_optimiser_in_3d_waits_for_its_result_to_be_applied() {
     h.get_by_label_contains("The checks are of 3D optimiser run ");
 
     h.state_mut().page.show(Tab::Optimiser);
+    for graph in ["S-parameters", "Score per Run", "TDR"] {
+        h.run_steps(2);
+        h.get_by_label(graph).click();
+        h.run_steps(3);
+    }
+    assert!(h.query_by_label("vs best before").is_none(), "the details are there to be asked for");
+    click(&mut h, "Detailed");
+    for label in ["vs best before", "Port 2 Z", "Score", "Refine"] {
+        assert!(h.query_by_label(label).is_some(), "no {label}");
+    }
+    click(&mut h, "Simple");
+    click(&mut h, "1. Original");
+    assert_eq!(h.state().page.searches_3d.optimiser.inspected, Some(0));
     click(&mut h, "Apply Best Design");
     assert_eq!(*h.state().page.design(), best);
     wait_for_25d(&mut h);
@@ -378,8 +397,100 @@ fn gpu_the_optimiser_in_3d_waits_for_its_result_to_be_applied() {
     h.state_mut().page.show(Tab::Calculator);
     h.run_steps(2);
     h.get_by_label_contains("of the optimiser");
-    // The original was simulated too
-    *h.state_mut().page.design_mut() = first;
+    // The original was simulated too, so another start doesn't run it again
+    h.state_mut().page.show(Tab::Optimiser);
+    click(&mut h, "Restore Original");
+    assert_eq!(*h.state().page.design(), first);
     wait_for_25d(&mut h);
     assert_eq!(h.state().chip(), "Both up to date");
+    h.state_mut().page.start_optimiser(&ctx);
+    step_until(&mut h, "prepared", |s| !s.page.searches_3d.optimiser.is_preparing());
+    assert_eq!(h.state().page.searches_3d.optimiser.points().len(), 1);
+    assert!(is_searching(h.state()));
+}
+
+#[test]
+fn gpu_trace_widths_are_solved_in_the_background() {
+    let mut h = harness();
+    // A target that no other test asks for, so nothing is cached yet
+    let design = h.state_mut().page.design_mut();
+    design.trace_width = TraceWidth::AutoTargetOhms(47.0);
+    *design = design.clone().with_poured_feeds();
+    assert!(design.solved_feed(FeedEnd::Entry).is_none());
+    step_until(&mut h, "solved", |s| {
+        let solved = |&end: &FeedEnd| matches!(s.page.design().solved_feed(end), Some(Ok(_)));
+        FeedEnd::ALL.iter().all(solved)
+    });
+    let design = h.state().page.design();
+    let entry = design.solved_feed(FeedEnd::Entry).unwrap().unwrap();
+    assert!((entry.z_ohms - 47.0).abs() <= 2.0 * FEED_WIDTH_TOLERANCE_OHMS);
+    assert_eq!(design.trace_width_at(FeedEnd::Entry).unwrap(), entry.width_m);
+}
+
+/// Dragging a field turns the preview to it, and letting go turns it back.
+#[test]
+fn gpu_dragging_a_field_puts_the_preview_on_it_and_back() {
+    let mut h = harness();
+    h.set_size(egui::vec2(1440.0, 1400.0));
+    wait_for_25d(&mut h);
+    let before = h.state().page.design().clone();
+    let own = h.state().page.designer().preview3d.camera;
+    for (title, editing) in [
+        ("Core Height (mm)", Editing::Dielectric { layer: 3 }),
+        ("Barrel Radius (mm)", Editing::BarrelRadius),
+        ("Return Via Radius (mm)", Editing::ReturnViaRadius),
+    ] {
+        // The field is just under its title
+        let at = h.get_by_label(title).rect().left_bottom() + egui::vec2(100.0, 18.0);
+        h.drag_at(at);
+        h.run_steps(2);
+        h.hover_at(at + egui::vec2(12.0, 0.0));
+        // As long as the camera takes to turn
+        h.run_steps(60);
+        let designer = h.state().page.designer();
+        assert_eq!(designer.editing, Some(editing), "{title}");
+        let (seen, view) = (designer.preview3d.camera, own.turned_to(editing.view()));
+        assert_eq!((seen.yaw, seen.pitch), (view.yaw, view.pitch), "{title}");
+        h.drop_at(at + egui::vec2(12.0, 0.0));
+        h.run_steps(60);
+        let designer = h.state().page.designer();
+        assert_eq!(designer.editing, None, "{title}");
+        let back = designer.preview3d.camera;
+        assert_eq!((back.yaw, back.pitch), (own.yaw, own.pitch), "{title}");
+    }
+    assert_ne!(*h.state().page.design(), before, "the drags changed the design");
+}
+
+/// The preset picker draws each preset in 3D, once, and starts the design from the one clicked.
+#[test]
+fn gpu_the_preset_picker_draws_every_preset_and_applies_the_one_clicked() {
+    let rs = kittest::shared_render_state();
+    let mut h = harness_on(rs.clone());
+    h.run_steps(2);
+    let presets = ViaConfig::presets();
+    let design = h.state().page.design();
+    let is_first = |preset: &ViaConfig| *design == ViaConfig { resolution_m: design.resolution_m, ..preset.clone() };
+    let (first, _) = presets.iter().find(|(_, preset)| is_first(preset)).expect("the page starts with a preset");
+    h.get_by_label(first).click();
+    h.run_steps(3);
+    h.render().unwrap();
+    let tiles = &h.state().page.designer().preset_tiles;
+    assert_eq!(tiles.len(), presets.len(), "a picture per preset");
+    for (tile, (name, _)) in tiles.iter().zip(&presets) {
+        assert_eq!(preview3d::render_count(&rs, tile.id()), Some(1), "{name}");
+        assert!(tile.preview().is_ok(), "{name}");
+    }
+    // Drawn again, unchanged: not rendered again
+    h.run_steps(2);
+    h.render().unwrap();
+    let id = h.state().page.designer().preset_tiles[1].id();
+    assert_eq!(preview3d::render_count(&rs, id), Some(1));
+
+    let (name, preset) = &presets[5];
+    h.get_by_label(name).click();
+    h.run_steps(3);
+    let design = h.state().page.design();
+    assert_eq!(*design, ViaConfig { resolution_m: design.resolution_m, ..preset.clone() });
+    // The picker closed, and its button names the preset now in use
+    h.get_by_label(name);
 }

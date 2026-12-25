@@ -9,8 +9,6 @@ use pcb_import::PcbImportPage;
 use phased_array_3d::PhasedArray3dPage;
 use transmission_line_2d::TransmissionLine2dPage;
 use transmission_line_3d::TransmissionLine3dPage;
-use via_25d::Via25dPage;
-use via_3d::Via3dPage;
 use visualiser_ui::{
     profiler_panel::{self, SharedProfiler},
     ui::{self, MaterialIcon, StyleGallery, Toast, icon_text, icons},
@@ -23,8 +21,6 @@ pub enum PageId {
     PcbImport,
     PhasedArray3d,
     Via,
-    Via25d,
-    Via3d,
     TransmissionLine2d,
     TransmissionLine3d,
 }
@@ -35,8 +31,6 @@ impl PageId {
         PageId::PcbImport,
         PageId::PhasedArray3d,
         PageId::Via,
-        PageId::Via25d,
-        PageId::Via3d,
         PageId::TransmissionLine2d,
         PageId::TransmissionLine3d,
     ];
@@ -48,9 +42,8 @@ impl PageId {
             "pcb-import" => Some(Self::PcbImport),
             // "phased-array-2d" was its name before: keep old links working.
             "phased-array-3d" | "phased-array-2d" => Some(Self::PhasedArray3d),
-            "via" => Some(Self::Via),
-            "via-25d" | "single-ended-via-side-2d" | "via-top-2d" => Some(Self::Via25d),
-            "via-3d" => Some(Self::Via3d),
+            // Each solver had a page of its own before: keep old links working.
+            "via" | "via-3d" | "via-25d" | "single-ended-via-side-2d" | "via-top-2d" => Some(Self::Via),
             "transmission-line-2d" => Some(Self::TransmissionLine2d),
             "transmission-line-3d" => Some(Self::TransmissionLine3d),
             _ => None,
@@ -63,8 +56,6 @@ impl PageId {
             Self::PcbImport => "pcb-import",
             Self::PhasedArray3d => "phased-array-3d",
             Self::Via => "via",
-            Self::Via25d => "via-25d",
-            Self::Via3d => "via-3d",
             Self::TransmissionLine2d => "transmission-line-2d",
             Self::TransmissionLine3d => "transmission-line-3d",
         }
@@ -76,8 +67,6 @@ impl PageId {
             Self::PcbImport => "PCB Import",
             Self::PhasedArray3d => "Phased Array 3D",
             Self::Via => "Via",
-            Self::Via25d => "Via 2.5D",
-            Self::Via3d => "Via 3D",
             Self::TransmissionLine2d => "Transmission Line 2D",
             Self::TransmissionLine3d => "Transmission Line 3D",
         }
@@ -89,8 +78,6 @@ impl PageId {
             Self::PcbImport => icons::ICON_LAYERS,
             Self::PhasedArray3d => icons::ICON_SETTINGS_INPUT_ANTENNA,
             Self::Via => icons::ICON_LAYERS,
-            Self::Via25d => icons::ICON_LAYERS,
-            Self::Via3d => icons::ICON_LAYERS,
             Self::TransmissionLine2d => icons::ICON_LINEAR_SCALE,
             Self::TransmissionLine3d => icons::ICON_LINEAR_SCALE,
         }
@@ -207,26 +194,6 @@ impl HostedPage for ViaPage {
     }
 }
 
-impl HostedPage for Via25dPage {
-    fn set_profiler(&mut self, profiler: SharedProfiler) {
-        self.set_profiler(profiler);
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&eframe::egui_wgpu::RenderState>) {
-        self.ui(ui, render_state);
-    }
-}
-
-impl HostedPage for Via3dPage {
-    fn set_profiler(&mut self, profiler: SharedProfiler) {
-        self.set_profiler(profiler);
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&eframe::egui_wgpu::RenderState>) {
-        self.ui(ui, render_state);
-    }
-}
-
 impl HostedPage for TransmissionLine2dPage {
     fn set_profiler(&mut self, profiler: SharedProfiler) {
         self.set_profiler(profiler);
@@ -247,7 +214,7 @@ impl HostedPage for TransmissionLine3dPage {
     }
 }
 
-/// Standalone multi-page `eframe::App` hosting `page_tests`, `phased_array_3d`, `via_3d`, `transmission_line_3d`, and future pages.
+/// Standalone multi-page `eframe::App` with a slot for each [`PageId`].
 pub struct WorkbenchApp {
     active_page: PageId,
     route_handle: RouteHandle,
@@ -256,8 +223,6 @@ pub struct WorkbenchApp {
     pcb_import_page: Option<Result<PcbImportPage, String>>,
     phased_array_3d_page: Option<Result<PhasedArray3dPage, String>>,
     via_page: Option<Result<ViaPage, String>>,
-    via_25d_page: Option<Result<Via25dPage, String>>,
-    via_3d_page: Option<Result<Via3dPage, String>>,
     transmission_line_2d_page: Option<Result<TransmissionLine2dPage, String>>,
     transmission_line_3d_page: Option<Result<TransmissionLine3dPage, String>>,
     /// The profiler every page offers as a tab beside its workspace (also on the web, where the
@@ -275,8 +240,6 @@ impl WorkbenchApp {
             pcb_import_page: None,
             phased_array_3d_page: None,
             via_page: None,
-            via_25d_page: None,
-            via_3d_page: None,
             transmission_line_2d_page: None,
             transmission_line_3d_page: None,
             profiler: SharedProfiler::default(),
@@ -404,40 +367,6 @@ impl eframe::App for WorkbenchApp {
                 ui,
                 "Failed to initialize the Via Designer",
                 |rs| Ok(ViaPage::new(rs)),
-            ),
-            PageId::Via25d => {
-                Self::render_page_slot(
-                    &mut self.via_25d_page,
-                    &self.profiler,
-                    render_state,
-                    ui,
-                    "Failed to initialize 2.5D Via Designer",
-                    |rs| Ok(Via25dPage::new(rs)),
-                );
-                if let Some(Ok(page)) = self.via_25d_page.as_mut()
-                    && let Some(via_cfg) = page.take_open_in_3d()
-                {
-                    if let Some(rs) = render_state {
-                        let entry = self.via_3d_page.get_or_insert_with(|| {
-                            Via3dPage::new(rs).map(|mut p| {
-                                p.set_profiler(self.profiler.clone());
-                                p
-                            })
-                        });
-                        if let Ok(via_3d) = entry {
-                            via_3d.load_config(via_cfg);
-                        }
-                    }
-                    self.active_page = PageId::Via3d;
-                }
-            }
-            PageId::Via3d => Self::render_page_slot(
-                &mut self.via_3d_page,
-                &self.profiler,
-                render_state,
-                ui,
-                "Failed to initialize 3D Via Designer",
-                Via3dPage::new,
             ),
             PageId::TransmissionLine2d => Self::render_page_slot(
                 &mut self.transmission_line_2d_page,

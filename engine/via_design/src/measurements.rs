@@ -25,14 +25,6 @@ impl ViaSolver {
         }
     }
 
-    /// Legend of the impedance along the path.
-    pub fn tdr_label(self) -> &'static str {
-        match self {
-            Self::Cuts25d => "2.5D Z",
-            Self::Fdtd3d => "FDTD Z",
-        }
-    }
-
     fn core_label(self) -> &'static str {
         match self {
             Self::Cuts25d => "2.5D Core Z",
@@ -83,15 +75,13 @@ pub enum ViaReading {
 }
 
 impl ViaReading {
-    pub const TDR_RANGE: &str = "TDR Min / Max";
-
     pub fn label(self, config: &ViaConfig) -> String {
         let worst = |port: &str| {
             let mode = if config.is_differential() { "Sdd" } else { "S" };
             format!("Worst |{mode}{port}| (≤ {:.0} GHz)", s11_limit_ghz(config))
         };
         match self {
-            Self::TdrRange => Self::TDR_RANGE.to_owned(),
+            Self::TdrRange => "TDR Min / Max".to_owned(),
             Self::Traces => "Entry / Exit TDR".to_owned(),
             Self::WorstS11 => worst("11"),
             Self::WorstS21 => worst("21"),

@@ -1,5 +1,5 @@
-//! 3D PCB via design descriptor, FDTD simulation pipeline, parametric search, joint TDR optimiser,
-//! and (with the `ui` feature) the interactive [`Via3dPage`] workbench page.
+//! 3D PCB via design descriptor, FDTD simulation pipeline, parametric search, and joint TDR optimiser.
+//! Its page in the workbench is in `page_via`.
 //!
 //! The pipeline operates directly on `ec_fdtd_3d`'s stable types:
 //!
@@ -10,9 +10,6 @@
 pub mod optimiser;
 pub mod results;
 pub mod runner;
-
-#[cfg(feature = "ui")]
-pub mod page;
 
 pub use via_design::{
     Annotation, Axis, Backdrill, BoardSide, CoplanarPour, CoreVoltageLeg, Dimension,
@@ -25,20 +22,12 @@ pub use via_design::{
     ViaResults, ViaSearchParam, ViaSearchTarget, ViaShape, ViaSpan, ViaStub, ViaTopology, ZMap,
     ZStretch, config, feed2d, preset, preview, s11_limit_ghz, search,
 };
-#[cfg(feature = "ui")]
-pub use via_design::preview3d;
 
 pub use optimiser::{
     PreparingOptimiser, ViaOptimiseMetrics, ViaOptimiseOutcome, ViaOptimisePhase, ViaOptimisePoint,
     ViaOptimiseSpec, ViaOptimiseStage, ViaOptimiseStatus, ViaOptimiseVar, ViaOptimiser, optimise_via_fdtd,
 };
 pub use runner::{BakedCoaxProbes, BakedViaPorts, ViaProbeSet, ViaSimulation, simulate_via};
-
-#[cfg(feature = "ui")]
-pub use page::{
-    CALCULATOR_TAB, LIVE_SUMMARY_TAB, OPTIMISER_TAB, PLOTS_TAB, SEARCH_TAB, VIA_DESIGN_VIEW,
-    Via3dDriver, Via3dPage,
-};
 
 /// Lets Web Workers run this crate's jobs, and those of `via_25d` and `via_design`.
 pub fn register_jobs() {

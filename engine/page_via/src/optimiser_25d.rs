@@ -5,7 +5,7 @@
 use via_design::ui::tdr_view::{TdrCompare, TdrLine, TdrView, TdrViewState, tdr_view_ui};
 use visualiser_ui::ui::{self, Tone, icon_text, icons, theme};
 
-use crate::{
+use via_25d::{
     Via25dConfig, Via25dOptimisePoint, Via25dOptimiseSpec, Via25dOptimiser, Via25dResults, ViaOptimiseStatus,
     ViaSearchParam,
 };

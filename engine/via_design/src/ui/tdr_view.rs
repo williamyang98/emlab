@@ -7,23 +7,12 @@ use visualiser_ui::ui::{self, Palette, ViewportPalette, theme};
 
 use crate::TdrResult;
 
-/// The least height that [`tdr_preview_panel`] needs, to leave for it with [`ui::panels_above`].
+/// The least height that [`tdr_lines_preview_panel`] needs, to leave for it with [`ui::panels_above`].
 pub const TDR_PREVIEW_MIN_HEIGHT: f32 = 215.0;
 
-/// The TDR plot below the results of a calculator. It fills the height that is left, up to a limit that
-/// keeps the plot from getting much higher than wide. Returns whether "Full plots" was clicked.
-pub fn tdr_preview_panel(
-    ui: &mut egui::Ui,
-    id: &str,
-    tdr: &TdrResult,
-    target_ohms: f64,
-) -> bool {
-    let color = theme::series(0, ui.visuals().dark_mode);
-    let line = TdrLine { name: "TDR".to_owned(), tdr, color, width: 2.0 };
-    tdr_lines_preview_panel(ui, id, &[line], target_ohms)
-}
-
-/// [`tdr_preview_panel`] with several lines. The via is shaded where the first has it.
+/// The TDR plot below the results of a calculator, with the via shaded where the first line has it. It fills the height
+/// that is left, up to a limit that keeps the plot from getting much higher than wide. Returns whether "Full plots" was
+/// clicked.
 pub fn tdr_lines_preview_panel(
     ui: &mut egui::Ui,
     id: &str,
@@ -38,7 +27,7 @@ pub fn tdr_lines_preview_panel(
     is_clicked
 }
 
-/// Compact inline TDR sparkline plot for the calculator in both `Via 2.5D` and `Via 3D`.
+/// Compact inline TDR sparkline plot for the calculator.
 ///
 /// Shows the TDR impedance traces vs round-trip time, a dashed target line, and a subtle shaded
 /// band across the via body (`regions[1..=3]`).
@@ -159,7 +148,7 @@ pub struct TdrView<'a> {
 pub fn tdr_view_ui(ui: &mut egui::Ui, state: &mut TdrViewState, view: Option<TdrView<'_>>) {
     let Some(view) = view else {
         ui.centered_and_justified(|ui| {
-            ui.weak("Click Calculate in the Calculator tab to populate measurements.");
+            ui.weak("No results yet");
         });
         return;
     };

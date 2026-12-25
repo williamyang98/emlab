@@ -15,7 +15,7 @@ use visualiser_ui::ui::{self, Palette, icons, theme};
 use rf_math::SearchDesign as _;
 
 use via_design::ui::tdr_view::{TdrCompare, TdrLine, TdrView, TdrViewState, tdr_view_ui};
-use crate::{
+use via_3d::{
     FeedEnd, PreparingOptimiser, ViaConfig, ViaOptimiseOutcome, ViaOptimisePhase, ViaOptimisePoint, ViaOptimiseSpec,
     ViaOptimiseStage, ViaOptimiseStatus, ViaOptimiser, ViaResults, ViaSearchParam, s11_limit_ghz,
 };
@@ -418,7 +418,7 @@ impl OptimiserPanel {
         self.sync_with_config(design);
         let spec = self.spec(design, target_ohms);
         // The page draws all the time while it searches, so it needs no call to do so
-        let session = profiler::session("Via 3D: first guess");
+        let session = profiler::session("Via: first guess of the optimiser");
         match ViaOptimiser::prepare(design, spec, || ()) {
             Ok(engine) => {
                 (self.engine, self.start_error, self.inspected) = (None, None, None);
@@ -1320,5 +1320,66 @@ impl OptimiserPanel {
             clicked.then(|| Box::new(design.clone()))
         })
         .inner
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use egui_kittest::{Harness, kittest::Queryable as _};
+
+    use super::*;
+
+    /// The stages are listed before anything runs, for the parameters that are ticked.
+    #[test]
+    fn the_tab_plans_the_ticked_parameters() {
+        let config = ViaConfig::diff_coax_4layer(ViaConfig::SWEEP_M[0]);
+        let design = config.clone();
+        let mut h = Harness::builder()
+            .with_size([1280.0, 1000.0])
+            .with_accessibility_check(false)
+            .with_context_setup(theme::install)
+            .build_ui_state(
+                move |ui, panel: &mut OptimiserPanel| {
+                    let view = OptimiserView {
+                        design: &design,
+                        target_ohms: 100.0,
+                        unit: LengthUnit::Mm,
+                        is_idle: true,
+                        is_paused: false,
+                        steps: (0, 0),
+                        is_original_known: false,
+                    };
+                    egui::CentralPanel::default().show(ui, |ui| panel.ui(ui, &view));
+                },
+                OptimiserPanel::default(),
+            );
+        h.run();
+        for label in ["Warm start", "Probe ring", "Probe antipad", "Waiting, up to 6 runs"] {
+            assert!(h.query_by_label(label).is_some(), "no {label}");
+        }
+        assert!(h.query_by_label("Probe pad").is_none());
+
+        // One width is enough. The gap replaces the widths, and a width replaces the gap.
+        let [w_in, w_out] = ViaOptimiseSpec::TRACE_WIDTHS;
+        let gap = ViaSearchParam::TraceGap;
+        let steps = [
+            (w_out, vec![w_in]),
+            (gap, vec![gap]),
+            (w_in, vec![w_in]),
+            (w_in, vec![]),
+        ];
+        for (clicked, tuned) in steps {
+            h.get_by_label(&clicked.label(&config)).click();
+            h.run();
+            let spec = h.state().spec(&config, 100.0);
+            let feed: Vec<_> = spec.feed.iter().map(|v| v.param).collect();
+            assert_eq!(feed, tuned, "after clicking {clicked:?}");
+            assert_eq!(spec.body.len(), 3);
+        }
+        h.get_by_label("Pad diameter Dp").click();
+        h.run();
+        for label in ["Probe pad", "Waiting, up to 5 runs"] {
+            assert!(h.query_by_label(label).is_some(), "no {label}");
+        }
     }
 }

@@ -81,7 +81,7 @@ compare, and passes if both give the same result:
 |---|---|
 | `pool_trace/two_layer_pair` | a pair with one via, on a small board with 2 layers |
 | `pool_trace/olimex_usb_pair` | the USB pair of the Olimex ESP32-PoE, a dense board with 4 layers |
-| `pool_via/four_layer` | the first design of the Via 2.5D page |
+| `pool_via/four_layer` | the first design of the Via page |
 
 ## What a run writes
 

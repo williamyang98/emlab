@@ -6,6 +6,7 @@ description = "The Via page of the workbench: one design, solved in 2.5D and in 
 
 [dependencies]
 egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
+egui_plot = { workspace = true }
 egui-wgpu = { workspace = true }
 wgpu = { workspace = true }
 # workspace crates
@@ -13,9 +14,10 @@ ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 electrostatic_2d_ui = { path = "../electrostatic_2d_ui" }
 gpu_common = { path = "../gpu_common" }
 pcb_stackup = { path = "../pcb_stackup", features = ["ui"] }
+rf_math = { path = "../rf_math" }
 search_ui = { path = "../search_ui" }
 via_25d = { path = "../via_25d", features = ["ui"] }
-via_3d = { path = "../via_3d", features = ["ui"] }
+via_3d = { path = "../via_3d" }
 via_design = { path = "../via_design", features = ["ui"] }
 visualiser_ui = { path = "../visualiser_ui" }
 

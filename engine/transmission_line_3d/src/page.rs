@@ -1720,6 +1720,30 @@ mod tests {
         assert_eq!(driver.status().current_step, 0);
     }
 
+    /// The designer view is all main area, so its Panels menu would be empty.
+    #[pollster::test]
+    async fn gpu_the_panels_menu_is_disabled_without_side_panels() {
+        use egui::accesskit::Role;
+        use egui_kittest::{Harness, kittest::{By, NodeT as _, Queryable as _}};
+
+        let ctx = get_test_context().await;
+        let driver = TransmissionLine3dDriver::new(ctx.device.clone(), ctx.queue.clone()).unwrap();
+        let app = VisualiserUi::with_driver(ctx.device.clone(), driver);
+        let mut h = Harness::builder()
+            .with_size([1280.0, 800.0])
+            .with_accessibility_check(false)
+            .with_context_setup(ui::theme::install)
+            .build_ui_state(|ui, app: &mut VisualiserUi<TransmissionLine3dDriver>| app.render_ui(ui), app);
+        let is_disabled = |h: &Harness<'_, VisualiserUi<TransmissionLine3dDriver>>| {
+            h.get(By::new().role(Role::Button).label("Panels")).accesskit_node().is_disabled()
+        };
+        h.run_steps(3);
+        assert!(is_disabled(&h));
+        h.get(By::new().role(Role::Tab).label_contains("Workbench")).click();
+        h.run_steps(3);
+        assert!(!is_disabled(&h));
+    }
+
     #[pollster::test]
     async fn gpu_calculator_and_search_tabs_render_and_bind_to_draft_config() {
         use egui_kittest::{Harness, kittest::Queryable as _};

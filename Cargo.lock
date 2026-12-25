@@ -3497,9 +3497,11 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "egui_kittest",
+ "egui_plot",
  "electrostatic_2d_ui",
  "gpu_common",
  "pcb_stackup",
+ "rf_math",
  "search_ui",
  "via_25d",
  "via_3d",
@@ -5188,11 +5190,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "via_25d"
 version = "0.1.0"
 dependencies = [
- "egui",
- "egui-wgpu",
- "egui_plot",
  "electrostatic_2d",
- "electrostatic_2d_ui",
  "gpu_common",
  "job_pool",
  "pcb_stackup",
@@ -5200,7 +5198,6 @@ dependencies = [
  "search_ui",
  "serde",
  "via_design",
- "visualiser_ui",
 ]
 
 [[package]]
@@ -5209,20 +5206,14 @@ version = "0.1.0"
 dependencies = [
  "cgmath",
  "ec_fdtd_3d",
- "egui",
- "egui-wgpu",
- "egui_kittest",
- "egui_plot",
  "gpu_common",
  "job_pool",
  "pcb_stackup",
  "pollster 1.0.3",
  "rf_math",
- "search_ui",
  "serde",
  "via_25d",
  "via_design",
- "visualiser_ui",
  "wgpu",
 ]
 
@@ -6043,7 +6034,6 @@ dependencies = [
  "test_catalog",
  "transmission_line_2d",
  "transmission_line_3d",
- "via_25d",
  "via_3d",
  "visualiser_ui",
  "wasm-bindgen",
