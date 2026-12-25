@@ -52,4 +52,4 @@ pub use theme::{
     progress_bar, series, slider, theme_picker, bold_label, tone_label, tone_text, with_alpha,
 };
 pub use toast::Toast;
-pub use view_bar::{ViewBar, ViewTab};
+pub use view_bar::{OtherParts, PartView, ViewBar, ViewTab};

@@ -21,6 +21,11 @@ export const router = createRouter({
       redirect: "/app/phased-array-3d",
     },
     {
+      // Pages of their own before: keep old links working.
+      path: "/app/:old(tests-3d|tests-2d)",
+      redirect: "/app/tests",
+    },
+    {
       path: `/app/:page(${workbenchRoutePattern()})`,
       name: "workbench",
       component: WorkbenchView,

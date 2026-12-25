@@ -142,6 +142,9 @@ There are two rows, and no third:
   not in a strip below a tab with the name of the page, which the app row already shows.
   - In 3D (`VisualiserUi`), a view whose tabs are all in `Dock::Center` gets this by itself. A view with side
     docks stays one tab, with an icon.
+  - A page of several parts with shells of their own, such as `Tests`, still has one bar. Each shell shows the tabs
+    of the other parts beside its own (`ui::OtherParts`), so that every tab stays where it is. In a
+    narrow bar they are only icons.
   - In 2D (`Workbench2dUi`), return them from `Page2d::tabs`. A page with a shell of its own passes them to
     `ui::ViewBar`.
 - **A strip below the view bar only switches a part of what is shown**, such as the plots in `Measurements`.

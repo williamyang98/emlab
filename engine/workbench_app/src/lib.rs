@@ -9,6 +9,7 @@ pub mod app;
 pub fn register_jobs() {
     job_pool::register::<electrostatic_2d::SolveJob>();
     pcb_import::register_jobs();
+    test_catalog::register_jobs();
     via_3d::register_jobs();
 }
 
@@ -25,6 +26,7 @@ mod tests {
             "solve a cut",
             "solve a cut of a via",
             "solve a pad, branch or gap",
+            "solve a test on one thread",
             "solve a via's trace",
             "solve the coupling at a via",
         ];

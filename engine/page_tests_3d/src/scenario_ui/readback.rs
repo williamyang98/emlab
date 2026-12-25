@@ -49,6 +49,7 @@ impl ScenarioDriver {
         rec.steps_completed = cur_step;
         rec.target_steps = target;
         rec.report = Some(self.last_report.clone());
+        rec.is_as_declared = self.active_config == self.selected_id.default_config();
         rec.mesh_convergence = mesh_point;
         rec.polar_plots = self.last_polar_plots.clone();
         rec.radiation_pattern = self.last_radiation_pattern.clone();

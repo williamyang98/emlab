@@ -54,6 +54,19 @@ impl SharedProfiler {
         state.panel.get_or_insert_with(ProfilerPanel::new).collect();
     }
 
+    /// The part of the time from its first to its last work that the GPU was busy in a session, from 0 to 1. `None`
+    /// if the GPU can't tell, the session is no longer kept, or nothing has come back from the GPU yet, which takes a
+    /// few frames.
+    pub fn gpu_busy(&self, session: u64) -> Option<f64> {
+        let state = self.state();
+        let capture = state.panel.as_ref()?.captures().get(session)?;
+        let end_ns = capture.end_ns.map_or(f64::INFINITY, |end| end as f64);
+        let use_of_all = capture.history.utilisation((capture.start_ns as f64, end_ns), false);
+        // The one that did the most, as a program can have several
+        let used = use_of_all.devices.iter().filter(|device| device.busy_ns > 0.0);
+        used.max_by(|a, b| a.busy_ns.total_cmp(&b.busy_ns)).map(|device| device.busy_fraction())
+    }
+
     /// Draws the panel, starting it if needed.
     pub fn ui(&self, ui: &mut Ui) {
         let mut state = self.state();

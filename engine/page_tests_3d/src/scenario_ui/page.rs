@@ -2,13 +2,16 @@
 
 use visualiser_ui::{
     driver::WorkbenchPage,
-    ui::{self, Actions, Dock, PlotItem, TabId, TabSpec, ViewSpec, icons},
+    ui::{self, Actions, Dock, PlotItem, TabId, TabSpec, ViewSpec},
 };
 
 use super::{
     FAMILY_TAB, FOCUSED_TAB, MESH_TAB, PLOTS_TAB, SCENARIOS_VIEW, SUITE_TAB, ScenarioDriver,
 };
-use crate::mesh_comparison::{self, MeshRow, MeshChart};
+use crate::{
+    HOVER, ICON, TITLE,
+    mesh_comparison::{self, MeshChart, MeshRow},
+};
 
 impl WorkbenchPage for ScenarioDriver {
     fn has_pcb_layers(&self) -> bool {
@@ -21,8 +24,7 @@ impl WorkbenchPage for ScenarioDriver {
 
     fn views(&self) -> Vec<ViewSpec> {
         vec![
-            ViewSpec::new(SCENARIOS_VIEW, icons::ICON_FACT_CHECK, "Scenarios")
-                .hover("The validation suite, the focused test, its plots and its family's views"),
+            ViewSpec::new(SCENARIOS_VIEW, ICON, TITLE).hover(HOVER),
         ]
     }
 

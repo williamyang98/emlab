@@ -1,7 +1,7 @@
 //! Interactive 2D electrostatic validation test page (`page_tests_2d`) complementing headless
 //! `cargo test -p test_catalog` and `bench_scenarios --solver 2d`.
 //!
-//! Built on top of [`electrostatic_2d_ui::Workbench2dUi`] (`Scenarios | Workbench | Profiler`).
+//! Built on top of [`electrostatic_2d_ui::Workbench2dUi`] (`2D | Workbench | Profiler`).
 
 use std::collections::{HashMap, VecDeque};
 
@@ -12,7 +12,7 @@ use electrostatic_2d_ui::{
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
     report::Report,
-    ui::{self, MetricRow, Tone, ViewTab, icons},
+    ui::{self, MetricRow, OtherParts, Tone, ViewTab, icons},
 };
 
 struct InFlight {
@@ -87,6 +87,13 @@ impl Tests2dDriver {
         self.in_flight = None;
     }
 
+    fn select(&mut self, id: Scenario2dId, ctx: &egui::Context) {
+        self.selected = id;
+        if !self.is_running() && !self.is_solved(id) {
+            self.start_scenario(id, ctx);
+        }
+    }
+
     /// Whether the fields of `id` are there to be drawn.
     fn is_solved(&self, id: Scenario2dId) -> bool {
         self.solved.as_ref().is_some_and(|run| run.id == id)
@@ -154,10 +161,7 @@ impl Tests2dDriver {
                         ui.horizontal(|ui| {
                             ui.colored_label(tone.in_ui(ui), format!("[{badge}]"));
                             if ui.selectable_label(selected, id.title()).clicked() {
-                                self.selected = id;
-                                if !self.is_running() && !self.is_solved(id) {
-                                    self.start_scenario(id, ui.ctx());
-                                }
+                                self.select(id, ui.ctx());
                             }
                         });
                     }
@@ -224,7 +228,8 @@ impl Page2d for Tests2dDriver {
     type Tab = ();
 
     fn tabs(&self) -> Vec<ViewTab<()>> {
-        vec![ViewTab::new((), "Scenarios").icon(icons::ICON_SCIENCE)]
+        let [page, _] = Tests2dPage::tabs();
+        vec![page]
     }
 
     fn tab(&self) {}
@@ -288,6 +293,46 @@ impl Tests2dPage {
     pub fn new(initial_scenario: Scenario2dId) -> Self {
         Self {
             shell: Workbench2dUi::new(Tests2dDriver::new(initial_scenario)),
+        }
+    }
+
+    /// The tabs of this page, for the bar of the other tests: the second is its workbench.
+    pub fn tabs() -> [ViewTab<()>; 2] {
+        let page = ViewTab::new((), "2D").icon(icons::ICON_SCIENCE).hover("The 2D electrostatic tests");
+        [page, OtherParts { workbench_of: "2D", ..Default::default() }.workbench(())]
+    }
+
+    /// Shows the workbench, or the page that [`Self::open`] shows.
+    pub fn show_workbench(&mut self, is_workbench: bool) {
+        self.shell.show_workbench(is_workbench);
+    }
+
+    /// Shows the tabs of the other tests beside its own.
+    pub fn set_other_parts(&mut self, parts: OtherParts) {
+        self.shell.set_other_parts(parts);
+    }
+
+    /// The part whose tab was clicked, if one was.
+    pub fn take_picked_part(&mut self) -> Option<usize> {
+        self.shell.take_picked_part()
+    }
+
+    /// Shows `id`, and solves it for its fields.
+    pub fn open(&mut self, id: Scenario2dId, ctx: &egui::Context) {
+        self.shell.show_workbench(false);
+        self.shell.driver_mut().select(id, ctx);
+    }
+
+    /// Takes over how `id` did in a run elsewhere. Its fields need a run here.
+    pub fn set_result(&mut self, id: Scenario2dId, report: &Report) {
+        self.shell.driver_mut().outcomes.insert(id, ScenarioOutcome::Done(report.clone()));
+    }
+
+    /// The report of the last run of `id`.
+    pub fn result(&self, id: Scenario2dId) -> Option<&Report> {
+        match self.shell.driver().outcomes.get(&id)? {
+            ScenarioOutcome::Done(report) => Some(report),
+            ScenarioOutcome::Error(_) => None,
         }
     }
 

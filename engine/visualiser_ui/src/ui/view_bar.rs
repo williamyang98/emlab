@@ -77,6 +77,52 @@ impl<V> ViewTab<V> {
     }
 }
 
+/// The other parts of a page that has several, each with a shell of its own, as the tests do. The bar of the part that
+/// shows has the tabs of the others beside its own, so that there is one bar.
+#[derive(Clone, Debug, Default)]
+pub struct OtherParts {
+    /// The tabs before those of this part.
+    pub before: Vec<ViewTab<()>>,
+    /// The tabs after them, before the profiler.
+    pub after: Vec<ViewTab<()>>,
+    /// Put before the title of this part's workbench, if another part has one too.
+    pub workbench_of: &'static str,
+}
+
+/// What a tab shows in a bar with [`OtherParts`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartView<V> {
+    Own(V),
+    /// An index into [`OtherParts::before`], followed by [`OtherParts::after`].
+    Other(usize),
+}
+
+impl OtherParts {
+    /// The tabs of the whole bar, where `own` are those of this part. The others are only icons in a narrow bar.
+    pub fn around<V>(&self, own: Vec<ViewTab<V>>) -> Vec<ViewTab<PartView<V>>> {
+        let mut others = self.before.iter().chain(&self.after).cloned().enumerate();
+        let mut others = |n: usize| -> Vec<_> {
+            let to_other = |(i, tab): (usize, ViewTab<()>)| {
+                ViewTab { shrinks: tab.icon.is_some(), ..tab.map_id(|()| PartView::Other(i)) }
+            };
+            others.by_ref().take(n).map(to_other).collect()
+        };
+        let mut tabs = others(self.before.len());
+        tabs.extend(own.into_iter().map(|tab| tab.map_id(PartView::Own)));
+        tabs.extend(others(self.after.len()));
+        tabs
+    }
+
+    /// The tab of the workbench of this part.
+    pub fn workbench<V>(&self, id: V) -> ViewTab<V> {
+        let tab = ViewTab::workbench(id);
+        if self.workbench_of.is_empty() {
+            return tab;
+        }
+        ViewTab { title: format!("{} {}", self.workbench_of, tab.title), shrinks: false, ..tab }
+    }
+}
+
 /// The bar above the views of a page. It ends with the profiler's tab and, at the right, the button of the
 /// style gallery.
 ///

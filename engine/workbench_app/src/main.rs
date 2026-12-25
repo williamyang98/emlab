@@ -21,7 +21,7 @@ fn main() -> eframe::Result {
         native_options,
         Box::new(|cc| {
             visualiser_ui::ui::theme::install(&cc.egui_ctx);
-            Ok(Box::new(WorkbenchApp::new(PageId::Tests3d, RouteHandle::default(), true)))
+            Ok(Box::new(WorkbenchApp::new(PageId::Tests, RouteHandle::default(), true)))
         }),
     )
 }
@@ -53,7 +53,7 @@ fn read_initial_page(window: &web_sys::Window) -> PageId {
         .and_then(|params| params.get("page"));
     slug.as_deref()
         .and_then(PageId::from_slug)
-        .unwrap_or(PageId::Tests3d)
+        .unwrap_or(PageId::Tests)
 }
 
 #[cfg(target_arch = "wasm32")]

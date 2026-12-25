@@ -9,8 +9,8 @@ use crate::{
     profiler_panel::{self, SharedProfiler},
     scene_viewport::SceneViewport,
     ui::{
-        self, Action, Actions, Dock, DockLayout, StyleGallery, TabId, TabSpec, Tone, ViewBar,
-        ViewId, ViewTab, dock_label, is_all_center,
+        self, Action, Actions, Dock, DockLayout, OtherParts, PartView, StyleGallery, TabId, TabSpec, Tone,
+        ViewBar, ViewId, ViewTab, dock_label, is_all_center,
     },
 };
 
@@ -51,6 +51,9 @@ pub struct VisualiserUi<D: WorkbenchPage> {
     /// When `true` (standalone windows with no outer host bar), the menu bar shows a right-aligned
     /// theme picker and draws the [`StyleGallery`] window.
     standalone_chrome: bool,
+    /// The parts beside this one, if it is only a part of a page, and the one whose tab was clicked.
+    other_parts: OtherParts,
+    picked_part: Option<usize>,
 }
 
 impl<D: WorkbenchPage> VisualiserUi<D> {
@@ -74,6 +77,8 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
             profiler: SharedProfiler::default(),
             profiler_managed_by_host: false,
             standalone_chrome: false,
+            other_parts: OtherParts::default(),
+            picked_part: None,
         }
     }
 
@@ -249,6 +254,16 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
     /// window) for single-page hosts that have no outer `workbench_app` top bar.
     pub fn set_standalone_chrome(&mut self, enabled: bool) {
         self.standalone_chrome = enabled;
+    }
+
+    /// Shows the tabs of `parts` beside its own.
+    pub fn set_other_parts(&mut self, parts: OtherParts) {
+        self.other_parts = parts;
+    }
+
+    /// The part whose tab was clicked since the last call: see [`PartView::Other`].
+    pub fn take_picked_part(&mut self) -> Option<usize> {
+        self.picked_part.take()
     }
 
     fn layout(&self, view: ViewId) -> &DockLayout {
@@ -560,14 +575,15 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
                 tabs.push(ViewTab::new((spec.id, None), spec.title).icon(spec.icon).hover(spec.hover));
             }
         }
-        tabs.push(ViewTab::workbench((ViewId::WORKBENCH, None)));
+        tabs.push(self.other_parts.workbench((ViewId::WORKBENCH, None)));
+        let tabs = self.other_parts.around(tabs);
         let (view, profiler) = (self.view(), self.profiler.clone());
         let view_tabs = in_view(&all_tabs, view);
         let shown_tab = if is_all_center(&view_tabs) { self.active_tab(Dock::Center) } else { None };
         let picked = ViewBar::new("visualiser:menu_bar", &tabs)
             .pcb_palette(self.driver.has_pcb_layers())
             .theme_picker(self.standalone_chrome)
-            .show(ui, (view, shown_tab), &profiler, |ui, is_narrow| {
+            .show(ui, PartView::Own((view, shown_tab)), &profiler, |ui, is_narrow| {
                 ui.separator();
                 // Greyed out over the profiler, so that the run controls stay in place.
                 ui.add_enabled_ui(!profiler.showing(), |ui| {
@@ -593,11 +609,15 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
                 ui.separator();
                 self.render_run_controls(ui, is_narrow, actions);
             });
-        if let Some((view, tab)) = picked {
-            self.view = view;
-            if let Some(tab) = tab {
-                self.layout_mut(view).focus(Dock::Center, tab);
+        match picked {
+            Some(PartView::Own((view, tab))) => {
+                self.view = view;
+                if let Some(tab) = tab {
+                    self.layout_mut(view).focus(Dock::Center, tab);
+                }
             }
+            Some(PartView::Other(part)) => self.picked_part = Some(part),
+            None => {}
         }
     }
 }

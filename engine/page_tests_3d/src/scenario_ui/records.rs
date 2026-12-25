@@ -31,6 +31,8 @@ pub struct ScenarioRunRecord {
     pub report: Option<Report>,
     pub polar_plots: Vec<PolarPlotData>,
     pub radiation_pattern: Option<RadiationPattern3D>,
+    /// Whether `report` is of the scenario as its headless test has it, not of an edited one.
+    pub is_as_declared: bool,
     /// What a mesh-convergence scenario measured, for comparing meshes.
     pub mesh_convergence: Option<MeshConvergencePoint>,
 }
@@ -45,6 +47,7 @@ impl ScenarioRunRecord {
             report: None,
             polar_plots: Vec::new(),
             radiation_pattern: None,
+            is_as_declared: false,
             mesh_convergence: None,
         }
     }

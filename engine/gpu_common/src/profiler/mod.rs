@@ -143,6 +143,11 @@ impl ProfileSession {
     pub fn name(&self) -> &str {
         &self.name
     }
+
+    /// The same as in its [`SessionEvent`]s.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
 }
 
 /// Begins a session named `name`.

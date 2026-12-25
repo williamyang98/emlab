@@ -144,6 +144,14 @@ impl TestId {
     pub fn needs_repository(self) -> bool {
         matches!(self, Self::Pool(id) if id.needs_repository())
     }
+
+    /// Whether it can run here: it has the files that it needs. It may still need a GPU.
+    pub fn is_available(self) -> bool {
+        match self {
+            Self::Fdtd3d(_) | Self::Electrostatic2d(_) => true,
+            Self::Pool(id) => id.is_available(),
+        }
+    }
 }
 
 /// Whether `slug` is `pattern`, or starts with it when it ends in `*`.

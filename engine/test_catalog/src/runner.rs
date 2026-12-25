@@ -71,6 +71,11 @@ impl TestRunner {
         self.running.is_some() || !self.waiting.is_empty()
     }
 
+    /// How many have not started yet.
+    pub fn waiting(&self) -> usize {
+        self.waiting.len()
+    }
+
     pub fn running_id(&self) -> Option<TestId> {
         self.running.as_ref().map(RunningTest::id)
     }

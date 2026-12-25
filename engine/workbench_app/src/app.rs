@@ -2,11 +2,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use ec_fdtd_scenarios::ScenarioId;
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
-use electrostatic_2d_scenarios::Scenario2dId;
-use page_tests_2d::Tests2dPage;
-use page_tests_3d::Tests3dPage;
+use page_tests::TestsPage;
 use pcb_import::PcbImportPage;
 use phased_array_3d::PhasedArray3dPage;
 use transmission_line_2d::TransmissionLine2dPage;
@@ -21,8 +18,7 @@ use visualiser_ui::{
 /// Registered top-level pages hosted by [`WorkbenchApp`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageId {
-    Tests3d,
-    Tests2d,
+    Tests,
     PcbImport,
     PhasedArray3d,
     Via25d,
@@ -33,8 +29,7 @@ pub enum PageId {
 
 impl PageId {
     pub const ALL: &'static [PageId] = &[
-        PageId::Tests3d,
-        PageId::Tests2d,
+        PageId::Tests,
         PageId::PcbImport,
         PageId::PhasedArray3d,
         PageId::Via25d,
@@ -45,9 +40,8 @@ impl PageId {
 
     pub fn from_slug(slug: &str) -> Option<Self> {
         match slug {
-            // "tests" was its name before: keep old links working.
-            "tests-3d" | "tests" => Some(Self::Tests3d),
-            "tests-2d" => Some(Self::Tests2d),
+            // The tests in 3D and 2D were pages of their own before: keep old links working.
+            "tests" | "tests-3d" | "tests-2d" => Some(Self::Tests),
             "pcb-import" => Some(Self::PcbImport),
             // "phased-array-2d" was its name before: keep old links working.
             "phased-array-3d" | "phased-array-2d" => Some(Self::PhasedArray3d),
@@ -61,8 +55,7 @@ impl PageId {
 
     pub fn slug(self) -> &'static str {
         match self {
-            Self::Tests3d => "tests-3d",
-            Self::Tests2d => "tests-2d",
+            Self::Tests => "tests",
             Self::PcbImport => "pcb-import",
             Self::PhasedArray3d => "phased-array-3d",
             Self::Via25d => "via-25d",
@@ -74,8 +67,7 @@ impl PageId {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Tests3d => "Tests 3D",
-            Self::Tests2d => "Tests 2D",
+            Self::Tests => "Tests",
             Self::PcbImport => "PCB Import",
             Self::PhasedArray3d => "Phased Array 3D",
             Self::Via25d => "Via 2.5D",
@@ -87,8 +79,7 @@ impl PageId {
 
     pub fn icon(self) -> MaterialIcon {
         match self {
-            Self::Tests3d => icons::ICON_SCIENCE,
-            Self::Tests2d => icons::ICON_SCIENCE,
+            Self::Tests => icons::ICON_SCIENCE,
             Self::PcbImport => icons::ICON_LAYERS,
             Self::PhasedArray3d => icons::ICON_SETTINGS_INPUT_ANTENNA,
             Self::Via25d => icons::ICON_LAYERS,
@@ -169,23 +160,13 @@ trait HostedPage {
     fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&eframe::egui_wgpu::RenderState>);
 }
 
-impl HostedPage for Tests3dPage {
+impl HostedPage for TestsPage {
     fn set_profiler(&mut self, profiler: SharedProfiler) {
         self.set_profiler(profiler);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&eframe::egui_wgpu::RenderState>) {
         self.ui(ui, render_state);
-    }
-}
-
-impl HostedPage for Tests2dPage {
-    fn set_profiler(&mut self, profiler: SharedProfiler) {
-        self.set_profiler(profiler);
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _render_state: Option<&eframe::egui_wgpu::RenderState>) {
-        self.ui(ui);
     }
 }
 
@@ -249,13 +230,12 @@ impl HostedPage for TransmissionLine3dPage {
     }
 }
 
-/// Standalone multi-page `eframe::App` hosting `page_tests_3d`, `phased_array_3d`, `via_3d`, `transmission_line_3d`, and future pages.
+/// Standalone multi-page `eframe::App` hosting `page_tests`, `phased_array_3d`, `via_3d`, `transmission_line_3d`, and future pages.
 pub struct WorkbenchApp {
     active_page: PageId,
     route_handle: RouteHandle,
     show_native_tabs: bool,
-    tests_3d_page: Option<Result<Tests3dPage, String>>,
-    tests_2d_page: Option<Result<Tests2dPage, String>>,
+    tests_page: Option<Result<TestsPage, String>>,
     pcb_import_page: Option<Result<PcbImportPage, String>>,
     phased_array_3d_page: Option<Result<PhasedArray3dPage, String>>,
     via_25d_page: Option<Result<Via25dPage, String>>,
@@ -273,8 +253,7 @@ impl WorkbenchApp {
             active_page: initial_page,
             route_handle,
             show_native_tabs,
-            tests_3d_page: None,
-            tests_2d_page: None,
+            tests_page: None,
             pcb_import_page: None,
             phased_array_3d_page: None,
             via_25d_page: None,
@@ -333,6 +312,10 @@ impl eframe::App for WorkbenchApp {
         StyleGallery::window_ui(ui.ctx());
         Toast::window_ui(ui.ctx());
         self.profiler_frame(ui.ctx());
+        // The tests go on while another page shows
+        if let Some(Ok(page)) = &mut self.tests_page {
+            page.poll(ui.ctx());
+        }
 
         if self.show_native_tabs {
             // No vertical margin, so the selected tab's underline sits on the panel's edge.
@@ -368,22 +351,17 @@ impl eframe::App for WorkbenchApp {
 
         let render_state = frame.wgpu_render_state();
         match self.active_page {
-            PageId::Tests3d => Self::render_page_slot(
-                &mut self.tests_3d_page,
-                &self.profiler,
-                render_state,
-                ui,
-                "Failed to initialize Tests 3D Workbench",
-                |rs| Tests3dPage::new(rs, ScenarioId::Microstrip50OhmFr4),
-            ),
-            PageId::Tests2d => Self::render_page_slot(
-                &mut self.tests_2d_page,
-                &self.profiler,
-                render_state,
-                ui,
-                "Failed to initialize Tests 2D Workbench",
-                |_| Ok(Tests2dPage::new(Scenario2dId::LineMicrostripSingle)),
-            ),
+            PageId::Tests => {
+                let ctx = ui.ctx().clone();
+                Self::render_page_slot(
+                    &mut self.tests_page,
+                    &self.profiler,
+                    render_state,
+                    ui,
+                    "Failed to initialize the Tests",
+                    |rs| Ok(TestsPage::new(rs, &ctx)),
+                );
+            }
             PageId::PcbImport => Self::render_page_slot(
                 &mut self.pcb_import_page,
                 &self.profiler,

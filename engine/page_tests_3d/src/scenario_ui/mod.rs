@@ -265,6 +265,34 @@ impl ScenarioDriver {
         Ok(())
     }
 
+    /// Takes over how `id` did in a run elsewhere, unless it is running here. Its fields and radiation pattern need a
+    /// run here.
+    pub fn set_result(&mut self, id: ScenarioId, report: &Report, steps: usize, has_passed: bool) {
+        let rec = &mut self.records[scenario_index(id)];
+        if matches!(rec.state, ScenarioRunState::Running { .. } | ScenarioRunState::Queued) {
+            return;
+        }
+        rec.state = if has_passed { ScenarioRunState::Passed } else { ScenarioRunState::Failed };
+        rec.steps_completed = steps;
+        rec.target_steps = steps;
+        rec.report = Some(report.clone());
+        rec.is_as_declared = true;
+        if id == self.selected_id && !self.is_running && self.built.sim.current_step() == 0 {
+            self.last_report = report.clone();
+        }
+    }
+
+    /// The report of the last complete run of `id` as its headless test has it, and whether it passed.
+    pub fn result(&self, id: ScenarioId) -> Option<(&Report, bool)> {
+        let rec = self.record_for(id);
+        let has_passed = match rec.state {
+            ScenarioRunState::Passed => true,
+            ScenarioRunState::Failed => false,
+            _ => return None,
+        };
+        rec.report.as_ref().filter(|_| rec.is_as_declared).map(|report| (report, has_passed))
+    }
+
     /// Focuses `scenario_id` and immediately starts running it to where its headless test stops.
     pub fn focus_and_run_scenario(&mut self, scenario_id: ScenarioId) -> Result<(), String> {
         self.stop_suite();

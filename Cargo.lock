@@ -3426,6 +3426,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "page_tests"
+version = "0.1.0"
+dependencies = [
+ "ec_fdtd_scenarios",
+ "egui",
+ "egui-wgpu",
+ "egui_extras",
+ "egui_kittest",
+ "electrostatic_2d_scenarios",
+ "gpu_common",
+ "page_tests_2d",
+ "page_tests_3d",
+ "sim_report",
+ "test_catalog",
+ "visualiser_ui",
+]
+
+[[package]]
 name = "page_tests_2d"
 version = "0.1.0"
 dependencies = [
@@ -5968,24 +5986,22 @@ dependencies = [
 name = "workbench_app"
 version = "0.1.0"
 dependencies = [
- "ec_fdtd_scenarios",
  "eframe",
  "egui",
  "egui-wgpu",
  "egui_kittest",
  "electrostatic_2d",
- "electrostatic_2d_scenarios",
  "env_logger",
  "gpu_common",
  "job_pool",
  "js-sys",
  "log",
  "mem_track",
- "page_tests_2d",
- "page_tests_3d",
+ "page_tests",
  "pcb_import",
  "phased_array_3d",
  "scope",
+ "test_catalog",
  "transmission_line_2d",
  "transmission_line_3d",
  "via_25d",

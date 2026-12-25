@@ -1,0 +1,23 @@
+[package]
+name = "page_tests"
+version = "0.1.0"
+edition = "2024"
+description = "The Tests page of the workbench: a summary of all validation tests, and the pages that show one"
+
+[dependencies]
+egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
+egui_extras = { workspace = true }
+egui-wgpu = { workspace = true }
+# workspace crates
+ec_fdtd_scenarios = { path = "../ec_fdtd_scenarios" }
+electrostatic_2d_scenarios = { path = "../electrostatic_2d_scenarios" }
+gpu_common = { path = "../gpu_common" }
+page_tests_2d = { path = "../page_tests_2d" }
+page_tests_3d = { path = "../page_tests_3d" }
+sim_report = { path = "../sim_report" }
+test_catalog = { path = "../test_catalog" }
+visualiser_ui = { path = "../visualiser_ui" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+egui_kittest = { workspace = true }
+visualiser_ui = { path = "../visualiser_ui", features = ["tests"] }

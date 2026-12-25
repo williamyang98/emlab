@@ -3,7 +3,7 @@
 //!
 //! They run as the pages do, without the user interface.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc;
 
@@ -65,6 +65,11 @@ impl PoolScenarioId {
         matches!(self, Self::TraceTwoLayerPair | Self::TraceOlimexUsb)
     }
 
+    /// Whether the files that it needs are there.
+    pub fn is_available(self) -> bool {
+        !self.needs_repository() || (cfg!(not(target_arch = "wasm32")) && boards_dir().is_dir())
+    }
+
     pub fn namespace(self) -> &'static str {
         self.slug().split_once('/').map_or(self.slug(), |(namespace, _)| namespace)
     }
@@ -78,7 +83,7 @@ impl PoolScenarioId {
     /// Reads the board.
     pub fn build(self) -> Result<PoolScenario, String> {
         let trace = |files: &str| {
-            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/boards").join(files);
+            let dir = boards_dir().join(files);
             let board = load_gerber_dir(&dir, None, BadFiles::Reject).map_err(|e| e.to_string())?;
             Ok(PoolScenario::Trace { board: board.into(), nets: ["/D+", "/D-"], config: CrossSectionConfig::default() })
         };
@@ -90,6 +95,10 @@ impl PoolScenarioId {
             }
         }
     }
+}
+
+fn boards_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/boards")
 }
 
 /// What a scenario solves.

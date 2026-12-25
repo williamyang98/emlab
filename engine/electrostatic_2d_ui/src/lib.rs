@@ -9,7 +9,7 @@ pub mod widgets;
 use electrostatic_2d::{ContinuousScene2d, DiscreteScene2d, MeshReport2d, Solution2d};
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
-    ui::{self, ViewBar, ViewTab, icon_text, icons},
+    ui::{self, OtherParts, PartView, ViewBar, ViewTab, icon_text, icons},
 };
 
 pub use gpu_common::profiler::{CpuScope, ProfileSession, session as profile_session};
@@ -74,6 +74,9 @@ pub struct Workbench2dUi<P: Page2d> {
     is_workbench: bool,
     viewport: Viewport2d,
     profiler: SharedProfiler,
+    /// The parts beside this one, if it is only a part of a page, and the one whose tab was clicked.
+    other_parts: OtherParts,
+    picked_part: Option<usize>,
 }
 
 impl<P: Page2d> Workbench2dUi<P> {
@@ -83,7 +86,25 @@ impl<P: Page2d> Workbench2dUi<P> {
             is_workbench: false,
             viewport: Viewport2d::default(),
             profiler: SharedProfiler::default(),
+            other_parts: OtherParts::default(),
+            picked_part: None,
         }
+    }
+
+    /// Shows the tabs of `parts` beside its own.
+    pub fn set_other_parts(&mut self, parts: OtherParts) {
+        self.other_parts = parts;
+    }
+
+    /// Shows the workbench or the page, instead of the profiler.
+    pub fn show_workbench(&mut self, is_workbench: bool) {
+        self.is_workbench = is_workbench;
+        self.profiler.show(false);
+    }
+
+    /// The part whose tab was clicked since the last call: see [`PartView::Other`].
+    pub fn take_picked_part(&mut self) -> Option<usize> {
+        self.picked_part.take()
     }
 
     pub fn driver(&self) -> &P {
@@ -104,12 +125,13 @@ impl<P: Page2d> Workbench2dUi<P> {
 
         let mut tabs: Vec<_> =
             self.driver.tabs().into_iter().map(|tab| tab.map_id(View::Page)).collect();
-        tabs.push(ViewTab::workbench(View::Workbench));
+        tabs.push(self.other_parts.workbench(View::Workbench));
+        let tabs = self.other_parts.around(tabs);
         let view =
             if self.is_workbench { View::Workbench } else { View::Page(self.driver.tab()) };
         let picked = ViewBar::new("workbench_2d_view_bar", &tabs)
             .pcb_palette(self.driver.has_pcb_layers())
-            .show(ui, view, &self.profiler, |ui, _| {
+            .show(ui, PartView::Own(view), &self.profiler, |ui, _| {
                 if is_running {
                     ui.add_space(10.0);
                     ui.spinner();
@@ -117,11 +139,12 @@ impl<P: Page2d> Workbench2dUi<P> {
                 }
             });
         match picked {
-            Some(View::Page(tab)) => {
+            Some(PartView::Own(View::Page(tab))) => {
                 self.is_workbench = false;
                 self.driver.set_tab(tab);
             }
-            Some(View::Workbench) => self.is_workbench = true,
+            Some(PartView::Own(View::Workbench)) => self.is_workbench = true,
+            Some(PartView::Other(part)) => self.picked_part = Some(part),
             None => {}
         }
 
