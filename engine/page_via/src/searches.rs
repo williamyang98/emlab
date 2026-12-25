@@ -1,21 +1,20 @@
 //! The searches and optimisers of both solvers, which solve one design after the other. Draws nothing by itself.
 //!
-//! The forms and saved runs are in the panels of each solver. This hands them their results, and starts the next run.
+//! The saved runs are in the panels of each solver. This hands them their results, and starts the next run.
 
 use electrostatic_2d_ui::{ProfileSession, profile_session};
 use search_ui::SearchPanel;
 use via_25d::{RunningVia25d, Via25dConfig, Via25dResults};
-use via_design::{ViaConfig, ViaResults};
+use via_design::{ViaConfig, ViaOptimiseSpec, ViaResults};
 
-use crate::{
-    fdtd::FdtdDriver, optimiser_3d::OptimiserPanel as OptimiserPanel3d,
-    optimiser_25d::OptimiserPanel as OptimiserPanel25d,
-};
+use crate::{fdtd::FdtdDriver, optimiser_runs::OptimiserRuns};
 
 /// In 2.5D, on other threads. It has nothing to do with the solves that follow the design.
 pub struct Searches25d {
     pub search: SearchPanel<Via25dConfig>,
-    pub optimiser: OptimiserPanel25d,
+    pub optimiser: OptimiserRuns<Via25dResults>,
+    /// The design that the optimiser started from. Its cells are those of every run.
+    optimised: Via25dConfig,
     solve: Option<RunningVia25d>,
     /// The design that the search started from.
     searched: Option<Via25dConfig>,
@@ -26,7 +25,8 @@ impl Searches25d {
     pub fn new(design: &Via25dConfig) -> Self {
         Self {
             search: SearchPanel::new(design),
-            optimiser: OptimiserPanel25d::default(),
+            optimiser: OptimiserRuns::default(),
+            optimised: design.clone(),
             solve: None,
             searched: None,
             session: None,
@@ -49,11 +49,18 @@ impl Searches25d {
     }
 
     /// See [`Self::start_search`].
-    pub fn start_optimiser(&mut self, design: &Via25dConfig, on_progress: impl Fn() + Clone + Send + 'static) {
+    pub fn start_optimiser(
+        &mut self,
+        design: &Via25dConfig,
+        spec: ViaOptimiseSpec,
+        on_progress: impl Fn() + Clone + Send + 'static,
+    ) {
         self.cancel();
-        self.optimiser.start(design);
-        self.session = Some(profile_session(format!("Via 2.5D optimiser: {}", design.via.label())));
-        self.run_next(on_progress);
+        self.optimised = design.clone();
+        self.optimiser.start(&design.via, spec, None, on_progress);
+        if self.optimiser.is_running() {
+            self.session = Some(profile_session(format!("Via 2.5D optimiser: {}", design.via.label())));
+        }
     }
 
     /// Takes the results of the current run, and starts the next one. Call it once a frame. When a search has ended,
@@ -63,6 +70,12 @@ impl Searches25d {
         design: &Via25dConfig,
         on_progress: impl Fn() + Clone + Send + 'static,
     ) -> Option<Via25dConfig> {
+        if self.optimiser.is_starting() {
+            self.optimiser.poll_start();
+            // Also when that failed, which leaves nothing to run
+            self.run_next(on_progress);
+            return None;
+        }
         let outcome = self.solve.as_mut()?.poll()?;
         self.solve = None;
         match outcome {
@@ -83,7 +96,11 @@ impl Searches25d {
     }
 
     fn run_next(&mut self, on_progress: impl Fn() + Clone + Send + 'static) {
-        let next = self.search.next_config().or_else(|| self.optimiser.next_config());
+        let optimised = || {
+            let via = self.optimiser.next_config()?.clone();
+            Some(Via25dConfig { via, ..self.optimised.clone() })
+        };
+        let next = self.search.next_config().or_else(optimised);
         if let Some(config) = next {
             match config.start(on_progress) {
                 Ok(solve) => self.solve = Some(solve),
@@ -128,14 +145,14 @@ impl Searches25d {
 /// In 3D, on the simulation of the 3D Workbench.
 pub struct Searches3d {
     pub search: SearchPanel<ViaConfig>,
-    pub optimiser: OptimiserPanel3d,
+    pub optimiser: OptimiserRuns<ViaResults>,
     /// The design that the search started from.
     searched: Option<ViaConfig>,
 }
 
 impl Searches3d {
     pub fn new(design: &ViaConfig) -> Self {
-        Self { search: SearchPanel::new(design), optimiser: OptimiserPanel3d::default(), searched: None }
+        Self { search: SearchPanel::new(design), optimiser: OptimiserRuns::default(), searched: None }
     }
 
     pub fn is_running(&self) -> bool {
@@ -151,10 +168,11 @@ impl Searches3d {
         }
     }
 
-    pub fn start_optimiser(&mut self, driver: &mut FdtdDriver, design: &ViaConfig) {
+    pub fn start_optimiser(&mut self, driver: &mut FdtdDriver, design: &ViaConfig, spec: ViaOptimiseSpec) {
         self.cancel(driver);
         let original = driver.results_of(design).cloned();
-        self.optimiser.start(design, design.port_ohms, original);
+        // The page draws all the time while it runs in 3D, so it needs no call to do so
+        self.optimiser.start(design, spec, original, || ());
         if self.optimiser.is_running() {
             driver.begin_job("Preparing the optimiser");
         }
@@ -248,7 +266,7 @@ fn search_label(run_count: Option<(usize, usize)>) -> Option<String> {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use via_design::{ViaPreset, ViaSearchParam, ViaSearchTarget};
+    use via_design::{ViaPreset, ViaSearchParam, ViaSearchTarget, ViaSolver};
 
     use super::*;
 
@@ -295,14 +313,16 @@ mod tests {
     fn the_optimiser_of_25d_improves_the_design_and_can_be_cancelled() {
         let design = Via25dConfig::from_preset(ViaPreset::FourLayer);
         let mut searches = Searches25d::new(&design);
-        searches.start_optimiser(&design, || ());
+        let spec = ViaOptimiseSpec::default_for(ViaSolver::Cuts25d, &design.via);
+        searches.start_optimiser(&design, spec.clone(), || ());
         assert_eq!(run(&mut searches, &design), None, "its result waits to be applied");
         let points = searches.optimiser.points();
-        let best = searches.optimiser.best().unwrap();
+        let best = searches.optimiser.engine().unwrap().best().unwrap();
         assert!(best.metrics.score_ohms < points[0].metrics.score_ohms, "{}", best.metrics.score_ohms);
         assert_eq!(searches.inspected().unwrap().1.config, best.results.config);
 
-        searches.start_optimiser(&design, || ());
+        searches.start_optimiser(&design, spec, || ());
+        assert!(searches.is_running());
         searches.cancel();
         assert!(!searches.is_running() && searches.advance(&design, || ()).is_none());
     }
@@ -313,7 +333,8 @@ mod tests {
         let mut searches = Searches25d::new(&design);
         design.via.antipad_radius_m = 1.0;
         searches.start_search(&design, || ());
-        searches.start_optimiser(&design, || ());
+        let spec = ViaOptimiseSpec::default_for(ViaSolver::Cuts25d, &design.via);
+        searches.start_optimiser(&design, spec, || ());
         assert!(!searches.is_running() && searches.solve.is_none());
     }
 }

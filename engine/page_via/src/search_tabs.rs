@@ -8,8 +8,7 @@ use visualiser_ui::ui::{self, Tone};
 use crate::{
     Tab, ViaPage,
     fdtd::InspectedRun,
-    optimiser_3d::{OptimiserAction as Action3d, OptimiserView},
-    optimiser_25d::OptimiserAction as Action25d,
+    optimiser::{OptimiserAction, OptimiserView},
     status::short_list,
 };
 
@@ -96,16 +95,17 @@ impl ViaPage {
 
     /// Optimises the design with the solver that is chosen in the Optimiser.
     pub fn start_optimiser(&mut self, ctx: &egui::Context) {
+        let spec = self.optimiser.spec(self.optimiser_solver, &self.design.via);
         match self.optimiser_solver {
             ViaSolver::Cuts25d => {
                 let repaint = ctx.clone();
-                self.searches_25d.start_optimiser(&self.design, move || repaint.request_repaint());
+                self.searches_25d.start_optimiser(&self.design, spec, move || repaint.request_repaint());
             }
             ViaSolver::Fdtd3d => {
                 if self.need_fdtd().is_some()
                     && let Some(shell) = &mut self.fdtd
                 {
-                    self.searches_3d.start_optimiser(shell.driver_mut(), &self.design.via);
+                    self.searches_3d.start_optimiser(shell.driver_mut(), &self.design.via, spec);
                 }
             }
         }
@@ -276,37 +276,36 @@ impl ViaPage {
             "Takes a second or two. Check the result in 3D.",
         ];
         solver_bar(ui, "Optimise With", &mut self.optimiser_solver, costs);
-        match self.optimiser_solver {
-            ViaSolver::Cuts25d => {
-                match self.searches_25d.optimiser.ui(ui, &self.design, !self.searches_25d.search.is_running()) {
-                    Some(Action25d::Start) => self.start_optimiser(&ui.ctx().clone()),
-                    Some(Action25d::Cancel) => self.searches_25d.cancel(),
-                    Some(Action25d::Use(config)) => self.use_design(*config),
-                    Some(Action25d::Inspect) | None => {}
-                }
-            }
+        let solver = self.optimiser_solver;
+        let (is_running, is_original_known) = match solver {
+            ViaSolver::Cuts25d => (self.searches_25d.optimiser.is_running(), false),
             ViaSolver::Fdtd3d => {
                 self.fdtd_error_ui(ui);
-                let view = OptimiserView {
-                    design: &self.design.via,
-                    target_ohms: self.design.via.port_ohms,
-                    unit: self.designer.unit,
-                    is_idle: self.searches_3d.optimiser.is_running() || !self.is_busy(ViaSolver::Fdtd3d),
-                    is_paused: self.going_3d().is_some_and(|going| going.is_paused),
-                    steps: self.driver().map_or((0, 0), |driver| driver.steps()),
-                    is_original_known: self.driver().is_some_and(|d| d.results_of(&self.design.via).is_some()),
-                };
-                match self.searches_3d.optimiser.ui(ui, &view) {
-                    Some(Action3d::Start) => self.start_optimiser(&ui.ctx().clone()),
-                    Some(Action3d::Cancel) => self.cancel_3d(),
-                    Some(Action3d::SetTarget(target)) => self.design.via.set_target_ohms(target),
-                    Some(Action3d::Use(config)) => {
-                        let design = Via25dConfig { via: *config, ..self.design.clone() };
-                        self.use_design(design);
-                    }
-                    Some(Action3d::Inspect) | None => {}
-                }
+                let is_known = self.driver().is_some_and(|d| d.results_of(&self.design.via).is_some());
+                (self.searches_3d.optimiser.is_running(), is_known)
             }
+        };
+        let in_3d = self.driver().filter(|_| solver == ViaSolver::Fdtd3d);
+        let view = OptimiserView {
+            design: &self.design.via,
+            unit: self.designer.unit,
+            solver,
+            is_idle: is_running || !self.is_busy(solver),
+            is_paused: in_3d.and_then(|driver| driver.going()).is_some_and(|going| going.is_paused),
+            steps: in_3d.map(|driver| driver.steps()),
+            is_original_known,
+        };
+        let action = match solver {
+            ViaSolver::Cuts25d => self.optimiser.ui(ui, &mut self.searches_25d.optimiser, &view),
+            ViaSolver::Fdtd3d => self.optimiser.ui(ui, &mut self.searches_3d.optimiser, &view),
+        };
+        match action {
+            Some(OptimiserAction::Start) => self.start_optimiser(&ui.ctx().clone()),
+            Some(OptimiserAction::Cancel) if solver == ViaSolver::Cuts25d => self.searches_25d.cancel(),
+            Some(OptimiserAction::Cancel) => self.cancel_3d(),
+            Some(OptimiserAction::SetTarget(target)) => self.design.via.set_target_ohms(target),
+            Some(OptimiserAction::Use(via)) => self.use_design(Via25dConfig { via: *via, ..self.design.clone() }),
+            Some(OptimiserAction::Inspect) | None => {}
         }
     }
 

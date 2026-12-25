@@ -8,8 +8,8 @@
 mod calculator;
 pub mod cuts;
 pub mod fdtd;
-pub mod optimiser_25d;
-pub mod optimiser_3d;
+pub mod optimiser;
+pub mod optimiser_runs;
 mod run_summary;
 mod search_tabs;
 pub mod searches;
@@ -34,6 +34,7 @@ use visualiser_ui::{
 
 use cuts::FollowingCuts;
 use fdtd::{FdtdDriver, Going};
+use optimiser::OptimiserForm;
 use searches::{Searches3d, Searches25d};
 use status::{Fit, Status, short_list};
 
@@ -84,6 +85,8 @@ pub struct ViaPage {
     fdtd_error: Option<String>,
     pub searches_25d: Searches25d,
     pub searches_3d: Searches3d,
+    /// What to optimise for. The runs are in [`Self::searches_25d`] and [`Self::searches_3d`].
+    pub optimiser: OptimiserForm,
     /// What the Optimiser works with.
     pub optimiser_solver: ViaSolver,
     /// What the Parameter Search works with, and the buttons beside the parameters.
@@ -108,6 +111,7 @@ impl ViaPage {
             tab: Tab::Calculator,
             searches_25d: Searches25d::new(&design),
             searches_3d: Searches3d::new(&design.via),
+            optimiser: OptimiserForm::default(),
             // It starts from a fit in 2.5D anyway
             optimiser_solver: ViaSolver::Fdtd3d,
             search_solver: ViaSolver::Cuts25d,

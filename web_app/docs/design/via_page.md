@@ -31,6 +31,9 @@ browser, measured on a computer with 16 threads.
 
 - **Each has a choice of the solver**, as every run of a search needs the same one. The Calculator has no such choice, as
   it would hide that the two disagree.
+- **The Optimiser has one form for both.** What is ticked, the ranges and the target stay when you choose the other
+  solver, and each keeps its own runs. In 2.5D the form only leaves out the first guess and the finer-mesh check, which
+  [the optimiser](./via_optimiser) makes only for 3D.
 - **3D does one thing at a time.** A search or optimiser is a *job* of `FdtdDriver`: it runs other designs than the page's,
   can be paused between two of them, and ends with Reset. A 2.5D search can run beside it.
 - **A search makes its best run the design, unless you edited it meanwhile.** The optimiser waits until you apply a result.
@@ -48,7 +51,8 @@ browser, measured on a computer with 16 threads.
 | `fdtd.rs`, `run_summary.rs` | The 3D run, the results of those before, and the checks of a run |
 | `searches.rs` | Starts one run of a search or optimiser after the other. Draws nothing |
 | `search_tabs.rs` | Both tabs, and the runs that are looked at |
-| `optimiser_25d.rs`, `optimiser_3d.rs` | The form and runs of each optimiser |
+| `optimiser.rs` | The form of the Optimiser, its table and graphs |
+| `optimiser_runs.rs` | The optimiser of one solver, with its runs. Draws nothing |
 
 The 3D Workbench has the shell of the other 3D pages, and the page draws the other tabs. Both show the same bar, through
 `OtherParts` in `engine/visualiser_ui/src/ui/view_bar.rs`.

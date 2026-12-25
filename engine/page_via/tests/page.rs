@@ -345,7 +345,7 @@ fn gpu_the_optimiser_in_3d_waits_for_its_result_to_be_applied() {
     h.set_size(egui::vec2(1440.0, 1800.0));
     let first = h.state().page.design().clone();
     h.state_mut().page.show(Tab::Optimiser);
-    let optimiser = &mut h.state_mut().page.searches_3d.optimiser;
+    let optimiser = &mut h.state_mut().page.optimiser;
     (optimiser.max_runs, optimiser.confirm) = (3, false);
     h.run_steps(2);
     // Its label has an icon before the word, and the titles around it have more words
@@ -404,9 +404,46 @@ fn gpu_the_optimiser_in_3d_waits_for_its_result_to_be_applied() {
     wait_for_25d(&mut h);
     assert_eq!(h.state().chip(), "Both up to date");
     h.state_mut().page.start_optimiser(&ctx);
-    step_until(&mut h, "prepared", |s| !s.page.searches_3d.optimiser.is_preparing());
+    step_until(&mut h, "prepared", |s| !s.page.searches_3d.optimiser.is_starting());
     assert_eq!(h.state().page.searches_3d.optimiser.points().len(), 1);
     assert!(is_searching(h.state()));
+}
+
+/// One form for both solvers: what is set in it stays, and each solver keeps its runs.
+#[test]
+fn gpu_the_optimiser_keeps_its_settings_and_the_runs_of_each_solver() {
+    let choose = |h: &mut Page, solver| {
+        h.run_steps(2);
+        h.get_by_label(solver).click();
+        h.run_steps(2);
+    };
+    let mut h = harness();
+    h.set_size(egui::vec2(1440.0, 1800.0));
+    // A trace of the wrong width, which it corrects too
+    h.state_mut().page.design_mut().trace_width = TraceWidth::FixedM(0.5e-3);
+    wait_for_25d(&mut h);
+    h.state_mut().page.show(Tab::Optimiser);
+    click(&mut h, "Pad diameter Dp");
+    choose(&mut h, "2.5D");
+    assert!(h.query_by_label("Warm start").is_none(), "2.5D is what makes the first guess");
+    let ctx = h.ctx.clone();
+    h.state_mut().page.start_optimiser(&ctx);
+    step_until(&mut h, "optimised", |s| !is_searching(s));
+    assert!(!h.state().page.has_3d(), "2.5D needs nothing of 3D");
+    h.run_steps(2);
+    h.get_by_label("4. Probe pad");
+    let engine = h.state().page.searches_25d.optimiser.engine().unwrap();
+    let (runs, best) = (engine.points().len(), engine.best().unwrap());
+    assert!(best.metrics.score_ohms < 0.5 * engine.points()[0].metrics.score_ohms, "{:?}", best.metrics);
+    let best = best.config.clone();
+
+    choose(&mut h, "3D");
+    h.get_by_label("Warm start");
+    h.get_by_label("Probe pad");
+    choose(&mut h, "2.5D");
+    h.get_by_label(&format!("Optimiser ({runs})"));
+    click(&mut h, "Apply Best Design");
+    assert_eq!(*h.state().page.design(), best);
 }
 
 #[test]
