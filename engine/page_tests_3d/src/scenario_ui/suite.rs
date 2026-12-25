@@ -1,12 +1,11 @@
 //! Running scenarios one after another: the whole suite, the failed ones, or every mesh.
 
-use ec_fdtd_scenarios::{
-    ScenarioId, cases::terminated_line::MeshConvergencePoint, report::MetricStatus,
-};
+use ec_fdtd_scenarios::{ScenarioId, cases::terminated_line::MeshConvergencePoint};
+use visualiser_ui::probe_readback::ProbeReadback;
 
 use super::{
-    MESH_TAB, SUITE_TAB, ScenarioDriver, ScenarioRunState, SuiteRunner, SuiteSummary,
-    scenario_index,
+    FRAMES_TO_FREE_MEMORY, MESH_TAB, SUITE_TAB, ScenarioDriver, ScenarioRunState, SuiteRunner, SuiteSummary,
+    scenario_index, scene_overlay,
 };
 use crate::mesh_comparison::{self, MeshChart};
 
@@ -89,19 +88,11 @@ impl ScenarioDriver {
                 rec.state,
                 ScenarioRunState::Queued | ScenarioRunState::Running { .. }
             ) {
-                rec.state = if let Some(rep) = &rec.report {
-                    if rep.all_passed() {
-                        ScenarioRunState::Passed
-                    } else if rep.metrics.iter().any(|m| m.status == MetricStatus::Fail) {
-                        ScenarioRunState::Failed
-                    } else {
-                        ScenarioRunState::NotRun
-                    }
-                } else {
-                    ScenarioRunState::NotRun
-                };
+                // Half a run says nothing about the test
+                rec.state = ScenarioRunState::NotRun;
             }
         }
+        self.reload_if_unloaded();
     }
 
     pub(super) fn start_suite_queue(&mut self, queue: Vec<ScenarioId>, reset_all_records: bool) {
@@ -129,19 +120,53 @@ impl ScenarioDriver {
             queue,
             current_pos: 0,
             awaiting_final_readback: false,
+            frames_until_launch: 0,
         });
         self.pending_focus.push(SUITE_TAB);
         self.auto_stop_at_target = true;
         self.last_error = None;
-        self.launch_current_suite_item();
+        self.launch_next_suite_item();
     }
 
-    pub(super) fn launch_current_suite_item(&mut self) {
+    /// Lets go of the simulation that is loaded, and builds the next one in a later frame. The largest take several
+    /// hundred MB, so two at once may be more than there is.
+    pub(super) fn launch_next_suite_item(&mut self) {
+        self.is_running = false;
+        let Some(runner) = self.suite_runner.as_mut().filter(|runner| runner.current_id().is_some()) else {
+            self.suite_runner = None;
+            return;
+        };
+        runner.frames_until_launch = FRAMES_TO_FREE_MEMORY;
+        // There always has to be one, so this is the smallest
+        if let Ok(mut smallest) = ScenarioId::LumpedRcStep.default_config().build(self.ctx.clone()) {
+            self.run = smallest.start(smallest.stop_rule);
+            self.overlay = scene_overlay(&smallest, &self.run);
+            self.built = smallest;
+            self.is_unloaded = true;
+            self.scene_geometry = Some((self.active_config.clone(), None));
+            self.readback = ProbeReadback::default();
+            self.pending_ntff_tickets.clear();
+            self.pending_ntff_results.clear();
+            self.grid_rebind_needed = true;
+        }
+    }
+
+    /// Counts the frames down, and then builds the next scenario.
+    pub(super) fn launch_when_memory_is_free(&mut self) {
+        if let Some(runner) = self.suite_runner.as_mut() {
+            runner.frames_until_launch -= 1;
+            if runner.frames_until_launch == 0 {
+                self.launch_current_suite_item();
+            }
+        }
+    }
+
+    fn launch_current_suite_item(&mut self) {
         while let Some(id) = self.suite_runner.as_ref().and_then(SuiteRunner::current_id) {
             let cfg = id.default_config();
             match self.load_scenario_internal(id, cfg, false) {
                 Ok(()) => {
-                    let target = self.built.target_steps();
+                    let target = self.target_steps();
                     let rec = &mut self.records[scenario_index(id)];
                     rec.target_steps = target;
                     rec.steps_completed = 0;
@@ -169,5 +194,13 @@ impl ScenarioDriver {
         // Queue exhausted.
         self.suite_runner = None;
         self.is_running = false;
+        self.reload_if_unloaded();
+    }
+
+    /// Builds the selected scenario again if a suite ended before it built the next one.
+    fn reload_if_unloaded(&mut self) {
+        if self.is_unloaded {
+            let _ = self.load_scenario_internal(self.selected_id, self.active_config.clone(), true);
+        }
     }
 }

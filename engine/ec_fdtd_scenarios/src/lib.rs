@@ -40,12 +40,14 @@ pub mod line_mesh;
 pub mod materials;
 pub mod report;
 pub use rf_math;
+pub mod run_to_stop;
 pub mod setups;
+
+pub use run_to_stop::RunToStop;
 
 use ec_fdtd_3d::{
     FarFieldResult, FarFieldTicket, NtffProbeHandle,
-    field_component::FieldVector,
-    probes::{ProbeHandle, VectorProbeSpec},
+    probes::ProbeHandle,
     runner::SourceHandle,
     simulation::Simulation,
 };
@@ -533,92 +535,30 @@ pub async fn run_scenario_until_decayed<S: Scenario + ?Sized>(
     scenario: &S,
     cfg: DecayRunConfig,
 ) -> DecayRunResult {
-    let energy_probe = sim
-        .add_probe(
-            VectorProbeSpec::domain_energy("decay_energy", FieldVector::Voltage)
-                .with_batch_size(1)
-                .with_ring_slots(4)
-                .with_retain_history(false),
-        )
-        .expect("valid domain energy probe");
-
-    let dt = sim.dt();
-    let check_interval = steps_for(cfg.check_interval_s, dt).max(1);
-    let min_steps = steps_for(cfg.min_time_s, dt);
-    let max_steps = steps_for(cfg.max_time_s, dt);
-    let decay_ratio = 10.0_f64.powf(cfg.decay_db / 10.0);
-    let mut steps_run = 0usize;
-    let mut peak_energy = 0.0f64;
-    let mut final_energy = 0.0f64;
-    let mut quiet_streak = 0usize;
-    let mut converged = false;
-
     let _scope = gpu_common::profiler::CpuScope::enter("run_scenario_until_decayed");
-    // Double-buffer the decay check: enqueue the next chunk onto the GPU BEFORE awaiting the
-    // previous chunk's energy readback, so the GPU never sits idle waiting on CPU sync stalls.
-    let mut pending = if steps_run < max_steps {
-        let chunk = check_interval.min(max_steps - steps_run);
-        encode_scenario_steps(sim, scenario, chunk);
-        steps_run += chunk;
-        let ticket = sim
-            .sample_probe(&energy_probe)
-            .expect("valid energy probe sample");
-        sim.flush();
-        Some((ticket, steps_run))
-    } else {
-        None
-    };
+    let mut run = RunToStop::until_decayed(sim, cfg);
+    run_to_end(sim, scenario, &mut run).await;
+    run.decay_result(sim).expect("a run until the energy has decayed")
+}
 
-    while let Some((ticket, checked_steps)) = pending.take() {
-        let next_pending = if steps_run < max_steps {
-            let chunk = check_interval.min(max_steps - steps_run);
-            encode_scenario_steps(sim, scenario, chunk);
-            steps_run += chunk;
-            let next_ticket = sim
-                .sample_probe(&energy_probe)
-                .expect("valid energy probe sample");
-            sim.flush();
-            Some((next_ticket, steps_run))
-        } else {
-            None
-        };
-
-        let _check = gpu_common::profiler::CpuScope::enter("energy decay check");
-        if let Ok(Some(batch)) = ticket.await
-            && let Some(sample) = batch.last()
-        {
-            let v = sample.value;
-            final_energy = (v.x as f64) + (v.y as f64) + (v.z as f64);
-            peak_energy = peak_energy.max(final_energy);
-            if checked_steps >= min_steps
-                && peak_energy > 0.0
-                && final_energy <= peak_energy * decay_ratio
-            {
-                quiet_streak += 1;
-                if quiet_streak >= cfg.consecutive_checks {
-                    converged = true;
-                    // Drain the already-queued next ticket cleanly so its ring slot is freed.
-                    if let Some((next_ticket, _)) = next_pending {
-                        let _ = next_ticket.await;
-                    }
-                    break;
-                }
-            } else {
-                quiet_streak = 0;
+/// Runs `scenario` as far as `run` goes, then flushes and awaits its probes.
+async fn run_to_end<S: Scenario + ?Sized>(sim: &mut Simulation, scenario: &S, run: &mut RunToStop) {
+    loop {
+        // The next steps go to the GPU before the last check is awaited, so it never waits for the CPU
+        loop {
+            let steps = run.steps_allowed(sim.current_step());
+            if steps == 0 {
+                break;
             }
+            encode_scenario_steps(sim, scenario, steps);
+            run.sample(sim);
         }
-        pending = next_pending;
+        if !run.wait().await {
+            break;
+        }
     }
-
+    sim.flush();
     flush_scenario_probes(sim, scenario).await;
-
-    DecayRunResult {
-        steps_run,
-        time_s: steps_run as f64 * dt,
-        peak_energy,
-        final_energy,
-        converged,
-    }
 }
 
 /// Built live scenario pairing its GPU [`Simulation`] with its [`Scenario`] waveform/evaluator.
@@ -738,32 +678,42 @@ impl BuiltScenario {
     /// Runs until `rule` says stop, then flushes and awaits the scenario's probes. Call
     /// [`Self::evaluate`] for the report.
     pub async fn run(&mut self, rule: StopRule) -> RunOutcome {
-        let dt = self.sim.dt();
-        let steps = match rule {
-            StopRule::RecommendedSteps => self.target_steps(),
-            StopRule::Steps(steps) => steps,
-            StopRule::EnergyDecay {
-                decay_db,
-                max_time_s,
-            } => {
-                let pulse_s = self.scenario.pulse_duration_s(dt).unwrap_or(0.0);
-                let decay = self
-                    .run_until_decayed(DecayRunConfig::after(pulse_s, decay_db, max_time_s))
-                    .await;
-                return RunOutcome {
-                    steps_run: decay.steps_run,
-                    time_s: decay.time_s,
-                    decay: Some(decay),
-                };
-            }
-        };
-        self.step(steps);
-        flush_scenario_probes(&mut self.sim, self.scenario.as_ref()).await;
-        RunOutcome {
-            steps_run: steps,
-            time_s: steps as f64 * dt,
-            decay: None,
+        let mut run = self.start(rule);
+        run_to_end(&mut self.sim, self.scenario.as_ref(), &mut run).await;
+        let steps_run = self.sim.current_step();
+        RunOutcome { steps_run, time_s: steps_run as f64 * self.sim.dt(), decay: run.decay_result(&self.sim) }
+    }
+
+    /// A run to `rule` for [`Self::step_run`] and [`Self::step_run_nonblocking`].
+    pub fn start(&mut self, rule: StopRule) -> RunToStop {
+        RunToStop::new(&mut self.sim, self.scenario.as_ref(), rule)
+    }
+
+    /// Runs `steps`, also past the end of `run`, which still sees the energy.
+    pub fn step_run(&mut self, run: &mut RunToStop, steps: usize) {
+        let end = self.sim.current_step() + steps;
+        while self.sim.current_step() < end {
+            let step = self.sim.current_step();
+            self.step(run.steps_to_check(step).min(end - step));
+            run.sample(&mut self.sim);
         }
+    }
+
+    /// Runs up to `max_steps` of `run` without waiting (see [`Self::step_nonblocking`]), and returns how many it did.
+    /// `is_endless` goes on past its end.
+    pub fn step_run_nonblocking(&mut self, run: &mut RunToStop, max_steps: usize, is_endless: bool) -> usize {
+        let mut stepped = 0;
+        while stepped < max_steps {
+            let step = self.sim.current_step();
+            let allowed = if is_endless { run.steps_to_check(step) } else { run.steps_allowed(step) };
+            let steps = self.step_nonblocking(allowed.min(max_steps - stepped));
+            if steps == 0 {
+                break;
+            }
+            run.sample(&mut self.sim);
+            stepped += steps;
+        }
+        stepped
     }
 
     /// Runs until a dynamically attached 3-axis domain energy probe (`batch_size = 1`) decays

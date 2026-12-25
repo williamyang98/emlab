@@ -1,6 +1,6 @@
 //! The Focused Test tab: the selected scenario's metrics, setup information and parameters.
 
-use ec_fdtd_scenarios::report::MetricStatus;
+use ec_fdtd_scenarios::{StopRule, report::MetricStatus};
 use visualiser_ui::{
     driver::SimSource,
     ui::{self, MetricRow, Tone, icons},
@@ -15,7 +15,7 @@ impl ScenarioDriver {
         let mut compare_meshes = false;
         let cur = self.built.sim.current_step();
         let dt = self.built.sim.dt();
-        let target = self.built.target_steps().max(1);
+        let target = self.target_steps().max(1);
         let frac = (cur as f32 / target as f32).clamp(0.0, 1.0);
 
         // The selected tab is the title of this panel. It stays in view above the others.
@@ -26,7 +26,7 @@ impl ScenarioDriver {
                     .clicked()
                 {
                     self.stop_suite();
-                    if cur >= target {
+                    if self.is_done() {
                         self.reset();
                     }
                     self.auto_stop_at_target = true;
@@ -49,11 +49,16 @@ impl ScenarioDriver {
                     .text(format!("Step {cur} / {target} (target)"))
                     .animate(self.is_running),
             );
-            ui.small(format!(
-                "Target: {target} steps ({:.3} ns, dt={:.2} ps)",
-                (target as f64) * dt * 1e9,
-                dt * 1e12,
-            ));
+            let time_ns = target as f64 * dt * 1e9;
+            ui.small(match self.built.stop_rule {
+                StopRule::EnergyDecay { decay_db, max_time_s } => format!(
+                    "Target: {decay_db:.0} dB of the peak energy left, for at most {:.0} steps (now expected at \
+                     {time_ns:.3} ns, dt={:.2} ps)",
+                    max_time_s / dt,
+                    dt * 1e12,
+                ),
+                _ => format!("Target: {target} steps ({time_ns:.3} ns, dt={:.2} ps)", dt * 1e12),
+            });
 
             ui.small(self.built.scenario.description());
             ui.add_space(4.0);

@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use ec_fdtd_3d::{FarFieldResult, FarFieldTicket};
 use ec_fdtd_scenarios::{
-    BuiltScenario, ScenarioConfig, ScenarioId,
+    BuiltScenario, RunToStop, ScenarioConfig, ScenarioId,
     report::{PolarPlotData, RadiationPattern3D, Report},
 };
 use gpu_common::{GpuContext, PollMode};
@@ -43,6 +43,8 @@ pub const MESH_TAB: TabId = TabId("tests:mesh_comparison");
 pub const FAMILY_TAB: TabId = TabId("tests:family");
 
 const SUITE_MIN_STEPS_PER_FRAME: usize = 64;
+/// The viewers let go of a simulation when they are next drawn, and the GPU once it has drawn that.
+const FRAMES_TO_FREE_MEMORY: usize = 2;
 /// Minimum FDTD step before live periodic NTFF lobe/polar refreshes begin.
 const LIVE_NTFF_MIN_STEP: usize = 64;
 /// Re-evaluate NTFF radiation patterns at least every N FDTD steps during interactive playback.
@@ -62,6 +64,8 @@ struct SuiteRunner {
     queue: Vec<ScenarioId>,
     current_pos: usize,
     awaiting_final_readback: bool,
+    /// Frames to wait before the current scenario is built, for the memory of the last one to be freed.
+    frames_until_launch: usize,
 }
 
 impl SuiteRunner {
@@ -77,6 +81,13 @@ fn scenario_index(id: ScenarioId) -> usize {
         .expect("ScenarioId must exist in ScenarioId::ALL")
 }
 
+/// The overlay of what the scenario declares, without the probe that only tells when to stop.
+fn scene_overlay(built: &BuiltScenario, run: &RunToStop) -> SceneOverlay {
+    let mut overlay = SceneOverlay::from_simulation(&built.sim);
+    overlay.probes.retain(|probe| !run.owns_probe(probe.id));
+    overlay
+}
+
 /// Built-in validation workbench driver running any [`ec_fdtd_scenarios::ScenarioId`] — or the
 /// entire suite in one click — with live 3D/2D field visualization, non-blocking probe readback,
 /// `egui_plot` waveforms/RF plots, setup info, editable parameters, and pass/fail summaries.
@@ -86,6 +97,10 @@ pub struct ScenarioDriver {
     draft_config: ScenarioConfig,
     active_config: ScenarioConfig,
     built: BuiltScenario,
+    /// Where the run of `built` stops, the same as in its headless test.
+    run: RunToStop,
+    /// Whether `built` is only there in place of the selected scenario, whose memory was freed.
+    is_unloaded: bool,
     is_running: bool,
     auto_stop_at_target: bool,
     last_error: Option<String>,
@@ -133,12 +148,13 @@ impl ScenarioDriver {
         config: ScenarioConfig,
     ) -> Result<Self, String> {
         let ctx = GpuContext::from_device_queue(device, queue, PollMode::default_for_target());
-        let built = config.build(ctx.clone())?;
-        let target_steps = built.target_steps();
+        let mut built = config.build(ctx.clone())?;
+        let run = built.start(built.stop_rule);
+        let target_steps = run.expected_end(0);
         let last_report = built.evaluate();
         let last_polar_plots = built.polar_plots();
         let last_radiation_pattern = built.radiation_pattern_3d();
-        let overlay = SceneOverlay::from_simulation(&built.sim);
+        let overlay = scene_overlay(&built, &run);
         let mut records: Vec<ScenarioRunRecord> = ScenarioId::ALL
             .iter()
             .map(|&id| ScenarioRunRecord::new(id))
@@ -151,6 +167,8 @@ impl ScenarioDriver {
             draft_config: config.clone(),
             active_config: config,
             built,
+            run,
+            is_unloaded: false,
             is_running: false,
             auto_stop_at_target: true,
             last_error: None,
@@ -199,6 +217,16 @@ impl ScenarioDriver {
         &self.built
     }
 
+    /// The step the run stops at, or a guess while that depends on the energy that is left.
+    pub fn target_steps(&self) -> usize {
+        self.run.expected_end(self.built.sim.current_step())
+    }
+
+    /// Whether the run has gone as far as its headless test.
+    pub(crate) fn is_done(&self) -> bool {
+        self.run.is_done(self.built.sim.current_step())
+    }
+
     pub fn report(&self) -> &Report {
         &self.last_report
     }
@@ -237,7 +265,7 @@ impl ScenarioDriver {
         Ok(())
     }
 
-    /// Focuses `scenario_id` and immediately starts running it to its target step count.
+    /// Focuses `scenario_id` and immediately starts running it to where its headless test stops.
     pub fn focus_and_run_scenario(&mut self, scenario_id: ScenarioId) -> Result<(), String> {
         self.stop_suite();
         self.pending_focus.push(FOCUSED_TAB);
@@ -250,7 +278,7 @@ impl ScenarioDriver {
         self.auto_stop_at_target = true;
         self.is_running = true;
         self.last_error = None;
-        let target = self.built.target_steps();
+        let target = self.target_steps();
         let rec = &mut self.records[scenario_index(scenario_id)];
         rec.target_steps = target;
         rec.state = ScenarioRunState::Running {
@@ -272,7 +300,7 @@ impl ScenarioDriver {
         config: ScenarioConfig,
         restore_cached_report: bool,
     ) -> Result<(), String> {
-        let built = match config.build(self.ctx.clone()) {
+        let mut built = match config.build(self.ctx.clone()) {
             Ok(built) => built,
             Err(err) => {
                 log::error!("Failed to build scenario {scenario_id:?}: {err}");
@@ -281,7 +309,8 @@ impl ScenarioDriver {
                 return Err(err);
             }
         };
-        let target = built.target_steps();
+        let run = built.start(built.stop_rule);
+        let target = run.expected_end(0);
         let (cached_report, cached_polar, cached_3d) = if restore_cached_report {
             let rec = &self.records[scenario_index(scenario_id)];
             (
@@ -305,8 +334,11 @@ impl ScenarioDriver {
         self.selected_id = scenario_id;
         self.draft_config = config.clone();
         self.active_config = config;
-        self.overlay = SceneOverlay::from_simulation(&built.sim);
+        self.overlay = scene_overlay(&built, &run);
+        self.scene_geometry = None;
         self.built = built;
+        self.run = run;
+        self.is_unloaded = false;
         self.is_running = false;
         self.last_error = None;
         self.readback = ProbeReadback::default();

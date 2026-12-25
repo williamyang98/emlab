@@ -13,7 +13,7 @@ use visualiser_ui::{
 
 use super::{
     LIVE_NTFF_FRAME_INTERVAL, LIVE_NTFF_MIN_STEP, LIVE_NTFF_STEP_INTERVAL,
-    SUITE_MIN_STEPS_PER_FRAME, ScenarioDriver, ScenarioRunState, scenario_index,
+    SUITE_MIN_STEPS_PER_FRAME, ScenarioDriver, ScenarioRunState, scenario_index, scene_overlay,
 };
 
 impl SimSource for ScenarioDriver {
@@ -84,8 +84,7 @@ impl SimSource for ScenarioDriver {
         }
         if running {
             self.last_error = None;
-            let target = self.built.target_steps();
-            if self.auto_stop_at_target && self.built.sim.current_step() >= target {
+            if self.auto_stop_at_target && self.is_done() {
                 self.auto_stop_at_target = false;
             }
         }
@@ -101,6 +100,11 @@ impl SimSource for ScenarioDriver {
         }
         // Before stepping, so a run's first steps land inside its profiler session.
         self.sync_profile_session();
+
+        // The next scenario of the suite is not built yet
+        if self.suite_runner.as_ref().is_some_and(|runner| runner.frames_until_launch > 0) {
+            return;
+        }
 
         // In suite mode, wait cleanly for the final readback of the current scenario before
         // advancing to the next scenario.
@@ -118,40 +122,27 @@ impl SimSource for ScenarioDriver {
             steps
         };
 
-        let target = self.built.target_steps();
-        let cur = self.built.sim.current_step();
-        let actual_steps = if self.is_running && (self.auto_stop_at_target || in_suite) {
-            if cur >= target {
-                if let Some(runner) = self.suite_runner.as_mut() {
-                    runner.awaiting_final_readback = true;
-                } else {
-                    self.is_running = false;
-                }
-                self.flush_probes();
-                return;
-            }
-            effective_steps.min(target - cur)
-        } else {
-            effective_steps
-        };
+        let stops_at_end = self.stops_at_end();
+        if self.finish_if_done() {
+            return;
+        }
 
         // Backpressure-aware step during interactive playback (and always on wasm32): if all
         // circular probe ring slots are currently in flight, yield cleanly this frame and let
         // `mapAsync` drain a slot. When paused on native (e.g. a synchronous `driver.step(N)`
         // call in tests), execute all requested steps directly.
         if self.is_running || cfg!(target_arch = "wasm32") {
-            let stepped = self.built.step_nonblocking(actual_steps);
+            let stepped = self.built.step_run_nonblocking(&mut self.run, effective_steps, !stops_at_end);
             if stepped == 0 {
                 let _ = self.poll_readback();
                 return;
             }
         } else {
-            self.built.step(actual_steps);
+            self.built.step_run(&mut self.run, effective_steps);
         }
 
         let new_step = self.built.sim.current_step();
-        let hit_target =
-            self.is_running && (self.auto_stop_at_target || in_suite) && new_step >= target;
+        let target = self.target_steps();
         {
             let rec = &mut self.records[scenario_index(self.selected_id)];
             rec.steps_completed = new_step;
@@ -164,14 +155,7 @@ impl SimSource for ScenarioDriver {
             }
         }
 
-        if hit_target {
-            if let Some(runner) = self.suite_runner.as_mut() {
-                runner.awaiting_final_readback = true;
-            } else {
-                self.is_running = false;
-            }
-            self.flush_probes();
-        } else {
+        if !self.finish_if_done() {
             if !self.is_running {
                 self.flush_probes();
             } else if !in_suite {
@@ -205,7 +189,8 @@ impl SimSource for ScenarioDriver {
         self.last_ntff_eval_step = 0;
         self.live_ntff_frame_counter = 0;
         self.built.reset();
-        self.overlay = SceneOverlay::from_simulation(&self.built.sim);
+        self.run.restart();
+        self.overlay = scene_overlay(&self.built, &self.run);
         self.last_report = self.built.evaluate();
         self.last_polar_plots = self.built.polar_plots();
         self.last_radiation_pattern = self.built.radiation_pattern_3d();
@@ -226,6 +211,27 @@ impl SimSource for ScenarioDriver {
 }
 
 impl ScenarioDriver {
+    fn stops_at_end(&self) -> bool {
+        self.is_running && (self.auto_stop_at_target || self.suite_runner.is_some())
+    }
+
+    /// Ends the run once it has gone far enough, and starts reading back its last samples.
+    pub(super) fn finish_if_done(&mut self) -> bool {
+        if !self.stops_at_end() || !self.is_done() {
+            return false;
+        }
+        if let Some(runner) = self.suite_runner.as_mut() {
+            if runner.awaiting_final_readback {
+                return true;
+            }
+            runner.awaiting_final_readback = true;
+        } else {
+            self.is_running = false;
+        }
+        self.flush_probes();
+        true
+    }
+
     /// Whether a run is in progress: stepping, or waiting for its final probe and far-field
     /// readbacks.
     fn run_active(&self) -> bool {

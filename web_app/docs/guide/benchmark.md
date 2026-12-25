@@ -64,7 +64,8 @@ breakdown per scenario. Because 2D runs are CPU-only, they work on headless mach
 Each scenario runs until its **stop rule** says stop, the same rule its validation test uses: the
 pulse-driven lines and antennas run until their energy has decayed (in simulated time, so the same
 on any mesh), the rest run their recommended steps. The rules live with the scenarios in
-`ec_fdtd_scenarios` (`ScenarioFamily::stop_rule`), so the tests and the bench can't drift apart.
+`ec_fdtd_scenarios` (`ScenarioFamily::stop_rule`), and `RunToStop` applies them for the tests, the bench and the
+workbench. So a scenario ends at the same step in all three, however many steps the workbench does per frame.
 A change that alters how quickly a run decays changes its step count, so comparisons are made per
 step. `--steps N` instead runs exactly `N` steps everywhere, for identical work between runs (the
 pass/fail result may then mean little).

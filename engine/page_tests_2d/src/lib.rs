@@ -11,6 +11,7 @@ use electrostatic_2d_ui::{
 };
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
+    report::Report,
     ui::{self, MetricRow, Tone, ViewTab, icons},
 };
 
@@ -22,7 +23,7 @@ struct InFlight {
 
 #[derive(Clone, Debug)]
 enum ScenarioOutcome {
-    Done(Box<Scenario2dRun>),
+    Done(Report),
     Error(String),
 }
 
@@ -31,6 +32,8 @@ struct Tests2dDriver {
     in_flight: Option<InFlight>,
     queue: VecDeque<Scenario2dId>,
     outcomes: HashMap<Scenario2dId, ScenarioOutcome>,
+    /// The last one solved, with its fields. The others only keep their report, and are solved again to see theirs.
+    solved: Option<Scenario2dRun>,
 }
 
 impl Tests2dDriver {
@@ -40,6 +43,7 @@ impl Tests2dDriver {
             in_flight: None,
             queue: VecDeque::new(),
             outcomes: HashMap::new(),
+            solved: None,
         }
     }
 
@@ -83,12 +87,17 @@ impl Tests2dDriver {
         self.in_flight = None;
     }
 
+    /// Whether the fields of `id` are there to be drawn.
+    fn is_solved(&self, id: Scenario2dId) -> bool {
+        self.solved.as_ref().is_some_and(|run| run.id == id)
+    }
+
     fn status_badge(&self, id: Scenario2dId) -> (&'static str, Tone) {
         if self.in_flight.as_ref().is_some_and(|f| f.id == id) {
             return ("RUN", Tone::Active);
         }
         match self.outcomes.get(&id) {
-            Some(ScenarioOutcome::Done(run)) if run.all_passed() => ("PASS", Tone::Pass),
+            Some(ScenarioOutcome::Done(report)) if report.all_passed() => ("PASS", Tone::Pass),
             Some(ScenarioOutcome::Done(_)) => ("FAIL", Tone::Fail),
             Some(ScenarioOutcome::Error(_)) => ("ERR", Tone::Fail),
             None => ("—", Tone::Neutral),
@@ -121,7 +130,7 @@ impl Tests2dDriver {
             let passed = self
                 .outcomes
                 .values()
-                .filter(|o| matches!(o, ScenarioOutcome::Done(r) if r.all_passed()))
+                .filter(|o| matches!(o, ScenarioOutcome::Done(report) if report.all_passed()))
                 .count();
             let finished = self.outcomes.len();
             if finished > 0 {
@@ -146,7 +155,7 @@ impl Tests2dDriver {
                             ui.colored_label(tone.in_ui(ui), format!("[{badge}]"));
                             if ui.selectable_label(selected, id.title()).clicked() {
                                 self.selected = id;
-                                if !self.is_running() && !self.outcomes.contains_key(&id) {
+                                if !self.is_running() && !self.is_solved(id) {
                                     self.start_scenario(id, ui.ctx());
                                 }
                             }
@@ -169,7 +178,7 @@ impl Tests2dDriver {
         ui::panel_body(ui, |ui| {
             ui.weak(format!("{} · {}", id.slug(), id.category().label()));
             ui.add_space(6.0);
-            if is_solving {
+            if is_solving && !self.outcomes.contains_key(&id) {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label("Solving 2D electrostatic problem…");
@@ -185,27 +194,27 @@ impl Tests2dDriver {
                 Some(ScenarioOutcome::Error(err)) => {
                     ui.colored_label(Tone::Fail.in_ui(ui), format!("Error: {err}"));
                 }
-                Some(ScenarioOutcome::Done(run)) => {
-                    ui.strong(&run.report.summary);
+                Some(ScenarioOutcome::Done(report)) => {
+                    ui.strong(&report.summary);
                     ui.weak("The Workbench shows the potential, the E-field and the mesh.");
                 }
             }
         });
 
-        let Some(ScenarioOutcome::Done(run)) = self.outcomes.get(&id).filter(|_| !is_solving) else {
+        let Some(ScenarioOutcome::Done(report)) = self.outcomes.get(&id) else {
             return;
         };
-        if !run.report.info.is_empty() {
+        if !report.info.is_empty() {
             ui::panel(ui, "Setup", |ui| {
                 ui::info_grid(
                     ui,
                     "tests_2d_info",
-                    run.report.info.iter().map(|row| (&row.label, &row.value)),
+                    report.info.iter().map(|row| (&row.label, &row.value)),
                 );
             });
         }
         ui::panel(ui, "Validation Checks", |ui| {
-            let rows = run.report.metrics.iter().map(MetricRow::from);
+            let rows = report.metrics.iter().map(MetricRow::from);
             ui::metrics_table(ui, "tests_2d_metrics", "Metric", rows);
         });
     }
@@ -230,7 +239,8 @@ impl Page2d for Tests2dDriver {
             self.in_flight = None;
             match res {
                 Ok(run) => {
-                    self.outcomes.insert(id, ScenarioOutcome::Done(Box::new(run)));
+                    self.outcomes.insert(id, ScenarioOutcome::Done(run.report.clone()));
+                    self.solved = Some(run);
                 }
                 Err(err) => {
                     self.outcomes.insert(id, ScenarioOutcome::Error(err));
@@ -259,9 +269,7 @@ impl Page2d for Tests2dDriver {
     }
 
     fn workbench_data(&self) -> Option<Workbench2dData<'_>> {
-        let ScenarioOutcome::Done(run) = self.outcomes.get(&self.selected)? else {
-            return None;
-        };
+        let run = self.solved.as_ref().filter(|run| run.id == self.selected)?;
         Some(Workbench2dData {
             scene: Some(&run.scene),
             discrete: &run.discrete,
@@ -289,5 +297,39 @@ impl Tests2dPage {
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         self.shell.ui(ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run_to_end(driver: &mut Tests2dDriver, ctx: &egui::Context) {
+        let started = std::time::Instant::now();
+        while driver.is_running() {
+            assert!(started.elapsed().as_secs() < 60, "the queue is stuck");
+            driver.poll(ctx);
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn a_finished_suite_keeps_every_report_but_the_fields_of_one() {
+        let ctx = egui::Context::default();
+        let mut driver = Tests2dDriver::new(Scenario2dId::LineMicrostripSingle);
+        driver.run_all(&ctx);
+        run_to_end(&mut driver, &ctx);
+        for &id in Scenario2dId::ALL {
+            assert_eq!(driver.status_badge(id).0, "PASS", "{}", id.slug());
+        }
+        let last = *Scenario2dId::ALL.last().unwrap();
+        assert!(driver.selected == last && driver.is_solved(last));
+
+        // The fields of another are there once it is solved again
+        driver.selected = Scenario2dId::LineMicrostripDiff;
+        assert!(driver.workbench_data().is_none());
+        driver.run_selected(&ctx);
+        run_to_end(&mut driver, &ctx);
+        assert!(driver.workbench_data().is_some() && !driver.is_solved(last));
     }
 }

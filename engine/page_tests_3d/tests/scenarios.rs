@@ -1,5 +1,5 @@
-use ec_fdtd_scenarios::ScenarioId;
-use gpu_common::tests::get_test_harness;
+use ec_fdtd_scenarios::{ScenarioId, StopRule};
+use gpu_common::tests::{get_test_context, get_test_harness};
 use page_tests_3d::scenario_ui::{
     FAMILY_TAB, FOCUSED_TAB, MESH_TAB, PLOTS_TAB, SCENARIOS_VIEW, SUITE_TAB, ScenarioDriver,
     ScenarioRunState,
@@ -58,7 +58,9 @@ async fn gpu_scenario_driver_switches_across_scenario_families_and_evaluates_rep
         let overlay = driver
             .scene_overlay()
             .expect("ScenarioDriver should expose SceneOverlay for 3D/2D viewers");
-        assert_eq!(overlay.probes.len(), driver.built().sim.num_probes());
+        // The probe that tells when to stop has three parts, and isn't drawn
+        let decays = matches!(driver.built().stop_rule, StopRule::EnergyDecay { .. });
+        assert_eq!(overlay.probes.len() + if decays { 3 } else { 0 }, driver.built().sim.num_probes());
         assert_eq!(
             overlay.pec_sheets.len(),
             driver.built().sim.pec_sheets().len()
@@ -110,6 +112,46 @@ async fn gpu_scenario_driver_nonblocking_poll_updates_report_headlessly() {
         got_samples,
         "non-blocking ProbeTicket readback should populate egui_plot series"
     );
+}
+
+/// However many steps a frame has, a run ends at the step its headless test does, with the same results.
+#[pollster::test]
+async fn gpu_a_run_is_the_same_as_its_headless_test() {
+    let (device, queue) = get_test_harness().await;
+    let mut driver = ScenarioDriver::new(device, queue, ScenarioId::LumpedRcStep).unwrap();
+    for id in [ScenarioId::MicrostripAir, ScenarioId::SteppedImpedanceSParams, ScenarioId::LumpedLoad50Ohm] {
+        let mut headless = id.default_config().build(get_test_context().await).unwrap();
+        let (outcome, expected) = headless.run_to_stop().await;
+        for steps_per_frame in [7, 64, 1000] {
+            driver.focus_and_run_scenario(id).unwrap();
+            let started = std::time::Instant::now();
+            while driver.record_for(id).state != ScenarioRunState::Passed {
+                assert!(started.elapsed().as_secs() < 20, "{id:?}: {:?}", driver.record_for(id).state);
+                // As the app does: a step of a run that isn't going is one more by hand
+                if driver.status().is_running {
+                    driver.step(steps_per_frame);
+                }
+                driver.poll();
+            }
+            assert_eq!(driver.status().current_step, outcome.steps_run, "{id:?}");
+            assert!(!driver.status().is_running);
+            assert_eq!(driver.report().metrics, expected.metrics, "{id:?}");
+        }
+    }
+}
+
+/// A suite lets go of one simulation before it builds the next. Stopped in between, the selected one is back.
+#[pollster::test]
+async fn gpu_a_suite_stopped_between_two_scenarios_loads_the_selected_one_again() {
+    let (device, queue) = get_test_harness().await;
+    let id = ScenarioId::MicrostripAir;
+    let mut driver = ScenarioDriver::new(device, queue, id).unwrap();
+    let size = driver.status().grid_size;
+    driver.start_run_all();
+    assert!(driver.status().grid_size.x < size.x);
+    driver.stop_suite();
+    assert_eq!((driver.selected_id(), driver.status().grid_size), (id, size));
+    assert_eq!(driver.record_for(id).state, ScenarioRunState::NotRun);
 }
 
 /// "Run all" queues every scenario and works through them. The first few are enough here.

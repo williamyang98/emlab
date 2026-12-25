@@ -1,7 +1,7 @@
 //! Non-blocking probe readback: flushing samples, draining tickets, and re-evaluating the report.
 
 use ec_fdtd_3d::FarFieldResult;
-use ec_fdtd_scenarios::report::{MetricStatus, Report};
+use ec_fdtd_scenarios::report::Report;
 
 use visualiser_ui::probe_readback::ProbeReadback;
 
@@ -41,7 +41,9 @@ impl ScenarioDriver {
             self.selected_plot_idx = 0;
         }
 
-        let target = self.built.target_steps();
+        let target = self.target_steps();
+        let is_done = self.is_done();
+        let converged = self.run.converged();
         let mesh_point = self.built.mesh_convergence();
         let rec = &mut self.records[scenario_index(self.selected_id)];
         rec.steps_completed = cur_step;
@@ -51,20 +53,15 @@ impl ScenarioDriver {
         rec.polar_plots = self.last_polar_plots.clone();
         rec.radiation_pattern = self.last_radiation_pattern.clone();
 
-        let reached_target = cur_step >= target;
-        let all_evaluated = !self.last_report.metrics.is_empty()
-            && self
-                .last_report
-                .metrics
-                .iter()
-                .all(|m| m.status != MetricStatus::Pending);
-
-        if allow_finalize && (reached_target || (!self.is_running && all_evaluated)) {
-            rec.state = if self.last_report.all_passed() {
+        if allow_finalize && is_done {
+            rec.state = if converged && self.last_report.all_passed() {
                 ScenarioRunState::Passed
             } else {
                 ScenarioRunState::Failed
             };
+            if !converged {
+                self.last_error = Some("The run ended before its energy had decayed.".to_owned());
+            }
         } else if self.is_running {
             rec.state = ScenarioRunState::Running {
                 current_step: cur_step,
@@ -95,6 +92,13 @@ impl ScenarioDriver {
 
     pub(super) fn poll_readback(&mut self) -> bool {
         self.ctx.poll_once();
+        if self.suite_runner.as_ref().is_some_and(|runner| runner.frames_until_launch > 0) {
+            self.launch_when_memory_is_free();
+            return true;
+        }
+        self.run.poll();
+        // Before the report is evaluated: it only counts with the last samples
+        self.finish_if_done();
 
         let mut ntff_completed = false;
         if !self.pending_ntff_tickets.is_empty() {
@@ -139,7 +143,13 @@ impl ScenarioDriver {
         let has_update = self.readback.take_update(cur_step, &probes, all_drained);
         let mut updated = false;
 
-        if ntff_completed || has_update {
+        // The last samples can arrive after `poll` looked and before `take_update` did. They are then not new any more
+        // when everything has drained.
+        let needs_verdict = all_drained
+            && !self.is_running
+            && self.is_done()
+            && matches!(self.record_for(self.selected_id).state, ScenarioRunState::Running { .. });
+        if ntff_completed || has_update || needs_verdict {
             let report = self.built.evaluate();
             self.apply_evaluated_report(report, all_drained);
             updated = true;
@@ -159,7 +169,7 @@ impl ScenarioDriver {
                 runner.current_pos += 1;
                 runner.awaiting_final_readback = false;
             }
-            self.launch_current_suite_item();
+            self.launch_next_suite_item();
             return true;
         }
 
