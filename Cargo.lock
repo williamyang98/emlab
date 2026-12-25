@@ -5225,6 +5225,7 @@ dependencies = [
  "rf_math",
  "search_ui",
  "serde",
+ "sim_report",
  "transmission_line_2d",
  "visualiser_ui",
  "wgpu",

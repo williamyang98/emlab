@@ -3,6 +3,7 @@
 pub mod config;
 pub mod feed2d;
 mod kept;
+pub mod measurements;
 pub mod optimise;
 pub mod preset;
 pub mod preview;
@@ -24,6 +25,7 @@ pub use config::{
     ViaSpan, ViaStub, ViaTopology,
 };
 pub use feed2d::{FEED_WIDTH_TOLERANCE_OHMS, FeedSizing, FeedSolution, KnownFeeds, feed_key, forget_solutions};
+pub use measurements::{ViaMeasurements, ViaPlot, ViaReading, ViaSolver};
 pub use optimise::{ViaOptimiseStatus, ViaOptimiseVar};
 pub use preset::ViaPreset;
 pub use preview::{

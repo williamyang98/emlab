@@ -6,7 +6,8 @@ use electrostatic_2d::{
     ContinuousScene2d, DiscreteScene2d, MeshReport2d, Solution2d, TemResults2d,
 };
 use via_design::{
-    FeedSolution, KnownFeeds, PortVoltages, SParamResult, TdrResult, ViaImpedanceResult,
+    FeedSolution, KnownFeeds, PortVoltages, SParamResult, TdrResult, ViaImpedanceResult, ViaMeasurements,
+    ViaSolver,
 };
 
 use crate::{Via25dConfig, cascade::ViaNetworkModel};
@@ -86,4 +87,17 @@ pub struct Via25dResults {
     pub slices: Vec<SolvedSlice2d>,
     /// Honest model-assumption caveats (e.g. sparse return vias, parallel-plate leakage, 2-layer).
     pub caveats: Vec<String>,
+}
+
+impl Via25dResults {
+    pub fn measurements(&self) -> ViaMeasurements<'_> {
+        ViaMeasurements {
+            solver: ViaSolver::Cuts25d,
+            config: &self.config.via,
+            port_voltages: &self.port_voltages,
+            tdr: Some(&self.tdr),
+            via_impedance: self.via_impedance.as_ref(),
+            sparams: Some(&self.sparams),
+        }
+    }
 }

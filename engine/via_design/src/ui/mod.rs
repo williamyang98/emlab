@@ -3,6 +3,7 @@
 
 pub mod designer;
 pub mod layers;
+pub mod measurements;
 pub mod panels;
 mod search;
 pub mod tdr_view;
@@ -10,9 +11,7 @@ pub mod tdr_view;
 use pcb_stackup::LengthUnit;
 use visualiser_ui::ui;
 
-use crate::{FeedEnd, TraceWidth, ViaConfig, preview3d::Editing};
-
-pub const TDR_RANGE_ROW: &str = "TDR Min / Max";
+use crate::{FeedEnd, TraceWidth, ViaConfig, ViaReading, preview3d::Editing};
 
 pub fn readout_rows_ui(ui: &mut egui::Ui, rows: &[(String, String)], estimate: bool) {
     for (label, value) in rows {
@@ -21,7 +20,7 @@ pub fn readout_rows_ui(ui: &mut egui::Ui, rows: &[(String, String)], estimate: b
             |ui| {
                 let text = egui::RichText::new(label);
                 let response = ui.label(if estimate { text.weak() } else { text.strong() });
-                if label == TDR_RANGE_ROW {
+                if label == ViaReading::TDR_RANGE {
                     response.on_hover_text(
                         "Lowest and highest impedance between the ports, traces included. Leaves out the \
                          spikes at the ports themselves.",

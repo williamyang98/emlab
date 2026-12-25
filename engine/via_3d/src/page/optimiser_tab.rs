@@ -1048,7 +1048,7 @@ impl Via3dDriver {
         let title = format!("Graphs: {}", run_name(engine, shown));
         let graph = &mut self.optimiser.graph;
         let full_band = &mut self.optimiser.full_band;
-        let tdr_view = &mut self.tdr_view;
+        let tdr_view = &mut self.measurements.tdr;
         ui::title_bar(ui, &title, |_| ());
         ui::page_tabs(ui, |ui| {
             ui::tab_strip(ui, "via_3d:optimiser_graphs", GRAPHS, graph, true);

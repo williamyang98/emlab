@@ -4,7 +4,10 @@
 use ec_fdtd_3d::MeshSummary;
 use rf_math::{Complex64, TdrProfile, TdrSection, tdr_distance_m};
 
-use crate::config::{TransitionMarker, ViaConfig};
+use crate::{
+    config::{TransitionMarker, ViaConfig},
+    measurements::{ViaMeasurements, ViaSolver},
+};
 
 /// Time-domain port waveforms referenced to the pulse peak (`t = 0 ps`). Both ports have the same sign: what is positive
 /// on the entry trace is positive on the exit trace, each against its own plane.
@@ -255,6 +258,20 @@ pub struct ViaResults {
     /// Expected impedance of the entry trace (ohms), if available.
     pub microstrip_z0_ohms: Option<f64>,
     pub core_cutoff_hz: f64,
+}
+
+impl ViaResults {
+    /// `config` is the via that was simulated.
+    pub fn measurements<'a>(&'a self, config: &'a ViaConfig) -> ViaMeasurements<'a> {
+        ViaMeasurements {
+            solver: ViaSolver::Fdtd3d,
+            config,
+            port_voltages: &self.port_voltages,
+            tdr: self.tdr.as_ref(),
+            via_impedance: self.via_impedance.as_ref(),
+            sparams: self.sparams.as_ref(),
+        }
+    }
 }
 
 /// Upper frequency (GHz) of the worst-case S-parameters: half of the lower of `f_max` and the

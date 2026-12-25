@@ -7,18 +7,18 @@
 //! - Multi-slice 2D `Workbench` field inspector (Side R–Z, Core Top X–Y, Antipad Top X–Y)
 //! - One-click **"Open in Via 3D"** handoff
 
-use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints};
 use electrostatic_2d_ui::{
     CpuScope, Mesher2dFields, ProfileSession, Viewport2d, Workbench2dData, mesher_2d_panel,
-    profile_session, sub_tab_bar,
+    profile_session,
 };
 use search_ui::{SearchAction, SearchPanel, SearchView};
 use via_design::{
-    ViaConfig, ViaOptimiseStatus, ViaPreset, ViaSearchParam,
+    ViaConfig, ViaOptimiseStatus, ViaPreset, ViaReading, ViaSearchParam,
     preview3d,
-    s11_limit_ghz,
     ui::{
-        designer::ViaDesigner, readout_rows_ui,
+        designer::ViaDesigner,
+        measurements::{MeasurementsState, measurements_ui},
+        readout_rows_ui,
         tdr_view::{TdrCompare, TdrLine, TdrView, TdrViewState, TDR_PREVIEW_MIN_HEIGHT, tdr_preview_panel, tdr_view_ui},
     },
 };
@@ -40,27 +40,6 @@ enum PageView {
     Workbench,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PlotKind {
-    PortVoltages,
-    Tdr,
-    CoreZ0,
-    SParams,
-}
-
-impl PlotKind {
-    const ALL: [Self; 4] = [Self::PortVoltages, Self::Tdr, Self::CoreZ0, Self::SParams];
-    fn label(self) -> &'static str {
-        match self {
-            Self::PortVoltages => "Port voltages",
-            Self::Tdr => "Reflectometer (TDR)",
-            Self::CoreZ0 => "Via impedance Z0(f)",
-            Self::SParams => "S-parameters",
-        }
-    }
-}
-
-/// Interactive 2.5D Via Designer page hosted by `WorkbenchApp`.
 pub struct Via25dPage {
     view: PageView,
     draft_config: Via25dConfig,
@@ -80,8 +59,7 @@ pub struct Via25dPage {
     opt_tdr_view: TdrViewState,
 
     // Measurements & 2D Workbench state
-    plot_kind: PlotKind,
-    tdr_view: TdrViewState,
+    measurements: MeasurementsState,
     selected_slice: usize,
     viewport: Viewport2d,
     profiler: SharedProfiler,
@@ -121,8 +99,7 @@ impl Via25dPage {
             opt_max_runs: 10,
             opt_runner: None,
             opt_tdr_view: TdrViewState::default(),
-            plot_kind: PlotKind::Tdr,
-            tdr_view: TdrViewState::default(),
+            measurements: MeasurementsState::default(),
             selected_slice: 0,
             viewport: Viewport2d::default(),
             profiler: SharedProfiler::default(),
@@ -515,39 +492,12 @@ impl Via25dPage {
                 .as_ref()
                 .filter(|_| self.draft_config == self.active_config);
             let dash = || "—".to_owned();
-            let fmt_db = |v: Option<f64>| v.map_or_else(dash, |d| format!("{d:.1} dB"));
-            let fmt_db2 = |v: Option<f64>| v.map_or_else(dash, |d| format!("{d:.2} dB"));
-
-            let lim = s11_limit_ghz(&self.draft_config.via);
-            let (s11_name, s21_name) = if is_diff {
-                ("Sdd11", "Sdd21")
-            } else {
-                ("S11", "S21")
-            };
-            let sim_rows = vec![
-                (
-                    via_design::ui::TDR_RANGE_ROW.to_owned(),
-                    match fresh.and_then(|r| r.tdr.z_min_ohms.zip(r.tdr.z_max_ohms)) {
-                        Some((lo, hi)) => format!("{lo:.1} / {hi:.1} Ω"),
-                        None => dash(),
-                    },
-                ),
-                (
-                    "Entry / Exit TDR".to_owned(),
-                    match fresh.and_then(|r| r.tdr.entry_trace_ohms.zip(r.tdr.exit_trace_ohms)) {
-                        Some((a, b)) => format!("{a:.1} / {b:.1} Ω"),
-                        None => dash(),
-                    },
-                ),
-                (
-                    format!("Worst |{s11_name}| (≤ {lim:.0} GHz)"),
-                    fmt_db(fresh.and_then(|r| r.sparams.worst_s11_db_below(lim))),
-                ),
-                (
-                    format!("Worst |{s21_name}| (≤ {lim:.0} GHz)"),
-                    fmt_db2(fresh.and_then(|r| r.sparams.worst_s21_db_below(lim))),
-                ),
-            ];
+            let measured = fresh.map(Via25dResults::measurements);
+            let sim_rows =
+                [ViaReading::TdrRange, ViaReading::Traces, ViaReading::WorstS11, ViaReading::WorstS21].map(|reading| {
+                    let value = measured.and_then(|m| reading.value(&m));
+                    (reading.label(&self.draft_config.via), value.unwrap_or_else(dash))
+                });
             ui.strong("2.5D simulation");
             ui.add_space(2.0);
             readout_rows_ui(ui, &sim_rows, false);
@@ -784,119 +734,10 @@ impl Via25dPage {
     }
 
     fn measurements_ui(&mut self, ui: &mut egui::Ui) {
-        sub_tab_bar(ui, &mut self.plot_kind, &PlotKind::ALL.map(|kind| (kind, kind.label())));
-
-        let dark = ui.visuals().dark_mode;
-        match self.plot_kind {
-            PlotKind::Tdr => {
-                let res = self
-                    .search
-                    .inspected()
-                    .map(|(_, pt)| &pt.results)
-                    .or(self.results.as_ref());
-                let view = res.map(|res| TdrView {
-                    id: "via_25d:meas_tdr",
-                    lines: vec![TdrLine {
-                        name: "2.5D Z".to_owned(),
-                        tdr: &res.tdr,
-                        color: theme::series(0, dark),
-                        width: 2.0,
-                    }],
-                    shaded: &res.tdr,
-                    compare: None,
-                    target_ohms: Some(res.config.via.port_ohms),
-                });
-                tdr_view_ui(ui, &mut self.tdr_view, view);
-            }
-            PlotKind::PortVoltages => {
-                let Some(res) = self.displayed_results() else {
-                    ui.centered_and_justified(|ui| {
-                        ui.weak("Click Calculate in the Calculator tab to populate measurements.");
-                    });
-                    return;
-                };
-                ui::padded(ui, |ui| {
-                    Plot::new("via_25d:port_voltages")
-                        .legend(Legend::default())
-                        .x_axis_label("Time (ps)")
-                        .y_axis_label("V")
-                        .show(ui, |p| {
-                            p.line(Line::new("V1(t)", PlotPoints::from(res.port_voltages.v1_trace())));
-                            p.line(Line::new("V2(t)", PlotPoints::from(res.port_voltages.v2_trace())));
-                        });
-                });
-            }
-            PlotKind::CoreZ0 => {
-                let Some(res) = self.displayed_results() else {
-                    ui.centered_and_justified(|ui| {
-                        ui.weak("Click Calculate in the Calculator tab to populate measurements.");
-                    });
-                    return;
-                };
-                ui::padded(ui, |ui| {
-                    Plot::new("via_25d:core_z0")
-                        .legend(Legend::default())
-                        .x_axis_label("Frequency (GHz)")
-                        .y_axis_label("Z0 (Ω)")
-                        .show(ui, |p| {
-                            if let Some(vz) = &res.via_impedance {
-                                p.line(Line::new(
-                                    "2.5D Core Z",
-                                    PlotPoints::from(vz.curve_ghz_ohms.clone()),
-                                ));
-                                if let Some(z2d) = vz.theory_2d_ohms {
-                                    let flat: Vec<[f64; 2]> =
-                                        vz.curve_ghz_ohms.iter().map(|pt| [pt[0], z2d]).collect();
-                                    p.line(
-                                        Line::new("Approx. (2D BEM)", PlotPoints::from(flat))
-                                            .style(LineStyle::dashed_dense()),
-                                    );
-                                }
-                            }
-                        });
-                });
-            }
-            PlotKind::SParams => {
-                let Some(res) = self.displayed_results() else {
-                    ui.centered_and_justified(|ui| {
-                        ui.weak("Click Calculate in the Calculator tab to populate measurements.");
-                    });
-                    return;
-                };
-                ui::padded(ui, |ui| {
-                    Plot::new("via_25d:sparams")
-                        .legend(Legend::default())
-                        .x_axis_label("Frequency (GHz)")
-                        .y_axis_label("dB")
-                        .show(ui, |p| {
-                            p.line(Line::new("|S11|", PlotPoints::from(res.sparams.s11_db())));
-                            p.line(Line::new("|S21|", PlotPoints::from(res.sparams.s21_db())));
-                            let cutoff_ghz = res.config.via.core_cutoff_hz() * 1e-9;
-                            if cutoff_ghz.is_finite() {
-                                p.line(
-                                    Line::new(
-                                        "Core parallel-plate cutoff",
-                                        PlotPoints::from(vec![[cutoff_ghz, -40.0], [cutoff_ghz, 0.0]]),
-                                    )
-                                    .style(LineStyle::dashed_dense()),
-                                );
-                            }
-                            for stub in res.config.via.stubs() {
-                                let f_ghz = stub.quarter_wave_hz * 1e-9;
-                                if f_ghz <= 1e-9 * res.config.via.f_max_hz {
-                                    p.line(
-                                        Line::new(
-                                            format!("{} stub λ/4", stub.side.label()),
-                                            PlotPoints::from(vec![[f_ghz, -40.0], [f_ghz, 0.0]]),
-                                        )
-                                        .style(LineStyle::dashed_dense()),
-                                    );
-                                }
-                            }
-                        });
-                });
-            }
-        }
+        let inspected = self.search.inspected().map(|(_, pt)| &pt.results);
+        let run = inspected.or(self.results.as_ref()).map(Via25dResults::measurements);
+        let target_ohms = run.map(|run| run.config.port_ohms);
+        measurements_ui(ui, "via_25d:measurements", &mut self.measurements, run, target_ohms);
     }
 
     fn workbench_ui(&mut self, ui: &mut egui::Ui, is_running: bool) {

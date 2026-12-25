@@ -25,22 +25,24 @@ use visualiser_ui::{
     driver::{RunProgress, SimSource, SourceEvents, SourceStatus, WorkbenchPage},
     geometry_inspector::SceneGeometry,
     overlays::SceneOverlay,
-    plot_panel::PolarPlotState,
     pulsed_driver::{PulsedBake, PulsedDriver},
-    report::{MetricCheck, MetricStatus, PlotData, PlotSeries},
+    report::{MetricCheck, MetricStatus},
     ui::{
-        self, Action, Actions, CalculateAction, Dock, LengthSetting, Mesher3dFields, MetricRow, PlotItem, TabId,
-        TabSpec, ViewId, ViewSpec, icons, theme,
+        self, Action, Actions, CalculateAction, Dock, LengthSetting, Mesher3dFields, MetricRow, TabId, TabSpec,
+        ViewId, ViewSpec, icons,
     },
 };
 
-use crate::{
-    FeedEnd, ViaConfig, ViaProbeSet, ViaResults, ViaSearchParam, ViaSimulation, s11_limit_ghz,
-};
+use crate::{FeedEnd, ViaConfig, ViaProbeSet, ViaResults, ViaSearchParam, ViaSimulation};
 use optimiser_tab::OptimiserState;
-use via_design::ui::{
-    TDR_RANGE_ROW, designer::ViaDesigner, readout_rows_ui,
-    tdr_view::{TdrLine, TdrView, TdrViewState, TDR_PREVIEW_MIN_HEIGHT, tdr_preview_panel, tdr_view_ui},
+use via_design::{
+    ViaReading,
+    ui::{
+        designer::ViaDesigner,
+        measurements::{MeasurementsState, measurements_ui},
+        readout_rows_ui,
+        tdr_view::{TDR_PREVIEW_MIN_HEIGHT, tdr_preview_panel},
+    },
 };
 
 /// The via designer's page-specific view.
@@ -101,9 +103,7 @@ pub struct Via3dDriver {
     draft_config: ViaConfig,
     /// The search (or optimiser) holds between or within runs until it is started again.
     search_paused: bool,
-    tdr_view: TdrViewState,
-    selected_plot_index: usize,
-    polar_state: PolarPlotState,
+    measurements: MeasurementsState,
 
     designer: ViaDesigner,
     cached_2d_estimate: Option<(ViaConfig, CachedVia2dEstimate)>,
@@ -166,9 +166,7 @@ impl Via3dDriver {
             live: PulsedDriver::new(ctx, baked),
             search_paused: false,
             draft_config: config,
-            tdr_view: TdrViewState::default(),
-            selected_plot_index: 1, // Start on Reflectometer (TDR)
-            polar_state: PolarPlotState::default(),
+            measurements: MeasurementsState::default(),
             designer: ViaDesigner::default(),
             cached_2d_estimate: None,
             search,
@@ -298,131 +296,19 @@ impl Via3dDriver {
         }
     }
 
-    fn displayed_results(&self) -> &ViaResults {
+    /// The run that the Measurements tab shows: one of the optimiser or the search, or else the live one.
+    fn displayed_run(&self) -> (&ViaConfig, &ViaResults) {
         if let Some(point) = self.optimiser.inspected_point() {
-            return &point.results;
+            return (&point.config, &point.results);
         }
         if let Some((_, point)) = self.search.inspected() {
-            return &point.results;
+            return (&point.config, &point.results);
         }
-        self.live.results()
-    }
-
-    fn build_plots(&self) -> Vec<PlotData> {
-        let res = self.displayed_results();
-        let mut plots = vec![PlotData {
-            title: "Port voltages".to_owned(),
-            x_label: "Time (ps)".to_owned(),
-            y_label: "V".to_owned(),
-            series: vec![
-                PlotSeries::solid("V1(t)", res.port_voltages.v1_trace()),
-                PlotSeries::solid("V2(t)", res.port_voltages.v2_trace()),
-            ],
-        }];
-
-        let tdr_plot = if let Some(tdr) = &res.tdr {
-            let (x_label, main_series, ideal_series) = if self.tdr_view.by_distance {
-                (
-                    "Distance along path (mm)".to_owned(),
-                    tdr.by_distance_mm.clone(),
-                    tdr.ideal_profile_distance_mm.clone(),
-                )
-            } else {
-                (
-                    "Round-trip time (ps)".to_owned(),
-                    tdr.by_time_ps.clone(),
-                    tdr.ideal_profile.clone(),
-                )
-            };
-            let mut series = vec![PlotSeries::solid("FDTD Z", main_series)];
-            if !ideal_series.is_empty() {
-                series.push(PlotSeries::dashed("Ideal sections", ideal_series));
-            }
-            PlotData {
-                title: "Reflectometer (TDR)".to_owned(),
-                x_label,
-                y_label: "Z (Ω)".to_owned(),
-                series,
-            }
-        } else {
-            PlotData {
-                title: "Reflectometer (TDR)".to_owned(),
-                x_label: "Round-trip time (ps)".to_owned(),
-                y_label: "Z (Ω)".to_owned(),
-                series: Vec::new(),
-            }
-        };
-        plots.push(tdr_plot);
-
-        if let Some(via_z) = &res.via_impedance {
-            let flat = |z: f64| {
-                via_z
-                    .curve_ghz_ohms
-                    .iter()
-                    .map(|p| [p[0], z])
-                    .collect::<Vec<_>>()
-            };
-            let mut series = vec![PlotSeries::solid(
-                "FDTD (two-plane)",
-                via_z.curve_ghz_ohms.clone(),
-            )];
-            if let Some(z2d) = via_z.theory_2d_ohms {
-                series.push(PlotSeries::dashed("Approx. (2D BEM)", flat(z2d)));
-            }
-            if let Some(zcf) = via_z.theory_closed_form_ohms {
-                series.push(PlotSeries::dashed("Approx. (Closed form)", flat(zcf)));
-            }
-            plots.push(PlotData {
-                title: "Via impedance Z0(f)".to_owned(),
-                x_label: "Frequency (GHz)".to_owned(),
-                y_label: "Z0 (Ω)".to_owned(),
-                series,
-            });
-        }
-
-        let sp_plot = if let Some(sp) = &res.sparams {
-            let cutoff_ghz = res.core_cutoff_hz * 1e-9;
-            let mut series = vec![
-                PlotSeries::solid("|S11|", sp.s11_db()),
-                PlotSeries::solid("|S21|", sp.s21_db()),
-            ];
-            if cutoff_ghz.is_finite() {
-                series.push(PlotSeries::dashed(
-                    "Core parallel-plate cutoff",
-                    vec![[cutoff_ghz, -40.0], [cutoff_ghz, 0.0]],
-                ));
-            }
-            for stub in self.active_config().stubs() {
-                let f_ghz = stub.quarter_wave_hz * 1e-9;
-                if f_ghz <= 1e-9 * self.active_config().f_max_hz {
-                    series.push(PlotSeries::dashed(
-                        format!("{} stub λ/4", stub.side.label()),
-                        vec![[f_ghz, -40.0], [f_ghz, 0.0]],
-                    ));
-                }
-            }
-            PlotData {
-                title: "S-parameters".to_owned(),
-                x_label: "Frequency (GHz)".to_owned(),
-                y_label: "dB".to_owned(),
-                series,
-            }
-        } else {
-            PlotData {
-                title: "S-parameters".to_owned(),
-                x_label: "Frequency (GHz)".to_owned(),
-                y_label: "dB".to_owned(),
-                series: Vec::new(),
-            }
-        };
-        plots.push(sp_plot);
-
-        plots
+        (self.active_config(), self.live.results())
     }
 
     fn build_metrics(&self) -> Vec<MetricCheck> {
-        let res = self.displayed_results();
-        let cfg = self.active_config();
+        let (cfg, res) = self.displayed_run();
         let mut metrics = Vec::new();
 
         if !res.complete {
@@ -871,33 +757,12 @@ impl Via3dDriver {
         // Every row is always listed: `—` awaits a run, `n/a` means the run could not give it.
         let missing = if results.is_some() { "n/a" } else { "—" };
         let sim = |value: Option<String>| value.unwrap_or_else(|| missing.to_owned());
-        let tdr = results.and_then(|r| r.tdr.as_ref());
-        let sparams = results.and_then(|r| r.sparams.as_ref());
-        let limit_ghz = s11_limit_ghz(cfg);
-        let (z_name, s11_name, s21_name) = if is_diff {
-            ("Zdiff", "Sdd11", "Sdd21")
-        } else {
-            ("Z0", "S11", "S21")
-        };
+        let measured = results.map(|r| r.measurements(cfg));
+        let reading = |r: ViaReading| (r.label(cfg), sim(measured.and_then(|m| r.value(&m))));
         let simulated = vec![
-            (
-                TDR_RANGE_ROW.to_owned(),
-                sim(tdr
-                    .and_then(|t| t.z_min_ohms.zip(t.z_max_ohms))
-                    .map(|(lo, hi)| format!("{lo:.1} / {hi:.1} Ω"))),
-            ),
-            (
-                format!("Worst |{s11_name}| (≤ {limit_ghz:.0} GHz)"),
-                sim(sparams
-                    .and_then(|s| s.worst_s11_db_below(limit_ghz))
-                    .map(|db| format!("{db:.1} dB"))),
-            ),
-            (
-                format!("Worst |{s21_name}| (≤ {limit_ghz:.0} GHz)"),
-                sim(sparams
-                    .and_then(|s| s.worst_s21_db_below(limit_ghz))
-                    .map(|db| format!("{db:.2} dB"))),
-            ),
+            reading(ViaReading::TdrRange),
+            reading(ViaReading::WorstS11),
+            reading(ViaReading::WorstS21),
             (
                 "Ring-Down Tail".to_owned(),
                 sim(results
@@ -946,6 +811,7 @@ impl Via3dDriver {
                 _ => format!("Trace {}", cfg.trace_width_symbol(end)),
             };
             let z = cfg.feed_line_analytics(end).ok().map(|(z, _)| z);
+            let z_name = if is_diff { "Zdiff" } else { "Z0" };
             estimates.push((format!("{name} {z_name} ({source})"), ohms(z)));
             if let Some(Some(Err(e))) = solved {
                 estimates.push((format!("{name} 2D solve"), e));
@@ -1082,42 +948,11 @@ impl Via3dDriver {
             });
         }
 
-        let plots = self.build_plots();
-        let items: Vec<PlotItem<'_>> = plots.iter().map(PlotItem::Cartesian).collect();
-        if self.selected_plot_index >= items.len() {
-            self.selected_plot_index = 0;
-        }
-
-        ui::page_tabs(ui, |ui| {
-            ui::tab_strip(
-                ui,
-                ("via_3d_plots", "tab_strip"),
-                items.iter().map(PlotItem::title),
-                &mut self.selected_plot_index,
-                true,
-            );
-        });
-
-        if self.selected_plot_index == 1 {
-            let tdr = self.displayed_results().tdr.clone();
-            let dark = ui.visuals().dark_mode;
-            let view = tdr.as_ref().map(|tdr| TdrView {
-                id: "via_3d_plots",
-                lines: vec![TdrLine {
-                    name: "FDTD Z".to_owned(),
-                    tdr,
-                    color: theme::series(0, dark),
-                    width: 1.9,
-                }],
-                shaded: tdr,
-                compare: None,
-                target_ohms: None,
-            });
-            tdr_view_ui(ui, &mut self.tdr_view, view);
-        } else {
-            let plot = items[self.selected_plot_index];
-            ui::padded(ui, |ui| ui::plot_view(ui, "via_3d_plots", plot, &mut self.polar_state));
-        }
+        // Taken out, as it is drawn while the results are borrowed
+        let mut state = std::mem::take(&mut self.measurements);
+        let (config, results) = self.displayed_run();
+        measurements_ui(ui, "via_3d:measurements", &mut state, Some(results.measurements(config)), None);
+        self.measurements = state;
     }
 
     fn live_summary_ui(&mut self, ui: &mut egui::Ui) {
@@ -1189,6 +1024,7 @@ impl Via3dPage {
 mod tests {
     use gpu_common::tests::get_test_context;
     use pcb_stackup::LengthUnit;
+    use visualiser_ui::ui::theme;
 
     use super::*;
     use crate::{TraceWidth, preview3d::Editing};
@@ -1547,6 +1383,10 @@ mod tests {
 
         // Pausing holds the optimiser, also when it would go on to its next run.
         h.state_mut().start_optimiser();
+        while h.state().optimiser.is_preparing() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            h.state_mut().poll();
+        }
         assert!(text(&h).starts_with("Run 1: Original — "), "{}", text(&h));
         click(&mut h, "Pause");
         assert!(text(&h).starts_with("Paused, Run 1: Original — "), "{}", text(&h));
@@ -1629,7 +1469,7 @@ mod tests {
             .expect("best is inspected")
             .clone();
         assert!(best.metrics.score_ohms < points[0].metrics.score_ohms);
-        assert_eq!(*driver.displayed_results(), best.results);
+        assert_eq!(driver.displayed_run(), (&best.config, &best.results));
         assert_eq!(driver.draft_config, config, "the draft waits for Apply");
         let source = |driver: &Via3dDriver| driver.simulated_draft().unwrap().1;
         assert_eq!(source(&driver).as_deref(), Some("Optimiser run 1"));

@@ -22,6 +22,7 @@ gpu_common = { path = "../gpu_common" }
 job_pool = { path = "../job_pool" }
 pcb_stackup = { path = "../pcb_stackup" }
 rf_math = { path = "../rf_math" }
+sim_report = { path = "../sim_report" }
 electrostatic_2d = { path = "../electrostatic_2d" }
 transmission_line_2d = { path = "../transmission_line_2d" }
 search_ui = { path = "../search_ui", optional = true }

@@ -299,8 +299,8 @@ two disagree.
 
 The app works after each step, and each is a commit.
 
-1. **One view of the results** in `via_design`, used by both pages of today. Done when their tables and plots are made from
-   it, and nothing looks different.
+1. **One view of the results** in `via_design`, used by both pages of today. Done: `ViaMeasurements` has the rows and
+   plots, and `measurements_ui` the tab.
 2. **The page with Calculator, Measurements and both workbenches**, beside the old pages. Done when both solvers run from
    one design, tests cover the three states above, and a 3D run goes on in every tab.
 3. **Optimiser and Parameter Search** with a choice of the solver. Done when everything that the old pages can do works here.
