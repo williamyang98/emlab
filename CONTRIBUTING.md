@@ -27,11 +27,11 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/electrostatic_2d` | The 2D electrostatic solver, on the CPU, which can run in the background as a job of `job_pool` |
 | `engine/electrostatic_2d_scenarios` | The 2D electrostatic validation and scaling scenarios |
 | `engine/transmission_line_3d` | Design: traces and differential pairs, in 3D |
-| `engine/via_3d` | Design: vias between microstrips, in 3D, with the TDR optimiser |
+| `engine/via_3d` | Design: vias between microstrips, in 3D |
 | `engine/phased_array_3d` | Design: 1D and 2D patch arrays, in 3D |
 | `engine/transmission_line_2d` | Design: the cross-section of a trace or pair |
-| `engine/via_design` | Shared via config, stackup presets, 3D preview, 2D feed solver, TDR optimiser fit, calculator panels, and result types |
-| `engine/via_25d` | Design: fast 2.5D hybrid electrostatic + ABCD via solver and joint TDR optimiser |
+| `engine/via_design` | Shared via config, stackup presets, 3D preview, 2D feed solver, TDR optimiser, calculator panels, and result types |
+| `engine/via_25d` | Design: fast 2.5D hybrid electrostatic + ABCD via solver |
 | `engine/pcb_import` | Reads KiCad boards, and Gerber and drill files, shows the board, and finds the impedance along a trace |
 | `engine/pcb_stackup` | The layers of a board, with presets and, with `ui`, a table editor and diagram |
 | `engine/ec_fdtd_scenarios` | The 3D EC-FDTD validation scenarios |
@@ -264,7 +264,7 @@ every reference matches a page.
 
 How a larger piece of the code works, at the level of its parts and rules, is written up in
 `web_app/docs/design/`. The code it describes carries an `@design(<page>)` comment, such as
-`@design(via_3d_optimiser)` for `web_app/docs/design/via_3d_optimiser.md`. Read the page before
+`@design(via_optimiser)` for `web_app/docs/design/via_optimiser.md`. Read the page before
 changing that code, and change the page in the same commit when the behaviour it describes changes.
 `python -m proofs.run_tests` checks that references and pages match.
 

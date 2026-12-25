@@ -9,7 +9,7 @@ use gpu_common::{
 };
 use via_3d::{
     Backdrill, BoardSide, CoplanarPour, FeedEnd, FeedLine, GroundViaSpec, ReturnViaRing, RingAngles, StitchingFence, TraceWidth, FenceMeshing, FencePitch, ViaConfig, ViaKind, ViaPreset,
-    ViaOptimiseSpec, ViaOptimiseStatus, ViaShape, ViaSpan, ViaTopology, optimise_via_fdtd, simulate_via,
+    ViaOptimiseSpec, ViaOptimiseStatus, ViaShape, ViaSolver, ViaSpan, ViaTopology, optimise_via_fdtd, simulate_via,
 };
 
 /// An even ring of `count` buried L2–L3 return vias, as the 4-layer presets use.
@@ -1370,7 +1370,7 @@ async fn gpu_optimiser_matches_the_single_ended_preset_on_fdtd() {
     let cfg = ViaConfig::coax_4layer(ViaConfig::SWEEP_M[1]);
     let spec = ViaOptimiseSpec {
         confirm_resolution_m: None,
-        ..ViaOptimiseSpec::default_for(&cfg)
+        ..ViaOptimiseSpec::default_for(ViaSolver::Fdtd3d, &cfg)
     };
     let opt = optimise_via_fdtd(&ctx, &cfg, spec).await.unwrap();
 

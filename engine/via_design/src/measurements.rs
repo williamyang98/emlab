@@ -1,6 +1,7 @@
 //! What a solver measured of a via, as text and plots. The same for 2.5D and 3D, so that they are formatted once and
 //! can be compared.
 
+use serde::{Deserialize, Serialize};
 use sim_report::{PlotData, PlotSeries};
 
 use crate::{
@@ -8,7 +9,7 @@ use crate::{
     results::{PortVoltages, SParamResult, TdrResult, ViaImpedanceResult, s11_limit_ghz},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ViaSolver {
     /// `via_25d`: 2D cuts, joined to a circuit.
     Cuts25d,

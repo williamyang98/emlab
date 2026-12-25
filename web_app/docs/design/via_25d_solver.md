@@ -350,7 +350,7 @@ $$
 
 The app uses `Via25dConfig::start`, which gives the same results from [jobs in the background](./web_workers): the core, the side and the antipad at the same time, and the traces that aren't kept. If the width of a trace is still to be found for a target impedance, the cuts wait for it, because return vias keep clear of the traces. A via of an [imported trace](./trace_impedance) has its widths from the board, so nothing waits.
 
-That is fast enough to try many designs. `Via25dOptimiser` changes the return ring, the antipad, the distance of a pair and the pad until the TDR curve is as close to the target as it gets, in 1–2 seconds. The [3D optimiser](./via_3d_optimiser) has the same fit, and starts from the 2.5D result.
+That is fast enough to try many designs. The [via optimiser](./via_optimiser) needs 1–2 seconds in 2.5D to bring the TDR curve as close to the target as it gets. In 3D it starts from such a fit.
 
 ## How far to trust it
 

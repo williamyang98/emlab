@@ -2,7 +2,7 @@
 //! original-against-best summary, and the TDR, S-parameter and score graphs for a [`ViaOptimiser`].
 //! The page simulates each [`OptimiserPanel::next_config`] and hands back its results. The design
 //! only changes when a result is applied.
-//! The optimiser itself: @design(via_3d_optimiser).
+//! The optimiser itself: @design(via_optimiser).
 
 use egui_plot::{
     Axis, Corner, Legend, Line, LineStyle, MarkerShape, Plot, PlotPoints, Points, Span,
@@ -16,9 +16,10 @@ use rf_math::SearchDesign as _;
 
 use via_design::ui::tdr_view::{TdrCompare, TdrLine, TdrView, TdrViewState, tdr_view_ui};
 use via_3d::{
-    FeedEnd, PreparingOptimiser, ViaConfig, ViaOptimiseOutcome, ViaOptimisePhase, ViaOptimisePoint, ViaOptimiseSpec,
-    ViaOptimiseStage, ViaOptimiseStatus, ViaOptimiser, ViaResults, ViaSearchParam, s11_limit_ghz,
+    FeedEnd, ViaConfig, ViaOptimiseOutcome, ViaOptimisePhase, ViaOptimisePoint, ViaOptimiseSpec,
+    ViaOptimiseStage, ViaOptimiseStatus, ViaOptimiser, ViaResults, ViaSearchParam, ViaSolver, s11_limit_ghz,
 };
+use via_25d::StartingOptimiser;
 
 /// One parameter row of the form. `bounds` stays `None` until edited, so untouched limits keep
 /// following the draft geometry.
@@ -82,7 +83,7 @@ pub struct OptimiserPanel {
 }
 
 struct Preparing {
-    engine: PreparingOptimiser,
+    engine: StartingOptimiser,
     /// Results of the original, if it was simulated before.
     original: Option<ViaResults>,
     /// The profiler records while there is one.
@@ -227,7 +228,7 @@ fn tdr_graph_ui(ui: &mut egui::Ui, state: &mut TdrViewState, engine: &ViaOptimis
     let points = engine.points();
     let view = match (&points[0].results.tdr, &points[shown].results.tdr) {
         (Some(reference), Some(shaded)) => Some(TdrView {
-            id: "via_3d_optimiser_plots",
+            id: "via_optimiser_plots",
             lines: run_lines(engine, shown, dark)
                 .into_iter()
                 .filter_map(|line| {
@@ -283,7 +284,7 @@ fn sparam_graph_ui(ui: &mut egui::Ui, full_band: &mut bool, engine: &ViaOptimise
         for (i, (ui, name)) in columns.iter_mut().zip(sparam_names(config)).enumerate() {
             // Where the curves are not: S11 starts low, S21 starts at the top.
             let corner = [Corner::RightBottom, Corner::LeftBottom][i];
-            let mut plot = Plot::new(("via_3d_optimiser_sparams", i, full_band))
+            let mut plot = Plot::new(("via_optimiser_sparams", i, full_band))
                 .grid_color(ui::Palette::of_ui(ui).plot_axis)
                 .legend(Legend::default().position(corner))
                 .x_axis_label("Frequency (GHz)")
@@ -363,7 +364,7 @@ fn score_graph_ui(ui: &mut egui::Ui, engine: &ViaOptimiser, shown: usize) {
             MarkerShape::Diamond,
         ),
     ];
-    Plot::new("via_3d_optimiser_scores")
+    Plot::new("via_optimiser_scores")
         .grid_color(ui::Palette::of_ui(ui).plot_axis)
         .legend(Legend::default())
         .x_axis_label("Run")
@@ -419,7 +420,7 @@ impl OptimiserPanel {
         let spec = self.spec(design, target_ohms);
         // The page draws all the time while it searches, so it needs no call to do so
         let session = profiler::session("Via: first guess of the optimiser");
-        match ViaOptimiser::prepare(design, spec, || ()) {
+        match StartingOptimiser::new(design, spec, || ()) {
             Ok(engine) => {
                 (self.engine, self.start_error, self.inspected) = (None, None, None);
                 self.preparing = Some(Preparing { engine, original, _session: session });
@@ -567,7 +568,7 @@ impl OptimiserPanel {
             let enabled = rows.iter().filter(|r| r.enabled);
             enabled.map(|r| r.param).collect::<Vec<_>>()
         });
-        let mut spec = ViaOptimiseSpec::new(config, target_ohms, &feed, &body);
+        let mut spec = ViaOptimiseSpec::new(ViaSolver::Fdtd3d, config, target_ohms, &feed, &body);
         for var in spec.feed.iter_mut().chain(&mut spec.body) {
             let mut rows = self.feed.iter().chain(&self.body);
             let row = rows.find(|r| r.param == var.param);
@@ -867,7 +868,7 @@ impl OptimiserPanel {
             ui.label("Max tuning runs");
             ui.add(egui::DragValue::new(&mut state.max_runs).range(2..=30));
             ui.add_space(12.0);
-            let fine = ViaOptimiseSpec::new(config, target, &[], &[]).confirm_resolution_m;
+            let fine = ViaOptimiseSpec::new(ViaSolver::Fdtd3d, config, target, &[], &[]).confirm_resolution_m;
             ui.add_enabled_ui(fine.is_some(), |ui| {
                 ui::checkbox(ui, &mut state.confirm, "Finer-mesh check")
                     .on_hover_text(match fine {

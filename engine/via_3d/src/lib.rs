@@ -1,4 +1,4 @@
-//! 3D PCB via design descriptor, FDTD simulation pipeline, parametric search, and joint TDR optimiser.
+//! 3D PCB via design descriptor, FDTD simulation pipeline, and the joint TDR optimiser on it.
 //! Its page in the workbench is in `page_via`.
 //!
 //! The pipeline operates directly on `ec_fdtd_3d`'s stable types:
@@ -18,19 +18,17 @@ pub use via_design::{
     LINE_CELLS_PER_WAVELENGTH, MIN_COPPER_CLEARANCE_M, Measure, Part, PortVoltages,
     PreviewDimension, PreviewLabel, PreviewSolid, ReturnViaRing, RingAngles,
     SQUARE_VIA_EQUIVALENT_RADIUS, SParamResult, Step, StitchingFence, TdrResult, TraceWidth,
-    TransitionMarker, VOLTAGE_PATHS, ViaConfig, ViaImpedanceResult, ViaKind, ViaPreset, ViaPreview,
-    ViaResults, ViaSearchParam, ViaSearchTarget, ViaShape, ViaSpan, ViaStub, ViaTopology, ZMap,
+    TransitionMarker, VOLTAGE_PATHS, ViaConfig, ViaImpedanceResult, ViaKind, ViaOptimiseMetrics,
+    ViaOptimiseOutcome, ViaOptimisePhase, ViaOptimisePoint, ViaOptimiseSpec, ViaOptimiseStage, ViaOptimiseStatus,
+    ViaOptimiseVar, ViaOptimiser, ViaPreset, ViaPreview,
+    ViaResults, ViaSearchParam, ViaSearchTarget, ViaShape, ViaSolver, ViaSpan, ViaStub, ViaTopology, ZMap,
     ZStretch, config, feed2d, preset, preview, s11_limit_ghz, search,
 };
 
-pub use optimiser::{
-    PreparingOptimiser, ViaOptimiseMetrics, ViaOptimiseOutcome, ViaOptimisePhase, ViaOptimisePoint,
-    ViaOptimiseSpec, ViaOptimiseStage, ViaOptimiseStatus, ViaOptimiseVar, ViaOptimiser, optimise_via_fdtd,
-};
+pub use optimiser::optimise_via_fdtd;
 pub use runner::{BakedCoaxProbes, BakedViaPorts, ViaProbeSet, ViaSimulation, simulate_via};
 
-/// Lets Web Workers run this crate's jobs, and those of `via_25d` and `via_design`.
+/// Lets Web Workers run the jobs of `via_25d` and `via_design`. This crate has none of its own.
 pub fn register_jobs() {
     via_25d::register_jobs();
-    job_pool::register::<optimiser::PrepareOptimiser>();
 }

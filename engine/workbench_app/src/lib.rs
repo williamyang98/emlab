@@ -22,7 +22,7 @@ mod tests {
         let expected = [
             "2D solve",
             "plan a trace",
-            "prepare the 3D via optimiser",
+            "prepare the via optimiser",
             "solve a cut",
             "solve a cut of a via",
             "solve a pad, branch or gap",

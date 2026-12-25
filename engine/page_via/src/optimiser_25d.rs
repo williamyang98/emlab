@@ -1,14 +1,12 @@
 //! `Optimiser` tab of 2.5D: the parameters to tune, the runs with their scores, and the TDR of the original against the
-//! best for a [`Via25dOptimiser`]. The page solves each [`OptimiserPanel::next_config`] and hands back its results. The
+//! best for a [`ViaOptimiser`]. The page solves each [`OptimiserPanel::next_config`] and hands back its results. The
 //! design only changes when a result is applied.
 
 use via_design::ui::tdr_view::{TdrCompare, TdrLine, TdrView, TdrViewState, tdr_view_ui};
 use visualiser_ui::ui::{self, Tone, icon_text, icons, theme};
 
-use via_25d::{
-    Via25dConfig, Via25dOptimisePoint, Via25dOptimiseSpec, Via25dOptimiser, Via25dResults, ViaOptimiseStatus,
-    ViaSearchParam,
-};
+use via_25d::{Via25dConfig, Via25dResults};
+use via_design::{ViaOptimisePoint, ViaOptimiseSpec, ViaOptimiseStatus, ViaOptimiser, ViaSearchParam, ViaSolver};
 
 /// What the user asked for in [`OptimiserPanel::ui`].
 #[derive(Clone, Debug, PartialEq)]
@@ -26,7 +24,9 @@ pub enum OptimiserAction {
 pub struct OptimiserPanel {
     params: Vec<(ViaSearchParam, bool)>,
     pub max_runs: usize,
-    engine: Option<Via25dOptimiser>,
+    /// Its settings of 2.5D are those of every run.
+    cells: Via25dConfig,
+    engine: Option<ViaOptimiser<Via25dResults>>,
     start_error: Option<String>,
     /// The saved run that the page should show instead of its latest one.
     pub inspected: Option<usize>,
@@ -38,6 +38,7 @@ impl Default for OptimiserPanel {
         Self {
             params: Vec::new(),
             max_runs: 10,
+            cells: Via25dConfig::default(),
             engine: None,
             start_error: None,
             inspected: None,
@@ -48,7 +49,7 @@ impl Default for OptimiserPanel {
 
 impl OptimiserPanel {
     fn sync_with_config(&mut self, design: &Via25dConfig) {
-        let wanted = Via25dOptimiseSpec::body_params(&design.via);
+        let wanted = ViaOptimiseSpec::body_params(&design.via);
         if !wanted.iter().map(|(p, _)| p).eq(self.params.iter().map(|(p, _)| p)) {
             self.params = wanted;
         }
@@ -58,19 +59,22 @@ impl OptimiserPanel {
     pub fn start(&mut self, design: &Via25dConfig) {
         self.sync_with_config(design);
         let body: Vec<_> = self.params.iter().filter_map(|&(param, on)| on.then_some(param)).collect();
-        let spec = Via25dOptimiseSpec {
+        let (solver, feed) = (ViaSolver::Cuts25d, ViaOptimiseSpec::TRACE_WIDTHS);
+        let spec = ViaOptimiseSpec {
             max_runs: self.max_runs,
-            ..Via25dOptimiseSpec::new(&design.via, design.via.port_ohms, &body)
+            ..ViaOptimiseSpec::new(solver, &design.via, design.via.port_ohms, &feed, &body)
         };
-        match Via25dOptimiser::new(design, spec) {
+        self.cells = design.clone();
+        match via_25d::start_optimiser(&design.via, spec) {
             Ok(engine) => (self.engine, self.start_error, self.inspected) = (Some(engine), None, None),
             Err(err) => self.start_error = Some(err),
         }
     }
 
     /// The config to solve next, while it is running.
-    pub fn next_config(&self) -> Option<&Via25dConfig> {
-        self.engine.as_ref().filter(|e| e.is_running())?.next_candidate()
+    pub fn next_config(&self) -> Option<Via25dConfig> {
+        let (_, via) = self.engine.as_ref()?.next_candidate()?;
+        Some(Via25dConfig { via: via.clone(), ..self.cells.clone() })
     }
 
     /// Takes the results of [`Self::next_config`]. After the last run the best one is inspected.
@@ -78,15 +82,14 @@ impl OptimiserPanel {
         let Some(engine) = self.engine.as_mut().filter(|e| e.is_running()) else {
             return;
         };
-        if let Err(err) = engine.record(results) {
-            engine.fail(err);
-        } else if !engine.is_running() && !matches!(engine.status(), ViaOptimiseStatus::Failed(_)) {
+        engine.record(results);
+        if !engine.is_running() && !matches!(engine.status(), ViaOptimiseStatus::Failed(_)) {
             self.inspected = engine.best_index();
         }
     }
 
     pub fn is_running(&self) -> bool {
-        self.engine.as_ref().is_some_and(Via25dOptimiser::is_running)
+        self.engine.as_ref().is_some_and(ViaOptimiser::is_running)
     }
 
     /// Ends it early and keeps its runs.
@@ -99,19 +102,19 @@ impl OptimiserPanel {
     /// Ends it because a config could not be solved.
     pub fn fail(&mut self, message: &str) {
         if let Some(engine) = self.engine.as_mut().filter(|e| e.is_running()) {
-            engine.fail(message);
+            engine.fail(message.to_owned());
         }
     }
 
-    pub fn points(&self) -> &[Via25dOptimisePoint] {
-        self.engine.as_ref().map_or(&[], Via25dOptimiser::points)
+    pub fn points(&self) -> &[ViaOptimisePoint<Via25dResults>] {
+        self.engine.as_ref().map_or(&[], ViaOptimiser::points)
     }
 
-    pub fn best(&self) -> Option<&Via25dOptimisePoint> {
+    pub fn best(&self) -> Option<&ViaOptimisePoint<Via25dResults>> {
         self.engine.as_ref()?.best()
     }
 
-    pub fn inspected_point(&self) -> Option<&Via25dOptimisePoint> {
+    pub fn inspected_point(&self) -> Option<&ViaOptimisePoint<Via25dResults>> {
         self.points().get(self.inspected?)
     }
 
@@ -165,7 +168,7 @@ impl OptimiserPanel {
                 action = Some(OptimiserAction::Start);
             }
             for (point, text) in [(self.best(), "Apply Best"), (self.points().first(), "Restore Original")] {
-                let Some(config) = point.map(|p| &p.config) else { continue };
+                let Some(config) = point.map(|p| &p.results.config) else { continue };
                 if ui.add_enabled(is_idle && config != design, egui::Button::new(text)).clicked() {
                     action = Some(OptimiserAction::Use(Box::new(config.clone())));
                 }
@@ -211,7 +214,7 @@ impl OptimiserPanel {
 
     /// The run in the graph: the inspected one, or else the best so far.
     fn shown_run(&self) -> usize {
-        let best = self.engine.as_ref().and_then(Via25dOptimiser::best_index);
+        let best = self.engine.as_ref().and_then(ViaOptimiser::best_index);
         self.inspected.filter(|&i| i < self.points().len()).or(best).unwrap_or(0)
     }
 

@@ -149,12 +149,13 @@ fn optimiser_handles_pad_diameter_window_length_changes() {
     // Regression test: optimising 4-layer top-to-inner differential with PadDiameter enabled
     // shifts `ViaConfig::transitions()` by ~1 ps across runs, changing the residual sample count.
     let cfg = Via25dConfig::from_preset(ViaPreset::FourLayerToInnerDifferential);
-    let all_params: Vec<_> = via_25d::Via25dOptimiseSpec::body_params(&cfg.via)
+    let all_params: Vec<_> = via_25d::ViaOptimiseSpec::body_params(&cfg.via)
         .into_iter()
         .map(|(p, _)| p)
         .collect();
     assert!(all_params.contains(&via_25d::ViaSearchParam::PadDiameter));
-    let mut spec = via_25d::Via25dOptimiseSpec::new(&cfg.via, cfg.via.port_ohms, &all_params);
+    let solver = via_25d::ViaSolver::Cuts25d;
+    let mut spec = via_25d::ViaOptimiseSpec::new(solver, &cfg.via, cfg.via.port_ohms, &[], &all_params);
     spec.max_runs = 8;
     let opt = via_25d::optimise_via_25d(&cfg, spec).expect("optimisation should complete");
     let orig = opt.points()[0].metrics.score_ohms;
@@ -166,12 +167,28 @@ fn optimiser_handles_pad_diameter_window_length_changes() {
     assert!(best <= orig + 1e-9);
 }
 
+/// A width that was set by hand can be off the target, which the via body can't make up for.
+#[test]
+fn optimiser_corrects_a_trace_of_the_wrong_width() {
+    use via_25d::{ViaOptimiseSpec, ViaSolver};
+    use via_design::TraceWidth;
+    let mut cfg = Via25dConfig::from_preset(ViaPreset::FourLayer);
+    cfg.via.trace_width = TraceWidth::FixedM(0.5e-3);
+    let spec = ViaOptimiseSpec::default_for(ViaSolver::Cuts25d, &cfg.via);
+    let opt = via_25d::optimise_via_25d(&cfg, spec).unwrap();
+    let [first, best] = [&opt.points()[0].metrics, &opt.best().unwrap().metrics];
+    assert!(first.entry_ohms < 42.0, "{first:?}");
+    assert!((best.entry_ohms - 50.0).abs() < 0.5 && (best.exit_ohms - 50.0).abs() < 0.5, "{best:?}");
+    assert!(best.score_ohms < 0.5 * first.score_ohms, "{best:?}");
+    assert_eq!(opt.design(0), Some(&cfg.via), "the original stays as it was drawn");
+}
+
 #[test]
 fn optimiser_only_reports_the_run_limit_when_another_run_was_wanted() {
-    use via_25d::{Via25dOptimiseSpec, ViaOptimiseStatus};
+    use via_25d::{ViaOptimiseSpec, ViaOptimiseStatus};
     let cfg = Via25dConfig::from_preset(ViaPreset::FourLayer);
     let limited = |max_runs| {
-        let spec = Via25dOptimiseSpec { max_runs, ..Via25dOptimiseSpec::default_for(&cfg.via) };
+        let spec = ViaOptimiseSpec { max_runs, ..ViaOptimiseSpec::default_for(via_25d::ViaSolver::Cuts25d, &cfg.via) };
         let opt = via_25d::optimise_via_25d(&cfg, spec).unwrap();
         (opt.points().len() - 1, opt.status().clone())
     };

@@ -2,7 +2,7 @@
 //! `em_lab.via_3d.ViaConfig`.
 
 use pyo3::{prelude::*, types::PyDict};
-use via_25d::{Via25dConfig, Via25dOptimiseSpec, Via25dResults, ViaPreset, optimise_via_25d, run_sync};
+use via_25d::{Via25dConfig, Via25dResults, ViaOptimiseSpec, ViaPreset, ViaSolver, optimise_via_25d, run_sync};
 
 use crate::{
     arrays::{Complexes, Reals, reals, scaled, sparam_arrays},
@@ -224,7 +224,7 @@ fn optimise(
     max_runs: usize,
 ) -> PyResult<(PyVia25dConfig, PyVia25dResults)> {
     let cfg = config.into_25d();
-    let mut spec = Via25dOptimiseSpec::default_for(&cfg.via);
+    let mut spec = ViaOptimiseSpec::default_for(ViaSolver::Cuts25d, &cfg.via);
     if let Some(t) = target_ohms {
         spec.target_ohms = t;
     }
@@ -232,11 +232,9 @@ fn optimise(
     let opt = py
         .detach(|| optimise_via_25d(&cfg, spec))
         .map_err(value_err)?;
-    let best = opt
-        .best()
-        .cloned()
-        .ok_or_else(|| value_err("optimiser produced no design"))?;
-    Ok((best.config.into(), PyVia25dResults::new(py, best.results)?))
+    let best = opt.best_index().and_then(|i| Some((opt.design(i)?.clone(), opt.points()[i].results.clone())));
+    let (via, results) = best.ok_or_else(|| value_err("optimiser produced no design"))?;
+    Ok((Via25dConfig { via, ..cfg }.into(), PyVia25dResults::new(py, results)?))
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

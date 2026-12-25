@@ -1,14 +1,25 @@
-# 3D Via Optimiser
+# Via Optimiser
 
-How `engine/via_3d/src/optimiser.rs` turns a 3D via into one that matches a target impedance. Code that this page describes carries `@design(via_3d_optimiser)`.
+How `engine/via_design/src/optimiser.rs` turns a via into one that matches a target impedance, with the results of either solver. Code that this page describes carries `@design(via_optimiser)`.
 
-The fit of the via body is `engine/via_design/src/optimise.rs`, which the [2.5D optimiser](./via_25d_solver) uses too: which parameters there are and their ranges, the via window and its residual, the Jacobian, and the bounded step. A change there reaches both. What stays in `via_3d` is the traces, the stages, the score, the 2D core model, and the limits that depend on how noisy a run is (`PROBE_STEP`, `MIN_STEP`, `MIN_GAIN`).
+The same optimiser runs on [2.5D](./via_25d_solver) and on 3D FDTD. `ViaOptimiseSpec::solver` says which, and that decides these things:
+
+| | 2.5D | 3D |
+| --- | --- | --- |
+| **First guess** | None: it is what makes the guess for 3D | From a fit in 2.5D |
+| **Finer-mesh check at the end** | None | If asked for |
+| **Smallest useful change** (`RunRules`) | Smaller, as its results hardly depend on where the cells are | Larger, to stand clear of the noise from remeshing |
+| **Use of a run** (`RunRules::is_slow`) | A run is quick, so steps grow again after one that helped | A run is slow, so the core's 2D model sizes the first probes, and steps stay short after one that didn't help |
+
+All the rest is shared: the parameters and their ranges, the correction of the traces, the fit of the via body (`optimiser/fit.rs`), the score, and when it stops. So the scores of both mean the same.
+
+The first guess for 3D is a fit in 2.5D of the via body alone, so a change of the rules for 2.5D also moves where 3D starts. On cells of 0.1 mm that can decide how good its result is: a start that differed by 2 % once ended at 1.9 Ω instead of 0.6 Ω. Run the slow tests after such a change.
 
 Symbols are numbered by stackup row, as in the app: `W0` is the width of the trace on row 0.
 
 ## What it does
 
-Given a via and a target impedance, it simulates a short series of designs and returns the best one. Each simulation is a full 3D FDTD run, tens of seconds to minutes long, so the design goal is **few runs**: typically 5 to 10, not hundreds.
+Given a via and a target impedance, it solves a short series of designs and returns the best one. In 3D each is a full FDTD run, tens of seconds to minutes long, so the design goal is **few runs**: typically 5 to 10, not hundreds.
 
 It gets by with few runs because it does not treat a run as one number. A run gives the whole TDR curve, the impedance seen along the path from port 1 to port 2. That says **where** the design is wrong and **in which direction**, so one run can correct every part at once.
 
@@ -18,20 +29,20 @@ It tunes dimensions only. It never changes the stackup, the layers the via conne
 
 ```text
              ┌──────────────── ViaOptimiser ────────────────┐
- ViaConfig ─►│ next_candidate() ──► design to simulate      │──► status, points, best,
+ ViaConfig ─►│ next_candidate() ──► design to solve         │──► status, points, best,
  spec ──────►│ record(results)  ◄── results of that design  │    outcomes, caveats
              └──────────────────────────────────────────────┘
                      ▲                         │
-                     └──── 3D FDTD run ◄───────┘
+                     └─── 2.5D or 3D run ◄─────┘
 ```
 
-`ViaOptimiser` never simulates anything. It proposes a design, is given the results, and proposes the next. Three callers drive it:
+`ViaOptimiser` never solves anything itself. It proposes a design, is given the results, and proposes the next. It can read the results of any solver that gives `ViaMeasurements` (the trait `OptimisedResults`). These drive it:
 
 | Caller | Used by |
 | --- | --- |
-| `optimise_via_fdtd` runs to the end | Rust tests |
+| `via_3d::optimise_via_fdtd` and `via_25d::optimise_via_25d` run to the end | Rust tests, and [`em_lab.via_25d.optimise`](../python/designs.md#matching-a-via) |
 | [`em_lab.via_3d.optimise`](../python/designs.md#matching-a-via) (`engine/em_lab_py/src/via_3d.rs`) runs to the end or Ctrl-C, without the finer-mesh check | Python scripts |
-| The Optimiser tab of the [Via page](./via_page) (`engine/page_via/src/optimiser_3d.rs`) runs a step per frame | The workbench. It works out the warm start [in the background](./web_workers) with `ViaOptimiser::prepare`, shows every run live, and hands over results it already has for the original design |
+| The Optimiser tab of the [Via page](./via_page) (`engine/page_via/src/optimiser_3d.rs`) runs a step per frame | The workbench. It works out the warm start [in the background](./web_workers) with `via_25d::StartingOptimiser`, shows every run live, and hands over results it already has for the original design |
 
 This split is also what lets the quick tests replace FDTD with a formula.
 
@@ -84,7 +95,7 @@ So there are two loops that share their runs: a simple correction for each trace
 
 ### Traces
 
-The textbook formula for a trace is usually a few percent off what FDTD reads, and by nearly the same percentage at a slightly different width. So each run gives `measured / formula` for each trace, and the trace is set to the width (or the gap) at which the formula, corrected by that ratio, gives the target. One correction is normally enough.
+The textbook formula for a trace is usually a few percent off what the solver reads, and by nearly the same percentage at a slightly different width. So each run gives `measured / formula` for each trace, and the trace is set to the width (or the gap) at which the formula, corrected by that ratio, gives the target. One correction is normally enough.
 
 The exit trace is read **through** the via. A via that loses energy into the board, such as one with few return vias or no planes, shifts that reading by 10 % or more although nothing is wrong with the trace. So when both traces are the same kind of line, the entry reading, which comes before the via, sets both (`ViaOptimisePoint::line_ohms`). Only an exit trace of another kind is tuned from its own reading. The score still uses what was read at both ends, and `caveats` explains a difference between two equal traces.
 
@@ -115,16 +126,16 @@ Every parameter is used as a relative change, so millimetre-sized and tenth-of-a
 | Stage | Design | Purpose |
 | --- | --- | --- |
 | **Original** | As given | The reference that every result is compared with. It can win if nothing beats it, unless it is outside the ranges |
-| **Warm start** | Traces and body solved with the fast 2.5D solver (`ViaOptimiser::with_25d_warm_start`, see [2.5D Via Solver](./via_25d_solver)), or 2D traces + core fallback | Covers most of the distance for one FDTD run. Left out when it is the same design as the original. If the body it asks for cannot be built, only the traces are taken from it |
+| **Warm start** | Traces and body solved with the fast 2.5D solver (`via_25d::start_optimiser`), or 2D traces + core fallback | Only in 3D. Covers most of the distance for one FDTD run. Left out when it is the same design as the original. If the body it asks for cannot be built, only the traces are taken from it |
 | **Probe** | The best so far, with one body parameter moved | Measures what the parameter does. It steps the way that should help, so a probe is often an improvement too |
 | **Refine** | The best so far, with every body parameter moved | Closes in on the target |
-| **Confirm** | The best, unchanged, on a finer mesh | Shows whether the result depends on the mesh. It never replaces the best design |
+| **Confirm** | The best, unchanged, on a finer mesh | Only in 3D. Shows whether the result depends on the mesh. It never replaces the best design |
 
 Every run after the warm start also carries the latest trace corrections. Each run steps away from the **best** design so far, not from the last one, so a bad run is never built upon.
 
 The warm start scales all core parameters by one common factor. For a pair that means pitch and ring together: opening only one stops raising the impedance once it outgrows the other.
 
-`ViaOptimiser::phases` lists every stage with where it stands: done, being simulated, still to come, or left out and why. `ViaOptimiseSpec::phases` gives the same list before anything has run. The page's Progress table shows it, so the whole plan is visible from the start. The number of refinements is not known in advance, only the most that the run limit leaves room for.
+`ViaOptimiser::phases` lists every stage with where it stands: done, being solved, still to come, or left out and why. `ViaOptimiseSpec::phases` gives the same list before anything has run. The page's Progress table shows it, so the whole plan is visible from the start. The number of refinements is not known in advance, only the most that the run limit leaves room for.
 
 A probe has no room when its parameter is at a limit in both directions. It is then left out, and the parameter stays where it is.
 
@@ -143,15 +154,15 @@ After a refinement:
 | Result | What happens |
 | --- | --- |
 | Better than the best | It is the new best |
-| Not better | The trust region shrinks to half of that step, and the next run starts from the best again |
-| Gained less than `MIN_GAIN` | Counts as a stall |
+| Not better | The trust region shrinks to half of that step (in 2.5D: to half of what it was), and the next run starts from the best again |
+| Gained less than `RunRules::min_gain` | Counts as a stall |
 
 | Status | When |
 | --- | --- |
-| `Converged` | `MAX_STALLS` stalls, or the next step would be smaller than `MIN_STEP`: what is left is mostly noise from remeshing |
+| `Converged` | `MAX_STALLS` stalls, or the next step would be smaller than `RunRules::min_step`: what is left is mostly noise from remeshing |
 | `RunLimit` | `max_runs` is used up, and another run was planned. The original and the confirmation are not counted |
 | `Stopped` | The user cancelled it |
-| `Failed` | A design could not be simulated or its curve could not be read. Earlier runs are kept |
+| `Failed` | A design could not be solved or its curve could not be read. Earlier runs are kept |
 
 `Converged` means that no better step is expected. It does **not** mean that the target was met: `caveats` says when the via still misses it, when a parameter ended on its limit, or when `S11` got worse.
 
@@ -171,7 +182,7 @@ The method is the same for every via. The kind of via decides which parameters t
 | Exit antipad radius (`Ra2`) | The drill passes both entry-side and exit-side planes (`has_exit_antipad`) | On when transitions are asymmetric (e.g. top-to-inner), off on symmetric boards | Exit-side transition and bottom stub |
 | Pad diameter (`Dp`) | Always | Off: real fabs use the minimum annular ring on all layers, and `Dp` opposes `Ra` | The transitions |
 
-`ViaOptimiseSpec::feed_choices` and `via_design::optimise::body_params` hold these rules. Either width can be tuned without the other, which then stays as drawn.
+`ViaOptimiseSpec::feed_choices` and `ViaOptimiseSpec::body_params` hold these rules. Either width can be tuned without the other, which then stays as drawn.
 
 ### Why asymmetric transitions split `Ra` and `Ra2`
 
@@ -203,10 +214,11 @@ The 2D core model describes the barrel between the first and last plane **crosse
 
 | To add | Do this |
 | --- | --- |
-| A via body parameter | Add it to `ViaSearchParam` with its getter, setter and bounds, then to `body_params` with the condition under which it exists. All three are in `via_design`, so the 2.5D optimiser gets it as well. Probing and fitting need nothing more. Say in `probe_direction` if raising it lowers the impedance. If it changes a clearance, see `joint_bounds` |
+| A via body parameter | Add it to `ViaSearchParam` with its getter, setter and bounds, then to `body_params` with the condition under which it exists. Probing and fitting need nothing more. Say in `probe_direction` if raising it lowers the impedance. If it changes a clearance, see `joint_bounds` |
 | A parameter that sets the core's 2D cross-section | The above, and `core_params`, so that the warm start uses it |
 | A way to tune the traces | `feed_choices`, and how the impedance moves with it in `solve_feed` |
 | A new kind of via | Nothing, if `tdr_path` describes it. Check what `body_params` offers, and add it to the slow tests |
+| Another solver | `OptimisedResults` for its results, a `ViaSolver`, and its `RunRules` |
 | Something else to aim for | `TdrFit` for the residual, `measure` for the score. Anything that adds samples to the residual is fitted as it is; a number added only to the score picks the best run but does not steer the steps |
 
 Update this page in the same commit.
@@ -215,8 +227,9 @@ Update this page in the same commit.
 
 | Tests | Cover |
 | --- | --- |
-| Unit tests in `engine/via_design/src/optimise.rs` | The shared fit: the bounded step, the Jacobian, and what a step may change |
-| Unit tests in `engine/via_3d/src/optimiser.rs` | The rules on this page, on a formula instead of FDTD. They need no GPU |
+| Unit tests in `engine/via_design/src/optimiser/fit.rs` | The fit: the bounded step, the Jacobian, and what a step may change |
+| Unit tests in `engine/via_design/src/optimiser.rs` | The rules on this page, on a formula instead of a solver. They need no GPU |
+| `optimiser_…` in `engine/via_25d/tests/via_25d_pipeline.rs` | The whole loop in 2.5D |
 | `gpu_optimiser_…` in `engine/via_3d/tests/via_pipeline.rs` | One quick run of the whole loop on FDTD |
 | `engine/via_3d/tests/via_optimiser.rs` | Every kind of via above on FDTD: slow, so only run when asked for |
 

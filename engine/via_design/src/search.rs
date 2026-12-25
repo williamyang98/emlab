@@ -36,10 +36,10 @@ pub enum ViaSearchParam {
     AntipadRadius,
     /// Separate antipad radius for exit-side / bottom-stub ground planes.
     ExitAntipadRadius,
-    /// Width of the trace at one port. Only offered by the multi-parameter optimisers (`ViaOptimiser` /
-    /// `Via25dOptimiser`): none of the 1D search targets measure the traces.
+    /// Width of the trace at one port. Only offered by the multi-parameter optimisers (`ViaOptimiser`):
+    /// none of the 1D search targets measure the traces.
     TraceWidth(FeedEnd),
-    /// Via pad diameter. Only offered by the multi-parameter optimisers (`ViaOptimiser` / `Via25dOptimiser`).
+    /// Via pad diameter. Only offered by the multi-parameter optimisers (`ViaOptimiser`).
     PadDiameter,
     LayerThickness(usize),
     LayerEpsilonR(usize),

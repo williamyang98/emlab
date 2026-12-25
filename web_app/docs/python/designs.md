@@ -337,7 +337,7 @@ print(type(quick).__name__, type(quick.via).__name__)
 # Via25dConfig ViaConfig
 ```
 
-[How the optimiser works](../design/via_3d_optimiser.md) explains what it does in each run.
+[How the optimiser works](../design/via_optimiser.md) explains what it does in each run.
 
 ## Customising a design
 

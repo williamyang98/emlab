@@ -8,7 +8,7 @@ use via_3d::{
     Backdrill, BoardSide, CoplanarPour, FeedEnd, FenceMeshing, FencePitch, GroundViaSpec,
     ReturnViaRing, RingAngles, StitchingFence, TraceWidth, ViaConfig, ViaOptimiseSpec,
     ViaOptimiseStatus, ViaOptimiser, ViaPreset, ViaProbeSet, ViaResults, ViaSearchParam, ViaShape,
-    ViaSimulation, ViaSpan, ViaTopology,
+    ViaSimulation, ViaSolver, ViaSpan, ViaTopology,
 };
 
 use crate::{
@@ -1278,15 +1278,15 @@ fn optimise(
     max_runs: usize,
 ) -> PyResult<(PyViaConfig, PyViaResults)> {
     let base = config.sized(py)?;
-    let mut spec = ViaOptimiseSpec::default_for(base);
+    let mut spec = ViaOptimiseSpec::default_for(ViaSolver::Fdtd3d, base);
     if let Some(ohms) = target_ohms {
         spec.target_ohms = ohms;
     }
     spec.max_runs = max_runs;
     // Its results would be thrown away: only the best design's are returned.
     spec.confirm_resolution_m = None;
-    let mut optimiser = py
-        .detach(|| ViaOptimiser::with_25d_warm_start(base, spec))
+    let mut optimiser: ViaOptimiser = py
+        .detach(|| via_25d::start_optimiser(base, spec))
         .map_err(value_err)?;
     while let Some((_, candidate)) = optimiser.next_candidate() {
         let results = run_candidate(py, context, candidate.clone())?;

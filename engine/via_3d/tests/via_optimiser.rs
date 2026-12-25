@@ -1,5 +1,5 @@
 //! Slow end-to-end tests of the via optimiser on 3D FDTD, one per kind of via in
-//! @design(via_3d_optimiser). `gpu_optimiser_matches_the_single_ended_preset_on_fdtd` in
+//! @design(via_optimiser). `gpu_optimiser_matches_the_single_ended_preset_on_fdtd` in
 //! `via_pipeline.rs` is the quick one beside them, and the unit tests in `optimiser.rs` cover the
 //! rules without a GPU.
 //!
@@ -14,7 +14,7 @@ use gpu_common::tests::get_test_context;
 use rf_math::SearchDesign as _;
 use via_3d::{
     FeedEnd, TraceWidth, ViaConfig, ViaOptimiseSpec, ViaOptimiseStage, ViaOptimiseStatus, ViaOptimiser,
-    ViaPreset, ViaSearchParam as Param, optimise_via_fdtd,
+    ViaPreset, ViaSearchParam as Param, ViaSolver, optimise_via_fdtd,
 };
 
 /// A preset on 0.1 mm cells, the coarsest that resolve these traces and drills.
@@ -24,7 +24,7 @@ fn preset(preset: ViaPreset) -> ViaConfig {
 
 /// The recommended parameters, without the fine-mesh confirmation.
 fn default_spec(config: &ViaConfig) -> ViaOptimiseSpec {
-    ViaOptimiseSpec { confirm_resolution_m: None, ..ViaOptimiseSpec::default_for(config) }
+    ViaOptimiseSpec { confirm_resolution_m: None, ..ViaOptimiseSpec::default_for(ViaSolver::Fdtd3d, config) }
 }
 
 /// What a kind of via should reach. The limits leave room over what was measured when the tests
@@ -197,7 +197,7 @@ fn gpu_optimiser_tunes_a_pair_by_its_gap_alone() {
     let config = preset(ViaPreset::FourLayerDifferential);
     let spec = ViaOptimiseSpec {
         confirm_resolution_m: None,
-        ..ViaOptimiseSpec::new(&config, 100.0, &[Param::TraceGap], &[])
+        ..ViaOptimiseSpec::new(ViaSolver::Fdtd3d, &config, 100.0, &[Param::TraceGap], &[])
     };
     let opt = optimise(&config, spec, &Expect { score_ratio: 1.0, via_peak: 0.3, trace: 0.025 });
     assert!(opt.best().unwrap().config.trace_gap_m() > config.trace_gap_m());
@@ -218,7 +218,7 @@ fn gpu_optimiser_recovers_from_a_poor_start_with_the_pad_tuned_too() {
     let body = [Param::RingRadius, Param::AntipadRadius, Param::PadDiameter];
     let spec = ViaOptimiseSpec {
         confirm_resolution_m: None,
-        ..ViaOptimiseSpec::new(&config, 50.0, &ViaOptimiseSpec::TRACE_WIDTHS, &body)
+        ..ViaOptimiseSpec::new(ViaSolver::Fdtd3d, &config, 50.0, &ViaOptimiseSpec::TRACE_WIDTHS, &body)
     };
     let opt = optimise(&config, spec, &Expect { score_ratio: 0.3, via_peak: 0.1, trace: 0.02 });
     assert!(warm_started(&opt));

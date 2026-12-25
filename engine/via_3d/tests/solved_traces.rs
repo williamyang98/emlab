@@ -10,7 +10,7 @@ use std::{
 };
 
 use gpu_common::tests::get_test_context;
-use via_3d::{FeedEnd, ViaConfig, ViaOptimiseSpec, ViaOptimiser, ViaPreset, ViaSimulation, simulate_via};
+use via_3d::{FeedEnd, ViaConfig, ViaOptimiseSpec, ViaOptimiser, ViaPreset, ViaSimulation, ViaSolver, simulate_via};
 use via_design::{TraceWidth, forget_solutions};
 
 /// Held by a test that compares with an undisturbed run.
@@ -92,7 +92,8 @@ fn the_optimiser_starts_from_the_solved_traces_when_the_store_is_emptied() {
     let _alone = STORE.lock().unwrap_or_else(PoisonError::into_inner);
     for (what, config) in small_vias(&[ViaPreset::FourLayer]) {
         let first = || {
-            let optimiser = ViaOptimiser::with_25d_warm_start(&config, ViaOptimiseSpec::default_for(&config)).unwrap();
+            let spec = ViaOptimiseSpec::default_for(ViaSolver::Fdtd3d, &config);
+            let optimiser: ViaOptimiser = via_25d::start_optimiser(&config, spec).unwrap();
             optimiser.next_candidate().unwrap().1.clone()
         };
         let expected = first();

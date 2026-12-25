@@ -83,7 +83,7 @@ impl Searches25d {
     }
 
     fn run_next(&mut self, on_progress: impl Fn() + Clone + Send + 'static) {
-        let next = self.search.next_config().or_else(|| self.optimiser.next_config().cloned());
+        let next = self.search.next_config().or_else(|| self.optimiser.next_config());
         if let Some(config) = next {
             match config.start(on_progress) {
                 Ok(solve) => self.solve = Some(solve),
@@ -300,7 +300,7 @@ mod tests {
         let points = searches.optimiser.points();
         let best = searches.optimiser.best().unwrap();
         assert!(best.metrics.score_ohms < points[0].metrics.score_ohms, "{}", best.metrics.score_ohms);
-        assert_eq!(searches.inspected().unwrap().1.config, best.config);
+        assert_eq!(searches.inspected().unwrap().1.config, best.results.config);
 
         searches.start_optimiser(&design, || ());
         searches.cancel();

@@ -1,11 +1,11 @@
-//! Shared PCB via geometry, presets, 2D feed solver, 3D preview widget, and reusable calculator UI.
+//! Shared PCB via geometry, presets, 2D feed solver, optimiser, 3D preview widget, and reusable calculator UI.
 
 mod changes;
 pub mod config;
 pub mod feed2d;
 mod kept;
 pub mod measurements;
-pub mod optimise;
+pub mod optimiser;
 pub mod preset;
 pub mod preview;
 pub mod results;
@@ -27,7 +27,10 @@ pub use config::{
 };
 pub use feed2d::{FEED_WIDTH_TOLERANCE_OHMS, FeedSizing, FeedSolution, KnownFeeds, feed_key, forget_solutions};
 pub use measurements::{ComparedRun, ViaMeasurements, ViaPlot, ViaReading, ViaSolver};
-pub use optimise::{ViaOptimiseStatus, ViaOptimiseVar};
+pub use optimiser::{
+    FirstRuns, OptimisedResults, ViaOptimiseMetrics, ViaOptimiseOutcome, ViaOptimisePhase, ViaOptimisePoint,
+    ViaOptimiseSpec, ViaOptimiseStage, ViaOptimiseStatus, ViaOptimiseVar, ViaOptimiser,
+};
 pub use preset::ViaPreset;
 pub use preview::{
     Annotation, Axis, Dimension, Features, Measure, Part, PreviewDimension, PreviewLabel,

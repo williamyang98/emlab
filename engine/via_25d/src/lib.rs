@@ -22,10 +22,7 @@ pub mod slices;
 
 pub use cascade::{Abcd, CascadeElement, FeedSegment, PulseResponse, StubCascade, ViaNetworkModel};
 pub use config::Via25dConfig;
-pub use optimiser::{
-    Via25dOptimiseMetrics, Via25dOptimisePoint, Via25dOptimiseSpec, Via25dOptimiseStage,
-    Via25dOptimiser, optimise_via_25d, warm_start_via_3d,
-};
+pub use optimiser::{StartingOptimiser, optimise_via_25d, start_optimiser};
 pub use parallel_plate::ParallelPlateCavity;
 pub use results::{SolvedSlice2d, SolvedVia25d, Via25dResults};
 pub use runner::{RunningVia25d, run_sync, solve_sync};
@@ -34,9 +31,10 @@ pub use runner::{RunningVia25d, run_sync, solve_sync};
 pub fn register_jobs() {
     via_design::register_jobs();
     job_pool::register::<runner::SolveCut>();
+    job_pool::register::<optimiser::StartOptimiser>();
 }
 
 pub use via_design::{
-    PortVoltages, SParamResult, TdrResult, ViaConfig, ViaImpedanceResult, ViaOptimiseStatus,
-    ViaOptimiseVar, ViaPreset, ViaSearchParam, ViaSearchTarget, s11_limit_ghz,
+    PortVoltages, SParamResult, TdrResult, ViaConfig, ViaImpedanceResult, ViaOptimiseSpec,
+    ViaOptimiseStatus, ViaOptimiser, ViaPreset, ViaSearchParam, ViaSearchTarget, ViaSolver, s11_limit_ghz,
 };

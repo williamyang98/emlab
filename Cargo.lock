@@ -5207,14 +5207,11 @@ dependencies = [
  "cgmath",
  "ec_fdtd_3d",
  "gpu_common",
- "job_pool",
  "pcb_stackup",
  "pollster 1.0.3",
  "rf_math",
- "serde",
  "via_25d",
  "via_design",
- "wgpu",
 ]
 
 [[package]]

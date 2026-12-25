@@ -1,9 +1,7 @@
-//! What the joint TDR optimisers of `via_25d` and `via_3d` have in common: which via body
-//! parameters can be tuned and how far, how a TDR curve becomes a residual across the via, and the
-//! bounded Gauss–Newton step with its Broyden updates.
+//! The fit of the via body in [`super::ViaOptimiser`]: which parameters can be tuned and how far, how a TDR curve
+//! becomes a residual across the via, and the bounded Gauss–Newton step with its Broyden updates.
 //!
-//! Each optimiser keeps what depends on its solver: the traces, the stages, the score, and when a
-//! step is too small to matter. How it all works: @design(via_3d_optimiser).
+//! How it all works: @design(via_optimiser).
 
 use rf_math::SearchDesign as _;
 
