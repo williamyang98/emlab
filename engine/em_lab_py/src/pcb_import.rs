@@ -309,6 +309,8 @@ pub struct PySliceResult {
     pub trace_width_m: f64,
     pub half_width_m: f64,
     pub pair_gap_m: Option<f64>,
+    /// The net that stands in for ground, for want of ground above or below.
+    pub borrowed_ground: Option<String>,
     /// Length of trace that this cut stands for, or 0 for a cut on its own.
     pub length_m: f64,
 }
@@ -329,6 +331,7 @@ impl From<SliceResult> for PySliceResult {
             trace_width_m: s.trace_width_m,
             half_width_m: s.half_width_m,
             pair_gap_m: s.pair_gap_m,
+            borrowed_ground: s.borrowed_ground,
             length_m: s.length_m,
         }
     }

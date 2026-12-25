@@ -81,6 +81,8 @@ pub struct CrossSectionPlan {
     /// Stackup row of the closest ground straight above the trace. `None` without any.
     pub ground_above: Option<usize>,
     pub ground_below: Option<usize>,
+    /// See [`SliceResult::borrowed_ground`](crate::SliceResult::borrowed_ground).
+    pub borrowed_ground: Option<String>,
     /// Cuts with the same one have the same impedance.
     pub(crate) signature: SliceSignature,
 }
@@ -616,6 +618,7 @@ impl<'a> Tracer<'a> {
                 copper: layout.copper,
                 ground_above: layout.ground_above,
                 ground_below: layout.ground_below,
+                borrowed_ground: layout.borrowed_ground,
                 signature: layout.signature.clone(),
             })));
             last_cut = Some(LastCut { run: run_index, along, signature: layout.signature });

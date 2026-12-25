@@ -123,6 +123,10 @@ class SliceResult:
     @property
     def pair_gap_m(self) -> float | None: ...
     @property
+    def borrowed_ground(self) -> str | None:
+        """The net that stands in for ground where a single trace has none above or below, and another signal is closer
+        than any ground. The impedance reads too low there."""
+    @property
     def length_m(self) -> float: ...
 
 class PathCoverage:

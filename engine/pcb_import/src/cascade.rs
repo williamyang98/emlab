@@ -11,7 +11,7 @@ use via_25d::{Abcd, PulseResponse, ViaNetworkModel};
 use crate::{
     error::PcbImportError,
     plane_gaps::{Detour, PlaneGapResult},
-    profile::{TraceProfileResults, ViaJumpResult},
+    profile::{BorrowedGround, TraceProfileResults, ViaJumpResult},
     slicer::{CachedSliceImpedance, SliceResult},
     solved::{SolvedLumped, SolvedPart, SolvedSegment, SolvedVia},
     stubs::{Stub, StubResult},
@@ -134,6 +134,7 @@ impl<'a> Joined<'a> {
             trace_width_m: cut.trace_width_m,
             pair_gap_m: cut.pair_gap_m,
             half_width_m: cut.half_width_m,
+            borrowed_ground: cut.borrowed_ground.clone(),
             length_m: cut.length_m() + std::mem::take(&mut self.missed_length_m),
         });
     }
@@ -341,8 +342,32 @@ impl<'a> Joined<'a> {
         }
         let (elements, stubs) = self.elements();
         let plane_gaps = self.gaps.into_iter().map(|gap| gap.result).collect();
-        Ok(synthesize(&elements, TraceProfileResults { stubs, plane_gaps, ..self.results }))
+        let mut results = TraceProfileResults { stubs, plane_gaps, ..self.results };
+        // First, as it is about numbers that are off
+        results.caveats.splice(..0, borrowed_caveat(&results));
+        Ok(synthesize(&elements, results))
     }
+}
+
+fn borrowed_caveat(results: &TraceProfileResults) -> Option<String> {
+    let borrowed = results.borrowed_grounds();
+    let mut nets: Vec<&str> = borrowed.iter().flat_map(|stretch| &stretch.nets).map(String::as_str).collect();
+    nets.sort_unstable();
+    nets.dedup();
+    let place = |stretch: &BorrowedGround| {
+        let [from, to] = stretch.range_m.map(|m| m * 1e3);
+        format!("from {from:.1} to {to:.1} mm")
+    };
+    let places: Vec<String> = borrowed.iter().map(place).collect();
+    (!borrowed.is_empty()).then(|| {
+        format!(
+            "'{}' has no ground above or below it {}. The impedance there is that to {} beside it, which reads too low: \
+             by 15 to 25 % in 3D simulations. For one trace of a pair, profile the pair instead.",
+            results.net_names.join("' and '"),
+            places.join(" and "),
+            nets.join(" and ")
+        )
+    })
 }
 
 /// One element in the full-board trace + via ABCD cascade.

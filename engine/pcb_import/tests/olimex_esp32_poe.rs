@@ -4,7 +4,7 @@
 use std::{collections::BTreeMap, fs, path::PathBuf, sync::Arc};
 
 use pcb_import::{
-    BadFiles, CopperPart, CopperShape, CrossSectionConfig, PcbBoard, TracePath, TracePlan, TraceSegment, TracePathItem, TraceProfileResults, analyze_trace_differential,
+    BadFiles, CopperPart, CopperShape, CrossSectionConfig, PcbBoard, TraceAnalysis, TracePath, TracePlan, TraceSegment, TracePathItem, TraceProfileResults, analyze_trace_differential,
     analyze_trace_single_ended, extract_path_between, extract_trace_path, load_gerber_dir, net_pins,
     triangulate::{polygon_signed_area, triangulate_polygon},
 };
@@ -291,4 +291,20 @@ fn every_pour_is_filled_up_to_its_holes() {
         }
     }
     assert!(most_corners > 5000);
+}
+
+/// The planes are cleared around the pins of the Ethernet jack, so the first 7 mm run beside `/TD-` alone.
+#[test]
+fn a_trace_that_starts_without_a_plane_says_so() {
+    let board = Arc::new(board());
+    let config = CrossSectionConfig { sample_step_m: 1.0e-3, ..Default::default() };
+    let single = TraceAnalysis::single_ended(board.clone(), "/TD+", &config).unwrap().run().unwrap();
+    let [stretch] = &single.borrowed_grounds()[..] else { panic!("{:?}", single.borrowed_grounds()) };
+    assert!(stretch.range_m[0] == 0.0 && (6.5e-3..7.5e-3).contains(&stretch.range_m[1]), "{stretch:?}");
+    assert_eq!(stretch.nets, ["/TD-"]);
+    let says_so = |results: &TraceProfileResults| results.caveats.iter().any(|c| c.contains("no ground above or below"));
+    assert!(says_so(&single), "{:?}", single.caveats);
+
+    let pair = TraceAnalysis::differential(board, "/TD+", "/TD-", &config).unwrap().run().unwrap();
+    assert!(pair.borrowed_grounds().is_empty() && !says_so(&pair), "{:?}", pair.caveats);
 }

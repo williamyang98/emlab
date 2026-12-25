@@ -60,6 +60,23 @@ pub struct ViaJumpResult {
     pub parts: Vec<ViaPart>,
 }
 
+/// A stretch of a single trace without ground above or below, where the closest copper is another signal.
+///
+/// A cut holds all other traces at 0 V. With a plane close by, that hardly matters: 0.2 mm above the plane, with
+/// another trace 0.15 mm away, it reads 3 % low. Without one, the return current is mostly in that trace, and the
+/// impedance depends on what is at its ends. In 3D, it is half-way to that beside a floating trace if they are
+/// matched, and more if they are open.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BorrowedGround {
+    /// From where to where along the path (metres).
+    pub range_m: [f64; 2],
+    /// The nets that stand in for ground.
+    pub nets: Vec<String>,
+}
+
+/// Shorter stretches than this without ground hardly show in a pulse (metres).
+const MIN_BORROWED_M: f64 = 1.0e-3;
+
 /// Complete output of profiling a single-ended or differential trace (with any via jumps) on a
 /// [`PcbBoard`].
 #[derive(Clone, Debug)]
@@ -163,6 +180,27 @@ impl TraceProfileResults {
     pub fn gap_at(&self, sample: usize) -> Option<usize> {
         let at_m = self.samples.get(sample)?.distance_m;
         self.plane_gaps.iter().position(|gap| (gap.range_m[0]..gap.range_m[1]).contains(&at_m))
+    }
+
+    /// Where the impedance is that to the traces beside, for want of ground. Not over [`Self::plane_gaps`].
+    pub fn borrowed_grounds(&self) -> Vec<BorrowedGround> {
+        let mut out: Vec<(BorrowedGround, usize)> = Vec::new();
+        for (i, (s, range_m)) in self.samples.iter().zip(self.sample_ranges_m()).enumerate() {
+            let Some(net) = s.borrowed_ground.as_ref().filter(|_| self.gap_at(i).is_none()) else { continue };
+            match out.last_mut().filter(|(last, _)| range_m[0] - last.range_m[1] < 1.0e-9) {
+                Some((last, cuts)) => {
+                    *cuts += 1;
+                    last.range_m[1] = range_m[1];
+                    if !last.nets.contains(net) {
+                        last.nets.push(net.clone());
+                    }
+                }
+                None => out.push((BorrowedGround { range_m, nets: vec![net.clone()] }, 1)),
+            }
+        }
+        // A single cut can stand for more than there is
+        out.retain(|(stretch, cuts)| *cuts > 1 && stretch.range_m[1] - stretch.range_m[0] >= MIN_BORROWED_M);
+        out.into_iter().map(|(stretch, _)| stretch).collect()
     }
 
     /// The impedance of the trace where one of the samples is (ohms). Over a gap in the plane it is higher than

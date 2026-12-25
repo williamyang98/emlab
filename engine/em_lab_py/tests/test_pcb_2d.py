@@ -467,6 +467,14 @@ def test_stubs_of_a_trace_can_be_left_out() -> None:
     assert profiles[1].stubs == []
 
 
+def test_a_trace_without_a_plane_names_what_stands_in_for_ground() -> None:
+    board = pcb_import.PcbBoard.from_gerber_dir(Path(__file__).parents[2] / "pcb_import/tests/fixtures/olimex_esp32_poe_m2/gerbers")
+    config = pcb_import.CrossSectionConfig(range_m=(4 * MM, 10 * MM), sample_step_m=1 * MM)
+    profile = pcb_import.TraceSetup.single_ended(board, "/TD+", config).profile()
+    assert [profile.samples[0].borrowed_ground, profile.samples[-1].borrowed_ground] == ["/TD-", None]
+    assert "no ground above or below" in profile.caveats[0]
+
+
 def test_trace_setup_is_simulated_as_it_is_profiled() -> None:
     board = pcb_import.PcbBoard.demo_4layer_single_ended()
     config = pcb_import.CrossSectionConfig(range_m=(7 * MM, 16 * MM), target_z0_ohms=60.0)

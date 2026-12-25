@@ -231,8 +231,9 @@ impl Timeline<'_> {
             }
         }
         let x_of = |m: f64| track.left() + (m / results.total_length_m.max(1e-9)) as f32 * track.width();
-        for gap in &results.plane_gaps {
-            let [left, right] = gap.range_m.map(x_of);
+        let gaps = results.plane_gaps.iter().map(|gap| gap.range_m);
+        for range_m in gaps.chain(results.borrowed_grounds().into_iter().map(|stretch| stretch.range_m)) {
+            let [left, right] = range_m.map(x_of);
             let rect = Rect::from_x_y_ranges(left..=right, track.y_range()).expand2(vec2(0.0, 3.0));
             painter.rect_stroke(rect, 0, Stroke::new(1.5, colors.plane_gap), StrokeKind::Inside);
         }
@@ -260,7 +261,12 @@ impl Timeline<'_> {
             && !is_held
         {
             let (value, at) = Self { selected: hovered, ..*self }.readout();
-            response.clone().on_hover_text_at_pointer(format!("{at} · {value}"));
+            let borrowed = match hovered {
+                Picked::Slice(i) if results.gap_at(i).is_none() => results.samples[i].borrowed_ground.as_ref(),
+                _ => None,
+            };
+            let note = borrowed.map_or_else(String::new, |net| format!(" · no ground above or below, {net} taken as ground"));
+            response.clone().on_hover_text_at_pointer(format!("{at} · {value}{note}"));
         }
         // On press, not on release, so that it follows the pointer
         let pressed = response.interact_pointer_pos().filter(|_| is_held).and_then(under);

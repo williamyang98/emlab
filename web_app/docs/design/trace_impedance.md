@@ -108,7 +108,7 @@ A pair needs less, as the fields of its two traces cancel a little way off. On a
 **Here:** every cut away from the gap has 51.0 Ω. Most of them look exactly the same, so only a few of the 40 have to be solved.
 
 **Good to know**
-- Only the trace at the middle of the cut is driven. Other traces are at 0 V, also another leg of the same net.
+- Only the trace at the middle of the cut is driven. Other traces are at 0 V, also another leg of the same net. That is right to about 5 % over a close plane. Where a single trace has no ground above or below, it reads 15 to 25 % too low: the return current is in the trace beside it, whose voltage isn't 0. Such stretches have a caveat, and are in `TraceProfileResults::borrowed_grounds`. A pair doesn't have this problem.
 - A pair is cut where its two traces are level with each other, also in a bend.
 - Copper that moves by less than 0.05 mm, more than 0.5 mm away from the trace, counts as the same cut.
 - Where two neighbouring cuts differ, the place where it changes is found to 1/16 of the step, by comparing them without solving.

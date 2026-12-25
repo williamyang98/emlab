@@ -85,6 +85,9 @@ fn cut_details_ui(ui: &mut egui::Ui, s: &SliceResult, layer: &str, gap: Option<(
     } else {
         detail_row(ui, "Impedance", format!("{:.1} Ω", s.primary_z_ohms()));
     }
+    if let Some(net) = s.borrowed_ground.as_ref().filter(|_| gap.is_none()) {
+        detail_row(ui, "Taken as ground", net.clone());
+    }
     detail_row(ui, "Trace width", format!("{:.3} mm", s.trace_width_m * 1e3));
     if let Some(gap_m) = s.pair_gap_m {
         detail_row(ui, "Gap between traces", format!("{:.3} mm", gap_m * 1e3));

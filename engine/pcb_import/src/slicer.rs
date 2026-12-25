@@ -21,7 +21,7 @@ use rf_math::C0_SI;
 use crate::{
     board::PcbBoard,
     error::PcbImportError,
-    geometry::{CutInterval, FeatureRole, intersect_layer_cut, intersect_trace_cut},
+    geometry::{CutInterval, FeatureRole, hypot2, intersect_layer_cut, intersect_trace_cut},
     reference::ReferenceNets,
 };
 
@@ -115,6 +115,10 @@ pub struct SliceResult {
     pub pair_gap_m: Option<f64>,
     /// How far the cut reaches to each side (metres).
     pub half_width_m: f64,
+    /// The net that stands in for ground here, though it is none: see [`BorrowedGround`].
+    ///
+    /// [`BorrowedGround`]: crate::BorrowedGround
+    pub borrowed_ground: Option<String>,
     /// Length of trace that this cut stands for (metres), or 0 for a cut on its own. It reaches to
     /// where the cross-section changes, so the cut isn't always in the middle.
     pub length_m: f64,
@@ -192,6 +196,28 @@ fn closest_ground(copper: &[CutCopper], signal_layer: usize) -> [Option<usize>; 
     };
     let last = copper.iter().map(|c| c.layer).max().unwrap_or(signal_layer);
     [(0..signal_layer).rev().find(|&row| is_ground(row)), (signal_layer + 1..=last).find(|&row| is_ground(row))]
+}
+
+/// The net of the copper closest to a single trace, if that is another signal, and no ground is straight above or
+/// below. `spans` are the heights of the stackup rows.
+fn borrowed_ground(copper: &[CutCopper], signal_layer: usize, spans: &[(f64, f64)]) -> Option<String> {
+    let is_pair = copper.iter().any(|c| c.part == CopperPart::Partner);
+    if is_pair || closest_ground(copper, signal_layer) != [None; 2] {
+        return None;
+    }
+    let line = copper.iter().find(|c| c.part == CopperPart::Signal)?;
+    let away_m = |c: &CutCopper| {
+        let beside = (c.across_m[0] - line.across_m[1]).max(line.across_m[0] - c.across_m[1]).max(0.0);
+        let [a, b] = [spans[c.layer], spans[line.layer]];
+        hypot2(beside, (a.0 - b.1).max(b.0 - a.1).max(0.0))
+    };
+    let held = copper.iter().filter(|c| match c.part {
+        CopperPart::Ground => true,
+        CopperPart::Other => c.net != line.net,
+        _ => false,
+    });
+    let closest = held.min_by(|a, b| away_m(a).total_cmp(&away_m(b)))?;
+    closest.net.clone().filter(|_| closest.part == CopperPart::Other)
 }
 
 /// Whether one of `copper` is the line that is solved, and not another leg of the net or of its partner.
@@ -509,6 +535,7 @@ fn build_scene(
     });
     let signature = SliceSignature { layer: signal_layer, half_width_um: (hw * 1e6).round() as i64, intervals: keys.collect() };
     let [ground_above, ground_below] = closest_ground(&copper, signal_layer);
+    let borrowed_ground = borrowed_ground(&copper, signal_layer, &z_spans);
     let layout = SliceLayout {
         gnd_net,
         _net_p: net_p_id,
@@ -520,6 +547,7 @@ fn build_scene(
         copper,
         ground_above,
         ground_below,
+        borrowed_ground,
         half_width_m: hw,
         signature,
     };
@@ -556,6 +584,8 @@ pub struct SliceLayout {
     /// Stackup row of the closest ground straight above the traces.
     pub(crate) ground_above: Option<usize>,
     pub(crate) ground_below: Option<usize>,
+    /// See [`SliceResult::borrowed_ground`].
+    pub(crate) borrowed_ground: Option<String>,
     pub(crate) signature: SliceSignature,
 }
 
@@ -633,7 +663,7 @@ pub fn solve_cross_section(
         let solve = prepare_impedance(&scene, &mesher, &layout)?;
         let res = solve.run().map_err(PcbImportError::Electrostatic)?;
         if let Some(c) = cache {
-            c.insert(layout.signature, res);
+            c.insert(layout.signature.clone(), res);
         }
         res
     };
@@ -654,6 +684,7 @@ pub fn solve_cross_section(
         trace_width_m: layout.trace_width_m,
         pair_gap_m: layout.pair_gap_m,
         half_width_m: layout.half_width_m,
+        borrowed_ground: layout.borrowed_ground,
         length_m: 0.0,
     })
 }
@@ -751,6 +782,31 @@ mod tests {
             z_void > z_gnd + 30.0,
             "expected big impedance spike over GND cutout, got {z_void:.2} vs {z_gnd:.2}"
         );
+    }
+
+    /// A trace along x with a signal 0.15 mm beside it. Planes and coplanar ground come and go.
+    #[test]
+    fn another_signal_stands_in_for_ground_only_where_none_is_near() {
+        let at_the_middle = |copper: &[(usize, CopperFeature)], nets: SignalNets<'_>| {
+            let mut board = PcbBoard::demo_4layer_single_ended();
+            board.drills.clear();
+            let trace = |y: f64, net: &str| (0, CopperFeature::trace_segment([-9e-3, y], [9e-3, y], 0.15e-3, net));
+            let all = [trace(0.0, "SIG"), trace(0.3e-3, "BESIDE")];
+            for layer in &mut board.layers {
+                let on_layer = all.iter().chain(copper).filter(|(row, _)| *row == layer.stackup_row);
+                layer.features = on_layer.map(|(_, feature)| feature.clone()).collect();
+            }
+            let layout = cut_layout(&board, [0.0; 2], [0.0, 1.0], 0, nets, &CrossSectionConfig::default());
+            layout.unwrap().borrowed_ground
+        };
+        let single = SignalNets::Single("SIG");
+        let plane = |from_y: f64| (2, CopperFeature::rect_pour([-9e-3, from_y], [9e-3, 9e-3], "GND"));
+        let coplanar = (0, CopperFeature::rect_pour([-9e-3, -9e-3], [9e-3, -0.2e-3], "GND"));
+        assert_eq!(at_the_middle(&[plane(2.0e-3)], single).as_deref(), Some("BESIDE"));
+        assert_eq!(at_the_middle(&[plane(-9.0e-3)], single), None, "over a plane");
+        assert_eq!(at_the_middle(&[plane(2.0e-3), coplanar], single), None, "ground is closer");
+        let pair = SignalNets::Differential { pos: "SIG", neg: "BESIDE" };
+        assert_eq!(at_the_middle(&[plane(2.0e-3)], pair), None, "a pair returns its own current");
     }
 
     #[test]

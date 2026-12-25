@@ -57,7 +57,7 @@ pub use path::{
 };
 pub use plane_gaps::PlaneGapResult;
 pub use profile::{
-    SectionPart, TraceAnalysis, TraceProfileResults, TraceSection, ViaJumpResult,
+    BorrowedGround, SectionPart, TraceAnalysis, TraceProfileResults, TraceSection, ViaJumpResult,
     analyze_trace_differential, analyze_trace_single_ended,
 };
 pub use reference::ReferenceNets;
