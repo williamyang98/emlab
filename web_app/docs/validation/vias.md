@@ -39,10 +39,6 @@ Our two ports add 9 to 17 fF of this, which is 4 to 5 %. The last row says that 
 
 Both have the notch of a stub at the right frequency, to within the 1 GHz between two points.
 
-::: info S21 from 3D can have the wrong sign
-Port 2 measures its voltage upwards. If the plane of the exit trace is above the trace, as on the bottom layer, $S_{21}$ comes out negative. The plots of S-parameters are in dB, so they don't show it, but the voltage plot of port 2 is upside down, and Python gets the wrong sign. The test turns it around.
-:::
-
 ## The whole via: 2.5D and 3D
 
 Each preset, with cells of 0.1 mm in 3D. The difference is the RMS between the two TDR curves over the via. $S_{21}$ is the lowest value in the band that the app judges a via by (`s11_limit_ghz`).

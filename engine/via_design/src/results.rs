@@ -6,7 +6,8 @@ use rf_math::{Complex64, TdrProfile, TdrSection, tdr_distance_m};
 
 use crate::config::{TransitionMarker, ViaConfig};
 
-/// Time-domain port waveforms referenced to the pulse peak (`t = 0 ps`).
+/// Time-domain port waveforms referenced to the pulse peak (`t = 0 ps`). Both ports have the same sign: what is positive
+/// on the entry trace is positive on the exit trace, each against its own plane.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PortVoltages {
     pub time_ps: Vec<f64>,

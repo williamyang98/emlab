@@ -11,7 +11,7 @@ use pcb_stackup::{DielectricKind, PcbStackup, StackupLayer};
 use rf_math::Complex64;
 use serde::Deserialize;
 use via_3d::{
-    FeedEnd, GroundViaSpec, ReturnViaRing, RingAngles, TraceWidth, ViaConfig, ViaShape, ViaSpan, ViaTopology,
+    GroundViaSpec, ReturnViaRing, RingAngles, TraceWidth, ViaConfig, ViaShape, ViaSpan, ViaTopology,
 };
 use via_25d::{Abcd, FeedSegment, Via25dConfig, ViaNetworkModel};
 
@@ -210,9 +210,6 @@ fn difference_25d(name: &str, case: &Case) -> Difference {
 async fn difference_3d(ctx: &GpuContext, name: &str, case: &Case, cell_m: f64) -> Difference {
     let via = case.config(cell_m);
     let curves = via_3d::simulate_via(ctx, &via).await.unwrap().sparams.unwrap();
-    // The voltage at port 2 is measured upwards. Below a plane that is from the trace to the plane, not towards the trace.
-    let exit = via.feed(FeedEnd::Exit).unwrap();
-    let sign = if exit.ref_z_m > exit.z_m { -1.0 } else { 1.0 };
     let at = |values: &[Complex64], freq_hz: f64| {
         let f = freq_hz * 1e-9;
         // The first one can be above 1 GHz
@@ -221,7 +218,7 @@ async fn difference_3d(ctx: &GpuContext, name: &str, case: &Case, cell_m: f64) -
         values[next - 1] + (values[next] - values[next - 1]) * ((f - a) / (b - a))
     };
     let reference = reference(name, via.port_ohms);
-    let ours: Vec<_> = reference.iter().map(|&(f, _)| [at(&curves.s11, f), at(&curves.s21, f) * sign]).collect();
+    let ours: Vec<_> = reference.iter().map(|&(f, _)| [at(&curves.s11, f), at(&curves.s21, f)]).collect();
     compare(&ours, &reference, &case.solve_25d())
 }
 

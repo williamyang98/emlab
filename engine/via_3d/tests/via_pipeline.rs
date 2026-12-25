@@ -1304,6 +1304,24 @@ fn differential_via_meshes_cleanly_with_dogbone_and_return_rings() {
     let _ = l4;
 }
 
+/// Wherever the planes of the two traces are: below both, or above one of them.
+#[pollster::test]
+async fn gpu_a_pulse_arrives_with_the_sign_it_was_sent_with() {
+    let ctx = get_test_context().await;
+    for preset in [
+        ViaPreset::FourLayer,
+        ViaPreset::FourLayerDifferential,
+        ViaPreset::FourLayerToInner,
+        ViaPreset::SixLayerStriplineToStripline,
+    ] {
+        let cfg = ViaConfig { resolution_m: 0.2e-3, ..ViaConfig::from_preset(preset) };
+        let res = simulate_via(&ctx, &cfg).await.unwrap();
+        let largest = |values: &[f64]| values.iter().copied().max_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap();
+        let ports = &res.port_voltages;
+        assert!(largest(&ports.v1) > 0.0 && largest(&ports.v2) > 0.0, "{preset:?}");
+    }
+}
+
 #[pollster::test]
 async fn gpu_simulate_diff_via_e2e_matches_2d_zdiff() {
     let ctx = get_test_context().await;

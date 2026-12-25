@@ -9,7 +9,7 @@ pub use via_design::results::{
     PortVoltages, SParamResult, TdrResult, ViaImpedanceResult, ViaResults,
 };
 
-use crate::config::ViaConfig;
+use crate::config::{FeedEnd, ViaConfig};
 
 /// Weight on each record's last quarter: a cosine taper to zero, so residual core parallel-plate
 /// ringing does not leak across the spectrum.
@@ -58,6 +58,13 @@ pub(crate) struct RawViaSamples {
     pub coax: Option<RawCoaxSamples>,
 }
 
+/// Whether the ports measure in opposite directions. Each measures upwards, which is from the plane to the trace if the
+/// plane is below, and from the trace to the plane if it is above.
+fn are_ports_opposite(config: &ViaConfig) -> bool {
+    let is_plane_above = |end| config.feed(end).is_some_and(|feed| feed.ref_z_m > feed.z_m);
+    is_plane_above(FeedEnd::Entry) != is_plane_above(FeedEnd::Exit)
+}
+
 /// Computes [`ViaResults`] from raw port/probe histories and the originating [`ViaConfig`].
 pub(crate) fn compute_results(
     config: &ViaConfig,
@@ -65,8 +72,11 @@ pub(crate) fn compute_results(
     pulse: &[f32],
     pulse_delay_s: f64,
     steps_completed: usize,
-    raw: RawViaSamples,
+    mut raw: RawViaSamples,
 ) -> ViaResults {
+    if are_ports_opposite(config) {
+        raw.v2.iter_mut().chain(&mut raw.i2).for_each(|value| *value = -*value);
+    }
     let dt = mesh.dt_s;
     let total_steps = pulse.len();
     let n = raw.v1.len().min(raw.v2.len()).min(total_steps);
@@ -275,6 +285,40 @@ mod tests {
             let nfft = core_spectrum_nfft(dt);
             assert!(nfft.is_power_of_two() && nfft >= 1 << 15);
             assert!(1.0 / (nfft as f64 * dt) <= 0.25e9, "dt {dt}");
+        }
+    }
+
+    /// What arrives at port 2 has the sign of what was sent, on whichever side of the traces their planes are.
+    #[test]
+    fn port_2_has_the_sign_of_port_1() {
+        use crate::ViaPreset;
+        let pulse: Vec<f32> = (0..4096).map(|k| (-0.5 * ((k as f32 - 1000.0) / 200.0).powi(2)).exp()).collect();
+        let sent: Vec<f64> = pulse.iter().map(|&p| f64::from(p)).collect();
+        for (preset, measured) in [
+            // From a plane below the trace to one above it
+            (ViaPreset::FourLayer, -1.0),
+            (ViaPreset::FourLayerDifferential, -1.0),
+            // Both below
+            (ViaPreset::FourLayerToInner, 1.0),
+            // From above to below
+            (ViaPreset::SixLayerStriplineToStripline, -1.0),
+        ] {
+            let config = ViaConfig::from_preset(preset);
+            let upwards: Vec<f64> = sent.iter().map(|v| measured * v).collect();
+            let raw =
+                RawViaSamples { v1: sent.clone(), i1: sent.clone(), v2: upwards.clone(), i2: upwards, coax: None };
+            let mesh = MeshSummary {
+                grid_size: [1; 3],
+                cells: 1,
+                min_cell_m: 1e-4,
+                max_cell_m: 1e-4,
+                dt_s: 5e-14,
+                warnings: Vec::new(),
+            };
+            let results = compute_results(&config, mesh, &pulse, 1000.0 * 5e-14, pulse.len(), raw);
+            assert_eq!(results.port_voltages.v2, sent, "{preset:?}");
+            assert_eq!(results.port_voltages.i2, sent, "{preset:?}");
+            assert!(results.sparams.unwrap().s21[0].re > 0.0, "{preset:?}");
         }
     }
 
