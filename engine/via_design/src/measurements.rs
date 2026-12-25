@@ -1,5 +1,5 @@
-//! What a solver measured of a via, as text and plots. The same for 2.5D and 3D, so that they are formatted once and can
-//! be compared.
+//! What a solver measured of a via, as text and plots. The same for 2.5D and 3D, so that they are formatted once and
+//! can be compared.
 
 use sim_report::{PlotData, PlotSeries};
 
@@ -17,6 +17,14 @@ pub enum ViaSolver {
 }
 
 impl ViaSolver {
+    /// Name beside the other solver.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Cuts25d => "2.5D",
+            Self::Fdtd3d => "3D",
+        }
+    }
+
     /// Legend of the impedance along the path.
     pub fn tdr_label(self) -> &'static str {
         match self {
@@ -45,6 +53,21 @@ pub struct ViaMeasurements<'a> {
     pub sparams: Option<&'a SParamResult>,
 }
 
+/// One of the runs in a plot that compares solvers.
+#[derive(Clone, Copy, Debug)]
+pub struct ComparedRun<'a> {
+    pub run: ViaMeasurements<'a>,
+    /// Whether it is of the design that is being edited, and not of one before.
+    pub is_current: bool,
+}
+
+impl ComparedRun<'_> {
+    pub fn name(&self) -> String {
+        let name = self.run.solver.name();
+        if self.is_current { name.to_owned() } else { format!("{name}, old design") }
+    }
+}
+
 /// A number that sums up a via.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViaReading {
@@ -54,6 +77,9 @@ pub enum ViaReading {
     Traces,
     WorstS11,
     WorstS21,
+    /// Impedance of the core between two planes, without the pads and traces. Only 2.5D has one number for it: in 3D it
+    /// changes a lot with the frequency, which the plot shows.
+    Core,
 }
 
 impl ViaReading {
@@ -69,6 +95,7 @@ impl ViaReading {
             Self::Traces => "Entry / Exit TDR".to_owned(),
             Self::WorstS11 => worst("11"),
             Self::WorstS21 => worst("21"),
+            Self::Core => "Core alone".to_owned(),
         }
     }
 
@@ -80,6 +107,8 @@ impl ViaReading {
             Self::Traces => of.tdr.and_then(|t| t.entry_trace_ohms.zip(t.exit_trace_ohms)).map(pair),
             Self::WorstS11 => of.sparams?.worst_s11_db_below(limit_ghz).map(|db| format!("{db:.1} dB")),
             Self::WorstS21 => of.sparams?.worst_s21_db_below(limit_ghz).map(|db| format!("{db:.2} dB")),
+            Self::Core if of.solver == ViaSolver::Fdtd3d => None,
+            Self::Core => of.via_impedance?.median_z0_ohms.map(|z| format!("{z:.1} Ω")),
         }
     }
 }
@@ -131,6 +160,35 @@ impl ViaPlot {
             y_label: y_label.to_owned(),
             series,
         })
+    }
+
+    /// The curves of all `runs` in one plot, and which of the runs each is of. Those of none are references, which are
+    /// there once: they depend on the design, not on the solver. `None` for the TDR, as in [`Self::data`].
+    pub fn compare(self, runs: &[ComparedRun<'_>]) -> Option<(PlotData, Vec<Option<usize>>)> {
+        let own = if self == Self::CoreImpedance { 1 } else { 2 };
+        let mut plot = PlotData { series: Vec::new(), ..self.data(&runs.first()?.run)? };
+        let (mut run_of, mut references) = (Vec::new(), Vec::new());
+        for (i, compared) in runs.iter().enumerate() {
+            let mut series = self.data(&compared.run)?.series;
+            let others = series.split_off(own.min(series.len()));
+            for (k, curve) in series.into_iter().enumerate() {
+                let what = if self == Self::CoreImpedance { "core" } else { &curve.name };
+                // Both curves have the colour of their solver, and a legend doesn't show dashes
+                let style = if k > 0 { " (dashed)" } else { "" };
+                plot.series.push(PlotSeries {
+                    name: format!("{}: {what}{style}", compared.name()),
+                    dashed: k > 0,
+                    ..curve
+                });
+                run_of.push(Some(i));
+            }
+            if compared.is_current && references.is_empty() {
+                references = others;
+            }
+        }
+        run_of.extend(references.iter().map(|_| None));
+        plot.series.extend(references);
+        Some((plot, run_of))
     }
 }
 
@@ -242,5 +300,41 @@ mod tests {
         let plot = ViaPlot::CoreImpedance.data(&ViaMeasurements { via_impedance: Some(&core), ..of(&stub) }).unwrap();
         assert_eq!(plot.series.len(), 2);
         assert_eq!(plot.series[1].points, [[1.0, 62.0], [2.0, 62.0]]);
+    }
+
+    #[test]
+    fn compared_plots_name_each_run_and_have_references_once() {
+        let sparams = sparams();
+        let port_voltages = PortVoltages::default();
+        let stub = ViaConfig::from_preset(ViaPreset::SixLayerStub);
+        let of = |solver, is_current| ComparedRun {
+            run: ViaMeasurements {
+                solver,
+                config: &stub,
+                port_voltages: &port_voltages,
+                tdr: None,
+                via_impedance: None,
+                sparams: Some(&sparams),
+            },
+            is_current,
+        };
+        let names = |runs: &[ComparedRun<'_>]| {
+            let (plot, run_of) = ViaPlot::SParams.compare(runs).unwrap();
+            assert_eq!(plot.series.len(), run_of.len());
+            let own = run_of.iter().filter(|r| r.is_some()).count();
+            assert!(run_of[own..].iter().all(Option::is_none), "references last");
+            assert_eq!(plot.series[..own].iter().filter(|s| s.dashed).count(), own / 2, "|S21|");
+            (plot.series[..own].iter().map(|s| s.name.clone()).collect::<Vec<_>>().join(", "), run_of.len() - own)
+        };
+        let (cuts, fdtd) = (of(ViaSolver::Cuts25d, true), of(ViaSolver::Fdtd3d, true));
+        let (one, references) = names(&[cuts]);
+        assert_eq!(one, "2.5D: |S11|, 2.5D: |S21| (dashed)");
+        assert!(references > 0);
+        let both = "2.5D: |S11|, 2.5D: |S21| (dashed), 3D: |S11|, 3D: |S21| (dashed)";
+        assert_eq!(names(&[cuts, fdtd]), (both.to_owned(), references));
+        // The references of another design would mislead
+        let old = of(ViaSolver::Fdtd3d, false);
+        assert_eq!(names(&[old]), ("3D, old design: |S11|, 3D, old design: |S21| (dashed)".to_owned(), 0));
+        assert!(ViaPlot::SParams.compare(&[]).is_none() && ViaPlot::Tdr.compare(&[cuts]).is_none());
     }
 }

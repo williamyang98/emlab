@@ -339,6 +339,22 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         self.profiler_managed_by_host = true;
     }
 
+    /// Goes on with what is running, without drawing it. Call it in a frame without [`Self::render_ui`], which does
+    /// this too.
+    pub fn advance(&mut self, ctx: &egui::Context) {
+        self.step_driver(ctx);
+        self.poll_driver(ctx);
+    }
+
+    fn step_driver(&mut self, ctx: &egui::Context) {
+        if self.driver.status().is_running {
+            self.driver.step(self.steps_per_frame.max(1));
+            if self.driver.status().is_running {
+                ctx.request_repaint();
+            }
+        }
+    }
+
     pub fn render_ui(&mut self, ui: &mut egui::Ui) {
         if self.standalone_chrome {
             StyleGallery::window_ui(ui.ctx());
@@ -351,12 +367,7 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
             self.profiler.collect();
         }
 
-        if self.driver.status().is_running {
-            self.driver.step(self.steps_per_frame.max(1));
-            if self.driver.status().is_running {
-                ui.ctx().request_repaint();
-            }
-        }
+        self.step_driver(ui.ctx());
 
         let mut actions = Actions::default();
         self.render_menu_bar(ui, &mut actions);

@@ -53,13 +53,13 @@ fn build_caveats(via: &ViaConfig) -> Vec<String> {
     if n_planes == 0 {
         caveats.push(
             "2-layer board without internal ground planes: return current loops through the \
-             coplanar pour and return vias; verify full 3D coupling in Via 3D."
+             coplanar pour and return vias; check the coupling in 3D."
                 .to_owned(),
         );
     } else if n_ret <= 2 {
         caveats.push(format!(
             "Only {n_ret} return via(s): radial parallel-plate radiation is modelled (open-plane \
-             Z_pp), but finite board-edge cavity resonances are omitted; verify in Via 3D."
+             Z_pp), but finite board-edge cavity resonances are omitted; check with 3D."
         ));
     }
     if via.f_max_hz > via.core_cutoff_hz() && via.core_cutoff_hz().is_finite() {

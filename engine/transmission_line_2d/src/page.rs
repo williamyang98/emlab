@@ -972,6 +972,7 @@ impl TransmissionLine2dDriver {
         mesher_2d_panel(
             ui,
             "tline_2d:mesher",
+            "Mesher",
             self.unit,
             mesher_fields(&mut self.draft_config),
             solved.as_mut().map(mesher_fields),

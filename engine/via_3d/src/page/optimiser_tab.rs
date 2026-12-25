@@ -218,6 +218,7 @@ fn tdr_graph_ui(ui: &mut egui::Ui, state: &mut TdrViewState, engine: &ViaOptimis
                 reference_name: run_name(engine, 0),
                 reference,
                 shaded_name: run_name(engine, shown),
+                is_progress: true,
             }),
             target_ohms: Some(engine.spec().target_ohms),
         }),

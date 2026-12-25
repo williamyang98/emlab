@@ -18,35 +18,45 @@ pub fn tdr_preview_panel(
     tdr: &TdrResult,
     target_ohms: f64,
 ) -> bool {
+    let color = theme::series(0, ui.visuals().dark_mode);
+    let line = TdrLine { name: "TDR".to_owned(), tdr, color, width: 2.0 };
+    tdr_lines_preview_panel(ui, id, &[line], target_ohms)
+}
+
+/// [`tdr_preview_panel`] with several lines. The via is shaded where the first has it.
+pub fn tdr_lines_preview_panel(
+    ui: &mut egui::Ui,
+    id: &str,
+    lines: &[TdrLine<'_>],
+    target_ohms: f64,
+) -> bool {
     let is_clicked = ui::title_bar(ui, "TDR Preview", |ui| ui.button("Full plots").clicked());
     ui::panel_body(ui, |ui| {
         let height = ui.available_height().clamp(140.0, 360.0);
-        mini_tdr_plot_ui(ui, id, tdr, target_ohms, height);
+        mini_tdr_plot_ui(ui, id, lines, target_ohms, height);
     });
     is_clicked
 }
 
 /// Compact inline TDR sparkline plot for the calculator in both `Via 2.5D` and `Via 3D`.
 ///
-/// Shows the TDR impedance trace vs round-trip time, a dashed target line, and a subtle shaded
+/// Shows the TDR impedance traces vs round-trip time, a dashed target line, and a subtle shaded
 /// band across the via body (`regions[1..=3]`).
 fn mini_tdr_plot_ui(
     ui: &mut egui::Ui,
     id: &str,
-    tdr: &TdrResult,
+    lines: &[TdrLine<'_>],
     target_ohms: f64,
     height: f32,
 ) {
-    if tdr.by_time_ps.is_empty() {
-        return;
-    }
+    let Some(first) = lines.first().filter(|line| !line.tdr.by_time_ps.is_empty()) else { return };
     let dark = ui.visuals().dark_mode;
     let pal = Palette::of_ui(ui);
 
     // Compute a clean Y range around the data + target so the shaded via band fills vertically.
     let mut y_lo = target_ohms * 0.85;
     let mut y_hi = target_ohms * 1.15;
-    for &p in &tdr.by_time_ps {
+    for &p in lines.iter().flat_map(|line| &line.tdr.by_time_ps) {
         if p[1].is_finite() {
             y_lo = y_lo.min(p[1]);
             y_hi = y_hi.max(p[1]);
@@ -56,12 +66,8 @@ fn mini_tdr_plot_ui(
     y_lo = (y_lo - pad).max(0.0);
     y_hi += pad;
 
-    let via_band = (tdr.profile.regions.len() >= 4).then(|| {
-        (
-            tdr.profile.regions[1].start_s * 1e12,
-            tdr.profile.regions[3].end_s * 1e12,
-        )
-    });
+    let regions = &first.tdr.profile.regions;
+    let via_band = (regions.len() >= 4).then(|| (regions[1].start_s * 1e12, regions[3].end_s * 1e12));
 
     Plot::new((id, "mini_tdr"))
         .grid_color(pal.plot_axis)
@@ -98,11 +104,13 @@ fn mini_tdr_plot_ui(
                     .style(LineStyle::dashed_dense())
                     .color(pal.text_muted),
             );
-            plot_ui.line(
-                Line::new("TDR", PlotPoints::from(tdr.by_time_ps.clone()))
-                    .width(2.0)
-                    .color(theme::series(0, dark)),
-            );
+            for line in lines {
+                plot_ui.line(
+                    Line::new(&line.name, PlotPoints::from(line.tdr.by_time_ps.clone()))
+                        .width(line.width)
+                        .color(line.color),
+                );
+            }
         });
 }
 
@@ -130,6 +138,8 @@ pub struct TdrCompare<'a> {
     pub reference_name: String,
     pub reference: &'a TdrResult,
     pub shaded_name: String,
+    /// Whether the shaded run is meant to be better, so that the colours say whether it is.
+    pub is_progress: bool,
 }
 
 pub struct TdrView<'a> {
@@ -257,7 +267,8 @@ pub fn tdr_view_ui(ui: &mut egui::Ui, state: &mut TdrViewState, view: Option<Tdr
                             Line::new("Ideal sections", PlotPoints::from(ideal_series.clone()))
                                 .width(1.6)
                                 .style(LineStyle::dashed_dense())
-                                .color(theme::series(1, dark)),
+                                // Not one of the first two, which are the solvers
+                                .color(theme::series(3, dark)),
                         );
                     }
                     if let Some(target) = view.target_ohms {
@@ -680,6 +691,7 @@ fn compare_table_ui(
                 let (a, b) = (worst_error(from, target), worst_error(to, target));
                 let text = number(format!("{a:.1} → {b:.1}"));
                 match b.total_cmp(&a) {
+                    _ if !compare.is_progress => text,
                     std::cmp::Ordering::Less => text.color(pass),
                     std::cmp::Ordering::Equal => text,
                     std::cmp::Ordering::Greater => text.color(warn),

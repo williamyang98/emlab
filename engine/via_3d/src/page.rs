@@ -39,6 +39,7 @@ use via_design::{
     ViaReading,
     ui::{
         designer::ViaDesigner,
+        geometry::geometry_rows,
         measurements::{MeasurementsState, measurements_ui},
         readout_rows_ui,
         tdr_view::{TDR_PREVIEW_MIN_HEIGHT, tdr_preview_panel},
@@ -61,7 +62,8 @@ pub const LIVE_SUMMARY_TAB: TabId = TabId("via_3d:live_summary");
 /// Ring-down threshold matching the coaxial-via scenario check (2% of peak).
 const RING_DOWN_PCT: f64 = 2.0;
 
-fn bake(ctx: &GpuContext, config: &ViaConfig) -> Result<PulsedBake<ViaProbeSet>, String> {
+/// The simulation of `config` at step 0, with what the workbench shows of it.
+pub fn bake(ctx: &GpuContext, config: &ViaConfig) -> Result<PulsedBake<ViaProbeSet>, String> {
     let stream = ctx.stream(Some("via_3d_page"));
     let (simulation, scene, discrete, report) = ViaSimulation::from_config(stream, config.clone())?;
     let (sim, run) = simulation.into_parts();
@@ -114,7 +116,7 @@ pub struct Via3dDriver {
 }
 
 /// What the shared mesher form edits.
-fn mesher_fields(config: &mut ViaConfig) -> Mesher3dFields<'_> {
+pub fn mesher_fields(config: &mut ViaConfig) -> Mesher3dFields<'_> {
     Mesher3dFields {
         resolution_m: &mut config.resolution_m,
         resolution_range_m: 0.025e-3..=0.4e-3,
@@ -307,76 +309,93 @@ impl Via3dDriver {
         (self.active_config(), self.live.results())
     }
 
-    fn build_metrics(&self) -> Vec<MetricCheck> {
-        let (cfg, res) = self.displayed_run();
-        let mut metrics = Vec::new();
+}
 
-        if !res.complete {
-            metrics.push(MetricCheck {
-                name: "Pulse progress".to_owned(),
-                measured: format!("{} / {} steps", res.steps_completed, res.total_steps),
-                expected: "Complete".to_owned(),
-                error: "—".to_owned(),
-                status: MetricStatus::Pending,
-            });
-            return metrics;
-        }
+/// How the checks of a run went, or how far it is.
+pub fn run_metrics(cfg: &ViaConfig, res: &ViaResults) -> Vec<MetricCheck> {
+    let mut metrics = Vec::new();
 
-        if let Some(via_z) = &res.via_impedance
-            && let (Some(z0), Some(theory)) = (via_z.median_z0_ohms, via_z.theory_2d_ohms)
-        {
-            let err = z0 / theory - 1.0;
-            let tol = cfg.coax_z0_tolerance();
-            metrics.push(MetricCheck {
-                name: "Via Z0 (two-plane)".to_owned(),
-                measured: format!("{z0:.2} Ω"),
-                expected: format!("{theory:.2} Ω (±{:.1}%)", 100.0 * tol),
-                error: format!("{:+.2}%", 100.0 * err),
-                status: if err.abs() <= tol {
-                    MetricStatus::Pass
-                } else {
-                    MetricStatus::Fail
-                },
-            });
-        }
-
-        if let Some(tdr) = &res.tdr {
-            if let Some(coax_tdr) = tdr.via_core_ohms {
-                metrics.push(MetricCheck {
-                    name: "Core TDR level".to_owned(),
-                    measured: format!("{coax_tdr:.2} Ω"),
-                    expected: format!("{:.1} Ω nom.", cfg.port_ohms),
-                    error: "—".to_owned(),
-                    status: MetricStatus::Pass,
-                });
-            }
-            if let (Some(lo), Some(hi)) = (tdr.z_min_ohms, tdr.z_max_ohms) {
-                metrics.push(MetricCheck {
-                    name: "TDR range".to_owned(),
-                    measured: format!("{lo:.1} – {hi:.1} Ω"),
-                    expected: format!("{:.1} Ω nom.", cfg.port_ohms),
-                    error: format!("Δ {:.1} Ω", hi - lo),
-                    status: MetricStatus::Pass,
-                });
-            }
-        }
-
-        if let Some(tail) = res.tail_pct_of_peak {
-            metrics.push(MetricCheck {
-                name: "Board rang down".to_owned(),
-                measured: format!("{tail:.2}% of peak"),
-                expected: format!("< {RING_DOWN_PCT:.1}%"),
-                error: "—".to_owned(),
-                status: if tail < RING_DOWN_PCT {
-                    MetricStatus::Pass
-                } else {
-                    MetricStatus::Fail
-                },
-            });
-        }
-
-        metrics
+    if !res.complete {
+        metrics.push(MetricCheck {
+            name: "Pulse progress".to_owned(),
+            measured: format!("{} / {} steps", res.steps_completed, res.total_steps),
+            expected: "Complete".to_owned(),
+            error: "—".to_owned(),
+            status: MetricStatus::Pending,
+        });
+        return metrics;
     }
+
+    if let Some(via_z) = &res.via_impedance
+        && let (Some(z0), Some(theory)) = (via_z.median_z0_ohms, via_z.theory_2d_ohms)
+    {
+        let err = z0 / theory - 1.0;
+        let tol = cfg.coax_z0_tolerance();
+        metrics.push(MetricCheck {
+            name: "Via Z0 (two-plane)".to_owned(),
+            measured: format!("{z0:.2} Ω"),
+            expected: format!("{theory:.2} Ω (±{:.1}%)", 100.0 * tol),
+            error: format!("{:+.2}%", 100.0 * err),
+            status: if err.abs() <= tol {
+                MetricStatus::Pass
+            } else {
+                MetricStatus::Fail
+            },
+        });
+    }
+
+    if let Some(tdr) = &res.tdr {
+        if let Some(coax_tdr) = tdr.via_core_ohms {
+            metrics.push(MetricCheck {
+                name: "Core TDR level".to_owned(),
+                measured: format!("{coax_tdr:.2} Ω"),
+                expected: format!("{:.1} Ω nom.", cfg.port_ohms),
+                error: "—".to_owned(),
+                status: MetricStatus::Pass,
+            });
+        }
+        if let (Some(lo), Some(hi)) = (tdr.z_min_ohms, tdr.z_max_ohms) {
+            metrics.push(MetricCheck {
+                name: "TDR range".to_owned(),
+                measured: format!("{lo:.1} – {hi:.1} Ω"),
+                expected: format!("{:.1} Ω nom.", cfg.port_ohms),
+                error: format!("Δ {:.1} Ω", hi - lo),
+                status: MetricStatus::Pass,
+            });
+        }
+    }
+
+    if let Some(tail) = res.tail_pct_of_peak {
+        metrics.push(MetricCheck {
+            name: "Board rang down".to_owned(),
+            measured: format!("{tail:.2}% of peak"),
+            expected: format!("< {RING_DOWN_PCT:.1}%"),
+            error: "—".to_owned(),
+            status: if tail < RING_DOWN_PCT {
+                MetricStatus::Pass
+            } else {
+                MetricStatus::Fail
+            },
+        });
+    }
+
+    metrics
+}
+
+/// The mesh of `run`, and the [checks](run_metrics) of `shown`, which can be of an earlier run.
+pub fn run_summary_ui(ui: &mut egui::Ui, run: &ViaProbeSet, shown: (&ViaConfig, &ViaResults)) {
+    let m = &run.mesh;
+    ui.weak(format!(
+        "Grid: {}×{}×{} ({} cells)  |  dt = {:.1} fs",
+        m.grid_size[0],
+        m.grid_size[1],
+        m.grid_size[2],
+        m.cells,
+        m.dt_s * 1e15
+    ));
+    ui.separator();
+    let metrics = run_metrics(shown.0, shown.1);
+    ui::metrics_table(ui, "via_3d_live_metrics", "Metric", metrics.iter().map(MetricRow::from));
 }
 
 impl SimSource for Via3dDriver {
@@ -818,88 +837,7 @@ impl Via3dDriver {
             }
         }
 
-        let mut geometry = vec![(
-            "Via Type".to_owned(),
-            if is_diff { "Differential" } else { "Single-Ended" }.to_owned(),
-        )];
-        geometry.push((
-            "Drill".to_owned(),
-            format!(
-                "{} · L{} → L{}",
-                cfg.via_kind().label(),
-                cfg.copper_idx(cfg.entry_layer).unwrap_or(0),
-                cfg.copper_idx(cfg.exit_layer).unwrap_or(0)
-            ),
-        ));
-        if !cfg.pour_layer_indices().is_empty() {
-            let pour = cfg.pour;
-            geometry.push((
-                "Ground Pour".to_owned(),
-                // Short enough for the readout column; the gaps are in the pour's settings.
-                match (pour.fence, cfg.fence_layout()) {
-                        (Some(_), Ok(Some(l))) if l.vias().count() > 0 => format!(
-                            "{} fence vias at {}",
-                            l.vias().count(),
-                            self.designer.unit.format(l.pitch_m)
-                        ),
-                        (Some(_), Err(_)) => "fence settings invalid".to_owned(),
-                        (Some(_), _) => "no room for a fence".to_owned(),
-                        (None, _)
-                            if cfg.return_via_span_indices().is_some_and(|(a, b)| {
-                                cfg.pour_layer_indices().iter().any(|i| (a..=b).contains(i))
-                            }) =>
-                        {
-                            "tied by the return vias".to_owned()
-                        }
-                        (None, _) => "floating".to_owned(),
-                    },
-            ));
-        }
-        for stub in cfg.stubs() {
-            geometry.push((
-                format!("Stub ({})", stub.side.label()),
-                format!(
-                    "{} · λ/4 ≈ {:.1} GHz",
-                    self.designer.unit.format(stub.length_m),
-                    stub.quarter_wave_hz * 1e-9
-                ),
-            ));
-        }
-        match (
-            cfg.trace_width_at(FeedEnd::Entry),
-            cfg.trace_width_at(FeedEnd::Exit),
-        ) {
-            (Ok(a), Ok(b)) if (a - b).abs() > 1e-9 => {
-                geometry.push((format!("Trace Width {}", cfg.trace_width_symbol(FeedEnd::Entry)), self.designer.unit.format(a)));
-                geometry.push((format!("Trace Width {}", cfg.trace_width_symbol(FeedEnd::Exit)), self.designer.unit.format(b)));
-            }
-            (Ok(w), _) => geometry.push(("Trace Width".to_owned(), self.designer.unit.format(w))),
-            _ => {}
-        }
-        if is_diff && let Ok(dx) = cfg.dogbone_dx_m() {
-            geometry.push((
-                "Dogbone Fanout".to_owned(),
-                if dx > 1e-9 {
-                    format!("45° ({})", self.designer.unit.format(dx))
-                } else {
-                    "Straight".to_owned()
-                },
-            ));
-        }
-        let cutoff = cfg.core_cutoff_hz();
-        geometry.push((
-            "Core Cavity Cutoff".to_owned(),
-            if cutoff.is_finite() {
-                format!("{:.1} GHz", cutoff * 1e-9)
-            } else {
-                "none".to_owned()
-            },
-        ));
-        geometry.push((
-            "Mesh Density".to_owned(),
-            format!("{:.1} cells / Ø", cfg.cells_across_barrel()),
-        ));
-
+        let geometry = geometry_rows(cfg, self.designer.unit);
         ImpedanceReadout {
             simulated,
             source: source.flatten(),
@@ -959,23 +897,7 @@ impl Via3dDriver {
         // The selected tab is the title of this panel
         ui::panel_stack(ui, "via_3d:live_summary_scroll", |ui| {
             ui::panel_body(ui, |ui| {
-                let m = &self.live.run().mesh;
-                ui.weak(format!(
-                    "Grid: {}×{}×{} ({} cells)  |  dt = {:.1} fs",
-                    m.grid_size[0],
-                    m.grid_size[1],
-                    m.grid_size[2],
-                    m.cells,
-                    m.dt_s * 1e15
-                ));
-                ui.separator();
-                let metrics = self.build_metrics();
-                ui::metrics_table(
-                    ui,
-                    "via_3d_live_metrics",
-                    "Metric",
-                    metrics.iter().map(MetricRow::from),
-                );
+                run_summary_ui(ui, self.live.run(), self.displayed_run());
             });
         });
     }

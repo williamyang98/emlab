@@ -3490,6 +3490,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "page_via"
+version = "0.1.0"
+dependencies = [
+ "ec_fdtd_3d",
+ "egui",
+ "egui-wgpu",
+ "egui_kittest",
+ "electrostatic_2d_ui",
+ "gpu_common",
+ "pcb_stackup",
+ "via_25d",
+ "via_3d",
+ "via_design",
+ "visualiser_ui",
+ "wgpu",
+]
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6017,6 +6035,7 @@ dependencies = [
  "log",
  "mem_track",
  "page_tests",
+ "page_via",
  "pcb_import",
  "phased_array_3d",
  "scope",

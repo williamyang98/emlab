@@ -178,7 +178,7 @@ The trace is a line with the impedance and the speed that a cut across it gives.
 
 **Good to know**
 - The solve is kept for as long as the program runs. Changing the via doesn't solve the traces again.
-- The pages Via 2.5D and Via 3D share it.
+- The via pages share it.
 
 **In the code:** `solve_feed_2d` in `engine/via_design/src/feed2d.rs`, and `FeedSegment` in `cascade.rs`.
 

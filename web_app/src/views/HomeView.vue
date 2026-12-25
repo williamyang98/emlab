@@ -64,6 +64,22 @@ const docsUrl = computed(() => `${import.meta.env.BASE_URL}docs/`);
       </RouterLink>
 
       <RouterLink
+        to="/app/via"
+        class="card border border-base-300 bg-base-200 transition hover:border-primary"
+      >
+        <div class="card-body">
+          <h2 class="card-title">Via Designer</h2>
+          <p class="text-sm text-base-content/75">
+            Design a via and compare two solvers on it: 2.5D follows your edits, and 3D FDTD checks the
+            result. TDR, S-parameters and fields of both are beside each other.
+          </p>
+          <div class="card-actions justify-end pt-2">
+            <span class="btn btn-outline btn-sm">Open Via</span>
+          </div>
+        </div>
+      </RouterLink>
+
+      <RouterLink
         to="/app/via-25d"
         class="card border border-base-300 bg-base-200 transition hover:border-primary"
       >

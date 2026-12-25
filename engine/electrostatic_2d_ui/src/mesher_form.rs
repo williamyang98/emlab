@@ -27,6 +27,7 @@ pub struct Mesher2dFields<'a> {
 pub fn mesher_2d_panel(
     ui: &mut Ui,
     id: &str,
+    title: &str,
     unit: LengthUnit,
     draft: Mesher2dFields<'_>,
     solved: Option<Mesher2dFields<'_>>,
@@ -45,7 +46,7 @@ pub fn mesher_2d_panel(
     let any_dirty =
         resolution_dirty || max_cell_dirty || ratio_dirty || domain_dirty.contains(&true);
 
-    foldable_panel(ui, id, "Mesher", any_dirty, |ui| {
+    foldable_panel(ui, id, title, any_dirty, |ui| {
         setting_columns(
             ui,
             ("Cells", |ui: &mut Ui| {
@@ -115,7 +116,7 @@ mod tests {
                             range_m: 0.0..=20.0e-3,
                         }],
                     };
-                    mesher_2d_panel(ui, "test:mesher", LengthUnit::Um, fields, None);
+                    mesher_2d_panel(ui, "test:mesher", "Mesher", LengthUnit::Um, fields, None);
                 },
                 config,
             );

@@ -1,0 +1,23 @@
+[package]
+name = "page_via"
+version = "0.1.0"
+edition = "2024"
+description = "The Via page of the workbench: one design, solved in 2.5D and in 3D, with the results beside each other"
+
+[dependencies]
+egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
+egui-wgpu = { workspace = true }
+wgpu = { workspace = true }
+# workspace crates
+ec_fdtd_3d = { path = "../ec_fdtd_3d" }
+electrostatic_2d_ui = { path = "../electrostatic_2d_ui" }
+gpu_common = { path = "../gpu_common" }
+pcb_stackup = { path = "../pcb_stackup", features = ["ui"] }
+via_25d = { path = "../via_25d", features = ["ui"] }
+via_3d = { path = "../via_3d", features = ["ui"] }
+via_design = { path = "../via_design", features = ["ui"] }
+visualiser_ui = { path = "../visualiser_ui" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+egui_kittest = { workspace = true }
+visualiser_ui = { path = "../visualiser_ui", features = ["tests"] }

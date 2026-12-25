@@ -1,0 +1,137 @@
+//! What differs between two designs, in words.
+
+use pcb_stackup::LengthUnit;
+use rf_math::SearchDesign as _;
+
+use crate::{FeedEnd, ViaConfig, ViaSearchParam};
+
+impl ViaConfig {
+    /// `self` with the settings of `other` that only a 3D run uses: its cells, and the board and air around the via.
+    pub fn with_3d_settings_of(&self, other: &Self) -> Self {
+        Self {
+            resolution_m: other.resolution_m,
+            min_z_step_m: other.min_z_step_m,
+            board_width_m: other.board_width_m,
+            port_margin_m: other.port_margin_m,
+            air_padding_m: other.air_padding_m,
+            ..self.clone()
+        }
+    }
+
+    /// What was changed since `before`, such as `Ra 0.50 → 0.60 mm`. Only empty if the designs are equal.
+    pub fn changes_since(&self, before: &Self, unit: LengthUnit) -> Vec<String> {
+        if self == before {
+            return Vec::new();
+        }
+        let layers = |c: &Self| c.stackup.layers.iter().map(|l| (l.name.clone(), l.is_plane())).collect::<Vec<_>>();
+        if self.is_differential() != before.is_differential() || layers(self) != layers(before) {
+            return vec!["another kind of via".to_owned()];
+        }
+
+        let mut changes = Vec::new();
+        let mut number = |name: &str, from: f64, to: f64, format: &dyn Fn(f64) -> String| {
+            if from != to {
+                let (from, to) = (format(from), format(to));
+                // The unit once, unless the numbers look the same without more digits
+                let short = from.rsplit_once(' ').filter(|(_, u)| to.ends_with(u)).map_or(&*from, |(number, _)| number);
+                changes.push(if from == to { format!("{name} slightly") } else { format!("{name} {short} → {to}") });
+            }
+        };
+        let length = |m: f64| unit.format(m);
+        let plain = |x: f64| format!("{x:.2}");
+        let layers = 0..self.stackup.layers.len();
+        let params = [
+            ViaSearchParam::ViaPitch,
+            ViaSearchParam::TraceGap,
+            ViaSearchParam::BarrelRadius,
+            ViaSearchParam::PadDiameter,
+            ViaSearchParam::AntipadRadius,
+            ViaSearchParam::ExitAntipadRadius,
+            ViaSearchParam::RingRadius,
+            ViaSearchParam::ReturnViaRadius,
+        ];
+        let params = (params.into_iter())
+            .chain(layers.flat_map(|i| [ViaSearchParam::LayerThickness(i), ViaSearchParam::LayerEpsilonR(i)]))
+            // Without a radius of its own, the exit's antipads follow the others
+            .filter(|p| {
+                let has_exit = self.exit_antipad_radius_m.or(before.exit_antipad_radius_m).is_some();
+                *p != ViaSearchParam::ExitAntipadRadius || has_exit
+            });
+        for param in params {
+            if let (Some(from), Some(to)) = (before.param_value(param), self.param_value(param)) {
+                let format: &dyn Fn(f64) -> String = if Self::is_length(param) { &length } else { &plain };
+                number(&param.symbol(self), from, to, format);
+            }
+        }
+        // An automatic width also follows the layers, which are listed already
+        if (self.trace_width, self.exit_trace_width) != (before.trace_width, before.exit_trace_width) {
+            for end in FeedEnd::ALL {
+                if let (Ok(from), Ok(to)) = (before.trace_width_at(end), self.trace_width_at(end)) {
+                    number(&self.trace_width_symbol(end).to_string(), from, to, &length);
+                }
+            }
+        }
+        number("entry trace length", before.entry_length_m, self.entry_length_m, &length);
+        number("exit trace length", before.exit_length_m, self.exit_length_m, &length);
+        number("target", before.port_ohms, self.port_ohms, &|z| format!("{z:.1} Ω"));
+        number("max frequency", before.f_max_hz, self.f_max_hz, &|f| format!("{:.1} GHz", f * 1e-9));
+        number("3D cells", before.resolution_m, self.resolution_m, &length);
+        number("smallest z step", before.min_z_step_m, self.min_z_step_m, &length);
+        number("board width", before.board_width_m, self.board_width_m, &length);
+        number("board past the ports", before.port_margin_m, self.port_margin_m, &length);
+        number("air", before.air_padding_m, self.air_padding_m, &length);
+
+        let drilled = |c: &Self| (c.entry_layer, c.exit_layer, c.drill, c.backdrill_top, c.backdrill_bottom);
+        let ring = |c: &Self| {
+            let mut ring = c.return_vias.clone();
+            (ring.radius_m, ring.via.radius_m) = (0.0, 0.0);
+            ring
+        };
+        let others = [
+            (drilled(self) != drilled(before), "layers of the drill"),
+            (ring(self) != ring(before), "return vias"),
+            (self.pour != before.pour, "ground pour"),
+            (
+                (self.non_functional_pads, self.plane_pads) != (before.non_functional_pads, before.plane_pads),
+                "pads on other layers",
+            ),
+        ];
+        changes.extend(others.into_iter().filter(|(is_changed, _)| *is_changed).map(|(_, name)| name.to_owned()));
+        if changes.is_empty() {
+            changes.push("other settings".to_owned());
+        }
+        changes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{TraceWidth, ViaPreset, ViaSpan};
+
+    #[test]
+    fn changes_name_what_was_edited() {
+        let before = ViaConfig::from_preset(ViaPreset::FourLayer);
+        let after = |edit: &dyn Fn(&mut ViaConfig)| {
+            let mut config = before.clone();
+            edit(&mut config);
+            config.changes_since(&before, LengthUnit::Mm)
+        };
+        assert!(after(&|_| ()).is_empty());
+        assert_eq!(after(&|c| c.antipad_radius_m = 0.6e-3), ["Ra 0.50 → 0.60 mm"]);
+        assert_eq!(after(&|c| c.antipad_radius_m += 1e-9), ["Ra slightly"]);
+        assert_eq!(after(&|c| c.port_ohms = 60.0), ["target 50.0 → 60.0 Ω"]);
+        assert_eq!(after(&|c| c.non_functional_pads = !c.non_functional_pads), ["pads on other layers"]);
+        assert_eq!(after(&|c| c.return_vias.radius_m = 1.2e-3), ["Rc 1.00 → 1.20 mm"]);
+        assert_eq!(after(&|c| c.duration_s *= 2.0), ["other settings"]);
+        assert_eq!(after(&|c| *c = c.with_differential(true)), ["another kind of via"]);
+        let both = after(&|c| {
+            c.pad_diameter_m = 0.7e-3;
+            c.drill = ViaSpan::Layers { top: 0, bottom: 3 };
+        });
+        assert_eq!(both, ["Dp 0.60 → 0.70 mm", "layers of the drill"]);
+        // The exit has the same width until it gets one of its own
+        let width = after(&|c| c.trace_width = TraceWidth::FixedM(0.5e-3));
+        assert!(!width.is_empty() && width.iter().all(|w| w.starts_with('W')), "{width:?}");
+    }
+}

@@ -2,6 +2,7 @@
 //! controls, and annotated TDR plot) shared by `via_25d` and `via_3d`.
 
 pub mod designer;
+pub mod geometry;
 pub mod layers;
 pub mod measurements;
 pub mod panels;

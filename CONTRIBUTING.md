@@ -47,6 +47,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/page_tests` | The Tests page: a summary that runs all validation tests, with the two pages below as its other parts |
 | `engine/page_tests_2d` | Shows a 2D electrostatic validation scenario, with its fields and mesh |
 | `engine/page_tests_3d` | Shows a 3D EC-FDTD validation scenario, with its plots, fields and mesh |
+| `engine/page_via` | The Via page: one design, solved in 2.5D and in 3D, with the results of both beside each other |
 | `engine/page_remote` | Workbench page (`RemoteViewer`) for live externally-driven simulations |
 | `engine/workbench_app` | Desktop and browser app hosting the workbench pages |
 | `engine/remote_workbench` | Native window host (`RemoteWindow`) for `page_remote`, used by the Python bindings |

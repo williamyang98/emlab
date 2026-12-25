@@ -1,0 +1,82 @@
+//! Which results fit the design, in words. Draws nothing.
+
+use visualiser_ui::ui::Tone;
+
+use crate::fdtd::Going;
+
+/// The results of one solver, seen from the design that is being edited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fit {
+    Missing,
+    /// Of a design before.
+    Outdated,
+    Current,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Status {
+    pub is_valid: bool,
+    pub cuts: Fit,
+    pub has_cuts_failed: bool,
+    pub fdtd: Fit,
+    pub going: Option<Going>,
+}
+
+impl Status {
+    /// The one thing to know about the numbers in the table.
+    pub fn chip(&self) -> (Tone, String) {
+        let percent = |going: Going| (100.0 * going.fraction).floor();
+        let (tone, text) = match (self.going, self.cuts, self.fdtd) {
+            _ if !self.is_valid => (Tone::Fail, "Not possible"),
+            _ if self.has_cuts_failed => (Tone::Fail, "2.5D failed"),
+            (Some(going), ..) if going.is_paused => {
+                return (Tone::Warn, format!("3D paused: {:.0} %", percent(going)));
+            }
+            (Some(going), ..) => return (Tone::Active, format!("3D: {:.0} %", percent(going))),
+            (None, Fit::Missing | Fit::Outdated, _) => (Tone::Active, "Solving 2.5D"),
+            (None, Fit::Current, Fit::Missing) => (Tone::Neutral, "2.5D only"),
+            (None, Fit::Current, Fit::Outdated) => (Tone::Warn, "3D outdated"),
+            (None, Fit::Current, Fit::Current) => (Tone::Pass, "Both up to date"),
+        };
+        (tone, text.to_owned())
+    }
+}
+
+/// The first of `changes`, so that they fit in a line or two.
+pub fn short_list(changes: &[String]) -> String {
+    const SHOWN: usize = 3;
+    let mut text = changes[..changes.len().min(SHOWN)].join(", ");
+    if changes.len() > SHOWN {
+        text += &format!(" and {} more", changes.len() - SHOWN);
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_chip_says_what_matters_most() {
+        let good =
+            Status { is_valid: true, cuts: Fit::Current, has_cuts_failed: false, fdtd: Fit::Current, going: None };
+        let text = |status: Status| status.chip().1;
+        let going = |is_paused| Some(Going { fraction: 0.629, is_paused });
+        assert_eq!(good.chip(), (Tone::Pass, "Both up to date".to_owned()));
+        assert_eq!(text(Status { fdtd: Fit::Missing, ..good }), "2.5D only");
+        assert_eq!(text(Status { fdtd: Fit::Outdated, ..good }), "3D outdated");
+        assert_eq!(text(Status { fdtd: Fit::Outdated, going: going(false), ..good }), "3D: 62 %");
+        assert_eq!(text(Status { going: going(true), ..good }), "3D paused: 62 %");
+        assert_eq!(text(Status { cuts: Fit::Outdated, ..good }), "Solving 2.5D");
+        // Numbers that can't come are the first thing to say
+        assert_eq!(text(Status { is_valid: false, cuts: Fit::Outdated, going: going(false), ..good }), "Not possible");
+        assert_eq!(text(Status { has_cuts_failed: true, cuts: Fit::Outdated, ..good }), "2.5D failed");
+    }
+
+    #[test]
+    fn long_lists_of_changes_are_cut() {
+        let changes = ["a", "b", "c", "d", "e"].map(str::to_owned);
+        assert_eq!(short_list(&changes[..2]), "a, b");
+        assert_eq!(short_list(&changes), "a, b, c and 2 more");
+    }
+}

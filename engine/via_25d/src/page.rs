@@ -412,6 +412,7 @@ impl Via25dPage {
                 mesher_2d_panel(
                     ui,
                     "via_25d:mesher",
+                    "Mesher",
                     self.designer.unit,
                     mesher_fields(&mut self.draft_config),
                     solved.as_mut().map(mesher_fields),
@@ -695,6 +696,7 @@ impl Via25dPage {
                         reference_name: "Original".to_owned(),
                         reference: &first.results.tdr,
                         shaded_name: "Best".to_owned(),
+                        is_progress: true,
                     }),
                     target_ohms: Some(opt.spec().target_ohms),
                 })

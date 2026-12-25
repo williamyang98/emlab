@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use page_tests::TestsPage;
+use page_via::ViaPage;
 use pcb_import::PcbImportPage;
 use phased_array_3d::PhasedArray3dPage;
 use transmission_line_2d::TransmissionLine2dPage;
@@ -21,6 +22,7 @@ pub enum PageId {
     Tests,
     PcbImport,
     PhasedArray3d,
+    Via,
     Via25d,
     Via3d,
     TransmissionLine2d,
@@ -32,6 +34,7 @@ impl PageId {
         PageId::Tests,
         PageId::PcbImport,
         PageId::PhasedArray3d,
+        PageId::Via,
         PageId::Via25d,
         PageId::Via3d,
         PageId::TransmissionLine2d,
@@ -45,6 +48,7 @@ impl PageId {
             "pcb-import" => Some(Self::PcbImport),
             // "phased-array-2d" was its name before: keep old links working.
             "phased-array-3d" | "phased-array-2d" => Some(Self::PhasedArray3d),
+            "via" => Some(Self::Via),
             "via-25d" | "single-ended-via-side-2d" | "via-top-2d" => Some(Self::Via25d),
             "via-3d" => Some(Self::Via3d),
             "transmission-line-2d" => Some(Self::TransmissionLine2d),
@@ -58,6 +62,7 @@ impl PageId {
             Self::Tests => "tests",
             Self::PcbImport => "pcb-import",
             Self::PhasedArray3d => "phased-array-3d",
+            Self::Via => "via",
             Self::Via25d => "via-25d",
             Self::Via3d => "via-3d",
             Self::TransmissionLine2d => "transmission-line-2d",
@@ -70,6 +75,7 @@ impl PageId {
             Self::Tests => "Tests",
             Self::PcbImport => "PCB Import",
             Self::PhasedArray3d => "Phased Array 3D",
+            Self::Via => "Via",
             Self::Via25d => "Via 2.5D",
             Self::Via3d => "Via 3D",
             Self::TransmissionLine2d => "Transmission Line 2D",
@@ -82,6 +88,7 @@ impl PageId {
             Self::Tests => icons::ICON_SCIENCE,
             Self::PcbImport => icons::ICON_LAYERS,
             Self::PhasedArray3d => icons::ICON_SETTINGS_INPUT_ANTENNA,
+            Self::Via => icons::ICON_LAYERS,
             Self::Via25d => icons::ICON_LAYERS,
             Self::Via3d => icons::ICON_LAYERS,
             Self::TransmissionLine2d => icons::ICON_LINEAR_SCALE,
@@ -190,6 +197,16 @@ impl HostedPage for PhasedArray3dPage {
     }
 }
 
+impl HostedPage for ViaPage {
+    fn set_profiler(&mut self, profiler: SharedProfiler) {
+        self.set_profiler(profiler);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&eframe::egui_wgpu::RenderState>) {
+        self.ui(ui, render_state);
+    }
+}
+
 impl HostedPage for Via25dPage {
     fn set_profiler(&mut self, profiler: SharedProfiler) {
         self.set_profiler(profiler);
@@ -238,6 +255,7 @@ pub struct WorkbenchApp {
     tests_page: Option<Result<TestsPage, String>>,
     pcb_import_page: Option<Result<PcbImportPage, String>>,
     phased_array_3d_page: Option<Result<PhasedArray3dPage, String>>,
+    via_page: Option<Result<ViaPage, String>>,
     via_25d_page: Option<Result<Via25dPage, String>>,
     via_3d_page: Option<Result<Via3dPage, String>>,
     transmission_line_2d_page: Option<Result<TransmissionLine2dPage, String>>,
@@ -256,6 +274,7 @@ impl WorkbenchApp {
             tests_page: None,
             pcb_import_page: None,
             phased_array_3d_page: None,
+            via_page: None,
             via_25d_page: None,
             via_3d_page: None,
             transmission_line_2d_page: None,
@@ -377,6 +396,14 @@ impl eframe::App for WorkbenchApp {
                 ui,
                 "Failed to initialize 3D Phased Array",
                 PhasedArray3dPage::new,
+            ),
+            PageId::Via => Self::render_page_slot(
+                &mut self.via_page,
+                &self.profiler,
+                render_state,
+                ui,
+                "Failed to initialize the Via Designer",
+                |rs| Ok(ViaPage::new(rs)),
             ),
             PageId::Via25d => {
                 Self::render_page_slot(

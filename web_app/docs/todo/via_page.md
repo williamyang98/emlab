@@ -1,6 +1,6 @@
 # One Page for Vias
 
-A plan, not built yet. The pages Via 2.5D and Via 3D become one page, **Via**, with one design and the results of both
+A plan, with the first two of its four [steps](#steps) built. The pages Via 2.5D and Via 3D become one page, **Via**, with one design and the results of both
 solvers beside each other.
 
 **Why.** Both pages already edit the same `ViaConfig` with the same panels, but each has its own copy of the design, and
@@ -301,8 +301,9 @@ The app works after each step, and each is a commit.
 
 1. **One view of the results** in `via_design`, used by both pages of today. Done: `ViaMeasurements` has the rows and
    plots, and `measurements_ui` the tab.
-2. **The page with Calculator, Measurements and both workbenches**, beside the old pages. Done when both solvers run from
-   one design, tests cover the three states above, and a 3D run goes on in every tab.
+2. **The page with Calculator, Measurements and both workbenches**, beside the old pages. Done: it is
+   `engine/page_via`, at `/app/via`. It still takes `bake`, `mesher_fields` and `run_summary_ui` from the page of
+   `via_3d`, so step 4 has to move them.
 3. **Optimiser and Parameter Search** with a choice of the solver. Done when everything that the old pages can do works here.
 4. **Remove the old pages.** Done when `/app/via-25d` and `/app/via-3d` lead to `/app/via`, and the home page, the
    screenshots and the docs show one page.
@@ -311,8 +312,9 @@ The app works after each step, and each is a commit.
 
 - **2.5D follows edits.** The [style guide](../guide/egui_style_guide#_5-explicit-run-dirty-state-feedback) prefers a
   button for every calculation. This is an exception for what takes less than 0.2 s: with two buttons, you would have to
-  press both to compare. In a browser it is slower, by how much isn't measured yet. Step 2 measures it, keeps the button
-  there if it takes longer, and adds the exception to the guide.
+  press both to compare. In a browser it takes 50 to 180 ms after an edit, measured on a computer with 16 threads for
+  single-ended and differential vias, also while 3D runs, so there is no button there either. Only the first solve takes
+  longer, 1.2 s, as the workers have to start.
 - **Old 3D numbers stay, in grey.** Someone could read them as those of the new design, so the title bar and a line below
   say that they aren't.
 

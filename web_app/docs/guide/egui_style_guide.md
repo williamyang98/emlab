@@ -32,7 +32,8 @@ need it:
 | 2D Workbench shell, viewport & form widgets | `engine/electrostatic_2d_ui/src/lib.rs`, `viewport.rs`, `widgets.rs` |
 | `Parameter Search` tab | `engine/search_ui/src/panel.rs` |
 | Designer + Search page | `engine/transmission_line_3d/src/page.rs` |
-| Stackup column and parameter panels of a via | `engine/via_design/src/ui/designer.rs` (both via pages) |
+| Stackup column and parameter panels of a via | `engine/via_design/src/ui/designer.rs` (all via pages) |
+| One design with two solvers | `engine/page_via/src/lib.rs`, `calculator.rs`; its table and plots are in `engine/via_design/src/ui/measurements.rs` |
 
 ---
 
@@ -275,6 +276,9 @@ The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
 - **Prefer explicit run/calculate over auto-solving on every edit.** Keep editable draft state
   separate from the last solved configuration (auto-solving only on initial page load or when
   loading a preset).
+- **What takes less than 0.2 s, also in a browser, may follow every edit** instead, without a button.
+  Measure it in a release build first. Solve in the background, so that a drag stays smooth, and keep
+  the last results until the new ones are there. Reference: `engine/page_via/src/cuts.rs`.
 - **Pause or Cancel, never "Stop".** `Pause` holds a run that `Start` picks up again: it is in the
   toolbar (`ui::playback_bar`), which looks the same in every view. `Cancel` ends a run or search
   for good (`ui::cancel_button`): it takes the place of `Calculate` or `Run Search` meanwhile.

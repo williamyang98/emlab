@@ -56,6 +56,17 @@ pub fn tab_strip<'a>(
 /// Line chart of `plot`, filling the available height. Dashed series draw dashed.
 pub fn cartesian_plot(ui: &mut Ui, id_salt: impl AsIdSalt, plot: &PlotData) {
     let dark = ui.visuals().dark_mode;
+    cartesian_plot_in_colors(ui, id_salt, plot, |i| theme::series(i, dark));
+}
+
+/// [`cartesian_plot`], where `color_of` gives the colour of the series with an index.
+pub fn cartesian_plot_in_colors(
+    ui: &mut Ui,
+    id_salt: impl AsIdSalt,
+    plot: &PlotData,
+    color_of: impl Fn(usize) -> egui::Color32,
+) {
+    let dark = ui.visuals().dark_mode;
     Plot::new((id_salt, plot.title.as_str()))
         .legend(Legend::default())
         .grid_color(Palette::of(dark).plot_axis)
@@ -66,7 +77,7 @@ pub fn cartesian_plot(ui: &mut Ui, id_salt: impl AsIdSalt, plot: &PlotData) {
             for (idx, series) in plot.series.iter().enumerate() {
                 let mut line = Line::new(&series.name, PlotPoints::from(series.points.clone()))
                     .width(1.8)
-                    .color(theme::series(idx, dark));
+                    .color(color_of(idx));
                 if series.dashed {
                     line = line.style(LineStyle::dashed_dense());
                 }
