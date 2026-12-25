@@ -20,6 +20,20 @@ Pairs have their differential impedance here. The tests also check the common mo
 
 **Finer cells help.** With cells of 0.4, 0.2 and 0.1 mm, a 3D line is off by −2.1 %, −0.3 % and +0.7 %. The formula itself is only good to about 1 %.
 
+## Coaxial cable
+
+In 3D, with PTFE. Both shapes have an exact formula, so all of the difference is ours. The square one follows the cells, and the round one can't.
+
+| Cells across the inner conductor | Round, 51.83 Ω | Limit | Square, 25.40 Ω | Limit |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | −7.1 % | 9 % | −2.2 % | 3 % |
+| 16 | −4.2 % | 4.5 % | −0.8 % | 1.5 % |
+| 32 | −2.0 % | 2.25 % | −0.3 % | 0.75 % |
+
+**Round copper reads low in 3D, because it is made of steps.** Our 2D solver gives the same impedance as 3D to within 0.2 % if it gets the same steps and the same cells. With much finer cells but still the steps of the first row, it stays about 4 % low. So the steps are more than half of the difference, and the cells are the rest.
+
+The effective εr is that of PTFE to within 0.02 %. The limit is 0.2 %.
+
 ## Effective εr
 
 This is what sets how fast a signal is. In 3D, from the phase between two ports.
@@ -68,6 +82,7 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 | `engine/ec_fdtd_scenarios/src/cases/microstrip_z0.rs` | Microstrips in 3D | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/coupled_microstrip.rs` | Microstrip pairs in 3D | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/stripline.rs` | Striplines in 3D | No, needs a GPU |
+| `engine/ec_fdtd_scenarios/src/cases/coax_line.rs` | Coaxial cables in 3D | No, needs a GPU |
 | `engine/transmission_line_3d/tests/transmission_line_pipeline.rs` | That finer cells measure the same line | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/terminated_line.rs` | The same line with five meshes | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/stepped_sparams.rs` | The wide piece | No, needs a GPU |

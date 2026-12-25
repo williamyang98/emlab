@@ -55,8 +55,8 @@ use ec_fdtd_3d::{
 
 use crate::{
     cases::{
-        basic, coax_via, coax_via::CoaxViaPoint, coupled_microstrip, cpml_line, lumped_circuits,
-        lumped_load, microstrip_z0, patch_antenna, planar_phased_array,
+        basic, coax_line, coax_via, coax_via::CoaxViaPoint, coupled_microstrip, cpml_line, lumped_circuits,
+        lumped_load, metal_box, microstrip_z0, patch_antenna, planar_phased_array,
         slot_antenna, stepped_sparams, stripline, terminated_line,
         terminated_line::MeshConvergencePoint,
     },
@@ -288,10 +288,21 @@ pub enum ScenarioId {
     CoaxVia25um,
     Stripline50OhmFr4,
     StriplinePair100OhmFr4,
+    MetalBoxAir,
+    MetalBoxAirFine,
+    MetalBoxUneven,
+    MetalBoxLossy,
+    MetalBoxMagnetic,
+    CoaxRound8Cells,
+    CoaxRound16Cells,
+    CoaxRound32Cells,
+    CoaxSquare8Cells,
+    CoaxSquare16Cells,
+    CoaxSquare32Cells,
 }
 
 impl ScenarioId {
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 53] = [
         Self::Dipole,
         Self::SingleEndedMicrostrip,
         Self::DifferentialPair,
@@ -334,6 +345,17 @@ impl ScenarioId {
         Self::CoaxVia25um,
         Self::Stripline50OhmFr4,
         Self::StriplinePair100OhmFr4,
+        Self::MetalBoxAir,
+        Self::MetalBoxAirFine,
+        Self::MetalBoxUneven,
+        Self::MetalBoxLossy,
+        Self::MetalBoxMagnetic,
+        Self::CoaxRound8Cells,
+        Self::CoaxRound16Cells,
+        Self::CoaxRound32Cells,
+        Self::CoaxSquare8Cells,
+        Self::CoaxSquare16Cells,
+        Self::CoaxSquare32Cells,
     ];
 
     /// The family [`Variant`](family::Variant) declaring this scenario: its slug, label,
@@ -382,6 +404,17 @@ impl ScenarioId {
             Self::CoaxVia25um => &coax_via::CELLS_25UM,
             Self::Stripline50OhmFr4 => &stripline::FR4_50OHM,
             Self::StriplinePair100OhmFr4 => &stripline::FR4_100OHM_PAIR,
+            Self::MetalBoxAir => &metal_box::AIR,
+            Self::MetalBoxAirFine => &metal_box::AIR_FINE,
+            Self::MetalBoxUneven => &metal_box::UNEVEN,
+            Self::MetalBoxLossy => &metal_box::LOSSY,
+            Self::MetalBoxMagnetic => &metal_box::MAGNETIC,
+            Self::CoaxRound8Cells => &coax_line::ROUND_8,
+            Self::CoaxRound16Cells => &coax_line::ROUND_16,
+            Self::CoaxRound32Cells => &coax_line::ROUND_32,
+            Self::CoaxSquare8Cells => &coax_line::SQUARE_8,
+            Self::CoaxSquare16Cells => &coax_line::SQUARE_16,
+            Self::CoaxSquare32Cells => &coax_line::SQUARE_32,
         }
     }
 
@@ -448,6 +481,8 @@ pub fn family_variants() -> Vec<&'static dyn AnyVariant> {
         .chain(entries::<terminated_line::MeshConvergence>())
         .chain(entries::<coax_via::CoaxVia>())
         .chain(entries::<stripline::Stripline>())
+        .chain(entries::<metal_box::MetalBox>())
+        .chain(entries::<coax_line::CoaxLine>())
         .collect()
 }
 

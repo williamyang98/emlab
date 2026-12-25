@@ -775,6 +775,28 @@ fn validate_coax_cage(
     Ok(())
 }
 
+/// Resonance of a closed metal box of `size_m`, filled with one lossless material (Hz). Exact. `mode` has the half waves
+/// along each axis, of which at most one can be 0.
+pub fn box_resonance_hz(size_m: [f64; 3], mode: [u32; 3], epsilon_r: f64, mu_r: f64) -> f64 {
+    let half_waves_per_m = size_m.iter().zip(mode).map(|(size, n)| (f64::from(n) / size).powi(2)).sum::<f64>().sqrt();
+    0.5 * C0_SI / (epsilon_r * mu_r).sqrt() * half_waves_per_m
+}
+
+/// Impedance of a coaxial line between circles of radius `inner_m` and `outer_m`. Exact.
+pub fn round_coax_z0(inner_m: f64, outer_m: f64, epsilon_r: f64) -> f64 {
+    ETA_0_SI / (2.0 * PI * epsilon_r.sqrt()) * (outer_m / inner_m).ln()
+}
+
+/// Impedance of a coaxial line between squares with sides of `inner_m` and `outer_m`. Each side of the inner one has the
+/// field of a parallel plate capacitor, and each corner adds as much as `1 - 2 ln(2) / pi` of a square piece of it
+/// (from conformal mapping). That is exact when the sides are long compared with the gap. When they are twice the gap,
+/// it is 0.01 % off.
+pub fn square_coax_z0(inner_m: f64, outer_m: f64, epsilon_r: f64) -> f64 {
+    let gap_m = 0.5 * (outer_m - inner_m);
+    let corner = 1.0 - 2.0 * std::f64::consts::LN_2 / PI;
+    ETA_0_SI / epsilon_r.sqrt() / (4.0 * (inner_m / gap_m + corner))
+}
+
 /// Closed-form TEM impedance of a coaxial via: a barrel of radius `a` inside `N` return vias of
 /// radius `b` on a circle of radius `R`, in a dielectric of `epsilon_r`:
 ///

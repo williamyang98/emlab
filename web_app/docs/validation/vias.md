@@ -27,7 +27,7 @@ L and C are the inductance and capacitance of the via, and Z is $\sqrt{L/C}$, it
 
 With **wide holes in the planes** (the two last rows), the impedance is 14 and 22 % too low. Probably that is because the trace crosses the hole before it is over copper, which the model doesn't know.
 
-**3D has too much capacitance, and it depends on the cells.** Probably that is because round copper has steps as large as the cells.
+**3D has too much capacitance, and it depends on the cells.** Much of that is probably because round copper has steps as large as the cells: they also make the impedance of a [coaxial cable](./lines#coaxial-cable) too low, where we know the exact one.
 
 | Cells | C of `ms1_ms1` | C of `ms1a_ms1a` | C of `ms2_ms2` | Z of the three |
 | --- | ---: | ---: | ---: | ---: |

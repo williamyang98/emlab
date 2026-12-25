@@ -1,9 +1,9 @@
 //! Unit tests for analytical RF microstrip and S-parameter reference formulas.
 
 use rf_math::{
-    C0_SI, Complex64, ETA_0_SI, cascaded_line_sparams, coupled_microstrip_kirschning_jensen,
+    C0_SI, Complex64, ETA_0_SI, box_resonance_hz, cascaded_line_sparams, coupled_microstrip_kirschning_jensen,
     fft_inplace, ifft_inplace, irfft_real, microstrip_hammerstad_jensen, microstrip_wheeler,
-    parallel_plate_impedance, rfft_real,
+    parallel_plate_impedance, rfft_real, round_coax_z0, square_coax_z0,
 };
 
 #[test]
@@ -264,4 +264,18 @@ fn cohn_stripline_and_coupled_stripline_match_textbook_limits() {
     assert!(tight.z0_even_ohms > sl.z0_ohms && tight.z0_odd_ohms < sl.z0_ohms);
     assert!((tight.z_diff_ohms - 2.0 * tight.z0_odd_ohms).abs() < 1e-12);
     assert!((tight.z_common_ohms - 0.5 * tight.z0_even_ohms).abs() < 1e-12);
+}
+
+#[test]
+fn box_and_coax_formulas_match_textbook_values() {
+    // The standing wave of a cube is as long as the diagonal of its face
+    let cube = box_resonance_hz([0.01; 3], [1, 1, 0], 1.0, 1.0);
+    assert!((cube / (C0_SI / (0.01 * 2f64.sqrt())) - 1.0).abs() < 1e-12);
+    assert!((box_resonance_hz([0.01; 3], [1, 1, 0], 2.0, 2.0) / cube - 0.5).abs() < 1e-12);
+
+    // About 60 ln(b / a)
+    assert!((round_coax_z0(1.0, std::f64::consts::E, 1.0) - 59.958).abs() < 1e-3);
+    // The square in a square of twice its size has a capacitance of 10.2341 ε per metre
+    let capacitance = ETA_0_SI / square_coax_z0(1.0, 2.0, 1.0);
+    assert!((capacitance / 10.2341 - 1.0).abs() < 1.5e-4, "{capacitance}");
 }
