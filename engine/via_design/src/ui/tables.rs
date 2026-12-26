@@ -76,15 +76,15 @@ const COPPER: [Column; 8] = [
         title: "Pad",
         unit: Unit::Size,
         help: "Whether the via has a pad, and its diameter. It needs one where a trace joins it or the barrel ends. \
-               Elsewhere it is unused: it adds capacitance, and many fabs remove it. A grey diameter follows the one \
-               for all layers; edit it to set this layer's own.",
+               Elsewhere it is unused: it adds capacitance, and many fabs remove it. A grey diameter follows the \
+               Default row; edit it to set this layer's own.",
         width: [62.0, 100.0],
     },
     Column {
         title: "Antipad",
         unit: Unit::Size,
-        help: "Diameter of the opening in the ground copper round the via. Grey follows the one for all layers; \
-               edit it to set this layer's own.",
+        help: "Diameter of the opening in the ground copper round the via. Grey follows the Default row; edit it to \
+               set this layer's own.",
         width: [48.0, 84.0],
     },
     Column {
@@ -103,7 +103,7 @@ const SHAPE: Column = Column {
     title: "Shape",
     unit: Unit::None,
     help: "Of the antipad: a circle round each via of the pair, or one slot round both that is as wide. Grey follows \
-           the one for all layers; pick one to set this layer's own.",
+           the Default row; pick one to set this layer's own.",
     width: [64.0, 70.0],
 };
 
@@ -290,9 +290,20 @@ impl Grid {
     }
 
     fn cell<R>(&self, ui: &mut Ui, row: usize, column: usize, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+        self.span(ui, row, column..=column, add_contents)
+    }
+
+    /// One cell over all of `columns`.
+    fn span<R>(
+        &self,
+        ui: &mut Ui,
+        row: usize,
+        columns: std::ops::RangeInclusive<usize>,
+        add_contents: impl FnOnce(&mut Ui) -> R,
+    ) -> R {
         let y = self.row_centre(row);
-        let rect = Rect::from_x_y_ranges(self.columns[column], y - 0.5 * ROW_HEIGHT..=y + 0.5 * ROW_HEIGHT);
-        cell(ui, rect, add_contents)
+        let x = self.columns[*columns.start()].min..=self.columns[*columns.end()].max;
+        cell(ui, Rect::from_x_y_ranges(x, y - 0.5 * ROW_HEIGHT..=y + 0.5 * ROW_HEIGHT), add_contents)
     }
 }
 
@@ -483,9 +494,11 @@ fn copper_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, 
         columns.insert(6, SHAPE);
     }
     let [gap, buttons] = [6, 7].map(|column| column + usize::from(is_pair));
-    let (grid, drawing) = Grid::new(ui, &columns, HEADER_HEIGHT[1], Some(DRAWING_WIDTH), layers.len());
+    let (grid, drawing) = Grid::new(ui, &columns, HEADER_HEIGHT[1], Some(DRAWING_WIDTH), layers.len() + 1);
     grid.header(ui, &columns, fields.unit);
-    for (row, &layer) in layers.iter().enumerate() {
+    default_row(ui, &grid, config, fields);
+    let rows: Vec<_> = layers.into_iter().zip(1..).collect();
+    for &(layer, row) in &rows {
         grid.row(ui, "Layer", row, layer, selected);
         grid.cell(ui, row, 0, |ui| layer_cell(ui, config, layer));
         grid.cell(ui, row, 1, |ui| thickness_cell(ui, config, layer, selected, fields));
@@ -510,7 +523,7 @@ fn copper_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, 
             if is_selected && config.layers.contains_key(&layer) {
                 let reset = ui
                     .add(ui::icon_button(icons::ICON_UNDO))
-                    .on_hover_text("Use the antipad and pad of all layers here again");
+                    .on_hover_text("Use the pad and antipad of the Default row here again");
                 name(&reset, format!("Reset L{layer}"));
                 if reset.clicked() {
                     config.layers.remove(&layer);
@@ -523,8 +536,80 @@ fn copper_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, 
             }
         });
     }
-    let centres: Vec<_> = layers.iter().enumerate().map(|(row, &layer)| (layer, grid.row_centre(row))).collect();
+    let centres: Vec<_> = rows.into_iter().map(|(layer, row)| (layer, grid.row_centre(row))).collect();
     drawing_ui(ui, drawing, &centres, config, selected);
+}
+
+/// The first row of the copper layers: the pad and antipad of all layers without their own.
+fn default_row(ui: &mut Ui, grid: &Grid, config: &mut ViaConfig, fields: &mut Fields) {
+    let is_pair = config.is_differential();
+    // It has no thickness, so its title can be wider than the number of a layer
+    let help = "For all layers without a pad or antipad of their own, whose values are grey";
+    grid.span(ui, 0, 0..=1, |ui| {
+        ui.add(egui::Label::new(RichText::new("Default").strong()).selectable(false)).on_hover_text(help);
+    });
+    let unit = fields.unit;
+    let mut size = |ui: &mut Ui, param, label: &str, help: &str, range_m, value_m: &mut f64| {
+        let problem = fields.problem(param);
+        fields.watch(ui, param, |ui| {
+            let (response, edited) = ui::with_tone_outline(ui, problem.map(|_| Tone::Fail), |ui| {
+                length(ui, unit, true, *value_m, range_m)
+            });
+            name(&response, label.to_owned());
+            response.on_hover_text(problem.unwrap_or(help));
+            *value_m = edited.unwrap_or(*value_m);
+        });
+    };
+    grid.cell(ui, 0, 4, |ui| {
+        let help = "Keep pads on the layers that the via passes without a trace, inside the antipads of planes and \
+                    pour. They add capacitance along the barrel; many fabs remove them.";
+        let unused = ui::checkbox(ui, &mut config.unused_pads, "").on_hover_text(help);
+        name(&unused, "Default for unused pads".to_owned());
+        let help = "Dp: diameter of the pads on all layers without one of their own";
+        let value_m = &mut config.pad_diameter_m;
+        size(ui, ViaSearchParam::PadDiameter, "Default pad diameter", help, 0.2e-3..=2.5e-3, value_m);
+    });
+    grid.cell(ui, 0, 5, |ui| {
+        let help = "Da: diameter of the opening in the ground copper of all layers without one of their own";
+        let value_m = &mut config.antipad_diameter_m;
+        size(ui, ViaSearchParam::AntipadDiameter, "Default antipad", help, 0.3e-3..=5.0e-3, value_m);
+    });
+    if is_pair {
+        grid.cell(ui, 0, 6, |ui| {
+            let label = "Default antipad shape";
+            let (response, picked) = shape_combo(ui, label, config.antipad_shape, true);
+            response.on_hover_text(
+                "A circle round each via of the pair, or one slot round both that is as wide. A slot takes away the \
+                 copper between the vias, which raises their impedance a little.",
+            );
+            config.antipad_shape = picked.unwrap_or(config.antipad_shape);
+        });
+    }
+    grid.cell(ui, 0, 7 + usize::from(is_pair), |ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        // Below the button that a layer has before these
+        ui.add_space(ICON_WIDTH);
+        for param in [ViaSearchParam::PadDiameter, ViaSearchParam::AntipadDiameter] {
+            tune_button(ui, config, param, fields);
+        }
+    });
+}
+
+/// The choice of an antipad's shape, grey unless `is_own`. Returns the one that was picked.
+fn shape_combo(ui: &mut Ui, label: &str, now: AntipadShape, is_own: bool) -> (Response, Option<AntipadShape>) {
+    let mut text = RichText::new(now.label());
+    if !is_own {
+        text = text.color(Palette::of_ui(ui).text_muted);
+    }
+    let combo = egui::ComboBox::from_id_salt(("via_design:antipad_shape", label))
+        .width(ui.available_width())
+        .selected_text(text)
+        .show_ui(ui, |ui| {
+            let picked = |shape: &AntipadShape| ui.selectable_label(*shape == now, shape.label()).clicked();
+            AntipadShape::ALL.into_iter().filter(picked).last()
+        });
+    name(&combo.response, label.to_owned());
+    (combo.response, combo.inner.flatten())
 }
 
 fn thickness_cell(
@@ -711,25 +796,14 @@ fn antipad_cell(ui: &mut Ui, config: &mut ViaConfig, layer: usize, selected: &mu
 
 /// Whether the antipad of a pair is round or a slot.
 fn shape_cell(ui: &mut Ui, config: &mut ViaConfig, layer: usize, selected: &mut Option<usize>, fields: &mut Fields) {
-    let now = config.antipad_shape_at(layer);
-    let mut text = RichText::new(now.label());
-    if config.layers.get(&layer).is_none_or(|own| own.antipad_shape.is_none()) {
-        text = text.color(Palette::of_ui(ui).text_muted);
-    }
+    let is_own = config.layers.get(&layer).is_some_and(|own| own.antipad_shape.is_some());
     fields.watch_as(ui, Editing::LayerAntipad { layer }, |ui| {
-        let combo = egui::ComboBox::from_id_salt(("via_design:antipad_shape", layer))
-            .width(ui.available_width())
-            .selected_text(text)
-            .show_ui(ui, |ui| {
-                let picked = |shape: &AntipadShape| ui.selectable_label(*shape == now, shape.label()).clicked();
-                AntipadShape::ALL.into_iter().filter(picked).last()
-            });
-        name(&combo.response, format!("Antipad shape on L{layer}"));
-        select_with(&combo.response, layer, selected);
-        if let Some(shape) = combo.inner.flatten() {
-            config.edit_layer(layer, |own| own.antipad_shape = Some(shape));
+        let label = format!("Antipad shape on L{layer}");
+        let (response, picked) = shape_combo(ui, &label, config.antipad_shape_at(layer), is_own);
+        select_with(&response, layer, selected);
+        if picked.is_some() {
+            config.edit_layer(layer, |own| own.antipad_shape = picked);
         }
-        combo.response
     });
 }
 
@@ -1083,16 +1157,41 @@ mod tests {
         assert_eq!(h.state().config.antipad_shape, AntipadShape::Round, "that of the others");
         assert_eq!(h.state().selected, Some(planes[1]));
 
-        // The choice for all layers leaves those with one of their own alone
+        // The Default row leaves layers with a shape of their own alone
         pick(&mut h, &format!("Antipad shape on L{}", planes[0]), "round");
-        pick(&mut h, "Antipads, signal via", "slot");
+        pick(&mut h, "Default antipad shape", "slot");
         assert_eq!(h.state().config.slot_layers(), planes[1..]);
         click(&mut h, &format!("Layer L{}", planes[1]));
         click(&mut h, &format!("Reset L{}", planes[1]));
         assert!(!h.state().config.layers.get(&planes[1]).is_some_and(|own| own.antipad_shape.is_some()));
 
         let single = harness(ViaConfig::from_preset(ViaPreset::FourLayer));
-        assert!(!has(&single, "Antipad shape on L2"));
+        assert!(!has(&single, "Antipad shape on L2") && !has(&single, "Default antipad shape"));
+    }
+
+    #[test]
+    fn the_default_row_sets_the_layers_without_their_own() {
+        let mut h = harness(ViaConfig::from_preset(ViaPreset::FourLayer));
+        type_into(&mut h, "Antipad on L2", "1.3");
+        type_into(&mut h, "Pad diameter on L6", "0.7");
+        let selected = h.state().selected;
+        type_into(&mut h, "Default antipad", "1.2");
+        type_into(&mut h, "Default pad diameter", "0.5");
+        let config = &h.state().config;
+        let mm = |m: f64| (m * 1e5).round() / 100.0;
+        assert_eq!([2, 4].map(|i| mm(config.antipad_diameter_at(i))), [1.3, 1.2]);
+        assert_eq!([0, 6].map(|i| mm(config.pad_diameter_at(i))), [0.5, 0.7]);
+        assert_eq!(h.state().selected, selected, "it is no layer");
+
+        assert!(!h.state().config.has_pad(2));
+        click(&mut h, "Default for unused pads");
+        assert!(h.state().config.has_pad(2) && h.state().config.has_pad(4));
+        for (button, param) in
+            [("Tune Dp", ViaSearchParam::PadDiameter), ("Tune Da", ViaSearchParam::AntipadDiameter)]
+        {
+            click(&mut h, button);
+            assert_eq!(h.state().picked, Some(param));
+        }
     }
 
     #[test]
@@ -1260,6 +1359,8 @@ mod tests {
     fn the_preview_follows_the_cell_being_dragged() {
         let mut h = harness(ViaConfig::from_preset(ViaPreset::FourLayer));
         for (label, editing) in [
+            ("Default antipad", Editing::AntipadDiameter),
+            ("Default pad diameter", Editing::PadDiameter),
             ("Antipad on L2", Editing::LayerAntipad { layer: 2 }),
             ("Gap on L2", Editing::PadGap { layer: 2 }),
             ("Pad diameter on L6", Editing::LayerPad { layer: 6 }),
@@ -1286,7 +1387,7 @@ mod tests {
         let why = "The drill is wider than the pad";
         for (drill, is_wrong) in [("0.3", false), ("0.9", true)] {
             type_into(&mut h, "Drill Ø, signal via", drill);
-            for label in ["Drill Ø, signal via", "Pad Ø, signal via"] {
+            for label in ["Drill Ø, signal via", "Default pad diameter"] {
                 h.get_by_label(label).hover();
                 h.run_steps(60);
                 assert_eq!(h.query_all_by_label(why).count() > 0, is_wrong, "{drill}: {label}");

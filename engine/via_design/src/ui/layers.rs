@@ -7,7 +7,7 @@ use super::diagrams;
 use super::form::{self, Cells};
 use super::panels::Fields;
 use crate::{
-    AntipadShape, Backdrill, BoardSide, FenceMeshing, FencePitch, RingAngles, StitchingFence, ViaConfig,
+    Backdrill, BoardSide, FenceMeshing, FencePitch, RingAngles, StitchingFence, ViaConfig,
     ViaSearchParam, ViaShape, ViaSpan, preview3d::Editing,
 };
 
@@ -52,7 +52,8 @@ fn shapes() -> [(ViaShape, String); 2] {
     [(ViaShape::Round, "round".to_owned()), (ViaShape::Square, "square".to_owned())]
 }
 
-/// The sizes of the signal via, its drill and its pads. Returns whether it changed where the via goes.
+/// The drill of the signal via, and how far apart those of a pair are. Its pads and antipads are in the table of the
+/// copper layers. Returns whether it changed where the via goes.
 pub(super) fn signal_via_ui(ui: &mut Ui, config: &mut ViaConfig, fields: &mut Fields) -> bool {
     let mut changed = false;
     let kind = config.via_kind().label().to_owned();
@@ -64,22 +65,7 @@ pub(super) fn signal_via_ui(ui: &mut Ui, config: &mut ViaConfig, fields: &mut Fi
         cells.param(ui, config, ViaSearchParam::DrillDiameter, "Drill Ø", drill, range, fields, |c| {
             &mut c.drill_diameter_m
         });
-        let help = "Of the pads on all layers, except those with one of their own in the table";
-        cells.param(ui, config, ViaSearchParam::PadDiameter, "Pad Ø", help, 0.2e-3..=2.5e-3, fields, |c| {
-            &mut c.pad_diameter_m
-        });
-        let help = "Opening in the ground copper of each layer that the via passes, except those with one of their own \
-                    in the table";
-        let range = 0.3e-3..=5.0e-3;
-        cells.param(ui, config, ViaSearchParam::AntipadDiameter, "Antipad Ø", help, range, fields, |c| {
-            &mut c.antipad_diameter_m
-        });
         if config.is_differential() {
-            let options = AntipadShape::ALL.map(|shape| (shape, shape.label().to_owned()));
-            let help = "A circle round each via of the pair, or one slot round both that is as wide. A slot takes away \
-                        the copper between the vias, which raises their impedance a little. For all layers, except \
-                        those with a shape of their own in the table.";
-            changed |= cells.choice(ui, "Antipads", help, &mut config.antipad_shape, &options);
             let help = "Between the centres of the + and − vias";
             let range = 0.4e-3..=3.5e-3;
             cells.param(ui, config, ViaSearchParam::ViaPitch, "Pitch", help, range, fields, |c| {
@@ -93,13 +79,15 @@ pub(super) fn signal_via_ui(ui: &mut Ui, config: &mut ViaConfig, fields: &mut Fi
         if has_ends {
             changed |= drill_span_ui(ui, cells, config);
             changed |= backdrills_ui(ui, cells, config, fields);
-            let help = "Keep pads on the layers that the via passes without a trace, inside the antipads of planes and \
-                        pour. They add capacitance along the barrel; many fabs remove them. The table has them for \
-                        each layer.";
-            changed |= cells.checkbox(ui, &mut config.unused_pads, "Unused pads", help);
         }
         cells.finish(ui);
-        diagrams::signal_via(ui, picture, config, cells.marked());
+        // Their symbols are in this drawing too
+        let in_table = match fields.spotlight.editing.or(fields.spotlight.pointed) {
+            Some(Editing::PadDiameter) => Some("Dp"),
+            Some(Editing::AntipadDiameter) => Some("Da"),
+            _ => None,
+        };
+        diagrams::signal_via(ui, picture, config, cells.marked().or(in_table));
         if !has_ends {
             ui.weak("The via needs two signal layers.");
         }

@@ -145,7 +145,7 @@ pub(super) fn signal_via(ui: &Ui, rect: Rect, config: &ViaConfig, marked: Option
     let edge = s.half_width();
     s.fill([-edge, edge], [top, bottom], s.dielectric);
     s.fill([-edge, edge], [plane - COPPER, plane + COPPER], s.ground);
-    // The shape that this panel sets, not that of single layers
+    // The default shape, not that of single layers
     if is_pair && config.antipad_shape == AntipadShape::Slot {
         s.fill([-PAIR, PAIR], [plane - COPPER, plane + COPPER], s.dielectric);
     }

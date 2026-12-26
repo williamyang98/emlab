@@ -228,12 +228,11 @@ mod tests {
             );
         harness.run();
         let [left, right] = [
-            ["Drilled, signal via", "Backdrill Ø, bottom", "Shape, return vias", "Edge offset, via fence"].as_slice(),
+            ["Backdrill Ø, bottom", "Shape, return vias", "Edge offset, via fence"].as_slice(),
             &[
                 "Drill Ø, signal via",
-                "Pad Ø, signal via",
-                "Antipad Ø, signal via",
                 "Pitch, signal via",
+                "Drilled, signal via",
                 "Stub left, bottom",
                 "Distance, return vias",
                 "Placed, return vias",
