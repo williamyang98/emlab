@@ -22,6 +22,7 @@ use crate::optimiser_runs::OptimiserRuns;
 
 /// One parameter row of the form. `bounds` stays `None` until edited, so untouched limits keep
 /// following the draft geometry.
+#[derive(Clone)]
 struct ParamRow {
     param: ViaSearchParam,
     enabled: bool,
@@ -179,6 +180,7 @@ fn mostly_affects(param: ViaSearchParam) -> &'static str {
         ViaSearchParam::TraceWidth(FeedEnd::Exit) => "Exit trace",
         ViaSearchParam::TraceGap => "Both traces",
         ViaSearchParam::AntipadDiameter | ViaSearchParam::PadDiameter => "Entry and exit transitions",
+        ViaSearchParam::LayerAntipad(_) => "The via near that layer",
         _ => "Via core",
     }
 }
@@ -410,20 +412,22 @@ fn score_graph_ui<R: OptimisedResults>(ui: &mut egui::Ui, engine: &ViaOptimiser<
 impl OptimiserForm {
     fn sync_with_config(&mut self, config: &ViaConfig) {
         let key = (config.is_differential(), config.has_antipad());
+        let row = |(param, enabled)| ParamRow { param, enabled, bounds: None };
         if self.rows_for != Some(key) {
             self.rows_for = Some(key);
-            let row = |(param, enabled)| ParamRow {
-                param,
-                enabled,
-                bounds: None,
-            };
             let widths = ViaOptimiseSpec::TRACE_WIDTHS.map(|p| (p, true));
             let gap = config
                 .is_differential()
                 .then_some((ViaSearchParam::TraceGap, false));
             self.feed = widths.into_iter().chain(gap).map(row).collect();
-            let body = ViaOptimiseSpec::body_params(config);
-            self.body = body.into_iter().map(row).collect();
+            self.body.clear();
+        }
+        // Another layer gets a row of its own, and the rest stay as they were set
+        let body = ViaOptimiseSpec::body_params(config);
+        if !self.body.iter().map(|row| row.param).eq(body.iter().map(|(param, _)| *param)) {
+            let old = std::mem::take(&mut self.body);
+            let kept = |param| old.iter().find(|row| row.param == param).cloned();
+            self.body = body.into_iter().map(|new| kept(new.0).unwrap_or_else(|| row(new))).collect();
         }
         // The gap can't match two different lines, which the widths still can.
         let gap = ViaSearchParam::TraceGap;
@@ -746,6 +750,11 @@ impl OptimiserForm {
         ui.add_space(6.0);
         ui.weak("Via body: one run each to measure the effect, then all moved together");
         for row in &mut state.body {
+            if let ViaSearchParam::LayerAntipad(layer) = row.param
+                && config.antipad_layers().first() == Some(&layer)
+            {
+                ui.weak("Antipad of one layer, which then has its own instead of Da");
+            }
             if let Some(on) = param_row_ui(ui, row, config, unit, &resolved, best(row.param)) {
                 row.enabled = on;
             }
@@ -1306,6 +1315,15 @@ mod tests {
         for label in ["Probe pad", "Waiting, up to 5 runs"] {
             assert!(h.query_by_label(label).is_some(), "no {label}");
         }
+
+        // One layer's antipad costs a run of its own
+        h.get_by_label("Antipad diameter on L2").click();
+        h.run();
+        let spec = h.state_mut().0.spec(ViaSolver::Fdtd3d, &config);
+        assert!(spec.body.iter().any(|v| v.param == ViaSearchParam::LayerAntipad(2)));
+        assert!(h.query_by_label("Probe one antipad").is_some());
+        h.get_by_label("Antipad diameter on L2").click();
+        h.run();
 
         h.state_mut().1 = ViaSolver::Cuts25d;
         h.run();

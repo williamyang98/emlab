@@ -1854,6 +1854,13 @@ impl ViaConfig {
         self.drilled_planes().next().is_some()
     }
 
+    /// The copper layers with an antipad: the planes and poured layers that the drill passes, top to bottom.
+    pub fn antipad_layers(&self) -> Vec<usize> {
+        let mut layers: Vec<usize> = self.drilled_planes().chain(self.drilled_pour()).collect();
+        layers.sort_unstable();
+        layers
+    }
+
     /// Whether a pierced ground plane at `plane_idx` belongs to the exit side (closer in `z` to
     /// the exit signal layer than to the entry signal layer).
     pub fn is_exit_antipad_plane(&self, plane_idx: usize) -> bool {

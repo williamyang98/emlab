@@ -81,7 +81,9 @@ fn editing(param: ViaSearchParam) -> Option<Editing> {
         ViaSearchParam::ViaPitch => Editing::ViaPitch,
         ViaSearchParam::DrillDiameter => Editing::DrillDiameter,
         ViaSearchParam::PadDiameter => Editing::PadDiameter,
-        ViaSearchParam::AntipadDiameter | ViaSearchParam::ExitAntipadDiameter => Editing::AntipadDiameter,
+        ViaSearchParam::AntipadDiameter | ViaSearchParam::ExitAntipadDiameter | ViaSearchParam::LayerAntipad(_) => {
+            Editing::AntipadDiameter
+        }
         ViaSearchParam::RingDistance => Editing::RingDistance,
         ViaSearchParam::ReturnViaDiameter => Editing::ReturnViaDiameter,
         ViaSearchParam::TraceWidth(_) => return None,

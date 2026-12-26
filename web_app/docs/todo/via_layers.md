@@ -1,6 +1,6 @@
 # Vias, Layer by Layer
 
-A plan, of which steps 1 to 4 are built. The [Via page](../design/via_page) gets one table for the copper layers and
+A plan, of which steps 1 to 5 are built. The [Via page](../design/via_page) gets one table for the copper layers and
 one for the dielectrics. Antipads and pads are set for each layer, and all round sizes are diameters, as on a drill
 list.
 
@@ -230,9 +230,8 @@ The app works after each step, and each is a commit.
    them for all layers until step 6.
 4. **Imported boards.** Done: each layer gets the antipad and the pad that it has on the board, and a pair the mean of
    its two vias. The USB pair of the real board is closer to 3D than before.
-5. **Optimiser and Parameter Search.** They get the antipad of one layer beside that of all layers and that of the
-   exit side. Only what is ticked today is ticked at first, as each parameter costs a run. Done when the default runs
-   are unchanged, and a test tunes one layer alone.
+5. **Optimiser and Parameter Search.** Done: they have the antipad of one layer beside that of all layers and that of
+   the exit side. It is off at first, as each parameter costs a run.
 6. **The two tables** replace the fields for layers, copper, dielectrics, trace widths, pads and antipads. Done when
    everything that the old fields could do works here, tests drive the tables without a window, and they look right in
    both themes and in a window 1280 px wide.

@@ -1139,8 +1139,20 @@ impl PyViaConfig {
     ///
     /// Accepted names: `"return_via_distance_m"`, `"antipad_diameter_m"`, `"exit_antipad_diameter_m"`,
     /// `"via_pitch_m"`, `"trace_gap_m"`, `"drill_diameter_m"`, `"return_via_diameter_m"`,
-    /// `"pad_diameter_m"`, `"trace_width_m"`, `"exit_trace_width_m"`.
-    fn param_bounds(&self, param: &str) -> PyResult<(f64, f64)> {
+    /// `"pad_diameter_m"`, `"trace_width_m"`, `"exit_trace_width_m"`. With `layer`, `"antipad_diameter_m"` is that of
+    /// one copper layer.
+    #[pyo3(signature = (param, *, layer = None))]
+    fn param_bounds(&self, param: &str, layer: Option<usize>) -> PyResult<(f64, f64)> {
+        if let Some(layer) = layer {
+            if param != "antipad_diameter_m" {
+                return Err(value_err(format!("{param} is the same on all layers: leave out layer")));
+            }
+            let layers = self.inner.antipad_layers();
+            if !layers.contains(&layer) {
+                return Err(value_err(format!("layer {layer} has no antipad: those with one are {layers:?}")));
+            }
+            return Ok(self.inner.param_bounds(ViaSearchParam::LayerAntipad(layer)));
+        }
         let p = match param {
             "return_via_distance_m" => ViaSearchParam::RingDistance,
             "antipad_diameter_m" => ViaSearchParam::AntipadDiameter,

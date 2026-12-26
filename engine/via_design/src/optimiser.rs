@@ -689,10 +689,8 @@ impl<R: OptimisedResults> ViaOptimiser<R> {
             let Some(x) = best.config.param_value(var.param) else {
                 continue;
             };
-            let at_rods = matches!(
-                var.param,
-                ViaSearchParam::AntipadDiameter | ViaSearchParam::ExitAntipadDiameter
-            ) && 0.5 * x >= best.config.return_vias.inner_radius_m() - ANTIPAD_TO_ROD_M - 1e-9;
+            let at_rods = var.param.is_antipad()
+                && 0.5 * x >= best.config.return_vias.inner_radius_m() - ANTIPAD_TO_ROD_M - 1e-9;
             if at_rods || x <= 1.005 * var.bounds.0 || x >= 0.995 * var.bounds.1 {
                 at_limit.push(var.param.label(&best.config));
             }

@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use via_25d::{Abcd, Via25dConfig, ViaConfig, ViaPreset, run_sync, s11_limit_ghz, slices::build_side_scene};
+use via_25d::{Abcd, Via25dConfig, ViaConfig, ViaPreset, ViaSearchParam, run_sync, s11_limit_ghz, slices::build_side_scene};
 use via_design::ViaLayer;
 
 /// One antipad and one pad change only their own layer, and both change the via.
@@ -173,6 +173,25 @@ fn side_excess_capacitance_vanishes_for_bare_coaxial_barrel() {
     );
 }
 
+/// The plane next to the inner exit alone, with everything else as drawn.
+#[test]
+fn the_optimiser_tunes_the_antipad_of_one_layer() {
+    let cfg = Via25dConfig::from_preset(ViaPreset::FourLayerToInnerDifferential);
+    let layer = *cfg.via.antipad_layers().last().unwrap();
+    let solver = via_25d::ViaSolver::Cuts25d;
+    let body = [ViaSearchParam::LayerAntipad(layer)];
+    let mut spec = via_25d::ViaOptimiseSpec::new(solver, &cfg.via, cfg.via.port_ohms, &[], &body);
+    spec.max_runs = 6;
+    let opt = via_25d::optimise_via_25d(&cfg, spec).unwrap();
+    let (first, best) = (&opt.points()[0], opt.best().unwrap());
+    assert!(best.metrics.score_ohms < first.metrics.score_ohms - 0.1, "{:?} {:?}", first.metrics, best.metrics);
+    let mut expected = first.config.clone();
+    let diameter_m = best.config.antipad_diameter_at(layer);
+    assert_ne!(diameter_m, first.config.antipad_diameter_at(layer));
+    expected.edit_layer(layer, |own| own.antipad_diameter_m = Some(diameter_m));
+    assert_eq!(best.config, expected);
+}
+
 #[test]
 fn optimiser_handles_pad_diameter_window_length_changes() {
     // Regression test: optimising 4-layer top-to-inner differential with PadDiameter enabled
@@ -181,8 +200,9 @@ fn optimiser_handles_pad_diameter_window_length_changes() {
     let all_params: Vec<_> = via_25d::ViaOptimiseSpec::body_params(&cfg.via)
         .into_iter()
         .map(|(p, _)| p)
+        .filter(|p| !matches!(p, ViaSearchParam::LayerAntipad(_)))
         .collect();
-    assert!(all_params.contains(&via_25d::ViaSearchParam::PadDiameter));
+    assert!(all_params.contains(&ViaSearchParam::PadDiameter));
     let solver = via_25d::ViaSolver::Cuts25d;
     let mut spec = via_25d::ViaOptimiseSpec::new(solver, &cfg.via, cfg.via.port_ohms, &[], &all_params);
     spec.max_runs = 8;

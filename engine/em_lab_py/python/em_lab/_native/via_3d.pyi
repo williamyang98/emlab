@@ -536,8 +536,9 @@ class ViaConfig:
     def core_analytics(self) -> CoaxAnalytics | DiffCoaxAnalytics | None:
         """The via between the inner planes as a long line, from a 2D boundary-element solution, or
         `None` for a single via that crosses fewer than two planes."""
-    def param_bounds(self, param: str) -> tuple[float, float]:
-        """Valid `(lo, hi)` search bounds (metres) for a geometric parameter on this config."""
+    def param_bounds(self, param: str, *, layer: int | None = None) -> tuple[float, float]:
+        """Valid `(lo, hi)` search bounds (metres) for a geometric parameter on this config. With `layer`,
+        `"antipad_diameter_m"` is that of one copper layer."""
     def tdr_path(self) -> list[TdrSection]:
         """The path from port 1 to port 2, with the feeds' velocities from the 2D solve (see
         `feed_solution`), for `em_lab.rf_math.tdr_profile`. Every via has five sections: the entry

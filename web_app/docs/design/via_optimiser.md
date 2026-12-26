@@ -178,8 +178,9 @@ The method is the same for every via. The kind of via decides which parameters t
 | Trace gap, instead of the widths | A pair whose two traces are the same kind of line | Off | Both traces |
 | Return via distance (`Rc`) | Always | On | The core |
 | Via pitch | A pair | On | The core |
-| Antipad diameter (`Da`) | The drill passes a plane | On | Entry-side transitions (or all planes when `Da2` is linked) |
+| Antipad diameter (`Da`) | The drill passes a plane | On | All planes without an antipad of their own |
 | Exit antipad diameter (`Da2`) | The drill passes both entry-side and exit-side planes (`has_exit_antipad`) | On when transitions are asymmetric (e.g. top-to-inner), off on symmetric boards | Exit-side transition and bottom stub |
+| Antipad of one layer (`Da L4`) | The drill passes a plane or a pour on that layer | Off: each costs a run of its own | The via near that layer |
 | Pad diameter (`Dp`) | Always | Off: real fabs use the minimum annular ring on all layers, and `Dp` opposes `Da` | The transitions |
 
 `ViaOptimiseSpec::feed_choices` and `ViaOptimiseSpec::body_params` hold these rules. Either width can be tuned without the other, which then stays as drawn.

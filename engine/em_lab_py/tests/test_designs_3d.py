@@ -368,6 +368,14 @@ def test_via_layers_have_antipads_and_pads_of_their_own() -> None:
     assert pad_only.with_layer(8, pad=None) == via
     assert f"layers={own.layers}" in repr(own)
 
+    # The search has the same limits for one layer, unless it is poured: its opening starts outside the pad
+    assert via.param_bounds("antipad_diameter_m", layer=8) == via.param_bounds("exit_antipad_diameter_m")
+    assert via.with_poured_feeds().param_bounds("antipad_diameter_m", layer=0)[0] > via.pad_diameter_m
+    with pytest.raises(ValueError, match="layer 3 has no antipad"):
+        via.param_bounds("antipad_diameter_m", layer=3)
+    with pytest.raises(ValueError, match="same on all layers"):
+        via.param_bounds("pad_diameter_m", layer=8)
+
     # The pour's opening is the antipad of its layer
     poured = via.with_poured_feeds()
     assert poured.antipad_diameter_at(0) == pytest.approx(via.pad_diameter_m + 0.5 * MM)

@@ -23,6 +23,7 @@ impl SearchPage for ViaConfig {
             ViaSearchParam::ReturnViaDiameter,
             ViaSearchParam::AntipadDiameter,
         ]);
+        params.extend(self.antipad_layers().into_iter().map(ViaSearchParam::LayerAntipad));
         for (i, layer) in self.stackup.layers.iter().enumerate() {
             if layer.is_dielectric() {
                 params.extend([
