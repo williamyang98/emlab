@@ -1,17 +1,14 @@
-//! The calculator's Parameters panel (stackup values, traces and ground pour) and the Via panel
-//! under it (signal via, return vias and via fence), reusable across `via_25d` and `via_3d`.
+//! The calculator's tables of the layers and the Via panel under them (signal via, return vias, traces and via
+//! fence), reusable across `via_25d` and `via_3d`.
 
 use egui::RichText;
-use pcb_stackup::{LengthUnit, StackupLayerKind};
-use rf_math::SearchDesign as _;
+use pcb_stackup::LengthUnit;
 use visualiser_ui::ui;
 
-use super::{
-    copper_thickness_row, layers, param_dielectric_er_row, param_length_row, trace_widths_ui,
-};
+use super::{layers, param_length_row, tables};
 use crate::{ViaConfig, ViaSearchParam, ViaTopology, preview3d::Editing};
 
-/// Result of rendering the Parameters or Via panel.
+/// Result of rendering the tables or the Via panel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PanelResponse {
     /// Parameter whose inline `🔍` search button was clicked, if any.
@@ -21,15 +18,15 @@ pub struct PanelResponse {
 }
 
 /// The fields with a search button, which sweeps that parameter.
-struct Fields {
-    unit: LengthUnit,
+pub(super) struct Fields {
+    pub(super) unit: LengthUnit,
     /// The parameter being searched.
-    searched: Option<ViaSearchParam>,
-    can_search: bool,
+    pub(super) searched: Option<ViaSearchParam>,
+    pub(super) can_search: bool,
     /// The parameter whose search button was clicked.
-    picked: Option<ViaSearchParam>,
+    pub(super) picked: Option<ViaSearchParam>,
     /// The parameter being edited.
-    editing: Option<Editing>,
+    pub(super) editing: Option<Editing>,
 }
 
 /// Notes `what` in `editing` while a control that `add_contents` adds is dragged or typed into. The
@@ -81,9 +78,8 @@ fn editing(param: ViaSearchParam) -> Option<Editing> {
         ViaSearchParam::ViaPitch => Editing::ViaPitch,
         ViaSearchParam::DrillDiameter => Editing::DrillDiameter,
         ViaSearchParam::PadDiameter => Editing::PadDiameter,
-        ViaSearchParam::AntipadDiameter | ViaSearchParam::ExitAntipadDiameter | ViaSearchParam::LayerAntipad(_) => {
-            Editing::AntipadDiameter
-        }
+        ViaSearchParam::AntipadDiameter | ViaSearchParam::ExitAntipadDiameter => Editing::AntipadDiameter,
+        ViaSearchParam::LayerAntipad(layer) => Editing::LayerAntipad { layer },
         ViaSearchParam::RingDistance => Editing::RingDistance,
         ViaSearchParam::ReturnViaDiameter => Editing::ReturnViaDiameter,
         ViaSearchParam::TraceWidth(_) => return None,
@@ -135,11 +131,13 @@ impl Fields {
     }
 }
 
-/// The stackup's heights, thicknesses and dielectric constants, the traces and the ground pour.
-pub fn parameters_ui(
+/// The tables of the copper layers and of the dielectrics. `selected` is the layer that is also selected in the list
+/// of layers.
+pub fn tables_ui(
     ui: &mut egui::Ui,
     config: &mut ViaConfig,
     unit: &mut LengthUnit,
+    selected: &mut Option<usize>,
     searched: Option<ViaSearchParam>,
     can_search: bool,
     editing_out: &mut Option<Editing>,
@@ -151,15 +149,7 @@ pub fn parameters_ui(
         picked: None,
         editing: None,
     };
-    let mut changed = false;
-    ui::panel(ui, "Parameters", |ui| {
-        ui.columns(2, |cols| {
-            stackup_fields_ui(&mut cols[0], config, unit, &mut fields);
-            trace_fields_ui(&mut cols[1], config, &mut fields);
-        });
-        ui.separator();
-        changed |= layers::ground_pour_ui(ui, config, *unit, &mut fields.editing);
-    });
+    let changed = tables::tables_ui(ui, config, unit, selected, &mut fields);
     *editing_out = editing_out.or(fields.editing);
     PanelResponse {
         search_param: fields.picked,
@@ -167,7 +157,7 @@ pub fn parameters_ui(
     }
 }
 
-/// The signal via, the return vias round it and the fence along the traces.
+/// The signal via, the return vias round it, the traces and the fence along them.
 pub fn via_ui(
     ui: &mut egui::Ui,
     config: &mut ViaConfig,
@@ -224,6 +214,8 @@ pub fn via_ui(
             layers::return_vias_ui(ui, config)
         });
 
+        changed |= traces_ui(ui, config, &mut fields);
+
         ui.add_space(12.0);
         changed |= watch_edit(ui, &mut fields.editing, Editing::Fence, |ui| {
             layers::via_fence_ui(ui, config, unit)
@@ -236,103 +228,18 @@ pub fn via_ui(
     }
 }
 
-/// The index of each dielectric layer, which is also the number in its symbols, and its name.
-fn dielectric_rows(config: &ViaConfig) -> Vec<(usize, String)> {
-    let layers = config.stackup.layers.iter().enumerate();
-    layers
-        .filter(|(_, l)| l.is_dielectric())
-        .map(|(i, l)| (i, l.name.clone()))
-        .collect()
-}
-
-fn stackup_fields_ui(
-    ui: &mut egui::Ui,
-    config: &mut ViaConfig,
-    unit: &mut LengthUnit,
-    fields: &mut Fields,
-) {
-    Fields::title(ui, "Size Unit".to_owned(), "");
-    egui::ComboBox::from_id_salt("via_design:size_unit")
-        .width(ui.available_width())
-        .selected_text(unit.label())
-        .show_ui(ui, |ui| {
-            for &u in &LengthUnit::ALL {
-                ui.selectable_value(unit, u, u.label());
-            }
-        });
-    fields.unit = *unit;
-    ui.add_space(8.0);
-
-    for (layer_idx, name) in dielectric_rows(config) {
-        fields.length(
-            ui,
-            &format!("{name} Height"),
-            "",
-            &format!("H{layer_idx}"),
-            &mut config.stackup.layers[layer_idx].thickness_m,
-            0.01e-3..=6.0e-3,
-            ViaSearchParam::LayerThickness(layer_idx),
-        );
+/// The gap of a pair's traces and that to the ground pour, where there are such.
+fn traces_ui(ui: &mut egui::Ui, config: &mut ViaConfig, fields: &mut Fields) -> bool {
+    // Where the preview shows the gap
+    let poured = config.poured_feed().map(|(_, layer)| layer);
+    if poured.is_none() && !config.is_differential() {
+        return false;
     }
-
-    Fields::title(
-        ui,
-        "Copper Thickness (µm)".to_owned(),
-        "Of the traces, pads and pour, or the plane, on each copper layer: 1 oz is 35 µm. At 0 \
-         they are thin sheets.",
-    );
-    for layer_idx in config.copper_indices() {
-        let layer = &mut config.stackup.layers[layer_idx];
-        watch_edit(
-            ui,
-            &mut fields.editing,
-            Editing::CopperThickness { layer: layer_idx },
-            |ui| {
-                copper_thickness_row(ui, layer_idx, &layer.name, &mut layer.thickness_m);
-            },
-        );
-        ui.add_space(3.0);
-    }
+    let mut changed = false;
+    ui.add_space(12.0);
+    ui.label(RichText::new("Traces").strong());
     ui.add_space(4.0);
-}
-
-fn trace_fields_ui(ui: &mut egui::Ui, config: &mut ViaConfig, fields: &mut Fields) {
-    let dielectrics = dielectric_rows(config);
-    if !dielectrics.is_empty() {
-        Fields::title(ui, "Dielectric Constant".to_owned(), "");
-    }
-    for (layer_idx, _) in dielectrics {
-        let param = ViaSearchParam::LayerEpsilonR(layer_idx);
-        let StackupLayerKind::Dielectric {
-            epsilon_r,
-            material,
-            loss_tangent,
-            ..
-        } = &mut config.stackup.layers[layer_idx].kind
-        else {
-            continue;
-        };
-        let active = fields.searched == Some(param);
-        let can_search = fields.can_search;
-        let (_, search) = fields.watch(ui, param, |ui| {
-            let symbol = format!("ER{layer_idx}");
-            let changed = param_dielectric_er_row(ui, &symbol, epsilon_r, material, active, can_search);
-            if changed.0 {
-                // It was that of the material before
-                *loss_tangent = None;
-            }
-            changed
-        });
-        if search {
-            fields.picked = Some(param);
-        }
-        ui.add_space(4.0);
-    }
-    ui.add_space(4.0);
-
-    trace_widths_ui(ui, config, fields.unit, &mut fields.editing);
     if let ViaTopology::Differential { trace_gap_m, .. } = &mut config.topology {
-        ui.add_space(6.0);
         fields.length(
             ui,
             "Trace Gap",
@@ -344,6 +251,16 @@ fn trace_fields_ui(ui: &mut egui::Ui, config: &mut ViaConfig, fields: &mut Field
             ViaSearchParam::TraceGap,
         );
     }
+    if let Some(layer) = poured {
+        watch_edit(ui, &mut fields.editing, Editing::PourGap { layer }, |ui| {
+            ui::setting_row(ui, "Pour gap", "Clearance from the trace edges to the pour", |ui| {
+                let r = layers::length_drag(ui, &mut config.pour.trace_gap_m, fields.unit, 0.05e-3..=3.0e-3);
+                changed |= r.changed();
+                r
+            })
+        });
+    }
+    changed
 }
 
 /// The pair's pitch, then the barrel, pad and antipad, two to a row.
@@ -377,35 +294,13 @@ fn signal_via_sizes_ui(ui: &mut egui::Ui, config: &mut ViaConfig, fields: &mut F
         fields.length(
             &mut cols[1],
             "Antipad Diameter",
-            "Opening in each plane that the via passes, and in poured layers without a pad gap of their own",
+            "Opening in the ground copper of each layer that the via passes, except those with one of their own in the \
+             table",
             "Da",
             &mut config.antipad_diameter_m,
             0.3e-3..=5.0e-3,
             ViaSearchParam::AntipadDiameter,
         );
-        if config.has_exit_antipad() {
-            cols[1].add_space(6.0);
-            let mut split = config.has_own_exit_antipad();
-            if ui::checkbox(&mut cols[1], &mut split, "Separate exit antipad").changed() {
-                config.set_exit_antipads(split.then_some(config.antipad_diameter_m));
-            }
-            if split && let Some(mut d_exit) = config.param_value(ViaSearchParam::ExitAntipadDiameter) {
-                let before = d_exit;
-                cols[1].add_space(4.0);
-                fields.length(
-                    &mut cols[1],
-                    "Exit Antipad Diameter",
-                    "Clearance on exit-side / bottom-stub ground planes.",
-                    "Da2",
-                    &mut d_exit,
-                    0.3e-3..=5.0e-3,
-                    ViaSearchParam::ExitAntipadDiameter,
-                );
-                if d_exit != before {
-                    config.set_exit_antipads(Some(d_exit));
-                }
-            }
-        }
     });
 }
 

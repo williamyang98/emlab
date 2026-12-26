@@ -1603,6 +1603,18 @@ fn dielectric_stripe_fill(
     }
 }
 
+/// The colour of layer `idx` of `stackup` in the list of layers, for drawings beside it.
+pub fn layer_color(ui: &egui::Ui, stackup: &PcbStackup, idx: usize) -> Color32 {
+    let above = &stackup.layers[..idx];
+    let is_board = |l: &&StackupLayer| {
+        matches!(l.kind, StackupLayerKind::Dielectric { kind: DielectricKind::Dielectric, .. })
+    };
+    let copper = above.iter().filter(|l| l.is_copper()).count();
+    let dielectrics = above.iter().filter(is_board).count();
+    let (dark, theme) = (ui.visuals().dark_mode, active_pcb_theme(ui.ctx()));
+    layer_swatch_color(&stackup.layers[idx], copper, dielectrics, true, dark, theme)
+}
+
 fn layer_swatch_color(
     layer: &StackupLayer,
     cu_ord: usize,

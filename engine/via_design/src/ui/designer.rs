@@ -120,7 +120,9 @@ impl ViaDesigner {
         id: &'static str,
         config: &mut ViaConfig,
     ) -> StackupResponse {
-        let split = ui::Split::designer_left(id).show(ui, |ui| {
+        // In a narrow window, the tables need the width more. The least has room for the buttons over the preview
+        let width = (0.3 * ui.available_width()).clamp(428.0, 480.0);
+        let split = ui::Split::designer_left(id).default_size(width).show(ui, |ui| {
             let height = ui.available_height();
             ui::panel_stack(ui, "scroll", |ui| self.stackup_panel(ui, id, config, height))
         });
@@ -203,7 +205,7 @@ impl ViaDesigner {
         false
     }
 
-    /// The Parameters and Via panels, for the page's [`panel_stack`](ui::panel_stack). `searched`
+    /// The tables of the layers and the Via panel, for the page's [`panel_stack`](ui::panel_stack). `searched`
     /// is the parameter being searched.
     pub fn parameter_panels(
         &mut self,
@@ -214,16 +216,16 @@ impl ViaDesigner {
     ) -> PanelResponse {
         let was_editing = self.editing.take();
         let editing = &mut self.editing;
-        let lines =
-            panels::parameters_ui(ui, config, &mut self.unit, searched, can_search, editing);
+        let selected = &mut self.selected_layer;
+        let layers = panels::tables_ui(ui, config, &mut self.unit, selected, searched, can_search, editing);
         let via = panels::via_ui(ui, config, self.unit, searched, can_search, editing);
         if self.editing != was_editing {
             // The preview, drawn before this, moves its spotlight in the next frame.
             ui.ctx().request_repaint();
         }
         PanelResponse {
-            search_param: lines.search_param.or(via.search_param),
-            changed: lines.changed || via.changed,
+            search_param: layers.search_param.or(via.search_param),
+            changed: layers.changed || via.changed,
         }
     }
 }

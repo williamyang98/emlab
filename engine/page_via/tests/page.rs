@@ -473,12 +473,15 @@ fn gpu_dragging_a_field_puts_the_preview_on_it_and_back() {
     let before = h.state().page.design().clone();
     let own = h.state().page.designer().preview3d.camera;
     for (title, editing) in [
-        ("Core Height (mm)", Editing::Dielectric { layer: 3 }),
+        ("Height of L3", Editing::Dielectric { layer: 3 }),
         ("Drill Diameter (mm)", Editing::DrillDiameter),
         ("Return Via Diameter (mm)", Editing::ReturnViaDiameter),
     ] {
-        // The field is just under its title
-        let at = h.get_by_label(title).rect().left_bottom() + egui::vec2(100.0, 18.0);
+        let mut at = h.get_by_label(title).rect().center();
+        if title.ends_with("(mm)") {
+            // The field is just under its title
+            at = h.get_by_label(title).rect().left_bottom() + egui::vec2(100.0, 18.0);
+        }
         h.drag_at(at);
         h.run_steps(2);
         h.hover_at(at + egui::vec2(12.0, 0.0));

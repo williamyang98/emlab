@@ -1,14 +1,12 @@
-//! Picking the feed layers, the drill span, backdrilling and unused pads, the ground
-//! pour, the return via ring and the via fence.
+//! The drill span, backdrilling and unused pads, the return via ring and the via fence.
 
 use egui::RichText;
-use pcb_stackup::{CopperContent, LengthUnit};
+use pcb_stackup::LengthUnit;
 use visualiser_ui::ui;
 
-use super::panels::watch_edit;
 use crate::{
     Backdrill, BoardSide, FenceMeshing, FencePitch, RingAngles, StitchingFence,
-    ViaConfig, ViaShape, ViaSpan, preview3d::Editing,
+    ViaConfig, ViaShape, ViaSpan,
 };
 
 /// `L4 · Inner Signal` for `layer` of the stackup.
@@ -39,7 +37,7 @@ fn layer_combo(
 }
 
 /// A length drag value, in `unit`, over `range_m`.
-fn length_drag(
+pub(super) fn length_drag(
     ui: &mut egui::Ui,
     value_m: &mut f64,
     unit: LengthUnit,
@@ -61,40 +59,11 @@ fn length_drag(
 
 /// The via's layer settings. Returns `true` when any changed.
 pub fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit) -> bool {
-    let copper = config.copper_indices();
-    let signals = config.stackup.signal_layer_indices();
-    if signals.len() < 2 {
+    if config.stackup.signal_layer_indices().len() < 2 {
         ui.label(egui::RichText::new("The via needs two signal layers.").weak());
         return false;
     }
     let mut changed = false;
-    let snapshot = config.clone();
-
-    let entry_options: Vec<usize> = signals[..signals.len() - 1].to_vec();
-    let mut entry = config.entry_layer;
-    ui::setting_row(ui, "Entry", "Signal layer of the entry trace and port 1", |ui| {
-        layer_combo(ui, "via_3d:entry_layer", &snapshot, &mut entry, &entry_options)
-    });
-    if entry != config.entry_layer {
-        config.entry_layer = entry;
-        config.fit_layers_to_stackup();
-        changed = true;
-    }
-
-    let exit_options: Vec<usize> = signals
-        .iter()
-        .copied()
-        .filter(|&i| i > config.entry_layer)
-        .collect();
-    let mut exit = config.exit_layer;
-    ui::setting_row(ui, "Exit", "Signal layer of the exit trace and port 2", |ui| {
-        layer_combo(ui, "via_3d:exit_layer", &snapshot, &mut exit, &exit_options)
-    });
-    if exit != config.exit_layer {
-        config.exit_layer = exit;
-        config.fit_layers_to_stackup();
-        changed = true;
-    }
 
     // Drill span: through-hole, or between chosen copper layers.
     let mut custom = matches!(config.drill, ViaSpan::Layers { .. });
@@ -130,9 +99,7 @@ pub fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit
     if let ViaSpan::Layers { top, bottom } = config.drill {
         let snapshot = config.clone();
         let (mut top, mut bottom) = (top, bottom);
-        let options = |keep: &dyn Fn(usize) -> bool| copper.iter().copied().filter(|&i| keep(i)).collect::<Vec<_>>();
-        let top_options = options(&|i| i <= config.entry_layer);
-        let bottom_options = options(&|i| i >= config.exit_layer);
+        let [top_options, bottom_options] = [BoardSide::Top, BoardSide::Bottom].map(|side| config.drill_end_layers(side));
         ui::setting_row(ui, "From", "Copper layer the drill starts on", |ui| {
             layer_combo(ui, "via_3d:drill_top", &snapshot, &mut top, &top_options)
         });
@@ -208,81 +175,10 @@ pub fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit
     changed |= ui::checkbox(ui, &mut config.unused_pads, "Unused pads")
         .on_hover_text(
             "Keep pads on the layers that the via passes without a trace, inside the antipads of \
-             planes and pour. They add capacitance along the barrel; many fabs remove them.",
+             planes and pour. They add capacitance along the barrel; many fabs remove them. The \
+             table has them for each layer.",
         )
         .changed();
-    changed
-}
-
-/// The ground pour on the signal layers and its clearances. Returns `true` when any changed.
-pub fn ground_pour_ui(
-    ui: &mut egui::Ui,
-    config: &mut ViaConfig,
-    unit: LengthUnit,
-    editing: &mut Option<Editing>,
-) -> bool {
-    let mut changed = false;
-    // Where the preview shows the gaps.
-    let gap_layer = config.poured_feed().map_or(0, |(_, layer)| layer);
-    // Which layers are poured is the stackup's to say ("Sig + GND"); these set it for the feeds,
-    // or for every signal layer.
-    let feeds: Vec<usize> = [config.entry_signal_idx(), config.exit_signal_idx()].into_iter().flatten().collect();
-    let signals = config.stackup.signal_layer_indices();
-    let pour_layers = |config: &mut ViaConfig, layers: &[usize], on: bool| {
-        let content = if on { CopperContent::SIGNAL_AND_GROUND } else { CopperContent::SIGNAL };
-        let mut active = None;
-        for &i in layers {
-            config.stackup.set_copper_content(i, content, &mut active);
-        }
-    };
-    let poured_now = config.pour_layer_indices();
-    let mut poured = !poured_now.is_empty();
-    if ui::checkbox(ui, &mut poured, "Ground pour on signal layers")
-        .on_hover_text(
-            "Flood the entry and exit layers with ground copper, cleared round the traces and \
-             pads (grounded coplanar): \"Sig + GND\" in the stackup. Return vias and the \
-             stitching fence tie it to the other ground. An auto trace width is solved in 2D \
-             with the pour as coplanar ground.",
-        )
-        .changed()
-    {
-        pour_layers(config, if poured { &feeds } else { &signals }, poured);
-        changed = true;
-    }
-    let mut every = poured && signals.iter().all(|i| poured_now.contains(i));
-    let mut every_changed = false;
-    if poured {
-        watch_edit(ui, editing, Editing::PourGap { layer: gap_layer }, |ui| {
-            ui::setting_row(ui, "Pour gap", "Clearance from the trace edges to the pour", |ui| {
-                let r = length_drag(ui, &mut config.pour.trace_gap_m, unit, 0.05e-3..=3.0e-3);
-                changed |= r.changed();
-                r
-            })
-        });
-        watch_edit(ui, editing, Editing::PadGap { layer: gap_layer }, |ui| {
-            ui::setting_row(ui, "Pad gap", "Clearance from the pad edge to the pour", |ui| {
-                let pad_radius_m = 0.5 * config.pad_diameter_m;
-                let mut gap_m = config.antipad_radius_at(gap_layer) - pad_radius_m;
-                let r = length_drag(ui, &mut gap_m, unit, 0.05e-3..=3.0e-3);
-                if r.changed() {
-                    for &i in &poured_now {
-                        config.edit_layer(i, |own| own.antipad_diameter_m = Some(2.0 * (pad_radius_m + gap_m)));
-                    }
-                    changed = true;
-                }
-                r
-            })
-        });
-        every_changed = ui::checkbox(ui, &mut every, "Pour every signal layer")
-            .on_hover_text("Also pour the signal layers that carry no feed trace")
-            .changed();
-    }
-    if every_changed {
-        // Every signal layer, or back to the feeds alone.
-        let others: Vec<usize> = signals.iter().copied().filter(|i| !feeds.contains(i)).collect();
-        pour_layers(config, if every { &signals } else { &others }, every);
-        changed = true;
-    }
     changed
 }
 
@@ -290,7 +186,7 @@ pub fn ground_pour_ui(
 pub fn via_fence_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit) -> bool {
     if config.pour_layer_indices().is_empty() {
         ui.label(RichText::new("Via fence").strong());
-        ui.label(RichText::new("Needs the ground pour on the signal layers.").weak());
+        ui.label(RichText::new("Needs ground copper on a signal layer: Pour in the table.").weak());
         return false;
     }
     let mut changed = false;

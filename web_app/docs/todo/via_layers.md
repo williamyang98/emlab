@@ -1,11 +1,11 @@
 # Vias, Layer by Layer
 
-A plan, of which steps 1 to 5 are built. The [Via page](../design/via_page) gets one table for the copper layers and
+A plan, of which steps 1 to 6 are built. The [Via page](../design/via_page) has one table for the copper layers and
 one for the dielectrics. Antipads and pads are set for each layer, and all round sizes are diameters, as on a drill
 list.
 
-**Why.** Today a via has at most two antipad sizes, one for each half of the board, and unused pads are on for all
-signal layers or for all planes. Real boards have both layer by layer. The settings of one layer are also spread over
+**Why.** Before, a via had at most two antipad sizes, one for each half of the board, and unused pads were on for all
+signal layers or for all planes. Real boards have both layer by layer. The settings of one layer were also spread over
 three panels.
 
 ## The page
@@ -226,15 +226,18 @@ The app works after each step, and each is a commit.
 2. **Layer numbers.** Done: `entry_layer`, `exit_layer` and the drill spans use the number shown on the page, and
    follow edits of the stackup.
 3. **Antipads and pads per layer.** Done: `layers` works in the model, both solvers, the 3D preview and Python. The
-   presets keep their openings, which are 1.10 mm in most poured layers and 1.00 mm in planes. The panels of today set
-   them for all layers until step 6.
+   presets keep their openings, which are 1.10 mm in most poured layers and 1.00 mm in planes.
 4. **Imported boards.** Done: each layer gets the antipad and the pad that it has on the board, and a pair the mean of
    its two vias. The USB pair of the real board is closer to 3D than before.
 5. **Optimiser and Parameter Search.** Done: they have the antipad of one layer beside that of all layers and that of
    the exit side. It is off at first, as each parameter costs a run.
-6. **The two tables** replace the fields for layers, copper, dielectrics, trace widths, pads and antipads. Done when
-   everything that the old fields could do works here, tests drive the tables without a window, and they look right in
-   both themes and in a window 1280 px wide.
+6. **The two tables.** Done: they replace the fields for layers, copper, dielectrics, trace widths, pads and antipads.
+   Tests drive them without a window. Some things differ from before:
+   - The ▾ beside a width has its modes: automatic, the same as the entry trace, or custom. Editing a grey width makes
+     it custom.
+   - Pour and its opening are set for each layer, not for all of them at once.
+   - The antipad of the whole exit side (`Da2`) is only in Parameter Search and the Optimiser.
+   - The table scrolls sideways where the column is too narrow for it, which is below a window of about 1280 px.
 7. **Check in 3D**, update the docs and screenshots, and turn this page into part of the design page.
 
 ## Checks

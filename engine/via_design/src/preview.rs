@@ -269,13 +269,15 @@ pub enum Dimension {
     BarrelDiameter,
     PadDiameter,
     AntipadDiameter,
+    /// Of one copper layer, by its index in the stackup.
+    LayerAntipad { layer: usize },
     /// Of the circle the return vias sit on.
     RingDiameter,
     ReturnViaDiameter,
     /// From a trace's edge to the pour.
     PourGap,
-    /// From the pad's edge to the pour.
-    PadGap,
+    /// From the via's copper on a layer, which is its pad or the barrel, to the ground there.
+    PadGap { layer: usize },
     /// Of the trace at one port, by the index of its layer in the stackup.
     TraceWidth { end: FeedEnd, layer: usize },
     /// Between the traces of a pair.
@@ -301,11 +303,12 @@ impl Dimension {
             Self::BarrelDiameter => "Dd".to_owned(),
             Self::PadDiameter => "Dp".to_owned(),
             Self::AntipadDiameter => "Da".to_owned(),
+            Self::LayerAntipad { layer } => format!("Da L{layer}"),
             Self::RingDiameter => "2Rc".to_owned(),
             Self::TraceWidth { layer, .. } => format!("W{layer}"),
             Self::ReturnViaDiameter => "Dr".to_owned(),
             Self::PourGap => "Pour gap".to_owned(),
-            Self::PadGap => "Pad gap".to_owned(),
+            Self::PadGap { layer } => format!("Gap L{layer}"),
             Self::TraceGap => "S".to_owned(),
             Self::ViaPitch => "P".to_owned(),
             Self::FencePitch => "Pf".to_owned(),
@@ -318,7 +321,10 @@ impl Dimension {
 
     /// Too small to show unless it is the one being edited.
     pub fn is_detail(&self) -> bool {
-        matches!(self, Self::ReturnViaDiameter | Self::PourGap | Self::PadGap)
+        matches!(
+            self,
+            Self::ReturnViaDiameter | Self::PourGap | Self::PadGap { .. } | Self::LayerAntipad { .. }
+        )
     }
 
     /// Part of the stackup's height, rather than of the via.
@@ -459,11 +465,12 @@ impl ViaConfig {
                 Dimension::BarrelDiameter
                 | Dimension::PadDiameter
                 | Dimension::AntipadDiameter
+                | Dimension::LayerAntipad { .. }
                 | Dimension::ViaPitch
                 | Dimension::StubLength { .. }
                 | Dimension::BackdrillDepth { .. } => Features::SIGNAL_VIA,
                 Dimension::RingDiameter | Dimension::ReturnViaDiameter => Features::RETURN_VIAS,
-                Dimension::PourGap | Dimension::PadGap => Features::GROUND,
+                Dimension::PourGap | Dimension::PadGap { .. } => Features::GROUND,
             };
         }
         for l in &mut labels {
@@ -672,6 +679,9 @@ impl ViaConfig {
             if let Some(&(d, z)) = shared.or(antipads.first()) {
                 diameter(Dimension::AntipadDiameter, d, z);
             }
+            for layer in self.antipad_layers() {
+                diameter(Dimension::LayerAntipad { layer }, self.antipad_diameter_at(layer), spans[layer].1);
+            }
             if let Some((a, _)) = self.return_via_span_indices() {
                 diameter(Dimension::RingDiameter, 2.0 * self.return_vias.distance_m, spans[a].1);
             }
@@ -728,7 +738,7 @@ impl ViaConfig {
             push(Dimension::ReturnViaDiameter, Measure::Diameter, [x - rr, y, z], [x + rr, y, z], 2.0 * rr);
         }
 
-        // From a trace and its pad to the pour on its layer.
+        // From a trace to the pour on its layer, and from the via to the ground on each.
         if let Some((end, layer)) = self.poured_feed()
             && let (Ok(w), Ok(ys)) = (self.trace_width_at(end), self.trace_centres_y_at(end))
         {
@@ -738,9 +748,13 @@ impl ViaConfig {
             let edge = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max) + 0.5 * w;
             let g = self.pour.trace_gap_m;
             push(Dimension::PourGap, Measure::Along(Axis::Y), [x, edge, z], [x, edge + g, z], g);
-            let pad = barrels.iter().map(|b| b.1).fold(cy, f64::max) + 0.5 * self.pad_diameter_m;
-            let g = self.antipad_radius_at(layer) - 0.5 * self.pad_diameter_m;
-            push(Dimension::PadGap, Measure::Along(Axis::Y), [cx, pad, z], [cx, pad + g, z], g);
+        }
+        for layer in self.antipad_layers() {
+            if let (Some(copper), Some(g)) = (self.copper_radius_at(layer), self.antipad_gap_at(layer)) {
+                let y = barrels.iter().map(|b| b.1).fold(cy, f64::max) + copper;
+                let z = spans[layer].1;
+                push(Dimension::PadGap { layer }, Measure::Along(Axis::Y), [cx, y, z], [cx, y + g, z], g);
+            }
         }
 
         // Between the first two fence vias of a row.

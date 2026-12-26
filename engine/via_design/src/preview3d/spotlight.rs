@@ -22,12 +22,13 @@ pub enum Editing {
     TraceGap,
     /// From the traces to the pour.
     PourGap { layer: usize },
-    /// From the pads to the pour.
+    /// From the via's copper on a layer to the ground there.
     PadGap { layer: usize },
     ViaPitch,
     DrillDiameter,
     PadDiameter,
     AntipadDiameter,
+    LayerAntipad { layer: usize },
     /// The stubs and backdrills.
     Backdrill,
     RingDistance,
@@ -51,7 +52,8 @@ impl Editing {
             Self::Dielectric { .. }
             | Self::CopperThickness { .. }
             | Self::PourGap { .. }
-            | Self::PadGap { .. } => Features::ALL,
+            | Self::PadGap { .. }
+            | Self::LayerAntipad { .. } => Features::ALL,
             Self::TraceWidth { .. } | Self::TraceGap => Features::SIGNAL,
             Self::ViaPitch
             | Self::DrillDiameter
@@ -69,7 +71,8 @@ impl Editing {
             | Self::CopperThickness { layer }
             | Self::TraceWidth { layer }
             | Self::PourGap { layer }
-            | Self::PadGap { layer } => Some(layer),
+            | Self::PadGap { layer }
+            | Self::LayerAntipad { layer } => Some(layer),
             _ => None,
         }
     }
@@ -103,7 +106,8 @@ impl Editing {
             }
             Self::TraceGap => *dim == Dimension::TraceGap,
             Self::PourGap { .. } => *dim == Dimension::PourGap,
-            Self::PadGap { .. } => *dim == Dimension::PadGap,
+            Self::PadGap { layer } => *dim == Dimension::PadGap { layer },
+            Self::LayerAntipad { layer } => *dim == Dimension::LayerAntipad { layer },
             Self::ViaPitch => *dim == Dimension::ViaPitch,
             Self::DrillDiameter => *dim == Dimension::BarrelDiameter,
             Self::PadDiameter => *dim == Dimension::PadDiameter,

@@ -1788,6 +1788,61 @@ impl ViaConfig {
         }
     }
 
+    /// The traces that can be on signal layer `layer`: the entry has a signal layer below it, and the exit one above.
+    pub fn feeds_possible_on(&self, layer: usize) -> Vec<FeedEnd> {
+        let signals = self.stackup.signal_layer_indices();
+        let mut ends = Vec::new();
+        if signals.contains(&layer) {
+            ends.extend(signals.iter().any(|&i| i > layer).then_some(FeedEnd::Entry));
+            ends.extend(signals.iter().any(|&i| i < layer).then_some(FeedEnd::Exit));
+        }
+        ends
+    }
+
+    /// Moves the trace at `end` to signal layer `layer`. If the exit wouldn't be below the entry any more, the other trace
+    /// goes to the next signal layer. A drill that is too short gets longer.
+    pub fn set_feed_layer(&mut self, end: FeedEnd, layer: usize) {
+        if !self.feeds_possible_on(layer).contains(&end) {
+            return;
+        }
+        match end {
+            FeedEnd::Entry => self.entry_layer = layer,
+            FeedEnd::Exit => {
+                self.exit_layer = layer;
+                let signals = self.stackup.signal_layer_indices();
+                let above = signals.into_iter().rfind(|&i| i < layer);
+                self.entry_layer = above.map_or(self.entry_layer, |above| self.entry_layer.min(above));
+            }
+        }
+        self.fit_layers_to_stackup();
+    }
+
+    /// The copper layers that the drill can start on (`Top`) or stop on (`Bottom`), so that it joins both traces.
+    pub fn drill_end_layers(&self, side: BoardSide) -> Vec<usize> {
+        let joins = |&i: &usize| match side {
+            BoardSide::Top => i <= self.entry_layer,
+            BoardSide::Bottom => i >= self.exit_layer,
+        };
+        self.copper_indices().into_iter().filter(joins).collect()
+    }
+
+    /// Moves one end of the drill to copper layer `layer`, if it can end there. From the top layer to the bottom one it is
+    /// a through-hole.
+    pub fn set_drill_end(&mut self, side: BoardSide, layer: usize) {
+        let Some((mut top, mut bottom)) = self.drill_indices() else {
+            return;
+        };
+        if !self.drill_end_layers(side).contains(&layer) {
+            return;
+        }
+        match side {
+            BoardSide::Top => top = layer,
+            BoardSide::Bottom => bottom = layer,
+        }
+        let is_through = self.span_indices(ViaSpan::Through) == Some((top, bottom));
+        self.drill = if is_through { ViaSpan::Through } else { ViaSpan::Layers { top, bottom } };
+    }
+
     /// All `Ground` (`Plane`) copper layer indices strictly between the entry and exit layers,
     /// top to bottom: the planes the signal path crosses.
     pub fn inner_plane_indices(&self) -> Vec<usize> {
@@ -1813,7 +1868,7 @@ impl ViaConfig {
     }
 
     /// Whether the barrel is on `layer`: drilled, and not backdrilled.
-    fn has_barrel(&self, layer: usize) -> bool {
+    pub fn has_barrel(&self, layer: usize) -> bool {
         let (Some((lo, hi)), Some(spans)) = (self.barrel_z_range(), self.layer_z_spans()) else {
             return false;
         };
@@ -1837,10 +1892,36 @@ impl ViaConfig {
         if !self.has_barrel(layer) {
             return false;
         }
-        let is_kept = self.layers.get(&layer).and_then(|own| own.pad).unwrap_or(self.unused_pads);
+        let is_kept = self.keeps_unused_pad(layer);
         let is_clear = !self.stackup.layers[layer].is_ground()
             || 0.5 * self.pad_diameter_m < self.antipad_radius_at(layer);
         self.needs_pad(layer) || is_kept && is_clear
+    }
+
+    /// Whether an unused pad on `layer` is to be kept: the layer's own choice, or that for all of them.
+    pub fn keeps_unused_pad(&self, layer: usize) -> bool {
+        self.layers.get(&layer).and_then(|own| own.pad).unwrap_or(self.unused_pads)
+    }
+
+    /// Radius of the signal via's copper on `layer` (metres): of its pad, or of the barrel without one. `None` where
+    /// there is no barrel.
+    pub fn copper_radius_at(&self, layer: usize) -> Option<f64> {
+        let diameter_m = if self.has_pad(layer) { self.pad_diameter_m } else { self.drill_diameter_m };
+        self.has_barrel(layer).then_some(0.5 * diameter_m)
+    }
+
+    /// From the via's copper to the edge of the antipad on `layer` (metres), where there are both.
+    pub fn antipad_gap_at(&self, layer: usize) -> Option<f64> {
+        let copper_m = self.copper_radius_at(layer).filter(|_| self.antipad_layers().contains(&layer))?;
+        Some(self.antipad_radius_at(layer) - copper_m)
+    }
+
+    /// Gives `layer` the antipad that is `gap_m` wider all round than the via's copper there now. The diameter is what
+    /// is kept, so it stays when the pad changes.
+    pub fn set_antipad_gap(&mut self, layer: usize, gap_m: f64) {
+        if let Some(copper_m) = self.copper_radius_at(layer) {
+            self.edit_layer(layer, |own| own.antipad_diameter_m = Some(2.0 * (copper_m + gap_m)));
+        }
     }
 
     /// The planes that the drill passes, top to bottom.
@@ -3881,5 +3962,62 @@ mod tests {
         via.drill = ViaSpan::Layers { top: 1, bottom: via.exit_layer };
         let err = via.validate().unwrap_err();
         assert!(err.contains("those are L0, L2"), "{err}");
+    }
+
+    #[test]
+    fn a_moved_trace_or_drill_end_leaves_a_via_that_can_be_made() {
+        let mut via = ViaConfig::stub_6layer_default();
+        let copper = via.copper_indices();
+        let signals = via.stackup.signal_layer_indices();
+        let (first, last) = (signals[0], *signals.last().unwrap());
+        assert_eq!((via.entry_layer, via.exit_layer, last), (0, 4, 10));
+        assert_eq!(via.feeds_possible_on(first), [FeedEnd::Entry]);
+        assert_eq!(via.feeds_possible_on(4), FeedEnd::ALL);
+        assert_eq!(via.feeds_possible_on(last), [FeedEnd::Exit]);
+        assert_eq!(via.feeds_possible_on(2), [], "a plane");
+
+        // The drill ends where it reaches both traces, and nowhere else
+        assert_eq!(via.drill_end_layers(BoardSide::Top), [0]);
+        via.set_drill_end(BoardSide::Bottom, 6);
+        assert_eq!(via.drill, ViaSpan::Layers { top: 0, bottom: 6 });
+        via.set_drill_end(BoardSide::Bottom, 2);
+        assert_eq!(via.drill, ViaSpan::Layers { top: 0, bottom: 6 });
+        via.set_drill_end(BoardSide::Bottom, *copper.last().unwrap());
+        assert_eq!(via.drill, ViaSpan::Through);
+
+        // The entry goes past the exit, which makes way, and back
+        via.set_feed_layer(FeedEnd::Entry, 4);
+        assert_eq!((via.entry_layer, via.exit_layer), (4, last));
+        via.set_drill_end(BoardSide::Top, 4);
+        via.set_feed_layer(FeedEnd::Exit, 4);
+        assert_eq!((via.entry_layer, via.exit_layer), (0, 4));
+        assert_eq!(via.drill_indices(), Some((0, *copper.last().unwrap())), "the drill reaches the entry again");
+        via.set_feed_layer(FeedEnd::Exit, first);
+        assert_eq!((via.entry_layer, via.exit_layer), (0, 4), "nothing is above it");
+        via.validate().unwrap();
+    }
+
+    #[test]
+    fn the_gap_of_an_antipad_is_from_the_copper_that_is_there() {
+        let mut via = ViaConfig { unused_pads: false, ..ViaConfig::stub_6layer_default() };
+        let layer = via.antipad_layers()[0];
+        let gap = |via: &ViaConfig| via.antipad_gap_at(layer).unwrap();
+        assert_eq!(gap(&via), 0.5 * (via.antipad_diameter_m - via.drill_diameter_m));
+        via.set_antipad_gap(layer, 0.4e-3);
+        assert!((gap(&via) - 0.4e-3).abs() < 1e-12);
+        let own_m = via.antipad_diameter_at(layer);
+        assert!((own_m - via.drill_diameter_m - 0.8e-3).abs() < 1e-12);
+
+        // A pad makes the gap smaller, not the antipad larger
+        via.edit_layer(layer, |own| own.pad = Some(true));
+        assert!(via.has_pad(layer));
+        assert_eq!(via.antipad_diameter_at(layer), own_m);
+        assert!((gap(&via) - 0.5 * (own_m - via.pad_diameter_m)).abs() < 1e-12);
+
+        // The barrel is drilled away below the exit, and the antipad stays
+        via.backdrill_bottom = Some(Backdrill::for_drill(via.drill_diameter_m));
+        let last = *via.antipad_layers().last().unwrap();
+        assert!(!via.has_barrel(last));
+        assert_eq!(via.antipad_gap_at(last), None);
     }
 }
