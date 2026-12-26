@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 
 use ec_fdtd_3d::PulsedRun as _;
 use pyo3::{exceptions::PyTypeError, prelude::*, types::PyDict};
-use rf_math::SearchDesign as _;
 use via_3d::{
     Backdrill, BoardSide, CoplanarPour, FeedEnd, FenceMeshing, FencePitch, GroundViaSpec,
     ReturnViaRing, RingAngles, StitchingFence, TraceWidth, ViaConfig, ViaOptimiseSpec,
@@ -28,8 +27,11 @@ use crate::{
     via_25d::PyCoaxAnalytics,
 };
 
-/// The sizes that can be searched and tuned, by their names in Python.
-const SEARCH_PARAMS: [(&str, ViaSearchParam); 11] = [
+/// The height of one dielectric, which always needs its layer.
+const THICKNESS: &str = "thickness_m";
+
+/// The sizes that can be tuned, by their names in Python. There is also [`THICKNESS`].
+const TUNABLE: [(&str, ViaSearchParam); 11] = [
     ("return_via_distance_m", ViaSearchParam::RingDistance),
     ("antipad_diameter_m", ViaSearchParam::AntipadDiameter),
     ("exit_antipad_diameter_m", ViaSearchParam::ExitAntipadDiameter),
@@ -43,10 +45,22 @@ const SEARCH_PARAMS: [(&str, ViaSearchParam); 11] = [
     ("exit_trace_width_m", ViaSearchParam::TraceWidth(FeedEnd::Exit)),
 ];
 
-/// The size called `name`, of one copper layer if `layer` is given.
-fn search_param(config: &ViaConfig, name: &str, layer: Option<usize>) -> PyResult<ViaSearchParam> {
-    let Some(&(_, param)) = SEARCH_PARAMS.iter().find(|(known, _)| *known == name) else {
-        let known = SEARCH_PARAMS.map(|(known, _)| known).join(", ");
+/// The size called `name`, of one layer if `layer` is given.
+fn tunable(config: &ViaConfig, name: &str, layer: Option<usize>) -> PyResult<ViaSearchParam> {
+    if name == THICKNESS {
+        let param = layer.map(ViaSearchParam::LayerThickness).filter(|&param| ViaOptimiseSpec::can_tune(config, param));
+        return param.ok_or_else(|| {
+            let params = ViaOptimiseSpec::body_params(config).into_iter();
+            let layers = params.filter_map(|(param, _)| match param {
+                ViaSearchParam::LayerThickness(layer) => Some(layer),
+                _ => None,
+            });
+            let layers: Vec<_> = layers.collect();
+            value_err(format!("{name} is that of one dielectric: give it a layer of {layers:?}"))
+        });
+    }
+    let Some(&(_, param)) = TUNABLE.iter().find(|(known, _)| *known == name) else {
+        let known = TUNABLE.map(|(known, _)| known).join(", ") + ", " + THICKNESS;
         return Err(value_err(format!("unknown parameter '{name}': expected one of {known}")));
     };
     let Some(layer) = layer else {
@@ -82,8 +96,8 @@ pub(crate) fn optimise_spec(
         None => ViaOptimiseSpec { target_ohms, ..ViaOptimiseSpec::default_for(solver, config) },
         Some(tune) => {
             let tune = tune.iter().map(|size| match size {
-                TunedSize::Shared(name) => search_param(config, name, None),
-                TunedSize::OfLayer(name, layer) => search_param(config, name, Some(*layer)),
+                TunedSize::Shared(name) => tunable(config, name, None),
+                TunedSize::OfLayer(name, layer) => tunable(config, name, Some(*layer)),
             });
             let (feed, mut body): (Vec<_>, Vec<_>) = tune
                 .collect::<PyResult<Vec<_>>>()?
@@ -1229,7 +1243,7 @@ impl PyViaConfig {
     /// one copper layer.
     #[pyo3(signature = (param, *, layer = None))]
     fn param_bounds(&self, param: &str, layer: Option<usize>) -> PyResult<(f64, f64)> {
-        Ok(self.inner.param_bounds(search_param(&self.inner, param, layer)?))
+        Ok(self.inner.param_bounds(tunable(&self.inner, param, layer)?))
     }
 
     /// The path from port 1 to port 2, with the feeds' velocities from the 2D solve (see

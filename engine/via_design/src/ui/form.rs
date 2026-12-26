@@ -5,7 +5,7 @@ use pcb_stackup::LengthUnit;
 use visualiser_ui::ui::{self, FIELD_WIDTH, SettingGrid, Tone, icons, theme};
 
 use super::panels::{Fields, is_held};
-use crate::{ViaConfig, ViaSearchParam};
+use crate::{ViaConfig, ViaOptimiseSpec, ViaSearchParam};
 
 /// Room for one small icon button.
 pub(super) const ICON_WIDTH: f32 = 22.0;
@@ -75,7 +75,7 @@ impl Cells {
         self.grid.cell(ui, |ui| ui::checkbox(ui, value, label).on_hover_text(help).changed())
     }
 
-    /// A length without a search. Returns whether it was edited.
+    /// A length that can't be tuned alone. Returns whether it was edited.
     pub fn length(
         &mut self,
         ui: &mut Ui,
@@ -91,7 +91,7 @@ impl Cells {
         })
     }
 
-    /// The length that `param` stands for, with its search button where it has one.
+    /// The length that `param` stands for, with the button that tunes it where it can be.
     #[expect(clippy::too_many_arguments, reason = "one cell of a form")]
     pub fn param(
         &mut self,
@@ -111,9 +111,7 @@ impl Cells {
             let unit = fields.unit;
             let field = fields.watch(ui, param, |ui| length(ui, unit, problem, value(config), range_m, &name));
             field.on_hover_text(problem.unwrap_or(help));
-            if param != ViaSearchParam::PadDiameter {
-                search_button(ui, config, param, fields);
-            }
+            tune_button(ui, config, param, fields);
         });
     }
 
@@ -197,19 +195,23 @@ pub(super) fn name(response: &Response, name: String) {
     response.ctx.accesskit_node_builder(response.id, |node| node.set_label(name));
 }
 
-/// The button that searches the value of `param` that reaches a target.
-pub(super) fn search_button(ui: &mut Ui, config: &ViaConfig, param: ViaSearchParam, fields: &mut Fields) {
+/// The button that tunes `param` alone for the target impedance. Nothing for a size that can't be tuned.
+pub(super) fn tune_button(ui: &mut Ui, config: &ViaConfig, param: ViaSearchParam, fields: &mut Fields) {
+    if !ViaOptimiseSpec::can_tune(config, param) {
+        return;
+    }
     // Between the icon and the edges, to be no wider than its place
     ui.spacing_mut().button_padding.x = 2.0;
     let mut button = ui::icon_button(icons::ICON_SEARCH);
-    if fields.searched == Some(param) {
+    if fields.tuned == Some(param) {
         button = button.fill(ui.visuals().selection.bg_fill);
     }
     let what = param.symbol(config);
     let size = [ICON_WIDTH, theme::CONTROL_HEIGHT];
-    let response = ui.add_enabled_ui(fields.can_search, |ui| ui.add_sized(size, button)).inner;
-    let response = response.on_hover_text(format!("Search for a target: {what}"));
-    name(&response, format!("Search {what}"));
+    let response = ui.add_enabled_ui(fields.can_tune, |ui| ui.add_sized(size, button)).inner;
+    let ohms = config.port_ohms;
+    let response = response.on_hover_text(format!("Tune {what} alone for {ohms} Ω, with the 2.5D optimiser"));
+    name(&response, format!("Tune {what}"));
     if response.clicked() {
         fields.picked = Some(param);
     }

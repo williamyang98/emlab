@@ -10,7 +10,6 @@ use egui_plot::{
 use pcb_stackup::LengthUnit;
 use visualiser_ui::ui::{self, Palette, icons, theme};
 
-use rf_math::SearchDesign as _;
 
 use via_design::{
     FeedEnd, OptimisedResults, ViaConfig, ViaMeasurements, ViaOptimiseOutcome, ViaOptimisePhase, ViaOptimisePoint,
@@ -181,8 +180,24 @@ fn mostly_affects(param: ViaSearchParam) -> &'static str {
             FeedEnd::Exit => "Exit trace",
         },
         ViaSearchParam::AntipadDiameter | ViaSearchParam::PadDiameter => "Entry and exit transitions",
+        ViaSearchParam::ExitAntipadDiameter => "Exit transition",
         ViaSearchParam::LayerAntipad(_) => "The via near that layer",
+        ViaSearchParam::LayerThickness(_) => "The via there, and its traces",
         _ => "Via core",
+    }
+}
+
+/// The title above the rows of the via body that `param` is one of, if they have one.
+fn body_title(param: ViaSearchParam) -> Option<&'static str> {
+    match param {
+        ViaSearchParam::LayerAntipad(_) => Some("Antipad of one layer, which then has its own instead of Da"),
+        ViaSearchParam::PadDiameter | ViaSearchParam::DrillDiameter | ViaSearchParam::ReturnViaDiameter => {
+            Some("Pad and drills")
+        }
+        ViaSearchParam::LayerThickness(_) => {
+            Some("Heights. Automatic and tuned traces are fitted to them")
+        }
+        _ => None,
     }
 }
 
@@ -727,12 +742,15 @@ impl OptimiserForm {
         }
         ui.add_space(6.0);
         ui.weak("Via body: one run each to measure the effect, then all moved together");
+        let mut above = None;
         for row in &mut state.body {
-            if let ViaSearchParam::LayerAntipad(layer) = row.param
-                && config.antipad_layers().first() == Some(&layer)
+            let title = body_title(row.param);
+            if title != above
+                && let Some(title) = title
             {
-                ui.weak("Antipad of one layer, which then has its own instead of Da");
+                ui.weak(title);
             }
+            above = title;
             if let Some(on) = param_row_ui(ui, row, config, unit, &resolved, best(row.param)) {
                 row.enabled = on;
             }

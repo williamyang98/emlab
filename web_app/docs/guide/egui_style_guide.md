@@ -298,6 +298,8 @@ The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
     sub-tab. Use `search_ui::SearchPanel` for it, which has the search form, a convergence plot, and a
     table of evaluated points with `Inspect` (view that iteration's fields/plots) and `Apply` (copy
     config into draft).
+  - Where the page has an optimiser of several parameters, as the [Via page](../design/via_page#the-optimiser) has, the
+    buttons run that on one parameter instead, and there is no search tab.
 
 ---
 

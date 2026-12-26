@@ -6,7 +6,7 @@ description = "Shared PCB via geometry, presets, 2D feed solver, 3D preview widg
 
 [features]
 default = []
-ui = ["dep:bytemuck", "dep:egui", "dep:egui_plot", "dep:egui-wgpu", "dep:search_ui", "dep:visualiser_ui", "pcb_stackup/ui"]
+ui = ["dep:bytemuck", "dep:egui", "dep:egui_plot", "dep:egui-wgpu", "dep:visualiser_ui", "pcb_stackup/ui"]
 
 [dependencies]
 serde = { workspace = true }
@@ -25,7 +25,6 @@ rf_math = { path = "../rf_math" }
 sim_report = { path = "../sim_report" }
 electrostatic_2d = { path = "../electrostatic_2d" }
 transmission_line_2d = { path = "../transmission_line_2d" }
-search_ui = { path = "../search_ui", optional = true }
 visualiser_ui = { path = "../visualiser_ui", optional = true }
 
 [dev-dependencies]

@@ -29,8 +29,8 @@ impl Status {
         let (tone, text) = match (self.going, self.cuts, self.fdtd) {
             _ if !self.is_valid => (Tone::Fail, "Not possible"),
             _ if self.has_cuts_failed => (Tone::Fail, "2.5D failed"),
-            (Some(going), ..) if going.is_search && going.is_paused => (Tone::Warn, "3D search paused"),
-            (Some(going), ..) if going.is_search => (Tone::Active, "Searching in 3D"),
+            (Some(going), ..) if going.is_optimiser && going.is_paused => (Tone::Warn, "3D optimiser paused"),
+            (Some(going), ..) if going.is_optimiser => (Tone::Active, "Optimising in 3D"),
             (Some(going), ..) if going.is_paused => {
                 return (Tone::Warn, format!("3D paused: {:.0} %", percent(going)));
             }
@@ -63,15 +63,15 @@ mod tests {
         let good =
             Status { is_valid: true, cuts: Fit::Current, has_cuts_failed: false, fdtd: Fit::Current, going: None };
         let text = |status: Status| status.chip().1;
-        let going = |is_paused| Some(Going { fraction: 0.629, is_paused, is_search: false });
+        let going = |is_paused| Some(Going { fraction: 0.629, is_paused, is_optimiser: false });
         assert_eq!(good.chip(), (Tone::Pass, "Both up to date".to_owned()));
         assert_eq!(text(Status { fdtd: Fit::Missing, ..good }), "2.5D only");
         assert_eq!(text(Status { fdtd: Fit::Outdated, ..good }), "3D outdated");
         assert_eq!(text(Status { fdtd: Fit::Outdated, going: going(false), ..good }), "3D: 62 %");
         assert_eq!(text(Status { going: going(true), ..good }), "3D paused: 62 %");
         assert_eq!(text(Status { cuts: Fit::Outdated, ..good }), "Solving 2.5D");
-        let search = Some(Going { fraction: 0.629, is_paused: false, is_search: true });
-        assert_eq!(text(Status { going: search, ..good }), "Searching in 3D");
+        let optimiser = Some(Going { fraction: 0.629, is_paused: false, is_optimiser: true });
+        assert_eq!(text(Status { going: optimiser, ..good }), "Optimising in 3D");
         // Numbers that can't come are the first thing to say
         assert_eq!(text(Status { is_valid: false, cuts: Fit::Outdated, going: going(false), ..good }), "Not possible");
         assert_eq!(text(Status { has_cuts_failed: true, cuts: Fit::Outdated, ..good }), "2.5D failed");

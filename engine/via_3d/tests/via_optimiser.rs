@@ -11,7 +11,6 @@
 //! runs.
 
 use gpu_common::tests::get_test_context;
-use rf_math::SearchDesign as _;
 use via_3d::{
     FeedEnd, TraceWidth, ViaConfig, ViaOptimiseSpec, ViaOptimiseStage, ViaOptimiseStatus, ViaOptimiser,
     ViaPreset, ViaSearchParam as Param, ViaSolver, optimise_via_fdtd,

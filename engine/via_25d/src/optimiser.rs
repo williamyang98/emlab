@@ -39,12 +39,14 @@ pub fn start_optimiser<R: OptimisedResults>(
     })
 }
 
-/// `seed` with the via body that `spec` tunes fitted in 2.5D. The traces stay as they are.
+/// `seed` with the via body that `spec` tunes fitted in 2.5D. The traces stay as they are, unless their heights move.
 fn fit_body(seed: &ViaConfig, spec: &ViaOptimiseSpec) -> Result<ViaConfig, String> {
     let body: Vec<ViaSearchParam> = spec.body.iter().map(|var| var.param).collect();
     if body.is_empty() {
         return Ok(seed.clone());
     }
+    let traces = spec.feed.iter().filter(|_| spec.moves_traces());
+    let traces: Vec<ViaSearchParam> = traces.map(|var| var.param).collect();
     // Coarser than usual, so that it takes less than half a second
     let config = Via25dConfig {
         resolution_2d_m: 0.04e-3,
@@ -53,7 +55,7 @@ fn fit_body(seed: &ViaConfig, spec: &ViaOptimiseSpec) -> Result<ViaConfig, Strin
     };
     let spec = ViaOptimiseSpec {
         max_runs: WARM_START_RUNS,
-        ..ViaOptimiseSpec::new(ViaSolver::Cuts25d, seed, spec.target_ohms, &[], &body)
+        ..ViaOptimiseSpec::new(ViaSolver::Cuts25d, seed, spec.target_ohms, &traces, &body)
     };
     let optimiser = optimise_via_25d(&config, spec)?;
     Ok(optimiser.best().map_or_else(|| seed.clone(), |best| best.config.clone()))

@@ -17,7 +17,6 @@ pub mod optimiser;
 pub mod parallel_plate;
 pub mod results;
 pub mod runner;
-pub mod search;
 pub mod slices;
 
 pub use cascade::{Abcd, CascadeElement, FeedSegment, PulseResponse, StubCascade, ViaNetworkModel};
@@ -36,5 +35,5 @@ pub fn register_jobs() {
 
 pub use via_design::{
     PortVoltages, SParamResult, TdrResult, ViaConfig, ViaImpedanceResult, ViaOptimiseSpec,
-    ViaOptimiseStatus, ViaOptimiser, ViaPreset, ViaSearchParam, ViaSearchTarget, ViaSolver, s11_limit_ghz,
+    ViaOptimiseStatus, ViaOptimiser, ViaPreset, ViaSearchParam, ViaSolver, s11_limit_ghz,
 };

@@ -39,7 +39,7 @@ pub use preview::{
 pub use results::{
     PortVoltages, SParamResult, TdrResult, ViaImpedanceResult, ViaResults, s11_limit_ghz,
 };
-pub use search::{ViaSearchParam, ViaSearchTarget};
+pub use search::ViaSearchParam;
 
 /// Lets Web Workers run this crate's jobs.
 pub fn register_jobs() {

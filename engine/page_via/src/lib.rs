@@ -2,7 +2,7 @@
 //! @design(via_page)
 //!
 //! 2.5D follows the design ([`cuts`]), as it takes a fraction of a second. 3D runs when it is asked to ([`fdtd`]), and
-//! goes on whichever tab shows. The searches and optimisers of both ([`searches`]) run beside that, and 3D does
+//! goes on whichever tab shows. The optimisers of both ([`optimisers`]) run beside that, and 3D does
 //! one thing at a time. The 3D Workbench has the shell of the other 3D pages, and the page draws the rest.
 
 mod calculator;
@@ -10,9 +10,9 @@ pub mod cuts;
 pub mod fdtd;
 pub mod optimiser;
 pub mod optimiser_runs;
+mod optimiser_tab;
+pub mod optimisers;
 mod run_summary;
-mod search_tabs;
-pub mod searches;
 pub mod status;
 
 use egui_wgpu::RenderState;
@@ -35,24 +35,22 @@ use visualiser_ui::{
 use cuts::FollowingCuts;
 use fdtd::{FdtdDriver, Going};
 use optimiser::OptimiserForm;
-use searches::{Searches3d, Searches25d};
+use optimisers::{Optimiser25d, Optimiser3d};
 use status::{Fit, Status, short_list};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Calculator,
     Optimiser,
-    Search,
     Measurements,
     Workbench25d,
     Workbench3d,
 }
 
 impl Tab {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::Calculator,
         Self::Optimiser,
-        Self::Search,
         Self::Measurements,
         Self::Workbench25d,
         Self::Workbench3d,
@@ -61,7 +59,7 @@ impl Tab {
     /// Which workbench it is, if it is one.
     fn workbench_of(self) -> &'static str {
         match self {
-            Self::Calculator | Self::Optimiser | Self::Search | Self::Measurements => "",
+            Self::Calculator | Self::Optimiser | Self::Measurements => "",
             Self::Workbench25d => "2.5D",
             Self::Workbench3d => "3D",
         }
@@ -83,16 +81,12 @@ pub struct ViaPage {
     fdtd: Option<VisualiserUi<FdtdDriver>>,
     /// Why there is no 3D.
     fdtd_error: Option<String>,
-    pub searches_25d: Searches25d,
-    pub searches_3d: Searches3d,
-    /// What to optimise for. The runs are in [`Self::searches_25d`] and [`Self::searches_3d`].
+    pub optimiser_25d: Optimiser25d,
+    pub optimiser_3d: Optimiser3d,
+    /// What to optimise for. The runs are in [`Self::optimiser_25d`] and [`Self::optimiser_3d`].
     pub optimiser: OptimiserForm,
     /// What the Optimiser works with.
     pub optimiser_solver: ViaSolver,
-    /// What the Parameter Search works with, and the buttons beside the parameters.
-    pub search_solver: ViaSolver,
-    /// The last search was started beside its parameter, and the design wasn't edited since.
-    has_inline_search: bool,
     /// The design that [`Self::follow_design`] has seen last.
     followed_design: Via25dConfig,
     measurements: MeasurementsState,
@@ -109,13 +103,11 @@ impl ViaPage {
         Self {
             render_state: render_state.clone(),
             tab: Tab::Calculator,
-            searches_25d: Searches25d::new(&design),
-            searches_3d: Searches3d::new(&design.via),
+            optimiser_25d: Optimiser25d::new(&design),
+            optimiser_3d: Optimiser3d::default(),
             optimiser: OptimiserForm::default(),
             // It starts from a fit in 2.5D anyway
             optimiser_solver: ViaSolver::Fdtd3d,
-            search_solver: ViaSolver::Cuts25d,
-            has_inline_search: false,
             followed_design: design.clone(),
             design,
             designer: ViaDesigner::default(),
@@ -191,7 +183,7 @@ impl ViaPage {
 
     fn cancel_3d(&mut self) {
         if let Some(shell) = &mut self.fdtd {
-            self.searches_3d.cancel(shell.driver_mut());
+            self.optimiser_3d.cancel(shell.driver_mut());
             shell.driver_mut().reset();
         }
     }
@@ -307,8 +299,6 @@ impl ViaPage {
             Tab::Calculator => ViewTab::new((), "Calculator"),
             Tab::Optimiser => ViewTab::new((), self.optimiser_title())
                 .hover("Tunes several parameters at once, until the TDR is as close to the target as it gets"),
-            Tab::Search => ViewTab::new((), self.search_title())
-                .hover("Changes one parameter until one number is what you want"),
             Tab::Measurements => ViewTab::new((), "Measurements"),
             Tab::Workbench25d => workbench("The cuts that 2.5D solves, with their mesh and fields"),
             Tab::Workbench3d => workbench("The 3D scene, its layers and mesh, and the fields in it"),
@@ -327,7 +317,7 @@ impl ViaPage {
         let ctx = ui.ctx().clone();
         let inspected = self.inspected_runs();
         if self.design != self.followed_design {
-            self.has_inline_search &= self.searches_25d.search.is_running() || self.searches_3d.search.is_running();
+            self.optimiser_25d.forget_tuned();
             self.follow_design();
         }
         self.designer.drive_feed_sizing(&ctx, &self.design.via);
@@ -352,7 +342,7 @@ impl ViaPage {
                 self.own_ui(ui, parts)
             }
         };
-        self.advance_searches(&ctx);
+        self.advance_optimisers(&ctx);
         self.keep_newest_inspection(inspected);
         self.show_inspected_checks();
         if let Some(tab) = picked.and_then(|i| self.tab.others().nth(i)) {
@@ -364,7 +354,7 @@ impl ViaPage {
     /// The tabs without the shell of the 3D Workbench. Returns which of the other tabs was clicked.
     fn own_ui(&mut self, ui: &mut egui::Ui, parts: OtherParts) -> Option<usize> {
         let progress = self.driver().filter(|d| d.going().is_some()).map(|d| d.run_progress());
-        let progress_25d = self.searches_25d.progress_label();
+        let progress_25d = self.optimiser_25d.runs.progress_label();
         let tabs = parts.around(vec![self.view_tab(self.tab)]);
         let picked = ViewBar::new("via:view_bar", &tabs).pcb_palette(true).show(
             ui,
@@ -389,7 +379,6 @@ impl ViaPage {
             match self.tab {
                 Tab::Calculator => ui::main_area(ui, |ui| self.calculator_ui(ui)),
                 Tab::Optimiser => ui::main_area(ui, |ui| self.optimiser_ui(ui)),
-                Tab::Search => ui::main_area(ui, |ui| self.search_tab_ui(ui)),
                 Tab::Measurements => ui::main_area(ui, |ui| self.measurements_ui(ui)),
                 Tab::Workbench25d => self.workbench_25d_ui(ui),
                 Tab::Workbench3d => ui::main_area(ui, |ui| {

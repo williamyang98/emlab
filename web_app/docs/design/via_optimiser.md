@@ -23,7 +23,7 @@ Given a via and a target impedance, it solves a short series of designs and retu
 
 It gets by with few runs because it does not treat a run as one number. A run gives the whole TDR curve, the impedance seen along the path from port 1 to port 2. That says **where** the design is wrong and **in which direction**, so one run can correct every part at once.
 
-It tunes dimensions only. It never changes the stackup, the layers the via connects, the drill, the number or the angles of the return vias, the fence, the pour or the lengths of the traces.
+It tunes dimensions only. It never changes the materials, the layers the via connects, the number or the angles of the return vias, the fence, the pour or the lengths of the traces. The drills and the heights of the dielectrics change only if you ask for it, as a fab mostly gives those.
 
 ## How the parts fit together
 
@@ -43,12 +43,19 @@ It tunes dimensions only. It never changes the stackup, the layers the via conne
 | `via_3d::optimise_via_fdtd` and `via_25d::optimise_via_25d` run to the end | Rust tests, and [`em_lab.via_25d.optimise`](../python/designs.md#matching-a-via) |
 | [`em_lab.via_3d.optimise`](../python/designs.md#matching-a-via) (`engine/em_lab_py/src/via_3d.rs`) runs to the end or Ctrl-C, without the finer-mesh check. `tune` in both picks what to change | Python scripts |
 | The Optimiser tab of the [Via page](./via_page) (`engine/page_via/src/optimiser.rs`) runs a step per frame | The workbench, with one form for both solvers. It works out the warm start [in the background](./web_workers) with `via_25d::StartingOptimiser`, shows every run live, and hands over results it already has for the original design |
+| The 🔍 button beside a size in the Calculator (`page_via::optimisers::Optimiser25d::start_one`) tunes that size alone in 2.5D, and the design takes the result | The workbench |
 
 This split is also what lets the quick tests replace FDTD with a formula.
 
 `ViaOptimiseSpec` says what to tune, in which ranges, to what target, and for how many runs. `ViaOptimiseSpec::default_for(config)` picks the recommended parameters for the kind of via.
 
-The parametric Search tab (`engine/via_design/src/search.rs`) is separate: it sweeps **one** parameter against **one** number. The optimiser borrows its parameter names, its limits and its 2D solve for the core.
+### Tuning one size
+
+`ViaOptimiseSpec::for_one` tunes a single size. It replaced a search that moved one size until one number, such as the highest impedance, was right. The optimiser looks at the whole curve instead, so it doesn't lift a peak by deepening a dip next to it. One size can rarely flatten a via alone: `miss_ohms` says how far off the target the best run is, and `at_limit` whether the range stopped it.
+
+`tuned_design` is the original with only the tuned sizes changed. A run has the widths of its traces fixed, and with `tuned_design` an automatic width stays automatic. The gap of a pair is one size while the exit follows the entry: both are tuned, and stay one if they come out the same.
+
+The sizes, their names and their limits are in `engine/via_design/src/search.rs`.
 
 ## The TDR curve and its sections
 
@@ -106,6 +113,8 @@ Each trace keeps the value from whichever run read closest to the target, even w
 
 Each trace of a pair is tuned by its width or by its gap, as both set the same impedance. One trace can use its width and the other its gap. If a gap is tuned, both ends get a gap of their own first, so an exit gap that isn't ticked doesn't follow the entry's.
 
+**Heights move the traces too.** The impedance of a trace depends on its height above the plane. So where a height is tuned (`ViaOptimiseSpec::moves_traces`), every step fits the tuned traces to the new heights, at the impedance that the formula gave them before (`with_traces_of`). Automatic widths that aren't tuned are solved again for each height. A width that was set by hand stays, so there the height is what brings the trace to the target, and its error counts in the fit.
+
 ### Via body
 
 The fit is a Gauss–Newton method with limits. It needs to know how the curve answers to each parameter:
@@ -139,7 +148,7 @@ The warm start scales all core parameters by one common factor. For a pair that 
 
 A probe has no room when its parameter is at a limit in both directions. It is then left out, and the parameter stays where it is.
 
-Candidates must be buildable. `with_body` keeps the antipad clear of the return vias, and `valid_step` halves a step until `ViaConfig::validate` accepts it.
+Candidates must be buildable. `with_body` keeps the antipad clear of the return vias and a ring of copper round the drill, and `valid_step` halves a step until `ViaConfig::validate` accepts it.
 
 ## The score, and when it stops
 
@@ -182,6 +191,8 @@ The method is the same for every via. The kind of via decides which parameters t
 | Exit antipad diameter (`Da2`) | The drill passes both entry-side and exit-side planes (`has_exit_antipad`) | On when transitions are asymmetric (e.g. top-to-inner), off on symmetric boards | Exit-side transition and bottom stub |
 | Antipad of one layer (`Da L4`) | The drill passes a plane or a pour on that layer | Off: each costs a run of its own | The via near that layer |
 | Pad diameter (`Dp`) | Always | Off: real fabs use the minimum annular ring on all layers, and `Dp` opposes `Da` | The transitions |
+| Drill diameter (`Dd`) and that of the return vias (`Dr`) | Always | Off: fabs have few drills, and a small one is limited by the thickness of the board. Round the result to one they have | The core |
+| Height of one dielectric (`H3`) | Every core and prepreg, not solder mask | Off: fabs have few of these, and all traces of the board change with it | The via there, and its traces |
 
 `ViaOptimiseSpec::feed_params` and `ViaOptimiseSpec::body_params` hold these rules. Either width can be tuned without the other, which then stays as drawn.
 
@@ -216,7 +227,8 @@ The 2D core model describes the barrel between the first and last plane **crosse
 | To add | Do this |
 | --- | --- |
 | A via body parameter | Add it to `ViaSearchParam` with its getter, setter and bounds, then to `body_params` with the condition under which it exists. Probing and fitting need nothing more. Say in `probe_direction` if raising it lowers the impedance. If it changes a clearance, see `joint_bounds` |
-| A parameter that sets the core's 2D cross-section | The above, and `core_params`, so that the warm start uses it |
+| A parameter that sets the core's 2D cross-section | The above, and `solve_core`, which sizes its first probe in 3D. Add it to `core_params` only if the core opens up as it grows: the warm start scales those together |
+| A size with a button in the Calculator | Nothing more: `tune_button` draws one for whatever `ViaOptimiseSpec::can_tune` allows |
 | A way to tune the traces | `feed_params`, and how the impedance moves with it in `solve_feed` |
 | A new kind of via | Nothing, if `tdr_path` describes it. Check what `body_params` offers, and add it to the slow tests |
 | Another solver | `OptimisedResults` for its results, a `ViaSolver`, and its `RunRules` |

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use egui_kittest::{Harness, kittest::{NodeT as _, Queryable as _}};
 use page_via::{Tab, ViaPage, status::Fit};
 use via_design::{
-    FEED_WIDTH_TOLERANCE_OHMS, FeedEnd, TraceWidth, ViaConfig, ViaSearchParam, ViaSearchTarget, ViaSolver,
+    FEED_WIDTH_TOLERANCE_OHMS, FeedEnd, TraceWidth, ViaConfig, ViaSolver,
     preview3d::{self, Editing},
 };
 use visualiser_ui::{kittest, profiler_panel::SharedProfiler, ui::theme};
@@ -74,10 +74,9 @@ fn click(h: &mut Page, label: &str) {
     h.run_steps(3);
 }
 
-const TABS: [&str; 7] = [
+const TABS: [&str; 6] = [
     "Calculator",
     "Optimiser",
-    "Parameter Search",
     "Measurements",
     "2.5D Workbench",
     "3D Workbench",
@@ -209,128 +208,103 @@ fn gpu_the_3d_workbench_shows_the_design_until_there_is_a_run() {
     assert_eq!(h.state().page.going_3d(), None);
 }
 
-fn is_searching(s: &State) -> bool {
-    s.page.searches_25d.is_running() || s.page.searches_3d.is_running()
+fn is_optimising(s: &State) -> bool {
+    s.page.optimiser_25d.is_running() || s.page.optimiser_3d.is_running()
 }
 
-/// Asks for the antipad with a highest impedance of `ohms`.
-fn ask_for_antipad(h: &mut Page, ohms: f64) {
-    let page = &mut h.state_mut().page;
-    let design = via_25d::Via25dConfig::from_via(page.design().clone());
-    let param = ViaSearchParam::AntipadDiameter;
-    page.searches_25d.search.select_param(param, &design);
-    page.searches_3d.search.select_param(param, &design.via);
-    for form in [&mut page.searches_25d.search.form, &mut page.searches_3d.search.form] {
-        (form.target, form.target_value, form.max_runs) = (ViaSearchTarget::TdrMaxZ, ohms, 4);
-    }
-}
-
+/// One size at a time, beside its field. The runs are in the Optimiser, and the design takes the best.
 #[test]
-fn gpu_a_search_in_25d_changes_the_design_and_its_runs_can_be_looked_at() {
+fn gpu_the_button_beside_a_size_tunes_it_and_says_how_it_ended() {
     let mut h = harness();
     wait_for_25d(&mut h);
     let first = h.state().page.design().clone();
-    h.state_mut().page.show(Tab::Search);
-    ask_for_antipad(&mut h, 59.0);
-    click(&mut h, "Run Search");
-    step_until(&mut h, "found", |s| !is_searching(s));
-    wait_for_25d(&mut h);
-    let found = h.state().page.design().clone();
-    assert!(found.antipad_diameter_m > first.antipad_diameter_m);
+    let tune = |h: &mut Page, label: &str| {
+        h.run_steps(2);
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        step_until(h, "tuned", |s| !is_optimising(s));
+        wait_for_25d(h);
+    };
+    tune(&mut h, "Tune Rc");
+    assert_eq!(h.state().page.tab(), Tab::Calculator);
     assert!(!h.state().page.has_3d(), "2.5D needs nothing of 3D");
-    h.get_by_label_contains("Parameter Search (");
-    h.get_by_label_contains("Converged at");
+    let mut expected = first.clone();
+    expected.return_vias.distance_m = h.state().page.design().return_vias.distance_m;
+    assert!(expected.return_vias.distance_m < first.return_vias.distance_m);
+    assert_eq!(*h.state().page.design(), expected, "the rest stays");
+    h.get_by_label_contains("2.5D: Rc 1.00 mm → ");
+    h.get_by_label_contains("Alone, it can't bring the via to 50 Ω: ");
 
     // The best run is the design now, so there is nothing else to look at
     h.state_mut().page.show(Tab::Measurements);
     h.run_steps(2);
     assert!(h.query_by_label("Back to the design").is_none());
     // Another one is shown in its place, also in the workbench, until the design is edited
-    h.state_mut().page.show(Tab::Search);
-    click(&mut h, "#1");
+    let look = |h: &mut Page| h.state_mut().page.optimiser_25d.runs.inspected = Some(0);
+    look(&mut h);
     for tab in [Tab::Measurements, Tab::Workbench25d] {
         h.state_mut().page.show(tab);
         h.run_steps(2);
-        assert!(h.query_by_label("2.5D search run 1").is_some(), "{tab:?}");
-        assert!(h.query_by_label_contains("Compared with the design: Da ").is_some(), "{tab:?}");
+        assert!(h.query_by_label("2.5D optimiser run 1").is_some(), "{tab:?}");
+        assert!(h.query_by_label_contains("Compared with the design: ").is_some(), "{tab:?}");
     }
     click(&mut h, "Back to the design");
-    assert!(h.query_by_label("2.5D search run 1").is_none());
-    h.state_mut().page.show(Tab::Search);
-    click(&mut h, "#1");
+    assert!(h.query_by_label("2.5D optimiser run 1").is_none());
+    look(&mut h);
     h.state_mut().page.design_mut().drill_diameter_m *= 1.05;
     h.state_mut().page.show(Tab::Measurements);
     h.run_steps(2);
-    assert!(h.query_by_label("2.5D search run 1").is_none());
-}
-
-#[test]
-fn gpu_the_button_beside_a_parameter_searches_and_says_how_it_ended() {
-    let mut h = harness();
-    wait_for_25d(&mut h);
-    ask_for_antipad(&mut h, 59.0);
-    let first = h.state().page.design().antipad_diameter_m;
+    assert!(h.query_by_label("2.5D optimiser run 1").is_none());
+    h.state_mut().page.show(Tab::Calculator);
     h.run_steps(2);
-    h.get_by_label("Search Da").click();
-    h.run_steps(2);
-    step_until(&mut h, "found", |s| !is_searching(s));
-    assert_eq!(h.state().page.tab(), Tab::Calculator);
-    assert!(h.state().page.design().antipad_diameter_m > first);
-    h.get_by_label_contains("2.5D search: Converged at");
-    h.state_mut().page.design_mut().drill_diameter_m *= 1.05;
-    h.run_steps(2);
-    assert!(h.query_by_label_contains("2.5D search:").is_none(), "it isn't about this design");
+    assert!(h.query_by_label_contains("Alone, it can't").is_none(), "it isn't about this design");
 }
 
 /// Short runs, as these tests are about the page.
 fn harness_3d() -> Page {
     let mut h = harness();
     h.state_mut().page.design_mut().duration_s = 0.4e-9;
-    (h.state_mut().page.search_solver, h.state_mut().page.optimiser_solver) = (ViaSolver::Fdtd3d, ViaSolver::Fdtd3d);
+    h.state_mut().page.optimiser_solver = ViaSolver::Fdtd3d;
     wait_for_25d(&mut h);
     h
 }
 
 #[test]
-fn gpu_a_search_in_3d_goes_on_in_every_tab_and_leaves_its_results() {
+fn gpu_the_optimiser_in_3d_goes_on_in_every_tab_until_it_is_reset() {
     let mut h = harness_3d();
-    h.state_mut().page.show(Tab::Search);
-    ask_for_antipad(&mut h, 54.0);
-    click(&mut h, "Run Search");
-    assert_eq!(h.state().chip(), "Searching in 3D");
-    let runs = |s: &State| s.page.searches_3d.search.points().len();
+    let first = h.state().page.design().clone();
+    let optimiser = &mut h.state_mut().page.optimiser;
+    (optimiser.max_runs, optimiser.confirm) = (3, false);
+    let ctx = h.ctx.clone();
+    h.state_mut().page.start_optimiser(&ctx);
+    h.run_steps(2);
+    assert_eq!(h.state().chip(), "Optimising in 3D");
+    let runs = |s: &State| s.page.optimiser_3d.runs.points().len();
 
     // Paused in the workbench, it waits, also in other tabs
     h.state_mut().page.show(Tab::Workbench3d);
     click(&mut h, "Pause");
-    assert_eq!(h.state().chip(), "3D search paused");
+    assert_eq!(h.state().chip(), "3D optimiser paused");
     h.state_mut().page.show(Tab::Calculator);
     h.run_steps(30);
     assert_eq!(runs(h.state()), 0);
     click(&mut h, "Continue 3D");
     for (tab, count) in [(Tab::Calculator, 1), (Tab::Workbench3d, 2)] {
         h.state_mut().page.show(tab);
-        step_until(&mut h, "at the next run", |s| runs(s) >= count || !is_searching(s));
+        step_until(&mut h, "at the next run", |s| runs(s) >= count || !is_optimising(s));
     }
-    step_until(&mut h, "found", |s| !is_searching(s));
-    wait_for_25d(&mut h);
-    let best = h.state().page.searches_3d.search.best().unwrap().config.clone();
-    assert_eq!(*h.state().page.design(), best);
-    assert_eq!(h.state().page.going_3d(), None);
-    assert_eq!(h.state().chip(), "Both up to date", "the design was simulated by the search");
 
     // Reset ends it, and keeps the design
-    h.state_mut().page.show(Tab::Search);
-    click(&mut h, "Run Search");
     h.state_mut().page.show(Tab::Workbench3d);
     click(&mut h, "Reset");
-    assert!(!is_searching(h.state()) && h.state().page.going_3d().is_none());
-    assert_eq!(*h.state().page.design(), best);
+    assert!(!is_optimising(h.state()) && h.state().page.going_3d().is_none());
+    assert_eq!(*h.state().page.design(), first);
     // The design can be run again after it
+    h.state_mut().page.design_mut().antipad_diameter_m = 1.2e-3;
     h.state_mut().page.run_3d();
     h.run_steps(2);
-    assert!(h.state().page.going_3d().is_some_and(|going| !going.is_search));
-    assert_eq!(h.state().page.live_3d_design(), Some(&best));
+    assert!(h.state().page.going_3d().is_some_and(|going| !going.is_optimiser));
+    assert_eq!(h.state().page.live_3d_design(), Some(h.state().page.design()));
 }
 
 #[test]
@@ -349,15 +323,15 @@ fn gpu_the_optimiser_in_3d_waits_for_its_result_to_be_applied() {
         .expect("the button")
         .click();
     h.run_steps(3);
-    assert!(is_searching(h.state()));
+    assert!(is_optimising(h.state()));
     click(&mut h, "Cancel");
-    assert!(!is_searching(h.state()) && h.state().page.going_3d().is_none());
+    assert!(!is_optimising(h.state()) && h.state().page.going_3d().is_none());
 
     let ctx = h.ctx.clone();
     h.state_mut().page.start_optimiser(&ctx);
-    step_until(&mut h, "optimised", |s| !is_searching(s));
+    step_until(&mut h, "optimised", |s| !is_optimising(s));
     assert_eq!(*h.state().page.design(), first);
-    let optimiser = &h.state().page.searches_3d.optimiser;
+    let optimiser = &h.state().page.optimiser_3d.runs;
     assert_eq!(optimiser.points().len(), 4, "the original and three tuning runs");
     let best = optimiser.inspected_point().expect("the best is looked at").config.clone();
     assert_ne!(best, first);
@@ -381,7 +355,7 @@ fn gpu_the_optimiser_in_3d_waits_for_its_result_to_be_applied() {
     }
     click(&mut h, "Simple");
     click(&mut h, "1. Original");
-    assert_eq!(h.state().page.searches_3d.optimiser.inspected, Some(0));
+    assert_eq!(h.state().page.optimiser_3d.runs.inspected, Some(0));
     click(&mut h, "Apply Best Design");
     assert_eq!(*h.state().page.design(), best);
     wait_for_25d(&mut h);
@@ -399,9 +373,9 @@ fn gpu_the_optimiser_in_3d_waits_for_its_result_to_be_applied() {
     wait_for_25d(&mut h);
     assert_eq!(h.state().chip(), "Both up to date");
     h.state_mut().page.start_optimiser(&ctx);
-    step_until(&mut h, "prepared", |s| !s.page.searches_3d.optimiser.is_starting());
-    assert_eq!(h.state().page.searches_3d.optimiser.points().len(), 1);
-    assert!(is_searching(h.state()));
+    step_until(&mut h, "prepared", |s| !s.page.optimiser_3d.runs.is_starting());
+    assert_eq!(h.state().page.optimiser_3d.runs.points().len(), 1);
+    assert!(is_optimising(h.state()));
 }
 
 /// One form for both solvers: what is set in it stays, and each solver keeps its runs.
@@ -423,11 +397,11 @@ fn gpu_the_optimiser_keeps_its_settings_and_the_runs_of_each_solver() {
     assert!(h.query_by_label("Warm start").is_none(), "2.5D is what makes the first guess");
     let ctx = h.ctx.clone();
     h.state_mut().page.start_optimiser(&ctx);
-    step_until(&mut h, "optimised", |s| !is_searching(s));
+    step_until(&mut h, "optimised", |s| !is_optimising(s));
     assert!(!h.state().page.has_3d(), "2.5D needs nothing of 3D");
     h.run_steps(2);
     h.get_by_label("4. Probe pad");
-    let engine = h.state().page.searches_25d.optimiser.engine().unwrap();
+    let engine = h.state().page.optimiser_25d.runs.engine().unwrap();
     let (runs, best) = (engine.points().len(), engine.best().unwrap());
     assert!(best.metrics.score_ohms < 0.5 * engine.points()[0].metrics.score_ohms, "{:?}", best.metrics);
     let best = best.config.clone();

@@ -1,4 +1,4 @@
-//! The 3D run of the design or of a search, and the results of the runs before it. The page of the 3D Workbench.
+//! The 3D run of the design or of the optimiser, and the results of the runs before it. The page of the 3D Workbench.
 
 use std::sync::Arc;
 
@@ -27,8 +27,8 @@ pub struct Going {
     /// From 0 to 1.
     pub fraction: f32,
     pub is_paused: bool,
-    /// It is one of the runs of a search or the optimiser.
-    pub is_search: bool,
+    /// It is one of the runs of the optimiser.
+    pub is_optimiser: bool,
 }
 
 /// The simulation of `config` at step 0, with what the workbench shows of it.
@@ -56,7 +56,7 @@ pub struct InspectedRun {
     pub results: ViaResults,
 }
 
-/// Runs of other designs, one after the other, for a search or the optimiser.
+/// Runs of other designs, one after the other, for the optimiser.
 struct Job {
     /// What it is doing, for the progress bar.
     label: String,
@@ -184,14 +184,14 @@ impl FdtdDriver {
                 JobRun::Waiting => 0.0,
                 _ => (step as f32 / self.live.run().total_steps().max(1) as f32).min(1.0),
             };
-            return Some(Going { fraction, is_paused: job.is_paused, is_search: true });
+            return Some(Going { fraction, is_paused: job.is_paused, is_optimiser: true });
         }
         // The last samples can still be on their way after the last step
         let is_going = self.live.is_running() || (step > 0 && !self.live.results().complete);
         is_going.then(|| Going {
             fraction: (step as f32 / self.live.run().total_steps().max(1) as f32).min(1.0),
             is_paused: !self.live.is_running() && !self.live.is_finished(),
-            is_search: false,
+            is_optimiser: false,
         })
     }
 
@@ -257,7 +257,7 @@ impl SimSource for FdtdDriver {
         status
     }
 
-    /// A search goes on whatever the design is.
+    /// The optimiser goes on whatever the design is.
     fn cannot_start(&self) -> Option<String> {
         if self.job.is_some() {
             return None;
@@ -284,7 +284,7 @@ impl SimSource for FdtdDriver {
         self.live.scene_geometry()
     }
 
-    /// Starts the design if it was changed, and otherwise carries on. A search is paused and resumed instead.
+    /// Starts the design if it was changed, and otherwise carries on. The optimiser is paused and resumed instead.
     fn set_running(&mut self, running: bool) {
         if let Some(job) = &mut self.job {
             job.is_paused = !running;
@@ -310,7 +310,7 @@ impl SimSource for FdtdDriver {
         }
     }
 
-    /// Back to step 0, paused. Ends a search.
+    /// Back to step 0, paused. Ends the optimiser.
     fn reset(&mut self) {
         self.job = None;
         self.live.reset();
@@ -353,7 +353,7 @@ impl WorkbenchPage for FdtdDriver {
                 if !changes.is_empty() {
                     let changes = changes.join(", ");
                     let text = if self.is_live_of_job {
-                        format!("Fields of a run of the search or optimiser. Your design differs: {changes}.")
+                        format!("Fields of a run of the optimiser. Your design differs: {changes}.")
                     } else {
                         format!("Fields of the design before: {changes}. Start runs the new one.")
                     };
@@ -489,15 +489,15 @@ mod tests {
     }
 
     #[test]
-    fn gpu_a_paused_search_holds_between_its_runs_whatever_the_design_is() {
+    fn gpu_a_paused_optimiser_holds_between_its_runs_whatever_the_design_is() {
         let mut h = harness();
         let design = h.state().design.clone();
-        h.state_mut().begin_job("Search");
-        h.state_mut().run_in_job(&design, "Search 1/4".to_owned());
-        assert!(text(&h).starts_with("Search 1/4 — "), "{}", text(&h));
+        h.state_mut().begin_job("Preparing");
+        h.state_mut().run_in_job(&design, "Run 1".to_owned());
+        assert!(text(&h).starts_with("Run 1 — "), "{}", text(&h));
         click(&mut h, "Pause");
-        assert!(text(&h).starts_with("Paused, Search 1/4 — "), "{}", text(&h));
-        h.state_mut().run_in_job(&design, "Search 2/4".to_owned());
+        assert!(text(&h).starts_with("Paused, Run 1 — "), "{}", text(&h));
+        h.state_mut().run_in_job(&design, "Run 2".to_owned());
         assert!(!h.state().live.is_running() && !h.state().status().is_running);
         edit(&mut h, 1.0);
         click(&mut h, "Start");
@@ -505,7 +505,7 @@ mod tests {
         // Its results are its own, also when it can't run what it is given
         assert!(h.state_mut().take_job_results().is_none());
         let impossible = h.state().design.clone();
-        h.state_mut().run_in_job(&impossible, "Search 3/4".to_owned());
+        h.state_mut().run_in_job(&impossible, "Run 3".to_owned());
         assert!(h.state_mut().take_job_results().unwrap().is_err());
         click(&mut h, "Reset");
         assert!(!h.state().has_job() && !h.state().status().is_running);

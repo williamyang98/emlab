@@ -197,14 +197,13 @@ fn optimiser_handles_pad_diameter_window_length_changes() {
     // Regression test: optimising 4-layer top-to-inner differential with PadDiameter enabled
     // shifts `ViaConfig::transitions()` by ~1 ps across runs, changing the residual sample count.
     let cfg = Via25dConfig::from_preset(ViaPreset::FourLayerToInnerDifferential);
-    let all_params: Vec<_> = via_25d::ViaOptimiseSpec::body_params(&cfg.via)
+    let mut params: Vec<_> = via_25d::ViaOptimiseSpec::body_params(&cfg.via)
         .into_iter()
-        .map(|(p, _)| p)
-        .filter(|p| !matches!(p, ViaSearchParam::LayerAntipad(_)))
+        .filter_map(|(param, is_default)| is_default.then_some(param))
         .collect();
-    assert!(all_params.contains(&ViaSearchParam::PadDiameter));
+    params.push(ViaSearchParam::PadDiameter);
     let solver = via_25d::ViaSolver::Cuts25d;
-    let mut spec = via_25d::ViaOptimiseSpec::new(solver, &cfg.via, cfg.via.port_ohms, &[], &all_params);
+    let mut spec = via_25d::ViaOptimiseSpec::new(solver, &cfg.via, cfg.via.port_ohms, &[], &params);
     spec.max_runs = 8;
     let opt = via_25d::optimise_via_25d(&cfg, spec).expect("optimisation should complete");
     let orig = opt.points()[0].metrics.score_ohms;
@@ -274,4 +273,21 @@ fn background_solve_gives_the_same_as_on_this_thread() {
         let names = |r: &via_25d::Via25dResults| r.slices.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
         assert_eq!(names(&results), names(&expected));
     }
+}
+
+/// The width that an automatic trace needs depends on its height, so it is solved again for each.
+#[test]
+fn optimiser_keeps_automatic_traces_on_target_at_every_height() {
+    use via_25d::{ViaOptimiseSpec, ViaSolver};
+    use via_design::FeedEnd;
+    let cfg = Via25dConfig::from_preset(ViaPreset::FourLayer);
+    let height = ViaSearchParam::LayerThickness(1);
+    let spec = ViaOptimiseSpec::for_one(ViaSolver::Cuts25d, &cfg.via, height).unwrap();
+    let opt = via_25d::optimise_via_25d(&cfg, spec).unwrap();
+    let probe = &opt.points()[1];
+    assert_ne!(probe.config.param_value(height), cfg.via.param_value(height));
+    let width = |via: &ViaConfig| via.solve_feed_2d(FeedEnd::Entry).unwrap().width_m;
+    assert!((width(&probe.config) / width(&cfg.via) - 1.0).abs() > 0.05);
+    assert!((probe.metrics.entry_ohms - 50.0).abs() < 0.5, "{:?}", probe.metrics);
+    assert_eq!(opt.tuned_design().unwrap().trace_width, cfg.via.trace_width);
 }

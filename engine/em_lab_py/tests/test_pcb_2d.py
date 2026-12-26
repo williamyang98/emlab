@@ -356,7 +356,8 @@ def test_via_25d_optimiser_tunes_only_what_it_is_told_to() -> None:
     for tune, message in [
         ([], "at least one parameter"),
         (["foo"], "unknown parameter 'foo'"),
-        (["drill_diameter_m"], "cannot be tuned"),
+        (["thickness_m"], r"give it a layer of \[1, 3, 5, 7, 9\]"),
+        ([("thickness_m", 2)], r"give it a layer of \[1, 3, 5, 7, 9\]"),
         (["trace_gap_m"], "Trace gap S0 cannot be tuned here"),
         ([("antipad_diameter_m", 3)], "layer 3 has no antipad"),
         ([("pad_diameter_m", 2)], "same on all layers"),
@@ -365,6 +366,29 @@ def test_via_25d_optimiser_tunes_only_what_it_is_told_to() -> None:
             via_25d.optimise(via, tune=tune)  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         via_25d.optimise(via, tune="pad_diameter_m")  # type: ignore[arg-type]
+
+
+def test_via_25d_optimiser_tunes_drills_and_heights() -> None:
+    via = ViaConfig.from_preset("4_layer_top_to_inner_layer_differential")
+    before = via_25d.solve(via).tdr.overall
+    assert before is not None and before.min_ohms is not None
+    sizes = {
+        "drill_diameter_m": "drill_diameter_m",
+        "return_via_diameter_m": "return_vias",
+        ("thickness_m", 5): "stackup",
+    }
+    for size, field in sizes.items():
+        best, results = via_25d.optimise(via, tune=[size], max_runs=4)  # type: ignore[list-item]
+        after = results.tdr.overall
+        assert after is not None and after.min_ohms is not None
+        assert after.min_ohms > before.min_ohms + 0.3, size
+        for other in sizes.values():
+            assert (getattr(best.via, other) != getattr(via, other)) == (other == field), (size, other)
+    # The width that gives the exit trace its impedance is another one at another height
+    assert best.via.trace_z0_ohms == via.trace_z0_ohms
+    assert best.via.exit_trace_width_m != via.exit_trace_width_m
+    lo, hi = via.param_bounds("thickness_m", layer=5)
+    assert lo < via.stackup.layers[5].thickness_m < hi
 
 
 def test_the_exit_traces_have_gaps_of_their_own() -> None:

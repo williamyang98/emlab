@@ -352,7 +352,8 @@ print(type(quick).__name__, type(quick.via).__name__)
 ```
 
 Both tune the trace widths, the return vias and the antipads. `tune` names what to change instead, and all
-else stays. `("antipad_diameter_m", layer)` is the antipad of one copper layer:
+else stays. It can also have the drills and the pad, `("thickness_m", layer)` for the height of one dielectric, and
+`("antipad_diameter_m", layer)` for the antipad of one copper layer:
 
 ```python
 drilled = via_3d.ViaConfig.from_preset("6_layer_backdrilled")

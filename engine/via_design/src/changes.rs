@@ -3,7 +3,6 @@
 use std::collections::BTreeSet;
 
 use pcb_stackup::LengthUnit;
-use rf_math::SearchDesign as _;
 
 use crate::{FeedEnd, ViaConfig, ViaSearchParam};
 
@@ -55,7 +54,8 @@ impl ViaConfig {
             .chain(layers.flat_map(|i| [ViaSearchParam::LayerThickness(i), ViaSearchParam::LayerEpsilonR(i)]));
         for param in params {
             if let (Some(from), Some(to)) = (before.param_value(param), self.param_value(param)) {
-                let format: &dyn Fn(f64) -> String = if Self::is_length(param) { &length } else { &plain };
+                let is_plain = matches!(param, ViaSearchParam::LayerEpsilonR(_));
+                let format: &dyn Fn(f64) -> String = if is_plain { &plain } else { &length };
                 number(&param.symbol(self), from, to, format);
             }
         }

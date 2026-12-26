@@ -4,11 +4,6 @@ version = "0.1.0"
 edition = "2024"
 description = "Fast 2.5D hybrid electrostatic + cascaded ABCD solver for PCB vias sharing via_design geometry"
 
-[features]
-default = []
-# The names and limits that the form of a parameter search needs
-ui = ["dep:search_ui", "via_design/ui"]
-
 [dependencies]
 serde = { workspace = true }
 # workspace crates
@@ -18,7 +13,6 @@ job_pool = { path = "../job_pool" }
 pcb_stackup = { path = "../pcb_stackup" }
 rf_math = { path = "../rf_math" }
 via_design = { path = "../via_design" }
-search_ui = { path = "../search_ui", optional = true }
 
 [dev-dependencies]
 gpu_common = { path = "../gpu_common", features = ["tests"] }

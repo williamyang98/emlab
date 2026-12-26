@@ -8,7 +8,6 @@ pub mod geometry;
 mod layers;
 pub mod measurements;
 pub mod panels;
-mod search;
 mod tables;
 pub mod tdr_view;
 

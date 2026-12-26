@@ -9,8 +9,8 @@ use crate::{ViaConfig, ViaSearchParam, preview3d::Editing};
 /// Result of rendering the tables or the panels under them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PanelResponse {
-    /// Parameter whose inline `🔍` search button was clicked, if any.
-    pub search_param: Option<ViaSearchParam>,
+    /// The size whose `🔍` button was clicked, to tune it alone.
+    pub tuned: Option<ViaSearchParam>,
     /// True when structural settings (pour, layers, return vias, fence) changed.
     pub changed: bool,
 }
@@ -56,10 +56,11 @@ pub(super) fn is_held(ui: &egui::Ui, rect: egui::Rect) -> bool {
 /// What the fields of the tables and panels share.
 pub(super) struct Fields {
     pub(super) unit: LengthUnit,
-    /// The parameter being searched.
-    pub(super) searched: Option<ViaSearchParam>,
-    pub(super) can_search: bool,
-    /// The parameter whose search button was clicked.
+    /// The size that is or was tuned alone.
+    pub(super) tuned: Option<ViaSearchParam>,
+    /// Whether a size can be tuned now.
+    pub(super) can_tune: bool,
+    /// The size whose button was clicked.
     pub(super) picked: Option<ViaSearchParam>,
     pub(super) spotlight: Spotlight,
     /// The sizes that can't be made, and why.
@@ -67,7 +68,7 @@ pub(super) struct Fields {
 }
 
 /// The choice between a single-ended via and a differential pair, below the preset. Returns whether it
-/// changed `config`, which then has another impedance and other parameters to search.
+/// changed `config`, which then has another impedance and other sizes to tune.
 pub fn topology_picker(ui: &mut egui::Ui, config: &mut ViaConfig) -> bool {
     let label = |pair| if pair { "differential" } else { "single-ended" };
     let was_pair = config.is_differential();
@@ -133,20 +134,20 @@ impl Fields {
 }
 
 /// The tables of the traces and the layers, and under them a panel each for the signal via, the return vias round it
-/// and the fence along the traces. `selected` is the layer that is also selected in the list of layers, and `searched`
-/// the parameter being searched.
+/// and the fence along the traces. `selected` is the layer that is also selected in the list of layers, and `tuned`
+/// the size that is or was tuned alone.
 pub fn parameters_ui(
     ui: &mut egui::Ui,
     config: &mut ViaConfig,
     unit: &mut LengthUnit,
     selected: &mut Option<usize>,
-    searched: Option<ViaSearchParam>,
-    can_search: bool,
+    tuned: Option<ViaSearchParam>,
+    can_tune: bool,
 ) -> (PanelResponse, Spotlight) {
     let mut fields = Fields {
         unit: *unit,
-        searched,
-        can_search,
+        tuned,
+        can_tune,
         picked: None,
         spotlight: Spotlight::default(),
         problems: config.size_problems(),
@@ -155,7 +156,7 @@ pub fn parameters_ui(
     changed |= layers::signal_via_ui(ui, config, &mut fields);
     changed |= layers::return_vias_ui(ui, config, &mut fields);
     changed |= layers::via_fence_ui(ui, config, &mut fields);
-    (PanelResponse { search_param: fields.picked, changed }, fields.spotlight)
+    (PanelResponse { tuned: fields.picked, changed }, fields.spotlight)
 }
 
 #[cfg(test)]

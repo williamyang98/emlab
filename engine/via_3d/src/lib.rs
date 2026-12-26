@@ -21,7 +21,7 @@ pub use via_design::{
     TransitionMarker, VOLTAGE_PATHS, ViaConfig, ViaImpedanceResult, ViaKind, ViaLayer, ViaOptimiseMetrics,
     ViaOptimiseOutcome, ViaOptimisePhase, ViaOptimisePoint, ViaOptimiseSpec, ViaOptimiseStage, ViaOptimiseStatus,
     ViaOptimiseVar, ViaOptimiser, ViaPreset, ViaPreview,
-    ViaResults, ViaSearchParam, ViaSearchTarget, ViaShape, ViaSolver, ViaSpan, ViaStub, ViaTopology, ZMap,
+    ViaResults, ViaSearchParam, ViaShape, ViaSolver, ViaSpan, ViaStub, ViaTopology, ZMap,
     ZStretch, config, feed2d, preset, preview, s11_limit_ghz, search,
 };
 

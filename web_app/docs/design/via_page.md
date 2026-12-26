@@ -38,8 +38,8 @@ boards and Python share.
   `antipad_diameter_m` and `unused_pads`.
 - **`exit_trace_width`, `exit_trace_gap_m` and `pour.exit_trace_gap_m` are of the Out trace**, and `None` means as at
   the entry. Ask for `trace_width_at`, `trace_gap_at` or `coplanar_gap_at` of an end instead of reading the fields.
-- **A search of the In gap moves the Out gap with it** as long as that follows, as editing it does. The optimiser gives the
-  Out trace its own gap first, so it only moves the traces that are ticked.
+- **Tuning the In gap with its button tunes the Out gap too** as long as that follows. In the Optimiser each trace has a
+  tick, and the one without stays as it is.
 - **A layer's number is its index in `stackup.layers`**, also in `entry_layer`, `exit_layer` and the spans of drills.
 - **What is set for a layer moves with it** when layers are added, moved or removed. The list of layers reports each of
   these as a `LayerEdit`, and `ViaConfig::follow_layers` applies it.
@@ -60,23 +60,28 @@ browser, measured on a computer with 16 threads.
 
 ## Which design a result is of
 
-- **Results are found by their design.** Going back to an older design by hand finds its 3D results again, also those of a
-  search or the optimiser. The last 32 are kept.
+- **Results are found by their design.** Going back to an older design by hand finds its 3D results again, also those of
+  the optimiser. The last 32 are kept.
 - **Each solver has its own settings.** Its cells don't outdate the other: `ViaConfig::with_3d_settings_of` says which are
   only for 3D.
 - **The table and the plots never mix designs without saying so.** `Status` works out in one place whether each result
   fits the design, and the title bar shows it.
 
-## Searches and optimisers
+## The optimiser
 
-- **Each has a choice of the solver**, as every run of a search needs the same one. The Calculator has no such choice, as
+- **The Optimiser has a choice of the solver**, as every run of it needs the same one. The Calculator has no such choice, as
   it would hide that the two disagree.
-- **The Optimiser has one form for both.** What is ticked, the ranges and the target stay when you choose the other
+- **It has one form for both.** What is ticked, the ranges and the target stay when you choose the other
   solver, and each keeps its own runs. In 2.5D the form only leaves out the first guess and the finer-mesh check, which
   [the optimiser](./via_optimiser) makes only for 3D.
-- **3D does one thing at a time.** A search or optimiser is a *job* of `FdtdDriver`: it runs other designs than the page's,
-  can be paused between two of them, and ends with Reset. A 2.5D search can run beside it.
-- **A search makes its best run the design, unless you edited it meanwhile.** The optimiser waits until you apply a result.
+- **The 🔍 button beside a size tunes that one alone**, for the impedance of the ports. It is always 2.5D, which takes about
+  a second at most. For 3D, tick only that size in the Optimiser. Its runs are in the Optimiser under 2.5D, in place of
+  those before.
+- **One size changes the design at once, unless you edited it meanwhile.** Several wait in the Optimiser until you apply
+  them. A line under the impedance says what the size was and is, and whether it can reach the target alone.
+- **A dielectric constant has no button.** You pick a material, and can't have any number.
+- **3D does one thing at a time.** The optimiser is a *job* of `FdtdDriver`: it runs other designs than the page's,
+  can be paused between two of them, and ends with Reset. The one in 2.5D can run beside it.
 - **A saved run can be looked at** in the Measurements and workbenches, in place of the design, until the design is edited.
   Only its results are saved, so the 3D fields stay those of the last run.
 
@@ -89,8 +94,8 @@ browser, measured on a computer with 16 threads.
 | `status.rs` | Whether the results fit the design. Draws nothing |
 | `cuts.rs` | The 2.5D results that follow the design. Draws nothing |
 | `fdtd.rs`, `run_summary.rs` | The 3D run, the results of those before, and the checks of a run |
-| `searches.rs` | Starts one run of a search or optimiser after the other. Draws nothing |
-| `search_tabs.rs` | Both tabs, and the runs that are looked at |
+| `optimisers.rs` | Starts one run of either optimiser after the other. Draws nothing |
+| `optimiser_tab.rs` | The Optimiser with its choice of the solver, the buttons for one size, and the runs that are looked at |
 | `optimiser.rs` | The form of the Optimiser, its table and graphs |
 | `optimiser_runs.rs` | The optimiser of one solver, with its runs. Draws nothing |
 

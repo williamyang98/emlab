@@ -1,29 +1,11 @@
-//! What a search can vary and read on this via. [`ParamSearch`](rf_math::ParamSearch) does the
-//! searching, starting from the 2D solve of the via's core ([`ViaConfig::coax_z0_2d`]).
-
+//! The sizes of a via that the [`ViaOptimiser`](crate::ViaOptimiser) can vary, and the range that the rest of the
+//! design leaves each of them.
 
 use pcb_stackup::{DielectricKind, StackupLayerKind};
-use rf_math::{FrequencyEval, Monotonicity, SearchDesign};
 
-use crate::{
-    config::{FeedEnd, MIN_COPPER_CLEARANCE_M, TraceWidth, ViaConfig, ViaTopology},
-    results::ViaResults,
-};
+use crate::config::{FeedEnd, MIN_COPPER_CLEARANCE_M, TraceWidth, ViaConfig, ViaTopology};
 
-/// Target electrical metric to goal-seek on a 3D via transition.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ViaSearchTarget {
-    /// Two-plane coaxial section impedance `Z0(f)` (needs return vias through the core).
-    CoaxViaZ0,
-    /// Median TDR impedance half way down the via core.
-    TdrCoaxZ,
-    /// Minimum TDR impedance between the ports (capacitive dip).
-    TdrMinZ,
-    /// Maximum TDR impedance between the ports (inductive peak).
-    TdrMaxZ,
-}
-
-/// Design parameter on [`ViaConfig`] that can be varied during parametric search.
+/// A size or material of a [`ViaConfig`]. The optimiser can vary all but [`Self::LayerEpsilonR`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ViaSearchParam {
     ViaPitch,
@@ -40,11 +22,10 @@ pub enum ViaSearchParam {
     ExitAntipadDiameter,
     /// Of one copper layer (see [`ViaConfig::antipad_layers`]), which then no longer follows the others.
     LayerAntipad(usize),
-    /// Width of the trace at one port. Only offered by the multi-parameter optimisers (`ViaOptimiser`):
-    /// none of the 1D search targets measure the traces.
+    /// Width of the trace at one port.
     TraceWidth(FeedEnd),
-    /// Via pad diameter. Only offered by the multi-parameter optimisers (`ViaOptimiser`).
     PadDiameter,
+    /// Height of one dielectric.
     LayerThickness(usize),
     LayerEpsilonR(usize),
 }
@@ -105,15 +86,9 @@ impl ViaSearchParam {
     }
 }
 
-impl SearchDesign for ViaConfig {
-    type Param = ViaSearchParam;
-    type Target = ViaSearchTarget;
-    type Results = ViaResults;
-
-    const MIN_LENGTH_STEP_M: f64 = 5e-6;
-    const MAX_RUNS: usize = 8;
-
-    fn param_value(&self, param: ViaSearchParam) -> Option<f64> {
+impl ViaConfig {
+    /// `None` if the via has no such parameter.
+    pub fn param_value(&self, param: ViaSearchParam) -> Option<f64> {
         match param {
             ViaSearchParam::ViaPitch => self.via_pitch_m(),
             ViaSearchParam::TraceGap(end) => self.trace_gap_at(end),
@@ -135,7 +110,8 @@ impl SearchDesign for ViaConfig {
         }
     }
 
-    fn set_param(&mut self, param: ViaSearchParam, value: f64) {
+    /// Does nothing if the via has no such parameter.
+    pub fn set_param(&mut self, param: ViaSearchParam, value: f64) {
         match param {
             ViaSearchParam::ViaPitch => {
                 if let ViaTopology::Differential { via_pitch_m, .. } = &mut self.topology {
@@ -174,22 +150,8 @@ impl SearchDesign for ViaConfig {
         }
     }
 
-    fn is_length(param: ViaSearchParam) -> bool {
-        !matches!(param, ViaSearchParam::LayerEpsilonR(_))
-    }
-
-    /// A diameter counts double, as it moves the copper by half as much.
-    fn min_length_step_m(param: ViaSearchParam) -> f64 {
-        match param {
-            _ if param.is_antipad() => 2.0 * Self::MIN_LENGTH_STEP_M,
-            ViaSearchParam::DrillDiameter
-            | ViaSearchParam::ReturnViaDiameter
-            | ViaSearchParam::PadDiameter => 2.0 * Self::MIN_LENGTH_STEP_M,
-            _ => Self::MIN_LENGTH_STEP_M,
-        }
-    }
-
-    fn param_bounds(&self, param: ViaSearchParam) -> (f64, f64) {
+    /// Range in which the rest of the via leaves room for the parameter.
+    pub fn param_bounds(&self, param: ViaSearchParam) -> (f64, f64) {
         let cur = self.param_value(param).unwrap_or(0.5e-3);
         let half_p = 0.5 * self.via_pitch_m().unwrap_or(0.0);
         // Distance and reach of the return vias (round radius or square half-diagonal).
@@ -238,9 +200,11 @@ impl SearchDesign for ViaConfig {
                 let backdrill_cap = backdrills.map(|b| b.radius_m() - 0.025e-3).fold(f64::INFINITY, f64::min);
                 let own = self.layers.keys().map(|&i| self.antipad_radius_at(i));
                 let min_antipad = own.fold(self.antipad_radius_m(), f64::min);
+                // A ring of copper around the hole, unless it has a narrower one already
+                let max_in_pad = (0.5 * self.pad_diameter_m - 0.1e-3).max(0.5 * self.drill_diameter_m);
                 let max_clear = (rc - rr - 0.08e-3)
                     .min(min_antipad - 0.05e-3)
-                    .min(0.5 * self.pad_diameter_m)
+                    .min(max_in_pad)
                     .min(pitch_cap)
                     .min(backdrill_cap)
                     .max(0.1e-3);
@@ -293,75 +257,15 @@ impl SearchDesign for ViaConfig {
                 if is_mask {
                     (0.005e-3, 0.2e-3)
                 } else {
-                    ((cur * 0.35).max(0.1e-3), (cur * 2.5).min(6.0e-3))
+                    ((cur * 0.35).max(cur.min(0.1e-3)), (cur * 2.5).min(6.0e-3))
                 }
             }
-        }
-    }
-
-    fn param_trend(&self, param: ViaSearchParam, target: ViaSearchTarget) -> Monotonicity {
-        match (param, target) {
-            (ViaSearchParam::ViaPitch | ViaSearchParam::RingDistance, _) => Monotonicity::Increasing,
-            (
-                ViaSearchParam::DrillDiameter
-                | ViaSearchParam::ReturnViaDiameter
-                | ViaSearchParam::TraceWidth(_)
-                | ViaSearchParam::PadDiameter
-                | ViaSearchParam::LayerEpsilonR(_),
-                _,
-            ) => Monotonicity::Decreasing,
-            (
-                ViaSearchParam::AntipadDiameter | ViaSearchParam::LayerAntipad(_),
-                ViaSearchTarget::TdrMinZ | ViaSearchTarget::TdrCoaxZ,
-            ) => Monotonicity::Increasing,
-            _ => Monotonicity::AutoDetect,
-        }
-    }
-
-    /// Only the core's `Z0(f)` depends on `freq`. Without one, takes the median over the band.
-    fn measure(
-        target: ViaSearchTarget,
-        results: &ViaResults,
-        freq: Option<FrequencyEval>,
-    ) -> Option<f64> {
-        match target {
-            ViaSearchTarget::CoaxViaZ0 => {
-                let core = results.via_impedance.as_ref()?;
-                freq.and_then(|freq| freq.eval_curve(&core.curve_ghz_ohms))
-                    .or(core.median_z0_ohms)
-            }
-            ViaSearchTarget::TdrCoaxZ => results.tdr.as_ref()?.via_core_ohms,
-            ViaSearchTarget::TdrMinZ => results.tdr.as_ref()?.z_min_ohms,
-            ViaSearchTarget::TdrMaxZ => results.tdr.as_ref()?.z_max_ohms,
-        }
-    }
-
-    /// The 2D solve knows the core's cross-section and nothing else.
-    fn estimate(&self, param: ViaSearchParam, target: ViaSearchTarget) -> Option<f64> {
-        let changes_core = matches!(
-            param,
-            ViaSearchParam::ViaPitch
-                | ViaSearchParam::RingDistance
-                | ViaSearchParam::DrillDiameter
-                | ViaSearchParam::ReturnViaDiameter
-                | ViaSearchParam::LayerEpsilonR(_)
-        );
-        let reads_core = matches!(
-            target,
-            ViaSearchTarget::CoaxViaZ0 | ViaSearchTarget::TdrCoaxZ
-        );
-        if changes_core && reads_core {
-            self.coax_z0_2d()?.ok()
-        } else {
-            None
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use rf_math::{SearchEstimate, SearchSpec};
-
     use super::*;
 
     #[test]
@@ -379,21 +283,6 @@ mod tests {
         let mut single = ViaConfig::coax_4layer(ViaConfig::SWEEP_M[1]);
         single.set_param(exit, 0.4e-3);
         assert_eq!((single.param_value(exit), single.exit_trace_gap_m), (None, None));
-    }
-
-    #[test]
-    fn the_2d_core_solve_reaches_the_target() {
-        let single = ViaConfig::coax_4layer(ViaConfig::SWEEP_M[1]);
-        let pair = ViaConfig::diff_coax_4layer(ViaConfig::SWEEP_M[1]);
-        for (config, param, ohms) in [
-            (single, ViaSearchParam::RingDistance, 50.0),
-            (pair, ViaSearchParam::ViaPitch, 100.0),
-        ] {
-            let spec = SearchSpec::new(&config, param, ViaSearchTarget::CoaxViaZ0, ohms, 0.25);
-            let estimate = SearchEstimate::solve(&config, &spec).unwrap();
-            assert!((estimate.target_value - ohms).abs() < 0.2, "{estimate:?}");
-            assert!(estimate.slope.unwrap() > 0.0);
-        }
     }
 
     #[test]
@@ -416,17 +305,5 @@ mod tests {
         let poured = config.with_poured_signal_layers();
         let lo = poured.param_bounds(ViaSearchParam::LayerAntipad(0)).0;
         assert!(lo > poured.pad_diameter_m && poured.param_bounds(ViaSearchParam::LayerAntipad(2)).0 < lo);
-    }
-
-    #[test]
-    fn there_is_no_estimate_for_what_the_2d_solve_leaves_out() {
-        let config = ViaConfig::coax_4layer_default();
-        let (antipad, cage) = (ViaSearchParam::AntipadDiameter, ViaSearchParam::RingDistance);
-        assert!(
-            config
-                .estimate(antipad, ViaSearchTarget::CoaxViaZ0)
-                .is_none()
-        );
-        assert!(config.estimate(cage, ViaSearchTarget::TdrMinZ).is_none());
     }
 }

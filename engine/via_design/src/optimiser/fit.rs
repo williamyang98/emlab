@@ -3,7 +3,8 @@
 //!
 //! How it all works: @design(via_optimiser).
 
-use rf_math::SearchDesign as _;
+
+use pcb_stackup::{DielectricKind, StackupLayerKind};
 
 use crate::{ViaConfig, ViaSearchParam};
 
@@ -44,7 +45,7 @@ pub enum ViaOptimiseStatus {
 /// The pad defaults to fixed because it trades off one-for-one against the antipad. A pair
 /// tunes both pitch and ring: either one alone stops raising the core once it outgrows the
 /// other. A board without planes has no antipad to tune. Each layer's own antipad costs one more run, so none is
-/// tuned by default.
+/// tuned by default. Drills and heights are fixed too: what can be drilled and pressed is mostly given.
 pub fn body_params(config: &ViaConfig) -> Vec<(ViaSearchParam, bool)> {
     let mut out = vec![(ViaSearchParam::RingDistance, true)];
     if config.is_differential() {
@@ -59,8 +60,17 @@ pub fn body_params(config: &ViaConfig) -> Vec<(ViaSearchParam, bool)> {
     }
     // After those for several layers, which would overwrite them
     out.extend(config.antipad_layers().into_iter().map(|layer| (ViaSearchParam::LayerAntipad(layer), false)));
-    out.push((ViaSearchParam::PadDiameter, false));
+    let drills = [ViaSearchParam::PadDiameter, ViaSearchParam::DrillDiameter, ViaSearchParam::ReturnViaDiameter];
+    out.extend(drills.map(|param| (param, false)));
+    let layers = config.stackup.layers.iter().enumerate();
+    let heights = layers.filter(|(_, layer)| is_board_dielectric(&layer.kind));
+    out.extend(heights.map(|(i, _)| (ViaSearchParam::LayerThickness(i), false)));
     out
+}
+
+/// Whether a layer is a core or prepreg, and not solder mask, whose height nobody chooses.
+fn is_board_dielectric(kind: &StackupLayerKind) -> bool {
+    matches!(kind, StackupLayerKind::Dielectric { kind: DielectricKind::Dielectric, .. })
 }
 
 /// The [`body_params`] of `config` that are tuned by default.
@@ -81,7 +91,7 @@ pub fn body_vars(config: &ViaConfig, body: &[ViaSearchParam]) -> Vec<ViaOptimise
         .collect()
 }
 
-/// [`SearchDesign::param_bounds`](rf_math::SearchDesign::param_bounds), except that a clearance to
+/// [`ViaConfig::param_bounds`], except that a clearance to
 /// another *tuned* parameter is taken at that parameter's far end: the two move together and are
 /// re-checked on every candidate.
 fn joint_bounds(param: ViaSearchParam, config: &ViaConfig, body: &[ViaSearchParam]) -> (f64, f64) {
@@ -116,6 +126,9 @@ pub fn probe_label(param: ViaSearchParam) -> &'static str {
         ViaSearchParam::ExitAntipadDiameter => "Probe exit antipad",
         ViaSearchParam::LayerAntipad(_) => "Probe one antipad",
         ViaSearchParam::PadDiameter => "Probe pad",
+        ViaSearchParam::DrillDiameter => "Probe drill",
+        ViaSearchParam::ReturnViaDiameter => "Probe return vias",
+        ViaSearchParam::LayerThickness(_) => "Probe height",
         _ => "Probe",
     }
 }
@@ -127,11 +140,16 @@ pub fn body_values(body: &[ViaOptimiseVar], config: &ViaConfig) -> Vec<f64> {
         .collect()
 }
 
-/// Sets `body` to `x` on a copy of `base`, keeping a tuned antipad clear of the return vias.
+/// Sets `body` to `x` on a copy of `base`, keeping a tuned antipad clear of the return vias and a tuned drill inside a
+/// tuned pad.
 pub fn with_body(body: &[ViaOptimiseVar], base: &ViaConfig, x: &[f64]) -> ViaConfig {
     let mut config = base.clone();
     for (var, &value) in body.iter().zip(x) {
         config.set_param(var.param, value.clamp(var.bounds.0, var.bounds.1));
+    }
+    if [ViaSearchParam::DrillDiameter, ViaSearchParam::PadDiameter].iter().all(|p| body.iter().any(|v| v.param == *p)) {
+        let ring_m = (base.pad_diameter_m - base.drill_diameter_m).min(0.2e-3);
+        config.drill_diameter_m = config.drill_diameter_m.min(config.pad_diameter_m - ring_m);
     }
     let limit = 2.0 * (config.return_vias.inner_radius_m() - ANTIPAD_TO_ROD_M);
     for antipad in body.iter().map(|v| v.param).filter(|p| p.is_antipad()) {
@@ -339,11 +357,10 @@ pub fn probe_direction(body: &[ViaOptimiseVar], i: usize, residual: &[f64]) -> f
         ViaSearchParam::ExitAntipadDiameter => &residual[residual.len().saturating_sub(half)..],
         _ => residual,
     };
-    // A larger pad adds capacitance; everything else here opens the via up.
-    let raises_z = if body[i].param == ViaSearchParam::PadDiameter {
-        -1.0
-    } else {
-        1.0
+    // More copper adds capacitance or shortens the way of the field. Everything else here opens the via up.
+    let raises_z = match body[i].param {
+        ViaSearchParam::PadDiameter | ViaSearchParam::DrillDiameter | ViaSearchParam::ReturnViaDiameter => -1.0,
+        _ => 1.0,
     };
     if part.iter().sum::<f64>() < 0.0 { raises_z } else { -raises_z }
 }
@@ -402,6 +419,15 @@ mod tests {
         let moved = with_body(&layer, &base, &[layer[0].bounds.0, layer[1].bounds.1]);
         assert!(moved.antipad_radius_at(2) < moved.return_vias.inner_radius_m());
         assert_eq!(moved.antipad_diameter_at(4), base.antipad_diameter_at(4));
+    }
+
+    #[test]
+    fn a_tuned_drill_keeps_a_ring_of_copper_in_a_tuned_pad() {
+        let base = ViaConfig::from_preset(ViaPreset::FourLayer);
+        let both = body_vars(&base, &[ViaSearchParam::PadDiameter, ViaSearchParam::DrillDiameter]);
+        let moved = with_body(&both, &base, &[both[0].bounds.0, both[1].bounds.1]);
+        let [pad, drill] = [moved.pad_diameter_m, moved.drill_diameter_m];
+        assert!(pad - drill > 0.199e-3, "{pad} {drill}");
     }
 
     #[test]

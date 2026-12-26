@@ -10,11 +10,10 @@ use egui::{
 use pcb_stackup::ui::{active_pcb_theme, layer_color, rgb_to_color32};
 
 use pcb_stackup::{CopperContent, DielectricPreset, LengthUnit, StackupLayerKind};
-use rf_math::SearchDesign as _;
 use visualiser_ui::ui::{self, Palette, Tone, icons, theme};
 
 use super::diagrams;
-use super::form::{ICON_WIDTH, decimals, name, search_button};
+use super::form::{ICON_WIDTH, decimals, name, tune_button};
 use super::panels::Fields;
 use crate::{BoardSide, FeedEnd, TraceWidth, ViaConfig, ViaSearchParam, preview3d::Editing};
 
@@ -96,13 +95,12 @@ const COPPER: [Column; 8] = [
     Column { title: "", unit: Unit::None, help: "", width: [2.0 * ICON_WIDTH; 2] },
 ];
 
-const DIELECTRICS: [Column; 6] = [
+const DIELECTRICS: [Column; 5] = [
     Column { title: "Layer", unit: Unit::None, help: "Number of the layer in the stackup", width: [90.0, 180.0] },
     Column { title: "Material", unit: Unit::None, help: "Sets the dielectric constant", width: [100.0, 190.0] },
     Column { title: "Height", unit: Unit::Size, help: "Thickness of the layer", width: [56.0, 90.0] },
     Column { title: "", unit: Unit::None, help: "", width: [ICON_WIDTH; 2] },
     Column { title: "εr", unit: Unit::None, help: "Dielectric constant", width: [56.0, 90.0] },
-    Column { title: "", unit: Unit::None, help: "", width: [ICON_WIDTH; 2] },
 ];
 
 /// The columns of the table of the traces.
@@ -443,11 +441,11 @@ fn trace_gap_cell(
     })
 }
 
-/// A search for the gap of the pair, and a way back for an exit with gaps of its own.
+/// The button that tunes the gap of the pair, and a way back for an exit with gaps of its own.
 fn trace_buttons(ui: &mut Ui, config: &mut ViaConfig, end: FeedEnd, layer: usize, fields: &mut Fields) {
     ui.spacing_mut().item_spacing.x = 0.0;
     if config.is_differential() {
-        search_button(ui, config, ViaSearchParam::TraceGap(end), fields);
+        tune_button(ui, config, ViaSearchParam::TraceGap(end), fields);
     }
     if end == FeedEnd::Entry {
         return;
@@ -498,8 +496,8 @@ fn copper_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, 
             }
             if config.antipad_layers().contains(&layer) {
                 let param = ViaSearchParam::LayerAntipad(layer);
-                if is_selected || fields.searched == Some(param) {
-                    search_button(ui, config, param, fields);
+                if is_selected || fields.tuned == Some(param) {
+                    tune_button(ui, config, param, fields);
                 }
             }
         });
@@ -747,10 +745,9 @@ fn dielectrics_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usi
                 own.thickness_m = edited.unwrap_or(own.thickness_m);
             });
         });
-        for (column, param) in [(3, ViaSearchParam::LayerThickness(layer)), (5, ViaSearchParam::LayerEpsilonR(layer))] {
-            if is_selected || fields.searched == Some(param) {
-                grid.cell(ui, row, column, |ui| search_button(ui, config, param, fields));
-            }
+        let param = ViaSearchParam::LayerThickness(layer);
+        if is_selected || fields.tuned == Some(param) {
+            grid.cell(ui, row, 3, |ui| tune_button(ui, config, param, fields));
         }
     }
 }
@@ -929,7 +926,7 @@ mod tests {
                     let (out, spotlight) =
                         panels::parameters_ui(ui, config, &mut LengthUnit::Mm, selected, None, true);
                     s.spotlight = spotlight;
-                    s.picked = out.search_param.or(s.picked);
+                    s.picked = out.tuned.or(s.picked);
                 },
                 State { config, selected: None, picked: None, spotlight: Spotlight::default() },
             );
@@ -1108,7 +1105,7 @@ mod tests {
         click(&mut h, &reset);
         assert_eq!(gaps(&h), [[start[0], 320.0]; 2]);
         for (end, layer) in [(FeedEnd::Entry, 0), (FeedEnd::Exit, exit)] {
-            click(&mut h, &format!("Search S{layer}"));
+            click(&mut h, &format!("Tune S{layer}"));
             assert_eq!(h.state().picked, Some(ViaSearchParam::TraceGap(end)));
         }
 
@@ -1136,16 +1133,16 @@ mod tests {
     }
 
     #[test]
-    fn a_selected_layer_has_its_search_buttons() {
+    fn a_selected_layer_has_the_buttons_that_tune_its_sizes() {
         let mut h = harness(ViaConfig::from_preset(ViaPreset::FourLayer));
-        assert!(!has(&h, "Search H3"));
+        assert!(!has(&h, "Tune H3") && has(&h, "Tune Dp"));
         click(&mut h, "L3 in the drawing");
         assert_eq!(h.state().selected, Some(3));
-        click(&mut h, "Search ER3");
-        assert_eq!(h.state().picked, Some(ViaSearchParam::LayerEpsilonR(3)));
+        click(&mut h, "Tune H3");
+        assert_eq!(h.state().picked, Some(ViaSearchParam::LayerThickness(3)));
         click(&mut h, "Layer L2");
-        assert!(!has(&h, "Search H3"));
-        click(&mut h, "Search Da L2");
+        assert!(!has(&h, "Tune H3"));
+        click(&mut h, "Tune Da L2");
         assert_eq!(h.state().picked, Some(ViaSearchParam::LayerAntipad(2)));
     }
 

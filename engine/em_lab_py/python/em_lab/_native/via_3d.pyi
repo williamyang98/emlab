@@ -50,12 +50,14 @@ ViaTunable: TypeAlias = (
         "exit_antipad_diameter_m",
         "via_pitch_m",
         "pad_diameter_m",
+        "drill_diameter_m",
+        "return_via_diameter_m",
         "trace_width_m",
         "exit_trace_width_m",
         "trace_gap_m",
         "exit_trace_gap_m",
     ]
-    | tuple[Literal["antipad_diameter_m"], int]
+    | tuple[Literal["antipad_diameter_m", "thickness_m"], int]
 )
 
 class GroundVia:
@@ -565,9 +567,9 @@ class ViaConfig:
         """The via between the inner planes as a long line, from a 2D boundary-element solution, or
         `None` for a single via that crosses fewer than two planes."""
     def param_bounds(self, param: str, *, layer: int | None = None) -> tuple[float, float]:
-        """Valid `(lo, hi)` search bounds (metres) for a geometric parameter on this config. With `layer`,
-        `"antipad_diameter_m"` is that of one copper layer. `"trace_gap_m"` and `"exit_trace_gap_m"`
-        are those of a pair."""
+        """Valid `(lo, hi)` bounds (metres) for a geometric parameter on this config. With `layer`,
+        `"antipad_diameter_m"` is that of one copper layer. `"thickness_m"` is that of one dielectric and
+        always needs its `layer`. `"trace_gap_m"` and `"exit_trace_gap_m"` are those of a pair."""
     def tdr_path(self) -> list[TdrSection]:
         """The path from port 1 to port 2, with the feeds' velocities from the 2D solve (see
         `feed_solution`), for `em_lab.rf_math.tdr_profile`. Every via has five sections: the entry
@@ -730,10 +732,12 @@ def optimise(
     returned. The body is the distance of the return vias, the antipads and a pair's pitch. Everything
     else, such as the drill, the stackup and the mesh, stays as it is.
 
-    `tune` names what to change instead, and all else stays. It can also have `"pad_diameter_m"`
-    and `("antipad_diameter_m", layer)` for the antipad of one copper layer. Each size of the body
-    takes a run of its own. A pair's traces can be tuned by their gap in place of their width, each on
-    its own: `"trace_gap_m"` is that of the entry, and `"exit_trace_gap_m"` that of the exit.
+    `tune` names what to change instead, and all else stays. It can also have `"pad_diameter_m"`,
+    `"drill_diameter_m"`, `"return_via_diameter_m"`, `("antipad_diameter_m", layer)` for the antipad of one
+    copper layer, and `("thickness_m", layer)` for the height of one dielectric. Traces that are tuned or that
+    have a `trace_z0_ohms` are fitted to that height. Each size of the body takes a run of its own. A pair's
+    traces can be tuned by their gap in place of their width, each on its own: `"trace_gap_m"` is that of the
+    entry, and `"exit_trace_gap_m"` that of the exit.
 
     It simulates `config`, then a first guess from the solver of `em_lab.via_25d`, and learns from
     each run what to try next. That is at most `max_runs` runs after the first, at least one, and

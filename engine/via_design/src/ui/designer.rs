@@ -206,17 +206,17 @@ impl ViaDesigner {
         false
     }
 
-    /// The tables of the layers and the panels under them, for the page's [`panel_stack`](ui::panel_stack). `searched`
-    /// is the parameter being searched.
+    /// The tables of the layers and the panels under them, for the page's [`panel_stack`](ui::panel_stack). `tuned` is
+    /// the size that is or was tuned alone, and `can_tune` whether one can be now.
     pub fn parameter_panels(
         &mut self,
         ui: &mut egui::Ui,
         config: &mut ViaConfig,
-        searched: Option<ViaSearchParam>,
-        can_search: bool,
+        tuned: Option<ViaSearchParam>,
+        can_tune: bool,
     ) -> PanelResponse {
         let (unit, selected) = (&mut self.unit, &mut self.selected_layer);
-        let (response, spotlight) = panels::parameters_ui(ui, config, unit, selected, searched, can_search);
+        let (response, spotlight) = panels::parameters_ui(ui, config, unit, selected, tuned, can_tune);
         if self.spotlight != spotlight {
             // The preview, drawn before this, follows in the next frame.
             self.spotlight = spotlight;
