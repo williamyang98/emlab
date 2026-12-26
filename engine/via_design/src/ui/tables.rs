@@ -19,12 +19,14 @@ const HEADER_HEIGHT: [f32; 2] = [24.0, 38.0];
 const ROW_HEIGHT: f32 = 30.0;
 /// Between two columns.
 const GAP: f32 = 4.0;
-/// Left of the first column and right of the last one.
+/// Between the drawing and the first column, and right of the last one.
 const MARGIN: f32 = 6.0;
+/// Left of the drawing or the first column, so that they line up with the title of the panel. The rows start at its edge.
+const PADDING: f32 = theme::PANEL_PADDING as f32;
 /// The least width of the column of layers that has room for their names.
 const NAMED_WIDTH: f32 = 64.0;
 /// The least and most width of the drawing of the via.
-const DRAWING_WIDTH: [f32; 2] = [36.0, 120.0];
+const DRAWING_WIDTH: [f32; 2] = [26.0, 108.0];
 
 /// What the numbers of a column are in.
 enum Unit {
@@ -112,16 +114,18 @@ struct Grid {
 }
 
 impl Grid {
-    /// Room for `rows` rows below a header with the titles of `columns`, beside a drawing of a width within `drawing`.
-    /// The columns share what is left of the width, up to their most.
+    /// Room for `rows` rows below a header with the titles of `columns`, beside a drawing of a width within `drawing`,
+    /// if there is one. The columns share what is left of the width, up to their most.
     fn new(
         ui: &mut Ui,
         columns: &[Column],
         header_height: f32,
-        drawing: [f32; 2],
+        drawing: Option<[f32; 2]>,
         rows: usize,
     ) -> (Self, Rect) {
-        let gaps = 2.0 * MARGIN + GAP * (columns.len() - 1) as f32;
+        // With the space between it and the first column
+        let drawing = drawing.map_or([0.0; 2], |widths| widths.map(|width| width + MARGIN));
+        let gaps = PADDING + MARGIN + GAP * (columns.len() - 1) as f32;
         let sum = |k: usize| drawing[k] + columns.iter().map(|c| c.width[k]).sum::<f32>() + gaps;
         let width = ui.available_width().max(sum(0));
         let share = ((width - sum(0)) / (sum(1) - sum(0))).min(1.0);
@@ -129,8 +133,9 @@ impl Grid {
 
         let size = vec2(width, header_height + rows as f32 * ROW_HEIGHT);
         let rect = ui.allocate_exact_size(size, Sense::hover()).0;
-        let left = rect.left() + between(drawing);
-        let mut x = left + MARGIN;
+        let left = rect.left() + PADDING;
+        let mut x = left + between(drawing);
+        let drawing = Rect::from_x_y_ranges(left..=x - MARGIN, rect.y_range());
         let columns: Vec<_> = columns
             .iter()
             .map(|column| {
@@ -139,8 +144,7 @@ impl Grid {
                 span
             })
             .collect();
-        let drawing = Rect::from_min_max(rect.min, pos2(left, rect.bottom()));
-        (Self { left, top: rect.top() + header_height, header_height, columns }, drawing)
+        (Self { left: rect.left(), top: rect.top() + header_height, header_height, columns }, drawing)
     }
 
     fn header(&self, ui: &mut Ui, columns: &[Column], unit: LengthUnit) {
@@ -181,7 +185,7 @@ impl Grid {
         self.top + (row as f32 + 0.5) * ROW_HEIGHT
     }
 
-    /// The strip of `row`, right of the drawing. A click on it selects `layer`.
+    /// The strip of `row` from edge to edge, behind the drawing. A click on it selects `layer`.
     fn row(&self, ui: &mut Ui, row: usize, layer: usize, selected: &mut Option<usize>) {
         let pal = Palette::of_ui(ui);
         let y = self.top + row as f32 * ROW_HEIGHT;
@@ -305,7 +309,7 @@ fn table(ui: &mut Ui, id: &str, add_contents: impl FnOnce(&mut Ui)) {
 
 fn copper_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, fields: &mut Fields) {
     let layers = config.copper_indices();
-    let (grid, drawing) = Grid::new(ui, &COPPER, HEADER_HEIGHT[1], DRAWING_WIDTH, layers.len());
+    let (grid, drawing) = Grid::new(ui, &COPPER, HEADER_HEIGHT[1], Some(DRAWING_WIDTH), layers.len());
     grid.header(ui, &COPPER, fields.unit);
     for (row, &layer) in layers.iter().enumerate() {
         grid.row(ui, row, layer, selected);
@@ -535,7 +539,7 @@ fn gap_cell(ui: &mut Ui, config: &mut ViaConfig, layer: usize, selected: &mut Op
 fn dielectrics_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, fields: &mut Fields) {
     let layers = &config.stackup.layers;
     let rows: Vec<usize> = (0..layers.len()).filter(|&i| layers[i].is_dielectric()).collect();
-    let (grid, _) = Grid::new(ui, &DIELECTRICS, HEADER_HEIGHT[0], [0.0; 2], rows.len());
+    let (grid, _) = Grid::new(ui, &DIELECTRICS, HEADER_HEIGHT[0], None, rows.len());
     grid.header(ui, &DIELECTRICS, fields.unit);
     for (row, layer) in rows.into_iter().enumerate() {
         grid.row(ui, row, layer, selected);
@@ -807,6 +811,16 @@ mod tests {
             let h = harness(preset.clone());
             assert_eq!(h.state().config, preset, "{name}");
         }
+    }
+
+    #[test]
+    fn the_drawing_and_both_tables_line_up_with_the_titles_of_the_panels() {
+        let h = harness(ViaConfig::stub_6layer_default());
+        let left = |label: &str| h.get_by_label(label).rect().left();
+        let edge = left("Layer L0");
+        assert_eq!(left("Layer L1"), edge, "the rows of both tables reach the edge");
+        assert_eq!(left("L1 in the drawing"), edge + PADDING);
+        assert!((left("Copper Layers") - edge - PADDING).abs() < 1.0, "title at {}", left("Copper Layers"));
     }
 
     #[test]
