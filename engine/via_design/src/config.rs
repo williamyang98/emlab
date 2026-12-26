@@ -26,7 +26,7 @@ use rf_math::{
     microstrip_width_for_z0,
 };
 
-use crate::{feed2d::KnownFeeds, kept::Kept};
+use crate::{ViaSearchParam, feed2d::KnownFeeds, kept::Kept};
 
 /// Cells per wavelength at the pulse's highest frequency, away from the conductors.
 pub const LINE_CELLS_PER_WAVELENGTH: f64 = 15.0;
@@ -1815,6 +1815,39 @@ impl ViaConfig {
             }
         }
         self.fit_layers_to_stackup();
+    }
+
+    /// The sizes of the via that can't be made together, each with the reason. [`Self::validate`] refuses them too, one
+    /// at a time.
+    pub fn size_problems(&self) -> Vec<(ViaSearchParam, &'static str)> {
+        use ViaSearchParam as Size;
+        let own_antipad = |i: &usize| self.layers.get(i).and_then(|own| own.antipad_diameter_m);
+        let mut problems = Vec::new();
+        let mut clash = |sizes: [Size; 2], why| problems.extend(sizes.map(|size| (size, why)));
+        if self.drill_diameter_m > self.pad_diameter_m {
+            clash([Size::DrillDiameter, Size::PadDiameter], "The drill is wider than the pad");
+        }
+        let fills = "The drill is as wide as the antipad or wider";
+        if self.drill_diameter_m >= self.antipad_diameter_m {
+            clash([Size::DrillDiameter, Size::AntipadDiameter], fills);
+        }
+        for (&i, _) in self.layers.iter().filter(|(i, _)| own_antipad(i).is_some_and(|d| d <= self.drill_diameter_m)) {
+            clash([Size::DrillDiameter, Size::LayerAntipad(i)], fills);
+        }
+        for i in self.drilled_pour() {
+            if self.needs_pad(i) && self.antipad_diameter_at(i) <= self.pad_diameter_m {
+                let antipad = if own_antipad(&i).is_some() { Size::LayerAntipad(i) } else { Size::AntipadDiameter };
+                clash([Size::PadDiameter, antipad], "The pad touches the pour: the antipad has to be wider");
+            }
+        }
+        if let Some(pitch_m) = self.via_pitch_m() {
+            if pitch_m <= self.drill_diameter_m {
+                clash([Size::DrillDiameter, Size::ViaPitch], "The two vias of the pair overlap");
+            } else if pitch_m <= self.pad_diameter_m {
+                clash([Size::PadDiameter, Size::ViaPitch], "The pads of the pair overlap");
+            }
+        }
+        problems
     }
 
     /// The copper layers that the drill can start on (`Top`) or stop on (`Bottom`), so that it joins both traces.
@@ -4019,5 +4052,46 @@ mod tests {
         let last = *via.antipad_layers().last().unwrap();
         assert!(!via.has_barrel(last));
         assert_eq!(via.antipad_gap_at(last), None);
+    }
+
+    #[test]
+    fn sizes_that_do_not_fit_are_named_and_refused() {
+        use crate::ViaPreset;
+        use ViaSearchParam as Size;
+        let set_pitch = |c: &mut ViaConfig, pitch_m: f64| {
+            let ViaTopology::Differential { via_pitch_m, .. } = &mut c.topology else { unreachable!("a pair") };
+            *via_pitch_m = pitch_m;
+        };
+        let single = ViaConfig::through_hole_4layer_default();
+        let pair = ViaConfig::from_preset(ViaPreset::FourLayerToInnerDifferential);
+        for (name, preset) in ViaConfig::presets() {
+            assert_eq!(preset.size_problems(), [], "{name}");
+        }
+        let plane = 2;
+        let pour = single.pour_layer_indices()[0];
+        type Case<'a> = (&'a ViaConfig, &'a dyn Fn(&mut ViaConfig), [Size; 2]);
+        let cases: [Case<'_>; 6] = [
+            (&single, &|c| c.drill_diameter_m = c.pad_diameter_m + 1e-4, [Size::DrillDiameter, Size::PadDiameter]),
+            (&single, &|c| c.antipad_diameter_m = c.drill_diameter_m, [Size::DrillDiameter, Size::AntipadDiameter]),
+            (
+                &single,
+                &|c| c.edit_layer(plane, |own| own.antipad_diameter_m = Some(1e-4)),
+                [Size::DrillDiameter, Size::LayerAntipad(plane)],
+            ),
+            (
+                &single,
+                &|c| c.edit_layer(pour, |own| own.antipad_diameter_m = Some(single.pad_diameter_m)),
+                [Size::PadDiameter, Size::LayerAntipad(pour)],
+            ),
+            (&pair, &|c| set_pitch(c, 0.2e-3), [Size::DrillDiameter, Size::ViaPitch]),
+            (&pair, &|c| set_pitch(c, 0.5e-3), [Size::PadDiameter, Size::ViaPitch]),
+        ];
+        for (start, change, sizes) in cases {
+            let mut via = start.clone();
+            change(&mut via);
+            let problems: Vec<_> = via.size_problems().into_iter().map(|(size, _)| size).collect();
+            assert_eq!(problems, sizes);
+            assert!(via.validate().is_err(), "{sizes:?}");
+        }
     }
 }

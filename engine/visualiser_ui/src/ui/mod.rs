@@ -44,7 +44,9 @@ pub use plots::{PlotItem, cartesian_plot, cartesian_plot_in_colors, plot_tabs, p
 pub use preset_picker::PresetPicker;
 pub use pcb_stackup::LengthUnit;
 pub use search::{SearchQuery, search_box};
-pub use settings::{LengthSetting, setting_row, with_dirty_outline};
+pub use settings::{
+    FIELD_WIDTH, LengthSetting, SettingGrid, number_row, setting_row, with_dirty_outline, with_tone_outline,
+};
 pub use shell::{CalculateAction, calculate_button, camera_bar, cancel_button, playback_bar, run_progress_bar};
 pub use standard_tabs::{has_metrics, metrics_tab, plots_tab, tables_tab};
 pub use theme::{

@@ -51,6 +51,8 @@ pub fn mesher_3d_form(
             if !presets_m.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
+                    // For all of them on one line
+                    ui.spacing_mut().button_padding.x = 6.0;
                     for &preset in presets_m {
                         let selected = (*resolution_m - preset).abs() < 1e-9;
                         let text = format_with_decimals_in_range(unit.from_m(preset), 0..=3);

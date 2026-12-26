@@ -8,10 +8,10 @@ use std::{cell::RefCell, time::Duration};
 use pcb_stackup::{LengthUnit, ui::compact_stackup_list_ui};
 use visualiser_ui::ui::{self, PresetPicker, theme};
 
-use super::panels::{self, PanelResponse};
+use super::panels::{self, PanelResponse, Spotlight};
 use crate::{
     FeedEnd, FeedSizing, ViaConfig, ViaSearchParam, feed_key,
-    preview3d::{Editing, Via3dPreview},
+    preview3d::Via3dPreview,
 };
 
 /// How long the feed cross-section must stay unchanged before its 2D solve starts (seconds).
@@ -31,8 +31,8 @@ pub struct ViaDesigner {
     pub unit: LengthUnit,
     /// The 3D preview of the design, where the return vias are dragged.
     pub preview3d: Via3dPreview,
-    /// The parameter being edited, which the preview puts the spotlight on.
-    pub editing: Option<Editing>,
+    /// The parameter being edited or pointed at, which the preview shows.
+    pub spotlight: Spotlight,
     /// Each preset's picture in the picker, by its index, kept so it's drawn once.
     pub preset_tiles: Vec<Via3dPreview>,
     preset_picker: PresetPicker,
@@ -49,7 +49,7 @@ impl Default for ViaDesigner {
         Self {
             unit: LengthUnit::Mm,
             preview3d: Via3dPreview::new(),
-            editing: None,
+            spotlight: Spotlight::default(),
             preset_tiles: Vec::new(),
             preset_picker: PresetPicker::default(),
             selected_layer: Some(0),
@@ -158,7 +158,8 @@ impl ViaDesigner {
             ui.add_space(6.0);
 
             // As of the last frame: the fields come after the preview.
-            self.preview3d.set_editing(self.editing);
+            self.preview3d.set_editing(self.spotlight.editing);
+            self.preview3d.pointed = self.spotlight.pointed;
             // The rest of the column, less the padding below it
             let rest = height - (ui.cursor().top() - top) - f32::from(theme::PANEL_PADDING);
             let size = egui::vec2(ui.available_width().max(180.0), rest.max(280.0));
@@ -214,19 +215,14 @@ impl ViaDesigner {
         searched: Option<ViaSearchParam>,
         can_search: bool,
     ) -> PanelResponse {
-        let was_editing = self.editing.take();
-        let editing = &mut self.editing;
-        let selected = &mut self.selected_layer;
-        let layers = panels::tables_ui(ui, config, &mut self.unit, selected, searched, can_search, editing);
-        let via = panels::via_panels_ui(ui, config, self.unit, searched, can_search, editing);
-        if self.editing != was_editing {
-            // The preview, drawn before this, moves its spotlight in the next frame.
+        let (unit, selected) = (&mut self.unit, &mut self.selected_layer);
+        let (response, spotlight) = panels::parameters_ui(ui, config, unit, selected, searched, can_search);
+        if self.spotlight != spotlight {
+            // The preview, drawn before this, follows in the next frame.
+            self.spotlight = spotlight;
             ui.ctx().request_repaint();
         }
-        PanelResponse {
-            search_param: layers.search_param.or(via.search_param),
-            changed: layers.changed || via.changed,
-        }
+        response
     }
 }
 

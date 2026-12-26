@@ -1,12 +1,10 @@
 //! The calculator's tables of the layers and the panels under them (signal via, return vias, traces and via
 //! fence), reusable across `via_25d` and `via_3d`.
 
-use egui::RichText;
 use pcb_stackup::LengthUnit;
-use visualiser_ui::ui;
 
-use super::{layers, param_length_row, tables};
-use crate::{ViaConfig, ViaSearchParam, ViaTopology, preview3d::Editing};
+use super::{layers, tables};
+use crate::{ViaConfig, ViaSearchParam, preview3d::Editing};
 
 /// Result of rendering the tables or the panels under them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -17,7 +15,45 @@ pub struct PanelResponse {
     pub changed: bool,
 }
 
-/// The fields with a search button, which sweeps that parameter.
+/// What the 3D preview draws attention to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Spotlight {
+    /// The parameter being dragged or typed into, which the camera turns to.
+    pub editing: Option<Editing>,
+    /// That of the control under the pointer, which is only marked.
+    pub pointed: Option<Editing>,
+}
+
+impl Spotlight {
+    /// Notes `what` while a control that `add_contents` adds is dragged, typed into or pointed at. The innermost of
+    /// nested ones counts.
+    pub fn watch<R>(&mut self, ui: &mut egui::Ui, what: Editing, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+        let inner = ui.scope(add_contents);
+        let rect = inner.response.rect;
+        self.hold(ui, rect, what);
+        if self.pointed.is_none() && ui.rect_contains_pointer(rect) {
+            self.pointed = Some(what);
+        }
+        inner.inner
+    }
+
+    /// Notes `what` while a control in `rect` is dragged or typed into, unless there is something already.
+    pub fn hold(&mut self, ui: &egui::Ui, rect: egui::Rect, what: Editing) {
+        if self.editing.is_none() && is_held(ui, rect) {
+            self.editing = Some(what);
+        }
+    }
+}
+
+/// Whether a control in `rect` is dragged or typed into.
+pub(super) fn is_held(ui: &egui::Ui, rect: egui::Rect) -> bool {
+    let ctx = ui.ctx();
+    let within = |id| ctx.read_response(id).is_some_and(|r| rect.contains_rect(r.rect));
+    let held = [ctx.memory(|m| m.focused()), ctx.dragged_id()];
+    held.into_iter().flatten().any(within)
+}
+
+/// What the fields of the tables and panels share.
 pub(super) struct Fields {
     pub(super) unit: LengthUnit,
     /// The parameter being searched.
@@ -25,27 +61,9 @@ pub(super) struct Fields {
     pub(super) can_search: bool,
     /// The parameter whose search button was clicked.
     pub(super) picked: Option<ViaSearchParam>,
-    /// The parameter being edited.
-    pub(super) editing: Option<Editing>,
-}
-
-/// Notes `what` in `editing` while a control that `add_contents` adds is dragged or typed into. The
-/// innermost of nested ones counts.
-pub fn watch_edit<R>(
-    ui: &mut egui::Ui,
-    editing: &mut Option<Editing>,
-    what: Editing,
-    add_contents: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
-    let inner = ui.scope(add_contents);
-    let ctx = ui.ctx();
-    let rect = inner.response.rect;
-    let within = |id| ctx.read_response(id).is_some_and(|r| rect.contains_rect(r.rect));
-    let held = [ctx.memory(|m| m.focused()), ctx.dragged_id()];
-    if editing.is_none() && held.into_iter().flatten().any(within) {
-        *editing = Some(what);
-    }
-    inner.inner
+    pub(super) spotlight: Spotlight,
+    /// The sizes that can't be made, and why.
+    problems: Vec<(ViaSearchParam, &'static str)>,
 }
 
 /// The choice between a single-ended via and a differential pair, below the preset. Returns whether it
@@ -87,226 +105,59 @@ fn editing(param: ViaSearchParam) -> Option<Editing> {
 }
 
 impl Fields {
-    /// [`watch_edit`] for the field of `param`.
-    fn watch<R>(
+    /// [`Spotlight::watch`] for the field of `param`.
+    pub(super) fn watch<R>(
         &mut self,
         ui: &mut egui::Ui,
         param: ViaSearchParam,
         add_contents: impl FnOnce(&mut egui::Ui) -> R,
     ) -> R {
         match editing(param) {
-            Some(what) => watch_edit(ui, &mut self.editing, what, add_contents),
+            Some(what) => self.spotlight.watch(ui, what, add_contents),
             None => add_contents(ui),
         }
     }
 
-    fn title(ui: &mut egui::Ui, text: String, help: &str) {
-        let label = ui.label(RichText::new(text).strong());
-        if !help.is_empty() {
-            label.on_hover_text(help);
-        }
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "one row of a form")]
-    fn length(
+    pub(super) fn watch_as<R>(
         &mut self,
         ui: &mut egui::Ui,
-        title: &str,
-        help: &str,
-        symbol: &str,
-        value_m: &mut f64,
-        range_m: std::ops::RangeInclusive<f64>,
-        param: ViaSearchParam,
-    ) {
-        Self::title(ui, format!("{title} ({})", self.unit.label()), help);
-        let active = self.searched == Some(param);
-        let (unit, can_search) = (self.unit, self.can_search);
-        let (_, search) = self.watch(ui, param, |ui| {
-            param_length_row(ui, symbol, value_m, unit, range_m, active, can_search)
-        });
-        if search {
-            self.picked = Some(param);
-        }
-        ui.add_space(6.0);
+        what: Editing,
+        add_contents: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> R {
+        self.spotlight.watch(ui, what, add_contents)
+    }
+
+    /// Why the size that `param` stands for can't be made with the others, if so.
+    pub(super) fn problem(&self, param: ViaSearchParam) -> Option<&'static str> {
+        self.problems.iter().find(|(size, _)| *size == param).map(|(_, why)| *why)
     }
 }
 
-/// The tables of the copper layers and of the dielectrics. `selected` is the layer that is also selected in the list
-/// of layers.
-pub fn tables_ui(
+/// The tables of the layers, and under them a panel each for the signal via, the return vias round it, the traces and
+/// the fence along them. `selected` is the layer that is also selected in the list of layers, and `searched` the
+/// parameter being searched.
+pub fn parameters_ui(
     ui: &mut egui::Ui,
     config: &mut ViaConfig,
     unit: &mut LengthUnit,
     selected: &mut Option<usize>,
     searched: Option<ViaSearchParam>,
     can_search: bool,
-    editing_out: &mut Option<Editing>,
-) -> PanelResponse {
+) -> (PanelResponse, Spotlight) {
     let mut fields = Fields {
         unit: *unit,
         searched,
         can_search,
         picked: None,
-        editing: None,
+        spotlight: Spotlight::default(),
+        problems: config.size_problems(),
     };
-    let changed = tables::tables_ui(ui, config, unit, selected, &mut fields);
-    *editing_out = editing_out.or(fields.editing);
-    PanelResponse {
-        search_param: fields.picked,
-        changed,
-    }
-}
-
-/// A panel each for the signal via, the return vias round it, the traces and the fence along them.
-pub fn via_panels_ui(
-    ui: &mut egui::Ui,
-    config: &mut ViaConfig,
-    unit: LengthUnit,
-    searched: Option<ViaSearchParam>,
-    can_search: bool,
-    editing_out: &mut Option<Editing>,
-) -> PanelResponse {
-    let mut fields = Fields {
-        unit,
-        searched,
-        can_search,
-        picked: None,
-        editing: None,
-    };
-    let mut changed = false;
-    ui::panel(ui, "Signal Via", |ui| {
-        signal_via_sizes_ui(ui, config, &mut fields);
-        changed |= watch_edit(ui, &mut fields.editing, Editing::Backdrill, |ui| {
-            layers::via_layers_ui(ui, config, unit)
-        });
-    });
-    ui::panel(ui, "Return Vias", |ui| {
-        let ring = &mut config.return_vias;
-        ui.columns(2, |cols| {
-            fields.length(
-                &mut cols[0],
-                "Return Via Distance",
-                "From the centre of the signal via to that of each return via",
-                "Rc",
-                &mut ring.distance_m,
-                0.3e-3..=3.0e-3,
-                ViaSearchParam::RingDistance,
-            );
-            fields.length(
-                &mut cols[1],
-                "Return Via Diameter",
-                "Of the drill (for a square via, of the round one it stands in for)",
-                "Dr",
-                &mut ring.via.diameter_m,
-                0.1e-3..=1.0e-3,
-                ViaSearchParam::ReturnViaDiameter,
-            );
-        });
-        changed |= watch_edit(ui, &mut fields.editing, Editing::ReturnVias, |ui| {
-            layers::return_vias_ui(ui, config)
-        });
-    });
-    // Where the preview shows the gap to the pour
-    let poured = config.poured_feed().map(|(_, layer)| layer);
-    if poured.is_some() || config.is_differential() {
-        ui::panel(ui, "Traces", |ui| changed |= traces_ui(ui, config, poured, &mut fields));
-    }
-    ui::panel(ui, "Via Fence", |ui| {
-        changed |= watch_edit(ui, &mut fields.editing, Editing::Fence, |ui| {
-            layers::via_fence_ui(ui, config, unit)
-        });
-    });
-    *editing_out = editing_out.or(fields.editing);
-    PanelResponse {
-        search_param: fields.picked,
-        changed,
-    }
-}
-
-/// The gap of a pair's traces, and that to the ground pour on layer `poured`.
-fn traces_ui(ui: &mut egui::Ui, config: &mut ViaConfig, poured: Option<usize>, fields: &mut Fields) -> bool {
-    let mut changed = false;
-    if let ViaTopology::Differential { trace_gap_m, .. } = &mut config.topology {
-        fields.length(
-            ui,
-            "Trace Gap",
-            "Edge-to-edge gap between the parallel entry/exit differential microstrips (45° \
-             dogbone fanout connects to the via pads)",
-            "S",
-            trace_gap_m,
-            0.05e-3..=2.0e-3,
-            ViaSearchParam::TraceGap,
-        );
-    }
-    if let Some(layer) = poured {
-        watch_edit(ui, &mut fields.editing, Editing::PourGap { layer }, |ui| {
-            ui::setting_row(ui, "Pour gap", "Clearance from the trace edges to the pour", |ui| {
-                let r = layers::length_drag(ui, &mut config.pour.trace_gap_m, fields.unit, 0.05e-3..=3.0e-3);
-                changed |= r.changed();
-                r
-            })
-        });
-    }
-    changed
-}
-
-/// The pair's pitch, then the barrel, pad and antipad, two to a row.
-fn signal_via_sizes_ui(ui: &mut egui::Ui, config: &mut ViaConfig, fields: &mut Fields) {
-    ui.columns(2, |cols| {
-        if let ViaTopology::Differential { via_pitch_m, .. } = &mut config.topology {
-            fields.length(
-                &mut cols[0],
-                "Via Pitch",
-                "Centre-to-centre spacing between the + and − differential via barrels",
-                "P",
-                via_pitch_m,
-                0.4e-3..=3.5e-3,
-                ViaSearchParam::ViaPitch,
-            );
-        }
-        fields.length(
-            &mut cols[0],
-            "Drill Diameter",
-            "",
-            "Dd",
-            &mut config.drill_diameter_m,
-            0.1e-3..=2.0e-3,
-            ViaSearchParam::DrillDiameter,
-        );
-        let unit = fields.unit;
-        fields.watch(&mut cols[1], ViaSearchParam::PadDiameter, |ui| {
-            pad_diameter_ui(ui, &mut config.pad_diameter_m, unit);
-        });
-        cols[1].add_space(6.0);
-        fields.length(
-            &mut cols[1],
-            "Antipad Diameter",
-            "Opening in the ground copper of each layer that the via passes, except those with one of their own in the \
-             table",
-            "Da",
-            &mut config.antipad_diameter_m,
-            0.3e-3..=5.0e-3,
-            ViaSearchParam::AntipadDiameter,
-        );
-    });
-}
-
-/// The pad's diameter, which has no search.
-fn pad_diameter_ui(ui: &mut egui::Ui, diameter_m: &mut f64, unit: LengthUnit) {
-    Fields::title(ui, format!("Pad Diameter ({})", unit.label()), "");
-    ui.horizontal(|ui| {
-        ui.add_sized([36.0, 24.0], egui::Label::new(RichText::new("Dp").weak()));
-        let mut d = unit.from_m(*diameter_m);
-        let value = egui::DragValue::new(&mut d)
-            .speed(unit.drag_speed_in_unit())
-            .range(unit.from_m(0.2e-3)..=unit.from_m(2.5e-3));
-        if ui
-            .add_sized([ui.available_width().max(54.0), 24.0], value)
-            .changed()
-        {
-            *diameter_m = unit.to_m(d);
-        }
-    });
+    let mut changed = tables::tables_ui(ui, config, unit, selected, &mut fields);
+    changed |= layers::signal_via_ui(ui, config, &mut fields);
+    changed |= layers::return_vias_ui(ui, config, &mut fields);
+    changed |= layers::traces_ui(ui, config, &mut fields);
+    changed |= layers::via_fence_ui(ui, config, &mut fields);
+    (PanelResponse { search_param: fields.picked, changed }, fields.spotlight)
 }
 
 #[cfg(test)]
@@ -345,7 +196,7 @@ mod tests {
             .with_context_setup(visualiser_ui::ui::theme::install)
             .build_ui_state(
                 |ui, config: &mut ViaConfig| {
-                    via_panels_ui(ui, config, LengthUnit::Mm, None, false, &mut None);
+                    parameters_ui(ui, config, &mut LengthUnit::Mm, &mut None, None, false);
                 },
                 ViaConfig::backdrilled_6layer_default(),
             );
@@ -357,5 +208,51 @@ mod tests {
         harness.run();
         let config = harness.state();
         assert!(config.backdrill_bottom.unwrap().diameter_m > config.drill_diameter_m);
+    }
+
+    /// Every number and choice of the four panels is in one of two columns, and as wide as the others.
+    #[test]
+    fn the_fields_of_all_panels_line_up() {
+        let mut via = ViaConfig::from_preset(crate::ViaPreset::FourLayerToInnerDifferential);
+        via.backdrill_bottom = Some(crate::Backdrill::for_drill(via.drill_diameter_m));
+        via.pour.fence = Some(crate::StitchingFence::default());
+        let mut harness = Harness::builder()
+            .with_size([452.0, 1500.0])
+            .with_accessibility_check(false)
+            .with_context_setup(visualiser_ui::ui::theme::install)
+            .build_ui_state(
+                |ui, config: &mut ViaConfig| {
+                    parameters_ui(ui, config, &mut LengthUnit::Mm, &mut None, None, false);
+                },
+                via,
+            );
+        harness.run();
+        let [left, right] = [
+            ["Drilled, signal via", "Backdrill Ø, bottom", "Shape, return vias", "Edge offset, via fence"].as_slice(),
+            &[
+                "Drill Ø, signal via",
+                "Pad Ø, signal via",
+                "Antipad Ø, signal via",
+                "Pitch, signal via",
+                "Stub left, bottom",
+                "Distance, return vias",
+                "Placed, return vias",
+                "Count, return vias",
+                "Drilled, return vias",
+                "Pair gap, traces",
+                "Pour gap, traces",
+                "Pitch, via fence",
+                "Per wavelength, via fence",
+                "Up to, via fence",
+            ],
+        ];
+        for column in [left, right] {
+            let first = harness.get_by_label(column[0]).rect().x_range();
+            for label in column {
+                let field = harness.get_by_label(label).rect().x_range();
+                let off = [field.min - first.min, field.max - first.max];
+                assert!(off.iter().all(|off| off.abs() < 0.5), "{label}: {off:?}");
+            }
+        }
     }
 }

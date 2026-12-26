@@ -294,6 +294,8 @@ pub struct Via3dPreview {
     drag: Option<ViaDrag>,
     /// The parameter in the spotlight.
     editing: Option<Editing>,
+    /// The parameter whose dimension is marked where it is, without turning the camera or fading the rest.
+    pub pointed: Option<Editing>,
     /// The user's own view, while the camera is in the spotlight or on its way back.
     own_camera: Option<OrbitCamera>,
     /// On its way to the spotlight or back; kept once it's there.
@@ -328,6 +330,7 @@ impl Via3dPreview {
             drawn_rings: Vec::new(),
             drag: None,
             editing: None,
+            pointed: None,
             own_camera: None,
             glide: None,
             focus: Focus::All,
@@ -666,6 +669,9 @@ impl Via3dPreview {
                     painter.extend(Shape::dashed_line(ring, Stroke::new(1.5, ink), 6.0, 4.0));
                 }
                 let mut annotate = Annotator::new(&painter, rect, inner, view_proj, &d.mesh, &visuals);
+                if let (Some(pointed), None) = (self.pointed, self.editing) {
+                    annotate.pointed(&d.preview, unit, pointed);
+                }
                 // A drawing's dimensions round the picture first, then the labels where there's
                 // room: ports, stubs and the ring before the layers. Inside a drawing the layers
                 // are named inside the board's edge, where the dimensions leave room.
@@ -979,6 +985,30 @@ impl<'a> Annotator<'a> {
         self.taken.push(bounds);
         self.drawn.push(text);
         true
+    }
+
+    /// Marks the dimensions of `pointed` where they are on the board, with their symbol and value.
+    fn pointed(&mut self, preview: &ViaPreview, unit: LengthUnit, pointed: Editing) {
+        let (ink, band) = (self.visuals.selection.stroke.color, self.visuals.extreme_bg_color);
+        for dim in preview.dimensions.iter().filter(|dim| pointed.shows(&dim.dimension)) {
+            let [from, to] = [dim.from, dim.to].map(|p| self.screen(p));
+            let along = to - from;
+            // On a band of the background, to stand out from copper of any colour
+            let strokes = [Stroke::new(5.0, band), Stroke::new(2.0, ink)];
+            for stroke in strokes {
+                self.painter.line_segment([from, to], stroke);
+                let tick = if along.length() > 1.0 { 5.0 * along.normalized().rot90() } else { vec2(0.0, 5.0) };
+                for end in [from, to] {
+                    self.painter.line_segment([end - tick, end + tick], stroke);
+                }
+            }
+            let text = format!("{} {}", dim.dimension.symbol(), unit.format(dim.value_m));
+            let right = pos2(from.x.max(to.x) + 8.0, 0.5 * (from.y + to.y));
+            let left = pos2(from.x.min(to.x) - 8.0, right.y);
+            if !self.text(text.clone(), right, Align2::LEFT_CENTER, ink) {
+                self.text(text, left, Align2::RIGHT_CENTER, ink);
+            }
+        }
     }
 
     /// The labels of what is `shown`.

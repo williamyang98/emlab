@@ -79,15 +79,12 @@ impl ViaPage {
         let unit = self.designer.unit;
         ui::foldable_panel(ui, "via:signal", "Signal", false, |ui| {
             let help = "Highest frequency of the pulse and of the S-parameters, for both solvers";
-            ui::setting_row(ui, "Max frequency", help, |ui| {
-                let mut f_ghz = self.design.via.f_max_hz * 1e-9;
-                let field = egui::DragValue::new(&mut f_ghz).speed(0.5).range(5.0..=100.0).suffix(" GHz");
-                let response = ui.add(field);
-                if response.changed() {
-                    self.design.via.f_max_hz = f_ghz * 1e9;
-                }
-                response
-            });
+            let mut f_ghz = self.design.via.f_max_hz * 1e-9;
+            let field = egui::DragValue::new(&mut f_ghz).speed(0.5).range(5.0..=100.0).suffix(" GHz");
+            let row = |ui: &mut egui::Ui| ui::number_row(ui, "Max frequency", help, false, field);
+            if ui::SettingGrid::new(ui).cell(ui, row).changed() {
+                self.design.via.f_max_hz = f_ghz * 1e9;
+            }
         });
         // 2.5D follows the fields, so none of them is ever waiting
         let mut solved = self.design.clone();

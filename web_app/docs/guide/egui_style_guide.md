@@ -263,6 +263,8 @@ The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
     write the form again: use `ui::mesher_3d_form` in a `ui::foldable_panel` for 3D and
     `electrostatic_2d_ui::mesher_2d_panel` for 2D, and give them the config's fields and the margins
     that only this design has.
+  - Put settings in `ui::SettingGrid`, which gives all forms of a column the same columns and field width, so that the
+    fields of one panel line up with those of the next. `ui::setting_row` is for a single setting.
   - Give every setting help on hover that says what it is and what changing it does
     (`ui::setting_row`, `ui::LengthSetting`).
   - Reuse shared input rows (`electrostatic_2d_ui::{param_length_row, param_dielectric_er_row}`)

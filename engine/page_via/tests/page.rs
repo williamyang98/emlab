@@ -271,12 +271,7 @@ fn gpu_the_button_beside_a_parameter_searches_and_says_how_it_ended() {
     ask_for_antipad(&mut h, 59.0);
     let first = h.state().page.design().antipad_diameter_m;
     h.run_steps(2);
-    let row = h.get_by_label("Da").rect().center().y;
-    let icon = visualiser_ui::ui::icons::ICON_SEARCH.codepoint;
-    h.get_all_by_label_contains(icon)
-        .find(|button| (button.rect().center().y - row).abs() < 8.0)
-        .expect("the button of the antipad")
-        .click();
+    h.get_by_label("Search Da").click();
     h.run_steps(2);
     step_until(&mut h, "found", |s| !is_searching(s));
     assert_eq!(h.state().page.tab(), Tab::Calculator);
@@ -464,6 +459,30 @@ fn gpu_trace_widths_are_solved_in_the_background() {
     assert_eq!(design.trace_width_at(FeedEnd::Entry).unwrap(), entry.width_m);
 }
 
+/// Pointing at a field marks its size in the preview, which stays as it is.
+#[test]
+fn gpu_pointing_at_a_field_marks_its_size_in_the_preview() {
+    let mut h = harness();
+    h.set_size(egui::vec2(1440.0, 1400.0));
+    wait_for_25d(&mut h);
+    let before = h.state().page.designer().preview3d.camera;
+    let is_marked = |h: &Page| {
+        let labels = h.state().page.designer().preview3d.drawn_labels();
+        labels.iter().any(|label| label.starts_with("Dd 0."))
+    };
+    assert!(!is_marked(&h));
+    h.get_by_label("Drill Ø, signal via").hover();
+    h.run_steps(20);
+    assert!(is_marked(&h));
+    let designer = h.state().page.designer();
+    assert_eq!((designer.spotlight.editing, designer.spotlight.pointed), (None, Some(Editing::DrillDiameter)));
+    let after = designer.preview3d.camera;
+    assert_eq!((after.yaw, after.pitch, after.zoom), (before.yaw, before.pitch, before.zoom));
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_steps(5);
+    assert!(!is_marked(&h));
+}
+
 /// Dragging a field turns the preview to it, and letting go turns it back.
 #[test]
 fn gpu_dragging_a_field_puts_the_preview_on_it_and_back() {
@@ -474,27 +493,23 @@ fn gpu_dragging_a_field_puts_the_preview_on_it_and_back() {
     let own = h.state().page.designer().preview3d.camera;
     for (title, editing) in [
         ("Height of L3", Editing::Dielectric { layer: 3 }),
-        ("Drill Diameter (mm)", Editing::DrillDiameter),
-        ("Return Via Diameter (mm)", Editing::ReturnViaDiameter),
+        ("Drill Ø, signal via", Editing::DrillDiameter),
+        ("Diameter, return vias", Editing::ReturnViaDiameter),
     ] {
-        let mut at = h.get_by_label(title).rect().center();
-        if title.ends_with("(mm)") {
-            // The field is just under its title
-            at = h.get_by_label(title).rect().left_bottom() + egui::vec2(100.0, 18.0);
-        }
+        let at = h.get_by_label(title).rect().center();
         h.drag_at(at);
         h.run_steps(2);
         h.hover_at(at + egui::vec2(12.0, 0.0));
         // As long as the camera takes to turn
         h.run_steps(60);
         let designer = h.state().page.designer();
-        assert_eq!(designer.editing, Some(editing), "{title}");
+        assert_eq!(designer.spotlight.editing, Some(editing), "{title}");
         let (seen, view) = (designer.preview3d.camera, own.turned_to(editing.view()));
         assert_eq!((seen.yaw, seen.pitch), (view.yaw, view.pitch), "{title}");
         h.drop_at(at + egui::vec2(12.0, 0.0));
         h.run_steps(60);
         let designer = h.state().page.designer();
-        assert_eq!(designer.editing, None, "{title}");
+        assert_eq!(designer.spotlight.editing, None, "{title}");
         let back = designer.preview3d.camera;
         assert_eq!((back.yaw, back.pitch), (own.yaw, own.pitch), "{title}");
     }

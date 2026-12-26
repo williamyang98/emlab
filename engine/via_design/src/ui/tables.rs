@@ -8,98 +8,126 @@ use egui::{
 };
 use pcb_stackup::ui::{active_pcb_theme, layer_color, rgb_to_color32};
 use pcb_stackup::{CopperContent, DielectricPreset, LengthUnit, StackupLayerKind};
-use visualiser_ui::ui::{self, Palette, icons, theme};
+use visualiser_ui::ui::{self, Palette, Tone, icons, theme};
 
-use super::panels::{Fields, watch_edit};
+use super::form::{ICON_WIDTH, decimals, name, search_button};
+use super::panels::Fields;
 use crate::{BoardSide, FeedEnd, TraceWidth, ViaConfig, ViaSearchParam, preview3d::Editing};
 
-const HEADER_HEIGHT: f32 = 24.0;
+/// Of a header with the units in the line of the titles, and of one with them under the titles.
+const HEADER_HEIGHT: [f32; 2] = [24.0, 38.0];
 const ROW_HEIGHT: f32 = 30.0;
 /// Between two columns.
 const GAP: f32 = 4.0;
 /// Left of the first column and right of the last one.
 const MARGIN: f32 = 6.0;
-const ICON_WIDTH: f32 = 22.0;
 /// The least width of the column of layers that has room for their names.
 const NAMED_WIDTH: f32 = 64.0;
 /// The least and most width of the drawing of the via.
-const DRAWING_WIDTH: [f32; 2] = [40.0, 120.0];
+const DRAWING_WIDTH: [f32; 2] = [36.0, 120.0];
+
+/// What the numbers of a column are in.
+enum Unit {
+    None,
+    Micrometres,
+    /// The unit of all sizes.
+    Size,
+}
 
 struct Column {
     title: &'static str,
+    unit: Unit,
     help: &'static str,
     /// The least and most width.
     width: [f32; 2],
 }
 
 const COPPER: [Column; 9] = [
-    Column { title: "Layer", help: "Number of the layer in the stackup", width: [24.0, 130.0] },
+    Column { title: "Layer", unit: Unit::None, help: "Number of the layer in the stackup", width: [24.0, 130.0] },
     Column {
-        title: "Cu µm",
+        title: "Cu",
+        unit: Unit::Micrometres,
         help: "Thickness of the copper: 1 oz is 35 µm. At 0 it is a thin sheet.",
-        width: [40.0, 64.0],
+        width: [44.0, 64.0],
     },
     Column {
         title: "Pour",
+        unit: Unit::None,
         help: "Fill a signal layer with ground copper round its traces and the via (grounded coplanar). An \
                automatic trace width counts it in.",
         width: [28.0, 40.0],
     },
-    Column { title: "Trace", help: "Where the traces of port 1 (In) and port 2 (Out) are", width: [46.0, 64.0] },
+    Column {
+        title: "Trace",
+        unit: Unit::None,
+        help: "Where the traces of port 1 (In) and port 2 (Out) are",
+        width: [46.0, 64.0],
+    },
     Column {
         title: "Width",
+        unit: Unit::Size,
         help: "Width of the trace. Grey is solved or follows the other trace; edit it to set your own.",
         width: [62.0, 100.0],
     },
     Column {
         title: "Pad",
+        unit: Unit::None,
         help: "Whether the via has a pad. It needs one where a trace joins it or the barrel ends. Elsewhere it is \
                unused: it adds capacitance, and many fabs remove it.",
         width: [24.0, 36.0],
     },
     Column {
         title: "Antipad",
+        unit: Unit::Size,
         help: "Diameter of the opening in the ground copper round the via. Grey follows the one for all layers; \
                edit it to set this layer's own.",
         width: [48.0, 84.0],
     },
     Column {
         title: "Gap",
+        unit: Unit::Size,
         help: "The antipad as the distance from the via to the ground copper: from the pad, or from the barrel \
                without one",
         width: [48.0, 84.0],
     },
     // The buttons of the selected layer
-    Column { title: "", help: "", width: [2.0 * ICON_WIDTH; 2] },
+    Column { title: "", unit: Unit::None, help: "", width: [2.0 * ICON_WIDTH; 2] },
 ];
 
 const DIELECTRICS: [Column; 6] = [
-    Column { title: "Layer", help: "Number of the layer in the stackup", width: [90.0, 180.0] },
-    Column { title: "Material", help: "Sets the dielectric constant", width: [100.0, 190.0] },
-    Column { title: "Height", help: "Thickness of the layer", width: [56.0, 90.0] },
-    Column { title: "", help: "", width: [ICON_WIDTH; 2] },
-    Column { title: "εr", help: "Dielectric constant", width: [56.0, 90.0] },
-    Column { title: "", help: "", width: [ICON_WIDTH; 2] },
+    Column { title: "Layer", unit: Unit::None, help: "Number of the layer in the stackup", width: [90.0, 180.0] },
+    Column { title: "Material", unit: Unit::None, help: "Sets the dielectric constant", width: [100.0, 190.0] },
+    Column { title: "Height", unit: Unit::Size, help: "Thickness of the layer", width: [56.0, 90.0] },
+    Column { title: "", unit: Unit::None, help: "", width: [ICON_WIDTH; 2] },
+    Column { title: "εr", unit: Unit::None, help: "Dielectric constant", width: [56.0, 90.0] },
+    Column { title: "", unit: Unit::None, help: "", width: [ICON_WIDTH; 2] },
 ];
 
 /// Where the rows and columns of a table are.
 struct Grid {
     left: f32,
     top: f32,
+    header_height: f32,
     columns: Vec<egui::Rangef>,
 }
 
 impl Grid {
     /// Room for `rows` rows below a header with the titles of `columns`, beside a drawing of a width within `drawing`.
     /// The columns share what is left of the width, up to their most.
-    fn new(ui: &mut Ui, columns: &[Column], drawing: [f32; 2], rows: usize) -> (Self, Rect) {
+    fn new(
+        ui: &mut Ui,
+        columns: &[Column],
+        header_height: f32,
+        drawing: [f32; 2],
+        rows: usize,
+    ) -> (Self, Rect) {
         let gaps = 2.0 * MARGIN + GAP * (columns.len() - 1) as f32;
         let sum = |k: usize| drawing[k] + columns.iter().map(|c| c.width[k]).sum::<f32>() + gaps;
         let width = ui.available_width().max(sum(0));
         let share = ((width - sum(0)) / (sum(1) - sum(0))).min(1.0);
         let between = |[least, most]: [f32; 2]| egui::lerp(least..=most, share);
 
-        let size = vec2(width, HEADER_HEIGHT + rows as f32 * ROW_HEIGHT);
+        let size = vec2(width, header_height + rows as f32 * ROW_HEIGHT);
         let rect = ui.allocate_exact_size(size, Sense::hover()).0;
         let left = rect.left() + between(drawing);
         let mut x = left + MARGIN;
@@ -112,20 +140,40 @@ impl Grid {
             })
             .collect();
         let drawing = Rect::from_min_max(rect.min, pos2(left, rect.bottom()));
-        (Self { left, top: rect.top() + HEADER_HEIGHT, columns }, drawing)
+        (Self { left, top: rect.top() + header_height, header_height, columns }, drawing)
     }
 
-    fn header(&self, ui: &mut Ui, columns: &[Column]) {
+    fn header(&self, ui: &mut Ui, columns: &[Column], unit: LengthUnit) {
+        let is_one_line = self.header_height == HEADER_HEIGHT[0];
         for (i, column) in columns.iter().enumerate().filter(|(_, column)| !column.title.is_empty()) {
-            let span = self.columns[i];
-            let title = egui::WidgetText::from(RichText::new(column.title).weak());
+            let unit = match column.unit {
+                Unit::None => String::new(),
+                Unit::Micrometres => format!("({})", LengthUnit::Um.label()),
+                Unit::Size => format!("({})", unit.label()),
+            };
+            let (title, under) = if is_one_line {
+                (format!("{} {unit}", column.title), String::new())
+            } else {
+                (column.title.to_owned(), unit)
+            };
+            // As far as the next title
+            let next = (i + 1..columns.len()).find(|&k| !columns[k].title.is_empty());
+            let right = next.map_or(self.right(), |k| self.columns[k].min);
+            let span = egui::Rangef::new(self.columns[i].min, right);
+            let title = egui::WidgetText::from(RichText::new(title.trim_end()).weak());
             let title = title.into_galley(ui, None, f32::INFINITY, egui::TextStyle::Body);
             // The numbers of the layers speak for themselves
-            if title.size().x > span.span() + GAP {
+            if title.size().x > span.span() {
                 continue;
             }
-            let rect = Rect::from_x_y_ranges(span, self.top - HEADER_HEIGHT..=self.top);
+            let line = title.size().y;
+            let lines = if is_one_line { 1.0 } else { 2.0 };
+            let top = self.top - 0.5 * (self.header_height + lines * line);
+            let rect = Rect::from_x_y_ranges(span, top..=top + line);
             cell(ui, rect, |ui| ui.label(title).on_hover_text(column.help));
+            if !under.is_empty() {
+                cell(ui, rect.translate(vec2(0.0, line)), |ui| ui.weak(under).on_hover_text(column.help));
+            }
         }
     }
 
@@ -170,11 +218,6 @@ fn cell<R>(ui: &mut Ui, rect: Rect, add_contents: impl FnOnce(&mut Ui) -> R) -> 
     add_contents(&mut ui)
 }
 
-/// The name of a control without a label of its own, for screen readers and tests.
-fn name(response: &Response, name: String) {
-    response.ctx.accesskit_node_builder(response.id, |node| node.set_label(name));
-}
-
 /// Selects `layer` once the user does something in one of its cells.
 fn select_with(response: &Response, layer: usize, selected: &mut Option<usize>) {
     if response.clicked() || response.drag_started() || response.gained_focus() || response.changed() {
@@ -202,37 +245,14 @@ fn length(
     value_m: f64,
     range_m: std::ops::RangeInclusive<f64>,
 ) -> (Response, Option<f64>) {
-    let decimals = match unit {
-        LengthUnit::Mm => 3,
-        LengthUnit::Mil => 2,
-        LengthUnit::Um => 1,
-    };
     let mut value = unit.from_m(value_m);
     let field = DragValue::new(&mut value)
         .speed(unit.drag_speed_in_unit())
         .range(unit.from_m(*range_m.start())..=unit.from_m(*range_m.end()))
-        .max_decimals(decimals);
+        .max_decimals(decimals(unit));
     let response = number(ui, is_own, field);
     let edited = response.changed().then(|| unit.to_m(value));
     (response, edited)
-}
-
-/// The button that searches `param`, in the selected row and in that of the parameter being searched.
-fn search_button(ui: &mut Ui, config: &ViaConfig, param: ViaSearchParam, is_selected: bool, fields: &mut Fields) {
-    let is_searched = fields.searched == Some(param);
-    if !(is_selected || is_searched) {
-        return;
-    }
-    let mut button = ui::icon_button(icons::ICON_SEARCH);
-    if is_searched {
-        button = button.fill(ui.visuals().selection.bg_fill);
-    }
-    let what = param.symbol(config);
-    let response = ui.add_enabled(fields.can_search, button).on_hover_text(format!("Search for a target: {what}"));
-    name(&response, format!("Search {what}"));
-    if response.clicked() {
-        fields.picked = Some(param);
-    }
 }
 
 /// The number of `layer`, and its name where there is room.
@@ -285,8 +305,8 @@ fn table(ui: &mut Ui, id: &str, add_contents: impl FnOnce(&mut Ui)) {
 
 fn copper_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, fields: &mut Fields) {
     let layers = config.copper_indices();
-    let (grid, drawing) = Grid::new(ui, &COPPER, DRAWING_WIDTH, layers.len());
-    grid.header(ui, &COPPER);
+    let (grid, drawing) = Grid::new(ui, &COPPER, HEADER_HEIGHT[1], DRAWING_WIDTH, layers.len());
+    grid.header(ui, &COPPER, fields.unit);
     for (row, &layer) in layers.iter().enumerate() {
         grid.row(ui, row, layer, selected);
         grid.cell(ui, row, 0, |ui| layer_cell(ui, config, layer));
@@ -319,7 +339,10 @@ fn copper_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, 
                 }
             }
             if config.antipad_layers().contains(&layer) {
-                search_button(ui, config, ViaSearchParam::LayerAntipad(layer), is_selected, fields);
+                let param = ViaSearchParam::LayerAntipad(layer);
+                if is_selected || fields.searched == Some(param) {
+                    search_button(ui, config, param, fields);
+                }
             }
         });
     }
@@ -334,7 +357,7 @@ fn thickness_cell(
     selected: &mut Option<usize>,
     fields: &mut Fields,
 ) {
-    watch_edit(ui, &mut fields.editing, Editing::CopperThickness { layer }, |ui| {
+    fields.watch_as(ui, Editing::CopperThickness { layer }, |ui| {
         let thickness_m = config.stackup.layers[layer].thickness_m;
         let mut value = LengthUnit::Um.from_m(thickness_m);
         let field = DragValue::new(&mut value).speed(1.0).range(0.0..=210.0).max_decimals(1);
@@ -418,10 +441,11 @@ fn width_cell(
     let now = modes.iter().find(|(mode, ..)| is(mode)).map_or("", |(_, label, _)| label);
 
     let mut setting = before;
-    watch_edit(ui, &mut fields.editing, Editing::TraceWidth { layer }, |ui| {
+    let unit = fields.unit;
+    fields.watch_as(ui, Editing::TraceWidth { layer }, |ui| {
         ui.allocate_ui(vec2(ui.available_width() - ICON_WIDTH, theme::CONTROL_HEIGHT), |ui| {
             let is_own = matches!(before, TraceWidth::FixedM(_));
-            let (response, edited) = length(ui, fields.unit, is_own, width_m, 0.05e-3..=4.0e-3);
+            let (response, edited) = length(ui, unit, is_own, width_m, 0.05e-3..=4.0e-3);
             name(&response, format!("Width on L{layer}"));
             select_with(&response, layer, selected);
             response.on_hover_text(now);
@@ -476,9 +500,14 @@ fn has_own_antipad(config: &ViaConfig, layer: usize) -> bool {
 
 fn antipad_cell(ui: &mut Ui, config: &mut ViaConfig, layer: usize, selected: &mut Option<usize>, fields: &mut Fields) {
     let is_own = has_own_antipad(config, layer);
-    watch_edit(ui, &mut fields.editing, Editing::LayerAntipad { layer }, |ui| {
+    let size = if is_own { ViaSearchParam::LayerAntipad(layer) } else { ViaSearchParam::AntipadDiameter };
+    let (problem, unit) = (fields.problem(size), fields.unit);
+    fields.watch_as(ui, Editing::LayerAntipad { layer }, |ui| {
         let diameter_m = config.antipad_diameter_at(layer);
-        let (response, edited) = length(ui, fields.unit, is_own, diameter_m, 0.3e-3..=5.0e-3);
+        let (response, edited) = ui::with_tone_outline(ui, problem.map(|_| Tone::Fail), |ui| {
+            length(ui, unit, is_own, diameter_m, 0.3e-3..=5.0e-3)
+        });
+        let response = if let Some(why) = problem { response.on_hover_text(why) } else { response };
         name(&response, format!("Antipad on L{layer}"));
         select_with(&response, layer, selected);
         if edited.is_some() {
@@ -492,8 +521,9 @@ fn gap_cell(ui: &mut Ui, config: &mut ViaConfig, layer: usize, selected: &mut Op
         return;
     };
     let is_own = has_own_antipad(config, layer);
-    watch_edit(ui, &mut fields.editing, Editing::PadGap { layer }, |ui| {
-        let (response, edited) = length(ui, fields.unit, is_own, gap_m, 0.05e-3..=3.0e-3);
+    let unit = fields.unit;
+    fields.watch_as(ui, Editing::PadGap { layer }, |ui| {
+        let (response, edited) = length(ui, unit, is_own, gap_m, 0.05e-3..=3.0e-3);
         name(&response, format!("Gap on L{layer}"));
         select_with(&response, layer, selected);
         if let Some(gap_m) = edited {
@@ -505,8 +535,8 @@ fn gap_cell(ui: &mut Ui, config: &mut ViaConfig, layer: usize, selected: &mut Op
 fn dielectrics_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, fields: &mut Fields) {
     let layers = &config.stackup.layers;
     let rows: Vec<usize> = (0..layers.len()).filter(|&i| layers[i].is_dielectric()).collect();
-    let (grid, _) = Grid::new(ui, &DIELECTRICS, [0.0; 2], rows.len());
-    grid.header(ui, &DIELECTRICS);
+    let (grid, _) = Grid::new(ui, &DIELECTRICS, HEADER_HEIGHT[0], [0.0; 2], rows.len());
+    grid.header(ui, &DIELECTRICS, fields.unit);
     for (row, layer) in rows.into_iter().enumerate() {
         grid.row(ui, row, layer, selected);
         grid.cell(ui, row, 0, |ui| layer_cell(ui, config, layer));
@@ -537,7 +567,7 @@ fn dielectrics_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usi
             }
         });
         grid.cell(ui, row, 4, |ui| {
-            watch_edit(ui, &mut fields.editing, Editing::Dielectric { layer }, |ui| {
+            fields.watch_as(ui, Editing::Dielectric { layer }, |ui| {
                 let response = number(ui, true, DragValue::new(epsilon_r).speed(0.05).range(1.0..=20.0));
                 name(&response, format!("Dielectric constant of L{layer}"));
                 select_with(&response, layer, selected);
@@ -548,26 +578,35 @@ fn dielectrics_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usi
             });
         });
         grid.cell(ui, row, 2, |ui| {
-            watch_edit(ui, &mut fields.editing, Editing::Dielectric { layer }, |ui| {
-                let (response, edited) = length(ui, fields.unit, true, own.thickness_m, 0.01e-3..=6.0e-3);
+            let unit = fields.unit;
+            fields.watch_as(ui, Editing::Dielectric { layer }, |ui| {
+                let (response, edited) = length(ui, unit, true, own.thickness_m, 0.01e-3..=6.0e-3);
                 name(&response, format!("Height of L{layer}"));
                 select_with(&response, layer, selected);
                 own.thickness_m = edited.unwrap_or(own.thickness_m);
             });
         });
         for (column, param) in [(3, ViaSearchParam::LayerThickness(layer)), (5, ViaSearchParam::LayerEpsilonR(layer))] {
-            grid.cell(ui, row, column, |ui| search_button(ui, config, param, is_selected, fields));
+            if is_selected || fields.searched == Some(param) {
+                grid.cell(ui, row, column, |ui| search_button(ui, config, param, fields));
+            }
         }
     }
 }
 
 /// The via in the stackup, seen from the side, with each copper layer beside its row: `rows` are the layers and the
-/// middle of their rows. Widths are to scale, heights are not. The ends of the drill can be dragged.
+/// middle of their rows. It shows what is on each layer, not how large it is: that is for the 3D preview. The ends of
+/// the drill can be dragged.
 fn drawing_ui(ui: &mut Ui, rect: Rect, rows: &[(usize, f32)], config: &mut ViaConfig, selected: &mut Option<usize>) {
     /// Half the height of a copper layer.
     const COPPER: f32 = 4.0;
     /// How far the drill reaches past the copper layer it ends on, and a backdrilled barrel past its trace.
     const PAST: f32 = 7.0;
+    // Half their widths, as a share of that of the drawing
+    const DRILL: f32 = 0.1;
+    const BACKDRILL: f32 = 0.16;
+    const PAD: f32 = 0.22;
+    const ANTIPAD: f32 = 0.34;
     let pal = Palette::of_ui(ui);
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0, pal.well);
@@ -606,14 +645,10 @@ fn drawing_ui(ui: &mut Ui, rect: Rect, rows: &[(usize, f32)], config: &mut ViaCo
         area(ui, layer, egui::Rangef::new(y - COPPER, y + COPPER));
     }
 
-    // Copper, as wide as it is beside the via
     let backdrills = [(BoardSide::Top, config.backdrill_top), (BoardSide::Bottom, config.backdrill_bottom)];
-    let widest_m = config.antipad_layers().into_iter().map(|i| config.antipad_radius_at(i));
-    let widest_m = widest_m.chain(backdrills.iter().filter_map(|(_, bd)| Some(bd.as_ref()?.radius_m())));
-    let widest_m = widest_m.fold(0.5 * config.pad_diameter_m, f64::max);
-    let scale = 0.4 * rect.width() / widest_m as f32;
     let x = rect.center().x;
-    let px = |radius_m: f64| (radius_m as f32 * scale).max(2.0);
+    let halves = [DRILL, BACKDRILL, PAD, ANTIPAD].map(|share| share * rect.width());
+    let [drill_half, backdrill_half, pad_half, antipad_half] = halves;
     let across = |from: f32, to: f32, y: f32| Rect::from_x_y_ranges(from..=to, y - COPPER..=y + COPPER);
     let antipads = config.antipad_layers();
     for &(layer, y) in rows {
@@ -621,7 +656,7 @@ fn drawing_ui(ui: &mut Ui, rect: Rect, rows: &[(usize, f32)], config: &mut ViaCo
         let own = &config.stackup.layers[layer];
         let feed = FeedEnd::ALL.into_iter().find(|&end| config.feed_idx(end) == Some(layer));
         if own.is_ground() {
-            let opening = if antipads.contains(&layer) { px(config.antipad_radius_at(layer)) } else { 0.0 };
+            let opening = if antipads.contains(&layer) { antipad_half } else { 0.0 };
             if feed != Some(FeedEnd::Entry) {
                 painter.rect_filled(across(rect.left(), x - opening, y), 0, color);
             }
@@ -634,8 +669,7 @@ fn drawing_ui(ui: &mut Ui, rect: Rect, rows: &[(usize, f32)], config: &mut ViaCo
             painter.rect_filled(trace, 0, color);
         }
         if config.has_pad(layer) {
-            let half = px(0.5 * config.pad_diameter_m);
-            painter.rect_filled(across(x - half, x + half, y), 0, color);
+            painter.rect_filled(across(x - pad_half, x + pad_half, y), 0, color);
         }
         if *selected == Some(layer) {
             let bar = across(rect.left(), rect.right(), y);
@@ -650,9 +684,10 @@ fn drawing_ui(ui: &mut Ui, rect: Rect, rows: &[(usize, f32)], config: &mut ViaCo
     let y_of = |layer: usize| rows.iter().find(|&&(i, _)| i == layer).map_or(board_top, |&(_, y)| y);
     let drill = [y_of(top) - PAST, y_of(bottom) + PAST];
     let mut barrel = drill;
-    let half = px(config.barrel_radius_m());
     for (side, backdrill) in backdrills {
-        let Some(backdrill) = backdrill else { continue };
+        if backdrill.is_none() {
+            continue;
+        }
         let hole = match side {
             BoardSide::Top => {
                 barrel[0] = y_of(config.entry_layer) - PAST;
@@ -663,14 +698,13 @@ fn drawing_ui(ui: &mut Ui, rect: Rect, rows: &[(usize, f32)], config: &mut ViaCo
                 egui::Rangef::new(barrel[1], rows[rows.len() - 1].1 + COPPER)
             }
         };
-        let wide = px(backdrill.radius_m());
-        let hole = Rect::from_x_y_ranges(x - wide..=x + wide, hole);
+        let hole = Rect::from_x_y_ranges(x - backdrill_half..=x + backdrill_half, hole);
         painter.rect_filled(hole, 0, pal.well);
         let outline = [hole.left_top(), hole.right_top(), hole.right_bottom(), hole.left_bottom(), hole.left_top()];
         painter.extend(egui::Shape::dashed_line(&outline, Stroke::new(1.0, pal.text_muted), 4.0, 3.0));
     }
     let gold = rgb_to_color32(active_pcb_theme(ui.ctx()).palette().via_gold);
-    painter.rect_filled(Rect::from_x_y_ranges(x - half..=x + half, barrel[0]..=barrel[1]), 1, gold);
+    painter.rect_filled(Rect::from_x_y_ranges(x - drill_half..=x + drill_half, barrel[0]..=barrel[1]), 1, gold);
 
     for (side, y) in [(BoardSide::Top, drill[0]), (BoardSide::Bottom, drill[1])] {
         drill_grip_ui(ui, pos2(x, y), side, rows, config, pal);
@@ -711,32 +745,32 @@ mod tests {
     use egui_kittest::{Harness, kittest::Queryable as _};
 
     use super::*;
-    use crate::{Backdrill, ViaPreset, ViaSpan, ui::panels};
+    use crate::{Backdrill, ViaPreset, ViaSpan, ui::panels::{self, Spotlight}};
 
     struct State {
         config: ViaConfig,
         selected: Option<usize>,
         picked: Option<ViaSearchParam>,
-        editing: Option<Editing>,
+        spotlight: Spotlight,
     }
 
     type Tables = Harness<'static, State>;
 
     fn harness(config: ViaConfig) -> Tables {
         let mut h = Harness::builder()
-            .with_size([900.0, 700.0])
+            .with_size([900.0, 1200.0])
             .with_accessibility_check(false)
             .with_context_setup(theme::install)
             .build_ui_state(
                 |ui, s: &mut State| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    s.editing = None;
                     let (config, selected) = (&mut s.config, &mut s.selected);
-                    let unit = &mut LengthUnit::Mm;
-                    let out = panels::tables_ui(ui, config, unit, selected, None, true, &mut s.editing);
+                    let (out, spotlight) =
+                        panels::parameters_ui(ui, config, &mut LengthUnit::Mm, selected, None, true);
+                    s.spotlight = spotlight;
                     s.picked = out.search_param.or(s.picked);
                 },
-                State { config, selected: None, picked: None, editing: None },
+                State { config, selected: None, picked: None, spotlight: Spotlight::default() },
             );
         h.run();
         h
@@ -936,10 +970,26 @@ mod tests {
             h.run_steps(2);
             h.hover_at(at + vec2(9.0, 0.0));
             h.run_steps(2);
-            assert_eq!(h.state().editing, Some(editing), "{label}");
+            assert_eq!(h.state().spotlight.editing, Some(editing), "{label}");
             h.drop_at(at + vec2(9.0, 0.0));
             h.run();
-            assert_eq!(h.state().editing, None, "{label}");
+            assert_eq!(h.state().spotlight.editing, None, "{label}");
+        }
+    }
+
+    #[test]
+    fn a_size_that_can_not_be_made_says_why() {
+        let mut h = harness(ViaConfig::from_preset(ViaPreset::FourLayer));
+        let why = "The drill is wider than the pad";
+        for (drill, is_wrong) in [("0.3", false), ("0.9", true)] {
+            type_into(&mut h, "Drill Ø, signal via", drill);
+            for label in ["Drill Ø, signal via", "Pad Ø, signal via"] {
+                h.get_by_label(label).hover();
+                h.run_steps(60);
+                assert_eq!(h.query_all_by_label(why).count() > 0, is_wrong, "{drill}: {label}");
+                h.hover_at(pos2(1.0, 1.0));
+                h.run_steps(60);
+            }
         }
     }
 }

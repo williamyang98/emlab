@@ -1,543 +1,421 @@
-//! The drill span, backdrilling and unused pads, the return via ring and the via fence.
+//! The panels under the tables: the signal via, the return vias, the traces and the via fence.
 
-use egui::RichText;
-use pcb_stackup::LengthUnit;
+use egui::{Label, RichText, Ui};
 use visualiser_ui::ui;
 
+use super::diagrams;
+use super::form::{self, Cells};
+use super::panels::Fields;
 use crate::{
-    Backdrill, BoardSide, FenceMeshing, FencePitch, RingAngles, StitchingFence,
-    ViaConfig, ViaShape, ViaSpan,
+    Backdrill, BoardSide, FenceMeshing, FencePitch, RingAngles, StitchingFence, ViaConfig, ViaSearchParam, ViaShape,
+    ViaSpan, preview3d::Editing,
 };
 
 /// `L4 · Inner Signal` for `layer` of the stackup.
-pub fn layer_name(config: &ViaConfig, layer: usize) -> String {
+fn layer_name(config: &ViaConfig, layer: usize) -> String {
     match config.stackup.layers.get(layer) {
         Some(l) => format!("L{layer} · {}", l.name),
         None => "—".to_owned(),
     }
 }
 
-/// A combo box over the layers in `options`, writing the pick into `value`.
-fn layer_combo(
-    ui: &mut egui::Ui,
-    id: &str,
-    config: &ViaConfig,
-    value: &mut usize,
-    options: &[usize],
-) -> egui::Response {
-    egui::ComboBox::from_id_salt(id)
-        .width(ui.available_width().min(180.0))
-        .selected_text(layer_name(config, *value))
-        .show_ui(ui, |ui| {
-            for &i in options {
-                ui.selectable_value(value, i, layer_name(config, i));
-            }
-        })
-        .response
+fn layer_options(config: &ViaConfig, layers: &[usize]) -> Vec<(usize, String)> {
+    layers.iter().map(|&layer| (layer, layer_name(config, layer))).collect()
 }
 
-/// A length drag value, in `unit`, over `range_m`.
-pub(super) fn length_drag(
-    ui: &mut egui::Ui,
-    value_m: &mut f64,
-    unit: LengthUnit,
-    range_m: std::ops::RangeInclusive<f64>,
-) -> egui::Response {
-    let mut d = unit.from_m(*value_m);
-    let response = ui
-        .add(
-            egui::DragValue::new(&mut d)
-                .speed(unit.drag_speed_in_unit())
-                .range(unit.from_m(*range_m.start())..=unit.from_m(*range_m.end()))
-                .suffix(format!(" {}", unit.label())),
-        );
-    if response.changed() {
-        *value_m = unit.to_m(d);
+/// A panel with a line about its contents in the title bar.
+///
+/// The preview shows `what`, if any, while a control in it is edited that has nothing of its own to show.
+fn panel_with_note(
+    ui: &mut Ui,
+    title: &str,
+    note: Option<String>,
+    what: Option<Editing>,
+    fields: &mut Fields,
+    add_contents: impl FnOnce(&mut Ui, &mut Fields),
+) {
+    ui::title_bar(ui, title, |ui| {
+        if let Some(note) = note {
+            // Leaves room for the title
+            ui.set_max_width(ui.available_width() - 110.0);
+            ui.add(Label::new(RichText::new(&note).weak()).truncate()).on_hover_text(note);
+        }
+    });
+    let body = ui.scope(|ui| ui::panel_body(ui, |ui| add_contents(ui, fields)));
+    if let Some(what) = what {
+        fields.spotlight.hold(ui, body.response.rect, what);
     }
-    response
 }
 
-/// The via's layer settings. Returns `true` when any changed.
-pub fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit) -> bool {
-    if config.stackup.signal_layer_indices().len() < 2 {
-        ui.label(egui::RichText::new("The via needs two signal layers.").weak());
-        return false;
-    }
+/// How a round or square via of `shape` is named in a choice.
+fn shapes() -> [(ViaShape, String); 2] {
+    [(ViaShape::Round, "round".to_owned()), (ViaShape::Square, "square".to_owned())]
+}
+
+/// The sizes of the signal via, its drill and its pads. Returns whether it changed where the via goes.
+pub(super) fn signal_via_ui(ui: &mut Ui, config: &mut ViaConfig, fields: &mut Fields) -> bool {
     let mut changed = false;
+    let kind = config.via_kind().label().to_owned();
+    panel_with_note(ui, "Signal Via", Some(kind), None, fields, |ui, fields| {
+        let cells = &mut Cells::new(ui, "signal via");
+        let picture = cells.picture(ui, 4);
+        let drill = "Of the drilled hole";
+        let range = 0.1e-3..=2.0e-3;
+        cells.param(ui, config, ViaSearchParam::DrillDiameter, "Drill Ø", drill, range, fields, |c| {
+            &mut c.drill_diameter_m
+        });
+        let help = "Of the pads on all layers";
+        cells.param(ui, config, ViaSearchParam::PadDiameter, "Pad Ø", help, 0.2e-3..=2.5e-3, fields, |c| {
+            &mut c.pad_diameter_m
+        });
+        let help = "Opening in the ground copper of each layer that the via passes, except those with one of their own \
+                    in the table";
+        let range = 0.3e-3..=5.0e-3;
+        cells.param(ui, config, ViaSearchParam::AntipadDiameter, "Antipad Ø", help, range, fields, |c| {
+            &mut c.antipad_diameter_m
+        });
+        if config.is_differential() {
+            let help = "Between the centres of the + and − vias";
+            let range = 0.4e-3..=3.5e-3;
+            cells.param(ui, config, ViaSearchParam::ViaPitch, "Pitch", help, range, fields, |c| {
+                let crate::ViaTopology::Differential { via_pitch_m, .. } = &mut c.topology else {
+                    unreachable!("a pair");
+                };
+                via_pitch_m
+            });
+        }
+        let has_ends = config.stackup.signal_layer_indices().len() >= 2;
+        if has_ends {
+            changed |= drill_span_ui(ui, cells, config);
+            changed |= backdrills_ui(ui, cells, config, fields);
+            let help = "Keep pads on the layers that the via passes without a trace, inside the antipads of planes and \
+                        pour. They add capacitance along the barrel; many fabs remove them. The table has them for \
+                        each layer.";
+            changed |= cells.checkbox(ui, &mut config.unused_pads, "Unused pads", help);
+        }
+        cells.finish(ui);
+        diagrams::signal_via(ui, picture, config, cells.marked());
+        if !has_ends {
+            ui.weak("The via needs two signal layers.");
+        }
+    });
+    changed
+}
 
-    // Drill span: through-hole, or between chosen copper layers.
+/// Whether the drill is a through-hole, or the layers that it is between.
+fn drill_span_ui(ui: &mut Ui, cells: &mut Cells, config: &mut ViaConfig) -> bool {
+    let before = config.drill;
     let mut custom = matches!(config.drill, ViaSpan::Layers { .. });
-    ui::setting_row(
-        ui,
-        "Drill",
-        "Through-hole is the cheapest. A custom span makes a blind or buried via.",
-        |ui| {
-            let r = egui::ComboBox::from_id_salt("via_3d:drill")
-                .width(ui.available_width().min(180.0))
-                .selected_text(config.via_kind().label())
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut custom, false, "through-hole");
-                    ui.selectable_value(&mut custom, true, "custom span");
-                });
-            r.response
-        },
-    );
-    match (custom, config.drill) {
-        (true, ViaSpan::Through) => {
-            config.drill = ViaSpan::Layers {
-                top: config.entry_layer,
-                bottom: config.exit_layer,
-            };
-            changed = true;
-        }
-        (false, ViaSpan::Layers { .. }) => {
-            config.drill = ViaSpan::Through;
-            changed = true;
-        }
-        _ => {}
+    let kind = if custom { config.via_kind().label() } else { "custom span" };
+    let options = [(false, "through all layers".to_owned()), (true, kind.to_owned())];
+    let help = "Through-hole is the cheapest. A custom span makes a blind or buried via. The ends can also be dragged \
+                in the table of the copper layers.";
+    if cells.choice(ui, "Drilled", help, &mut custom, &options) {
+        config.drill = if custom {
+            ViaSpan::Layers { top: config.entry_layer, bottom: config.exit_layer }
+        } else {
+            ViaSpan::Through
+        };
     }
-    if let ViaSpan::Layers { top, bottom } = config.drill {
-        let snapshot = config.clone();
-        let (mut top, mut bottom) = (top, bottom);
-        let [top_options, bottom_options] = [BoardSide::Top, BoardSide::Bottom].map(|side| config.drill_end_layers(side));
-        ui::setting_row(ui, "From", "Copper layer the drill starts on", |ui| {
-            layer_combo(ui, "via_3d:drill_top", &snapshot, &mut top, &top_options)
-        });
-        ui::setting_row(ui, "To", "Copper layer the drill stops on", |ui| {
-            layer_combo(ui, "via_3d:drill_bottom", &snapshot, &mut bottom, &bottom_options)
-        });
-        if (ViaSpan::Layers { top, bottom }) != config.drill {
-            config.drill = ViaSpan::Layers { top, bottom };
-            changed = true;
-        }
+    if let ViaSpan::Layers { mut top, mut bottom } = config.drill {
+        let layers = |side| layer_options(config, &config.drill_end_layers(side));
+        let [tops, bottoms] = [BoardSide::Top, BoardSide::Bottom].map(layers);
+        cells.choice(ui, "From", "Copper layer the drill starts on", &mut top, &tops);
+        cells.choice(ui, "To", "Copper layer the drill stops on", &mut bottom, &bottoms);
+        config.drill = ViaSpan::Layers { top, bottom };
     }
+    config.drill != before
+}
 
-    // Backdrilling, offered on a side only while the drill leaves a stub there.
-    let raw_stub = |config: &ViaConfig, side: BoardSide| {
-        let mut probe = config.clone();
-        probe.backdrill_top = None;
-        probe.backdrill_bottom = None;
-        probe
-            .stubs()
-            .into_iter()
-            .find(|s| s.side == side)
-            .map(|s| s.length_m)
-    };
+/// The backdrill of each side, while the drill leaves a stub there.
+fn backdrills_ui(ui: &mut Ui, cells: &mut Cells, config: &mut ViaConfig, fields: &mut Fields) -> bool {
+    let mut changed = false;
+    let stubs = ViaConfig { backdrill_top: None, backdrill_bottom: None, ..config.clone() }.stubs();
     let drill_diameter_m = config.drill_diameter_m;
     // At least as much wider as the field shows
     let narrowest_m = drill_diameter_m + 0.01e-3;
     for side in [BoardSide::Top, BoardSide::Bottom] {
-        let stub = raw_stub(config, side);
         let slot = match side {
             BoardSide::Top => &mut config.backdrill_top,
             BoardSide::Bottom => &mut config.backdrill_bottom,
         };
-        let Some(stub) = stub else {
-            if slot.take().is_some() {
-                changed = true;
-            }
+        let Some(stub) = stubs.iter().find(|stub| stub.side == side).map(|stub| stub.length_m) else {
+            changed |= slot.take().is_some();
             continue;
         };
+        let unit = fields.unit;
         let mut on = slot.is_some();
-        if ui::checkbox(ui, &mut on, format!("Backdrill from {}", side.label()))
-            .on_hover_text(format!(
-                "Drill out the {} stub ({}), leaving a short residual",
-                side.label(),
-                unit.format(stub)
-            ))
-            .changed()
-        {
+        let help = format!("Drill out the {} stub ({}), leaving a short residual", side.label(), unit.format(stub));
+        if cells.checkbox(ui, &mut on, &format!("Backdrill {}", side.label()), &help) {
             *slot = on.then(|| Backdrill {
                 residual_stub_m: Backdrill::COMMON_RESIDUAL_STUB_M.min(0.5 * stub),
                 ..Backdrill::for_drill(drill_diameter_m)
             });
             changed = true;
         }
-        if let Some(bd) = slot {
-            ui::setting_row(ui, "Residual stub", "Barrel the fab leaves past the layer", |ui| {
-                let r = length_drag(ui, &mut bd.residual_stub_m, unit, 0.0..=0.99 * stub);
-                changed |= r.changed();
-                r
+        let Some(backdrill) = slot else { continue };
+        backdrill.diameter_m = backdrill.diameter_m.max(narrowest_m);
+        cells.end_row();
+        let sizes = [
+            ("Backdrill Ø", "Has to be wider than the via's drill", narrowest_m..=narrowest_m + 1.0e-3),
+            ("Stub left", "Barrel that the fab leaves past the layer", 0.0..=0.99 * stub),
+        ];
+        for ((label, help, range), size_m) in
+            sizes.into_iter().zip([&mut backdrill.diameter_m, &mut backdrill.residual_stub_m])
+        {
+            let name = format!("{label}, {}", side.label());
+            let add = |ui: &mut Ui| form::length(ui, unit, None, size_m, range, &name);
+            changed |= cells.setting(ui, (label, ""), help, |ui| {
+                fields.watch_as(ui, Editing::Backdrill, add).on_hover_text(help).changed()
             });
-            ui::setting_row(
-                ui,
-                "Backdrill diameter",
-                "Has to be wider than the via's drill",
-                |ui| {
-                    let r = length_drag(ui, &mut bd.diameter_m, unit, narrowest_m..=narrowest_m + 1.0e-3);
-                    changed |= r.changed();
-                    r
-                },
-            );
         }
-    }
-
-    changed |= ui::checkbox(ui, &mut config.unused_pads, "Unused pads")
-        .on_hover_text(
-            "Keep pads on the layers that the via passes without a trace, inside the antipads of \
-             planes and pour. They add capacitance along the barrel; many fabs remove them. The \
-             table has them for each layer.",
-        )
-        .changed();
-    changed
-}
-
-/// The fence of ground vias along the pour's edges. Returns `true` when any changed.
-pub fn via_fence_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit) -> bool {
-    if config.pour_layer_indices().is_empty() {
-        ui.label(RichText::new("Needs ground copper on a signal layer: Pour in the table.").weak());
-        return false;
-    }
-    let mut changed = false;
-    let pour = &mut config.pour;
-    let mut fenced = pour.fence.is_some();
-    if ui::checkbox(ui, &mut fenced, "Fence along the traces")
-        .on_hover_text(
-            "Rows of ground vias along the pour's edges beside the traces, tying it to the \
-             planes. They are snapped onto the grid the board already needs, so they cost no \
-             extra cells; each comes out at least one cell across.",
-        )
-        .changed()
-    {
-        pour.fence = fenced.then(StitchingFence::default);
-        changed = true;
-    }
-    if let Some(fence) = &mut pour.fence {
-        let mut by_wavelength = matches!(fence.pitch, FencePitch::PerWavelength { .. });
-        ui::setting_row(
-            ui,
-            "Pitch",
-            "λ/k sets the spacing from the highest frequency the fence must hold; fixed sets \
-             it directly",
-            |ui| {
-                egui::ComboBox::from_id_salt("via_3d:fence_pitch_mode")
-                    .width(ui.available_width().min(180.0))
-                    .selected_text(if by_wavelength { "λ / k" } else { "fixed" })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut by_wavelength, true, "λ / k");
-                        ui.selectable_value(&mut by_wavelength, false, "fixed");
-                    })
-                    .response
-            },
-        );
-        match (by_wavelength, fence.pitch) {
-            (true, FencePitch::Fixed(_)) => {
-                fence.pitch = StitchingFence::default().pitch;
-                changed = true;
-            }
-            (false, FencePitch::PerWavelength { .. }) => {
-                fence.pitch = FencePitch::Fixed(1.0e-3);
-                changed = true;
-            }
-            _ => {}
-        }
-        match &mut fence.pitch {
-            FencePitch::Fixed(p) => {
-                ui::setting_row(ui, "Spacing", "Centre-to-centre spacing along a row", |ui| {
-                    let r = length_drag(ui, p, unit, 0.1e-3..=10.0e-3);
-                    changed |= r.changed();
-                    r
-                });
-            }
-            FencePitch::PerWavelength {
-                per_wavelength,
-                freq_hz,
-            } => {
-                let presets = [
-                    (FencePitch::RF_PER_WAVELENGTH, "RF (λ/20)"),
-                    (FencePitch::EMI_PER_WAVELENGTH, "EMI / edge (λ/10)"),
-                ];
-                let name = presets
-                    .iter()
-                    .find(|(k, _)| (*k - *per_wavelength).abs() < 1e-9)
-                    .map_or("custom", |(_, n)| n);
-                ui::setting_row(
-                    ui,
-                    "Fence type",
-                    "λ/20 keeps an RF pour from resonating; λ/8 to λ/10 is usual for edge and \
-                     EMI fencing",
-                    |ui| {
-                        egui::ComboBox::from_id_salt("via_3d:fence_k")
-                            .width(ui.available_width().min(180.0))
-                            .selected_text(name)
-                            .show_ui(ui, |ui| {
-                                for (k, n) in presets {
-                                    changed |=
-                                        ui.selectable_value(per_wavelength, k, n).changed();
-                                }
-                            })
-                            .response
-                    },
-                );
-                ui::setting_row(ui, "k", "Vias per wavelength: the pitch is at most λ/k", |ui| {
-                    let r = ui.add(
-                        egui::DragValue::new(per_wavelength).range(2.0..=50.0).speed(0.1),
-                    );
-                    changed |= r.changed();
-                    r
-                });
-                ui::setting_row(
-                    ui,
-                    "Frequency",
-                    "Highest frequency the fence must hold; λ is worked out in the most \
-                     permittive dielectric the fence passes",
-                    |ui| {
-                        let mut ghz = *freq_hz * 1e-9;
-                        let r = ui.add(
-                            egui::DragValue::new(&mut ghz)
-                                .range(0.1..=200.0)
-                                .speed(0.1)
-                                .suffix(" GHz"),
-                        );
-                        if r.changed() {
-                            *freq_hz = ghz * 1e9;
-                            changed = true;
-                        }
-                        r
-                    },
-                );
-            }
-        }
-        ui::setting_row(
-            ui,
-            "Meshing",
-            "Exact keeps the vias evenly spaced, adding a few grid lines per via. Snapped \
-             puts them on grid lines the board already has: no extra cells, but the spacing \
-             is only as even as the grid.",
-            |ui| {
-                egui::ComboBox::from_id_salt("via_3d:fence_meshing")
-                    .width(ui.available_width().min(180.0))
-                    .selected_text(match fence.meshing {
-                        FenceMeshing::Exact => "exact",
-                        FenceMeshing::Snapped => "snapped to grid",
-                    })
-                    .show_ui(ui, |ui| {
-                        changed |= ui
-                            .selectable_value(&mut fence.meshing, FenceMeshing::Exact, "exact")
-                            .changed();
-                        changed |= ui
-                            .selectable_value(
-                                &mut fence.meshing,
-                                FenceMeshing::Snapped,
-                                "snapped to grid",
-                            )
-                            .changed();
-                    })
-                    .response
-            },
-        );
-        ui::setting_row(
-            ui,
-            "Edge offset",
-            "Copper left between the pour's edge and a fence via",
-            |ui| {
-                let r = length_drag(ui, &mut fence.edge_offset_m, unit, 0.0..=2.0e-3);
-                changed |= r.changed();
-                r
-            },
-        );
-        ui::setting_row(ui, "Via diameter", "Of the drill (for a square via, of the round one it stands in for)", |ui| {
-            let r = length_drag(ui, &mut fence.via.diameter_m, unit, 0.1e-3..=1.0e-3);
-            changed |= r.changed();
-            r
-        });
-        ui::setting_row(ui, "Shape", "Square vias line up with the grid", |ui| {
-            let before = fence.via.shape;
-            let r = egui::ComboBox::from_id_salt("via_3d:fence_shape")
-                .width(ui.available_width().min(180.0))
-                .selected_text(match fence.via.shape {
-                    ViaShape::Round => "round",
-                    ViaShape::Square => "square",
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut fence.via.shape, ViaShape::Round, "round");
-                    ui.selectable_value(&mut fence.via.shape, ViaShape::Square, "square");
-                })
-                .response;
-            changed |= before != fence.via.shape;
-            r
-        });
-    }
-    // The pitch the fence came out at, or why it can't be laid out.
-    if config.fence().is_some() {
-        let text = match config.fence_layout() {
-            Ok(Some(layout)) => {
-                let n = layout.vias().count();
-                RichText::new(format!(
-                    "pitch {} (εr {:.2}) · {n} vias",
-                    unit.format(layout.pitch_m),
-                    layout.epsilon_r
-                ))
-                .weak()
-            }
-            Ok(None) => RichText::new(""),
-            Err(e) => RichText::new(e).color(ui.visuals().warn_fg_color),
-        };
-        ui.label(text);
     }
     changed
 }
 
 /// `0, 45, 90` for the given angles in degrees.
 fn format_angles(deg: &[f64]) -> String {
-    deg.iter()
-        .map(|a| format!("{}", (a * 10.0).round() / 10.0))
-        .collect::<Vec<_>>()
-        .join(", ")
+    let deg: Vec<_> = deg.iter().map(|a| format!("{}", (a * 10.0).round() / 10.0)).collect();
+    deg.join(", ")
 }
 
-/// The return vias' placement, shape and drill span. Returns `true` when any changed.
-pub fn return_vias_ui(ui: &mut egui::Ui, config: &mut ViaConfig) -> bool {
-    let mut changed = false;
-    let copper = config.copper_indices();
+/// The ring of return vias: its size, placement, shape and drill span. Returns whether its structure changed.
+pub(super) fn return_vias_ui(ui: &mut Ui, config: &mut ViaConfig, fields: &mut Fields) -> bool {
+    let placed = config.return_via_angles_deg();
     let is_diff = config.is_differential();
-    let snapshot = config.clone();
-    let ring = &mut config.return_vias;
+    let note = placed.as_ref().ok().map(|deg| {
+        let around = if is_diff { "round + " } else { "" };
+        format!("{around}at {}°", format_angles(deg))
+    });
+    let before = config.return_vias.clone();
+    panel_with_note(ui, "Return Vias", note, Some(Editing::ReturnVias), fields, |ui, fields| {
+        let cells = &mut Cells::new(ui, "return vias");
+        let picture = cells.picture(ui, 4);
+        let help = "From the centre of the signal via to that of each return via";
+        let range = 0.3e-3..=3.0e-3;
+        cells.param(ui, config, ViaSearchParam::RingDistance, "Distance", help, range, fields, |c| {
+            &mut c.return_vias.distance_m
+        });
+        let help = "Of the drill (for a square via, of the round one it stands in for)";
+        let range = 0.1e-3..=1.0e-3;
+        cells.param(ui, config, ViaSearchParam::ReturnViaDiameter, "Diameter", help, range, fields, |c| {
+            &mut c.return_vias.via.diameter_m
+        });
 
-    let mut manual = !matches!(ring.angles, RingAngles::Auto { .. });
-    ui::setting_row(
-        ui,
-        "Placement",
-        "The return vias are on a ring round the signal via and carry its return current between \
-         the planes. Auto spreads them evenly over the arcs clear of the traces, pads and pour \
-         gaps. Manual keeps each via where you drag it in the 3D preview.",
-        |ui| {
-            egui::ComboBox::from_id_salt("via_3d:ring_placement")
-                .width(ui.available_width().min(180.0))
-                .selected_text(if manual { "manual" } else { "auto" })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut manual, false, "auto");
-                    ui.selectable_value(&mut manual, true, "manual");
-                })
-                .response
-        },
-    );
-    let placed = snapshot.return_via_angles_deg();
-    match (manual, &ring.angles) {
-        (true, RingAngles::Auto { .. }) => {
-            ring.angles = RingAngles::Explicit(placed.clone().unwrap_or_else(|_| vec![90.0, 270.0]));
-            changed = true;
-        }
-        (false, RingAngles::Explicit(_) | RingAngles::Placed(_)) => {
-            ring.angles = RingAngles::Auto {
-                count: ring.angles.count().max(1),
+        let copper = config.copper_indices();
+        let above_last = &copper[..copper.len().saturating_sub(1)];
+        let [tops, bottoms] = [above_last, &copper].map(|layers| layer_options(config, layers));
+        let ring = &mut config.return_vias;
+        let mut manual = !matches!(ring.angles, RingAngles::Auto { .. });
+        let help = "The return vias are on a ring round the signal via and carry its return current between the \
+                    planes. Auto spreads them evenly over the arcs clear of the traces, pads and pour gaps. Manual \
+                    keeps each via where you drag it in the 3D preview.";
+        let options = [(false, "auto".to_owned()), (true, "manual".to_owned())];
+        if cells.choice(ui, "Placed", help, &mut manual, &options) {
+            ring.angles = if manual {
+                RingAngles::Explicit(placed.clone().unwrap_or_else(|_| vec![90.0, 270.0]))
+            } else {
+                RingAngles::Auto { count: ring.angles.count().max(1) }
             };
-            changed = true;
         }
-        _ => {}
-    }
-    match &mut ring.angles {
-        RingAngles::Auto { count } => {
-            ui::setting_row(
-                ui,
-                "Count",
-                if is_diff { "Vias round each barrel" } else { "Vias in the ring" },
-                |ui| {
-                    let r = ui.add(egui::DragValue::new(count).range(1..=16));
-                    changed |= r.changed();
-                    r
-                },
-            );
-        }
-        RingAngles::Placed(_) => {
-            ui.label(egui::RichText::new("The vias are where they are on the board.").weak());
-        }
-        RingAngles::Explicit(_) => {
-            ui.label(
-                egui::RichText::new(
-                    "Drag the vias round the ring in the 3D preview. Switch to auto to change \
-                     the count.",
-                )
-                .weak(),
-            );
-        }
-    }
-    if !is_diff {
-        changed |= ui::checkbox(ui, &mut ring.mirror, "Mirror about the traces")
-            .on_hover_text(
-                "Keep the ring symmetric about the trace axis: auto placement mirrors the vias, \
-                 and dragging one moves its mirror image too",
-            )
-            .changed();
-    }
+        let help = if is_diff { "Vias round each barrel" } else { "Vias in the ring" };
+        cells.setting(ui, ("Count", ""), help, |ui| {
+            let mut shown = ring.angles.count();
+            let is_auto = matches!(ring.angles, RingAngles::Auto { .. });
+            let count = if let RingAngles::Auto { count } = &mut ring.angles { count } else { &mut shown };
+            let field = egui::DragValue::new(count).range(1..=16);
+            let field = ui.add_enabled_ui(is_auto, |ui| form::number(ui, field, "Count, return vias")).inner;
+            field.on_hover_text(help).on_disabled_hover_text("Place them automatically to change how many there are");
+        });
+        let help = "A square via of the same equivalent radius has sides that follow the grid";
+        cells.choice(ui, "Shape", help, &mut ring.via.shape, &shapes());
 
-    ui::setting_row(
-        ui,
-        "Shape",
-        "A square via of the same equivalent radius, whose sides follow the grid",
-        |ui| {
-            let before = ring.via.shape;
-            let r = egui::ComboBox::from_id_salt("via_3d:ring_shape")
-                .width(ui.available_width().min(180.0))
-                .selected_text(match ring.via.shape {
-                    ViaShape::Round => "round",
-                    ViaShape::Square => "square",
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut ring.via.shape, ViaShape::Round, "round");
-                    ui.selectable_value(&mut ring.via.shape, ViaShape::Square, "square");
-                })
-                .response;
-            changed |= before != ring.via.shape;
-            r
-        },
-    );
+        let mut custom = matches!(ring.via.span, ViaSpan::Layers { .. });
+        let help = "Through-hole return vias must stay clear of the traces; buried ones only of the planes' antipads";
+        let options = [(false, "through all layers".to_owned()), (true, "custom span".to_owned())];
+        if cells.choice(ui, "Drilled", help, &mut custom, &options)
+            && let (Some(&top), Some(&bottom)) = (copper.first(), copper.last())
+        {
+            ring.via.span = if custom { ViaSpan::Layers { top, bottom } } else { ViaSpan::Through };
+        }
+        if let ViaSpan::Layers { top, bottom } = &mut ring.via.span {
+            cells.choice(ui, "From", "Copper layer the return vias start on", top, &tops);
+            let below: Vec<_> = bottoms.into_iter().filter(|(layer, _)| layer > top).collect();
+            *bottom = (*bottom).max(below.first().map_or(*bottom, |(layer, _)| *layer));
+            cells.choice(ui, "To", "Copper layer the return vias stop on", bottom, &below);
+        }
+        if !is_diff {
+            let help = "Keep the ring symmetric about the trace axis: auto placement mirrors the vias, and dragging \
+                        one moves its mirror image too";
+            cells.checkbox(ui, &mut ring.mirror, "Mirror about the traces", help);
+        }
+        cells.finish(ui);
+        diagrams::return_vias(ui, picture, config, cells.marked());
 
-    let mut custom = matches!(ring.via.span, ViaSpan::Layers { .. });
-    ui::setting_row(
-        ui,
-        "Drill",
-        "Through-hole return vias must stay clear of the traces; buried ones only of the planes' \
-         antipads",
-        |ui| {
-            egui::ComboBox::from_id_salt("via_3d:ring_drill")
-                .width(ui.available_width().min(180.0))
-                .selected_text(if custom { "custom span" } else { "through-hole" })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut custom, false, "through-hole");
-                    ui.selectable_value(&mut custom, true, "custom span");
-                })
-                .response
-        },
-    );
-    match (custom, ring.via.span) {
-        (true, ViaSpan::Through) => {
-            if let (Some(&top), Some(&bottom)) = (copper.first(), copper.last()) {
-                ring.via.span = ViaSpan::Layers { top, bottom };
-                changed = true;
+        match &config.return_vias.angles {
+            RingAngles::Placed(_) => {
+                ui.weak("The vias are where they are on the board.");
+            }
+            RingAngles::Explicit(_) => {
+                ui.weak("Drag the vias round the ring in the 3D preview.");
+            }
+            RingAngles::Auto { .. } => {}
+        }
+        if let Err(e) = &placed {
+            ui.colored_label(ui.visuals().warn_fg_color, e);
+        }
+    });
+    let ring = &config.return_vias;
+    (&ring.angles, ring.mirror, ring.via.shape, ring.via.span)
+        != (&before.angles, before.mirror, before.via.shape, before.via.span)
+}
+
+/// The gap of a pair's traces and that to the ground pour, where there are such.
+pub(super) fn traces_ui(ui: &mut Ui, config: &mut ViaConfig, fields: &mut Fields) -> bool {
+    // Where the preview shows the gap to the pour
+    let poured = config.poured_feed().map(|(_, layer)| layer);
+    if poured.is_none() && !config.is_differential() {
+        return false;
+    }
+    let mut changed = false;
+    ui::panel(ui, "Traces", |ui| {
+        let cells = &mut Cells::new(ui, "traces");
+        let picture = cells.picture(ui, 2);
+        if config.is_differential() {
+            let help = "Between the edges of the two traces of the pair";
+            let range = 0.05e-3..=2.0e-3;
+            cells.param(ui, config, ViaSearchParam::TraceGap, "Pair gap", help, range, fields, |c| {
+                let crate::ViaTopology::Differential { trace_gap_m, .. } = &mut c.topology else {
+                    unreachable!("a pair");
+                };
+                trace_gap_m
+            });
+        }
+        if let Some(layer) = poured {
+            let help = "Clearance from the trace edges to the pour";
+            let gap = &mut config.pour.trace_gap_m;
+            let unit = fields.unit;
+            cells.setting(ui, ("Pour gap", ""), help, |ui| {
+                let what = Editing::PourGap { layer };
+                let range = 0.05e-3..=3.0e-3;
+                let add = |ui: &mut Ui| form::length(ui, unit, None, gap, range, "Pour gap, traces");
+                let field = fields.watch_as(ui, what, add);
+                changed |= field.on_hover_text(help).changed();
+            });
+        }
+        cells.finish(ui);
+        diagrams::traces(ui, picture, config, cells.marked());
+    });
+    changed
+}
+
+/// How the pitch of the fence is given.
+#[derive(Clone, Copy, PartialEq)]
+enum PitchMode {
+    Rf,
+    Emi,
+    /// Another part of a wavelength.
+    Custom,
+    Fixed,
+}
+
+/// The fence of ground vias along the pour's edges. Returns whether it changed.
+pub(super) fn via_fence_ui(ui: &mut Ui, config: &mut ViaConfig, fields: &mut Fields) -> bool {
+    let is_poured = !config.pour_layer_indices().is_empty();
+    let layout = config.fence().is_some().then(|| config.fence_layout());
+    let unit = fields.unit;
+    let note = layout.as_ref().and_then(|layout| layout.as_ref().ok()?.as_ref()).map(|layout| {
+        format!("{} vias, {} apart", layout.vias().count(), unit.format(layout.pitch_m))
+    });
+    let before = config.pour.fence;
+    panel_with_note(ui, "Via Fence", note, Some(Editing::Fence), fields, |ui, fields| {
+        if !is_poured {
+            ui.weak("Needs ground copper on a signal layer: Pour in the table.");
+            return;
+        }
+        let cells = &mut Cells::new(ui, "via fence");
+        let help = "Rows of ground vias along the pour's edges beside the traces, tying it to the planes";
+        let mut is_fenced = config.pour.fence.is_some();
+        if cells.checkbox(ui, &mut is_fenced, "Fence along the traces", help) {
+            config.pour.fence = is_fenced.then(StitchingFence::default);
+        }
+        let Some(fence) = &mut config.pour.fence else { return };
+        let picture = cells.picture(ui, 3);
+        fence_pitch_ui(ui, cells, fence, fields);
+        let is_pitch = cells.marked().is_some();
+
+        let help = "Of the drill (for a square via, of the round one it stands in for)";
+        cells.length(ui, ("Diameter", "Df"), help, unit, &mut fence.via.diameter_m, 0.1e-3..=1.0e-3);
+        let help = "Copper left between the pour's edge and a fence via";
+        cells.length(ui, ("Edge offset", "Ef"), help, unit, &mut fence.edge_offset_m, 0.0..=2.0e-3);
+        cells.choice(ui, "Shape", "Square vias line up with the grid", &mut fence.via.shape, &shapes());
+        let options =
+            [(FenceMeshing::Exact, "exact".to_owned()), (FenceMeshing::Snapped, "snapped".to_owned())];
+        let help = "Exact keeps the vias evenly spaced, adding a few grid lines per via. Snapped puts them on grid \
+                    lines the board already has: no extra cells, but the spacing is only as even as the grid.";
+        cells.choice(ui, "Meshing", help, &mut fence.meshing, &options);
+        cells.finish(ui);
+        diagrams::via_fence(ui, picture, config, if is_pitch { Some("Pf") } else { cells.marked() });
+        if let Some(Err(e)) = &layout {
+            ui.colored_label(ui.visuals().warn_fg_color, e);
+        }
+    });
+    config.pour.fence != before
+}
+
+/// The pitch as a part of a wavelength at a frequency, or as a length.
+fn fence_pitch_ui(ui: &mut Ui, cells: &mut Cells, fence: &mut StitchingFence, fields: &mut Fields) {
+    let mode = match fence.pitch {
+        FencePitch::Fixed(_) => PitchMode::Fixed,
+        FencePitch::PerWavelength { per_wavelength: k, .. } if k == FencePitch::RF_PER_WAVELENGTH => PitchMode::Rf,
+        FencePitch::PerWavelength { per_wavelength: k, .. } if k == FencePitch::EMI_PER_WAVELENGTH => PitchMode::Emi,
+        FencePitch::PerWavelength { .. } => PitchMode::Custom,
+    };
+    let mut options =
+        vec![(PitchMode::Rf, "RF (λ/20)"), (PitchMode::Emi, "EMI (λ/10)"), (PitchMode::Fixed, "fixed length")];
+    if mode == PitchMode::Custom {
+        options.push((mode, "custom"));
+    }
+    let options: Vec<_> = options.into_iter().map(|(mode, name)| (mode, name.to_owned())).collect();
+    let help = "At most a part of the wavelength at the highest frequency that the fence must hold, in the dielectric \
+                it passes with the highest εr. λ/20 keeps an RF pour from resonating; λ/8 to λ/10 is usual along edges \
+                and against EMI.";
+    let mut picked = mode;
+    if cells.choice(ui, "Pitch", help, &mut picked, &options) {
+        let freq_hz = match (fence.pitch, StitchingFence::default().pitch) {
+            (FencePitch::PerWavelength { freq_hz, .. }, _) | (_, FencePitch::PerWavelength { freq_hz, .. }) => freq_hz,
+            _ => 10.0e9,
+        };
+        let per = |per_wavelength| FencePitch::PerWavelength { per_wavelength, freq_hz };
+        fence.pitch = match picked {
+            PitchMode::Rf => per(FencePitch::RF_PER_WAVELENGTH),
+            PitchMode::Emi => per(FencePitch::EMI_PER_WAVELENGTH),
+            PitchMode::Custom | PitchMode::Fixed => FencePitch::Fixed(1.0e-3),
+        };
+    }
+    let what = Editing::Fence;
+    match &mut fence.pitch {
+        FencePitch::Fixed(pitch_m) => {
+            let help = "Between the centres of two vias";
+            let unit = fields.unit;
+            let add = |ui: &mut Ui| form::length(ui, unit, None, pitch_m, 0.1e-3..=10.0e-3, "Pitch length, via fence");
+            cells.setting(ui, ("Length", "Pf"), help, |ui| fields.watch_as(ui, what, add).on_hover_text(help));
+        }
+        FencePitch::PerWavelength { per_wavelength, freq_hz } => {
+            let help = "At least this many vias in one wavelength";
+            let field = egui::DragValue::new(per_wavelength).range(2.0..=50.0).speed(0.1).max_decimals(1);
+            let add = |ui: &mut Ui| form::number(ui, field, "Per wavelength, via fence");
+            cells.setting(ui, ("Per wavelength", ""), help, |ui| fields.watch_as(ui, what, add).on_hover_text(help));
+
+            let help = "Highest frequency that the fence must hold";
+            let mut ghz = *freq_hz * 1e-9;
+            let field = egui::DragValue::new(&mut ghz).range(0.1..=200.0).speed(0.1).suffix(" GHz");
+            let add = |ui: &mut Ui| form::number(ui, field, "Up to, via fence");
+            let field =
+                cells.setting(ui, ("Up to", ""), help, |ui| fields.watch_as(ui, what, add).on_hover_text(help));
+            if field.changed() {
+                *freq_hz = ghz * 1e9;
             }
         }
-        (false, ViaSpan::Layers { .. }) => {
-            ring.via.span = ViaSpan::Through;
-            changed = true;
-        }
-        _ => {}
     }
-    if let ViaSpan::Layers { top, bottom } = ring.via.span {
-        let (mut top, mut bottom) = (top, bottom);
-        let top_options = &copper[..copper.len().saturating_sub(1)];
-        ui::setting_row(ui, "From", "Copper layer the return vias start on", |ui| {
-            layer_combo(ui, "via_3d:ring_top", &snapshot, &mut top, top_options)
-        });
-        let bottom_options: Vec<usize> = copper.iter().copied().filter(|&i| i > top).collect();
-        bottom = bottom.max(bottom_options.first().copied().unwrap_or(bottom));
-        ui::setting_row(ui, "To", "Copper layer the return vias stop on", |ui| {
-            layer_combo(ui, "via_3d:ring_bottom", &snapshot, &mut bottom, &bottom_options)
-        });
-        if (ViaSpan::Layers { top, bottom }) != ring.via.span {
-            ring.via.span = ViaSpan::Layers { top, bottom };
-            changed = true;
-        }
-    }
-
-    match placed {
-        Ok(deg) => {
-            let what = if is_diff { "round + at" } else { "at" };
-            ui.label(egui::RichText::new(format!("{what} {}°", format_angles(&deg))).weak());
-        }
-        Err(e) => {
-            ui.label(egui::RichText::new(e).color(ui.visuals().warn_fg_color));
-        }
-    }
-    changed
 }

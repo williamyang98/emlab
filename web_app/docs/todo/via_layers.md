@@ -237,6 +237,10 @@ The app works after each step, and each is a commit.
      it custom.
    - Pour and its opening are set for each layer, not for all of them at once.
    - The antipad of the whole exit side (`Da2`) is only in Parameter Search and the Optimiser.
+   - The drawing shows what is on each layer, with fixed widths. To scale, a wide drill covered all of it.
+   - Below the tables, the signal via, the return vias, the traces and the via fence have a panel each. Pointing at a
+     field marks its size in the 3D preview, and a size that can't be made is outlined in red, with the reason on hover.
+     Each panel has a diagram of what its symbols measure. It isn't to scale and doesn't change with the sizes.
    - The table scrolls sideways where the column is too narrow for it, which is below a window of about 1280 px.
 7. **Check in 3D**, update the docs and screenshots, and turn this page into part of the design page.
 
