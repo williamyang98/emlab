@@ -2,7 +2,7 @@
 
 Shows how `em_lab.via_3d.ViaConfig` describes a via layer by layer, on a backdrilled 6-layer board:
 
-  - `with_layer` gives one copper layer an antipad or pad of its own;
+  - `with_layer` gives one copper layer an antipad or pad of its own, or a pair one slot round both vias there;
   - `em_lab.via_25d.solve` shows what that does to the impedance along the via (CPU, well under a second);
   - `em_lab.via_25d.optimise` tunes the antipads of chosen layers, and leaves all else as it is;
   - `em_lab.via_3d.simulate` can check the result in 3D (GPU).
@@ -33,6 +33,18 @@ def solved(via: ViaConfig) -> str:
     return span(via_25d.solve(via).tdr)
 
 
+def compare_slots() -> None:
+    """A pair with a circle round each via, or one slot round both, on some of its planes."""
+    pair = ViaConfig.from_preset("4_layer_through_hole_differential").replace(antipad_diameter_m=0.8 * MM)
+    planes = [i for i, layer in enumerate(pair.stackup.layers) if layer.kind == "plane"]
+    first = pair.with_layer(planes[0], antipad_shape="slot")
+    both = first.with_layer(planes[1], antipad_shape="slot")
+    print("\nSlots round both vias of a pair, which take away the copper between them")
+    for via in (pair, first, both, pair.replace(antipad_shape="slot")):
+        slots = ", ".join(f"L{i}" for i in via.slot_layers()) or "none"
+        print(f"  slots on {slots:<15} {solved(via)}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     parser.add_argument("--verify-3d", action="store_true", help="simulate before and after on the GPU")
@@ -59,6 +71,8 @@ def main() -> None:
 
     smaller = via.with_layer(via.exit_layer, pad_diameter_m=via.pad_diameter_m - 0.1 * MM)
     print(f"  L{via.exit_layer} with a pad 0.1 mm smaller    {solved(smaller)}")
+
+    compare_slots()
 
     print("\nTuning the antipads, with the return vias, traces and pads as they are")
     one, one_results = via_25d.optimise(via, tune=[("antipad_diameter_m", unused)])
