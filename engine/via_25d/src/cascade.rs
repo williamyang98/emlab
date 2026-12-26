@@ -283,6 +283,8 @@ impl StubCascade {
 pub struct ViaNetworkModel {
     pub port_ohms: f64,
     pub is_differential: bool,
+    /// Where the current turns at the entry and the exit.
+    pub bends: [Option<BendInductance>; 2],
     pub entry_feed: FeedSegment,
     pub exit_feed: FeedSegment,
     /// Characteristic impedance (`Z0` or `Z_diff`) of the vertical core in `core_er`.
@@ -521,18 +523,19 @@ pub fn extract_layer_capacitances(
 
 /// Small series inductance where the current turns from a trace into the barrel, across the pad and the rim of the
 /// antipad, and what it is worked out from.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BendInductance {
     /// From the trace to its plane, but at most the radius of the pad.
     pub height_m: f64,
     pub pad_radius_m: f64,
+    /// Of a round antipad: for a slot, the one that is like it.
     pub antipad_radius_m: f64,
     /// Of both sides together for a pair.
     pub henries: f64,
 }
 
 impl BendInductance {
-    /// `None` if the trace has no plane.
+    /// `None` if the trace has no plane. Takes the antipads for round.
     pub fn of(via: &ViaConfig, end: FeedEnd) -> Option<Self> {
         let height_m = via.feed(end)?.height_m().min(via.pad_radius_beside(end));
         let pad_radius_m = via.pad_radius_beside(end).max(via.barrel_radius_m());
@@ -550,11 +553,11 @@ impl BendInductance {
 pub fn build_network_model(
     via: &ViaConfig,
     geom: &SideModelGeometry,
-    entry_feed_sol: FeedSolution,
-    exit_feed_sol: FeedSolution,
+    [entry_feed_sol, exit_feed_sol]: [FeedSolution; 2],
     core_z_ohms: f64,
     core_er: f64,
     single_barrel_caps: &[LayerCapacitance],
+    bends: [Option<BendInductance>; 2],
 ) -> Result<ViaNetworkModel, String> {
     let entry_idx = via.entry_signal_idx().ok_or("no entry signal layer")?;
     let exit_idx = via.exit_signal_idx().ok_or("no exit signal layer")?;
@@ -579,12 +582,11 @@ pub fn build_network_model(
     let entry_len = (via.entry_length_m + dogbone_in * (2f64.sqrt() - 1.0)).max(0.0);
     let exit_len = (via.exit_length_m + dogbone_out * (2f64.sqrt() - 1.0)).max(0.0);
 
-    let transition_l = |end| BendInductance::of(via, end).map_or(0.0, |bend| bend.henries);
+    let [l_in, l_out] = bends.map(|bend| bend.map_or(0.0, |bend| bend.henries));
 
     // Build main path from `entry_idx` down to `exit_idx`.
     let mut main_path = Vec::new();
     main_path.push(CascadeElement::ShuntCap { layer_idx: entry_idx, capacitance_f: cap_of(entry_idx) });
-    let l_in = transition_l(FeedEnd::Entry);
     if l_in > 0.0 {
         main_path.push(CascadeElement::SeriesInd { inductance_h: l_in });
     }
@@ -653,7 +655,6 @@ pub fn build_network_model(
         }
     }
 
-    let l_out = transition_l(FeedEnd::Exit);
     if l_out > 0.0 {
         main_path.push(CascadeElement::SeriesInd { inductance_h: l_out });
     }
@@ -754,6 +755,7 @@ pub fn build_network_model(
         },
         core_z_ohms,
         core_er,
+        bends,
         main_path,
         top_stub,
         bottom_stub,

@@ -355,6 +355,18 @@ def test_via_layers_drill_and_stubs() -> None:
         stub.replace(drill=(0, 5))
 
 
+def test_a_pair_can_have_slots() -> None:
+    pair = via_3d.ViaConfig.from_preset("4_layer_through_hole_differential")
+    slotted = pair.replace(antipad_shape="slot")
+    assert (pair.antipad_shape, slotted.antipad_shape) == ("round", "slot")
+    assert "antipad_shape='slot'" in repr(slotted) and slotted != pair
+    # Without the copper between the vias they have less capacitance
+    round_ohms, slot_ohms = (via_25d.solve(via).tdr.z_ohms.min() for via in (pair, slotted))
+    assert slot_ohms > round_ohms + 0.3
+    with pytest.raises(ValueError, match="round"):
+        pair.replace(antipad_shape="oval")  # type: ignore[arg-type]
+
+
 def test_via_layers_have_antipads_and_pads_of_their_own() -> None:
     via = ViaConfig.stub_6layer()
     assert via.layers == {} and not via.has_pad(8) and via.has_pad(4)

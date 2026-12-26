@@ -4,7 +4,8 @@
 use std::time::Instant;
 
 use via_25d::{Abcd, Via25dConfig, ViaConfig, ViaPreset, ViaSearchParam, run_sync, s11_limit_ghz, slices::build_side_scene};
-use via_design::ViaLayer;
+use pcb_stackup::CopperContent;
+use via_design::{AntipadShape, ViaLayer};
 
 /// One antipad and one pad change only their own layer, and both change the via.
 #[test]
@@ -37,6 +38,30 @@ fn a_layer_can_have_its_own_antipad_and_pad() {
         let after = dip(via);
         let is_as_told = if is_higher { after > before + 0.05 } else { after < before - 0.05 };
         assert!(is_as_told, "{own:?}: {before} {after}");
+    }
+}
+
+/// A slot acts like round antipads that are a little larger, more so the further apart the circles are.
+#[test]
+fn a_slot_acts_like_larger_round_antipads() {
+    let mut pair = ViaConfig::from_preset(ViaPreset::FourLayerDifferential);
+    // Without pour, which has antipads of its own size
+    for layer in pair.pour_layer_indices() {
+        pair.stackup.set_copper_content(layer, CopperContent::SIGNAL, &mut None);
+        pair.layers.remove(&layer);
+    }
+    let solve = |antipad_diameter_m: f64, antipad_shape| {
+        let via = ViaConfig { antipad_diameter_m, antipad_shape, ..pair.clone() };
+        run_sync(&Via25dConfig::from_via(via)).unwrap()
+    };
+    // Those that match in 3D: 0.87, 0.96 and 1.05 mm
+    for (slot_mm, round_mm) in [(0.8, 0.866), (0.9, 0.957), (1.0, 1.045)] {
+        let slot = solve(1e-3 * slot_mm, AntipadShape::Slot);
+        let as_round_mm = 2e3 * slot.network.bends[0].unwrap().antipad_radius_m;
+        assert!((as_round_mm - round_mm).abs() < 0.015, "{slot_mm}: {as_round_mm}");
+        let round = solve(1e-3 * as_round_mm, AntipadShape::Round);
+        let [slot, round] = [slot, round].map(|r| r.tdr.z_min_ohms.unwrap());
+        assert!((slot - round).abs() < 0.02, "{slot_mm}: {slot} {round}");
     }
 }
 

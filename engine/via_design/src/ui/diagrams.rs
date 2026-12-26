@@ -145,6 +145,9 @@ pub(super) fn signal_via(ui: &Ui, rect: Rect, config: &ViaConfig, marked: Option
     let edge = s.half_width();
     s.fill([-edge, edge], [top, bottom], s.dielectric);
     s.fill([-edge, edge], [plane - COPPER, plane + COPPER], s.ground);
+    if config.has_slots() {
+        s.fill([-PAIR, PAIR], [plane - COPPER, plane + COPPER], s.dielectric);
+    }
     for &x in &vias {
         s.fill([x - antipad, x + antipad], [plane - COPPER, plane + COPPER], s.dielectric);
         s.fill([x - pad, x + pad], [top - 2.0 * COPPER, top], s.signal);
@@ -181,6 +184,9 @@ pub(super) fn return_vias(ui: &Ui, rect: Rect, config: &ViaConfig, marked: Optio
     let barrels = if is_pair { vec![(-apart, 1.0), (apart, -1.0)] } else { vec![(0.0, 1.0)] };
     for &(y, _) in &barrels {
         s.painter.circle_filled(s.at(0.0, middle + y), antipad, s.dielectric);
+    }
+    if config.has_slots() {
+        s.fill([-antipad, antipad], [middle - apart, middle + apart], s.dielectric);
     }
     for &(y, _) in &barrels {
         let y = middle + y;

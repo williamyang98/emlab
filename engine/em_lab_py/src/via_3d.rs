@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use ec_fdtd_3d::PulsedRun as _;
 use pyo3::{exceptions::PyTypeError, prelude::*, types::PyDict};
 use via_3d::{
-    Backdrill, BoardSide, CoplanarPour, FeedEnd, FenceMeshing, FencePitch, GroundViaSpec,
+    AntipadShape, Backdrill, BoardSide, CoplanarPour, FeedEnd, FenceMeshing, FencePitch, GroundViaSpec,
     ReturnViaRing, RingAngles, StitchingFence, TraceWidth, ViaConfig, ViaOptimiseSpec,
     ViaOptimiseStatus, ViaOptimiser, ViaPreset, ViaProbeSet, ViaResults, ViaSearchParam, ViaShape,
     ViaLayer, ViaSimulation, ViaSolver, ViaSpan, ViaTopology,
@@ -778,6 +778,13 @@ fn changed(
             "drill_diameter_m" => c.drill_diameter_m = value.extract()?,
             "pad_diameter_m" => c.pad_diameter_m = value.extract()?,
             "antipad_diameter_m" => c.antipad_diameter_m = value.extract()?,
+            "antipad_shape" => {
+                c.antipad_shape = match value.extract::<String>()?.as_str() {
+                    "round" => AntipadShape::Round,
+                    "slot" => AntipadShape::Slot,
+                    other => return Err(value_err(format!("antipad_shape is \"round\" or \"slot\", not {other:?}"))),
+                };
+            }
             "entry_layer" => c.entry_layer = value.extract()?,
             "exit_layer" => c.exit_layer = value.extract()?,
             "drill" => c.drill = span_from_py(value.extract()?),
@@ -1040,6 +1047,16 @@ impl PyViaConfig {
     #[getter]
     fn backdrill_bottom(&self) -> Option<PyBackdrill> {
         self.inner.backdrill_bottom.map(|inner| PyBackdrill { inner })
+    }
+
+    /// `"round"` for a circle round each barrel, or `"slot"` for one slot round both barrels of a pair, on all
+    /// layers. A slot is as wide as the circle would be, and a single via never has one.
+    #[getter]
+    fn antipad_shape(&self) -> &'static str {
+        match self.inner.antipad_shape {
+            AntipadShape::Round => "round",
+            AntipadShape::Slot => "slot",
+        }
     }
 
     /// Whether the barrel keeps pads on the layers that it passes without a trace, inside the antipads
@@ -1345,6 +1362,7 @@ impl PyViaConfig {
             ("drill_diameter_m", float_repr(self.inner.drill_diameter_m)),
             ("pad_diameter_m", float_repr(self.inner.pad_diameter_m)),
             ("antipad_diameter_m", float_repr(self.inner.antipad_diameter_m)),
+            ("antipad_shape", format!("'{}'", self.antipad_shape())),
             ("unused_pads", if self.inner.unused_pads { "True" } else { "False" }.to_owned()),
             ("layers", {
                 let layers: Vec<_> = self.layers().iter().map(|(i, own)| format!("{i}: {}", own.__repr__())).collect();

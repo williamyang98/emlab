@@ -4,7 +4,7 @@
 //! none, as they are far apart where 2.5D shouldn't be trusted: see `web_app/docs/validation/vias.md`.
 
 use sim_report::{InfoRow, PlotData, PlotSeries, Report};
-use via_3d::{SParamResult, TdrResult, ViaConfig, ViaSimulation};
+use via_3d::{AntipadShape, SParamResult, TdrResult, ViaConfig, ViaSimulation};
 use via_25d::{Via25dConfig, ViaPreset, s11_limit_ghz};
 
 use crate::{checks, running::Env};
@@ -173,23 +173,41 @@ fn own_layers() -> ViaConfig {
     via
 }
 
-/// How much the impedance changes with the layers says whether both solvers use them alike, even where they don't agree
-/// on the impedance itself. One that ignored them would have no change.
 pub(crate) async fn compare_layers(env: Env) -> Result<Report, String> {
     let via = own_layers();
     let alike = ViaConfig { layers: Default::default(), ..via.clone() };
-    let own = Solved::new(&env, via).await?;
-    let alike = Solved::new(&env, alike).await?;
-    let means = [own.mean_ohms(), alike.mean_ohms()];
+    compare_change(env, [via, alike], ["by the layers", "with all layers alike"], 2.0).await
+}
+
+/// A pair with one slot round both vias. The round antipads leave some copper between the vias, so the slot matters.
+pub(crate) async fn compare_slot(env: Env) -> Result<Report, String> {
+    let preset = ViaConfig::from_preset(ViaPreset::FourLayerDifferential);
+    let round = ViaConfig { resolution_m: CELL_M, antipad_diameter_m: 0.8e-3, ..preset };
+    let slotted = ViaConfig { antipad_shape: AntipadShape::Slot, ..round.clone() };
+    compare_change(env, [slotted, round], ["by the slots", "with round antipads"], 2.5).await
+}
+
+/// How much the impedance changes from one via to another says whether both solvers use what differs alike, even where
+/// they don't agree on the impedance itself. One that ignored it would have no change. `limit_ohms` is for the RMS
+/// between the two TDR curves of the first.
+async fn compare_change(
+    env: Env,
+    [via, other]: [ViaConfig; 2],
+    [by, with]: [&str; 2],
+    limit_ohms: f64,
+) -> Result<Report, String> {
+    let via = Solved::new(&env, via).await?;
+    let other = Solved::new(&env, other).await?;
+    let means = [via.mean_ohms(), other.mean_ohms()];
     let changes = [0, 1].map(|solver| means[0][solver] - means[1][solver]);
-    let mut report = own.report();
+    let mut report = via.report();
     let ohms = |values: [f64; 2]| values.map(|value| format!("{value:.2} Ω"));
-    report.summary = both_text(ohms(changes).map(|change| format!("{change} by the layers")));
+    report.summary = both_text(ohms(changes).map(|change| format!("{change} {by}")));
     report.info.push(both("Mean impedance".to_owned(), ohms(means[0])));
-    report.info.push(both("Mean impedance with all layers alike".to_owned(), ohms(means[1])));
+    report.info.push(both(format!("Mean impedance {with}"), ohms(means[1])));
     report.metrics = vec![
-        checks::below("RMS between the TDR curves", own.rms_ohms(), 2.0, "Ω", 2),
-        checks::ratio("Change by the layers, 2.5D to 3D", changes, (1.0, "Ω"), 0.5..=1.5),
+        checks::below("RMS between the TDR curves", via.rms_ohms(), limit_ohms, "Ω", 2),
+        checks::ratio(&format!("Change {by}, 2.5D to 3D"), changes, (1.0, "Ω"), 0.5..=1.5),
     ];
     Ok(report)
 }

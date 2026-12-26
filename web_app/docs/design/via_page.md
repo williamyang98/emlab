@@ -21,6 +21,8 @@ The middle column has three tables, and a panel each for the signal via, the ret
   panel. Editing a value makes it the layer's own, in full colour, and ⟲ gives it up again.
 - **Antipad and gap are the same thing.** The gap is from the copper of the via on that layer: the pad, or the barrel
   where there is no pad. Edit either.
+- **A pair can have one slot instead of two round antipads**, on all layers. The slot is as wide as the antipad of its
+  layer, and return vias keep out of it.
 - **A pad can't be left out** where a trace joins the via or the barrel ends. Its diameter can still be the layer's own.
 - **The drawing in the table and the diagrams in the panels aren't to scale.** They say what is there and what a symbol
   measures. The sizes are in the 3D preview: pointing at a field marks its size there, and editing it turns the camera

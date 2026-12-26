@@ -49,7 +49,7 @@ impl FieldView {
             Self::Core => {
                 ("Core", "Across the barrels and return vias, from above. The impedance of the barrel comes from it")
             }
-            Self::Antipad => ("Antipad", "Across the barrels in a plane, from above. The circuit doesn't use it"),
+            Self::Antipad => ("Antipad", "Across the barrels in a plane, from above. The circuit only uses it for a slot"),
             Self::Trace(FeedEnd::Entry) => ("In trace", "Across the trace from port 1"),
             Self::Trace(FeedEnd::Exit) => ("Out trace", "Across the trace to port 2"),
         }

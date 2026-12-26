@@ -3,7 +3,7 @@
 
 use pcb_stackup::{DielectricKind, StackupLayerKind};
 
-use crate::config::{FeedEnd, MIN_COPPER_CLEARANCE_M, TraceWidth, ViaConfig, ViaTopology};
+use crate::config::{FeedEnd, MIN_COPPER_CLEARANCE_M, RingAngles, TraceWidth, ViaConfig, ViaTopology};
 
 /// A size or material of a [`ViaConfig`]. The optimiser can vary all but [`Self::LayerEpsilonR`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -200,6 +200,17 @@ impl ViaConfig {
             let gap = deg.windows(2).map(|w| w[1] - w[0]).fold(wrap, f64::min);
             Some(0.5 * gap.to_radians())
         });
+        // How far a return via is from the middle of a slot, as a share of its distance to the barrel. Those with
+        // automatic places move out of its way.
+        let clear = match &self.return_vias.angles {
+            RingAngles::Auto { .. } => 1.0,
+            _ if !self.has_slots() => 1.0,
+            _ => {
+                let angles = self.return_via_angles_deg().unwrap_or_default();
+                let beside_slot = angles.into_iter().map(f64::to_radians).filter(|a| a.sin() < 0.0);
+                beside_slot.map(|a| a.cos().abs()).fold(1.0, f64::min).max(0.1)
+            }
+        };
         // The clearances below are to radii.
         let diameters = |lo: f64, hi: f64| (2.0 * lo, 2.0 * hi);
         match param {
@@ -216,7 +227,7 @@ impl ViaConfig {
             ViaSearchParam::TraceGap(_) => (0.08e-3, 1.5e-3),
             ViaSearchParam::RingDistance => {
                 let min_barrel = self.barrel_radius_m() + rr + 0.08e-3;
-                let min_antipad = self.max_antipad_radius_m() + rr + 0.05e-3;
+                let min_antipad = (self.max_antipad_radius_m() + rr + 0.05e-3) / clear;
                 let min_neigh = match half_gap {
                     Some(h) if h > 1e-6 => rr / h.sin() + 0.05e-3,
                     _ => 0.0,
@@ -245,7 +256,7 @@ impl ViaConfig {
             }
             ViaSearchParam::ReturnViaDiameter => {
                 let by_barrel = rc - self.barrel_radius_m() - 0.08e-3;
-                let by_antipad = rc - self.max_antipad_radius_m() - 0.04e-3;
+                let by_antipad = clear * rc - self.max_antipad_radius_m() - 0.04e-3;
                 let by_neigh = half_gap.map_or(0.4e-3, |h| rc * h.sin() - 0.04e-3);
                 let max_clear = by_barrel.min(by_antipad).min(by_neigh).clamp(0.08e-3, 0.5e-3);
                 diameters(0.04e-3_f64.min(max_clear * 0.5), max_clear)
@@ -259,7 +270,7 @@ impl ViaConfig {
                 });
                 let pad = opened_pour.map(|i| self.pad_radius_at(i) + MIN_COPPER_CLEARANCE_M).fold(0.0, f64::max);
                 let lo = (self.barrel_radius_m() + 0.08e-3).max(0.15e-3).max(pad);
-                let hi = (rc - rr - 0.04e-3).max(lo + 0.1e-3).min(2.5e-3);
+                let hi = (clear * rc - rr - 0.04e-3).max(lo + 0.1e-3).min(2.5e-3);
                 diameters(lo, hi.max(lo + 0.1e-3))
             }
             ViaSearchParam::TraceWidth(end) => {
@@ -320,6 +331,24 @@ mod tests {
         let exit = pair.with_size(gap(FeedEnd::Exit), 0.3e-3);
         assert_eq!(FeedEnd::ALL.map(|end| exit.trace_gap_at(end)), [pair.trace_gap_at(FeedEnd::Entry), Some(0.3e-3)]);
         assert_eq!((widths(&exit), is_auto(&exit)), (widths(&pair), [true, false]));
+    }
+
+    /// The return vias beside the slot come closer to it than to the barrels.
+    #[test]
+    fn a_slot_leaves_less_room_beside_it() {
+        let mut pair = ViaConfig::diff_coax_4layer(ViaConfig::SWEEP_M[1]);
+        pair.return_vias.angles = RingAngles::Explicit(vec![60.0, 120.0, 340.0]);
+        pair.return_vias.distance_m = 1.0e-3;
+        pair.antipad_diameter_m = 0.8e-3;
+        let slotted = ViaConfig { antipad_shape: crate::AntipadShape::Slot, ..pair.clone() };
+        for param in [ViaSearchParam::AntipadDiameter, ViaSearchParam::RingDistance] {
+            let ([lo, hi], round) = (<[f64; 2]>::from(slotted.param_bounds(param)), pair.param_bounds(param));
+            // The tight end of each
+            let (value, is_tighter) =
+                if param == ViaSearchParam::RingDistance { (lo, lo > round.0) } else { (hi, hi < round.1) };
+            assert!(is_tighter, "{param:?}: {lo} {hi} {round:?}");
+            slotted.with_size(param, value).validate().unwrap();
+        }
     }
 
     #[test]

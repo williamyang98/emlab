@@ -51,6 +51,7 @@ Each preset, with cells of 0.1 mm in 3D. The difference is the RMS between the t
 | 6-layer, stripline to stripline | 1.49 Ω | −1.28 dB | −1.37 dB |
 | 6-layer, through via with stub | 1.54 Ω | −24.45 dB | −25.08 dB |
 | 6-layer, top to bottom, each layer different (not a preset) | 1.59 Ω | −0.99 dB | −0.50 dB |
+| 4-layer, through-hole, differential, 0.8 mm slots (not a preset) | 1.80 Ω | −0.11 dB | −0.16 dB |
 | 4-layer, through-hole, differential | 1.93 Ω | −0.07 dB | −0.11 dB |
 | 4-layer, return ring without pour (6 return vias) | 2.18 Ω | −0.30 dB | −0.10 dB |
 | 2-layer, through-hole, differential | 2.21 Ω | −0.03 dB | **−3.63 dB** |
@@ -62,6 +63,18 @@ Each preset, with cells of 0.1 mm in 3D. The difference is the RMS between the t
 The bold ones are where 2.5D shouldn't be trusted. [2.5D via solver](../design/via_25d_solver#how-far-to-trust-it) says why, and which of them the app warns about.
 
 **Layers with an antipad or pad of their own** change the via alike in both solvers. The via with different layers also runs with all of them alike. The smaller antipads and the extra pads lower its mean impedance by 2.32 Ω in 2.5D and by 2.02 Ω in 3D. The test allows 2.5D to be 50 % off here, and fails if one of the two ignores the layers.
+
+**A slot round both vias of a pair** raises the impedance in both solvers. The pair with slots also runs with round antipads. On average over the via, the slots add 0.99 Ω in 2.5D and 1.35 Ω in 3D, and the same 50 % is allowed. 2.5D shows less of it the further apart the vias are:
+
+| Pitch, drill, antipad | Largest change in 2.5D | In 3D | TDR difference, round | With slots |
+| --- | ---: | ---: | ---: | ---: |
+| 0.7, 0.2, 0.6 mm | +1.0 Ω | +1.1 Ω | 2.3 Ω | 2.2 Ω |
+| 1.0, 0.3, 0.8 mm | +1.6 Ω | +2.1 Ω | 2.0 Ω | 2.2 Ω |
+| 1.0, 0.3, 1.0 mm | +0.8 Ω | +1.2 Ω | 2.3 Ω | 2.5 Ω |
+| 1.4, 0.4, 1.2 mm | +1.9 Ω | +3.7 Ω | 3.8 Ω | 4.9 Ω |
+| 1.4, 0.3, 0.9 mm | +2.3 Ω | +4.9 Ω | 2.8 Ω | 4.3 Ω |
+
+These ran once, by hand, with cells of 0.05 mm. For the pair with 1.2 mm antipads, larger round ones also do twice as much in 3D as in 2.5D, so that isn't only about slots. Check slots in 3D when the vias are more than about 1 mm apart.
 
 The limits are only a bit above these numbers. 3D is closer for the vias above, but nobody else has simulated these. So the limits show when one of the two changes, not when it gets worse. $S_{21}$ has no limit. Run them after changing either solver:
 

@@ -8,7 +8,6 @@ use pcb_stackup::LengthUnit;
 use via_design::{FeedEnd, ViaConfig};
 
 use crate::{
-    cascade::BendInductance,
     circuit::{ViaPart, ViaPartKind},
     results::{SolvedSlice2d, Via25dResults},
 };
@@ -147,11 +146,11 @@ impl Via25dResults {
             },
             ViaPartKind::Bend { .. } => {
                 let end = if part.layer == via.exit_layer { FeedEnd::Exit } else { FeedEnd::Entry };
-                let inputs = BendInductance::of(via, end).map_or_else(Vec::new, |bend| {
+                let inputs = self.network.bends[usize::from(end == FeedEnd::Exit)].map_or_else(Vec::new, |bend| {
                     vec![
                         row("Height h", unit.format(bend.height_m)),
                         row("Pad Dp", unit.format(2.0 * bend.pad_radius_m)),
-                        row("Antipad Da", unit.format(2.0 * bend.antipad_radius_m)),
+                        row(if via.has_slots() { "Slot, as a round Da" } else { "Antipad Da" }, unit.format(2.0 * bend.antipad_radius_m)),
                     ]
                 });
                 PartWorking {

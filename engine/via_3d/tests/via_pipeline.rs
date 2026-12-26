@@ -8,7 +8,7 @@ use gpu_common::{
     tests::get_test_context,
 };
 use via_3d::{
-    Backdrill, BoardSide, CoplanarPour, FeedEnd, FeedLine, GroundViaSpec, POUR_PAD_GAP_M, ReturnViaRing, RingAngles, StitchingFence, TraceWidth, FenceMeshing, FencePitch, ViaConfig, ViaKind, ViaPreset,
+    AntipadShape, Backdrill, BoardSide, CoplanarPour, FeedEnd, FeedLine, GroundViaSpec, POUR_PAD_GAP_M, ReturnViaRing, RingAngles, StitchingFence, TraceWidth, FenceMeshing, FencePitch, ViaConfig, ViaKind, ViaPreset,
     ViaOptimiseSpec, ViaOptimiseStatus, ViaShape, ViaSolver, ViaSpan, ViaTopology, optimise_via_fdtd, simulate_via,
 };
 
@@ -399,6 +399,41 @@ fn unused_pads_sit_only_on_crossed_layers() {
     let scene = cfg.build().unwrap();
     assert!(scene.find_shape("nfp_L4").is_ok() && scene.find_shape("nfp_L2").is_ok());
     assert!(scene.find_shape("nfp_L0").is_err() && scene.find_shape("nfp_L10").is_err());
+}
+
+/// A slot takes away the copper between the vias of a pair, keeps return vias out, and leaves the grid as it is.
+#[test]
+fn a_pair_can_have_slots() {
+    let mut round = ViaConfig::from_preset(ViaPreset::FourLayerDifferential);
+    round.antipad_diameter_m = 0.8e-3;
+    round.edit_layer(4, |own| own.antipad_diameter_m = Some(0.9e-3));
+    let poured = round.clone().with_poured_signal_layers();
+    for round in [&round, &poured] {
+        let slotted = ViaConfig { antipad_shape: AntipadShape::Slot, ..round.clone() };
+        let (scene, _, report) = slotted.mesh().unwrap();
+        assert_eq!(report.grid.lines, round.mesh().unwrap().2.grid.lines);
+        let (x, y) = round.via_centre();
+        for i in slotted.antipad_layers() {
+            let r = slotted.antipad_radius_at(i);
+            let label = if i == 2 || i == 4 { "antipad_ground" } else { "pour_clear" };
+            let slot = scene.bounds_of(scene.find_shape(&format!("{label}_L{i}_slot")).unwrap()).unwrap();
+            let is_near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+            assert!(is_near(slot.min.x, x - r) && is_near(slot.max.x, x + r), "L{i}: {slot:?}");
+            assert!(is_near(slot.min.y, y - 0.5e-3) && is_near(slot.max.y, y + 0.5e-3), "L{i}: {slot:?}");
+        }
+    }
+
+    // Beside the middle of the slot: clear of both circles, but not of the slot. The trace there comes after both.
+    let slotted = ViaConfig { antipad_shape: AntipadShape::Slot, ..round.clone() };
+    let (x, y) = round.via_centre();
+    let spec = round.return_vias.via;
+    let beside = (x + 0.5 * 0.9e-3 + 0.9 * spec.reach_m(), y);
+    assert!(!round.ground_via_conflict(&spec, beside).unwrap().contains("antipad"));
+    assert!(slotted.ground_via_conflict(&spec, beside).unwrap().contains("slot"));
+
+    let single = ViaConfig::from_preset(ViaPreset::FourLayer);
+    let ignored = ViaConfig { antipad_shape: AntipadShape::Slot, ..single };
+    assert!(!ignored.has_slots() && ignored.build().unwrap().find_shape("antipad_ground_L2_slot").is_err());
 }
 
 /// One antipad and one pad change only their own layer.

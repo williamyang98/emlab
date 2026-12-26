@@ -312,6 +312,7 @@ class ViaConfig:
         drill_diameter_m: float = ...,
         pad_diameter_m: float = ...,
         antipad_diameter_m: float = ...,
+        antipad_shape: Literal["round", "slot"] = ...,
         entry_layer: int = ...,
         exit_layer: int = ...,
         drill: tuple[int, int] | None = ...,
@@ -355,6 +356,8 @@ class ViaConfig:
         - `antipad_diameter_m` is the opening round each barrel in all planes and pours,
           `pad_diameter_m` the size of all pads, and `unused_pads` whether the barrel has pads on
           layers without a trace. `layers` has what single layers have of their own (see `with_layer`).
+        - `antipad_shape="slot"` makes one slot round both barrels of a pair on all layers, as wide as
+          the antipads, instead of a circle round each. A single via ignores it.
         - `pour` sets the clearance and fence of the ground copper on the layers the stackup
           pours (see `with_poured_feeds`), and `return_vias` is the ring of ground
           vias round each barrel, which has to connect at least two ground layers.
@@ -373,6 +376,7 @@ class ViaConfig:
         drill_diameter_m: float = ...,
         pad_diameter_m: float = ...,
         antipad_diameter_m: float = ...,
+        antipad_shape: Literal["round", "slot"] = ...,
         entry_layer: int = ...,
         exit_layer: int = ...,
         drill: tuple[int, int] | None = ...,
@@ -485,6 +489,10 @@ class ViaConfig:
     def backdrill_top(self) -> Backdrill | None: ...
     @property
     def backdrill_bottom(self) -> Backdrill | None: ...
+    @property
+    def antipad_shape(self) -> Literal["round", "slot"]:
+        """`"round"` for a circle round each barrel, or `"slot"` for one slot round both barrels of a pair, on all
+        layers. A slot is as wide as the circle would be, and a single via never has one."""
     @property
     def unused_pads(self) -> bool:
         """Whether the barrel keeps pads on the layers that it passes without a trace, inside the

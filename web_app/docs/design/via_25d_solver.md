@@ -168,7 +168,7 @@ The fifteen parts of this circuit come from four field solves and one formula. A
 | **Side solve**, the barrel from the side, turned around its axis | Once | Capacitance of **every** pad and plane edge, also in the stub |
 | **Bend formula** | Once for each bend | Inductance of the turn |
 
-When the drill goes through a plane, there is also a solve of its antipad from above. That one is only a picture for the app, and no part of the circuit uses it.
+When the drill goes through a plane, there is also a solve of its antipad from above. For most vias that one is only a picture for the app. The circuit uses it for [a slot](#a-slot-round-both-vias).
 
 ## 1. Arrive on the trace
 
@@ -198,7 +198,7 @@ $$
 - The quarter in the formula is an estimate. Only a part of the loop belongs to the bend, and the barrel has the rest.
 - In a pair, the inductance is twice as large and the capacitance half, because the two barrels are in series.
 
-**In the code:** `transition_l` in `build_network_model`, `cascade.rs`.
+**In the code:** `BendInductance` in `cascade.rs`.
 
 ## 3. Go down the barrel
 
@@ -257,6 +257,26 @@ The barrel goes through a hole in the plane, the antipad. The edge of the plane 
 - A smaller antipad adds capacitance, and lowers the impedance.
 
 **In the code:** `extract_layer_capacitances` in `cascade.rs`.
+
+### A slot round both vias
+
+A pair can have one slot round both vias instead of a circle round each. The side solve can't show that, because it is the same all the way round one barrel. So the slot is replaced by **round antipads that hold as much charge**:
+
+1. Solve the plane from above with the slot, and take the charge on a barrel.
+2. Do the same with circles, and change their size until the charge is the same. This takes two to four solves.
+3. Use that size for the side solve and the bends. Every layer has its own.
+
+The view from above takes the plane for endlessly thick, so its capacitance can't be used itself. But that is as wrong for the slot as for the circles, and the size where they match also fits 3D:
+
+| Slot, vias 1.0 mm apart | Same as circles of, from above | Same as circles of, in 3D |
+| --- | ---: | ---: |
+| 0.8 mm | 0.87 mm | 0.87 mm |
+| 0.9 mm | 0.96 mm | 0.96 mm |
+| 1.0 mm | 1.05 mm | 1.05 mm |
+
+The slot then does a little less than in 3D, and only half as much if the vias are 1.4 mm apart. So does a larger round antipad there. [Vias](../validation/vias) has the numbers.
+
+**In the code:** `with_round_antipads` in `slices.rs`.
 
 ### How one side solve gives every capacitance
 

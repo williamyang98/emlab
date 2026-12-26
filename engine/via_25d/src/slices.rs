@@ -9,10 +9,10 @@
 
 use electrostatic_2d::{
     Aabb2d, Axis2d, ContinuousScene2d, DiscreteScene2d, Material2d, MeshReport2d, Meshed2d,
-    Mesher2d, Shape2d,
+    Mesher2d, Shape2d, SolveJob, SolveOutput,
 };
 use pcb_stackup::{DielectricKind, StackupLayerKind};
-use via_design::{FeedEnd, ViaConfig, ViaShape, ViaTopology};
+use via_design::{AntipadShape, FeedEnd, ViaConfig, ViaShape, ViaTopology};
 
 use crate::Via25dConfig;
 
@@ -185,14 +185,10 @@ pub fn mesh_top_core(config: &Via25dConfig) -> Result<Meshed2d, String> {
     Ok((scene, discrete, report))
 }
 
-/// Builds the Cartesian `(x, y)` ground-plane antipad slice (solid ground plane with circular or
-/// figure-8 antipad cutout around each signal barrel).
-pub fn build_top_antipad_scene(
-    via: &ViaConfig,
-    er: f64,
-    outer_margin_m: f64,
-) -> Result<ContinuousScene2d, String> {
-    let ra = via.antipad_radius_beside(FeedEnd::Entry);
+/// Builds the Cartesian `(x, y)` slice of a solid ground plane with the openings of the via: a circle of radius `ra`
+/// round each barrel, which may overlap, or a slot round both that is as wide.
+pub fn build_top_antipad_scene(via: &ViaConfig, ra: f64, outer_margin_m: f64) -> Result<ContinuousScene2d, String> {
+    let er = f64::from(via.core_er());
     let rb = via.barrel_radius_m();
     let half_p = 0.5 * via.via_pitch_m().unwrap_or(0.0);
     let dom_hx = ra + outer_margin_m;
@@ -214,6 +210,10 @@ pub fn build_top_antipad_scene(
         let cut_id = scene.remove_conductor(gnd, Shape2d::circle([bx, by], ra));
         scene.label(cut_id, format!("antipad_{i}"));
     }
+    if via.has_slots() {
+        let cut_id = scene.remove_conductor(gnd, Shape2d::rect([-ra, -half_p], [ra, half_p]));
+        scene.label(cut_id, "antipad_slot");
+    }
     for (i, (&(bx, by), &net)) in barrels.iter().zip(&sig_nets).enumerate() {
         let id = scene.add_conductor(net, Shape2d::circle([bx, by], rb));
         scene.label(id, signal_net_label(via, i));
@@ -222,12 +222,15 @@ pub fn build_top_antipad_scene(
     Ok(scene)
 }
 
-/// Meshes the Cartesian top ground-plane antipad cross-section.
+/// Meshes the plane beside the entry trace from above, see [`build_top_antipad_scene`].
 pub fn mesh_top_antipad(config: &Via25dConfig) -> Result<Meshed2d, String> {
-    let ra = config.via.antipad_radius_beside(FeedEnd::Entry);
+    mesh_antipad(config, config.via.antipad_radius_beside(FeedEnd::Entry))
+}
+
+fn mesh_antipad(config: &Via25dConfig, ra: f64) -> Result<Meshed2d, String> {
     let half_p = 0.5 * config.via.via_pitch_m().unwrap_or(0.0);
     let margin = (0.6 * ra).max(0.6e-3);
-    let scene = build_top_antipad_scene(&config.via, f64::from(config.via.core_er()), margin)?;
+    let scene = build_top_antipad_scene(&config.via, ra, margin)?;
     let pad = (0.25 * (half_p + ra)).max(4.0 * config.resolution_2d_m);
     let fine_box = Aabb2d::new(
         [-(ra + pad), -(half_p + ra + pad)],
@@ -241,6 +244,72 @@ pub fn mesh_top_antipad(config: &Via25dConfig) -> Result<Meshed2d, String> {
         .refine(fine_box, config.resolution_2d_m);
     let (discrete, report) = mesher.mesh(&scene).map_err(|e| e.to_string())?;
     Ok((scene, discrete, report))
+}
+
+/// `config` with round antipads that hold as much charge as its slots, seen from above. Only for the cut along a barrel
+/// and what comes from it: that cut is the same all the way round, so it can't have a slot.
+///
+/// The view from above takes a plane for endlessly thick, so its capacitance itself isn't that of the via. But both
+/// shapes are wrong in the same way, and the sizes that match fit those that match in 3D.
+pub(crate) fn with_round_antipads(config: &Via25dConfig) -> Result<Via25dConfig, String> {
+    let mut round = config.clone();
+    round.via.antipad_shape = AntipadShape::Round;
+    if !config.via.has_slots() {
+        return Ok(round);
+    }
+    let mut known: Vec<(f64, f64)> = Vec::new();
+    for layer in config.via.antipad_layers() {
+        let slot_m = config.via.antipad_diameter_at(layer);
+        let round_m = match known.iter().find(|(slot, _)| *slot == slot_m) {
+            Some(&(_, round_m)) => round_m,
+            None => {
+                let round_m = matching_round_antipad(config, &round, slot_m)?;
+                known.push((slot_m, round_m));
+                round_m
+            }
+        };
+        round.via.edit_layer(layer, |own| own.antipad_diameter_m = Some(round_m));
+    }
+    Ok(round)
+}
+
+/// Diameter of the circles in `round` that hold as much charge as the slot of width `slot_m` in `slotted`.
+fn matching_round_antipad(slotted: &Via25dConfig, round: &Via25dConfig, slot_m: f64) -> Result<f64, String> {
+    // 1 / C is close to a line over ln(diameter), as it is for a coaxial line
+    let inverse = |config: &Via25dConfig, ln_d: f64| Ok::<_, String>(1.0 / antipad_charge(config, 0.5 * ln_d.exp())?);
+    let start = slot_m.ln();
+    let wanted = inverse(slotted, start)?;
+    let mut last = (start, inverse(round, start)?);
+    // A slot is never like circles that are smaller. Most are like some that are up to 10 % larger.
+    let mut ln_d = start + 0.05;
+    for _ in 0..3 {
+        let now = (ln_d, inverse(round, ln_d)?);
+        let slope = (now.1 - last.1) / (now.0 - last.0);
+        if !(slope.is_finite() && slope > 0.0) {
+            break;
+        }
+        let next = (now.0 + (wanted - now.1) / slope).clamp(start, start + 0.5);
+        last = now;
+        ln_d = next;
+        if (next - now.0).abs() < 1e-3 {
+            break;
+        }
+    }
+    Ok(ln_d.exp())
+}
+
+/// Charge on the `+` barrel of a pair at ±1 V, from above and per metre of a plane with openings of radius `ra`.
+fn antipad_charge(config: &Via25dConfig, ra: f64) -> Result<f64, String> {
+    let (scene, discrete, _) = mesh_antipad(config, ra)?;
+    let net = |name| scene.net_by_name(name).ok_or("the antipads of a pair have two barrels");
+    let (plus, minus) = (net("sig_p")?, net("sig_n")?);
+    let excitations = vec![vec![(plus, 1.0), (minus, -1.0)]];
+    let SolveOutput::Solutions(solutions) = (SolveJob::SolveNets { scene: discrete.clone(), excitations }).execute()?
+    else {
+        return Err("the antipads gave something other than fields".to_owned());
+    };
+    let field = solutions.first().ok_or("the antipads gave no field")?;
+    Ok(field.conductor_charge(discrete.net_nodes(plus).iter().copied()))
 }
 
 /// Geometry summary of the axisymmetric side `(r, z)` model, needed to de-embed excess
@@ -283,7 +352,7 @@ pub fn physical_barrel_z_range(
 
 /// Builds the axisymmetric cylindrical `(r, z)` cross-section of a single signal barrel through
 /// `via.stackup`, including pads, NFPs, plane antipads, coplanar ground pour rings, backdrill air
-/// cavities, and an equivalent grounded return cylinder at `return_cyl_r_m`.
+/// cavities, and an equivalent grounded return cylinder at `return_cyl_r_m`. Every antipad is round here.
 pub fn build_side_scene(
     via: &ViaConfig,
     return_cyl_r_m: f64,

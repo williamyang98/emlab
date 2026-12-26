@@ -19,7 +19,7 @@ pub mod preview3d;
 pub mod ui;
 
 pub use config::{
-    Backdrill, BoardSide, CoplanarPour, CoreVoltageLeg, Feed, FeedEnd, FeedLine, FenceLayout,
+    AntipadShape, Backdrill, BoardSide, CoplanarPour, CoreVoltageLeg, Feed, FeedEnd, FeedLine, FenceLayout,
     FenceMeshing, FencePitch, GroundViaObstacles, GroundViaSpec, LINE_CELLS_PER_WAVELENGTH,
     MIN_COPPER_CLEARANCE_M, POUR_PAD_GAP_M, ReturnViaRing, RingAngles, SQUARE_VIA_EQUIVALENT_RADIUS,
     StitchingFence, TraceWidth, TransitionMarker, VOLTAGE_PATHS, ViaConfig, ViaKind, ViaLayer, ViaShape,

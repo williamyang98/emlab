@@ -7,8 +7,8 @@ use super::diagrams;
 use super::form::{self, Cells};
 use super::panels::Fields;
 use crate::{
-    Backdrill, BoardSide, FenceMeshing, FencePitch, RingAngles, StitchingFence, ViaConfig, ViaSearchParam, ViaShape,
-    ViaSpan, preview3d::Editing,
+    AntipadShape, Backdrill, BoardSide, FenceMeshing, FencePitch, RingAngles, StitchingFence, ViaConfig,
+    ViaSearchParam, ViaShape, ViaSpan, preview3d::Editing,
 };
 
 /// `L4 · Inner Signal` for `layer` of the stackup.
@@ -75,6 +75,10 @@ pub(super) fn signal_via_ui(ui: &mut Ui, config: &mut ViaConfig, fields: &mut Fi
             &mut c.antipad_diameter_m
         });
         if config.is_differential() {
+            let options = [(AntipadShape::Round, "round".to_owned()), (AntipadShape::Slot, "slot".to_owned())];
+            let help = "A circle round each via of the pair, or one slot round both that is as wide. A slot takes away \
+                        the copper between the vias, which raises their impedance a little.";
+            changed |= cells.choice(ui, "Antipads", help, &mut config.antipad_shape, &options);
             let help = "Between the centres of the + and − vias";
             let range = 0.4e-3..=3.5e-3;
             cells.param(ui, config, ViaSearchParam::ViaPitch, "Pitch", help, range, fields, |c| {

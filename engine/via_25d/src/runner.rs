@@ -13,9 +13,9 @@ use via_design::{FeedEnd, FeedSizing, FeedSolution, KnownFeeds, TraceWidth, ViaC
 
 use crate::{
     Via25dConfig,
-    cascade::{LayerCapacitance, build_network_model, extract_layer_capacitances},
+    cascade::{BendInductance, LayerCapacitance, build_network_model, extract_layer_capacitances},
     results::{SolvedSlice2d, SolvedVia25d, Via25dResults},
-    slices::{SideModelGeometry, mesh_side, mesh_top_antipad, mesh_top_core},
+    slices::{SideModelGeometry, mesh_side, mesh_top_antipad, mesh_top_core, with_round_antipads},
 };
 
 /// Estimates the equivalent coaxial return radius `r_cyl` for the axisymmetric side solve from
@@ -96,6 +96,8 @@ pub(crate) struct SolvedSide {
     geometry: SideModelGeometry,
     /// Of one barrel to everything else (farads).
     capacitance_f: f64,
+    /// At the entry and the exit.
+    bends: [Option<BendInductance>; 2],
     /// Of one barrel, for each copper row.
     layer_caps: Vec<LayerCapacitance>,
 }
@@ -140,7 +142,8 @@ impl Via25dConfig {
     }
 
     fn solve_side(&self) -> Result<SolvedSide, String> {
-        let (scene, discrete, mesh, geometry) = mesh_side(self, initial_return_cyl_r(&self.via))?;
+        let round = with_round_antipads(self)?;
+        let (scene, discrete, mesh, geometry) = mesh_side(&round, initial_return_cyl_r(&self.via))?;
         let barrel = scene.net_by_name("via").ok_or("the side cut has no net 'via'")?;
         let job = SolveJob::SolveNets { scene: discrete.clone(), excitations: vec![vec![(barrel, 1.0)]] };
         let SolveOutput::Solutions(mut solutions) = job.execute()? else {
@@ -149,6 +152,7 @@ impl Via25dConfig {
         let field = solutions.pop().ok_or("the side cut gave no field")?;
         Ok(SolvedSide {
             capacitance_f: field.conductor_charge(discrete.net_nodes(barrel).iter().copied()),
+            bends: FeedEnd::ALL.map(|end| BendInductance::of(&round.via, end)),
             layer_caps: extract_layer_capacitances(&self.via, &geometry, &discrete, &field, barrel),
             slice: SolvedSlice2d {
                 name: "Via Side (R–Z)".to_owned(),
@@ -180,11 +184,11 @@ impl Via25dConfig {
         let network = build_network_model(
             via,
             &side.geometry,
-            entry_feed,
-            exit_feed,
+            [entry_feed, exit_feed],
             core_z_ohms,
             f64::from(via.core_er()),
             &side.layer_caps,
+            side.bends,
         )?;
 
         let from_above = |name: &str, tem: &TemResults2d| SolvedSlice2d {

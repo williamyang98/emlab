@@ -12,7 +12,7 @@ pub mod results;
 pub mod runner;
 
 pub use via_design::{
-    Annotation, Axis, Backdrill, BoardSide, CoplanarPour, CoreVoltageLeg, Dimension,
+    Annotation, AntipadShape, Axis, Backdrill, BoardSide, CoplanarPour, CoreVoltageLeg, Dimension,
     FEED_WIDTH_TOLERANCE_OHMS, Features, Feed, FeedEnd, FeedLine, FeedSizing, FeedSolution,
     FenceLayout, FenceMeshing, FencePitch, GroundViaObstacles, GroundViaSpec,
     LINE_CELLS_PER_WAVELENGTH, MIN_COPPER_CLEARANCE_M, Measure, POUR_PAD_GAP_M, Part, PortVoltages,

@@ -381,6 +381,8 @@ pub struct GroundViaObstacles {
     barrels: Vec<(f64, f64)>,
     /// Antipad or backdrill radius, whichever is larger.
     antipad_r: f64,
+    /// Half the width of the slot between the barrels of a pair.
+    slot_r: Option<f64>,
     /// Keep-out radius round each barrel, per drilled signal layer, with its message.
     pads: Vec<(f64, String)>,
     traces: Vec<TraceKeepOut>,
@@ -406,6 +408,11 @@ impl GroundViaObstacles {
             if let Some((_, why)) = self.pads.iter().find(|(keep, _)| d <= *keep) {
                 return Some(why.clone());
             }
+        }
+        if let (Some(slot_r), &[a, b]) = (self.slot_r, self.barrels.as_slice())
+            && distance_to_segment((x, y), a, b) - r <= slot_r
+        {
+            return Some("reaches into the slot between the signal vias".to_owned());
         }
         for t in &self.traces {
             if distance_to_box((x, y), t.lo, t.hi) <= r + t.gap
@@ -513,6 +520,16 @@ pub enum ViaShape {
     Round,
     /// A square of the same equivalent radius, which ends on grid lines and so cuts no cells.
     Square,
+}
+
+/// The openings of a pair in the planes and the pour.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AntipadShape {
+    /// A circle round each barrel. They overlap if they are wider than the pitch.
+    #[default]
+    Round,
+    /// One slot round both barrels, as wide as the circles would be.
+    Slot,
 }
 
 /// Size, shape and drill span of a ground via.
@@ -695,6 +712,9 @@ pub struct ViaConfig {
     /// Diameter of the antipads, the openings round each barrel in the planes and the pour that it
     /// passes (metres). A layer can have one of its own in `layers`.
     pub antipad_diameter_m: f64,
+    /// Shape of the antipads of a pair, on all layers. Has no effect on a single via, see [`Self::has_slots`].
+    #[serde(default)]
+    pub antipad_shape: AntipadShape,
     /// Ground vias on a ring round each signal barrel, returning its current between the planes.
     /// Every via has them: without, the current spreads between the planes and is lost there.
     pub return_vias: ReturnViaRing,
@@ -753,6 +773,7 @@ impl ViaConfig {
             backdrill_top: None,
             backdrill_bottom: None,
             unused_pads: false,
+            antipad_shape: AntipadShape::Round,
             layers: BTreeMap::new(),
             pour: CoplanarPour::default(),
             drill_diameter_m: 0.4e-3,
@@ -883,6 +904,7 @@ impl ViaConfig {
             backdrill_top: None,
             backdrill_bottom: None,
             unused_pads: false,
+            antipad_shape: AntipadShape::Round,
             layers: BTreeMap::new(),
             pour: CoplanarPour {
                 fence: Some(StitchingFence::default()),
@@ -999,6 +1021,7 @@ impl ViaConfig {
             backdrill_top: None,
             backdrill_bottom: None,
             unused_pads: false,
+            antipad_shape: AntipadShape::Round,
             layers: BTreeMap::new(),
             pour: CoplanarPour::default(),
             drill_diameter_m: 0.4e-3,
@@ -1070,6 +1093,7 @@ impl ViaConfig {
             backdrill_top: None,
             backdrill_bottom: None,
             unused_pads: false,
+            antipad_shape: AntipadShape::Round,
             layers: BTreeMap::new(),
             pour: CoplanarPour::default(),
             return_vias: ReturnViaRing::default(),
@@ -1126,6 +1150,7 @@ impl ViaConfig {
             backdrill_top: self.backdrill_top,
             backdrill_bottom: self.backdrill_bottom,
             unused_pads: self.unused_pads,
+            antipad_shape: self.antipad_shape,
             layers,
             pour: self.pour,
             drill_diameter_m: self.drill_diameter_m,
@@ -1230,6 +1255,7 @@ impl ViaConfig {
             y_range: (reach, self.board_width_m - reach),
             barrels: self.barrel_centres(),
             antipad_r: self.max_antipad_radius_m(),
+            slot_r: None,
             pads: Vec::new(),
             traces: Vec::new(),
             error: None,
@@ -1248,6 +1274,10 @@ impl ViaConfig {
             .flatten()
             .map(Backdrill::radius_m)
             .fold(self.max_antipad_radius_m(), f64::max);
+        out.slot_r = self.has_slots().then(|| {
+            let poured = self.drilled_pour().filter(|&i| pierced(i)).map(|i| self.antipad_radius_at(i));
+            poured.fold(self.max_antipad_radius_m(), f64::max)
+        });
         let drilled = self.drill_indices();
         out.pads = (top..=bottom)
             .filter(|&i| {
@@ -2095,6 +2125,11 @@ impl ViaConfig {
     /// Radius of the signal via's barrel.
     pub fn barrel_radius_m(&self) -> f64 {
         0.5 * self.drill_diameter_m
+    }
+
+    /// Whether one slot goes round both barrels, instead of a circle round each.
+    pub fn has_slots(&self) -> bool {
+        self.is_differential() && self.antipad_shape == AntipadShape::Slot
     }
 
     /// Radius of the antipads without a diameter of their own.
@@ -3413,6 +3448,14 @@ impl ViaConfig {
             }
         }
 
+        // What joins the round openings of a pair to a slot
+        let slot_between = |r: f64, (z0, z1): (f64, f64)| match barrels.as_slice() {
+            &[(ax, ay), (_, by)] if self.has_slots() => {
+                Some(Shape::cuboid([ax - r, ay.min(by), z0], [ax + r, ay.max(by), z1]))
+            }
+            _ => None,
+        };
+
         // 2. Every ground plane, with antipads where the drill passes through it.
         let cu_ord = |stackup_idx: usize| -> Option<u16> {
             copper.iter().position(|&c| c == stackup_idx).map(|i| i as u16)
@@ -3443,6 +3486,10 @@ impl ViaConfig {
                 let hole = Shape::cylinder(Axis3D::Z, centre, r_ap, z1 - z0);
                 let id = cut_copper(&mut scene, plane_idx, hole);
                 scene.label(id, format!("antipad_{name}{}", suffix(idx)));
+            }
+            if let Some(slot) = slot_between(r_ap, (z0, z1)) {
+                let id = cut_copper(&mut scene, plane_idx, slot);
+                scene.label(id, format!("antipad_{name}_slot"));
             }
         }
 
@@ -3528,6 +3575,10 @@ impl ViaConfig {
                             ),
                         );
                         scene.label(id, format!("pour_clear_L{layer_idx}_pad{}", suffix(idx)));
+                    }
+                    if let Some(slot) = slot_between(self.antipad_radius_at(layer_idx), (z0, z1)) {
+                        let id = cut_copper(&mut scene, layer_idx, slot);
+                        scene.label(id, format!("pour_clear_L{layer_idx}_slot"));
                     }
                 }
             }
@@ -3871,6 +3922,14 @@ impl ViaConfig {
         for barrel in ["barrel", "barrel_p", "barrel_n"] {
             if let Ok(id) = scene.find_shape(barrel) {
                 mesher = mesher.unanchored(id);
+            }
+        }
+        // Its sides touch the round openings, which have grid lines there
+        for layer in self.antipad_layers() {
+            for slot in [format!("antipad_ground_L{layer}_slot"), format!("pour_clear_L{layer}_slot")] {
+                if let Ok(id) = scene.find_shape(&slot) {
+                    mesher = mesher.unanchored(id);
+                }
             }
         }
         let snapped = self.fence().is_some_and(|f| f.meshing == FenceMeshing::Snapped);
