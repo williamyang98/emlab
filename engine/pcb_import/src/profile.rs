@@ -37,6 +37,7 @@ pub struct ViaJumpResult {
     pub exit_layer: usize,
     pub drill_diameter_m: f64,
     pub pad_diameter_m: f64,
+    /// That of the first plane that it goes through, or of the pour without one (metres).
     pub antipad_diameter_m: f64,
     pub return_via_count: usize,
     /// Centre of the via, or of the two of a pair, in board coordinates (metres).

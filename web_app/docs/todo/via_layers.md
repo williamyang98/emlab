@@ -1,6 +1,6 @@
 # Vias, Layer by Layer
 
-A plan, of which steps 1 to 3 are built. The [Via page](../design/via_page) gets one table for the copper layers and
+A plan, of which steps 1 to 4 are built. The [Via page](../design/via_page) gets one table for the copper layers and
 one for the dielectrics. Antipads and pads are set for each layer, and all round sizes are diameters, as on a drill
 list.
 
@@ -228,9 +228,8 @@ The app works after each step, and each is a commit.
 3. **Antipads and pads per layer.** Done: `layers` works in the model, both solvers, the 3D preview and Python. The
    presets keep their openings, which are 1.10 mm in most poured layers and 1.00 mm in planes. The panels of today set
    them for all layers until step 6.
-4. **Imported boards** use the antipad and pads of each layer. Today the importer takes the first and the last
-   antipad, and one unused pad turns on those of all layers of that kind. Results of boards may change here: the
-   commit lists by how much, against the measurements that we have.
+4. **Imported boards.** Done: each layer gets the antipad and the pad that it has on the board, and a pair the mean of
+   its two vias. The USB pair of the real board is closer to 3D than before.
 5. **Optimiser and Parameter Search.** They get the antipad of one layer beside that of all layers and that of the
    exit side. Only what is ticked today is ticked at first, as each parameter costs a run. Done when the default runs
    are unchanged, and a test tunes one layer alone.

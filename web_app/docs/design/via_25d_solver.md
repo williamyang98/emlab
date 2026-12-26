@@ -291,7 +291,7 @@ $$
 
 - $Z$ is the impedance of one barrel among its return vias, half of the differential impedance for a pair. The core solve finds the same thing, but the radius is needed before it has run, so it comes from a quicker calculation of its own (`coax_z0_2d`).
 - That calculation needs a signal that goes through at least two planes. Here it goes through one, so $r_{\text{cyl}}$ is simply the radius of the ring of return vias, 1 mm.
-- The cylinder always stays outside the pads and antipads.
+- The cylinder always stays outside the pads, and outside the antipads of the planes. A pour that starts further out than the cylinder is hidden behind it.
 
 ## 5. Leave, past the stub
 

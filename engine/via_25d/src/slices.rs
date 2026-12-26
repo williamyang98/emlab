@@ -307,8 +307,8 @@ pub fn build_side_scene(
         .map(|bd| bd.radius_m())
         .fold(0.0_f64, f64::max);
 
+    // A pour that starts further out is behind the cylinder, and doesn't move it
     let min_cyl_r = r_antipad
-        .max(via.pour_pad_reach_m())
         .max(r_backdrill_max)
         .max(r_pad)
         + 0.15e-3;
