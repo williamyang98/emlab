@@ -1097,6 +1097,26 @@ fn solid_pec_packs_into_per_shape_boxes_that_short_every_metal_cell_edge() {
     );
 }
 
+/// The outline of a round post merges with the edges of a strip, which keeps its width.
+#[test]
+fn flat_faces_keep_their_place_beside_round_shapes() {
+    let half_m = 0.16e-3;
+    for radius_m in [0.15e-3, 0.17e-3] {
+        let mut scene = ContinuousScene::new();
+        scene.add(Material::fr4(), Shape::cuboid([-2e-3, -2e-3, 0.0], [2e-3, 2e-3, 0.4e-3]));
+        scene.add(Material::pec(), Shape::cuboid([-1e-3, -half_m, 0.4e-3], [1e-3, half_m, 0.43e-3]));
+        let centre = [0.0, 0.0, 0.2e-3];
+        scene.add(Material::pec(), Shape::cylinder(Axis3D::Z, centre, radius_m, 0.4e-3));
+        let mut mesher = Mesher::new(10e9).resolution(0.05e-3).thirds_rule(true);
+        mesher.snap_tolerance = 0.02e-3;
+        let lines = mesher.grid(&scene).unwrap().lines.y;
+        for edge in [-half_m, half_m] {
+            let error = lines.iter().map(|y| (y - edge).abs()).fold(f64::MAX, f64::min);
+            assert!(error < 1e-9, "{radius_m}: the edge at {edge} moved by {error}");
+        }
+    }
+}
+
 #[test]
 fn unanchored_shape_adds_no_grid_lines_and_fills_its_cells() {
     let mut scene = ContinuousScene::new();

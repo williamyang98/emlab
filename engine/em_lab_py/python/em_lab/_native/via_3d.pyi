@@ -593,7 +593,7 @@ class ViaConfig:
         pair). The traces run along x, and the bottom trace is at `z = 0`. Solves the feed widths
         for `trace_z0_ohms` first."""
     def mesher(self) -> Mesher:
-        """The mesher that `mesh` and `simulate` use."""
+        """The mesher that `mesh` and `simulate` use, for the shapes of `build()`."""
     def mesh(self) -> tuple[ContinuousScene, DiscreteScene, MeshReport]: ...
     def __eq__(self, other: object, /) -> bool: ...
 

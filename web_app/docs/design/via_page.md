@@ -4,7 +4,7 @@ How `engine/page_via` shows one via with the results of two solvers: [2.5D](./vi
 second, and 3D FDTD, which takes many seconds. Each had a page of its own before, with its own copy of the design, so
 comparing them meant copying the design over.
 
-A comparison is needed. For the first via that the page shows, the worst $S_{11}$ is −8.5 dB in 2.5D and −17.1 dB in 3D.
+A comparison is needed. For the first via that the page shows, the worst $S_{11}$ is −8.5 dB in 2.5D and −15.2 dB in 3D.
 
 ## How the design is edited
 

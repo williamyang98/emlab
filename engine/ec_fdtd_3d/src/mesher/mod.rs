@@ -68,6 +68,17 @@ impl From<ShapeId> for Region {
     }
 }
 
+/// How firmly an anchor keeps its place when it merges with others. A later one wins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Hold {
+    /// The outline of a round shape, a feature or a refinement.
+    Soft,
+    /// A flat face.
+    Hard,
+    /// The domain's ends and the faces of straddling cells.
+    Pinned,
+}
+
 /// A local cell-size limit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Limit {
@@ -110,7 +121,8 @@ pub struct Mesher {
     pub max_cell: Option<f64>,
     /// Lower bound on cell width (metres), protecting the CFL timestep.
     pub min_cell: f64,
-    /// Anchors closer than this (metres) merge into one grid line.
+    /// Anchors closer than this (metres) merge into one grid line. With the thirds rule, a flat face keeps its place
+    /// when the outline of a round shape, a feature or a refinement merges with it.
     pub snap_tolerance: f64,
     /// Replaces `snap_tolerance` across z, for copper thinner than the detail that can merge in
     /// the plane of the board.
@@ -675,46 +687,45 @@ impl Mesher {
                 Some((l[0] - d - tol, l[1] + d + tol))
             })
             .collect();
-        // `true` marks a straddling cell's face: merging never moves it.
-        let mut raw: Vec<(f64, AnchorSource, bool)> =
-            hard.iter().map(|&(x, s)| (x, s, false)).collect();
+        let mut raw: Vec<(f64, AnchorSource, Hold)> = hard.iter().map(|&(x, s)| (x, s, Hold::Hard)).collect();
         raw.extend(
             soft.iter()
                 .filter(|(x, _)| !straddles.iter().any(|&(a, b)| *x >= a && *x <= b))
-                .map(|&(x, s)| (x, s, false)),
+                .map(|&(x, s)| (x, s, Hold::Soft)),
         );
         for edge in edges {
-            let pinned = edge.delta.is_some();
+            let hold = if edge.delta.is_some() { Hold::Pinned } else { Hold::Hard };
             for x in edge.lines() {
-                raw.extend(edge.sources.iter().map(|&s| (x, s, pinned)));
+                raw.extend(edge.sources.iter().map(|&s| (x, s, hold)));
             }
         }
 
         // Keep finite anchors inside the domain, sorted by coordinate (stable), and merge those
         // within `tol`, keeping the exact domain ends. A merged anchor keeps every source, and
-        // takes the coordinate of a straddling cell's face among them; two such faces never merge.
+        // takes the coordinate of the one that holds its place best, or the first of several such.
+        // Two faces of straddling cells never merge.
         raw.retain(|&(x, _, _)| x.is_finite() && x >= lo - tol && x <= hi + tol);
         raw.sort_by(|a, b| a.0.total_cmp(&b.0));
         let exact = tol.min(EXACT_TOL);
-        let mut merged: Vec<(f64, Vec<AnchorSource>, bool)> = vec![(lo, Vec::new(), true)];
+        let mut merged: Vec<(f64, Vec<AnchorSource>, Hold)> = vec![(lo, Vec::new(), Hold::Pinned)];
         let mut hi_sources = Vec::new();
-        for (x, src, pinned) in raw {
+        for (x, src, hold) in raw {
+            let pinned = hold == Hold::Pinned;
             let last = merged.last_mut().expect("starts with lo");
             if x <= lo + tol && !pinned {
                 merged[0].1.push(src);
             } else if x >= hi - tol && !pinned {
                 hi_sources.push(src);
-            } else if x - last.0 > tol || (pinned && last.2 && x - last.0 > exact) {
-                merged.push((x, vec![src], pinned));
+            } else if x - last.0 > tol || (pinned && last.2 == Hold::Pinned && x - last.0 > exact) {
+                merged.push((x, vec![src], hold));
             } else {
-                if pinned && !last.2 {
-                    last.0 = x;
-                    last.2 = true;
+                if hold > last.2 {
+                    (last.0, last.2) = (x, hold);
                 }
                 last.1.push(src);
             }
         }
-        merged.push((hi, hi_sources, true));
+        merged.push((hi, hi_sources, Hold::Pinned));
         merged
             .into_iter()
             .map(|(x, mut s, _)| {

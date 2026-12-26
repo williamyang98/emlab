@@ -15,10 +15,10 @@ L and C are the inductance and capacitance of the via, and Z is $\sqrt{L/C}$, it
 | `ms1a_ms1a`, small holes | +21 % | +24 % | −1 % | 0.20 | +5 % | +7 % | −1 % | 0.02 |
 | `ms2a_ms2a`, small holes | +20 % | +26 % | −2 % | 0.09 | +4 % | +7 % | −1 % | 0.02 |
 | `ms1_bl1`, blind | +29 % | +30 % | 0 % | 0.08 | +8 % | +11 % | −1 % | 0.02 |
-| `ms2_bl2`, blind | +40 % | +39 % | 0 % | 0.08 | −1 % | +15 % | −7 % | 0.03 |
-| `ms2_bl5`, blind | +40 % | +35 % | +2 % | 0.08 | +2 % | +13 % | −5 % | 0.02 |
-| `ms1_th1`, stub of 0.8 mm | +29 % | +23 % | +2 % | 0.04 | +8 % | +8 % | 0 % | 0.02 |
-| `ms2_th2`, stub of 1.3 mm | +38 % | +20 % | +7 % | 0.09 | −1 % | +7 % | −4 % | 0.02 |
+| `ms2_bl2`, blind | +40 % | +39 % | 0 % | 0.08 | −3 % | +15 % | −8 % | 0.02 |
+| `ms2_bl5`, blind | +40 % | +35 % | +2 % | 0.08 | 0 % | +13 % | −6 % | 0.02 |
+| `ms1_th1`, stub of 0.8 mm | +29 % | +23 % | +2 % | 0.04 | +8 % | +8 % | 0 % | 0.01 |
+| `ms2_th2`, stub of 1.3 mm | +38 % | +20 % | +7 % | 0.09 | −3 % | +7 % | −5 % | 0.02 |
 | `md1_md1`, pair | +17 % | +28 % | −5 % | 0.09 | +7 % | +8 % | 0 % | 0.02 |
 | `ms1b_ms1b`, wide holes | +10 % | +50 % | −14 % | 0.22 | +4 % | +11 % | −3 % | 0.03 |
 | `ms2b_ms2b`, wide holes | −2 % | +63 % | −22 % | 0.07 | +3 % | +10 % | −3 % | 0.02 |
@@ -27,7 +27,7 @@ L and C are the inductance and capacitance of the via, and Z is $\sqrt{L/C}$, it
 
 With **wide holes in the planes** (the two last rows), the impedance is 14 and 22 % too low. Probably that is because the trace crosses the hole before it is over copper, which the model doesn't know.
 
-**3D is much closer.** The size of $S_{11}$ and $S_{21}$ is within 0.03 for every via, and the impedance within 7 %. So 3D is what to go by where the two disagree, as in the next table. L and C are both still too high for most vias, so the delay is a few percent too long. With its phase, $S$ is up to 0.17 off.
+**3D is much closer.** The size of $S_{11}$ and $S_{21}$ is within 0.03 for every via, and the impedance within 8 %. So 3D is what to go by where the two disagree, as in the next table. L and C are both still too high for most vias, so the delay is a few percent too long. With its phase, $S$ is up to 0.17 off.
 
 | Cells | C of `ms1_ms1` | C of `ms1a_ms1a` | C of `ms2_ms2` | Z of the three |
 | --- | ---: | ---: | ---: | ---: |
@@ -47,21 +47,21 @@ Each preset, with cells of 0.1 mm in 3D. The difference is the RMS between the t
 
 | Preset | TDR difference | $S_{21}$ in 2.5D | $S_{21}$ in 3D |
 | --- | ---: | ---: | ---: |
-| 6-layer, backdrilled | 1.20 Ω | −0.48 dB | −0.17 dB |
-| 6-layer, through via with stub | 1.37 Ω | −24.45 dB | −32.60 dB |
-| 6-layer, top to bottom, each layer different (not a preset) | 1.52 Ω | −0.99 dB | −0.71 dB |
-| 4-layer, through-hole, differential | 1.87 Ω | −0.07 dB | −0.13 dB |
-| 6-layer, stripline to stripline | 1.94 Ω | −1.28 dB | −1.39 dB |
-| 4-layer, return ring without pour (6 return vias) | 2.07 Ω | −0.30 dB | −0.14 dB |
-| 2-layer, through-hole, differential | 2.20 Ω | −0.03 dB | **−3.85 dB** |
-| 4-layer, through-hole (2 return vias and a fence) | 2.48 Ω | **−1.87 dB** | −0.20 dB |
-| 4-layer, top to inner, differential | 2.79 Ω | −0.18 dB | −0.19 dB |
-| 4-layer, top to inner (2 return vias and a fence) | 2.79 Ω | **−1.91 dB** | −0.13 dB |
-| 2-layer, through-hole (no planes) | **7.55 Ω** | −4.61 dB | −7.03 dB |
+| 6-layer, backdrilled | 1.21 Ω | −0.48 dB | −0.17 dB |
+| 6-layer, stripline to stripline | 1.49 Ω | −1.28 dB | −1.37 dB |
+| 6-layer, through via with stub | 1.54 Ω | −24.45 dB | −25.08 dB |
+| 6-layer, top to bottom, each layer different (not a preset) | 1.59 Ω | −0.99 dB | −0.50 dB |
+| 4-layer, through-hole, differential | 1.93 Ω | −0.07 dB | −0.11 dB |
+| 4-layer, return ring without pour (6 return vias) | 2.18 Ω | −0.30 dB | −0.10 dB |
+| 2-layer, through-hole, differential | 2.21 Ω | −0.03 dB | **−3.63 dB** |
+| 4-layer, through-hole (2 return vias and a fence) | 2.64 Ω | **−1.87 dB** | −0.24 dB |
+| 4-layer, top to inner (2 return vias and a fence) | 2.77 Ω | **−1.91 dB** | −0.15 dB |
+| 4-layer, top to inner, differential | 2.88 Ω | −0.18 dB | −0.18 dB |
+| 2-layer, through-hole (no planes) | **7.53 Ω** | −4.61 dB | −6.89 dB |
 
 The bold ones are where 2.5D shouldn't be trusted. [2.5D via solver](../design/via_25d_solver#how-far-to-trust-it) says why, and which of them the app warns about.
 
-**Layers with an antipad or pad of their own** change the via alike in both solvers. The via with different layers also runs with all of them alike. The smaller antipads and the extra pads lower its mean impedance by 2.32 Ω in 2.5D and by 1.87 Ω in 3D. The test allows 2.5D to be 50 % off here, and fails if one of the two ignores the layers.
+**Layers with an antipad or pad of their own** change the via alike in both solvers. The via with different layers also runs with all of them alike. The smaller antipads and the extra pads lower its mean impedance by 2.32 Ω in 2.5D and by 2.02 Ω in 3D. The test allows 2.5D to be 50 % off here, and fails if one of the two ignores the layers.
 
 The limits are only a bit above these numbers. 3D is closer for the vias above, but nobody else has simulated these. So the limits show when one of the two changes, not when it gets worse. $S_{21}$ has no limit. Run them after changing either solver:
 
@@ -75,10 +75,10 @@ A via with 8 return vias around it, between two planes. 2D gives 48.67 Ω.
 
 | Cells in 3D | Impedance | Difference | Limit |
 | --- | ---: | ---: | ---: |
-| 0.2 mm | 49.24 Ω | +1.2 % | 4 % |
-| 0.1 mm | 49.23 Ω | +1.2 % | 4 % |
-| 0.05 mm | 49.01 Ω | +0.7 % | 2 % |
-| 0.025 mm | 48.90 Ω | +0.5 % | 1.5 % |
+| 0.2 mm | 49.39 Ω | +1.5 % | 4 % |
+| 0.1 mm | 49.26 Ω | +1.2 % | 4 % |
+| 0.05 mm | 48.98 Ω | +0.6 % | 2 % |
+| 0.025 mm | 48.92 Ω | +0.5 % | 1.5 % |
 
 It gets closer with finer cells. A slow test extends this to cells of no size, and allows 1 % there.
 

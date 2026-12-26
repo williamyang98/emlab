@@ -1314,10 +1314,11 @@ impl PyViaConfig {
             .map_err(value_err)
     }
 
-    /// The mesher that `mesh` and `simulate` use.
+    /// The mesher that `mesh` and `simulate` use, for the shapes of `build()`.
     fn mesher(&self) -> PyResult<PyMesher> {
-        Python::attach(|py| self.sized(py).cloned())?
-            .mesher()
+        let config = Python::attach(|py| self.sized(py).cloned())?;
+        (config.build())
+            .and_then(|scene| config.mesher_for(&scene))
             .map(|inner| PyMesher { inner })
             .map_err(value_err)
     }

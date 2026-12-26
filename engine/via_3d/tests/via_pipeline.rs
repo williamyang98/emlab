@@ -468,6 +468,28 @@ fn unused_pads_sit_inside_the_antipads() {
     assert!(!cfg.has_pad(planes[0]));
 }
 
+/// The grid is the same for each drill, so the drill can't seem to change the impedance of the traces.
+#[test]
+fn the_drill_does_not_move_the_grid() {
+    let presets = [ViaPreset::FourLayer, ViaPreset::FourLayerToInnerDifferential, ViaPreset::SixLayerBackdrilled];
+    for (preset, cells_mm) in presets.into_iter().flat_map(|p| [(p, 0.05), (p, 0.2)]) {
+        let mut cfg = ViaConfig { resolution_m: cells_mm * 1e-3, ..ViaConfig::from_preset(preset) };
+        let mut grid_with = |drill_mm: f64| {
+            cfg.drill_diameter_m = drill_mm * 1e-3;
+            cfg.mesh().unwrap().2.grid
+        };
+        let grid = grid_with(0.3);
+        for drill_mm in [0.2, 0.33, 0.36] {
+            assert_eq!(grid_with(drill_mm).lines, grid.lines, "{preset:?}, cells {cells_mm}, drill {drill_mm}");
+        }
+        let yc = 0.5 * cfg.board_width_m;
+        let edge = yc + 0.5 * cfg.trace_width_at(FeedEnd::Entry).unwrap();
+        if !cfg.is_differential() {
+            assert!(grid.lines.y.iter().any(|y| (y - edge).abs() < 1e-9), "{preset:?}, cells {cells_mm}");
+        }
+    }
+}
+
 fn clean_mesh_warnings(report: &MeshReport) -> Vec<&String> {
     report
         .warnings

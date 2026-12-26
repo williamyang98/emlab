@@ -2837,23 +2837,23 @@ impl ViaConfig {
         }
     }
 
-    /// Half-side of the square current loop around each signal barrel inside the core.
+    /// Half-side of the square current loop around each signal barrel inside the core. It only depends on the drill if
+    /// that is wide, as its sides are grid lines.
     fn current_loop_half_side_m(&self) -> Option<f64> {
         let inner = self.barrel_radius_m();
-        match self.topology {
+        let outer = match self.topology {
             ViaTopology::SingleEnded => {
                 // The loop must pass inside every return via, round or square.
-                let outer = self.return_vias.inner_radius_m() / 2f64.sqrt();
-                (outer > inner).then_some(0.5 * (inner + outer))
+                self.return_vias.inner_radius_m() / 2f64.sqrt()
             }
             ViaTopology::Differential { via_pitch_m, .. } => {
                 // Keep each loop strictly on its own side of y = yc so it encloses only one barrel.
                 let midplane_cap = 0.5 * via_pitch_m - 0.5 * self.resolution_m;
                 let cage_cap = self.return_vias.inner_radius_m() / 2f64.sqrt();
-                let outer = midplane_cap.min(cage_cap);
-                (outer > inner).then_some(0.5 * (inner + outer))
+                midplane_cap.min(cage_cap)
             }
-        }
+        };
+        (outer > inner).then_some((0.7 * outer).max(0.5 * (inner + outer)))
     }
 
     /// How much of the path at `end` is the way into the via rather than trace: from where the trace
@@ -3231,7 +3231,7 @@ impl ViaConfig {
                     .map(|(x, y)| ((x - s, y - s), (x + s, y + s)))
                     .collect()
             }
-            FenceMeshing::Snapped => self.snapped_fence(&self.mesher()?.grid(&scene)?),
+            FenceMeshing::Snapped => self.snapped_fence(&self.mesher_for(&scene)?.grid(&scene)?),
         };
         self.add_fence(&mut scene, &fence, boxes)?;
         Ok(scene)
@@ -3861,10 +3861,18 @@ impl ViaConfig {
         Ok(scene)
     }
 
-    /// [`Self::mesher`] for `scene` as [`Self::build`] made it. A snapped stitching fence's vias
-    /// are left out of the grid, which they were snapped onto, so they add no cells.
+    /// [`Self::mesher`] for `scene` as [`Self::build`] made it, with some shapes left out of the grid:
+    ///
+    /// - The signal barrels. As round copper they cut through cells, and lines of their own would change the cells
+    ///   beside the traces, so the drill would seem to change the impedance of the traces.
+    /// - The vias of a snapped stitching fence. They were snapped onto the grid, so they add no cells.
     pub fn mesher_for(&self, scene: &ContinuousScene) -> Result<Mesher, String> {
         let mut mesher = self.mesher()?;
+        for barrel in ["barrel", "barrel_p", "barrel_n"] {
+            if let Ok(id) = scene.find_shape(barrel) {
+                mesher = mesher.unanchored(id);
+            }
+        }
         let snapped = self.fence().is_some_and(|f| f.meshing == FenceMeshing::Snapped);
         if !snapped {
             return Ok(mesher);
@@ -3878,7 +3886,8 @@ impl ViaConfig {
         Ok(mesher)
     }
 
-    /// Configures a graded [`Mesher`] matched to this via's geometry and frequency band.
+    /// Configures a graded [`Mesher`] matched to this via's geometry and frequency band. To mesh a scene, use
+    /// [`Self::mesher_for`].
     pub fn mesher(&self) -> Result<Mesher, String> {
         self.validate()?;
 

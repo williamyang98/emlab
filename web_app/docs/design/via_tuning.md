@@ -181,28 +181,28 @@ larger, in Ω, in 2.5D and then in 3D with cells of 0.05 mm:
 
 | Size | 4-layer | 4-layer pair | Top to inner | With a stub |
 | --- | --- | --- | --- | --- |
-| `W` of the entry trace | −4.7, −5.0 | −7.7, −7.7 | −4.7, −5.3 | |
-| `S` | | +3.4, +5.1 | | |
-| `Dp` | −2.6, −2.6 | −5.1, −5.3 | −3.0, −3.0 | −7.1, −5.9 |
-| `Da` | +1.9, +3.0 | +2.5, +3.3 | +1.7, +2.9 | +3.7, +4.0 |
+| `W` of the entry trace | −4.7, −4.0 | −7.7, −6.9 | −4.7, −4.4 | |
+| `S` | | +3.4, +3.5 | | |
+| `Dp` | −2.6, −2.6 | −5.1, −5.2 | −3.0, −3.1 | −7.1, −5.9 |
+| `Da` | +1.9, +3.0 | +2.5, +3.3 | +1.7, +2.9 | +3.7, +4.2 |
 | `Da2` | +1.1, +2.5 | +2.2, +3.1 | +0.5, +1.6 | |
-| `Rc` | +4.3, +2.6 | +1.4, +1.2 | +4.0, +2.5 | +3.8, +3.4 |
+| `Rc` | +4.3, +2.6 | +1.4, +1.2 | +4.0, +2.6 | +3.8, +3.4 |
 | `P` | | +5.0, +4.9 | | |
 
 - **Antipads do more in 3D**, up to three times as much at the exit. **`Rc` does less** for a single via, about 60 %. So
   after tuning in 2.5D, expect to need less change of the antipads and more of `Rc`.
 - **The pad of one layer** does the same in both, at the same time. 20 % larger, one pad lowers the TDR by 2.0 to 2.9 Ω
   in 2.5D and by 2.2 to 3.3 Ω in 3D, on the 4-layer via and the one from top to inner.
-- **The drill** was checked from 0.20 to 0.46 mm on the 4-layer via: −19.1 Ω in 2.5D and −18.5 Ω in 3D, in the middle.
-  Smaller changes of the drill can also move the [traces in 3D](../todo/vias), which is only the mesh.
+- **The drill** was checked from 0.20 to 0.46 mm on the 4-layer via: −19.7 Ω in 2.5D and −19.2 Ω in 3D, in the middle.
+  The grid in 3D is the same for each drill, so the traces read the same to within 0.01 Ω.
 
 Following the table by hand also works in 3D. The numbers are how far the TDR is off the target over the via
 (RMS):
 
 | Via | The TDR | Changes | Off by | $S_{11}$ up to 15 GHz |
 | --- | --- | --- | --- | --- |
-| 4-layer | A dip, then a hump | `Rc` 1.0 → 0.85 mm, then `Dp` 0.6 → 0.5 mm | 1.7 → 1.6 → 0.8 Ω | −27 → −33 → −30 dB |
-| 4-layer pair | Low all through | `Dp` 0.6 → 0.5 mm and `Da` 1.0 → 1.2 mm, then `P` 1.0 → 1.1 mm | 10.1 → 4.9 → 2.6 Ω | −16 → −21 → −25 dB |
+| 4-layer | A dip, then a hump | `Rc` 1.0 → 0.85 mm, then `Dp` 0.6 → 0.5 mm | 1.9 → 1.9 → 1.0 Ω | −23 → −29 → −23 dB |
+| 4-layer pair | Low all through | `Dp` 0.6 → 0.5 mm and `Da` 1.0 → 1.2 mm, then `P` 1.0 → 1.1 mm | 10.2 → 5.0 → 2.6 Ω | −16 → −21 → −24 dB |
 
 ## The optimiser
 
