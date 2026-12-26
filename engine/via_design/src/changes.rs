@@ -115,7 +115,10 @@ impl ViaConfig {
             (drilled(self) != drilled(before), "layers of the drill"),
             (ring(self) != ring(before), "return vias"),
             (self.pour.fence != before.pour.fence, "via fence"),
-            (self.has_slots() != before.has_slots(), "shape of the antipads"),
+            (
+                (0..self.stackup.layers.len()).any(|i| self.has_slot_at(i) != before.has_slot_at(i)),
+                "shape of the antipads",
+            ),
             (
                 (0..self.stackup.layers.len()).any(|i| self.has_pad(i) != before.has_pad(i)),
                 "unused pads",
@@ -150,10 +153,18 @@ mod tests {
         let pair = ViaConfig::from_preset(ViaPreset::FourLayerDifferential);
         let slotted = ViaConfig { antipad_shape: crate::AntipadShape::Slot, ..pair.clone() };
         assert_eq!(slotted.changes_since(&pair, LengthUnit::Mm), ["shape of the antipads"]);
+        let mut one_layer = pair.clone();
+        one_layer.edit_layer(2, |own| own.antipad_shape = Some(crate::AntipadShape::Slot));
+        assert_eq!(one_layer.changes_since(&pair, LengthUnit::Mm), ["shape of the antipads"]);
         let gap = after(&|c| c.pour.exit_trace_gap_m = Some(0.3e-3));
         let is_poured = before.pour_layer_indices().contains(&before.exit_layer);
         assert_eq!(gap, [if is_poured { "G6 0.25 → 0.30 mm" } else { "other settings" }]);
-        let own = ViaLayer { antipad_diameter_m: Some(1.3e-3), pad: Some(true), pad_diameter_m: Some(0.5e-3) };
+        let own = ViaLayer {
+            antipad_diameter_m: Some(1.3e-3),
+            pad: Some(true),
+            pad_diameter_m: Some(0.5e-3),
+            ..ViaLayer::default()
+        };
         let all = ["antipad on L4 1.00 → 1.30 mm", "pad on L4 0.60 → 0.50 mm", "unused pads"];
         assert_eq!(after(&|c| c.edit_layer(4, |l| *l = own)), all);
         assert_eq!(after(&|c| c.return_vias.distance_m = 1.2e-3), ["Rc 1.00 → 1.20 mm"]);

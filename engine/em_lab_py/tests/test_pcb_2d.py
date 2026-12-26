@@ -584,14 +584,15 @@ def test_a_pair_on_a_board_gets_the_slots_of_its_planes() -> None:
     drawn = json.loads(pcb_import.PcbBoard.demo_4layer_differential().to_json())
     corners = [[9.5e-3, -0.4e-3], [10.5e-3, -0.4e-3], [10.5e-3, 0.4e-3], [9.5e-3, 0.4e-3]]
     slot = {"shape": {"type": "polygon", "outer": corners, "holes": []}, "polarity": "clear", "role": "pour"}
-    for is_slot in (False, True):
+    # One more layer each time
+    for slots in ([], [2], [2, 4]):
         for layer in drawn["layers"]:
-            if is_slot and layer["stackup_row"] in (2, 4):
+            if layer["stackup_row"] in slots[-1:]:
                 layer["features"].append(slot)
         board = pcb_import.PcbBoard.from_json(json.dumps(drawn))
         via = pcb_import.TraceSetup.differential(board, "USB_DP", "USB_DN").plan().via_jumps[0]
-        assert via.model.via.antipad_shape == ("slot" if is_slot else "round")
-        assert [layer.layer for layer in via.layers if layer.is_slot] == ([2, 4] if is_slot else [])
+        assert via.model.via.slot_layers() == slots
+        assert [layer.layer for layer in via.layers if layer.is_slot] == slots
 
 
 def test_pieces_are_solved_changed_and_cascaded() -> None:

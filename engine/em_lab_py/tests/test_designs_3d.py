@@ -366,6 +366,18 @@ def test_a_pair_can_have_slots() -> None:
     with pytest.raises(ValueError, match="round"):
         pair.replace(antipad_shape="oval")  # type: ignore[arg-type]
 
+    # On one layer only, or on all but one
+    one = pair.with_layer(2, antipad_shape="slot")
+    assert one.slot_layers() == [2] and one.antipad_shape == "round" and one.layers[2].antipad_shape == "slot"
+    assert "ViaLayer(antipad_diameter_m=None, antipad_shape='slot'" in repr(one)
+    assert slotted.with_layer(2, antipad_shape="round").slot_layers() == [
+        layer for layer in slotted.slot_layers() if layer != 2
+    ]
+    assert one.with_layer(2, antipad_shape=None) == pair
+    assert round_ohms < via_25d.solve(one).tdr.z_ohms.min() < slot_ohms
+    with pytest.raises(ValueError, match="round"):
+        pair.with_layer(2, antipad_shape="oval")  # type: ignore[arg-type]
+
 
 def test_via_layers_have_antipads_and_pads_of_their_own() -> None:
     via = ViaConfig.stub_6layer()

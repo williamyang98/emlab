@@ -532,6 +532,17 @@ pub enum AntipadShape {
     Slot,
 }
 
+impl AntipadShape {
+    pub const ALL: [Self; 2] = [Self::Round, Self::Slot];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Round => "round",
+            Self::Slot => "slot",
+        }
+    }
+}
+
 /// Size, shape and drill span of a ground via.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GroundViaSpec {
@@ -637,11 +648,14 @@ impl Default for ReturnViaRing {
 }
 
 /// What one copper layer has of its own. A `None` follows [`ViaConfig::antipad_diameter_m`],
-/// [`ViaConfig::unused_pads`] or [`ViaConfig::pad_diameter_m`], as all other layers do.
+/// [`ViaConfig::antipad_shape`], [`ViaConfig::unused_pads`] or [`ViaConfig::pad_diameter_m`], as all other layers do.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ViaLayer {
     /// Diameter of the opening in the plane or pour round each barrel (metres).
     pub antipad_diameter_m: Option<f64>,
+    /// Shape of that opening. Has no effect on a single via.
+    #[serde(default)]
+    pub antipad_shape: Option<AntipadShape>,
     /// Whether the barrel has a pad here. Where a trace joins it, or where it ends on a signal layer, it
     /// always has one.
     pub pad: Option<bool>,
@@ -712,7 +726,8 @@ pub struct ViaConfig {
     /// Diameter of the antipads, the openings round each barrel in the planes and the pour that it
     /// passes (metres). A layer can have one of its own in `layers`.
     pub antipad_diameter_m: f64,
-    /// Shape of the antipads of a pair, on all layers. Has no effect on a single via, see [`Self::has_slots`].
+    /// Shape of the antipads of a pair. A layer can have one of its own in `layers`. Has no effect on a single via, see
+    /// [`Self::has_slot_at`].
     #[serde(default)]
     pub antipad_shape: AntipadShape,
     /// Ground vias on a ring round each signal barrel, returning its current between the planes.
@@ -1141,8 +1156,9 @@ impl ViaConfig {
             self.resolution_m,
         );
         let mut layers = next.layers.clone();
-        for (&idx, own) in self.layers.iter().filter(|(_, own)| own.pad.is_some()) {
-            layers.entry(idx).or_default().pad = own.pad;
+        for (&idx, own) in self.layers.iter().filter(|(_, own)| own.pad.is_some() || own.antipad_shape.is_some()) {
+            let layer = layers.entry(idx).or_default();
+            (layer.pad, layer.antipad_shape) = (own.pad, own.antipad_shape);
         }
         Self {
             stackup: self.stackup.clone(),
@@ -1274,10 +1290,8 @@ impl ViaConfig {
             .flatten()
             .map(Backdrill::radius_m)
             .fold(self.max_antipad_radius_m(), f64::max);
-        out.slot_r = self.has_slots().then(|| {
-            let poured = self.drilled_pour().filter(|&i| pierced(i)).map(|i| self.antipad_radius_at(i));
-            poured.fold(self.max_antipad_radius_m(), f64::max)
-        });
+        let slotted = self.slot_layers().into_iter().filter(|&i| pierced(i) || self.stackup.layers[i].is_plane());
+        out.slot_r = slotted.map(|i| self.antipad_radius_at(i)).reduce(f64::max);
         let drilled = self.drill_indices();
         out.pads = (top..=bottom)
             .filter(|&i| {
@@ -2127,9 +2141,32 @@ impl ViaConfig {
         0.5 * self.drill_diameter_m
     }
 
-    /// Whether one slot goes round both barrels, instead of a circle round each.
+    /// Shape of the antipad on `layer`. A single via has none but round ones, see [`Self::has_slot_at`].
+    pub fn antipad_shape_at(&self, layer: usize) -> AntipadShape {
+        self.layers.get(&layer).and_then(|own| own.antipad_shape).unwrap_or(self.antipad_shape)
+    }
+
+    /// Whether the antipad on `layer` is one slot round both barrels, instead of a circle round each.
+    pub fn has_slot_at(&self, layer: usize) -> bool {
+        self.is_differential() && self.antipad_shape_at(layer) == AntipadShape::Slot
+    }
+
+    /// The copper layers with a slot, top to bottom.
+    pub fn slot_layers(&self) -> Vec<usize> {
+        self.antipad_layers().into_iter().filter(|&i| self.has_slot_at(i)).collect()
+    }
+
+    /// Whether any layer has a slot.
     pub fn has_slots(&self) -> bool {
-        self.is_differential() && self.antipad_shape == AntipadShape::Slot
+        !self.slot_layers().is_empty()
+    }
+
+    /// Makes all antipads round.
+    pub fn clear_slots(&mut self) {
+        self.antipad_shape = AntipadShape::Round;
+        for i in self.layers.keys().copied().collect::<Vec<_>>() {
+            self.edit_layer(i, |own| own.antipad_shape = None);
+        }
     }
 
     /// Radius of the antipads without a diameter of their own.
@@ -2147,14 +2184,23 @@ impl ViaConfig {
         0.5 * self.antipad_diameter_at(layer)
     }
 
-    /// Radius of the antipad beside the trace at `end`, in the nearest plane on its side of the via.
-    pub fn antipad_radius_beside(&self, end: FeedEnd) -> f64 {
+    /// The nearest plane that the drill passes on the side of the trace at `end`.
+    pub fn plane_beside(&self, end: FeedEnd) -> Option<usize> {
         let on_exit_side = end == FeedEnd::Exit;
         let feed = if on_exit_side { self.exit_layer } else { self.entry_layer };
         self.drilled_planes()
             .filter(|&i| self.is_exit_antipad_plane(i) == on_exit_side)
             .min_by_key(|&i| i.abs_diff(feed))
-            .map_or(self.antipad_radius_m(), |i| self.antipad_radius_at(i))
+    }
+
+    /// Radius of the antipad beside the trace at `end`, in the nearest plane on its side of the via.
+    pub fn antipad_radius_beside(&self, end: FeedEnd) -> f64 {
+        self.plane_beside(end).map_or(self.antipad_radius_m(), |i| self.antipad_radius_at(i))
+    }
+
+    /// Whether that antipad is a slot.
+    pub fn has_slot_beside(&self, end: FeedEnd) -> bool {
+        self.plane_beside(end).is_some_and(|i| self.has_slot_at(i))
     }
 
     /// Largest antipad radius in the planes that the drill passes, for clearances.
@@ -3449,8 +3495,9 @@ impl ViaConfig {
         }
 
         // What joins the round openings of a pair to a slot
-        let slot_between = |r: f64, (z0, z1): (f64, f64)| match barrels.as_slice() {
-            &[(ax, ay), (_, by)] if self.has_slots() => {
+        let slot_between = |layer: usize, (z0, z1): (f64, f64)| match barrels.as_slice() {
+            &[(ax, ay), (_, by)] if self.has_slot_at(layer) => {
+                let r = self.antipad_radius_at(layer);
                 Some(Shape::cuboid([ax - r, ay.min(by), z0], [ax + r, ay.max(by), z1]))
             }
             _ => None,
@@ -3487,7 +3534,7 @@ impl ViaConfig {
                 let id = cut_copper(&mut scene, plane_idx, hole);
                 scene.label(id, format!("antipad_{name}{}", suffix(idx)));
             }
-            if let Some(slot) = slot_between(r_ap, (z0, z1)) {
+            if let Some(slot) = slot_between(plane_idx, (z0, z1)) {
                 let id = cut_copper(&mut scene, plane_idx, slot);
                 scene.label(id, format!("antipad_{name}_slot"));
             }
@@ -3576,7 +3623,7 @@ impl ViaConfig {
                         );
                         scene.label(id, format!("pour_clear_L{layer_idx}_pad{}", suffix(idx)));
                     }
-                    if let Some(slot) = slot_between(self.antipad_radius_at(layer_idx), (z0, z1)) {
+                    if let Some(slot) = slot_between(layer_idx, (z0, z1)) {
                         let id = cut_copper(&mut scene, layer_idx, slot);
                         scene.label(id, format!("pour_clear_L{layer_idx}_slot"));
                     }

@@ -15,7 +15,7 @@ use visualiser_ui::ui::{self, Palette, Tone, icons, theme};
 use super::diagrams;
 use super::form::{ICON_WIDTH, decimals, name, tune_button};
 use super::panels::Fields;
-use crate::{BoardSide, FeedEnd, TraceWidth, ViaConfig, ViaSearchParam, preview3d::Editing};
+use crate::{AntipadShape, BoardSide, FeedEnd, TraceWidth, ViaConfig, ViaSearchParam, preview3d::Editing};
 
 /// Of a header with the units in the line of the titles, and of one with them under the titles.
 const HEADER_HEIGHT: [f32; 2] = [24.0, 38.0];
@@ -34,6 +34,7 @@ const DRAWING_WIDTH: [f32; 2] = [26.0, 108.0];
 const DIAGRAM_WIDTH: [f32; 2] = [88.0, 240.0];
 
 /// What the numbers of a column are in.
+#[derive(Clone, Copy)]
 enum Unit {
     None,
     Micrometres,
@@ -41,6 +42,7 @@ enum Unit {
     Size,
 }
 
+#[derive(Clone, Copy)]
 struct Column {
     title: &'static str,
     unit: Unit,
@@ -95,6 +97,15 @@ const COPPER: [Column; 8] = [
     // The buttons of the selected layer
     Column { title: "", unit: Unit::None, help: "", width: [3.0 * ICON_WIDTH; 2] },
 ];
+
+/// The shape of the antipads of a pair, after their size.
+const SHAPE: Column = Column {
+    title: "Shape",
+    unit: Unit::None,
+    help: "Of the antipad: a circle round each via of the pair, or one slot round both that is as wide. Grey follows \
+           the one for all layers; pick one to set this layer's own.",
+    width: [64.0, 70.0],
+};
 
 const DIELECTRICS: [Column; 5] = [
     Column { title: "Layer", unit: Unit::None, help: "Number of the layer in the stackup", width: [90.0, 180.0] },
@@ -466,8 +477,14 @@ fn trace_buttons(ui: &mut Ui, config: &mut ViaConfig, end: FeedEnd, layer: usize
 
 fn copper_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, fields: &mut Fields) {
     let layers = config.copper_indices();
-    let (grid, drawing) = Grid::new(ui, &COPPER, HEADER_HEIGHT[1], Some(DRAWING_WIDTH), layers.len());
-    grid.header(ui, &COPPER, fields.unit);
+    let is_pair = config.is_differential();
+    let mut columns = COPPER.to_vec();
+    if is_pair {
+        columns.insert(6, SHAPE);
+    }
+    let [gap, buttons] = [6, 7].map(|column| column + usize::from(is_pair));
+    let (grid, drawing) = Grid::new(ui, &columns, HEADER_HEIGHT[1], Some(DRAWING_WIDTH), layers.len());
+    grid.header(ui, &columns, fields.unit);
     for (row, &layer) in layers.iter().enumerate() {
         grid.row(ui, "Layer", row, layer, selected);
         grid.cell(ui, row, 0, |ui| layer_cell(ui, config, layer));
@@ -482,9 +499,12 @@ fn copper_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, 
         }
         if config.antipad_layers().contains(&layer) {
             grid.cell(ui, row, 5, |ui| antipad_cell(ui, config, layer, selected, fields));
-            grid.cell(ui, row, 6, |ui| gap_cell(ui, config, layer, selected, fields));
+            if is_pair {
+                grid.cell(ui, row, 6, |ui| shape_cell(ui, config, layer, selected, fields));
+            }
+            grid.cell(ui, row, gap, |ui| gap_cell(ui, config, layer, selected, fields));
         }
-        grid.cell(ui, row, 7, |ui| {
+        grid.cell(ui, row, buttons, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let is_selected = *selected == Some(layer);
             if is_selected && config.layers.contains_key(&layer) {
@@ -686,6 +706,30 @@ fn antipad_cell(ui: &mut Ui, config: &mut ViaConfig, layer: usize, selected: &mu
         if edited.is_some() {
             config.edit_layer(layer, |own| own.antipad_diameter_m = edited);
         }
+    });
+}
+
+/// Whether the antipad of a pair is round or a slot.
+fn shape_cell(ui: &mut Ui, config: &mut ViaConfig, layer: usize, selected: &mut Option<usize>, fields: &mut Fields) {
+    let now = config.antipad_shape_at(layer);
+    let mut text = RichText::new(now.label());
+    if config.layers.get(&layer).is_none_or(|own| own.antipad_shape.is_none()) {
+        text = text.color(Palette::of_ui(ui).text_muted);
+    }
+    fields.watch_as(ui, Editing::LayerAntipad { layer }, |ui| {
+        let combo = egui::ComboBox::from_id_salt(("via_design:antipad_shape", layer))
+            .width(ui.available_width())
+            .selected_text(text)
+            .show_ui(ui, |ui| {
+                let picked = |shape: &AntipadShape| ui.selectable_label(*shape == now, shape.label()).clicked();
+                AntipadShape::ALL.into_iter().filter(picked).last()
+            });
+        name(&combo.response, format!("Antipad shape on L{layer}"));
+        select_with(&combo.response, layer, selected);
+        if let Some(shape) = combo.inner.flatten() {
+            config.edit_layer(layer, |own| own.antipad_shape = Some(shape));
+        }
+        combo.response
     });
 }
 
@@ -1027,6 +1071,28 @@ mod tests {
         click(&mut h, &format!("Reset L{layer}"));
         assert_eq!(h.state().config, start);
         assert!(!has(&h, &format!("Reset L{layer}")), "nothing is left to give up");
+    }
+
+    #[test]
+    fn each_antipad_of_a_pair_has_its_own_shape() {
+        let start = ViaConfig::from_preset(ViaPreset::FourLayerDifferential);
+        let planes = start.antipad_layers();
+        let mut h = harness(start.clone());
+        pick(&mut h, &format!("Antipad shape on L{}", planes[1]), "slot");
+        assert_eq!(h.state().config.slot_layers(), planes[1..2]);
+        assert_eq!(h.state().config.antipad_shape, AntipadShape::Round, "that of the others");
+        assert_eq!(h.state().selected, Some(planes[1]));
+
+        // The choice for all layers leaves those with one of their own alone
+        pick(&mut h, &format!("Antipad shape on L{}", planes[0]), "round");
+        pick(&mut h, "Antipads, signal via", "slot");
+        assert_eq!(h.state().config.slot_layers(), planes[1..]);
+        click(&mut h, &format!("Layer L{}", planes[1]));
+        click(&mut h, &format!("Reset L{}", planes[1]));
+        assert!(!h.state().config.layers.get(&planes[1]).is_some_and(|own| own.antipad_shape.is_some()));
+
+        let single = harness(ViaConfig::from_preset(ViaPreset::FourLayer));
+        assert!(!has(&single, "Antipad shape on L2"));
     }
 
     #[test]

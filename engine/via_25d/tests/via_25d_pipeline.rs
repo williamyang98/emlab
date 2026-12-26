@@ -3,7 +3,10 @@
 
 use std::time::Instant;
 
-use via_25d::{Abcd, Via25dConfig, ViaConfig, ViaPreset, ViaSearchParam, run_sync, s11_limit_ghz, slices::build_side_scene};
+use via_25d::{
+    Abcd, Via25dConfig, Via25dResults, ViaConfig, ViaPreset, ViaSearchParam, run_sync, s11_limit_ghz,
+    slices::build_side_scene,
+};
 use pcb_stackup::CopperContent;
 use via_design::{AntipadShape, ViaLayer};
 
@@ -28,7 +31,7 @@ fn a_layer_can_have_its_own_antipad_and_pad() {
         let mut via = bare.clone();
         // What it doesn't have of its own stays, such as the antipad of a pour
         via.edit_layer(layer, |l| {
-            let ViaLayer { antipad_diameter_m, pad, pad_diameter_m } = own;
+            let ViaLayer { antipad_diameter_m, pad, pad_diameter_m, .. } = own;
             l.antipad_diameter_m = antipad_diameter_m.or(l.antipad_diameter_m);
             (l.pad, l.pad_diameter_m) = (pad.or(l.pad), pad_diameter_m.or(l.pad_diameter_m));
         });
@@ -63,6 +66,26 @@ fn a_slot_acts_like_larger_round_antipads() {
         let [slot, round] = [slot, round].map(|r| r.tdr.z_min_ohms.unwrap());
         assert!((slot - round).abs() < 0.02, "{slot_mm}: {slot} {round}");
     }
+}
+
+/// The slot of one layer only widens the antipad that this layer has in the side cut.
+#[test]
+fn one_layer_can_have_a_slot() {
+    let pair = ViaConfig { antipad_diameter_m: 0.8e-3, ..ViaConfig::from_preset(ViaPreset::FourLayerDifferential) };
+    let solve = |slots: &[usize]| {
+        let mut via = pair.clone();
+        for &layer in slots {
+            via.edit_layer(layer, |own| own.antipad_shape = Some(AntipadShape::Slot));
+        }
+        run_sync(&Via25dConfig::from_via(via)).unwrap()
+    };
+    let [round, entry, exit, both] = [&[][..], &[2], &[4], &[2, 4]].map(solve);
+    let radii = |r: &Via25dResults| r.network.bends.map(|bend| bend.unwrap().antipad_radius_m);
+    let ([small, _], [large, _]) = (radii(&round), radii(&both));
+    assert!(large > small + 0.02e-3);
+    assert_eq!([radii(&entry), radii(&exit)], [[large, small], [small, large]]);
+    let dips = [round, entry, exit, both].map(|r| r.tdr.z_min_ohms.unwrap());
+    assert!(dips[0] < dips[1].min(dips[2]) && dips[1].max(dips[2]) < dips[3], "{dips:?}");
 }
 
 #[test]

@@ -260,11 +260,11 @@ The barrel goes through a hole in the plane, the antipad. The edge of the plane 
 
 ### A slot round both vias
 
-A pair can have one slot round both vias instead of a circle round each. The side solve can't show that, because it is the same all the way round one barrel. So the slot is replaced by **round antipads that hold as much charge**:
+A pair can have one slot round both vias instead of a circle round each, on every layer or on some. The side solve can't show that, because it is the same all the way round one barrel. So the slot is replaced by **round antipads that hold as much charge**:
 
 1. Solve the plane from above with the slot, and take the charge on a barrel.
 2. Do the same with circles, and change their size until the charge is the same. This takes two to four solves.
-3. Use that size for the side solve and the bends. Every layer has its own.
+3. Use that size for the side solve and the bends. Every layer with a slot has its own, and the others keep their circles.
 
 The view from above takes the plane for endlessly thick, so its capacitance can't be used itself. But that is as wrong for the slot as for the circles, and the size where they match also fits 3D:
 

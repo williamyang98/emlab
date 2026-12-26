@@ -558,11 +558,20 @@ pub struct PyViaLayer {
     inner: ViaLayer,
 }
 
+fn antipad_shape(value: &Bound<'_, PyAny>) -> PyResult<AntipadShape> {
+    let name = value.extract::<String>()?;
+    let known = AntipadShape::ALL.into_iter().find(|shape| shape.label() == name);
+    known.ok_or_else(|| value_err(format!("antipad_shape is \"round\" or \"slot\", not {name:?}")))
+}
+
 /// Sets the fields of [`ViaLayer`] that are given.
 fn change_layer(inner: &mut ViaLayer, function: &str, fields: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
     set_fields(function, fields, |name, value| {
         match name {
             "antipad_diameter_m" => inner.antipad_diameter_m = value.extract()?,
+            "antipad_shape" => {
+                inner.antipad_shape = if value.is_none() { None } else { Some(antipad_shape(value)?) };
+            }
             "pad" => inner.pad = value.extract()?,
             "pad_diameter_m" => inner.pad_diameter_m = value.extract()?,
             _ => return Ok(false),
@@ -573,8 +582,8 @@ fn change_layer(inner: &mut ViaLayer, function: &str, fields: Option<&Bound<'_, 
 
 #[pymethods]
 impl PyViaLayer {
-    /// `antipad_diameter_m` is the opening round each barrel, in a plane or a pour. `pad` is whether
-    /// the barrel has a pad there. It always has one where a trace joins it, and where it ends on a
+    /// `antipad_diameter_m` is the opening round each barrel, in a plane or a pour, and `antipad_shape` its
+    /// shape. `pad` is whether the barrel has a pad there. It always has one where a trace joins it, and where it ends on a
     /// signal layer. `pad_diameter_m` is the size of that pad.
     #[new]
     #[pyo3(signature = (**fields))]
@@ -587,6 +596,11 @@ impl PyViaLayer {
     #[getter]
     fn antipad_diameter_m(&self) -> Option<f64> {
         self.inner.antipad_diameter_m
+    }
+
+    #[getter]
+    fn antipad_shape(&self) -> Option<&'static str> {
+        self.inner.antipad_shape.map(AntipadShape::label)
     }
 
     #[getter]
@@ -605,6 +619,7 @@ impl PyViaLayer {
             "ViaLayer",
             &[
                 ("antipad_diameter_m", float_repr(self.inner.antipad_diameter_m)),
+                ("antipad_shape", self.antipad_shape().map_or("None".to_owned(), |shape| format!("'{shape}'"))),
                 ("pad", pad.to_owned()),
                 ("pad_diameter_m", float_repr(self.inner.pad_diameter_m)),
             ],
@@ -778,13 +793,7 @@ fn changed(
             "drill_diameter_m" => c.drill_diameter_m = value.extract()?,
             "pad_diameter_m" => c.pad_diameter_m = value.extract()?,
             "antipad_diameter_m" => c.antipad_diameter_m = value.extract()?,
-            "antipad_shape" => {
-                c.antipad_shape = match value.extract::<String>()?.as_str() {
-                    "round" => AntipadShape::Round,
-                    "slot" => AntipadShape::Slot,
-                    other => return Err(value_err(format!("antipad_shape is \"round\" or \"slot\", not {other:?}"))),
-                };
-            }
+            "antipad_shape" => c.antipad_shape = antipad_shape(value)?,
             "entry_layer" => c.entry_layer = value.extract()?,
             "exit_layer" => c.exit_layer = value.extract()?,
             "drill" => c.drill = span_from_py(value.extract()?),
@@ -886,8 +895,9 @@ impl PyViaConfig {
         changed(self.inner.clone(), "replace", changes)
     }
 
-    /// A copy where `layer`, by its index in `stackup.layers`, has its own `antipad_diameter_m`, `pad`
-    /// or `pad_diameter_m`, as in `ViaLayer`. With `None` it is as all the others again. What isn't given stays.
+    /// A copy where `layer`, by its index in `stackup.layers`, has its own `antipad_diameter_m`,
+    /// `antipad_shape`, `pad` or `pad_diameter_m`, as in `ViaLayer`. With `None` it is as all the others
+    /// again. What isn't given stays.
     #[pyo3(signature = (layer, **changes))]
     fn with_layer(&self, layer: usize, changes: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let mut inner = self.inner.clone();
@@ -1010,6 +1020,11 @@ impl PyViaConfig {
         self.inner.antipad_diameter_at(layer)
     }
 
+    /// The layers where the antipad is a slot.
+    fn slot_layers(&self) -> Vec<usize> {
+        self.inner.slot_layers()
+    }
+
     /// Diameter that a pad on `layer` has: its own, or that of all others.
     fn pad_diameter_at(&self, layer: usize) -> f64 {
         self.inner.pad_diameter_at(layer)
@@ -1053,10 +1068,7 @@ impl PyViaConfig {
     /// layers. A slot is as wide as the circle would be, and a single via never has one.
     #[getter]
     fn antipad_shape(&self) -> &'static str {
-        match self.inner.antipad_shape {
-            AntipadShape::Round => "round",
-            AntipadShape::Slot => "slot",
-        }
+        self.inner.antipad_shape.label()
     }
 
     /// Whether the barrel keeps pads on the layers that it passes without a trace, inside the antipads

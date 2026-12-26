@@ -7,7 +7,7 @@ use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKi
 use pcb_stackup::ui::{active_pcb_theme, layer_color, rgb_to_color32};
 use visualiser_ui::ui::Palette;
 
-use crate::{FeedEnd, ViaConfig, ViaShape};
+use crate::{AntipadShape, FeedEnd, ViaConfig, ViaShape};
 
 /// Half the height of a copper layer seen from the side.
 const COPPER: f32 = 3.0;
@@ -145,7 +145,8 @@ pub(super) fn signal_via(ui: &Ui, rect: Rect, config: &ViaConfig, marked: Option
     let edge = s.half_width();
     s.fill([-edge, edge], [top, bottom], s.dielectric);
     s.fill([-edge, edge], [plane - COPPER, plane + COPPER], s.ground);
-    if config.has_slots() {
+    // The shape that this panel sets, not that of single layers
+    if is_pair && config.antipad_shape == AntipadShape::Slot {
         s.fill([-PAIR, PAIR], [plane - COPPER, plane + COPPER], s.dielectric);
     }
     for &x in &vias {

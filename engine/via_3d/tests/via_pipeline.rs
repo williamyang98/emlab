@@ -431,6 +431,22 @@ fn a_pair_can_have_slots() {
     assert!(!round.ground_via_conflict(&spec, beside).unwrap().contains("antipad"));
     assert!(slotted.ground_via_conflict(&spec, beside).unwrap().contains("slot"));
 
+    // One layer can have the other shape, whichever the others have
+    for (via, layer, slots) in [(&round, 2, vec![2]), (&slotted, 4, vec![2])] {
+        let mut mixed = via.clone();
+        let other = if via.antipad_shape == AntipadShape::Slot { AntipadShape::Round } else { AntipadShape::Slot };
+        mixed.edit_layer(layer, |own| own.antipad_shape = Some(other));
+        assert_eq!(mixed.slot_layers().into_iter().filter(|i| [2, 4].contains(i)).collect::<Vec<_>>(), slots);
+        let scene = mixed.build().unwrap();
+        let cut = [2, 4].map(|i| scene.find_shape(&format!("antipad_ground_L{i}_slot")).is_ok());
+        assert_eq!(cut, [true, false]);
+        assert_eq!(mixed.with_differential(false).slot_layers(), Vec::<usize>::new());
+    }
+    // Clear of a slot on L2 alone, which is narrower than the opening of L4
+    let mut one_slot = round.clone();
+    one_slot.edit_layer(2, |own| own.antipad_shape = Some(AntipadShape::Slot));
+    assert!(one_slot.ground_via_conflict(&spec, beside).is_none_or(|why| !why.contains("slot")));
+
     let single = ViaConfig::from_preset(ViaPreset::FourLayer);
     let ignored = ViaConfig { antipad_shape: AntipadShape::Slot, ..single };
     assert!(!ignored.has_slots() && ignored.build().unwrap().find_shape("antipad_ground_L2_slot").is_err());

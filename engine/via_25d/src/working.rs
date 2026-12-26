@@ -150,7 +150,10 @@ impl Via25dResults {
                     vec![
                         row("Height h", unit.format(bend.height_m)),
                         row("Pad Dp", unit.format(2.0 * bend.pad_radius_m)),
-                        row(if via.has_slots() { "Slot, as a round Da" } else { "Antipad Da" }, unit.format(2.0 * bend.antipad_radius_m)),
+                        row(
+                            if via.has_slot_beside(end) { "Slot, as a round Da" } else { "Antipad Da" },
+                            unit.format(2.0 * bend.antipad_radius_m),
+                        ),
                     ]
                 });
                 PartWorking {

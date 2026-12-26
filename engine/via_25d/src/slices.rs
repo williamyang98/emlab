@@ -12,7 +12,7 @@ use electrostatic_2d::{
     Mesher2d, Shape2d, SolveJob, SolveOutput,
 };
 use pcb_stackup::{DielectricKind, StackupLayerKind};
-use via_design::{AntipadShape, FeedEnd, ViaConfig, ViaShape, ViaTopology};
+use via_design::{FeedEnd, ViaConfig, ViaShape, ViaTopology};
 
 use crate::Via25dConfig;
 
@@ -186,8 +186,13 @@ pub fn mesh_top_core(config: &Via25dConfig) -> Result<Meshed2d, String> {
 }
 
 /// Builds the Cartesian `(x, y)` slice of a solid ground plane with the openings of the via: a circle of radius `ra`
-/// round each barrel, which may overlap, or a slot round both that is as wide.
-pub fn build_top_antipad_scene(via: &ViaConfig, ra: f64, outer_margin_m: f64) -> Result<ContinuousScene2d, String> {
+/// round each barrel, which may overlap, or with `is_slot` one slot round both that is as wide.
+pub fn build_top_antipad_scene(
+    via: &ViaConfig,
+    ra: f64,
+    is_slot: bool,
+    outer_margin_m: f64,
+) -> Result<ContinuousScene2d, String> {
     let er = f64::from(via.core_er());
     let rb = via.barrel_radius_m();
     let half_p = 0.5 * via.via_pitch_m().unwrap_or(0.0);
@@ -210,7 +215,7 @@ pub fn build_top_antipad_scene(via: &ViaConfig, ra: f64, outer_margin_m: f64) ->
         let cut_id = scene.remove_conductor(gnd, Shape2d::circle([bx, by], ra));
         scene.label(cut_id, format!("antipad_{i}"));
     }
-    if via.has_slots() {
+    if is_slot {
         let cut_id = scene.remove_conductor(gnd, Shape2d::rect([-ra, -half_p], [ra, half_p]));
         scene.label(cut_id, "antipad_slot");
     }
@@ -224,13 +229,14 @@ pub fn build_top_antipad_scene(via: &ViaConfig, ra: f64, outer_margin_m: f64) ->
 
 /// Meshes the plane beside the entry trace from above, see [`build_top_antipad_scene`].
 pub fn mesh_top_antipad(config: &Via25dConfig) -> Result<Meshed2d, String> {
-    mesh_antipad(config, config.via.antipad_radius_beside(FeedEnd::Entry))
+    let (via, end) = (&config.via, FeedEnd::Entry);
+    mesh_antipad(config, via.antipad_radius_beside(end), via.has_slot_beside(end))
 }
 
-fn mesh_antipad(config: &Via25dConfig, ra: f64) -> Result<Meshed2d, String> {
+fn mesh_antipad(config: &Via25dConfig, ra: f64, is_slot: bool) -> Result<Meshed2d, String> {
     let half_p = 0.5 * config.via.via_pitch_m().unwrap_or(0.0);
     let margin = (0.6 * ra).max(0.6e-3);
-    let scene = build_top_antipad_scene(&config.via, ra, margin)?;
+    let scene = build_top_antipad_scene(&config.via, ra, is_slot, margin)?;
     let pad = (0.25 * (half_p + ra)).max(4.0 * config.resolution_2d_m);
     let fine_box = Aabb2d::new(
         [-(ra + pad), -(half_p + ra + pad)],
@@ -253,17 +259,14 @@ fn mesh_antipad(config: &Via25dConfig, ra: f64) -> Result<Meshed2d, String> {
 /// shapes are wrong in the same way, and the sizes that match fit those that match in 3D.
 pub(crate) fn with_round_antipads(config: &Via25dConfig) -> Result<Via25dConfig, String> {
     let mut round = config.clone();
-    round.via.antipad_shape = AntipadShape::Round;
-    if !config.via.has_slots() {
-        return Ok(round);
-    }
+    round.via.clear_slots();
     let mut known: Vec<(f64, f64)> = Vec::new();
-    for layer in config.via.antipad_layers() {
+    for layer in config.via.slot_layers() {
         let slot_m = config.via.antipad_diameter_at(layer);
         let round_m = match known.iter().find(|(slot, _)| *slot == slot_m) {
             Some(&(_, round_m)) => round_m,
             None => {
-                let round_m = matching_round_antipad(config, &round, slot_m)?;
+                let round_m = matching_round_antipad(config, slot_m)?;
                 known.push((slot_m, round_m));
                 round_m
             }
@@ -273,17 +276,17 @@ pub(crate) fn with_round_antipads(config: &Via25dConfig) -> Result<Via25dConfig,
     Ok(round)
 }
 
-/// Diameter of the circles in `round` that hold as much charge as the slot of width `slot_m` in `slotted`.
-fn matching_round_antipad(slotted: &Via25dConfig, round: &Via25dConfig, slot_m: f64) -> Result<f64, String> {
+/// Diameter of the circles that hold as much charge as a slot of width `slot_m`.
+fn matching_round_antipad(config: &Via25dConfig, slot_m: f64) -> Result<f64, String> {
     // 1 / C is close to a line over ln(diameter), as it is for a coaxial line
-    let inverse = |config: &Via25dConfig, ln_d: f64| Ok::<_, String>(1.0 / antipad_charge(config, 0.5 * ln_d.exp())?);
+    let inverse = |is_slot: bool, ln_d: f64| Ok::<_, String>(1.0 / antipad_charge(config, 0.5 * ln_d.exp(), is_slot)?);
     let start = slot_m.ln();
-    let wanted = inverse(slotted, start)?;
-    let mut last = (start, inverse(round, start)?);
+    let wanted = inverse(true, start)?;
+    let mut last = (start, inverse(false, start)?);
     // A slot is never like circles that are smaller. Most are like some that are up to 10 % larger.
     let mut ln_d = start + 0.05;
     for _ in 0..3 {
-        let now = (ln_d, inverse(round, ln_d)?);
+        let now = (ln_d, inverse(false, ln_d)?);
         let slope = (now.1 - last.1) / (now.0 - last.0);
         if !(slope.is_finite() && slope > 0.0) {
             break;
@@ -299,8 +302,8 @@ fn matching_round_antipad(slotted: &Via25dConfig, round: &Via25dConfig, slot_m: 
 }
 
 /// Charge on the `+` barrel of a pair at ±1 V, from above and per metre of a plane with openings of radius `ra`.
-fn antipad_charge(config: &Via25dConfig, ra: f64) -> Result<f64, String> {
-    let (scene, discrete, _) = mesh_antipad(config, ra)?;
+fn antipad_charge(config: &Via25dConfig, ra: f64, is_slot: bool) -> Result<f64, String> {
+    let (scene, discrete, _) = mesh_antipad(config, ra, is_slot)?;
     let net = |name| scene.net_by_name(name).ok_or("the antipads of a pair have two barrels");
     let (plus, minus) = (net("sig_p")?, net("sig_n")?);
     let excitations = vec![vec![(plus, 1.0), (minus, -1.0)]];

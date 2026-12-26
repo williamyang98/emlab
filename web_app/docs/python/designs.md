@@ -290,7 +290,7 @@ the ring, `StitchingFence(per_wavelength=10, freq_hz=5e9)` or `StitchingFence(pi
 fence, and `GroundVia(shape="square")` for vias that mesh with fewer cells. A setting that can't be
 built, such as a return via on a trace, raises `ValueError` and says which via and why.
 
-Every layer shares the via's `antipad_diameter_m`, `pad_diameter_m` and `unused_pads`, until `with_layer` gives one its
+Every layer shares the via's `antipad_diameter_m`, `antipad_shape`, `pad_diameter_m` and `unused_pads`, until `with_layer` gives one its
 own. A layer's number is its index in `stackup.layers`, as in the app. `None` makes it follow the others again:
 
 ```python
@@ -304,8 +304,8 @@ print([round(small.pad_diameter_at(i) / MM, 1) for i in (fab.entry_layer, fab.ex
 # [0.8, 0.5]
 ```
 
-`antipad_shape="slot"` gives a pair one slot round both vias instead of a circle round each, on all layers and as wide as
-their antipads:
+`antipad_shape="slot"` gives a pair one slot round both vias instead of a circle round each, as wide as their
+antipads. With `with_layer`, only one layer has it:
 
 ```python
 from em_lab import via_25d
@@ -314,6 +314,8 @@ pair = via_3d.ViaConfig.from_preset("4_layer_through_hole_differential").replace
 slotted = pair.replace(antipad_shape="slot")
 print([f"{via_25d.solve(via).tdr.z_ohms.min():.0f} ohm" for via in (pair, slotted)])
 # ['83 ohm', '85 ohm']
+print(slotted.slot_layers(), pair.with_layer(2, antipad_shape="slot").slot_layers())
+# [0, 2, 4, 6] [2]
 ```
 
 A barrel that runs past a feed layer leaves a stub, which notches S21 at its quarter wavelength.

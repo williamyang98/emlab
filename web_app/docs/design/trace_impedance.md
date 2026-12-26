@@ -148,7 +148,7 @@ A via is measured on the board, with its drill, pads, antipads and the ground vi
 - A layer is a plane to the via if there is ground around it there, whatever else is on that layer.
 - The model needs a ground via. Without one within 2.5 mm, it takes one at that distance, and a caveat says that the real impedance is higher.
 - Each layer has its own antipad and pad, with their sizes on the board. Both vias of a pair have the same model, so it gets the mean of their antipads, and the pads of the first.
-- The model of a pair has [one slot round both vias](./via_25d_solver#a-slot-round-both-vias) if most of the planes have. A plane has one if its opening is about as wide between the vias as beside them. Two round antipads that overlap are narrower there. A caveat names the planes that have the other shape.
+- A plane has [one slot round both vias](./via_25d_solver#a-slot-round-both-vias) of a pair if its opening is about as wide between the vias as beside them. Two round antipads that overlap are narrower there. Each layer of the model has the shape that it has on the board.
 - It also needs two layers of ground. If fewer reach the via, it takes ground that is further off, and then ground beside the traces that isn't there. A caveat says which.
 
 **In the code:** `Tracer::via_plan` in `via_plan.rs`, `parts_of_jump` in `cascade.rs`, and

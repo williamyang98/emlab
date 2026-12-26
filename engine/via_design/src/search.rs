@@ -211,6 +211,7 @@ impl ViaConfig {
                 beside_slot.map(|a| a.cos().abs()).fold(1.0, f64::min).max(0.1)
             }
         };
+        let slot_r = self.slot_layers().into_iter().map(|i| self.antipad_radius_at(i)).reduce(f64::max);
         // The clearances below are to radii.
         let diameters = |lo: f64, hi: f64| (2.0 * lo, 2.0 * hi);
         match param {
@@ -227,7 +228,8 @@ impl ViaConfig {
             ViaSearchParam::TraceGap(_) => (0.08e-3, 1.5e-3),
             ViaSearchParam::RingDistance => {
                 let min_barrel = self.barrel_radius_m() + rr + 0.08e-3;
-                let min_antipad = (self.max_antipad_radius_m() + rr + 0.05e-3) / clear;
+                let min_slot = slot_r.map_or(0.0, |r| (r + rr + 0.05e-3) / clear);
+                let min_antipad = (self.max_antipad_radius_m() + rr + 0.05e-3).max(min_slot);
                 let min_neigh = match half_gap {
                     Some(h) if h > 1e-6 => rr / h.sin() + 0.05e-3,
                     _ => 0.0,
@@ -256,7 +258,8 @@ impl ViaConfig {
             }
             ViaSearchParam::ReturnViaDiameter => {
                 let by_barrel = rc - self.barrel_radius_m() - 0.08e-3;
-                let by_antipad = clear * rc - self.max_antipad_radius_m() - 0.04e-3;
+                let by_slot = slot_r.map_or(f64::INFINITY, |r| clear * rc - r);
+                let by_antipad = (rc - self.max_antipad_radius_m()).min(by_slot) - 0.04e-3;
                 let by_neigh = half_gap.map_or(0.4e-3, |h| rc * h.sin() - 0.04e-3);
                 let max_clear = by_barrel.min(by_antipad).min(by_neigh).clamp(0.08e-3, 0.5e-3);
                 diameters(0.04e-3_f64.min(max_clear * 0.5), max_clear)
@@ -270,6 +273,12 @@ impl ViaConfig {
                 });
                 let pad = opened_pour.map(|i| self.pad_radius_at(i) + MIN_COPPER_CLEARANCE_M).fold(0.0, f64::max);
                 let lo = (self.barrel_radius_m() + 0.08e-3).max(0.15e-3).max(pad);
+                let is_slotted = match param {
+                    ViaSearchParam::LayerAntipad(layer) => self.has_slot_at(layer),
+                    ViaSearchParam::ExitAntipadDiameter => self.exit_planes().into_iter().any(|i| self.has_slot_at(i)),
+                    _ => self.slot_layers().into_iter().any(follows),
+                };
+                let clear = if is_slotted { clear } else { 1.0 };
                 let hi = (clear * rc - rr - 0.04e-3).max(lo + 0.1e-3).min(2.5e-3);
                 diameters(lo, hi.max(lo + 0.1e-3))
             }

@@ -21,8 +21,8 @@ The middle column has three tables, and a panel each for the signal via, the ret
   panel. Editing a value makes it the layer's own, in full colour, and ⟲ gives it up again.
 - **Antipad and gap are the same thing.** The gap is from the copper of the via on that layer: the pad, or the barrel
   where there is no pad. Edit either.
-- **A pair can have one slot instead of two round antipads**, on all layers. The slot is as wide as the antipad of its
-  layer, and return vias keep out of it.
+- **A pair can have one slot instead of two round antipads.** The Signal Via panel has the shape for all layers, and the
+  table that of each one. A slot is as wide as the antipad of its layer, and return vias keep out of it.
 - **A pad can't be left out** where a trace joins the via or the barrel ends. Its diameter can still be the layer's own.
 - **The drawing in the table and the diagrams in the panels aren't to scale.** They say what is there and what a symbol
   measures. The sizes are in the 3D preview: pointing at a field marks its size there, and editing it turns the camera
@@ -36,8 +36,8 @@ The middle column has three tables, and a panel each for the signal via, the ret
 `ViaConfig` in `engine/via_design/src/config.rs` is the design that the page, both solvers, the optimiser, the importer of
 boards and Python share.
 
-- **`layers` has what single layers have of their own**: an antipad, a pad, or the diameter of the pad. All others
-  follow `antipad_diameter_m`, `unused_pads` and `pad_diameter_m`. Ask for `antipad_diameter_at` or `pad_diameter_at` of
+- **`layers` has what single layers have of their own**: an antipad, its shape, a pad, or the diameter of the pad. All
+  others follow `antipad_diameter_m`, `antipad_shape`, `unused_pads` and `pad_diameter_m`. Ask for `antipad_diameter_at` or `pad_diameter_at` of
   a layer instead of reading the fields.
 - **`exit_trace_width`, `exit_trace_gap_m` and `pour.exit_trace_gap_m` are of the Out trace**, and `None` means as at
   the entry. Ask for `trace_width_at`, `trace_gap_at` or `coplanar_gap_at` of an end instead of reading the fields.
