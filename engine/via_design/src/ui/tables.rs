@@ -1,21 +1,16 @@
-//! The tables of the calculator: the traces on their two layers, the copper layers with the via drawn beside them, and
-//! the dielectrics.
+//! The tables of the calculator: the traces on their two layers, the copper layers with the via drawn beside them and
+//! its drill below, and the dielectrics.
 //!
 //! A layer has the same number here as in the list of layers, and is selected in both at once.
 
-use egui::{
-    Align, Color32, CursorIcon, DragValue, Layout, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui,
-    UiBuilder, pos2, vec2,
-};
-use pcb_stackup::ui::{active_pcb_theme, layer_color, rgb_to_color32};
-
+use egui::{Align, DragValue, Label, Layout, Rect, Response, RichText, Sense, Ui, UiBuilder, vec2};
 use pcb_stackup::{CopperContent, DielectricPreset, LengthUnit, StackupLayerKind};
 use visualiser_ui::ui::{self, Palette, Tone, icons, theme};
 
-use super::diagrams;
+use super::{diagrams, drawing, layers};
 use super::form::{ICON_WIDTH, decimals, name, tune_button};
 use super::panels::Fields;
-use crate::{AntipadShape, BoardSide, FeedEnd, TraceWidth, ViaConfig, ViaSearchParam, preview3d::Editing};
+use crate::{AntipadShape, FeedEnd, TraceWidth, ViaConfig, ViaSearchParam, preview3d::Editing};
 
 /// Of a header with the units in the line of the titles, and of one with them under the titles.
 const HEADER_HEIGHT: [f32; 2] = [24.0, 38.0];
@@ -28,8 +23,6 @@ const MARGIN: f32 = 6.0;
 const PADDING: f32 = theme::PANEL_PADDING as f32;
 /// The least width of the column of layers that has room for their names.
 const NAMED_WIDTH: f32 = 64.0;
-/// The least and most width of the drawing of the via.
-const DRAWING_WIDTH: [f32; 2] = [26.0, 108.0];
 /// The least and most width of the diagram of the traces.
 const DIAGRAM_WIDTH: [f32; 2] = [88.0, 240.0];
 
@@ -44,6 +37,7 @@ enum Unit {
 
 #[derive(Clone, Copy)]
 struct Column {
+    /// With the symbol, if it has one, after the last space.
     title: &'static str,
     unit: Unit,
     help: &'static str,
@@ -73,7 +67,7 @@ const COPPER: [Column; 8] = [
         width: [46.0, 64.0],
     },
     Column {
-        title: "Pad",
+        title: "Pad Dp",
         unit: Unit::Size,
         help: "Whether the via has a pad, and its diameter. It needs one where a trace joins it or the barrel ends. \
                Elsewhere it is unused: it adds capacitance, and many fabs remove it. A grey diameter follows the \
@@ -81,11 +75,11 @@ const COPPER: [Column; 8] = [
         width: [62.0, 100.0],
     },
     Column {
-        title: "Antipad",
+        title: "Antipad Da",
         unit: Unit::Size,
         help: "Diameter of the opening in the ground copper round the via. Grey follows the Default row; edit it to \
                set this layer's own.",
-        width: [48.0, 84.0],
+        width: [54.0, 84.0],
     },
     Column {
         title: "Gap",
@@ -143,7 +137,7 @@ fn trace_columns(config: &ViaConfig) -> (Vec<TraceColumn>, Vec<Column>) {
             Column {
                 title: "Trace",
                 unit: Unit::None,
-                help: "Of port 1 (In) or port 2 (Out). Choose their layers under Copper Layers.",
+                help: "Of port 1 (In) or port 2 (Out). Choose their layers in the table below.",
                 width: [36.0, 48.0],
             },
         ),
@@ -247,8 +241,18 @@ impl Grid {
             let next = (i + 1..columns.len()).find(|&k| !columns[k].title.is_empty());
             let right = next.map_or(self.right(), |k| self.columns[k].min);
             let span = egui::Rangef::new(self.columns[i].min, right);
-            let title = egui::WidgetText::from(RichText::new(title.trim_end()).weak());
-            let title = title.into_galley(ui, None, f32::INFINITY, egui::TextStyle::Body);
+            let galley = |text: &str| {
+                let text = egui::WidgetText::from(RichText::new(text.trim_end()).weak());
+                text.into_galley(ui, None, f32::INFINITY, egui::TextStyle::Body)
+            };
+            let (mut title, mut under) = (galley(&title), under);
+            // Its symbol goes to the line of the unit where the title has no room for it
+            if let Some((name, symbol)) = column.title.rsplit_once(' ').filter(|_| !is_one_line)
+                && title.size().x > span.span() - GAP
+            {
+                title = galley(name);
+                under = format!("{symbol} {under}");
+            }
             // The numbers of the layers speak for themselves
             if title.size().x > span.span() {
                 continue;
@@ -357,10 +361,10 @@ fn length(
 fn layer_cell(ui: &mut Ui, config: &ViaConfig, layer: usize) {
     let own = &config.stackup.layers[layer];
     let is_named = ui.available_width() >= NAMED_WIDTH;
-    let number = ui.add(egui::Label::new(RichText::new(format!("L{layer}")).strong()).selectable(false));
+    let number = ui.add(Label::new(RichText::new(format!("L{layer}")).strong()).selectable(false));
     if is_named {
         ui.add_space(2.0);
-        ui.add(egui::Label::new(RichText::new(&own.name).weak()).selectable(false).truncate());
+        ui.add(Label::new(RichText::new(&own.name).weak()).selectable(false).truncate());
     } else {
         number.on_hover_text(&own.name);
     }
@@ -389,18 +393,29 @@ pub(super) fn tables_ui(
     });
     fields.unit = *unit;
     table(ui, "via_design:traces", |ui| traces_ui(ui, config, selected, fields));
-    ui::title_bar(ui, "Copper Layers", |_| ());
-    table(ui, "via_design:copper", |ui| copper_ui(ui, config, selected, fields));
+    let kind = config.via_kind().label();
+    ui::title_bar(ui, "Copper Layers and Signal Via", |ui| ui.weak(kind));
+    let place = table(ui, "via_design:copper", |ui| copper_ui(ui, config, selected, fields));
+    let cell = ui::panel_body(ui, |ui| layers::drill_ui(ui, config, fields));
+    // After all cells, for the size that is in use
+    let used = fields.spotlight.editing.or(fields.spotlight.pointed);
+    let marked = match used {
+        Some(Editing::PadDiameter | Editing::LayerPad { .. }) => Some("Dp"),
+        Some(Editing::AntipadDiameter | Editing::LayerAntipad { .. } | Editing::PadGap { .. }) => Some("Da"),
+        _ => cell.as_deref(),
+    };
+    drawing::drawing_ui(ui, &place, config, selected, marked, used);
     ui::title_bar(ui, "Dielectrics", |_| ());
     table(ui, "via_design:dielectrics", |ui| dielectrics_ui(ui, config, selected, fields));
     *config != before
 }
 
 /// A table from edge to edge of its panel. One that needs more width than there is scrolls sideways.
-fn table(ui: &mut Ui, id: &str, add_contents: impl FnOnce(&mut Ui)) {
+fn table<R>(ui: &mut Ui, id: &str, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
     let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 0.0);
-    egui::ScrollArea::horizontal().id_salt(id).auto_shrink([false, true]).show(ui, add_contents);
+    let area = egui::ScrollArea::horizontal().id_salt(id).auto_shrink([false, true]).show(ui, add_contents);
     ui.spacing_mut().item_spacing.y = spacing;
+    area.inner
 }
 
 fn traces_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, fields: &mut Fields) {
@@ -414,7 +429,7 @@ fn traces_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, 
             grid.cell(ui, row, column, |ui| match kind {
                 TraceColumn::Layer => layer_cell(ui, config, layer),
                 TraceColumn::End => {
-                    ui.add(egui::Label::new(end_name(end)).selectable(false));
+                    ui.add(Label::new(end_name(end)).selectable(false));
                 }
                 TraceColumn::Width => width_cell(ui, config, end, layer, selected, fields),
                 TraceColumn::PairGap => {
@@ -486,7 +501,13 @@ fn trace_buttons(ui: &mut Ui, config: &mut ViaConfig, end: FeedEnd, layer: usize
     }
 }
 
-fn copper_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, fields: &mut Fields) {
+/// The table of the copper layers. Returns the place that it leaves for the drawing of the via.
+fn copper_ui(
+    ui: &mut Ui,
+    config: &mut ViaConfig,
+    selected: &mut Option<usize>,
+    fields: &mut Fields,
+) -> drawing::Place {
     let layers = config.copper_indices();
     let is_pair = config.is_differential();
     let mut columns = COPPER.to_vec();
@@ -494,7 +515,8 @@ fn copper_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, 
         columns.insert(6, SHAPE);
     }
     let [gap, buttons] = [6, 7].map(|column| column + usize::from(is_pair));
-    let (grid, drawing) = Grid::new(ui, &columns, HEADER_HEIGHT[1], Some(DRAWING_WIDTH), layers.len() + 1);
+    let width = drawing::width(config, ui.available_width());
+    let (grid, rect) = Grid::new(ui, &columns, HEADER_HEIGHT[1], Some(width), layers.len() + 1);
     grid.header(ui, &columns, fields.unit);
     default_row(ui, &grid, config, fields);
     let rows: Vec<_> = layers.into_iter().zip(1..).collect();
@@ -536,8 +558,8 @@ fn copper_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, 
             }
         });
     }
-    let centres: Vec<_> = rows.into_iter().map(|(layer, row)| (layer, grid.row_centre(row))).collect();
-    drawing_ui(ui, drawing, &centres, config, selected);
+    let rows = rows.into_iter().map(|(layer, row)| (layer, grid.row_centre(row))).collect();
+    drawing::Place { rect, clip: ui.clip_rect(), rows, row_height: ROW_HEIGHT }
 }
 
 /// The first row of the copper layers: the pad and antipad of all layers without their own.
@@ -546,7 +568,7 @@ fn default_row(ui: &mut Ui, grid: &Grid, config: &mut ViaConfig, fields: &mut Fi
     // It has no thickness, so its title can be wider than the number of a layer
     let help = "For all layers without a pad or antipad of their own, whose values are grey";
     grid.span(ui, 0, 0..=1, |ui| {
-        ui.add(egui::Label::new(RichText::new("Default").strong()).selectable(false)).on_hover_text(help);
+        ui.add(Label::new(RichText::new("Default").strong()).selectable(false)).on_hover_text(help);
     });
     let unit = fields.unit;
     let mut size = |ui: &mut Ui, param, label: &str, help: &str, range_m, value_m: &mut f64| {
@@ -884,154 +906,9 @@ fn dielectrics_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usi
     }
 }
 
-/// The via in the stackup, seen from the side, with each copper layer beside its row: `rows` are the layers and the
-/// middle of their rows. It shows what is on each layer, not how large it is: that is for the 3D preview. The ends of
-/// the drill can be dragged.
-fn drawing_ui(ui: &mut Ui, rect: Rect, rows: &[(usize, f32)], config: &mut ViaConfig, selected: &mut Option<usize>) {
-    /// Half the height of a copper layer.
-    const COPPER: f32 = 4.0;
-    /// How far the drill reaches past the copper layer it ends on, and a backdrilled barrel past its trace.
-    const PAST: f32 = 7.0;
-    // Half their widths, as a share of that of the drawing
-    const DRILL: f32 = 0.1;
-    const BACKDRILL: f32 = 0.16;
-    const PAD: f32 = 0.22;
-    const ANTIPAD: f32 = 0.34;
-    let pal = Palette::of_ui(ui);
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0, pal.well);
-    let Some(&(first, _)) = rows.first() else {
-        return;
-    };
-
-    // The dielectrics between two copper layers share the height between their rows
-    let layer_count = config.stackup.layers.len();
-    let mut area = |ui: &mut Ui, layer: usize, y: egui::Rangef| {
-        let band = Rect::from_x_y_ranges(rect.x_range(), y);
-        if config.stackup.layers[layer].is_dielectric() {
-            painter.rect_filled(band, 0, layer_color(ui, &config.stackup, layer));
-        }
-        let hit = ui.interact(band, ui.scope_id().with(("drawing", layer)), Sense::click());
-        name(&hit, format!("L{layer} in the drawing"));
-        if hit.clicked() {
-            *selected = Some(layer);
-        }
-        if *selected == Some(layer) && config.stackup.layers[layer].is_dielectric() {
-            painter.rect_stroke(band, 0, Stroke::new(2.0, pal.accent), StrokeKind::Inside);
-        }
-    };
-    let board_top = rows[0].1 - 0.5 * ROW_HEIGHT;
-    let ends = |k: usize| rows.get(k).map_or((layer_count, rect.bottom()), |&(layer, y)| (layer, y));
-    for k in 0..=rows.len() {
-        let (from, y0) = if k == 0 { (0, board_top) } else { (rows[k - 1].0 + 1, rows[k - 1].1) };
-        let (to, y1) = ends(k);
-        let height = (y1 - y0) / (to - from).max(1) as f32;
-        for (nth, layer) in (from..to).enumerate() {
-            let y = y0 + nth as f32 * height;
-            area(ui, layer, egui::Rangef::new(y, y + height));
-        }
-    }
-    for &(layer, y) in rows {
-        area(ui, layer, egui::Rangef::new(y - COPPER, y + COPPER));
-    }
-
-    let backdrills = [(BoardSide::Top, config.backdrill_top), (BoardSide::Bottom, config.backdrill_bottom)];
-    let x = rect.center().x;
-    let halves = [DRILL, BACKDRILL, PAD, ANTIPAD].map(|share| share * rect.width());
-    let [drill_half, backdrill_half, pad_half, antipad_half] = halves;
-    let across = |from: f32, to: f32, y: f32| Rect::from_x_y_ranges(from..=to, y - COPPER..=y + COPPER);
-    let antipads = config.antipad_layers();
-    for &(layer, y) in rows {
-        let color = layer_color(ui, &config.stackup, layer);
-        let own = &config.stackup.layers[layer];
-        let feed = FeedEnd::ALL.into_iter().find(|&end| config.feed_idx(end) == Some(layer));
-        if own.is_ground() {
-            let opening = if antipads.contains(&layer) { antipad_half } else { 0.0 };
-            if feed != Some(FeedEnd::Entry) {
-                painter.rect_filled(across(rect.left(), x - opening, y), 0, color);
-            }
-            if feed != Some(FeedEnd::Exit) {
-                painter.rect_filled(across(x + opening, rect.right(), y), 0, color);
-            }
-        }
-        if let Some(end) = feed {
-            let trace = if end == FeedEnd::Entry { across(rect.left(), x, y) } else { across(x, rect.right(), y) };
-            painter.rect_filled(trace, 0, color);
-        }
-        if config.has_pad(layer) {
-            painter.rect_filled(across(x - pad_half, x + pad_half, y), 0, color);
-        }
-        if *selected == Some(layer) {
-            let bar = across(rect.left(), rect.right(), y);
-            painter.rect_stroke(bar, 0, Stroke::new(1.5, pal.accent), StrokeKind::Inside);
-        }
-    }
-
-    // The barrel, and what a backdrill took of it
-    let Some((top, bottom)) = config.drill_indices() else {
-        return;
-    };
-    let y_of = |layer: usize| rows.iter().find(|&&(i, _)| i == layer).map_or(board_top, |&(_, y)| y);
-    let drill = [y_of(top) - PAST, y_of(bottom) + PAST];
-    let mut barrel = drill;
-    for (side, backdrill) in backdrills {
-        if backdrill.is_none() {
-            continue;
-        }
-        let hole = match side {
-            BoardSide::Top => {
-                barrel[0] = y_of(config.entry_layer) - PAST;
-                egui::Rangef::new(y_of(first) - COPPER, barrel[0])
-            }
-            BoardSide::Bottom => {
-                barrel[1] = y_of(config.exit_layer) + PAST;
-                egui::Rangef::new(barrel[1], rows[rows.len() - 1].1 + COPPER)
-            }
-        };
-        let hole = Rect::from_x_y_ranges(x - backdrill_half..=x + backdrill_half, hole);
-        painter.rect_filled(hole, 0, pal.well);
-        let outline = [hole.left_top(), hole.right_top(), hole.right_bottom(), hole.left_bottom(), hole.left_top()];
-        painter.extend(egui::Shape::dashed_line(&outline, Stroke::new(1.0, pal.text_muted), 4.0, 3.0));
-    }
-    let gold = rgb_to_color32(active_pcb_theme(ui.ctx()).palette().via_gold);
-    painter.rect_filled(Rect::from_x_y_ranges(x - drill_half..=x + drill_half, barrel[0]..=barrel[1]), 1, gold);
-
-    for (side, y) in [(BoardSide::Top, drill[0]), (BoardSide::Bottom, drill[1])] {
-        drill_grip_ui(ui, pos2(x, y), side, rows, config, pal);
-    }
-}
-
-/// The handle at one end of the drill, where there is more than one layer that it can end on.
-fn drill_grip_ui(ui: &Ui, at: Pos2, side: BoardSide, rows: &[(usize, f32)], config: &mut ViaConfig, pal: &Palette) {
-    let options = config.drill_end_layers(side);
-    if options.len() < 2 {
-        return;
-    }
-    let (what, end) = match side {
-        BoardSide::Top => ("Drag to choose the layer that the drill starts on", "Start of the drill"),
-        BoardSide::Bottom => ("Drag to choose the layer that the drill stops on", "End of the drill"),
-    };
-    let grip = Rect::from_center_size(at, vec2(20.0, 14.0));
-    let response = ui.interact(grip, ui.scope_id().with(("grip", end)), Sense::drag());
-    name(&response, end.to_owned());
-    let is_held = response.hovered() || response.dragged();
-    let fill: Color32 = if is_held { pal.accent } else { pal.panel };
-    ui.painter().circle(at, 4.0, fill, Stroke::new(1.5, pal.accent));
-    let response = response.on_hover_cursor(CursorIcon::ResizeVertical).on_hover_text(what);
-    if response.dragged()
-        && let Some(pointer) = response.interact_pointer_pos()
-    {
-        let distance = |y: f32| (y - pointer.y).abs();
-        let allowed = rows.iter().filter(|(layer, _)| options.contains(layer));
-        if let Some(&(layer, _)) = allowed.min_by(|a, b| distance(a.1).total_cmp(&distance(b.1))) {
-            config.set_drill_end(side, layer);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use egui::accesskit::Role;
+    use egui::{accesskit::Role, pos2};
     use egui_kittest::{Harness, kittest::Queryable as _};
 
     use super::*;
@@ -1115,7 +992,8 @@ mod tests {
         }
         let left = |label: &str| h.get_by_label(label).rect().left();
         assert_eq!(left("L1 in the drawing"), edge + PADDING);
-        assert!((left("Copper Layers") - edge - PADDING).abs() < 1.0, "title at {}", left("Copper Layers"));
+        let title = left("Copper Layers and Signal Via");
+        assert!((title - edge - PADDING).abs() < 1.0, "title at {title}");
     }
 
     #[test]
@@ -1353,6 +1231,51 @@ mod tests {
         assert_eq!(h.state().config.drill, ViaSpan::Layers { top: 0, bottom: 4 }, "it has to reach the exit");
         drag(&mut h, "Layer L10");
         assert_eq!(h.state().config.drill, ViaSpan::Through);
+    }
+
+    #[test]
+    fn the_drawing_has_both_vias_of_a_pair() {
+        let single = harness(ViaConfig::stub_6layer_default());
+        let second = "End of the drill, second via";
+        assert!(has(&single, "End of the drill") && !has(&single, second));
+
+        let mut h = harness(ViaConfig::stub_6layer_default().with_differential(true));
+        let ends = ["End of the drill", second].map(|end| h.get_by_label(end).rect().center());
+        assert!(ends[0].x + 40.0 < ends[1].x && ends[0].y == ends[1].y, "{ends:?}");
+        let to = pos2(ends[1].x, h.get_by_label("Layer L6").rect().center().y);
+        h.drag_at(ends[1]);
+        h.run_steps(2);
+        h.hover_at(to);
+        h.run_steps(2);
+        h.drop_at(to);
+        h.run();
+        assert_eq!(h.state().config.drill, ViaSpan::Layers { top: 0, bottom: 6 }, "either moves both");
+    }
+
+    #[test]
+    fn the_drill_is_set_below_the_copper_layers() {
+        let mut h = harness(ViaConfig::stub_6layer_default());
+        let top = |h: &Tables, label: &str| h.get_by_label(label).rect().top();
+        for field in ["Drill Ø, signal via", "Drilled, signal via", "Backdrill bottom"] {
+            assert!(top(&h, "Layer L10") < top(&h, field) && top(&h, field) < top(&h, "Dielectrics"), "{field}");
+        }
+        click(&mut h, "Backdrill bottom");
+        assert!(h.state().config.backdrill_bottom.is_some() && has(&h, "Stub left, bottom"));
+        h.state_mut().config.drill = ViaSpan::Layers { top: 0, bottom: 4 };
+        h.run_steps(3);
+        assert!(!has(&h, "Backdrill bottom"), "no stub is left");
+        assert!(has(&h, "To, signal via") && h.state().config.backdrill_bottom.is_none());
+    }
+
+    #[test]
+    fn a_symbol_goes_under_its_title_in_a_narrow_column() {
+        let h = harness(ViaConfig::stub_6layer_default());
+        assert!(has(&h, "Antipad Da") && has(&h, "Pad Dp"));
+        let mut h = h;
+        h.set_size(vec2(400.0, 1200.0));
+        h.run();
+        assert!(!has(&h, "Antipad Da") && has(&h, "Antipad") && has(&h, "Da (mm)"));
+        assert!(has(&h, "Pour"), "a title without a symbol stays");
     }
 
     #[test]

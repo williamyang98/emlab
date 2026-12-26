@@ -1,5 +1,5 @@
-//! The diagram of each panel of the via: what its symbols measure. Nothing in them is to scale, and they don't change
-//! with a size: the 3D preview shows those.
+//! The diagrams of the traces, the return vias and the via fence: what their symbols measure. Nothing in them
+//! is to scale, and they don't change with a size: the 3D preview shows those.
 
 use std::f32::consts::TAU;
 
@@ -7,25 +7,26 @@ use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKi
 use pcb_stackup::ui::{active_pcb_theme, layer_color, rgb_to_color32};
 use visualiser_ui::ui::Palette;
 
-use crate::{AntipadShape, FeedEnd, ViaConfig, ViaShape};
+use crate::{FeedEnd, ViaConfig, ViaShape};
 
 /// Half the height of a copper layer seen from the side.
 const COPPER: f32 = 3.0;
 
-struct Sketch<'a> {
-    painter: Painter,
+/// A picture with symbols, in the colours of the board.
+pub(super) struct Sketch<'a> {
+    pub painter: Painter,
     rect: Rect,
-    pal: &'a Palette,
+    pub pal: &'a Palette,
     /// The symbol of the field in use, which stands out.
     marked: Option<&'a str>,
     signal: Color32,
     ground: Color32,
     dielectric: Color32,
-    gold: Color32,
+    pub gold: Color32,
 }
 
 impl<'a> Sketch<'a> {
-    fn new(ui: &Ui, rect: Rect, config: &ViaConfig, marked: Option<&'a str>) -> Self {
+    pub fn new(ui: &Ui, rect: Rect, config: &ViaConfig, marked: Option<&'a str>) -> Self {
         let pal = Palette::of_ui(ui);
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 2, pal.well);
@@ -75,7 +76,7 @@ impl<'a> Sketch<'a> {
     }
 
     /// From an edge to the end of a dimension line.
-    fn witness(&self, from: Pos2, to: Pos2) {
+    pub fn witness(&self, from: Pos2, to: Pos2) {
         self.painter.extend(Shape::dashed_line(&[from, to], Stroke::new(1.0, self.pal.text_muted), 3.0, 2.0));
     }
 
@@ -95,13 +96,13 @@ impl<'a> Sketch<'a> {
     }
 
     /// [`Self::arrows`] with the symbol in the middle.
-    fn dimension(&self, symbol: &str, from: Pos2, to: Pos2) {
+    pub fn dimension(&self, symbol: &str, from: Pos2, to: Pos2) {
         self.arrows(symbol, from, to);
         self.text(symbol, from.lerp(to, 0.5), Align2::CENTER_CENTER);
     }
 
     /// The width of something narrow between `from` and `to`: arrows from outside, then the symbol `away` from it.
-    fn narrow_dimension(&self, symbol: &str, from: Pos2, to: Pos2, away: f32) {
+    pub fn narrow_dimension(&self, symbol: &str, from: Pos2, to: Pos2, away: f32) {
         let stroke = self.line(symbol);
         for (tip, towards, length) in [(from, vec2(1.0, 0.0), 9.0), (to, vec2(-1.0, 0.0), away)] {
             self.painter.line_segment([tip - length * towards, tip], stroke);
@@ -127,50 +128,6 @@ impl<'a> Sketch<'a> {
                 self.painter.rect(rect, 0, self.gold, edge, StrokeKind::Outside);
             }
         }
-    }
-}
-
-/// The via from the side, with a pad on the outer layers and an antipad in a plane between them.
-pub(super) fn signal_via(ui: &Ui, rect: Rect, config: &ViaConfig, marked: Option<&str>) {
-    /// Half the widths of the drill, the pad and the antipad.
-    const HALVES: [f32; 3] = [8.0, 20.0, 32.0];
-    /// From the middle to each via of a pair.
-    const PAIR: f32 = 47.0;
-    let s = Sketch::new(ui, rect, config, marked);
-    let [drill, pad, antipad] = HALVES;
-    let is_pair = config.is_differential();
-    let vias = if is_pair { vec![-PAIR, PAIR] } else { vec![0.0] };
-    let (top, bottom) = (39.0, rect.height() - if is_pair { 24.0 } else { 10.0 });
-    let plane = 0.5 * (top + bottom) + 6.0;
-    let edge = s.half_width();
-    s.fill([-edge, edge], [top, bottom], s.dielectric);
-    s.fill([-edge, edge], [plane - COPPER, plane + COPPER], s.ground);
-    // The default shape, not that of single layers
-    if is_pair && config.antipad_shape == AntipadShape::Slot {
-        s.fill([-PAIR, PAIR], [plane - COPPER, plane + COPPER], s.dielectric);
-    }
-    for &x in &vias {
-        s.fill([x - antipad, x + antipad], [plane - COPPER, plane + COPPER], s.dielectric);
-        s.fill([x - pad, x + pad], [top - 2.0 * COPPER, top], s.signal);
-        s.fill([x - pad, x + pad], [bottom, bottom + 2.0 * COPPER], s.signal);
-        s.fill([x - drill, x + drill], [top - 2.0 * COPPER, bottom + 2.0 * COPPER], s.gold);
-    }
-
-    let x = vias[0];
-    for (symbol, half, y, from) in [("Da", antipad, 9.0, plane - COPPER), ("Dp", pad, 24.0, top - 2.0 * COPPER)] {
-        for x in [x - half, x + half] {
-            s.witness(s.at(x, from), s.at(x, y));
-        }
-        s.dimension(symbol, s.at(x - half, y), s.at(x + half, y));
-    }
-    let y = 0.5 * (top + plane - COPPER);
-    s.narrow_dimension("Dd", s.at(x - drill, y), s.at(x + drill, y), 9.0);
-    if is_pair {
-        let y = rect.height() - 9.0;
-        for x in [-PAIR, PAIR] {
-            s.witness(s.at(x, bottom), s.at(x, y));
-        }
-        s.dimension("P", s.at(-PAIR, y), s.at(PAIR, y));
     }
 }
 

@@ -8,11 +8,12 @@ A comparison is needed. For the first via that the page shows, the worst $S_{11}
 
 ## How the design is edited
 
-The middle column has three tables, and a panel each for the signal via, the return vias and the via fence.
+The middle column has three tables, and a panel each for the return vias and the via fence. The signal via is part of
+the table of the copper layers.
 
 - **The traces have a row each**, with their width, the gap of a pair and the gap to the pour. Grey values of the Out
   trace follow the In trace. Editing a value makes it the trace's own, and ⟲ gives up its gaps again. The columns are
-  only there for a pair and for poured layers. Which layers have a trace or pour is chosen under Copper Layers.
+  only there for a pair and for poured layers. Which layers have a trace or pour is chosen in the next table.
 
 - **Copper layers and dielectrics have a table each.** They share only their thickness. Layers have the numbers of the
   list on the left: copper is L0, L2 and so on, with the dielectrics between them. Selecting a layer in one place selects
@@ -25,7 +26,12 @@ The middle column has three tables, and a panel each for the signal via, the ret
 - **A pair can have one slot instead of two round antipads.** Each layer has its shape in the
   table, or follows the Default row. A slot is as wide as the antipad of its layer, and return vias keep out of it.
 - **A pad can't be left out** where a trace joins the via or the barrel ends. Its diameter can still be the layer's own.
-- **The drawing in the table and the diagrams in the panels aren't to scale.** They say what is there and what a symbol
+- **The signal via has no panel of its own**, as its pads and antipads belong to the layers. Its drawing is beside their
+  rows, with both vias of a pair, and the drill is set below them: diameter, pitch of a pair, ends and backdrills. The
+  ends can also be dragged in the drawing.
+- **Da and Dp in the drawing are of the layer in use**, or else of the first one that follows the Default row. They are
+  left out in a narrow window; the titles of the columns have them too.
+- **The drawings and diagrams aren't to scale.** They say what is there and what a symbol
   measures. The sizes are in the 3D preview: pointing at a field marks its size there, and editing it turns the camera
   to it.
 - **Sizes that can't be made together are outlined**, with the reason on hover. The rules are in
@@ -121,8 +127,9 @@ circuit.
 | `optimiser.rs` | The form of the Optimiser, its table and graphs |
 | `optimiser_runs.rs` | The optimiser of one solver, with its runs. Draws nothing |
 
-The fields are in `engine/via_design/src/ui/`: `tables.rs` has the two tables, `layers.rs` the panels, `form.rs` their
-cells, and `diagrams.rs` the diagrams. Tests drive them without a window or a GPU.
+The fields are in `engine/via_design/src/ui/`: `tables.rs` has the tables, `drawing.rs` the via beside the
+copper layers, `layers.rs` the fields of the drill and the panels, `form.rs` their cells, and `diagrams.rs` the
+diagrams. Tests drive them without a window or a GPU.
 
 The 3D Workbench has the shell of the other 3D pages, and the page draws the other tabs. Both show the same bar, through
 `OtherParts` in `engine/visualiser_ui/src/ui/view_bar.rs`.

@@ -1,5 +1,5 @@
-//! The calculator's tables of the traces and layers and the panels under them (signal via, return vias and via
-//! fence), reusable across `via_25d` and `via_3d`.
+//! The calculator's tables of the traces and layers and the panels under them (return vias and via fence),
+//! reusable across `via_25d` and `via_3d`.
 
 use pcb_stackup::LengthUnit;
 
@@ -134,8 +134,8 @@ impl Fields {
     }
 }
 
-/// The tables of the traces and the layers, and under them a panel each for the signal via, the return vias round it
-/// and the fence along the traces. `selected` is the layer that is also selected in the list of layers, and `tuned`
+/// The tables of the traces and the layers, with the signal via, and under them a panel each for the return vias round
+/// it and the fence along the traces. `selected` is the layer that is also selected in the list of layers, and `tuned`
 /// the size that is or was tuned alone.
 pub fn parameters_ui(
     ui: &mut egui::Ui,
@@ -154,7 +154,6 @@ pub fn parameters_ui(
         problems: config.size_problems(),
     };
     let mut changed = tables::tables_ui(ui, config, unit, selected, &mut fields);
-    changed |= layers::signal_via_ui(ui, config, &mut fields);
     changed |= layers::return_vias_ui(ui, config, &mut fields);
     changed |= layers::via_fence_ui(ui, config, &mut fields);
     (PanelResponse { tuned: fields.picked, changed }, fields.spotlight)
@@ -210,7 +209,7 @@ mod tests {
         assert!(config.backdrill_bottom.unwrap().diameter_m > config.drill_diameter_m);
     }
 
-    /// Every number and choice of the three panels is in one of two columns, and as wide as the others.
+    /// Every number and choice under the tables is in one of two columns, and as wide as the others.
     #[test]
     fn the_fields_of_all_panels_line_up() {
         let mut via = ViaConfig::from_preset(crate::ViaPreset::FourLayerToInnerDifferential);
@@ -228,11 +227,16 @@ mod tests {
             );
         harness.run();
         let [left, right] = [
-            ["Backdrill Ø, bottom", "Shape, return vias", "Edge offset, via fence"].as_slice(),
-            &[
+            [
                 "Drill Ø, signal via",
-                "Pitch, signal via",
                 "Drilled, signal via",
+                "Backdrill Ø, bottom",
+                "Shape, return vias",
+                "Edge offset, via fence",
+            ]
+            .as_slice(),
+            &[
+                "Pitch, signal via",
                 "Stub left, bottom",
                 "Distance, return vias",
                 "Placed, return vias",

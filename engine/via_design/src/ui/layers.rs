@@ -1,4 +1,5 @@
-//! The panels under the tables: the signal via, the return vias and the via fence.
+//! The drill of the signal via under the table of the copper layers, and the panels under all tables: the return vias
+//! and the via fence.
 
 use egui::{Label, RichText, Ui};
 use visualiser_ui::ui;
@@ -52,57 +53,41 @@ fn shapes() -> [(ViaShape, String); 2] {
     [(ViaShape::Round, "round".to_owned()), (ViaShape::Square, "square".to_owned())]
 }
 
-/// The drill of the signal via, and how far apart those of a pair are. Its pads and antipads are in the table of the
-/// copper layers. Returns whether it changed where the via goes.
-pub(super) fn signal_via_ui(ui: &mut Ui, config: &mut ViaConfig, fields: &mut Fields) -> bool {
-    let mut changed = false;
-    let kind = config.via_kind().label().to_owned();
-    panel_with_note(ui, "Signal Via", Some(kind), None, fields, |ui, fields| {
-        let cells = &mut Cells::new(ui, "signal via");
-        let picture = cells.picture(ui, 4);
-        let drill = "Of the drilled hole";
-        let range = 0.1e-3..=2.0e-3;
-        cells.param(ui, config, ViaSearchParam::DrillDiameter, "Drill Ø", drill, range, fields, |c| {
-            &mut c.drill_diameter_m
-        });
-        if config.is_differential() {
-            let help = "Between the centres of the + and − vias";
-            let range = 0.4e-3..=3.5e-3;
-            cells.param(ui, config, ViaSearchParam::ViaPitch, "Pitch", help, range, fields, |c| {
-                let crate::ViaTopology::Differential { via_pitch_m, .. } = &mut c.topology else {
-                    unreachable!("a pair");
-                };
-                via_pitch_m
-            });
-        }
-        let has_ends = config.stackup.signal_layer_indices().len() >= 2;
-        if has_ends {
-            changed |= drill_span_ui(ui, cells, config);
-            changed |= backdrills_ui(ui, cells, config, fields);
-        }
-        cells.finish(ui);
-        // Their symbols are in this drawing too
-        let in_table = match fields.spotlight.editing.or(fields.spotlight.pointed) {
-            Some(Editing::PadDiameter) => Some("Dp"),
-            Some(Editing::AntipadDiameter) => Some("Da"),
-            _ => None,
-        };
-        diagrams::signal_via(ui, picture, config, cells.marked().or(in_table));
-        if !has_ends {
-            ui.weak("The via needs two signal layers.");
-        }
+/// The drill of the signal via, and how far apart those of a pair are, below the copper layers with its pads and
+/// antipads. Returns the symbol, or else the label, of the cell being pointed at or edited.
+pub(super) fn drill_ui(ui: &mut Ui, config: &mut ViaConfig, fields: &mut Fields) -> Option<String> {
+    let cells = &mut Cells::new(ui, "signal via");
+    let help = "Of the drilled hole";
+    let range = 0.1e-3..=2.0e-3;
+    cells.param(ui, config, ViaSearchParam::DrillDiameter, "Drill Ø", help, range, fields, |c| {
+        &mut c.drill_diameter_m
     });
-    changed
+    if config.is_differential() {
+        let help = "Between the centres of the + and − vias";
+        let range = 0.4e-3..=3.5e-3;
+        cells.param(ui, config, ViaSearchParam::ViaPitch, "Pitch", help, range, fields, |c| {
+            let crate::ViaTopology::Differential { via_pitch_m, .. } = &mut c.topology else {
+                unreachable!("a pair");
+            };
+            via_pitch_m
+        });
+    }
+    if config.stackup.signal_layer_indices().len() >= 2 {
+        drill_span_ui(ui, cells, config);
+        backdrills_ui(ui, cells, config, fields);
+    } else {
+        ui.weak("The via needs two signal layers.");
+    }
+    cells.marked().map(str::to_owned)
 }
 
 /// Whether the drill is a through-hole, or the layers that it is between.
-fn drill_span_ui(ui: &mut Ui, cells: &mut Cells, config: &mut ViaConfig) -> bool {
-    let before = config.drill;
+fn drill_span_ui(ui: &mut Ui, cells: &mut Cells, config: &mut ViaConfig) {
     let mut custom = matches!(config.drill, ViaSpan::Layers { .. });
     let kind = if custom { config.via_kind().label() } else { "custom span" };
     let options = [(false, "through all layers".to_owned()), (true, kind.to_owned())];
     let help = "Through-hole is the cheapest. A custom span makes a blind or buried via. The ends can also be dragged \
-                in the table of the copper layers.";
+                in the drawing above.";
     if cells.choice(ui, "Drilled", help, &mut custom, &options) {
         config.drill = if custom {
             ViaSpan::Layers { top: config.entry_layer, bottom: config.exit_layer }
@@ -117,12 +102,10 @@ fn drill_span_ui(ui: &mut Ui, cells: &mut Cells, config: &mut ViaConfig) -> bool
         cells.choice(ui, "To", "Copper layer the drill stops on", &mut bottom, &bottoms);
         config.drill = ViaSpan::Layers { top, bottom };
     }
-    config.drill != before
 }
 
 /// The backdrill of each side, while the drill leaves a stub there.
-fn backdrills_ui(ui: &mut Ui, cells: &mut Cells, config: &mut ViaConfig, fields: &mut Fields) -> bool {
-    let mut changed = false;
+fn backdrills_ui(ui: &mut Ui, cells: &mut Cells, config: &mut ViaConfig, fields: &mut Fields) {
     let stubs = ViaConfig { backdrill_top: None, backdrill_bottom: None, ..config.clone() }.stubs();
     let drill_diameter_m = config.drill_diameter_m;
     // At least as much wider as the field shows
@@ -133,7 +116,7 @@ fn backdrills_ui(ui: &mut Ui, cells: &mut Cells, config: &mut ViaConfig, fields:
             BoardSide::Bottom => &mut config.backdrill_bottom,
         };
         let Some(stub) = stubs.iter().find(|stub| stub.side == side).map(|stub| stub.length_m) else {
-            changed |= slot.take().is_some();
+            *slot = None;
             continue;
         };
         let unit = fields.unit;
@@ -144,7 +127,6 @@ fn backdrills_ui(ui: &mut Ui, cells: &mut Cells, config: &mut ViaConfig, fields:
                 residual_stub_m: Backdrill::COMMON_RESIDUAL_STUB_M.min(0.5 * stub),
                 ..Backdrill::for_drill(drill_diameter_m)
             });
-            changed = true;
         }
         let Some(backdrill) = slot else { continue };
         backdrill.diameter_m = backdrill.diameter_m.max(narrowest_m);
@@ -158,12 +140,11 @@ fn backdrills_ui(ui: &mut Ui, cells: &mut Cells, config: &mut ViaConfig, fields:
         {
             let name = format!("{label}, {}", side.label());
             let add = |ui: &mut Ui| form::length(ui, unit, None, size_m, range, &name);
-            changed |= cells.setting(ui, (label, ""), help, |ui| {
-                fields.watch_as(ui, Editing::Backdrill, add).on_hover_text(help).changed()
+            cells.setting(ui, (label, ""), help, |ui| {
+                fields.watch_as(ui, Editing::Backdrill, add).on_hover_text(help);
             });
         }
     }
-    changed
 }
 
 /// `0, 45, 90` for the given angles in degrees.

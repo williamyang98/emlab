@@ -3,6 +3,7 @@
 
 pub mod designer;
 mod diagrams;
+mod drawing;
 mod form;
 pub mod geometry;
 mod layers;
