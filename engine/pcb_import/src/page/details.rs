@@ -38,7 +38,7 @@ impl PcbImportPage {
                     let gap = gap.map(|gap| (gap, solved.layer_name(gap.layer)));
                     cut_details_ui(ui, sample, solved.layer_name(sample.layer), gap);
                 }
-                Picked::Via(i) => via_details_ui(ui, &results.via_jumps[i]),
+                Picked::Via(i) => via_details_ui(ui, &results.via_jumps[i], |layer| solved.layer_name(layer)),
                 Picked::ViaPart(via, i) => {
                     let via = &results.via_jumps[via];
                     let part = &via.parts[i];
@@ -99,12 +99,15 @@ fn cut_details_ui(ui: &mut egui::Ui, s: &SliceResult, layer: &str, gap: Option<(
     }
 }
 
-fn via_details_ui(ui: &mut egui::Ui, via: &ViaJumpResult) {
+fn via_details_ui<'a>(ui: &mut egui::Ui, via: &ViaJumpResult, layer_name: impl Fn(usize) -> &'a str) {
     detail_row(ui, "At", format!("{:.2} mm", via.distance_m * 1e3));
     detail_row(ui, "Impedance", format!("{:.1} Ω", via.z0_ohms));
     detail_row(ui, "Of its barrel alone", format!("{:.1} Ω", via.core_z_ohms));
     detail_row(ui, "Drill", format!("Ø {:.2} mm", via.drill_diameter_m * 1e3));
     detail_row(ui, "Pad", format!("Ø {:.2} mm", via.pad_diameter_m * 1e3));
+    for &(layer, pad_m) in via.pads.iter().filter(|(_, pad_m)| (pad_m - via.pad_diameter_m).abs() > 1e-9) {
+        detail_row(ui, &format!("Pad on {}", layer_name(layer)), format!("Ø {:.2} mm", pad_m * 1e3));
+    }
     detail_row(ui, "Antipad", format!("Ø {:.2} mm", via.antipad_diameter_m * 1e3));
     if let Some(pitch_m) = via.via_pitch_m {
         detail_row(ui, "Pitch", format!("{:.2} mm", pitch_m * 1e3));

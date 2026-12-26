@@ -181,7 +181,7 @@ fn mostly_affects(param: ViaSearchParam) -> &'static str {
         },
         ViaSearchParam::AntipadDiameter => "All of the via",
         ViaSearchParam::ExitAntipadDiameter => "The end of the via",
-        ViaSearchParam::LayerAntipad(_) => "The via near that layer",
+        ViaSearchParam::LayerAntipad(_) | ViaSearchParam::LayerPad(_) => "The via near that layer",
         ViaSearchParam::PadDiameter => "The start and end of the via",
         ViaSearchParam::ViaPitch | ViaSearchParam::DrillDiameter => "The middle of the via",
         ViaSearchParam::RingDistance | ViaSearchParam::ReturnViaDiameter => "The middle and end of the via",
@@ -194,9 +194,9 @@ fn mostly_affects(param: ViaSearchParam) -> &'static str {
 fn body_title(param: ViaSearchParam) -> Option<&'static str> {
     match param {
         ViaSearchParam::LayerAntipad(_) => Some("Antipad of one layer, which then has its own instead of Da"),
-        ViaSearchParam::PadDiameter | ViaSearchParam::DrillDiameter | ViaSearchParam::ReturnViaDiameter => {
-            Some("Pad and drills")
-        }
+        ViaSearchParam::PadDiameter => Some("Pads"),
+        ViaSearchParam::LayerPad(_) => Some("Pad of one layer, which then has its own instead of Dp"),
+        ViaSearchParam::DrillDiameter | ViaSearchParam::ReturnViaDiameter => Some("Drills"),
         ViaSearchParam::LayerThickness(_) => {
             Some("Heights. Automatic and tuned traces are fitted to them")
         }

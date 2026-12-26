@@ -35,7 +35,10 @@ pub struct ViaJumpResult {
     pub entry_layer: usize,
     pub exit_layer: usize,
     pub drill_diameter_m: f64,
+    /// That of the entry layer (metres).
     pub pad_diameter_m: f64,
+    /// That of each copper layer where the via has a pad, by its stackup row, from the top down (metres).
+    pub pads: Vec<(usize, f64)>,
     /// That of the first plane that it goes through, or of the pour without one (metres).
     pub antipad_diameter_m: f64,
     pub return_via_count: usize,

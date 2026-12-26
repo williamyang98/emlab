@@ -375,7 +375,18 @@ def test_via_layers_have_antipads_and_pads_of_their_own() -> None:
     with pytest.raises(ValueError, match="layer 3 has no antipad"):
         via.param_bounds("antipad_diameter_m", layer=3)
     with pytest.raises(ValueError, match="same on all layers"):
+        via.param_bounds("drill_diameter_m", layer=8)
+
+    # A pad has its size on each layer too, once there is one
+    small = own.with_layer(8, pad_diameter_m=0.5 * MM)
+    assert small.pad_diameter_at(8) == 0.5 * MM and small.pad_diameter_at(4) == via.pad_diameter_m
+    assert small.layers[8] == ViaLayer(antipad_diameter_m=1.3 * MM, pad=True, pad_diameter_m=0.5 * MM)
+    assert small.with_layer(8, pad_diameter_m=None) == own
+    assert via.with_size("pad_diameter_m", 0.5 * MM, layer=4).pad_diameter_at(4) == 0.5 * MM
+    with pytest.raises(ValueError, match="layer 8 has no pad"):
         via.param_bounds("pad_diameter_m", layer=8)
+    with pytest.raises(ValueError, match="pad on L4 must be at least"):
+        via.with_layer(4, pad_diameter_m=0.1 * MM)
 
     # The pour's opening is the antipad of its layer
     poured = via.with_poured_feeds()

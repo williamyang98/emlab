@@ -9,9 +9,6 @@ What the [Via page](../design/via_page) and its two solvers leave out.
 - **Antipads that aren't round**, such as one slot round both vias of a pair, which is common for fast pairs. Every
   antipad is a circle round each barrel. Where: `ViaLayer` in `config.rs`, and the side solve in 2.5D. Done when a pair
   with such a slot can be drawn, and 2.5D is as close to 3D as for one without.
-- **A pad diameter for each layer.** All layers share `pad_diameter_m`, but boards often have smaller pads on inner
-  layers. Where: `ViaLayer`, and the importer in `engine/pcb_import/src/via_plan.rs`. Done when an imported board keeps
-  the pads of each layer.
 - **The drill can change the impedance of the traces in 3D.** The mesh merges edges that are closer than 0.4 cells. If
   the edge of a barrel is that close to the edge of a trace, the shared line lies between the two, so the trace gets
   too wide or too narrow along its whole length. To see it: with cells of 0.05 mm, the entry trace of the preset

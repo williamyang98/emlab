@@ -361,6 +361,9 @@ class ViaLayerPlan:
     @property
     def has_pad(self) -> bool: ...
     @property
+    def pad_diameter_m(self) -> float | None:
+        """Diameter of the pad, if there is one."""
+    @property
     def is_plane(self) -> bool:
         """The model takes it for a ground plane."""
     @property

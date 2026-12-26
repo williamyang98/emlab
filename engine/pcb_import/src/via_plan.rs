@@ -60,6 +60,7 @@ pub struct ViaJumpPlan {
     pub entry_layer: usize,
     pub exit_layer: usize,
     pub drill_diameter_m: f64,
+    /// That of the entry layer. The others are in `layers`.
     pub pad_diameter_m: f64,
     /// Each copper layer of the board, from the top down.
     pub layers: Vec<ViaLayerPlan>,
@@ -78,7 +79,8 @@ pub struct ViaLayerPlan {
     pub layer: usize,
     /// The hole goes through it.
     pub is_drilled: bool,
-    pub has_pad: bool,
+    /// Of the via's pad on this layer (metres), if it has one.
+    pub pad_diameter_m: Option<f64>,
     /// The model takes it for a ground plane.
     pub is_plane: bool,
     /// How far the ground stays from the via's centre (metres): the radius of its antipad, or of the clearance beside
@@ -205,7 +207,10 @@ impl Tracer<'_> {
     }
 }
 
-/// The pad of a via as drilled, drawn or guessed (metres).
+/// How much wider than its drill a pad is at least in the model (metres).
+const MIN_PAD_RING_M: f64 = 0.10e-3;
+
+/// The pad of a via on its entry layer, as drilled, drawn or guessed (metres).
 fn pad_diameter(board: &PcbBoard, jump: &ViaJump) -> f64 {
     let drill = &jump.drill;
     let measured =
@@ -214,7 +219,7 @@ fn pad_diameter(board: &PcbBoard, jump: &ViaJump) -> f64 {
         .pad_diameter_m
         .or_else(measured)
         .unwrap_or(drill.drill_diameter_m + 0.25e-3)
-        .max(drill.drill_diameter_m + 0.10e-3)
+        .max(drill.drill_diameter_m + MIN_PAD_RING_M)
 }
 
 /// How far ground probably stays from the centre of a via that has none around it (metres).
@@ -321,7 +326,7 @@ impl Tracer<'_> {
         let layers = self.ground_around_step(step).into_iter().map(|layer| ViaLayerPlan {
             layer: layer.row,
             is_drilled: layer.is_drilled,
-            has_pad: layer.has_traces || (layer.is_drilled && self.has_drawn_pad(jump, layer.row)),
+            pad_diameter_m: self.pad_diameter_on(jump, &layer),
             is_plane: model.via.stackup.layers[layer.row].is_plane(),
             ground_radius_m: layer.ground_radius_m,
         });
@@ -391,10 +396,17 @@ impl Tracer<'_> {
         }
     }
 
-    /// Whether the board has a pad for the via of `jump` on `row`.
-    fn has_drawn_pad(&self, jump: &ViaJump, row: usize) -> bool {
-        let pad_m = self.board.measure_pad_diameter_m(jump.center, row, jump.drill.net.as_deref());
-        pad_m.is_some_and(|pad_m| pad_m > jump.drill.drill_diameter_m)
+    /// The pad of the via of `jump` on `layer` (metres), as drawn. Without a drawn one, the layer that the trace leaves
+    /// on has that of the entry layer, and the others have none.
+    fn pad_diameter_on(&self, jump: &ViaJump, layer: &LayerAtVia) -> Option<f64> {
+        let drill_m = jump.drill.drill_diameter_m;
+        let of_entry = pad_diameter(self.board, jump);
+        if layer.row == jump.entry_layer {
+            return Some(of_entry);
+        }
+        let drawn = self.board.measure_pad_diameter_m(jump.center, layer.row, jump.drill.net.as_deref());
+        let drawn = drawn.filter(|&pad_m| layer.is_drilled && pad_m > drill_m);
+        drawn.map(|pad_m| pad_m.max(drill_m + MIN_PAD_RING_M)).or(layer.has_traces.then_some(of_entry))
     }
 
     /// The model of `step`, and the middles of the ground vias in it.
@@ -407,6 +419,8 @@ impl Tracer<'_> {
 
         let trace_gap_m = before.and_then(|cut| cut.pair_gap_m);
         let ground = self.ground_around_step(step);
+        let pads: Vec<Option<f64>> = ground.iter().map(|layer| self.pad_diameter_on(jump_p, layer)).collect();
+        let largest_pad_m = pads.iter().flatten().copied().fold(pad_d, f64::max);
         let antipads = |beside_traces: bool| {
             let layers = ground.iter().filter(move |l| l.is_drilled && l.has_traces == beside_traces);
             layers.filter_map(|l| l.ground_radius_m)
@@ -434,7 +448,7 @@ impl Tracer<'_> {
             return_vias: ring,
             topology: match via_pitch_m {
                 Some(pitch) => ViaTopology::Differential {
-                    via_pitch_m: pitch.max(pad_d + 0.10e-3),
+                    via_pitch_m: pitch.max(largest_pad_m + 0.10e-3),
                     trace_gap_m: trace_gap_m.unwrap_or(0.18e-3).max(MIN_PAIR_GAP_M),
                 },
                 None => ViaTopology::SingleEnded,
@@ -450,17 +464,19 @@ impl Tracer<'_> {
             via_cfg.trace_width = TraceWidth::FixedM(width_m);
             via_cfg.exit_trace_width = Some(TraceWidth::FixedM(widths[1].unwrap_or(width_m)));
         }
-        for layer in ground.iter().filter(|layer| layer.is_drilled) {
+        for (layer, pad_m) in ground.iter().zip(pads).filter(|(layer, _)| layer.is_drilled) {
+            let pad_r = 0.5 * pad_m.unwrap_or(pad_d);
             let radius_m = match (layer.has_traces, layer.ground_radius_m) {
                 (false, None) => None,
                 (false, Some(radius_m)) => Some(radius_m.max(barrel_r + 0.10e-3)),
-                (true, Some(radius_m)) => Some(radius_m.max(0.5 * pad_d + MIN_POUR_GAP_M)),
-                (true, None) => Some(0.5 * pad_d + POUR_PAD_GAP_M),
+                (true, Some(radius_m)) => Some(radius_m.max(pad_r + MIN_POUR_GAP_M)),
+                (true, None) => Some(pad_r + POUR_PAD_GAP_M),
             };
-            let has_unused_pad = !layer.has_traces && self.has_drawn_pad(jump_p, layer.row);
+            let has_unused_pad = !layer.has_traces && pad_m.is_some();
             via_cfg.edit_layer(layer.row, |own| {
                 own.antipad_diameter_m = radius_m.map(|radius_m| 2.0 * radius_m);
                 own.pad = has_unused_pad.then_some(true);
+                own.pad_diameter_m = pad_m.filter(|pad_m| (pad_m - pad_d).abs() > 1e-9);
             });
         }
         if let Some(gap_m) = before.and_then(|cut| self.trace_pour_gap(cut)) {
@@ -652,7 +668,7 @@ mod tests {
         }
     }
 
-    /// The hole in In1 is larger, and only In2 has an unused pad.
+    /// The hole in In1 is larger, and only In2 has an unused pad, which is smaller. The pad at the exit is larger.
     #[test]
     fn the_via_model_gets_the_antipad_and_the_pad_of_each_layer() {
         let mut board = PcbBoard::demo_4layer_single_ended();
@@ -661,13 +677,20 @@ mod tests {
             board.layers.iter_mut().find(|layer| layer.stackup_row == row).unwrap().features.push(feature);
         };
         add(&mut board, 2, CopperFeature::clear_circle(center, 0.9e-3));
-        add(&mut board, 4, CopperFeature::round_pad(center, 0.6e-3, Some("SIG1".into())));
+        add(&mut board, 4, CopperFeature::round_pad(center, 0.45e-3, Some("SIG1".into())));
+        add(&mut board, 6, CopperFeature::round_pad(center, 0.7e-3, Some("SIG1".into())));
         let cfg = CrossSectionConfig { sample_step_m: 2.0e-3, ..Default::default() };
         let plan = TracePlan::single_ended(Arc::new(board), "SIG1", &cfg).unwrap();
         let via = plan.via_jumps().next().unwrap();
         let model = &via.model.via;
         assert!(is_near(model.antipad_radius_at(2), 0.9e-3) && is_near(model.antipad_radius_at(4), 0.55e-3), "{model:?}");
         assert_eq!([0, 2, 4, 6].map(|row| model.has_pad(row)), [true, false, true, true]);
+        let pads = [0, 4, 6].map(|row| model.pad_diameter_at(row));
+        assert!(pads.iter().zip([0.6e-3, 0.45e-3, 0.7e-3]).all(|(d, drawn)| is_near(*d, drawn)), "{pads:?}");
+        assert_eq!([0, 6].map(|row| model.has_own_pad_size(row)), [false, true]);
+        let planned: Vec<_> = via.layers.iter().map(|layer| layer.pad_diameter_m).collect();
+        assert_eq!(planned, [Some(pads[0]), None, Some(pads[1]), Some(pads[2])]);
+        model.validate().unwrap();
         assert!(is_near(via.zone_radius_m, 0.9e-3));
     }
 

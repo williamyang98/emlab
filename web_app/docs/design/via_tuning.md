@@ -122,6 +122,7 @@ largest. The last column says whether the optimiser tunes the size if you don't 
 | Trace width `W` | −1.6 to −4.0 Ω | The trace | Along that trace | Tuned |
 | Trace gap `S` of a pair | +1.8 to +2.6 Ω | The trace | Along the traces | Not tuned: the width is |
 | Pad `Dp` | −1.0 to −3.3 Ω, −7.4 Ω if it is very large | The pads | The start and end of the via | Not tuned: fabs use the smallest pad that they can |
+| Pad of one layer | Its share of `Dp` | That pad | The via near that layer | Not tuned: each costs a run |
 | Antipad `Da` | +0.7 to +2.1 Ω | The planes, and the pads next to them | All of the via | Tuned, if the drill passes a plane |
 | Exit antipad `Da2` | +0.3 to +1.3 Ω | The planes and the pad at the exit | The end of the via | Tuned, if the two ends differ |
 | Antipad of one layer | Its share of `Da` | That plane, and a pad next to it | The via near that layer | Not tuned: each costs a run |
@@ -131,8 +132,9 @@ largest. The last column says whether the optimiser tunes the size if you don't 
 | Return via drill `Dr` | −0.2 to −0.9 Ω | The barrel | As `Rc` | Not tuned, as `Dd` |
 | Height `H` of a dielectric | Either way | The barrel, the pads and the traces | The via there, and its traces | Not tuned: it changes the whole board |
 
-- **`Da` is that of every plane without an antipad of its own.** `Da2` is worth a size of its own where the ends differ,
-  as from a top trace to an inner one. An inner pad between two planes has 2 to 3 times the capacitance of one on top.
+- **`Da` is that of every plane without an antipad of its own**, and `Dp` that of every pad without a size of its own.
+  `Da2` is worth a size of its own where the ends differ, as from a top trace to an inner one. An inner pad between two
+  planes has 2 to 3 times the capacitance of one on top.
 - **The gap only works if the width stays.** An automatic width follows the gap and undoes it.
 - **Heights have no simple rule**, as automatic traces are fitted to them again.
 - **Some sizes do nearly the same.** A smaller pad and a larger antipad both take capacitance away. Pick the one that
@@ -189,6 +191,8 @@ larger, in Ω, in 2.5D and then in 3D with cells of 0.05 mm:
 
 - **Antipads do more in 3D**, up to three times as much at the exit. **`Rc` does less** for a single via, about 60 %. So
   after tuning in 2.5D, expect to need less change of the antipads and more of `Rc`.
+- **The pad of one layer** does the same in both, at the same time. 20 % larger, one pad lowers the TDR by 2.0 to 2.9 Ω
+  in 2.5D and by 2.2 to 3.3 Ω in 3D, on the 4-layer via and the one from top to inner.
 - **The drill** was checked from 0.20 to 0.46 mm on the 4-layer via: −19.1 Ω in 2.5D and −18.5 Ω in 3D, in the middle.
   Smaller changes of the drill can also move the [traces in 3D](../todo/vias), which is only the mesh.
 

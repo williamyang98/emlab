@@ -25,6 +25,8 @@ pub enum ViaSearchParam {
     /// Width of the trace at one port.
     TraceWidth(FeedEnd),
     PadDiameter,
+    /// Of the pad on one copper layer (see [`ViaConfig::pad_layers`]), which then no longer follows the others.
+    LayerPad(usize),
     /// Height of one dielectric.
     LayerThickness(usize),
     LayerEpsilonR(usize),
@@ -49,6 +51,7 @@ impl ViaSearchParam {
             Self::LayerAntipad(idx) => format!("Antipad diameter on L{idx}"),
             Self::TraceWidth(_) => format!("Trace width {symbol}"),
             Self::PadDiameter => format!("Pad diameter {symbol}"),
+            Self::LayerPad(idx) => format!("Pad diameter on L{idx}"),
             Self::LayerThickness(idx) => format!("{} Height {symbol}", layer(idx)),
             Self::LayerEpsilonR(idx) => format!("{} {symbol}", layer(idx)),
         }
@@ -67,6 +70,7 @@ impl ViaSearchParam {
             Self::LayerAntipad(idx) => format!("Da L{idx}"),
             Self::TraceWidth(end) => config.trace_width_symbol(end).to_string(),
             Self::PadDiameter => "Dp".to_owned(),
+            Self::LayerPad(idx) => format!("Dp L{idx}"),
             Self::LayerThickness(idx) => format!("H{idx}"),
             Self::LayerEpsilonR(idx) => format!("ER{idx}"),
         }
@@ -83,6 +87,11 @@ impl ViaSearchParam {
     /// Whether it opens the antipads, of all layers or of some.
     pub fn is_antipad(self) -> bool {
         matches!(self, Self::AntipadDiameter | Self::ExitAntipadDiameter | Self::LayerAntipad(_))
+    }
+
+    /// Whether it widens the pads, of all layers or of one.
+    pub fn is_pad(self) -> bool {
+        matches!(self, Self::PadDiameter | Self::LayerPad(_))
     }
 }
 
@@ -105,6 +114,7 @@ impl ViaConfig {
             }
             ViaSearchParam::TraceWidth(end) => self.trace_width_at(end).ok(),
             ViaSearchParam::PadDiameter => Some(self.pad_diameter_m),
+            ViaSearchParam::LayerPad(i) => self.has_pad(i).then(|| self.pad_diameter_at(i)),
             ViaSearchParam::LayerThickness(i) => self.stackup.layer_thickness_m(i),
             ViaSearchParam::LayerEpsilonR(i) => self.stackup.layer_epsilon_r(i),
         }
@@ -145,6 +155,11 @@ impl ViaConfig {
                 self.exit_trace_width = Some(TraceWidth::FixedM(value));
             }
             ViaSearchParam::PadDiameter => self.pad_diameter_m = value,
+            ViaSearchParam::LayerPad(i) => {
+                if self.has_pad(i) {
+                    self.edit_layer(i, |own| own.pad_diameter_m = Some(value));
+                }
+            }
             ViaSearchParam::LayerThickness(i) => self.stackup.set_layer_thickness_m(i, value),
             ViaSearchParam::LayerEpsilonR(i) => self.stackup.set_layer_epsilon_r(i, value),
         }
@@ -189,7 +204,7 @@ impl ViaConfig {
         let diameters = |lo: f64, hi: f64| (2.0 * lo, 2.0 * hi);
         match param {
             ViaSearchParam::ViaPitch => {
-                let lo = (self.pad_diameter_m + 0.05e-3)
+                let lo = (self.pad_diameter_range_m().1 + 0.05e-3)
                     .max(self.drill_diameter_m + 0.10e-3)
                     .max(0.45e-3);
                 let cage_r = rc + rr;
@@ -219,7 +234,7 @@ impl ViaConfig {
                 let own = self.layers.keys().map(|&i| self.antipad_radius_at(i));
                 let min_antipad = own.fold(self.antipad_radius_m(), f64::min);
                 // A ring of copper around the hole, unless it has a narrower one already
-                let max_in_pad = (0.5 * self.pad_diameter_m - 0.1e-3).max(0.5 * self.drill_diameter_m);
+                let max_in_pad = (0.5 * self.pad_diameter_range_m().0 - 0.1e-3).max(0.5 * self.drill_diameter_m);
                 let max_clear = (rc - rr - 0.08e-3)
                     .min(min_antipad - 0.05e-3)
                     .min(max_in_pad)
@@ -237,12 +252,12 @@ impl ViaConfig {
             }
             ViaSearchParam::AntipadDiameter | ViaSearchParam::ExitAntipadDiameter | ViaSearchParam::LayerAntipad(_) => {
                 let follows = |i: usize| self.layers.get(&i).is_none_or(|own| own.antipad_diameter_m.is_none());
-                let opens_pour = self.drilled_pour().any(|i| match param {
+                let opened_pour = self.drilled_pour().filter(|&i| match param {
                     ViaSearchParam::LayerAntipad(layer) => layer == i,
                     ViaSearchParam::AntipadDiameter => follows(i),
                     _ => false,
                 });
-                let pad = if opens_pour { 0.5 * self.pad_diameter_m + MIN_COPPER_CLEARANCE_M } else { 0.0 };
+                let pad = opened_pour.map(|i| self.pad_radius_at(i) + MIN_COPPER_CLEARANCE_M).fold(0.0, f64::max);
                 let lo = (self.barrel_radius_m() + 0.08e-3).max(0.15e-3).max(pad);
                 let hi = (rc - rr - 0.04e-3).max(lo + 0.1e-3).min(2.5e-3);
                 diameters(lo, hi.max(lo + 0.1e-3))
@@ -254,11 +269,16 @@ impl ViaConfig {
                 };
                 (0.08e-3, (0.6 * room).max(0.1e-3))
             }
-            ViaSearchParam::PadDiameter => {
-                // 0.1 mm annular ring up to the antipad edge, the pour or the neighbouring pad.
+            ViaSearchParam::PadDiameter | ViaSearchParam::LayerPad(_) => {
+                // 0.1 mm annular ring up to the antipad edge, the ground on its layers or the neighbouring pad.
                 let lo = self.drill_diameter_m + 0.2e-3;
-                let pour = self.drilled_pour().map(|i| self.antipad_diameter_at(i) - 2.0 * MIN_COPPER_CLEARANCE_M);
-                let hi = pour
+                let sets = |i: usize| match param {
+                    ViaSearchParam::LayerPad(layer) => layer == i,
+                    _ => !self.has_own_pad_size(i),
+                };
+                let in_ground = self.antipad_layers().into_iter().filter(|&i| self.has_pad(i) && sets(i));
+                let hi = in_ground
+                    .map(|i| self.antipad_diameter_at(i) - 2.0 * MIN_COPPER_CLEARANCE_M)
                     .fold(self.antipad_diameter_m, f64::min)
                     .min(self.via_pitch_m().map_or(f64::INFINITY, |p| p - 0.1e-3));
                 (lo, hi.max(lo + 0.05e-3))
@@ -339,5 +359,31 @@ mod tests {
         let poured = config.with_poured_signal_layers();
         let lo = poured.param_bounds(ViaSearchParam::LayerAntipad(0)).0;
         assert!(lo > poured.pad_diameter_m && poured.param_bounds(ViaSearchParam::LayerAntipad(2)).0 < lo);
+    }
+
+    #[test]
+    fn a_layer_with_a_pad_can_be_varied_alone() {
+        let mut via = ViaConfig::from_preset(crate::ViaPreset::FourLayer);
+        let [top, plane, bottom] = [0, 2, 6];
+        assert_eq!(via.pad_layers(), [top, bottom]);
+        let shared_m = via.pad_diameter_m;
+        via.set_param(ViaSearchParam::LayerPad(bottom), 0.5e-3);
+        // A plane without a pad has none to vary
+        via.set_param(ViaSearchParam::LayerPad(plane), 0.5e-3);
+        assert_eq!(via.param_value(ViaSearchParam::LayerPad(plane)), None);
+        assert_eq!([top, plane, bottom].map(|i| via.pad_diameter_at(i)), [shared_m, shared_m, 0.5e-3]);
+        assert_eq!(via.pad_size_on(bottom).symbol(&via), "Dp L6");
+        // All others still follow the shared one
+        via.set_param(ViaSearchParam::PadDiameter, 0.7e-3);
+        assert_eq!([top, bottom].map(|i| via.pad_diameter_at(i)), [0.7e-3, 0.5e-3]);
+
+        // The drill has to fit the smallest pad, and a pair the largest
+        let drill_hi = via.param_bounds(ViaSearchParam::DrillDiameter).1;
+        assert!((drill_hi - 0.3e-3).abs() < 1e-12, "{drill_hi}");
+        // An unused pad stays clear of the plane that it is in
+        via.edit_layer(plane, |own| (own.pad, own.antipad_diameter_m) = (Some(true), Some(0.9e-3)));
+        let hi = via.param_bounds(ViaSearchParam::LayerPad(plane)).1;
+        assert!((hi - (0.9e-3 - 2.0 * MIN_COPPER_CLEARANCE_M)).abs() < 1e-12, "{hi}");
+        assert!(via.with_size(ViaSearchParam::LayerPad(plane), hi).has_pad(plane));
     }
 }

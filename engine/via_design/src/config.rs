@@ -619,8 +619,8 @@ impl Default for ReturnViaRing {
     }
 }
 
-/// What one copper layer has of its own. A `None` follows [`ViaConfig::antipad_diameter_m`] or
-/// [`ViaConfig::unused_pads`], as all other layers do.
+/// What one copper layer has of its own. A `None` follows [`ViaConfig::antipad_diameter_m`],
+/// [`ViaConfig::unused_pads`] or [`ViaConfig::pad_diameter_m`], as all other layers do.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ViaLayer {
     /// Diameter of the opening in the plane or pour round each barrel (metres).
@@ -628,6 +628,8 @@ pub struct ViaLayer {
     /// Whether the barrel has a pad here. Where a trace joins it, or where it ends on a signal layer, it
     /// always has one.
     pub pad: Option<bool>,
+    /// Diameter of the pad, if the barrel has one here (metres).
+    pub pad_diameter_m: Option<f64>,
 }
 
 /// Predicted discontinuity along the signal path from port 1 to port 2.
@@ -688,7 +690,7 @@ pub struct ViaConfig {
 
     /// Diameter of the signal via's drill, which is that of its barrel (metres).
     pub drill_diameter_m: f64,
-    /// Diameter of the round pad where the via meets each microstrip (metres).
+    /// Diameter of the via's round pads (metres). A layer can have one of its own in `layers`.
     pub pad_diameter_m: f64,
     /// Diameter of the antipads, the openings round each barrel in the planes and the pour that it
     /// passes (metres). A layer can have one of its own in `layers`.
@@ -807,9 +809,9 @@ impl ViaConfig {
     /// Gives each poured layer an antipad [`POUR_PAD_GAP_M`] wider than the pad all round, unless it has
     /// one of its own.
     fn open_pour(&mut self) {
-        // Doubled last, so that the radius is exactly the pad's and the gap
-        let diameter_m = 2.0 * (0.5 * self.pad_diameter_m + POUR_PAD_GAP_M);
         for idx in self.pour_layer_indices() {
+            // Doubled last, so that the radius is exactly the pad's and the gap
+            let diameter_m = 2.0 * (self.pad_radius_at(idx) + POUR_PAD_GAP_M);
             self.edit_layer(idx, |layer| {
                 layer.antipad_diameter_m.get_or_insert(diameter_m);
             });
@@ -1210,7 +1212,7 @@ impl ViaConfig {
                 let w = self.trace_width_at(end)?;
                 let dy = (0.5 * via_pitch_m - 0.5 * (w + trace_gap_m)).abs();
                 // The trace ends square at the via's centre: its further edge must be on the pad.
-                let on_pad = dy + 0.5 * w <= 0.5 * self.pad_diameter_m + 1e-9;
+                let on_pad = dy + 0.5 * w <= self.pad_radius_beside(end) + 1e-9;
                 // With the centres in line there is no offset for a dogbone to bridge.
                 Ok(if on_pad || dy < 1e-6 { 0.0 } else { dy })
             }
@@ -1253,7 +1255,7 @@ impl ViaConfig {
                     && drilled.is_some_and(|(a, b)| (a..=b).contains(&i))
             })
             .map(|i| {
-                let bare = 0.5 * self.pad_diameter_m + MIN_COPPER_CLEARANCE_M;
+                let bare = self.pad_radius_at(i) + MIN_COPPER_CLEARANCE_M;
                 let keep = if is_poured(i) { self.antipad_radius_at(i) } else { bare };
                 (keep, format!("is too close to the signal pad on {}", name(i)))
             })
@@ -1844,10 +1846,15 @@ impl ViaConfig {
     pub fn size_problems(&self) -> Vec<(ViaSearchParam, &'static str)> {
         use ViaSearchParam as Size;
         let own_antipad = |i: &usize| self.layers.get(i).and_then(|own| own.antipad_diameter_m);
+        let own_pad = |own: &ViaLayer| own.pad_diameter_m.is_some_and(|d| d < self.drill_diameter_m);
         let mut problems = Vec::new();
         let mut clash = |sizes: [Size; 2], why| problems.extend(sizes.map(|size| (size, why)));
+        let wider = "The drill is wider than the pad";
         if self.drill_diameter_m > self.pad_diameter_m {
-            clash([Size::DrillDiameter, Size::PadDiameter], "The drill is wider than the pad");
+            clash([Size::DrillDiameter, Size::PadDiameter], wider);
+        }
+        for (&i, _) in self.layers.iter().filter(|(_, own)| own_pad(own)) {
+            clash([Size::DrillDiameter, Size::LayerPad(i)], wider);
         }
         let fills = "The drill is as wide as the antipad or wider";
         if self.drill_diameter_m >= self.antipad_diameter_m {
@@ -1857,16 +1864,16 @@ impl ViaConfig {
             clash([Size::DrillDiameter, Size::LayerAntipad(i)], fills);
         }
         for i in self.drilled_pour() {
-            if self.needs_pad(i) && self.antipad_diameter_at(i) <= self.pad_diameter_m {
+            if self.needs_pad(i) && self.antipad_diameter_at(i) <= self.pad_diameter_at(i) {
                 let antipad = if own_antipad(&i).is_some() { Size::LayerAntipad(i) } else { Size::AntipadDiameter };
-                clash([Size::PadDiameter, antipad], "The pad touches the pour: the antipad has to be wider");
+                clash([self.pad_size_on(i), antipad], "The pad touches the pour: the antipad has to be wider");
             }
         }
         if let Some(pitch_m) = self.via_pitch_m() {
             if pitch_m <= self.drill_diameter_m {
                 clash([Size::DrillDiameter, Size::ViaPitch], "The two vias of the pair overlap");
-            } else if pitch_m <= self.pad_diameter_m {
-                clash([Size::PadDiameter, Size::ViaPitch], "The pads of the pair overlap");
+            } else if let Some(i) = self.pad_layers().into_iter().find(|&i| pitch_m <= self.pad_diameter_at(i)) {
+                clash([self.pad_size_on(i), Size::ViaPitch], "The pads of the pair overlap");
             }
         }
         problems
@@ -1949,7 +1956,7 @@ impl ViaConfig {
         }
         let is_kept = self.keeps_unused_pad(layer);
         let is_clear = !self.stackup.layers[layer].is_ground()
-            || 0.5 * self.pad_diameter_m < self.antipad_radius_at(layer);
+            || self.pad_radius_at(layer) < self.antipad_radius_at(layer);
         self.needs_pad(layer) || is_kept && is_clear
     }
 
@@ -1958,10 +1965,57 @@ impl ViaConfig {
         self.layers.get(&layer).and_then(|own| own.pad).unwrap_or(self.unused_pads)
     }
 
+    /// The copper layers on which the barrel has a pad, top to bottom.
+    pub fn pad_layers(&self) -> Vec<usize> {
+        self.copper_indices().into_iter().filter(|&i| self.has_pad(i)).collect()
+    }
+
+    /// Diameter that a pad on `layer` has (metres), also if there is none now.
+    pub fn pad_diameter_at(&self, layer: usize) -> f64 {
+        self.layers.get(&layer).and_then(|own| own.pad_diameter_m).unwrap_or(self.pad_diameter_m)
+    }
+
+    /// Radius that a pad on `layer` has (metres).
+    pub fn pad_radius_at(&self, layer: usize) -> f64 {
+        0.5 * self.pad_diameter_at(layer)
+    }
+
+    /// Radius of the pad that the trace at `end` runs into (metres).
+    pub fn pad_radius_beside(&self, end: FeedEnd) -> f64 {
+        self.pad_radius_at(if end == FeedEnd::Entry { self.entry_layer } else { self.exit_layer })
+    }
+
+    /// The smallest and largest diameter of the pads that there are (metres).
+    pub fn pad_diameter_range_m(&self) -> (f64, f64) {
+        let diameters = self.pad_layers().into_iter().map(|i| self.pad_diameter_at(i));
+        let range = diameters.map(|d| (d, d)).reduce(|(lo, hi), (d, _)| (lo.min(d), hi.max(d)));
+        range.unwrap_or((self.pad_diameter_m, self.pad_diameter_m))
+    }
+
+    /// Radius of the largest pad, for clearances (metres).
+    pub fn max_pad_radius_m(&self) -> f64 {
+        0.5 * self.pad_diameter_range_m().1
+    }
+
+    /// Whether the antipad on `layer` has a diameter of its own.
+    pub fn has_own_antipad(&self, layer: usize) -> bool {
+        self.layers.get(&layer).is_some_and(|own| own.antipad_diameter_m.is_some())
+    }
+
+    /// Whether the pad on `layer` has a diameter of its own.
+    pub fn has_own_pad_size(&self, layer: usize) -> bool {
+        self.layers.get(&layer).is_some_and(|own| own.pad_diameter_m.is_some())
+    }
+
+    /// The size that sets the diameter of the pad on `layer`: its own, or that of all others.
+    pub fn pad_size_on(&self, layer: usize) -> ViaSearchParam {
+        if self.has_own_pad_size(layer) { ViaSearchParam::LayerPad(layer) } else { ViaSearchParam::PadDiameter }
+    }
+
     /// Radius of the signal via's copper on `layer` (metres): of its pad, or of the barrel without one. `None` where
     /// there is no barrel.
     pub fn copper_radius_at(&self, layer: usize) -> Option<f64> {
-        let diameter_m = if self.has_pad(layer) { self.pad_diameter_m } else { self.drill_diameter_m };
+        let diameter_m = if self.has_pad(layer) { self.pad_diameter_at(layer) } else { self.drill_diameter_m };
         self.has_barrel(layer).then_some(0.5 * diameter_m)
     }
 
@@ -2028,8 +2082,7 @@ impl ViaConfig {
 
     /// Whether a plane on the side of the exit has an antipad of its own.
     pub fn has_own_exit_antipad(&self) -> bool {
-        let own = |i| self.layers.get(i).is_some_and(|own| own.antipad_diameter_m.is_some());
-        self.exit_planes().iter().any(own)
+        self.exit_planes().into_iter().any(|i| self.has_own_antipad(i))
     }
 
     /// Gives every plane on the side of the exit an antipad of its own, or none.
@@ -2807,7 +2860,7 @@ impl ViaConfig {
     /// meets its pad, or leaves the pair for a dogbone, to the barrel's centre.
     fn transition_length_m(&self, end: FeedEnd) -> Result<f64, String> {
         let dogbone = self.dogbone_dx_at(end)? * 2f64.sqrt();
-        Ok(dogbone.max(0.5 * self.pad_diameter_m))
+        Ok(dogbone.max(self.pad_radius_beside(end)))
     }
 
     /// The signal path from port 1 to port 2 in five sections, with analytical velocities:
@@ -3030,9 +3083,14 @@ impl ViaConfig {
             {
                 return Err(format!("the antipad on L{i} must be larger than drill_diameter_m (got {d})"));
             }
+            if let Some(d) = own.pad_diameter_m
+                && !(d.is_finite() && d >= self.drill_diameter_m)
+            {
+                return Err(format!("the pad on L{i} must be at least drill_diameter_m (got {d})"));
+            }
         }
         if let Some(i) = self.drilled_pour().find(|&i| {
-            self.needs_pad(i) && self.antipad_diameter_at(i) <= self.pad_diameter_m
+            self.needs_pad(i) && self.antipad_diameter_at(i) <= self.pad_diameter_at(i)
         }) {
             return Err(format!("the pad on L{i} touches the pour: its antipad must be larger than the pad"));
         }
@@ -3060,7 +3118,7 @@ impl ViaConfig {
                             .to_owned(),
                     );
                 }
-                if via_pitch_m <= self.pad_diameter_m {
+                if via_pitch_m <= self.pad_diameter_range_m().1 {
                     return Err(
                         "differential via pads overlap (via_pitch_m must exceed pad_diameter_m)"
                             .to_owned(),
@@ -3077,7 +3135,7 @@ impl ViaConfig {
                     (FeedEnd::Exit, self.exit_length_m),
                 ] {
                     let reach = self.dogbone_dx_at(end)?
-                        + 0.5 * self.pad_diameter_m.max(self.trace_width_at(end)?);
+                        + self.pad_radius_beside(end).max(0.5 * self.trace_width_at(end)?);
                     if reach >= length {
                         return Err("dogbone fanout overlaps port 1 or port 2".to_owned());
                     }
@@ -3088,7 +3146,7 @@ impl ViaConfig {
         let half_p = 0.5 * self.via_pitch_m().unwrap_or(0.0);
         let single_feature_r = self
             .max_antipad_radius_m()
-            .max(0.5 * self.pad_diameter_m)
+            .max(self.max_pad_radius_m())
             .max(self.pour_pad_reach_m())
             .max(self.return_vias.outer_radius_m());
         if half_p + single_feature_r >= 0.5 * self.board_width_m {
@@ -3573,7 +3631,7 @@ impl ViaConfig {
                 };
                 let id = scene.add(
                     Material::pec(),
-                    copper_disc(layer_idx, cx, cy, 0.5 * self.pad_diameter_m),
+                    copper_disc(layer_idx, cx, cy, self.pad_radius_at(layer_idx)),
                 );
                 scene.label(id, format!("{name}{suffix}"));
                 scene.set_meta(
@@ -3856,7 +3914,7 @@ impl ViaConfig {
         // Fine cells out past the clearances and the return vias.
         let cage_r = self
             .max_antipad_radius_m()
-            .max(0.5 * self.pad_diameter_m)
+            .max(self.max_pad_radius_m())
             .max(backdrill_r)
             .max(self.pour_pad_reach_m())
             .max(self.return_vias.outer_radius_m())
@@ -4123,13 +4181,28 @@ mod tests {
         let plane = 2;
         let pour = single.pour_layer_indices()[0];
         type Case<'a> = (&'a ViaConfig, &'a dyn Fn(&mut ViaConfig), [Size; 2]);
-        let cases: [Case<'_>; 6] = [
+        let cases: [Case<'_>; 9] = [
             (&single, &|c| c.drill_diameter_m = c.pad_diameter_m + 1e-4, [Size::DrillDiameter, Size::PadDiameter]),
             (&single, &|c| c.antipad_diameter_m = c.drill_diameter_m, [Size::DrillDiameter, Size::AntipadDiameter]),
             (
                 &single,
                 &|c| c.edit_layer(plane, |own| own.antipad_diameter_m = Some(1e-4)),
                 [Size::DrillDiameter, Size::LayerAntipad(plane)],
+            ),
+            (
+                &single,
+                &|c| c.edit_layer(pour, |own| own.pad_diameter_m = Some(1e-4)),
+                [Size::DrillDiameter, Size::LayerPad(pour)],
+            ),
+            (
+                &single,
+                &|c| c.edit_layer(pour, |own| own.pad_diameter_m = own.antipad_diameter_m),
+                [Size::LayerPad(pour), Size::LayerAntipad(pour)],
+            ),
+            (
+                &pair,
+                &|c| c.edit_layer(0, |own| (own.pad_diameter_m, own.antipad_diameter_m) = (Some(2e-3), Some(3e-3))),
+                [Size::LayerPad(0), Size::ViaPitch],
             ),
             (
                 &single,

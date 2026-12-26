@@ -19,12 +19,18 @@ fn a_layer_can_have_its_own_antipad_and_pad() {
     let dip = |via: ViaConfig| run_sync(&Via25dConfig::from_via(via)).unwrap().tdr.z_min_ohms.unwrap();
     let before = dip(bare.clone());
     for (layer, own, name, is_higher) in [
-        (2, ViaLayer { antipad_diameter_m: Some(1.6e-3), pad: None }, "plane_L2", true),
-        (0, ViaLayer { antipad_diameter_m: Some(0.9e-3), pad: None }, "pour_L0", false),
-        (2, ViaLayer { antipad_diameter_m: None, pad: Some(true) }, "pad_L2", false),
+        (2, ViaLayer { antipad_diameter_m: Some(1.6e-3), ..ViaLayer::default() }, "plane_L2", true),
+        (0, ViaLayer { antipad_diameter_m: Some(0.9e-3), ..ViaLayer::default() }, "pour_L0", false),
+        (2, ViaLayer { pad: Some(true), ..ViaLayer::default() }, "pad_L2", false),
+        (0, ViaLayer { pad_diameter_m: Some(0.5e-3), ..ViaLayer::default() }, "pad_L0", true),
     ] {
         let mut via = bare.clone();
-        via.edit_layer(layer, |l| *l = own);
+        // What it doesn't have of its own stays, such as the antipad of a pour
+        via.edit_layer(layer, |l| {
+            let ViaLayer { antipad_diameter_m, pad, pad_diameter_m } = own;
+            l.antipad_diameter_m = antipad_diameter_m.or(l.antipad_diameter_m);
+            (l.pad, l.pad_diameter_m) = (pad.or(l.pad), pad_diameter_m.or(l.pad_diameter_m));
+        });
         let old = copper(&bare);
         let new: Vec<_> = copper(&via).into_iter().filter(|shape| !old.contains(shape)).collect();
         assert!(new.len() == 1 && new[0].contains(name), "{own:?}: {new:?}");
@@ -171,6 +177,25 @@ fn side_excess_capacitance_vanishes_for_bare_coaxial_barrel() {
         total_excess_ff > 10.0 && total_excess_ff < 600.0,
         "unexpected total excess C: {total_excess_ff:.1} fF"
     );
+}
+
+/// The pad at the inner exit alone, with everything else as drawn.
+#[test]
+fn the_optimiser_tunes_the_pad_of_one_layer() {
+    let cfg = Via25dConfig::from_preset(ViaPreset::FourLayerToInnerDifferential);
+    let layer = cfg.via.exit_layer;
+    let body = [ViaSearchParam::LayerPad(layer)];
+    let mut spec =
+        via_25d::ViaOptimiseSpec::new(via_25d::ViaSolver::Cuts25d, &cfg.via, cfg.via.port_ohms, &[], &body);
+    spec.max_runs = 6;
+    let opt = via_25d::optimise_via_25d(&cfg, spec).unwrap();
+    let (first, best) = (&opt.points()[0], opt.best().unwrap());
+    assert!(best.metrics.score_ohms < first.metrics.score_ohms - 0.1, "{:?} {:?}", first.metrics, best.metrics);
+    let mut expected = first.config.clone();
+    let diameter_m = best.config.pad_diameter_at(layer);
+    assert_ne!(diameter_m, first.config.pad_diameter_at(layer));
+    expected.edit_layer(layer, |own| own.pad_diameter_m = Some(diameter_m));
+    assert_eq!(best.config, expected);
 }
 
 /// The plane next to the inner exit alone, with everything else as drawn.

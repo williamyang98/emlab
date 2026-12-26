@@ -66,20 +66,22 @@ fn tunable(config: &ViaConfig, name: &str, layer: Option<usize>) -> PyResult<Via
     let Some(layer) = layer else {
         return Ok(param);
     };
-    if param != ViaSearchParam::AntipadDiameter {
-        return Err(value_err(format!("{name} is the same on all layers: leave out layer")));
-    }
-    let layers = config.antipad_layers();
+    let (what, layers, param) = match param {
+        ViaSearchParam::AntipadDiameter => ("antipad", config.antipad_layers(), ViaSearchParam::LayerAntipad(layer)),
+        ViaSearchParam::PadDiameter => ("pad", config.pad_layers(), ViaSearchParam::LayerPad(layer)),
+        _ => return Err(value_err(format!("{name} is the same on all layers: leave out layer"))),
+    };
     if !layers.contains(&layer) {
-        return Err(value_err(format!("layer {layer} has no antipad: those with one are {layers:?}")));
+        return Err(value_err(format!("layer {layer} has no {what}: those with one are {layers:?}")));
     }
-    Ok(ViaSearchParam::LayerAntipad(layer))
+    Ok(param)
 }
 
 /// The name in Python of a size that can be tuned, and its layer if it is that of one: the reverse of [`tunable`].
 pub(crate) fn tunable_name(param: ViaSearchParam) -> (&'static str, Option<usize>) {
     match param {
         ViaSearchParam::LayerAntipad(layer) => ("antipad_diameter_m", Some(layer)),
+        ViaSearchParam::LayerPad(layer) => ("pad_diameter_m", Some(layer)),
         ViaSearchParam::LayerThickness(layer) => (THICKNESS, Some(layer)),
         _ => (TUNABLE.iter().find(|(_, known)| *known == param).map_or("", |(name, _)| *name), None),
     }
@@ -562,6 +564,7 @@ fn change_layer(inner: &mut ViaLayer, function: &str, fields: Option<&Bound<'_, 
         match name {
             "antipad_diameter_m" => inner.antipad_diameter_m = value.extract()?,
             "pad" => inner.pad = value.extract()?,
+            "pad_diameter_m" => inner.pad_diameter_m = value.extract()?,
             _ => return Ok(false),
         }
         Ok(true)
@@ -572,7 +575,7 @@ fn change_layer(inner: &mut ViaLayer, function: &str, fields: Option<&Bound<'_, 
 impl PyViaLayer {
     /// `antipad_diameter_m` is the opening round each barrel, in a plane or a pour. `pad` is whether
     /// the barrel has a pad there. It always has one where a trace joins it, and where it ends on a
-    /// signal layer.
+    /// signal layer. `pad_diameter_m` is the size of that pad.
     #[new]
     #[pyo3(signature = (**fields))]
     fn new(fields: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
@@ -591,11 +594,20 @@ impl PyViaLayer {
         self.inner.pad
     }
 
+    #[getter]
+    fn pad_diameter_m(&self) -> Option<f64> {
+        self.inner.pad_diameter_m
+    }
+
     fn __repr__(&self) -> String {
         let pad = self.inner.pad.map_or("None", |pad| if pad { "True" } else { "False" });
         class_repr(
             "ViaLayer",
-            &[("antipad_diameter_m", float_repr(self.inner.antipad_diameter_m)), ("pad", pad.to_owned())],
+            &[
+                ("antipad_diameter_m", float_repr(self.inner.antipad_diameter_m)),
+                ("pad", pad.to_owned()),
+                ("pad_diameter_m", float_repr(self.inner.pad_diameter_m)),
+            ],
         )
     }
 }
@@ -868,7 +880,7 @@ impl PyViaConfig {
     }
 
     /// A copy where `layer`, by its index in `stackup.layers`, has its own `antipad_diameter_m`, `pad`
-    /// or both, as in `ViaLayer`. With `None` it is as all the others again. What isn't given stays.
+    /// or `pad_diameter_m`, as in `ViaLayer`. With `None` it is as all the others again. What isn't given stays.
     #[pyo3(signature = (layer, **changes))]
     fn with_layer(&self, layer: usize, changes: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let mut inner = self.inner.clone();
@@ -989,6 +1001,11 @@ impl PyViaConfig {
     /// Diameter of the antipad on `layer`: its own, or that of all others.
     fn antipad_diameter_at(&self, layer: usize) -> f64 {
         self.inner.antipad_diameter_at(layer)
+    }
+
+    /// Diameter that a pad on `layer` has: its own, or that of all others.
+    fn pad_diameter_at(&self, layer: usize) -> f64 {
+        self.inner.pad_diameter_at(layer)
     }
 
     /// Whether the barrel has a pad on `layer`.
@@ -1254,8 +1271,8 @@ impl PyViaConfig {
     ///
     /// Accepted names: `"return_via_distance_m"`, `"antipad_diameter_m"`, `"exit_antipad_diameter_m"`,
     /// `"via_pitch_m"`, `"trace_gap_m"`, `"exit_trace_gap_m"`, `"drill_diameter_m"`, `"return_via_diameter_m"`,
-    /// `"pad_diameter_m"`, `"trace_width_m"`, `"exit_trace_width_m"`. With `layer`, `"antipad_diameter_m"` is that of
-    /// one copper layer.
+    /// `"pad_diameter_m"`, `"trace_width_m"`, `"exit_trace_width_m"`. With `layer`, `"antipad_diameter_m"` and
+    /// `"pad_diameter_m"` are those of one copper layer.
     #[pyo3(signature = (param, *, layer = None))]
     fn param_bounds(&self, param: &str, layer: Option<usize>) -> PyResult<(f64, f64)> {
         Ok(self.inner.param_bounds(tunable(&self.inner, param, layer)?))

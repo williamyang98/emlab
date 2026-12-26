@@ -118,7 +118,7 @@ class SizeEffect:
 
     @property
     def layer(self) -> int | None:
-        """For the antipad of one copper layer and the height of one dielectric."""
+        """For the antipad or pad of one copper layer and the height of one dielectric."""
 
     @property
     def before_m(self) -> float: ...

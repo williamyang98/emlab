@@ -534,8 +534,8 @@ pub struct BendInductance {
 impl BendInductance {
     /// `None` if the trace has no plane.
     pub fn of(via: &ViaConfig, end: FeedEnd) -> Option<Self> {
-        let height_m = via.feed(end)?.height_m().min(0.5 * via.pad_diameter_m);
-        let pad_radius_m = (0.5 * via.pad_diameter_m).max(via.barrel_radius_m());
+        let height_m = via.feed(end)?.height_m().min(via.pad_radius_beside(end));
+        let pad_radius_m = via.pad_radius_beside(end).max(via.barrel_radius_m());
         let antipad_radius_m = via.antipad_radius_beside(end);
         let shape = 1.0 + (antipad_radius_m / pad_radius_m).max(1.0).ln();
         // Only a quarter, as the bend is a fraction of the height of a via

@@ -57,7 +57,7 @@ ViaTunable: TypeAlias = (
         "trace_gap_m",
         "exit_trace_gap_m",
     ]
-    | tuple[Literal["antipad_diameter_m", "thickness_m"], int]
+    | tuple[Literal["antipad_diameter_m", "pad_diameter_m", "thickness_m"], int]
 )
 
 class GroundVia:
@@ -233,15 +233,21 @@ class ViaLayer:
     """What one copper layer of a via has of its own. `None` is as on all other layers."""
 
     def __new__(
-        cls, *, antipad_diameter_m: float | None = None, pad: bool | None = None
+        cls,
+        *,
+        antipad_diameter_m: float | None = None,
+        pad: bool | None = None,
+        pad_diameter_m: float | None = None,
     ) -> ViaLayer:
         """`antipad_diameter_m` is the opening round each barrel, in a plane or a pour. `pad` is
         whether the barrel has a pad there. It always has one where a trace joins it, and where it
-        ends on a signal layer."""
+        ends on a signal layer. `pad_diameter_m` is the size of that pad."""
     @property
     def antipad_diameter_m(self) -> float | None: ...
     @property
     def pad(self) -> bool | None: ...
+    @property
+    def pad_diameter_m(self) -> float | None: ...
     def __eq__(self, other: object, /) -> bool: ...
 
 
@@ -346,9 +352,9 @@ class ViaConfig:
           index in `stackup.layers`, which the page shows too. `drill` is `None` for a through
           hole, or the `(top, bottom)` layers the barrel joins; barrel past a feed layer is a stub
           (see `stubs`), which `backdrill_top` and `backdrill_bottom` drill out from that face.
-        - `antipad_diameter_m` is the opening round each barrel in all planes and pours, and
-          `unused_pads` whether the barrel has pads on layers without a trace. `layers` has what
-          single layers have of their own (see `with_layer`).
+        - `antipad_diameter_m` is the opening round each barrel in all planes and pours,
+          `pad_diameter_m` the size of all pads, and `unused_pads` whether the barrel has pads on
+          layers without a trace. `layers` has what single layers have of their own (see `with_layer`).
         - `pour` sets the clearance and fence of the ground copper on the layers the stackup
           pours (see `with_poured_feeds`), and `return_vias` is the ring of ground
           vias round each barrel, which has to connect at least two ground layers.
@@ -398,10 +404,11 @@ class ViaConfig:
         *,
         antipad_diameter_m: float | None = ...,
         pad: bool | None = ...,
+        pad_diameter_m: float | None = ...,
     ) -> ViaConfig:
         """A copy where `layer`, by its index in `stackup.layers`, has its own
-        `antipad_diameter_m`, `pad` or both, as in `ViaLayer`. With `None` it is as all the others
-        again. What isn't given stays."""
+        `antipad_diameter_m`, `pad` or `pad_diameter_m`, as in `ViaLayer`. With `None` it is as all
+        the others again. What isn't given stays."""
     @staticmethod
     def coax_4layer() -> ViaConfig:
         """A single through via between top and bottom microstrips, in an even ring of eight
@@ -450,7 +457,8 @@ class ViaConfig:
     @property
     def drill_diameter_m(self) -> float: ...
     @property
-    def pad_diameter_m(self) -> float: ...
+    def pad_diameter_m(self) -> float:
+        """Diameter of the pads on all layers without one of their own."""
     @property
     def antipad_diameter_m(self) -> float:
         """Diameter of the antipads on all layers without one of their own."""
@@ -459,6 +467,8 @@ class ViaConfig:
         """What single copper layers have of their own, by their index in `stackup.layers`."""
     def antipad_diameter_at(self, layer: int) -> float:
         """Diameter of the antipad on `layer`: its own, or that of all others."""
+    def pad_diameter_at(self, layer: int) -> float:
+        """Diameter that a pad on `layer` has: its own, or that of all others."""
     def has_pad(self, layer: int) -> bool:
         """Whether the barrel has a pad on `layer`."""
     @property
@@ -568,8 +578,8 @@ class ViaConfig:
         `None` for a single via that crosses fewer than two planes."""
     def param_bounds(self, param: str, *, layer: int | None = None) -> tuple[float, float]:
         """Valid `(lo, hi)` bounds (metres) for a geometric parameter on this config. With `layer`,
-        `"antipad_diameter_m"` is that of one copper layer. `"thickness_m"` is that of one dielectric and
-        always needs its `layer`. `"trace_gap_m"` and `"exit_trace_gap_m"` are those of a pair."""
+        `"antipad_diameter_m"` and `"pad_diameter_m"` are those of one copper layer. `"thickness_m"` is that
+        of one dielectric and always needs its `layer`. `"trace_gap_m"` and `"exit_trace_gap_m"` are those of a pair."""
     def with_size(self, param: str, value_m: float, *, layer: int | None = None) -> ViaConfig:
         """A copy with one size changed and all others as they are, by its name in `param_bounds`. A trace keeps its
         width when its gap changes. The gap at the entry is that of both traces until the exit has its own."""
@@ -736,10 +746,10 @@ def optimise(
     else, such as the drill, the stackup and the mesh, stays as it is.
 
     `tune` names what to change instead, and all else stays. It can also have `"pad_diameter_m"`,
-    `"drill_diameter_m"`, `"return_via_diameter_m"`, `("antipad_diameter_m", layer)` for the antipad of one
-    copper layer, and `("thickness_m", layer)` for the height of one dielectric. Traces that are tuned or that
-    have a `trace_z0_ohms` are fitted to that height. Each size of the body takes a run of its own. A pair's
-    traces can be tuned by their gap in place of their width, each on its own: `"trace_gap_m"` is that of the
+    `"drill_diameter_m"`, `"return_via_diameter_m"`, `("antipad_diameter_m", layer)` and
+    `("pad_diameter_m", layer)` for those of one copper layer, and `("thickness_m", layer)` for the height
+    of one dielectric. Traces that are tuned or that have a `trace_z0_ohms` are fitted to that height. Each
+    size of the body takes a run of its own. A pair's traces can be tuned by their gap in place of their width, each on its own: `"trace_gap_m"` is that of the
     entry, and `"exit_trace_gap_m"` that of the exit.
 
     It simulates `config`, then a first guess from the solver of `em_lab.via_25d`, and learns from

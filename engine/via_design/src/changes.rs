@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use pcb_stackup::LengthUnit;
 
-use crate::{FeedEnd, ViaConfig, ViaSearchParam};
+use crate::{FeedEnd, ViaConfig, ViaLayer, ViaSearchParam};
 
 impl ViaConfig {
     /// `self` with the settings of `other` that only a 3D run uses: its cells, and the board and air around the via.
@@ -59,13 +59,20 @@ impl ViaConfig {
                 number(&param.symbol(self), from, to, format);
             }
         }
-        // The others follow Da, which is listed already
-        let own = |c: &Self| -> BTreeSet<usize> {
-            c.layers.iter().filter(|(_, own)| own.antipad_diameter_m.is_some()).map(|(&i, _)| i).collect()
-        };
-        for i in &own(self) | &own(before) {
-            let [from, to] = [before, self].map(|c| c.antipad_diameter_at(i));
-            number(&format!("antipad on L{i}"), from, to, &length);
+        // The others follow Da and Dp, which are listed already
+        type Own = fn(&ViaLayer) -> Option<f64>;
+        type At = fn(&ViaConfig, usize) -> f64;
+        let of_layers: [(&str, Own, At); 2] = [
+            ("antipad", |own| own.antipad_diameter_m, Self::antipad_diameter_at),
+            ("pad", |own| own.pad_diameter_m, Self::pad_diameter_at),
+        ];
+        for (name, own, at) in of_layers {
+            let layers = |c: &Self| -> BTreeSet<usize> {
+                c.layers.iter().filter(|(_, layer)| own(layer).is_some()).map(|(&i, _)| i).collect()
+            };
+            for i in &layers(self) | &layers(before) {
+                number(&format!("{name} on L{i}"), at(before, i), at(self, i), &length);
+            }
         }
         // So does the exit's follow the entry's
         if self.exit_trace_gap_m != before.exit_trace_gap_m
@@ -124,7 +131,7 @@ impl ViaConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{TraceWidth, ViaLayer, ViaPreset, ViaSpan};
+    use crate::{TraceWidth, ViaPreset, ViaSpan};
 
     #[test]
     fn changes_name_what_was_edited() {
@@ -142,8 +149,9 @@ mod tests {
         let gap = after(&|c| c.pour.exit_trace_gap_m = Some(0.3e-3));
         let is_poured = before.pour_layer_indices().contains(&before.exit_layer);
         assert_eq!(gap, [if is_poured { "G6 0.25 → 0.30 mm" } else { "other settings" }]);
-        let own = ViaLayer { antipad_diameter_m: Some(1.3e-3), pad: Some(true) };
-        assert_eq!(after(&|c| c.edit_layer(4, |l| *l = own)), ["antipad on L4 1.00 → 1.30 mm", "unused pads"]);
+        let own = ViaLayer { antipad_diameter_m: Some(1.3e-3), pad: Some(true), pad_diameter_m: Some(0.5e-3) };
+        let all = ["antipad on L4 1.00 → 1.30 mm", "pad on L4 0.60 → 0.50 mm", "unused pads"];
+        assert_eq!(after(&|c| c.edit_layer(4, |l| *l = own)), all);
         assert_eq!(after(&|c| c.return_vias.distance_m = 1.2e-3), ["Rc 1.00 → 1.20 mm"]);
         assert_eq!(after(&|c| c.duration_s *= 2.0), ["other settings"]);
         assert_eq!(after(&|c| *c = c.with_differential(true)), ["another kind of via"]);

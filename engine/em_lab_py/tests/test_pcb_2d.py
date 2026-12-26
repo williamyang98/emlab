@@ -428,6 +428,13 @@ def test_via_25d_effects_are_enough_to_tune_a_via() -> None:
     assert errors[-1] < 0.4 * errors[0], errors
 
 
+def test_via_25d_optimiser_tunes_the_pad_of_one_layer() -> None:
+    via = ViaConfig.from_preset("4_layer_top_to_inner_layer_differential")
+    best, _ = via_25d.optimise(via, tune=[("pad_diameter_m", via.exit_layer)], max_runs=4)
+    assert best.via.pad_diameter_at(via.exit_layer) != via.pad_diameter_m
+    assert best.via.pad_diameter_at(via.entry_layer) == best.via.pad_diameter_m == via.pad_diameter_m
+
+
 def test_via_25d_optimiser_tunes_only_what_it_is_told_to() -> None:
     via = ViaConfig.from_preset("6_layer_backdrilled")
     best, results = via_25d.optimise(via, tune=[("antipad_diameter_m", 2)], max_runs=4)
@@ -453,7 +460,8 @@ def test_via_25d_optimiser_tunes_only_what_it_is_told_to() -> None:
         ([("thickness_m", 2)], r"give it a layer of \[1, 3, 5, 7, 9\]"),
         (["trace_gap_m"], "Trace gap S0 cannot be tuned here"),
         ([("antipad_diameter_m", 3)], "layer 3 has no antipad"),
-        ([("pad_diameter_m", 2)], "same on all layers"),
+        ([("pad_diameter_m", 2)], "layer 2 has no pad"),
+        ([("drill_diameter_m", 2)], "same on all layers"),
     ]:
         with pytest.raises(ValueError, match=message):
             via_25d.optimise(via, tune=tune)  # type: ignore[arg-type]

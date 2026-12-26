@@ -271,6 +271,8 @@ pub enum Dimension {
     AntipadDiameter,
     /// Of one copper layer, by its index in the stackup.
     LayerAntipad { layer: usize },
+    /// Of one copper layer, by its index in the stackup.
+    LayerPad { layer: usize },
     /// Of the circle the return vias sit on.
     RingDiameter,
     ReturnViaDiameter,
@@ -304,6 +306,7 @@ impl Dimension {
             Self::PadDiameter => "Dp".to_owned(),
             Self::AntipadDiameter => "Da".to_owned(),
             Self::LayerAntipad { layer } => format!("Da L{layer}"),
+            Self::LayerPad { layer } => format!("Dp L{layer}"),
             Self::RingDiameter => "2Rc".to_owned(),
             Self::TraceWidth { layer, .. } => format!("W{layer}"),
             Self::ReturnViaDiameter => "Dr".to_owned(),
@@ -323,7 +326,11 @@ impl Dimension {
     pub fn is_detail(&self) -> bool {
         matches!(
             self,
-            Self::ReturnViaDiameter | Self::PourGap { .. } | Self::PadGap { .. } | Self::LayerAntipad { .. }
+            Self::ReturnViaDiameter
+                | Self::PourGap { .. }
+                | Self::PadGap { .. }
+                | Self::LayerAntipad { .. }
+                | Self::LayerPad { .. }
         )
     }
 
@@ -466,6 +473,7 @@ impl ViaConfig {
                 | Dimension::PadDiameter
                 | Dimension::AntipadDiameter
                 | Dimension::LayerAntipad { .. }
+                | Dimension::LayerPad { .. }
                 | Dimension::ViaPitch
                 | Dimension::StubLength { .. }
                 | Dimension::BackdrillDepth { .. } => Features::SIGNAL_VIA,
@@ -660,7 +668,15 @@ impl ViaConfig {
         // Round the via, on the top of the drill.
         if let Some((lo, hi)) = self.barrel_z_range() {
             diameter(Dimension::BarrelDiameter, self.drill_diameter_m, hi);
-            diameter(Dimension::PadDiameter, self.pad_diameter_m, hi);
+            // On the first pad with the size that most have, or else on the first one
+            let pads = self.pad_layers();
+            let shared = pads.iter().find(|&&i| !self.has_own_pad_size(i));
+            if let Some(&layer) = shared.or(pads.first()) {
+                diameter(Dimension::PadDiameter, self.pad_diameter_at(layer), spans[layer].1);
+            }
+            for layer in pads {
+                diameter(Dimension::LayerPad { layer }, self.pad_diameter_at(layer), spans[layer].1);
+            }
             let drilled = |i: usize| self.copper_z(i).is_some_and(|z| z >= lo - 1e-12 && z <= hi + 1e-12);
             // On a plane with the size that most have, or else on the first one
             let planes = (0..self.stackup.layers.len()).filter(|&i| self.stackup.layers[i].is_plane() && drilled(i));

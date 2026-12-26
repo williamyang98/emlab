@@ -410,6 +410,7 @@ fn a_layer_can_have_its_own_antipad_and_pad() {
         let labels = [2, 4, 6, 8, 10].into_iter().flat_map(|i| {
             [format!("antipad_ground_L{i}"), format!("pour_clear_L{i}_pad"), format!("nfp_L{i}")]
         });
+        let labels = labels.chain(["pad_top".to_owned(), "pad_bottom".to_owned()]);
         let bounds = labels.filter_map(|label| Some((scene.bounds_of(scene.find_shape(&label).ok()?)?, label)));
         bounds.map(|(b, label)| (label, 1e3 * (b.max.y - b.min.y))).collect::<Vec<_>>()
     };
@@ -430,6 +431,14 @@ fn a_layer_can_have_its_own_antipad_and_pad() {
     cfg.edit_layer(6, |own| own.pad = Some(true));
     let [(label, d)] = &changed(&cfg, &before)[..] else { panic!("{:?}", changed(&cfg, &before)) };
     assert!(label == "nfp_L6" && (d - 1e3 * cfg.pad_diameter_m).abs() < 1e-9, "{label} {d}");
+    cfg.validate().unwrap();
+    // The size of an unused pad, and of one with a trace
+    for (layer, name, mm) in [(6, "nfp_L6", 0.5), (cfg.exit_layer, "pad_bottom", 0.55)] {
+        let before = sizes(&cfg);
+        cfg.edit_layer(layer, |own| own.pad_diameter_m = Some(mm * 1e-3));
+        let [(label, d)] = &changed(&cfg, &before)[..] else { panic!("{:?}", changed(&cfg, &before)) };
+        assert!(label == name && (d - mm).abs() < 1e-9, "{label} {d}");
+    }
     cfg.validate().unwrap();
 
     // A layer can also be the only one without a pad

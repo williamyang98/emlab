@@ -30,6 +30,7 @@ pub enum Editing {
     PadDiameter,
     AntipadDiameter,
     LayerAntipad { layer: usize },
+    LayerPad { layer: usize },
     /// The stubs and backdrills.
     Backdrill,
     RingDistance,
@@ -54,7 +55,8 @@ impl Editing {
             | Self::CopperThickness { .. }
             | Self::PourGap { .. }
             | Self::PadGap { .. }
-            | Self::LayerAntipad { .. } => Features::ALL,
+            | Self::LayerAntipad { .. }
+            | Self::LayerPad { .. } => Features::ALL,
             Self::TraceWidth { .. } | Self::TraceGap { .. } => Features::SIGNAL,
             Self::ViaPitch
             | Self::DrillDiameter
@@ -74,7 +76,8 @@ impl Editing {
             | Self::TraceGap { layer }
             | Self::PourGap { layer }
             | Self::PadGap { layer }
-            | Self::LayerAntipad { layer } => Some(layer),
+            | Self::LayerAntipad { layer }
+            | Self::LayerPad { layer } => Some(layer),
             _ => None,
         }
     }
@@ -110,6 +113,7 @@ impl Editing {
             Self::PourGap { layer } => *dim == Dimension::PourGap { layer },
             Self::PadGap { layer } => *dim == Dimension::PadGap { layer },
             Self::LayerAntipad { layer } => *dim == Dimension::LayerAntipad { layer },
+            Self::LayerPad { layer } => *dim == Dimension::LayerPad { layer },
             Self::ViaPitch => *dim == Dimension::ViaPitch,
             Self::DrillDiameter => *dim == Dimension::BarrelDiameter,
             Self::PadDiameter => *dim == Dimension::PadDiameter,

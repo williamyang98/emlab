@@ -443,6 +443,7 @@ fn editing_a_parameter_shows_just_that_and_then_the_view_comes_back() {
         (E::PourGap { layer: 0 }, PreviewView::Top, vec!["G0"]),
         (E::PadGap { layer: 0 }, PreviewView::Top, vec!["Gap L0"]),
         (E::LayerAntipad { layer: 2 }, PreviewView::Top, vec!["Da L2"]),
+        (E::LayerPad { layer: 4 }, PreviewView::Top, vec!["Dp L4"]),
         (E::ViaPitch, PreviewView::Top, vec!["P"]),
         (E::DrillDiameter, PreviewView::Top, vec!["Dd"]),
         (E::PadDiameter, PreviewView::Top, vec!["Dp"]),

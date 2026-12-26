@@ -859,6 +859,7 @@ pub struct PyViaLayerPlan {
     pub layer: usize,
     pub is_drilled: bool,
     pub has_pad: bool,
+    pub pad_diameter_m: Option<f64>,
     pub is_plane: bool,
     pub ground_radius_m: Option<f64>,
 }
@@ -873,6 +874,7 @@ impl PyViaLayerPlan {
                 ("layer", self.layer.to_string()),
                 ("is_drilled", bool_repr(self.is_drilled)),
                 ("has_pad", bool_repr(self.has_pad)),
+                ("pad_diameter_m", self.pad_diameter_m.map_or("None".into(), float_repr)),
                 ("is_plane", bool_repr(self.is_plane)),
                 ("ground_radius_m", self.ground_radius_m.map_or("None".into(), float_repr)),
             ],
@@ -944,7 +946,8 @@ impl PyViaJumpPlan {
         let layers = via.layers.iter().map(|layer| PyViaLayerPlan {
             layer: layer.layer,
             is_drilled: layer.is_drilled,
-            has_pad: layer.has_pad,
+            has_pad: layer.pad_diameter_m.is_some(),
+            pad_diameter_m: layer.pad_diameter_m,
             is_plane: layer.is_plane,
             ground_radius_m: layer.ground_radius_m,
         });

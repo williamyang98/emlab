@@ -55,7 +55,7 @@ const COPPER: [Column; 8] = [
         title: "Cu",
         unit: Unit::Micrometres,
         help: "Thickness of the copper: 1 oz is 35 µm. At 0 it is a thin sheet.",
-        width: [44.0, 64.0],
+        width: [38.0, 64.0],
     },
     Column {
         title: "Pour",
@@ -72,10 +72,11 @@ const COPPER: [Column; 8] = [
     },
     Column {
         title: "Pad",
-        unit: Unit::None,
-        help: "Whether the via has a pad. It needs one where a trace joins it or the barrel ends. Elsewhere it is \
-               unused: it adds capacitance, and many fabs remove it.",
-        width: [24.0, 36.0],
+        unit: Unit::Size,
+        help: "Whether the via has a pad, and its diameter. It needs one where a trace joins it or the barrel ends. \
+               Elsewhere it is unused: it adds capacitance, and many fabs remove it. A grey diameter follows the one \
+               for all layers; edit it to set this layer's own.",
+        width: [62.0, 100.0],
     },
     Column {
         title: "Antipad",
@@ -89,10 +90,10 @@ const COPPER: [Column; 8] = [
         unit: Unit::Size,
         help: "The antipad as the distance from the via to the ground copper: from the pad, or from the barrel \
                without one",
-        width: [48.0, 84.0],
+        width: [40.0, 84.0],
     },
     // The buttons of the selected layer
-    Column { title: "", unit: Unit::None, help: "", width: [2.0 * ICON_WIDTH; 2] },
+    Column { title: "", unit: Unit::None, help: "", width: [3.0 * ICON_WIDTH; 2] },
 ];
 
 const DIELECTRICS: [Column; 5] = [
@@ -477,13 +478,14 @@ fn copper_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, 
             grid.cell(ui, row, 3, |ui| trace_cell(ui, config, layer, selected));
         }
         if config.has_barrel(layer) {
-            grid.cell(ui, row, 4, |ui| pad_cell(ui, config, layer, selected));
+            grid.cell(ui, row, 4, |ui| pad_cell(ui, config, layer, selected, fields));
         }
         if config.antipad_layers().contains(&layer) {
             grid.cell(ui, row, 5, |ui| antipad_cell(ui, config, layer, selected, fields));
             grid.cell(ui, row, 6, |ui| gap_cell(ui, config, layer, selected, fields));
         }
         grid.cell(ui, row, 7, |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
             let is_selected = *selected == Some(layer);
             if is_selected && config.layers.contains_key(&layer) {
                 let reset = ui
@@ -494,8 +496,7 @@ fn copper_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, 
                     config.layers.remove(&layer);
                 }
             }
-            if config.antipad_layers().contains(&layer) {
-                let param = ViaSearchParam::LayerAntipad(layer);
+            for param in [ViaSearchParam::LayerPad(layer), ViaSearchParam::LayerAntipad(layer)] {
                 if is_selected || fields.tuned == Some(param) {
                     tune_button(ui, config, param, fields);
                 }
@@ -636,7 +637,8 @@ fn width_cell(
     }
 }
 
-fn pad_cell(ui: &mut Ui, config: &mut ViaConfig, layer: usize, selected: &mut Option<usize>) {
+/// Whether there is a pad, and its diameter.
+fn pad_cell(ui: &mut Ui, config: &mut ViaConfig, layer: usize, selected: &mut Option<usize>, fields: &mut Fields) {
     let is_needed = config.needs_pad(layer);
     let mut is_kept = is_needed || config.keeps_unused_pad(layer);
     let checkbox = ui.add_enabled_ui(!is_needed, |ui| ui::checkbox(ui, &mut is_kept, "")).inner;
@@ -650,15 +652,27 @@ fn pad_cell(ui: &mut Ui, config: &mut ViaConfig, layer: usize, selected: &mut Op
     } else if is_kept && !config.has_pad(layer) {
         checkbox.on_hover_text("Left out, as it would touch the ground copper: make the antipad wider than the pad");
     }
-}
-
-/// Whether `layer` has an antipad of its own.
-fn has_own_antipad(config: &ViaConfig, layer: usize) -> bool {
-    config.layers.get(&layer).is_some_and(|own| own.antipad_diameter_m.is_some())
+    if !config.has_pad(layer) {
+        return;
+    }
+    let (is_own, problem, unit) =
+        (config.has_own_pad_size(layer), fields.problem(config.pad_size_on(layer)), fields.unit);
+    fields.watch_as(ui, Editing::LayerPad { layer }, |ui| {
+        let diameter_m = config.pad_diameter_at(layer);
+        let (response, edited) = ui::with_tone_outline(ui, problem.map(|_| Tone::Fail), |ui| {
+            length(ui, unit, is_own, diameter_m, 0.2e-3..=2.5e-3)
+        });
+        let response = if let Some(why) = problem { response.on_hover_text(why) } else { response };
+        name(&response, format!("Pad diameter on L{layer}"));
+        select_with(&response, layer, selected);
+        if edited.is_some() {
+            config.edit_layer(layer, |own| own.pad_diameter_m = edited);
+        }
+    });
 }
 
 fn antipad_cell(ui: &mut Ui, config: &mut ViaConfig, layer: usize, selected: &mut Option<usize>, fields: &mut Fields) {
-    let is_own = has_own_antipad(config, layer);
+    let is_own = config.has_own_antipad(layer);
     let size = if is_own { ViaSearchParam::LayerAntipad(layer) } else { ViaSearchParam::AntipadDiameter };
     let (problem, unit) = (fields.problem(size), fields.unit);
     fields.watch_as(ui, Editing::LayerAntipad { layer }, |ui| {
@@ -679,7 +693,7 @@ fn gap_cell(ui: &mut Ui, config: &mut ViaConfig, layer: usize, selected: &mut Op
     let Some(gap_m) = config.antipad_gap_at(layer) else {
         return;
     };
-    let is_own = has_own_antipad(config, layer);
+    let is_own = config.has_own_antipad(layer);
     let unit = fields.unit;
     fields.watch_as(ui, Editing::PadGap { layer }, |ui| {
         let (response, edited) = length(ui, unit, is_own, gap_m, 0.05e-3..=3.0e-3);
@@ -1005,6 +1019,10 @@ mod tests {
         let config = &h.state().config;
         assert!(config.has_pad(layer));
         assert_eq!(config.antipad_diameter_at(layer), own_m);
+        type_into(&mut h, &format!("Pad diameter on L{layer}"), "0.7");
+        let config = &h.state().config;
+        assert!((config.pad_diameter_at(layer) - 0.7e-3).abs() < 1e-12);
+        assert_eq!(config.pad_diameter_m, start.pad_diameter_m, "the others keep theirs");
 
         click(&mut h, &format!("Reset L{layer}"));
         assert_eq!(h.state().config, start);
@@ -1019,7 +1037,7 @@ mod tests {
         let last_plane = *config.antipad_layers().last().unwrap();
         assert!(!config.has_barrel(last_plane));
         assert!(has(&h, &format!("Antipad on L{last_plane}")), "the drill still passes it");
-        for gone in ["Pad", "Gap", "Pour", "Trace", "Width"] {
+        for gone in ["Pad", "Pad diameter", "Gap", "Pour", "Trace", "Width"] {
             assert!(!has(&h, &format!("{gone} on L{last_plane}")), "{gone}");
         }
         // A trace joins the via there, so its pad stays
@@ -1140,10 +1158,14 @@ mod tests {
         assert_eq!(h.state().selected, Some(3));
         click(&mut h, "Tune H3");
         assert_eq!(h.state().picked, Some(ViaSearchParam::LayerThickness(3)));
-        click(&mut h, "Layer L2");
+        click(&mut h, "L2 in the drawing");
         assert!(!has(&h, "Tune H3"));
         click(&mut h, "Tune Da L2");
         assert_eq!(h.state().picked, Some(ViaSearchParam::LayerAntipad(2)));
+        assert!(!has(&h, "Tune Dp L2") && !has(&h, "Pad diameter on L2"), "no pad there");
+        click(&mut h, "L6 in the drawing");
+        click(&mut h, "Tune Dp L6");
+        assert_eq!(h.state().picked, Some(ViaSearchParam::LayerPad(6)));
     }
 
     #[test]
@@ -1174,6 +1196,7 @@ mod tests {
         for (label, editing) in [
             ("Antipad on L2", Editing::LayerAntipad { layer: 2 }),
             ("Gap on L2", Editing::PadGap { layer: 2 }),
+            ("Pad diameter on L6", Editing::LayerPad { layer: 6 }),
             ("Width on L0", Editing::TraceWidth { layer: 0 }),
             ("Pour gap on L6", Editing::PourGap { layer: 6 }),
             ("Thickness of L2", Editing::CopperThickness { layer: 2 }),

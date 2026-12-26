@@ -46,7 +46,7 @@ def main() -> None:
     near = [i for i in copper if i <= via.exit_layer + 2]
     print(f"Signal from L{via.entry_layer} to L{via.exit_layer}, {solved(via)}")
     for i in near:
-        pad = "pad" if via.has_pad(i) else "no pad"
+        pad = f"pad {via.pad_diameter_at(i) / MM:.2f} mm" if via.has_pad(i) else "no pad"
         print(f"  L{i:<2} {via.stackup.layers[i].name:<16} antipad {via.antipad_diameter_at(i) / MM:.2f} mm, {pad}")
 
     print("\nChanging one layer at a time")
@@ -56,6 +56,9 @@ def main() -> None:
             print(f"  L{i} with an antipad of {antipad_mm} mm   {solved(changed)}")
     unused = next(i for i in near if not via.has_pad(i))
     print(f"  L{unused} with an unused pad           {solved(via.with_layer(unused, pad=True))}")
+
+    smaller = via.with_layer(via.exit_layer, pad_diameter_m=via.pad_diameter_m - 0.1 * MM)
+    print(f"  L{via.exit_layer} with a pad 0.1 mm smaller    {solved(smaller)}")
 
     print("\nTuning the antipads, with the return vias, traces and pads as they are")
     one, one_results = via_25d.optimise(via, tune=[("antipad_diameter_m", unused)])

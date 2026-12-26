@@ -714,7 +714,8 @@ mod tests {
         let via = plan.via_jumps().next().unwrap();
         assert_eq!((via.center, via.entry_layer, via.exit_layer), ([12.0e-3, 2.0e-3], 0, 6));
         assert_eq!((via.barrels.as_slice(), via.via_pitch_m), (&[via.center][..], None));
-        let planes: Vec<(usize, bool, bool)> = via.layers.iter().map(|l| (l.layer, l.is_plane, l.has_pad)).collect();
+        let planes = via.layers.iter().map(|l| (l.layer, l.is_plane, l.pad_diameter_m.is_some()));
+        let planes: Vec<(usize, bool, bool)> = planes.collect();
         assert_eq!(planes, [(0, false, true), (2, true, false), (4, true, false), (6, false, true)]);
         assert!(via.layers.iter().filter(|l| l.is_plane).all(|l| is_near(l.ground_radius_m.unwrap(), 0.55e-3, 1e-5)));
         let ground: Vec<[f64; 2]> =

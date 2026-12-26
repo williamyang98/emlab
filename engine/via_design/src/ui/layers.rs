@@ -64,7 +64,7 @@ pub(super) fn signal_via_ui(ui: &mut Ui, config: &mut ViaConfig, fields: &mut Fi
         cells.param(ui, config, ViaSearchParam::DrillDiameter, "Drill Ø", drill, range, fields, |c| {
             &mut c.drill_diameter_m
         });
-        let help = "Of the pads on all layers";
+        let help = "Of the pads on all layers, except those with one of their own in the table";
         cells.param(ui, config, ViaSearchParam::PadDiameter, "Pad Ø", help, 0.2e-3..=2.5e-3, fields, |c| {
             &mut c.pad_diameter_m
         });

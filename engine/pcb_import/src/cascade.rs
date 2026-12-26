@@ -158,6 +158,7 @@ impl<'a> Joined<'a> {
             exit_layer: plan.exit_layer,
             drill_diameter_m: plan.drill_diameter_m,
             pad_diameter_m: plan.pad_diameter_m,
+            pads: plan.layers.iter().filter_map(|layer| Some((layer.layer, layer.pad_diameter_m?))).collect(),
             antipad_diameter_m: via.antipad_diameter_m,
             return_via_count: plan.return_vias.len(),
             barrels: plan.barrels.clone(),

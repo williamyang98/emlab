@@ -304,7 +304,14 @@ impl Job for MeasureParts {
     type Error = String;
 
     fn run(self, context: &JobContext) -> Result<PartGuide, JobError<String>> {
-        let sizes = sizes_with_effects(&self.config.via);
+        let via = &self.config.via;
+        let mut sizes = sizes_with_effects(via);
+        // A layer without a size of its own has that of all others, which moves the same part as much
+        sizes.retain(|size| match *size {
+            ViaSearchParam::LayerPad(layer) => via.has_own_pad_size(layer),
+            ViaSearchParam::LayerAntipad(layer) => via.has_own_antipad(layer),
+            _ => true,
+        });
         let effects = self.known.with(|| measure_effects_until(&self.config, &sizes, GUIDE_STEP, context));
         context.check_stop()?;
         let effects = effects.map_err(JobError::Failed)?;
@@ -461,7 +468,7 @@ mod tests {
                     assert!(barrel.unwrap().peak.ohms < 0.0, "{what}");
                     (false, |_| true)
                 }
-                ViaSearchParam::PadDiameter => (false, is_pad_or_stub),
+                param if param.is_pad() => (false, is_pad_or_stub),
                 param if param.is_antipad() => (true, is_pad_or_stub),
                 // Heights have no simple rule
                 _ => continue,
@@ -489,13 +496,15 @@ mod tests {
             };
             assert!(is_there, "{what}");
         }
-        // The antipads show in the order that the signal passes them
-        let place_of = |layer: usize| {
-            let param = ViaSearchParam::LayerAntipad(layer);
-            effects.sizes.iter().find(|effect| effect.param == param).map(|effect| effect.peak.time_s)
-        };
-        if let Some((first, last)) = place_of(via.entry_layer).zip(place_of(via.exit_layer)) {
-            assert!(first < last, "{preset:?}: {first} {last}");
+        // The antipads and pads show in the order that the signal passes them
+        for of_layer in [ViaSearchParam::LayerAntipad, ViaSearchParam::LayerPad] {
+            let place_of = |layer: usize| {
+                let size = effects.sizes.iter().find(|effect| effect.param == of_layer(layer));
+                size.map(|effect| effect.peak.time_s)
+            };
+            if let Some((first, last)) = place_of(via.entry_layer).zip(place_of(via.exit_layer)) {
+                assert!(first < last, "{preset:?}: {first} {last}");
+            }
         }
     }
 
@@ -571,6 +580,12 @@ mod tests {
         };
         assert_eq!(first_mover("In trace"), ViaSearchParam::TraceWidth(FeedEnd::Entry));
         assert_eq!(first_mover("Pad L0"), ViaSearchParam::PadDiameter);
+        // It has no antipad of its own, so that of all others is enough
+        let plane = circuit.iter().position(|part| part.title(&config.via) == "Plane L2").unwrap();
+        let antipads = guide.movers(plane).into_iter().map(|(size, _)| size.param).filter(|param| param.is_antipad());
+        let [shared, exit] = [ViaSearchParam::AntipadDiameter, ViaSearchParam::ExitAntipadDiameter];
+        let antipads: Vec<_> = antipads.filter(|&param| param != exit).collect();
+        assert!(antipads.contains(&shared) && !antipads.contains(&ViaSearchParam::LayerAntipad(2)), "{antipads:?}");
         assert!(guide.movers(circuit.len()).is_empty() && guide.shows(circuit.len()).is_none());
     }
 

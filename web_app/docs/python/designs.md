@@ -290,8 +290,8 @@ the ring, `StitchingFence(per_wavelength=10, freq_hz=5e9)` or `StitchingFence(pi
 fence, and `GroundVia(shape="square")` for vias that mesh with fewer cells. A setting that can't be
 built, such as a return via on a trace, raises `ValueError` and says which via and why.
 
-Every layer shares the via's `antipad_diameter_m` and `unused_pads`, until `with_layer` gives one its own. A layer's
-number is its index in `stackup.layers`, as in the app. `None` makes it follow the others again:
+Every layer shares the via's `antipad_diameter_m`, `pad_diameter_m` and `unused_pads`, until `with_layer` gives one its
+own. A layer's number is its index in `stackup.layers`, as in the app. `None` makes it follow the others again:
 
 ```python
 own = fab.with_layer(2, antipad_diameter_m=1.1 * MM, pad=True)
@@ -299,6 +299,9 @@ print(f"antipad on L2: {own.layers[2].antipad_diameter_m / MM:.1f} mm")
 # antipad on L2: 1.1 mm
 print(own.with_layer(2, antipad_diameter_m=None, pad=None) == fab)
 # True
+small = fab.with_layer(fab.exit_layer, pad_diameter_m=0.5 * MM)
+print([round(small.pad_diameter_at(i) / MM, 1) for i in (fab.entry_layer, fab.exit_layer)])
+# [0.8, 0.5]
 ```
 
 A barrel that runs past a feed layer leaves a stub, which notches S21 at its quarter wavelength.
@@ -353,7 +356,7 @@ print(type(quick).__name__, type(quick.via).__name__)
 
 Both tune the trace widths, the return vias and the antipads. `tune` names what to change instead, and all
 else stays. It can also have the drills and the pad, `("thickness_m", layer)` for the height of one dielectric, and
-`("antipad_diameter_m", layer)` for the antipad of one copper layer:
+`("antipad_diameter_m", layer)` or `("pad_diameter_m", layer)` for that of one copper layer:
 
 ```python
 drilled = via_3d.ViaConfig.from_preset("6_layer_backdrilled")

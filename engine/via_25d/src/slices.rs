@@ -299,7 +299,6 @@ pub fn build_side_scene(
         .ok_or("invalid barrel z range")?;
 
     let r_barrel = via.barrel_radius_m();
-    let r_pad = 0.5 * via.pad_diameter_m;
     let r_antipad = via.max_antipad_radius_m();
     let r_backdrill_max = [via.backdrill_top, via.backdrill_bottom]
         .into_iter()
@@ -310,7 +309,7 @@ pub fn build_side_scene(
     // A pour that starts further out is behind the cylinder, and doesn't move it
     let min_cyl_r = r_antipad
         .max(r_backdrill_max)
-        .max(r_pad)
+        .max(via.max_pad_radius_m())
         + 0.15e-3;
     let r_cyl = return_cyl_r_m.max(min_cyl_r);
     let r_board = (r_cyl + 0.6e-3).max(2.0 * r_antipad);
@@ -405,6 +404,7 @@ pub fn build_side_scene(
         let (z0, z1) = spans[layer_idx];
         let layer = &via.stackup.layers[layer_idx];
         let in_drill = (drill_top..=drill_bottom).contains(&layer_idx);
+        let r_pad = via.pad_radius_at(layer_idx);
         if r_pad > r_barrel && via.has_pad(layer_idx) {
             add_copper_band(&mut scene, sig, r_barrel, r_pad, (z0, z1), format!("pad_L{layer_idx}"));
         }
