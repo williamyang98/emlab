@@ -15,7 +15,7 @@ use crate::{
     Via25dConfig,
     cascade::{BendInductance, LayerCapacitance, build_network_model, extract_layer_capacitances},
     results::{SolvedSlice2d, SolvedVia25d, Via25dResults},
-    slices::{SideModelGeometry, mesh_side, mesh_top_antipad, mesh_top_core, with_round_antipads},
+    slices::{SideModelGeometry, mesh_side, mesh_top_core, mesh_top_slot, with_round_antipads},
 };
 
 /// Estimates the equivalent coaxial return radius `r_cyl` for the axisymmetric side solve from
@@ -80,8 +80,8 @@ pub(crate) enum Cut {
     Core,
     /// The barrel from the side.
     Side,
-    /// A plane's antipad from above.
-    Antipad,
+    /// The slot of a pair from above, see [`mesh_top_slot`]. Only to look at.
+    Slot,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -124,8 +124,7 @@ impl Job for SolveCut {
 impl Via25dConfig {
     fn cuts(&self) -> Vec<Cut> {
         let mut cuts = vec![Cut::Core, Cut::Side];
-        // Where the drill goes through a plane
-        cuts.extend(self.via.has_antipad().then_some(Cut::Antipad));
+        cuts.extend(self.via.has_slots().then_some(Cut::Slot));
         cuts
     }
 
@@ -136,7 +135,7 @@ impl Via25dConfig {
         };
         match cut {
             Cut::Core => from_above(mesh_top_core(self)?),
-            Cut::Antipad => from_above(mesh_top_antipad(self)?),
+            Cut::Slot => from_above(mesh_top_slot(self)?),
             Cut::Side => Ok(SolvedCut::Side(Box::new(self.solve_side()?))),
         }
     }
@@ -173,10 +172,6 @@ impl Via25dConfig {
         let (Some(SolvedCut::FromAbove(core)), Some(SolvedCut::Side(side))) = (cuts.next(), cuts.next()) else {
             return Err("a cut of the via is missing".to_owned());
         };
-        let antipad = match cuts.next() {
-            Some(SolvedCut::FromAbove(antipad)) => Some(*antipad),
-            _ => None,
-        };
         let modes = core.modes();
         let core_z_ohms = if via.is_differential() { modes.differential() } else { modes.single }
             .ok_or("top core TEM solve produced no driven mode")?
@@ -199,8 +194,8 @@ impl Via25dConfig {
             solutions: tem.solutions.clone(),
         };
         let mut slices = vec![side.slice, from_above("Via Core Top (X–Y)", &core)];
-        if let Some(antipad) = &antipad {
-            slices.push(from_above("Plane Antipad Top (X–Y)", antipad));
+        if let Some(SolvedCut::FromAbove(slot)) = cuts.next() {
+            slices.push(from_above("Slot Top (X–Y)", &slot));
         }
         Ok(SolvedVia25d {
             config: self.clone(),
@@ -208,7 +203,6 @@ impl Via25dConfig {
             entry_feed,
             exit_feed,
             top_core_tem: *core,
-            top_antipad_tem: antipad,
             total_side_capacitance_f: side.capacitance_f,
             slices,
             caveats: build_caveats(via),

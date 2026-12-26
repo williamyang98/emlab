@@ -168,7 +168,7 @@ The fifteen parts of this circuit come from four field solves and one formula. A
 | **Side solve**, the barrel from the side, turned around its axis | Once | Capacitance of **every** pad and plane edge, also in the stub |
 | **Bend formula** | Once for each bend | Inductance of the turn |
 
-When the drill goes through a plane, there is also a solve of its antipad from above. That one is only a picture for the app: the circuit never uses it. [A slot](#a-slot-round-both-vias) has solves of the same cut of its own.
+A pair with [a slot round both vias](#a-slot-round-both-vias) needs a few more: they find the round antipad that acts like the slot. The app also shows the slot from above, as the Antipad view.
 
 ## 1. Arrive on the trace
 
@@ -410,7 +410,7 @@ Which size of the via moves which part, and where that shows in the TDR, is in [
 
 `run_sync` solves everything on one thread, for tests and Python. This via takes 0.06 s, once its traces are kept.
 
-The app uses `Via25dConfig::start`, which gives the same results from [jobs in the background](./web_workers): the core, the side and the antipad at the same time, and the traces that aren't kept. If the width of a trace is still to be found for a target impedance, the cuts wait for it, because return vias keep clear of the traces. A via of an [imported trace](./trace_impedance) has its widths from the board, so nothing waits.
+The app uses `Via25dConfig::start`, which gives the same results from [jobs in the background](./web_workers): the core and the side at the same time, with the picture of a slot if there is one, and the traces that aren't kept. If the width of a trace is still to be found for a target impedance, the cuts wait for it, because return vias keep clear of the traces. A via of an [imported trace](./trace_impedance) has its widths from the board, so nothing waits.
 
 That is fast enough to try many designs. The [via optimiser](./via_tuning#the-optimiser) needs 1–2 seconds in 2.5D to bring the TDR curve as close to the target as it gets. In 3D it starts from such a fit.
 

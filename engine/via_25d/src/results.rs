@@ -30,7 +30,6 @@ pub struct SolvedVia25d {
     pub entry_feed: FeedSolution,
     pub exit_feed: FeedSolution,
     pub top_core_tem: TemResults2d,
-    pub top_antipad_tem: Option<TemResults2d>,
     pub total_side_capacitance_f: f64,
     pub slices: Vec<SolvedSlice2d>,
     pub caveats: Vec<String>,
@@ -52,7 +51,6 @@ impl SolvedVia25d {
             entry_feed: self.entry_feed,
             exit_feed: self.exit_feed,
             top_core_tem: self.top_core_tem,
-            top_antipad_tem: self.top_antipad_tem,
             total_side_capacitance_f: self.total_side_capacitance_f,
             slices: self.slices,
             caveats: self.caveats,
@@ -79,11 +77,10 @@ pub struct Via25dResults {
     pub exit_feed: FeedSolution,
     /// Solved Cartesian Top Core (X–Y) TEM results (barrel(s) + return vias).
     pub top_core_tem: TemResults2d,
-    /// Solved Cartesian Ground-Plane Antipad (X–Y) TEM results, when the drill crosses a plane.
-    pub top_antipad_tem: Option<TemResults2d>,
     /// Total axisymmetric single-barrel capacitance from the Side (R–Z) solve (Farads).
     pub total_side_capacitance_f: f64,
     /// All solved 2D slices for the multi-slice `Workbench` inspector. [`crate::ViaField::slice`] says which is which.
+    /// A pair with a slot has one more at the end: that slot from above.
     pub slices: Vec<SolvedSlice2d>,
     /// Honest model-assumption caveats (e.g. sparse return vias, parallel-plate leakage, 2-layer).
     pub caveats: Vec<String>,

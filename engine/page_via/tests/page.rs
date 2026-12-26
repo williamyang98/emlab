@@ -7,7 +7,7 @@ use egui_kittest::{Harness, kittest::{NodeT as _, Queryable as _}};
 use page_via::{Tab, ViaPage, status::Fit, workbench_25d::FieldView};
 use via_25d::{ViaField, ViaPartKind};
 use via_design::{
-    FEED_WIDTH_TOLERANCE_OHMS, FeedEnd, TraceWidth, ViaConfig, ViaPreset, ViaSolver,
+    AntipadShape, FEED_WIDTH_TOLERANCE_OHMS, FeedEnd, TraceWidth, ViaConfig, ViaPreset, ViaSolver,
     preview3d::{self, Editing},
 };
 use visualiser_ui::{kittest, profiler_panel::SharedProfiler, ui::theme};
@@ -582,6 +582,27 @@ fn gpu_each_part_of_the_circuit_shows_its_field_and_working() {
             }
         }
     }
+}
+
+#[test]
+fn gpu_only_a_pair_with_a_slot_has_the_view_of_its_antipad() {
+    let mut h = harness();
+    h.state_mut().page.show(Tab::Workbench25d);
+    *h.state_mut().page.design_mut() = ViaConfig::from_preset(ViaPreset::FourLayerDifferential);
+    wait_for_25d(&mut h);
+    assert!(h.query_by_label("Core").is_some() && h.query_by_label("Antipad").is_none());
+
+    h.state_mut().page.design_mut().edit_layer(4, |own| own.antipad_shape = Some(AntipadShape::Slot));
+    wait_for_25d(&mut h);
+    click(&mut h, "Antipad");
+    assert_eq!(h.state().page.workbench_25d().view(), FieldView::Antipad);
+
+    // Without the slot, there is another field in its place
+    h.state_mut().page.design_mut().clear_slots();
+    wait_for_25d(&mut h);
+    h.run_steps(2);
+    assert_eq!(h.state().page.workbench_25d().view(), FieldView::Side);
+    assert!(h.query_by_label("Antipad").is_none());
 }
 
 #[test]

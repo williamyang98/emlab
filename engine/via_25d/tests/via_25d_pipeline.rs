@@ -80,6 +80,12 @@ fn one_layer_can_have_a_slot() {
         run_sync(&Via25dConfig::from_via(via)).unwrap()
     };
     let [round, entry, exit, both] = [&[][..], &[2], &[4], &[2, 4]].map(solve);
+    // The slot from above is there to look at, whichever layer has it
+    assert_eq!(round.slices.len(), 2);
+    for slotted in [&entry, &exit, &both] {
+        let scene = &slotted.slices[2].scene;
+        assert!(scene.shapes().any(|(id, _)| scene.label_of(id) == Some("antipad_slot")));
+    }
     let radii = |r: &Via25dResults| r.network.bends.map(|bend| bend.unwrap().antipad_radius_m);
     let ([small, _], [large, _]) = (radii(&round), radii(&both));
     assert!(large > small + 0.02e-3);

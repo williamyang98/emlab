@@ -26,7 +26,7 @@ pub enum FieldView {
     #[default]
     Side,
     Core,
-    /// Across a plane, where the drill passes one. The circuit doesn't use it.
+    /// Across a slot, if a pair has one.
     Antipad,
     Trace(FeedEnd),
 }
@@ -49,7 +49,10 @@ impl FieldView {
             Self::Core => {
                 ("Core", "Across the barrels and return vias, from above. The impedance of the barrel comes from it")
             }
-            Self::Antipad => ("Antipad", "Across the barrels in a plane, from above. The circuit only uses it for a slot"),
+            Self::Antipad => (
+                "Antipad",
+                "The slot round both barrels, from above. The circuit has round antipads that hold as much charge",
+            ),
             Self::Trace(FeedEnd::Entry) => ("In trace", "Across the trace from port 1"),
             Self::Trace(FeedEnd::Exit) => ("Out trace", "Across the trace to port 2"),
         }
@@ -137,7 +140,7 @@ impl Workbench25d {
         };
         let parts = results.circuit();
         let index = self.selected_in(&parts);
-        // Without a plane there is no antipad
+        // Only a pair with a slot has the view of its antipad
         if self.view.slice().is_some_and(|i| i >= results.slices.len()) {
             self.view = FieldView::Side;
         }

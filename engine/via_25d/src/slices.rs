@@ -233,6 +233,14 @@ pub fn mesh_top_antipad(config: &Via25dConfig) -> Result<Meshed2d, String> {
     mesh_antipad(config, via.antipad_radius_beside(end), via.has_slot_beside(end))
 }
 
+/// Meshes a slot of a pair from above: that of the plane beside the entry trace, or else of the first layer with one.
+pub fn mesh_top_slot(config: &Via25dConfig) -> Result<Meshed2d, String> {
+    let via = &config.via;
+    let beside = via.plane_beside(FeedEnd::Entry).filter(|&layer| via.has_slot_at(layer));
+    let layer = beside.or_else(|| via.slot_layers().first().copied()).ok_or("the via has no slot")?;
+    mesh_antipad(config, via.antipad_radius_at(layer), true)
+}
+
 fn mesh_antipad(config: &Via25dConfig, ra: f64, is_slot: bool) -> Result<Meshed2d, String> {
     let half_p = 0.5 * config.via.via_pitch_m().unwrap_or(0.0);
     let margin = (0.6 * ra).max(0.6e-3);

@@ -99,11 +99,11 @@ impl CutFields {
     }
 }
 
-/// The fields of a via, by their index in `TraceProfileResults::via_fields`.
+/// The fields of a via, by their index in `TraceProfileResults::via_fields`. Only a pair with a slot has the last one.
 const VIA_VIEWS: [(&str, &str); 3] = [
     ("Side", "Around one barrel, with the heights marked that the selected part stands for"),
     ("From above", "Across the barrels and their return vias"),
-    ("Antipad", "Across the barrels in a plane. It is only to look at: the impedance doesn't use it"),
+    ("Antipad", "The slot round both barrels, from above. The model has round antipads that hold as much charge"),
 ];
 
 impl PcbImportPage {
