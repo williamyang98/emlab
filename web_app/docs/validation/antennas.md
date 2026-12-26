@@ -27,6 +27,10 @@ The direction of the beam, and how much the shape of the pattern is like that of
 | Grid, straight ahead | 0° | 0° | 4° | 0.999 |
 | Grid, steered | 30° | 27° | 4° | 0.999 |
 
+The Phased Array page also shows how far the two patterns are apart, as an RMS in dB up to 75° from straight ahead. Levels more than 20 dB below the peak count as equal: the formula goes to zero in its nulls, but the edges of a real ground plane fill them a little, and in dB one such null would count for more than the whole beam. The six presets are 0.5 to 1.8 dB apart, with a limit of 2 dB. Most of them are over the limit when compared with another taper, or with a beam 5° away.
+
+Steered by 45° or more, the page says FAIL. The 4 × 4 grid is 3.0 dB off at 45°, where its beam is at 38°, and 2.2 dB at 60°, where it is at 47°. Probably that is because the formula knows nothing about how the patches affect each other, but nothing here checks it.
+
 A steered beam falls short by 3 to 4°. That is expected: each patch sends most of its power straight ahead, which pulls the beam back.
 
 ## What to be careful with
@@ -46,5 +50,5 @@ A steered beam falls short by 3 to 4°. That is expected: each patch sends most 
 | `engine/ec_fdtd_scenarios/src/cases/patch_antenna.rs` | Patch | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/slot_antenna.rs` | Slot | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/planar_phased_array.rs` | Arrays | No, needs a GPU |
-| `engine/phased_array_3d/tests/phased_array_pipeline.rs` | Array of 2 × 2, from the array design | Meshes only |
+| `engine/phased_array_3d/tests/phased_array_pipeline.rs` | Arrays of 2 × 2 and 4 × 4, from the array design | Meshes only |
 | `engine/rf_math/tests/rf_formulas.rs` | The formulas themselves | Yes |

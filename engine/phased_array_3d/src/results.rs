@@ -18,6 +18,15 @@ pub const PATTERN_FLOOR_DB: f64 = -35.0;
 /// plane lifts the pattern near the horizon, which the analytical one knows nothing about.
 const RMS_ERROR_RANGE_DEG: f64 = 75.0 + 1e-6;
 
+/// Levels further than this below the peak count as equal in `elevation_rms_error_db`. The analytical pattern goes to
+/// zero in its nulls, but the edges of a real ground plane fill them a little. In decibels, such a null would count for
+/// more than the whole beam.
+const RMS_ERROR_DEPTH_DB: f64 = 20.0;
+
+/// The highest `elevation_rms_error_db` of a pattern that is as it should be. All presets are below it, and most are
+/// above it when compared with a pattern of another taper, or steered 5° away.
+pub const MAX_RMS_ERROR_DB: f64 = 2.0;
+
 /// Analytical Balanis planar Array Factor × rectangular patch Element Factor (linear power).
 ///
 /// Reference: C. A. Balanis, *Antenna Theory: Analysis and Design*, 4th ed., Ch. 6.10 & Ch. 14.2.
@@ -126,7 +135,7 @@ pub struct PhasedArrayResults {
     /// Pearson correlation between linear-amplitude FDTD elevation cut and Balanis reference.
     pub elevation_corr: f64,
     /// RMS difference (dB) between the FDTD elevation cut and the Balanis reference, up to 75° from
-    /// +Z.
+    /// +Z. Levels more than 20 dB below the peak count as equal.
     pub elevation_rms_error_db: f64,
     /// Raw NTFF results for polar/3D rendering.
     pub elev_cut: FarFieldResult,
@@ -244,12 +253,13 @@ impl PhasedArrayResults {
             &amplitudes(&self.elevation_dbi),
             &amplitudes(&self.elevation_ref_dbi),
         );
+        let lowest_dbi = elev_peak_dbi - RMS_ERROR_DEPTH_DB;
         let squares: Vec<f64> = self
             .elevation_deg
             .iter()
             .zip(self.elevation_dbi.iter().zip(&self.elevation_ref_dbi))
             .filter(|(deg, _)| deg.abs() <= RMS_ERROR_RANGE_DEG)
-            .map(|(_, (measured, reference))| (measured - reference).powi(2))
+            .map(|(_, (measured, reference))| (measured.max(lowest_dbi) - reference.max(lowest_dbi)).powi(2))
             .collect();
         self.elevation_rms_error_db =
             (squares.iter().sum::<f64>() / squares.len().max(1) as f64).sqrt();
@@ -274,6 +284,8 @@ impl PhasedArrayResults {
 
 #[cfg(test)]
 mod tests {
+    use rf_math::ArrayTaper;
+
     use super::*;
 
     /// A far field that is exactly the analytical pattern of `config`.
@@ -339,5 +351,24 @@ mod tests {
         assert!(r.elevation_corr < 0.5 && r.elevation_rms_error_db > 3.0);
         // The patches pull the beam itself a few degrees off its azimuth
         assert!((r.phi_peak_error_deg - 90.0).abs() < 5.0, "error {}", r.phi_peak_error_deg);
+    }
+
+    #[test]
+    fn a_filled_null_is_no_error_but_another_pattern_is() {
+        let config = PhasedArrayConfig::broadside_4x4();
+        let mut r = results(&config);
+        let (_, peak_dbi) = peak(&r.elevation_deg, &r.elevation_dbi);
+        let nulls = r.elevation_dbi.iter().filter(|&&dbi| dbi < peak_dbi - 25.0).count();
+        assert!(nulls > 0, "the pattern has no null");
+        r.elevation_dbi.iter_mut().for_each(|dbi| *dbi = dbi.max(peak_dbi - 25.0));
+        r.compare_with(&config);
+        assert!(r.elevation_rms_error_db < 1e-9, "{} dB", r.elevation_rms_error_db);
+
+        let another_taper = PhasedArrayConfig { taper: ArrayTaper::Binomial, ..config.clone() };
+        let steered_away = PhasedArrayConfig { steer_theta_deg: 5.0, ..config };
+        for wrong in [another_taper, steered_away] {
+            r.compare_with(&wrong);
+            assert!(r.elevation_rms_error_db > MAX_RMS_ERROR_DB, "{} dB", r.elevation_rms_error_db);
+        }
     }
 }

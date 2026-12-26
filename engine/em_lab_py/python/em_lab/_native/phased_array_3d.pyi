@@ -274,7 +274,8 @@ class PhasedArrayResults:
         """Correlation of the elevation cut with the analytical one."""
     @property
     def elevation_rms_error_db(self) -> float:
-        """RMS difference between the two, up to 75 degrees from +z."""
+        """RMS difference between the two, up to 75 degrees from +z. Levels more than 20 dB below the
+        peak count as equal, as a real ground plane never has the perfect nulls of the formula."""
     @property
     def elevation_cut(self) -> FarFieldResult:
         """The raw evaluation behind `elevation_dbi`."""

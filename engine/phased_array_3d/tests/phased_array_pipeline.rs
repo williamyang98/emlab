@@ -4,7 +4,7 @@
 use cgmath::Vector3;
 use ec_fdtd_3d::MeshReport;
 use gpu_common::{primitives::Axis3D, tests::get_test_context};
-use phased_array_3d::{PhasedArrayConfig, simulate_phased_array};
+use phased_array_3d::{MAX_RMS_ERROR_DB, PhasedArrayConfig, simulate_phased_array};
 
 fn sheet_has_pec_at(report: &MeshReport, z_m: f64, x_m: f64, y_m: f64) -> bool {
     let (z_line, _) = report.grid.nearest_line(Axis3D::Z, z_m);
@@ -212,5 +212,20 @@ async fn gpu_simulate_phased_array_e2e_broadside_2x2() {
         "pattern correlation too low: {:.3}",
         res.elevation_corr
     );
+    assert!(
+        res.elevation_rms_error_db < MAX_RMS_ERROR_DB,
+        "{:.2} dB from the analytical pattern",
+        res.elevation_rms_error_db
+    );
     assert!(res.front_to_back_db > 8.0, "FBR too low: {:.1} dB", res.front_to_back_db);
+}
+
+/// What the app shows first, with its fading far field.
+#[pollster::test]
+async fn gpu_the_grid_of_the_app_matches_the_analytical_pattern() {
+    let ctx = get_test_context().await;
+    let cfg = PhasedArrayConfig::broadside_4x4().with_ntff_decay_cycles(Some(3.0));
+    let res = simulate_phased_array(&ctx, &cfg).await.unwrap();
+    let error_db = res.elevation_rms_error_db;
+    assert!(error_db < 0.5 * MAX_RMS_ERROR_DB, "{error_db:.2} dB from the analytical pattern");
 }

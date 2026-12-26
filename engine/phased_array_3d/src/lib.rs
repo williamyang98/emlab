@@ -15,7 +15,7 @@ pub mod page;
 
 pub use config::{DEFAULT_RAMP_CYCLES, DEFAULT_TOTAL_CYCLES, PhasedArrayConfig};
 pub use results::{
-    PATTERN_FLOOR_DB, PhasedArrayResults, analytical_cut_dbi, analytical_cuts,
+    MAX_RMS_ERROR_DB, PATTERN_FLOOR_DB, PhasedArrayResults, analytical_cut_dbi, analytical_cuts,
     analytical_planar_pattern_linear,
 };
 pub use rf_math::ArrayTaper;

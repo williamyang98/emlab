@@ -28,7 +28,8 @@ use visualiser_ui::{
 };
 
 use crate::{
-    PATTERN_FLOOR_DB, PhasedArrayConfig, PhasedArrayResults, PhasedArraySimulation, analytical_cuts,
+    MAX_RMS_ERROR_DB, PATTERN_FLOOR_DB, PhasedArrayConfig, PhasedArrayResults, PhasedArraySimulation,
+    analytical_cuts,
 };
 
 const CUT_SAMPLES: usize = 181;
@@ -413,9 +414,9 @@ impl PhasedArray3dDriver {
         check(
             "Elevation RMS Error",
             rms.clone(),
-            "< 4.0 dB".to_owned(),
+            format!("< {MAX_RMS_ERROR_DB:.1} dB"),
             rms,
-            r.elevation_rms_error_db <= 4.0,
+            r.elevation_rms_error_db < MAX_RMS_ERROR_DB,
         );
         check(
             "Pattern Correlation",

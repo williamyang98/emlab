@@ -513,7 +513,8 @@ pub struct PyPhasedArrayResults {
     front_to_back_db: f64,
     /// Correlation of the elevation cut with the analytical one.
     elevation_corr: f64,
-    /// RMS difference between the two, up to 75 degrees from +z.
+    /// RMS difference between the two, up to 75 degrees from +z. Levels more than 20 dB below the
+    /// peak count as equal, as a real ground plane never has the perfect nulls of the formula.
     elevation_rms_error_db: f64,
     /// The raw evaluations behind the fields above. The sphere's samples are in rows of
     /// `sphere_shape[1]` azimuths.

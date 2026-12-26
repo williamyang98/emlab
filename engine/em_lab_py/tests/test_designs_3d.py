@@ -542,7 +542,7 @@ def test_the_beam_follows_steer(context: gpu.GpuContext) -> None:
     broadside = run.run()
     assert abs(broadside.theta_peak_deg) < 8.0
     assert broadside.d_max_dbi > 5.0 and broadside.elevation_corr > 0.9
-    assert 0.0 < broadside.elevation_rms_error_db < 6.0
+    assert 0.0 < broadside.elevation_rms_error_db < 3.0
     np.testing.assert_allclose(broadside.elevation_deg, np.arange(-90.0, 91.0), atol=1e-9)
     assert broadside.sphere.directivity_dbi.size == np.prod(broadside.sphere_shape)
     assert run.simulation.current_step == run.steps_in(phased_array_3d.DEFAULT_TOTAL_CYCLES)
