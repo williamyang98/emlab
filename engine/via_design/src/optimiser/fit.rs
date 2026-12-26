@@ -1,7 +1,7 @@
 //! The fit of the via body in [`super::ViaOptimiser`]: which parameters can be tuned and how far, how a TDR curve
 //! becomes a residual across the via, and the bounded Gauss–Newton step with its Broyden updates.
 //!
-//! How it all works: @design(via_optimiser).
+//! How it all works: @design(via_tuning).
 
 
 use pcb_stackup::{DielectricKind, StackupLayerKind};

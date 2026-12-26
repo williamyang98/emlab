@@ -1,7 +1,7 @@
 //! The `Optimiser` tab, the same for both solvers: the parameters to tune, run control, the progress through every
 //! stage, the original-against-best summary, and the TDR, S-parameter and score graphs of the [`OptimiserRuns`] of
 //! the solver that is chosen. The design only changes when a result is applied.
-//! The optimiser itself: @design(via_optimiser).
+//! The optimiser itself: @design(via_tuning).
 
 use egui_plot::{
     Axis, Corner, Legend, Line, LineStyle, MarkerShape, Plot, PlotPoints, Points, Span,

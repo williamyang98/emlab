@@ -368,7 +368,7 @@ entry traces, and `"exit_trace_gap_m"` that of the exit traces. The one you leav
 Check wide antipads in 3D. There the end of a trace has no ground below it, which raises its impedance, and
 2.5D doesn't have that. `examples/demo_via_layers.py` shows how each layer changes a via, and the difference.
 
-[How the optimiser works](../design/via_optimiser.md) explains what it does in each run.
+[How the optimiser works](../design/via_tuning.md#the-optimiser) explains what it does in each run.
 
 ### The circuit of a via
 

@@ -1,6 +1,6 @@
 //! Runs the via optimiser of `via_design` on 2.5D, and gets it ready for any solver: 3D starts from a fit in 2.5D.
 //!
-//! How the optimiser works: @design(via_optimiser). Getting ready can be a job: @design(web_workers).
+//! How the optimiser works: @design(via_tuning). Getting ready can be a job: @design(web_workers).
 
 use job_pool::{Job, JobContext, JobError, JobHandle, Priority, submit_with};
 use serde::{Deserialize, Serialize};

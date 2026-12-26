@@ -107,7 +107,6 @@ export default defineConfig({
           { text: "Overview", link: "/design/" },
           { text: "2.5D Via Solver", link: "/design/via_25d_solver" },
           { text: "Tuning a Via", link: "/design/via_tuning" },
-          { text: "Via Optimiser", link: "/design/via_optimiser" },
           { text: "Via Page", link: "/design/via_page" },
           { text: "2.5D Trace Impedance", link: "/design/trace_impedance" },
           { text: "PCB & 3D Visualisation", link: "/design/pcb_visualisation" },

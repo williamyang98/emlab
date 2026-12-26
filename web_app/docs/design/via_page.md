@@ -88,7 +88,7 @@ circuit.
   it would hide that the two disagree.
 - **It has one form for both.** What is ticked, the ranges and the target stay when you choose the other
   solver, and each keeps its own runs. In 2.5D the form only leaves out the first guess and the finer-mesh check, which
-  [the optimiser](./via_optimiser) makes only for 3D.
+  [the optimiser](./via_tuning#in-2-5d-and-in-3d) makes only for 3D.
 - **The 🔍 button beside a size tunes that one alone**, for the impedance of the ports. It is always 2.5D, which takes about
   a second at most. For 3D, tick only that size in the Optimiser. Its runs are in the Optimiser under 2.5D, in place of
   those before.

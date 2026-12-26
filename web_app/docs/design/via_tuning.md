@@ -1,8 +1,30 @@
 # Tuning a Via
 
-Which size of a via to change when its TDR isn't flat. The [2.5D solver](./via_25d_solver) turns a via into the circuit
-below, and explains each part of it. The [optimiser](./via_optimiser) tunes a via for you. This page is for doing it
-yourself, in the app or with a script.
+How the sizes of a via change what a signal sees, and how to find the ones that reach a goal: by hand, or with the
+optimiser in `engine/via_design/src/optimiser.rs`. Both do the same. They look at where the TDR curve is off, and change
+the sizes that show there.
+
+The [2.5D solver](./via_25d_solver) explains how the numbers are calculated, and [the Via page](./via_page) the app.
+Code that this page describes carries `@design(via_tuning)`.
+
+## The goal
+
+**A flat TDR at the target impedance**, along both traces and over the via. The TDR is the impedance along the path,
+over the time that a pulse takes there and back. It is used as the goal because it says where the via is wrong and in
+which direction. $S_{11}$ is one number for each frequency, and doesn't say which size to change.
+
+A flat TDR mostly gives a low $S_{11}$ too, but not always:
+
+- **Close to the target, they can disagree.** In the first example [below](#does-3d-agree), the last step halves the
+  error of the TDR, and $S_{11}$ gets 3 dB worse. Both are good by then.
+- **The TDR doesn't show what is lost.** A stub that resonates, or a signal that leaks out between the planes, can spoil
+  $S_{11}$ and $S_{21}$ of a via with a flat TDR. The sizes don't cure that. Drill the stub away, or add return vias.
+
+So check the S-parameters at the end. The app and the optimiser give the worst $S_{11}$ up to half of the highest
+frequency, or half of the frequency where the planes start to resonate if that is lower (`s11_limit_ghz`). Nothing here
+aims for S-parameters yet: see [Extending it](#extending-it).
+
+## What each size does
 
 <svg viewBox="0 0 780 436" role="img" aria-label="The TDR curve of a 4-layer via above its circuit, with a line from each part to where it shows, and below each part the sizes that move it" style="width:100%;max-width:860px;font-family:inherit;font-size:12px">
 <rect x="203" y="22" width="294" height="138" fill="#8a8f98" fill-opacity="0.12"/>
@@ -82,7 +104,7 @@ yourself, in the app or with a script.
 This is the preset "4-layer, through-hole". Each line goes from a part of the circuit to where the TDR changes most if
 that part does. `P` and `S` are only in pairs.
 
-## Where a part shows
+### Where a part shows
 
 - **A part shows later than it is.** The edge of the test pulse is about as long as the via, so the parts blur into each
   other. The first pad shows 30 % of the way through the via, and the last one just after its end.
@@ -90,30 +112,38 @@ that part does. `P` and `S` are only in pairs.
   curve goes down and up again there, and every change of the stub does too.
 - **The bends hardly matter.** 10 % more inductance is 0.06 to 0.24 Ω.
 
-## What each size does
+### The sizes
 
 Each size was made 10 % larger, one at a time, on all ten presets in 2.5D. The change is that of the TDR where it is
-largest.
+largest. The last column says whether the optimiser tunes the size if you don't choose.
 
-| Size | When it grows | Mostly moves | Where it shows |
-| --- | --- | --- | --- |
-| Trace width `W` | −1.6 to −4.0 Ω | The trace | Along that trace |
-| Trace gap `S` of a pair | +1.8 to +2.6 Ω | The trace | Along the traces |
-| Pad `Dp` | −1.0 to −3.3 Ω, −7.4 Ω if it is very large | The pads | The start and end of the via |
-| Antipad `Da` | +0.7 to +2.1 Ω | The planes, and the pads next to them | All of the via |
-| Exit antipad `Da2` | +0.3 to +1.3 Ω | The planes and the pad at the exit | The end of the via |
-| Antipad of one layer | Its share of `Da` | That plane, and a pad next to it | The via near that layer |
-| Return via distance `Rc` | +0.5 to +2.6 Ω | The barrel | The end of the via. The middle for pairs |
-| Pair pitch `P` | +2.6 to +3.2 Ω | The barrel | The middle of the via |
-| Drill `Dd` | −0.4 to −4.5 Ω | The barrel, and the planes | The middle of the via |
-| Return via drill `Dr` | −0.2 to −0.9 Ω | The barrel | As `Rc` |
-| Height `H` of a dielectric | Either way | The barrel, the pads and the traces | The via there, and its traces |
+| Size | When it grows | Mostly moves | Where it shows | By default |
+| --- | --- | --- | --- | --- |
+| Trace width `W` | −1.6 to −4.0 Ω | The trace | Along that trace | Tuned |
+| Trace gap `S` of a pair | +1.8 to +2.6 Ω | The trace | Along the traces | Not tuned: the width is |
+| Pad `Dp` | −1.0 to −3.3 Ω, −7.4 Ω if it is very large | The pads | The start and end of the via | Not tuned: fabs use the smallest pad that they can |
+| Antipad `Da` | +0.7 to +2.1 Ω | The planes, and the pads next to them | All of the via | Tuned, if the drill passes a plane |
+| Exit antipad `Da2` | +0.3 to +1.3 Ω | The planes and the pad at the exit | The end of the via | Tuned, if the two ends differ |
+| Antipad of one layer | Its share of `Da` | That plane, and a pad next to it | The via near that layer | Not tuned: each costs a run |
+| Return via distance `Rc` | +0.5 to +2.6 Ω | The barrel | The end of the via. The middle for pairs | Tuned |
+| Pair pitch `P` | +2.6 to +3.2 Ω | The barrel | The middle of the via | Tuned |
+| Drill `Dd` | −0.4 to −4.5 Ω | The barrel, and the planes | The middle of the via | Not tuned: fabs have few drills |
+| Return via drill `Dr` | −0.2 to −0.9 Ω | The barrel | As `Rc` | Not tuned, as `Dd` |
+| Height `H` of a dielectric | Either way | The barrel, the pads and the traces | The via there, and its traces | Not tuned: it changes the whole board |
 
-- **`Da` is that of every plane without an antipad of its own.**
+- **`Da` is that of every plane without an antipad of its own.** `Da2` is worth a size of its own where the ends differ,
+  as from a top trace to an inner one. An inner pad between two planes has 2 to 3 times the capacitance of one on top.
 - **The gap only works if the width stays.** An automatic width follows the gap and undoes it.
 - **Heights have no simple rule**, as automatic traces are fitted to them again.
+- **Some sizes do nearly the same.** A smaller pad and a larger antipad both take capacitance away. Pick the one that
+  your fab allows, and don't move them against each other.
+- **Drills come last.** A thin drill has a limit on the thickness of the board. Round the result to one that the fab
+  has.
 
-## What to do about it
+The rules of the last column are in `ViaOptimiseSpec::feed_params` and `body_params`, and the names and limits of the
+sizes in `engine/via_design/src/search.rs`.
+
+## Tuning by hand
 
 First look at where the curve is off, then change one size and look again.
 
@@ -126,18 +156,23 @@ First look at where the curve is off, then change one size and look again.
 | Has a hump in the middle or late in the via | The barrel is above the target | Smaller `Rc` or more return vias, or smaller `P` for a pair |
 | Dips and then has a hump | Both: the pads are too low, and the barrel is too high | Smaller `Rc` first, then smaller `Dp`. Larger `Da` would lift the hump too |
 | Dips deeply over the out trace, and swings | A long stub | Drill it away, or leave on a lower layer. The other sizes make up for very little of it |
-| Is flat, but $S_{11}$ or $S_{21}$ is bad | A stub that resonates, or a signal that leaks out between the planes | Drill the stub away, or add return vias. The sizes of the signal via don't help |
+| Is flat, but $S_{11}$ or $S_{21}$ is bad | A stub that resonates, or a signal that leaks out between the planes | Drill the stub away, or add return vias |
 
 - **Higher isn't always better.** A larger `Rc` lifts the barrel. Where that is above the target already, both the hump
   and $S_{11}$ get worse.
 - **More return vias do two things.** They lower the barrel, and keep the signal from leaking out between the planes. On
   the 4-layer preset, four instead of two take the hump from 57 to 52 Ω, and the loss at 20 GHz from 22 to 4 % of the
   energy (2.5D).
-- **Some sizes do nearly the same.** A smaller pad and a larger antipad both take capacitance away. Pick the one that
-  your fab allows, and don't move them against each other.
-- **Drills come last.** Fabs have few of them, and a thin one has a limit on the thickness of the board.
 
-## Does 3D agree?
+**In the app**, the 2.5D Workbench shows the circuit of your via. Click a part to see which sizes move it, by how much,
+and where it shows in the TDR.
+
+**With a script**, `measure_effects` in `engine/via_25d/src/effects.rs` makes the table of the sizes for any via, in one
+or two seconds. It also says which part of the circuit each size moves, and how much of the change is due to that part.
+[In Python](../python/designs.md#tuning-a-via-by-hand) there is an example that prints this, and one that tunes a via
+with it.
+
+### Does 3D agree?
 
 Yes on which way each size goes, and nearly always on where. This is the largest change of the TDR with each size 20 %
 larger, in Ω, in 2.5D and then in 3D with cells of 0.05 mm:
@@ -157,7 +192,7 @@ larger, in Ω, in 2.5D and then in 3D with cells of 0.05 mm:
 - **The drill** was checked from 0.20 to 0.46 mm on the 4-layer via: −19.1 Ω in 2.5D and −18.5 Ω in 3D, in the middle.
   Smaller changes of the drill can also move the [traces in 3D](../todo/vias), which is only the mesh.
 
-Following the table of the last section also works in 3D. The numbers are how far the TDR is off the target over the via
+Following the table by hand also works in 3D. The numbers are how far the TDR is off the target over the via
 (RMS):
 
 | Via | The TDR | Changes | Off by | $S_{11}$ up to 15 GHz |
@@ -165,20 +200,208 @@ Following the table of the last section also works in 3D. The numbers are how fa
 | 4-layer | A dip, then a hump | `Rc` 1.0 → 0.85 mm, then `Dp` 0.6 → 0.5 mm | 1.7 → 1.6 → 0.8 Ω | −27 → −33 → −30 dB |
 | 4-layer pair | Low all through | `Dp` 0.6 → 0.5 mm and `Da` 1.0 → 1.2 mm, then `P` 1.0 → 1.1 mm | 10.1 → 4.9 → 2.6 Ω | −16 → −21 → −25 dB |
 
-## In the app
+## The optimiser
 
-The 2.5D Workbench of the Via page shows the circuit of your via. Click a part to see which sizes move it, by how much,
-and where it shows in the TDR. The Optimiser lists all sizes, with where each shows.
+Given a via and a target impedance, it solves a short series of designs and returns the best one. In 3D each of them
+takes tens of seconds to minutes, so the aim is **few runs**: typically 5 to 10, not hundreds. It gets by with that
+because a run gives the whole TDR curve, so one run can correct every size at once.
 
-## With a script
+It tunes sizes only. It never changes the materials, the layers that the via connects, the number or angles of the
+return vias, the fence, the pour or the lengths of the traces.
 
-`measure_effects` in `engine/via_25d/src/effects.rs` makes the first table for any via, in about a second. It solves the
-via again with one size changed at a time, and compares the circuits and the TDR curves. Then it puts each changed part
-into the original circuit alone, which shows how much of the change is due to that part.
+### In 2.5D and in 3D
 
-[In Python](../python/designs.md#tuning-a-via-by-hand) there is an example that prints this, and one that tunes a via
-with it.
+The same optimiser runs on both solvers. `ViaOptimiseSpec::solver` says which, and that decides these things:
 
-The tests of `effects.rs` check on all presets which way each size goes, which part it moves, and where that shows. When
-they fail after a change to the solver, correct this page, and the column "Mostly affects" of the Optimiser tab
-(`mostly_affects` in `engine/page_via/src/optimiser.rs`).
+| | 2.5D | 3D |
+| --- | --- | --- |
+| **First guess** | None: it is what makes the guess for 3D | From a fit of the via body in 2.5D |
+| **Finer-mesh check at the end** | None | If asked for |
+| **Smallest useful change** (`RunRules`) | Smaller, as its results hardly depend on where the cells are | Larger, to stand clear of the noise from remeshing |
+| **Use of a run** (`RunRules::is_slow`) | A run is quick, so steps grow again after one that helped | A run is slow, so the core's 2D model sizes the first probes, and steps stay short after one that didn't help |
+
+The rest is shared, so the scores of both mean the same. A change of the rules for 2.5D also moves where 3D starts. On
+cells of 0.1 mm, a start that differed by 2 % once ended at 1.9 Ω instead of 0.6 Ω, so run the slow tests after one.
+
+### How it reads the curve
+
+`ViaConfig::tdr_path` splits the path into five sections, and `ViaConfig::transitions` gives the six times at which the
+curve passes from one to the next:
+
+```text
+ Z
+ │  entry trace     ┊ entry  ┊ via core ┊ exit   ┊    exit trace
+ │──────────────────┊─╮      ┊          ┊      ╭─┊──────────────────  target
+ │                  ┊ ╰╮   ╭─┊──────────┊─╮   ╭╯ ┊
+ │                  ┊  ╰───╯ ┊          ┊ ╰───╯  ┊
+ │  ◄─ median ─►    ┊  pad   ┊          ┊  pad   ┊     ◄─ median ─►
+ └──┬───────────────┬────────┬──────────┬────────┬───────────────┬──► round trip time
+   t[0]            t[1]     t[2]       t[3]     t[4]            t[5]
+                 ◄─margin┼──── via window ────┼margin─►
+```
+
+They follow the signal's copper, so every via has all five, whatever planes it crosses. The dogbone of a pair counts to
+the pad. A stub has no section, as it hangs off the path.
+
+- **The traces are long**, so each is read on its own: the median over the middle of its section.
+- **The via is short**, and its parts blur into each other. So the whole **via window**, with one pulse edge (`margin`)
+  either side, is fitted as a curve.
+- **Near its ends, the window still sees the traces.** `TdrWindow::line_shares` estimates how much of each sample
+  belongs to a trace, and that share of the trace's error is taken out before the via is fitted.
+
+### Why everything is tuned at once
+
+| Way | Why not, or why |
+| --- | --- |
+| One section after another | The blurred sections can't be read separately. Moving the antipad also shifts the best distance of the return vias, so each pass would undo part of the last one |
+| One number, such as the worst $S_{11}$, with a general optimiser | It needs many more runs, as one number doesn't say which size to move |
+| **The curve, all at once** | The curve has about as much information as there are sizes. The traces barely affect the via window once their share is removed, so **the same run** serves both |
+
+So there are two loops that share their runs: a simple correction for each trace, and a curve fit for the via.
+
+### Traces
+
+Each run gives `measured / formula` for each trace. The trace is set to the width or gap at which the formula, corrected
+by that ratio, gives the target. One correction is normally enough.
+
+- **The exit trace is read through the via**, and a via that loses energy can shift that by 10 % or more. So when both
+  traces are the same kind of line, the entry reading sets both (`ViaOptimisePoint::line_ohms`). The score still uses
+  what was read at both ends, and `caveats` explains a difference.
+- **Each trace keeps its best value**, also from a run that wasn't the best for the via (`best_trace`).
+- **It is left alone** when it is within `FEED_DEADBAND` of the target, or when the last correction didn't halve its
+  error. On a coarse mesh, chasing that wastes runs.
+- **Each trace is tuned by its width or its gap**, as both set the same impedance. If a gap is tuned, both ends get one
+  of their own first, so an exit gap that isn't ticked doesn't follow the entry's.
+- **Heights move the traces too** (`ViaOptimiseSpec::moves_traces`). Every step fits the tuned traces to the new heights
+  (`with_traces_of`), and automatic widths are solved again. A width that was set by hand stays, so its error counts in
+  the fit of the height.
+
+### Via body
+
+The fit is a Gauss–Newton method with limits, in `optimiser/fit.rs`:
+
+1. A **probe** per size moves only that one, and the change of the curve is its column of the Jacobian.
+2. A **refinement** solves for the step in all sizes together that should flatten the window best, within their ranges
+   and the trust region (`MAX_STEP` at first).
+3. The curve that comes back also corrects the Jacobian (a Broyden update), so no size is probed twice.
+
+Every size is used as a relative change, so large and small ones weigh the same. `DAMPING` keeps the fit from pushing
+two sizes that do nearly the same far in opposite directions for almost no gain.
+
+### Stages
+
+| Stage | Design | Purpose |
+| --- | --- | --- |
+| **Original** | As given | What every result is compared with. It can win, unless it is outside the ranges |
+| **Warm start** | Traces and body solved in 2.5D (`via_25d::start_optimiser`), or 2D traces and a model of the core if that fails | Only in 3D. Covers most of the distance for one run. Left out if it is the same as the original |
+| **Probe**, one per size | The best so far, with one size moved | Measures what the size does. It steps the way that should help. A size at both of its limits has none |
+| **Refine** | The best so far, with every size moved | Closes in on the target |
+| **Confirm** | The best, on a finer mesh | Only in 3D, if asked for. Shows whether the result depends on the mesh. It never replaces the best |
+
+Each run steps away from the **best** design so far, so a bad run is never built upon. `ViaOptimiser::phases` lists
+every stage with where it stands, and `ViaOptimiseSpec::phases` the same before anything has run.
+
+Every design can be built. `with_body` keeps the antipad clear of the return vias and a ring of copper round the drill,
+and `valid_step` halves a step until `ViaConfig::validate` accepts it.
+
+### The score, and when it stops
+
+```text
+ score = √( RMS error across the via window² + RMS error of the two traces² )      in ohms
+```
+
+A refinement that isn't better than the best shrinks the trust region to half of that step (in 2.5D: to half of what it
+was). One that gains less than `RunRules::min_gain` counts as a stall.
+
+| Status | When |
+| --- | --- |
+| `Converged` | `MAX_STALLS` stalls, or the next step would be smaller than `RunRules::min_step`: what is left is mostly noise from remeshing |
+| `RunLimit` | `max_runs` is used up, and another run was planned. The original and the confirmation aren't counted |
+| `Stopped` | The user cancelled it |
+| `Failed` | A design couldn't be solved, or its curve couldn't be read. Earlier runs are kept |
+
+`Converged` means that no better step is expected, **not** that the target was met. `caveats` says when the via still
+misses it, when a size ended on its limit, or when $S_{11}$ got worse. `better_s11_run` points out a run that was better
+by that measure.
+
+### Tuning one size
+
+`ViaOptimiseSpec::for_one` tunes a single size on the whole curve, so it doesn't lift a peak by deepening a dip next to
+it. One size can rarely flatten a via alone: `miss_ohms` says how far off the best run is, and `at_limit` whether the
+range stopped it.
+
+`tuned_design` is the original with only the tuned sizes changed, so an automatic width stays automatic. The gap of a
+pair is one size while the exit follows the entry: both are tuned, and stay one if they come out the same.
+
+## Changing the optimiser
+
+Update this page in the same commit.
+
+### Who runs it
+
+`ViaOptimiser` never solves anything itself. `next_candidate()` proposes a design, and `record(results)` takes its
+results, from any solver that gives `ViaMeasurements` (the trait `OptimisedResults`). So quick tests can use a formula
+instead of FDTD.
+
+| Caller | Used by |
+| --- | --- |
+| `via_25d::optimise_via_25d` and `via_3d::optimise_via_fdtd` run to the end | Rust tests, and [`em_lab.via_25d.optimise`](../python/designs.md#matching-a-via) |
+| `engine/em_lab_py/src/via_3d.rs` runs to the end or Ctrl-C, without the finer-mesh check | [`em_lab.via_3d.optimise`](../python/designs.md#matching-a-via) |
+| `engine/page_via/src/optimiser.rs` runs a step per frame, after a warm start [in the background](./web_workers) | The Optimiser tab |
+| `Optimiser25d::start_one` tunes one size in 2.5D | The 🔍 buttons in the Calculator |
+
+### Kinds of via
+
+The method is the same for every via. The kind decides which sizes there are, and how much the 2D models can help:
+
+| Kind | What changes |
+| --- | --- |
+| **Single-ended, top to bottom** | Two microstrips of the same kind, and a core between the planes. The core has a 2D model if the return vias run all the way through it |
+| **Differential** | Impedances are differential. The core has a 2D model even if the return vias stop short of it |
+| **Top to inner** | A microstrip and a stripline, each with its own formula and correction. One gap can't match both. With only one plane crossed, the core has no 2D model |
+| **Inner to inner** | Two striplines, often with no plane between them. The antipads are then round the parts of the barrel that are stubs |
+| **Two layers** | No planes: no 2D model of the core, and no antipad |
+| **Stub or backdrill** | The stub isn't tuned. The other sizes make up for a little of its capacitance, but not for its resonance |
+
+The 2D model describes the barrel between the first and last plane **crossed on the way** (`core_planes`). With fewer
+than two, the optimiser must not use it (`core_params`): for a pair it would still give a number, but for a structure
+that isn't there.
+
+### Limits
+
+- **Only drilled vias with a straight barrel.** `ViaSpan` can't describe laser-drilled microvias.
+- **It finds the nearest good design**, not the best one in the whole range. Vias are smooth enough for that in
+  practice.
+- **The core reading is only a hint.** In a core of about 1 mm, the measurement between two planes can be 25 % away from
+  what the TDR shows. It sizes the first probe of a core size, and isn't part of the score.
+- **The mesh sets a floor.** Moving a hole by a fraction of a cell changes the curve in small jumps.
+- **A few runs may be spent without a gain at the end.** That is how it finds out that it is done.
+
+### Extending it
+
+| To add | Do this |
+| --- | --- |
+| A size of the via body | Add it to `ViaSearchParam` with its getter, setter and bounds, then to `body_params` with the condition under which it exists. Say in `probe_direction` if raising it lowers the impedance. If it changes a clearance, see `joint_bounds`. Add it to `mostly_affects`, and to the tables here |
+| A size that sets the core's 2D cross-section | The above, and `solve_core`, which sizes its first probe in 3D. Add it to `core_params` only if the core opens up as it grows: the warm start scales those together |
+| A size with a button in the Calculator | Nothing more: `tune_button` draws one for whatever `ViaOptimiseSpec::can_tune` allows |
+| A way to tune the traces | `feed_params`, and how the impedance moves with it in `solve_feed` |
+| A new kind of via | Nothing, if `tdr_path` describes it. Check what `body_params` offers, and add it to the slow tests |
+| Another solver | `OptimisedResults` for its results, a `ViaSolver`, and its `RunRules` |
+| Another goal, such as $S_{11}$ | `TdrFit` for the residual, `measure` for the score. Anything that adds samples to the residual is fitted as it is. A number added only to the score picks the best run, but doesn't steer the steps |
+
+### Tests
+
+| Tests | Cover |
+| --- | --- |
+| Unit tests in `engine/via_25d/src/effects.rs` | What each size does, on all presets. When they fail after a change to the solver, correct the tables here, and `mostly_affects` in `engine/page_via/src/optimiser.rs` |
+| Unit tests in `engine/via_design/src/optimiser.rs` and `optimiser/fit.rs` | The rules on this page, on a formula instead of a solver |
+| `optimiser_…` in `engine/via_25d/tests/via_25d_pipeline.rs` | The whole loop in 2.5D |
+| `gpu_optimiser_…` in `engine/via_3d/tests/via_pipeline.rs` | One quick run of the whole loop on FDTD |
+| `engine/via_3d/tests/via_optimiser.rs` | Every kind of via above on FDTD: slow, so only run when asked for |
+
+The slow tests check that the design can be built, is better than the original by a set factor, and has both traces on
+target. Together they take about 13 minutes. Add a name such as `inner_to_inner` for just one:
+
+```bash
+cargo test --release -p via_3d --test via_optimiser -- --ignored --nocapture --test-threads=3
+```
