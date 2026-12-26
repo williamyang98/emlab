@@ -28,14 +28,15 @@ pub enum ViaSearchTarget {
 pub enum ViaSearchParam {
     ViaPitch,
     TraceGap,
-    /// Radius of the return via ring.
-    RingRadius,
-    BarrelRadius,
-    /// Radius of each return via.
-    ReturnViaRadius,
-    AntipadRadius,
-    /// Separate antipad radius for exit-side / bottom-stub ground planes.
-    ExitAntipadRadius,
+    /// From the centre of the signal via to that of each return via.
+    RingDistance,
+    /// Of the signal via.
+    DrillDiameter,
+    /// Of each return via's drill.
+    ReturnViaDiameter,
+    AntipadDiameter,
+    /// Separate antipad diameter for exit-side / bottom-stub ground planes.
+    ExitAntipadDiameter,
     /// Width of the trace at one port. Only offered by the multi-parameter optimisers (`ViaOptimiser`):
     /// none of the 1D search targets measure the traces.
     TraceWidth(FeedEnd),
@@ -56,11 +57,11 @@ impl ViaSearchParam {
         match self {
             Self::ViaPitch => format!("Via pitch {symbol}"),
             Self::TraceGap => format!("Trace gap {symbol}"),
-            Self::RingRadius => format!("Return ring radius {symbol}"),
-            Self::BarrelRadius => format!("Barrel radius {symbol}"),
-            Self::ReturnViaRadius => format!("Return via radius {symbol}"),
-            Self::AntipadRadius => format!("Antipad radius {symbol}"),
-            Self::ExitAntipadRadius => format!("Exit antipad radius {symbol}"),
+            Self::RingDistance => format!("Return via distance {symbol}"),
+            Self::DrillDiameter => format!("Drill diameter {symbol}"),
+            Self::ReturnViaDiameter => format!("Return via diameter {symbol}"),
+            Self::AntipadDiameter => format!("Antipad diameter {symbol}"),
+            Self::ExitAntipadDiameter => format!("Exit antipad diameter {symbol}"),
             Self::TraceWidth(_) => format!("Trace width {symbol}"),
             Self::PadDiameter => format!("Pad diameter {symbol}"),
             Self::LayerThickness(idx) => format!("{} Height {symbol}", layer(idx)),
@@ -73,11 +74,11 @@ impl ViaSearchParam {
         match self {
             Self::ViaPitch => "P".to_owned(),
             Self::TraceGap => "S".to_owned(),
-            Self::RingRadius => "Rc".to_owned(),
-            Self::BarrelRadius => "Rb".to_owned(),
-            Self::ReturnViaRadius => "Rr".to_owned(),
-            Self::AntipadRadius => "Ra".to_owned(),
-            Self::ExitAntipadRadius => "Ra2".to_owned(),
+            Self::RingDistance => "Rc".to_owned(),
+            Self::DrillDiameter => "Dd".to_owned(),
+            Self::ReturnViaDiameter => "Dr".to_owned(),
+            Self::AntipadDiameter => "Da".to_owned(),
+            Self::ExitAntipadDiameter => "Da2".to_owned(),
             Self::TraceWidth(end) => config.trace_width_symbol(end).to_string(),
             Self::PadDiameter => "Dp".to_owned(),
             Self::LayerThickness(idx) => format!("H{idx}"),
@@ -98,11 +99,11 @@ impl SearchDesign for ViaConfig {
         match param {
             ViaSearchParam::ViaPitch => self.via_pitch_m(),
             ViaSearchParam::TraceGap => self.trace_gap_m(),
-            ViaSearchParam::RingRadius => Some(self.return_vias.radius_m),
-            ViaSearchParam::BarrelRadius => Some(self.barrel_radius_m),
-            ViaSearchParam::ReturnViaRadius => Some(self.return_vias.via.radius_m),
-            ViaSearchParam::AntipadRadius => Some(self.antipad_radius_m),
-            ViaSearchParam::ExitAntipadRadius => Some(self.exit_antipad_radius_effective_m()),
+            ViaSearchParam::RingDistance => Some(self.return_vias.distance_m),
+            ViaSearchParam::DrillDiameter => Some(self.drill_diameter_m),
+            ViaSearchParam::ReturnViaDiameter => Some(self.return_vias.via.diameter_m),
+            ViaSearchParam::AntipadDiameter => Some(self.antipad_diameter_m),
+            ViaSearchParam::ExitAntipadDiameter => Some(2.0 * self.exit_antipad_radius_m()),
             ViaSearchParam::TraceWidth(end) => self.trace_width_at(end).ok(),
             ViaSearchParam::PadDiameter => Some(self.pad_diameter_m),
             ViaSearchParam::LayerThickness(i) => self.stackup.layer_thickness_m(i),
@@ -122,11 +123,11 @@ impl SearchDesign for ViaConfig {
                     *trace_gap_m = value;
                 }
             }
-            ViaSearchParam::RingRadius => self.return_vias.radius_m = value,
-            ViaSearchParam::BarrelRadius => self.barrel_radius_m = value,
-            ViaSearchParam::ReturnViaRadius => self.return_vias.via.radius_m = value,
-            ViaSearchParam::AntipadRadius => self.antipad_radius_m = value,
-            ViaSearchParam::ExitAntipadRadius => self.exit_antipad_radius_m = Some(value),
+            ViaSearchParam::RingDistance => self.return_vias.distance_m = value,
+            ViaSearchParam::DrillDiameter => self.drill_diameter_m = value,
+            ViaSearchParam::ReturnViaDiameter => self.return_vias.via.diameter_m = value,
+            ViaSearchParam::AntipadDiameter => self.antipad_diameter_m = value,
+            ViaSearchParam::ExitAntipadDiameter => self.exit_antipad_diameter_m = Some(value),
             ViaSearchParam::TraceWidth(FeedEnd::Entry) => {
                 // The exit trace keeps its own width.
                 self.exit_trace_width.get_or_insert(self.trace_width);
@@ -145,11 +146,23 @@ impl SearchDesign for ViaConfig {
         !matches!(param, ViaSearchParam::LayerEpsilonR(_))
     }
 
+    /// A diameter counts double, as it moves the copper by half as much.
+    fn min_length_step_m(param: ViaSearchParam) -> f64 {
+        match param {
+            ViaSearchParam::DrillDiameter
+            | ViaSearchParam::ReturnViaDiameter
+            | ViaSearchParam::AntipadDiameter
+            | ViaSearchParam::ExitAntipadDiameter
+            | ViaSearchParam::PadDiameter => 2.0 * Self::MIN_LENGTH_STEP_M,
+            _ => Self::MIN_LENGTH_STEP_M,
+        }
+    }
+
     fn param_bounds(&self, param: ViaSearchParam) -> (f64, f64) {
         let cur = self.param_value(param).unwrap_or(0.5e-3);
         let half_p = 0.5 * self.via_pitch_m().unwrap_or(0.0);
-        // Return ring radius and via reach (round radius or square half-diagonal).
-        let (rc, rr) = (self.return_vias.radius_m, self.return_vias.via.reach_m());
+        // Distance and reach of the return vias (round radius or square half-diagonal).
+        let (rc, rr) = (self.return_vias.distance_m, self.return_vias.via.reach_m());
         // Half the narrowest angle between neighbouring return vias, which sets how close they
         // come as the ring shrinks or they grow (pi / n for an even ring of n).
         let half_gap = self.return_via_angles_deg().ok().and_then(|mut deg| {
@@ -161,10 +174,12 @@ impl SearchDesign for ViaConfig {
             let gap = deg.windows(2).map(|w| w[1] - w[0]).fold(wrap, f64::min);
             Some(0.5 * gap.to_radians())
         });
+        // The clearances below are to radii.
+        let diameters = |lo: f64, hi: f64| (2.0 * lo, 2.0 * hi);
         match param {
             ViaSearchParam::ViaPitch => {
                 let lo = (self.pad_diameter_m + 0.05e-3)
-                    .max(2.0 * self.barrel_radius_m + 0.10e-3)
+                    .max(self.drill_diameter_m + 0.10e-3)
                     .max(0.45e-3);
                 let cage_r = rc + rr;
                 let hi = (self.board_width_m - 2.0 * cage_r - 0.4e-3)
@@ -173,8 +188,8 @@ impl SearchDesign for ViaConfig {
                 (lo, hi)
             }
             ViaSearchParam::TraceGap => (0.08e-3, 1.5e-3),
-            ViaSearchParam::RingRadius => {
-                let min_barrel = self.barrel_radius_m + rr + 0.08e-3;
+            ViaSearchParam::RingDistance => {
+                let min_barrel = self.barrel_radius_m() + rr + 0.08e-3;
                 let min_antipad = self.max_antipad_radius_m() + rr + 0.05e-3;
                 let min_neigh = match half_gap {
                     Some(h) if h > 1e-6 => rr / h.sin() + 0.05e-3,
@@ -184,29 +199,32 @@ impl SearchDesign for ViaConfig {
                 let max_board = (0.44 * self.board_width_m - half_p).min(3.0e-3);
                 (min_clear, max_board.max(min_clear + 0.2e-3))
             }
-            ViaSearchParam::BarrelRadius => {
+            ViaSearchParam::DrillDiameter => {
                 let pitch_cap = self
                     .via_pitch_m()
                     .map_or(f64::INFINITY, |p| 0.5 * p - 0.05e-3);
+                let backdrills = [self.backdrill_top, self.backdrill_bottom].into_iter().flatten();
+                let backdrill_cap = backdrills.map(|b| b.radius_m() - 0.025e-3).fold(f64::INFINITY, f64::min);
                 let max_clear = (rc - rr - 0.08e-3)
-                    .min(self.antipad_radius_m - 0.05e-3)
-                    .min(self.exit_antipad_radius_effective_m() - 0.05e-3)
+                    .min(self.antipad_radius_m() - 0.05e-3)
+                    .min(self.exit_antipad_radius_m() - 0.05e-3)
                     .min(0.5 * self.pad_diameter_m)
                     .min(pitch_cap)
+                    .min(backdrill_cap)
                     .max(0.1e-3);
-                (0.05e-3_f64.min(max_clear * 0.5), max_clear)
+                diameters(0.05e-3_f64.min(max_clear * 0.5), max_clear)
             }
-            ViaSearchParam::ReturnViaRadius => {
-                let by_barrel = rc - self.barrel_radius_m - 0.08e-3;
+            ViaSearchParam::ReturnViaDiameter => {
+                let by_barrel = rc - self.barrel_radius_m() - 0.08e-3;
                 let by_antipad = rc - self.max_antipad_radius_m() - 0.04e-3;
                 let by_neigh = half_gap.map_or(0.4e-3, |h| rc * h.sin() - 0.04e-3);
                 let max_clear = by_barrel.min(by_antipad).min(by_neigh).clamp(0.08e-3, 0.5e-3);
-                (0.04e-3_f64.min(max_clear * 0.5), max_clear)
+                diameters(0.04e-3_f64.min(max_clear * 0.5), max_clear)
             }
-            ViaSearchParam::AntipadRadius | ViaSearchParam::ExitAntipadRadius => {
-                let lo = (self.barrel_radius_m + 0.08e-3).max(0.15e-3);
+            ViaSearchParam::AntipadDiameter | ViaSearchParam::ExitAntipadDiameter => {
+                let lo = (self.barrel_radius_m() + 0.08e-3).max(0.15e-3);
                 let hi = (rc - rr - 0.04e-3).max(lo + 0.1e-3).min(2.5e-3);
-                (lo, hi.max(lo + 0.1e-3))
+                diameters(lo, hi.max(lo + 0.1e-3))
             }
             ViaSearchParam::TraceWidth(_) => {
                 let room = match self.trace_gap_m() {
@@ -217,8 +235,9 @@ impl SearchDesign for ViaConfig {
             }
             ViaSearchParam::PadDiameter => {
                 // 0.1 mm annular ring up to the antipad edge (or the neighbouring pad).
-                let lo = 2.0 * self.barrel_radius_m + 0.2e-3;
-                let hi = (2.0 * self.antipad_radius_m)
+                let lo = self.drill_diameter_m + 0.2e-3;
+                let hi = self
+                    .antipad_diameter_m
                     .min(self.via_pitch_m().map_or(f64::INFINITY, |p| p - 0.1e-3));
                 (lo, hi.max(lo + 0.05e-3))
             }
@@ -242,17 +261,17 @@ impl SearchDesign for ViaConfig {
 
     fn param_trend(&self, param: ViaSearchParam, target: ViaSearchTarget) -> Monotonicity {
         match (param, target) {
-            (ViaSearchParam::ViaPitch | ViaSearchParam::RingRadius, _) => Monotonicity::Increasing,
+            (ViaSearchParam::ViaPitch | ViaSearchParam::RingDistance, _) => Monotonicity::Increasing,
             (
-                ViaSearchParam::BarrelRadius
-                | ViaSearchParam::ReturnViaRadius
+                ViaSearchParam::DrillDiameter
+                | ViaSearchParam::ReturnViaDiameter
                 | ViaSearchParam::TraceWidth(_)
                 | ViaSearchParam::PadDiameter
                 | ViaSearchParam::LayerEpsilonR(_),
                 _,
             ) => Monotonicity::Decreasing,
             (
-                ViaSearchParam::AntipadRadius,
+                ViaSearchParam::AntipadDiameter,
                 ViaSearchTarget::TdrMinZ | ViaSearchTarget::TdrCoaxZ,
             ) => Monotonicity::Increasing,
             _ => Monotonicity::AutoDetect,
@@ -282,9 +301,9 @@ impl SearchDesign for ViaConfig {
         let changes_core = matches!(
             param,
             ViaSearchParam::ViaPitch
-                | ViaSearchParam::RingRadius
-                | ViaSearchParam::BarrelRadius
-                | ViaSearchParam::ReturnViaRadius
+                | ViaSearchParam::RingDistance
+                | ViaSearchParam::DrillDiameter
+                | ViaSearchParam::ReturnViaDiameter
                 | ViaSearchParam::LayerEpsilonR(_)
         );
         let reads_core = matches!(
@@ -310,7 +329,7 @@ mod tests {
         let single = ViaConfig::coax_4layer(ViaConfig::SWEEP_M[1]);
         let pair = ViaConfig::diff_coax_4layer(ViaConfig::SWEEP_M[1]);
         for (config, param, ohms) in [
-            (single, ViaSearchParam::RingRadius, 50.0),
+            (single, ViaSearchParam::RingDistance, 50.0),
             (pair, ViaSearchParam::ViaPitch, 100.0),
         ] {
             let spec = SearchSpec::new(&config, param, ViaSearchTarget::CoaxViaZ0, ohms, 0.25);
@@ -323,7 +342,7 @@ mod tests {
     #[test]
     fn there_is_no_estimate_for_what_the_2d_solve_leaves_out() {
         let config = ViaConfig::coax_4layer_default();
-        let (antipad, cage) = (ViaSearchParam::AntipadRadius, ViaSearchParam::RingRadius);
+        let (antipad, cage) = (ViaSearchParam::AntipadDiameter, ViaSearchParam::RingDistance);
         assert!(
             config
                 .estimate(antipad, ViaSearchTarget::CoaxViaZ0)

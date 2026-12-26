@@ -18,7 +18,7 @@ impl ViaConfig {
         }
     }
 
-    /// What was changed since `before`, such as `Ra 0.50 → 0.60 mm`. Only empty if the designs are equal.
+    /// What was changed since `before`, such as `Da 1.00 → 1.20 mm`. Only empty if the designs are equal.
     pub fn changes_since(&self, before: &Self, unit: LengthUnit) -> Vec<String> {
         if self == before {
             return Vec::new();
@@ -43,19 +43,19 @@ impl ViaConfig {
         let params = [
             ViaSearchParam::ViaPitch,
             ViaSearchParam::TraceGap,
-            ViaSearchParam::BarrelRadius,
+            ViaSearchParam::DrillDiameter,
             ViaSearchParam::PadDiameter,
-            ViaSearchParam::AntipadRadius,
-            ViaSearchParam::ExitAntipadRadius,
-            ViaSearchParam::RingRadius,
-            ViaSearchParam::ReturnViaRadius,
+            ViaSearchParam::AntipadDiameter,
+            ViaSearchParam::ExitAntipadDiameter,
+            ViaSearchParam::RingDistance,
+            ViaSearchParam::ReturnViaDiameter,
         ];
         let params = (params.into_iter())
             .chain(layers.flat_map(|i| [ViaSearchParam::LayerThickness(i), ViaSearchParam::LayerEpsilonR(i)]))
-            // Without a radius of its own, the exit's antipads follow the others
+            // Without a diameter of its own, the exit's antipads follow the others
             .filter(|p| {
-                let has_exit = self.exit_antipad_radius_m.or(before.exit_antipad_radius_m).is_some();
-                *p != ViaSearchParam::ExitAntipadRadius || has_exit
+                let has_exit = self.exit_antipad_diameter_m.or(before.exit_antipad_diameter_m).is_some();
+                *p != ViaSearchParam::ExitAntipadDiameter || has_exit
             });
         for param in params {
             if let (Some(from), Some(to)) = (before.param_value(param), self.param_value(param)) {
@@ -84,7 +84,7 @@ impl ViaConfig {
         let drilled = |c: &Self| (c.entry_layer, c.exit_layer, c.drill, c.backdrill_top, c.backdrill_bottom);
         let ring = |c: &Self| {
             let mut ring = c.return_vias.clone();
-            (ring.radius_m, ring.via.radius_m) = (0.0, 0.0);
+            (ring.distance_m, ring.via.diameter_m) = (0.0, 0.0);
             ring
         };
         let others = [
@@ -118,11 +118,11 @@ mod tests {
             config.changes_since(&before, LengthUnit::Mm)
         };
         assert!(after(&|_| ()).is_empty());
-        assert_eq!(after(&|c| c.antipad_radius_m = 0.6e-3), ["Ra 0.50 → 0.60 mm"]);
-        assert_eq!(after(&|c| c.antipad_radius_m += 1e-9), ["Ra slightly"]);
+        assert_eq!(after(&|c| c.antipad_diameter_m = 1.2e-3), ["Da 1.00 → 1.20 mm"]);
+        assert_eq!(after(&|c| c.antipad_diameter_m += 1e-9), ["Da slightly"]);
         assert_eq!(after(&|c| c.port_ohms = 60.0), ["target 50.0 → 60.0 Ω"]);
         assert_eq!(after(&|c| c.non_functional_pads = !c.non_functional_pads), ["pads on other layers"]);
-        assert_eq!(after(&|c| c.return_vias.radius_m = 1.2e-3), ["Rc 1.00 → 1.20 mm"]);
+        assert_eq!(after(&|c| c.return_vias.distance_m = 1.2e-3), ["Rc 1.00 → 1.20 mm"]);
         assert_eq!(after(&|c| c.duration_s *= 2.0), ["other settings"]);
         assert_eq!(after(&|c| *c = c.with_differential(true)), ["another kind of via"]);
         let both = after(&|c| {

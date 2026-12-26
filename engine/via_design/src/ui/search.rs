@@ -18,10 +18,10 @@ impl SearchPage for ViaConfig {
             params.extend([ViaSearchParam::ViaPitch, ViaSearchParam::TraceGap]);
         }
         params.extend([
-            ViaSearchParam::RingRadius,
-            ViaSearchParam::BarrelRadius,
-            ViaSearchParam::ReturnViaRadius,
-            ViaSearchParam::AntipadRadius,
+            ViaSearchParam::RingDistance,
+            ViaSearchParam::DrillDiameter,
+            ViaSearchParam::ReturnViaDiameter,
+            ViaSearchParam::AntipadDiameter,
         ]);
         for (i, layer) in self.stackup.layers.iter().enumerate() {
             if layer.is_dielectric() {
@@ -44,7 +44,7 @@ impl SearchPage for ViaConfig {
     }
 
     fn first_param(&self) -> ViaSearchParam {
-        ViaSearchParam::RingRadius
+        ViaSearchParam::RingDistance
     }
 
     fn param_label(&self, param: ViaSearchParam) -> String {

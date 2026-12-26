@@ -147,10 +147,10 @@ fn gpu_both_solvers_run_from_one_design_and_say_what_they_are_of() {
 
     // 3. The design is changed: 2.5D follows, and the old 3D numbers stay
     let solved = h.state().page.design().clone();
-    h.state_mut().page.design_mut().antipad_radius_m = 0.6e-3;
+    h.state_mut().page.design_mut().antipad_diameter_m = 1.2e-3;
     wait_for_25d(&mut h);
     assert_eq!(h.state().chip(), "3D outdated");
-    assert!(h.query_by_label_contains("3D is of the design before: Ra 0.50 → 0.60 mm").is_some());
+    assert!(h.query_by_label_contains("3D is of the design before: Da 1.00 → 1.20 mm").is_some());
     assert_eq!(h.query_all_by_label("—").count(), 0);
 
     click(&mut h, "Restore design");
@@ -158,10 +158,10 @@ fn gpu_both_solvers_run_from_one_design_and_say_what_they_are_of() {
     wait_for_25d(&mut h);
     assert_eq!(h.state().chip(), "Both up to date");
     // Going back by hand finds them too
-    h.state_mut().page.design_mut().antipad_radius_m = 0.6e-3;
+    h.state_mut().page.design_mut().antipad_diameter_m = 1.2e-3;
     h.run_steps(2);
     assert_eq!(h.state().page.status(0.0).fdtd, Fit::Outdated);
-    h.state_mut().page.design_mut().antipad_radius_m = solved.antipad_radius_m;
+    h.state_mut().page.design_mut().antipad_diameter_m = solved.antipad_diameter_m;
     wait_for_25d(&mut h);
     assert_eq!(h.state().chip(), "Both up to date");
 }
@@ -180,26 +180,26 @@ fn gpu_each_solver_has_its_own_settings() {
 fn gpu_the_3d_workbench_shows_the_design_until_there_is_a_run() {
     let mut h = harness();
     wait_for_25d(&mut h);
-    let edit = |h: &mut Page, radius_m: f64| {
+    let edit = |h: &mut Page, diameter_m: f64| {
         h.state_mut().page.show(Tab::Calculator);
-        h.state_mut().page.design_mut().antipad_radius_m = radius_m;
+        h.state_mut().page.design_mut().antipad_diameter_m = diameter_m;
         h.run_steps(2);
         h.state_mut().page.show(Tab::Workbench3d);
         h.run_steps(2);
-        h.state().page.live_3d_design().unwrap().antipad_radius_m
+        h.state().page.live_3d_design().unwrap().antipad_diameter_m
     };
-    assert_eq!(edit(&mut h, 0.55e-3), 0.55e-3);
-    assert_eq!(edit(&mut h, 0.6e-3), 0.6e-3);
+    assert_eq!(edit(&mut h, 1.1e-3), 1.1e-3);
+    assert_eq!(edit(&mut h, 1.2e-3), 1.2e-3);
     h.state_mut().page.run_3d();
     h.run_steps(2);
-    assert_eq!(edit(&mut h, 0.5e-3), 0.6e-3, "the run goes on");
-    assert!(h.query_by_label_contains("Fields of the design before: Ra 0.60 → 0.50 mm").is_some());
+    assert_eq!(edit(&mut h, 1.0e-3), 1.2e-3, "the run goes on");
+    assert!(h.query_by_label_contains("Fields of the design before: Da 1.20 → 1.00 mm").is_some());
 
     // An impossible design can't be started, and says why
     h.state_mut().page.show(Tab::Calculator);
     click(&mut h, "Cancel 3D");
     assert_eq!(h.state().page.going_3d(), None);
-    h.state_mut().page.design_mut().antipad_radius_m = 1.0;
+    h.state_mut().page.design_mut().antipad_diameter_m = 1.0;
     h.run_steps(30);
     assert_eq!(h.state().chip(), "Not possible");
     let status = h.state().page.status(h.state().now_s);
@@ -217,7 +217,7 @@ fn is_searching(s: &State) -> bool {
 fn ask_for_antipad(h: &mut Page, ohms: f64) {
     let page = &mut h.state_mut().page;
     let design = via_25d::Via25dConfig::from_via(page.design().clone());
-    let param = ViaSearchParam::AntipadRadius;
+    let param = ViaSearchParam::AntipadDiameter;
     page.searches_25d.search.select_param(param, &design);
     page.searches_3d.search.select_param(param, &design.via);
     for form in [&mut page.searches_25d.search.form, &mut page.searches_3d.search.form] {
@@ -236,7 +236,7 @@ fn gpu_a_search_in_25d_changes_the_design_and_its_runs_can_be_looked_at() {
     step_until(&mut h, "found", |s| !is_searching(s));
     wait_for_25d(&mut h);
     let found = h.state().page.design().clone();
-    assert!(found.antipad_radius_m > first.antipad_radius_m);
+    assert!(found.antipad_diameter_m > first.antipad_diameter_m);
     assert!(!h.state().page.has_3d(), "2.5D needs nothing of 3D");
     h.get_by_label_contains("Parameter Search (");
     h.get_by_label_contains("Converged at");
@@ -252,13 +252,13 @@ fn gpu_a_search_in_25d_changes_the_design_and_its_runs_can_be_looked_at() {
         h.state_mut().page.show(tab);
         h.run_steps(2);
         assert!(h.query_by_label("2.5D search run 1").is_some(), "{tab:?}");
-        assert!(h.query_by_label_contains("Compared with the design: Ra ").is_some(), "{tab:?}");
+        assert!(h.query_by_label_contains("Compared with the design: Da ").is_some(), "{tab:?}");
     }
     click(&mut h, "Back to the design");
     assert!(h.query_by_label("2.5D search run 1").is_none());
     h.state_mut().page.show(Tab::Search);
     click(&mut h, "#1");
-    h.state_mut().page.design_mut().barrel_radius_m *= 1.05;
+    h.state_mut().page.design_mut().drill_diameter_m *= 1.05;
     h.state_mut().page.show(Tab::Measurements);
     h.run_steps(2);
     assert!(h.query_by_label("2.5D search run 1").is_none());
@@ -269,9 +269,9 @@ fn gpu_the_button_beside_a_parameter_searches_and_says_how_it_ended() {
     let mut h = harness();
     wait_for_25d(&mut h);
     ask_for_antipad(&mut h, 59.0);
-    let first = h.state().page.design().antipad_radius_m;
+    let first = h.state().page.design().antipad_diameter_m;
     h.run_steps(2);
-    let row = h.get_by_label("Ra").rect().center().y;
+    let row = h.get_by_label("Da").rect().center().y;
     let icon = visualiser_ui::ui::icons::ICON_SEARCH.codepoint;
     h.get_all_by_label_contains(icon)
         .find(|button| (button.rect().center().y - row).abs() < 8.0)
@@ -280,9 +280,9 @@ fn gpu_the_button_beside_a_parameter_searches_and_says_how_it_ended() {
     h.run_steps(2);
     step_until(&mut h, "found", |s| !is_searching(s));
     assert_eq!(h.state().page.tab(), Tab::Calculator);
-    assert!(h.state().page.design().antipad_radius_m > first);
+    assert!(h.state().page.design().antipad_diameter_m > first);
     h.get_by_label_contains("2.5D search: Converged at");
-    h.state_mut().page.design_mut().barrel_radius_m *= 1.05;
+    h.state_mut().page.design_mut().drill_diameter_m *= 1.05;
     h.run_steps(2);
     assert!(h.query_by_label_contains("2.5D search:").is_none(), "it isn't about this design");
 }
@@ -474,8 +474,8 @@ fn gpu_dragging_a_field_puts_the_preview_on_it_and_back() {
     let own = h.state().page.designer().preview3d.camera;
     for (title, editing) in [
         ("Core Height (mm)", Editing::Dielectric { layer: 3 }),
-        ("Barrel Radius (mm)", Editing::BarrelRadius),
-        ("Return Via Radius (mm)", Editing::ReturnViaRadius),
+        ("Drill Diameter (mm)", Editing::DrillDiameter),
+        ("Return Via Diameter (mm)", Editing::ReturnViaDiameter),
     ] {
         // The field is just under its title
         let at = h.get_by_label(title).rect().left_bottom() + egui::vec2(100.0, 18.0);

@@ -105,7 +105,7 @@ fn via_details_ui(ui: &mut egui::Ui, via: &ViaJumpResult) {
     detail_row(ui, "Of its barrel alone", format!("{:.1} Ω", via.core_z_ohms));
     detail_row(ui, "Drill", format!("Ø {:.2} mm", via.drill_diameter_m * 1e3));
     detail_row(ui, "Pad", format!("Ø {:.2} mm", via.pad_diameter_m * 1e3));
-    detail_row(ui, "Antipad", format!("Ø {:.2} mm", via.antipad_radius_m * 2e3));
+    detail_row(ui, "Antipad", format!("Ø {:.2} mm", via.antipad_diameter_m * 1e3));
     if let Some(pitch_m) = via.via_pitch_m {
         detail_row(ui, "Pitch", format!("{:.2} mm", pitch_m * 1e3));
     }

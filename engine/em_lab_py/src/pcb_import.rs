@@ -483,7 +483,7 @@ pub struct PyViaJumpResult {
     pub exit_layer: usize,
     pub drill_diameter_m: f64,
     pub pad_diameter_m: f64,
-    pub antipad_radius_m: f64,
+    pub antipad_diameter_m: f64,
     pub return_via_count: usize,
     /// Impedance of its barrel alone.
     pub core_z_ohms: f64,
@@ -503,7 +503,7 @@ impl From<ViaJumpResult> for PyViaJumpResult {
             exit_layer: v.exit_layer,
             drill_diameter_m: v.drill_diameter_m,
             pad_diameter_m: v.pad_diameter_m,
-            antipad_radius_m: v.antipad_radius_m,
+            antipad_diameter_m: v.antipad_diameter_m,
             return_via_count: v.return_via_count,
             core_z_ohms: v.core_z_ohms,
             z0_ohms: v.z0_ohms,

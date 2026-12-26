@@ -166,13 +166,13 @@ impl Case {
             entry_layer: 0,
             exit_layer,
             drill: if self.is_through { ViaSpan::Through } else { ViaSpan::Layers { top: 0, bottom: exit_layer } },
-            barrel_radius_m: 0.5 * mm(self.drill_mm),
+            drill_diameter_m: mm(self.drill_mm),
             pad_diameter_m: mm(self.pad_mm),
-            antipad_radius_m: 0.5 * mm(self.antipad_mm),
+            antipad_diameter_m: mm(self.antipad_mm),
             return_vias: ReturnViaRing {
-                radius_m: 1.0e-3,
+                distance_m: 1.0e-3,
                 via: GroundViaSpec {
-                    radius_m: 0.5 * mm(self.drill_mm),
+                    diameter_m: mm(self.drill_mm),
                     shape: ViaShape::Round,
                     span: ViaSpan::Layers { top: 1, bottom: last_plane },
                 },

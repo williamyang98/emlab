@@ -467,7 +467,7 @@ fn build_via_top_antipad(id: Scenario2dId, config: Via25dConfig) -> Result<Built
     let er = f64::from(config.via.core_er());
     let ref_single = (!is_diff).then(|| {
         ETA_0_SI / (2.0 * PI * er.sqrt())
-            * (config.via.antipad_radius_m / config.via.barrel_radius_m).ln()
+            * (config.via.antipad_radius_m() / config.via.barrel_radius_m()).ln()
     });
     let signals: &[&str] = if is_diff { &["sig_p", "sig_n"] } else { &["sig"] };
 
@@ -527,7 +527,7 @@ fn build_via_top_antipad(id: Scenario2dId, config: Via25dConfig) -> Result<Built
 // ---------------------------------------------------------------------------
 
 fn build_via_side(id: Scenario2dId, config: Via25dConfig) -> Result<BuiltScenario2d, String> {
-    let (scene, discrete, mesh, _geom) = mesh_side(&config, config.via.return_vias.radius_m)?;
+    let (scene, discrete, mesh, _geom) = mesh_side(&config, config.via.return_vias.distance_m)?;
     let via = scene.net_by_name("via").ok_or("missing 'via' net")?;
     let job = SolveJob::SolveNetsAndVacuum {
         scene: discrete.clone(),
@@ -593,7 +593,7 @@ fn build_via_side(id: Scenario2dId, config: Via25dConfig) -> Result<BuiltScenari
 
 fn build_via_25d(id: Scenario2dId, preset: ViaPreset) -> Result<BuiltScenario2d, String> {
     let config = Via25dConfig::from_preset(preset);
-    let (scene, discrete, mesh, _geom) = mesh_side(&config, config.via.return_vias.radius_m)?;
+    let (scene, discrete, mesh, _geom) = mesh_side(&config, config.via.return_vias.distance_m)?;
     let target = config.via.port_ohms;
     let lim = s11_limit_ghz(&config.via);
     let has_stub = preset == ViaPreset::SixLayerStub;

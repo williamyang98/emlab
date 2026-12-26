@@ -89,7 +89,7 @@ fn signal_net_label(via: &ViaConfig, idx: usize) -> String {
 
 /// Feature half-extents `(hx, hy)` covering barrels and return vias in local `(x, y)`.
 fn top_core_extents(via: &ViaConfig) -> (f64, f64) {
-    let rb = via.barrel_radius_m;
+    let rb = via.barrel_radius_m();
     let rr = via.return_vias.via.reach_m();
     let mut hx = rb;
     let mut hy = 0.5 * via.via_pitch_m().unwrap_or(0.0) + rb;
@@ -110,7 +110,7 @@ pub fn build_top_core_scene(
     let (feat_hx, feat_hy) = top_core_extents(via);
     let dom_hx = feat_hx + outer_margin_m;
     let dom_hy = feat_hy + outer_margin_m;
-    let rb = via.barrel_radius_m;
+    let rb = via.barrel_radius_m();
 
     let mut scene = ContinuousScene2d::cartesian();
     let gnd = scene.add_net("gnd");
@@ -136,7 +136,7 @@ pub fn build_top_core_scene(
         let spec = via.return_vias.via;
         for (k, (rx, ry)) in rods.into_iter().enumerate() {
             let shape = match spec.shape {
-                ViaShape::Round => Shape2d::circle([rx, ry], spec.radius_m),
+                ViaShape::Round => Shape2d::circle([rx, ry], spec.radius_m()),
                 ViaShape::Square => {
                     let s = spec.half_width_m();
                     Shape2d::rect([rx - s, ry - s], [rx + s, ry + s])
@@ -192,8 +192,8 @@ pub fn build_top_antipad_scene(
     er: f64,
     outer_margin_m: f64,
 ) -> Result<ContinuousScene2d, String> {
-    let ra = via.antipad_radius_m;
-    let rb = via.barrel_radius_m;
+    let ra = via.antipad_radius_m();
+    let rb = via.barrel_radius_m();
     let half_p = 0.5 * via.via_pitch_m().unwrap_or(0.0);
     let dom_hx = ra + outer_margin_m;
     let dom_hy = half_p + ra + outer_margin_m;
@@ -224,7 +224,7 @@ pub fn build_top_antipad_scene(
 
 /// Meshes the Cartesian top ground-plane antipad cross-section.
 pub fn mesh_top_antipad(config: &Via25dConfig) -> Result<Meshed2d, String> {
-    let ra = config.via.antipad_radius_m;
+    let ra = config.via.antipad_radius_m();
     let half_p = 0.5 * config.via.via_pitch_m().unwrap_or(0.0);
     let margin = (0.6 * ra).max(0.6e-3);
     let scene = build_top_antipad_scene(&config.via, f64::from(config.via.core_er()), margin)?;
@@ -298,14 +298,14 @@ pub fn build_side_scene(
     let (barrel_lo, barrel_hi) = physical_barrel_z_range(via, &spans)
         .ok_or("invalid barrel z range")?;
 
-    let r_barrel = via.barrel_radius_m;
+    let r_barrel = via.barrel_radius_m();
     let r_pad = 0.5 * via.pad_diameter_m;
     let r_antipad = via.max_antipad_radius_m();
     let r_pour_clear = r_pad + via.pour.pad_gap_m;
     let r_backdrill_max = [via.backdrill_top, via.backdrill_bottom]
         .into_iter()
         .flatten()
-        .map(|bd| via.backdrill_radius_m(&bd))
+        .map(|bd| bd.radius_m())
         .fold(0.0_f64, f64::max);
 
     let min_cyl_r = r_antipad
@@ -370,7 +370,7 @@ pub fn build_side_scene(
         if let Some(bd) = bd
             && z1 > z0
         {
-            let r_bd = via.backdrill_radius_m(&bd);
+            let r_bd = bd.radius_m();
             let id = scene.add_dielectric(air_mat.clone(), Shape2d::rect([0.0, z0], [r_bd, z1]));
             scene.label(id, name);
         }

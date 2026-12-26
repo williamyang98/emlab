@@ -411,7 +411,7 @@ def test_pieces_are_solved_changed_and_cascaded() -> None:
     assert highest(even) == pytest.approx(50.0, abs=1.5)
 
     (via,) = [s for s in segments if isinstance(s, pcb_import.SolvedViaJump)]
-    thinner = via.model.via.replace(barrel_radius_m=0.5 * via.model.via.barrel_radius_m)
+    thinner = via.model.via.replace(drill_diameter_m=0.5 * via.model.via.drill_diameter_m)
     changed = via.piece.solve(via.model.replace(via=thinner))
     assert changed.z0_ohms > via.z0_ohms + 2.0
     with_changed = plan.cascade([changed if s is via else s for s in segments])

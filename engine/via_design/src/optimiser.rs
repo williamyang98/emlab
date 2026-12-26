@@ -691,8 +691,8 @@ impl<R: OptimisedResults> ViaOptimiser<R> {
             };
             let at_rods = matches!(
                 var.param,
-                ViaSearchParam::AntipadRadius | ViaSearchParam::ExitAntipadRadius
-            ) && x >= best.config.return_vias.inner_radius_m() - ANTIPAD_TO_ROD_M - 1e-9;
+                ViaSearchParam::AntipadDiameter | ViaSearchParam::ExitAntipadDiameter
+            ) && 0.5 * x >= best.config.return_vias.inner_radius_m() - ANTIPAD_TO_ROD_M - 1e-9;
             if at_rods || x <= 1.005 * var.bounds.0 || x >= 0.995 * var.bounds.1 {
                 at_limit.push(var.param.label(&best.config));
             }
@@ -992,7 +992,7 @@ impl<R: OptimisedResults> ViaOptimiser<R> {
             .filter(|&i| {
                 matches!(
                     self.spec.body[i].param,
-                    ViaSearchParam::RingRadius | ViaSearchParam::ViaPitch
+                    ViaSearchParam::RingDistance | ViaSearchParam::ViaPitch
                 )
             })
             .collect()
@@ -1070,7 +1070,7 @@ mod tests {
         let core = 0.95 * config.coax_z0_2d().map_or(1.1 * line, Result::unwrap);
         let z0 = config.port_ohms;
         let dip = z0
-            * (0.6 * (config.antipad_radius_m * 1e3 - 0.95)
+            * (0.6 * (config.antipad_radius_m() * 1e3 - 0.95)
                 - 0.12 * (config.pad_diameter_m * 1e3 - 0.8));
         let by_time_ps = (-60..340)
             .map(|k| {
@@ -1151,7 +1151,7 @@ mod tests {
         assert_eq!(original.stage, ViaOptimiseStage::Original);
         assert_eq!(warm.stage, ViaOptimiseStage::WarmStart);
         let warm = &warm.config;
-        let ratio = |c: &ViaConfig| c.via_pitch_m().unwrap() / c.return_vias.radius_m;
+        let ratio = |c: &ViaConfig| c.via_pitch_m().unwrap() / c.return_vias.distance_m;
         assert!(warm.via_pitch_m() > config.via_pitch_m());
         assert!((ratio(warm) / ratio(&config) - 1.0).abs() < 1e-6);
         assert!((warm.coax_z0_2d().unwrap().unwrap() - 100.0).abs() < 0.5);
@@ -1167,7 +1167,7 @@ mod tests {
         if let ViaTopology::Differential { via_pitch_m, .. } = &mut config.topology {
             *via_pitch_m = 1.5e-3;
         }
-        let body = [ViaSearchParam::RingRadius, ViaSearchParam::AntipadRadius];
+        let body = [ViaSearchParam::RingDistance, ViaSearchParam::AntipadDiameter];
         let choices = ViaOptimiseSpec::feed_choices(&config);
         assert_eq!(choices.len(), 2);
         for feed in choices {
@@ -1254,7 +1254,7 @@ mod tests {
         let config = ViaConfig::coax_4layer(0.1e-3);
         let spec = ViaOptimiseSpec::default_for(ViaSolver::Fdtd3d, &config);
         let [ring, antipad] =
-            [ViaSearchParam::RingRadius, ViaSearchParam::AntipadRadius].map(Stage::Probe);
+            [ViaSearchParam::RingDistance, ViaSearchParam::AntipadDiameter].map(Stage::Probe);
         let plan = [
             (Stage::Original, Phase::Waiting(1)),
             (Stage::WarmStart, Phase::Waiting(1)),
@@ -1344,14 +1344,14 @@ mod tests {
         assert!(config.coax_z0_2d().is_some(), "the pair alone still has a 2D impedance");
         let spec = spec_for(&config);
         let body: Vec<_> = spec.body.iter().map(|v| v.param).collect();
-        assert_eq!(body, [ViaSearchParam::RingRadius, ViaSearchParam::ViaPitch]);
+        assert_eq!(body, [ViaSearchParam::RingDistance, ViaSearchParam::ViaPitch]);
         let mut opt = ViaOptimiser::new(&config, spec).unwrap();
         opt.record(fake_run(&config));
         let (stage, next) = opt.next_candidate().unwrap();
-        assert_eq!(stage, ViaOptimiseStage::Probe(ViaSearchParam::RingRadius));
+        assert_eq!(stage, ViaOptimiseStage::Probe(ViaSearchParam::RingDistance));
         assert_eq!(next.via_pitch_m(), config.via_pitch_m());
 
-        let antipad = ViaOptimiseSpec::new(ViaSolver::Fdtd3d, &config, 100.0, &[], &[ViaSearchParam::AntipadRadius]);
+        let antipad = ViaOptimiseSpec::new(ViaSolver::Fdtd3d, &config, 100.0, &[], &[ViaSearchParam::AntipadDiameter]);
         assert!(<ViaOptimiser>::new(&config, antipad).is_err());
     }
 
@@ -1403,7 +1403,7 @@ mod tests {
         assert!(new(&[w1, w1], &[]).is_err());
         assert!(new(&[], &[ViaSearchParam::ViaPitch]).is_err());
 
-        let mut opt = new(&[], &[ViaSearchParam::AntipadRadius]).unwrap();
+        let mut opt = new(&[], &[ViaSearchParam::AntipadDiameter]).unwrap();
         let mut broken = fake_run(&config);
         broken.tdr = None;
         assert!(matches!(
@@ -1417,13 +1417,13 @@ mod tests {
     fn parameter_without_room_is_held_while_the_rest_are_tuned() {
         let config = ViaConfig::coax_4layer(0.1e-3);
         let mut spec = spec_for(&config);
-        let cage = config.return_vias.radius_m;
+        let cage = config.return_vias.distance_m;
         spec.body[0].bounds = (cage, cage + 1e-6);
         let opt = run_fake(&config, spec);
         assert_eq!(*opt.status(), ViaOptimiseStatus::Converged);
         let best = opt.best().unwrap();
-        assert!((best.config.return_vias.radius_m - cage).abs() < 2e-6);
-        assert!(opt.caveats()[0].contains("Return ring radius"), "{:?}", opt.caveats());
+        assert!((best.config.return_vias.distance_m - cage).abs() < 2e-6);
+        assert!(opt.caveats()[0].contains("Return via distance"), "{:?}", opt.caveats());
         assert!(best.metrics.score_ohms < opt.points()[0].metrics.score_ohms);
     }
 
@@ -1555,9 +1555,9 @@ mod tests {
         let antipad = spec
             .body
             .iter_mut()
-            .find(|v| v.param == ViaSearchParam::AntipadRadius)
+            .find(|v| v.param == ViaSearchParam::AntipadDiameter)
             .unwrap();
-        antipad.bounds = (0.6 * good.antipad_radius_m, 0.8 * good.antipad_radius_m);
+        antipad.bounds = (0.6 * good.antipad_diameter_m, 0.8 * good.antipad_diameter_m);
         let opt = run_fake(&good, spec);
         assert!(opt.best_index().unwrap() > 0);
         assert!(opt.best().unwrap().metrics.score_ohms > opt.points()[0].metrics.score_ohms);

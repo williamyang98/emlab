@@ -79,8 +79,8 @@ def main() -> None:
     context = gpu.GpuContext()
     profiles = {}
     for name, config in {
-        "0.7 mm antipads": via,
-        "0.9 mm antipads": via.replace(antipad_radius_m=0.9 * MM),
+        "1.4 mm antipads": via,
+        "1.8 mm antipads": via.replace(antipad_diameter_m=1.8 * MM),
     }.items():
         results = run(context, name, config)
         profiles[name] = report(results)

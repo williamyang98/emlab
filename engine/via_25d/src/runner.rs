@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// Estimates the equivalent coaxial return radius `r_cyl` for the axisymmetric side solve from
-/// `via.coax_z0_2d()` (fast BEM) or falls back to `via.return_vias.radius_m`.
+/// `via.coax_z0_2d()` (fast BEM) or falls back to `via.return_vias.distance_m`.
 fn initial_return_cyl_r(via: &ViaConfig) -> f64 {
     if let Some(Ok(z_bem)) = via.coax_z0_2d() {
         let er = f64::from(via.core_er());
@@ -32,12 +32,12 @@ fn initial_return_cyl_r(via: &ViaConfig) -> f64 {
         };
         let c_per_m = er.sqrt() / (rf_math::C0_SI * z_single);
         let ln_r = (2.0 * PI * EPSILON_0 * er / c_per_m).clamp(0.1, 4.0);
-        let r_eq = via.barrel_radius_m * ln_r.exp();
-        if r_eq.is_finite() && r_eq > via.barrel_radius_m {
+        let r_eq = via.barrel_radius_m() * ln_r.exp();
+        if r_eq.is_finite() && r_eq > via.barrel_radius_m() {
             return r_eq;
         }
     }
-    via.return_vias.radius_m
+    via.return_vias.distance_m
 }
 
 /// Honest physics caveats where the v1 2.5D cascaded model can diverge from full 3D FDTD.

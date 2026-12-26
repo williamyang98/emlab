@@ -228,10 +228,10 @@ results = via_3d.simulate(context, via)
 for region in results.tdr.regions:
     print(f"{region.name}: {region.mean_ohms:.0f} ohm")
 # Entry trace: 48 ohm
-# Entry transition: 45 ohm
-# Via core: 42 ohm
-# Exit transition: 44 ohm
-# Exit trace: 47 ohm
+# Entry transition: 48 ohm
+# Via core: 47 ohm
+# Exit transition: 46 ohm
+# Exit trace: 48 ohm
 ```
 
 Two things to check before trusting a via's numbers:
@@ -314,11 +314,11 @@ def worst_error(results):
 
 best, matched = via_3d.optimise(context, via, target_ohms=50.0)
 print(f"off by up to {worst_error(results):.0f} ohm, then {worst_error(matched):.0f}")
-print(f"antipad: {via.antipad_radius_m / MM:.1f} mm, then {best.antipad_radius_m / MM:.1f}")
-print(f"ring: {via.return_vias.radius_m / MM:.1f} mm, then {best.return_vias.radius_m / MM:.1f}")
-# off by up to 7 ohm, then 2
-# antipad: 0.7 mm, then 0.9
-# ring: 1.1 mm, then 1.4
+print(f"antipad: {via.antipad_diameter_m / MM:.1f} mm, then {best.antipad_diameter_m / MM:.1f}")
+print(f"return vias: {via.return_vias.distance_m / MM:.1f} mm, then {best.return_vias.distance_m / MM:.1f}")
+# off by up to 4 ohm, then 2
+# antipad: 1.4 mm, then 1.6
+# return vias: 1.1 mm, then 1.2
 ```
 
 It takes up to `max_runs` simulations after the first, 10 unless you say otherwise. On a mesh fine

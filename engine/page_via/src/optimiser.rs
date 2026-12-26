@@ -178,7 +178,7 @@ fn mostly_affects(param: ViaSearchParam) -> &'static str {
         ViaSearchParam::TraceWidth(FeedEnd::Entry) => "Entry trace",
         ViaSearchParam::TraceWidth(FeedEnd::Exit) => "Exit trace",
         ViaSearchParam::TraceGap => "Both traces",
-        ViaSearchParam::AntipadRadius | ViaSearchParam::PadDiameter => "Entry and exit transitions",
+        ViaSearchParam::AntipadDiameter | ViaSearchParam::PadDiameter => "Entry and exit transitions",
         _ => "Via core",
     }
 }

@@ -40,6 +40,11 @@ pub trait SearchDesign: Clone {
     /// linear one.
     fn is_length(param: Self::Param) -> bool;
 
+    /// [`Self::MIN_LENGTH_STEP_M`] for `param`, if one matters less than the others.
+    fn min_length_step_m(_param: Self::Param) -> f64 {
+        Self::MIN_LENGTH_STEP_M
+    }
+
     /// Range in which the rest of the config leaves room for the parameter.
     fn param_bounds(&self, param: Self::Param) -> (f64, f64);
 
@@ -98,7 +103,7 @@ impl<P: Copy, T: Copy> SearchSpec<P, T> {
             freq: None,
             max_runs: D::MAX_RUNS,
             min_param_step: if D::is_length(param) {
-                D::MIN_LENGTH_STEP_M
+                D::min_length_step_m(param)
             } else {
                 1e-3
             },

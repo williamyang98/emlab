@@ -26,6 +26,10 @@ impl SearchDesign for Via25dConfig {
         <ViaConfig as SearchDesign>::is_length(param)
     }
 
+    fn min_length_step_m(param: ViaSearchParam) -> f64 {
+        <ViaConfig as SearchDesign>::min_length_step_m(param)
+    }
+
     fn param_bounds(&self, param: ViaSearchParam) -> (f64, f64) {
         self.via.param_bounds(param)
     }

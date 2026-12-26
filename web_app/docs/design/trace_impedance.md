@@ -214,7 +214,7 @@ at_50_ohm = [s.replace(z0_ohms=50) if isinstance(s, pcb_import.SolvedCrossSectio
 only_the_via = plan.cascade(at_50_ohm)
 
 via = plan.via_jumps[0]
-design = via.model.via.replace(barrel_radius_m=0.1e-3)
+design = via.model.via.replace(drill_diameter_m=0.2e-3)
 thinner = via.solve(via.model.replace(via=design))
 thinner_drill = plan.cascade([thinner if s.piece == via else s for s in segments] + lumped)
 ```

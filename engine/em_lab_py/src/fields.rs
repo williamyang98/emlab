@@ -38,6 +38,15 @@ pub(crate) fn set_fields(
     Ok(())
 }
 
+/// What a `set` of [`set_fields`] returns for a name that it does not know. `renamed` has the names from
+/// before sizes were diameters: the old name, the new one, and how its value differs.
+pub(crate) fn unknown_field(name: &str, renamed: &[(&str, &str, &str)]) -> PyResult<bool> {
+    match renamed.iter().find(|(old, _, _)| *old == name) {
+        Some((_, new, value)) => Err(PyTypeError::new_err(format!("it is {new} now, {value}"))),
+        None => Ok(false),
+    }
+}
+
 /// `from_name` of `name` in lower case, or a `ValueError` that lists `names`.
 pub(crate) fn preset_named<P>(
     name: &str,

@@ -159,7 +159,7 @@ impl<'a> Joined<'a> {
             exit_layer: plan.exit_layer,
             drill_diameter_m: plan.drill_diameter_m,
             pad_diameter_m: plan.pad_diameter_m,
-            antipad_radius_m: via.antipad_radius_m,
+            antipad_diameter_m: via.antipad_diameter_m,
             return_via_count: plan.return_vias.len(),
             barrels: plan.barrels.clone(),
             return_vias: plan.return_vias.clone(),
@@ -546,7 +546,7 @@ mod tests {
 
         let via = plan.via_jumps().next().unwrap();
         let mut model = via.model.clone();
-        model.via.barrel_radius_m *= 0.5;
+        model.via.drill_diameter_m *= 0.5;
         let z = |model| plan.solve_via(via, model).unwrap().z0_ohms();
         assert!(z(&model) > z(&via.model) + 2.0);
     }

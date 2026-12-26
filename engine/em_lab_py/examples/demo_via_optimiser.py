@@ -35,11 +35,11 @@ S11_BAND_HZ = 15e9
 
 def build_candidate(base: ViaConfig, ring_m: float, antipad_m: float, pitch_m: float | None) -> ViaConfig:
     """Apply candidate dimensions while keeping the antipad clear of the return vias."""
-    max_antipad = ring_m - base.return_vias.via.radius_m - 0.05 * MM
-    clamped_antipad = min(antipad_m, max(max_antipad, base.barrel_radius_m + 0.08 * MM))
+    max_antipad = 2 * (ring_m - 0.05 * MM) - base.return_vias.via.diameter_m
+    clamped_antipad = min(antipad_m, max(max_antipad, base.drill_diameter_m + 0.16 * MM))
     changes: dict[str, object] = {
-        "return_vias": base.return_vias.replace(radius_m=ring_m),
-        "antipad_radius_m": clamped_antipad,
+        "return_vias": base.return_vias.replace(distance_m=ring_m),
+        "antipad_diameter_m": clamped_antipad,
     }
     if pitch_m is not None:
         changes["via_pitch_m"] = pitch_m
@@ -154,8 +154,8 @@ def main() -> None:
 
     print(f"Preset: {args.preset} (target {target:.0f} ohm)")
     # Query valid geometric bounds directly from Rust's ViaConfig::param_bounds
-    param_names = ["ring_radius_m", "antipad_radius_m"]
-    x0_vals = [base.return_vias.radius_m, base.antipad_radius_m]
+    param_names = ["return_via_distance_m", "antipad_diameter_m"]
+    x0_vals = [base.return_vias.distance_m, base.antipad_diameter_m]
     if is_diff:
         assert base.via_pitch_m is not None
         param_names.append("via_pitch_m")
@@ -187,8 +187,8 @@ def main() -> None:
             mark = ""
         pitch_str = f"  P={cand.via_pitch_m / MM:.3f}" if cand.via_pitch_m is not None else ""
         print(
-            f"  [{n_eval[0]:2d}] Rc={cand.return_vias.radius_m / MM:.3f} mm"
-            f"  Ra={cand.antipad_radius_m / MM:.3f} mm{pitch_str}"
+            f"  [{n_eval[0]:2d}] Rc={cand.return_vias.distance_m / MM:.3f} mm"
+            f"  Da={cand.antipad_diameter_m / MM:.3f} mm{pitch_str}"
             f"  | TDR err={peak_err:4.1f} ohm  S11={s11_db:5.1f} dB  score={score:5.2f}{mark}"
         )
         return score
@@ -199,8 +199,8 @@ def main() -> None:
     opt = best_cfg[0]
     print(f"\nFinished {n_eval[0]} 2.5D solves in {elapsed:.2f} s.")
     print(
-        f"Best design: Rc={opt.return_vias.radius_m / MM:.3f} mm,"
-        f" Ra={opt.antipad_radius_m / MM:.3f} mm"
+        f"Best design: Rc={opt.return_vias.distance_m / MM:.3f} mm,"
+        f" Da={opt.antipad_diameter_m / MM:.3f} mm"
         + (f", P={opt.via_pitch_m / MM:.3f} mm" if opt.via_pitch_m is not None else "")
     )
 

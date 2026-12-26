@@ -45,16 +45,16 @@ pub enum ViaOptimiseStatus {
 /// tunes both pitch and ring: either one alone stops raising the core once it outgrows the
 /// other. A board without planes has no antipad to tune.
 pub fn body_params(config: &ViaConfig) -> Vec<(ViaSearchParam, bool)> {
-    let mut out = vec![(ViaSearchParam::RingRadius, true)];
+    let mut out = vec![(ViaSearchParam::RingDistance, true)];
     if config.is_differential() {
         out.push((ViaSearchParam::ViaPitch, true));
     }
     if config.has_antipad() {
-        out.push((ViaSearchParam::AntipadRadius, true));
+        out.push((ViaSearchParam::AntipadDiameter, true));
     }
     if config.has_exit_antipad() {
-        let asymmetric = !config.feeds_match() || config.exit_antipad_radius_m.is_some();
-        out.push((ViaSearchParam::ExitAntipadRadius, asymmetric));
+        let asymmetric = !config.feeds_match() || config.exit_antipad_diameter_m.is_some();
+        out.push((ViaSearchParam::ExitAntipadDiameter, asymmetric));
     }
     out.push((ViaSearchParam::PadDiameter, false));
     out
@@ -85,25 +85,25 @@ fn joint_bounds(param: ViaSearchParam, config: &ViaConfig, body: &[ViaSearchPara
     let mut c = config.clone();
     let tuned = |p| body.contains(&p);
     match param {
-        ViaSearchParam::RingRadius
-            if tuned(ViaSearchParam::AntipadRadius) || tuned(ViaSearchParam::ExitAntipadRadius) =>
+        ViaSearchParam::RingDistance
+            if tuned(ViaSearchParam::AntipadDiameter) || tuned(ViaSearchParam::ExitAntipadDiameter) =>
         {
-            let lo = config.param_bounds(ViaSearchParam::AntipadRadius).0;
-            if tuned(ViaSearchParam::AntipadRadius) {
-                c.antipad_radius_m = lo;
+            let lo = config.param_bounds(ViaSearchParam::AntipadDiameter).0;
+            if tuned(ViaSearchParam::AntipadDiameter) {
+                c.antipad_diameter_m = lo;
             }
-            if tuned(ViaSearchParam::ExitAntipadRadius) {
-                c.exit_antipad_radius_m = Some(lo);
+            if tuned(ViaSearchParam::ExitAntipadDiameter) {
+                c.exit_antipad_diameter_m = Some(lo);
             }
         }
-        ViaSearchParam::AntipadRadius | ViaSearchParam::ExitAntipadRadius
-            if tuned(ViaSearchParam::RingRadius) =>
+        ViaSearchParam::AntipadDiameter | ViaSearchParam::ExitAntipadDiameter
+            if tuned(ViaSearchParam::RingDistance) =>
         {
-            let hi = config.param_bounds(ViaSearchParam::RingRadius).1;
-            c.set_param(ViaSearchParam::RingRadius, hi);
+            let hi = config.param_bounds(ViaSearchParam::RingDistance).1;
+            c.set_param(ViaSearchParam::RingDistance, hi);
         }
-        ViaSearchParam::PadDiameter if tuned(ViaSearchParam::AntipadRadius) => {
-            c.antipad_radius_m = joint_bounds(ViaSearchParam::AntipadRadius, config, body).1;
+        ViaSearchParam::PadDiameter if tuned(ViaSearchParam::AntipadDiameter) => {
+            c.antipad_diameter_m = joint_bounds(ViaSearchParam::AntipadDiameter, config, body).1;
         }
         _ => {}
     }
@@ -113,10 +113,10 @@ fn joint_bounds(param: ViaSearchParam, config: &ViaConfig, body: &[ViaSearchPara
 /// Name of the run that probes `param`.
 pub fn probe_label(param: ViaSearchParam) -> &'static str {
     match param {
-        ViaSearchParam::RingRadius => "Probe ring",
+        ViaSearchParam::RingDistance => "Probe ring",
         ViaSearchParam::ViaPitch => "Probe pitch",
-        ViaSearchParam::AntipadRadius => "Probe antipad",
-        ViaSearchParam::ExitAntipadRadius => "Probe exit antipad",
+        ViaSearchParam::AntipadDiameter => "Probe antipad",
+        ViaSearchParam::ExitAntipadDiameter => "Probe exit antipad",
         ViaSearchParam::PadDiameter => "Probe pad",
         _ => "Probe",
     }
@@ -135,15 +135,15 @@ pub fn with_body(body: &[ViaOptimiseVar], base: &ViaConfig, x: &[f64]) -> ViaCon
     for (var, &value) in body.iter().zip(x) {
         config.set_param(var.param, value.clamp(var.bounds.0, var.bounds.1));
     }
-    let limit = config.return_vias.inner_radius_m() - ANTIPAD_TO_ROD_M;
+    let limit = 2.0 * (config.return_vias.inner_radius_m() - ANTIPAD_TO_ROD_M);
     let tuned = |param| body.iter().any(|v| v.param == param);
-    if tuned(ViaSearchParam::AntipadRadius) {
-        config.antipad_radius_m = config.antipad_radius_m.min(limit);
+    if tuned(ViaSearchParam::AntipadDiameter) {
+        config.antipad_diameter_m = config.antipad_diameter_m.min(limit);
     }
-    if tuned(ViaSearchParam::ExitAntipadRadius)
-        && let Some(r_exit) = &mut config.exit_antipad_radius_m
+    if tuned(ViaSearchParam::ExitAntipadDiameter)
+        && let Some(d_exit) = &mut config.exit_antipad_diameter_m
     {
-        *r_exit = (*r_exit).min(limit);
+        *d_exit = (*d_exit).min(limit);
     }
     config
 }
@@ -337,12 +337,12 @@ impl Jacobian {
 pub fn probe_direction(body: &[ViaOptimiseVar], i: usize, residual: &[f64]) -> f64 {
     let split_antipad = body
         .iter()
-        .any(|v| v.param == ViaSearchParam::ExitAntipadRadius);
+        .any(|v| v.param == ViaSearchParam::ExitAntipadDiameter);
     let half = (residual.len() / 2).max(1);
     // For split entry/exit antipads, steer each probe by its own half of the via window.
     let part = match body[i].param {
-        ViaSearchParam::AntipadRadius if split_antipad => &residual[..half.min(residual.len())],
-        ViaSearchParam::ExitAntipadRadius => &residual[residual.len().saturating_sub(half)..],
+        ViaSearchParam::AntipadDiameter if split_antipad => &residual[..half.min(residual.len())],
+        ViaSearchParam::ExitAntipadDiameter => &residual[residual.len().saturating_sub(half)..],
         _ => residual,
     };
     // A larger pad adds capacitance; everything else here opens the via up.
@@ -394,15 +394,15 @@ mod tests {
     #[test]
     fn step_that_misses_only_its_own_parameters_leaves_the_rest_alone() {
         let base = ViaConfig::from_preset(ViaPreset::FourLayer);
-        let ring = body_vars(&base, &[ViaSearchParam::RingRadius]);
+        let ring = body_vars(&base, &[ViaSearchParam::RingDistance]);
         let moved = with_body(&ring, &base, &[ring[0].bounds.0]);
-        assert_eq!(moved.return_vias.radius_m, ring[0].bounds.0);
-        assert_eq!(moved.antipad_radius_m, base.antipad_radius_m);
+        assert_eq!(moved.return_vias.distance_m, ring[0].bounds.0);
+        assert_eq!(moved.antipad_diameter_m, base.antipad_diameter_m);
 
         // Tuned together, the antipad gives way to the ring instead.
-        let both = body_vars(&base, &[ViaSearchParam::RingRadius, ViaSearchParam::AntipadRadius]);
+        let both = body_vars(&base, &[ViaSearchParam::RingDistance, ViaSearchParam::AntipadDiameter]);
         let moved = with_body(&both, &base, &[both[0].bounds.0, both[1].bounds.1]);
-        assert!(moved.antipad_radius_m < moved.return_vias.inner_radius_m());
+        assert!(moved.antipad_radius_m() < moved.return_vias.inner_radius_m());
     }
 
     #[test]

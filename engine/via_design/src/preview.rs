@@ -298,12 +298,12 @@ impl Dimension {
     /// layer takes the number of its row in the stackup.
     pub fn symbol(&self) -> String {
         match self {
-            Self::BarrelDiameter => "2Rb".to_owned(),
+            Self::BarrelDiameter => "Dd".to_owned(),
             Self::PadDiameter => "Dp".to_owned(),
-            Self::AntipadDiameter => "2Ra".to_owned(),
+            Self::AntipadDiameter => "Da".to_owned(),
             Self::RingDiameter => "2Rc".to_owned(),
             Self::TraceWidth { layer, .. } => format!("W{layer}"),
-            Self::ReturnViaDiameter => "2Rr".to_owned(),
+            Self::ReturnViaDiameter => "Dr".to_owned(),
             Self::PourGap => "Pour gap".to_owned(),
             Self::PadGap => "Pad gap".to_owned(),
             Self::TraceGap => "S".to_owned(),
@@ -661,20 +661,20 @@ impl ViaConfig {
 
         // Round the via, on the top of the drill.
         if let Some((lo, hi)) = self.barrel_z_range() {
-            diameter(Dimension::BarrelDiameter, 2.0 * self.barrel_radius_m, hi);
+            diameter(Dimension::BarrelDiameter, self.drill_diameter_m, hi);
             diameter(Dimension::PadDiameter, self.pad_diameter_m, hi);
             let drilled = |i: usize| self.copper_z(i).is_some_and(|z| z >= lo - 1e-12 && z <= hi + 1e-12);
             if let Some(z) = (0..self.stackup.layers.len())
                 .filter(|&i| self.stackup.layers[i].is_plane() && drilled(i))
                 .find_map(|i| self.copper_z(i))
             {
-                diameter(Dimension::AntipadDiameter, 2.0 * self.antipad_radius_m, z);
+                diameter(Dimension::AntipadDiameter, self.antipad_diameter_m, z);
             }
             if let Some((a, _)) = self.return_via_span_indices() {
-                diameter(Dimension::RingDiameter, 2.0 * self.return_vias.radius_m, spans[a].1);
+                diameter(Dimension::RingDiameter, 2.0 * self.return_vias.distance_m, spans[a].1);
             }
             // The stubs and backdrilled holes, beside the barrel.
-            let x = cx + self.barrel_radius_m;
+            let x = cx + self.barrel_radius_m();
             let along_z = Measure::Along(Axis::Z);
             for stub in self.stubs() {
                 let (z0, z1) = match stub.side {
@@ -690,7 +690,7 @@ impl ViaConfig {
                 (self.backdrill_bottom, BoardSide::Bottom, bottom, lo),
             ] {
                 if let Some(bd) = backdrill {
-                    let x = cx + self.backdrill_radius_m(&bd);
+                    let x = cx + bd.radius_m();
                     push(Dimension::BackdrillDepth { side }, along_z, [x, cy, face], [x, cy, end], (face - end).abs());
                 }
             }
@@ -722,7 +722,7 @@ impl ViaConfig {
         if let (Some((a, _)), Some(&(x, y))) =
             (self.return_via_span_indices(), self.return_via_positions().first())
         {
-            let (rr, z) = (self.return_vias.via.radius_m, spans[a].1);
+            let (rr, z) = (self.return_vias.via.radius_m(), spans[a].1);
             push(Dimension::ReturnViaDiameter, Measure::Diameter, [x - rr, y, z], [x + rr, y, z], 2.0 * rr);
         }
 
@@ -826,7 +826,7 @@ impl ViaConfig {
                         length_m: stub.length_m,
                         quarter_wave_hz: stub.quarter_wave_hz,
                     },
-                    bx + self.barrel_radius_m,
+                    bx + self.barrel_radius_m(),
                     by,
                     z,
                 );
@@ -838,7 +838,7 @@ impl ViaConfig {
         };
         for (backdrill, side) in [(self.backdrill_top, BoardSide::Top), (self.backdrill_bottom, BoardSide::Bottom)] {
             if let Some(bd) = backdrill {
-                push(Annotation::Backdrill { side }, bx + self.backdrill_radius_m(&bd), by, face(side));
+                push(Annotation::Backdrill { side }, bx + bd.radius_m(), by, face(side));
             }
         }
         let ring = self.return_via_positions();

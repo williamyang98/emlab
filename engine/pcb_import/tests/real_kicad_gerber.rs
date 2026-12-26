@@ -94,7 +94,7 @@ fn loads_and_profiles_real_kicad_2layer_differential_via_board() {
         res.via_jumps[0].z0_ohms,
         res.via_jumps[0].core_z_ohms,
         res.via_jumps[0].via_pitch_m.unwrap() * 1e3,
-        res.via_jumps[0].antipad_radius_m * 1e3,
+        res.via_jumps[0].antipad_diameter_m * 1e3,
         res.via_jumps[0].return_via_count,
     );
     assert!(z_min > 50.0 && z_max < 200.0, "unexpected Z_diff range {z_min:.1}..{z_max:.1}");

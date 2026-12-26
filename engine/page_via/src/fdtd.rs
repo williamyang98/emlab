@@ -420,8 +420,8 @@ mod tests {
     }
 
     /// Changes the antipad of the design, which the page does before each frame.
-    fn edit(h: &mut Harness<'_, FdtdDriver>, radius_m: f64) {
-        let design = ViaConfig { antipad_radius_m: radius_m, ..h.state().design.clone() };
+    fn edit(h: &mut Harness<'_, FdtdDriver>, antipad_diameter_m: f64) {
+        let design = ViaConfig { antipad_diameter_m, ..h.state().design.clone() };
         h.state_mut().set_design(&design, LengthUnit::Mm);
     }
 
@@ -433,7 +433,7 @@ mod tests {
         let first = driver.scene_geometry().expect("the scene of the design");
         first.check_matches(&driver.field_data()).unwrap();
         assert!(Arc::ptr_eq(&first, &driver.scene_geometry().unwrap()));
-        edit(&mut h, 0.6e-3);
+        edit(&mut h, 1.2e-3);
         let driver = h.state_mut();
         driver.set_running(true);
         assert_eq!(driver.error(), None);
@@ -446,7 +446,7 @@ mod tests {
     fn gpu_the_toolbar_runs_the_design_as_it_is_now() {
         let mut h = harness();
         assert_eq!(text(&h), "Not simulated");
-        let good = h.state().design.antipad_radius_m;
+        let good = h.state().design.antipad_diameter_m;
 
         // Start takes the edit, then pauses and resumes the same run
         edit(&mut h, 0.95 * good);

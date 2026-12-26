@@ -76,10 +76,13 @@ impl ViaConfig {
         let fab = |stackup, entry, exit, pair| Self::fab_through_hole(stackup, entry, exit, pair, true, res);
         let bare = |stackup, entry, exit| Self::fab_through_hole(stackup, entry, exit, false, false, res);
         // Its stub, below the stripline, is 1.6 mm long: it notches S21 near 22 GHz.
-        let stub = |backdrill: bool| Self {
-            backdrill_bottom: backdrill.then(Backdrill::default),
-            duration_s: 1.2e-9,
-            ..fab(Self::stub_6layer(res).stackup, 0, 2, false)
+        let stub = |backdrill: bool| {
+            let via = fab(Self::stub_6layer(res).stackup, 0, 2, false);
+            Self {
+                backdrill_bottom: backdrill.then(|| Backdrill::for_drill(via.drill_diameter_m)),
+                duration_s: 1.2e-9,
+                ..via
+            }
         };
         match preset {
             P::TwoLayer => fab(Self::board_2layer(), 0, 1, false),

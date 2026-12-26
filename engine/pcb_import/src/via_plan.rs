@@ -305,8 +305,8 @@ impl ViaStep {
             }
         }
         ReturnViaRing {
-            radius_m: furthest_m,
-            via: GroundViaSpec { radius_m: via_radius_m, shape: ViaShape::Round, span: ViaSpan::Through },
+            distance_m: furthest_m,
+            via: GroundViaSpec { diameter_m: 2.0 * via_radius_m, shape: ViaShape::Round, span: ViaSpan::Through },
             angles: RingAngles::Placed(apart),
             mirror: false,
         }
@@ -410,15 +410,15 @@ impl Tracer<'_> {
 
         let ring = step.return_via_ring(&return_vias, barrel_r);
         let pitch = via_pitch_m.unwrap_or(0.0);
-        let board_width_m = (pitch + 2.0 * ring.radius_m + 4.0e-3).max(8.0e-3);
+        let board_width_m = (pitch + 2.0 * ring.distance_m + 4.0e-3).max(8.0e-3);
         let mut via_cfg = ViaConfig {
             stackup: self.stackup_at(jump_p, ExtraGround::None),
             entry_layer: top_cu,
             exit_layer: bot_cu,
-            barrel_radius_m: barrel_r,
+            drill_diameter_m: drill_d,
             pad_diameter_m: pad_d,
-            antipad_radius_m: antipad_r.max(barrel_r + 0.10e-3),
-            exit_antipad_radius_m: exit_antipad_r,
+            antipad_diameter_m: 2.0 * antipad_r.max(barrel_r + 0.10e-3),
+            exit_antipad_diameter_m: exit_antipad_r.map(|r| 2.0 * r),
             port_ohms: self.port_ohms,
             f_max_hz: self.config.f_max_hz,
             board_width_m,
@@ -490,7 +490,7 @@ fn set_drill(via: &mut ViaConfig, drill: &DrillHole, copper_rows: &[usize]) {
         return;
     };
     // The barrel stays down to the layer where the backdrill stops, and a little past it
-    let mut backdrill = Backdrill::default();
+    let mut backdrill = Backdrill::for_drill(via.drill_diameter_m);
     let (entry, exit) = (copper_rows[via.entry_layer], copper_rows[via.exit_layer]);
     if stop >= via.exit_layer {
         backdrill.residual_stub_m += z[exit].0 - z[stop_row].0;
@@ -625,7 +625,7 @@ mod tests {
         let ring = pair.return_via_ring(&[&beside_p, &off_axis], 0.15e-3);
         let at = placed(&ring);
         assert!(near(at[0], [0.0, 2.0]) && near(at[1], [-1.5, -1.0]), "{at:?}");
-        assert!((ring.via.radius_m - 0.2e-3).abs() < 1e-9, "the mean size");
+        assert!((ring.via.radius_m() - 0.2e-3).abs() < 1e-9, "the mean size");
 
         let single = step(jump(1.0, 0.0), None);
         assert!(near(placed(&single.return_via_ring(&[&beside_p], 0.15e-3))[0], [1.0, 0.0]));

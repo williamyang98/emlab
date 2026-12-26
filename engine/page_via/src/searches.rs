@@ -284,7 +284,7 @@ mod tests {
 
     /// Looks for the antipad with a highest impedance of `ohms`.
     fn search_antipad(searches: &mut Searches25d, design: &Via25dConfig, ohms: f64) {
-        searches.search.select_param(ViaSearchParam::AntipadRadius, design);
+        searches.search.select_param(ViaSearchParam::AntipadDiameter, design);
         searches.search.form.target = ViaSearchTarget::TdrMaxZ;
         searches.search.form.target_value = ohms;
         searches.start_search(design, || ());
@@ -304,7 +304,7 @@ mod tests {
 
         search_antipad(&mut searches, &design, 58.0);
         let mut edited = design.clone();
-        edited.via.barrel_radius_m *= 1.1;
+        edited.via.drill_diameter_m *= 1.1;
         assert_eq!(run(&mut searches, &edited), None);
         assert!(!searches.search.points().is_empty(), "its runs are kept");
     }
@@ -331,7 +331,7 @@ mod tests {
     fn a_design_that_cannot_be_solved_ends_the_search_with_a_reason() {
         let mut design = Via25dConfig::from_preset(ViaPreset::FourLayer);
         let mut searches = Searches25d::new(&design);
-        design.via.antipad_radius_m = 1.0;
+        design.via.antipad_diameter_m = 1.0;
         searches.start_search(&design, || ());
         let spec = ViaOptimiseSpec::default_for(ViaSolver::Cuts25d, &design.via);
         searches.start_optimiser(&design, spec, || ());

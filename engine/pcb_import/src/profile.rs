@@ -37,7 +37,7 @@ pub struct ViaJumpResult {
     pub exit_layer: usize,
     pub drill_diameter_m: f64,
     pub pad_diameter_m: f64,
-    pub antipad_radius_m: f64,
+    pub antipad_diameter_m: f64,
     pub return_via_count: usize,
     /// Centre of the via, or of the two of a pair, in board coordinates (metres).
     pub barrels: Vec<[f64; 2]>,
@@ -742,7 +742,7 @@ mod tests {
         let res = analyze_trace_single_ended(&board, "SIG1", &cfg).expect("analyze SIG1");
         assert!(!res.samples.is_empty());
         assert_eq!(res.via_jumps.len(), 1);
-        assert!((res.via_jumps[0].antipad_radius_m - 0.55e-3).abs() < 1e-5);
+        assert!((res.via_jumps[0].antipad_diameter_m - 1.1e-3).abs() < 2e-5);
         assert_eq!(res.via_jumps[0].return_via_count, 2);
 
         let z_min = res
@@ -930,7 +930,7 @@ mod tests {
         board.drills[0].backdrill_to_layer = Some(4);
         let (backdrilled, backdrilled_res) = via_and_profile(board);
         assert_eq!(backdrilled.via.drill, ViaSpan::Through);
-        assert_eq!(backdrilled.via.backdrill_bottom, Some(Backdrill::default()));
+        assert_eq!(backdrilled.via.backdrill_bottom, Some(Backdrill::for_drill(backdrilled.via.drill_diameter_m)));
 
         let s21 = |res: &TraceProfileResults| res.s21.last().unwrap().norm();
         let [stub, none, short] = [&through_res, &blind_res, &backdrilled_res].map(s21);

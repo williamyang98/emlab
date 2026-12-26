@@ -275,7 +275,12 @@ def test_via_topology_and_trace_fields() -> None:
         via.replace(exit_trace_width_m=0.5 * MM, exit_trace_z0_ohms=50.0)
     ring = via.return_vias
     with pytest.raises(ValueError, match="antipad"):
-        via.replace(return_vias=ring.replace(radius_m=0.8 * MM))
+        via.replace(return_vias=ring.replace(distance_m=0.8 * MM))
+    for old, new in [("barrel", "drill"), ("antipad", "antipad")]:
+        with pytest.raises(TypeError, match=f"{new}_diameter_m now, twice"):
+            via.replace(**{f"{old}_radius_m": 0.2 * MM})  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="distance_m now"):
+        ring.replace(radius_m=MM)  # type: ignore[call-arg]
     with pytest.raises(TypeError):
         via.replace(return_vias=None)  # type: ignore[arg-type]
 
@@ -331,9 +336,14 @@ def test_via_layers_drill_and_stubs() -> None:
     assert 18e9 < long.quarter_wave_hz < 26e9
 
     drilled = ViaConfig.backdrilled_6layer()
-    assert drilled.backdrill_bottom == Backdrill() and drilled.backdrill_top is None
+    common = Backdrill(diameter_m=drilled.drill_diameter_m + 0.2 * MM)
+    assert drilled.backdrill_bottom == common and drilled.backdrill_top is None
     [short] = drilled.stubs()
-    assert short.length_m == pytest.approx(Backdrill().residual_stub_m)
+    assert short.length_m == pytest.approx(common.residual_stub_m)
+    with pytest.raises(ValueError, match="wider than the via's drill"):
+        drilled.replace(backdrill_bottom=Backdrill(diameter_m=drilled.drill_diameter_m))
+    with pytest.raises(TypeError, match="needs diameter_m"):
+        Backdrill()  # type: ignore[call-arg]
 
     blind = stub.replace(drill=(0, 2))
     assert blind == ViaConfig.blind_6layer() and blind.via_kind == "blind" and blind.stubs() == []
@@ -345,7 +355,7 @@ def test_via_return_ring_pour_and_fence() -> None:
     via = ViaConfig.through_hole_4layer()
     ring = via.return_vias
     assert ring == ReturnViaRing() and (ring.count, ring.angles_deg, ring.mirror) == (6, None, True)
-    assert ring.via == GroundVia(radius_m=0.15 * MM) and ring.via.span is None
+    assert ring.via == GroundVia(diameter_m=0.3 * MM) and ring.via.span is None
     placed = via.return_via_angles_deg()
     assert len(placed) == 6 and len(via.return_via_positions()) == 6
     # Automatic placement keeps the through holes off the entry trace (along +x) and the exit one.
@@ -378,7 +388,7 @@ def test_via_return_ring_pour_and_fence() -> None:
         StitchingFence(pitch_m=MM, freq_hz=5e9)
     with pytest.raises(ValueError, match="no room"):
         via.replace(pour=pour.replace(fence=StitchingFence(pitch_m=0.2 * MM)))
-    assert "ReturnViaRing(radius_m=0.00115" in repr(via)
+    assert "ReturnViaRing(distance_m=0.00115" in repr(via)
 
 
 def test_via_feeds_are_solved_in_2d() -> None:

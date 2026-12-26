@@ -172,7 +172,7 @@ fn placed_return_vias_stay_where_they_are() {
     assert_eq!(cfg.return_via_positions_rel(), [on_the_trace]);
 
     // One return via makes two parallel wires, which have an exact formula
-    let (a, b, d) = (cfg.barrel_radius_m, cfg.return_vias.via.radius_m, on_the_trace.0);
+    let (a, b, d) = (cfg.barrel_radius_m(), cfg.return_vias.via.radius_m(), on_the_trace.0);
     let exact = 59.96 / f64::from(cfg.core_er()).sqrt() * ((d * d - a * a - b * b) / (2.0 * a * b)).acosh();
     let solved = cfg.coax_z0_2d().unwrap().unwrap();
     assert!((solved / exact - 1.0).abs() < 0.01, "{solved:.2} {exact:.2}");
@@ -189,10 +189,10 @@ fn dimensions_measure_the_design_in_real_lengths() {
     let cfg = ViaConfig::through_hole_4layer_default();
     let p = preview(&cfg);
     for (d, measure, value) in [
-        (Dimension::BarrelDiameter, Measure::Diameter, 2.0 * cfg.barrel_radius_m),
+        (Dimension::BarrelDiameter, Measure::Diameter, cfg.drill_diameter_m),
         (Dimension::PadDiameter, Measure::Diameter, cfg.pad_diameter_m),
-        (Dimension::AntipadDiameter, Measure::Diameter, 2.0 * cfg.antipad_radius_m),
-        (Dimension::RingDiameter, Measure::Diameter, 2.0 * cfg.return_vias.radius_m),
+        (Dimension::AntipadDiameter, Measure::Diameter, cfg.antipad_diameter_m),
+        (Dimension::RingDiameter, Measure::Diameter, 2.0 * cfg.return_vias.distance_m),
         (Dimension::TraceWidth { end: via_design::FeedEnd::Entry, layer: 0 }, Measure::Along(Axis::Y), cfg.trace_width_at(via_design::FeedEnd::Entry).unwrap()),
         (Dimension::TraceWidth { end: via_design::FeedEnd::Exit, layer: 6 }, Measure::Along(Axis::Y), cfg.trace_width_at(via_design::FeedEnd::Exit).unwrap()),
         (Dimension::FencePitch, Measure::Along(Axis::X), cfg.fence_layout().unwrap().unwrap().pitch_m),

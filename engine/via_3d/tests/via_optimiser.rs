@@ -175,7 +175,7 @@ fn gpu_optimiser_two_layer_differential() {
     let expect = Expect { score_ratio: 0.3, via_peak: 0.06, trace: 0.025 };
     let opt = optimise(&config, default_spec(&config), &expect);
     assert!(warm_started(&opt));
-    assert!(opt.spec().body.iter().all(|v| v.param != Param::AntipadRadius));
+    assert!(opt.spec().body.iter().all(|v| v.param != Param::AntipadDiameter));
 }
 
 /// A stub's resonance is out of reach of every parameter. The optimiser must say so instead of
@@ -214,8 +214,8 @@ fn gpu_optimiser_recovers_from_a_poor_start_with_the_pad_tuned_too() {
     let (entry, exit) = (1.4 * width(FeedEnd::Entry), 0.7 * width(FeedEnd::Exit));
     config.trace_width = TraceWidth::FixedM(entry);
     config.exit_trace_width = Some(TraceWidth::FixedM(exit));
-    config.antipad_radius_m = 0.5 * config.pad_diameter_m + 0.1e-3;
-    let body = [Param::RingRadius, Param::AntipadRadius, Param::PadDiameter];
+    config.antipad_diameter_m = config.pad_diameter_m + 0.2e-3;
+    let body = [Param::RingDistance, Param::AntipadDiameter, Param::PadDiameter];
     let spec = ViaOptimiseSpec {
         confirm_resolution_m: None,
         ..ViaOptimiseSpec::new(ViaSolver::Fdtd3d, &config, 50.0, &ViaOptimiseSpec::TRACE_WIDTHS, &body)

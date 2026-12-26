@@ -41,7 +41,7 @@ def print_report(title: str, res: TraceProfileResults, elapsed_s: float) -> None
         print(
             f"  Via #{idx} @ s={vj.distance_m * 1e3:.2f} mm (L{vj.entry_layer}->L{vj.exit_layer}): "
             f"Z={vj.z0_ohms:.1f} ohm, barrel alone {vj.core_z_ohms:.1f} ohm, drill={vj.drill_diameter_m * 1e3:.2f} mm, "
-            f"antipad={vj.antipad_radius_m * 1e3:.2f} mm, return_vias={vj.return_via_count}{pitch}"
+            f"antipad={vj.antipad_diameter_m * 1e3:.2f} mm, return_vias={vj.return_via_count}{pitch}"
         )
 
 

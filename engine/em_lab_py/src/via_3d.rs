@@ -15,7 +15,7 @@ use crate::{
     arrays::{Complexes, Reals, reals, scaled, sparam_arrays},
     design_run::{DesignRun, pulsed_simulation_class, runtime_err},
     fdtd_3d::{PyContinuousScene, PyDiscreteScene, PyMeshReport, PyMesher},
-    fields::{class_repr, float_repr, given, preset_named, set_fields, short_f64},
+    fields::{class_repr, float_repr, given, preset_named, set_fields, short_f64, unknown_field},
     gpu::PyGpuContext,
     pcb_stackup::PyPcbStackup,
     rf_math::{
@@ -66,6 +66,9 @@ fn end_from_py(end: &str) -> PyResult<FeedEnd> {
     }
 }
 
+/// How a diameter differs from the radius that it replaced.
+const TWICE: &str = "twice as much";
+
 /// A ground via: a return via round the signal via, or one of a stitching fence.
 #[pyclass(name = "GroundVia", module = "em_lab.via_3d", frozen, eq, from_py_object)]
 #[derive(Clone, PartialEq)]
@@ -80,10 +83,10 @@ fn changed_ground_via(
 ) -> PyResult<PyGroundVia> {
     set_fields(function, fields, |name, value| {
         match name {
-            "radius_m" => inner.radius_m = value.extract()?,
+            "diameter_m" => inner.diameter_m = value.extract()?,
             "shape" => inner.shape = shape_from_py(&value.extract::<String>()?)?,
             "span" => inner.span = span_from_py(value.extract()?),
-            _ => return Ok(false),
+            _ => return unknown_field(name, &[("radius_m", "diameter_m", TWICE)]),
         }
         Ok(true)
     })?;
@@ -92,8 +95,8 @@ fn changed_ground_via(
 
 #[pymethods]
 impl PyGroundVia {
-    /// `radius_m` is a round via's radius, or for a square one the radius of the round via it
-    /// stands in for (its side is `radius_m / 0.5902`). `shape` is `"round"` or `"square"`: a
+    /// `diameter_m` is a round via's drill, or for a square one that of the round via it stands in
+    /// for (its side is `0.847 * diameter_m`). `shape` is `"round"` or `"square"`: a
     /// square via lines up with the grid and meshes with fewer cells. `span` is `None` for a
     /// through hole, or the `(top, bottom)` copper layers it joins, counted from 0 at the top.
     #[new]
@@ -110,8 +113,8 @@ impl PyGroundVia {
     }
 
     #[getter]
-    fn radius_m(&self) -> f64 {
-        self.inner.radius_m
+    fn diameter_m(&self) -> f64 {
+        self.inner.diameter_m
     }
 
     #[getter]
@@ -128,7 +131,7 @@ impl PyGroundVia {
         class_repr(
             "GroundVia",
             &[
-                ("radius_m", float_repr(self.inner.radius_m)),
+                ("diameter_m", float_repr(self.inner.diameter_m)),
                 ("shape", format!("'{}'", self.shape())),
                 ("span", span_repr(self.inner.span)),
             ],
@@ -156,7 +159,7 @@ fn changed_ring(
     }
     set_fields(function, fields, |name, value| {
         match name {
-            "radius_m" => inner.radius_m = value.extract()?,
+            "distance_m" => inner.distance_m = value.extract()?,
             "via" => inner.via = value.extract::<PyGroundVia>()?.inner,
             "count" => inner.angles = RingAngles::Auto { count: value.extract()? },
             "angles_deg" => {
@@ -166,7 +169,7 @@ fn changed_ring(
                 }
             }
             "mirror" => inner.mirror = value.extract()?,
-            _ => return Ok(false),
+            _ => return unknown_field(name, &[("radius_m", "distance_m", "with the same value")]),
         }
         Ok(true)
     })?;
@@ -175,7 +178,7 @@ fn changed_ring(
 
 #[pymethods]
 impl PyReturnViaRing {
-    /// `radius_m` is from the centre of a signal barrel to the centres of its return vias.
+    /// `distance_m` is from the centre of a signal barrel to the centres of its return vias.
     ///
     /// - `count` places that many vias automatically, spread over the arcs clear of the traces
     ///   and their pads. `angles_deg` places them yourself instead, anticlockwise from the
@@ -197,8 +200,8 @@ impl PyReturnViaRing {
     }
 
     #[getter]
-    fn radius_m(&self) -> f64 {
-        self.inner.radius_m
+    fn distance_m(&self) -> f64 {
+        self.inner.distance_m
     }
 
     #[getter]
@@ -236,7 +239,7 @@ impl PyReturnViaRing {
         class_repr(
             "ReturnViaRing",
             &[
-                ("radius_m", float_repr(self.inner.radius_m)),
+                ("distance_m", float_repr(self.inner.distance_m)),
                 ("via", self.via().__repr__()),
                 angles,
                 ("mirror", if self.inner.mirror { "True" } else { "False" }.to_owned()),
@@ -457,14 +460,25 @@ pub struct PyBackdrill {
 #[pymethods]
 impl PyBackdrill {
     /// `residual_stub_m` of barrel is left past the feed layer, so the drill never cuts into it.
-    /// The drill is `diameter_oversize_m` wider than the plated hole. The default is a common fab
-    /// spec: 0.15 mm left, 0.2 mm over.
+    /// `diameter_m` is that of the backdrill, which has to be wider than the via's drill: fabs
+    /// commonly drill 0.2 mm over, and leave 0.15 mm, which is the default.
     #[new]
-    #[pyo3(signature = (residual_stub_m = Backdrill::default().residual_stub_m, diameter_oversize_m = Backdrill::default().diameter_oversize_m))]
-    fn new(residual_stub_m: f64, diameter_oversize_m: f64) -> Self {
-        Self {
-            inner: Backdrill { residual_stub_m, diameter_oversize_m },
-        }
+    #[pyo3(signature = (**fields))]
+    fn new(fields: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let (mut diameter_m, mut residual_stub_m) = (None, Backdrill::COMMON_RESIDUAL_STUB_M);
+        set_fields("Backdrill", fields, |name, value| {
+            match name {
+                "diameter_m" => diameter_m = Some(value.extract()?),
+                "residual_stub_m" => residual_stub_m = value.extract()?,
+                _ => {
+                    let whole = "which is that of the backdrill itself";
+                    return unknown_field(name, &[("diameter_oversize_m", "diameter_m", whole)]);
+                }
+            }
+            Ok(true)
+        })?;
+        let diameter_m = diameter_m.ok_or_else(|| PyTypeError::new_err("Backdrill() needs diameter_m"))?;
+        Ok(Self { inner: Backdrill { residual_stub_m, diameter_m } })
     }
 
     #[getter]
@@ -473,16 +487,16 @@ impl PyBackdrill {
     }
 
     #[getter]
-    fn diameter_oversize_m(&self) -> f64 {
-        self.inner.diameter_oversize_m
+    fn diameter_m(&self) -> f64 {
+        self.inner.diameter_m
     }
 
     fn __repr__(&self) -> String {
         class_repr(
             "Backdrill",
             &[
+                ("diameter_m", float_repr(self.inner.diameter_m)),
                 ("residual_stub_m", float_repr(self.inner.residual_stub_m)),
-                ("diameter_oversize_m", float_repr(self.inner.diameter_oversize_m)),
             ],
         )
     }
@@ -598,10 +612,10 @@ fn changed(
                 }
             }
             "trace_gap_m" => trace_gap_m = value.extract()?,
-            "barrel_radius_m" => c.barrel_radius_m = value.extract()?,
+            "drill_diameter_m" => c.drill_diameter_m = value.extract()?,
             "pad_diameter_m" => c.pad_diameter_m = value.extract()?,
-            "antipad_radius_m" => c.antipad_radius_m = value.extract()?,
-            "exit_antipad_radius_m" => c.exit_antipad_radius_m = value.extract()?,
+            "antipad_diameter_m" => c.antipad_diameter_m = value.extract()?,
+            "exit_antipad_diameter_m" => c.exit_antipad_diameter_m = value.extract()?,
             "entry_layer" => c.entry_layer = value.extract()?,
             "exit_layer" => c.exit_layer = value.extract()?,
             "drill" => c.drill = span_from_py(value.extract()?),
@@ -633,7 +647,14 @@ fn changed(
             "min_z_step_m" => c.min_z_step_m = value.extract()?,
             "f_max_hz" => c.f_max_hz = value.extract()?,
             "duration_s" => c.duration_s = value.extract()?,
-            _ => return Ok(false),
+            _ => {
+                let renamed = [
+                    ("barrel_radius_m", "drill_diameter_m", TWICE),
+                    ("antipad_radius_m", "antipad_diameter_m", TWICE),
+                    ("exit_antipad_radius_m", "exit_antipad_diameter_m", TWICE),
+                ];
+                return unknown_field(name, &renamed);
+            }
         }
         Ok(true)
     })?;
@@ -764,8 +785,8 @@ impl PyViaConfig {
     }
 
     #[getter]
-    fn barrel_radius_m(&self) -> f64 {
-        self.inner.barrel_radius_m
+    fn drill_diameter_m(&self) -> f64 {
+        self.inner.drill_diameter_m
     }
 
     #[getter]
@@ -774,13 +795,13 @@ impl PyViaConfig {
     }
 
     #[getter]
-    fn antipad_radius_m(&self) -> f64 {
-        self.inner.antipad_radius_m
+    fn antipad_diameter_m(&self) -> f64 {
+        self.inner.antipad_diameter_m
     }
 
     #[getter]
-    fn exit_antipad_radius_m(&self) -> Option<f64> {
-        self.inner.exit_antipad_radius_m
+    fn exit_antipad_diameter_m(&self) -> Option<f64> {
+        self.inner.exit_antipad_diameter_m
     }
 
     /// Copper layer of the entry trace (port 1), counted from 0 at the top.
@@ -1042,26 +1063,26 @@ impl PyViaConfig {
 
     /// Valid `(lo, hi)` search bounds (metres) for a geometric parameter on this config.
     ///
-    /// Accepted names: `"ring_radius_m"`, `"antipad_radius_m"`, `"exit_antipad_radius_m"`,
-    /// `"via_pitch_m"`, `"trace_gap_m"`, `"barrel_radius_m"`, `"return_via_radius_m"`,
+    /// Accepted names: `"return_via_distance_m"`, `"antipad_diameter_m"`, `"exit_antipad_diameter_m"`,
+    /// `"via_pitch_m"`, `"trace_gap_m"`, `"drill_diameter_m"`, `"return_via_diameter_m"`,
     /// `"pad_diameter_m"`, `"trace_width_m"`, `"exit_trace_width_m"`.
     fn param_bounds(&self, param: &str) -> PyResult<(f64, f64)> {
         let p = match param {
-            "ring_radius_m" => ViaSearchParam::RingRadius,
-            "antipad_radius_m" => ViaSearchParam::AntipadRadius,
-            "exit_antipad_radius_m" => ViaSearchParam::ExitAntipadRadius,
+            "return_via_distance_m" => ViaSearchParam::RingDistance,
+            "antipad_diameter_m" => ViaSearchParam::AntipadDiameter,
+            "exit_antipad_diameter_m" => ViaSearchParam::ExitAntipadDiameter,
             "via_pitch_m" => ViaSearchParam::ViaPitch,
             "trace_gap_m" => ViaSearchParam::TraceGap,
-            "barrel_radius_m" => ViaSearchParam::BarrelRadius,
-            "return_via_radius_m" => ViaSearchParam::ReturnViaRadius,
+            "drill_diameter_m" => ViaSearchParam::DrillDiameter,
+            "return_via_diameter_m" => ViaSearchParam::ReturnViaDiameter,
             "pad_diameter_m" => ViaSearchParam::PadDiameter,
             "trace_width_m" => ViaSearchParam::TraceWidth(FeedEnd::Entry),
             "exit_trace_width_m" => ViaSearchParam::TraceWidth(FeedEnd::Exit),
             _ => {
                 return Err(value_err(format!(
-                    "unknown parameter '{param}': expected one of ring_radius_m, \
-                     antipad_radius_m, exit_antipad_radius_m, via_pitch_m, trace_gap_m, \
-                     barrel_radius_m, return_via_radius_m, pad_diameter_m, trace_width_m, \
+                    "unknown parameter '{param}': expected one of return_via_distance_m, \
+                     antipad_diameter_m, exit_antipad_diameter_m, via_pitch_m, trace_gap_m, \
+                     drill_diameter_m, return_via_diameter_m, pad_diameter_m, trace_width_m, \
                      exit_trace_width_m"
                 )));
             }
@@ -1117,9 +1138,9 @@ impl PyViaConfig {
             ("stackup", self.stackup().__repr__()),
             ("via_pitch_m", float_repr(self.via_pitch_m())),
             ("trace_gap_m", float_repr(self.trace_gap_m())),
-            ("barrel_radius_m", float_repr(self.inner.barrel_radius_m)),
+            ("drill_diameter_m", float_repr(self.inner.drill_diameter_m)),
             ("pad_diameter_m", float_repr(self.inner.pad_diameter_m)),
-            ("antipad_radius_m", float_repr(self.inner.antipad_radius_m)),
+            ("antipad_diameter_m", float_repr(self.inner.antipad_diameter_m)),
             ("entry_layer", self.inner.entry_layer.to_string()),
             ("exit_layer", self.inner.exit_layer.to_string()),
             ("drill", span_repr(self.inner.drill)),

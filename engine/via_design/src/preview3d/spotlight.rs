@@ -25,13 +25,13 @@ pub enum Editing {
     /// From the pads to the pour.
     PadGap { layer: usize },
     ViaPitch,
-    BarrelRadius,
+    DrillDiameter,
     PadDiameter,
-    AntipadRadius,
+    AntipadDiameter,
     /// The stubs and backdrills.
     Backdrill,
-    RingRadius,
-    ReturnViaRadius,
+    RingDistance,
+    ReturnViaDiameter,
     /// The return vias' other settings.
     ReturnVias,
     Fence,
@@ -54,11 +54,11 @@ impl Editing {
             | Self::PadGap { .. } => Features::ALL,
             Self::TraceWidth { .. } | Self::TraceGap => Features::SIGNAL,
             Self::ViaPitch
-            | Self::BarrelRadius
+            | Self::DrillDiameter
             | Self::PadDiameter
-            | Self::AntipadRadius
+            | Self::AntipadDiameter
             | Self::Backdrill => Features::SIGNAL_VIA,
-            Self::RingRadius | Self::ReturnViaRadius | Self::ReturnVias => Features::RETURN_VIAS,
+            Self::RingDistance | Self::ReturnViaDiameter | Self::ReturnVias => Features::RETURN_VIAS,
             Self::Fence => Features::FENCE,
         }
     }
@@ -105,14 +105,14 @@ impl Editing {
             Self::PourGap { .. } => *dim == Dimension::PourGap,
             Self::PadGap { .. } => *dim == Dimension::PadGap,
             Self::ViaPitch => *dim == Dimension::ViaPitch,
-            Self::BarrelRadius => *dim == Dimension::BarrelDiameter,
+            Self::DrillDiameter => *dim == Dimension::BarrelDiameter,
             Self::PadDiameter => *dim == Dimension::PadDiameter,
-            Self::AntipadRadius => *dim == Dimension::AntipadDiameter,
+            Self::AntipadDiameter => *dim == Dimension::AntipadDiameter,
             Self::Backdrill => {
                 matches!(dim, Dimension::StubLength { .. } | Dimension::BackdrillDepth { .. })
             }
-            Self::RingRadius | Self::ReturnVias => *dim == Dimension::RingDiameter,
-            Self::ReturnViaRadius => *dim == Dimension::ReturnViaDiameter,
+            Self::RingDistance | Self::ReturnVias => *dim == Dimension::RingDiameter,
+            Self::ReturnViaDiameter => *dim == Dimension::ReturnViaDiameter,
             Self::Fence => *dim == Dimension::FencePitch,
         }
     }

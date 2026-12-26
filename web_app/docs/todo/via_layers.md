@@ -1,11 +1,11 @@
 # Vias, Layer by Layer
 
-A plan, not built yet. The [Via page](../design/via_page) gets one table for the copper layers and one for the
-dielectrics. Antipads and pads are set for each layer, and all round sizes are diameters, as on a drill list.
+A plan, of which step 1 is built. The [Via page](../design/via_page) gets one table for the copper layers and one for
+the dielectrics. Antipads and pads are set for each layer, and all round sizes are diameters, as on a drill list.
 
 **Why.** Today a via has at most two antipad sizes, one for each half of the board, and unused pads are on for all
 signal layers or for all planes. Real boards have both layer by layer. The settings of one layer are also spread over
-three panels, and half of the round sizes are radii.
+three panels.
 
 ## The page
 
@@ -198,15 +198,11 @@ three panels, and half of the round sizes are radii.
 
 | Today | New |
 | --- | --- |
-| `barrel_radius_m` | `drill_diameter_m` |
-| `antipad_radius_m` | `antipad_diameter_m`, for every layer without a value of its own |
-| `exit_antipad_radius_m` | Gone: the layers near the exit have values of their own |
+| `antipad_diameter_m` | The same, for every layer without a value of its own |
+| `exit_antipad_diameter_m` | Gone: the layers near the exit have values of their own |
 | `non_functional_pads`, `plane_pads` | `unused_pads`, for every layer without a choice of its own |
 | `pour.pad_gap_m` | Gone: the opening in a poured layer is its antipad |
 | – | `layers`: for a layer, its own antipad, pad or both |
-| `Backdrill::diameter_oversize_m` | `diameter_m`, which has to be larger than the drill |
-| `GroundViaSpec::radius_m` | `diameter_m` |
-| `ReturnViaRing::radius_m` | `distance_m`, from the middle of the signal via to that of the return via |
 
 ```python
 via = via.replace(drill_diameter_m=0.3e-3, antipad_diameter_m=1.0e-3)
@@ -224,8 +220,8 @@ via = via.with_layer(8, antipad_diameter_m=None)  # As all the others again
 
 The app works after each step, and each is a commit.
 
-1. **Diameters.** New names and values in Rust, Python and the panels of today. The search's smallest step is an
-   absolute length, so it doubles for diameters. Done when nothing but names and shown sizes differs.
+1. **Diameters.** Done: the drill, antipads, return and fence vias and the backdrill are diameters in Rust, Python and
+   the panels of today. The ring of return vias has a distance, from the middle of the signal via.
 2. **Layer numbers.** `entry_layer`, `exit_layer` and the drill spans use the number shown on the page, and follow
    edits of the stackup. Done when results are unchanged, and a test adds, moves and removes layers above the via.
 3. **Antipads and pads per layer** in the model, the geometry of both solvers, the 3D preview and Python. The presets

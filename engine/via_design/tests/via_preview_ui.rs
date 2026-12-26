@@ -204,7 +204,7 @@ fn looking_along_an_axis_draws_the_dimensions_round_the_picture() {
     let mut h = harness(None, config, PreviewView::Top);
     let has = |h: &Harness<'_, State>, s: &str| h.state().widget.drawn_labels().iter().any(|l| l == s);
     // From above: diameters below, the trace width beside, no heights.
-    for symbol in ["2Rb", "Dp", "2Ra", "2Rc", "W0"] {
+    for symbol in ["Dd", "Dp", "Da", "2Rc", "W0"] {
         assert!(has(&h, symbol), "{symbol} in {:?}", h.state().widget.drawn_labels());
     }
     assert!(!has(&h, "H3") && !has(&h, "T0"), "{:?}", h.state().widget.drawn_labels());
@@ -217,7 +217,7 @@ fn looking_along_an_axis_draws_the_dimensions_round_the_picture() {
     h.state_mut().widget.settings.numeric = false;
     h.state_mut().widget.camera = OrbitCamera::view(PreviewView::Front);
     h.run();
-    for symbol in ["T0", "H1", "H3", "T6", "2Rb", "2Rc"] {
+    for symbol in ["T0", "H1", "H3", "T6", "Dd", "2Rc"] {
         assert!(has(&h, symbol), "{symbol} in {:?}", h.state().widget.drawn_labels());
     }
     assert!(!has(&h, "W0"), "{:?}", h.state().widget.drawn_labels());
@@ -225,7 +225,7 @@ fn looking_along_an_axis_draws_the_dimensions_round_the_picture() {
     // Turned well away from an axis: labels only.
     h.state_mut().widget.camera = OrbitCamera::view(PreviewView::Iso);
     h.run();
-    assert!(!has(&h, "2Rb") && !has(&h, "H3"), "{:?}", h.state().widget.drawn_labels());
+    assert!(!has(&h, "Dd") && !has(&h, "H3"), "{:?}", h.state().widget.drawn_labels());
     // Within the snap of Front, still a drawing.
     let mut near = OrbitCamera::view(PreviewView::Front);
     near.yaw += 10f32.to_radians();
@@ -414,18 +414,18 @@ fn a_focus_shows_only_its_own_dimensions_and_labels() {
     };
     use via_design::preview3d::Focus;
     let all = shows(&mut h, Focus::All);
-    for s in ["2Rb", "W0", "Pf", "P1"] {
+    for s in ["Dd", "W0", "Pf", "P1"] {
         assert!(all.iter().any(|l| l == s), "{s} in {all:?}");
     }
     let vias = shows(&mut h, Focus::Vias);
-    assert!(vias.iter().any(|l| l == "2Rb") && vias.iter().any(|l| l == "6 return vias"), "{vias:?}");
+    assert!(vias.iter().any(|l| l == "Dd") && vias.iter().any(|l| l == "6 return vias"), "{vias:?}");
     assert!(!vias.iter().any(|l| l == "W0" || l == "Pf" || l == "P1"), "{vias:?}");
     let signal = shows(&mut h, Focus::Signal);
     assert!(signal.iter().any(|l| l == "W0") && signal.iter().any(|l| l == "P1"), "{signal:?}");
-    assert!(!signal.iter().any(|l| l == "2Rb" || l == "Pf"), "{signal:?}");
+    assert!(!signal.iter().any(|l| l == "Dd" || l == "Pf"), "{signal:?}");
     let fence = shows(&mut h, Focus::Fence);
     assert!(fence.iter().any(|l| l == "Pf"), "{fence:?}");
-    assert!(!fence.iter().any(|l| l == "2Rb" || l == "W0"), "{fence:?}");
+    assert!(!fence.iter().any(|l| l == "Dd" || l == "W0"), "{fence:?}");
 }
 
 #[test]
@@ -443,12 +443,12 @@ fn editing_a_parameter_shows_just_that_and_then_the_view_comes_back() {
         (E::PourGap { layer: 0 }, PreviewView::Top, vec!["Pour gap"]),
         (E::PadGap { layer: 0 }, PreviewView::Top, vec!["Pad gap"]),
         (E::ViaPitch, PreviewView::Top, vec!["P"]),
-        (E::BarrelRadius, PreviewView::Top, vec!["2Rb"]),
+        (E::DrillDiameter, PreviewView::Top, vec!["Dd"]),
         (E::PadDiameter, PreviewView::Top, vec!["Dp"]),
-        (E::AntipadRadius, PreviewView::Top, vec!["2Ra"]),
+        (E::AntipadDiameter, PreviewView::Top, vec!["Da"]),
         (E::Backdrill, PreviewView::Front, vec!["Ls"]),
-        (E::RingRadius, PreviewView::Top, vec!["2Rc"]),
-        (E::ReturnViaRadius, PreviewView::Top, vec!["2Rr"]),
+        (E::RingDistance, PreviewView::Top, vec!["2Rc"]),
+        (E::ReturnViaDiameter, PreviewView::Top, vec!["Dr"]),
         (E::Fence, PreviewView::Top, vec!["Pf"]),
     ] {
         h.state_mut().widget.set_editing(Some(editing));

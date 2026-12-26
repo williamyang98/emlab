@@ -437,11 +437,11 @@ impl ScenarioFamily for CoaxVia {
                 "Via",
                 format!(
                     "Ø{:.2} mm barrel, Ø{:.2} mm antipads, {} × Ø{:.2} mm return vias on Ø{:.2} mm",
-                    2e3 * cfg.barrel_radius_m,
-                    2e3 * cfg.antipad_radius_m,
+                    1e3 * cfg.drill_diameter_m,
+                    1e3 * cfg.antipad_diameter_m,
                     ring.angles.count(),
-                    2e3 * ring.via.radius_m,
-                    2e3 * ring.radius_m
+                    1e3 * ring.via.diameter_m,
+                    2e3 * ring.distance_m
                 ),
             ),
             InfoRow::new(
@@ -663,7 +663,7 @@ mod editor {
         ui.weak(format!(
             "Cells at the via, traces and ports: {:.1} across the Ø{:.1} mm barrel. Allowed via Z0 error at this resolution: ±{:.1}%.",
             cfg.cells_across_barrel(),
-            2e3 * cfg.barrel_radius_m,
+            1e3 * cfg.drill_diameter_m,
             100.0 * cfg.coax_z0_tolerance()
         ));
     }

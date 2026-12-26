@@ -157,6 +157,9 @@ pub fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit
             .find(|s| s.side == side)
             .map(|s| s.length_m)
     };
+    let drill_diameter_m = config.drill_diameter_m;
+    // At least as much wider as the field shows
+    let narrowest_m = drill_diameter_m + 0.01e-3;
     for side in [BoardSide::Top, BoardSide::Bottom] {
         let stub = raw_stub(config, side);
         let slot = match side {
@@ -179,8 +182,8 @@ pub fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit
             .changed()
         {
             *slot = on.then(|| Backdrill {
-                residual_stub_m: Backdrill::default().residual_stub_m.min(0.5 * stub),
-                ..Backdrill::default()
+                residual_stub_m: Backdrill::COMMON_RESIDUAL_STUB_M.min(0.5 * stub),
+                ..Backdrill::for_drill(drill_diameter_m)
             });
             changed = true;
         }
@@ -192,10 +195,10 @@ pub fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit
             });
             ui::setting_row(
                 ui,
-                "Oversize",
-                "How much wider the backdrill is than the plated hole, on the diameter",
+                "Backdrill diameter",
+                "Has to be wider than the via's drill",
                 |ui| {
-                    let r = length_drag(ui, &mut bd.diameter_oversize_m, unit, 0.0..=1.0e-3);
+                    let r = length_drag(ui, &mut bd.diameter_m, unit, narrowest_m..=narrowest_m + 1.0e-3);
                     changed |= r.changed();
                     r
                 },
@@ -445,8 +448,8 @@ pub fn via_fence_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit)
                 r
             },
         );
-        ui::setting_row(ui, "Via radius", "Drill radius (a square's equivalent)", |ui| {
-            let r = length_drag(ui, &mut fence.via.radius_m, unit, 0.05e-3..=0.5e-3);
+        ui::setting_row(ui, "Via diameter", "Of the drill (for a square via, of the round one it stands in for)", |ui| {
+            let r = length_drag(ui, &mut fence.via.diameter_m, unit, 0.1e-3..=1.0e-3);
             changed |= r.changed();
             r
         });

@@ -906,7 +906,7 @@ mod tests {
             .expect("analyze SIG_NET");
         assert_eq!(res.via_jumps.len(), 1);
         assert_eq!(res.via_jumps[0].return_via_count, 2);
-        assert!((res.via_jumps[0].antipad_radius_m - 0.55e-3).abs() < 1e-5);
+        assert!((res.via_jumps[0].antipad_diameter_m - 1.1e-3).abs() < 2e-5);
         let z0 = res.samples[0].z0_ohms.unwrap();
         assert!((46.0..=55.0).contains(&z0), "expected ~50 ohm, got {z0:.2}");
     }

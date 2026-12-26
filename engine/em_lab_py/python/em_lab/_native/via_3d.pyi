@@ -48,25 +48,25 @@ class GroundVia:
     def __new__(
         cls,
         *,
-        radius_m: float = ...,
+        diameter_m: float = ...,
         shape: Literal["round", "square"] = ...,
         span: tuple[int, int] | None = ...,
     ) -> GroundVia:
-        """`radius_m` is a round via's radius, or for a square one the radius of the round via it
-        stands in for (its side is `radius_m / 0.5902`). `shape` is `"round"` or `"square"`: a
+        """`diameter_m` is a round via's drill, or for a square one that of the round via it stands in
+        for (its side is `0.847 * diameter_m`). `shape` is `"round"` or `"square"`: a
         square via lines up with the grid and meshes with fewer cells. `span` is `None` for a
         through hole, or the `(top, bottom)` copper layers it joins, counted from 0 at the top.
-        The default is a round through hole 0.15 mm in radius."""
+        The default is a round through hole 0.3 mm in diameter."""
     def replace(
         self,
         *,
-        radius_m: float = ...,
+        diameter_m: float = ...,
         shape: Literal["round", "square"] = ...,
         span: tuple[int, int] | None = ...,
     ) -> GroundVia:
         """A copy with the given fields changed."""
     @property
-    def radius_m(self) -> float: ...
+    def diameter_m(self) -> float: ...
     @property
     def shape(self) -> Literal["round", "square"]: ...
     @property
@@ -81,13 +81,13 @@ class ReturnViaRing:
     def __new__(
         cls,
         *,
-        radius_m: float = ...,
+        distance_m: float = ...,
         via: GroundVia = ...,
         count: int = ...,
         angles_deg: list[float] | None = ...,
         mirror: bool = ...,
     ) -> ReturnViaRing:
-        """`radius_m` is from the centre of a signal barrel to the centres of its return vias.
+        """`distance_m` is from the centre of a signal barrel to the centres of its return vias.
 
         - `count` places that many vias automatically, spread over the arcs clear of the traces
           and their pads. `angles_deg` places them yourself instead, anticlockwise from the
@@ -100,7 +100,7 @@ class ReturnViaRing:
     def replace(
         self,
         *,
-        radius_m: float = ...,
+        distance_m: float = ...,
         via: GroundVia = ...,
         count: int = ...,
         angles_deg: list[float] | None = ...,
@@ -109,7 +109,7 @@ class ReturnViaRing:
         """A copy with the given fields changed. `angles_deg=None` goes back to automatic
         placement."""
     @property
-    def radius_m(self) -> float: ...
+    def distance_m(self) -> float: ...
     @property
     def via(self) -> GroundVia: ...
     @property
@@ -212,15 +212,14 @@ class Backdrill:
     """Drilling out the barrel past a feed layer from one face of the board, to shorten its
     stub."""
 
-    def __new__(
-        cls, residual_stub_m: float = 0.15e-3, diameter_oversize_m: float = 0.2e-3
-    ) -> Backdrill:
+    def __new__(cls, *, diameter_m: float, residual_stub_m: float = 0.15e-3) -> Backdrill:
         """`residual_stub_m` of barrel is left past the feed layer, so the drill never cuts into
-        it. The drill is `diameter_oversize_m` wider than the plated hole."""
+        it. `diameter_m` is that of the backdrill, which has to be wider than the via's drill: fabs
+        commonly drill 0.2 mm over."""
     @property
     def residual_stub_m(self) -> float: ...
     @property
-    def diameter_oversize_m(self) -> float: ...
+    def diameter_m(self) -> float: ...
     def __eq__(self, other: object, /) -> bool: ...
 
 
@@ -266,10 +265,10 @@ class ViaConfig:
         stackup: PcbStackup = ...,
         via_pitch_m: float | None = ...,
         trace_gap_m: float | None = ...,
-        barrel_radius_m: float = ...,
+        drill_diameter_m: float = ...,
         pad_diameter_m: float = ...,
-        antipad_radius_m: float = ...,
-        exit_antipad_radius_m: float | None = ...,
+        antipad_diameter_m: float = ...,
+        exit_antipad_diameter_m: float | None = ...,
         entry_layer: int = ...,
         exit_layer: int = ...,
         drill: tuple[int, int] | None = ...,
@@ -323,10 +322,10 @@ class ViaConfig:
         stackup: PcbStackup = ...,
         via_pitch_m: float | None = ...,
         trace_gap_m: float | None = ...,
-        barrel_radius_m: float = ...,
+        drill_diameter_m: float = ...,
         pad_diameter_m: float = ...,
-        antipad_radius_m: float = ...,
-        exit_antipad_radius_m: float | None = ...,
+        antipad_diameter_m: float = ...,
+        exit_antipad_diameter_m: float | None = ...,
         entry_layer: int = ...,
         exit_layer: int = ...,
         drill: tuple[int, int] | None = ...,
@@ -395,13 +394,13 @@ class ViaConfig:
     def trace_gap_m(self) -> float | None:
         """Edge-to-edge gap between the traces of a pair, or `None` for a single via."""
     @property
-    def barrel_radius_m(self) -> float: ...
+    def drill_diameter_m(self) -> float: ...
     @property
     def pad_diameter_m(self) -> float: ...
     @property
-    def antipad_radius_m(self) -> float: ...
+    def antipad_diameter_m(self) -> float: ...
     @property
-    def exit_antipad_radius_m(self) -> float | None: ...
+    def exit_antipad_diameter_m(self) -> float | None: ...
     @property
     def entry_layer(self) -> int:
         """Copper layer of the entry trace (port 1), counted from 0 at the top."""
@@ -669,7 +668,7 @@ def optimise(
     `target_ohms`, and returns `(best_config, best_results)`. Releases the GIL, and stops on Ctrl-C.
 
     The target is `config.port_ohms` unless given, and becomes the `port_ohms` of the design
-    returned. The body is the radius of the return ring, the antipads and a pair's pitch. Everything
+    returned. The body is the distance of the return vias, the antipads and a pair's pitch. Everything
     else, such as the drill, the stackup and the mesh, stays as it is.
 
     It simulates `config`, then a first guess from the solver of `em_lab.via_25d`, and learns from

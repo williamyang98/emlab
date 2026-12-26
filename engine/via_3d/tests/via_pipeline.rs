@@ -13,11 +13,11 @@ use via_3d::{
 };
 
 /// An even ring of `count` buried L2–L3 return vias, as the 4-layer presets use.
-fn even_ring(count: u32, radius_m: f64, via_radius_m: f64) -> ReturnViaRing {
+fn even_ring(count: u32, distance_m: f64, diameter_m: f64) -> ReturnViaRing {
     ReturnViaRing {
-        radius_m,
+        distance_m,
         via: GroundViaSpec {
-            radius_m: via_radius_m,
+            diameter_m,
             shape: ViaShape::Round,
             span: ViaSpan::Layers { top: 1, bottom: 2 },
         },
@@ -46,28 +46,28 @@ fn sheet_has_pec_at(report: &MeshReport, z_m: f64, x_m: f64, y_m: f64) -> bool {
 fn config_validation_rejects_invalid_geometries() {
     // --- Single-ended invalid cases ---
     let mut bad_antipad = ViaConfig::coax_4layer_default();
-    bad_antipad.antipad_radius_m = bad_antipad.barrel_radius_m;
+    bad_antipad.antipad_diameter_m = bad_antipad.drill_diameter_m;
     assert!(bad_antipad.validate().is_err());
 
     let mut bad_pad = ViaConfig::coax_4layer_default();
-    bad_pad.pad_diameter_m = 1.5 * bad_pad.barrel_radius_m;
+    bad_pad.pad_diameter_m = 0.75 * bad_pad.drill_diameter_m;
     assert!(bad_pad.validate().is_err());
 
     // Return via touching the barrel
     let mut rod_hits_barrel = ViaConfig::coax_4layer_default();
-    rod_hits_barrel.return_vias = even_ring(8, 0.3e-3, 0.15e-3);
+    rod_hits_barrel.return_vias = even_ring(8, 0.3e-3, 0.3e-3);
     assert!(rod_hits_barrel.validate().is_err());
 
     // Return via reaching into the antipad
     let mut rod_hits_antipad = ViaConfig::coax_4layer_default();
-    rod_hits_antipad.antipad_radius_m = 0.9e-3;
-    rod_hits_antipad.return_vias = even_ring(8, 1.0e-3, 0.15e-3);
+    rod_hits_antipad.antipad_diameter_m = 1.8e-3;
+    rod_hits_antipad.return_vias = even_ring(8, 1.0e-3, 0.3e-3);
     let err = rod_hits_antipad.validate().unwrap_err();
     assert!(err.contains("antipad"), "{err}");
 
     // Neighbouring return vias overlapping
     let mut rods_overlap = ViaConfig::coax_4layer_default();
-    rods_overlap.return_vias = even_ring(16, 1.15e-3, 0.3e-3);
+    rods_overlap.return_vias = even_ring(16, 1.15e-3, 0.6e-3);
     let err = rods_overlap.validate().unwrap_err();
     assert!(err.contains("overlap"), "{err}");
 
@@ -125,17 +125,21 @@ fn config_validation_rejects_invalid_geometries() {
 
     // A backdrill needs a stub to remove, and must leave the feed layer alone.
     let mut no_stub = ViaConfig::coax_4layer_default();
-    no_stub.backdrill_bottom = Some(Backdrill::default());
+    no_stub.backdrill_bottom = Some(Backdrill::for_drill(no_stub.drill_diameter_m));
     assert!(no_stub.validate().is_err());
     let mut too_deep = ViaConfig::backdrilled_6layer_default();
     too_deep.backdrill_bottom.as_mut().unwrap().residual_stub_m = -1e-4;
     assert!(too_deep.validate().is_err());
+    let mut too_narrow = ViaConfig::backdrilled_6layer_default();
+    too_narrow.backdrill_bottom.as_mut().unwrap().diameter_m = too_narrow.drill_diameter_m;
+    let err = too_narrow.validate().unwrap_err();
+    assert!(err.contains("wider than the via's drill"), "{err}");
 
     // --- Differential invalid cases ---
-    // Barrels overlapping (via_pitch <= 2 * barrel_radius)
+    // Barrels overlapping (via_pitch <= drill_diameter)
     let mut diff_barrel_overlap = ViaConfig::diff_coax_4layer_default();
     diff_barrel_overlap.topology = ViaTopology::Differential {
-        via_pitch_m: 2.0 * diff_barrel_overlap.barrel_radius_m,
+        via_pitch_m: diff_barrel_overlap.drill_diameter_m,
         trace_gap_m: 0.25e-3,
     };
     assert!(diff_barrel_overlap.validate().is_err());
@@ -151,13 +155,13 @@ fn config_validation_rejects_invalid_geometries() {
     // Return vias colliding (too many, too fat for the outer arcs)
     let mut diff_rod_collide = ViaConfig::diff_coax_4layer_default();
     let ring = &mut diff_rod_collide.return_vias;
-    ring.via.radius_m = 0.25e-3;
+    ring.via.diameter_m = 0.5e-3;
     ring.angles = RingAngles::Explicit((0..12).map(|k| -20.0 + 20.0 * f64::from(k)).collect());
     assert!(diff_rod_collide.validate().is_err());
 
     // Rod encroaching on antipad clearance in differential mode
     let mut diff_rod_antipad = ViaConfig::diff_coax_4layer_default();
-    diff_rod_antipad.antipad_radius_m = 0.95e-3;
+    diff_rod_antipad.antipad_diameter_m = 1.9e-3;
     assert!(diff_rod_antipad.validate().is_err());
 
     // Differential pair overflowing board_width_m
@@ -182,8 +186,8 @@ fn discrete_scene_verifies_antipad_cutout_barrel_and_rods_single_ended() {
     let (vx, yc) = cfg.via_centre();
 
     // 1. L2 and L3 ground sheets: cleared inside antipad annulus, PEC outside antipad
-    let annulus_x = vx + 0.5 * (cfg.barrel_radius_m + cfg.antipad_radius_m);
-    let outside_x = vx + cfg.antipad_radius_m + 0.5e-3;
+    let annulus_x = vx + 0.5 * (cfg.barrel_radius_m() + cfg.antipad_radius_m());
+    let outside_x = vx + cfg.antipad_radius_m() + 0.5e-3;
     for z in [l3, l2] {
         assert!(
             !sheet_has_pec_at(&report, z, annulus_x, yc),
@@ -409,7 +413,7 @@ fn plane_pads_sit_inside_the_antipads() {
     cfg.plane_pads = true;
     assert_eq!(pads(&cfg), planes.len());
     // One as large as its antipad would touch the plane
-    cfg.antipad_radius_m = 0.5 * cfg.pad_diameter_m;
+    cfg.antipad_diameter_m = cfg.pad_diameter_m;
     assert!(!cfg.has_plane_pad(planes[0]));
 }
 
@@ -553,7 +557,7 @@ fn through_hole_ring_keeps_clear_of_the_traces_and_stays_mirrored() {
     assert_eq!(positions.len(), 6);
     let half_w = 0.5 * cfg.resolved_trace_width_m().unwrap();
     for &(x, y) in &positions {
-        assert!(((x - vx).hypot(y - yc) - ring.radius_m).abs() < 1e-12);
+        assert!(((x - vx).hypot(y - yc) - ring.distance_m).abs() < 1e-12);
         // Off the trace by the via radius and the minimum copper clearance.
         let clear = (y - yc).abs() - half_w - ring.via.reach_m();
         assert!(clear > via_3d::MIN_COPPER_CLEARANCE_M, "via at ({x}, {y}) is {clear} m off the trace");
@@ -607,7 +611,7 @@ fn ring_rejects_vias_on_the_trace_and_says_why() {
     // A ring inside the antipad has nowhere to put a via.
     let ring = &mut cfg.return_vias;
     ring.angles = RingAngles::Auto { count: 4 };
-    ring.radius_m = 0.6e-3;
+    ring.distance_m = 0.6e-3;
     let err = cfg.validate().unwrap_err();
     assert!(err.contains("no room"), "{err}");
 
@@ -631,7 +635,7 @@ fn square_return_vias_mesh_cleanly() {
     assert!(warnings.is_empty(), "{warnings:?}");
     let ring = &cfg.return_vias;
     let s = ring.via.half_width_m();
-    assert!((s - 0.5 * ring.via.radius_m / via_3d::SQUARE_VIA_EQUIVALENT_RADIUS).abs() < 1e-15);
+    assert!((s - 0.5 * ring.via.radius_m() / via_3d::SQUARE_VIA_EQUIVALENT_RADIUS).abs() < 1e-15);
     // A grid-aligned square box, as tall as the board.
     let (x, y) = cfg.return_via_positions()[0];
     let id = scene.find_shape("return_via_0").unwrap();
@@ -704,7 +708,7 @@ fn fence_rows_are_evenly_spaced_from_the_ports_inwards() {
             assert_eq!(y, y0);
             let steps = (x - x0).abs() / layout.pitch_m;
             assert!((steps - steps.round()).abs() < 1e-9, "via at {x} is off the pitch");
-            assert!((x - vx).abs() > cfg.antipad_radius_m + reach);
+            assert!((x - vx).abs() > cfg.antipad_radius_m() + reach);
         }
     }
 
@@ -845,7 +849,7 @@ fn core_voltage_paths_reach_each_return_via() {
             assert!((leg.to.0 - leg.from.0).hypot(leg.to.1 - leg.from.1) >= coarse.resolution_m);
         }
         let end = path.last().unwrap().to;
-        assert!(vias.iter().any(|&v| (v.0 - end.0).hypot(v.1 - end.1) < ring.via.radius_m));
+        assert!(vias.iter().any(|&v| (v.0 - end.0).hypot(v.1 - end.1) < ring.via.radius_m()));
     }
     coarse.mesh().unwrap();
 }
@@ -1086,7 +1090,7 @@ fn copper_takes_its_layers_thickness() {
         let (material, _) = scene.eval_volume(Vector3::new(x, y, z));
         relative_permittivity(scene.material(material).unwrap())
     };
-    let antipad = vx + 0.5 * (0.5 * cfg.pad_diameter_m + cfg.antipad_radius_m);
+    let antipad = vx + 0.5 * (0.5 * cfg.pad_diameter_m + cfg.antipad_radius_m());
     let barrel_y = cfg.barrel_centres()[0].1;
     assert_eq!(er(antipad, barrel_y, copper[1]), Some(4.4));
     let between = (cfg.port1_x_m() + 1e-3, yc);
@@ -1264,7 +1268,7 @@ fn differential_via_meshes_cleanly_with_dogbone_and_return_rings() {
 
     // Verify antipads clear L2/L3 around both barrels, while ground outside remains PEC
     for &(bx, by) in &barrels {
-        let ann_x = bx + 0.5 * (cfg.barrel_radius_m + cfg.antipad_radius_m);
+        let ann_x = bx + 0.5 * (cfg.barrel_radius_m() + cfg.antipad_radius_m());
         for z in [l3, l2] {
             assert!(!sheet_has_pec_at(&report, z, ann_x, by));
         }
@@ -1272,7 +1276,7 @@ fn differential_via_meshes_cleanly_with_dogbone_and_return_rings() {
     assert!(sheet_has_pec_at(
         &report,
         l2,
-        vx + cfg.antipad_radius_m + 0.5e-3,
+        vx + cfg.antipad_radius_m() + 0.5e-3,
         yc
     ));
 

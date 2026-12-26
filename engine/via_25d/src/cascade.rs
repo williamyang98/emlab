@@ -470,7 +470,7 @@ pub fn extract_side_excess_capacitances(
 
     // Analytical uniform coaxial capacitance per metre for the equivalent return cylinder:
     //   C'_cyl(er) = 2 * pi * eps_0 * er / ln(r_cyl / r_barrel)
-    let ln_ratio = (geom.return_cyl_r_m / via.barrel_radius_m).max(1.01).ln();
+    let ln_ratio = (geom.return_cyl_r_m / via.barrel_radius_m()).max(1.01).ln();
     let c_per_m = |er: f64| 2.0 * PI * EPSILON_0 * er / ln_ratio;
 
     let (barrel_lo, barrel_hi) = geom.barrel_z;
@@ -545,10 +545,10 @@ pub fn build_network_model(
             return 0.0;
         };
         let h = feed.height_m().min(0.5 * via.pad_diameter_m);
-        let r_eff = (0.5 * via.pad_diameter_m).max(via.barrel_radius_m);
+        let r_eff = (0.5 * via.pad_diameter_m).max(via.barrel_radius_m());
         let r_ap = match feed_end {
-            FeedEnd::Entry => via.antipad_radius_m,
-            FeedEnd::Exit => via.exit_antipad_radius_effective_m(),
+            FeedEnd::Entry => via.antipad_radius_m(),
+            FeedEnd::Exit => via.exit_antipad_radius_m(),
         };
         let l_single = (MU_0_SI / (2.0 * PI)) * h * (1.0 + (r_ap / r_eff).max(1.0).ln());
         // Keep modest: bend inductance is only a fraction of a full via height.
@@ -595,10 +595,10 @@ pub fn build_network_model(
                     let cavity = ParallelPlateCavity::new(
                         len,
                         er,
-                        via.barrel_radius_m,
+                        via.barrel_radius_m(),
                         signal_pos.clone(),
                         cavity_returns,
-                        via.return_vias.via.radius_m,
+                        via.return_vias.via.radius_m(),
                     );
                     return CascadeElement::ParallelPlateBarrel {
                         layer_idx,

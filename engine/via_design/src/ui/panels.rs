@@ -78,11 +78,11 @@ fn editing(param: ViaSearchParam) -> Option<Editing> {
         }
         ViaSearchParam::TraceGap => Editing::TraceGap,
         ViaSearchParam::ViaPitch => Editing::ViaPitch,
-        ViaSearchParam::BarrelRadius => Editing::BarrelRadius,
+        ViaSearchParam::DrillDiameter => Editing::DrillDiameter,
         ViaSearchParam::PadDiameter => Editing::PadDiameter,
-        ViaSearchParam::AntipadRadius | ViaSearchParam::ExitAntipadRadius => Editing::AntipadRadius,
-        ViaSearchParam::RingRadius => Editing::RingRadius,
-        ViaSearchParam::ReturnViaRadius => Editing::ReturnViaRadius,
+        ViaSearchParam::AntipadDiameter | ViaSearchParam::ExitAntipadDiameter => Editing::AntipadDiameter,
+        ViaSearchParam::RingDistance => Editing::RingDistance,
+        ViaSearchParam::ReturnViaDiameter => Editing::ReturnViaDiameter,
         ViaSearchParam::TraceWidth(_) => return None,
     })
 }
@@ -200,21 +200,21 @@ pub fn via_ui(
         ui.columns(2, |cols| {
             fields.length(
                 &mut cols[0],
-                "Return Ring Radius",
-                "",
+                "Return Via Distance",
+                "From the centre of the signal via to that of each return via",
                 "Rc",
-                &mut ring.radius_m,
+                &mut ring.distance_m,
                 0.3e-3..=3.0e-3,
-                ViaSearchParam::RingRadius,
+                ViaSearchParam::RingDistance,
             );
             fields.length(
                 &mut cols[1],
-                "Return Via Radius",
-                "",
-                "Rr",
-                &mut ring.via.radius_m,
-                0.05e-3..=0.5e-3,
-                ViaSearchParam::ReturnViaRadius,
+                "Return Via Diameter",
+                "Of the drill (for a square via, of the round one it stands in for)",
+                "Dr",
+                &mut ring.via.diameter_m,
+                0.1e-3..=1.0e-3,
+                ViaSearchParam::ReturnViaDiameter,
             );
         });
         changed |= watch_edit(ui, &mut fields.editing, Editing::ReturnVias, |ui| {
@@ -359,12 +359,12 @@ fn signal_via_sizes_ui(ui: &mut egui::Ui, config: &mut ViaConfig, fields: &mut F
         }
         fields.length(
             &mut cols[0],
-            "Barrel Radius",
+            "Drill Diameter",
             "",
-            "Rb",
-            &mut config.barrel_radius_m,
-            0.05e-3..=1.0e-3,
-            ViaSearchParam::BarrelRadius,
+            "Dd",
+            &mut config.drill_diameter_m,
+            0.1e-3..=2.0e-3,
+            ViaSearchParam::DrillDiameter,
         );
         let unit = fields.unit;
         fields.watch(&mut cols[1], ViaSearchParam::PadDiameter, |ui| {
@@ -373,29 +373,29 @@ fn signal_via_sizes_ui(ui: &mut egui::Ui, config: &mut ViaConfig, fields: &mut F
         cols[1].add_space(6.0);
         fields.length(
             &mut cols[1],
-            "Antipad Radius",
-            "Clearance radius on entry-side ground planes (and all planes when Exit Antipad is linked).",
-            "Ra",
-            &mut config.antipad_radius_m,
-            0.15e-3..=2.5e-3,
-            ViaSearchParam::AntipadRadius,
+            "Antipad Diameter",
+            "Clearance on entry-side ground planes (and all planes when Exit Antipad is linked).",
+            "Da",
+            &mut config.antipad_diameter_m,
+            0.3e-3..=5.0e-3,
+            ViaSearchParam::AntipadDiameter,
         );
         if config.has_exit_antipad() {
             cols[1].add_space(6.0);
-            let mut split = config.exit_antipad_radius_m.is_some();
+            let mut split = config.exit_antipad_diameter_m.is_some();
             if ui::checkbox(&mut cols[1], &mut split, "Separate exit antipad").changed() {
-                config.exit_antipad_radius_m = split.then_some(config.antipad_radius_m);
+                config.exit_antipad_diameter_m = split.then_some(config.antipad_diameter_m);
             }
-            if let Some(r_exit) = &mut config.exit_antipad_radius_m {
+            if let Some(d_exit) = &mut config.exit_antipad_diameter_m {
                 cols[1].add_space(4.0);
                 fields.length(
                     &mut cols[1],
-                    "Exit Antipad Radius",
-                    "Clearance radius on exit-side / bottom-stub ground planes.",
-                    "Ra2",
-                    r_exit,
-                    0.15e-3..=2.5e-3,
-                    ViaSearchParam::ExitAntipadRadius,
+                    "Exit Antipad Diameter",
+                    "Clearance on exit-side / bottom-stub ground planes.",
+                    "Da2",
+                    d_exit,
+                    0.3e-3..=5.0e-3,
+                    ViaSearchParam::ExitAntipadDiameter,
                 );
             }
         }
@@ -446,5 +446,27 @@ mod tests {
             let (config, changes) = harness.state();
             assert_eq!((config.port_ohms, *changes), (ohms, before + 1));
         }
+    }
+
+    #[test]
+    fn the_backdrill_stays_wider_than_the_drill() {
+        let mut harness = Harness::builder()
+            .with_size([400.0, 1400.0])
+            .with_accessibility_check(false)
+            .with_context_setup(visualiser_ui::ui::theme::install)
+            .build_ui_state(
+                |ui, config: &mut ViaConfig| {
+                    via_ui(ui, config, LengthUnit::Mm, None, false, &mut None);
+                },
+                ViaConfig::backdrilled_6layer_default(),
+            );
+        let common = harness.state().backdrill_bottom.unwrap();
+        harness.run();
+        assert_eq!(harness.state().backdrill_bottom, Some(common), "looking at it changes nothing");
+
+        harness.state_mut().drill_diameter_m = common.diameter_m + 0.05e-3;
+        harness.run();
+        let config = harness.state();
+        assert!(config.backdrill_bottom.unwrap().diameter_m > config.drill_diameter_m);
     }
 }

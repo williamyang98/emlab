@@ -138,7 +138,7 @@ impl Default for StitchingFence {
             },
             edge_offset_m: 0.15e-3,
             via: GroundViaSpec {
-                radius_m: 0.15e-3 * 2.0 * SQUARE_VIA_EQUIVALENT_RADIUS,
+                diameter_m: 0.3e-3 * 2.0 * SQUARE_VIA_EQUIVALENT_RADIUS,
                 shape: ViaShape::Square,
                 span: ViaSpan::Through,
             },
@@ -269,17 +269,25 @@ impl ViaKind {
 pub struct Backdrill {
     /// Barrel the fab leaves past the feed layer so it never cuts into it (metres).
     pub residual_stub_m: f64,
-    /// How much wider the backdrill is than the plated hole, on the diameter (metres).
-    pub diameter_oversize_m: f64,
+    /// Diameter of the backdrill, larger than the via's own drill (metres).
+    pub diameter_m: f64,
 }
 
-impl Default for Backdrill {
-    /// A common fab spec: 0.15 mm left past the layer, drilled 0.2 mm over the hole size.
-    fn default() -> Self {
+impl Backdrill {
+    /// Barrel that fabs commonly leave past the feed layer (metres).
+    pub const COMMON_RESIDUAL_STUB_M: f64 = 0.15e-3;
+
+    /// A common fab spec for a via drilled `drill_diameter_m` wide: 0.15 mm left past the layer,
+    /// drilled 0.2 mm over the hole size.
+    pub fn for_drill(drill_diameter_m: f64) -> Self {
         Self {
-            residual_stub_m: 0.15e-3,
-            diameter_oversize_m: 0.2e-3,
+            residual_stub_m: Self::COMMON_RESIDUAL_STUB_M,
+            diameter_m: drill_diameter_m + 0.2e-3,
         }
+    }
+
+    pub fn radius_m(&self) -> f64 {
+        0.5 * self.diameter_m
     }
 }
 
@@ -496,26 +504,32 @@ pub enum ViaShape {
 /// Size, shape and drill span of a ground via.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GroundViaSpec {
-    /// Drill radius (metres). A square via has side `radius_m / SQUARE_VIA_EQUIVALENT_RADIUS`.
-    pub radius_m: f64,
+    /// Drill diameter (metres). A square via stands in for a round one of this diameter: its side is
+    /// `0.5 * diameter_m / SQUARE_VIA_EQUIVALENT_RADIUS`.
+    pub diameter_m: f64,
     pub shape: ViaShape,
     /// Copper layers the via is drilled between (through-hole for a cheap fab).
     pub span: ViaSpan,
 }
 
 impl GroundViaSpec {
+    /// Radius of the drill.
+    pub fn radius_m(&self) -> f64 {
+        0.5 * self.diameter_m
+    }
+
     /// Half the side of a square via, or the radius of a round one.
     pub fn half_width_m(&self) -> f64 {
         match self.shape {
-            ViaShape::Round => self.radius_m,
-            ViaShape::Square => 0.5 * self.radius_m / SQUARE_VIA_EQUIVALENT_RADIUS,
+            ViaShape::Round => self.radius_m(),
+            ViaShape::Square => 0.5 * self.radius_m() / SQUARE_VIA_EQUIVALENT_RADIUS,
         }
     }
 
     /// Radius of the circle the via fits in: what clearances are measured from.
     pub fn reach_m(&self) -> f64 {
         match self.shape {
-            ViaShape::Round => self.radius_m,
+            ViaShape::Round => self.radius_m(),
             ViaShape::Square => self.half_width_m() * 2f64.sqrt(),
         }
     }
@@ -554,7 +568,7 @@ impl RingAngles {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReturnViaRing {
     /// Distance from the signal barrel's centre to each return via's centre (metres).
-    pub radius_m: f64,
+    pub distance_m: f64,
     pub via: GroundViaSpec,
     pub angles: RingAngles,
     /// Keep a single via's ring symmetric about the trace axis: auto placement spreads half the
@@ -566,12 +580,12 @@ pub struct ReturnViaRing {
 impl ReturnViaRing {
     /// Distance from the barrel to the far side of the vias.
     pub fn outer_radius_m(&self) -> f64 {
-        self.radius_m + self.via.reach_m()
+        self.distance_m + self.via.reach_m()
     }
 
     /// Distance from the barrel to the near side of the vias.
     pub fn inner_radius_m(&self) -> f64 {
-        self.radius_m - self.via.reach_m()
+        self.distance_m - self.via.reach_m()
     }
 }
 
@@ -579,9 +593,9 @@ impl Default for ReturnViaRing {
     /// Six through-hole vias, 1.15 mm out, on the free arcs beside the traces.
     fn default() -> Self {
         Self {
-            radius_m: 1.15e-3,
+            distance_m: 1.15e-3,
             via: GroundViaSpec {
-                radius_m: 0.15e-3,
+                diameter_m: 0.3e-3,
                 shape: ViaShape::Round,
                 span: ViaSpan::Through,
             },
@@ -647,16 +661,16 @@ pub struct ViaConfig {
     /// the planes yet, and an auto trace width does not account for it.
     pub pour: CoplanarPour,
 
-    /// Radius of the signal via barrel (metres).
-    pub barrel_radius_m: f64,
+    /// Diameter of the signal via's drill, which is that of its barrel (metres).
+    pub drill_diameter_m: f64,
     /// Diameter of the round pad where the via meets each microstrip (metres).
     pub pad_diameter_m: f64,
-    /// Radius of the clearance antipad cut in entry-side ground planes (and all pierced planes
-    /// when `exit_antipad_radius_m` is `None`) (metres).
-    pub antipad_radius_m: f64,
-    /// Optional separate antipad radius for exit-side / bottom-stub ground planes (metres).
-    /// When `None`, every pierced ground plane uses `antipad_radius_m`.
-    pub exit_antipad_radius_m: Option<f64>,
+    /// Diameter of the clearance antipad cut in entry-side ground planes (and all pierced planes
+    /// when `exit_antipad_diameter_m` is `None`) (metres).
+    pub antipad_diameter_m: f64,
+    /// Optional separate antipad diameter for exit-side / bottom-stub ground planes (metres).
+    /// When `None`, every pierced ground plane uses `antipad_diameter_m`.
+    pub exit_antipad_diameter_m: Option<f64>,
     /// Ground vias on a ring round each signal barrel, returning its current between the planes.
     /// Every via has them: without, the current spreads between the planes and is lost there.
     pub return_vias: ReturnViaRing,
@@ -713,16 +727,16 @@ impl ViaConfig {
             non_functional_pads: false,
             plane_pads: false,
             pour: CoplanarPour::default(),
-            barrel_radius_m: 0.2e-3,
+            drill_diameter_m: 0.4e-3,
             pad_diameter_m: 0.8e-3,
-            antipad_radius_m: 0.7e-3,
-            exit_antipad_radius_m: None,
+            antipad_diameter_m: 1.4e-3,
+            exit_antipad_diameter_m: None,
             // The validation case: eight buried vias between the planes, evenly round the barrel
             // (with vias on both axes, where the core probes measure).
             return_vias: ReturnViaRing {
-                radius_m: 1.15e-3,
+                distance_m: 1.15e-3,
                 via: GroundViaSpec {
-                    radius_m: 0.15e-3,
+                    diameter_m: 0.3e-3,
                     shape: ViaShape::Round,
                     span: ViaSpan::Layers { top: 1, bottom: 2 },
                 },
@@ -823,13 +837,13 @@ impl ViaConfig {
                 fence: Some(StitchingFence::default()),
                 ..CoplanarPour::default()
             },
-            barrel_radius_m: 0.15e-3,
+            drill_diameter_m: 0.3e-3,
             pad_diameter_m: 0.6e-3,
-            antipad_radius_m: 0.5e-3,
-            exit_antipad_radius_m: None,
+            antipad_diameter_m: 1.0e-3,
+            exit_antipad_diameter_m: None,
             return_vias: ReturnViaRing {
-                radius_m: 1.0e-3,
-                via: GroundViaSpec { radius_m: 0.15e-3, shape: ViaShape::Round, span: ViaSpan::Through },
+                distance_m: 1.0e-3,
+                via: GroundViaSpec { diameter_m: 0.3e-3, shape: ViaShape::Round, span: ViaSpan::Through },
                 angles: RingAngles::Auto { count: if pair { 1 } else { 2 } },
                 mirror: true,
             },
@@ -853,13 +867,13 @@ impl ViaConfig {
         let pad = (1.05 * w / 0.05e-3).ceil() * 0.05e-3;
         if pad > config.pad_diameter_m {
             config.pad_diameter_m = pad;
-            config.antipad_radius_m = config.antipad_radius_m.max(0.5 * pad + 0.2e-3);
+            config.antipad_diameter_m = config.antipad_diameter_m.max(pad + 0.4e-3);
         }
         // Push the ring beside the barrel out past the clearance of the trace and the pad.
         let ring = &mut config.return_vias;
         let gap = if poured { config.pour.trace_gap_m } else { MIN_COPPER_CLEARANCE_M };
-        let clear = 0.5 * w.max(config.pad_diameter_m) + gap + ring.via.radius_m + 0.1e-3;
-        ring.radius_m = ring.radius_m.max((clear * 1e4).ceil() / 1e4);
+        let clear = 0.5 * w.max(config.pad_diameter_m) + gap + ring.via.radius_m() + 0.1e-3;
+        ring.distance_m = ring.distance_m.max((clear * 1e4).ceil() / 1e4);
         config
     }
 
@@ -934,16 +948,16 @@ impl ViaConfig {
             non_functional_pads: false,
             plane_pads: false,
             pour: CoplanarPour::default(),
-            barrel_radius_m: 0.2e-3,
+            drill_diameter_m: 0.4e-3,
             pad_diameter_m: 0.7e-3,
-            antipad_radius_m: 0.65e-3,
-            exit_antipad_radius_m: None,
+            antipad_diameter_m: 1.3e-3,
+            exit_antipad_diameter_m: None,
             // Four buried vias per barrel, spread over its outer arc (the part of its ring
             // outside the other barrel's), the validation case for the twin-lead core.
             return_vias: ReturnViaRing {
-                radius_m: 1.05e-3,
+                distance_m: 1.05e-3,
                 via: GroundViaSpec {
-                    radius_m: 0.15e-3,
+                    diameter_m: 0.3e-3,
                     shape: ViaShape::Round,
                     span: ViaSpan::Layers { top: 1, bottom: 2 },
                 },
@@ -1018,9 +1032,10 @@ impl ViaConfig {
 
     /// [`Self::stub_6layer`] backdrilled from the bottom face, leaving 0.15 mm of stub below L3.
     pub fn backdrilled_6layer_default() -> Self {
+        let stub = Self::stub_6layer_default();
         Self {
-            backdrill_bottom: Some(Backdrill::default()),
-            ..Self::stub_6layer_default()
+            backdrill_bottom: Some(Backdrill::for_drill(stub.drill_diameter_m)),
+            ..stub
         }
     }
 
@@ -1056,11 +1071,11 @@ impl ViaConfig {
             non_functional_pads: self.non_functional_pads,
             plane_pads: self.plane_pads,
             pour: self.pour,
-            barrel_radius_m: self.barrel_radius_m,
+            drill_diameter_m: self.drill_diameter_m,
             // The ring keeps its size and span, unless a wider trace needs a larger one. A pair's
             // angles differ from a single via's.
             return_vias: ReturnViaRing {
-                radius_m: self.return_vias.radius_m.max(next.return_vias.radius_m),
+                distance_m: self.return_vias.distance_m.max(next.return_vias.distance_m),
                 angles: next.return_vias.angles.clone(),
                 ..self.return_vias.clone()
             },
@@ -1177,7 +1192,7 @@ impl ViaConfig {
         out.antipad_r = [self.backdrill_top, self.backdrill_bottom]
             .iter()
             .flatten()
-            .map(|bd| self.backdrill_radius_m(bd))
+            .map(Backdrill::radius_m)
             .fold(self.max_antipad_radius_m(), f64::max);
         let drilled = self.drill_indices();
         out.pads = (top..=bottom)
@@ -1293,7 +1308,7 @@ impl ViaConfig {
         // midline, far enough out that a via and its mirror image don't touch.
         let yc = self.via_centre().1;
         let free = |a: f64| {
-            let p = (cx + ring.radius_m * a.cos(), cy + ring.radius_m * a.sin());
+            let p = (cx + ring.distance_m * a.cos(), cy + ring.distance_m * a.sin());
             (!self.is_differential() || p.1 - yc > ring.via.reach_m())
                 && obstacles.conflict(p).is_none()
         };
@@ -1389,7 +1404,7 @@ impl ViaConfig {
             .map(|(i, &(dx, dy))| {
                 if is_placed {
                     let to_barrel = |b: &(f64, f64)| (vx + dx - b.0).hypot(yc + dy - b.1);
-                    if barrels.iter().any(|b| to_barrel(b) <= self.barrel_radius_m + reach) {
+                    if barrels.iter().any(|b| to_barrel(b) <= self.barrel_radius_m() + reach) {
                         return Some("meets the signal via".to_owned());
                     }
                 } else if self.is_differential() && (if i < n_plus { dy } else { -dy }) <= reach {
@@ -1425,7 +1440,7 @@ impl ViaConfig {
         let (bx, by) = self.barrel_centres()[0];
         let plus: Vec<(f64, f64)> = angles
             .iter()
-            .map(|a| (bx - vx + ring.radius_m * a.cos(), by - yc + ring.radius_m * a.sin()))
+            .map(|a| (bx - vx + ring.distance_m * a.cos(), by - yc + ring.distance_m * a.sin()))
             .collect();
         let mut out = plus.clone();
         if self.is_differential() {
@@ -1604,7 +1619,7 @@ impl ViaConfig {
             // Recheck at the snapped size: a square of these half-sides.
             let half = 0.5 * (x1 - x0).max(y1 - y0);
             let spec = GroundViaSpec {
-                radius_m: 2.0 * half * SQUARE_VIA_EQUIVALENT_RADIUS,
+                diameter_m: 4.0 * half * SQUARE_VIA_EQUIVALENT_RADIUS,
                 shape: ViaShape::Square,
                 span: fence.via.span,
             };
@@ -1636,7 +1651,7 @@ impl ViaConfig {
     }
 
     pub fn cells_across_barrel(&self) -> f64 {
-        2.0 * self.barrel_radius_m / self.resolution_m
+        self.drill_diameter_m / self.resolution_m
     }
 
     pub fn z_step_m(&self) -> f64 {
@@ -1778,7 +1793,7 @@ impl ViaConfig {
     }
 
     /// Whether the drill passes at least one entry-side plane and at least one exit-side plane,
-    /// so splitting `exit_antipad_radius_m` from `antipad_radius_m` is meaningful.
+    /// so splitting `exit_antipad_diameter_m` from `antipad_diameter_m` is meaningful.
     pub fn has_exit_antipad(&self) -> bool {
         let Some((top, bottom)) = self.drill_indices() else {
             return false;
@@ -1797,26 +1812,33 @@ impl ViaConfig {
         has_entry && has_exit
     }
 
+    /// Radius of the signal via's barrel.
+    pub fn barrel_radius_m(&self) -> f64 {
+        0.5 * self.drill_diameter_m
+    }
+
+    /// Radius of the antipads without a diameter of their own.
+    pub fn antipad_radius_m(&self) -> f64 {
+        0.5 * self.antipad_diameter_m
+    }
+
     /// Antipad radius used on ground plane `plane_idx` (metres).
     pub fn antipad_radius_at(&self, plane_idx: usize) -> f64 {
-        if let Some(r_exit) = self.exit_antipad_radius_m
-            && self.is_exit_antipad_plane(plane_idx)
-        {
-            r_exit
+        if self.is_exit_antipad_plane(plane_idx) {
+            self.exit_antipad_radius_m()
         } else {
-            self.antipad_radius_m
+            self.antipad_radius_m()
         }
     }
 
-    /// Effective exit-side antipad radius (falls back to `antipad_radius_m` when linked).
-    pub fn exit_antipad_radius_effective_m(&self) -> f64 {
-        self.exit_antipad_radius_m.unwrap_or(self.antipad_radius_m)
+    /// Radius of the exit-side antipads, which follow the others without a diameter of their own.
+    pub fn exit_antipad_radius_m(&self) -> f64 {
+        0.5 * self.exit_antipad_diameter_m.unwrap_or(self.antipad_diameter_m)
     }
 
     /// Largest antipad radius across all pierced planes (used for keepout and clearance checks).
     pub fn max_antipad_radius_m(&self) -> f64 {
-        self.exit_antipad_radius_m
-            .map_or(self.antipad_radius_m, |r| self.antipad_radius_m.max(r))
+        self.antipad_radius_m().max(self.exit_antipad_radius_m())
     }
 
     /// Indices in `self.stackup.layers` of the drill's top and bottom copper layers.
@@ -1987,11 +2009,6 @@ impl ViaConfig {
     pub fn feed_faces_z(&self) -> Option<(f64, f64)> {
         let spans = self.layer_z_spans()?;
         Some((spans[self.exit_signal_idx()?].0, spans[self.entry_signal_idx()?].1))
-    }
-
-    /// Radius of the hole a backdrill leaves.
-    pub fn backdrill_radius_m(&self, backdrill: &Backdrill) -> f64 {
-        self.barrel_radius_m + 0.5 * backdrill.diameter_oversize_m
     }
 
     /// Thickness-weighted permittivity of the board between `z_lo` and `z_hi`.
@@ -2393,7 +2410,7 @@ impl ViaConfig {
         if a > top || b < bottom {
             return (Vec::new(), 0.0);
         }
-        (self.return_via_positions_rel(), self.return_vias.via.radius_m)
+        (self.return_via_positions_rel(), self.return_vias.via.radius_m())
     }
 
     /// Coaxial section impedance from the 2D quasi-static cross-section solve:
@@ -2406,7 +2423,7 @@ impl ViaConfig {
                 if rods.is_empty() {
                     return None;
                 }
-                let (barrel_r, er) = (self.barrel_radius_m, f64::from(self.core_er()));
+                let (barrel_r, er) = (self.barrel_radius_m(), f64::from(self.core_er()));
                 Some(CORES.get_or_solve(format!("{barrel_r:?} {rods:?} {rod_r:?} {er:?}"), || {
                     gpu_common::profile_scope!("coax_rods_impedance_2d");
                     coax_rods_impedance_2d(barrel_r, &rods, rod_r, er, 64)
@@ -2425,7 +2442,7 @@ impl ViaConfig {
             return None;
         };
         let (rods, rod_r) = self.core_return_vias_rel();
-        let (barrel_r, er) = (self.barrel_radius_m, f64::from(self.core_er()));
+        let (barrel_r, er) = (self.barrel_radius_m(), f64::from(self.core_er()));
         Some(PAIR_CORES.get_or_solve(format!("{barrel_r:?} {via_pitch_m:?} {rods:?} {rod_r:?} {er:?}"), || {
             gpu_common::profile_scope!("diff_coax_cage_impedance_2d");
             diff_coax_cage_impedance_2d(barrel_r, via_pitch_m, &rods, rod_r, er, 32)
@@ -2451,8 +2468,8 @@ impl ViaConfig {
         });
         even.then(|| {
             coax_cage_impedance(
-                self.barrel_radius_m,
-                self.return_vias.radius_m,
+                self.barrel_radius_m(),
+                self.return_vias.distance_m,
                 rod_r,
                 n,
                 f64::from(self.core_er()),
@@ -2465,7 +2482,7 @@ impl ViaConfig {
     /// must end on ground.
     pub fn has_axis_return_vias(&self) -> bool {
         let (rods, _) = self.core_return_vias_rel();
-        let rc = self.return_vias.radius_m;
+        let rc = self.return_vias.distance_m;
         [(rc, 0.0), (0.0, rc), (-rc, 0.0), (0.0, -rc)]
             .iter()
             .all(|&(ax, ay)| rods.iter().any(|&(x, y)| (x - ax).hypot(y - ay) < 1e-3 * rc))
@@ -2499,7 +2516,7 @@ impl ViaConfig {
             }
         };
         if self.has_axis_return_vias() {
-            let rc = ring.radius_m;
+            let rc = ring.distance_m;
             return VOLTAGE_PATHS
                 .iter()
                 .map(|&(axis, sign)| {
@@ -2511,7 +2528,7 @@ impl ViaConfig {
                 })
                 .collect();
         }
-        let tiny = self.resolution_m.min(0.9 * ring.via.radius_m);
+        let tiny = self.resolution_m.min(0.9 * ring.via.radius_m());
         self.core_return_vias_rel()
             .0
             .into_iter()
@@ -2556,7 +2573,7 @@ impl ViaConfig {
 
     /// Half-side of the square current loop around each signal barrel inside the core.
     fn current_loop_half_side_m(&self) -> Option<f64> {
-        let inner = self.barrel_radius_m;
+        let inner = self.barrel_radius_m();
         match self.topology {
             ViaTopology::SingleEnded => {
                 // The loop must pass inside every return via, round or square.
@@ -2701,12 +2718,11 @@ impl ViaConfig {
             let Some(bd) = backdrill else {
                 continue;
             };
-            if !(bd.residual_stub_m.is_finite() && bd.residual_stub_m >= 0.0)
-                || !(bd.diameter_oversize_m.is_finite() && bd.diameter_oversize_m >= 0.0)
-            {
-                return Err(format!(
-                    "the {side} backdrill's residual stub and oversize must be zero or more"
-                ));
+            if !(bd.residual_stub_m.is_finite() && bd.residual_stub_m >= 0.0) {
+                return Err(format!("the {side} backdrill's residual stub must be zero or more"));
+            }
+            if !(bd.diameter_m.is_finite() && bd.diameter_m > self.drill_diameter_m) {
+                return Err(format!("the {side} backdrill must be wider than the via's drill"));
             }
             let stub = self.layer_z_spans().map_or(0.0, |z| match side {
                 "top" => z[end].1 - z[feed].1,
@@ -2738,9 +2754,9 @@ impl ViaConfig {
                 }
             }
             if let Some(fence) = pour.fence {
-                let r = fence.via.radius_m;
-                if !r.is_finite() || r <= 0.0 {
-                    return Err(format!("the fence via radius must be positive (got {r})"));
+                let d = fence.via.diameter_m;
+                if !d.is_finite() || d <= 0.0 {
+                    return Err(format!("the fence via diameter must be positive (got {d})"));
                 }
                 let (a, b) = self
                     .span_indices(fence.via.span)
@@ -2761,9 +2777,9 @@ impl ViaConfig {
         }
 
         let positive_checks = [
-            ("barrel_radius_m", self.barrel_radius_m),
+            ("drill_diameter_m", self.drill_diameter_m),
             ("pad_diameter_m", self.pad_diameter_m),
-            ("antipad_radius_m", self.antipad_radius_m),
+            ("antipad_diameter_m", self.antipad_diameter_m),
             ("port_ohms", self.port_ohms),
             ("entry_length_m", self.entry_length_m),
             ("exit_length_m", self.exit_length_m),
@@ -2780,21 +2796,21 @@ impl ViaConfig {
                 return Err(format!("{name} must be finite and positive (got {v})"));
             }
         }
-        if self.antipad_radius_m <= self.barrel_radius_m {
-            return Err("antipad_radius_m must be larger than barrel_radius_m".to_owned());
+        if self.antipad_diameter_m <= self.drill_diameter_m {
+            return Err("antipad_diameter_m must be larger than drill_diameter_m".to_owned());
         }
-        if let Some(r_exit) = self.exit_antipad_radius_m {
-            if !r_exit.is_finite() || r_exit <= 0.0 {
+        if let Some(d_exit) = self.exit_antipad_diameter_m {
+            if !d_exit.is_finite() || d_exit <= 0.0 {
                 return Err(format!(
-                    "exit_antipad_radius_m must be finite and positive (got {r_exit})"
+                    "exit_antipad_diameter_m must be finite and positive (got {d_exit})"
                 ));
             }
-            if r_exit <= self.barrel_radius_m {
-                return Err("exit_antipad_radius_m must be larger than barrel_radius_m".to_owned());
+            if d_exit <= self.drill_diameter_m {
+                return Err("exit_antipad_diameter_m must be larger than drill_diameter_m".to_owned());
             }
         }
-        if 0.5 * self.pad_diameter_m < self.barrel_radius_m {
-            return Err("pad_diameter_m must be at least 2 * barrel_radius_m".to_owned());
+        if self.pad_diameter_m < self.drill_diameter_m {
+            return Err("pad_diameter_m must be at least drill_diameter_m".to_owned());
         }
         let w = self
             .trace_width_at(FeedEnd::Entry)?
@@ -2819,9 +2835,9 @@ impl ViaConfig {
                         "trace_gap_m must be finite and positive (got {trace_gap_m})"
                     ));
                 }
-                if via_pitch_m <= 2.0 * self.barrel_radius_m {
+                if via_pitch_m <= self.drill_diameter_m {
                     return Err(
-                        "differential via barrels overlap (via_pitch_m must exceed 2 * barrel_radius_m)"
+                        "differential via barrels overlap (via_pitch_m must exceed drill_diameter_m)"
                             .to_owned(),
                     );
                 }
@@ -2869,10 +2885,10 @@ impl ViaConfig {
     /// copper and clearances (see [`Self::ground_via_conflict`]) and that none overlap.
     fn validate_return_vias(&self) -> Result<(), String> {
         let ring = &self.return_vias;
-        if !(ring.radius_m.is_finite() && ring.radius_m > 0.0)
-            || !(ring.via.radius_m.is_finite() && ring.via.radius_m > 0.0)
+        if !(ring.distance_m.is_finite() && ring.distance_m > 0.0)
+            || !(ring.via.diameter_m.is_finite() && ring.via.diameter_m > 0.0)
         {
-            return Err("the return via ring radius and via radius must be positive".to_owned());
+            return Err("the distance and the diameter of the return vias must be positive".to_owned());
         }
         let n_copper = self.copper_indices().len();
         if let ViaSpan::Layers { top, bottom } = ring.via.span
@@ -3257,7 +3273,7 @@ impl ViaConfig {
             if z1 <= z0 {
                 continue;
             }
-            let r = self.backdrill_radius_m(&bd);
+            let r = bd.radius_m();
             for (idx, &(cx, cy)) in barrels.iter().enumerate() {
                 let id = scene.remove(Shape::cylinder(
                     Axis3D::Z,
@@ -3436,7 +3452,7 @@ impl ViaConfig {
                 Shape::cylinder(
                     Axis3D::Z,
                     [cx, cy, 0.5 * (barrel_lo + barrel_hi)],
-                    self.barrel_radius_m,
+                    self.barrel_radius_m(),
                     barrel_hi - barrel_lo,
                 ),
             );
@@ -3461,7 +3477,7 @@ impl ViaConfig {
             let (zc, h) = (0.5 * (z_lo + z_hi), z_hi - z_lo);
             for (k, (rx, ry)) in self.return_via_positions().into_iter().enumerate() {
                 let shape = match ring.via.shape {
-                    ViaShape::Round => Shape::cylinder(Axis3D::Z, [rx, ry, zc], ring.via.radius_m, h),
+                    ViaShape::Round => Shape::cylinder(Axis3D::Z, [rx, ry, zc], ring.via.radius_m(), h),
                     ViaShape::Square => {
                         let s = ring.via.half_width_m();
                         Shape::cuboid([rx - s, ry - s, z_lo], [rx + s, ry + s, z_hi])
@@ -3625,7 +3641,7 @@ impl ViaConfig {
         let backdrill_r = [self.backdrill_top, self.backdrill_bottom]
             .iter()
             .flatten()
-            .map(|bd| self.backdrill_radius_m(bd))
+            .map(Backdrill::radius_m)
             .fold(0.0, f64::max);
         let pour_gap = if self.pour_layer_indices().is_empty() { 0.0 } else { self.pour.trace_gap_m };
         // Fine cells out past the clearances and the return vias.

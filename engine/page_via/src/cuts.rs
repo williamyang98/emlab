@@ -134,12 +134,12 @@ mod tests {
         assert!(!cuts.is_solving() && cuts.is_current(&first, 9.0));
 
         // The first edit is solved to its end, then the last one: none of those between
-        let with_antipad = |radius_m: f64| {
+        let with_antipad = |diameter_m: f64| {
             let mut design = first.clone();
-            design.via.antipad_radius_m = radius_m;
+            design.via.antipad_diameter_m = diameter_m;
             design
         };
-        let edits = [0.51e-3, 0.52e-3, 0.53e-3].map(with_antipad);
+        let edits = [1.02e-3, 1.04e-3, 1.06e-3].map(with_antipad);
         for edit in &edits {
             cuts.follow(edit, 10.0, || ());
         }
@@ -162,7 +162,7 @@ mod tests {
         let mut cuts = FollowingCuts::default();
         wait(&mut cuts, &good, 0.0);
         let mut bad = good.clone();
-        bad.via.antipad_radius_m = 1.0;
+        bad.via.antipad_diameter_m = 1.0;
         cuts.follow(&bad, 1.0, || ());
         assert!(!cuts.is_solving() && !cuts.is_current(&bad, 1.0));
         assert!(cuts.results().is_some(), "the old numbers stay");
