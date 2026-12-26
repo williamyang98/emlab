@@ -254,7 +254,7 @@ print(f"fence: {len(fab.fence_positions())} vias at {fab.fence_pitch_m() / MM:.2
 # fence: 32 vias at 0.71 mm
 feed = fab.feed_solution()
 print(f"trace: {feed.width_m / MM:.2f} mm for {feed.z_ohms:.1f} ohm")
-# trace: 0.65 mm for 49.9 ohm
+# trace: 0.65 mm for 49.8 ohm
 ```
 
 The trace at each port can have a width of its own, set or solved for an impedance. Until it is
@@ -279,13 +279,24 @@ setups = via_3d.ViaConfig.presets()
 two = via_3d.ViaConfig.from_preset("2_layer_through_hole")
 kinds = [layer.kind for layer in two.stackup.layers]
 print(len(setups), kinds[::2], len(two.return_via_positions()))
-# 11 ['poured_signal', 'poured_signal'] 2
+# 10 ['poured_signal', 'poured_signal'] 2
 ```
 
 Change any part with `replace`: `ReturnViaRing(count=8)` or `ReturnViaRing(angles_deg=[...])` for
 the ring, `StitchingFence(per_wavelength=10, freq_hz=5e9)` or `StitchingFence(pitch_m=...)` for the
 fence, and `GroundVia(shape="square")` for vias that mesh with fewer cells. A setting that can't be
 built, such as a return via on a trace, raises `ValueError` and says which via and why.
+
+Every layer shares the via's `antipad_diameter_m` and `unused_pads`, until `with_layer` gives one its own. A layer's
+number is its index in `stackup.layers`, as in the app. `None` makes it follow the others again:
+
+```python
+own = fab.with_layer(2, antipad_diameter_m=1.1 * MM, pad=True)
+print(f"antipad on L2: {own.layers[2].antipad_diameter_m / MM:.1f} mm")
+# antipad on L2: 1.1 mm
+print(own.with_layer(2, antipad_diameter_m=None, pad=None) == fab)
+# True
+```
 
 A barrel that runs past a feed layer leaves a stub, which notches S21 at its quarter wavelength.
 `stubs()` lists them, and backdrilling or a blind drill shortens them:

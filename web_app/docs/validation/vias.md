@@ -49,6 +49,7 @@ Each preset, with cells of 0.1 mm in 3D. The difference is the RMS between the t
 | --- | ---: | ---: | ---: |
 | 6-layer, backdrilled | 1.20 Ω | −0.48 dB | −0.17 dB |
 | 6-layer, through via with stub | 1.37 Ω | −24.45 dB | −32.60 dB |
+| 6-layer, top to bottom, each layer different (not a preset) | 1.52 Ω | −0.99 dB | −0.71 dB |
 | 4-layer, through-hole, differential | 1.87 Ω | −0.07 dB | −0.13 dB |
 | 6-layer, stripline to stripline | 1.94 Ω | −1.28 dB | −1.39 dB |
 | 4-layer, return ring without pour (6 return vias) | 2.07 Ω | −0.30 dB | −0.14 dB |
@@ -60,12 +61,13 @@ Each preset, with cells of 0.1 mm in 3D. The difference is the RMS between the t
 
 The bold ones are where 2.5D shouldn't be trusted. [2.5D via solver](../design/via_25d_solver#how-far-to-trust-it) says why, and which of them the app warns about.
 
+**Layers with an antipad or pad of their own** change the via alike in both solvers. The via with different layers also runs with all of them alike. The smaller antipads and the extra pads lower its mean impedance by 2.32 Ω in 2.5D and by 1.87 Ω in 3D. The test allows 2.5D to be 50 % off here, and fails if one of the two ignores the layers.
+
 The limits are only a bit above these numbers. 3D is closer for the vias above, but nobody else has simulated these. So the limits show when one of the two changes, not when it gets worse. $S_{21}$ has no limit. Run them after changing either solver:
 
 ```bash
 cargo run --release -p bench_scenarios -- -n via_25d_3d --brief   # minutes, needs a GPU
 ```
-:::
 
 ## The middle of the via: 3D and 2D
 
@@ -96,7 +98,7 @@ The formula for a ring of thin return vias is within 0.5 % of the 2D solver. Wit
 | --- | --- | --- |
 | `engine/board_scenarios/src/impedora.rs` | 2.5D and 3D against Impedora | 2.5D only |
 | `data/simulated/impedora_vias/cases.json` | Impedora's vias, with their curves beside it | Yes |
-| `engine/board_scenarios/src/presets.rs` | 2.5D and 3D, for all presets | No, needs a GPU |
+| `engine/board_scenarios/src/presets.rs` | 2.5D and 3D, for all presets, and with different layers | No, needs a GPU |
 | `engine/via_3d/tests/via_pipeline.rs` | 3D and 2D, also for a pair | Meshes only |
 | `engine/ec_fdtd_scenarios/src/cases/coax_via.rs` | 3D and 2D, with four cell sizes | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/tests/coax_via.rs` | How they get closer with finer cells | No, needs a GPU |

@@ -12,7 +12,7 @@ A page names the functions, types and constants that matter, so that they can be
 | --- | --- | --- |
 | [via_25d_solver](./via_25d_solver) | `engine/via_25d/src/` | What the 2.5D via solver makes of each part of a via, and which solve it comes from, as a walk through one via |
 | [via_optimiser](./via_optimiser) | `engine/via_design/src/optimiser.rs` | How the via optimiser tunes the traces and the via body together from the TDR curve |
-| [via_page](./via_page) | `engine/page_via/src/` | How the Via page compares two solvers on one design: when each runs, and which design a result is of |
+| [via_page](./via_page) | `engine/page_via/src/` | How the Via page edits one design layer by layer and compares two solvers on it: when each runs, and which design a result is of |
 | [trace_impedance](./trace_impedance) | `engine/pcb_import/src/` | How the impedance along a trace of an imported board is found, as a walk along one trace |
 | [pcb_visualisation](./pcb_visualisation) | `engine/ec_fdtd_3d/src/scene/`, `engine/visualiser_ui/src/`, `engine/pcb_import/src/preview3d/` | Architecture of PCB & 3D scene visualisation: `ShapeMeta` layer/net colouring, visual axis scaling, 4× MSAA `SceneComposer`, view-space depth bias, 3D workbench `Search`/`Mesh`/`Layers` docks, and progressive net→role→shape selection |
 | [web_workers](./web_workers) | `engine/job_pool`, `engine/workbench_app/job_worker.ts` | How heavy work runs on threads or in Web Workers behind one handle, with errors as results |

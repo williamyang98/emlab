@@ -6,6 +6,38 @@ comparing them meant copying the design over.
 
 A comparison is needed. For the first via that the page shows, the worst $S_{11}$ is −8.5 dB in 2.5D and −17.1 dB in 3D.
 
+## How the design is edited
+
+The middle column has two tables, and a panel each for the signal via, the return vias, the traces and the via fence.
+
+- **Copper layers and dielectrics have a table each.** They share only their thickness. Layers have the numbers of the
+  list on the left: copper is L0, L2 and so on, with the dielectrics between them. Selecting a layer in one place selects
+  it in the other.
+- **Each copper layer has its own antipad and pad.** Grey values follow the ones of all layers, below in the Signal Via
+  panel. Editing a value makes it the layer's own, in full colour, and ⟲ gives it up again.
+- **Antipad and gap are the same thing.** The gap is from the copper of the via on that layer: the pad, or the barrel
+  where there is no pad. Edit either.
+- **A pad can't be left out** where a trace joins the via or the barrel ends.
+- **The drawing in the table and the diagrams in the panels aren't to scale.** They say what is there and what a symbol
+  measures. The sizes are in the 3D preview: pointing at a field marks its size there, and editing it turns the camera
+  to it.
+- **Sizes that can't be made together are outlined**, with the reason on hover. The rules are in
+  `ViaConfig::size_problems`, without the app.
+- **All round sizes are diameters**, as on a drill list. The distance of the return vias is from centre to centre.
+
+## The design in code
+
+`ViaConfig` in `engine/via_design/src/config.rs` is the design that the page, both solvers, the optimiser, the importer of
+boards and Python share.
+
+- **`layers` has what single layers have of their own**: an antipad, a pad or both. All others follow
+  `antipad_diameter_m` and `unused_pads`.
+- **A layer's number is its index in `stackup.layers`**, also in `entry_layer`, `exit_layer` and the spans of drills.
+- **What is set for a layer moves with it** when layers are added, moved or removed. The list of layers reports each of
+  these as a `LayerEdit`, and `ViaConfig::follow_layers` applies it.
+- **The diameter of an antipad is kept, not the gap.** With the gap, removing a pad would also shrink the antipad, so
+  you couldn't see the effect of the pad alone.
+
 ## When a solver runs
 
 | | 2.5D | 3D |
@@ -53,6 +85,9 @@ browser, measured on a computer with 16 threads.
 | `search_tabs.rs` | Both tabs, and the runs that are looked at |
 | `optimiser.rs` | The form of the Optimiser, its table and graphs |
 | `optimiser_runs.rs` | The optimiser of one solver, with its runs. Draws nothing |
+
+The fields are in `engine/via_design/src/ui/`: `tables.rs` has the two tables, `layers.rs` the panels, `form.rs` their
+cells, and `diagrams.rs` the diagrams. Tests drive them without a window or a GPU.
 
 The 3D Workbench has the shell of the other 3D pages, and the page draws the other tabs. Both show the same bar, through
 `OtherParts` in `engine/visualiser_ui/src/ui/view_bar.rs`.

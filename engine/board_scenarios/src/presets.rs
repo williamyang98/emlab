@@ -4,7 +4,7 @@
 //! none, as they are far apart where 2.5D shouldn't be trusted: see `web_app/docs/validation/vias.md`.
 
 use sim_report::{InfoRow, PlotData, PlotSeries, Report};
-use via_3d::{ViaConfig, ViaSimulation};
+use via_3d::{SParamResult, TdrResult, ViaConfig, ViaSimulation};
 use via_25d::{Via25dConfig, ViaPreset, s11_limit_ghz};
 
 use crate::{checks, running::Env};
@@ -62,56 +62,134 @@ fn sample(curve: &[[f64; 2]], t_ps: f64) -> f64 {
     a[1] + frac * (b[1] - a[1])
 }
 
-pub(crate) async fn compare(env: Env, preset: ViaPreset) -> Result<Report, String> {
-    let via = ViaConfig { resolution_m: CELL_M, ..ViaConfig::from_preset(preset) };
-    let in_25d = env.solve_via(&Via25dConfig::from_via(via.clone())).await?.synthesize()?;
-    let config = via.clone();
-    let in_3d = env
-        .simulate(|ctx| Ok(ViaSimulation::from_config(ctx.stream(Some("via_3d")), config)?.0.into_parts()))
-        .await?;
-    let tdr = in_3d.tdr.ok_or("the 3D simulation has no TDR")?;
-    let sparams = in_3d.sparams.ok_or("the 3D simulation has no S-parameters")?;
-    let curves = [&in_25d.tdr.by_time_ps, &tdr.by_time_ps];
-    if curves.iter().any(|curve| curve.len() < 2) {
-        return Err("a TDR curve is empty".to_owned());
+/// One via in both solvers.
+struct Solved {
+    via: ViaConfig,
+    /// The TDR (ps, Ω) and the S-parameters, of 2.5D and then 3D.
+    tdr: [TdrResult; 2],
+    sparams: [SParamResult; 2],
+    /// Where the via is in the TDR.
+    window_ps: [f64; 2],
+}
+
+impl Solved {
+    async fn new(env: &Env, via: ViaConfig) -> Result<Self, String> {
+        let in_25d = env.solve_via(&Via25dConfig::from_via(via.clone())).await?.synthesize()?;
+        let config = via.clone();
+        let in_3d = env
+            .simulate(|ctx| Ok(ViaSimulation::from_config(ctx.stream(Some("via_3d")), config)?.0.into_parts()))
+            .await?;
+        let tdr = [in_25d.tdr, in_3d.tdr.ok_or("the 3D simulation has no TDR")?];
+        let sparams = [in_25d.sparams, in_3d.sparams.ok_or("the 3D simulation has no S-parameters")?];
+        if tdr.iter().any(|tdr| tdr.by_time_ps.len() < 2) {
+            return Err("a TDR curve is empty".to_owned());
+        }
+        let ends = via.transitions()?;
+        let margin_ps = via.tdr_margin_s(&ends) * 1e12;
+        let window_ps = [ends[1].round_trip_s * 1e12 - margin_ps, ends[4].round_trip_s * 1e12 + margin_ps];
+        Ok(Self { via, tdr, sparams, window_ps })
     }
 
-    // Over the via, every picosecond
-    let ends = via.transitions()?;
-    let margin_ps = via.tdr_margin_s(&ends) * 1e12;
-    let [from_ps, to_ps] = [ends[1].round_trip_s * 1e12 - margin_ps, ends[4].round_trip_s * 1e12 + margin_ps];
-    let n = (to_ps - from_ps).max(1.0).round() as usize;
-    let squares = (0..=n).map(|i| {
-        let [a, b] = curves.map(|curve| sample(curve, from_ps + i as f64));
-        (a - b).powi(2)
-    });
-    let rms_ohms = (squares.sum::<f64>() / (n + 1) as f64).sqrt();
+    /// Both impedances over the via, every picosecond.
+    fn ohms(&self) -> Vec<[f64; 2]> {
+        let [from_ps, to_ps] = self.window_ps;
+        let n = (to_ps - from_ps).max(1.0).round() as usize;
+        let at = |i: usize| [0, 1].map(|solver| sample(&self.tdr[solver].by_time_ps, from_ps + i as f64));
+        (0..=n).map(at).collect()
+    }
 
-    let limit_ghz = s11_limit_ghz(&via);
-    let db = |value: Option<f64>| value.map_or("–".to_owned(), |db| format!("{db:.2} dB"));
-    let ohms = |value: Option<f64>| value.map_or("–".to_owned(), |ohms| format!("{ohms:.1} Ω"));
-    let both = |what: String, [a, b]: [String; 2]| InfoRow::new(what, format!("{a} in 2.5D, {b} in 3D"));
-    let solvers = [&in_25d.sparams, &sparams];
-    let s21_db = |i: usize| solvers[i].s21_db();
-    let plot = |title: &str, x: &str, y: &str, [a, b]: [Vec<[f64; 2]>; 2]| PlotData {
-        title: title.to_owned(),
-        x_label: x.to_owned(),
-        y_label: y.to_owned(),
-        series: vec![PlotSeries::solid("2.5D", a), PlotSeries::dashed("3D", b)],
-    };
-    Ok(Report {
-        summary: format!("{rms_ohms:.2} Ω between the TDR curves"),
-        info: vec![
-            both("Lowest impedance".to_owned(), [in_25d.tdr.z_min_ohms, tdr.z_min_ohms].map(ohms)),
-            both("Highest impedance".to_owned(), [in_25d.tdr.z_max_ohms, tdr.z_max_ohms].map(ohms)),
-            both(format!("Highest S11 up to {limit_ghz:.1} GHz"), solvers.map(|s| db(s.worst_s11_db_below(limit_ghz)))),
-            both(format!("Lowest S21 up to {limit_ghz:.1} GHz"), solvers.map(|s| db(s.worst_s21_db_below(limit_ghz)))),
-        ],
-        metrics: vec![checks::below("RMS between the TDR curves", rms_ohms, limit_ohms(preset), "Ω", 2)],
-        plots: vec![
-            plot("TDR", "Time (ps)", "Impedance (Ω)", curves.map(Clone::clone)),
-            plot("S21", "Frequency (GHz)", "S21 (dB)", [s21_db(0), s21_db(1)]),
-        ],
-        ..Report::default()
-    })
+    /// RMS between the two TDR curves (Ω).
+    fn rms_ohms(&self) -> f64 {
+        let ohms = self.ohms();
+        (ohms.iter().map(|[a, b]| (a - b).powi(2)).sum::<f64>() / ohms.len() as f64).sqrt()
+    }
+
+    /// Mean impedance over the via (Ω), of 2.5D and then 3D.
+    fn mean_ohms(&self) -> [f64; 2] {
+        let ohms = self.ohms();
+        [0, 1].map(|solver| ohms.iter().map(|both| both[solver]).sum::<f64>() / ohms.len() as f64)
+    }
+
+    fn report(&self) -> Report {
+        let limit_ghz = s11_limit_ghz(&self.via);
+        let db = |value: Option<f64>| value.map_or("–".to_owned(), |db| format!("{db:.2} dB"));
+        let ohms = |value: Option<f64>| value.map_or("–".to_owned(), |ohms| format!("{ohms:.1} Ω"));
+        let [in_25d, in_3d] = &self.tdr;
+        let solvers = [&self.sparams[0], &self.sparams[1]];
+        let plot = |title: &str, x: &str, y: &str, [a, b]: [Vec<[f64; 2]>; 2]| PlotData {
+            title: title.to_owned(),
+            x_label: x.to_owned(),
+            y_label: y.to_owned(),
+            series: vec![PlotSeries::solid("2.5D", a), PlotSeries::dashed("3D", b)],
+        };
+        let curves = [in_25d, in_3d].map(|tdr| tdr.by_time_ps.clone());
+        Report {
+            summary: format!("{:.2} Ω between the TDR curves", self.rms_ohms()),
+            info: vec![
+                both("Lowest impedance".to_owned(), [in_25d.z_min_ohms, in_3d.z_min_ohms].map(ohms)),
+                both("Highest impedance".to_owned(), [in_25d.z_max_ohms, in_3d.z_max_ohms].map(ohms)),
+                both(
+                    format!("Highest S11 up to {limit_ghz:.1} GHz"),
+                    solvers.map(|s| db(s.worst_s11_db_below(limit_ghz))),
+                ),
+                both(
+                    format!("Lowest S21 up to {limit_ghz:.1} GHz"),
+                    solvers.map(|s| db(s.worst_s21_db_below(limit_ghz))),
+                ),
+            ],
+            plots: vec![
+                plot("TDR", "Time (ps)", "Impedance (Ω)", curves),
+                plot("S21", "Frequency (GHz)", "S21 (dB)", solvers.map(|s| s.s21_db())),
+            ],
+            ..Report::default()
+        }
+    }
+}
+
+fn both(what: String, values: [String; 2]) -> InfoRow {
+    InfoRow::new(what, both_text(values))
+}
+
+fn both_text([a, b]: [String; 2]) -> String {
+    format!("{a} in 2.5D, {b} in 3D")
+}
+
+pub(crate) async fn compare(env: Env, preset: ViaPreset) -> Result<Report, String> {
+    let via = ViaConfig { resolution_m: CELL_M, ..ViaConfig::from_preset(preset) };
+    let solved = Solved::new(&env, via).await?;
+    let rms = checks::below("RMS between the TDR curves", solved.rms_ohms(), limit_ohms(preset), "Ω", 2);
+    Ok(Report { metrics: vec![rms], ..solved.report() })
+}
+
+/// From the top to the bottom of six layers, past three planes and an inner signal layer, all different.
+fn own_layers() -> ViaConfig {
+    let preset = ViaConfig::from_preset(ViaPreset::SixLayerStub);
+    let mut via = ViaConfig { resolution_m: CELL_M, exit_layer: 10, unused_pads: false, ..preset };
+    for (layer, antipad_diameter_m, pad) in
+        [(2, Some(1.1e-3), true), (4, None, true), (6, Some(0.9e-3), false), (8, Some(1.2e-3), true)]
+    {
+        via.edit_layer(layer, |own| (own.antipad_diameter_m, own.pad) = (antipad_diameter_m, Some(pad)));
+    }
+    via
+}
+
+/// How much the impedance changes with the layers says whether both solvers use them alike, even where they don't agree
+/// on the impedance itself. One that ignored them would have no change.
+pub(crate) async fn compare_layers(env: Env) -> Result<Report, String> {
+    let via = own_layers();
+    let alike = ViaConfig { layers: Default::default(), ..via.clone() };
+    let own = Solved::new(&env, via).await?;
+    let alike = Solved::new(&env, alike).await?;
+    let means = [own.mean_ohms(), alike.mean_ohms()];
+    let changes = [0, 1].map(|solver| means[0][solver] - means[1][solver]);
+    let mut report = own.report();
+    let ohms = |values: [f64; 2]| values.map(|value| format!("{value:.2} Ω"));
+    report.summary = both_text(ohms(changes).map(|change| format!("{change} by the layers")));
+    report.info.push(both("Mean impedance".to_owned(), ohms(means[0])));
+    report.info.push(both("Mean impedance with all layers alike".to_owned(), ohms(means[1])));
+    report.metrics = vec![
+        checks::below("RMS between the TDR curves", own.rms_ohms(), 2.0, "Ω", 2),
+        checks::ratio("Change by the layers, 2.5D to 3D", changes, (1.0, "Ω"), 0.5..=1.5),
+    ];
+    Ok(report)
 }
