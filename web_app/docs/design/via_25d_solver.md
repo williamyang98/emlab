@@ -253,7 +253,7 @@ The barrel goes through a hole in the plane, the antipad. The edge of the plane 
 **Here:** 2.8 fF, against 49.3 fF for the pad above it. The antipad is large enough that the plane hardly matters.
 
 **Good to know**
-- A pad left inside the antipad (`plane_pads`), or on a signal layer that the signal only passes (`non_functional_pads`), counts here too.
+- A pad on a layer that the signal only passes (`unused_pads`, or `pad` in `layers`) counts here too.
 - A smaller antipad adds capacitance, and lowers the impedance.
 
 **In the code:** `extract_side_excess_capacitances` in `cascade.rs`.

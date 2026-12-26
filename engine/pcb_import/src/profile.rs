@@ -879,13 +879,13 @@ mod tests {
     fn pads_inside_the_antipads_load_the_via() {
         let mut board = PcbBoard::demo_4layer_single_ended();
         let (bare, without) = via_and_profile(board.clone());
-        assert!(!bare.via.plane_pads && !bare.via.non_functional_pads);
+        assert!(!bare.via.has_pad(2) && !bare.via.has_pad(4));
         let center = without.via_jumps[0].center;
         for layer in board.layers.iter_mut().filter(|layer| [2, 4].contains(&layer.stackup_row)) {
             layer.features.push(CopperFeature::round_pad(center, without.via_jumps[0].pad_diameter_m, Some("SIG1".into())));
         }
         let (padded, with) = via_and_profile(board);
-        assert!(padded.via.plane_pads && !padded.via.non_functional_pads);
+        assert!(padded.via.has_pad(2) && padded.via.has_pad(4));
         let lowest = |res: &TraceProfileResults| res.tdr.z_ohms.iter().copied().fold(f64::INFINITY, f64::min);
         assert!(lowest(&with) < lowest(&without) - 1.0, "{} {}", lowest(&with), lowest(&without));
     }

@@ -1,6 +1,6 @@
 //! Inspectable 2D electrostatic cross-section builders for [`Via25dConfig`]:
 //! - **Top Core (X–Y)**: Cartesian slice across signal barrel(s) and actual return vias.
-//! - **Top Antipad (X–Y)**: Cartesian slice of a ground plane with circular/figure-8 antipad cut.
+//! - **Top Antipad (X–Y)**: Cartesian slice of the plane next to the entry trace, with its antipads.
 //! - **Top Pad Mutual (X–Y)**: Cartesian slice across differential pads (for pad-to-pad mutual C).
 //! - **Side Axisymmetric (R–Z)**: Cylindrical slice of the full stackup (pads, antipads, NFPs,
 //!   backdrills, stubs, coplanar pour, and equivalent return boundary).
@@ -12,7 +12,7 @@ use electrostatic_2d::{
     Mesher2d, Shape2d,
 };
 use pcb_stackup::{DielectricKind, StackupLayerKind};
-use via_design::{ViaConfig, ViaShape, ViaTopology};
+use via_design::{FeedEnd, ViaConfig, ViaShape, ViaTopology};
 
 use crate::Via25dConfig;
 
@@ -192,7 +192,7 @@ pub fn build_top_antipad_scene(
     er: f64,
     outer_margin_m: f64,
 ) -> Result<ContinuousScene2d, String> {
-    let ra = via.antipad_radius_m();
+    let ra = via.antipad_radius_beside(FeedEnd::Entry);
     let rb = via.barrel_radius_m();
     let half_p = 0.5 * via.via_pitch_m().unwrap_or(0.0);
     let dom_hx = ra + outer_margin_m;
@@ -224,7 +224,7 @@ pub fn build_top_antipad_scene(
 
 /// Meshes the Cartesian top ground-plane antipad cross-section.
 pub fn mesh_top_antipad(config: &Via25dConfig) -> Result<Meshed2d, String> {
-    let ra = config.via.antipad_radius_m();
+    let ra = config.via.antipad_radius_beside(FeedEnd::Entry);
     let half_p = 0.5 * config.via.via_pitch_m().unwrap_or(0.0);
     let margin = (0.6 * ra).max(0.6e-3);
     let scene = build_top_antipad_scene(&config.via, f64::from(config.via.core_er()), margin)?;
@@ -301,7 +301,6 @@ pub fn build_side_scene(
     let r_barrel = via.barrel_radius_m();
     let r_pad = 0.5 * via.pad_diameter_m;
     let r_antipad = via.max_antipad_radius_m();
-    let r_pour_clear = r_pad + via.pour.pad_gap_m;
     let r_backdrill_max = [via.backdrill_top, via.backdrill_bottom]
         .into_iter()
         .flatten()
@@ -309,7 +308,7 @@ pub fn build_side_scene(
         .fold(0.0_f64, f64::max);
 
     let min_cyl_r = r_antipad
-        .max(r_pour_clear)
+        .max(via.pour_pad_reach_m())
         .max(r_backdrill_max)
         .max(r_pad)
         + 0.15e-3;
@@ -400,37 +399,20 @@ pub fn build_side_scene(
     scene.label(barrel_id, "via_barrel");
 
     // 4. Per-copper-layer pads, ground planes (outside antipad), and coplanar ground pour rings
-    let entry_idx = via.entry_signal_idx();
-    let exit_idx = via.exit_signal_idx();
     let poured = via.pour_layer_indices();
 
     for &layer_idx in &cu_indices {
         let (z0, z1) = spans[layer_idx];
         let layer = &via.stackup.layers[layer_idx];
         let in_drill = (drill_top..=drill_bottom).contains(&layer_idx);
-        let in_barrel = z1 >= barrel_lo - 1e-12 && z0 <= barrel_hi + 1e-12;
+        if r_pad > r_barrel && via.has_pad(layer_idx) {
+            add_copper_band(&mut scene, sig, r_barrel, r_pad, (z0, z1), format!("pad_L{layer_idx}"));
+        }
 
         if layer.is_signal() {
-            if in_drill && in_barrel {
-                let at_end = (z0 - barrel_lo).abs() <= 1e-12 || (z1 - barrel_hi).abs() <= 1e-12;
-                let has_pad = Some(layer_idx) == entry_idx
-                    || Some(layer_idx) == exit_idx
-                    || at_end
-                    || via.non_functional_pads;
-                if has_pad && r_pad > r_barrel {
-                    add_copper_band(
-                        &mut scene,
-                        sig,
-                        r_barrel,
-                        r_pad,
-                        (z0, z1),
-                        format!("pad_L{layer_idx}"),
-                    );
-                }
-            }
             if poured.contains(&layer_idx) {
                 let r_start = if in_drill {
-                    r_pour_clear.max(r_backdrill_max)
+                    via.antipad_radius_at(layer_idx).max(r_backdrill_max)
                 } else {
                     0.0
                 };
@@ -444,9 +426,6 @@ pub fn build_side_scene(
                 );
             }
         } else if layer.is_plane() {
-            if in_drill && in_barrel && r_pad > r_barrel && via.has_plane_pad(layer_idx) {
-                add_copper_band(&mut scene, sig, r_barrel, r_pad, (z0, z1), format!("pad_L{layer_idx}"));
-            }
             let r_start = if in_drill {
                 via.antipad_radius_at(layer_idx).max(r_backdrill_max)
             } else {

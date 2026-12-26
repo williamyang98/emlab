@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
+    collections::BTreeMap,
     f64::consts::{PI, TAU},
 };
 
@@ -91,13 +92,11 @@ pub enum TraceWidth {
 }
 
 /// Ground copper poured over a signal layer around its traces and pads, as on a grounded
-/// coplanar (GCPW) board.
+/// coplanar (GCPW) board. Round the via it leaves the layer's antipad open.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CoplanarPour {
     /// Clearance from a trace's edge (or a pair's outer edges) to the pour (metres).
     pub trace_gap_m: f64,
-    /// Clearance from a pad's edge to the pour (metres).
-    pub pad_gap_m: f64,
     /// Ground vias along the pour's edges beside the traces, tying it to the other ground.
     pub fence: Option<StitchingFence>,
 }
@@ -106,7 +105,6 @@ impl Default for CoplanarPour {
     fn default() -> Self {
         Self {
             trace_gap_m: 0.25e-3,
-            pad_gap_m: 0.25e-3,
             fence: None,
         }
     }
@@ -484,6 +482,9 @@ fn width_for_ohms(
     Ok(0.5 * (lo + hi))
 }
 
+/// From a pad to the pour in the antipads that [`ViaConfig::with_poured_feeds`] makes (metres).
+pub const POUR_PAD_GAP_M: f64 = 0.25e-3;
+
 /// Smallest copper-to-copper clearance kept between a return via and a trace or pad on a layer
 /// without pour (metres). On a poured layer the pour's own gaps apply.
 pub const MIN_COPPER_CLEARANCE_M: f64 = 0.1e-3;
@@ -605,6 +606,17 @@ impl Default for ReturnViaRing {
     }
 }
 
+/// What one copper layer has of its own. A `None` follows [`ViaConfig::antipad_diameter_m`] or
+/// [`ViaConfig::unused_pads`], as all other layers do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ViaLayer {
+    /// Diameter of the opening in the plane or pour round each barrel (metres).
+    pub antipad_diameter_m: Option<f64>,
+    /// Whether the barrel has a pad here. Where a trace joins it, or where it ends on a signal layer, it
+    /// always has one.
+    pub pad: Option<bool>,
+}
+
 /// Predicted discontinuity along the signal path from port 1 to port 2.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TransitionMarker {
@@ -651,12 +663,12 @@ pub struct ViaConfig {
     pub backdrill_top: Option<Backdrill>,
     /// Backdrill from the bottom face, shortening the stub below the exit layer.
     pub backdrill_bottom: Option<Backdrill>,
-    /// Pads on the signal layers the via passes through without connecting to. Fabs often
-    /// remove them; kept, they load the barrel with extra capacitance.
-    pub non_functional_pads: bool,
-    /// Pads on the planes the via passes through, inside their antipads. CAD tools often draw a pad
-    /// on every layer. They load the barrel too.
-    pub plane_pads: bool,
+    /// Pads on the layers that the via passes without a trace, inside the antipads of planes and pour.
+    /// CAD tools often draw them and fabs often remove them. They load the barrel with extra
+    /// capacitance. A layer can have a choice of its own in `layers`.
+    pub unused_pads: bool,
+    /// What single copper layers have of their own, by their index in the stackup. See [`Self::edit_layer`].
+    pub layers: BTreeMap<usize, ViaLayer>,
     /// Ground pour on the signal layers, cleared around the traces and pads. It is not tied to
     /// the planes yet, and an auto trace width does not account for it.
     pub pour: CoplanarPour,
@@ -665,12 +677,9 @@ pub struct ViaConfig {
     pub drill_diameter_m: f64,
     /// Diameter of the round pad where the via meets each microstrip (metres).
     pub pad_diameter_m: f64,
-    /// Diameter of the clearance antipad cut in entry-side ground planes (and all pierced planes
-    /// when `exit_antipad_diameter_m` is `None`) (metres).
+    /// Diameter of the antipads, the openings round each barrel in the planes and the pour that it
+    /// passes (metres). A layer can have one of its own in `layers`.
     pub antipad_diameter_m: f64,
-    /// Optional separate antipad diameter for exit-side / bottom-stub ground planes (metres).
-    /// When `None`, every pierced ground plane uses `antipad_diameter_m`.
-    pub exit_antipad_diameter_m: Option<f64>,
     /// Ground vias on a ring round each signal barrel, returning its current between the planes.
     /// Every via has them: without, the current spreads between the planes and is lost there.
     pub return_vias: ReturnViaRing,
@@ -724,13 +733,12 @@ impl ViaConfig {
             drill: ViaSpan::Through,
             backdrill_top: None,
             backdrill_bottom: None,
-            non_functional_pads: false,
-            plane_pads: false,
+            unused_pads: false,
+            layers: BTreeMap::new(),
             pour: CoplanarPour::default(),
             drill_diameter_m: 0.4e-3,
             pad_diameter_m: 0.8e-3,
             antipad_diameter_m: 1.4e-3,
-            exit_antipad_diameter_m: None,
             // The validation case: eight buried vias between the planes, evenly round the barrel
             // (with vias on both axes, where the core probes measure).
             return_vias: ReturnViaRing {
@@ -778,12 +786,34 @@ impl ViaConfig {
         .with_poured_feeds()
     }
 
+    /// Gives each poured layer an antipad [`POUR_PAD_GAP_M`] wider than the pad all round, unless it has
+    /// one of its own.
+    fn open_pour(&mut self) {
+        // Doubled last, so that the radius is exactly the pad's and the gap
+        let diameter_m = 2.0 * (0.5 * self.pad_diameter_m + POUR_PAD_GAP_M);
+        for idx in self.pour_layer_indices() {
+            self.edit_layer(idx, |layer| {
+                layer.antipad_diameter_m.get_or_insert(diameter_m);
+            });
+        }
+    }
+
+    /// Changes what `layer` has of its own, and forgets the layer once that is nothing.
+    pub fn edit_layer(&mut self, layer: usize, edit: impl FnOnce(&mut ViaLayer)) {
+        let own = self.layers.entry(layer).or_default();
+        edit(own);
+        if *own == ViaLayer::default() {
+            self.layers.remove(&layer);
+        }
+    }
+
     /// The same design with ground poured round the traces on every signal layer.
     pub fn with_poured_signal_layers(mut self) -> Self {
         let mut active = None;
         for idx in self.stackup.signal_layer_indices() {
             self.stackup.set_copper_content(idx, CopperContent::SIGNAL_AND_GROUND, &mut active);
         }
+        self.open_pour();
         self
     }
 
@@ -793,6 +823,7 @@ impl ViaConfig {
         for idx in [self.entry_signal_idx(), self.exit_signal_idx()].into_iter().flatten() {
             self.stackup.set_copper_content(idx, CopperContent::SIGNAL_AND_GROUND, &mut active);
         }
+        self.open_pour();
         self
     }
 
@@ -831,8 +862,8 @@ impl ViaConfig {
             drill: ViaSpan::Through,
             backdrill_top: None,
             backdrill_bottom: None,
-            non_functional_pads: false,
-            plane_pads: false,
+            unused_pads: false,
+            layers: BTreeMap::new(),
             pour: CoplanarPour {
                 fence: Some(StitchingFence::default()),
                 ..CoplanarPour::default()
@@ -840,7 +871,6 @@ impl ViaConfig {
             drill_diameter_m: 0.3e-3,
             pad_diameter_m: 0.6e-3,
             antipad_diameter_m: 1.0e-3,
-            exit_antipad_diameter_m: None,
             return_vias: ReturnViaRing {
                 distance_m: 1.0e-3,
                 via: GroundViaSpec { diameter_m: 0.3e-3, shape: ViaShape::Round, span: ViaSpan::Through },
@@ -868,6 +898,8 @@ impl ViaConfig {
         if pad > config.pad_diameter_m {
             config.pad_diameter_m = pad;
             config.antipad_diameter_m = config.antipad_diameter_m.max(pad + 0.4e-3);
+            config.layers.clear();
+            config.open_pour();
         }
         // Push the ring beside the barrel out past the clearance of the trace and the pad.
         let ring = &mut config.return_vias;
@@ -945,13 +977,12 @@ impl ViaConfig {
             drill: ViaSpan::Through,
             backdrill_top: None,
             backdrill_bottom: None,
-            non_functional_pads: false,
-            plane_pads: false,
+            unused_pads: false,
+            layers: BTreeMap::new(),
             pour: CoplanarPour::default(),
             drill_diameter_m: 0.4e-3,
             pad_diameter_m: 0.7e-3,
             antipad_diameter_m: 1.3e-3,
-            exit_antipad_diameter_m: None,
             // Four buried vias per barrel, spread over its outer arc (the part of its ring
             // outside the other barrel's), the validation case for the twin-lead core.
             return_vias: ReturnViaRing {
@@ -1016,8 +1047,8 @@ impl ViaConfig {
             drill: ViaSpan::Through,
             backdrill_top: None,
             backdrill_bottom: None,
-            non_functional_pads: false,
-            plane_pads: false,
+            unused_pads: false,
+            layers: BTreeMap::new(),
             pour: CoplanarPour::default(),
             return_vias: ReturnViaRing::default(),
             duration_s: 1.2e-9,
@@ -1063,13 +1094,17 @@ impl ViaConfig {
             !self.pour_layer_indices().is_empty(),
             self.resolution_m,
         );
+        let mut layers = next.layers.clone();
+        for (&idx, own) in self.layers.iter().filter(|(_, own)| own.pad.is_some()) {
+            layers.entry(idx).or_default().pad = own.pad;
+        }
         Self {
             stackup: self.stackup.clone(),
             drill: self.drill,
             backdrill_top: self.backdrill_top,
             backdrill_bottom: self.backdrill_bottom,
-            non_functional_pads: self.non_functional_pads,
-            plane_pads: self.plane_pads,
+            unused_pads: self.unused_pads,
+            layers,
             pour: self.pour,
             drill_diameter_m: self.drill_diameter_m,
             // The ring keeps its size and span, unless a wider trace needs a larger one. A pair's
@@ -1180,10 +1215,8 @@ impl ViaConfig {
         let pierced = |idx: usize| (top..=bottom).contains(&idx);
         let name = |idx: usize| format!("L{idx}");
         let poured = self.pour_layer_indices();
-        // Clearance to signal copper on a layer: the pour's gap where it is poured.
-        let clearance = |idx: usize, gap: fn(&CoplanarPour) -> f64| {
-            if poured.contains(&idx) { gap(&self.pour) } else { MIN_COPPER_CLEARANCE_M }
-        };
+        // Signal copper keeps the pour's own clearance where there is pour.
+        let is_poured = |idx: usize| poured.contains(&idx);
         out.antipad_r = [self.backdrill_top, self.backdrill_bottom]
             .iter()
             .flatten()
@@ -1196,7 +1229,8 @@ impl ViaConfig {
                     && drilled.is_some_and(|(a, b)| (a..=b).contains(&i))
             })
             .map(|i| {
-                let keep = 0.5 * self.pad_diameter_m + clearance(i, |p| p.pad_gap_m);
+                let bare = 0.5 * self.pad_diameter_m + MIN_COPPER_CLEARANCE_M;
+                let keep = if is_poured(i) { self.antipad_radius_at(i) } else { bare };
                 (keep, format!("is too close to the signal pad on {}", name(i)))
             })
             .collect();
@@ -1222,7 +1256,7 @@ impl ViaConfig {
             let which = if end == FeedEnd::Entry { "entry" } else { "exit" };
             out.traces.push(TraceKeepOut {
                 message: format!("is too close to the {which} trace on {}", name(feed_idx)),
-                gap: clearance(feed_idx, |p| p.trace_gap_m),
+                gap: if is_poured(feed_idx) { self.pour.trace_gap_m } else { MIN_COPPER_CLEARANCE_M },
                 half_w: 0.5 * w,
                 lo: (x0, lo),
                 hi: (x1, hi),
@@ -1705,6 +1739,8 @@ impl ViaConfig {
         let follow = |layer: &mut usize| *layer = edit.moved(*layer).unwrap_or(*layer);
         follow(&mut self.entry_layer);
         follow(&mut self.exit_layer);
+        let layers = std::mem::take(&mut self.layers);
+        self.layers = layers.into_iter().filter_map(|(i, own)| Some((edit.moved(i)?, own))).collect();
         let fence = self.pour.fence.as_mut().map(|fence| &mut fence.via.span);
         for span in [&mut self.drill, &mut self.return_vias.via.span].into_iter().chain(fence) {
             if let ViaSpan::Layers { top, bottom } = span {
@@ -1770,17 +1806,52 @@ impl ViaConfig {
         (planes.len() >= 2).then(|| (planes[0], planes[planes.len() - 1]))
     }
 
-    /// Whether a barrel has a pad inside the antipad of the plane at `layer_idx`, see [`Self::plane_pads`].
-    pub fn has_plane_pad(&self, layer_idx: usize) -> bool {
-        self.plane_pads
-            && self.stackup.layers.get(layer_idx).is_some_and(|layer| layer.is_plane())
-            && 0.5 * self.pad_diameter_m < self.antipad_radius_at(layer_idx)
+    /// Whether `layer` is a copper layer that the drill passes or stops on.
+    fn is_drilled(&self, layer: usize) -> bool {
+        self.drill_indices().is_some_and(|(top, bottom)| (top..=bottom).contains(&layer))
+            && self.stackup.layers.get(layer).is_some_and(|l| l.is_copper())
+    }
+
+    /// Whether the barrel is on `layer`: drilled, and not backdrilled.
+    fn has_barrel(&self, layer: usize) -> bool {
+        let (Some((lo, hi)), Some(spans)) = (self.barrel_z_range(), self.layer_z_spans()) else {
+            return false;
+        };
+        self.is_drilled(layer) && spans[layer].1 >= lo - 1e-12 && spans[layer].0 <= hi + 1e-12
+    }
+
+    /// Whether the barrel can't do without its pad on `layer`: a trace joins it, or it ends on a signal layer.
+    pub fn needs_pad(&self, layer: usize) -> bool {
+        if [self.entry_layer, self.exit_layer].contains(&layer) {
+            return true;
+        }
+        let (Some((lo, hi)), Some(spans)) = (self.barrel_z_range(), self.layer_z_spans()) else {
+            return false;
+        };
+        let ends = |(z0, z1): (f64, f64)| (z0 - lo).abs() <= 1e-12 || (z1 - hi).abs() <= 1e-12;
+        self.has_barrel(layer) && self.stackup.layers[layer].is_signal() && ends(spans[layer])
+    }
+
+    /// Whether the barrel has a pad on `layer`. An unused one that would touch the ground there is left out.
+    pub fn has_pad(&self, layer: usize) -> bool {
+        if !self.has_barrel(layer) {
+            return false;
+        }
+        let is_kept = self.layers.get(&layer).and_then(|own| own.pad).unwrap_or(self.unused_pads);
+        let is_clear = !self.stackup.layers[layer].is_ground()
+            || 0.5 * self.pad_diameter_m < self.antipad_radius_at(layer);
+        self.needs_pad(layer) || is_kept && is_clear
+    }
+
+    /// The planes that the drill passes, top to bottom.
+    fn drilled_planes(&self) -> impl Iterator<Item = usize> {
+        let span = self.drill_indices().map_or(0..0, |(top, bottom)| top..bottom + 1);
+        span.filter(|&i| self.stackup.layers[i].is_plane())
     }
 
     /// Whether the drill passes a ground plane, and so has an antipad.
     pub fn has_antipad(&self) -> bool {
-        self.drill_indices()
-            .is_some_and(|(top, bottom)| (top..=bottom).any(|i| self.stackup.layers[i].is_plane()))
+        self.drilled_planes().next().is_some()
     }
 
     /// Whether a pierced ground plane at `plane_idx` belongs to the exit side (closer in `z` to
@@ -1800,24 +1871,29 @@ impl ViaConfig {
         (z_p - z_out).abs() < (z_p - z_in).abs() - 1e-12
     }
 
-    /// Whether the drill passes at least one entry-side plane and at least one exit-side plane,
-    /// so splitting `exit_antipad_diameter_m` from `antipad_diameter_m` is meaningful.
+    /// The planes that the drill passes nearer to the exit than to the entry, top to bottom.
+    pub fn exit_planes(&self) -> Vec<usize> {
+        self.drilled_planes().filter(|&i| self.is_exit_antipad_plane(i)).collect()
+    }
+
+    /// Whether the drill passes planes on the side of the entry and on that of the exit, so that their
+    /// antipads can differ.
     pub fn has_exit_antipad(&self) -> bool {
-        let Some((top, bottom)) = self.drill_indices() else {
-            return false;
-        };
-        let mut has_entry = false;
-        let mut has_exit = false;
-        for i in top..=bottom {
-            if self.stackup.layers[i].is_plane() {
-                if self.is_exit_antipad_plane(i) {
-                    has_exit = true;
-                } else {
-                    has_entry = true;
-                }
-            }
+        let exit = self.exit_planes().len();
+        exit > 0 && exit < self.drilled_planes().count()
+    }
+
+    /// Whether a plane on the side of the exit has an antipad of its own.
+    pub fn has_own_exit_antipad(&self) -> bool {
+        let own = |i| self.layers.get(i).is_some_and(|own| own.antipad_diameter_m.is_some());
+        self.exit_planes().iter().any(own)
+    }
+
+    /// Gives every plane on the side of the exit an antipad of its own, or none.
+    pub fn set_exit_antipads(&mut self, diameter_m: Option<f64>) {
+        for i in self.exit_planes() {
+            self.edit_layer(i, |own| own.antipad_diameter_m = diameter_m);
         }
-        has_entry && has_exit
     }
 
     /// Radius of the signal via's barrel.
@@ -1830,23 +1906,32 @@ impl ViaConfig {
         0.5 * self.antipad_diameter_m
     }
 
-    /// Antipad radius used on ground plane `plane_idx` (metres).
-    pub fn antipad_radius_at(&self, plane_idx: usize) -> f64 {
-        if self.is_exit_antipad_plane(plane_idx) {
-            self.exit_antipad_radius_m()
-        } else {
-            self.antipad_radius_m()
-        }
+    /// Diameter of the antipad on `layer` (metres).
+    pub fn antipad_diameter_at(&self, layer: usize) -> f64 {
+        self.layers.get(&layer).and_then(|own| own.antipad_diameter_m).unwrap_or(self.antipad_diameter_m)
     }
 
-    /// Radius of the exit-side antipads, which follow the others without a diameter of their own.
-    pub fn exit_antipad_radius_m(&self) -> f64 {
-        0.5 * self.exit_antipad_diameter_m.unwrap_or(self.antipad_diameter_m)
+    /// Radius of the antipad on `layer` (metres).
+    pub fn antipad_radius_at(&self, layer: usize) -> f64 {
+        0.5 * self.antipad_diameter_at(layer)
     }
 
-    /// Largest antipad radius across all pierced planes (used for keepout and clearance checks).
+    /// Radius of the antipad beside the trace at `end`, in the nearest plane on its side of the via.
+    pub fn antipad_radius_beside(&self, end: FeedEnd) -> f64 {
+        let on_exit_side = end == FeedEnd::Exit;
+        let feed = if on_exit_side { self.exit_layer } else { self.entry_layer };
+        self.drilled_planes()
+            .filter(|&i| self.is_exit_antipad_plane(i) == on_exit_side)
+            .min_by_key(|&i| i.abs_diff(feed))
+            .map_or(self.antipad_radius_m(), |i| self.antipad_radius_at(i))
+    }
+
+    /// Largest antipad radius in the planes that the drill passes, for clearances.
     pub fn max_antipad_radius_m(&self) -> f64 {
-        self.antipad_radius_m().max(self.exit_antipad_radius_m())
+        self.drilled_planes()
+            .map(|i| self.antipad_radius_at(i))
+            .reduce(f64::max)
+            .unwrap_or(self.antipad_radius_m())
     }
 
     /// Indices in `self.stackup.layers` of the drill's top and bottom copper layers.
@@ -1963,13 +2048,14 @@ impl ViaConfig {
         self.pour.fence.filter(|_| !self.pour_layer_indices().is_empty())
     }
 
-    /// The pour's clearance round the pads, out from the via's centre, or 0 without pour.
-    fn pour_pad_reach_m(&self) -> f64 {
-        if self.pour_layer_indices().is_empty() {
-            0.0
-        } else {
-            0.5 * self.pad_diameter_m + self.pour.pad_gap_m
-        }
+    /// The poured layers that the drill passes, top to bottom.
+    pub fn drilled_pour(&self) -> impl Iterator<Item = usize> {
+        self.pour_layer_indices().into_iter().filter(|&i| self.is_drilled(i))
+    }
+
+    /// Largest antipad radius in the pour, or 0 without pour.
+    pub fn pour_pad_reach_m(&self) -> f64 {
+        self.drilled_pour().map(|i| self.antipad_radius_at(i)).fold(0.0, f64::max)
     }
 
     /// `y` span of the traces at `end`, from the lowest outer edge to the highest.
@@ -2743,13 +2829,9 @@ impl ViaConfig {
         }
         if !self.pour_layer_indices().is_empty() {
             let pour = self.pour;
-            for (name, v) in [
-                ("pour trace gap", pour.trace_gap_m),
-                ("pour pad gap", pour.pad_gap_m),
-            ] {
-                if !v.is_finite() || v <= 0.0 {
-                    return Err(format!("{name} must be finite and positive (got {v})"));
-                }
+            let gap = pour.trace_gap_m;
+            if !gap.is_finite() || gap <= 0.0 {
+                return Err(format!("pour trace gap must be finite and positive (got {gap})"));
             }
             for end in [FeedEnd::Entry, FeedEnd::Exit] {
                 let (lo, hi) = self.trace_span_y_at(end)?;
@@ -2805,15 +2887,23 @@ impl ViaConfig {
         if self.antipad_diameter_m <= self.drill_diameter_m {
             return Err("antipad_diameter_m must be larger than drill_diameter_m".to_owned());
         }
-        if let Some(d_exit) = self.exit_antipad_diameter_m {
-            if !d_exit.is_finite() || d_exit <= 0.0 {
+        for (&i, own) in &self.layers {
+            if !self.stackup.layers.get(i).is_some_and(|layer| layer.is_copper()) {
                 return Err(format!(
-                    "exit_antipad_diameter_m must be finite and positive (got {d_exit})"
+                    "L{i} can't have an antipad or a pad of its own: the copper layers are {}",
+                    names(self.copper_indices())
                 ));
             }
-            if d_exit <= self.drill_diameter_m {
-                return Err("exit_antipad_diameter_m must be larger than drill_diameter_m".to_owned());
+            if let Some(d) = own.antipad_diameter_m
+                && !(d.is_finite() && d > self.drill_diameter_m)
+            {
+                return Err(format!("the antipad on L{i} must be larger than drill_diameter_m (got {d})"));
             }
+        }
+        if let Some(i) = self.drilled_pour().find(|&i| {
+            self.needs_pad(i) && self.antipad_diameter_at(i) <= self.pad_diameter_m
+        }) {
+            return Err(format!("the pad on L{i} touches the pour: its antipad must be larger than the pad"));
         }
         if self.pad_diameter_m < self.drill_diameter_m {
             return Err("pad_diameter_m must be at least drill_diameter_m".to_owned());
@@ -3251,7 +3341,7 @@ impl ViaConfig {
                             Shape::cylinder(
                                 Axis3D::Z,
                                 [cx, cy, z],
-                                0.5 * self.pad_diameter_m + pour.pad_gap_m,
+                                self.antipad_radius_at(layer_idx),
                                 h,
                             ),
                         );
@@ -3339,31 +3429,23 @@ impl ViaConfig {
                 },
             );
 
-            // 6. Pads on the signal layers along the barrel: functional ones on the feed layers,
-            // capture pads where the barrel ends, non-functional ones in between if kept.
+            // 6. Pads along the barrel: on the layers of the traces, where the barrel ends, and unused
+            // ones in between if kept.
             for &layer_idx in copper
                 .iter()
                 .filter(|&&i| (drill_top..=drill_bottom).contains(&i))
             {
-                let has_plane_pad = self.has_plane_pad(layer_idx);
-                if !self.stackup.layers[layer_idx].is_signal() && !has_plane_pad {
+                if !self.has_pad(layer_idx) {
                     continue;
                 }
-                let (z0, z1) = spans[layer_idx];
-                if z1 < barrel_lo - 1e-12 || z0 > barrel_hi + 1e-12 {
-                    continue;
-                }
-                let at_end = (z0 - barrel_lo).abs() <= 1e-12 || (z1 - barrel_hi).abs() <= 1e-12;
                 let name = if layer_idx == feed_in.layer_idx {
                     "pad_top".to_owned()
                 } else if layer_idx == feed_out.layer_idx {
                     "pad_bottom".to_owned()
-                } else if at_end {
+                } else if self.needs_pad(layer_idx) {
                     format!("pad_L{layer_idx}")
-                } else if has_plane_pad || self.non_functional_pads {
-                    format!("nfp_L{layer_idx}")
                 } else {
-                    continue;
+                    format!("nfp_L{layer_idx}")
                 };
                 let id = scene.add(
                     Material::pec(),

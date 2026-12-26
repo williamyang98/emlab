@@ -6,7 +6,7 @@ use pcb_stackup::{DielectricKind, StackupLayerKind};
 use rf_math::{FrequencyEval, Monotonicity, SearchDesign};
 
 use crate::{
-    config::{FeedEnd, TraceWidth, ViaConfig, ViaTopology},
+    config::{FeedEnd, MIN_COPPER_CLEARANCE_M, TraceWidth, ViaConfig, ViaTopology},
     results::ViaResults,
 };
 
@@ -103,7 +103,10 @@ impl SearchDesign for ViaConfig {
             ViaSearchParam::DrillDiameter => Some(self.drill_diameter_m),
             ViaSearchParam::ReturnViaDiameter => Some(self.return_vias.via.diameter_m),
             ViaSearchParam::AntipadDiameter => Some(self.antipad_diameter_m),
-            ViaSearchParam::ExitAntipadDiameter => Some(2.0 * self.exit_antipad_radius_m()),
+            ViaSearchParam::ExitAntipadDiameter => {
+                let nearest = self.exit_planes().first().map(|&i| self.antipad_diameter_at(i));
+                nearest.or(Some(self.antipad_diameter_m))
+            },
             ViaSearchParam::TraceWidth(end) => self.trace_width_at(end).ok(),
             ViaSearchParam::PadDiameter => Some(self.pad_diameter_m),
             ViaSearchParam::LayerThickness(i) => self.stackup.layer_thickness_m(i),
@@ -127,7 +130,7 @@ impl SearchDesign for ViaConfig {
             ViaSearchParam::DrillDiameter => self.drill_diameter_m = value,
             ViaSearchParam::ReturnViaDiameter => self.return_vias.via.diameter_m = value,
             ViaSearchParam::AntipadDiameter => self.antipad_diameter_m = value,
-            ViaSearchParam::ExitAntipadDiameter => self.exit_antipad_diameter_m = Some(value),
+            ViaSearchParam::ExitAntipadDiameter => self.set_exit_antipads(Some(value)),
             ViaSearchParam::TraceWidth(FeedEnd::Entry) => {
                 // The exit trace keeps its own width.
                 self.exit_trace_width.get_or_insert(self.trace_width);
@@ -205,9 +208,10 @@ impl SearchDesign for ViaConfig {
                     .map_or(f64::INFINITY, |p| 0.5 * p - 0.05e-3);
                 let backdrills = [self.backdrill_top, self.backdrill_bottom].into_iter().flatten();
                 let backdrill_cap = backdrills.map(|b| b.radius_m() - 0.025e-3).fold(f64::INFINITY, f64::min);
+                let own = self.layers.keys().map(|&i| self.antipad_radius_at(i));
+                let min_antipad = own.fold(self.antipad_radius_m(), f64::min);
                 let max_clear = (rc - rr - 0.08e-3)
-                    .min(self.antipad_radius_m() - 0.05e-3)
-                    .min(self.exit_antipad_radius_m() - 0.05e-3)
+                    .min(min_antipad - 0.05e-3)
                     .min(0.5 * self.pad_diameter_m)
                     .min(pitch_cap)
                     .min(backdrill_cap)
@@ -222,7 +226,10 @@ impl SearchDesign for ViaConfig {
                 diameters(0.04e-3_f64.min(max_clear * 0.5), max_clear)
             }
             ViaSearchParam::AntipadDiameter | ViaSearchParam::ExitAntipadDiameter => {
-                let lo = (self.barrel_radius_m() + 0.08e-3).max(0.15e-3);
+                let follows = |&i: &usize| self.layers.get(&i).is_none_or(|own| own.antipad_diameter_m.is_none());
+                let opens_pour = param == ViaSearchParam::AntipadDiameter && self.drilled_pour().any(|i| follows(&i));
+                let pad = if opens_pour { 0.5 * self.pad_diameter_m + MIN_COPPER_CLEARANCE_M } else { 0.0 };
+                let lo = (self.barrel_radius_m() + 0.08e-3).max(0.15e-3).max(pad);
                 let hi = (rc - rr - 0.04e-3).max(lo + 0.1e-3).min(2.5e-3);
                 diameters(lo, hi.max(lo + 0.1e-3))
             }
@@ -234,10 +241,11 @@ impl SearchDesign for ViaConfig {
                 (0.08e-3, (0.6 * room).max(0.1e-3))
             }
             ViaSearchParam::PadDiameter => {
-                // 0.1 mm annular ring up to the antipad edge (or the neighbouring pad).
+                // 0.1 mm annular ring up to the antipad edge, the pour or the neighbouring pad.
                 let lo = self.drill_diameter_m + 0.2e-3;
-                let hi = self
-                    .antipad_diameter_m
+                let pour = self.drilled_pour().map(|i| self.antipad_diameter_at(i) - 2.0 * MIN_COPPER_CLEARANCE_M);
+                let hi = pour
+                    .fold(self.antipad_diameter_m, f64::min)
                     .min(self.via_pitch_m().map_or(f64::INFINITY, |p| p - 0.1e-3));
                 (lo, hi.max(lo + 0.05e-3))
             }

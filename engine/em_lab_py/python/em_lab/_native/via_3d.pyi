@@ -184,27 +184,40 @@ class CoplanarPour:
         cls,
         *,
         trace_gap_m: float = ...,
-        pad_gap_m: float = ...,
         fence: StitchingFence | None = ...,
     ) -> CoplanarPour:
         """`trace_gap_m` is the clearance from a trace's edge (a pair's outer edges) to the pour,
-        and `pad_gap_m` from a pad's, on the layers the stackup pours (`StackupLayer.poured_signal`,
-        or `ViaConfig.with_poured_feeds()`). `fence` stitches it to the other ground; without one,
-        only return vias that reach the poured layers tie it down."""
+        on the layers the stackup pours (`StackupLayer.poured_signal`, or
+        `ViaConfig.with_poured_feeds()`). Round the via, the pour leaves the layer's antipad
+        open. `fence` stitches the pour to the other ground; without one, only return vias that
+        reach the poured layers tie it down."""
     def replace(
         self,
         *,
         trace_gap_m: float = ...,
-        pad_gap_m: float = ...,
         fence: StitchingFence | None = ...,
     ) -> CoplanarPour:
         """A copy with the given fields changed."""
     @property
     def trace_gap_m(self) -> float: ...
     @property
-    def pad_gap_m(self) -> float: ...
-    @property
     def fence(self) -> StitchingFence | None: ...
+    def __eq__(self, other: object, /) -> bool: ...
+
+
+class ViaLayer:
+    """What one copper layer of a via has of its own. `None` is as on all other layers."""
+
+    def __new__(
+        cls, *, antipad_diameter_m: float | None = None, pad: bool | None = None
+    ) -> ViaLayer:
+        """`antipad_diameter_m` is the opening round each barrel, in a plane or a pour. `pad` is
+        whether the barrel has a pad there. It always has one where a trace joins it, and where it
+        ends on a signal layer."""
+    @property
+    def antipad_diameter_m(self) -> float | None: ...
+    @property
+    def pad(self) -> bool | None: ...
     def __eq__(self, other: object, /) -> bool: ...
 
 
@@ -268,14 +281,13 @@ class ViaConfig:
         drill_diameter_m: float = ...,
         pad_diameter_m: float = ...,
         antipad_diameter_m: float = ...,
-        exit_antipad_diameter_m: float | None = ...,
         entry_layer: int = ...,
         exit_layer: int = ...,
         drill: tuple[int, int] | None = ...,
         backdrill_top: Backdrill | None = ...,
         backdrill_bottom: Backdrill | None = ...,
-        non_functional_pads: bool = ...,
-        plane_pads: bool = ...,
+        unused_pads: bool = ...,
+        layers: dict[int, ViaLayer] = ...,
         pour: CoplanarPour = ...,
         return_vias: ReturnViaRing = ...,
         port_ohms: float = ...,
@@ -306,9 +318,12 @@ class ViaConfig:
           plane.
         - `entry_layer` and `exit_layer` are the layers of the traces. A layer's number is its
           index in `stackup.layers`, which the page shows too. `drill` is `None` for a through
-          hole, or the `(top, bottom)` layers the barrel joins; barrel past a feed layer is a stub (see `stubs`), which
-          `backdrill_top` and `backdrill_bottom` drill out from that face.
-        - `pour` sets the clearances and fence of the ground copper on the layers the stackup
+          hole, or the `(top, bottom)` layers the barrel joins; barrel past a feed layer is a stub
+          (see `stubs`), which `backdrill_top` and `backdrill_bottom` drill out from that face.
+        - `antipad_diameter_m` is the opening round each barrel in all planes and pours, and
+          `unused_pads` whether the barrel has pads on layers without a trace. `layers` has what
+          single layers have of their own (see `with_layer`).
+        - `pour` sets the clearance and fence of the ground copper on the layers the stackup
           pours (see `with_poured_feeds`), and `return_vias` is the ring of ground
           vias round each barrel, which has to connect at least two ground layers.
         - `resolution_m` is the cell size around the via. The default of 0.05 mm puts 8 cells
@@ -325,14 +340,13 @@ class ViaConfig:
         drill_diameter_m: float = ...,
         pad_diameter_m: float = ...,
         antipad_diameter_m: float = ...,
-        exit_antipad_diameter_m: float | None = ...,
         entry_layer: int = ...,
         exit_layer: int = ...,
         drill: tuple[int, int] | None = ...,
         backdrill_top: Backdrill | None = ...,
         backdrill_bottom: Backdrill | None = ...,
-        non_functional_pads: bool = ...,
-        plane_pads: bool = ...,
+        unused_pads: bool = ...,
+        layers: dict[int, ViaLayer] = ...,
         pour: CoplanarPour = ...,
         return_vias: ReturnViaRing = ...,
         port_ohms: float = ...,
@@ -351,6 +365,16 @@ class ViaConfig:
         duration_s: float = ...,
     ) -> ViaConfig:
         """A copy with the given fields changed."""
+    def with_layer(
+        self,
+        layer: int,
+        *,
+        antipad_diameter_m: float | None = ...,
+        pad: bool | None = ...,
+    ) -> ViaConfig:
+        """A copy where `layer`, by its index in `stackup.layers`, has its own
+        `antipad_diameter_m`, `pad` or both, as in `ViaLayer`. With `None` it is as all the others
+        again. What isn't given stays."""
     @staticmethod
     def coax_4layer() -> ViaConfig:
         """A single through via between top and bottom microstrips, in an even ring of eight
@@ -398,9 +422,15 @@ class ViaConfig:
     @property
     def pad_diameter_m(self) -> float: ...
     @property
-    def antipad_diameter_m(self) -> float: ...
+    def antipad_diameter_m(self) -> float:
+        """Diameter of the antipads on all layers without one of their own."""
     @property
-    def exit_antipad_diameter_m(self) -> float | None: ...
+    def layers(self) -> dict[int, ViaLayer]:
+        """What single copper layers have of their own, by their index in `stackup.layers`."""
+    def antipad_diameter_at(self, layer: int) -> float:
+        """Diameter of the antipad on `layer`: its own, or that of all others."""
+    def has_pad(self, layer: int) -> bool:
+        """Whether the barrel has a pad on `layer`."""
     @property
     def entry_layer(self) -> int:
         """Layer of the entry trace (port 1): its index in `stackup.layers`, the number that the page shows."""
@@ -416,11 +446,9 @@ class ViaConfig:
     @property
     def backdrill_bottom(self) -> Backdrill | None: ...
     @property
-    def plane_pads(self) -> bool:
-        """Pads on the planes the via passes through, inside their antipads."""
-    @property
-    def non_functional_pads(self) -> bool:
-        """Whether the barrel keeps pads on the signal layers it crosses without connecting."""
+    def unused_pads(self) -> bool:
+        """Whether the barrel keeps pads on the layers that it passes without a trace, inside the
+        antipads of planes and pour. `layers` has the choices for single layers."""
     @property
     def pour(self) -> CoplanarPour:
         """The pour's clearances and fence, used on the layers the stackup pours."""

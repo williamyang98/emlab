@@ -1,6 +1,8 @@
 //! `em_lab.via_3d`: vias between microstrips simulated in 3D FDTD, from a config to a TDR trace,
 //! the impedance of the via's core and S-parameters.
 
+use std::collections::BTreeMap;
+
 use ec_fdtd_3d::PulsedRun as _;
 use pyo3::{exceptions::PyTypeError, prelude::*, types::PyDict};
 use rf_math::SearchDesign as _;
@@ -8,7 +10,7 @@ use via_3d::{
     Backdrill, BoardSide, CoplanarPour, FeedEnd, FenceMeshing, FencePitch, GroundViaSpec,
     ReturnViaRing, RingAngles, StitchingFence, TraceWidth, ViaConfig, ViaOptimiseSpec,
     ViaOptimiseStatus, ViaOptimiser, ViaPreset, ViaProbeSet, ViaResults, ViaSearchParam, ViaShape,
-    ViaSimulation, ViaSolver, ViaSpan, ViaTopology,
+    ViaLayer, ViaSimulation, ViaSolver, ViaSpan, ViaTopology,
 };
 
 use crate::{
@@ -68,6 +70,8 @@ fn end_from_py(end: &str) -> PyResult<FeedEnd> {
 
 /// How a diameter differs from the radius that it replaced.
 const TWICE: &str = "twice as much";
+const ONE_LAYER: &str = "or via.with_layer(4, pad=True) for one layer";
+const OWN_ANTIPAD: &str = "as in via.with_layer(4, antipad_diameter_m=1.1e-3)";
 
 /// A ground via: a return via round the signal via, or one of a stitching fence.
 #[pyclass(name = "GroundVia", module = "em_lab.via_3d", frozen, eq, from_py_object)]
@@ -391,11 +395,10 @@ fn changed_pour(
     set_fields(function, fields, |name, value| {
         match name {
             "trace_gap_m" => inner.trace_gap_m = value.extract()?,
-            "pad_gap_m" => inner.pad_gap_m = value.extract()?,
             "fence" => {
                 inner.fence = value.extract::<Option<PyStitchingFence>>()?.map(|f| f.inner);
             }
-            _ => return Ok(false),
+            _ => return unknown_field(name, &[("pad_gap_m", "the antipad of the layer", OWN_ANTIPAD)]),
         }
         Ok(true)
     })?;
@@ -404,10 +407,10 @@ fn changed_pour(
 
 #[pymethods]
 impl PyCoplanarPour {
-    /// `trace_gap_m` is the clearance from a trace's edge (a pair's outer edges) to the pour, and
-    /// `pad_gap_m` from a pad's, on the layers the stackup pours (`StackupLayer.poured_signal`,
-    /// or `ViaConfig.with_poured_feeds()`). `fence` stitches it to the other ground; without one,
-    /// only return vias that reach the poured layers tie it down.
+    /// `trace_gap_m` is the clearance from a trace's edge (a pair's outer edges) to the pour, on the
+    /// layers the stackup pours (`StackupLayer.poured_signal`, or `ViaConfig.with_poured_feeds()`).
+    /// Round the via, the pour leaves the layer's antipad open. `fence` stitches the pour to the
+    /// other ground; without one, only return vias that reach the poured layers tie it down.
     #[new]
     #[pyo3(signature = (**fields))]
     fn new(fields: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
@@ -426,11 +429,6 @@ impl PyCoplanarPour {
     }
 
     #[getter]
-    fn pad_gap_m(&self) -> f64 {
-        self.inner.pad_gap_m
-    }
-
-    #[getter]
     fn fence(&self) -> Option<PyStitchingFence> {
         self.inner.fence.map(|inner| PyStitchingFence { inner })
     }
@@ -440,12 +438,62 @@ impl PyCoplanarPour {
             "CoplanarPour",
             &[
                 ("trace_gap_m", float_repr(self.inner.trace_gap_m)),
-                ("pad_gap_m", float_repr(self.inner.pad_gap_m)),
                 (
                     "fence",
                     self.fence().map_or_else(|| "None".to_owned(), |f| f.__repr__()),
                 ),
             ],
+        )
+    }
+}
+
+/// What one copper layer of a via has of its own. `None` is as on all other layers.
+#[pyclass(name = "ViaLayer", module = "em_lab.via_3d", frozen, eq, from_py_object)]
+#[derive(Clone, PartialEq)]
+pub struct PyViaLayer {
+    inner: ViaLayer,
+}
+
+/// Sets the fields of [`ViaLayer`] that are given.
+fn change_layer(inner: &mut ViaLayer, function: &str, fields: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+    set_fields(function, fields, |name, value| {
+        match name {
+            "antipad_diameter_m" => inner.antipad_diameter_m = value.extract()?,
+            "pad" => inner.pad = value.extract()?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    })
+}
+
+#[pymethods]
+impl PyViaLayer {
+    /// `antipad_diameter_m` is the opening round each barrel, in a plane or a pour. `pad` is whether
+    /// the barrel has a pad there. It always has one where a trace joins it, and where it ends on a
+    /// signal layer.
+    #[new]
+    #[pyo3(signature = (**fields))]
+    fn new(fields: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let mut inner = ViaLayer::default();
+        change_layer(&mut inner, "ViaLayer", fields)?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    fn antipad_diameter_m(&self) -> Option<f64> {
+        self.inner.antipad_diameter_m
+    }
+
+    #[getter]
+    fn pad(&self) -> Option<bool> {
+        self.inner.pad
+    }
+
+    fn __repr__(&self) -> String {
+        let pad = self.inner.pad.map_or("None", |pad| if pad { "True" } else { "False" });
+        class_repr(
+            "ViaLayer",
+            &[("antipad_diameter_m", float_repr(self.inner.antipad_diameter_m)), ("pad", pad.to_owned())],
         )
     }
 }
@@ -615,7 +663,6 @@ fn changed(
             "drill_diameter_m" => c.drill_diameter_m = value.extract()?,
             "pad_diameter_m" => c.pad_diameter_m = value.extract()?,
             "antipad_diameter_m" => c.antipad_diameter_m = value.extract()?,
-            "exit_antipad_diameter_m" => c.exit_antipad_diameter_m = value.extract()?,
             "entry_layer" => c.entry_layer = value.extract()?,
             "exit_layer" => c.exit_layer = value.extract()?,
             "drill" => c.drill = span_from_py(value.extract()?),
@@ -625,8 +672,12 @@ fn changed(
             "backdrill_bottom" => {
                 c.backdrill_bottom = value.extract::<Option<PyBackdrill>>()?.map(|b| b.inner);
             }
-            "non_functional_pads" => c.non_functional_pads = value.extract()?,
-            "plane_pads" => c.plane_pads = value.extract()?,
+            "unused_pads" => c.unused_pads = value.extract()?,
+            "layers" => {
+                let layers = value.extract::<BTreeMap<usize, PyViaLayer>>()?;
+                c.layers = layers.into_iter().map(|(i, own)| (i, own.inner)).collect();
+                c.layers.retain(|_, own| *own != ViaLayer::default());
+            }
             "pour" => c.pour = value.extract::<PyCoplanarPour>()?.inner,
             "return_vias" => c.return_vias = value.extract::<PyReturnViaRing>()?.inner,
             "port_ohms" => c.port_ohms = value.extract()?,
@@ -651,7 +702,10 @@ fn changed(
                 let renamed = [
                     ("barrel_radius_m", "drill_diameter_m", TWICE),
                     ("antipad_radius_m", "antipad_diameter_m", TWICE),
-                    ("exit_antipad_radius_m", "exit_antipad_diameter_m", TWICE),
+                    ("exit_antipad_radius_m", "the antipad of each layer near the exit", OWN_ANTIPAD),
+                    ("exit_antipad_diameter_m", "the antipad of each layer near the exit", OWN_ANTIPAD),
+                    ("non_functional_pads", "unused_pads", ONE_LAYER),
+                    ("plane_pads", "unused_pads", ONE_LAYER),
                 ];
                 return unknown_field(name, &renamed);
             }
@@ -702,6 +756,18 @@ impl PyViaConfig {
     #[pyo3(signature = (**changes))]
     fn replace(&self, changes: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         changed(self.inner.clone(), "replace", changes)
+    }
+
+    /// A copy where `layer`, by its index in `stackup.layers`, has its own `antipad_diameter_m`, `pad`
+    /// or both, as in `ViaLayer`. With `None` it is as all the others again. What isn't given stays.
+    #[pyo3(signature = (layer, **changes))]
+    fn with_layer(&self, layer: usize, changes: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let mut inner = self.inner.clone();
+        let mut result = Ok(());
+        inner.edit_layer(layer, |own| result = change_layer(own, "with_layer", changes));
+        result?;
+        inner.validate().map_err(value_err)?;
+        Ok(Self { inner })
     }
 
     /// A single through via between top and bottom microstrips, in an even ring of eight return
@@ -799,9 +865,20 @@ impl PyViaConfig {
         self.inner.antipad_diameter_m
     }
 
+    /// What single copper layers have of their own, by their index in `stackup.layers`.
     #[getter]
-    fn exit_antipad_diameter_m(&self) -> Option<f64> {
-        self.inner.exit_antipad_diameter_m
+    fn layers(&self) -> BTreeMap<usize, PyViaLayer> {
+        self.inner.layers.iter().map(|(&i, &inner)| (i, PyViaLayer { inner })).collect()
+    }
+
+    /// Diameter of the antipad on `layer`: its own, or that of all others.
+    fn antipad_diameter_at(&self, layer: usize) -> f64 {
+        self.inner.antipad_diameter_at(layer)
+    }
+
+    /// Whether the barrel has a pad on `layer`.
+    fn has_pad(&self, layer: usize) -> bool {
+        self.inner.has_pad(layer)
     }
 
     /// Layer of the entry trace (port 1): its index in `stackup.layers`, the number that the page shows.
@@ -833,14 +910,11 @@ impl PyViaConfig {
         self.inner.backdrill_bottom.map(|inner| PyBackdrill { inner })
     }
 
-    /// Whether the barrel keeps pads on the signal layers it crosses without connecting.
+    /// Whether the barrel keeps pads on the layers that it passes without a trace, inside the antipads
+    /// of planes and pour. `layers` has the choices for single layers.
     #[getter]
-    fn non_functional_pads(&self) -> bool {
-        self.inner.non_functional_pads
-    }
-    #[getter]
-    fn plane_pads(&self) -> bool {
-        self.inner.plane_pads
+    fn unused_pads(&self) -> bool {
+        self.inner.unused_pads
     }
 
     /// The pour's clearances and fence, used on the layers the stackup pours.
@@ -1141,6 +1215,11 @@ impl PyViaConfig {
             ("drill_diameter_m", float_repr(self.inner.drill_diameter_m)),
             ("pad_diameter_m", float_repr(self.inner.pad_diameter_m)),
             ("antipad_diameter_m", float_repr(self.inner.antipad_diameter_m)),
+            ("unused_pads", if self.inner.unused_pads { "True" } else { "False" }.to_owned()),
+            ("layers", {
+                let layers: Vec<_> = self.layers().iter().map(|(i, own)| format!("{i}: {}", own.__repr__())).collect();
+                format!("{{{}}}", layers.join(", "))
+            }),
             ("entry_layer", self.inner.entry_layer.to_string()),
             ("exit_layer", self.inner.exit_layer.to_string()),
             ("drill", span_repr(self.inner.drill)),
@@ -1328,6 +1407,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyReturnViaRing>()?;
     m.add_class::<PyStitchingFence>()?;
     m.add_class::<PyCoplanarPour>()?;
+    m.add_class::<PyViaLayer>()?;
     m.add_class::<PyBackdrill>()?;
     m.add_class::<PyFeedSolution>()?;
     m.add_class::<PyViaStub>()?;

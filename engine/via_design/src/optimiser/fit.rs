@@ -53,7 +53,7 @@ pub fn body_params(config: &ViaConfig) -> Vec<(ViaSearchParam, bool)> {
         out.push((ViaSearchParam::AntipadDiameter, true));
     }
     if config.has_exit_antipad() {
-        let asymmetric = !config.feeds_match() || config.exit_antipad_diameter_m.is_some();
+        let asymmetric = !config.feeds_match() || config.has_own_exit_antipad();
         out.push((ViaSearchParam::ExitAntipadDiameter, asymmetric));
     }
     out.push((ViaSearchParam::PadDiameter, false));
@@ -93,7 +93,7 @@ fn joint_bounds(param: ViaSearchParam, config: &ViaConfig, body: &[ViaSearchPara
                 c.antipad_diameter_m = lo;
             }
             if tuned(ViaSearchParam::ExitAntipadDiameter) {
-                c.exit_antipad_diameter_m = Some(lo);
+                c.set_exit_antipads(Some(lo));
             }
         }
         ViaSearchParam::AntipadDiameter | ViaSearchParam::ExitAntipadDiameter
@@ -141,9 +141,9 @@ pub fn with_body(body: &[ViaOptimiseVar], base: &ViaConfig, x: &[f64]) -> ViaCon
         config.antipad_diameter_m = config.antipad_diameter_m.min(limit);
     }
     if tuned(ViaSearchParam::ExitAntipadDiameter)
-        && let Some(d_exit) = &mut config.exit_antipad_diameter_m
+        && let Some(d_exit) = config.param_value(ViaSearchParam::ExitAntipadDiameter)
     {
-        *d_exit = (*d_exit).min(limit);
+        config.set_exit_antipads(Some(d_exit.min(limit)));
     }
     config
 }

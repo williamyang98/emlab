@@ -8,7 +8,7 @@ use gpu_common::{
     tests::get_test_context,
 };
 use via_3d::{
-    Backdrill, BoardSide, CoplanarPour, FeedEnd, FeedLine, GroundViaSpec, ReturnViaRing, RingAngles, StitchingFence, TraceWidth, FenceMeshing, FencePitch, ViaConfig, ViaKind, ViaPreset,
+    Backdrill, BoardSide, CoplanarPour, FeedEnd, FeedLine, GroundViaSpec, POUR_PAD_GAP_M, ReturnViaRing, RingAngles, StitchingFence, TraceWidth, FenceMeshing, FencePitch, ViaConfig, ViaKind, ViaPreset,
     ViaOptimiseSpec, ViaOptimiseStatus, ViaShape, ViaSolver, ViaSpan, ViaTopology, optimise_via_fdtd, simulate_via,
 };
 
@@ -389,20 +389,62 @@ fn backdrilling_and_blind_drills_shorten_the_stub() {
 }
 
 #[test]
-fn non_functional_pads_sit_only_on_crossed_signal_layers() {
+fn unused_pads_sit_only_on_crossed_layers() {
     let mut cfg = ViaConfig::stub_6layer_default();
     cfg.exit_layer = 10;
     cfg.validate().unwrap();
     assert!(cfg.stubs().is_empty());
     assert!(cfg.build().unwrap().find_shape("nfp_L4").is_err());
-    cfg.non_functional_pads = true;
+    cfg.unused_pads = true;
     let scene = cfg.build().unwrap();
-    assert!(scene.find_shape("nfp_L4").is_ok());
+    assert!(scene.find_shape("nfp_L4").is_ok() && scene.find_shape("nfp_L2").is_ok());
     assert!(scene.find_shape("nfp_L0").is_err() && scene.find_shape("nfp_L10").is_err());
 }
 
+/// One antipad and one pad change only their own layer.
 #[test]
-fn plane_pads_sit_inside_the_antipads() {
+fn a_layer_can_have_its_own_antipad_and_pad() {
+    let mut cfg = ViaConfig::stub_6layer_default().with_poured_signal_layers();
+    let sizes = |cfg: &ViaConfig| {
+        let scene = cfg.build().unwrap();
+        let labels = [2, 4, 6, 8, 10].into_iter().flat_map(|i| {
+            [format!("antipad_ground_L{i}"), format!("pour_clear_L{i}_pad"), format!("nfp_L{i}")]
+        });
+        let bounds = labels.filter_map(|label| Some((scene.bounds_of(scene.find_shape(&label).ok()?)?, label)));
+        bounds.map(|(b, label)| (label, 1e3 * (b.max.y - b.min.y))).collect::<Vec<_>>()
+    };
+    let changed = |cfg: &ViaConfig, before: &[(String, f64)]| {
+        let is_new = |(label, d): &(String, f64)| !before.iter().any(|(l, b)| l == label && (d - b).abs() < 1e-9);
+        sizes(cfg).into_iter().filter(is_new).collect::<Vec<_>>()
+    };
+    let before = sizes(&cfg);
+    // A plane, a poured layer, and a pad on another plane
+    cfg.edit_layer(8, |own| own.antipad_diameter_m = Some(1.35e-3));
+    let [(label, d)] = &changed(&cfg, &before)[..] else { panic!("{:?}", changed(&cfg, &before)) };
+    assert!(label == "antipad_ground_L8" && (d - 1.35).abs() < 1e-9, "{label} {d}");
+    let before = sizes(&cfg);
+    cfg.edit_layer(10, |own| own.antipad_diameter_m = Some(1.45e-3));
+    let [(label, d)] = &changed(&cfg, &before)[..] else { panic!("{:?}", changed(&cfg, &before)) };
+    assert!(label == "pour_clear_L10_pad" && (d - 1.45).abs() < 1e-9, "{label} {d}");
+    let before = sizes(&cfg);
+    cfg.edit_layer(6, |own| own.pad = Some(true));
+    let [(label, d)] = &changed(&cfg, &before)[..] else { panic!("{:?}", changed(&cfg, &before)) };
+    assert!(label == "nfp_L6" && (d - 1e3 * cfg.pad_diameter_m).abs() < 1e-9, "{label} {d}");
+    cfg.validate().unwrap();
+
+    // A layer can also be the only one without a pad
+    cfg.unused_pads = true;
+    cfg.edit_layer(6, |own| own.pad = Some(false));
+    assert!([2, 8].iter().all(|&i| cfg.has_pad(i)) && !cfg.has_pad(6));
+    // The antipads of the others still follow the shared one
+    cfg.antipad_diameter_m = 1.5e-3;
+    assert_eq!([2, 6, 8, 10].map(|i| 1e3 * cfg.antipad_diameter_at(i)), [1.5, 1.5, 1.35, 1.45]);
+    cfg.edit_layer(0, |own| own.antipad_diameter_m = Some(0.6e-3));
+    assert!(cfg.validate().unwrap_err().contains("pad on L0 touches the pour"));
+}
+
+#[test]
+fn unused_pads_sit_inside_the_antipads() {
     let mut cfg = ViaConfig::coax_4layer(0.05e-3);
     let planes = cfg.stackup.plane_layer_indices();
     let pads = |cfg: &ViaConfig| {
@@ -410,11 +452,11 @@ fn plane_pads_sit_inside_the_antipads() {
         planes.iter().filter(|layer| scene.find_shape(&format!("nfp_L{layer}")).is_ok()).count()
     };
     assert_eq!(pads(&cfg), 0);
-    cfg.plane_pads = true;
+    cfg.unused_pads = true;
     assert_eq!(pads(&cfg), planes.len());
     // One as large as its antipad would touch the plane
     cfg.antipad_diameter_m = cfg.pad_diameter_m;
-    assert!(!cfg.has_plane_pad(planes[0]));
+    assert!(!cfg.has_pad(planes[0]));
 }
 
 fn clean_mesh_warnings(report: &MeshReport) -> Vec<&String> {
@@ -452,8 +494,8 @@ fn pour_floods_the_feed_layers_and_clears_traces_and_pads() {
     assert!(!sheet_has_pec_at(&report, l1, x_entry, yc + 0.5 * w + 0.5 * g));
     assert!(sheet_has_pec_at(&report, l1, x_entry, yc + 0.5 * w + g + 0.3e-3));
     // Past the via on L1 there is no trace, so the pour runs up to the pad clearance.
-    assert!(!sheet_has_pec_at(&report, l1, vx + pad_r + 0.5 * pour.pad_gap_m, yc));
-    assert!(sheet_has_pec_at(&report, l1, vx + pad_r + pour.pad_gap_m + 0.3e-3, yc));
+    assert!(!sheet_has_pec_at(&report, l1, vx + pad_r + 0.5 * POUR_PAD_GAP_M, yc));
+    assert!(sheet_has_pec_at(&report, l1, vx + pad_r + POUR_PAD_GAP_M + 0.3e-3, yc));
     assert!(sheet_has_pec_at(&report, l1, x_exit, yc));
     // And the other way round on L4.
     assert!(sheet_has_pec_at(&report, l4, x_entry, yc));

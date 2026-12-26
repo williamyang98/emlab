@@ -40,6 +40,7 @@ from em_lab.via_3d import (
     ViaConfig,
     Via3dResults,
     Via3dSimulation,
+    ViaLayer,
 )
 
 MM = 1e-3
@@ -351,6 +352,35 @@ def test_via_layers_drill_and_stubs() -> None:
         stub.replace(drill=(2, 4))
     with pytest.raises(ValueError, match="those are L0, L2, L4"):
         stub.replace(drill=(0, 5))
+
+
+def test_via_layers_have_antipads_and_pads_of_their_own() -> None:
+    via = ViaConfig.stub_6layer()
+    assert via.layers == {} and not via.has_pad(8) and via.has_pad(4)
+    own = via.with_layer(8, antipad_diameter_m=1.3 * MM, pad=True)
+    assert own.layers == {8: ViaLayer(antipad_diameter_m=1.3 * MM, pad=True)}
+    assert own.antipad_diameter_at(8) == 1.3 * MM and own.has_pad(8)
+    assert own.antipad_diameter_at(6) == via.antipad_diameter_m and not own.has_pad(6)
+    assert via.replace(layers=own.layers) == own
+    # What isn't given stays, and None is as all the others again
+    pad_only = own.with_layer(8, antipad_diameter_m=None)
+    assert pad_only.layers == {8: ViaLayer(pad=True)}
+    assert pad_only.with_layer(8, pad=None) == via
+    assert f"layers={own.layers}" in repr(own)
+
+    # The pour's opening is the antipad of its layer
+    poured = via.with_poured_feeds()
+    assert poured.antipad_diameter_at(0) == pytest.approx(via.pad_diameter_m + 0.5 * MM)
+    with pytest.raises(ValueError, match="pad on L0 touches the pour"):
+        poured.with_layer(0, antipad_diameter_m=via.pad_diameter_m)
+    with pytest.raises(ValueError, match="copper layers are L0, L2, L4"):
+        via.with_layer(3, pad=True)
+    with pytest.raises(TypeError, match="unexpected keyword argument 'gap_m'"):
+        via.with_layer(8, gap_m=MM)  # type: ignore[call-arg]
+    with pytest.raises(TypeError, match="with_layer"):
+        via.replace(exit_antipad_diameter_m=MM)  # type: ignore[call-arg]
+    with pytest.raises(TypeError, match="unused_pads"):
+        via.replace(plane_pads=True)  # type: ignore[call-arg]
 
 
 def test_via_return_ring_pour_and_fence() -> None:

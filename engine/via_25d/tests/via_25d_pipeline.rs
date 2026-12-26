@@ -3,7 +3,36 @@
 
 use std::time::Instant;
 
-use via_25d::{Abcd, Via25dConfig, ViaPreset, run_sync, s11_limit_ghz};
+use via_25d::{Abcd, Via25dConfig, ViaConfig, ViaPreset, run_sync, s11_limit_ghz, slices::build_side_scene};
+use via_design::ViaLayer;
+
+/// One antipad and one pad change only their own layer, and both change the via.
+#[test]
+fn a_layer_can_have_its_own_antipad_and_pad() {
+    // Without a stub, which would set the lowest impedance on its own
+    let bare = ViaConfig::from_preset(ViaPreset::FourLayer);
+    // Name and shape of all the copper in the cut along the barrel
+    let copper = |via: &ViaConfig| {
+        let (scene, _) = build_side_scene(via, 1.5e-3).unwrap();
+        scene.shapes().map(|(id, op)| format!("{:?} {:?}", scene.label_of(id), op.shape())).collect::<Vec<_>>()
+    };
+    let dip = |via: ViaConfig| run_sync(&Via25dConfig::from_via(via)).unwrap().tdr.z_min_ohms.unwrap();
+    let before = dip(bare.clone());
+    for (layer, own, name, is_higher) in [
+        (2, ViaLayer { antipad_diameter_m: Some(1.6e-3), pad: None }, "plane_L2", true),
+        (0, ViaLayer { antipad_diameter_m: Some(0.9e-3), pad: None }, "pour_L0", false),
+        (2, ViaLayer { antipad_diameter_m: None, pad: Some(true) }, "pad_L2", false),
+    ] {
+        let mut via = bare.clone();
+        via.edit_layer(layer, |l| *l = own);
+        let old = copper(&bare);
+        let new: Vec<_> = copper(&via).into_iter().filter(|shape| !old.contains(shape)).collect();
+        assert!(new.len() == 1 && new[0].contains(name), "{own:?}: {new:?}");
+        let after = dip(via);
+        let is_as_told = if is_higher { after > before + 0.05 } else { after < before - 0.05 };
+        assert!(is_as_told, "{own:?}: {before} {after}");
+    }
+}
 
 #[test]
 fn all_10_presets_solve_passively_with_valid_tdr_and_sparams() {

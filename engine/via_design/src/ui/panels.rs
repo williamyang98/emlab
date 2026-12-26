@@ -3,6 +3,7 @@
 
 use egui::RichText;
 use pcb_stackup::{LengthUnit, StackupLayerKind};
+use rf_math::SearchDesign as _;
 use visualiser_ui::ui;
 
 use super::{
@@ -374,7 +375,7 @@ fn signal_via_sizes_ui(ui: &mut egui::Ui, config: &mut ViaConfig, fields: &mut F
         fields.length(
             &mut cols[1],
             "Antipad Diameter",
-            "Clearance on entry-side ground planes (and all planes when Exit Antipad is linked).",
+            "Opening in each plane that the via passes, and in poured layers without a pad gap of their own",
             "Da",
             &mut config.antipad_diameter_m,
             0.3e-3..=5.0e-3,
@@ -382,21 +383,25 @@ fn signal_via_sizes_ui(ui: &mut egui::Ui, config: &mut ViaConfig, fields: &mut F
         );
         if config.has_exit_antipad() {
             cols[1].add_space(6.0);
-            let mut split = config.exit_antipad_diameter_m.is_some();
+            let mut split = config.has_own_exit_antipad();
             if ui::checkbox(&mut cols[1], &mut split, "Separate exit antipad").changed() {
-                config.exit_antipad_diameter_m = split.then_some(config.antipad_diameter_m);
+                config.set_exit_antipads(split.then_some(config.antipad_diameter_m));
             }
-            if let Some(d_exit) = &mut config.exit_antipad_diameter_m {
+            if split && let Some(mut d_exit) = config.param_value(ViaSearchParam::ExitAntipadDiameter) {
+                let before = d_exit;
                 cols[1].add_space(4.0);
                 fields.length(
                     &mut cols[1],
                     "Exit Antipad Diameter",
                     "Clearance on exit-side / bottom-stub ground planes.",
                     "Da2",
-                    d_exit,
+                    &mut d_exit,
                     0.3e-3..=5.0e-3,
                     ViaSearchParam::ExitAntipadDiameter,
                 );
+                if d_exit != before {
+                    config.set_exit_antipads(Some(d_exit));
+                }
             }
         }
     });

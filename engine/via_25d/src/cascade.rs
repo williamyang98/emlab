@@ -546,10 +546,7 @@ pub fn build_network_model(
         };
         let h = feed.height_m().min(0.5 * via.pad_diameter_m);
         let r_eff = (0.5 * via.pad_diameter_m).max(via.barrel_radius_m());
-        let r_ap = match feed_end {
-            FeedEnd::Entry => via.antipad_radius_m(),
-            FeedEnd::Exit => via.exit_antipad_radius_m(),
-        };
+        let r_ap = via.antipad_radius_beside(feed_end);
         let l_single = (MU_0_SI / (2.0 * PI)) * h * (1.0 + (r_ap / r_eff).max(1.0).ln());
         // Keep modest: bend inductance is only a fraction of a full via height.
         let l_bend = 0.25 * l_single;

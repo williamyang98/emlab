@@ -1,4 +1,4 @@
-//! Picking the feed layers, the drill span, backdrilling and non-functional pads, the ground
+//! Picking the feed layers, the drill span, backdrilling and unused pads, the ground
 //! pour, the return via ring and the via fence.
 
 use egui::RichText;
@@ -205,24 +205,12 @@ pub fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit
         }
     }
 
-    if ui::checkbox(ui, &mut config.non_functional_pads, "Non-functional pads")
+    changed |= ui::checkbox(ui, &mut config.unused_pads, "Unused pads")
         .on_hover_text(
-            "Keep pads on the signal layers the via passes without connecting. They add \
-             capacitance along the barrel; many fabs remove them.",
+            "Keep pads on the layers that the via passes without a trace, inside the antipads of \
+             planes and pour. They add capacitance along the barrel; many fabs remove them.",
         )
-        .changed()
-    {
-        changed = true;
-    }
-    if ui::checkbox(ui, &mut config.plane_pads, "Pads on planes")
-        .on_hover_text(
-            "Keep pads on the planes the via passes through, inside their antipads. They add \
-             capacitance to the plane around them.",
-        )
-        .changed()
-    {
-        changed = true;
-    }
+        .changed();
     changed
 }
 
@@ -264,18 +252,24 @@ pub fn ground_pour_ui(
     let mut every = poured && signals.iter().all(|i| poured_now.contains(i));
     let mut every_changed = false;
     if poured {
-        let pour = &mut config.pour;
         watch_edit(ui, editing, Editing::PourGap { layer: gap_layer }, |ui| {
             ui::setting_row(ui, "Pour gap", "Clearance from the trace edges to the pour", |ui| {
-                let r = length_drag(ui, &mut pour.trace_gap_m, unit, 0.05e-3..=3.0e-3);
+                let r = length_drag(ui, &mut config.pour.trace_gap_m, unit, 0.05e-3..=3.0e-3);
                 changed |= r.changed();
                 r
             })
         });
         watch_edit(ui, editing, Editing::PadGap { layer: gap_layer }, |ui| {
             ui::setting_row(ui, "Pad gap", "Clearance from the pad edge to the pour", |ui| {
-                let r = length_drag(ui, &mut pour.pad_gap_m, unit, 0.05e-3..=3.0e-3);
-                changed |= r.changed();
+                let pad_radius_m = 0.5 * config.pad_diameter_m;
+                let mut gap_m = config.antipad_radius_at(gap_layer) - pad_radius_m;
+                let r = length_drag(ui, &mut gap_m, unit, 0.05e-3..=3.0e-3);
+                if r.changed() {
+                    for &i in &poured_now {
+                        config.edit_layer(i, |own| own.antipad_diameter_m = Some(2.0 * (pad_radius_m + gap_m)));
+                    }
+                    changed = true;
+                }
                 r
             })
         });

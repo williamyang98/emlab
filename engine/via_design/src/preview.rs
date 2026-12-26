@@ -664,11 +664,13 @@ impl ViaConfig {
             diameter(Dimension::BarrelDiameter, self.drill_diameter_m, hi);
             diameter(Dimension::PadDiameter, self.pad_diameter_m, hi);
             let drilled = |i: usize| self.copper_z(i).is_some_and(|z| z >= lo - 1e-12 && z <= hi + 1e-12);
-            if let Some(z) = (0..self.stackup.layers.len())
-                .filter(|&i| self.stackup.layers[i].is_plane() && drilled(i))
-                .find_map(|i| self.copper_z(i))
-            {
-                diameter(Dimension::AntipadDiameter, self.antipad_diameter_m, z);
+            // On a plane with the size that most have, or else on the first one
+            let planes = (0..self.stackup.layers.len()).filter(|&i| self.stackup.layers[i].is_plane() && drilled(i));
+            let antipads = planes.filter_map(|i| Some((self.antipad_diameter_at(i), self.copper_z(i)?)));
+            let antipads: Vec<_> = antipads.collect();
+            let shared = antipads.iter().find(|(d, _)| *d == self.antipad_diameter_m);
+            if let Some(&(d, z)) = shared.or(antipads.first()) {
+                diameter(Dimension::AntipadDiameter, d, z);
             }
             if let Some((a, _)) = self.return_via_span_indices() {
                 diameter(Dimension::RingDiameter, 2.0 * self.return_vias.distance_m, spans[a].1);
@@ -737,7 +739,7 @@ impl ViaConfig {
             let g = self.pour.trace_gap_m;
             push(Dimension::PourGap, Measure::Along(Axis::Y), [x, edge, z], [x, edge + g, z], g);
             let pad = barrels.iter().map(|b| b.1).fold(cy, f64::max) + 0.5 * self.pad_diameter_m;
-            let g = self.pour.pad_gap_m;
+            let g = self.antipad_radius_at(layer) - 0.5 * self.pad_diameter_m;
             push(Dimension::PadGap, Measure::Along(Axis::Y), [cx, pad, z], [cx, pad + g, z], g);
         }
 

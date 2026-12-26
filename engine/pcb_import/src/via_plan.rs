@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use pcb_stackup::{CopperContent, PcbStackup, StackupLayerKind};
 use via_25d::Via25dConfig;
 use via_design::{
-    Backdrill, GroundViaSpec, ReturnViaRing, RingAngles, TraceWidth, ViaConfig, ViaShape, ViaSpan, ViaTopology,
+    Backdrill, GroundViaSpec, POUR_PAD_GAP_M, ReturnViaRing, RingAngles, TraceWidth, ViaConfig, ViaShape, ViaSpan,
+    ViaTopology,
 };
 
 use crate::{
@@ -398,7 +399,6 @@ impl Tracer<'_> {
             drill_diameter_m: drill_d,
             pad_diameter_m: pad_d,
             antipad_diameter_m: 2.0 * antipad_r.max(barrel_r + 0.10e-3),
-            exit_antipad_diameter_m: exit_antipad_r.map(|r| 2.0 * r),
             port_ohms: self.port_ohms,
             f_max_hz: self.config.f_max_hz,
             board_width_m,
@@ -421,8 +421,11 @@ impl Tracer<'_> {
             via_cfg.trace_width = TraceWidth::FixedM(width_m);
             via_cfg.exit_trace_width = Some(TraceWidth::FixedM(widths[1].unwrap_or(width_m)));
         }
-        if let Some(radius_m) = self.pour_radius(jump_p) {
-            via_cfg.pour.pad_gap_m = (radius_m - 0.5 * pad_d).max(MIN_POUR_GAP_M);
+        via_cfg.set_exit_antipads(exit_antipad_r.map(|r| 2.0 * r));
+        let pour_gap_m =
+            self.pour_radius(jump_p).map_or(POUR_PAD_GAP_M, |radius_m| (radius_m - 0.5 * pad_d).max(MIN_POUR_GAP_M));
+        for row in [jump_p.entry_layer, jump_p.exit_layer] {
+            via_cfg.edit_layer(row, |own| own.antipad_diameter_m = Some(2.0 * (0.5 * pad_d + pour_gap_m)));
         }
         if let Some(gap_m) = before.and_then(|cut| self.trace_pour_gap(cut)) {
             via_cfg.pour.trace_gap_m = gap_m.clamp(MIN_POUR_GAP_M, MAX_POUR_GAP_M);
@@ -436,8 +439,11 @@ impl Tracer<'_> {
         let is_plane = |row: &usize| via_cfg.stackup.layers[*row].is_plane();
         let (on_planes, on_signals): (Vec<usize>, Vec<usize>) =
             via_cfg.copper_indices().into_iter().filter(has_unused_pad).partition(is_plane);
-        via_cfg.plane_pads = !on_planes.is_empty();
-        via_cfg.non_functional_pads = !on_signals.is_empty();
+        for row in via_cfg.copper_indices() {
+            let unused = if via_cfg.stackup.layers[row].is_plane() { &on_planes } else { &on_signals };
+            let has_pad = !unused.is_empty();
+            via_cfg.edit_layer(row, |own| own.pad = has_pad.then_some(true));
+        }
         set_drill(&mut via_cfg, &jump_p.drill);
         // The model needs two layers of ground
         for extra in [ExtraGround::FarOff, ExtraGround::BesideTraces] {
@@ -568,9 +574,9 @@ mod tests {
         let cfg = CrossSectionConfig { sample_step_m: 2.0e-3, ..Default::default() };
         let plan = TracePlan::single_ended(Arc::new(board), "SIG1", &cfg).unwrap();
         let via = plan.via_jumps().next().unwrap();
-        let pour = &via.model.via.pour;
-        assert!(is_near(pour.pad_gap_m, 0.4e-3), "{pour:?}");
-        assert!(is_near(pour.trace_gap_m, 0.2e-3), "{pour:?}");
+        let model = &via.model.via;
+        assert!(is_near(model.antipad_radius_at(0), 0.7e-3), "{model:?}");
+        assert!(is_near(model.pour.trace_gap_m, 0.2e-3), "{model:?}");
         assert!(is_near(via.zone_radius_m, 0.7e-3));
     }
 

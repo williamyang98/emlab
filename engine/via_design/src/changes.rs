@@ -1,5 +1,7 @@
 //! What differs between two designs, in words.
 
+use std::collections::BTreeSet;
+
 use pcb_stackup::LengthUnit;
 use rf_math::SearchDesign as _;
 
@@ -46,22 +48,24 @@ impl ViaConfig {
             ViaSearchParam::DrillDiameter,
             ViaSearchParam::PadDiameter,
             ViaSearchParam::AntipadDiameter,
-            ViaSearchParam::ExitAntipadDiameter,
             ViaSearchParam::RingDistance,
             ViaSearchParam::ReturnViaDiameter,
         ];
         let params = (params.into_iter())
-            .chain(layers.flat_map(|i| [ViaSearchParam::LayerThickness(i), ViaSearchParam::LayerEpsilonR(i)]))
-            // Without a diameter of its own, the exit's antipads follow the others
-            .filter(|p| {
-                let has_exit = self.exit_antipad_diameter_m.or(before.exit_antipad_diameter_m).is_some();
-                *p != ViaSearchParam::ExitAntipadDiameter || has_exit
-            });
+            .chain(layers.flat_map(|i| [ViaSearchParam::LayerThickness(i), ViaSearchParam::LayerEpsilonR(i)]));
         for param in params {
             if let (Some(from), Some(to)) = (before.param_value(param), self.param_value(param)) {
                 let format: &dyn Fn(f64) -> String = if Self::is_length(param) { &length } else { &plain };
                 number(&param.symbol(self), from, to, format);
             }
+        }
+        // The others follow Da, which is listed already
+        let own = |c: &Self| -> BTreeSet<usize> {
+            c.layers.iter().filter(|(_, own)| own.antipad_diameter_m.is_some()).map(|(&i, _)| i).collect()
+        };
+        for i in &own(self) | &own(before) {
+            let [from, to] = [before, self].map(|c| c.antipad_diameter_at(i));
+            number(&format!("antipad on L{i}"), from, to, &length);
         }
         // An automatic width also follows the layers, which are listed already
         if (self.trace_width, self.exit_trace_width) != (before.trace_width, before.exit_trace_width) {
@@ -92,8 +96,8 @@ impl ViaConfig {
             (ring(self) != ring(before), "return vias"),
             (self.pour != before.pour, "ground pour"),
             (
-                (self.non_functional_pads, self.plane_pads) != (before.non_functional_pads, before.plane_pads),
-                "pads on other layers",
+                (0..self.stackup.layers.len()).any(|i| self.has_pad(i) != before.has_pad(i)),
+                "unused pads",
             ),
         ];
         changes.extend(others.into_iter().filter(|(is_changed, _)| *is_changed).map(|(_, name)| name.to_owned()));
@@ -107,7 +111,7 @@ impl ViaConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{TraceWidth, ViaPreset, ViaSpan};
+    use crate::{TraceWidth, ViaLayer, ViaPreset, ViaSpan};
 
     #[test]
     fn changes_name_what_was_edited() {
@@ -121,7 +125,9 @@ mod tests {
         assert_eq!(after(&|c| c.antipad_diameter_m = 1.2e-3), ["Da 1.00 → 1.20 mm"]);
         assert_eq!(after(&|c| c.antipad_diameter_m += 1e-9), ["Da slightly"]);
         assert_eq!(after(&|c| c.port_ohms = 60.0), ["target 50.0 → 60.0 Ω"]);
-        assert_eq!(after(&|c| c.non_functional_pads = !c.non_functional_pads), ["pads on other layers"]);
+        assert_eq!(after(&|c| c.unused_pads = true), ["unused pads"]);
+        let own = ViaLayer { antipad_diameter_m: Some(1.3e-3), pad: Some(true) };
+        assert_eq!(after(&|c| c.edit_layer(4, |l| *l = own)), ["antipad on L4 1.00 → 1.30 mm", "unused pads"]);
         assert_eq!(after(&|c| c.return_vias.distance_m = 1.2e-3), ["Rc 1.00 → 1.20 mm"]);
         assert_eq!(after(&|c| c.duration_s *= 2.0), ["other settings"]);
         assert_eq!(after(&|c| *c = c.with_differential(true)), ["another kind of via"]);
