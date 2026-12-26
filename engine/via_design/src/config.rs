@@ -14,7 +14,8 @@ use ec_fdtd_3d::{
 };
 use gpu_common::primitives::{Axis3D, HasAxis3D};
 use pcb_stackup::{
-    CopperContent, CopperWeight, DielectricKind, DielectricSummary, PcbStackup, StackupLayer, StackupLayerKind,
+    CopperContent, CopperWeight, DielectricKind, DielectricSummary, LayerEdit, PcbStackup, StackupLayer,
+    StackupLayerKind,
 };
 use rf_math::{
     C0_SI, CoupledMicrostripAnalytics, DiffCoaxAnalytics, MicrostripAnalytics, coax_cage_impedance,
@@ -231,8 +232,7 @@ impl FeedEnd {
     }
 }
 
-/// Copper layers the signal via is drilled between. Layers are counted among the copper layers
-/// only, from the top: `0` is L1, whatever dielectrics sit between them.
+/// Copper layers a via is drilled between, by their index in the stackup: the number that the page shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ViaSpan {
     /// Drilled through the whole board, from the top copper layer to the bottom one.
@@ -639,10 +639,10 @@ pub struct ViaConfig {
     /// plane. At 0 they are thin sheets; see [`Self::meshed_copper_thickness_m`].
     pub stackup: PcbStackup,
 
-    /// Copper layer of the entry trace and port 1, counted among the copper layers from the top
-    /// (`0` = L1). A `Signal` layer above `exit_layer`.
+    /// Layer of the entry trace and port 1, by its index in the stackup: the number that the page
+    /// shows. A `Signal` layer above `exit_layer`.
     pub entry_layer: usize,
-    /// Copper layer of the exit trace and port 2 (`Signal`, below `entry_layer`).
+    /// Layer of the exit trace and port 2 (`Signal`, below `entry_layer`).
     pub exit_layer: usize,
     /// Copper layers the signal via is drilled between. It must reach both feed layers; the
     /// barrel left past either of them is a stub.
@@ -720,7 +720,7 @@ impl ViaConfig {
             topology: ViaTopology::SingleEnded,
             stackup: PcbStackup::standard_4layer(0.4e-3, 4.4, 3.2e-3, 4.4, 0.0),
             entry_layer: 0,
-            exit_layer: 3,
+            exit_layer: 6,
             drill: ViaSpan::Through,
             backdrill_top: None,
             backdrill_bottom: None,
@@ -738,7 +738,7 @@ impl ViaConfig {
                 via: GroundViaSpec {
                     diameter_m: 0.3e-3,
                     shape: ViaShape::Round,
-                    span: ViaSpan::Layers { top: 1, bottom: 2 },
+                    span: ViaSpan::Layers { top: 2, bottom: 4 },
                 },
                 angles: RingAngles::Explicit((0..8).map(|k| 45.0 * f64::from(k)).collect()),
                 mirror: true,
@@ -801,8 +801,8 @@ impl ViaConfig {
         Self::through_hole_4layer(Self::SWEEP_M[2])
     }
 
-    /// A through-hole via as a cheap fab builds it, on `stackup` from copper layer `entry` to
-    /// `exit` (counted from 0 at the top): a 0.3 mm drill with a 0.6 mm pad and 1.0 mm plane
+    /// A through-hole via as a cheap fab builds it, on `stackup` from layer `entry` to
+    /// `exit`, by their index in it: a 0.3 mm drill with a 0.6 mm pad and 1.0 mm plane
     /// clearance (both larger where a trace is wider than that pad, so the pad always covers the
     /// trace), and a ring of through-hole return vias placed clear of the traces (two, one
     /// mirroring the other; for a `pair`, one beside each barrel). When `poured`, the feed
@@ -894,7 +894,7 @@ impl ViaConfig {
     }
 
     /// A 1.6 mm four-layer FR-4 board, signal / ground / signal / ground: an inner stripline on
-    /// L3 between the planes.
+    /// L4 between the planes.
     pub fn board_4layer_inner() -> PcbStackup {
         let diel = |name: &str, h: f64| StackupLayer::dielectric(name, "FR-4", h, 4.4, DielectricKind::Dielectric);
         PcbStackup {
@@ -910,7 +910,7 @@ impl ViaConfig {
         }
     }
 
-    /// A 1.6 mm six-layer FR-4 board, S G S S G S: two inner striplines (L3, L4) with a thick
+    /// A 1.6 mm six-layer FR-4 board, S G S S G S: two inner striplines (L4, L6) with a thick
     /// core between them, each referenced to its own plane.
     pub fn board_6layer_striplines() -> PcbStackup {
         let diel = |name: &str, h: f64| StackupLayer::dielectric(name, "FR-4", h, 4.4, DielectricKind::Dielectric);
@@ -941,7 +941,7 @@ impl ViaConfig {
             },
             stackup: PcbStackup::standard_4layer(0.4e-3, 4.4, 3.2e-3, 4.4, 0.0),
             entry_layer: 0,
-            exit_layer: 3,
+            exit_layer: 6,
             drill: ViaSpan::Through,
             backdrill_top: None,
             backdrill_bottom: None,
@@ -959,7 +959,7 @@ impl ViaConfig {
                 via: GroundViaSpec {
                     diameter_m: 0.3e-3,
                     shape: ViaShape::Round,
-                    span: ViaSpan::Layers { top: 1, bottom: 2 },
+                    span: ViaSpan::Layers { top: 2, bottom: 4 },
                 },
                 angles: RingAngles::Explicit({
                     let alpha = (0.5f64 / 1.05).asin().to_degrees();
@@ -1012,7 +1012,7 @@ impl ViaConfig {
                 ],
             },
             entry_layer: 0,
-            exit_layer: 2,
+            exit_layer: 4,
             drill: ViaSpan::Through,
             backdrill_top: None,
             backdrill_bottom: None,
@@ -1030,7 +1030,7 @@ impl ViaConfig {
         Self::stub_6layer(Self::SWEEP_M[2])
     }
 
-    /// [`Self::stub_6layer`] backdrilled from the bottom face, leaving 0.15 mm of stub below L3.
+    /// [`Self::stub_6layer`] backdrilled from the bottom face, leaving 0.15 mm of stub below L4.
     pub fn backdrilled_6layer_default() -> Self {
         let stub = Self::stub_6layer_default();
         Self {
@@ -1042,7 +1042,7 @@ impl ViaConfig {
     /// [`Self::stub_6layer`] with a blind via drilled only down to the stripline: no stub at all.
     pub fn blind_6layer_default() -> Self {
         Self {
-            drill: ViaSpan::Layers { top: 0, bottom: 2 },
+            drill: ViaSpan::Layers { top: 0, bottom: 4 },
             ..Self::stub_6layer_default()
         }
     }
@@ -1173,12 +1173,7 @@ impl ViaConfig {
             traces: Vec::new(),
             error: None,
         };
-        let copper = self.copper_indices();
-        let (top, bottom) = match via.span {
-            ViaSpan::Through => (copper.first(), copper.last()),
-            ViaSpan::Layers { top, bottom } => (copper.get(top), copper.get(bottom)),
-        };
-        let (Some(&top), Some(&bottom)) = (top, bottom) else {
+        let Some((top, bottom)) = self.span_indices(via.span) else {
             out.error = Some("is drilled between copper layers the stackup doesn't have".to_owned());
             return out;
         };
@@ -1463,12 +1458,17 @@ impl ViaConfig {
         self.span_indices(self.return_vias.via.span)
     }
 
-    /// Indices in `self.stackup.layers` of a ground via's top and bottom copper layers.
+    /// The top and bottom layers of `span`, or `None` if one isn't a copper layer of the stackup.
     pub fn span_indices(&self, span: ViaSpan) -> Option<(usize, usize)> {
-        let copper = self.copper_indices();
         match span {
-            ViaSpan::Through => Some((*copper.first()?, *copper.last()?)),
-            ViaSpan::Layers { top, bottom } => Some((*copper.get(top)?, *copper.get(bottom)?)),
+            ViaSpan::Through => {
+                let copper = self.copper_indices();
+                Some((*copper.first()?, *copper.last()?))
+            }
+            ViaSpan::Layers { top, bottom } => {
+                let is_copper = |i: usize| self.stackup.layers.get(i).is_some_and(|l| l.is_copper());
+                (is_copper(top) && is_copper(bottom)).then_some((top, bottom))
+            }
         }
     }
 
@@ -1666,8 +1666,7 @@ impl ViaConfig {
         if t <= 1e-12 { 0.0 } else { t.max(0.5 * self.min_z_step_m) }
     }
 
-    /// Indices in `self.stackup.layers` of the copper layers, top to bottom: entry `n` is
-    /// L`n + 1`.
+    /// Indices in `self.stackup.layers` of the copper layers, top to bottom.
     pub fn copper_indices(&self) -> Vec<usize> {
         self.stackup
             .layers
@@ -1678,21 +1677,18 @@ impl ViaConfig {
             .collect()
     }
 
-    /// Index in `self.stackup.layers` of copper layer `ordinal` (`0` = L1).
-    pub fn copper_idx(&self, ordinal: usize) -> Option<usize> {
-        self.copper_indices().get(ordinal).copied()
+    fn signal_idx(&self, layer: usize) -> Option<usize> {
+        self.stackup.layers.get(layer).is_some_and(|l| l.is_signal()).then_some(layer)
     }
 
-    /// `entry_layer` as an index in `self.stackup.layers`, when it names a `Signal` layer.
+    /// `entry_layer`, when it is a `Signal` layer of the stackup.
     pub fn entry_signal_idx(&self) -> Option<usize> {
-        self.copper_idx(self.entry_layer)
-            .filter(|&i| self.stackup.layers[i].is_signal())
+        self.signal_idx(self.entry_layer)
     }
 
-    /// `exit_layer` as an index in `self.stackup.layers`, when it names a `Signal` layer.
+    /// `exit_layer`, when it is a `Signal` layer of the stackup.
     pub fn exit_signal_idx(&self) -> Option<usize> {
-        self.copper_idx(self.exit_layer)
-            .filter(|&i| self.stackup.layers[i].is_signal())
+        self.signal_idx(self.exit_layer)
     }
 
     /// Index in `self.stackup.layers` of the signal layer at `end`.
@@ -1703,13 +1699,27 @@ impl ViaConfig {
         }
     }
 
-    /// Moves the feed layers and drill span back onto the stackup after its layers changed: each
+    /// Keeps the via on the same layers after `edit` changed their order in the stackup. What was on a
+    /// removed layer goes to the nearest one, see [`Self::fit_layers_to_stackup`].
+    pub fn follow_layers(&mut self, edit: LayerEdit) {
+        let follow = |layer: &mut usize| *layer = edit.moved(*layer).unwrap_or(*layer);
+        follow(&mut self.entry_layer);
+        follow(&mut self.exit_layer);
+        let fence = self.pour.fence.as_mut().map(|fence| &mut fence.via.span);
+        for span in [&mut self.drill, &mut self.return_vias.via.span].into_iter().chain(fence) {
+            if let ViaSpan::Layers { top, bottom } = span {
+                follow(top);
+                follow(bottom);
+            }
+        }
+        self.fit_layers_to_stackup();
+    }
+
+    /// Moves the feed layers and drill spans back onto the stackup after its layers changed: each
     /// feed to the nearest signal layer, the exit below the entry, the drill over both.
     pub fn fit_layers_to_stackup(&mut self) {
         let copper = self.copper_indices();
-        let signals: Vec<usize> = (0..copper.len())
-            .filter(|&o| self.stackup.layers[copper[o]].is_signal())
-            .collect();
+        let signals = self.stackup.signal_layer_indices();
         if signals.len() < 2 {
             return;
         }
@@ -1717,23 +1727,21 @@ impl ViaConfig {
             options
                 .iter()
                 .copied()
-                .min_by_key(|&o| o.abs_diff(want))
+                .min_by_key(|&i| i.abs_diff(want))
                 .unwrap_or(want)
         };
-        if !signals[..signals.len() - 1].contains(&self.entry_layer) {
-            self.entry_layer = nearest(self.entry_layer, &signals[..signals.len() - 1]);
-        }
-        let below: Vec<usize> = signals
-            .iter()
-            .copied()
-            .filter(|&o| o > self.entry_layer)
-            .collect();
-        if !below.contains(&self.exit_layer) {
-            self.exit_layer = nearest(self.exit_layer, &below);
+        self.entry_layer = nearest(self.entry_layer, &signals[..signals.len() - 1]);
+        let below: Vec<usize> = signals.iter().copied().filter(|&i| i > self.entry_layer).collect();
+        self.exit_layer = nearest(self.exit_layer, &below);
+        let fence = self.pour.fence.as_mut().map(|fence| &mut fence.via.span);
+        for span in [&mut self.drill, &mut self.return_vias.via.span].into_iter().chain(fence) {
+            if let ViaSpan::Layers { top, bottom } = span {
+                (*top, *bottom) = (nearest(*top, &copper), nearest(*bottom, &copper));
+            }
         }
         if let ViaSpan::Layers { top, bottom } = &mut self.drill {
             *top = (*top).min(self.entry_layer);
-            *bottom = (*bottom).max(self.exit_layer).min(copper.len() - 1);
+            *bottom = (*bottom).max(self.exit_layer);
         }
         // Buried return vias whose planes are gone go right through instead.
         let joins_grounds = |(a, b): (usize, usize)| {
@@ -1843,11 +1851,7 @@ impl ViaConfig {
 
     /// Indices in `self.stackup.layers` of the drill's top and bottom copper layers.
     pub fn drill_indices(&self) -> Option<(usize, usize)> {
-        let copper = self.copper_indices();
-        match self.drill {
-            ViaSpan::Through => Some((*copper.first()?, *copper.last()?)),
-            ViaSpan::Layers { top, bottom } => Some((*copper.get(top)?, *copper.get(bottom)?)),
-        }
+        self.span_indices(self.drill)
     }
 
     /// Whether the drill is through-hole, blind or buried.
@@ -2686,17 +2690,16 @@ impl ViaConfig {
     /// Validates all physical and numerical invariants of this via configuration.
     pub fn validate(&self) -> Result<(), String> {
         self.stackup.validate()?;
-        let copper_count = self.copper_indices().len();
-        for (which, ordinal) in [("entry", self.entry_layer), ("exit", self.exit_layer)] {
-            if ordinal >= copper_count {
+        let names = |layers: Vec<usize>| layers.iter().map(|i| format!("L{i}")).collect::<Vec<_>>().join(", ");
+        for (which, layer) in [("entry", self.entry_layer), ("exit", self.exit_layer)] {
+            if self.signal_idx(layer).is_none() {
                 return Err(format!(
-                    "the {which} layer is past the stackup's {copper_count} copper layers"
+                    "the {which} layer L{layer} isn't a signal layer: those are {}",
+                    names(self.stackup.signal_layer_indices())
                 ));
             }
         }
-        let (Some(entry), Some(exit)) = (self.entry_signal_idx(), self.exit_signal_idx()) else {
-            return Err("the entry and exit layers must both be signal layers".to_owned());
-        };
+        let (entry, exit) = (self.entry_layer, self.exit_layer);
         if exit <= entry {
             return Err("the exit layer must be below the entry layer".to_owned());
         }
@@ -2706,7 +2709,10 @@ impl ViaConfig {
             }
         }
         let Some((drill_top, drill_bottom)) = self.drill_indices() else {
-            return Err("the drill names a copper layer the stackup doesn't have".to_owned());
+            return Err(format!(
+                "the drill has to start and stop on copper layers: those are {}",
+                names(self.copper_indices())
+            ));
         };
         if drill_top > entry || drill_bottom < exit {
             return Err("the drill must reach both the entry and exit layers".to_owned());
@@ -2890,15 +2896,10 @@ impl ViaConfig {
         {
             return Err("the distance and the diameter of the return vias must be positive".to_owned());
         }
-        let n_copper = self.copper_indices().len();
-        if let ViaSpan::Layers { top, bottom } = ring.via.span
-            && (top >= bottom || bottom >= n_copper)
-        {
-            return Err(format!(
-                "return vias must span from a copper layer to a lower one of L1..L{n_copper}"
-            ));
-        }
-        let (a, b) = self.return_via_span_indices().ok_or("no copper layers")?;
+        let (a, b) = self.return_via_span_indices().filter(|(a, b)| a < b).ok_or_else(|| {
+            let copper: Vec<_> = self.copper_indices().iter().map(|i| format!("L{i}")).collect();
+            format!("return vias must span from a copper layer to a lower one: those are {}", copper.join(", "))
+        })?;
         let grounds = (a..=b).filter(|&i| self.stackup.layers[i].is_ground()).count();
         if grounds < 2 {
             return Err(
@@ -3731,5 +3732,65 @@ impl ViaConfig {
             let (discrete, report) = self.mesher_for(&scene)?.mesh(&scene)?;
             Ok((scene, discrete, report))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The page's list of layers and scripts edit the stackup like this.
+    #[test]
+    fn a_via_stays_on_its_layers_when_the_stackup_changes() {
+        let mut via = ViaConfig {
+            drill: ViaSpan::Layers { top: 0, bottom: 6 },
+            pour: CoplanarPour { fence: Some(StitchingFence::default()), ..CoplanarPour::default() },
+            ..ViaConfig::stub_6layer_default()
+        };
+        via.return_vias.via.span = ViaSpan::Layers { top: 2, bottom: 6 };
+        via.pour.fence.as_mut().unwrap().via.span = ViaSpan::Layers { top: 0, bottom: 8 };
+        // The numbers of the entry, exit, drill, return vias and fence
+        let numbers = |via: &ViaConfig| {
+            let span = |span| via.span_indices(span).unwrap();
+            let (drill, ring) = (span(via.drill), span(via.return_vias.via.span));
+            let fence = span(via.pour.fence.unwrap().via.span);
+            [via.entry_layer, via.exit_layer, drill.0, drill.1, ring.0, ring.1, fence.0, fence.1]
+        };
+        assert_eq!(numbers(&via), [0, 4, 0, 6, 2, 6, 0, 8]);
+
+        // A solder mask on top moves all of them, a dielectric below the entry layer the lower ones
+        let mut active = None;
+        assert!(via.stackup.insert_top_soldermask(0.025e-3, 3.5, &mut active));
+        via.follow_layers(LayerEdit::Inserted { at: 0, count: 1 });
+        assert_eq!(numbers(&via), [1, 5, 1, 7, 3, 7, 1, 9]);
+        let extra = StackupLayer::dielectric("Extra", "FR-4", 0.1e-3, 4.2, DielectricKind::Dielectric);
+        via.stackup.insert_dielectric(2, extra, &mut active);
+        via.follow_layers(LayerEdit::Inserted { at: 2, count: 1 });
+        assert_eq!(numbers(&via), [1, 6, 1, 8, 4, 8, 1, 10]);
+
+        // The plane at L4 goes one up, and the return vias still start on it
+        assert_eq!(via.stackup.move_up(4), 3);
+        via.follow_layers(LayerEdit::Swapped { upper: 3 });
+        assert_eq!(numbers(&via), [1, 6, 1, 8, 3, 8, 1, 10]);
+
+        assert!(via.stackup.remove_layer(0, &mut active));
+        via.follow_layers(LayerEdit::Removed { at: 0 });
+        assert_eq!(numbers(&via), [0, 5, 0, 7, 2, 7, 0, 9]);
+        via.validate().unwrap();
+
+        // Without the exit's own layer, the via goes to the next signal layer, and its drill with it
+        via.stackup.remove_layer(6, &mut active);
+        via.follow_layers(LayerEdit::Removed { at: 6 });
+        assert!(via.stackup.remove_layer(5, &mut active));
+        via.follow_layers(LayerEdit::Removed { at: 5 });
+        let signals = via.stackup.signal_layer_indices();
+        assert_eq!((via.entry_layer, via.exit_layer), (0, *signals.last().unwrap()));
+        assert_eq!(via.drill, ViaSpan::Layers { top: 0, bottom: via.exit_layer });
+        via.validate().unwrap();
+
+        // A drill can't stop in a dielectric, and the error says where it can
+        via.drill = ViaSpan::Layers { top: 1, bottom: via.exit_layer };
+        let err = via.validate().unwrap_err();
+        assert!(err.contains("those are L0, L2"), "{err}");
     }
 }

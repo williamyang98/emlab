@@ -1259,6 +1259,30 @@ impl PcbStackup {
     }
 }
 
+/// What an edit did to the order of the layers, so that what is set for a layer can follow it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerEdit {
+    /// `count` new layers, the first of them at `at`.
+    Inserted { at: usize, count: usize },
+    Removed { at: usize },
+    /// Layer `upper` and the one below it changed places.
+    Swapped { upper: usize },
+}
+
+impl LayerEdit {
+    /// Where `layer` is after the edit, or `None` if it was removed.
+    pub fn moved(self, layer: usize) -> Option<usize> {
+        match self {
+            Self::Inserted { at, count } if layer >= at => Some(layer + count),
+            Self::Removed { at } if layer == at => None,
+            Self::Removed { at } if layer > at => Some(layer - 1),
+            Self::Swapped { upper } if layer == upper => Some(upper + 1),
+            Self::Swapped { upper } if layer == upper + 1 => Some(upper),
+            _ => Some(layer),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

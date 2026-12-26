@@ -74,9 +74,7 @@ pub fn trace_widths_ui(
         };
         // Shared by both sides of the row.
         let setting = std::cell::Cell::new(before);
-        let what = Editing::TraceWidth {
-            layer: config.copper_idx(layer).unwrap_or(0),
-        };
+        let what = Editing::TraceWidth { layer };
         panels::watch_edit(ui, editing, what, |ui| {
             egui::Sides::new().shrink_left().show(
                 ui,

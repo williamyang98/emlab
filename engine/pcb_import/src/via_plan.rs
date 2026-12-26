@@ -387,34 +387,14 @@ impl Tracer<'_> {
             antipads.last().copied().filter(|exit_r| (exit_r - antipad_r).abs() > 0.03e-3);
 
         let return_vias = step.return_vias(board, &self.references, antipad_r);
-        let copper_rows: Vec<usize> = board
-            .stackup
-            .layers
-            .iter()
-            .enumerate()
-            .filter_map(|(i, l)| l.is_copper().then_some(i))
-            .collect();
-        let entry_cu = copper_rows
-            .iter()
-            .position(|&r| r == jump_p.entry_layer)
-            .unwrap_or(0);
-        let exit_cu = copper_rows
-            .iter()
-            .position(|&r| r == jump_p.exit_layer)
-            .unwrap_or(copper_rows.len().saturating_sub(1));
-        let (top_cu, bot_cu) = if entry_cu <= exit_cu {
-            (entry_cu, exit_cu)
-        } else {
-            (exit_cu, entry_cu)
-        };
 
         let ring = step.return_via_ring(&return_vias, barrel_r);
         let pitch = via_pitch_m.unwrap_or(0.0);
         let board_width_m = (pitch + 2.0 * ring.distance_m + 4.0e-3).max(8.0e-3);
         let mut via_cfg = ViaConfig {
             stackup: self.stackup_at(jump_p, ExtraGround::None),
-            entry_layer: top_cu,
-            exit_layer: bot_cu,
+            entry_layer: jump_p.entry_layer.min(jump_p.exit_layer),
+            exit_layer: jump_p.entry_layer.max(jump_p.exit_layer),
             drill_diameter_m: drill_d,
             pad_diameter_m: pad_d,
             antipad_diameter_m: 2.0 * antipad_r.max(barrel_r + 0.10e-3),
@@ -434,7 +414,7 @@ impl Tracer<'_> {
         };
         // The model goes from the top down
         let mut widths = [step.entry_width_m, step.exit_width_m];
-        if entry_cu > exit_cu {
+        if jump_p.entry_layer > jump_p.exit_layer {
             widths.reverse();
         }
         if let Some(width_m) = widths[0].or(widths[1]) {
@@ -455,10 +435,10 @@ impl Tracer<'_> {
         };
         let is_plane = |row: &usize| via_cfg.stackup.layers[*row].is_plane();
         let (on_planes, on_signals): (Vec<usize>, Vec<usize>) =
-            copper_rows.iter().copied().filter(has_unused_pad).partition(is_plane);
+            via_cfg.copper_indices().into_iter().filter(has_unused_pad).partition(is_plane);
         via_cfg.plane_pads = !on_planes.is_empty();
         via_cfg.non_functional_pads = !on_signals.is_empty();
-        set_drill(&mut via_cfg, &jump_p.drill, &copper_rows);
+        set_drill(&mut via_cfg, &jump_p.drill);
         // The model needs two layers of ground
         for extra in [ExtraGround::FarOff, ExtraGround::BesideTraces] {
             if via_cfg.validate().is_ok() {
@@ -470,36 +450,31 @@ impl Tracer<'_> {
     }
 }
 
-/// Sets which layers `via` is drilled between, and what is drilled out of it again. `copper_rows` are the
-/// stackup rows of the copper layers.
-fn set_drill(via: &mut ViaConfig, drill: &DrillHole, copper_rows: &[usize]) {
-    let ordinal = |row: usize| copper_rows.iter().position(|&r| r == row);
-    let rows = [drill.start_layer, drill.end_layer];
-    let (Some(a), Some(b)) = (ordinal(rows[0]), ordinal(rows[1])) else {
+/// Sets which layers `via` is drilled between, and what is drilled out of it again.
+fn set_drill(via: &mut ViaConfig, drill: &DrillHole) {
+    let (top, bottom) = (drill.start_layer.min(drill.end_layer), drill.start_layer.max(drill.end_layer));
+    if via.span_indices(ViaSpan::Layers { top, bottom }).is_none() {
         return;
-    };
-    let (top, bottom) = (a.min(b), a.max(b));
-    if top > 0 || bottom + 1 < copper_rows.len() {
+    }
+    if via.span_indices(ViaSpan::Through) != Some((top, bottom)) {
         via.drill = ViaSpan::Layers { top, bottom };
     }
 
-    let (Some(stop_row), Some(z)) = (drill.backdrill_to_layer, via.layer_z_spans()) else {
-        return;
-    };
-    let Some(stop) = ordinal(stop_row) else {
+    let is_copper = |&row: &usize| via.stackup.layers.get(row).is_some_and(|layer| layer.is_copper());
+    let (Some(stop), Some(z)) = (drill.backdrill_to_layer.filter(is_copper), via.layer_z_spans()) else {
         return;
     };
     // The barrel stays down to the layer where the backdrill stops, and a little past it
     let mut backdrill = Backdrill::for_drill(via.drill_diameter_m);
-    let (entry, exit) = (copper_rows[via.entry_layer], copper_rows[via.exit_layer]);
-    if stop >= via.exit_layer {
-        backdrill.residual_stub_m += z[exit].0 - z[stop_row].0;
-        if backdrill.residual_stub_m < z[exit].0 - z[copper_rows[bottom]].0 {
+    let (entry, exit) = (via.entry_layer, via.exit_layer);
+    if stop >= exit {
+        backdrill.residual_stub_m += z[exit].0 - z[stop].0;
+        if backdrill.residual_stub_m < z[exit].0 - z[bottom].0 {
             via.backdrill_bottom = Some(backdrill);
         }
-    } else if stop <= via.entry_layer {
-        backdrill.residual_stub_m += z[stop_row].1 - z[entry].1;
-        if backdrill.residual_stub_m < z[copper_rows[top]].1 - z[entry].1 {
+    } else if stop <= entry {
+        backdrill.residual_stub_m += z[stop].1 - z[entry].1;
+        if backdrill.residual_stub_m < z[top].1 - z[entry].1 {
             via.backdrill_top = Some(backdrill);
         }
     }

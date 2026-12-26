@@ -146,8 +146,11 @@ impl ViaDesigner {
             ui.add_space(4.0);
 
             let layers = &mut self.selected_layer;
-            let edited = compact_stackup_list_ui(ui, &mut config.stackup, layers, None).changed;
-            if edited {
+            let list = compact_stackup_list_ui(ui, &mut config.stackup, layers, None);
+            let edited = list.changed;
+            if let Some(edit) = list.edit {
+                config.follow_layers(edit);
+            } else if edited {
                 config.fit_layers_to_stackup();
             }
             ui.add_space(6.0);

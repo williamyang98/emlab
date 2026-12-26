@@ -11,15 +11,15 @@ use crate::{
     ViaConfig, ViaShape, ViaSpan, preview3d::Editing,
 };
 
-/// `L4 · Inner Signal` for copper layer `ordinal`, numbered by its row in the stackup.
-pub fn layer_name(config: &ViaConfig, ordinal: usize) -> String {
-    match config.copper_idx(ordinal) {
-        Some(i) => format!("L{i} · {}", config.stackup.layers[i].name),
+/// `L4 · Inner Signal` for `layer` of the stackup.
+pub fn layer_name(config: &ViaConfig, layer: usize) -> String {
+    match config.stackup.layers.get(layer) {
+        Some(l) => format!("L{layer} · {}", l.name),
         None => "—".to_owned(),
     }
 }
 
-/// A combo box over copper ordinals `options`, writing the pick into `value`.
+/// A combo box over the layers in `options`, writing the pick into `value`.
 fn layer_combo(
     ui: &mut egui::Ui,
     id: &str,
@@ -31,8 +31,8 @@ fn layer_combo(
         .width(ui.available_width().min(180.0))
         .selected_text(layer_name(config, *value))
         .show_ui(ui, |ui| {
-            for &o in options {
-                ui.selectable_value(value, o, layer_name(config, o));
+            for &i in options {
+                ui.selectable_value(value, i, layer_name(config, i));
             }
         })
         .response
@@ -62,9 +62,7 @@ fn length_drag(
 /// The via's layer settings. Returns `true` when any changed.
 pub fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit) -> bool {
     let copper = config.copper_indices();
-    let signals: Vec<usize> = (0..copper.len())
-        .filter(|&o| config.stackup.layers[copper[o]].is_signal())
-        .collect();
+    let signals = config.stackup.signal_layer_indices();
     if signals.len() < 2 {
         ui.label(egui::RichText::new("The via needs two signal layers.").weak());
         return false;
@@ -86,7 +84,7 @@ pub fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit
     let exit_options: Vec<usize> = signals
         .iter()
         .copied()
-        .filter(|&o| o > config.entry_layer)
+        .filter(|&i| i > config.entry_layer)
         .collect();
     let mut exit = config.exit_layer;
     ui::setting_row(ui, "Exit", "Signal layer of the exit trace and port 2", |ui| {
@@ -132,8 +130,9 @@ pub fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit
     if let ViaSpan::Layers { top, bottom } = config.drill {
         let snapshot = config.clone();
         let (mut top, mut bottom) = (top, bottom);
-        let top_options: Vec<usize> = (0..=config.entry_layer).collect();
-        let bottom_options: Vec<usize> = (config.exit_layer..copper.len()).collect();
+        let options = |keep: &dyn Fn(usize) -> bool| copper.iter().copied().filter(|&i| keep(i)).collect::<Vec<_>>();
+        let top_options = options(&|i| i <= config.entry_layer);
+        let bottom_options = options(&|i| i >= config.exit_layer);
         ui::setting_row(ui, "From", "Copper layer the drill starts on", |ui| {
             layer_combo(ui, "via_3d:drill_top", &snapshot, &mut top, &top_options)
         });
@@ -501,7 +500,7 @@ fn format_angles(deg: &[f64]) -> String {
 /// The return vias' placement, shape and drill span. Returns `true` when any changed.
 pub fn return_vias_ui(ui: &mut egui::Ui, config: &mut ViaConfig) -> bool {
     let mut changed = false;
-    let n_copper = config.copper_indices().len();
+    let copper = config.copper_indices();
     let is_diff = config.is_differential();
     let snapshot = config.clone();
     let ring = &mut config.return_vias;
@@ -613,11 +612,10 @@ pub fn return_vias_ui(ui: &mut egui::Ui, config: &mut ViaConfig) -> bool {
     );
     match (custom, ring.via.span) {
         (true, ViaSpan::Through) => {
-            ring.via.span = ViaSpan::Layers {
-                top: 0,
-                bottom: n_copper.saturating_sub(1),
-            };
-            changed = true;
+            if let (Some(&top), Some(&bottom)) = (copper.first(), copper.last()) {
+                ring.via.span = ViaSpan::Layers { top, bottom };
+                changed = true;
+            }
         }
         (false, ViaSpan::Layers { .. }) => {
             ring.via.span = ViaSpan::Through;
@@ -627,15 +625,15 @@ pub fn return_vias_ui(ui: &mut egui::Ui, config: &mut ViaConfig) -> bool {
     }
     if let ViaSpan::Layers { top, bottom } = ring.via.span {
         let (mut top, mut bottom) = (top, bottom);
-        let top_options: Vec<usize> = (0..n_copper.saturating_sub(1)).collect();
-        let bottom_options: Vec<usize> = (top + 1..n_copper).collect();
+        let top_options = &copper[..copper.len().saturating_sub(1)];
         ui::setting_row(ui, "From", "Copper layer the return vias start on", |ui| {
-            layer_combo(ui, "via_3d:ring_top", &snapshot, &mut top, &top_options)
+            layer_combo(ui, "via_3d:ring_top", &snapshot, &mut top, top_options)
         });
+        let bottom_options: Vec<usize> = copper.iter().copied().filter(|&i| i > top).collect();
+        bottom = bottom.max(bottom_options.first().copied().unwrap_or(bottom));
         ui::setting_row(ui, "To", "Copper layer the return vias stop on", |ui| {
             layer_combo(ui, "via_3d:ring_bottom", &snapshot, &mut bottom, &bottom_options)
         });
-        let bottom = bottom.max(top + 1).min(n_copper.saturating_sub(1));
         if (ViaSpan::Layers { top, bottom }) != ring.via.span {
             ring.via.span = ViaSpan::Layers { top, bottom };
             changed = true;

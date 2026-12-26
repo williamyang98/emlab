@@ -8,7 +8,7 @@ use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind
 use egui_material_icons::{MaterialIcon, icons};
 
 use crate::model::{
-    CopperContent, DielectricKind, DielectricPreset,
+    CopperContent, DielectricKind, DielectricPreset, LayerEdit,
     LengthUnit, PcbStackup, StackupLayer, StackupLayerKind,
 };
 use crate::palette::{DielectricAppearance, PcbTheme};
@@ -245,8 +245,16 @@ pub struct DiagramOverlay {
 pub struct StackupTableResponse {
     /// `true` if any layer property, ordering, or count was modified.
     pub changed: bool,
+    /// How the layers were inserted, removed or reordered, if they were.
+    pub edit: Option<LayerEdit>,
     /// Updated active signal layer index if layers were inserted, removed, or reordered.
     pub remapped_active_signal: Option<usize>,
+}
+
+impl StackupTableResponse {
+    fn edited(&mut self, edit: LayerEdit) {
+        (self.changed, self.edit) = (true, Some(edit));
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -493,27 +501,20 @@ fn layer_list_ui(
         if *selected_layer == Some(idx) {
             *selected_layer = Some(new_idx);
         }
-        resp.changed = true;
+        resp.edited(LayerEdit::Swapped { upper: new_idx });
     } else if let Some(idx) = pending_move_down
         && let Some(new_idx) = stackup.move_down_tracking(idx, &mut tracked_sig)
     {
         if *selected_layer == Some(idx) {
             *selected_layer = Some(new_idx);
         }
-        resp.changed = true;
+        resp.edited(LayerEdit::Swapped { upper: idx });
     } else if let Some(idx) = pending_delete
         && stackup.remove_layer(idx, &mut tracked_sig)
     {
-        *selected_layer = selected_layer.and_then(|s| {
-            if s == idx {
-                None
-            } else if s > idx {
-                Some(s - 1)
-            } else {
-                Some(s)
-            }
-        });
-        resp.changed = true;
+        let edit = LayerEdit::Removed { at: idx };
+        *selected_layer = selected_layer.and_then(|s| edit.moved(s));
+        resp.edited(edit);
     }
 
     // Compact add-layer strip
@@ -539,14 +540,15 @@ fn layer_list_ui(
             && stackup.insert_top_soldermask(0.025e-3, 3.5, &mut tracked_sig)
         {
             *selected_layer = Some(0);
-            resp.changed = true;
+            resp.edited(LayerEdit::Inserted { at: 0, count: 1 });
         }
         if !has_bot_mask
             && ui.small_button("+ Bot Mask").clicked()
             && stackup.insert_bottom_soldermask(0.025e-3, 3.5)
         {
-            *selected_layer = Some(stackup.layers.len() - 1);
-            resp.changed = true;
+            let at = stackup.layers.len() - 1;
+            *selected_layer = Some(at);
+            resp.edited(LayerEdit::Inserted { at, count: 1 });
         }
         if ui.small_button("+ Dielectric").clicked() {
             let insert_at = selected_layer
@@ -558,7 +560,7 @@ fn layer_list_ui(
                 &mut tracked_sig,
             );
             *selected_layer = Some(idx);
-            resp.changed = true;
+            resp.edited(LayerEdit::Inserted { at: idx, count: 1 });
         }
         if ui
             .add_enabled(broadside.is_none(), egui::Button::new("+ Signal").small())
@@ -573,13 +575,13 @@ fn layer_list_ui(
                 .iter()
                 .find(|l| l.is_copper())
                 .map_or(0.035e-3, |l| l.thickness_m);
-            let (cu_idx, _) = stackup.insert_copper_safely(
+            let (cu_idx, count) = stackup.insert_copper_safely(
                 insert_at,
                 StackupLayer::signal("Signal", default_t),
                 &mut tracked_sig,
             );
             *selected_layer = Some(cu_idx);
-            resp.changed = true;
+            resp.edited(LayerEdit::Inserted { at: insert_at, count });
         }
         if ui.small_button("+ Ground").clicked() {
             let mut insert_at = selected_layer
@@ -597,13 +599,13 @@ fn layer_list_ui(
                 .iter()
                 .find(|l| l.is_copper())
                 .map_or(0.035e-3, |l| l.thickness_m);
-            let (cu_idx, _) = stackup.insert_copper_safely(
+            let (cu_idx, count) = stackup.insert_copper_safely(
                 insert_at,
                 StackupLayer::plane("GND Plane", default_t),
                 &mut tracked_sig,
             );
             *selected_layer = Some(cu_idx);
-            resp.changed = true;
+            resp.edited(LayerEdit::Inserted { at: insert_at, count });
         }
     });
 

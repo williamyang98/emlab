@@ -55,7 +55,7 @@ class GroundVia:
         """`diameter_m` is a round via's drill, or for a square one that of the round via it stands in
         for (its side is `0.847 * diameter_m`). `shape` is `"round"` or `"square"`: a
         square via lines up with the grid and meshes with fewer cells. `span` is `None` for a
-        through hole, or the `(top, bottom)` copper layers it joins, counted from 0 at the top.
+        through hole, or the `(top, bottom)` layers it joins, by their index in `stackup.layers`.
         The default is a round through hole 0.3 mm in diameter."""
     def replace(
         self,
@@ -304,9 +304,9 @@ class ViaConfig:
           setting again, where the same impedance can need another width on another layer.
         - The stackup's copper thickness is that of everything on the layer: traces, pads, pour or
           plane.
-        - `entry_layer` and `exit_layer` are the copper layers of the traces, counted from 0 at
-          the top. `drill` is `None` for a through hole, or the `(top, bottom)` copper layers the
-          barrel joins; barrel past a feed layer is a stub (see `stubs`), which
+        - `entry_layer` and `exit_layer` are the layers of the traces. A layer's number is its
+          index in `stackup.layers`, which the page shows too. `drill` is `None` for a through
+          hole, or the `(top, bottom)` layers the barrel joins; barrel past a feed layer is a stub (see `stubs`), which
           `backdrill_top` and `backdrill_bottom` drill out from that face.
         - `pour` sets the clearances and fence of the ground copper on the layers the stackup
           pours (see `with_poured_feeds`), and `return_vias` is the ring of ground
@@ -403,14 +403,14 @@ class ViaConfig:
     def exit_antipad_diameter_m(self) -> float | None: ...
     @property
     def entry_layer(self) -> int:
-        """Copper layer of the entry trace (port 1), counted from 0 at the top."""
+        """Layer of the entry trace (port 1): its index in `stackup.layers`, the number that the page shows."""
     @property
     def exit_layer(self) -> int:
-        """Copper layer of the exit trace (port 2), counted from 0 at the top."""
+        """Layer of the exit trace (port 2): its index in `stackup.layers`, the number that the page shows."""
     @property
     def drill(self) -> tuple[int, int] | None:
-        """The signal via's drill span: `None` through the board, or the `(top, bottom)` copper
-        layers it joins."""
+        """The signal via's drill span: `None` through the board, or the `(top, bottom)`
+        layers it joins, by their index in `stackup.layers`."""
     @property
     def backdrill_top(self) -> Backdrill | None: ...
     @property

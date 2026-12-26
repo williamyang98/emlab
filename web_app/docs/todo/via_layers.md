@@ -1,7 +1,8 @@
 # Vias, Layer by Layer
 
-A plan, of which step 1 is built. The [Via page](../design/via_page) gets one table for the copper layers and one for
-the dielectrics. Antipads and pads are set for each layer, and all round sizes are diameters, as on a drill list.
+A plan, of which steps 1 and 2 are built. The [Via page](../design/via_page) gets one table for the copper layers and
+one for the dielectrics. Antipads and pads are set for each layer, and all round sizes are diameters, as on a drill
+list.
 
 **Why.** Today a via has at most two antipad sizes, one for each half of the board, and unused pads are on for all
 signal layers or for all planes. Real boards have both layer by layer. The settings of one layer are also spread over
@@ -210,10 +211,10 @@ via = via.with_layer(8, antipad_diameter_m=1.3e-3, pad=True)
 via = via.with_layer(8, antipad_diameter_m=None)  # As all the others again
 ```
 
-- **Layers have the number that the page shows**, also in `entry_layer`, `exit_layer` and the spans of drills. Those
-  count only copper today, so the layer shown as L6 is `exit_layer=3`.
-- **What is set for a layer moves with it** when layers are added, moved or removed above it. The list of layers has
-  to report what it did for that, as today it only says that something changed.
+- **Layers have the number that the page shows**, also in `entry_layer`, `exit_layer` and the spans of drills. It is
+  the index in `stackup.layers`.
+- **What is set for a layer moves with it** when layers are added, moved or removed above it. The list of layers
+  reports each of these as a `LayerEdit`, and `ViaConfig::follow_layers` applies it.
 - **Old names are not kept.** Python names the new one in its error.
 
 ## Steps
@@ -222,8 +223,8 @@ The app works after each step, and each is a commit.
 
 1. **Diameters.** Done: the drill, antipads, return and fence vias and the backdrill are diameters in Rust, Python and
    the panels of today. The ring of return vias has a distance, from the middle of the signal via.
-2. **Layer numbers.** `entry_layer`, `exit_layer` and the drill spans use the number shown on the page, and follow
-   edits of the stackup. Done when results are unchanged, and a test adds, moves and removes layers above the via.
+2. **Layer numbers.** Done: `entry_layer`, `exit_layer` and the drill spans use the number shown on the page, and
+   follow edits of the stackup.
 3. **Antipads and pads per layer** in the model, the geometry of both solvers, the 3D preview and Python. The presets
    keep their openings, which are 1.10 mm in most poured layers and 1.00 mm in planes. The panels of today set them
    for all layers until step 6. Done when the presets are unchanged, and tests change one antipad and one pad and see

@@ -330,7 +330,7 @@ def test_via_layers_drill_and_stubs() -> None:
     two = ViaConfig.from_preset("2_layer_through_hole")
     assert [layer.kind for layer in two.stackup.layers][::2] == ["poured_signal", "poured_signal"]
     stub = ViaConfig.stub_6layer()
-    assert (stub.entry_layer, stub.exit_layer, stub.drill, stub.via_kind) == (0, 2, None, "through")
+    assert (stub.entry_layer, stub.exit_layer, stub.drill, stub.via_kind) == (0, 4, None, "through")
     [long] = stub.stubs()
     assert long.side == "bottom" and long.length_m == pytest.approx(1.6 * MM)
     assert 18e9 < long.quarter_wave_hz < 26e9
@@ -345,10 +345,12 @@ def test_via_layers_drill_and_stubs() -> None:
     with pytest.raises(TypeError, match="needs diameter_m"):
         Backdrill()  # type: ignore[call-arg]
 
-    blind = stub.replace(drill=(0, 2))
+    blind = stub.replace(drill=(0, 4))
     assert blind == ViaConfig.blind_6layer() and blind.via_kind == "blind" and blind.stubs() == []
-    with pytest.raises(ValueError):
-        stub.replace(drill=(1, 2))
+    with pytest.raises(ValueError, match="reach both the entry and exit"):
+        stub.replace(drill=(2, 4))
+    with pytest.raises(ValueError, match="those are L0, L2, L4"):
+        stub.replace(drill=(0, 5))
 
 
 def test_via_return_ring_pour_and_fence() -> None:

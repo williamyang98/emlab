@@ -151,9 +151,10 @@ impl Case {
                 StackupLayer::dielectric("Dielectric", "FR-4", mm(thickness_mm), epsilon_r, DielectricKind::Dielectric)
             }
         });
-        let copper: Vec<_> = self.layers.iter().filter(|l| !matches!(l, Layer::Dielectric { .. })).collect();
-        let exit_layer = copper.iter().rposition(|l| matches!(l, Layer::Signal { .. })).ok_or("no signal layer")?;
-        let last_plane = copper.iter().rposition(|l| matches!(l, Layer::Plane { .. })).ok_or("no plane")?;
+        let exit_layer = self.layers.iter().rposition(|l| matches!(l, Layer::Signal { .. })).ok_or("no signal layer")?;
+        let is_plane = |l: &Layer| matches!(l, Layer::Plane { .. });
+        let first_plane = self.layers.iter().position(is_plane).ok_or("no plane")?;
+        let last_plane = self.layers.iter().rposition(is_plane).ok_or("no plane")?;
         let [entry_width, exit_width] = self.trace_widths_mm.map(mm);
         let [entry_length_m, exit_length_m] = self.trace_lengths_mm.map(mm);
         Ok(ViaConfig {
@@ -174,7 +175,7 @@ impl Case {
                 via: GroundViaSpec {
                     diameter_m: mm(self.drill_mm),
                     shape: ViaShape::Round,
-                    span: ViaSpan::Layers { top: 1, bottom: last_plane },
+                    span: ViaSpan::Layers { top: first_plane, bottom: last_plane },
                 },
                 angles: RingAngles::Placed(self.return_vias_mm.iter().map(|&[x, y]| (mm(x), mm(y))).collect()),
                 mirror: false,

@@ -26,8 +26,8 @@ use crate::{
     via_25d::PyCoaxAnalytics,
 };
 
-/// A drill span from Python: `None` through the board, or `(top, bottom)` copper layers counted
-/// from 0 at the top, both included.
+/// A drill span from Python: `None` through the board, or the `(top, bottom)` layers it starts and
+/// stops on, by their index in the stackup.
 fn span_from_py(span: Option<(usize, usize)>) -> ViaSpan {
     span.map_or(ViaSpan::Through, |(top, bottom)| ViaSpan::Layers { top, bottom })
 }
@@ -98,7 +98,7 @@ impl PyGroundVia {
     /// `diameter_m` is a round via's drill, or for a square one that of the round via it stands in
     /// for (its side is `0.847 * diameter_m`). `shape` is `"round"` or `"square"`: a
     /// square via lines up with the grid and meshes with fewer cells. `span` is `None` for a
-    /// through hole, or the `(top, bottom)` copper layers it joins, counted from 0 at the top.
+    /// through hole, or the `(top, bottom)` layers it joins, by their index in `stackup.layers`.
     #[new]
     #[pyo3(signature = (**fields))]
     fn new(fields: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
@@ -804,20 +804,20 @@ impl PyViaConfig {
         self.inner.exit_antipad_diameter_m
     }
 
-    /// Copper layer of the entry trace (port 1), counted from 0 at the top.
+    /// Layer of the entry trace (port 1): its index in `stackup.layers`, the number that the page shows.
     #[getter]
     fn entry_layer(&self) -> usize {
         self.inner.entry_layer
     }
 
-    /// Copper layer of the exit trace (port 2), counted from 0 at the top.
+    /// Layer of the exit trace (port 2): its index in `stackup.layers`, the number that the page shows.
     #[getter]
     fn exit_layer(&self) -> usize {
         self.inner.exit_layer
     }
 
-    /// The signal via's drill span: `None` through the board, or the `(top, bottom)` copper
-    /// layers it joins.
+    /// The signal via's drill span: `None` through the board, or the `(top, bottom)`
+    /// layers it joins, by their index in `stackup.layers`.
     #[getter]
     fn drill(&self) -> Option<(usize, usize)> {
         span_to_py(self.inner.drill)

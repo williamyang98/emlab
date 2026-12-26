@@ -127,7 +127,7 @@ mod tests {
         assert_eq!(after(&|c| *c = c.with_differential(true)), ["another kind of via"]);
         let both = after(&|c| {
             c.pad_diameter_m = 0.7e-3;
-            c.drill = ViaSpan::Layers { top: 0, bottom: 3 };
+            c.drill = ViaSpan::Layers { top: 0, bottom: 6 };
         });
         assert_eq!(both, ["Dp 0.60 → 0.70 mm", "layers of the drill"]);
         // The exit has the same width until it gets one of its own

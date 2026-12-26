@@ -15,8 +15,8 @@ pub fn geometry_rows(cfg: &ViaConfig, unit: LengthUnit) -> Vec<(String, String)>
         format!(
             "{} · L{} → L{}",
             cfg.via_kind().label(),
-            cfg.copper_idx(cfg.entry_layer).unwrap_or(0),
-            cfg.copper_idx(cfg.exit_layer).unwrap_or(0)
+            cfg.entry_layer,
+            cfg.exit_layer
         ),
     ));
     if !cfg.pour_layer_indices().is_empty() {

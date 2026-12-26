@@ -924,7 +924,7 @@ mod tests {
         let mut board = board_with_a_stub();
         board.drills[0].end_layer = 4;
         let (blind, blind_res) = via_and_profile(board);
-        assert_eq!(blind.via.drill, ViaSpan::Layers { top: 0, bottom: 2 });
+        assert_eq!(blind.via.drill, ViaSpan::Layers { top: 0, bottom: 4 });
 
         let mut board = board_with_a_stub();
         board.drills[0].backdrill_to_layer = Some(4);

@@ -12,14 +12,14 @@ use via_3d::{
     ViaOptimiseSpec, ViaOptimiseStatus, ViaShape, ViaSolver, ViaSpan, ViaTopology, optimise_via_fdtd, simulate_via,
 };
 
-/// An even ring of `count` buried L2–L3 return vias, as the 4-layer presets use.
+/// An even ring of `count` buried L2–L4 return vias, as the 4-layer presets use.
 fn even_ring(count: u32, distance_m: f64, diameter_m: f64) -> ReturnViaRing {
     ReturnViaRing {
         distance_m,
         via: GroundViaSpec {
             diameter_m,
             shape: ViaShape::Round,
-            span: ViaSpan::Layers { top: 1, bottom: 2 },
+            span: ViaSpan::Layers { top: 2, bottom: 4 },
         },
         angles: RingAngles::Explicit((0..count).map(|k| 360.0 * f64::from(k) / f64::from(count)).collect()),
         mirror: true,
@@ -99,13 +99,13 @@ fn config_validation_rejects_invalid_geometries() {
     }
     assert!(bad_er.validate().is_err());
 
-    // Return vias must join two ground layers. With L3 gone the buried L2–L3 ring meets only one,
+    // Return vias must join two ground layers. With L4 gone the buried L2–L4 ring meets only one,
     // and so does the through-hole ring it turns into, until ground is poured round the traces.
     let mut one_plane = ViaConfig::coax_4layer_default();
     let mut active = None;
     one_plane.stackup.remove_layer(4, &mut active);
-    one_plane.fit_layers_to_stackup();
-    assert_eq!(one_plane.exit_layer, 2);
+    one_plane.follow_layers(pcb_stackup::LayerEdit::Removed { at: 4 });
+    assert_eq!(one_plane.exit_layer, 5);
     let err = one_plane.validate().unwrap_err();
     assert!(err.contains("two ground layers"), "{err}");
     assert_eq!(one_plane.return_vias.via.span, ViaSpan::Through);
@@ -117,10 +117,10 @@ fn config_validation_rejects_invalid_geometries() {
     on_plane.exit_layer = 2;
     assert!(on_plane.validate().is_err());
     let mut upside_down = ViaConfig::stub_6layer_default();
-    (upside_down.entry_layer, upside_down.exit_layer) = (2, 0);
+    (upside_down.entry_layer, upside_down.exit_layer) = (4, 0);
     assert!(upside_down.validate().is_err());
     let mut short_drill = ViaConfig::stub_6layer_default();
-    short_drill.drill = ViaSpan::Layers { top: 0, bottom: 1 };
+    short_drill.drill = ViaSpan::Layers { top: 0, bottom: 2 };
     assert!(short_drill.validate().is_err());
 
     // A backdrill needs a stub to remove, and must leave the feed layer alone.
@@ -391,7 +391,7 @@ fn backdrilling_and_blind_drills_shorten_the_stub() {
 #[test]
 fn non_functional_pads_sit_only_on_crossed_signal_layers() {
     let mut cfg = ViaConfig::stub_6layer_default();
-    cfg.exit_layer = 5;
+    cfg.exit_layer = 10;
     cfg.validate().unwrap();
     assert!(cfg.stubs().is_empty());
     assert!(cfg.build().unwrap().find_shape("nfp_L4").is_err());
@@ -415,20 +415,6 @@ fn plane_pads_sit_inside_the_antipads() {
     // One as large as its antipad would touch the plane
     cfg.antipad_diameter_m = cfg.pad_diameter_m;
     assert!(!cfg.has_plane_pad(planes[0]));
-}
-
-#[test]
-fn layers_follow_the_stackup_when_it_changes() {
-    let mut cfg = ViaConfig::stub_6layer_default();
-    cfg.drill = ViaSpan::Layers { top: 0, bottom: 5 };
-    // Drop L5 and the prepreg above it: L6 becomes L5.
-    let mut active = None;
-    cfg.stackup.remove_layer(8, &mut active);
-    cfg.stackup.remove_layer(8, &mut active);
-    cfg.fit_layers_to_stackup();
-    assert_eq!((cfg.entry_layer, cfg.exit_layer), (0, 2));
-    assert_eq!(cfg.drill, ViaSpan::Layers { top: 0, bottom: 4 });
-    cfg.validate().unwrap();
 }
 
 fn clean_mesh_warnings(report: &MeshReport) -> Vec<&String> {
@@ -508,7 +494,7 @@ fn pour_follows_the_differential_dogbones_and_every_signal_layer() {
     }
     assert!(scene.find_shape("pour_clear_L10_exit").is_err());
     let blind = ViaConfig {
-        drill: ViaSpan::Layers { top: 0, bottom: 2 },
+        drill: ViaSpan::Layers { top: 0, bottom: 4 },
         ..stub.clone()
     };
     assert!(blind.build().unwrap().find_shape("pour_clear_L10_pad").is_err());
@@ -1101,6 +1087,7 @@ fn copper_takes_its_layers_thickness() {
     // Solder mask fills in round surface copper.
     let mut active = None;
     assert!(cfg.stackup.insert_top_soldermask(25e-6, 3.5, &mut active));
+    cfg.follow_layers(pcb_stackup::LayerEdit::Inserted { at: 0, count: 1 });
     let scene = cfg.build().unwrap();
     let z = cfg.layer_z_spans().unwrap()[cfg.copper_indices()[0]].0 + 5e-6;
     let (material, _) = scene.eval_volume(Vector3::new(between.0, between.1, z));

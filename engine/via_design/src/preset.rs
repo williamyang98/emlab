@@ -77,7 +77,7 @@ impl ViaConfig {
         let bare = |stackup, entry, exit| Self::fab_through_hole(stackup, entry, exit, false, false, res);
         // Its stub, below the stripline, is 1.6 mm long: it notches S21 near 22 GHz.
         let stub = |backdrill: bool| {
-            let via = fab(Self::stub_6layer(res).stackup, 0, 2, false);
+            let via = fab(Self::stub_6layer(res).stackup, 0, 4, false);
             Self {
                 backdrill_bottom: backdrill.then(|| Backdrill::for_drill(via.drill_diameter_m)),
                 duration_s: 1.2e-9,
@@ -85,25 +85,25 @@ impl ViaConfig {
             }
         };
         match preset {
-            P::TwoLayer => fab(Self::board_2layer(), 0, 1, false),
-            P::TwoLayerDifferential => fab(Self::board_2layer(), 0, 1, true),
-            P::FourLayer => fab(Self::board_4layer(), 0, 3, false),
-            P::FourLayerDifferential => fab(Self::board_4layer(), 0, 3, true),
+            P::TwoLayer => fab(Self::board_2layer(), 0, 2, false),
+            P::TwoLayerDifferential => fab(Self::board_2layer(), 0, 2, true),
+            P::FourLayer => fab(Self::board_4layer(), 0, 6, false),
+            P::FourLayerDifferential => fab(Self::board_4layer(), 0, 6, true),
             // Top to the stripline: the barrel below it is a stub only 0.2 mm long.
-            P::FourLayerToInner => fab(Self::board_4layer_inner(), 0, 2, false),
-            P::FourLayerToInnerDifferential => fab(Self::board_4layer_inner(), 0, 2, true),
+            P::FourLayerToInner => fab(Self::board_4layer_inner(), 0, 4, false),
+            P::FourLayerToInnerDifferential => fab(Self::board_4layer_inner(), 0, 4, true),
             P::SixLayerStub => stub(false),
             P::SixLayerBackdrilled => stub(true),
             P::SixLayerStriplineToStripline => Self {
                 duration_s: 1.2e-9,
-                ..bare(Self::board_6layer_striplines(), 2, 3)
+                ..bare(Self::board_6layer_striplines(), 4, 6)
             },
             P::FourLayerRingWithoutPour => Self {
                 return_vias: ReturnViaRing {
                     angles: RingAngles::Auto { count: 6 },
                     ..ReturnViaRing::default()
                 },
-                ..bare(Self::board_4layer(), 0, 3)
+                ..bare(Self::board_4layer(), 0, 6)
             },
         }
     }
