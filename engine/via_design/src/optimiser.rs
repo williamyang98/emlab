@@ -64,7 +64,7 @@ pub struct ViaOptimiseSpec {
     pub solver: ViaSolver,
     /// Impedance wanted along the whole path (`Z0` or `Z_diff`); also becomes `port_ohms`.
     pub target_ohms: f64,
-    /// Trace parameters to tune: any of one of [`Self::feed_choices`]. The others keep their value.
+    /// Trace parameters to tune: of [`Self::feed_params`], at most one for each trace. The others keep their value.
     pub feed: Vec<ViaOptimiseVar>,
     /// Via body parameters to fit.
     pub body: Vec<ViaOptimiseVar>,
@@ -81,15 +81,17 @@ impl ViaOptimiseSpec {
         ViaSearchParam::TraceWidth(FeedEnd::Exit),
     ];
 
-    /// The sets of trace parameters that can match the traces of `config`: both widths, or a
-    /// pair's gap. The gap is one value for both ends, so it is only offered when they are the same
-    /// line, and the exit traces have no gap of their own.
-    pub fn feed_choices(config: &ViaConfig) -> Vec<Vec<ViaSearchParam>> {
-        let mut out = vec![Self::TRACE_WIDTHS.to_vec()];
-        if config.is_differential() && config.exit_trace_gap_m.is_none() && config.feeds_match() {
-            out.push(vec![ViaSearchParam::TraceGap]);
-        }
-        out
+    /// The gap between a pair's traces at each port, tuned on its own.
+    pub const TRACE_GAPS: [ViaSearchParam; 2] = [
+        ViaSearchParam::TraceGap(FeedEnd::Entry),
+        ViaSearchParam::TraceGap(FeedEnd::Exit),
+    ];
+
+    /// Trace parameters of `config` that can be tuned, with whether each is by default. Width and gap
+    /// of a trace both set its impedance, so only one of them can be tuned.
+    pub fn feed_params(config: &ViaConfig) -> Vec<(ViaSearchParam, bool)> {
+        let gaps = Self::TRACE_GAPS.into_iter().filter(|_| config.is_differential());
+        Self::TRACE_WIDTHS.into_iter().map(|p| (p, true)).chain(gaps.map(|p| (p, false))).collect()
     }
 
     /// Via body parameters of `config` that can be fitted, with whether each is tuned by default.
@@ -247,14 +249,13 @@ pub struct ViaOptimisePoint<R = ViaResults> {
 }
 
 impl<R> ViaOptimisePoint<R> {
-    /// Impedance of the trace that `param` sets. The exit trace is read through the via, and a via
+    /// Impedance of the trace at `end`. The exit trace is read through the via, and a via
     /// that loses energy between the planes shifts that reading by 10% or more. So where both
-    /// traces are the same line, the entry trace, read before the via, stands for both.
-    fn line_ohms(&self, param: ViaSearchParam) -> f64 {
-        let end = end_of(param);
-        if end == FeedEnd::Exit && self.config.feeds_match_but_for_width() {
-            let model = |end| model_ohms(&self.config, ViaSearchParam::TraceWidth(end));
-            if let (Ok(entry), Ok(exit)) = (model(FeedEnd::Entry), model(FeedEnd::Exit)) {
+    /// traces are the same kind of line, the entry trace, read before the via, stands for both.
+    fn line_ohms(&self, end: FeedEnd) -> f64 {
+        if end == FeedEnd::Exit && self.config.feeds_are_alike() {
+            let [entry, exit] = FeedEnd::ALL.map(|end| model_ohms(&self.config, end));
+            if let (Ok(entry), Ok(exit)) = (entry, exit) {
                 return self.metrics.entry_ohms * exit / entry;
             }
         }
@@ -321,17 +322,15 @@ fn measure(
     ))
 }
 
-/// Textbook impedance of the trace that `param` sets (either one for the gap, which only tunes
-/// matching traces). Always the formula, so its ratio to a measurement means the same in every run.
-fn model_ohms(config: &ViaConfig, param: ViaSearchParam) -> Result<f64, String> {
-    Ok(config.formula_feed_line_analytics(end_of(param))?.0)
+/// Textbook impedance of the trace at `end`. Always the formula, so its ratio to a measurement means
+/// the same in every run.
+fn model_ohms(config: &ViaConfig, end: FeedEnd) -> Result<f64, String> {
+    Ok(config.formula_feed_line_analytics(end)?.0)
 }
 
-fn end_of(param: ViaSearchParam) -> FeedEnd {
-    match param {
-        ViaSearchParam::TraceWidth(end) => end,
-        _ => FeedEnd::Entry,
-    }
+/// The trace that a parameter of [`ViaOptimiseSpec::feed`] sets.
+fn end_of(param: ViaSearchParam) -> Result<FeedEnd, String> {
+    param.trace_end().ok_or_else(|| "a saved run tunes a trace by something else".to_owned())
 }
 
 /// Finds the value of `param` in `bounds` giving a [`model_ohms`] of `z_ohms`. The impedance falls
@@ -342,13 +341,14 @@ fn solve_feed(
     z_ohms: f64,
     bounds: (f64, f64),
 ) -> Result<f64, String> {
-    let rising = param == ViaSearchParam::TraceGap;
+    let rising = matches!(param, ViaSearchParam::TraceGap(_));
+    let end = end_of(param)?;
     let mut probe = config.clone();
     let (mut lo, mut hi) = bounds;
     for _ in 0..50 {
         let mid = 0.5 * (lo + hi);
         probe.set_param(param, mid);
-        if (model_ohms(&probe, param)? < z_ohms) == rising {
+        if (model_ohms(&probe, end)? < z_ohms) == rising {
             lo = mid;
         } else {
             hi = mid;
@@ -371,7 +371,7 @@ pub struct ViaOptimiser<R = ViaResults> {
     points: Vec<ViaOptimisePoint<R>>,
     fits: Vec<FitPoint>,
     pending: Option<(ViaOptimiseStage, ViaConfig)>,
-    /// The starting design as given, before its trace widths were pinned.
+    /// The starting design as given, before the sizes of its traces were pinned.
     original: ViaConfig,
     /// Warm start still to be run; `None` when the original already is that design.
     warm: Option<ViaConfig>,
@@ -419,13 +419,15 @@ impl<R: OptimisedResults> ViaOptimiser<R> {
                 return Err(format!("{} cannot be tuned here", var.param.label(base)));
             }
         }
-        let feed: Vec<_> = spec.feed.iter().map(|v| v.param).collect();
-        let known = ViaOptimiseSpec::feed_choices(base)
-            .iter()
-            .any(|choice| feed.iter().all(|p| choice.contains(p)));
-        if !known || (1..feed.len()).any(|i| feed[..i].contains(&feed[i])) {
-            let names: Vec<_> = feed.iter().map(|p| p.label(base)).collect();
-            return Err(format!("{} cannot match these traces", names.join(" and ")));
+        for (i, var) in spec.feed.iter().enumerate() {
+            let known = ViaOptimiseSpec::feed_params(base).iter().any(|&(p, _)| p == var.param);
+            if !known || spec.feed[..i].iter().any(|v| v.param == var.param) {
+                return Err(format!("{} cannot be tuned here", var.param.label(base)));
+            }
+            if let Some(other) = spec.feed[..i].iter().find(|v| v.param.trace_end() == var.param.trace_end()) {
+                let [a, b] = [other.param, var.param].map(|p| p.symbol(base));
+                return Err(format!("{a} and {b} set the same trace: tune one of them"));
+            }
         }
         for var in spec.feed.iter().chain(&spec.body) {
             let (lo, hi) = var.bounds;
@@ -444,6 +446,10 @@ impl<R: OptimisedResults> ViaOptimiser<R> {
         let mut reference = original.clone();
         reference.trace_width = TraceWidth::FixedM(base.trace_width_at(FeedEnd::Entry)?);
         reference.exit_trace_width = Some(TraceWidth::FixedM(base.trace_width_at(FeedEnd::Exit)?));
+        if spec.feed.iter().any(|v| matches!(v.param, ViaSearchParam::TraceGap(_))) {
+            // Or the exit's gap would follow the entry's
+            reference.exit_trace_gap_m = base.trace_gap_at(FeedEnd::Exit);
+        }
 
         Ok(Self {
             spec,
@@ -470,8 +476,9 @@ impl<R: OptimisedResults> ViaOptimiser<R> {
         for feed in &self.spec.feed {
             // Where the 2D solver has been over the original's trace, the formula is taken relative
             // to it, so a width already solved for the target stays.
-            let solved = base.feed_line_analytics(end_of(feed.param))?.0;
-            let model = model_ohms(&start, feed.param)? * self.spec.target_ohms / solved;
+            let end = end_of(feed.param)?;
+            let solved = base.feed_line_analytics(end)?.0;
+            let model = model_ohms(&start, end)? * self.spec.target_ohms / solved;
             let value = solve_feed(&start, feed.param, model, feed.bounds)?;
             start.set_param(feed.param, value);
         }
@@ -489,7 +496,7 @@ impl<R: OptimisedResults> ViaOptimiser<R> {
         Ok(warm)
     }
 
-    /// The original with its widths pinned, until its results are recorded.
+    /// The original with the sizes of its traces pinned, until its results are recorded.
     fn reference(&self) -> &ViaConfig {
         self.pending.as_ref().map_or(&self.original, |(_, config)| config)
     }
@@ -703,7 +710,7 @@ impl<R: OptimisedResults> ViaOptimiser<R> {
             let misses = |ohms: f64| (ohms - target).abs() > 0.02 * target;
             let read = best.metrics.trace_ohms(end);
             let line_error = (read - target).abs();
-            if misses(read) && !misses(best.line_ohms(ViaSearchParam::TraceWidth(end))) {
+            if misses(read) && !misses(best.line_ohms(end)) {
                 out.push(format!(
                     "The {name} trace reads {read:.1} Ω although it is the same line as the port 1 \
                      trace: the via loses energy into the board, which more return vias close to it \
@@ -951,8 +958,8 @@ impl<R: OptimisedResults> ViaOptimiser<R> {
     /// mesh a correction can land on the same cells and do nothing, or tip the trace onto other
     /// cells, so once one fails to halve the line's error the trace is left where it read best.
     fn best_trace(&self, feed: &ViaOptimiseVar) -> Result<f64, String> {
-        let target = self.spec.target_ohms;
-        let line_error = |p: &ViaOptimisePoint<R>| (p.line_ohms(feed.param) - target).abs();
+        let (target, end) = (self.spec.target_ohms, end_of(feed.param)?);
+        let line_error = |p: &ViaOptimisePoint<R>| (p.line_ohms(end) - target).abs();
         let (closest, point) = (self.points.iter().enumerate())
             .min_by(|(_, a), (_, b)| line_error(a).total_cmp(&line_error(b)))
             .ok_or("no run to take the traces from")?;
@@ -972,8 +979,8 @@ impl<R: OptimisedResults> ViaOptimiser<R> {
                 .filter(|p| p.config.param_value(feed.param) != Some(value))
                 .all(|p| line_error(point) <= 0.5 * line_error(p));
         if untried && responds && line_error(point) > FEED_DEADBAND * target {
-            let scale = target / point.line_ohms(feed.param);
-            let model = model_ohms(&point.config, feed.param)? * scale;
+            let scale = target / point.line_ohms(end);
+            let model = model_ohms(&point.config, end)? * scale;
             return solve_feed(&point.config, feed.param, model, feed.bounds);
         }
         // The original's own value may lie outside the range allowed for new designs.
@@ -1063,7 +1070,7 @@ mod tests {
     fn fake_run(config: &ViaConfig) -> ViaResults {
         let w = fit::TdrWindow::of(config).unwrap();
         let line = 0.982 * config.feed_impedance_ohms().unwrap();
-        let exit_bias = if config.feeds_match_but_for_width() { 0.982 } else { 0.95 };
+        let exit_bias = if config.feeds_are_alike() { 0.982 } else { 0.95 };
         let exit = exit_bias * config.exit_feed_impedance_ohms().unwrap();
         let core = 0.95 * config.coax_z0_2d().map_or(1.1 * line, Result::unwrap);
         let z0 = config.port_ohms;
@@ -1166,9 +1173,9 @@ mod tests {
             *via_pitch_m = 1.5e-3;
         }
         let body = [ViaSearchParam::RingDistance, ViaSearchParam::AntipadDiameter];
-        let choices = ViaOptimiseSpec::feed_choices(&config);
-        assert_eq!(choices.len(), 2);
-        for feed in choices {
+        let ([w1, w2], [s1, s2]) = (ViaOptimiseSpec::TRACE_WIDTHS, ViaOptimiseSpec::TRACE_GAPS);
+        assert!(ViaOptimiseSpec::feed_params(&config).iter().map(|(p, _)| *p).eq([w1, w2, s1, s2]));
+        for feed in [[w1, w2], [s1, s2], [w1, s2], [s1, w2]] {
             let mut spec = ViaOptimiseSpec::new(ViaSolver::Fdtd3d, &config, 100.0, &feed, &body);
             spec.confirm_resolution_m = None;
             let opt = run_fake(&config, spec);
@@ -1180,14 +1187,9 @@ mod tests {
             assert!((m.exit_ohms - 100.0).abs() < 0.8, "{feed:?} {m:?}");
             assert!(m.via_rms_ohms < 2.5, "{feed:?} {m:?}");
             let best = &opt.best().unwrap().config;
-            if feed == [ViaSearchParam::TraceGap] {
-                assert_eq!(
-                    best.resolved_trace_width_m(),
-                    config.resolved_trace_width_m(),
-                    "tuning the gap must leave the width alone"
-                );
-            } else {
-                assert_eq!(best.trace_gap_m(), config.trace_gap_m());
+            for param in [w1, w2, s1, s2] {
+                let is_same = best.param_value(param) == config.param_value(param);
+                assert_eq!(is_same, !feed.contains(&param), "{feed:?} {param:?}");
             }
         }
     }
@@ -1218,11 +1220,28 @@ mod tests {
         assert_eq!(width(&best.config, FeedEnd::Entry), width(&config, FeedEnd::Entry));
         assert!((best.metrics.exit_ohms - 50.0).abs() < 0.4, "{:?}", best.metrics);
 
-        // One gap can't match two different lines.
-        let pair = preset(ViaPreset::FourLayerToInnerDifferential);
-        assert_eq!(ViaOptimiseSpec::feed_choices(&pair), [ViaOptimiseSpec::TRACE_WIDTHS.to_vec()]);
-        let gap = ViaOptimiseSpec::new(ViaSolver::Fdtd3d, &pair, 100.0, &[ViaSearchParam::TraceGap], &[]);
-        assert!(<ViaOptimiser>::new(&pair, gap).is_err());
+        // So do the gaps of a pair, and one that isn't tuned stays
+        let mut pair = preset(ViaPreset::FourLayerToInnerDifferential);
+        // No other test solves these in 2D, so the stand-in solver has the formula for every gap
+        pair.trace_width = TraceWidth::FixedM(0.2219e-3);
+        pair.exit_trace_width = Some(TraceWidth::FixedM(0.1013e-3));
+        let gap = |c: &ViaConfig, end| c.trace_gap_at(end).unwrap();
+        for tuned in [&FeedEnd::ALL[..], &[FeedEnd::Entry], &[FeedEnd::Exit]] {
+            let feed: Vec<_> = tuned.iter().map(|&end| ViaSearchParam::TraceGap(end)).collect();
+            let spec = ViaOptimiseSpec::new(ViaSolver::Fdtd3d, &pair, 100.0, &feed, &[]);
+            let opt = run_fake(&pair, ViaOptimiseSpec { confirm_resolution_m: None, ..spec });
+            // With the via as drawn, its dip decides which run scores best
+            let last = opt.points().last().unwrap();
+            for end in FeedEnd::ALL {
+                assert_eq!(width(&last.config, end), width(&pair, end));
+                if tuned.contains(&end) {
+                    assert!((last.metrics.trace_ohms(end) - 100.0).abs() < 0.8, "{end:?} {:?}", last.metrics);
+                    assert_ne!(gap(&last.config, end), gap(&pair, end));
+                } else {
+                    assert_eq!(gap(&last.config, end), gap(&pair, end));
+                }
+            }
+        }
     }
 
     /// Two traces that are the same line share one reading, but each can still be tuned alone.
@@ -1396,7 +1415,12 @@ mod tests {
             ViaOptimiser::new(&config, ViaOptimiseSpec::new(ViaSolver::Fdtd3d, &config, 50.0, feed, body))
         };
         assert!(new(&[], &[]).is_err());
-        assert!(new(&[ViaSearchParam::TraceGap], &[]).is_err());
+        let [gap, _] = ViaOptimiseSpec::TRACE_GAPS;
+        assert_eq!(new(&[gap], &[]).err().unwrap(), "Trace gap S0 cannot be tuned here", "it has one trace");
+        let pair = ViaConfig::diff_coax_4layer(0.1e-3);
+        let both = ViaOptimiseSpec::new(ViaSolver::Fdtd3d, &pair, 100.0, &[ViaOptimiseSpec::TRACE_WIDTHS[0], gap], &[]);
+        let error = <ViaOptimiser>::new(&pair, both).err().unwrap();
+        assert_eq!(error, "W0 and S0 set the same trace: tune one of them");
         let w1 = ViaOptimiseSpec::TRACE_WIDTHS[0];
         assert!(new(&[w1, w1], &[]).is_err());
         assert!(new(&[], &[ViaSearchParam::ViaPitch]).is_err());
@@ -1484,7 +1508,7 @@ mod tests {
         let width = |c: &ViaConfig, end| c.trace_width_at(end).unwrap();
         // Also from different widths, which are still the same line otherwise.
         let uneven = ViaConfig { exit_trace_width: Some(TraceWidth::FixedM(0.25e-3)), ..config.clone() };
-        assert!(!uneven.feeds_match() && uneven.feeds_match_but_for_width());
+        assert!(!uneven.feeds_match() && uneven.feeds_are_alike());
         let run = |config: &ViaConfig| {
             let mut opt = ViaOptimiser::new(config, spec_for(config)).unwrap();
             while let Some((_, candidate)) = opt.next_candidate() {

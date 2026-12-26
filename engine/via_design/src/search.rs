@@ -27,8 +27,8 @@ pub enum ViaSearchTarget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ViaSearchParam {
     ViaPitch,
-    /// Between a pair's traces: at the entry, and at the exit unless that has one of its own.
-    TraceGap,
+    /// Between a pair's traces at one port. The exit's gap moves with the entry's until it is set.
+    TraceGap(FeedEnd),
     /// From the centre of the signal via to that of each return via.
     RingDistance,
     /// Of the signal via.
@@ -59,7 +59,7 @@ impl ViaSearchParam {
         let symbol = self.symbol(config);
         match self {
             Self::ViaPitch => format!("Via pitch {symbol}"),
-            Self::TraceGap => format!("Trace gap {symbol}"),
+            Self::TraceGap(_) => format!("Trace gap {symbol}"),
             Self::RingDistance => format!("Return via distance {symbol}"),
             Self::DrillDiameter => format!("Drill diameter {symbol}"),
             Self::ReturnViaDiameter => format!("Return via diameter {symbol}"),
@@ -77,7 +77,7 @@ impl ViaSearchParam {
     pub fn symbol(self, config: &ViaConfig) -> String {
         match self {
             Self::ViaPitch => "P".to_owned(),
-            Self::TraceGap => "S".to_owned(),
+            Self::TraceGap(end) => config.trace_gap_symbol(end),
             Self::RingDistance => "Rc".to_owned(),
             Self::DrillDiameter => "Dd".to_owned(),
             Self::ReturnViaDiameter => "Dr".to_owned(),
@@ -88,6 +88,14 @@ impl ViaSearchParam {
             Self::PadDiameter => "Dp".to_owned(),
             Self::LayerThickness(idx) => format!("H{idx}"),
             Self::LayerEpsilonR(idx) => format!("ER{idx}"),
+        }
+    }
+
+    /// The end whose trace it sets, if that is what it does.
+    pub fn trace_end(self) -> Option<FeedEnd> {
+        match self {
+            Self::TraceWidth(end) | Self::TraceGap(end) => Some(end),
+            _ => None,
         }
     }
 
@@ -108,7 +116,7 @@ impl SearchDesign for ViaConfig {
     fn param_value(&self, param: ViaSearchParam) -> Option<f64> {
         match param {
             ViaSearchParam::ViaPitch => self.via_pitch_m(),
-            ViaSearchParam::TraceGap => self.trace_gap_m(),
+            ViaSearchParam::TraceGap(end) => self.trace_gap_at(end),
             ViaSearchParam::RingDistance => Some(self.return_vias.distance_m),
             ViaSearchParam::DrillDiameter => Some(self.drill_diameter_m),
             ViaSearchParam::ReturnViaDiameter => Some(self.return_vias.via.diameter_m),
@@ -134,9 +142,12 @@ impl SearchDesign for ViaConfig {
                     *via_pitch_m = value;
                 }
             }
-            ViaSearchParam::TraceGap => {
+            ViaSearchParam::TraceGap(end) => {
                 if let ViaTopology::Differential { trace_gap_m, .. } = &mut self.topology {
-                    *trace_gap_m = value;
+                    match end {
+                        FeedEnd::Entry => *trace_gap_m = value,
+                        FeedEnd::Exit => self.exit_trace_gap_m = Some(value),
+                    }
                 }
             }
             ViaSearchParam::RingDistance => self.return_vias.distance_m = value,
@@ -207,7 +218,7 @@ impl SearchDesign for ViaConfig {
                     .max(lo + 0.3e-3);
                 (lo, hi)
             }
-            ViaSearchParam::TraceGap => (0.08e-3, 1.5e-3),
+            ViaSearchParam::TraceGap(_) => (0.08e-3, 1.5e-3),
             ViaSearchParam::RingDistance => {
                 let min_barrel = self.barrel_radius_m() + rr + 0.08e-3;
                 let min_antipad = self.max_antipad_radius_m() + rr + 0.05e-3;
@@ -352,6 +363,23 @@ mod tests {
     use rf_math::{SearchEstimate, SearchSpec};
 
     use super::*;
+
+    #[test]
+    fn the_gaps_of_a_pair_are_set_apart_once_the_exit_has_its_own() {
+        let [entry, exit] = FeedEnd::ALL.map(ViaSearchParam::TraceGap);
+        let mut pair = ViaConfig::diff_coax_4layer(ViaConfig::SWEEP_M[1]);
+        let gaps = |c: &ViaConfig| [entry, exit].map(|param| c.param_value(param).unwrap());
+        assert_eq!([entry, exit].map(|param| param.symbol(&pair)), ["S0", "S6"]);
+        pair.set_param(entry, 0.3e-3);
+        assert_eq!(gaps(&pair), [0.3e-3; 2]);
+        pair.set_param(exit, 0.4e-3);
+        pair.set_param(entry, 0.2e-3);
+        assert_eq!(gaps(&pair), [0.2e-3, 0.4e-3]);
+
+        let mut single = ViaConfig::coax_4layer(ViaConfig::SWEEP_M[1]);
+        single.set_param(exit, 0.4e-3);
+        assert_eq!((single.param_value(exit), single.exit_trace_gap_m), (None, None));
+    }
 
     #[test]
     fn the_2d_core_solve_reaches_the_target() {

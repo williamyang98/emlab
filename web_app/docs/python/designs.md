@@ -361,6 +361,9 @@ print([round(wider.via.antipad_diameter_at(i) / MM, 1) for i in (0, 2, 4, 6)])
 # [1.1, 1.5, 1.1, 1.5]
 ```
 
+A pair's traces can be tuned by their gap in place of their width: `"trace_gap_m"` is the gap of the
+entry traces, and `"exit_trace_gap_m"` that of the exit traces. The one you leave out stays as it is.
+
 Check wide antipads in 3D. There the end of a trace has no ground below it, which raises its impedance, and
 2.5D doesn't have that. `examples/demo_via_layers.py` shows how each layer changes a via, and the difference.
 

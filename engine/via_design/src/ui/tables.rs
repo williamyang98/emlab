@@ -32,7 +32,7 @@ const NAMED_WIDTH: f32 = 64.0;
 /// The least and most width of the drawing of the via.
 const DRAWING_WIDTH: [f32; 2] = [26.0, 108.0];
 /// The least and most width of the diagram of the traces.
-const DIAGRAM_WIDTH: [f32; 2] = [110.0, 240.0];
+const DIAGRAM_WIDTH: [f32; 2] = [88.0, 240.0];
 
 /// What the numbers of a column are in.
 enum Unit {
@@ -172,7 +172,7 @@ fn trace_columns(config: &ViaConfig) -> (Vec<TraceColumn>, Vec<Column>) {
         (
             config.is_differential() || is_poured,
             TraceColumn::Buttons,
-            Column { title: "", unit: Unit::None, help: "", width: [ICON_WIDTH; 2] },
+            Column { title: "", unit: Unit::None, help: "", width: [2.0 * ICON_WIDTH; 2] },
         ),
     ];
     columns.into_iter().filter(|(is_shown, ..)| *is_shown).map(|(_, kind, column)| (kind, column)).unzip()
@@ -398,16 +398,18 @@ fn traces_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, 
                 TraceColumn::Width => width_cell(ui, config, end, layer, selected, fields),
                 TraceColumn::PairGap => {
                     let Some(gap_m) = config.trace_gap_at(end) else { return };
-                    let own = &mut config.exit_trace_gap_m;
-                    if let Some(gap_m) = trace_gap_cell(ui, ("Pair", gap_m, own), end, layer, selected, fields) {
-                        config.set_param(ViaSearchParam::TraceGap, gap_m);
+                    let is_own = end == FeedEnd::Entry || config.exit_trace_gap_m.is_some();
+                    if let Some(gap_m) = trace_gap_cell(ui, ("Pair", gap_m, is_own), layer, selected, fields) {
+                        config.set_param(ViaSearchParam::TraceGap(end), gap_m);
                     }
                 }
                 TraceColumn::PourGap => {
                     let Some(gap_m) = config.coplanar_gap_at(end) else { return };
-                    let own = &mut config.pour.exit_trace_gap_m;
-                    if let Some(gap_m) = trace_gap_cell(ui, ("Pour", gap_m, own), end, layer, selected, fields) {
-                        config.pour.trace_gap_m = gap_m;
+                    let is_own = end == FeedEnd::Entry || config.pour.exit_trace_gap_m.is_some();
+                    match (trace_gap_cell(ui, ("Pour", gap_m, is_own), layer, selected, fields), end) {
+                        (Some(gap_m), FeedEnd::Entry) => config.pour.trace_gap_m = gap_m,
+                        (Some(gap_m), FeedEnd::Exit) => config.pour.exit_trace_gap_m = Some(gap_m),
+                        (None, _) => {}
                     }
                 }
                 TraceColumn::Buttons => trace_buttons(ui, config, end, layer, fields),
@@ -423,37 +425,31 @@ fn traces_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, 
     diagrams::traces(ui, diagram, config, marked);
 }
 
-/// The gap of a pair or to the pour, at `end`. Editing the exit's sets `own`, and that of the entry is returned.
+/// The gap of a pair or to the pour on `layer`, grey if it isn't the trace's own. Returns what it was edited to.
 fn trace_gap_cell(
     ui: &mut Ui,
-    (kind, gap_m, own): (&str, f64, &mut Option<f64>),
-    end: FeedEnd,
+    (kind, gap_m, is_own): (&str, f64, bool),
     layer: usize,
     selected: &mut Option<usize>,
     fields: &mut Fields,
 ) -> Option<f64> {
     let what = if kind == "Pair" { Editing::TraceGap { layer } } else { Editing::PourGap { layer } };
-    let is_own = end == FeedEnd::Entry || own.is_some();
     let unit = fields.unit;
-    let edited = fields.watch_as(ui, what, |ui| {
+    fields.watch_as(ui, what, |ui| {
         let (response, edited) = length(ui, unit, is_own, gap_m, 0.05e-3..=3.0e-3);
         name(&response, format!("{kind} gap on L{layer}"));
         select_with(&response, layer, selected);
         edited
-    })?;
-    if end == FeedEnd::Entry {
-        return Some(edited);
-    }
-    *own = Some(edited);
-    None
+    })
 }
 
-/// A search for the gap of a pair, and a way back for an exit with gaps of its own.
+/// A search for the gap of the pair, and a way back for an exit with gaps of its own.
 fn trace_buttons(ui: &mut Ui, config: &mut ViaConfig, end: FeedEnd, layer: usize, fields: &mut Fields) {
+    ui.spacing_mut().item_spacing.x = 0.0;
+    if config.is_differential() {
+        search_button(ui, config, ViaSearchParam::TraceGap(end), fields);
+    }
     if end == FeedEnd::Entry {
-        if config.is_differential() {
-            search_button(ui, config, ViaSearchParam::TraceGap, fields);
-        }
         return;
     }
     let own = [
@@ -1111,8 +1107,10 @@ mod tests {
         assert_eq!(h.state().selected, Some(0));
         click(&mut h, &reset);
         assert_eq!(gaps(&h), [[start[0], 320.0]; 2]);
-        click(&mut h, "Search S");
-        assert_eq!(h.state().picked, Some(ViaSearchParam::TraceGap));
+        for (end, layer) in [(FeedEnd::Entry, 0), (FeedEnd::Exit, exit)] {
+            click(&mut h, &format!("Search S{layer}"));
+            assert_eq!(h.state().picked, Some(ViaSearchParam::TraceGap(end)));
+        }
 
         // A single trace on a layer without pour has only its width
         h.state_mut().config = ViaConfig::stub_6layer_default();

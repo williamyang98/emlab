@@ -68,11 +68,11 @@ The parametric Search tab (`engine/via_design/src/search.rs`) is separate: it sw
 
 | Section | From | To | Set by |
 | --- | --- | --- | --- |
-| Entry trace | Port 1 | The entry pad, or the dogbone of a pair that needs one | `W` of the entry trace, or a pair's gap |
+| Entry trace | Port 1 | The entry pad, or the dogbone of a pair that needs one | `W` of the entry trace, or a pair's gap there |
 | Entry transition | There | The barrel | Pad, antipad |
 | Via core | The entry layer | The exit layer | Barrel, return vias, a pair's pitch |
 | Exit transition | The barrel | The edge of the exit pad, or the end of its dogbone | Pad, antipad |
-| Exit trace | There | Port 2 | `W` of the exit trace, or a pair's gap |
+| Exit trace | There | Port 2 | `W` of the exit trace, or a pair's gap there |
 
 The sections follow the signal's copper, so every via has all five, whatever planes it crosses. A stub hangs off the path, so it has no section: it shows up as extra capacitance where it branches off.
 
@@ -104,7 +104,7 @@ Each trace keeps the value from whichever run read closest to the target, even w
 - it is within `FEED_DEADBAND` of the target; or
 - the last correction did not halve its error. On a coarse mesh a small change of width can land on the same cells and do nothing, or tip over to the next cell and overshoot. Chasing that wastes runs.
 
-A pair's gap is one value for both ends, so it is only offered when both traces are the same line.
+Each trace of a pair is tuned by its width or by its gap, as both set the same impedance. One trace can use its width and the other its gap. If a gap is tuned, both ends get a gap of their own first, so an exit gap that isn't ticked doesn't follow the entry's.
 
 ### Via body
 
@@ -175,7 +175,7 @@ The method is the same for every via. The kind of via decides which parameters t
 | Parameter | Available when | Default | Mostly affects |
 | --- | --- | --- | --- |
 | Width of each trace | Always | On | Its own trace |
-| Trace gap, instead of the widths | A pair whose two traces are the same kind of line | Off | Both traces |
+| Gap of each trace (`S`), instead of its width | A pair | Off | Its own trace |
 | Return via distance (`Rc`) | Always | On | The core |
 | Via pitch | A pair | On | The core |
 | Antipad diameter (`Da`) | The drill passes a plane | On | All planes without an antipad of their own |
@@ -183,7 +183,7 @@ The method is the same for every via. The kind of via decides which parameters t
 | Antipad of one layer (`Da L4`) | The drill passes a plane or a pour on that layer | Off: each costs a run of its own | The via near that layer |
 | Pad diameter (`Dp`) | Always | Off: real fabs use the minimum annular ring on all layers, and `Dp` opposes `Da` | The transitions |
 
-`ViaOptimiseSpec::feed_choices` and `ViaOptimiseSpec::body_params` hold these rules. Either width can be tuned without the other, which then stays as drawn.
+`ViaOptimiseSpec::feed_params` and `ViaOptimiseSpec::body_params` hold these rules. Either width can be tuned without the other, which then stays as drawn.
 
 ### Why asymmetric transitions split `Da` and `Da2`
 
@@ -217,7 +217,7 @@ The 2D core model describes the barrel between the first and last plane **crosse
 | --- | --- |
 | A via body parameter | Add it to `ViaSearchParam` with its getter, setter and bounds, then to `body_params` with the condition under which it exists. Probing and fitting need nothing more. Say in `probe_direction` if raising it lowers the impedance. If it changes a clearance, see `joint_bounds` |
 | A parameter that sets the core's 2D cross-section | The above, and `core_params`, so that the warm start uses it |
-| A way to tune the traces | `feed_choices`, and how the impedance moves with it in `solve_feed` |
+| A way to tune the traces | `feed_params`, and how the impedance moves with it in `solve_feed` |
 | A new kind of via | Nothing, if `tdr_path` describes it. Check what `body_params` offers, and add it to the slow tests |
 | Another solver | `OptimisedResults` for its results, a `ViaSolver`, and its `RunRules` |
 | Something else to aim for | `TdrFit` for the residual, `measure` for the score. Anything that adds samples to the residual is fitted as it is; a number added only to the score picks the best run but does not steer the steps |

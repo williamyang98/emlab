@@ -2386,6 +2386,11 @@ impl ViaConfig {
         self.feed_idx(end).map_or_else(|| "W".to_owned(), |layer| format!("W{layer}"))
     }
 
+    /// The symbol of the gap between a pair's traces at `end`, like [`Self::trace_width_symbol`]: `S0`.
+    pub fn trace_gap_symbol(&self, end: FeedEnd) -> String {
+        self.feed_idx(end).map_or_else(|| "S".to_owned(), |layer| format!("S{layer}"))
+    }
+
     /// How the width of the trace at `end` is chosen. An exit trace that is the
     /// [same as the entry's](TraceWidth::SameAsEntry) is fixed at the entry's width.
     pub fn trace_width_setting(&self, end: FeedEnd) -> TraceWidth {
@@ -2431,10 +2436,10 @@ impl ViaConfig {
         }
     }
 
-    /// Whether the traces would be the same line if they had the same width.
-    pub fn feeds_match_but_for_width(&self) -> bool {
-        let same_width = Self { exit_trace_width: None, ..self.clone() };
-        same_width.feeds_match()
+    /// Whether the traces would be the same line if they had the same width, and a pair the same gap.
+    pub fn feeds_are_alike(&self) -> bool {
+        let same_size = Self { exit_trace_width: None, exit_trace_gap_m: None, ..self.clone() };
+        same_size.feeds_match()
     }
 
     /// Width of the entry trace (metres); see [`Self::trace_width_at`].

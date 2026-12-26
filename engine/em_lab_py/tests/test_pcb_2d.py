@@ -357,7 +357,7 @@ def test_via_25d_optimiser_tunes_only_what_it_is_told_to() -> None:
         ([], "at least one parameter"),
         (["foo"], "unknown parameter 'foo'"),
         (["drill_diameter_m"], "cannot be tuned"),
-        (["trace_gap_m"], "cannot match these traces"),
+        (["trace_gap_m"], "Trace gap S0 cannot be tuned here"),
         ([("antipad_diameter_m", 3)], "layer 3 has no antipad"),
         ([("pad_diameter_m", 2)], "same on all layers"),
     ]:
@@ -379,6 +379,17 @@ def test_the_exit_traces_have_gaps_of_their_own() -> None:
     assert own.trace_width_m == pair.trace_width_m
     assert abs(own.exit_trace_width_m - pair.exit_trace_width_m) > 5e-6
     assert own.replace(exit_trace_gap_m=None, pour=pair.pour) == pair
+    # The optimiser changes one, the other or both, and a trace's width stays when its gap is tuned
+    gaps = {"trace_gap_m": 0, "exit_trace_gap_m": 1}
+    for tune in (["trace_gap_m"], ["exit_trace_gap_m"], ["trace_gap_m", "exit_trace_gap_m"]):
+        best = via_25d.optimise(own, target_ohms=105.0, tune=tune, max_runs=2)[0].via  # type: ignore[arg-type]
+        assert (best.trace_width_m, best.exit_trace_width_m) == (own.trace_width_m, own.exit_trace_width_m)
+        for name, end in gaps.items():
+            old, new = ([via.trace_gap_m, via.exit_trace_gap_m][end] for via in (own, best))
+            assert (old != new) == (name in tune), (tune, name)
+    with pytest.raises(ValueError, match="W4 and S4 set the same trace"):
+        via_25d.optimise(own, tune=["exit_trace_width_m", "exit_trace_gap_m"])
+    assert own.param_bounds("exit_trace_gap_m") == own.param_bounds("trace_gap_m")
     with pytest.raises(TypeError, match="no exit_trace_gap_m"):
         ViaConfig(exit_trace_gap_m=0.2e-3)
     with pytest.raises(ValueError, match="exit_trace_gap_m must be"):

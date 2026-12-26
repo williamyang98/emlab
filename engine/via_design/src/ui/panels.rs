@@ -99,7 +99,7 @@ fn editing(param: ViaSearchParam) -> Option<Editing> {
         ViaSearchParam::LayerAntipad(layer) => Editing::LayerAntipad { layer },
         ViaSearchParam::RingDistance => Editing::RingDistance,
         ViaSearchParam::ReturnViaDiameter => Editing::ReturnViaDiameter,
-        ViaSearchParam::TraceWidth(_) | ViaSearchParam::TraceGap => return None,
+        ViaSearchParam::TraceWidth(_) | ViaSearchParam::TraceGap(_) => return None,
     })
 }
 

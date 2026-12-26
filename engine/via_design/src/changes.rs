@@ -44,7 +44,7 @@ impl ViaConfig {
         let layers = 0..self.stackup.layers.len();
         let params = [
             ViaSearchParam::ViaPitch,
-            ViaSearchParam::TraceGap,
+            ViaSearchParam::TraceGap(FeedEnd::Entry),
             ViaSearchParam::DrillDiameter,
             ViaSearchParam::PadDiameter,
             ViaSearchParam::AntipadDiameter,
@@ -71,7 +71,7 @@ impl ViaConfig {
         if self.exit_trace_gap_m != before.exit_trace_gap_m
             && let (Some(from), Some(to)) = (before.trace_gap_at(FeedEnd::Exit), self.trace_gap_at(FeedEnd::Exit))
         {
-            number(&format!("S{}", self.exit_layer), from, to, &length);
+            number(&self.trace_gap_symbol(FeedEnd::Exit), from, to, &length);
         }
         for end in FeedEnd::ALL {
             if let (Some(layer), Some(from), Some(to)) =

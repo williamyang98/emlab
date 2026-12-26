@@ -190,17 +190,19 @@ fn gpu_optimiser_admits_it_cannot_match_a_stub() {
     assert!(caveats.iter().any(|c| c.contains("cannot match it")), "{caveats:?}");
 }
 
-/// The gap in place of the widths, and the via left as drawn.
+/// The gaps in place of the widths, and the via left as drawn.
 #[test]
 #[ignore = "slow: 2 minutes"]
-fn gpu_optimiser_tunes_a_pair_by_its_gap_alone() {
+fn gpu_optimiser_tunes_a_pair_by_its_gaps_alone() {
     let config = preset(ViaPreset::FourLayerDifferential);
     let spec = ViaOptimiseSpec {
         confirm_resolution_m: None,
-        ..ViaOptimiseSpec::new(ViaSolver::Fdtd3d, &config, 100.0, &[Param::TraceGap], &[])
+        ..ViaOptimiseSpec::new(ViaSolver::Fdtd3d, &config, 100.0, &ViaOptimiseSpec::TRACE_GAPS, &[])
     };
     let opt = optimise(&config, spec, &Expect { score_ratio: 1.0, via_peak: 0.3, trace: 0.025 });
-    assert!(opt.best().unwrap().config.trace_gap_m() > config.trace_gap_m());
+    for end in FeedEnd::ALL {
+        assert!(opt.best().unwrap().config.trace_gap_at(end) > config.trace_gap_at(end));
+    }
 }
 
 /// Pad and antipad do nearly the same thing: fitting both must not send them to their limits.

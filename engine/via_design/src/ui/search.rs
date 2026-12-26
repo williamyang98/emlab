@@ -2,7 +2,7 @@
 
 use search_ui::{FreqChoice, SearchLabels, SearchPage};
 
-use crate::{ViaConfig, ViaResults, ViaSearchParam, ViaSearchTarget};
+use crate::{FeedEnd, ViaConfig, ViaResults, ViaSearchParam, ViaSearchTarget};
 
 impl SearchPage for ViaConfig {
     const LABELS: SearchLabels = SearchLabels {
@@ -15,7 +15,8 @@ impl SearchPage for ViaConfig {
     fn params(&self) -> Vec<ViaSearchParam> {
         let mut params = Vec::new();
         if self.is_differential() {
-            params.extend([ViaSearchParam::ViaPitch, ViaSearchParam::TraceGap]);
+            params.push(ViaSearchParam::ViaPitch);
+            params.extend(FeedEnd::ALL.map(ViaSearchParam::TraceGap));
         }
         params.extend([
             ViaSearchParam::RingDistance,

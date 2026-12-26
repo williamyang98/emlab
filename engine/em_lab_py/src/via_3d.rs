@@ -29,12 +29,13 @@ use crate::{
 };
 
 /// The sizes that can be searched and tuned, by their names in Python.
-const SEARCH_PARAMS: [(&str, ViaSearchParam); 10] = [
+const SEARCH_PARAMS: [(&str, ViaSearchParam); 11] = [
     ("return_via_distance_m", ViaSearchParam::RingDistance),
     ("antipad_diameter_m", ViaSearchParam::AntipadDiameter),
     ("exit_antipad_diameter_m", ViaSearchParam::ExitAntipadDiameter),
     ("via_pitch_m", ViaSearchParam::ViaPitch),
-    ("trace_gap_m", ViaSearchParam::TraceGap),
+    ("trace_gap_m", ViaSearchParam::TraceGap(FeedEnd::Entry)),
+    ("exit_trace_gap_m", ViaSearchParam::TraceGap(FeedEnd::Exit)),
     ("drill_diameter_m", ViaSearchParam::DrillDiameter),
     ("return_via_diameter_m", ViaSearchParam::ReturnViaDiameter),
     ("pad_diameter_m", ViaSearchParam::PadDiameter),
@@ -87,7 +88,7 @@ pub(crate) fn optimise_spec(
             let (feed, mut body): (Vec<_>, Vec<_>) = tune
                 .collect::<PyResult<Vec<_>>>()?
                 .into_iter()
-                .partition(|p| matches!(p, ViaSearchParam::TraceWidth(_) | ViaSearchParam::TraceGap));
+                .partition(|p| p.trace_end().is_some());
             // The antipad of one layer goes after that of all layers, which would overwrite it
             let order: Vec<_> = ViaOptimiseSpec::body_params(config).into_iter().map(|(param, _)| param).collect();
             body.sort_by_key(|param| order.iter().position(|known| known == param));
@@ -1223,7 +1224,7 @@ impl PyViaConfig {
     /// Valid `(lo, hi)` search bounds (metres) for a geometric parameter on this config.
     ///
     /// Accepted names: `"return_via_distance_m"`, `"antipad_diameter_m"`, `"exit_antipad_diameter_m"`,
-    /// `"via_pitch_m"`, `"trace_gap_m"`, `"drill_diameter_m"`, `"return_via_diameter_m"`,
+    /// `"via_pitch_m"`, `"trace_gap_m"`, `"exit_trace_gap_m"`, `"drill_diameter_m"`, `"return_via_diameter_m"`,
     /// `"pad_diameter_m"`, `"trace_width_m"`, `"exit_trace_width_m"`. With `layer`, `"antipad_diameter_m"` is that of
     /// one copper layer.
     #[pyo3(signature = (param, *, layer = None))]

@@ -176,9 +176,10 @@ fn stage_description(
 /// The part of the TDR curve that `param` moves most, named as on the graph.
 fn mostly_affects(param: ViaSearchParam) -> &'static str {
     match param {
-        ViaSearchParam::TraceWidth(FeedEnd::Entry) => "Entry trace",
-        ViaSearchParam::TraceWidth(FeedEnd::Exit) => "Exit trace",
-        ViaSearchParam::TraceGap => "Both traces",
+        ViaSearchParam::TraceWidth(end) | ViaSearchParam::TraceGap(end) => match end {
+            FeedEnd::Entry => "Entry trace",
+            FeedEnd::Exit => "Exit trace",
+        },
         ViaSearchParam::AntipadDiameter | ViaSearchParam::PadDiameter => "Entry and exit transitions",
         ViaSearchParam::LayerAntipad(_) => "The via near that layer",
         _ => "Via core",
@@ -415,11 +416,7 @@ impl OptimiserForm {
         let row = |(param, enabled)| ParamRow { param, enabled, bounds: None };
         if self.rows_for != Some(key) {
             self.rows_for = Some(key);
-            let widths = ViaOptimiseSpec::TRACE_WIDTHS.map(|p| (p, true));
-            let gap = config
-                .is_differential()
-                .then_some((ViaSearchParam::TraceGap, false));
-            self.feed = widths.into_iter().chain(gap).map(row).collect();
+            self.feed = ViaOptimiseSpec::feed_params(config).into_iter().map(row).collect();
             self.body.clear();
         }
         // Another layer gets a row of its own, and the rest stay as they were set
@@ -429,23 +426,14 @@ impl OptimiserForm {
             let kept = |param| old.iter().find(|row| row.param == param).cloned();
             self.body = body.into_iter().map(|new| kept(new.0).unwrap_or_else(|| row(new))).collect();
         }
-        // The gap can't match two different lines, which the widths still can.
-        let gap = ViaSearchParam::TraceGap;
-        if !is_offered(gap, config) && self.feed.iter().any(|r| r.enabled && r.param == gap) {
-            self.enable_feed(gap, false);
-            for param in ViaOptimiseSpec::TRACE_WIDTHS {
-                self.enable_feed(param, true);
-            }
-        }
     }
 
-    /// Turns a trace parameter on or off, and off those it can't be tuned together with.
+    /// Turns a trace parameter on or off, and off the other one of its trace.
     fn enable_feed(&mut self, param: ViaSearchParam, enabled: bool) {
-        let is_gap = |p| p == ViaSearchParam::TraceGap;
         for row in &mut self.feed {
             if row.param == param {
                 row.enabled = enabled;
-            } else if enabled && is_gap(row.param) != is_gap(param) {
+            } else if enabled && row.param.trace_end() == param.trace_end() {
                 row.enabled = false;
             }
         }
@@ -477,13 +465,6 @@ impl OptimiserForm {
         }
         spec
     }
-}
-
-/// Whether `param` can tune the traces of `config`.
-fn is_offered(param: ViaSearchParam, config: &ViaConfig) -> bool {
-    ViaOptimiseSpec::feed_choices(config)
-        .iter()
-        .any(|choice| choice.contains(&param))
 }
 
 /// Column widths of the parameter list.
@@ -734,9 +715,6 @@ impl OptimiserForm {
         ui.weak("Traces: corrected on every run, so they need no runs of their own");
         let mut toggled = None;
         for row in &mut state.feed {
-            if !is_offered(row.param, config) {
-                continue;
-            }
             if let Some(on) = param_row_ui(ui, row, config, unit, &resolved, best(row.param)) {
                 toggled = Some((row.param, on));
             }
@@ -744,8 +722,8 @@ impl OptimiserForm {
         if let Some((param, on)) = toggled {
             state.enable_feed(param, on);
         }
-        if is_offered(ViaSearchParam::TraceGap, config) {
-            ui.weak("The gap sets both traces, so it is tuned instead of the widths.");
+        if config.is_differential() {
+            ui.weak("Each trace is tuned by its width or by its gap.");
         }
         ui.add_space(6.0);
         ui.weak("Via body: one run each to measure the effect, then all moved together");
@@ -1293,13 +1271,14 @@ mod tests {
         }
         assert!(h.query_by_label("Probe pad").is_none());
 
-        // One width is enough. The gap replaces the widths, and a width replaces the gap.
-        let [w_in, w_out] = ViaOptimiseSpec::TRACE_WIDTHS;
-        let gap = ViaSearchParam::TraceGap;
+        // One trace is enough. The gap of a trace replaces its width and the other way round.
+        let ([w_in, w_out], [s_in, s_out]) = (ViaOptimiseSpec::TRACE_WIDTHS, ViaOptimiseSpec::TRACE_GAPS);
         let steps = [
             (w_out, vec![w_in]),
-            (gap, vec![gap]),
-            (w_in, vec![w_in]),
+            (s_out, vec![w_in, s_out]),
+            (s_in, vec![s_in, s_out]),
+            (w_in, vec![w_in, s_out]),
+            (s_out, vec![w_in]),
             (w_in, vec![]),
         ];
         for (clicked, tuned) in steps {

@@ -37,8 +37,9 @@ boards and Python share.
 - **`layers` has what single layers have of their own**: an antipad, a pad or both. All others follow
   `antipad_diameter_m` and `unused_pads`.
 - **`exit_trace_width`, `exit_trace_gap_m` and `pour.exit_trace_gap_m` are of the Out trace**, and `None` means as at
-  the entry. Ask for `trace_width_at`, `trace_gap_at` or `coplanar_gap_at` of an end instead of reading the fields. A search
-  or optimiser of the pair gap changes that of the entry, so the optimiser only offers it while the exit follows.
+  the entry. Ask for `trace_width_at`, `trace_gap_at` or `coplanar_gap_at` of an end instead of reading the fields.
+- **A search of the In gap moves the Out gap with it** as long as that follows, as editing it does. The optimiser gives the
+  Out trace its own gap first, so it only moves the traces that are ticked.
 - **A layer's number is its index in `stackup.layers`**, also in `entry_layer`, `exit_layer` and the spans of drills.
 - **What is set for a layer moves with it** when layers are added, moved or removed. The list of layers reports each of
   these as a `LayerEdit`, and `ViaConfig::follow_layers` applies it.
