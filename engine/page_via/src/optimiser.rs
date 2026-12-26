@@ -172,18 +172,21 @@ fn stage_description(
     }
 }
 
-/// The part of the TDR curve that `param` moves most, named as on the graph.
+/// Where in the TDR curve `param` shows most. The guide says the same, and why: @design(via_tuning).
 fn mostly_affects(param: ViaSearchParam) -> &'static str {
     match param {
         ViaSearchParam::TraceWidth(end) | ViaSearchParam::TraceGap(end) => match end {
             FeedEnd::Entry => "Entry trace",
             FeedEnd::Exit => "Exit trace",
         },
-        ViaSearchParam::AntipadDiameter | ViaSearchParam::PadDiameter => "Entry and exit transitions",
-        ViaSearchParam::ExitAntipadDiameter => "Exit transition",
+        ViaSearchParam::AntipadDiameter => "All of the via",
+        ViaSearchParam::ExitAntipadDiameter => "The end of the via",
         ViaSearchParam::LayerAntipad(_) => "The via near that layer",
+        ViaSearchParam::PadDiameter => "The start and end of the via",
+        ViaSearchParam::ViaPitch | ViaSearchParam::DrillDiameter => "The middle of the via",
+        ViaSearchParam::RingDistance | ViaSearchParam::ReturnViaDiameter => "The middle and end of the via",
         ViaSearchParam::LayerThickness(_) => "The via there, and its traces",
-        _ => "Via core",
+        ViaSearchParam::LayerEpsilonR(_) => "The via there",
     }
 }
 

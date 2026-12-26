@@ -5,12 +5,12 @@ use job_pool::{JobHandle, Priority, Shared, submit_with};
 use visualiser_ui::ui::{self, CalculateAction, Tone};
 
 use super::{
-    BOARD_MIN_WIDTH, InspectorLeftTab, PcbImportPage, field_view::view_of, overlay::GapShape, ports::Ports,
+    BOARD_MIN_WIDTH, InspectorLeftTab, PcbImportPage, overlay::GapShape, ports::Ports,
     search::Bounds, timeline::{self, Stop},
 };
 use crate::{
     CrossSectionConfig, LumpedPlan, PcbBoard, PcbImportError, PlanTrace, SignalNets, TraceAnalysis,
-    TraceProfileResults, TraceSection, TraceSegment, reference::is_ground_name,
+    TraceProfileResults, TraceSection, TraceSegment, ViaField, reference::is_ground_name,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,8 +187,8 @@ impl PcbImportPage {
                 self.select_via(Some(via));
                 self.selected_part = Some(part);
                 let field = self.solved().and_then(|solved| solved.results.via_jumps[via].parts[part].field());
-                if let Some(field) = field {
-                    self.via_view = view_of(field);
+                if let Some(view) = field.and_then(ViaField::slice) {
+                    self.via_view = view;
                 }
             }
         }

@@ -370,6 +370,79 @@ Check wide antipads in 3D. There the end of a trace has no ground below it, whic
 
 [How the optimiser works](../design/via_optimiser.md) explains what it does in each run.
 
+### The circuit of a via
+
+2.5D solves a via as a row of lines, capacitances and inductances. `circuit` has them in the order that the signal
+passes them, with where each value comes from. So you can see what pulls the impedance down before you change a size:
+
+```python
+stubby = via_3d.ViaConfig.from_preset("6_layer_through_via_with_stub")
+for part in via_25d.solve(stubby).circuit:
+    if part.capacitance_f is not None:
+        print(f"{part.kind} on layer {part.layer}: {part.capacitance_f * 1e15:.0f} fF, from the {part.source} view")
+# pad on layer 0: 49 fF, from the side view
+# pad on layer 2: 3 fF, from the side view
+# pad on layer 4: 79 fF, from the side view
+# stub on layer 4: 240 fF, from the side view
+```
+
+A stub is one part with more `parts` inside. The capacitance of a pad is what is left of `charge_f` without
+`plain_barrel_f`, and `heights_m` says where in the side view it was counted. [The 2.5D
+solver](../design/via_25d_solver.md) explains each kind.
+
+### Tuning a via by hand
+
+`measure_effects` changes each size of a via by 10 % and solves it again. So you see what a size does to this via, where
+that shows in the TDR, and which part of the circuit does most of it:
+
+```python
+pair = via_3d.ViaConfig.from_preset("4_layer_through_hole_differential")
+sizes = ["antipad_diameter_m", "pad_diameter_m", "via_pitch_m"]
+for effect in via_25d.measure_effects(pair, sizes=sizes).sizes:
+    part = effect.parts[0].before
+    print(f"{effect.size}: {effect.ohms:+.1f} ohm at {effect.place}, mostly by the {part.kind} on layer {part.layer}")
+# antipad_diameter_m: +1.4 ohm at via_start, mostly by the pad on layer 2
+# pad_diameter_m: -2.4 ohm at via_end, mostly by the pad on layer 6
+# via_pitch_m: +2.7 ohm at via_middle, mostly by the barrel on layer 3
+```
+
+`part_ohms` and `part_places` say where each part of `results.circuit` shows: how the TDR changes if only that part has
+a 10 % higher value.
+
+Leave out `sizes` for all that the via has. `with_size` gives the via with one size changed. The name of a size is the
+same in both, and in `param_bounds` and `tune`.
+
+A script can do more with `tdr_ohms`, the change along the whole curve. The curves of small changes add up, so a
+least-squares fit finds the sizes that together bring the TDR closest to the target:
+
+```python
+def step(via, sizes, damping=5.0):
+    effects = via_25d.measure_effects(via, sizes=sizes, step=0.05)
+    root = len(effects.time_s) ** 0.5
+    error = (via.port_ohms - effects.z_ohms) / root
+    slopes = np.array([e.tdr_ohms / (e.after_m / e.before_m - 1) for e in effects.sizes]) / root
+    changes = np.linalg.solve(slopes @ slopes.T + damping**2 * np.eye(len(sizes)), slopes @ error)
+    for effect, change in zip(effects.sizes, changes):
+        low, high = via.param_bounds(effect.size)
+        via = via.with_size(effect.size, min(max(effect.before_m * (1 + change), low), high))
+    return via, np.linalg.norm(error)
+
+
+by_hand = pair
+for _ in range(4):
+    by_hand, error = step(by_hand, sizes)
+    print(f"off by {error:.1f} ohm")
+# off by 6.3 ohm
+# off by 2.5 ohm
+# off by 1.8 ohm
+# off by 1.6 ohm
+```
+
+Keep the `damping`. A larger antipad and a smaller pad do nearly the same, so without it the fit asks for large changes
+that cancel each other, and the via gets worse. A long stub rings, and its changes add up less well.
+
+[Tuning a Via](../design/via_tuning.md) says which size to try for which fault in the TDR.
+
 ## Customising a design
 
 A config only covers the common shapes. For anything else, take the scene it builds, change it, and hand

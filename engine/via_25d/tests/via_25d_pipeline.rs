@@ -162,9 +162,9 @@ fn side_excess_capacitance_vanishes_for_bare_coaxial_barrel() {
     let res = run_sync(&cfg).unwrap();
     let total_excess_ff: f64 = res
         .network
-        .layer_excess_caps_f
+        .layer_caps
         .iter()
-        .map(|&(_, c)| c * 1e15)
+        .map(|cap| cap.excess_f() * 1e15)
         .sum();
     eprintln!("FourLayer total excess C = {total_excess_ff:.1} fF, total side C = {:.1} fF", res.total_side_capacitance_f * 1e15);
     assert!(

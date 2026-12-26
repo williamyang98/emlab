@@ -4,9 +4,10 @@
 use std::time::{Duration, Instant};
 
 use egui_kittest::{Harness, kittest::{NodeT as _, Queryable as _}};
-use page_via::{Tab, ViaPage, status::Fit};
+use page_via::{Tab, ViaPage, status::Fit, workbench_25d::FieldView};
+use via_25d::{ViaField, ViaPartKind};
 use via_design::{
-    FEED_WIDTH_TOLERANCE_OHMS, FeedEnd, TraceWidth, ViaConfig, ViaSolver,
+    FEED_WIDTH_TOLERANCE_OHMS, FeedEnd, TraceWidth, ViaConfig, ViaPreset, ViaSolver,
     preview3d::{self, Editing},
 };
 use visualiser_ui::{kittest, profiler_panel::SharedProfiler, ui::theme};
@@ -548,4 +549,67 @@ fn gpu_the_tdr_stays_in_view_with_geometry_below_it() {
     h.state_mut().page.design_mut().antipad_diameter_m = 1.2e-3;
     wait_for_25d(&mut h);
     assert!(h.query_by_label("3D, old design").is_some());
+}
+
+/// Clicks every part of the circuit. Each opens the field that its value is from, and marks its heights there.
+#[test]
+fn gpu_each_part_of_the_circuit_shows_its_field_and_working() {
+    let mut h = harness();
+    h.set_size(egui::vec2(1800.0, 1000.0));
+    h.state_mut().page.show(Tab::Workbench25d);
+    for preset in ViaPreset::ALL {
+        *h.state_mut().page.design_mut() = ViaConfig::from_preset(preset);
+        wait_for_25d(&mut h);
+        let results = via_25d::run_sync(h.state().page.design_25d()).unwrap();
+        let via = &results.config.via;
+        for part in results.circuit() {
+            let title = part.title(via);
+            click(&mut h, &format!("{title} · "));
+            step_until(&mut h, "showing the field", |s| s.page.workbench_25d().is_shown());
+            let what = format!("{preset:?} {title}");
+            let workbench = h.state().page.workbench_25d();
+            let (view, heights) = (workbench.view(), workbench.marked_heights());
+            match (&part.kind, part.field()) {
+                (ViaPartKind::Trace { end, .. }, _) => assert_eq!((view, heights), (FieldView::Trace(*end), None), "{what}"),
+                (_, Some(ViaField::Side)) => assert_eq!((view, heights), (FieldView::Side, part.z_m), "{what}"),
+                (_, Some(_)) => assert_eq!((view, heights), (FieldView::Core, None), "{what}"),
+                (_, None) => assert_eq!(heights, None, "{what}"),
+            }
+            assert!(h.query_by_label("In the circuit").is_some(), "{what}");
+            for (name, value) in results.working(&part, pcb_stackup::LengthUnit::Mm).inputs {
+                assert!(h.query_all_by_label(&name).next().is_some(), "{what}: {name}");
+                assert!(h.query_all_by_label(&value).next().is_some(), "{what}: {value}");
+            }
+        }
+    }
+}
+
+#[test]
+fn gpu_the_circuit_follows_the_keys_and_says_what_moves_a_part() {
+    let mut h = harness();
+    h.state_mut().page.show(Tab::Workbench25d);
+    wait_for_25d(&mut h);
+    let press = |h: &mut Page, key| {
+        h.key_press(key);
+        h.run_steps(3);
+    };
+    assert!(h.query_by_label_contains("Click a part of the circuit").is_some());
+    press(&mut h, egui::Key::ArrowRight);
+    press(&mut h, egui::Key::ArrowRight);
+    let started = Instant::now();
+    while h.query_by_label("Dp  Pad diameter").is_none() {
+        assert!(started.elapsed() < Duration::from_secs(60), "the sizes are never measured");
+        h.step();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(h.query_by_label_contains("at the start of the via").is_some(), "that is where the first pad shows");
+    // A tab leaves the part selected, but its heights are only in the field from the side
+    let marked = |h: &Page| h.state().page.workbench_25d().marked_heights();
+    assert!(marked(&h).is_some());
+    h.get_by_label("Core").click();
+    h.run_steps(3);
+    assert_eq!((h.state().page.workbench_25d().view(), marked(&h)), (FieldView::Core, None));
+    assert!(h.query_by_label("In the circuit").is_some());
+    press(&mut h, egui::Key::Escape);
+    assert!(h.query_by_label("In the circuit").is_none());
 }

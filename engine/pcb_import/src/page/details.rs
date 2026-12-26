@@ -121,6 +121,7 @@ pub(super) fn part_name(via: &ViaJumpResult, part: &ViaPart) -> &'static str {
     match part.kind {
         // The edge of a plane, or a pad that no trace is on
         ViaPartKind::Pad { .. } if ![via.entry_layer, via.exit_layer].contains(&part.layer) => "Inner",
+        ViaPartKind::Trace { .. } => "Trace",
         ViaPartKind::Coupling { .. } => "Coupling",
         ViaPartKind::Pad { .. } => "Pad",
         ViaPartKind::Bend { .. } => "Bend",
@@ -131,16 +132,17 @@ pub(super) fn part_name(via: &ViaJumpResult, part: &ViaPart) -> &'static str {
 
 pub(super) fn part_value(part: &ViaPart) -> String {
     match part.kind {
-        ViaPartKind::Coupling { farads } | ViaPartKind::Pad { farads } | ViaPartKind::Stub { farads } => {
+        ViaPartKind::Coupling { farads } | ViaPartKind::Pad { farads, .. } | ViaPartKind::Stub { farads, .. } => {
             format!("{:.0} fF", farads * 1e15)
         }
         ViaPartKind::Bend { henries } => format!("{:.0} pH", henries * 1e12),
-        ViaPartKind::Barrel { z0_ohms } => format!("{z0_ohms:.1} Ω"),
+        ViaPartKind::Trace { z0_ohms, .. } | ViaPartKind::Barrel { z0_ohms, .. } => format!("{z0_ohms:.1} Ω"),
     }
 }
 
 fn part_details_ui(ui: &mut egui::Ui, via: &ViaJumpResult, part: &ViaPart, layer: &str) {
     let (what, from) = match part.kind {
+        ViaPartKind::Trace { .. } => ("Impedance", "The trace beside the via, from a cut across it."),
         ViaPartKind::Coupling { .. } => {
             ("Capacitance", "Between the two sides of the pair on this layer. The pads and traces there have it, not the barrels.")
         }

@@ -259,6 +259,11 @@ impl Viewport2d {
         self.marked_y_m = y_m;
     }
 
+    /// What [`Self::mark_heights`] has marked.
+    pub fn marked_heights(&self) -> Option<[f64; 2]> {
+        self.marked_y_m
+    }
+
     /// The layers, canvas and inspector of `data`, side by side.
     pub fn ui(&mut self, ui: &mut egui::Ui, data: Option<Workbench2dData<'_>>, is_running: bool) {
         self.ui_with_header(ui, data, is_running, |_| ());
@@ -272,6 +277,19 @@ impl Viewport2d {
         data: Option<Workbench2dData<'_>>,
         is_running: bool,
         add_header: impl FnOnce(&mut egui::Ui),
+    ) {
+        self.ui_with_panels(ui, data, is_running, add_header, |_| ());
+    }
+
+    /// [`Self::ui_with_header`] with the panels of `add_details` at the top of the right column, for what is selected
+    /// in the header. They only show with `data`.
+    pub fn ui_with_panels(
+        &mut self,
+        ui: &mut egui::Ui,
+        data: Option<Workbench2dData<'_>>,
+        is_running: bool,
+        add_header: impl FnOnce(&mut egui::Ui),
+        add_details: impl FnOnce(&mut egui::Ui),
     ) {
         let Some(data) = data else {
             ui::main_area(ui, |ui| {
@@ -310,6 +328,7 @@ impl Viewport2d {
             .leave(CANVAS_MIN_WIDTH)
             .show(ui, |ui| {
                 ui::panel_stack(ui, "workbench_2d_inspector", |ui| {
+                    add_details(ui);
                     self.inspector_dock_ui(ui, &data, coord);
                 });
             });

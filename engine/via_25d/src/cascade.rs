@@ -294,8 +294,30 @@ pub struct ViaNetworkModel {
     pub top_stub: Option<StubCascade>,
     /// Open stub below `exit_layer`, if present.
     pub bottom_stub: Option<StubCascade>,
-    /// Per-layer de-embedded excess capacitance (in port-consistent differential/single-ended units).
-    pub layer_excess_caps_f: Vec<(usize, f64)>,
+    /// What the side solve gives for each copper layer, between the two sides of a pair if it is one.
+    pub layer_caps: Vec<LayerCapacitance>,
+}
+
+/// What the side solve gives for one copper layer (farads).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LayerCapacitance {
+    /// Row of the stackup.
+    pub layer: usize,
+    /// All the charge on the barrel and its pads, up to half-way to the next copper layers.
+    pub charge_f: f64,
+    /// What a barrel without pads and planes has there. The lines of the barrel have it already.
+    pub barrel_f: f64,
+}
+
+impl LayerCapacitance {
+    /// What the pads and planes add.
+    pub fn excess_f(&self) -> f64 {
+        (self.charge_f - self.barrel_f).max(0.0)
+    }
+
+    fn scaled(self, by: f64) -> Self {
+        Self { charge_f: self.charge_f * by, barrel_f: self.barrel_f * by, ..self }
+    }
 }
 
 impl ViaNetworkModel {
@@ -448,13 +470,13 @@ impl ViaNetworkModel {
 /// Integrates the solved axisymmetric charge `Q(z)` per copper-layer z-band and subtracts the
 /// analytical uniform cylindrical coaxial capacitance `C'_cyl(er) * dz` so each copper layer gets
 /// its pure excess discontinuity capacitance `ΔC_k >= 0` (single-barrel to ground, in Farads).
-pub fn extract_side_excess_capacitances(
+pub fn extract_layer_capacitances(
     via: &ViaConfig,
     geom: &SideModelGeometry,
     discrete: &DiscreteScene2d,
     solution: &Solution2d,
     via_net: electrostatic_2d::NetId,
-) -> Vec<(usize, f64)> {
+) -> Vec<LayerCapacitance> {
     let spans = &geom.layer_spans;
     let bins = layer_z_bins(via, spans);
 
@@ -492,10 +514,35 @@ pub fn extract_side_excess_capacitances(
                 baseline += c_per_m(f64::from(epsilon_r)) * (b - a);
             }
         }
-        let excess = (bin_c[ord] - baseline).max(0.0);
-        out.push((layer_idx, excess));
+        out.push(LayerCapacitance { layer: layer_idx, charge_f: bin_c[ord], barrel_f: baseline });
     }
     out
+}
+
+/// Small series inductance where the current turns from a trace into the barrel, across the pad and the rim of the
+/// antipad, and what it is worked out from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BendInductance {
+    /// From the trace to its plane, but at most the radius of the pad.
+    pub height_m: f64,
+    pub pad_radius_m: f64,
+    pub antipad_radius_m: f64,
+    /// Of both sides together for a pair.
+    pub henries: f64,
+}
+
+impl BendInductance {
+    /// `None` if the trace has no plane.
+    pub fn of(via: &ViaConfig, end: FeedEnd) -> Option<Self> {
+        let height_m = via.feed(end)?.height_m().min(0.5 * via.pad_diameter_m);
+        let pad_radius_m = (0.5 * via.pad_diameter_m).max(via.barrel_radius_m());
+        let antipad_radius_m = via.antipad_radius_beside(end);
+        let shape = 1.0 + (antipad_radius_m / pad_radius_m).max(1.0).ln();
+        // Only a quarter, as the bend is a fraction of the height of a via
+        let one_side = 0.25 * (MU_0_SI / (2.0 * PI)) * height_m * shape;
+        let henries = if via.is_differential() { 2.0 * one_side } else { one_side };
+        Some(Self { height_m, pad_radius_m, antipad_radius_m, henries })
+    }
 }
 
 /// Builds a [`ViaNetworkModel`] from solved 2D feeds, Top Core impedance, and Side excess
@@ -507,7 +554,7 @@ pub fn build_network_model(
     exit_feed_sol: FeedSolution,
     core_z_ohms: f64,
     core_er: f64,
-    single_barrel_excess_caps: &[(usize, f64)],
+    single_barrel_caps: &[LayerCapacitance],
 ) -> Result<ViaNetworkModel, String> {
     let entry_idx = via.entry_signal_idx().ok_or("no entry signal layer")?;
     let exit_idx = via.exit_signal_idx().ok_or("no exit signal layer")?;
@@ -517,15 +564,9 @@ pub fn build_network_model(
     let is_diff = via.is_differential();
     // Single-ended: shunt C = ΔC_gnd. Differential: two barrels in series -> ΔC_diff = ΔC_gnd / 2.
     let cap_scale = if is_diff { 0.5 } else { 1.0 };
-    let layer_excess_caps_f: Vec<(usize, f64)> = single_barrel_excess_caps
-        .iter()
-        .map(|&(idx, c)| (idx, c * cap_scale))
-        .collect();
+    let layer_caps: Vec<LayerCapacitance> = single_barrel_caps.iter().map(|cap| cap.scaled(cap_scale)).collect();
     let cap_of = |layer_idx: usize| -> f64 {
-        layer_excess_caps_f
-            .iter()
-            .find(|&&(i, _)| i == layer_idx)
-            .map_or(0.0, |&(_, c)| c)
+        layer_caps.iter().find(|cap| cap.layer == layer_idx).map_or(0.0, LayerCapacitance::excess_f)
     };
 
     // Scale core TEM impedance to any dielectric permittivity `er` along the barrel.
@@ -538,30 +579,11 @@ pub fn build_network_model(
     let entry_len = (via.entry_length_m + dogbone_in * (2f64.sqrt() - 1.0)).max(0.0);
     let exit_len = (via.exit_length_m + dogbone_out * (2f64.sqrt() - 1.0)).max(0.0);
 
-    // Small physical series transition inductance at each pad-to-barrel bend (accounts for the
-    // horizontal-to-vertical current turn across the pad / antipad rim).
-    let transition_l = |feed_end: FeedEnd| -> f64 {
-        let Some(feed) = via.feed(feed_end) else {
-            return 0.0;
-        };
-        let h = feed.height_m().min(0.5 * via.pad_diameter_m);
-        let r_eff = (0.5 * via.pad_diameter_m).max(via.barrel_radius_m());
-        let r_ap = via.antipad_radius_beside(feed_end);
-        let l_single = (MU_0_SI / (2.0 * PI)) * h * (1.0 + (r_ap / r_eff).max(1.0).ln());
-        // Keep modest: bend inductance is only a fraction of a full via height.
-        let l_bend = 0.25 * l_single;
-        if is_diff { 2.0 * l_bend } else { l_bend }
-    };
+    let transition_l = |end| BendInductance::of(via, end).map_or(0.0, |bend| bend.henries);
 
     // Build main path from `entry_idx` down to `exit_idx`.
     let mut main_path = Vec::new();
-    let c_entry = cap_of(entry_idx);
-    if c_entry > 0.0 {
-        main_path.push(CascadeElement::ShuntCap {
-            layer_idx: entry_idx,
-            capacitance_f: c_entry,
-        });
-    }
+    main_path.push(CascadeElement::ShuntCap { layer_idx: entry_idx, capacitance_f: cap_of(entry_idx) });
     let l_in = transition_l(FeedEnd::Entry);
     if l_in > 0.0 {
         main_path.push(CascadeElement::SeriesInd { inductance_h: l_in });
@@ -626,13 +648,7 @@ pub fn build_network_model(
                 }
             }
             StackupLayerKind::Copper { .. } => {
-                let c = cap_of(idx);
-                if c > 0.0 {
-                    main_path.push(CascadeElement::ShuntCap {
-                        layer_idx: idx,
-                        capacitance_f: c,
-                    });
-                }
+                main_path.push(CascadeElement::ShuntCap { layer_idx: idx, capacitance_f: cap_of(idx) });
             }
         }
     }
@@ -641,13 +657,7 @@ pub fn build_network_model(
     if l_out > 0.0 {
         main_path.push(CascadeElement::SeriesInd { inductance_h: l_out });
     }
-    let c_exit = cap_of(exit_idx);
-    if c_exit > 0.0 {
-        main_path.push(CascadeElement::ShuntCap {
-            layer_idx: exit_idx,
-            capacitance_f: c_exit,
-        });
-    }
+    main_path.push(CascadeElement::ShuntCap { layer_idx: exit_idx, capacitance_f: cap_of(exit_idx) });
 
     // Build top stub (above `entry_idx`, from junction upward to `barrel_hi`).
     let entry_top_z = spans[entry_idx].1;
@@ -677,13 +687,7 @@ pub fn build_network_model(
                     }
                 }
                 StackupLayerKind::Copper { .. } => {
-                    let c = cap_of(idx);
-                    if c > 0.0 {
-                        elements.push(CascadeElement::ShuntCap {
-                            layer_idx: idx,
-                            capacitance_f: c,
-                        });
-                    }
+                    elements.push(CascadeElement::ShuntCap { layer_idx: idx, capacitance_f: cap_of(idx) });
                 }
             }
         }
@@ -723,13 +727,7 @@ pub fn build_network_model(
                     }
                 }
                 StackupLayerKind::Copper { .. } => {
-                    let c = cap_of(idx);
-                    if c > 0.0 {
-                        elements.push(CascadeElement::ShuntCap {
-                            layer_idx: idx,
-                            capacitance_f: c,
-                        });
-                    }
+                    elements.push(CascadeElement::ShuntCap { layer_idx: idx, capacitance_f: cap_of(idx) });
                 }
             }
         }
@@ -759,6 +757,6 @@ pub fn build_network_model(
         main_path,
         top_stub,
         bottom_stub,
-        layer_excess_caps_f,
+        layer_caps,
     })
 }

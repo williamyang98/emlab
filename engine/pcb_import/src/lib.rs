@@ -32,7 +32,6 @@ pub mod trace_3d;
 pub mod trace_plan;
 pub mod trace_setup;
 pub mod triangulate;
-mod via_parts;
 pub mod via_plan;
 
 #[cfg(feature = "ui")]
@@ -72,7 +71,7 @@ pub use stubs::StubResult;
 pub use trace_3d::{Trace3dConfig, Trace3dResults, Trace3dScene, Trace3dSimulation, TdrDifference};
 pub use trace_plan::{CrossSectionPlan, LumpedKind, LumpedPlan, TracePlan, TraceSegment};
 pub use via_plan::{ViaJumpPlan, ViaLayerPlan};
-pub use via_parts::{ViaField, ViaPart, ViaPartKind};
+pub use via_25d::{ViaField, ViaPart, ViaPartKind};
 pub use trace_setup::{PortLead, TracePort, TraceSetup};
 
 #[cfg(feature = "ui")]

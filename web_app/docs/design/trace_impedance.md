@@ -150,7 +150,8 @@ A via is measured on the board, with its drill, pads, antipads and the ground vi
 - Each layer has its own antipad and pad, as on the board. Both vias of a pair have the same model, so it gets the mean of their antipads.
 - It also needs two layers of ground. If fewer reach the via, it takes ground that is further off, and then ground beside the traces that isn't there. A caveat says which.
 
-**In the code:** `Tracer::via_plan` in `via_plan.rs`, and `via_parts.rs`.
+**In the code:** `Tracer::via_plan` in `via_plan.rs`, `parts_of_jump` in `cascade.rs`, and
+`ViaNetworkModel::via_parts` in `engine/via_25d/src/circuit.rs`.
 
 ## 5. Pass pads and branches
 

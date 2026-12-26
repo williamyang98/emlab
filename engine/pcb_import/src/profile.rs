@@ -7,7 +7,7 @@ use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use job_pool::{Job, JobHandle, Shared, submit};
 use rf_math::{Complex64, TdrProfile};
-use via_25d::{RunningVia25d, SolvedSlice2d, SolvedVia25d};
+use via_25d::{RunningVia25d, SolvedSlice2d, SolvedVia25d, ViaPart};
 
 use crate::{
     board::PcbBoard,
@@ -20,7 +20,6 @@ use crate::{
     solved::{SolvedLumped, SolvedSegment, SolvedVia},
     stubs::StubResult,
     trace_plan::{LumpedKind, LumpedPlan, TracePlan, TraceSegment},
-    via_parts::ViaPart,
     via_plan::ViaJumpPlan,
 };
 

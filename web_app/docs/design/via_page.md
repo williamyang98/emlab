@@ -67,6 +67,21 @@ browser, measured on a computer with 16 threads.
 - **The table and the plots never mix designs without saying so.** `Status` works out in one place whether each result
   fits the design, and the title bar shows it.
 
+## The 2.5D Workbench
+
+The circuit of the via is above the fields that its values come from. The [solver's page](./via_25d_solver) explains the
+circuit.
+
+- **A click on a part opens its field** and marks the heights that its value stands for. The panel at the top right
+  shows how the value was worked out, which sizes move it, and [where it shows in the TDR](./via_tuning#where-a-part-shows).
+  ← and → step through the parts, and `Esc` clears the selection.
+- **The field across a trace is solved when it is first looked at**, as 2.5D only keeps its impedance and speed. The
+  field from before stays until then. A trace on the bottom layer is solved turned over, and a chip says so.
+- **A bend has no field.** Its value is from a formula, which the panel shows.
+- **What the sizes do is measured when a part is first selected.** That solves the via again for each size, which takes
+  about two seconds, so it doesn't run after every edit.
+- **A part stays selected when the design changes**, if the new circuit has it too.
+
 ## The optimiser
 
 - **The Optimiser has a choice of the solver**, as every run of it needs the same one. The Calculator has no such choice, as
@@ -93,6 +108,9 @@ browser, measured on a computer with 16 threads.
 | `calculator.rs` | The design, and the table with both results |
 | `status.rs` | Whether the results fit the design. Draws nothing |
 | `cuts.rs` | The 2.5D results that follow the design. Draws nothing |
+| `workbench_25d.rs` | The 2.5D Workbench: which field shows, and the panel with the selected part |
+| `circuit_strip.rs` | The circuit, which can be clicked and stepped through |
+| `part_fields.rs` | The fields across the traces and what the sizes do, worked out when they are looked at. Draws nothing |
 | `fdtd.rs`, `run_summary.rs` | The 3D run, the results of those before, and the checks of a run |
 | `optimisers.rs` | Starts one run of either optimiser after the other. Draws nothing |
 | `optimiser_tab.rs` | The Optimiser with its choice of the solver, the buttons for one size, and the runs that are looked at |

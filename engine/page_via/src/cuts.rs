@@ -28,7 +28,7 @@ pub struct FollowingCuts {
 }
 
 /// Whether 2.5D gives the same for both: it doesn't use the settings of the 3D run.
-fn gives_the_same(a: &Via25dConfig, b: &Via25dConfig) -> bool {
+pub(crate) fn gives_the_same(a: &Via25dConfig, b: &Via25dConfig) -> bool {
     let a = Via25dConfig { via: a.via.with_3d_settings_of(&b.via), ..a.clone() };
     a == *b
 }

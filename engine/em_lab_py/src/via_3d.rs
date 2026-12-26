@@ -76,11 +76,29 @@ fn tunable(config: &ViaConfig, name: &str, layer: Option<usize>) -> PyResult<Via
     Ok(ViaSearchParam::LayerAntipad(layer))
 }
 
+/// The name in Python of a size that can be tuned, and its layer if it is that of one: the reverse of [`tunable`].
+pub(crate) fn tunable_name(param: ViaSearchParam) -> (&'static str, Option<usize>) {
+    match param {
+        ViaSearchParam::LayerAntipad(layer) => ("antipad_diameter_m", Some(layer)),
+        ViaSearchParam::LayerThickness(layer) => (THICKNESS, Some(layer)),
+        _ => (TUNABLE.iter().find(|(_, known)| *known == param).map_or("", |(name, _)| *name), None),
+    }
+}
+
 /// A size for the optimiser to tune.
 #[derive(FromPyObject)]
 pub(crate) enum TunedSize {
     Shared(String),
     OfLayer(String, usize),
+}
+
+impl TunedSize {
+    pub(crate) fn param(&self, config: &ViaConfig) -> PyResult<ViaSearchParam> {
+        match self {
+            Self::Shared(name) => tunable(config, name, None),
+            Self::OfLayer(name, layer) => tunable(config, name, Some(*layer)),
+        }
+    }
 }
 
 /// What an optimiser does. It tunes `tune`, or what is recommended for `config`.
@@ -95,10 +113,7 @@ pub(crate) fn optimise_spec(
     let mut spec = match tune {
         None => ViaOptimiseSpec { target_ohms, ..ViaOptimiseSpec::default_for(solver, config) },
         Some(tune) => {
-            let tune = tune.iter().map(|size| match size {
-                TunedSize::Shared(name) => tunable(config, name, None),
-                TunedSize::OfLayer(name, layer) => tunable(config, name, Some(*layer)),
-            });
+            let tune = tune.iter().map(|size| size.param(config));
             let (feed, mut body): (Vec<_>, Vec<_>) = tune
                 .collect::<PyResult<Vec<_>>>()?
                 .into_iter()
@@ -1244,6 +1259,21 @@ impl PyViaConfig {
     #[pyo3(signature = (param, *, layer = None))]
     fn param_bounds(&self, param: &str, layer: Option<usize>) -> PyResult<(f64, f64)> {
         Ok(self.inner.param_bounds(tunable(&self.inner, param, layer)?))
+    }
+
+    /// A copy with one size changed and all others as they are, by its name in `param_bounds`. A trace keeps its width
+    /// when its gap changes.
+    #[pyo3(signature = (param, value_m, *, layer = None))]
+    fn with_size(&self, py: Python<'_>, param: &str, value_m: f64, layer: Option<usize>) -> PyResult<Self> {
+        let param = tunable(&self.inner, param, layer)?;
+        if !ViaOptimiseSpec::can_tune(&self.inner, param) {
+            return Err(value_err(format!("this via has no {}", param.label(&self.inner))));
+        }
+        // Keeping an automatic width needs to know it
+        let via = if matches!(param, ViaSearchParam::TraceGap(_)) { self.sized(py)? } else { &self.inner };
+        let inner = via.with_size(param, value_m);
+        inner.validate().map_err(value_err)?;
+        Ok(Self { inner })
     }
 
     /// The path from port 1 to port 2, with the feeds' velocities from the 2D solve (see

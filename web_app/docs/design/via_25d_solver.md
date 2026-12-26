@@ -256,7 +256,7 @@ The barrel goes through a hole in the plane, the antipad. The edge of the plane 
 - A pad on a layer that the signal only passes (`unused_pads`, or `pad` in `layers`) counts here too.
 - A smaller antipad adds capacitance, and lowers the impedance.
 
-**In the code:** `extract_side_excess_capacitances` in `cascade.rs`.
+**In the code:** `extract_layer_capacitances` in `cascade.rs`.
 
 ### How one side solve gives every capacitance
 
@@ -343,6 +343,21 @@ $$
 - `via_only_abcd` leaves out the traces. The [2.5D trace impedance](./trace_impedance) puts it in the middle of a longer trace.
 
 **In the code:** `ViaNetworkModel` and `PulseResponse` in `cascade.rs`.
+
+## Looking at the circuit
+
+The [2.5D Workbench](./via_page#the-2-5d-workbench) shows it above the fields. Click a part to see how its value was
+worked out, which is from `Via25dResults::working` in `working.rs`.
+
+`ViaNetworkModel::circuit` in `circuit.rs` gives the circuit as a list, from port 1 to port 2. Each part says what it
+is, its value, its layer, and which field that comes from. With that go the numbers behind it: a capacitance has all
+the charge and the plain barrel from stop 4, with the heights that it was counted over, and the stub has its own parts
+inside.
+
+The page for [imported boards](./trace_impedance) shows these parts, and Python has them as
+[`results.circuit`](../python/designs.md#the-circuit-of-a-via).
+
+Which size of the via moves which part, and where that shows in the TDR, is in [Tuning a Via](./via_tuning).
 
 ## Running it
 

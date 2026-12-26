@@ -150,6 +150,24 @@ impl ViaConfig {
         }
     }
 
+    /// This via with one size changed and all others as they are, to see what that size does. A trace keeps its width
+    /// when its gap changes, also an automatic one, which would undo the change. That width is the exact one once the
+    /// trace is solved.
+    pub fn with_size(&self, param: ViaSearchParam, value: f64) -> Self {
+        let mut via = self.clone();
+        if let ViaSearchParam::TraceGap(end) = param {
+            // The gap at the entry is that of both traces until the exit has its own
+            let is_shared = end == FeedEnd::Entry && self.exit_trace_gap_m.is_none();
+            for other in FeedEnd::ALL.into_iter().filter(|&other| other == end || is_shared) {
+                if let Ok(width_m) = self.trace_width_at(other) {
+                    via.set_param(ViaSearchParam::TraceWidth(other), width_m);
+                }
+            }
+        }
+        via.set_param(param, value);
+        via
+    }
+
     /// Range in which the rest of the via leaves room for the parameter.
     pub fn param_bounds(&self, param: ViaSearchParam) -> (f64, f64) {
         let cur = self.param_value(param).unwrap_or(0.5e-3);
@@ -267,6 +285,22 @@ impl ViaConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_trace_keeps_its_width_when_its_gap_changes() {
+        let pair = ViaConfig::diff_coax_4layer_default();
+        let gap = |end| ViaSearchParam::TraceGap(end);
+        let widths = |via: &ViaConfig| FeedEnd::ALL.map(|end| via.trace_width_at(end).unwrap());
+        let is_auto = |via: &ViaConfig| FeedEnd::ALL.map(|end| via.has_auto_width(end));
+
+        let both = pair.with_size(gap(FeedEnd::Entry), 0.3e-3);
+        assert_eq!(FeedEnd::ALL.map(|end| both.trace_gap_at(end)), [Some(0.3e-3); 2]);
+        assert_eq!((widths(&both), is_auto(&both)), (widths(&pair), [false, false]));
+
+        let exit = pair.with_size(gap(FeedEnd::Exit), 0.3e-3);
+        assert_eq!(FeedEnd::ALL.map(|end| exit.trace_gap_at(end)), [pair.trace_gap_at(FeedEnd::Entry), Some(0.3e-3)]);
+        assert_eq!((widths(&exit), is_auto(&exit)), (widths(&pair), [true, false]));
+    }
 
     #[test]
     fn the_gaps_of_a_pair_are_set_apart_once_the_exit_has_its_own() {

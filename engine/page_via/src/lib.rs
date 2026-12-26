@@ -6,17 +6,19 @@
 //! one thing at a time. The 3D Workbench has the shell of the other 3D pages, and the page draws the rest.
 
 mod calculator;
+mod circuit_strip;
 pub mod cuts;
 pub mod fdtd;
 pub mod optimiser;
 pub mod optimiser_runs;
 mod optimiser_tab;
 pub mod optimisers;
+mod part_fields;
 mod run_summary;
 pub mod status;
+pub mod workbench_25d;
 
 use egui_wgpu::RenderState;
-use electrostatic_2d_ui::{Viewport2d, Workbench2dData};
 use via_25d::Via25dConfig;
 use via_design::{
     ComparedRun, ViaConfig, ViaPreset, ViaSolver, preview3d,
@@ -37,6 +39,7 @@ use fdtd::{FdtdDriver, Going};
 use optimiser::OptimiserForm;
 use optimisers::{Optimiser25d, Optimiser3d};
 use status::{Fit, Status, short_list};
+use workbench_25d::Workbench25d;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -90,8 +93,7 @@ pub struct ViaPage {
     /// The design that [`Self::follow_design`] has seen last.
     followed_design: Via25dConfig,
     measurements: MeasurementsState,
-    cuts_viewport: Viewport2d,
-    shown_cut: usize,
+    workbench_25d: Workbench25d,
     profiler: SharedProfiler,
 }
 
@@ -115,8 +117,7 @@ impl ViaPage {
             fdtd: None,
             fdtd_error: None,
             measurements: MeasurementsState::default(),
-            cuts_viewport: Viewport2d::default(),
-            shown_cut: 0,
+            workbench_25d: Workbench25d::default(),
             profiler: SharedProfiler::default(),
         }
     }
@@ -143,6 +144,11 @@ impl ViaPage {
 
     pub fn design(&self) -> &ViaConfig {
         &self.design.via
+    }
+
+    /// The design as 2.5D solves it.
+    pub fn design_25d(&self) -> &Via25dConfig {
+        &self.design
     }
 
     pub fn design_mut(&mut self) -> &mut ViaConfig {
@@ -300,7 +306,7 @@ impl ViaPage {
             Tab::Optimiser => ViewTab::new((), self.optimiser_title())
                 .hover("Tunes several parameters at once, until the TDR is as close to the target as it gets"),
             Tab::Measurements => ViewTab::new((), "Measurements"),
-            Tab::Workbench25d => workbench("The cuts that 2.5D solves, with their mesh and fields"),
+            Tab::Workbench25d => workbench("The circuit of the via, and the fields that its values come from"),
             Tab::Workbench3d => workbench("The 3D scene, its layers and mesh, and the fields in it"),
         }
     }
@@ -420,39 +426,5 @@ impl ViaPage {
         }
         compared_measurements_ui(ui, "via:measurements", &mut state, &runs, self.design.via.port_ohms);
         self.measurements = state;
-    }
-
-    fn workbench_25d_ui(&mut self, ui: &mut egui::Ui) {
-        // Taken out, as they are drawn while the results are borrowed
-        let mut viewport = std::mem::take(&mut self.cuts_viewport);
-        let mut shown = self.shown_cut;
-        let mut is_done = false;
-        let inspected = self.inspected_cuts().is_some().then(|| self.inspected_run()).flatten();
-        // Of the run that is looked at, or else of the design
-        let results = self.inspected_cuts().map(|(_, results)| results).or(self.cuts.results());
-        let names: Vec<&str> = results.iter().flat_map(|r| &r.slices).map(|s| s.name.as_str()).collect();
-        if shown >= names.len() {
-            shown = 0;
-        }
-        let data = results.and_then(|r| r.slices.get(shown)).map(|cut| Workbench2dData {
-            scene: Some(&cut.scene),
-            discrete: &cut.discrete,
-            report: &cut.mesh,
-            solutions: &cut.solutions,
-        });
-        viewport.ui_with_header(ui, data, self.cuts.is_solving(), |ui| {
-            if let Some((name, changes, _)) = &inspected {
-                is_done = Self::inspection_bar(ui, name, changes);
-            }
-            if !names.is_empty() {
-                ui::page_tabs(ui, |ui| {
-                    ui::tab_strip(ui, "via:cuts", names.iter().copied(), &mut shown, true);
-                });
-            }
-        });
-        (self.cuts_viewport, self.shown_cut) = (viewport, shown);
-        if is_done {
-            self.back_to_design();
-        }
     }
 }

@@ -335,6 +335,99 @@ def test_via_25d_accepts_via_3d_config_and_optimises() -> None:
     assert len(best_res.freqs_hz) > 10
 
 
+def test_via_25d_circuit_gives_the_s_parameters() -> None:
+    results = via_25d.solve(ViaConfig.from_preset("4_layer_top_to_inner_layer_differential"))
+    omega = 2 * np.pi * results.freqs_hz
+    one, zero = np.ones_like(omega, dtype=complex), np.zeros_like(omega, dtype=complex)
+
+    def abcd(parts: list[via_25d.ViaPart]) -> np.ndarray:
+        whole = np.array([[one, zero], [zero, one]])
+        for part in parts:
+            if part.z0_ohms is not None and part.vp_m_s is not None:
+                theta = omega * part.length_m / part.vp_m_s
+                cos, sin = np.cos(theta), 1j * np.sin(theta)
+                matrix = np.array([[cos, part.z0_ohms * sin], [sin / part.z0_ohms, cos]])
+            elif part.inductance_h is not None:
+                matrix = np.array([[one, 1j * omega * part.inductance_h], [zero, one]])
+            elif part.kind == "stub":
+                stub = abcd(part.parts)
+                matrix = np.array([[one, zero], [stub[1, 0] / stub[0, 0], one]])
+            else:
+                assert part.kind == "pad" and part.capacitance_f is not None
+                matrix = np.array([[one, zero], [1j * omega * part.capacitance_f, one]])
+            whole = np.einsum("ijf,jkf->ikf", whole, matrix)
+        return whole
+
+    (a, b), (c, d) = abcd(results.circuit)
+    z = results.z_ref_ohms
+    np.testing.assert_allclose(2 / (a + b / z + c * z + d), results.s21, atol=1e-9)
+
+    kinds = [part.kind for part in results.circuit]
+    assert kinds == ["trace", "pad", "bend", "barrel", "pad", "barrel", "bend", "pad", "stub", "trace"]
+    pad, core = results.circuit[1], results.circuit[5]
+    assert pad.source == "side" and pad.heights_m is not None and pad.heights_m[1] == np.inf
+    assert pad.charge_f is not None and pad.plain_barrel_f is not None
+    assert pad.capacitance_f == pytest.approx(pad.charge_f - pad.plain_barrel_f)
+    assert core.source == "core" and core.z0_ohms == pytest.approx(results.core_z0_ohms) and not core.has_leak
+    assert repr(results.circuit[2]).startswith("ViaPart(kind='bend', layer=0, inductance_h=")
+    single = via_25d.solve(ViaConfig.from_preset("4_layer_through_hole"))
+    assert [part.layer for part in single.circuit if part.has_leak] == [3]
+
+
+def test_via_25d_effects_are_those_of_changing_one_size() -> None:
+    pair = ViaConfig.from_preset("4_layer_through_hole_differential")
+    effects = via_25d.measure_effects(
+        pair, sizes=["pad_diameter_m", "trace_gap_m", ("antipad_diameter_m", 2), ("thickness_m", 3)], step=0.08
+    )
+    named = [(effect.size, effect.layer) for effect in effects.sizes]
+    assert named == [("pad_diameter_m", None), ("trace_gap_m", None), ("antipad_diameter_m", 2), ("thickness_m", 3)]
+    assert effects.not_measured == [] and effects.results.circuit == via_25d.solve(pair).circuit
+    assert len(effects.part_ohms) == len(effects.part_places) == len(effects.results.circuit)
+    assert effects.part_places[0] == "entry_trace" and effects.part_places[-1] == "exit_trace"
+    assert effects.part_ohms[0] > 0.0 > effects.part_ohms[1], "a higher line, and a larger pad"
+
+    start = int(np.searchsorted(effects.results.tdr.time_s, effects.time_s[0]))
+    for effect in effects.sizes:
+        assert effect.after_m == pytest.approx(1.08 * effect.before_m)
+        changed = via_25d.solve(pair.with_size(effect.size, effect.after_m, layer=effect.layer))
+        z_ohms = changed.tdr.z_ohms[start : start + len(effects.time_s)]
+        np.testing.assert_allclose(effects.z_ohms + effect.tdr_ohms, z_ohms, atol=1e-6)
+        assert effect.ohms == pytest.approx(effect.tdr_ohms[np.abs(effect.tdr_ohms).argmax()])
+        assert [part.after for part in effect.parts] == [changed.circuit[part.index] for part in effect.parts]
+
+    pad, gap = effects.sizes[:2]
+    assert pad.ohms < 0 and pad.parts[0].before.kind == "pad" and pad.worst_s11_db[1] > pad.worst_s11_db[0]
+    # An automatic width would undo the gap
+    assert gap.ohms > 1 and gap.place in ("entry_trace", "exit_trace")
+    wider = pair.with_size("trace_gap_m", gap.after_m)
+    assert wider.exit_trace_gap_m == wider.trace_gap_m == gap.after_m and wider.trace_z0_ohms is None
+    assert repr(pad).startswith("SizeEffect(size='pad_diameter_m', before_m=0.0006")
+
+    with pytest.raises(ValueError, match="has no Via"):
+        via_25d.measure_effects(ViaConfig(), sizes=["via_pitch_m"])
+    with pytest.raises(ValueError, match="has no Via"):
+        ViaConfig().with_size("via_pitch_m", 1e-3)
+    with pytest.raises(ValueError, match="step"):
+        via_25d.measure_effects(ViaConfig(), step=0.0)
+
+
+def test_via_25d_effects_are_enough_to_tune_a_via() -> None:
+    via = ViaConfig.from_preset("4_layer_through_hole_differential")
+    errors = []
+    for _ in range(4):
+        effects = via_25d.measure_effects(
+            via, sizes=["antipad_diameter_m", "pad_diameter_m", "via_pitch_m"], step=0.05
+        )
+        off = via.port_ohms - effects.z_ohms
+        errors.append(float(np.sqrt(np.mean(off**2))))
+        per_size = np.array([e.tdr_ohms / (e.after_m / e.before_m - 1) for e in effects.sizes]) / np.sqrt(len(off))
+        damped = per_size @ per_size.T + 5.0**2 * np.eye(len(effects.sizes))
+        for effect, change in zip(effects.sizes, np.linalg.solve(damped, per_size @ off / np.sqrt(len(off)))):
+            low, high = via.param_bounds(effect.size)
+            via = via.with_size(effect.size, float(np.clip(effect.before_m * (1 + change), low, high)))
+    assert errors[-1] < 0.4 * errors[0], errors
+
+
 def test_via_25d_optimiser_tunes_only_what_it_is_told_to() -> None:
     via = ViaConfig.from_preset("6_layer_backdrilled")
     best, results = via_25d.optimise(via, tune=[("antipad_diameter_m", 2)], max_runs=4)

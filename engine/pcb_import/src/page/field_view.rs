@@ -106,13 +106,6 @@ const VIA_VIEWS: [(&str, &str); 3] = [
     ("Antipad", "Across the barrels in a plane. It is only to look at: the impedance doesn't use it"),
 ];
 
-pub(super) fn view_of(field: ViaField) -> usize {
-    match field {
-        ViaField::Side => 0,
-        ViaField::Core => 1,
-    }
-}
-
 impl PcbImportPage {
     pub(super) fn field_view_ui(&mut self, ui: &mut egui::Ui) {
         let nets = self.profile_inputs().nets;
@@ -157,7 +150,7 @@ impl PcbImportPage {
                 if let Picked::ViaPart(_, part) = selected {
                     let part = &solved.results.via_jumps[via].parts[part];
                     without_field = part.field().is_none();
-                    marked_m = part.z_m.filter(|_| view == view_of(ViaField::Side));
+                    marked_m = part.z_m.filter(|_| Some(view) == ViaField::Side.slice());
                 }
                 fields.get(view).map(|field| Workbench2dData {
                     scene: Some(&field.scene),

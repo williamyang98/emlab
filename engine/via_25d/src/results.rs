@@ -83,7 +83,7 @@ pub struct Via25dResults {
     pub top_antipad_tem: Option<TemResults2d>,
     /// Total axisymmetric single-barrel capacitance from the Side (R–Z) solve (Farads).
     pub total_side_capacitance_f: f64,
-    /// All solved 2D slices for the multi-slice `Workbench` inspector.
+    /// All solved 2D slices for the multi-slice `Workbench` inspector. [`crate::ViaField::slice`] says which is which.
     pub slices: Vec<SolvedSlice2d>,
     /// Honest model-assumption caveats (e.g. sparse return vias, parallel-plate leakage, 2-layer).
     pub caveats: Vec<String>,

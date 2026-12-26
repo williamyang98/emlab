@@ -570,6 +570,9 @@ class ViaConfig:
         """Valid `(lo, hi)` bounds (metres) for a geometric parameter on this config. With `layer`,
         `"antipad_diameter_m"` is that of one copper layer. `"thickness_m"` is that of one dielectric and
         always needs its `layer`. `"trace_gap_m"` and `"exit_trace_gap_m"` are those of a pair."""
+    def with_size(self, param: str, value_m: float, *, layer: int | None = None) -> ViaConfig:
+        """A copy with one size changed and all others as they are, by its name in `param_bounds`. A trace keeps its
+        width when its gap changes. The gap at the entry is that of both traces until the exit has its own."""
     def tdr_path(self) -> list[TdrSection]:
         """The path from port 1 to port 2, with the feeds' velocities from the 2D solve (see
         `feed_solution`), for `em_lab.rf_math.tdr_profile`. Every via has five sections: the entry

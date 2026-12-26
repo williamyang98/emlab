@@ -15,6 +15,8 @@ All the rest is shared: the parameters and their ranges, the correction of the t
 
 The first guess for 3D is a fit in 2.5D of the via body alone, so a change of the rules for 2.5D also moves where 3D starts. On cells of 0.1 mm that can decide how good its result is: a start that differed by 2 % once ended at 1.9 Ω instead of 0.6 Ω. Run the slow tests after such a change.
 
+To tune a via by hand instead, or to see why the optimiser moves a size, see [Tuning a Via](./via_tuning).
+
 Symbols are numbered by stackup row, as in the app: `W0` is the width of the trace on row 0.
 
 ## What it does
@@ -81,7 +83,7 @@ The sizes, their names and their limits are in `engine/via_design/src/search.rs`
 | Exit transition | The barrel | The edge of the exit pad, or the end of its dogbone | Pad, antipad |
 | Exit trace | There | Port 2 | `W` of the exit trace, or a pair's gap there |
 
-The sections follow the signal's copper, so every via has all five, whatever planes it crosses. A stub hangs off the path, so it has no section: it shows up as extra capacitance where it branches off.
+The sections follow the signal's copper, so every via has all five, whatever planes it crosses. A stub hangs off the path, so it has no section: it shows up as extra capacitance [from where it branches off](./via_tuning#where-a-part-shows), partly over the exit trace.
 
 The sections are used in two different ways:
 
@@ -181,20 +183,20 @@ The method is the same for every via. The kind of via decides which parameters t
 
 ### What is tuned
 
-| Parameter | Available when | Default | Mostly affects |
-| --- | --- | --- | --- |
-| Width of each trace | Always | On | Its own trace |
-| Gap of each trace (`S`), instead of its width | A pair | Off | Its own trace |
-| Return via distance (`Rc`) | Always | On | The core |
-| Via pitch | A pair | On | The core |
-| Antipad diameter (`Da`) | The drill passes a plane | On | All planes without an antipad of their own |
-| Exit antipad diameter (`Da2`) | The drill passes both entry-side and exit-side planes (`has_exit_antipad`) | On when transitions are asymmetric (e.g. top-to-inner), off on symmetric boards | Exit-side transition and bottom stub |
-| Antipad of one layer (`Da L4`) | The drill passes a plane or a pour on that layer | Off: each costs a run of its own | The via near that layer |
-| Pad diameter (`Dp`) | Always | Off: real fabs use the minimum annular ring on all layers, and `Dp` opposes `Da` | The transitions |
-| Drill diameter (`Dd`) and that of the return vias (`Dr`) | Always | Off: fabs have few drills, and a small one is limited by the thickness of the board. Round the result to one they have | The core |
-| Height of one dielectric (`H3`) | Every core and prepreg, not solder mask | Off: fabs have few of these, and all traces of the board change with it | The via there, and its traces |
+| Parameter | Available when | Default |
+| --- | --- | --- |
+| Width of each trace | Always | On |
+| Gap of each trace (`S`), instead of its width | A pair | Off |
+| Return via distance (`Rc`) | Always | On |
+| Via pitch | A pair | On |
+| Antipad diameter (`Da`) | The drill passes a plane | On |
+| Exit antipad diameter (`Da2`) | The drill passes both entry-side and exit-side planes (`has_exit_antipad`) | On when transitions are asymmetric (e.g. top-to-inner), off on symmetric boards |
+| Antipad of one layer (`Da L4`) | The drill passes a plane or a pour on that layer | Off: each costs a run of its own |
+| Pad diameter (`Dp`) | Always | Off: real fabs use the minimum annular ring on all layers, and `Dp` opposes `Da` |
+| Drill diameter (`Dd`) and that of the return vias (`Dr`) | Always | Off: fabs have few drills, and a small one is limited by the thickness of the board. Round the result to one they have |
+| Height of one dielectric (`H3`) | Every core and prepreg, not solder mask | Off: fabs have few of these, and all traces of the board change with it |
 
-`ViaOptimiseSpec::feed_params` and `ViaOptimiseSpec::body_params` hold these rules. Either width can be tuned without the other, which then stays as drawn.
+What each of them does to the curve is in [Tuning a Via](./via_tuning#what-each-size-does). `ViaOptimiseSpec::feed_params` and `ViaOptimiseSpec::body_params` hold these rules. Either width can be tuned without the other, which then stays as drawn.
 
 ### Why asymmetric transitions split `Da` and `Da2`
 

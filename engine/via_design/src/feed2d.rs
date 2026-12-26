@@ -114,10 +114,8 @@ impl ViaConfig {
             };
             stackup.set_copper_content(i, content, &mut active);
         }
-        // The 2D solver wants a plane below the trace. A bottom-layer microstrip has its plane
-        // above, so it is solved on the board turned over, which is the same line.
         let mut signal_layer_index = layer;
-        if !stackup.layers[layer + 1..].iter().any(|l| l.is_plane()) {
+        if self.is_feed_turned_over(end) {
             stackup.layers.reverse();
             signal_layer_index = stackup.layers.len() - 1 - layer;
         }
@@ -144,6 +142,14 @@ impl ViaConfig {
             air_above_m: (8.0 * h).max(1.6e-3),
             ..base
         })
+    }
+
+    /// Whether [`Self::feed_line_2d`] has the board turned over. The 2D solver wants a plane below the trace, and a
+    /// bottom-layer microstrip has its plane above. Turned over, it is the same line.
+    pub fn is_feed_turned_over(&self, end: FeedEnd) -> bool {
+        let below = self.feed_idx(end).and_then(|layer| self.stackup.layers.get(layer + 1..));
+        // Under the trace, a pour is a plane too
+        below.is_some_and(|below| !below.iter().any(|l| l.is_ground()))
     }
 
     fn feed_ask(&self, end: FeedEnd) -> Result<Ask, String> {

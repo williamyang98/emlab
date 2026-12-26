@@ -6,7 +6,7 @@
 //! @design(trace_impedance)
 
 use rf_math::{C0_SI, TdrProfile, TdrSection, tdr_distance_m};
-use via_25d::{Abcd, PulseResponse, ViaNetworkModel};
+use via_25d::{Abcd, PulseResponse, ViaNetworkModel, ViaPart, ViaPartKind};
 
 use crate::{
     error::PcbImportError,
@@ -16,7 +16,6 @@ use crate::{
     solved::{SolvedLumped, SolvedPart, SolvedSegment, SolvedVia},
     stubs::{Stub, StubResult},
     trace_plan::{CrossSectionPlan, LumpedPlan, LumpedWork, TracePlan, TraceSegment, missed_caveat},
-    via_parts::via_parts,
     via_plan::ViaJumpPlan,
 };
 
@@ -164,7 +163,7 @@ impl<'a> Joined<'a> {
             barrels: plan.barrels.clone(),
             return_vias: plan.return_vias.clone(),
             zone_radius_m: plan.zone_radius_m,
-            parts: via_parts(via, network, pair_coupling_f, [plan.entry_layer, plan.exit_layer]),
+            parts: parts_of_jump(plan, solved),
             core_z_ohms: network.core_z_ohms,
             z0_ohms: solved.z0_ohms(),
             via_pitch_m: plan.via_pitch_m,
@@ -349,6 +348,20 @@ impl<'a> Joined<'a> {
     }
 }
 
+/// What the model of a via is a cascade of, from the entry to the exit. The model itself goes from the top down.
+fn parts_of_jump(plan: &ViaJumpPlan, solved: &SolvedVia) -> Vec<ViaPart> {
+    let mut parts = solved.network.via_parts(&solved.model.via);
+    if plan.entry_layer > plan.exit_layer {
+        parts.reverse();
+    }
+    let [before, after] = solved.pair_coupling_f.map(|farads| (farads > 0.0).then_some(farads));
+    let coupling = |farads: f64, layer: usize| {
+        ViaPart { kind: ViaPartKind::Coupling { farads }, layer, length_m: 0.0, z_m: None }
+    };
+    let before = before.map(|farads| coupling(farads, plan.entry_layer));
+    before.into_iter().chain(parts).chain(after.map(|farads| coupling(farads, plan.exit_layer))).collect()
+}
+
 fn borrowed_caveat(results: &TraceProfileResults) -> Option<String> {
     let borrowed = results.borrowed_grounds();
     let mut nets: Vec<&str> = borrowed.iter().flat_map(|stretch| &stretch.nets).map(String::as_str).collect();
@@ -501,7 +514,9 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::{CopperFeature, CrossSectionConfig, PcbBoard, SectionPart, SliceCache, TraceSection};
+    use crate::{
+        CopperFeature, CrossSectionConfig, PcbBoard, SectionPart, SliceCache, TraceSection, analyze_trace_single_ended,
+    };
 
     fn is_near(value: f64, expected: f64, tolerance: f64) -> bool {
         (value - expected).abs() <= tolerance
@@ -517,6 +532,34 @@ mod tests {
     }
 
     /// The pieces can be solved in any order and changed. Here the gap goes away, or the via gets another drill.
+    #[test]
+    fn the_parts_of_a_via_are_in_the_order_of_the_signal() {
+        let board = PcbBoard::demo_4layer_single_ended();
+        let results = analyze_trace_single_ended(&board, "SIG1", &CrossSectionConfig::default()).unwrap();
+        let via = &results.via_jumps[0];
+        assert_eq!(results.via_fields.len(), 1);
+        assert!(results.via_fields[0].len() >= 2, "from the side and from above");
+
+        let of_layer = |part: &ViaPart| part.layer;
+        let layers: Vec<usize> = via.parts.iter().map(of_layer).collect();
+        assert!(layers.is_sorted(), "it goes down: {layers:?}");
+        assert!(matches!(via.parts[0].kind, ViaPartKind::Pad { .. }));
+        assert!(matches!(via.parts.last().unwrap().kind, ViaPartKind::Pad { .. }));
+        let is_bend = |part: &&ViaPart| matches!(part.kind, ViaPartKind::Bend { .. });
+        let bends: Vec<usize> = via.parts.iter().filter(is_bend).map(of_layer).collect();
+        assert_eq!(bends, [via.entry_layer, via.exit_layer]);
+
+        // The dielectrics between the two traces, without the planes between them
+        let height_m: f64 = via.parts.iter().map(|part| part.length_m).sum();
+        assert!(height_m > 0.9 * via.length_m && height_m <= via.length_m, "{height_m} of {}", via.length_m);
+
+        // The heights that the pads stand for leave nothing out
+        let pads = via.parts.iter().filter(|part| matches!(part.kind, ViaPartKind::Pad { .. }));
+        let bins: Vec<[f64; 2]> = pads.filter_map(|part| part.z_m).collect();
+        assert_eq!(bins[0][1], f64::INFINITY);
+        assert!(bins.windows(2).all(|pair| pair[0][0] >= pair[1][1]));
+    }
+
     #[test]
     fn one_piece_can_be_replaced_before_the_cascade() {
         let config = CrossSectionConfig { sample_step_m: 2.0e-3, ..Default::default() };

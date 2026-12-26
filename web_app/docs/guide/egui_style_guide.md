@@ -328,7 +328,9 @@ The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
     fade on scalar overlays so underlying geometry stays visible).
 - **Right Dock**: One panel each for the live cursor probe, the net/object table and the mesh statistics.
   What is selected gets a `ui::pinned_panel` at the bottom, with buttons to focus on it and to clear the
-  selection in its title bar.
+  selection in its title bar. If a diagram above the canvas is what selects it, the panel is at the top instead,
+  beside that diagram, and has a fixed least height (`Viewport2d::ui_with_panels`, which
+  `engine/page_via/src/workbench_25d.rs` uses).
 - **Selecting works the same in every viewport**: a click selects what is on top, clicking it again goes one
   level deeper (net, then the role on that net, then the shape), and `Esc` or a click on empty space clears
   the selection. What is hidden can't be clicked. The exact order in 3D is in
