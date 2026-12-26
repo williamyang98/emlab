@@ -862,6 +862,7 @@ pub struct PyViaLayerPlan {
     pub pad_diameter_m: Option<f64>,
     pub is_plane: bool,
     pub ground_radius_m: Option<f64>,
+    pub is_slot: bool,
 }
 
 #[pymethods]
@@ -877,6 +878,7 @@ impl PyViaLayerPlan {
                 ("pad_diameter_m", self.pad_diameter_m.map_or("None".into(), float_repr)),
                 ("is_plane", bool_repr(self.is_plane)),
                 ("ground_radius_m", self.ground_radius_m.map_or("None".into(), float_repr)),
+                ("is_slot", bool_repr(self.is_slot)),
             ],
         )
     }
@@ -950,6 +952,7 @@ impl PyViaJumpPlan {
             pad_diameter_m: layer.pad_diameter_m,
             is_plane: layer.is_plane,
             ground_radius_m: layer.ground_radius_m,
+            is_slot: layer.is_slot,
         });
         let points = |points: &[[f64; 2]]| points.iter().map(|&p| p.into()).collect();
         Self {

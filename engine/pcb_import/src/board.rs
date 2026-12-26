@@ -398,6 +398,37 @@ impl PcbBoard {
         (radii.len() > DIRECTIONS / 2).then(|| radii[radii.len() / 2])
     }
 
+    /// How far the ground on `stackup_row` stays from the line between the vias of a pair at `barrels` (metres), square
+    /// to that line and halfway along it: 0 if there is ground on it, and `None` if there is none beside it. Two round
+    /// antipads are narrower there than beside the vias, and a slot isn't.
+    pub fn measure_opening_between_m(
+        &self,
+        [p, n]: [[f64; 2]; 2],
+        stackup_row: usize,
+        signals: &[&str],
+        references: &ReferenceNets,
+    ) -> Option<f64> {
+        const MAX_WIDTH_M: f64 = 4.0e-3;
+        let layer = self.layer_by_row(stackup_row)?;
+        let along = [n[0] - p[0], n[1] - p[1]];
+        let pitch_m = along[0].hypot(along[1]);
+        if pitch_m <= 0.0 {
+            return None;
+        }
+        let across = [-along[1] / pitch_m, along[0] / pitch_m];
+        // A bridge of copper between the vias need not be exactly halfway
+        let openings = [0.4, 0.5, 0.6].into_iter().flat_map(|share| {
+            let at = [p[0] + share * along[0], p[1] + share * along[1]];
+            let cut = intersect_layer_cut(&layer.features, at, across, MAX_WIDTH_M);
+            let ground = cut.into_iter().filter(|iv| {
+                let is_signal = iv.net.as_deref().is_some_and(|net| signals.contains(&net));
+                !is_signal && references.holds_copper(iv.net.as_deref(), iv.role)
+            });
+            ground.map(|iv| iv.u0.max(-iv.u1).max(0.0)).collect::<Vec<_>>()
+        });
+        openings.min_by(f64::total_cmp)
+    }
+
     /// Measures the circular pad diameter at `center` on `stackup_row` (if a circular pad sits there).
     pub fn measure_pad_diameter_m(
         &self,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
+import json
 import math
 from pathlib import Path
 import re
@@ -577,6 +578,20 @@ def test_a_trace_is_planned_before_it_is_solved() -> None:
     assert cut.z0_ohms == pytest.approx(result.samples[0].z0_ohms)
     assert via_25d.solve(via.model).core_z0_ohms == pytest.approx(result.via_jumps[0].core_z_ohms)
     assert result.tdr_z_ohms == pytest.approx(pcb_import.analyze_trace(board, "SIG1").tdr_z_ohms)
+
+
+def test_a_pair_on_a_board_gets_the_slots_of_its_planes() -> None:
+    drawn = json.loads(pcb_import.PcbBoard.demo_4layer_differential().to_json())
+    corners = [[9.5e-3, -0.4e-3], [10.5e-3, -0.4e-3], [10.5e-3, 0.4e-3], [9.5e-3, 0.4e-3]]
+    slot = {"shape": {"type": "polygon", "outer": corners, "holes": []}, "polarity": "clear", "role": "pour"}
+    for is_slot in (False, True):
+        for layer in drawn["layers"]:
+            if is_slot and layer["stackup_row"] in (2, 4):
+                layer["features"].append(slot)
+        board = pcb_import.PcbBoard.from_json(json.dumps(drawn))
+        via = pcb_import.TraceSetup.differential(board, "USB_DP", "USB_DN").plan().via_jumps[0]
+        assert via.model.via.antipad_shape == ("slot" if is_slot else "round")
+        assert [layer.layer for layer in via.layers if layer.is_slot] == ([2, 4] if is_slot else [])
 
 
 def test_pieces_are_solved_changed_and_cascaded() -> None:

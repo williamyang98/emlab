@@ -370,6 +370,9 @@ class ViaLayerPlan:
     def ground_radius_m(self) -> float | None:
         """How far the ground stays from the via's centre: the radius of its antipad, or of the clearance beside
         the traces. `None` without ground around it."""
+    @property
+    def is_slot(self) -> bool:
+        """The two vias of a pair share one opening in the ground, which is as wide between them as beside them."""
 
 class ViaJumpPlan:
     """A via of the trace, or the two of a pair, as the 2.5D via solver gets it."""

@@ -6,13 +6,13 @@ use serde::{Deserialize, Serialize};
 use pcb_stackup::{CopperContent, PcbStackup, StackupLayerKind};
 use via_25d::Via25dConfig;
 use via_design::{
-    Backdrill, GroundViaSpec, POUR_PAD_GAP_M, ReturnViaRing, RingAngles, TraceWidth, ViaConfig, ViaShape, ViaSpan,
-    ViaTopology,
+    AntipadShape, Backdrill, GroundViaSpec, POUR_PAD_GAP_M, ReturnViaRing, RingAngles, TraceWidth, ViaConfig, ViaShape,
+    ViaSpan, ViaTopology,
 };
 
 use crate::{
     board::{DrillHole, PcbBoard},
-    geometry::{CutInterval, FeatureRole, hypot2, intersect_trace_cut},
+    geometry::{CutInterval, FeatureRole, hypot2, intersect_trace_cut, point_to_segment_dist},
     path::ViaJump,
     reference::ReferenceNets,
     trace_plan::{CrossSectionPlan, Tracer},
@@ -86,6 +86,8 @@ pub struct ViaLayerPlan {
     /// How far the ground stays from the via's centre (metres): the radius of its antipad, or of the clearance beside
     /// the traces. `None` without ground around it.
     pub ground_radius_m: Option<f64>,
+    /// The two vias of a pair share one opening in the ground, which is as wide between them as beside them.
+    pub is_slot: bool,
 }
 
 /// A copper layer where a via goes through it or past it.
@@ -96,6 +98,8 @@ struct LayerAtVia {
     is_drilled: bool,
     /// How far the ground stays from the via's centre (metres). `None` without ground around it.
     ground_radius_m: Option<f64>,
+    /// See [`ViaLayerPlan::is_slot`].
+    is_slot: bool,
 }
 
 /// Ground that isn't around a via, but which its model gets if it has too little without. It needs two layers of it.
@@ -135,9 +139,24 @@ impl Tracer<'_> {
                 let radii = [layer.ground_radius_m, other.ground_radius_m];
                 layer.ground_radius_m = (radii != [None, None])
                     .then(|| 0.5 * radii.map(|radius_m| radius_m.unwrap_or(MAX_ANTIPAD_RADIUS_M)).iter().sum::<f64>());
+                layer.is_slot = layer.is_drilled
+                    && layer.ground_radius_m.is_some_and(|radius_m| {
+                        self.is_slot([step.jump.center, partner.center], layer.row, radius_m)
+                    });
             }
         }
         layers
+    }
+
+    /// Whether the ground on stackup row `row` has one slot round both vias of a pair rather than a circle of
+    /// `radius_m` round each: which of the two its opening halfway between them is closer to.
+    fn is_slot(&self, [p, n]: [[f64; 2]; 2], row: usize, radius_m: f64) -> bool {
+        let nets: Vec<&str> = self.net_names.iter().map(String::as_str).collect();
+        let half_pitch_m = 0.5 * hypot2(p[0] - n[0], p[1] - n[1]);
+        // Circles that don't meet have copper between them
+        let of_circles_m = (radius_m.powi(2) - half_pitch_m.powi(2)).max(0.0).sqrt();
+        let opening_m = self.board.measure_opening_between_m([p, n], row, &nets, &self.references);
+        opening_m.is_none_or(|opening_m| opening_m > 0.5 * (of_circles_m + radius_m))
     }
 
     /// The ground around `jump` on each copper layer.
@@ -154,6 +173,7 @@ impl Tracer<'_> {
                     .board
                     .measure_ground_radius_m(jump.center, row, &nets, &self.references)
                     .filter(|&radius_m| radius_m <= MAX_ANTIPAD_RADIUS_M),
+                is_slot: false,
             })
             .collect()
     }
@@ -251,8 +271,13 @@ impl ViaStep {
         board: &'a PcbBoard,
         references: &ReferenceNets,
         antipad_radius_m: f64,
+        has_slot: bool,
     ) -> Vec<&'a DrillHole> {
         let barrels = self.barrels();
+        let is_in_slot = |via: &DrillHole| match barrels.as_slice() {
+            &[p, n] if has_slot => point_to_segment_dist(via.center, p, n) < antipad_radius_m + 0.05e-3,
+            _ => false,
+        };
         let to_barrel = |via: &DrillHole| {
             let distances = barrels.iter().map(|b| hypot2(via.center[0] - b[0], via.center[1] - b[1]));
             distances.fold(f64::INFINITY, f64::min)
@@ -262,7 +287,7 @@ impl ViaStep {
         let mut vias: Vec<&DrillHole> = board
             .drills
             .iter()
-            .filter(|via| via.plated && is_ground(via) && near.contains(&to_barrel(via)))
+            .filter(|via| via.plated && is_ground(via) && near.contains(&to_barrel(via)) && !is_in_slot(via))
             .collect();
         vias.sort_by(|a, b| to_barrel(a).total_cmp(&to_barrel(b)));
         vias.truncate(MAX_RETURN_VIAS_PER_BARREL * barrels.len());
@@ -329,8 +354,24 @@ impl Tracer<'_> {
             pad_diameter_m: self.pad_diameter_on(jump, &layer),
             is_plane: model.via.stackup.layers[layer.row].is_plane(),
             ground_radius_m: layer.ground_radius_m,
+            is_slot: layer.is_slot,
         });
+        let layers: Vec<ViaLayerPlan> = layers.collect();
         let mut caveats = Vec::new();
+        let is_other = |layer: &&ViaLayerPlan| {
+            layer.is_drilled && layer.is_plane && layer.ground_radius_m.is_some() && layer.is_slot != model.via.has_slots()
+        };
+        let others: Vec<String> = layers.iter().filter(is_other).map(|layer| format!("L{}", layer.layer)).collect();
+        if !others.is_empty() {
+            let (is, model) = match model.via.has_slots() {
+                true => ("a round antipad for each via", "one slot round both"),
+                false => ("one slot round both vias", "a round antipad for each"),
+            };
+            caveats.push(format!(
+                "A pair of vias has {is} on {}. Its model has the same shape on all layers, which is {model}.",
+                others.join(", ")
+            ));
+        }
         if return_vias.is_empty() {
             caveats.push(format!(
                 "A via has no ground via within {:.1} mm of it. One was assumed at that distance, so \
@@ -363,7 +404,7 @@ impl Tracer<'_> {
             exit_layer: jump.exit_layer,
             drill_diameter_m: jump.drill.drill_diameter_m,
             pad_diameter_m: model.via.pad_diameter_m,
-            layers: layers.collect(),
+            layers,
             return_vias,
             zone_radius_m: self.via_zone(jump).radius_m,
             model,
@@ -430,7 +471,15 @@ impl Tracer<'_> {
         let antipad_r = antipad_r.unwrap_or_else(|| guessed_antipad_radius(board, jump_p));
 
         let largest_r = antipads(false).fold(antipad_r, f64::max);
-        let return_vias = step.return_vias(board, &self.references, largest_r);
+        // As on most of the planes, or in the pour of a board without any
+        let slots = |beside_traces: bool| -> Vec<bool> {
+            let layers = ground.iter().filter(|l| l.is_drilled && l.has_traces == beside_traces);
+            layers.filter(|l| l.ground_radius_m.is_some()).map(|l| l.is_slot).collect()
+        };
+        let of_planes = slots(false);
+        let votes = if of_planes.is_empty() { slots(true) } else { of_planes };
+        let has_slot = 2 * votes.iter().filter(|&&is_slot| is_slot).count() > votes.len();
+        let return_vias = step.return_vias(board, &self.references, largest_r, has_slot);
 
         let ring = step.return_via_ring(&return_vias, barrel_r);
         let pitch = via_pitch_m.unwrap_or(0.0);
@@ -442,6 +491,7 @@ impl Tracer<'_> {
             drill_diameter_m: drill_d,
             pad_diameter_m: pad_d,
             antipad_diameter_m: 2.0 * antipad_r.max(barrel_r + 0.10e-3),
+            antipad_shape: if has_slot { AntipadShape::Slot } else { AntipadShape::Round },
             port_ohms: self.port_ohms,
             f_max_hz: self.config.f_max_hz,
             board_width_m,
@@ -483,6 +533,11 @@ impl Tracer<'_> {
             via_cfg.pour.trace_gap_m = gap_m.clamp(MIN_POUR_GAP_M, MAX_POUR_GAP_M);
         }
         set_drill(&mut via_cfg, &jump_p.drill);
+        // A ground via that is too close to a slot can still be clear of round antipads
+        let round = ViaConfig { antipad_shape: AntipadShape::Round, ..via_cfg.clone() };
+        if via_cfg.validate().is_err() && round.validate().is_ok() {
+            via_cfg = round;
+        }
         // The model needs two layers of ground
         for extra in [ExtraGround::FarOff, ExtraGround::BesideTraces] {
             if via_cfg.validate().is_ok() {
@@ -705,6 +760,42 @@ mod tests {
         let model = &plan.via_jumps().next().unwrap().model.via;
         let [changed, other] = [2, 4].map(|row| model.antipad_radius_at(row));
         assert!(is_near(other, 0.5e-3) && (0.6e-3..0.9e-3).contains(&changed), "{changed} {other}");
+    }
+
+    /// One slot round both vias, as wide as the round antipads of the demo board, on the planes in `slots`. The ground
+    /// vias are beside the middle of the slot and clear of both circles, or further off.
+    #[test]
+    fn a_pair_with_slots_on_most_planes_gets_them_in_its_model() {
+        let (p, n) = ([10.0e-3, 0.4e-3], [10.0e-3, -0.4e-3]);
+        for (slots, is_slot) in [(vec![], false), (vec![2], false), (vec![2, 4], true)] {
+            let mut board = PcbBoard::demo_4layer_differential();
+            for layer in board.layers.iter_mut().filter(|layer| slots.contains(&layer.stackup_row)) {
+                let mut slot = CopperFeature::trace_segment(p, n, 1.0e-3, "");
+                (slot.polarity, slot.net) = (crate::Polarity::Clear, None);
+                layer.features.push(slot);
+            }
+            let ground_via = board.drills.iter().find(|via| via.net.as_deref() == Some("GND")).unwrap().clone();
+            board.drills.push(DrillHole { center: [10.0e-3 + 0.52e-3, 0.0], ..ground_via });
+            let references = ReferenceNets::new(&board, &CrossSectionConfig::default());
+            let opening = |row| board.measure_opening_between_m([p, n], row, &["USB_DP", "USB_DN"], &references).unwrap();
+            for row in [2, 4] {
+                // Halfway, the circles are 0.6 mm wide, and a little more beside it
+                let expected = if slots.contains(&row) { 0.5e-3 } else { 0.3e-3 };
+                assert!(is_near(opening(row), expected), "L{row}: {}", opening(row));
+            }
+
+            let cfg = CrossSectionConfig { sample_step_m: 2.0e-3, ..Default::default() };
+            let plan = TracePlan::differential(Arc::new(board), "USB_DP", "USB_DN", &cfg).unwrap();
+            let via = plan.via_jumps().next().unwrap();
+            assert_eq!(via.model.via.has_slots(), is_slot, "{slots:?}");
+            assert!(is_near(via.model.via.antipad_radius_at(2), 0.5e-3));
+            let seen: Vec<usize> = via.layers.iter().filter(|layer| layer.is_slot).map(|layer| layer.layer).collect();
+            assert_eq!(seen, slots);
+            let is_close = |at: &[f64; 2]| (at[0] - 10.52e-3).abs() < 1e-9 && at[1].abs() < 1e-9;
+            assert_eq!(via.return_vias.iter().any(is_close), !is_slot, "{slots:?}");
+            let is_mixed = plan.caveats.iter().any(|c| c.contains("one slot round both vias on L2"));
+            assert_eq!(is_mixed, slots.len() == 1, "{:?}", plan.caveats);
+        }
     }
 
     #[test]
