@@ -348,6 +348,19 @@ print(type(quick).__name__, type(quick.via).__name__)
 # Via25dConfig ViaConfig
 ```
 
+Both tune the trace widths, the return vias and the antipads. `tune` names what to change instead, and all
+else stays. `("antipad_diameter_m", layer)` is the antipad of one copper layer:
+
+```python
+drilled = via_3d.ViaConfig.from_preset("6_layer_backdrilled")
+wider, _ = via_25d.optimise(drilled, tune=[("antipad_diameter_m", 2), ("antipad_diameter_m", 6)])
+print([round(wider.via.antipad_diameter_at(i) / MM, 1) for i in (0, 2, 4, 6)])
+# [1.1, 1.5, 1.1, 1.5]
+```
+
+Check wide antipads in 3D. There the end of a trace has no ground below it, which raises its impedance, and
+2.5D doesn't have that. `examples/demo_via_layers.py` shows how each layer changes a via, and the difference.
+
 [How the optimiser works](../design/via_optimiser.md) explains what it does in each run.
 
 ## Customising a design
@@ -384,7 +397,7 @@ board_3d.add(Material.pec(), patch)
 patched = via_3d.simulate(context, via, scene=board_3d)
 before, after = (run.tdr.regions[0].min_ohms for run in (results, patched))
 print(f"entry: {before:.0f} ohm, {after:.0f} with the patch")
-# entry: 46 ohm, 33 with the patch
+# entry: 48 ohm, 34 with the patch
 ```
 
 Things to watch:

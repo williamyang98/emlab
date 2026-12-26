@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
 from .electrostatic_2d import TemResults2d
 from .rf_math import TdrProfile
-from .via_3d import ViaConfig, ViaPreset
+from .via_3d import ViaConfig, ViaPreset, ViaTunable
 
 class CoaxAnalytics:
     @property
@@ -65,10 +66,11 @@ def optimise(
     config: Via25dConfig | ViaConfig,
     *,
     target_ohms: float | None = None,
+    tune: Sequence[ViaTunable] | None = None,
     max_runs: int = 10,
 ) -> tuple[Via25dConfig, Via25dResults]:
     """Tunes the via's body for a TDR trace that is flat at `target_ohms`, and returns
     `(best_config, best_results)`. Releases the GIL.
 
     The target is the via's `port_ohms` unless given. It takes at most `max_runs` solves after the
-    first. `em_lab.via_3d.optimise` does the same with full 3D simulations."""
+    first. `em_lab.via_3d.optimise` does the same with full 3D simulations, and says what `tune` can be."""

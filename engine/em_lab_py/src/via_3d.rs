@@ -28,6 +28,76 @@ use crate::{
     via_25d::PyCoaxAnalytics,
 };
 
+/// The sizes that can be searched and tuned, by their names in Python.
+const SEARCH_PARAMS: [(&str, ViaSearchParam); 10] = [
+    ("return_via_distance_m", ViaSearchParam::RingDistance),
+    ("antipad_diameter_m", ViaSearchParam::AntipadDiameter),
+    ("exit_antipad_diameter_m", ViaSearchParam::ExitAntipadDiameter),
+    ("via_pitch_m", ViaSearchParam::ViaPitch),
+    ("trace_gap_m", ViaSearchParam::TraceGap),
+    ("drill_diameter_m", ViaSearchParam::DrillDiameter),
+    ("return_via_diameter_m", ViaSearchParam::ReturnViaDiameter),
+    ("pad_diameter_m", ViaSearchParam::PadDiameter),
+    ("trace_width_m", ViaSearchParam::TraceWidth(FeedEnd::Entry)),
+    ("exit_trace_width_m", ViaSearchParam::TraceWidth(FeedEnd::Exit)),
+];
+
+/// The size called `name`, of one copper layer if `layer` is given.
+fn search_param(config: &ViaConfig, name: &str, layer: Option<usize>) -> PyResult<ViaSearchParam> {
+    let Some(&(_, param)) = SEARCH_PARAMS.iter().find(|(known, _)| *known == name) else {
+        let known = SEARCH_PARAMS.map(|(known, _)| known).join(", ");
+        return Err(value_err(format!("unknown parameter '{name}': expected one of {known}")));
+    };
+    let Some(layer) = layer else {
+        return Ok(param);
+    };
+    if param != ViaSearchParam::AntipadDiameter {
+        return Err(value_err(format!("{name} is the same on all layers: leave out layer")));
+    }
+    let layers = config.antipad_layers();
+    if !layers.contains(&layer) {
+        return Err(value_err(format!("layer {layer} has no antipad: those with one are {layers:?}")));
+    }
+    Ok(ViaSearchParam::LayerAntipad(layer))
+}
+
+/// A size for the optimiser to tune.
+#[derive(FromPyObject)]
+pub(crate) enum TunedSize {
+    Shared(String),
+    OfLayer(String, usize),
+}
+
+/// What an optimiser does. It tunes `tune`, or what is recommended for `config`.
+pub(crate) fn optimise_spec(
+    solver: ViaSolver,
+    config: &ViaConfig,
+    target_ohms: Option<f64>,
+    tune: Option<Vec<TunedSize>>,
+    max_runs: usize,
+) -> PyResult<ViaOptimiseSpec> {
+    let target_ohms = target_ohms.unwrap_or(config.port_ohms);
+    let mut spec = match tune {
+        None => ViaOptimiseSpec { target_ohms, ..ViaOptimiseSpec::default_for(solver, config) },
+        Some(tune) => {
+            let tune = tune.iter().map(|size| match size {
+                TunedSize::Shared(name) => search_param(config, name, None),
+                TunedSize::OfLayer(name, layer) => search_param(config, name, Some(*layer)),
+            });
+            let (feed, mut body): (Vec<_>, Vec<_>) = tune
+                .collect::<PyResult<Vec<_>>>()?
+                .into_iter()
+                .partition(|p| matches!(p, ViaSearchParam::TraceWidth(_) | ViaSearchParam::TraceGap));
+            // The antipad of one layer goes after that of all layers, which would overwrite it
+            let order: Vec<_> = ViaOptimiseSpec::body_params(config).into_iter().map(|(param, _)| param).collect();
+            body.sort_by_key(|param| order.iter().position(|known| known == param));
+            ViaOptimiseSpec::new(solver, config, target_ohms, &feed, &body)
+        }
+    };
+    spec.max_runs = max_runs;
+    Ok(spec)
+}
+
 /// A drill span from Python: `None` through the board, or the `(top, bottom)` layers it starts and
 /// stops on, by their index in the stackup.
 fn span_from_py(span: Option<(usize, usize)>) -> ViaSpan {
@@ -1143,37 +1213,7 @@ impl PyViaConfig {
     /// one copper layer.
     #[pyo3(signature = (param, *, layer = None))]
     fn param_bounds(&self, param: &str, layer: Option<usize>) -> PyResult<(f64, f64)> {
-        if let Some(layer) = layer {
-            if param != "antipad_diameter_m" {
-                return Err(value_err(format!("{param} is the same on all layers: leave out layer")));
-            }
-            let layers = self.inner.antipad_layers();
-            if !layers.contains(&layer) {
-                return Err(value_err(format!("layer {layer} has no antipad: those with one are {layers:?}")));
-            }
-            return Ok(self.inner.param_bounds(ViaSearchParam::LayerAntipad(layer)));
-        }
-        let p = match param {
-            "return_via_distance_m" => ViaSearchParam::RingDistance,
-            "antipad_diameter_m" => ViaSearchParam::AntipadDiameter,
-            "exit_antipad_diameter_m" => ViaSearchParam::ExitAntipadDiameter,
-            "via_pitch_m" => ViaSearchParam::ViaPitch,
-            "trace_gap_m" => ViaSearchParam::TraceGap,
-            "drill_diameter_m" => ViaSearchParam::DrillDiameter,
-            "return_via_diameter_m" => ViaSearchParam::ReturnViaDiameter,
-            "pad_diameter_m" => ViaSearchParam::PadDiameter,
-            "trace_width_m" => ViaSearchParam::TraceWidth(FeedEnd::Entry),
-            "exit_trace_width_m" => ViaSearchParam::TraceWidth(FeedEnd::Exit),
-            _ => {
-                return Err(value_err(format!(
-                    "unknown parameter '{param}': expected one of return_via_distance_m, \
-                     antipad_diameter_m, exit_antipad_diameter_m, via_pitch_m, trace_gap_m, \
-                     drill_diameter_m, return_via_diameter_m, pad_diameter_m, trace_width_m, \
-                     exit_trace_width_m"
-                )));
-            }
-        };
-        Ok(self.inner.param_bounds(p))
+        Ok(self.inner.param_bounds(search_param(&self.inner, param, layer)?))
     }
 
     /// The path from port 1 to port 2, with the feeds' velocities from the 2D solve (see
@@ -1381,20 +1421,17 @@ fn run_candidate(
 /// Tunes the trace widths and the via body together for a flat TDR trace at `target_ohms`, and
 /// returns `(best_config, best_results)`. Releases the GIL.
 #[pyfunction]
-#[pyo3(signature = (context, config, *, target_ohms = None, max_runs = 10))]
+#[pyo3(signature = (context, config, *, target_ohms = None, tune = None, max_runs = 10))]
 fn optimise(
     py: Python<'_>,
     context: &PyGpuContext,
     config: &PyViaConfig,
     target_ohms: Option<f64>,
+    tune: Option<Vec<TunedSize>>,
     max_runs: usize,
 ) -> PyResult<(PyViaConfig, PyViaResults)> {
     let base = config.sized(py)?;
-    let mut spec = ViaOptimiseSpec::default_for(ViaSolver::Fdtd3d, base);
-    if let Some(ohms) = target_ohms {
-        spec.target_ohms = ohms;
-    }
-    spec.max_runs = max_runs;
+    let mut spec = optimise_spec(ViaSolver::Fdtd3d, base, target_ohms, tune, max_runs)?;
     // Its results would be thrown away: only the best design's are returned.
     spec.confirm_resolution_m = None;
     let mut optimiser: ViaOptimiser = py

@@ -2,7 +2,7 @@
 //! `em_lab.via_3d.ViaConfig`.
 
 use pyo3::{prelude::*, types::PyDict};
-use via_25d::{Via25dConfig, Via25dResults, ViaOptimiseSpec, ViaPreset, ViaSolver, optimise_via_25d, run_sync};
+use via_25d::{Via25dConfig, Via25dResults, ViaPreset, ViaSolver, optimise_via_25d, run_sync};
 
 use crate::{
     arrays::{Complexes, Reals, reals, scaled, sparam_arrays},
@@ -10,7 +10,7 @@ use crate::{
     fields::{class_repr, float_repr, preset_named, set_fields},
     rf_math::PyTdrProfile,
     value_err,
-    via_3d::PyViaConfig,
+    via_3d::{PyViaConfig, TunedSize, optimise_spec},
 };
 
 /// Analytical parameters of a single via as a coaxial line.
@@ -216,19 +216,16 @@ fn solve(py: Python<'_>, config: AnyViaConfig) -> PyResult<PyVia25dResults> {
 
 /// Runs the fast 2.5D Joint TDR Optimiser and returns `(best_config, best_results)`.
 #[pyfunction]
-#[pyo3(signature = (config, *, target_ohms = None, max_runs = 10))]
+#[pyo3(signature = (config, *, target_ohms = None, tune = None, max_runs = 10))]
 fn optimise(
     py: Python<'_>,
     config: AnyViaConfig,
     target_ohms: Option<f64>,
+    tune: Option<Vec<TunedSize>>,
     max_runs: usize,
 ) -> PyResult<(PyVia25dConfig, PyVia25dResults)> {
     let cfg = config.into_25d();
-    let mut spec = ViaOptimiseSpec::default_for(ViaSolver::Cuts25d, &cfg.via);
-    if let Some(t) = target_ohms {
-        spec.target_ohms = t;
-    }
-    spec.max_runs = max_runs;
+    let spec = optimise_spec(ViaSolver::Cuts25d, &cfg.via, target_ohms, tune, max_runs)?;
     let opt = py
         .detach(|| optimise_via_25d(&cfg, spec))
         .map_err(value_err)?;

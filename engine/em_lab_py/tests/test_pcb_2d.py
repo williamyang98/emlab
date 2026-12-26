@@ -23,6 +23,7 @@ from em_lab.rf_math import (
 )
 from em_lab.transmission_line_2d import CoplanarGuard2d, TransmissionLine2dConfig
 from em_lab.via_25d import Via25dConfig
+from em_lab.via_3d import ViaConfig
 
 MM = 1e-3
 
@@ -332,6 +333,38 @@ def test_via_25d_accepts_via_3d_config_and_optimises() -> None:
     best_cfg, best_res = via_25d.optimise(cfg, target_ohms=50.0, max_runs=5)
     assert best_cfg.via.port_ohms == pytest.approx(50.0)
     assert len(best_res.freqs_hz) > 10
+
+
+def test_via_25d_optimiser_tunes_only_what_it_is_told_to() -> None:
+    via = ViaConfig.from_preset("6_layer_backdrilled")
+    best, results = via_25d.optimise(via, tune=[("antipad_diameter_m", 2)], max_runs=4)
+    tuned = best.via
+    assert tuned.antipad_diameter_at(2) > via.antipad_diameter_at(2)
+    # Back to what it was on that layer, and nothing else is different
+    fixed = via.replace(trace_width_m=via.trace_width_m, exit_trace_width_m=via.exit_trace_width_m)
+    assert tuned.with_layer(2, antipad_diameter_m=None) == fixed
+    before = via_25d.solve(via).tdr.overall
+    assert before is not None and results.tdr.overall is not None
+    assert results.tdr.overall.min_ohms > before.min_ohms + 0.5
+
+    # The antipad of one layer isn't overwritten by that of all of them, whichever comes first
+    both, _ = via_25d.optimise(via, tune=[("antipad_diameter_m", 2), "antipad_diameter_m"], max_runs=3)
+    assert 2 in both.via.layers and both.via.antipad_diameter_m != via.antipad_diameter_m
+    traces, _ = via_25d.optimise(via, target_ohms=60.0, tune=["trace_width_m", "exit_trace_width_m"], max_runs=2)
+    assert traces.via.trace_width_m < via.trace_width_m and traces.via.layers == via.layers
+
+    for tune, message in [
+        ([], "at least one parameter"),
+        (["foo"], "unknown parameter 'foo'"),
+        (["drill_diameter_m"], "cannot be tuned"),
+        (["trace_gap_m"], "cannot match these traces"),
+        ([("antipad_diameter_m", 3)], "layer 3 has no antipad"),
+        ([("pad_diameter_m", 2)], "same on all layers"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            via_25d.optimise(via, tune=tune)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        via_25d.optimise(via, tune="pad_diameter_m")  # type: ignore[arg-type]
 
 
 # em_lab.pcb_import ---------------------------------------------------------------------------

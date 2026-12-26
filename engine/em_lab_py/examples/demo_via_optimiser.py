@@ -7,10 +7,11 @@ Demonstrates the **Study -> Design -> Solver** pattern in `em_lab`:
     Nelder-Mead simplex here, easily swapped for SciPy, Optuna, or PyTorch).
   - **Design**: reuse `ViaConfig` / `Via25dConfig` presets (or substitute your own custom
     `ContinuousScene` geometry).
-  - **Solver**: explore rapidly on the CPU with `em_lab.via_25d.solve` (~50-250 ms per run),
+  - **Solver**: explore rapidly on the CPU with `em_lab.via_25d.solve` (~50-250 ms per run
+    with `maturin develop --release`; a debug build takes seconds),
     then optionally verify the winning design on the GPU with `em_lab.via_3d.simulate`.
 
-Run from the repository root (CPU-only by default, ~2-4 seconds):
+Run from the repository root (CPU-only by default, a few seconds with a release build):
     python engine/em_lab_py/examples/demo_via_optimiser.py
     python engine/em_lab_py/examples/demo_via_optimiser.py --preset 4_layer_through_hole_differential
     python engine/em_lab_py/examples/demo_via_optimiser.py --verify-3d

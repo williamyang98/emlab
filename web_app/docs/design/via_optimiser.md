@@ -41,7 +41,7 @@ It tunes dimensions only. It never changes the stackup, the layers the via conne
 | Caller | Used by |
 | --- | --- |
 | `via_3d::optimise_via_fdtd` and `via_25d::optimise_via_25d` run to the end | Rust tests, and [`em_lab.via_25d.optimise`](../python/designs.md#matching-a-via) |
-| [`em_lab.via_3d.optimise`](../python/designs.md#matching-a-via) (`engine/em_lab_py/src/via_3d.rs`) runs to the end or Ctrl-C, without the finer-mesh check | Python scripts |
+| [`em_lab.via_3d.optimise`](../python/designs.md#matching-a-via) (`engine/em_lab_py/src/via_3d.rs`) runs to the end or Ctrl-C, without the finer-mesh check. `tune` in both picks what to change | Python scripts |
 | The Optimiser tab of the [Via page](./via_page) (`engine/page_via/src/optimiser.rs`) runs a step per frame | The workbench, with one form for both solvers. It works out the warm start [in the background](./web_workers) with `via_25d::StartingOptimiser`, shows every run live, and hands over results it already has for the original design |
 
 This split is also what lets the quick tests replace FDTD with a formula.

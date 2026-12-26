@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 import em_lab
-from em_lab import gpu, phased_array_3d, rf_math, transmission_line_3d, via_3d
+from em_lab import gpu, phased_array_3d, rf_math, transmission_line_3d, via_25d, via_3d
 from em_lab.ec_fdtd_3d import ContinuousScene, Material, Shape
 from em_lab.pcb_stackup import PcbStackup
 from em_lab.phased_array_3d import PhasedArrayConfig, PhasedArraySimulation
@@ -22,6 +22,7 @@ from em_lab.rf_math import (
     DiffCoaxAnalytics,
     LineMode,
     MicrostripAnalytics,
+    TdrProfile,
     StriplineAnalytics,
 )
 from em_lab.transmission_line_3d import (
@@ -475,6 +476,23 @@ def test_via_run_returns_tdr_core_impedance_and_sparams(context: gpu.GpuContext)
     assert tdr.regions[2].mean_ohms == pytest.approx(results.tdr.regions[2].mean_ohms, rel=1e-9)
 
 
+def test_both_via_solvers_follow_the_layers(context: gpu.GpuContext) -> None:
+    def core_ohms(tdr: TdrProfile | None) -> float:
+        assert tdr is not None
+        return tdr.regions[2].mean_ohms
+
+    # A smaller antipad and a pad on one plane, and then on both, add capacitance to the core
+    alike = coarse_via()
+    one = alike.with_layer(2, antipad_diameter_m=MM, pad=True)
+    both = one.with_layer(4, antipad_diameter_m=MM, pad=True)
+    vias = (alike, one, both)
+    in_25d = [core_ohms(via_25d.solve(via).tdr) for via in vias]
+    in_3d = [core_ohms(via_3d.simulate(context, via).tdr) for via in vias]
+    for ohms in (in_25d, in_3d):
+        assert ohms[0] - 1.0 > ohms[1] and ohms[1] - 0.3 > ohms[2], (in_25d, in_3d)
+        assert ohms[0] - 3.0 > ohms[2], (in_25d, in_3d)
+
+
 def test_via_optimiser_returns_the_best_design_and_its_results(context: gpu.GpuContext) -> None:
     def error_ohms(results: Via3dResults) -> float:
         assert results.tdr is not None
@@ -493,6 +511,11 @@ def test_via_optimiser_returns_the_best_design_and_its_results(context: gpu.GpuC
 
     with pytest.raises(ValueError, match="target impedance must be finite and positive"):
         via_3d.optimise(context, via, target_ohms=-1.0)
+
+    # Only the antipad of one plane
+    tuned, _ = via_3d.optimise(context, via, tune=[("antipad_diameter_m", 2)], max_runs=2)
+    assert set(tuned.layers) <= {2} and tuned.antipad_diameter_m == via.antipad_diameter_m
+    assert tuned.return_vias == via.return_vias and tuned.trace_width_m == via.trace_width_m
 
 
 def test_a_via_can_be_simulated_with_a_changed_scene(context: gpu.GpuContext) -> None:

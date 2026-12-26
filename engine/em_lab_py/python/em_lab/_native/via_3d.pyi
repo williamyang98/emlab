@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Literal, TypeAlias
 
 import numpy as np
@@ -41,6 +42,20 @@ ViaPreset: TypeAlias = Literal[
     "4_layer_return_ring_without_pour",
 ]
 
+
+ViaTunable: TypeAlias = (
+    Literal[
+        "return_via_distance_m",
+        "antipad_diameter_m",
+        "exit_antipad_diameter_m",
+        "via_pitch_m",
+        "pad_diameter_m",
+        "trace_width_m",
+        "exit_trace_width_m",
+        "trace_gap_m",
+    ]
+    | tuple[Literal["antipad_diameter_m"], int]
+)
 
 class GroundVia:
     """A ground via: a return via round the signal via, or one of a stitching fence."""
@@ -691,6 +706,7 @@ def optimise(
     config: ViaConfig,
     *,
     target_ohms: float | None = None,
+    tune: Sequence[ViaTunable] | None = None,
     max_runs: int = 10,
 ) -> tuple[ViaConfig, Via3dResults]:
     """Tunes the trace widths and the via's body together for a TDR trace that is flat at
@@ -699,6 +715,10 @@ def optimise(
     The target is `config.port_ohms` unless given, and becomes the `port_ohms` of the design
     returned. The body is the distance of the return vias, the antipads and a pair's pitch. Everything
     else, such as the drill, the stackup and the mesh, stays as it is.
+
+    `tune` names what to change instead, and all else stays. It can also have `"pad_diameter_m"`,
+    `("antipad_diameter_m", layer)` for the antipad of one copper layer, and for a pair `"trace_gap_m"`
+    in place of the widths. Each size of the body takes a run of its own.
 
     It simulates `config`, then a first guess from the solver of `em_lab.via_25d`, and learns from
     each run what to try next. That is at most `max_runs` runs after the first, at least one, and
