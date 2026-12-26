@@ -149,9 +149,10 @@ A via is measured on the board, with its drill, pads, antipads and the ground vi
 - The model needs a ground via. Without one within 2.5 mm, it takes one at that distance, and a caveat says that the real impedance is higher.
 - Each layer has its own antipad and pad, with their sizes on the board. Both vias of a pair have the same model, so it gets the mean of their antipads, and the pads of the first.
 - A plane has [one slot round both vias](./via_25d_solver#a-slot-round-both-vias) of a pair if its opening is about as wide between the vias as beside them. Two round antipads that overlap are narrower there. Each layer of the model has the shape that it has on the board.
+- The ground between the vias of a pair keeps their pads apart, as far as it isn't open there. The coupling is worked out over each plane as if it were closed, and over the next one behind it. The share that gets through a plane is $s^2$, where $s$ is how much of it is open within a pitch of the middle: the field goes through and back again. Solving the pads together with the outline of the plane gives nearly the same. In the demo board, with the antipads 0.04 mm apart, 13 % of the coupling gets through, and 35 % with a slot. The rule says 21 % and 26 %.
 - It also needs two layers of ground. If fewer reach the via, it takes ground that is further off, and then ground beside the traces that isn't there. A caveat says which.
 
-**In the code:** `Tracer::via_plan` in `via_plan.rs`, `parts_of_jump` in `cascade.rs`, and
+**In the code:** `Tracer::via_plan` in `via_plan.rs`, `StubSolver::via_coupling_f` in `stubs.rs`, `parts_of_jump` in `cascade.rs`, and
 `ViaNetworkModel::via_parts` in `engine/via_25d/src/circuit.rs`.
 
 ## 5. Pass pads and branches

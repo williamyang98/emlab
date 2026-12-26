@@ -704,6 +704,40 @@ mod tests {
         assert_eq!(single.via_jumps[0].pair_coupling_f, [0.0; 2]);
     }
 
+    /// The planes keep the two pads of a pair apart, less so the more they are open there. The vias are 0.8 mm apart.
+    #[test]
+    fn a_pair_couples_more_the_more_its_planes_are_open() {
+        let coupling_f = |antipad_radius_m: f64, is_slot: bool| {
+            let mut board = PcbBoard::demo_4layer_differential();
+            for layer in board.layers.iter_mut().filter(|layer| [2, 4].contains(&layer.stackup_row)) {
+                for feat in &mut layer.features {
+                    if let crate::CopperShape::Circle { radius_m, .. } = &mut feat.shape {
+                        *radius_m = antipad_radius_m;
+                    }
+                }
+                if is_slot {
+                    let (p, n) = ([10.0e-3, 0.4e-3], [10.0e-3, -0.4e-3]);
+                    let mut slot = CopperFeature::trace_segment(p, n, 2.0 * antipad_radius_m, "");
+                    (slot.polarity, slot.net) = (crate::Polarity::Clear, None);
+                    layer.features.push(slot);
+                }
+            }
+            let config = CrossSectionConfig { sample_step_m: 2.0e-3, ..Default::default() };
+            let plan = TracePlan::differential(Arc::new(board), "USB_DP", "USB_DN", &config).unwrap();
+            let [entry, _] = plan.via_coupling_f(plan.via_jumps().next().unwrap());
+            entry
+        };
+        let all = [(0.0, false), (0.3e-3, false), (0.38e-3, false), (0.42e-3, false), (0.38e-3, true), (3.0e-3, true)]
+            .map(|(radius_m, is_slot)| coupling_f(radius_m, is_slot));
+        let [closed, wide_strip, thin_strip, merged, slot, open] = all;
+        assert!([closed, wide_strip, thin_strip, merged, open].is_sorted() && thin_strip < slot && slot < open, "{all:?}");
+        let share = |c: f64| (c - closed) / (open - closed);
+        // Solving the pads together with the outline of the plane gives these
+        for (c, expected) in [(wide_strip, 0.04), (thin_strip, 0.13), (merged, 0.24), (slot, 0.35)] {
+            assert!((share(c) - expected).abs() < 0.12, "{} instead of {expected}: {all:?}", share(c));
+        }
+    }
+
     /// An open branch is a short where it is a quarter of a wave long.
     #[test]
     fn a_branch_is_an_open_stub() {

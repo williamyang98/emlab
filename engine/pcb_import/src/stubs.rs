@@ -148,6 +148,14 @@ impl Stub {
     }
 }
 
+/// The closest ground on one side of a layer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Ground {
+    distance_m: f64,
+    /// Of what is in between.
+    epsilon_r: f64,
+}
+
 /// What the stubs of a net are solved with.
 pub(crate) struct StubSolver<'a> {
     pub board: &'a PcbBoard,
@@ -269,9 +277,6 @@ impl StubSolver<'_> {
             own.any(|feat| feat.shape.contains_point(barrel) && feat.shape.contains_point(at))
         };
         let middle = [0, 1].map(|i| 0.5 * (p[i] + n[i]));
-        // Often a hole in the closest plane, so that it isn't clear how far away the ground is. As the copper is so
-        // close together, anything from 0.6 to 3 mm changes the TDR curves of the real pairs by 1 % at most
-        let around = self.surroundings(middle, layer);
         // Between two conductors: the energy with opposite voltages, less that with equal ones
         const VOLTS: [[f64; 2]; 2] = [[0.5, 0.5], [-0.5, 0.5]];
         let copper_at = |at: [f64; 2]| {
@@ -279,8 +284,15 @@ impl StubSolver<'_> {
             let pad = || if on_pad(path_p, *p, at) { Some(0) } else { on_pad(path_n, *n, at).then_some(1) };
             Some(Copper { volts: VOLTS[side.or_else(pad)?], is_added: side.is_none() })
         };
-        let [opposite, equal] = Patches::new(min, max, PATCH_M, copper_at).added_energy(around);
-        (opposite - equal).max(0.0)
+        let patches = Patches::new(min, max, PATCH_M, copper_at);
+        let coupling_f = |around: Surroundings| {
+            let [opposite, equal] = patches.added_energy(around);
+            (opposite - equal).max(0.0)
+        };
+        let pitch_m = hypot2(p[0] - n[0], p[1] - n[1]);
+        let [above, below] = self.grounds_between(middle, pitch_m, layer);
+        let pairs = above.iter().flat_map(|a| below.iter().map(move |b| (a.0 * b.0, a.1, b.1)));
+        pairs.map(|(share, above, below)| share * coupling_f(self.surroundings_of(above, below))).sum()
     }
 
     /// The capacitance that `pad` adds to that of the traces and of the pads before it (farads). Of a pair, it is
@@ -372,39 +384,83 @@ impl StubSolver<'_> {
         Ok((along_m * (inductance_h_per_m(width_m)? - inductance_h_per_m(spread_m)?)).max(0.0))
     }
 
-    /// The closest ground straight above and below `at` on `layer`.
-    fn surroundings(&self, at: [f64; 2], layer: usize) -> Surroundings {
-        /// Without a plane, the ground is somewhere (metres).
-        const NO_PLANE_M: f64 = 3.0e-3;
+    /// The ground above and below two pads on `layer` that are `pitch_m` apart, with `middle` between them. The planes
+    /// there have openings for the vias, so each side has the planes one behind the other, with the share of the
+    /// coupling that is like over that plane alone. `None` is what gets past all of them.
+    ///
+    /// The share that gets through a plane is the square of how much of it is open, within a pitch of the middle: the
+    /// field goes through and back again. This is close to solving the pads together with the outline of the plane,
+    /// for round openings and slots.
+    fn grounds_between(&self, middle: [f64; 2], pitch_m: f64, layer: usize) -> [Vec<(f64, Option<Ground>)>; 2] {
+        /// Of the points along the pitch.
+        const STEPS: i32 = 8;
+        /// A share that is too small to solve for.
+        const LEAST: f64 = 0.01;
+        let steps = || -STEPS..=STEPS;
+        let points: Vec<[f64; 2]> = steps()
+            .flat_map(|i| steps().map(move |j| [i, j]))
+            .filter(|[i, j]| i * i + j * j <= STEPS * STEPS)
+            .map(|at| [0, 1].map(|k| middle[k] + f64::from(at[k]) / f64::from(STEPS) * pitch_m))
+            .collect();
+        [true, false].map(|is_above| {
+            let mut found: Vec<Option<Ground>> = points.iter().map(|&at| self.ground(at, layer, is_above)).collect();
+            let distance = |ground: &Option<Ground>| ground.map_or(f64::INFINITY, |ground| ground.distance_m);
+            found.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+            let through = |n_open: usize| (n_open as f64 / found.len() as f64).powi(2);
+            let mut n_open = found.len();
+            let mut shares = Vec::new();
+            for plane in found.chunk_by(|a, b| a == b) {
+                let before = through(n_open);
+                n_open -= plane.len();
+                shares.push((before - through(n_open), plane[0]));
+            }
+            shares.retain(|(share, _)| *share >= LEAST);
+            let sum: f64 = shares.iter().map(|(share, _)| share).sum();
+            shares.into_iter().map(|(share, ground)| (share / sum, ground)).collect()
+        })
+    }
+
+    /// The closest ground straight above or below `at` on `layer`.
+    fn ground(&self, at: [f64; 2], layer: usize, is_above: bool) -> Option<Ground> {
         let stackup = &self.board.stackup;
         let is_ground = |row: usize| {
             let found = self.board.layer_by_row(row).and_then(|copper| sample_layer_point(&copper.features, at));
             found.is_some_and(|(net, role)| self.references.holds_copper(net, role))
         };
-        // Distance, and that over the permittivity
-        let towards = |rows: &mut dyn Iterator<Item = usize>| {
-            let [mut metres, mut over_er] = [0.0; 2];
-            for row in rows {
-                if is_ground(row) {
-                    return Some((metres, metres / over_er));
-                }
-                let thickness_m = stackup.layers[row].thickness_m;
-                metres += thickness_m;
-                over_er += thickness_m / stackup.layer_epsilon_r(row).unwrap_or(f64::from(stackup.max_epsilon_r()));
+        let [mut distance_m, mut over_er] = [0.0; 2];
+        for i in 1..=if is_above { layer } else { stackup.layers.len() - 1 - layer } {
+            let row = if is_above { layer - i } else { layer + i };
+            if is_ground(row) {
+                return Some(Ground { distance_m, epsilon_r: distance_m / over_er });
             }
-            None
-        };
-        let above = towards(&mut (0..layer).rev());
-        let below = towards(&mut (layer + 1..stackup.layers.len()));
-        let epsilon_r = f64::from(stackup.max_epsilon_r());
+            let thickness_m = stackup.layers[row].thickness_m;
+            distance_m += thickness_m;
+            over_er += thickness_m / stackup.layer_epsilon_r(row).unwrap_or(f64::from(stackup.max_epsilon_r()));
+        }
+        None
+    }
+
+    /// The closest ground straight above and below `at` on `layer`.
+    fn surroundings(&self, at: [f64; 2], layer: usize) -> Surroundings {
+        let [above, below] = [true, false].map(|is_above| self.ground(at, layer, is_above));
+        self.surroundings_of(above, below)
+    }
+
+    fn surroundings_of(&self, above: Option<Ground>, below: Option<Ground>) -> Surroundings {
+        /// Without a plane, the ground is somewhere (metres).
+        const NO_PLANE_M: f64 = 3.0e-3;
         match (above, below) {
-            (Some((above_m, er)), Some((below_m, _))) => {
-                Surroundings::Between { heights_m: [below_m, above_m], epsilon_r: er }
+            (Some(above), Some(below)) => Surroundings::Between {
+                heights_m: [below.distance_m, above.distance_m],
+                epsilon_r: above.epsilon_r,
+            },
+            (Some(ground), None) | (None, Some(ground)) => {
+                Surroundings::Surface { height_m: ground.distance_m, epsilon_r: ground.epsilon_r }
             }
-            (Some((height_m, epsilon_r)), None) | (None, Some((height_m, epsilon_r))) => {
-                Surroundings::Surface { height_m, epsilon_r }
-            }
-            (None, None) => Surroundings::Surface { height_m: NO_PLANE_M, epsilon_r },
+            (None, None) => Surroundings::Surface {
+                height_m: NO_PLANE_M,
+                epsilon_r: f64::from(self.board.stackup.max_epsilon_r()),
+            },
         }
     }
 
