@@ -168,7 +168,7 @@ The fifteen parts of this circuit come from four field solves and one formula. A
 | **Side solve**, the barrel from the side, turned around its axis | Once | Capacitance of **every** pad and plane edge, also in the stub |
 | **Bend formula** | Once for each bend | Inductance of the turn |
 
-When the drill goes through a plane, there is also a solve of its antipad from above. For most vias that one is only a picture for the app. The circuit uses it for [a slot](#a-slot-round-both-vias).
+When the drill goes through a plane, there is also a solve of its antipad from above. That one is only a picture for the app: the circuit never uses it. [A slot](#a-slot-round-both-vias) has solves of the same cut of its own.
 
 ## 1. Arrive on the trace
 
@@ -257,6 +257,33 @@ The barrel goes through a hole in the plane, the antipad. The edge of the plane 
 - A smaller antipad adds capacitance, and lowers the impedance.
 
 **In the code:** `extract_layer_capacitances` in `cascade.rs`.
+
+### Why the antipad is cut from the side
+
+A cut through the plane from above looks like the natural choice, but it takes the plane for endlessly thick. Its capacitance is per metre, so it would have to be multiplied by the thickness of the copper. A plane is much thinner than its antipad is wide, so most of the field goes from the barrel to the top and bottom of the plane near the edge. Only the side solve shows that. For a plane of 35 µm in the preset "4-layer, through-hole":
+
+| Antipad | Added by the plane, side solve | From above, times 35 µm |
+| --- | ---: | ---: |
+| 0.6 mm | 74.9 fF | 12.4 fF |
+| 0.8 mm | 51.6 fF | 8.7 fF |
+| 1.0 mm | 39.2 fF | 7.1 fF |
+
+The field straight across the antipad is already in the side solve, so the two must not be added up.
+
+### The other via of a pair
+
+The side solve turns one barrel around its axis. A round antipad is the same all the way round, so nothing is lost there. But the other via of a pair is never in the picture. It is only part of an average: the [cylinder](#how-one-side-solve-gives-every-capacitance) around the barrel gives it half of the impedance that the pair has among its return vias.
+
+Inside a plane that is right as long as there is copper between the two antipads. It is a full ring round each barrel, and hides the other one. Once the antipads are wider than the pitch, they merge. From above, with vias of 0.3 mm that are 1.0 mm apart:
+
+| Antipad | One via alone | One via of a pair | Difference |
+| --- | ---: | ---: | ---: |
+| 0.6 mm | 353 pF/m | 353 pF/m | none |
+| 1.0 mm | 203 pF/m | 203 pF/m | none |
+| 1.2 mm | 177 pF/m | 181 pF/m | +2 % |
+| 1.4 mm | 159 pF/m | 168 pF/m | +6 % |
+
+Above and below the plane the two vias do see each other, and there is only the average for that. [Vias](../validation/vias#wide-antipads-of-a-pair) compares the result with 3D.
 
 ### A slot round both vias
 

@@ -76,7 +76,22 @@ The bold ones are where 2.5D shouldn't be trusted. [2.5D via solver](../design/v
 
 These ran once, by hand, with cells of 0.05 mm. For the pair with 1.2 mm antipads, larger round ones also do twice as much in 3D as in 2.5D, so that isn't only about slots. Check slots in 3D when the vias are more than about 1 mm apart.
 
-The limits are only a bit above these numbers. 3D is closer for the vias above, but nobody else has simulated these. So the limits show when one of the two changes, not when it gets worse. $S_{21}$ has no limit. Run them after changing either solver:
+### Wide antipads of a pair
+
+The preset "4-layer, through-hole, differential" with other antipads on both planes, L2 and L4. The vias are 1.0 mm apart, so the last two antipads merge. This also ran once, by hand, with cells of 0.05 mm in 3D:
+
+| Antipad | Lowest impedance in 2.5D | In 3D | Difference |
+| --- | ---: | ---: | ---: |
+| 0.8 mm | 83.4 Ω | 83.0 Ω | +0.4 Ω |
+| 1.0 mm | 87.3 Ω | 87.9 Ω | −0.6 Ω |
+| 1.2 mm | 89.7 Ω | 90.7 Ω | −1.0 Ω |
+| 1.4 mm | 90.8 Ω | 92.3 Ω | −1.5 Ω |
+
+2.5D shows less of a wide antipad than 3D. That the antipads merge isn't the reason: [it adds capacitance](../design/via_25d_solver#the-other-via-of-a-pair), which would lower the impedance in 3D. The reason isn't known yet.
+
+### The limits of the tests
+
+The limits are only a bit above the numbers of the presets. 3D is closer for the vias above, but nobody else has simulated these. So the limits show when one of the two changes, not when it gets worse. $S_{21}$ has no limit. Run them after changing either solver:
 
 ```bash
 cargo run --release -p bench_scenarios -- -n via_25d_3d --brief   # minutes, needs a GPU
