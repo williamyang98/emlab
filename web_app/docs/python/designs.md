@@ -266,6 +266,9 @@ print([round(w / MM, 2) for w in (apart.trace_width_m, apart.exit_trace_width_m)
 # [0.6, 0.5]
 ```
 
+The gaps work the same way: `exit_trace_gap_m` is the gap between a pair's exit traces, and
+`CoplanarPour.exit_trace_gap_m` that from the exit trace to the pour.
+
 Everything on a copper layer, its traces, pads and pour or plane, is as thick as the stackup makes
 that layer. At a thickness of 0 they are thin sheets.
 

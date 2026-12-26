@@ -31,6 +31,8 @@ const DEFAULT_RETURN_VIA_RADIUS_M: f64 = 0.15e-3;
 const MAX_ANTIPAD_RADIUS_M: f64 = 2.0e-3;
 /// Closest that the via model lets the ground pour come (metres).
 const MIN_POUR_GAP_M: f64 = 0.05e-3;
+/// The smallest gap between the traces of a pair in the model of a via (metres).
+const MIN_PAIR_GAP_M: f64 = 0.05e-3;
 /// Pour further from the traces than this makes no difference, and has to fit on the board of the via model.
 const MAX_POUR_GAP_M: f64 = 3.0e-3;
 
@@ -364,6 +366,31 @@ impl Tracer<'_> {
         (plan, caveats)
     }
 
+    /// Gives the traces that leave `via` the gaps of the cut after it. Until then they have those of the cut before it.
+    pub(crate) fn set_gaps_after(&self, via: &mut ViaJumpPlan, after: &CrossSectionPlan) {
+        let mut config = via.model.via.clone();
+        let pour_gap_m = self.trace_pour_gap(after).map(|gap_m| gap_m.clamp(MIN_POUR_GAP_M, MAX_POUR_GAP_M));
+        let is_other = |new: f64, old: f64| (new - old).abs() > 1e-6;
+        // The model goes from the top down
+        let is_down = via.entry_layer < via.exit_layer;
+        if let (ViaTopology::Differential { trace_gap_m, .. }, Some(gap_m)) = (&mut config.topology, after.pair_gap_m)
+            && is_other(gap_m, *trace_gap_m)
+        {
+            let gap_m = gap_m.max(MIN_PAIR_GAP_M);
+            let exit = if is_down { gap_m } else { std::mem::replace(trace_gap_m, gap_m) };
+            config.exit_trace_gap_m = Some(exit);
+        }
+        if let Some(gap_m) = pour_gap_m
+            && is_other(gap_m, config.pour.trace_gap_m)
+        {
+            let exit = if is_down { gap_m } else { std::mem::replace(&mut config.pour.trace_gap_m, gap_m) };
+            config.pour.exit_trace_gap_m = Some(exit);
+        }
+        if config.validate().is_ok() || via.model.via.validate().is_err() {
+            via.model.via = config;
+        }
+    }
+
     /// Whether the board has a pad for the via of `jump` on `row`.
     fn has_drawn_pad(&self, jump: &ViaJump, row: usize) -> bool {
         let pad_m = self.board.measure_pad_diameter_m(jump.center, row, jump.drill.net.as_deref());
@@ -408,7 +435,7 @@ impl Tracer<'_> {
             topology: match via_pitch_m {
                 Some(pitch) => ViaTopology::Differential {
                     via_pitch_m: pitch.max(pad_d + 0.10e-3),
-                    trace_gap_m: trace_gap_m.unwrap_or(0.18e-3).max(0.05e-3),
+                    trace_gap_m: trace_gap_m.unwrap_or(0.18e-3).max(MIN_PAIR_GAP_M),
                 },
                 None => ViaTopology::SingleEnded,
             },
@@ -577,7 +604,52 @@ mod tests {
         let model = &via.model.via;
         assert!(is_near(model.antipad_radius_at(0), 0.7e-3), "{model:?}");
         assert!(is_near(model.pour.trace_gap_m, 0.2e-3), "{model:?}");
+        assert_eq!(model.pour.exit_trace_gap_m, None, "there is no pour at the exit");
         assert!(is_near(via.zone_radius_m, 0.7e-3));
+    }
+
+    /// The pour is 0.2 mm from the trace before the via and 0.3 mm from the one after it, whichever of them is on top.
+    #[test]
+    fn the_traces_before_and_after_a_via_keep_their_own_gaps() {
+        let mm = |x: f64, y: f64| [x * 1e-3, y * 1e-3];
+        for starts_on_top in [true, false] {
+            let mut board = PcbBoard::demo_4layer_single_ended();
+            for (row, y, clear, gap_mm) in [(0, 0.0, [-1.0, 7.0], 0.2), (6, 2.0, [12.0, 21.0], 0.3)] {
+                if let StackupLayerKind::Copper { content, .. } = &mut board.stackup.layers[row].kind {
+                    *content = CopperContent::SIGNAL_AND_GROUND;
+                }
+                let half = 0.17 + gap_mm;
+                let layer = board.layers.iter_mut().find(|layer| layer.stackup_row == row).unwrap();
+                let mut features = vec![
+                    CopperFeature::rect_pour(mm(-4.0, -6.0), mm(24.0, 8.0), "GND"),
+                    CopperFeature::clear_rect(mm(clear[0], y - half), mm(clear[1], y + half)),
+                    CopperFeature::clear_circle(mm(12.0, 2.0), 0.7e-3),
+                ];
+                if row == 0 {
+                    features.push(CopperFeature::clear_rect(mm(5.5, -half), mm(8.5, 2.0 + half)));
+                    features.push(CopperFeature::clear_rect(mm(8.0, 2.0 - half), mm(12.0, 2.0 + half)));
+                }
+                features.append(&mut layer.features);
+                layer.features = features;
+            }
+            if !starts_on_top {
+                let last = board.layers.len() - 1;
+                let bottom = std::mem::take(&mut board.layers[last].features);
+                board.layers[last].features = std::mem::replace(&mut board.layers[0].features, bottom);
+                for port in &mut board.ports {
+                    if let crate::PortSpec::SingleEnded { layer, .. } = port {
+                        *layer = 6 - *layer;
+                    }
+                }
+            }
+            let cfg = CrossSectionConfig { sample_step_m: 2.0e-3, ..Default::default() };
+            let plan = TracePlan::single_ended(Arc::new(board), "SIG1", &cfg).unwrap();
+            let via = plan.via_jumps().next().unwrap();
+            assert_eq!(via.entry_layer < via.exit_layer, starts_on_top);
+            let gaps = via_design::FeedEnd::ALL.map(|end| via.model.via.coplanar_gap_at(end).unwrap());
+            let expected = if starts_on_top { [0.2e-3, 0.3e-3] } else { [0.3e-3, 0.2e-3] };
+            assert!(is_near(gaps[0], expected[0]) && is_near(gaps[1], expected[1]), "{starts_on_top}: {gaps:?}");
+        }
     }
 
     /// The hole in In1 is larger, and only In2 has an unused pad.

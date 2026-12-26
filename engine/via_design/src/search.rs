@@ -27,6 +27,7 @@ pub enum ViaSearchTarget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ViaSearchParam {
     ViaPitch,
+    /// Between a pair's traces: at the entry, and at the exit unless that has one of its own.
     TraceGap,
     /// From the centre of the signal via to that of each return via.
     RingDistance,
@@ -253,8 +254,8 @@ impl SearchDesign for ViaConfig {
                 let hi = (rc - rr - 0.04e-3).max(lo + 0.1e-3).min(2.5e-3);
                 diameters(lo, hi.max(lo + 0.1e-3))
             }
-            ViaSearchParam::TraceWidth(_) => {
-                let room = match self.trace_gap_m() {
+            ViaSearchParam::TraceWidth(end) => {
+                let room = match self.trace_gap_at(end) {
                     Some(gap) => 0.5 * (self.board_width_m - gap),
                     None => self.board_width_m,
                 };

@@ -1,4 +1,4 @@
-//! The panels under the tables: the signal via, the return vias, the traces and the via fence.
+//! The panels under the tables: the signal via, the return vias and the via fence.
 
 use egui::{Label, RichText, Ui};
 use visualiser_ui::ui;
@@ -268,45 +268,6 @@ pub(super) fn return_vias_ui(ui: &mut Ui, config: &mut ViaConfig, fields: &mut F
     let ring = &config.return_vias;
     (&ring.angles, ring.mirror, ring.via.shape, ring.via.span)
         != (&before.angles, before.mirror, before.via.shape, before.via.span)
-}
-
-/// The gap of a pair's traces and that to the ground pour, where there are such.
-pub(super) fn traces_ui(ui: &mut Ui, config: &mut ViaConfig, fields: &mut Fields) -> bool {
-    // Where the preview shows the gap to the pour
-    let poured = config.poured_feed().map(|(_, layer)| layer);
-    if poured.is_none() && !config.is_differential() {
-        return false;
-    }
-    let mut changed = false;
-    ui::panel(ui, "Traces", |ui| {
-        let cells = &mut Cells::new(ui, "traces");
-        let picture = cells.picture(ui, 2);
-        if config.is_differential() {
-            let help = "Between the edges of the two traces of the pair";
-            let range = 0.05e-3..=2.0e-3;
-            cells.param(ui, config, ViaSearchParam::TraceGap, "Pair gap", help, range, fields, |c| {
-                let crate::ViaTopology::Differential { trace_gap_m, .. } = &mut c.topology else {
-                    unreachable!("a pair");
-                };
-                trace_gap_m
-            });
-        }
-        if let Some(layer) = poured {
-            let help = "Clearance from the trace edges to the pour";
-            let gap = &mut config.pour.trace_gap_m;
-            let unit = fields.unit;
-            cells.setting(ui, ("Pour gap", ""), help, |ui| {
-                let what = Editing::PourGap { layer };
-                let range = 0.05e-3..=3.0e-3;
-                let add = |ui: &mut Ui| form::length(ui, unit, None, gap, range, "Pour gap, traces");
-                let field = fields.watch_as(ui, what, add);
-                changed |= field.on_hover_text(help).changed();
-            });
-        }
-        cells.finish(ui);
-        diagrams::traces(ui, picture, config, cells.marked());
-    });
-    changed
 }
 
 /// How the pitch of the fence is given.

@@ -19,7 +19,8 @@ pub enum Editing {
     Dielectric { layer: usize },
     CopperThickness { layer: usize },
     TraceWidth { layer: usize },
-    TraceGap,
+    /// Between the traces of a pair.
+    TraceGap { layer: usize },
     /// From the traces to the pour.
     PourGap { layer: usize },
     /// From the via's copper on a layer to the ground there.
@@ -54,7 +55,7 @@ impl Editing {
             | Self::PourGap { .. }
             | Self::PadGap { .. }
             | Self::LayerAntipad { .. } => Features::ALL,
-            Self::TraceWidth { .. } | Self::TraceGap => Features::SIGNAL,
+            Self::TraceWidth { .. } | Self::TraceGap { .. } => Features::SIGNAL,
             Self::ViaPitch
             | Self::DrillDiameter
             | Self::PadDiameter
@@ -70,6 +71,7 @@ impl Editing {
             Self::Dielectric { layer }
             | Self::CopperThickness { layer }
             | Self::TraceWidth { layer }
+            | Self::TraceGap { layer }
             | Self::PourGap { layer }
             | Self::PadGap { layer }
             | Self::LayerAntipad { layer } => Some(layer),
@@ -82,7 +84,7 @@ impl Editing {
     pub(super) fn framed(self) -> Features {
         match self {
             Self::Dielectric { .. } | Self::CopperThickness { .. } => Features::ALL,
-            Self::TraceWidth { .. } | Self::TraceGap | Self::PourGap { .. } => Features::SIGNAL,
+            Self::TraceWidth { .. } | Self::TraceGap { .. } | Self::PourGap { .. } => Features::SIGNAL,
             Self::Fence => Features::FENCE,
             _ => Features::VIAS,
         }
@@ -92,7 +94,7 @@ impl Editing {
     pub(super) fn is_close_up(self) -> bool {
         matches!(
             self,
-            Self::TraceWidth { .. } | Self::TraceGap | Self::PourGap { .. } | Self::PadGap { .. }
+            Self::TraceWidth { .. } | Self::TraceGap { .. } | Self::PourGap { .. } | Self::PadGap { .. }
         )
     }
 
@@ -104,8 +106,8 @@ impl Editing {
             Self::TraceWidth { layer } => {
                 matches!(dim, Dimension::TraceWidth { layer: l, .. } if *l == layer)
             }
-            Self::TraceGap => *dim == Dimension::TraceGap,
-            Self::PourGap { .. } => *dim == Dimension::PourGap,
+            Self::TraceGap { layer } => *dim == Dimension::TraceGap { layer },
+            Self::PourGap { layer } => *dim == Dimension::PourGap { layer },
             Self::PadGap { layer } => *dim == Dimension::PadGap { layer },
             Self::LayerAntipad { layer } => *dim == Dimension::LayerAntipad { layer },
             Self::ViaPitch => *dim == Dimension::ViaPitch,

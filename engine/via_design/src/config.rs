@@ -74,7 +74,8 @@ pub enum ViaTopology {
     Differential {
         /// Centre-to-centre spacing between the `+` and `−` signal via barrels along `Y` (metres).
         via_pitch_m: f64,
-        /// Edge-to-edge gap between the parallel entry/exit coupled microstrip traces (metres).
+        /// Edge-to-edge gap between the traces (metres). Those of the exit can have
+        /// [one of their own](ViaConfig::exit_trace_gap_m).
         trace_gap_m: f64,
     },
 }
@@ -97,6 +98,9 @@ pub enum TraceWidth {
 pub struct CoplanarPour {
     /// Clearance from a trace's edge (or a pair's outer edges) to the pour (metres).
     pub trace_gap_m: f64,
+    /// That of the exit trace, or `None` for the same as the entry's.
+    #[serde(default)]
+    pub exit_trace_gap_m: Option<f64>,
     /// Ground vias along the pour's edges beside the traces, tying it to the other ground.
     pub fence: Option<StitchingFence>,
 }
@@ -105,8 +109,17 @@ impl Default for CoplanarPour {
     fn default() -> Self {
         Self {
             trace_gap_m: 0.25e-3,
+            exit_trace_gap_m: None,
             fence: None,
         }
+    }
+}
+
+impl CoplanarPour {
+    /// Clearance from the trace at `end` to pour on its layer (metres).
+    pub fn trace_gap_at(&self, end: FeedEnd) -> f64 {
+        let own = self.exit_trace_gap_m.filter(|_| end == FeedEnd::Exit);
+        own.unwrap_or(self.trace_gap_m)
     }
 }
 
@@ -691,6 +704,10 @@ pub struct ViaConfig {
     /// Width of the exit trace (port 2), or `None` to choose it as `trace_width` does: the
     /// same width, or the same target impedance, which can need another width on its layer.
     pub exit_trace_width: Option<TraceWidth>,
+    /// Edge-to-edge gap between a pair's exit traces (metres), or `None` for the same as the
+    /// entry's. Has no effect on a single trace.
+    #[serde(default)]
+    pub exit_trace_gap_m: Option<f64>,
     /// Length of the entry trace from port 1 to the via centre (metres).
     pub entry_length_m: f64,
     /// Length of the exit trace from the via centre to port 2 (metres).
@@ -754,6 +771,7 @@ impl ViaConfig {
             port_ohms: 50.0,
             trace_width: TraceWidth::AutoTargetOhms(50.0),
             exit_trace_width: None,
+            exit_trace_gap_m: None,
             entry_length_m: 7.0e-3,
             exit_length_m: 7.0e-3,
             port_margin_m: 1.0e-3,
@@ -880,6 +898,7 @@ impl ViaConfig {
             port_ohms: ohms,
             trace_width: TraceWidth::AutoTargetOhms(ohms),
             exit_trace_width: None,
+            exit_trace_gap_m: None,
             board_width_m: if pair { 10.0e-3 } else { 8.0e-3 },
             ..Self::coax_4layer(resolution_m)
         };
@@ -1002,6 +1021,7 @@ impl ViaConfig {
             port_ohms: 100.0,
             trace_width: TraceWidth::AutoTargetOhms(100.0),
             exit_trace_width: None,
+            exit_trace_gap_m: None,
             entry_length_m: 7.0e-3,
             exit_length_m: 7.0e-3,
             port_margin_m: 1.0e-3,
@@ -1130,10 +1150,17 @@ impl ViaConfig {
         }
     }
 
+    /// Edge-to-edge gap between a pair's entry traces (metres).
     pub fn trace_gap_m(&self) -> Option<f64> {
+        self.trace_gap_at(FeedEnd::Entry)
+    }
+
+    /// Edge-to-edge gap between a pair's traces at `end` (metres), or `None` for a single trace.
+    pub fn trace_gap_at(&self, end: FeedEnd) -> Option<f64> {
+        let own = self.exit_trace_gap_m.filter(|_| end == FeedEnd::Exit);
         match self.topology {
             ViaTopology::SingleEnded => None,
-            ViaTopology::Differential { trace_gap_m, .. } => Some(trace_gap_m),
+            ViaTopology::Differential { trace_gap_m, .. } => Some(own.unwrap_or(trace_gap_m)),
         }
     }
 
@@ -1159,9 +1186,9 @@ impl ViaConfig {
     /// Straight trace centre `y` coordinates at one end of the path.
     pub fn trace_centres_y_at(&self, end: FeedEnd) -> Result<Vec<f64>, String> {
         let (_, yc) = self.via_centre();
-        match self.topology {
-            ViaTopology::SingleEnded => Ok(vec![yc]),
-            ViaTopology::Differential { trace_gap_m, .. } => {
+        match self.trace_gap_at(end) {
+            None => Ok(vec![yc]),
+            Some(trace_gap_m) => {
                 let w = self.trace_width_at(end)?;
                 let half = 0.5 * (w + trace_gap_m);
                 Ok(vec![yc + half, yc - half])
@@ -1178,12 +1205,8 @@ impl ViaConfig {
     /// traces at `end` and the differential via pads (metres). Returns `0.0` in single-ended
     /// mode, or when the trace runs straight into the via pad with its whole width on the pad.
     pub fn dogbone_dx_at(&self, end: FeedEnd) -> Result<f64, String> {
-        match self.topology {
-            ViaTopology::SingleEnded => Ok(0.0),
-            ViaTopology::Differential {
-                via_pitch_m,
-                trace_gap_m,
-            } => {
+        match (self.via_pitch_m(), self.trace_gap_at(end)) {
+            (Some(via_pitch_m), Some(trace_gap_m)) => {
                 let w = self.trace_width_at(end)?;
                 let dy = (0.5 * via_pitch_m - 0.5 * (w + trace_gap_m)).abs();
                 // The trace ends square at the via's centre: its further edge must be on the pad.
@@ -1191,6 +1214,7 @@ impl ViaConfig {
                 // With the centres in line there is no offset for a dogbone to bridge.
                 Ok(if on_pad || dy < 1e-6 { 0.0 } else { dy })
             }
+            _ => Ok(0.0),
         }
     }
 
@@ -1256,7 +1280,7 @@ impl ViaConfig {
             let which = if end == FeedEnd::Entry { "entry" } else { "exit" };
             out.traces.push(TraceKeepOut {
                 message: format!("is too close to the {which} trace on {}", name(feed_idx)),
-                gap: if is_poured(feed_idx) { self.pour.trace_gap_m } else { MIN_COPPER_CLEARANCE_M },
+                gap: self.coplanar_gap_at(end).unwrap_or(MIN_COPPER_CLEARANCE_M),
                 half_w: 0.5 * w,
                 lo: (x0, lo),
                 hi: (x1, hi),
@@ -1589,10 +1613,8 @@ impl ViaConfig {
                 FeedEnd::Entry => (self.port1_x_m() + inset, 1.0, vx - keep),
                 FeedEnd::Exit => (self.port2_x_m() - inset, -1.0, vx + keep),
             };
-            for y in [
-                hi + pour.trace_gap_m + fence.edge_offset_m + s,
-                lo - pour.trace_gap_m - fence.edge_offset_m - s,
-            ] {
+            let away = pour.trace_gap_at(end) + fence.edge_offset_m + s;
+            for y in [hi + away, lo - away] {
                 let mut row = Vec::new();
                 for k in 0.. {
                     let x = x_port + dir * pitch * f64::from(k);
@@ -2392,16 +2414,16 @@ impl ViaConfig {
         matches!(self.trace_width_setting(end), TraceWidth::AutoTargetOhms(_))
     }
 
-    /// Whether the traces are the same line at both ends: same width, copper, dielectric and pour.
+    /// Whether the traces are the same line at both ends: same width, gaps, copper, dielectric and pour.
     pub fn feeds_match(&self) -> bool {
         // Two traces for the same target are compared by the formula's widths, as the 2D solve may have
         // done only one of them yet.
         let is_same_ask = self.trace_width_setting(FeedEnd::Entry) == self.trace_width_setting(FeedEnd::Exit);
         let line = |end| {
             let width_m = if is_same_ask { self.formula_trace_width_at(end) } else { self.trace_width_at(end) }.ok()?;
-            let (thickness_m, gap_m) = (self.feed_thickness_m(end), self.coplanar_gap_at(end));
-            let (z, v) = self.line_analytics(self.feed(end)?.line, width_m, thickness_m, gap_m).ok()?;
-            Some([z, v, width_m, thickness_m, gap_m.unwrap_or(0.0)])
+            let (z, v) = self.line_analytics(end, width_m).ok()?;
+            let gaps = [self.trace_gap_at(end), self.coplanar_gap_at(end)].map(|gap| gap.unwrap_or(0.0));
+            Some([z, v, width_m, self.feed_thickness_m(end), gaps[0], gaps[1]])
         };
         match (line(FeedEnd::Entry), line(FeedEnd::Exit)) {
             (Some(a), Some(b)) => a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 2e-3 * b),
@@ -2447,31 +2469,21 @@ impl ViaConfig {
             }
         };
         let feed = self.feed(end).ok_or_else(|| no_feed_message(end))?;
-        let gap = self.coplanar_gap_at(end);
         let t = self.feed_thickness_m(end);
-        match (feed.line, self.topology) {
-            (line @ FeedLine::Microstrip { height_m, .. }, ViaTopology::SingleEnded)
-                if gap.is_some() =>
-            {
-                width_for_ohms(z_target, height_m, |w| self.line_analytics(line, w, t, gap).map(|(z, _)| z))
+        let ohms = |w| self.line_analytics(end, w).map(|(z, _)| z);
+        match (feed.line, self.trace_gap_at(end)) {
+            (FeedLine::Microstrip { height_m, .. }, None) if self.coplanar_gap_at(end).is_some() => {
+                width_for_ohms(z_target, height_m, ohms)
             }
-            (FeedLine::Microstrip { height_m, epsilon_r }, ViaTopology::SingleEnded) => {
+            (FeedLine::Microstrip { height_m, epsilon_r }, None) => {
                 microstrip_width_for_z0(z_target, height_m, epsilon_r, t)
             }
-            (
-                FeedLine::Microstrip { height_m, epsilon_r },
-                ViaTopology::Differential { trace_gap_m, .. },
-            ) => coupled_microstrip_width_for_zdiff(z_target, trace_gap_m, height_m, epsilon_r, t),
-            (
-                line @ FeedLine::Stripline {
-                    height_below_m,
-                    height_above_m,
-                    ..
-                },
-                _,
-            ) => width_for_ohms(z_target, height_below_m.min(height_above_m), |w| {
-                self.line_analytics(line, w, t, None).map(|(z, _)| z)
-            }),
+            (FeedLine::Microstrip { height_m, epsilon_r }, Some(gap_m)) => {
+                coupled_microstrip_width_for_zdiff(z_target, gap_m, height_m, epsilon_r, t)
+            }
+            (FeedLine::Stripline { height_below_m, height_above_m, .. }, _) => {
+                width_for_ohms(z_target, height_below_m.min(height_above_m), ohms)
+            }
         }
     }
 
@@ -2481,31 +2493,30 @@ impl ViaConfig {
     }
 
     /// The gap from the trace at `end` to coplanar ground round it, when its layer is poured.
-    fn coplanar_gap_at(&self, end: FeedEnd) -> Option<f64> {
+    pub fn coplanar_gap_at(&self, end: FeedEnd) -> Option<f64> {
         let idx = self.feed_idx(end)?;
-        self.pour_layer_indices().contains(&idx).then_some(self.pour.trace_gap_m)
+        self.pour_layer_indices().contains(&idx).then_some(self.pour.trace_gap_at(end))
     }
 
     /// Analytical impedance (`Z0`, or `Z_diff` for a pair) and phase velocity (odd mode for a
-    /// pair) of `line` at trace width `w` and copper thickness `t`. A single microstrip with
-    /// coplanar ground `gap` away is a grounded coplanar waveguide, whose formula takes the copper
-    /// as thin; the other lines leave the pour out.
-    fn line_analytics(&self, line: FeedLine, w: f64, t: f64, gap: Option<f64>) -> Result<(f64, f64), String> {
-        match (line, self.topology) {
-            (FeedLine::Microstrip { height_m, epsilon_r }, ViaTopology::SingleEnded)
-                if let Some(s) = gap =>
+    /// pair) of the trace at `end` if it were `w` wide. A single microstrip with coplanar ground is
+    /// a grounded coplanar waveguide, whose formula takes the copper as thin; the other lines leave
+    /// the pour out.
+    fn line_analytics(&self, end: FeedEnd, w: f64) -> Result<(f64, f64), String> {
+        let line = self.feed(end).ok_or_else(|| no_feed_message(end))?.line;
+        let t = self.feed_thickness_m(end);
+        match (line, self.trace_gap_at(end)) {
+            (FeedLine::Microstrip { height_m, epsilon_r }, None)
+                if let Some(s) = self.coplanar_gap_at(end) =>
             {
                 let (z0, e_eff) = grounded_cpw_z0(w, s, height_m, epsilon_r)?;
                 Ok((z0, C0_SI / e_eff.sqrt()))
             }
-            (FeedLine::Microstrip { height_m, epsilon_r }, ViaTopology::SingleEnded) => {
+            (FeedLine::Microstrip { height_m, epsilon_r }, None) => {
                 let a = microstrip_hammerstad_jensen(w, height_m, epsilon_r, t)?;
                 Ok((a.z0_ohms, a.phase_velocity_m_s))
             }
-            (
-                FeedLine::Microstrip { height_m, epsilon_r },
-                ViaTopology::Differential { trace_gap_m, .. },
-            ) => {
+            (FeedLine::Microstrip { height_m, epsilon_r }, Some(trace_gap_m)) => {
                 let a = coupled_microstrip_kirschning_jensen(w, trace_gap_m, height_m, epsilon_r, t)?;
                 Ok((a.z_diff_ohms, a.vp_odd_m_s))
             }
@@ -2516,7 +2527,7 @@ impl ViaConfig {
                     height_above_m,
                     er_above,
                 },
-                ViaTopology::SingleEnded,
+                None,
             ) => {
                 let a = stripline_cohn(w, height_below_m, er_below, height_above_m, er_above, t)?;
                 Ok((a.z0_ohms, a.phase_velocity_m_s))
@@ -2528,7 +2539,7 @@ impl ViaConfig {
                     height_above_m,
                     er_above,
                 },
-                ViaTopology::Differential { trace_gap_m, .. },
+                Some(trace_gap_m),
             ) => {
                 // Cohn's coupled stripline is centred in one dielectric: use the whole plate
                 // spacing and its thickness-weighted permittivity.
@@ -2546,25 +2557,13 @@ impl ViaConfig {
         if let Some(Ok(solved)) = self.solved_feed(end) {
             return Ok((solved.z_ohms, solved.phase_velocity_m_s()));
         }
-        let feed = self.feed(end).ok_or_else(|| no_feed_message(end))?;
-        self.line_analytics(
-            feed.line,
-            self.trace_width_at(end)?,
-            self.feed_thickness_m(end),
-            self.coplanar_gap_at(end),
-        )
+        self.line_analytics(end, self.trace_width_at(end)?)
     }
 
     /// The feed's impedance and phase velocity from the textbook formula alone, at the width
     /// in use.
     pub fn formula_feed_line_analytics(&self, end: FeedEnd) -> Result<(f64, f64), String> {
-        let feed = self.feed(end).ok_or_else(|| no_feed_message(end))?;
-        self.line_analytics(
-            feed.line,
-            self.trace_width_at(end)?,
-            self.feed_thickness_m(end),
-            self.coplanar_gap_at(end),
-        )
+        self.line_analytics(end, self.trace_width_at(end)?)
     }
 
     /// Hammerstad–Jensen analytical parameters of the outer microstrips (single-ended).
@@ -2581,9 +2580,7 @@ impl ViaConfig {
     /// Kirschning–Jensen analytical parameters of the outer edge-coupled differential microstrips
     /// (returns `None` in single-ended mode).
     pub fn coupled_microstrip_analytics(&self) -> Option<Result<CoupledMicrostripAnalytics, String>> {
-        let ViaTopology::Differential { trace_gap_m, .. } = self.topology else {
-            return None;
-        };
+        let trace_gap_m = self.trace_gap_m()?;
         let w = match self.resolved_trace_width_m() {
             Ok(w) => w,
             Err(e) => return Some(Err(e)),
@@ -2948,15 +2945,23 @@ impl ViaConfig {
                 ));
             }
         }
+        // Before anything is solved with them
+        for (name, end) in [("trace_gap_m", FeedEnd::Entry), ("exit_trace_gap_m", FeedEnd::Exit)] {
+            if let Some(gap) = self.trace_gap_at(end)
+                && !(gap.is_finite() && gap > 0.0)
+            {
+                return Err(format!("{name} must be finite and positive (got {gap})"));
+            }
+        }
         if !self.pour_layer_indices().is_empty() {
             let pour = self.pour;
-            let gap = pour.trace_gap_m;
-            if !gap.is_finite() || gap <= 0.0 {
-                return Err(format!("pour trace gap must be finite and positive (got {gap})"));
-            }
             for end in [FeedEnd::Entry, FeedEnd::Exit] {
+                let gap = pour.trace_gap_at(end);
+                if !gap.is_finite() || gap <= 0.0 {
+                    return Err(format!("pour trace gap must be finite and positive (got {gap})"));
+                }
                 let (lo, hi) = self.trace_span_y_at(end)?;
-                if lo - pour.trace_gap_m <= 0.0 || hi + pour.trace_gap_m >= self.board_width_m {
+                if lo - gap <= 0.0 || hi + gap >= self.board_width_m {
                     return Err(
                         "the pour's clearance round the traces reaches the board edge".to_owned(),
                     );
@@ -3038,18 +3043,10 @@ impl ViaConfig {
                     return Err("trace width must be narrower than board_width_m".to_owned());
                 }
             }
-            ViaTopology::Differential {
-                via_pitch_m,
-                trace_gap_m,
-            } => {
+            ViaTopology::Differential { via_pitch_m, .. } => {
                 if !via_pitch_m.is_finite() || via_pitch_m <= 0.0 {
                     return Err(format!(
                         "via_pitch_m must be finite and positive (got {via_pitch_m})"
-                    ));
-                }
-                if !trace_gap_m.is_finite() || trace_gap_m <= 0.0 {
-                    return Err(format!(
-                        "trace_gap_m must be finite and positive (got {trace_gap_m})"
                     ));
                 }
                 if via_pitch_m <= self.drill_diameter_m {
@@ -3064,7 +3061,8 @@ impl ViaConfig {
                             .to_owned(),
                     );
                 }
-                if 2.0 * w + trace_gap_m >= self.board_width_m {
+                let gap = FeedEnd::ALL.into_iter().filter_map(|end| self.trace_gap_at(end)).fold(0.0, f64::max);
+                if 2.0 * w + gap >= self.board_width_m {
                     return Err(
                         "differential microstrip pair extends past board_width_m".to_owned(),
                     );
@@ -3390,7 +3388,6 @@ impl ViaConfig {
         let x_elbow_out = vx + dogbone_out;
         {
             let pour = self.pour;
-            let g = pour.trace_gap_m;
             for layer_idx in self.pour_layer_indices() {
                 let id = scene.add(Material::pec(), copper_rect(layer_idx, (0.0, bx), (0.0, by)));
                 scene.label(id, format!("pour_L{layer_idx}"));
@@ -3418,6 +3415,7 @@ impl ViaConfig {
                     if feed_layer != layer_idx {
                         continue;
                     }
+                    let g = pour.trace_gap_at(end);
                     let (lo, hi) = self.trace_span_y_at(end)?;
                     let channel = Shape::cuboid([x0, lo - g, z0], [x1, hi + g, z1]);
                     let id = cut_copper(&mut scene, layer_idx, channel);
@@ -3847,7 +3845,9 @@ impl ViaConfig {
             .flatten()
             .map(Backdrill::radius_m)
             .fold(0.0, f64::max);
-        let pour_gap = if self.pour_layer_indices().is_empty() { 0.0 } else { self.pour.trace_gap_m };
+        let wider = |gap_at: &dyn Fn(FeedEnd) -> f64| FeedEnd::ALL.map(gap_at).into_iter().fold(0.0, f64::max);
+        let is_poured = !self.pour_layer_indices().is_empty();
+        let pour_gap = if is_poured { wider(&|end| self.pour.trace_gap_at(end)) } else { 0.0 };
         // Fine cells out past the clearances and the return vias.
         let cage_r = self
             .max_antipad_radius_m()
@@ -3861,7 +3861,7 @@ impl ViaConfig {
         // Out to the pour's edge when there is one.
         let trace_half_span_y = match self.topology {
             ViaTopology::SingleEnded => half_w,
-            ViaTopology::Differential { trace_gap_m, .. } => w + 0.5 * trace_gap_m,
+            ViaTopology::Differential { .. } => w + 0.5 * wider(&|end| self.trace_gap_at(end).unwrap_or(0.0)),
         } + pour_gap;
         let span = |axis: Axis3D, lo: f64, hi: f64| {
             let (mut a, mut b) = ([0.0; 3], [0.0; 3]);
@@ -4028,6 +4028,54 @@ mod tests {
         via.set_feed_layer(FeedEnd::Exit, first);
         assert_eq!((via.entry_layer, via.exit_layer), (0, 4), "nothing is above it");
         via.validate().unwrap();
+    }
+
+    /// The exit traces have the gaps of the entry's until they get their own, which nothing at the entry follows.
+    #[test]
+    fn the_exit_traces_can_have_gaps_of_their_own() {
+        let ends = FeedEnd::ALL;
+        let pair = ViaConfig::from_preset(crate::ViaPreset::FourLayerDifferential).with_poured_feeds();
+        assert_eq!(ends.map(|end| pair.trace_gap_at(end)), [pair.trace_gap_m(); 2]);
+        assert!(pair.feeds_match());
+
+        let mut own = pair.clone();
+        own.exit_trace_gap_m = Some(0.3e-3);
+        own.pour.exit_trace_gap_m = Some(0.4e-3);
+        own.validate().unwrap();
+        assert_eq!(ends.map(|end| own.trace_gap_at(end)), [pair.trace_gap_m(), Some(0.3e-3)]);
+        assert_eq!(ends.map(|end| own.coplanar_gap_at(end)), [Some(pair.pour.trace_gap_m), Some(0.4e-3)]);
+        assert!(!own.feeds_match());
+
+        let line = |c: &ViaConfig, end| c.feed_line_2d(end, 0.2e-3).unwrap();
+        assert_eq!(line(&own, FeedEnd::Entry), line(&pair, FeedEnd::Entry));
+        assert_eq!(line(&own, FeedEnd::Exit).coplanar_guard.unwrap().gap_m, 0.4e-3);
+        assert_ne!(line(&own, FeedEnd::Exit).topology, line(&pair, FeedEnd::Exit).topology);
+
+        // The traces, the pour beside them and its fence move at the exit only
+        let ys = |c: &ViaConfig| ends.map(|end| c.trace_centres_y_at(end).unwrap());
+        assert_eq!(ys(&own)[0], ys(&pair)[0]);
+        assert_ne!(ys(&own)[1], ys(&pair)[1]);
+        let rows = |c: &ViaConfig| -> Vec<f64> {
+            c.fence_layout().unwrap().unwrap().rows.iter().map(|row| row[0].1).collect()
+        };
+        let (own_rows, rows) = (rows(&own), rows(&pair));
+        assert_eq!(own_rows[..2], rows[..2]);
+        assert!(own_rows[2] > rows[2] + 0.1e-3, "{own_rows:?} {rows:?}");
+        let cleared = |c: &ViaConfig, label: &str| {
+            let scene = c.build().unwrap();
+            let id = scene.find_shape(label).unwrap();
+            let bounds = scene.bounds_of(id).unwrap();
+            bounds.max[1] - bounds.min[1]
+        };
+        for (label, is_wider) in [("pour_clear_L0_entry", false), ("pour_clear_L6_exit", true)] {
+            assert_eq!(cleared(&own, label) > cleared(&pair, label) + 0.1e-3, is_wider, "{label}");
+        }
+
+        own.exit_trace_gap_m = Some(0.0);
+        assert_eq!(own.validate().unwrap_err(), "exit_trace_gap_m must be finite and positive (got 0)");
+        own.exit_trace_gap_m = None;
+        own.pour.exit_trace_gap_m = Some(-1.0);
+        assert!(own.validate().is_err());
     }
 
     #[test]

@@ -637,6 +637,15 @@ impl<'a> Tracer<'a> {
                 cut.range_m[1] += missed_length_m;
             }
         }
+        // The traces after a via are only known now
+        for i in 0..out.len() {
+            let (done, rest) = out.split_at_mut(i + 1);
+            if let (Some(TraceSegment::ViaJump(via)), Some(TraceSegment::CrossSection(after))) =
+                (done.last_mut(), rest.first())
+            {
+                self.set_gaps_after(via, after);
+            }
+        }
         caveats.extend(ground_caveats(&references_seen, &floating_seen));
         Ok(out)
     }

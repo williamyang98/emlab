@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use transmission_line_2d::{CoplanarGuard2d, SignalTopology2d, TransmissionLine2dConfig};
 
 use crate::{
-    config::{FeedEnd, TraceWidth, ViaConfig, ViaTopology},
+    config::{FeedEnd, TraceWidth, ViaConfig},
     kept::Kept,
 };
 
@@ -94,16 +94,12 @@ impl ViaConfig {
     pub fn feed_line_2d(&self, end: FeedEnd, width_m: f64) -> Result<TransmissionLine2dConfig, String> {
         let layer = self.feed_idx(end).ok_or("the feed layer is not a signal layer")?;
         let feed = self.feed(end).ok_or("the feed has no reference plane")?;
-        let topology = match self.topology {
-            ViaTopology::SingleEnded => SignalTopology2d::SingleEnded { width_m },
-            ViaTopology::Differential { trace_gap_m, .. } => {
-                SignalTopology2d::DifferentialPair { width_m, gap_m: trace_gap_m }
-            }
+        let topology = match self.trace_gap_at(end) {
+            None => SignalTopology2d::SingleEnded { width_m },
+            Some(gap_m) => SignalTopology2d::DifferentialPair { width_m, gap_m },
         };
-        let coplanar_guard = self.pour_layer_indices().contains(&layer).then_some(CoplanarGuard2d {
-            gap_m: self.pour.trace_gap_m,
-            guard_width_m: None,
-        });
+        let coplanar_guard =
+            self.coplanar_gap_at(end).map(|gap_m| CoplanarGuard2d { gap_m, guard_width_m: None });
         // Under the trace, other layers' ground is solid, pour or plane alike, so the cross-section
         // has planes there; its own layer's pour is the coplanar guard.
         let mut stackup = self.stackup.clone();

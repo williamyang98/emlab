@@ -367,6 +367,24 @@ def test_via_25d_optimiser_tunes_only_what_it_is_told_to() -> None:
         via_25d.optimise(via, tune="pad_diameter_m")  # type: ignore[arg-type]
 
 
+def test_the_exit_traces_have_gaps_of_their_own() -> None:
+    pair = ViaConfig.from_preset("4_layer_top_to_inner_layer_differential").with_poured_feeds()
+    assert pair.trace_gap_m is not None and pair.exit_trace_gap_m == pair.trace_gap_m
+    pour = pair.pour.replace(exit_trace_gap_m=0.4e-3)
+    own = pair.replace(exit_trace_gap_m=0.5e-3, pour=pour)
+    assert (own.trace_gap_m, own.exit_trace_gap_m) == (pair.trace_gap_m, 0.5e-3)
+    assert (own.pour.trace_gap_m, own.pour.exit_trace_gap_m) == (pair.pour.trace_gap_m, 0.4e-3)
+    assert "exit_trace_gap_m=0.0005" in repr(own) and "exit_trace_gap_m=0.0004" in repr(own.pour)
+    # Only the exit's line is another one: it is solved for the same impedance
+    assert own.trace_width_m == pair.trace_width_m
+    assert abs(own.exit_trace_width_m - pair.exit_trace_width_m) > 5e-6
+    assert own.replace(exit_trace_gap_m=None, pour=pair.pour) == pair
+    with pytest.raises(TypeError, match="no exit_trace_gap_m"):
+        ViaConfig(exit_trace_gap_m=0.2e-3)
+    with pytest.raises(ValueError, match="exit_trace_gap_m must be"):
+        pair.replace(exit_trace_gap_m=-1.0)
+
+
 # em_lab.pcb_import ---------------------------------------------------------------------------
 
 

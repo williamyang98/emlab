@@ -199,22 +199,28 @@ class CoplanarPour:
         cls,
         *,
         trace_gap_m: float = ...,
+        exit_trace_gap_m: float | None = ...,
         fence: StitchingFence | None = ...,
     ) -> CoplanarPour:
         """`trace_gap_m` is the clearance from a trace's edge (a pair's outer edges) to the pour,
         on the layers the stackup pours (`StackupLayer.poured_signal`, or
-        `ViaConfig.with_poured_feeds()`). Round the via, the pour leaves the layer's antipad
-        open. `fence` stitches the pour to the other ground; without one, only return vias that
-        reach the poured layers tie it down."""
+        `ViaConfig.with_poured_feeds()`). `exit_trace_gap_m` is that of the exit trace, and `None`
+        the same as the entry's. Round the via, the pour leaves the layer's antipad open. `fence`
+        stitches the pour to the other ground; without one, only return vias that reach
+        the poured layers tie it down."""
     def replace(
         self,
         *,
         trace_gap_m: float = ...,
+        exit_trace_gap_m: float | None = ...,
         fence: StitchingFence | None = ...,
     ) -> CoplanarPour:
         """A copy with the given fields changed."""
     @property
     def trace_gap_m(self) -> float: ...
+    @property
+    def exit_trace_gap_m(self) -> float:
+        """Clearance of the exit trace, its own or that of the entry."""
     @property
     def fence(self) -> StitchingFence | None: ...
     def __eq__(self, other: object, /) -> bool: ...
@@ -293,6 +299,7 @@ class ViaConfig:
         stackup: PcbStackup = ...,
         via_pitch_m: float | None = ...,
         trace_gap_m: float | None = ...,
+        exit_trace_gap_m: float | None = ...,
         drill_diameter_m: float = ...,
         pad_diameter_m: float = ...,
         antipad_diameter_m: float = ...,
@@ -324,7 +331,8 @@ class ViaConfig:
 
         - `via_pitch_m`, the distance between the barrels, and `trace_gap_m`, the edge-to-edge gap
           between the traces, make a differential pair: give both or neither. `port_ohms` and
-          `trace_z0_ohms` are then differential, and still 50 unless given.
+          `trace_z0_ohms` are then differential, and still 50 unless given. `exit_trace_gap_m` sets
+          the gap of the exit traces on its own; `None` makes it follow the entry's again.
         - `trace_width_m` sets the width of the traces, or `trace_z0_ohms`, not both, the impedance
           to solve it for with the 2D field solver (see `feed_solution`). `exit_trace_width_m` or
           `exit_trace_z0_ohms` sets the exit trace on its own; `None` makes it follow the entry's
@@ -352,6 +360,7 @@ class ViaConfig:
         stackup: PcbStackup = ...,
         via_pitch_m: float | None = ...,
         trace_gap_m: float | None = ...,
+        exit_trace_gap_m: float | None = ...,
         drill_diameter_m: float = ...,
         pad_diameter_m: float = ...,
         antipad_diameter_m: float = ...,
@@ -431,7 +440,10 @@ class ViaConfig:
         """Distance between the barrels of a pair, or `None` for a single via."""
     @property
     def trace_gap_m(self) -> float | None:
-        """Edge-to-edge gap between the traces of a pair, or `None` for a single via."""
+        """Edge-to-edge gap between the entry traces of a pair, or `None` for a single via."""
+    @property
+    def exit_trace_gap_m(self) -> float | None:
+        """The gap between the exit traces of a pair, their own or that of the entry."""
     @property
     def drill_diameter_m(self) -> float: ...
     @property

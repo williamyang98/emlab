@@ -1,4 +1,5 @@
-//! The two tables of the calculator: the copper layers with the via drawn beside them, and the dielectrics.
+//! The tables of the calculator: the traces on their two layers, the copper layers with the via drawn beside them, and
+//! the dielectrics.
 //!
 //! A layer has the same number here as in the list of layers, and is selected in both at once.
 
@@ -7,9 +8,12 @@ use egui::{
     UiBuilder, pos2, vec2,
 };
 use pcb_stackup::ui::{active_pcb_theme, layer_color, rgb_to_color32};
+
 use pcb_stackup::{CopperContent, DielectricPreset, LengthUnit, StackupLayerKind};
+use rf_math::SearchDesign as _;
 use visualiser_ui::ui::{self, Palette, Tone, icons, theme};
 
+use super::diagrams;
 use super::form::{ICON_WIDTH, decimals, name, search_button};
 use super::panels::Fields;
 use crate::{BoardSide, FeedEnd, TraceWidth, ViaConfig, ViaSearchParam, preview3d::Editing};
@@ -27,6 +31,8 @@ const PADDING: f32 = theme::PANEL_PADDING as f32;
 const NAMED_WIDTH: f32 = 64.0;
 /// The least and most width of the drawing of the via.
 const DRAWING_WIDTH: [f32; 2] = [26.0, 108.0];
+/// The least and most width of the diagram of the traces.
+const DIAGRAM_WIDTH: [f32; 2] = [110.0, 240.0];
 
 /// What the numbers of a column are in.
 enum Unit {
@@ -44,7 +50,7 @@ struct Column {
     width: [f32; 2],
 }
 
-const COPPER: [Column; 9] = [
+const COPPER: [Column; 8] = [
     Column { title: "Layer", unit: Unit::None, help: "Number of the layer in the stackup", width: [24.0, 130.0] },
     Column {
         title: "Cu",
@@ -64,12 +70,6 @@ const COPPER: [Column; 9] = [
         unit: Unit::None,
         help: "Where the traces of port 1 (In) and port 2 (Out) are",
         width: [46.0, 64.0],
-    },
-    Column {
-        title: "Width",
-        unit: Unit::Size,
-        help: "Width of the trace. Grey is solved or follows the other trace; edit it to set your own.",
-        width: [62.0, 100.0],
     },
     Column {
         title: "Pad",
@@ -104,6 +104,79 @@ const DIELECTRICS: [Column; 6] = [
     Column { title: "εr", unit: Unit::None, help: "Dielectric constant", width: [56.0, 90.0] },
     Column { title: "", unit: Unit::None, help: "", width: [ICON_WIDTH; 2] },
 ];
+
+/// The columns of the table of the traces.
+#[derive(Clone, Copy)]
+enum TraceColumn {
+    Layer,
+    /// Which port the trace is of.
+    End,
+    Width,
+    PairGap,
+    PourGap,
+    Buttons,
+}
+
+/// Those that mean something for `config`.
+fn trace_columns(config: &ViaConfig) -> (Vec<TraceColumn>, Vec<Column>) {
+    let is_poured = FeedEnd::ALL.into_iter().any(|end| config.coplanar_gap_at(end).is_some());
+    let gap = [70.0, 90.0];
+    let columns = [
+        (
+            true,
+            TraceColumn::Layer,
+            Column { title: "Layer", unit: Unit::None, help: "Its number in the stackup", width: [24.0, 130.0] },
+        ),
+        (
+            true,
+            TraceColumn::End,
+            Column {
+                title: "Trace",
+                unit: Unit::None,
+                help: "Of port 1 (In) or port 2 (Out). Choose their layers under Copper Layers.",
+                width: [36.0, 48.0],
+            },
+        ),
+        (
+            true,
+            TraceColumn::Width,
+            Column {
+                title: "Width W",
+                unit: Unit::Size,
+                help: "Width of the trace. Grey is solved or follows the other trace; edit it to set your own.",
+                width: [66.0, 100.0],
+            },
+        ),
+        (
+            config.is_differential(),
+            TraceColumn::PairGap,
+            Column {
+                title: "Pair gap S",
+                unit: Unit::Size,
+                help: "Between the edges of the two traces of the pair. Grey follows the In traces; edit it to set the \
+                       Out traces' own.",
+                width: gap,
+            },
+        ),
+        (
+            is_poured,
+            TraceColumn::PourGap,
+            Column {
+                title: "Pour gap G",
+                unit: Unit::Size,
+                help: "From the outer edges of the traces to the pour on their layer. Grey follows the In trace; edit \
+                       it to set the Out trace's own.",
+                width: gap,
+            },
+        ),
+        (
+            config.is_differential() || is_poured,
+            TraceColumn::Buttons,
+            Column { title: "", unit: Unit::None, help: "", width: [ICON_WIDTH; 2] },
+        ),
+    ];
+    columns.into_iter().filter(|(is_shown, ..)| *is_shown).map(|(_, kind, column)| (kind, column)).unzip()
+}
 
 /// Where the rows and columns of a table are.
 struct Grid {
@@ -185,13 +258,13 @@ impl Grid {
         self.top + (row as f32 + 0.5) * ROW_HEIGHT
     }
 
-    /// The strip of `row` from edge to edge, behind the drawing. A click on it selects `layer`.
-    fn row(&self, ui: &mut Ui, row: usize, layer: usize, selected: &mut Option<usize>) {
+    /// The strip of `row` from edge to edge, behind the drawing. A click on it selects `layer`. `what` starts its name.
+    fn row(&self, ui: &mut Ui, what: &str, row: usize, layer: usize, selected: &mut Option<usize>) {
         let pal = Palette::of_ui(ui);
         let y = self.top + row as f32 * ROW_HEIGHT;
         let rect = Rect::from_x_y_ranges(self.left..=ui.max_rect().right().max(self.right()), y..=y + ROW_HEIGHT);
-        let response = ui.interact(rect, ui.scope_id().with(("row", layer)), Sense::click());
-        name(&response, format!("Layer L{layer}"));
+        let response = ui.interact(rect, ui.scope_id().with((what, "row", layer)), Sense::click());
+        name(&response, format!("{what} L{layer}"));
         if response.clicked() {
             *selected = Some(layer);
         }
@@ -272,7 +345,7 @@ fn layer_cell(ui: &mut Ui, config: &ViaConfig, layer: usize) {
     }
 }
 
-/// Both tables. Returns whether they changed `config`.
+/// All tables. Returns whether they changed `config`.
 pub(super) fn tables_ui(
     ui: &mut Ui,
     config: &mut ViaConfig,
@@ -281,7 +354,7 @@ pub(super) fn tables_ui(
     fields: &mut Fields,
 ) -> bool {
     let before = config.clone();
-    ui::title_bar(ui, "Copper Layers", |ui| {
+    ui::title_bar(ui, "Traces", |ui| {
         let picker = egui::ComboBox::from_id_salt("via_design:size_unit")
             .width(60.0)
             .selected_text(unit.label())
@@ -294,6 +367,8 @@ pub(super) fn tables_ui(
         picker.response.on_hover_text("Unit of all sizes, except the thickness of copper");
     });
     fields.unit = *unit;
+    table(ui, "via_design:traces", |ui| traces_ui(ui, config, selected, fields));
+    ui::title_bar(ui, "Copper Layers", |_| ());
     table(ui, "via_design:copper", |ui| copper_ui(ui, config, selected, fields));
     ui::title_bar(ui, "Dielectrics", |_| ());
     table(ui, "via_design:dielectrics", |ui| dielectrics_ui(ui, config, selected, fields));
@@ -307,12 +382,99 @@ fn table(ui: &mut Ui, id: &str, add_contents: impl FnOnce(&mut Ui)) {
     ui.spacing_mut().item_spacing.y = spacing;
 }
 
+fn traces_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, fields: &mut Fields) {
+    let (kinds, columns) = trace_columns(config);
+    let rows: Vec<_> = FeedEnd::ALL.into_iter().filter_map(|end| Some((end, config.feed_idx(end)?))).collect();
+    let (grid, diagram) = Grid::new(ui, &columns, HEADER_HEIGHT[1], Some(DIAGRAM_WIDTH), rows.len());
+    grid.header(ui, &columns, fields.unit);
+    for (row, (end, layer)) in rows.into_iter().enumerate() {
+        grid.row(ui, "Traces on", row, layer, selected);
+        for (column, kind) in kinds.iter().enumerate() {
+            grid.cell(ui, row, column, |ui| match kind {
+                TraceColumn::Layer => layer_cell(ui, config, layer),
+                TraceColumn::End => {
+                    ui.add(egui::Label::new(end_name(end)).selectable(false));
+                }
+                TraceColumn::Width => width_cell(ui, config, end, layer, selected, fields),
+                TraceColumn::PairGap => {
+                    let Some(gap_m) = config.trace_gap_at(end) else { return };
+                    let own = &mut config.exit_trace_gap_m;
+                    if let Some(gap_m) = trace_gap_cell(ui, ("Pair", gap_m, own), end, layer, selected, fields) {
+                        config.set_param(ViaSearchParam::TraceGap, gap_m);
+                    }
+                }
+                TraceColumn::PourGap => {
+                    let Some(gap_m) = config.coplanar_gap_at(end) else { return };
+                    let own = &mut config.pour.exit_trace_gap_m;
+                    if let Some(gap_m) = trace_gap_cell(ui, ("Pour", gap_m, own), end, layer, selected, fields) {
+                        config.pour.trace_gap_m = gap_m;
+                    }
+                }
+                TraceColumn::Buttons => trace_buttons(ui, config, end, layer, fields),
+            });
+        }
+    }
+    let marked = fields.spotlight.editing.or(fields.spotlight.pointed).and_then(|what| match what {
+        Editing::TraceWidth { .. } => Some("W"),
+        Editing::TraceGap { .. } => Some("S"),
+        Editing::PourGap { .. } => Some("G"),
+        _ => None,
+    });
+    diagrams::traces(ui, diagram, config, marked);
+}
+
+/// The gap of a pair or to the pour, at `end`. Editing the exit's sets `own`, and that of the entry is returned.
+fn trace_gap_cell(
+    ui: &mut Ui,
+    (kind, gap_m, own): (&str, f64, &mut Option<f64>),
+    end: FeedEnd,
+    layer: usize,
+    selected: &mut Option<usize>,
+    fields: &mut Fields,
+) -> Option<f64> {
+    let what = if kind == "Pair" { Editing::TraceGap { layer } } else { Editing::PourGap { layer } };
+    let is_own = end == FeedEnd::Entry || own.is_some();
+    let unit = fields.unit;
+    let edited = fields.watch_as(ui, what, |ui| {
+        let (response, edited) = length(ui, unit, is_own, gap_m, 0.05e-3..=3.0e-3);
+        name(&response, format!("{kind} gap on L{layer}"));
+        select_with(&response, layer, selected);
+        edited
+    })?;
+    if end == FeedEnd::Entry {
+        return Some(edited);
+    }
+    *own = Some(edited);
+    None
+}
+
+/// A search for the gap of a pair, and a way back for an exit with gaps of its own.
+fn trace_buttons(ui: &mut Ui, config: &mut ViaConfig, end: FeedEnd, layer: usize, fields: &mut Fields) {
+    if end == FeedEnd::Entry {
+        if config.is_differential() {
+            search_button(ui, config, ViaSearchParam::TraceGap, fields);
+        }
+        return;
+    }
+    let own = [
+        config.exit_trace_gap_m.filter(|_| config.is_differential()),
+        config.pour.exit_trace_gap_m.filter(|_| config.coplanar_gap_at(end).is_some()),
+    ];
+    if own.iter().any(Option::is_some) {
+        let reset = ui.add(ui::icon_button(icons::ICON_UNDO)).on_hover_text("Use the gaps of the In trace here again");
+        name(&reset, format!("Reset the gaps on L{layer}"));
+        if reset.clicked() {
+            (config.exit_trace_gap_m, config.pour.exit_trace_gap_m) = (None, None);
+        }
+    }
+}
+
 fn copper_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, fields: &mut Fields) {
     let layers = config.copper_indices();
     let (grid, drawing) = Grid::new(ui, &COPPER, HEADER_HEIGHT[1], Some(DRAWING_WIDTH), layers.len());
     grid.header(ui, &COPPER, fields.unit);
     for (row, &layer) in layers.iter().enumerate() {
-        grid.row(ui, row, layer, selected);
+        grid.row(ui, "Layer", row, layer, selected);
         grid.cell(ui, row, 0, |ui| layer_cell(ui, config, layer));
         grid.cell(ui, row, 1, |ui| thickness_cell(ui, config, layer, selected, fields));
         // Later cells see what these changed
@@ -320,18 +482,14 @@ fn copper_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, 
             grid.cell(ui, row, 2, |ui| pour_cell(ui, config, layer, selected));
             grid.cell(ui, row, 3, |ui| trace_cell(ui, config, layer, selected));
         }
-        let feed = FeedEnd::ALL.into_iter().find(|&end| config.feed_idx(end) == Some(layer));
-        if let Some(end) = feed {
-            grid.cell(ui, row, 4, |ui| width_cell(ui, config, end, layer, selected, fields));
-        }
         if config.has_barrel(layer) {
-            grid.cell(ui, row, 5, |ui| pad_cell(ui, config, layer, selected));
+            grid.cell(ui, row, 4, |ui| pad_cell(ui, config, layer, selected));
         }
         if config.antipad_layers().contains(&layer) {
-            grid.cell(ui, row, 6, |ui| antipad_cell(ui, config, layer, selected, fields));
-            grid.cell(ui, row, 7, |ui| gap_cell(ui, config, layer, selected, fields));
+            grid.cell(ui, row, 5, |ui| antipad_cell(ui, config, layer, selected, fields));
+            grid.cell(ui, row, 6, |ui| gap_cell(ui, config, layer, selected, fields));
         }
-        grid.cell(ui, row, 8, |ui| {
+        grid.cell(ui, row, 7, |ui| {
             let is_selected = *selected == Some(layer);
             if is_selected && config.layers.contains_key(&layer) {
                 let reset = ui
@@ -385,17 +543,20 @@ fn pour_cell(ui: &mut Ui, config: &mut ViaConfig, layer: usize, selected: &mut O
     }
 }
 
+fn end_name(end: FeedEnd) -> &'static str {
+    if end == FeedEnd::Entry { "In" } else { "Out" }
+}
+
 fn trace_cell(ui: &mut Ui, config: &mut ViaConfig, layer: usize, selected: &mut Option<usize>) {
-    let title = |end| if end == FeedEnd::Entry { "In" } else { "Out" };
     let now = FeedEnd::ALL.into_iter().find(|&end| config.feed_idx(end) == Some(layer));
     let mut picked = now;
     let combo = egui::ComboBox::from_id_salt(("via_design:trace", layer))
         .width(ui.available_width())
-        .selected_text(now.map_or("–", title))
+        .selected_text(now.map_or("–", end_name))
         .show_ui(ui, |ui| {
             for end in config.feeds_possible_on(layer) {
                 let help = format!("Put the trace of port {} on this layer", end.port());
-                ui.selectable_value(&mut picked, Some(end), title(end)).on_hover_text(help);
+                ui.selectable_value(&mut picked, Some(end), end_name(end)).on_hover_text(help);
             }
         });
     name(&combo.response, format!("Trace on L{layer}"));
@@ -542,7 +703,7 @@ fn dielectrics_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usi
     let (grid, _) = Grid::new(ui, &DIELECTRICS, HEADER_HEIGHT[0], None, rows.len());
     grid.header(ui, &DIELECTRICS, fields.unit);
     for (row, layer) in rows.into_iter().enumerate() {
-        grid.row(ui, row, layer, selected);
+        grid.row(ui, "Layer", row, layer, selected);
         grid.cell(ui, row, 0, |ui| layer_cell(ui, config, layer));
         let is_selected = *selected == Some(layer);
         let own = &mut config.stackup.layers[layer];
@@ -814,11 +975,20 @@ mod tests {
     }
 
     #[test]
-    fn the_drawing_and_both_tables_line_up_with_the_titles_of_the_panels() {
+    fn the_drawing_and_the_tables_line_up_with_the_titles_of_the_panels() {
         let h = harness(ViaConfig::stub_6layer_default());
         let left = |label: &str| h.get_by_label(label).rect().left();
         let edge = left("Layer L0");
-        assert_eq!(left("Layer L1"), edge, "the rows of both tables reach the edge");
+        for row in ["Traces on L0", "Layer L1"] {
+            assert_eq!(left(row), edge, "the rows of all tables reach the edge");
+        }
+        // A row of one table is another than that of the same layer in the other
+        let mut h = h;
+        for row in ["Layer L4", "Traces on L0", "Layer L4", "Traces on L4", "Layer L0"] {
+            click(&mut h, row);
+            assert_eq!(h.state().selected, row.rsplit('L').next().unwrap().parse().ok(), "{row}");
+        }
+        let left = |label: &str| h.get_by_label(label).rect().left();
         assert_eq!(left("L1 in the drawing"), edge + PADDING);
         assert!((left("Copper Layers") - edge - PADDING).abs() < 1.0, "title at {}", left("Copper Layers"));
     }
@@ -918,6 +1088,40 @@ mod tests {
     }
 
     #[test]
+    fn the_gaps_of_the_traces_are_set_apart_or_together() {
+        let config = ViaConfig::from_preset(ViaPreset::FourLayerToInnerDifferential);
+        let exit = config.exit_layer;
+        let mut h = harness(config);
+        let gaps = |h: &Tables| {
+            let c = &h.state().config;
+            let um = |gap: Option<f64>| (gap.unwrap() * 1e6).round();
+            FeedEnd::ALL.map(|end| [um(c.trace_gap_at(end)), um(c.coplanar_gap_at(end))])
+        };
+        let [start, _] = gaps(&h);
+        // The exit follows until it is edited, and then keeps its own
+        type_into(&mut h, "Pair gap on L0", "0.31");
+        type_into(&mut h, "Pour gap on L0", "0.32");
+        assert_eq!(gaps(&h), [[310.0, 320.0]; 2]);
+        let reset = format!("Reset the gaps on L{exit}");
+        assert!(!has(&h, &reset));
+        type_into(&mut h, &format!("Pair gap on L{exit}"), "0.41");
+        type_into(&mut h, &format!("Pour gap on L{exit}"), "0.42");
+        type_into(&mut h, "Pair gap on L0", &format!("{}", start[0] * 1e-3));
+        assert_eq!(gaps(&h), [[start[0], 320.0], [410.0, 420.0]]);
+        assert_eq!(h.state().selected, Some(0));
+        click(&mut h, &reset);
+        assert_eq!(gaps(&h), [[start[0], 320.0]; 2]);
+        click(&mut h, "Search S");
+        assert_eq!(h.state().picked, Some(ViaSearchParam::TraceGap));
+
+        // A single trace on a layer without pour has only its width
+        h.state_mut().config = ViaConfig::stub_6layer_default();
+        h.run();
+        assert!(has(&h, "Width on L0"));
+        assert!(!has(&h, "Pair gap on L0") && !has(&h, "Pour gap on L0"));
+    }
+
+    #[test]
     fn a_dielectric_has_its_height_and_material() {
         let mut h = harness(ViaConfig::from_preset(ViaPreset::FourLayer));
         type_into(&mut h, "Height of L3", "0.7");
@@ -976,6 +1180,7 @@ mod tests {
             ("Antipad on L2", Editing::LayerAntipad { layer: 2 }),
             ("Gap on L2", Editing::PadGap { layer: 2 }),
             ("Width on L0", Editing::TraceWidth { layer: 0 }),
+            ("Pour gap on L6", Editing::PourGap { layer: 6 }),
             ("Thickness of L2", Editing::CopperThickness { layer: 2 }),
             ("Height of L3", Editing::Dielectric { layer: 3 }),
         ] {

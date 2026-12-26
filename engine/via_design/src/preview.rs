@@ -274,14 +274,14 @@ pub enum Dimension {
     /// Of the circle the return vias sit on.
     RingDiameter,
     ReturnViaDiameter,
-    /// From a trace's edge to the pour.
-    PourGap,
+    /// From the edge of a trace to the pour on its layer.
+    PourGap { layer: usize },
     /// From the via's copper on a layer, which is its pad or the barrel, to the ground there.
     PadGap { layer: usize },
     /// Of the trace at one port, by the index of its layer in the stackup.
     TraceWidth { end: FeedEnd, layer: usize },
-    /// Between the traces of a pair.
-    TraceGap,
+    /// Between the traces of a pair on one layer.
+    TraceGap { layer: usize },
     /// Between the barrels of a pair.
     ViaPitch,
     /// Between neighbouring fence vias.
@@ -307,9 +307,9 @@ impl Dimension {
             Self::RingDiameter => "2Rc".to_owned(),
             Self::TraceWidth { layer, .. } => format!("W{layer}"),
             Self::ReturnViaDiameter => "Dr".to_owned(),
-            Self::PourGap => "Pour gap".to_owned(),
+            Self::PourGap { layer } => format!("G{layer}"),
             Self::PadGap { layer } => format!("Gap L{layer}"),
-            Self::TraceGap => "S".to_owned(),
+            Self::TraceGap { layer } => format!("S{layer}"),
             Self::ViaPitch => "P".to_owned(),
             Self::FencePitch => "Pf".to_owned(),
             Self::DielectricHeight { layer } => format!("H{layer}"),
@@ -323,7 +323,7 @@ impl Dimension {
     pub fn is_detail(&self) -> bool {
         matches!(
             self,
-            Self::ReturnViaDiameter | Self::PourGap | Self::PadGap { .. } | Self::LayerAntipad { .. }
+            Self::ReturnViaDiameter | Self::PourGap { .. } | Self::PadGap { .. } | Self::LayerAntipad { .. }
         )
     }
 
@@ -460,7 +460,7 @@ impl ViaConfig {
             d.features = match d.dimension {
                 Dimension::DielectricHeight { .. } => Features::STACKUP,
                 Dimension::CopperThickness { layer } => copper(layer),
-                Dimension::TraceWidth { .. } | Dimension::TraceGap => Features::SIGNAL,
+                Dimension::TraceWidth { .. } | Dimension::TraceGap { .. } => Features::SIGNAL,
                 Dimension::FencePitch => Features::FENCE,
                 Dimension::BarrelDiameter
                 | Dimension::PadDiameter
@@ -470,7 +470,7 @@ impl ViaConfig {
                 | Dimension::StubLength { .. }
                 | Dimension::BackdrillDepth { .. } => Features::SIGNAL_VIA,
                 Dimension::RingDiameter | Dimension::ReturnViaDiameter => Features::RETURN_VIAS,
-                Dimension::PourGap | Dimension::PadGap { .. } => Features::GROUND,
+                Dimension::PourGap { .. } | Dimension::PadGap { .. } => Features::GROUND,
             };
         }
         for l in &mut labels {
@@ -635,15 +635,6 @@ impl ViaConfig {
         }
     }
 
-    /// The first port whose trace has ground pour round it, and its layer's index in the stackup.
-    pub fn poured_feed(&self) -> Option<(FeedEnd, usize)> {
-        let poured = self.pour_layer_indices();
-        FeedEnd::ALL.into_iter().find_map(|end| {
-            let layer = self.feed_idx(end).filter(|i| poured.contains(i))?;
-            Some((end, layer))
-        })
-    }
-
     fn preview_dimensions(&self, z_map: &ZMap) -> Vec<PreviewDimension> {
         let mut dims = Vec::new();
         let mut push = |dimension, measure, from: [f64; 3], to: [f64; 3], value_m: f64| {
@@ -712,7 +703,7 @@ impl ViaConfig {
             }
         }
 
-        // Across each trace halfway along it, and between a pair's entry traces.
+        // Halfway along the traces of each port: across one, between a pair, and to the pour on their layer.
         for (end, port_x) in [(FeedEnd::Entry, self.port1_x_m()), (FeedEnd::Exit, self.port2_x_m())] {
             let (Some(feed), Ok(w), Ok(mut ys)) =
                 (self.feed(end), self.trace_width_at(end), self.trace_centres_y_at(end))
@@ -723,10 +714,15 @@ impl ViaConfig {
             let x = 0.5 * (port_x + self.via_centre().0);
             let z = spans[feed.layer_idx].1;
             let along_y = Measure::Along(Axis::Y);
-            push(Dimension::TraceWidth { end, layer: feed.layer_idx }, along_y, [x, ys[0] - 0.5 * w, z], [x, ys[0] + 0.5 * w, z], w);
-            if let ([y0, y1], FeedEnd::Entry) = (&ys[..], end) {
+            let layer = feed.layer_idx;
+            push(Dimension::TraceWidth { end, layer }, along_y, [x, ys[0] - 0.5 * w, z], [x, ys[0] + 0.5 * w, z], w);
+            if let [y0, y1] = ys[..] {
                 let (g0, g1) = (y0 + 0.5 * w, y1 - 0.5 * w);
-                push(Dimension::TraceGap, along_y, [x, g0, z], [x, g1, z], g1 - g0);
+                push(Dimension::TraceGap { layer }, along_y, [x, g0, z], [x, g1, z], g1 - g0);
+            }
+            if let (Some(g), Some(y)) = (self.coplanar_gap_at(end), ys.last()) {
+                let edge = y + 0.5 * w;
+                push(Dimension::PourGap { layer }, along_y, [x, edge, z], [x, edge + g, z], g);
             }
         }
 
@@ -738,17 +734,7 @@ impl ViaConfig {
             push(Dimension::ReturnViaDiameter, Measure::Diameter, [x - rr, y, z], [x + rr, y, z], 2.0 * rr);
         }
 
-        // From a trace to the pour on its layer, and from the via to the ground on each.
-        if let Some((end, layer)) = self.poured_feed()
-            && let (Ok(w), Ok(ys)) = (self.trace_width_at(end), self.trace_centres_y_at(end))
-        {
-            let z = spans[layer].1;
-            let port_x = if end == FeedEnd::Entry { self.port1_x_m() } else { self.port2_x_m() };
-            let x = 0.5 * (port_x + self.via_centre().0);
-            let edge = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max) + 0.5 * w;
-            let g = self.pour.trace_gap_m;
-            push(Dimension::PourGap, Measure::Along(Axis::Y), [x, edge, z], [x, edge + g, z], g);
-        }
+        // From the via to the ground on each layer.
         for layer in self.antipad_layers() {
             if let (Some(copper), Some(g)) = (self.copper_radius_at(layer), self.antipad_gap_at(layer)) {
                 let y = barrels.iter().map(|b| b.1).fold(cy, f64::max) + copper;

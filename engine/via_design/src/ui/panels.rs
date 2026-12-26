@@ -1,4 +1,4 @@
-//! The calculator's tables of the layers and the panels under them (signal via, return vias, traces and via
+//! The calculator's tables of the traces and layers and the panels under them (signal via, return vias and via
 //! fence), reusable across `via_25d` and `via_3d`.
 
 use pcb_stackup::LengthUnit;
@@ -92,7 +92,6 @@ fn editing(param: ViaSearchParam) -> Option<Editing> {
         ViaSearchParam::LayerThickness(layer) | ViaSearchParam::LayerEpsilonR(layer) => {
             Editing::Dielectric { layer }
         }
-        ViaSearchParam::TraceGap => Editing::TraceGap,
         ViaSearchParam::ViaPitch => Editing::ViaPitch,
         ViaSearchParam::DrillDiameter => Editing::DrillDiameter,
         ViaSearchParam::PadDiameter => Editing::PadDiameter,
@@ -100,7 +99,7 @@ fn editing(param: ViaSearchParam) -> Option<Editing> {
         ViaSearchParam::LayerAntipad(layer) => Editing::LayerAntipad { layer },
         ViaSearchParam::RingDistance => Editing::RingDistance,
         ViaSearchParam::ReturnViaDiameter => Editing::ReturnViaDiameter,
-        ViaSearchParam::TraceWidth(_) => return None,
+        ViaSearchParam::TraceWidth(_) | ViaSearchParam::TraceGap => return None,
     })
 }
 
@@ -133,9 +132,9 @@ impl Fields {
     }
 }
 
-/// The tables of the layers, and under them a panel each for the signal via, the return vias round it, the traces and
-/// the fence along them. `selected` is the layer that is also selected in the list of layers, and `searched` the
-/// parameter being searched.
+/// The tables of the traces and the layers, and under them a panel each for the signal via, the return vias round it
+/// and the fence along the traces. `selected` is the layer that is also selected in the list of layers, and `searched`
+/// the parameter being searched.
 pub fn parameters_ui(
     ui: &mut egui::Ui,
     config: &mut ViaConfig,
@@ -155,7 +154,6 @@ pub fn parameters_ui(
     let mut changed = tables::tables_ui(ui, config, unit, selected, &mut fields);
     changed |= layers::signal_via_ui(ui, config, &mut fields);
     changed |= layers::return_vias_ui(ui, config, &mut fields);
-    changed |= layers::traces_ui(ui, config, &mut fields);
     changed |= layers::via_fence_ui(ui, config, &mut fields);
     (PanelResponse { search_param: fields.picked, changed }, fields.spotlight)
 }
@@ -210,7 +208,7 @@ mod tests {
         assert!(config.backdrill_bottom.unwrap().diameter_m > config.drill_diameter_m);
     }
 
-    /// Every number and choice of the four panels is in one of two columns, and as wide as the others.
+    /// Every number and choice of the three panels is in one of two columns, and as wide as the others.
     #[test]
     fn the_fields_of_all_panels_line_up() {
         let mut via = ViaConfig::from_preset(crate::ViaPreset::FourLayerToInnerDifferential);
@@ -239,8 +237,6 @@ mod tests {
                 "Placed, return vias",
                 "Count, return vias",
                 "Drilled, return vias",
-                "Pair gap, traces",
-                "Pour gap, traces",
                 "Pitch, via fence",
                 "Per wavelength, via fence",
                 "Up to, via fence",

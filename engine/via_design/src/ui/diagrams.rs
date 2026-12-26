@@ -212,40 +212,45 @@ pub(super) fn return_vias(ui: &Ui, rect: Rect, config: &ViaConfig, marked: Optio
     }
 }
 
-/// The traces from the side, over a plane, and the pour beside them.
+/// The traces from the side, over a plane, and the pour beside them. The symbols are those in the titles of the table.
 pub(super) fn traces(ui: &Ui, rect: Rect, config: &ViaConfig, marked: Option<&str>) {
-    /// Of a trace, the gap of a pair and that to the pour.
-    const WIDTHS: [f32; 3] = [24.0, 28.0, 22.0];
+    /// Of a trace, the gap of a pair and that to the pour, in a picture that is `FULL` wide.
+    const WIDTHS: [f32; 3] = [30.0, 34.0, 28.0];
+    const FULL: f32 = 190.0;
     let s = Sketch::new(ui, rect, config, marked);
-    let [width, pair_gap, pour_gap] = WIDTHS;
-    let (edge, bottom) = (s.half_width(), rect.height());
-    let surface = bottom - 20.0;
+    let edge = s.half_width();
+    let [width, pair_gap, pour_gap] = WIDTHS.map(|x| x * (2.0 * edge / FULL).min(1.0));
+    let bottom = 0.5 * rect.height() + 30.0;
+    let surface = bottom - 24.0;
     let copper = [surface - 2.0 * COPPER, surface];
     s.fill([-edge, edge], [surface, bottom], s.dielectric);
-    s.fill([-edge, edge], [bottom - 2.0 * COPPER, bottom], s.ground);
+    s.fill([-edge, edge], [bottom, bottom + 2.0 * COPPER], s.ground);
 
-    let gap = |symbol: &str, from: f32, to: f32| {
-        let y = copper[0] - 7.0;
+    let size = |symbol: &str, from: f32, to: f32| {
+        let y = copper[0] - 9.0;
         for x in [from, to] {
             s.witness(s.at(x, copper[0]), s.at(x, y));
         }
         s.arrows(symbol, s.at(from, y), s.at(to, y));
         s.text(symbol, s.at(0.5 * (from + to), y - 4.0), Align2::CENTER_BOTTOM);
     };
-    // From the middle to the outer edge of the traces
-    let outer = if config.is_differential() {
-        s.fill([-0.5 * pair_gap - width, -0.5 * pair_gap], copper, s.signal);
-        s.fill([0.5 * pair_gap, 0.5 * pair_gap + width], copper, s.signal);
-        gap("S", -0.5 * pair_gap, 0.5 * pair_gap);
-        0.5 * pair_gap + width
+    // The left edges of the traces
+    let traces = if config.is_differential() {
+        size("S", -0.5 * pair_gap, 0.5 * pair_gap);
+        vec![-0.5 * pair_gap - width, 0.5 * pair_gap]
     } else {
-        s.fill([-0.5 * width, 0.5 * width], copper, s.signal);
-        0.5 * width
+        vec![-0.5 * width]
     };
-    if config.poured_feed().is_some() {
+    for &x in &traces {
+        s.fill([x, x + width], copper, s.signal);
+    }
+    let last = traces[traces.len() - 1];
+    size("W", last, last + width);
+    if FeedEnd::ALL.into_iter().any(|end| config.coplanar_gap_at(end).is_some()) {
+        let outer = last + width;
         s.fill([-edge, -outer - pour_gap], copper, s.ground);
         s.fill([outer + pour_gap, edge], copper, s.ground);
-        gap("Pour gap", outer, outer + pour_gap);
+        size("G", outer, outer + pour_gap);
     }
 }
 

@@ -222,9 +222,11 @@ fn dimensions_measure_the_design_in_real_lengths() {
 
     let pair = preview(&ViaConfig::diff_coax_4layer_default());
     assert!(find(&pair, Dimension::ViaPitch).is_some_and(|d| (d.value_m - 1.0e-3).abs() < 1e-12));
-    let gap = find(&pair, Dimension::TraceGap).unwrap();
-    assert_eq!(gap.measure, Measure::Along(Axis::Y));
-    assert!((gap.value_m - 0.25e-3).abs() < 1e-12);
+    for layer in [0, 6] {
+        let gap = find(&pair, Dimension::TraceGap { layer }).unwrap();
+        assert_eq!(gap.measure, Measure::Along(Axis::Y));
+        assert!((gap.value_m - 0.25e-3).abs() < 1e-12);
+    }
 
     let stub = preview(&ViaConfig::stub_6layer_default());
     let ls = find(&stub, Dimension::StubLength { side: BoardSide::Bottom }).unwrap();

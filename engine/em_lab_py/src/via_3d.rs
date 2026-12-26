@@ -465,6 +465,7 @@ fn changed_pour(
     set_fields(function, fields, |name, value| {
         match name {
             "trace_gap_m" => inner.trace_gap_m = value.extract()?,
+            "exit_trace_gap_m" => inner.exit_trace_gap_m = value.extract()?,
             "fence" => {
                 inner.fence = value.extract::<Option<PyStitchingFence>>()?.map(|f| f.inner);
             }
@@ -479,6 +480,7 @@ fn changed_pour(
 impl PyCoplanarPour {
     /// `trace_gap_m` is the clearance from a trace's edge (a pair's outer edges) to the pour, on the
     /// layers the stackup pours (`StackupLayer.poured_signal`, or `ViaConfig.with_poured_feeds()`).
+    /// `exit_trace_gap_m` is that of the exit trace, and `None` the same as the entry's.
     /// Round the via, the pour leaves the layer's antipad open. `fence` stitches the pour to the
     /// other ground; without one, only return vias that reach the poured layers tie it down.
     #[new]
@@ -498,22 +500,22 @@ impl PyCoplanarPour {
         self.inner.trace_gap_m
     }
 
+    /// Clearance of the exit trace, its own or that of the entry.
+    #[getter]
+    fn exit_trace_gap_m(&self) -> f64 {
+        self.inner.trace_gap_at(FeedEnd::Exit)
+    }
+
     #[getter]
     fn fence(&self) -> Option<PyStitchingFence> {
         self.inner.fence.map(|inner| PyStitchingFence { inner })
     }
 
     fn __repr__(&self) -> String {
-        class_repr(
-            "CoplanarPour",
-            &[
-                ("trace_gap_m", float_repr(self.inner.trace_gap_m)),
-                (
-                    "fence",
-                    self.fence().map_or_else(|| "None".to_owned(), |f| f.__repr__()),
-                ),
-            ],
-        )
+        let mut fields = vec![("trace_gap_m", float_repr(self.inner.trace_gap_m))];
+        fields.extend(self.inner.exit_trace_gap_m.map(|gap_m| ("exit_trace_gap_m", float_repr(gap_m))));
+        fields.push(("fence", self.fence().map_or_else(|| "None".to_owned(), |f| f.__repr__())));
+        class_repr("CoplanarPour", &fields)
     }
 }
 
@@ -730,6 +732,7 @@ fn changed(
                 }
             }
             "trace_gap_m" => trace_gap_m = value.extract()?,
+            "exit_trace_gap_m" => c.exit_trace_gap_m = value.extract()?,
             "drill_diameter_m" => c.drill_diameter_m = value.extract()?,
             "pad_diameter_m" => c.pad_diameter_m = value.extract()?,
             "antipad_diameter_m" => c.antipad_diameter_m = value.extract()?,
@@ -787,7 +790,13 @@ fn changed(
             via_pitch_m,
             trace_gap_m,
         },
-        (None, None) => ViaTopology::SingleEnded,
+        (None, None) if given(fields, "exit_trace_gap_m")? => {
+            return Err(PyTypeError::new_err(format!("{function}(): a single via has no exit_trace_gap_m")));
+        }
+        (None, None) => {
+            config.exit_trace_gap_m = None;
+            ViaTopology::SingleEnded
+        }
         _ => {
             return Err(PyTypeError::new_err(format!(
                 "{function}(): a pair needs both via_pitch_m and trace_gap_m, and a single via neither"
@@ -918,6 +927,12 @@ impl PyViaConfig {
     #[getter]
     fn trace_gap_m(&self) -> Option<f64> {
         self.inner.trace_gap_m()
+    }
+
+    /// The gap between the exit traces of a pair, their own or that of the entry.
+    #[getter]
+    fn exit_trace_gap_m(&self) -> Option<f64> {
+        self.inner.trace_gap_at(FeedEnd::Exit)
     }
 
     #[getter]
@@ -1283,6 +1298,7 @@ impl PyViaConfig {
             width(["trace_z0_ohms", "trace_width_m"], self.inner.trace_width),
             ("resolution_m", float_repr(self.inner.resolution_m)),
         ];
+        fields.extend(self.inner.exit_trace_gap_m.map(|gap_m| ("exit_trace_gap_m", float_repr(gap_m))));
         if self.inner.exit_trace_width.is_some() {
             let exit = self.inner.trace_width_setting(FeedEnd::Exit);
             fields.push(width(["exit_trace_z0_ohms", "exit_trace_width_m"], exit));

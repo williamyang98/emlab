@@ -83,10 +83,10 @@ impl ViaOptimiseSpec {
 
     /// The sets of trace parameters that can match the traces of `config`: both widths, or a
     /// pair's gap. The gap is one value for both ends, so it is only offered when they are the same
-    /// line.
+    /// line, and the exit traces have no gap of their own.
     pub fn feed_choices(config: &ViaConfig) -> Vec<Vec<ViaSearchParam>> {
         let mut out = vec![Self::TRACE_WIDTHS.to_vec()];
-        if config.is_differential() && config.feeds_match() {
+        if config.is_differential() && config.exit_trace_gap_m.is_none() && config.feeds_match() {
             out.push(vec![ViaSearchParam::TraceGap]);
         }
         out

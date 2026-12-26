@@ -67,6 +67,19 @@ impl ViaConfig {
             let [from, to] = [before, self].map(|c| c.antipad_diameter_at(i));
             number(&format!("antipad on L{i}"), from, to, &length);
         }
+        // So does the exit's follow the entry's
+        if self.exit_trace_gap_m != before.exit_trace_gap_m
+            && let (Some(from), Some(to)) = (before.trace_gap_at(FeedEnd::Exit), self.trace_gap_at(FeedEnd::Exit))
+        {
+            number(&format!("S{}", self.exit_layer), from, to, &length);
+        }
+        for end in FeedEnd::ALL {
+            if let (Some(layer), Some(from), Some(to)) =
+                (self.feed_idx(end), before.coplanar_gap_at(end), self.coplanar_gap_at(end))
+            {
+                number(&format!("G{layer}"), from, to, &length);
+            }
+        }
         // An automatic width also follows the layers, which are listed already
         if (self.trace_width, self.exit_trace_width) != (before.trace_width, before.exit_trace_width) {
             for end in FeedEnd::ALL {
@@ -94,7 +107,7 @@ impl ViaConfig {
         let others = [
             (drilled(self) != drilled(before), "layers of the drill"),
             (ring(self) != ring(before), "return vias"),
-            (self.pour != before.pour, "ground pour"),
+            (self.pour.fence != before.pour.fence, "via fence"),
             (
                 (0..self.stackup.layers.len()).any(|i| self.has_pad(i) != before.has_pad(i)),
                 "unused pads",
@@ -126,6 +139,9 @@ mod tests {
         assert_eq!(after(&|c| c.antipad_diameter_m += 1e-9), ["Da slightly"]);
         assert_eq!(after(&|c| c.port_ohms = 60.0), ["target 50.0 → 60.0 Ω"]);
         assert_eq!(after(&|c| c.unused_pads = true), ["unused pads"]);
+        let gap = after(&|c| c.pour.exit_trace_gap_m = Some(0.3e-3));
+        let is_poured = before.pour_layer_indices().contains(&before.exit_layer);
+        assert_eq!(gap, [if is_poured { "G6 0.25 → 0.30 mm" } else { "other settings" }]);
         let own = ViaLayer { antipad_diameter_m: Some(1.3e-3), pad: Some(true) };
         assert_eq!(after(&|c| c.edit_layer(4, |l| *l = own)), ["antipad on L4 1.00 → 1.30 mm", "unused pads"]);
         assert_eq!(after(&|c| c.return_vias.distance_m = 1.2e-3), ["Rc 1.00 → 1.20 mm"]);
