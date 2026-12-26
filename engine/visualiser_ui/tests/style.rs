@@ -178,35 +178,6 @@ fn the_view_bar_switches_views_and_the_profiler() {
 }
 
 #[test]
-fn panels_above_a_plot_end_at_their_contents_and_leave_it_room() {
-    const REST: f32 = 200.0;
-    let mut harness = Harness::builder()
-        .with_size([400.0, 600.0])
-        .with_context_setup(theme::install)
-        .build_ui_state(
-            |ui, (lines, plot_height): &mut (usize, f32)| {
-                ui::panels_above(ui, REST, |ui| {
-                    egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
-                        ui::panel(ui, "Results", |ui| {
-                            for _ in 0..*lines {
-                                ui.label("line");
-                            }
-                        });
-                    });
-                });
-                *plot_height = ui.available_height();
-            },
-            (2, 0.0),
-        );
-    harness.run();
-    assert!(harness.state().1 > 400.0, "{} left below two lines", harness.state().1);
-
-    harness.state_mut().0 = 100;
-    harness.run();
-    assert!((harness.state().1 - REST).abs() < 1.0, "{} left below 100 lines", harness.state().1);
-}
-
-#[test]
 fn a_narrow_view_bar_shows_the_shared_tabs_as_icons() {
     let mut harness = Harness::builder()
         .with_size([900.0, 100.0])

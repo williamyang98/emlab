@@ -138,21 +138,6 @@ pub fn pinned_panel<R>(ui: &mut Ui, id: &'static str, add_panel: impl FnOnce(&mu
         .inner
 }
 
-/// Panels that take the height they need, but leave at least `rest` for what is shown next, such as a
-/// plot that fills the rest of the column. Contents that don't fit must scroll.
-pub fn panels_above<R>(ui: &mut Ui, rest: f32, add_panels: impl FnOnce(&mut Ui) -> R) -> R {
-    let mut rect = ui.available_rect_before_wrap();
-    rect.max.y = (rect.max.y - rest).max(rect.min.y + TITLE_BAR_HEIGHT);
-    let spacing = ui.spacing().item_spacing;
-    without_spacing(ui, |ui| {
-        ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
-            ui.spacing_mut().item_spacing = spacing;
-            add_panels(ui)
-        })
-    })
-    .inner
-}
-
 /// Contents with space around them, for a tab that is not divided into [`panel`]s, such as a plot.
 pub fn padded<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::new().inner_margin(AREA_PADDING).show(ui, add_contents).inner

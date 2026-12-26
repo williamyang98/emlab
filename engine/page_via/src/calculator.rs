@@ -6,7 +6,7 @@ use via_design::{ViaConfig, ui::{
     geometry::geometry_rows,
     measurements::{compared_readings_ui, solver_color},
     readout_rows_ui,
-    tdr_view::{TDR_PREVIEW_MIN_HEIGHT, TdrLine, tdr_lines_preview_panel},
+    tdr_view::{TdrLine, tdr_panel},
 }};
 use visualiser_ui::ui::{self, LengthSetting, Mesher3dFields, Tone, icon_text, icons};
 
@@ -104,25 +104,29 @@ impl ViaPage {
         });
     }
 
+    /// The impedance and its plot come first, so that only the facts below them need scrolling in a low window.
     fn results_ui(&mut self, ui: &mut egui::Ui) {
         let status = self.status(ui.input(|i| i.time));
-        let has_tdr = status.cuts != Fit::Missing || status.fdtd != Fit::Missing;
-        let rest = if has_tdr { TDR_PREVIEW_MIN_HEIGHT } else { 0.0 };
-        ui::panels_above(ui, rest, |ui| {
-            ui::panel_stack(ui, "via:results_scroll", |ui| {
-                ui::title_bar(ui, "Impedance", |ui| {
-                    let (tone, text) = status.chip();
-                    ui::tone_chip(ui, tone, text);
-                });
-                ui::panel_body(ui, |ui| self.impedance_ui(ui, &status));
-                ui::folded_panel(ui, "via:geometry", "Geometry", |ui| {
-                    readout_rows_ui(ui, &geometry_rows(&self.design.via, self.designer.unit));
-                });
+        let column_height = ui.available_height();
+        ui::panel_stack(ui, "via:results_scroll", |ui| {
+            let top = ui.cursor().top();
+            ui::title_bar(ui, "Impedance", |ui| {
+                let (tone, text) = status.chip();
+                ui::tone_chip(ui, tone, text);
+            });
+            ui::panel_body(ui, |ui| self.impedance_ui(ui, &status));
+            let room = column_height - (ui.cursor().top() - top);
+            self.tdr_ui(ui, &status, room);
+            ui::panel(ui, "Geometry", |ui| {
+                readout_rows_ui(ui, &geometry_rows(&self.design.via, self.designer.unit));
             });
         });
+    }
 
+    /// The TDR of both solvers, once there is one.
+    fn tdr_ui(&mut self, ui: &mut egui::Ui, status: &Status, room: f32) {
         let dark = ui.visuals().dark_mode;
-        let runs = [self.cuts_run(&status), self.fdtd_run()].into_iter().flatten();
+        let runs = [self.cuts_run(status), self.fdtd_run()].into_iter().flatten();
         let lines: Vec<_> = runs
             .filter_map(|run| {
                 Some(TdrLine {
@@ -133,7 +137,7 @@ impl ViaPage {
                 })
             })
             .collect();
-        if !lines.is_empty() && tdr_lines_preview_panel(ui, "via:preview", &lines, self.design.via.port_ohms) {
+        if !lines.is_empty() && tdr_panel(ui, "via:tdr", &lines, self.design.via.port_ohms, room) {
             self.show(Tab::Measurements);
         }
     }

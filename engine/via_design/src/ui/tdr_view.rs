@@ -1,97 +1,112 @@
 //! Annotated TDR plot shared by the Measurements and Optimiser tabs: impedance traces over the
 //! shaded physical sections of the via, next to a per-section impedance table.
 
-use egui_plot::{HLine, Legend, Line, LineStyle, Plot, PlotPoint, PlotPoints, Polygon};
+use egui_plot::{
+    Axis, HLine, HoverPosition, Legend, Line, LineStyle, Plot, PlotPoint, PlotPoints, PlotTransform, Span,
+};
 use rf_math::TdrRegion;
 use visualiser_ui::ui::{self, Palette, ViewportPalette, theme};
 
 use crate::TdrResult;
 
-/// The least height that [`tdr_lines_preview_panel`] needs, to leave for it with [`ui::panels_above`].
-pub const TDR_PREVIEW_MIN_HEIGHT: f32 = 215.0;
-
-/// The TDR plot below the results of a calculator, with the via shaded where the first line has it. It fills the height
-/// that is left, up to a limit that keeps the plot from getting much higher than wide. Returns whether "Full plots" was
+/// The TDR of a design in the results column of a calculator, as a panel in its stack. The plot takes `room`, the height
+/// of the column that is left, but in a high column it leaves some for the next panel. Returns whether "Full plots" was
 /// clicked.
-pub fn tdr_lines_preview_panel(
-    ui: &mut egui::Ui,
-    id: &str,
-    lines: &[TdrLine<'_>],
-    target_ohms: f64,
-) -> bool {
-    let is_clicked = ui::title_bar(ui, "TDR Preview", |ui| ui.button("Full plots").clicked());
+pub fn tdr_panel(ui: &mut egui::Ui, id: &str, lines: &[TdrLine<'_>], target_ohms: f64, room: f32) -> bool {
+    let top = ui.cursor().top();
+    let is_clicked = ui::title_bar(ui, "TDR", |ui| ui.button("Full plots").clicked());
     ui::panel_body(ui, |ui| {
-        let height = ui.available_height().clamp(140.0, 360.0);
-        mini_tdr_plot_ui(ui, id, lines, target_ohms, height);
+        legend_ui(ui, lines, target_ohms);
+        ui.add_space(4.0);
+        let padding = 12.0;
+        let room = room - (ui.cursor().top() - top) - padding;
+        small_tdr_plot_ui(ui, id, lines, target_ohms, room.min((0.6 * room).max(200.0)).clamp(130.0, 320.0));
     });
     is_clicked
 }
 
-/// Compact inline TDR sparkline plot for the calculator.
-///
-/// Shows the TDR impedance traces vs round-trip time, a dashed target line, and a subtle shaded
-/// band across the via body (`regions[1..=3]`).
-fn mini_tdr_plot_ui(
-    ui: &mut egui::Ui,
-    id: &str,
-    lines: &[TdrLine<'_>],
-    target_ohms: f64,
-    height: f32,
-) {
-    let Some(first) = lines.first().filter(|line| !line.tdr.by_time_ps.is_empty()) else { return };
-    let dark = ui.visuals().dark_mode;
+/// A sample and the name of everything in [`small_tdr_plot_ui`]. It is above the plot, where it covers no line.
+fn legend_ui(ui: &mut egui::Ui, lines: &[TdrLine<'_>], target_ohms: f64) {
+    const SAMPLE: egui::Vec2 = egui::vec2(16.0, 10.0);
     let pal = Palette::of_ui(ui);
+    let shade = via_shade(ui);
+    let entry = |ui: &mut egui::Ui, name: &str, draw: &dyn Fn(&egui::Painter, egui::Rect)| {
+        // One piece, so that a sample stays with its name where the legend wraps
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let text = ui.painter().layout_no_wrap(name.to_owned(), font, ui.visuals().text_color());
+        let size = egui::vec2(SAMPLE.x + 5.0 + text.size().x, text.size().y);
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, name));
+        draw(ui.painter(), egui::Align2::LEFT_CENTER.align_size_within_rect(SAMPLE, rect));
+        ui.painter().galley(rect.right_top() - egui::vec2(text.size().x, 0.0), text, ui.visuals().text_color());
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        for line in lines {
+            entry(ui, &line.name, &|painter, rect| {
+                painter.hline(rect.x_range(), rect.center().y, egui::Stroke::new(line.width, line.color));
+            });
+        }
+        entry(ui, &format!("Target {target_ohms} Ω"), &|painter, rect| {
+            let ends = [rect.left_center(), rect.right_center()];
+            painter.extend(egui::Shape::dashed_line(&ends, egui::Stroke::new(1.2, pal.text_muted), 4.0, 2.0));
+        });
+        entry(ui, "Via", &|painter, rect| {
+            painter.rect(rect, 2.0, shade, egui::Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+        });
+    });
+}
 
-    // Compute a clean Y range around the data + target so the shaded via band fills vertically.
-    let mut y_lo = target_ohms * 0.85;
-    let mut y_hi = target_ohms * 1.15;
-    for &p in lines.iter().flat_map(|line| &line.tdr.by_time_ps) {
-        if p[1].is_finite() {
-            y_lo = y_lo.min(p[1]);
-            y_hi = y_hi.max(p[1]);
+/// What is behind the lines where the via is.
+fn via_shade(ui: &egui::Ui) -> egui::Color32 {
+    Palette::of_ui(ui).accent.linear_multiply(if ui.visuals().dark_mode { 0.2 } else { 0.12 })
+}
+
+/// The TDR of each line over round-trip time, with the lowest and highest impedance of each marked. The via is shaded
+/// where the first line has it (`regions[1..=3]`).
+fn small_tdr_plot_ui(ui: &mut egui::Ui, id: &str, lines: &[TdrLine<'_>], target_ohms: f64, height: f32) {
+    let Some(first) = lines.first().filter(|line| !line.tdr.by_time_ps.is_empty()) else { return };
+    let pal = Palette::of_ui(ui);
+    let shade = via_shade(ui);
+
+    // Around the data and the target, with room for the values above and below the lines
+    let mut y_lo = target_ohms * 0.9;
+    let mut y_hi = target_ohms * 1.1;
+    for &[_, z] in lines.iter().flat_map(|line| &line.tdr.by_time_ps) {
+        if z.is_finite() {
+            y_lo = y_lo.min(z);
+            y_hi = y_hi.max(z);
         }
     }
-    let pad = ((y_hi - y_lo) * 0.12).max(2.0);
+    let pad = ((y_hi - y_lo) * 0.15).max(2.0);
     y_lo = (y_lo - pad).max(0.0);
     y_hi += pad;
 
     let regions = &first.tdr.profile.regions;
     let via_band = (regions.len() >= 4).then(|| (regions[1].start_s * 1e12, regions[3].end_s * 1e12));
 
-    Plot::new((id, "mini_tdr"))
+    let plot = Plot::new((id, "small_tdr"))
         .grid_color(pal.plot_axis)
         .height(height)
         .allow_scroll(false)
         .allow_boxed_zoom(false)
-        .show_axes([true, true])
-        .x_axis_label("ps")
-        .y_axis_label("Ω")
+        .x_axis_label("Round-trip time (ps)")
+        .y_axis_label("Z (Ω)")
+        .label_formatter(hover_label("ps"))
         .include_y(y_lo)
         .include_y(y_hi)
         .show(ui, |plot_ui| {
             if let Some((t0, t1)) = via_band
                 && t1 > t0
             {
-                let shade = pal.accent.linear_multiply(if dark { 0.12 } else { 0.08 });
-                plot_ui.polygon(
-                    Polygon::new(
-                        "",
-                        PlotPoints::from(vec![
-                            [t0, y_lo],
-                            [t1, y_lo],
-                            [t1, y_hi],
-                            [t0, y_hi],
-                        ]),
-                    )
-                    .fill_color(shade)
-                    .stroke(egui::Stroke::NONE),
-                );
+                plot_ui.span(Span::new("", t0..=t1).axis(Axis::X).fill(shade).border_width(0.0));
             }
             plot_ui.hline(
                 HLine::new("", target_ohms)
-                    .width(1.1)
+                    .width(1.2)
                     .style(LineStyle::dashed_dense())
-                    .color(pal.text_muted),
+                    .color(pal.text_muted)
+                    .allow_hover(false),
             );
             for line in lines {
                 plot_ui.line(
@@ -101,6 +116,72 @@ fn mini_tdr_plot_ui(
                 );
             }
         });
+    mark_extremes(ui, &plot.transform, lines, false);
+}
+
+/// The name of the line under the pointer, and its impedance there.
+fn hover_label(x_unit: &'static str) -> impl Fn(&HoverPosition<'_>) -> Option<String> {
+    move |hover| match hover {
+        HoverPosition::NearDataPoint { plot_name, position, .. } => {
+            Some(format!("{plot_name}
+{:.1} Ω at {:.1} {x_unit}", position.y, position.x))
+        }
+        HoverPosition::Elsewhere { .. } => None,
+    }
+}
+
+/// The points with the lowest and the highest impedance between the ports, traces included. This leaves out the spikes
+/// at the ports themselves, as [`TdrProfile::overall`](rf_math::TdrProfile::overall) does.
+fn extremes(tdr: &TdrResult, by_distance: bool) -> Option<[[f64; 2]; 2]> {
+    let (start, end) = x_range(tdr.profile.overall.as_ref()?, by_distance);
+    let trace = if by_distance { &tdr.by_distance_mm } else { &tdr.by_time_ps };
+    let inside = || trace.iter().copied().filter(|p| (start..=end).contains(&p[0]) && p[1].is_finite());
+    let by_ohms = |a: &[f64; 2], b: &[f64; 2]| a[1].total_cmp(&b[1]);
+    Some([inside().min_by(by_ohms)?, inside().max_by(by_ohms)?])
+}
+
+/// A dot at the lowest and highest impedance of each line with a name, with the value beside it. The values stay clear
+/// of each other, and of the lines where there is room.
+fn mark_extremes(ui: &egui::Ui, transform: &PlotTransform, lines: &[TdrLine<'_>], by_distance: bool) {
+    const GAP: f32 = 6.0;
+    let vp = ViewportPalette::of_ui(ui);
+    let frame = *transform.frame();
+    let painter = ui.painter_at(frame);
+    let marks: Vec<_> = lines
+        .iter()
+        .filter(|line| !line.name.is_empty())
+        .filter_map(|line| Some((line, extremes(line.tdr, by_distance)?)))
+        .flat_map(|(line, [low, high])| [(line, low, 1.0), (line, high, -1.0)])
+        .map(|(line, [x, z], down)| (line, transform.position_from_point(&PlotPoint::new(x, z)), z, down))
+        .filter(|(_, dot, ..)| frame.contains(*dot))
+        .collect();
+    // The dots first, as the values mustn't cover them
+    let mut taken: Vec<_> =
+        marks.iter().map(|(_, dot, ..)| egui::Rect::from_center_size(*dot, egui::Vec2::splat(8.0))).collect();
+    for (line, dot, ..) in &marks {
+        painter.circle(*dot, 3.5, line.color, egui::Stroke::new(1.5, Palette::of_ui(ui).panel));
+    }
+    let on_lines: Vec<_> = lines
+        .iter()
+        .flat_map(|line| if by_distance { &line.tdr.by_distance_mm } else { &line.tdr.by_time_ps })
+        .map(|&[x, z]| transform.position_from_point(&PlotPoint::new(x, z)))
+        .collect();
+    for (_, dot, ohms, down) in marks {
+        let text = painter.layout_no_wrap(format!("{ohms:.1}"), egui::FontId::proportional(11.0), vp.text);
+        let plate = text.size() + egui::vec2(6.0, 2.0);
+        let (beside, above) = (0.5 * plate.x + GAP, 0.5 * plate.y + GAP);
+        // On the outside of the line if possible, else beside the dot
+        let places = [(0.0, 1.0), (1.0, 1.0), (-1.0, 1.0), (1.0, 0.0), (-1.0, 0.0), (0.0, -1.0)];
+        let rects = places.map(|(right, out)| {
+            egui::Rect::from_center_size(dot + egui::vec2(right * beside, down * out * above), plate)
+        });
+        let is_free = |r: &egui::Rect| frame.contains_rect(*r) && !taken.iter().any(|t| t.intersects(*r));
+        let covered = |r: &egui::Rect| on_lines.iter().filter(|p| r.contains(**p)).count();
+        let rect = rects.into_iter().filter(is_free).min_by_key(covered).unwrap_or(rects[0]);
+        painter.rect_filled(rect, 3.0, vp.plate);
+        painter.galley(rect.min + egui::vec2(3.0, 1.0), text, vp.text);
+        taken.push(rect);
+    }
 }
 
 /// Axis choice and table hover, shared so both tabs open the same way.
@@ -145,7 +226,7 @@ pub struct TdrView<'a> {
 
 /// Draws `view` with an axis switch, or a hint when there is nothing measured yet. It fills its area to
 /// the edges: the plot, and the sections in a panel at the right.
-pub fn tdr_view_ui(ui: &mut egui::Ui, state: &mut TdrViewState, view: Option<TdrView<'_>>) {
+pub fn tdr_view_ui<'a>(ui: &mut egui::Ui, state: &mut TdrViewState, view: Option<TdrView<'a>>) {
     let Some(view) = view else {
         ui.centered_and_justified(|ui| {
             ui.weak("No results yet");
@@ -232,21 +313,26 @@ pub fn tdr_view_ui(ui: &mut egui::Ui, state: &mut TdrViewState, view: Option<Tdr
                 ui.selectable_value(&mut state.by_distance, true, "Distance along path (mm)");
             });
             ui.add_space(4.0);
+            let height = ui.available_height().max(160.0);
+            let trace_of = |line: &TdrLine<'a>| -> &'a [[f64; 2]] {
+                if by_distance { &line.tdr.by_distance_mm } else { &line.tdr.by_time_ps }
+            };
+            let ohms = view.lines.iter().flat_map(&trace_of).map(|p| p[1]).filter(|z| z.is_finite());
+            let (lowest, highest) = ohms.fold((f64::MAX, f64::MIN), |(lo, hi), z| (lo.min(z), hi.max(z)));
+            // The names of the sections are above the lines
+            let names = (highest - lowest) * f64::from(72.0 / (height - 72.0).max(72.0));
             let plot_resp = Plot::new((view.id, "Reflectometer (TDR)", by_distance))
                 .grid_color(ui::Palette::of_ui(ui).plot_axis)
                 .legend(Legend::default())
                 .x_axis_label(x_label)
                 .y_axis_label("Z (Ω)")
-                .height(ui.available_height().max(160.0))
+                .label_formatter(hover_label(if by_distance { "mm" } else { "ps" }))
+                .include_y(highest + names.max(0.0))
+                .height(height)
                 .show(ui, |plot_ui| {
                     for line in &view.lines {
-                        let trace = if by_distance {
-                            &line.tdr.by_distance_mm
-                        } else {
-                            &line.tdr.by_time_ps
-                        };
                         plot_ui.line(
-                            Line::new(&line.name, PlotPoints::from(trace.clone()))
+                            Line::new(&line.name, PlotPoints::from(trace_of(line).to_vec()))
                                 .width(line.width)
                                 .color(line.color),
                         );
@@ -356,6 +442,8 @@ pub fn tdr_view_ui(ui: &mut egui::Ui, state: &mut TdrViewState, view: Option<Tdr
                     text_col,
                 );
             }
+
+            mark_extremes(ui, &transform, &view.lines, by_distance);
 
             // Floating stats callout when hovering a region on the plot
             if let Some(idx) = plot_hovered_region
@@ -711,4 +799,36 @@ fn compare_table_ui(
         }
     }
     hovered
+}
+
+#[cfg(test)]
+mod tests {
+    use rf_math::TdrProfile;
+
+    use super::*;
+
+    #[test]
+    fn the_extremes_leave_out_the_spikes_at_the_ports() {
+        let path = TdrRegion {
+            name: "Overall".to_owned(),
+            start_s: 0.0,
+            end_s: 40e-12,
+            start_m: 0.0,
+            end_m: 4e-3,
+            samples: 5,
+            min_ohms: 45.0,
+            mean_ohms: 50.0,
+            max_ohms: 57.0,
+            std_ohms: 1.0,
+        };
+        let mut tdr = TdrResult {
+            by_time_ps: vec![[-10.0, 90.0], [0.0, 50.0], [10.0, 45.0], [20.0, 57.0], [40.0, 50.0], [50.0, 20.0]],
+            by_distance_mm: vec![[0.0, 50.0], [1.0, 45.0], [2.0, 57.0], [4.0, 50.0], [5.0, 20.0]],
+            ..TdrResult::default()
+        };
+        assert_eq!(extremes(&tdr, false), None, "without a path");
+        tdr.profile = TdrProfile { overall: Some(path), ..TdrProfile::default() };
+        assert_eq!(extremes(&tdr, false), Some([[10.0, 45.0], [20.0, 57.0]]));
+        assert_eq!(extremes(&tdr, true), Some([[1.0, 45.0], [2.0, 57.0]]));
+    }
 }

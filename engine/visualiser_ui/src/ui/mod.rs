@@ -38,7 +38,7 @@ pub use mesher_form::{Mesher3dFields, mesher_3d_form};
 pub use metrics::{MetricRow, metrics_table, overall_badge};
 pub use panels::{
     Split, foldable_panel, folded_panel, main_area, padded, panel, panel_body, numbers_button, panel_stack,
-    panels_above, pinned_panel, title_bar,
+    pinned_panel, title_bar,
 };
 pub use plots::{PlotItem, cartesian_plot, cartesian_plot_in_colors, plot_tabs, plot_view, tab_strip};
 pub use preset_picker::PresetPicker;

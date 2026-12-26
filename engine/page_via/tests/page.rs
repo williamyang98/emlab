@@ -549,3 +549,29 @@ fn gpu_the_preset_picker_draws_every_preset_and_applies_the_one_clicked() {
     // The picker closed, and its button names the preset now in use
     h.get_by_label(name);
 }
+
+#[test]
+fn gpu_the_tdr_stays_in_view_with_geometry_below_it() {
+    let mut h = harness();
+    wait_for_25d(&mut h);
+    let bottom = |h: &Page, label: &str| h.get_by_label(label).rect().bottom();
+    for size in [egui::vec2(1440.0, 900.0), egui::vec2(1280.0, 720.0)] {
+        h.set_size(size);
+        h.run_steps(3);
+        let tdr = bottom(&h, "TDR");
+        // The panel after the plot starts at the lower edge of the window or above it, and is open
+        let after = h.get_by_label("Geometry").rect().top();
+        assert!(tdr + 130.0 < after && after < size.y + 10.0, "{size}: TDR to {tdr}, Geometry from {after}");
+        assert!(h.query_by_label("Via Type").is_some(), "{size}");
+    }
+
+    // The legend has what is in the plot
+    assert!(h.query_by_label("Target 50 Ω").is_some());
+    h.state_mut().page.run_3d();
+    step_until(&mut h, "done in 3D", |s| s.page.going_3d().is_none());
+    // In the table and in the legend
+    assert_eq!(h.query_all_by_label("3D").count(), 2);
+    h.state_mut().page.design_mut().antipad_diameter_m = 1.2e-3;
+    wait_for_25d(&mut h);
+    assert!(h.query_by_label("3D, old design").is_some());
+}

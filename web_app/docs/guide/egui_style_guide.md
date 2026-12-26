@@ -186,7 +186,6 @@ The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
 | A panel with actions or a status in its title bar | `ui::title_bar`, then `ui::panel_body` |
 | A panel that can be folded away | `ui::foldable_panel`, or `ui::folded_panel` to start folded |
 | A panel that stays in view below a list, such as what is selected | `ui::pinned_panel`, before the list |
-| Results above a plot that fills the rest of the column | `ui::panels_above`, then the plot's panel |
 | A tab with one thing and no panels, such as a plot | `ui::padded` |
 | A tab strip within a page | `ui::page_tabs`, or `ui::page_tabs_sides` with a status at the right |
 | Numbers or symbols in a diagram | `ui::numbers_button` in its title bar |
@@ -223,10 +222,14 @@ The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
 - **What chooses the scene in a viewport goes right above it**, not across the whole page, so that the columns
   beside it start at the top: `ui::page_tabs` for a few named scenes, or a title bar with a slider for many.
   For the 2D viewport, pass it to `Viewport2d::ui_with_header`.
-- **No gap between panels in a column.** Empty space belongs at its bottom, so don't pin a plot to the
-  bottom edge below a short readout. Show the readout in `ui::panels_above`, and let the plot take the height
-  that is left, up to a limit (`via_design::ui::tdr_view::tdr_preview_panel`). When space is short, the
-  readout scrolls and the plot stays in view.
+- **No gap between panels in a column.** Empty space belongs at its bottom, so don't pin a plot to the bottom edge
+  below a short readout.
+- **Results come in the order they matter**: the numbers, their plot, then facts that are rarely needed. The plot
+  takes the height that the numbers leave, so that it is in view without scrolling, and in a high window it leaves some
+  for the facts (`via_design::ui::tdr_view::tdr_panel`). The facts are an open `ui::panel`: scrolling to them is
+  simpler than unfolding them.
+- **Label the lowest and highest point of a line** with a dot and its value where a table has the same numbers, as
+  `tdr_view.rs` does. The values stay off the lines.
 - **Results along a path get a timeline**: a title bar with the place, its value and buttons to step, and a bar below
   it that can be clicked and dragged. It goes above the plot over the same path, and lines up with its axis. It is
   docked, because a floating bar would cover the viewport (`timeline.rs` in `engine/pcb_import/src/page`).
@@ -234,7 +237,8 @@ The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
   is a `ui::pinned_panel`, so that it stays in view while the list scrolls. Don't list what a timeline shows already.
 - **Plots go below what they are about**, in a `ui::Split::bottom` under the viewport with `ui::page_tabs_sides` on
   top, so that a click in a plot shows its place in the viewport. Don't also put small copies in a column. A legend in a
-  low plot covers it: give it a column at the right of the plot, with a sample of each line.
+  low plot covers it: put it in a column at the right of the plot, or in a row above it where the plot is narrow, with a
+  sample of each line.
 - **An action that applies several panels** goes in a `ui::pinned_panel` below them, so that it is in view
   whichever was changed.
 
