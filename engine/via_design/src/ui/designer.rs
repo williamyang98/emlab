@@ -205,7 +205,7 @@ impl ViaDesigner {
         false
     }
 
-    /// The tables of the layers and the Via panel, for the page's [`panel_stack`](ui::panel_stack). `searched`
+    /// The tables of the layers and the panels under them, for the page's [`panel_stack`](ui::panel_stack). `searched`
     /// is the parameter being searched.
     pub fn parameter_panels(
         &mut self,
@@ -218,7 +218,7 @@ impl ViaDesigner {
         let editing = &mut self.editing;
         let selected = &mut self.selected_layer;
         let layers = panels::tables_ui(ui, config, &mut self.unit, selected, searched, can_search, editing);
-        let via = panels::via_ui(ui, config, self.unit, searched, can_search, editing);
+        let via = panels::via_panels_ui(ui, config, self.unit, searched, can_search, editing);
         if self.editing != was_editing {
             // The preview, drawn before this, moves its spotlight in the next frame.
             ui.ctx().request_repaint();

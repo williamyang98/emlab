@@ -1,4 +1,4 @@
-//! The calculator's tables of the layers and the Via panel under them (signal via, return vias, traces and via
+//! The calculator's tables of the layers and the panels under them (signal via, return vias, traces and via
 //! fence), reusable across `via_25d` and `via_3d`.
 
 use egui::RichText;
@@ -8,7 +8,7 @@ use visualiser_ui::ui;
 use super::{layers, param_length_row, tables};
 use crate::{ViaConfig, ViaSearchParam, ViaTopology, preview3d::Editing};
 
-/// Result of rendering the tables or the Via panel.
+/// Result of rendering the tables or the panels under them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PanelResponse {
     /// Parameter whose inline `🔍` search button was clicked, if any.
@@ -157,8 +157,8 @@ pub fn tables_ui(
     }
 }
 
-/// The signal via, the return vias round it, the traces and the fence along them.
-pub fn via_ui(
+/// A panel each for the signal via, the return vias round it, the traces and the fence along them.
+pub fn via_panels_ui(
     ui: &mut egui::Ui,
     config: &mut ViaConfig,
     unit: LengthUnit,
@@ -174,22 +174,14 @@ pub fn via_ui(
         editing: None,
     };
     let mut changed = false;
-    ui::panel(ui, "Via", |ui| {
-        ui.label(RichText::new("Signal via").strong());
-        ui.add_space(4.0);
+    ui::panel(ui, "Signal Via", |ui| {
         signal_via_sizes_ui(ui, config, &mut fields);
         changed |= watch_edit(ui, &mut fields.editing, Editing::Backdrill, |ui| {
             layers::via_layers_ui(ui, config, unit)
         });
-
-        ui.add_space(12.0);
-        ui.label(RichText::new("Return vias").strong()).on_hover_text(
-            "Ground vias on a ring round the signal via, carrying its return current between \
-             the planes. Through-hole vias are placed on the arcs clear of the traces, pads \
-             and pour gaps.",
-        );
+    });
+    ui::panel(ui, "Return Vias", |ui| {
         let ring = &mut config.return_vias;
-        ui.add_space(4.0);
         ui.columns(2, |cols| {
             fields.length(
                 &mut cols[0],
@@ -213,10 +205,13 @@ pub fn via_ui(
         changed |= watch_edit(ui, &mut fields.editing, Editing::ReturnVias, |ui| {
             layers::return_vias_ui(ui, config)
         });
-
-        changed |= traces_ui(ui, config, &mut fields);
-
-        ui.add_space(12.0);
+    });
+    // Where the preview shows the gap to the pour
+    let poured = config.poured_feed().map(|(_, layer)| layer);
+    if poured.is_some() || config.is_differential() {
+        ui::panel(ui, "Traces", |ui| changed |= traces_ui(ui, config, poured, &mut fields));
+    }
+    ui::panel(ui, "Via Fence", |ui| {
         changed |= watch_edit(ui, &mut fields.editing, Editing::Fence, |ui| {
             layers::via_fence_ui(ui, config, unit)
         });
@@ -228,17 +223,9 @@ pub fn via_ui(
     }
 }
 
-/// The gap of a pair's traces and that to the ground pour, where there are such.
-fn traces_ui(ui: &mut egui::Ui, config: &mut ViaConfig, fields: &mut Fields) -> bool {
-    // Where the preview shows the gap
-    let poured = config.poured_feed().map(|(_, layer)| layer);
-    if poured.is_none() && !config.is_differential() {
-        return false;
-    }
+/// The gap of a pair's traces, and that to the ground pour on layer `poured`.
+fn traces_ui(ui: &mut egui::Ui, config: &mut ViaConfig, poured: Option<usize>, fields: &mut Fields) -> bool {
     let mut changed = false;
-    ui.add_space(12.0);
-    ui.label(RichText::new("Traces").strong());
-    ui.add_space(4.0);
     if let ViaTopology::Differential { trace_gap_m, .. } = &mut config.topology {
         fields.length(
             ui,
@@ -358,7 +345,7 @@ mod tests {
             .with_context_setup(visualiser_ui::ui::theme::install)
             .build_ui_state(
                 |ui, config: &mut ViaConfig| {
-                    via_ui(ui, config, LengthUnit::Mm, None, false, &mut None);
+                    via_panels_ui(ui, config, LengthUnit::Mm, None, false, &mut None);
                 },
                 ViaConfig::backdrilled_6layer_default(),
             );

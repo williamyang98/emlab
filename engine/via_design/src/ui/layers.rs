@@ -185,14 +185,13 @@ pub fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit
 /// The fence of ground vias along the pour's edges. Returns `true` when any changed.
 pub fn via_fence_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit) -> bool {
     if config.pour_layer_indices().is_empty() {
-        ui.label(RichText::new("Via fence").strong());
         ui.label(RichText::new("Needs ground copper on a signal layer: Pour in the table.").weak());
         return false;
     }
     let mut changed = false;
     let pour = &mut config.pour;
     let mut fenced = pour.fence.is_some();
-    if ui::checkbox(ui, &mut fenced, RichText::new("Via fence").strong())
+    if ui::checkbox(ui, &mut fenced, "Fence along the traces")
         .on_hover_text(
             "Rows of ground vias along the pour's edges beside the traces, tying it to the \
              planes. They are snapped onto the grid the board already needs, so they cost no \
@@ -399,8 +398,9 @@ pub fn return_vias_ui(ui: &mut egui::Ui, config: &mut ViaConfig) -> bool {
     ui::setting_row(
         ui,
         "Placement",
-        "Auto spreads the vias evenly over the free arcs of the ring. Manual keeps each via \
-         where you drag it in the 3D preview.",
+        "The return vias are on a ring round the signal via and carry its return current between \
+         the planes. Auto spreads them evenly over the arcs clear of the traces, pads and pour \
+         gaps. Manual keeps each via where you drag it in the 3D preview.",
         |ui| {
             egui::ComboBox::from_id_salt("via_3d:ring_placement")
                 .width(ui.available_width().min(180.0))
