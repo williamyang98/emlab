@@ -105,8 +105,11 @@ device, so threads would not make them faster.
 
 `transmission_line_3d` takes the same `LineConfig`. It sends a pulse down the line and measures it at two
 planes. It adds what a cross-section cannot show: S-parameters, dispersion and stitching vias. Etched
-copper has slanted sides, as in 2D. All copper is a perfect conductor. It doesn't take broadside traces yet, and raises
-`ValueError` for them.
+copper has slanted sides, as in 2D. All copper is a perfect conductor.
+
+Broadside traces must be right above each other, with one trace per layer and the same layers above and below them. Then
+their sum and their difference are waves of their own, and one run measures both. 3D raises `ValueError` for shifted and
+mirrored ones, which 2D can solve. Without planes or guards there is only the differential mode.
 
 Give coplanar guards their `stitching` vias here. Without them the guards float, while 2D has them at ground all along
 the line.

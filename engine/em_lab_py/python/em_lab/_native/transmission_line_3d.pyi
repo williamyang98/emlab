@@ -27,7 +27,8 @@ def run_settings(config: LineConfig) -> Settings3d:
 def build(config: LineConfig) -> ContinuousScene:
     """The board, with line ports `port1` and `port2` (`port1_a`, `port1_b`, ... for a pair)
     and the sources that launch the pulse. The line runs along x, and the top of the plane
-    below the signal is at `z = 0`."""
+    below the signal is at `z = 0`. Of broadside traces, `a` is the upper one. Without a plane, the
+    top of the lower one is at 0, and without ground there is no `port1_b`."""
 
 
 def mesher(config: LineConfig) -> Mesher:

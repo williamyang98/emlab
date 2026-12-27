@@ -239,7 +239,12 @@ pub(crate) fn extract_coupled(
     let time_ns: Vec<f64> = (0..n).map(|k| (k as f64) * dt * 1e9).collect();
     let run = config.run_settings();
     let analytics = config.analytics().and_then(Result::ok);
-    let excitation = config.settings_3d.excitation;
+    // Without ground there is only one mode
+    let excitation = if config.has_ground() {
+        config.settings_3d.excitation
+    } else {
+        CoupledExcitationMode::OddDifferential
+    };
     let complete = n >= total_steps && total_steps > 0;
 
     // Modal decomposition: even = 0.5 * (A + B), odd = 0.5 * (A - B)

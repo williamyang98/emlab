@@ -6,7 +6,7 @@ the live `em_lab.ec_fdtd_3d.Simulation`.
 
 For the impedance of a uniform line alone, `em_lab.transmission_line_2d` is faster. This module adds
 dispersion, stitching vias and S-parameters. Etched copper has slanted sides here too. All copper is a
-perfect conductor, and broadside traces aren't possible yet.
+perfect conductor. Broadside traces must be right above each other, with one trace per layer.
 `em_lab.line_design` has the config.
 """
 

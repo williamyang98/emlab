@@ -33,7 +33,7 @@ Pairs have their differential impedance here. The tests also check the common mo
 
 ## The same line in 2D and 3D
 
-No formula has etched sides, solder mask or coplanar copper of 35 µm. Our two solvers do, and they work in different ways. So each preset of the 2D page also runs in 3D, except for the broadside ones, which 3D can't do yet. This is how far 3D is from 2D, with cells of 0.025 mm:
+No formula has etched sides, solder mask or coplanar copper of 35 µm. Our two solvers do, and they work in different ways. So each preset of the 2D page also runs in 3D, except for the mirrored broadside ones, which 3D can't do. This is how far 3D is from 2D, with cells of 0.025 mm:
 
 | Line | Impedance | Effective εr |
 | --- | ---: | ---: |
@@ -45,6 +45,10 @@ No formula has etched sides, solder mask or coplanar copper of 35 µm. Our two s
 | Stripline pair, differential and common | −1.3 and −0.7 % | 0.0 and 0.0 % |
 | Coplanar stripline | −0.7 % | 0.0 % |
 | Coplanar stripline pair, differential and common | −1.4 and −0.9 % | 0.0 and 0.0 % |
+| Broadside pair without ground, differential | −0.9 % | +0.9 % |
+| Coplanar broadside pair without planes, differential and common | −1.8 and −0.3 % | −0.4 and +0.5 % |
+| Broadside stripline pair, differential and common | −0.8 and −0.1 % | +0.1 and +0.3 % |
+| Coplanar broadside stripline pair, differential and common | −0.9 and −0.9 % | 0.0 and −0.3 % |
 
 The limit is 2 % for all of them. Three things matter for how close they are:
 
@@ -53,6 +57,8 @@ The limit is 2 % for all of them. Three things matter for how close they are:
 - **Frequency.** 2D is for low frequencies, and the impedance of a microstrip really rises with frequency. 3D takes the median over its band. The band of a board of 0.2 mm goes up to 89 GHz. The test uses a quarter of it. With half, the microstrips read up to 0.9 % higher, and their εr up to 0.4 % higher.
 
 **Guards need their vias in 3D.** In 2D they are at ground all along the line. In 3D, guards without vias float, and a single coplanar microstrip reads 7 % too high. The presets have a via every 0.5 mm.
+
+**Without planes, each broadside trace is measured from its own guard.** Between two vias, the guards of the two layers have slightly different voltages. With both traces measured from the lower guard, some of the differential mode looked like a common mode, and the εr of the common mode read 2.9 % too high.
 
 ## Coaxial cable
 
@@ -152,7 +158,7 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 ## What is missing
 
 - **A measurement** of a line or a pair, and one that is long enough for losses.
-- **Pairs on top of each other** (broadside). Only our 2D solver does them, and the tests only check that they are sensible.
+- **Shifted and mirrored broadside traces.** Only our 2D solver does them, and the tests only check that they are sensible. Those right above each other are only compared with [our 3D solver](#the-same-line-in-2d-and-3d).
 - **A reference from someone else** for coplanar lines of thick copper, slanted sides and solder mask. Only [our own two solvers](#the-same-line-in-2d-and-3d) are compared. The formula for coplanar lines is for copper without thickness, and 35 µm lower the impedance by 5 to 12 %.
 
 ## Where

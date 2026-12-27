@@ -7,7 +7,7 @@ use ec_fdtd_3d::{DiscreteScene, MaterialKind, MeshReport};
 use gpu_common::{primitives::Axis3D, tests::get_test_context};
 use pcb_stackup::{PcbStackup, StackupLayer};
 use transmission_line_3d::{
-    CoplanarGuard, GuardStitchingVias, Line3d, LineConfig, LinePreset, LineResultKind, LineTopology,
+    Broadside, CoplanarGuard, CoupledExcitationMode, GuardStitchingVias, Line3d, LineConfig, LinePreset, LineResultKind, LineTopology,
     simulate_transmission_line,
 };
 
@@ -213,9 +213,72 @@ fn the_board_and_not_the_cells_sets_the_band_and_the_launch() {
 #[test]
 fn lines_that_3d_cannot_do_are_refused() {
     let error = |line: LineConfig| Line3d(line).validate().unwrap_err();
-    let mut broadside = LineConfig::default();
-    broadside.enable_broadside().unwrap();
-    assert!(error(broadside).contains("broadside"));
+    let broadside = LineConfig::from_preset(LinePreset::StriplineBroadsidePair);
+    Line3d(broadside.clone()).validate().unwrap();
+    let shifted = LineConfig { broadside: Some(Broadside { offset_m: 0.1e-3 }), ..broadside.clone() };
+    assert!(error(shifted).contains("right above each other"));
+    assert!(error(LineConfig::from_preset(LinePreset::StriplineBroadsideMirroredPair)).contains("mirrored"));
+
+    // The upper trace gets further from its plane than the lower one
+    let mut uneven = broadside;
+    uneven.stackup.layers[1].thickness_m *= 2.0;
+    assert!(error(uneven).contains("the same layers"));
+
+    let mut no_ground = LineConfig::from_preset(LinePreset::MicrostripBroadsidePair);
+    no_ground.settings_3d.excitation = CoupledExcitationMode::EvenCommon;
+    assert!(error(no_ground).contains("no common mode"));
+}
+
+#[test]
+fn broadside_traces_get_ports_from_one_to_the_other() {
+    for (preset, ports, sources) in [
+        (LinePreset::MicrostripBroadsidePair, 2, vec!["launch_between"]),
+        (LinePreset::StriplineBroadsidePair, 4, vec!["launch_between", "launch_a_top", "launch_b_bottom"]),
+        (LinePreset::MicrostripBroadsideCoplanarPair, 4, vec!["launch_between", "launch_a_left", "launch_b_right"]),
+        (LinePreset::StriplineBroadsideCoplanarPair, 4, vec!["launch_between", "launch_a_top", "launch_b_bottom"]),
+    ] {
+        let line = Line3d(LineConfig::from_preset(preset));
+        let (scene, discrete, report) = line.mesh().unwrap();
+        assert_eq!(discrete.line_ports.len(), ports, "{preset:?}");
+        for label in sources {
+            scene.find_source(label).unwrap();
+        }
+
+        // The voltage is measured over all of the board between the traces and nothing else, or over the gap to the guard
+        let [upper, lower] = line.signal_layers().unwrap().try_into().unwrap();
+        let spans = line.levels().unwrap().layer_spans;
+        let height = |z: f64| report.grid.nearest_line(Axis3D::Z, z).0 as u32;
+        let port = &discrete.line_ports[scene.find_line_port("port1_a").unwrap().index()];
+        let (bottom, top) = (height(spans[lower].1), height(spans[upper].0));
+        if preset == LinePreset::MicrostripBroadsideCoplanarPair {
+            assert!(port.voltage.offset.z >= top && port.voltage.size.z == 1, "{:?}", port.voltage);
+            let gap = line.coplanar_guard.unwrap().gap_m;
+            let (from, to) = (port.voltage.offset.y as usize, (port.voltage.offset.y + port.voltage.size.y) as usize);
+            assert!(report.grid.lines.y[to] - report.grid.lines.y[from] >= gap);
+        } else {
+            assert_eq!((port.voltage.offset.z, port.voltage.size.z), (bottom, top - bottom), "{preset:?}");
+        }
+
+        // The lower trace is widest at the board, like the upper one
+        let y = |id| {
+            let bounds = scene.op(scene.find_shape(id).unwrap()).unwrap().shape().aabb();
+            (bounds.min.y, bounds.max.y)
+        };
+        assert_eq!(y("trace_a"), y("trace_b"));
+        let copper_at = |z: f64| {
+            let row = report.grid.lines.y.iter().zip(&report.grid.spacing.y);
+            let x_m = line.port_x_m()[0];
+            let (y0, y1) = y("trace_a");
+            row.map(|(&line, &width)| line + 0.5 * width)
+                .filter(|m| (y0 - 0.1e-3..y1 + 0.1e-3).contains(m))
+                .filter(|&y_m| is_conductor_at(&scene, &discrete, &report, x_m, y_m, z))
+                .count()
+        };
+        let (t, inside) = (line.signal_thickness_m(), 3e-6);
+        assert!(t > 0.03e-3);
+        assert_eq!(copper_at(spans[lower].1 - inside), copper_at(spans[upper].0 + inside), "{preset:?}");
+        assert!(copper_at(spans[lower].0 + inside) < copper_at(spans[lower].1 - inside), "{preset:?}");
+    }
 }
 
 #[test]

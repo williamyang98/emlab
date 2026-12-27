@@ -13,7 +13,15 @@ import numpy as np
 import pytest
 
 import em_lab
-from em_lab import gpu, phased_array_3d, rf_math, transmission_line_3d, via_25d, via_3d
+from em_lab import (
+    gpu,
+    phased_array_3d,
+    rf_math,
+    transmission_line_2d,
+    transmission_line_3d,
+    via_25d,
+    via_3d,
+)
 from em_lab.ec_fdtd_3d import ContinuousScene, Material, Shape
 from em_lab.line_design import CoplanarGuard, GuardStitchingVias, LineConfig, Settings3d
 from em_lab.pcb_stackup import DIELECTRIC_LOSS_TANGENT, PcbStackup
@@ -104,13 +112,21 @@ def test_invalid_lines_are_refused() -> None:
     with pytest.raises(TypeError, match="unexpected keyword argument 'width'"):
         LineConfig(width=1.0)  # type: ignore[call-arg]
     # What only the 2D solver can do
-    with pytest.raises(ValueError, match="broadside"):
-        transmission_line_3d.build(line.to_broadside())
+    with pytest.raises(ValueError, match="right above each other"):
+        transmission_line_3d.build(line.to_broadside(0.1 * MM))
 
 
 def test_the_presets_build_in_3d() -> None:
-    presets = [line for line in LineConfig.presets().values() if line.broadside_offset_m is None]
-    assert len(presets) == 8
+    mirrored = [
+        line
+        for line in LineConfig.presets().values()
+        if line.broadside_offset_m is not None and line.gap_m is not None
+    ]
+    presets = [line for line in LineConfig.presets().values() if line not in mirrored]
+    assert (len(presets), len(mirrored)) == (12, 4)
+    for line in mirrored:
+        with pytest.raises(ValueError, match="mirrored"):
+            transmission_line_3d.build(line)
     for line in presets:
         assert line.etch_angle_deg == 70.0
         guard = line.coplanar_guard
@@ -170,6 +186,21 @@ def test_a_pair_driven_in_one_mode_measures_only_that_mode(context: gpu.GpuConte
     assert results.modes.even is None and results.modes.coupling_k is None
     assert results.modes.differential is not None
     assert results.modes.differential.z0_ohms == results.z_diff_ohms
+
+
+def test_broadside_lines_without_ground_have_one_mode(context: gpu.GpuContext) -> None:
+    pair = coarse_line().to_broadside()
+    assert not pair.has_ground
+    scene = transmission_line_3d.build(pair)
+    labels = {scene.label_of(id) for id in scene.feature_ids()}
+    assert "port1_a" in labels and "port1_b" not in labels
+    results = transmission_line_3d.simulate(context, pair)
+    reference = transmission_line_2d.solve(pair).tem
+    assert results.z_diff_ohms == pytest.approx(reference.z_diff_ohms, rel=0.15)
+    assert results.z_common_ohms is None and results.modes.even is None
+    with pytest.raises(ValueError, match="no common mode"):
+        even = pair.settings_3d.replace(excitation="even")
+        transmission_line_3d.build(pair.replace(settings_3d=even))
 
 
 def test_stepping_the_shared_simulation_by_hand_equals_run(context: gpu.GpuContext) -> None:

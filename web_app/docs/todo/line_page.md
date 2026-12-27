@@ -9,14 +9,6 @@ copy of it. To compare them, you set up the same line twice.
 **What stays apart.** 2D follows every edit, as it needs well under 0.1 s. 3D runs when you ask for it, and takes
 seconds. 2D gives impedances and the effective εr. 3D adds S-parameters, dispersion and stitching vias.
 
-## The mesher and the 3D solver
-
-- **Broadside traces in 3D.** Nothing in the method prevents them: `Line3d::build` only draws one signal layer, with a
-  source and a port between a trace and its plane. Start with one trace per layer, right above each other. That needs
-  two signal layers, and a source and a port from one trace to the other. With planes, the common mode also needs a
-  port to them. Shifted and mirrored traces stay in 2D, and the page says so. Done when a broadside pair agrees with
-  2D.
-
 ## The page
 
 - **The page itself.** The views are Calculator, Curves, 2D Workbench, 3D Workbench and Profiler.
@@ -26,6 +18,8 @@ seconds. 2D gives impedances and the effective εr. 3D adds S-parameters, disper
   - Following edits, running 3D and showing the status work as on the Via page: move `cuts.rs`, `fdtd.rs` and
     `status.rs` of `engine/page_via` to code that both pages use, without the parts that only vias have.
   - There is no TDR, as a line has the same impedance everywhere.
+  - 3D can't do every broadside pair: the traces must be right above each other, with one trace per layer and the same
+    board above and below. For the others, the 3D column says why it is empty.
 
   Done when one design gives both results without setting anything up twice.
 - **The old pages and their Parameter Search go.** Curves replace the search: one size against the impedance, in 2D.

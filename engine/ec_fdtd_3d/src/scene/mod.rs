@@ -171,6 +171,7 @@ pub(crate) struct LinePortLayout {
     /// The remaining axis, across the line.
     pub across: Axis3D,
     pub signal: Aabb,
+    pub reference: Aabb,
     /// The measured cross-section: flat on the port's axis, spanning the reference's near face
     /// to the signal's far face plus `margin_above`, and the signal's width plus `margin_across`.
     pub region: Aabb,
@@ -479,7 +480,11 @@ impl ContinuousScene {
             )));
         }
         let (u, v) = port.axis.curl_axes();
-        let above = |a: Axis3D| signal.axis_range(a).0 >= reference.axis_range(a).1;
+        // Two sheets on the same plane aren't above each other
+        let above = |a: Axis3D| {
+            let ((lo, hi), (ref_lo, ref_hi)) = (signal.axis_range(a), reference.axis_range(a));
+            lo >= ref_hi && hi > ref_lo
+        };
         let gap = match (above(u), above(v)) {
             (true, false) => u,
             (false, true) => v,
@@ -505,6 +510,7 @@ impl ContinuousScene {
             gap,
             across,
             signal,
+            reference,
             region: Aabb::new(lo, hi),
         })
     }

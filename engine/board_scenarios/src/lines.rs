@@ -8,8 +8,8 @@ use transmission_line_3d::{Line3d, TransmissionLineSimulation};
 
 use crate::{checks, running::Env};
 
-/// Those that aren't broadside.
-pub(crate) const PRESETS: [LinePreset; 8] = [
+/// Those that 3D can do. Mirrored broadside pairs are only for 2D.
+pub(crate) const PRESETS: [LinePreset; 12] = [
     LinePreset::MicrostripSingle,
     LinePreset::MicrostripDifferential,
     LinePreset::MicrostripCoplanarSingle,
@@ -18,6 +18,10 @@ pub(crate) const PRESETS: [LinePreset; 8] = [
     LinePreset::StriplineDifferential,
     LinePreset::StriplineCoplanarSingle,
     LinePreset::StriplineCoplanarDifferential,
+    LinePreset::MicrostripBroadsidePair,
+    LinePreset::MicrostripBroadsideCoplanarPair,
+    LinePreset::StriplineBroadsidePair,
+    LinePreset::StriplineBroadsideCoplanarPair,
 ];
 
 pub(crate) fn slug(preset: LinePreset) -> &'static str {
@@ -30,7 +34,11 @@ pub(crate) fn slug(preset: LinePreset) -> &'static str {
         LinePreset::StriplineDifferential => "line_2d_3d/stripline_pair",
         LinePreset::StriplineCoplanarSingle => "line_2d_3d/stripline_coplanar",
         LinePreset::StriplineCoplanarDifferential => "line_2d_3d/stripline_coplanar_pair",
-        _ => unreachable!("3D has no broadside traces"),
+        LinePreset::MicrostripBroadsidePair => "line_2d_3d/broadside",
+        LinePreset::MicrostripBroadsideCoplanarPair => "line_2d_3d/broadside_coplanar",
+        LinePreset::StriplineBroadsidePair => "line_2d_3d/stripline_broadside",
+        LinePreset::StriplineBroadsideCoplanarPair => "line_2d_3d/stripline_broadside_coplanar",
+        _ => unreachable!("3D has no mirrored broadside traces"),
     }
 }
 
@@ -44,7 +52,11 @@ pub(crate) fn title(preset: LinePreset) -> &'static str {
         LinePreset::StriplineDifferential => "Line in 2D and 3D, stripline pair",
         LinePreset::StriplineCoplanarSingle => "Line in 2D and 3D, coplanar stripline",
         LinePreset::StriplineCoplanarDifferential => "Line in 2D and 3D, coplanar stripline pair",
-        _ => unreachable!("3D has no broadside traces"),
+        LinePreset::MicrostripBroadsidePair => "Line in 2D and 3D, broadside pair",
+        LinePreset::MicrostripBroadsideCoplanarPair => "Line in 2D and 3D, coplanar broadside pair",
+        LinePreset::StriplineBroadsidePair => "Line in 2D and 3D, broadside stripline pair",
+        LinePreset::StriplineBroadsideCoplanarPair => "Line in 2D and 3D, coplanar broadside stripline pair",
+        _ => unreachable!("3D has no mirrored broadside traces"),
     }
 }
 

@@ -7,8 +7,8 @@ use ec_fdtd_3d::{
     scene::Profile2d,
 };
 use gpu_common::primitives::Axis3D;
-use line_design::{LineConfig, LineLevels, LineTopology, Settings2d, Settings3d};
-use pcb_stackup::{DielectricKind, StackupLayerKind};
+use line_design::{CoupledExcitationMode, LineConfig, LineLevels, LineTopology, Settings2d, Settings3d};
+use pcb_stackup::{DielectricKind, StackupLayer, StackupLayerKind};
 use rf_math::C0_SI;
 
 /// Cells per wavelength at the pulse's highest frequency, away from the conductors.
@@ -73,8 +73,7 @@ impl RunSettings {
 
 /// A [`LineConfig`] for the 3D solver, which uses its [`settings_3d`](LineConfig::settings_3d).
 ///
-/// Etched copper gets straight sides, where its slope is halfway up: each trace has the mean of its top and bottom
-/// width.
+/// Broadside traces must be right above each other, with one trace per layer and the same board above and below them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Line3d(pub LineConfig);
 
@@ -90,6 +89,42 @@ impl DerefMut for Line3d {
     fn deref_mut(&mut self) -> &mut LineConfig {
         &mut self.0
     }
+}
+
+/// A signal layer that carries copper.
+struct CopperRow {
+    /// The side that was not etched, and is the widest.
+    base: f64,
+    top: f64,
+    /// Whether it is the lower one of broadside traces, which is plated downwards.
+    is_lower: bool,
+    /// Index of the layer that covers the copper, if there is one.
+    cover: Option<usize>,
+}
+
+impl CopperRow {
+    fn z(&self) -> (f64, f64) {
+        (self.base.min(self.top), self.base.max(self.top))
+    }
+
+    /// The height `h` above the top, away from the base.
+    fn beyond_top(&self, h: f64) -> f64 {
+        self.top + if self.is_lower { -h } else { h }
+    }
+
+    /// What the labels of its shapes end in.
+    fn suffix(&self) -> &'static str {
+        if self.is_lower { "_lower" } else { "" }
+    }
+}
+
+/// A source at the start of the line, from one conductor to the next.
+pub(crate) struct Launch {
+    pub label: String,
+    region: Aabb,
+    axis: Axis3D,
+    /// The part of the pulse that it gets.
+    pub weight: f32,
 }
 
 impl Line3d {
@@ -110,7 +145,14 @@ impl Line3d {
         let r = set.resolution_m.max(1e-6);
         let er = f64::from(self.stackup.max_epsilon_r()).max(1.0);
         // While the board isn't valid yet, as if there were 4 cells below the trace
-        let (height_m, launch_m) = match self.levels().ok().filter(|z| z.signal.0 > 0.0) {
+        let levels = self.levels().ok().filter(|z| self.broadside.is_some() || z.signal.0 > 0.0);
+        let (height_m, launch_m) = match levels {
+            Some(z) if self.broadside.is_some() => {
+                let spaces = self.broadside_spaces(&z).unwrap_or([Some((0.0, 4.0 * r)), None, None]);
+                let smallest = spaces.iter().flatten().map(|(lo, hi)| hi - lo).fold(f64::MAX, f64::min).max(r);
+                let planes = z.plane_below.zip(z.plane_above).map(|(below, above)| above.0 - below.1);
+                (smallest, planes.map_or(LAUNCH_HEIGHTS * smallest, |apart| LAUNCH_PLANE_SPACINGS * apart))
+            }
             None => (4.0 * r, LAUNCH_HEIGHTS * 4.0 * r),
             Some(z) => match z.plane_above {
                 Some((top, _)) => (z.signal.0.min((top - z.signal.1).max(r)), LAUNCH_PLANE_SPACINGS * top),
@@ -121,7 +163,7 @@ impl Line3d {
         RunSettings {
             f_max_hz: set.f_max_hz.unwrap_or(f_max_hz),
             port1_from_launch_m: set.port1_from_launch_m.unwrap_or(launch_m.max(14.0 * r)),
-            air_below_m: set.air_below_m.unwrap_or(2.0 * r),
+            air_below_m: set.air_below_m.unwrap_or(if self.plane_below_index().is_some() { 2.0 * r } else { 12.0 * r }),
             air_above_m: set.air_above_m.unwrap_or(if self.is_stripline() { 2.0 * r } else { 12.0 * r }),
             side_margin_m: set
                 .side_margin_m
@@ -134,27 +176,138 @@ impl Line3d {
         }
     }
 
-    /// Whether the line can be simulated in 3D. That needs copper on one layer.
+    /// Whether the line can be simulated in 3D.
     pub fn validate(&self) -> Result<(), String> {
         self.0.validate()?;
         if self.broadside.is_some() {
-            return Err("the 3D solver can't do broadside traces yet".to_owned());
+            self.validate_broadside()?;
         }
-        let signal = self.signal_layer_index;
+        let layers = self.signal_layers()?;
+        let (upper, lower) = (layers[0], layers[layers.len() - 1]);
         let has_dielectric = |upper, lower| self.stackup.dielectric_between(upper, lower).is_some();
-        if self.plane_below_index().is_some_and(|below| !has_dielectric(signal, below))
-            || self.plane_above_index().is_some_and(|above| !has_dielectric(above, signal))
+        if self.plane_below_index().is_some_and(|below| !has_dielectric(lower, below))
+            || self.plane_above_index().is_some_and(|above| !has_dielectric(above, upper))
         {
             return Err("there must be a dielectric between the signal layer and each plane".to_owned());
         }
         self.settings_3d.validate()
     }
 
-    /// The heights of the layers, and the index of the plane below the traces.
-    fn levels_above_plane(&self) -> Result<(LineLevels, usize), String> {
-        let levels = self.levels()?;
-        let plane_below = levels.plane_below_idx.ok_or("the line has no plane below it")?;
-        Ok((levels, plane_below))
+    /// The sum and the difference of two traces are only waves of their own if both traces see the same board.
+    fn validate_broadside(&self) -> Result<(), String> {
+        if self.has_pair_per_layer() || self.broadside.is_some_and(|b| b.offset_m != 0.0) {
+            return Err("3D needs broadside traces right above each other, with one trace per layer. 2D solves \
+                        mirrored and shifted ones"
+                .to_owned());
+        }
+        let first = self.plane_above_index().map_or(0, |plane| plane + 1);
+        let end = self.plane_below_index().unwrap_or(self.stackup.layers.len());
+        let layers = &self.stackup.layers[first..end];
+        let is_like = |a: &StackupLayer, b: &StackupLayer| {
+            let er = [a, b].map(|layer| layer.epsilon_r().unwrap_or(0.0));
+            (a.thickness_m - b.thickness_m).abs() < 1e-9 && (er[0] - er[1]).abs() < 1e-3
+        };
+        let is_symmetric = layers.iter().zip(layers.iter().rev()).all(|(a, b)| is_like(a, b));
+        if !is_symmetric || self.plane_above_index().is_some() != self.plane_below_index().is_some() {
+            return Err("3D needs the same layers above and below the middle of broadside traces. 2D solves other \
+                        boards"
+                .to_owned());
+        }
+        if !self.has_ground() && self.settings_3d.excitation == CoupledExcitationMode::EvenCommon {
+            return Err("without a plane or guards, broadside traces have no common mode".to_owned());
+        }
+        Ok(())
+    }
+
+    /// The signal layers that carry copper, from the top.
+    fn copper_rows(&self, z: &LineLevels) -> Result<Vec<CopperRow>, String> {
+        let rows = self.signal_layers()?.into_iter().enumerate().map(|(i, layer)| {
+            let (lo, hi) = z.layer_spans[layer];
+            if i == 0 {
+                CopperRow { base: lo, top: hi, is_lower: false, cover: layer.checked_sub(1) }
+            } else {
+                // Plated onto the other side of the core
+                let cover = Some(layer + 1).filter(|&i| i < self.stackup.layers.len());
+                CopperRow { base: hi, top: lo, is_lower: true, cover }
+            }
+        });
+        Ok(rows.collect())
+    }
+
+    /// Whether the voltage of the upper of two broadside traces is measured from the lower one. With guards but no
+    /// planes, each is measured from the guard on its own layer: between vias, the guards of the two layers have
+    /// slightly different voltages, which would look like a common mode.
+    pub(crate) fn is_upper_measured_from_lower(&self) -> bool {
+        self.broadside.is_some() && (self.plane_below_index().is_some() || !self.has_ground())
+    }
+
+    /// The heights between broadside traces, below the lower one and above the upper one, up to the plane there.
+    fn broadside_spaces(&self, z: &LineLevels) -> Result<[Option<(f64, f64)>; 3], String> {
+        let rows = self.copper_rows(z)?;
+        let [upper, lower] = [&rows[0], rows.last().unwrap_or(&rows[0])].map(CopperRow::z);
+        let below = z.plane_below.map(|plane| (plane.1, lower.0));
+        let above = z.plane_above.map(|plane| (upper.1, plane.0));
+        Ok([Some((lower.1, upper.0)), below, above])
+    }
+
+    /// Every source of the line. Together they put the voltages of the excited mode on the traces, and none between two
+    /// planes, which would start a wave between those.
+    pub(crate) fn launches(&self) -> Result<Vec<Launch>, String> {
+        let (z, run) = (self.levels()?, self.run_settings());
+        let (sig_y, _) = self.signal_y_spans();
+        let x = run.launch_x_m;
+        let mut out = Vec::new();
+        let mut add = |label: String, axis: Axis3D, y: (f64, f64), z: (f64, f64), weight: f32| {
+            out.push(Launch { label, region: Aabb::cuboid([x, y.0, z.0], [x, y.1, z.1]), axis, weight });
+        };
+        let [volts_a, volts_b] = match self.settings_3d.excitation {
+            _ if !self.has_ground() => [1.0f32, -1.0],
+            CoupledExcitationMode::SingleEndedModal => [1.0, 0.0],
+            CoupledExcitationMode::OddDifferential => [1.0, -1.0],
+            CoupledExcitationMode::EvenCommon => [1.0, 1.0],
+        };
+        if self.broadside.is_some() {
+            let spaces = self.broadside_spaces(&z)?;
+            let [between, below, above] = spaces;
+            // The same voltage over a wider space is a weaker field
+            let shortest = spaces.iter().flatten().map(|(lo, hi)| hi - lo).fold(f64::MAX, f64::min);
+            let weight = |volts: f32, (lo, hi): (f64, f64)| volts * (shortest / (hi - lo)) as f32;
+            let named = [
+                ("launch_between", between, volts_a - volts_b),
+                ("launch_b_bottom", below, volts_b),
+                ("launch_a_top", above, -volts_a),
+            ];
+            for (label, space, volts) in named {
+                if let Some(space) = space {
+                    add(label.to_owned(), Axis3D::Z, sig_y[0], space, weight(volts, space));
+                }
+            }
+            if let (None, Some([left, right])) = (below, self.guard_y_spans()) {
+                for (row, (name, volts)) in self.copper_rows(&z)?.iter().zip([("a", volts_a), ("b", volts_b)]) {
+                    let gaps = [("left", (left.1, sig_y[0].0), volts), ("right", (sig_y[0].1, right.0), -volts)];
+                    for (side, gap, volts) in gaps {
+                        add(format!("launch_{name}_{side}"), Axis3D::Y, gap, row.z(), weight(volts, gap));
+                    }
+                }
+            }
+            return Ok(out);
+        }
+        let (below_w, above_w) = match self.stripline_heights_m() {
+            None => (1.0, 0.0),
+            Some((below_m, above_m)) => {
+                let sum = below_m + above_m;
+                ((above_m / sum) as f32, -(below_m / sum) as f32)
+            }
+        };
+        let pair = [("launch_a", volts_a), ("launch_b", volts_b)];
+        let named = if self.is_coupled() { pair.to_vec() } else { vec![("launch", 1.0)] };
+        for ((prefix, volts), &y) in named.into_iter().zip(&sig_y) {
+            add(format!("{prefix}_bottom"), Axis3D::Z, y, (0.0, z.signal.0), volts * below_w);
+            if let Some(plane) = z.plane_above {
+                add(format!("{prefix}_top"), Axis3D::Z, y, (z.signal.1, plane.0), volts * above_w);
+            }
+        }
+        Ok(out)
     }
 
     /// Where the wave is measured, along the line (metres).
@@ -219,6 +372,9 @@ impl Line3d {
     /// - Single-ended: `"port1"`, `"port2"`, `"launch_bottom"` (and `"launch_top"` for stripline)
     /// - Differential: `"port1_a"`, `"port1_b"`, `"port2_a"`, `"port2_b"`,
     ///   `"launch_a_bottom"`, `"launch_b_bottom"` (and `"launch_a_top"`, `"launch_b_top"` for stripline)
+    /// - Broadside, where `a` is the upper trace: `"launch_between"`, and one to each plane or guard. The ports of `a`
+    ///   measure from the lower trace, or from its guard if there are no planes. Those of `b` measure from ground, and
+    ///   are only there with ground.
     pub fn build(&self) -> Result<ContinuousScene, String> {
         gpu_common::profile_scope!("Line3d::build");
         self.validate()?;
@@ -226,14 +382,17 @@ impl Line3d {
         let (sig_y, board_y) = self.signal_y_spans();
         let board_x = self.board_length_m();
         let run = self.run_settings();
-        let (z, plane_below_idx) = self.levels_above_plane()?;
+        let z = self.levels()?;
+        let rows = self.copper_rows(&z)?;
         let sig_t = self.signal_thickness_m();
         let lean = self.side_lean_m();
-        // Copper with the bottom `span`, or what covers it by `wider` on each side. The end of the board stays upright.
-        let etched = |(y0, y1): (f64, f64), (z0, z1): (f64, f64), wider: f64| {
+        // Copper with its base over `span`, or what covers it by `wider` on each side. The end of the board stays
+        // upright.
+        let etched = |(y0, y1): (f64, f64), row: &CopperRow, wider: f64| {
             let (y0, y1) = ((y0 - wider).max(0.0), (y1 + wider).min(board_y));
+            let (z0, z1) = (row.base, row.beyond_top(wider));
             if lean == 0.0 {
-                return Shape::cuboid([0.0, y0, z0], [board_x, y1, z1]);
+                return Shape::cuboid([0.0, y0, z0.min(z1)], [board_x, y1, z0.max(z1)]);
             }
             let top = (if y0 > 0.0 { y0 + lean } else { y0 }, if y1 < board_y { y1 - lean } else { y1 });
             let vertices = vec![[y0, z0], [y1, z0], [top.1, z1], [top.0, z1]];
@@ -244,7 +403,10 @@ impl Line3d {
 
         // Count dielectric layers between signal and bottom ground for stable "substrate" label
         let single_sub_idx = {
-            let indices: Vec<usize> = ((self.signal_layer_index + 1)..plane_below_idx)
+            let layers = self.signal_layers()?;
+            // Between broadside traces, or below the others
+            let end = if layers.len() > 1 { Some(layers[1]) } else { z.plane_below_idx };
+            let indices: Vec<usize> = ((layers[0] + 1)..end.ok_or("the line has no plane below it")?)
                 .filter(|&i| self.stackup.layers[i].is_dielectric())
                 .collect();
             (indices.len() == 1).then_some(indices[0])
@@ -261,31 +423,34 @@ impl Line3d {
             {
                 let (mut z0, mut z1) = z.layer_spans[idx];
                 let mask_m = z1 - z0;
-                if idx + 1 == self.signal_layer_index {
-                    // Also beside the copper, which is painted on top
-                    z0 = z.signal.0;
-                    if *kind == DielectricKind::SolderMask {
-                        z1 = z0 + mask_m;
-                    }
+                let covered = rows.iter().find(|row| row.cover == Some(idx));
+                let is_mask = *kind == DielectricKind::SolderMask;
+                if let Some(row) = covered {
+                    // Also beside the copper, or painted onto it
+                    let end = row.base + (row.beyond_top(mask_m) - row.top);
+                    (z0, z1) = if is_mask {
+                        (row.base.min(end), row.base.max(end))
+                    } else {
+                        (z0.min(row.base), z1.max(row.base))
+                    };
                 }
                 if z1 <= z0 {
                     continue;
                 }
                 let material = dielectric_material(material, *epsilon_r, *kind);
-                if *kind == DielectricKind::SolderMask && idx + 1 == self.signal_layer_index && sig_t > 0.0 {
+                if let Some(row) = covered.filter(|_| is_mask && sig_t > 0.0) {
                     // As thick over the copper and on its sides as on the bare board
                     let guards = self.guard_y_spans().into_iter().flatten();
                     for (i, span) in sig_y.iter().copied().chain(guards).enumerate() {
-                        let hood = etched(span, (z0, z.signal.1 + mask_m), mask_m);
-                        let id = scene.add(material.clone(), hood);
-                        scene.label(id, format!("coverlay_hood_{i}"));
+                        let id = scene.add(material.clone(), etched(span, row, mask_m));
+                        scene.label(id, format!("coverlay_hood{}_{i}", row.suffix()));
                     }
                 }
                 let id = scene.add(material, Shape::cuboid([0.0, 0.0, z0], [board_x, board_y, z1]));
                 let label = if Some(idx) == single_sub_idx {
                     "substrate".to_owned()
-                } else if *kind == DielectricKind::SolderMask && idx < self.signal_layer_index {
-                    "coverlay".to_owned()
+                } else if let Some(row) = covered.filter(|_| is_mask) {
+                    format!("coverlay{}", row.suffix())
                 } else {
                     format!("dielectric_{idx}")
                 };
@@ -304,7 +469,7 @@ impl Line3d {
                     Shape::cuboid([0.0, 0.0, z0], [board_x, board_y, z1])
                 };
                 let id = scene.add(Material::pec(), shape);
-                let name = if idx == plane_below_idx {
+                let name = if Some(idx) == z.plane_below_idx {
                     ground_bottom_id = Some(id);
                     "ground_bottom".to_owned()
                 } else if Some(idx) == z.plane_above_idx {
@@ -315,42 +480,40 @@ impl Line3d {
                 scene.label(id, name);
             }
         }
-        let ground_bottom =
-            ground_bottom_id.ok_or_else(|| "missing ground_bottom shape".to_owned())?;
 
-        // 3. Signal trace(s) on the active signal layer
-        let add_strip = |scene: &mut ContinuousScene, (y0, y1): (f64, f64), name: &str| -> ShapeId {
+        // 3. Signal trace(s) on their signal layers
+        let add_strip = |scene: &mut ContinuousScene, row: &CopperRow, (y0, y1): (f64, f64), name: &str| -> ShapeId {
             let shape = if sig_t == 0.0 {
-                Shape::sheet_xy(z.signal.0, (0.0, board_x), (y0, y1))
+                Shape::sheet_xy(row.base, (0.0, board_x), (y0, y1))
             } else {
-                etched((y0, y1), z.signal, 0.0)
+                etched((y0, y1), row, 0.0)
             };
             let id = scene.add(Material::pec(), shape);
             scene.label(id, name);
             id
         };
 
-        let trace_ids: Vec<ShapeId> = match self.topology {
-            LineTopology::SingleEnded { .. } => {
-                vec![add_strip(&mut scene, sig_y[0], "trace")]
-            }
-            LineTopology::DifferentialPair { .. } => {
-                vec![
-                    add_strip(&mut scene, sig_y[0], "trace_a"),
-                    add_strip(&mut scene, sig_y[1], "trace_b"),
-                ]
-            }
+        let traces: Vec<(&CopperRow, (f64, f64), &str)> = match (sig_y.as_slice(), rows.as_slice()) {
+            (&[a, b], [row, ..]) => vec![(row, a, "trace_a"), (row, b, "trace_b")],
+            (&[y], [upper, lower]) => vec![(upper, y, "trace_a"), (lower, y, "trace_b")],
+            _ => vec![(&rows[0], sig_y[0], "trace")],
         };
+        let trace_ids: Vec<ShapeId> =
+            traces.into_iter().map(|(row, y, name)| add_strip(&mut scene, row, y, name)).collect();
 
         // 4. Optional coplanar guard traces & ground stitching vias
+        // On each layer, from the top
+        let mut left_guard_ids = Vec::new();
         if let (Some(guard), Some([left_y, right_y])) = (self.coplanar_guard, self.guard_y_spans())
         {
-            add_strip(&mut scene, left_y, "guard_left");
-            add_strip(&mut scene, right_y, "guard_right");
+            for row in &rows {
+                left_guard_ids.push(add_strip(&mut scene, row, left_y, &format!("guard_left{}", row.suffix())));
+                add_strip(&mut scene, row, right_y, &format!("guard_right{}", row.suffix()));
+            }
             if let Some(vias) = guard.stitching {
                 let y_left = left_y.1 - vias.inset_from_edge_m;
                 let y_right = right_y.0 + vias.inset_from_edge_m;
-                let z_via_lo = z.layer_spans[plane_below_idx].1;
+                let z_via_lo = z.plane_below.map_or(rows[rows.len() - 1].base, |(_, top)| top);
                 let z_via_hi = z.plane_above.map(|(bottom, _)| bottom).unwrap_or(z.signal.0);
                 let via_h = z_via_hi - z_via_lo;
                 let via_zc = 0.5 * (z_via_lo + z_via_hi);
@@ -371,32 +534,9 @@ impl Line3d {
         }
 
         // 5. Launch source(s)
-        let add_launch = |scene: &mut ContinuousScene, (y0, y1): (f64, f64), prefix: &str| {
-            let bot_src = scene.add_source(
-                Aabb::cuboid([run.launch_x_m, y0, 0.0], [run.launch_x_m, y1, z.signal.0]),
-                Axis3D::Z,
-            );
-            scene.label(bot_src, format!("{prefix}_bottom"));
-            if let Some(z_top_lo) = z.plane_above.map(|(bottom, _)| bottom) {
-                let top_src = scene.add_source(
-                    Aabb::cuboid(
-                        [run.launch_x_m, y0, z.signal.1],
-                        [run.launch_x_m, y1, z_top_lo],
-                    ),
-                    Axis3D::Z,
-                );
-                scene.label(top_src, format!("{prefix}_top"));
-            }
-        };
-
-        match self.topology {
-            LineTopology::SingleEnded { .. } => {
-                add_launch(&mut scene, sig_y[0], "launch");
-            }
-            LineTopology::DifferentialPair { .. } => {
-                add_launch(&mut scene, sig_y[0], "launch_a");
-                add_launch(&mut scene, sig_y[1], "launch_b");
-            }
+        for launch in self.launches()? {
+            let id = scene.add_source(launch.region, launch.axis);
+            scene.label(id, launch.label);
         }
 
         // 6. Two measurement planes (`LinePort`s) along `x`
@@ -407,38 +547,38 @@ impl Line3d {
         if let Some(guard) = self.coplanar_guard {
             margin_across = margin_across.min(0.45 * guard.gap_m);
         }
-        let margin_above = match z.plane_above.map(|(bottom, _)| bottom) {
+        let mut margin_above = match z.plane_above.map(|(bottom, _)| bottom) {
             None => run.loop_margin_above_m,
             Some(z_top_lo) => run.loop_margin_above_m.min(0.6 * (z_top_lo - z.signal.1)),
         };
 
-        let [x1, x2] = self.port_x_m();
-        match self.topology {
-            LineTopology::SingleEnded { .. } => {
-                let p1 = scene.add_line_port(
-                    LinePort::new(Axis3D::X, x1, trace_ids[0], ground_bottom)
-                        .margins(margin_across, margin_above),
-                );
-                scene.label(p1, "port1");
-                let p2 = scene.add_line_port(
-                    LinePort::new(Axis3D::X, x2, trace_ids[0], ground_bottom)
-                        .margins(margin_across, margin_above),
-                );
-                scene.label(p2, "port2");
-            }
-            LineTopology::DifferentialPair { .. } => {
-                for (plane_idx, x) in [(1, x1), (2, x2)] {
-                    let pa = scene.add_line_port(
-                        LinePort::new(Axis3D::X, x, trace_ids[0], ground_bottom)
-                            .margins(margin_across, margin_above),
-                    );
-                    scene.label(pa, format!("port{plane_idx}_a"));
-                    let pb = scene.add_line_port(
-                        LinePort::new(Axis3D::X, x, trace_ids[1], ground_bottom)
-                            .margins(margin_across, margin_above),
-                    );
-                    scene.label(pb, format!("port{plane_idx}_b"));
+        // A trace, what its voltage is measured from, and the suffix of its label
+        let mut ports: Vec<(ShapeId, ShapeId, &str)> = Vec::new();
+        match (trace_ids.as_slice(), ground_bottom_id) {
+            (&[upper, lower], ground) if self.broadside.is_some() => {
+                // Less than half of the way to the other trace
+                margin_above = margin_above.min(0.45 * (rows[0].base - rows[1].base));
+                if self.is_upper_measured_from_lower() {
+                    ports.push((upper, lower, "_a"));
+                    ports.extend(ground.map(|ground| (lower, ground, "_b")));
+                } else {
+                    // The loops are now higher than wide
+                    let either = margin_across.min(margin_above);
+                    (margin_across, margin_above) = (either, either);
+                    for ((trace, name), &guard) in [(upper, "_a"), (lower, "_b")].into_iter().zip(&left_guard_ids) {
+                        ports.push((trace, guard, name));
+                    }
                 }
+            }
+            (&[a, b], Some(ground)) => ports.extend([(a, ground, "_a"), (b, ground, "_b")]),
+            (&[trace], Some(ground)) => ports.push((trace, ground, "")),
+            _ => return Err("the line has no plane below it".to_owned()),
+        }
+        for (plane, x) in [1, 2].into_iter().zip(self.port_x_m()) {
+            for &(signal, reference, suffix) in &ports {
+                let port = LinePort::new(Axis3D::X, x, signal, reference).margins(margin_across, margin_above);
+                let id = scene.add_line_port(port);
+                scene.label(id, format!("port{plane}{suffix}"));
             }
         }
 
@@ -456,12 +596,18 @@ impl Line3d {
         let run = self.run_settings();
         let at_resolution = C0_SI / (run.f_max_hz * n * r);
         let (sig_y, _) = self.signal_y_spans();
-        let (z, plane_below_idx) = self.levels_above_plane()?;
+        let z = self.levels()?;
+        let rows = self.copper_rows(&z)?;
+        let lowest = rows[rows.len() - 1].z().0;
         let reach = match z.plane_above.map(|(bottom, _)| bottom) {
+            _ if self.broadside.is_some() => {
+                let spaces = self.broadside_spaces(&z)?.into_iter().flatten();
+                spaces.map(|(lo, hi)| hi - lo).fold(f64::MAX, f64::min).max(r)
+            }
             None => z.signal.0.max(r),
             Some(z_top_lo) => z.signal.0.min((z_top_lo - z.signal.1).max(r)).max(r),
         };
-        let z_lo = z.layer_spans[plane_below_idx].0;
+        let z_lo = z.plane_below.map_or(z.board.0.min(lowest) - reach, |(bottom, _)| bottom);
         let z_hi = z.plane_above.map(|(_, top)| top).unwrap_or(z.board.1.max(z.signal.1) + reach);
 
         let span = |axis: Axis3D, (lo, hi): (f64, f64)| {
@@ -492,7 +638,7 @@ impl Line3d {
             r,
         );
         if self.side_lean_m() > 0.0 {
-            mesher = self.cut_edges(mesher, &sig_y, z.signal)?;
+            mesher = self.cut_edges(mesher, &sig_y, &rows)?;
         }
         if self.coplanar_guard.and_then(|g| g.stitching).is_some() {
             mesher.snap_tolerance = 0.4 * r;
@@ -503,7 +649,7 @@ impl Line3d {
 
         let pml_er_eff = if let Some(d_below) = self
             .stackup
-            .dielectric_between(self.signal_layer_index, plane_below_idx)
+            .dielectric_between(self.signal_layer_index, z.plane_below_idx.unwrap_or(self.signal_layer_index))
         {
             if let Some(p_top) = z.plane_above_idx {
                 let er_top = self
@@ -532,7 +678,7 @@ impl Line3d {
     /// Puts the bottom edges of etched copper a third of a cell from a grid line inside of it. On a line, an edge acts as
     /// if the copper were wider (@pitfall(PIT-007)). The mesher does that by itself for sheets. Copper that cuts cells may
     /// also end inside of them, but its bounding box would ask for lines at its edges.
-    fn cut_edges(&self, mut mesher: Mesher, sig_y: &[(f64, f64)], signal: (f64, f64)) -> Result<Mesher, String> {
+    fn cut_edges(&self, mut mesher: Mesher, sig_y: &[(f64, f64)], rows: &[CopperRow]) -> Result<Mesher, String> {
         let scene = self.build()?;
         for (id, op) in scene.shapes() {
             if matches!(op.shape(), Shape::Extruded2d { .. }) {
@@ -561,11 +707,15 @@ impl Line3d {
             }
         }
         // Its flat sides keep their lines, and so does the solder mask on top
-        lines(Axis3D::Z, signal.0, signal.1, r);
-        if let Some(above) = self.signal_layer_index.checked_sub(1).map(|i| &self.stackup.layers[i])
-            && matches!(above.kind, StackupLayerKind::Dielectric { kind: DielectricKind::SolderMask, .. })
-        {
-            lines(Axis3D::Z, signal.1, signal.1 + above.thickness_m, r);
+        for row in rows {
+            let (lo, hi) = row.z();
+            lines(Axis3D::Z, lo, hi, r);
+            if let Some(cover) = row.cover.map(|i| &self.stackup.layers[i])
+                && matches!(cover.kind, StackupLayerKind::Dielectric { kind: DielectricKind::SolderMask, .. })
+            {
+                let end = row.beyond_top(cover.thickness_m);
+                lines(Axis3D::Z, row.top.min(end), row.top.max(end), r);
+            }
         }
         Ok(mesher)
     }

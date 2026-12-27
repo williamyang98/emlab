@@ -14,7 +14,7 @@ use gpu_common::{GpuContext, GpuStream, primitives::Axis3D};
 use rf_math::{C0_SI, bipolar_gaussian_pulse_timed, gaussian_pulse_steps, recommended_gaussian_pulse};
 
 use crate::{
-    CoupledExcitationMode, Line3d, LineTopology,
+    Line3d,
     results::{TransmissionLineResults, extract_coupled, extract_single_ended},
 };
 
@@ -29,6 +29,11 @@ pub enum BakedLinePorts {
         port1_b: PortProbe,
         port2_a: PortProbe,
         port2_b: PortProbe,
+    },
+    /// Broadside traces without ground, measured from the lower to the upper one.
+    Ungrounded {
+        port1: PortProbe,
+        port2: PortProbe,
     },
 }
 
@@ -55,7 +60,7 @@ impl PulsedRun for TransmissionLineProbeSet {
 
     fn probes(&self) -> Vec<&ProbeHandle> {
         match &self.ports {
-            BakedLinePorts::SingleEnded { port1, port2 } => {
+            BakedLinePorts::SingleEnded { port1, port2 } | BakedLinePorts::Ungrounded { port1, port2 } => {
                 vec![
                     &port1.v_probe,
                     &port1.i_probe,
@@ -114,10 +119,38 @@ impl PulsedRun for TransmissionLineProbeSet {
                 port2_a,
                 port2_b,
             } => {
-                let (v1_a, i1_a) = port1_a.extract_vi_from_history();
+                let (mut v1_a, i1_a) = port1_a.extract_vi_from_history();
                 let (v1_b, i1_b) = port1_b.extract_vi_from_history();
-                let (v2_a, i2_a) = port2_a.extract_vi_from_history();
+                let (mut v2_a, i2_a) = port2_a.extract_vi_from_history();
                 let (v2_b, i2_b) = port2_b.extract_vi_from_history();
+                if self.config.is_upper_measured_from_lower() {
+                    for (a, b) in [(&mut v1_a, &v1_b), (&mut v2_a, &v2_b)] {
+                        a.iter_mut().zip(b).for_each(|(a, b)| *a += b);
+                    }
+                }
+                extract_coupled(
+                    &self.config,
+                    self.mesh.clone(),
+                    steps_completed,
+                    self.total_steps,
+                    v1_a,
+                    i1_a,
+                    v1_b,
+                    i1_b,
+                    v2_a,
+                    i2_a,
+                    v2_b,
+                    i2_b,
+                )
+            }
+            BakedLinePorts::Ungrounded { port1, port2 } => {
+                // What flows into one trace comes back through the other
+                let halves = |port: &PortProbe| {
+                    let (v, i) = port.extract_vi_from_history();
+                    let scaled = |x: &[f64], by: f64| x.iter().map(|x| by * x).collect::<Vec<f64>>();
+                    [scaled(&v, 0.5), i.clone(), scaled(&v, -0.5), scaled(&i, -1.0)]
+                };
+                let ([v1_a, i1_a, v1_b, i1_b], [v2_a, i2_a, v2_b, i2_b]) = (halves(port1), halves(port2));
                 extract_coupled(
                     &self.config,
                     self.mesh.clone(),
@@ -166,61 +199,16 @@ impl TransmissionLineSimulation {
     ) -> Result<Self, String> {
         gpu_common::profile_scope!("TransmissionLineSimulation::from_meshed");
         // Resolve feature IDs before baking
-        let is_stripline = config.is_stripline();
-        let (bot_w, top_w) = match config.stripline_heights_m() {
-            None => (1.0f32, 0.0f32),
-            Some((height_below_m, height_above_m)) => {
-                // Zero net voltage between bottom and top ground planes -> pure stripline TEM mode
-                let sum = height_below_m + height_above_m;
-                (
-                    (height_above_m / sum) as f32,
-                    -(height_below_m / sum) as f32,
-                )
-            }
+        let launches = config.launches()?.into_iter();
+        let source_specs = launches
+            .map(|launch| Ok((scene.find_source(&launch.label)?, launch.weight)))
+            .collect::<Result<Vec<(SourceId, f32)>, String>>()?;
+        let names: &[&str] = match (config.is_coupled(), config.has_ground()) {
+            (false, _) => &["port1", "port2"],
+            (true, true) => &["port1_a", "port1_b", "port2_a", "port2_b"],
+            (true, false) => &["port1_a", "port2_a"],
         };
-
-        let mut source_specs: Vec<(SourceId, f32)> = Vec::new();
-        let mut push_trace_launch = |prefix: &str, mode_scale: f32| -> Result<(), String> {
-            let bot = scene.find_source(&format!("{prefix}_bottom"))?;
-            source_specs.push((bot, mode_scale * bot_w));
-            if is_stripline {
-                let top = scene.find_source(&format!("{prefix}_top"))?;
-                source_specs.push((top, mode_scale * top_w));
-            }
-            Ok(())
-        };
-
-        match config.topology {
-            LineTopology::SingleEnded { .. } => {
-                push_trace_launch("launch", 1.0)?;
-            }
-            LineTopology::DifferentialPair { .. } => {
-                let (sa, sb) = match config.settings_3d.excitation {
-                    CoupledExcitationMode::SingleEndedModal => (1.0, 0.0),
-                    CoupledExcitationMode::OddDifferential => (1.0, -1.0),
-                    CoupledExcitationMode::EvenCommon => (1.0, 1.0),
-                };
-                push_trace_launch("launch_a", sa)?;
-                push_trace_launch("launch_b", sb)?;
-            }
-        }
-
-        let port_ids = match config.topology {
-            LineTopology::SingleEnded { .. } => {
-                vec![
-                    scene.find_line_port("port1")?,
-                    scene.find_line_port("port2")?,
-                ]
-            }
-            LineTopology::DifferentialPair { .. } => {
-                vec![
-                    scene.find_line_port("port1_a")?,
-                    scene.find_line_port("port1_b")?,
-                    scene.find_line_port("port2_a")?,
-                    scene.find_line_port("port2_b")?,
-                ]
-            }
-        };
+        let port_ids = names.iter().map(|name| scene.find_line_port(name)).collect::<Result<Vec<_>, _>>()?;
 
         let sim = discrete
             .bake_simulation(stream)
@@ -237,35 +225,18 @@ impl TransmissionLineSimulation {
             source_weights.push(w);
         }
 
-        let ports = match config.topology {
-            LineTopology::SingleEnded { .. } => BakedLinePorts::SingleEnded {
-                port1: sim
-                    .line_port(port_ids[0])
-                    .cloned()
-                    .ok_or("port1 was not baked")?,
-                port2: sim
-                    .line_port(port_ids[1])
-                    .cloned()
-                    .ok_or("port2 was not baked")?,
+        let port = |i: usize| {
+            sim.line_port(port_ids[i]).cloned().ok_or_else(|| format!("{} was not baked", names[i]))
+        };
+        let ports = match (config.is_coupled(), config.has_ground()) {
+            (false, _) => BakedLinePorts::SingleEnded { port1: port(0)?, port2: port(1)? },
+            (true, true) => BakedLinePorts::Coupled {
+                port1_a: port(0)?,
+                port1_b: port(1)?,
+                port2_a: port(2)?,
+                port2_b: port(3)?,
             },
-            LineTopology::DifferentialPair { .. } => BakedLinePorts::Coupled {
-                port1_a: sim
-                    .line_port(port_ids[0])
-                    .cloned()
-                    .ok_or("port1_a was not baked")?,
-                port1_b: sim
-                    .line_port(port_ids[1])
-                    .cloned()
-                    .ok_or("port1_b was not baked")?,
-                port2_a: sim
-                    .line_port(port_ids[2])
-                    .cloned()
-                    .ok_or("port2_a was not baked")?,
-                port2_b: sim
-                    .line_port(port_ids[3])
-                    .cloned()
-                    .ok_or("port2_b was not baked")?,
-            },
+            (true, false) => BakedLinePorts::Ungrounded { port1: port(0)?, port2: port(1)? },
         };
 
         // Compute pulse and total steps matching microstrip_z0 / coupled_microstrip physics
@@ -278,8 +249,8 @@ impl TransmissionLineSimulation {
         let one_way_steps = (config.line_length_m() / (v_phase * dt)).ceil() as usize;
 
         let f_max_hz = config.run_settings().f_max_hz;
-        let (pulse, total_steps) = match config.topology {
-            LineTopology::SingleEnded { .. } => {
+        let (pulse, total_steps) = match config.is_coupled() {
+            false => {
                 if config.uses_pec_sheets() && !config.is_stripline() {
                     let mut p = bipolar_gaussian_pulse_timed(dt, f_max_hz);
                     let total = (p.len() + (3.5 * one_way_steps as f64).ceil() as usize).max(300);
@@ -292,7 +263,7 @@ impl TransmissionLineSimulation {
                     (p, total)
                 }
             }
-            LineTopology::DifferentialPair { .. } => {
+            true => {
                 let pulse_len = gaussian_pulse_steps(dt, f_max_hz, 20.0, 4.5);
                 let refl_steps =
                     (2.0 * config.settings_3d.max_reflections * one_way_steps as f64).ceil() as usize;

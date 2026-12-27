@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     cpml::{PmlConfig, PmlFaceThickness},
-    cut_copper::CutCopper,
+    cut_copper::{CutCopper, flatten},
     error::{FdtdError, FdtdResult},
     features::{
         FarFieldId, LinePortId, LinePortSpec, LoadId, LumpedPortSpec, PortId, ProbeId,
@@ -217,7 +217,7 @@ pub(super) fn discretise(
     }
     for (i, port) in scene.line_ports.iter().enumerate() {
         let id = SceneId::LinePort(LinePortId(i as u32));
-        let spec = line_port_spec(&mut f, id, port)?;
+        let spec = line_port_spec(&mut f, &d.cut_copper, id, port)?;
         d.add_line_port(spec)?;
     }
     d.validate()?;
@@ -679,7 +679,7 @@ fn clip_to_grid(grid: &MeshGrid, b: Aabb) -> Aabb {
 }
 
 /// Lowers a [`LinePort`] to its voltage and current probes on the snapped grid.
-fn line_port_spec(f: &mut Features, id: SceneId, port: &LinePort) -> FdtdResult<LinePortSpec> {
+fn line_port_spec(f: &mut Features, cut: &CutCopper, id: SceneId, port: &LinePort) -> FdtdResult<LinePortSpec> {
     let (scene, grid) = (f.scene, f.grid);
     let who = || scene.describe(id);
     let fail = |msg: String| FdtdError::Meshing(format!("{}: {msg}", who()));
@@ -720,11 +720,26 @@ fn line_port_spec(f: &mut Features, id: SceneId, port: &LinePort) -> FdtdResult<
 
     // Voltage: the line across the gap, under the middle of the signal.
     let w_centre = (n(s.lo, across) + n(s.hi, across)) / 2;
+    // Where a slanted side cuts the last edge, some of the voltage is on that edge. It is 0 on edges inside of copper.
+    let r = grid
+        .snap_box(clip_to_grid(grid, layout.reference))
+        .map_err(|e| fail(e.to_string()))?;
+    let is_cut = |node: usize| {
+        let edge = at(plane, node, w_centre).map(|v| v as usize);
+        cut.free_edge(gap, flatten(gap.edge_shape(size), edge)).is_some_and(|free| free > 0.0)
+    };
+    let (mut v_lo, mut v_hi) = (ref_face, sig_face);
+    while v_lo > (n(r.lo, gap) + ref_face) / 2 && is_cut(v_lo - 1) {
+        v_lo -= 1;
+    }
+    while v_hi < (sig_face + n(s.hi, gap)) / 2 && is_cut(v_hi) {
+        v_hi += 1;
+    }
     let voltage = ProbeSpec::line_voltage(
         format!("{label}_v"),
         gap,
-        at(plane, ref_face, w_centre),
-        (sig_face - ref_face) as u32,
+        at(plane, v_lo, w_centre),
+        (v_hi - v_lo) as u32,
     );
 
     // Current: the loop around the signal, on the edges either side of the plane.

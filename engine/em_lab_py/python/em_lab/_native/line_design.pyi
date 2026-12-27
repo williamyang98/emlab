@@ -240,8 +240,8 @@ class LineConfig:
           unless you give `settings_2d`, a side without one gets enough air.
           `to_broadside()` adds the second layer for you.
         - `settings_2d` and `settings_3d` are how each solver is to solve the line. The 3D solver
-          doesn't take broadside traces yet, and gives etched copper straight sides, with the mean
-          of the top and bottom width.
+          only takes broadside traces that are right above each other, with one trace per layer and
+          the same layers above and below them.
         """
     def replace(
         self,
@@ -274,7 +274,8 @@ class LineConfig:
         """The common structures on a typical FR-4 board by name, the same as in the app. Each is
         close to 50 ohm, or 100 ohm for a pair. Only broadside mirrored pairs are close to 50 ohm
         too, because each of their nets has two traces. All have etched sides, and the microstrips
-        lie under solder mask. The 3D solver takes all but the broadside ones."""
+        lie under solder mask. The 3D solver takes all but the broadside mirrored
+        ones."""
     @staticmethod
     def microstrip_50ohm_fr4() -> LineConfig:
         """A trace of copper as thick as a cell of 0.2 mm, on 0.8 mm of FR-4."""
