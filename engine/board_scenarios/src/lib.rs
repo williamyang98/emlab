@@ -50,6 +50,8 @@ pub enum BoardScenarioId {
     MeasuredStub,
     /// A built-in line in 2D and 3D.
     Line2dAnd3d(LinePreset),
+    /// A stripline with a hatched plane, measured from that plane and from the solid one.
+    HatchedPlane,
 }
 
 static ALL: LazyLock<Vec<BoardScenarioId>> = LazyLock::new(|| {
@@ -61,7 +63,7 @@ static ALL: LazyLock<Vec<BoardScenarioId>> = LazyLock::new(|| {
     let with_loss = presets::WITH_LOSS.into_iter().map(Id::Via25dAnd3dLoss);
     let vias = vias.chain([Id::Via25dAnd3dLayers, Id::Via25dAnd3dSlot]).chain(with_loss);
     let traces = TraceCase::ALL.into_iter().map(Id::Trace).chain([Id::TraceDirections, Id::MeasuredStub]);
-    vias.chain(traces).chain(lines::PRESETS.into_iter().map(Id::Line2dAnd3d)).collect()
+    vias.chain(traces).chain(lines::PRESETS.into_iter().map(Id::Line2dAnd3d)).chain([Id::HatchedPlane]).collect()
 });
 
 impl BoardScenarioId {
@@ -84,6 +86,7 @@ impl BoardScenarioId {
             Self::TraceDirections => "trace_3d/line_directions",
             Self::MeasuredStub => "trace_measured/antmicro_stub_short",
             Self::Line2dAnd3d(preset) => lines::slug(preset),
+            Self::HatchedPlane => "line_3d/hatched_plane",
         }
     }
 
@@ -100,6 +103,7 @@ impl BoardScenarioId {
             Self::TraceDirections => "Straight line at 0° and 45°",
             Self::MeasuredStub => "Line with an open stub, measured",
             Self::Line2dAnd3d(preset) => lines::title(preset),
+            Self::HatchedPlane => "Stripline with a hatched plane",
         }
     }
 
@@ -113,14 +117,14 @@ impl BoardScenarioId {
             | Self::Via25dAnd3dLoss(_) => "Vias in 2.5D and 3D",
             Self::Trace(_) | Self::TraceDirections => "Traces in 2.5D and 3D",
             Self::MeasuredStub => "Measured traces",
-            Self::Line2dAnd3d(_) => "Lines in 2D and 3D",
+            Self::Line2dAnd3d(_) | Self::HatchedPlane => "Lines in 2D and 3D",
         }
     }
 
     pub fn tier(self) -> Tier {
         match self {
             Self::Via25dImpedora(_) | Self::Trace(_) | Self::MeasuredStub => Tier::Quick,
-            Self::TraceDirections | Self::Line2dAnd3d(_) => Tier::Standard,
+            Self::TraceDirections | Self::Line2dAnd3d(_) | Self::HatchedPlane => Tier::Standard,
             // One through the board, one blind and one with a stub, as each takes 10 to 20 seconds
             Self::Via3dImpedora(ImpedoraVia::Ms2Ms2 | ImpedoraVia::Ms2Bl5 | ImpedoraVia::Ms2Th2) => Tier::Standard,
             Self::Via3dImpedora(_)
@@ -145,12 +149,13 @@ impl BoardScenarioId {
                 ComparedWith::OtherSolver
             }
             Self::MeasuredStub => ComparedWith::Measurement,
+            Self::HatchedPlane => ComparedWith::Limits,
         }
     }
 
     /// Whether the 3D solver is what it tests, and not 2.5D.
     pub fn is_3d(self) -> bool {
-        matches!(self, Self::Via3dImpedora(_) | Self::Via3dImpedoraFine(_) | Self::Line2dAnd3d(_))
+        matches!(self, Self::Via3dImpedora(_) | Self::Via3dImpedoraFine(_) | Self::Line2dAnd3d(_) | Self::HatchedPlane)
     }
 
     pub fn needs_gpu(self) -> bool {
@@ -207,6 +212,7 @@ impl BoardScenarioId {
             Self::Line2dAnd3d(preset) => {
                 RunningBoardScenario::new(ctx, on_progress, move |env| lines::compare(env, preset))
             }
+            Self::HatchedPlane => RunningBoardScenario::new(ctx, on_progress, lines::compare_hatched),
         }
     }
 }

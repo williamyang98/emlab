@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use design_runs::Fit;
 use egui_kittest::{Harness, kittest::{NodeT as _, Queryable as _}};
-use line_design::{Broadside, CoplanarGuard, GuardStitchingVias, LineConfig, LineTopology};
+use line_design::{Broadside, CoplanarGuard, GuardStitchingVias, HatchAngle, LineConfig, LineTopology, PlaneHatch};
 use page_line::{CurvesView, LinePage, Tab};
 use rf_math::{LineParam, LineTarget};
 use visualiser_ui::{kittest, profiler_panel::SharedProfiler, ui::theme};
@@ -95,6 +95,36 @@ fn dashes(h: &Page) -> usize {
 
 fn set_width(h: &mut Page, width_m: f64) {
     h.state_mut().page.design_mut().set_param(LineParam::TraceWidth, width_m);
+}
+
+#[test]
+fn gpu_a_hatched_plane_is_only_solved_in_3d() {
+    let mut h = harness(single());
+    wait_for_2d(&mut h);
+    let hatch = PlaneHatch { bar_m: 1.2e-3, gap_m: 1.2e-3, angle: HatchAngle::Straight, shift_m: 0.0 };
+    h.state_mut().page.design_mut().hatch_below = Some(hatch);
+    h.run_steps(3);
+    assert_eq!(h.state().chip(), "Needs 3D");
+    let not_in_2d = "Not in 2D";
+    h.get_by_label_contains(not_in_2d);
+    assert!(h.get_by_label("Find W").accesskit_node().is_disabled());
+    // The numbers of the solid plane are gone, and not only grey. Those of 3D are still to come
+    assert_eq!(dashes(&h), 5);
+    for tab in [Tab::Curves, Tab::Workbench2d] {
+        h.state_mut().page.show(tab);
+        h.run_steps(3);
+        h.get_by_label_contains(not_in_2d);
+    }
+    h.state_mut().page.show(Tab::Calculator);
+
+    run_3d(&mut h);
+    assert_eq!(h.state().chip(), "3D up to date");
+    assert_eq!(dashes(&h), 0);
+    // Back to a solid plane, which 2D has solved before
+    h.state_mut().page.design_mut().hatch_below = None;
+    wait_for_2d(&mut h);
+    assert_eq!(h.state().chip(), "3D outdated");
+    h.get_by_label_contains("hatched planes");
 }
 
 #[test]

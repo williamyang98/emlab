@@ -1,6 +1,6 @@
-//! The same line in 2D and 3D, for each of the built-in ones that 3D can do.
+//! The same line in 2D and 3D, for each of the built-in ones that 3D can do. And hatched planes, which only 3D can do.
 
-use line_design::{LineConfig, LinePreset};
+use line_design::{HatchAngle, LineConfig, LinePreset, PlaneHatch};
 use rf_math::LineMode;
 use sim_report::{InfoRow, Report};
 use transmission_line_2d::Line2d;
@@ -9,7 +9,7 @@ use transmission_line_3d::{Line3d, TransmissionLineSimulation};
 use crate::{checks, running::Env};
 
 /// Those that 3D can do. Mirrored broadside pairs are only for 2D.
-pub(crate) const PRESETS: [LinePreset; 12] = [
+pub(crate) const PRESETS: [LinePreset; 13] = [
     LinePreset::MicrostripSingle,
     LinePreset::MicrostripDifferential,
     LinePreset::MicrostripCoplanarSingle,
@@ -22,6 +22,7 @@ pub(crate) const PRESETS: [LinePreset; 12] = [
     LinePreset::MicrostripBroadsideCoplanarPair,
     LinePreset::StriplineBroadsidePair,
     LinePreset::StriplineBroadsideCoplanarPair,
+    LinePreset::FlexDifferential,
 ];
 
 pub(crate) fn slug(preset: LinePreset) -> &'static str {
@@ -38,6 +39,7 @@ pub(crate) fn slug(preset: LinePreset) -> &'static str {
         LinePreset::MicrostripBroadsideCoplanarPair => "line_2d_3d/broadside_coplanar",
         LinePreset::StriplineBroadsidePair => "line_2d_3d/stripline_broadside",
         LinePreset::StriplineBroadsideCoplanarPair => "line_2d_3d/stripline_broadside_coplanar",
+        LinePreset::FlexDifferential => "line_2d_3d/flex_pair",
         _ => unreachable!("3D has no mirrored broadside traces"),
     }
 }
@@ -56,6 +58,7 @@ pub(crate) fn title(preset: LinePreset) -> &'static str {
         LinePreset::MicrostripBroadsideCoplanarPair => "Line in 2D and 3D, coplanar broadside pair",
         LinePreset::StriplineBroadsidePair => "Line in 2D and 3D, broadside stripline pair",
         LinePreset::StriplineBroadsideCoplanarPair => "Line in 2D and 3D, coplanar broadside stripline pair",
+        LinePreset::FlexDifferential => "Line in 2D and 3D, pair on polyimide",
         _ => unreachable!("3D has no mirrored broadside traces"),
     }
 }
@@ -96,4 +99,45 @@ pub(crate) async fn compare(env: Env, preset: LinePreset) -> Result<Report, Stri
         report.metrics.push(checks::ratio(&name, eps_eff, (1.0, ""), 0.98..=1.02));
     }
     Ok(report)
+}
+
+/// A stripline with one plane hatched: first the one that the ports measure from, then the other. In the middle between
+/// the planes, both are the same line.
+pub(crate) async fn compare_hatched(env: Env) -> Result<Report, String> {
+    let solid = LineConfig::from_preset(LinePreset::StriplineSingle);
+    let in_2d = env.solve(Line2d(solid.clone()).prepare()?).await?.modes().single.ok_or("2D has no impedance")?;
+    let hatch = Some(PlaneHatch { bar_m: 0.2e-3, gap_m: 0.6e-3, angle: HatchAngle::Diagonal, shift_m: 0.1e-3 });
+    let mut modes = Vec::new();
+    for line in [
+        LineConfig { hatch_below: hatch, ..solid.clone() },
+        LineConfig { hatch_above: hatch, ..solid.clone() },
+    ] {
+        let results = env.simulate(|ctx| {
+            let stream = ctx.stream(Some("line_3d_hatched"));
+            Ok(TransmissionLineSimulation::from_config(stream, Line3d(line))?.0.into_parts())
+        });
+        modes.push(results.await?.modes().single.ok_or("the 3D simulation has no impedance")?);
+    }
+    let [below, above] = [modes[0], modes[1]];
+    let er = f64::from(solid.stackup.max_epsilon_r());
+    Ok(Report {
+        summary: format!("{:.1} Ω, and {:.1} Ω with solid planes", below.z0_ohms, in_2d.z0_ohms),
+        info: vec![InfoRow::new("Hatch", "Bars of 0.2 mm and gaps of 0.6 mm at 45°".to_owned())],
+        metrics: vec![
+            checks::ratio(
+                "Z0, lower plane hatched to upper one",
+                [below.z0_ohms, above.z0_ohms],
+                (1.0, "Ω"),
+                0.98..=1.02,
+            ),
+            checks::ratio("Effective εr to that of the board", [below.eps_eff, er], (1.0, ""), 0.98..=1.02),
+            checks::ratio(
+                "Z0, hatched to solid in 2D",
+                [below.z0_ohms, in_2d.z0_ohms],
+                (1.0, "Ω"),
+                1.02..=1.08,
+            ),
+        ],
+        ..Report::default()
+    })
 }

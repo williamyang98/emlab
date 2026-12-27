@@ -5,10 +5,10 @@
 //! (Yee view).
 
 use bytemuck::{Pod, Zeroable};
-use cgmath::{InnerSpace, Matrix3, Quaternion, Rotation, Vector3};
+use cgmath::{InnerSpace, Matrix3, Quaternion, Rad, Rotation, Vector3};
 use ec_fdtd_3d::{
     ContinuousScene, DiscreteScene, Material, MeshReport, Shape,
-    scene::{CsgOp, sheet_point_to_3d, sheet_tangential_axes},
+    scene::{CsgOp, Profile2d, sheet_point_to_3d, sheet_tangential_axes},
 };
 use gpu_common::primitives::{Axis3D, HasAxis3D};
 
@@ -108,6 +108,30 @@ fn axis_to_local_z_basis(axis: Axis3D) -> Matrix3<f64> {
     )
 }
 
+/// The middle, half the size, and the turn (radians) of the smallest rectangle around `profile`: the profile itself if
+/// that is a rectangle, however it is turned. All others get one along the axes.
+fn rectangle_around(profile: &Profile2d) -> ([f64; 2], [f64; 2], f64) {
+    if let Profile2d::Polygon { vertices } = profile
+        && let &[a, b, c, d] = vertices.as_slice()
+    {
+        let to = |p: [f64; 2], q: [f64; 2]| [q[0] - p[0], q[1] - p[1]];
+        let ([ux, uy], [vx, vy]) = (to(a, b), to(b, c));
+        let size = [ux.hypot(uy), vx.hypot(vy)];
+        let slack = 1e-6 * size[0].min(size[1]);
+        // Its diagonals have the same middle, and its sides are at a right angle
+        let middles = [[a, c], [b, d]].map(|[p, q]| [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1])]);
+        let apart = to(middles[0], middles[1]);
+        if slack > 0.0
+            && apart[0].hypot(apart[1]) < slack
+            && (ux * vx + uy * vy).abs() < slack * size[0].max(size[1])
+        {
+            return (middles[0], size.map(|side| 0.5 * side), uy.atan2(ux));
+        }
+    }
+    let (lo, hi) = profile.aabb_2d();
+    ([0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])], [0.5 * (hi[0] - lo[0]), 0.5 * (hi[1] - lo[1])], 0.0)
+}
+
 fn flatten_shape(
     prim: &Shape,
     parent_rot: Quaternion<f64>,
@@ -201,19 +225,19 @@ fn flatten_shape(
             range,
             profile,
         } => {
-            let (lo, hi) = profile.aabb_2d();
-            let u_mid = 0.5 * (lo[0] + hi[0]);
-            let v_mid = 0.5 * (lo[1] + hi[1]);
+            let ([u_mid, v_mid], [hu, hv], turn) = rectangle_around(profile);
             let w_mid = 0.5 * (range.0 + range.1);
             let local_center = sheet_point_to_3d(*axis, w_mid, u_mid, v_mid);
             let world_center = parent_rot.rotate_vector(local_center) + parent_trans;
-            let inv_rot = axis_to_local_z_basis(*axis) * Matrix3::from(parent_rot.conjugate());
+            let inv_rot = Matrix3::from_angle_z(Rad(-turn))
+                * axis_to_local_z_basis(*axis)
+                * Matrix3::from(parent_rot.conjugate());
             (
                 PRIM_BOX,
                 world_center,
                 [
-                    (0.5 * (hi[0] - lo[0])) as f32,
-                    (0.5 * (hi[1] - lo[1])) as f32,
+                    hu as f32,
+                    hv as f32,
                     (0.5 * (range.1 - range.0)) as f32,
                     0.0,
                 ],
@@ -225,21 +249,16 @@ fn flatten_shape(
             coord,
             profile,
         } => {
-            let (lo, hi) = profile.aabb_2d();
-            let u_mid = 0.5 * (lo[0] + hi[0]);
-            let v_mid = 0.5 * (lo[1] + hi[1]);
+            let ([u_mid, v_mid], [hu, hv], turn) = rectangle_around(profile);
             let local_center = sheet_point_to_3d(*normal, *coord, u_mid, v_mid);
             let world_center = parent_rot.rotate_vector(local_center) + parent_trans;
-            let inv_rot = axis_to_local_z_basis(*normal) * Matrix3::from(parent_rot.conjugate());
+            let inv_rot = Matrix3::from_angle_z(Rad(-turn))
+                * axis_to_local_z_basis(*normal)
+                * Matrix3::from(parent_rot.conjugate());
             (
                 PRIM_SHEET,
                 world_center,
-                [
-                    (0.5 * (hi[0] - lo[0])) as f32,
-                    (0.5 * (hi[1] - lo[1])) as f32,
-                    0.0,
-                    0.0,
-                ],
+                [hu as f32, hv as f32, 0.0, 0.0],
                 inv_rot,
             )
         }
@@ -386,4 +405,41 @@ pub fn pack_yee_grid(discrete: &DiscreteScene, report: &MeshReport) -> PackedYee
 pub fn grid_bounds_f32(report: &MeshReport) -> (Vector3<f32>, Vector3<f32>) {
     let b = report.grid.bounds();
     (b.min.map(|v| v as f32), b.max.map(|v| v as f32))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether `op` holds `p`, as the shader works it out.
+    fn holds(op: &GpuCsgOp, p: [f32; 3]) -> bool {
+        let q = [0, 1, 2].map(|i| p[i] - op.origin[i]);
+        let local = [op.inv_rot_row0, op.inv_rot_row1, op.inv_rot_row2].map(|row| (0..3).map(|i| row[i] * q[i]).sum());
+        (0..3).all(|i| f32::abs(local[i]) <= op.params[i] + 1e-6)
+    }
+
+    #[test]
+    fn a_turned_square_is_cut_out_as_it_is_and_not_as_the_box_around_it() {
+        // On its corner, 1 from its middle at (5, 3)
+        let diamond = |centre: [f64; 2]| {
+            let [x, y] = centre;
+            Profile2d::Polygon { vertices: vec![[x + 1.0, y], [x, y + 1.0], [x - 1.0, y], [x, y - 1.0]] }
+        };
+        let mut scene = ContinuousScene::new();
+        scene.add(Material::pec(), Shape::cuboid([0.0; 3], [9.0, 9.0, 1.0]));
+        scene.remove_from(Material::pec(), Shape::extruded_xy((0.0, 1.0), diamond([5.0, 3.0])));
+        scene.remove_from(Material::pec(), Shape::sheet2d_xy(0.0, diamond([5.0, 3.0])));
+        let triangle = Profile2d::Polygon { vertices: vec![[0.0, 0.0], [2.0, 0.0], [0.0, 2.0]] };
+        scene.remove_from(Material::pec(), Shape::extruded_xy((0.0, 1.0), triangle));
+        let ops = pack_csg_ops(&scene);
+        for (op, z) in [(&ops[1], 0.5), (&ops[2], 0.0)] {
+            for (x, y) in [(5.0, 3.0), (5.9, 3.0), (5.0, 2.1), (5.45, 3.45)] {
+                assert!(holds(op, [x, y, z]), "{x} {y}");
+            }
+            for (x, y) in [(5.9, 3.9), (4.2, 2.2), (6.1, 3.0)] {
+                assert!(!holds(op, [x, y, z]), "{x} {y}");
+            }
+        }
+        assert!(holds(&ops[3], [1.9, 1.9, 0.5]), "other shapes still have a box around them");
+    }
 }

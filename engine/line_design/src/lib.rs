@@ -6,6 +6,7 @@
 mod changes;
 mod config;
 mod etch;
+mod hatch;
 mod loss;
 mod preset;
 mod search;
@@ -13,6 +14,7 @@ mod settings;
 
 pub use config::{Broadside, CoplanarGuard, GuardStitchingVias, LineConfig, LineLevels, LineTopology};
 pub use etch::TraceEtch;
+pub use hatch::{HatchAngle, PlaneHatch};
 pub use loss::validate_losses;
 pub use preset::LinePreset;
 pub use settings::{CoupledExcitationMode, Settings2d, Settings3d};

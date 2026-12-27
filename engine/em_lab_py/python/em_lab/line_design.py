@@ -5,6 +5,13 @@ A `LineConfig` is the stackup, the copper on it, and how each solver is to solve
 formula where there is one.
 """
 
-from ._native.line_design import CoplanarGuard, GuardStitchingVias, LineConfig, Settings2d, Settings3d
+from ._native.line_design import (
+    CoplanarGuard,
+    GuardStitchingVias,
+    LineConfig,
+    PlaneHatch,
+    Settings2d,
+    Settings3d,
+)
 
-__all__ = ["CoplanarGuard", "GuardStitchingVias", "LineConfig", "Settings2d", "Settings3d"]
+__all__ = ["CoplanarGuard", "GuardStitchingVias", "LineConfig", "PlaneHatch", "Settings2d", "Settings3d"]

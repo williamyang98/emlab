@@ -57,7 +57,8 @@ mod tests {
     fn every_preset_has_the_loss_of_its_materials() {
         for line in LineConfig::presets() {
             let mut dielectrics = line.stackup.layers.iter().filter(|layer| layer.is_dielectric());
-            assert!(dielectrics.all(|layer| layer.loss_tangent() == Some(0.02)), "{}", line.label);
+            let tan = if line.label.starts_with("Flex") { 0.003 } else { 0.02 };
+            assert!(dielectrics.all(|layer| layer.loss_tangent() == Some(tan)), "{}", line.label);
             assert_eq!(line.copper_surface().unwrap().roughness_m, 0.0);
         }
         assert_eq!(LineConfig::default().copper_surface(), None);

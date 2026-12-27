@@ -3,7 +3,7 @@
 //! A layer has the same number here as in the list of layers, and is selected in both at once.
 
 use egui::{DragValue, Label, Response, RichText, Ui, vec2};
-use line_design::{LineConfig, TraceEtch};
+use line_design::{HatchAngle, LineConfig, PlaneHatch, TraceEtch};
 use pcb_stackup::LengthUnit;
 use rf_math::LineParam;
 use visualiser_ui::ui::{
@@ -40,7 +40,10 @@ pub(super) fn search_button(ui: &mut Ui, line: &LineConfig, param: LineParam, fi
     let symbol = line.param_symbol(param);
     let size = [ICON_WIDTH, theme::CONTROL_HEIGHT];
     let response = ui.add_enabled_ui(fields.searching.can_start, |ui| ui.add_sized(size, button)).inner;
-    let response = response.on_hover_text(format!("Find {symbol} for the target"));
+    let mut response = response.on_hover_text(format!("Find {symbol} for the target"));
+    if line.is_hatched() {
+        response = response.on_disabled_hover_text("Sizes are found in 2D, which can't solve a line with a hatched plane");
+    }
     name(&response, format!("Find {symbol}"));
     if response.clicked() {
         fields.clicked = Some(param);
@@ -250,12 +253,19 @@ fn etch_cell(
     });
 }
 
-/// The thickness of every copper layer, and what the layer is for.
+/// The thickness of every copper layer, what the layer is for, and the pattern of the planes.
 pub(super) fn copper_ui(ui: &mut Ui, line: &mut LineConfig, selected: &mut Option<usize>, fields: &mut Fields) {
     let columns = [
         Column { title: "Layer", unit: Unit::None, help: "Its number in the stackup", width: [90.0, 180.0] },
         COPPER_THICKNESS,
-        Column { title: "Use", unit: Unit::None, help: "What the line has on this layer", width: [70.0, 190.0] },
+        Column { title: "Use", unit: Unit::None, help: "What the line has on this layer", width: [70.0, 150.0] },
+        Column {
+            title: "Fill",
+            unit: Unit::None,
+            help: "Solid copper, or a hatch of bars that lets a flexible board bend. Only the planes right above and \
+                   below the traces can be hatched, and only 3D can solve that.",
+            width: [84.0, 130.0],
+        },
     ];
     ui::title_bar(ui, "Copper Layers", |_| ());
     table(ui, "line:copper", |ui| {
@@ -279,8 +289,118 @@ pub(super) fn copper_ui(ui: &mut Ui, line: &mut LineConfig, selected: &mut Optio
                 (false, _, false) => "Ground",
             };
             grid.cell(ui, row, 2, |ui| ui.add(Label::new(RichText::new(text).weak()).selectable(false)));
+            grid.cell(ui, row, 3, |ui| fill_cell(ui, line, layer, selected));
         }
     });
+    hatches_ui(ui, line, selected, fields.unit);
+}
+
+/// Whether the plane on `layer` is solid or hatched. Empty for layers that can't be hatched.
+fn fill_cell(ui: &mut Ui, line: &mut LineConfig, layer: usize, selected: &mut Option<usize>) {
+    // Two hatched planes have to fit each other
+    let other = line.hatch_below.or(line.hatch_above).unwrap_or_default();
+    let Some(hatch) = line.hatch_mut(layer) else { return };
+    let mut is_hatched = hatch.is_some();
+    let text = |is_hatched| if is_hatched { "Hatched" } else { "Solid" };
+    let combo = egui::ComboBox::from_id_salt(("line:fill", layer))
+        .width(ui.available_width())
+        .selected_text(text(is_hatched))
+        .show_ui(ui, |ui| {
+            for choice in [false, true] {
+                ui.selectable_value(&mut is_hatched, choice, text(choice));
+            }
+        });
+    name(&combo.response, format!("Fill of L{layer}"));
+    select_with(&combo.response, layer, selected);
+    if is_hatched != hatch.is_some() {
+        *hatch = is_hatched.then_some(other);
+    }
+}
+
+/// The pattern of the hatched planes, if there are any.
+fn hatches_ui(ui: &mut Ui, line: &mut LineConfig, selected: &mut Option<usize>, unit: LengthUnit) {
+    let layers = line.stackup.copper_indices().into_iter().filter(|&layer| line.hatch_of(layer).is_some());
+    let layers: Vec<usize> = layers.collect();
+    if layers.is_empty() {
+        return;
+    }
+    let size = |title, help| Column { title, unit: Unit::Size, help, width: [54.0, 90.0] };
+    let columns = [
+        Column { title: "Hatch", unit: Unit::None, help: "The layer that is hatched", width: [36.0, 130.0] },
+        size("Bar", "Width of the copper bars. Two hatched planes have the same"),
+        size("Gap", "Between the edges of two bars. A wider gap gives a higher impedance. Two hatched planes have the same"),
+        Column {
+            title: "Angle",
+            unit: Unit::None,
+            help: "Of the bars to the line. At 45° it matters less where the trace is",
+            width: [72.0, 100.0],
+        },
+        size("Shift", "How far the middle of the trace is moved sideways from where bars cross. A pair stays centred"),
+        Column {
+            title: "Copper",
+            unit: Unit::None,
+            help: "The part of the plane that is copper. It doesn't set the impedance: a finer hatch with the same part \
+                   is closer to solid copper",
+            width: [48.0, 70.0],
+        },
+    ];
+    let is_pair = line.has_pair_per_layer();
+    table(ui, "line:hatches", |ui| {
+        let (grid, _) = Grid::new(ui, &columns, HEADER_HEIGHT[1], None, layers.len());
+        grid.header(ui, &columns, unit);
+        for (row, layer) in layers.into_iter().enumerate() {
+            grid.row(ui, "Hatch of", row, layer, selected);
+            grid.cell(ui, row, 0, |ui| layer_cell(ui, &line.stackup, layer));
+            let Some(before) = line.hatch_of(layer) else { continue };
+            let mut hatch = before;
+            let mut field = |ui: &mut Ui, label: &str, value_m: &mut f64, range_m| {
+                let (response, edited) = length(ui, unit, true, *value_m, range_m);
+                name(&response, format!("{label} of L{layer}"));
+                select_with(&response, layer, selected);
+                *value_m = edited.unwrap_or(*value_m);
+            };
+            grid.cell(ui, row, 1, |ui| field(ui, "Hatch bar", &mut hatch.bar_m, 0.02e-3..=2.0e-3));
+            grid.cell(ui, row, 2, |ui| field(ui, "Hatch gap", &mut hatch.gap_m, 0.02e-3..=5.0e-3));
+            grid.cell(ui, row, 4, |ui| {
+                if is_pair {
+                    ui.add(Label::new(RichText::new("centred").weak()).selectable(false))
+                        .on_hover_text("Off the centre, the two traces of a pair would differ");
+                } else {
+                    let most_m = hatch.symmetric_shift_m();
+                    field(ui, "Hatch shift", &mut hatch.shift_m, 0.0..=most_m);
+                }
+            });
+            grid.cell(ui, row, 3, |ui| {
+                let combo = egui::ComboBox::from_id_salt(("line:hatch_angle", layer))
+                    .width(ui.available_width())
+                    .selected_text(hatch.angle.label())
+                    .show_ui(ui, |ui| {
+                        for angle in HatchAngle::ALL {
+                            ui.selectable_value(&mut hatch.angle, angle, angle.label());
+                        }
+                    });
+                name(&combo.response, format!("Hatch angle of L{layer}"));
+                select_with(&combo.response, layer, selected);
+            });
+            grid.cell(ui, row, 5, |ui| {
+                let text = format!("{:.0} %", 100.0 * hatch.copper_share());
+                ui.add(Label::new(RichText::new(text).weak()).selectable(false));
+            });
+            if hatch != before {
+                set_hatch(line, layer, hatch);
+            }
+        }
+    });
+}
+
+/// Gives the plane on `layer` this hatch. A second hatched plane gets the same bars, and keeps its shift.
+fn set_hatch(line: &mut LineConfig, layer: usize, hatch: PlaneHatch) {
+    for own in [&mut line.hatch_below, &mut line.hatch_above].into_iter().flatten() {
+        *own = PlaneHatch { shift_m: own.shift_m, ..hatch };
+    }
+    if let Some(own) = line.hatch_mut(layer) {
+        *own = Some(hatch);
+    }
 }
 
 /// The material, height and εr of every dielectric, with the buttons that find the last two.

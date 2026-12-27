@@ -23,7 +23,7 @@ from em_lab import (
     via_3d,
 )
 from em_lab.ec_fdtd_3d import ContinuousScene, Material, Shape
-from em_lab.line_design import CoplanarGuard, GuardStitchingVias, LineConfig, Settings3d
+from em_lab.line_design import CoplanarGuard, GuardStitchingVias, LineConfig, PlaneHatch, Settings3d
 from em_lab.pcb_stackup import DIELECTRIC_LOSS_TANGENT, PcbStackup
 from em_lab.phased_array_3d import PhasedArrayConfig, PhasedArraySimulation
 from em_lab.rf_math import (
@@ -116,6 +116,35 @@ def test_invalid_lines_are_refused() -> None:
         transmission_line_3d.build(line.to_broadside(0.1 * MM))
 
 
+def test_hatched_planes_are_cut_and_only_solved_in_3d(context: gpu.GpuContext) -> None:
+    hatch = PlaneHatch(0.8 * MM, 1.6 * MM, angle_deg=0.0)
+    assert (hatch.angle_deg, hatch.shift_m) == (0.0, 0.0)
+    assert hatch.copper_share == pytest.approx(1 - (2 / 3) ** 2)
+    assert "PlaneHatch(bar_m=0.0008" in repr(hatch)
+    with pytest.raises(ValueError, match="0 or 45"):
+        PlaneHatch(MM, MM, angle_deg=30.0)
+
+    solid = coarse_line()
+    line = solid.replace(hatch_below=hatch)
+    assert line.hatch_below == hatch and line.hatch_above is None and line.analytics() is None
+    assert line.replace(hatch_below=None) == solid
+    with pytest.raises(ValueError, match="above"):
+        solid.replace(hatch_above=hatch)
+    with pytest.raises(ValueError, match="hatched plane"):
+        transmission_line_2d.solve(line)
+
+    scene = transmission_line_3d.build(line)
+    labels = [scene.label_of(id) for id in scene.shape_ids()]
+    assert any(label and label.startswith("hatch_opening") for label in labels)
+    # The ports are a whole number of pitches apart
+    apart_m = transmission_line_3d.run_settings(line).port_separation_m
+    assert apart_m is not None
+    assert apart_m / (2.4 * MM) == pytest.approx(round(apart_m / (2.4 * MM)))
+    ohms = [transmission_line_3d.simulate(context, line).z0_ohms for line in (solid, line)]
+    assert ohms[0] is not None and ohms[1] is not None
+    assert 1.02 * ohms[0] < ohms[1] < 1.4 * ohms[0]
+
+
 def test_the_presets_build_in_3d() -> None:
     mirrored = [
         line
@@ -123,7 +152,7 @@ def test_the_presets_build_in_3d() -> None:
         if line.broadside_offset_m is not None and line.gap_m is not None
     ]
     presets = [line for line in LineConfig.presets().values() if line not in mirrored]
-    assert (len(presets), len(mirrored)) == (12, 4)
+    assert (len(presets), len(mirrored)) == (13, 4)
     for line in mirrored:
         with pytest.raises(ValueError, match="mirrored"):
             transmission_line_3d.build(line)

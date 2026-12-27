@@ -99,6 +99,35 @@ impl TransmissionLineResults {
     }
 }
 
+/// How the network between the ports is worked out, and over which frequencies.
+struct Extraction {
+    port_separation_m: f64,
+    band_hz: (f64, f64),
+    /// Along a hatched plane, waves come back from where the hatch ends. See
+    /// [`TwoPortNetworkResult::as_symmetric_section`].
+    is_symmetric_section: bool,
+}
+
+impl Extraction {
+    /// `highest` is the part of the pulse's band to use for solid planes.
+    fn new(config: &Line3d, highest: f64) -> Self {
+        let run = config.run_settings();
+        let hatch_band_hz = config.hatch_band_hz();
+        Self {
+            port_separation_m: run.port_separation_m,
+            band_hz: hatch_band_hz.unwrap_or((0.05 * run.f_max_hz, highest * run.f_max_hz)),
+            is_symmetric_section: hatch_band_hz.is_some(),
+        }
+    }
+
+    fn network(&self, [v1, i1, v2, i2]: [&[f64]; 4], dt: f64, z_ref_ohms: Option<f64>) -> TwoPortNetworkResult {
+        // The band of a hatched line is lower, so it needs closer frequencies
+        let min_nfft = if self.is_symmetric_section { 1 << 17 } else { 1 << 14 };
+        let network = extract_two_port_network(v1, i1, v2, i2, dt, self.port_separation_m, z_ref_ohms, 1, min_nfft);
+        if self.is_symmetric_section { network.as_symmetric_section(self.port_separation_m) } else { network }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn extract_single_ended(
     config: &Line3d,
@@ -113,23 +142,13 @@ pub(crate) fn extract_single_ended(
     let dt = mesh.dt_s;
     let n = v1.len().min(i1.len()).min(v2.len()).min(i2.len());
     let time_ns: Vec<f64> = (0..n).map(|k| (k as f64) * dt * 1e9).collect();
-    let run = config.run_settings();
+    let extraction = Extraction::new(config, 0.70);
     let analytics = config.analytics().and_then(Result::ok);
     let z_ref = analytics.map_or(50.0, |a| a.nominal_z0_ohms());
 
     let complete = n >= total_steps && total_steps > 0;
     let network = if n >= 32 {
-        extract_two_port_network(
-            &v1[..n],
-            &i1[..n],
-            &v2[..n],
-            &i2[..n],
-            dt,
-            run.port_separation_m,
-            Some(z_ref),
-            1,
-            1 << 14,
-        )
+        extraction.network([&v1[..n], &i1[..n], &v2[..n], &i2[..n]], dt, Some(z_ref))
     } else {
         TwoPortNetworkResult {
             freqs_hz: Vec::new(),
@@ -146,8 +165,7 @@ pub(crate) fn extract_single_ended(
         }
     };
 
-    let f_lo = 0.05 * run.f_max_hz;
-    let f_hi = 0.70 * run.f_max_hz;
+    let (f_lo, f_hi) = extraction.band_hz;
     let mut z0_curve = Vec::new();
     let mut eps_eff_curve = Vec::new();
     let mut s11_db = Vec::new();
@@ -237,7 +255,7 @@ pub(crate) fn extract_coupled(
     .min()
     .unwrap_or(0);
     let time_ns: Vec<f64> = (0..n).map(|k| (k as f64) * dt * 1e9).collect();
-    let run = config.run_settings();
+    let extraction = Extraction::new(config, 0.65);
     let analytics = config.analytics().and_then(Result::ok);
     // Without ground there is only one mode
     let excitation = if config.has_ground() {
@@ -275,35 +293,11 @@ pub(crate) fn extract_coupled(
         CoupledExcitationMode::SingleEndedModal | CoupledExcitationMode::OddDifferential
     );
 
-    let even_network = (n >= 32 && want_even).then(|| {
-        extract_two_port_network(
-            &v1_e,
-            &i1_e,
-            &v2_e,
-            &i2_e,
-            dt,
-            run.port_separation_m,
-            None,
-            1,
-            1 << 14,
-        )
-    });
-    let odd_network = (n >= 32 && want_odd).then(|| {
-        extract_two_port_network(
-            &v1_o,
-            &i1_o,
-            &v2_o,
-            &i2_o,
-            dt,
-            run.port_separation_m,
-            None,
-            1,
-            1 << 14,
-        )
-    });
+    let network = |waves: [&[f64]; 4]| extraction.network(waves, dt, None);
+    let even_network = (n >= 32 && want_even).then(|| network([&v1_e, &i1_e, &v2_e, &i2_e]));
+    let odd_network = (n >= 32 && want_odd).then(|| network([&v1_o, &i1_o, &v2_o, &i2_o]));
 
-    let f_lo = 0.05 * run.f_max_hz;
-    let f_hi = 0.65 * run.f_max_hz;
+    let (f_lo, f_hi) = extraction.band_hz;
     let mut z0e_curve = Vec::new();
     let mut z_comm_curve = Vec::new();
     let mut eps_eff_e_curve = Vec::new();

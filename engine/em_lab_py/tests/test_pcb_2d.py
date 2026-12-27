@@ -221,7 +221,7 @@ def test_broadside_scenes() -> None:
 
 def test_every_preset_is_matched() -> None:
     presets = LineConfig.presets()
-    assert len(presets) == 16
+    assert len(presets) == 17
     # The names for type checkers are those that exist
     stub = Path(em_lab.__file__).parent / "_native" / "line_design.pyi"
     literal = stub.read_text(encoding="utf-8").split("LinePreset: TypeAlias = Literal[")[1]

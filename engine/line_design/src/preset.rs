@@ -1,13 +1,13 @@
-//! [`LinePreset`]: the common structures on a typical FR-4 board, ready to solve.
+//! [`LinePreset`]: the common structures on a typical FR-4 board and a flexible one, ready to solve.
 
-use pcb_stackup::{DielectricPreset, PcbStackup};
+use pcb_stackup::{DielectricKind, DielectricPreset, PcbStackup, StackupLayer};
 
 use crate::{
     CoplanarGuard, FR4_EPSILON_R, GuardStitchingVias, LineConfig, LineTopology, Settings2d, Settings3d, TraceEtch,
 };
 
 /// A common structure, with every side etched to 70°. Microstrips lie under solder mask. The dielectrics have the loss
-/// of FR-4, and the copper is smooth.
+/// of FR-4, or of polyimide on a flexible board, and the copper is smooth.
 ///
 /// Each is close to 50 Ω, or 100 Ω for a pair. Only broadside mirrored pairs are close to 50 Ω too,
 /// because each of their nets has two traces.
@@ -29,10 +29,12 @@ pub enum LinePreset {
     StriplineBroadsideMirroredPair,
     StriplineBroadsideCoplanarPair,
     StriplineBroadsideMirroredCoplanarPair,
+    /// On a flexible board of polyimide. Its plane is solid here, and often hatched so that the board bends.
+    FlexDifferential,
 }
 
 impl LinePreset {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::MicrostripSingle,
         Self::MicrostripDifferential,
         Self::MicrostripCoplanarSingle,
@@ -49,6 +51,7 @@ impl LinePreset {
         Self::StriplineBroadsideMirroredPair,
         Self::StriplineBroadsideCoplanarPair,
         Self::StriplineBroadsideMirroredCoplanarPair,
+        Self::FlexDifferential,
     ];
 
     /// The title, such as `Microstrip Single`.
@@ -74,6 +77,7 @@ impl LinePreset {
             Self::StriplineBroadsideMirroredCoplanarPair => {
                 "Stripline Broadside Mirrored Coplanar Pair"
             }
+            Self::FlexDifferential => "Flex Differential",
         }
     }
 
@@ -119,6 +123,7 @@ impl LineConfig {
             P::StriplineBroadsideMirroredCoplanarPair => {
                 (broadside(guarded(stripline(), 0.25e-3)), pair(0.12e-3))
             }
+            P::FlexDifferential => (flex(), LineTopology::DifferentialPair { width_m: 0.071e-3, gap_m: 0.1e-3 }),
         };
         Self { label: preset.label().to_owned(), topology, ..board }
     }
@@ -263,6 +268,40 @@ fn stripline() -> LineConfig {
         },
         settings_3d: Settings3d::with_cells(PRESET_CELL_3D_M),
         ..Default::default()
+    }
+}
+
+/// 0.05 mm of polyimide over ground, with a thinner film of it on the outside of both. The copper is half as thick as
+/// that of the others.
+fn flex() -> LineConfig {
+    const COPPER_M: f64 = 0.018e-3;
+    let film = |name: &str, thickness_m: f64, kind: DielectricKind| {
+        let polyimide = DielectricPreset::Polyimide;
+        StackupLayer::dielectric(name, polyimide.name(), thickness_m, polyimide.epsilon_r(), kind)
+    };
+    let mut stackup = PcbStackup {
+        layers: vec![
+            film("Top Cover", 0.025e-3, DielectricKind::SolderMask),
+            StackupLayer::signal("Signal", COPPER_M),
+            film("Core", 0.05e-3, DielectricKind::Dielectric),
+            StackupLayer::plane("GND", COPPER_M),
+            film("Bottom Cover", 0.025e-3, DielectricKind::SolderMask),
+        ],
+    };
+    stackup.set_loss_tangent(Some(DielectricPreset::Polyimide.loss_tangent()));
+    LineConfig {
+        stackup,
+        signal_layer_index: 1,
+        settings_2d: Settings2d {
+            resolution_m: 0.005e-3,
+            max_cell_m: 0.05e-3,
+            air_below_m: 0.1e-3,
+            air_above_m: 0.8e-3,
+            side_margin_m: 0.8e-3,
+            ..Settings2d::default()
+        },
+        settings_3d: Settings3d::with_cells(0.01e-3),
+        ..microstrip()
     }
 }
 

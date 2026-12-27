@@ -6,7 +6,7 @@ use rf_math::{
     stripline_cohn,
 };
 
-use crate::{FR4_EPSILON_R, Settings2d, Settings3d, TraceEtch, validate_losses};
+use crate::{FR4_EPSILON_R, PlaneHatch, Settings2d, Settings3d, TraceEtch, validate_losses};
 
 /// The traces on a signal layer.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -84,6 +84,10 @@ pub struct LineConfig {
     pub coplanar_guard: Option<CoplanarGuard>,
     /// Puts copper on two signal layers (`None` = only on `signal_layer_index`).
     pub broadside: Option<Broadside>,
+    /// The pattern of the plane below the traces (`None` = solid copper).
+    pub hatch_below: Option<PlaneHatch>,
+    /// The pattern of the plane above the traces (`None` = solid copper).
+    pub hatch_above: Option<PlaneHatch>,
     /// Roughness of the copper of the traces and the ground (metres): Rz, as in data sheets of foils. 0 is smooth
     /// copper, which still has a loss from its skin effect. `None` is copper without any loss. Only 2D has a loss, in
     /// the copper as in the dielectrics.
@@ -103,6 +107,8 @@ impl Default for LineConfig {
             trace_etch: TraceEtch::default(),
             coplanar_guard: None,
             broadside: None,
+            hatch_below: None,
+            hatch_above: None,
             copper_roughness_m: None,
             settings_2d: Settings2d::default(),
             settings_3d: Settings3d::default(),
@@ -407,13 +413,13 @@ impl LineConfig {
                 vias.validate(guard.guard_width_m)?;
             }
         }
-        Ok(())
+        self.validate_hatches()
     }
 
     /// Computes closed-form textbook reference analytics when applicable (no coplanar guards,
-    /// broadside traces or top coverlay).
+    /// broadside traces, hatched planes or top coverlay).
     pub fn analytics(&self) -> Option<Result<LineAnalytics, String>> {
-        if self.coplanar_guard.is_some() || self.broadside.is_some() {
+        if self.coplanar_guard.is_some() || self.broadside.is_some() || self.is_hatched() {
             return None;
         }
         let levels = match self.levels() {

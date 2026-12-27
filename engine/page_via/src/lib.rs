@@ -206,6 +206,7 @@ impl ViaPage {
         Status {
             quick_name: ViaSolver::Cuts25d.name(),
             is_valid: self.design.validate().is_ok(),
+            is_only_3d: false,
             quick: self.cuts.fit(&self.design, now_s),
             has_quick_failed: self.cuts.error().is_some(),
             fdtd: self.fdtd.fit(&self.design.via),

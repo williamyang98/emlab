@@ -68,8 +68,8 @@ for roughness_m in (None, 0.0, 3e-6):
 # 3e-06: 38.2 + 9.8 dB/m at 10 GHz
 ```
 
-- **The dielectrics** lose as much as the `loss_tangent` of their layers says. The presets have the 0.02 of FR-4, and
-  `LineConfig()` has none.
+- **The dielectrics** lose as much as the `loss_tangent` of their layers says. The presets have the 0.02 of FR-4, but the
+  flexible one the 0.003 of polyimide, and `LineConfig()` has none.
 - **The copper** loses if `copper_roughness_m` is given. It is Rz, as in the data sheet of a foil, and 0 is smooth copper.
   The ground counts too, and copper without thickness has no loss.
 - **Only 2D has loss.** In 3D, lines have none.
@@ -160,6 +160,28 @@ The formula gives 50 ohm for this trace. The difference is the mesh: 0.4 mm cell
 across the trace.
 
 `examples/demo_line_2d_3d.py` solves one line in 2D and in 3D, and prints what both give and what only one of them does.
+
+### Hatched planes
+
+Flexible boards often have a grid of bars instead of solid ground. `hatch_below` and `hatch_above` make that of the planes
+right below and above the traces. Only 3D can solve it: 2D raises `ValueError`, and `analytics()` returns `None`.
+
+```python
+from em_lab.line_design import PlaneHatch
+
+microstrip = LineConfig.from_preset("microstrip_single")
+print(f"solid: {line_2d.solve(microstrip).tem.z0_ohms:.1f} ohm")
+for hatch in (PlaneHatch(0.1 * MM, 0.3 * MM), PlaneHatch(0.2 * MM, 0.6 * MM)):
+    hatched = line_3d.simulate(context, microstrip.replace(hatch_below=hatch))
+    print(f"{hatch.copper_share:.0%} copper, {hatch.gap_m / MM:.1f} mm gaps: {hatched.z0_ohms:.1f} ohm")
+# solid: 50.2 ohm
+# 44% copper, 0.3 mm gaps: 55.2 ohm
+# 44% copper, 0.6 mm gaps: 60.0 ohm
+```
+
+The share of copper doesn't set the impedance: a finer hatch is closer to solid. Bars are at 45° to the line, or along and
+across it with `angle_deg=0`. `shift_m` moves the trace sideways from where bars cross, and pairs stay centred. The ports
+are placed over copper [by themselves](../design/line_page#hatched-planes-in-3d).
 
 ## Choosing a resolution
 

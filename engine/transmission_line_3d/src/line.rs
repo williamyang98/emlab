@@ -11,6 +11,8 @@ use line_design::{CoupledExcitationMode, LineConfig, LineLevels, LineTopology, S
 use pcb_stackup::{DielectricKind, StackupLayer, StackupLayerKind};
 use rf_math::C0_SI;
 
+use crate::hatch::OPENING_LABEL;
+
 /// Cells per wavelength at the pulse's highest frequency, away from the conductors.
 pub const LINE_CELLS_PER_WAVELENGTH: f64 = 15.0;
 
@@ -40,7 +42,8 @@ fn dielectric_material(label: &str, epsilon_r: f32, kind: DielectricKind) -> Mat
 ///
 /// The margins are a number of cells. The highest frequency and the distance from the launch to the first port come
 /// from the board, so that finer cells measure the same thing. Only cells of more than half the height of the trace
-/// lower the frequency, to keep 10 of them in a wavelength.
+/// lower the frequency, to keep 10 of them in a wavelength. A hatched plane needs more room and lower frequencies, and
+/// the ports are where it has copper below the trace.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RunSettings {
     pub f_max_hz: f64,
@@ -160,7 +163,7 @@ impl Line3d {
             },
         };
         let f_max_hz = line_f_max_hz(height_m, er).min(C0_SI / (10.0 * er.sqrt() * r));
-        RunSettings {
+        let mut run = RunSettings {
             f_max_hz: set.f_max_hz.unwrap_or(f_max_hz),
             port1_from_launch_m: set.port1_from_launch_m.unwrap_or(launch_m.max(14.0 * r)),
             air_below_m: set.air_below_m.unwrap_or(if self.plane_below_index().is_some() { 2.0 * r } else { 12.0 * r }),
@@ -173,7 +176,9 @@ impl Line3d {
             board_past_port2_m: set.board_past_port2_m.unwrap_or(12.0 * r),
             loop_margin_across_m: set.loop_margin_across_m.unwrap_or(2.0 * r),
             loop_margin_above_m: set.loop_margin_above_m.unwrap_or(2.0 * r),
-        }
+        };
+        self.fit_run_to_hatch(&mut run);
+        run
     }
 
     /// Whether the line can be simulated in 3D.
@@ -365,11 +370,40 @@ impl Line3d {
         Some([(left_lo, left_hi), (right_lo, right_hi)])
     }
 
+    /// Where the vias of the guards are, as `[x, y]`, and their radius. Empty without vias.
+    pub(crate) fn guard_vias(&self) -> (Vec<[f64; 2]>, f64) {
+        let (Some(vias), Some([left_y, right_y])) =
+            (self.coplanar_guard.and_then(|guard| guard.stitching), self.guard_y_spans())
+        else {
+            return (Vec::new(), 0.0);
+        };
+        let sides = [left_y.1 - vias.inset_from_edge_m, right_y.0 + vias.inset_from_edge_m];
+        let mut centres = Vec::new();
+        let mut x = self.run_settings().launch_x_m + 0.5 * vias.pitch_m;
+        while x < self.board_length_m() - vias.via_radius_m {
+            centres.extend(sides.map(|y| [x, y]));
+            x += vias.pitch_m;
+        }
+        (centres, vias.via_radius_m)
+    }
+
+    /// What flows into the openings of the plane `idx`: the material on its far side from the traces.
+    fn hatch_fill(&self, idx: usize, is_below: bool) -> Material {
+        let beyond = if is_below { Some(idx + 1) } else { idx.checked_sub(1) };
+        match beyond.and_then(|i| self.stackup.layers.get(i)).map(|layer| &layer.kind) {
+            Some(StackupLayerKind::Dielectric { material, epsilon_r, kind, .. }) => {
+                dielectric_material(material, *epsilon_r, *kind)
+            }
+            _ => Material::air(),
+        }
+    }
+
     /// The line, its launch and its ports as a [`ContinuousScene`] in metres. All copper is a perfect conductor, as only
     /// that can have slanted sides, see [`Mesher::cut_copper`]. Its conductivity doesn't matter in 3D.
     ///
     /// Stable feature labels:
     /// - Single-ended: `"port1"`, `"port2"`, `"launch_bottom"` (and `"launch_top"` for stripline)
+    /// - Hatched planes: `"hatch_opening_ground_bottom_0"` and so on
     /// - Differential: `"port1_a"`, `"port1_b"`, `"port2_a"`, `"port2_b"`,
     ///   `"launch_a_bottom"`, `"launch_b_bottom"` (and `"launch_a_top"`, `"launch_b_top"` for stripline)
     /// - Broadside, where `a` is the upper trace: `"launch_between"`, and one to each plane or guard. The ports of `a`
@@ -469,7 +503,8 @@ impl Line3d {
                     Shape::cuboid([0.0, 0.0, z0], [board_x, board_y, z1])
                 };
                 let id = scene.add(Material::pec(), shape);
-                let name = if Some(idx) == z.plane_below_idx {
+                let is_below = Some(idx) == z.plane_below_idx;
+                let name = if is_below {
                     ground_bottom_id = Some(id);
                     "ground_bottom".to_owned()
                 } else if Some(idx) == z.plane_above_idx {
@@ -477,6 +512,9 @@ impl Line3d {
                 } else {
                     format!("ground_plane_{idx}")
                 };
+                if let Some(hatch) = self.hatch_of(idx) {
+                    self.cut_hatch(&mut scene, &name, hatch, (z0, z1), &self.hatch_fill(idx, is_below));
+                }
                 scene.label(id, name);
             }
         }
@@ -511,24 +549,17 @@ impl Line3d {
                 add_strip(&mut scene, row, right_y, &format!("guard_right{}", row.suffix()));
             }
             if let Some(vias) = guard.stitching {
-                let y_left = left_y.1 - vias.inset_from_edge_m;
-                let y_right = right_y.0 + vias.inset_from_edge_m;
                 let z_via_lo = z.plane_below.map_or(rows[rows.len() - 1].base, |(_, top)| top);
                 let z_via_hi = z.plane_above.map(|(bottom, _)| bottom).unwrap_or(z.signal.0);
                 let via_h = z_via_hi - z_via_lo;
                 let via_zc = 0.5 * (z_via_lo + z_via_hi);
-                let mut x = run.launch_x_m + 0.5 * vias.pitch_m;
-                let mut idx = 0usize;
-                while x < board_x - vias.via_radius_m {
-                    for (side, y) in [("left", y_left), ("right", y_right)] {
-                        let id = scene.add(
-                            Material::pec(),
-                            Shape::cylinder(Axis3D::Z, [x, y, via_zc], vias.via_radius_m, via_h),
-                        );
-                        scene.label(id, format!("guard_via_{side}_{idx}"));
-                    }
-                    x += vias.pitch_m;
-                    idx += 1;
+                for (i, [x, y]) in self.guard_vias().0.into_iter().enumerate() {
+                    let id = scene.add(
+                        Material::pec(),
+                        Shape::cylinder(Axis3D::Z, [x, y, via_zc], vias.via_radius_m, via_h),
+                    );
+                    let side = if i.is_multiple_of(2) { "left" } else { "right" };
+                    scene.label(id, format!("guard_via_{side}_{}", i / 2));
                 }
             }
         }
@@ -595,7 +626,7 @@ impl Line3d {
         let n = f64::from(er_max).max(1.0).sqrt();
         let run = self.run_settings();
         let at_resolution = C0_SI / (run.f_max_hz * n * r);
-        let (sig_y, _) = self.signal_y_spans();
+        let (sig_y, board_y) = self.signal_y_spans();
         let z = self.levels()?;
         let rows = self.copper_rows(&z)?;
         let lowest = rows[rows.len() - 1].z().0;
@@ -639,6 +670,19 @@ impl Line3d {
         );
         if self.side_lean_m() > 0.0 {
             mesher = self.cut_edges(mesher, &sig_y, &rows)?;
+        }
+        if let Some(step) = self.hatch_step_m() {
+            mesher = mesher
+                .max_step(span(Axis3D::X, self.hatched_x_m()), Axis3D::X, step)
+                .max_step(span(Axis3D::Y, (0.0, board_y)), Axis3D::Y, step);
+            // Openings at 45° cut through cells. Lines at their corners would only make some of those thin
+            let scene = self.build()?;
+            for (id, op) in scene.shapes() {
+                let is_slanted = matches!(op.shape(), Shape::Extruded2d { .. } | Shape::Sheet2d { .. });
+                if is_slanted && scene.label_of(id).is_some_and(|label| label.starts_with(OPENING_LABEL)) {
+                    mesher = mesher.unanchored(id);
+                }
+            }
         }
         if self.coplanar_guard.and_then(|g| g.stitching).is_some() {
             mesher.snap_tolerance = 0.4 * r;

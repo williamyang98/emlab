@@ -49,6 +49,7 @@ No formula has etched sides, solder mask or coplanar copper of 35 µm. Our two s
 | Coplanar broadside pair without planes, differential and common | −1.8 and −0.3 % | −0.4 and +0.5 % |
 | Broadside stripline pair, differential and common | −0.8 and −0.1 % | +0.1 and +0.3 % |
 | Coplanar broadside stripline pair, differential and common | −0.9 and −0.9 % | 0.0 and −0.3 % |
+| Flexible pair in polyimide, cells of 0.01 mm, differential and common | −1.3 and −1.1 % | +1.1 and +1.4 % |
 
 The limit is 2 % for all of them. Three things matter for how close they are:
 
@@ -59,6 +60,35 @@ The limit is 2 % for all of them. Three things matter for how close they are:
 **Guards need their vias in 3D.** In 2D they are at ground all along the line. In 3D, guards without vias float, and a single coplanar microstrip reads 7 % too high. The presets have a via every 0.5 mm.
 
 **Without planes, each broadside trace is measured from its own guard.** Between two vias, the guards of the two layers have slightly different voltages. With both traces measured from the lower guard, some of the differential mode looked like a common mode, and the εr of the common mode read 2.9 % too high.
+
+## Hatched planes
+
+Only 3D can do them, and there is no formula. **No reference from someone else, and no measurement, is compared yet.** So this
+only shows that the results don't depend on how we get them.
+
+**It doesn't matter which plane is hatched.** A stripline in the middle between two planes is the same line with either
+one hatched. But our ports measure from the lower one, so any mistake at the ports would make the two differ. With bars of
+0.2 mm and gaps of 0.6 mm at 45°:
+
+| | Ours | Compared with | Difference | Limit |
+| --- | ---: | ---: | ---: | ---: |
+| Lower plane hatched, to upper plane hatched | 52.2 Ω | 51.6 Ω | +1.2 % | 2 % |
+| Effective εr, to that of the board | 4.47 | 4.40 | +1.6 % | 2 % |
+| Hatched, to solid in 2D | 52.2 Ω | 50.0 Ω | +4.5 % | 2 to 8 % |
+
+**On a microstrip it matters much more**, as there is no other plane. This one is 0.34 mm wide and 0.2 mm above its plane,
+and has 49.9 Ω over solid copper at the same frequencies:
+
+| Bars and gaps | Impedance | To solid |
+| --- | ---: | ---: |
+| 0.1 and 0.2 mm, 45° | 53.2 Ω | +7 % |
+| 0.1 and 0.3 mm, 45° | 55.2 Ω | +11 % |
+| 0.2 and 0.6 mm, 45° | 60.0 Ω | +20 % |
+| 0.2 and 0.6 mm, 0°, trace over a bar | 56.0 Ω | +12 % |
+| 0.2 and 0.6 mm, 0°, trace over the openings | 63.2 Ω | +27 % |
+
+The second and third have the same share of copper, 44 %. For the third, cells from 0.016 to 0.035 mm, more board and air
+around it, and ports further apart all change the result by less than 0.5 %. Moving the trace sideways changes it by 2 %.
 
 ## Coaxial cable
 
@@ -124,7 +154,7 @@ In 2D, in dB/m. 3D lines have no loss, so the two can't be compared.
 | Broadside pair, 200 and 200 µm, 200 µm apart sideways | 7217 | −0.4 % | −0.3 % |
 | Limit | | 0.8 % | 0.5 % |
 
-**The usual cells are fine enough.** With cells half as big, the loss of every preset changes by less than 0.3 %. The limits are 1 % for the dielectrics and 3 % for the copper. At 10 GHz the presets lose 27 to 38 dB/m in their FR-4, and 6 to 12 dB/m in smooth copper.
+**The usual cells are fine enough.** With cells half as big, the loss of every preset changes by less than 0.3 %. The limits are 1 % for the dielectrics and 3 % for the copper. At 10 GHz the presets on FR-4 lose 27 to 38 dB/m in it, and 6 to 12 dB/m in smooth copper. The flexible pair loses 4 dB/m in its polyimide, and 24 dB/m in its narrow traces.
 
 ## Exact cross-sections in 2D
 
@@ -178,6 +208,7 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 ## What is missing
 
 - **A measurement** of a line or a pair, and one that is long enough for losses.
+- **A measurement or another solver for [hatched planes](#hatched-planes).** Only our own results are compared with each other.
 - **Loss in 3D**, to compare that of 2D with.
 - **Shifted and mirrored broadside traces.** Only our 2D solver does them, and the tests only check that they are sensible. Those right above each other are only compared with [our 3D solver](#the-same-line-in-2d-and-3d).
 - **A reference from someone else** for coplanar lines of thick copper, slanted sides and solder mask. Only [our own two solvers](#the-same-line-in-2d-and-3d) are compared. The formula for coplanar lines is for copper without thickness, and 35 µm lower the impedance by 5 to 12 %.
@@ -196,9 +227,9 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 | `engine/ec_fdtd_scenarios/src/cases/microstrip_z0.rs` | Microstrips in 3D | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/coupled_microstrip.rs` | Microstrip pairs in 3D | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/stripline.rs` | Striplines in 3D | No, needs a GPU |
-| `engine/board_scenarios/src/lines.rs` | The same line in 2D and 3D | No, needs a GPU |
+| `engine/board_scenarios/src/lines.rs` | The same line in 2D and 3D, and hatched planes | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/coax_line.rs` | Coaxial cables in 3D | No, needs a GPU |
-| `engine/transmission_line_3d/tests/transmission_line_pipeline.rs` | That finer cells measure the same line | No, needs a GPU |
+| `engine/transmission_line_3d/tests/transmission_line_pipeline.rs` | That finer cells measure the same line, and that a port on a hatched plane measures the same as one on a solid plane | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/terminated_line.rs` | The same line with five meshes | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/stepped_sparams.rs` | The wide piece | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/lumped_load.rs` | What is at the end of the line | No, needs a GPU |

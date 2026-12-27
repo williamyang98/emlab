@@ -11,7 +11,7 @@ use visualiser_ui::{
 };
 
 use crate::{
-    LOSS_GHZ, LinePage, NO_COPPER_LOSS, Source,
+    LOSS_GHZ, LinePage, NO_COPPER_LOSS, NOT_IN_2D, Source,
     goals::Shown,
     size_curve::{SizeCurve, crossings},
 };
@@ -102,6 +102,10 @@ impl LinePage {
                 }
             }
         });
+        if self.is_only_3d() && matches!(self.curves.view, CurvesView::Size | CurvesView::Loss) {
+            ui.centered_and_justified(|ui| ui.weak(NOT_IN_2D));
+            return;
+        }
         match self.curves.view {
             CurvesView::Size => self.size_ui(ui),
             CurvesView::Loss => self.loss_ui(ui),

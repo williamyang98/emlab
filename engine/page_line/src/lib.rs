@@ -92,6 +92,9 @@ const LOSS_GHZ: (f64, f64) = (0.1, 40.0);
 /// Where a slanted side of one piece of copper ends in the middle of another.
 const NO_COPPER_LOSS: &str = "The loss of this shape of copper isn't known.";
 
+/// Why there are no results of 2D for a line with a hatched plane.
+const NOT_IN_2D: &str = "Not in 2D: a hatched plane differs along the line, so only 3D can solve it.";
+
 /// The results of a 3D run.
 #[derive(Clone, Copy)]
 struct FdtdRun<'a> {
@@ -223,8 +226,14 @@ impl LinePage {
         }
     }
 
+    /// Whether the design is possible, for 2D or else for 3D.
     fn validate(&self) -> Result<(), String> {
-        Solver2d::validate(&self.design)
+        if self.is_only_3d() { self.validate_3d() } else { Solver2d::validate(&self.design) }
+    }
+
+    /// Whether 2D can't solve this kind of line at all.
+    fn is_only_3d(&self) -> bool {
+        self.design.is_hatched()
     }
 
     fn is_valid(&self) -> bool {
@@ -241,6 +250,7 @@ impl LinePage {
         Status {
             quick_name: Source::Solver2d.name(),
             is_valid: self.is_valid(),
+            is_only_3d: self.is_only_3d(),
             quick: self.quick.fit(&self.design, now_s),
             has_quick_failed: self.quick.error().is_some(),
             fdtd: self.fdtd.fit(&Line3d(self.design.clone())),
@@ -364,6 +374,10 @@ impl LinePage {
     }
 
     fn workbench_2d_ui(&mut self, ui: &mut egui::Ui) {
+        if self.is_only_3d() {
+            ui::main_area(ui, |ui| ui.centered_and_justified(|ui| ui.weak(NOT_IN_2D)));
+            return;
+        }
         let data = self.quick.results().map(|results| Workbench2dData {
             scene: Some(&results.scene),
             discrete: &results.discrete,

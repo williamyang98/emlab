@@ -15,6 +15,7 @@ worked out are the same, and shared in `engine/design_runs`. This page says what
 | **S-parameters** | No | Of a single trace |
 | **Stitching vias** along the guards | No: guards are at ground everywhere | Yes. Without them, the guards float |
 | **Broadside traces** | All | Right above each other, with one trace on each layer |
+| **Hatched planes** | No: a cut has either a bar or a gap | The planes right above and below the traces |
 
 - **The two aren't the same number.** The effective εr of a microstrip rises with frequency, so 3D reads a few percent
   higher. The Curves show both over frequency.
@@ -22,6 +23,9 @@ worked out are the same, and shared in `engine/design_runs`. This page says what
   working for a line that 3D can't do.
 - **A setting that only one solver has doesn't outdate the other.** `LineConfig::is_same_in_2d` and
   `LineConfig::for_3d_only` say which those are. Loss is only in 2D, so 3D results stay valid when a loss tangent changes.
+
+- **A hatched line is valid without 2D.** Its 2D and formula columns are n/a, the 🔍 buttons and the size curves are off, and
+  the status only counts 3D.
 
 How far both are from formulas and measurements is in [Lines and Pairs](../validation/lines).
 
@@ -40,6 +44,11 @@ side. **The middle column has the sizes**, in a table each for the traces, the c
 - **The coplanar guards have a panel, while the line has some.** Its drawing is from above, as their vias can't be told
   from the side. They are switched on in the left column, since they make it another kind of line.
 - **Each copper layer has its own thickness**, in µm. At 0 it is a thin sheet, whose sides have no slope.
+- **A plane beside the traces is solid or hatched**, picked in its row. It is a list and not a tick, as more patterns
+  may come. Hatched planes get a table of their own below, with the bars, gaps, angle and shift. The share of copper is
+  only shown: a fine and a coarse hatch with the same share have different impedances, so it can't be what is set.
+- **Hatched planes that can't work can't be set.** Two of them share their bars, and a pair stays centred:
+  `LineConfig::fit_hatches`.
 - **A layer has the same number everywhere**, and selecting it in one place selects it in the others.
 - **The board is drawn once, large, with a letter for each size.** Pointing at a field or typing into it marks its letter. The
   column titles have the same letters, and dielectric L1 has `H1` and `ER1`. The eye button shows numbers in place of
@@ -54,6 +63,22 @@ side. **The middle column has the sizes**, in a table each for the traces, the c
 - **The Curves show what a size does over its whole range**, also to the loss. Its points are solved from coarse to fine, so
   the shape shows early, and kept when only the range changes. It also lists every size that reaches the target, as some
   curves pass it twice.
+
+## Hatched planes in 3D
+
+- **The ports are where there is copper below the trace.** A port measures the voltage from the plane, so over an opening
+  the result is wrong: a first try gave 23 Ω, far too low. The hatch slides along the line until a bar passes below the
+  middle of the trace at the first port, and the second port goes where that happens again.
+- **The hatch between the ports is the same from both ends.** Waves come back from where the hatch ends, so voltage over
+  current at one port isn't the impedance. Both ports together give it: `TwoPortNetworkResult::as_symmetric_section`.
+- **The ends of the board are solid**, as the absorbing layers continue what is there.
+- **Results stop where a period of the hatch is an eighth of a wavelength.** Above that, the plane doesn't act as a uniform
+  one, and the line has no single impedance. Solid planes go to higher frequencies, where a microstrip reads up to 4 %
+  more. So compare a hatched microstrip with 2D of the solid one, or give both the same `f_max_hz`.
+- **Openings are filled with what is on the far side of the plane**, as solder mask or adhesive flows in.
+- **Vias of guards land on copper**: an opening that one would end in is left out.
+
+The code is in `engine/line_design/src/hatch.rs` and `engine/transmission_line_3d/src/hatch.rs`.
 
 ## The design in code
 

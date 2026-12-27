@@ -947,3 +947,11 @@ fn bare_lines_are_accurate_at_their_own_resolution() {
         assert!(error.abs() < 0.004, "{}: {:.2}% off a fine grid", preset.label, error * 100.0);
     }
 }
+
+#[test]
+fn a_hatched_plane_is_refused_with_a_reason() {
+    let hatch_below = Some(line_design::PlaneHatch::default());
+    let line = Line2d(LineConfig { hatch_below, ..LineConfig::from_preset(LinePreset::MicrostripSingle) });
+    let why = line.validate().unwrap_err();
+    assert!(why.contains("hatched plane"), "{why}");
+}

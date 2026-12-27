@@ -233,6 +233,8 @@ pub struct DiagramOverlay {
     pub ref_plane_below: Option<usize>,
     /// Nearest reference plane above `signal_layer` (for stripline stitching via span).
     pub ref_plane_above: Option<usize>,
+    /// Planes that are drawn as separate bars.
+    pub hatched_layers: Vec<usize>,
     /// When `false` (default), draws crisp symbolic callouts (`T0`, `H1`, `ER1`, `W`, `S`).
     /// When `true`, displays numeric values in the active unit.
     pub show_numeric_values: bool,
@@ -928,7 +930,17 @@ pub fn paint_stackup_diagram(
             }
             StackupLayerKind::Copper { content, .. } => match content.is_plane() {
                 true => {
-                    painter.rect_filled(*rect, 0.0, cu_fill);
+                    if overlay.hatched_layers.contains(&idx) {
+                        // What is on either side of the copper flows into the openings
+                        let resin = dielectric_stripe_fill(DielectricKind::Dielectric, "", "", 0, dark);
+                        painter.rect_filled(*rect, 0.0, resin);
+                        for bar in hatch_bars(*rect) {
+                            painter.rect_filled(bar, 0.0, cu_fill);
+                            painter.rect_stroke(bar, 0.0, Stroke::new(0.8, cu_stroke), StrokeKind::Inside);
+                        }
+                    } else {
+                        painter.rect_filled(*rect, 0.0, cu_fill);
+                    }
                     painter.rect_stroke(
                         *rect,
                         0.0,
@@ -1647,6 +1659,18 @@ fn layer_swatch_color(
             dielectric_stripe_fill(*kind, material, &layer.name, stripe_idx, dark)
         }
     }
+}
+
+/// The bars of a hatched plane that is drawn in `rect`. They aren't to scale, as nothing in the drawing is.
+fn hatch_bars(rect: Rect) -> impl Iterator<Item = Rect> {
+    const PITCH: f32 = 26.0;
+    const BAR: f32 = 11.0;
+    let count = (rect.width() / PITCH).round().max(1.0);
+    let pitch = rect.width() / count;
+    (0..count as usize).map(move |i| {
+        let x = rect.left() + (i as f32 + 0.5) * pitch;
+        Rect::from_x_y_ranges(x - 0.5 * BAR..=x + 0.5 * BAR, rect.y_range())
+    })
 }
 
 /// A button with just an icon, filled only on hover.

@@ -3,7 +3,7 @@
 use pcb_stackup::{LengthUnit, StackupLayer, StackupLayerKind};
 use rf_math::LineParam;
 
-use crate::{LineConfig, LineTopology, Settings2d};
+use crate::{HatchAngle, LineConfig, LineTopology, Settings2d};
 
 impl LineConfig {
     /// Whether 2D solves the same field for both: it doesn't use the settings of a 3D run or stitching vias. The loss
@@ -85,6 +85,14 @@ impl LineConfig {
             let format = |deg: f64| format!("{deg:.1}°");
             number("etch angle", before.trace_etch_angle_deg(), self.trace_etch_angle_deg(), &format);
         }
+        let hatches = [(before.hatch_below, self.hatch_below, "below"), (before.hatch_above, self.hatch_above, "above")];
+        for (from, to, side) in hatches {
+            if let (Some(from), Some(to)) = (from, to) {
+                number(&format!("hatch bars {side}"), from.bar_m, to.bar_m, &length);
+                number(&format!("hatch gaps {side}"), from.gap_m, to.gap_m, &length);
+                number(&format!("hatch shift {side}"), from.shift_m, to.shift_m, &length);
+            }
+        }
         let [from, to] = [before.settings_3d, self.settings_3d];
         number("3D cells", from.resolution_m, to.resolution_m, &length);
 
@@ -93,6 +101,7 @@ impl LineConfig {
         let others = [
             (guards(self) != guards(before), "guards"),
             (stitching(self) != stitching(before), "stitching vias"),
+            (hatch_angles(self) != hatch_angles(before), "hatched planes"),
             (to.excitation != from.excitation, "excitation"),
         ];
         changes.extend(others.into_iter().filter(|(is_changed, _)| *is_changed).map(|(_, name)| name.to_owned()));
@@ -103,6 +112,11 @@ impl LineConfig {
     }
 }
 
+/// Which planes are hatched, and how the bars lie.
+fn hatch_angles(line: &LineConfig) -> [Option<HatchAngle>; 2] {
+    [line.hatch_below, line.hatch_above].map(|hatch| hatch.map(|hatch| hatch.angle))
+}
+
 fn kinds_of_layers<'a>(line: &'a LineConfig) -> Vec<(&'a str, bool, bool)> {
     let kind = |layer: &'a StackupLayer| (layer.name.as_str(), layer.is_signal(), layer.is_dielectric());
     line.stackup.layers.iter().map(kind).collect()
@@ -111,7 +125,7 @@ fn kinds_of_layers<'a>(line: &'a LineConfig) -> Vec<(&'a str, bool, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CoplanarGuard, GuardStitchingVias, LinePreset, TraceEtch};
+    use crate::{CoplanarGuard, GuardStitchingVias, LinePreset, PlaneHatch, TraceEtch};
 
     #[test]
     fn changes_name_what_was_edited() {
@@ -133,6 +147,11 @@ mod tests {
         let pair = LineTopology::DifferentialPair { width_m: 0.3e-3, gap_m: 0.2e-3 };
         assert_eq!(after(&|c| c.topology = pair), ["another kind of line"]);
         assert_eq!(after(&|c| *c = LineConfig::from_preset(LinePreset::ALL[3])).len(), 1);
+        assert_eq!(after(&|c| c.hatch_below = Some(PlaneHatch::default())), ["hatched planes"]);
+        let hatched = LineConfig { hatch_below: Some(PlaneHatch::default()), ..before.clone() };
+        let mut wider = hatched.clone();
+        wider.hatch_below.as_mut().unwrap().gap_m = 0.4e-3;
+        assert_eq!(wider.changes_in_3d_since(&hatched, LengthUnit::Mm), ["hatch gaps below 0.30 → 0.40 mm"]);
 
         let layer = before.stackup.layers.iter().position(StackupLayer::is_dielectric).unwrap();
         let both = after(&|c| {

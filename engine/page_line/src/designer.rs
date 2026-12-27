@@ -77,6 +77,7 @@ fn diagram_overlay(line: &LineConfig, show_numeric_values: bool) -> DiagramOverl
         broadside,
         ref_plane_below: line.plane_below_index(),
         ref_plane_above: line.plane_above_index(),
+        hatched_layers: line.stackup.copper_indices().into_iter().filter(|&i| line.hatch_of(i).is_some()).collect(),
         show_numeric_values,
         subtitle: None,
         marked: None,
@@ -109,6 +110,7 @@ impl LineDesigner {
                     self.topology_ui(ui, line);
                     ui.add_space(6.0);
                     self.layers_ui(ui, line);
+                    line.fit_hatches();
                     ui.add_space(8.0);
                     let overlay = diagram_overlay(line, self.has_numbers);
                     let overlay = DiagramOverlay { marked: self.marked.clone(), ..overlay };

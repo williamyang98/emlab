@@ -1,8 +1,8 @@
 //! `em_lab.line_design`: the design of a PCB line, for `em_lab.transmission_line_2d` and `em_lab.transmission_line_3d`.
 
 use line_design::{
-    Broadside, CoplanarGuard, CoupledExcitationMode, GuardStitchingVias, LineConfig, LinePreset, LineTopology,
-    Settings2d, Settings3d, TraceEtch,
+    Broadside, CoplanarGuard, CoupledExcitationMode, GuardStitchingVias, HatchAngle, LineConfig, LinePreset,
+    LineTopology, PlaneHatch, Settings2d, Settings3d, TraceEtch,
 };
 use pyo3::{
     exceptions::PyTypeError,
@@ -136,6 +136,64 @@ impl PyCoplanarGuard {
                 ("gap_m", float_repr(self.inner.gap_m)),
                 ("guard_width_m", float_repr(self.inner.guard_width_m)),
                 ("stitching", stitching),
+            ],
+        )
+    }
+}
+
+/// The pattern of a hatched plane: bars with square openings between them.
+#[pyclass(name = "PlaneHatch", module = "em_lab.line_design", frozen, eq, from_py_object)]
+#[derive(Clone, PartialEq)]
+pub struct PyPlaneHatch {
+    inner: PlaneHatch,
+}
+
+#[pymethods]
+impl PyPlaneHatch {
+    /// Bars of `bar_m` with `gap_m` between their edges, at 45 or 0 degrees to the line. `shift_m` moves the trace
+    /// sideways from where bars cross.
+    #[new]
+    #[pyo3(signature = (bar_m, gap_m, angle_deg = 45.0, shift_m = 0.0))]
+    fn new(bar_m: f64, gap_m: f64, angle_deg: f64, shift_m: f64) -> PyResult<Self> {
+        let angle = HatchAngle::ALL.into_iter().find(|angle| angle.degrees() == angle_deg);
+        let angle = angle.ok_or_else(|| value_err(format!("angle_deg must be 0 or 45 (got {angle_deg})")))?;
+        Ok(Self { inner: PlaneHatch { bar_m, gap_m, angle, shift_m } })
+    }
+
+    #[getter]
+    fn bar_m(&self) -> f64 {
+        self.inner.bar_m
+    }
+
+    #[getter]
+    fn gap_m(&self) -> f64 {
+        self.inner.gap_m
+    }
+
+    #[getter]
+    fn angle_deg(&self) -> f64 {
+        self.inner.angle.degrees()
+    }
+
+    #[getter]
+    fn shift_m(&self) -> f64 {
+        self.inner.shift_m
+    }
+
+    /// The part of the plane that is copper.
+    #[getter]
+    fn copper_share(&self) -> f64 {
+        self.inner.copper_share()
+    }
+
+    fn __repr__(&self) -> String {
+        class_repr(
+            "PlaneHatch",
+            &[
+                ("bar_m", float_repr(self.inner.bar_m)),
+                ("gap_m", float_repr(self.inner.gap_m)),
+                ("angle_deg", float_repr(self.angle_deg())),
+                ("shift_m", float_repr(self.inner.shift_m)),
             ],
         )
     }
@@ -470,6 +528,8 @@ fn changed(
                 c.broadside =
                     value.extract::<Option<f64>>()?.map(|offset_m| Broadside { offset_m });
             }
+            "hatch_below" => c.hatch_below = value.extract::<Option<PyPlaneHatch>>()?.map(|h| h.inner),
+            "hatch_above" => c.hatch_above = value.extract::<Option<PyPlaneHatch>>()?.map(|h| h.inner),
             "copper_roughness_m" => c.copper_roughness_m = value.extract()?,
             "settings_2d" => c.settings_2d = value.extract::<PySettings2d>()?.inner,
             "settings_3d" => c.settings_3d = value.extract::<PySettings3d>()?.inner,
@@ -538,7 +598,7 @@ impl PyLineConfig {
     /// The common structures on a typical FR-4 board by name, the same as in the app. Each is close
     /// to 50 ohm, or 100 ohm for a pair. Only broadside mirrored pairs are close to 50 ohm too,
     /// because each of their nets has two traces. All have etched sides, and the microstrips lie
-    /// under solder mask.
+    /// under solder mask. The last one is a pair on a flexible board of polyimide.
     #[staticmethod]
     fn presets(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
         let presets = PyDict::new(py);
@@ -639,6 +699,18 @@ impl PyLineConfig {
         self.inner.broadside.map(|b| b.offset_m)
     }
 
+    /// The pattern of the plane right below the traces, or `None` if it is solid. Only 3D can solve a hatched plane.
+    #[getter]
+    fn hatch_below(&self) -> Option<PyPlaneHatch> {
+        self.inner.hatch_below.map(|inner| PyPlaneHatch { inner })
+    }
+
+    /// The pattern of the plane right above the traces, like `hatch_below`.
+    #[getter]
+    fn hatch_above(&self) -> Option<PyPlaneHatch> {
+        self.inner.hatch_above.map(|inner| PyPlaneHatch { inner })
+    }
+
     /// Roughness of the copper of the traces and the ground: Rz, as in data sheets of foils. 0 is smooth copper, which
     /// still has a loss from its skin effect, and `None` is copper without any loss. Only 2D has a loss.
     #[getter]
@@ -675,7 +747,7 @@ impl PyLineConfig {
         self.inner.is_stripline()
     }
 
-    /// The textbook formula for this line, or `None` if none covers it: coplanar guards,
+    /// The textbook formula for this line, or `None` if none covers it: coplanar guards, hatched planes,
     /// broadside traces, a covered microstrip, or a pair that is not centred between its planes. It takes the trace as
     /// rectangular and `width_m` wide, whatever its etch.
     fn analytics(&self) -> PyResult<Option<Analytics>> {
@@ -692,6 +764,7 @@ impl PyLineConfig {
             TraceEtch::TopWidthM(width) => ("top_width_m", float_repr(width)),
         };
         let guard = self.coplanar_guard().map_or_else(|| "None".to_owned(), |g| g.__repr__());
+        let hatch = |hatch: Option<PyPlaneHatch>| hatch.map_or_else(|| "None".to_owned(), |h| h.__repr__());
         class_repr(
             "LineConfig",
             &[
@@ -703,6 +776,8 @@ impl PyLineConfig {
                 etch,
                 ("coplanar_guard", guard),
                 ("broadside_offset_m", float_repr(self.broadside_offset_m())),
+                ("hatch_below", hatch(self.hatch_below())),
+                ("hatch_above", hatch(self.hatch_above())),
                 ("copper_roughness_m", float_repr(self.copper_roughness_m())),
                 ("settings_2d", self.settings_2d().__repr__()),
                 ("settings_3d", self.settings_3d().__repr__()),
@@ -714,6 +789,7 @@ impl PyLineConfig {
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyGuardStitchingVias>()?;
     m.add_class::<PyCoplanarGuard>()?;
+    m.add_class::<PyPlaneHatch>()?;
     m.add_class::<PySettings2d>()?;
     m.add_class::<PySettings3d>()?;
     m.add_class::<PyLineConfig>()

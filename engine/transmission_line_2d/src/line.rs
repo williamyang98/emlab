@@ -120,6 +120,10 @@ impl Line2d {
             guard.stitching = None;
         }
         line.validate()?;
+        if self.is_hatched() {
+            return Err("a cut through the line can't show a hatched plane, whose return current goes around the openings"
+                .to_owned());
+        }
         self.settings_2d.validate()?;
         let is_flood = self.coplanar_guard.is_some_and(|guard| guard.guard_width_m.is_none());
         let thickness = |layer: usize| self.stackup.layers[layer].thickness_m;

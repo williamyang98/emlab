@@ -32,6 +32,7 @@ LinePreset: TypeAlias = Literal[
     "stripline_broadside_mirrored_pair",
     "stripline_broadside_coplanar_pair",
     "stripline_broadside_mirrored_coplanar_pair",
+    "flex_differential",
 ]
 
 
@@ -69,6 +70,30 @@ class CoplanarGuard:
     def guard_width_m(self) -> float | None: ...
     @property
     def stitching(self) -> GuardStitchingVias | None: ...
+    def __eq__(self, other: object, /) -> bool: ...
+
+
+class PlaneHatch:
+    """The pattern of a hatched plane: bars with square openings between them, as on flexible boards."""
+
+    def __new__(
+        cls, bar_m: float, gap_m: float, angle_deg: float = 45.0, shift_m: float = 0.0
+    ) -> PlaneHatch:
+        """Bars of `bar_m` with `gap_m` between their edges, at 45 or 0 degrees to the line. `shift_m`
+        moves the trace sideways from where bars cross. A pair has to stay centred, so that its two
+        traces are alike."""
+    @property
+    def bar_m(self) -> float: ...
+    @property
+    def gap_m(self) -> float: ...
+    @property
+    def angle_deg(self) -> float: ...
+    @property
+    def shift_m(self) -> float: ...
+    @property
+    def copper_share(self) -> float:
+        """The part of the plane that is copper. It doesn't set the impedance: a finer hatch with the
+        same share is closer to solid copper."""
     def __eq__(self, other: object, /) -> bool: ...
 
 
@@ -221,6 +246,8 @@ class LineConfig:
         top_width_m: float = ...,
         coplanar_guard: CoplanarGuard | None = ...,
         broadside_offset_m: float | None = ...,
+        hatch_below: PlaneHatch | None = ...,
+        hatch_above: PlaneHatch | None = ...,
         copper_roughness_m: float | None = ...,
         settings_2d: Settings2d = ...,
         settings_3d: Settings3d = ...,
@@ -240,6 +267,8 @@ class LineConfig:
           mirrored, so that opposite polarities face each other. Planes are then optional, and
           unless you give `settings_2d`, a side without one gets enough air.
           `to_broadside()` adds the second layer for you.
+        - `hatch_below` and `hatch_above` make the plane right below or above the traces a grid of
+          bars. Only the 3D solver can do that. Two hatched planes need the same pitch and angle.
         - `copper_roughness_m` gives the copper the loss of real copper, in 2D only. It is Rz, as in
           data sheets of foils: 0 is smooth copper, 2 to 4 µm low-profile foil, and `None` no loss.
           The dielectrics lose as much as the `loss_tangent` of their layers says.
@@ -259,6 +288,8 @@ class LineConfig:
         top_width_m: float = ...,
         coplanar_guard: CoplanarGuard | None = ...,
         broadside_offset_m: float | None = ...,
+        hatch_below: PlaneHatch | None = ...,
+        hatch_above: PlaneHatch | None = ...,
         copper_roughness_m: float | None = ...,
         settings_2d: Settings2d = ...,
         settings_3d: Settings3d = ...,
@@ -279,8 +310,9 @@ class LineConfig:
         """The common structures on a typical FR-4 board by name, the same as in the app. Each is
         close to 50 ohm, or 100 ohm for a pair. Only broadside mirrored pairs are close to 50 ohm
         too, because each of their nets has two traces. All have etched sides, dielectrics with the
-        loss of FR-4 and smooth copper, and the microstrips lie under solder mask. The 3D solver
-        takes all but the broadside mirrored ones."""
+        loss of FR-4 and smooth copper, and the microstrips lie under solder mask. The last one
+        is a pair on a flexible board of polyimide. The 3D solver takes all but the broadside mirrored
+        ones."""
     @staticmethod
     def microstrip_50ohm_fr4() -> LineConfig:
         """A trace of copper as thick as a cell of 0.2 mm, on 0.8 mm of FR-4."""
@@ -324,6 +356,13 @@ class LineConfig:
         """How far the lower of two broadside layers is moved sideways, or `None` without broadside
         traces."""
     @property
+    def hatch_below(self) -> PlaneHatch | None:
+        """The pattern of the plane right below the traces, or `None` if it is solid. Only 3D can solve
+        a hatched plane."""
+    @property
+    def hatch_above(self) -> PlaneHatch | None:
+        """The pattern of the plane right above the traces, like `hatch_below`."""
+    @property
     def copper_roughness_m(self) -> float | None:
         """Roughness of the copper of the traces and the ground: Rz, as in data sheets of foils. 0 is
         smooth copper, which still has a loss from its skin effect, and `None` is copper without any
@@ -352,6 +391,6 @@ class LineConfig:
         | None
     ):
         """The textbook formula for this line, or `None` if none covers it: coplanar guards,
-        broadside traces, a covered microstrip, or a pair that is not centred between its planes. It takes the trace as
+        hatched planes, broadside traces, a covered microstrip, or a pair that is not centred between its planes. It takes the trace as
         rectangular and `width_m` wide, whatever its etch."""
     def __eq__(self, other: object, /) -> bool: ...

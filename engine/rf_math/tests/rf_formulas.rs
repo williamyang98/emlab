@@ -3,9 +3,43 @@
 use rf_math::{
     C0_SI, Complex64, ETA_0_SI, box_resonance_hz, cascaded_line_sparams, coupled_microstrip_kirschning_jensen,
     fft_inplace, ifft_inplace, irfft_real, microstrip_hammerstad_jensen, microstrip_wheeler,
-    disc_over_plane_capacitance_f, offset_coax_z0, parallel_plate_impedance, rfft_real, round_coax_z0,
+    disc_over_plane_capacitance_f, extract_two_port_network, offset_coax_z0, parallel_plate_impedance, rfft_real, round_coax_z0,
     spheres_capacitance_f, square_coax_z0, two_layer_coax, wire_over_plane_z0,
 };
+
+/// What comes back from the end of the line changes `V / I` at a port, but not what is between the two.
+#[test]
+fn a_section_between_two_ports_is_measured_whatever_the_line_ends_in() {
+    const Z0: f64 = 57.0;
+    const EPS: f64 = 3.4;
+    const SEPARATION_M: f64 = 2.0e-3;
+    const DT: f64 = 5.0e-14;
+    // A pulse, and 30 % of it that comes back from 5 mm behind the second port
+    let delay = |m: f64| m * EPS.sqrt() / C0_SI;
+    let pulse = |t: f64| (-((t - 60e-12) / 12e-12).powi(2)).exp();
+    let at = |x: f64, half_step: f64| {
+        let back = 2.0 * (SEPARATION_M + 5.0e-3) - x;
+        let wave = |step: i32, sign: f64| {
+            let t = (f64::from(step) + half_step) * DT;
+            pulse(t - delay(x)) + sign * 0.3 * pulse(t - delay(back))
+        };
+        (0..6000).map(|step| if half_step == 0.0 { wave(step, 1.0) } else { wave(step, -1.0) / Z0 }).collect::<Vec<_>>()
+    };
+    // Currents are half a step later than voltages in FDTD
+    let [v1, i1, v2, i2] = [at(0.0, 0.0), at(0.0, 0.5), at(SEPARATION_M, 0.0), at(SEPARATION_M, 0.5)];
+    let raw = extract_two_port_network(&v1, &i1, &v2, &i2, DT, SEPARATION_M, Some(50.0), 1, 1 << 16);
+    let section = raw.clone().as_symmetric_section(SEPARATION_M);
+    let band: Vec<usize> = (0..raw.freqs_hz.len()).filter(|&k| (2e9..25e9).contains(&raw.freqs_hz[k])).collect();
+    let furthest = |z: &[Complex64]| band.iter().map(|&k| (z[k].re / Z0 - 1.0).abs()).fold(0.0, f64::max);
+    assert!(furthest(&raw.z0_port1) > 0.2, "one port alone also sees the end");
+    assert!(furthest(&section.z0_port1) < 1e-3, "{}", furthest(&section.z0_port1));
+    for &k in &band {
+        assert!((section.eps_eff[k] / EPS - 1.0).abs() < 1e-3);
+        // Nothing is lost
+        let power = section.s11[k].norm_sqr() + section.s21[k].norm_sqr();
+        assert!((power - 1.0).abs() < 1e-9 && section.s11[k].norm() < 0.14);
+    }
+}
 
 #[test]
 fn hammerstad_jensen_and_wheeler_agree_on_standard_microstrips() {

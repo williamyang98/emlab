@@ -564,6 +564,34 @@ pub struct TwoPortNetworkResult {
     pub z_ref_ohms: f64,
 }
 
+impl TwoPortNetworkResult {
+    /// The impedance, permittivity and S-parameters of what is between the ports, if that has no loss and is the same
+    /// from both ends. `V / I` at one port is only the impedance while nothing comes back from behind the other one.
+    /// This uses both, so it holds whatever the line ends in.
+    ///
+    /// The ports have to be less than half a wavelength apart: above that, the permittivity is wrong. Right at half a
+    /// wavelength, the impedance is too.
+    pub fn as_symmetric_section(mut self, port_separation_m: f64) -> Self {
+        let j = Complex64::new(0.0, 1.0);
+        for k in 0..self.freqs_hz.len() {
+            let [v1, i1, v2, i2] = [self.v1_f[k], self.i1_f[k], self.v2_f[k], self.i2_f[k]];
+            let z = safe_div(v1 * v1 - v2 * v2, i1 * i1 - i2 * i2).sqrt().re.abs();
+            let cos = safe_div(v1 * i1 + v2 * i2, v1 * i2 + v2 * i1).re.clamp(-1.0, 1.0);
+            let angle = cos.acos();
+            self.z0_port1[k] = Complex64::new(z, 0.0);
+            self.z0_port2[k] = Complex64::new(z, 0.0);
+            let to_eps = C0_SI / (2.0 * PI * self.freqs_hz[k] * port_separation_m);
+            self.eps_eff[k] = if self.freqs_hz[k] > 0.0 { (angle * to_eps).powi(2) } else { 0.0 };
+
+            let (series, shunt) = (j * angle.sin() * z / self.z_ref_ohms, j * angle.sin() * self.z_ref_ohms / z);
+            let sum = series + shunt + 2.0 * cos;
+            self.s11[k] = safe_div(series - shunt, sum);
+            self.s21[k] = safe_div(Complex64::new(2.0, 0.0), sum);
+        }
+        self
+    }
+}
+
 /// Computes single-sided FFT spectra `(freqs_hz, V(f), I_aligned(f))` with Yee half-step phase
 /// alignment `exp(-j * pi * f * dt)`.
 pub fn compute_port_spectrum(

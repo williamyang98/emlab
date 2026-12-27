@@ -5,7 +5,7 @@ use egui_kittest::{
     Harness,
     kittest::{NodeT as _, Queryable as _},
 };
-use line_design::TraceEtch;
+use line_design::{HatchAngle, PlaneHatch, TraceEtch};
 use pcb_stackup::{DielectricKind, PcbStackup, StackupLayerKind};
 use rf_math::LineTarget;
 use visualiser_ui::ui::{icons, theme};
@@ -120,6 +120,49 @@ fn in_color(h: &Panels, color: egui::Color32) -> impl Iterator<Item = String> {
     let mut found = Vec::new();
     h.output().shapes.iter().for_each(|clipped| visit(&clipped.shape, color, &mut found));
     found.into_iter()
+}
+
+#[test]
+fn planes_beside_the_traces_are_hatched_in_their_row() {
+    let mut h = harness(preset("Stripline Single"));
+    let fills = |h: &Panels| h.get_all_by(|n| n.role() == Role::ComboBox && n.value().as_deref() == Some("Solid")).count();
+    assert_eq!(fills(&h), 2, "not the layer of the traces");
+    assert!(!has(&h, "Hatch gap of L4"));
+    h.get_by_label("Fill of L4").click();
+    h.run();
+    click(&mut h, "Hatched");
+    assert_eq!(h.state().line.hatch_below, Some(PlaneHatch::default()));
+    set(&mut h, "Hatch gap of L4", "0.6");
+    set(&mut h, "Hatch bar of L4", "0.2");
+    set(&mut h, "Hatch shift of L4", "0.1");
+    assert!(has(&h, "44 %"), "the share of copper");
+    pick(&mut h, "45°", "0° / 90°");
+    let own = PlaneHatch { bar_m: 0.2e-3, gap_m: 0.6e-3, angle: HatchAngle::Straight, shift_m: 0.1e-3 };
+    let is_near = |a: PlaneHatch, b: PlaneHatch| {
+        let sizes = |hatch: PlaneHatch| [hatch.bar_m, hatch.gap_m, hatch.shift_m];
+        a.angle == b.angle && sizes(a).iter().zip(sizes(b)).all(|(a, b)| (a - b).abs() < 1e-9)
+    };
+    assert!(is_near(h.state().line.hatch_below.unwrap(), own));
+    assert_valid(&h);
+
+    // A second hatched plane starts alike, and follows, so that the two always fit
+    h.get_by_label("Fill of L0").click();
+    h.run();
+    click(&mut h, "Hatched");
+    set(&mut h, "Hatch gap of L0", "0.4");
+    let line = &h.state().line;
+    assert!([line.hatch_below, line.hatch_above].iter().all(|hatch| (hatch.unwrap().gap_m - 0.4e-3).abs() < 1e-9));
+    assert_valid(&h);
+
+    // A pair is centred, and broadside traces have solid planes
+    pick(&mut h, "single-ended", "differential");
+    assert_eq!(h.state().line.hatch_below.unwrap().shift_m, 0.0);
+    assert_eq!(h.get_all_by_label("centred").count(), 2);
+    assert!(!has(&h, "Hatch shift of L4"));
+    assert_valid(&h);
+    click(&mut h, "Broadside");
+    assert!(!h.state().line.is_hatched() && !has(&h, "Hatched"));
+    assert_valid(&h);
 }
 
 #[test]

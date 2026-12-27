@@ -7,7 +7,8 @@ use ec_fdtd_3d::{DiscreteScene, MaterialKind, MeshReport};
 use gpu_common::{primitives::Axis3D, tests::get_test_context};
 use pcb_stackup::{PcbStackup, StackupLayer};
 use transmission_line_3d::{
-    Broadside, CoplanarGuard, CoupledExcitationMode, GuardStitchingVias, Line3d, LineConfig, LinePreset, LineResultKind, LineTopology,
+    Broadside, CoplanarGuard, CoupledExcitationMode, GuardStitchingVias, HatchAngle, Line3d, LineConfig, LinePreset,
+    LineResultKind, LineTopology, PlaneHatch,
     simulate_transmission_line,
 };
 
@@ -168,6 +169,31 @@ async fn gpu_finer_cells_measure_the_same_line() {
         eps_eff.push(line.median_eps_eff.unwrap());
     }
     assert!((eps_eff[1] / eps_eff[0] - 1.0).abs() < 0.03, "{eps_eff:?}");
+}
+
+/// The ports measure from the plane below. In the middle between two planes, it doesn't matter which one is hatched, so
+/// it shows whether they find copper there.
+#[pollster::test]
+async fn gpu_ports_measure_the_same_from_a_hatched_plane_as_from_a_solid_one() {
+    let ctx = get_test_context().await;
+    let mut solid = Line3d(LineConfig::from_preset(LinePreset::StriplineSingle));
+    solid.settings_3d.resolution_m = 0.05e-3;
+    let z0 = async |line: &Line3d| {
+        let mode = simulate_transmission_line(&ctx, line).await.unwrap().modes().single.unwrap();
+        // All of the field is in the same material, up to what goes through the openings
+        assert!((mode.eps_eff / 4.4 - 1.0).abs() < 0.03, "{mode:?}");
+        mode.z0_ohms
+    };
+    let of_solid = z0(&solid).await;
+    // Over a crossing, and where the ports have to move the most
+    for shift_m in [0.0, 0.28e-3] {
+        let hatch = Some(PlaneHatch { bar_m: 0.2e-3, gap_m: 0.6e-3, angle: HatchAngle::Diagonal, shift_m });
+        let [mut below, mut above] = [solid.clone(), solid.clone()];
+        (below.hatch_below, above.hatch_above) = (hatch, hatch);
+        let (below, above) = (z0(&below).await, z0(&above).await);
+        assert!((below / above - 1.0).abs() < 0.02, "{below:.2} and {above:.2}");
+        assert!(below > 1.02 * of_solid && below < 1.10 * of_solid, "{below:.2}, solid {of_solid:.2}");
+    }
 }
 
 #[test]
