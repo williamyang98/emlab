@@ -32,10 +32,8 @@ pub use optimiser::{
     ViaOptimiseSpec, ViaOptimiseStage, ViaOptimiseStatus, ViaOptimiseVar, ViaOptimiser,
 };
 pub use preset::ViaPreset;
-pub use preview::{
-    Annotation, Axis, Dimension, Features, Measure, Part, PreviewDimension, PreviewLabel,
-    PreviewSolid, Step, ViaPreview, ZMap, ZStretch,
-};
+pub use design_preview::{Axis, Features, Measure, Part as PreviewPart, Size as PreviewSize, Step, ZMap, ZStretch};
+pub use preview::{Annotation, Dimension, Part, PreviewDimension, PreviewLabel, PreviewSolid, ViaPreview};
 pub use results::{
     PortVoltages, SParamResult, TdrResult, ViaImpedanceResult, ViaResults, s11_limit_ghz,
 };

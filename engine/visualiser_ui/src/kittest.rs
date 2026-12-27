@@ -106,7 +106,7 @@ pub fn render_to_png(
 }
 
 /// Like [`render_to_png`], with a hook to install custom `egui_wgpu::Callback` renderers into the
-/// [`egui_wgpu::RenderState`] (such as `via_3d::preview3d::install`) before rendering.
+/// [`egui_wgpu::RenderState`] (such as `design_preview::view::install`) before rendering.
 pub fn render_to_png_with_setup(
     path: impl AsRef<Path>,
     size: impl Into<egui::Vec2>,

@@ -35,6 +35,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/via_25d` | Design: fast 2.5D hybrid electrostatic + ABCD via solver |
 | `engine/pcb_import` | Reads KiCad boards, and Gerber and drill files, shows the board, and finds the impedance along a trace |
 | `engine/pcb_stackup` | The layers of a board, with presets and, with `ui`, a table editor and diagram |
+| `engine/design_preview` | The 3D drawing of a design that is being edited, for the pages of vias and lines: its model, and the widget with `ui` |
 | `engine/ec_fdtd_scenarios` | The 3D EC-FDTD validation scenarios |
 | `engine/board_scenarios` | The validation scenarios for lines in 2D and 3D, and for vias and traces on boards, against 3D, someone else's solver and a measurement |
 | `engine/test_catalog` | The list of all validation tests, and what runs them for `cargo test` or in the app, without a UI |

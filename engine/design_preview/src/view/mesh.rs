@@ -1,4 +1,4 @@
-//! A [`ViaPreview`] as triangles for the GPU: solids as meshes, cuts as primitives the fragment
+//! A [`Preview`] as triangles for the GPU: solids as meshes, cuts as primitives the fragment
 //! shader tests each pixel against (so holes need no triangulation), in model units: centred on
 //! the board and scaled to fit a unit sphere.
 
@@ -8,7 +8,7 @@ use ec_fdtd_3d::{Profile2d, Shape};
 use gpu_common::primitives::Axis3D;
 use pcb_stackup::{DielectricAppearance, PcbRole, PcbTheme};
 
-use crate::preview::{Features, Part, Step, ViaPreview};
+use crate::{Features, Look, Part, Preview, Step};
 
 /// Segments round a cylinder's circumference.
 const CYLINDER_SEGMENTS: usize = 28;
@@ -46,12 +46,12 @@ pub enum Class {
 }
 
 impl Class {
-    pub fn of(part: &Part) -> Self {
-        match part {
-            Part::Dielectric { solder_mask: false, .. } => Self::Dielectric,
-            Part::Dielectric { solder_mask: true, .. } => Self::SolderMask,
-            Part::Plane { .. } => Self::Plane,
-            Part::Pour { .. } => Self::Pour,
+    pub fn of(look: Look) -> Self {
+        match look {
+            Look::Dielectric => Self::Dielectric,
+            Look::SolderMask => Self::SolderMask,
+            Look::Plane => Self::Plane,
+            Look::Pour => Self::Pour,
             _ => Self::Solid,
         }
     }
@@ -111,47 +111,32 @@ fn rgb_to_u8(rgb: [f32; 3]) -> [u8; 4] {
 
 /// The colour of a part under `theme`. The opacity of the see-through classes is the widget's to
 /// set.
-pub fn part_color_with_theme(
-    part: &Part,
-    cu_ord: usize,
-    diel_stripe: usize,
-    theme: PcbTheme,
-) -> [u8; 4] {
+fn color_of(look: Look, cu_ord: usize, diel_stripe: usize, theme: PcbTheme) -> [u8; 4] {
     let pal = theme.palette();
-    match part {
-        Part::Dielectric { solder_mask: false, .. } => {
-            let app = if diel_stripe.is_multiple_of(2) {
-                DielectricAppearance::Core
-            } else {
-                DielectricAppearance::Inner
-            };
-            let c = pal.dielectric_rgba(app);
-            rgb_to_u8([c[0], c[1], c[2]])
-        }
-        Part::Dielectric { solder_mask: true, .. } => {
-            let c = pal.dielectric_rgba(DielectricAppearance::SolderMask);
-            rgb_to_u8([c[0], c[1], c[2]])
-        }
-        Part::Plane { .. } | Part::Pour { .. } => rgb_to_u8(pal.copper_rgb(cu_ord, true)),
-        Part::Trace { .. } | Part::Pad { functional: true, .. } => {
-            rgb_to_u8(pal.copper_rgb(cu_ord, false))
-        }
-        Part::Pad { functional: false, .. } => {
+    let dielectric = |appearance| {
+        let c = pal.dielectric_rgba(appearance);
+        rgb_to_u8([c[0], c[1], c[2]])
+    };
+    match look {
+        Look::Dielectric if diel_stripe.is_multiple_of(2) => dielectric(DielectricAppearance::Core),
+        Look::Dielectric => dielectric(DielectricAppearance::Inner),
+        Look::SolderMask => dielectric(DielectricAppearance::SolderMask),
+        Look::Plane | Look::Pour => rgb_to_u8(pal.copper_rgb(cu_ord, true)),
+        Look::Trace | Look::Pad { functional: true } => rgb_to_u8(pal.copper_rgb(cu_ord, false)),
+        Look::Pad { functional: false } => {
             let c = pal.copper_rgb(cu_ord, true);
             rgb_to_u8([c[0] * 0.88, c[1] * 0.88, c[2] * 0.88])
         }
-        Part::Barrel | Part::ReturnVia { problem: None, .. } | Part::FenceVia { .. } => {
-            rgb_to_u8(pal.via_gold)
-        }
-        Part::Stub { .. } => [222, 76, 62, 255],
-        Part::ReturnVia { problem: Some(_), .. } => [238, 48, 48, 255],
-        Part::Other(_) => [160, 160, 160, 255],
-        Part::Antipad { .. } | Part::PourClearance { .. } | Part::Backdrill { .. } => [0, 0, 0, 0],
+        Look::Via => rgb_to_u8(pal.via_gold),
+        Look::Unwanted => [222, 76, 62, 255],
+        Look::Problem => [238, 48, 48, 255],
+        Look::Other => [160, 160, 160, 255],
+        Look::Cut => [0, 0, 0, 0],
     }
 }
 
 /// Builds the mesh of `preview` coloured with `theme`.
-pub fn build_mesh_with_theme(preview: &ViaPreview, theme: PcbTheme) -> CpuMesh {
+pub fn build_mesh<P: Part, S, N>(preview: &Preview<P, S, N>, theme: PcbTheme) -> CpuMesh {
     let b = &preview.bounds;
     let centre = 0.5 * (b.min + b.max);
     let sheet = SHEET_SHARE * (b.max.z - b.min.z).max(1e-9);
@@ -184,13 +169,8 @@ pub fn build_mesh_with_theme(preview: &ViaPreview, theme: PcbTheme) -> CpuMesh {
     let mut copper_layers: Vec<usize> = preview
         .solids
         .iter()
-        .filter_map(|s| match s.part {
-            Part::Plane { layer }
-            | Part::Pour { layer }
-            | Part::Trace { layer, .. }
-            | Part::Pad { layer, .. } => Some(layer),
-            _ => None,
-        })
+        .filter(|s| matches!(s.part.look(), Look::Plane | Look::Pour | Look::Trace | Look::Pad { .. }))
+        .filter_map(|s| s.part.layer())
         .collect();
     copper_layers.sort_unstable();
     copper_layers.dedup();
@@ -205,24 +185,23 @@ pub fn build_mesh_with_theme(preview: &ViaPreview, theme: PcbTheme) -> CpuMesh {
             .layer()
             .and_then(|l| copper_layers.binary_search(&l).ok())
             .unwrap_or(0);
+        let look = solid.part.look();
         let stripe = diel_stripe;
-        if matches!(solid.part, Part::Dielectric { solder_mask: false, .. }) {
+        if look == Look::Dielectric {
             diel_stripe += 1;
         }
-        let color = part_color_with_theme(&solid.part, cu_ord, stripe, theme);
+        let color = color_of(look, cu_ord, stripe, theme);
         let tie = (i as f32) / (preview.solids.len().max(1) as f32);
-        let pcb_role = match solid.part {
-            Part::Dielectric { .. } => PcbRole::Dielectric,
-            Part::Plane { .. } | Part::Pour { .. } => PcbRole::Pour,
-            Part::Trace { .. } => PcbRole::Trace,
-            Part::Pad { .. } => PcbRole::Pad,
-            Part::Barrel | Part::Stub { .. } | Part::ReturnVia { .. } | Part::FenceVia { .. } => {
-                PcbRole::Via
-            }
-            _ => PcbRole::Other,
+        let pcb_role = match look {
+            Look::Dielectric | Look::SolderMask => PcbRole::Dielectric,
+            Look::Plane | Look::Pour => PcbRole::Pour,
+            Look::Trace => PcbRole::Trace,
+            Look::Pad { .. } => PcbRole::Pad,
+            Look::Via | Look::Unwanted | Look::Problem => PcbRole::Via,
+            Look::Cut | Look::Other => PcbRole::Other,
         };
         let priority = pcb_role.depth_priority(tie);
-        let class = Class::of(&solid.part);
+        let class = Class::of(look);
         let bit = solid.part.features().bit().unwrap_or(0);
         let layer = solid.part.layer().map_or(0, |l| l as u32 + 1);
         let first = mesh.cut_lists.len() as u32;
@@ -486,35 +465,6 @@ fn add_cylinder(
             } else {
                 indices.extend([base, base + 1, base + 2]);
             }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{ViaConfig, ZStretch};
-
-    #[test]
-    fn every_preset_meshes_inside_the_unit_sphere_with_its_cuts() {
-        for (name, cfg) in ViaConfig::presets() {
-            let preview = cfg.preview(Some(ZStretch::default())).unwrap();
-            let mesh = build_mesh_with_theme(&preview, PcbTheme::default());
-            assert!(!mesh.vertices.is_empty(), "{name}");
-            assert!(mesh.indices.iter().all(|&i| (i as usize) < mesh.vertices.len()), "{name}");
-            assert!(
-                mesh.vertices.iter().all(|v| Vector3::from(v.position).magnitude() <= 1.0 + 1e-3),
-                "{name}: outside the unit sphere"
-            );
-            // One see-through range per dielectric, plane and pour, so the via shows through them,
-            // and every cut list names a real cut.
-            let sheets = preview
-                .parts(|p| matches!(p, Part::Dielectric { .. } | Part::Plane { .. } | Part::Pour { .. }))
-                .count();
-            assert_eq!(mesh.translucent.len(), sheets, "{name}");
-            assert!(mesh.cut_lists.iter().all(|&c| (c as usize) < mesh.cuts.len()), "{name}");
-            // The planes have their antipads to cut.
-            assert!(mesh.vertices.iter().any(|v| v.cuts[1] > 0), "{name}");
         }
     }
 }

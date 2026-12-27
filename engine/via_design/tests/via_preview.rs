@@ -4,6 +4,7 @@
 use cgmath::InnerSpace as _;
 use ec_fdtd_3d::Shape;
 use via_design::{
+    PreviewPart as _, PreviewSize as _,
     Annotation, BoardSide, Part, ReturnViaRing, RingAngles, Step, ViaConfig, ViaPreview, ZStretch,
 };
 
@@ -205,7 +206,7 @@ fn dimensions_measure_the_design_in_real_lengths() {
         assert_eq!(dim.from.z, dim.to.z, "{d:?} lies flat");
     }
     // The stackup top down: T0 H1 ... one per dielectric and copper layer, all up z.
-    let stack: Vec<_> = p.dimensions.iter().filter(|d| d.dimension.is_stackup()).collect();
+    let stack: Vec<_> = p.dimensions.iter().filter(|d| d.dimension.stack_role().is_some()).collect();
     let symbols: Vec<_> = stack.iter().map(|d| d.dimension.symbol()).collect();
     assert_eq!(symbols, ["T0", "H1", "T2", "H3", "T4", "H5", "T6"]);
     assert!(stack.iter().all(|d| d.measure == Measure::Along(Axis::Z)));

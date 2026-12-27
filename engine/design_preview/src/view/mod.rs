@@ -1,15 +1,15 @@
-//! [`Via3dPreview`]: a small, cheap 3D view of a via design, rasterised on the GPU with a depth
+//! [`DesignPreview3d`]: a small, cheap 3D view of a design, rasterised on the GPU with a depth
 //! buffer and see-through layers, orbited with the mouse and annotated with egui.
 //!
-//! It draws [`ViaConfig::preview`]: the board the simulation is built from, with the layers
-//! stretched so thin ones stay visible. The image is only rendered again when the design, the
-//! camera, the size, the opacities or the background change; otherwise the last one is shown.
+//! It draws a [`Preview`], with the layers stretched so thin ones stay visible. The image is only
+//! rendered again when the design, the camera, the size, the opacities or the background change;
+//! otherwise the last one is shown.
 //!
-//! [`Via3dPreview::edit`] also lets the return vias be dragged round their ring: pressing on one
-//! turns the camera to look straight down for the drag, and back on release.
+//! [`DesignPreview3d::set_handles`] gives it points that can be dragged across the board: pressing
+//! on one turns the camera to look straight down for the drag, and back on release.
 //!
-//! [`Via3dPreview::set_editing`] puts the spotlight on the parameter being edited elsewhere on the
-//! page (see [`Editing`]), until it is called with `None`.
+//! [`DesignPreview3d::set_editing`] puts the spotlight on the parameter being edited elsewhere on
+//! the page (see [`Edited`]), until it is called with `None`.
 //!
 //! Call [`install`] once with egui's render state before showing a preview.
 
@@ -18,7 +18,6 @@ mod gpu;
 pub mod mesh;
 mod spotlight;
 
-use std::f64::consts::TAU;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -32,17 +31,15 @@ use pcb_stackup::{LengthUnit, PcbTheme};
 use visualiser_ui::ui::{checkbox, icon_text, icons, slider, toolbar_group};
 
 use crate::{
-    BoardSide, FeedEnd, ViaConfig,
-    ring_drag::RingDrag,
-    preview::{Annotation, Dimension, Features, ViaPreview, ZStretch},
+    DesignKind, Edited, Features, LayerName, Note, NotePlace, NoteTone, Preview, PreviewDimension, PreviewLabel,
+    PreviewView, Size,
 };
 
 use self::{
     gpu::{Frame, FrameKey, Globals, Renderer},
-    mesh::{CpuMesh, build_mesh_with_theme},
+    mesh::{CpuMesh, build_mesh},
     spotlight::{Glide, Shown},
 };
-pub use self::spotlight::Editing;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -69,83 +66,6 @@ pub fn forget(render_state: &egui_wgpu::RenderState, id: u64) {
     }
 }
 
-/// A standard direction to look from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PreviewView {
-    /// From above the front left corner.
-    Iso,
-    /// Straight down.
-    Top,
-    /// From the front, across the traces.
-    Front,
-    /// From the port 1 end, along the traces.
-    Side,
-}
-
-impl PreviewView {
-    pub const ALL: [Self; 4] = [Self::Iso, Self::Top, Self::Front, Self::Side];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Iso => "Iso",
-            Self::Top => "Top",
-            Self::Front => "Front",
-            Self::Side => "Side",
-        }
-    }
-
-    fn angles(self) -> (f32, f32) {
-        let deg = f32::to_radians;
-        match self {
-            Self::Iso => (deg(-115.0), deg(28.0)),
-            Self::Top => (deg(-90.0), deg(89.5)),
-            Self::Front => (deg(-90.0), 0.0),
-            Self::Side => (deg(180.0), 0.0),
-        }
-    }
-}
-
-/// What the view focuses on: it zooms to fit it, draws it solid and everything else faint, and
-/// shows only its dimensions and labels.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Focus {
-    /// The whole board, as it is.
-    #[default]
-    All,
-    /// The traces.
-    Signal,
-    /// The planes and pour.
-    Ground,
-    /// The via, its stubs and pads, and its return vias.
-    Vias,
-    /// The stitching fence.
-    Fence,
-}
-
-impl Focus {
-    pub const ALL: [Self; 5] = [Self::All, Self::Signal, Self::Ground, Self::Vias, Self::Fence];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::All => "All",
-            Self::Signal => "Signal",
-            Self::Ground => "Ground",
-            Self::Vias => "Vias",
-            Self::Fence => "Fence",
-        }
-    }
-
-    /// The features it shows.
-    pub fn features(self) -> Features {
-        match self {
-            Self::All => Features::ALL,
-            Self::Signal => Features::SIGNAL,
-            Self::Ground => Features::GROUND,
-            Self::Vias => Features::VIAS,
-            Self::Fence => Features::FENCE,
-        }
-    }
-}
 /// How faint what's out of focus is drawn.
 const OUT_OF_FOCUS: f32 = 0.12;
 /// How faint the layers are drawn while a parameter is edited: seen from above, they add up.
@@ -256,51 +176,61 @@ impl PreviewSettings {
     }
 }
 
-/// The design last drawn, with the trace widths in use (a 2D solve landing changes them).
-type DesignKey = (ViaConfig, [Option<f64>; 2], Option<ZStretch>);
+type PreviewOf<K> = Preview<<K as DesignKind>::Part, <K as DesignKind>::Size, <K as DesignKind>::Note>;
 
 /// What the last design drew.
-struct Drawn {
-    preview: ViaPreview,
+struct Drawn<K: DesignKind> {
+    preview: PreviewOf<K>,
     mesh: Arc<CpuMesh>,
-
-    /// Each return via's centre on the top of its drill (drawn metres), with its half width.
-    ring: Vec<(Vector3<f64>, f64)>,
-    /// Each barrel's centre.
-    barrels: Vec<(f64, f64)>,
 }
 
-/// A return via being dragged, and the camera to go back to on release.
+/// A point of the board that can be dragged at its height.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct ViaDrag {
-    ring: RingDrag,
+pub struct Handle {
+    /// In drawn (stretched) metres.
+    pub at: Vector3<f64>,
+    /// How far from it the pointer still takes hold of it (metres).
+    pub reach_m: f64,
+}
+
+/// Where the pointer holds a [`Handle`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dragged {
+    /// Its index.
+    pub handle: usize,
+    /// Under the pointer, at the height of the handle.
+    pub to: Vector3<f64>,
+}
+
+/// A handle being dragged, and the camera to go back to on release.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HandleDrag {
+    handle: usize,
     camera: OrbitCamera,
 }
 
-/// A 3D preview of a via design. See the module docs.
-pub struct Via3dPreview {
+/// A 3D preview of a design. See the module docs.
+pub struct DesignPreview3d<K: DesignKind> {
     id: u64,
     pub camera: OrbitCamera,
     pub settings: PreviewSettings,
-    /// How the board's height is drawn; `None` for true scale.
-    pub stretch: Option<ZStretch>,
-    design: Option<DesignKey>,
-    drawn: Result<Drawn, String>,
+    drawn: Result<Drawn<K>, String>,
     generation: u64,
     /// Where the last frame was drawn, and its projection.
     last: Option<(Rect, Matrix4<f32>)>,
     drawn_labels: Vec<String>,
-    drawn_rings: Vec<Vec<Pos2>>,
-    drag: Option<ViaDrag>,
+    drawn_outlines: Vec<Vec<Pos2>>,
+    handles: Vec<Handle>,
+    drag: Option<HandleDrag>,
     /// The parameter in the spotlight.
-    editing: Option<Editing>,
+    editing: Option<K::Edited>,
     /// The parameter whose dimension is marked where it is, without turning the camera or fading the rest.
-    pub pointed: Option<Editing>,
+    pub pointed: Option<K::Edited>,
     /// The user's own view, while the camera is in the spotlight or on its way back.
     own_camera: Option<OrbitCamera>,
     /// On its way to the spotlight or back; kept once it's there.
     glide: Option<Glide>,
-    focus: Focus,
+    focus: Features,
     /// Fit what's in focus to the view, from whatever direction it's seen: until zoomed.
     fitted: bool,
     /// Whether it has its buttons along the top (and keeps the picture clear of them).
@@ -309,31 +239,30 @@ pub struct Via3dPreview {
     pcb_theme: PcbTheme,
 }
 
-impl Default for Via3dPreview {
+impl<K: DesignKind> Default for DesignPreview3d<K> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Via3dPreview {
+impl<K: DesignKind> DesignPreview3d<K> {
     pub fn new() -> Self {
         Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             camera: OrbitCamera::default(),
             settings: PreviewSettings::default(),
-            stretch: Some(ZStretch::default()),
-            design: None,
             drawn: Err("no design yet".to_owned()),
             generation: 0,
             last: None,
             drawn_labels: Vec::new(),
-            drawn_rings: Vec::new(),
+            drawn_outlines: Vec::new(),
+            handles: Vec::new(),
             drag: None,
             editing: None,
             pointed: None,
             own_camera: None,
             glide: None,
-            focus: Focus::All,
+            focus: Features::ALL,
             fitted: true,
             controls: true,
             pcb_theme: PcbTheme::default(),
@@ -352,7 +281,7 @@ impl Via3dPreview {
     }
 
     /// The drawn board, or why there is none.
-    pub fn preview(&self) -> Result<&ViaPreview, &str> {
+    pub fn preview(&self) -> Result<&PreviewOf<K>, &str> {
         self.drawn.as_ref().map(|d| &d.preview).map_err(String::as_str)
     }
 
@@ -362,36 +291,33 @@ impl Via3dPreview {
         &self.drawn_labels
     }
 
-    /// The circles the return vias sit on, one per barrel, as points on the screen: those the last
-    /// frame drew.
-    pub fn drawn_rings(&self) -> &[Vec<Pos2>] {
-        &self.drawn_rings
+    /// The outlines the last frame drew, as points on the screen.
+    pub fn drawn_outlines(&self) -> &[Vec<Pos2>] {
+        &self.drawn_outlines
     }
 
-    /// Whether a return via is being dragged.
-    pub fn is_dragging_via(&self) -> bool {
+    /// Whether a handle is being dragged.
+    pub fn is_dragging(&self) -> bool {
         self.drag.is_some()
     }
 
-    /// Draws `config` from now on. Cheap when nothing changed.
-    pub fn set_config(&mut self, config: &ViaConfig) {
-        let widths = [FeedEnd::Entry, FeedEnd::Exit].map(|end| config.trace_width_at(end).ok());
-        let key = (config.clone(), widths, self.stretch);
-        if self.design.as_ref() == Some(&key) {
-            return;
-        }
-        self.drawn = config.preview(self.stretch).map(|preview| {
-            let mesh = Arc::new(build_mesh_with_theme(&preview, self.pcb_theme));
-            let ring = ring_tops(config, &preview);
-            Drawn { preview, mesh, ring, barrels: config.barrel_centres() }
+    /// Draws `preview` from now on, or says why there is none.
+    pub fn set_preview(&mut self, preview: Result<PreviewOf<K>, String>) {
+        self.drawn = preview.map(|preview| {
+            let mesh = Arc::new(build_mesh(&preview, self.pcb_theme));
+            Drawn { preview, mesh }
         });
-        self.design = Some(key);
         self.generation += 1;
+    }
+
+    /// The points that can be dragged from now on.
+    pub fn set_handles(&mut self, handles: Vec<Handle>) {
+        self.handles = handles;
     }
 
     /// Puts the spotlight on the parameter being edited, or with `None` ends it. The camera glides
     /// there from the user's own view, and back to it.
-    pub fn set_editing(&mut self, editing: Option<Editing>) {
+    pub fn set_editing(&mut self, editing: Option<K::Edited>) {
         if self.editing == editing {
             return;
         }
@@ -452,17 +378,18 @@ impl Via3dPreview {
     }
 
     /// What is drawn as usual, with the rest faint.
-    fn shown(&self) -> Shown {
-        self.editing.map_or(Shown::Focus(self.focus.features()), Shown::Edit)
+    fn shown(&self) -> Shown<K::Edited> {
+        self.editing.map_or(Shown::Focus(self.focus), Shown::Edit)
     }
 
-    /// Focuses on `focus`, keeping the direction, and fits it to the view.
-    pub fn set_focus(&mut self, focus: Focus) {
+    /// Focuses on `focus`, keeping the direction, and fits it to the view: it is drawn solid and
+    /// everything else faint, and only its dimensions and labels show.
+    pub fn set_focus(&mut self, focus: Features) {
         self.focus = focus;
         self.fitted = true;
     }
 
-    pub fn focus(&self) -> Focus {
+    pub fn focus(&self) -> Features {
         self.focus
     }
 
@@ -473,40 +400,18 @@ impl Via3dPreview {
         Some(ndc_to_screen(rect, view_proj * mesh.to_model(point).extend(1.0)))
     }
 
-    /// Shows the preview `size` big, without editing: drag to orbit, scroll to zoom,
-    /// double-click for the isometric view again.
-    pub fn show(&mut self, ui: &mut Ui, size: Vec2, unit: LengthUnit) -> egui::Response {
-        self.show_inner(ui, size, unit, None).0
-    }
-
-    /// [`Self::show`] for `config`, whose return vias can also be dragged round their ring.
-    /// Returns whether `config` changed.
-    pub fn edit(&mut self, ui: &mut Ui, config: &mut ViaConfig, size: Vec2, unit: LengthUnit) -> (egui::Response, bool) {
-        self.set_config(config);
-        let out = self.show_inner(ui, size, unit, Some(config));
-        if out.1 {
-            self.set_config(config);
-        }
-        out
-    }
-
-    fn show_inner(
-        &mut self,
-        ui: &mut Ui,
-        size: Vec2,
-        unit: LengthUnit,
-        mut config: Option<&mut ViaConfig>,
-    ) -> (egui::Response, bool) {
+    /// Shows the preview `size` big: drag to orbit, scroll to zoom, double-click for the isometric
+    /// view again. Also returns where one of the handles is being dragged.
+    pub fn show(&mut self, ui: &mut Ui, size: Vec2, unit: LengthUnit) -> (egui::Response, Option<Dragged>) {
         let theme = pcb_stackup::ui::active_pcb_theme(ui.ctx());
         if self.pcb_theme != theme {
             self.pcb_theme = theme;
             if let Ok(drawn) = &mut self.drawn {
-                drawn.mesh = Arc::new(build_mesh_with_theme(&drawn.preview, theme));
+                drawn.mesh = Arc::new(build_mesh(&drawn.preview, theme));
                 self.generation += 1;
             }
         }
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
-        let mut changed = false;
 
         // Taking hold of the preview ends an edit elsewhere.
         if response.is_pointer_button_down_on()
@@ -521,51 +426,42 @@ impl Via3dPreview {
         }
         self.follow_spotlight(ui, rect, unit);
 
-        // A press on a return via drags it, looking straight down.
-        let hovered_via = response
+        // A press on a handle drags it, looking straight down.
+        let hovered = response
             .hover_pos()
             .or(response.interact_pointer_pos())
-            .and_then(|p| self.via_at(p));
+            .and_then(|p| self.handle_at(p));
         if response.drag_started()
-            && config.is_some()
-            && let (Some(i), Some(cfg)) = (hovered_via, config.as_deref())
-            && let Ok(deg) = cfg.return_via_angles_deg()
+            && let Some(i) = hovered
         {
-            let n_plus = if cfg.is_differential() { deg.len() } else { usize::MAX };
-            let ring = RingDrag::start(&deg, i % n_plus.min(deg.len().max(1)), i >= n_plus);
             let saved = self.camera;
             if !self.camera.is_top() {
                 self.camera = self.camera.turned_to(PreviewView::Top);
                 self.refit(ui, rect, unit, true);
-                // Keep the grabbed via under the pointer.
+                // Keep what was grabbed under the pointer.
                 if let (Some(p), Ok(d)) = (response.interact_pointer_pos(), &self.drawn) {
-                    let (top, _) = d.ring[i];
+                    let held = d.mesh.to_model(self.handles[i].at);
                     let (inner, vp, _) = self.viewport(ui, rect, unit);
-                    if let Some(under) = unproject(inner, vp, p, d.mesh.to_model(top).z) {
-                        let via = d.mesh.to_model(top);
+                    if let Some(under) = unproject(inner, vp, p, held.z) {
                         for k in 0..2 {
-                            self.camera.target[k] += via[k] - under[k];
+                            self.camera.target[k] += held[k] - under[k];
                         }
                     }
                 }
             }
-            self.drag = Some(ViaDrag { ring, camera: saved });
+            self.drag = Some(HandleDrag { handle: i, camera: saved });
         }
-        if let (Some(drag), Some(cfg), Some(p), Ok(d)) =
-            (self.drag, config.as_deref_mut(), response.interact_pointer_pos(), &self.drawn)
+        let mut dragged = None;
+        if let (Some(drag), Some(p), Ok(d)) = (self.drag, response.interact_pointer_pos(), &self.drawn)
             && response.dragged()
+            && let Some(handle) = self.handles.get(drag.handle)
         {
             let (inner, vp, _) = self.viewport(ui, rect, unit);
-            let plane = d.ring.first().map_or(0.0, |(top, _)| d.mesh.to_model(*top).z);
-            if let Some(m) = unproject(inner, vp, p, plane) {
-                let world = d.mesh.centre + m.cast::<f64>().unwrap() / d.mesh.scale;
-                let (cx, cy) = d.barrels[usize::from(drag.ring.on_minus).min(d.barrels.len() - 1)];
-                let mut deg = (world.y - cy).atan2(world.x - cx).to_degrees();
-                if drag.ring.on_minus {
-                    deg = -deg;
-                }
-                changed |= drag.ring.apply(cfg, (deg * 2.0).round() / 2.0);
-            }
+            let under = unproject(inner, vp, p, d.mesh.to_model(handle.at).z);
+            dragged = under.map(|m| {
+                let to = d.mesh.centre + m.cast::<f64>().unwrap() / d.mesh.scale;
+                Dragged { handle: drag.handle, to }
+            });
         }
         if response.drag_stopped()
             && let Some(drag) = self.drag.take()
@@ -592,7 +488,7 @@ impl Via3dPreview {
                 self.fitted = true;
             }
         }
-        if config.is_some() && (hovered_via.is_some() || self.drag.is_some()) {
+        if hovered.is_some() || self.drag.is_some() {
             ui.ctx().set_cursor_icon(if self.drag.is_some() {
                 egui::CursorIcon::Grabbing
             } else {
@@ -602,7 +498,7 @@ impl Via3dPreview {
 
         self.paint(ui, rect, unit);
         self.controls_ui(ui, rect);
-        (response, changed)
+        (response, dragged)
     }
 
     /// Draws the preview into `rect` without taking any input: for a thumbnail, or a frame of
@@ -612,7 +508,7 @@ impl Via3dPreview {
         let visuals = ui.visuals().clone();
         let bg = visuals.extreme_bg_color;
         self.drawn_labels.clear();
-        self.drawn_rings.clear();
+        self.drawn_outlines.clear();
         self.refit(ui, rect, unit, false);
         let (inner, view_proj, plan) = self.viewport(ui, rect, unit);
         match &self.drawn {
@@ -660,9 +556,9 @@ impl Via3dPreview {
                     Frame { id: self.id, mesh: d.mesh.clone(), key },
                 ));
                 self.last = Some((inner, view_proj));
-                self.drawn_rings = self.rings(d, inner, view_proj);
+                self.drawn_outlines = self.outlines(d, inner, view_proj);
                 let ink = visuals.text_color();
-                for ring in &self.drawn_rings {
+                for ring in &self.drawn_outlines {
                     // On a faint band of the background, to stand out from copper of any colour.
                     let band = Stroke::new(3.0, bg.gamma_multiply(0.6));
                     painter.add(Shape::line(ring.clone(), band));
@@ -670,7 +566,7 @@ impl Via3dPreview {
                 }
                 let mut annotate = Annotator::new(&painter, rect, inner, view_proj, &d.mesh, &visuals);
                 if let (Some(pointed), None) = (self.pointed, self.editing) {
-                    annotate.pointed(&d.preview, unit, pointed);
+                    annotate.pointed(&d.preview.dimensions, unit, pointed);
                 }
                 // A drawing's dimensions round the picture first, then the labels where there's
                 // room: ports, stubs and the ring before the layers. Inside a drawing the layers
@@ -683,7 +579,7 @@ impl Via3dPreview {
                     annotate.inside = true;
                 }
                 if self.settings.labels {
-                    annotate.labels(&d.preview, unit, self.settings.numeric, self.shown());
+                    annotate.labels(&d.preview.labels, unit, self.settings.numeric, self.shown());
                 }
                 self.drawn_labels = annotate.drawn;
             }
@@ -701,35 +597,23 @@ impl Via3dPreview {
         }
     }
 
-    /// The circle round each barrel that the return vias sit on, on the screen, while its diameter
-    /// is among the dimensions shown or one of the vias is dragged. The vias can be anywhere on it,
-    /// so the diameter alone doesn't show what it measures. Empty when seen edge-on.
-    fn rings(&self, d: &Drawn, inner: Rect, view_proj: Matrix4<f32>) -> Vec<Vec<Pos2>> {
-        const POINTS: usize = 96;
-        let mut dims = d.preview.dimensions.iter();
-        let Some(dim) = dims.find(|dim| dim.dimension == Dimension::RingDiameter) else {
-            return Vec::new();
-        };
-        let shown = self.settings.dimensions && self.shown().dimension(dim);
-        if !(shown || self.drag.is_some()) || self.camera.eye_direction().z.abs() < 0.1 {
+    /// The outlines on the screen, each while its dimension is among those shown or a handle is
+    /// dragged. Empty when seen edge-on.
+    fn outlines(&self, d: &Drawn<K>, inner: Rect, view_proj: Matrix4<f32>) -> Vec<Vec<Pos2>> {
+        if self.camera.eye_direction().z.abs() < 0.1 {
             return Vec::new();
         }
-        let radius = 0.5 * dim.value_m;
-        (d.barrels.iter())
-            .map(|&(x, y)| {
-                (0..=POINTS)
-                    .map(|k| {
-                        let (sin, cos) = (TAU * k as f64 / POINTS as f64).sin_cos();
-                        let p = Vector3::new(x + radius * cos, y + radius * sin, dim.from.z);
-                        ndc_to_screen(inner, view_proj * d.mesh.to_model(p).extend(1.0))
-                    })
-                    .collect()
-            })
-            .collect()
+        let is_shown = |size: &K::Size| {
+            let mut dims = d.preview.dimensions.iter().filter(|dim| dim.dimension == *size);
+            self.settings.dimensions && dims.any(|dim| self.shown().dimension(dim))
+        };
+        let outlines = d.preview.outlines.iter().filter(|o| self.drag.is_some() || is_shown(&o.dimension));
+        let screen = |p: &Vector3<f64>| ndc_to_screen(inner, view_proj * d.mesh.to_model(*p).extend(1.0));
+        outlines.map(|outline| outline.points.iter().map(screen).collect()).collect()
     }
 
     /// Centres and zooms on what's in focus, as seen now, while fitted. Leaves the camera be
-    /// while a via is dragged, unless `force`d, and while a parameter is edited.
+    /// while a handle is dragged, unless `force`d, and while a parameter is edited.
     fn refit(&mut self, ui: &Ui, rect: Rect, unit: LengthUnit, force: bool) {
         if !self.fitted || (self.drag.is_some() && !force) || self.own_camera.is_some() {
             return;
@@ -739,8 +623,8 @@ impl Via3dPreview {
 
     /// The corners of what should be in view, in model units: what is in focus, or round what is
     /// being edited.
-    fn framed(&self, d: &Drawn) -> [Vector3<f32>; 8] {
-        let features = self.editing.map_or(self.focus.features(), Editing::framed);
+    fn framed(&self, d: &Drawn<K>) -> [Vector3<f32>; 8] {
+        let features = self.editing.map_or(self.focus, Edited::framed);
         let b = &d.preview.bounds;
         let mut boxes: Vec<[Vector3<f32>; 2]> = Vec::new();
         let mut dims = d.preview.dimensions.iter();
@@ -839,17 +723,17 @@ impl Via3dPreview {
         let area = rect.shrink(6.0);
         let mut left = ui.new_child(UiBuilder::new().max_rect(area).layout(Layout::left_to_right(Align::Min)));
         left.spacing_mut().item_spacing.x = 4.0;
-        let views = PreviewView::ALL.map(|v| (v, v.label()));
-        let current = PreviewView::ALL
-            .into_iter()
+        let views: Vec<_> = K::VIEWS.iter().map(|&v| (v, v.label())).collect();
+        let current = K::VIEWS
+            .iter()
+            .copied()
             .find(|&v| self.own_camera().turned_to(v) == self.own_camera());
         if let Some(view) = button_group(&mut left, &views, current) {
             // Picked during an edit, it's the view to go back to.
             let own = self.own_camera.as_mut().unwrap_or(&mut self.camera);
             *own = own.turned_to(view);
         }
-        let focuses = Focus::ALL.map(|f| (f, f.label()));
-        if let Some(focus) = button_group(&mut left, &focuses, Some(self.focus)) {
+        if let Some(focus) = button_group(&mut left, K::FOCUSES, Some(self.focus)) {
             self.set_focus(focus);
         }
 
@@ -870,15 +754,15 @@ impl Via3dPreview {
             });
         });
     }
-    /// The return via under screen point `p` in the last frame.
-    fn via_at(&self, p: Pos2) -> Option<usize> {
-        let d = self.drawn.as_ref().ok()?;
-        d.ring
+
+    /// The handle under screen point `p` in the last frame.
+    fn handle_at(&self, p: Pos2) -> Option<usize> {
+        self.handles
             .iter()
             .enumerate()
-            .filter_map(|(i, &(top, half))| {
-                let c = self.project(top)?;
-                let edge = self.project(top + Vector3::new(half, 0.0, 0.0))?;
+            .filter_map(|(i, handle)| {
+                let c = self.project(handle.at)?;
+                let edge = self.project(handle.at + Vector3::new(handle.reach_m, 0.0, 0.0))?;
                 let reach = c.distance(edge).max(5.0) + 3.0;
                 let dist = c.distance(p);
                 (dist <= reach).then_some((i, dist))
@@ -886,21 +770,6 @@ impl Via3dPreview {
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
     }
-}
-
-/// Each return via's top centre, drawn, and its half width.
-fn ring_tops(config: &ViaConfig, preview: &ViaPreview) -> Vec<(Vector3<f64>, f64)> {
-    let (Some(spans), Some((a, _))) =
-        (config.layer_z_spans(), config.return_via_span_indices())
-    else {
-        return Vec::new();
-    };
-    let z = preview.z_map.map(spans[a].1);
-    config
-        .return_via_positions()
-        .into_iter()
-        .map(|(x, y)| (Vector3::new(x, y, z), config.return_vias.via.half_width_m()))
-        .collect()
 }
 
 /// Buttons side by side in one frame, the `current` one selected. Returns the one clicked.
@@ -988,9 +857,9 @@ impl<'a> Annotator<'a> {
     }
 
     /// Marks the dimensions of `pointed` where they are on the board, with their symbol and value.
-    fn pointed(&mut self, preview: &ViaPreview, unit: LengthUnit, pointed: Editing) {
+    fn pointed<E: Edited>(&mut self, dimensions: &[PreviewDimension<E::Size>], unit: LengthUnit, pointed: E) {
         let (ink, band) = (self.visuals.selection.stroke.color, self.visuals.extreme_bg_color);
-        for dim in preview.dimensions.iter().filter(|dim| pointed.shows(&dim.dimension)) {
+        for dim in dimensions.iter().filter(|dim| pointed.shows(&dim.dimension)) {
             let [from, to] = [dim.from, dim.to].map(|p| self.screen(p));
             let along = to - from;
             // On a band of the background, to stand out from copper of any colour
@@ -1011,82 +880,60 @@ impl<'a> Annotator<'a> {
         }
     }
 
-    /// The labels of what is `shown`.
-    fn labels(&mut self, preview: &ViaPreview, unit: LengthUnit, numeric: bool, shown: Shown) {
-        let rank = |a: &Annotation| match a {
-            Annotation::Port { .. } => 0,
-            Annotation::ReturnVias { problems, .. } if *problems > 0 => 0,
-            Annotation::Stub { .. } | Annotation::Backdrill { .. } => 1,
-            Annotation::ReturnVias { .. } | Annotation::Fence { .. } => 2,
-            Annotation::CopperLayer { .. } => 3,
-            Annotation::Dielectric { .. } => 4,
-        };
-        let mut labels: Vec<_> = preview
-            .labels
-            .iter()
-            .filter(|l| match shown {
-                Shown::Focus(features) => l.features.intersects(features),
-                Shown::Edit(editing) => editing.shows_label(&l.annotation),
-            })
-            .collect();
-        labels.sort_by_key(|l| rank(&l.annotation));
+    /// The labels of what is `shown`: notes by their rank, then copper layers, then dielectrics.
+    fn labels<N: Note, E: Edited>(
+        &mut self,
+        labels: &[PreviewLabel<N>],
+        unit: LengthUnit,
+        numeric: bool,
+        shown: Shown<E>,
+    ) {
         let v = self.visuals;
-        for label in labels {
-            let at = self.screen(label.anchor);
-            if self.inside {
-                let at = pos2(at.x.max(self.inner.left()) + 6.0, at.y);
-                match &label.annotation {
-                    Annotation::CopperLayer { layer, name } => {
-                        self.text(format!("L{layer} · {name}"), at - vec2(0.0, 2.0), Align2::LEFT_BOTTOM, v.text_color());
-                        continue;
+        let labels = || labels.iter().filter(|label| shown.label(label));
+        let mut notes: Vec<_> =
+            labels().filter_map(|label| Some((label.anchor, label.annotation.text(unit)?))).collect();
+        notes.sort_by_key(|(_, note)| note.rank);
+        for (anchor, note) in notes {
+            let (align, offset) = match note.place {
+                NotePlace::Above => (Align2::CENTER_BOTTOM, vec2(0.0, -6.0)),
+                NotePlace::Right => (Align2::LEFT_CENTER, vec2(8.0, 0.0)),
+                NotePlace::AboveRight => (Align2::LEFT_BOTTOM, vec2(6.0, -6.0)),
+            };
+            let color = match note.tone {
+                NoteTone::Strong => v.strong_text_color(),
+                NoteTone::Normal => v.text_color(),
+                NoteTone::Warn => v.warn_fg_color,
+                NoteTone::Error => v.error_fg_color,
+            };
+            self.text(note.text, self.screen(anchor) + offset, align, color);
+        }
+
+        let mut names: Vec<_> =
+            labels().filter_map(|label| Some((label.anchor, label.annotation.layer_name()?))).collect();
+        names.sort_by_key(|(_, name)| matches!(name, LayerName::Dielectric { .. }));
+        for (anchor, name) in names {
+            let at = self.screen(anchor);
+            // Inside a drawing they are just inside the board's edge
+            let inside = pos2(at.x.max(self.inner.left()) + 6.0, at.y);
+            match name {
+                LayerName::Copper { layer, name } => {
+                    let text = format!("L{layer} · {name}");
+                    if self.inside {
+                        self.text(text, inside - vec2(0.0, 2.0), Align2::LEFT_BOTTOM, v.text_color());
+                    } else {
+                        self.text(text, at - vec2(6.0, 0.0), Align2::RIGHT_CENTER, v.text_color());
                     }
-                    Annotation::Dielectric { layer, epsilon_r, .. } => {
+                }
+                LayerName::Dielectric { layer, height_m, epsilon_r } => {
+                    if self.inside {
                         let text = if numeric { format!("εr {epsilon_r}") } else { format!("ER{layer}") };
-                        self.text(text, at, Align2::LEFT_CENTER, v.weak_text_color());
-                        continue;
+                        self.text(text, inside, Align2::LEFT_CENTER, v.weak_text_color());
+                    } else {
+                        let text = format!("{} · εr {epsilon_r}", unit.format(height_m));
+                        self.text(text, at - vec2(6.0, 0.0), Align2::RIGHT_CENTER, v.weak_text_color());
                     }
-                    _ => {}
                 }
             }
-            let (text, color, align) = match &label.annotation {
-                Annotation::CopperLayer { layer, name } => (format!("L{layer} · {name}"), v.text_color(), Align2::RIGHT_CENTER),
-                Annotation::Dielectric { height_m, epsilon_r, .. } => (
-                    format!("{} · εr {epsilon_r}", unit.format(*height_m)),
-                    v.weak_text_color(),
-                    Align2::RIGHT_CENTER,
-                ),
-                Annotation::Port { number } => (format!("P{number}"), v.strong_text_color(), Align2::CENTER_BOTTOM),
-                Annotation::Stub { length_m, quarter_wave_hz, .. } => (
-                    format!("stub {} · λ/4 {:.0} GHz", unit.format(*length_m), quarter_wave_hz / 1e9),
-                    v.error_fg_color,
-                    Align2::LEFT_CENTER,
-                ),
-                Annotation::Backdrill { side } => (
-                    format!("backdrilled ({})", if *side == BoardSide::Top { "top" } else { "bottom" }),
-                    v.text_color(),
-                    Align2::LEFT_CENTER,
-                ),
-                Annotation::ReturnVias { count, problems: 0 } => {
-                    (format!("{count} return vias"), v.text_color(), Align2::LEFT_BOTTOM)
-                }
-                Annotation::ReturnVias { count, problems } => (
-                    format!("{problems} of {count} return vias misplaced"),
-                    v.warn_fg_color,
-                    Align2::LEFT_BOTTOM,
-                ),
-                Annotation::Fence { count, pitch_m } => (
-                    format!("{count} fence vias at {}", unit.format(*pitch_m)),
-                    v.text_color(),
-                    Align2::LEFT_BOTTOM,
-                ),
-            };
-            let offset = match align {
-                Align2::RIGHT_CENTER => vec2(-6.0, 0.0),
-                Align2::LEFT_CENTER => vec2(8.0, 0.0),
-                Align2::CENTER_BOTTOM => vec2(0.0, -6.0),
-                _ => vec2(6.0, -6.0),
-            };
-            self.text(text, at + offset, align, color);
         }
     }
 }

@@ -75,7 +75,7 @@ pub(crate) struct Renderer {
 impl Renderer {
     pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("via preview"),
+            label: Some("design preview"),
             source: wgpu::ShaderSource::Wgsl(include_str!("preview.wgsl").into()),
         });
         let storage = |binding| wgpu::BindGroupLayoutEntry {
@@ -89,7 +89,7 @@ impl Renderer {
             count: None,
         };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("via preview"),
+            label: Some("design preview"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -106,7 +106,7 @@ impl Renderer {
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("via preview"),
+            label: Some("design preview"),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
@@ -165,11 +165,11 @@ impl Renderer {
             })
         };
         // Copper is drawn from both sides: a cut can open a solid up to its inside.
-        let opaque = pipeline("via preview opaque", None, false, "fs_main");
-        let back_faces = pipeline("via preview back faces", Some(wgpu::Face::Front), true, "fs_main");
-        let front_faces = pipeline("via preview front faces", Some(wgpu::Face::Back), true, "fs_main");
-        let ghost = pipeline("via preview ghost", Some(wgpu::Face::Back), true, "fs_ghost");
-        let blit = MsaaBlitPipeline::new(device, target_format, "via preview blit");
+        let opaque = pipeline("design preview opaque", None, false, "fs_main");
+        let back_faces = pipeline("design preview back faces", Some(wgpu::Face::Front), true, "fs_main");
+        let front_faces = pipeline("design preview front faces", Some(wgpu::Face::Back), true, "fs_main");
+        let ghost = pipeline("design preview ghost", Some(wgpu::Face::Back), true, "fs_ghost");
+        let blit = MsaaBlitPipeline::new(device, target_format, "design preview blit");
         Self {
             opaque,
             back_faces,
@@ -202,10 +202,10 @@ impl Renderer {
         // Storage buffers can't be empty.
         let cuts: &[CutPrimitive] = if mesh.cuts.is_empty() { &[CutPrimitive { a: [0.0; 4], b: [0.0; 4] }] } else { &mesh.cuts };
         let lists: &[u32] = if mesh.cut_lists.is_empty() { &[0] } else { &mesh.cut_lists };
-        let cuts = init("via preview cuts", bytemuck::cast_slice(cuts), wgpu::BufferUsages::STORAGE);
-        let lists = init("via preview cut lists", bytemuck::cast_slice(lists), wgpu::BufferUsages::STORAGE);
+        let cuts = init("design preview cuts", bytemuck::cast_slice(cuts), wgpu::BufferUsages::STORAGE);
+        let lists = init("design preview cut lists", bytemuck::cast_slice(lists), wgpu::BufferUsages::STORAGE);
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("via preview"),
+            label: Some("design preview"),
             layout: &self.layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
@@ -216,8 +216,8 @@ impl Renderer {
         let vertices: &[Vertex] = if mesh.vertices.is_empty() { &[Vertex::zeroed()] } else { &mesh.vertices };
         let indices: &[u32] = if mesh.indices.is_empty() { &[0] } else { &mesh.indices };
         MeshBuffers {
-            vertex: init("via preview vertices", bytemuck::cast_slice(vertices), wgpu::BufferUsages::VERTEX),
-            index: init("via preview indices", bytemuck::cast_slice(indices), wgpu::BufferUsages::INDEX),
+            vertex: init("design preview vertices", bytemuck::cast_slice(vertices), wgpu::BufferUsages::VERTEX),
+            index: init("design preview indices", bytemuck::cast_slice(indices), wgpu::BufferUsages::INDEX),
             bind,
             opaque_index_count: mesh.opaque_index_count,
             translucent: mesh.translucent.iter().map(|t| (t.first_index, t.index_count)).collect(),
@@ -239,7 +239,7 @@ impl egui_wgpu::CallbackTrait for Frame {
         };
         let mut entry = renderer.entries.remove(&self.id).unwrap_or_else(|| Entry {
             globals: device.tracked_buffer(&wgpu::BufferDescriptor {
-                label: Some("via preview globals"),
+                label: Some("design preview globals"),
                 size: std::mem::size_of::<Globals>() as u64,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
@@ -256,7 +256,7 @@ impl egui_wgpu::CallbackTrait for Frame {
                 entry.generation = Some(self.key.generation);
             }
             if entry.target.as_ref().is_none_or(|t| t.size != self.key.size) {
-                entry.target = Some(renderer.blit.create_target(device, self.key.size, "via preview"));
+                entry.target = Some(renderer.blit.create_target(device, self.key.size, "design preview"));
             }
             queue.write_buffer(&entry.globals, 0, bytemuck::bytes_of(&self.key.globals));
             if let (Some(mesh), Some(target)) = (&entry.mesh, &entry.target) {
@@ -292,7 +292,7 @@ fn draw(
 ) {
     let [r, g, b, a] = key.clear.map(f64::from);
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("via preview"),
+        label: Some("design preview"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: &target.msaa,
             resolve_target: Some(&target.resolved),

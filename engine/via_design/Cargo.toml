@@ -6,17 +6,17 @@ description = "Shared PCB via geometry, presets, 2D feed solver, 3D preview widg
 
 [features]
 default = []
-ui = ["dep:bytemuck", "dep:egui", "dep:egui_plot", "dep:egui-wgpu", "dep:visualiser_ui", "pcb_stackup/ui"]
+ui = ["dep:egui", "design_preview/ui", "dep:egui_plot", "dep:egui-wgpu", "dep:visualiser_ui", "pcb_stackup/ui"]
 
 [dependencies]
 serde = { workspace = true }
-bytemuck = { workspace = true, optional = true }
 cgmath = { workspace = true }
 egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
 egui_plot = { workspace = true, optional = true }
 egui-wgpu = { workspace = true, optional = true }
 wgpu = { workspace = true }
 # workspace crates
+design_preview = { path = "../design_preview" }
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 gpu_common = { path = "../gpu_common" }
 job_pool = { path = "../job_pool" }

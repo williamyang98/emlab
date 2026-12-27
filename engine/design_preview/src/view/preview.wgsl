@@ -1,4 +1,4 @@
-// The via preview: lit solids in model units, with cuts tested per pixel.
+// The preview of a design: lit solids in model units, with cuts tested per pixel.
 
 struct Globals {
     view_proj: mat4x4<f32>,

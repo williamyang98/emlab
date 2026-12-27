@@ -3,7 +3,7 @@
 //!
 //! Pure Rust (no GPU or UI dependencies) so headless builders (`pcb_import`, `via_design`),
 //! 2D schematic diagrams (`pcb_stackup::ui`), and 3D GPU renderers (`visualiser_ui`,
-//! `pcb_import::preview3d`, `via_design::preview3d`) all stay visually consistent and can switch
+//! `pcb_import::preview3d`, `design_preview::view`) all stay visually consistent and can switch
 //! themes live without rebuilding geometry.
 
 use serde::{Deserialize, Serialize};

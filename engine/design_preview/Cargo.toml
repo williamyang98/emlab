@@ -1,0 +1,21 @@
+[package]
+name = "design_preview"
+version = "0.1.0"
+edition = "2024"
+description = "The 3D preview of a via or line that its page edits: the model without a GPU or UI, and the widget that draws it"
+
+[features]
+default = []
+ui = ["dep:bytemuck", "dep:egui", "dep:egui-wgpu", "dep:visualiser_ui", "dep:wgpu", "pcb_stackup/ui"]
+
+[dependencies]
+bytemuck = { workspace = true, optional = true }
+cgmath = { workspace = true }
+egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
+egui-wgpu = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }
+# workspace crates
+ec_fdtd_3d = { path = "../ec_fdtd_3d" }
+gpu_common = { path = "../gpu_common" }
+pcb_stackup = { path = "../pcb_stackup" }
+visualiser_ui = { path = "../visualiser_ui", optional = true }

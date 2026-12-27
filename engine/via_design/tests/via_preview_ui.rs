@@ -6,7 +6,7 @@ use cgmath::Vector3;
 use egui_kittest::{Harness, kittest::Queryable as _};
 use via_design::{
     FeedEnd, ReturnViaRing, RingAngles, ViaConfig,
-    preview3d::{self, OrbitCamera, PreviewView, Via3dPreview},
+    preview3d::{self, Features, OrbitCamera, PreviewView, Via3dPreview},
 };
 
 const SIZE: egui::Vec2 = egui::vec2(480.0, 320.0);
@@ -135,7 +135,7 @@ fn dragging_orbits_and_the_buttons_snap_to_the_views() {
     let after = h.state().widget.camera;
     assert!(after.yaw < before.yaw && after.pitch > before.pitch, "{before:?} -> {after:?}");
 
-    for view in PreviewView::ALL {
+    for view in [PreviewView::Iso, PreviewView::Top, PreviewView::Front, PreviewView::Side] {
         h.get_by_label(view.label()).click();
         h.run();
         let (now, want) = (h.state().widget.camera, OrbitCamera::view(view));
@@ -234,7 +234,7 @@ fn looking_along_an_axis_draws_the_dimensions_round_the_picture() {
     assert!(has(&h, "H3"), "{:?}", h.state().widget.drawn_labels());
 
     // The whole board from the side fills its picture, narrow as it is.
-    h.state_mut().widget.set_focus(via_design::preview3d::Focus::All);
+    h.state_mut().widget.set_focus(Features::ALL);
     h.state_mut().widget.camera = OrbitCamera::view(PreviewView::Side);
     h.run();
     h.run();
@@ -267,7 +267,7 @@ fn dragging_a_return_via_looks_down_moves_it_round_the_ring_and_turns_back() {
             Editing { widget: Via3dPreview::new(), config, changes: 0 },
         );
     h.run();
-    h.state_mut().widget.set_focus(via_design::preview3d::Focus::Vias);
+    h.state_mut().widget.set_focus(Features::VIAS);
     h.run();
     let iso = h.state().widget.camera;
 
@@ -324,13 +324,13 @@ fn gpu_focusing_zooms_to_a_group_and_draws_the_rest_faint() {
     h.get_by_label("Vias").click();
     h.run();
     h.run();
-    assert_eq!(h.state().widget.focus(), via_design::preview3d::Focus::Vias);
+    assert_eq!(h.state().widget.focus(), Features::VIAS);
     assert!(h.state().widget.camera.zoom > 2.0 * all_zoom, "{all_zoom} -> {:?}", h.state().widget.camera);
     let solid = barrel(&mut h);
     assert!(solid[0] > 150 && solid[0] > solid[2] + 60, "barrel in focus is copper: {solid:?}");
 
     // Focused on the ground instead, the barrel is faint: little copper colour over the board.
-    h.state_mut().widget.set_focus(via_design::preview3d::Focus::Ground);
+    h.state_mut().widget.set_focus(Features::GROUND);
     h.run();
     h.run();
     let faint = barrel(&mut h);
@@ -366,7 +366,6 @@ fn gpu_focusing_zooms_to_a_group_and_draws_the_rest_faint() {
 /// Every return via sits on a drawn circle, from above and at an angle, whatever its own angle.
 #[test]
 fn the_return_vias_are_on_a_ring_drawn_round_each_barrel() {
-    use via_design::preview3d::Focus;
     let mut pair = ViaConfig::from_preset(via_design::ViaPreset::FourLayerToInnerDifferential);
     pair.return_vias.angles = RingAngles::Explicit(vec![100.0]);
     for (config, rings) in [(ViaConfig::through_hole_4layer_default(), 1), (pair, 2)] {
@@ -393,10 +392,10 @@ fn the_return_vias_are_on_a_ring_drawn_round_each_barrel() {
             }
         }
         // It goes with its dimension.
-        h.state_mut().widget.set_focus(Focus::Signal);
+        h.state_mut().widget.set_focus(Features::SIGNAL);
         h.run();
         assert!(h.state().widget.drawn_rings().is_empty());
-        h.state_mut().widget.set_focus(Focus::All);
+        h.state_mut().widget.set_focus(Features::ALL);
         h.state_mut().widget.settings.dimensions = false;
         h.run();
         assert!(h.state().widget.drawn_rings().is_empty());
@@ -406,24 +405,23 @@ fn the_return_vias_are_on_a_ring_drawn_round_each_barrel() {
 #[test]
 fn a_focus_shows_only_its_own_dimensions_and_labels() {
     let mut h = harness(None, ViaConfig::through_hole_4layer_default(), PreviewView::Top);
-    let shows = |h: &mut Harness<'_, State>, focus: Focus| {
+    let shows = |h: &mut Harness<'_, State>, focus: Features| {
         h.state_mut().widget.set_focus(focus);
         h.run();
         h.run();
         h.state().widget.drawn_labels().to_vec()
     };
-    use via_design::preview3d::Focus;
-    let all = shows(&mut h, Focus::All);
+    let all = shows(&mut h, Features::ALL);
     for s in ["Dd", "W0", "Pf", "P1"] {
         assert!(all.iter().any(|l| l == s), "{s} in {all:?}");
     }
-    let vias = shows(&mut h, Focus::Vias);
+    let vias = shows(&mut h, Features::VIAS);
     assert!(vias.iter().any(|l| l == "Dd") && vias.iter().any(|l| l == "6 return vias"), "{vias:?}");
     assert!(!vias.iter().any(|l| l == "W0" || l == "Pf" || l == "P1"), "{vias:?}");
-    let signal = shows(&mut h, Focus::Signal);
+    let signal = shows(&mut h, Features::SIGNAL);
     assert!(signal.iter().any(|l| l == "W0") && signal.iter().any(|l| l == "P1"), "{signal:?}");
     assert!(!signal.iter().any(|l| l == "Dd" || l == "Pf"), "{signal:?}");
-    let fence = shows(&mut h, Focus::Fence);
+    let fence = shows(&mut h, Features::FENCE);
     assert!(fence.iter().any(|l| l == "Pf"), "{fence:?}");
     assert!(!fence.iter().any(|l| l == "Dd" || l == "W0"), "{fence:?}");
 }

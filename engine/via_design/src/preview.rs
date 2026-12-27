@@ -10,151 +10,21 @@
 //! before it (only copper ones for an antipad or a pour clearance; everything for a backdrill).
 //! [`ViaPreview::cuts_of`] lists the cuts that reach a solid.
 
+use std::f64::consts::TAU;
+
 use cgmath::Vector3;
+use design_preview::{
+    Axis, Features, LayerName, Look, Measure, Note, NotePlace, NoteText, NoteTone, Outline, Size, StackRole, Step, ZMap,
+    ZStretch, stretch_shape,
+};
 use ec_fdtd_3d::{
-    Aabb, ContinuousScene, Shape,
+    ContinuousScene, Shape,
     scene::{CsgOp, MaterialId, MaterialKind},
 };
 use gpu_common::primitives::Axis3D;
-use pcb_stackup::{DielectricKind, StackupLayerKind};
+use pcb_stackup::{DielectricKind, LengthUnit, StackupLayerKind};
 
 use crate::config::{BoardSide, FeedEnd, ViaConfig};
-
-/// How much to stretch the board's height for drawing it. Real boards are thin beside their traces,
-/// and a 20 µm solder mask next to a 1.2 mm core vanishes at true scale.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ZStretch {
-    /// The drawn board is at least this tall for its width across the traces.
-    pub height_per_width: f64,
-    /// Every dielectric gets at least this share of the drawn height (a solder mask half of it, a
-    /// copper layer with thickness a sixth).
-    pub min_layer_share: f64,
-}
-
-impl Default for ZStretch {
-    fn default() -> Self {
-        Self {
-            height_per_width: 0.6,
-            min_layer_share: 0.12,
-        }
-    }
-}
-
-/// Real heights to drawn ones: linear within each layer, and scaled by the board's overall
-/// stretch outside it (pads standing proud of the surface). The identity at true scale.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ZMap {
-    /// Layer boundaries, bottom up, and where each is drawn.
-    real: Vec<f64>,
-    shown: Vec<f64>,
-    /// Drawn height per real height above and below the board.
-    outside: f64,
-}
-
-impl ZMap {
-    pub fn identity() -> Self {
-        Self {
-            real: Vec::new(),
-            shown: Vec::new(),
-            outside: 1.0,
-        }
-    }
-
-    /// Where a real height is drawn.
-    pub fn map(&self, z: f64) -> f64 {
-        let (Some(&lo), Some(&hi)) = (self.real.first(), self.real.last()) else {
-            return z;
-        };
-        if z <= lo {
-            return self.shown[0] + (z - lo) * self.outside;
-        }
-        if z >= hi {
-            return self.shown[self.shown.len() - 1] + (z - hi) * self.outside;
-        }
-        let k = self.real.partition_point(|&r| r <= z).clamp(1, self.real.len() - 1);
-        let (r0, r1) = (self.real[k - 1], self.real[k]);
-        let (s0, s1) = (self.shown[k - 1], self.shown[k]);
-        if r1 - r0 <= 0.0 {
-            s0
-        } else {
-            s0 + (z - r0) / (r1 - r0) * (s1 - s0)
-        }
-    }
-}
-
-/// Which features of the design something belongs to, as a bit mask: the preview's solids,
-/// dimensions and labels each carry one, and a view shows, focuses on or zooms to those whose
-/// mask meets its own.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Features(u8);
-
-impl Features {
-    pub const NONE: Self = Self(0);
-    /// The dielectrics and the layers' heights.
-    pub const STACKUP: Self = Self(1 << 0);
-    /// The traces and the signal copper layers.
-    pub const SIGNAL: Self = Self(1 << 1);
-    /// The planes, the pour and the ground copper layers.
-    pub const GROUND: Self = Self(1 << 2);
-    /// The signal via: barrel, stubs, pads, antipads and backdrills.
-    pub const SIGNAL_VIA: Self = Self(1 << 3);
-    /// The stitching fence.
-    pub const FENCE: Self = Self(1 << 4);
-    pub const RETURN_VIAS: Self = Self(1 << 5);
-    /// The signal via and its return vias.
-    pub const VIAS: Self = Self(Self::SIGNAL_VIA.0 | Self::RETURN_VIAS.0);
-    pub const ALL: Self = Self(0b11_1111);
-    /// Each single feature, in bit order.
-    pub const EACH: [Self; 6] = [
-        Self::STACKUP,
-        Self::SIGNAL,
-        Self::GROUND,
-        Self::SIGNAL_VIA,
-        Self::FENCE,
-        Self::RETURN_VIAS,
-    ];
-
-    pub const fn bits(self) -> u8 {
-        self.0
-    }
-
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-
-    pub const fn intersects(self, other: Self) -> bool {
-        self.0 & other.0 != 0
-    }
-
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
-    /// The single feature's bit number, `None` for any other mask.
-    pub fn bit(self) -> Option<u32> {
-        (self.0.count_ones() == 1).then(|| self.0.trailing_zeros())
-    }
-}
-
-impl std::ops::BitOr for Features {
-    type Output = Self;
-    fn bitor(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-}
-
-impl std::ops::BitOrAssign for Features {
-    fn bitor_assign(&mut self, other: Self) {
-        self.0 |= other.0;
-    }
-}
-
-impl std::ops::BitAnd for Features {
-    type Output = Self;
-    fn bitand(self, other: Self) -> Self {
-        Self(self.0 & other.0)
-    }
-}
 
 /// What a step of the preview is.
 #[derive(Clone, Debug, PartialEq)]
@@ -188,9 +58,24 @@ pub enum Part {
     Other(String),
 }
 
-impl Part {
-    /// The feature it belongs to; a cut belongs to what it carves.
-    pub fn features(&self) -> Features {
+impl design_preview::Part for Part {
+    fn look(&self) -> Look {
+        match self {
+            Self::Dielectric { solder_mask: false, .. } => Look::Dielectric,
+            Self::Dielectric { solder_mask: true, .. } => Look::SolderMask,
+            Self::Plane { .. } => Look::Plane,
+            Self::Pour { .. } => Look::Pour,
+            Self::Trace { .. } => Look::Trace,
+            Self::Pad { functional, .. } => Look::Pad { functional: *functional },
+            Self::Barrel | Self::ReturnVia { problem: None, .. } | Self::FenceVia { .. } => Look::Via,
+            Self::Stub { .. } => Look::Unwanted,
+            Self::ReturnVia { problem: Some(_), .. } => Look::Problem,
+            Self::Antipad { .. } | Self::PourClearance { .. } | Self::Backdrill { .. } => Look::Cut,
+            Self::Other(_) => Look::Other,
+        }
+    }
+
+    fn features(&self) -> Features {
         match self {
             Self::Dielectric { .. } | Self::Other(_) => Features::STACKUP,
             Self::Plane { .. } | Self::Pour { .. } | Self::PourClearance { .. } => Features::GROUND,
@@ -205,8 +90,7 @@ impl Part {
         }
     }
 
-    /// The one layer it is on, by its index in the stackup.
-    pub fn layer(&self) -> Option<usize> {
+    fn layer(&self) -> Option<usize> {
         match *self {
             Self::Dielectric { layer, .. }
             | Self::Plane { layer }
@@ -218,24 +102,6 @@ impl Part {
             _ => None,
         }
     }
-}
-
-/// One painter's step of the preview.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PreviewSolid {
-    pub part: Part,
-    /// Stretched by the preview's [`ZMap`].
-    pub shape: Shape,
-    pub step: Step,
-}
-
-/// What a step does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step {
-    /// Adds copper or a dielectric.
-    Add { copper: bool },
-    /// Cuts back to air: only copper painted before it when `copper_only`, else everything.
-    Cut { copper_only: bool },
 }
 
 /// What a label says. Lengths are real, not stretched.
@@ -253,14 +119,6 @@ pub enum Annotation {
     ReturnVias { count: usize, problems: usize },
     /// The stitching fence.
     Fence { count: usize, pitch_m: f64 },
-}
-
-/// A label and the point it belongs to, in drawn (stretched) coordinates.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PreviewLabel {
-    pub annotation: Annotation,
-    pub anchor: Vector3<f64>,
-    pub features: Features,
 }
 
 /// What a dimension measures.
@@ -297,10 +155,8 @@ pub enum Dimension {
     BackdrillDepth { side: BoardSide },
 }
 
-impl Dimension {
-    /// The symbol the page's parameter fields and the 3D preview use for it. What belongs to one
-    /// layer takes the number of its row in the stackup.
-    pub fn symbol(&self) -> String {
+impl Size for Dimension {
+    fn symbol(&self) -> String {
         match self {
             Self::BarrelDiameter => "Dd".to_owned(),
             Self::PadDiameter => "Dp".to_owned(),
@@ -322,8 +178,7 @@ impl Dimension {
         }
     }
 
-    /// Too small to show unless it is the one being edited.
-    pub fn is_detail(&self) -> bool {
+    fn is_detail(&self) -> bool {
         matches!(
             self,
             Self::ReturnViaDiameter
@@ -334,81 +189,60 @@ impl Dimension {
         )
     }
 
-    /// Part of the stackup's height, rather than of the via.
-    pub fn is_stackup(&self) -> bool {
-        matches!(self, Self::DielectricHeight { .. } | Self::CopperThickness { .. })
+    fn stack_role(&self) -> Option<StackRole> {
+        match self {
+            Self::DielectricHeight { .. } => Some(StackRole::Dielectric),
+            Self::CopperThickness { .. } => Some(StackRole::Copper),
+            _ => None,
+        }
     }
 }
 
-/// An axis of the board: `x` along the traces, `y` across them, `z` up.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Axis {
-    X,
-    Y,
-    Z,
-}
+impl Note for Annotation {
+    fn layer_name(&self) -> Option<LayerName<'_>> {
+        match *self {
+            Self::CopperLayer { layer, ref name } => Some(LayerName::Copper { layer, name }),
+            Self::Dielectric { layer, height_m, epsilon_r } => {
+                Some(LayerName::Dielectric { layer, height_m, epsilon_r })
+            }
+            _ => None,
+        }
+    }
 
-impl Axis {
-    pub fn index(self) -> usize {
-        self as usize
+    fn text(&self, unit: LengthUnit) -> Option<NoteText> {
+        let (rank, text, tone, place) = match self {
+            Self::CopperLayer { .. } | Self::Dielectric { .. } => return None,
+            Self::Port { number } => (0, format!("P{number}"), NoteTone::Strong, NotePlace::Above),
+            Self::Stub { length_m, quarter_wave_hz, .. } => {
+                let text = format!("stub {} · λ/4 {:.0} GHz", unit.format(*length_m), quarter_wave_hz / 1e9);
+                (1, text, NoteTone::Error, NotePlace::Right)
+            }
+            Self::Backdrill { side } => {
+                let side = if *side == BoardSide::Top { "top" } else { "bottom" };
+                (1, format!("backdrilled ({side})"), NoteTone::Normal, NotePlace::Right)
+            }
+            Self::ReturnVias { count, problems: 0 } => {
+                (2, format!("{count} return vias"), NoteTone::Normal, NotePlace::AboveRight)
+            }
+            Self::ReturnVias { count, problems } => {
+                let text = format!("{problems} of {count} return vias misplaced");
+                (0, text, NoteTone::Warn, NotePlace::AboveRight)
+            }
+            Self::Fence { count, pitch_m } => {
+                let text = format!("{count} fence vias at {}", unit.format(*pitch_m));
+                (2, text, NoteTone::Normal, NotePlace::AboveRight)
+            }
+        };
+        Some(NoteText { text, tone, place, rank })
     }
 }
 
-/// How a dimension is measured.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Measure {
-    /// Along an axis, between `from` and `to`.
-    Along(Axis),
-    /// Across a circle in the board's plane, centred halfway between `from` and `to` (which
-    /// lie across it in `x`): any view looking along the board shows it.
-    Diameter,
-}
-
-/// A dimension: what it measures, between which drawn points, and the real length it stands for.
-///
-/// A copper sheet drawn without thickness has `from == to`: the drawing decides how thick it
-/// shows.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PreviewDimension {
-    pub dimension: Dimension,
-    pub features: Features,
-    pub measure: Measure,
-    pub from: Vector3<f64>,
-    pub to: Vector3<f64>,
-    pub value_m: f64,
-}
+pub type PreviewSolid = design_preview::PreviewSolid<Part>;
+pub type PreviewLabel = design_preview::PreviewLabel<Annotation>;
+pub type PreviewDimension = design_preview::PreviewDimension<Dimension>;
 
 /// The board ready to draw. See the module docs.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ViaPreview {
-    pub solids: Vec<PreviewSolid>,
-    pub labels: Vec<PreviewLabel>,
-    pub dimensions: Vec<PreviewDimension>,
-    pub z_map: ZMap,
-    /// Everything added, drawn.
-    pub bounds: Aabb,
-}
-
-impl ViaPreview {
-    /// The cuts that take away from solid `index`: later cuts, of copper only when it is copper.
-    pub fn cuts_of(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
-        let copper = matches!(self.solids.get(index).map(|s| s.step), Some(Step::Add { copper: true }));
-        self.solids
-            .iter()
-            .enumerate()
-            .skip(index + 1)
-            .filter(move |(_, s)| match s.step {
-                Step::Cut { copper_only } => copper || !copper_only,
-                Step::Add { .. } => false,
-            })
-            .map(|(j, _)| j)
-    }
-
-    /// The solids that are `part`s matching `pred`.
-    pub fn parts(&self, pred: impl Fn(&Part) -> bool) -> impl Iterator<Item = &PreviewSolid> {
-        self.solids.iter().filter(move |s| pred(&s.part))
-    }
-}
+pub type ViaPreview = design_preview::Preview<Part, Dimension, Annotation>;
 
 impl ViaConfig {
     /// The board ready to draw in 3D, stretched by `stretch` (true scale with `None`). See
@@ -416,7 +250,10 @@ impl ViaConfig {
     pub fn preview(&self, stretch: Option<ZStretch>) -> Result<ViaPreview, String> {
         let scene = self.preview_scene()?;
         let z_map = match stretch {
-            Some(s) => self.z_map(s)?,
+            Some(s) => {
+                let spans = self.layer_z_spans().ok_or("invalid stackup for via_3d")?;
+                ZMap::of_stackup(&self.stackup, &spans, self.board_width_m, s)
+            }
             None => ZMap::identity(),
         };
         let mut solids = Vec::new();
@@ -442,17 +279,7 @@ impl ViaConfig {
                 step,
             });
         }
-        let bounds = solids
-            .iter()
-            .filter(|s| matches!(s.step, Step::Add { .. }))
-            .map(|s| s.shape.aabb())
-            .reduce(|a, b| {
-                Aabb::new(
-                    Vector3::new(a.min.x.min(b.min.x), a.min.y.min(b.min.y), a.min.z.min(b.min.z)),
-                    Vector3::new(a.max.x.max(b.max.x), a.max.y.max(b.max.y), a.max.z.max(b.max.z)),
-                )
-            })
-            .ok_or("the board has nothing to draw")?;
+        let bounds = ViaPreview::bounds_of(&solids).ok_or("the board has nothing to draw")?;
         let mut labels = self.preview_labels(&z_map, &problems);
         let mut dimensions = self.preview_dimensions(&z_map);
         // A copper layer is signal or ground by its role.
@@ -494,52 +321,10 @@ impl ViaConfig {
         Ok(ViaPreview {
             solids,
             labels,
+            outlines: self.ring_outlines(&dimensions),
             dimensions,
             z_map,
             bounds,
-        })
-    }
-
-    /// The stretch for drawing this board. See [`ZStretch`].
-    fn z_map(&self, stretch: ZStretch) -> Result<ZMap, String> {
-        let spans = self.layer_z_spans().ok_or("invalid stackup for via_3d")?;
-        // Layers bottom up, with the share of the drawn height each is due.
-        let mut layers: Vec<(f64, f64, f64)> = self
-            .stackup
-            .layers
-            .iter()
-            .zip(&spans)
-            .filter(|(_, (z0, z1))| z1 > z0)
-            .map(|(layer, &(z0, z1))| {
-                let floor = stretch.min_layer_share
-                    * match layer.kind {
-                        StackupLayerKind::Dielectric { kind: DielectricKind::Dielectric, .. } => 1.0,
-                        StackupLayerKind::Dielectric { kind: DielectricKind::SolderMask, .. } => 0.5,
-                        StackupLayerKind::Copper { .. } => 1.0 / 6.0,
-                    };
-                (z0, z1, floor)
-            })
-            .collect();
-        if layers.is_empty() {
-            return Ok(ZMap::identity());
-        }
-        layers.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let total: f64 = layers.iter().map(|(z0, z1, _)| z1 - z0).sum();
-        let height = total.max(stretch.height_per_width * self.board_width_m);
-        let shares: Vec<f64> = layers
-            .iter()
-            .map(|&(z0, z1, floor)| ((z1 - z0) / total).max(floor))
-            .collect();
-        let sum: f64 = shares.iter().sum();
-        let (mut real, mut shown) = (vec![layers[0].0], vec![layers[0].0]);
-        for (&(_, z1, _), share) in layers.iter().zip(shares) {
-            real.push(z1);
-            shown.push(shown[shown.len() - 1] + share / sum * height);
-        }
-        Ok(ZMap {
-            real,
-            shown,
-            outside: height / total,
         })
     }
 
@@ -641,6 +426,24 @@ impl ViaConfig {
                 step: copper,
             });
         }
+    }
+
+    /// The circle round each barrel that the return vias sit on. The vias can be anywhere on it, so its diameter alone
+    /// doesn't show what it measures.
+    fn ring_outlines(&self, dimensions: &[PreviewDimension]) -> Vec<Outline<Dimension>> {
+        const POINTS: usize = 96;
+        let Some(ring) = dimensions.iter().find(|d| d.dimension == Dimension::RingDiameter) else {
+            return Vec::new();
+        };
+        let radius = 0.5 * ring.value_m;
+        let circle = |(x, y): (f64, f64)| {
+            let at = |k: usize| {
+                let (sin, cos) = (TAU * k as f64 / POINTS as f64).sin_cos();
+                Vector3::new(x + radius * cos, y + radius * sin, ring.from.z)
+            };
+            Outline { dimension: Dimension::RingDiameter, points: (0..=POINTS).map(at).collect() }
+        };
+        self.barrel_centres().into_iter().map(circle).collect()
     }
 
     fn preview_dimensions(&self, z_map: &ZMap) -> Vec<PreviewDimension> {
@@ -878,65 +681,4 @@ fn is_copper(scene: &ContinuousScene, material: Option<MaterialId>) -> bool {
     material
         .and_then(|m| scene.material(m))
         .is_some_and(|m| m.kind == MaterialKind::Pec)
-}
-
-/// `shape` with its heights drawn by `z_map`. Exact for the shapes a via is built from: boxes,
-/// sheets across `z`, upright cylinders and boxes turned about `z`. Others keep their size and
-/// move to their drawn height.
-fn stretch_shape(shape: &Shape, z_map: &ZMap) -> Shape {
-    let range = |z0: f64, z1: f64| (z_map.map(z0), z_map.map(z1));
-    match shape {
-        Shape::Box { min, max } => {
-            let (z0, z1) = range(min.z, max.z);
-            Shape::Box {
-                min: Vector3::new(min.x, min.y, z0),
-                max: Vector3::new(max.x, max.y, z1),
-            }
-        }
-        Shape::Sheet { normal: Axis3D::Z, coord, u_range, v_range } => Shape::Sheet {
-            normal: Axis3D::Z,
-            coord: z_map.map(*coord),
-            u_range: *u_range,
-            v_range: *v_range,
-        },
-        Shape::Sheet2d { normal: Axis3D::Z, coord, profile } => Shape::Sheet2d {
-            normal: Axis3D::Z,
-            coord: z_map.map(*coord),
-            profile: profile.clone(),
-        },
-        Shape::Cylinder { axis: Axis3D::Z, center, radius, height } => {
-            let (z0, z1) = range(center.z - 0.5 * height, center.z + 0.5 * height);
-            Shape::Cylinder {
-                axis: Axis3D::Z,
-                center: Vector3::new(center.x, center.y, 0.5 * (z0 + z1)),
-                radius: *radius,
-                height: z1 - z0,
-            }
-        }
-        Shape::Transformed { inner, translation, rotation } => match inner.as_ref() {
-            Shape::Box { min, max } => {
-                let (z0, z1) = range(translation.z + min.z, translation.z + max.z);
-                let half = 0.5 * (z1 - z0);
-                Shape::Transformed {
-                    inner: Box::new(Shape::Box {
-                        min: Vector3::new(min.x, min.y, -half),
-                        max: Vector3::new(max.x, max.y, half),
-                    }),
-                    translation: Vector3::new(translation.x, translation.y, 0.5 * (z0 + z1)),
-                    rotation: *rotation,
-                }
-            }
-            _ => Shape::Transformed {
-                inner: inner.clone(),
-                translation: Vector3::new(translation.x, translation.y, z_map.map(translation.z)),
-                rotation: *rotation,
-            },
-        },
-        other => {
-            let aabb = other.aabb();
-            let c = 0.5 * (aabb.min.z + aabb.max.z);
-            let dz = z_map.map(c) - c;
-            other.clone().transformed([0.0, 0.0, dz], cgmath::Quaternion::new(1.0, 0.0, 0.0, 0.0))
-        }
-    }
 }

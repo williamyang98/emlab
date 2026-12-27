@@ -8,7 +8,7 @@ use pcb_stackup::LengthUnit;
 use std::sync::Arc;
 
 use super::{OrbitCamera, mesh::CpuMesh, spotlight::Shown};
-use crate::preview::{Axis, Dimension, Measure, PreviewDimension, ViaPreview};
+use crate::{Axis, Edited, Measure, Part, Preview, PreviewDimension, Size, StackRole};
 
 /// The view counts as looking along an axis within this angle of it.
 const SNAP_DEG: f32 = 15.0;
@@ -64,20 +64,20 @@ impl Plan {
     }
 }
 
-fn text(dim: &PreviewDimension, unit: LengthUnit, numeric: bool) -> String {
+fn text<S: Size>(dim: &PreviewDimension<S>, unit: LengthUnit, numeric: bool) -> String {
     if numeric { unit.format(dim.value_m) } else { dim.dimension.symbol() }
 }
 
 /// Plans the drawing of the dimensions `shown` for `camera`, or `None` when it doesn't look
 /// along an axis.
-pub fn plan(
+pub fn plan<E: Edited>(
     camera: &OrbitCamera,
-    dims: &[PreviewDimension],
+    dims: &[PreviewDimension<E::Size>],
     painter: &Painter,
     unit: LengthUnit,
     numeric: bool,
     color: Color32,
-    shown: Shown,
+    shown: Shown<E>,
 ) -> Option<Plan> {
     let eye = snapped_axis(camera)?;
     // Of the other two axes, the one that runs more across the screen.
@@ -107,7 +107,7 @@ pub fn plan(
         match d.measure {
             Measure::Diameter => rows.push(k),
             Measure::Along(a) if a == across => rows.push(k),
-            Measure::Along(a) if a == up && d.dimension.is_stackup() => left.push(k),
+            Measure::Along(a) if a == up && d.dimension.stack_role().is_some() => left.push(k),
             Measure::Along(a) if a == up && up == Axis::Z => right.push(k),
             Measure::Along(a) if a == up => left.push(k),
             _ => {}
@@ -148,10 +148,10 @@ pub fn plan(
 /// Draws the planned dimensions round `inner`, the rect the picture was drawn in with
 /// `view_proj`. Returns the rects the texts took, and the texts.
 #[allow(clippy::too_many_arguments)]
-pub fn draw(
+pub fn draw<P: Part, S: Size, N>(
     plan: &Plan,
     painter: &Painter,
-    preview: &ViaPreview,
+    preview: &Preview<P, S, N>,
     mesh: &CpuMesh,
     inner: Rect,
     view_proj: Matrix4<f32>,
@@ -242,11 +242,11 @@ pub fn draw(
         // A dielectric ends where the copper sheets beside it begin.
         let sheets: Vec<(f64, f64)> = spans
             .iter()
-            .filter(|(k, ..)| matches!(dims[*k].dimension, Dimension::CopperThickness { .. }))
+            .filter(|(k, ..)| dims[*k].dimension.stack_role() == Some(StackRole::Copper))
             .map(|&(_, lo, hi)| (lo, hi))
             .collect();
         for (k, lo, hi) in &mut spans {
-            if matches!(dims[*k].dimension, Dimension::DielectricHeight { .. }) {
+            if dims[*k].dimension.stack_role() == Some(StackRole::Dielectric) {
                 for &(s0, s1) in &sheets {
                     if *lo >= s0 - 1e-15 && *lo <= s1 {
                         *lo = s1;

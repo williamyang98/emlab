@@ -915,6 +915,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "930c7171c8df9fb1782bdf9b918ed9ed2d33d1d22300abb754f9085bc48bf8e8"
 
 [[package]]
+name = "design_preview"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "cgmath",
+ "ec_fdtd_3d",
+ "egui",
+ "egui-wgpu",
+ "gpu_common",
+ "pcb_stackup",
+ "visualiser_ui",
+ "wgpu",
+]
+
+[[package]]
 name = "design_runs"
 version = "0.1.0"
 dependencies = [
@@ -5242,8 +5257,8 @@ dependencies = [
 name = "via_design"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
  "cgmath",
+ "design_preview",
  "ec_fdtd_3d",
  "egui",
  "egui-wgpu",

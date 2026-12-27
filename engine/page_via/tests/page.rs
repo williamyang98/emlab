@@ -9,7 +9,7 @@ use page_via::{Tab, ViaPage, workbench_25d::FieldView};
 use via_25d::{ViaField, ViaPartKind};
 use via_design::{
     AntipadShape, FEED_WIDTH_TOLERANCE_OHMS, FeedEnd, TraceWidth, ViaConfig, ViaPreset, ViaSolver,
-    preview3d::{self, Editing},
+    preview3d::{self, Edited as _, Editing},
 };
 use visualiser_ui::{kittest, profiler_panel::SharedProfiler, ui::theme};
 

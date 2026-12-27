@@ -25,6 +25,7 @@ need it:
 | Splits, panels and title bars | `engine/visualiser_ui/src/ui/panels.rs` |
 | View bar and docks | `engine/visualiser_ui/src/ui/view_bar.rs`, `dock.rs` |
 | Tables of layers and traces, and the cells of panels | `engine/visualiser_ui/src/ui/layer_table.rs`, `cells.rs` |
+| 3D drawing of a design, which turns to the size being edited | `engine/design_preview/src/view/mod.rs` |
 | Small drawings with letters | `engine/visualiser_ui/src/ui/sketch.rs` |
 | Settings rows with hover help | `engine/visualiser_ui/src/ui/settings.rs` |
 | Mesher settings | `engine/visualiser_ui/src/ui/mesher_form.rs` (3D), `engine/electrostatic_2d_ui/src/mesher_form.rs` (2D) |
@@ -424,7 +425,7 @@ inspect the result in both **Dark** and **Light** themes before finishing.
   ```
 
   - For widgets or pages that register custom `egui_wgpu::Callback` renderers (such as
-    `via_3d::preview3d::install`), use `render_themes_to_png_with_setup` (or `render_to_png` /
+    `design_preview::view::install`), use `render_themes_to_png_with_setup` (or `render_to_png` /
     `render_to_png_with_setup` for a single theme and custom path).
   - Previews land in `<workspace>/target/ui_previews/` (git-ignored, independent of the crate's test
     working directory); remove any temporary preview test before committing.
