@@ -269,18 +269,29 @@ print([round(w / MM, 2) for w in (apart.trace_width_m, apart.exit_trace_width_m)
 The gaps work the same way: `exit_trace_gap_m` is the gap between a pair's exit traces, and
 `CoplanarPour.exit_trace_gap_m` that from the exit trace to the pour.
 
-**A dielectric has loss if it has a `loss_tangent`**, in 2.5D and in 3D. The presets have none yet:
+**A dielectric has loss if it has a `loss_tangent`**, in 2.5D and in 3D. Those of the presets have 0.02, as FR-4 has.
+`ViaConfig()` and the examples of `ViaConfig` that aren't presets have none, so that they can be compared with lossless
+results. `None` takes it away. What is left then leaks out between the planes:
 
 ```python
+from em_lab import via_25d
 from em_lab.pcb_stackup import DIELECTRIC_LOSS_TANGENT
 
-stackup = fab.stackup
-for index, layer in enumerate(stackup.layers):
-    if not layer.is_copper:
-        stackup = stackup.replace_layer(index, loss_tangent=DIELECTRIC_LOSS_TANGENT["FR-4"])
-lossy = fab.replace(stackup=stackup)
-print(sorted({layer.loss_tangent for layer in lossy.stackup.layers if not layer.is_copper}))
-# [0.02]
+def with_loss_tangent(via, loss_tangent):
+    stackup = via.stackup
+    for index, layer in enumerate(stackup.layers):
+        if not layer.is_copper:
+            stackup = stackup.replace_layer(index, loss_tangent=loss_tangent)
+    return via.replace(stackup=stackup)
+
+preset = via_3d.ViaConfig.from_preset("4_layer_through_hole")
+for loss_tangent in (DIELECTRIC_LOSS_TANGENT["FR-4"], DIELECTRIC_LOSS_TANGENT["RO4350B"], None):
+    solved = via_25d.solve(with_loss_tangent(preset, loss_tangent))
+    s21 = np.interp(10e9, solved.freqs_hz, np.abs(solved.s21))
+    print(f"{loss_tangent}: {20 * np.log10(s21):.2f} dB at 10 GHz")
+# 0.02: -0.68 dB at 10 GHz
+# 0.0037: -0.30 dB at 10 GHz
+# None: -0.22 dB at 10 GHz
 ```
 
 Everything on a copper layer, its traces, pads and pour or plane, is as thick as the stackup makes
@@ -432,9 +443,9 @@ sizes = ["antipad_diameter_m", "pad_diameter_m", "via_pitch_m"]
 for effect in via_25d.measure_effects(pair, sizes=sizes).sizes:
     part = effect.parts[0].before
     print(f"{effect.size}: {effect.ohms:+.1f} ohm at {effect.place}, mostly by the {part.kind} on layer {part.layer}")
-# antipad_diameter_m: +1.4 ohm at via_start, mostly by the pad on layer 2
-# pad_diameter_m: -2.4 ohm at via_end, mostly by the pad on layer 6
-# via_pitch_m: +2.7 ohm at via_middle, mostly by the barrel on layer 3
+# antipad_diameter_m: +1.3 ohm at via_start, mostly by the pad on layer 2
+# pad_diameter_m: -2.2 ohm at via_end, mostly by the pad on layer 6
+# via_pitch_m: +2.5 ohm at via_middle, mostly by the barrel on layer 3
 ```
 
 `part_ohms` and `part_places` say where each part of `results.circuit` shows: how the TDR changes if only that part has
@@ -463,10 +474,10 @@ by_hand = pair
 for _ in range(4):
     by_hand, error = step(by_hand, sizes)
     print(f"off by {error:.1f} ohm")
-# off by 6.3 ohm
-# off by 2.5 ohm
-# off by 1.8 ohm
-# off by 1.6 ohm
+# off by 6.8 ohm
+# off by 3.0 ohm
+# off by 2.3 ohm
+# off by 2.1 ohm
 ```
 
 Keep the `damping`. A larger antipad and a smaller pad do nearly the same, so without it the fit asks for large changes

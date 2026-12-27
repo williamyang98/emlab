@@ -43,28 +43,28 @@ Both have the notch of a stub at the right frequency, to within the 1 GHz betwee
 
 ## The whole via: 2.5D and 3D
 
-Each preset, with cells of 0.1 mm in 3D. The difference is the RMS between the two TDR curves over the via. $S_{21}$ is the lowest value in the band that the app judges a via by (`s11_limit_ghz`).
+Each preset, with cells of 0.1 mm in 3D. All are FR-4 with a loss tangent of 0.02. The difference is the RMS between the two TDR curves over the via. $S_{21}$ is the lowest value in the band that the app judges a via by (`s11_limit_ghz`).
 
 | Preset | TDR difference | $S_{21}$ in 2.5D | $S_{21}$ in 3D |
 | --- | ---: | ---: | ---: |
-| 6-layer, backdrilled | 1.21 Ω | −0.48 dB | −0.17 dB |
-| 6-layer, stripline to stripline | 1.49 Ω | −1.28 dB | −1.37 dB |
-| 6-layer, through via with stub | 1.54 Ω | −24.45 dB | −25.08 dB |
-| 6-layer, top to bottom, each layer different (not a preset) | 1.59 Ω | −0.99 dB | −0.50 dB |
-| 4-layer, through-hole, differential, 0.8 mm slots (not a preset) | 1.80 Ω | −0.11 dB | −0.16 dB |
-| 4-layer, through-hole, differential | 1.93 Ω | −0.07 dB | −0.11 dB |
-| 4-layer, return ring without pour (6 return vias) | 2.18 Ω | −0.30 dB | −0.10 dB |
-| 2-layer, through-hole, differential | 2.21 Ω | −0.03 dB | **−3.63 dB** |
-| 4-layer, through-hole (2 return vias and a fence) | 2.64 Ω | **−1.87 dB** | −0.24 dB |
-| 4-layer, top to inner (2 return vias and a fence) | 2.77 Ω | **−1.91 dB** | −0.15 dB |
-| 4-layer, top to inner, differential | 2.88 Ω | −0.18 dB | −0.18 dB |
-| 2-layer, through-hole (no planes) | **7.53 Ω** | −4.61 dB | −6.89 dB |
+| 6-layer, backdrilled | 1.13 Ω | −1.55 dB | −1.16 dB |
+| 6-layer, stripline to stripline | 1.34 Ω | −2.61 dB | −2.68 dB |
+| 6-layer, through via with stub | 1.49 Ω | −25.03 dB | −24.32 dB |
+| 6-layer, top to bottom, each layer different (not a preset) | 1.49 Ω | **−3.89 dB** | −1.64 dB |
+| 4-layer, through-hole, differential, 0.8 mm slots (not a preset) | 1.68 Ω | −0.90 dB | −0.99 dB |
+| 4-layer, through-hole, differential | 1.78 Ω | −0.89 dB | −0.97 dB |
+| 4-layer, return ring without pour (6 return vias) | 1.90 Ω | −1.32 dB | −1.15 dB |
+| 2-layer, through-hole, differential | 2.06 Ω | −0.83 dB | **−4.37 dB** |
+| 4-layer, through-hole (2 return vias and a fence) | 2.39 Ω | **−2.82 dB** | −1.24 dB |
+| 4-layer, top to inner (2 return vias and a fence) | 2.56 Ω | **−3.05 dB** | −1.31 dB |
+| 4-layer, top to inner, differential | 2.64 Ω | −1.20 dB | −1.23 dB |
+| 2-layer, through-hole (no planes) | **6.67 Ω** | −5.39 dB | −7.75 dB |
 
 The bold ones are where 2.5D shouldn't be trusted. [2.5D via solver](../design/via_25d_solver#how-far-to-trust-it) says why, and which of them the app warns about.
 
 **Layers with an antipad or pad of their own** change the via alike in both solvers. The via with different layers also runs with all of them alike. The smaller antipads and the extra pads lower its mean impedance by 2.32 Ω in 2.5D and by 2.02 Ω in 3D. The test allows 2.5D to be 50 % off here, and fails if one of the two ignores the layers.
 
-**A slot round both vias of a pair** raises the impedance in both solvers. The pair with slots also runs with round antipads. On average over the via, the slots add 0.99 Ω in 2.5D and 1.35 Ω in 3D, and the same 50 % is allowed. 2.5D shows less of it the further apart the vias are:
+**A slot round both vias of a pair** raises the impedance in both solvers. The pair with slots also runs with round antipads. On average over the via, the slots add 0.97 Ω in 2.5D and 1.31 Ω in 3D, and the same 50 % is allowed. 2.5D shows less of it the further apart the vias are:
 
 | Pitch, drill, antipad | Largest change in 2.5D | In 3D | TDR difference, round | With slots |
 | --- | ---: | ---: | ---: | ---: |
@@ -74,11 +74,11 @@ The bold ones are where 2.5D shouldn't be trusted. [2.5D via solver](../design/v
 | 1.4, 0.4, 1.2 mm | +1.9 Ω | +3.7 Ω | 3.8 Ω | 4.9 Ω |
 | 1.4, 0.3, 0.9 mm | +2.3 Ω | +4.9 Ω | 2.8 Ω | 4.3 Ω |
 
-These ran once, by hand, with cells of 0.05 mm. For the pair with 1.2 mm antipads, larger round ones also do twice as much in 3D as in 2.5D, so that isn't only about slots. Check slots in 3D when the vias are more than about 1 mm apart.
+These ran once, by hand, with cells of 0.05 mm and without loss. For the pair with 1.2 mm antipads, larger round ones also do twice as much in 3D as in 2.5D, so that isn't only about slots. Check slots in 3D when the vias are more than about 1 mm apart.
 
 ### Loss of the dielectric
 
-Two presets, each with a loss tangent of 0.02 in all of its FR-4 and with none. This is what the loss takes from
+Two presets, each as it is and without its loss. This is what the loss takes from
 $|S_{21}|$. The solvers already differ a little without it, so only the difference between the two runs counts.
 
 | Preset | Frequency | 2.5D | 3D | Difference | Limit |
@@ -93,7 +93,7 @@ no loss in 2.5D. That can stay: the via between striplines, which passes the mos
 
 ### Wide antipads of a pair
 
-The preset "4-layer, through-hole, differential" with other antipads on both planes, L2 and L4. The vias are 1.0 mm apart, so the last two antipads merge. This also ran once, by hand, with cells of 0.05 mm in 3D:
+The preset "4-layer, through-hole, differential" with other antipads on both planes, L2 and L4. The vias are 1.0 mm apart, so the last two antipads merge. This also ran once, by hand, with cells of 0.05 mm in 3D and without loss:
 
 | Antipad | Lowest impedance in 2.5D | In 3D | Difference |
 | --- | ---: | ---: | ---: |

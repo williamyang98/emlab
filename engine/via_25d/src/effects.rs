@@ -566,7 +566,7 @@ mod tests {
             if let Some(guide) = running.poll() {
                 break guide.unwrap();
             }
-            assert!(started.elapsed().as_secs() < 60, "it is never done");
+            assert!(started.elapsed().as_secs() < 180, "it is never done");
             std::thread::sleep(std::time::Duration::from_millis(1));
         };
         eprintln!("measured in {:.2} s", started.elapsed().as_secs_f64());

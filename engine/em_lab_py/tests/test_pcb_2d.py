@@ -337,7 +337,13 @@ def test_via_25d_accepts_via_3d_config_and_optimises() -> None:
 
 
 def test_via_25d_circuit_gives_the_s_parameters() -> None:
-    results = via_25d.solve(ViaConfig.from_preset("4_layer_top_to_inner_layer_differential"))
+    preset = ViaConfig.from_preset("4_layer_top_to_inner_layer_differential")
+    # The values of the parts are those without loss
+    stackup = preset.stackup
+    for index, layer in enumerate(stackup.layers):
+        if not layer.is_copper:
+            stackup = stackup.replace_layer(index, loss_tangent=None)
+    results = via_25d.solve(preset.replace(stackup=stackup))
     omega = 2 * np.pi * results.freqs_hz
     one, zero = np.ones_like(omega, dtype=complex), np.zeros_like(omega, dtype=complex)
 

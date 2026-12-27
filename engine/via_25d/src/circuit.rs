@@ -198,8 +198,11 @@ mod tests {
     use super::*;
     use crate::{Abcd, Via25dConfig, solve_sync};
 
+    /// Of the preset without loss.
     fn circuit_of(preset: ViaPreset) -> (ViaConfig, ViaNetworkModel, Vec<ViaPart>) {
-        let solved = solve_sync(&Via25dConfig::from_preset(preset)).unwrap();
+        let mut config = Via25dConfig::from_preset(preset);
+        config.via.stackup = config.via.stackup.without_loss();
+        let solved = solve_sync(&config).unwrap();
         let parts = solved.network.circuit(&solved.config.via);
         (solved.config.via, solved.network, parts)
     }
@@ -219,7 +222,7 @@ mod tests {
     }
 
     /// Nothing is missing and the order is right: the parts alone give the same results. Without the leak, which only
-    /// single vias have.
+    /// single vias have, and without loss, which the parts don't show.
     #[test]
     fn the_parts_of_a_pair_give_its_s_parameters() {
         for preset in [ViaPreset::TwoLayerDifferential, ViaPreset::FourLayerToInnerDifferential] {

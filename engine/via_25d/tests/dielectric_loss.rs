@@ -103,7 +103,8 @@ fn a_via_with_loss_only_loses_energy() {
         for preset in [ViaPreset::FourLayer, ViaPreset::SixLayerStub, ViaPreset::FourLayerToInnerDifferential] {
             scope.spawn(move || {
                 let via = ViaConfig::from_preset(preset);
-                let plain = run_sync(&Via25dConfig::from_via(via.clone())).unwrap();
+                let without = ViaConfig { stackup: via.stackup.clone().without_loss(), ..via.clone() };
+                let plain = run_sync(&Via25dConfig::from_via(without)).unwrap();
                 let lossy = run_sync(&Via25dConfig::from_via(with_loss(via, LOSS_TANGENT))).unwrap();
                 for (k, &ghz) in lossy.sparams.freqs_ghz.iter().enumerate() {
                     let kept = |r: &via_25d::Via25dResults| r.sparams.s11[k].norm_sqr() + r.sparams.s21[k].norm_sqr();

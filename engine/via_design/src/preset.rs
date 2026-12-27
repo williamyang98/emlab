@@ -1,12 +1,15 @@
 //! [`ViaPreset`]: the vias most boards need, ready to simulate.
 
+use pcb_stackup::DielectricPreset;
+
 use crate::{Backdrill, ReturnViaRing, RingAngles, ViaConfig};
 
 /// A common via, drilled through as a cheap fab builds it (see [`ViaConfig::fab_through_hole`]).
 ///
 /// Single vias are 50 Ω, pairs 100 Ω. Unless the name says otherwise, the feed layers are poured
 /// with ground and stitched by an RF fence, and the return vias are a mirrored pair per single
-/// via, or one beside each barrel of a pair, placed clear of the traces.
+/// via, or one beside each barrel of a pair, placed clear of the traces. Their FR-4 has loss. The other designs of
+/// [`ViaConfig`], such as [`ViaConfig::coax_4layer`], don't have any, as they are compared with lossless results.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ViaPreset {
     TwoLayer,
@@ -84,7 +87,7 @@ impl ViaConfig {
                 ..via
             }
         };
-        match preset {
+        let mut via = match preset {
             P::TwoLayer => fab(Self::board_2layer(), 0, 2, false),
             P::TwoLayerDifferential => fab(Self::board_2layer(), 0, 2, true),
             P::FourLayer => fab(Self::board_4layer(), 0, 6, false),
@@ -105,7 +108,9 @@ impl ViaConfig {
                 },
                 ..bare(Self::board_4layer(), 0, 6)
             },
-        }
+        };
+        via.stackup.set_loss_tangent(Some(DielectricPreset::Fr4.loss_tangent()));
+        via
     }
 
     /// Every preset with its label, in the order of [`ViaPreset::ALL`], as the page lists them.
@@ -154,6 +159,8 @@ mod tests {
             assert_eq!(config.backdrill_bottom.is_some(), has("backdrilled"), "{preset:?}");
             let layers = config.copper_indices().len().to_string();
             assert!(preset.name().starts_with(&format!("{layers}_layer_")), "{preset:?}");
+            let mut dielectrics = config.stackup.layers.iter().filter(|layer| layer.is_dielectric());
+            assert!(dielectrics.all(|layer| layer.loss_tangent() == Some(0.02)), "{preset:?}");
         }
         assert_eq!(ViaPreset::from_name("2-layer, through-hole"), None);
         assert_eq!(ViaPreset::TwoLayer.name(), "2_layer_through_hole");

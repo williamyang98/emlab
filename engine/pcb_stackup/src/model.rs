@@ -375,6 +375,12 @@ impl StackupLayer {
         }
     }
 
+    /// The dielectric that the editors add: 0.25 mm of FR-4.
+    pub fn added_dielectric() -> Self {
+        Self::dielectric("Dielectric", "FR-4", 0.25e-3, 4.2, DielectricKind::Dielectric)
+            .with_loss_tangent(Some(DielectricPreset::Fr4.loss_tangent()))
+    }
+
     /// This layer with a loss tangent, if it is a dielectric.
     pub fn with_loss_tangent(mut self, value: Option<f32>) -> Self {
         if let StackupLayerKind::Dielectric { loss_tangent, .. } = &mut self.kind {
@@ -1083,9 +1089,9 @@ impl PcbStackup {
             return false;
         }
         *kind = new_kind;
-        *loss_tangent = None;
         match new_kind {
             DielectricKind::SolderMask => {
+                *loss_tangent = Some(DielectricPreset::SolderMask.loss_tangent());
                 *material = "Solder Mask".to_owned();
                 *epsilon_r = 3.5;
                 if layer.thickness_m <= 0.0 || layer.thickness_m > 0.3e-3 {
@@ -1094,6 +1100,7 @@ impl PcbStackup {
                 layer.name = "Solder Mask".to_owned();
             }
             DielectricKind::Dielectric => {
+                *loss_tangent = Some(DielectricPreset::Fr4.loss_tangent());
                 *material = "FR-4".to_owned();
                 if layer.thickness_m <= 0.0 {
                     layer.thickness_m = 0.25e-3;
@@ -1122,7 +1129,7 @@ impl PcbStackup {
         if prev_is_cu {
             self.layers.insert(
                 cu_idx,
-                StackupLayer::dielectric("Dielectric", "FR-4", 0.25e-3, 4.2, DielectricKind::Dielectric),
+                StackupLayer::added_dielectric(),
             );
             cu_idx += 1;
             added += 1;
@@ -1132,7 +1139,7 @@ impl PcbStackup {
         if next_is_cu {
             self.layers.insert(
                 cu_idx + 1,
-                StackupLayer::dielectric("Dielectric", "FR-4", 0.25e-3, 4.2, DielectricKind::Dielectric),
+                StackupLayer::added_dielectric(),
             );
             added += 1;
         }
@@ -1192,7 +1199,8 @@ impl PcbStackup {
                 thickness_m,
                 epsilon_r,
                 DielectricKind::SolderMask,
-            ),
+            )
+            .with_loss_tangent(Some(DielectricPreset::SolderMask.loss_tangent())),
         );
         if let Some(sig) = active_signal {
             *sig += 1;
@@ -1214,13 +1222,14 @@ impl PcbStackup {
         if has_bot {
             return false;
         }
-        self.layers.push(StackupLayer::dielectric(
+        let mask = StackupLayer::dielectric(
             "Solder Mask",
             "Solder Mask",
             thickness_m,
             epsilon_r,
             DielectricKind::SolderMask,
-        ));
+        );
+        self.layers.push(mask.with_loss_tangent(Some(DielectricPreset::SolderMask.loss_tangent())));
         true
     }
 

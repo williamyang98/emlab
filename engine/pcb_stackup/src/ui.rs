@@ -556,7 +556,7 @@ fn layer_list_ui(
                 .unwrap_or(stackup.layers.len());
             let idx = stackup.insert_dielectric(
                 insert_at,
-                StackupLayer::dielectric("Dielectric", "FR-4", 0.25e-3, 4.2, DielectricKind::Dielectric),
+                StackupLayer::added_dielectric(),
                 &mut tracked_sig,
             );
             *selected_layer = Some(idx);

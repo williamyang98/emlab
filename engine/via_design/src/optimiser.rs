@@ -1340,7 +1340,10 @@ mod tests {
     #[test]
     fn traces_on_different_layers_are_tuned_separately() {
         let preset = |p| ViaConfig { resolution_m: 0.1e-3, ..ViaConfig::from_preset(p) };
-        let config = preset(ViaPreset::FourLayerToInner);
+        let mut config = preset(ViaPreset::FourLayerToInner);
+        // Set, as another test may solve those of the preset meanwhile
+        let formula = FeedEnd::ALL.map(|end| TraceWidth::FixedM(config.formula_trace_width_at(end).unwrap()));
+        (config.trace_width, config.exit_trace_width) = (formula[0], Some(formula[1]));
         let width = |c: &ViaConfig, end| c.trace_width_at(end).unwrap();
         let opt = run_fake(&config, spec_for(&config));
         let [first, best] = [&opt.points()[0], opt.best().unwrap()];

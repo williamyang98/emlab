@@ -4,7 +4,7 @@ How `engine/page_via` shows one via with the results of two solvers: [2.5D](./vi
 second, and 3D FDTD, which takes many seconds. Each had a page of its own before, with its own copy of the design, so
 comparing them meant copying the design over.
 
-A comparison is needed. For the first via that the page shows, the worst $S_{11}$ is −8.5 dB in 2.5D and −15.2 dB in 3D.
+A comparison is needed. For the first via that the page shows, the worst $S_{11}$ is −9.4 dB in 2.5D and −16.2 dB in 3D.
 
 ## How the design is edited
 
@@ -19,8 +19,8 @@ the table of the copper layers.
   list on the left: copper is L0, L2 and so on, with the dielectrics between them. Selecting a layer in one place selects
   it in the other.
 - **A dielectric has its εr and loss tangent**, both at 10 GHz. Picking a material sets both, and other numbers than
-  those of a material are "Custom". An empty loss tangent means no loss. More than fits the εr can't be set, see
-  `rf_math::max_loss_tangent`.
+  those of a [material](#materials) are "Custom". An empty loss tangent means no loss. More than fits the εr can't be
+  set, see `rf_math::max_loss_tangent`.
 - **Each copper layer has its own antipad and pad, or those of the Default row** at the top of the table. Grey values
   follow that row. Editing a value makes it the layer's own, in full colour, and ⟲ gives it up again. The checkbox of
   the Default row is for unused pads: those on layers that the via passes without a trace.
@@ -40,6 +40,23 @@ the table of the copper layers.
 - **Sizes that can't be made together are outlined**, with the reason on hover. The rules are in
   `ViaConfig::size_problems`, without the app.
 - **All round sizes are diameters**, as on a drill list. The distance of the return vias is from centre to centre.
+
+### Materials
+
+The loss tangents are in `DielectricPreset::loss_tangent`, in `engine/pcb_stackup/src/model.rs`:
+
+| Material | tan δ at about 10 GHz | From |
+| --- | ---: | --- |
+| FR-4 | 0.020 | Typical. It is about 0.015 to 0.025 |
+| RO4350B | 0.0037 | [Data sheet](https://rogerscorp.com/advanced-electronics-solutions/ro4000-series-laminates/ro4350b-laminates) |
+| RO4003C | 0.0027 | [Data sheet](https://www.rogerscorp.com/advanced-electronics-solutions/ro4000-series-laminates/ro4003c-laminates) |
+| Megtron 6 | 0.004 | [Data sheet](https://industrial.panasonic.com/ww/products/pt/megtron/megtron6), at 12 GHz |
+| Polyimide | 0.003 | [Data sheet](https://insulectro.com/wp-content/uploads/2025/04/Pyralux-AP-Laminate-Data-Sheet-2-25.pdf) of Pyralux AP |
+| Solder mask | 0.020 | [Taiyo](https://www.taiyo-hd.co.jp/_cms/wp-content/uploads/2016/02/nepcon2015_8.pdf), for usual ones at 1 GHz |
+
+- **The presets have the loss of FR-4**, and a layer that you add has that of its material.
+- **A via that is compared with someone else's lossless results has none**, such as `ViaConfig::coax_4layer`. Nor has
+  one of an imported board, as [its traces have none yet](../todo/pcb_import).
 
 ## The design in code
 

@@ -265,7 +265,21 @@ $$
 s(f) = -1.65405 + \frac{1.878}{1 + jf / 1.53\,\text{GHz}} + \frac{1.932182}{1 + jf / 22.4\,\text{GHz}}
 $$
 
-They are in `rf_math::dielectric`. From 1 to 40 GHz, FR-4 with a loss tangent of 0.02 has one of 0.018 to 0.022.
+They are in `rf_math::dielectric`.
+
+- **From 1 to 40 GHz, the loss tangent is within 12 % of the given one**: 0.018 to 0.022 for FR-4 with 0.02. That is less than FR-4 differs from board to board. Below 1 GHz it goes towards 0. A third term would come closer, but costs 12 more bytes in each cell.
+- **$\varepsilon_r$ changes with frequency**, as it has to in any material with loss. For a loss tangent of 0.02 it is 3 % higher at 1 GHz and 2.4 % lower at 40 GHz.
+
+This is what the choice does to 14 mm of 50 Ω line inside such FR-4:
+
+| Material | Loss at 1 / 5 / 10 / 20 / 40 GHz (dB) | TDR near the end |
+| --- | --- | ---: |
+| No loss | 0 / 0 / 0 / 0 / 0 | 50.0 Ω |
+| Loss tangent the same at all frequencies | 0.05 / 0.27 / 0.53 / 1.07 / 2.15 | 49.0 Ω |
+| **Two terms** | 0.05 / 0.25 / 0.53 / 1.19 / 1.94 | 49.0 Ω |
+| A conductivity, right at 20 GHz | 1.03 / 1.07 / 1.07 / 1.07 / 1.06 | 40.9 Ω |
+
+The conductivity conducts at low frequencies too, which bends the TDR curve by 9 Ω.
 
 ### The Circuit of an Edge
 
@@ -333,7 +347,20 @@ $$
 - **The fastest wave of the grid only sees $C_\infty$**, as no charge can follow it. So the [time step](#time-step) stays as it is, as long as $C_\infty$ isn't less than in vacuum: $\varepsilon_r \left( 1 + w_\infty \tan(\delta) \right) \geq 1$.
 - **Without loss**, $K = 0$ and the update is `(3.4.1)` again.
 
-`proofs/test_dielectric_loss.py` checks the equations symbolically. The numbers of the material have tests in `rf_math::dielectric`.
+### What It Costs
+
+`Material::loss_tangent` sets the loss, also next to a conductivity. Cells that are partly copper divide $K$ by the free part of the edge, like $C$. The absorbing boundary only changes the currents, so it stays as it is. This is how much longer a run takes on an RTX 5060 Ti:
+
+| Scene | Time |
+| --- | ---: |
+| Via through a thin board, 0.8 million cells | 1.17 times |
+| Loss in half of the cells, 4 million | 1.27 times |
+| Coaxial cable, 3.2 million cells | 1.34 times |
+| Loss in all of the cells, 4 million | 1.46 times |
+
+**It needs 37 more bytes per cell**, 158 instead of 121, and 7 of the 8 storage buffers that WebGPU guarantees. A scene without loss needs neither, and gives the same numbers as before to the last bit.
+
+`proofs/test_dielectric_loss.py` checks the equations symbolically. The numbers of the material have tests in `rf_math::dielectric`, and [Lines and pairs](../validation/lines#with-loss) compares the solver with exact answers.
 
 ## Circuit Interpretation of the Equivalent-Circuit Yee Cell
 

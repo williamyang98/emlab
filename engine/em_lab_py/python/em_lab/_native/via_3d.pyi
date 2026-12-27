@@ -451,7 +451,7 @@ class ViaConfig:
         them. All are drilled through, as a cheap fab builds them: single vias at 50 ohm and
         pairs at 100 ohm. Unless the name says otherwise, the feed layers are poured and fenced,
         and the return vias are a mirrored pair per single via, or one beside each barrel of a
-        pair."""
+        pair. Their FR-4 has a loss tangent of 0.02. The other examples of this class don't have any loss."""
     @property
     def stackup(self) -> PcbStackup: ...
     @property

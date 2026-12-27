@@ -34,7 +34,8 @@ class Via25dConfig:
 class ViaPart:
     """One part of the circuit that a via is solved as: what it is, its value, and where that comes from.
 
-    A value is `None` where a part doesn't have it. Those of a pair are between its two sides."""
+    A value is `None` where a part doesn't have it. Those of a pair are between its two sides. All are those without
+    loss, so the parts of a via with loss don't give its S-parameters."""
 
     @property
     def kind(self) -> Literal["trace", "pad", "bend", "barrel", "stub", "coupling"]:

@@ -4273,12 +4273,17 @@ mod tests {
         let mut via = ViaConfig::from_preset(crate::ViaPreset::FourLayer);
         let losses = |via: &ViaConfig| -> BTreeMap<String, f32> {
             let scene = via.build().unwrap();
+            let is_layer = |name: &str| via.stackup.layers.iter().any(|layer| layer.name == name);
             let loss = |material: &Material| match material.kind {
-                MaterialKind::Dielectric { loss_tangent, .. } => Some((material.name.clone(), loss_tangent)),
+                MaterialKind::Dielectric { loss_tangent, .. } if is_layer(&material.name) => {
+                    Some((material.name.clone(), loss_tangent))
+                }
                 _ => None,
             };
             scene.materials().iter().filter_map(loss).collect()
         };
+        assert!(losses(&via).values().all(|tan| *tan == 0.02));
+        via.stackup = via.stackup.without_loss();
         assert!(losses(&via).values().all(|tan| *tan == 0.0));
         let core = via.stackup.layers[3].clone().with_loss_tangent(Some(0.02));
         let name = core.name.clone();

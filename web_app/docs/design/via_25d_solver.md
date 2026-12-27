@@ -155,7 +155,7 @@ On the left is the via, and on the right the circuit that the solver makes of it
 | [3. Go down the barrel](#_3-go-down-the-barrel) | A short line for each dielectric | Core solve | 71 Ω |
 | [4. Pass a plane](#_4-pass-a-plane) | A capacitance | Side solve, the same one | 2.8 fF |
 | [5. Leave, past the stub](#_5-leave-past-the-stub) | A branch with an open end | Core and side solve, nothing new | A notch at 16 GHz |
-| [6. Join it all](#_6-join-it-all) | S-parameters and TDR | All of the above | 28.6 Ω at the lowest |
+| [6. Join it all](#_6-join-it-all) | S-parameters and TDR | All of the above | 28.9 Ω at the lowest |
 
 ## What is solved, and what is reused
 
@@ -352,7 +352,7 @@ $$
 
 Where the stub is a quarter of a wavelength long, it shorts the signal.
 
-**Here:** the stub is 1.6 mm long. The bare barrel would short the signal at 22 GHz, but its capacitances bring that down to 16 GHz. There, $S_{21}$ falls to −24 dB. With all but 0.2 mm of the stub drilled away, it is −0.3 dB.
+**Here:** the stub is 1.6 mm long. The bare barrel would short the signal at 22 GHz, but its capacitances bring that down to 16 GHz. Near there, $S_{21}$ falls to −25 dB. With all but 0.2 mm of the stub drilled away, it is −1.2 dB, most of which is [the loss of the FR-4](#loss-in-the-dielectric).
 
 **Good to know**
 - When the signal comes in below the top of the barrel, there is a stub above it too.
@@ -383,13 +383,37 @@ $$
 Z(t) = Z_{\text{port}} \, \frac{1 + \rho(t)}{1 - \rho(t)}
 $$
 
-**Here:** the curve goes down to 28.6 Ω at the via, although the barrel is 71 Ω. The capacitances of the pads and the stub pull it down. With the stub drilled away as at stop 5, it is 41.8 Ω.
+**Here:** the curve goes down to 28.9 Ω at the via, although the barrel is 71 Ω. The capacitances of the pads and the stub pull it down. With the stub drilled away as at stop 5, it is 41.7 Ω.
 
 **Good to know**
 - The pulse is the same as in the 3D solver, and the results have the same types. The two can be laid over each other.
 - `via_only_abcd` leaves out the traces. The [2.5D trace impedance](./trace_impedance) puts it in the middle of a longer trace.
 
 **In the code:** `ViaNetworkModel` and `PulseResponse` in `cascade.rs`.
+
+## Loss in the dielectric
+
+The FR-4 of this via has a loss tangent of 0.02. The solver works one frequency at a time, so with loss each part only gets a complex value. $s(f)$ is [the material](../derivations/3d_ec_fdtd#dielectric-loss), the same one as in 3D:
+
+| Part | With loss |
+| --- | --- |
+| Barrel in one dielectric | $Z$ divided by $\sqrt{1 + \tan\delta \cdot s}$, and the wave number times it. Exact |
+| Trace | The same, with the loss tangent that the trace as a whole has, as part of its field is in air |
+| Pad and edge of a plane | $C$ gets $C_{\text{loss}} \cdot s$ on top |
+| Stub | Made of the parts above |
+| Bend | None: it is an inductance |
+| Leak between the planes | None. The return vias are about 1 mm away, too close for much loss. 3D [agrees](../validation/vias#loss-of-the-dielectric) |
+
+**What a trace or pad has as a whole** is how much its capacitance grows with the $\varepsilon_r$ of each dielectric around it, times the loss tangent of that dielectric. That is right for any mix of dielectrics, solder mask and air. The solved fields already have the answer, so nothing is solved a second time:
+
+- **A trace** needs one number. It is the loss tangent of each material, by its share $W_i$ of the energy in the field: $\tan\delta = \sum W_i \tan\delta_i / \sum W_i$.
+- **The side solve** needs one for each copper layer, so where on the barrel the loss is. It keeps the factors of its matrix, and with those it takes one more pass.
+
+**Good to know**
+- A via with loss takes 1.11 times as long. Without loss, the results are the same as if there were no loss in the solver at all.
+- The values in the circuit, such as the capacitance of a pad, are those without loss.
+
+**In the code:** `solve_feed_2d` for the traces, `slices.rs` for the side solve, and `rf_math::dielectric` for $s(f)$.
 
 ## Looking at the circuit
 
@@ -416,12 +440,12 @@ That is fast enough to try many designs. The [via optimiser](./via_tuning#the-op
 
 ## How far to trust it
 
-Over most vias, its TDR curve is within 1.2 to 2.9 Ω of a 3D FDTD simulation (RMS), and takes 0.04 to 0.3 s instead of 7 to 46 s. [Vias](../validation/vias) has the numbers for each preset.
+Over most vias, its TDR curve is within 1.1 to 2.6 Ω of a 3D FDTD simulation (RMS), and takes 0.04 to 0.3 s instead of 7 to 46 s. [Vias](../validation/vias) has the numbers for each preset.
 
 The app shows a caveat for the first three of these:
 
-- **No ground planes inside the board.** The return current goes through the pour and the return vias, which a cut can't show. A single via on a 2-layer board can be off by 8 Ω.
+- **No ground planes inside the board.** The return current goes through the pour and the return vias, which a cut can't show. A single via on a 2-layer board can be off by 7 Ω.
 - **Two return vias or fewer.** The leak is worked out for planes that never end. The edges of the board and the fence of vias around it would reflect some of it, so the loss is too high on boards with a fence.
 - **Above the cutoff of the core** (`core_cutoff_hz`). Other waves between the planes take over there.
 - **The delay is too long.** The trace goes to the middle of the via, and the pad has its full capacitance on top. So the stretch over the pad counts twice. The inductance is up to 40 % and the capacitance up to 63 % too high, against [someone else's 3D solver](../validation/vias#the-whole-via-someone-else-s-3d). The impedance is still within 9 %, unless the holes in the planes are much wider than the pads.
-- **No losses in the copper.** The dielectric has loss if its row of the stackup has a loss tangent: [the plan](../todo/dielectric_loss) says how it works. The leak between the planes doesn't have any of it.
+- **No losses in the copper.** Only the [dielectrics](#loss-in-the-dielectric) have loss, if their rows of the stackup have a loss tangent.

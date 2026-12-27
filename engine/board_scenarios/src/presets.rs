@@ -204,12 +204,11 @@ pub(crate) async fn compare_slot(env: Env) -> Result<Report, String> {
 /// Both have FR-4 all round, one with its traces on the surface and one with them inside.
 pub(crate) const WITH_LOSS: [ViaPreset; 2] = [ViaPreset::FourLayer, ViaPreset::SixLayerStriplineToStripline];
 
-/// What a loss tangent of 0.02 takes from S21. This compares the difference between a via with loss and one without, as
+/// What the loss of its FR-4 takes from S21. This compares the difference between a via with loss and one without, as
 /// the solvers already differ a little without it.
 pub(crate) async fn compare_loss(env: Env, preset: ViaPreset) -> Result<Report, String> {
-    let without = ViaConfig { resolution_m: CELL_M, ..ViaConfig::from_preset(preset) };
-    let mut with = without.clone();
-    with.stackup.set_loss_tangent(Some(0.02));
+    let with = ViaConfig { resolution_m: CELL_M, ..ViaConfig::from_preset(preset) };
+    let without = ViaConfig { stackup: with.stackup.clone().without_loss(), ..with.clone() };
     let with = Solved::new(&env, with).await?;
     let without = Solved::new(&env, without).await?;
     let s21 = |solved: &Solved| solved.sparams.each_ref().map(|s| s.s21_db());
