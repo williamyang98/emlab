@@ -457,9 +457,12 @@ impl Mesher2d {
         // 1. Rasterise per-cell relative permittivity and dominant material with AABB culling
         //    and fast-path uniform-rect classification before falling back to subcell supersampling.
         let mut eps_r = vec![1.0; grid.num_cells()];
+        let has_loss = scene.materials().iter().any(|m| m.loss_tangent > 0.0);
+        let mut eps_loss = vec![0.0; if has_loss { grid.num_cells() } else { 0 }];
         let mut cell_material = vec![MaterialId::AIR; grid.num_cells()];
         let mut mat_counts = vec![0usize; scene.materials().len().max(1)];
         let mat_eps: Vec<f64> = scene.materials().iter().map(|m| m.epsilon_r).collect();
+        let mat_loss: Vec<f64> = scene.materials().iter().map(|m| m.epsilon_r * m.loss_tangent).collect();
         let diel_ops: Vec<(Aabb2d, &CsgOp2d)> = scene
             .ops()
             .iter()
@@ -517,6 +520,9 @@ impl Mesher2d {
                     && y1 <= max[1]
                 {
                     eps_r[cell_idx] = mat_eps[material.index()];
+                    if has_loss {
+                        eps_loss[cell_idx] = mat_loss[material.index()];
+                    }
                     cell_material[cell_idx] = *material;
                     continue;
                 }
@@ -555,6 +561,10 @@ impl Mesher2d {
                     }
                 }
                 eps_r[cell_idx] = sum_eps / (samples * samples) as f64;
+                if has_loss {
+                    let sum: f64 = mat_counts.iter().zip(&mat_loss).map(|(&count, loss)| count as f64 * loss).sum();
+                    eps_loss[cell_idx] = sum / (samples * samples) as f64;
+                }
                 // Pick the most frequent material in this cell (ties break toward later non-air).
                 let mut best_id = MaterialId::AIR;
                 let mut best_count = 0usize;
@@ -738,6 +748,7 @@ impl Mesher2d {
             coord_system: scene.coord_system(),
             outer_boundaries,
             eps_r,
+            eps_loss,
             cell_material,
             net_names: scene.nets().to_vec(),
             node_net,

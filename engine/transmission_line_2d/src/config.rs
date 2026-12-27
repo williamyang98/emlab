@@ -5,7 +5,7 @@
 use electrostatic_2d::{
     Axis2d, ContinuousScene2d, DiscreteScene2d, Material2d, MeshReport2d, Mesher2d, Shape2d,
 };
-use pcb_stackup::{CopperContent, DielectricKind, PcbStackup, StackupLayerKind};
+use pcb_stackup::{CopperContent, DielectricKind, PcbStackup, StackupLayer, StackupLayerKind};
 use rf_math::{
     LineAnalytics, coupled_microstrip_kirschning_jensen, coupled_stripline_cohn,
     microstrip_hammerstad_jensen, stripline_cohn,
@@ -140,13 +140,14 @@ pub struct StackYLevels {
     pub y_gnd_top_hi: Option<f64>,
 }
 
-fn dielectric_material(label: &str, epsilon_r: f32, kind: DielectricKind, stripe_idx: usize) -> Material2d {
+fn dielectric_material(layer: &StackupLayer, kind: DielectricKind, stripe_idx: usize) -> Material2d {
     let color = match kind {
         DielectricKind::Dielectric if stripe_idx.is_multiple_of(2) => [0.16, 0.45, 0.24, 0.55],
         DielectricKind::Dielectric => [0.22, 0.54, 0.30, 0.50],
         DielectricKind::SolderMask => [0.10, 0.52, 0.42, 0.45],
     };
-    Material2d::dielectric(label, f64::from(epsilon_r), color)
+    Material2d::dielectric(&layer.name, layer.epsilon_r().map_or(1.0, f64::from), color)
+        .with_loss_tangent(layer.loss_tangent().map_or(0.0, f64::from))
 }
 
 /// Etched trapezoidal copper cross-section specification for 2D signal traces.
@@ -766,10 +767,7 @@ impl TransmissionLine2dConfig {
         //    and conformal soldermask draping over surface signal traces and guards).
         let mut diel_stripe = 0usize;
         for (idx, layer) in self.stackup.layers.iter().enumerate() {
-            if let StackupLayerKind::Dielectric {
-                epsilon_r, kind, ..
-            } = layer.kind
-            {
+            if let StackupLayerKind::Dielectric { kind, .. } = layer.kind {
                 let (mut y0, mut y1) = levels.layer_spans[idx];
                 let covered = rows
                     .iter()
@@ -783,7 +781,7 @@ impl TransmissionLine2dConfig {
                 {
                     let row = &rows[row_idx];
                     let h_mask = (y1 - y0).max(0.0);
-                    let mat = dielectric_material(&layer.name, epsilon_r, kind, stripe);
+                    let mat = dielectric_material(layer, kind, stripe);
                     // Base coat on bare substrate outside/between traces
                     if h_mask > 0.0 {
                         let y_coat = row.y_at(h_mask);
@@ -810,7 +808,7 @@ impl TransmissionLine2dConfig {
                     y1 = y1.max(rows[row_idx].y_base);
                 }
                 if y1 > y0 {
-                    let mat = dielectric_material(&layer.name, epsilon_r, kind, stripe);
+                    let mat = dielectric_material(layer, kind, stripe);
                     let id = scene.add_dielectric(
                         mat,
                         Shape2d::rect([-board_half_x, y0], [board_half_x, y1]),

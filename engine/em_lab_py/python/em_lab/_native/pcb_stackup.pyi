@@ -35,7 +35,7 @@ class StackupLayer:
         loss_tangent: float | None = None,
     ) -> StackupLayer:
         """A dielectric of `material` (by default, `name`). A solder mask can only be the top or
-        bottom layer, and is draped over the copper next to it. No solver uses the `loss_tangent` yet."""
+        bottom layer, and is draped over the copper next to it. Only `em_lab.via_25d` uses the `loss_tangent` yet."""
     @property
     def kind(self) -> Literal["signal", "poured_signal", "plane", "dielectric", "solder_mask"]:
         """`'signal'`, `'poured_signal'`, `'plane'`, `'dielectric'` or `'solder_mask'`."""

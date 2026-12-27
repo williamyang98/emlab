@@ -57,6 +57,13 @@ The round cable with 8 cells, filled with FR-4 instead: εr 4.4 with a loss tang
 
 **It loses more for the same reason that it is too slow**: a wave with an εr that is 2 % too high makes 1 % more periods on the way. Finer cells bring both closer.
 
+The [2.5D via solver](../design/via_25d_solver) takes the loss of its traces from their cross-section in 2D:
+
+| Line, with FR-4 as above | Compared with | Ours | Difference | Limit |
+| --- | --- | ---: | ---: | ---: |
+| Trace between two planes, at 1, 10 and 40 GHz | Exact | – | below 0.1 % | 0.1 % |
+| Microstrip, 0.35 mm wide: loss tangent of the line as a whole | 0.0178, from the usual formula | 0.0175 | −1.3 % | 3 % |
+
 ## Exact cross-sections in 2D
 
 These have an exact formula too, except for the coplanar line, whose formula is only close. So the difference is ours.
@@ -117,6 +124,7 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 | Where | What | In CI? |
 | --- | --- | --- |
 | `engine/transmission_line_2d/tests/transmission_line_2d_pipeline.rs` | Lines and pairs in 2D | Yes |
+| `engine/via_25d/tests/dielectric_loss.rs` | Loss of the traces beside a via, in 2D | Yes |
 | `engine/electrostatic_2d_scenarios/src/cases.rs` | The presets of the 2D page | Yes |
 | `engine/electrostatic_2d_scenarios/src/exact.rs` | Exact cross-sections in 2D | Yes |
 | `engine/rf_math/tests/rf_formulas.rs` | The formulas themselves | Yes |

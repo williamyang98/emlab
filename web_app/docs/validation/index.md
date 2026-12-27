@@ -14,7 +14,7 @@ Each cell has the largest difference. "Missing" is where a new case would help.
 | [Branch](./traces) | Missing | Only on a real layout | Missing | Open stub, against 3D: 8.2 % | The same stub: about 10 % in frequency |
 | [Gap in a plane](./traces) | Missing | 2.5D and 3D: 8.5 % | Missing | Only as part of the USB pair | Missing |
 | [Antenna](./antennas) | 3D: 5 % in frequency | Missing | Missing | Missing | Missing |
-| Losses | In a material, 3D: 1.2 %. In copper: missing | Missing | Missing | Missing | Missing |
+| Losses | In a material: 1.3 %. In copper: missing | Missing | Missing | Missing | Missing |
 
 The columns are in order of how much they prove:
 
@@ -31,7 +31,7 @@ The differences are from 26 December 2026. The tests only hold the limits, so a 
 1. **A measured pair**: S-parameters or a TDR curve, with its layout and stackup. USB, Ethernet and most other fast signals are pairs.
 2. **A measured via**, best of all once with a stub and once without.
 3. **A second measured board with a single trace.** With only one, we can't tell if its 10 % are from us or from that board.
-4. **A measured line that is long enough to show losses.** The 2.5D solvers have none yet, and in 3D the copper has none.
+4. **A measured line that is long enough to show losses.** No solver has any in the copper yet.
 5. **An antenna** whose dimensions and measurement are both published.
 
 `data/README.md` has the steps for adding a measured board, and which licences rule one out.

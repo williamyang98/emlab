@@ -951,6 +951,17 @@ mod tests {
         (model, analysis.run().unwrap())
     }
 
+    /// Traces have no loss yet, and only the few millimetres of the vias would have any.
+    #[test]
+    fn vias_have_no_loss_whatever_the_board_says() {
+        let mut lossy = board_with_a_stub();
+        lossy.stackup.layers =
+            lossy.stackup.layers.into_iter().map(|layer| layer.with_loss_tangent(Some(0.02))).collect();
+        let (plain, lossy) = (via_and_profile(board_with_a_stub()), via_and_profile(lossy));
+        assert_eq!(plain.0, lossy.0);
+        assert_eq!(plain.1.s21, lossy.1.s21);
+    }
+
     /// A blind via has no stub, and a backdrilled one a short one. Neither is like a through via.
     #[test]
     fn vias_are_as_long_as_they_are_drilled() {

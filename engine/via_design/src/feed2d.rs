@@ -41,6 +41,8 @@ pub struct FeedSolution {
     pub z_ohms: f64,
     /// Effective permittivity (of the odd mode for a pair).
     pub eps_eff: f64,
+    /// Of the line as a whole. Lower than that of the board where a part of the field is in the air.
+    pub loss_tangent: f64,
 }
 
 impl FeedSolution {
@@ -54,6 +56,7 @@ impl FeedSolution {
             width_m,
             z_ohms: mode.z0_ohms,
             eps_eff: mode.eps_eff,
+            loss_tangent: results.loss_tangent(),
         })
     }
 
@@ -364,7 +367,7 @@ mod tests {
         config.set_target_ohms(47.3);
         assert!(config.solved_feed(FeedEnd::Entry).is_none());
 
-        let solution = FeedSolution { width_m: 0.123e-3, z_ohms: 47.3, eps_eff: 3.1 };
+        let solution = FeedSolution { width_m: 0.123e-3, z_ohms: 47.3, eps_eff: 3.1, loss_tangent: 0.0 };
         let sent = KnownFeeds(vec![(config.feed_key(FeedEnd::Entry).unwrap(), solution)]);
         let known = copy_through_bytes(&sent).unwrap();
 

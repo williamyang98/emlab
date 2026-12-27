@@ -25,7 +25,7 @@ fn every_job_of_a_via_is_in_the_profile_with_its_steps() {
     let batch = recorder.finish();
 
     let named = |name| batch.cpu_scopes.iter().filter(move |s| s.name == name);
-    assert_eq!(named("solve a cut of a via").count(), 3);
+    assert_eq!(named("solve a cut of a via").count(), 2, "only a pair with a slot has a third");
     assert_eq!(named("solve a via's trace").count(), 1, "the exit is the same line as the entry");
     let lane_name = |lane| batch.cpu_lanes.iter().find(|l| l.lane == lane).map_or("", |l| &*l.name);
     for job in named("solve a cut of a via") {
@@ -35,7 +35,7 @@ fn every_job_of_a_via_is_in_the_profile_with_its_steps() {
             s.lane == job.lane && s.depth > 0 && s.start_ns >= job.start_ns && s.end_ns <= job.end_ns
         };
         let steps: BTreeSet<_> = batch.cpu_scopes.iter().filter(is_in_it).map(|s| s.name).collect();
-        for step in ["Mesher2d::mesh", "SolveJob", "sp_cholesky_numeric"] {
+        for step in ["Mesher2d::mesh", "FactorizedSolver::new", "sp_cholesky_numeric"] {
             assert!(steps.contains(step), "no '{step}' in {steps:?}");
         }
     }

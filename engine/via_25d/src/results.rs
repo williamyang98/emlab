@@ -36,6 +36,11 @@ pub struct SolvedVia25d {
 }
 
 impl SolvedVia25d {
+    /// The traces at the entry and the exit.
+    pub fn feeds(&self) -> [FeedSolution; 2] {
+        [self.entry_feed, self.exit_feed]
+    }
+
     /// What the via does to a signal. Solves no field.
     pub fn synthesize(self) -> Result<Via25dResults, String> {
         let feeds = KnownFeeds::new(&self.config.via, [Some(self.entry_feed), Some(self.exit_feed)]);

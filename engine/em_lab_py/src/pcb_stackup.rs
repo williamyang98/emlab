@@ -88,7 +88,7 @@ impl PyStackupLayer {
     }
 
     /// A dielectric of `material` (by default, `name`). A solder mask can only be the top or
-    /// bottom layer, and is draped over the copper next to it. No solver uses the `loss_tangent` yet.
+    /// bottom layer, and is draped over the copper next to it. Only `em_lab.via_25d` uses the `loss_tangent` yet.
     #[staticmethod]
     #[pyo3(signature = (name, thickness_m, epsilon_r, material = None, solder_mask = false, loss_tangent = None))]
     fn dielectric(

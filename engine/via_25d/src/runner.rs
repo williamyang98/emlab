@@ -4,9 +4,7 @@
 
 use std::f64::consts::PI;
 
-use electrostatic_2d::{
-    EPSILON_0, Solve2d, SolveJob, SolveOutput, TemResults2d,
-};
+use electrostatic_2d::{EPSILON_0, SceneSolver, Solve2d, TemResults2d};
 use job_pool::{Job, JobContext, JobError, JobHandle, Priority, submit_with};
 use serde::{Deserialize, Serialize};
 use via_design::{FeedEnd, FeedSizing, FeedSolution, KnownFeeds, TraceWidth, ViaConfig, feed_key};
@@ -144,15 +142,13 @@ impl Via25dConfig {
         let round = with_round_antipads(self)?;
         let (scene, discrete, mesh, geometry) = mesh_side(&round, initial_return_cyl_r(&self.via))?;
         let barrel = scene.net_by_name("via").ok_or("the side cut has no net 'via'")?;
-        let job = SolveJob::SolveNets { scene: discrete.clone(), excitations: vec![vec![(barrel, 1.0)]] };
-        let SolveOutput::Solutions(mut solutions) = job.execute()? else {
-            return Err("the side cut gave something other than fields".to_owned());
-        };
-        let field = solutions.pop().ok_or("the side cut gave no field")?;
+        let solver = SceneSolver::new(discrete.clone()).map_err(|e| e.to_string())?;
+        let field = solver.solve_nets(&[(barrel, 1.0)]).map_err(|e| e.to_string())?;
+        let lost_charge = solver.lost_charge(&field);
         Ok(SolvedSide {
             capacitance_f: field.conductor_charge(discrete.net_nodes(barrel).iter().copied()),
             bends: FeedEnd::ALL.map(|end| BendInductance::of(&round.via, end)),
-            layer_caps: extract_layer_capacitances(&self.via, &geometry, &discrete, &field, barrel),
+            layer_caps: extract_layer_capacitances(&self.via, &geometry, &discrete, &field, &lost_charge, barrel),
             slice: SolvedSlice2d {
                 name: "Via Side (R–Z)".to_owned(),
                 scene,

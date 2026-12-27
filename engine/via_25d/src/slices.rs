@@ -11,7 +11,7 @@ use electrostatic_2d::{
     Aabb2d, Axis2d, ContinuousScene2d, DiscreteScene2d, Material2d, MeshReport2d, Meshed2d,
     Mesher2d, Shape2d, SolveJob, SolveOutput,
 };
-use pcb_stackup::{DielectricKind, StackupLayerKind};
+use pcb_stackup::{DielectricKind, StackupLayer, StackupLayerKind};
 use via_design::{FeedEnd, ViaConfig, ViaShape, ViaTopology};
 
 use crate::Via25dConfig;
@@ -53,18 +53,14 @@ pub fn local_barrel_centres(via: &ViaConfig) -> Vec<(f64, f64)> {
     }
 }
 
-fn dielectric_material_2d(
-    label: &str,
-    epsilon_r: f32,
-    kind: DielectricKind,
-    stripe_idx: usize,
-) -> Material2d {
+fn dielectric_material_2d(layer: &StackupLayer, kind: DielectricKind, stripe_idx: usize) -> Material2d {
     let color = match kind {
         DielectricKind::Dielectric if stripe_idx.is_multiple_of(2) => [0.16, 0.45, 0.24, 0.55],
         DielectricKind::Dielectric => [0.22, 0.54, 0.30, 0.50],
         DielectricKind::SolderMask => [0.08, 0.48, 0.20, 0.50],
     };
-    Material2d::dielectric(label, f64::from(epsilon_r), color)
+    Material2d::dielectric(&layer.name, layer.epsilon_r().map_or(1.0, f64::from), color)
+        .with_loss_tangent(layer.loss_tangent().map_or(0.0, f64::from))
 }
 
 fn add_signal_nets(scene: &mut ContinuousScene2d, via: &ViaConfig) -> Vec<electrostatic_2d::NetId> {
@@ -401,10 +397,7 @@ pub fn build_side_scene(
     // 1. Dielectric and surface soldermask layers across [0, r_board]
     let mut diel_stripe = 0usize;
     for (idx, layer) in via.stackup.layers.iter().enumerate() {
-        let StackupLayerKind::Dielectric {
-            epsilon_r, kind, ..
-        } = layer.kind
-        else {
+        let StackupLayerKind::Dielectric { kind, .. } = layer.kind else {
             continue;
         };
         let (mut z0, mut z1) = spans[idx];
@@ -431,7 +424,7 @@ pub fn build_side_scene(
             diel_stripe += 1;
         }
         if z1 > z0 {
-            let mat = dielectric_material_2d(&layer.name, epsilon_r, kind, stripe);
+            let mat = dielectric_material_2d(layer, kind, stripe);
             let id = scene.add_dielectric(mat, Shape2d::rect([0.0, z0], [r_board, z1]));
             scene.label(id, format!("L{idx}_{}", layer.name));
         }

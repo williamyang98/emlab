@@ -1,6 +1,6 @@
 # Loss in the Dielectric
 
-**An approved plan. Step 1 is done, and no solver uses it yet.** It gives the dielectrics of a via the loss
+**An approved plan. Both solvers can do it, but the Via page doesn't use it yet.** It gives the dielectrics of a via the loss
 that their loss tangent stands for, in the [2.5D solver](../design/via_25d_solver) and in 3D, with the same
 material in both.
 
@@ -67,7 +67,7 @@ conductivity. The page and the presets don't use it yet.
 
 ## In 2.5D
 
-It already works one frequency at a time, so each part only gets a complex value:
+It works one frequency at a time, so each part only gets a complex value:
 
 | Part | With loss |
 | --- | --- |
@@ -78,10 +78,20 @@ It already works one frequency at a time, so each part only gets a complex value
 | Bend | None: it is an inductance |
 | Leak between the planes | Left out at first. The return vias are about 1 mm away, too close for much loss. Step 4 shows if that holds |
 
-**What a trace or pad has as a whole** comes from solving the same cut again with every εr times $(1 + \tan\delta)$.
-How much the capacitance grows is the loss. That is right for any mix of dielectrics, solder mask and air, without a
-formula for each. It takes as long as the cut itself, so a via takes up to twice as long, and one without loss isn't
-solved again. The traces are kept as they are now.
+**What a trace or pad has as a whole** is how much its capacitance grows with the εr of each dielectric around it, times
+the loss tangent of that dielectric. That is right for any mix of dielectrics, solder mask and air, without a formula
+for each. I had planned to solve each cut a second time for it, but the solved field already has the answer:
+
+- **A trace** needs one number. It is the loss tangent of each material, by its share $W_i$ of the energy in the field:
+  $\tan\delta = \sum W_i \tan\delta_i / \sum W_i$.
+- **The side cut** needs one for each copper layer, so where on the barrel the loss is. The solver keeps the factors of
+  its matrix, and with those it takes one more pass.
+
+So **a via with loss takes 1.11 times as long**, not twice as long, and 1.03 times if its traces are new too. Without
+loss the results are the same as before to the last bit.
+
+The loss tangent comes from the `StackupLayer`, which already had one. Vias on imported boards are solved without it, see
+the decisions below. The values that the circuit shows, such as the capacitance of a pad, are those without loss.
 
 ## Steps
 
@@ -89,7 +99,7 @@ Each is one commit.
 
 1. ~~**The material**, and the two updates derived and verified in `proofs/`.~~ Done.
 2. ~~**The 3D solver**, with tests against exact answers. Measure the memory and the speed.~~ Done.
-3. **The 2.5D solver.** Not in the app yet.
+3. ~~**The 2.5D solver.** Not in the app yet.~~ Done.
 4. **Both on the page.** The column, the values of the materials, `ViaConfig::build`, and Python. Then 2.5D against
    3D, which is the only step with long 3D runs.
 5. **The presets and the docs.** The presets get their loss, and this page goes. What stays true moves to the design
@@ -104,8 +114,9 @@ Each is one commit.
 | Coaxial cable filled with FR-4, 3D: loss at 5, 10 and 20 GHz | Exact | 3 %. It is 1.2 % |
 | Two plates with a source and a load inside the material, 3D: voltage of a constant current | That without loss | 0.5 %. It is below 0.1 % |
 | Any scene without loss, 3D | The results of before | None. They are the same |
-| Line in one dielectric, 2.5D | Exact | 0.1 % |
-| Microstrip, 2.5D: loss | The usual formula for the part of the field in the dielectric | 3 % |
+| Line in one dielectric, 2.5D | Exact | 0.1 %. It is below that at 1, 10 and 40 GHz |
+| Traces and pads of two vias, 2.5D: loss | How much their capacitance grows, from solving twice more with other εr | 0.1 % |
+| Microstrip, 2.5D: loss | The usual formula for the part of the field in the dielectric | 3 %. It is 1.3 % |
 | **Two via presets in FR-4: what the loss takes from \|S21\| at 10 and 20 GHz** | 2.5D and 3D against each other | 10 % |
 
 The last one compares the difference between a run with loss and one without, as the two solvers already differ a

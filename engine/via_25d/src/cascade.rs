@@ -8,9 +8,9 @@ use std::f64::consts::PI;
 use std::ops::Mul;
 
 use electrostatic_2d::{DiscreteScene2d, EPSILON_0, Solution2d};
-use pcb_stackup::StackupLayerKind;
+use pcb_stackup::{StackupLayer, StackupLayerKind};
 use rf_math::{
-    C0_SI, Complex64, MU_0_SI, TdrProfile, irfft_real, recommended_gaussian_pulse, rfft_real,
+    C0_SI, Complex64, MU_0_SI, TdrProfile, irfft_real, loss_shape, recommended_gaussian_pulse, rfft_real,
     rfftfreq,
 };
 use via_design::{
@@ -124,6 +124,20 @@ impl Abcd {
         }
     }
 
+    /// [`Self::tline`] through dielectrics that have `loss_tangent` as a whole. `z0_ohms` and `vp_m_s` are those without
+    /// loss, for the permittivity at [`rf_math::dielectric::LOSS_REFERENCE_HZ`].
+    pub fn tline_with_loss(z0_ohms: f64, vp_m_s: f64, length_m: f64, loss_tangent: f64, freq_hz: f64) -> Self {
+        if loss_tangent <= 0.0 || length_m <= 0.0 || !z0_ohms.is_finite() || z0_ohms <= 0.0 {
+            return Self::tline(z0_ohms, vp_m_s, length_m, freq_hz);
+        }
+        // The square root of the capacitance's change: the wave number grows by it, and the impedance shrinks
+        let slower = (1.0 + loss_tangent * loss_shape(freq_hz)).sqrt();
+        let theta = slower * (2.0 * PI * freq_hz * length_m / vp_m_s);
+        let z = z0_ohms / slower;
+        let (cos, j_sin) = (theta.cos(), Complex64::i() * theta.sin());
+        Self { a: cos, b: z * j_sin, c: j_sin / z, d: cos }
+    }
+
     /// Shunt admittance `y` (Siemens).
     #[inline]
     pub fn shunt_y(y: Complex64) -> Self {
@@ -139,6 +153,16 @@ impl Abcd {
     #[inline]
     pub fn shunt_c(c_f: f64, freq_hz: f64) -> Self {
         Self::shunt_y(Complex64::new(0.0, 2.0 * PI * freq_hz * c_f))
+    }
+
+    /// [`Self::shunt_c`] in dielectrics that have `loss_tangent` as a whole.
+    #[inline]
+    pub fn shunt_c_with_loss(c_f: f64, loss_tangent: f64, freq_hz: f64) -> Self {
+        if loss_tangent <= 0.0 {
+            return Self::shunt_c(c_f, freq_hz);
+        }
+        let c = c_f * (1.0 + loss_tangent * loss_shape(freq_hz));
+        Self::shunt_y(Complex64::i() * (2.0 * PI * freq_hz) * c)
     }
 
     /// Series impedance `z` (Ohms).
@@ -192,7 +216,8 @@ impl Mul for Abcd {
     }
 }
 
-/// One element along a vertical barrel or stub cascade.
+/// One element along a vertical barrel or stub cascade. Impedances, speeds and capacitances are those without loss, and a
+/// `loss_tangent` is that of the element as a whole.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum CascadeElement {
     /// Vertical barrel transmission line through a dielectric layer.
@@ -201,21 +226,24 @@ pub enum CascadeElement {
         length_m: f64,
         z0_ohms: f64,
         vp_m_s: f64,
+        loss_tangent: f64,
     },
     /// Vertical barrel section bounded by two solid ground planes, combining the 2D TEM
     /// propagation delay with frequency-dependent radial parallel-plate impedance
-    /// $\Delta Z_{\text{pp}}(f) = Z_{\text{pp}}(f) - j\omega L_{\text{pp},0}$.
+    /// $\Delta Z_{\text{pp}}(f) = Z_{\text{pp}}(f) - j\omega L_{\text{pp},0}$. The loss tangent only counts for the line.
     ParallelPlateBarrel {
         layer_idx: usize,
         length_m: f64,
         z0_ohms: f64,
         vp_m_s: f64,
+        loss_tangent: f64,
         cavity: ParallelPlateCavity,
     },
     /// Excess shunt discontinuity capacitance (pad, antipad rim, NFP, or stub tip).
     ShuntCap {
         layer_idx: usize,
         capacitance_f: f64,
+        loss_tangent: f64,
     },
     /// Small series transition inductance (horizontal trace to vertical barrel bend).
     SeriesInd { inductance_h: f64 },
@@ -228,12 +256,14 @@ impl CascadeElement {
                 length_m,
                 z0_ohms,
                 vp_m_s,
+                loss_tangent,
                 ..
-            } => Abcd::tline(z0_ohms, vp_m_s, length_m, freq_hz),
+            } => Abcd::tline_with_loss(z0_ohms, vp_m_s, length_m, loss_tangent, freq_hz),
             Self::ParallelPlateBarrel {
                 length_m,
                 z0_ohms,
                 vp_m_s,
+                loss_tangent,
                 cavity,
                 ..
             } => {
@@ -241,22 +271,43 @@ impl CascadeElement {
                 // thick cores) sandwiching the causal excess parallel-plate waveguide impedance
                 // ΔZ_pp(f) = Z_pp(f) - jω L_pp,0 (which vanishes at DC and adds radial radiation
                 // loss Re[Z_pp(f)] >= 0 when return vias are sparse).
-                let half = Abcd::tline(*z0_ohms, *vp_m_s, 0.5 * *length_m, freq_hz);
+                let half = Abcd::tline_with_loss(*z0_ohms, *vp_m_s, 0.5 * *length_m, *loss_tangent, freq_hz);
                 let dz = cavity.excess_impedance(freq_hz);
                 half * Abcd::series_z(dz) * half
             }
-            &Self::ShuntCap { capacitance_f, .. } => Abcd::shunt_c(capacitance_f, freq_hz),
+            &Self::ShuntCap { capacitance_f, loss_tangent, .. } => {
+                Abcd::shunt_c_with_loss(capacitance_f, loss_tangent, freq_hz)
+            }
             &Self::SeriesInd { inductance_h } => Abcd::series_l(inductance_h, freq_hz),
         }
+    }
+
+    fn without_loss(mut self) -> Self {
+        match &mut self {
+            Self::BarrelLine { loss_tangent, .. }
+            | Self::ParallelPlateBarrel { loss_tangent, .. }
+            | Self::ShuntCap { loss_tangent, .. } => *loss_tangent = 0.0,
+            Self::SeriesInd { .. } => {}
+        }
+        self
     }
 }
 
 /// Feed trace segment connecting a port to the via transition.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FeedSegment {
+    /// Without loss, like the speed.
     pub z0_ohms: f64,
     pub vp_m_s: f64,
     pub length_m: f64,
+    /// Of the trace as a whole.
+    pub loss_tangent: f64,
+}
+
+impl FeedSegment {
+    pub fn abcd(&self, freq_hz: f64) -> Abcd {
+        Abcd::tline_with_loss(self.z0_ohms, self.vp_m_s, self.length_m, self.loss_tangent, freq_hz)
+    }
 }
 
 /// Open-ended vertical stub hanging off the entry or exit junction.
@@ -275,6 +326,17 @@ impl StubCascade {
             m = m * el.abcd(freq_hz);
         }
         m.open_input_admittance()
+    }
+
+    /// The capacitance at low frequency (farads). Without loss, which makes every permittivity a little higher there.
+    pub fn capacitance_f(&self) -> f64 {
+        const LOW_HZ: f64 = 1.0e6;
+        self.clone().without_loss().input_admittance(LOW_HZ).im / (2.0 * PI * LOW_HZ)
+    }
+
+    fn without_loss(mut self) -> Self {
+        self.elements = self.elements.into_iter().map(CascadeElement::without_loss).collect();
+        self
     }
 }
 
@@ -309,6 +371,8 @@ pub struct LayerCapacitance {
     pub charge_f: f64,
     /// What a barrel without pads and planes has there. The lines of the barrel have it already.
     pub barrel_f: f64,
+    /// [`Self::excess_f`] of a material with the loss tangent on top of each permittivity, less that without. 0 or more.
+    pub excess_loss_f: f64,
 }
 
 impl LayerCapacitance {
@@ -317,8 +381,19 @@ impl LayerCapacitance {
         (self.charge_f - self.barrel_f).max(0.0)
     }
 
+    /// The loss tangent of the pads and planes as a whole.
+    pub fn loss_tangent(&self) -> f64 {
+        let excess_f = self.excess_f();
+        if excess_f > 0.0 { self.excess_loss_f / excess_f } else { 0.0 }
+    }
+
     fn scaled(self, by: f64) -> Self {
-        Self { charge_f: self.charge_f * by, barrel_f: self.barrel_f * by, ..self }
+        Self {
+            charge_f: self.charge_f * by,
+            barrel_f: self.barrel_f * by,
+            excess_loss_f: self.excess_loss_f * by,
+            ..self
+        }
     }
 }
 
@@ -343,28 +418,27 @@ impl ViaNetworkModel {
     /// Series inductance and shunt capacitance of the via transition itself (henries and farads), with everything
     /// that [`Self::via_only_abcd`] has. A via is short, so `sqrt(L / C)` is about the impedance that a signal
     /// sees in it: at 3 GHz, a line of that impedance reflects like the full cascade to within 0.012 on all built-in
-    /// vias. With [`Self::core_z_ohms`], which leaves out the pads and planes, it is up to 0.24 off.
+    /// vias. With [`Self::core_z_ohms`], which leaves out the pads and planes, it is up to 0.24 off. Without loss, which
+    /// makes every permittivity a little higher at low frequency.
     pub fn inductance_and_capacitance(&self) -> [f64; 2] {
         const LOW_HZ: f64 = 1.0e7;
-        let m = self.via_only_abcd(LOW_HZ);
+        let m = self.clone().without_loss().via_only_abcd(LOW_HZ);
         [m.b, m.c].map(|value| value.im / (2.0 * PI * LOW_HZ))
+    }
+
+    /// This circuit with every loss tangent at 0.
+    fn without_loss(mut self) -> Self {
+        self.entry_feed.loss_tangent = 0.0;
+        self.exit_feed.loss_tangent = 0.0;
+        self.main_path = self.main_path.into_iter().map(CascadeElement::without_loss).collect();
+        self.top_stub = self.top_stub.map(StubCascade::without_loss);
+        self.bottom_stub = self.bottom_stub.map(StubCascade::without_loss);
+        self
     }
 
     /// Evaluates the full 2-port ABCD matrix from Port 1 to Port 2 at `freq_hz`.
     pub fn abcd(&self, freq_hz: f64) -> Abcd {
-        let m = Abcd::tline(
-            self.entry_feed.z0_ohms,
-            self.entry_feed.vp_m_s,
-            self.entry_feed.length_m,
-            freq_hz,
-        );
-        m * self.via_only_abcd(freq_hz)
-            * Abcd::tline(
-                self.exit_feed.z0_ohms,
-                self.exit_feed.vp_m_s,
-                self.exit_feed.length_m,
-                freq_hz,
-            )
+        self.entry_feed.abcd(freq_hz) * self.via_only_abcd(freq_hz) * self.exit_feed.abcd(freq_hz)
     }
 
     /// Evaluates `(S11, S21)` at `freq_hz`.
@@ -469,14 +543,21 @@ impl ViaNetworkModel {
     }
 }
 
+fn loss_tangent_of(layer: &StackupLayer) -> f64 {
+    layer.loss_tangent().map_or(0.0, f64::from)
+}
+
 /// Integrates the solved axisymmetric charge `Q(z)` per copper-layer z-band and subtracts the
 /// analytical uniform cylindrical coaxial capacitance `C'_cyl(er) * dz` so each copper layer gets
 /// its pure excess discontinuity capacitance `ΔC_k >= 0` (single-barrel to ground, in Farads).
+///
+/// `lost_charge` is from [`electrostatic_2d::SceneSolver::lost_charge`], and gives the loss of each layer in the same way.
 pub fn extract_layer_capacitances(
     via: &ViaConfig,
     geom: &SideModelGeometry,
     discrete: &DiscreteScene2d,
     solution: &Solution2d,
+    lost_charge: &[f64],
     via_net: electrostatic_2d::NetId,
 ) -> Vec<LayerCapacitance> {
     let spans = &geom.layer_spans;
@@ -485,11 +566,13 @@ pub fn extract_layer_capacitances(
     // Assign each via node's charge to its copper layer's z-bin.
     let y_nodes = discrete.grid().y_lines();
     let mut bin_c = vec![0.0_f64; bins.len()];
+    let mut bin_loss = vec![0.0_f64; bins.len()];
     for &(i, j) in discrete.net_nodes(via_net) {
         let z = y_nodes[j];
         // The first copper layer from the top whose lower boundary is below z
         let ord = bins.iter().position(|(_, [z_lo, _])| z >= *z_lo).unwrap_or(bins.len() - 1);
         bin_c[ord] += solution.node_charge(i, j);
+        bin_loss[ord] += lost_charge.get(discrete.grid().node_index(i, j)).copied().unwrap_or(0.0);
     }
 
     // Analytical uniform coaxial capacitance per metre for the equivalent return cylinder:
@@ -505,6 +588,7 @@ pub fn extract_layer_capacitances(
     let mut out = Vec::with_capacity(bins.len());
     for (ord, &(layer_idx, [z_lo, z_hi])) in bins.iter().enumerate() {
         let mut baseline = 0.0_f64;
+        let mut baseline_loss = 0.0_f64;
         for (idx, layer) in via.stackup.layers.iter().enumerate() {
             let StackupLayerKind::Dielectric { epsilon_r, .. } = layer.kind else {
                 continue;
@@ -513,10 +597,17 @@ pub fn extract_layer_capacitances(
             let a = lz0.max(z_lo).max(barrel_lo).max(cyl_lo);
             let b = lz1.min(z_hi).min(barrel_hi).min(cyl_hi);
             if b > a {
-                baseline += c_per_m(f64::from(epsilon_r)) * (b - a);
+                let farads = c_per_m(f64::from(epsilon_r)) * (b - a);
+                baseline += farads;
+                baseline_loss += loss_tangent_of(layer) * farads;
             }
         }
-        out.push(LayerCapacitance { layer: layer_idx, charge_f: bin_c[ord], barrel_f: baseline });
+        out.push(LayerCapacitance {
+            layer: layer_idx,
+            charge_f: bin_c[ord],
+            barrel_f: baseline,
+            excess_loss_f: (bin_loss[ord] - baseline_loss).max(0.0),
+        });
     }
     out
 }
@@ -568,8 +659,13 @@ pub fn build_network_model(
     // Single-ended: shunt C = ΔC_gnd. Differential: two barrels in series -> ΔC_diff = ΔC_gnd / 2.
     let cap_scale = if is_diff { 0.5 } else { 1.0 };
     let layer_caps: Vec<LayerCapacitance> = single_barrel_caps.iter().map(|cap| cap.scaled(cap_scale)).collect();
-    let cap_of = |layer_idx: usize| -> f64 {
-        layer_caps.iter().find(|cap| cap.layer == layer_idx).map_or(0.0, LayerCapacitance::excess_f)
+    let shunt_cap = |layer_idx: usize| {
+        let cap = layer_caps.iter().find(|cap| cap.layer == layer_idx);
+        CascadeElement::ShuntCap {
+            layer_idx,
+            capacitance_f: cap.map_or(0.0, LayerCapacitance::excess_f),
+            loss_tangent: cap.map_or(0.0, LayerCapacitance::loss_tangent),
+        }
     };
 
     // Scale core TEM impedance to any dielectric permittivity `er` along the barrel.
@@ -586,7 +682,7 @@ pub fn build_network_model(
 
     // Build main path from `entry_idx` down to `exit_idx`.
     let mut main_path = Vec::new();
-    main_path.push(CascadeElement::ShuntCap { layer_idx: entry_idx, capacitance_f: cap_of(entry_idx) });
+    main_path.push(shunt_cap(entry_idx));
     if l_in > 0.0 {
         main_path.push(CascadeElement::SeriesInd { inductance_h: l_in });
     }
@@ -604,6 +700,7 @@ pub fn build_network_model(
     let make_barrel_el = |layer_idx: usize, len: f64, er: f64| -> CascadeElement {
         let z0 = z_in_er(er);
         let vp = vp_in_er(er);
+        let loss_tangent = loss_tangent_of(&via.stackup.layers[layer_idx]);
         if !is_diff {
             let above_plane = plane_indices.iter().rev().copied().find(|&p| p < layer_idx);
             let below_plane = plane_indices.iter().copied().find(|&p| p > layer_idx);
@@ -626,6 +723,7 @@ pub fn build_network_model(
                         length_m: len,
                         z0_ohms: z0,
                         vp_m_s: vp,
+                        loss_tangent,
                         cavity,
                     };
                 }
@@ -636,6 +734,7 @@ pub fn build_network_model(
             length_m: len,
             z0_ohms: z0,
             vp_m_s: vp,
+            loss_tangent,
         }
     };
 
@@ -650,7 +749,7 @@ pub fn build_network_model(
                 }
             }
             StackupLayerKind::Copper { .. } => {
-                main_path.push(CascadeElement::ShuntCap { layer_idx: idx, capacitance_f: cap_of(idx) });
+                main_path.push(shunt_cap(idx));
             }
         }
     }
@@ -658,7 +757,7 @@ pub fn build_network_model(
     if l_out > 0.0 {
         main_path.push(CascadeElement::SeriesInd { inductance_h: l_out });
     }
-    main_path.push(CascadeElement::ShuntCap { layer_idx: exit_idx, capacitance_f: cap_of(exit_idx) });
+    main_path.push(shunt_cap(exit_idx));
 
     // Build top stub (above `entry_idx`, from junction upward to `barrel_hi`).
     let entry_top_z = spans[entry_idx].1;
@@ -684,11 +783,12 @@ pub fn build_network_model(
                             length_m: len,
                             z0_ohms: z_in_er(er),
                             vp_m_s: vp_in_er(er),
+                            loss_tangent: loss_tangent_of(layer),
                         });
                     }
                 }
                 StackupLayerKind::Copper { .. } => {
-                    elements.push(CascadeElement::ShuntCap { layer_idx: idx, capacitance_f: cap_of(idx) });
+                    elements.push(shunt_cap(idx));
                 }
             }
         }
@@ -724,11 +824,12 @@ pub fn build_network_model(
                             length_m: len,
                             z0_ohms: z_in_er(er),
                             vp_m_s: vp_in_er(er),
+                            loss_tangent: loss_tangent_of(layer),
                         });
                     }
                 }
                 StackupLayerKind::Copper { .. } => {
-                    elements.push(CascadeElement::ShuntCap { layer_idx: idx, capacitance_f: cap_of(idx) });
+                    elements.push(shunt_cap(idx));
                 }
             }
         }
@@ -747,11 +848,13 @@ pub fn build_network_model(
             z0_ohms: entry_feed_sol.z_ohms,
             vp_m_s: entry_feed_sol.phase_velocity_m_s(),
             length_m: entry_len,
+            loss_tangent: entry_feed_sol.loss_tangent,
         },
         exit_feed: FeedSegment {
             z0_ohms: exit_feed_sol.z_ohms,
             vp_m_s: exit_feed_sol.phase_velocity_m_s(),
             length_m: exit_len,
+            loss_tangent: exit_feed_sol.loss_tangent,
         },
         core_z_ohms,
         core_er,

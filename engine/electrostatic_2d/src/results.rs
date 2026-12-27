@@ -66,6 +66,17 @@ impl SceneSolver {
         self.factorized.solve_with_forcing(&forcing)
     }
 
+    /// What each node loses of its charge in `field`, which [`Self::solve_nets`] gave: with loss, the charge is that of
+    /// the field less `j` times this. In row-major node order, and empty if nothing has loss.
+    ///
+    /// It says where on a conductor the loss is. For a conductor as a whole, [`Solution2d::loss_tangent`] is enough.
+    pub fn lost_charge(&self, field: &Solution2d) -> Vec<f64> {
+        if !self.scene.has_loss() {
+            return Vec::new();
+        }
+        self.factorized.charge_change(field, &self.scene.eps_loss)
+    }
+
     /// Like [`Self::solve_nets`], as a sum of `units` where it is one. That takes no solve.
     pub(crate) fn solve_nets_from(
         &self,

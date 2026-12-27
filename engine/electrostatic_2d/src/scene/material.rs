@@ -34,6 +34,9 @@ impl MaterialVisual {
 pub struct Material2d {
     pub name: String,
     pub epsilon_r: f64,
+    /// How much of the energy in the field it takes. It doesn't change the field, see
+    /// [`Solution2d::loss_tangent`](crate::Solution2d::loss_tangent).
+    pub loss_tangent: f64,
     pub visual: MaterialVisual,
 }
 
@@ -42,6 +45,7 @@ impl Material2d {
         Self {
             name: "Air".to_owned(),
             epsilon_r: 1.0,
+            loss_tangent: 0.0,
             visual: MaterialVisual::new([0.0, 0.0, 0.0, 0.0], false),
         }
     }
@@ -50,8 +54,13 @@ impl Material2d {
         Self {
             name: name.into(),
             epsilon_r,
+            loss_tangent: 0.0,
             visual: MaterialVisual::new(color, true),
         }
+    }
+
+    pub fn with_loss_tangent(self, loss_tangent: f64) -> Self {
+        Self { loss_tangent, ..self }
     }
 
     pub fn fr4() -> Self {
@@ -71,6 +80,12 @@ impl Material2d {
             return Err(ElectrostaticError::InvalidScene(format!(
                 "material '{}' has invalid epsilon_r ({})",
                 self.name, self.epsilon_r
+            )));
+        }
+        if !self.loss_tangent.is_finite() || self.loss_tangent < 0.0 {
+            return Err(ElectrostaticError::InvalidScene(format!(
+                "material '{}' has invalid loss_tangent ({})",
+                self.name, self.loss_tangent
             )));
         }
         if self.visual.color.iter().any(|c| !c.is_finite()) {

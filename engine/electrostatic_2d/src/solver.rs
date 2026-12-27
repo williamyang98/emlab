@@ -2,8 +2,9 @@ use faer::Mat;
 use faer::sparse::{SparseColMat, SymbolicSparseColMat};
 
 use crate::{
-    ElectrostaticError, OuterBoundary, Problem2d, Solution2d,
+    EPSILON_0, ElectrostaticError, OuterBoundary, Problem2d, Solution2d,
     cholesky::{Cholesky, grid_order},
+    solution::node_charge_from,
 };
 
 /// Pre-factorised 2D electrostatic solver.
@@ -148,6 +149,35 @@ impl FactorizedSolver {
             }
         }
         Ok(Solution2d::new(updated, voltage))
+    }
+
+    /// How the charge of each node changes when the permittivity of each cell grows by a little of `eps_change`, per that
+    /// little. `field` is of this solver, and the voltages of the conductors stay. In row-major node order.
+    ///
+    /// The slope of $Q = A V$ is $A' V + A V'$, where the free nodes keep no charge. That gives $V'$ from the
+    /// factorisation that there is.
+    pub(crate) fn charge_change(&self, field: &Solution2d, eps_change: &[f64]) -> Vec<f64> {
+        scope::scope!("FactorizedSolver::charge_change");
+        let grid = self.problem.grid();
+        let change = field.problem().with_eps_r(eps_change);
+        let charges = |problem: &Problem2d, voltages: &[f64]| -> Vec<f64> {
+            let nodes = (0..grid.my()).flat_map(|j| (0..grid.mx()).map(move |i| (i, j)));
+            nodes.map(|(i, j)| node_charge_from(problem, voltages, i, j)).collect()
+        };
+        let mut charge = charges(&change, field.voltages());
+        let Some(cholesky) = &self.cholesky else { return charge };
+        let mut rhs = Mat::<f64>::zeros(self.free_to_node.len(), 1);
+        for (f_idx, &node) in self.free_to_node.iter().enumerate() {
+            rhs[(f_idx, 0)] = -charge[node] / EPSILON_0;
+        }
+        let x = cholesky.solve(&rhs);
+        let mut voltage_change = vec![0.0; grid.num_nodes()];
+        for (f_idx, &node) in self.free_to_node.iter().enumerate() {
+            voltage_change[node] = x[(f_idx, 0)];
+        }
+        let from_voltages = charges(&self.problem, &voltage_change);
+        charge.iter_mut().zip(from_voltages).for_each(|(sum, more)| *sum += more);
+        charge
     }
 
     /// Solves $A_{ff}\mathbf{V}_f = \mathbf{B}_f$ simultaneously for multiple free-DOF RHS columns

@@ -479,3 +479,83 @@ fn what_a_tem_solve_skips_is_what_a_solve_would_give() {
         }
     }
 }
+
+/// Two layers one after the other: the field is stronger in the one with less permittivity, so its loss counts more.
+#[test]
+fn the_loss_tangent_of_two_layers_is_exact() {
+    let mm = 1e-3;
+    let layers = [(0.4, 3.0, 0.02), (0.6, 9.0, 0.001)];
+    let mut scene = ContinuousScene2d::cartesian();
+    let [ground, signal] = ["gnd", "sig"].map(|name| scene.add_net(name));
+    let mut y = 0.0;
+    for (height, epsilon_r, loss_tangent) in layers {
+        let material = Material2d::dielectric("d", epsilon_r, [0.5; 4]).with_loss_tangent(loss_tangent);
+        scene.add_dielectric(material, Shape2d::rect([0.0, y * mm], [mm, (y + height) * mm]));
+        y += height;
+    }
+    for (net, y) in [(ground, 0.0), (signal, mm)] {
+        scene.add_conductor(net, Shape2d::segment([0.0, y], [mm, y]));
+    }
+    let mesher = Mesher2d::new().max_cell(0.05 * mm).padding_axis(Axis2d::X, 0.0, 0.0).padding_axis(Axis2d::Y, 0.0, 0.0);
+    let solver = SceneSolver::new(mesher.mesh(&scene).unwrap().0).unwrap();
+    let field = solver.solve_nets(&[(signal, 1.0)]).unwrap();
+
+    let [whole, lost] = [|_| 1.0, |tan| tan].map(|f: fn(f64) -> f64| layers.map(|(h, er, tan)| f(tan) * h / er).iter().sum::<f64>());
+    let found = field.loss_tangent(solver.scene());
+    assert!((found / (lost / whole) - 1.0).abs() < 1e-9, "{found} instead of {}", lost / whole);
+}
+
+/// Round shapes, where many cells are of several materials. What each node loses is how much its charge grows with the
+/// permittivity of every material, in proportion to its loss tangent.
+#[test]
+fn the_lost_charge_is_how_the_charge_grows_with_the_permittivity() {
+    let materials = [(3.0, 0.02), (6.0, 0.005)];
+    let solve = |more: f64| {
+        let mut scene = ContinuousScene2d::cartesian();
+        let [ground, signal] = ["gnd", "sig"].map(|name| scene.add_net(name));
+        let [outer, inner] = materials.map(|(epsilon_r, loss_tangent)| {
+            Material2d::dielectric("d", epsilon_r * (1.0 + more * loss_tangent), [0.5; 4]).with_loss_tangent(loss_tangent)
+        });
+        scene.add_dielectric(outer, Shape2d::circle([0.0, 0.0], 0.8e-3));
+        scene.add_dielectric(inner, Shape2d::circle([0.0, 0.1e-3], 0.5e-3));
+        scene.add_conductor(signal, Shape2d::circle([0.0, 0.0], 0.3e-3));
+        scene.add_conductor(ground, Shape2d::segment([1.0e-3, -1.0e-3], [1.0e-3, 1.0e-3]));
+        let solver = SceneSolver::new(Mesher2d::new().max_cell(0.04e-3).mesh(&scene).unwrap().0).unwrap();
+        let field = solver.solve_nets(&[(signal, 1.0)]).unwrap();
+        (solver, field, signal)
+    };
+    let (solver, field, signal) = solve(0.0);
+    let lost = solver.lost_charge(&field);
+    let nodes = solver.scene().net_nodes(signal);
+    let whole = field.conductor_charge(nodes.iter().copied());
+    // No node is off by more than this
+    let tolerance = 1e-6 * 0.02 * whole;
+
+    let step = 0.05;
+    let [less, more] = [-step, step].map(|more| solve(more).1);
+    let mut sum = 0.0;
+    for &(i, j) in nodes {
+        let grows = (more.node_charge(i, j) - less.node_charge(i, j)) / (2.0 * step);
+        let lost = lost[field.grid().node_index(i, j)];
+        assert!((lost - grows).abs() < tolerance, "node {i} {j}: {lost:e} instead of {grows:e}");
+        sum += lost;
+    }
+    // Both ways to the loss of the whole conductor agree
+    assert!((sum / whole / field.loss_tangent(solver.scene()) - 1.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_scene_without_loss_has_no_lost_charge() {
+    let mut scene = ContinuousScene2d::cartesian();
+    let signal = scene.add_net("sig");
+    scene.add_dielectric(Material2d::fr4(), Shape2d::rect([-1e-3; 2], [1e-3; 2]));
+    scene.add_conductor(signal, Shape2d::circle([0.0, 0.0], 0.2e-3));
+    scene.add_conductor(signal, Shape2d::segment([-1e-3, -1e-3], [1e-3, -1e-3]));
+    let solver = SceneSolver::new(Mesher2d::new().max_cell(0.1e-3).mesh(&scene).unwrap().0).unwrap();
+    let field = solver.solve_nets(&[(signal, 1.0)]).unwrap();
+    assert!(solver.lost_charge(&field).is_empty());
+    assert_eq!(field.loss_tangent(solver.scene()), 0.0);
+
+    let negative = Material2d::fr4().with_loss_tangent(-0.1);
+    assert!(matches!(negative.validate(), Err(ElectrostaticError::InvalidScene(_))));
+}

@@ -618,6 +618,12 @@ impl PcbStackup {
         filled
     }
 
+    /// This stackup with no loss tangent on any dielectric.
+    pub fn without_loss(mut self) -> Self {
+        self.layers = self.layers.into_iter().map(|layer| layer.with_loss_tangent(None)).collect();
+        self
+    }
+
     /// Maximum `epsilon_r` across all dielectric layers (defaults to `1.0`).
     pub fn max_epsilon_r(&self) -> f32 {
         self.layers

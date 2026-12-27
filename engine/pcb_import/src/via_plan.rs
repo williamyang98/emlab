@@ -179,7 +179,7 @@ impl Tracer<'_> {
     }
 
     /// The stackup as it is around `step`. A layer that is ground there is a plane to the via, whatever
-    /// traces it has elsewhere.
+    /// traces it has elsewhere. Without loss, as the traces have none yet: only the few millimetres of the via would.
     pub fn stackup_at(&self, step: &ViaStep, extra: ExtraGround) -> PcbStackup {
         let has_ground = |row: usize| {
             self.board.layer_by_row(row).is_some_and(|layer| {
@@ -187,7 +187,7 @@ impl Tracer<'_> {
                 pours.any(|f| self.references.holds_copper(f.net.as_deref(), f.role))
             })
         };
-        let mut stackup = self.board.stackup.clone();
+        let mut stackup = self.board.stackup.clone().without_loss();
         for layer in self.ground_around_step(step) {
             let is_extra = match extra {
                 ExtraGround::None => false,

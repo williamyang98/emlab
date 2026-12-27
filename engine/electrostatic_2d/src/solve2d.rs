@@ -156,4 +156,9 @@ impl TemResults2d {
     pub fn modes(&self) -> LineModes {
         self.tem.modes()
     }
+
+    /// The loss tangent of the single or differential mode, see [`Solution2d::loss_tangent`].
+    pub fn loss_tangent(&self) -> f64 {
+        self.solutions.first().map_or(0.0, |(_, field)| field.loss_tangent(&self.discrete))
+    }
 }

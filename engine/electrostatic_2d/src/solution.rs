@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{EPSILON_0, Grid2d, OuterBoundary, Problem2d};
+use crate::{DiscreteScene2d, EPSILON_0, Grid2d, OuterBoundary, Problem2d};
 
 /// Solved 2D electrostatic scalar potential field and derived field/charge/energy queries.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -87,6 +87,24 @@ impl Solution2d {
     /// $W = \frac{1}{2} \sum_{\text{edges } e} w_e (\Delta V_e)^2$, which matches
     /// $\frac{1}{2} \sum_m Q_m V_m$ to machine precision by the discrete divergence theorem.
     pub fn field_energy(&self) -> f64 {
+        self.field_energy_in(&self.problem)
+    }
+
+    /// The loss tangent that the capacitances of this field have as a whole: that of each material, by its share of
+    /// the energy. `scene` is what was solved.
+    ///
+    /// Exact for little loss. A bit more permittivity in one place moves the field too, but to first order that doesn't
+    /// change the energy, as the solved field is the one with the least.
+    pub fn loss_tangent(&self, scene: &DiscreteScene2d) -> f64 {
+        let energy = self.field_energy();
+        if !scene.has_loss() || energy <= 0.0 {
+            return 0.0;
+        }
+        self.field_energy_in(&self.problem.with_eps_r(&scene.eps_loss)) / energy
+    }
+
+    /// The energy that this field would have with the permittivities of `problem`.
+    fn field_energy_in(&self, problem: &Problem2d) -> f64 {
         let grid = self.grid();
         let nx = grid.nx();
         let ny = grid.ny();
@@ -95,13 +113,13 @@ impl Solution2d {
         for j in 0..=ny {
             for i in 0..nx {
                 let dv = self.voltage(i + 1, j) - self.voltage(i, j);
-                energy_over_eps0 += self.problem.flux_weight_x(i, j) * dv * dv;
+                energy_over_eps0 += problem.flux_weight_x(i, j) * dv * dv;
             }
         }
         for j in 0..ny {
             for i in 0..=nx {
                 let dv = self.voltage(i, j + 1) - self.voltage(i, j);
-                energy_over_eps0 += self.problem.flux_weight_y(i, j) * dv * dv;
+                energy_over_eps0 += problem.flux_weight_y(i, j) * dv * dv;
             }
         }
 

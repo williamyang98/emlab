@@ -13,6 +13,8 @@ pub struct DiscreteScene2d {
     pub(crate) outer_boundaries: EdgeSpec<OuterBoundary>,
     /// Per-cell relative permittivity in row-major cell order (`nx * ny`).
     pub(crate) eps_r: Vec<f64>,
+    /// Relative permittivity times loss tangent of each cell, like [`Self::eps_r`]. Empty if nothing has loss.
+    pub(crate) eps_loss: Vec<f64>,
     /// Per-cell dominant dielectric [`MaterialId`] in row-major cell order (`nx * ny`).
     pub(crate) cell_material: Vec<MaterialId>,
     /// Net names indexed by [`NetId`].
@@ -46,6 +48,12 @@ impl DiscreteScene2d {
     #[inline]
     pub fn eps_r(&self) -> &[f64] {
         &self.eps_r
+    }
+
+    /// Whether a material here has a loss tangent.
+    #[inline]
+    pub fn has_loss(&self) -> bool {
+        !self.eps_loss.is_empty()
     }
 
     #[inline]
@@ -101,6 +109,7 @@ impl DiscreteScene2d {
     pub fn with_vacuum_dielectric(&self) -> Self {
         let mut copy = self.clone();
         copy.eps_r.fill(1.0);
+        copy.eps_loss.clear();
         copy.cell_material.fill(MaterialId::AIR);
         copy
     }

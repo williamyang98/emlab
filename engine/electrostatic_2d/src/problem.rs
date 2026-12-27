@@ -123,6 +123,11 @@ impl Problem2d {
         copy
     }
 
+    /// This problem with the relative permittivity of each cell from `eps_r`, in row-major cell order.
+    pub(crate) fn with_eps_r(&self, eps_r: &[f64]) -> Self {
+        Self { eps_r: eps_r.to_vec(), ..self.clone() }
+    }
+
     /// Returns the explicit forcing potential at node `(i, j)`, if any.
     #[inline]
     pub fn forcing_at(&self, i: usize, j: usize) -> Option<f64> {

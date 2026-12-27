@@ -13,7 +13,7 @@ use sim_report::{InfoRow, MetricCheck, PlotData, PlotSeries, Report};
 use via_3d::{
     GroundViaSpec, ReturnViaRing, RingAngles, TraceWidth, ViaConfig, ViaShape, ViaSimulation, ViaSpan, ViaTopology,
 };
-use via_25d::{Abcd, FeedSegment, Via25dConfig, ViaNetworkModel};
+use via_25d::{Abcd, Via25dConfig, ViaNetworkModel};
 
 use crate::{checks, running::Env};
 
@@ -224,10 +224,6 @@ fn to_abcd([s11, s21, s22]: [Complex64; 3], port_ohms: f64) -> Abcd {
     }
 }
 
-fn line(feed: &FeedSegment, freq_hz: f64) -> Abcd {
-    Abcd::tline(feed.z0_ohms, feed.vp_m_s, feed.length_m, freq_hz)
-}
-
 /// Of a 2-port that is the same in both directions.
 fn inverse(m: Abcd) -> Abcd {
     Abcd { a: m.d, b: -m.b, c: -m.c, d: m.a }
@@ -261,7 +257,7 @@ impl Difference {
     /// `ours` are `[S11, S21]` at the frequencies of `reference`, with the traces of `network` at both ends.
     fn new(ours: Vec<[Complex64; 2]>, reference: &[Point], network: &ViaNetworkModel) -> Self {
         let ohms = network.port_ohms;
-        let ends = |f: f64| (line(&network.entry_feed, f), line(&network.exit_feed, f));
+        let ends = |f: f64| (network.entry_feed.abcd(f), network.exit_feed.abcd(f));
         let theirs: Vec<[Complex64; 2]> = reference
             .iter()
             .map(|&(f, s)| {

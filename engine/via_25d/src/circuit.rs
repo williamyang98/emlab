@@ -5,8 +5,6 @@
 //!
 //! @design(via_25d_solver)
 
-use std::f64::consts::PI;
-
 use serde::{Deserialize, Serialize};
 use via_design::{FeedEnd, ViaConfig};
 
@@ -15,7 +13,7 @@ use crate::{
     slices::{layer_z_bins, physical_barrel_z_range, physical_layer_z_spans},
 };
 
-/// One part of the circuit of a via, see [`ViaNetworkModel::circuit`].
+/// One part of the circuit of a via, see [`ViaNetworkModel::circuit`]. All values are those without loss.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ViaPart {
     pub kind: ViaPartKind,
@@ -155,13 +153,13 @@ impl ViaNetworkModel {
             z_m: heights.of_barrel(layer),
         };
         match *element {
-            CascadeElement::BarrelLine { layer_idx, length_m, z0_ohms, vp_m_s } => {
+            CascadeElement::BarrelLine { layer_idx, length_m, z0_ohms, vp_m_s, .. } => {
                 barrel(layer_idx, length_m, z0_ohms, vp_m_s, false)
             }
             CascadeElement::ParallelPlateBarrel { layer_idx, length_m, z0_ohms, vp_m_s, .. } => {
                 barrel(layer_idx, length_m, z0_ohms, vp_m_s, true)
             }
-            CascadeElement::ShuntCap { layer_idx, capacitance_f } => {
+            CascadeElement::ShuntCap { layer_idx, capacitance_f, .. } => {
                 let from = self.layer_caps.iter().find(|cap| cap.layer == layer_idx);
                 let [charge_f, barrel_f] = from.map_or([capacitance_f, 0.0], |cap| [cap.charge_f, cap.barrel_f]);
                 ViaPart {
@@ -181,10 +179,9 @@ impl ViaNetworkModel {
     }
 
     fn stub_part(&self, heights: &Heights, stub: &StubCascade, layer: usize, z_m: Option<[f64; 2]>) -> ViaPart {
-        const LOW_HZ: f64 = 1.0e6;
         ViaPart {
             kind: ViaPartKind::Stub {
-                farads: stub.input_admittance(LOW_HZ).im / (2.0 * PI * LOW_HZ),
+                farads: stub.capacitance_f(),
                 parts: stub.elements.iter().map(|element| self.part(heights, element, || layer)).collect(),
             },
             layer,
