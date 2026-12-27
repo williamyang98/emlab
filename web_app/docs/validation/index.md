@@ -31,7 +31,7 @@ The differences are from 26 December 2026. The tests only hold the limits, so a 
 1. **A measured pair**: S-parameters or a TDR curve, with its layout and stackup. USB, Ethernet and most other fast signals are pairs.
 2. **A measured via**, best of all once with a stub and once without.
 3. **A second measured board with a single trace.** With only one, we can't tell if its 10 % are from us or from that board.
-4. **A measured line that is long enough to show losses.** Only the 2.5D via solver has any in the copper, and its roughness is from the literature.
+4. **A measured line that is long enough to show losses.** Lines in 2D and vias in 2.5D have loss in the copper too, but how roughness adds to it is from the literature.
 5. **An antenna** whose dimensions and measurement are both published.
 
 `data/README.md` has the steps for adding a measured board, and which licences rule one out.

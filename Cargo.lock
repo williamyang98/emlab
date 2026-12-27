@@ -3542,7 +3542,6 @@ name = "page_via"
 version = "0.1.0"
 dependencies = [
  "design_runs",
- "ec_fdtd_3d",
  "egui",
  "egui-wgpu",
  "egui_kittest",
@@ -3554,7 +3553,6 @@ dependencies = [
  "via_3d",
  "via_design",
  "visualiser_ui",
- "wgpu",
 ]
 
 [[package]]
@@ -5044,7 +5042,6 @@ dependencies = [
  "pcb_stackup",
  "pollster 1.0.3",
  "rf_math",
- "wgpu",
 ]
 
 [[package]]

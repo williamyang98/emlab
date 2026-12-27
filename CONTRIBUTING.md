@@ -22,13 +22,13 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/mem_track` | A global allocator that counts live CPU memory by scope |
 | `engine/job_pool` | Runs heavy CPU work on threads or in Web Workers, behind one handle |
 | `engine/gpu_common` | WebGPU plumbing: context, streams, events, readbacks, buffer pools, polling, GPU memory reports |
-| `engine/rf_math` | Textbook line, via and antenna formulas, TDR, S-parameters, FFT, and the parametric search (`ParamSearch`) |
+| `engine/rf_math` | Textbook line, via and antenna formulas, TDR, S-parameters, FFT, and the search for one size (`ParamSearch`) |
 | `engine/ec_fdtd_3d` | The solver: `ContinuousScene` → `Mesher` → `DiscreteScene` → GPU `Simulation` |
 | `engine/electrostatic_2d` | The 2D electrostatic solver, on the CPU, which can run in the background as a job of `job_pool` |
 | `engine/electrostatic_2d_scenarios` | The 2D electrostatic validation and scaling scenarios |
 | `engine/line_design` | Shared design of a trace or pair: config, presets, sizes to search over, and the settings of its 2D and 3D solver |
 | `engine/transmission_line_3d` | Design: traces and differential pairs, in 3D |
-| `engine/via_3d` | Design: vias between microstrips, in 3D |
+| `engine/via_3d` | Design: vias, in 3D, with their optimiser |
 | `engine/phased_array_3d` | Design: 1D and 2D patch arrays, in 3D |
 | `engine/transmission_line_2d` | Design: the cross-section of a trace or pair |
 | `engine/via_design` | Shared via config, stackup presets, 3D preview, 2D feed solver, TDR optimiser, calculator panels, and result types |
@@ -60,7 +60,8 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `web_app/` | Vue site with the browser workbench and the VitePress docs (`web_app/docs/`), including the `em_lab` guide (`web_app/docs/python/`) |
 | `pdfs/` | Reference papers and lecture notes |
 
-A design crate holds the config, scene, results and, behind its `ui` feature, the workbench page.
+A design crate with one solver holds the config, scene, results and, behind its `ui` feature, the workbench page. Lines
+and vias have two solvers, so their config and their page are crates of their own.
 `cargo doc --open` describes each crate in detail.
 
 How these fit together, and where new code should go, is in `web_app/docs/guide/architecture.md`

@@ -15,7 +15,7 @@ Each layer answers one question, and knows nothing about the layers above it.
 
 | Layer | The question it answers | What it knows about | Examples |
 | --- | --- | --- | --- |
-| **Study** | Which design should I use? | Configs and results | Parametric search, the via optimiser, a Python script |
+| **Study** | Which design should I use? | Configs and results | The search for one size, the via optimiser, a Python script |
 | **Design** | How does this kind of structure behave? | How to draw it, and what to measure | A trace, a via, a phased array |
 | **Solver** | What do the fields do in this geometry? | Shapes, materials, meshes, sources and probes | 3D FDTD, 2D electrostatics |
 
@@ -72,9 +72,10 @@ You can stop, look or take over at every arrow. Where to start depends on what y
 5. **Front ends hold no physics.** They collect input and show results. If a page calculates something
    worth testing, move it to the design or the toolbox.
 
-6. **Things that change together live together.** A design is one crate: its config, scene, results,
-   studies and page are modules in it, and rule 1 holds between those modules too. The page is optional at
-   build time, so a script does not pay for it.
+6. **Things that change together live together.** A design with one solver is one crate: its config, scene,
+   results, studies and page are modules in it, and rule 1 holds between those modules too. The page is
+   optional at build time, so a script does not pay for it. With several solvers, what they share is a crate
+   without a solver, and each solver and the page have a crate above it.
 
 7. **Say no early.** Check a config before meshing it. When a mesh or a run is doubtful but possible,
    report a warning next to the results.
@@ -126,8 +127,16 @@ design's public interface.
 Measuring a changed scene has a limit to document: results that use the config, such as the
 length of a trace, are wrong if the scene no longer agrees with it. Nothing can detect this.
 
-If two solvers can answer questions about the same structure, make two designs. Each has its own
-settings and its own idea of a result. Use the same field names, so that the answers can be compared.
+If two solvers can answer questions about the same structure, give them one config, so that they are always
+asked about the same thing. `line_design` has that of a trace, for `transmission_line_2d` and
+`transmission_line_3d`, and `via_design` that of a via, for `via_25d` and `via_3d`.
+
+- **The config knows what is valid, not what a solver can do.** Each solver's crate draws its own scene from it, and
+  refuses what it can't do, with a reason.
+- **What only one solver uses is kept apart**, such as its cells, so that a change of it doesn't outdate the results of
+  the other.
+- **Results that both give have the same names**, so that they can be compared.
+- **One solver may help the other to start.** The optimiser in 3D takes its first guess from `via_25d`.
 
 ### A study
 
@@ -137,7 +146,7 @@ same study then works in a test, in a script and in a window that draws between 
 
 It belongs in a design's crate if it only knows that design. If it compares several, give it a crate of
 its own above them. If it works for any design, it belongs in the toolbox, and each config says what can
-be varied and read. The parametric search is one of these.
+be varied and read. The search for one size, `rf_math::ParamSearch`, is one of these.
 
 ### A front end
 

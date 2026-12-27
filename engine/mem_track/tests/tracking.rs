@@ -4,12 +4,13 @@ use std::{
 };
 
 use mem_track::{ScopeUsage, TrackingAllocator, snapshot};
-use scope::{ScopeId, current, path, scope};
+use scope::{Scope, ScopeId, current, path, scope};
 
 #[global_allocator]
 static ALLOCATOR: TrackingAllocator = TrackingAllocator::new();
 
-// Tests run at once in this process, so each looks only at scopes of its own.
+// Tests run at once in this process, so each looks only at scopes of its own. Close the scope first: looking opens
+// another one, and what the list of scopes needs for that would count for it.
 fn usage(scope: ScopeId) -> ScopeUsage {
     snapshot()
         .into_iter()
@@ -75,7 +76,7 @@ fn a_reallocation_keeps_its_scope_and_contents() {
 
 #[test]
 fn blocks_are_aligned_and_zeroed() {
-    scope!("aligned");
+    let open = Scope::enter("aligned");
     let scope = current();
     for align in (0..=16).map(|shift| 1usize << shift) {
         let layout = Layout::from_size_align(100, align).unwrap();
@@ -92,6 +93,7 @@ fn blocks_are_aligned_and_zeroed() {
             dealloc(block, layout);
         }
     }
+    drop(open);
     assert_eq!(usage(scope).live_bytes, 0);
 }
 

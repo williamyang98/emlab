@@ -19,8 +19,8 @@ fn a_via_in_the_pool_is_compared_with_one_thread() {
 
     let results = scenario_json(&run, run.profile.as_ref(), None, None, None);
     let parallel = &results["profile"]["parallel"];
-    // It solves the trace too, although the run on one thread has solved it before
-    assert_eq!(parallel["jobs"], 4, "{parallel:#}");
+    // The trace, although the run on one thread has solved it before, and the via from above and from the side
+    assert_eq!(parallel["jobs"], 3, "{parallel:#}");
     assert_eq!(parallel["chain"]["jobs"][0], "solve a via's trace");
     let of = |key: &str| parallel[key].as_f64().unwrap();
     assert!(of("busy") > 0.5 && of("busy") <= of("workers"), "{parallel:#}");

@@ -9,7 +9,6 @@ cgmath = { workspace = true }
 # workspace crates
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 gpu_common = { path = "../gpu_common" }
-pcb_stackup = { path = "../pcb_stackup" }
 rf_math = { path = "../rf_math" }
 via_25d = { path = "../via_25d" }
 via_design = { path = "../via_design" }
@@ -17,3 +16,4 @@ via_design = { path = "../via_design" }
 [dev-dependencies]
 pollster = { workspace = true, features = ["macro"] }
 gpu_common = { path = "../gpu_common", features = ["tests"] }
+pcb_stackup = { path = "../pcb_stackup" }

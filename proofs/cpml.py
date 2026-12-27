@@ -190,13 +190,6 @@ faraday_cont: Vector3[sp.Expr] = Vector3.from_axes(
     )
 )
 
-# Continuous 1st-order ODE satisfied by any convolution variable psi(t) = (zeta_u * D)(t):
-#   d(psi)/dt + gamma_u * psi + (sigma_{pml,u} / (epsilon_0 * kappa_u^2)) * D = 0
-def make_psi_ode_residual(psi_fn: sp.Expr, deriv_expr: sp.Expr, diff_axis: Axis) -> sp.Expr:
-    gamma_u = (sigma_pml_cont[diff_axis] / kappa_cont[diff_axis] + alpha_pml_cont[diff_axis]) / epsilon_0
-    coeff_u = sigma_pml_cont[diff_axis] / (epsilon_0 * kappa_cont[diff_axis]**2)
-    return sp.diff(psi_fn, maxwell.t) + gamma_u * psi_fn + coeff_u * deriv_expr
-
 # =============================================================================
 # Stage 4: Staggered Yee-grid FDTD CPML discretisation
 # =============================================================================

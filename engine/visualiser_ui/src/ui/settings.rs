@@ -229,8 +229,3 @@ impl LengthSetting<'_> {
         changed
     }
 }
-
-/// Whether two lengths in metres differ by more than rounding.
-pub fn length_differs(a: f64, b: f64) -> bool {
-    (a - b).abs() > 1e-12
-}

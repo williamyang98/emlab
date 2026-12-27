@@ -150,11 +150,6 @@ pub fn part_color_with_theme(
     }
 }
 
-/// Builds the mesh of `preview` using the default [`PcbTheme`].
-pub fn build_mesh(preview: &ViaPreview) -> CpuMesh {
-    build_mesh_with_theme(preview, PcbTheme::default())
-}
-
 /// Builds the mesh of `preview` coloured with `theme`.
 pub fn build_mesh_with_theme(preview: &ViaPreview, theme: PcbTheme) -> CpuMesh {
     let b = &preview.bounds;
@@ -504,7 +499,7 @@ mod tests {
     fn every_preset_meshes_inside_the_unit_sphere_with_its_cuts() {
         for (name, cfg) in ViaConfig::presets() {
             let preview = cfg.preview(Some(ZStretch::default())).unwrap();
-            let mesh = build_mesh(&preview);
+            let mesh = build_mesh_with_theme(&preview, PcbTheme::default());
             assert!(!mesh.vertices.is_empty(), "{name}");
             assert!(mesh.indices.iter().all(|&i| (i as usize) < mesh.vertices.len()), "{name}");
             assert!(

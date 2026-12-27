@@ -5,8 +5,6 @@ edition = "2024"
 description = "The 3D solver for PCB transmission lines (microstrip, stripline, differential, coplanar guards and vias)"
 
 [dependencies]
-cgmath = { workspace = true }
-wgpu = { workspace = true }
 # workspace crates
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 gpu_common = { path = "../gpu_common" }
@@ -15,5 +13,6 @@ pcb_stackup = { path = "../pcb_stackup" }
 rf_math = { path = "../rf_math" }
 
 [dev-dependencies]
+cgmath = { workspace = true }
 pollster = { workspace = true, features = ["macro"] }
 gpu_common = { path = "../gpu_common", features = ["tests"] }

@@ -33,12 +33,7 @@ pub struct Preview3dFrame {
 
 impl Preview3dFrame {
     /// Converts a board-space 3D point `(x, y, z_real)` (metres) into screen coordinates, returning
-    /// `None` if behind the camera or outside `self.rect`.
-    pub fn project_board_point(&self, x: f64, y: f64, z_real: f64) -> Option<Pos2> {
-        self.project_unclipped(x, y, z_real).filter(|&pos| self.rect.contains(pos))
-    }
-
-    /// Like [`Self::project_board_point`], but also outside `self.rect`, for shapes that are partly in it.
+    /// `None` if behind the camera. It can be outside `self.rect`, for shapes that are partly in it.
     pub fn project_unclipped(&self, x: f64, y: f64, z_real: f64) -> Option<Pos2> {
         let p = Vector4::new(
             (x - self.center[0]) as f32,

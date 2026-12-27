@@ -11,7 +11,7 @@
 A GPU electromagnetic field solver for PCB traces and antennas. You describe a board's geometry,
 and it simulates how signals travel along it and radiate off it, then shows the fields, the
 impedance and the radiation pattern live in 3D. It runs on the desktop, in the browser (WebGPU)
-and from Python, and it is validated against textbook formulas in 40 built-in scenarios.
+and from Python, and it is validated against textbook formulas in more than 50 built-in scenarios.
 
 Under the hood it is a 3D **Equivalent-Circuit Finite-Difference Time-Domain (EC-FDTD)** solver
 written in Rust on WebGPU compute shaders.
@@ -87,7 +87,7 @@ Or open the same workbench directly in a WebGPU browser at [williamyang98.github
 ## From Python
 
 The `em_lab` package covers everything above, from a one-line impedance to stepping the GPU solver
-yourself. A trace's impedance takes a second on the CPU:
+yourself. A trace's impedance takes a moment on the CPU:
 
 ```python
 from em_lab import transmission_line_2d
@@ -128,6 +128,9 @@ checked against an independent reference:
 | Core verification | Dipole radiation, microstrips, X/Y/Z boundary decay | Absorption and propagation sanity checks |
 | Microstrip impedance | 33, 50 and 80 Ω on FR-4, Rogers, air, zero-thickness copper | Hammerstad-Jensen, Wheeler |
 | Differential pairs | 85, 100 and 120 Ω edge-coupled pairs, odd mode | Kirschning & Jansen (1984) |
+| Striplines | A 50 Ω trace and a 100 Ω pair between two planes on FR-4 | Cohn |
+| Coaxial cable | Round and square cables, also with FR-4 and its loss | Exact formula |
+| Metal box | Resonances along X, Y and Z, and how fast a lossy filling fades | Exact formula |
 | 2-port S-parameters | Stepped-impedance line | Lossless ABCD cascade |
 | Lumped elements | 50 and 150 Ω loads, short, RC step, LC resonator | Γ(f), τ = RC, f₀ = 1/(2π√LC) |
 | Phased arrays | Four 1D patch strips (broadside, steered, binomial, grating lobe) and two 2D 4×4 patch arrays (broadside, steered) | Balanis array factor × element pattern |

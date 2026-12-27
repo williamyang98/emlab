@@ -8,10 +8,8 @@ description = "The Via page of the workbench: one design, solved in 2.5D and in 
 egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
 egui_plot = { workspace = true }
 egui-wgpu = { workspace = true }
-wgpu = { workspace = true }
 # workspace crates
 design_runs = { path = "../design_runs" }
-ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 electrostatic_2d_ui = { path = "../electrostatic_2d_ui" }
 gpu_common = { path = "../gpu_common" }
 pcb_stackup = { path = "../pcb_stackup", features = ["ui"] }

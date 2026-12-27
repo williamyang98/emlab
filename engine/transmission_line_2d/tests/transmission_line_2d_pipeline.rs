@@ -353,13 +353,12 @@ fn microstrip_edited_into_stripline_matches_stripline_preset_scene() {
 fn trace_etch_angle_and_polar_top_width_modes_match_and_validate() {
     let angle_cfg = bare_etched_microstrip();
     let w_bot = angle_cfg.trace_bottom_width_m();
-    let t_cu = angle_cfg.signal_thickness_m();
     let w_top = angle_cfg.trace_top_width_m();
     assert!(w_top < w_bot, "60° etch should narrow top width");
 
     // Converting AngleDeg -> TopWidthM -> AngleDeg preserves geometry and solved Z0
     let mut polar_cfg = angle_cfg.clone();
-    polar_cfg.trace_etch = angle_cfg.trace_etch.to_top_width_mode(w_bot, t_cu);
+    polar_cfg.trace_etch = TraceEtch::TopWidthM(w_top);
     assert!((polar_cfg.trace_etch_angle_deg() - 60.0).abs() < 1e-6);
 
     let z_angle = angle_cfg.solve().unwrap().modes().single.unwrap().z0_ohms;

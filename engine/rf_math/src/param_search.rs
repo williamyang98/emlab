@@ -219,21 +219,6 @@ impl<D: SearchDesign> ParamSearch<D> {
         self.estimate.as_ref()
     }
 
-    /// The formula's `[param, target]` over the whole range, to compare with the runs. Empty without
-    /// a formula.
-    pub fn estimate_curve(&self, intervals: usize) -> Vec<[f64; 2]> {
-        let (lo, hi) = self.spec.bounds;
-        let mut probe = self.base.clone();
-        (0..=intervals)
-            .filter_map(|i| {
-                let x = lo + i as f64 / intervals as f64 * (hi - lo);
-                probe.set_param(self.spec.param, x);
-                let y = probe.estimate(self.spec.param, self.spec.target)?;
-                y.is_finite().then_some([x, y])
-            })
-            .collect()
-    }
-
     pub fn status(&self) -> &SearchStatus {
         self.ended.as_ref().unwrap_or_else(|| self.engine.status())
     }
@@ -398,7 +383,7 @@ mod tests {
         assert!(best.target_error.abs() <= 0.1);
         assert_eq!(best.config.run(), best.results);
         assert_eq!(best.config.width_m, best.param_value);
-        assert!(plain.estimate().is_none() && plain.estimate_curve(8).is_empty());
+        assert!(plain.estimate().is_none());
     }
 
     #[test]
@@ -408,7 +393,6 @@ mod tests {
         assert_eq!(warm.next_param(), Some(estimate.param_value));
         assert!((estimate.target_value - 50.0).abs() < 0.01);
         assert!(estimate.slope.unwrap() < 0.0);
-        assert_eq!(warm.estimate_curve(8).len(), 9);
         finish(&mut plain);
         finish(&mut warm);
         let first_error = |s: &ParamSearch<Trace>| s.points()[0].target_error.abs();

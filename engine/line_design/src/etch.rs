@@ -74,17 +74,4 @@ impl TraceEtch {
         thickness_m <= 1e-12
             || (self.top_width_m(w_bottom_m, thickness_m) - w_bottom_m).abs() <= 1e-9
     }
-
-    /// Converts to [`TraceEtch::AngleDeg`] while preserving the current trapezoid geometry.
-    pub fn to_angle_mode(self, w_bottom_m: f64, thickness_m: f64) -> Self {
-        Self::AngleDeg(self.angle_deg(w_bottom_m, thickness_m).clamp(30.0, 90.0))
-    }
-
-    /// Converts to [`TraceEtch::TopWidthM`] while preserving the current trapezoid geometry.
-    pub fn to_top_width_mode(self, w_bottom_m: f64, thickness_m: f64) -> Self {
-        Self::TopWidthM(
-            self.top_width_m(w_bottom_m, thickness_m)
-                .clamp(1e-6, w_bottom_m.max(1e-6)),
-        )
-    }
 }

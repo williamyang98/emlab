@@ -667,9 +667,10 @@ fn build_via_25d(id: Scenario2dId, preset: ViaPreset) -> Result<BuiltScenario2d,
                 metrics.push(MetricCheck::evaluated(
                     format!("Worst |Sdd21| (≤ {lim:.0} GHz)"),
                     format!("{worst_s21:.2} dB"),
-                    "> -1.0 dB",
+                    "-1.3 .. -0.7 dB",
+                    // Without the losses of the board it would be -0.07 dB
                     "ok",
-                    worst_s21 > -1.0 && worst_s21 <= 0.01,
+                    (-1.3..=-0.7).contains(&worst_s21),
                 ));
             }
             ViaPreset::SixLayerStub => {
@@ -700,9 +701,10 @@ fn build_via_25d(id: Scenario2dId, preset: ViaPreset) -> Result<BuiltScenario2d,
                 metrics.push(MetricCheck::evaluated(
                     format!("Worst |S21| (≤ {lim:.0} GHz)"),
                     format!("{worst_s21:.2} dB"),
-                    "> -1.5 dB",
+                    "-2.1 .. -1.3 dB",
+                    // Without the losses of the board it would be -0.47 dB
                     "ok",
-                    worst_s21 > -1.5 && worst_s21 <= 0.01,
+                    (-2.1..=-1.3).contains(&worst_s21),
                 ));
                 metrics.push(MetricCheck::evaluated(
                     "Backdrilled TDR min",

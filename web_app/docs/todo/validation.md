@@ -49,8 +49,8 @@ Tests that would show more than the ones we have. What is compared now, and how 
 ## Tests that pass too easily
 
 - **The capacitance of a via's side view** may be anything from 50 to 2000 fF, and the impedance of a pair seen from
-  above 40 to 160 Ω. Where: `build_via_side` and `build_via_top` in `electrostatic_2d_scenarios/src/cases.rs`. Done when
-  each has a reference, or a limit just above what it gives now.
+  above 40 to 160 Ω. Where: `build_via_side` and `build_via_top_core` in `electrostatic_2d_scenarios/src/cases.rs`. Done
+  when each has a reference, or a limit just above what it gives now.
 - **The bus of 8 traces** only checks signs and symmetry. Where: `build_coupled_bus_8` in the same file. Done when the
   coupling of two neighbours is compared with something.
 - **The impedance of a via with only two return vias** isn't what the 2D cut says: 3D is 10 % below it for a single via,
