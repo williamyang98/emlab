@@ -205,7 +205,7 @@ pub fn draw<P: Part, S: Size, N>(
                 let r = 0.5 * d.value_m * unit_vector(plan.across);
                 (c - r, c + r)
             }
-            Measure::Along(_) => (d.from, d.to),
+            Measure::Along(_) | Measure::Straight => (d.from, d.to),
         };
         let (pa, pb) = (screen(a), screen(b));
         if !within(pa.x, inner.left(), inner.right()) || !within(pb.x, inner.left(), inner.right()) {

@@ -9,11 +9,13 @@
 
 mod hatch;
 mod line;
+mod preview;
 pub mod results;
 pub mod runner;
 
 pub use line::{LAUNCH_HEIGHTS, LINE_CELLS_PER_WAVELENGTH, Line3d, RunSettings, line_f_max_hz};
 pub use line_design::*;
+pub use preview::{LineKind, LineNote, LinePart, LinePreview, LineSize};
 pub use results::{
     CoupledLineResult, LineResultKind, SingleEndedLineResult,
     TransmissionLineResults,

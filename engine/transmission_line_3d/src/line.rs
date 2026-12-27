@@ -11,7 +11,7 @@ use line_design::{CoupledExcitationMode, LineConfig, LineLevels, LineTopology, S
 use pcb_stackup::{DielectricKind, StackupLayer, StackupLayerKind};
 use rf_math::C0_SI;
 
-use crate::hatch::OPENING_LABEL;
+use crate::{hatch::OPENING_LABEL, preview::LinePart};
 
 /// Cells per wavelength at the pulse's highest frequency, away from the conductors.
 pub const LINE_CELLS_PER_WAVELENGTH: f64 = 15.0;
@@ -95,18 +95,22 @@ impl DerefMut for Line3d {
 }
 
 /// A signal layer that carries copper.
-struct CopperRow {
+pub(crate) struct CopperRow {
+    /// Its index in the stackup.
+    layer: usize,
     /// The side that was not etched, and is the widest.
-    base: f64,
-    top: f64,
+    pub base: f64,
+    pub top: f64,
     /// Whether it is the lower one of broadside traces, which is plated downwards.
-    is_lower: bool,
+    pub is_lower: bool,
     /// Index of the layer that covers the copper, if there is one.
     cover: Option<usize>,
+    /// How far its copper is moved along `y` from where [`Line3d::signal_y_spans`] has it.
+    shift_y: f64,
 }
 
 impl CopperRow {
-    fn z(&self) -> (f64, f64) {
+    pub fn z(&self) -> (f64, f64) {
         (self.base.min(self.top), self.base.max(self.top))
     }
 
@@ -115,10 +119,28 @@ impl CopperRow {
         self.top + if self.is_lower { -h } else { h }
     }
 
+    /// Where copper over `span` of a board that is `board_y` wide is on this layer. A flood goes on to the edge.
+    pub fn shifted(&self, span: (f64, f64), board_y: f64) -> (f64, f64) {
+        let shifted = |y: f64| if y <= 0.0 || y >= board_y { y } else { (y + self.shift_y).clamp(0.0, board_y) };
+        (shifted(span.0), shifted(span.1))
+    }
+
     /// What the labels of its shapes end in.
     fn suffix(&self) -> &'static str {
         if self.is_lower { "_lower" } else { "" }
     }
+}
+
+/// The shapes that [`Line3d::add_board`] adds.
+#[derive(Default)]
+pub(crate) struct Board {
+    /// What each of them is, in order.
+    pub parts: Vec<(ShapeId, LinePart)>,
+    /// From the upper layer to the lower one, and from left to right.
+    traces: Vec<ShapeId>,
+    plane_below: Option<ShapeId>,
+    /// On each layer, from the top.
+    left_guards: Vec<ShapeId>,
 }
 
 /// A source at the start of the line, from one conductor to the next.
@@ -225,15 +247,16 @@ impl Line3d {
     }
 
     /// The signal layers that carry copper, from the top.
-    fn copper_rows(&self, z: &LineLevels) -> Result<Vec<CopperRow>, String> {
+    pub(crate) fn copper_rows(&self, z: &LineLevels) -> Result<Vec<CopperRow>, String> {
         let rows = self.signal_layers()?.into_iter().enumerate().map(|(i, layer)| {
             let (lo, hi) = z.layer_spans[layer];
             if i == 0 {
-                CopperRow { base: lo, top: hi, is_lower: false, cover: layer.checked_sub(1) }
+                CopperRow { layer, base: lo, top: hi, is_lower: false, cover: layer.checked_sub(1), shift_y: 0.0 }
             } else {
                 // Plated onto the other side of the core
                 let cover = Some(layer + 1).filter(|&i| i < self.stackup.layers.len());
-                CopperRow { base: hi, top: lo, is_lower: true, cover }
+                let shift_y = self.broadside.map_or(0.0, |broadside| broadside.offset_m);
+                CopperRow { layer, base: hi, top: lo, is_lower: true, cover, shift_y }
             }
         });
         Ok(rows.collect())
@@ -412,10 +435,17 @@ impl Line3d {
     pub fn build(&self) -> Result<ContinuousScene, String> {
         gpu_common::profile_scope!("Line3d::build");
         self.validate()?;
+        let mut scene = ContinuousScene::new();
+        let board = self.add_board(&mut scene)?;
+        self.add_ports(&mut scene, &board)?;
+        Ok(scene)
+    }
 
+    /// The dielectrics and all copper. Also for lines that can't be simulated in 3D, which [`Self::validate`] refuses.
+    pub(crate) fn add_board(&self, scene: &mut ContinuousScene) -> Result<Board, String> {
+        let mut board = Board::default();
         let (sig_y, board_y) = self.signal_y_spans();
         let board_x = self.board_length_m();
-        let run = self.run_settings();
         let z = self.levels()?;
         let rows = self.copper_rows(&z)?;
         let sig_t = self.signal_thickness_m();
@@ -432,8 +462,6 @@ impl Line3d {
             let vertices = vec![[y0, z0], [y1, z0], [top.1, z1], [top.0, z1]];
             Shape::Extruded2d { axis: Axis3D::X, range: (0.0, board_x), profile: Profile2d::Polygon { vertices } }
         };
-
-        let mut scene = ContinuousScene::new();
 
         // Count dielectric layers between signal and bottom ground for stable "substrate" label
         let single_sub_idx = {
@@ -476,8 +504,9 @@ impl Line3d {
                     // As thick over the copper and on its sides as on the bare board
                     let guards = self.guard_y_spans().into_iter().flatten();
                     for (i, span) in sig_y.iter().copied().chain(guards).enumerate() {
-                        let id = scene.add(material.clone(), etched(span, row, mask_m));
+                        let id = scene.add(material.clone(), etched(row.shifted(span, board_y), row, mask_m));
                         scene.label(id, format!("coverlay_hood{}_{i}", row.suffix()));
+                        board.parts.push((id, LinePart::Dielectric { layer: idx, solder_mask: true }));
                     }
                 }
                 let id = scene.add(material, Shape::cuboid([0.0, 0.0, z0], [board_x, board_y, z1]));
@@ -489,11 +518,11 @@ impl Line3d {
                     format!("dielectric_{idx}")
                 };
                 scene.label(id, label);
+                board.parts.push((id, LinePart::Dielectric { layer: idx, solder_mask: is_mask }));
             }
         }
 
         // 2. All reference ground planes in the stackup
-        let mut ground_bottom_id: Option<ShapeId> = None;
         for (idx, layer) in self.stackup.layers.iter().enumerate() {
             if layer.is_plane() {
                 let (z0, z1) = z.layer_spans[idx];
@@ -505,7 +534,7 @@ impl Line3d {
                 let id = scene.add(Material::pec(), shape);
                 let is_below = Some(idx) == z.plane_below_idx;
                 let name = if is_below {
-                    ground_bottom_id = Some(id);
+                    board.plane_below = Some(id);
                     "ground_bottom".to_owned()
                 } else if Some(idx) == z.plane_above_idx {
                     "ground_top".to_owned()
@@ -513,9 +542,10 @@ impl Line3d {
                     format!("ground_plane_{idx}")
                 };
                 if let Some(hatch) = self.hatch_of(idx) {
-                    self.cut_hatch(&mut scene, &name, hatch, (z0, z1), &self.hatch_fill(idx, is_below));
+                    self.cut_hatch(scene, &name, hatch, (z0, z1), &self.hatch_fill(idx, is_below));
                 }
                 scene.label(id, name);
+                board.parts.push((id, LinePart::Plane { layer: idx }));
             }
         }
 
@@ -531,22 +561,31 @@ impl Line3d {
             id
         };
 
-        let traces: Vec<(&CopperRow, (f64, f64), &str)> = match (sig_y.as_slice(), rows.as_slice()) {
-            (&[a, b], [row, ..]) => vec![(row, a, "trace_a"), (row, b, "trace_b")],
-            (&[y], [upper, lower]) => vec![(upper, y, "trace_a"), (lower, y, "trace_b")],
-            _ => vec![(&rows[0], sig_y[0], "trace")],
-        };
-        let trace_ids: Vec<ShapeId> =
-            traces.into_iter().map(|(row, y, name)| add_strip(&mut scene, row, y, name)).collect();
+        for row in &rows {
+            for (i, &y) in sig_y.iter().enumerate() {
+                // Below each trace of broadside pairs is one of the other polarity
+                let is_positive = (i == 0) != row.is_lower;
+                let name = match (self.is_coupled(), is_positive) {
+                    (false, _) => "trace",
+                    (true, true) => "trace_a",
+                    (true, false) => "trace_b",
+                };
+                let id = add_strip(scene, row, row.shifted(y, board_y), name);
+                board.traces.push(id);
+                board.parts.push((id, LinePart::Trace { layer: row.layer }));
+            }
+        }
 
         // 4. Optional coplanar guard traces & ground stitching vias
         // On each layer, from the top
-        let mut left_guard_ids = Vec::new();
         if let (Some(guard), Some([left_y, right_y])) = (self.coplanar_guard, self.guard_y_spans())
         {
             for row in &rows {
-                left_guard_ids.push(add_strip(&mut scene, row, left_y, &format!("guard_left{}", row.suffix())));
-                add_strip(&mut scene, row, right_y, &format!("guard_right{}", row.suffix()));
+                let [left, right] = [("left", left_y), ("right", right_y)].map(|(side, y)| {
+                    add_strip(scene, row, row.shifted(y, board_y), &format!("guard_{side}{}", row.suffix()))
+                });
+                board.left_guards.push(left);
+                board.parts.extend([left, right].map(|id| (id, LinePart::Guard { layer: row.layer })));
             }
             if let Some(vias) = guard.stitching {
                 let z_via_lo = z.plane_below.map_or(rows[rows.len() - 1].base, |(_, top)| top);
@@ -560,9 +599,17 @@ impl Line3d {
                     );
                     let side = if i.is_multiple_of(2) { "left" } else { "right" };
                     scene.label(id, format!("guard_via_{side}_{}", i / 2));
+                    board.parts.push((id, LinePart::GuardVia));
                 }
             }
         }
+        Ok(board)
+    }
+
+    /// The sources, and what measures the wave.
+    fn add_ports(&self, scene: &mut ContinuousScene, board: &Board) -> Result<(), String> {
+        let (z, run) = (self.levels()?, self.run_settings());
+        let rows = self.copper_rows(&z)?;
 
         // 5. Launch source(s)
         for launch in self.launches()? {
@@ -585,7 +632,7 @@ impl Line3d {
 
         // A trace, what its voltage is measured from, and the suffix of its label
         let mut ports: Vec<(ShapeId, ShapeId, &str)> = Vec::new();
-        match (trace_ids.as_slice(), ground_bottom_id) {
+        match (board.traces.as_slice(), board.plane_below) {
             (&[upper, lower], ground) if self.broadside.is_some() => {
                 // Less than half of the way to the other trace
                 margin_above = margin_above.min(0.45 * (rows[0].base - rows[1].base));
@@ -596,7 +643,7 @@ impl Line3d {
                     // The loops are now higher than wide
                     let either = margin_across.min(margin_above);
                     (margin_across, margin_above) = (either, either);
-                    for ((trace, name), &guard) in [(upper, "_a"), (lower, "_b")].into_iter().zip(&left_guard_ids) {
+                    for ((trace, name), &guard) in [(upper, "_a"), (lower, "_b")].into_iter().zip(&board.left_guards) {
                         ports.push((trace, guard, name));
                     }
                 }
@@ -612,8 +659,7 @@ impl Line3d {
                 scene.label(id, format!("port{plane}{suffix}"));
             }
         }
-
-        Ok(scene)
+        Ok(())
     }
 
     /// Configures a graded [`Mesher`] matched to this transmission line's cross-section and

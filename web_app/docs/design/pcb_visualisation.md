@@ -2,14 +2,20 @@
 
 Architecture of the 3D PCB and EM scene visualisation stack across `ec_fdtd_3d`, `pcb_import`, `via_design`, and `visualiser_ui`.
 
-## Two Complementary 3D Viewers
+## Three 3D Viewers
 
-Both viewers share camera, triad, and MSAA helpers in `visualiser_ui::viewport_3d` (`OrbitCamera3d`, `draw_axis_triad`, `MsaaBlitPipeline`, `MsaaOffscreenTarget`), but serve distinct data models:
+The first two share camera, triad, and MSAA helpers in `visualiser_ui::viewport_3d` (`OrbitCamera3d`, `draw_axis_triad`, `MsaaBlitPipeline`, `MsaaOffscreenTarget`). Each has a data model of its own:
 
 | Viewer | Input | Role |
 | --- | --- | --- |
 | `pcb_import::preview3d::BoardPreview3d` | Raw `PcbBoard` (KiCad or Gerber/Excellon) | Fast full-board CAD inspection in 2 draw calls (opaque + translucent), 4× MSAA, native `CopperFeature` / `DrillHole` ray picking for the Entity Inspector, and projected 2D pad labels |
 | `visualiser_ui::SceneComposer` (`SceneViewport`) | `ContinuousScene` + `DiscreteScene` + `MeshReport` | Cropped 3D FDTD simulation workbench: analytical CSG (`CsgGeomLayer`), meshed Yee grid (`YeeGridLayer`), 3D fields, radiation lobes, cutaways, and depth-tested gizmos (`GizmoLayer`) |
+| `design_preview::view::DesignPreview3d` | `design_preview::Preview` of a via or a line | The design being edited on the Via and Transmission Line pages, before anything runs: stretched thin layers, dimensions, and a camera that turns to the size being edited |
+
+`design_preview` has the model of a drawing (`src/model.rs`, without a UI) and the widget (`src/view/`, with the feature `ui`).
+A kind of design implements `DesignKind`, which names its parts, sizes and notes: `ViaKind` in `via_design` and `LineKind` in
+`transmission_line_3d`. Holes are tested for each pixel in `preview.wgsl` instead of being cut into the mesh, so an edit costs
+little.
 
 ---
 

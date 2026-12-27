@@ -6,6 +6,7 @@ use egui::{DragValue, Label, Response, RichText, Ui, vec2};
 use line_design::{HatchAngle, LineConfig, PlaneHatch, TraceEtch};
 use pcb_stackup::LengthUnit;
 use rf_math::LineParam;
+use transmission_line_3d::LineSize;
 use visualiser_ui::ui::{
     self, Spotlight,
     cells::{ICON_WIDTH, copper_loss_ui, name},
@@ -25,8 +26,8 @@ pub(super) struct Fields {
     pub searching: Searching,
     /// The size whose search button was clicked.
     pub clicked: Option<LineParam>,
-    /// The symbol of the size in use, which the drawing of the board marks.
-    pub spotlight: Spotlight<String>,
+    /// The size in use, which the drawing of the board shows.
+    pub spotlight: Spotlight<LineSize>,
 }
 
 /// The button that finds the size that `param` stands for.
@@ -177,7 +178,7 @@ fn param_cell(
     let Some(value_m) = length_m(line, param) else { return };
     let symbol = line.param_symbol(param);
     let unit = fields.unit;
-    let edited = fields.spotlight.watch(ui, symbol.clone(), |ui| {
+    let edited = fields.spotlight.watch(ui, LineSize::of(line, param), |ui| {
         let size = vec2(ui.available_width() - ICON_WIDTH, theme::CONTROL_HEIGHT);
         ui.allocate_ui(size, |ui| {
             let (response, edited) = length(ui, unit, true, value_m, range_m(param));
@@ -229,7 +230,7 @@ fn etch_cell(
     };
     let has_sides = line.signal_thickness_m() > 1e-12;
     let unit = fields.unit;
-    fields.spotlight.watch(ui, "W0".to_owned(), |ui| {
+    fields.spotlight.watch(ui, LineSize::TopWidth, |ui| {
         ui.add_enabled_ui(has_sides, |ui| {
             if is_angle {
                 let before = line.trace_etch_angle_deg();
@@ -277,8 +278,8 @@ pub(super) fn copper_ui(ui: &mut Ui, line: &mut LineConfig, selected: &mut Optio
             grid.row(ui, "Layer", row, layer, selected);
             grid.cell(ui, row, 0, |ui| layer_cell(ui, &line.stackup, layer));
             grid.cell(ui, row, 1, |ui| {
-                let symbol = line.param_symbol(LineParam::LayerThickness(layer));
-                fields.spotlight.watch(ui, symbol, |ui| copper_thickness(ui, &mut line.stackup, layer, selected));
+                let size = LineSize::CopperThickness { layer };
+                fields.spotlight.watch(ui, size, |ui| copper_thickness(ui, &mut line.stackup, layer, selected));
             });
             let content = &line.stackup.layers[layer];
             let has_traces = traces.contains(&layer);
@@ -292,7 +293,7 @@ pub(super) fn copper_ui(ui: &mut Ui, line: &mut LineConfig, selected: &mut Optio
             grid.cell(ui, row, 3, |ui| fill_cell(ui, line, layer, selected));
         }
     });
-    hatches_ui(ui, line, selected, fields.unit);
+    hatches_ui(ui, line, selected, fields);
 }
 
 /// Whether the plane on `layer` is solid or hatched. Empty for layers that can't be hatched.
@@ -318,7 +319,8 @@ fn fill_cell(ui: &mut Ui, line: &mut LineConfig, layer: usize, selected: &mut Op
 }
 
 /// The pattern of the hatched planes, if there are any.
-fn hatches_ui(ui: &mut Ui, line: &mut LineConfig, selected: &mut Option<usize>, unit: LengthUnit) {
+fn hatches_ui(ui: &mut Ui, line: &mut LineConfig, selected: &mut Option<usize>, fields: &mut Fields) {
+    let unit = fields.unit;
     let layers = line.stackup.copper_indices().into_iter().filter(|&layer| line.hatch_of(layer).is_some());
     let layers: Vec<usize> = layers.collect();
     if layers.is_empty() {
@@ -353,21 +355,25 @@ fn hatches_ui(ui: &mut Ui, line: &mut LineConfig, selected: &mut Option<usize>, 
             grid.cell(ui, row, 0, |ui| layer_cell(ui, &line.stackup, layer));
             let Some(before) = line.hatch_of(layer) else { continue };
             let mut hatch = before;
-            let mut field = |ui: &mut Ui, label: &str, value_m: &mut f64, range_m| {
-                let (response, edited) = length(ui, unit, true, *value_m, range_m);
-                name(&response, format!("{label} of L{layer}"));
-                select_with(&response, layer, selected);
-                *value_m = edited.unwrap_or(*value_m);
+            let mut field = |ui: &mut Ui, size: LineSize, label: &str, value_m: &mut f64, range_m| {
+                fields.spotlight.watch(ui, size, |ui| {
+                    let (response, edited) = length(ui, unit, true, *value_m, range_m);
+                    name(&response, format!("{label} of L{layer}"));
+                    select_with(&response, layer, selected);
+                    *value_m = edited.unwrap_or(*value_m);
+                });
             };
-            grid.cell(ui, row, 1, |ui| field(ui, "Hatch bar", &mut hatch.bar_m, 0.02e-3..=2.0e-3));
-            grid.cell(ui, row, 2, |ui| field(ui, "Hatch gap", &mut hatch.gap_m, 0.02e-3..=5.0e-3));
+            let [bar, gap, shift] =
+                [LineSize::HatchBar { layer }, LineSize::HatchGap { layer }, LineSize::HatchShift { layer }];
+            grid.cell(ui, row, 1, |ui| field(ui, bar, "Hatch bar", &mut hatch.bar_m, 0.02e-3..=2.0e-3));
+            grid.cell(ui, row, 2, |ui| field(ui, gap, "Hatch gap", &mut hatch.gap_m, 0.02e-3..=5.0e-3));
             grid.cell(ui, row, 4, |ui| {
                 if is_pair {
                     ui.add(Label::new(RichText::new("centred").weak()).selectable(false))
                         .on_hover_text("Off the centre, the two traces of a pair would differ");
                 } else {
                     let most_m = hatch.symmetric_shift_m();
-                    field(ui, "Hatch shift", &mut hatch.shift_m, 0.0..=most_m);
+                    field(ui, shift, "Hatch shift", &mut hatch.shift_m, 0.0..=most_m);
                 }
             });
             grid.cell(ui, row, 3, |ui| {
@@ -414,7 +420,7 @@ pub(super) fn dielectrics_ui(ui: &mut Ui, line: &mut LineConfig, selected: &mut 
             for (column, button, param) in
                 [(Table::HEIGHT, Table::HEIGHT_BUTTON, height), (Table::EPSILON_R, Table::EPSILON_R_BUTTON, epsilon_r)]
             {
-                fields.spotlight.note(ui, grid.rect(row, column), line.param_symbol(param));
+                fields.spotlight.note(ui, grid.rect(row, column), LineSize::of(line, param));
                 grid.cell(ui, row, button, |ui| search_button(ui, line, param, fields));
             }
         }

@@ -5,6 +5,7 @@
 //! that happens again after some whole periods, seen from the other side: the hatch between the ports is then the same
 //! from both ends, which [`symmetric_section`](rf_math::TwoPortNetworkResult::as_symmetric_section) needs.
 
+use design_preview::HoleGrid;
 use ec_fdtd_3d::{ContinuousScene, Material, Shape, scene::Profile2d};
 use gpu_common::primitives::Axis3D;
 use line_design::{HatchAngle, PlaneHatch};
@@ -140,27 +141,40 @@ impl Line3d {
         let middle = 0.5 * (sig_y[0].0 + sig_y[sig_y.len() - 1].1);
         let crossing = [self.port_x_m()[0] - along.bar_from_crossing_m, middle - hatch.shift_m];
         let vias = self.guard_vias();
-        let is_sheet = z.1 <= z.0;
         let openings = openings(hatch, crossing, [self.hatched_x_m(), (0.0, board_y)]);
         for (i, opening) in openings.into_iter().filter(|opening| !opening.touches(&vias)).enumerate() {
-            let shape = match (hatch.angle, is_sheet) {
-                (HatchAngle::Straight, _) => {
-                    let [(x0, x1), (y0, y1)] = opening.bounds();
-                    if is_sheet {
-                        Shape::sheet_xy(z.0, (x0, x1), (y0, y1))
-                    } else {
-                        Shape::cuboid([x0, y0, z.0], [x1, y1, z.1])
-                    }
-                }
-                (HatchAngle::Diagonal, true) => Shape::sheet2d_xy(z.0, opening.profile()),
-                (HatchAngle::Diagonal, false) => {
-                    Shape::Extruded2d { axis: Axis3D::Z, range: z, profile: opening.profile() }
-                }
-            };
-            let id = scene.replace(Material::pec(), fill.clone(), shape);
+            let id = scene.replace(Material::pec(), fill.clone(), opening.shape(z));
             scene.label(id, format!("{OPENING_LABEL}_{name}_{i}"));
         }
     }
+}
+
+/// `hatch` with a crossing of bars at `crossing`, to draw all of its openings at once.
+pub(crate) fn hole_grid(hatch: PlaneHatch, crossing: [f64; 2]) -> HoleGrid {
+    let angle = hatch.angle.degrees().to_radians();
+    HoleGrid { crossing, pitch_m: hatch.pitch_m(), hole_m: hatch.gap_m, angle }
+}
+
+/// The openings of `hatch` that stay copper because `vias` land in them, on a plane that reaches over `z`. There is a
+/// crossing of bars at `crossing`, and the vias are centres and a radius.
+pub(crate) fn pads(
+    hatch: PlaneHatch,
+    crossing: [f64; 2],
+    vias: &(Vec<[f64; 2]>, f64),
+    z: (f64, f64),
+) -> Vec<Shape> {
+    let reach = vias.1 + 2.0 * hatch.period_m();
+    let mut pads: Vec<Opening> = Vec::new();
+    for via in &vias.0 {
+        for opening in openings(hatch, crossing, via.map(|at| (at - reach, at + reach))) {
+            let is_same = |other: &Opening| (0..2).all(|k| (other.centre[k] - opening.centre[k]).abs() < 1e-9);
+            if opening.touches(&(vec![*via], vias.1)) && !pads.iter().any(is_same) {
+                pads.push(opening);
+            }
+        }
+    }
+    // Slightly into the bars round them, so that no gap is drawn between the two
+    pads.iter().map(|opening| Opening { side_m: 1.02 * opening.side_m, ..*opening }.shape(z)).collect()
 }
 
 /// A square without copper.
@@ -182,6 +196,25 @@ impl Opening {
 
     fn bounds(&self) -> [(f64, f64); 2] {
         self.centre.map(|at| (at - self.reach_m(), at + self.reach_m()))
+    }
+
+    /// Through a plane that reaches over `z`.
+    fn shape(&self, z: (f64, f64)) -> Shape {
+        let is_sheet = z.1 <= z.0;
+        match (self.angle, is_sheet) {
+            (HatchAngle::Straight, _) => {
+                let [(x0, x1), (y0, y1)] = self.bounds();
+                if is_sheet {
+                    Shape::sheet_xy(z.0, (x0, x1), (y0, y1))
+                } else {
+                    Shape::cuboid([x0, y0, z.0], [x1, y1, z.1])
+                }
+            }
+            (HatchAngle::Diagonal, true) => Shape::sheet2d_xy(z.0, self.profile()),
+            (HatchAngle::Diagonal, false) => {
+                Shape::Extruded2d { axis: Axis3D::Z, range: z, profile: self.profile() }
+            }
+        }
     }
 
     /// As a square on its corner.
@@ -249,6 +282,37 @@ mod tests {
     fn is_open(openings: &[Shape], x: f64, y: f64) -> bool {
         // Halfway through the copper of the plane, whose top is at 0
         openings.iter().any(|shape| shape.contains_volume(cgmath::Vector3::new(x, y, -0.01e-3)))
+    }
+
+    /// The grid that is drawn has the openings that are simulated.
+    #[test]
+    fn the_drawn_grid_has_the_same_openings() {
+        let near_edge = |hatch: &PlaneHatch, d: f64| {
+            let from_middle = (d.rem_euclid(hatch.pitch_m()) - 0.5 * hatch.pitch_m()).abs();
+            (from_middle - 0.5 * hatch.gap_m).abs() < 1e-6
+        };
+        for angle in HatchAngle::ALL {
+            let hatch = PlaneHatch { bar_m: 0.2e-3, gap_m: 0.6e-3, angle, shift_m: 0.0 };
+            let crossing = [1.1e-3, 0.7e-3];
+            let grid = hole_grid(hatch, crossing);
+            let area = [(-1.0e-3, 5.0e-3), (-1.0e-3, 5.0e-3)];
+            let shapes: Vec<_> = openings(hatch, crossing, area).iter().map(|o| o.shape((0.0, 1.0e-3))).collect();
+            let mut holes = 0;
+            for i in 0..60 {
+                for j in 0..60 {
+                    let (along, across) = (0.0613e-3 * f64::from(i) - 1.0e-3, 0.0597e-3 * f64::from(j) - 1.0e-3);
+                    let [x, y] = grid.at(along, across);
+                    let is_inside = [x, y].iter().all(|at| (0.0..4.0e-3).contains(at));
+                    if !is_inside || near_edge(&hatch, along) || near_edge(&hatch, across) {
+                        continue;
+                    }
+                    let is_open = shapes.iter().any(|s| s.contains_volume(cgmath::Vector3::new(x, y, 0.5e-3)));
+                    assert_eq!(grid.is_hole(x, y), is_open, "{angle:?} at {x}, {y}");
+                    holes += usize::from(is_open);
+                }
+            }
+            assert!(holes > 300, "{angle:?}: {holes}");
+        }
     }
 
     #[test]

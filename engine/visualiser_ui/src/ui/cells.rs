@@ -17,11 +17,13 @@ pub struct Cells {
     grid: SettingGrid,
     /// The symbol, or else the label, of the cell being pointed at or edited.
     marked: Option<String>,
+    /// Whether `marked` is being edited.
+    is_editing: bool,
 }
 
 impl Cells {
     pub fn new(ui: &Ui, of: &'static str) -> Self {
-        Self { of, grid: SettingGrid::new(ui), marked: None }
+        Self { of, grid: SettingGrid::new(ui), marked: None, is_editing: false }
     }
 
     /// The name of the control in the cell with `label`.
@@ -45,6 +47,11 @@ impl Cells {
         self.marked.as_deref()
     }
 
+    /// Whether the control of [`Self::marked`] is dragged or typed into, not only pointed at.
+    pub fn is_editing(&self) -> bool {
+        self.is_editing
+    }
+
     /// A cell with `label` on the left and what `add_controls` adds on the right, laid out from the right. `symbol` is
     /// the one in the drawings.
     pub fn setting<R>(
@@ -54,7 +61,7 @@ impl Cells {
         help: &str,
         add_controls: impl FnOnce(&mut Ui) -> R,
     ) -> R {
-        let (is_marked, inner) = self.grid.cell(ui, |ui| {
+        let (is_edited, is_pointed, inner) = self.grid.cell(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.spacing_mut().button_padding.x = 6.0;
             ui.add(Label::new(label).selectable(false)).on_hover_text(help);
@@ -63,9 +70,10 @@ impl Cells {
             }
             let inner = ui.with_layout(Layout::right_to_left(Align::Center), add_controls).inner;
             let rect = ui.max_rect();
-            (is_held(ui, rect) || ui.rect_contains_pointer(rect), inner)
+            (is_held(ui, rect), ui.rect_contains_pointer(rect), inner)
         });
-        if is_marked {
+        if is_edited || (is_pointed && !self.is_editing) {
+            self.is_editing = is_edited;
             self.marked = Some(if symbol.is_empty() { label } else { symbol }.to_owned());
         }
         inner

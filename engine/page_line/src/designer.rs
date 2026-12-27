@@ -1,24 +1,25 @@
 //! The panels that edit the design: the board on the left, and the sizes and both meshers in the middle.
 //!
-//! The size in use in the middle is marked in the drawing of the board.
+//! The 3D drawing of the board turns to the size being edited in the middle, and marks the one being pointed at.
 //!
 //! @design(line_page)
 
 mod guard;
 mod tables;
 
+use design_preview::view::DesignPreview3d;
 use electrostatic_2d_ui::{Mesher2dFields, PresetPicker, mesher_2d_panel};
 use line_design::{CoplanarGuard, CoupledExcitationMode, LineConfig, LineTopology, Settings2d, Settings3d};
 use pcb_stackup::{
     LengthUnit,
     ui::{
-        DiagramBroadside, DiagramGuard, DiagramOverlay, broadside_stackup_list_ui, compact_stackup_list_ui,
-        paint_stackup_diagram, stackup_diagram_ui,
+        DiagramBroadside, DiagramGuard, DiagramOverlay, broadside_stackup_list_ui, compact_stackup_list_ui, layer_tooltip,
+        paint_stackup_diagram,
     },
 };
 use rf_math::LineParam;
-use transmission_line_3d::{Line3d, RunSettings};
-use visualiser_ui::ui::{self, LengthSetting, Mesher3dFields, Spotlight};
+use transmission_line_3d::{Line3d, LineKind, LineSize, RunSettings};
+use visualiser_ui::ui::{self, LengthSetting, Mesher3dFields, Spotlight, theme};
 
 use self::{
     guard::guard_ui,
@@ -27,6 +28,8 @@ use self::{
 
 /// Height at which the list of layers starts to scroll.
 const LAYER_LIST_HEIGHT: f32 = 200.0;
+/// Least height of the 3D drawing. The column scrolls where there is no room for it.
+const PREVIEW_HEIGHT: f32 = 280.0;
 
 /// Which buttons beside the sizes can be used.
 #[derive(Clone, Copy, Debug)]
@@ -41,15 +44,17 @@ pub struct Searching {
 pub struct LineDesigner {
     pub unit: LengthUnit,
     selected_layer: Option<usize>,
-    /// Whether the drawing has numbers instead of letters.
-    has_numbers: bool,
     preset_picker: PresetPicker,
-    /// The symbol of the size that is being edited or pointed at.
-    marked: Option<String>,
+    /// The 3D drawing of a piece of the line.
+    preview3d: DesignPreview3d<LineKind>,
+    /// The line that `preview3d` has.
+    drawn: Option<LineConfig>,
+    /// The size being edited or pointed at, which `preview3d` shows.
+    spotlight: Spotlight<LineSize>,
 }
 
-/// What the drawing of the board shows of `line`, as letters or as numbers.
-fn diagram_overlay(line: &LineConfig, show_numeric_values: bool) -> DiagramOverlay {
+/// What the cross-section of a preset shows of `line`.
+fn diagram_overlay(line: &LineConfig) -> DiagramOverlay {
     let (trace_widths_m, pair_gap_m, trace_polarities) = match line.topology {
         LineTopology::SingleEnded { width_m } => (vec![width_m], None, vec![Some('+')]),
         LineTopology::DifferentialPair { width_m, gap_m } => {
@@ -78,9 +83,7 @@ fn diagram_overlay(line: &LineConfig, show_numeric_values: bool) -> DiagramOverl
         ref_plane_below: line.plane_below_index(),
         ref_plane_above: line.plane_above_index(),
         hatched_layers: line.stackup.copper_indices().into_iter().filter(|&i| line.hatch_of(i).is_some()).collect(),
-        show_numeric_values,
         subtitle: None,
-        marked: None,
     }
 }
 
@@ -101,9 +104,13 @@ fn preset_name(line: &LineConfig) -> String {
 impl LineDesigner {
     /// The left column: the board, the kind of line, and its drawing.
     pub fn stackup_column(&mut self, ui: &mut egui::Ui, line: &mut LineConfig) {
-        ui::Split::designer_left("line:stackup").show(ui, |ui| {
+        // In a narrow window, the tables need the width more. The least has room for the buttons over the drawing
+        let width = (0.3 * ui.available_width()).clamp(428.0, 480.0);
+        ui::Split::designer_left("line:stackup").default_size(width).show(ui, |ui| {
+            let height = ui.available_height();
             ui::panel_stack(ui, "line:stackup_scroll", |ui| {
-                ui::title_bar(ui, "Stackup", |ui| ui::numbers_button(ui, &mut self.has_numbers));
+                let top = ui.cursor().top();
+                ui::title_bar(ui, "Stackup", |ui| ui::numbers_button(ui, &mut self.preview3d.settings.numeric));
                 ui::panel_body(ui, |ui| {
                     self.preset_ui(ui, line);
                     ui.add_space(4.0);
@@ -112,16 +119,36 @@ impl LineDesigner {
                     self.layers_ui(ui, line);
                     line.fit_hatches();
                     ui.add_space(8.0);
-                    let overlay = diagram_overlay(line, self.has_numbers);
-                    let overlay = DiagramOverlay { marked: self.marked.clone(), ..overlay };
-                    stackup_diagram_ui(ui, &line.stackup, self.unit, &overlay, &mut self.selected_layer);
+                    // The rest of the column, less the padding below it
+                    let rest = height - (ui.cursor().top() - top) - f32::from(theme::PANEL_PADDING);
+                    self.preview_ui(ui, line, rest.max(PREVIEW_HEIGHT));
                 });
             });
         });
     }
 
+    /// The piece of the line in 3D. A click selects a layer.
+    fn preview_ui(&mut self, ui: &mut egui::Ui, line: &LineConfig, height: f32) {
+        let view = &mut self.preview3d;
+        if self.drawn.as_ref() != Some(line) {
+            view.set_preview(Line3d(line.clone()).preview());
+            self.drawn = Some(line.clone());
+        }
+        // As of the last frame, as the fields come after this
+        view.set_editing(self.spotlight.editing);
+        view.pointed = self.spotlight.pointed;
+        view.selected_layer = self.selected_layer;
+        let size = egui::vec2(ui.available_width().max(180.0), height);
+        let (response, _) = view.show(ui, size, self.unit);
+        if response.clicked() {
+            self.selected_layer = response.interact_pointer_pos().and_then(|at| view.layer_at(at));
+        }
+        if let Some(layer) = response.hover_pos().and_then(|at| view.layer_at(at)) {
+            response.on_hover_ui_at_pointer(|ui| layer_tooltip(ui, &line.stackup, layer, self.unit));
+        }
+    }
+
     fn preset_ui(&mut self, ui: &mut egui::Ui, line: &mut LineConfig) {
-        let unit = self.unit;
         let picked = self.preset_picker.show(
             ui,
             "line",
@@ -129,8 +156,7 @@ impl LineDesigner {
             LineConfig::presets,
             |preset| &preset.label,
             |ui, rect, preset| {
-                let overlay = diagram_overlay(preset, false);
-                paint_stackup_diagram(ui, rect, &preset.stackup, unit, &overlay, None, None);
+                paint_stackup_diagram(ui, rect, &preset.stackup, &diagram_overlay(preset));
             },
         );
         if let Some(preset) = picked {
@@ -248,12 +274,12 @@ impl LineDesigner {
         dielectrics_ui(ui, line, selected, &mut fields);
         mesher_2d_panel(ui, "line:mesher_2d", "2D Mesher", self.unit, mesher_2d_fields(&mut line.settings_2d));
 
-        let marked = fields.spotlight.shown().cloned();
-        if self.marked != marked {
+        let is_same = |a: &Spotlight<LineSize>, b: &Spotlight<LineSize>| (a.editing, a.pointed) == (b.editing, b.pointed);
+        if !is_same(&self.spotlight, &fields.spotlight) {
             // The drawing of the board comes before this, so it follows in the next frame
-            self.marked = marked;
             ui.ctx().request_repaint();
         }
+        self.spotlight = fields.spotlight;
         fields.clicked
     }
 

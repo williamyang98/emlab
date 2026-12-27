@@ -3476,6 +3476,7 @@ dependencies = [
 name = "page_line"
 version = "0.1.0"
 dependencies = [
+ "design_preview",
  "design_runs",
  "egui",
  "egui-wgpu",
@@ -5051,6 +5052,7 @@ name = "transmission_line_3d"
 version = "0.1.0"
 dependencies = [
  "cgmath",
+ "design_preview",
  "ec_fdtd_3d",
  "gpu_common",
  "line_design",

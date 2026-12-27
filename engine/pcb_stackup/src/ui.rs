@@ -1,6 +1,6 @@
 //! Reusable egui widgets for editing and visualising an ordered multi-layer [`PcbStackup`]:
 //! - [`compact_stackup_list_ui`]: sleek single-line top-to-bottom layer list (Impedance Lab style).
-//! - [`stackup_diagram_ui`]: clean 2D schematic cross-section diagram with symbolic dimension
+//! - [`paint_stackup_diagram`]: clean 2D schematic cross-section diagram with symbolic dimension
 //!   callouts (`T0`, `H1`, `ER1`, `T2`, `H3`, `W`, `S`, `G`), dashed extension lines, arrows,
 //!   conformal top solder mask draping, and differential polarity circles.
 
@@ -210,7 +210,7 @@ pub struct DiagramBroadside {
 }
 
 /// Signal-conductor schematic overlay drawn on top of the active signal layer in
-/// [`stackup_diagram_ui`].
+/// [`paint_stackup_diagram`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DiagramOverlay {
     /// Index of the active signal layer in `stackup.layers` (if any).
@@ -235,13 +235,8 @@ pub struct DiagramOverlay {
     pub ref_plane_above: Option<usize>,
     /// Planes that are drawn as separate bars.
     pub hatched_layers: Vec<usize>,
-    /// When `false` (default), draws crisp symbolic callouts (`T0`, `H1`, `ER1`, `W`, `S`).
-    /// When `true`, displays numeric values in the active unit.
-    pub show_numeric_values: bool,
     /// Optional short status/header text.
     pub subtitle: Option<String>,
-    /// The symbol of the size in use, such as `W` or `H1`, whose dimension stands out. Also with numbers.
-    pub marked: Option<String>,
 }
 
 /// Output from [`compact_stackup_list_ui`].
@@ -621,79 +616,43 @@ fn layer_list_ui(
     resp
 }
 
-/// Renders a clean, high-contrast 2D schematic cross-section diagram of `stackup` with symbolic
-/// dimension callouts (`T0`, `H1`, `ER1`, `T2`, `H3`, `W`, `S`, `G`), dashed extension lines,
-/// double-headed arrows, conformal top solder mask draping, and differential polarity circles.
-pub fn stackup_diagram_ui(
-    ui: &mut egui::Ui,
-    stackup: &PcbStackup,
-    unit: LengthUnit,
-    overlay: &DiagramOverlay,
-    selected_layer: &mut Option<usize>,
-) {
-    let available = ui.available_size();
-    let desired = Vec2::new(available.x.max(240.0), available.y.clamp(220.0, 360.0));
-    let (canvas_rect, response) = ui.allocate_exact_size(desired, Sense::click());
-    let hovered_layer = paint_stackup_diagram(
-        ui,
-        canvas_rect,
-        stackup,
-        unit,
-        overlay,
-        *selected_layer,
-        response.hover_pos(),
-    );
-    if response.clicked() {
-        *selected_layer = hovered_layer;
-    }
-    if let Some(idx) = hovered_layer {
-        let layer = &stackup.layers[idx];
-        response.on_hover_ui_at_pointer(|ui| {
-            ui.strong(format!("L{idx}: {}", layer.name));
-            match &layer.kind {
-                StackupLayerKind::Copper {
-                    content,
-                    conductivity_s_m,
-                } => {
-                    ui.label(format!("Copper ({})", content.label()));
-                    if layer.thickness_m == 0.0 {
-                        ui.label("Thickness: 0 (2D PEC sheet)");
-                    } else {
-                        ui.label(format!("Thickness: {}", unit.format(layer.thickness_m)));
-                        ui.label(format!("σ = {:.2e} S/m", conductivity_s_m));
-                    }
-                }
-                StackupLayerKind::Dielectric {
-                    material,
-                    epsilon_r,
-                    loss_tangent,
-                    kind,
-                } => {
-                    ui.label(format!("{} ({})", material, kind.label()));
-                    ui.label(format!("Thickness: {}", unit.format(layer.thickness_m)));
-                    ui.label(format!("εr = {epsilon_r:.3}"));
-                    if let Some(tan) = loss_tangent {
-                        ui.label(format!("tan δ = {tan}"));
-                    }
-                }
+/// What layer `idx` of `stackup` is, for the tooltip of a drawing.
+pub fn layer_tooltip(ui: &mut egui::Ui, stackup: &PcbStackup, idx: usize, unit: LengthUnit) {
+    let Some(layer) = stackup.layers.get(idx) else { return };
+    ui.strong(format!("L{idx}: {}", layer.name));
+    match &layer.kind {
+        StackupLayerKind::Copper {
+            content,
+            conductivity_s_m,
+        } => {
+            ui.label(format!("Copper ({})", content.label()));
+            if layer.thickness_m == 0.0 {
+                ui.label("Thickness: 0 (2D PEC sheet)");
+            } else {
+                ui.label(format!("Thickness: {}", unit.format(layer.thickness_m)));
+                ui.label(format!("σ = {:.2e} S/m", conductivity_s_m));
             }
-        });
+        }
+        StackupLayerKind::Dielectric {
+            material,
+            epsilon_r,
+            loss_tangent,
+            kind,
+        } => {
+            ui.label(format!("{} ({})", material, kind.label()));
+            ui.label(format!("Thickness: {}", unit.format(layer.thickness_m)));
+            ui.label(format!("εr = {epsilon_r:.3}"));
+            if let Some(tan) = loss_tangent {
+                ui.label(format!("tan δ = {tan}"));
+            }
+        }
     }
 }
 
-/// Paints the diagram of [`stackup_diagram_ui`] into `canvas_rect`, which takes no input. It needs
-/// about 280 × 180 points to be legible.
-///
-/// Returns the layer under `hover_pos`, which is drawn highlighted like `selected_layer`.
-pub fn paint_stackup_diagram(
-    ui: &egui::Ui,
-    canvas_rect: Rect,
-    stackup: &PcbStackup,
-    unit: LengthUnit,
-    overlay: &DiagramOverlay,
-    selected_layer: Option<usize>,
-    hover_pos: Option<Pos2>,
-) -> Option<usize> {
+/// Paints a schematic cross-section of `stackup` into `canvas_rect`, which takes no input: letters for
+/// its sizes (`T0`, `H1`, `ER1`, `W`, `S`), solder mask that drapes over the copper, and the polarity of
+/// the traces. It needs about 280 × 180 points to be legible.
+pub fn paint_stackup_diagram(ui: &egui::Ui, canvas_rect: Rect, stackup: &PcbStackup, overlay: &DiagramOverlay) {
     let painter = ui.painter_at(canvas_rect);
     let dark = ui.visuals().dark_mode;
 
@@ -706,15 +665,6 @@ pub fn paint_stackup_diagram(
         Color32::from_rgb(232, 236, 242)
     } else {
         Color32::from_rgb(24, 28, 34)
-    };
-    let accent = ui.visuals().selection.stroke.color;
-    let is_marked = |symbol: &str| overlay.marked.as_deref() == Some(symbol);
-    let dimension = |symbol: &str, color: Color32| {
-        if is_marked(symbol) {
-            DimensionStyle { stroke: Stroke::new(2.2, accent), plate: Some(bg) }
-        } else {
-            DimensionStyle { stroke: Stroke::new(1.1, color), plate: None }
-        }
     };
     let muted = ui.visuals().weak_text_color();
     let border_col = ui.visuals().widgets.noninteractive.bg_stroke.color;
@@ -735,7 +685,7 @@ pub fn paint_stackup_diagram(
             FontId::proportional(13.0),
             muted,
         );
-        return None;
+        return;
     }
 
     // Reserve left margin for vertical T0/H1/T2 dimension arrows and top margin for conformal mask / W0
@@ -744,7 +694,7 @@ pub fn paint_stackup_diagram(
         .iter()
         .zip(&overlay.trace_top_widths_m)
         .any(|(&wb, &wt)| (wb - wt).abs() > 1e-9);
-    let left_margin = if overlay.show_numeric_values { 74.0 } else { 48.0 };
+    let left_margin = 48.0;
     let right_margin = 14.0;
     let top_margin = if has_taper { 34.0 } else { 28.0 };
     let bottom_margin = 18.0;
@@ -757,7 +707,7 @@ pub fn paint_stackup_diagram(
         ),
     );
     if board_rect.width() < 60.0 || board_rect.height() < 60.0 {
-        return None;
+        return;
     }
 
     let is_mask = |idx: usize| {
@@ -816,7 +766,7 @@ pub fn paint_stackup_diagram(
     if let [upper, lower] = rows.as_slice() {
         let core = upper.layer + 1..lower.layer;
         let core_w: f32 = raw_weights[core.clone()].iter().sum();
-        let core_min_h = if overlay.show_numeric_values { 76.0 } else { 54.0 };
+        let core_min_h = 54.0;
         for i in core {
             min_heights[i] = core_min_h * raw_weights[i] / core_w;
         }
@@ -853,15 +803,6 @@ pub fn paint_stackup_diagram(
         cur_y += h;
     }
 
-    // Pointer hit-test for layer selection & hover tooltips
-    let hovered_layer = hover_pos.and_then(|p| {
-        layer_rects
-            .iter()
-            .enumerate()
-            .find(|(_, r)| p.y >= r.top() && p.y <= r.bottom() && p.x >= canvas_rect.left() && p.x <= canvas_rect.right())
-            .map(|(i, _)| i)
-    });
-
     // High-contrast Impedance Lab PCB palette
     let cu_fill = if dark {
         Color32::from_rgb(230, 184, 58)
@@ -878,8 +819,6 @@ pub fn paint_stackup_diagram(
     // 1. Draw layers
     let mut diel_stripe = 0usize;
     for (idx, (layer, rect)) in stackup.layers.iter().zip(&layer_rects).enumerate() {
-        let is_selected = selected_layer == Some(idx);
-        let is_hovered = hovered_layer == Some(idx);
         let signal_row = rows.iter().find(|row| row.layer == idx);
 
         if is_conformal_mask(idx) {
@@ -888,44 +827,27 @@ pub fn paint_stackup_diagram(
         }
 
         match &layer.kind {
-            StackupLayerKind::Dielectric {
-                epsilon_r,
-                kind,
-                material,
-                ..
-            } => {
+            StackupLayerKind::Dielectric { kind, material, .. } => {
                 let stripe = diel_stripe;
                 if *kind == DielectricKind::Dielectric {
                     diel_stripe += 1;
                 }
                 let fill = dielectric_stripe_fill(*kind, material, &layer.name, stripe, dark);
                 painter.rect_filled(*rect, 0.0, fill);
-                let outline = if is_selected {
-                    Stroke::new(2.0, ui.visuals().selection.stroke.color)
-                } else if is_hovered {
-                    Stroke::new(1.2, ink.gamma_multiply(0.5))
-                } else {
-                    Stroke::new(0.6, fill.linear_multiply(0.75))
-                };
+                let outline = Stroke::new(0.6, fill.linear_multiply(0.75));
                 painter.rect_stroke(*rect, 0.0, outline, StrokeKind::Inside);
 
                 // Left-aligned symbolic ER tag inside dielectric (like "ER1" in reference)
                 if rect.height() >= 16.0
                     && stackup.layers[idx].is_dielectric()
                 {
-                    let er_text = if overlay.show_numeric_values {
-                        format!("εr = {epsilon_r:.2}")
-                    } else {
-                        format!("ER{idx}")
-                    };
                     let er_col = if dark {
                         Color32::from_rgb(235, 248, 235)
                     } else {
                         Color32::from_rgb(14, 24, 14)
                     };
                     let at = Pos2::new(rect.left() + 8.0, rect.center().y);
-                    let style = dimension(&format!("ER{idx}"), er_col);
-                    style.text(&painter, at, Align2::LEFT_CENTER, &er_text, 13.0);
+                    painter.text(at, Align2::LEFT_CENTER, format!("ER{idx}"), FontId::proportional(13.0), er_col);
                 }
             }
             StackupLayerKind::Copper { content, .. } => match content.is_plane() {
@@ -944,14 +866,7 @@ pub fn paint_stackup_diagram(
                     painter.rect_stroke(
                         *rect,
                         0.0,
-                        Stroke::new(
-                            if is_selected { 2.0 } else { 0.8 },
-                            if is_selected {
-                                ui.visuals().selection.stroke.color
-                            } else {
-                                cu_stroke
-                            },
-                        ),
+                        Stroke::new(0.8, cu_stroke),
                         StrokeKind::Inside,
                     );
                 }
@@ -991,12 +906,6 @@ pub fn paint_stackup_diagram(
                             painter.add(Shape::convex_polygon(pts, mask_fill, Stroke::NONE));
                         }
                         if stackup.layers[m_idx].is_dielectric() {
-                            let mask_er = stackup.layers[m_idx].epsilon_r().unwrap_or(3.5);
-                            let er_text = if overlay.show_numeric_values {
-                                format!("εr = {mask_er:.2}")
-                            } else {
-                                format!("ER{m_idx}")
-                            };
                             // A flood covers the mask on the board, but not the mask on itself
                             let covered = copper().any(|c| c.x[0] < rect.left() + 8.0);
                             let y = if covered { cap.center().y } else { base.center().y };
@@ -1006,8 +915,8 @@ pub fn paint_stackup_diagram(
                                 Color32::from_rgb(10, 22, 12)
                             };
                             let at = Pos2::new(rect.left() + 8.0, y);
-                            let style = dimension(&format!("ER{m_idx}"), color);
-                            style.text(&painter, at, Align2::LEFT_CENTER, &er_text, 13.0);
+                            let text = format!("ER{m_idx}");
+                            painter.text(at, Align2::LEFT_CENTER, text, FontId::proportional(13.0), color);
                         }
                     } else if signal_row.is_some() {
                         // Embedded copper lies in the dielectric that covers it, other copper in air
@@ -1079,15 +988,6 @@ pub fn paint_stackup_diagram(
                             StrokeKind::Inside,
                         );
                     }
-
-                    if is_selected {
-                        painter.rect_stroke(
-                            *rect,
-                            0.0,
-                            Stroke::new(1.5, ui.visuals().selection.stroke.color),
-                            StrokeKind::Inside,
-                        );
-                    }
                 }
             },
         }
@@ -1118,21 +1018,9 @@ pub fn paint_stackup_diagram(
     let ext_left = canvas_rect.left() + 6.0;
     for (idx, (layer, rect)) in stackup.layers.iter().zip(&layer_rects).enumerate() {
         let label = if layer.is_dielectric() {
-            if overlay.show_numeric_values {
-                unit.format(layer.thickness_m)
-            } else {
-                format!("H{idx}")
-            }
+            format!("H{idx}")
         } else if rows.iter().any(|row| row.layer == idx) {
-            if overlay.show_numeric_values {
-                if layer.thickness_m == 0.0 {
-                    "PEC".to_owned()
-                } else {
-                    unit.format(layer.thickness_m)
-                }
-            } else {
-                format!("T{idx}")
-            }
+            format!("T{idx}")
         } else {
             continue;
         };
@@ -1149,8 +1037,7 @@ pub fn paint_stackup_diagram(
         draw_dashed_h_line(&painter, ext_left, ext_top, rect.top(), ext_col);
         draw_dashed_h_line(&painter, ext_left, ext_bottom, rect.bottom(), ext_col);
 
-        let symbol = format!("{}{idx}", if layer.is_dielectric() { 'H' } else { 'T' });
-        draw_v_arrow_dimension(&painter, dim_x, rect.y_range(), &label, dimension(&symbol, ink));
+        draw_v_arrow_dimension(&painter, dim_x, rect.y_range(), &label, ink);
     }
 
     // 4. Widths at the bottom (W, CW) and gaps (S, CS) below the copper, widths at the top (W0, CW0)
@@ -1169,31 +1056,25 @@ pub fn paint_stackup_diagram(
         } else {
             Color32::from_rgb(16, 20, 26)
         };
-        // Values are wider than most gaps, so those get a row of their own
-        let gap_arrow_y = if overlay.show_numeric_values { arrow_y + 20.0 } else { arrow_y };
         let drop_col = dim_col.gamma_multiply(0.5);
-        let text = |symbol: &str, value_m: f64| {
-            if overlay.show_numeric_values { unit.format(value_m) } else { symbol.to_owned() }
-        };
 
         for piece in &layout.copper {
             // A flood has no width to show
-            let Some(width_m) = piece.width_m else { continue };
+            if piece.width_m.is_none() {
+                continue;
+            }
             let symbol = if piece.is_guard { "CW" } else { "W" };
             for x in piece.x {
                 draw_dashed_v_line(&painter, x, sig_rect.bottom(), arrow_y + 4.0, drop_col);
             }
             let [x0, x1] = piece.x;
-            let style = dimension(symbol, dim_col);
-            draw_h_arrow_dimension(&painter, x0, x1, arrow_y, &text(symbol, width_m), style, false);
+            draw_h_arrow_dimension(&painter, x0, x1, arrow_y, symbol, dim_col, false);
             if piece.lean != [0.0; 2] {
                 let [x0, x1] = piece.top_x();
                 for x in [x0, x1] {
                     draw_dashed_v_line(&painter, x, top_arrow_y - 4.0, sig_rect.top(), drop_col);
                 }
-                let symbol = format!("{symbol}0");
-                let label = text(&symbol, width_m - 2.0 * layout.lean_m);
-                draw_h_arrow_dimension(&painter, x0, x1, top_arrow_y, &label, dimension(&symbol, dim_col), true);
+                draw_h_arrow_dimension(&painter, x0, x1, top_arrow_y, &format!("{symbol}0"), dim_col, true);
             }
         }
 
@@ -1201,18 +1082,17 @@ pub fn paint_stackup_diagram(
         let mut copper: Vec<&CopperPx> = layout.copper.iter().collect();
         copper.sort_by(|a, b| a.x[0].total_cmp(&b.x[0]));
         for pair in copper.windows(2) {
-            let (symbol, gap_m) = if pair.iter().any(|c| c.is_guard) {
-                ("CS", overlay.guard.map(|g| g.gap_m))
+            let (symbol, is_shown) = if pair.iter().any(|c| c.is_guard) {
+                ("CS", overlay.guard.is_some())
             } else {
-                ("S", overlay.pair_gap_m)
+                ("S", overlay.pair_gap_m.is_some())
             };
-            if let Some(gap_m) = gap_m {
+            if is_shown {
                 let (x0, x1) = (pair[0].x[1], pair[1].x[0]);
                 for x in [x0, x1] {
-                    draw_dashed_v_line(&painter, x, sig_rect.bottom(), gap_arrow_y + 4.0, drop_col);
+                    draw_dashed_v_line(&painter, x, sig_rect.bottom(), arrow_y + 4.0, drop_col);
                 }
-                let label = text(symbol, gap_m);
-                draw_h_arrow_dimension(&painter, x0, x1, gap_arrow_y, &label, dimension(symbol, dim_col), false);
+                draw_h_arrow_dimension(&painter, x0, x1, arrow_y, symbol, dim_col, false);
             }
         }
 
@@ -1231,17 +1111,15 @@ pub fn paint_stackup_diagram(
             draw_dashed_v_line(&painter, x1, y - 4.0, lower_rect.top(), dim_col);
             let x_left = x0.min(x1);
             let label = if broadside.offset_m == 0.0 {
-                "BS = 0".to_owned()
+                "BS = 0"
             } else {
-                draw_h_arrow_dimension(&painter, x_left, x0.max(x1), y, "", dimension("BS", dim_col), true);
-                text("BS", broadside.offset_m)
+                draw_h_arrow_dimension(&painter, x_left, x0.max(x1), y, "", dim_col, true);
+                "BS"
             };
             let at = Pos2::new(x_left + 5.0, y - 2.0);
-            dimension("BS", dim_col).text(&painter, at, Align2::LEFT_BOTTOM, &label, 12.0);
+            painter.text(at, Align2::LEFT_BOTTOM, label, FontId::proportional(12.0), dim_col);
         }
     }
-
-    hovered_layer
 }
 
 /// A trace or guard as drawn: its edges in pixels.
@@ -1306,8 +1184,6 @@ struct SignalRowPx {
 struct SignalXLayout {
     /// Traces from left to right, then the guards.
     copper: Vec<CopperPx>,
-    /// How far the sides of the copper lean in, in metres.
-    lean_m: f64,
     via_centers_x: Option<[f32; 2]>,
     via_half_width_px: f32,
 }
@@ -1425,7 +1301,6 @@ fn compute_signal_x_layout(
 
     Some(SignalXLayout {
         copper,
-        lean_m: 0.5 * (w_bot_m - w_top_m),
         via_centers_x,
         via_half_width_px,
     })
@@ -1497,38 +1372,18 @@ fn draw_dashed_v_line(painter: &egui::Painter, x: f32, y0: f32, y1: f32, color: 
     }
 }
 
-/// How a dimension or the name of a material is drawn.
-#[derive(Clone, Copy)]
-struct DimensionStyle {
-    /// Of the line. The text has its colour.
-    stroke: Stroke,
-    /// Behind the text of the one that is marked, as its colour doesn't stand out from every layer.
-    plate: Option<Color32>,
-}
-
-impl DimensionStyle {
-    fn text(self, painter: &egui::Painter, at: Pos2, align: Align2, text: &str, size: f32) {
-        let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(size), self.stroke.color);
-        let rect = align.anchor_size(at, galley.size());
-        if let Some(plate) = self.plate.filter(|_| !text.is_empty()) {
-            painter.rect_filled(rect.expand2(Vec2::new(3.0, 0.0)), 2.0, plate);
-        }
-        painter.galley(rect.min, galley, self.stroke.color);
-    }
-}
-
 fn draw_v_arrow_dimension(
     painter: &egui::Painter,
     x: f32,
     y: egui::Rangef,
     label: &str,
-    style: DimensionStyle,
+    color: Color32,
 ) {
-    let (y0, y1, color) = (y.min, y.max, style.stroke.color);
+    let (y0, y1) = (y.min, y.max);
     if (y1 - y0).abs() < 6.0 {
         return;
     }
-    painter.line_segment([Pos2::new(x, y0 + 1.0), Pos2::new(x, y1 - 1.0)], style.stroke);
+    painter.line_segment([Pos2::new(x, y0 + 1.0), Pos2::new(x, y1 - 1.0)], Stroke::new(1.1, color));
     // Arrowheads
     let ah = 4.0_f32;
     let aw = 2.6_f32;
@@ -1550,7 +1405,8 @@ fn draw_v_arrow_dimension(
         color,
         Stroke::NONE,
     ));
-    style.text(painter, Pos2::new(x - 5.0, 0.5 * (y0 + y1)), Align2::RIGHT_CENTER, label, 12.0);
+    let at = Pos2::new(x - 5.0, 0.5 * (y0 + y1));
+    painter.text(at, Align2::RIGHT_CENTER, label, FontId::proportional(12.0), color);
 }
 
 fn draw_h_arrow_dimension(
@@ -1559,14 +1415,13 @@ fn draw_h_arrow_dimension(
     x1: f32,
     y: f32,
     label: &str,
-    style: DimensionStyle,
+    color: Color32,
     above: bool,
 ) {
     if (x1 - x0).abs() < 8.0 {
         return;
     }
-    let color = style.stroke.color;
-    painter.line_segment([Pos2::new(x0 + 1.0, y), Pos2::new(x1 - 1.0, y)], style.stroke);
+    painter.line_segment([Pos2::new(x0 + 1.0, y), Pos2::new(x1 - 1.0, y)], Stroke::new(1.1, color));
     let ah = 4.0_f32;
     let aw = 2.6_f32;
     painter.add(Shape::convex_polygon(
@@ -1592,7 +1447,7 @@ fn draw_h_arrow_dimension(
     } else {
         (y + 4.0, Align2::CENTER_TOP)
     };
-    style.text(painter, Pos2::new(0.5 * (x0 + x1), ty), align, label, 12.0);
+    painter.text(Pos2::new(0.5 * (x0 + x1), ty), align, label, FontId::proportional(12.0), color);
 }
 
 fn dielectric_stripe_fill(

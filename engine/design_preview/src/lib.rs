@@ -13,7 +13,7 @@ pub mod model;
 pub mod view;
 
 pub use model::{
-    Axis, DesignKind, Edited, Features, LayerName, Look, Measure, Note, NotePlace, NoteText, NoteTone,
+    Axis, DesignKind, Edited, Features, HoleGrid, LayerName, Look, Measure, Note, NotePlace, NoteText, NoteTone,
     Outline, Part, Preview, PreviewDimension, PreviewLabel, PreviewSolid, PreviewView, Size, StackRole, Step, ZMap,
     ZStretch, stretch_shape,
 };

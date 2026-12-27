@@ -24,6 +24,7 @@ use std::sync::{
 };
 
 use cgmath::{InnerSpace, Matrix4, Point3, SquareMatrix as _, Vector3, Vector4};
+use ec_fdtd_3d::Aabb;
 use egui::{
     Align, Align2, Color32, FontId, Layout, Pos2, Rect, Sense, Shape, Stroke, Ui, UiBuilder, Vec2, pos2, vec2,
 };
@@ -31,7 +32,7 @@ use pcb_stackup::{LengthUnit, PcbTheme};
 use visualiser_ui::ui::{checkbox, icon_text, icons, slider, toolbar_group};
 
 use crate::{
-    DesignKind, Edited, Features, LayerName, Note, NotePlace, NoteTone, Preview, PreviewDimension, PreviewLabel,
+    DesignKind, Edited, Features, LayerName, Look, Measure, Note, NotePlace, NoteTone, Part as _, Preview, PreviewDimension, PreviewLabel,
     PreviewView, Size,
 };
 
@@ -231,6 +232,8 @@ pub struct DesignPreview3d<K: DesignKind> {
     /// On its way to the spotlight or back; kept once it's there.
     glide: Option<Glide>,
     focus: Features,
+    /// The layer of the stackup that is outlined, by its index.
+    pub selected_layer: Option<usize>,
     /// Fit what's in focus to the view, from whatever direction it's seen: until zoomed.
     fitted: bool,
     /// Whether it has its buttons along the top (and keeps the picture clear of them).
@@ -263,6 +266,7 @@ impl<K: DesignKind> DesignPreview3d<K> {
             own_camera: None,
             glide: None,
             focus: Features::ALL,
+            selected_layer: None,
             fitted: true,
             controls: true,
             pcb_theme: PcbTheme::default(),
@@ -307,7 +311,17 @@ impl<K: DesignKind> DesignPreview3d<K> {
             let mesh = Arc::new(build_mesh(&preview, self.pcb_theme));
             Drawn { preview, mesh }
         });
+        if !self.has(self.focus) {
+            self.set_focus(Features::ALL);
+        }
         self.generation += 1;
+    }
+
+    /// Whether anything drawn is one of `features`.
+    fn has(&self, features: Features) -> bool {
+        let Ok(d) = &self.drawn else { return true };
+        let mut each = Features::EACH.iter().zip(&d.mesh.feature_bounds);
+        each.any(|(feature, bounds)| bounds.is_some() && features.contains(*feature))
     }
 
     /// The points that can be dragged from now on.
@@ -564,9 +578,18 @@ impl<K: DesignKind> DesignPreview3d<K> {
                     painter.add(Shape::line(ring.clone(), band));
                     painter.extend(Shape::dashed_line(ring, Stroke::new(1.5, ink), 6.0, 4.0));
                 }
+                if let Some(outline) = self.selected_layer.and_then(|layer| layer_outline(d, layer)) {
+                    let points = outline.iter().map(|p| ndc_to_screen(inner, view_proj * p.extend(1.0)));
+                    let stroke = Stroke::new(1.5, visuals.selection.stroke.color);
+                    painter.add(Shape::closed_line(hull(points.collect()), stroke));
+                }
                 let mut annotate = Annotator::new(&painter, rect, inner, view_proj, &d.mesh, &visuals);
                 if let (Some(pointed), None) = (self.pointed, self.editing) {
-                    annotate.pointed(&d.preview.dimensions, unit, pointed);
+                    annotate.mark(d.preview.dimensions.iter().filter(|dim| pointed.shows(&dim.dimension)), unit);
+                }
+                if let (Some(editing), Some(_)) = (self.editing, &plan) {
+                    let edited = d.preview.dimensions.iter().filter(|dim| editing.shows(&dim.dimension));
+                    annotate.mark(edited.filter(|dim| dim.measure == Measure::Straight), unit);
                 }
                 // A drawing's dimensions round the picture first, then the labels where there's
                 // room: ports, stubs and the ring before the layers. Inside a drawing the layers
@@ -650,13 +673,7 @@ impl<K: DesignKind> DesignPreview3d<K> {
             .into_iter()
             .reduce(|[a, b], [c, e]| [a.zip(c, f32::min), b.zip(e, f32::max)])
             .unwrap_or([d.mesh.to_model(b.min), d.mesh.to_model(b.max)]);
-        std::array::from_fn(|i| {
-            Vector3::new(
-                if i & 1 == 0 { lo.x } else { hi.x },
-                if i & 2 == 0 { lo.y } else { hi.y },
-                if i & 4 == 0 { lo.z } else { hi.z },
-            )
-        })
+        corners([lo, hi])
     }
 
     /// How far from the middle of the picture what should be in view gets, seen by `camera`: 1 is
@@ -728,12 +745,13 @@ impl<K: DesignKind> DesignPreview3d<K> {
             .iter()
             .copied()
             .find(|&v| self.own_camera().turned_to(v) == self.own_camera());
-        if let Some(view) = button_group(&mut left, &views, current) {
+        if let Some(view) = button_group(&mut left, &views, current, |_| true) {
             // Picked during an edit, it's the view to go back to.
             let own = self.own_camera.as_mut().unwrap_or(&mut self.camera);
             *own = own.turned_to(view);
         }
-        if let Some(focus) = button_group(&mut left, K::FOCUSES, Some(self.focus)) {
+        let focus = button_group(&mut left, K::FOCUSES, Some(self.focus), |focus| self.has(focus));
+        if let Some(focus) = focus {
             self.set_focus(focus);
         }
 
@@ -755,6 +773,44 @@ impl<K: DesignKind> DesignPreview3d<K> {
         });
     }
 
+    /// The layer of the stackup under screen point `p` in the last frame, by its index: that of the nearest part, or of
+    /// the copper just under a solder mask.
+    pub fn layer_at(&self, p: Pos2) -> Option<usize> {
+        let ((rect, view_proj), Ok(d)) = (self.last?, &self.drawn) else { return None };
+        if !rect.contains(p) {
+            return None;
+        }
+        let inverse = view_proj.invert()?;
+        let near = from_screen(rect, inverse, p, 0.0);
+        let along = from_screen(rect, inverse, p, 1.0) - near;
+        let mut hits: Vec<(f32, Look, usize)> = (d.preview.solids.iter())
+            .filter(|solid| solid.part.look() != Look::Cut)
+            .filter_map(|solid| {
+                let [lo, hi] = model_box(d, &solid.shape.aabb());
+                // Where the line of sight goes into the box and out of it
+                let (mut enter, mut leave) = (0.0f32, 1.0f32);
+                for k in 0..3 {
+                    if along[k].abs() < 1e-6 {
+                        if near[k] < lo[k] || near[k] > hi[k] {
+                            return None;
+                        }
+                        continue;
+                    }
+                    let (a, b) = ((lo[k] - near[k]) / along[k], (hi[k] - near[k]) / along[k]);
+                    (enter, leave) = (enter.max(a.min(b)), leave.min(a.max(b)));
+                }
+                (enter <= leave).then_some((enter, solid.part.look(), solid.part.layer()?))
+            })
+            .collect();
+        hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let &(first, look, layer) = hits.first()?;
+        let is_copper = |look: Look| !matches!(look, Look::Dielectric | Look::SolderMask);
+        // Copper ends flush with the board, and is what is meant where a mask is over it
+        let behind = if look == Look::SolderMask { 0.05 } else { 1e-4 };
+        let copper = hits.iter().find(|hit| is_copper(hit.1) && hit.0 - first <= behind);
+        Some(copper.map_or(layer, |hit| hit.2))
+    }
+
     /// The handle under screen point `p` in the last frame.
     fn handle_at(&self, p: Pos2) -> Option<usize> {
         self.handles
@@ -773,14 +829,20 @@ impl<K: DesignKind> DesignPreview3d<K> {
 }
 
 /// Buttons side by side in one frame, the `current` one selected. Returns the one clicked.
-fn button_group<T: Copy + PartialEq>(ui: &mut Ui, items: &[(T, &str)], current: Option<T>) -> Option<T> {
+fn button_group<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    items: &[(T, &str)],
+    current: Option<T>,
+    is_enabled: impl Fn(T) -> bool,
+) -> Option<T> {
     let mut picked = None;
     toolbar_group(ui, |ui| {
         // Narrower than usual, to fit above the preview
         ui.spacing_mut().button_padding = vec2(4.0, 2.0);
         ui.spacing_mut().item_spacing.x = 1.0;
         for &(value, label) in items {
-            if ui.selectable_label(current == Some(value), label).clicked() {
+            let button = egui::Button::selectable(current == Some(value), label);
+            if ui.add_enabled(is_enabled(value), button).clicked() {
                 picked = Some(value);
             }
         }
@@ -792,16 +854,62 @@ fn ndc_to_screen(rect: Rect, clip: Vector4<f32>) -> Pos2 {
     pos2(rect.center().x + 0.5 * x * rect.width(), rect.center().y - 0.5 * y * rect.height())
 }
 
-/// Where screen point `p` lands on the plane `z` (model units).
-fn unproject(rect: Rect, view_proj: Matrix4<f32>, p: Pos2, z: f32) -> Option<Vector3<f32>> {
-    let inv = view_proj.invert()?;
+/// The point at `depth` under screen point `p` (model units), 0 being the nearest and 1 the furthest that is drawn.
+fn from_screen(rect: Rect, inverse_view_proj: Matrix4<f32>, p: Pos2, depth: f32) -> Vector3<f32> {
     let x = 2.0 * (p.x - rect.center().x) / rect.width();
     let y = -2.0 * (p.y - rect.center().y) / rect.height();
-    let at = |depth: f32| {
-        let v = inv * Vector4::new(x, y, depth, 1.0);
-        v.truncate() / v.w
+    let v = inverse_view_proj * Vector4::new(x, y, depth, 1.0);
+    v.truncate() / v.w
+}
+
+/// The box that `aabb` is drawn in (model units). A sheet has the thickness that it is drawn with.
+fn model_box<K: DesignKind>(d: &Drawn<K>, aabb: &Aabb) -> [Vector3<f32>; 2] {
+    let thicker = Vector3::new(0.0, 0.0, if aabb.max.z > aabb.min.z { 0.0 } else { 0.5 * d.mesh.sheet_m });
+    [d.mesh.to_model(aabb.min - thicker), d.mesh.to_model(aabb.max + thicker)]
+}
+
+/// The corners of the box round everything on `layer` (model units).
+fn layer_outline<K: DesignKind>(d: &Drawn<K>, layer: usize) -> Option<[Vector3<f32>; 8]> {
+    let on_layer = d.preview.solids.iter().filter(|s| s.part.look() != Look::Cut && s.part.layer() == Some(layer));
+    let boxes = on_layer.map(|solid| model_box(d, &solid.shape.aabb()));
+    boxes.reduce(|[a, b], [c, e]| [a.zip(c, f32::min), b.zip(e, f32::max)]).map(corners)
+}
+
+fn corners([lo, hi]: [Vector3<f32>; 2]) -> [Vector3<f32>; 8] {
+    std::array::from_fn(|i| {
+        Vector3::new(
+            if i & 1 == 0 { lo.x } else { hi.x },
+            if i & 2 == 0 { lo.y } else { hi.y },
+            if i & 4 == 0 { lo.z } else { hi.z },
+        )
+    })
+}
+
+/// The convex outline round `points`.
+fn hull(mut points: Vec<Pos2>) -> Vec<Pos2> {
+    points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    let half = |points: &mut dyn Iterator<Item = &Pos2>| {
+        let mut out: Vec<Pos2> = Vec::new();
+        for &p in points {
+            while let [.., a, b] = out[..]
+                && (b - a).x * (p - b).y - (b - a).y * (p - b).x <= 0.0
+            {
+                out.pop();
+            }
+            out.push(p);
+        }
+        out.pop();
+        out
     };
-    let (a, b) = (at(0.0), at(1.0));
+    let mut outline = half(&mut points.iter());
+    outline.extend(half(&mut points.iter().rev()));
+    outline
+}
+
+/// Where screen point `p` lands on the plane `z` (model units).
+fn unproject(rect: Rect, view_proj: Matrix4<f32>, p: Pos2, z: f32) -> Option<Vector3<f32>> {
+    let inverse = view_proj.invert()?;
+    let (a, b) = (from_screen(rect, inverse, p, 0.0), from_screen(rect, inverse, p, 1.0));
     let dz = b.z - a.z;
     if dz.abs() < 1e-9 {
         return None;
@@ -856,10 +964,14 @@ impl<'a> Annotator<'a> {
         true
     }
 
-    /// Marks the dimensions of `pointed` where they are on the board, with their symbol and value.
-    fn pointed<E: Edited>(&mut self, dimensions: &[PreviewDimension<E::Size>], unit: LengthUnit, pointed: E) {
+    /// Marks `dimensions` where they are on the board, with their symbol and value.
+    fn mark<'d, S: Size + 'd>(
+        &mut self,
+        dimensions: impl Iterator<Item = &'d PreviewDimension<S>>,
+        unit: LengthUnit,
+    ) {
         let (ink, band) = (self.visuals.selection.stroke.color, self.visuals.extreme_bg_color);
-        for dim in dimensions.iter().filter(|dim| pointed.shows(&dim.dimension)) {
+        for dim in dimensions {
             let [from, to] = [dim.from, dim.to].map(|p| self.screen(p));
             let along = to - from;
             // On a band of the background, to stand out from copper of any colour

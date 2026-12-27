@@ -1,5 +1,6 @@
 //! The controls change the design as they say, without a window, a solver or a GPU.
 
+use design_preview::Features;
 use egui::accesskit::Role;
 use egui_kittest::{
     Harness,
@@ -8,6 +9,7 @@ use egui_kittest::{
 use line_design::{HatchAngle, PlaneHatch, TraceEtch};
 use pcb_stackup::{DielectricKind, PcbStackup, StackupLayerKind};
 use rf_math::LineTarget;
+use transmission_line_3d::LinePart;
 use visualiser_ui::ui::{icons, theme};
 
 use super::*;
@@ -82,28 +84,9 @@ fn assert_valid(h: &Panels) {
     h.state().line.validate().unwrap_or_else(|why| panic!("{why}: {:?}", h.state().line));
 }
 
-/// The middle of every label `text` in the drawing of the board, which is painted without widgets.
-fn painted(h: &Panels, text: &str) -> Vec<egui::Pos2> {
-    fn visit(shape: &egui::Shape, text: &str, found: &mut Vec<egui::Pos2>) {
-        match shape {
-            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| visit(s, text, found)),
-            egui::Shape::Text(t) if t.galley.text() == text => found.push(t.visual_bounding_rect().center()),
-            _ => {}
-        }
-    }
-    // The list of layers and the parameters have the same letters. The list is above the drawing, cut off where it
-    // scrolls, and the parameters are in the next column
-    let parameters_x = h.get_by_label("Copper loss (2D)").rect().left();
-    let list = h.get_by_label("L0:").rect();
-    let clips = h.output().shapes.iter().map(|clipped| clipped.clip_rect);
-    let list_bottom = clips
-        .filter(|clip| clip.contains(list.center()) && clip.height() < LAYER_LIST_HEIGHT + 20.0)
-        .map(|clip| clip.bottom())
-        .fold(list.bottom(), f32::max);
-    let mut found = Vec::new();
-    h.output().shapes.iter().for_each(|clipped| visit(&clipped.shape, text, &mut found));
-    found.retain(|pos| pos.x < parameters_x && pos.y > list_bottom);
-    found
+/// How often the 3D drawing of the board says `text`.
+fn drawn(h: &Panels, text: &str) -> usize {
+    h.state().designer.preview3d.drawn_labels().iter().filter(|label| *label == text).count()
 }
 
 /// The texts painted in `color`.
@@ -281,22 +264,18 @@ fn the_controls_reach_every_kind_of_line() {
 #[test]
 fn the_broadside_spacing_is_edited_drawn_and_searched() {
     let mut h = harness(preset("Microstrip Broadside Mirrored Pair"));
-    assert_eq!((painted(&h, "BS = 0").len(), painted(&h, "BS").len()), (1, 0));
-    for label in ["T1", "T3", "H0", "H2", "H4"] {
-        assert_eq!(painted(&h, label).len(), 1, "{label}");
-    }
-
     set(&mut h, "BS on L3", "0.3");
     let offset_m = h.state().line.broadside.unwrap().offset_m;
     assert!((offset_m - 0.3e-3).abs() < 1e-9, "{offset_m}");
 
-    // The label is between the layers
-    let y = |text: &str| painted(&h, text)[0].y;
-    assert!(y("T1") < y("BS") && y("BS") < y("T3"));
-    assert!(painted(&h, "BS = 0").is_empty());
-    h.state_mut().designer.has_numbers = true;
+    // While it is edited, the drawing shows it, as a letter or a number
+    click(&mut h, "BS on L3");
+    assert_eq!((drawn(&h, "BS"), drawn(&h, "0.30 mm")), (1, 0));
+    h.state_mut().designer.preview3d.settings.numeric = true;
     h.run();
-    assert_eq!(painted(&h, "0.30 mm").len(), 1);
+    assert_eq!((drawn(&h, "BS"), drawn(&h, "0.30 mm")), (0, 1));
+    h.key_press(egui::Key::Escape);
+    h.run();
 
     click(&mut h, "Find BS");
     assert_eq!(h.state().searched, Some(LineParam::BroadsideOffset));
@@ -352,42 +331,101 @@ fn the_layers_are_edited_and_selected_by_themselves() {
     assert_eq!(h.state().searched, Some(LineParam::LayerEpsilonR(3)));
 }
 
-/// The drawing marks what the size under the pointer measures, with letters and with numbers.
+/// A field under the pointer marks its size and leaves the camera alone. One that is edited turns the camera to its size,
+/// and back afterwards.
 #[test]
-fn the_size_in_use_is_marked_in_the_drawing() {
-    let mut h = harness(preset("Stripline Coplanar Differential"));
-    let marked = |h: &Panels| h.state().designer.marked.clone();
-    assert_eq!(marked(&h), None);
+fn the_drawing_shows_the_size_in_use() {
+    let mut line = preset("Stripline Coplanar Differential");
+    line.hatch_below = Some(PlaneHatch::default());
+    let mut h = harness(line);
+    let spotlight = |h: &Panels| (h.state().designer.spotlight.editing, h.state().designer.spotlight.pointed);
+    let camera = |h: &Panels| h.state().designer.preview3d.camera;
+    let own = camera(&h);
     let fields = [
-        ("W on L2", "W"),
-        ("S on L2", "S"),
-        ("Angle on L2", "W0"),
-        ("Gap, guard", "CS"),
-        ("Thickness of L2", "T2"),
-        ("Height of L1", "H1"),
-        ("Dielectric constant of L3", "ER3"),
+        ("W on L2", LineSize::TraceWidth, "W"),
+        ("S on L2", LineSize::PairGap, "S"),
+        ("Angle on L2", LineSize::TopWidth, "W0"),
+        ("Gap, guard", LineSize::GuardGap, "CS"),
+        ("Width, guard", LineSize::GuardWidth, "CW"),
+        ("Pitch, guard", LineSize::ViaPitch, "VP"),
+        ("Thickness of L2", LineSize::CopperThickness { layer: 2 }, "T2"),
+        ("Hatch bar of L4", LineSize::HatchBar { layer: 4 }, "Bar"),
+        ("Hatch gap of L4", LineSize::HatchGap { layer: 4 }, "Gap"),
+        ("Height of L1", LineSize::DielectricHeight { layer: 1 }, "H1"),
+        ("Dielectric constant of L3", LineSize::EpsilonR { layer: 3 }, "ER3"),
     ];
-    for (field, symbol) in fields {
+    for (field, size, symbol) in fields {
         h.get_by_label(field).hover();
         h.run();
-        assert_eq!(marked(&h).as_deref(), Some(symbol), "{field}");
+        assert_eq!(spotlight(&h), (None, Some(size)), "{field}");
+        assert_eq!(camera(&h), own, "{field}");
         let accent = visualiser_ui::ui::Palette::of(true).accent;
-        for has_numbers in [false, true] {
-            h.state_mut().designer.has_numbers = has_numbers;
-            h.run();
-            let is_drawn = in_color(&h, accent).any(|text| has_numbers || text == symbol);
-            assert!(is_drawn, "{field}, numbers: {has_numbers}");
-        }
-        h.state_mut().designer.has_numbers = false;
+        // The height of a layer stands for its constant, which no dimension measures
+        let letter = if symbol == "ER3" { "H3" } else { symbol };
+        assert!(in_color(&h, accent).any(|text| text.starts_with(letter)), "{field}");
+
+        click(&mut h, field);
+        assert_eq!(spotlight(&h).0, Some(size), "{field}");
+        let labels = h.state().designer.preview3d.drawn_labels();
+        assert!(labels.iter().any(|label| label.starts_with(symbol)), "{field}: {labels:?}");
+        assert_ne!(camera(&h), own, "{field}");
+        // Also when the pointer leaves
+        h.hover_at(egui::pos2(1.0, 1.0));
+        h.run();
+        assert_eq!(spotlight(&h), (Some(size), None), "{field}");
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert_eq!((spotlight(&h), camera(&h)), ((None, None), own), "{field}");
     }
-    // One that is typed into stays marked when the pointer leaves
-    click(&mut h, "W on L2");
-    h.hover_at(egui::pos2(1.0, 1.0));
-    h.run();
-    assert_eq!(marked(&h).as_deref(), Some("W"));
-    h.key_press(egui::Key::Escape);
-    h.run();
-    assert_eq!(marked(&h), None);
+}
+
+/// A click on a layer selects it in the tables too, and what the mask covers wins over the mask.
+#[test]
+fn a_click_in_the_drawing_selects_a_layer() {
+    let mut h = harness(preset("Microstrip Single"));
+    let selected = |h: &Panels| h.state().designer.selected_layer;
+    let trace = h.state().line.signal_layer_index;
+    let plane = h.state().line.plane_below_index().unwrap();
+    let middle = |h: &Panels, pick: fn(&LinePart) -> bool| {
+        let view = &h.state().designer.preview3d;
+        let aabb = view.preview().unwrap().parts(pick).next().unwrap().shape.aabb();
+        // On the end that the camera looks at
+        let mut at = 0.5 * (aabb.min + aabb.max);
+        at.x = aabb.min.x;
+        view.project(at).unwrap()
+    };
+    let click_at = |h: &mut Panels, at: egui::Pos2| {
+        h.hover_at(at);
+        h.run();
+        for pressed in [true, false] {
+            let (button, modifiers) = (egui::PointerButton::Primary, egui::Modifiers::NONE);
+            h.event(egui::Event::PointerButton { pos: at, button, pressed, modifiers });
+            h.run();
+        }
+    };
+    click(&mut h, "End");
+    let at = middle(&h, |part| matches!(part, LinePart::Trace { .. }));
+    click_at(&mut h, at);
+    assert_eq!(selected(&h), Some(trace));
+    let at = middle(&h, |part| matches!(part, LinePart::Plane { .. }));
+    click_at(&mut h, at);
+    assert_eq!(selected(&h), Some(plane));
+    click(&mut h, "Top");
+    let at = middle(&h, |part| matches!(part, LinePart::Trace { .. }));
+    click_at(&mut h, at + egui::vec2(20.0, 0.0));
+    assert_eq!(selected(&h), Some(trace), "not the mask over it");
+}
+
+/// Only what the line has can be brought into focus, and the drawing goes back to all of it when that goes.
+#[test]
+fn the_focus_follows_the_line() {
+    let mut h = harness(preset("Microstrip Coplanar Single"));
+    let focus = |h: &Panels| h.state().designer.preview3d.focus();
+    click(&mut h, "Guard");
+    assert_eq!(focus(&h), Features::FENCE);
+    click(&mut h, "Coplanar guard");
+    assert_eq!(focus(&h), Features::ALL);
+    assert!(h.get_by_label("Guard").accesskit_node().is_disabled());
 }
 
 /// What is locked while the line is broadside, with the rows of its layers in view.
@@ -436,23 +474,17 @@ fn the_broadside_checkbox_says_why_it_is_disabled() {
     assert_eq!(h.state().line, shielded);
 }
 
-/// Each broadside preset can be switched off and on again, and is drawn with both layers.
+/// Each broadside preset can be switched off and on again.
 #[test]
 fn broadside_presets_load_and_switch() {
     let broadside: Vec<_> = LineConfig::presets().into_iter().filter(|preset| preset.broadside.is_some()).collect();
     assert_eq!(broadside.len(), 8);
     for preset in broadside {
         let mut h = harness(preset.clone());
-        assert_eq!(painted(&h, "BS = 0").len(), 1, "{}", preset.label);
-        let traces = preset.stackup.signal_layer_indices();
-        assert_eq!(traces.len(), 2, "{}", preset.label);
-        for i in traces {
-            assert_eq!(painted(&h, &format!("T{i}")).len(), 1, "{} T{i}", preset.label);
-        }
+        assert_eq!(preset.stackup.signal_layer_indices().len(), 2, "{}", preset.label);
         click(&mut h, "Broadside");
         assert_eq!((h.state().line.broadside, &h.state().line.topology), (None, &preset.topology));
         assert_valid(&h);
-        assert!(painted(&h, "BS = 0").is_empty());
         click(&mut h, "Broadside");
         assert_eq!(h.state().line.broadside, preset.broadside);
         assert_valid(&h);

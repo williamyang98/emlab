@@ -8,7 +8,7 @@ use ec_fdtd_3d::{Profile2d, Shape};
 use gpu_common::primitives::Axis3D;
 use pcb_stackup::{DielectricAppearance, PcbRole, PcbTheme};
 
-use crate::{Features, Look, Part, Preview, Step};
+use crate::{Features, HoleGrid, Look, Part, Preview, Step};
 
 /// Segments round a cylinder's circumference.
 const CYLINDER_SEGMENTS: usize = 28;
@@ -59,7 +59,8 @@ impl Class {
 
 /// A cut for the shader: `a.w` is the kind. A box (0) is `a.xyz..b.xyz`. An upright cylinder (1)
 /// is centre `a.xy`, radius `a.z`, heights `b.xy`. A box turned about `z` (2) is centre `a.xy`,
-/// angle `a.z`, half sizes `b.xy` and heights `b.zw`.
+/// angle `a.z`, half sizes `b.xy` and heights `b.zw`. A [`HoleGrid`] (3) has a crossing at `a.xy`, angle `a.z`, pitch
+/// `b.x`, holes of `b.y` and heights `b.zw`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct CutPrimitive {
@@ -159,10 +160,13 @@ pub fn build_mesh<P: Part, S, N>(preview: &Preview<P, S, N>, theme: PcbTheme) ->
     // Cuts first, so each solid can name the ones that reach it.
     let mut cut_index = vec![u32::MAX; preview.solids.len()];
     for (i, solid) in preview.solids.iter().enumerate() {
-        if let Step::Cut { .. } = solid.step {
-            cut_index[i] = mesh.cuts.len() as u32;
-            mesh.cuts.push(cut_primitive(&mesh, &solid.shape, sheet));
-        }
+        let cut = match &solid.step {
+            Step::Add { .. } => continue,
+            Step::Cut { .. } => cut_primitive(&mesh, &solid.shape, sheet),
+            Step::CutGrid(grid) => grid_primitive(&mesh, grid, &solid.shape, sheet),
+        };
+        cut_index[i] = mesh.cuts.len() as u32;
+        mesh.cuts.push(cut);
     }
 
     // Map stackup copper layer indices to 0-based copper ordinals (0 = top copper, 1 = next, ...).
@@ -288,6 +292,18 @@ fn cut_primitive(mesh: &CpuMesh, shape: &Shape, sheet: f64) -> CutPrimitive {
     }
 }
 
+fn grid_primitive(mesh: &CpuMesh, grid: &HoleGrid, shape: &Shape, sheet: f64) -> CutPrimitive {
+    let (s, b) = (mesh.scale, shape.aabb());
+    let pad = Vector3::new(0.0, 0.0, 0.5 * sheet + 1e-9);
+    let [x, y] = grid.crossing;
+    let c = mesh.to_model(Vector3::new(x, y, 0.0));
+    let [z0, z1] = [b.min - pad, b.max + pad].map(|p| mesh.to_model(p).z);
+    CutPrimitive {
+        a: [c.x, c.y, grid.angle as f32, 3.0],
+        b: [(grid.pitch_m * s) as f32, (grid.hole_m * s) as f32, z0, z1],
+    }
+}
+
 fn add_shape(
     mesh: &mut CpuMesh,
     indices: &mut Vec<u32>,
@@ -340,6 +356,13 @@ fn add_shape(
                 add_cylinder(mesh, indices, Vector3::new(b[0], b[1], *coord), *radius, sheet, color, cuts);
             }
         }
+        Shape::Extruded2d { axis, range, profile: Profile2d::Polygon { vertices } } => {
+            add_prism(mesh, indices, *axis, *range, vertices, color, cuts);
+        }
+        Shape::Sheet2d { normal, coord, profile: Profile2d::Polygon { vertices } } => {
+            let range = (coord - 0.5 * sheet, coord + 0.5 * sheet);
+            add_prism(mesh, indices, *normal, range, vertices, color, cuts);
+        }
         Shape::Cylinder { axis: Axis3D::Z, center, radius, height } => {
             add_cylinder(mesh, indices, *center, *radius, *height, color, cuts);
         }
@@ -351,6 +374,47 @@ fn add_shape(
             let a = other.aabb();
             add_box(mesh, indices, a.min, a.max, Vector3::new(0.0, 0.0, 0.0), identity, color, cuts);
         }
+    }
+}
+
+/// A convex polygon from one end of `range` to the other along `axis`.
+fn add_prism(
+    mesh: &mut CpuMesh,
+    indices: &mut Vec<u32>,
+    axis: Axis3D,
+    range: (f64, f64),
+    polygon: &[[f64; 2]],
+    color: [u8; 4],
+    cuts: [u32; 2],
+) {
+    let point = |[u, v]: [f64; 2], along: f64| match axis {
+        Axis3D::X => Vector3::new(along, u, v),
+        Axis3D::Y => Vector3::new(u, along, v),
+        Axis3D::Z => Vector3::new(u, v, along),
+    };
+    if polygon.len() < 3 {
+        return;
+    }
+    // Anticlockwise as seen from the far end
+    let next = |k: usize| polygon[(k + 1) % polygon.len()];
+    let doubled_area: f64 = (0..polygon.len()).map(|k| polygon[k][0] * next(k)[1] - next(k)[0] * polygon[k][1]).sum();
+    let is_turned = (doubled_area < 0.0) != (axis == Axis3D::Y);
+    let corners: Vec<[f64; 2]> = if is_turned { polygon.iter().rev().copied().collect() } else { polygon.to_vec() };
+    let far = point([0.0, 0.0], 1.0);
+    for k in 0..corners.len() {
+        let (a, b) = (corners[k], corners[(k + 1) % corners.len()]);
+        let side = [point(a, range.0), point(b, range.0), point(b, range.1), point(a, range.1)];
+        let normal = (side[1] - side[0]).cross(far);
+        if normal.magnitude2() > 0.0 {
+            add_quad(mesh, indices, side, normal.normalize(), color, cuts);
+        }
+    }
+    // The ends as fans, two triangles at a time
+    for k in (1..corners.len() - 1).step_by(2) {
+        let fan = [corners[0], corners[k], corners[k + 1], corners[(k + 2) % corners.len()]];
+        add_quad(mesh, indices, fan.map(|c| point(c, range.1)), far, color, cuts);
+        let [a, b, c, d] = fan.map(|c| point(c, range.0));
+        add_quad(mesh, indices, [a, d, c, b], -far, color, cuts);
     }
 }
 
@@ -464,6 +528,60 @@ fn add_cylinder(
                 indices.extend([base, base + 2, base + 1]);
             } else {
                 indices.extend([base, base + 1, base + 2]);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty() -> CpuMesh {
+        CpuMesh {
+            sheet_m: 0.0,
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            opaque_index_count: 0,
+            translucent: Vec::new(),
+            cuts: Vec::new(),
+            cut_lists: Vec::new(),
+            feature_bounds: [None; Features::EACH.len()],
+            centre: Vector3::new(0.0, 0.0, 0.0),
+            scale: 1.0,
+        }
+    }
+
+    /// Every triangle of a prism faces out, whichever way round its outline is given.
+    #[test]
+    fn prisms_are_closed_and_face_out() {
+        let outline = [[0.0, 0.0], [3.0, 0.0], [2.5, 1.0], [0.5, 1.0]];
+        let mut hexagon: Vec<[f64; 2]> = Vec::new();
+        hexagon.extend((0..6).map(|k| f64::from(k) * std::f64::consts::FRAC_PI_3).map(|a| [a.cos(), a.sin()]));
+        for polygon in [outline.to_vec(), hexagon] {
+            let doubled_area = |p: &[[f64; 2]]| -> f64 {
+                (0..p.len()).map(|k| (p[k], p[(k + 1) % p.len()])).map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum()
+            };
+            let volume = 0.5 * doubled_area(&polygon) * 2.0;
+            for is_turned in [false, true] {
+                let mut polygon = polygon.clone();
+                if is_turned {
+                    polygon.reverse();
+                }
+                for axis in [Axis3D::X, Axis3D::Y, Axis3D::Z] {
+                    let mut mesh = empty();
+                    let mut indices = Vec::new();
+                    add_prism(&mut mesh, &mut indices, axis, (1.0, 3.0), &polygon, [0; 4], [0; 2]);
+                    let at = |i: u32| Vector3::from(mesh.vertices[i as usize].position).cast::<f64>().unwrap();
+                    let mut enclosed = 0.0;
+                    for t in indices.as_chunks::<3>().0 {
+                        let [a, b, c] = [at(t[0]), at(t[1]), at(t[2])];
+                        enclosed += a.dot(b.cross(c)) / 6.0;
+                        let normal = Vector3::from(mesh.vertices[t[0] as usize].normal).cast::<f64>().unwrap();
+                        assert!((b - a).cross(c - a).dot(normal) >= -1e-9, "{axis:?} {is_turned}");
+                    }
+                    assert!((enclosed - volume).abs() < 1e-5, "{axis:?} {is_turned}: {enclosed} of {volume}");
+                }
             }
         }
     }

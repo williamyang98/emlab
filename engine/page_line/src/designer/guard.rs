@@ -1,9 +1,11 @@
 //! The panel of the coplanar guards: ground beside the traces on their layer, and the vias that tie it to the planes.
 
+use design_preview::Size as _;
 use egui::{Align2, Rect, Ui, vec2};
 use line_design::{CoplanarGuard, GuardStitchingVias, LineConfig};
 use pcb_stackup::LengthUnit;
 use rf_math::LineParam;
+use transmission_line_3d::LineSize;
 use visualiser_ui::ui::{
     self,
     cells::{self, Cells},
@@ -44,9 +46,14 @@ pub(super) fn guard_ui(ui: &mut Ui, line: &mut LineConfig, fields: &mut Fields) 
         cells.finish(ui);
 
         line.coplanar_guard = Some(guard);
-        // The same symbols are in the drawing of the board
-        if let Some(symbol) = cells.marked() {
-            fields.spotlight.pointed.get_or_insert_with(|| symbol.to_owned());
+        let size = cells.marked().and_then(|symbol| {
+            let sizes = [LineSize::GuardGap, LineSize::GuardWidth, LineSize::ViaPitch];
+            sizes.into_iter().find(|size| size.symbol() == symbol)
+        });
+        if let Some(size) = size {
+            let spotlight = &mut fields.spotlight;
+            let of = if cells.is_editing() { &mut spotlight.editing } else { &mut spotlight.pointed };
+            of.get_or_insert(size);
         }
         sketch(ui, picture, line, &guard, cells.marked());
     });

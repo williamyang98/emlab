@@ -50,9 +50,14 @@ side. **The middle column has the sizes**, in a table each for the traces, the c
 - **Hatched planes that can't work can't be set.** Two of them share their bars, and a pair stays centred:
   `LineConfig::fit_hatches`.
 - **A layer has the same number everywhere**, and selecting it in one place selects it in the others.
-- **The board is drawn once, large, with a letter for each size.** Pointing at a field or typing into it marks its letter. The
-  column titles have the same letters, and dielectric L1 has `H1` and `ER1`. The eye button shows numbers in place of
-  letters. The drawing isn't to scale.
+- **The board is drawn once, large and in 3D**, as on the Via page. It is a short piece of the line. Pointing at a field marks its
+  size there. Editing one turns the camera to it and fades the rest, and the camera goes back afterwards: to the end of the
+  board for widths, gaps and heights, and to the top for hatches and the spacing of vias.
+- **Each size has a letter there, the same as in its column title.** Dielectric L1 has `H1` and `ER1`. The eye button shows
+  numbers in place of letters. Thin layers are drawn thicker than they are, or they couldn't be seen.
+- **A click on a layer in the drawing selects it.** Copper under solder mask is selected, not the mask.
+- **Lines that only 2D can solve are drawn too**, such as broadside traces with an offset.
+- **The presets are drawn as cross-sections**, as they are small, and the kinds of line differ most from the end.
 
 ## Finding a size
 
@@ -99,7 +104,7 @@ is valid, the formulas and what a search can change. It builds and solves nothin
 | File in `engine/page_line/src/` | What it has |
 | --- | --- |
 | `lib.rs` | The page, its tabs, and what each shows |
-| `designer.rs` | The left column, both meshers, and which letter is marked |
+| `designer.rs` | The left column with the 3D drawing, both meshers, and which size is shown |
 | `designer/tables.rs` | The tables of the traces, copper layers and dielectrics, and the search buttons |
 | `designer/guard.rs` | The panel of the guards, with their drawing |
 | `calculator.rs` | The table with both results and the formula, and the buttons of a 3D run |
@@ -117,7 +122,14 @@ What the forms of both pages are made of is in `engine/visualiser_ui/src/ui/`:
 | `sketch.rs` | The small drawings with letters |
 | `spotlight.rs` | Which size is being edited or pointed at |
 
-The large drawing is `stackup_diagram_ui` in `engine/pcb_stackup/src/ui.rs`, whose `DiagramOverlay::marked` is the marked
-letter. The presets are drawn by the same code.
+The large drawing has two parts:
+
+- **What is drawn** is `Line3d::preview` in `engine/transmission_line_3d/src/preview.rs`, which draws nothing itself. Its
+  board is made by the same code as that of a 3D run, so the two can't differ. A hatch is one repeating pattern there
+  instead of an opening at a time, so a fine one is as fast to draw.
+- **How it is drawn** is in `engine/design_preview`, which the Via page also uses. See
+  [the viewers](./pcb_visualisation#three-3d-viewers).
+
+The presets are drawn by `paint_stackup_diagram` in `engine/pcb_stackup/src/ui.rs`.
 
 Tests in `designer/tests.rs` drive the controls without a window or a GPU, and `tests/page.rs` the whole page.

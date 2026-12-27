@@ -123,6 +123,7 @@ pub struct LinePage {
 
 impl LinePage {
     pub fn new(render_state: &RenderState) -> Self {
+        design_preview::view::install(render_state);
         Self {
             tab: Tab::Calculator,
             design: LineConfig::from_preset(LinePreset::MicrostripSingle),

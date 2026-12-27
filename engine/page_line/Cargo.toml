@@ -9,6 +9,7 @@ egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
 egui_plot = { workspace = true }
 egui-wgpu = { workspace = true }
 # workspace crates
+design_preview = { path = "../design_preview", features = ["ui"] }
 design_runs = { path = "../design_runs" }
 electrostatic_2d = { path = "../electrostatic_2d" }
 electrostatic_2d_ui = { path = "../electrostatic_2d_ui" }

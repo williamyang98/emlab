@@ -8,7 +8,7 @@
 use std::fmt::Debug;
 
 use cgmath::Vector3;
-use ec_fdtd_3d::{Aabb, Shape};
+use ec_fdtd_3d::{Aabb, Profile2d, Shape};
 use gpu_common::primitives::Axis3D;
 use pcb_stackup::{DielectricKind, LengthUnit, PcbStackup, StackupLayerKind};
 
@@ -385,12 +385,44 @@ pub struct PreviewSolid<P> {
 }
 
 /// What a step does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Step {
     /// Adds copper or a dielectric.
     Add { copper: bool },
     /// Cuts back to air: only copper painted before it when `copper_only`, else everything.
     Cut { copper_only: bool },
+    /// Cuts the holes of a grid into the copper painted before it, all over the height of the shape.
+    CutGrid(HoleGrid),
+}
+
+/// Square holes with bars between them, as in a hatched plane. It goes on without end, so that it costs the same however
+/// fine it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HoleGrid {
+    /// Where the middles of two bars cross (metres).
+    pub crossing: [f64; 2],
+    /// From the middle of one bar to that of the next (metres).
+    pub pitch_m: f64,
+    /// The side of a hole (metres).
+    pub hole_m: f64,
+    /// Of the bars to `x`, anticlockwise (radians).
+    pub angle: f64,
+}
+
+impl HoleGrid {
+    /// The point `along` one set of bars and `across` it from the crossing, in metres.
+    pub fn at(&self, along: f64, across: f64) -> [f64; 2] {
+        let (sin, cos) = self.angle.sin_cos();
+        [self.crossing[0] + cos * along - sin * across, self.crossing[1] + sin * along + cos * across]
+    }
+
+    pub fn is_hole(&self, x: f64, y: f64) -> bool {
+        let (sin, cos) = self.angle.sin_cos();
+        let (dx, dy) = (x - self.crossing[0], y - self.crossing[1]);
+        let from_middle = |d: f64| (d.rem_euclid(self.pitch_m) - 0.5 * self.pitch_m).abs();
+        let half = 0.5 * self.hole_m;
+        from_middle(cos * dx + sin * dy) < half && from_middle(cos * dy - sin * dx) < half
+    }
 }
 
 /// A label and the point it belongs to, in drawn (stretched) coordinates.
@@ -423,6 +455,8 @@ pub enum Measure {
     /// Across a circle in the board's plane, centred halfway between `from` and `to` (which
     /// lie across it in `x`): any view looking along the board shows it.
     Diameter,
+    /// Between `from` and `to` in any direction. It is marked where it is, not beside the picture.
+    Straight,
 }
 
 /// A dimension: what it measures, between which drawn points, and the real length it stands for.
@@ -470,6 +504,7 @@ impl<P, S, N> Preview<P, S, N> {
             .skip(index + 1)
             .filter(move |(_, s)| match s.step {
                 Step::Cut { copper_only } => copper || !copper_only,
+                Step::CutGrid(_) => copper,
                 Step::Add { .. } => false,
             })
             .map(|(j, _)| j)
@@ -492,12 +527,20 @@ impl<P, S, N> Preview<P, S, N> {
     }
 }
 
-/// `shape` with its heights drawn by `z_map`. Exact for the shapes a via is built from: boxes,
-/// sheets across `z`, upright cylinders and boxes turned about `z`. Others keep their size and
+/// `shape` with its heights drawn by `z_map`. Exact for the shapes that vias and lines are built from: boxes,
+/// sheets across `z`, upright cylinders and prisms, polygons along `x` and boxes turned about `z`. Others keep their size and
 /// move to their drawn height.
 pub fn stretch_shape(shape: &Shape, z_map: &ZMap) -> Shape {
     let range = |z0: f64, z1: f64| (z_map.map(z0), z_map.map(z1));
     match shape {
+        // Along the board, with its heights in the profile
+        Shape::Extruded2d { axis: Axis3D::X, range, profile: Profile2d::Polygon { vertices } } => {
+            let vertices = vertices.iter().map(|&[y, z]| [y, z_map.map(z)]).collect();
+            Shape::Extruded2d { axis: Axis3D::X, range: *range, profile: Profile2d::Polygon { vertices } }
+        }
+        Shape::Extruded2d { axis: Axis3D::Z, range: (z0, z1), profile } => {
+            Shape::Extruded2d { axis: Axis3D::Z, range: range(*z0, *z1), profile: profile.clone() }
+        }
         Shape::Box { min, max } => {
             let (z0, z1) = range(min.z, max.z);
             Shape::Box {

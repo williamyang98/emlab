@@ -70,6 +70,14 @@ fn inside(c: Cut, p: vec3<f32>) -> bool {
         let local = vec2(cs * d.x + sn * d.y, -sn * d.x + cs * d.y);
         return abs(local.x) < c.b.x && abs(local.y) < c.b.y && p.z > c.b.z && p.z < c.b.w;
     }
+    if kind == 3u {
+        let d = p.xy - c.a.xy;
+        let cs = cos(c.a.z);
+        let sn = sin(c.a.z);
+        let local = vec2(cs * d.x + sn * d.y, -sn * d.x + cs * d.y);
+        let from_middle = abs(local - c.b.x * (floor(local / c.b.x) + 0.5));
+        return all(from_middle < vec2(0.5 * c.b.y)) && p.z > c.b.z && p.z < c.b.w;
+    }
     return all(p > c.a.xyz) && all(p < c.b.xyz);
 }
 
