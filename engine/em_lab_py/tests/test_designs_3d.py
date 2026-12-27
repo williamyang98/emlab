@@ -15,6 +15,7 @@ import pytest
 import em_lab
 from em_lab import gpu, phased_array_3d, rf_math, transmission_line_3d, via_25d, via_3d
 from em_lab.ec_fdtd_3d import ContinuousScene, Material, Shape
+from em_lab.line_design import CoplanarGuard, GuardStitchingVias, LineConfig, Settings3d
 from em_lab.pcb_stackup import DIELECTRIC_LOSS_TANGENT, PcbStackup
 from em_lab.phased_array_3d import PhasedArrayConfig, PhasedArraySimulation
 from em_lab.rf_math import (
@@ -25,12 +26,7 @@ from em_lab.rf_math import (
     TdrProfile,
     StriplineAnalytics,
 )
-from em_lab.transmission_line_3d import (
-    CoplanarGuard,
-    GuardStitchingVias,
-    TransmissionLineConfig,
-    TransmissionLineSimulation,
-)
+from em_lab.transmission_line_3d import TransmissionLineSimulation
 from em_lab.via_25d import CoaxAnalytics
 from em_lab.via_3d import (
     Backdrill,
@@ -55,37 +51,37 @@ def context() -> gpu.GpuContext:
 # em_lab.transmission_line_3d -----------------------------------------------------------------
 
 
-def coarse_line() -> TransmissionLineConfig:
-    return TransmissionLineConfig(width_m=1.6 * MM, resolution_m=0.4 * MM)
+def coarse_line() -> LineConfig:
+    line = LineConfig.microstrip_50ohm_fr4()
+    return line.replace(width_m=1.6 * MM, settings_3d=Settings3d(resolution_m=0.4 * MM))
 
 
-def test_line_margins_follow_the_resolution_unless_given() -> None:
+def test_line_margins_follow_the_cells_and_the_board_unless_given() -> None:
     line = coarse_line()
-    assert line.side_margin_m == pytest.approx(10 * 0.4 * MM)
-    assert line.port_separation_m == pytest.approx(20 * 0.4 * MM)
+    assert line.settings_3d.side_margin_m is None and line.settings_3d.f_max_hz is None
+    run = transmission_line_3d.run_settings(line)
+    assert run.side_margin_m == pytest.approx(10 * 0.4 * MM)
+    assert run.port_separation_m == pytest.approx(20 * 0.4 * MM)
     # Finer cells measure the same thing: the same band, and as far from the launch
-    halved = TransmissionLineConfig(resolution_m=0.2 * MM)
-    assert halved.f_max_hz == pytest.approx(line.f_max_hz)
-    assert halved.port1_from_launch_m == pytest.approx(line.port1_from_launch_m)
+    fine = line.replace(settings_3d=line.settings_3d.replace(resolution_m=0.2 * MM))
+    halved = transmission_line_3d.run_settings(fine)
+    assert halved.side_margin_m == pytest.approx(2 * MM)
+    assert halved.f_max_hz == pytest.approx(run.f_max_hz)
+    assert halved.port1_from_launch_m == pytest.approx(run.port1_from_launch_m)
 
-    wide = TransmissionLineConfig(resolution_m=0.4 * MM, side_margin_m=9 * MM)
-    assert (wide.side_margin_m, wide.air_above_m) == (9 * MM, line.air_above_m)
-    # `replace` changes nothing else, `with_resolution` what goes with the cells
-    assert wide.replace(resolution_m=0.2 * MM).f_max_hz == wide.f_max_hz
-    fine = wide.with_resolution(0.2 * MM)
-    assert fine.side_margin_m == pytest.approx(2 * MM)
-    assert fine.f_max_hz == pytest.approx(wide.f_max_hz)
+    wide = line.replace(settings_3d=line.settings_3d.replace(side_margin_m=9 * MM))
+    given = transmission_line_3d.run_settings(wide)
+    assert (given.side_margin_m, given.air_above_m) == (9 * MM, run.air_above_m)
+    # Every value is given now, so running them is the same
+    assert transmission_line_3d.run_settings(line.replace(settings_3d=run)) == run
 
 
 def test_line_topology_fields() -> None:
     line = coarse_line()
-    assert (line.gap_m, line.excitation, line.is_coupled) == (None, None, False)
+    assert (line.gap_m, line.is_coupled) == (None, False)
     pair = line.replace(gap_m=0.8 * MM)
-    assert (pair.width_m, pair.gap_m, pair.excitation) == (line.width_m, 0.8 * MM, "modal")
-    odd = pair.replace(excitation="odd")
-    assert odd.replace(gap_m=1.2 * MM).excitation == "odd"
-    assert odd.replace(gap_m=None) == line
-    assert TransmissionLineConfig(excitation="even", gap_m=MM).excitation == "even"
+    assert (pair.width_m, pair.gap_m, pair.settings_3d.excitation) == (line.width_m, 0.8 * MM, "modal")
+    assert pair.replace(gap_m=None) == line
 
     guard = CoplanarGuard(0.5 * MM, stitching=GuardStitchingVias(1.5 * MM, 0.2 * MM, 0.5 * MM))
     guarded = line.replace(coplanar_guard=guard)
@@ -94,7 +90,7 @@ def test_line_topology_fields() -> None:
     assert isinstance(pair.analytics(), CoupledMicrostripAnalytics)
 
     three_layer = PcbStackup.stripline_3layer(0.8 * MM, 4.4, 0.8 * MM, 4.4, 0.0)
-    buried = TransmissionLineConfig(stackup=three_layer)
+    buried = LineConfig(stackup=three_layer)
     assert buried.is_stripline and buried.stackup.layers[buried.signal_layer_index].kind == "signal"
     assert isinstance(buried.analytics(), StriplineAnalytics)
 
@@ -102,18 +98,39 @@ def test_line_topology_fields() -> None:
 def test_invalid_lines_are_refused() -> None:
     line = coarse_line()
     with pytest.raises(ValueError, match="resolution_m"):
-        line.replace(resolution_m=0.0)
+        Settings3d(resolution_m=0.0)
     with pytest.raises(ValueError, match="'modal', 'odd' or 'even'"):
-        line.replace(gap_m=MM, excitation="common")  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match="give gap_m too"):
-        line.replace(excitation="odd")
+        Settings3d(excitation="common")  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="unexpected keyword argument 'width'"):
-        TransmissionLineConfig(width=1.0)  # type: ignore[call-arg]
+        LineConfig(width=1.0)  # type: ignore[call-arg]
+    # What only the 2D solver can do
+    with pytest.raises(ValueError, match="broadside"):
+        transmission_line_3d.build(line.to_broadside())
 
 
-@pytest.mark.parametrize("config", TransmissionLineConfig.presets(), ids=lambda c: f"{c.width_m}")
-def test_line_presets_mesh_on_the_cpu(config: TransmissionLineConfig) -> None:
-    scene, discrete, report = config.mesh()
+def test_the_presets_build_in_3d() -> None:
+    presets = [line for line in LineConfig.presets().values() if line.broadside_offset_m is None]
+    assert len(presets) == 8
+    for line in presets:
+        assert line.etch_angle_deg == 70.0
+        guard = line.coplanar_guard
+        assert guard is None or guard.stitching is not None
+        transmission_line_3d.build(line)
+
+
+LINES_3D = [
+    LineConfig.microstrip_50ohm_fr4(),
+    LineConfig.diff_microstrip_100ohm_fr4(),
+    LineConfig.stripline_50ohm_fr4(),
+    LineConfig.diff_stripline_100ohm_fr4(),
+    LineConfig.gcpw_50ohm_fr4(),
+    LineConfig.four_layer_microstrip_50ohm(),
+]
+
+
+@pytest.mark.parametrize("config", LINES_3D, ids=lambda c: f"{c.width_m}")
+def test_lines_mesh_on_the_cpu(config: LineConfig) -> None:
+    scene, discrete, report = transmission_line_3d.mesh(config)
     labels = {scene.label_of(id) for id in scene.feature_ids()}
     assert ({"port1_a", "port2_b"} if config.is_coupled else {"port1", "port2"}) <= labels
     assert discrete.num_line_ports == (4 if config.is_coupled else 2)
@@ -133,14 +150,18 @@ def test_line_run_measures_its_impedance(context: gpu.GpuContext) -> None:
     assert results.modes.single == LineMode(results.z0_ohms, results.eps_eff)
     assert results.network is not None
     f, s21 = results.network.freqs_hz, results.network.s21
-    band = (f > 0.1 * line.f_max_hz) & (f < 0.6 * line.f_max_hz)
+    f_max_hz = transmission_line_3d.run_settings(line).f_max_hz
+    assert f_max_hz is not None
+    band = (f > 0.1 * f_max_hz) & (f < 0.6 * f_max_hz)
     assert np.abs(s21[band]).min() > 0.9
     assert set(results.waveforms) == {"v1", "i1", "v2", "i2"}
     assert len(results.time_s) == len(results.waveforms["v1"]) == results.total_steps
 
 
 def test_a_pair_driven_in_one_mode_measures_only_that_mode(context: gpu.GpuContext) -> None:
-    pair = coarse_line().replace(gap_m=0.8 * MM, excitation="odd", max_reflections=1.0)
+    line = coarse_line()
+    odd = line.settings_3d.replace(excitation="odd", max_reflections=1.0)
+    pair = line.replace(gap_m=0.8 * MM, settings_3d=odd)
     results = transmission_line_3d.simulate(context, pair)
     reference = pair.analytics()
     assert isinstance(reference, CoupledMicrostripAnalytics)
@@ -185,8 +206,8 @@ def test_stepping_the_shared_simulation_by_hand_equals_run(context: gpu.GpuConte
 def test_a_line_can_be_simulated_with_a_changed_scene(context: gpu.GpuContext) -> None:
     line = coarse_line()
     as_drawn = transmission_line_3d.simulate(context, line)
-    scene = line.build()
-    by_hand = transmission_line_3d.simulate(context, line, scene=scene, mesher=line.mesher())
+    scene = transmission_line_3d.build(line)
+    by_hand = transmission_line_3d.simulate(context, line, scene=scene, mesher=transmission_line_3d.mesher(line))
     assert by_hand.z0_ohms == as_drawn.z0_ohms
 
     trace = next(id for id in scene.shape_ids() if scene.label_of(id) == "trace")
@@ -198,7 +219,7 @@ def test_a_line_can_be_simulated_with_a_changed_scene(context: gpu.GpuContext) -
     assert as_drawn.z0_ohms is not None and widened.z0_ohms is not None
     assert widened.z0_ohms < 0.9 * as_drawn.z0_ohms
 
-    finer = line.mesher().max_cell(0.3 * MM)
+    finer = transmission_line_3d.mesher(line).max_cell(0.3 * MM)
     cells = TransmissionLineSimulation(context.stream(), line, mesher=finer).mesh.grid.size
     assert np.prod(cells) > np.prod(run.mesh.grid.size)
 

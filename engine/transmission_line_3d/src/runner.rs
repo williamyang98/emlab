@@ -14,7 +14,7 @@ use gpu_common::{GpuContext, GpuStream, primitives::Axis3D};
 use rf_math::{C0_SI, bipolar_gaussian_pulse_timed, gaussian_pulse_steps, recommended_gaussian_pulse};
 
 use crate::{
-    config::{CoupledExcitationMode, SignalTopology, TransmissionLineConfig},
+    CoupledExcitationMode, Line3d, LineTopology,
     results::{TransmissionLineResults, extract_coupled, extract_single_ended},
 };
 
@@ -35,7 +35,7 @@ pub enum BakedLinePorts {
 /// Detached handles and excitation metadata from a baked [`TransmissionLineSimulation`], for
 /// callers (such as `ec_fdtd_scenarios::LiveRun`) that own the [`Simulation`] separately.
 pub struct TransmissionLineProbeSet {
-    pub config: TransmissionLineConfig,
+    pub config: Line3d,
     pub mesh: MeshSummary,
     pub sources: Vec<SourceHandle>,
     /// Per-source signed scale factor applied to the base pulse `pulse[step]`.
@@ -137,17 +137,17 @@ impl PulsedRun for TransmissionLineProbeSet {
     }
 }
 
-/// Live GPU simulation of a [`TransmissionLineConfig`].
+/// Live GPU simulation of a [`Line3d`].
 pub struct TransmissionLineSimulation {
     sim: Simulation,
     handles: TransmissionLineProbeSet,
 }
 
 impl TransmissionLineSimulation {
-    /// Runs `TransmissionLineConfig -> ContinuousScene -> Mesher -> DiscreteScene -> Simulation`.
+    /// Runs `Line3d -> ContinuousScene -> Mesher -> DiscreteScene -> Simulation`.
     pub fn from_config(
         stream: GpuStream,
-        config: TransmissionLineConfig,
+        config: Line3d,
     ) -> Result<(Self, ContinuousScene, DiscreteScene, MeshReport), String> {
         gpu_common::profile_scope!("TransmissionLineSimulation::from_config");
         let (scene, discrete, report) = config.mesh()?;
@@ -159,7 +159,7 @@ impl TransmissionLineSimulation {
     /// launch sources and `LinePort`s by label from `scene`.
     pub fn from_meshed(
         stream: GpuStream,
-        config: TransmissionLineConfig,
+        config: Line3d,
         scene: &ContinuousScene,
         discrete: DiscreteScene,
         report: &MeshReport,
@@ -191,11 +191,11 @@ impl TransmissionLineSimulation {
         };
 
         match config.topology {
-            SignalTopology::SingleEnded { .. } => {
+            LineTopology::SingleEnded { .. } => {
                 push_trace_launch("launch", 1.0)?;
             }
-            SignalTopology::DifferentialPair { excitation, .. } => {
-                let (sa, sb) = match excitation {
+            LineTopology::DifferentialPair { .. } => {
+                let (sa, sb) = match config.settings_3d.excitation {
                     CoupledExcitationMode::SingleEndedModal => (1.0, 0.0),
                     CoupledExcitationMode::OddDifferential => (1.0, -1.0),
                     CoupledExcitationMode::EvenCommon => (1.0, 1.0),
@@ -206,13 +206,13 @@ impl TransmissionLineSimulation {
         }
 
         let port_ids = match config.topology {
-            SignalTopology::SingleEnded { .. } => {
+            LineTopology::SingleEnded { .. } => {
                 vec![
                     scene.find_line_port("port1")?,
                     scene.find_line_port("port2")?,
                 ]
             }
-            SignalTopology::DifferentialPair { .. } => {
+            LineTopology::DifferentialPair { .. } => {
                 vec![
                     scene.find_line_port("port1_a")?,
                     scene.find_line_port("port1_b")?,
@@ -238,7 +238,7 @@ impl TransmissionLineSimulation {
         }
 
         let ports = match config.topology {
-            SignalTopology::SingleEnded { .. } => BakedLinePorts::SingleEnded {
+            LineTopology::SingleEnded { .. } => BakedLinePorts::SingleEnded {
                 port1: sim
                     .line_port(port_ids[0])
                     .cloned()
@@ -248,7 +248,7 @@ impl TransmissionLineSimulation {
                     .cloned()
                     .ok_or("port2 was not baked")?,
             },
-            SignalTopology::DifferentialPair { .. } => BakedLinePorts::Coupled {
+            LineTopology::DifferentialPair { .. } => BakedLinePorts::Coupled {
                 port1_a: sim
                     .line_port(port_ids[0])
                     .cloned()
@@ -273,37 +273,36 @@ impl TransmissionLineSimulation {
             .analytics()
             .and_then(Result::ok)
             .map(|a| a.eps_eff_max())
-            .unwrap_or_else(|| f64::from(config.max_epsilon_r()));
+            .unwrap_or_else(|| f64::from(config.stackup.max_epsilon_r()));
         let v_phase = C0_SI / eps_eff_est.max(1.0).sqrt();
         let one_way_steps = (config.line_length_m() / (v_phase * dt)).ceil() as usize;
 
+        let f_max_hz = config.run_settings().f_max_hz;
         let (pulse, total_steps) = match config.topology {
-            SignalTopology::SingleEnded { .. } => {
+            LineTopology::SingleEnded { .. } => {
                 if config.uses_pec_sheets() && !config.is_stripline() {
-                    let mut p = bipolar_gaussian_pulse_timed(dt, config.f_max_hz);
+                    let mut p = bipolar_gaussian_pulse_timed(dt, f_max_hz);
                     let total = (p.len() + (3.5 * one_way_steps as f64).ceil() as usize).max(300);
                     p.resize(total, 0.0);
                     (p, total)
                 } else {
-                    let pulse_len = gaussian_pulse_steps(dt, config.f_max_hz, 20.0, 4.5);
+                    let pulse_len = gaussian_pulse_steps(dt, f_max_hz, 20.0, 4.5);
                     let total = (pulse_len + (3.0 * one_way_steps as f64).ceil() as usize).max(300);
-                    let p = recommended_gaussian_pulse(dt, config.f_max_hz, total, 1.0, 20.0, 4.5);
+                    let p = recommended_gaussian_pulse(dt, f_max_hz, total, 1.0, 20.0, 4.5);
                     (p, total)
                 }
             }
-            SignalTopology::DifferentialPair { .. } => {
-                let pulse_len = gaussian_pulse_steps(dt, config.f_max_hz, 20.0, 4.5);
+            LineTopology::DifferentialPair { .. } => {
+                let pulse_len = gaussian_pulse_steps(dt, f_max_hz, 20.0, 4.5);
                 let refl_steps =
-                    (2.0 * config.max_reflections * one_way_steps as f64).ceil() as usize;
+                    (2.0 * config.settings_3d.max_reflections * one_way_steps as f64).ceil() as usize;
                 let total = (pulse_len + refl_steps).max(400);
-                let p = recommended_gaussian_pulse(dt, config.f_max_hz, total, 1.0, 20.0, 4.5);
+                let p = recommended_gaussian_pulse(dt, f_max_hz, total, 1.0, 20.0, 4.5);
                 (p, total)
             }
         };
 
-        let z_sig_lo = config
-            .stack_z_levels()
-            .map_or(0.0, |z| z.z_sig_lo);
+        let z_sig_lo = config.levels()?.signal.0;
         let trace_z = report.grid.nearest_line(Axis3D::Z, z_sig_lo).0;
         let mesh = report.summary(dt);
 
@@ -326,7 +325,7 @@ impl TransmissionLineSimulation {
         (self.sim, self.handles)
     }
 
-    pub fn config(&self) -> &TransmissionLineConfig {
+    pub fn config(&self) -> &Line3d {
         &self.handles.config
     }
 
@@ -373,10 +372,10 @@ impl TransmissionLineSimulation {
 }
 
 /// One-shot headless entry point for tests and scripts:
-/// `TransmissionLineConfig -> ContinuousScene -> Mesher -> DiscreteScene -> Simulation -> TransmissionLineResults`.
+/// `Line3d -> ContinuousScene -> Mesher -> DiscreteScene -> Simulation -> TransmissionLineResults`.
 pub async fn simulate_transmission_line(
     ctx: &GpuContext,
-    config: &TransmissionLineConfig,
+    config: &Line3d,
 ) -> Result<TransmissionLineResults, String> {
     let stream = ctx.stream(Some("transmission_line_3d"));
     let (mut runner, _, _, _) = TransmissionLineSimulation::from_config(stream, config.clone())?;

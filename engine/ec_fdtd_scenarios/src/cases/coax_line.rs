@@ -1,14 +1,14 @@
-//! A coaxial line, round and square: both have an exact impedance. The square one follows the cells, and the round one
-//! tests cells that are partly copper.
+//! A coaxial line, round and square: both have an exact impedance. The square one follows the cells. The round one, and
+//! a square one that is turned by 45°, test cells that are partly copper.
 //!
 //! The line runs into the absorber at both ends. The launch is four sources around the inner conductor, as one alone
 //! would also start waves that go round it.
 
-use std::f64::consts::PI;
+use std::f64::consts::{PI, SQRT_2};
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    Aabb, ContinuousScene, Material, Measure, Mesher, ScaledProbe, Shape, SourceId, cpml::PmlConfig, features::ProbeId,
+    Aabb, ContinuousScene, Material, Measure, Mesher, ScaledProbe, Shape, SourceId, scene::Profile2d, cpml::PmlConfig, features::ProbeId,
     probes::ProbeHandle, runner::SourceHandle, simulation::Simulation,
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
@@ -30,21 +30,32 @@ const LOSS_TOLERANCE: f64 = 0.02;
 pub enum CoaxShape {
     Round,
     Square,
+    /// By 45°, so that none of its sides follows the grid.
+    TurnedSquare,
 }
 
 impl CoaxShape {
-    /// From the axis to the inner and the outer conductor, along Y and Z.
+    /// From the axis to the inner and the outer conductor, at right angles to its sides.
     fn radii_m(self) -> [f64; 2] {
         match self {
             Self::Round => [0.5e-3, 1.75e-3],
             Self::Square => [0.5e-3, 1.0e-3],
+            // The upright loop for the current has to fit between the two. The formula is still good to about 0.06 %.
+            Self::TurnedSquare => [0.5e-3, 1.2e-3],
         }
+    }
+
+    /// The same along Y and Z.
+    fn reach_m(self) -> [f64; 2] {
+        let to_corner = if self == Self::TurnedSquare { SQRT_2 } else { 1.0 };
+        self.radii_m().map(|r| r * to_corner)
     }
 
     fn name(self) -> &'static str {
         match self {
             Self::Round => "Round",
             Self::Square => "Square",
+            Self::TurnedSquare => "Turned square",
         }
     }
 }
@@ -112,7 +123,7 @@ impl CoaxLineSpec {
         let ([inner, outer], er) = (self.shape.radii_m(), f64::from(self.epsilon_r));
         match self.shape {
             CoaxShape::Round => round_coax_z0(inner, outer, er),
-            CoaxShape::Square => square_coax_z0(2.0 * inner, 2.0 * outer, er),
+            CoaxShape::Square | CoaxShape::TurnedSquare => square_coax_z0(2.0 * inner, 2.0 * outer, er),
         }
     }
 
@@ -130,15 +141,20 @@ impl CoaxLineSpec {
         match self.shape {
             CoaxShape::Round => [0.014, 0.023].map(|with_8_cells| with_8_cells * finer.powf(2.0 / 3.0)),
             CoaxShape::Square => [0.03 * finer, 0.002],
+            CoaxShape::TurnedSquare => [0.015 * finer, 0.002],
         }
     }
 
     fn geometry(&self) -> (ContinuousScene, CoaxFeatures) {
-        let ([inner, outer], length) = (self.shape.radii_m(), Self::LENGTH_M);
+        let ([inner, outer], length) = (self.shape.reach_m(), Self::LENGTH_M);
         let square = |r: f64| Shape::cuboid([0.0, -r, -r], [length, r, r]);
         let conductor = |r: f64| match self.shape {
             CoaxShape::Round => Shape::cylinder(Axis3D::X, [0.5 * length, 0.0, 0.0], r, length),
             CoaxShape::Square => square(r),
+            CoaxShape::TurnedSquare => {
+                let profile = Profile2d::Polygon { vertices: vec![[r, 0.0], [0.0, r], [-r, 0.0], [0.0, -r]] };
+                Shape::Extruded2d { axis: Axis3D::X, range: (0.0, length), profile }
+            }
         };
         let mut scene = ContinuousScene::new();
         scene.add(Material::pec(), square(outer + 2.0 * self.cell_m));
@@ -156,8 +172,9 @@ impl CoaxLineSpec {
             scene.add_source(Aabb::cuboid([x, -outer, 0.0], [x, -inner, 0.0]), Axis3D::Y),
             scene.add_source(Aabb::cuboid([x, 0.0, -outer], [x, 0.0, -inner]), Axis3D::Z),
         ];
-        // The loop around the inner conductor may be anywhere between the two
-        let ring = ((0.5 * (inner + outer)) / self.cell_m).round() * self.cell_m;
+        // The loop around the inner conductor may be anywhere between the two, with its corners too
+        let to_corner = if self.shape == CoaxShape::TurnedSquare { 0.5 * outer } else { outer };
+        let ring = ((0.5 * (inner + to_corner)) / self.cell_m).round() * self.cell_m;
         let planes = Self::PLANES_X_M.map(|x| {
             // From the axis, as a conductor may end a cell before or after its radius. There is no field in it.
             let gap = Aabb::cuboid([x, 0.0, 0.0], [x, 0.0, outer + self.cell_m]);
@@ -171,7 +188,7 @@ impl CoaxLineSpec {
     }
 
     fn mesh_of(&self, scene: &ContinuousScene) -> Result<CompiledScene, String> {
-        let r = self.shape.radii_m()[1] + 2.0 * self.cell_m;
+        let r = self.shape.reach_m()[1] + 2.0 * self.cell_m;
         let everywhere = Aabb::cuboid([0.0, -r, -r], [Self::LENGTH_M, r, r]);
         let (discrete, report) = Mesher::new(Self::F_MAX_HZ)
             .max_step(everywhere, Axis3D::X, self.cell_m.max(0.5 * Self::CELL_M))
@@ -219,6 +236,10 @@ impl LiveRun for CoaxLineRun {
 /// A coaxial line.
 pub struct CoaxLine;
 
+const fn turned(cell_m: f64) -> CoaxLineSpec {
+    CoaxLineSpec { shape: CoaxShape::TurnedSquare, ..round(cell_m) }
+}
+
 const fn round(cell_m: f64) -> CoaxLineSpec {
     CoaxLineSpec { shape: CoaxShape::Round, cell_m, epsilon_r: CoaxLineSpec::PTFE_EPSILON_R, loss_tangent: 0.0 }
 }
@@ -263,6 +284,18 @@ pub static SQUARE_32: Variant<CoaxLine> = Variant {
     brief: "Same square coax in a quarter of the cell size",
     spec: || square(0.25 * CoaxLineSpec::CELL_M),
 };
+pub static TURNED_8: Variant<CoaxLine> = Variant {
+    slug: "coax_line/turned_8_cells",
+    label: "Coax: Square at 45°, 8 Cells Across",
+    brief: "Impedance of a square coax turned by 45°, exact, in coarse cells",
+    spec: || turned(CoaxLineSpec::CELL_M),
+};
+pub static TURNED_16: Variant<CoaxLine> = Variant {
+    slug: "coax_line/turned_16_cells",
+    label: "Coax: Square at 45°, 16 Cells Across",
+    brief: "Same turned coax in half the cell size",
+    spec: || turned(0.5 * CoaxLineSpec::CELL_M),
+};
 pub static ROUND_FR4: Variant<CoaxLine> = Variant {
     slug: "coax_line/round_fr4",
     label: "Coax: Round, Filled with FR-4",
@@ -289,13 +322,14 @@ impl ScenarioFamily for CoaxLine {
 
     const NAMESPACE: &'static str = "coax_line";
     const CATEGORY: &'static str = "12. Coaxial Line";
-    const DESCRIPTION: &'static str = "Round or square coaxial line, comparing its impedance and effective \
+    const DESCRIPTION: &'static str = "Round or square coaxial line, also turned by 45°, comparing its impedance and effective \
                                        permittivity with exact formulas.";
     const COMPARED_WITH: ComparedWith = ComparedWith::Formula;
 
     fn variants() -> &'static [&'static Variant<Self>] {
-        static VARIANTS: [&Variant<CoaxLine>; 7] =
-            [&ROUND_8, &ROUND_16, &ROUND_32, &SQUARE_8, &SQUARE_16, &SQUARE_32, &ROUND_FR4];
+        static VARIANTS: [&Variant<CoaxLine>; 9] = [
+            &ROUND_8, &ROUND_16, &ROUND_32, &SQUARE_8, &SQUARE_16, &SQUARE_32, &TURNED_8, &TURNED_16, &ROUND_FR4,
+        ];
         &VARIANTS
     }
 
@@ -457,7 +491,7 @@ impl ScenarioFamily for CoaxLine {
         egui::Grid::new("cfg:coax_line").num_columns(2).show(ui, |ui| {
             ui.label("Shape");
             ui.horizontal(|ui| {
-                for shape in [CoaxShape::Round, CoaxShape::Square] {
+                for shape in [CoaxShape::Round, CoaxShape::Square, CoaxShape::TurnedSquare] {
                     ui.selectable_value(&mut spec.shape, shape, shape.name());
                 }
             });

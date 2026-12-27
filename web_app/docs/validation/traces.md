@@ -9,14 +9,16 @@ The largest difference between the two TDR curves, anywhere along the trace. All
 | Case | The board | Bare traces | With branches and pads |
 | --- | --- | ---: | ---: |
 | Straight line | Made up | 3.2 % | |
-| Gap in the plane, 2 × 4 mm | Made up | 5.3 % | |
+| Gap in the plane, 2 × 4 mm | Made up | 5.1 % | |
 | Gap of 2 × 8 mm with ground vias beside it | Made up | 8.0 % | |
 | Pair over a gap of 2 × 4 mm | Made up | 3.9 % | |
-| USB pair, with one via and 3 mm without a plane | Olimex ESP32-PoE | 4.9 % | 3.8 % |
-| Ethernet pair, with bends and one via | Olimex ESP32-PoE | 5.7 % | 7.1 % |
-| Line with an open stub of 8.35 mm | Antmicro | | 8.1 % |
+| USB pair, with one via and 3 mm without a plane | Olimex ESP32-PoE | 4.1 % | 2.4 % |
+| Ethernet pair, with bends and one via | Olimex ESP32-PoE | 3.3 % | 6.7 % |
+| Line with an open stub of 8.35 mm | Antmicro | | 6.3 % |
 
 The 3D curves are saved in `data/simulated`, so these tests need no GPU. How the two are compared, and what can go wrong in 3D, is at the top of `engine/board_scenarios/src/traces.rs`.
+
+**Slanted traces [cut through the cells](../derivations/3d_ec_fdtd#round-copper) in 3D.** The straight line above, simulated at 0° and at 45°, is 3.2 and 1.0 % from 2.5D, with a limit of 5 %. The two are 2.2 % apart in 3D, mostly because the one at 0° [reads low](../todo/validation#copper-in-3d-that-doesn-t-follow-the-grid). When slanted traces were made of steps, the largest difference was 5.7 % for the bare Ethernet pair and 8.1 % for the open stub.
 
 ## Against a measurement
 

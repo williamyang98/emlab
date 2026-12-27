@@ -1,7 +1,7 @@
-//! Round copper cuts through cells: the free parts of edges and faces are those of the real shape, copper that is
+//! Round and slanted copper cuts through cells: the free parts of edges and faces are those of the real shape, copper that is
 //! thinner than a cell stays connected, and a run with them stays stable with the same timestep.
 
-use cgmath::Vector3;
+use cgmath::{Quaternion, Rad, Rotation3, Vector3};
 use ec_fdtd_3d::{
     Aabb, ContinuousScene, DiscreteScene, FieldComponent, Material, Mesher, ProbeSpec, Shape, SourceSpec,
     lumped::PecSheet, mesher::MeshReport, scene::Profile2d,
@@ -202,6 +202,147 @@ fn a_sheet_put_over_cut_edges_covers_them() {
     assert!(Axis3D::ALL.iter().all(|&axis| d.cut_copper.edges.get_axis(axis).is_empty()));
 }
 
+fn polygon(vertices: &[[f64; 2]]) -> Profile2d {
+    Profile2d::Polygon { vertices: vertices.to_vec() }
+}
+
+/// A rectangle around the middle, turned by `angle`.
+fn turned(half: [f64; 2], angle: f64) -> [[f64; 2]; 4] {
+    let (sin, cos) = angle.sin_cos();
+    [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|[u, v]| {
+        let (u, v) = (u * half[0], v * half[1]);
+        [cos * u - sin * v, sin * u + cos * v]
+    })
+}
+
+/// The area of a face along z at its lowest plane that is covered by copper, over the whole plane.
+fn covered_area(d: &DiscreteScene, report: &MeshReport, is_inside: impl Fn(f64, f64) -> bool) -> f64 {
+    let (nx, ny) = (d.size.x, d.size.y);
+    let free: std::collections::HashMap<_, _> =
+        d.cut_copper.faces.z.iter().map(|face| (face.face_idx as usize, f64::from(face.free))).collect();
+    let grid = &report.grid;
+    let mut area = 0.0;
+    for (i, j) in (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))) {
+        let middle = (grid.cell_center(Axis3D::X, i), grid.cell_center(Axis3D::Y, j));
+        let whole = f64::from(u8::from(is_inside(middle.0, middle.1)));
+        let part = free.get(&(j * nx + i)).map_or(whole, |free| 1.0 - free);
+        area += part * grid.spacing.x[i] * grid.spacing.y[j];
+    }
+    area
+}
+
+#[test]
+fn edges_end_where_a_slanted_side_does() {
+    let half = [0.52e-3, 0.31e-3];
+    for degrees in [3.0f64, 30.0, 45.0, 71.0] {
+        let angle = degrees.to_radians();
+        let is_inside = |x: f64, y: f64| {
+            let (sin, cos) = angle.sin_cos();
+            (cos * x + sin * y).abs() < half[0] && (cos * y - sin * x).abs() < half[1]
+        };
+        let bar = Shape::extruded_xy((-HALF_M, HALF_M), polygon(&turned(half, angle)));
+        // The same bar as a box that is turned
+        let turned_box = Shape::cuboid([-half[0], -half[1], -HALF_M], [half[0], half[1], HALF_M])
+            .transformed([0.0; 3], Quaternion::from_angle_z(Rad(angle)));
+        let [bar, turned_box] = [bar, turned_box].map(|shape| {
+            let mut scene = block(fr4());
+            let id = scene.add(Material::pec(), shape);
+            mesher().unanchored(id).mesh(&scene).unwrap()
+        });
+        assert_eq!(bar.0.cut_copper, turned_box.0.cut_copper, "{degrees}°");
+
+        let (d, report) = bar;
+        let mut partly = 0;
+        for axis in [Axis3D::X, Axis3D::Y] {
+            for (start, width, free) in cut_edges(&d, &report, axis) {
+                let inside = (0..1000).filter(|n| {
+                    let mut p = start;
+                    *p.get_axis_mut(axis) += (f64::from(*n) + 0.5) / 1000.0 * width;
+                    is_inside(p.x, p.y)
+                });
+                let expected = 1.0 - inside.count() as f64 / 1000.0;
+                // One that touches the copper at a corner of the grid counts as free or not
+                assert!((free - expected).abs() < 0.01, "{degrees}°, {axis:?} {start:?}: {free}, not {expected}");
+                partly += usize::from(free > 0.0 && free < 1.0);
+            }
+        }
+        assert!(partly > 100, "{degrees}°: {partly}");
+        assert!(cut_edges(&d, &report, Axis3D::Z).iter().all(|&(_, _, free)| free == 0.0 || free == 1.0));
+
+        let area = covered_area(&d, &report, is_inside) / (4.0 * half[0] * half[1]);
+        assert!((area - 1.0).abs() < 0.02, "{degrees}°: {area} of the area");
+        assert!(d.epsilon_r.iter().filter(|&&er| er != 4.4).all(|&er| er == 1.0));
+    }
+}
+
+/// An etched trace: its flat sides are on grid lines, even if the mesher moved those a bit, and only its slanted ones cut.
+#[test]
+fn only_the_slanted_sides_of_an_etched_trace_cut() {
+    let (lean, thickness) = (0.03e-3, 0.1e-3);
+    for off_line in [0.0, 0.02e-3] {
+        let (lo, hi) = (off_line, off_line + thickness);
+        let profile = polygon(&[[-0.4e-3, lo], [0.4e-3, lo], [0.4e-3 - lean, hi], [-0.4e-3 + lean, hi]]);
+        let mut scene = block(fr4());
+        let trace = Shape::Extruded2d { axis: Axis3D::X, range: (-HALF_M, HALF_M), profile };
+        let trace = scene.add(Material::pec(), trace);
+        let mut mesher = mesher().unanchored(trace);
+        mesher.snap_tolerance = 0.25 * CELL_M;
+        let (d, report) = mesher.mesh(&scene).unwrap();
+        let up = cut_edges(&d, &report, Axis3D::Z);
+        assert!(!up.is_empty());
+        for (start, width, free) in cut_edges(&d, &report, Axis3D::Y) {
+            // Grid lines are at 0 and one thickness up
+            assert!([0.0, thickness].iter().any(|z| (start.z - z).abs() < 1e-9), "{start:?}");
+            let half = 0.4e-3 - lean * start.z / thickness;
+            let inside = ((start.y + width).min(half) - start.y.max(-half)).max(0.0);
+            assert!((free - (1.0 - inside / width)).abs() < 0.01, "{start:?}: {free}");
+        }
+        assert!(cut_edges(&d, &report, Axis3D::X).iter().all(|&(_, _, free)| free == 0.0 || free == 1.0));
+    }
+}
+
+#[test]
+fn outlines_on_grid_lines_are_not_cut() {
+    let square = |r: f64| [[-r, -r], [r, -r], [r, r], [-r, r]];
+    let rounded = |corner_radius| Profile2d::RoundedRect { center: [0.0; 2], half_u: 0.4e-3, half_v: 0.3e-3, corner_radius };
+    let is_cut = |profile: Profile2d| {
+        let mut scene = block(fr4());
+        scene.add(Material::pec(), Shape::extruded_xy((0.0, 0.1e-3), profile.clone()));
+        scene.add(Material::pec(), Shape::sheet2d_xy(-0.5e-3, profile));
+        !mesher().mesh(&scene).unwrap().0.cut_copper.is_empty()
+    };
+    assert!(!is_cut(polygon(&square(0.4e-3))));
+    assert!(!is_cut(rounded(0.0)));
+    assert!(is_cut(rounded(0.1e-3)));
+    // With one corner cut off
+    assert!(is_cut(polygon(&[[-0.4e-3, -0.4e-3], [0.4e-3, -0.4e-3], [0.4e-3, 0.2e-3], [0.2e-3, 0.4e-3], [-0.4e-3, 0.4e-3]])));
+}
+
+/// A track is its outline: two sides and two round ends, at any angle.
+#[test]
+fn a_track_is_cut_all_around() {
+    for degrees in [0.0f64, 45.0, 62.0] {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let (length, radius) = (0.45e-3, 0.17e-3);
+        let end = [length * cos, length * sin];
+        let track = Profile2d::Capsule { a: end.map(|x| -x), b: end, radius };
+        let mut scene = block(fr4());
+        let id = scene.add(Material::pec(), Shape::sheet2d_xy(0.0, track.clone()));
+        let (d, report) = mesher().unanchored(id).mesh(&scene).unwrap();
+        for axis in [Axis3D::X, Axis3D::Y] {
+            for (start, width, free) in cut_edges(&d, &report, axis) {
+                let inside = (0..1000).filter(|n| {
+                    let mut p = start;
+                    *p.get_axis_mut(axis) += (f64::from(*n) + 0.5) / 1000.0 * width;
+                    track.sdf_2d(p.x, p.y) <= 0.0
+                });
+                let expected = 1.0 - inside.count() as f64 / 1000.0;
+                assert!((free - expected).abs() < 0.01, "{degrees}°, {axis:?} {start:?}: {free}, not {expected}");
+            }
+        }
+    }
+}
+
 /// How many times larger the voltages near the copper are at the end than soon after a jolt.
 async fn growth(ctx: &GpuContext, scene: &DiscreteScene, at: Vector3<u32>, steps: usize) -> f32 {
     let stream = ctx.stream(Some("cut_copper"));
@@ -229,19 +370,24 @@ async fn growth(ctx: &GpuContext, scene: &DiscreteScene, at: Vector3<u32>, steps
             }
         }
     }
+    assert!(largest[0] > 0.0, "there is no field at {at:?}");
     largest[1] / largest[0]
+}
+
+/// Numbers that are always the same, spread evenly from 0 to 1.
+fn spread_evenly() -> impl FnMut() -> f64 {
+    let mut n = 0.0f64;
+    move || {
+        n += 1.0;
+        (n * 0.618_033_988_749_895).fract()
+    }
 }
 
 /// The rule for small faces is an estimate, so this tries shapes of many sizes at many places in the cells.
 #[pollster::test]
 async fn gpu_round_copper_is_stable_wherever_it_cuts_the_cells() {
     let ctx = get_test_context().await;
-    // Always the same numbers, spread evenly from 0 to 1
-    let mut n = 0.0f64;
-    let mut next = || {
-        n += 1.0;
-        (n * 0.618_033_988_749_895).fract()
-    };
+    let mut next = spread_evenly();
     for case in 0..20 {
         let radius = (0.6 + 4.5 * next()) * CELL_M;
         let [x, y, z] = std::array::from_fn(|_| (next() - 0.5) * CELL_M);
@@ -272,4 +418,64 @@ async fn gpu_round_copper_is_stable_wherever_it_cuts_the_cells() {
         println!("{case}: radius {:.2} cells, {:?} cells, {growth:.2}", radius / CELL_M, d.size);
         assert!(growth < 3.0, "{case}: {growth}");
     }
+}
+
+/// The same for slanted sides, at many angles. Sharp corners leave the smallest faces.
+#[pollster::test]
+async fn gpu_slanted_copper_is_stable_wherever_it_cuts_the_cells() {
+    let ctx = get_test_context().await;
+    let mut next = spread_evenly();
+    let cases = std::env::var("CASES").map_or(20, |n| n.parse().unwrap());
+    let mut most = 0.0f32;
+    for case in 0..cases {
+        let angle = std::f64::consts::PI * next();
+        // A hole needs some room for a field
+        let least = if case % 5 == 1 { 1.2 } else { 0.3 };
+        let half = [least + 0.3 + 4.0 * next(), least + 2.5 * next()].map(|cells| cells * CELL_M);
+        let [x, y, z] = std::array::from_fn(|_| (next() - 0.5) * CELL_M);
+        let moved = |p: [f64; 2]| [p[0] + x, p[1] + y];
+        let bar = turned(half, angle).map(moved);
+        let (sin, cos) = angle.sin_cos();
+        let ends = [-1.0, 1.0].map(|s| moved([s * half[0] * cos, s * half[0] * sin]));
+        let mut scene = block(if case % 5 == 1 { Material::pec() } else { fr4() });
+        let slanted = match case % 5 {
+            0 => scene.add(Material::pec(), Shape::extruded_xy((-HALF_M, HALF_M), polygon(&bar))),
+            1 => scene.add(fr4(), Shape::extruded_xy((-0.8 * HALF_M, 0.8 * HALF_M), polygon(&bar))),
+            // A trace with sides that lean, one of them the wrong way
+            2 => {
+                let lean = (next() - 0.3) * CELL_M;
+                let [lo, hi] = [0.0, (0.3 + next()) * CELL_M];
+                let sides = [[y - half[1], lo], [y + half[1], lo], [y + half[1] - lean, hi], [y - half[1] + lean, hi]];
+                let profile = polygon(&sides);
+                scene.add(Material::pec(), Shape::Extruded2d { axis: Axis3D::X, range: (-HALF_M, HALF_M), profile })
+            }
+            // A thin triangle
+            3 => scene.add(Material::pec(), Shape::extruded_xy((0.0, 0.3 * HALF_M), polygon(&bar[..3]))),
+            _ => {
+                scene.add(Material::pec(), Shape::sheet_xy(0.0, (-HALF_M, HALF_M), (-HALF_M, HALF_M)));
+                scene.remove(Shape::sheet2d_xy(0.0, Profile2d::Capsule { a: ends[0], b: ends[1], radius: half[1] }))
+            }
+        };
+        let mut mesher = mesher().unanchored(slanted);
+        if case % 2 == 1 {
+            mesher = mesher.max_step(board(), Axis3D::Z, 0.3 * CELL_M);
+        }
+        if case % 3 == 0 {
+            mesher = mesher.pml_axis(Axis3D::X, 6).pml_through_axis(Axis3D::X, true, true);
+        }
+        let (d, report) = mesher.mesh(&scene).unwrap();
+        assert!(!d.cut_copper.is_empty(), "{case}");
+        // Just outside of the copper, or inside the hole
+        let (across, along) = if case % 5 == 1 { (0.0, 0.0) } else { (half[1] + CELL_M, 0.3 * half[0]) };
+        let beside = match case % 5 {
+            2 => [x, y + half[1] + CELL_M],
+            _ => moved([along * cos - across * sin, along * sin + across * cos]),
+        };
+        let at = report.grid.cell_at(Vector3::new(beside[0], beside[1], z + 0.1 * CELL_M)).unwrap();
+        let growth = growth(&ctx, &d, at.map(|i| i as u32), 2000).await;
+        println!("{case}: {:.0}°, {:.2?} cells, {:?} cells, {growth:.2}", angle.to_degrees(), half.map(|h| h / CELL_M), d.size);
+        assert!(growth < 3.0, "{case}: {growth}");
+        most = most.max(growth);
+    }
+    println!("at most {most:.2}");
 }

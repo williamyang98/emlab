@@ -5,9 +5,9 @@ use search_ui::{
     FreqChoice, SearchLabels, SearchPage, line_param_label, line_params, line_target_label,
 };
 
-use crate::{TransmissionLineConfig, TransmissionLineResults};
+use crate::{Line3d, TransmissionLineResults};
 
-impl SearchPage for TransmissionLineConfig {
+impl SearchPage for Line3d {
     const LABELS: SearchLabels = SearchLabels {
         id: "tline_3d",
         solver: "FDTD",
@@ -63,7 +63,7 @@ impl SearchPage for TransmissionLineConfig {
     }
 
     fn freq_choice(&self) -> Option<FreqChoice> {
-        let f_max_ghz = self.f_max_hz * 1e-9;
+        let f_max_ghz = self.run_settings().f_max_hz * 1e-9;
         Some(FreqChoice {
             use_single: false,
             single_ghz: (0.25 * f_max_ghz).max(0.5),

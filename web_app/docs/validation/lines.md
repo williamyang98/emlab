@@ -31,17 +31,42 @@ Pairs have their differential impedance here. The tests also check the common mo
 
 **For a single trace, we take the better of two.** The exact formula for thin copper, with a trace as much wider as Wheeler says that thick copper makes it, is for narrow traces. Cohn's formula for wide traces is better for very thick copper. Together they are within 0.35 % of a very fine 2D solve, for traces wider than a tenth of the space between the planes and copper of up to a fifth of it.
 
+## The same line in 2D and 3D
+
+No formula has etched sides, solder mask or coplanar copper of 35 µm. Our two solvers do, and they work in different ways. So each preset of the 2D page also runs in 3D, except for the broadside ones, which 3D can't do yet. This is how far 3D is from 2D, with cells of 0.025 mm:
+
+| Line | Impedance | Effective εr |
+| --- | ---: | ---: |
+| Microstrip | −0.6 % | +0.8 % |
+| Microstrip pair, differential and common | −0.7 and −0.7 % | +1.0 and +0.8 % |
+| Coplanar microstrip | −1.0 % | +1.4 % |
+| Coplanar microstrip pair, differential and common | −1.5 and −0.9 % | +0.8 and +1.6 % |
+| Stripline | −0.7 % | 0.0 % |
+| Stripline pair, differential and common | −1.3 and −0.7 % | 0.0 and 0.0 % |
+| Coplanar stripline | −0.7 % | 0.0 % |
+| Coplanar stripline pair, differential and common | −1.4 and −0.9 % | 0.0 and 0.0 % |
+
+The limit is 2 % for all of them. Three things matter for how close they are:
+
+- **Sides.** Etched copper has the same slanted sides in both. In 3D they [cut through the cells](../derivations/3d_ec_fdtd#round-copper), with the bottom edges a third of a cell from a grid line. With these edges on grid lines, the microstrips read up to 1.2 % lower.
+- **Cells.** With cells of 0.017 mm, all impedances of the microstrips get 0.2 to 0.8 % higher.
+- **Frequency.** 2D is for low frequencies, and the impedance of a microstrip really rises with frequency. 3D takes the median over its band. The band of a board of 0.2 mm goes up to 89 GHz. The test uses a quarter of it. With half, the microstrips read up to 0.9 % higher, and their εr up to 0.4 % higher.
+
+**Guards need their vias in 3D.** In 2D they are at ground all along the line. In 3D, guards without vias float, and a single coplanar microstrip reads 7 % too high. The presets have a via every 0.5 mm.
+
 ## Coaxial cable
 
-In 3D, with PTFE. Both shapes have an exact formula, so all of the difference is ours. The square one follows the cells, and the round one [cuts through them](../derivations/3d_ec_fdtd#round-copper).
+In 3D, with PTFE. All of them have an exact formula, so all of the difference is ours. The square one follows the cells. The round one, and a square one that is turned by 45°, [cut through them](../derivations/3d_ec_fdtd#round-copper).
 
-| Cells across the inner conductor | Round, 51.83 Ω | Limit | Square, 25.40 Ω | Limit |
-| ---: | ---: | ---: | ---: | ---: |
-| 8 | +1.2 % | 1.4 % | −2.2 % | 3 % |
-| 16 | +0.7 % | 0.88 % | −0.8 % | 1.5 % |
-| 32 | +0.4 % | 0.56 % | −0.3 % | 0.75 % |
+| Cells across the inner conductor | Round, 51.83 Ω | Limit | Square, 25.40 Ω | Limit | Turned square, 32.70 Ω | Limit |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | +1.2 % | 1.4 % | −2.2 % | 3 % | −0.9 % | 1.5 % |
+| 16 | +0.7 % | 0.88 % | −0.8 % | 1.5 % | −0.4 % | 0.75 % |
+| 32 | +0.4 % | 0.56 % | −0.3 % | 0.75 % | | |
 
-**The round cable is a bit too slow.** Its effective εr is 2.0, 1.2 and 0.8 % too high with 8, 16 and 32 cells, with limits of 2.3, 1.45 and 0.91 %. Cells that the copper leaves only a small corner of would need a shorter time step. We give them some inductance instead, and that is also why the impedance is too high. The εr of the square cable is that of PTFE to within 0.02 %, with a limit of 0.2 %.
+The turned one has more space between its conductors, 0.7 instead of 0.5 mm, so that there is room for the upright loop that measures the current.
+
+**The round cable is a bit too slow.** Its effective εr is 2.0, 1.2 and 0.8 % too high with 8, 16 and 32 cells, with limits of 2.3, 1.45 and 0.91 %. Cells that the copper leaves only a small corner of would need a shorter time step. We give them some inductance instead, and that is also why the impedance is too high. The εr of the square cable is that of PTFE to within 0.02 %, and of the turned one to within 0.1 %, with a limit of 0.2 %.
 
 Before cells could be cut, round copper was made of steps, and the impedance was 7.1, 4.2 and 2.0 % too low.
 
@@ -127,8 +152,8 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 ## What is missing
 
 - **A measurement** of a line or a pair, and one that is long enough for losses.
-- **Coplanar lines of thick copper**, and pairs on top of each other (broadside). The tests only check that they are sensible. The formula for coplanar lines is for copper without thickness, and 35 µm lower the impedance by 5 to 12 %.
-- **Traces with slanted sides and solder mask.** The formulas don't have them.
+- **Pairs on top of each other** (broadside). Only our 2D solver does them, and the tests only check that they are sensible.
+- **A reference from someone else** for coplanar lines of thick copper, slanted sides and solder mask. Only [our own two solvers](#the-same-line-in-2d-and-3d) are compared. The formula for coplanar lines is for copper without thickness, and 35 µm lower the impedance by 5 to 12 %.
 
 ## Where
 
@@ -144,6 +169,7 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 | `engine/ec_fdtd_scenarios/src/cases/microstrip_z0.rs` | Microstrips in 3D | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/coupled_microstrip.rs` | Microstrip pairs in 3D | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/stripline.rs` | Striplines in 3D | No, needs a GPU |
+| `engine/board_scenarios/src/lines.rs` | The same line in 2D and 3D | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/coax_line.rs` | Coaxial cables in 3D | No, needs a GPU |
 | `engine/transmission_line_3d/tests/transmission_line_pipeline.rs` | That finer cells measure the same line | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/terminated_line.rs` | The same line with five meshes | No, needs a GPU |

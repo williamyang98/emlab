@@ -276,18 +276,17 @@ pub(super) fn onto_interior(inner: &Aabb, p: Vector3<f64>) -> Vector3<f64> {
     })
 }
 
-/// A solid shape of the scene and its bounding box.
-pub(super) struct Solid<'a> {
+/// A shape of the scene and its bounding box.
+pub(super) struct Placed<'a> {
     pub id: ShapeId,
     pub op: &'a CsgOp,
     bounds: Aabb,
 }
 
-impl<'a> Solid<'a> {
-    /// The solid shapes of `scene`, in its order.
+impl<'a> Placed<'a> {
+    /// The shapes of `scene`, in its order.
     pub fn all_of(scene: &'a ContinuousScene) -> Vec<Self> {
-        let solids = scene.shapes().filter(|(_, op)| !op.shape().is_sheet());
-        solids.map(|(id, op)| Self { id, op, bounds: op.shape().aabb() }).collect()
+        scene.shapes().map(|(id, op)| Self { id, op, bounds: op.shape().aabb() }).collect()
     }
 
     /// Whether the shape may contain a point of the interval from `lo` to `hi` along `axis`.
@@ -323,18 +322,19 @@ pub(super) fn sample_volume(scene: &ContinuousScene, grid: &MeshGrid, n_sub: usi
     let mut owner_counts: Vec<(MaterialId, Option<ShapeId>, u32)> = Vec::new();
 
     // Only the shapes that reach a cell matter to it. Most are small, or on another layer.
-    let solids = Solid::all_of(scene);
+    let mut solids = Placed::all_of(scene);
+    solids.retain(|solid| !solid.op.shape().is_sheet());
     let extent = |axis: Axis3D, start: f64, width: f64| {
         let (lo, hi) = inner.axis_range(axis);
         (start.clamp(lo, hi), (start + width).clamp(lo, hi))
     };
     for k in 0..grid.size.z {
         let (z0, dz) = (grid.lines.z[k], grid.spacing.z[k]);
-        let in_layer: Vec<&Solid> =
+        let in_layer: Vec<&Placed> =
             solids.iter().filter(|s| s.reaches(Axis3D::Z, extent(Axis3D::Z, z0, dz))).collect();
         for j in 0..grid.size.y {
             let (y0, dy) = (grid.lines.y[j], grid.spacing.y[j]);
-            let in_row: Vec<&Solid> = in_layer
+            let in_row: Vec<&Placed> = in_layer
                 .iter()
                 .copied()
                 .filter(|s| s.reaches(Axis3D::Y, extent(Axis3D::Y, y0, dy)))
@@ -344,7 +344,7 @@ pub(super) fn sample_volume(scene: &ContinuousScene, grid: &MeshGrid, n_sub: usi
                 let along_x = extent(Axis3D::X, x0, dx);
                 let eval = |p: Vector3<f64>| {
                     let in_cell = in_row.iter().filter(|s| s.reaches(Axis3D::X, along_x));
-                    ContinuousScene::eval_volume_of(in_cell.map(|s| (s.id, s.op)), |_| p)
+                    ContinuousScene::eval_volume_of(in_cell.map(|s| (s.id, s.op)), |_, shape| shape.contains_volume(p))
                 };
                 let idx = [k, j, i];
                 if n_sub == 1 {

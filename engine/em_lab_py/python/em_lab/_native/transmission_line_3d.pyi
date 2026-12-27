@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Literal
-
 import numpy as np
 from numpy.typing import NDArray
 
@@ -19,221 +16,30 @@ from .ec_fdtd_3d import (
     SourceHandle,
 )
 from .gpu import GpuContext, GpuStream
-from .pcb_stackup import PcbStackup
-from .rf_math import (
-    CoupledMicrostripAnalytics,
-    CoupledStriplineAnalytics,
-    LineModes,
-    MicrostripAnalytics,
-    StriplineAnalytics,
-    TwoPortNetworkResult,
-)
-
-Excitation = Literal["modal", "odd", "even"]
+from .line_design import LineConfig, Settings3d
+from .rf_math import LineModes, TwoPortNetworkResult
 
 
-class GuardStitchingVias:
-    """Ground vias along the guards, `inset_from_edge_m` in from the edge that faces the signal."""
-
-    def __new__(
-        cls, pitch_m: float, via_radius_m: float, inset_from_edge_m: float
-    ) -> GuardStitchingVias: ...
-    @property
-    def pitch_m(self) -> float: ...
-    @property
-    def via_radius_m(self) -> float: ...
-    @property
-    def inset_from_edge_m(self) -> float: ...
-    def __eq__(self, other: object, /) -> bool: ...
+def run_settings(config: LineConfig) -> Settings3d:
+    """The `settings_3d` of a line, with what a run uses for each value that they leave out."""
 
 
-class CoplanarGuard:
-    """Ground copper on the signal layer, on both sides of the trace or pair."""
-
-    def __new__(
-        cls,
-        gap_m: float,
-        guard_width_m: float | None = None,
-        stitching: GuardStitchingVias | None = None,
-    ) -> CoplanarGuard:
-        """`gap_m` away from the signal, and `guard_width_m` wide or (`None`) to the board's
-        edge."""
-    @property
-    def gap_m(self) -> float: ...
-    @property
-    def guard_width_m(self) -> float | None: ...
-    @property
-    def stitching(self) -> GuardStitchingVias | None: ...
-    def __eq__(self, other: object, /) -> bool: ...
+def build(config: LineConfig) -> ContinuousScene:
+    """The board, with line ports `port1` and `port2` (`port1_a`, `port1_b`, ... for a pair)
+    and the sources that launch the pulse. The line runs along x, and the top of the plane
+    below the signal is at `z = 0`."""
 
 
-class TransmissionLineConfig:
-    """A straight trace or differential pair on one layer of a `PcbStackup`, with a source near one
-    end and two measurement planes. Immutable, and always valid: an impossible geometry raises
-    `ValueError` when it is made."""
+def mesher(config: LineConfig) -> Mesher:
+    """The mesher that `mesh` and `simulate` use."""
 
-    def __new__(
-        cls,
-        *,
-        label: str = ...,
-        stackup: PcbStackup = ...,
-        signal_layer_index: int = ...,
-        width_m: float = ...,
-        gap_m: float | None = ...,
-        excitation: Excitation = ...,
-        coplanar_guard: CoplanarGuard | None = ...,
-        f_max_hz: float = ...,
-        resolution_m: float = ...,
-        pml_cells: Sequence[int] = ...,
-        air_below_m: float = ...,
-        air_above_m: float = ...,
-        side_margin_m: float = ...,
-        launch_x_m: float = ...,
-        port1_from_launch_m: float = ...,
-        port_separation_m: float = ...,
-        board_past_port2_m: float = ...,
-        loop_margin_across_m: float = ...,
-        loop_margin_above_m: float = ...,
-        max_reflections: float = ...,
-    ) -> TransmissionLineConfig:
-        """Fields left out are those of `microstrip_50ohm_fr4()`, except for the bandwidth
-        `f_max_hz`, the margins and the port positions: they follow from `resolution_m` and the
-        stackup.
 
-        - `resolution_m` should put a few cells across the trace and the dielectric below it.
-        - `signal_layer_index` picks the layer of `stackup` with the trace. Left out, it moves to
-          the first signal layer if the current layer is not one in a new `stackup`.
-        - `gap_m` is the space between the two traces of a differential pair (`None` for a single
-          trace), and `excitation` what drives the pair: one trace (`'modal'`, the default, which
-          measures both modes), both traces against each other (`'odd'`) or both alike (`'even'`).
-        - `max_reflections` is how many round trips along the line a pair is simulated for after
-          the pulse.
-        """
-    def replace(
-        self,
-        *,
-        label: str = ...,
-        stackup: PcbStackup = ...,
-        signal_layer_index: int = ...,
-        width_m: float = ...,
-        gap_m: float | None = ...,
-        excitation: Excitation = ...,
-        coplanar_guard: CoplanarGuard | None = ...,
-        f_max_hz: float = ...,
-        resolution_m: float = ...,
-        pml_cells: Sequence[int] = ...,
-        air_below_m: float = ...,
-        air_above_m: float = ...,
-        side_margin_m: float = ...,
-        launch_x_m: float = ...,
-        port1_from_launch_m: float = ...,
-        port_separation_m: float = ...,
-        board_past_port2_m: float = ...,
-        loop_margin_across_m: float = ...,
-        loop_margin_above_m: float = ...,
-        max_reflections: float = ...,
-    ) -> TransmissionLineConfig:
-        """A copy with the given fields changed, and no others. To mesh a line differently, use
-        `with_resolution`."""
-    def with_resolution(self, resolution_m: float) -> TransmissionLineConfig:
-        """A copy meshed with `resolution_m` cells, with the margins that go with them. The bandwidth
-        and the distance from the launch to the first port come from the board, so finer cells
-        measure the same thing."""
-    @staticmethod
-    def microstrip_50ohm_fr4() -> TransmissionLineConfig: ...
-    @staticmethod
-    def diff_microstrip_100ohm_fr4() -> TransmissionLineConfig: ...
-    @staticmethod
-    def stripline_50ohm_fr4() -> TransmissionLineConfig: ...
-    @staticmethod
-    def diff_stripline_100ohm_fr4() -> TransmissionLineConfig: ...
-    @staticmethod
-    def gcpw_50ohm_fr4() -> TransmissionLineConfig:
-        """A grounded coplanar waveguide with stitching vias."""
-    @staticmethod
-    def four_layer_microstrip_50ohm() -> TransmissionLineConfig:
-        """A trace on the top layer of a 4-layer board."""
-    @staticmethod
-    def presets() -> list[TransmissionLineConfig]:
-        """Every preset above."""
-    @property
-    def label(self) -> str: ...
-    @property
-    def stackup(self) -> PcbStackup: ...
-    @property
-    def signal_layer_index(self) -> int: ...
-    @property
-    def width_m(self) -> float: ...
-    @property
-    def gap_m(self) -> float | None:
-        """Edge-to-edge gap of a differential pair, or `None` for a single trace."""
-    @property
-    def excitation(self) -> Excitation | None:
-        """What drives a pair, or `None` for a single trace."""
-    @property
-    def coplanar_guard(self) -> CoplanarGuard | None: ...
-    @property
-    def f_max_hz(self) -> float:
-        """Highest frequency of the pulse."""
-    @property
-    def resolution_m(self) -> float:
-        """Cell size around the traces and through the dielectrics."""
-    @property
-    def pml_cells(self) -> tuple[int, int, int]:
-        """Cells of absorbing boundary at each end of the x, y and z axes."""
-    @property
-    def air_below_m(self) -> float: ...
-    @property
-    def air_above_m(self) -> float: ...
-    @property
-    def side_margin_m(self) -> float:
-        """Board beside the outermost conductor."""
-    @property
-    def launch_x_m(self) -> float:
-        """Distance from the board's edge to the source."""
-    @property
-    def port1_from_launch_m(self) -> float: ...
-    @property
-    def port_separation_m(self) -> float: ...
-    @property
-    def board_past_port2_m(self) -> float: ...
-    @property
-    def loop_margin_across_m(self) -> float:
-        """Clearance of the current loops beside each trace."""
-    @property
-    def loop_margin_above_m(self) -> float: ...
-    @property
-    def max_reflections(self) -> float:
-        """Round trips along the line that a pair is simulated for after the pulse."""
-    @property
-    def is_coupled(self) -> bool:
-        """Whether this is a differential pair."""
-    @property
-    def is_stripline(self) -> bool:
-        """Whether the signal runs between two planes."""
-    def analytics(
-        self,
-    ) -> (
-        MicrostripAnalytics
-        | CoupledMicrostripAnalytics
-        | StriplineAnalytics
-        | CoupledStriplineAnalytics
-        | None
-    ):
-        """The textbook formula for this line, or `None` if none covers it: coplanar guards, a
-        covered microstrip, or a pair that is not centred between its planes."""
-    def build(self) -> ContinuousScene:
-        """The board, with line ports `port1` and `port2` (`port1_a`, `port1_b`, ... for a pair)
-        and the sources that launch the pulse. The line runs along x, and the top of the plane
-        below the signal is at `z = 0`."""
-    def mesher(self) -> Mesher:
-        """The mesher that `mesh` and `simulate` use."""
-    def mesh(self) -> tuple[ContinuousScene, DiscreteScene, MeshReport]: ...
-    def __eq__(self, other: object, /) -> bool: ...
+def mesh(config: LineConfig) -> tuple[ContinuousScene, DiscreteScene, MeshReport]:
+    """`build` and `mesher` in one."""
 
 
 class TransmissionLineSimulation:
-    """A `TransmissionLineConfig` on the GPU. Call `run`, or `step` it yourself, also through
+    """A `LineConfig` on the GPU. Call `run`, or `step` it yourself, also through
     `simulation`, and read `results`.
 
     For `asyncio`, use `await asyncio.to_thread(sim.run)`, or `step_nonblocking` in a loop. While a
@@ -244,7 +50,7 @@ class TransmissionLineSimulation:
     def __new__(
         cls,
         stream: GpuStream,
-        config: TransmissionLineConfig,
+        config: LineConfig,
         *,
         scene: ContinuousScene | None = None,
         mesher: Mesher | None = None,
@@ -252,7 +58,7 @@ class TransmissionLineSimulation:
         """Meshes the design and bakes it onto `stream`. `scene` and `mesher` are as in
         `simulate`. Releases the GIL."""
     @property
-    def config(self) -> TransmissionLineConfig: ...
+    def config(self) -> LineConfig: ...
     @property
     def scene(self) -> ContinuousScene: ...
     @property
@@ -352,13 +158,13 @@ class TransmissionLineResults:
 
 def simulate(
     context: GpuContext,
-    config: TransmissionLineConfig,
+    config: LineConfig,
     *,
     scene: ContinuousScene | None = None,
     mesher: Mesher | None = None,
 ) -> TransmissionLineResults:
     """Meshes, bakes and runs a line. Releases the GIL.
 
-    Pass `scene` to simulate your own version of `config.build()`, with shapes added or carved away.
-    The results still take the pulse and the distance between the ports from `config`. `mesher` replaces `config.mesher()`, for
-    example to refine around an added shape."""
+    Pass `scene` to simulate your own version of `build(config)`, with shapes added or carved away.
+    The results still take the pulse and the distance between the ports from `config`. `mesher`
+    replaces `mesher(config)`, for example to refine around an added shape."""

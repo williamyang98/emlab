@@ -22,7 +22,7 @@ use job_pool::{Job, JobContext, JobError, JobHandle, Priority, submit_with};
 use pcb_stackup::CopperContent;
 use rf_math::{LineParam, LineTarget, ParamSearch, SearchSpec, SearchStatus};
 use serde::{Deserialize, Serialize};
-use transmission_line_2d::{CoplanarGuard2d, SignalTopology2d, TransmissionLine2dConfig};
+use transmission_line_2d::{CoplanarGuard, Line2d, LineConfig, LineTopology, Settings2d};
 
 use crate::{
     config::{FeedEnd, TraceWidth, ViaConfig},
@@ -97,15 +97,15 @@ pub fn forget_solutions() {
 
 impl ViaConfig {
     /// The 2D cross-section of the feed at `end` with traces `width_m` wide.
-    pub fn feed_line_2d(&self, end: FeedEnd, width_m: f64) -> Result<TransmissionLine2dConfig, String> {
+    pub fn feed_line_2d(&self, end: FeedEnd, width_m: f64) -> Result<Line2d, String> {
         let layer = self.feed_idx(end).ok_or("the feed layer is not a signal layer")?;
         let feed = self.feed(end).ok_or("the feed has no reference plane")?;
         let topology = match self.trace_gap_at(end) {
-            None => SignalTopology2d::SingleEnded { width_m },
-            Some(gap_m) => SignalTopology2d::DifferentialPair { width_m, gap_m },
+            None => LineTopology::SingleEnded { width_m },
+            Some(gap_m) => LineTopology::DifferentialPair { width_m, gap_m },
         };
         let coplanar_guard =
-            self.coplanar_gap_at(end).map(|gap_m| CoplanarGuard2d { gap_m, guard_width_m: None });
+            self.coplanar_gap_at(end).map(|gap_m| CoplanarGuard { gap_m, guard_width_m: None, stitching: None });
         // Under the trace, other layers' ground is solid, pour or plane alike, so the cross-section
         // has planes there; its own layer's pour is the coplanar guard.
         let mut stackup = self.stackup.clone();
@@ -134,20 +134,21 @@ impl ViaConfig {
         // Rounded to a nanometre: the error in subtracting heights differs from layer to layer, and would give
         // equal lines a solve each.
         let h = (((feed.z_m - feed.ref_z_m).abs() * 1e9).round() / 1e9).max(10e-6);
-        let base = TransmissionLine2dConfig::default();
-        Ok(TransmissionLine2dConfig {
+        Ok(Line2d(LineConfig {
             label: "via feed".to_owned(),
             stackup,
             signal_layer_index,
             topology,
             coplanar_guard,
-            broadside: None,
-            resolution_m: (h / 10.0).clamp(5e-6, 50e-6),
-            max_cell_m: (4.0 * h).clamp(0.1e-3, 0.4e-3),
-            side_margin_m: (12.0 * h).max(2.0e-3),
-            air_above_m: (8.0 * h).max(1.6e-3),
-            ..base
-        })
+            settings_2d: Settings2d {
+                resolution_m: (h / 10.0).clamp(5e-6, 50e-6),
+                max_cell_m: (4.0 * h).clamp(0.1e-3, 0.4e-3),
+                side_margin_m: (12.0 * h).max(2.0e-3),
+                air_above_m: (8.0 * h).max(1.6e-3),
+                ..Settings2d::default()
+            },
+            ..LineConfig::default()
+        }))
     }
 
     /// Whether [`Self::feed_line_2d`] has the board turned over. The 2D solver wants a plane below the trace, and a
@@ -192,7 +193,7 @@ impl ViaConfig {
 
     /// Gives up between two cross-sections if `context` is stopped.
     fn solve_feed_anew(&self, end: FeedEnd, context: &JobContext) -> Result<FeedSolution, String> {
-        let solve = |line: &TransmissionLine2dConfig| {
+        let solve = |line: &Line2d| {
             context.check_stop().map_err(|_| "the 2D feed solve was stopped".to_owned())?;
             line.prepare().and_then(|solve| solve.run()).map_err(|e| format!("2D feed solve failed: {e}"))
         };

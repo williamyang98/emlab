@@ -19,6 +19,7 @@ gpu_common = { path = "../gpu_common" }
 phased_array_3d = { path = "../phased_array_3d" }
 rf_math = { path = "../rf_math" }
 sim_report = { path = "../sim_report" }
+pcb_stackup = { path = "../pcb_stackup" }
 transmission_line_3d = { path = "../transmission_line_3d" }
 via_3d = { path = "../via_3d" }
 

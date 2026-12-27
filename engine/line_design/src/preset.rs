@@ -3,7 +3,7 @@
 use pcb_stackup::PcbStackup;
 
 use crate::{
-    CoplanarGuard2d, SignalTopology2d, TraceEtch, TransmissionLine2dConfig, config::FR4_EPSILON_R,
+    CoplanarGuard, FR4_EPSILON_R, GuardStitchingVias, LineConfig, LineTopology, Settings2d, Settings3d, TraceEtch,
 };
 
 /// A common structure, with every side etched to 70°. Microstrips lie under solder mask.
@@ -87,12 +87,12 @@ impl LinePreset {
     }
 }
 
-impl TransmissionLine2dConfig {
+impl LineConfig {
     pub fn from_preset(preset: LinePreset) -> Self {
         use LinePreset as P;
 
-        let single = |width_m| SignalTopology2d::SingleEnded { width_m };
-        let pair = |width_m| SignalTopology2d::DifferentialPair { width_m, gap_m: 0.2e-3 };
+        let single = |width_m| LineTopology::SingleEnded { width_m };
+        let pair = |width_m| LineTopology::DifferentialPair { width_m, gap_m: 0.2e-3 };
         let (board, topology) = match preset {
             P::MicrostripSingle => (microstrip(), single(0.34e-3)),
             P::MicrostripDifferential => (microstrip(), pair(0.225e-3)),
@@ -128,9 +128,90 @@ impl TransmissionLine2dConfig {
     }
 }
 
+/// The lines that 3D starts from. Their copper is as thick as a cell, or has no thickness.
+impl LineConfig {
+    /// A ~50 Ω microstrip on 0.8 mm of FR-4.
+    pub fn microstrip_50ohm_fr4() -> Self {
+        Self::microstrip_volumetric("FR-4 Standard (~50 Ω)", 1.4e-3, 0.8e-3, FR4_EPSILON_R, 0.2e-3)
+    }
+
+    /// A microstrip of copper that is as thick as a cell.
+    pub fn microstrip_volumetric(
+        label: impl Into<String>,
+        width_m: f64,
+        height_m: f64,
+        epsilon_r: f32,
+        resolution_m: f64,
+    ) -> Self {
+        let stackup = PcbStackup::microstrip_2layer(height_m, epsilon_r, resolution_m, None);
+        Self::for_3d(label, stackup, 0, LineTopology::SingleEnded { width_m }, resolution_m)
+    }
+
+    /// A ~100 Ω microstrip pair on FR-4, of copper without thickness.
+    pub fn diff_microstrip_100ohm_fr4() -> Self {
+        let topology = LineTopology::DifferentialPair { width_m: 1.2e-3, gap_m: 0.9e-3 };
+        let stackup = PcbStackup::microstrip_2layer(0.9e-3, FR4_EPSILON_R, 0.0, None);
+        Self::for_3d("FR-4 ~100 Ω Diff Microstrip (Modal)", stackup, 0, topology, 0.15e-3)
+    }
+
+    /// A ~50 Ω trace in the middle of 1.6 mm of FR-4.
+    pub fn stripline_50ohm_fr4() -> Self {
+        let topology = LineTopology::SingleEnded { width_m: 0.75e-3 };
+        let stackup = PcbStackup::stripline_3layer(0.8e-3, FR4_EPSILON_R, 0.8e-3, FR4_EPSILON_R, 0.0);
+        Self::for_3d("FR-4 ~50 Ω Symmetric Stripline", stackup, 2, topology, 0.15e-3)
+    }
+
+    /// A ~100 Ω pair in the middle of 1.6 mm of FR-4.
+    pub fn diff_stripline_100ohm_fr4() -> Self {
+        Self {
+            label: "FR-4 ~100 Ω Diff Stripline (Modal)".to_owned(),
+            topology: LineTopology::DifferentialPair { width_m: 0.6e-3, gap_m: 0.45e-3 },
+            ..Self::stripline_50ohm_fr4()
+        }
+    }
+
+    /// A grounded coplanar waveguide on FR-4 with stitching vias.
+    pub fn gcpw_50ohm_fr4() -> Self {
+        let stitching = GuardStitchingVias { pitch_m: 1.5e-3, via_radius_m: 0.15e-3, inset_from_edge_m: 0.45e-3 };
+        let topology = LineTopology::SingleEnded { width_m: 1.2e-3 };
+        let stackup = PcbStackup::microstrip_2layer(0.8e-3, FR4_EPSILON_R, 0.0, None);
+        Self {
+            coplanar_guard: Some(CoplanarGuard { gap_m: 0.45e-3, guard_width_m: None, stitching: Some(stitching) }),
+            ..Self::for_3d("FR-4 GCPW with Stitching Vias", stackup, 0, topology, 0.15e-3)
+        }
+    }
+
+    /// A trace on the top layer of a 4-layer board.
+    pub fn four_layer_microstrip_50ohm() -> Self {
+        let topology = LineTopology::SingleEnded { width_m: 0.48e-3 };
+        let stackup = PcbStackup::standard_4layer(0.25e-3, 4.2, 0.8e-3, 4.4, 0.0);
+        Self::for_3d("4-Layer PCB (Top Microstrip ~50 Ω)", stackup, 0, topology, 0.10e-3)
+    }
+
+    fn for_3d(
+        label: impl Into<String>,
+        stackup: PcbStackup,
+        signal_layer_index: usize,
+        topology: LineTopology,
+        resolution_m: f64,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            stackup,
+            signal_layer_index,
+            topology,
+            settings_3d: Settings3d::with_cells(resolution_m),
+            ..Self::default()
+        }
+    }
+}
+
+/// 3D cells of the presets near the copper. With 0.1 mm, striplines read 3 to 5 % low.
+const PRESET_CELL_3D_M: f64 = 0.025e-3;
+
 /// 0.2 mm of FR-4 over ground, under solder mask.
-fn microstrip() -> TransmissionLine2dConfig {
-    TransmissionLine2dConfig {
+fn microstrip() -> LineConfig {
+    LineConfig {
         stackup: PcbStackup::microstrip_2layer(
             0.2e-3,
             FR4_EPSILON_R,
@@ -139,17 +220,21 @@ fn microstrip() -> TransmissionLine2dConfig {
         ),
         signal_layer_index: 1,
         trace_etch: TraceEtch::AngleDeg(70.0),
-        resolution_m: 0.015e-3,
-        max_cell_m: 0.2e-3,
-        air_above_m: 2.0e-3,
-        side_margin_m: 2.0e-3,
+        settings_2d: Settings2d {
+            resolution_m: 0.015e-3,
+            max_cell_m: 0.2e-3,
+            air_above_m: 2.0e-3,
+            side_margin_m: 2.0e-3,
+            ..Settings2d::default()
+        },
+        settings_3d: Settings3d::with_cells(PRESET_CELL_3D_M),
         ..Default::default()
     }
 }
 
 /// 0.4 mm of FR-4 to the ground on either side.
-fn stripline() -> TransmissionLine2dConfig {
-    TransmissionLine2dConfig {
+fn stripline() -> LineConfig {
+    LineConfig {
         stackup: PcbStackup::stripline_3layer(
             0.4e-3,
             FR4_EPSILON_R,
@@ -159,21 +244,27 @@ fn stripline() -> TransmissionLine2dConfig {
         ),
         signal_layer_index: 2,
         trace_etch: TraceEtch::AngleDeg(70.0),
-        resolution_m: 0.025e-3,
-        max_cell_m: 0.3e-3,
-        air_below_m: 0.3e-3,
-        air_above_m: 0.3e-3,
-        side_margin_m: 2.0e-3,
+        settings_2d: Settings2d {
+            resolution_m: 0.025e-3,
+            max_cell_m: 0.3e-3,
+            air_below_m: 0.3e-3,
+            air_above_m: 0.3e-3,
+            side_margin_m: 2.0e-3,
+            ..Settings2d::default()
+        },
+        settings_3d: Settings3d::with_cells(PRESET_CELL_3D_M),
         ..Default::default()
     }
 }
 
-fn guarded(line: TransmissionLine2dConfig, gap_m: f64) -> TransmissionLine2dConfig {
-    let guard = CoplanarGuard2d { gap_m, guard_width_m: Some(0.5e-3) };
-    TransmissionLine2dConfig { coplanar_guard: Some(guard), ..line }
+/// With guards that have a via every 0.5 mm along their middle. Without vias they would float in 3D.
+fn guarded(line: LineConfig, gap_m: f64) -> LineConfig {
+    let vias = GuardStitchingVias { pitch_m: 0.5e-3, via_radius_m: 0.1e-3, inset_from_edge_m: 0.25e-3 };
+    let guard = CoplanarGuard { gap_m, guard_width_m: Some(0.5e-3), stitching: Some(vias) };
+    LineConfig { coplanar_guard: Some(guard), ..line }
 }
 
-fn broadside(mut line: TransmissionLine2dConfig) -> TransmissionLine2dConfig {
+fn broadside(mut line: LineConfig) -> LineConfig {
     line.enable_broadside().expect("a trace over ground can be made broadside");
     line
 }
@@ -186,7 +277,7 @@ mod tests {
     fn presets_are_found_by_name() {
         for preset in LinePreset::ALL {
             assert_eq!(LinePreset::from_name(&preset.name()), Some(preset));
-            let config = TransmissionLine2dConfig::from_preset(preset);
+            let config = LineConfig::from_preset(preset);
             config.validate().unwrap();
             // What the name says is what the line has
             let has = |word| preset.name().split('_').any(|part| part == word);

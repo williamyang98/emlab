@@ -6,7 +6,7 @@ use rf_math::{
     LineAnalytics, LineMode, LineModes, TwoPortNetworkResult, extract_two_port_network, median,
 };
 
-use crate::config::{CoupledExcitationMode, SignalTopology, TransmissionLineConfig};
+use crate::{CoupledExcitationMode, Line3d};
 
 /// Extracted single-ended 2-port transmission-line result.
 #[derive(Clone, Debug)]
@@ -101,7 +101,7 @@ impl TransmissionLineResults {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn extract_single_ended(
-    config: &TransmissionLineConfig,
+    config: &Line3d,
     mesh: MeshSummary,
     steps_completed: usize,
     total_steps: usize,
@@ -113,6 +113,7 @@ pub(crate) fn extract_single_ended(
     let dt = mesh.dt_s;
     let n = v1.len().min(i1.len()).min(v2.len()).min(i2.len());
     let time_ns: Vec<f64> = (0..n).map(|k| (k as f64) * dt * 1e9).collect();
+    let run = config.run_settings();
     let analytics = config.analytics().and_then(Result::ok);
     let z_ref = analytics.map_or(50.0, |a| a.nominal_z0_ohms());
 
@@ -124,7 +125,7 @@ pub(crate) fn extract_single_ended(
             &v2[..n],
             &i2[..n],
             dt,
-            config.port_separation_m,
+            run.port_separation_m,
             Some(z_ref),
             1,
             1 << 14,
@@ -145,8 +146,8 @@ pub(crate) fn extract_single_ended(
         }
     };
 
-    let f_lo = 0.05 * config.f_max_hz;
-    let f_hi = 0.70 * config.f_max_hz;
+    let f_lo = 0.05 * run.f_max_hz;
+    let f_hi = 0.70 * run.f_max_hz;
     let mut z0_curve = Vec::new();
     let mut eps_eff_curve = Vec::new();
     let mut s11_db = Vec::new();
@@ -208,7 +209,7 @@ pub(crate) fn extract_single_ended(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn extract_coupled(
-    config: &TransmissionLineConfig,
+    config: &Line3d,
     mesh: MeshSummary,
     steps_completed: usize,
     total_steps: usize,
@@ -236,11 +237,9 @@ pub(crate) fn extract_coupled(
     .min()
     .unwrap_or(0);
     let time_ns: Vec<f64> = (0..n).map(|k| (k as f64) * dt * 1e9).collect();
+    let run = config.run_settings();
     let analytics = config.analytics().and_then(Result::ok);
-    let excitation = match config.topology {
-        SignalTopology::DifferentialPair { excitation, .. } => excitation,
-        SignalTopology::SingleEnded { .. } => CoupledExcitationMode::SingleEndedModal,
-    };
+    let excitation = config.settings_3d.excitation;
     let complete = n >= total_steps && total_steps > 0;
 
     // Modal decomposition: even = 0.5 * (A + B), odd = 0.5 * (A - B)
@@ -278,7 +277,7 @@ pub(crate) fn extract_coupled(
             &v2_e,
             &i2_e,
             dt,
-            config.port_separation_m,
+            run.port_separation_m,
             None,
             1,
             1 << 14,
@@ -291,15 +290,15 @@ pub(crate) fn extract_coupled(
             &v2_o,
             &i2_o,
             dt,
-            config.port_separation_m,
+            run.port_separation_m,
             None,
             1,
             1 << 14,
         )
     });
 
-    let f_lo = 0.05 * config.f_max_hz;
-    let f_hi = 0.65 * config.f_max_hz;
+    let f_lo = 0.05 * run.f_max_hz;
+    let f_hi = 0.65 * run.f_max_hz;
     let mut z0e_curve = Vec::new();
     let mut z_comm_curve = Vec::new();
     let mut eps_eff_e_curve = Vec::new();
@@ -405,6 +404,7 @@ pub(crate) fn extract_coupled(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::LineConfig;
 
     #[test]
     fn a_run_is_complete_only_once_every_sample_has_arrived() {
@@ -417,7 +417,7 @@ mod tests {
             dt_s: 1e-13,
             warnings: Vec::new(),
         };
-        let complete = |config: &TransmissionLineConfig, n: usize| {
+        let complete = |config: &Line3d, n: usize| {
             let x = || (0..n).map(|k| (-(k as f64 - 60.0).powi(2) / 400.0).exp()).collect();
             let mesh = mesh.clone();
             if config.is_coupled() {
@@ -431,9 +431,9 @@ mod tests {
             }
         };
         for config in [
-            TransmissionLineConfig::microstrip_50ohm_fr4(),
-            TransmissionLineConfig::diff_microstrip_100ohm_fr4(),
-        ] {
+            LineConfig::microstrip_50ohm_fr4(),
+            LineConfig::diff_microstrip_100ohm_fr4(),
+        ].map(Line3d) {
             for (n, expected) in [(0, false), (200, false), (399, false), (400, true)] {
                 assert_eq!(complete(&config, n), expected, "{n} of {total_steps} samples");
             }

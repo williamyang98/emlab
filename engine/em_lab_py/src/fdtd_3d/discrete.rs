@@ -333,7 +333,7 @@ impl PyDiscreteScene {
 
     fn clear_pec_sheets(&mut self) {
         self.inner.pec_sheets.clear();
-        // The free parts of edges near round copper would keep it otherwise
+        // The free parts of cut edges would keep it otherwise
         self.inner.cut_copper = Default::default();
     }
 

@@ -11,6 +11,7 @@ use std::{
 };
 
 use ec_fdtd_3d::{pulsed_run::PulsedRun, simulation::Simulation};
+use electrostatic_2d::Solve2d;
 use gpu_common::{GpuContext, profiler::now_ns};
 use pcb_import::{PcbBoard, TraceAnalysis, TracePlan, TraceProfileResults, TraceSetup};
 use sim_report::Report;
@@ -51,6 +52,12 @@ impl Env {
         let built = build();
         self.work.borrow_mut().build_s += now_ns().saturating_sub(started_ns) as f64 * 1e-9;
         built
+    }
+
+    /// Solves a cross-section on the job pool.
+    pub async fn solve<R>(&self, solve: Solve2d<R>) -> Result<R, String> {
+        let mut running = solve.start(self.notifier());
+        poll_fn(|_| running.poll().map_or(Poll::Pending, Poll::Ready)).await
     }
 
     /// Solves a 2.5D via on the job pool.

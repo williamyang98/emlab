@@ -542,7 +542,9 @@ name = "board_scenarios"
 version = "0.1.0"
 dependencies = [
  "ec_fdtd_3d",
+ "electrostatic_2d",
  "gpu_common",
+ "line_design",
  "pcb_import",
  "pcb_stackup",
  "pollster 1.0.3",
@@ -550,6 +552,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sim_report",
+ "transmission_line_2d",
+ "transmission_line_3d",
  "via_25d",
  "via_3d",
 ]
@@ -1024,6 +1028,7 @@ dependencies = [
  "egui_plot",
  "gpu_common",
  "ndarray",
+ "pcb_stackup",
  "phased_array_3d",
  "pollster 1.0.3",
  "rf_math",
@@ -1267,6 +1272,7 @@ dependencies = [
  "ec_fdtd_3d",
  "electrostatic_2d",
  "gpu_common",
+ "line_design",
  "mem_track",
  "ndarray",
  "num-complex",
@@ -2658,6 +2664,14 @@ dependencies = [
  "anstyle",
  "clap",
  "escape8259",
+]
+
+[[package]]
+name = "line_design"
+version = "0.1.0"
+dependencies = [
+ "pcb_stackup",
+ "rf_math",
 ]
 
 [[package]]
@@ -4994,6 +5008,7 @@ dependencies = [
  "egui_kittest",
  "electrostatic_2d",
  "electrostatic_2d_ui",
+ "line_design",
  "pcb_stackup",
  "rf_math",
  "search_ui",
@@ -5010,6 +5025,7 @@ dependencies = [
  "egui-wgpu",
  "egui_kittest",
  "gpu_common",
+ "line_design",
  "pcb_stackup",
  "pollster 1.0.3",
  "rf_math",

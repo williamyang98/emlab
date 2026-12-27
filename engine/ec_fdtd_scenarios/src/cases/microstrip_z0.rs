@@ -11,8 +11,9 @@ use ec_fdtd_3d::{
     simulation::Simulation,
 };
 use gpu_common::GpuStream;
+use pcb_stackup::{PcbStackup, StackupLayerKind};
 use transmission_line_3d::{
-    LAUNCH_HEIGHTS, PcbStackup, SignalTopology, StackupLayerKind, TransmissionLineConfig, line_f_max_hz,
+    LAUNCH_HEIGHTS, Line3d, LineConfig, LineTopology, Settings3d, line_f_max_hz,
 };
 
 use crate::{
@@ -245,8 +246,8 @@ pub struct MicrostripGeometry {
 }
 
 impl MicrostripSpec {
-    /// Converts this scenario spec into the shared composable [`TransmissionLineConfig`].
-    pub fn to_transmission_line_config(&self) -> TransmissionLineConfig {
+    /// The same line for the shared solver.
+    pub fn to_line(&self) -> Line3d {
         let mut stackup = PcbStackup::microstrip_2layer(
             self.substrate_height_m,
             self.epsilon_r,
@@ -261,34 +262,34 @@ impl MicrostripSpec {
                 *conductivity_s_m = self.conductor_sigma;
             }
         }
-        TransmissionLineConfig {
-            label: self.label.clone(),
-            stackup,
-            signal_layer_index: 0,
-            topology: SignalTopology::SingleEnded {
-                width_m: self.trace_width_m,
-            },
-            coplanar_guard: None,
-            f_max_hz: self.f_max_hz,
+        let settings_3d = Settings3d {
             resolution_m: self.resolution_m,
             pml_cells: self.pml_cells,
-            air_below_m: self.air_below_m,
-            air_above_m: self.air_above_m,
-            side_margin_m: self.side_margin_m,
-            launch_x_m: self.launch_x_m,
-            port1_from_launch_m: self.port1_from_launch_m,
-            port_separation_m: self.port_separation_m,
-            board_past_port2_m: self.board_past_port2_m,
-            loop_margin_across_m: self.loop_margin_across_m,
-            loop_margin_above_m: self.loop_margin_above_m,
-            max_reflections: 2.0,
-        }
+            f_max_hz: Some(self.f_max_hz),
+            air_below_m: Some(self.air_below_m),
+            air_above_m: Some(self.air_above_m),
+            side_margin_m: Some(self.side_margin_m),
+            launch_x_m: Some(self.launch_x_m),
+            port1_from_launch_m: Some(self.port1_from_launch_m),
+            port_separation_m: Some(self.port_separation_m),
+            board_past_port2_m: Some(self.board_past_port2_m),
+            loop_margin_across_m: Some(self.loop_margin_across_m),
+            loop_margin_above_m: Some(self.loop_margin_above_m),
+            ..Settings3d::default()
+        };
+        Line3d(LineConfig {
+            label: self.label.clone(),
+            stackup,
+            topology: LineTopology::SingleEnded { width_m: self.trace_width_m },
+            settings_3d,
+            ..LineConfig::default()
+        })
     }
 
-    /// The line in metres, built by [`TransmissionLineConfig::build`].
+    /// The line in metres, built by [`Line3d::build`].
     pub fn geometry(&self) -> Result<MicrostripGeometry, String> {
         self.validate()?;
-        let scene = self.to_transmission_line_config().build()?;
+        let scene = self.to_line().build()?;
         Ok(MicrostripGeometry {
             ground: scene.find_shape("ground_bottom")?,
             substrate: scene.find_shape("substrate")?,
@@ -299,9 +300,9 @@ impl MicrostripSpec {
         })
     }
 
-    /// Graded mesher delegated to [`TransmissionLineConfig::mesher`].
+    /// Graded mesher delegated to [`Line3d::mesher`].
     pub fn mesher(&self) -> Mesher {
-        self.to_transmission_line_config()
+        self.to_line()
             .mesher()
             .expect("validated microstrip mesher")
     }

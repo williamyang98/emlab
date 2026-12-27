@@ -1,16 +1,12 @@
-//! Composable 3D PCB transmission-line descriptor, FDTD simulation pipeline, parametric search,
-//! and (with the `ui` feature) the interactive [`TransmissionLine3dPage`] workbench page.
+//! The 3D solver for PCB lines, built on [`ec_fdtd_3d`], and (with the `ui` feature) its page.
 //!
-//! Supports arbitrary ordered multi-layer PCB stackups (microstrip, embedded microstrip,
-//! symmetric & offset stripline, 4/6-layer boards), single-ended and edge-coupled differential
-//! pairs, and optional coplanar ground/guard traces with periodic stitching vias — all sharing
-//! one pipeline on `ec_fdtd_3d`'s stable types:
+//! Lines are microstrips, buried ones and striplines, single or in pairs, with coplanar guards and stitching vias.
 //!
 //! ```text
-//! TransmissionLineConfig ──► ContinuousScene ──► Mesher ──► (DiscreteScene, MeshReport) ──► Simulation ──► TransmissionLineResults
+//! LineConfig ──► Line3d ──► ContinuousScene ──► Mesher ──► DiscreteScene ──► Simulation ──► TransmissionLineResults
 //! ```
 
-pub mod config;
+mod line;
 pub mod results;
 pub mod runner;
 mod search;
@@ -18,14 +14,8 @@ mod search;
 #[cfg(feature = "ui")]
 pub mod page;
 
-pub use config::{
-    CoplanarGuard, CoupledExcitationMode, GuardStitchingVias, LAUNCH_HEIGHTS, LINE_CELLS_PER_WAVELENGTH,
-    SignalTopology, StackZLevels, TransmissionLineConfig, line_f_max_hz,
-};
-pub use pcb_stackup::{
-    CopperContent, CopperUnit, CopperWeight, DielectricKind, DielectricPreset, DielectricSummary,
-    LengthUnit, PcbStackup, StackupLayer, StackupLayerKind,
-};
+pub use line::{LAUNCH_HEIGHTS, LINE_CELLS_PER_WAVELENGTH, Line3d, RunSettings, line_f_max_hz};
+pub use line_design::*;
 pub use results::{
     CoupledLineResult, LineResultKind, SingleEndedLineResult,
     TransmissionLineResults,

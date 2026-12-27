@@ -13,6 +13,7 @@ mod electrostatic_2d;
 mod fdtd_3d;
 mod fields;
 mod gpu;
+mod line_design;
 mod notify;
 mod parse;
 mod pcb_import;
@@ -71,6 +72,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     add_submodule(m, "gpu", gpu::register)?;
     add_submodule(m, "ec_fdtd_3d", fdtd_3d::register)?;
     add_submodule(m, "electrostatic_2d", electrostatic_2d::register)?;
+    add_submodule(m, "line_design", line_design::register)?;
     add_submodule(m, "pcb_import", pcb_import::register)?;
     add_submodule(m, "pcb_stackup", pcb_stackup::register)?;
     add_submodule(m, "phased_array_3d", phased_array_3d::register)?;

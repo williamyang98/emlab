@@ -20,6 +20,7 @@ mod check;
 mod cut;
 mod grade;
 mod grid;
+mod outline;
 mod rasterise;
 mod report;
 mod thirds;
@@ -150,7 +151,8 @@ pub struct Mesher {
     pub unanchored: Vec<ShapeId>,
     /// Material samples per cell per axis; ε/σ/μ are averaged over them.
     pub subcell_samples: usize,
-    /// Whether round copper cuts through cells ([`crate::cut_copper`]). Without it, each cell is either copper or not.
+    /// Whether round and slanted copper cuts through cells ([`crate::cut_copper`]). Without it, each cell is either copper
+    /// or not. Only perfect conductors do.
     pub cut_copper: bool,
     /// Sheets snap to a grid plane within this distance (metres).
     pub sheet_tolerance: f64,
@@ -389,7 +391,7 @@ impl Mesher {
         self
     }
 
-    /// Whether round copper cuts through cells, or is made of steps (see [`cut_copper`](Self::cut_copper)).
+    /// Whether round and slanted copper cuts through cells, or is made of steps (see [`cut_copper`](Self::cut_copper)).
     pub fn cut_copper(mut self, on: bool) -> Self {
         self.cut_copper = on;
         self

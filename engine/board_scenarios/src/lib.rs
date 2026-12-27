@@ -1,14 +1,16 @@
 //! Validation scenarios for vias and for traces on boards: our 2.5D solvers against 3D, both against the solver of
-//! someone else, and the 2.5D profile against a measurement.
+//! someone else, and the 2.5D profile against a measurement. Also for straight lines, in 2D and 3D.
 //!
 //! [`BoardScenarioId`] lists them, and `test_catalog` runs them with all others, for `cargo test`, `bench_scenarios`
-//! and the app. How close they are is in `web_app/docs/validation/vias.md` and `traces.md`.
+//! and the app. How close they are is in `web_app/docs/validation/`:
+//! `vias.md`, `traces.md` and `lines.md`.
 //!
 //! Nothing here draws or waits: [`BoardScenarioId::start`] returns something to poll.
 
 mod checks;
 mod files;
 pub mod impedora;
+mod lines;
 mod measured;
 mod presets;
 mod running;
@@ -17,6 +19,7 @@ pub mod traces;
 use std::sync::{Arc, LazyLock};
 
 use gpu_common::GpuContext;
+use line_design::LinePreset;
 use sim_report::{ComparedWith, Tier};
 use via_25d::ViaPreset;
 
@@ -45,6 +48,8 @@ pub enum BoardScenarioId {
     TraceDirections,
     /// A line with an open stub, which Antmicro measured.
     MeasuredStub,
+    /// A built-in line in 2D and 3D.
+    Line2dAnd3d(LinePreset),
 }
 
 static ALL: LazyLock<Vec<BoardScenarioId>> = LazyLock::new(|| {
@@ -56,7 +61,7 @@ static ALL: LazyLock<Vec<BoardScenarioId>> = LazyLock::new(|| {
     let with_loss = presets::WITH_LOSS.into_iter().map(Id::Via25dAnd3dLoss);
     let vias = vias.chain([Id::Via25dAnd3dLayers, Id::Via25dAnd3dSlot]).chain(with_loss);
     let traces = TraceCase::ALL.into_iter().map(Id::Trace).chain([Id::TraceDirections, Id::MeasuredStub]);
-    vias.chain(traces).collect()
+    vias.chain(traces).chain(lines::PRESETS.into_iter().map(Id::Line2dAnd3d)).collect()
 });
 
 impl BoardScenarioId {
@@ -78,6 +83,7 @@ impl BoardScenarioId {
             Self::Trace(case) => case.slug(),
             Self::TraceDirections => "trace_3d/line_directions",
             Self::MeasuredStub => "trace_measured/antmicro_stub_short",
+            Self::Line2dAnd3d(preset) => lines::slug(preset),
         }
     }
 
@@ -93,6 +99,7 @@ impl BoardScenarioId {
             Self::Trace(case) => case.title(),
             Self::TraceDirections => "Straight line at 0° and 45°",
             Self::MeasuredStub => "Line with an open stub, measured",
+            Self::Line2dAnd3d(preset) => lines::title(preset),
         }
     }
 
@@ -106,13 +113,14 @@ impl BoardScenarioId {
             | Self::Via25dAnd3dLoss(_) => "Vias in 2.5D and 3D",
             Self::Trace(_) | Self::TraceDirections => "Traces in 2.5D and 3D",
             Self::MeasuredStub => "Measured traces",
+            Self::Line2dAnd3d(_) => "Lines in 2D and 3D",
         }
     }
 
     pub fn tier(self) -> Tier {
         match self {
             Self::Via25dImpedora(_) | Self::Trace(_) | Self::MeasuredStub => Tier::Quick,
-            Self::TraceDirections => Tier::Standard,
+            Self::TraceDirections | Self::Line2dAnd3d(_) => Tier::Standard,
             // One through the board, one blind and one with a stub, as each takes 10 to 20 seconds
             Self::Via3dImpedora(ImpedoraVia::Ms2Ms2 | ImpedoraVia::Ms2Bl5 | ImpedoraVia::Ms2Th2) => Tier::Standard,
             Self::Via3dImpedora(_)
@@ -132,7 +140,8 @@ impl BoardScenarioId {
             | Self::Via25dAnd3dSlot
             | Self::Via25dAnd3dLoss(_)
             | Self::Trace(_)
-            | Self::TraceDirections => {
+            | Self::TraceDirections
+            | Self::Line2dAnd3d(_) => {
                 ComparedWith::OtherSolver
             }
             Self::MeasuredStub => ComparedWith::Measurement,
@@ -141,7 +150,7 @@ impl BoardScenarioId {
 
     /// Whether the 3D solver is what it tests, and not 2.5D.
     pub fn is_3d(self) -> bool {
-        matches!(self, Self::Via3dImpedora(_) | Self::Via3dImpedoraFine(_))
+        matches!(self, Self::Via3dImpedora(_) | Self::Via3dImpedoraFine(_) | Self::Line2dAnd3d(_))
     }
 
     pub fn needs_gpu(self) -> bool {
@@ -195,6 +204,9 @@ impl BoardScenarioId {
             Self::Trace(case) => RunningBoardScenario::new(ctx, on_progress, |env| traces::compare_saved(env, case)),
             Self::TraceDirections => RunningBoardScenario::new(ctx, on_progress, traces::compare_directions),
             Self::MeasuredStub => RunningBoardScenario::new(ctx, on_progress, measured::compare_short_stub),
+            Self::Line2dAnd3d(preset) => {
+                RunningBoardScenario::new(ctx, on_progress, move |env| lines::compare(env, preset))
+            }
         }
     }
 }

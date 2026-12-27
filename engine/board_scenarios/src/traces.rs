@@ -32,7 +32,8 @@
 //! - A grid without lines on the edges of a gap under the trace: the bump varied by 7 % with the cell size. Without
 //!   lines at its far ends, it was up to 4 ohms too low, as the way round the gap was too short.
 //! - Too little board around the traces: the return current then has no way round a gap (`Trace3dConfig::margin_m`).
-//! - Stairs in slanted traces. At cells of 0.05 mm they change the impedance by less than 3 %.
+//! - Edges on grid lines. They make a trace read too low, by 1.6 % with cells of 0.04 mm and a trace of 0.25 mm. A
+//!   slanted trace cuts through the cells, and is within 1 %.
 //! - Coarse cells at a branch or the pad at its end. An open stub of 8 mm resonated 15 % too low or 80 % too high, as
 //!   the pad grew until it touched the ground beside it.
 //! - It reads about 3 % low for a single trace, so part of each difference is its own.
@@ -367,7 +368,9 @@ pub(crate) async fn compare_saved(env: Env, case: TraceCase) -> Result<Report, S
     })
 }
 
-/// The grid makes stairs of a slanted trace. That mustn't matter much, as most nets have some.
+/// A slanted trace cuts through the cells, and a straight one has its edges on grid lines. That mustn't matter much, as
+/// most nets have both. The cells are those of the other cases. With them, the slanted line is within 1 % of what both get
+/// with ever finer cells, and the straight one 1.6 % below.
 pub(crate) async fn compare_directions(env: Env) -> Result<Report, String> {
     let mut report = Report::default();
     let mut levels = Vec::new();
@@ -377,7 +380,7 @@ pub(crate) async fn compare_directions(env: Env) -> Result<Report, String> {
             .build(|| {
                 let board = line_board(degrees);
                 let setup = TraceSetup::single_ended(&board, "SIG1", &config)?;
-                let config = Trace3dConfig { resolution_m: 0.1e-3, ..Default::default() };
+                let config = Trace3dConfig { resolution_m: 0.04e-3, ..Default::default() };
                 let scene = Trace3dScene::new(&board, &setup, &config)?;
                 Ok::<_, pcb_import::PcbImportError>((board, setup, scene))
             })
@@ -387,7 +390,7 @@ pub(crate) async fn compare_directions(env: Env) -> Result<Report, String> {
             .simulate(|ctx| Ok(scene.simulation(ctx).map_err(|e| e.to_string())?.into_parts()))
             .await?;
         let difference = simulated.compare(&profile).map_err(|e| e.to_string())?;
-        report.metrics.push(worst_check(&format!("TDR difference at {degrees}°"), &difference, TOLERANCE));
+        report.metrics.push(worst_check(&format!("TDR difference at {degrees}°"), &difference, 0.05));
         report.plots.push(tdr_plot(&format!("TDR at {degrees}°"), &difference));
         levels.push(simulated.tdr.median_ohms(50e-12, 90e-12).ok_or("the TDR curve is too short")?);
     }

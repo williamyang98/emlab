@@ -90,10 +90,11 @@ yourself. A trace's impedance takes a second on the CPU:
 
 ```python
 from em_lab import transmission_line_2d
+from em_lab.line_design import LineConfig
 from em_lab.pcb_stackup import COPPER_OZ_M, PcbStackup
 
 board = PcbStackup.microstrip_2layer(0.8e-3, 4.4, COPPER_OZ_M)
-trace = transmission_line_2d.TransmissionLine2dConfig(stackup=board, width_m=1.5e-3)
+trace = LineConfig(stackup=board, width_m=1.5e-3)
 print(f"{transmission_line_2d.solve(trace).tem.z0_ohms:.1f} ohm")
 # 50.9 ohm
 ```

@@ -121,10 +121,11 @@ Calls that take long release Python's global lock, so other threads keep running
 run a whole design without blocking an `asyncio` program is a thread:
 
 ```python
-from em_lab.transmission_line_3d import TransmissionLineConfig, TransmissionLineSimulation
+from em_lab.line_design import LineConfig
+from em_lab.transmission_line_3d import TransmissionLineSimulation
 
 async def main() -> None:
-    line = TransmissionLineConfig(width_m=1.5e-3, resolution_m=0.4e-3)
+    line = LineConfig.microstrip_50ohm_fr4()
     run = TransmissionLineSimulation(context.stream(), line)
     results = await asyncio.to_thread(run.run)
     print(results.complete)

@@ -28,11 +28,12 @@ The differential impedance of two 0.2 mm traces, 0.2 mm apart, on a 4-layer boar
 
 ```python
 from em_lab import transmission_line_2d
+from em_lab.line_design import LineConfig, Settings2d
 from em_lab.pcb_stackup import COPPER_OZ_M, PcbStackup
 
 board = PcbStackup.standard_4layer(0.2e-3, 4.2, 1.0e-3, 4.4, COPPER_OZ_M)
-pair = transmission_line_2d.TransmissionLine2dConfig(
-    stackup=board, width_m=0.2e-3, gap_m=0.2e-3, resolution_m=0.015e-3
+pair = LineConfig(
+    stackup=board, width_m=0.2e-3, gap_m=0.2e-3, settings_2d=Settings2d(resolution_m=0.015e-3)
 )
 print(f"{transmission_line_2d.solve(pair).tem.z_diff_ohms:.1f} ohm")
 # 108.9 ohm

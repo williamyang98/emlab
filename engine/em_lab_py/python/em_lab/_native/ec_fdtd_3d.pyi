@@ -165,7 +165,7 @@ class DiscreteScene:
         """A perfectly conducting sheet on grid line `plane_index` across `normal`. `u_range` and
         `v_range` are grid lines along the other two axes, in x, y, z order. Returns its index."""
     def clear_pec_sheets(self) -> None:
-        """Removes all sheets. Solid round copper is made of steps after it."""
+        """Removes all sheets. Solid copper that cut cells is made of steps after it."""
     def add_lumped_resistor(
         self,
         offset: tuple[int, int, int],
@@ -487,8 +487,8 @@ class Mesher:
         """Samples per cell and axis to average materials over. Above 1, it smooths curved and
         slanted faces."""
     def cut_copper(self, on: bool) -> Mesher:
-        """Whether round copper cuts through cells, which is the default. Without it, each cell is
-        either copper or not, so round copper is made of steps."""
+        """Whether round and slanted copper cuts through cells, which is the default. Without it, each
+        cell is either copper or not, so such copper is made of steps. Only `Material.pec()` cuts cells."""
     def courant_number(self, c: float) -> Mesher:
         """Courant number of the scenes this mesher makes, in `(0, 1]`."""
     def pml_settings(

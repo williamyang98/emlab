@@ -4,9 +4,9 @@ use electrostatic_2d::TemResults2d;
 use rf_math::{LineParam, LineTarget};
 use search_ui::{SearchLabels, SearchPage, line_param_label, line_params, line_target_label};
 
-use crate::TransmissionLine2dConfig;
+use crate::Line2d;
 
-impl SearchPage for TransmissionLine2dConfig {
+impl SearchPage for Line2d {
     const LABELS: SearchLabels = SearchLabels {
         id: "tline_2d",
         solver: "2D Solver",

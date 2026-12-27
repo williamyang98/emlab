@@ -180,12 +180,7 @@ impl<D: SearchPage> SearchPanel<D> {
     /// Takes the results of the last config from [`Self::start`] or this, and returns the next
     /// one. After the last run the best one is inspected.
     pub fn record(&mut self, results: D::Results) -> Result<Option<D>, String> {
-        let config = self.next_config();
-        self.record_adjusted(config.ok_or("no search is running")?, results)
-    }
-
-    /// Like [`Self::record`], for a page that adjusted the config before running it.
-    pub fn record_adjusted(&mut self, config: D, results: D::Results) -> Result<Option<D>, String> {
+        let config = self.next_config().ok_or("no search is running")?;
         let search = self.search.as_mut().ok_or("no search is running")?;
         search.record(config, results)?;
         if let Some(best) = search.best_index() {

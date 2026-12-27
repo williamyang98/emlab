@@ -1,6 +1,6 @@
 //! Edges and faces of the grid that are partly inside copper.
 //!
-//! Round copper cuts through cells. Instead of making each cell either copper or not, an edge of which a part `free` is
+//! Round and slanted copper cuts through cells. Instead of making each cell either copper or not, an edge of which a part `free` is
 //! outside of the copper has the capacitance `C / free`, and a face of which a part `free` is outside has the
 //! inductance `L * free` (the conformal method of Dey and Mittra, as a circuit). The update of the fields stays the
 //! same.
@@ -16,7 +16,7 @@ pub use crate::shaders::kernel_apply_cut_faces::CutFace;
 /// The least part of an edge that can be free. Less of it is as good as copper, but would need larger numbers.
 pub const MIN_FREE_EDGE: f32 = 1.0e-3;
 
-/// An edge near round copper. It replaces what sheets and solid copper make of the edge.
+/// An edge near copper that cuts cells. It replaces what sheets and solid copper make of the edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CutEdge {
     /// Into the voltages along the edge's axis.
@@ -43,7 +43,7 @@ impl CutCopper {
         Axis3D::ALL.iter().all(|&a| self.edges.get_axis(a).is_empty() && self.faces.get_axis(a).is_empty())
     }
 
-    /// The free part of the edge `edge_idx` along `axis`, if it is near round copper.
+    /// The free part of the edge `edge_idx` along `axis`, if it is near copper that cuts cells.
     pub fn free_edge(&self, axis: Axis3D, edge_idx: u32) -> Option<f32> {
         let edges = self.edges.get_axis(axis);
         edges.binary_search_by_key(&edge_idx, |edge| edge.edge_idx).ok().map(|i| edges[i].free)
@@ -53,7 +53,7 @@ impl CutCopper {
     ///
     /// A face with a small inductance rings faster than the rest of the grid. What it adds is compared with what the
     /// timestep has left next to the waves along its normal. The rule is an estimate: with twice what it says is
-    /// missing, 400 random shapes had room to spare.
+    /// missing, 400 random round shapes had room to spare, and 400 slanted ones were stable too.
     pub(crate) fn stable_with(&self, dt: f64, spacing: &Vector3<Array1<f32>>) -> Self {
         /// How much of what is missing to add, and at most how much of the whole.
         const MARGIN: f64 = 2.0;

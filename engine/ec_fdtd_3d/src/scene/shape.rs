@@ -863,6 +863,16 @@ impl Shape {
         }
     }
 
+    /// Whether the shape is a sheet that holds `(u, v)` on the plane at `coord` along `normal`, or a solid that holds
+    /// it by more than `tolerance`. A solid with a face on the plane doesn't.
+    pub(crate) fn reaches_sheet(&self, (normal, coord): (Axis3D, f64), [u, v]: [f64; 2], tolerance: f64) -> bool {
+        if self.is_sheet() {
+            self.contains_sheet_point(normal, coord, u, v, tolerance)
+        } else {
+            self.sdf(sheet_point_to_3d(normal, coord, u, v)) < -tolerance
+        }
+    }
+
     /// Collects exact geometric anchor coordinates along `axis` so that every corner lies on a
     /// Yee grid corner and every Cartesian-aligned edge/plane lies on a Yee grid edge/plane.
     pub fn collect_anchors(&self, axis: Axis3D, out: &mut Vec<f64>) {

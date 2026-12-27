@@ -1,4 +1,6 @@
-"""The 2D / 2.5D PCB designs: `em_lab.pcb_stackup`, `em_lab.transmission_line_2d` and `em_lab.via_25d`."""
+"""The 2D / 2.5D PCB designs: `em_lab.pcb_stackup`, `em_lab.line_design`, `em_lab.transmission_line_2d` and
+`em_lab.via_25d`.
+"""
 
 from __future__ import annotations
 
@@ -15,6 +17,7 @@ import pytest
 import em_lab
 from em_lab import pcb_import, profiler, transmission_line_2d, via_25d
 from em_lab.electrostatic_2d import Material2d, Shape2d
+from em_lab.line_design import CoplanarGuard, LineConfig, Settings2d
 from em_lab.pcb_stackup import COPPER_OZ_M, DIELECTRIC_EPSILON_R, PcbStackup, StackupLayer
 from em_lab.rf_math import (
     CoupledMicrostripAnalytics,
@@ -22,7 +25,6 @@ from em_lab.rf_math import (
     StriplineAnalytics,
     microstrip_hammerstad_jensen,
 )
-from em_lab.transmission_line_2d import CoplanarGuard2d, TransmissionLine2dConfig
 from em_lab.via_25d import Via25dConfig
 from em_lab.via_3d import ViaConfig
 
@@ -84,18 +86,18 @@ def test_stackup_is_immutable_and_checked() -> None:
         bare.layers[1].replace(height=MM)  # type: ignore[call-arg]
 
 
-# em_lab.transmission_line_2d -----------------------------------------------------------------
+# em_lab.line_design and em_lab.transmission_line_2d --------------------------------------------
 
 
 def test_microstrip_and_stripline_match_their_formulas() -> None:
-    microstrip = TransmissionLine2dConfig()
+    microstrip = LineConfig()
     reference = microstrip.analytics()
     assert isinstance(reference, MicrostripAnalytics)
     tem = transmission_line_2d.solve(microstrip).tem
     assert tem.z0_ohms == pytest.approx(reference.z0_ohms, rel=0.06)
     assert tem.eps_eff == pytest.approx(reference.eps_eff, rel=0.06)
 
-    stripline = TransmissionLine2dConfig.from_preset("stripline_single")
+    stripline = LineConfig.from_preset("stripline_single")
     stripline = stripline.replace(etch_angle_deg=90.0)
     line = stripline.analytics()
     assert isinstance(line, StriplineAnalytics)
@@ -105,7 +107,7 @@ def test_microstrip_and_stripline_match_their_formulas() -> None:
 
 
 def test_differential_pair_results_hold_both_modes_and_the_geometry() -> None:
-    config = TransmissionLine2dConfig(width_m=1.1 * MM, gap_m=0.8 * MM)
+    config = LineConfig(width_m=1.1 * MM, gap_m=0.8 * MM)
     reference = config.analytics()
     assert isinstance(reference, CoupledMicrostripAnalytics)
     result = transmission_line_2d.solve(config)
@@ -129,13 +131,13 @@ def test_differential_pair_results_hold_both_modes_and_the_geometry() -> None:
 
 
 def test_line_config_replaces_fields_without_changing_the_original() -> None:
-    line = TransmissionLine2dConfig(width_m=1.2 * MM)
+    line = LineConfig(width_m=1.2 * MM)
     assert line.gap_m is None and not line.is_coupled
     assert (line.etch_angle_deg, line.top_width_m) == (90.0, 1.2 * MM)
     pair = line.replace(gap_m=0.3 * MM, width_m=0.9 * MM, label="pair")
     assert pair.is_coupled and pair.label == "pair"
     assert (pair.width_m, pair.gap_m) == (0.9 * MM, 0.3 * MM)
-    assert line == TransmissionLine2dConfig(width_m=1.2 * MM)
+    assert line == LineConfig(width_m=1.2 * MM)
     assert pair.replace(gap_m=None).gap_m is None
 
     etched = line.replace(etch_angle_deg=45.0)
@@ -144,8 +146,8 @@ def test_line_config_replaces_fields_without_changing_the_original() -> None:
     assert etched.etch_angle_deg == pytest.approx(math.degrees(math.atan2(35, 50)))
 
     # A coplanar guard has no formula, and neither does a covered microstrip
-    guarded = line.replace(coplanar_guard=CoplanarGuard2d(0.25 * MM))
-    assert guarded.coplanar_guard == CoplanarGuard2d(0.25 * MM, None)
+    guarded = line.replace(coplanar_guard=CoplanarGuard(0.25 * MM))
+    assert guarded.coplanar_guard == CoplanarGuard(0.25 * MM, None)
     assert guarded.analytics() is None and guarded.replace(coplanar_guard=None) == line
     covered = PcbStackup.microstrip_2layer(0.8 * MM, 4.4, COPPER_OZ_M, coverlay=(25e-6, 3.5))
     assert line.replace(stackup=covered).analytics() is None
@@ -160,7 +162,7 @@ def test_line_config_replaces_fields_without_changing_the_original() -> None:
 
 
 def test_broadside_lines() -> None:
-    line = TransmissionLine2dConfig(width_m=0.6 * MM)
+    line = LineConfig(width_m=0.6 * MM)
     broadside = line.to_broadside()
     assert (line.broadside_offset_m, broadside.broadside_offset_m) == (None, 0.0)
     assert broadside.is_coupled and broadside.gap_m is None and broadside.analytics() is None
@@ -182,16 +184,16 @@ def test_broadside_lines() -> None:
 
 
 def test_broadside_scenes() -> None:
-    line = TransmissionLine2dConfig(
+    line = LineConfig(
         stackup=PcbStackup.stripline_3layer(0.2 * MM, 4.0, 0.15 * MM, 3.0, 35e-6),
         width_m=0.1 * MM,
         gap_m=0.08 * MM,
-        coplanar_guard=CoplanarGuard2d(0.12 * MM, 0.2 * MM),
+        coplanar_guard=CoplanarGuard(0.12 * MM, 0.2 * MM),
     )
     broadside = line.to_broadside(0.06 * MM)
     assert broadside.stackup.broadside_layers() == (2, 4)
     assert broadside.signal_layer_index == 2 and broadside.has_ground
-    scene = broadside.build()
+    scene = transmission_line_2d.build(broadside)
     # Polarities face their opposite across the core, and the lower layer is moved to the right
     upper, lower = 0.4 * MM, 0.17 * MM
     for x, net, opposite in [
@@ -211,21 +213,21 @@ def test_broadside_scenes() -> None:
     assert transmission_line_2d.solve(single).tem.z_diff_ohms == pytest.approx(
         transmission_line_2d.solve(line).tem.z_diff_ohms, rel=2e-3
     )
-    assert not TransmissionLine2dConfig().to_broadside().has_ground
+    assert not LineConfig().to_broadside().has_ground
     with pytest.raises(ValueError, match="no ground between them"):
         PcbStackup.standard_4layer(0.2 * MM, 4.2, 0.8 * MM, 4.4, COPPER_OZ_M).broadside_layers()
 
 
 def test_every_preset_is_matched() -> None:
-    presets = TransmissionLine2dConfig.presets()
+    presets = LineConfig.presets()
     assert len(presets) == 16
     # The names for type checkers are those that exist
-    stub = Path(em_lab.__file__).parent / "_native" / "transmission_line_2d.pyi"
+    stub = Path(em_lab.__file__).parent / "_native" / "line_design.pyi"
     literal = stub.read_text(encoding="utf-8").split("LinePreset: TypeAlias = Literal[")[1]
     assert re.findall(r'"(\w+)"', literal.split("]")[0]) == list(presets)
 
     for name, preset in presets.items():
-        assert TransmissionLine2dConfig.from_preset(name) == preset
+        assert LineConfig.from_preset(name) == preset
         assert preset.label.lower().replace(" ", "_") == name
         result = transmission_line_2d.solve(preset)
         assert result.mesh.warnings == []
@@ -234,11 +236,11 @@ def test_every_preset_is_matched() -> None:
         z0 = result.tem.z_diff_ohms if preset.is_coupled else result.tem.z0_ohms
         assert z0 == pytest.approx(target, rel=0.01), name
     with pytest.raises(ValueError, match="Invalid preset 'microstrip': expected one of 'microstrip_s"):
-        TransmissionLine2dConfig.from_preset("microstrip")  # type: ignore[arg-type]
+        LineConfig.from_preset("microstrip")  # type: ignore[arg-type]
 
 
 def test_line_config_rejects_bad_arguments() -> None:
-    line = TransmissionLine2dConfig()
+    line = LineConfig()
     with pytest.raises(ValueError, match="trace width must be > 0"):
         line.replace(width_m=0.0)
     with pytest.raises(ValueError, match="is not a Signal layer"):
@@ -248,13 +250,13 @@ def test_line_config_rejects_bad_arguments() -> None:
     with pytest.raises(TypeError, match=r"replace\(\) got an unexpected keyword argument 'width'"):
         line.replace(width=MM)  # type: ignore[call-arg]
     with pytest.raises(TypeError, match="argument 'width_m': "):
-        TransmissionLine2dConfig(width_m="wide")  # type: ignore[arg-type]
+        LineConfig(width_m="wide")  # type: ignore[arg-type]
     with pytest.raises(AttributeError):
         line.width_m = MM  # type: ignore[misc]
 
 
 def test_configs_can_be_swept_in_threads_and_profiled() -> None:
-    base = TransmissionLine2dConfig(resolution_m=0.1 * MM)
+    base = LineConfig(settings_2d=Settings2d(resolution_m=0.1 * MM))
     widths = [0.8 * MM, 1.5 * MM, 3.0 * MM]
     configs = [base.replace(width_m=width) for width in widths]
     with profiler.record() as recording, ThreadPoolExecutor() as pool:
@@ -266,19 +268,19 @@ def test_configs_can_be_swept_in_threads_and_profiled() -> None:
 
 
 def test_build_and_mesher_are_the_steps_of_mesh() -> None:
-    config = TransmissionLine2dConfig.from_preset("microstrip_coplanar_single")
-    scene, discrete, report = config.mesh()
-    by_hand, _ = config.mesher().mesh(config.build())
+    config = LineConfig.from_preset("microstrip_coplanar_single")
+    scene, discrete, report = transmission_line_2d.mesh(config)
+    by_hand, _ = transmission_line_2d.mesher(config).mesh(transmission_line_2d.build(config))
     assert (report.nx, report.ny) == (discrete.grid.nx, discrete.grid.ny)
     assert by_hand.grid == discrete.grid and by_hand.nets == scene.nets
     np.testing.assert_array_equal(by_hand.node_net, discrete.node_net)
 
 
 def test_a_line_can_be_solved_with_a_changed_cross_section() -> None:
-    line = TransmissionLine2dConfig()
+    line = LineConfig()
     as_drawn = transmission_line_2d.solve(line)
-    scene = line.build()
-    by_hand = transmission_line_2d.solve(line, scene=scene, mesher=line.mesher())
+    scene = transmission_line_2d.build(line)
+    by_hand = transmission_line_2d.solve(line, scene=scene, mesher=transmission_line_2d.mesher(line))
     assert by_hand.tem.z0_ohms == as_drawn.tem.z0_ohms
 
     trace = next(id for id in scene.shape_ids() if scene.label_of(id) == "trace")
@@ -290,7 +292,7 @@ def test_a_line_can_be_solved_with_a_changed_cross_section() -> None:
     assert guarded.tem.z0_ohms < 0.95 * as_drawn.tem.z0_ohms
     assert len(guarded.scene.shape_ids()) == len(as_drawn.scene.shape_ids()) + 1
 
-    refined = line.mesher().refine(guard_id, 0.01 * MM)
+    refined = transmission_line_2d.mesher(line).refine(guard_id, 0.01 * MM)
     finer = transmission_line_2d.solve(line, scene=scene, mesher=refined)
     assert finer.mesh.num_cells > guarded.mesh.num_cells
 

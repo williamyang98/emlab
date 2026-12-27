@@ -1,6 +1,6 @@
 """Impedance of the traces and vias of one 4-layer board, solved in 2D / 2.5D on the CPU.
 
-Shows `em_lab.transmission_line_2d` and `em_lab.via_25d` next to the closed-form references in
+Shows `em_lab.line_design`, `em_lab.transmission_line_2d` and `em_lab.via_25d` next to the closed-form references in
 `em_lab.rf_math`, and what those leave out:
 
   - a sweep of the trace width, solved in parallel threads, against Hammerstad-Jensen;
@@ -17,9 +17,9 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 
 from em_lab import transmission_line_2d, via_25d
+from em_lab.line_design import CoplanarGuard, LineConfig, Settings2d
 from em_lab.pcb_stackup import COPPER_OZ_M, PcbStackup, StackupLayer
 from em_lab.rf_math import CoupledMicrostripAnalytics, microstrip_hammerstad_jensen, to_db
-from em_lab.transmission_line_2d import CoplanarGuard2d, TransmissionLine2dConfig
 from em_lab.via_25d import Via25dConfig
 
 MM = 1e-3
@@ -29,9 +29,8 @@ BOARD = PcbStackup.standard_4layer(PREPREG_M, EPSILON_R, 1.0 * MM, 4.4, COPPER_O
 
 
 def traces() -> None:
-    line = TransmissionLine2dConfig(
-        stackup=BOARD, resolution_m=0.015 * MM, max_cell_m=0.2 * MM, side_margin_m=1.5 * MM
-    )
+    settings = Settings2d(resolution_m=0.015 * MM, max_cell_m=0.2 * MM, side_margin_m=1.5 * MM)
+    line = LineConfig(stackup=BOARD, settings_2d=settings)
     widths = [w * MM for w in (0.2, 0.3, 0.4, 0.5, 0.6)]
     with ThreadPoolExecutor() as pool:  # solving releases the GIL
         results = list(pool.map(transmission_line_2d.solve, [line.replace(width_m=w) for w in widths]))
@@ -45,7 +44,7 @@ def traces() -> None:
     bare = line.replace(width_m=0.4 * MM)
     masked = bare.replace(stackup=PcbStackup([mask, *BOARD.layers, mask]))
     etched = masked.replace(etch_angle_deg=65.0)
-    guarded = etched.replace(coplanar_guard=CoplanarGuard2d(gap_m=0.15 * MM))
+    guarded = etched.replace(coplanar_guard=CoplanarGuard(gap_m=0.15 * MM))
     print("\n0.4 mm trace, as built")
     for name, config in [
         ("bare copper", bare),

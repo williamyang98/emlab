@@ -195,7 +195,7 @@ pub struct DiscreteScene {
     pub dt: f64,
     pub pec_sheets: Vec<PecSheet>,
     pub lumped_elements: Vec<LumpedElement>,
-    /// Edges and faces near round copper. They replace what the sheets and the solid copper above make of them.
+    /// Edges and faces near copper that cuts cells. They replace what the sheets and the solid copper above make of them.
     pub cut_copper: CutCopper,
     /// Current sources, registered at bake in order; [`SourceId`] indexes this list.
     pub sources: Vec<SourceSpec>,
@@ -400,7 +400,7 @@ impl DiscreteScene {
         self.calculate_minimum_timestep_with_courant(self.courant_number)
     }
 
-    /// Adds a sheet of copper, also over edges near round copper that the mesher made.
+    /// Adds a sheet of copper, also over cut edges that the mesher made.
     pub fn add_pec_sheet(&mut self, sheet: PecSheet) -> FdtdResult<usize> {
         sheet.validate(self.size)?;
         for axis in Axis3D::ALL {

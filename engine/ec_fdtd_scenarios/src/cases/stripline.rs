@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use ec_fdtd_3d::{probes::ProbeHandle, pulsed_run::PulsedRun as _, runner::SourceHandle, simulation::Simulation};
 use gpu_common::GpuStream;
 use transmission_line_3d::{
-    LineResultKind, TransmissionLineConfig, TransmissionLineProbeSet, TransmissionLineResults, TransmissionLineSimulation,
+    Line3d, LineConfig, LineResultKind, TransmissionLineProbeSet, TransmissionLineResults, TransmissionLineSimulation,
 };
 
 use crate::{
@@ -57,13 +57,13 @@ pub static FR4_50OHM: Variant<Stripline> = Variant {
     slug: "stripline/fr4_50ohm",
     label: "Stripline Z0: 50 Ω FR-4",
     brief: "50 Ω trace between two planes vs Cohn",
-    spec: TransmissionLineConfig::stripline_50ohm_fr4,
+    spec: || Line3d(LineConfig::stripline_50ohm_fr4()),
 };
 pub static FR4_100OHM_PAIR: Variant<Stripline> = Variant {
     slug: "stripline/fr4_100ohm_pair",
     label: "Stripline Pair: 100 Ω FR-4",
     brief: "100 Ω pair between two planes vs Cohn, one trace driven",
-    spec: TransmissionLineConfig::diff_stripline_100ohm_fr4,
+    spec: || Line3d(LineConfig::diff_stripline_100ohm_fr4()),
 };
 
 /// The line as measured. Of a pair, `main` is the differential mode, and `common` the other.
@@ -84,7 +84,7 @@ fn main_and_common(modes: &LineModes) -> Option<(LineMode, Option<LineMode>)> {
 }
 
 /// The same from Cohn.
-fn cohn(spec: &TransmissionLineConfig) -> Option<(LineMode, Option<LineMode>)> {
+fn cohn(spec: &Line3d) -> Option<(LineMode, Option<LineMode>)> {
     main_and_common(&spec.analytics()?.ok()?.modes())
 }
 
@@ -96,7 +96,7 @@ fn curves(results: &TransmissionLineResults) -> [Vec<[f64; 2]>; 2] {
 }
 
 impl ScenarioFamily for Stripline {
-    type Spec = TransmissionLineConfig;
+    type Spec = Line3d;
     type Run = StriplineRun;
     type Measured = StriplineMeasured;
 
@@ -111,15 +111,15 @@ impl ScenarioFamily for Stripline {
         &VARIANTS
     }
 
-    fn title(spec: &TransmissionLineConfig) -> String {
+    fn title(spec: &Line3d) -> String {
         format!("Stripline: {}", spec.label)
     }
 
-    fn compile_scene(spec: &TransmissionLineConfig) -> Option<Result<CompiledScene, String>> {
+    fn compile_scene(spec: &Line3d) -> Option<Result<CompiledScene, String>> {
         Some(spec.mesh())
     }
 
-    fn build(spec: &TransmissionLineConfig, stream: GpuStream) -> Result<(Simulation, StriplineRun), String> {
+    fn build(spec: &Line3d, stream: GpuStream) -> Result<(Simulation, StriplineRun), String> {
         let (runner, ..) = TransmissionLineSimulation::from_config(stream, spec.clone())?;
         let (sim, line) = runner.into_parts();
         Ok((sim, StriplineRun { line, latest: RefCell::default() }))
@@ -145,7 +145,7 @@ impl ScenarioFamily for Stripline {
 
     /// Just above the differences. The copper has no thickness, so the formulas are exact, and the rest is from the
     /// cells: with a third of their size, 2.0 % becomes 0.9 % for the trace, and 3.8 % becomes 1.4 % for the pair.
-    fn expectations(spec: &TransmissionLineConfig) -> Vec<Expect<StriplineMeasured>> {
+    fn expectations(spec: &Line3d) -> Vec<Expect<StriplineMeasured>> {
         let Some((main, common)) = cohn(spec) else { return Vec::new() };
         let near = |name, value: fn(&StriplineMeasured) -> f64, target: f64, limit: f64| {
             Expect::near(name, value, target, limit * target)
@@ -219,23 +219,19 @@ impl ScenarioFamily for Stripline {
     }
 
     #[cfg(feature = "ui")]
-    fn edit(spec: &mut TransmissionLineConfig, ui: &mut egui::Ui) {
+    fn edit(spec: &mut Line3d, ui: &mut egui::Ui) {
         use crate::editors::mm_row;
-        use transmission_line_3d::SignalTopology;
+        use transmission_line_3d::LineTopology;
 
         egui::Grid::new("cfg:stripline").num_columns(2).show(ui, |ui| {
             match &mut spec.topology {
-                SignalTopology::SingleEnded { width_m } => mm_row(ui, "Trace width (mm)", width_m, 0.05..=5.0),
-                SignalTopology::DifferentialPair { width_m, gap_m, .. } => {
+                LineTopology::SingleEnded { width_m } => mm_row(ui, "Trace width (mm)", width_m, 0.05..=5.0),
+                LineTopology::DifferentialPair { width_m, gap_m } => {
                     mm_row(ui, "Trace width (mm)", width_m, 0.05..=5.0);
                     mm_row(ui, "Gap (mm)", gap_m, 0.05..=5.0);
                 }
             }
-            let before_m = spec.resolution_m;
-            mm_row(ui, "Resolution (mm)", &mut spec.resolution_m, 0.02..=0.4);
-            if spec.resolution_m != before_m {
-                spec.sync_solver_from_resolution();
-            }
+            mm_row(ui, "Resolution (mm)", &mut spec.settings_3d.resolution_m, 0.02..=0.4);
         });
     }
 }

@@ -1,7 +1,8 @@
-//! Finds how much of each edge and face near round copper is outside of it, see [`crate::cut_copper`].
+//! Finds how much of each edge and face near round and slanted copper is outside of it, see [`crate::cut_copper`].
 //!
-//! Only round shapes cut cells: cylinders, discs, cones, balls, and holes of these shapes. Everything else ends on grid
-//! lines, or is placed next to them on purpose (the thirds rule, @pitfall(PIT-007)), and stays as it is.
+//! Round shapes, polygons, tracks and boxes that are turned cut cells, and holes of these shapes, except for sides that
+//! are on a grid line ([`Cutting`]). Upright boxes and sheets end on grid lines, or are placed next to them on purpose
+//! (the thirds rule, @pitfall(PIT-007)), and stay as they are.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -11,17 +12,19 @@ use gpu_common::primitives::{Axis3D, HasAxis3D};
 use super::{
     Mesher,
     grid::MeshGrid,
-    rasterise::{CellProps, Solid, Volume, interior_bounds, is_pec, onto_interior},
+    outline::Cutting,
+    rasterise::{CellProps, Placed, Volume, interior_bounds, is_pec, onto_interior},
     report::SheetPlane,
 };
 use crate::{
     cut_copper::{CutCopper, CutEdge, CutFace, MIN_FREE_EDGE, flatten},
-    scene::{Aabb, ContinuousScene, MaterialId, Profile2d, Shape, sheet_tangential_axes},
+    features::ShapeId,
+    scene::{Aabb, ContinuousScene, MaterialId, Shape, sheet_tangential_axes},
 };
 
 type At = Vector3<usize>;
 
-/// How far to the side of a grid line to look (m). A corner where a round surface touches a line belongs to the copper,
+/// How far to the side of a grid line to look (m). A corner where a surface touches a line belongs to the copper,
 /// on whichever side of the line that is.
 const BESIDE_M: f64 = 2.0e-9;
 /// How far from the ends of an edge to look, in cells.
@@ -30,58 +33,13 @@ const NEAR_END: f64 = 1.0e-3;
 /// Points per cell and axis for the materials around copper.
 const SAMPLES: usize = 4;
 
-/// A shape that cuts cells.
-#[derive(Clone, Copy)]
-struct Round<'a> {
-    shape: &'a Shape,
-    /// The axis that it doesn't change along. Cells are either in or out along it, as with straight shapes.
-    straight: Option<Axis3D>,
-}
-
-impl<'a> Round<'a> {
-    fn new(shape: &'a Shape) -> Option<Self> {
-        let is_disc = |profile: &Profile2d| matches!(profile, Profile2d::Capsule { a, b, .. } if a == b);
-        let straight = match shape {
-            Shape::Cylinder { axis, .. } => Some(*axis),
-            Shape::Extruded2d { axis, profile, .. } if is_disc(profile) => Some(*axis),
-            Shape::Sheet2d { normal, profile, .. } if is_disc(profile) => Some(*normal),
-            Shape::Sphere { .. } | Shape::Frustum { .. } => None,
-            Shape::Transformed { inner, .. } if Self::new(inner).is_some() => None,
-            _ => return None,
-        };
-        Some(Self { shape, straight })
-    }
-
-    /// Whether the round surface may go through a cell with the middle `p` and half the size `half`.
-    fn cuts(&self, p: Vector3<f64>, half: Vector3<f64>) -> bool {
-        let Some(axis) = self.straight else {
-            return self.shape.sdf(p).abs() <= (half.x * half.x + half.y * half.y + half.z * half.z).sqrt();
-        };
-        let (u, v) = axis.curl_axes();
-        let bounds = self.shape.aabb();
-        let centre = bounds.center();
-        let radius = 0.5 * bounds.size().get_axis(u);
-        let from_axis = (p.get_axis(u) - centre.get_axis(u)).hypot(p.get_axis(v) - centre.get_axis(v));
-        (from_axis - radius).abs() <= half.get_axis(u).hypot(*half.get_axis(v))
-    }
-}
-
-/// Where to look for a shape: round ones are where they are, and straight ones where the middle of a cell says, as they
-/// were moved to the grid or put next to it.
+/// A point near copper.
 #[derive(Clone, Copy)]
 struct Place {
     exact: Vector3<f64>,
+    /// Of the cell that it is seen from. It says whether the point is in a shape that follows the grid, as that was
+    /// moved to the grid or put next to it.
     middle: Vector3<f64>,
-}
-
-impl Place {
-    fn of(&self, shape: &Shape) -> Vector3<f64> {
-        let Some(round) = Round::new(shape) else { return self.middle };
-        Vector3::from_axes(|a| {
-            let place = if round.straight == Some(a) { &self.middle } else { &self.exact };
-            *place.get_axis(a)
-        })
-    }
 }
 
 struct Cutter<'a> {
@@ -90,9 +48,12 @@ struct Cutter<'a> {
     sheets: &'a [SheetPlane],
     sheet_tolerance: f64,
     inner: Aabb,
+    shapes: Vec<Placed<'a>>,
+    /// How each of the shapes cuts cells, if it does.
+    cutting: Vec<Option<Cutting>>,
     /// Whether each cell is copper by its middle, as solid copper is made elsewhere.
     copper: ndarray::Array3<bool>,
-    /// The cells that a round surface goes through.
+    /// The cells that a surface goes through.
     cells: BTreeSet<[usize; 3]>,
     edges: Vector3<HashMap<[usize; 3], f64>>,
     nodes: HashMap<[usize; 3], bool>,
@@ -114,6 +75,8 @@ pub(super) fn cut_copper(
         sheets,
         sheet_tolerance: mesher.sheet_tolerance,
         inner: interior_bounds(grid),
+        shapes: Placed::all_of(scene),
+        cutting: scene.shapes().map(|(_, op)| Cutting::new(op.shape(), grid, mesher)).collect(),
         copper: volume.materials.mapv(|m| is_pec(scene, MaterialId(m))),
         cells: BTreeSet::new(),
         edges: Vector3::from_axes(|_| HashMap::new()),
@@ -154,58 +117,105 @@ fn beside(line: usize, count: usize) -> impl Iterator<Item = usize> {
     line.saturating_sub(1)..(line + 1).min(count)
 }
 
-impl Cutter<'_> {
+impl<'a> Cutter<'a> {
     fn width(&self, axis: Axis3D, cell: usize) -> f64 {
         self.grid.spacing.get_axis(axis)[cell]
     }
 
+    /// The cells along `axis` that reach from `lo` to `hi`, or almost.
+    fn cells_between(&self, axis: Axis3D, lo: f64, hi: f64) -> std::ops::Range<usize> {
+        // The PML continues what is at the face of the domain, so its cells are where that face is
+        let (first, last) = self.inner.axis_range(axis);
+        let lines = self.grid.lines.get_axis(axis);
+        let is_near = |i: usize| {
+            let (start, width) = (lines[i], self.width(axis, i));
+            let reach = 0.25 * width;
+            start.clamp(first, last) - reach <= hi && (start + width).clamp(first, last) + reach >= lo
+        };
+        let mut near = (0..*self.grid.size.get_axis(axis)).filter(|&i| is_near(i));
+        let Some(start) = near.next() else { return 0..0 };
+        start..near.next_back().unwrap_or(start) + 1
+    }
+
+    fn middle_and_half(&self, axis: Axis3D, i: usize) -> [f64; 2] {
+        let (lo, hi) = self.inner.axis_range(axis);
+        [self.grid.cell_center(axis, i).clamp(lo, hi), 0.5 * self.width(axis, i)]
+    }
+
     fn find_cells(&mut self) {
-        for (_, op) in self.scene.shapes() {
-            let Some(round) = Round::new(op.shape()) else { continue };
-            let bounds = op.shape().aabb();
-            // The PML continues what is at the face of the domain, so its cells are where that face is
-            let near = Vector3::from_axes(|a| {
+        let mut cells = BTreeSet::new();
+        for (placed, cutting) in self.shapes.iter().zip(&self.cutting) {
+            let Some(cutting) = cutting else { continue };
+            let bounds = placed.op.shape().aabb();
+            let along = |a: Axis3D| {
                 let (lo, hi) = bounds.axis_range(a);
-                let (first, last) = self.inner.axis_range(a);
-                (0..*self.grid.size.get_axis(a))
-                    .filter(|&i| {
-                        let (start, width) = (self.grid.lines.get_axis(a)[i], self.width(a, i));
-                        let reach = 0.25 * width;
-                        start.clamp(first, last) - reach <= hi && (start + width).clamp(first, last) + reach >= lo
-                    })
-                    .collect::<Vec<_>>()
-            });
-            for &z in &near.z {
-                for &y in &near.y {
-                    for &x in &near.x {
+                self.cells_between(a, lo, hi)
+            };
+            if let (Some(sides), Some(straight)) = (&cutting.sides, cutting.straight) {
+                let (u, v) = sheet_tangential_axes(straight);
+                let levels = along(straight);
+                for side in sides {
+                    let [lo, hi] = side.bounds();
+                    let across_u = self.cells_between(u, lo[0], hi[0]);
+                    for j in self.cells_between(v, lo[1], hi[1]) {
+                        let [at_v, half_v] = self.middle_and_half(v, j);
+                        for i in across_u.clone() {
+                            let [at_u, half_u] = self.middle_and_half(u, i);
+                            if !side.is_near([at_u, at_v], half_u.hypot(half_v)) {
+                                continue;
+                            }
+                            cells.extend(levels.clone().map(|k| {
+                                let mut at = Vector3::new(k, k, k);
+                                (*at.get_axis_mut(u), *at.get_axis_mut(v)) = (i, j);
+                                key(at)
+                            }));
+                        }
+                    }
+                }
+                continue;
+            }
+            for z in along(Axis3D::Z) {
+                for y in along(Axis3D::Y) {
+                    for x in along(Axis3D::X) {
                         let at = Vector3::new(x, y, z);
-                        let middle = Vector3::from_axes(|a| self.grid.cell_center(a, *at.get_axis(a)));
-                        let half = Vector3::from_axes(|a| 0.5 * self.width(a, *at.get_axis(a)));
-                        if round.cuts(onto_interior(&self.inner, middle), half) {
-                            self.cells.insert(key(at));
+                        let [middle, half] =
+                            [0, 1].map(|n| Vector3::from_axes(|a| self.middle_and_half(a, *at.get_axis(a))[n]));
+                        if cutting.is_near(middle, half) {
+                            cells.insert(key(at));
                         }
                     }
                 }
             }
         }
+        self.cells = cells;
     }
 
-    /// The solid shapes that can hold a point of the cell or of its neighbours.
-    fn solids_near<'s>(&self, solids: &'s [Solid<'s>], cell: At) -> Vec<&'s Solid<'s>> {
-        solids
-            .iter()
-            .filter(|solid| {
-                Axis3D::ALL.iter().all(|&a| {
-                    let i = *cell.get_axis(a);
-                    let (first, last) = self.inner.axis_range(a);
-                    let start = self.grid.lines.get_axis(a)[i];
-                    let before = i.checked_sub(1).map_or(0.0, |b| self.width(a, b));
-                    let after = if i + 1 < *self.grid.size.get_axis(a) { self.width(a, i + 1) } else { 0.0 };
-                    let range = (start - before, start + self.width(a, i) + after);
-                    solid.reaches(a, (range.0.clamp(first, last), range.1.clamp(first, last)))
-                })
-            })
-            .collect()
+    /// Those of `shapes` that can hold a point of the cells at `cell` along `axis`, or of the ones next to them.
+    fn near_along<'s>(&self, shapes: &[&'s Placed<'a>], axis: Axis3D, cell: usize) -> Vec<&'s Placed<'a>> {
+        let (first, last) = self.inner.axis_range(axis);
+        let start = self.grid.lines.get_axis(axis)[cell];
+        let before = cell.checked_sub(1).map_or(0.0, |b| self.width(axis, b));
+        let after = if cell + 1 < *self.grid.size.get_axis(axis) { self.width(axis, cell + 1) } else { 0.0 };
+        let (lo, hi) = (start - before, start + self.width(axis, cell) + after);
+        let range = (lo.clamp(first, last), hi.clamp(first, last));
+        shapes.iter().copied().filter(|shape| shape.reaches(axis, range)).collect()
+    }
+
+    /// Calls `visit` for each cell with the shapes that can hold a point of it or of its neighbours.
+    fn visit_cells(&self, mut visit: impl FnMut(At, &[&Placed])) {
+        let all: Vec<&Placed> = self.shapes.iter().collect();
+        let (mut in_x, mut in_y) = ((usize::MAX, Vec::new()), (usize::MAX, Vec::new()));
+        // They are in order of x, then y
+        for &[x, y, z] in &self.cells {
+            if in_x.0 != x {
+                in_x = (x, self.near_along(&all, Axis3D::X, x));
+                in_y.0 = usize::MAX;
+            }
+            if in_y.0 != y {
+                in_y = (y, self.near_along(&in_x.1, Axis3D::Y, y));
+            }
+            visit(Vector3::new(x, y, z), &self.near_along(&in_y.1, Axis3D::Z, z));
+        }
     }
 
     /// The place `exact`, seen from `cell`.
@@ -214,19 +224,30 @@ impl Cutter<'_> {
         Place { exact: onto_interior(&self.inner, exact), middle: onto_interior(&self.inner, middle) }
     }
 
-    fn in_solid(&self, solids: &[&Solid], place: Place) -> bool {
-        let shapes = solids.iter().map(|s| (s.id, s.op));
-        is_pec(self.scene, ContinuousScene::eval_volume_of(shapes, |shape| place.of(shape)).0)
+    fn material_at(&self, near: &[&Placed], place: Place) -> MaterialId {
+        let shapes = near.iter().map(|s| (s.id, s.op));
+        let holds = |id: ShapeId, shape: &Shape| match &self.cutting[id.index()] {
+            Some(cutting) => cutting.holds(place.exact, place.middle),
+            None => shape.contains_volume(place.middle),
+        };
+        ContinuousScene::eval_volume_of(shapes, holds).0
     }
 
-    fn in_sheet(&self, plane: &SheetPlane, place: Place) -> bool {
-        let (u, v) = sheet_tangential_axes(plane.normal);
-        let coord = self.grid.lines.get_axis(plane.normal)[plane.plane_index];
-        let at = |shape: &Shape| {
-            let p = place.of(shape);
-            (*p.get_axis(u), *p.get_axis(v))
+    fn in_sheet(&self, near: &[&Placed], plane: &SheetPlane, place: Place) -> bool {
+        let normal = plane.normal;
+        let (u, v) = sheet_tangential_axes(normal);
+        let coord = self.grid.lines.get_axis(normal)[plane.plane_index];
+        let shapes = near.iter().map(|s| (s.id, s.op));
+        let reaches = |id: ShapeId, shape: &Shape| match &self.cutting[id.index()] {
+            Some(cutting) => {
+                cutting.reaches_sheet((normal, coord), place.exact, place.middle, self.sheet_tolerance)
+            }
+            None => {
+                let at = [*place.middle.get_axis(u), *place.middle.get_axis(v)];
+                shape.reaches_sheet((normal, coord), at, self.sheet_tolerance)
+            }
         };
-        let (material, _) = self.scene.eval_sheet_with(plane.normal, coord, at, self.sheet_tolerance);
+        let (material, _) = ContinuousScene::eval_sheet_of(shapes, reaches);
         material.is_some_and(|m| is_pec(self.scene, m))
     }
 
@@ -248,7 +269,7 @@ impl Cutter<'_> {
     /// Whether `exact`, on an edge along `axis` or with `None` on a corner, is in copper of any of the `cells` there.
     fn in_copper(
         &self,
-        solids: &[&Solid],
+        near: &[&Placed],
         axis: Option<Axis3D>,
         cells: &[At],
         sheets: &[&SheetPlane],
@@ -260,7 +281,8 @@ impl Cutter<'_> {
                 if axis == Some(a) { at } else { at + BESIDE_M.copysign(middle - at) }
             });
             let place = self.place(beside, cell);
-            self.in_solid(solids, place) || sheets.iter().any(|sheet| self.in_sheet(sheet, place))
+            is_pec(self.scene, self.material_at(near, place))
+                || sheets.iter().any(|sheet| self.in_sheet(near, sheet, place))
         })
     }
 
@@ -274,13 +296,13 @@ impl Cutter<'_> {
     }
 
     /// The part of the edge along `axis` at `at` that is outside of all copper.
-    fn free_part(&self, solids: &[&Solid], axis: Axis3D, at: At) -> f64 {
+    fn free_part(&self, near: &[&Placed], axis: Axis3D, at: At) -> f64 {
         let (cells, sheets) = (self.around(Some(axis), at), self.sheets_at(Some(axis), at));
         let (start, width) = (self.corner(at), self.width(axis, *at.get_axis(axis)));
         let in_copper = |t: f64| {
             let mut exact = start;
             *exact.get_axis_mut(axis) += t * width;
-            self.in_copper(solids, Some(axis), &cells, &sheets, exact)
+            self.in_copper(near, Some(axis), &cells, &sheets, exact)
         };
         // Where it goes in or out of the copper, between points close enough to find what is worth finding
         let mut free = 0.0;
@@ -308,27 +330,24 @@ impl Cutter<'_> {
         if free <= 0.0 { 0.0 } else if free > 1.0 - least { 1.0 } else { free.max(least) }
     }
 
-    fn node_in_copper(&self, solids: &[&Solid], at: At) -> bool {
-        self.in_copper(solids, None, &self.around(None, at), &self.sheets_at(None, at), self.corner(at))
+    fn node_in_copper(&self, near: &[&Placed], at: At) -> bool {
+        self.in_copper(near, None, &self.around(None, at), &self.sheets_at(None, at), self.corner(at))
     }
 
     /// Looks at every edge and corner of the cells.
     fn measure(&mut self) {
-        let solids: Vec<Solid> = Solid::all_of(self.scene);
         let mut edges = Vector3::from_axes(|_| HashMap::new());
         let mut nodes = HashMap::new();
-        for &cell in &self.cells {
-            let cell = Vector3::from(cell);
-            let near = self.solids_near(&solids, cell);
+        self.visit_cells(|cell, near| {
             for axis in Axis3D::ALL {
                 for at in edges_of(cell, axis) {
-                    edges.get_axis_mut(axis).entry(key(at)).or_insert_with(|| self.free_part(&near, axis, at));
+                    edges.get_axis_mut(axis).entry(key(at)).or_insert_with(|| self.free_part(near, axis, at));
                 }
             }
             for at in nodes_of(cell) {
-                nodes.entry(key(at)).or_insert_with(|| self.node_in_copper(&near, at));
+                nodes.entry(key(at)).or_insert_with(|| self.node_in_copper(near, at));
             }
-        }
+        });
         self.edges = edges;
         self.nodes = nodes;
     }
@@ -420,7 +439,7 @@ impl Cutter<'_> {
         plane.get(iu, iv).is_some_and(|m| is_pec(self.scene, m))
     }
 
-    /// Whether the cell above or below the sheet is one with round copper.
+    /// Whether the cell above or below the sheet is one with a surface through it.
     fn sheet_is_cut(&self, plane: &SheetPlane, iu: usize, iv: usize) -> bool {
         let count = *self.grid.size.get_axis(plane.normal);
         beside(plane.plane_index, count).any(|n| {
@@ -480,17 +499,14 @@ impl Cutter<'_> {
     /// Gives copper cells with a free part the mean of the materials in that part. If it is too small to find any, they
     /// get what their neighbours have.
     fn fill_around(&self, volume: &mut Volume) {
-        let solids = Solid::all_of(self.scene);
         let mut without = Vec::new();
         let mean = |found: &[CellProps]| CellProps::mean(found.iter().map(|&props| (props, 1)));
         let mut filled: HashMap<[usize; 3], CellProps> = HashMap::new();
-        for &cell in &self.cells {
-            let at = Vector3::from(cell);
+        self.visit_cells(|at, near| {
             let is_mixed = volume.mixed_cells.contains_key(&[at.z, at.y, at.x]);
             if !self.is_copper(at) && !is_mixed {
-                continue;
+                return;
             }
-            let near = self.solids_near(&solids, at);
             let mut found = Vec::with_capacity(SAMPLES.pow(3));
             for n in 0..SAMPLES.pow(3) {
                 let part = Vector3::new(n % SAMPLES, n / SAMPLES % SAMPLES, n / (SAMPLES * SAMPLES));
@@ -499,9 +515,7 @@ impl Cutter<'_> {
                     let t = (*part.get_axis(a) as f64 + 0.5) / SAMPLES as f64;
                     self.grid.lines.get_axis(a)[i] + t * self.width(a, i)
                 });
-                let shapes = near.iter().map(|s| (s.id, s.op));
-                let place = self.place(p, at);
-                let (material, _) = ContinuousScene::eval_volume_of(shapes, |shape| place.of(shape));
+                let material = self.material_at(near, self.place(p, at));
                 if !is_pec(self.scene, material) {
                     found.push(CellProps::of(self.scene, material));
                 }
@@ -509,9 +523,9 @@ impl Cutter<'_> {
             if found.is_empty() {
                 without.push(at);
             } else {
-                filled.insert(cell, mean(&found));
+                filled.insert(key(at), mean(&found));
             }
-        }
+        });
         for at in without {
             let mut found = Vec::new();
             for a in Axis3D::ALL {

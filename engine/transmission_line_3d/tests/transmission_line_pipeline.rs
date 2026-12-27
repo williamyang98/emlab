@@ -3,12 +3,12 @@
 //! formulas is checked by `ec_fdtd_scenarios`.
 
 use cgmath::Vector3;
-use ec_fdtd_3d::{MaterialKind, MeshReport};
+use ec_fdtd_3d::{DiscreteScene, MaterialKind, MeshReport};
 use gpu_common::{primitives::Axis3D, tests::get_test_context};
-use pcb_stackup::StackupLayer;
+use pcb_stackup::{PcbStackup, StackupLayer};
 use transmission_line_3d::{
-    CoplanarGuard, GuardStitchingVias, LineResultKind, PcbStackup, SignalTopology,
-    TransmissionLineConfig, simulate_transmission_line,
+    CoplanarGuard, GuardStitchingVias, Line3d, LineConfig, LinePreset, LineResultKind, LineTopology,
+    simulate_transmission_line,
 };
 
 fn sheet_has_pec_at(report: &MeshReport, z_m: f64, x_m: f64, y_m: f64) -> bool {
@@ -56,22 +56,22 @@ fn is_conductor_at(
 #[test]
 fn config_validation_rejects_invalid_stackups_topologies_and_guards() {
     // Out-of-bounds signal_layer_index
-    let mut bad = TransmissionLineConfig::microstrip_50ohm_fr4();
+    let mut bad = Line3d(LineConfig::microstrip_50ohm_fr4());
     bad.signal_layer_index = 99;
     assert!(bad.validate().is_err());
 
     // signal_layer_index pointing to a dielectric layer instead of a signal layer
-    let mut bad_idx = TransmissionLineConfig::microstrip_50ohm_fr4();
+    let mut bad_idx = Line3d(LineConfig::microstrip_50ohm_fr4());
     bad_idx.signal_layer_index = 1;
     assert!(bad_idx.validate().is_err());
 
     // Missing lower ground plane
-    let mut no_gnd = TransmissionLineConfig::microstrip_50ohm_fr4();
+    let mut no_gnd = Line3d(LineConfig::microstrip_50ohm_fr4());
     no_gnd.stackup.layers.pop();
     assert!(no_gnd.validate().is_err());
 
     // Missing dielectric between signal and ground plane (shorted directly together)
-    let mut no_diel = TransmissionLineConfig::microstrip_50ohm_fr4();
+    let mut no_diel = Line3d(LineConfig::microstrip_50ohm_fr4());
     no_diel.stackup.layers = vec![
         StackupLayer::signal("Signal", 0.0),
         StackupLayer::plane("GND", 0.0),
@@ -80,40 +80,40 @@ fn config_validation_rejects_invalid_stackups_topologies_and_guards() {
     assert!(no_diel.validate().is_err());
 
     // Invalid dielectric epsilon_r < 1.0
-    let mut bad_er = TransmissionLineConfig::microstrip_50ohm_fr4();
+    let mut bad_er = Line3d(LineConfig::microstrip_50ohm_fr4());
     bad_er.stackup = PcbStackup::microstrip_2layer(0.8e-3, 0.5, 0.0, None);
     assert!(bad_er.validate().is_err());
 
     // Non-positive trace width / differential gap / f_max_hz / resolution
-    let mut bad_w = TransmissionLineConfig::microstrip_50ohm_fr4();
-    bad_w.topology = SignalTopology::SingleEnded { width_m: 0.0 };
+    let mut bad_w = Line3d(LineConfig::microstrip_50ohm_fr4());
+    bad_w.topology = LineTopology::SingleEnded { width_m: 0.0 };
     assert!(bad_w.validate().is_err());
 
-    let mut bad_gap = TransmissionLineConfig::diff_microstrip_100ohm_fr4();
-    if let SignalTopology::DifferentialPair { gap_m, .. } = &mut bad_gap.topology {
+    let mut bad_gap = Line3d(LineConfig::diff_microstrip_100ohm_fr4());
+    if let LineTopology::DifferentialPair { gap_m, .. } = &mut bad_gap.topology {
         *gap_m = -0.1e-3;
     }
     assert!(bad_gap.validate().is_err());
 
-    let mut bad_fmax = TransmissionLineConfig::microstrip_50ohm_fr4();
-    bad_fmax.f_max_hz = 0.0;
+    let mut bad_fmax = Line3d(LineConfig::microstrip_50ohm_fr4());
+    bad_fmax.settings_3d.f_max_hz = Some(0.0);
     assert!(bad_fmax.validate().is_err());
 
-    let mut bad_res = TransmissionLineConfig::microstrip_50ohm_fr4();
-    bad_res.resolution_m = -1e-4;
+    let mut bad_res = Line3d(LineConfig::microstrip_50ohm_fr4());
+    bad_res.settings_3d.resolution_m = -1e-4;
     assert!(bad_res.validate().is_err());
 
     // Coplanar guard invalid gap & width
-    let mut bad_guard_gap = TransmissionLineConfig::gcpw_50ohm_fr4();
+    let mut bad_guard_gap = Line3d(LineConfig::gcpw_50ohm_fr4());
     bad_guard_gap.coplanar_guard.as_mut().unwrap().gap_m = 0.0;
     assert!(bad_guard_gap.validate().is_err());
 
-    let mut bad_guard_w = TransmissionLineConfig::gcpw_50ohm_fr4();
+    let mut bad_guard_w = Line3d(LineConfig::gcpw_50ohm_fr4());
     bad_guard_w.coplanar_guard.as_mut().unwrap().guard_width_m = Some(-0.5e-3);
     assert!(bad_guard_w.validate().is_err());
 
     // Guard stitching via radius >= inset_from_edge (overflows into signal gap)
-    let mut via_overflow_gap = TransmissionLineConfig::gcpw_50ohm_fr4();
+    let mut via_overflow_gap = Line3d(LineConfig::gcpw_50ohm_fr4());
     via_overflow_gap.coplanar_guard = Some(CoplanarGuard {
         gap_m: 0.4e-3,
         guard_width_m: Some(1.5e-3),
@@ -126,7 +126,7 @@ fn config_validation_rejects_invalid_stackups_topologies_and_guards() {
     assert!(via_overflow_gap.validate().is_err());
 
     // Guard stitching vias overlapping along X (pitch <= 2 * via_radius)
-    let mut via_overlap_x = TransmissionLineConfig::gcpw_50ohm_fr4();
+    let mut via_overlap_x = Line3d(LineConfig::gcpw_50ohm_fr4());
     via_overlap_x.coplanar_guard = Some(CoplanarGuard {
         gap_m: 0.4e-3,
         guard_width_m: Some(1.5e-3),
@@ -139,7 +139,7 @@ fn config_validation_rejects_invalid_stackups_topologies_and_guards() {
     assert!(via_overlap_x.validate().is_err());
 
     // Guard stitching via overflowing outer guard_width_m
-    let mut via_overflow_outer = TransmissionLineConfig::gcpw_50ohm_fr4();
+    let mut via_overflow_outer = Line3d(LineConfig::gcpw_50ohm_fr4());
     via_overflow_outer.coplanar_guard = Some(CoplanarGuard {
         gap_m: 0.4e-3,
         guard_width_m: Some(0.6e-3),
@@ -159,9 +159,8 @@ async fn gpu_finer_cells_measure_the_same_line() {
     let ctx = get_test_context().await;
     let mut eps_eff = Vec::new();
     for resolution_m in [0.2e-3, 0.1e-3] {
-        let mut config = TransmissionLineConfig::microstrip_50ohm_fr4();
-        config.resolution_m = resolution_m;
-        config.sync_solver_from_resolution();
+        let mut config = Line3d(LineConfig::microstrip_50ohm_fr4());
+        config.settings_3d.resolution_m = resolution_m;
         let results = simulate_transmission_line(&ctx, &config).await.unwrap();
         let LineResultKind::SingleEnded(line) = &results.kind else {
             unreachable!("a single trace")
@@ -174,34 +173,138 @@ async fn gpu_finer_cells_measure_the_same_line() {
 #[test]
 fn the_board_and_not_the_cells_sets_the_band_and_the_launch() {
     let presets = [
-        TransmissionLineConfig::microstrip_50ohm_fr4(),
-        TransmissionLineConfig::diff_microstrip_100ohm_fr4(),
-        TransmissionLineConfig::stripline_50ohm_fr4(),
-        TransmissionLineConfig::gcpw_50ohm_fr4(),
-        TransmissionLineConfig::four_layer_microstrip_50ohm(),
+        Line3d(LineConfig::microstrip_50ohm_fr4()),
+        Line3d(LineConfig::diff_microstrip_100ohm_fr4()),
+        Line3d(LineConfig::stripline_50ohm_fr4()),
+        Line3d(LineConfig::gcpw_50ohm_fr4()),
+        Line3d(LineConfig::four_layer_microstrip_50ohm()),
     ];
     for preset in presets {
         let mut finer = preset.clone();
-        finer.resolution_m *= 0.25;
-        finer.sync_solver_from_resolution();
-        assert_eq!(finer.f_max_hz, preset.f_max_hz, "{}", preset.label);
-        assert_eq!(finer.port1_from_launch_m, preset.port1_from_launch_m, "{}", preset.label);
-        assert!(finer.side_margin_m < preset.side_margin_m, "{}", preset.label);
+        finer.settings_3d.resolution_m *= 0.25;
+        let (fine_run, run) = (finer.run_settings(), preset.run_settings());
+        assert_eq!(fine_run.f_max_hz, run.f_max_hz, "{}", preset.label);
+        assert_eq!(fine_run.port1_from_launch_m, run.port1_from_launch_m, "{}", preset.label);
+        assert!(fine_run.side_margin_m < run.side_margin_m, "{}", preset.label);
     }
     // Cells that are too big for the band lower it
-    let mut coarse = TransmissionLineConfig::microstrip_50ohm_fr4();
-    let f_max_hz = coarse.f_max_hz;
-    coarse.resolution_m *= 5.0;
-    coarse.sync_solver_from_resolution();
-    assert!(coarse.f_max_hz < f_max_hz);
+    let mut coarse = Line3d(LineConfig::microstrip_50ohm_fr4());
+    let run = coarse.run_settings();
+    coarse.settings_3d.resolution_m *= 5.0;
+    assert!(coarse.run_settings().f_max_hz < run.f_max_hz);
+
+    // Fixed values stay, until they may follow again
+    run.fix_in(&mut coarse.settings_3d);
+    assert_eq!(coarse.run_settings(), run);
+
+    // Setting a value to what it already was doesn't change the run
+    let follows = Line3d(LineConfig::microstrip_50ohm_fr4());
+    let mut fixed = follows.clone();
+    run.fix_in(&mut fixed.settings_3d);
+    fixed.settings_2d.max_ratio = 1.1;
+    assert!(fixed != follows && fixed.runs_like(&follows));
+    fixed.settings_3d.side_margin_m = Some(2.0 * run.side_margin_m);
+    assert!(!fixed.runs_like(&follows));
+
+    coarse.settings_3d.follow_board();
+    assert!(coarse.run_settings().f_max_hz < run.f_max_hz);
+}
+
+#[test]
+fn lines_that_3d_cannot_do_are_refused() {
+    let error = |line: LineConfig| Line3d(line).validate().unwrap_err();
+    let mut broadside = LineConfig::default();
+    broadside.enable_broadside().unwrap();
+    assert!(error(broadside).contains("broadside"));
+}
+
+#[test]
+fn etched_copper_is_cut_along_its_slope() {
+    let line = Line3d(LineConfig::from_preset(LinePreset::MicrostripCoplanarDifferential));
+    let lean_m = line.side_lean_m();
+    assert!(lean_m > 5e-6);
+    let (_, discrete, report) = line.mesh().unwrap();
+    let signal = line.levels().unwrap().signal;
+    let (traces, _) = line.signal_y_spans();
+    let copper: Vec<_> = traces.into_iter().chain(line.guard_y_spans().unwrap()).collect();
+    let grid = &report.grid;
+    let x = grid.nearest_line(Axis3D::X, line.port_x_m()[0]).0;
+    let top = grid.nearest_line(Axis3D::Z, signal.1).0;
+    let shape = Axis3D::Y.edge_shape(grid.size);
+    let mut cut = 0;
+    for y in 0..grid.size.y {
+        let (start, width) = (grid.lines.y[y], grid.spacing.y[y]);
+        let inside_m = |lean: f64| -> f64 {
+            copper.iter().map(|(a, b)| ((start + width).min(b - lean) - start.max(a + lean)).max(0.0)).sum()
+        };
+        let index = ((top * shape.y + y) * shape.x + x) as u32;
+        if let Some(free) = discrete.cut_copper.free_edge(Axis3D::Y, index) {
+            let expected = 1.0 - inside_m(lean_m) / width;
+            assert!((f64::from(free) - expected).abs() < 0.01, "at {start}: {free}, not {expected}");
+            cut += usize::from(free > 0.0 && free < 1.0);
+        }
+    }
+    // Both sides of both traces, and the sides of the guards towards them and away from them
+    assert_eq!(cut, 8);
+}
+
+/// The εr of the cell at `(y, z)`, halfway between the ports.
+fn epsilon_r_at(line: &Line3d, discrete: &DiscreteScene, report: &MeshReport, (y, z): (f64, f64)) -> f32 {
+    let x = 0.5 * (line.port_x_m()[0] + line.port_x_m()[1]);
+    let cell = report.grid.cell_at(Vector3::new(x, y, z)).unwrap();
+    discrete.epsilon_r[[cell.z, cell.y, cell.x]]
+}
+
+#[test]
+fn resin_and_solder_mask_flow_round_the_copper() {
+    // Between the traces of a stripline pair, halfway up the copper
+    let buried = Line3d(LineConfig::from_preset(LinePreset::StriplineDifferential));
+    let (_, discrete, report) = buried.mesh().unwrap();
+    let (traces, _) = buried.signal_y_spans();
+    let signal = buried.levels().unwrap().signal;
+    let beside = (0.5 * (traces[0].1 + traces[1].0), 0.5 * (signal.0 + signal.1));
+    assert!((epsilon_r_at(&buried, &discrete, &report, beside) - 4.4).abs() < 0.01);
+
+    // Solder mask is as thick over the trace as on the board beside it, with air above it there
+    let masked = Line3d(LineConfig::from_preset(LinePreset::MicrostripSingle));
+    let (_, discrete, report) = masked.mesh().unwrap();
+    let (traces, _) = masked.signal_y_spans();
+    let (y0, y1) = traces[0];
+    let signal = masked.levels().unwrap().signal;
+    let mask_m = masked.stackup.layers[0].thickness_m;
+    let epsilon_r = |y: f64, z: f64| epsilon_r_at(&masked, &discrete, &report, (y, z));
+    let on_board_m = signal.0 + 0.5 * mask_m;
+    for (y, z) in [(y1 + 8.0 * mask_m, on_board_m), (y1 + 0.5 * mask_m, on_board_m)] {
+        assert!((epsilon_r(y, z) - 3.5).abs() < 0.01, "{}", epsilon_r(y, z));
+    }
+    assert!((epsilon_r(0.5 * (y0 + y1), signal.1 + 0.5 * mask_m) - 3.5).abs() < 0.01);
+    for (y, z) in [(y1 + 8.0 * mask_m, signal.1), (0.5 * (y0 + y1), signal.1 + 3.0 * mask_m)] {
+        assert!((epsilon_r(y, z) - 1.0).abs() < 0.01, "{}", epsilon_r(y, z));
+    }
+}
+
+/// Vias round off nearby grid lines, which must not take the thickness of the copper with it.
+#[test]
+fn thin_copper_with_vias_stays_with_coarse_cells() {
+    let mut line = Line3d(LineConfig::from_preset(LinePreset::StriplineCoplanarSingle));
+    line.settings_3d.resolution_m = 0.1e-3;
+    let (scene, discrete, report) = line.mesh().unwrap();
+    let signal = line.levels().unwrap().signal;
+    for z in [signal.0, signal.1] {
+        assert!(report.grid.nearest_line(Axis3D::Z, z).1.abs() < 1e-6, "{z}");
+    }
+    let (traces, _) = line.signal_y_spans();
+    let x = 0.5 * (line.port_x_m()[0] + line.port_x_m()[1]);
+    let middle = (0.5 * (traces[0].0 + traces[0].1), 0.5 * (signal.0 + signal.1));
+    assert!(is_conductor_at(&scene, &discrete, &report, x, middle.0, middle.1));
 }
 
 #[test]
 fn discrete_scene_verifies_differential_gap_solder_mask_flow_and_gcpw_guards() {
     // 1. Differential microstrip: both traces PEC, gap between them NOT PEC, ground at z=0
-    let diff = TransmissionLineConfig::diff_microstrip_100ohm_fr4();
+    let diff = Line3d(LineConfig::diff_microstrip_100ohm_fr4());
     let (scene, discrete, report) = diff.mesh().unwrap();
-    let z = diff.stack_z_levels().unwrap();
+    let z = diff.levels().unwrap();
     let (spans, _) = diff.signal_y_spans();
     let mid_x = 0.5 * (diff.port_x_m()[0] + diff.port_x_m()[1]);
     let z_sig = z.layer_spans[diff.signal_layer_index].0;
@@ -242,11 +345,11 @@ fn discrete_scene_verifies_differential_gap_solder_mask_flow_and_gcpw_guards() {
     assert!((discrete.epsilon_r[[sub_cell.z, sub_cell.y, sub_cell.x]] - 4.4).abs() < 0.2);
 
     // 2. Microstrip with adjacent solder mask: mask dielectric above trace, copper trace stays conductive
-    let mut masked = TransmissionLineConfig::microstrip_50ohm_fr4();
+    let mut masked = Line3d(LineConfig::microstrip_50ohm_fr4());
     masked.stackup = PcbStackup::microstrip_2layer(0.8e-3, 4.4, 0.2e-3, Some((0.2e-3, 3.5)));
     masked.signal_layer_index = 1;
     let (m_scene, m_disc, m_rep) = masked.mesh().unwrap();
-    let mz = masked.stack_z_levels().unwrap();
+    let mz = masked.levels().unwrap();
     let (m_spans, _) = masked.signal_y_spans();
     let sig_y = 0.5 * (m_spans[0].0 + m_spans[0].1);
     let m_x = 0.5 * (masked.port_x_m()[0] + masked.port_x_m()[1]);
@@ -277,9 +380,9 @@ fn discrete_scene_verifies_differential_gap_solder_mask_flow_and_gcpw_guards() {
     assert!((m_disc.epsilon_r[[air_cell.z, air_cell.y, air_cell.x]] - 1.0).abs() < 1e-3);
 
     // 3. GCPW: guard traces conductive, gap between signal and guard NOT conductive
-    let gcpw = TransmissionLineConfig::gcpw_50ohm_fr4();
+    let gcpw = Line3d(LineConfig::gcpw_50ohm_fr4());
     let (g_scene, g_disc, g_rep) = gcpw.mesh().unwrap();
-    let gz = gcpw.stack_z_levels().unwrap();
+    let gz = gcpw.levels().unwrap();
     let (g_sig, _) = gcpw.signal_y_spans();
     let g_guards = gcpw.guard_y_spans().unwrap();
     let gx = 0.5 * (gcpw.port_x_m()[0] + gcpw.port_x_m()[1]);
@@ -316,9 +419,9 @@ fn discrete_scene_verifies_differential_gap_solder_mask_flow_and_gcpw_guards() {
     );
 
     // 4. Stripline: both lower and upper reference planes are conductive
-    let sl = TransmissionLineConfig::stripline_50ohm_fr4();
+    let sl = Line3d(LineConfig::stripline_50ohm_fr4());
     let (s_scene, s_disc, s_rep) = sl.mesh().unwrap();
-    let sz = sl.stack_z_levels().unwrap();
+    let sz = sl.levels().unwrap();
     let (s_sig, _) = sl.signal_y_spans();
     let sy = 0.5 * (s_sig[0].0 + s_sig[0].1);
     let sx = 0.5 * (sl.port_x_m()[0] + sl.port_x_m()[1]);
@@ -337,22 +440,22 @@ fn discrete_scene_verifies_differential_gap_solder_mask_flow_and_gcpw_guards() {
 #[test]
 fn cpu_mesh_supports_all_composable_stackup_variants() {
     let variants = [
-        TransmissionLineConfig::microstrip_50ohm_fr4(),
-        TransmissionLineConfig::diff_microstrip_100ohm_fr4(),
-        TransmissionLineConfig::stripline_50ohm_fr4(),
-        TransmissionLineConfig::diff_stripline_100ohm_fr4(),
-        TransmissionLineConfig::gcpw_50ohm_fr4(),
-        TransmissionLineConfig::four_layer_microstrip_50ohm(),
+        Line3d(LineConfig::microstrip_50ohm_fr4()),
+        Line3d(LineConfig::diff_microstrip_100ohm_fr4()),
+        Line3d(LineConfig::stripline_50ohm_fr4()),
+        Line3d(LineConfig::diff_stripline_100ohm_fr4()),
+        Line3d(LineConfig::gcpw_50ohm_fr4()),
+        Line3d(LineConfig::four_layer_microstrip_50ohm()),
         // Embedded microstrip with coverlay
         {
-            let mut c = TransmissionLineConfig::microstrip_50ohm_fr4();
+            let mut c = Line3d(LineConfig::microstrip_50ohm_fr4());
             c.stackup = PcbStackup::microstrip_2layer(0.8e-3, 4.4, 0.2e-3, Some((0.2e-3, 3.5)));
             c.signal_layer_index = 1;
             c
         },
         // Offset stripline with finite-width guard traces and stitching vias
         {
-            let mut c = TransmissionLineConfig::stripline_50ohm_fr4();
+            let mut c = Line3d(LineConfig::stripline_50ohm_fr4());
             c.stackup = PcbStackup::stripline_3layer(0.45e-3, 4.0, 0.9e-3, 4.4, 0.0);
             c.signal_layer_index = 2;
             c.coplanar_guard = Some(CoplanarGuard {
@@ -374,10 +477,10 @@ fn cpu_mesh_supports_all_composable_stackup_variants() {
         let expected_ports = if cfg.is_coupled() { 4 } else { 2 };
         assert_eq!(discrete.line_ports.len(), expected_ports, "{}", cfg.label);
         let expected_sources = match (&cfg.topology, cfg.is_stripline()) {
-            (SignalTopology::SingleEnded { .. }, false) => 1,
-            (SignalTopology::SingleEnded { .. }, true) => 2,
-            (SignalTopology::DifferentialPair { .. }, false) => 2,
-            (SignalTopology::DifferentialPair { .. }, true) => 4,
+            (LineTopology::SingleEnded { .. }, false) => 1,
+            (LineTopology::SingleEnded { .. }, true) => 2,
+            (LineTopology::DifferentialPair { .. }, false) => 2,
+            (LineTopology::DifferentialPair { .. }, true) => 4,
         };
         assert_eq!(discrete.sources.len(), expected_sources, "{}", cfg.label);
         assert!(report.grid.size.x > 0 && report.grid.size.y > 0 && report.grid.size.z > 0);

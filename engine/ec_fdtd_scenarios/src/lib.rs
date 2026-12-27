@@ -300,11 +300,13 @@ pub enum ScenarioId {
     CoaxSquare8Cells,
     CoaxSquare16Cells,
     CoaxSquare32Cells,
+    CoaxTurned8Cells,
+    CoaxTurned16Cells,
     CoaxRoundFr4,
 }
 
 impl ScenarioId {
-    pub const ALL: [Self; 55] = [
+    pub const ALL: [Self; 57] = [
         Self::Dipole,
         Self::SingleEndedMicrostrip,
         Self::DifferentialPair,
@@ -359,6 +361,8 @@ impl ScenarioId {
         Self::CoaxSquare8Cells,
         Self::CoaxSquare16Cells,
         Self::CoaxSquare32Cells,
+        Self::CoaxTurned8Cells,
+        Self::CoaxTurned16Cells,
         Self::CoaxRoundFr4,
     ];
 
@@ -420,6 +424,8 @@ impl ScenarioId {
             Self::CoaxSquare8Cells => &coax_line::SQUARE_8,
             Self::CoaxSquare16Cells => &coax_line::SQUARE_16,
             Self::CoaxSquare32Cells => &coax_line::SQUARE_32,
+            Self::CoaxTurned8Cells => &coax_line::TURNED_8,
+            Self::CoaxTurned16Cells => &coax_line::TURNED_16,
             Self::CoaxRoundFr4 => &coax_line::ROUND_FR4,
         }
     }

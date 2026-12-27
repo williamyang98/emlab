@@ -1,7 +1,7 @@
 //! Every validation test in one list, and what runs them.
 //!
 //! The tests are declared where their solver is: [`ec_fdtd_scenarios`] and [`electrostatic_2d_scenarios`], and in
-//! [`board_scenarios`] for vias and traces on boards, which several solvers can do. Those in [`pool`] are here.
+//! [`board_scenarios`] for lines, vias and traces on boards, which several solvers can do. Those in [`pool`] are here.
 //! [`TestId`] puts them together, with what a list of them shows. `cargo test`, `bench_scenarios` and an app take them
 //! from here, so all of them run the same ones.
 //!

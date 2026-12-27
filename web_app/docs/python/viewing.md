@@ -7,9 +7,10 @@ The examples on this page use one of the ready-made lines:
 
 ```python
 from em_lab import gpu
-from em_lab.transmission_line_3d import TransmissionLineConfig, TransmissionLineSimulation
+from em_lab.line_design import LineConfig
+from em_lab.transmission_line_3d import TransmissionLineSimulation
 
-line = TransmissionLineConfig(width_m=1.5e-3, resolution_m=0.4e-3)
+line = LineConfig.microstrip_50ohm_fr4()
 run = TransmissionLineSimulation(gpu.GpuContext().stream(), line)
 sim = run.simulation
 ```

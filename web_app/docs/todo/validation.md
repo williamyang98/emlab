@@ -35,9 +35,12 @@ Tests that would show more than the ones we have. What is compared now, and how 
 
 ## Copper in 3D that doesn't follow the grid
 
-- **Slanted tracks and polygons are still made of steps.** Only round copper cuts through cells: cylinders, discs,
-  spheres and cones. At 45° a trace differs by less than 3 % from a straight one. Where: `Round::new` in
-  `ec_fdtd_3d/src/mesher/cut.rs`. Done when a line at 45° has the same impedance as a straight one to within 1 %.
+- **Straight traces of a board read low in 3D.** Their edges are on grid lines, where copper acts as if it were a bit
+  wider: 1.6 % too low with cells of 0.04 mm, and 5 % with 0.1 mm. A trace at 45° cuts through the cells and is within
+  1 % with 0.04 mm, so the two are 2.2 % apart. With its edges a third of a cell from a line, as etched lines have
+  them (`Line3d::cut_edges`), a straight one was 1.4 % too low with 0.1 mm instead of 5 %. Where: `mesher` in
+  `pcb_import/src/trace_3d.rs`. The saved curves have to be simulated again after it. Done when a line at 45° has the
+  same impedance as a straight one to within 1 %.
 - **A round cable is slightly too slow.** Its effective εr is 2.0 % too high with 8 cells across the inner conductor,
   as small faces get more inductance to stay stable. Where: `CutCopper::stable_with` in
   `ec_fdtd_3d/src/cut_copper.rs`. A method that borrows area from the next cell instead may be closer. Done when it is

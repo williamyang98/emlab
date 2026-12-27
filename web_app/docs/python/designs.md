@@ -8,17 +8,17 @@ The design modules go from a short config to a result. They share one pattern:
 
 ```python
 from em_lab import transmission_line_2d as line_2d
+from em_lab.line_design import LineConfig, Settings2d, Settings3d
 from em_lab.pcb_stackup import COPPER_OZ_M, PcbStackup
 
 MM = 1e-3
 board = PcbStackup.standard_4layer(0.2 * MM, 4.2, 1.0 * MM, 4.4, COPPER_OZ_M)
-trace = line_2d.TransmissionLine2dConfig(
-    stackup=board,
-    width_m=0.4 * MM,
+cells = Settings2d(
     resolution_m=0.015 * MM,  # cell size around the copper
     max_cell_m=0.2 * MM,  # and far from it
     side_margin_m=1.5 * MM,
 )
+trace = LineConfig(stackup=board, width_m=0.4 * MM, settings_2d=cells)
 pair = trace.replace(width_m=0.3 * MM, gap_m=0.2 * MM)
 
 print(f"trace: {line_2d.solve(trace).tem.z0_ohms:.1f} ohm")
@@ -41,16 +41,16 @@ except ValueError as error:
 # refused
 ```
 
-Every config class has ready-made examples, and `presets()` returns them all. The 2D line and the via
-have those of the app's setup pickers, by name, for `from_preset`:
+Every config class has ready-made examples, and `presets()` returns them all. The line and the via have
+those of the app's setup pickers, by name, for `from_preset`:
 
 ```python
-stripline = line_2d.TransmissionLine2dConfig.from_preset("stripline_differential")
+stripline = LineConfig.from_preset("stripline_differential")
 print(f"{stripline.label}: {line_2d.solve(stripline).tem.z_diff_ohms:.0f} ohm")
 # Stripline Differential: 100 ohm
 ```
 
-The others have a function for each, such as `TransmissionLineConfig.stripline_50ohm_fr4()`.
+There are also functions for ready-made examples, such as `LineConfig.stripline_50ohm_fr4()`.
 
 ## Comparing with a formula
 
@@ -103,15 +103,24 @@ device, so threads would not make them faster.
 
 ## Simulating a line in 3D
 
-`transmission_line_3d` sends a pulse down the line and measures it at two planes. It adds what a
-cross-section cannot show: S-parameters, dispersion and stitching vias.
+`transmission_line_3d` takes the same `LineConfig`. It sends a pulse down the line and measures it at two
+planes. It adds what a cross-section cannot show: S-parameters, dispersion and stitching vias. Etched
+copper has slanted sides, as in 2D. All copper is a perfect conductor. It doesn't take broadside traces yet, and raises
+`ValueError` for them.
+
+Give coplanar guards their `stitching` vias here. Without them the guards float, while 2D has them at ground all along
+the line.
+
+`settings_2d` and `settings_3d` hold what only one of the solvers uses:
 
 ```python
 import numpy as np
 from em_lab import gpu, transmission_line_3d as line_3d
 
 context = gpu.GpuContext()
-line = line_3d.TransmissionLineConfig(width_m=1.5 * MM, resolution_m=0.4 * MM)
+line = LineConfig.microstrip_50ohm_fr4().replace(
+    width_m=1.5 * MM, settings_3d=Settings3d(resolution_m=0.4 * MM)
+)
 results = line_3d.simulate(context, line)
 
 network = results.network
@@ -131,10 +140,11 @@ across the trace.
 them in 3D makes a run roughly 16 times as much work: eight times the cells, and twice the steps.
 
 Start coarse, then halve the resolution until the answer stops moving by more than you care about.
-For a 3D line use `with_resolution`, which also scales the margins:
+For a 3D line the margins follow the cells, unless you give them. `line_3d.run_settings(line)` returns what a run uses:
 
 ```python
-finer = line_3d.simulate(context, line.with_resolution(0.2 * MM))
+fine_line = line.replace(settings_3d=Settings3d(resolution_m=0.2 * MM))
+finer = line_3d.simulate(context, fine_line)
 print(f"{finer.z0_ohms:.1f} ohm")
 # 48.1 ohm
 ```
@@ -191,7 +201,6 @@ def coarse_z0(width):
     return simulated_z0(line, width)
 
 
-fine_line = line.with_resolution(0.2 * MM)
 first = find_value(coarse_z0, target=50.0, guess=line.width_m, tolerance=0.5)
 fine_z0 = simulated_z0(fine_line, first)
 print(f"{first / MM:.1f} mm: {fine_z0:.0f} ohm on the finer mesh")
@@ -506,7 +515,7 @@ it back. This puts ground copper on one side of the trace, joined to the `gnd` n
 ```python
 from em_lab.electrostatic_2d import Shape2d
 
-scene = trace.build()
+scene = line_2d.build(trace)
 shapes = {scene.label_of(id): id for id in scene.shape_ids()}
 (_, bottom), (edge, top) = scene.shape(shapes["trace"]).aabb
 
@@ -541,7 +550,8 @@ Things to watch:
   of the TDR path and a 2D via's inductance. Adding copper is fine, but to move a port, a trace or the
   barrel, change the config.
 - **Small shapes need small cells.** The mesher refines around what the config describes, not around
-  what you add. Pass your own, such as `mesher=trace.mesher().refine(guard_id, 0.01 * MM)`.
+  what you add. Pass your own, such as
+  `mesher=line_2d.mesher(trace).refine(guard_id, 0.01 * MM)`.
 - **Keep the labels.** The ports and probes are found by name, so keep the ones `build` made.
 
 If the design's results are not the ones you want, stop using it after `build` and continue with

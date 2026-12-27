@@ -2,7 +2,7 @@
 name = "transmission_line_2d"
 version = "0.1.0"
 edition = "2024"
-description = "Composable 2D PCB transmission-line electrostatic solver (microstrip, stripline, differential, GCPW, tapered traces) and interactive WorkbenchPage"
+description = "The 2D solver for PCB transmission lines (microstrip, stripline, differential, GCPW, etched and broadside traces) and its WorkbenchPage"
 
 [features]
 default = []
@@ -12,6 +12,7 @@ ui = ["dep:egui", "dep:electrostatic_2d_ui", "dep:search_ui", "dep:visualiser_ui
 egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
 electrostatic_2d = { path = "../electrostatic_2d" }
 electrostatic_2d_ui = { path = "../electrostatic_2d_ui", optional = true }
+line_design = { path = "../line_design" }
 pcb_stackup = { path = "../pcb_stackup" }
 rf_math = { path = "../rf_math" }
 search_ui = { path = "../search_ui", optional = true }

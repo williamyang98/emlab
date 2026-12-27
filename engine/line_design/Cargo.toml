@@ -1,0 +1,9 @@
+[package]
+name = "line_design"
+version = "0.1.0"
+edition = "2024"
+description = "The design of a PCB transmission line, shared by its 2D and 3D solvers, vias, the pages and Python"
+
+[dependencies]
+pcb_stackup = { path = "../pcb_stackup" }
+rf_math = { path = "../rf_math" }

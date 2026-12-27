@@ -7,57 +7,60 @@ use electrostatic_2d::{ContinuousScene2d, CsgOp2d, Shape2d};
 use pcb_stackup::{CopperContent, DielectricKind, PcbStackup, StackupLayer, StackupLayerKind};
 use rf_math::LineAnalytics;
 use transmission_line_2d::{
-    Broadside2d, CoplanarGuard2d, SignalTopology2d, TraceEtch, TransmissionLine2dConfig, run_sync,
+    Broadside, CoplanarGuard, Line2d, LineConfig, LinePreset, LineTopology, Settings2d, TraceEtch,
 };
 
 // Lines without solder mask, so that the textbook formulas apply. The bare microstrip is
-// `TransmissionLine2dConfig::default()`.
+// `Line2d::default()`.
 
-fn bare_etched_microstrip() -> TransmissionLine2dConfig {
-    TransmissionLine2dConfig { trace_etch: TraceEtch::AngleDeg(60.0), ..Default::default() }
+fn bare_etched_microstrip() -> Line2d {
+    Line2d(LineConfig { trace_etch: TraceEtch::AngleDeg(60.0), ..Default::default() })
 }
 
-fn bare_pair() -> TransmissionLine2dConfig {
-    TransmissionLine2dConfig {
-        topology: SignalTopology2d::DifferentialPair { width_m: 1.1e-3, gap_m: 0.8e-3 },
-        side_margin_m: 3.5e-3,
+fn bare_pair() -> Line2d {
+    Line2d(LineConfig {
+        topology: LineTopology::DifferentialPair { width_m: 1.1e-3, gap_m: 0.8e-3 },
+        settings_2d: Settings2d { side_margin_m: 3.5e-3, ..Settings2d::default() },
         ..Default::default()
-    }
+    })
 }
 
-fn bare_gcpw() -> TransmissionLine2dConfig {
-    TransmissionLine2dConfig {
-        topology: SignalTopology2d::SingleEnded { width_m: 0.90e-3 },
-        coplanar_guard: Some(CoplanarGuard2d { gap_m: 0.25e-3, guard_width_m: None }),
+fn bare_gcpw() -> Line2d {
+    Line2d(LineConfig {
+        topology: LineTopology::SingleEnded { width_m: 0.90e-3 },
+        coplanar_guard: Some(CoplanarGuard { gap_m: 0.25e-3, guard_width_m: None, stitching: None }),
         ..Default::default()
-    }
+    })
 }
 
-fn bare_stripline() -> TransmissionLine2dConfig {
-    TransmissionLine2dConfig {
+fn bare_stripline() -> Line2d {
+    Line2d(LineConfig {
         stackup: PcbStackup::stripline_3layer(0.4e-3, 4.4, 0.4e-3, 4.4, 0.035e-3),
         signal_layer_index: 2,
-        topology: SignalTopology2d::SingleEnded { width_m: 0.36e-3 },
-        resolution_m: 0.025e-3,
-        max_cell_m: 0.3e-3,
-        air_below_m: 0.3e-3,
-        air_above_m: 0.3e-3,
-        side_margin_m: 2.0e-3,
+        topology: LineTopology::SingleEnded { width_m: 0.36e-3 },
+        settings_2d: Settings2d {
+            resolution_m: 0.025e-3,
+            max_cell_m: 0.3e-3,
+            air_below_m: 0.3e-3,
+            air_above_m: 0.3e-3,
+            side_margin_m: 2.0e-3,
+            ..Settings2d::default()
+        },
         ..Default::default()
-    }
+    })
 }
 
-fn bare_stripline_pair() -> TransmissionLine2dConfig {
-    TransmissionLine2dConfig {
-        topology: SignalTopology2d::DifferentialPair { width_m: 0.28e-3, gap_m: 0.30e-3 },
-        ..bare_stripline()
-    }
+fn bare_stripline_pair() -> Line2d {
+    Line2d(LineConfig {
+        topology: LineTopology::DifferentialPair { width_m: 0.28e-3, gap_m: 0.30e-3 },
+        ..bare_stripline().0
+    })
 }
 
 #[test]
 fn bare_microstrip_matches_hammerstad_jensen() {
-    let cfg = TransmissionLine2dConfig::default();
-    let res = run_sync(&cfg).unwrap();
+    let cfg = Line2d::default();
+    let res = cfg.solve().unwrap();
 
     let z0 = res.modes().single.unwrap().z0_ohms;
     let eps = res.modes().single.unwrap().eps_eff;
@@ -86,7 +89,7 @@ fn bare_microstrip_matches_hammerstad_jensen() {
 #[test]
 fn bare_stripline_matches_cohn() {
     let cfg = bare_stripline();
-    let res = run_sync(&cfg).unwrap();
+    let res = cfg.solve().unwrap();
 
     let z0 = res.modes().single.unwrap().z0_ohms;
     let eps = res.modes().single.unwrap().eps_eff;
@@ -111,7 +114,7 @@ fn bare_stripline_matches_cohn() {
 #[test]
 fn bare_pair_matches_kirschning_jensen() {
     let cfg = bare_pair();
-    let res = run_sync(&cfg).unwrap();
+    let res = cfg.solve().unwrap();
 
     let z_diff = res.modes().differential().unwrap().z0_ohms;
     let z_even = res.modes().even.unwrap().z0_ohms;
@@ -149,14 +152,13 @@ fn stripline_matches_its_formula_for_thick_copper() {
         (0.2e-3, 0.2e-3, 0.002),
         (0.2e-3, 0.8e-3, 0.002),
     ] {
-        let cfg = TransmissionLine2dConfig {
+        let cfg = Line2d(LineConfig {
             stackup: PcbStackup::stripline_3layer(h, 4.4, h, 4.4, thickness_m),
-            topology: SignalTopology2d::SingleEnded { width_m },
-            resolution_m: 0.008e-3,
-            max_cell_m: 0.05e-3,
-            ..bare_stripline()
-        };
-        let z0 = run_sync(&cfg).unwrap().modes().single.unwrap().z0_ohms;
+            topology: LineTopology::SingleEnded { width_m },
+            settings_2d: Settings2d { resolution_m: 0.008e-3, max_cell_m: 0.05e-3, ..bare_stripline().settings_2d },
+            ..bare_stripline().0
+        });
+        let z0 = cfg.solve().unwrap().modes().single.unwrap().z0_ohms;
         let formula = cfg.analytics().unwrap().unwrap().modes().single.unwrap().z0_ohms;
         println!("{thickness_m} {width_m}: {z0:.3} {formula:.3} {:+.3} %", 100.0 * (z0 / formula - 1.0));
         if (z0 / formula - 1.0).abs() > limit {
@@ -169,7 +171,7 @@ fn stripline_matches_its_formula_for_thick_copper() {
 #[test]
 fn bare_stripline_pair_matches_cohn() {
     let cfg = bare_stripline_pair();
-    let res = run_sync(&cfg).unwrap();
+    let res = cfg.solve().unwrap();
 
     let z_diff = res.modes().differential().unwrap().z0_ohms;
     let Some(LineAnalytics::CoupledStripline(ref_s)) = cfg.analytics().and_then(Result::ok) else {
@@ -190,10 +192,10 @@ fn bare_stripline_pair_matches_cohn() {
 
 #[test]
 fn trapezoid_etch_increases_impedance_and_gcpw_lowers_impedance() {
-    let rect_cfg = TransmissionLine2dConfig::default();
+    let rect_cfg = Line2d::default();
     let trap_cfg = bare_etched_microstrip();
-    let z_rect = run_sync(&rect_cfg).unwrap().modes().single.unwrap().z0_ohms;
-    let z_trap = run_sync(&trap_cfg).unwrap().modes().single.unwrap().z0_ohms;
+    let z_rect = rect_cfg.solve().unwrap().modes().single.unwrap().z0_ohms;
+    let z_trap = trap_cfg.solve().unwrap().modes().single.unwrap().z0_ohms;
     assert!(
         z_trap > z_rect,
         "narrower etched top should increase Z0: trap={z_trap:.2}, rect={z_rect:.2}"
@@ -203,8 +205,8 @@ fn trapezoid_etch_increases_impedance_and_gcpw_lowers_impedance() {
     let gcpw_cfg = bare_gcpw();
     let mut unguarded = gcpw_cfg.clone();
     unguarded.coplanar_guard = None;
-    let z_gcpw = run_sync(&gcpw_cfg).unwrap().modes().single.unwrap().z0_ohms;
-    let z_unguarded = run_sync(&unguarded).unwrap().modes().single.unwrap().z0_ohms;
+    let z_gcpw = gcpw_cfg.solve().unwrap().modes().single.unwrap().z0_ohms;
+    let z_unguarded = unguarded.solve().unwrap().modes().single.unwrap().z0_ohms;
     assert!(
         z_gcpw < z_unguarded,
         "GCPW guard flood should lower Z0: gcpw={z_gcpw:.2}, unguarded={z_unguarded:.2}"
@@ -213,8 +215,8 @@ fn trapezoid_etch_increases_impedance_and_gcpw_lowers_impedance() {
 
 #[test]
 fn background_runner_completes_non_blockingly_and_matches_sync() {
-    let cfg = TransmissionLine2dConfig::default();
-    let expected = run_sync(&cfg).unwrap();
+    let cfg = Line2d::default();
+    let expected = cfg.solve().unwrap();
 
     let notified = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&notified);
@@ -253,7 +255,7 @@ fn rejects_invalid_signal_layer_index_and_missing_reference_plane() {
     assert!(cfg.build().is_err());
 
     // 4. Signal layer with no reference Ground plane below it must be rejected
-    let mut no_gnd = TransmissionLine2dConfig::default();
+    let mut no_gnd = Line2d::default();
     let mut active = Some(no_gnd.signal_layer_index);
     no_gnd.stackup.set_copper_content(2, CopperContent::SIGNAL, &mut active);
     assert!(no_gnd.validate().is_err());
@@ -263,7 +265,7 @@ fn rejects_invalid_signal_layer_index_and_missing_reference_plane() {
 #[test]
 fn stripline_continuous_scene_places_planes_trace_and_dielectrics_accurately() {
     let cfg = bare_stripline();
-    let levels = cfg.stack_y_levels().unwrap();
+    let levels = cfg.levels().unwrap();
     let scene = cfg.build().unwrap();
 
     let gnd = scene.net_by_name("gnd").expect("gnd net");
@@ -294,7 +296,7 @@ fn stripline_continuous_scene_places_planes_trace_and_dielectrics_accurately() {
 fn microstrip_edited_into_stripline_matches_stripline_preset_scene() {
     // Reproduce the user workflow: start from FR-4 Microstrip preset, edit layers into a
     // 5-layer stripline (L0 Ground, L1 Dielectric, L2 Signal, L3 Dielectric, L4 Ground).
-    let mut edited = TransmissionLine2dConfig::default();
+    let mut edited = Line2d::default();
     let mut active_sig = Some(edited.signal_layer_index);
     assert!(edited.stackup.set_copper_content(0, CopperContent::GROUND, &mut active_sig));
     edited.stackup.insert_copper_safely(
@@ -315,12 +317,12 @@ fn microstrip_edited_into_stripline_matches_stripline_preset_scene() {
             kind: DielectricKind::Dielectric,
         };
     }
-    edited.topology = SignalTopology2d::SingleEnded { width_m: 0.36e-3 };
-    edited.side_margin_m = 2.0e-3;
+    edited.topology = LineTopology::SingleEnded { width_m: 0.36e-3 };
+    edited.settings_2d.side_margin_m = 2.0e-3;
 
     let preset = bare_stripline();
-    let levels_edited = edited.stack_y_levels().unwrap();
-    let levels_preset = preset.stack_y_levels().unwrap();
+    let levels_edited = edited.levels().unwrap();
+    let levels_preset = preset.levels().unwrap();
     assert_eq!(levels_edited, levels_preset);
 
     let scene_edited = edited.build().unwrap();
@@ -360,8 +362,8 @@ fn trace_etch_angle_and_polar_top_width_modes_match_and_validate() {
     polar_cfg.trace_etch = angle_cfg.trace_etch.to_top_width_mode(w_bot, t_cu);
     assert!((polar_cfg.trace_etch_angle_deg() - 60.0).abs() < 1e-6);
 
-    let z_angle = run_sync(&angle_cfg).unwrap().modes().single.unwrap().z0_ohms;
-    let z_polar = run_sync(&polar_cfg).unwrap().modes().single.unwrap().z0_ohms;
+    let z_angle = angle_cfg.solve().unwrap().modes().single.unwrap().z0_ohms;
+    let z_polar = polar_cfg.solve().unwrap().modes().single.unwrap().z0_ohms;
     assert!(
         (z_angle - z_polar).abs() < 1e-6,
         "AngleDeg and equivalent TopWidthM must yield identical Z0: {z_angle:.4} vs {z_polar:.4}"
@@ -373,7 +375,7 @@ fn trace_etch_angle_and_polar_top_width_modes_match_and_validate() {
     assert!(invalid_w2.validate().is_err());
 
     let mut pinch_off = angle_cfg.clone();
-    pinch_off.topology = SignalTopology2d::SingleEnded { width_m: 0.04e-3 };
+    pinch_off.topology = LineTopology::SingleEnded { width_m: 0.04e-3 };
     pinch_off.trace_etch = TraceEtch::AngleDeg(30.0);
     assert!(pinch_off.validate().is_err());
 }
@@ -388,10 +390,10 @@ fn conformal_soldermask_tapers_over_etched_trace() {
     cfg.signal_layer_index = 1; // L0 = SolderMask, L1 = Signal
     cfg.trace_etch = TraceEtch::AngleDeg(55.0);
 
-    let levels = cfg.stack_y_levels().unwrap();
+    let levels = cfg.levels().unwrap();
     let scene = cfg.build().unwrap();
-    let y_above_trace = levels.y_sig_hi + 0.5 * h_mask;
-    let y_base_coat = levels.y_sig_lo + 0.5 * h_mask;
+    let y_above_trace = levels.signal.1 + 0.5 * h_mask;
+    let y_base_coat = levels.signal.0 + 0.5 * h_mask;
     let w_bot = cfg.trace_bottom_width_m();
 
     // Directly above trace centre: coated by soldermask
@@ -433,17 +435,16 @@ fn conformal_soldermask_tapers_over_etched_trace() {
 }
 
 /// A 70° etched line with 0.3 mm guards and a 20 µm mask, as fine as boards get.
-fn guarded_line(guard_width_m: Option<f64>) -> TransmissionLine2dConfig {
-    TransmissionLine2dConfig {
+fn guarded_line(guard_width_m: Option<f64>) -> Line2d {
+    Line2d(LineConfig {
         stackup: PcbStackup::microstrip_2layer(0.1e-3, 4.2, 0.045e-3, Some((0.02e-3, 3.5))),
         signal_layer_index: 1,
-        topology: SignalTopology2d::SingleEnded { width_m: 0.15e-3 },
+        topology: LineTopology::SingleEnded { width_m: 0.15e-3 },
         trace_etch: TraceEtch::AngleDeg(70.0),
-        coplanar_guard: Some(CoplanarGuard2d { gap_m: 0.125e-3, guard_width_m }),
-        resolution_m: 0.01e-3,
-        side_margin_m: 3.0e-3,
-        ..TransmissionLine2dConfig::default()
-    }
+        coplanar_guard: Some(CoplanarGuard { gap_m: 0.125e-3, guard_width_m, stitching: None }),
+        settings_2d: Settings2d { resolution_m: 0.01e-3, side_margin_m: 3.0e-3, ..Settings2d::default() },
+        ..Default::default()
+    })
 }
 
 /// Guards have the trace's slope on both sides, under an even coat of mask. A flood only has an
@@ -451,19 +452,19 @@ fn guarded_line(guard_width_m: Option<f64>) -> TransmissionLine2dConfig {
 #[test]
 fn guards_and_their_mask_slope_like_the_trace() {
     let um = 1e-6;
-    let material = |cfg: &TransmissionLine2dConfig, x: f64, y: f64| {
+    let material = |cfg: &Line2d, x: f64, y: f64| {
         let scene = cfg.build().unwrap();
         let er = scene.material(scene.eval_dielectric([x, y])).unwrap().epsilon_r;
         (scene.eval_conductor([x, y], 1e-12, 1e-12).is_some(), er)
     };
     let cfg = guarded_line(Some(0.3e-3));
-    let levels = cfg.stack_y_levels().unwrap();
+    let levels = cfg.levels().unwrap();
     let lean = 45.0 * um / 70f64.to_radians().tan();
     assert!((cfg.side_lean_m() - lean).abs() < 1e-12);
     assert!((cfg.guard_top_width_m().unwrap() - (0.3e-3 - 2.0 * lean)).abs() < 1e-12);
 
-    let just_below_top = levels.y_sig_hi - 0.5 * um;
-    let just_above_bottom = levels.y_sig_lo + 0.5 * um;
+    let just_below_top = levels.signal.1 - 0.5 * um;
+    let just_above_bottom = levels.signal.0 + 0.5 * um;
     let (inner, outer) = (0.2e-3, 0.5e-3);
     for side in [-1.0, 1.0] {
         for (x, into_copper) in [(inner, 1.0), (outer, -1.0)] {
@@ -479,7 +480,7 @@ fn guards_and_their_mask_slope_like_the_trace() {
     }
 
     let flood = guarded_line(None);
-    let edge = 0.2e-3 + flood.side_margin_m - 1.0 * um;
+    let edge = 0.2e-3 + flood.settings_2d.side_margin_m - 1.0 * um;
     assert!(material(&flood, edge, just_below_top).0);
     assert!(!material(&flood, inner + 2.0 * um, just_below_top).0);
     assert_eq!(flood.guard_top_width_m(), None);
@@ -488,19 +489,29 @@ fn guards_and_their_mask_slope_like_the_trace() {
     assert!(guarded_line(Some(0.03e-3)).validate().unwrap_err().contains("too narrow"));
 }
 
+/// The page doesn't show them, so they can't be what is wrong with a line.
+#[test]
+fn stitching_vias_do_not_matter_in_2d() {
+    let mut line = Line2d(LineConfig::from_preset(LinePreset::MicrostripCoplanarSingle));
+    let guard = line.coplanar_guard.as_mut().unwrap();
+    assert!(guard.stitching.is_some());
+    // Narrower than its vias
+    guard.guard_width_m = Some(0.2e-3);
+    line.validate().unwrap();
+    assert!(line.0.validate().unwrap_err().contains("stitching"));
+}
+
 /// The setups that the page offers are what their impedance says, also on a finer mesh.
 #[test]
 fn every_preset_is_matched() {
-    for setup in TransmissionLine2dConfig::presets() {
+    for setup in LineConfig::presets().into_iter().map(Line2d) {
         // Each net of a mirrored pair has two traces
         let is_mirrored = setup.broadside.is_some() && setup.has_pair_per_layer();
         let target = if setup.is_coupled() && !is_mirrored { 100.0 } else { 50.0 };
-        let fine = TransmissionLine2dConfig {
-            resolution_m: 0.5 * setup.resolution_m,
-            ..setup.clone()
-        };
+        let mut fine = setup.clone();
+        fine.settings_2d.resolution_m *= 0.5;
         for config in [&setup, &fine] {
-            let results = run_sync(config).unwrap();
+            let results = config.solve().unwrap();
             let modes = results.modes();
             let z0 = match modes.single {
                 Some(single) => single.z0_ohms,
@@ -515,40 +526,40 @@ fn every_preset_is_matched() {
 /// each sees a line with half of the core, whether it is a microstrip or a stripline.
 #[test]
 fn broadside_traces_see_ground_halfway_between_them() {
-    let microstrip = |h| TransmissionLine2dConfig {
+    let microstrip = |h| Line2d(LineConfig {
         stackup: PcbStackup::microstrip_2layer(h, 4.2, 0.035e-3, Some((0.02e-3, 3.5))),
         signal_layer_index: 1,
-        topology: SignalTopology2d::SingleEnded { width_m: 0.3e-3 },
+        topology: LineTopology::SingleEnded { width_m: 0.3e-3 },
         trace_etch: TraceEtch::AngleDeg(70.0),
-        resolution_m: 0.01e-3,
-        ..TransmissionLine2dConfig::default()
-    };
-    let stripline = |h| TransmissionLine2dConfig {
+        settings_2d: Settings2d { resolution_m: 0.01e-3, ..Settings2d::default() },
+        ..Default::default()
+    });
+    let stripline = |h| Line2d(LineConfig {
         stackup: PcbStackup::stripline_3layer(h, 4.2, 0.3e-3, 4.2, 0.035e-3),
-        topology: SignalTopology2d::SingleEnded { width_m: 0.3e-3 },
+        topology: LineTopology::SingleEnded { width_m: 0.3e-3 },
         trace_etch: TraceEtch::AngleDeg(70.0),
-        resolution_m: 0.01e-3,
-        ..bare_stripline()
-    };
+        settings_2d: Settings2d { resolution_m: 0.01e-3, ..bare_stripline().settings_2d },
+        ..bare_stripline().0
+    });
     for (mut broadside, half, has_ground) in [
         (microstrip(0.4e-3), microstrip(0.2e-3), false),
         (stripline(0.4e-3), stripline(0.2e-3), true),
     ] {
         broadside.enable_broadside().unwrap();
         assert_eq!(broadside.plane_below_index().is_some(), has_ground);
-        let results = run_sync(&broadside).unwrap();
+        let results = broadside.solve().unwrap();
         let modes = results.modes();
         assert_eq!(modes.even.is_some(), has_ground);
         assert_eq!(results.solutions.len(), 1 + usize::from(has_ground));
         let odd = modes.odd.unwrap();
-        let reference = run_sync(&half).unwrap().modes().single.unwrap();
+        let reference = half.solve().unwrap().modes().single.unwrap();
         let error = odd.z0_ohms / reference.z0_ohms - 1.0;
         assert!(error.abs() < 2e-3, "{} vs {}", odd.z0_ohms, reference.z0_ohms);
         assert!((odd.eps_eff / reference.eps_eff - 1.0).abs() < 2e-3);
 
         // Moving them apart uncouples them
         broadside.broadside.as_mut().unwrap().offset_m = 0.4e-3;
-        let apart = run_sync(&broadside).unwrap().modes().odd.unwrap();
+        let apart = broadside.solve().unwrap().modes().odd.unwrap();
         assert!(apart.z0_ohms > 1.1 * odd.z0_ohms);
     }
 }
@@ -558,11 +569,11 @@ fn broadside_traces_see_ground_halfway_between_them() {
 fn broadside_copper_and_mask_face_the_core() {
     let um = 1e-6;
     let mut cfg = guarded_line(Some(0.3e-3));
-    cfg.topology = SignalTopology2d::DifferentialPair { width_m: 0.15e-3, gap_m: 0.1e-3 };
+    cfg.topology = LineTopology::DifferentialPair { width_m: 0.15e-3, gap_m: 0.1e-3 };
     cfg.enable_broadside().unwrap();
     cfg.broadside.as_mut().unwrap().offset_m = 0.2e-3;
     let layers = cfg.signal_layers().unwrap();
-    let levels = cfg.stack_y_levels().unwrap();
+    let levels = cfg.levels().unwrap();
     let ((up_lo, up_hi), (low_lo, low_hi)) =
         (levels.layer_spans[layers[0]], levels.layer_spans[layers[1]]);
     assert_eq!(low_hi, 0.0);
@@ -584,7 +595,7 @@ fn broadside_copper_and_mask_face_the_core() {
     assert_eq!(er(0.1e-3 + xc, low_lo - 30.0 * um), 1.0);
     assert_eq!(er(0.0, low_hi - 10.0 * um), 3.5);
 
-    let modes = run_sync(&cfg).unwrap().modes();
+    let modes = cfg.solve().unwrap().modes();
     assert!(modes.odd.unwrap().z0_ohms < modes.even.unwrap().z0_ohms);
 }
 
@@ -597,27 +608,27 @@ fn round_broadside(
     is_stripline: bool,
     is_mirrored_pair: bool,
     guard: Option<Option<f64>>,
-) -> TransmissionLine2dConfig {
+) -> Line2d {
     let (stackup, signal_layer_index) = if is_stripline {
         (PcbStackup::stripline_3layer(200e-6, 4.0, 150e-6, 3.0, 35e-6), 2)
     } else {
         (PcbStackup::microstrip_2layer(200e-6, 4.0, 35e-6, Some((20e-6, 3.5))), 1)
     };
-    let mut config = TransmissionLine2dConfig {
+    let mut config = Line2d(LineConfig {
         stackup,
         signal_layer_index,
         topology: if is_mirrored_pair {
-            SignalTopology2d::DifferentialPair { width_m: 100e-6, gap_m: 80e-6 }
+            LineTopology::DifferentialPair { width_m: 100e-6, gap_m: 80e-6 }
         } else {
-            SignalTopology2d::SingleEnded { width_m: 100e-6 }
+            LineTopology::SingleEnded { width_m: 100e-6 }
         },
         trace_etch: TraceEtch::TopWidthM(80e-6),
-        coplanar_guard: guard.map(|guard_width_m| CoplanarGuard2d { gap_m: 120e-6, guard_width_m }),
-        side_margin_m: 2000e-6,
-        ..TransmissionLine2dConfig::default()
-    };
+        coplanar_guard: guard.map(|guard_width_m| CoplanarGuard { gap_m: 120e-6, guard_width_m, stitching: None }),
+        settings_2d: Settings2d { side_margin_m: 2000e-6, ..Settings2d::default() },
+        ..Default::default()
+    });
     config.enable_broadside().unwrap();
-    config.broadside = Some(Broadside2d { offset_m: 60e-6 });
+    config.broadside = Some(Broadside { offset_m: 60e-6 });
     config
 }
 
@@ -766,20 +777,20 @@ fn broadside_sheets_lie_on_the_core() {
         ("trace_p".to_owned(), vec![[-80_000, 200_000], [20_000, 200_000]]),
     ];
     assert_eq!(lines, expected);
-    assert!(run_sync(&config).unwrap().modes().odd.is_some());
+    assert!(config.solve().unwrap().modes().odd.is_some());
 }
 
 /// Every setup meshes without warnings. Both polarities are alike, except in a mirrored pair with an
 /// offset: that moves the traces of one polarity together and those of the other apart.
 #[test]
 fn broadside_meshes_resolve_every_conductor() {
-    for setup in TransmissionLine2dConfig::presets() {
+    for setup in LineConfig::presets().into_iter().map(Line2d) {
         if setup.broadside.is_none() {
             continue;
         }
         for offset_m in [0.0, 0.15e-3] {
             let mut config = setup.clone();
-            config.broadside = Some(Broadside2d { offset_m });
+            config.broadside = Some(Broadside { offset_m });
             let (scene, discrete, report) = config.mesh().unwrap();
             assert!(report.warnings.is_empty(), "{}: {:?}", setup.label, report.warnings);
             for (net, name) in scene.nets().iter().enumerate() {
@@ -787,7 +798,7 @@ fn broadside_meshes_resolve_every_conductor() {
                 let is_empty = name == "gnd" && !config.has_ground();
                 assert_eq!(count == 0, is_empty, "{}: {count} nodes of {name}", setup.label);
             }
-            let tem = run_sync(&config).unwrap().tem;
+            let tem = config.solve().unwrap().tem;
             let c = [0, 1].map(|i| tem.capacitance.get(i, i));
             if offset_m == 0.0 || !config.has_pair_per_layer() {
                 assert!((c[0] / c[1] - 1.0).abs() < 1e-3, "{}: {c:?}", setup.label);
@@ -798,16 +809,16 @@ fn broadside_meshes_resolve_every_conductor() {
 
 #[test]
 fn broadside_needs_two_signal_layers_that_face_each_other() {
-    let setups = TransmissionLine2dConfig::presets();
-    for setup in setups.into_iter().filter(|setup| setup.broadside.is_none()) {
+    let setups = LineConfig::presets().into_iter().map(Line2d);
+    for setup in setups.filter(|setup| setup.broadside.is_none()) {
         let mut broadside = setup.clone();
         broadside.enable_broadside().unwrap();
         broadside.validate().unwrap();
         let mut back = broadside.clone();
         back.disable_broadside();
         assert_eq!((back.broadside, &back.topology), (None, &setup.topology));
-        let z0 = |cfg: &TransmissionLine2dConfig| {
-            let modes = run_sync(cfg).unwrap().modes();
+        let z0 = |cfg: &Line2d| {
+            let modes = cfg.solve().unwrap().modes();
             modes.single.or(modes.odd).unwrap().z0_ohms
         };
         assert!((z0(&back) / z0(&setup) - 1.0).abs() < 2e-3, "{}", setup.label);
@@ -816,10 +827,10 @@ fn broadside_needs_two_signal_layers_that_face_each_other() {
         broadside.stackup.insert_copper_safely(0, signal, &mut None);
         assert!(broadside.validate().unwrap_err().contains("two signal layers"));
     }
-    let mut shielded = TransmissionLine2dConfig {
+    let mut shielded = Line2d(LineConfig {
         stackup: PcbStackup::standard_4layer(0.2e-3, 4.2, 0.8e-3, 4.4, 0.035e-3),
         ..Default::default()
-    };
+    });
     assert!(shielded.enable_broadside().unwrap_err().contains("no ground between"));
     assert_eq!(shielded.broadside, None);
 }
@@ -827,23 +838,23 @@ fn broadside_needs_two_signal_layers_that_face_each_other() {
 /// A wide guard is as good as a flood. A narrower one holds less of the field, and no guard none.
 #[test]
 fn impedance_falls_towards_a_flood_as_guards_widen() {
-    let z0 = |cfg: &TransmissionLine2dConfig| run_sync(cfg).unwrap().modes().single.unwrap().z0_ohms;
+    let z0 = |cfg: &Line2d| cfg.solve().unwrap().modes().single.unwrap().z0_ohms;
     let flood = z0(&guarded_line(None));
     let wide = z0(&guarded_line(Some(0.9e-3)));
     let narrow = z0(&guarded_line(Some(0.05e-3)));
-    let bare = z0(&TransmissionLine2dConfig { coplanar_guard: None, ..guarded_line(None) });
+    let bare = z0(&Line2d(LineConfig { coplanar_guard: None, ..guarded_line(None).0 }));
     assert!((wide / flood - 1.0).abs() < 1e-3, "wide {wide:.3}, flood {flood:.3}");
     assert!(flood < narrow && narrow < bare, "{flood:.3} < {narrow:.3} < {bare:.3}");
 }
 
 #[test]
 fn a_changed_scene_solves_alike_here_and_in_the_background() {
-    let cfg = TransmissionLine2dConfig::default();
+    let cfg = Line2d::default();
     let mut scene = cfg.build().unwrap();
     let gnd = scene.net_by_name("gnd").unwrap();
-    let (levels, edge) = (cfg.stack_y_levels().unwrap(), 0.5 * cfg.trace_bottom_width_m());
+    let (levels, edge) = (cfg.levels().unwrap(), 0.5 * cfg.trace_bottom_width_m());
     let beside =
-        Shape2d::rect([edge + 0.2e-3, levels.y_sig_lo], [edge + 0.8e-3, levels.y_sig_hi]);
+        Shape2d::rect([edge + 0.2e-3, levels.signal.0], [edge + 0.8e-3, levels.signal.1]);
     scene.add_conductor(gnd, beside);
     let (discrete, report) = cfg.mesher().unwrap().mesh(&scene).unwrap();
     let meshed = (scene, discrete, report);
@@ -858,7 +869,7 @@ fn a_changed_scene_solves_alike_here_and_in_the_background() {
     };
     assert_eq!(here.modes(), there.modes());
     assert!(running.poll().is_none(), "the results are handed out once");
-    let unchanged = run_sync(&cfg).unwrap().modes().single.unwrap().z0_ohms;
+    let unchanged = cfg.solve().unwrap().modes().single.unwrap().z0_ohms;
     assert!(here.modes().single.unwrap().z0_ohms < unchanged - 0.1);
 
     // A pair's config needs a pair's nets
@@ -869,22 +880,21 @@ fn a_changed_scene_solves_alike_here_and_in_the_background() {
 
 #[test]
 fn bare_lines_are_accurate_at_their_own_resolution() {
-    use TransmissionLine2dConfig as Config;
     for preset in [
-        Config::default(),
+        Line2d::default(),
         bare_etched_microstrip(),
         bare_pair(),
         bare_stripline(),
         bare_stripline_pair(),
         bare_gcpw(),
     ] {
-        let impedance = |config: &Config| {
-            let modes = run_sync(config).unwrap().modes();
+        let impedance = |config: &Line2d| {
+            let modes = config.solve().unwrap().modes();
             modes.single.or(modes.differential()).unwrap().z0_ohms
         };
         let mut fine = preset.clone();
-        fine.resolution_m *= 0.25;
-        fine.max_cell_m *= 0.5;
+        fine.settings_2d.resolution_m *= 0.25;
+        fine.settings_2d.max_cell_m *= 0.5;
         let error = impedance(&preset) / impedance(&fine) - 1.0;
         assert!(error.abs() < 0.004, "{}: {:.2}% off a fine grid", preset.label, error * 100.0);
     }

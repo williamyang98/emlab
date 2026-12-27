@@ -484,7 +484,7 @@ impl CompiledLumpedData {
         })
     }
 
-    /// Lets the edges near round copper replace what sheets and solid copper made of them. Resistors and capacitors on
+    /// Lets cut edges replace what sheets and solid copper made of them. Resistors and capacitors on
     /// them stay.
     pub(crate) fn cut(&mut self, cuts: &CutCopper) {
         for axis in Axis3D::ALL {

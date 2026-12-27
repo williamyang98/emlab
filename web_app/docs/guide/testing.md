@@ -91,7 +91,7 @@ npm --prefix web_app run build:pydocs && npm --prefix web_app run build:vitepres
 
 ### The list of validation tests
 
-`engine/test_catalog` has one list of all validation tests: the 3D scenarios, the 2D ones, the vias and traces on boards (`engine/board_scenarios`), and what checks the job pool. `cargo test`, `bench_scenarios` and the [Tests page](#the-tests-page) take the tests from it, so none is defined twice. It doesn't depend on any UI:
+`engine/test_catalog` has one list of all validation tests: the 3D scenarios, the 2D ones, the vias, traces on boards and lines in several solvers (`engine/board_scenarios`), and what checks the job pool. `cargo test`, `bench_scenarios` and the [Tests page](#the-tests-page) take the tests from it, so none is defined twice. It doesn't depend on any UI:
 
 - `TestId` says what a test is: its slug, title, solver and category, how long it takes (`Tier`), what it is compared with (`ComparedWith`), and whether it needs a GPU or files from the repository.
 - `TestId::run` runs one and waits for it. `TestId::start` returns a `RunningTest` to `poll` each frame, which never waits, as nothing can wait in the browser. Dropping it stops the test.

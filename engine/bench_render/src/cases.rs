@@ -12,7 +12,7 @@ use gpu_common::{
     profiler::{self, ProfileBatch, Recorder},
 };
 use phased_array_3d::PhasedArrayConfig;
-use transmission_line_3d::TransmissionLineConfig;
+use transmission_line_3d::{Line3d, LineConfig};
 use via_3d::ViaConfig;
 use visualiser_ui::{
     layers::{CsgGeomLayer, YeeGridLayer},
@@ -120,7 +120,7 @@ fn build_scene_and_mesh(
     String,
 > {
     match id {
-        RenderCaseId::CsgMicrostrip => TransmissionLineConfig::microstrip_50ohm_fr4().mesh(),
+        RenderCaseId::CsgMicrostrip => Line3d(LineConfig::microstrip_50ohm_fr4()).mesh(),
         RenderCaseId::CsgCoaxVia | RenderCaseId::YeeCoaxVia => {
             ViaConfig::coax_4layer(100e-6).mesh()
         }

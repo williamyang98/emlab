@@ -36,9 +36,8 @@ use visualiser_ui::{
 };
 
 use crate::{
-    CoplanarGuard, CoupledExcitationMode, GuardStitchingVias, LineResultKind, SignalTopology,
-    TransmissionLineConfig, TransmissionLineProbeSet, TransmissionLineResults,
-    TransmissionLineSimulation,
+    CoplanarGuard, CoupledExcitationMode, GuardStitchingVias, Line3d, LineConfig, LineResultKind, LineTopology,
+    RunSettings, Settings3d, TransmissionLineProbeSet, TransmissionLineResults, TransmissionLineSimulation,
 };
 
 mod search;
@@ -56,7 +55,7 @@ pub const LIVE_SUMMARY_TAB: TabId = TabId("tline_3d:live_summary");
 
 fn bake(
     ctx: &GpuContext,
-    config: &TransmissionLineConfig,
+    config: &Line3d,
 ) -> Result<PulsedBake<TransmissionLineProbeSet>, String> {
     let stream = ctx.stream(Some("tline_3d_page"));
     let (simulation, scene, discrete, report) =
@@ -78,7 +77,7 @@ fn bake(
 /// Interactive [`WorkbenchPage`] for designing and simulating 3D PCB transmission lines.
 pub struct TransmissionLine3dDriver {
     live: PulsedDriver<TransmissionLineProbeSet>,
-    draft_config: TransmissionLineConfig,
+    draft_config: Line3d,
     /// The search holds between or within runs until it is started again.
     search_paused: bool,
     selected_plot_index: usize,
@@ -89,63 +88,65 @@ pub struct TransmissionLine3dDriver {
     copper_unit: CopperUnit,
     selected_layer: Option<usize>,
     show_numeric_diagram: bool,
+    /// Whether the frequency and the margins go with the board and the cells.
     auto_sync_solver: bool,
 
-    search: SearchPanel<TransmissionLineConfig>,
+    search: SearchPanel<Line3d>,
 }
 
 /// What the shared mesher form edits.
-fn mesher_fields(config: &mut TransmissionLineConfig) -> Mesher3dFields<'_> {
+fn mesher_fields<'a>(settings: &'a mut Settings3d, run: &'a mut RunSettings) -> Mesher3dFields<'a> {
     Mesher3dFields {
-        resolution_m: &mut config.resolution_m,
+        resolution_m: &mut settings.resolution_m,
         resolution_range_m: 0.04e-3..=0.5e-3,
         presets_m: &[],
         min_z_step_m: None,
-        f_max_hz: Some(&mut config.f_max_hz),
+        f_max_hz: Some(&mut run.f_max_hz),
         domain: vec![
             LengthSetting {
                 label: "Side margin",
                 help: "Board past the outermost conductor, before the absorbing layer.",
-                value_m: &mut config.side_margin_m,
+                value_m: &mut run.side_margin_m,
                 range_m: 0.2e-3..=20.0e-3,
             },
             LengthSetting {
                 label: "Air above",
                 help: "Air between the board and the top absorbing layer.",
-                value_m: &mut config.air_above_m,
+                value_m: &mut run.air_above_m,
                 range_m: 0.0..=20.0e-3,
             },
             LengthSetting {
                 label: "Air below",
                 help: "Air between the board and the bottom absorbing layer.",
-                value_m: &mut config.air_below_m,
+                value_m: &mut run.air_below_m,
                 range_m: 0.0..=20.0e-3,
             },
             LengthSetting {
                 label: "Port spacing",
                 help: "Distance along the line between the two planes where the wave is measured.",
-                value_m: &mut config.port_separation_m,
+                value_m: &mut run.port_separation_m,
                 range_m: 0.2e-3..=50.0e-3,
             },
         ],
-        pml_cells: &mut config.pml_cells,
+        pml_cells: &mut settings.pml_cells,
     }
 }
 
 impl TransmissionLine3dDriver {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Result<Self, String> {
-        Self::with_config(device, queue, TransmissionLineConfig::microstrip_50ohm_fr4())
+        Self::with_config(device, queue, Line3d(LineConfig::microstrip_50ohm_fr4()))
     }
 
     pub fn with_config(
         device: wgpu::Device,
         queue: wgpu::Queue,
-        config: TransmissionLineConfig,
+        config: Line3d,
     ) -> Result<Self, String> {
         let ctx = GpuContext::from_device_queue(device, queue, PollMode::default_for_target());
         let baked = bake(&ctx, &config)?;
         let search = SearchPanel::new(&config);
         let selected_layer = Some(config.signal_layer_index);
+        let auto_sync_solver = config.settings_3d.f_max_hz.is_none();
         Ok(Self {
             // Starts paused, so users can design before they simulate.
             live: PulsedDriver::new(ctx, baked),
@@ -157,7 +158,7 @@ impl TransmissionLine3dDriver {
             copper_unit: CopperUnit::Oz,
             selected_layer,
             show_numeric_diagram: false,
-            auto_sync_solver: true,
+            auto_sync_solver,
             search,
         })
     }
@@ -166,7 +167,7 @@ impl TransmissionLine3dDriver {
         self.live.gpu_context()
     }
 
-    pub fn active_config(&self) -> &TransmissionLineConfig {
+    pub fn active_config(&self) -> &Line3d {
         &self.live.run().config
     }
 
@@ -175,18 +176,18 @@ impl TransmissionLine3dDriver {
     }
 
     /// Rebuilds the simulation from `next_config` and starts running immediately.
-    pub fn rebake(&mut self, next_config: TransmissionLineConfig) {
+    pub fn rebake(&mut self, next_config: Line3d) {
         self.rebake_with_run_state(next_config, true, true);
     }
 
     /// Rebuilds the simulation from `next_config` without starting FDTD stepping.
-    pub fn rebake_paused(&mut self, next_config: TransmissionLineConfig) {
+    pub fn rebake_paused(&mut self, next_config: Line3d) {
         self.rebake_with_run_state(next_config, false, true);
     }
 
     fn rebake_with_run_state(
         &mut self,
-        next_config: TransmissionLineConfig,
+        next_config: Line3d,
         start_running: bool,
         sync_draft: bool,
     ) {
@@ -215,10 +216,7 @@ impl TransmissionLine3dDriver {
         }
     }
 
-    fn run_search_config(&mut self, mut config: TransmissionLineConfig) {
-        if self.auto_sync_solver {
-            config.sync_solver_from_resolution();
-        }
+    fn run_search_config(&mut self, config: Line3d) {
         self.rebake_with_run_state(config, !self.search_paused, false);
         if let Some(err) = self.live.last_error.clone() {
             self.search.fail(err);
@@ -233,7 +231,7 @@ impl TransmissionLine3dDriver {
             return false;
         }
         self.search.clear_inspection();
-        if self.draft_config == *self.active_config() {
+        if self.draft_config.runs_like(self.active_config()) {
             return true;
         }
         self.rebake_paused(self.draft_config.clone());
@@ -251,7 +249,7 @@ impl TransmissionLine3dDriver {
     /// Records the completed run and launches the next one, or drafts the best config.
     fn advance_search(&mut self) {
         let results = self.live.results().clone();
-        match self.search.record_adjusted(self.active_config().clone(), results) {
+        match self.search.record(results) {
             Ok(Some(next)) => self.run_search_config(next),
             Ok(None) => {
                 self.live.halt();
@@ -276,13 +274,9 @@ impl TransmissionLine3dDriver {
     fn build_diagram_overlay(&self) -> DiagramOverlay {
         let cfg = &self.draft_config;
         let (trace_widths_m, pair_gap_m, trace_polarities) = match cfg.topology {
-            SignalTopology::SingleEnded { width_m } => (vec![width_m], None, vec![None]),
-            SignalTopology::DifferentialPair {
-                width_m,
-                gap_m,
-                excitation,
-            } => {
-                let pols = match excitation {
+            LineTopology::SingleEnded { width_m } => (vec![width_m], None, vec![None]),
+            LineTopology::DifferentialPair { width_m, gap_m } => {
+                let pols = match cfg.settings_3d.excitation {
                     CoupledExcitationMode::SingleEndedModal => vec![Some('+'), Some('0')],
                     CoupledExcitationMode::OddDifferential => vec![Some('+'), Some('-')],
                     CoupledExcitationMode::EvenCommon => vec![Some('+'), Some('+')],
@@ -708,35 +702,25 @@ impl TransmissionLine3dDriver {
     fn calculator_ui(&mut self, ui: &mut egui::Ui) {
         self.search.sync_with_config(&self.draft_config);
 
-        let mut solver_dirty = false;
         ui::Split::designer_left("tline_3d:stackup").show(ui, |ui| {
-            ui::panel_stack(ui, "tline_3d:stackup_scroll", |ui| {
-                solver_dirty |= self.stackup_ui(ui);
-            });
+            ui::panel_stack(ui, "tline_3d:stackup_scroll", |ui| self.stackup_ui(ui));
         });
         ui::Split::designer_right("tline_3d:impedance").show(ui, |ui| self.impedance_ui(ui));
         let mut pending_search_param = None;
         ui::main_area(ui, |ui| {
             ui::panel_stack(ui, "tline_3d:params_scroll", |ui| {
-                let (changed, search_param) = self.parameters_ui(ui);
-                solver_dirty |= changed;
-                pending_search_param = search_param;
-                solver_dirty |= self.mesher_ui(ui);
+                pending_search_param = self.parameters_ui(ui);
+                self.mesher_ui(ui);
             });
         });
 
-        if solver_dirty && self.auto_sync_solver {
-            self.draft_config.sync_solver_from_resolution();
-        }
         if let Some(param) = pending_search_param {
             self.trigger_param_search(Some(param));
         }
     }
 
-    /// Topology, coplanar guard, layer list and diagram. Returns whether the solver settings may
-    /// have to follow a change.
-    fn stackup_ui(&mut self, ui: &mut egui::Ui) -> bool {
-        let mut solver_dirty = false;
+    /// Topology, coplanar guard, layer list and diagram.
+    fn stackup_ui(&mut self, ui: &mut egui::Ui) {
         ui::title_bar(ui, "Stackup", |ui| {
             ui::numbers_button(ui, &mut self.show_numeric_diagram);
         });
@@ -763,30 +747,28 @@ impl TransmissionLine3dDriver {
                                 && is_diff
                             {
                                 let w = match self.draft_config.topology {
-                                    SignalTopology::DifferentialPair {
+                                    LineTopology::DifferentialPair {
                                         width_m, ..
                                     } => width_m,
-                                    SignalTopology::SingleEnded { width_m } => width_m,
+                                    LineTopology::SingleEnded { width_m } => width_m,
                                 };
                                 self.draft_config.topology =
-                                    SignalTopology::SingleEnded { width_m: w };
+                                    LineTopology::SingleEnded { width_m: w };
                                 topo_changed = true;
                             }
                             if ui.selectable_label(is_diff, "differential").clicked()
                                 && !is_diff
                             {
                                 let w = match self.draft_config.topology {
-                                    SignalTopology::SingleEnded { width_m } => width_m,
-                                    SignalTopology::DifferentialPair {
+                                    LineTopology::SingleEnded { width_m } => width_m,
+                                    LineTopology::DifferentialPair {
                                         width_m, ..
                                     } => width_m,
                                 };
                                 self.draft_config.topology =
-                                    SignalTopology::DifferentialPair {
+                                    LineTopology::DifferentialPair {
                                         width_m: w,
                                         gap_m: (0.6 * w).clamp(0.15e-3, 1.5e-3),
-                                        excitation:
-                                            CoupledExcitationMode::SingleEndedModal,
                                     };
                                 topo_changed = true;
                             }
@@ -813,22 +795,19 @@ impl TransmissionLine3dDriver {
                         }),
                     },
                 );
-                solver_dirty = true;
             }
             ui.add_space(6.0);
 
             // Compact ordered layer list
+            let config = &mut self.draft_config.0;
             let table_resp = compact_stackup_list_ui(
                 ui,
-                &mut self.draft_config.stackup,
+                &mut config.stackup,
                 &mut self.selected_layer,
-                Some(self.draft_config.signal_layer_index),
+                Some(config.signal_layer_index),
             );
             if let Some(new_sig) = table_resp.remapped_active_signal {
                 self.draft_config.signal_layer_index = new_sig;
-            }
-            if table_resp.changed {
-                solver_dirty = true;
             }
 
             // Active signal layer selector when multiple signal layers exist
@@ -858,7 +837,6 @@ impl TransmissionLine3dDriver {
                                     .changed()
                                 {
                                     self.selected_layer = Some(idx);
-                                    solver_dirty = true;
                                 }
                             }
                         });
@@ -875,13 +853,10 @@ impl TransmissionLine3dDriver {
                 &mut self.selected_layer,
             );
         });
-        solver_dirty
     }
 
-    /// The dimensions and materials. Returns whether the solver settings may have to follow a
-    /// change, and the parameter whose search button was clicked.
-    fn parameters_ui(&mut self, ui: &mut egui::Ui) -> (bool, Option<LineParam>) {
-        let mut solver_dirty = false;
+    /// The dimensions and materials. Returns the parameter whose search button was clicked.
+    fn parameters_ui(&mut self, ui: &mut egui::Ui) -> Option<LineParam> {
         let mut pending_search_param = None;
         ui::panel(ui, "Parameters", |ui| {
             let is_searching = self.search.is_running();
@@ -938,7 +913,6 @@ impl TransmissionLine3dDriver {
                         if changed {
                             self.draft_config.stackup.layers[*layer_idx]
                                 .thickness_m = val_m;
-                            solver_dirty = true;
                         }
                         if search_clicked {
                             pending_search_param = Some(param);
@@ -974,8 +948,8 @@ impl TransmissionLine3dDriver {
                                     active_search_param == Some(param),
                                     !is_searching,
                                 );
-                            if changed {
-                                if let StackupLayerKind::Dielectric {
+                            if changed
+                                && let StackupLayerKind::Dielectric {
                                     epsilon_r,
                                     material,
                                     loss_tangent,
@@ -983,12 +957,10 @@ impl TransmissionLine3dDriver {
                                 } = &mut self.draft_config.stackup.layers
                                     [*layer_idx]
                                     .kind
-                                {
-                                    *epsilon_r = er;
-                                    *material = mat_name;
-                                    *loss_tangent = None;
-                                }
-                                solver_dirty = true;
+                            {
+                                *epsilon_r = er;
+                                *material = mat_name;
+                                *loss_tangent = None;
                             }
                             if search_clicked {
                                 pending_search_param = Some(param);
@@ -1028,8 +1000,8 @@ impl TransmissionLine3dDriver {
                         .strong(),
                     );
                     let mut w_m = match self.draft_config.topology {
-                        SignalTopology::SingleEnded { width_m } => width_m,
-                        SignalTopology::DifferentialPair {
+                        LineTopology::SingleEnded { width_m } => width_m,
+                        LineTopology::DifferentialPair {
                             width_m, ..
                         } => width_m,
                     };
@@ -1044,10 +1016,10 @@ impl TransmissionLine3dDriver {
                     );
                     if w_changed {
                         match &mut self.draft_config.topology {
-                            SignalTopology::SingleEnded { width_m } => {
+                            LineTopology::SingleEnded { width_m } => {
                                 *width_m = w_m
                             }
-                            SignalTopology::DifferentialPair {
+                            LineTopology::DifferentialPair {
                                 width_m,
                                 ..
                             } => *width_m = w_m,
@@ -1059,7 +1031,7 @@ impl TransmissionLine3dDriver {
                     ui.add_space(6.0);
 
                     // Pair Spacing (S)
-                    if let SignalTopology::DifferentialPair { gap_m, .. } =
+                    if let LineTopology::DifferentialPair { gap_m, .. } =
                         &mut self.draft_config.topology
                     {
                         ui.label(
@@ -1160,7 +1132,12 @@ impl TransmissionLine3dDriver {
                                 }
                             },
                             |ui| {
-                                if ui::checkbox(ui, &mut has_vias, "Vias").changed()
+                                if ui::checkbox(ui, &mut has_vias, "Vias")
+                                    .on_hover_text(
+                                        "Ground vias along the guards. Without them the guards \
+                                         float, and the impedance is some percent higher.",
+                                    )
+                                    .changed()
                                 {
                                     vias_toggled = true;
                                 }
@@ -1254,9 +1231,8 @@ impl TransmissionLine3dDriver {
                 }
             });
 
-            if let SignalTopology::DifferentialPair { excitation, .. } =
-                &mut self.draft_config.topology
-            {
+            if self.draft_config.is_coupled() {
+                let excitation = &mut self.draft_config.settings_3d.excitation;
                 ui.add_space(4.0);
                 ui.separator();
                 ui::setting_row(
@@ -1282,18 +1258,21 @@ impl TransmissionLine3dDriver {
                 );
             }
         });
-        (solver_dirty, pending_search_param)
+        pending_search_param
     }
 
-    fn mesher_ui(&mut self, ui: &mut egui::Ui) -> bool {
-        let mut solver_dirty = false;
+    fn mesher_ui(&mut self, ui: &mut egui::Ui) {
         ui::foldable_panel(ui, "tline_3d:mesher", "Mesher", false, |ui| {
-            solver_dirty |= ui::mesher_3d_form(
-                ui,
-                self.unit,
-                mesher_fields(&mut self.draft_config),
-                Some(&mut self.auto_sync_solver),
-            );
+            let mut run = self.draft_config.run_settings();
+            let settings = &mut self.draft_config.settings_3d;
+            let auto = &mut self.auto_sync_solver;
+            if ui::mesher_3d_form(ui, self.unit, mesher_fields(settings, &mut run), Some(&mut *auto)) {
+                if *auto {
+                    settings.follow_board();
+                } else {
+                    run.fix_in(settings);
+                }
+            }
             ui.add_space(4.0);
             ui.separator();
             let profile = ui::setting_row(
@@ -1306,7 +1285,6 @@ impl TransmissionLine3dDriver {
                 self.live.sync_profile_session();
             }
         });
-        solver_dirty
     }
 
     fn impedance_ui(&mut self, ui: &mut egui::Ui) {
@@ -1321,7 +1299,7 @@ impl TransmissionLine3dDriver {
             } else if self.live.is_running() {
                 "Simulating..."
             } else if self.live.results().complete
-                && self.draft_config == *self.active_config()
+                && self.draft_config.runs_like(self.active_config())
             {
                 "3D FDTD"
             } else if self.draft_config.analytics().is_some() {
@@ -1389,7 +1367,7 @@ impl TransmissionLine3dDriver {
                     Some(CalculateAction::Cancel) => self.reset(),
                     None => {}
                 }
-                let dirty = self.draft_config != *self.active_config();
+                let dirty = !self.draft_config.runs_like(self.active_config());
                 if ui
                     .add_enabled(
                         dirty && validation.is_ok() && !is_searching,
@@ -1410,7 +1388,7 @@ impl TransmissionLine3dDriver {
     fn build_impedance_readout_rows(&self) -> Vec<(String, String)> {
         let is_diff = self.draft_config.is_coupled();
         let analytics = self.draft_config.analytics().and_then(Result::ok);
-        let simulated = (self.live.results().complete && self.draft_config == *self.active_config())
+        let simulated = (self.live.results().complete && self.draft_config.runs_like(self.active_config()))
             .then_some(self.live.results());
         let modes = match simulated {
             Some(results) => results.modes(),
@@ -1639,7 +1617,7 @@ mod tests {
         first.check_matches(&driver.field_data()).unwrap();
         assert!(Arc::ptr_eq(&first, &driver.scene_geometry().unwrap()));
 
-        driver.rebake(TransmissionLineConfig::stripline_50ohm_fr4());
+        driver.rebake(Line3d(LineConfig::stripline_50ohm_fr4()));
         assert_eq!(driver.live.last_error, None);
         assert!(driver.status().is_running);
         let second = driver.scene_geometry().unwrap();
@@ -1659,9 +1637,8 @@ mod tests {
             }
         }
         let ctx = get_test_context().await;
-        let mut config = TransmissionLineConfig::microstrip_50ohm_fr4();
-        config.resolution_m *= 2.0;
-        config.sync_solver_from_resolution();
+        let mut config = Line3d(LineConfig::microstrip_50ohm_fr4());
+        config.settings_3d.resolution_m *= 2.0;
         let mut driver = TransmissionLine3dDriver::with_config(
             ctx.device.clone(),
             ctx.queue.clone(),
@@ -1688,22 +1665,20 @@ mod tests {
         finish(&mut driver);
         assert!(printed(&driver) == uninterrupted);
 
-        let invalid = TransmissionLineConfig {
-            resolution_m: -1.0,
-            ..config.clone()
-        };
+        let mut invalid = config.clone();
+        invalid.settings_3d.resolution_m = -1.0;
         driver.rebake(invalid);
         assert!(driver.status().last_error.is_some());
         assert_eq!(*driver.active_config(), config, "the last good run stays");
         assert!(printed(&driver) == uninterrupted);
 
         // Start runs the draft, and nothing while it is invalid.
-        driver.draft_config.resolution_m = -1.0;
+        driver.draft_config.settings_3d.resolution_m = -1.0;
         assert!(driver.cannot_start().is_some());
         driver.set_running(true);
         driver.step(1);
         assert!(!driver.status().is_running && *driver.active_config() == config);
-        driver.draft_config = TransmissionLineConfig { label: "Edited".to_owned(), ..config };
+        driver.draft_config = Line3d(LineConfig { label: "Edited".to_owned(), ..config.0 });
         assert_eq!(driver.cannot_start(), None);
         driver.set_running(true);
         assert!(driver.status().is_running && *driver.active_config() == driver.draft_config);
@@ -1804,9 +1779,8 @@ mod tests {
     #[pollster::test]
     async fn gpu_a_permittivity_search_adjusts_the_solver_on_every_run() {
         let ctx = get_test_context().await;
-        let mut config = TransmissionLineConfig::microstrip_50ohm_fr4();
-        config.resolution_m *= 2.0;
-        config.sync_solver_from_resolution();
+        let mut config = Line3d(LineConfig::microstrip_50ohm_fr4());
+        config.settings_3d.resolution_m *= 2.0;
         let param = {
             let is_core = |(_, layer): &(usize, &pcb_stackup::StackupLayer)| layer.is_dielectric();
             LineParam::LayerEpsilonR(config.stackup.layers.iter().enumerate().find(is_core).unwrap().0)
@@ -1834,10 +1808,7 @@ mod tests {
         assert_eq!(driver.draft_config, best.config);
         assert!(!driver.live.is_running());
         for point in driver.search.points() {
-            let mut synced = point.config.clone();
-            synced.sync_solver_from_resolution();
-            assert_eq!(point.config, synced);
-            assert_ne!(point.config.f_max_hz, config.f_max_hz);
+            assert_ne!(point.config.run_settings().f_max_hz, config.run_settings().f_max_hz);
         }
     }
 }

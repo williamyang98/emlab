@@ -31,7 +31,7 @@ use visualiser_ui::{
     ui::{self, LengthSetting, Tone, ViewTab, icons},
 };
 
-use crate::{CoplanarGuard2d, LinePreset, SignalTopology2d, TraceEtch, TransmissionLine2dConfig};
+use crate::{CoplanarGuard, Line2d, LineConfig, LinePreset, LineTopology, Settings2d, TraceEtch};
 
 mod search;
 
@@ -45,8 +45,8 @@ enum PageSubTab {
 }
 
 struct TransmissionLine2dDriver {
-    active_config: TransmissionLine2dConfig,
-    draft_config: TransmissionLine2dConfig,
+    active_config: Line2d,
+    draft_config: Line2d,
     preset_picker: PresetPicker,
     runner: Option<RunningSolve2d<TemResults2d>>,
     results: Option<TemResults2d>,
@@ -60,34 +60,34 @@ struct TransmissionLine2dDriver {
     selected_layer: Option<usize>,
     show_numeric_diagram: bool,
 
-    search: SearchPanel<TransmissionLine2dConfig>,
+    search: SearchPanel<Line2d>,
 }
 
 /// What the shared mesher form edits.
-fn mesher_fields(config: &mut TransmissionLine2dConfig) -> Mesher2dFields<'_> {
+fn mesher_fields(settings: &mut Settings2d) -> Mesher2dFields<'_> {
     Mesher2dFields {
-        resolution_m: &mut config.resolution_m,
+        resolution_m: &mut settings.resolution_m,
         resolution_range_m: 0.005e-3..=0.2e-3,
-        max_cell_m: &mut config.max_cell_m,
+        max_cell_m: &mut settings.max_cell_m,
         largest_max_cell_m: 5.0e-3,
-        max_ratio: &mut config.max_ratio,
+        max_ratio: &mut settings.max_ratio,
         domain: vec![
             LengthSetting {
                 label: "Side margin",
                 help: "Board and air past the outermost conductor. The fringing field needs room: try more if Z0 changes with it.",
-                value_m: &mut config.side_margin_m,
+                value_m: &mut settings.side_margin_m,
                 range_m: 0.2e-3..=20.0e-3,
             },
             LengthSetting {
                 label: "Air above",
                 help: "Air between the board and the top of the model.",
-                value_m: &mut config.air_above_m,
+                value_m: &mut settings.air_above_m,
                 range_m: 0.0..=20.0e-3,
             },
             LengthSetting {
                 label: "Air below",
                 help: "Air between the board and the bottom of the model.",
-                value_m: &mut config.air_below_m,
+                value_m: &mut settings.air_below_m,
                 range_m: 0.0..=20.0e-3,
             },
         ],
@@ -95,10 +95,10 @@ fn mesher_fields(config: &mut TransmissionLine2dConfig) -> Mesher2dFields<'_> {
 }
 
 /// What the stackup diagram shows of `cfg`, as symbols or as values.
-fn diagram_overlay(cfg: &TransmissionLine2dConfig, show_numeric_values: bool) -> DiagramOverlay {
+fn diagram_overlay(cfg: &LineConfig, show_numeric_values: bool) -> DiagramOverlay {
     let (trace_widths_m, pair_gap_m, trace_polarities) = match cfg.topology {
-        SignalTopology2d::SingleEnded { width_m } => (vec![width_m], None, vec![Some('+')]),
-        SignalTopology2d::DifferentialPair { width_m, gap_m } => (
+        LineTopology::SingleEnded { width_m } => (vec![width_m], None, vec![Some('+')]),
+        LineTopology::DifferentialPair { width_m, gap_m } => (
             vec![width_m, width_m],
             Some(gap_m),
             vec![Some('+'), Some('-')],
@@ -134,7 +134,7 @@ fn diagram_overlay(cfg: &TransmissionLine2dConfig, show_numeric_values: bool) ->
 
 impl TransmissionLine2dDriver {
     fn new() -> Self {
-        let config = TransmissionLine2dConfig::from_preset(LinePreset::MicrostripSingle);
+        let config = Line2d(LineConfig::from_preset(LinePreset::MicrostripSingle));
         let search = SearchPanel::new(&config);
         let selected_layer = Some(config.signal_layer_index);
         Self {
@@ -158,7 +158,7 @@ impl TransmissionLine2dDriver {
         self.results.is_none() || self.draft_config != self.active_config
     }
 
-    fn spawn_solve(&mut self, cfg: &TransmissionLine2dConfig, ctx: &egui::Context) -> bool {
+    fn spawn_solve(&mut self, cfg: &Line2d, ctx: &egui::Context) -> bool {
         let _mesh_scope = CpuScope::enter("build_and_mesh_2d");
         let repaint_ctx = ctx.clone();
         match cfg.prepare() {
@@ -210,7 +210,7 @@ impl TransmissionLine2dDriver {
         }
     }
 
-    fn run_search_config(&mut self, config: TransmissionLine2dConfig, ctx: &egui::Context) {
+    fn run_search_config(&mut self, config: Line2d, ctx: &egui::Context) {
         if self.spawn_solve(&config, ctx) {
             self.active_config = config;
         } else {
@@ -253,17 +253,17 @@ impl TransmissionLine2dDriver {
     }
 
     fn width_is_dirty(&self) -> bool {
-        let w = |cfg: &TransmissionLine2dConfig| match cfg.topology {
-            SignalTopology2d::SingleEnded { width_m }
-            | SignalTopology2d::DifferentialPair { width_m, .. } => width_m,
+        let w = |cfg: &Line2d| match cfg.topology {
+            LineTopology::SingleEnded { width_m }
+            | LineTopology::DifferentialPair { width_m, .. } => width_m,
         };
         self.field_dirty_f64(w(&self.draft_config), w(&self.active_config))
     }
 
     fn gap_is_dirty(&self) -> bool {
-        let g = |cfg: &TransmissionLine2dConfig| match cfg.topology {
-            SignalTopology2d::DifferentialPair { gap_m, .. } => Some(gap_m),
-            SignalTopology2d::SingleEnded { .. } => None,
+        let g = |cfg: &Line2d| match cfg.topology {
+            LineTopology::DifferentialPair { gap_m, .. } => Some(gap_m),
+            LineTopology::SingleEnded { .. } => None,
         };
         self.results.is_none() || g(&self.draft_config) != g(&self.active_config)
     }
@@ -344,7 +344,7 @@ impl TransmissionLine2dDriver {
                     ui,
                     "tline_2d",
                     &self.draft_config.label,
-                    TransmissionLine2dConfig::presets,
+                    LineConfig::presets,
                     |setup| &setup.label,
                     |ui, rect, setup| {
                         let overlay = diagram_overlay(setup, false);
@@ -360,7 +360,7 @@ impl TransmissionLine2dDriver {
                     },
                 );
                 if let Some(setup) = picked {
-                    self.draft_config = setup;
+                    self.draft_config = Line2d(setup);
                     self.selected_layer = Some(self.draft_config.signal_layer_index);
                     self.search.sync_with_config(&self.draft_config);
                     self.trigger_solve(ctx);
@@ -394,11 +394,11 @@ impl TransmissionLine2dDriver {
                     .show_ui(ui, |ui| {
                         let width_m = self.draft_config.trace_bottom_width_m();
                         if ui.selectable_label(!is_pair, single_label).clicked() && is_pair {
-                            self.draft_config.topology = SignalTopology2d::SingleEnded { width_m };
+                            self.draft_config.topology = LineTopology::SingleEnded { width_m };
                             topo_changed = true;
                         }
                         if ui.selectable_label(is_pair, pair_label).clicked() && !is_pair {
-                            self.draft_config.topology = SignalTopology2d::DifferentialPair {
+                            self.draft_config.topology = LineTopology::DifferentialPair {
                                 width_m,
                                 gap_m: (0.6 * width_m).clamp(0.15e-3, 1.5e-3),
                             };
@@ -420,9 +420,10 @@ impl TransmissionLine2dDriver {
                 self.search.sync_with_config(&self.draft_config);
             }
             if guard_toggled {
-                self.draft_config.coplanar_guard = has_guard.then_some(CoplanarGuard2d {
+                self.draft_config.coplanar_guard = has_guard.then_some(CoplanarGuard {
                     gap_m: 0.25e-3,
                     guard_width_m: Some(self.draft_config.trace_bottom_width_m()),
+                    stitching: None,
                 });
                 self.search.sync_with_config(&self.draft_config);
             }
@@ -433,7 +434,7 @@ impl TransmissionLine2dDriver {
                 .id_salt("tline_2d:compact_layers_scroll")
                 .max_height(LAYER_LIST_HEIGHT)
                 .show(ui, |ui| {
-                    let cfg = &mut self.draft_config;
+                    let cfg = &mut self.draft_config.0;
                     let table_resp = if cfg.broadside.is_some() {
                         broadside_stackup_list_ui(ui, &mut cfg.stackup, &mut self.selected_layer)
                     } else {
@@ -667,8 +668,8 @@ impl TransmissionLine2dDriver {
                         .strong(),
                     );
                     let mut w_m = match self.draft_config.topology {
-                        SignalTopology2d::SingleEnded { width_m }
-                        | SignalTopology2d::DifferentialPair { width_m, .. } => width_m,
+                        LineTopology::SingleEnded { width_m }
+                        | LineTopology::DifferentialPair { width_m, .. } => width_m,
                     };
                     let (w_changed, w_search) = param_length_row(
                         ui,
@@ -682,8 +683,8 @@ impl TransmissionLine2dDriver {
                     );
                     if w_changed {
                         match &mut self.draft_config.topology {
-                            SignalTopology2d::SingleEnded { width_m }
-                            | SignalTopology2d::DifferentialPair { width_m, .. } => {
+                            LineTopology::SingleEnded { width_m }
+                            | LineTopology::DifferentialPair { width_m, .. } => {
                                 *width_m = w_m;
                             }
                         }
@@ -694,7 +695,7 @@ impl TransmissionLine2dDriver {
                     ui.add_space(6.0);
 
                     // Pair Spacing (S)
-                    if let SignalTopology2d::DifferentialPair { gap_m, .. } =
+                    if let LineTopology::DifferentialPair { gap_m, .. } =
                         &mut self.draft_config.topology
                     {
                         ui.label(
@@ -968,13 +969,13 @@ impl TransmissionLine2dDriver {
             });
         });
 
-        let mut solved = self.results.is_some().then(|| self.active_config.clone());
+        let mut solved = self.results.is_some().then_some(self.active_config.settings_2d);
         mesher_2d_panel(
             ui,
             "tline_2d:mesher",
             "Mesher",
             self.unit,
-            mesher_fields(&mut self.draft_config),
+            mesher_fields(&mut self.draft_config.settings_2d),
             solved.as_mut().map(mesher_fields),
         );
     }
@@ -1017,7 +1018,7 @@ impl TransmissionLine2dDriver {
                     egui::DragValue::new(&mut self.search.form.target_value)
                         .speed(0.5)
                         .range(0.01..=500.0)
-                        .suffix(format!(" {}", TransmissionLine2dConfig::target_unit(self.search.form.target))),
+                        .suffix(format!(" {}", Line2d::target_unit(self.search.form.target))),
                 );
             });
             ui.add_space(8.0);
@@ -1374,7 +1375,7 @@ mod ui_tests {
     #[test]
     fn ui_controls_bind_to_draft_config_and_build_valid_scene() {
         let mut driver = TransmissionLine2dDriver::new();
-        driver.draft_config = TransmissionLine2dConfig::default();
+        driver.draft_config = Line2d::default();
         let mut h = harness(driver);
         h.run();
 
@@ -1441,7 +1442,7 @@ mod ui_tests {
         h.run();
         let draft = |h: &Harness<'_, TransmissionLine2dDriver>| h.state().draft_config.clone();
         let layers = draft(&h).signal_layers().unwrap();
-        assert_eq!(draft(&h).broadside, Some(crate::Broadside2d::default()));
+        assert_eq!(draft(&h).broadside, Some(crate::Broadside::default()));
         assert_eq!(draft(&h).plane_below_index(), None);
         assert!(h.query_by_label_contains("Broadside Spacing").is_some());
         assert!(h.query_by_label("Active signal:").is_none());
@@ -1477,13 +1478,13 @@ mod ui_tests {
 
     type PageHarness = Harness<'static, TransmissionLine2dDriver>;
 
-    fn setup(label: &str) -> TransmissionLine2dConfig {
-        let mut setups = TransmissionLine2dConfig::presets().into_iter();
-        setups.find(|setup| setup.label == label).unwrap()
+    fn setup(label: &str) -> Line2d {
+        let mut setups = LineConfig::presets().into_iter();
+        Line2d(setups.find(|setup| setup.label == label).unwrap())
     }
 
     /// The page with `config` as its design.
-    fn page_with(config: TransmissionLine2dConfig) -> PageHarness {
+    fn page_with(config: Line2d) -> PageHarness {
         let mut driver = TransmissionLine2dDriver::new();
         driver.selected_layer = None;
         driver.draft_config = config;
@@ -1641,7 +1642,7 @@ mod ui_tests {
         h.run();
         let draft = &h.state().draft_config;
         assert_eq!(draft.plane_above_index(), None);
-        assert!(draft.air_above_m >= draft.side_margin_m);
+        assert!(draft.settings_2d.air_above_m >= draft.settings_2d.side_margin_m);
         draft.build().expect("broadside line with one plane builds");
 
         h.get_by_label("Broadside").click();
@@ -1651,10 +1652,10 @@ mod ui_tests {
 
     #[test]
     fn broadside_checkbox_says_why_it_is_disabled() {
-        let shielded = TransmissionLine2dConfig {
+        let shielded = Line2d(LineConfig {
             stackup: pcb_stackup::PcbStackup::standard_4layer(0.2e-3, 4.2, 0.8e-3, 4.4, 0.035e-3),
             ..Default::default()
-        };
+        });
         let mut h = page_with(shielded.clone());
         let checkbox = h.get_by_label("Broadside");
         assert!(checkbox.accesskit_node().is_disabled());
@@ -1696,8 +1697,8 @@ mod ui_tests {
     /// Each setup of the picker can be switched off and on again, and is drawn with both layers.
     #[test]
     fn broadside_setups_load_and_toggle() {
-        let setups = TransmissionLine2dConfig::presets();
-        let broadside: Vec<_> = setups.into_iter().filter(|s| s.broadside.is_some()).collect();
+        let setups = LineConfig::presets();
+        let broadside: Vec<_> = setups.into_iter().map(Line2d).filter(|s| s.broadside.is_some()).collect();
         assert_eq!(broadside.len(), 8);
         for setup in broadside {
             let mut h = page_with(setup.clone());
@@ -1728,7 +1729,7 @@ mod ui_tests {
         h.run();
         h.get_by_label("Microstrip Single").click();
         h.run();
-        for setup in TransmissionLine2dConfig::presets() {
+        for setup in LineConfig::presets() {
             assert!(h.query_all_by_label(&setup.label).next().is_some(), "{}", setup.label);
         }
         // The search box has the focus
@@ -1741,7 +1742,7 @@ mod ui_tests {
         h.get_by_label("Stripline Coplanar Differential").click();
         h.run_steps(4);
         let picked = &h.state().draft_config;
-        assert!(TransmissionLine2dConfig::presets().contains(picked));
+        assert!(LineConfig::presets().contains(picked));
         assert_eq!(picked.label, "Stripline Coplanar Differential");
         assert!(h.state().runner.is_some() || h.state().results.is_some());
         assert!(h.query_by_label("Microstrip Coplanar Differential").is_none(), "still open");
@@ -1792,8 +1793,8 @@ mod ui_tests {
     #[test]
     fn search_button_tunes_the_draft_to_the_target() {
         let mut driver = TransmissionLine2dDriver::new();
-        driver.draft_config = TransmissionLine2dConfig::default();
-        driver.draft_config.resolution_m = 0.06e-3;
+        driver.draft_config = Line2d::default();
+        driver.draft_config.settings_2d.resolution_m = 0.06e-3;
         driver.search.form.target_value = 60.0;
         driver.sub_tab = PageSubTab::Search;
         let mut h = harness(driver);

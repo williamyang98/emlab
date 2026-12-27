@@ -1,0 +1,87 @@
+//! The same line in 2D and 3D, for each of the built-in ones that 3D can do.
+
+use line_design::{LineConfig, LinePreset};
+use rf_math::LineMode;
+use sim_report::{InfoRow, Report};
+use transmission_line_2d::Line2d;
+use transmission_line_3d::{Line3d, TransmissionLineSimulation};
+
+use crate::{checks, running::Env};
+
+/// Those that aren't broadside.
+pub(crate) const PRESETS: [LinePreset; 8] = [
+    LinePreset::MicrostripSingle,
+    LinePreset::MicrostripDifferential,
+    LinePreset::MicrostripCoplanarSingle,
+    LinePreset::MicrostripCoplanarDifferential,
+    LinePreset::StriplineSingle,
+    LinePreset::StriplineDifferential,
+    LinePreset::StriplineCoplanarSingle,
+    LinePreset::StriplineCoplanarDifferential,
+];
+
+pub(crate) fn slug(preset: LinePreset) -> &'static str {
+    match preset {
+        LinePreset::MicrostripSingle => "line_2d_3d/microstrip",
+        LinePreset::MicrostripDifferential => "line_2d_3d/microstrip_pair",
+        LinePreset::MicrostripCoplanarSingle => "line_2d_3d/microstrip_coplanar",
+        LinePreset::MicrostripCoplanarDifferential => "line_2d_3d/microstrip_coplanar_pair",
+        LinePreset::StriplineSingle => "line_2d_3d/stripline",
+        LinePreset::StriplineDifferential => "line_2d_3d/stripline_pair",
+        LinePreset::StriplineCoplanarSingle => "line_2d_3d/stripline_coplanar",
+        LinePreset::StriplineCoplanarDifferential => "line_2d_3d/stripline_coplanar_pair",
+        _ => unreachable!("3D has no broadside traces"),
+    }
+}
+
+pub(crate) fn title(preset: LinePreset) -> &'static str {
+    match preset {
+        LinePreset::MicrostripSingle => "Line in 2D and 3D, microstrip",
+        LinePreset::MicrostripDifferential => "Line in 2D and 3D, microstrip pair",
+        LinePreset::MicrostripCoplanarSingle => "Line in 2D and 3D, coplanar microstrip",
+        LinePreset::MicrostripCoplanarDifferential => "Line in 2D and 3D, coplanar microstrip pair",
+        LinePreset::StriplineSingle => "Line in 2D and 3D, stripline",
+        LinePreset::StriplineDifferential => "Line in 2D and 3D, stripline pair",
+        LinePreset::StriplineCoplanarSingle => "Line in 2D and 3D, coplanar stripline",
+        LinePreset::StriplineCoplanarDifferential => "Line in 2D and 3D, coplanar stripline pair",
+        _ => unreachable!("3D has no broadside traces"),
+    }
+}
+
+pub(crate) async fn compare(env: Env, preset: LinePreset) -> Result<Report, String> {
+    let config = LineConfig::from_preset(preset);
+    let in_2d = env.solve(Line2d(config.clone()).prepare()?).await?.modes();
+
+    // The impedance and the permittivity of a microstrip rise with frequency, and 2D is for low ones
+    let mut line = Line3d(config);
+    let f_max_hz = 0.25 * line.run_settings().f_max_hz;
+    line.settings_3d.f_max_hz = Some(f_max_hz);
+    let in_3d = env
+        .simulate(|ctx| Ok(TransmissionLineSimulation::from_config(ctx.stream(Some("line_3d")), line)?.0.into_parts()))
+        .await?
+        .modes();
+
+    let modes = [
+        ("", in_2d.single, in_3d.single),
+        (" of the differential mode", in_2d.differential(), in_3d.differential()),
+        (" of the common mode", in_2d.common(), in_3d.common()),
+    ];
+    let mut report = Report {
+        info: vec![InfoRow::new("Highest frequency in 3D", format!("{:.0} GHz", f_max_hz * 1e-9))],
+        ..Report::default()
+    };
+    for (of_mode, in_2d, in_3d) in modes {
+        let Some(in_2d) = in_2d else { continue };
+        let in_3d = in_3d.ok_or("the 3D simulation has no impedance")?;
+        let both = |of: fn(LineMode) -> f64| [of(in_3d), of(in_2d)];
+        let z0 = both(|mode| mode.z0_ohms);
+        if report.summary.is_empty() {
+            report.summary = format!("{:.1} Ω in 2D, {:.1} Ω in 3D", z0[1], z0[0]);
+        }
+        report.metrics.push(checks::ratio(&format!("Z0{of_mode}, 3D to 2D"), z0, (1.0, "Ω"), 0.98..=1.02));
+        let eps_eff = both(|mode| mode.eps_eff);
+        let name = format!("Effective εr{of_mode}, 3D to 2D");
+        report.metrics.push(checks::ratio(&name, eps_eff, (1.0, ""), 0.98..=1.02));
+    }
+    Ok(report)
+}

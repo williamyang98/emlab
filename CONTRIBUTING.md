@@ -26,6 +26,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/ec_fdtd_3d` | The solver: `ContinuousScene` → `Mesher` → `DiscreteScene` → GPU `Simulation` |
 | `engine/electrostatic_2d` | The 2D electrostatic solver, on the CPU, which can run in the background as a job of `job_pool` |
 | `engine/electrostatic_2d_scenarios` | The 2D electrostatic validation and scaling scenarios |
+| `engine/line_design` | Shared design of a trace or pair: config, presets, sizes to search over, and the settings of its 2D and 3D solver |
 | `engine/transmission_line_3d` | Design: traces and differential pairs, in 3D |
 | `engine/via_3d` | Design: vias between microstrips, in 3D |
 | `engine/phased_array_3d` | Design: 1D and 2D patch arrays, in 3D |
@@ -35,7 +36,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/pcb_import` | Reads KiCad boards, and Gerber and drill files, shows the board, and finds the impedance along a trace |
 | `engine/pcb_stackup` | The layers of a board, with presets and, with `ui`, a table editor and diagram |
 | `engine/ec_fdtd_scenarios` | The 3D EC-FDTD validation scenarios |
-| `engine/board_scenarios` | The validation scenarios for vias and traces on boards, against 3D, someone else's solver and a measurement |
+| `engine/board_scenarios` | The validation scenarios for lines in 2D and 3D, and for vias and traces on boards, against 3D, someone else's solver and a measurement |
 | `engine/test_catalog` | The list of all validation tests, and what runs them for `cargo test` or in the app, without a UI |
 | `engine/bench_common` | Shared benchmark run history, tagging, baseline diffing, call trees, parallelism and churn helpers |
 | `engine/bench_render` | Headless GPU/CPU frame-time benchmark runner for `visualiser_ui` render layers |
@@ -128,8 +129,8 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 ### Adding a new workbench page
 
 A page is the front end of a design, in the same crate: the architecture guide says what a design is.
-`phased_array_3d` and `transmission_line_3d` are examples in 3D, `transmission_line_2d` in 2D. A page for several
-solvers has a crate of its own, such as `page_via`.
+`phased_array_3d` is an example. A design with several solvers has a crate without a solver, such as `line_design` or
+`via_design`, and a page for all of them has one too, such as `page_via`.
 
 1. **Create `engine/<name>`**, with `default = []` and a `ui` feature that turns on the optional UI
    crates (`egui`, `egui-wgpu`, `visualiser_ui`):

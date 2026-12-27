@@ -8,7 +8,7 @@ use electrostatic_2d::{
 };
 use rf_math::ETA_0_SI;
 use sim_report::{InfoRow, MetricCheck, PlotData, PlotSeries, Report};
-use transmission_line_2d::{LinePreset, TransmissionLine2dConfig};
+use transmission_line_2d::{Line2d, LineConfig, LinePreset};
 use via_25d::{
     Via25dConfig, Via25dResults, ViaConfig, ViaPreset, s11_limit_ghz,
     slices::{mesh_side, mesh_top_antipad, mesh_top_core},
@@ -301,11 +301,11 @@ fn build_coax_cylindrical(id: Scenario2dId) -> Result<BuiltScenario2d, String> {
 }
 
 // ---------------------------------------------------------------------------
-// TransmissionLine2d presets
+// Presets of `transmission_line_2d`
 // ---------------------------------------------------------------------------
 
 fn build_line_preset(id: Scenario2dId, preset: LinePreset) -> Result<BuiltScenario2d, String> {
-    let config = TransmissionLine2dConfig::from_preset(preset);
+    let config = Line2d(LineConfig::from_preset(preset));
     let meshed = config.mesh()?;
     let (scene, discrete, mesh) = meshed.clone();
     let is_coupled = config.is_coupled();
