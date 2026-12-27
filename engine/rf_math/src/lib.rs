@@ -23,7 +23,7 @@ pub use param_search::{
     ParamSearch, SearchDesign, SearchEstimate, SearchPoint, SearchSpec, SpecOf,
 };
 pub use search::{
-    DomainSpace, FrequencyEval, Monotonicity, SearchStatus, WeightedBinarySearch,
+    DomainSpace, Monotonicity, SearchStatus, WeightedBinarySearch,
 };
 
 use rustfft::FftPlanner;

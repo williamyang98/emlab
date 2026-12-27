@@ -1,6 +1,6 @@
 //! Reusable 2D electrostatic Workbench shell (`Workbench2dUi<P>`) mirroring `visualiser_ui`'s
-//! `[<Page Tabs> | Workbench | Profiler]` chrome for all 2D electrostatic pages
-//! (`transmission_line_2d`, `via_25d`, …).
+//! `[<Page Tabs> | Workbench | Profiler]` chrome for pages of only 2D electrostatics, and its parts for pages that
+//! have other solvers too (`page_line`, `page_via`).
 
 mod mesher_form;
 mod viewport;
@@ -17,8 +17,7 @@ pub use viewport::{FieldComponent2d, Viewport2d};
 pub use mesher_form::{Mesher2dFields, mesher_2d_panel};
 // Moved to the shared UI crate; kept here for the pages that import it from this one.
 pub use visualiser_ui::ui::PresetPicker;
-pub use visualiser_ui::ui::with_dirty_outline;
-pub use widgets::{param_dielectric_er_row, param_length_row, sub_tab_bar};
+pub use widgets::sub_tab_bar;
 
 /// Snapshot of the latest declared & meshed 2D scene and solved fields exposed to the shared
 /// `Workbench` tab.
@@ -29,7 +28,7 @@ pub struct Workbench2dData<'a> {
     pub solutions: &'a [(String, Solution2d)],
 }
 
-/// Trait implemented by each 2D electrostatic feature page (`transmission_line_2d`, `via_25d`, …).
+/// Trait implemented by each page of [`Workbench2dUi`], such as `page_tests_2d`.
 pub trait Page2d {
     /// Which of the page's own tabs is meant, such as its calculator. `()` for a page with only one.
     type Tab: Copy + PartialEq;

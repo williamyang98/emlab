@@ -8,8 +8,6 @@ use page_tests::TestsPage;
 use page_via::ViaPage;
 use pcb_import::PcbImportPage;
 use phased_array_3d::PhasedArray3dPage;
-use transmission_line_2d::TransmissionLine2dPage;
-use transmission_line_3d::TransmissionLine3dPage;
 use visualiser_ui::{
     profiler_panel::{self, SharedProfiler},
     ui::{self, MaterialIcon, StyleGallery, Toast, icon_text, icons},
@@ -23,8 +21,6 @@ pub enum PageId {
     PhasedArray3d,
     Via,
     TransmissionLine,
-    TransmissionLine2d,
-    TransmissionLine3d,
 }
 
 impl PageId {
@@ -34,8 +30,6 @@ impl PageId {
         PageId::PhasedArray3d,
         PageId::Via,
         PageId::TransmissionLine,
-        PageId::TransmissionLine2d,
-        PageId::TransmissionLine3d,
     ];
 
     pub fn from_slug(slug: &str) -> Option<Self> {
@@ -47,9 +41,7 @@ impl PageId {
             "phased-array-3d" | "phased-array-2d" => Some(Self::PhasedArray3d),
             // Each solver had a page of its own before: keep old links working.
             "via" | "via-3d" | "via-25d" | "single-ended-via-side-2d" | "via-top-2d" => Some(Self::Via),
-            "transmission-line" => Some(Self::TransmissionLine),
-            "transmission-line-2d" => Some(Self::TransmissionLine2d),
-            "transmission-line-3d" => Some(Self::TransmissionLine3d),
+            "transmission-line" | "transmission-line-2d" | "transmission-line-3d" => Some(Self::TransmissionLine),
             _ => None,
         }
     }
@@ -61,8 +53,6 @@ impl PageId {
             Self::PhasedArray3d => "phased-array-3d",
             Self::Via => "via",
             Self::TransmissionLine => "transmission-line",
-            Self::TransmissionLine2d => "transmission-line-2d",
-            Self::TransmissionLine3d => "transmission-line-3d",
         }
     }
 
@@ -73,8 +63,6 @@ impl PageId {
             Self::PhasedArray3d => "Phased Array 3D",
             Self::Via => "Via",
             Self::TransmissionLine => "Transmission Line",
-            Self::TransmissionLine2d => "Transmission Line 2D",
-            Self::TransmissionLine3d => "Transmission Line 3D",
         }
     }
 
@@ -85,8 +73,6 @@ impl PageId {
             Self::PhasedArray3d => icons::ICON_SETTINGS_INPUT_ANTENNA,
             Self::Via => icons::ICON_LAYERS,
             Self::TransmissionLine => icons::ICON_LINEAR_SCALE,
-            Self::TransmissionLine2d => icons::ICON_LINEAR_SCALE,
-            Self::TransmissionLine3d => icons::ICON_LINEAR_SCALE,
         }
     }
 }
@@ -211,26 +197,6 @@ impl HostedPage for LinePage {
     }
 }
 
-impl HostedPage for TransmissionLine2dPage {
-    fn set_profiler(&mut self, profiler: SharedProfiler) {
-        self.set_profiler(profiler);
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _render_state: Option<&eframe::egui_wgpu::RenderState>) {
-        self.ui(ui);
-    }
-}
-
-impl HostedPage for TransmissionLine3dPage {
-    fn set_profiler(&mut self, profiler: SharedProfiler) {
-        self.set_profiler(profiler);
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&eframe::egui_wgpu::RenderState>) {
-        self.ui(ui, render_state);
-    }
-}
-
 /// Standalone multi-page `eframe::App` with a slot for each [`PageId`].
 pub struct WorkbenchApp {
     active_page: PageId,
@@ -241,8 +207,6 @@ pub struct WorkbenchApp {
     phased_array_3d_page: Option<Result<PhasedArray3dPage, String>>,
     via_page: Option<Result<ViaPage, String>>,
     transmission_line_page: Option<Result<LinePage, String>>,
-    transmission_line_2d_page: Option<Result<TransmissionLine2dPage, String>>,
-    transmission_line_3d_page: Option<Result<TransmissionLine3dPage, String>>,
     /// The profiler every page offers as a tab beside its workspace (also on the web, where the
     /// native tab bar is hidden). Profiling starts the first time it is shown.
     profiler: SharedProfiler,
@@ -259,8 +223,6 @@ impl WorkbenchApp {
             phased_array_3d_page: None,
             via_page: None,
             transmission_line_page: None,
-            transmission_line_2d_page: None,
-            transmission_line_3d_page: None,
             profiler: SharedProfiler::default(),
         }
     }
@@ -394,22 +356,6 @@ impl eframe::App for WorkbenchApp {
                 ui,
                 "Failed to initialize the Transmission Line Designer",
                 |rs| Ok(LinePage::new(rs)),
-            ),
-            PageId::TransmissionLine2d => Self::render_page_slot(
-                &mut self.transmission_line_2d_page,
-                &self.profiler,
-                render_state,
-                ui,
-                "Failed to initialize 2D Transmission Line Designer",
-                |_rs| Ok(TransmissionLine2dPage::new()),
-            ),
-            PageId::TransmissionLine3d => Self::render_page_slot(
-                &mut self.transmission_line_3d_page,
-                &self.profiler,
-                render_state,
-                ui,
-                "Failed to initialize 3D Transmission Line Designer",
-                TransmissionLine3dPage::new,
             ),
         }
     }

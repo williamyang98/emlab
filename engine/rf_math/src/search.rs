@@ -21,76 +21,6 @@ pub enum DomainSpace {
     Linear,
 }
 
-/// How to reduce a frequency-dependent FDTD curve (`Z0(f)`, `Z_diff(f)`, etc.) to a scalar.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum FrequencyEval {
-    /// Arithmetic mean of curve points inside `[f_lo_ghz, f_hi_ghz]` (falls back to all in-band
-    /// points if none lie strictly inside the window).
-    BandAverage { f_lo_ghz: f64, f_hi_ghz: f64 },
-    /// Linearly interpolated value at a specific frequency `freq_ghz`.
-    SingleFrequency { freq_ghz: f64 },
-}
-
-impl FrequencyEval {
-    pub fn eval_curve(self, curve: &[[f64; 2]]) -> Option<f64> {
-        if curve.is_empty() {
-            return None;
-        }
-        match self {
-            Self::BandAverage { f_lo_ghz, f_hi_ghz } => {
-                let lo = f_lo_ghz.min(f_hi_ghz);
-                let hi = f_lo_ghz.max(f_hi_ghz);
-                let mut sum = 0.0;
-                let mut count = 0usize;
-                for &[f, v] in curve {
-                    if f >= lo && f <= hi && v.is_finite() {
-                        sum += v;
-                        count += 1;
-                    }
-                }
-                if count > 0 {
-                    return Some(sum / count as f64);
-                }
-                let mut all_sum = 0.0;
-                let mut all_count = 0usize;
-                for &[_, v] in curve {
-                    if v.is_finite() {
-                        all_sum += v;
-                        all_count += 1;
-                    }
-                }
-                (all_count > 0).then(|| all_sum / all_count as f64)
-            }
-            Self::SingleFrequency { freq_ghz } => {
-                if curve.len() == 1 {
-                    return curve[0][1].is_finite().then_some(curve[0][1]);
-                }
-                if freq_ghz <= curve[0][0] {
-                    return Some(curve[0][1]);
-                }
-                let last = curve[curve.len() - 1];
-                if freq_ghz >= last[0] {
-                    return Some(last[1]);
-                }
-                for w in curve.windows(2) {
-                    let (f0, v0) = (w[0][0], w[0][1]);
-                    let (f1, v1) = (w[1][0], w[1][1]);
-                    if freq_ghz >= f0 && freq_ghz <= f1 {
-                        let span = f1 - f0;
-                        let t = if span > 1e-12 {
-                            (freq_ghz - f0) / span
-                        } else {
-                            0.0
-                        };
-                        return Some(v0 + t * (v1 - v0));
-                    }
-                }
-                Some(last[1])
-            }
-        }
-    }
-}
-
 /// Terminal or active state of [`WeightedBinarySearch`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SearchStatus {
@@ -515,21 +445,5 @@ mod tests {
             }
         }
         assert!(matches!(oob.status(), SearchStatus::OutOfBounds { .. }));
-    }
-
-    #[test]
-    fn frequency_eval_single_and_band_average() {
-        let curve = [[1.0, 48.0], [2.0, 50.0], [3.0, 52.0]];
-        let single = FrequencyEval::SingleFrequency { freq_ghz: 1.5 }
-            .eval_curve(&curve)
-            .unwrap();
-        assert!((single - 49.0).abs() < 1e-12);
-        let avg = FrequencyEval::BandAverage {
-            f_lo_ghz: 1.0,
-            f_hi_ghz: 3.0,
-        }
-        .eval_curve(&curve)
-        .unwrap();
-        assert!((avg - 50.0).abs() < 1e-12);
     }
 }

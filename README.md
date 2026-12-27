@@ -35,6 +35,7 @@ written in Rust on WebGPU compute shaders.
 
 - **Design transmission lines**: microstrips, symmetric/offset striplines, differential pairs,
   broadside pairs and coplanar guard traces with stitching vias (`Z0`, `Z_diff`/`Z_comm`, `ε_eff`, S-parameters).
+  A 2D solver follows every edit, and a 3D simulation of the same design checks it.
 - **Design 3D PCB vias**: single-ended and differential vias in a ring of return vias, with
   port-1 TDR along the full signal path, two-plane core `Z0(f)`, and 2-port S-parameters. An
   optimiser tunes the traces, cage, pitch and antipad together until the whole TDR curve sits on the target impedance.
@@ -59,11 +60,11 @@ space.
   <img alt="Via designer with a stackup editor, a 3D preview, and the results of the 2.5D and 3D solvers beside each other" src="web_app/docs/public/screenshots/via_light.png">
 </picture>
 
-### 2D transmission line cross-section solver
+### Transmission line designer
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="web_app/docs/public/screenshots/transmission_line_2d_dark.png">
-  <img alt="2D Transmission Line Workbench showing graded mesh, voltage colormap, and electric field vectors" src="web_app/docs/public/screenshots/transmission_line_2d_light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="web_app/docs/public/screenshots/transmission_line_dark.png">
+  <img alt="Transmission line designer with a stackup editor, the sizes of the line, and the results of the 2D and 3D solvers beside each other" src="web_app/docs/public/screenshots/transmission_line_light.png">
 </picture>
 
 ### 3D phased arrays & antenna patterns

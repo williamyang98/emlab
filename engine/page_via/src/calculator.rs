@@ -84,10 +84,7 @@ impl ViaPage {
                 self.design.via.f_max_hz = f_ghz * 1e9;
             }
         });
-        // 2.5D follows the fields, so none of them is ever waiting
-        let mut solved = self.design.clone();
-        let solved = Some(mesher_2d_fields(&mut solved));
-        mesher_2d_panel(ui, "via:mesher_2d", "2.5D Mesher", unit, mesher_2d_fields(&mut self.design), solved);
+        mesher_2d_panel(ui, "via:mesher_2d", "2.5D Mesher", unit, mesher_2d_fields(&mut self.design));
         ui::foldable_panel(ui, "via:mesher_3d", "3D Mesher", false, |ui| {
             let fields = Mesher3dFields { f_max_hz: None, ..mesher_3d_fields(&mut self.design.via) };
             ui::mesher_3d_form(ui, unit, fields, None);

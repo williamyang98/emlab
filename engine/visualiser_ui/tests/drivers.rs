@@ -2,6 +2,7 @@ use cgmath::Vector3;
 use ec_fdtd_3d::{
     cpml::PmlConfig,
     field_component::FieldComponent,
+    grid::FieldData,
     probes::ProbeSpec,
     simulation::Simulation,
 };
@@ -11,10 +12,11 @@ use visualiser_ui::{
     app::VisualiserUi,
     camera::CameraView,
     driver::{
-        CustomSimulationDriver, FieldDataInspector, SimSource, SimulationRef, StepAction,
+        CustomSimulationDriver, FieldDataInspector, SimSource, SimulationRef, SourceStatus, StepAction,
         WorkbenchPage,
     },
     profiler_panel::SharedProfiler,
+    ui::{Dock, TabId, TabSpec, ViewId, ViewSpec, icons},
 };
 
 fn compact_dipole_cfg() -> DipoleConfig {
@@ -303,4 +305,66 @@ async fn gpu_profiler_tab_replaces_the_workbench_while_the_run_continues() {
     profiler.show(false);
     let labels = frame_labels(&egui_ctx, &mut ui_app);
     assert!(labels.iter().any(|l| l == "Panels"), "{labels:?}");
+}
+
+/// A page with a view that is all main area, beside the workbench.
+struct PlotsOnly(FieldDataInspector);
+
+const PLOTS_VIEW: ViewId = ViewId("test:plots");
+
+impl SimSource for PlotsOnly {
+    fn field_data(&self) -> FieldData {
+        self.0.field_data()
+    }
+
+    fn status(&self) -> SourceStatus {
+        self.0.status()
+    }
+}
+
+impl WorkbenchPage for PlotsOnly {
+    fn views(&self) -> Vec<ViewSpec> {
+        vec![ViewSpec::new(PLOTS_VIEW, icons::ICON_LAYERS, "Results")]
+    }
+
+    fn initial_view(&self) -> ViewId {
+        PLOTS_VIEW
+    }
+
+    fn tabs(&self) -> Vec<TabSpec> {
+        vec![TabSpec::new(TabId("test:plot"), "Plot", Dock::Center).in_view(PLOTS_VIEW)]
+    }
+}
+
+/// The Panels menu would be empty in a view without side panels.
+#[pollster::test]
+async fn gpu_the_panels_menu_is_disabled_without_side_panels() {
+    use egui::accesskit::Role;
+    use egui_kittest::{
+        Harness,
+        kittest::{By, NodeT as _, Queryable as _},
+    };
+
+    let ctx = get_test_context().await;
+    let device = ctx.device.clone();
+    let mut sim = build_dipole_sim(ctx, &compact_dipole_cfg());
+    sim.step();
+    sim.flush();
+    let page = PlotsOnly(FieldDataInspector::new("One step", sim.field_data()));
+    let mut h = Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_accessibility_check(false)
+        .with_context_setup(visualiser_ui::ui::theme::install)
+        .build_ui_state(
+            |ui, app: &mut VisualiserUi<PlotsOnly>| app.render_ui(ui),
+            VisualiserUi::with_driver(device, page),
+        );
+    let is_disabled = |h: &Harness<'_, VisualiserUi<PlotsOnly>>| {
+        h.get(By::new().role(Role::Button).label("Panels")).accesskit_node().is_disabled()
+    };
+    h.run_steps(3);
+    assert!(is_disabled(&h));
+    h.get(By::new().role(Role::Tab).label_contains("Workbench")).click();
+    h.run_steps(3);
+    assert!(!is_disabled(&h));
 }

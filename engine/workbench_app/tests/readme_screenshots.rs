@@ -13,9 +13,9 @@ use std::{
 };
 
 use egui_kittest::{Harness, kittest::Queryable as _};
+use page_line::LinePage;
 use page_via::{Tab, ViaPage};
 use phased_array_3d::PhasedArray3dPage;
-use transmission_line_2d::TransmissionLine2dPage;
 use visualiser_ui::{kittest, ui::theme};
 
 fn screenshots_dir() -> PathBuf {
@@ -71,7 +71,7 @@ fn save_both_themes<S: 'static>(
     eprintln!("saved {}", dark_path.display());
 }
 
-fn step_until(h: &mut Harness<'static, ViaPage>, is_done: impl Fn(&ViaPage) -> bool) {
+fn step_until<S>(h: &mut Harness<'static, S>, is_done: impl Fn(&S) -> bool) {
     let start = Instant::now();
     while !is_done(h.state()) {
         assert!(start.elapsed() < Duration::from_secs(90), "it takes too long");
@@ -129,36 +129,21 @@ fn gpu_generate_readme_screenshots() {
         );
     }
 
-    // 3. 2D Transmission Line Designer: solved 2D cross-section field map in Workbench tab.
+    // 3. Transmission Line designer: the Calculator, with the results of both solvers.
     {
         let rs = kittest::shared_render_state();
-        let page = TransmissionLine2dPage::new();
+        let page = LinePage::new(&rs);
+        let rs_draw = rs.clone();
         save_both_themes(
-            "transmission_line_2d",
+            "transmission_line",
             [1920.0, 1020.0],
             &rs,
             page,
-            |ui, page| page.ui(ui),
+            move |ui, page| page.ui(ui, Some(&rs_draw)),
             |h| {
-                if let Some(btn) = h.query(
-                    egui_kittest::kittest::By::new()
-                        .role(egui::accesskit::Role::Button)
-                        .label_contains("Calculate"),
-                ) {
-                    btn.click();
-                }
-                let start = Instant::now();
-                while start.elapsed() < Duration::from_secs(15) {
-                    h.step();
-                    if h.query_all_by_label_contains("Not calculated").next().is_none()
-                        && h.query_all_by_label_contains("Solving").next().is_none()
-                    {
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(25));
-                }
-                h.get_by_label_contains("Workbench").click();
-                h.run_steps(4);
+                step_until(h, LinePage::is_2d_solved);
+                h.state_mut().run_3d();
+                step_until(h, |page| page.going_3d().is_none());
             },
         );
     }

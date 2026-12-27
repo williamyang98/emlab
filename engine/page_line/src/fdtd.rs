@@ -118,3 +118,72 @@ pub fn run_metrics(design: &LineConfig, results: &TransmissionLineResults) -> Ve
     // The coupling is a small difference of two large numbers, so its error says little
     values(design, results).filter(|(target, _)| *target != LineTarget::CouplingK).filter_map(check).collect()
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use design_runs::FdtdDriver;
+    use rf_math::LineParam;
+    use visualiser_ui::{driver::SimSource as _, kittest};
+
+    use super::*;
+
+    #[test]
+    fn gpu_pausing_and_restarting_do_not_change_the_results() {
+        fn finish(driver: &mut FdtdDriver<SolverFdtd>) {
+            let started = std::time::Instant::now();
+            while driver.poll().repaint || driver.status().is_running {
+                assert!(started.elapsed().as_secs() < 60, "the run did not finish");
+                if driver.status().is_running {
+                    driver.step(64);
+                }
+            }
+        }
+        let rs = kittest::shared_render_state();
+        let mut line = Line3d(LineConfig::microstrip_50ohm_fr4());
+        line.settings_3d.resolution_m *= 2.0;
+        let mut driver = FdtdDriver::<SolverFdtd>::new(rs.device.clone(), rs.queue.clone(), line.clone()).unwrap();
+        assert!(!driver.status().is_running, "it only holds the design");
+        let geometry = driver.scene_geometry().expect("the declared scene");
+        geometry.check_matches(&driver.field_data()).unwrap();
+        let printed = |driver: &FdtdDriver<SolverFdtd>| {
+            let (design, results) = driver.latest().expect("a finished run");
+            format!("{design:?} {results:?}")
+        };
+        driver.set_running(true);
+        finish(&mut driver);
+        let uninterrupted = printed(&driver);
+
+        driver.set_running(true);
+        assert_eq!(driver.status().current_step, 0, "a finished run starts over");
+        driver.set_running(false);
+        driver.step(500);
+        driver.set_running(false);
+        finish(&mut driver);
+        assert_eq!(driver.status().current_step, 500);
+        assert!(driver.going().is_some_and(|going| going.is_paused));
+        driver.set_running(true);
+        finish(&mut driver);
+        assert!(printed(&driver) == uninterrupted);
+
+        // Start runs the design, and nothing while it is invalid
+        let mut invalid = line.clone();
+        invalid.settings_3d.resolution_m = -1.0;
+        driver.set_design(&invalid, LengthUnit::Mm);
+        assert!(driver.cannot_start().is_some());
+        driver.set_running(true);
+        driver.step(1);
+        assert!(!driver.status().is_running && *driver.live_design() == line);
+        assert!(printed(&driver) == uninterrupted, "the last good run stays");
+        let mut edited = line.clone();
+        edited.set_param(LineParam::TraceWidth, 2.0e-3);
+        driver.set_design(&edited, LengthUnit::Mm);
+        assert_eq!(driver.cannot_start(), None);
+        driver.set_running(true);
+        assert!(driver.status().is_running && *driver.live_design() == edited);
+        let after = driver.scene_geometry().unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&geometry, &after));
+        after.check_matches(&driver.field_data()).unwrap();
+        driver.reset();
+        assert_eq!((driver.status().is_running, driver.status().current_step), (false, 0));
+    }
+}

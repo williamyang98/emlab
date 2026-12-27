@@ -6,7 +6,7 @@ use egui::{DragValue, Ui};
 use pcb_stackup::LengthUnit;
 use visualiser_ui::ui::{
     foldable_panel,
-    settings::{LengthSetting, SettingGrid, length_differs, number_row, setting_columns},
+    settings::{LengthSetting, SettingGrid, number_row, setting_columns},
 };
 
 /// The mesher settings of a 2D design, as [`mesher_2d_panel`] edits them.
@@ -22,30 +22,8 @@ pub struct Mesher2dFields<'a> {
 }
 
 /// The panel for a design's mesher settings: cells on the left and the domain, if it has one, on the right. `id` must
-/// be unique in the app. `solved` are the settings behind the results, if there are any: what differs from
-/// them is outlined.
-pub fn mesher_2d_panel(
-    ui: &mut Ui,
-    id: &str,
-    title: &str,
-    unit: LengthUnit,
-    draft: Mesher2dFields<'_>,
-    solved: Option<Mesher2dFields<'_>>,
-) {
-    let differs = |draft: f64, solved: Option<f64>| solved.is_none_or(|s| length_differs(draft, s));
-    let solved = solved.as_ref();
-    let resolution_dirty = differs(*draft.resolution_m, solved.map(|s| *s.resolution_m));
-    let max_cell_dirty = differs(*draft.max_cell_m, solved.map(|s| *s.max_cell_m));
-    let ratio_dirty = differs(*draft.max_ratio, solved.map(|s| *s.max_ratio));
-    let domain_dirty: Vec<bool> = draft
-        .domain
-        .iter()
-        .enumerate()
-        .map(|(k, setting)| differs(*setting.value_m, solved.map(|s| *s.domain[k].value_m)))
-        .collect();
-    let any_dirty =
-        resolution_dirty || max_cell_dirty || ratio_dirty || domain_dirty.contains(&true);
-
+/// be unique in the app. Nothing is marked as changed, as 2D follows every edit.
+pub fn mesher_2d_panel(ui: &mut Ui, id: &str, title: &str, unit: LengthUnit, draft: Mesher2dFields<'_>) {
     let domain = draft.domain;
     let cells_ui = |ui: &mut Ui| {
         let mut grid = SettingGrid::new(ui);
@@ -56,7 +34,7 @@ pub fn mesher_2d_panel(
             value_m: &mut *draft.resolution_m,
             range_m: draft.resolution_range_m,
         };
-        if grid.cell(ui, |ui| fine.row(ui, unit, resolution_dirty)) {
+        if grid.cell(ui, |ui| fine.row(ui, unit, false)) {
             *draft.max_cell_m = draft.max_cell_m.max(*draft.resolution_m);
         }
         let largest = LengthSetting {
@@ -65,20 +43,20 @@ pub fn mesher_2d_panel(
             value_m: draft.max_cell_m,
             range_m: *draft.resolution_m..=draft.largest_max_cell_m,
         };
-        grid.cell(ui, |ui| largest.row(ui, unit, max_cell_dirty));
+        grid.cell(ui, |ui| largest.row(ui, unit, false));
         let help = "How much wider each cell may be than the one before it. Closer to 1 is more accurate and needs \
                     more cells.";
         let ratio = DragValue::new(draft.max_ratio).speed(0.01).range(1.05..=2.0).fixed_decimals(2);
-        grid.cell(ui, |ui| number_row(ui, "Grading ratio", help, ratio_dirty, ratio));
+        grid.cell(ui, |ui| number_row(ui, "Grading ratio", help, false, ratio));
     };
-    foldable_panel(ui, id, title, any_dirty, |ui| {
+    foldable_panel(ui, id, title, false, |ui| {
         if domain.is_empty() {
             cells_ui(ui);
             return;
         }
         let domain_ui = |ui: &mut Ui| {
-            for (setting, dirty) in domain.into_iter().zip(domain_dirty) {
-                setting.row(ui, unit, dirty);
+            for setting in domain {
+                setting.row(ui, unit, false);
             }
         };
         setting_columns(ui, ("Cells", cells_ui), ("Domain", domain_ui));
@@ -122,7 +100,7 @@ mod tests {
                         max_ratio,
                         domain: if has_domain { vec![margin] } else { Vec::new() },
                     };
-                    mesher_2d_panel(ui, "test:mesher", "Mesher", LengthUnit::Um, fields, None);
+                    mesher_2d_panel(ui, "test:mesher", "Mesher", LengthUnit::Um, fields);
                 },
                 config,
             );

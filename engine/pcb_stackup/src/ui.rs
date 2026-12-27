@@ -1645,30 +1645,10 @@ fn icon_button(icon: MaterialIcon) -> egui::Button<'static> {
     egui::Button::new(icon).small().frame_when_inactive(false)
 }
 
-fn with_optional_outline<R>(
-    ui: &mut egui::Ui,
-    outline_color: Option<Color32>,
-    add_contents: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
-    let Some(color) = outline_color else {
-        return add_contents(ui);
-    };
-    ui.scope(|ui| {
-        let s = Stroke::new(1.5, color);
-        let w = &mut ui.visuals_mut().widgets;
-        w.inactive.bg_stroke = s;
-        w.hovered.bg_stroke = Stroke::new(1.75, color);
-        w.active.bg_stroke = Stroke::new(2.0, color);
-        add_contents(ui)
-    })
-    .inner
-}
-
 /// Shared symbolic length parameter row (`H1`, `W`, `S`, `Rb`, …) with `egui::Sides` alignment,
-/// an optional dirty-state outline colour, and a `🔍` goal-seek button.
+/// and a `🔍` button to find it.
 ///
 /// Returns `(value_changed, search_clicked)`.
-#[allow(clippy::too_many_arguments)]
 pub fn param_length_row(
     ui: &mut egui::Ui,
     symbol: &str,
@@ -1677,7 +1657,6 @@ pub fn param_length_row(
     range_m: std::ops::RangeInclusive<f64>,
     is_active_search: bool,
     search_enabled: bool,
-    dirty_color: Option<Color32>,
 ) -> (bool, bool) {
     let mut changed = false;
     let mut search_clicked = false;
@@ -1692,18 +1671,8 @@ pub fn param_length_row(
             let lo = unit.from_m(*range_m.start());
             let hi = unit.from_m(*range_m.end());
             let input_w = ui.available_width().max(54.0);
-            let resp = with_optional_outline(ui, dirty_color, |ui| {
-                ui.add_sized(
-                    [input_w, 24.0],
-                    egui::DragValue::new(&mut display)
-                        .speed(unit.drag_speed_in_unit())
-                        .range(lo..=hi),
-                )
-            });
-            if dirty_color.is_some() {
-                resp.clone()
-                    .on_hover_text("Modified since last solve — click Calculate to update");
-            }
+            let number = egui::DragValue::new(&mut display).speed(unit.drag_speed_in_unit()).range(lo..=hi);
+            let resp = ui.add_sized([input_w, 24.0], number);
             if resp.changed() {
                 *value_m = unit.to_m(display);
                 changed = true;
@@ -1716,7 +1685,7 @@ pub fn param_length_row(
             }
             if ui
                 .add_enabled(search_enabled, btn)
-                .on_hover_text(format!("Solve {symbol} for target (weighted binary search)"))
+                .on_hover_text(format!("Find {symbol} for the target"))
                 .clicked()
             {
                 search_clicked = true;
@@ -1727,11 +1696,9 @@ pub fn param_length_row(
 }
 
 /// Shared symbolic dielectric constant row (`ER1`, `ER3`, …) combining a custom numeric input, a
-/// dielectric preset dropdown button (`▾`), an optional dirty-state outline colour,
-/// and a `🔍` goal-seek button.
+/// dielectric preset dropdown button (`▾`), and a `🔍` button to find it.
 ///
 /// Returns `(value_changed, search_clicked)`.
-#[allow(clippy::too_many_arguments)]
 pub fn param_dielectric_er_row(
     ui: &mut egui::Ui,
     symbol: &str,
@@ -1739,7 +1706,6 @@ pub fn param_dielectric_er_row(
     material_name: &mut String,
     is_active_search: bool,
     search_enabled: bool,
-    dirty_color: Option<Color32>,
 ) -> (bool, bool) {
     let mut changed = false;
     let mut search_clicked = false;
@@ -1754,20 +1720,9 @@ pub fn param_dielectric_er_row(
                 egui::Label::new(egui::RichText::new(symbol).weak()),
             );
             let input_w = ui.available_width().max(54.0);
-            let hover = if dirty_color.is_some() {
-                format!("Material: {cur_mat_hover} (modified since last solve — click Calculate)")
-            } else {
-                format!("Material: {cur_mat_hover} (drag/type custom εr or pick a preset)")
-            };
-            let resp = with_optional_outline(ui, dirty_color, |ui| {
-                ui.add_sized(
-                    [input_w, 24.0],
-                    egui::DragValue::new(epsilon_r)
-                        .speed(0.05)
-                        .range(1.0..=20.0),
-                )
-            })
-            .on_hover_text(hover);
+            let hover = format!("Material: {cur_mat_hover} (drag/type custom εr or pick a preset)");
+            let number = egui::DragValue::new(epsilon_r).speed(0.05).range(1.0..=20.0);
+            let resp = ui.add_sized([input_w, 24.0], number).on_hover_text(hover);
             if resp.changed() {
                 *material_name = "Custom".to_owned();
                 changed = true;
@@ -1780,7 +1735,7 @@ pub fn param_dielectric_er_row(
             }
             if ui
                 .add_enabled(search_enabled, search_btn)
-                .on_hover_text(format!("Solve {symbol} for target (weighted binary search)"))
+                .on_hover_text(format!("Find {symbol} for the target"))
                 .clicked()
             {
                 search_clicked = true;

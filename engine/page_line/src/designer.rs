@@ -1,8 +1,6 @@
 //! The panels that edit the design: the board on the left, and the sizes and both meshers in the middle.
 
-use electrostatic_2d_ui::{
-    Mesher2dFields, PresetPicker, mesher_2d_panel, param_dielectric_er_row, param_length_row,
-};
+use electrostatic_2d_ui::{Mesher2dFields, PresetPicker, mesher_2d_panel};
 use line_design::{
     CoplanarGuard, CoupledExcitationMode, GuardStitchingVias, LineConfig, LineTopology, Settings2d, Settings3d,
     TraceEtch,
@@ -11,7 +9,7 @@ use pcb_stackup::{
     CopperUnit, LengthUnit, StackupLayerKind,
     ui::{
         DiagramBroadside, DiagramGuard, DiagramOverlay, broadside_stackup_list_ui, compact_stackup_list_ui,
-        paint_stackup_diagram, stackup_diagram_ui,
+        paint_stackup_diagram, param_dielectric_er_row, param_length_row, stackup_diagram_ui,
     },
 };
 use rf_math::LineParam;
@@ -124,7 +122,7 @@ impl Fields {
         let is_searched = self.searching.param == Some(param);
         let can_start = self.searching.can_start;
         let (_, clicked) =
-            param_length_row(ui, &symbol, value_m, self.unit, range_m, is_searched, can_start, false);
+            param_length_row(ui, &symbol, value_m, self.unit, range_m, is_searched, can_start);
         if clicked {
             self.clicked = Some(param);
         }
@@ -280,12 +278,7 @@ impl LineDesigner {
                 self.traces_ui(&mut columns[1], line, &mut fields);
             });
         });
-
-        // 2D follows the fields, so none of them is ever waiting
-        let mut solved = line.settings_2d;
-        let solved = Some(mesher_2d_fields(&mut solved));
-        let draft = mesher_2d_fields(&mut line.settings_2d);
-        mesher_2d_panel(ui, "line:mesher_2d", "2D Mesher", self.unit, draft, solved);
+        mesher_2d_panel(ui, "line:mesher_2d", "2D Mesher", self.unit, mesher_2d_fields(&mut line.settings_2d));
         fields.clicked
     }
 
@@ -325,7 +318,7 @@ impl LineDesigner {
             let is_searched = fields.searching.param == Some(param);
             let can_start = fields.searching.can_start;
             let (changed, clicked) =
-                param_dielectric_er_row(ui, &symbol, epsilon_r, material, is_searched, can_start, false);
+                param_dielectric_er_row(ui, &symbol, epsilon_r, material, is_searched, can_start);
             if changed {
                 *loss_tangent = None;
             }
@@ -653,3 +646,6 @@ fn mesher_3d_fields<'a>(settings: &'a mut Settings3d, run: &'a mut RunSettings) 
         pml_cells: &mut settings.pml_cells,
     }
 }
+
+#[cfg(test)]
+mod tests;

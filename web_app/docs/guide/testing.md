@@ -32,7 +32,7 @@ Target the crate and test file you changed rather than rebuilding the whole work
 
 ```bash
 # One crate, with its UI page enabled
-cargo test --release --features transmission_line_3d/ui -p transmission_line_3d
+cargo test --release --features phased_array_3d/ui -p phased_array_3d
 
 # One integration test file: <crate>/tests/<name>.rs
 cargo test --release -p ec_fdtd_3d --test mesher

@@ -2,7 +2,7 @@
 //! searching, starting from the textbook formula when one applies.
 
 use electrostatic_2d::TemResults2d;
-use rf_math::{FrequencyEval, LineParam, LineTarget, Monotonicity, SearchDesign};
+use rf_math::{LineParam, LineTarget, Monotonicity, SearchDesign};
 
 use crate::Line2d;
 
@@ -34,11 +34,7 @@ impl SearchDesign for Line2d {
         self.0.param_trend(param, target)
     }
 
-    fn measure(
-        target: LineTarget,
-        results: &TemResults2d,
-        _freq: Option<FrequencyEval>,
-    ) -> Option<f64> {
+    fn measure(target: LineTarget, results: &TemResults2d) -> Option<f64> {
         target.read(&results.modes())
     }
 

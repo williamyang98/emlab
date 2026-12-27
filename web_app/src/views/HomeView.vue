@@ -80,33 +80,17 @@ const docsUrl = computed(() => `${import.meta.env.BASE_URL}docs/`);
       </RouterLink>
 
       <RouterLink
-        to="/app/transmission-line-2d"
+        to="/app/transmission-line"
         class="card border border-base-300 bg-base-200 transition hover:border-primary"
       >
         <div class="card-body">
-          <h2 class="card-title">2D Transmission Line Designer</h2>
+          <h2 class="card-title">Transmission Line Designer</h2>
           <p class="text-sm text-base-content/75">
-            Fast 2D quasi-TEM electrostatic cross-section solver for microstrip, stripline,
-            trapezoidal etched traces, differential pairs, and GCPW with live V and |E| field maps.
+            Design a microstrip, stripline, pair or coplanar line once, and compare two solvers on it: 2D
+            follows your edits, and 3D FDTD adds stitching vias, S-parameters and curves over frequency.
           </p>
           <div class="card-actions justify-end pt-2">
-            <span class="btn btn-outline btn-sm">Open 2D Line Designer</span>
-          </div>
-        </div>
-      </RouterLink>
-
-      <RouterLink
-        to="/app/transmission-line-3d"
-        class="card border border-base-300 bg-base-200 transition hover:border-primary"
-      >
-        <div class="card-body">
-          <h2 class="card-title">3D Transmission Line Designer</h2>
-          <p class="text-sm text-base-content/75">
-            Design microstrip, stripline, differential pairs, and coplanar ground/guard traces with
-            stitching vias, extracting broadband Z0(f), Z_diff/Z_comm, ε_eff(f), and S-parameters.
-          </p>
-          <div class="card-actions justify-end pt-2">
-            <span class="btn btn-outline btn-sm">Open Line Designer</span>
+            <span class="btn btn-outline btn-sm">Open Transmission Line</span>
           </div>
         </div>
       </RouterLink>

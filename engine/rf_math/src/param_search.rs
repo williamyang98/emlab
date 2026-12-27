@@ -14,7 +14,7 @@
 
 use std::fmt::Debug;
 
-use crate::search::{DomainSpace, FrequencyEval, Monotonicity, SearchStatus, WeightedBinarySearch};
+use crate::search::{DomainSpace, Monotonicity, SearchStatus, WeightedBinarySearch};
 
 /// What a design's config says about itself so that [`ParamSearch`] can vary it.
 pub trait SearchDesign: Clone {
@@ -51,13 +51,8 @@ pub trait SearchDesign: Clone {
     /// Whether the target rises or falls with the parameter.
     fn param_trend(&self, param: Self::Param, target: Self::Target) -> Monotonicity;
 
-    /// Reads the target from a run, or gives `None` if the run doesn't have it. `freq` says how to
-    /// reduce a curve over frequency to one number. A solver without frequencies ignores it.
-    fn measure(
-        target: Self::Target,
-        results: &Self::Results,
-        freq: Option<FrequencyEval>,
-    ) -> Option<f64>;
+    /// Reads the target from a run, or gives `None` if the run doesn't have it.
+    fn measure(target: Self::Target, results: &Self::Results) -> Option<f64>;
 
     /// The target according to a quick formula, or `None` if there is none that depends on `param`.
     /// The search then starts close to the answer.
@@ -76,8 +71,6 @@ pub struct SearchSpec<P, T> {
     pub tolerance: f64,
     pub bounds: (f64, f64),
     pub trend: Monotonicity,
-    /// See [`SearchDesign::measure`].
-    pub freq: Option<FrequencyEval>,
     pub max_runs: usize,
     /// The search ends once the answer is known this closely, even if no run was within
     /// `tolerance`.
@@ -100,7 +93,6 @@ impl<P: Copy, T: Copy> SearchSpec<P, T> {
             tolerance,
             bounds: config.param_bounds(param),
             trend: config.param_trend(param, target),
-            freq: None,
             max_runs: D::MAX_RUNS,
             min_param_step: if D::is_length(param) {
                 D::min_length_step_m(param)
@@ -273,7 +265,7 @@ impl<D: SearchDesign> ParamSearch<D> {
     /// Results without the target end the search with an error.
     pub fn record(&mut self, config: D, results: D::Results) -> Result<&SearchStatus, String> {
         let param_value = self.next_param().ok_or("the search has already ended")?;
-        let Some(measured_value) = D::measure(self.spec.target, &results, self.spec.freq) else {
+        let Some(measured_value) = D::measure(self.spec.target, &results) else {
             let message = format!("the results have no {:?}", self.spec.target);
             self.fail(message.clone());
             return Err(message);
@@ -368,7 +360,7 @@ mod tests {
         fn param_trend(&self, _: (), _: &'static str) -> Monotonicity {
             Monotonicity::Decreasing
         }
-        fn measure(target: &'static str, z0: &f64, _: Option<FrequencyEval>) -> Option<f64> {
+        fn measure(target: &'static str, z0: &f64) -> Option<f64> {
             (target == "z0").then_some(*z0)
         }
         fn estimate(&self, _: (), _: &'static str) -> Option<f64> {

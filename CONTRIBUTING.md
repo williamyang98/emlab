@@ -44,10 +44,11 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/sim_report` | Report data (metrics, plots, radiation patterns) shared by scenarios and UI |
 | `engine/visualiser_ui` | What the 3D pages share: layout, 3D scene, geometry inspector, mesher settings and shaders (`VisualiserUi`) |
 | `engine/electrostatic_2d_ui` | What the 2D pages share: layout, viewport, inspector, mesher settings and form widgets (`Workbench2dUi`) |
-| `engine/search_ui` | The Parameter Search tab that the design pages share (`SearchPanel`) |
+| `engine/design_runs` | What the pages of a design with two solvers share: a quick one that follows the edits, and 3D runs (`Following`, `FdtdDriver`) |
 | `engine/page_tests` | The Tests page: a summary that runs all validation tests, with the two pages below as its other parts |
 | `engine/page_tests_2d` | Shows a 2D electrostatic validation scenario, with its fields and mesh |
 | `engine/page_tests_3d` | Shows a 3D EC-FDTD validation scenario, with its plots, fields and mesh |
+| `engine/page_line` | The Transmission Line page: one design, solved in 2D and in 3D, with the results of both beside each other |
 | `engine/page_via` | The Via page: one design, solved in 2.5D and in 3D, with the results of both beside each other |
 | `engine/page_remote` | Workbench page (`RemoteViewer`) for live externally-driven simulations |
 | `engine/workbench_app` | Desktop and browser app hosting the workbench pages |
@@ -107,7 +108,7 @@ needs a WebGPU browser: Chrome or Edge 113+, Firefox Nightly or Safari 18+.
 cargo run --release -p workbench_app    # the workbench
 cargo run -p remote_workbench           # the standalone remote workbench window demo
 
-cargo test --release --features transmission_line_3d/ui -p transmission_line_3d    # one crate while iterating
+cargo test --release --features phased_array_3d/ui -p phased_array_3d    # one crate while iterating
 cargo test --release --workspace --all-features --exclude em_lab_py                # everything but slow tests
 cargo test --release --workspace --all-features --exclude em_lab_py -- --skip gpu_ # without a GPU
 ```
@@ -130,7 +131,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 
 A page is the front end of a design, in the same crate: the architecture guide says what a design is.
 `phased_array_3d` is an example. A design with several solvers has a crate without a solver, such as `line_design` or
-`via_design`, and a page for all of them has one too, such as `page_via`.
+`via_design`, and a page for all of them has one too, such as `page_line` or `page_via`.
 
 1. **Create `engine/<name>`**, with `default = []` and a `ui` feature that turns on the optional UI
    crates (`egui`, `egui-wgpu`, `visualiser_ui`):
@@ -140,7 +141,7 @@ A page is the front end of a design, in the same crate: the architecture guide s
    | `src/config.rs` | The config, with `validate()`, `build()` for the scene and `mesher()`. Label the ports, probes and sources. |
    | `src/runner.rs` | The run. It finds ports and probes by label, and can run to the end or step without blocking. `from_meshed` takes a scene that the caller may have changed. |
    | `src/results.rs` | The results and how they are calculated, without the GPU. Textbook formulas go in `rf_math`, with citations. |
-   | `src/search.rs` | Optional: `rf_math::SearchDesign`, what a search can vary and read. With `search_ui::SearchPage`, the page gets the whole search tab. |
+   | `src/search.rs` | Optional: `rf_math::SearchDesign`, what a search can vary and read. |
    | `src/page.rs` | With `ui`: the editor, a `Driver` (`SimSource` + `WorkbenchPage`) and the `Page` (`VisualiserUi<Driver>`). |
    | `tests/` | Meshing on the CPU, and a run on the GPU. |
 

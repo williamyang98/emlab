@@ -9,7 +9,7 @@ Use these rules for any new page or widget. In short:
    or below another ([Layout](#layout-splits-panels-and-groups)).
 2. **Colours, sizes and text styles come from `visualiser_ui::ui`**, never from a page
    ([Theme](#_1-theme-colours-light-dark-system)).
-3. **Reuse the shared form, run controls and search tab** instead of writing them again ([Forms](#forms),
+3. **Reuse the shared form and run controls** instead of writing them again ([Forms](#forms),
    [Runs](#_5-explicit-run-dirty-state-feedback)).
 4. **What can be selected, and what a dock holds, is the same on every page**
    ([Workbench](#_6-workbench-viewport-docks)).
@@ -30,8 +30,6 @@ need it:
 | Picking a preset by its drawing | `engine/visualiser_ui/src/ui/preset_picker.rs` |
 | 3D Workbench & Layers dock | `engine/visualiser_ui/src/scene_viewport.rs` |
 | 2D Workbench shell, viewport & form widgets | `engine/electrostatic_2d_ui/src/lib.rs`, `viewport.rs`, `widgets.rs` |
-| `Parameter Search` tab | `engine/search_ui/src/panel.rs` |
-| Designer + Search page | `engine/transmission_line_3d/src/page.rs` |
 | Stackup column and parameter panels of a via | `engine/via_design/src/ui/designer.rs` |
 | One design with two solvers | `engine/page_line/src/lib.rs`, `calculator.rs`; following edits, 3D runs and the status are in `engine/design_runs/src/` |
 | Table with a column per solver | `engine/visualiser_ui/src/ui/comparison.rs` |
@@ -140,7 +138,7 @@ There are two rows, and no third:
    `[<Page Tabs> | Workbench | Profiler]`, then the page's tools. At the right are the PCB colours, if the page
    draws the layers of a board, and the style gallery.
 
-- **A page's tabs go straight into the view bar** (e.g. `Calculator`, `Parameter Search (N)`, `Measurements`),
+- **A page's tabs go straight into the view bar** (e.g. `Calculator`, `Optimiser (N)`, `Measurements`),
   not in a strip below a tab with the name of the page, which the app row already shows.
   - In 3D (`VisualiserUi`), a view whose tabs are all in `Dock::Center` gets this by itself. A view with side
     docks stays one tab, with an icon.
@@ -288,21 +286,18 @@ The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
   the last results until the new ones are there. Use `design_runs::Following` for it.
 - **Pause or Cancel, never "Stop".** `Pause` holds a run that `Start` picks up again: it is in the
   toolbar (`ui::playback_bar`), which looks the same in every view. `Cancel` ends a run or search
-  for good (`ui::cancel_button`): it takes the place of `Calculate` or `Run Search` meanwhile.
+  for good (`ui::cancel_button`): it takes the place of the button that started it meanwhile.
 - **Make stale/dirty state obvious**:
-  - Highlight modified inputs with a `Tone::Warn` border (`electrostatic_2d_ui::with_dirty_outline`),
+  - Highlight modified inputs with a `Tone::Warn` border (`ui::with_dirty_outline`),
     and make `Calculate` a `ui::filled_button` while there is something to calculate.
   - Display a clear status indicator (`ui::tone_chip`) in the title bar of the results when the draft
     diverges from the last solve, falling back to live analytical/closed-form previews when available.
-- **Parametric / Goal-Seek Searches**:
-  - Pair inline `ICON_SEARCH` buttons on searchable parameters with a dedicated `Parameter Search`
-    sub-tab. Use `search_ui::SearchPanel` for it, which has the search form, a convergence plot, and a
-    table of evaluated points with `Inspect` (view that iteration's fields/plots) and `Apply` (copy
-    config into draft).
+- **Finding one size for a target**:
+  - Put an `ICON_SEARCH` button beside each size that can reach the target. There is no search tab.
+  - Where solves are quick, as in 2D on the Transmission Line page, the button changes the size at once
+    (`engine/page_line/src/size_search.rs`), and a curve over one size (`curves.rs`) shows the rest.
   - Where the page has an optimiser of several parameters, as the [Via page](../design/via_page#the-optimiser) has, the
-    buttons run that on one parameter instead, and there is no search tab.
-  - Where solves are quick, as in 2D on the Transmission Line page, the button changes the size at once, and a curve over
-    one size (`engine/page_line/src/curves.rs`) shows the rest.
+    buttons run that on one parameter.
 
 ---
 

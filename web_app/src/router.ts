@@ -31,6 +31,10 @@ export const router = createRouter({
       redirect: "/app/via",
     },
     {
+      path: "/app/:old(transmission-line-2d|transmission-line-3d)",
+      redirect: "/app/transmission-line",
+    },
+    {
       path: `/app/:page(${workbenchRoutePattern()})`,
       name: "workbench",
       component: WorkbenchView,
