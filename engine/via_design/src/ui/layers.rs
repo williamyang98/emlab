@@ -2,10 +2,10 @@
 //! and the via fence.
 
 use egui::{Label, RichText, Ui};
-use visualiser_ui::ui;
+use visualiser_ui::ui::{self, cells::{self, Cells}};
 
 use super::diagrams;
-use super::form::{self, Cells};
+use super::form::param;
 use super::panels::Fields;
 use crate::{
     Backdrill, BoardSide, FenceMeshing, FencePitch, RingAngles, StitchingFence, ViaConfig,
@@ -59,13 +59,13 @@ pub(super) fn drill_ui(ui: &mut Ui, config: &mut ViaConfig, fields: &mut Fields)
     let cells = &mut Cells::new(ui, "signal via");
     let help = "Of the drilled hole";
     let range = 0.1e-3..=2.0e-3;
-    cells.param(ui, config, ViaSearchParam::DrillDiameter, "Drill Ø", help, range, fields, |c| {
+    param(cells, ui, config, ViaSearchParam::DrillDiameter, "Drill Ø", help, range, fields, |c| {
         &mut c.drill_diameter_m
     });
     if config.is_differential() {
         let help = "Between the centres of the + and − vias";
         let range = 0.4e-3..=3.5e-3;
-        cells.param(ui, config, ViaSearchParam::ViaPitch, "Pitch", help, range, fields, |c| {
+        param(cells, ui, config, ViaSearchParam::ViaPitch, "Pitch", help, range, fields, |c| {
             let crate::ViaTopology::Differential { via_pitch_m, .. } = &mut c.topology else {
                 unreachable!("a pair");
             };
@@ -139,7 +139,7 @@ fn backdrills_ui(ui: &mut Ui, cells: &mut Cells, config: &mut ViaConfig, fields:
             sizes.into_iter().zip([&mut backdrill.diameter_m, &mut backdrill.residual_stub_m])
         {
             let name = format!("{label}, {}", side.label());
-            let add = |ui: &mut Ui| form::length(ui, unit, None, size_m, range, &name);
+            let add = |ui: &mut Ui| cells::length(ui, unit, None, size_m, range, &name);
             cells.setting(ui, (label, ""), help, |ui| {
                 fields.watch_as(ui, Editing::Backdrill, add).on_hover_text(help);
             });
@@ -167,12 +167,12 @@ pub(super) fn return_vias_ui(ui: &mut Ui, config: &mut ViaConfig, fields: &mut F
         let picture = cells.picture(ui, 4);
         let help = "From the centre of the signal via to that of each return via";
         let range = 0.3e-3..=3.0e-3;
-        cells.param(ui, config, ViaSearchParam::RingDistance, "Distance", help, range, fields, |c| {
+        param(cells, ui, config, ViaSearchParam::RingDistance, "Distance", help, range, fields, |c| {
             &mut c.return_vias.distance_m
         });
         let help = "Of the drill (for a square via, of the round one it stands in for)";
         let range = 0.1e-3..=1.0e-3;
-        cells.param(ui, config, ViaSearchParam::ReturnViaDiameter, "Diameter", help, range, fields, |c| {
+        param(cells, ui, config, ViaSearchParam::ReturnViaDiameter, "Diameter", help, range, fields, |c| {
             &mut c.return_vias.via.diameter_m
         });
 
@@ -198,7 +198,7 @@ pub(super) fn return_vias_ui(ui: &mut Ui, config: &mut ViaConfig, fields: &mut F
             let is_auto = matches!(ring.angles, RingAngles::Auto { .. });
             let count = if let RingAngles::Auto { count } = &mut ring.angles { count } else { &mut shown };
             let field = egui::DragValue::new(count).range(1..=16);
-            let field = ui.add_enabled_ui(is_auto, |ui| form::number(ui, field, "Count, return vias")).inner;
+            let field = ui.add_enabled_ui(is_auto, |ui| cells::number(ui, field, "Count, return vias")).inner;
             field.on_hover_text(help).on_disabled_hover_text("Place them automatically to change how many there are");
         });
         let help = "A square via of the same equivalent radius has sides that follow the grid";
@@ -333,19 +333,19 @@ fn fence_pitch_ui(ui: &mut Ui, cells: &mut Cells, fence: &mut StitchingFence, fi
         FencePitch::Fixed(pitch_m) => {
             let help = "Between the centres of two vias";
             let unit = fields.unit;
-            let add = |ui: &mut Ui| form::length(ui, unit, None, pitch_m, 0.1e-3..=10.0e-3, "Pitch length, via fence");
+            let add = |ui: &mut Ui| cells::length(ui, unit, None, pitch_m, 0.1e-3..=10.0e-3, "Pitch length, via fence");
             cells.setting(ui, ("Length", "Pf"), help, |ui| fields.watch_as(ui, what, add).on_hover_text(help));
         }
         FencePitch::PerWavelength { per_wavelength, freq_hz } => {
             let help = "At least this many vias in one wavelength";
             let field = egui::DragValue::new(per_wavelength).range(2.0..=50.0).speed(0.1).max_decimals(1);
-            let add = |ui: &mut Ui| form::number(ui, field, "Per wavelength, via fence");
+            let add = |ui: &mut Ui| cells::number(ui, field, "Per wavelength, via fence");
             cells.setting(ui, ("Per wavelength", ""), help, |ui| fields.watch_as(ui, what, add).on_hover_text(help));
 
             let help = "Highest frequency that the fence must hold";
             let mut ghz = *freq_hz * 1e-9;
             let field = egui::DragValue::new(&mut ghz).range(0.1..=200.0).speed(0.1).suffix(" GHz");
-            let add = |ui: &mut Ui| form::number(ui, field, "Up to, via fence");
+            let add = |ui: &mut Ui| cells::number(ui, field, "Up to, via fence");
             let field =
                 cells.setting(ui, ("Up to", ""), help, |ui| fields.watch_as(ui, what, add).on_hover_text(help));
             if field.changed() {

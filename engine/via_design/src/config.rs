@@ -22,9 +22,11 @@ use rf_math::{
     C0_SI, CopperSurface, CoupledMicrostripAnalytics, DiffCoaxAnalytics, MicrostripAnalytics, coax_cage_impedance,
     coax_rods_impedance_2d, coupled_microstrip_kirschning_jensen,
     coupled_microstrip_width_for_zdiff, coupled_stripline_cohn, diff_coax_cage_impedance_2d,
-    grounded_cpw_z0, max_loss_tangent, microstrip_hammerstad_jensen, stripline_cohn, TdrSection,
+    grounded_cpw_z0, microstrip_hammerstad_jensen, stripline_cohn, TdrSection,
     microstrip_width_for_z0,
 };
+
+use transmission_line_2d::validate_losses;
 
 use crate::{ViaSearchParam, feed2d::KnownFeeds, kept::Kept};
 
@@ -782,9 +784,6 @@ impl Default for ViaConfig {
 impl ViaConfig {
     /// Standard 4-layer FR-4 coaxial via resolutions: 2, 4, 8, and 16 cells across the barrel.
     pub const SWEEP_M: [f64; 4] = [0.2e-3, 0.1e-3, 0.05e-3, 0.025e-3];
-
-    /// More than any copper foil has.
-    pub const MAX_COPPER_ROUGHNESS_M: f64 = 20e-6;
 
     /// The surface of the copper that the trace at `end` has. `None` if it has no loss.
     pub fn copper_surface(&self, end: FeedEnd) -> Option<CopperSurface> {
@@ -1791,13 +1790,7 @@ impl ViaConfig {
 
     /// Indices in `self.stackup.layers` of the copper layers, top to bottom.
     pub fn copper_indices(&self) -> Vec<usize> {
-        self.stackup
-            .layers
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| l.is_copper())
-            .map(|(i, _)| i)
-            .collect()
+        self.stackup.copper_indices()
     }
 
     fn signal_idx(&self, layer: usize) -> Option<usize> {
@@ -3054,21 +3047,7 @@ impl ViaConfig {
     /// Validates all physical and numerical invariants of this via configuration.
     pub fn validate(&self) -> Result<(), String> {
         self.stackup.validate()?;
-        for layer in &self.stackup.layers {
-            let (er, tan) = (layer.epsilon_r().map_or(1.0, f64::from), layer.loss_tangent().map_or(0.0, f64::from));
-            let max = max_loss_tangent(er);
-            // It may be the limit itself, rounded to an `f32`
-            if tan > max * (1.0 + 1e-5) {
-                let name = &layer.name;
-                return Err(format!("the loss tangent of '{name}' is {tan:.4}, but at most {max:.3} fits its εr"));
-            }
-        }
-        if let Some(rz) = self.copper_roughness_m
-            && !(0.0..=Self::MAX_COPPER_ROUGHNESS_M).contains(&rz)
-        {
-            let (um, max) = (1e6 * rz, 1e6 * Self::MAX_COPPER_ROUGHNESS_M);
-            return Err(format!("the roughness of the copper is {um:.1} µm, and has to be 0 to {max:.0} µm"));
-        }
+        validate_losses(&self.stackup, self.copper_roughness_m)?;
         let names = |layers: Vec<usize>| layers.iter().map(|i| format!("L{i}")).collect::<Vec<_>>().join(", ");
         for (which, layer) in [("entry", self.entry_layer), ("exit", self.exit_layer)] {
             if self.signal_idx(layer).is_none() {

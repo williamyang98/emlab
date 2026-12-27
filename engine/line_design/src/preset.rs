@@ -1,12 +1,13 @@
 //! [`LinePreset`]: the common structures on a typical FR-4 board, ready to solve.
 
-use pcb_stackup::PcbStackup;
+use pcb_stackup::{DielectricPreset, PcbStackup};
 
 use crate::{
     CoplanarGuard, FR4_EPSILON_R, GuardStitchingVias, LineConfig, LineTopology, Settings2d, Settings3d, TraceEtch,
 };
 
-/// A common structure, with every side etched to 70°. Microstrips lie under solder mask.
+/// A common structure, with every side etched to 70°. Microstrips lie under solder mask. The dielectrics have the loss
+/// of FR-4, and the copper is smooth.
 ///
 /// Each is close to 50 Ω, or 100 Ω for a pair. Only broadside mirrored pairs are close to 50 Ω too,
 /// because each of their nets has two traces.
@@ -209,17 +210,24 @@ impl LineConfig {
 /// 3D cells of the presets near the copper. With 0.1 mm, striplines read 3 to 5 % low.
 const PRESET_CELL_3D_M: f64 = 0.025e-3;
 
+/// With the loss tangent of FR-4 and solder mask.
+fn with_loss(mut stackup: PcbStackup) -> PcbStackup {
+    stackup.set_loss_tangent(Some(DielectricPreset::Fr4.loss_tangent()));
+    stackup
+}
+
 /// 0.2 mm of FR-4 over ground, under solder mask.
 fn microstrip() -> LineConfig {
     LineConfig {
-        stackup: PcbStackup::microstrip_2layer(
+        stackup: with_loss(PcbStackup::microstrip_2layer(
             0.2e-3,
             FR4_EPSILON_R,
             0.035e-3,
             Some((0.025e-3, 3.5)),
-        ),
+        )),
         signal_layer_index: 1,
         trace_etch: TraceEtch::AngleDeg(70.0),
+        copper_roughness_m: Some(0.0),
         settings_2d: Settings2d {
             resolution_m: 0.015e-3,
             max_cell_m: 0.2e-3,
@@ -235,15 +243,16 @@ fn microstrip() -> LineConfig {
 /// 0.4 mm of FR-4 to the ground on either side.
 fn stripline() -> LineConfig {
     LineConfig {
-        stackup: PcbStackup::stripline_3layer(
+        stackup: with_loss(PcbStackup::stripline_3layer(
             0.4e-3,
             FR4_EPSILON_R,
             0.4e-3,
             FR4_EPSILON_R,
             0.035e-3,
-        ),
+        )),
         signal_layer_index: 2,
         trace_etch: TraceEtch::AngleDeg(70.0),
+        copper_roughness_m: Some(0.0),
         settings_2d: Settings2d {
             resolution_m: 0.025e-3,
             max_cell_m: 0.3e-3,

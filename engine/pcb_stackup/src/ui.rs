@@ -238,6 +238,8 @@ pub struct DiagramOverlay {
     pub show_numeric_values: bool,
     /// Optional short status/header text.
     pub subtitle: Option<String>,
+    /// The symbol of the size in use, such as `W` or `H1`, whose dimension stands out. Also with numbers.
+    pub marked: Option<String>,
 }
 
 /// Output from [`compact_stackup_list_ui`].
@@ -703,6 +705,15 @@ pub fn paint_stackup_diagram(
     } else {
         Color32::from_rgb(24, 28, 34)
     };
+    let accent = ui.visuals().selection.stroke.color;
+    let is_marked = |symbol: &str| overlay.marked.as_deref() == Some(symbol);
+    let dimension = |symbol: &str, color: Color32| {
+        if is_marked(symbol) {
+            DimensionStyle { stroke: Stroke::new(2.2, accent), plate: Some(bg) }
+        } else {
+            DimensionStyle { stroke: Stroke::new(1.1, color), plate: None }
+        }
+    };
     let muted = ui.visuals().weak_text_color();
     let border_col = ui.visuals().widgets.noninteractive.bg_stroke.color;
 
@@ -910,13 +921,9 @@ pub fn paint_stackup_diagram(
                     } else {
                         Color32::from_rgb(14, 24, 14)
                     };
-                    painter.text(
-                        Pos2::new(rect.left() + 8.0, rect.center().y),
-                        Align2::LEFT_CENTER,
-                        er_text,
-                        FontId::proportional(13.0),
-                        er_col,
-                    );
+                    let at = Pos2::new(rect.left() + 8.0, rect.center().y);
+                    let style = dimension(&format!("ER{idx}"), er_col);
+                    style.text(&painter, at, Align2::LEFT_CENTER, &er_text, 13.0);
                 }
             }
             StackupLayerKind::Copper { content, .. } => match content.is_plane() {
@@ -981,17 +988,14 @@ pub fn paint_stackup_diagram(
                             // A flood covers the mask on the board, but not the mask on itself
                             let covered = copper().any(|c| c.x[0] < rect.left() + 8.0);
                             let y = if covered { cap.center().y } else { base.center().y };
-                            painter.text(
-                                Pos2::new(rect.left() + 8.0, y),
-                                Align2::LEFT_CENTER,
-                                er_text,
-                                FontId::proportional(13.0),
-                                if dark {
-                                    Color32::from_rgb(230, 248, 232)
-                                } else {
-                                    Color32::from_rgb(10, 22, 12)
-                                },
-                            );
+                            let color = if dark {
+                                Color32::from_rgb(230, 248, 232)
+                            } else {
+                                Color32::from_rgb(10, 22, 12)
+                            };
+                            let at = Pos2::new(rect.left() + 8.0, y);
+                            let style = dimension(&format!("ER{m_idx}"), color);
+                            style.text(&painter, at, Align2::LEFT_CENTER, &er_text, 13.0);
                         }
                     } else if signal_row.is_some() {
                         // Embedded copper lies in the dielectric that covers it, other copper in air
@@ -1133,7 +1137,8 @@ pub fn paint_stackup_diagram(
         draw_dashed_h_line(&painter, ext_left, ext_top, rect.top(), ext_col);
         draw_dashed_h_line(&painter, ext_left, ext_bottom, rect.bottom(), ext_col);
 
-        draw_v_arrow_dimension(&painter, dim_x, rect.top(), rect.bottom(), &label, ink);
+        let symbol = format!("{}{idx}", if layer.is_dielectric() { 'H' } else { 'T' });
+        draw_v_arrow_dimension(&painter, dim_x, rect.y_range(), &label, dimension(&symbol, ink));
     }
 
     // 4. Widths at the bottom (W, CW) and gaps (S, CS) below the copper, widths at the top (W0, CW0)
@@ -1167,14 +1172,16 @@ pub fn paint_stackup_diagram(
                 draw_dashed_v_line(&painter, x, sig_rect.bottom(), arrow_y + 4.0, drop_col);
             }
             let [x0, x1] = piece.x;
-            draw_h_arrow_dimension(&painter, x0, x1, arrow_y, &text(symbol, width_m), dim_col, false);
+            let style = dimension(symbol, dim_col);
+            draw_h_arrow_dimension(&painter, x0, x1, arrow_y, &text(symbol, width_m), style, false);
             if piece.lean != [0.0; 2] {
                 let [x0, x1] = piece.top_x();
                 for x in [x0, x1] {
                     draw_dashed_v_line(&painter, x, top_arrow_y - 4.0, sig_rect.top(), drop_col);
                 }
-                let label = text(&format!("{symbol}0"), width_m - 2.0 * layout.lean_m);
-                draw_h_arrow_dimension(&painter, x0, x1, top_arrow_y, &label, dim_col, true);
+                let symbol = format!("{symbol}0");
+                let label = text(&symbol, width_m - 2.0 * layout.lean_m);
+                draw_h_arrow_dimension(&painter, x0, x1, top_arrow_y, &label, dimension(&symbol, dim_col), true);
             }
         }
 
@@ -1193,7 +1200,7 @@ pub fn paint_stackup_diagram(
                     draw_dashed_v_line(&painter, x, sig_rect.bottom(), gap_arrow_y + 4.0, drop_col);
                 }
                 let label = text(symbol, gap_m);
-                draw_h_arrow_dimension(&painter, x0, x1, gap_arrow_y, &label, dim_col, false);
+                draw_h_arrow_dimension(&painter, x0, x1, gap_arrow_y, &label, dimension(symbol, dim_col), false);
             }
         }
 
@@ -1214,16 +1221,11 @@ pub fn paint_stackup_diagram(
             let label = if broadside.offset_m == 0.0 {
                 "BS = 0".to_owned()
             } else {
-                draw_h_arrow_dimension(&painter, x_left, x0.max(x1), y, "", dim_col, true);
+                draw_h_arrow_dimension(&painter, x_left, x0.max(x1), y, "", dimension("BS", dim_col), true);
                 text("BS", broadside.offset_m)
             };
-            painter.text(
-                Pos2::new(x_left + 5.0, y - 2.0),
-                Align2::LEFT_BOTTOM,
-                label,
-                FontId::proportional(12.0),
-                dim_col,
-            );
+            let at = Pos2::new(x_left + 5.0, y - 2.0);
+            dimension("BS", dim_col).text(&painter, at, Align2::LEFT_BOTTOM, &label, 12.0);
         }
     }
 
@@ -1483,19 +1485,38 @@ fn draw_dashed_v_line(painter: &egui::Painter, x: f32, y0: f32, y1: f32, color: 
     }
 }
 
+/// How a dimension or the name of a material is drawn.
+#[derive(Clone, Copy)]
+struct DimensionStyle {
+    /// Of the line. The text has its colour.
+    stroke: Stroke,
+    /// Behind the text of the one that is marked, as its colour doesn't stand out from every layer.
+    plate: Option<Color32>,
+}
+
+impl DimensionStyle {
+    fn text(self, painter: &egui::Painter, at: Pos2, align: Align2, text: &str, size: f32) {
+        let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(size), self.stroke.color);
+        let rect = align.anchor_size(at, galley.size());
+        if let Some(plate) = self.plate.filter(|_| !text.is_empty()) {
+            painter.rect_filled(rect.expand2(Vec2::new(3.0, 0.0)), 2.0, plate);
+        }
+        painter.galley(rect.min, galley, self.stroke.color);
+    }
+}
+
 fn draw_v_arrow_dimension(
     painter: &egui::Painter,
     x: f32,
-    y0: f32,
-    y1: f32,
+    y: egui::Rangef,
     label: &str,
-    color: Color32,
+    style: DimensionStyle,
 ) {
+    let (y0, y1, color) = (y.min, y.max, style.stroke.color);
     if (y1 - y0).abs() < 6.0 {
         return;
     }
-    let stroke = Stroke::new(1.1, color);
-    painter.line_segment([Pos2::new(x, y0 + 1.0), Pos2::new(x, y1 - 1.0)], stroke);
+    painter.line_segment([Pos2::new(x, y0 + 1.0), Pos2::new(x, y1 - 1.0)], style.stroke);
     // Arrowheads
     let ah = 4.0_f32;
     let aw = 2.6_f32;
@@ -1517,13 +1538,7 @@ fn draw_v_arrow_dimension(
         color,
         Stroke::NONE,
     ));
-    painter.text(
-        Pos2::new(x - 5.0, 0.5 * (y0 + y1)),
-        Align2::RIGHT_CENTER,
-        label,
-        FontId::proportional(12.0),
-        color,
-    );
+    style.text(painter, Pos2::new(x - 5.0, 0.5 * (y0 + y1)), Align2::RIGHT_CENTER, label, 12.0);
 }
 
 fn draw_h_arrow_dimension(
@@ -1532,14 +1547,14 @@ fn draw_h_arrow_dimension(
     x1: f32,
     y: f32,
     label: &str,
-    color: Color32,
+    style: DimensionStyle,
     above: bool,
 ) {
     if (x1 - x0).abs() < 8.0 {
         return;
     }
-    let stroke = Stroke::new(1.1, color);
-    painter.line_segment([Pos2::new(x0 + 1.0, y), Pos2::new(x1 - 1.0, y)], stroke);
+    let color = style.stroke.color;
+    painter.line_segment([Pos2::new(x0 + 1.0, y), Pos2::new(x1 - 1.0, y)], style.stroke);
     let ah = 4.0_f32;
     let aw = 2.6_f32;
     painter.add(Shape::convex_polygon(
@@ -1565,13 +1580,7 @@ fn draw_h_arrow_dimension(
     } else {
         (y + 4.0, Align2::CENTER_TOP)
     };
-    painter.text(
-        Pos2::new(0.5 * (x0 + x1), ty),
-        align,
-        label,
-        FontId::proportional(12.0),
-        color,
-    );
+    style.text(painter, Pos2::new(0.5 * (x0 + x1), ty), align, label, 12.0);
 }
 
 fn dielectric_stripe_fill(
@@ -1645,128 +1654,30 @@ fn icon_button(icon: MaterialIcon) -> egui::Button<'static> {
     egui::Button::new(icon).small().frame_when_inactive(false)
 }
 
-/// Shared symbolic length parameter row (`H1`, `W`, `S`, `Rb`, …) with `egui::Sides` alignment,
-/// and a `🔍` button to find it.
-///
-/// Returns `(value_changed, search_clicked)`.
-pub fn param_length_row(
-    ui: &mut egui::Ui,
-    symbol: &str,
-    value_m: &mut f64,
-    unit: LengthUnit,
-    range_m: std::ops::RangeInclusive<f64>,
-    is_active_search: bool,
-    search_enabled: bool,
-) -> (bool, bool) {
-    let mut changed = false;
-    let mut search_clicked = false;
-    egui::Sides::new().shrink_left().show(
-        ui,
-        |ui| {
-            ui.add_sized(
-                [36.0, 24.0],
-                egui::Label::new(egui::RichText::new(symbol).weak()),
-            );
-            let mut display = unit.from_m(*value_m);
-            let lo = unit.from_m(*range_m.start());
-            let hi = unit.from_m(*range_m.end());
-            let input_w = ui.available_width().max(54.0);
-            let number = egui::DragValue::new(&mut display).speed(unit.drag_speed_in_unit()).range(lo..=hi);
-            let resp = ui.add_sized([input_w, 24.0], number);
-            if resp.changed() {
-                *value_m = unit.to_m(display);
-                changed = true;
-            }
-        },
-        |ui| {
-            let mut btn = icon_button(icons::ICON_SEARCH);
-            if is_active_search {
-                btn = btn.fill(ui.visuals().selection.bg_fill);
-            }
-            if ui
-                .add_enabled(search_enabled, btn)
-                .on_hover_text(format!("Find {symbol} for the target"))
-                .clicked()
-            {
-                search_clicked = true;
-            }
-        },
-    );
-    (changed, search_clicked)
+/// With at least three digits after the point, and a fourth if it isn't 0.
+fn loss_text(tan: f64) -> String {
+    let text = format!("{tan:.4}");
+    text.strip_suffix('0').map_or(text.clone(), str::to_owned)
 }
 
-/// Shared symbolic dielectric constant row (`ER1`, `ER3`, …) combining a custom numeric input, a
-/// dielectric preset dropdown button (`▾`), and a `🔍` button to find it.
-///
-/// Returns `(value_changed, search_clicked)`.
-pub fn param_dielectric_er_row(
-    ui: &mut egui::Ui,
-    symbol: &str,
-    epsilon_r: &mut f32,
-    material_name: &mut String,
-    is_active_search: bool,
-    search_enabled: bool,
-) -> (bool, bool) {
-    let mut changed = false;
-    let mut search_clicked = false;
-    let mut picked_preset: Option<DielectricPreset> = None;
-    let cur_mat_hover = material_name.clone();
+/// The name of a material with its numbers.
+pub fn preset_label(preset: DielectricPreset) -> String {
+    let (name, er, tan) = (preset.name(), preset.epsilon_r(), preset.loss_tangent());
+    let loss = if tan > 0.0 { format!(", tan δ = {}", loss_text(tan.into())) } else { String::new() };
+    format!("{name} (εr = {er:.2}{loss})")
+}
 
-    egui::Sides::new().shrink_left().show(
-        ui,
-        |ui| {
-            ui.add_sized(
-                [36.0, 24.0],
-                egui::Label::new(egui::RichText::new(symbol).weak()),
-            );
-            let input_w = ui.available_width().max(54.0);
-            let hover = format!("Material: {cur_mat_hover} (drag/type custom εr or pick a preset)");
-            let number = egui::DragValue::new(epsilon_r).speed(0.05).range(1.0..=20.0);
-            let resp = ui.add_sized([input_w, 24.0], number).on_hover_text(hover);
-            if resp.changed() {
-                *material_name = "Custom".to_owned();
-                changed = true;
-            }
-        },
-        |ui| {
-            let mut search_btn = icon_button(icons::ICON_SEARCH);
-            if is_active_search {
-                search_btn = search_btn.fill(ui.visuals().selection.bg_fill);
-            }
-            if ui
-                .add_enabled(search_enabled, search_btn)
-                .on_hover_text(format!("Find {symbol} for the target"))
-                .clicked()
-            {
-                search_clicked = true;
-            }
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let preset_btn = ui
-                .add(
-                    icon_button(icons::ICON_ARROW_DROP_DOWN),
-                )
-                .on_hover_text(format!(
-                    "Select dielectric preset (current: {cur_mat_hover})"
-                ));
-            egui::Popup::menu(&preset_btn).show(|ui| {
-                ui.label(egui::RichText::new("Common PCB Dielectrics").strong());
-                ui.separator();
-                for &p in &DielectricPreset::ALL {
-                    let lbl = format!("{} (εr = {:.2})", p.name(), p.epsilon_r());
-                    if ui.button(lbl).clicked() {
-                        picked_preset = Some(p);
-                        ui.close();
-                    }
-                }
-            });
-        },
-    );
+/// The name of the material that has these numbers.
+pub fn material_name(epsilon_r: f32, loss_tangent: Option<f32>) -> String {
+    let is_same = |p: &DielectricPreset| (p.epsilon_r(), p.loss_tangent()) == (epsilon_r, loss_tangent.unwrap_or(0.0));
+    DielectricPreset::ALL.into_iter().find(is_same).map_or("Custom", DielectricPreset::name).to_owned()
+}
 
-    if let Some(p) = picked_preset {
-        *epsilon_r = p.epsilon_r();
-        *material_name = p.name().to_owned();
-        changed = true;
-    }
-
-    (changed, search_clicked)
+/// A field for a loss tangent, empty where there is none.
+pub fn loss_tangent_number(tan: &mut f64, max: f64) -> egui::DragValue<'_> {
+    egui::DragValue::new(tan)
+        .speed(0.0002)
+        .range(0.0..=max)
+        .custom_formatter(|tan, _| if tan > 0.0 { loss_text(tan) } else { String::new() })
+        .custom_parser(|text| if text.trim().is_empty() { Some(0.0) } else { text.trim().parse().ok() })
 }

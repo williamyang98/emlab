@@ -52,6 +52,28 @@ print(f"{stripline.label}: {line_2d.solve(stripline).tem.z_diff_ohms:.0f} ohm")
 
 There are also functions for ready-made examples, such as `LineConfig.stripline_50ohm_fr4()`.
 
+## The loss of a line
+
+`loss` says how much weaker a signal gets for each metre, at the frequencies you give it. For a pair, that is the
+differential signal. It uses the field that is already solved:
+
+```python
+line = LineConfig.from_preset("stripline_single")
+solved = line_2d.solve(line)
+for roughness_m in (None, 0.0, 3e-6):
+    lost = line_2d.loss(line.replace(copper_roughness_m=roughness_m), solved, [10e9])
+    print(f"{roughness_m}: {lost.dielectric_db_per_m[0]:.1f} + {lost.copper_db_per_m[0]:.1f} dB/m at 10 GHz")
+# None: 38.2 + 0.0 dB/m at 10 GHz
+# 0.0: 38.2 + 5.9 dB/m at 10 GHz
+# 3e-06: 38.2 + 9.8 dB/m at 10 GHz
+```
+
+- **The dielectrics** lose as much as the `loss_tangent` of their layers says. The presets have the 0.02 of FR-4, and
+  `LineConfig()` has none.
+- **The copper** loses if `copper_roughness_m` is given. It is Rz, as in the data sheet of a foil, and 0 is smooth copper.
+  The ground counts too, and copper without thickness has no loss.
+- **Only 2D has loss.** In 3D, lines have none.
+
 ## Comparing with a formula
 
 `analytics()` gives the textbook result for a config, or `None` where no formula covers it. Solved and
@@ -136,6 +158,8 @@ print(f"worst |S21|: {np.abs(network.s21[passband]).min():.2f}")
 
 The formula gives 50 ohm for this trace. The difference is the mesh: 0.4 mm cells put fewer than four
 across the trace.
+
+`examples/demo_line_2d_3d.py` solves one line in 2D and in 3D, and prints what both give and what only one of them does.
 
 ## Choosing a resolution
 

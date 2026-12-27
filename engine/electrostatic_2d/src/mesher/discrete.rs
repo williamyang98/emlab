@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CoordSystem2d, EdgeSpec, ElectrostaticError, Grid2d, OuterBoundary, Problem2d,
+    ContinuousScene2d, CoordSystem2d, CsgOp2d, EdgeSpec, ElectrostaticError, Grid2d, OuterBoundary, Problem2d,
+    RemoveTarget, Shape2d,
     scene::{MaterialId, NetId},
 };
 
@@ -27,6 +28,61 @@ pub struct DiscreteScene2d {
     pub(crate) open_x: Vec<f64>,
     /// Fraction of each vertical edge `(i, j)`–`(i, j + 1)` outside metal, per node.
     pub(crate) open_y: Vec<f64>,
+    /// The slanted sides of the copper. `None` if some of it is of another shape than [`Slant`] allows, such as round.
+    pub(crate) slants: Option<Vec<Slant>>,
+}
+
+/// A slanted side of copper between two horizontal surfaces, as etched traces have.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Slant {
+    pub ends: [[f64; 2]; 2],
+    /// Of length 1, into the metal.
+    pub inward: [f64; 2],
+}
+
+impl Slant {
+    /// Those of all conductors in `scene`. `None` if there are other shapes.
+    pub fn all_in(scene: &ContinuousScene2d) -> Option<Vec<Self>> {
+        let mut slants = Vec::new();
+        for op in scene.ops() {
+            let is_conductor = match op {
+                CsgOp2d::AddConductor { .. } => true,
+                CsgOp2d::Remove { target: None | Some(RemoveTarget::Net(_)), .. } => false,
+                _ => continue,
+            };
+            match op.shape() {
+                Shape2d::Rect { .. } | Shape2d::Segment { .. } => {}
+                Shape2d::Polygon { vertices } if is_conductor => slants.extend(Self::of(vertices)?),
+                _ => return None,
+            }
+        }
+        Some(slants)
+    }
+
+    fn of(vertices: &[[f64; 2]]) -> Option<Vec<Self>> {
+        let count = vertices.len();
+        let side = |k: usize| {
+            let [a, b] = [vertices[k % count], vertices[(k + 1) % count]];
+            (a, [b[0] - a[0], b[1] - a[1]])
+        };
+        let area: f64 = (0..count).map(side).map(|(a, d)| a[0] * d[1] - a[1] * d[0]).sum();
+        let is_flat = |d: [f64; 2]| d[1].abs() <= 1e-9 * d[0].abs();
+        let mut slants = Vec::new();
+        for k in 0..count {
+            let (from, d) = side(k);
+            if is_flat(d) || d[0].abs() <= 1e-9 * d[1].abs() {
+                continue;
+            }
+            if !is_flat(side(k + count - 1).1) || !is_flat(side(k + 1).1) {
+                return None;
+            }
+            // The metal is on the left of the sides if they go round against the clock
+            let length = d[0].hypot(d[1]) * area.signum();
+            let to = [from[0] + d[0], from[1] + d[1]];
+            slants.push(Self { ends: [from, to], inward: [-d[1] / length, d[0] / length] });
+        }
+        Some(slants)
+    }
 }
 
 impl DiscreteScene2d {

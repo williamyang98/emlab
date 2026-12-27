@@ -9,7 +9,7 @@ use egui_kittest::{Harness, kittest::{NodeT as _, Queryable as _}};
 use line_design::{Broadside, CoplanarGuard, GuardStitchingVias, LineConfig, LineTopology};
 use page_line::{CurvesView, LinePage, Tab};
 use rf_math::{LineParam, LineTarget};
-use visualiser_ui::{kittest, profiler_panel::SharedProfiler, ui::{icons, theme}};
+use visualiser_ui::{kittest, profiler_panel::SharedProfiler, ui::theme};
 
 struct State {
     page: LinePage,
@@ -47,7 +47,7 @@ fn harness(line: LineConfig) -> Page {
     *page.design_mut() = line;
     Harness::builder()
         .with_size([1440.0, 1000.0])
-        // The fields of the shared rows have no names yet
+        // The combo boxes of the left column have no names
         .with_accessibility_check(false)
         .with_step_dt(1.0 / 60.0)
         .with_context_setup(theme::install)
@@ -131,7 +131,6 @@ fn gpu_one_design_gives_both_results_and_they_say_what_they_are_of() {
 
     // Each solver has its own cells
     h.state_mut().page.design_mut().settings_2d.max_ratio = 1.4;
-    h.run_steps(2);
     assert!(!h.state().page.is_2d_solved());
     wait_for_2d(&mut h);
     assert_eq!(h.state().chip(), "Both up to date");
@@ -172,7 +171,7 @@ fn gpu_a_pair_has_all_its_modes_in_both_solvers() {
     wait_for_2d(&mut h);
     run_3d(&mut h);
     assert_eq!(h.state().chip(), "Both up to date");
-    assert_eq!((dashes(&h), h.query_all_by_label("n/a").count()), (0, 0));
+    assert_eq!((dashes(&h), h.query_all_by_label("n/a").count()), (0, 6), "only 2D has loss");
     for label in ["Zdiff (Ω)", "Zcommon (Ω)", "Zeven (Ω)", "Zodd (Ω)", "Coupling (%)", "Odd εr", "Even C (pF/cm)"] {
         h.get_by_label(label);
     }
@@ -189,18 +188,7 @@ fn gpu_the_button_beside_a_size_finds_it_in_2d() {
     let mut h = harness(single());
     wait_for_2d(&mut h);
     *h.state_mut().page.target_mut(LineTarget::Z0) = 70.0;
-    // The first is the height of the dielectric. That of the width is the first at the right
-    h.run_steps(2);
-    let buttons: Vec<_> = h.query_all_by_label(icons::ICON_SEARCH.codepoint).map(|node| node.rect()).collect();
-    assert!(buttons.len() >= 3, "{buttons:?}");
-    let right = buttons.iter().map(|rect| rect.left()).fold(0.0, f32::max);
-    let width = buttons.iter().find(|rect| rect.left() == right).unwrap().center();
-    h.hover_at(width);
-    h.run_steps(1);
-    h.drag_at(width);
-    h.run_steps(1);
-    h.drop_at(width);
-    h.run_steps(2);
+    click(&mut h, "Find W");
     step_until(&mut h, "found", |s| s.page.searched().is_none());
     wait_for_2d(&mut h);
     let width_m = h.state().page.design().trace_bottom_width_m();
@@ -243,6 +231,31 @@ fn gpu_the_curves_show_one_size_and_what_3d_measured() {
     h.run_steps(3);
     assert!(h.query_by_label("S-Parameters").is_none());
     h.get_by_label_contains("another kind of line");
+}
+
+/// The loss is worked out from the field that is there. So what only it uses starts no solver and outdates nothing.
+#[test]
+fn gpu_the_loss_follows_the_roughness_without_solving_again() {
+    let mut line = single();
+    line.stackup.set_all_copper_thickness_m(35e-6);
+    line.stackup.set_loss_tangent(Some(0.02));
+    line.copper_roughness_m = Some(0.0);
+    let mut h = harness(line);
+    wait_for_2d(&mut h);
+    for label in ["Loss (dB/m)", "in dielectrics", "in copper"] {
+        h.get_by_label(label);
+    }
+    h.state_mut().page.show(Tab::Curves);
+    h.run_steps(2);
+    step_until(&mut h, "a curve", |s| s.page.is_curve_solved());
+    h.state_mut().page.design_mut().copper_roughness_m = Some(3e-6);
+    h.run_steps(1);
+    assert!(h.state().page.is_2d_solved() && h.state().page.is_curve_solved());
+
+    h.state_mut().page.show_curves(CurvesView::Loss);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("2D has no results yet").is_none());
+    assert!(h.query_by_label_contains("Run 3D in the Calculator").is_none() && !h.state().page.has_3d());
 }
 
 /// What is only in 3D changes nothing in 2D, and an impossible design starts nothing.

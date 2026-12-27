@@ -7,11 +7,13 @@
 //! strips, so every workbench page looks and behaves the same.
 
 pub mod actions;
+pub mod cells;
 pub mod chrome;
 pub mod comparison;
 pub mod dock;
 pub mod gallery;
 pub mod info;
+pub mod layer_table;
 pub mod material;
 pub mod mesher_form;
 pub mod metrics;
@@ -21,6 +23,8 @@ pub mod preset_picker;
 pub mod search;
 pub mod settings;
 pub mod shell;
+pub mod sketch;
+pub mod spotlight;
 pub mod standard_tabs;
 pub mod theme;
 pub mod toast;
@@ -50,6 +54,7 @@ pub use settings::{
     FIELD_WIDTH, LengthSetting, SettingGrid, number_row, setting_row, with_dirty_outline, with_tone_outline,
 };
 pub use shell::{CalculateAction, calculate_button, camera_bar, cancel_button, playback_bar, run_progress_bar};
+pub use spotlight::Spotlight;
 pub use standard_tabs::{has_metrics, metrics_tab, plots_tab, tables_tab};
 pub use theme::{
     AccentSlider, MaterialIcon, Palette, Tone, ViewportPalette, icon_text, icons, legible,

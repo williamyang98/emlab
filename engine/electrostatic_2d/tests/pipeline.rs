@@ -2,10 +2,10 @@ use std::f64::consts::PI;
 
 use electrostatic_2d::{
     Aabb2d, Axis2d, ContinuousScene2d, CoordSystem2d, EPSILON_0, ElectrostaticError, Grid2d, Material2d,
-    Mesher2d, NetId, Problem2d, SceneSolver, Shape2d, Solution2d, Solve2d, SolveJob, SolveOutput, TemParameters, solve,
-    solve_tem,
+    Mesher2d, NetId, Problem2d, SceneSolver, Shape2d, Solution2d, Solve2d, SolveJob, SolveOutput, TemParameters,
+    TemResults2d, solve, solve_tem,
 };
-use rf_math::{ETA_0_SI, LineMode, square_coax_z0};
+use rf_math::{ETA_0_SI, LineMode, MU_0_SI, square_coax_z0};
 
 #[test]
 fn cylindrical_coaxial_capacitor_converges_second_order_and_matches_energy() {
@@ -321,6 +321,80 @@ fn copper_loss_of_a_square_coax_is_exact() {
     });
     eprintln!("{exact:.1} squares in a metre, off by {errors:.5?}");
     assert!(errors[0].abs() < 0.02 && errors[2].abs() < 0.004, "{errors:?}");
+}
+
+/// The shape of a trapezoid whose sides have all gone inwards by `deeper`.
+fn receded([bottom, top]: [f64; 2], [y_bottom, y_top]: [f64; 2], x: f64, deeper: f64) -> Shape2d {
+    let lean = 0.5 * (bottom - top) / (y_top - y_bottom);
+    // Half of the width at a height, for a side that goes in along its normal
+    let half = |y: f64| 0.5 * bottom - lean * (y - y_bottom) - deeper * lean.hypot(1.0);
+    let (low, high) = if y_top > y_bottom { (deeper, -deeper) } else { (-deeper, deeper) };
+    let (y0, y1) = (y_bottom + low, y_top + high);
+    Shape2d::trapezoid(x, y0, y1, 2.0 * half(y0), 2.0 * half(y1))
+}
+
+/// There is no formula for slanted sides. So these lines are solved again with copper that is really a bit thinner, on
+/// very fine grids. The traces of a pair are on two layers, the lower one plated upside down.
+#[test]
+fn copper_loss_of_slanted_sides_is_how_the_inductance_grows() {
+    const UM: f64 = 1e-6;
+    let line = |widths: [f64; 2], offset: Option<f64>, deeper: f64| {
+        let mut scene = ContinuousScene2d::cartesian();
+        let (gnd, p) = (scene.add_net("gnd"), scene.add_net("p"));
+        scene.add_conductor(gnd, Shape2d::rect([-600.0 * UM, -40.0 * UM], [600.0 * UM, -deeper]));
+        let heights = if offset.is_some() { [250.0 * UM, 285.0 * UM] } else { [100.0 * UM, 135.0 * UM] };
+        scene.add_conductor(p, receded(widths, heights, -0.5 * offset.unwrap_or(0.0), deeper));
+        if let Some(offset) = offset {
+            let n = scene.add_net("n");
+            scene.add_conductor(n, receded(widths, [150.0 * UM, 115.0 * UM], 0.5 * offset, deeper));
+        }
+        scene
+    };
+    let solve = |scene: ContinuousScene2d, cell: f64, corner: f64| {
+        let fine = Aabb2d::new([-220.0 * UM, 0.0], [220.0 * UM, 330.0 * UM]);
+        let mesher = Mesher2d::new().max_cell(40.0 * UM).max_ratio(1.3).refine(fine, cell).corner_cell(corner);
+        let mesher = mesher.padding_axis(Axis2d::X, 0.0, 0.0).padding_axis(Axis2d::Y, 100.0 * UM, 500.0 * UM);
+        let (discrete, mesh) = mesher.mesh(&scene).unwrap();
+        let signals: &[&str] = if scene.nets().len() > 2 { &["p", "n"] } else { &["p"] };
+        Solve2d::tem((scene, discrete, mesh), "gnd", signals).unwrap().run().unwrap()
+    };
+    let inductance = |results: &TemResults2d| {
+        let modes = results.modes();
+        modes.single.or(modes.differential()).unwrap().inductance_h_per_m()
+    };
+    let cases = [
+        ([200.0, 200.0], None),
+        ([200.0, 175.0], None),
+        ([200.0, 130.0], None),
+        ([200.0, 175.0], Some(0.0)),
+        ([200.0, 175.0], Some(60.0)),
+        // The left side of one trace is right above the right side of the other
+        ([200.0, 200.0], Some(200.0)),
+    ];
+    std::thread::scope(|scope| {
+        for (widths, offset) in cases {
+            scope.spawn(move || {
+                let (widths_m, offset_m) = (widths.map(|w| w * UM), offset.map(|o: f64| o * UM));
+                let at = |deeper: f64| inductance(&solve(line(widths_m, offset_m, deeper), 4.0 * UM, 0.25 * UM));
+                let step = 0.5 * UM;
+                let expected = (at(step) - at(-step)) / (2.0 * step) / MU_0_SI;
+                let found = [8.0, 4.0].map(|cell| {
+                    let results = solve(line(widths_m, offset_m, 0.0), cell * UM, cell * UM / 8.0);
+                    results.squares_per_m.unwrap() / expected - 1.0
+                });
+                eprintln!("{widths:?} {offset:?}: {expected:.0} squares in a metre, off by {found:.4?}");
+                assert!(found[0].abs() < 0.008 && found[1].abs() < 0.005, "{widths:?} {offset:?}: {found:?}");
+            });
+        }
+    });
+}
+
+#[test]
+fn round_copper_has_no_number_of_squares() {
+    let (scene, _) = coax(Shape2d::circle([0.0, 0.0], 1e-3), Shape2d::circle([0.0, 0.0], 0.4e-3));
+    let (discrete, mesh) = Mesher2d::new().max_cell(80e-6).mesh(&scene).unwrap();
+    let line = Solve2d::tem((scene, discrete, mesh), "gnd", &["sig"]).unwrap().run().unwrap();
+    assert_eq!(line.squares_per_m, None);
 }
 
 #[test]

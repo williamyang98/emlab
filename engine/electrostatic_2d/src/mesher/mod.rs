@@ -755,6 +755,7 @@ impl Mesher2d {
             net_nodes,
             open_x,
             open_y,
+            slants: discrete::Slant::all_in(scene),
         };
 
         Ok((discrete, report))

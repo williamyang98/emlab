@@ -24,6 +24,8 @@ need it:
 | Buttons, fields and checkboxes | `engine/visualiser_ui/src/ui/material.rs` |
 | Splits, panels and title bars | `engine/visualiser_ui/src/ui/panels.rs` |
 | View bar and docks | `engine/visualiser_ui/src/ui/view_bar.rs`, `dock.rs` |
+| Tables of layers and traces, and the cells of panels | `engine/visualiser_ui/src/ui/layer_table.rs`, `cells.rs` |
+| Small drawings with letters | `engine/visualiser_ui/src/ui/sketch.rs` |
 | Settings rows with hover help | `engine/visualiser_ui/src/ui/settings.rs` |
 | Mesher settings | `engine/visualiser_ui/src/ui/mesher_form.rs` (3D), `engine/electrostatic_2d_ui/src/mesher_form.rs` (2D) |
 | Searching a scene or board | `engine/visualiser_ui/src/ui/search.rs` |
@@ -260,8 +262,13 @@ The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
 ### Forms
 
 - Keep the primary parameter workspace uncluttered:
-  - Group related inputs in a compact 2-column grid with explicit unit selectors (`pcb_stackup::LengthUnit`,
-    `CopperUnit`, etc.) where physical units apply.
+  - Put sizes that every layer or trace has in a table with a row for each (`ui::layer_table`): the unit is in the title of
+    the column, a value that follows another is grey, and a click on a row selects its layer. Copper layers and
+    dielectrics have a table each.
+  - Put other inputs in the columns of `ui::cells::Cells`, with their unit in the field. All lengths share one selector
+    of the unit (`layer_table::size_unit_picker`), except the thickness of copper, which is in µm.
+  - Say what a letter such as `W` measures in a drawing, and mark it there while its field is in use (`ui::Spotlight`,
+    `ui::sketch`). A drawing with letters isn't to scale.
   - Put mesher settings in their own "Mesher" panel below the parameters, open by default. Don't
     write the form again: use `ui::mesher_3d_form` in a `ui::foldable_panel` for 3D and
     `electrostatic_2d_ui::mesher_2d_panel` for 2D, and give them the config's fields and the margins
@@ -270,9 +277,6 @@ The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
     fields of one panel line up with those of the next. `ui::setting_row` is for a single setting.
   - Give every setting help on hover that says what it is and what changing it does
     (`ui::setting_row`, `ui::LengthSetting`).
-  - Reuse shared input rows (`electrostatic_2d_ui::{param_length_row, param_dielectric_er_row}`)
-    for `egui::Sides`-aligned symbol + input + optional flush-right action button (`ICON_SEARCH`,
-    preset menu).
 
 ---
 

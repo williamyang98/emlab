@@ -3,138 +3,22 @@
 
 use std::f32::consts::TAU;
 
-use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
-use pcb_stackup::ui::{active_pcb_theme, layer_color, rgb_to_color32};
-use visualiser_ui::ui::Palette;
+use egui::{Align2, Rect, Shape, Stroke, Ui, Vec2, vec2};
+use visualiser_ui::ui::sketch::Sketch;
 
 use crate::{FeedEnd, ViaConfig, ViaShape};
 
 /// Half the height of a copper layer seen from the side.
 const COPPER: f32 = 3.0;
 
-/// A picture with symbols, in the colours of the board.
-pub(super) struct Sketch<'a> {
-    pub painter: Painter,
-    rect: Rect,
-    pub pal: &'a Palette,
-    /// The symbol of the field in use, which stands out.
-    marked: Option<&'a str>,
-    signal: Color32,
-    ground: Color32,
-    dielectric: Color32,
-    pub gold: Color32,
-}
-
-impl<'a> Sketch<'a> {
-    pub fn new(ui: &Ui, rect: Rect, config: &ViaConfig, marked: Option<&'a str>) -> Self {
-        let pal = Palette::of_ui(ui);
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 2, pal.well);
-        let stackup = &config.stackup;
-        let layer = |is: &dyn Fn(usize) -> bool| (0..stackup.layers.len()).find(|&i| is(i));
-        let color = |layer: Option<usize>| layer.map_or(pal.text_muted, |i| layer_color(ui, stackup, i));
-        let feed = config.feed_idx(FeedEnd::Entry);
-        Self {
-            painter,
-            rect,
-            pal,
-            marked,
-            signal: color(feed),
-            ground: color(layer(&|i| stackup.layers[i].is_ground() && Some(i) != feed)),
-            dielectric: color(layer(&|i| stackup.layers[i].is_dielectric())),
-            gold: rgb_to_color32(active_pcb_theme(ui.ctx()).palette().via_gold),
-        }
-    }
-
-    /// The point `x` right of the middle and `y` below the top.
-    fn at(&self, x: f32, y: f32) -> Pos2 {
-        pos2(self.rect.center().x + x, self.rect.top() + y)
-    }
-
-    /// Fills from `x0` to `x1` and from `y0` to `y1`, as in [`Self::at`].
-    fn fill(&self, [x0, x1]: [f32; 2], [y0, y1]: [f32; 2], color: Color32) {
-        self.painter.rect_filled(Rect::from_min_max(self.at(x0, y0), self.at(x1, y1)), 0, color);
-    }
-
-    fn half_width(&self) -> f32 {
-        0.5 * self.rect.width()
-    }
-
-    fn color(&self, symbol: &str) -> Color32 {
-        if self.marked == Some(symbol) { self.pal.accent } else { self.pal.text }
-    }
-
-    fn line(&self, symbol: &str) -> Stroke {
-        Stroke::new(if self.marked == Some(symbol) { 2.0 } else { 1.0 }, self.color(symbol))
-    }
-
-    fn text(&self, symbol: &str, at: Pos2, align: Align2) {
-        let galley = self.painter.layout_no_wrap(symbol.to_owned(), FontId::proportional(12.0), self.color(symbol));
-        let rect = align.anchor_size(at, galley.size());
-        self.painter.rect_filled(rect.expand2(vec2(2.0, 0.0)), 2, self.pal.well);
-        self.painter.galley(rect.min, galley, self.color(symbol));
-    }
-
-    /// From an edge to the end of a dimension line.
-    pub fn witness(&self, from: Pos2, to: Pos2) {
-        self.painter.extend(Shape::dashed_line(&[from, to], Stroke::new(1.0, self.pal.text_muted), 3.0, 2.0));
-    }
-
-    fn arrow_head(&self, tip: Pos2, towards: Vec2, stroke: Stroke) {
-        let back = tip - 5.0 * towards;
-        let side = 2.5 * towards.rot90();
-        self.painter.add(Shape::convex_polygon(vec![tip, back + side, back - side], stroke.color, Stroke::NONE));
-    }
-
-    /// A line with an arrow at both ends.
-    fn arrows(&self, symbol: &str, from: Pos2, to: Pos2) {
-        let stroke = self.line(symbol);
-        let along = (to - from).normalized();
-        self.painter.line_segment([from, to], stroke);
-        self.arrow_head(from, -along, stroke);
-        self.arrow_head(to, along, stroke);
-    }
-
-    /// [`Self::arrows`] with the symbol in the middle.
-    pub fn dimension(&self, symbol: &str, from: Pos2, to: Pos2) {
-        self.arrows(symbol, from, to);
-        self.text(symbol, from.lerp(to, 0.5), Align2::CENTER_CENTER);
-    }
-
-    /// The width of something narrow between `from` and `to`: arrows from outside, then the symbol `away` from it.
-    pub fn narrow_dimension(&self, symbol: &str, from: Pos2, to: Pos2, away: f32) {
-        let stroke = self.line(symbol);
-        for (tip, towards, length) in [(from, vec2(1.0, 0.0), 9.0), (to, vec2(-1.0, 0.0), away)] {
-            self.painter.line_segment([tip - length * towards, tip], stroke);
-            self.arrow_head(tip, towards, stroke);
-        }
-        self.text(symbol, to + vec2(away + 3.0, 0.0), Align2::LEFT_CENTER);
-    }
-
-    /// A plane from above, over the whole picture. Fainter than from the side, for the lines on it.
-    fn plane(&self) {
-        self.painter.rect_filled(self.rect, 2, self.ground.lerp_to_gamma(self.pal.well, 0.6));
-    }
-
-    /// A ground via from above.
-    fn ground_via(&self, at: Pos2, radius: f32, shape: ViaShape) {
-        let edge = Stroke::new(1.0, self.pal.well);
-        match shape {
-            ViaShape::Round => {
-                self.painter.circle(at, radius, self.gold, edge);
-            }
-            ViaShape::Square => {
-                let rect = Rect::from_center_size(at, Vec2::splat(1.8 * radius));
-                self.painter.rect(rect, 0, self.gold, edge, StrokeKind::Outside);
-            }
-        }
-    }
+fn sketch<'a>(ui: &Ui, rect: Rect, config: &ViaConfig, marked: Option<&'a str>) -> Sketch<'a> {
+    Sketch::new(ui, rect, &config.stackup, config.feed_idx(FeedEnd::Entry), marked)
 }
 
 /// The return vias from above, at their angles round the signal via.
 pub(super) fn return_vias(ui: &Ui, rect: Rect, config: &ViaConfig, marked: Option<&str>) {
     const VIA: f32 = 5.0;
-    let s = Sketch::new(ui, rect, config, marked);
+    let s = sketch(ui, rect, config, marked);
     let is_pair = config.is_differential();
     let (ring, apart, antipad) = if is_pair { (28.0, 20.0, 17.0) } else { (42.0, 0.0, 24.0) };
     let (middle, edge) = (0.5 * rect.height(), s.half_width());
@@ -162,7 +46,7 @@ pub(super) fn return_vias(ui: &Ui, rect: Rect, config: &ViaConfig, marked: Optio
         let points: Vec<_> = (0..=48).map(|k| centre + ring * Vec2::angled(TAU * k as f32 / 48.0)).collect();
         s.painter.extend(Shape::dashed_line(&points, Stroke::new(1.0, s.pal.text_muted), 3.0, 3.0));
         for &angle in &angles {
-            s.ground_via(at(barrel, angle), VIA, config.return_vias.via.shape);
+            s.ground_via(at(barrel, angle), VIA, config.return_vias.via.shape == ViaShape::Square);
         }
     }
 
@@ -181,7 +65,7 @@ pub(super) fn traces(ui: &Ui, rect: Rect, config: &ViaConfig, marked: Option<&st
     /// Of a trace, the gap of a pair and that to the pour, in a picture that is `FULL` wide.
     const WIDTHS: [f32; 3] = [30.0, 34.0, 28.0];
     const FULL: f32 = 190.0;
-    let s = Sketch::new(ui, rect, config, marked);
+    let s = sketch(ui, rect, config, marked);
     let edge = s.half_width();
     let [width, pair_gap, pour_gap] = WIDTHS.map(|x| x * (2.0 * edge / FULL).min(1.0));
     let bottom = 0.5 * rect.height() + 30.0;
@@ -222,7 +106,7 @@ pub(super) fn traces(ui: &Ui, rect: Rect, config: &ViaConfig, marked: Option<&st
 pub(super) fn via_fence(ui: &Ui, rect: Rect, config: &ViaConfig, marked: Option<&str>) {
     const VIA: f32 = 5.0;
     const PITCH: f32 = 40.0;
-    let s = Sketch::new(ui, rect, config, marked);
+    let s = sketch(ui, rect, config, marked);
     let shape = config.pour.fence.map_or(ViaShape::Round, |fence| fence.via.shape);
     let (middle, edge) = (0.5 * rect.height(), s.half_width());
     s.plane();
@@ -236,7 +120,7 @@ pub(super) fn via_fence(ui: &Ui, rect: Rect, config: &ViaConfig, marked: Option<
     let count = (edge / PITCH) as i32;
     for y in rows {
         for k in -count..=count {
-            s.ground_via(s.at(k as f32 * PITCH, y), VIA, shape);
+            s.ground_via(s.at(k as f32 * PITCH, y), VIA, shape == ViaShape::Square);
         }
     }
     s.narrow_dimension("Df", s.at(-PITCH - VIA, rows[0]), s.at(-PITCH + VIA, rows[0]), 9.0);

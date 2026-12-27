@@ -149,7 +149,7 @@ circuit.
 | `optimiser.rs` | The form of the Optimiser, its table and graphs |
 | `optimiser_runs.rs` | The optimiser of one solver, with its runs. Draws nothing |
 
-What this page shares with the Transmission Line page is in `engine/design_runs`. It knows neither vias nor lines: each
+What this page shares with the [Transmission Line page](./line_page) is in `engine/design_runs`. It knows neither vias nor lines: each
 page says how its solvers start, and when two designs give the same.
 
 | File in `engine/design_runs/src/` | What it has |
@@ -160,8 +160,9 @@ page says how its solvers start, and when two designs give the same.
 | `status.rs` | Whether the results fit the design. Draws nothing |
 
 The fields are in `engine/via_design/src/ui/`: `tables.rs` has the tables, `drawing.rs` the via beside the
-copper layers, `layers.rs` the fields of the drill and the panels, `form.rs` their cells, and `diagrams.rs` the
-diagrams. Tests drive them without a window or a GPU.
+copper layers, `layers.rs` the fields of the drill and the panels, `form.rs` the button that tunes a size, and `diagrams.rs`
+the diagrams. The rows, cells and drawings themselves are [shared with the other page](./line_page#in-the-code). Tests
+drive them without a window or a GPU.
 
 The 3D Workbench has the shell of the other 3D pages, and the page draws the other tabs. Both show the same bar, through
 `OtherParts` in `engine/visualiser_ui/src/ui/view_bar.rs`.

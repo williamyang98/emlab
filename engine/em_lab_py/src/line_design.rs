@@ -470,6 +470,7 @@ fn changed(
                 c.broadside =
                     value.extract::<Option<f64>>()?.map(|offset_m| Broadside { offset_m });
             }
+            "copper_roughness_m" => c.copper_roughness_m = value.extract()?,
             "settings_2d" => c.settings_2d = value.extract::<PySettings2d>()?.inner,
             "settings_3d" => c.settings_3d = value.extract::<PySettings3d>()?.inner,
             _ => return Ok(false),
@@ -638,6 +639,13 @@ impl PyLineConfig {
         self.inner.broadside.map(|b| b.offset_m)
     }
 
+    /// Roughness of the copper of the traces and the ground: Rz, as in data sheets of foils. 0 is smooth copper, which
+    /// still has a loss from its skin effect, and `None` is copper without any loss. Only 2D has a loss.
+    #[getter]
+    fn copper_roughness_m(&self) -> Option<f64> {
+        self.inner.copper_roughness_m
+    }
+
     #[getter]
     fn settings_2d(&self) -> PySettings2d {
         PySettings2d { inner: self.inner.settings_2d }
@@ -695,6 +703,7 @@ impl PyLineConfig {
                 etch,
                 ("coplanar_guard", guard),
                 ("broadside_offset_m", float_repr(self.broadside_offset_m())),
+                ("copper_roughness_m", float_repr(self.copper_roughness_m())),
                 ("settings_2d", self.settings_2d().__repr__()),
                 ("settings_3d", self.settings_3d().__repr__()),
             ],

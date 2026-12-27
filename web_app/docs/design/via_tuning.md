@@ -405,7 +405,7 @@ that isn't there.
 | `engine/via_3d/tests/via_optimiser.rs` | Every kind of via above on FDTD: slow, so only run when asked for |
 
 The slow tests check that the design can be built, is better than the original by a set factor, and has both traces on
-target. Together they take about 13 minutes. Add a name such as `inner_to_inner` for just one:
+target. Together they take about 16 minutes. Add a name such as `inner_to_inner` for just one:
 
 ```bash
 cargo test --release -p via_3d --test via_optimiser -- --ignored --nocapture --test-threads=3

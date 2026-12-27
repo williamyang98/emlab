@@ -2,6 +2,7 @@
 //! reusable across `via_25d` and `via_3d`.
 
 use pcb_stackup::LengthUnit;
+use visualiser_ui::ui;
 
 use super::{layers, tables};
 use crate::{ViaConfig, ViaSearchParam, preview3d::Editing};
@@ -16,42 +17,7 @@ pub struct PanelResponse {
 }
 
 /// What the 3D preview draws attention to.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Spotlight {
-    /// The parameter being dragged or typed into, which the camera turns to.
-    pub editing: Option<Editing>,
-    /// That of the control under the pointer, which is only marked.
-    pub pointed: Option<Editing>,
-}
-
-impl Spotlight {
-    /// Notes `what` while a control that `add_contents` adds is dragged, typed into or pointed at. The innermost of
-    /// nested ones counts.
-    pub fn watch<R>(&mut self, ui: &mut egui::Ui, what: Editing, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
-        let inner = ui.scope(add_contents);
-        let rect = inner.response.rect;
-        self.hold(ui, rect, what);
-        if self.pointed.is_none() && ui.rect_contains_pointer(rect) {
-            self.pointed = Some(what);
-        }
-        inner.inner
-    }
-
-    /// Notes `what` while a control in `rect` is dragged or typed into, unless there is something already.
-    pub fn hold(&mut self, ui: &egui::Ui, rect: egui::Rect, what: Editing) {
-        if self.editing.is_none() && is_held(ui, rect) {
-            self.editing = Some(what);
-        }
-    }
-}
-
-/// Whether a control in `rect` is dragged or typed into.
-pub(super) fn is_held(ui: &egui::Ui, rect: egui::Rect) -> bool {
-    let ctx = ui.ctx();
-    let within = |id| ctx.read_response(id).is_some_and(|r| rect.contains_rect(r.rect));
-    let held = [ctx.memory(|m| m.focused()), ctx.dragged_id()];
-    held.into_iter().flatten().any(within)
-}
+pub type Spotlight = ui::Spotlight<Editing>;
 
 /// What the fields of the tables and panels share.
 pub(super) struct Fields {

@@ -54,8 +54,9 @@ pub enum SolveOutput {
     Tem {
         tem: TemParameters,
         solutions: Vec<Solution2d>,
-        /// For the first of the `field_excitations`, whose voltages are 1 V apart. See
-        /// [`crate::TemResults2d::squares_per_m`].
+        /// See [`crate::TemResults2d::loss_tangent`].
+        loss_tangent: f64,
+        /// See [`crate::TemResults2d::squares_per_m`].
         squares_per_m: Option<f64>,
         /// How long it took (seconds).
         solve_s: f64,
@@ -128,9 +129,10 @@ impl SolveJob {
                     let plots = field_excitations.iter().map(|v| solved.solver.solve_nets_from(&solved.units, v));
                     plots.collect::<Result<_, _>>().map_err(|e| e.to_string())?
                 };
-                let squares_per_m = field_excitations.first().and_then(|voltages| solved.squares_per_m(voltages));
+                let loss_tangent = solved.loss_tangent().map_err(|e| e.to_string())?;
+                let squares_per_m = solved.squares_per_m();
                 let solve_s = 1e-9 * (scope::timing::now_ns() - started_ns) as f64;
-                SolveOutput::Tem { tem: solved.tem, solutions, squares_per_m, solve_s }
+                SolveOutput::Tem { tem: solved.tem, solutions, loss_tangent, squares_per_m, solve_s }
             }
         })
     }

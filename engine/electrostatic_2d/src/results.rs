@@ -419,6 +419,21 @@ impl TemParameters {
     }
 }
 
+/// Voltages 1 V apart that drive the single mode, or the odd one of a pair: as much charge on one net as is missing on
+/// the other. For an uneven pair, those aren't the same on both sides of ground. `None` for more nets.
+fn signal_voltages(capacitance: &CapacitanceMatrix) -> Option<Vec<(NetId, f64)>> {
+    match &capacitance.nets[..] {
+        [(net, _)] => Some(vec![(*net, 1.0)]),
+        [(p, _), (n, _)] => {
+            // The charge on both nets for 1 V on one of them
+            let [of_p, of_n] = [0, 1].map(|net| capacitance.get(0, net) + capacitance.get(1, net));
+            let p_volts = if is_grounded(capacitance) { of_n / (of_p + of_n) } else { 0.5 };
+            Some(vec![(*p, p_volts), (*n, p_volts - 1.0)])
+        }
+        _ => None,
+    }
+}
+
 /// See [`TemParameters::is_grounded`]. The charges on the nets cancel without ground, up to rounding.
 fn is_grounded(capacitance: &CapacitanceMatrix) -> bool {
     let largest = capacitance.data.iter().fold(0.0_f64, |max, c| max.max(c.abs()));
@@ -446,11 +461,23 @@ pub(crate) struct SolvedTem {
 }
 
 impl SolvedTem {
-    /// See [`crate::TemResults2d::squares_per_m`]. `net_voltages` are 1 V apart.
-    pub fn squares_per_m(&self, net_voltages: &[(NetId, f64)]) -> Option<f64> {
+    /// See [`crate::TemResults2d::squares_per_m`].
+    pub fn squares_per_m(&self) -> Option<f64> {
         let scene = self.solver.scene();
         let units = self.vacuum_units.as_ref().unwrap_or(&self.units);
-        squares_per_m(scene, &units.sum(net_voltages, scene.grid().num_nodes()))
+        let volts = signal_voltages(&self.tem.capacitance_vacuum)?;
+        squares_per_m(scene, &units.sum(&volts, scene.grid().num_nodes()))
+    }
+
+    /// See [`crate::TemResults2d::loss_tangent`].
+    pub fn loss_tangent(&self) -> Result<f64, ElectrostaticError> {
+        let scene = self.solver.scene();
+        match signal_voltages(&self.tem.capacitance) {
+            Some(volts) if scene.has_loss() => {
+                Ok(self.solver.solve_nets_from(&self.units, &volts)?.loss_tangent(scene))
+            }
+            _ => Ok(0.0),
+        }
     }
 }
 

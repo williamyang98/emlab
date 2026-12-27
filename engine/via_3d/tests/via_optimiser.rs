@@ -7,7 +7,7 @@
 //! cargo test --release -p via_3d --test via_optimiser -- --ignored --nocapture --test-threads=3
 //! ```
 //!
-//! All of them take about 13 minutes like this. More at once share the same GPU. With `--nocapture` each prints its
+//! All of them take about 16 minutes like this. More at once share the same GPU. With `--nocapture` each prints its
 //! runs.
 
 use gpu_common::tests::get_test_context;

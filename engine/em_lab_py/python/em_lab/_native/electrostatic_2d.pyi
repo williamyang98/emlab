@@ -390,6 +390,15 @@ class TemResults2d:
     def solutions(self) -> dict[str, Solution2d]:
         """`'signal'` (1 V), or for a pair `'differential'` (+0.5 V, -0.5 V) and `'common'`
         (1 V)."""
+    @property
+    def loss_tangent(self) -> float:
+        """That of the line as a whole, at 10 GHz, for its only mode or the odd one: each dielectric
+        counts by its share of the energy in the field."""
+    @property
+    def squares_per_m(self) -> float | None:
+        """How many ohms a metre of the copper has for each ohm of a square of its surface, for a
+        current in a thin skin. Copper without thickness has none. `None` if some copper is neither a
+        rectangle nor a trace with slanted sides."""
 
 
 def solve_tem(scene: DiscreteScene2d, reference: str) -> TemParameters:

@@ -5,8 +5,10 @@
 //! ```
 
 mod line;
+mod numbers;
 mod search;
 
 pub use electrostatic_2d::TemResults2d;
 pub use line::Line2d;
+pub use numbers::LineNumbers;
 pub use line_design::*;

@@ -20,6 +20,7 @@ from em_lab.electrostatic_2d import Material2d, Shape2d
 from em_lab.line_design import CoplanarGuard, LineConfig, Settings2d
 from em_lab.pcb_stackup import COPPER_OZ_M, DIELECTRIC_EPSILON_R, PcbStackup, StackupLayer
 from em_lab.rf_math import (
+    C0_SI,
     CoupledMicrostripAnalytics,
     MicrostripAnalytics,
     StriplineAnalytics,
@@ -237,6 +238,43 @@ def test_every_preset_is_matched() -> None:
         assert z0 == pytest.approx(target, rel=0.01), name
     with pytest.raises(ValueError, match="Invalid preset 'microstrip': expected one of 'microstrip_s"):
         LineConfig.from_preset("microstrip")  # type: ignore[arg-type]
+
+
+def test_a_line_loses_in_its_dielectrics_and_its_copper() -> None:
+    config = LineConfig.from_preset("stripline_differential")
+    assert config.copper_roughness_m == 0.0 and LineConfig().copper_roughness_m is None
+    results = transmission_line_2d.solve(config)
+    # All of the field is in the FR-4
+    assert results.loss_tangent == pytest.approx(0.02, rel=1e-4)
+    assert results.squares_per_m is not None and results.squares_per_m > 0.0
+
+    freqs_hz = np.array([1e9, 10e9])
+    smooth = transmission_line_2d.loss(config, results, freqs_hz)
+    np.testing.assert_array_equal(smooth.freqs_hz, freqs_hz)
+    exact = 20.0 / math.log(10.0) * math.pi * 10e9 * math.sqrt(4.4) * 0.02 / C0_SI
+    assert smooth.dielectric_db_per_m[1] == pytest.approx(exact, rel=2e-3)
+    # The skin effect alone goes with the square root of the frequency
+    assert smooth.copper_db_per_m[1] / smooth.copper_db_per_m[0] == pytest.approx(math.sqrt(10.0), rel=0.05)
+    np.testing.assert_allclose(smooth.total_db_per_m, smooth.dielectric_db_per_m + smooth.copper_db_per_m)
+
+    # Another roughness needs no new solve
+    rough = config.replace(copper_roughness_m=3e-6)
+    assert "copper_roughness_m=3e-6" in repr(rough) and rough != config
+    assert transmission_line_2d.loss(rough, results, freqs_hz).copper_db_per_m[1] > 1.3 * smooth.copper_db_per_m[1]
+    perfect = transmission_line_2d.loss(config.replace(copper_roughness_m=None), results, [10e9])
+    assert perfect.copper_db_per_m[0] == 0.0
+    with pytest.raises(ValueError, match="roughness"):
+        config.replace(copper_roughness_m=3e-3)
+    with pytest.raises(ValueError, match="freqs_hz"):
+        transmission_line_2d.loss(config, results, [-1.0])
+
+    # Round copper has a loss that isn't worked out
+    scene = transmission_line_2d.build(config)
+    scene.add_conductor("gnd", Shape2d.circle((0.0, 0.1 * MM), 0.03 * MM))
+    results = transmission_line_2d.solve(config, scene=scene)
+    assert results.squares_per_m is None
+    with pytest.raises(ValueError, match="isn't known"):
+        transmission_line_2d.loss(config, results, freqs_hz)
 
 
 def test_line_config_rejects_bad_arguments() -> None:

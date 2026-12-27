@@ -92,7 +92,7 @@ impl Solve2d<TemResults2d> {
             field_excitations,
         };
         Ok(Self::new(vec![job], move |outputs| {
-            let Ok([SolveOutput::Tem { tem, solutions, squares_per_m, solve_s }]) =
+            let Ok([SolveOutput::Tem { tem, solutions, loss_tangent, squares_per_m, solve_s }]) =
                 <[_; 1]>::try_from(outputs)
             else {
                 return Err("the solver returned something other than TEM parameters".to_owned());
@@ -105,6 +105,7 @@ impl Solve2d<TemResults2d> {
                 mesh,
                 tem,
                 solutions: labels.into_iter().map(str::to_owned).zip(solutions).take(fields).collect(),
+                loss_tangent,
                 squares_per_m,
                 solve_s,
             })
@@ -148,10 +149,12 @@ pub struct TemResults2d {
     pub tem: TemParameters,
     /// Named fields: the signal at 1 V, or for a pair the differential and then the common mode.
     pub solutions: Vec<(String, Solution2d)>,
-    /// What the copper of the signals and the ground adds up to for the signal or the differential mode: a metre of the
+    /// The loss tangent of the single or odd mode, see [`Solution2d::loss_tangent`].
+    pub loss_tangent: f64,
+    /// What the copper of the signals and the ground adds up to for the single or the odd mode: a metre of the
     /// line has as much resistance as this many squares of its surface, one after the other. At high frequency, where
-    /// the current only flows in a thin skin. `None` if the copper isn't made of rectangles. A sheet without thickness
-    /// has none.
+    /// the current only flows in a thin skin. `None` if some copper is neither a rectangle nor a trace with slanted
+    /// sides. A sheet without thickness has none.
     pub squares_per_m: Option<f64>,
     /// How long the solver took (seconds).
     pub solve_s: f64,
@@ -161,10 +164,5 @@ impl TemResults2d {
     /// Impedance, permittivity, and everything per length of each mode.
     pub fn modes(&self) -> LineModes {
         self.tem.modes()
-    }
-
-    /// The loss tangent of the single or differential mode, see [`Solution2d::loss_tangent`].
-    pub fn loss_tangent(&self) -> f64 {
-        self.solutions.first().map_or(0.0, |(_, field)| field.loss_tangent(&self.discrete))
     }
 }

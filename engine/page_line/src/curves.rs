@@ -2,7 +2,8 @@
 
 use egui_plot::{HLine, Legend, Line, LineStyle, MarkerShape, Plot, PlotPoints, Points, VLine};
 use line_design::LineConfig;
-use rf_math::{LineModes, LineParam, LineTarget};
+use rf_math::{DbPerM, LineLoss, LineModes, LineParam, LineTarget};
+use transmission_line_2d::LineNumbers;
 use transmission_line_3d::{LineResultKind, TransmissionLineResults};
 use visualiser_ui::{
     report::{PlotData, PlotSeries},
@@ -10,7 +11,8 @@ use visualiser_ui::{
 };
 
 use crate::{
-    LinePage, Source,
+    LOSS_GHZ, LinePage, NO_COPPER_LOSS, Source,
+    goals::Shown,
     size_curve::{SizeCurve, crossings},
 };
 
@@ -19,6 +21,7 @@ use crate::{
 pub enum CurvesView {
     #[default]
     Size,
+    Loss,
     Impedance,
     Permittivity,
     SParameters,
@@ -26,11 +29,13 @@ pub enum CurvesView {
 }
 
 impl CurvesView {
-    const ALL: [Self; 5] = [Self::Size, Self::Impedance, Self::Permittivity, Self::SParameters, Self::Voltages];
+    const ALL: [Self; 6] =
+        [Self::Size, Self::Loss, Self::Impedance, Self::Permittivity, Self::SParameters, Self::Voltages];
 
     fn name_and_help(self) -> (&'static str, &'static str) {
         match self {
             Self::Size => ("One Size", "What 2D gives over a range of one size"),
+            Self::Loss => ("Loss over Frequency", "What the dielectrics and the copper take of the signal, in 2D"),
             Self::Impedance => ("Z over Frequency", "Measured in 3D. 2D has one value for all frequencies"),
             Self::Permittivity => {
                 ("εr over Frequency", "The effective εr, measured in 3D. 2D has one value for all frequencies")
@@ -51,24 +56,24 @@ pub struct Curves {
     pub view: CurvesView,
     /// What varies. The page replaces it if the line doesn't have it.
     param: Option<LineParam>,
-    target: Option<LineTarget>,
+    shown: Option<Shown>,
     range: (f64, f64),
     curve: SizeCurve,
 }
 
 impl Curves {
     /// Keeps to what `line` has, with its own size inside the range.
-    fn fit_to(&mut self, line: &LineConfig) -> (LineParam, LineTarget) {
-        let (params, targets) = (line.params(), line.targets());
+    fn fit_to(&mut self, line: &LineConfig) -> (LineParam, Shown) {
+        let (params, all) = (line.params(), Shown::all_of(line));
         let kept = self.param.filter(|param| params.contains(param));
         let param = kept.unwrap_or(params[0]);
         let size = line.param_value(param).unwrap_or(0.0);
         if kept.is_none() || size < self.range.0 || size > self.range.1 {
             self.range = line.param_bounds(param);
         }
-        let target = self.target.filter(|target| targets.contains(target)).unwrap_or(targets[0]);
-        (self.param, self.target) = (Some(param), Some(target));
-        (param, target)
+        let shown = self.shown.filter(|shown| all.contains(shown)).unwrap_or(all[0]);
+        (self.param, self.shown) = (Some(param), Some(shown));
+        (param, shown)
     }
 
     /// Varies `param` over its usual range.
@@ -79,7 +84,7 @@ impl Curves {
 
     /// Whether the curve of one size is complete.
     pub fn is_solved(&self) -> bool {
-        !self.curve.is_running() && self.target.is_some_and(|t| !self.curve.points(t, self.range).is_empty())
+        !self.curve.is_running() && !self.curve.points(self.range, |_| Some(0.0)).is_empty()
     }
 }
 
@@ -97,28 +102,28 @@ impl LinePage {
                 }
             }
         });
-        if self.curves.view == CurvesView::Size {
-            self.size_ui(ui);
-        } else {
-            self.frequency_ui(ui);
+        match self.curves.view {
+            CurvesView::Size => self.size_ui(ui),
+            CurvesView::Loss => self.loss_ui(ui),
+            _ => self.frequency_ui(ui),
         }
     }
 
     /// One size against what it does, with the form for it on the left.
     fn size_ui(&mut self, ui: &mut egui::Ui) {
-        let (param, target) = self.curves.fit_to(&self.design);
+        let (param, shown) = self.curves.fit_to(&self.design);
         let repaint = ui.ctx().clone();
         let range = self.curves.range;
         self.curves.curve.follow(&self.design, param, range, move || repaint.request_repaint());
 
         ui::Split::left("line:curve").default_size(300.0).min_size(240.0).show(ui, |ui| {
             ui::panel_stack(ui, "line:curve_scroll", |ui| {
-                ui::panel(ui, "Curve", |ui| self.curve_form(ui, param, target));
-                ui::panel(ui, "Sizes for the Target", |ui| self.crossings_ui(ui, param, target));
+                ui::panel(ui, "Curve", |ui| self.curve_form(ui, param, shown));
+                ui::panel(ui, "Sizes for the Target", |ui| self.crossings_ui(ui, param, shown));
             });
         });
         ui::main_area(ui, |ui| {
-            let title = format!("{} by {}", target.name(), self.design.param_name(param));
+            let title = format!("{} by {}", self.shown_name(shown), self.design.param_name(param));
             ui::title_bar(ui, &title, |ui| {
                 if self.curves.curve.is_running() {
                     ui.spinner();
@@ -128,12 +133,12 @@ impl LinePage {
                 Some(why) => {
                     ui.centered_and_justified(|ui| ui.weak(icon_text(icons::ICON_ERROR, why)));
                 }
-                None => self.size_plot(ui, param, target),
+                None => self.size_plot(ui, param, shown),
             });
         });
     }
 
-    fn curve_form(&mut self, ui: &mut egui::Ui, param: LineParam, target: LineTarget) {
+    fn curve_form(&mut self, ui: &mut egui::Ui, param: LineParam, shown: Shown) {
         let line = &self.design;
         ui.label("Size");
         egui::ComboBox::from_id_salt("line:curve_param")
@@ -150,10 +155,10 @@ impl LinePage {
         ui.label("Shows");
         egui::ComboBox::from_id_salt("line:curve_target")
             .width(ui.available_width())
-            .selected_text(target.name())
+            .selected_text(shown.name())
             .show_ui(ui, |ui| {
-                for other in line.targets() {
-                    ui.selectable_value(&mut self.curves.target, Some(other), other.name());
+                for other in Shown::all_of(line) {
+                    ui.selectable_value(&mut self.curves.shown, Some(other), other.name());
                 }
             });
         ui.add_space(8.0);
@@ -174,12 +179,28 @@ impl LinePage {
             ui::number_row(ui, "From", help, false, number(from, 1.0..=0.95 * end));
             ui::number_row(ui, "To", help, false, number(to, 1.05 * start..=most.max(20.0)));
         }
-        ui::number_row(ui, "Target", "The dashed line in the plot", false, self.goals.field(target));
+        ui::number_row(ui, "Target", "The dashed line in the plot", false, self.goals.field(shown));
+        if shown == Shown::Loss {
+            self.loss_frequency_ui(ui);
+        }
+    }
+
+    fn shown_name(&self, shown: Shown) -> String {
+        match shown {
+            Shown::Target(target) => target.name().to_owned(),
+            Shown::Loss => format!("Loss at {} GHz", self.loss_ghz),
+        }
+    }
+
+    /// The solved sizes, and what the design has there of what is shown.
+    fn curve_points(&self, shown: Shown) -> Vec<[f64; 2]> {
+        let read = |numbers: &LineNumbers| shown.read(numbers, &self.design, self.loss_ghz * 1e9);
+        self.curves.curve.points(self.curves.range, read)
     }
 
     /// Every size where the curve meets the target, with a button to take it.
-    fn crossings_ui(&mut self, ui: &mut egui::Ui, param: LineParam, target: LineTarget) {
-        let found = crossings(&self.curves.curve.points(target, self.curves.range), self.goals.value(target));
+    fn crossings_ui(&mut self, ui: &mut egui::Ui, param: LineParam, shown: Shown) {
+        let found = crossings(&self.curve_points(shown), self.goals.value(shown));
         if found.is_empty() {
             let is_running = self.curves.curve.is_running();
             ui.weak(if is_running { "Solving…" } else { "The curve doesn't reach the target in this range." });
@@ -203,31 +224,36 @@ impl LinePage {
         if param.is_length() { self.designer.unit.format(size) } else { format!("{size:.2}") }
     }
 
-    fn size_plot(&self, ui: &mut egui::Ui, param: LineParam, target: LineTarget) {
+    fn size_plot(&self, ui: &mut egui::Ui, param: LineParam, shown: Shown) {
         let dark = ui.visuals().dark_mode;
         let muted = Palette::of(dark).text_muted;
         let unit = self.designer.unit;
         let scaled = |size: f64| if param.is_length() { unit.from_m(size) } else { size };
-        let points = self.curves.curve.points(target, self.curves.range);
+        let points = self.curve_points(shown);
         let formula: Vec<[f64; 2]> = points
             .iter()
             .filter_map(|&[size, _]| {
+                let Shown::Target(target) = shown else { return None };
                 let mut line = self.design.clone();
                 line.set_param(param, size);
                 Some([scaled(size), line.formula_value(target)?])
             })
             .collect();
         let size = self.design.param_value(param).map(scaled);
-        let of_design = |modes: Option<LineModes>| Some([size?, target.read(&modes?)?]);
-        let quick = of_design(self.quick.results_of(&self.design).map(|results| results.modes()));
+        let of_design = |value: Option<f64>| Some([size?, value?]);
+        let quick = self.quick.results_of(&self.design).map(LineNumbers::from);
+        let quick = of_design(quick.and_then(|numbers| shown.read(&numbers, &self.design, self.loss_ghz * 1e9)));
         let fdtd = self.fdtd_run().filter(|run| run.is_current);
-        let fdtd = of_design(fdtd.map(|run| run.results.modes()));
+        let fdtd = of_design(fdtd.and_then(|run| match shown {
+            Shown::Target(target) => target.read(&run.results.modes()),
+            Shown::Loss => None,
+        }));
 
         let name = self.design.param_name(param);
         let x_label = if param.is_length() { format!("{name} ({})", unit.label()) } else { name };
-        let y_label = match target.unit() {
-            "" => target.name().to_owned(),
-            unit => format!("{} ({unit})", target.name()),
+        let y_label = match shown.unit() {
+            "" => self.shown_name(shown),
+            unit => format!("{} ({unit})", self.shown_name(shown)),
         };
         Plot::new(("line:size_plot", x_label.as_str(), y_label.as_str()))
             .legend(Legend::default())
@@ -243,7 +269,7 @@ impl LinePage {
                 let solved: Vec<_> = points.iter().map(|&[size, value]| [scaled(size), value]).collect();
                 let color = Source::Solver2d.color(dark);
                 plot.line(Line::new(Source::Solver2d.name(), PlotPoints::from(solved)).width(1.8).color(color));
-                let goal = HLine::new("Target", self.goals.value(target)).color(muted);
+                let goal = HLine::new("Target", self.goals.value(shown)).color(muted);
                 plot.hline(goal.style(LineStyle::dashed_loose()));
                 if let Some(size) = size {
                     plot.vline(VLine::new("Design", size).color(muted).style(LineStyle::dotted_dense()));
@@ -255,6 +281,18 @@ impl LinePage {
                     }
                 }
             });
+    }
+
+    /// What the line loses over frequency in 2D, and in which of its materials.
+    fn loss_ui(&self, ui: &mut egui::Ui) {
+        let numbers = self.quick.results().map(LineNumbers::from);
+        ui::padded(ui, |ui| match numbers.and_then(|numbers| numbers.loss(&self.design)) {
+            Some(loss) => ui::cartesian_plot(ui, "line:loss", &loss_plot(&loss)),
+            None => {
+                let why = if numbers.is_some() { NO_COPPER_LOSS } else { "2D has no results yet." };
+                ui.centered_and_justified(|ui| ui.weak(why));
+            }
+        });
     }
 
     /// What 3D measured, with the values of 2D and the formula across it.
@@ -280,6 +318,28 @@ impl LinePage {
             }
             None => ui::cartesian_plot(ui, "line:curves", &plot),
         });
+    }
+}
+
+fn loss_plot(loss: &LineLoss) -> PlotData {
+    const POINTS: u32 = 200;
+    let (from, to) = LOSS_GHZ;
+    let at: Vec<_> = (0..=POINTS)
+        .map(|i| from + (to - from) * f64::from(i) / f64::from(POINTS))
+        .map(|ghz| (ghz, loss.db_per_m(ghz * 1e9)))
+        .collect();
+    let series = |name: &str, read: fn(&DbPerM) -> f64| {
+        PlotSeries::solid(name, at.iter().map(|(ghz, loss)| [*ghz, read(loss)]).collect())
+    };
+    PlotData {
+        title: CurvesView::Loss.name_and_help().0.to_owned(),
+        x_label: "Frequency (GHz)".to_owned(),
+        y_label: "Loss (dB/m)".to_owned(),
+        series: vec![
+            series("Total", DbPerM::total),
+            series("Dielectrics", |loss| loss.dielectric),
+            series("Copper", |loss| loss.copper),
+        ],
     }
 }
 

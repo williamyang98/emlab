@@ -24,6 +24,9 @@ pub struct CopperSurface {
 }
 
 impl CopperSurface {
+    /// More than any copper foil has.
+    pub const MAX_ROUGHNESS_M: f64 = 20e-6;
+
     /// How deep the current flows: at this depth, it is 1/e of that at the surface.
     pub fn skin_depth_m(&self, freq_hz: f64) -> f64 {
         (PI * freq_hz * MU_0_SI * self.conductivity_s_m).sqrt().recip()

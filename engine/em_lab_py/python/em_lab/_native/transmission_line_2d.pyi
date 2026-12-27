@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import numpy as np
+from numpy.typing import ArrayLike, NDArray
+
 from .electrostatic_2d import (
     ContinuousScene2d,
     DiscreteScene2d,
@@ -36,3 +39,26 @@ def solve(
     Pass `scene` to solve your own version of `build(config)`, with shapes added or carved away.
     Connect added copper to one of its nets: another net would turn the line into a coupled one.
     `mesher` replaces `mesher(config)`, for example to refine around an added shape."""
+
+
+class LineLoss:
+    """How much weaker a wave gets for each metre of a line, at each of `freqs_hz`."""
+
+    @property
+    def freqs_hz(self) -> NDArray[np.float64]: ...
+    @property
+    def total_db_per_m(self) -> NDArray[np.float64]: ...
+    @property
+    def dielectric_db_per_m(self) -> NDArray[np.float64]:
+        """What the dielectrics take, from the `loss_tangent` of each layer."""
+    @property
+    def copper_db_per_m(self) -> NDArray[np.float64]:
+        """What the copper takes on top, the ground included. 0 without a `copper_roughness_m`."""
+
+
+def loss(config: LineConfig, results: TemResults2d, freqs_hz: ArrayLike) -> LineLoss:
+    """The loss of `config`, or of its differential mode, from what `solve(config)` gave.
+
+    Solves nothing again, so `config` can also have another `copper_roughness_m` than the one that
+    was solved. Below about 50 MHz the current goes deeper into the copper than this takes into
+    account."""

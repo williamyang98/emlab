@@ -1,11 +1,12 @@
 //! The Calculator: the design, and the results of both solvers and the formula in one table.
 
 use design_runs::{Fit, Status};
-use rf_math::{LineMode, LineModes, LineTarget};
+use rf_math::{DbPerM, LineMode, LineModes, LineTarget};
+use transmission_line_2d::LineNumbers;
 use transmission_line_3d::{LineResultKind, TransmissionLineResults};
 use visualiser_ui::ui::{self, ComparedColumn, ComparedRow, Tone, icon_text, icons};
 
-use crate::{LinePage, Source, designer::Searching, size_search::Goal};
+use crate::{LinePage, LOSS_GHZ, NO_COPPER_LOSS, Source, designer::Searching, size_search::Goal};
 
 /// Wide enough for a title, and for numbers such as `103.52`.
 const COLUMN_WIDTH: f32 = 62.0;
@@ -72,6 +73,21 @@ fn capitalised(text: &str) -> String {
     chars.next().map_or(String::new(), |first| first.to_uppercase().chain(chars).collect())
 }
 
+/// The loss that 2D works out. `None` before there are results.
+fn loss_rows(numbers: Option<LineNumbers>, line: &line_design::LineConfig, loss_hz: f64) -> Vec<ComparedRow<'static>> {
+    let loss = numbers.map(|numbers| numbers.loss(line).map(|loss| loss.db_per_m(loss_hz)));
+    let row = |label: &str, help: &'static str, read: fn(&DbPerM) -> f64| {
+        let text = |loss: Option<DbPerM>| loss.map_or_else(|| "n/a".to_owned(), |loss| format!("{:.2}", read(&loss)));
+        let none = || Some("n/a".to_owned());
+        ComparedRow { label: label.to_owned(), help, cells: vec![loss.map(text), none(), none()] }
+    };
+    vec![
+        row("Loss (dB/m)", "How much weaker a signal gets for each metre. Of the odd mode of a pair", DbPerM::total),
+        row("in dielectrics", "From their loss tangents", |loss| loss.dielectric),
+        row("in copper", "From the resistance of its skin, where the current flows", |loss| loss.copper),
+    ]
+}
+
 /// What only a 3D run gives.
 fn fdtd_rows(results: &TransmissionLineResults) -> Vec<ComparedRow<'static>> {
     let LineResultKind::SingleEnded(line) = &results.kind else {
@@ -136,22 +152,31 @@ impl LinePage {
         let target = self.design.targets()[0];
         let help = "What the search buttons beside the sizes aim for";
         ui::number_row(ui, &format!("{} target", target.name()), help, false, self.goals.field(target));
+        self.loss_frequency_ui(ui);
+    }
+
+    pub(crate) fn loss_frequency_ui(&mut self, ui: &mut egui::Ui) {
+        let (from, to) = LOSS_GHZ;
+        let number = egui::DragValue::new(&mut self.loss_ghz).speed(0.1).range(from..=to).max_decimals(2);
+        ui::number_row(ui, "Loss at", "The frequency of the loss", false, number.suffix(" GHz"));
     }
 
     fn table_ui(&self, ui: &mut egui::Ui, status: &Status) {
         let dark = ui.visuals().dark_mode;
-        let quick = self.quick.results().filter(|_| self.quick_is_same_kind()).map(|results| results.modes());
+        let numbers = self.quick.results().filter(|_| self.quick_is_same_kind()).map(LineNumbers::from);
+        let quick = numbers.map(|numbers| numbers.modes);
         // Results of a single trace have no numbers for a pair
         let fdtd = self.fdtd_run().filter(|run| run.is_pair == self.design.is_coupled());
         let formula = self.design.analytics().and_then(Result::ok).map(|formula| formula.modes());
         let columns = [
             (Source::Solver2d, status.quick == Fit::Current),
-            (Source::Fdtd3d, fdtd.is_some_and(|run| run.is_current)),
+            (Source::Fdtd3d, fdtd.is_none_or(|run| run.is_current)),
             (Source::Formula, true),
         ]
         .map(|(source, is_current)| ComparedColumn { title: source.name(), color: source.color(dark), is_current });
         let modes = [quick, fdtd.map(|run| run.results.modes()), formula];
         let mut rows = mode_rows(&self.design, &modes);
+        rows.extend(loss_rows(numbers, &self.design, self.loss_ghz * 1e9));
         rows.extend(fdtd.iter().flat_map(|run| fdtd_rows(run.results)));
         ui::comparison_table(ui, COLUMN_WIDTH, &columns, &rows);
     }
@@ -192,6 +217,10 @@ impl LinePage {
         }
         if self.design.analytics().is_none() {
             note(None, icon_text(icons::ICON_INFO, "No formula covers this kind of line."));
+        }
+        let numbers = self.quick.results().map(LineNumbers::from);
+        if numbers.is_some_and(|numbers| numbers.loss(&self.design).is_none()) {
+            note(None, icon_text(icons::ICON_INFO, NO_COPPER_LOSS));
         }
     }
 

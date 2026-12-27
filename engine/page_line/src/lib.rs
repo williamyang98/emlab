@@ -2,6 +2,8 @@
 //!
 //! 2D follows the design ([`quick`]), as it takes well under 0.1 s. 3D runs when it is asked to ([`fdtd`]), and goes on
 //! whichever tab shows. The 3D Workbench has the shell of the other 3D pages, and the page draws the rest.
+//!
+//! @design(line_page)
 
 mod calculator;
 mod curves;
@@ -16,7 +18,7 @@ use design_runs::{Following, Going, Lazy3d, QuickSolver as _, Status, short_list
 use egui_wgpu::RenderState;
 use electrostatic_2d_ui::{Viewport2d, Workbench2dData};
 use line_design::{LineConfig, LinePreset};
-use rf_math::{LineParam, LineTarget};
+use rf_math::{LOSS_REFERENCE_HZ, LineParam, LineTarget};
 use transmission_line_3d::{Line3d, TransmissionLineResults};
 use visualiser_ui::{
     driver::SimSource as _,
@@ -83,6 +85,13 @@ impl Source {
     }
 }
 
+/// Where a loss is shown. The materials are made for up to 40 GHz, see [`rf_math::loss_shape`]. Below the start, the
+/// current goes deep into the copper.
+const LOSS_GHZ: (f64, f64) = (0.1, 40.0);
+
+/// Where a slanted side of one piece of copper ends in the middle of another.
+const NO_COPPER_LOSS: &str = "The loss of this shape of copper isn't known.";
+
 /// The results of a 3D run.
 #[derive(Clone, Copy)]
 struct FdtdRun<'a> {
@@ -99,6 +108,8 @@ pub struct LinePage {
     design: LineConfig,
     designer: LineDesigner,
     goals: Goals,
+    /// The frequency at which the loss is shown.
+    loss_ghz: f64,
     quick: Following<Solver2d>,
     search: SizeSearch,
     fdtd: Lazy3d<SolverFdtd>,
@@ -114,6 +125,7 @@ impl LinePage {
             design: LineConfig::from_preset(LinePreset::MicrostripSingle),
             designer: LineDesigner::default(),
             goals: Goals::default(),
+            loss_ghz: LOSS_REFERENCE_HZ / 1e9,
             quick: Following::default(),
             search: SizeSearch::default(),
             fdtd: Lazy3d::new(render_state),
@@ -200,10 +212,14 @@ impl LinePage {
         }
     }
 
-    /// Goes back to the design of the last 3D results. The settings of 2D stay.
+    /// Goes back to the design of the last 3D results. What only 2D uses stays.
     fn restore_design(&mut self) {
         if let Some((config, _)) = self.fdtd.driver().and_then(|driver| driver.latest()) {
-            self.design = LineConfig { settings_2d: self.design.settings_2d, ..config.0.clone() };
+            self.design = LineConfig {
+                settings_2d: self.design.settings_2d,
+                copper_roughness_m: self.design.copper_roughness_m,
+                ..config.0.clone()
+            };
         }
     }
 

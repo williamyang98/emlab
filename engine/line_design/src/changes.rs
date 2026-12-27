@@ -1,16 +1,18 @@
 //! What differs between two designs, in words, and which solver that matters to.
 
-use pcb_stackup::{LengthUnit, StackupLayer};
+use pcb_stackup::{LengthUnit, StackupLayer, StackupLayerKind};
 use rf_math::LineParam;
 
-use crate::{LineConfig, LineTopology};
+use crate::{LineConfig, LineTopology, Settings2d};
 
 impl LineConfig {
-    /// Whether 2D gives the same for both: it doesn't use the settings of a 3D run or stitching vias.
+    /// Whether 2D solves the same field for both: it doesn't use the settings of a 3D run or stitching vias. The loss
+    /// of the copper is worked out from the field afterwards.
     pub fn is_same_in_2d(&self, other: &Self) -> bool {
         // Most often they are equal
         self == other || {
             let mut same = Self { label: other.label.clone(), settings_3d: other.settings_3d, ..self.clone() };
+            same.copper_roughness_m = other.copper_roughness_m;
             if let (Some(guard), Some(others)) = (&mut same.coplanar_guard, other.coplanar_guard) {
                 guard.stitching = others.stitching;
             }
@@ -18,10 +20,26 @@ impl LineConfig {
         }
     }
 
+    /// This line with only what 3D uses. It has no loss, so what the materials are called doesn't matter either.
+    pub fn for_3d_only(&self) -> Self {
+        let mut line = Self {
+            label: String::new(),
+            stackup: self.stackup.clone().without_loss(),
+            copper_roughness_m: None,
+            settings_2d: Settings2d::default(),
+            ..self.clone()
+        };
+        for layer in &mut line.stackup.layers {
+            if let StackupLayerKind::Dielectric { material, .. } = &mut layer.kind {
+                material.clear();
+            }
+        }
+        line
+    }
+
     /// What was changed since `before` that matters in 3D, such as `W 0.30 → 0.34 mm`. Empty if nothing was.
     pub fn changes_in_3d_since(&self, before: &Self, unit: LengthUnit) -> Vec<String> {
-        let before = &Self { label: self.label.clone(), settings_2d: self.settings_2d, ..before.clone() };
-        if self == before {
+        if self.for_3d_only() == before.for_3d_only() {
             return Vec::new();
         }
         if kinds_of_layers(self) != kinds_of_layers(before) {
@@ -136,6 +154,11 @@ mod tests {
         assert_eq!(other.changes_in_3d_since(&line, LengthUnit::Mm).last().unwrap(), "stitching vias");
         other.coplanar_guard = None;
         assert!(!line.is_same_in_2d(&other));
+        other = LineConfig { copper_roughness_m: Some(2e-6), ..line.clone() };
+        assert!(line.is_same_in_2d(&other), "the field is the same");
+        other.stackup.set_loss_tangent(Some(0.01));
+        assert!(!line.is_same_in_2d(&other));
+        assert!(other.changes_in_3d_since(&line, LengthUnit::Mm).is_empty(), "3D has no loss");
         other = line.clone();
         other.settings_2d.max_ratio = 1.4;
         assert!(!line.is_same_in_2d(&other));

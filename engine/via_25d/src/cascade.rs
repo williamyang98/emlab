@@ -10,7 +10,7 @@ use std::ops::Mul;
 use electrostatic_2d::{DiscreteScene2d, EPSILON_0, Solution2d};
 use pcb_stackup::{StackupLayer, StackupLayerKind};
 use rf_math::{
-    C0_SI, Complex64, CopperSurface, MU_0_SI, TdrProfile, irfft_real, loss_shape,
+    C0_SI, Complex64, CopperSurface, MU_0_SI, TdrProfile, irfft_real, loss_factors, loss_shape,
     recommended_gaussian_pulse, rfft_real, rfftfreq,
 };
 use via_design::{
@@ -145,9 +145,7 @@ impl Abcd {
             return Self::tline(z0_ohms, vp_m_s, length_m, freq_hz);
         }
         let radians_per_m = 2.0 * PI * freq_hz / vp_m_s;
-        // The square roots of how much the capacitance and the inductance change
-        let c = (1.0 + loss_tangent * loss_shape(freq_hz)).sqrt();
-        let l = (1.0 + copper_ohms_per_m / (Complex64::i() * z0_ohms * radians_per_m)).sqrt();
+        let [l, c] = loss_factors(z0_ohms * radians_per_m, loss_tangent, copper_ohms_per_m, freq_hz);
         let theta = l * c * (radians_per_m * length_m);
         let z = z0_ohms * l / c;
         let (cos, j_sin) = (theta.cos(), Complex64::i() * theta.sin());

@@ -428,6 +428,8 @@ A trace then has a series impedance per metre, on top of its inductance. It is t
 | Squares in a metre | $\frac{1}{\mu_0} \cdot \frac{dL}{dn}$: how much the inductance grows when all copper recedes by $n$ (Wheeler's rule) | The field that the trace was solved with |
 
 - **Nothing is solved a second time.** To first order the field stays when the copper recedes, so only its energy has to be worked out on a grid that is stretched a little. The field is the one without dielectric, which the inductance is from anyway.
+- **Slanted sides work the same way.** The sides of etched copper cut through the cells. The grid lines through the two ends of a side move with its corners, and those between them in proportion, so the side is where it should be again. Other shapes, such as round copper beside a trace, have no result.
+- **The two traces of a pair needn't be alike.** The field is that of as much current on one as comes back on the other.
 - **The ground beside and under the trace counts too**, as its copper recedes with that of the trace. It has the same roughness.
 - **Rough copper** is Huray's model with the "cannonballs" of [Simonovich](https://blog.lamsimenterprises.com/2019/03/29/cannonball-huray-model-demystified/), which only needs $R_z$. Its usual form has just the loss. Ours has the inductance that must go with it, or the TDR would answer before the pulse arrives. The loss is the same. At most, rough copper loses 8.3 times as much as smooth copper.
 
@@ -439,7 +441,7 @@ A trace then has a series impedance per metre, on top of its inductance. It is t
 - **3D doesn't have it.** Its copper is perfect, so its $S_{21}$ is higher than that of 2.5D by the values above.
 - The resistance also lifts the TDR along a trace: by about 0.6 Ω for a pair of 100 Ω.
 
-**In the code:** `rf_math::copper` for the surface, `copper_loss.rs` in `engine/electrostatic_2d/src/` for the squares, and `TraceCopper` in `cascade.rs`.
+**In the code:** `rf_math::copper` for the surface, `copper_loss.rs` in `engine/electrostatic_2d/src/` for the squares, and `TraceCopper` in `cascade.rs`. The [Transmission Line page](../validation/lines#loss) and Python work out the dB/m of a line from the same squares, with `rf_math::LineLoss`.
 
 ## Looking at the circuit
 

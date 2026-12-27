@@ -5,7 +5,8 @@ use egui_kittest::{
     Harness,
     kittest::{NodeT as _, Queryable as _},
 };
-use pcb_stackup::{DielectricKind, PcbStackup};
+use line_design::TraceEtch;
+use pcb_stackup::{DielectricKind, PcbStackup, StackupLayerKind};
 use rf_math::LineTarget;
 use visualiser_ui::ui::{icons, theme};
 
@@ -23,7 +24,7 @@ type Panels = Harness<'static, State>;
 fn harness(line: LineConfig) -> Panels {
     let mut h = Harness::builder()
         .with_size([1200.0, 1100.0])
-        // The fields of the shared rows have no names yet
+        // The combo boxes of the left column have no names
         .with_accessibility_check(false)
         .with_context_setup(theme::install)
         .build_ui_state(
@@ -63,6 +64,20 @@ fn pick(h: &mut Panels, from: &str, to: &str) {
     click(h, to);
 }
 
+fn has(h: &Panels, label: &str) -> bool {
+    h.query_by_label(label).is_some()
+}
+
+/// Types `text` into the number called `label`.
+fn set(h: &mut Panels, label: &str, text: &str) {
+    click(h, label);
+    // The field holds the old number, all of it selected
+    h.get_by_label(label).type_text(text);
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+}
+
 fn assert_valid(h: &Panels) {
     h.state().line.validate().unwrap_or_else(|why| panic!("{why}: {:?}", h.state().line));
 }
@@ -78,7 +93,7 @@ fn painted(h: &Panels, text: &str) -> Vec<egui::Pos2> {
     }
     // The list of layers and the parameters have the same letters. The list is above the drawing, cut off where it
     // scrolls, and the parameters are in the next column
-    let parameters_x = h.get_by_label("Size Unit").rect().left();
+    let parameters_x = h.get_by_label("Copper loss (2D)").rect().left();
     let list = h.get_by_label("L0:").rect();
     let clips = h.output().shapes.iter().map(|clipped| clipped.clip_rect);
     let list_bottom = clips
@@ -89,6 +104,22 @@ fn painted(h: &Panels, text: &str) -> Vec<egui::Pos2> {
     h.output().shapes.iter().for_each(|clipped| visit(&clipped.shape, text, &mut found));
     found.retain(|pos| pos.x < parameters_x && pos.y > list_bottom);
     found
+}
+
+/// The texts painted in `color`.
+fn in_color(h: &Panels, color: egui::Color32) -> impl Iterator<Item = String> {
+    fn visit(shape: &egui::Shape, color: egui::Color32, found: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| visit(s, color, found)),
+            egui::Shape::Text(t) if t.galley.job.sections.iter().any(|section| section.format.color == color) => {
+                found.push(t.galley.text().to_owned());
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    h.output().shapes.iter().for_each(|clipped| visit(&clipped.shape, color, &mut found));
+    found.into_iter()
 }
 
 #[test]
@@ -112,11 +143,16 @@ fn guards_their_vias_and_the_etch_are_switched_and_the_trace_keeps_its_layer() {
     click(&mut h, "Vias");
     assert_eq!(guard(&h).unwrap().stitching, None);
 
-    let before = h.state().line.trace_etch_angle_deg();
-    click(&mut h, "W0");
-    assert!(matches!(h.state().line.trace_etch, TraceEtch::TopWidthM(_)));
-    click(&mut h, "Angle");
-    assert!(matches!(h.state().line.trace_etch, TraceEtch::AngleDeg(deg) if (deg - before).abs() < 1e-6));
+    click(&mut h, "Vias");
+    set(&mut h, "Pitch, guard", "2");
+    assert!((guard(&h).unwrap().stitching.unwrap().pitch_m - 2.0e-3).abs() < 1e-9);
+    set(&mut h, "Width, guard", "1.2");
+    set(&mut h, "Gap, guard", "0.3");
+    let own = guard(&h).unwrap();
+    assert!((own.guard_width_m.unwrap() - 1.2e-3).abs() < 1e-9 && (own.gap_m - 0.3e-3).abs() < 1e-9);
+    assert_valid(&h);
+    click(&mut h, "Find CS");
+    assert_eq!(h.state().searched, Some(LineParam::GuardGap));
 
     let signal = h.state().line.signal_layer_index;
     click(&mut h, "+ Top Mask");
@@ -132,12 +168,12 @@ fn broadside_traces_keep_their_two_layers() {
     let mut h = harness(LineConfig::default());
     let original = h.state().line.clone();
     let line = |h: &Panels| h.state().line.clone();
-    assert!(h.query_by_label_contains("Broadside Spacing").is_none());
+    assert!(h.query_by_label_contains("BS on L").is_none());
     click(&mut h, "Broadside");
     let layers = line(&h).signal_layers().unwrap();
     assert_eq!(line(&h).broadside, Some(line_design::Broadside::default()));
     assert_eq!(line(&h).plane_below_index(), None);
-    assert!(h.query_by_label_contains("Broadside Spacing").is_some());
+    assert!(has(&h, &format!("BS on L{}", layers[1])));
     assert!(h.query_by_label("Layer of the trace:").is_none());
     // There is no even mode without ground
     assert!(!line(&h).targets().contains(&LineTarget::ZComm));
@@ -177,7 +213,7 @@ fn the_controls_reach_every_kind_of_line() {
 
     pick(&mut h, "one trace per layer", "pair on each layer");
     assert!(line(&h).has_pair_per_layer() && line(&h).broadside.is_some());
-    assert!(h.query_by_label("Spacing (mm)").is_some());
+    assert!(has(&h, "S on L1"));
     assert_valid(&h);
 
     click(&mut h, "Coplanar guard");
@@ -186,7 +222,7 @@ fn the_controls_reach_every_kind_of_line() {
 
     pick(&mut h, "pair on each layer", "one trace per layer");
     assert!(!line(&h).has_pair_per_layer() && line(&h).is_coupled());
-    assert!(h.query_by_label("Spacing (mm)").is_none());
+    assert!(!has(&h, "S on L1"));
     assert_valid(&h);
 
     // The guards and the traces stay when broadside is switched off
@@ -207,26 +243,7 @@ fn the_broadside_spacing_is_edited_drawn_and_searched() {
         assert_eq!(painted(&h, label).len(), 1, "{label}");
     }
 
-    let field = |h: &Panels| {
-        let label = h.get_by_label("Broadside Spacing (mm)").rect();
-        let is_below = |r: egui::Rect| {
-            (0.0..30.0).contains(&(r.top() - label.bottom())) && label.x_range().intersects(r.x_range())
-        };
-        let mut fields = h.get_all_by_role(Role::SpinButton).map(|n| n.rect());
-        fields.find(|rect| is_below(*rect)).expect("a field for BS")
-    };
-    let click_at = |h: &mut Panels, pos: egui::Pos2| {
-        h.hover_at(pos);
-        h.drag_at(pos);
-        h.drop_at(pos);
-        h.run();
-    };
-    let pos = field(&h).center();
-    click_at(&mut h, pos);
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    h.event(egui::Event::Text("0.3".to_owned()));
-    h.key_press(egui::Key::Enter);
-    h.run();
+    set(&mut h, "BS on L3", "0.3");
     let offset_m = h.state().line.broadside.unwrap().offset_m;
     assert!((offset_m - 0.3e-3).abs() < 1e-9, "{offset_m}");
 
@@ -238,10 +255,96 @@ fn the_broadside_spacing_is_edited_drawn_and_searched() {
     h.run();
     assert_eq!(painted(&h, "0.30 mm").len(), 1);
 
-    let mut pos = field(&h).right_center();
-    pos.x += 20.0;
-    click_at(&mut h, pos);
+    click(&mut h, "Find BS");
     assert_eq!(h.state().searched, Some(LineParam::BroadsideOffset));
+}
+
+/// The width at the top and the angle say the same, and the one that was edited last stays.
+#[test]
+fn the_slope_is_set_as_a_width_or_an_angle() {
+    let mut h = harness(preset("Microstrip Single"));
+    let line = |h: &Panels| h.state().line.clone();
+    let layer = line(&h).signal_layer_index;
+    let [top, angle] = ["Top width", "Angle"].map(|label| format!("{label} on L{layer}"));
+    set(&mut h, &angle, "70");
+    assert_eq!(line(&h).trace_etch, TraceEtch::AngleDeg(70.0));
+    let top_m = line(&h).trace_top_width_m();
+    assert!(top_m < line(&h).trace_bottom_width_m());
+    // Looking at the other one, or going through it, changes nothing
+    click(&mut h, &top);
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(line(&h).trace_etch, TraceEtch::AngleDeg(70.0));
+
+    set(&mut h, &top, "0.1");
+    assert!(matches!(line(&h).trace_etch, TraceEtch::TopWidthM(top_m) if (top_m - 0.1e-3).abs() < 1e-9));
+    // A narrower trace takes its top along
+    set(&mut h, &format!("W on L{layer}"), "0.08");
+    assert!((line(&h).trace_top_width_m() - 0.08e-3).abs() < 1e-9);
+    assert_valid(&h);
+
+    set(&mut h, &format!("Thickness of L{layer}"), "0");
+    for label in [&top, &angle] {
+        assert!(h.get_by_label(label).accesskit_node().is_disabled(), "{label}");
+    }
+}
+
+/// Each copper layer has its own thickness, and a click on any row selects its layer everywhere.
+#[test]
+fn the_layers_are_edited_and_selected_by_themselves() {
+    let mut h = harness(preset("Stripline Single"));
+    let copper = h.state().line.stackup.copper_indices();
+    let before: Vec<_> = h.state().line.stackup.layers.iter().map(|layer| layer.thickness_m).collect();
+    set(&mut h, &format!("Thickness of L{}", copper[2]), "70");
+    for (i, layer) in h.state().line.stackup.layers.iter().enumerate() {
+        let expected = if i == copper[2] { 70.0e-6 } else { before[i] };
+        assert!((layer.thickness_m - expected).abs() < 1e-12, "L{i}");
+    }
+    assert_eq!(h.state().designer.selected_layer, Some(copper[2]));
+    assert_valid(&h);
+
+    click(&mut h, "Find H1");
+    assert_eq!(h.state().searched, Some(LineParam::LayerThickness(1)));
+    click(&mut h, "Find ER3");
+    assert_eq!(h.state().searched, Some(LineParam::LayerEpsilonR(3)));
+}
+
+/// The drawing marks what the size under the pointer measures, with letters and with numbers.
+#[test]
+fn the_size_in_use_is_marked_in_the_drawing() {
+    let mut h = harness(preset("Stripline Coplanar Differential"));
+    let marked = |h: &Panels| h.state().designer.marked.clone();
+    assert_eq!(marked(&h), None);
+    let fields = [
+        ("W on L2", "W"),
+        ("S on L2", "S"),
+        ("Angle on L2", "W0"),
+        ("Gap, guard", "CS"),
+        ("Thickness of L2", "T2"),
+        ("Height of L1", "H1"),
+        ("Dielectric constant of L3", "ER3"),
+    ];
+    for (field, symbol) in fields {
+        h.get_by_label(field).hover();
+        h.run();
+        assert_eq!(marked(&h).as_deref(), Some(symbol), "{field}");
+        let accent = visualiser_ui::ui::Palette::of(true).accent;
+        for has_numbers in [false, true] {
+            h.state_mut().designer.has_numbers = has_numbers;
+            h.run();
+            let is_drawn = in_color(&h, accent).any(|text| has_numbers || text == symbol);
+            assert!(is_drawn, "{field}, numbers: {has_numbers}");
+        }
+        h.state_mut().designer.has_numbers = false;
+    }
+    // One that is typed into stays marked when the pointer leaves
+    click(&mut h, "W on L2");
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run();
+    assert_eq!(marked(&h).as_deref(), Some("W"));
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert_eq!(marked(&h), None);
 }
 
 /// What is locked while the line is broadside, with the rows of its layers in view.
@@ -311,6 +414,31 @@ fn broadside_presets_load_and_switch() {
         assert_eq!(h.state().line.broadside, preset.broadside);
         assert_valid(&h);
     }
+}
+
+/// A material brings its loss, and another εr keeps it.
+#[test]
+fn the_losses_of_the_materials_are_edited() {
+    let mut h = harness(LineConfig::default());
+    let core = h.state().line.stackup.layers.iter().position(|layer| layer.is_dielectric()).unwrap();
+    let field = format!("Loss tangent of L{core}");
+    let layer = |h: &Panels| h.state().line.stackup.layers[core].clone();
+    assert_eq!(layer(&h).loss_tangent(), None);
+    set(&mut h, &field, "0.012");
+    assert_eq!(layer(&h).loss_tangent(), Some(0.012));
+    let StackupLayerKind::Dielectric { material, .. } = &layer(&h).kind else { panic!("a dielectric") };
+    assert_eq!(material, "Custom");
+    set(&mut h, &field, "0");
+    assert_eq!(layer(&h).loss_tangent(), None);
+
+    assert!(!has(&h, "Roughness, traces"));
+    click(&mut h, "Copper loss (2D)");
+    assert_eq!(h.state().line.copper_roughness_m, Some(0.0));
+    set(&mut h, "Roughness, traces", "2.5");
+    assert!((h.state().line.copper_roughness_m.unwrap() - 2.5e-6).abs() < 1e-12);
+    assert_valid(&h);
+    click(&mut h, "Copper loss (2D)");
+    assert_eq!(h.state().line.copper_roughness_m, None);
 }
 
 /// Picking a preset replaces the whole design.

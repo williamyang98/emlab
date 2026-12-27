@@ -8,6 +8,7 @@ use std::f64::consts::{E, PI};
 pub mod copper;
 pub mod dielectric;
 pub mod line;
+pub mod line_loss;
 pub mod line_search;
 pub mod param_search;
 pub mod search;
@@ -18,6 +19,7 @@ pub use dielectric::{
     permittivity_with_loss,
 };
 pub use line::{LineAnalytics, LineMode, LineModes};
+pub use line_loss::{DbPerM, LineCopper, LineLoss, loss_factors};
 pub use line_search::{LineParam, LinePlanes, LineTarget};
 pub use param_search::{
     ParamSearch, SearchDesign, SearchEstimate, SearchPoint, SearchSpec, SpecOf,

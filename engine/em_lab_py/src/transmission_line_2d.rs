@@ -1,10 +1,13 @@
-//! `em_lab.transmission_line_2d`: PCB line cross-sections, from a `LineConfig` to impedances.
+//! `em_lab.transmission_line_2d`: PCB line cross-sections, from a `LineConfig` to impedances and losses.
 
 use gpu_common::profile_scope;
+use numpy::{AllowTypeChange, PyArrayLike1};
 use pyo3::prelude::*;
+use rf_math::DbPerM;
 use transmission_line_2d::Line2d;
 
 use crate::{
+    arrays::{Reals, reals},
     electrostatic_2d::{PyContinuousScene2d, PyDiscreteScene2d, PyMeshReport2d, PyMesher2d, PyTemResults2d},
     line_design::PyLineConfig,
     value_err,
@@ -60,9 +63,51 @@ fn solve(
     PyTemResults2d::new(py, results)
 }
 
+/// How much weaker a wave gets for each metre of a line, at each of `freqs_hz`.
+#[pyclass(name = "LineLoss", module = "em_lab.transmission_line_2d", frozen, get_all)]
+pub struct PyLineLoss {
+    freqs_hz: Reals,
+    total_db_per_m: Reals,
+    /// What the dielectrics take.
+    dielectric_db_per_m: Reals,
+    /// What the copper takes on top.
+    copper_db_per_m: Reals,
+}
+
+/// The loss of `config`, or of its differential mode, from what `solve(config)` gave. Solves nothing again.
+#[pyfunction]
+fn loss(
+    py: Python<'_>,
+    config: &PyLineConfig,
+    results: &PyTemResults2d,
+    freqs_hz: PyArrayLike1<'_, f64, AllowTypeChange>,
+) -> PyResult<PyLineLoss> {
+    let freqs: Vec<f64> = freqs_hz.as_array().to_vec();
+    if !freqs.iter().all(|f| f.is_finite() && *f >= 0.0) {
+        return Err(value_err("freqs_hz must be 0 or more"));
+    }
+    let numbers = results.numbers();
+    if numbers.modes.single.is_none() && numbers.modes.odd.is_none() {
+        return Err(value_err("results must be of one trace or a pair"));
+    }
+    let loss = numbers.loss(&config.inner).ok_or_else(|| {
+        value_err("the loss of this shape of copper isn't known: copper_roughness_m=None leaves it out")
+    })?;
+    let lost: Vec<DbPerM> = freqs.iter().map(|&f| loss.db_per_m(f)).collect();
+    let of = |read: fn(&DbPerM) -> f64| reals(py, lost.iter().map(read).collect());
+    Ok(PyLineLoss {
+        total_db_per_m: of(DbPerM::total),
+        dielectric_db_per_m: of(|lost| lost.dielectric),
+        copper_db_per_m: of(|lost| lost.copper),
+        freqs_hz: reals(py, freqs),
+    })
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(build, m)?)?;
     m.add_function(wrap_pyfunction!(mesher, m)?)?;
     m.add_function(wrap_pyfunction!(mesh, m)?)?;
-    m.add_function(wrap_pyfunction!(solve, m)?)
+    m.add_function(wrap_pyfunction!(solve, m)?)?;
+    m.add_class::<PyLineLoss>()?;
+    m.add_function(wrap_pyfunction!(loss, m)?)
 }

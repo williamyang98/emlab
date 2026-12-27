@@ -2,8 +2,8 @@
 
 use electrostatic_2d::RunningSolve2d;
 use line_design::LineConfig;
-use rf_math::{LineModes, LineParam, LineTarget};
-use transmission_line_2d::{Line2d, TemResults2d};
+use rf_math::LineParam;
+use transmission_line_2d::{Line2d, LineNumbers, TemResults2d};
 
 /// Solves in a curve. One more than a power of two, so that each can be halfway between those before.
 const POINTS: usize = 33;
@@ -15,7 +15,7 @@ const MAX_RUNNING: usize = 4;
 pub struct SizeCurve {
     of: Option<(LineConfig, LineParam)>,
     /// By size, in order. `Err` where the line can't be made.
-    points: Vec<(f64, Result<LineModes, String>)>,
+    points: Vec<(f64, Result<LineNumbers, String>)>,
     running: Vec<(f64, RunningSolve2d<TemResults2d>)>,
 }
 
@@ -58,11 +58,11 @@ impl SizeCurve {
         let mut solved = Vec::new();
         self.running.retain_mut(|(size, solve)| {
             let Some(results) = solve.poll() else { return true };
-            solved.push((*size, results.map(|results| results.modes())));
+            solved.push((*size, results.map(|results| LineNumbers::from(&results))));
             false
         });
-        for (size, modes) in solved {
-            self.insert(size, modes);
+        for (size, numbers) in solved {
+            self.insert(size, numbers);
         }
         for size in sizes(param, range) {
             if self.running.len() >= MAX_RUNNING {
@@ -79,26 +79,26 @@ impl SizeCurve {
         }
     }
 
-    fn insert(&mut self, size: f64, modes: Result<LineModes, String>) {
+    fn insert(&mut self, size: f64, numbers: Result<LineNumbers, String>) {
         let place = self.points.partition_point(|&(other, _)| other < size);
-        self.points.insert(place, (size, modes));
+        self.points.insert(place, (size, numbers));
     }
 
     pub fn is_running(&self) -> bool {
         !self.running.is_empty()
     }
 
-    /// The size and what `target` is there, for what is solved in `range`.
-    pub fn points(&self, target: LineTarget, range: (f64, f64)) -> Vec<[f64; 2]> {
+    /// The size and what `read` gives there, for what is solved in `range`.
+    pub fn points(&self, range: (f64, f64), read: impl Fn(&LineNumbers) -> Option<f64>) -> Vec<[f64; 2]> {
         let slack = 1e-6 * range.1.abs();
         let inside = |size: f64| size >= range.0 - slack && size <= range.1 + slack;
         let points = self.points.iter().filter(|&&(size, _)| inside(size));
-        points.filter_map(|(size, modes)| Some([*size, target.read(modes.as_ref().ok()?)?])).collect()
+        points.filter_map(|(size, numbers)| Some([*size, read(numbers.as_ref().ok()?)?])).collect()
     }
 
     /// Why there is no curve, if the line can't be made with any of the sizes.
     pub fn error(&self) -> Option<&str> {
-        let mut errors = self.points.iter().map(|(_, modes)| modes.as_ref().err());
+        let mut errors = self.points.iter().map(|(_, numbers)| numbers.as_ref().err());
         let first = errors.next()??;
         errors.all(|error| error.is_some()).then_some(first.as_str())
     }
@@ -123,6 +123,8 @@ pub fn crossings(points: &[[f64; 2]], value: f64) -> Vec<f64> {
 
 #[cfg(test)]
 mod tests {
+    use rf_math::LineTarget;
+
     use super::*;
 
     #[test]
@@ -155,24 +157,29 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         };
         let range = (0.5e-3, 3e-3);
+        let z0 = |numbers: &LineNumbers| LineTarget::Z0.read(&numbers.modes);
         finish(&mut curve, &line, range);
-        let points = curve.points(LineTarget::Z0, range);
+        let points = curve.points(range, z0);
         assert_eq!(points.len(), POINTS);
         assert!(points.windows(2).all(|pair| pair[1][0] > pair[0][0] && pair[1][1] < pair[0][1]), "{points:?}");
         let [width_m] = crossings(&points, 50.0)[..] else { panic!("{points:?}") };
         let mut found = line.clone();
         found.set_param(LineParam::TraceWidth, width_m);
-        let z0 = Line2d(found.clone()).solve().unwrap().modes().single.unwrap().z0_ohms;
-        assert!((z0 - 50.0).abs() < 0.2, "{z0}");
+        let solved = Line2d(found.clone()).solve().unwrap().modes().single.unwrap().z0_ohms;
+        assert!((solved - 50.0).abs() < 0.2, "{solved}");
 
         // The size of the design isn't part of the curve
         curve.follow(&found, LineParam::TraceWidth, range, || ());
         assert!(!curve.is_running());
         finish(&mut curve, &line, (0.5e-3, 2e-3));
-        assert!(curve.points(LineTarget::Z0, range).len() > POINTS);
+        assert!(curve.points(range, z0).len() > POINTS);
+        // Nor is how rough the copper is
+        found.copper_roughness_m = Some(2e-6);
+        curve.follow(&found, LineParam::TraceWidth, range, || ());
+        assert!(curve.points(range, z0).len() > POINTS && !curve.is_running());
         let mut other = line.clone();
         other.set_param(LineParam::LayerEpsilonR(1), 3.0);
         curve.follow(&other, LineParam::TraceWidth, range, || ());
-        assert!(curve.points(LineTarget::Z0, range).is_empty(), "of another line");
+        assert!(curve.points(range, z0).is_empty(), "of another line");
     }
 }

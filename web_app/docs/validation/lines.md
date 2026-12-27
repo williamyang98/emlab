@@ -106,6 +106,26 @@ The same solver takes the [loss of the copper](../design/via_25d_solver#loss-in-
 
 The formulas have no loss of their own. These numbers are how much their impedance changes when all copper recedes.
 
+## Loss
+
+In 2D, in dB/m. 3D lines have no loss, so the two can't be compared.
+
+**From the dielectrics.** A line with a single dielectric all around loses $\pi f \sqrt{\varepsilon_r} \tan\delta / c$, whatever its shape. At 10 GHz, a stripline and a stripline pair in FR-4 agree with it to within 0.1 %, which is also the limit. At other frequencies the [material itself](../derivations/3d_ec_fdtd) is the limit: from 1 to 40 GHz its loss tangent is within 12 % of the given one.
+
+**From the copper**, for the slanted sides that etched traces have. There is no formula for them. Instead, the line is solved again with copper that is really 0.5 µm thinner and thicker, on very fine cells, and its inductance compared. This is how far the squares per metre are off, for copper of 35 µm:
+
+| Traces, width at the bottom and top | Squares per metre | Cells of 8 µm | Cells of 4 µm |
+| --- | ---: | ---: | ---: |
+| 200 and 200 µm | 4545 | −0.2 % | −0.1 % |
+| 200 and 175 µm | 4932 | −0.2 % | −0.1 % |
+| 200 and 130 µm | 6042 | −0.2 % | −0.1 % |
+| Broadside pair, 200 and 175 µm | 7032 | −0.2 % | −0.1 % |
+| The same, 60 µm apart sideways | 7152 | −0.3 % | −0.1 % |
+| Broadside pair, 200 and 200 µm, 200 µm apart sideways | 7217 | −0.4 % | −0.3 % |
+| Limit | | 0.8 % | 0.5 % |
+
+**The usual cells are fine enough.** With cells half as big, the loss of every preset changes by less than 0.3 %. The limits are 1 % for the dielectrics and 3 % for the copper. At 10 GHz the presets lose 27 to 38 dB/m in their FR-4, and 6 to 12 dB/m in smooth copper.
+
 ## Exact cross-sections in 2D
 
 These have an exact formula too, except for the coplanar line, whose formula is only close. So the difference is ours.
@@ -158,6 +178,7 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 ## What is missing
 
 - **A measurement** of a line or a pair, and one that is long enough for losses.
+- **Loss in 3D**, to compare that of 2D with.
 - **Shifted and mirrored broadside traces.** Only our 2D solver does them, and the tests only check that they are sensible. Those right above each other are only compared with [our 3D solver](#the-same-line-in-2d-and-3d).
 - **A reference from someone else** for coplanar lines of thick copper, slanted sides and solder mask. Only [our own two solvers](#the-same-line-in-2d-and-3d) are compared. The formula for coplanar lines is for copper without thickness, and 35 µm lower the impedance by 5 to 12 %.
 
@@ -165,10 +186,10 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 
 | Where | What | In CI? |
 | --- | --- | --- |
-| `engine/transmission_line_2d/tests/transmission_line_2d_pipeline.rs` | Lines and pairs in 2D | Yes |
+| `engine/transmission_line_2d/tests/transmission_line_2d_pipeline.rs` | Lines and pairs in 2D, and their loss | Yes |
 | `engine/via_25d/tests/dielectric_loss.rs` | Loss of the dielectric along the traces beside a via, in 2D | Yes |
 | `engine/via_25d/tests/copper_loss.rs` | Loss of the copper of those traces, in 2D | Yes |
-| `engine/electrostatic_2d/tests/pipeline.rs` | Loss of the copper of a square cable, in 2D | Yes |
+| `engine/electrostatic_2d/tests/pipeline.rs` | Loss of the copper of a square cable and of slanted sides, in 2D | Yes |
 | `engine/electrostatic_2d_scenarios/src/cases.rs` | The presets of the 2D page | Yes |
 | `engine/electrostatic_2d_scenarios/src/exact.rs` | Exact cross-sections in 2D | Yes |
 | `engine/rf_math/tests/rf_formulas.rs` | The formulas themselves | Yes |

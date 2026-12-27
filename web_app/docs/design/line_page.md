@@ -1,0 +1,98 @@
+# The Transmission Line Page
+
+How `engine/page_line` shows one line with the results of two solvers: 2D, which takes well under 0.1 s, and 3D FDTD, which
+takes seconds. A line has a textbook formula too, if one covers its shape.
+
+It works like the [Via page](./via_page): when a solver runs, which design a result is of, and how the status is
+worked out are the same, and shared in `engine/design_runs`. This page says what is different for lines.
+
+## What each solver gives
+
+| | 2D | 3D |
+| --- | --- | --- |
+| **Impedances, effective εr, delay, L and C** | One value for all frequencies | Over frequency. The table has the middle value |
+| **Loss** of the dielectrics and the copper | Yes | No: the materials have none, and the copper is perfect |
+| **S-parameters** | No | Of a single trace |
+| **Stitching vias** along the guards | No: guards are at ground everywhere | Yes. Without them, the guards float |
+| **Broadside traces** | All | Right above each other, with one trace on each layer |
+
+- **The two aren't the same number.** The effective εr of a microstrip rises with frequency, so 3D reads a few percent
+  higher. The Curves show both over frequency.
+- **What a solver can't do is said where its numbers would be**: "n/a" in the table, and the reason under it. 2D goes on
+  working for a line that 3D can't do.
+- **A setting that only one solver has doesn't outdate the other.** `LineConfig::is_same_in_2d` and
+  `LineConfig::for_3d_only` say which those are. Loss is only in 2D, so 3D results stay valid when a loss tangent changes.
+
+How far both are from formulas and measurements is in [Lines and Pairs](../validation/lines).
+
+## How the design is edited
+
+**The left column is the board**: the preset, the kind of line, the list of layers and the drawing of the line from the
+side. **The middle column has the sizes**, in a table each for the traces, the copper layers and the dielectrics.
+
+- **The traces have a row for each layer that has some.** Broadside traces have two. Both layers have the same sizes, so
+  only the upper row has fields. The lower one has the offset of its traces from the upper ones.
+- **The slope of the sides is one thing with two fields**: the width at the top, and the angle. The grey one follows from the
+  other. Editing it makes it the one that stays when the width or the thickness changes. Guards get the same slope, as they
+  are etched together.
+- **The loss of the copper is below the traces**, as on the Via page: a tick, and the roughness `Rz` of the foil. The
+  loss of the dielectrics is in their table.
+- **The coplanar guards have a panel, while the line has some.** Its drawing is from above, as their vias can't be told
+  from the side. They are switched on in the left column, since they make it another kind of line.
+- **Each copper layer has its own thickness**, in µm. At 0 it is a thin sheet, whose sides have no slope.
+- **A layer has the same number everywhere**, and selecting it in one place selects it in the others.
+- **The board is drawn once, large, with a letter for each size.** Pointing at a field or typing into it marks its letter. The
+  column titles have the same letters, and dielectric L1 has `H1` and `ER1`. The eye button shows numbers in place of
+  letters. The drawing isn't to scale.
+
+## Finding a size
+
+- **The 🔍 button beside a size finds it for the target impedance**, always in 2D. It solves about ten lines, so it changes
+  the design at once. A line under the table says what the size was and is, or that it can't reach the target alone.
+- **There is no optimiser**, as one size is enough for a target. The Via page has one because the parts of a via
+  depend on each other.
+- **The Curves show what a size does over its whole range**, also to the loss. Its points are solved from coarse to fine, so
+  the shape shows early, and kept when only the range changes. It also lists every size that reaches the target, as some
+  curves pass it twice.
+
+## The design in code
+
+`LineConfig` in `engine/line_design` is the design that the page, both solvers and Python share. It knows its shape, what
+is valid, the formulas and what a search can change. It builds and solves nothing.
+
+- **`transmission_line_2d` and `transmission_line_3d` turn it into their own scenes**, and refuse what they can't do with a
+  reason. The page shows that reason.
+- **`settings_2d` and `settings_3d` have what only one of them uses.** The margins of a 3D run follow the size of its cells
+  unless they are given: `Line3d::run_settings`.
+- **`LineConfig::param_symbol` has the letter of a size** for the drawing, the search and the list of what changed. Copper and
+  dielectrics have the number of their layer, so the letters stay right when layers are added.
+- **Python has the same design.** `examples/demo_line_2d_3d.py` solves one line in both and prints what each gives. See
+  [PCB designs](../python/designs).
+
+## In the code
+
+| File in `engine/page_line/src/` | What it has |
+| --- | --- |
+| `lib.rs` | The page, its tabs, and what each shows |
+| `designer.rs` | The left column, both meshers, and which letter is marked |
+| `designer/tables.rs` | The tables of the traces, copper layers and dielectrics, and the search buttons |
+| `designer/guard.rs` | The panel of the guards, with their drawing |
+| `calculator.rs` | The table with both results and the formula, and the buttons of a 3D run |
+| `curves.rs`, `size_curve.rs` | The plots, and the solves behind the curve of one size. The second draws nothing |
+| `size_search.rs` | Finds one size for a target. Draws nothing |
+| `quick.rs`, `fdtd.rs` | How 2D and 3D start, for `design_runs`. `fdtd.rs` also has the checks of a run |
+| `goals.rs` | The targets, and what a curve can show |
+
+What the forms of both pages are made of is in `engine/visualiser_ui/src/ui/`:
+
+| File | What it has |
+| --- | --- |
+| `layer_table.rs` | The rows and columns of a table, titles with units, the cells with numbers, and the whole table of the dielectrics |
+| `cells.rs` | The cells of the panels under the tables, and the loss of the copper |
+| `sketch.rs` | The small drawings with letters |
+| `spotlight.rs` | Which size is being edited or pointed at |
+
+The large drawing is `stackup_diagram_ui` in `engine/pcb_stackup/src/ui.rs`, whose `DiagramOverlay::marked` is the marked
+letter. The presets are drawn by the same code.
+
+Tests in `designer/tests.rs` drive the controls without a window or a GPU, and `tests/page.rs` the whole page.

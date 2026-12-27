@@ -6,7 +6,7 @@ use rf_math::{
     stripline_cohn,
 };
 
-use crate::{FR4_EPSILON_R, Settings2d, Settings3d, TraceEtch};
+use crate::{FR4_EPSILON_R, Settings2d, Settings3d, TraceEtch, validate_losses};
 
 /// The traces on a signal layer.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -84,6 +84,10 @@ pub struct LineConfig {
     pub coplanar_guard: Option<CoplanarGuard>,
     /// Puts copper on two signal layers (`None` = only on `signal_layer_index`).
     pub broadside: Option<Broadside>,
+    /// Roughness of the copper of the traces and the ground (metres): Rz, as in data sheets of foils. 0 is smooth
+    /// copper, which still has a loss from its skin effect. `None` is copper without any loss. Only 2D has a loss, in
+    /// the copper as in the dielectrics.
+    pub copper_roughness_m: Option<f64>,
     pub settings_2d: Settings2d,
     pub settings_3d: Settings3d,
 }
@@ -99,6 +103,7 @@ impl Default for LineConfig {
             trace_etch: TraceEtch::default(),
             coplanar_guard: None,
             broadside: None,
+            copper_roughness_m: None,
             settings_2d: Settings2d::default(),
             settings_3d: Settings3d::default(),
         }
@@ -323,6 +328,7 @@ impl LineConfig {
     /// Whether the line can be built. Each solver also checks its own settings, and has things that it can't do.
     pub fn validate(&self) -> Result<(), String> {
         self.stackup.validate()?;
+        validate_losses(&self.stackup, self.copper_roughness_m)?;
         self.levels()?;
 
         match self.topology {

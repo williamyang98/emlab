@@ -8,7 +8,7 @@ pub mod palette;
 pub mod ui;
 
 pub use model::{
-    COPPER_CONDUCTIVITY_S_M, CopperContent, CopperUnit, CopperWeight, DielectricKind,
+    COPPER_CONDUCTIVITY_S_M, CopperContent, CopperWeight, DielectricKind,
     DielectricPreset, DielectricSummary, LayerEdit, LengthUnit, PcbStackup, StackupLayer, StackupLayerKind,
 };
 pub use palette::{DielectricAppearance, PcbPalette, PcbRole, PcbTheme};

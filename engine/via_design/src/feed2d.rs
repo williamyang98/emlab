@@ -58,8 +58,10 @@ impl FeedSolution {
             width_m,
             z_ohms: mode.z0_ohms,
             eps_eff: mode.eps_eff,
-            loss_tangent: results.loss_tangent(),
-            squares_per_m: results.squares_per_m.ok_or("the copper of the trace isn't made of rectangles")?,
+            loss_tangent: results.loss_tangent,
+            squares_per_m: results
+                .squares_per_m
+                .ok_or("the copper beside the trace has a shape whose loss isn't known")?,
         })
     }
 

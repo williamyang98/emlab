@@ -12,6 +12,7 @@ use pyo3::{
     prelude::*,
     types::{PyAny, PyDict},
 };
+use transmission_line_2d::LineNumbers;
 
 use super::{
     PyContinuousScene2d, PyDiscreteScene2d, PyMeshReport2d, array2, coord_system_name, find_net,
@@ -474,13 +475,26 @@ pub struct PyTemResults2d {
     tem: Py<PyTemParameters>,
     /// `'signal'` (1 V), or for a pair `'differential'` (+0.5 V, -0.5 V) and `'common'` (1 V).
     solutions: Py<PyDict>,
+    /// The loss tangent of the single or odd mode as a whole, at 10 GHz.
+    loss_tangent: f64,
+    /// Ohms that a metre of the copper has for each ohm of a square of its surface. `None` for copper of a shape whose
+    /// loss isn't known.
+    squares_per_m: Option<f64>,
 }
 
 impl PyTemResults2d {
+    pub(crate) fn numbers(&self) -> LineNumbers {
+        LineNumbers {
+            modes: self.tem.get().inner.modes(),
+            loss_tangent: self.loss_tangent,
+            squares_per_m: self.squares_per_m,
+        }
+    }
+
     /// `solutions` in the order the designs solve them: the signal, or differential then common.
     pub(crate) fn new(
         py: Python<'_>,
-        TemResults2d { scene, discrete, mesh, tem, solutions, .. }: TemResults2d,
+        TemResults2d { scene, discrete, mesh, tem, solutions, loss_tangent, squares_per_m, .. }: TemResults2d,
     ) -> PyResult<Self> {
         let names: &[&str] = match solutions.len() {
             1 => &["signal"],
@@ -502,6 +516,8 @@ impl PyTemResults2d {
             mesh: Py::new(py, PyMeshReport2d::from(mesh))?,
             tem: Py::new(py, PyTemParameters { inner: tem, reference })?,
             solutions: fields.unbind(),
+            loss_tangent,
+            squares_per_m,
         })
     }
 }

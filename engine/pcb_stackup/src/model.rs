@@ -69,68 +69,6 @@ impl LengthUnit {
     }
 }
 
-/// Display & editing unit for copper pour thickness.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CopperUnit {
-    #[default]
-    Oz,
-    Mm,
-    Um,
-    Mil,
-}
-
-impl CopperUnit {
-    pub const ALL: [Self; 4] = [Self::Oz, Self::Mm, Self::Um, Self::Mil];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Oz => "oz",
-            Self::Mm => "mm",
-            Self::Um => "µm",
-            Self::Mil => "mil",
-        }
-    }
-
-    pub fn meters_per_unit(self) -> f64 {
-        match self {
-            Self::Oz => 35.0e-6,
-            Self::Mm => 1e-3,
-            Self::Um => 1e-6,
-            Self::Mil => 25.4e-6,
-        }
-    }
-
-    pub fn from_m(self, meters: f64) -> f64 {
-        meters / self.meters_per_unit()
-    }
-
-    pub fn to_m(self, value: f64) -> f64 {
-        value * self.meters_per_unit()
-    }
-
-    pub fn format(self, meters: f64) -> String {
-        if meters == 0.0 {
-            return "0 (PEC)".to_owned();
-        }
-        let v = self.from_m(meters);
-        match self {
-            Self::Oz => format!("{v:.2} oz"),
-            Self::Mm => format!("{v:.3} mm"),
-            Self::Um => format!("{v:.1} µm"),
-            Self::Mil => format!("{v:.2} mil"),
-        }
-    }
-
-    pub fn drag_speed_in_unit(self) -> f64 {
-        match self {
-            Self::Oz => 0.25,
-            Self::Mm => 0.005,
-            Self::Um => 2.5,
-            Self::Mil => 0.1,
-        }
-    }
-}
-
 /// Common PCB dielectric presets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DielectricPreset {
@@ -665,6 +603,11 @@ impl PcbStackup {
             .iter()
             .filter_map(StackupLayer::epsilon_r)
             .fold(1.0f32, f32::max)
+    }
+
+    /// Indices of all copper layers, from the top.
+    pub fn copper_indices(&self) -> Vec<usize> {
+        (0..self.layers.len()).filter(|&i| self.layers[i].is_copper()).collect()
     }
 
     /// Indices of all copper layers that carry signal traces.

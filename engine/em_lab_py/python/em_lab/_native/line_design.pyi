@@ -221,6 +221,7 @@ class LineConfig:
         top_width_m: float = ...,
         coplanar_guard: CoplanarGuard | None = ...,
         broadside_offset_m: float | None = ...,
+        copper_roughness_m: float | None = ...,
         settings_2d: Settings2d = ...,
         settings_3d: Settings3d = ...,
     ) -> LineConfig:
@@ -239,6 +240,9 @@ class LineConfig:
           mirrored, so that opposite polarities face each other. Planes are then optional, and
           unless you give `settings_2d`, a side without one gets enough air.
           `to_broadside()` adds the second layer for you.
+        - `copper_roughness_m` gives the copper the loss of real copper, in 2D only. It is Rz, as in
+          data sheets of foils: 0 is smooth copper, 2 to 4 µm low-profile foil, and `None` no loss.
+          The dielectrics lose as much as the `loss_tangent` of their layers says.
         - `settings_2d` and `settings_3d` are how each solver is to solve the line. The 3D solver
           only takes broadside traces that are right above each other, with one trace per layer and
           the same layers above and below them.
@@ -255,6 +259,7 @@ class LineConfig:
         top_width_m: float = ...,
         coplanar_guard: CoplanarGuard | None = ...,
         broadside_offset_m: float | None = ...,
+        copper_roughness_m: float | None = ...,
         settings_2d: Settings2d = ...,
         settings_3d: Settings3d = ...,
     ) -> LineConfig:
@@ -273,9 +278,9 @@ class LineConfig:
     def presets() -> dict[LinePreset, LineConfig]:
         """The common structures on a typical FR-4 board by name, the same as in the app. Each is
         close to 50 ohm, or 100 ohm for a pair. Only broadside mirrored pairs are close to 50 ohm
-        too, because each of their nets has two traces. All have etched sides, and the microstrips
-        lie under solder mask. The 3D solver takes all but the broadside mirrored
-        ones."""
+        too, because each of their nets has two traces. All have etched sides, dielectrics with the
+        loss of FR-4 and smooth copper, and the microstrips lie under solder mask. The 3D solver
+        takes all but the broadside mirrored ones."""
     @staticmethod
     def microstrip_50ohm_fr4() -> LineConfig:
         """A trace of copper as thick as a cell of 0.2 mm, on 0.8 mm of FR-4."""
@@ -318,6 +323,11 @@ class LineConfig:
     def broadside_offset_m(self) -> float | None:
         """How far the lower of two broadside layers is moved sideways, or `None` without broadside
         traces."""
+    @property
+    def copper_roughness_m(self) -> float | None:
+        """Roughness of the copper of the traces and the ground: Rz, as in data sheets of foils. 0 is
+        smooth copper, which still has a loss from its skin effect, and `None` is copper without any
+        loss. Only `transmission_line_2d.loss` uses it: in 3D, lines have no loss."""
     @property
     def settings_2d(self) -> Settings2d: ...
     @property

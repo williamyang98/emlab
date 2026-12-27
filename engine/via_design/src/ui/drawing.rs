@@ -5,10 +5,8 @@
 
 use egui::{Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 use pcb_stackup::ui::layer_color;
-use visualiser_ui::ui::Palette;
+use visualiser_ui::ui::{Palette, cells::name, sketch::Sketch};
 
-use super::diagrams::Sketch;
-use super::form::name;
 use crate::{BoardSide, FeedEnd, ViaConfig, preview3d::Editing};
 
 /// Half the height of a copper layer.
@@ -86,7 +84,7 @@ pub(super) fn drawing_ui(
 ) {
     let ui = &mut ui.new_child(UiBuilder::new().max_rect(place.rect));
     ui.set_clip_rect(place.clip.intersect(ui.clip_rect()));
-    let sketch = Sketch::new(ui, place.rect, config, marked);
+    let sketch = Sketch::new(ui, place.rect, &config.stackup, config.feed_idx(FeedEnd::Entry), marked);
     if place.rows.is_empty() {
         return;
     }

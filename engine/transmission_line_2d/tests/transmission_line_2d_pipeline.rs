@@ -5,9 +5,9 @@ use std::sync::{
 
 use electrostatic_2d::{ContinuousScene2d, CsgOp2d, Shape2d};
 use pcb_stackup::{CopperContent, DielectricKind, PcbStackup, StackupLayer, StackupLayerKind};
-use rf_math::LineAnalytics;
+use rf_math::{C0_SI, DbPerM, LineAnalytics};
 use transmission_line_2d::{
-    Broadside, CoplanarGuard, Line2d, LineConfig, LinePreset, LineTopology, Settings2d, TraceEtch,
+    Broadside, CoplanarGuard, Line2d, LineConfig, LineNumbers, LinePreset, LineTopology, Settings2d, TraceEtch,
 };
 
 // Lines without solder mask, so that the textbook formulas apply. The bare microstrip is
@@ -524,6 +524,55 @@ fn every_preset_is_matched() {
 
 /// Without an offset, no field crosses halfway between broadside traces, as if there were ground. So
 /// each sees a line with half of the core, whether it is a microstrip or a stripline.
+fn loss_at_10ghz(line: &Line2d) -> DbPerM {
+    let numbers = LineNumbers::from(&line.solve().unwrap());
+    numbers.loss(line).unwrap_or_else(|| panic!("{} has copper of an unknown loss", line.label)).db_per_m(10e9)
+}
+
+/// Every wave in one dielectric loses the same, whatever the traces are like.
+#[test]
+fn a_stripline_has_the_dielectric_loss_of_its_formula() {
+    for mut line in [bare_stripline(), bare_stripline_pair()] {
+        line.stackup.set_loss_tangent(Some(0.02));
+        let loss = loss_at_10ghz(&line);
+        let np_per_m = std::f64::consts::PI * 10e9 * 4.4_f64.sqrt() * 0.02 / C0_SI;
+        let expected = np_per_m * 20.0 / std::f64::consts::LN_10;
+        assert!((loss.dielectric / expected - 1.0).abs() < 1e-3, "{loss:?}, {expected}");
+        assert_eq!(loss.copper, 0.0, "it is perfect unless it is given a roughness");
+        assert_eq!(loss.total(), loss.dielectric);
+    }
+}
+
+/// Also shows that the copper of every preset, with its slanted sides, is of a kind whose loss is known.
+#[test]
+fn the_loss_of_every_preset_hardly_depends_on_its_cells() {
+    std::thread::scope(|scope| {
+        for preset in LineConfig::presets() {
+            scope.spawn(move || {
+                let mut line = Line2d(preset);
+                let usual = loss_at_10ghz(&line);
+                line.settings_2d.resolution_m *= 0.5;
+                let fine = loss_at_10ghz(&line);
+                eprintln!("{}: {usual:.2?}, with cells half as big {fine:.2?}", line.label);
+                assert!((usual.dielectric / fine.dielectric - 1.0).abs() < 0.01, "{}", line.label);
+                assert!((usual.copper / fine.copper - 1.0).abs() < 0.03, "{}", line.label);
+                line.copper_roughness_m = Some(5e-6);
+                let rough = loss_at_10ghz(&line);
+                assert!(rough.copper > 1.3 * fine.copper && rough.dielectric == fine.dielectric, "{rough:?}");
+            });
+        }
+    });
+}
+
+/// It has no loss of its own: 2D then only gives that of the dielectrics.
+#[test]
+fn copper_without_thickness_has_no_loss() {
+    let mut line = Line2d(LineConfig::from_preset(LinePreset::MicrostripSingle));
+    line.stackup.set_all_copper_thickness_m(0.0);
+    let loss = loss_at_10ghz(&line);
+    assert!(loss.copper == 0.0 && loss.dielectric > 0.0, "{loss:?}");
+}
+
 #[test]
 fn broadside_traces_see_ground_halfway_between_them() {
     let microstrip = |h| Line2d(LineConfig {

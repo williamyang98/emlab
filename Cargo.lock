@@ -5284,6 +5284,7 @@ dependencies = [
  "ndarray",
  "pcb_stackup",
  "pollster 1.0.3",
+ "rf_math",
  "scope",
  "sim_report",
  "visualiser_ui",
