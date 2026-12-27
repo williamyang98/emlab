@@ -1,5 +1,6 @@
 //! The Optimiser with a choice of the solver, the buttons that tune one size, and the runs of both that are looked at.
 
+use design_runs::short_list;
 use via_25d::{Via25dConfig, Via25dResults};
 use via_design::{
     ComparedRun, OptimisedResults, ViaOptimiseStatus, ViaOptimiser, ViaSearchParam, ViaSolver,
@@ -11,7 +12,6 @@ use crate::{
     ViaPage,
     fdtd::InspectedRun,
     optimiser::{OptimiserAction, OptimiserView},
-    status::short_list,
 };
 
 /// How far off the target one size may leave the via or the traces to have reached it.
@@ -96,9 +96,9 @@ impl ViaPage {
             }
             ViaSolver::Fdtd3d => {
                 if self.need_fdtd().is_some()
-                    && let Some(shell) = &mut self.fdtd
+                    && let Some(driver) = self.fdtd.driver_mut()
                 {
-                    self.optimiser_3d.start(shell.driver_mut(), &self.design.via, spec);
+                    self.optimiser_3d.start(driver, &self.design.via, spec);
                 }
             }
         }
@@ -134,8 +134,8 @@ impl ViaPage {
         if let Some(found) = self.optimiser_25d.advance(&self.design, move || repaint.request_repaint()) {
             self.use_design(found);
         }
-        if let Some(shell) = &mut self.fdtd {
-            let (driver, design) = (shell.driver_mut(), &self.design.via);
+        if let Some(driver) = self.fdtd.driver_mut() {
+            let design = &self.design.via;
             self.optimiser_3d.advance(driver);
             // A design from the optimiser has its results already, and so has one that was changed back to it
             if driver.results_of(design).is_none()
@@ -176,10 +176,10 @@ impl ViaPage {
 
     /// Hands the 3D run that is looked at to the 3D Workbench, for its checks.
     pub(crate) fn show_inspected_checks(&mut self) {
-        let Some(shell) = &mut self.fdtd else {
+        let Some(driver) = self.fdtd.driver_mut() else {
             return;
         };
-        let shown = &mut shell.driver_mut().inspected;
+        let shown = &mut driver.inspected;
         match self.optimiser_3d.inspected().filter(|(_, config, _)| **config != self.design.via) {
             None => *shown = None,
             // Copied only when it is another one. A new series can have a run of the same name
@@ -270,7 +270,7 @@ impl ViaPage {
     }
 
     fn fdtd_error_ui(&self, ui: &mut egui::Ui) {
-        if let Some(why) = &self.fdtd_error {
+        if let Some(why) = self.fdtd.start_error() {
             ui::panel_body(ui, |ui| ui.colored_label(Tone::Fail.in_ui(ui), why));
         }
     }

@@ -6,6 +6,54 @@ use rf_math::{LineParam, LinePlanes, LineTarget, Monotonicity};
 use crate::{LineConfig, LineTopology};
 
 impl LineConfig {
+    /// Everything that a search can change on the line.
+    pub fn params(&self) -> Vec<LineParam> {
+        let layers = self.stackup.layers.iter().enumerate().filter(|(_, layer)| layer.is_dielectric());
+        [LineParam::TraceWidth, LineParam::PairGap, LineParam::BroadsideOffset, LineParam::GuardGap]
+            .into_iter()
+            .chain(layers.flat_map(|(i, _)| [LineParam::LayerThickness(i), LineParam::LayerEpsilonR(i)]))
+            .filter(|&param| self.param_value(param).is_some())
+            .collect()
+    }
+
+    /// Everything that a solver can give for the line. The first is the impedance that it is designed for.
+    pub fn targets(&self) -> Vec<LineTarget> {
+        let mut targets = LineTarget::available(self.is_coupled());
+        if !self.has_ground() {
+            targets.retain(|target| matches!(target, LineTarget::ZDiff | LineTarget::Z0Odd | LineTarget::EpsEff));
+        }
+        targets
+    }
+
+    /// The letters of `param` in the drawing and beside its field, such as `W`.
+    pub fn param_symbol(&self, param: LineParam) -> String {
+        match param {
+            LineParam::TraceWidth => "W".to_owned(),
+            LineParam::PairGap => "S".to_owned(),
+            LineParam::GuardGap => "CS".to_owned(),
+            LineParam::BroadsideOffset => "BS".to_owned(),
+            LineParam::LayerThickness(i) => {
+                let is_copper = self.stackup.layers.get(i).is_some_and(|layer| !layer.is_dielectric());
+                format!("{}{i}", if is_copper { 'T' } else { 'H' })
+            }
+            LineParam::LayerEpsilonR(i) => format!("ER{i}"),
+        }
+    }
+
+    /// `param` in words, with its [symbol](Self::param_symbol).
+    pub fn param_name(&self, param: LineParam) -> String {
+        let layer = |i: usize| self.stackup.layers.get(i).map_or("layer", |layer| layer.name.as_str());
+        let name = match param {
+            LineParam::TraceWidth => "Trace width".to_owned(),
+            LineParam::PairGap => "Pair gap".to_owned(),
+            LineParam::GuardGap => "Guard gap".to_owned(),
+            LineParam::BroadsideOffset => "Broadside spacing".to_owned(),
+            LineParam::LayerThickness(i) => format!("Height of {}", layer(i)),
+            LineParam::LayerEpsilonR(i) => format!("εr of {}", layer(i)),
+        };
+        format!("{name} {}", self.param_symbol(param))
+    }
+
     /// The value of `param`, or `None` if the line doesn't have it.
     pub fn param_value(&self, param: LineParam) -> Option<f64> {
         match (param, &self.topology) {
@@ -66,5 +114,26 @@ impl LineConfig {
     /// `target` according to the textbook formula, if one covers the line.
     pub fn formula_value(&self, target: LineTarget) -> Option<f64> {
         target.read(&self.analytics()?.ok()?.modes())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_preset_has_its_own_sizes_and_targets() {
+        for line in LineConfig::presets() {
+            let params = line.params();
+            assert_eq!(params[0], LineParam::TraceWidth);
+            assert_eq!(params.contains(&LineParam::PairGap), line.has_pair_per_layer(), "{}", line.label);
+            assert_eq!(params.contains(&LineParam::BroadsideOffset), line.broadside.is_some(), "{}", line.label);
+            assert_eq!(params.contains(&LineParam::GuardGap), line.coplanar_guard.is_some(), "{}", line.label);
+            assert!(params.iter().any(|param| matches!(param, LineParam::LayerThickness(_))), "{}", line.label);
+            let main = if line.is_coupled() { LineTarget::ZDiff } else { LineTarget::Z0 };
+            assert_eq!(line.targets()[0], main, "{}", line.label);
+        }
+        assert_eq!(LineConfig::default().param_name(LineParam::TraceWidth), "Trace width W");
+        assert_eq!(LineConfig::default().param_symbol(LineParam::LayerThickness(0)), "T0", "copper");
     }
 }

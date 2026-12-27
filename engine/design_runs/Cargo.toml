@@ -1,0 +1,15 @@
+[package]
+name = "design_runs"
+version = "0.1.0"
+edition = "2024"
+description = "What the pages with one design and two solvers share: a quick solver that follows the design, a 3D run, and which results fit"
+
+[dependencies]
+egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
+egui-wgpu = { workspace = true }
+wgpu = { workspace = true }
+# workspace crates
+ec_fdtd_3d = { path = "../ec_fdtd_3d" }
+gpu_common = { path = "../gpu_common" }
+pcb_stackup = { path = "../pcb_stackup", features = ["ui"] }
+visualiser_ui = { path = "../visualiser_ui" }

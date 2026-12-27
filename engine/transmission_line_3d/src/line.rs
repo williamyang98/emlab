@@ -128,11 +128,11 @@ pub(crate) struct Launch {
 }
 
 impl Line3d {
-    /// Whether both give the same run. A value that follows the board is the same as that value set by hand, and the
-    /// settings of the 2D solver don't matter.
+    /// Whether both give the same run. A value that follows the board is the same as that value set by hand. The label
+    /// and the settings of the 2D solver don't matter.
     pub fn runs_like(&self, other: &Self) -> bool {
         let resolved = |line: &Self| {
-            let mut config = LineConfig { settings_2d: Settings2d::default(), ..line.0.clone() };
+            let mut config = LineConfig { label: String::new(), settings_2d: Settings2d::default(), ..line.0.clone() };
             line.run_settings().fix_in(&mut config.settings_3d);
             config
         };

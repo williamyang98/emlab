@@ -21,6 +21,7 @@ mod tests {
         super::register_jobs();
         let expected = [
             "2D solve",
+            "measure what the sizes of a via do",
             "plan a trace",
             "prepare the via optimiser",
             "solve a cut",

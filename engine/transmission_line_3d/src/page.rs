@@ -1678,7 +1678,9 @@ mod tests {
         driver.set_running(true);
         driver.step(1);
         assert!(!driver.status().is_running && *driver.active_config() == config);
-        driver.draft_config = Line3d(LineConfig { label: "Edited".to_owned(), ..config.0 });
+        let mut edited = config.clone();
+        edited.set_param(LineParam::TraceWidth, 2.0e-3);
+        driver.draft_config = edited;
         assert_eq!(driver.cannot_start(), None);
         driver.set_running(true);
         assert!(driver.status().is_running && *driver.active_config() == driver.draft_config);

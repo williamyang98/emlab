@@ -106,6 +106,16 @@ impl Default for LineConfig {
 }
 
 impl GuardStitchingVias {
+    /// Vias of 0.3 mm, or thinner ones where the guards have no room for them. `None` is a flood.
+    pub fn fitting(guard_width_m: Option<f64>) -> Self {
+        let width_m = guard_width_m.unwrap_or(f64::INFINITY);
+        Self {
+            pitch_m: 1.5e-3,
+            via_radius_m: (0.25 * width_m).min(0.15e-3),
+            inset_from_edge_m: (0.5 * width_m).min(0.45e-3),
+        }
+    }
+
     fn validate(self, guard_width_m: Option<f64>) -> Result<(), String> {
         let Self { pitch_m, via_radius_m, inset_from_edge_m } = self;
         let is_positive = |value: f64| value.is_finite() && value > 0.0;

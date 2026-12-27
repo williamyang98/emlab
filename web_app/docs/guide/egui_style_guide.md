@@ -33,7 +33,8 @@ need it:
 | `Parameter Search` tab | `engine/search_ui/src/panel.rs` |
 | Designer + Search page | `engine/transmission_line_3d/src/page.rs` |
 | Stackup column and parameter panels of a via | `engine/via_design/src/ui/designer.rs` |
-| One design with two solvers | `engine/page_via/src/lib.rs`, `calculator.rs`; its table and plots are in `engine/via_design/src/ui/measurements.rs` |
+| One design with two solvers | `engine/page_line/src/lib.rs`, `calculator.rs`; following edits, 3D runs and the status are in `engine/design_runs/src/` |
+| Table with a column per solver | `engine/visualiser_ui/src/ui/comparison.rs` |
 
 ---
 
@@ -284,7 +285,7 @@ The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
   loading a preset).
 - **What takes less than 0.2 s, also in a browser, may follow every edit** instead, without a button.
   Measure it in a release build first. Solve in the background, so that a drag stays smooth, and keep
-  the last results until the new ones are there. Reference: `engine/page_via/src/cuts.rs`.
+  the last results until the new ones are there. Use `design_runs::Following` for it.
 - **Pause or Cancel, never "Stop".** `Pause` holds a run that `Start` picks up again: it is in the
   toolbar (`ui::playback_bar`), which looks the same in every view. `Cancel` ends a run or search
   for good (`ui::cancel_button`): it takes the place of `Calculate` or `Run Search` meanwhile.
@@ -300,6 +301,8 @@ The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
     config into draft).
   - Where the page has an optimiser of several parameters, as the [Via page](../design/via_page#the-optimiser) has, the
     buttons run that on one parameter instead, and there is no search tab.
+  - Where solves are quick, as in 2D on the Transmission Line page, the button changes the size at once, and a curve over
+    one size (`engine/page_line/src/curves.rs`) shows the rest.
 
 ---
 

@@ -139,16 +139,25 @@ circuit.
 | --- | --- |
 | `lib.rs` | The page, its tabs, and what each shows |
 | `calculator.rs` | The design, and the table with both results |
-| `status.rs` | Whether the results fit the design. Draws nothing |
-| `cuts.rs` | The 2.5D results that follow the design. Draws nothing |
+| `cuts.rs` | What 2.5D solves for the design as it is edited. Draws nothing |
 | `workbench_25d.rs` | The 2.5D Workbench: which field shows, and the panel with the selected part |
 | `circuit_strip.rs` | The circuit, which can be clicked and stepped through |
 | `part_fields.rs` | The fields across the traces and what the sizes do, worked out when they are looked at. Draws nothing |
-| `fdtd.rs`, `run_summary.rs` | The 3D run, the results of those before, and the checks of a run |
+| `fdtd.rs`, `run_summary.rs` | What 3D runs for the design, and the checks of a run |
 | `optimisers.rs` | Starts one run of either optimiser after the other. Draws nothing |
 | `optimiser_tab.rs` | The Optimiser with its choice of the solver, the buttons for one size, and the runs that are looked at |
 | `optimiser.rs` | The form of the Optimiser, its table and graphs |
 | `optimiser_runs.rs` | The optimiser of one solver, with its runs. Draws nothing |
+
+What this page shares with the Transmission Line page is in `engine/design_runs`. It knows neither vias nor lines: each
+page says how its solvers start, and when two designs give the same.
+
+| File in `engine/design_runs/src/` | What it has |
+| --- | --- |
+| `following.rs` | The results of a quick solver that follow the design. Draws nothing |
+| `fdtd.rs` | The 3D run, the results of those before, and jobs of several runs |
+| `lazy_3d.rs` | Makes 3D once it is needed, and says why it couldn't |
+| `status.rs` | Whether the results fit the design. Draws nothing |
 
 The fields are in `engine/via_design/src/ui/`: `tables.rs` has the tables, `drawing.rs` the via beside the
 copper layers, `layers.rs` the fields of the drill and the panels, `form.rs` their cells, and `diagrams.rs` the

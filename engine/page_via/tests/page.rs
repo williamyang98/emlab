@@ -4,7 +4,8 @@
 use std::time::{Duration, Instant};
 
 use egui_kittest::{Harness, kittest::{NodeT as _, Queryable as _}};
-use page_via::{Tab, ViaPage, status::Fit, workbench_25d::FieldView};
+use design_runs::Fit;
+use page_via::{Tab, ViaPage, workbench_25d::FieldView};
 use via_25d::{ViaField, ViaPartKind};
 use via_design::{
     AntipadShape, FEED_WIDTH_TOLERANCE_OHMS, FeedEnd, TraceWidth, ViaConfig, ViaPreset, ViaSolver,
@@ -211,7 +212,7 @@ fn gpu_the_3d_workbench_shows_the_design_until_there_is_a_run() {
     h.run_steps(30);
     assert_eq!(h.state().chip(), "Not possible");
     let status = h.state().page.status(h.state().now_s);
-    assert_eq!((status.cuts, status.fdtd), (Fit::Outdated, Fit::Missing));
+    assert_eq!((status.quick, status.fdtd), (Fit::Outdated, Fit::Missing));
     h.state_mut().page.run_3d();
     h.run_steps(2);
     assert_eq!(h.state().page.going_3d(), None);
@@ -396,7 +397,8 @@ fn gpu_the_optimiser_keeps_its_settings_and_the_runs_of_each_solver() {
         h.run_steps(2);
     };
     let mut h = harness();
-    h.set_size(egui::vec2(1440.0, 1800.0));
+    // Tall enough for the buttons below the runs
+    h.set_size(egui::vec2(1440.0, 2200.0));
     // A trace of the wrong width, which it corrects too
     h.state_mut().page.design_mut().trace_width = TraceWidth::FixedM(0.5e-3);
     wait_for_25d(&mut h);

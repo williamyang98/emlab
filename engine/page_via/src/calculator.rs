@@ -1,5 +1,6 @@
 //! The Calculator: the design, and the results of both solvers in one table.
 
+use design_runs::{Fit, Status};
 use electrostatic_2d_ui::{Mesher2dFields, mesher_2d_panel};
 use via_25d::Via25dConfig;
 use via_design::{ViaConfig, ui::{
@@ -10,10 +11,7 @@ use via_design::{ViaConfig, ui::{
 }};
 use visualiser_ui::ui::{self, LengthSetting, Mesher3dFields, Tone, icon_text, icons};
 
-use crate::{
-    Tab, ViaPage,
-    status::{Fit, Status},
-};
+use crate::{Tab, ViaPage};
 
 fn mesher_2d_fields(config: &mut Via25dConfig) -> Mesher2dFields<'_> {
     Mesher2dFields {
@@ -93,12 +91,12 @@ impl ViaPage {
         ui::foldable_panel(ui, "via:mesher_3d", "3D Mesher", false, |ui| {
             let fields = Mesher3dFields { f_max_hz: None, ..mesher_3d_fields(&mut self.design.via) };
             ui::mesher_3d_form(ui, unit, fields, None);
-            if let Some(shell) = &mut self.fdtd {
+            if let Some(driver) = self.fdtd.driver_mut() {
                 ui.add_space(4.0);
                 ui.separator();
                 let help = "Records how long each part of a run takes, for the Profiler tab.";
                 ui::setting_row(ui, "Profile runs", help, |ui| {
-                    ui::checkbox(ui, shell.driver_mut().profile_runs_mut(), "")
+                    ui::checkbox(ui, driver.profile_runs_mut(), "")
                 });
             }
         });
@@ -179,7 +177,7 @@ impl ViaPage {
             ui.add_space(4.0);
             ui.colored_label(fail, why);
         }
-        if status.cuts == Fit::Current {
+        if status.quick == Fit::Current {
             for caveat in self.cuts.results().iter().flat_map(|r| &r.caveats) {
                 ui.add_space(4.0);
                 ui.colored_label(warn, icon_text(icons::ICON_WARNING, format!("2.5D: {caveat}")));

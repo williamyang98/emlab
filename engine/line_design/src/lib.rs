@@ -3,6 +3,7 @@
 //! It knows its shape, what is valid, the textbook formulas and what a search can change. It builds and solves nothing:
 //! `transmission_line_2d` and `transmission_line_3d` do that, and say what they can't do.
 
+mod changes;
 mod config;
 mod etch;
 mod preset;

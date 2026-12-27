@@ -915,6 +915,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "930c7171c8df9fb1782bdf9b918ed9ed2d33d1d22300abb754f9085bc48bf8e8"
 
 [[package]]
+name = "design_runs"
+version = "0.1.0"
+dependencies = [
+ "ec_fdtd_3d",
+ "egui",
+ "egui-wgpu",
+ "gpu_common",
+ "pcb_stackup",
+ "visualiser_ui",
+ "wgpu",
+]
+
+[[package]]
 name = "dify"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3445,6 +3458,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "page_line"
+version = "0.1.0"
+dependencies = [
+ "design_runs",
+ "egui",
+ "egui-wgpu",
+ "egui_kittest",
+ "egui_plot",
+ "electrostatic_2d",
+ "electrostatic_2d_ui",
+ "gpu_common",
+ "line_design",
+ "pcb_stackup",
+ "rf_math",
+ "transmission_line_2d",
+ "transmission_line_3d",
+ "visualiser_ui",
+]
+
+[[package]]
 name = "page_remote"
 version = "0.1.0"
 dependencies = [
@@ -3508,6 +3541,7 @@ dependencies = [
 name = "page_via"
 version = "0.1.0"
 dependencies = [
+ "design_runs",
  "ec_fdtd_3d",
  "egui",
  "egui-wgpu",
@@ -6036,6 +6070,7 @@ dependencies = [
  "js-sys",
  "log",
  "mem_track",
+ "page_line",
  "page_tests",
  "page_via",
  "pcb_import",

@@ -15,9 +15,9 @@ mod optimiser_tab;
 pub mod optimisers;
 mod part_fields;
 mod run_summary;
-pub mod status;
 pub mod workbench_25d;
 
+use design_runs::{Fit, Lazy3d, Status, short_list};
 use egui_wgpu::RenderState;
 use via_25d::Via25dConfig;
 use via_design::{
@@ -28,17 +28,15 @@ use via_design::{
     },
 };
 use visualiser_ui::{
-    app::VisualiserUi,
     driver::SimSource as _,
     profiler_panel::SharedProfiler,
-    ui::{self, OtherParts, PartView, ViewBar, ViewTab, icon_text, icons},
+    ui::{self, OtherParts, PartView, ViewBar, ViewTab},
 };
 
 use cuts::FollowingCuts;
-use fdtd::{FdtdDriver, Going};
+use fdtd::{FdtdDriver, Going, Via3d};
 use optimiser::OptimiserForm;
 use optimisers::{Optimiser25d, Optimiser3d};
-use status::{Fit, Status, short_list};
 use workbench_25d::Workbench25d;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,15 +73,11 @@ impl Tab {
 
 /// See the [crate].
 pub struct ViaPage {
-    render_state: RenderState,
     tab: Tab,
     design: Via25dConfig,
     designer: ViaDesigner,
     cuts: FollowingCuts,
-    /// Made when it is first needed, so that 2.5D also works where 3D can't.
-    fdtd: Option<VisualiserUi<FdtdDriver>>,
-    /// Why there is no 3D.
-    fdtd_error: Option<String>,
+    fdtd: Lazy3d<Via3d>,
     pub optimiser_25d: Optimiser25d,
     pub optimiser_3d: Optimiser3d,
     /// What to optimise for. The runs are in [`Self::optimiser_25d`] and [`Self::optimiser_3d`].
@@ -103,7 +97,6 @@ impl ViaPage {
         let first = ViaConfig { resolution_m: ViaConfig::SWEEP_M[1], ..ViaConfig::from_preset(ViaPreset::FourLayer) };
         let design = Via25dConfig::from_via(first);
         Self {
-            render_state: render_state.clone(),
             tab: Tab::Calculator,
             optimiser_25d: Optimiser25d::new(&design),
             optimiser_3d: Optimiser3d::default(),
@@ -114,8 +107,7 @@ impl ViaPage {
             design,
             designer: ViaDesigner::default(),
             cuts: FollowingCuts::default(),
-            fdtd: None,
-            fdtd_error: None,
+            fdtd: Lazy3d::new(render_state),
             measurements: MeasurementsState::default(),
             workbench_25d: Workbench25d::default(),
             profiler: SharedProfiler::default(),
@@ -123,10 +115,8 @@ impl ViaPage {
     }
 
     pub fn set_profiler(&mut self, profiler: SharedProfiler) {
+        self.fdtd.set_profiler(profiler.clone());
         self.profiler = profiler;
-        if let Some(shell) = &mut self.fdtd {
-            shell.set_profiler(self.profiler.clone());
-        }
     }
 
     pub fn tab(&self) -> Tab {
@@ -167,7 +157,7 @@ impl ViaPage {
 
     /// Whether 3D was needed so far.
     pub fn has_3d(&self) -> bool {
-        self.fdtd.is_some()
+        self.driver().is_some()
     }
 
     /// The design that the 3D Workbench shows.
@@ -188,9 +178,9 @@ impl ViaPage {
     }
 
     fn cancel_3d(&mut self) {
-        if let Some(shell) = &mut self.fdtd {
-            self.optimiser_3d.cancel(shell.driver_mut());
-            shell.driver_mut().reset();
+        if let Some(driver) = self.fdtd.driver_mut() {
+            self.optimiser_3d.cancel(driver);
+            driver.reset();
         }
     }
 
@@ -202,65 +192,30 @@ impl ViaPage {
     }
 
     fn driver(&self) -> Option<&FdtdDriver> {
-        self.fdtd.as_ref().map(VisualiserUi::driver)
+        self.fdtd.driver()
     }
 
     /// The 3D driver with the design in it. Makes it, unless there is one. `None` if that fails, which
-    /// [`Self::fdtd_error`] then explains.
+    /// [`Lazy3d::error`] then explains.
     fn need_fdtd(&mut self) -> Option<&mut FdtdDriver> {
-        if self.fdtd.is_none() {
-            match self.make_fdtd() {
-                Ok(shell) => (self.fdtd, self.fdtd_error) = (Some(shell), None),
-                Err(why) => self.fdtd_error = Some(why),
-            }
-        }
-        self.sync_design();
-        self.fdtd.as_mut().map(VisualiserUi::driver_mut)
-    }
-
-    fn make_fdtd(&self) -> Result<VisualiserUi<FdtdDriver>, String> {
-        let RenderState { device, queue, .. } = &self.render_state;
-        self.design.via.validate()?;
-        let driver = FdtdDriver::new(device.clone(), queue.clone(), self.design.via.clone())?;
-        let gpu = driver.gpu_context().clone();
-        let mut shell = VisualiserUi::with_driver(device.clone(), driver);
-        shell.set_inspector_gpu(gpu);
-        shell.on_egui_init(&mut self.render_state.renderer.write(), self.render_state.target_format);
-        shell.set_profiler(self.profiler.clone());
-        Ok(shell)
-    }
-
-    fn sync_design(&mut self) {
-        if let Some(shell) = &mut self.fdtd {
-            shell.driver_mut().set_design(&self.design.via, self.designer.unit);
-        }
+        self.fdtd.need(&self.design.via, self.designer.unit)
     }
 
     /// Which results fit the design.
     pub fn status(&self, now_s: f64) -> Status {
-        let is_valid = self.design.validate().is_ok();
-        let fit = |is_there: bool, is_current: bool| match (is_there, is_current) {
-            (_, true) => Fit::Current,
-            (true, false) => Fit::Outdated,
-            (false, false) => Fit::Missing,
-        };
-        let has_cuts = self.cuts.results().is_some();
-        let driver = self.driver();
         Status {
-            is_valid,
-            cuts: fit(has_cuts, has_cuts && self.cuts.is_current(&self.design, now_s)),
-            has_cuts_failed: self.cuts.error().is_some(),
-            fdtd: fit(
-                driver.is_some_and(|d| d.latest().is_some()),
-                driver.is_some_and(|d| d.results_of(&self.design.via).is_some()),
-            ),
+            quick_name: ViaSolver::Cuts25d.name(),
+            is_valid: self.design.validate().is_ok(),
+            quick: self.cuts.fit(&self.design, now_s),
+            has_quick_failed: self.cuts.error().is_some(),
+            fdtd: self.fdtd.fit(&self.design.via),
             going: self.going_3d(),
         }
     }
 
     fn cuts_run(&self, status: &Status) -> Option<ComparedRun<'_>> {
         let run = self.cuts.results()?.measurements();
-        Some(ComparedRun { run, is_current: status.cuts == Fit::Current })
+        Some(ComparedRun { run, is_current: status.quick == Fit::Current })
     }
 
     /// The 3D results of the design, or else those of the last run.
@@ -295,7 +250,7 @@ impl ViaPage {
 
     /// Why 3D didn't run, if it didn't.
     fn error_3d(&self) -> Option<&str> {
-        self.fdtd_error.as_deref().or_else(|| self.driver()?.error())
+        self.fdtd.error()
     }
 
     fn view_tab(&self, tab: Tab) -> ViewTab<()> {
@@ -330,24 +285,14 @@ impl ViaPage {
         self.designer.drive_feed_sizing(&ctx, &self.design.via);
         let repaint = ctx.clone();
         self.cuts.follow(&self.design, ctx.input(|i| i.time), move || repaint.request_repaint());
-        self.sync_design();
+        self.fdtd.sync(&self.design.via, self.designer.unit);
 
         let parts = self.other_parts();
-        let picked = match (self.tab, &mut self.fdtd) {
-            (Tab::Workbench3d, Some(shell)) => {
-                shell.set_other_parts(parts);
-                shell.render_ui(ui);
-                if let Some(render_state) = render_state {
-                    shell.sync_renderer(&mut render_state.renderer.write());
-                }
-                shell.take_picked_part()
-            }
-            (_, shell) => {
-                if let Some(shell) = shell {
-                    shell.advance(&ctx);
-                }
-                self.own_ui(ui, parts)
-            }
+        let picked = if self.tab == Tab::Workbench3d && self.has_3d() {
+            self.fdtd.workbench_ui(ui, parts, render_state)
+        } else {
+            self.fdtd.advance(&ctx);
+            self.own_ui(ui, parts)
         };
         self.advance_optimisers(&ctx);
         self.keep_newest_inspection(inspected);
@@ -389,13 +334,9 @@ impl ViaPage {
                 Tab::Measurements => ui::main_area(ui, |ui| self.measurements_ui(ui)),
                 Tab::Workbench25d => self.workbench_25d_ui(ui),
                 Tab::Workbench3d => ui::main_area(ui, |ui| {
-                    ui::panel(ui, "3D Workbench", |ui| {
-                        let why = self.fdtd_error.as_deref().unwrap_or("3D isn't ready.");
-                        ui.label(icon_text(icons::ICON_ERROR, why));
-                        if ui.button("Try again").clicked() {
-                            self.show(Tab::Workbench3d);
-                        }
-                    });
+                    if self.fdtd.missing_ui(ui) {
+                        self.show(Tab::Workbench3d);
+                    }
                 }),
             }
         }

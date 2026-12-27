@@ -1,7 +1,7 @@
 //! What was measured of a via: the plots of the Measurements tab, and the results of the calculator. For the run of one
 //! solver, or for those of both beside each other.
 
-use visualiser_ui::ui::{self, Palette, theme};
+use visualiser_ui::ui::{self, ComparedColumn, ComparedRow, Palette, theme};
 
 use super::tdr_view::{TdrCompare, TdrLine, TdrView, TdrViewState, tdr_view_ui};
 use crate::{
@@ -94,59 +94,30 @@ pub fn compared_measurements_ui(
 /// has its numbers in grey. In a narrow column, the labels are above their numbers.
 pub fn compared_readings_ui(ui: &mut egui::Ui, config: &ViaConfig, runs: [Option<ComparedRun<'_>>; 2]) {
     const COLUMN: f32 = 88.0;
-    let pal = Palette::of_ui(ui);
     let dark = ui.visuals().dark_mode;
-    // Room for the longest label beside both numbers
-    let is_narrow = ui.available_width() < 2.0 * COLUMN + 165.0;
-    let with_hover = |label: egui::Response, hover: &str| {
-        if !hover.is_empty() {
-            label.on_hover_text(hover);
-        }
-    };
-    let row = |ui: &mut egui::Ui, label: egui::RichText, hover: &str, cells: [egui::RichText; 2]| {
-        let height = ui.text_style_height(&egui::TextStyle::Body);
-        let label = if is_narrow && !label.is_empty() {
-            with_hover(ui.label(label.color(pal.text_muted)), hover);
-            egui::RichText::new("")
-        } else {
-            label
-        };
-        egui::Sides::new().shrink_left().truncate().show(
-            ui,
-            |ui| with_hover(ui.label(label), hover),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                // From the right
-                for cell in cells.into_iter().rev() {
-                    let layout = egui::Layout::right_to_left(egui::Align::Center);
-                    ui.allocate_ui_with_layout(egui::vec2(COLUMN, height), layout, |ui| {
-                        ui.set_width(COLUMN);
-                        ui.label(cell);
-                    });
-                }
-            },
-        );
-        ui.add_space(2.0);
-    };
-    let head = |solver: ViaSolver| {
-        egui::RichText::new(solver.name()).strong().color(solver_color(solver, true, dark))
-    };
-    row(ui, egui::RichText::new(""), "", [head(ViaSolver::Cuts25d), head(ViaSolver::Fdtd3d)]);
+    let solvers = [ViaSolver::Cuts25d, ViaSolver::Fdtd3d];
+    let columns = [0, 1].map(|i| ComparedColumn {
+        title: solvers[i].name(),
+        color: solver_color(solvers[i], true, dark),
+        is_current: runs[i].is_some_and(|run| run.is_current),
+    });
     let readings =
         [ViaReading::TdrRange, ViaReading::Traces, ViaReading::WorstS11, ViaReading::WorstS21, ViaReading::Core];
-    for reading in readings {
-        let cells = runs.map(|run| {
-            let Some(run) = run else { return egui::RichText::new("—").color(pal.text_muted) };
-            let text = egui::RichText::new(reading.value(&run.run).unwrap_or_else(|| "n/a".to_owned()));
-            if run.is_current { text } else { text.color(pal.text_muted).italics() }
-        });
-        let hover = match reading {
-            ViaReading::TdrRange => {
-                "Lowest and highest impedance between the ports, traces included. Leaves out the spikes at the ports \
-                 themselves."
-            }
-            _ => "",
+    let rows = readings.map(|reading| {
+        let value = |run: Option<ComparedRun<'_>>| {
+            Some(reading.value(&run?.run).unwrap_or_else(|| "n/a".to_owned()))
         };
-        row(ui, egui::RichText::new(reading.label(config)), hover, cells);
-    }
+        ComparedRow {
+            label: reading.label(config).to_string(),
+            help: match reading {
+                ViaReading::TdrRange => {
+                    "Lowest and highest impedance between the ports, traces included. Leaves out the spikes at the \
+                     ports themselves."
+                }
+                _ => "",
+            },
+            cells: runs.into_iter().map(value).collect(),
+        }
+    });
+    ui::comparison_table(ui, COLUMN, &columns, &rows);
 }

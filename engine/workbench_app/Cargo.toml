@@ -14,6 +14,7 @@ electrostatic_2d = { path = "../electrostatic_2d" }
 gpu_common = { path = "../gpu_common" }
 job_pool = { path = "../job_pool" }
 mem_track = { path = "../mem_track" }
+page_line = { path = "../page_line" }
 page_tests = { path = "../page_tests" }
 page_via = { path = "../page_via" }
 pcb_import = { path = "../pcb_import", features = ["ui"] }

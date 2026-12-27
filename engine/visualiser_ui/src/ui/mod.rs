@@ -8,6 +8,7 @@
 
 pub mod actions;
 pub mod chrome;
+pub mod comparison;
 pub mod dock;
 pub mod gallery;
 pub mod info;
@@ -30,6 +31,7 @@ pub use chrome::{
     chip, list_row, page_tabs, page_tabs_sides, section_header, tab, tone_chip,
     toolbar_group,
 };
+pub use comparison::{ComparedColumn, ComparedRow, comparison_table};
 pub use dock::{Dock, DockLayout, TabId, TabSpec, ViewId, ViewSpec, dock_label, is_all_center};
 pub use gallery::StyleGallery;
 pub use info::{data_table, info_grid, sim_setup_grid};

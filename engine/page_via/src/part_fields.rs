@@ -1,10 +1,11 @@
 //! What the 2.5D Workbench works out about a part of the circuit when it is looked at: the field across a trace, which
 //! a solve of the via doesn't keep, and which sizes move it. Draws nothing.
 
+use design_runs::QuickSolver as _;
 use via_25d::{PartGuide, RunningPartGuide, RunningTraceField, SolvedSlice2d, Via25dConfig, Via25dResults, trace_field};
 use via_design::FeedEnd;
 
-use crate::cuts::gives_the_same;
+use crate::cuts::Cuts;
 
 /// Something that is worked out for one design, in the background.
 struct ForDesign<T, R> {
@@ -31,7 +32,7 @@ impl<T, R> ForDesign<T, R> {
         {
             self.done = self.running.take().map(|(config, _)| (config, result));
         }
-        if self.is_of(design) || self.running.as_ref().is_some_and(|(config, _)| gives_the_same(config, design)) {
+        if self.is_of(design) || self.running.as_ref().is_some_and(|(config, _)| Cuts::gives_the_same(config, design)) {
             return;
         }
         match start() {
@@ -41,7 +42,7 @@ impl<T, R> ForDesign<T, R> {
     }
 
     fn is_of(&self, design: &Via25dConfig) -> bool {
-        self.done.as_ref().is_some_and(|(config, _)| gives_the_same(config, design))
+        self.done.as_ref().is_some_and(|(config, _)| Cuts::gives_the_same(config, design))
     }
 
     /// What was worked out for `design`, or why it couldn't be.

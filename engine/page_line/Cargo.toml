@@ -1,0 +1,25 @@
+[package]
+name = "page_line"
+version = "0.1.0"
+edition = "2024"
+description = "The Transmission Line page of the workbench: one design, solved in 2D and in 3D, with the results beside each other"
+
+[dependencies]
+egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
+egui_plot = { workspace = true }
+egui-wgpu = { workspace = true }
+# workspace crates
+design_runs = { path = "../design_runs" }
+electrostatic_2d = { path = "../electrostatic_2d" }
+electrostatic_2d_ui = { path = "../electrostatic_2d_ui" }
+gpu_common = { path = "../gpu_common" }
+line_design = { path = "../line_design" }
+pcb_stackup = { path = "../pcb_stackup", features = ["ui"] }
+rf_math = { path = "../rf_math" }
+transmission_line_2d = { path = "../transmission_line_2d" }
+transmission_line_3d = { path = "../transmission_line_3d" }
+visualiser_ui = { path = "../visualiser_ui" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+egui_kittest = { workspace = true }
+visualiser_ui = { path = "../visualiser_ui", features = ["tests"] }

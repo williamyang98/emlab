@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+use page_line::LinePage;
 use page_tests::TestsPage;
 use page_via::ViaPage;
 use pcb_import::PcbImportPage;
@@ -21,6 +22,7 @@ pub enum PageId {
     PcbImport,
     PhasedArray3d,
     Via,
+    TransmissionLine,
     TransmissionLine2d,
     TransmissionLine3d,
 }
@@ -31,6 +33,7 @@ impl PageId {
         PageId::PcbImport,
         PageId::PhasedArray3d,
         PageId::Via,
+        PageId::TransmissionLine,
         PageId::TransmissionLine2d,
         PageId::TransmissionLine3d,
     ];
@@ -44,6 +47,7 @@ impl PageId {
             "phased-array-3d" | "phased-array-2d" => Some(Self::PhasedArray3d),
             // Each solver had a page of its own before: keep old links working.
             "via" | "via-3d" | "via-25d" | "single-ended-via-side-2d" | "via-top-2d" => Some(Self::Via),
+            "transmission-line" => Some(Self::TransmissionLine),
             "transmission-line-2d" => Some(Self::TransmissionLine2d),
             "transmission-line-3d" => Some(Self::TransmissionLine3d),
             _ => None,
@@ -56,6 +60,7 @@ impl PageId {
             Self::PcbImport => "pcb-import",
             Self::PhasedArray3d => "phased-array-3d",
             Self::Via => "via",
+            Self::TransmissionLine => "transmission-line",
             Self::TransmissionLine2d => "transmission-line-2d",
             Self::TransmissionLine3d => "transmission-line-3d",
         }
@@ -67,6 +72,7 @@ impl PageId {
             Self::PcbImport => "PCB Import",
             Self::PhasedArray3d => "Phased Array 3D",
             Self::Via => "Via",
+            Self::TransmissionLine => "Transmission Line",
             Self::TransmissionLine2d => "Transmission Line 2D",
             Self::TransmissionLine3d => "Transmission Line 3D",
         }
@@ -78,6 +84,7 @@ impl PageId {
             Self::PcbImport => icons::ICON_LAYERS,
             Self::PhasedArray3d => icons::ICON_SETTINGS_INPUT_ANTENNA,
             Self::Via => icons::ICON_LAYERS,
+            Self::TransmissionLine => icons::ICON_LINEAR_SCALE,
             Self::TransmissionLine2d => icons::ICON_LINEAR_SCALE,
             Self::TransmissionLine3d => icons::ICON_LINEAR_SCALE,
         }
@@ -194,6 +201,16 @@ impl HostedPage for ViaPage {
     }
 }
 
+impl HostedPage for LinePage {
+    fn set_profiler(&mut self, profiler: SharedProfiler) {
+        self.set_profiler(profiler);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&eframe::egui_wgpu::RenderState>) {
+        self.ui(ui, render_state);
+    }
+}
+
 impl HostedPage for TransmissionLine2dPage {
     fn set_profiler(&mut self, profiler: SharedProfiler) {
         self.set_profiler(profiler);
@@ -223,6 +240,7 @@ pub struct WorkbenchApp {
     pcb_import_page: Option<Result<PcbImportPage, String>>,
     phased_array_3d_page: Option<Result<PhasedArray3dPage, String>>,
     via_page: Option<Result<ViaPage, String>>,
+    transmission_line_page: Option<Result<LinePage, String>>,
     transmission_line_2d_page: Option<Result<TransmissionLine2dPage, String>>,
     transmission_line_3d_page: Option<Result<TransmissionLine3dPage, String>>,
     /// The profiler every page offers as a tab beside its workspace (also on the web, where the
@@ -240,6 +258,7 @@ impl WorkbenchApp {
             pcb_import_page: None,
             phased_array_3d_page: None,
             via_page: None,
+            transmission_line_page: None,
             transmission_line_2d_page: None,
             transmission_line_3d_page: None,
             profiler: SharedProfiler::default(),
@@ -367,6 +386,14 @@ impl eframe::App for WorkbenchApp {
                 ui,
                 "Failed to initialize the Via Designer",
                 |rs| Ok(ViaPage::new(rs)),
+            ),
+            PageId::TransmissionLine => Self::render_page_slot(
+                &mut self.transmission_line_page,
+                &self.profiler,
+                render_state,
+                ui,
+                "Failed to initialize the Transmission Line Designer",
+                |rs| Ok(LinePage::new(rs)),
             ),
             PageId::TransmissionLine2d => Self::render_page_slot(
                 &mut self.transmission_line_2d_page,

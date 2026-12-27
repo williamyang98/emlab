@@ -1,0 +1,278 @@
+//! The Transmission Line page as a user has it: 2D follows the design, 3D runs when asked to, and both show what they
+//! are of.
+#![cfg(not(target_arch = "wasm32"))]
+
+use std::time::{Duration, Instant};
+
+use design_runs::Fit;
+use egui_kittest::{Harness, kittest::{NodeT as _, Queryable as _}};
+use line_design::{Broadside, CoplanarGuard, GuardStitchingVias, LineConfig, LineTopology};
+use page_line::{CurvesView, LinePage, Tab};
+use rf_math::{LineParam, LineTarget};
+use visualiser_ui::{kittest, profiler_panel::SharedProfiler, ui::{icons, theme}};
+
+struct State {
+    page: LinePage,
+    profiler: SharedProfiler,
+    now_s: f64,
+}
+
+impl State {
+    fn chip(&self) -> String {
+        self.page.status(self.now_s).chip().1
+    }
+}
+
+type Page = Harness<'static, State>;
+
+/// A line with few cells: these tests are about the page, not the numbers.
+fn coarse(topology: LineTopology) -> LineConfig {
+    let mut line = LineConfig { topology, ..LineConfig::default() };
+    line.stackup.set_all_copper_thickness_m(0.0);
+    line.settings_2d.resolution_m = 0.1e-3;
+    line.settings_3d.resolution_m = 0.4e-3;
+    line
+}
+
+fn single() -> LineConfig {
+    coarse(LineTopology::SingleEnded { width_m: 1.6e-3 })
+}
+
+fn harness(line: LineConfig) -> Page {
+    let rs = kittest::shared_render_state();
+    let rs_draw = rs.clone();
+    let profiler = SharedProfiler::default();
+    let mut page = LinePage::new(&rs);
+    page.set_profiler(profiler.clone());
+    *page.design_mut() = line;
+    Harness::builder()
+        .with_size([1440.0, 1000.0])
+        // The fields of the shared rows have no names yet
+        .with_accessibility_check(false)
+        .with_step_dt(1.0 / 60.0)
+        .with_context_setup(theme::install)
+        .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+        .build_ui_state(
+            move |ui, state: &mut State| {
+                state.profiler.collect();
+                state.now_s = ui.input(|i| i.time);
+                state.page.ui(ui, Some(&rs_draw));
+            },
+            State { page, profiler, now_s: 0.0 },
+        )
+}
+
+fn step_until(h: &mut Page, what: &str, is_done: impl Fn(&State) -> bool) {
+    let started = Instant::now();
+    while !is_done(h.state()) {
+        assert!(started.elapsed() < Duration::from_secs(60), "still not {what}: {}", h.state().chip());
+        h.step();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    h.run_steps(3);
+}
+
+fn wait_for_2d(h: &mut Page) {
+    h.step();
+    step_until(h, "solved in 2D", |s| s.page.is_2d_solved());
+}
+
+fn run_3d(h: &mut Page) {
+    click(h, "Run 3D");
+    assert!(h.state().chip().starts_with("3D: "), "{}", h.state().chip());
+    step_until(h, "done in 3D", |s| s.page.going_3d().is_none());
+}
+
+fn click(h: &mut Page, label: &str) {
+    h.run_steps(2);
+    h.get_by_label_contains(label).click();
+    h.run_steps(3);
+}
+
+fn dashes(h: &Page) -> usize {
+    h.query_all_by_label("—").count()
+}
+
+fn set_width(h: &mut Page, width_m: f64) {
+    h.state_mut().page.design_mut().set_param(LineParam::TraceWidth, width_m);
+}
+
+#[test]
+fn gpu_one_design_gives_both_results_and_they_say_what_they_are_of() {
+    let mut h = harness(single());
+    wait_for_2d(&mut h);
+    assert_eq!(h.state().chip(), "2D only");
+    assert!(!h.state().page.has_3d(), "nothing is made for 3D before it is needed");
+    assert_eq!(dashes(&h), 5, "one for each row of 3D");
+
+    // It goes on whichever tab shows. Not in every frame, as a run also waits for its samples to be read back
+    click(&mut h, "Run 3D");
+    let fraction = |s: &State| s.page.going_3d().map_or(1.0, |going| going.fraction);
+    for tab in [Tab::Curves, Tab::Workbench2d, Tab::Workbench3d, Tab::Calculator] {
+        h.state_mut().page.show(tab);
+        let before = fraction(h.state());
+        step_until(&mut h, &format!("going on in {tab:?}"), |s| fraction(s) > before || before == 1.0);
+    }
+    step_until(&mut h, "done in 3D", |s| s.page.going_3d().is_none());
+    assert_eq!(h.state().chip(), "Both up to date");
+    assert_eq!(dashes(&h), 0);
+    h.get_by_label("Highest S11 (dB)");
+
+    // 2D follows an edit, and the old numbers of 3D stay
+    let solved = h.state().page.design().clone();
+    set_width(&mut h, 2.0e-3);
+    wait_for_2d(&mut h);
+    assert_eq!(h.state().chip(), "3D outdated");
+    h.get_by_label_contains("3D is of the design before: W 1.60 → 2.00 mm");
+    click(&mut h, "Restore design");
+    assert_eq!(*h.state().page.design(), solved);
+    wait_for_2d(&mut h);
+    assert_eq!(h.state().chip(), "Both up to date");
+
+    // Each solver has its own cells
+    h.state_mut().page.design_mut().settings_2d.max_ratio = 1.4;
+    h.run_steps(2);
+    assert!(!h.state().page.is_2d_solved());
+    wait_for_2d(&mut h);
+    assert_eq!(h.state().chip(), "Both up to date");
+    h.state_mut().page.design_mut().settings_3d.resolution_m = 0.3e-3;
+    h.run_steps(2);
+    assert!(h.state().page.is_2d_solved());
+    assert_eq!(h.state().chip(), "3D outdated");
+}
+
+#[test]
+fn gpu_a_line_that_3d_cant_do_says_why_and_still_has_2d() {
+    let mut line = single();
+    line.enable_broadside().unwrap();
+    line.broadside = Some(Broadside { offset_m: 0.4e-3 });
+    let mut h = harness(line);
+    wait_for_2d(&mut h);
+    assert_eq!(h.state().chip(), "2D only");
+    h.get_by_label_contains("Not in 3D: 3D needs broadside traces right above each other");
+    h.get_by_label_contains("No formula covers this kind of line");
+    assert!(h.get_by_label_contains("Run 3D").accesskit_node().is_disabled());
+    assert!(dashes(&h) > 0);
+    assert!(h.query_by_label_contains("Zdiff (Ω)").is_some());
+
+    // Neither does the 3D Workbench, until the line is another one
+    h.state_mut().page.show(Tab::Workbench3d);
+    h.run_steps(2);
+    h.get_by_label("Try again");
+    h.state_mut().page.show(Tab::Calculator);
+    h.state_mut().page.design_mut().broadside = Some(Broadside::default());
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Not in 3D").is_none());
+    assert!(!h.get_by_label_contains("Run 3D").accesskit_node().is_disabled());
+}
+
+#[test]
+fn gpu_a_pair_has_all_its_modes_in_both_solvers() {
+    let mut h = harness(coarse(LineTopology::DifferentialPair { width_m: 1.2e-3, gap_m: 0.8e-3 }));
+    wait_for_2d(&mut h);
+    run_3d(&mut h);
+    assert_eq!(h.state().chip(), "Both up to date");
+    assert_eq!((dashes(&h), h.query_all_by_label("n/a").count()), (0, 0));
+    for label in ["Zdiff (Ω)", "Zcommon (Ω)", "Zeven (Ω)", "Zodd (Ω)", "Coupling (%)", "Odd εr", "Even C (pF/cm)"] {
+        h.get_by_label(label);
+    }
+
+    // Another kind of line has no numbers in common with the old results of 2D
+    h.state_mut().page.design_mut().topology = LineTopology::SingleEnded { width_m: 1.6e-3 };
+    wait_for_2d(&mut h);
+    h.get_by_label_contains("3D is of the design before: another kind of line");
+    assert_eq!(dashes(&h), 5, "a pair has no Z0");
+}
+
+#[test]
+fn gpu_the_button_beside_a_size_finds_it_in_2d() {
+    let mut h = harness(single());
+    wait_for_2d(&mut h);
+    *h.state_mut().page.target_mut(LineTarget::Z0) = 70.0;
+    // The first is the height of the dielectric. That of the width is the first at the right
+    h.run_steps(2);
+    let buttons: Vec<_> = h.query_all_by_label(icons::ICON_SEARCH.codepoint).map(|node| node.rect()).collect();
+    assert!(buttons.len() >= 3, "{buttons:?}");
+    let right = buttons.iter().map(|rect| rect.left()).fold(0.0, f32::max);
+    let width = buttons.iter().find(|rect| rect.left() == right).unwrap().center();
+    h.hover_at(width);
+    h.run_steps(1);
+    h.drag_at(width);
+    h.run_steps(1);
+    h.drop_at(width);
+    h.run_steps(2);
+    step_until(&mut h, "found", |s| s.page.searched().is_none());
+    wait_for_2d(&mut h);
+    let width_m = h.state().page.design().trace_bottom_width_m();
+    assert!(width_m < 1.2e-3, "a narrower trace has more impedance: {width_m}");
+    h.get_by_label_contains(": Z0 70.");
+    assert!(!h.state().page.has_3d());
+    set_width(&mut h, 1.6e-3);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains(": Z0 70.").is_none(), "the design is another one");
+}
+
+#[test]
+fn gpu_the_curves_show_one_size_and_what_3d_measured() {
+    let mut h = harness(single());
+    wait_for_2d(&mut h);
+    h.state_mut().page.show(Tab::Curves);
+    h.run_steps(2);
+    step_until(&mut h, "a curve", |s| s.page.is_curve_solved());
+    h.get_by_label("Z0 by Trace width W");
+    click(&mut h, "Use");
+    let used = h.state().page.design().clone();
+    assert_ne!(used, single());
+    h.run_steps(3);
+    assert!(h.state().page.is_curve_solved(), "it is a point of the same curve");
+    wait_for_2d(&mut h);
+
+    h.state_mut().page.show_curves(CurvesView::Impedance);
+    h.run_steps(2);
+    h.get_by_label_contains("Run 3D in the Calculator");
+    h.state_mut().page.show(Tab::Calculator);
+    run_3d(&mut h);
+    for view in [CurvesView::Impedance, CurvesView::Permittivity, CurvesView::SParameters, CurvesView::Voltages] {
+        h.state_mut().page.show_curves(view);
+        h.run_steps(2);
+        assert!(h.query_by_label_contains("Run 3D in the Calculator").is_none(), "{view:?}");
+    }
+    // S-parameters are only worked out for one trace
+    h.state_mut().page.show_curves(CurvesView::SParameters);
+    h.state_mut().page.design_mut().topology = LineTopology::DifferentialPair { width_m: 1e-3, gap_m: 0.5e-3 };
+    h.run_steps(3);
+    assert!(h.query_by_label("S-Parameters").is_none());
+    h.get_by_label_contains("another kind of line");
+}
+
+/// What is only in 3D changes nothing in 2D, and an impossible design starts nothing.
+#[test]
+fn gpu_stitching_vias_only_outdate_3d_and_an_impossible_line_says_so() {
+    let mut line = single();
+    let guard = CoplanarGuard { gap_m: 0.4e-3, guard_width_m: None, stitching: None };
+    line.coplanar_guard = Some(guard);
+    let mut h = harness(line);
+    wait_for_2d(&mut h);
+    let vias = CoplanarGuard { stitching: Some(GuardStitchingVias::fitting(None)), ..guard };
+    h.state_mut().page.design_mut().coplanar_guard = Some(vias);
+    h.run_steps(2);
+    assert!(h.state().page.is_2d_solved());
+    assert_eq!(h.state().chip(), "2D only");
+
+    // Vias that don't fit only stop 3D
+    let huge = GuardStitchingVias { via_radius_m: 5e-3, ..GuardStitchingVias::fitting(None) };
+    h.state_mut().page.design_mut().coplanar_guard = Some(CoplanarGuard { stitching: Some(huge), ..guard });
+    h.run_steps(2);
+    assert_eq!(h.state().chip(), "2D only");
+    h.get_by_label_contains("Not in 3D: ");
+
+    let line = h.state_mut().page.design_mut();
+    line.coplanar_guard = None;
+    line.stackup.layers.retain(|layer| !layer.is_ground());
+    h.run_steps(30);
+    assert_eq!(h.state().chip(), "Not possible");
+    assert_eq!(h.state().page.status(0.0).fdtd, Fit::Missing);
+    h.state_mut().page.run_3d();
+    h.run_steps(2);
+    assert_eq!(h.state().page.going_3d(), None);
+}

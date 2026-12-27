@@ -10,6 +10,7 @@ egui_plot = { workspace = true }
 egui-wgpu = { workspace = true }
 wgpu = { workspace = true }
 # workspace crates
+design_runs = { path = "../design_runs" }
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 electrostatic_2d_ui = { path = "../electrostatic_2d_ui" }
 gpu_common = { path = "../gpu_common" }

@@ -33,6 +33,23 @@ impl LineTarget {
         }
     }
 
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Z0 => "Z0",
+            Self::ZDiff => "Zdiff",
+            Self::ZComm => "Zcommon",
+            Self::Z0Even => "Zeven",
+            Self::Z0Odd => "Zodd",
+            Self::CouplingK => "Coupling",
+            Self::EpsEff => "Effective εr",
+        }
+    }
+
+    /// `"Ω"`, or nothing for a plain number.
+    pub fn unit(self) -> &'static str {
+        if self.is_impedance() { "Ω" } else { "" }
+    }
+
     pub fn is_impedance(self) -> bool {
         !matches!(self, Self::CouplingK | Self::EpsEff)
     }
