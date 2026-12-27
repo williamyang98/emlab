@@ -19,7 +19,7 @@ use pcb_stackup::{
     StackupLayerKind,
 };
 use rf_math::{
-    C0_SI, CoupledMicrostripAnalytics, DiffCoaxAnalytics, MicrostripAnalytics, coax_cage_impedance,
+    C0_SI, CopperSurface, CoupledMicrostripAnalytics, DiffCoaxAnalytics, MicrostripAnalytics, coax_cage_impedance,
     coax_rods_impedance_2d, coupled_microstrip_kirschning_jensen,
     coupled_microstrip_width_for_zdiff, coupled_stripline_cohn, diff_coax_cage_impedance_2d,
     grounded_cpw_z0, max_loss_tangent, microstrip_hammerstad_jensen, stripline_cohn, TdrSection,
@@ -731,6 +731,11 @@ pub struct ViaConfig {
     /// [`Self::has_slot_at`].
     #[serde(default)]
     pub antipad_shape: AntipadShape,
+    /// Roughness of the copper of the traces and the ground beside them (metres): Rz, as in data sheets of foils. 0 is
+    /// smooth copper, which still has a loss from its skin effect. `None` is copper without any loss. Only 2.5D has
+    /// this loss: in 3D, all copper is perfect.
+    #[serde(default)]
+    pub copper_roughness_m: Option<f64>,
     /// Ground vias on a ring round each signal barrel, returning its current between the planes.
     /// Every via has them: without, the current spreads between the planes and is lost there.
     pub return_vias: ReturnViaRing,
@@ -778,6 +783,16 @@ impl ViaConfig {
     /// Standard 4-layer FR-4 coaxial via resolutions: 2, 4, 8, and 16 cells across the barrel.
     pub const SWEEP_M: [f64; 4] = [0.2e-3, 0.1e-3, 0.05e-3, 0.025e-3];
 
+    /// More than any copper foil has.
+    pub const MAX_COPPER_ROUGHNESS_M: f64 = 20e-6;
+
+    /// The surface of the copper that the trace at `end` has. `None` if it has no loss.
+    pub fn copper_surface(&self, end: FeedEnd) -> Option<CopperSurface> {
+        let layer = self.stackup.layers.get(self.feed_idx(end)?)?;
+        let conductivity_s_m = f64::from(layer.conductivity_s_m()?);
+        self.copper_roughness_m.map(|roughness_m| CopperSurface { conductivity_s_m, roughness_m })
+    }
+
     /// The baseline 4-layer FR-4 coaxial via at a chosen cell resolution (metres).
     pub fn coax_4layer(resolution_m: f64) -> Self {
         Self {
@@ -790,6 +805,7 @@ impl ViaConfig {
             backdrill_bottom: None,
             unused_pads: false,
             antipad_shape: AntipadShape::Round,
+            copper_roughness_m: None,
             layers: BTreeMap::new(),
             pour: CoplanarPour::default(),
             drill_diameter_m: 0.4e-3,
@@ -921,6 +937,7 @@ impl ViaConfig {
             backdrill_bottom: None,
             unused_pads: false,
             antipad_shape: AntipadShape::Round,
+            copper_roughness_m: None,
             layers: BTreeMap::new(),
             pour: CoplanarPour {
                 fence: Some(StitchingFence::default()),
@@ -1038,6 +1055,7 @@ impl ViaConfig {
             backdrill_bottom: None,
             unused_pads: false,
             antipad_shape: AntipadShape::Round,
+            copper_roughness_m: None,
             layers: BTreeMap::new(),
             pour: CoplanarPour::default(),
             drill_diameter_m: 0.4e-3,
@@ -1110,6 +1128,7 @@ impl ViaConfig {
             backdrill_bottom: None,
             unused_pads: false,
             antipad_shape: AntipadShape::Round,
+            copper_roughness_m: None,
             layers: BTreeMap::new(),
             pour: CoplanarPour::default(),
             return_vias: ReturnViaRing::default(),
@@ -1168,6 +1187,7 @@ impl ViaConfig {
             backdrill_bottom: self.backdrill_bottom,
             unused_pads: self.unused_pads,
             antipad_shape: self.antipad_shape,
+            copper_roughness_m: self.copper_roughness_m,
             layers,
             pour: self.pour,
             drill_diameter_m: self.drill_diameter_m,
@@ -3042,6 +3062,12 @@ impl ViaConfig {
                 let name = &layer.name;
                 return Err(format!("the loss tangent of '{name}' is {tan:.4}, but at most {max:.3} fits its εr"));
             }
+        }
+        if let Some(rz) = self.copper_roughness_m
+            && !(0.0..=Self::MAX_COPPER_ROUGHNESS_M).contains(&rz)
+        {
+            let (um, max) = (1e6 * rz, 1e6 * Self::MAX_COPPER_ROUGHNESS_M);
+            return Err(format!("the roughness of the copper is {um:.1} µm, and has to be 0 to {max:.0} µm"));
         }
         let names = |layers: Vec<usize>| layers.iter().map(|i| format!("L{i}")).collect::<Vec<_>>().join(", ");
         for (which, layer) in [("entry", self.entry_layer), ("exit", self.exit_layer)] {

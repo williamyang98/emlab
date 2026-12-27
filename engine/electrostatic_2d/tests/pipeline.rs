@@ -2,10 +2,10 @@ use std::f64::consts::PI;
 
 use electrostatic_2d::{
     Aabb2d, Axis2d, ContinuousScene2d, CoordSystem2d, EPSILON_0, ElectrostaticError, Grid2d, Material2d,
-    Mesher2d, NetId, Problem2d, SceneSolver, Shape2d, Solution2d, SolveJob, SolveOutput, TemParameters, solve,
+    Mesher2d, NetId, Problem2d, SceneSolver, Shape2d, Solution2d, Solve2d, SolveJob, SolveOutput, TemParameters, solve,
     solve_tem,
 };
-use rf_math::LineMode;
+use rf_math::{ETA_0_SI, LineMode, square_coax_z0};
 
 #[test]
 fn cylindrical_coaxial_capacitor_converges_second_order_and_matches_energy() {
@@ -298,6 +298,29 @@ fn slanted_conductors_solve_like_straight_ones() {
         assert!(plain < 4e-3, "{degrees} degrees: error {plain}");
         assert!(refined < 0.4 * plain, "{degrees} degrees: {refined} with fine corners, {plain} without");
     }
+}
+
+/// When all its copper recedes, the inner square shrinks and the outer one grows. So the exact impedance has the loss
+/// too.
+#[test]
+fn copper_loss_of_a_square_coax_is_exact() {
+    let (inner, outer) = (0.6e-3, 1.0e-3);
+    let capacitance = |deeper: f64| ETA_0_SI / square_coax_z0(inner - 2.0 * deeper, outer + 2.0 * deeper, 1.0);
+    let step = 1e-9;
+    let exact = (capacitance(-step) - capacitance(step)) / (2.0 * step) / capacitance(0.0).powi(2);
+
+    let square = |side: f64| Shape2d::rect([-0.5 * side; 2], [0.5 * side; 2]);
+    let (mut scene, _) = coax(square(outer), square(inner));
+    // It has no effect on the copper, but the field is another
+    scene.add_dielectric(Material2d::dielectric("half", 4.0, [0.0; 4]), Shape2d::rect([-1e-3, -1e-3], [1e-3, 0.0]));
+    let errors = [40e-6, 20e-6, 10e-6].map(|cell| {
+        let (discrete, mesh) = Mesher2d::new().max_cell(cell).mesh(&scene).unwrap();
+        let signal = scene.nets().iter().find(|name| *name != "gnd").unwrap();
+        let line = Solve2d::tem((scene.clone(), discrete, mesh), "gnd", &[signal]).unwrap().run().unwrap();
+        line.squares_per_m.unwrap() / exact - 1.0
+    });
+    eprintln!("{exact:.1} squares in a metre, off by {errors:.5?}");
+    assert!(errors[0].abs() < 0.02 && errors[2].abs() < 0.004, "{errors:?}");
 }
 
 #[test]

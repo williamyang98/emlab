@@ -119,7 +119,7 @@ largest. The last column says whether the optimiser tunes the size if you don't 
 
 | Size | When it grows | Mostly moves | Where it shows | By default |
 | --- | --- | --- | --- | --- |
-| Trace width `W` | −1.6 to −4.0 Ω | The trace | Along that trace | Tuned |
+| Trace width `W` | −1.6 to −4.1 Ω | The trace | Along that trace | Tuned |
 | Trace gap `S` of a pair | +1.8 to +2.6 Ω | The trace | Along the traces | Not tuned: the width is |
 | Pad `Dp` | −1.0 to −3.0 Ω, −6.9 Ω if it is very large | The pads | The start and end of the via | Not tuned: fabs use the smallest pad that they can |
 | Pad of one layer | Its share of `Dp` | That pad | The via near that layer | Not tuned: each costs a run |
@@ -163,7 +163,7 @@ First look at where the curve is off, then change one size and look again.
 - **Higher isn't always better.** A larger `Rc` lifts the barrel. Where that is above the target already, both the hump
   and $S_{11}$ get worse.
 - **More return vias do two things.** They lower the barrel, and keep the signal from leaking out between the planes. On
-  the 4-layer preset, four instead of two take the hump from 56 to 51 Ω, and the loss at 20 GHz from 38 to 24 % of the
+  the 4-layer preset, four instead of two take the hump from 56 to 51 Ω, and the loss at 20 GHz from 40 to 26 % of the
   energy (2.5D). Most of what is left is the loss of the FR-4.
 
 **In the app**, the 2.5D Workbench shows the circuit of your via. Click a part to see which sizes move it, by how much,

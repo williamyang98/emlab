@@ -43,6 +43,8 @@ pub struct FeedSolution {
     pub eps_eff: f64,
     /// Of the line as a whole. Lower than that of the board where a part of the field is in the air.
     pub loss_tangent: f64,
+    /// Its resistance per metre for each ohm that a square of its copper has, see [`TemResults2d::squares_per_m`].
+    pub squares_per_m: f64,
 }
 
 impl FeedSolution {
@@ -57,6 +59,7 @@ impl FeedSolution {
             z_ohms: mode.z0_ohms,
             eps_eff: mode.eps_eff,
             loss_tangent: results.loss_tangent(),
+            squares_per_m: results.squares_per_m.ok_or("the copper of the trace isn't made of rectangles")?,
         })
     }
 
@@ -367,7 +370,8 @@ mod tests {
         config.set_target_ohms(47.3);
         assert!(config.solved_feed(FeedEnd::Entry).is_none());
 
-        let solution = FeedSolution { width_m: 0.123e-3, z_ohms: 47.3, eps_eff: 3.1, loss_tangent: 0.0 };
+        let solution =
+            FeedSolution { width_m: 0.123e-3, z_ohms: 47.3, eps_eff: 3.1, loss_tangent: 0.0, squares_per_m: 9.0e3 };
         let sent = KnownFeeds(vec![(config.feed_key(FeedEnd::Entry).unwrap(), solution)]);
         let known = copy_through_bytes(&sent).unwrap();
 

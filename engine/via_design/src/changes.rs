@@ -19,6 +19,18 @@ impl ViaConfig {
         }
     }
 
+    /// `self` with the settings of `other` that only 2.5D uses: the loss of the copper.
+    pub fn with_25d_settings_of(&self, other: &Self) -> Self {
+        Self { copper_roughness_m: other.copper_roughness_m, ..self.clone() }
+    }
+
+    /// Whether 3D gives the same for both.
+    pub fn is_same_in_3d(&self, other: &Self) -> bool {
+        // Most often they are equal, or differ in more
+        self == other
+            || (self.copper_roughness_m != other.copper_roughness_m && self.with_25d_settings_of(other) == *other)
+    }
+
     /// What was changed since `before`, such as `Da 1.00 → 1.20 mm`. Only empty if the designs are equal.
     pub fn changes_since(&self, before: &Self, unit: LengthUnit) -> Vec<String> {
         if self == before {
@@ -112,6 +124,7 @@ impl ViaConfig {
             ring
         };
         let others = [
+            (self.copper_roughness_m != before.copper_roughness_m, "loss of the copper"),
             (drilled(self) != drilled(before), "layers of the drill"),
             (ring(self) != ring(before), "return vias"),
             (self.pour.fence != before.pour.fence, "via fence"),
@@ -138,6 +151,15 @@ mod tests {
     use crate::{TraceWidth, ViaPreset, ViaSpan};
 
     #[test]
+    fn the_loss_of_the_copper_changes_nothing_in_3d() {
+        let via = ViaConfig::from_preset(ViaPreset::FourLayer);
+        let rough = ViaConfig { copper_roughness_m: Some(2e-6), ..via.clone() };
+        assert!(via.is_same_in_3d(&rough) && via.is_same_in_3d(&via));
+        assert!(!via.is_same_in_3d(&ViaConfig { pad_diameter_m: 0.7e-3, ..rough }));
+        assert!(!via.is_same_in_3d(&ViaConfig { pad_diameter_m: 0.7e-3, ..via.clone() }));
+    }
+
+    #[test]
     fn changes_name_what_was_edited() {
         let before = ViaConfig::from_preset(ViaPreset::FourLayer);
         let after = |edit: &dyn Fn(&mut ViaConfig)| {
@@ -150,6 +172,7 @@ mod tests {
         assert_eq!(after(&|c| c.antipad_diameter_m += 1e-9), ["Da slightly"]);
         assert_eq!(after(&|c| c.port_ohms = 60.0), ["target 50.0 → 60.0 Ω"]);
         assert_eq!(after(&|c| c.unused_pads = true), ["unused pads"]);
+        assert_eq!(after(&|c| c.copper_roughness_m = Some(2e-6)), ["loss of the copper"]);
         let pair = ViaConfig::from_preset(ViaPreset::FourLayerDifferential);
         let slotted = ViaConfig { antipad_shape: crate::AntipadShape::Slot, ..pair.clone() };
         assert_eq!(slotted.changes_since(&pair, LengthUnit::Mm), ["shape of the antipads"]);

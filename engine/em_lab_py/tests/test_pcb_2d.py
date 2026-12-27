@@ -343,7 +343,7 @@ def test_via_25d_circuit_gives_the_s_parameters() -> None:
     for index, layer in enumerate(stackup.layers):
         if not layer.is_copper:
             stackup = stackup.replace_layer(index, loss_tangent=None)
-    results = via_25d.solve(preset.replace(stackup=stackup))
+    results = via_25d.solve(preset.replace(stackup=stackup, copper_roughness_m=None))
     omega = 2 * np.pi * results.freqs_hz
     one, zero = np.ones_like(omega, dtype=complex), np.zeros_like(omega, dtype=complex)
 

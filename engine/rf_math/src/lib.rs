@@ -5,12 +5,14 @@
 use std::cell::RefCell;
 use std::f64::consts::{E, PI};
 
+pub mod copper;
 pub mod dielectric;
 pub mod line;
 pub mod line_search;
 pub mod param_search;
 pub mod search;
 pub mod tdr;
+pub use copper::CopperSurface;
 pub use dielectric::{
     DebyeTerm, LOSS_REFERENCE_HZ, LOSS_SHAPE_AT_INFINITY, LOSS_TERMS, loss_shape, max_loss_tangent,
     permittivity_with_loss,

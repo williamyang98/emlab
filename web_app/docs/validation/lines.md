@@ -64,6 +64,17 @@ The [2.5D via solver](../design/via_25d_solver) takes the loss of its traces fro
 | Trace between two planes, at 1, 10 and 40 GHz | Exact | – | below 0.1 % | 0.1 % |
 | Microstrip, 0.35 mm wide: loss tangent of the line as a whole | 0.0178, from the usual formula | 0.0175 | −1.3 % | 3 % |
 
+The same solver takes the [loss of the copper](../design/via_25d_solver#loss-in-the-copper) from the field, as a number of squares per metre. Times the resistance of a square, it is that of the line:
+
+| Line, with copper of 35 µm | Compared with | Ours | Difference | Limit |
+| --- | --- | ---: | ---: | ---: |
+| Square cable, 5 cells across the gap | 789.6, exact | 776.6 | −1.6 % | 2 % |
+| The same with 20 cells | 789.6, exact | 787.3 | −0.3 % | 0.4 % |
+| Microstrip, 0.35 mm wide | 2650, from Hammerstad-Jensen | 2645 | −0.2 % | 5 % |
+| Stripline, 0.35 mm wide, off-centre | 2485, from Cohn | 2390 | −3.8 % | 8 % |
+
+The formulas have no loss of their own. These numbers are how much their impedance changes when all copper recedes.
+
 ## Exact cross-sections in 2D
 
 These have an exact formula too, except for the coplanar line, whose formula is only close. So the difference is ours.
@@ -124,7 +135,9 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 | Where | What | In CI? |
 | --- | --- | --- |
 | `engine/transmission_line_2d/tests/transmission_line_2d_pipeline.rs` | Lines and pairs in 2D | Yes |
-| `engine/via_25d/tests/dielectric_loss.rs` | Loss of the traces beside a via, in 2D | Yes |
+| `engine/via_25d/tests/dielectric_loss.rs` | Loss of the dielectric along the traces beside a via, in 2D | Yes |
+| `engine/via_25d/tests/copper_loss.rs` | Loss of the copper of those traces, in 2D | Yes |
+| `engine/electrostatic_2d/tests/pipeline.rs` | Loss of the copper of a square cable, in 2D | Yes |
 | `engine/electrostatic_2d_scenarios/src/cases.rs` | The presets of the 2D page | Yes |
 | `engine/electrostatic_2d_scenarios/src/exact.rs` | Exact cross-sections in 2D | Yes |
 | `engine/rf_math/tests/rf_formulas.rs` | The formulas themselves | Yes |

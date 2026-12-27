@@ -439,6 +439,14 @@ impl StackupLayer {
             StackupLayerKind::Copper { .. } => None,
         }
     }
+
+    /// Of a copper layer, in S/m.
+    pub fn conductivity_s_m(&self) -> Option<f32> {
+        match self.kind {
+            StackupLayerKind::Copper { conductivity_s_m, .. } => Some(conductivity_s_m),
+            StackupLayerKind::Dielectric { .. } => None,
+        }
+    }
 }
 
 /// Summary of the dielectric sub-stack between two layer indices.

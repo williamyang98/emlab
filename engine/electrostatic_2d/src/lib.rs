@@ -14,6 +14,7 @@
 //! (Section 6 of `proofs/equations.tex`) for the full derivation.
 
 mod cholesky;
+mod copper_loss;
 mod error;
 mod grid;
 pub mod mesher;

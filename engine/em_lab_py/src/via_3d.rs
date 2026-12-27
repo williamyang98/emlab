@@ -794,6 +794,7 @@ fn changed(
             "pad_diameter_m" => c.pad_diameter_m = value.extract()?,
             "antipad_diameter_m" => c.antipad_diameter_m = value.extract()?,
             "antipad_shape" => c.antipad_shape = antipad_shape(value)?,
+            "copper_roughness_m" => c.copper_roughness_m = value.extract()?,
             "entry_layer" => c.entry_layer = value.extract()?,
             "exit_layer" => c.exit_layer = value.extract()?,
             "drill" => c.drill = span_from_py(value.extract()?),
@@ -1069,6 +1070,14 @@ impl PyViaConfig {
     #[getter]
     fn antipad_shape(&self) -> &'static str {
         self.inner.antipad_shape.label()
+    }
+
+    /// Roughness of the copper of the traces and the ground beside them: Rz, as in data sheets of foils. 0 is
+    /// smooth copper, which still has a loss from its skin effect, and `None` is copper without any loss.
+    /// Only 2.5D has this loss: in 3D, all copper is perfect.
+    #[getter]
+    fn copper_roughness_m(&self) -> Option<f64> {
+        self.inner.copper_roughness_m
     }
 
     /// Whether the barrel keeps pads on the layers that it passes without a trace, inside the antipads
@@ -1391,6 +1400,7 @@ impl PyViaConfig {
             width(["trace_z0_ohms", "trace_width_m"], self.inner.trace_width),
             ("resolution_m", float_repr(self.inner.resolution_m)),
         ];
+        fields.extend(self.inner.copper_roughness_m.map(|rz| ("copper_roughness_m", float_repr(rz))));
         fields.extend(self.inner.exit_trace_gap_m.map(|gap_m| ("exit_trace_gap_m", float_repr(gap_m))));
         if self.inner.exit_trace_width.is_some() {
             let exit = self.inner.trace_width_setting(FeedEnd::Exit);

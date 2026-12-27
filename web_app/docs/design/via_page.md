@@ -14,6 +14,9 @@ the table of the copper layers.
 - **The traces have a row each**, with their width, the gap of a pair and the gap to the pour. Grey values of the Out
   trace follow the In trace. Editing a value makes it the trace's own, and ⟲ gives up its gaps again. The columns are
   only there for a pair and for poured layers. Which layers have a trace or pour is chosen in the next table.
+- **The loss of the copper is below the traces**, as only they have it: a tick, and the roughness `Rz` of the foil. It
+  is [only in 2.5D](./via_25d_solver#loss-in-the-copper), and says so. So 3D results stay valid when it changes, and
+  $S_{21}$ is a little lower in 2.5D than in 3D.
 
 - **Copper layers and dielectrics have a table each.** They share only their thickness. Layers have the numbers of the
   list on the left: copper is L0, L2 and so on, with the dielectrics between them. Selecting a layer in one place selects
@@ -54,7 +57,7 @@ The loss tangents are in `DielectricPreset::loss_tangent`, in `engine/pcb_stacku
 | Polyimide | 0.003 | [Data sheet](https://insulectro.com/wp-content/uploads/2025/04/Pyralux-AP-Laminate-Data-Sheet-2-25.pdf) of Pyralux AP |
 | Solder mask | 0.020 | [Taiyo](https://www.taiyo-hd.co.jp/_cms/wp-content/uploads/2016/02/nepcon2015_8.pdf), for usual ones at 1 GHz |
 
-- **The presets have the loss of FR-4**, and a layer that you add has that of its material.
+- **The presets have the loss of FR-4 and of smooth copper**, and a layer that you add has that of its material.
 - **A via that is compared with someone else's lossless results has none**, such as `ViaConfig::coax_4layer`. Nor has
   one of an imported board, as [its traces have none yet](../todo/pcb_import).
 

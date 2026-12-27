@@ -10,8 +10,8 @@ use std::ops::Mul;
 use electrostatic_2d::{DiscreteScene2d, EPSILON_0, Solution2d};
 use pcb_stackup::{StackupLayer, StackupLayerKind};
 use rf_math::{
-    C0_SI, Complex64, MU_0_SI, TdrProfile, irfft_real, loss_shape, recommended_gaussian_pulse, rfft_real,
-    rfftfreq,
+    C0_SI, Complex64, CopperSurface, MU_0_SI, TdrProfile, irfft_real, loss_shape,
+    recommended_gaussian_pulse, rfft_real, rfftfreq,
 };
 use via_design::{
     FeedEnd, FeedSolution, PortVoltages, SParamResult, TdrResult, ViaConfig, ViaImpedanceResult,
@@ -127,13 +127,29 @@ impl Abcd {
     /// [`Self::tline`] through dielectrics that have `loss_tangent` as a whole. `z0_ohms` and `vp_m_s` are those without
     /// loss, for the permittivity at [`rf_math::dielectric::LOSS_REFERENCE_HZ`].
     pub fn tline_with_loss(z0_ohms: f64, vp_m_s: f64, length_m: f64, loss_tangent: f64, freq_hz: f64) -> Self {
-        if loss_tangent <= 0.0 || length_m <= 0.0 || !z0_ohms.is_finite() || z0_ohms <= 0.0 {
+        Self::tline_with_losses(z0_ohms, vp_m_s, length_m, loss_tangent, Complex64::ZERO, freq_hz)
+    }
+
+    /// [`Self::tline_with_loss`] with copper that has `copper_ohms_per_m` in series, at this frequency. The imaginary
+    /// part is the field inside the copper.
+    pub fn tline_with_losses(
+        z0_ohms: f64,
+        vp_m_s: f64,
+        length_m: f64,
+        loss_tangent: f64,
+        copper_ohms_per_m: Complex64,
+        freq_hz: f64,
+    ) -> Self {
+        let is_perfect = loss_tangent <= 0.0 && copper_ohms_per_m == Complex64::ZERO;
+        if is_perfect || freq_hz <= 0.0 || length_m <= 0.0 || !z0_ohms.is_finite() || z0_ohms <= 0.0 {
             return Self::tline(z0_ohms, vp_m_s, length_m, freq_hz);
         }
-        // The square root of the capacitance's change: the wave number grows by it, and the impedance shrinks
-        let slower = (1.0 + loss_tangent * loss_shape(freq_hz)).sqrt();
-        let theta = slower * (2.0 * PI * freq_hz * length_m / vp_m_s);
-        let z = z0_ohms / slower;
+        let radians_per_m = 2.0 * PI * freq_hz / vp_m_s;
+        // The square roots of how much the capacitance and the inductance change
+        let c = (1.0 + loss_tangent * loss_shape(freq_hz)).sqrt();
+        let l = (1.0 + copper_ohms_per_m / (Complex64::i() * z0_ohms * radians_per_m)).sqrt();
+        let theta = l * c * (radians_per_m * length_m);
+        let z = z0_ohms * l / c;
         let (cos, j_sin) = (theta.cos(), Complex64::i() * theta.sin());
         Self { a: cos, b: z * j_sin, c: j_sin / z, d: cos }
     }
@@ -293,6 +309,30 @@ impl CascadeElement {
     }
 }
 
+/// The copper of a trace, whose loss is from the skin effect.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TraceCopper {
+    pub conductivity_s_m: f64,
+    /// Rz of its surface, 0 if it is smooth.
+    pub roughness_m: f64,
+    /// See [`FeedSolution::squares_per_m`].
+    pub squares_per_m: f64,
+}
+
+impl TraceCopper {
+    /// `None` for copper without loss.
+    fn of(via: &ViaConfig, end: FeedEnd, solution: &FeedSolution) -> Option<Self> {
+        let CopperSurface { conductivity_s_m, roughness_m } = via.copper_surface(end)?;
+        Some(Self { conductivity_s_m, roughness_m, squares_per_m: solution.squares_per_m })
+    }
+
+    /// Series impedance of a metre: its resistance, and `jω` times the inductance inside the copper.
+    pub fn ohms_per_m(&self, freq_hz: f64) -> Complex64 {
+        let &Self { conductivity_s_m, roughness_m, squares_per_m } = self;
+        CopperSurface { conductivity_s_m, roughness_m }.impedance_ohms(freq_hz) * squares_per_m
+    }
+}
+
 /// Feed trace segment connecting a port to the via transition.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FeedSegment {
@@ -302,11 +342,18 @@ pub struct FeedSegment {
     pub length_m: f64,
     /// Of the trace as a whole.
     pub loss_tangent: f64,
+    /// `None` for copper without loss.
+    pub copper: Option<TraceCopper>,
 }
 
 impl FeedSegment {
     pub fn abcd(&self, freq_hz: f64) -> Abcd {
-        Abcd::tline_with_loss(self.z0_ohms, self.vp_m_s, self.length_m, self.loss_tangent, freq_hz)
+        let copper = self.copper.map_or(Complex64::ZERO, |copper| copper.ohms_per_m(freq_hz));
+        Abcd::tline_with_losses(self.z0_ohms, self.vp_m_s, self.length_m, self.loss_tangent, copper, freq_hz)
+    }
+
+    fn without_loss(self) -> Self {
+        Self { loss_tangent: 0.0, copper: None, ..self }
     }
 }
 
@@ -426,10 +473,10 @@ impl ViaNetworkModel {
         [m.b, m.c].map(|value| value.im / (2.0 * PI * LOW_HZ))
     }
 
-    /// This circuit with every loss tangent at 0.
+    /// This circuit with every loss tangent at 0 and perfect copper.
     fn without_loss(mut self) -> Self {
-        self.entry_feed.loss_tangent = 0.0;
-        self.exit_feed.loss_tangent = 0.0;
+        self.entry_feed = self.entry_feed.without_loss();
+        self.exit_feed = self.exit_feed.without_loss();
         self.main_path = self.main_path.into_iter().map(CascadeElement::without_loss).collect();
         self.top_stub = self.top_stub.map(StubCascade::without_loss);
         self.bottom_stub = self.bottom_stub.map(StubCascade::without_loss);
@@ -849,12 +896,14 @@ pub fn build_network_model(
             vp_m_s: entry_feed_sol.phase_velocity_m_s(),
             length_m: entry_len,
             loss_tangent: entry_feed_sol.loss_tangent,
+            copper: TraceCopper::of(via, FeedEnd::Entry, &entry_feed_sol),
         },
         exit_feed: FeedSegment {
             z0_ohms: exit_feed_sol.z_ohms,
             vp_m_s: exit_feed_sol.phase_velocity_m_s(),
             length_m: exit_len,
             loss_tangent: exit_feed_sol.loss_tangent,
+            copper: TraceCopper::of(via, FeedEnd::Exit, &exit_feed_sol),
         },
         core_z_ohms,
         core_er,

@@ -23,7 +23,7 @@ pub mod slices;
 pub mod working;
 
 pub use cascade::{
-    Abcd, CascadeElement, FeedSegment, LayerCapacitance, PulseResponse, StubCascade, ViaNetworkModel,
+    Abcd, CascadeElement, FeedSegment, LayerCapacitance, PulseResponse, StubCascade, TraceCopper, ViaNetworkModel,
 };
 pub use circuit::{ViaField, ViaPart, ViaPartKind};
 pub use config::Via25dConfig;

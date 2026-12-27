@@ -317,6 +317,7 @@ class ViaConfig:
         pad_diameter_m: float = ...,
         antipad_diameter_m: float = ...,
         antipad_shape: Literal["round", "slot"] = ...,
+        copper_roughness_m: float | None = ...,
         entry_layer: int = ...,
         exit_layer: int = ...,
         drill: tuple[int, int] | None = ...,
@@ -362,6 +363,8 @@ class ViaConfig:
           layers without a trace. `layers` has what single layers have of their own (see `with_layer`).
         - `antipad_shape="slot"` makes one slot round both barrels of a pair, as wide as the antipads,
           instead of a circle round each. A single via ignores it.
+        - `copper_roughness_m` gives the traces the loss of real copper, in 2.5D only. It is Rz, as in
+          data sheets of foils: 0 is smooth copper, 2 to 4 µm low-profile foil, and `None` no loss.
         - `pour` sets the clearance and fence of the ground copper on the layers the stackup
           pours (see `with_poured_feeds`), and `return_vias` is the ring of ground
           vias round each barrel, which has to connect at least two ground layers.
@@ -381,6 +384,7 @@ class ViaConfig:
         pad_diameter_m: float = ...,
         antipad_diameter_m: float = ...,
         antipad_shape: Literal["round", "slot"] = ...,
+        copper_roughness_m: float | None = ...,
         entry_layer: int = ...,
         exit_layer: int = ...,
         drill: tuple[int, int] | None = ...,
@@ -499,6 +503,11 @@ class ViaConfig:
         """`"round"` for a circle round each barrel, or `"slot"` for one slot round both barrels of a pair, on
         all layers without a shape of their own. A slot is as wide as the circle would be, and a single via never has
         one."""
+    @property
+    def copper_roughness_m(self) -> float | None:
+        """Roughness of the copper of the traces and the ground beside them: Rz, as in data sheets of foils. 0 is
+        smooth copper, which still has a loss from its skin effect, and `None` is copper without any loss.
+        Only 2.5D has this loss: in 3D, all copper is perfect."""
     def slot_layers(self) -> list[int]:
         """The layers where the antipad is a slot."""
     @property

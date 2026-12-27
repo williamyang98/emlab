@@ -271,7 +271,7 @@ The gaps work the same way: `exit_trace_gap_m` is the gap between a pair's exit 
 
 **A dielectric has loss if it has a `loss_tangent`**, in 2.5D and in 3D. Those of the presets have 0.02, as FR-4 has.
 `ViaConfig()` and the examples of `ViaConfig` that aren't presets have none, so that they can be compared with lossless
-results. `None` takes it away. What is left then leaks out between the planes:
+results. `None` takes it away. What is left then is lost in the copper, or leaks out between the planes:
 
 ```python
 from em_lab import via_25d
@@ -289,9 +289,22 @@ for loss_tangent in (DIELECTRIC_LOSS_TANGENT["FR-4"], DIELECTRIC_LOSS_TANGENT["R
     solved = via_25d.solve(with_loss_tangent(preset, loss_tangent))
     s21 = np.interp(10e9, solved.freqs_hz, np.abs(solved.s21))
     print(f"{loss_tangent}: {20 * np.log10(s21):.2f} dB at 10 GHz")
-# 0.02: -0.68 dB at 10 GHz
-# 0.0037: -0.30 dB at 10 GHz
-# None: -0.22 dB at 10 GHz
+# 0.02: -0.77 dB at 10 GHz
+# 0.0037: -0.39 dB at 10 GHz
+# None: -0.31 dB at 10 GHz
+```
+
+**The copper of the traces has loss if `copper_roughness_m` is given**, in 2.5D only. It is Rz, as in the data sheet of
+a foil: 0 is smooth copper, which the presets have. `None` is perfect copper, as in 3D:
+
+```python
+for roughness_m in (None, 0.0, 3e-6):
+    solved = via_25d.solve(preset.replace(copper_roughness_m=roughness_m))
+    s21 = np.interp(10e9, solved.freqs_hz, np.abs(solved.s21))
+    print(f"{roughness_m}: {20 * np.log10(s21):.2f} dB at 10 GHz")
+# None: -0.68 dB at 10 GHz
+# 0.0: -0.77 dB at 10 GHz
+# 3e-06: -0.83 dB at 10 GHz
 ```
 
 Everything on a copper layer, its traces, pads and pour or plane, is as thick as the stackup makes
@@ -474,10 +487,10 @@ by_hand = pair
 for _ in range(4):
     by_hand, error = step(by_hand, sizes)
     print(f"off by {error:.1f} ohm")
-# off by 6.8 ohm
-# off by 3.0 ohm
-# off by 2.3 ohm
-# off by 2.1 ohm
+# off by 6.4 ohm
+# off by 2.6 ohm
+# off by 1.8 ohm
+# off by 1.6 ohm
 ```
 
 Keep the `damping`. A larger antipad and a smaller pad do nearly the same, so without it the fit asks for large changes

@@ -43,7 +43,7 @@ Both have the notch of a stub at the right frequency, to within the 1 GHz betwee
 
 ## The whole via: 2.5D and 3D
 
-Each preset, with cells of 0.1 mm in 3D. All are FR-4 with a loss tangent of 0.02. The difference is the RMS between the two TDR curves over the via. $S_{21}$ is the lowest value in the band that the app judges a via by (`s11_limit_ghz`).
+Each preset, with cells of 0.1 mm in 3D. All are FR-4 with a loss tangent of 0.02, and perfect copper, as 3D has no other. The difference is the RMS between the two TDR curves over the via. $S_{21}$ is the lowest value in the band that the app judges a via by (`s11_limit_ghz`).
 
 | Preset | TDR difference | $S_{21}$ in 2.5D | $S_{21}$ in 3D |
 | --- | ---: | ---: | ---: |

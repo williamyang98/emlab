@@ -164,6 +164,14 @@ fn gpu_both_solvers_run_from_one_design_and_say_what_they_are_of() {
     h.state_mut().page.design_mut().antipad_diameter_m = solved.antipad_diameter_m;
     wait_for_25d(&mut h);
     assert_eq!(h.state().chip(), "Both up to date");
+
+    // 4. The loss of the copper is only in 2.5D, so 3D needs no new run
+    h.state_mut().page.design_mut().copper_roughness_m = Some(3e-6);
+    h.run_steps(2);
+    assert!(!h.state().page.is_25d_solved());
+    wait_for_25d(&mut h);
+    assert_eq!(h.state().chip(), "Both up to date");
+    assert!(h.query_by_label_contains("3D is of the design before").is_none());
 }
 
 #[test]

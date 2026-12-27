@@ -202,6 +202,7 @@ mod tests {
     fn circuit_of(preset: ViaPreset) -> (ViaConfig, ViaNetworkModel, Vec<ViaPart>) {
         let mut config = Via25dConfig::from_preset(preset);
         config.via.stackup = config.via.stackup.without_loss();
+        config.via.copper_roughness_m = None;
         let solved = solve_sync(&config).unwrap();
         let parts = solved.network.circuit(&solved.config.via);
         (solved.config.via, solved.network, parts)

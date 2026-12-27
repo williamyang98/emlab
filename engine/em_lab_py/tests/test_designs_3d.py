@@ -427,6 +427,22 @@ def test_via_layers_have_antipads_and_pads_of_their_own() -> None:
         via.replace(plane_pads=True)  # type: ignore[call-arg]
 
 
+def test_the_copper_of_a_via_has_loss_in_25d() -> None:
+    smooth = ViaConfig.from_preset("4_layer_through_hole")
+    assert smooth.copper_roughness_m == 0.0 and ViaConfig().copper_roughness_m is None
+    perfect, rough = (smooth.replace(copper_roughness_m=rz) for rz in (None, 3e-6))
+    assert "copper_roughness_m=3e-6" in repr(rough) and "copper_roughness_m" not in repr(perfect)
+
+    def s21_db(via: ViaConfig) -> float:
+        results = via_25d.solve(via)
+        return float(20 * np.log10(np.interp(10e9, results.freqs_hz, np.abs(results.s21))))
+
+    lost = [s21_db(perfect) - s21_db(via) for via in (smooth, rough)]
+    assert 0.07 < lost[0] < 0.14 and 1.3 < lost[1] / lost[0] < 2.2
+    with pytest.raises(ValueError, match="roughness"):
+        smooth.replace(copper_roughness_m=3e-3)
+
+
 def test_via_takes_the_loss_of_its_stackup() -> None:
     via = coarse_via()
     lossy_stackup = via.stackup

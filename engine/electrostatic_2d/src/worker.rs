@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CapacitanceMatrix, DiscreteScene2d, NetId, SceneSolver, Solution2d, TemParameters,
-    results::solve_tem_with_solver,
+    results::solve_tem_with_fields,
 };
 
 /// A self-contained, serialisable 2D electrostatic compute job.
@@ -54,6 +54,9 @@ pub enum SolveOutput {
     Tem {
         tem: TemParameters,
         solutions: Vec<Solution2d>,
+        /// For the first of the `field_excitations`, whose voltages are 1 V apart. See
+        /// [`crate::TemResults2d::squares_per_m`].
+        squares_per_m: Option<f64>,
         /// How long it took (seconds).
         solve_s: f64,
     },
@@ -116,17 +119,18 @@ impl SolveJob {
                 SolveOutput::Capacitance(solver.capacitance_matrix(reference).map_err(|e| e.to_string())?)
             }
             Self::SolveTem { scene, reference, field_excitations } => {
-                let (tem, solver, units) = {
+                let solved = {
                     scope::scope!("es2d::solve_tem_c_c0_l");
-                    solve_tem_with_solver(&scene, reference).map_err(|e| e.to_string())?
+                    solve_tem_with_fields(&scene, reference).map_err(|e| e.to_string())?
                 };
                 let solutions = {
                     scope::scope!("es2d::solve_field_plots");
-                    let plots = field_excitations.iter().map(|voltages| solver.solve_nets_from(&units, voltages));
+                    let plots = field_excitations.iter().map(|v| solved.solver.solve_nets_from(&solved.units, v));
                     plots.collect::<Result<_, _>>().map_err(|e| e.to_string())?
                 };
+                let squares_per_m = field_excitations.first().and_then(|voltages| solved.squares_per_m(voltages));
                 let solve_s = 1e-9 * (scope::timing::now_ns() - started_ns) as f64;
-                SolveOutput::Tem { tem, solutions, solve_s }
+                SolveOutput::Tem { tem: solved.tem, solutions, squares_per_m, solve_s }
             }
         })
     }

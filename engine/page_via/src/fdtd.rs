@@ -112,7 +112,8 @@ impl FdtdDriver {
     /// The design that the next start runs. Nothing is made of it yet.
     pub fn set_design(&mut self, design: &ViaConfig, unit: LengthUnit) {
         self.unit = unit;
-        if self.design != *design {
+        // A run stays that of the design when only settings of 2.5D change
+        if !self.design.is_same_in_3d(design) {
             self.design = design.clone();
         }
     }
@@ -195,9 +196,9 @@ impl FdtdDriver {
         })
     }
 
-    /// The results of exactly `design`, also of an earlier run.
+    /// The results of `design`, also of an earlier run. Its settings that only 2.5D uses don't matter.
     pub fn results_of(&self, design: &ViaConfig) -> Option<&ViaResults> {
-        self.finished.iter().find(|(config, _)| config == design).map(|(_, results)| results)
+        self.finished.iter().find(|(config, _)| config.is_same_in_3d(design)).map(|(_, results)| results)
     }
 
     /// The last run that finished, and its design.
@@ -222,7 +223,7 @@ impl FdtdDriver {
 
     /// Puts the design at step 0, unless the live run is of it. Returns whether there is one to run.
     fn load_design(&mut self) -> bool {
-        if self.design == *self.live_design() {
+        if self.design.is_same_in_3d(self.live_design()) {
             return true;
         }
         let baked = self.design.validate().and_then(|()| bake(self.live.gpu_context(), &self.design));
@@ -232,10 +233,10 @@ impl FdtdDriver {
 
     /// Takes the results of a run into those that [`Self::results_of`] finds, as the [latest](Self::latest).
     pub fn keep(&mut self, config: &ViaConfig, results: &ViaResults) {
-        if self.finished.last().is_some_and(|(last, _)| last == config) {
+        if self.finished.last().is_some_and(|(last, _)| last.is_same_in_3d(config)) {
             return;
         }
-        self.finished.retain(|(kept, _)| kept != config);
+        self.finished.retain(|(kept, _)| !kept.is_same_in_3d(config));
         self.finished.push((config.clone(), results.clone()));
         if self.finished.len() > MAX_KEPT {
             self.finished.remove(0);

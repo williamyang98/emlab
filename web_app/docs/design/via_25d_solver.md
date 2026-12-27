@@ -352,7 +352,7 @@ $$
 
 Where the stub is a quarter of a wavelength long, it shorts the signal.
 
-**Here:** the stub is 1.6 mm long. The bare barrel would short the signal at 22 GHz, but its capacitances bring that down to 16 GHz. Near there, $S_{21}$ falls to −25 dB. With all but 0.2 mm of the stub drilled away, it is −1.2 dB, most of which is [the loss of the FR-4](#loss-in-the-dielectric).
+**Here:** the stub is 1.6 mm long. The bare barrel would short the signal at 22 GHz, but its capacitances bring that down to 16 GHz. Near there, $S_{21}$ falls to −25 dB. With all but 0.2 mm of the stub drilled away, it is −1.3 dB, most of which is [the loss of the FR-4](#loss-in-the-dielectric).
 
 **Good to know**
 - When the signal comes in below the top of the barrel, there is a stub above it too.
@@ -383,7 +383,7 @@ $$
 Z(t) = Z_{\text{port}} \, \frac{1 + \rho(t)}{1 - \rho(t)}
 $$
 
-**Here:** the curve goes down to 28.9 Ω at the via, although the barrel is 71 Ω. The capacitances of the pads and the stub pull it down. With the stub drilled away as at stop 5, it is 41.7 Ω.
+**Here:** the curve goes down to 29.2 Ω at the via, although the barrel is 71 Ω. The capacitances of the pads and the stub pull it down. With the stub drilled away as at stop 5, it is 42.1 Ω.
 
 **Good to know**
 - The pulse is the same as in the 3D solver, and the results have the same types. The two can be laid over each other.
@@ -414,6 +414,32 @@ The FR-4 of this via has a loss tangent of 0.02. The solver works one frequency 
 - The values in the circuit, such as the capacitance of a pad, are those without loss.
 
 **In the code:** `solve_feed_2d` for the traces, `slices.rs` for the side solve, and `rf_math::dielectric` for $s(f)$.
+
+## Loss in the copper
+
+At high frequency the current only flows in a thin skin of the copper: 0.66 µm deep at 10 GHz, and half as deep at four times the frequency. So the resistance grows with the square root of the frequency. The setting is `ViaConfig::copper_roughness_m`: `None` is perfect copper, 0 is smooth copper, and anything else is how rough it is. The presets have smooth copper.
+
+A trace then has a series impedance per metre, on top of its inductance. It is that of a square of the surface, times the number of squares that follow each other in a metre of the line:
+
+| Part | What | From |
+| --- | --- | --- |
+| A square of smooth copper | $Z_s = (1 + j) \sqrt{\pi f \mu_0 / \sigma}$: 26 mΩ of resistance at 10 GHz, and as much reactance | The $\sigma$ of the trace's layer in the stackup |
+| Rough copper | $Z_s \cdot \left(1 + 7.33 \, \frac{z}{1 + z}\right)$, with $z = (1 + j) \cdot 0.06 \, R_z / \delta$ for a skin of $\delta$ | The $R_z$ in the data sheet of the foil |
+| Squares in a metre | $\frac{1}{\mu_0} \cdot \frac{dL}{dn}$: how much the inductance grows when all copper recedes by $n$ (Wheeler's rule) | The field that the trace was solved with |
+
+- **Nothing is solved a second time.** To first order the field stays when the copper recedes, so only its energy has to be worked out on a grid that is stretched a little. The field is the one without dielectric, which the inductance is from anyway.
+- **The ground beside and under the trace counts too**, as its copper recedes with that of the trace. It has the same roughness.
+- **Rough copper** is Huray's model with the "cannonballs" of [Simonovich](https://blog.lamsimenterprises.com/2019/03/29/cannonball-huray-model-demystified/), which only needs $R_z$. Its usual form has just the loss. Ours has the inductance that must go with it, or the TDR would answer before the pulse arrives. The loss is the same. At most, rough copper loses 8.3 times as much as smooth copper.
+
+**Here:** smooth copper takes 0.09 dB of $S_{21}$ at 10 GHz and 0.14 dB at 20 GHz from the 14 mm of traces of the 4-layer preset. With an $R_z$ of 3 µm it is 0.15 and 0.28 dB. The FR-4 takes 0.46 and 0.98 dB.
+
+**Good to know**
+- **Only the traces have it.** The barrel, pads and planes are short and wide. The barrel of a 1.6 mm board has about 0.07 Ω at 20 GHz, which is 0.006 dB.
+- **It holds above about 50 MHz**, where the skin is much thinner than the copper. Copper without thickness has no loss.
+- **3D doesn't have it.** Its copper is perfect, so its $S_{21}$ is higher than that of 2.5D by the values above.
+- The resistance also lifts the TDR along a trace: by about 0.6 Ω for a pair of 100 Ω.
+
+**In the code:** `rf_math::copper` for the surface, `copper_loss.rs` in `engine/electrostatic_2d/src/` for the squares, and `TraceCopper` in `cascade.rs`.
 
 ## Looking at the circuit
 
@@ -448,4 +474,4 @@ The app shows a caveat for the first three of these:
 - **Two return vias or fewer.** The leak is worked out for planes that never end. The edges of the board and the fence of vias around it would reflect some of it, so the loss is too high on boards with a fence.
 - **Above the cutoff of the core** (`core_cutoff_hz`). Other waves between the planes take over there.
 - **The delay is too long.** The trace goes to the middle of the via, and the pad has its full capacitance on top. So the stretch over the pad counts twice. The inductance is up to 40 % and the capacitance up to 63 % too high, against [someone else's 3D solver](../validation/vias#the-whole-via-someone-else-s-3d). The impedance is still within 9 %, unless the holes in the planes are much wider than the pads.
-- **No losses in the copper.** Only the [dielectrics](#loss-in-the-dielectric) have loss, if their rows of the stackup have a loss tangent.
+- **No loss in the copper of the barrel, pads and planes**, only in [that of the traces](#loss-in-the-copper).

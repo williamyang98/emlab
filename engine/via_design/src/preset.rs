@@ -71,7 +71,7 @@ impl ViaPreset {
 }
 
 impl ViaConfig {
-    /// The preset at 0.05 mm resolution.
+    /// The preset at 0.05 mm resolution. Its dielectrics and copper have the loss of real ones, with smooth copper.
     pub fn from_preset(preset: ViaPreset) -> Self {
         use ViaPreset as P;
 
@@ -110,6 +110,7 @@ impl ViaConfig {
             },
         };
         via.stackup.set_loss_tangent(Some(DielectricPreset::Fr4.loss_tangent()));
+        via.copper_roughness_m = Some(0.0);
         via
     }
 

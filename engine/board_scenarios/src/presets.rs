@@ -168,8 +168,13 @@ fn both_text([a, b]: [String; 2]) -> String {
     format!("{a} in 2.5D, {b} in 3D")
 }
 
+/// Without the loss of the copper, which only 2.5D has.
+fn preset_for_both(preset: ViaPreset) -> ViaConfig {
+    ViaConfig { resolution_m: CELL_M, copper_roughness_m: None, ..ViaConfig::from_preset(preset) }
+}
+
 pub(crate) async fn compare(env: Env, preset: ViaPreset) -> Result<Report, String> {
-    let via = ViaConfig { resolution_m: CELL_M, ..ViaConfig::from_preset(preset) };
+    let via = preset_for_both(preset);
     let solved = Solved::new(&env, via).await?;
     let rms = checks::below("RMS between the TDR curves", solved.rms_ohms(), limit_ohms(preset), "Ω", 2);
     Ok(Report { metrics: vec![rms], ..solved.report() })
@@ -177,8 +182,8 @@ pub(crate) async fn compare(env: Env, preset: ViaPreset) -> Result<Report, Strin
 
 /// From the top to the bottom of six layers, past three planes and an inner signal layer, all different.
 fn own_layers() -> ViaConfig {
-    let preset = ViaConfig::from_preset(ViaPreset::SixLayerStub);
-    let mut via = ViaConfig { resolution_m: CELL_M, exit_layer: 10, unused_pads: false, ..preset };
+    let preset = preset_for_both(ViaPreset::SixLayerStub);
+    let mut via = ViaConfig { exit_layer: 10, unused_pads: false, ..preset };
     for (layer, antipad_diameter_m, pad) in
         [(2, Some(1.1e-3), true), (4, None, true), (6, Some(0.9e-3), false), (8, Some(1.2e-3), true)]
     {
@@ -195,8 +200,8 @@ pub(crate) async fn compare_layers(env: Env) -> Result<Report, String> {
 
 /// A pair with one slot round both vias. The round antipads leave some copper between the vias, so the slot matters.
 pub(crate) async fn compare_slot(env: Env) -> Result<Report, String> {
-    let preset = ViaConfig::from_preset(ViaPreset::FourLayerDifferential);
-    let round = ViaConfig { resolution_m: CELL_M, antipad_diameter_m: 0.8e-3, ..preset };
+    let preset = preset_for_both(ViaPreset::FourLayerDifferential);
+    let round = ViaConfig { antipad_diameter_m: 0.8e-3, ..preset };
     let slotted = ViaConfig { antipad_shape: AntipadShape::Slot, ..round.clone() };
     compare_change(env, [slotted, round], ["by the slots", "with round antipads"], 2.5).await
 }
@@ -207,7 +212,7 @@ pub(crate) const WITH_LOSS: [ViaPreset; 2] = [ViaPreset::FourLayer, ViaPreset::S
 /// What the loss of its FR-4 takes from S21. This compares the difference between a via with loss and one without, as
 /// the solvers already differ a little without it.
 pub(crate) async fn compare_loss(env: Env, preset: ViaPreset) -> Result<Report, String> {
-    let with = ViaConfig { resolution_m: CELL_M, ..ViaConfig::from_preset(preset) };
+    let with = preset_for_both(preset);
     let without = ViaConfig { stackup: with.stackup.clone().without_loss(), ..with.clone() };
     let with = Solved::new(&env, with).await?;
     let without = Solved::new(&env, without).await?;

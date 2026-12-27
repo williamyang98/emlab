@@ -9,7 +9,7 @@ use rf_math::max_loss_tangent;
 use visualiser_ui::ui::{self, Palette, Tone, icons, theme};
 
 use super::{diagrams, drawing, layers};
-use super::form::{ICON_WIDTH, decimals, name, tune_button};
+use super::form::{Cells, ICON_WIDTH, decimals, name, tune_button};
 use super::panels::Fields;
 use crate::{AntipadShape, FeedEnd, TraceWidth, ViaConfig, ViaSearchParam, preview3d::Editing};
 
@@ -400,6 +400,7 @@ pub(super) fn tables_ui(
     });
     fields.unit = *unit;
     table(ui, "via_design:traces", |ui| traces_ui(ui, config, selected, fields));
+    ui::panel_body(ui, |ui| copper_loss_ui(ui, config));
     let kind = config.via_kind().label();
     ui::title_bar(ui, "Copper Layers and Signal Via", |ui| ui.weak(kind));
     let place = table(ui, "via_design:copper", |ui| copper_ui(ui, config, selected, fields));
@@ -423,6 +424,24 @@ fn table<R>(ui: &mut Ui, id: &str, add_contents: impl FnOnce(&mut Ui) -> R) -> R
     let area = egui::ScrollArea::horizontal().id_salt(id).auto_shrink([false, true]).show(ui, add_contents);
     ui.spacing_mut().item_spacing.y = spacing;
     area.inner
+}
+
+/// The loss of the copper of the traces, below their sizes.
+fn copper_loss_ui(ui: &mut Ui, config: &mut ViaConfig) {
+    let cells = &mut Cells::new(ui, "traces");
+    let mut has_loss = config.copper_roughness_m.is_some();
+    let help = "The current flows in a thin skin of the traces and the ground under them, which turns some of the \
+                signal into heat. Only 2.5D has this loss. In 3D, all copper is perfect.";
+    if cells.checkbox(ui, &mut has_loss, "Copper loss (2.5D)", help) {
+        config.copper_roughness_m = has_loss.then_some(0.0);
+    }
+    if let Some(roughness_m) = &mut config.copper_roughness_m {
+        let help = "Rz of the copper foil, from its data sheet: how rough the side is that sticks to the board. 0 is \
+                    smooth. Standard foils have 5 µm or more, low-profile (VLP) ones up to 4, and the smoothest (HVLP) \
+                    up to 2.";
+        let range = 0.0..=ViaConfig::MAX_COPPER_ROUGHNESS_M;
+        cells.length(ui, ("Roughness", "Rz"), help, LengthUnit::Um, roughness_m, range);
+    }
 }
 
 fn traces_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, fields: &mut Fields) {
@@ -1214,6 +1233,20 @@ mod tests {
         h.run();
         assert!(has(&h, "Width on L0"));
         assert!(!has(&h, "Pair gap on L0") && !has(&h, "Pour gap on L0"));
+    }
+
+    #[test]
+    fn the_copper_has_loss_and_a_roughness_or_neither() {
+        let mut h = harness(ViaConfig::from_preset(ViaPreset::FourLayer));
+        assert_eq!(h.state().config.copper_roughness_m, Some(0.0));
+        type_into(&mut h, "Roughness, traces", "2.5");
+        assert!((h.state().config.copper_roughness_m.unwrap() - 2.5e-6).abs() < 1e-12);
+        h.state().config.validate().unwrap();
+        click(&mut h, "Copper loss (2.5D)");
+        assert_eq!(h.state().config.copper_roughness_m, None);
+        assert!(h.query_by_label("Roughness, traces").is_none());
+        click(&mut h, "Copper loss (2.5D)");
+        assert_eq!(h.state().config.copper_roughness_m, Some(0.0));
     }
 
     #[test]

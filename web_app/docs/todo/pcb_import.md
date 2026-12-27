@@ -47,10 +47,10 @@ These need only the stackup and what is imported already.
   beside a slot or the edge has air there in both.
 - **Losses.** Lines are lossless, so long traces show too little |S21| loss. The stackup has the loss tangent of a KiCad
   board or job file (`StackupLayer::loss_tangent`), but no copper roughness. Its vias can have the loss of the
-  dielectrics, but are solved without it until the traces have it too. The
-  [2.5D via solver](../design/via_25d_solver#loss-in-the-dielectric) shows how. Where: `PathElement::abcd` in
-  `cascade.rs`, and `without_loss` in `via_plan.rs`. Done when |S21| of a long line agrees with a measured or
-  published board.
+  dielectrics, but are solved without it until the traces have it too. The [2.5D via
+  solver](../design/via_25d_solver#loss-in-the-dielectric) shows how, also for the copper. Where: `PathElement::abcd` in
+  `cascade.rs`, and `without_loss` in `via_plan.rs`. Done when |S21| of a long line agrees with a measured or published
+  board.
 - **Pairs that aren't side by side.** A pair whose nets change layers at different places is refused, and one with an
   uneven number of vias too. Where: `TracePlan::differential`. Done when the stretches that are side by side are
   solved as a pair, and the rest as two single traces.

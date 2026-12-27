@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     C_0, CoordSystem2d, DiscreteScene2d, ElectrostaticError, FactorizedSolver, OuterBoundary, Solution2d,
-    scene::NetId, solution::node_charge_from,
+    copper_loss::squares_per_m, scene::NetId, solution::node_charge_from,
 };
 
 /// The potential of every node with 1 V on one net and 0 V on the others, for each of some nets.
@@ -14,6 +14,19 @@ use crate::{
 pub(crate) struct UnitFields {
     nets: Vec<NetId>,
     volts: Vec<Vec<f64>>,
+}
+
+impl UnitFields {
+    /// The potential of every node with `net_voltages`, and 0 V on all others. Without the field of walls that have a
+    /// voltage.
+    fn sum(&self, net_voltages: &[(NetId, f64)], num_nodes: usize) -> Vec<f64> {
+        let mut sum = vec![0.0; num_nodes];
+        for (net, unit) in self.nets.iter().zip(&self.volts) {
+            let volts: f64 = net_voltages.iter().filter(|(other, _)| other == net).map(|(_, volts)| volts).sum();
+            sum.iter_mut().zip(unit).for_each(|(sum, unit)| *sum += volts * unit);
+        }
+        sum
+    }
 }
 
 /// Pre-factorised solver bound to a [`DiscreteScene2d`].
@@ -94,12 +107,7 @@ impl SceneSolver {
         if has_live_wall || !(0..voltages.len()).all(is_known) {
             return self.solve_nets(net_voltages);
         }
-        let mut sum = vec![0.0; self.scene.grid().num_nodes()];
-        for (net, unit) in units.nets.iter().zip(&units.volts) {
-            let volts = voltages[net.index()];
-            sum.iter_mut().zip(unit).for_each(|(sum, unit)| *sum += volts * unit);
-        }
-        Ok(Solution2d::new(problem, sum))
+        Ok(Solution2d::new(problem, units.sum(net_voltages, self.scene.grid().num_nodes())))
     }
 
     /// The voltage of every net, 0 for those that aren't listed.
@@ -425,15 +433,32 @@ pub fn solve_tem(
     discrete: &DiscreteScene2d,
     reference: NetId,
 ) -> Result<TemParameters, ElectrostaticError> {
-    Ok(solve_tem_with_solver(discrete, reference)?.0)
+    Ok(solve_tem_with_fields(discrete, reference)?.tem)
 }
 
-/// Like [`solve_tem`], also returning the factorised dielectric [`SceneSolver`] and its fields, so that
-/// [`crate::SolveJob::SolveTem`] can plot them without solving again.
-pub(crate) fn solve_tem_with_solver(
+/// What [`solve_tem`] solved, so that [`crate::SolveJob::SolveTem`] can use its fields without solving again.
+pub(crate) struct SolvedTem {
+    pub tem: TemParameters,
+    pub solver: SceneSolver,
+    pub units: UnitFields,
+    /// `None` if they are the same as `units`.
+    vacuum_units: Option<UnitFields>,
+}
+
+impl SolvedTem {
+    /// See [`crate::TemResults2d::squares_per_m`]. `net_voltages` are 1 V apart.
+    pub fn squares_per_m(&self, net_voltages: &[(NetId, f64)]) -> Option<f64> {
+        let scene = self.solver.scene();
+        let units = self.vacuum_units.as_ref().unwrap_or(&self.units);
+        squares_per_m(scene, &units.sum(net_voltages, scene.grid().num_nodes()))
+    }
+}
+
+/// [`solve_tem`] with the fields that it is from.
+pub(crate) fn solve_tem_with_fields(
     discrete: &DiscreteScene2d,
     reference: NetId,
-) -> Result<(TemParameters, SceneSolver, UnitFields), ElectrostaticError> {
+) -> Result<SolvedTem, ElectrostaticError> {
     scope::scope!("solve_tem");
     if discrete.coord_system() != CoordSystem2d::Cartesian {
         return Err(ElectrostaticError::InvalidScene(
@@ -444,14 +469,16 @@ pub(crate) fn solve_tem_with_solver(
     let solver_diel = SceneSolver::new(discrete.clone())?;
     let (capacitance, units) = solver_diel.capacitance_and_fields(Some(reference))?;
 
-    let capacitance_vacuum = if let Some(eps_r) = discrete.uniform_eps_r() {
+    let (capacitance_vacuum, vacuum_units) = if let Some(eps_r) = discrete.uniform_eps_r() {
         // The field is the same without the material, and the charge that much smaller
         let data = capacitance.data.iter().map(|c| c / eps_r).collect();
-        CapacitanceMatrix { data, ..capacitance.clone() }
+        (CapacitanceMatrix { data, ..capacitance.clone() }, None)
     } else {
         // Dielectric and vacuum share the exact same sparsity pattern, so reuse the symbolic LLT.
         let vacuum = discrete.with_vacuum_dielectric();
-        SceneSolver::new_with_symbolic_from(vacuum, &solver_diel)?.capacitance_matrix(Some(reference))?
+        let solver = SceneSolver::new_with_symbolic_from(vacuum, &solver_diel)?;
+        let (capacitance, units) = solver.capacitance_and_fields(Some(reference))?;
+        (capacitance, Some(units))
     };
 
     let n = capacitance_vacuum.len();
@@ -464,15 +491,8 @@ pub(crate) fn solve_tem_with_solver(
             )));
         }
         let l = 0.25 * inv_c0_sq / capacitance_vacuum.between_pair();
-        return Ok((
-            TemParameters {
-                capacitance,
-                capacitance_vacuum,
-                inductance: vec![l, -l, -l, l],
-            },
-            solver_diel,
-            units,
-        ));
+        let tem = TemParameters { capacitance, capacitance_vacuum, inductance: vec![l, -l, -l, l] };
+        return Ok(SolvedTem { tem, solver: solver_diel, units, vacuum_units });
     }
     let mut c0_mat = Mat::<f64>::zeros(n, n);
     for r in 0..n {
@@ -490,13 +510,6 @@ pub(crate) fn solve_tem_with_solver(
         }
     }
 
-    Ok((
-        TemParameters {
-            capacitance,
-            capacitance_vacuum,
-            inductance,
-        },
-        solver_diel,
-        units,
-    ))
+    let tem = TemParameters { capacitance, capacitance_vacuum, inductance };
+    Ok(SolvedTem { tem, solver: solver_diel, units, vacuum_units })
 }

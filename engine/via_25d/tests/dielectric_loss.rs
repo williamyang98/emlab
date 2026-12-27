@@ -8,8 +8,9 @@ use via_25d::{Abcd, FeedEnd, LayerCapacitance, SolvedVia25d, Via25dConfig, ViaCo
 
 const LOSS_TANGENT: f64 = 0.02;
 
-/// `via` with the loss tangent in all its dielectrics.
+/// `via` with the loss tangent in all its dielectrics, and perfect copper.
 fn with_loss(mut via: ViaConfig, loss_tangent: f64) -> ViaConfig {
+    via.copper_roughness_m = None;
     via.stackup.set_loss_tangent(Some(loss_tangent as f32));
     via
 }
@@ -103,7 +104,7 @@ fn a_via_with_loss_only_loses_energy() {
         for preset in [ViaPreset::FourLayer, ViaPreset::SixLayerStub, ViaPreset::FourLayerToInnerDifferential] {
             scope.spawn(move || {
                 let via = ViaConfig::from_preset(preset);
-                let without = ViaConfig { stackup: via.stackup.clone().without_loss(), ..via.clone() };
+                let without = with_loss(via.clone(), 0.0);
                 let plain = run_sync(&Via25dConfig::from_via(without)).unwrap();
                 let lossy = run_sync(&Via25dConfig::from_via(with_loss(via, LOSS_TANGENT))).unwrap();
                 for (k, &ghz) in lossy.sparams.freqs_ghz.iter().enumerate() {
