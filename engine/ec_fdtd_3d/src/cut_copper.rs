@@ -5,6 +5,8 @@
 //! inductance `L * free` (the conformal method of Dey and Mittra, as a circuit). The update of the fields stays the
 //! same.
 
+use std::collections::HashMap;
+
 use cgmath::Vector3;
 use gpu_common::primitives::{Axis3D, HasAxis3D};
 use ndarray::Array1;
@@ -97,7 +99,57 @@ impl CutCopper {
                 }
             }
         }
+        out.share_edges(per_dt, size, between, width);
         out
+    }
+
+    /// Makes the faces around an edge larger where they are too small together, though none is alone: at the tip of an
+    /// opening, up to three of them share an edge that is all free.
+    ///
+    /// A voltage on just this edge rings with the sum of what the faces add. All that rings has to stay below 4 / dt²,
+    /// and the edges beside it add to that. With 3 of the 4, some tips were still unstable, and with 2.5 none.
+    fn share_edges(
+        &mut self,
+        per_dt: f64,
+        size: Vector3<usize>,
+        between: impl Fn(Axis3D, usize) -> f64,
+        width: impl Fn(Axis3D, usize) -> f64,
+    ) {
+        const MOST: f64 = 2.0;
+        let most = MOST * per_dt;
+        /// The axis and the index of a cut face, and how much it would add if it were whole.
+        type Around = Vec<(usize, usize, f64)>;
+        let mut around: HashMap<(usize, u32), Around> = HashMap::new();
+        for (n, normal) in Axis3D::ALL.into_iter().enumerate() {
+            let (u, v) = normal.curl_axes();
+            let shape = normal.face_shape(size);
+            for (f, face) in self.faces.get_axis(normal).iter().enumerate() {
+                let at = unflatten(shape, face.face_idx);
+                for (along, across) in [(u, v), (v, u)] {
+                    let apart = *at.get_axis(across);
+                    for side in [apart, apart + 1] {
+                        let mut edge = at;
+                        *edge.get_axis_mut(across) = side;
+                        let key = (along as usize, flatten(along.edge_shape(size), edge));
+                        let adds = 1.0 / (between(across, side) * width(across, apart));
+                        around.entry(key).or_default().push((n, f, adds));
+                    }
+                }
+            }
+        }
+        let mut edges: Vec<_> = around.into_iter().collect();
+        edges.sort_by_key(|(key, _)| *key);
+        for ((along, idx), faces) in edges {
+            let free = f64::from(self.free_edge(Axis3D::ALL[along], idx).unwrap_or(1.0));
+            let part = |n: usize, f: usize| f64::from(self.faces.get_axis(Axis3D::ALL[n])[f].free);
+            let sum: f64 = faces.iter().map(|&(n, f, adds)| free * adds / part(n, f)).sum();
+            if sum > most {
+                for (n, f, _) in faces {
+                    let face = &mut self.faces.get_axis_mut(Axis3D::ALL[n])[f];
+                    face.free = (f64::from(face.free) * sum / most) as f32;
+                }
+            }
+        }
     }
 
     /// Forgets the edges along `axis` that are in the box, as something else was put there.

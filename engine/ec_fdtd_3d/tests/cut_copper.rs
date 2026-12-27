@@ -479,3 +479,24 @@ async fn gpu_slanted_copper_is_stable_wherever_it_cuts_the_cells() {
     }
     println!("at most {most:.2}");
 }
+
+/// Where the tip of an opening ends just past a corner of the grid, three small faces share an edge that is all free. Each
+/// of them is large enough alone, but not together.
+#[pollster::test]
+async fn gpu_openings_with_tips_just_past_a_corner_of_the_grid_are_stable() {
+    let ctx = get_test_context().await;
+    for (thinness, past) in [(0.25, 0.02), (0.25, 0.05), (0.25, 0.08), (0.4, 0.06), (0.4, 0.12), (0.4, 0.18)] {
+        let reach = (5.0 + past) * CELL_M;
+        let mut scene = block(Material::pec());
+        let diamond = polygon(&[[reach, 0.0], [0.0, reach], [-reach, 0.0], [0.0, -reach]]);
+        let opening = scene.add(Material::air(), Shape::extruded_xy((-0.8 * HALF_M, 0.8 * HALF_M), diamond));
+        // Thin layers further away make the timestep short, so that the faces may be smaller
+        let thin = Aabb::cuboid([-HALF_M, -HALF_M, 0.8 * HALF_M], [HALF_M; 3]);
+        let mesher = mesher().unanchored(opening).max_step(thin, Axis3D::Z, thinness * CELL_M);
+        let (d, report) = mesher.mesh(&scene).unwrap();
+        let at = report.grid.cell_at(Vector3::new(0.05 * CELL_M, 0.05 * CELL_M, 0.05 * CELL_M)).unwrap();
+        let growth = growth(&ctx, &d, at.map(|i| i as u32), 1500).await;
+        println!("{past} cells past, layers of {thinness}: {growth:.2}");
+        assert!(growth < 3.0, "{past}: {growth}");
+    }
+}

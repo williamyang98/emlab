@@ -237,6 +237,7 @@ $$
 
 - **It is an estimate**, for waves that go across the face as well as along its normal. A whole face needs less than 1, so whole ones never change.
 - **A face with less than that gets more than it lacks:** $a + 2 (a_{\min} - a)$, but at most $1.5 \, a_{\min}$. We tried 400 round shapes at different places in the cells. All of them were stable, with at least 0.4 % to spare. So were 400 slanted ones at different angles: bars, traces with sloped sides, thin triangles, and slots in a sheet.
+- **Faces that share an edge are also checked together.** At the tip of an opening, three small faces can share an edge that is all free, and none of them is too small alone. A voltage on that edge rings with the sum of $f / (a \, \Delta u \, \Delta u')$ over its four faces, where $\Delta u$ is across the edge. Nothing may reach $4 / (c_0 \Delta t)^2$. Where the sum is above half of that, the cut faces are made larger until it is not. Without this, some hatched planes and other openings with sharp tips were unstable. It changes the via and coax tests by less than 0.1 %.
 - **It costs some accuracy**, as these faces have a little too much inductance.
 
 What cuts cells: cylinders, discs, balls, cones, polygons, tracks, pads with round corners, and boxes that are turned. Holes of these shapes do too. A flat side of them that is close to a grid line is moved onto it, and cuts nothing.
