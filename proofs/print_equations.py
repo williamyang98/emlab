@@ -740,7 +740,59 @@ def print_electrostatic(writer: LatexWriter, namespace: Namespace, config: Confi
 
         err_jacobi = sp.simplify(es.jacobi_standard - es.jacobi_residual)
         writer.write_equation(f"\\Delta_{{\\text{{Jacobi}}}} = {sp.latex(err_jacobi)}")
-    
+
+
+@register_namespace("dielectric_loss", "Dielectric Loss (EC-FDTD)", 7)
+def print_dielectric_loss(writer: LatexWriter, namespace: Namespace, config: Config) -> None:
+    from . import dielectric_loss as loss
+    from .yee_grid import n
+
+    p = loss.p
+
+    def write(lhs: sp.Expr | str, rhs: sp.Expr | int) -> None:
+        left = lhs if isinstance(lhs, str) else sp.latex(lhs)
+        writer.write_equation(f"{left} = {sp.latex(rhs)}")
+
+    writer.write_section_header(namespace.title, namespace.section_id)
+
+    # 7.1.1 - 7.1.2: The material
+    writer.write_subsection_header("Material")
+    if config.print_full:
+        write(loss.shape, loss.shape_expr)
+        write("\\varepsilon(\\omega)", loss.epsilon_expr)
+
+    # 7.2.1 - 7.2.5: The circuit of an edge
+    writer.write_subsection_header("Circuit of an edge")
+    if config.print_full:
+        write(loss.C, loss.C_expr)
+        write(loss.K, loss.K_expr)
+        write(loss.C_inf, loss.C_inf_expr)
+        write("0", loss.current_law)
+        write("0", loss.charge_law(p))
+
+    # 7.3.1 - 7.3.6: Coefficients, the stored state, and the frequency that the steps make
+    writer.write_subsection_header("Extracted symbols")
+    if config.print_formatted:
+        write(loss.b[p], loss.b_expr(p))
+        write(loss.G[p], loss.G_expr(p))
+        write(loss.A0, loss.A0_expr)
+        write(loss.A1, loss.A1_expr)
+        write(loss.Q[p, n], loss.Q_def(p))
+        write(loss.w_step, loss.w_step_expr)
+
+    # 7.4.1 - 7.4.2: The update equations
+    writer.write_subsection_header("Formatted expressions")
+    if config.print_formatted:
+        write(loss.V[n], loss.V_update)
+        write(loss.Q[p, n], loss.Q_update(p))
+
+    writer.write_subsection_header("Errors")
+    if config.print_error:
+        write(f"\\Delta {sp.latex(loss.V[n])}", loss.voltage_error())
+        for term in range(1, loss.TOTAL_TERMS + 1):
+            write(f"\\Delta {sp.latex(loss.Q[term, n])}", loss.state_error(term))
+        write("\\Delta \\varepsilon(\\tilde{\\omega})", loss.material_error())
+
 
 def main() -> None:
     parent_folder = Path(__file__).resolve().parent

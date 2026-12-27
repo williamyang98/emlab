@@ -248,6 +248,88 @@ What stays as it was:
 
 `mesher/cut.rs` finds the free parts, `cut_copper.rs` has the rule for small faces, and `tests/cut_copper.rs` compares the free parts with the circle's and checks that runs are stable. How much closer it gets is in [Lines and pairs](../validation/lines#coaxial-cable). `Mesher::cut_copper(false)` turns it off.
 
+## Dielectric Loss
+
+::: info Not in the solver yet
+The equations are derived and verified. Building them into the solver is the next step of [the plan](../todo/dielectric_loss).
+:::
+
+A conductivity can't stand for the loss of a dielectric such as FR-4. Its loss tangent, $\sigma / (\omega \varepsilon)$, falls with frequency, while that of FR-4 stays about the same. What such a material has instead is charges that follow the field a little late. Each kind of charge is one term of $s$, with its weight $w_p$ and its delay $\tau_p$:
+
+$$
+\begin{align}
+s(\omega) &= w_\infty + \sum_p \frac{w_p}{1 + j \omega \tau_p} \tag{7.1.1} \\
+\varepsilon(\omega) &= \varepsilon_0 \varepsilon_r \left( 1 + \tan(\delta)\, s(\omega) \right) \tag{7.1.2}
+\end{align}
+$$
+
+We use two terms, the same for every material, so that $\varepsilon_r$ and $\tan(\delta)$ are those at 10 GHz:
+
+$$
+s(f) = -1.65405 + \frac{1.878}{1 + jf / 1.53\,\text{GHz}} + \frac{1.932182}{1 + jf / 22.4\,\text{GHz}}
+$$
+
+They are in `rf_math::dielectric`. From 1 to 40 GHz, FR-4 with a loss tangent of 0.02 has one of 0.018 to 0.022.
+
+### The Circuit of an Edge
+
+Each term is a resistor and a capacitor in series, next to the $C$ and $R$ that are there. $U_p$ is the voltage on that capacitor. With one new constant $K$ for each edge:
+
+$$
+\begin{align}
+C &= \frac{\varepsilon_0 \varepsilon_r A}{d} \tag{7.2.1} \\
+K &= \frac{\varepsilon_0 \varepsilon_r \tan(\delta)\, A}{d} \tag{7.2.2} \\
+C_\infty &= C + w_\infty K \tag{7.2.3}
+\end{align}
+$$
+
+$$
+\begin{align}
+0 &= - C_\infty \frac{V_n - V_{n-1}}{\Delta t} - \frac{V_n + V_{n-1}}{2R} - \sum_p w_p K \frac{U_{p,n} - U_{p,n-1}}{\Delta t} \nonumber \\
+&\quad + \bar{I}_{n-\frac{1}{2}} - {\sum I}_{n-\frac{1}{2}} \tag{7.2.4} \\
+0 &= \tau_p \frac{U_{p,n} - U_{p,n-1}}{\Delta t} - \frac{V_n + V_{n-1}}{2} + \frac{U_{p,n} + U_{p,n-1}}{2} \tag{7.2.5}
+\end{align}
+$$
+
+It is the same for the edges along x, y and z, so the indices of the place are left out.
+
+### Update Equations
+
+Solving both for $V_n$ gives the coefficients. $A_0$ and $A_1$ are those of `(3.3.1)` and `(3.3.4)`, with $C_\infty$ for $C$, and $\sum_p G_p$ next to the resistor:
+
+$$
+\begin{align}
+b_p &= \frac{\Delta t}{2 \tau_p + \Delta t} \tag{7.3.1} \\
+G_p &= \frac{w_p K b_p}{\Delta t} \tag{7.3.2} \\
+A_0 &= \frac{1}{\frac{C_\infty}{\Delta t} + \frac{1}{2R} + \sum_p G_p} \tag{7.3.3} \\
+A_1 &= A_0 \left( \frac{C_\infty}{\Delta t} - \frac{1}{2R} - \sum_p G_p \right) \tag{7.3.4} \\
+Q_{p,n} &= U_{p,n} - b_p V_n \tag{7.3.5}
+\end{align}
+$$
+
+$$
+\begin{align}
+V_n &= A_1 V_{n-1} + A_0 \left( \bar{I}_{n-\frac{1}{2}} - {\sum I}_{n-\frac{1}{2}} + 2 \sum_p G_p \left( Q_{p,n-1} + b_p V_{n-1} \right) \right) \tag{7.4.1} \\
+Q_{p,n} &= (1 - 2 b_p)\, Q_{p,n-1} + 2 b_p (1 - b_p)\, V_{n-1} \tag{7.4.2}
+\end{align}
+$$
+
+**We store $Q_p$, not $U_p$**, because the new $Q_p$ doesn't need the new voltage. Sources add their current to $V_n$ in a step of their own afterwards, and $U_p$ would miss it.
+
+### What the Steps Make of the Material
+
+They make exactly $\varepsilon(\omega)$, only at a frequency that is a little higher:
+
+$$
+\tilde{\omega} = \frac{2}{\Delta t} \tan\left( \frac{\omega \Delta t}{2} \right) \approx \omega \left( 1 + \frac{(\omega \Delta t)^2}{12} \right) \tag{7.3.6}
+$$
+
+- **At 40 GHz with a step of 0.1 ps, that is 0.005 %.** So the loss in the solver is that of the material, whatever the cells.
+- **The fastest wave of the grid only sees $C_\infty$**, as no charge can follow it. So the [time step](#time-step) stays as it is, as long as $C_\infty$ isn't less than in vacuum: $\varepsilon_r \left( 1 + w_\infty \tan(\delta) \right) \geq 1$.
+- **Without loss**, $K = 0$ and the update is `(3.4.1)` again.
+
+`proofs/test_dielectric_loss.py` checks the equations symbolically. The numbers of the material have tests in `rf_math::dielectric`.
+
 ## Circuit Interpretation of the Equivalent-Circuit Yee Cell
 
 The voltage update is **Kirchhoff's Current Law (KCL)** at each cell edge:

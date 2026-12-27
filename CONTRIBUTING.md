@@ -218,7 +218,7 @@ See `web_app/docs/guide/testing.md` for details on the Python test suite (includ
 
 ## Equations and proofs
 
-`proofs/` derives the FDTD, EC-FDTD and CFS-CPML update equations in SymPy, checks that their
+`proofs/` derives the FDTD, EC-FDTD, CFS-CPML and dielectric loss equations in SymPy, checks that their
 discretisation residuals are zero, and generates `proofs/equations.tex`. Each equation has a
 number, cited as `@equation(X.Y.Z)` in Rust and WGSL and as `\tag{X.Y.Z}` or `` `(X.Y.Z)` `` in
 the docs.

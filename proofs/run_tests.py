@@ -31,6 +31,11 @@ def test_electrostatic() -> int:
     from .test_electrostatic import test
     return test()
 
+@register_test("dielectric_loss")
+def test_dielectric_loss() -> int:
+    from .test_dielectric_loss import test
+    return test()
+
 @register_test("equations")
 def test_equations() -> int:
     from .test_equation_refs import test

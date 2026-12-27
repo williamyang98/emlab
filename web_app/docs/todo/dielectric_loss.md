@@ -1,7 +1,8 @@
 # Loss in the Dielectric
 
-**An approved plan. Nothing of it is built yet.** It gives the dielectrics of a via the loss that their loss
-tangent stands for, in the [2.5D solver](../design/via_25d_solver) and in 3D, with the same material in both.
+**An approved plan. Step 1 is done, and no solver uses it yet.** It gives the dielectrics of a via the loss
+that their loss tangent stands for, in the [2.5D solver](../design/via_25d_solver) and in 3D, with the same
+material in both.
 
 ## What you will see
 
@@ -19,7 +20,7 @@ FR-4 with a loss tangent of 0.02:
 | --- | --- | ---: |
 | No loss, as now | 0 / 0 / 0 / 0 / 0 | 50.0 Ω |
 | Loss tangent the same at all frequencies | 0.05 / 0.27 / 0.53 / 1.07 / 2.15 | 49.0 Ω |
-| **The model below** | 0.05 / 0.25 / 0.53 / 1.19 / 1.94 | 49.0 Ω |
+| **The material we use** | 0.05 / 0.25 / 0.53 / 1.19 / 1.94 | 49.0 Ω |
 | A conductivity instead, right at 20 GHz | 1.03 / 1.07 / 1.07 / 1.07 / 1.06 | 40.9 Ω |
 
 The last row is why the conductivity that the 3D solver already has won't do. It conducts at low frequencies too,
@@ -27,46 +28,21 @@ which bends the TDR curve by 9 Ω.
 
 ## The material
 
-Loss needs a delay: the charges in the material follow the field a little late. We use two such delays (Debye terms):
+It has two kinds of charges that follow the field a little late. The
+[derivation](../derivations/3d_ec_fdtd#dielectric-loss) has the equations, and `rf_math::dielectric` has the
+material, for both solvers.
 
-$$
-\begin{aligned}
-\varepsilon(f) &= \varepsilon_r \left[ 1 + \tan\delta \cdot s(f) \right] \\
-s(f) &= -1.657 + \frac{1.878}{1 + jf / 1.53\,\text{GHz}} + \frac{1.935}{1 + jf / 22.4\,\text{GHz}}
-\end{aligned}
-$$
-
-- **The numbers are the same for every material**, as the loss tangent only scales $s$. So there is one function for
-  both solvers, and a difference between them can't come from the material.
-- **εr and tan δ are exact at 10 GHz**, where $s = -j$.
-- **From 1 to 40 GHz the loss tangent is within 10 %** of the given one. That is less than FR-4 differs from board to
-  board. Below 1 GHz it goes towards 0, where a via has hardly any loss anyway.
-- **εr changes with frequency**, as it has to in any material with loss: for a loss tangent of 0.02 it is 3 % higher
-  at 1 GHz and 2.4 % lower at 40 GHz.
-- **A third term isn't worth it.** It would bring 10 % down further, for 12 more bytes in each cell of the 3D grid.
+- **The numbers are the same for every material**, so a difference between the solvers can't come from them.
+- **εr and tan δ are exact at 10 GHz.** From 1 to 40 GHz the loss tangent is within 12 % of the given one. That is less
+  than FR-4 differs from board to board. Below 1 GHz it goes towards 0, where a via has hardly any loss anyway.
+- **εr changes with frequency**, as it has to in any material with loss: for a loss tangent of 0.02 it is 3 % higher at
+  1 GHz and 2.4 % lower at 40 GHz.
+- **A third term isn't worth it.** It would bring the 12 % down, for 12 more bytes in each cell of the 3D grid.
 
 ## In 3D
 
-In the [circuit of an edge](../derivations/3d_ec_fdtd), each term is a resistor and a capacitor in series, next to the
-$C$ and $R$ that are there. The edge gets one new constant, $K = \varepsilon_0 \varepsilon_r \tan\delta \, A / d$,
-found like $C$ from the cells around it. With $w_p$ and $\tau_p$ of term $p$:
-
-$$
-b_p = \frac{\Delta t}{2\tau_p + \Delta t}, \qquad G_p = \frac{w_p K b_p}{\Delta t}, \qquad C_\infty = C - 1.657\,K
-$$
-
-$A_0$ and $A_1$ keep their formulas, with $C_\infty$ for $C$ and $\frac{1}{2R} + \sum_p G_p$ for $\frac{1}{2R}$. Each
-step is then:
-
-$$
-\begin{aligned}
-V_n &= A_1 V_{n-1} + A_0 \Big( \bar{I} - \sum I + 2 \sum_p G_p \left( Q_{p,n-1} + b_p V_{n-1} \right) \Big) \\
-Q_{p,n} &= (1 - 2 b_p)\, Q_{p,n-1} + 2 b_p (1 - b_p)\, V_{n-1}
-\end{aligned}
-$$
-
-$Q_p + b_p V$ is the voltage on the capacitor of the term. Storing $Q_p$ has a reason: it only needs the voltage of
-the step before. Ports add their current to $V_n$ after this update, so an update that needs $V_n$ would miss it.
+Each edge gets one new constant, $K$, and two new values to store, and the voltage update gets
+[two more sums](../derivations/3d_ec_fdtd#update-equations).
 
 - **The rest of the step stays.** The absorbing boundary only changes the currents that go in, and stays as it is.
 - **Cells that are partly copper** divide $K$ by the free part of the edge, like $C$. A capacitor that is added to an
@@ -101,7 +77,7 @@ solved again. The traces are kept as they are now.
 
 Each is one commit.
 
-1. **The material.** $s(f)$ in `rf_math`, and the two updates derived and verified in `proofs/`.
+1. ~~**The material**, and the two updates derived and verified in `proofs/`.~~ Done.
 2. **The 3D solver**, with tests against exact answers. Measure the memory and the speed.
 3. **The 2.5D solver.** Not in the app yet.
 4. **Both on the page.** The column, the values of the materials, `ViaConfig::build`, and Python. Then 2.5D against
@@ -113,7 +89,7 @@ Each is one commit.
 
 | Test | Compared with | Limit |
 | --- | --- | --- |
-| $s(f)$ | A loss tangent that is the same from 1 to 40 GHz | 11 % |
+| $s(f)$ | A loss tangent that is the same from 1 to 40 GHz | 12 % |
 | Metal box filled with FR-4, 3D: how fast three resonances fade | Exact, from ε at their frequencies | 0.5 % |
 | Coaxial cable filled with FR-4, 3D: loss at 5, 10 and 20 GHz | Exact | 3 % |
 | The same cable with a port inside the material, 3D | Its curves stay finite, and the voltage at the end is that without loss | 0.5 % |

@@ -638,4 +638,68 @@ v_m^{k+1} = v_m^k + \omega \frac{r_m^k}{a_{m,m}}
 \begin{dmath}[number={6.4.4}]
 \Delta_{\text{Jacobi}} = 0
 \end{dmath}
+\setcounter{section}{6}
+\section{Dielectric Loss (EC-FDTD)}
+\subsection{Material}
+\begin{dmath}[number={7.1.1}]
+s(\omega) = w_{\infty} + \sum_{p=1}^{P} \frac{{w}_{p}}{i \omega {\tau}_{p} + 1}
+\end{dmath}
+\begin{dmath}[number={7.1.2}]
+\varepsilon(\omega) = \varepsilon_{0} \varepsilon_{r} \left(\tan(\delta) s(\omega) + 1\right)
+\end{dmath}
+\subsection{Circuit of an edge}
+\begin{dmath}[number={7.2.1}]
+C = \frac{A \varepsilon_{0} \varepsilon_{r}}{d}
+\end{dmath}
+\begin{dmath}[number={7.2.2}]
+K = \frac{A \tan(\delta) \varepsilon_{0} \varepsilon_{r}}{d}
+\end{dmath}
+\begin{dmath}[number={7.2.3}]
+C_{\infty} = C + K w_{\infty}
+\end{dmath}
+\begin{dmath}[number={7.2.4}]
+0 = - \frac{C_{\infty} \left(- {V}_{n - 1} + {V}_{n}\right)}{\Delta t} + {\bar{I}}_{n - \frac{1}{2}} - {\sum I}_{n - \frac{1}{2}} - \sum_{p=1}^{P} \frac{K \left(- {U}_{p,n - 1} + {U}_{p,n}\right) {w}_{p}}{\Delta t} - \frac{{V}_{n - 1} + {V}_{n}}{2 R}
+\end{dmath}
+\begin{dmath}[number={7.2.5}]
+0 = \frac{{U}_{p,n - 1}}{2} + \frac{{U}_{p,n}}{2} - \frac{{V}_{n - 1}}{2} - \frac{{V}_{n}}{2} + \frac{\left(- {U}_{p,n - 1} + {U}_{p,n}\right) {\tau}_{p}}{\Delta t}
+\end{dmath}
+\subsection{Extracted symbols}
+\begin{dmath}[number={7.3.1}]
+{b}_{p} = \frac{\Delta t}{\Delta t + 2 {\tau}_{p}}
+\end{dmath}
+\begin{dmath}[number={7.3.2}]
+{G}_{p} = \frac{K {b}_{p} {w}_{p}}{\Delta t}
+\end{dmath}
+\begin{dmath}[number={7.3.3}]
+A_{0} = \frac{1}{\frac{C_{\infty}}{\Delta t} + \sum_{p=1}^{P} {G}_{p} + \frac{1}{2 R}}
+\end{dmath}
+\begin{dmath}[number={7.3.4}]
+A_{1} = A_{0} \left(\frac{C_{\infty}}{\Delta t} - \sum_{p=1}^{P} {G}_{p} - \frac{1}{2 R}\right)
+\end{dmath}
+\begin{dmath}[number={7.3.5}]
+{Q}_{p,n} = {U}_{p,n} - {V}_{n} {b}_{p}
+\end{dmath}
+\begin{dmath}[number={7.3.6}]
+\tilde{\omega} = \frac{2 \tan{\left(\frac{\Delta t \omega}{2} \right)}}{\Delta t}
+\end{dmath}
+\subsection{Formatted expressions}
+\begin{dmath}[number={7.4.1}]
+{V}_{n} = A_{0} \left({\bar{I}}_{n - \frac{1}{2}} - {\sum I}_{n - \frac{1}{2}} + 2 \sum_{p=1}^{P} \left({Q}_{p,n - 1} + {V}_{n - 1} {b}_{p}\right) {G}_{p}\right) + A_{1} {V}_{n - 1}
+\end{dmath}
+\begin{dmath}[number={7.4.2}]
+{Q}_{p,n} = \left(1 - 2 {b}_{p}\right) {Q}_{p,n - 1} + 2 \left(1 - {b}_{p}\right) {V}_{n - 1} {b}_{p}
+\end{dmath}
+\subsection{Errors}
+\begin{dmath}[number={7.5.1}]
+\Delta {V}_{n} = 0
+\end{dmath}
+\begin{dmath}[number={7.5.2}]
+\Delta {Q}_{1,n} = 0
+\end{dmath}
+\begin{dmath}[number={7.5.3}]
+\Delta {Q}_{2,n} = 0
+\end{dmath}
+\begin{dmath}[number={7.5.4}]
+\Delta \varepsilon(\tilde{\omega}) = 0
+\end{dmath}
 \end{document}
