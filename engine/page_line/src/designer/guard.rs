@@ -19,29 +19,31 @@ pub(super) fn guard_ui(ui: &mut Ui, line: &mut LineConfig, fields: &mut Fields) 
     let Some(mut guard) = line.coplanar_guard else { return };
     ui::panel(ui, "Coplanar Guard", |ui| {
         let cells = &mut Cells::new(ui, "guard");
-        // As many as there are cells beside it, so that none is alone below it
-        let rows = 3 + usize::from(guard.guard_width_m.is_some()) + usize::from(guard.stitching.is_some());
-        let picture = cells.picture(ui, rows.max(4));
+        // High enough for its letters. What is beside the fields needs a column too
+        let picture = cells.picture(ui, 4, 2);
         let unit = fields.unit;
 
         let help = "From the edge of a trace to that of the guard beside it";
         cells.setting(ui, ("Gap", "CS"), help, |ui| {
             let range = range_m(LineParam::GuardGap);
             cells::length(ui, unit, None, &mut guard.gap_m, range, "Gap, guard").on_hover_text(help);
-            search_button(ui, line, LineParam::GuardGap, fields);
         });
+        cells.beside(ui, |ui| search_button(ui, line, LineParam::GuardGap, fields));
         width_cells(ui, cells, &mut guard, line.trace_bottom_width_m(), unit);
 
+        let label = ("Pitch", "VP");
+        let help = "From the centre of one via to the next along the line";
+        if let Some(vias) = &mut guard.stitching {
+            let range = 2.2 * vias.via_radius_m..=20.0e-3;
+            cells.length(ui, label, help, unit, &mut vias.pitch_m, range);
+        } else {
+            cells.setting(ui, label, help, |ui| cells::no_number(ui, "no vias"));
+        }
         let mut has_vias = guard.stitching.is_some();
         let help = "Ground vias along the guards. Only 3D has them: without them, the guards float there and the \
                     impedance is some percent higher. In 2D, guards are always at ground.";
-        if cells.checkbox(ui, &mut has_vias, "Vias", help) {
+        if tick(ui, cells, &mut has_vias, "Vias", help) {
             guard.stitching = has_vias.then(|| GuardStitchingVias::fitting(guard.guard_width_m));
-        }
-        if let Some(vias) = &mut guard.stitching {
-            let help = "From the centre of one via to the next along the line";
-            let range = 2.2 * vias.via_radius_m..=20.0e-3;
-            cells.length(ui, ("Pitch", "VP"), help, unit, &mut vias.pitch_m, range);
         }
         cells.finish(ui);
 
@@ -59,16 +61,24 @@ pub(super) fn guard_ui(ui: &mut Ui, line: &mut LineConfig, fields: &mut Fields) 
     });
 }
 
+/// A checkbox beside the size that it brings or takes away. Returns whether it was clicked.
+fn tick(ui: &mut Ui, cells: &mut Cells, is_on: &mut bool, label: &str, help: &str) -> bool {
+    cells.beside(ui, |ui| ui::checkbox(ui, is_on, label).on_hover_text(help).changed())
+}
+
 /// The width of the guards, or that they go to the edge of the model.
 fn width_cells(ui: &mut Ui, cells: &mut Cells, guard: &mut CoplanarGuard, default_width_m: f64, unit: LengthUnit) {
     let before = guard.guard_width_m;
-    let mut is_flood = before.is_none();
-    if cells.checkbox(ui, &mut is_flood, "Flood", "Fill the layer with ground up to the edge of the model") {
-        guard.guard_width_m = (!is_flood).then_some(default_width_m);
-    }
+    let label = ("Width", "CW");
+    let help = "Of each guard at the bottom of the copper. Its sides slope like those of the traces.";
     if let Some(width_m) = &mut guard.guard_width_m {
-        let help = "Of each guard at the bottom of the copper. Its sides slope like those of the traces.";
-        cells.length(ui, ("Width", "CW"), help, unit, width_m, 0.05e-3..=20.0e-3);
+        cells.length(ui, label, help, unit, width_m, 0.05e-3..=20.0e-3);
+    } else {
+        cells.setting(ui, label, help, |ui| cells::no_number(ui, "to the edge"));
+    }
+    let mut is_flood = guard.guard_width_m.is_none();
+    if tick(ui, cells, &mut is_flood, "Flood", "Fill the layer with ground up to the edge of the model") {
+        guard.guard_width_m = (!is_flood).then_some(default_width_m);
     }
     // The vias stay inside
     if guard.guard_width_m != before

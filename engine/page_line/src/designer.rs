@@ -23,7 +23,7 @@ use visualiser_ui::ui::{self, LengthSetting, Mesher3dFields, Spotlight, theme};
 
 use self::{
     guard::guard_ui,
-    tables::{Fields, copper_ui, dielectrics_ui, traces_ui},
+    tables::{Fields, copper_ui, dielectrics_ui, hatches_ui, traces_ui},
 };
 
 /// Height at which the list of layers starts to scroll.
@@ -271,6 +271,7 @@ impl LineDesigner {
         traces_ui(ui, line, &mut self.unit, selected, &mut fields);
         guard_ui(ui, line, &mut fields);
         copper_ui(ui, line, selected, &mut fields);
+        hatches_ui(ui, line, selected, &mut fields);
         dielectrics_ui(ui, line, selected, &mut fields);
         mesher_2d_panel(ui, "line:mesher_2d", "2D Mesher", self.unit, mesher_2d_fields(&mut line.settings_2d));
 

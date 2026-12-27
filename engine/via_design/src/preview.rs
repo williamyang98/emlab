@@ -63,8 +63,8 @@ impl design_preview::Part for Part {
         match self {
             Self::Dielectric { solder_mask: false, .. } => Look::Dielectric,
             Self::Dielectric { solder_mask: true, .. } => Look::SolderMask,
-            Self::Plane { .. } => Look::Plane,
-            Self::Pour { .. } => Look::Pour,
+            Self::Plane { .. } => Look::Plane { hides: true },
+            Self::Pour { .. } => Look::Pour { hides: true },
             Self::Trace { .. } => Look::Trace,
             Self::Pad { functional, .. } => Look::Pad { functional: *functional },
             Self::Barrel | Self::ReturnVia { problem: None, .. } | Self::FenceVia { .. } => Look::Via,

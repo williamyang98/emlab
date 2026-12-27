@@ -197,10 +197,14 @@ impl std::ops::BitAnd for Features {
 pub enum Look {
     Dielectric,
     SolderMask,
-    /// A ground plane.
-    Plane,
-    /// Ground copper on a signal layer.
-    Pour,
+    /// A ground plane. One that `hides` what the drawing is about can be seen through, unless that is switched off.
+    Plane {
+        hides: bool,
+    },
+    /// Ground copper on a signal layer, which `hides` things as a plane does.
+    Pour {
+        hides: bool,
+    },
     Trace,
     Pad {
         functional: bool,
@@ -334,6 +338,8 @@ pub trait DesignKind: 'static {
     const VIEWS: &'static [PreviewView];
     /// The features that have a button to focus on them, with their names.
     const FOCUSES: &'static [(Features, &'static str)];
+    /// How much more opaque solder mask is than the dielectrics.
+    const MASK_OPACITY: f32 = 1.6;
 }
 
 /// A standard direction to look from.

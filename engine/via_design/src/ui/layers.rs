@@ -164,7 +164,7 @@ pub(super) fn return_vias_ui(ui: &mut Ui, config: &mut ViaConfig, fields: &mut F
     let before = config.return_vias.clone();
     panel_with_note(ui, "Return Vias", note, Some(Editing::ReturnVias), fields, |ui, fields| {
         let cells = &mut Cells::new(ui, "return vias");
-        let picture = cells.picture(ui, 4);
+        let picture = cells.picture(ui, 4, 1);
         let help = "From the centre of the signal via to that of each return via";
         let range = 0.3e-3..=3.0e-3;
         param(cells, ui, config, ViaSearchParam::RingDistance, "Distance", help, range, fields, |c| {
@@ -275,7 +275,7 @@ pub(super) fn via_fence_ui(ui: &mut Ui, config: &mut ViaConfig, fields: &mut Fie
             config.pour.fence = is_fenced.then(StitchingFence::default);
         }
         let Some(fence) = &mut config.pour.fence else { return };
-        let picture = cells.picture(ui, 3);
+        let picture = cells.picture(ui, 3, 1);
         fence_pitch_ui(ui, cells, fence, fields);
         let is_pitch = cells.marked().is_some();
 

@@ -50,8 +50,8 @@ impl Class {
         match look {
             Look::Dielectric => Self::Dielectric,
             Look::SolderMask => Self::SolderMask,
-            Look::Plane => Self::Plane,
-            Look::Pour => Self::Pour,
+            Look::Plane { hides: true } => Self::Plane,
+            Look::Pour { hides: true } => Self::Pour,
             _ => Self::Solid,
         }
     }
@@ -122,7 +122,7 @@ fn color_of(look: Look, cu_ord: usize, diel_stripe: usize, theme: PcbTheme) -> [
         Look::Dielectric if diel_stripe.is_multiple_of(2) => dielectric(DielectricAppearance::Core),
         Look::Dielectric => dielectric(DielectricAppearance::Inner),
         Look::SolderMask => dielectric(DielectricAppearance::SolderMask),
-        Look::Plane | Look::Pour => rgb_to_u8(pal.copper_rgb(cu_ord, true)),
+        Look::Plane { .. } | Look::Pour { .. } => rgb_to_u8(pal.copper_rgb(cu_ord, true)),
         Look::Trace | Look::Pad { functional: true } => rgb_to_u8(pal.copper_rgb(cu_ord, false)),
         Look::Pad { functional: false } => {
             let c = pal.copper_rgb(cu_ord, true);
@@ -173,7 +173,7 @@ pub fn build_mesh<P: Part, S, N>(preview: &Preview<P, S, N>, theme: PcbTheme) ->
     let mut copper_layers: Vec<usize> = preview
         .solids
         .iter()
-        .filter(|s| matches!(s.part.look(), Look::Plane | Look::Pour | Look::Trace | Look::Pad { .. }))
+        .filter(|s| matches!(s.part.look(), Look::Plane { .. } | Look::Pour { .. } | Look::Trace | Look::Pad { .. }))
         .filter_map(|s| s.part.layer())
         .collect();
     copper_layers.sort_unstable();
@@ -198,7 +198,7 @@ pub fn build_mesh<P: Part, S, N>(preview: &Preview<P, S, N>, theme: PcbTheme) ->
         let tie = (i as f32) / (preview.solids.len().max(1) as f32);
         let pcb_role = match look {
             Look::Dielectric | Look::SolderMask => PcbRole::Dielectric,
-            Look::Plane | Look::Pour => PcbRole::Pour,
+            Look::Plane { .. } | Look::Pour { .. } => PcbRole::Pour,
             Look::Trace => PcbRole::Trace,
             Look::Pad { .. } => PcbRole::Pad,
             Look::Via | Look::Unwanted | Look::Problem => PcbRole::Via,

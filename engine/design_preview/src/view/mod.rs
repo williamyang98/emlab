@@ -145,7 +145,7 @@ impl Default for OrbitCamera {
 pub struct PreviewSettings {
     /// Of the dielectric, 0 (not drawn) to 1 (solid).
     pub dielectric_opacity: f32,
-    /// See-through planes and pour, or solid copper.
+    /// See-through planes and pour where they hide something, or solid copper.
     pub see_through_copper: bool,
     pub labels: bool,
     pub dimensions: bool,
@@ -171,9 +171,11 @@ impl PreviewSettings {
         Self { labels: false, dimensions: false, ..Self::default() }
     }
 
-    fn opacity(&self) -> [f32; 4] {
+    /// Of the dielectrics, planes, pour and solder mask.
+    fn opacity(&self, mask: f32) -> [f32; 4] {
         let (planes, pour) = if self.see_through_copper { (0.43, 0.5) } else { (1.0, 1.0) };
-        [self.dielectric_opacity.clamp(0.0, 1.0), planes, pour, 0.0]
+        let dielectric = self.dielectric_opacity.clamp(0.0, 1.0);
+        [dielectric, planes, pour, (mask * dielectric).min(1.0)]
     }
 }
 
@@ -546,7 +548,7 @@ impl<K: DesignKind> DesignPreview3d<K> {
                     globals: Globals {
                         view_proj: view_proj.into(),
                         light: [light.x, light.y, light.z, 0.0],
-                        opacity: self.settings.opacity(),
+                        opacity: self.settings.opacity(K::MASK_OPACITY),
                         focus: match self.shown() {
                             // Everything at once is no focus at all.
                             Shown::Focus(Features::ALL) => [0.0; 4],

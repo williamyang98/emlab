@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use design_runs::Fit;
 use egui_kittest::{Harness, kittest::{NodeT as _, Queryable as _}};
 use line_design::{Broadside, CoplanarGuard, GuardStitchingVias, HatchAngle, LineConfig, LineTopology, PlaneHatch};
-use page_line::{CurvesView, LinePage, Tab};
+use page_line::{LinePage, MeasurementsView, Tab};
 use rf_math::{LineParam, LineTarget};
 use visualiser_ui::{kittest, profiler_panel::SharedProfiler, ui::theme};
 
@@ -110,7 +110,7 @@ fn gpu_a_hatched_plane_is_only_solved_in_3d() {
     assert!(h.get_by_label("Find W").accesskit_node().is_disabled());
     // The numbers of the solid plane are gone, and not only grey. Those of 3D are still to come
     assert_eq!(dashes(&h), 5);
-    for tab in [Tab::Curves, Tab::Workbench2d] {
+    for tab in [Tab::Measurements, Tab::Workbench2d] {
         h.state_mut().page.show(tab);
         h.run_steps(3);
         h.get_by_label_contains(not_in_2d);
@@ -138,7 +138,7 @@ fn gpu_one_design_gives_both_results_and_they_say_what_they_are_of() {
     // It goes on whichever tab shows. Not in every frame, as a run also waits for its samples to be read back
     click(&mut h, "Run 3D");
     let fraction = |s: &State| s.page.going_3d().map_or(1.0, |going| going.fraction);
-    for tab in [Tab::Curves, Tab::Workbench2d, Tab::Workbench3d, Tab::Calculator] {
+    for tab in [Tab::Measurements, Tab::Workbench2d, Tab::Workbench3d, Tab::Calculator] {
         h.state_mut().page.show(tab);
         let before = fraction(h.state());
         step_until(&mut h, &format!("going on in {tab:?}"), |s| fraction(s) > before || before == 1.0);
@@ -146,7 +146,6 @@ fn gpu_one_design_gives_both_results_and_they_say_what_they_are_of() {
     step_until(&mut h, "done in 3D", |s| s.page.going_3d().is_none());
     assert_eq!(h.state().chip(), "Both up to date");
     assert_eq!(dashes(&h), 0);
-    h.get_by_label("Highest S11 (dB)");
 
     // 2D follows an edit, and the old numbers of 3D stay
     let solved = h.state().page.design().clone();
@@ -179,7 +178,6 @@ fn gpu_a_line_that_3d_cant_do_says_why_and_still_has_2d() {
     wait_for_2d(&mut h);
     assert_eq!(h.state().chip(), "2D only");
     h.get_by_label_contains("Not in 3D: 3D needs broadside traces right above each other");
-    h.get_by_label_contains("No formula covers this kind of line");
     assert!(h.get_by_label_contains("Run 3D").accesskit_node().is_disabled());
     assert!(dashes(&h) > 0);
     assert!(h.query_by_label_contains("Zdiff (Ω)").is_some());
@@ -201,7 +199,7 @@ fn gpu_a_pair_has_all_its_modes_in_both_solvers() {
     wait_for_2d(&mut h);
     run_3d(&mut h);
     assert_eq!(h.state().chip(), "Both up to date");
-    assert_eq!((dashes(&h), h.query_all_by_label("n/a").count()), (0, 6), "only 2D has loss");
+    assert_eq!((dashes(&h), h.query_all_by_label("n/a").count()), (0, 3), "only 2D has loss");
     for label in ["Zdiff (Ω)", "Zcommon (Ω)", "Zeven (Ω)", "Zodd (Ω)", "Coupling (%)", "Odd εr", "Even C (pF/cm)"] {
         h.get_by_label(label);
     }
@@ -231,10 +229,10 @@ fn gpu_the_button_beside_a_size_finds_it_in_2d() {
 }
 
 #[test]
-fn gpu_the_curves_show_one_size_and_what_3d_measured() {
+fn gpu_the_measurements_show_one_size_and_what_3d_measured() {
     let mut h = harness(single());
     wait_for_2d(&mut h);
-    h.state_mut().page.show(Tab::Curves);
+    h.state_mut().page.show(Tab::Measurements);
     h.run_steps(2);
     step_until(&mut h, "a curve", |s| s.page.is_curve_solved());
     h.get_by_label("Z0 by Trace width W");
@@ -245,22 +243,45 @@ fn gpu_the_curves_show_one_size_and_what_3d_measured() {
     assert!(h.state().page.is_curve_solved(), "it is a point of the same curve");
     wait_for_2d(&mut h);
 
-    h.state_mut().page.show_curves(CurvesView::Impedance);
+    h.state_mut().page.show_measurements(MeasurementsView::Impedance);
     h.run_steps(2);
     h.get_by_label_contains("Run 3D in the Calculator");
     h.state_mut().page.show(Tab::Calculator);
     run_3d(&mut h);
-    for view in [CurvesView::Impedance, CurvesView::Permittivity, CurvesView::SParameters, CurvesView::Voltages] {
-        h.state_mut().page.show_curves(view);
+    for view in [MeasurementsView::Impedance, MeasurementsView::Permittivity, MeasurementsView::Voltages] {
+        h.state_mut().page.show_measurements(view);
         h.run_steps(2);
         assert!(h.query_by_label_contains("Run 3D in the Calculator").is_none(), "{view:?}");
     }
-    // S-parameters are only worked out for one trace
-    h.state_mut().page.show_curves(CurvesView::SParameters);
+}
+
+/// Of both solvers and every kind of line, each as soon as it has results.
+#[test]
+fn gpu_both_solvers_have_s_parameters() {
+    let mut h = harness(single());
+    wait_for_2d(&mut h);
+    h.state_mut().page.show_measurements(MeasurementsView::SParameters);
+    h.run_steps(2);
+    h.get_by_label("Highest S11 (dB)");
+    h.get_by_label_contains("Run 3D in the Calculator to add it here");
+    assert_eq!(dashes(&h), 2, "3D has none yet");
+    h.state_mut().page.run_3d();
+    h.step();
+    step_until(&mut h, "done in 3D", |s| s.page.going_3d().is_none());
+    assert_eq!(dashes(&h), 0);
+    h.get_by_label_contains("3D has no loss");
+
+    // The results of a single trace say nothing about a pair
     h.state_mut().page.design_mut().topology = LineTopology::DifferentialPair { width_m: 1e-3, gap_m: 0.5e-3 };
+    wait_for_2d(&mut h);
+    h.get_by_label("Highest Sdd11 (dB)");
+    assert_eq!(dashes(&h), 2);
+    // Only 3D solves a hatched plane
+    let hatch = PlaneHatch { bar_m: 1.2e-3, gap_m: 1.2e-3, angle: HatchAngle::Straight, shift_m: 0.0 };
+    h.state_mut().page.design_mut().hatch_below = Some(hatch);
     h.run_steps(3);
-    assert!(h.query_by_label("S-Parameters").is_none());
-    h.get_by_label_contains("another kind of line");
+    h.get_by_label("Nothing is solved yet.");
+    h.get_by_label_contains("Not in 2D");
 }
 
 /// The loss is worked out from the field that is there. So what only it uses starts no solver and outdates nothing.
@@ -275,14 +296,14 @@ fn gpu_the_loss_follows_the_roughness_without_solving_again() {
     for label in ["Loss (dB/m)", "in dielectrics", "in copper"] {
         h.get_by_label(label);
     }
-    h.state_mut().page.show(Tab::Curves);
+    h.state_mut().page.show(Tab::Measurements);
     h.run_steps(2);
     step_until(&mut h, "a curve", |s| s.page.is_curve_solved());
     h.state_mut().page.design_mut().copper_roughness_m = Some(3e-6);
     h.run_steps(1);
     assert!(h.state().page.is_2d_solved() && h.state().page.is_curve_solved());
 
-    h.state_mut().page.show_curves(CurvesView::Loss);
+    h.state_mut().page.show_measurements(MeasurementsView::Loss);
     h.run_steps(2);
     assert!(h.query_by_label_contains("2D has no results yet").is_none());
     assert!(h.query_by_label_contains("Run 3D in the Calculator").is_none() && !h.state().page.has_3d());

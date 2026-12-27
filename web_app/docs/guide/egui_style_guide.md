@@ -266,6 +266,10 @@ The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
   - Put sizes that every layer or trace has in a table with a row for each (`ui::layer_table`): the unit is in the title of
     the column, a value that follows another is grey, and a click on a row selects its layer. Copper layers and
     dielectrics have a table each.
+  - Give the tables of a page the same columns with `layer_table::Grid::shared`. They follow those of `ui::SettingGrid`, so
+    that fields line up across tables and forms.
+  - Put a button or tick that belongs to a field to its right (`Cells::beside`, `Grid::beside`), not between the label and
+    the field. Leave its row in place when the tick takes the field away (`cells::no_number`).
   - Put other inputs in the columns of `ui::cells::Cells`, with their unit in the field. All lengths share one selector
     of the unit (`layer_table::size_unit_picker`), except the thickness of copper, which is in µm.
   - Say what a letter such as `W` measures in a drawing, and mark it there while its field is in use (`ui::Spotlight`,
@@ -300,7 +304,7 @@ The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
 - **Finding one size for a target**:
   - Put an `ICON_SEARCH` button beside each size that can reach the target. There is no search tab.
   - Where solves are quick, as in 2D on the Transmission Line page, the button changes the size at once
-    (`engine/page_line/src/size_search.rs`), and a curve over one size (`curves.rs`) shows the rest.
+    (`engine/page_line/src/size_search.rs`), and a curve over one size (`size_curve.rs`) shows the rest.
   - Where the page has an optimiser of several parameters, as the [Via page](../design/via_page#the-optimiser) has, the
     buttons run that on one parameter.
 

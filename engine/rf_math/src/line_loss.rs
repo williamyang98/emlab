@@ -54,6 +54,13 @@ impl DbPerM {
     }
 }
 
+impl From<LineMode> for LineLoss {
+    /// Without loss.
+    fn from(mode: LineMode) -> Self {
+        Self { mode, loss_tangent: 0.0, copper: None }
+    }
+}
+
 impl LineLoss {
     /// How a wave changes along the line, as `exp(-x)` for each metre: the real part is how it fades, and the imaginary
     /// part how it turns.
@@ -62,13 +69,34 @@ impl LineLoss {
     }
 
     fn propagation_with(&self, copper: Option<LineCopper>, freq_hz: f64) -> Complex64 {
+        let [l, c] = self.factors(copper, freq_hz);
+        Complex64::i() * self.radians_per_m(freq_hz) * l * c
+    }
+
+    /// Without loss.
+    fn radians_per_m(&self, freq_hz: f64) -> f64 {
+        2.0 * PI * freq_hz / self.mode.phase_velocity_m_s()
+    }
+
+    /// See [`loss_factors`].
+    fn factors(&self, copper: Option<LineCopper>, freq_hz: f64) -> [Complex64; 2] {
         if freq_hz <= 0.0 {
-            return Complex64::ZERO;
+            return [Complex64::ONE; 2];
         }
-        let radians_per_m = 2.0 * PI * freq_hz / self.mode.phase_velocity_m_s();
         let copper = copper.map_or(Complex64::ZERO, |c| c.surface.impedance_ohms(freq_hz) * c.squares_per_m);
-        let [l, c] = loss_factors(self.mode.z0_ohms * radians_per_m, self.loss_tangent, copper, freq_hz);
-        Complex64::i() * radians_per_m * l * c
+        loss_factors(self.mode.z0_ohms * self.radians_per_m(freq_hz), self.loss_tangent, copper, freq_hz)
+    }
+
+    /// `S11` and `S21` of `length_m` of the line between two ports of `port_ohms`: how much of a wave comes back, and
+    /// how much arrives.
+    pub fn s_parameters(&self, freq_hz: f64, length_m: f64, port_ohms: f64) -> [Complex64; 2] {
+        let [l, c] = self.factors(self.copper, freq_hz);
+        let ratio = self.mode.z0_ohms * l / c / port_ohms;
+        let through = (-self.propagation_per_m(freq_hz) * length_m).exp();
+        // What each end sends back, seen from inside the line
+        let end = (ratio - 1.0) / (ratio + 1.0);
+        let bounced = 1.0 - end * end * through * through;
+        [end * (1.0 - through * through) / bounced, (1.0 - end * end) * through / bounced]
     }
 
     /// What the dielectrics take alone, and what the copper takes on top.
@@ -99,6 +127,29 @@ mod tests {
         assert!((found.dielectric / dielectric - 1.0).abs() < 1e-3, "{found:?}, {dielectric}");
         assert!((found.copper / (db * resistance / 100.0) - 1.0).abs() < 0.02, "{found:?}");
         assert!((found.total() / db - line.propagation_per_m(10e9).re).abs() < 1e-12);
+    }
+
+    /// A quarter of a wave between ports that it doesn't match, half of one, and a line that matches.
+    #[test]
+    fn s_parameters_are_those_of_the_textbook() {
+        let line = LineLoss::from(LineMode { z0_ohms: 60.0, eps_eff: 4.0 });
+        let quarter_hz = C0_SI / 2.0 / 0.05 / 4.0;
+        let [s11, s21] = line.s_parameters(quarter_hz, 0.05, 50.0);
+        // It looks like 60² / 50 from the first port
+        let seen = 60.0 * 60.0 / 50.0;
+        assert!((s11.re - (seen - 50.0) / (seen + 50.0)).abs() < 1e-9 && s11.im.abs() < 1e-9, "{s11}");
+        assert!((s11.norm_sqr() + s21.norm_sqr() - 1.0).abs() < 1e-12, "nothing is lost");
+        let [s11, s21] = line.s_parameters(2.0 * quarter_hz, 0.05, 50.0);
+        assert!(s11.norm() < 1e-9 && (s21 + 1.0).norm() < 1e-9, "{s11}, {s21}");
+
+        let copper = LineCopper { surface: SMOOTH, squares_per_m: 5000.0 };
+        let lossy = LineLoss { mode: MODE, loss_tangent: 0.02, copper: Some(copper) };
+        let [s11, s21] = lossy.s_parameters(10e9, 0.05, 50.0);
+        assert!((20.0 * s21.norm().log10() + 0.05 * lossy.db_per_m(10e9).total()).abs() < 0.01, "{s21}");
+        assert!(s11.norm() < 0.02, "loss changes the impedance a little: {s11}");
+        // However much is lost
+        let [s11, s21] = lossy.s_parameters(40e9, 100.0, 50.0);
+        assert!(s11.is_finite() && s21.norm() < 1e-12);
     }
 
     #[test]

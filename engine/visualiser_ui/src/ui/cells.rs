@@ -31,8 +31,14 @@ impl Cells {
         format!("{label}, {}", self.of)
     }
 
-    pub fn picture(&mut self, ui: &mut Ui, rows: usize) -> Rect {
-        self.grid.picture(ui, rows)
+    /// See [`SettingGrid::picture`].
+    pub fn picture(&mut self, ui: &mut Ui, rows: usize, needed: usize) -> Rect {
+        self.grid.picture(ui, rows, needed)
+    }
+
+    /// See [`SettingGrid::beside`].
+    pub fn beside<R>(&mut self, ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+        self.grid.beside(ui, add_contents)
     }
 
     pub fn end_row(&mut self) {
@@ -141,6 +147,12 @@ pub fn number(ui: &mut Ui, field: DragValue<'_>, label: &str) -> Response {
     let response = ui.add_sized([FIELD_WIDTH, theme::CONTROL_HEIGHT], field);
     name(&response, label.to_owned());
     response
+}
+
+/// In place of a [`number`] that there is none of, and why.
+pub fn no_number(ui: &mut Ui, why: &str) {
+    let text = Label::new(RichText::new(why).weak()).selectable(false);
+    ui.add_sized([FIELD_WIDTH, theme::CONTROL_HEIGHT], text);
 }
 
 /// A length with its unit, outlined if `problem` says that it can't be made.

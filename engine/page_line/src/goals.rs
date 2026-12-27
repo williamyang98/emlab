@@ -48,7 +48,7 @@ impl Shown {
     }
 }
 
-/// A target value for each number. The Calculator and the Curves share them.
+/// A target value for each number. The Calculator and the Measurements share them.
 #[derive(Default)]
 pub struct Goals {
     /// Those that were set.

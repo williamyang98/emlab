@@ -35,7 +35,8 @@ const STRETCH: ZStretch = ZStretch { height_per_width: 0.45, min_layer_share: 0.
 pub enum LinePart {
     /// A dielectric or solder mask, also where it goes over the copper.
     Dielectric { layer: usize, solder_mask: bool },
-    Plane { layer: usize },
+    /// `is_above` the traces, so that it hides them.
+    Plane { layer: usize, is_above: bool },
     Trace { layer: usize },
     Guard { layer: usize },
     GuardVia,
@@ -48,9 +49,9 @@ impl Part for LinePart {
         match self {
             Self::Dielectric { solder_mask: false, .. } => Look::Dielectric,
             Self::Dielectric { solder_mask: true, .. } => Look::SolderMask,
-            Self::Plane { .. } => Look::Plane,
+            Self::Plane { is_above, .. } => Look::Plane { hides: *is_above },
             Self::Trace { .. } => Look::Trace,
-            Self::Guard { .. } => Look::Pour,
+            Self::Guard { .. } => Look::Pour { hides: false },
             Self::GuardVia => Look::Via,
             Self::Openings { .. } => Look::Cut,
         }
@@ -68,7 +69,7 @@ impl Part for LinePart {
     fn layer(&self) -> Option<usize> {
         match *self {
             Self::Dielectric { layer, .. }
-            | Self::Plane { layer }
+            | Self::Plane { layer, .. }
             | Self::Trace { layer }
             | Self::Guard { layer }
             | Self::Openings { layer } => Some(layer),
@@ -243,6 +244,8 @@ impl DesignKind for LineKind {
         (Features::GROUND, "Ground"),
         (Features::FENCE, "Guard"),
     ];
+    /// Thin enough for the traces under it to keep their colour.
+    const MASK_OPACITY: f32 = 0.5;
 }
 
 pub type LinePreview = design_preview::Preview<LinePart, LineSize, LineNote>;
@@ -276,6 +279,10 @@ fn through_the_copper(via: Shape, copper: &[usize], z: &LineLevels, z_map: &ZMap
 }
 
 impl Line3d {
+    pub(crate) fn plane_part(&self, layer: usize) -> LinePart {
+        LinePart::Plane { layer, is_above: layer < self.signal_layer_index }
+    }
+
     /// A piece of the line, ready to draw in 3D. See [`LinePreview`].
     pub fn preview(&self) -> Result<LinePreview, String> {
         let piece = self.piece()?;
@@ -307,7 +314,7 @@ impl Line3d {
             });
             let pads = hatch::pads(*hatch, grid.crossing, &piece.guard_vias(), *z);
             solids.extend(pads.into_iter().map(|pad| PreviewSolid {
-                part: LinePart::Plane { layer: *layer },
+                part: self.plane_part(*layer),
                 shape: stretch_shape(&pad, &z_map),
                 step: Step::Add { copper: true },
             }));

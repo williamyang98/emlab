@@ -18,7 +18,7 @@ use super::mesh::{CpuMesh, CutPrimitive, Vertex};
 pub(crate) struct Globals {
     pub view_proj: [[f32; 4]; 4],
     pub light: [f32; 4],
-    /// Dielectric, planes, pour, unused.
+    /// Dielectric, planes, pour, solder mask.
     pub opacity: [f32; 4],
     /// Mask of the groups in focus (0: no focus), the opacity of everything else, and the only
     /// layer in focus plus one (0: any), and the opacity of the see-through solids out of focus.

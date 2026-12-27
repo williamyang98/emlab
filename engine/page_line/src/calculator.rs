@@ -1,9 +1,9 @@
-//! The Calculator: the design, and the results of both solvers and the formula in one table.
+//! The Calculator: the design, and the results of both solvers in one table.
 
 use design_runs::{Fit, Status};
 use rf_math::{DbPerM, LineMode, LineModes, LineTarget};
 use transmission_line_2d::LineNumbers;
-use transmission_line_3d::{Line3d, LineResultKind, TransmissionLineResults};
+use transmission_line_3d::Line3d;
 use visualiser_ui::ui::{self, ComparedColumn, ComparedRow, Tone, icon_text, icons};
 
 use crate::{LinePage, LOSS_GHZ, NO_COPPER_LOSS, NOT_IN_2D, Source, designer::Searching, size_search::Goal};
@@ -12,7 +12,7 @@ use crate::{LinePage, LOSS_GHZ, NO_COPPER_LOSS, NOT_IN_2D, Source, designer::Sea
 const COLUMN_WIDTH: f32 = 62.0;
 
 const MIDDLE_OF_3D: &str =
-    "3D gives the middle value over its frequencies, and 2D that of low ones. The Curves show all of them.";
+    "3D gives the middle value over its frequencies, and 2D that of low ones. The Measurements show all of them.";
 
 /// The numbers of a line that the solvers have in common.
 fn mode_rows(line: &line_design::LineConfig, columns: &[Option<LineModes>]) -> Vec<ComparedRow<'static>> {
@@ -78,7 +78,7 @@ fn loss_rows(loss: Option<Option<DbPerM>>) -> Vec<ComparedRow<'static>> {
     let row = |label: &str, help: &'static str, read: fn(&DbPerM) -> f64| {
         let text = |loss: Option<DbPerM>| loss.map_or_else(|| "n/a".to_owned(), |loss| format!("{:.2}", read(&loss)));
         let none = || Some("n/a".to_owned());
-        ComparedRow { label: label.to_owned(), help, cells: vec![loss.map(text), none(), none()] }
+        ComparedRow { label: label.to_owned(), help, cells: vec![loss.map(text), none()] }
     };
     vec![
         row("Loss (dB/m)", "How much weaker a signal gets for each metre. Of the odd mode of a pair", DbPerM::total),
@@ -87,27 +87,11 @@ fn loss_rows(loss: Option<Option<DbPerM>>) -> Vec<ComparedRow<'static>> {
     ]
 }
 
-/// What only a 3D run gives.
-fn fdtd_rows(results: &TransmissionLineResults) -> Vec<ComparedRow<'static>> {
-    let LineResultKind::SingleEnded(line) = &results.kind else {
-        return Vec::new();
-    };
-    let row = |label: &str, help: &'static str, value: Option<f64>| {
-        let none = || Some("n/a".to_owned());
-        let value = value.map(|db| format!("{db:.2}"));
-        ComparedRow { label: label.to_owned(), help, cells: vec![none(), value.or_else(none), none()] }
-    };
-    vec![
-        row("Highest S11 (dB)", "The most that comes back from the line, over all frequencies", line.max_s11_db),
-        row("Lowest S21 (dB)", "The least that arrives at its end, over all frequencies", line.min_s21_db),
-    ]
-}
-
 impl LinePage {
     pub(crate) fn calculator_ui(&mut self, ui: &mut egui::Ui) {
         self.designer.stackup_column(ui, &mut self.design);
-        // Room for three columns of numbers
-        ui::Split::designer_right("line:results").default_size(400.0).show(ui, |ui| self.results_ui(ui));
+        // Room for both columns of numbers
+        ui::Split::designer_right("line:results").default_size(340.0).show(ui, |ui| self.results_ui(ui));
         ui::main_area(ui, |ui| {
             ui::panel_stack(ui, "line:params_scroll", |ui| {
                 let can_start = !self.search.is_running() && self.is_valid() && !self.is_only_3d();
@@ -168,21 +152,18 @@ impl LinePage {
         let mut quick = numbers.map(|numbers| numbers.modes);
         // Results of a single trace have no numbers for a pair
         let fdtd = self.fdtd_run().filter(|run| run.is_pair == self.design.is_coupled());
-        let mut formula = self.design.analytics().and_then(Result::ok).map(|formula| formula.modes());
         if status.is_only_3d {
             // Not missing, but not to be had
-            (quick, formula, loss) = (Some(LineModes::default()), Some(LineModes::default()), Some(None));
+            (quick, loss) = (Some(LineModes::default()), Some(None));
         }
         let columns = [
             (Source::Solver2d, status.is_only_3d || status.quick == Fit::Current),
             (Source::Fdtd3d, fdtd.is_none_or(|run| run.is_current)),
-            (Source::Formula, true),
         ]
         .map(|(source, is_current)| ComparedColumn { title: source.name(), color: source.color(dark), is_current });
-        let modes = [quick, fdtd.map(|run| run.results.modes()), formula];
+        let modes = [quick, fdtd.map(|run| run.results.modes())];
         let mut rows = mode_rows(&self.design, &modes);
         rows.extend(loss_rows(loss));
-        rows.extend(fdtd.iter().flat_map(|run| fdtd_rows(run.results)));
         ui::comparison_table(ui, COLUMN_WIDTH, &columns, &rows);
     }
 
@@ -234,9 +215,6 @@ impl LinePage {
                     note(Some(Tone::Fail), why.to_owned());
                 }
             }
-        }
-        if self.design.analytics().is_none() {
-            note(None, icon_text(icons::ICON_INFO, "No formula covers this kind of line."));
         }
         let numbers = self.quick.results().map(LineNumbers::from);
         if numbers.is_some_and(|numbers| numbers.loss(&self.design).is_none()) {

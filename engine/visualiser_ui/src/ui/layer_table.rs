@@ -11,8 +11,9 @@ use pcb_stackup::{
 use rf_math::max_loss_tangent;
 
 use super::{
-    Palette,
+    FIELD_WIDTH, Palette, SettingGrid,
     cells::{ICON_WIDTH, decimals, name},
+    settings::COLUMN_GAP,
     theme,
 };
 
@@ -45,8 +46,94 @@ pub struct Column {
     pub unit: Unit,
     /// On hover.
     pub help: &'static str,
-    /// The least and most width.
+    /// The least and most width, in a table of its own ([`Grid::new`]).
     pub width: [f32; 2],
+}
+
+impl Column {
+    /// Of a table that shares its columns with others ([`Grid::shared`]).
+    pub fn shared(title: &'static str, unit: Unit, help: &'static str) -> Self {
+        Self { title, unit, help, width: [0.0; 2] }
+    }
+}
+
+/// The columns that the tables of a page share, so that their fields line up with each other: that of the layers, then
+/// [`SharedColumns::FIELDS`] for fields, each with room for an icon beside it. The fields end where those of the forms
+/// do ([`SettingGrid`]), or halfway between.
+#[derive(Clone, Copy)]
+pub struct SharedColumns {
+    /// Where the first field ends.
+    first: f32,
+    /// From one field to the next.
+    pitch: f32,
+    /// The width of a field.
+    field: f32,
+}
+
+/// Which of the [`SharedColumns`] a column of a table has. Fields count from 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Layer,
+    Field(usize),
+    /// Over several fields, from the first to the last.
+    Fields(usize, usize),
+    /// A list of choices, which may take the room of the icon where the fields are narrow.
+    Choice(usize),
+    /// The icon beside a field.
+    Beside(usize),
+}
+
+impl SharedColumns {
+    pub const FIELDS: usize = 5;
+    /// Room for `0.025` in a field, and for `L10`.
+    const LEAST: [f32; 2] = [46.0, 40.0];
+    /// Room for `Hatched` and the arrow.
+    const CHOICE: f32 = 84.0;
+
+    /// For a table of `width` that forms are above or below, with the padding of a panel.
+    fn new(width: f32) -> Self {
+        let available = width - 2.0 * PADDING;
+        let (columns, form) = SettingGrid::columns_in(available);
+        let (first, pitch) = match columns {
+            1 => {
+                let [field, layer] = Self::LEAST;
+                let pitch = field + ICON_WIDTH + GAP;
+                ((available - (Self::FIELDS - 1) as f32 * pitch).max(layer + GAP + field), pitch)
+            }
+            2 => {
+                let pitch = (form + COLUMN_GAP) / 3.0;
+                (form - pitch, pitch)
+            }
+            _ => (form, (form + COLUMN_GAP) / 2.0),
+        };
+        Self { first, pitch, field: (pitch - ICON_WIDTH - GAP).min(FIELD_WIDTH) }
+    }
+
+    /// From the left of the first column.
+    fn span(&self, place: Place) -> egui::Rangef {
+        let right = |k: usize| self.first + k as f32 * self.pitch;
+        let from = |k: usize| right(k) - self.field;
+        match place {
+            Place::Layer => egui::Rangef::new(0.0, from(0) - 2.0 * GAP),
+            Place::Field(k) => egui::Rangef::new(from(k), right(k)),
+            Place::Fields(first, last) => egui::Rangef::new(from(first), right(last)),
+            Place::Choice(k) => {
+                let width = self.field.max(Self::CHOICE.min(self.pitch - GAP));
+                egui::Rangef::new(from(k), from(k) + width)
+            }
+            Place::Beside(k) => egui::Rangef::new(right(k), right(k) + ICON_WIDTH),
+        }
+    }
+
+    /// Of all columns.
+    fn width(&self) -> f32 {
+        self.span(Place::Field(Self::FIELDS - 1)).max
+    }
+
+    /// The height of a header whose titles have room for their units, or else have them below.
+    fn header_height(&self) -> f32 {
+        HEADER_HEIGHT[usize::from(self.pitch < 100.0)]
+    }
 }
 
 /// Where the rows and columns of a table are.
@@ -89,6 +176,21 @@ impl Grid {
             })
             .collect();
         (Self { left: rect.left(), top: rect.top() + header_height, header_height, columns }, drawing)
+    }
+
+    /// Room for `rows` rows below a header, with its columns in `places` of the [`SharedColumns`].
+    pub fn shared(ui: &mut Ui, places: &[Place], rows: usize) -> Self {
+        let shared = SharedColumns::new(ui.available_width());
+        let header_height = shared.header_height();
+        let width = ui.available_width().max(PADDING + shared.width() + MARGIN);
+        let size = vec2(width, header_height + rows as f32 * ROW_HEIGHT);
+        let rect = ui.allocate_exact_size(size, Sense::hover()).0;
+        let left = rect.left() + PADDING;
+        let columns = places.iter().map(|&place| {
+            let span = shared.span(place);
+            egui::Rangef::new(left + span.min, left + span.max)
+        });
+        Self { left: rect.left(), top: rect.top() + header_height, header_height, columns: columns.collect() }
     }
 
     pub fn header(&self, ui: &mut Ui, columns: &[Column], unit: LengthUnit) {
@@ -169,6 +271,12 @@ impl Grid {
 
     pub fn cell<R>(&self, ui: &mut Ui, row: usize, column: usize, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
         self.span(ui, row, column..=column, add_contents)
+    }
+
+    /// The place of an icon beside the field of `column`.
+    pub fn beside<R>(&self, ui: &mut Ui, row: usize, column: usize, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+        let right = self.columns[column].max;
+        cell(ui, self.rect(row, column).with_min_x(right).with_max_x(right + ICON_WIDTH), add_contents)
     }
 
     /// One cell over all of `columns`.
@@ -298,7 +406,7 @@ const LAYER: Column =
     Column { title: "Layer", unit: Unit::None, help: "Number of the layer in the stackup", width: [36.0, 180.0] };
 
 /// The columns of the dielectrics. The empty ones have room for a button of the page, or none.
-fn dielectric_columns(has_epsilon_r_button: bool) -> [Column; 7] {
+fn dielectric_columns() -> [Column; 7] {
     let button = |width| Column { title: "", unit: Unit::None, help: "", width: [width; 2] };
     [
         LAYER,
@@ -306,7 +414,7 @@ fn dielectric_columns(has_epsilon_r_button: bool) -> [Column; 7] {
         Column { title: "Height", unit: Unit::Size, help: "Thickness of the layer", width: [56.0, 90.0] },
         button(ICON_WIDTH),
         Column { title: "εr", unit: Unit::None, help: "Dielectric constant, at 10 GHz", width: [50.0, 90.0] },
-        button(if has_epsilon_r_button { ICON_WIDTH } else { 0.0 }),
+        button(0.0),
         Column {
             title: "tan δ",
             unit: Unit::None,
@@ -329,21 +437,37 @@ impl DielectricsTable {
     /// Empty, for a button that belongs to the height.
     pub const HEIGHT_BUTTON: usize = 3;
     pub const EPSILON_R: usize = 4;
-    /// Empty, for a button that belongs to the εr. It has no room unless the page asked for it.
+    /// Empty, for a button that belongs to the εr. It only has room in shared columns.
     pub const EPSILON_R_BUTTON: usize = 5;
     pub const LOSS_TANGENT: usize = 6;
 
-    /// The material and height of every dielectric of `stackup`.
+    /// Where the columns are in a table that shares them. Both buttons have room.
+    const PLACES: [Place; 7] = [
+        Place::Layer,
+        Place::Fields(0, 1),
+        Place::Field(2),
+        Place::Beside(2),
+        Place::Field(3),
+        Place::Beside(3),
+        Place::Field(4),
+    ];
+
+    /// The material and height of every dielectric of `stackup`. With `is_shared`, its columns are those of
+    /// [`SharedColumns`], which have room for a button beside εr too.
     pub fn show(
         ui: &mut Ui,
         stackup: &mut PcbStackup,
         unit: LengthUnit,
         selected: &mut Option<usize>,
-        has_epsilon_r_button: bool,
+        is_shared: bool,
     ) -> Self {
         let layers: Vec<usize> = (0..stackup.layers.len()).filter(|&i| stackup.layers[i].is_dielectric()).collect();
-        let columns = dielectric_columns(has_epsilon_r_button);
-        let (grid, _) = Grid::new(ui, &columns, HEADER_HEIGHT[0], None, layers.len());
+        let columns = dielectric_columns();
+        let grid = if is_shared {
+            Grid::shared(ui, &Self::PLACES, layers.len())
+        } else {
+            Grid::new(ui, &columns, HEADER_HEIGHT[0], None, layers.len()).0
+        };
         grid.header(ui, &columns, unit);
         for (row, &layer) in layers.iter().enumerate() {
             grid.row(ui, "Layer", row, layer, selected);

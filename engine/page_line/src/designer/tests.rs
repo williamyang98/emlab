@@ -24,8 +24,12 @@ struct State {
 type Panels = Harness<'static, State>;
 
 fn harness(line: LineConfig) -> Panels {
+    harness_of_width(line, 1200.0)
+}
+
+fn harness_of_width(line: LineConfig, width: f32) -> Panels {
     let mut h = Harness::builder()
-        .with_size([1200.0, 1100.0])
+        .with_size([width, 1100.0])
         // The combo boxes of the left column have no names
         .with_accessibility_check(false)
         .with_context_setup(theme::install)
@@ -110,7 +114,7 @@ fn planes_beside_the_traces_are_hatched_in_their_row() {
     let mut h = harness(preset("Stripline Single"));
     let fills = |h: &Panels| h.get_all_by(|n| n.role() == Role::ComboBox && n.value().as_deref() == Some("Solid")).count();
     assert_eq!(fills(&h), 2, "not the layer of the traces");
-    assert!(!has(&h, "Hatch gap of L4"));
+    assert!(!has(&h, "Hatch gap of L4") && !has(&h, "Hatched Planes"));
     h.get_by_label("Fill of L4").click();
     h.run();
     click(&mut h, "Hatched");
@@ -118,7 +122,7 @@ fn planes_beside_the_traces_are_hatched_in_their_row() {
     set(&mut h, "Hatch gap of L4", "0.6");
     set(&mut h, "Hatch bar of L4", "0.2");
     set(&mut h, "Hatch shift of L4", "0.1");
-    assert!(has(&h, "44 %"), "the share of copper");
+    assert!(has(&h, "44 %") && has(&h, "Hatched Planes"), "the share of copper");
     pick(&mut h, "45°", "0° / 90°");
     let own = PlaneHatch { bar_m: 0.2e-3, gap_m: 0.6e-3, angle: HatchAngle::Straight, shift_m: 0.1e-3 };
     let is_near = |a: PlaneHatch, b: PlaneHatch| {
@@ -148,6 +152,37 @@ fn planes_beside_the_traces_are_hatched_in_their_row() {
     assert_valid(&h);
 }
 
+/// The fields of all tables and forms end at the same places, whether there is room for two or three columns of settings.
+#[test]
+fn the_fields_of_all_panels_line_up() {
+    let mut line = preset("Stripline Coplanar Differential");
+    line.hatch_below = Some(PlaneHatch::default());
+    line.copper_roughness_m = Some(1e-6);
+    let first = ["W on L2", "Thickness of L0", "Hatch bar of L4"];
+    let second = ["S on L2", "Hatch gap of L4"];
+    let third = ["Top width on L2", "Height of L1"];
+    let guard = ["Gap, guard", "Width, guard", "Pitch, guard"];
+    for (width, first_form, second_form) in [(1200.0, &first[..], &third[..]), (1000.0, &second[..], &["Loss tangent of L1"][..])] {
+        let h = harness_of_width(line.clone(), width);
+        let right = |label: &str| h.get_by_label(label).rect().right();
+        let same = |labels: &[&str]| {
+            let at = right(labels[0]);
+            assert!(labels.iter().all(|label| (right(label) - at).abs() < 0.6), "{width}: {labels:?}");
+            at
+        };
+        let [a, b, c] = [&first[..], &second, &third].map(same);
+        let d = same(&["Angle on L2", "Dielectric constant of L1"]);
+        let e = right("Loss tangent of L1");
+        let steps = [b - a, c - b, d - c, e - d];
+        assert!(steps.iter().all(|step| (step - steps[0]).abs() < 1.0), "{width}: {steps:?}");
+        assert!(e < width, "{width}: all of it is in view");
+        // The guards are beside their picture or below it, in line with a column of the settings
+        let form = if width > 1100.0 { second_form } else { first_form };
+        assert!((same(&guard) - right(form[0])).abs() < 0.6, "{width}");
+        assert!((right("Roughness, traces") - right(second_form[0])).abs() < 0.6, "{width}");
+    }
+}
+
 #[test]
 fn guards_their_vias_and_the_etch_are_switched_and_the_trace_keeps_its_layer() {
     let mut h = harness(LineConfig::default());
@@ -160,8 +195,11 @@ fn guards_their_vias_and_the_etch_are_switched_and_the_trace_keeps_its_layer() {
     click(&mut h, "Vias");
     assert!(guard(&h).unwrap().stitching.is_some());
     assert_valid(&h);
+    let flood = h.get_by_label("Flood").rect();
     click(&mut h, "Flood");
     assert_eq!(guard(&h).unwrap().guard_width_m, None);
+    assert!(has(&h, "to the edge") && !has(&h, "Width, guard"));
+    assert_eq!(h.get_by_label("Flood").rect(), flood, "the ticks stay where they are");
     assert_valid(&h);
     click(&mut h, "Flood");
     assert_eq!(guard(&h).unwrap().guard_width_m, Some(trace_width_m));

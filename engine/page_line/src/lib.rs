@@ -1,4 +1,4 @@
-//! The Transmission Line page of the workbench: one design, and what 2D, 3D and the textbook formula give for it.
+//! The Transmission Line page of the workbench: one design, and what 2D and 3D give for it.
 //!
 //! 2D follows the design ([`quick`]), as it takes well under 0.1 s. 3D runs when it is asked to ([`fdtd`]), and goes on
 //! whichever tab shows. The 3D Workbench has the shell of the other 3D pages, and the page draws the rest.
@@ -6,11 +6,12 @@
 //! @design(line_page)
 
 mod calculator;
-mod curves;
 mod designer;
 pub mod fdtd;
 mod goals;
+mod measurements;
 pub mod quick;
+mod s_parameters;
 pub mod size_curve;
 pub mod size_search;
 
@@ -23,11 +24,11 @@ use transmission_line_3d::{Line3d, TransmissionLineResults};
 use visualiser_ui::{
     driver::SimSource as _,
     profiler_panel::SharedProfiler,
-    ui::{self, OtherParts, Palette, PartView, ViewBar, ViewTab, theme},
+    ui::{self, OtherParts, PartView, ViewBar, ViewTab, theme},
 };
 
-pub use curves::CurvesView;
-use curves::Curves;
+pub use measurements::MeasurementsView;
+use measurements::Measurements;
 use designer::LineDesigner;
 use fdtd::SolverFdtd;
 use goals::Goals;
@@ -37,18 +38,18 @@ use size_search::SizeSearch;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Calculator,
-    Curves,
+    Measurements,
     Workbench2d,
     Workbench3d,
 }
 
 impl Tab {
-    pub const ALL: [Self; 4] = [Self::Calculator, Self::Curves, Self::Workbench2d, Self::Workbench3d];
+    pub const ALL: [Self; 4] = [Self::Calculator, Self::Measurements, Self::Workbench2d, Self::Workbench3d];
 
     /// Which workbench it is, if it is one.
     fn workbench_of(self) -> &'static str {
         match self {
-            Self::Calculator | Self::Curves => "",
+            Self::Calculator | Self::Measurements => "",
             Self::Workbench2d => "2D",
             Self::Workbench3d => "3D",
         }
@@ -64,7 +65,6 @@ impl Tab {
 enum Source {
     Solver2d,
     Fdtd3d,
-    Formula,
 }
 
 impl Source {
@@ -72,7 +72,6 @@ impl Source {
         match self {
             Self::Solver2d => "2D",
             Self::Fdtd3d => "3D",
-            Self::Formula => "Formula",
         }
     }
 
@@ -80,7 +79,6 @@ impl Source {
         match self {
             Self::Solver2d => theme::series(0, dark_mode),
             Self::Fdtd3d => theme::series(1, dark_mode),
-            Self::Formula => Palette::of(dark_mode).text_muted,
         }
     }
 }
@@ -116,7 +114,7 @@ pub struct LinePage {
     quick: Following<Solver2d>,
     search: SizeSearch,
     fdtd: Lazy3d<SolverFdtd>,
-    curves: Curves,
+    measurements: Measurements,
     viewport_2d: Viewport2d,
     profiler: SharedProfiler,
 }
@@ -133,7 +131,7 @@ impl LinePage {
             quick: Following::default(),
             search: SizeSearch::default(),
             fdtd: Lazy3d::new(render_state),
-            curves: Curves::default(),
+            measurements: Measurements::default(),
             viewport_2d: Viewport2d::default(),
             profiler: SharedProfiler::default(),
         }
@@ -158,10 +156,10 @@ impl LinePage {
         }
     }
 
-    /// Shows one plot of the Curves.
-    pub fn show_curves(&mut self, view: CurvesView) {
-        self.show(Tab::Curves);
-        self.curves.view = view;
+    /// Shows one plot of the Measurements.
+    pub fn show_measurements(&mut self, view: MeasurementsView) {
+        self.show(Tab::Measurements);
+        self.measurements.view = view;
     }
 
     pub fn design(&self) -> &LineConfig {
@@ -172,7 +170,7 @@ impl LinePage {
         &mut self.design
     }
 
-    /// What the search buttons and the Curves aim for.
+    /// What the search buttons and the Measurements aim for.
     pub fn target_mut(&mut self, target: LineTarget) -> &mut f64 {
         self.goals.value_mut(target)
     }
@@ -184,7 +182,7 @@ impl LinePage {
 
     /// Whether the curve over one size is complete.
     pub fn is_curve_solved(&self) -> bool {
-        self.curves.is_solved()
+        self.measurements.is_solved()
     }
 
     /// The size that is being looked for.
@@ -298,8 +296,8 @@ impl LinePage {
         };
         match tab {
             Tab::Calculator => ViewTab::new((), "Calculator"),
-            Tab::Curves => ViewTab::new((), "Curves")
-                .hover("What one size does to the impedance, and what 3D measured over frequency"),
+            Tab::Measurements => ViewTab::new((), "Measurements")
+                .hover("What one size does to the impedance, the S-parameters, the loss, and what 3D measured"),
             Tab::Workbench2d => workbench("The fields across the line, and their mesh"),
             Tab::Workbench3d => workbench("The 3D scene, its layers and mesh, and the fields in it"),
         }
@@ -359,7 +357,7 @@ impl LinePage {
         } else {
             match self.tab {
                 Tab::Calculator => ui::main_area(ui, |ui| self.calculator_ui(ui)),
-                Tab::Curves => ui::main_area(ui, |ui| self.curves_ui(ui)),
+                Tab::Measurements => ui::main_area(ui, |ui| self.measurements_ui(ui)),
                 Tab::Workbench2d => self.workbench_2d_ui(ui),
                 Tab::Workbench3d => ui::main_area(ui, |ui| {
                     if self.fdtd.missing_ui(ui) {

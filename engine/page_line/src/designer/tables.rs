@@ -1,8 +1,9 @@
-//! The tables of the sizes: the traces, the copper layers and the dielectrics.
+//! The tables of the sizes: the traces, the copper layers, the hatched planes and the dielectrics. They share their
+//! columns, so that all fields line up.
 //!
 //! A layer has the same number here as in the list of layers, and is selected in both at once.
 
-use egui::{DragValue, Label, Response, RichText, Ui, vec2};
+use egui::{DragValue, Label, Response, RichText, Ui};
 use line_design::{HatchAngle, LineConfig, PlaneHatch, TraceEtch};
 use pcb_stackup::LengthUnit;
 use rf_math::LineParam;
@@ -12,8 +13,8 @@ use visualiser_ui::ui::{
     cells::{ICON_WIDTH, copper_loss_ui, name},
     icons,
     layer_table::{
-        COPPER_THICKNESS, Column, DielectricsTable, Grid, HEADER_HEIGHT, Unit, copper_thickness, is_edited,
-        layer_cell, length, number, select_with, size_unit_picker, table,
+        COPPER_THICKNESS, Column, DielectricsTable, Grid, Place, Unit, copper_thickness, is_edited, layer_cell, length,
+        number, select_with, size_unit_picker, table,
     },
     theme,
 };
@@ -61,15 +62,15 @@ enum TraceColumn {
     Angle,
 }
 
+fn layer_column(help: &'static str) -> Column {
+    Column::shared("Layer", Unit::None, help)
+}
+
 /// The columns that mean something for `line`.
 fn trace_columns(line: &LineConfig) -> (Vec<TraceColumn>, Vec<Column>) {
-    let size = |title, help| Column { title, unit: Unit::Size, help, width: [72.0, 110.0] };
+    let size = |title, help| Column::shared(title, Unit::Size, help);
     let columns = [
-        (
-            true,
-            TraceColumn::Layer,
-            Column { title: "Layer", unit: Unit::None, help: "Its number in the stackup", width: [24.0, 130.0] },
-        ),
+        (true, TraceColumn::Layer, layer_column("Its number in the stackup")),
         (true, TraceColumn::Width, size("Width W", "Width of a trace at the bottom of its copper")),
         (line.has_pair_per_layer(), TraceColumn::PairGap, size("Gap S", "Between the edges of the traces of a layer")),
         (
@@ -80,25 +81,21 @@ fn trace_columns(line: &LineConfig) -> (Vec<TraceColumn>, Vec<Column>) {
         (
             true,
             TraceColumn::TopWidth,
-            Column {
-                title: "Top W0",
-                unit: Unit::Size,
-                help: "Width of a trace at the top of its copper, which etching makes narrower. Grey follows from the \
-                       angle; edit it to set the width instead. Guards get the same slope.",
-                width: [54.0, 90.0],
-            },
+            size(
+                "Top W0",
+                "Width of a trace at the top of its copper, which etching makes narrower. Grey follows from the angle; \
+                 edit it to set the width instead. Guards get the same slope.",
+            ),
         ),
         (
             true,
             TraceColumn::Angle,
-            Column {
-                title: "Angle θ",
-                unit: Unit::Degrees,
-                help: "Of the sides of the traces and guards. 90° is upright, and 65° to 75° is usual for etched \
-                       copper. It stays when the width changes. Grey follows from the top width; edit it to set the \
-                       angle instead.",
-                width: [54.0, 90.0],
-            },
+            Column::shared(
+                "Angle θ",
+                Unit::Degrees,
+                "Of the sides of the traces and guards. 90° is upright, and 65° to 75° is usual for etched copper. It \
+                 stays when the width changes. Grey follows from the top width; edit it to set the angle instead.",
+            ),
         ),
     ];
     columns.into_iter().filter(|(is_shown, ..)| *is_shown).map(|(_, kind, column)| (kind, column)).unzip()
@@ -117,7 +114,9 @@ pub(super) fn traces_ui(
     table(ui, "line:traces", |ui| {
         let (kinds, columns) = trace_columns(line);
         let layers = line.signal_layers().unwrap_or_else(|_| vec![line.signal_layer_index]);
-        let (grid, _) = Grid::new(ui, &columns, HEADER_HEIGHT[1], None, layers.len());
+        let places: Vec<_> =
+            (0..columns.len()).map(|i| i.checked_sub(1).map_or(Place::Layer, Place::Field)).collect();
+        let grid = Grid::shared(ui, &places, layers.len());
         grid.header(ui, &columns, fields.unit);
         for (row, &layer) in layers.iter().enumerate() {
             grid.row(ui, "Traces on", row, layer, selected);
@@ -137,6 +136,16 @@ pub(super) fn traces_ui(
                         etch_cell(ui, line, *kind == TraceColumn::Angle, layer, selected, fields);
                     }
                 });
+                let param = match kind {
+                    TraceColumn::Width => LineParam::TraceWidth,
+                    TraceColumn::PairGap => LineParam::PairGap,
+                    TraceColumn::Offset => LineParam::BroadsideOffset,
+                    TraceColumn::Layer | TraceColumn::TopWidth | TraceColumn::Angle => continue,
+                };
+                // In the same row as the field
+                if (row > 0) == (*kind == TraceColumn::Offset) {
+                    grid.beside(ui, row, column, |ui| search_button(ui, line, param, fields));
+                }
             }
         }
     });
@@ -166,7 +175,7 @@ fn length_m(line: &LineConfig, param: LineParam) -> Option<f64> {
     }
 }
 
-/// The length that `param` stands for, and the button that finds it.
+/// The length that `param` stands for.
 fn param_cell(
     ui: &mut Ui,
     line: &mut LineConfig,
@@ -179,19 +188,14 @@ fn param_cell(
     let symbol = line.param_symbol(param);
     let unit = fields.unit;
     let edited = fields.spotlight.watch(ui, LineSize::of(line, param), |ui| {
-        let size = vec2(ui.available_width() - ICON_WIDTH, theme::CONTROL_HEIGHT);
-        ui.allocate_ui(size, |ui| {
-            let (response, edited) = length(ui, unit, true, value_m, range_m(param));
-            name(&response, format!("{symbol} on L{layer}"));
-            select_with(&response, layer, selected);
-            edited
-        })
-        .inner
+        let (response, edited) = length(ui, unit, true, value_m, range_m(param));
+        name(&response, format!("{symbol} on L{layer}"));
+        select_with(&response, layer, selected);
+        edited
     });
     if let Some(value_m) = edited {
         line.set_param(param, value_m);
     }
-    search_button(ui, line, param, fields);
 }
 
 /// A size of the lower of two layers of traces, which is that of the upper one.
@@ -254,25 +258,25 @@ fn etch_cell(
     });
 }
 
-/// The thickness of every copper layer, what the layer is for, and the pattern of the planes.
+/// The thickness of every copper layer, what the layer is for, and whether it is hatched.
 pub(super) fn copper_ui(ui: &mut Ui, line: &mut LineConfig, selected: &mut Option<usize>, fields: &mut Fields) {
     let columns = [
-        Column { title: "Layer", unit: Unit::None, help: "Its number in the stackup", width: [90.0, 180.0] },
+        layer_column("Its number in the stackup"),
         COPPER_THICKNESS,
-        Column { title: "Use", unit: Unit::None, help: "What the line has on this layer", width: [70.0, 150.0] },
-        Column {
-            title: "Fill",
-            unit: Unit::None,
-            help: "Solid copper, or a hatch of bars that lets a flexible board bend. Only the planes right above and \
-                   below the traces can be hatched, and only 3D can solve that.",
-            width: [84.0, 130.0],
-        },
+        Column::shared(
+            "Fill",
+            Unit::None,
+            "Solid copper, or a hatch of bars that lets a flexible board bend. Only the planes right above and below the \
+             traces can be hatched, and only 3D can solve that.",
+        ),
+        Column::shared("Use", Unit::None, "What the line has on this layer"),
     ];
+    let places = [Place::Layer, Place::Field(0), Place::Choice(1), Place::Fields(2, 4)];
     ui::title_bar(ui, "Copper Layers", |_| ());
     table(ui, "line:copper", |ui| {
         let traces = line.signal_layers().unwrap_or_default();
         let layers = line.stackup.copper_indices();
-        let (grid, _) = Grid::new(ui, &columns, HEADER_HEIGHT[0], None, layers.len());
+        let grid = Grid::shared(ui, &places, layers.len());
         grid.header(ui, &columns, fields.unit);
         for (row, layer) in layers.into_iter().enumerate() {
             grid.row(ui, "Layer", row, layer, selected);
@@ -289,11 +293,10 @@ pub(super) fn copper_ui(ui: &mut Ui, line: &mut LineConfig, selected: &mut Optio
                 (false, _, true) => "Empty",
                 (false, _, false) => "Ground",
             };
-            grid.cell(ui, row, 2, |ui| ui.add(Label::new(RichText::new(text).weak()).selectable(false)));
-            grid.cell(ui, row, 3, |ui| fill_cell(ui, line, layer, selected));
+            grid.cell(ui, row, 2, |ui| fill_cell(ui, line, layer, selected));
+            grid.cell(ui, row, 3, |ui| ui.add(Label::new(RichText::new(text).weak()).selectable(false)));
         }
     });
-    hatches_ui(ui, line, selected, fields);
 }
 
 /// Whether the plane on `layer` is solid or hatched. Empty for layers that can't be hatched.
@@ -319,36 +322,33 @@ fn fill_cell(ui: &mut Ui, line: &mut LineConfig, layer: usize, selected: &mut Op
 }
 
 /// The pattern of the hatched planes, if there are any.
-fn hatches_ui(ui: &mut Ui, line: &mut LineConfig, selected: &mut Option<usize>, fields: &mut Fields) {
+pub(super) fn hatches_ui(ui: &mut Ui, line: &mut LineConfig, selected: &mut Option<usize>, fields: &mut Fields) {
     let unit = fields.unit;
     let layers = line.stackup.copper_indices().into_iter().filter(|&layer| line.hatch_of(layer).is_some());
     let layers: Vec<usize> = layers.collect();
     if layers.is_empty() {
         return;
     }
-    let size = |title, help| Column { title, unit: Unit::Size, help, width: [54.0, 90.0] };
+    let size = |title, help| Column::shared(title, Unit::Size, help);
     let columns = [
-        Column { title: "Hatch", unit: Unit::None, help: "The layer that is hatched", width: [36.0, 130.0] },
+        layer_column("The plane that is hatched"),
         size("Bar", "Width of the copper bars. Two hatched planes have the same"),
         size("Gap", "Between the edges of two bars. A wider gap gives a higher impedance. Two hatched planes have the same"),
-        Column {
-            title: "Angle",
-            unit: Unit::None,
-            help: "Of the bars to the line. At 45° it matters less where the trace is",
-            width: [72.0, 100.0],
-        },
+        Column::shared("Angle", Unit::None, "Of the bars to the line. At 45° it matters less where the trace is"),
         size("Shift", "How far the middle of the trace is moved sideways from where bars cross. A pair stays centred"),
-        Column {
-            title: "Copper",
-            unit: Unit::None,
-            help: "The part of the plane that is copper. It doesn't set the impedance: a finer hatch with the same part \
-                   is closer to solid copper",
-            width: [48.0, 70.0],
-        },
+        Column::shared(
+            "Copper",
+            Unit::None,
+            "The part of the plane that is copper. It doesn't set the impedance: a finer hatch with the same part is \
+             closer to solid copper",
+        ),
     ];
+    let places =
+        [Place::Layer, Place::Field(0), Place::Field(1), Place::Choice(2), Place::Field(3), Place::Field(4)];
+    ui::title_bar(ui, "Hatched Planes", |_| ());
     let is_pair = line.has_pair_per_layer();
     table(ui, "line:hatches", |ui| {
-        let (grid, _) = Grid::new(ui, &columns, HEADER_HEIGHT[1], None, layers.len());
+        let grid = Grid::shared(ui, &places, layers.len());
         grid.header(ui, &columns, unit);
         for (row, layer) in layers.into_iter().enumerate() {
             grid.row(ui, "Hatch of", row, layer, selected);

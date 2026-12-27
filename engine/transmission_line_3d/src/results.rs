@@ -99,6 +99,42 @@ impl TransmissionLineResults {
     }
 }
 
+/// `curve` at `x`, between its points. `None` outside of them.
+fn between_points(curve: &[[f64; 2]], x: f64) -> Option<f64> {
+    let after = curve.partition_point(|point| point[0] < x);
+    let &[x1, y1] = curve.get(after)?;
+    if x1 == x {
+        return Some(y1);
+    }
+    let [x0, y0] = curve[after.checked_sub(1)?];
+    Some(y0 + (y1 - y0) * (x - x0) / (x1 - x0))
+}
+
+impl TransmissionLineResults {
+    /// The impedance and permittivity that carry a signal: those of the only mode, or of the differential one. Both over
+    /// frequency (GHz), and empty if a pair wasn't driven that way.
+    fn signal_curves(&self) -> [&[[f64; 2]]; 2] {
+        match &self.kind {
+            LineResultKind::SingleEnded(line) => [&line.z0_curve, &line.eps_eff_curve],
+            LineResultKind::Coupled(pair) => [&pair.z_diff_curve, &pair.eps_eff_o_curve],
+        }
+    }
+
+    /// The mode that carries a signal, as measured at a frequency. `None` outside of [`Self::signal_band_hz`].
+    pub fn signal_mode_at(&self, freq_hz: f64) -> Option<LineMode> {
+        let [z0_ohms, eps_eff] = self.signal_curves().map(|curve| between_points(curve, freq_hz * 1e-9));
+        Some(LineMode { z0_ohms: z0_ohms?, eps_eff: eps_eff? })
+    }
+
+    /// The frequencies that [`Self::signal_mode_at`] was measured at.
+    pub fn signal_band_hz(&self) -> Option<(f64, f64)> {
+        let [z0, eps] = self.signal_curves().map(|curve| Some((curve.first()?[0], curve.last()?[0])));
+        let (z0, eps) = (z0?, eps?);
+        let (from, to) = (z0.0.max(eps.0), z0.1.min(eps.1));
+        (from < to).then_some((from * 1e9, to * 1e9))
+    }
+}
+
 /// How the network between the ports is worked out, and over which frequencies.
 struct Extraction {
     port_separation_m: f64,
@@ -404,6 +440,14 @@ pub(crate) fn extract_coupled(
 mod tests {
     use super::*;
     use crate::LineConfig;
+
+    #[test]
+    fn a_curve_has_values_between_its_points_only() {
+        let curve = [[1.0, 50.0], [2.0, 52.0], [4.0, 48.0]];
+        let found = [0.9, 1.0, 1.5, 3.0, 4.0, 4.1].map(|x| between_points(&curve, x));
+        assert_eq!(found, [None, Some(50.0), Some(51.0), Some(50.0), Some(48.0), None]);
+        assert_eq!(between_points(&[], 1.0), None);
+    }
 
     #[test]
     fn a_run_is_complete_only_once_every_sample_has_arrived() {

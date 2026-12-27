@@ -10,7 +10,9 @@ use super::{Tone, icon_button, icons};
 
 /// The width of every number and choice in a settings form, so that they line up down a column.
 pub const FIELD_WIDTH: f32 = 88.0;
-const COLUMN_GAP: f32 = 20.0;
+pub(super) const COLUMN_GAP: f32 = 20.0;
+/// Between a field and what is beside it.
+const BESIDE_GAP: f32 = 6.0;
 /// The least and most width of a column of settings. Wider, a label is far from its field.
 const COLUMN_WIDTH: [f32; 2] = [200.0, 280.0];
 
@@ -30,11 +32,15 @@ pub struct SettingGrid {
 
 impl SettingGrid {
     pub fn new(ui: &Ui) -> Self {
-        let [least, most] = COLUMN_WIDTH;
-        let available = ui.available_width();
-        let columns = (((available + COLUMN_GAP) / (least + COLUMN_GAP)) as usize).max(1);
-        let width = ((available + COLUMN_GAP) / columns as f32 - COLUMN_GAP).min(most);
+        let (columns, width) = Self::columns_in(ui.available_width());
         Self { width, columns, row: Rect::NOTHING, next: columns, beside: 0 }
+    }
+
+    /// How many columns fit in `available`, and how wide each is.
+    pub(super) fn columns_in(available: f32) -> (usize, f32) {
+        let [least, most] = COLUMN_WIDTH;
+        let columns = (((available + COLUMN_GAP) / (least + COLUMN_GAP)) as usize).max(1);
+        (columns, ((available + COLUMN_GAP) / columns as f32 - COLUMN_GAP).min(most))
     }
 
     /// Adds to the next cell, from left to right.
@@ -45,6 +51,16 @@ impl SettingGrid {
         let left = self.row.left() + self.next as f32 * (self.width + COLUMN_GAP);
         self.next += 1;
         let rect = self.row.with_min_x(left).with_max_x(left + self.width);
+        let layout = Layout::left_to_right(Align::Center);
+        add_contents(&mut ui.new_child(UiBuilder::new().max_rect(rect).layout(layout)))
+    }
+
+    /// Adds right of the last cell, in the rest of its row. For what belongs to the field there, such as a button or a
+    /// tick, so that the field stays in line with the others.
+    pub fn beside<R>(&mut self, ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+        let left = self.row.left() + self.next as f32 * (self.width + COLUMN_GAP) - COLUMN_GAP;
+        self.end_row();
+        let rect = self.row.with_min_x(left + BESIDE_GAP);
         let layout = Layout::left_to_right(Align::Center);
         add_contents(&mut ui.new_child(UiBuilder::new().max_rect(rect).layout(layout)))
     }
@@ -61,12 +77,12 @@ impl SettingGrid {
     }
 
     /// The place for a picture as high as `rows` rows, in the first column with the next cells beside it. Draw it once
-    /// the cells are there. In a single column it is above them.
-    pub fn picture(&mut self, ui: &mut Ui, rows: usize) -> Rect {
+    /// the cells are there. Where fewer than `needed` columns are left for the cells, it is above them.
+    pub fn picture(&mut self, ui: &mut Ui, rows: usize, needed: usize) -> Rect {
         self.end_row();
         let spacing = ui.spacing().item_spacing.y;
         let size = vec2(self.width, rows as f32 * (CONTROL_HEIGHT + spacing) - spacing);
-        if self.columns == 1 {
+        if self.columns <= needed {
             return ui.allocate_exact_size(size, Sense::hover()).0;
         }
         self.beside = rows;

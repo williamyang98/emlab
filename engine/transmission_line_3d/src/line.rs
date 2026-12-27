@@ -545,7 +545,7 @@ impl Line3d {
                     self.cut_hatch(scene, &name, hatch, (z0, z1), &self.hatch_fill(idx, is_below));
                 }
                 scene.label(id, name);
-                board.parts.push((id, LinePart::Plane { layer: idx }));
+                board.parts.push((id, self.plane_part(idx)));
             }
         }
 

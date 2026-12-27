@@ -4,7 +4,7 @@ struct Globals {
     view_proj: mat4x4<f32>,
     // Towards the light, in model units.
     light: vec4<f32>,
-    // Opacity of the dielectric, the planes and the pour (solder mask is the dielectric's, denser).
+    // Opacity of the dielectric, the planes, the pour and the solder mask.
     opacity: vec4<f32>,
     // Focus: x is the mask of groups in focus (0 for none: everything as usual), y the opacity
     // of everything else, z the only layer in focus plus one (0 for any), w the opacity of the sheets
@@ -116,7 +116,7 @@ fn fs_main(o: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
     if opacity_class == 1u {
         alpha = g.opacity.x;
     } else if opacity_class == 2u {
-        alpha = min(1.0, 1.6 * g.opacity.x);
+        alpha = g.opacity.w;
     } else if opacity_class == 3u {
         alpha = g.opacity.y;
     } else if opacity_class == 4u {

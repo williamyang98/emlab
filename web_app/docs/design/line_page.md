@@ -1,7 +1,7 @@
 # The Transmission Line Page
 
 How `engine/page_line` shows one line with the results of two solvers: 2D, which takes well under 0.1 s, and 3D FDTD, which
-takes seconds. A line has a textbook formula too, if one covers its shape.
+takes seconds.
 
 It works like the [Via page](./via_page): when a solver runs, which design a result is of, and how the status is
 worked out are the same, and shared in `engine/design_runs`. This page says what is different for lines.
@@ -12,28 +12,46 @@ worked out are the same, and shared in `engine/design_runs`. This page says what
 | --- | --- | --- |
 | **Impedances, effective εr, delay, L and C** | One value for all frequencies | Over frequency. The table has the middle value |
 | **Loss** of the dielectrics and the copper | Yes | No: the materials have none, and the copper is perfect |
-| **S-parameters** | No | Of a single trace |
+| **S-parameters** of any length | With loss | Without loss, over the frequencies of the run |
 | **Stitching vias** along the guards | No: guards are at ground everywhere | Yes. Without them, the guards float |
 | **Broadside traces** | All | Right above each other, with one trace on each layer |
 | **Hatched planes** | No: a cut has either a bar or a gap | The planes right above and below the traces |
 
 - **The two aren't the same number.** The effective εr of a microstrip rises with frequency, so 3D reads a few percent
-  higher. The Curves show both over frequency.
+  higher. The Measurements show both over frequency.
 - **What a solver can't do is said where its numbers would be**: "n/a" in the table, and the reason under it. 2D goes on
   working for a line that 3D can't do.
 - **A setting that only one solver has doesn't outdate the other.** `LineConfig::is_same_in_2d` and
   `LineConfig::for_3d_only` say which those are. Loss is only in 2D, so 3D results stay valid when a loss tangent changes.
 
-- **A hatched line is valid without 2D.** Its 2D and formula columns are n/a, the 🔍 buttons and the size curves are off, and
+- **A hatched line is valid without 2D.** Its 2D column is n/a, the 🔍 buttons and the size curves are off, and
   the status only counts 3D.
 
+- **There is no column for a textbook formula.** Few lines have one: no guards, hatches or solder mask on top. 2D
+  covers all of those, and is closer. The formula still gives a search its first size, and the 3D Workbench checks a run
+  against it.
+
 How far both are from formulas and measurements is in [Lines and Pairs](../validation/lines).
+
+## S-parameters
+
+- **They are of a line as long as you want, not of the simulated piece.** 3D only simulates some millimetres. Both solvers
+  give the impedance and delay of the line, and `LineLoss::s_parameters` in `engine/rf_math` makes the S-parameters from
+  those. So the two can be compared, and a longer line takes no longer.
+- **Both ports have the target impedance.** The S11 is then how far the design is from its target. A pair has those of its
+  differential signal, `Sdd11` and `Sdd21`.
+- **Only 2D has loss.** The S21 of 3D only falls where the line doesn't match its ports, and the page says so.
+- **S11 and S21 have a plot each**, as one is tens of dB below the other. The worst values beside them are over the
+  frequencies that both solvers have.
 
 ## How the design is edited
 
 **The left column is the board**: the preset, the kind of line, the list of layers and the drawing of the line from the
-side. **The middle column has the sizes**, in a table each for the traces, the copper layers and the dielectrics.
+side. **The middle column has the sizes**, in a table each for the traces, the copper layers, the hatched planes and the dielectrics.
 
+- **All fields of the middle column line up**, in the tables as in the forms, whatever the width of the window. The tables
+  share their columns (`layer_table::SharedColumns`), which end where those of the forms do. A button or a tick goes to the
+  right of its field, so that it doesn't push the field out of line.
 - **The traces have a row for each layer that has some.** Broadside traces have two. Both layers have the same sizes, so
   only the upper row has fields. The lower one has the offset of its traces from the upper ones.
 - **The slope of the sides is one thing with two fields**: the width at the top, and the angle. The grey one follows from the
@@ -42,10 +60,11 @@ side. **The middle column has the sizes**, in a table each for the traces, the c
 - **The loss of the copper is below the traces**, as on the Via page: a tick, and the roughness `Rz` of the foil. The
   loss of the dielectrics is in their table.
 - **The coplanar guards have a panel, while the line has some.** Its drawing is from above, as their vias can't be told
-  from the side. They are switched on in the left column, since they make it another kind of line.
+  from the side. They are switched on in the left column, since they make it another kind of line. "Flood" is beside the
+  width that it replaces, and "Vias" beside their pitch.
 - **Each copper layer has its own thickness**, in µm. At 0 it is a thin sheet, whose sides have no slope.
 - **A plane beside the traces is solid or hatched**, picked in its row. It is a list and not a tick, as more patterns
-  may come. Hatched planes get a table of their own below, with the bars, gaps, angle and shift. The share of copper is
+  may come. Hatched planes get a panel of their own below, with the bars, gaps, angle and shift. The share of copper is
   only shown: a fine and a coarse hatch with the same share have different impedances, so it can't be what is set.
 - **Hatched planes that can't work can't be set.** Two of them share their bars, and a pair stays centred:
   `LineConfig::fit_hatches`.
@@ -53,6 +72,9 @@ side. **The middle column has the sizes**, in a table each for the traces, the c
 - **The board is drawn once, large and in 3D**, as on the Via page. It is a short piece of the line. Pointing at a field marks its
   size there. Editing one turns the camera to it and fades the rest, and the camera goes back afterwards: to the end of the
   board for widths, gaps and heights, and to the top for hatches and the spacing of vias.
+- **Copper is solid there, and dielectrics can be seen through.** Only a plane above the traces is see-through too, as it
+  would hide them. The gear button makes it solid. The solder mask is faint, so that copper under it keeps its colour. On
+  the Via page all planes are see-through, or they would hide the barrel. See `Look` in `engine/design_preview`.
 - **Each size has a letter there, the same as in its column title.** Dielectric L1 has `H1` and `ER1`. The eye button shows
   numbers in place of letters. Thin layers are drawn thicker than they are, or they couldn't be seen.
 - **A click on a layer in the drawing selects it.** Copper under solder mask is selected, not the mask.
@@ -65,7 +87,7 @@ side. **The middle column has the sizes**, in a table each for the traces, the c
   the design at once. A line under the table says what the size was and is, or that it can't reach the target alone.
 - **There is no optimiser**, as one size is enough for a target. The Via page has one because the parts of a via
   depend on each other.
-- **The Curves show what a size does over its whole range**, also to the loss. Its points are solved from coarse to fine, so
+- **One Size, in the Measurements, shows what a size does over its whole range**, also to the loss. Its points are solved from coarse to fine, so
   the shape shows early, and kept when only the range changes. It also lists every size that reaches the target, as some
   curves pass it twice.
 
@@ -105,10 +127,11 @@ is valid, the formulas and what a search can change. It builds and solves nothin
 | --- | --- |
 | `lib.rs` | The page, its tabs, and what each shows |
 | `designer.rs` | The left column with the 3D drawing, both meshers, and which size is shown |
-| `designer/tables.rs` | The tables of the traces, copper layers and dielectrics, and the search buttons |
+| `designer/tables.rs` | The tables of the traces, copper layers, hatched planes and dielectrics, and the search buttons |
 | `designer/guard.rs` | The panel of the guards, with their drawing |
-| `calculator.rs` | The table with both results and the formula, and the buttons of a 3D run |
-| `curves.rs`, `size_curve.rs` | The plots, and the solves behind the curve of one size. The second draws nothing |
+| `calculator.rs` | The table with both results, and the buttons of a 3D run |
+| `measurements.rs`, `size_curve.rs` | The plots, and the solves behind the curve of one size. The second draws nothing |
+| `s_parameters.rs` | The S-parameters of both solvers |
 | `size_search.rs` | Finds one size for a target. Draws nothing |
 | `quick.rs`, `fdtd.rs` | How 2D and 3D start, for `design_runs`. `fdtd.rs` also has the checks of a run |
 | `goals.rs` | The targets, and what a curve can show |

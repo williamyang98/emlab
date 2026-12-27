@@ -1,6 +1,6 @@
 //! What the 3D drawing of a line has, without drawing it.
 
-use design_preview::{Axis, Features, Measure, Size as _, Step};
+use design_preview::{Axis, Features, Look, Measure, Part as _, Size as _, Step};
 use ec_fdtd_3d::Shape;
 use line_design::{HatchAngle, LineConfig, PlaneHatch, TraceEtch};
 use rf_math::LineParam;
@@ -63,6 +63,26 @@ fn every_preset_is_drawn_with_all_its_parts_and_sizes() {
         };
         let each = if line.is_coupled() { rows * per_row / 2 } else { 0 };
         assert_eq!([signs(true), signs(false)], [each, each], "{name}");
+    }
+}
+
+/// Copper is solid, except for a plane that is over the traces.
+#[test]
+fn only_a_plane_above_the_traces_is_seen_through() {
+    for line in LineConfig::presets() {
+        let preview = draw(&line);
+        let mut above = 0;
+        for solid in &preview.solids {
+            match solid.part.look() {
+                Look::Plane { hides } => {
+                    assert_eq!(hides, solid.part.layer().unwrap() < line.signal_layer_index, "{}", line.label);
+                    above += usize::from(hides);
+                }
+                Look::Pour { hides } => assert!(!hides, "{}", line.label),
+                _ => {}
+            }
+        }
+        assert_eq!(above, usize::from(line.plane_above_index().is_some()), "{}", line.label);
     }
 }
 

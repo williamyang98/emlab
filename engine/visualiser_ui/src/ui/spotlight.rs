@@ -52,6 +52,8 @@ impl<T> Spotlight<T> {
 /// Whether a control in `rect` is dragged or typed into.
 pub fn is_held(ui: &Ui, rect: Rect) -> bool {
     let ctx = ui.ctx();
+    // A control that fills `rect` can be a little larger, as its edges are rounded to pixels
+    let rect = rect.expand(1.0);
     // `Context::read_response` takes the focus from what was not clicked, such as a search box that a click opened
     let within = |id| {
         ctx.viewport(|viewport| {
