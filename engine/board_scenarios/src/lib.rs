@@ -37,6 +37,8 @@ pub enum BoardScenarioId {
     /// A via with another antipad or pad on each layer, and the same one with all layers alike, in 2.5D and 3D.
     Via25dAnd3dLayers,
     Via25dAnd3dSlot,
+    /// What the loss of FR-4 takes from a built-in via, in 2.5D and 3D.
+    Via25dAnd3dLoss(ViaPreset),
     /// A 2.5D profile against the saved curve of a 3D simulation.
     Trace(TraceCase),
     /// The same line along the grid and at 45 degrees, in 2.5D and 3D.
@@ -51,7 +53,8 @@ static ALL: LazyLock<Vec<BoardScenarioId>> = LazyLock::new(|| {
     let fine = ImpedoraVia::FINE.into_iter().map(Id::Via3dImpedoraFine);
     let presets = ViaPreset::ALL.into_iter().map(Id::Via25dAnd3d);
     let vias = ImpedoraVia::ALL.into_iter().map(Id::Via25dImpedora).chain(vias_3d).chain(fine).chain(presets);
-    let vias = vias.chain([Id::Via25dAnd3dLayers, Id::Via25dAnd3dSlot]);
+    let with_loss = presets::WITH_LOSS.into_iter().map(Id::Via25dAnd3dLoss);
+    let vias = vias.chain([Id::Via25dAnd3dLayers, Id::Via25dAnd3dSlot]).chain(with_loss);
     let traces = TraceCase::ALL.into_iter().map(Id::Trace).chain([Id::TraceDirections, Id::MeasuredStub]);
     vias.chain(traces).collect()
 });
@@ -71,6 +74,7 @@ impl BoardScenarioId {
             Self::Via25dAnd3d(preset) => presets::slug(preset),
             Self::Via25dAnd3dLayers => "via_25d_3d/six_layer_own_layers",
             Self::Via25dAnd3dSlot => "via_25d_3d/four_layer_pair_slot",
+            Self::Via25dAnd3dLoss(preset) => presets::slug_with_loss(preset),
             Self::Trace(case) => case.slug(),
             Self::TraceDirections => "trace_3d/line_directions",
             Self::MeasuredStub => "trace_measured/antmicro_stub_short",
@@ -85,6 +89,7 @@ impl BoardScenarioId {
             Self::Via25dAnd3d(preset) => presets::title(preset),
             Self::Via25dAnd3dLayers => "Via in 2.5D and 3D, 6 layers, each layer different",
             Self::Via25dAnd3dSlot => "Via in 2.5D and 3D, 4 layers, pair with slots",
+            Self::Via25dAnd3dLoss(preset) => presets::title_with_loss(preset),
             Self::Trace(case) => case.title(),
             Self::TraceDirections => "Straight line at 0° and 45°",
             Self::MeasuredStub => "Line with an open stub, measured",
@@ -95,7 +100,10 @@ impl BoardScenarioId {
         match self {
             Self::Via25dImpedora(_) => "Vias in 2.5D and Impedora's",
             Self::Via3dImpedora(_) | Self::Via3dImpedoraFine(_) => "Vias in 3D and Impedora's",
-            Self::Via25dAnd3d(_) | Self::Via25dAnd3dLayers | Self::Via25dAnd3dSlot => "Vias in 2.5D and 3D",
+            Self::Via25dAnd3d(_)
+            | Self::Via25dAnd3dLayers
+            | Self::Via25dAnd3dSlot
+            | Self::Via25dAnd3dLoss(_) => "Vias in 2.5D and 3D",
             Self::Trace(_) | Self::TraceDirections => "Traces in 2.5D and 3D",
             Self::MeasuredStub => "Measured traces",
         }
@@ -111,7 +119,8 @@ impl BoardScenarioId {
             | Self::Via3dImpedoraFine(_)
             | Self::Via25dAnd3d(_)
             | Self::Via25dAnd3dLayers
-            | Self::Via25dAnd3dSlot => Tier::Long,
+            | Self::Via25dAnd3dSlot
+            | Self::Via25dAnd3dLoss(_) => Tier::Long,
         }
     }
 
@@ -121,6 +130,7 @@ impl BoardScenarioId {
             Self::Via25dAnd3d(_)
             | Self::Via25dAnd3dLayers
             | Self::Via25dAnd3dSlot
+            | Self::Via25dAnd3dLoss(_)
             | Self::Trace(_)
             | Self::TraceDirections => {
                 ComparedWith::OtherSolver
@@ -137,7 +147,11 @@ impl BoardScenarioId {
     pub fn needs_gpu(self) -> bool {
         let is_both = matches!(
             self,
-            Self::Via25dAnd3d(_) | Self::Via25dAnd3dLayers | Self::Via25dAnd3dSlot | Self::TraceDirections
+            Self::Via25dAnd3d(_)
+                | Self::Via25dAnd3dLayers
+                | Self::Via25dAnd3dSlot
+                | Self::Via25dAnd3dLoss(_)
+                | Self::TraceDirections
         );
         self.is_3d() || is_both
     }
@@ -175,6 +189,9 @@ impl BoardScenarioId {
             }
             Self::Via25dAnd3dLayers => RunningBoardScenario::new(ctx, on_progress, presets::compare_layers),
             Self::Via25dAnd3dSlot => RunningBoardScenario::new(ctx, on_progress, presets::compare_slot),
+            Self::Via25dAnd3dLoss(preset) => {
+                RunningBoardScenario::new(ctx, on_progress, move |env| presets::compare_loss(env, preset))
+            }
             Self::Trace(case) => RunningBoardScenario::new(ctx, on_progress, |env| traces::compare_saved(env, case)),
             Self::TraceDirections => RunningBoardScenario::new(ctx, on_progress, traces::compare_directions),
             Self::MeasuredStub => RunningBoardScenario::new(ctx, on_progress, measured::compare_short_stub),

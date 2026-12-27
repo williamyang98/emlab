@@ -15,7 +15,7 @@ import pytest
 import em_lab
 from em_lab import gpu, phased_array_3d, rf_math, transmission_line_3d, via_25d, via_3d
 from em_lab.ec_fdtd_3d import ContinuousScene, Material, Shape
-from em_lab.pcb_stackup import PcbStackup
+from em_lab.pcb_stackup import DIELECTRIC_LOSS_TANGENT, PcbStackup
 from em_lab.phased_array_3d import PhasedArrayConfig, PhasedArraySimulation
 from em_lab.rf_math import (
     CoupledMicrostripAnalytics,
@@ -425,6 +425,30 @@ def test_via_layers_have_antipads_and_pads_of_their_own() -> None:
         via.replace(exit_antipad_diameter_m=MM)  # type: ignore[call-arg]
     with pytest.raises(TypeError, match="unused_pads"):
         via.replace(plane_pads=True)  # type: ignore[call-arg]
+
+
+def test_via_takes_the_loss_of_its_stackup() -> None:
+    via = coarse_via()
+    lossy_stackup = via.stackup
+    for index, layer in enumerate(via.stackup.layers):
+        if not layer.is_copper:
+            lossy_stackup = lossy_stackup.replace_layer(index, loss_tangent=DIELECTRIC_LOSS_TANGENT["FR-4"])
+    lossy = via.replace(stackup=lossy_stackup)
+
+    cells = [config.mesh()[1].loss_tangent for config in (via, lossy)]
+    assert np.all(cells[0] == 0.0)
+    assert cells[1].max() == pytest.approx(0.02)
+    # The board, and not the air above and below it
+    assert 0.1 < np.mean(cells[1] > 0.0199) < 0.9
+
+    def s21_db(config: ViaConfig) -> float:
+        results = via_25d.solve(config)
+        return float(20.0 * np.log10(np.interp(10e9, results.freqs_hz, np.abs(results.s21))))
+
+    assert 0.2 < s21_db(via) - s21_db(lossy) < 0.7
+
+    with pytest.raises(ValueError, match="loss tangent"):
+        via.replace(stackup=via.stackup.replace_layer(1, loss_tangent=0.6))
 
 
 def test_via_return_ring_pour_and_fence() -> None:

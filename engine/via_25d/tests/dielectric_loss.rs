@@ -10,8 +10,7 @@ const LOSS_TANGENT: f64 = 0.02;
 
 /// `via` with the loss tangent in all its dielectrics.
 fn with_loss(mut via: ViaConfig, loss_tangent: f64) -> ViaConfig {
-    let layers = std::mem::take(&mut via.stackup.layers).into_iter();
-    via.stackup.layers = layers.map(|layer| layer.with_loss_tangent(Some(loss_tangent as f32))).collect();
+    via.stackup.set_loss_tangent(Some(loss_tangent as f32));
     via
 }
 
@@ -110,16 +109,18 @@ fn a_via_with_loss_only_loses_energy() {
                     let kept = |r: &via_25d::Via25dResults| r.sparams.s11[k].norm_sqr() + r.sparams.s21[k].norm_sqr();
                     assert!(kept(&lossy) < kept(&plain).min(1.0), "{preset:?} at {ghz} GHz");
                 }
-                let at = |ghz: f64| lossy.sparams.freqs_ghz.partition_point(|&f| f < ghz);
-                let db = |r: &via_25d::Via25dResults, ghz| 20.0 * r.sparams.s21[at(ghz)].norm().log10();
-                let [low, high] = [5.0, 10.0].map(|ghz| db(&plain, ghz) - db(&lossy, ghz));
+                // The first points above 5 and 10 GHz
+                let points = [5.0, 10.0].map(|ghz| lossy.sparams.freqs_ghz.partition_point(|&f| f < ghz));
+                let ghz = points.map(|k| lossy.sparams.freqs_ghz[k]);
+                let db = |r: &via_25d::Via25dResults, k: usize| 20.0 * r.sparams.s21[k].norm().log10();
+                let [low, high] = points.map(|k| db(&plain, k) - db(&lossy, k));
                 let trace = |feed: &via_25d::FeedSegment| {
-                    let wavelengths = 10e9 * feed.length_m / feed.vp_m_s;
+                    let wavelengths = ghz[1] * 1e9 * feed.length_m / feed.vp_m_s;
                     PI * feed.loss_tangent * wavelengths * 20.0 / std::f64::consts::LN_10
                 };
                 let traces = trace(&lossy.network.entry_feed) + trace(&lossy.network.exit_feed);
                 let ends = [&plain, &lossy].map(|r| [r.tdr.entry_trace_ohms.unwrap(), r.tdr.exit_trace_ohms.unwrap()]);
-                eprintln!("{preset:?}: {low:.3} dB at 5 GHz, {high:.3} at 10 with {traces:.3} in the traces, TDR {ends:.2?}");
+                eprintln!("{preset:?}: {low:.3}, {high:.3} dB at {ghz:.1?} GHz, {traces:.3} in traces, TDR {ends:.2?}");
                 assert!(high > low && (1.0..1.6).contains(&(high / traces)), "{preset:?}: {low} {high} {traces}");
                 // The circuit is described by its values without loss
                 let values = |r: &via_25d::Via25dResults| r.network.inductance_and_capacitance();

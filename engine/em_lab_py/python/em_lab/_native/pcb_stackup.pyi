@@ -11,6 +11,8 @@ COPPER_OZ_M: float
 """Thickness of 1 oz copper, 35 um."""
 DIELECTRIC_EPSILON_R: dict[str, float]
 """Relative permittivity of common board materials by name, such as `'FR-4'` and `'RO4350B'`."""
+DIELECTRIC_LOSS_TANGENT: dict[str, float]
+"""Their loss tangents at about 10 GHz. Those of FR-4 and solder mask are typical, as makers differ a lot."""
 
 
 class StackupLayer:
@@ -35,7 +37,8 @@ class StackupLayer:
         loss_tangent: float | None = None,
     ) -> StackupLayer:
         """A dielectric of `material` (by default, `name`). A solder mask can only be the top or
-        bottom layer, and is draped over the copper next to it. Only `em_lab.via_25d` uses the `loss_tangent` yet."""
+        bottom layer, and is draped over the copper next to it. `loss_tangent` is the one at
+        10 GHz. Only vias use it, in 2.5D and 3D."""
     @property
     def kind(self) -> Literal["signal", "poured_signal", "plane", "dielectric", "solder_mask"]:
         """`'signal'`, `'poured_signal'`, `'plane'`, `'dielectric'` or `'solder_mask'`."""
@@ -136,6 +139,7 @@ class PcbStackup:
         conductivity_s_m: float = ...,
         material: str = ...,
         epsilon_r: float = ...,
+        loss_tangent: float | None = ...,
     ) -> PcbStackup:
         """A copy with fields of layer `index` changed, as by `StackupLayer.replace`."""
     def with_copper_thickness(self, thickness_m: float) -> PcbStackup:

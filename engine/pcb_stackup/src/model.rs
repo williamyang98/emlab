@@ -177,6 +177,18 @@ impl DielectricPreset {
             Self::Air => 1.0,
         }
     }
+
+    /// At about 10 GHz, from the data sheets. FR-4 and solder mask differ a lot between makers, so theirs are typical.
+    pub fn loss_tangent(self) -> f32 {
+        match self {
+            Self::Fr4 | Self::SolderMask => 0.02,
+            Self::Rogers4350B => 0.0037,
+            Self::Rogers4003C => 0.0027,
+            Self::Megtron6 => 0.004,
+            Self::Polyimide => 0.003,
+            Self::Air => 0.0,
+        }
+    }
 }
 
 /// Standard PCB copper weights (plus 0-thickness 2D PEC sheet).
@@ -620,8 +632,17 @@ impl PcbStackup {
 
     /// This stackup with no loss tangent on any dielectric.
     pub fn without_loss(mut self) -> Self {
-        self.layers = self.layers.into_iter().map(|layer| layer.with_loss_tangent(None)).collect();
+        self.set_loss_tangent(None);
         self
+    }
+
+    /// Gives every dielectric the same loss tangent.
+    pub fn set_loss_tangent(&mut self, value: Option<f32>) {
+        for layer in &mut self.layers {
+            if let StackupLayerKind::Dielectric { loss_tangent, .. } = &mut layer.kind {
+                *loss_tangent = value;
+            }
+        }
     }
 
     /// Maximum `epsilon_r` across all dielectric layers (defaults to `1.0`).

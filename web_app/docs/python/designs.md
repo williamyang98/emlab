@@ -269,6 +269,20 @@ print([round(w / MM, 2) for w in (apart.trace_width_m, apart.exit_trace_width_m)
 The gaps work the same way: `exit_trace_gap_m` is the gap between a pair's exit traces, and
 `CoplanarPour.exit_trace_gap_m` that from the exit trace to the pour.
 
+**A dielectric has loss if it has a `loss_tangent`**, in 2.5D and in 3D. The presets have none yet:
+
+```python
+from em_lab.pcb_stackup import DIELECTRIC_LOSS_TANGENT
+
+stackup = fab.stackup
+for index, layer in enumerate(stackup.layers):
+    if not layer.is_copper:
+        stackup = stackup.replace_layer(index, loss_tangent=DIELECTRIC_LOSS_TANGENT["FR-4"])
+lossy = fab.replace(stackup=stackup)
+print(sorted({layer.loss_tangent for layer in lossy.stackup.layers if not layer.is_copper}))
+# [0.02]
+```
+
 Everything on a copper layer, its traces, pads and pour or plane, is as thick as the stackup makes
 that layer. At a thickness of 0 they are thin sheets.
 

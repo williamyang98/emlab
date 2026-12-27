@@ -18,6 +18,9 @@ the table of the copper layers.
 - **Copper layers and dielectrics have a table each.** They share only their thickness. Layers have the numbers of the
   list on the left: copper is L0, L2 and so on, with the dielectrics between them. Selecting a layer in one place selects
   it in the other.
+- **A dielectric has its εr and loss tangent**, both at 10 GHz. Picking a material sets both, and other numbers than
+  those of a material are "Custom". An empty loss tangent means no loss. More than fits the εr can't be set, see
+  `rf_math::max_loss_tangent`.
 - **Each copper layer has its own antipad and pad, or those of the Default row** at the top of the table. Grey values
   follow that row. Editing a value makes it the layer's own, in full colour, and ⟲ gives it up again. The checkbox of
   the Default row is for unused pads: those on layers that the via passes without a trace.

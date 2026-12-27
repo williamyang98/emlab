@@ -14,7 +14,7 @@ Each cell has the largest difference. "Missing" is where a new case would help.
 | [Branch](./traces) | Missing | Only on a real layout | Missing | Open stub, against 3D: 8.2 % | The same stub: about 10 % in frequency |
 | [Gap in a plane](./traces) | Missing | 2.5D and 3D: 8.5 % | Missing | Only as part of the USB pair | Missing |
 | [Antenna](./antennas) | 3D: 5 % in frequency | Missing | Missing | Missing | Missing |
-| Losses | In a material: 1.3 %. In copper: missing | Missing | Missing | Missing | Missing |
+| Losses | In a material: 1.3 %. In copper: missing | [2.5D and 3D vias](./vias#loss-of-the-dielectric): 4.4 % | Missing | Missing | Missing |
 
 The columns are in order of how much they prove:
 

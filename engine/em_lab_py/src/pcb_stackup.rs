@@ -88,7 +88,8 @@ impl PyStackupLayer {
     }
 
     /// A dielectric of `material` (by default, `name`). A solder mask can only be the top or
-    /// bottom layer, and is draped over the copper next to it. Only `em_lab.via_25d` uses the `loss_tangent` yet.
+    /// bottom layer, and is draped over the copper next to it. `loss_tangent` is the one at
+    /// 10 GHz. Only vias use it, in 2.5D and 3D.
     #[staticmethod]
     #[pyo3(signature = (name, thickness_m, epsilon_r, material = None, solder_mask = false, loss_tangent = None))]
     fn dielectric(
@@ -408,11 +409,13 @@ impl PyPcbStackup {
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    let dielectrics = PyDict::new(m.py());
+    let (epsilon_r, loss_tangent) = (PyDict::new(m.py()), PyDict::new(m.py()));
     for preset in DielectricPreset::ALL {
-        dielectrics.set_item(preset.name(), short_f64(preset.epsilon_r()))?;
+        epsilon_r.set_item(preset.name(), short_f64(preset.epsilon_r()))?;
+        loss_tangent.set_item(preset.name(), short_f64(preset.loss_tangent()))?;
     }
-    m.add("DIELECTRIC_EPSILON_R", dielectrics)?;
+    m.add("DIELECTRIC_EPSILON_R", epsilon_r)?;
+    m.add("DIELECTRIC_LOSS_TANGENT", loss_tangent)?;
     m.add("COPPER_CONDUCTIVITY_S_M", COPPER_CONDUCTIVITY_S_M)?;
     m.add("COPPER_OZ_M", CopperWeight::OneOz.thickness_m())?;
     m.add_class::<PyStackupLayer>()?;

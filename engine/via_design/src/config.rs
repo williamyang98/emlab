@@ -22,7 +22,7 @@ use rf_math::{
     C0_SI, CoupledMicrostripAnalytics, DiffCoaxAnalytics, MicrostripAnalytics, coax_cage_impedance,
     coax_rods_impedance_2d, coupled_microstrip_kirschning_jensen,
     coupled_microstrip_width_for_zdiff, coupled_stripline_cohn, diff_coax_cage_impedance_2d,
-    grounded_cpw_z0, microstrip_hammerstad_jensen, stripline_cohn, TdrSection,
+    grounded_cpw_z0, max_loss_tangent, microstrip_hammerstad_jensen, stripline_cohn, TdrSection,
     microstrip_width_for_z0,
 };
 
@@ -673,13 +673,14 @@ pub struct TransitionMarker {
     pub distance_m: f64,
 }
 
-fn substrate_material(label: &str, epsilon_r: f32, kind: DielectricKind, stripe_idx: usize) -> Material {
+fn substrate_material(layer: &StackupLayer, epsilon_r: f32, kind: DielectricKind, stripe_idx: usize) -> Material {
     let color = match kind {
         DielectricKind::Dielectric if stripe_idx.is_multiple_of(2) => [0.16, 0.45, 0.24, 0.45],
         DielectricKind::Dielectric => [0.22, 0.54, 0.30, 0.42],
         DielectricKind::SolderMask => [0.08, 0.48, 0.20, 0.40],
     };
-    Material::dielectric(label, epsilon_r, 0.0, 1.0, color)
+    Material::dielectric(&layer.name, epsilon_r, 0.0, 1.0, color)
+        .with_loss_tangent(layer.loss_tangent().unwrap_or(0.0))
 }
 
 /// Complete physical and solver descriptor for a 3D multi-layer microstrip-to-via-to-microstrip
@@ -3033,6 +3034,15 @@ impl ViaConfig {
     /// Validates all physical and numerical invariants of this via configuration.
     pub fn validate(&self) -> Result<(), String> {
         self.stackup.validate()?;
+        for layer in &self.stackup.layers {
+            let (er, tan) = (layer.epsilon_r().map_or(1.0, f64::from), layer.loss_tangent().map_or(0.0, f64::from));
+            let max = max_loss_tangent(er);
+            // It may be the limit itself, rounded to an `f32`
+            if tan > max * (1.0 + 1e-5) {
+                let name = &layer.name;
+                return Err(format!("the loss tangent of '{name}' is {tan:.4}, but at most {max:.3} fits its εr"));
+            }
+        }
         let names = |layers: Vec<usize>| layers.iter().map(|i| format!("L{i}")).collect::<Vec<_>>().join(", ");
         for (which, layer) in [("entry", self.entry_layer), ("exit", self.exit_layer)] {
             if self.signal_idx(layer).is_none() {
@@ -3446,7 +3456,7 @@ impl ViaConfig {
                 StackupLayerKind::Dielectric { epsilon_r, kind, .. } => {
                     let stripe = diel_stripe;
                     diel_stripe += usize::from(kind == DielectricKind::Dielectric);
-                    Some(substrate_material(&layer.name, epsilon_r, kind, stripe))
+                    Some(substrate_material(layer, epsilon_r, kind, stripe))
                 }
                 StackupLayerKind::Copper { .. } => None,
             })
@@ -4254,6 +4264,28 @@ mod tests {
         own.exit_trace_gap_m = None;
         own.pour.exit_trace_gap_m = Some(-1.0);
         assert!(own.validate().is_err());
+    }
+
+    #[test]
+    fn the_scene_has_the_loss_of_each_dielectric() {
+        use ec_fdtd_3d::MaterialKind;
+
+        let mut via = ViaConfig::from_preset(crate::ViaPreset::FourLayer);
+        let losses = |via: &ViaConfig| -> BTreeMap<String, f32> {
+            let scene = via.build().unwrap();
+            let loss = |material: &Material| match material.kind {
+                MaterialKind::Dielectric { loss_tangent, .. } => Some((material.name.clone(), loss_tangent)),
+                _ => None,
+            };
+            scene.materials().iter().filter_map(loss).collect()
+        };
+        assert!(losses(&via).values().all(|tan| *tan == 0.0));
+        let core = via.stackup.layers[3].clone().with_loss_tangent(Some(0.02));
+        let name = core.name.clone();
+        via.stackup.layers[3] = core;
+        let losses = losses(&via);
+        assert!(losses.len() >= 3, "{losses:?}");
+        assert!(losses.iter().all(|(layer, tan)| *tan == if *layer == name { 0.02 } else { 0.0 }), "{losses:?}");
     }
 
     #[test]

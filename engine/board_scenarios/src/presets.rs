@@ -41,6 +41,20 @@ pub(crate) fn title(preset: ViaPreset) -> &'static str {
     }
 }
 
+pub(crate) fn slug_with_loss(preset: ViaPreset) -> &'static str {
+    match preset {
+        ViaPreset::SixLayerStriplineToStripline => "via_25d_3d/six_layer_striplines_loss",
+        _ => "via_25d_3d/four_layer_loss",
+    }
+}
+
+pub(crate) fn title_with_loss(preset: ViaPreset) -> &'static str {
+    match preset {
+        ViaPreset::SixLayerStriplineToStripline => "Via in 2.5D and 3D, 6 layers, striplines, with loss",
+        _ => "Via in 2.5D and 3D, 4 layers, with loss",
+    }
+}
+
 /// RMS between the two TDR curves (Ω).
 fn limit_ohms(preset: ViaPreset) -> f64 {
     match preset {
@@ -185,6 +199,29 @@ pub(crate) async fn compare_slot(env: Env) -> Result<Report, String> {
     let round = ViaConfig { resolution_m: CELL_M, antipad_diameter_m: 0.8e-3, ..preset };
     let slotted = ViaConfig { antipad_shape: AntipadShape::Slot, ..round.clone() };
     compare_change(env, [slotted, round], ["by the slots", "with round antipads"], 2.5).await
+}
+
+/// Both have FR-4 all round, one with its traces on the surface and one with them inside.
+pub(crate) const WITH_LOSS: [ViaPreset; 2] = [ViaPreset::FourLayer, ViaPreset::SixLayerStriplineToStripline];
+
+/// What a loss tangent of 0.02 takes from S21. This compares the difference between a via with loss and one without, as
+/// the solvers already differ a little without it.
+pub(crate) async fn compare_loss(env: Env, preset: ViaPreset) -> Result<Report, String> {
+    let without = ViaConfig { resolution_m: CELL_M, ..ViaConfig::from_preset(preset) };
+    let mut with = without.clone();
+    with.stackup.set_loss_tangent(Some(0.02));
+    let with = Solved::new(&env, with).await?;
+    let without = Solved::new(&env, without).await?;
+    let s21 = |solved: &Solved| solved.sparams.each_ref().map(|s| s.s21_db());
+    let (s21_with, s21_without) = (s21(&with), s21(&without));
+    let lost_db = |ghz: f64| [0, 1].map(|solver| sample(&s21_without[solver], ghz) - sample(&s21_with[solver], ghz));
+    let mut report = with.report();
+    let [in_25d, in_3d] = lost_db(10.0).map(|db| format!("{db:.2} dB"));
+    report.summary = format!("{} lost at 10 GHz", both_text([in_25d, in_3d]));
+    report.metrics = [10.0, 20.0]
+        .map(|ghz| checks::ratio(&format!("Lost at {ghz} GHz, 2.5D to 3D"), lost_db(ghz), (1.0, "dB"), 0.94..=1.06))
+        .to_vec();
+    Ok(report)
 }
 
 /// How much the impedance changes from one via to another says whether both solvers use what differs alike, even where

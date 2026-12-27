@@ -76,6 +76,21 @@ The bold ones are where 2.5D shouldn't be trusted. [2.5D via solver](../design/v
 
 These ran once, by hand, with cells of 0.05 mm. For the pair with 1.2 mm antipads, larger round ones also do twice as much in 3D as in 2.5D, so that isn't only about slots. Check slots in 3D when the vias are more than about 1 mm apart.
 
+### Loss of the dielectric
+
+Two presets, each with a loss tangent of 0.02 in all of its FR-4 and with none. This is what the loss takes from
+$|S_{21}|$. The solvers already differ a little without it, so only the difference between the two runs counts.
+
+| Preset | Frequency | 2.5D | 3D | Difference | Limit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4-layer, through-hole (traces on the surface) | 10 GHz | 0.457 dB | 0.449 dB | +1.9 % | 6 % |
+| | 20 GHz | 0.975 dB | 1.020 dB | −4.4 % | 6 % |
+| 6-layer, stripline to stripline (traces inside) | 10 GHz | 0.600 dB | 0.599 dB | +0.2 % | 6 % |
+| | 20 GHz | 1.368 dB | 1.318 dB | +3.8 % | 6 % |
+
+Most of it is lost in the 14 mm of traces, not in the via. The [leak between the planes](../design/via_25d_solver) has
+no loss in 2.5D. That can stay: the via between striplines, which passes the most planes, doesn't lose too little.
+
 ### Wide antipads of a pair
 
 The preset "4-layer, through-hole, differential" with other antipads on both planes, L2 and L4. The vias are 1.0 mm apart, so the last two antipads merge. This also ran once, by hand, with cells of 0.05 mm in 3D:
@@ -126,7 +141,7 @@ The formula for a ring of thin return vias is within 0.5 % of the 2D solver. Wit
 | --- | --- | --- |
 | `engine/board_scenarios/src/impedora.rs` | 2.5D and 3D against Impedora | 2.5D only |
 | `data/simulated/impedora_vias/cases.json` | Impedora's vias, with their curves beside it | Yes |
-| `engine/board_scenarios/src/presets.rs` | 2.5D and 3D, for all presets, and with different layers | No, needs a GPU |
+| `engine/board_scenarios/src/presets.rs` | 2.5D and 3D, for all presets, with different layers, and with loss | No, needs a GPU |
 | `engine/via_3d/tests/via_pipeline.rs` | 3D and 2D, also for a pair | Meshes only |
 | `engine/ec_fdtd_scenarios/src/cases/coax_via.rs` | 3D and 2D, with four cell sizes | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/tests/coax_via.rs` | How they get closer with finer cells | No, needs a GPU |

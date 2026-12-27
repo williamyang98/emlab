@@ -5,6 +5,7 @@
 
 use egui::{Align, DragValue, Label, Layout, Rect, Response, RichText, Sense, Ui, UiBuilder, vec2};
 use pcb_stackup::{CopperContent, DielectricPreset, LengthUnit, StackupLayerKind};
+use rf_math::max_loss_tangent;
 use visualiser_ui::ui::{self, Palette, Tone, icons, theme};
 
 use super::{diagrams, drawing, layers};
@@ -101,12 +102,18 @@ const SHAPE: Column = Column {
     width: [64.0, 70.0],
 };
 
-const DIELECTRICS: [Column; 5] = [
-    Column { title: "Layer", unit: Unit::None, help: "Number of the layer in the stackup", width: [90.0, 180.0] },
-    Column { title: "Material", unit: Unit::None, help: "Sets the dielectric constant", width: [100.0, 190.0] },
+const DIELECTRICS: [Column; 6] = [
+    Column { title: "Layer", unit: Unit::None, help: "Number of the layer in the stackup", width: [36.0, 180.0] },
+    Column { title: "Material", unit: Unit::None, help: "Sets εr and tan δ", width: [90.0, 190.0] },
     Column { title: "Height", unit: Unit::Size, help: "Thickness of the layer", width: [56.0, 90.0] },
     Column { title: "", unit: Unit::None, help: "", width: [ICON_WIDTH; 2] },
-    Column { title: "εr", unit: Unit::None, help: "Dielectric constant", width: [56.0, 90.0] },
+    Column { title: "εr", unit: Unit::None, help: "Dielectric constant, at 10 GHz", width: [50.0, 90.0] },
+    Column {
+        title: "tan δ",
+        unit: Unit::None,
+        help: "Loss tangent, at 10 GHz: how much of the signal the material turns into heat. Empty is no loss.",
+        width: [54.0, 90.0],
+    },
 ];
 
 /// The columns of the table of the traces.
@@ -845,6 +852,24 @@ fn gap_cell(ui: &mut Ui, config: &mut ViaConfig, layer: usize, selected: &mut Op
     });
 }
 
+/// With at least three digits after the point, and a fourth if it isn't 0.
+fn loss_text(tan: f64) -> String {
+    let text = format!("{tan:.4}");
+    text.strip_suffix('0').map_or(text.clone(), str::to_owned)
+}
+
+fn preset_label(preset: DielectricPreset) -> String {
+    let (name, er, tan) = (preset.name(), preset.epsilon_r(), preset.loss_tangent());
+    let loss = if tan > 0.0 { format!(", tan δ = {}", loss_text(tan.into())) } else { String::new() };
+    format!("{name} (εr = {er:.2}{loss})")
+}
+
+/// Of the material that has these numbers.
+fn material_name(epsilon_r: f32, loss_tangent: Option<f32>) -> String {
+    let is_same = |p: &DielectricPreset| (p.epsilon_r(), p.loss_tangent()) == (epsilon_r, loss_tangent.unwrap_or(0.0));
+    DielectricPreset::ALL.into_iter().find(is_same).map_or("Custom", DielectricPreset::name).to_owned()
+}
+
 fn dielectrics_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usize>, fields: &mut Fields) {
     let layers = &config.stackup.layers;
     let rows: Vec<usize> = (0..layers.len()).filter(|&i| layers[i].is_dielectric()).collect();
@@ -866,8 +891,7 @@ fn dielectrics_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usi
                 .show_ui(ui, |ui| {
                     let options = DielectricPreset::ALL;
                     let mut clicked = |p: &DielectricPreset| {
-                        let label = format!("{} (εr = {:.2})", p.name(), p.epsilon_r());
-                        ui.selectable_label(material == p.name(), label).clicked()
+                        ui.selectable_label(material == p.name(), preset_label(*p)).clicked()
                     };
                     options.into_iter().filter(|preset| clicked(preset)).last()
                 });
@@ -875,8 +899,7 @@ fn dielectrics_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usi
             select_with(&combo.response, layer, selected);
             if let Some(preset) = combo.inner.flatten() {
                 (*epsilon_r, *material) = (preset.epsilon_r(), preset.name().to_owned());
-                // It was that of the material before
-                *loss_tangent = None;
+                *loss_tangent = Some(preset.loss_tangent()).filter(|tan| *tan > 0.0);
             }
         });
         grid.cell(ui, row, 4, |ui| {
@@ -885,8 +908,24 @@ fn dielectrics_ui(ui: &mut Ui, config: &mut ViaConfig, selected: &mut Option<usi
                 name(&response, format!("Dielectric constant of L{layer}"));
                 select_with(&response, layer, selected);
                 if response.changed() {
-                    "Custom".clone_into(material);
-                    *loss_tangent = None;
+                    *material = material_name(*epsilon_r, *loss_tangent);
+                }
+            });
+        });
+        grid.cell(ui, row, 5, |ui| {
+            fields.watch_as(ui, Editing::Dielectric { layer }, |ui| {
+                let mut tan = loss_tangent.map_or(0.0, f64::from);
+                let field = DragValue::new(&mut tan)
+                    .speed(0.0002)
+                    .range(0.0..=max_loss_tangent(f64::from(*epsilon_r)))
+                    .custom_formatter(|tan, _| if tan > 0.0 { loss_text(tan) } else { String::new() })
+                    .custom_parser(|text| if text.trim().is_empty() { Some(0.0) } else { text.trim().parse().ok() });
+                let response = number(ui, true, field);
+                name(&response, format!("Loss tangent of L{layer}"));
+                select_with(&response, layer, selected);
+                if response.changed() {
+                    *loss_tangent = (tan > 0.0).then_some(tan as f32);
+                    *material = material_name(*epsilon_r, *loss_tangent);
                 }
             });
         });
@@ -1183,14 +1222,39 @@ mod tests {
         type_into(&mut h, "Height of L3", "0.7");
         assert!((h.state().config.stackup.layers[3].thickness_m - 0.7e-3).abs() < 1e-12);
         let preset = DielectricPreset::Rogers4350B;
-        pick(&mut h, "Material of L3", &format!("{} (εr = {:.2})", preset.name(), preset.epsilon_r()));
+        pick(&mut h, "Material of L3", "RO4350B (εr = 3.48, tan δ = 0.0037)");
         let material = |h: &Tables| match &h.state().config.stackup.layers[3].kind {
-            StackupLayerKind::Dielectric { epsilon_r, material, .. } => (*epsilon_r, material.clone()),
+            StackupLayerKind::Dielectric { epsilon_r, material, loss_tangent, .. } => {
+                (*epsilon_r, *loss_tangent, material.clone())
+            }
             StackupLayerKind::Copper { .. } => panic!("L3 is a dielectric"),
         };
-        assert_eq!(material(&h), (preset.epsilon_r(), preset.name().to_owned()));
+        assert_eq!(material(&h), (preset.epsilon_r(), Some(preset.loss_tangent()), preset.name().to_owned()));
         type_into(&mut h, "Dielectric constant of L3", "3.1");
-        assert_eq!(material(&h), (3.1, "Custom".to_owned()));
+        assert_eq!(material(&h), (3.1, Some(0.0037), "Custom".to_owned()), "the loss that is shown stays");
+        type_into(&mut h, "Loss tangent of L3", "0.012");
+        assert_eq!(material(&h), (3.1, Some(0.012), "Custom".to_owned()));
+        h.state().config.validate().unwrap();
+        // Not more than fits the dielectric constant
+        type_into(&mut h, "Loss tangent of L3", "2");
+        assert!(material(&h).1.unwrap() < 0.45);
+        h.state().config.validate().unwrap();
+        pick(&mut h, "Material of L3", "Air (εr = 1.00)");
+        assert_eq!(material(&h), (1.0, None, "Air".to_owned()));
+        pick(&mut h, "Material of L3", "FR-4 (εr = 4.40, tan δ = 0.020)");
+        assert_eq!(material(&h).1, Some(0.02));
+        // Its numbers typed in are the same material
+        type_into(&mut h, "Loss tangent of L3", "0.015");
+        assert_eq!(material(&h).2, "Custom");
+        type_into(&mut h, "Loss tangent of L3", "0.02");
+        assert_eq!(material(&h), (4.4, Some(0.02), "FR-4".to_owned()));
+        // An empty field is no loss
+        click(&mut h, "Loss tangent of L3");
+        h.key_press(egui::Key::Backspace);
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(material(&h).1, None);
     }
 
     #[test]
@@ -1276,6 +1340,17 @@ mod tests {
         h.run();
         assert!(!has(&h, "Antipad Da") && has(&h, "Antipad") && has(&h, "Da (mm)"));
         assert!(has(&h, "Pour"), "a title without a symbol stays");
+    }
+
+    #[test]
+    fn all_columns_of_the_dielectrics_fit_a_narrow_window() {
+        let mut h = harness(ViaConfig::from_preset(ViaPreset::FourLayer));
+        for width in [360.0, 500.0, 900.0] {
+            h.set_size(vec2(width, 1200.0));
+            h.run();
+            let cell = h.get_by_label("Loss tangent of L3").rect();
+            assert!(cell.right() < width && cell.width() >= 50.0, "{width}: {cell}");
+        }
     }
 
     #[test]

@@ -1,7 +1,6 @@
 //! [`Via25dConfig`]: configuration for the fast 2.5D hybrid electrostatic + cascaded ABCD via
 //! solver, wrapping [`via_design::ViaConfig`] with 2D meshing settings.
 
-use rf_math::max_loss_tangent;
 use serde::{Deserialize, Serialize};
 use via_design::{ViaConfig, ViaPreset};
 
@@ -52,13 +51,6 @@ impl Via25dConfig {
 
     pub fn validate(&self) -> Result<(), String> {
         self.via.validate()?;
-        for layer in &self.via.stackup.layers {
-            let (er, tan) = (layer.epsilon_r().map_or(1.0, f64::from), layer.loss_tangent().map_or(0.0, f64::from));
-            let max = max_loss_tangent(er);
-            if tan > max {
-                return Err(format!("the loss tangent of '{}' is {tan}, but at most {max:.3} fits its εr", layer.name));
-            }
-        }
         if !self.resolution_2d_m.is_finite() || self.resolution_2d_m <= 0.0 {
             return Err("resolution_2d_m must be finite and positive".to_owned());
         }

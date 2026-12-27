@@ -1,17 +1,26 @@
 # Loss in the Dielectric
 
-**An approved plan. Both solvers can do it, but the Via page doesn't use it yet.** It gives the dielectrics of a via the loss
-that their loss tangent stands for, in the [2.5D solver](../design/via_25d_solver) and in 3D, with the same
-material in both.
+**An approved plan. It works on the Via page and in Python, but the presets don't have any loss yet.** It gives the
+dielectrics of a via the loss that their loss tangent stands for, in the [2.5D solver](../design/via_25d_solver) and in
+3D, with the same material in both.
 
-## What you will see
+## What you see
 
-The Dielectrics table gets a column, and picking a material fills it in. An empty field means no loss.
+The Dielectrics table has a column for it, and picking a material fills it in. An empty field means no loss.
 
 | Layer | Material | Height (mm) | εr | tan δ |
 | --- | --- | ---: | ---: | ---: |
 | L1 Top Prepreg | FR-4 | 0.20 | 4.40 | 0.020 |
 | L3 Core | RO4350B | 1.20 | 3.48 | 0.0037 |
+
+| Material | tan δ at about 10 GHz | From |
+| --- | ---: | --- |
+| FR-4 | 0.020 | Typical. It is about 0.015 to 0.025 |
+| RO4350B | 0.0037 | [Data sheet](https://rogerscorp.com/advanced-electronics-solutions/ro4000-series-laminates/ro4350b-laminates) |
+| RO4003C | 0.0027 | [Data sheet](https://www.rogerscorp.com/advanced-electronics-solutions/ro4000-series-laminates/ro4003c-laminates) |
+| Megtron 6 | 0.004 | [Data sheet](https://industrial.panasonic.com/ww/products/pt/megtron/megtron6), at 12 GHz |
+| Polyimide | 0.003 | [Data sheet](https://insulectro.com/wp-content/uploads/2025/04/Pyralux-AP-Laminate-Data-Sheet-2-25.pdf) of Pyralux AP |
+| Solder mask | 0.020 | [Taiyo](https://www.taiyo-hd.co.jp/_cms/wp-content/uploads/2016/02/nepcon2015_8.pdf), for usual ones at 1 GHz |
 
 \|S21\| then falls with frequency, and the TDR curve sinks a little along the traces. For 14 mm of 50 Ω line inside
 FR-4 with a loss tangent of 0.02:
@@ -63,7 +72,7 @@ What it costs, on an RTX 5060 Ti:
 **It needs 37 more bytes per cell**, 158 instead of 121, and 7 of the 8 storage buffers that WebGPU guarantees.
 
 `Material` has `loss_tangent`, also in Python, where the array of the cells has one too. It can be combined with the
-conductivity. The page and the presets don't use it yet.
+conductivity. `ViaConfig::build` gives each dielectric of the stackup its own.
 
 ## In 2.5D
 
@@ -76,7 +85,7 @@ It works one frequency at a time, so each part only gets a complex value:
 | Pad and edge of a plane | $C$ gets $C_{\text{loss}} \cdot s$ on top |
 | Stub | Made of the parts above |
 | Bend | None: it is an inductance |
-| Leak between the planes | Left out at first. The return vias are about 1 mm away, too close for much loss. Step 4 shows if that holds |
+| Leak between the planes | None. The return vias are about 1 mm away, too close for much loss. 3D [agrees](../validation/vias#loss-of-the-dielectric) |
 
 **What a trace or pad has as a whole** is how much its capacitance grows with the εr of each dielectric around it, times
 the loss tangent of that dielectric. That is right for any mix of dielectrics, solder mask and air, without a formula
@@ -100,8 +109,8 @@ Each is one commit.
 1. ~~**The material**, and the two updates derived and verified in `proofs/`.~~ Done.
 2. ~~**The 3D solver**, with tests against exact answers. Measure the memory and the speed.~~ Done.
 3. ~~**The 2.5D solver.** Not in the app yet.~~ Done.
-4. **Both on the page.** The column, the values of the materials, `ViaConfig::build`, and Python. Then 2.5D against
-   3D, which is the only step with long 3D runs.
+4. ~~**Both on the page.** The column, the values of the materials, `ViaConfig::build`, and Python. Then 2.5D against
+   3D, which is the only step with long 3D runs.~~ Done.
 5. **The presets and the docs.** The presets get their loss, and this page goes. What stays true moves to the design
    pages.
 
@@ -117,7 +126,7 @@ Each is one commit.
 | Line in one dielectric, 2.5D | Exact | 0.1 %. It is below that at 1, 10 and 40 GHz |
 | Traces and pads of two vias, 2.5D: loss | How much their capacitance grows, from solving twice more with other εr | 0.1 % |
 | Microstrip, 2.5D: loss | The usual formula for the part of the field in the dielectric | 3 %. It is 1.3 % |
-| **Two via presets in FR-4: what the loss takes from \|S21\| at 10 and 20 GHz** | 2.5D and 3D against each other | 10 % |
+| **Two via presets in FR-4: what the loss takes from \|S21\| at 10 and 20 GHz** | 2.5D and 3D against each other | 6 %. It is up to 4.4 % |
 
 The last one compares the difference between a run with loss and one without, as the two solvers already differ a
 little without it. The limits are what I expect. They get tightened to just above what is measured.
