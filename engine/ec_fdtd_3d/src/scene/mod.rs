@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use cgmath::Vector3;
 use gpu_common::primitives::{Axis3D, HasAxis3D};
 
+pub(crate) use material::validate_loss_tangent;
 pub use material::{Material, MaterialId, MaterialKind, MaterialVisual};
 pub use shape::{Aabb, Profile2d, Shape, sheet_point_to_3d, sheet_tangential_axes};
 

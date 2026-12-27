@@ -14,7 +14,7 @@ Each cell has the largest difference. "Missing" is where a new case would help.
 | [Branch](./traces) | Missing | Only on a real layout | Missing | Open stub, against 3D: 8.2 % | The same stub: about 10 % in frequency |
 | [Gap in a plane](./traces) | Missing | 2.5D and 3D: 8.5 % | Missing | Only as part of the USB pair | Missing |
 | [Antenna](./antennas) | 3D: 5 % in frequency | Missing | Missing | Missing | Missing |
-| Losses | In a material, 3D: 0.01 %. In copper: missing | Missing | Missing | Missing | Missing |
+| Losses | In a material, 3D: 1.2 %. In copper: missing | Missing | Missing | Missing | Missing |
 
 The columns are in order of how much they prove:
 
@@ -31,7 +31,7 @@ The differences are from 26 December 2026. The tests only hold the limits, so a 
 1. **A measured pair**: S-parameters or a TDR curve, with its layout and stackup. USB, Ethernet and most other fast signals are pairs.
 2. **A measured via**, best of all once with a stub and once without.
 3. **A second measured board with a single trace.** With only one, we can't tell if its 10 % are from us or from that board.
-4. **A measured line that is long enough to show losses.** The 2.5D solvers have none yet.
+4. **A measured line that is long enough to show losses.** The 2.5D solvers have none yet, and in 3D the copper has none.
 5. **An antenna** whose dimensions and measurement are both published.
 
 `data/README.md` has the steps for adding a measured board, and which licences rule one out.
@@ -51,13 +51,17 @@ What every other result depends on.
 | Resistor and capacitor, 3D: rise and final voltage | Exact formula | 0.01 % | 3 % and 0.1 % |
 | Coil and capacitor, 3D: resonance | Exact formula | 0.015 % | 1 % |
 | Metal box, 3D: three resonances, with the field along X, Y and Z | Exact formula | −0.15 %, with half the cell size −0.04 % | 0.25 %, 0.06 % |
-| The same box with FR-4 that conducts: how fast it fades | Exact formula | 0.01 % | 0.1 % |
+| The same box with a filling that conducts: how fast it fades | Exact formula | 0.01 % | 0.1 % |
+| The same box with FR-4 and its loss tangent: how fast it fades | Exact formula | −0.2 % | 0.18 to 0.35 % |
+| [Coaxial cable filled with FR-4](./lines#coaxial-cable), 3D: loss at 5, 10 and 20 GHz | Exact formula | +1.2 % | 2 % |
 | The same box with a filling of μr 2: resonances | Exact formula | −0.20 % | 0.25 % |
 | [Round and square coaxial cable](./lines#coaxial-cable), 3D: impedance | Exact formula | −2.2 to +1.2 % | 3 to 0.56 % |
 | Line into the absorbing boundary, along X, Y and Z: what is left inside | Nothing should be left | −57 dB | −50 dB |
 | Dipole in free space: energy that is left | Nothing should be left | −58 dB | −15 dB |
 
 **The box is off by exactly what its cells explain.** Waves in a grid are a little slow. In air, theory gives the same three frequencies as our solver to 0.1 MHz, for both cell sizes. The limits are what theory allows for cells of this size, so they weren't fitted to the results.
+
+**With a loss tangent, a wave loses the same part of itself in each period.** So one that is 0.2 % slow in the grid also fades 0.2 % more slowly. That is all of the difference here.
 
 | Where | In CI? |
 | --- | --- |

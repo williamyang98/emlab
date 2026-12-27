@@ -6,8 +6,8 @@ Overview of the derivation stages in this module:
    plus one delayed term for each kind of charge.
 2. The circuit of an edge: C_inf and R as before, and next to them a resistor and a capacitor in series
    for each term. U_p is the voltage on that capacitor.
-3. Solving both for the new voltage. The state that is stored is Q_p = U_p - b_p*V, as its update
-   doesn't need the new voltage.
+3. Solving both for the new voltage. What drives a term is its lag D_p = V - U_p. The state that is stored is
+   Q_p = U_p - b_p*V, as its update doesn't need the new voltage.
 4. What the steps make of the material: exactly epsilon(w), at a frequency that is a little higher.
 
 It is the same for the edges along x, y and z, so there are no indices for the place. Without loss it is the
@@ -92,6 +92,8 @@ G = sp.IndexedBase("G", nonnegative=True)
 A0 = sp.Symbol("A0", positive=True)
 A1 = sp.Symbol("A1", real=True)
 Q = sp.IndexedBase("Q")
+D = sp.IndexedBase("D")  # how far a term is behind the voltage
+C_step = sp.Symbol("C_\\Delta", positive=True)  # what the edge has within one step
 
 def b_expr(term: sp.Expr | int) -> sp.Expr:
     return dt / (2*tau[term] + dt)
@@ -99,21 +101,28 @@ def b_expr(term: sp.Expr | int) -> sp.Expr:
 def G_expr(term: sp.Expr | int) -> sp.Expr:
     return weight[term]*K*b[term] / dt
 
-conductance = 1/(2*R) + sum_terms(G[p])
-A0_expr = 1 / (C_inf/dt + conductance)
-A1_expr = A0 * (C_inf/dt - conductance)
+C_step_expr = C_inf + dt*sum_terms(G[p])
+A0_expr = 1 / (C_step/dt + 1/(2*R))
+A1_expr = A0 * (C_step/dt - 1/(2*R))
 
 def Q_def(term: sp.Expr | int) -> sp.Expr:
     return U[term, n] - b[term]*V[n]
 
-V_update = A1*V[n-1] + A0*(Is[n-HALF] - sum_I[n-HALF] + 2*sum_terms(G[p]*(Q[p, n-1] + b[p]*V[n-1])))
+def D_def(term: sp.Expr | int) -> sp.Expr:
+    return V[n] - U[term, n]
+
+def D_expr(term: sp.Expr | int) -> sp.Expr:
+    """From what is stored."""
+    return (1 - b[term])*V[n] - Q[term, n]
+
+V_update = A1*V[n-1] + A0*(Is[n-HALF] - sum_I[n-HALF] - 2*sum_terms(G[p]*D[p, n-1]))
 
 def Q_update(term: sp.Expr | int) -> sp.Expr:
-    return (1 - 2*b[term])*Q[term, n-1] + 2*b[term]*(1 - b[term])*V[n-1]
+    return Q[term, n-1] + 2*b[term]*D[term, n-1]
 
 def with_circuit_values(expr: sp.Expr) -> sp.Expr:
     """Replaces the coefficients by what they are made of."""
-    expr = with_all_terms(expr).subs(A1, with_all_terms(A1_expr)).subs(A0, with_all_terms(A0_expr))
+    expr = with_all_terms(expr).subs(A1, A1_expr).subs(A0, A0_expr).subs(C_step, with_all_terms(C_step_expr))
     for term in range(1, TOTAL_TERMS + 1):
         expr = expr.subs(G[term], G_expr(term))
     for term in range(1, TOTAL_TERMS + 1):
@@ -130,18 +139,24 @@ def solve_laws() -> tuple[sp.Expr, dict[int, sp.Expr]]:
     assert len(solution) == 1, f"Expected a single solution but got {len(solution)}"
     return solution[0][V[n]], {term: solution[0][U[term, n]] for term in terms}
 
+def with_laws_state(expr: sp.Expr) -> sp.Expr:
+    """Replaces the stored state of the step before by the voltages of the laws."""
+    for term in range(1, TOTAL_TERMS + 1):
+        expr = expr.subs(D[term, n-1], D_expr(term).subs(n, n-1)).subs(Q[term, n-1], Q_def(term).subs(n, n-1))
+    return expr
+
 def voltage_error() -> sp.Expr:
     solved, _ = solve_laws()
-    update = with_all_terms(V_update)
-    for term in range(1, TOTAL_TERMS + 1):
-        update = update.subs(Q[term, n-1], Q_def(term).subs(n, n-1))
-    return sp.simplify(solved - with_circuit_values(update))
+    return sp.simplify(solved - with_circuit_values(with_laws_state(with_all_terms(V_update))))
 
 def state_error(term: int) -> sp.Expr:
     solved_V, solved_U = solve_laws()
     solved = Q_def(term).subs({U[term, n]: solved_U[term], V[n]: solved_V})
-    update = Q_update(term).subs(Q[term, n-1], Q_def(term).subs(n, n-1))
-    return sp.simplify(with_circuit_values(solved - update))
+    return sp.simplify(with_circuit_values(solved - with_laws_state(Q_update(term))))
+
+def lag_error(term: int) -> sp.Expr:
+    """What is stored gives the lag."""
+    return sp.simplify(D_def(term) - D_expr(term).subs(Q[term, n], Q_def(term)))
 
 # =============================================================================
 # Stage 4: The material that the steps make

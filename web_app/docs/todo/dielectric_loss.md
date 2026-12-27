@@ -47,13 +47,23 @@ Each edge gets one new constant, $K$, and two new values to store, and the volta
 - **The rest of the step stays.** The absorbing boundary only changes the currents that go in, and stays as it is.
 - **Cells that are partly copper** divide $K$ by the free part of the edge, like $C$. A capacitor that is added to an
   edge as a part has no loss, so it only goes into $C$.
-- **It needs 36 more bytes per cell**, about 156 instead of 120, and 7 of the 8 storage buffers that WebGPU
-  guarantees.
-- **A scene without loss runs the shader of today**, with no more memory, and gives the same numbers to the last bit.
+- **A scene without loss runs the shader of before**, with no more memory, and gives the same numbers to the last bit.
 - **The time step stays**, as long as $C_\infty$ isn't less than in vacuum. A loss tangent that breaks this is
   refused. For εr 4.4 the limit is about 0.47.
 
-`Material` gets `loss_tangent`, also in Python. It can be combined with the conductivity.
+What it costs, on an RTX 5060 Ti:
+
+| Scene | Longer than without loss |
+| --- | ---: |
+| Via through a thin board, 0.8 million cells | 1.17 times |
+| Coaxial cable, 3.2 million cells | 1.34 times |
+| Loss in half of the cells, 4 million | 1.27 times |
+| Loss in all of the cells, 4 million | 1.46 times |
+
+**It needs 37 more bytes per cell**, 158 instead of 121, and 7 of the 8 storage buffers that WebGPU guarantees.
+
+`Material` has `loss_tangent`, also in Python, where the array of the cells has one too. It can be combined with the
+conductivity. The page and the presets don't use it yet.
 
 ## In 2.5D
 
@@ -78,7 +88,7 @@ solved again. The traces are kept as they are now.
 Each is one commit.
 
 1. ~~**The material**, and the two updates derived and verified in `proofs/`.~~ Done.
-2. **The 3D solver**, with tests against exact answers. Measure the memory and the speed.
+2. ~~**The 3D solver**, with tests against exact answers. Measure the memory and the speed.~~ Done.
 3. **The 2.5D solver.** Not in the app yet.
 4. **Both on the page.** The column, the values of the materials, `ViaConfig::build`, and Python. Then 2.5D against
    3D, which is the only step with long 3D runs.
@@ -90,10 +100,10 @@ Each is one commit.
 | Test | Compared with | Limit |
 | --- | --- | --- |
 | $s(f)$ | A loss tangent that is the same from 1 to 40 GHz | 12 % |
-| Metal box filled with FR-4, 3D: how fast three resonances fade | Exact, from ε at their frequencies | 0.5 % |
-| Coaxial cable filled with FR-4, 3D: loss at 5, 10 and 20 GHz | Exact | 3 % |
-| The same cable with a port inside the material, 3D | Its curves stay finite, and the voltage at the end is that without loss | 0.5 % |
-| Any scene without loss, 3D | The results of before | None |
+| Metal box filled with FR-4, 3D: how fast three resonances fade | Exact, from ε at their frequencies | 0.5 %. It is 0.2 % |
+| Coaxial cable filled with FR-4, 3D: loss at 5, 10 and 20 GHz | Exact | 3 %. It is 1.2 % |
+| Two plates with a source and a load inside the material, 3D: voltage of a constant current | That without loss | 0.5 %. It is below 0.1 % |
+| Any scene without loss, 3D | The results of before | None. They are the same |
 | Line in one dielectric, 2.5D | Exact | 0.1 % |
 | Microstrip, 2.5D: loss | The usual formula for the part of the field in the dielectric | 3 % |
 | **Two via presets in FR-4: what the loss takes from \|S21\| at 10 and 20 GHz** | 2.5D and 3D against each other | 10 % |
@@ -114,5 +124,5 @@ little without it. The limits are what I expect. They get tightened to just abov
 
 ## When to stop
 
-If a 3D run with loss takes more than 1.5 times as long as one without, I stop after step 2 and show the numbers,
-before the page depends on it.
+If a 3D run with loss had taken more than 1.5 times as long as one without, I would have stopped after step 2. A via
+takes 1.17 times as long, and the worst case 1.46 times. So the plan goes on.

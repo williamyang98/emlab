@@ -75,8 +75,8 @@ class DiscreteScene:
     specification.
 
     Holds no GPU resources and can be constructed, edited, and copied without a GPU. Its material
-    properties (`epsilon_r`, `sigma_k`, `mu_r`) are live `(nz, ny, nx)` `float32` NumPy arrays that
-    can be mutated in-place directly (`setup.epsilon_r[z0:z1, :, :] = 4.4`). Call
+    properties (`epsilon_r`, `sigma_k`, `mu_r`, `loss_tangent`) are live `(nz, ny, nx)` `float32`
+    NumPy arrays that can be mutated in-place directly (`setup.epsilon_r[z0:z1, :, :] = 4.4`). Call
     `setup.bake_simulation(stream=...)` to allocate GPU buffers and obtain a live `Simulation`.
     """
 
@@ -129,6 +129,12 @@ class DiscreteScene:
         `epsilon_r`."""
     @mu_r.setter
     def mu_r(self, arr: ArrayLike) -> None: ...
+    @property
+    def loss_tangent(self) -> NDArray[np.float32]:
+        """Loss tangent of the dielectric per cell at 10 GHz, shape `(nz, ny, nx)`. The array is live, as
+        for `epsilon_r`. A scene in which it isn't 0 everywhere needs about a third more GPU memory."""
+    @loss_tangent.setter
+    def loss_tangent(self, arr: ArrayLike) -> None: ...
     def fill_material_box(
         self,
         offset: tuple[int, int, int],
@@ -136,6 +142,7 @@ class DiscreteScene:
         epsilon_r: float | None = None,
         sigma_k: float | None = None,
         mu_r: float | None = None,
+        loss_tangent: float | None = None,
     ) -> None:
         """Sets the given properties in the cells from `offset` to `offset + size`, `(x, y, z)`."""
     def set_grid_spacing(self, dx: ArrayLike, dy: ArrayLike, dz: ArrayLike) -> None:
@@ -252,7 +259,7 @@ class SceneId:
 
 
 class Material:
-    """A named dielectric (`epsilon_r`, `sigma_k` in S/m, `mu_r`) or PEC."""
+    """A named dielectric (`epsilon_r`, `sigma_k` in S/m, `mu_r`, `loss_tangent`) or PEC."""
 
     @staticmethod
     def air() -> Material: ...
@@ -276,8 +283,11 @@ class Material:
         sigma_k: float = 0.0,
         mu_r: float = 1.0,
         color: tuple[float, float, float, float] = (0.5, 0.5, 0.5, 0.45),
+        loss_tangent: float = 0.0,
     ) -> Material:
-        """A material of your own. `color` is its RGBA in the viewer."""
+        """A material of your own. `color` is its RGBA in the viewer. `epsilon_r` and `loss_tangent` are
+        those at 10 GHz. Unlike `sigma_k`, a loss tangent stays about the same from 1 to 40 GHz and
+        doesn't conduct at low frequencies, as in FR-4."""
     @property
     def name(self) -> str: ...
     @property
@@ -290,6 +300,9 @@ class Material:
         """`None` for PEC."""
     @property
     def mu_r(self) -> float | None:
+        """`None` for PEC."""
+    @property
+    def loss_tangent(self) -> float | None:
         """`None` for PEC."""
     @property
     def refractive_index(self) -> float:

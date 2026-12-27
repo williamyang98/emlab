@@ -27,10 +27,12 @@ def check_updates_solve_the_circuit() -> None:
     assert loss.voltage_error() == 0
     for term in range(1, loss.TOTAL_TERMS + 1):
         assert loss.state_error(term) == 0, f"term {term}"
+        assert loss.lag_error(term) == 0, f"term {term}"
 
 def check_a_source_can_be_added_afterwards() -> None:
     for term in range(1, loss.TOTAL_TERMS + 1):
-        new_values = loss.Q_update(term).atoms(sp.Indexed) & {loss.V[n], loss.Is[n-HALF], loss.sum_I[n-HALF]}
+        stored = loss.Q_update(term).subs(loss.D[term, n-1], loss.D_expr(term).subs(n, n-1))
+        new_values = stored.atoms(sp.Indexed) & {loss.V[n], loss.Is[n-HALF], loss.sum_I[n-HALF]}
         assert not new_values, f"term {term} needs {new_values}"
     source = loss.Is[n-HALF]
     assert sp.simplify(loss.V_update - loss.V_update.subs(source, 0) - loss.A0*source) == 0

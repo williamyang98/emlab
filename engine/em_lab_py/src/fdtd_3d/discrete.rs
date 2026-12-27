@@ -23,8 +23,8 @@ use crate::{
 /// Pure-CPU geometry, grid spacing, CPML, material, PEC sheet, and lumped-element specification.
 ///
 /// Holds no GPU resources and can be constructed, edited, and copied without a GPU. Its material
-/// properties (`epsilon_r`, `sigma_k`, `mu_r`) are live `(nz, ny, nx)` `float32` NumPy arrays
-/// that can be mutated in-place directly (`setup.epsilon_r[z0:z1, :, :] = 4.4`). Call
+/// properties (`epsilon_r`, `sigma_k`, `mu_r`, `loss_tangent`) are live `(nz, ny, nx)` `float32` NumPy
+/// arrays that can be mutated in-place directly (`setup.epsilon_r[z0:z1, :, :] = 4.4`). Call
 /// `setup.bake_simulation(stream=...)` to allocate GPU buffers and obtain a live `Simulation`.
 #[pyclass(name = "DiscreteScene", module = "em_lab.ec_fdtd_3d")]
 pub struct PyDiscreteScene {
@@ -32,6 +32,7 @@ pub struct PyDiscreteScene {
     epsilon_r: Py<PyArray3<f32>>,
     sigma_k: Py<PyArray3<f32>>,
     mu_r: Py<PyArray3<f32>>,
+    loss_tangent: Py<PyArray3<f32>>,
 }
 
 impl PyDiscreteScene {
@@ -40,11 +41,13 @@ impl PyDiscreteScene {
         let epsilon_r = inner.epsilon_r.clone().into_pyarray(py).unbind();
         let sigma_k = inner.sigma_k.clone().into_pyarray(py).unbind();
         let mu_r = inner.mu_r.clone().into_pyarray(py).unbind();
+        let loss_tangent = inner.loss_tangent.clone().into_pyarray(py).unbind();
         Self {
             inner,
             epsilon_r,
             sigma_k,
             mu_r,
+            loss_tangent,
         }
     }
 
@@ -60,6 +63,9 @@ impl PyDiscreteScene {
         snapshot
             .mu_r
             .assign(&self.mu_r.bind(py).readonly().as_array());
+        snapshot
+            .loss_tangent
+            .assign(&self.loss_tangent.bind(py).readonly().as_array());
         snapshot
     }
 }
@@ -211,7 +217,22 @@ impl PyDiscreteScene {
         Ok(())
     }
 
-    #[pyo3(signature = (offset, size, epsilon_r = None, sigma_k = None, mu_r = None))]
+    #[getter]
+    fn loss_tangent(&self, py: Python<'_>) -> Py<PyArray3<f32>> {
+        self.loss_tangent.clone_ref(py)
+    }
+
+    #[setter]
+    fn set_loss_tangent(&mut self, py: Python<'_>, arr: &Bound<'_, PyAny>) -> PyResult<()> {
+        let s = self.inner.size;
+        let data = extract_array3_f32(arr, [s.z, s.y, s.x])?;
+        let mut dst = self.loss_tangent.bind(py).readwrite();
+        dst.as_array_mut().assign(&data);
+        Ok(())
+    }
+
+    #[pyo3(signature = (offset, size, epsilon_r = None, sigma_k = None, mu_r = None, loss_tangent = None))]
+    #[allow(clippy::too_many_arguments)]
     fn fill_material_box(
         &mut self,
         py: Python<'_>,
@@ -220,6 +241,7 @@ impl PyDiscreteScene {
         epsilon_r: Option<f32>,
         sigma_k: Option<f32>,
         mu_r: Option<f32>,
+        loss_tangent: Option<f32>,
     ) -> PyResult<()> {
         let gs = self.inner.size;
         let (ox, oy, oz) = offset;
@@ -249,6 +271,12 @@ impl PyDiscreteScene {
         }
         if let Some(val) = mu_r {
             let mut dst = self.mu_r.bind(py).readwrite();
+            dst.as_array_mut()
+                .slice_mut(s![oz..oz + sz, oy..oy + sy, ox..ox + sx])
+                .fill(val);
+        }
+        if let Some(val) = loss_tangent {
+            let mut dst = self.loss_tangent.bind(py).readwrite();
             dst.as_array_mut()
                 .slice_mut(s![oz..oz + sz, oy..oy + sy, ox..ox + sx])
                 .fill(val);
@@ -467,19 +495,7 @@ impl PyDiscreteScene {
     }
 
     fn copy(&self, py: Python<'_>) -> Self {
-        let eps = self.epsilon_r.bind(py).readonly().as_array().to_owned();
-        let sig = self.sigma_k.bind(py).readonly().as_array().to_owned();
-        let mu = self.mu_r.bind(py).readonly().as_array().to_owned();
-        let mut inner = self.inner.clone();
-        inner.epsilon_r.assign(&eps);
-        inner.sigma_k.assign(&sig);
-        inner.mu_r.assign(&mu);
-        Self {
-            inner,
-            epsilon_r: eps.into_pyarray(py).unbind(),
-            sigma_k: sig.into_pyarray(py).unbind(),
-            mu_r: mu.into_pyarray(py).unbind(),
-        }
+        Self::from_inner(py, self.snapshot(py))
     }
 
     /// Allocates GPU buffers, bakes equivalent-circuit coefficients onto `stream`, and returns a

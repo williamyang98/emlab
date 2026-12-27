@@ -21,6 +21,8 @@ struct EdgeOverride {
 @group(0) @binding(1) var<storage, read> overrides: array<EdgeOverride>;
 @group(0) @binding(2) var<storage, read_write> R_buf: array<f32>;
 @group(0) @binding(3) var<storage, read_write> C_buf: array<f32>;
+// Only for cut_loss
+@group(0) @binding(4) var<storage, read_write> K_buf: array<f32>;
 
 @compute
 @workgroup_size(64, 1, 1)
@@ -51,5 +53,19 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     if (ov.added_capacitance > 0.0) {
         C_buf[idx] = C_buf[idx] + ov.added_capacitance;
+    }
+}
+
+// The loss of a dielectric belongs to the capacitance of the cells, so it is cut in the same way.
+@compute
+@workgroup_size(64, 1, 1)
+fn cut_loss(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= params.count) {
+        return;
+    }
+    let ov = overrides[i];
+    if (ov.free < 1.0) {
+        K_buf[ov.edge_idx] = K_buf[ov.edge_idx] / ov.free;
     }
 }

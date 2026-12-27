@@ -1533,6 +1533,10 @@ impl GeometryInspector {
                     d.sigma_k[[k, j, i]],
                     d.mu_r[[k, j, i]],
                 ));
+                let loss_tangent = d.loss_tangent[[k, j, i]];
+                if loss_tangent > 0.0 {
+                    ui.monospace(format!("loss tangent {loss_tangent:.4}"));
+                }
                 if let Some(owner) = cell.owner {
                     ui.horizontal(|ui| {
                         ui.monospace("owner");

@@ -16,7 +16,7 @@ use crate::{
     ComparedWith, CompiledScene,
     family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
     report::{InfoRow, PlotData, PlotSeries},
-    rf_math::{Complex64, box_resonance_hz, recommended_gaussian_pulse},
+    rf_math::{Complex64, box_resonance_hz, permittivity_with_loss, recommended_gaussian_pulse},
 };
 
 /// Half waves along each axis of the resonance whose field is along X, Y and Z.
@@ -35,6 +35,8 @@ pub struct MetalBoxSpec {
     pub mu_r: f32,
     /// Conductivity of what is in the box (S/m).
     pub sigma: f32,
+    /// At 10 GHz, as `epsilon_r`.
+    pub loss_tangent: f32,
     /// Largest cell.
     pub cell_m: f64,
     /// With cells of half the size in one corner.
@@ -59,7 +61,14 @@ impl MetalBoxSpec {
     pub const CELL_M: f64 = 1e-3;
 
     pub fn air() -> Self {
-        Self { epsilon_r: 1.0, mu_r: 1.0, sigma: 0.0, cell_m: Self::CELL_M, is_uneven: false }
+        Self {
+            epsilon_r: 1.0,
+            mu_r: 1.0,
+            sigma: 0.0,
+            loss_tangent: 0.0,
+            cell_m: Self::CELL_M,
+            is_uneven: false,
+        }
     }
 
     pub fn fine() -> Self {
@@ -70,9 +79,13 @@ impl MetalBoxSpec {
         Self { is_uneven: true, ..Self::air() }
     }
 
-    /// Like FR-4 with a loss tangent of about 0.02 at the lowest resonance.
-    pub fn lossy() -> Self {
+    /// As much loss as FR-4 at the lowest resonance, but as a conductivity.
+    pub fn conductive() -> Self {
         Self { epsilon_r: 4.4, sigma: 0.02, ..Self::air() }
+    }
+
+    pub fn fr4() -> Self {
+        Self { epsilon_r: 4.4, loss_tangent: 0.02, ..Self::air() }
     }
 
     pub fn magnetic() -> Self {
@@ -83,10 +96,16 @@ impl MetalBoxSpec {
     pub fn exact(&self, axis: Axis3D) -> Ringing {
         let mode = MODES[axis as usize];
         let without_loss = box_resonance_hz(Self::SIZE_M, mode, self.epsilon_r.into(), self.mu_r.into());
-        let decay_per_s = f64::from(self.sigma) / (2.0 * f64::from(self.epsilon_r) * f64::from(EPSILON_0));
-        // Losses also slow it down a little
-        let frequency_hz = (without_loss.powi(2) - (decay_per_s / (2.0 * PI)).powi(2)).max(0.0).sqrt();
-        Ringing { frequency_hz, decay_per_s }
+        let (epsilon_r, loss_tangent) = (f64::from(self.epsilon_r), f64::from(self.loss_tangent));
+        let jw = |f: Complex64| 2.0 * PI * Complex64::i() * f;
+        // The material changes with the frequency, which a wave that fades makes complex
+        let mut f = Complex64::from(without_loss);
+        for _ in 0..50 {
+            let epsilon = permittivity_with_loss(epsilon_r, loss_tangent, f)
+                + f64::from(self.sigma) / (jw(f) * f64::from(EPSILON_0));
+            f = without_loss / (epsilon / epsilon_r).sqrt();
+        }
+        Ringing { frequency_hz: f.re, decay_per_s: 2.0 * PI * f.im }
     }
 
     fn exact_of_all(&self) -> [Ringing; 3] {
@@ -110,7 +129,8 @@ impl MetalBoxSpec {
         let (size, wall) = (Self::SIZE_M, 2.0 * self.cell_m);
         let mut scene = ContinuousScene::new();
         scene.add(Material::pec(), Shape::cuboid([-wall; 3], size.map(|s| s + wall)));
-        let filling = Material::dielectric("Filling", self.epsilon_r, self.sigma, self.mu_r, [0.4, 0.6, 0.9, 0.3]);
+        let filling = Material::dielectric("Filling", self.epsilon_r, self.sigma, self.mu_r, [0.4, 0.6, 0.9, 0.3])
+            .with_loss_tangent(self.loss_tangent);
         scene.add(filling, Shape::cuboid([0.0; 3], size));
         let features = Axis3D::ALL.map(|axis| {
             // From wall to wall through the middle
@@ -228,9 +248,15 @@ pub static UNEVEN: Variant<MetalBox> = Variant {
 };
 pub static LOSSY: Variant<MetalBox> = Variant {
     slug: "metal_box/lossy",
-    label: "Metal Box: Lossy FR-4",
+    label: "Metal Box: Conductive Filling",
     brief: "How fast a conductive filling makes the ringing fade, exact",
-    spec: MetalBoxSpec::lossy,
+    spec: MetalBoxSpec::conductive,
+};
+pub static FR4: Variant<MetalBox> = Variant {
+    slug: "metal_box/fr4",
+    label: "Metal Box: FR-4 with Loss Tangent",
+    brief: "How fast the loss tangent of FR-4 makes the ringing fade, exact",
+    spec: MetalBoxSpec::fr4,
 };
 pub static MAGNETIC: Variant<MetalBox> = Variant {
     slug: "metal_box/magnetic",
@@ -257,7 +283,7 @@ impl ScenarioFamily for MetalBox {
     const COMPARED_WITH: ComparedWith = ComparedWith::Formula;
 
     fn variants() -> &'static [&'static Variant<Self>] {
-        static VARIANTS: [&Variant<MetalBox>; 5] = [&AIR, &AIR_FINE, &UNEVEN, &LOSSY, &MAGNETIC];
+        static VARIANTS: [&Variant<MetalBox>; 6] = [&AIR, &AIR_FINE, &UNEVEN, &LOSSY, &FR4, &MAGNETIC];
         &VARIANTS
     }
 
@@ -332,7 +358,9 @@ impl ScenarioFamily for MetalBox {
                     .digits(4)
                     .unit("GHz"),
             );
-            let tolerance = (DECAY_TOLERANCE * exact.decay_per_s).max(NO_DECAY) * 1e-9;
+            // A loss tangent takes the same part of each period, so a lower frequency in the grid also means less of it
+            let from_frequency = if spec.loss_tangent > 0.0 { spec.frequency_tolerance(axis) } else { 0.0 };
+            let tolerance = ((DECAY_TOLERANCE + from_frequency) * exact.decay_per_s).max(NO_DECAY) * 1e-9;
             checks.push(
                 Expect::near(format!("Decay along {label}"), decay, exact.decay_per_s * 1e-9, tolerance)
                     .digits(5)
@@ -397,6 +425,7 @@ impl ScenarioFamily for MetalBox {
                 ("Filling εr", &mut spec.epsilon_r, 1.0..=20.0),
                 ("Filling μr", &mut spec.mu_r, 1.0..=20.0),
                 ("Conductivity (S/m)", &mut spec.sigma, 0.0..=0.1),
+                ("Loss tangent", &mut spec.loss_tangent, 0.0..=0.1),
             ] {
                 ui.label(label);
                 ui.add(egui::DragValue::new(value).speed(0.01).range(range));
@@ -428,5 +457,22 @@ mod tests {
         assert!((fit.frequency_hz / exact.frequency_hz - 1.0).abs() < 1e-5, "{fit:?}");
         assert!((fit.decay_per_s / exact.decay_per_s - 1.0).abs() < 1e-3, "{fit:?}");
         assert!(fit_ringing(&samples[..100], 9.2e9, dt).is_none());
+    }
+
+    #[test]
+    fn the_exact_ringing_agrees_with_the_formulas_for_one_kind_of_loss() {
+        let spec = MetalBoxSpec::conductive();
+        let without_loss = box_resonance_hz(MetalBoxSpec::SIZE_M, MODES[2], 4.4, 1.0);
+        let decay = f64::from(spec.sigma) / (2.0 * f64::from(spec.epsilon_r) * f64::from(EPSILON_0));
+        let ringing = spec.exact(Axis3D::Z);
+        assert!((ringing.decay_per_s / decay - 1.0).abs() < 1e-9, "{ringing:?}");
+        let slowed = (without_loss.powi(2) - (decay / (2.0 * PI)).powi(2)).sqrt();
+        assert!((ringing.frequency_hz / slowed - 1.0).abs() < 1e-7, "{ringing:?}");
+
+        // A small loss tangent takes half of itself times the frequency, up to its square
+        let ringing = MetalBoxSpec::fr4().exact(Axis3D::Z);
+        let epsilon = permittivity_with_loss(4.4, 0.02, ringing.frequency_hz);
+        let decay = PI * ringing.frequency_hz * -epsilon.im / epsilon.re;
+        assert!((ringing.decay_per_s / decay - 1.0).abs() < 0.01, "{ringing:?}, {decay}");
     }
 }

@@ -139,7 +139,7 @@ impl PySceneId {
 // Material
 // ============================================================================
 
-/// A named material: a dielectric (`epsilon_r`, `sigma_k` in S/m, `mu_r`) or PEC.
+/// A named material: a dielectric (`epsilon_r`, `sigma_k` in S/m, `mu_r`, `loss_tangent`) or PEC.
 #[pyclass(name = "Material", module = "em_lab.ec_fdtd_3d", frozen, from_py_object)]
 #[derive(Clone)]
 pub struct PyMaterial {
@@ -185,13 +185,16 @@ impl PyMaterial {
 
     /// A dielectric. `color` is the viewer's RGBA tint.
     #[staticmethod]
-    #[pyo3(signature = (name, epsilon_r, sigma_k = 0.0, mu_r = 1.0, color = (0.5, 0.5, 0.5, 0.45)))]
+    #[pyo3(signature = (
+        name, epsilon_r, sigma_k = 0.0, mu_r = 1.0, color = (0.5, 0.5, 0.5, 0.45), loss_tangent = 0.0
+    ))]
     fn dielectric(
         name: &str,
         epsilon_r: f32,
         sigma_k: f32,
         mu_r: f32,
         color: (f32, f32, f32, f32),
+        loss_tangent: f32,
     ) -> PyResult<Self> {
         let inner = Material::dielectric(
             name,
@@ -199,7 +202,8 @@ impl PyMaterial {
             sigma_k,
             mu_r,
             [color.0, color.1, color.2, color.3],
-        );
+        )
+        .with_loss_tangent(loss_tangent);
         inner.validate().map_err(fdtd_err_to_py)?;
         Ok(Self { inner })
     }
@@ -241,6 +245,15 @@ impl PyMaterial {
         }
     }
 
+    /// `None` for PEC.
+    #[getter]
+    fn loss_tangent(&self) -> Option<f32> {
+        match self.inner.kind {
+            MaterialKind::Dielectric { loss_tangent, .. } => Some(loss_tangent),
+            MaterialKind::Pec => None,
+        }
+    }
+
     #[getter]
     fn refractive_index(&self) -> f64 {
         self.inner.kind.refractive_index()
@@ -253,8 +266,9 @@ impl PyMaterial {
                 epsilon_r,
                 sigma_k,
                 mu_r,
+                loss_tangent,
             } => format!(
-                "Material('{}', epsilon_r={epsilon_r}, sigma_k={sigma_k}, mu_r={mu_r})",
+                "Material('{}', epsilon_r={epsilon_r}, sigma_k={sigma_k}, mu_r={mu_r}, loss_tangent={loss_tangent})",
                 self.inner.name
             ),
         }

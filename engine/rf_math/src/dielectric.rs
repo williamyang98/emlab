@@ -36,19 +36,25 @@ pub const LOSS_TERMS: [DebyeTerm; 2] = [
 pub const LOSS_SHAPE_AT_INFINITY: f64 = -1.654_050;
 
 /// How the permittivity of any material changes with frequency, in units of its loss tangent. For `exp(jwt)`, so loss is
-/// a negative imaginary part.
+/// a negative imaginary part. A wave that fades has a complex frequency.
 ///
 /// @equation(7.1.1)
-pub fn loss_shape(freq_hz: f64) -> Complex64 {
-    let terms = LOSS_TERMS.iter().map(|term| term.weight / Complex64::new(1.0, freq_hz / term.relaxation_hz));
+pub fn loss_shape(freq_hz: impl Into<Complex64>) -> Complex64 {
+    let jf = Complex64::i() * freq_hz.into();
+    let terms = LOSS_TERMS.iter().map(|term| term.weight / (1.0 + jf / term.relaxation_hz));
     LOSS_SHAPE_AT_INFINITY + terms.sum::<Complex64>()
 }
 
 /// Relative permittivity of a material that has `epsilon_r` and `loss_tangent` at [`LOSS_REFERENCE_HZ`].
 ///
 /// @equation(7.1.2)
-pub fn permittivity_with_loss(epsilon_r: f64, loss_tangent: f64, freq_hz: f64) -> Complex64 {
+pub fn permittivity_with_loss(epsilon_r: f64, loss_tangent: f64, freq_hz: impl Into<Complex64>) -> Complex64 {
     epsilon_r * (1.0 + loss_tangent * loss_shape(freq_hz))
+}
+
+/// The largest loss tangent at which waves in a material are never faster than in vacuum, whatever their frequency.
+pub fn max_loss_tangent(epsilon_r: f64) -> f64 {
+    ((1.0 - 1.0 / epsilon_r) / -LOSS_SHAPE_AT_INFINITY).max(0.0)
 }
 
 #[cfg(test)]
@@ -88,6 +94,14 @@ mod tests {
             before = epsilon;
         }
         assert_eq!(permittivity_with_loss(4.4, 0.0, 5.0e9), Complex64::from(4.4));
+    }
+
+    #[test]
+    fn no_wave_is_faster_than_in_vacuum_up_to_the_largest_loss_tangent() {
+        let max = max_loss_tangent(4.4);
+        assert!((max - 0.467).abs() < 1e-3, "{max}");
+        assert!((permittivity_with_loss(4.4, max, 1e18).re - 1.0).abs() < 1e-6);
+        assert_eq!((max_loss_tangent(1.0), max_loss_tangent(0.5)), (0.0, 0.0));
     }
 
     #[test]

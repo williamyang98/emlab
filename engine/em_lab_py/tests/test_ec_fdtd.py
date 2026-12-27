@@ -381,3 +381,35 @@ def test_unified_ntff_probe_async_ticket_raw_phasors_and_far_field() -> None:
         np.testing.assert_allclose(gpu_e_plane.directivity_dbi, e_plane.directivity_dbi, atol=1e-2)
 
     asyncio.run(run_async())
+
+
+def test_loss_tangent_of_materials_and_cells() -> None:
+    fr4 = ec_fdtd_3d.Material.dielectric("FR-4", 4.4, loss_tangent=0.02)
+    assert fr4.loss_tangent == pytest.approx(0.02)
+    assert "loss_tangent=0.02" in repr(fr4)
+    assert ec_fdtd_3d.Material.fr4().loss_tangent == 0.0
+    assert ec_fdtd_3d.Material.pec().loss_tangent is None
+    with pytest.raises(ValueError, match="loss_tangent"):
+        ec_fdtd_3d.Material.dielectric("too much", 4.4, loss_tangent=0.6)
+
+    setup = ec_fdtd_3d.DiscreteScene(size=(8, 8, 8), cell_spacing=(1e-3, 1e-3, 1e-3))
+    setup.fill_material_box(offset=(0, 0, 0), size=(8, 8, 4), epsilon_r=4.4, loss_tangent=0.1)
+    assert float(setup.loss_tangent[0, 0, 0]) == pytest.approx(0.1)
+    assert float(setup.loss_tangent[4, 0, 0]) == 0.0
+    copy = setup.copy()
+    copy.loss_tangent[:] = 0.0
+    assert float(setup.loss_tangent[0, 0, 0]) == pytest.approx(0.1)
+
+    # What the edges have within a step is less than without loss, but only where there is some
+    ctx = gpu.GpuContext()
+
+    async def capacitance(scene: ec_fdtd_3d.DiscreteScene) -> np.ndarray:
+        return np.asarray(await scene.bake_simulation(context=ctx).read_data(field="Cx"))
+
+    with_loss, without = asyncio.run(capacitance(setup)), asyncio.run(capacitance(copy))
+    assert 0.83 < with_loss[2, 4, 4] / without[2, 4, 4] < 0.86
+    assert with_loss[6, 4, 4] == without[6, 4, 4]
+
+    setup.loss_tangent[6, 4, 4] = 0.1
+    with pytest.raises(ValueError, match="loss_tangent"):
+        setup.bake_simulation(context=ctx)

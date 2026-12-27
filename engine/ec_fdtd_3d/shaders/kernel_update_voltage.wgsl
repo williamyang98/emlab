@@ -68,10 +68,8 @@ fn apply_cpml_voltage(
 
     // Stretched current loop sum: @equation(5.3.25), @equation(5.3.26), @equation(5.3.27)
     let cI = d_next * c_next.inv_kappa + d_prev * c_prev.inv_kappa + psi_next + psi_prev;
-    // External source term alpha * I_source is applied in kernel_apply_current_source.wgsl.
-    // @equation(5.4.1), @equation(5.4.2), @equation(5.4.3)
-    let ab = alpha_beta[psi_idx];
-    V[v_idx] = -ab.x * cI + ab.y * V[v_idx];
+    // In update_edge_without_loss.wgsl or update_edge_with_loss.wgsl, which is added to this file
+    update_edge(v_idx, psi_idx, cI);
 }
 
 @compute

@@ -1,5 +1,7 @@
 //! Materials for [`ContinuousScene`](super::ContinuousScene) shapes.
 
+use rf_math::max_loss_tangent;
+
 use crate::{
     error::{FdtdError, FdtdResult},
     grid::{AIR_EPSILON_R, COPPER_SIGMA, FR4_EPSILON_R, VACUUM_MU_R},
@@ -26,6 +28,9 @@ pub enum MaterialKind {
         epsilon_r: f32,
         sigma_k: f32,
         mu_r: f32,
+        /// Of the dielectric, at 10 GHz as `epsilon_r` ([`rf_math::dielectric`]). Unlike a conductivity it doesn't
+        /// conduct at low frequencies. 0 for none.
+        loss_tangent: f32,
     },
     /// Perfect Electric Conductor (zero-thickness `PecSheet` when paired with `Shape::Sheet`,
     /// or volumetric PEC edge constraints when paired with 3D primitives).
@@ -39,6 +44,7 @@ impl MaterialKind {
                 epsilon_r,
                 sigma_k,
                 mu_r,
+                loss_tangent,
             } => {
                 if !epsilon_r.is_finite() || epsilon_r <= 0.0 {
                     return Err(FdtdError::InvalidMaterial(format!(
@@ -55,7 +61,7 @@ impl MaterialKind {
                         "mu_r must be finite and > 0 (got {mu_r})"
                     )));
                 }
-                Ok(())
+                validate_loss_tangent(epsilon_r, loss_tangent)
             }
             Self::Pec => Ok(()),
         }
@@ -70,6 +76,18 @@ impl MaterialKind {
             Self::Pec => 1.0,
         }
     }
+}
+
+/// More loss than [`max_loss_tangent`] would need a shorter time step.
+pub(crate) fn validate_loss_tangent(epsilon_r: f32, loss_tangent: f32) -> FdtdResult<()> {
+    let max = max_loss_tangent(epsilon_r.into());
+    // Up to rounding, as in a cell with several materials
+    if loss_tangent == 0.0 || (loss_tangent > 0.0 && f64::from(loss_tangent) <= max * (1.0 + 1e-5)) {
+        return Ok(());
+    }
+    Err(FdtdError::InvalidMaterial(format!(
+        "loss_tangent must be from 0 to {max:.3} with epsilon_r {epsilon_r} (got {loss_tangent})"
+    )))
 }
 
 /// Visual appearance metadata carried through to the GPU CSG and Yee-DDA shaders.
@@ -109,6 +127,7 @@ impl Material {
                 epsilon_r: AIR_EPSILON_R,
                 sigma_k: 0.0,
                 mu_r: VACUUM_MU_R,
+                loss_tangent: 0.0,
             },
             visual: MaterialVisual::new([0.0, 0.0, 0.0, 0.0], 0.0, false),
         }
@@ -127,9 +146,18 @@ impl Material {
                 epsilon_r,
                 sigma_k,
                 mu_r,
+                loss_tangent: 0.0,
             },
             visual: MaterialVisual::new(color, 0.0, true),
         }
+    }
+
+    /// Of a dielectric. A perfect conductor has none.
+    pub fn with_loss_tangent(mut self, value: f32) -> Self {
+        if let MaterialKind::Dielectric { loss_tangent, .. } = &mut self.kind {
+            *loss_tangent = value;
+        }
+        self
     }
 
     pub fn fr4() -> Self {
@@ -159,6 +187,7 @@ impl Material {
                 epsilon_r: AIR_EPSILON_R,
                 sigma_k: COPPER_SIGMA,
                 mu_r: VACUUM_MU_R,
+                loss_tangent: 0.0,
             },
             visual: MaterialVisual::new([0.85, 0.50, 0.22, 1.0], 0.9, true),
         }

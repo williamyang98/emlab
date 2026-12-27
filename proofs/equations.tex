@@ -671,23 +671,29 @@ C_{\infty} = C + K w_{\infty}
 {G}_{p} = \frac{K {b}_{p} {w}_{p}}{\Delta t}
 \end{dmath}
 \begin{dmath}[number={7.3.3}]
-A_{0} = \frac{1}{\frac{C_{\infty}}{\Delta t} + \sum_{p=1}^{P} {G}_{p} + \frac{1}{2 R}}
+C_{\Delta} = C_{\infty} + \Delta t \sum_{p=1}^{P} {G}_{p}
 \end{dmath}
 \begin{dmath}[number={7.3.4}]
-A_{1} = A_{0} \left(\frac{C_{\infty}}{\Delta t} - \sum_{p=1}^{P} {G}_{p} - \frac{1}{2 R}\right)
+A_{0} = \frac{1}{\frac{C_{\Delta}}{\Delta t} + \frac{1}{2 R}}
 \end{dmath}
 \begin{dmath}[number={7.3.5}]
-{Q}_{p,n} = {U}_{p,n} - {V}_{n} {b}_{p}
+A_{1} = A_{0} \left(\frac{C_{\Delta}}{\Delta t} - \frac{1}{2 R}\right)
 \end{dmath}
 \begin{dmath}[number={7.3.6}]
+{Q}_{p,n} = {U}_{p,n} - {V}_{n} {b}_{p}
+\end{dmath}
+\begin{dmath}[number={7.3.7}]
+{D}_{p,n} = - {U}_{p,n} + {V}_{n} = \left(1 - {b}_{p}\right) {V}_{n} - {Q}_{p,n}
+\end{dmath}
+\begin{dmath}[number={7.3.8}]
 \tilde{\omega} = \frac{2 \tan{\left(\frac{\Delta t \omega}{2} \right)}}{\Delta t}
 \end{dmath}
 \subsection{Formatted expressions}
 \begin{dmath}[number={7.4.1}]
-{V}_{n} = A_{0} \left({\bar{I}}_{n - \frac{1}{2}} - {\sum I}_{n - \frac{1}{2}} + 2 \sum_{p=1}^{P} \left({Q}_{p,n - 1} + {V}_{n - 1} {b}_{p}\right) {G}_{p}\right) + A_{1} {V}_{n - 1}
+{V}_{n} = A_{0} \left({\bar{I}}_{n - \frac{1}{2}} - {\sum I}_{n - \frac{1}{2}} - 2 \sum_{p=1}^{P} {D}_{p,n - 1} {G}_{p}\right) + A_{1} {V}_{n - 1}
 \end{dmath}
 \begin{dmath}[number={7.4.2}]
-{Q}_{p,n} = \left(1 - 2 {b}_{p}\right) {Q}_{p,n - 1} + 2 \left(1 - {b}_{p}\right) {V}_{n - 1} {b}_{p}
+{Q}_{p,n} = 2 {D}_{p,n - 1} {b}_{p} + {Q}_{p,n - 1}
 \end{dmath}
 \subsection{Errors}
 \begin{dmath}[number={7.5.1}]

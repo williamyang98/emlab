@@ -148,65 +148,19 @@ impl KernelBakeRlc {
         inductance: &Vector3<&NdGpuArray<f32, 3>>,
         params: &GpuBufferBinding<Params>,
     ) {
+        self.create_rc_pass(command_encoder, grid_spacing, epsilon_r, sigma_k, resistance, capacitance, params);
         let nx = params.cpu.size_x as usize;
         let ny = params.cpu.size_y as usize;
         let nz = params.cpu.size_z as usize;
         assert_eq!(grid_spacing.x.shape, [nx]);
         assert_eq!(grid_spacing.y.shape, [ny]);
         assert_eq!(grid_spacing.z.shape, [nz]);
-        assert_eq!(epsilon_r.shape, [nz, ny, nx]);
-        assert_eq!(sigma_k.shape, [nz, ny, nx]);
         assert_eq!(mu_r.shape, [nz, ny, nx]);
-        assert_eq!(resistance.x.shape, [nz + 1, ny + 1, nx]);
-        assert_eq!(resistance.y.shape, [nz + 1, ny, nx + 1]);
-        assert_eq!(resistance.z.shape, [nz, ny + 1, nx + 1]);
-        assert_eq!(capacitance.x.shape, [nz + 1, ny + 1, nx]);
-        assert_eq!(capacitance.y.shape, [nz + 1, ny, nx + 1]);
-        assert_eq!(capacitance.z.shape, [nz, ny + 1, nx + 1]);
         assert_eq!(inductance.x.shape, [nz, ny, nx + 1]);
         assert_eq!(inductance.y.shape, [nz, ny + 1, nx]);
         assert_eq!(inductance.z.shape, [nz + 1, ny, nx]);
 
-        let grid_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some(&format!("{}:grid:bind_group", self.label)),
-            layout: &self.grid_bind_group_layout,
-            entries: &[
-                bind_gpu_buffer(0, &params.gpu.data),
-                bind_gpu_buffer(1, &grid_spacing.x.data),
-                bind_gpu_buffer(2, &grid_spacing.y.data),
-                bind_gpu_buffer(3, &grid_spacing.z.data),
-            ],
-        });
-
-        for axis in Axis3D::ALL {
-            let r = resistance.get_axis(axis);
-            let c = capacitance.get_axis(axis);
-            let [dim_z, dim_y, dim_x] = r.shape;
-            let dispatch_size = Vector3 {
-                x: (dim_x as f32 / self.workgroup_size.x as f32).ceil() as u32,
-                y: (dim_y as f32 / self.workgroup_size.y as f32).ceil() as u32,
-                z: (dim_z as f32 / self.workgroup_size.z as f32).ceil() as u32,
-            };
-            let rc_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(&format!("{}:rc:{axis:?}:bind_group", self.label)),
-                layout: &self.rc_bind_group_layout,
-                entries: &[
-                    bind_gpu_buffer(0, &epsilon_r.data),
-                    bind_gpu_buffer(1, &sigma_k.data),
-                    bind_gpu_buffer(2, &r.data),
-                    bind_gpu_buffer(3, &c.data),
-                ],
-            });
-            let mut compute_pass = gpu_common::profiler::begin_compute_pass(
-                command_encoder,
-                Some(&format!("{}:rc:{axis:?}:compute_pass", self.label)),
-            );
-            compute_pass.set_pipeline(self.rc_pipelines.get_axis(axis));
-            compute_pass.set_bind_group(0, &grid_bind_group, &[]);
-            compute_pass.set_bind_group(1, &rc_bind_group, &[]);
-            compute_pass.dispatch_workgroups(dispatch_size.x, dispatch_size.y, dispatch_size.z);
-        }
-
+        let grid_bind_group = self.create_grid_bind_group(grid_spacing, params);
         for axis in Axis3D::ALL {
             let l = inductance.get_axis(axis);
             let [dim_z, dim_y, dim_x] = l.shape;
@@ -232,5 +186,77 @@ impl KernelBakeRlc {
             compute_pass.set_bind_group(1, &l_bind_group, &[]);
             compute_pass.dispatch_workgroups(dispatch_size.x, dispatch_size.y, dispatch_size.z);
         }
+    }
+
+    /// Only the resistance and capacitance of the edges.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_rc_pass(
+        &self,
+        command_encoder: &mut wgpu::CommandEncoder,
+        grid_spacing: &Vector3<&NdGpuArray<f32, 1>>,
+        epsilon_r: &NdGpuArray<f32, 3>,
+        sigma_k: &NdGpuArray<f32, 3>,
+        resistance: &Vector3<&NdGpuArray<f32, 3>>,
+        capacitance: &Vector3<&NdGpuArray<f32, 3>>,
+        params: &GpuBufferBinding<Params>,
+    ) {
+        let nx = params.cpu.size_x as usize;
+        let ny = params.cpu.size_y as usize;
+        let nz = params.cpu.size_z as usize;
+        assert_eq!(epsilon_r.shape, [nz, ny, nx]);
+        assert_eq!(sigma_k.shape, [nz, ny, nx]);
+        assert_eq!(resistance.x.shape, [nz + 1, ny + 1, nx]);
+        assert_eq!(resistance.y.shape, [nz + 1, ny, nx + 1]);
+        assert_eq!(resistance.z.shape, [nz, ny + 1, nx + 1]);
+        assert_eq!(capacitance.x.shape, [nz + 1, ny + 1, nx]);
+        assert_eq!(capacitance.y.shape, [nz + 1, ny, nx + 1]);
+        assert_eq!(capacitance.z.shape, [nz, ny + 1, nx + 1]);
+
+        let grid_bind_group = self.create_grid_bind_group(grid_spacing, params);
+        for axis in Axis3D::ALL {
+            let r = resistance.get_axis(axis);
+            let c = capacitance.get_axis(axis);
+            let [dim_z, dim_y, dim_x] = r.shape;
+            let dispatch_size = Vector3 {
+                x: (dim_x as f32 / self.workgroup_size.x as f32).ceil() as u32,
+                y: (dim_y as f32 / self.workgroup_size.y as f32).ceil() as u32,
+                z: (dim_z as f32 / self.workgroup_size.z as f32).ceil() as u32,
+            };
+            let rc_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(&format!("{}:rc:{axis:?}:bind_group", self.label)),
+                layout: &self.rc_bind_group_layout,
+                entries: &[
+                    bind_gpu_buffer(0, &epsilon_r.data),
+                    bind_gpu_buffer(1, &sigma_k.data),
+                    r.bind_entry(2),
+                    c.bind_entry(3),
+                ],
+            });
+            let mut compute_pass = gpu_common::profiler::begin_compute_pass(
+                command_encoder,
+                Some(&format!("{}:rc:{axis:?}:compute_pass", self.label)),
+            );
+            compute_pass.set_pipeline(self.rc_pipelines.get_axis(axis));
+            compute_pass.set_bind_group(0, &grid_bind_group, &[]);
+            compute_pass.set_bind_group(1, &rc_bind_group, &[]);
+            compute_pass.dispatch_workgroups(dispatch_size.x, dispatch_size.y, dispatch_size.z);
+        }
+    }
+
+    fn create_grid_bind_group(
+        &self,
+        grid_spacing: &Vector3<&NdGpuArray<f32, 1>>,
+        params: &GpuBufferBinding<Params>,
+    ) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(&format!("{}:grid:bind_group", self.label)),
+            layout: &self.grid_bind_group_layout,
+            entries: &[
+                bind_gpu_buffer(0, &params.gpu.data),
+                bind_gpu_buffer(1, &grid_spacing.x.data),
+                bind_gpu_buffer(2, &grid_spacing.y.data),
+                bind_gpu_buffer(3, &grid_spacing.z.data),
+            ],
+        })
     }
 }

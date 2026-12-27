@@ -18,9 +18,13 @@ use crate::{
     family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
     report::{InfoRow, PlotData, PlotSeries},
     rf_math::{
-        C0_SI, extract_two_port_network, median, recommended_gaussian_pulse, round_coax_z0, square_coax_z0,
+        C0_SI, Complex64, extract_two_port_network, median, permittivity_with_loss,
+        recommended_gaussian_pulse, round_coax_z0, square_coax_z0,
     },
 };
+
+/// As a part of the loss. The cells slow the wave down by 1 %, so it also loses 1 % more on the way.
+const LOSS_TOLERANCE: f64 = 0.02;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CoaxShape {
@@ -50,11 +54,14 @@ pub struct CoaxLineSpec {
     pub shape: CoaxShape,
     /// Cells across the cross-section.
     pub cell_m: f64,
+    /// Of the filling, at 10 GHz.
+    pub epsilon_r: f32,
+    pub loss_tangent: f32,
 }
 
 impl Default for CoaxLineSpec {
     fn default() -> Self {
-        Self { shape: CoaxShape::Round, cell_m: Self::CELL_M }
+        round(Self::CELL_M)
     }
 }
 
@@ -67,7 +74,7 @@ struct CoaxFeatures {
 
 impl CoaxLineSpec {
     /// PTFE, as in most cables.
-    pub const EPSILON_R: f32 = 2.1;
+    pub const PTFE_EPSILON_R: f32 = 2.1;
     /// 8 across the inner conductor.
     pub const CELL_M: f64 = 0.125e-3;
     const LAUNCH_X_M: f64 = 2.0e-3;
@@ -76,10 +83,33 @@ impl CoaxLineSpec {
     const LENGTH_M: f64 = 13.0e-3;
     const F_MAX_HZ: f64 = 20e9;
     const PML_CELLS: usize = 10;
+    /// Where the loss is compared.
+    const LOSS_AT_HZ: [f64; 3] = [5e9, 10e9, 20e9];
 
-    /// Exact.
+    pub fn fr4() -> Self {
+        Self { epsilon_r: 4.4, loss_tangent: 0.02, ..Self::default() }
+    }
+
+    fn filling(&self) -> &'static str {
+        if self.epsilon_r == Self::PTFE_EPSILON_R { "PTFE" } else { "Filling" }
+    }
+
+    /// How much slower waves are at `freq_hz` than at 10 GHz. Without loss it is 1.
+    fn index_ratio(&self, freq_hz: f64) -> Complex64 {
+        permittivity_with_loss(1.0, self.loss_tangent.into(), freq_hz).sqrt()
+    }
+
+    /// From the first plane to the second, exact.
+    fn loss_db(&self, freq_hz: f64) -> f64 {
+        let [x1, x2] = Self::PLANES_X_M;
+        let index = f64::from(self.epsilon_r).sqrt() * self.index_ratio(freq_hz);
+        let nepers = -2.0 * PI * freq_hz / C0_SI * index.im * (x2 - x1);
+        20.0 * nepers * std::f64::consts::LOG10_E
+    }
+
+    /// Exact, at 10 GHz.
     pub fn z0_ohms(&self) -> f64 {
-        let ([inner, outer], er) = (self.shape.radii_m(), f64::from(Self::EPSILON_R));
+        let ([inner, outer], er) = (self.shape.radii_m(), f64::from(self.epsilon_r));
         match self.shape {
             CoaxShape::Round => round_coax_z0(inner, outer, er),
             CoaxShape::Square => square_coax_z0(2.0 * inner, 2.0 * outer, er),
@@ -113,7 +143,8 @@ impl CoaxLineSpec {
         let mut scene = ContinuousScene::new();
         scene.add(Material::pec(), square(outer + 2.0 * self.cell_m));
         scene.add(
-            Material::dielectric("PTFE", Self::EPSILON_R, 0.0, 1.0, [0.9, 0.9, 0.85, 0.3]),
+            Material::dielectric(self.filling(), self.epsilon_r, 0.0, 1.0, [0.9, 0.9, 0.85, 0.3])
+                .with_loss_tangent(self.loss_tangent),
             conductor(outer),
         );
         scene.add(Material::pec(), conductor(inner));
@@ -148,7 +179,7 @@ impl CoaxLineSpec {
             .max_step(everywhere, Axis3D::Z, self.cell_m)
             .pml_axis(Axis3D::X, Self::PML_CELLS)
             .pml_through_axis(Axis3D::X, true, true)
-            .pml_settings(PmlConfig { epsilon_r_eff: Self::EPSILON_R, ..PmlConfig::default() })
+            .pml_settings(PmlConfig { epsilon_r_eff: self.epsilon_r, ..PmlConfig::default() })
             .mesh(scene)?;
         Ok((scene.clone(), discrete, report))
     }
@@ -189,11 +220,11 @@ impl LiveRun for CoaxLineRun {
 pub struct CoaxLine;
 
 const fn round(cell_m: f64) -> CoaxLineSpec {
-    CoaxLineSpec { shape: CoaxShape::Round, cell_m }
+    CoaxLineSpec { shape: CoaxShape::Round, cell_m, epsilon_r: CoaxLineSpec::PTFE_EPSILON_R, loss_tangent: 0.0 }
 }
 
 const fn square(cell_m: f64) -> CoaxLineSpec {
-    CoaxLineSpec { shape: CoaxShape::Square, cell_m }
+    CoaxLineSpec { shape: CoaxShape::Square, ..round(cell_m) }
 }
 
 pub static ROUND_8: Variant<CoaxLine> = Variant {
@@ -232,6 +263,12 @@ pub static SQUARE_32: Variant<CoaxLine> = Variant {
     brief: "Same square coax in a quarter of the cell size",
     spec: || square(0.25 * CoaxLineSpec::CELL_M),
 };
+pub static ROUND_FR4: Variant<CoaxLine> = Variant {
+    slug: "coax_line/round_fr4",
+    label: "Coax: Round, Filled with FR-4",
+    brief: "Loss of a coax in a dielectric with a loss tangent, exact",
+    spec: CoaxLineSpec::fr4,
+};
 
 #[derive(Clone, Debug)]
 pub struct CoaxLineMeasured {
@@ -239,6 +276,10 @@ pub struct CoaxLineMeasured {
     pub eps_eff: f64,
     /// `[GHz, Ω]`.
     pub z0_curve: Vec<[f64; 2]>,
+    /// `[GHz, dB]` from the first plane to the second.
+    pub loss_curve: Vec<[f64; 2]>,
+    /// At `LOSS_AT_HZ`.
+    pub loss_db: [f64; 3],
 }
 
 impl ScenarioFamily for CoaxLine {
@@ -253,8 +294,8 @@ impl ScenarioFamily for CoaxLine {
     const COMPARED_WITH: ComparedWith = ComparedWith::Formula;
 
     fn variants() -> &'static [&'static Variant<Self>] {
-        static VARIANTS: [&Variant<CoaxLine>; 6] =
-            [&ROUND_8, &ROUND_16, &ROUND_32, &SQUARE_8, &SQUARE_16, &SQUARE_32];
+        static VARIANTS: [&Variant<CoaxLine>; 7] =
+            [&ROUND_8, &ROUND_16, &ROUND_32, &SQUARE_8, &SQUARE_16, &SQUARE_32, &ROUND_FR4];
         &VARIANTS
     }
 
@@ -280,11 +321,12 @@ impl ScenarioFamily for CoaxLine {
         let [a, b, c, d] = features.launch;
         let [[v1, i1], [v2, i2]] = features.planes;
 
-        // The pulse, and the way to the far end and a half more
+        // The pulse, and the way to the far end and a half more. The small loss at low frequencies needs a longer record.
+        let transits = if spec.loss_tangent > 0.0 { 6.0 } else { 1.5 };
         let (sigmas, attenuation_db) = (5.0, 20.0);
         let sigma_s = (attenuation_db / 10.0 * 10f64.ln()).sqrt() / (2.0 * PI * CoaxLineSpec::F_MAX_HZ);
-        let transit_s = CoaxLineSpec::LENGTH_M * f64::from(CoaxLineSpec::EPSILON_R).sqrt() / C0_SI;
-        let steps = ((2.0 * sigmas * sigma_s + 1.5 * transit_s) / dt).ceil() as usize;
+        let transit_s = CoaxLineSpec::LENGTH_M * f64::from(spec.epsilon_r).sqrt() / C0_SI;
+        let steps = ((2.0 * sigmas * sigma_s + transits * transit_s) / dt).ceil() as usize;
         let size = report.grid.size;
         let run = CoaxLineRun {
             launch: [source(a)?, source(b)?, source(c)?, source(d)?],
@@ -300,20 +342,29 @@ impl ScenarioFamily for CoaxLine {
         let [inner, outer] = cx.spec.shape.radii_m().map(|r| 2e3 * r);
         vec![
             InfoRow::new("Cells", format!("{} ({:.0} µm)", cx.run.cells, cx.spec.cell_m * 1e6)),
-            InfoRow::new("Across", format!("{inner:.2} mm in {outer:.2} mm, PTFE")),
-            InfoRow::new("Exact", format!("{:.2} Ω, eps_eff = {:.3}", cx.spec.z0_ohms(), CoaxLineSpec::EPSILON_R)),
+            InfoRow::new("Across", format!("{inner:.2} mm in {outer:.2} mm, {}", cx.spec.filling())),
+            InfoRow::new("Exact", format!("{:.2} Ω, eps_eff = {:.3}", cx.spec.z0_ohms(), cx.spec.epsilon_r)),
         ]
     }
 
     fn expectations(spec: &CoaxLineSpec) -> Vec<Expect<CoaxLineMeasured>> {
-        let (z0_ohms, er) = (spec.z0_ohms(), f64::from(CoaxLineSpec::EPSILON_R));
+        let (z0_ohms, er) = (spec.z0_ohms(), f64::from(spec.epsilon_r));
         let [z0_tolerance, er_tolerance] = spec.tolerances();
-        vec![
+        let mut checks = vec![
             Expect::near("Z0", |m: &CoaxLineMeasured| m.z0_ohms, z0_ohms, z0_tolerance * z0_ohms)
                 .digits(2)
                 .unit("Ω"),
             Expect::near("eps_eff", |m: &CoaxLineMeasured| m.eps_eff, er, er_tolerance * er),
-        ]
+        ];
+        if spec.loss_tangent > 0.0 {
+            let read: [fn(&CoaxLineMeasured) -> f64; 3] = [|m| m.loss_db[0], |m| m.loss_db[1], |m| m.loss_db[2]];
+            for (freq_hz, read) in CoaxLineSpec::LOSS_AT_HZ.into_iter().zip(read) {
+                let exact = spec.loss_db(freq_hz);
+                let label = format!("Loss at {:.0} GHz", freq_hz * 1e-9);
+                checks.push(Expect::near(label, read, exact, LOSS_TOLERANCE * exact).digits(4).unit("dB"));
+            }
+        }
+        checks
     }
 
     fn measure(cx: Cx<'_, Self>) -> Result<CoaxLineMeasured, Pending> {
@@ -333,10 +384,27 @@ impl ScenarioFamily for CoaxLine {
         // Without its phase, as the current is measured half a cell and half a step away from the voltage
         let z0_curve: Vec<[f64; 2]> =
             bins.iter().map(|&k| [net.freqs_hz[k] * 1e-9, net.z0_port1[k].norm()]).collect();
+        // A material with loss changes with the frequency, so each is brought to 10 GHz
+        let index_ratio = |k: usize| cx.spec.index_ratio(net.freqs_hz[k]);
+        let z0_ohms: Vec<f64> = bins.iter().zip(&z0_curve).map(|(&k, p)| p[1] * index_ratio(k).norm()).collect();
+        let eps_eff: Vec<f64> = bins.iter().map(|&k| net.eps_eff[k] / index_ratio(k).re.powi(2)).collect();
+        // With the currents too, a small echo from the absorber doesn't matter
+        let loss = |k: usize| {
+            let [v1, i1, v2, i2] = [&net.v1_f, &net.i1_f, &net.v2_f, &net.i2_f].map(|spectrum| spectrum[k]);
+            let cosh = (v1 * i1 + v2 * i2) / (v1 * i2 + v2 * i1);
+            20.0 * cosh.acosh().re.abs() * std::f64::consts::LOG10_E
+        };
+        let bin_hz = net.freqs_hz[1];
+        let loss_db = CoaxLineSpec::LOSS_AT_HZ.map(|f| {
+            let (k, part) = ((f / bin_hz) as usize, (f / bin_hz).fract());
+            loss(k) * (1.0 - part) + loss(k + 1) * part
+        });
         Ok(CoaxLineMeasured {
-            z0_ohms: median(&z0_curve.iter().map(|p| p[1]).collect::<Vec<_>>()),
-            eps_eff: median(&bins.iter().map(|&k| net.eps_eff[k]).collect::<Vec<_>>()),
+            z0_ohms: median(&z0_ohms),
+            eps_eff: median(&eps_eff),
             z0_curve,
+            loss_curve: bins.iter().map(|&k| [net.freqs_hz[k] * 1e-9, loss(k)]).collect(),
+            loss_db,
         })
     }
 
@@ -355,13 +423,25 @@ impl ScenarioFamily for CoaxLine {
             ],
         }];
         if let Some(m) = measured {
-            let exact = m.z0_curve.iter().map(|&[f, _]| [f, cx.spec.z0_ohms()]).collect();
+            let exact = m.z0_curve.iter().map(|&[f, _]| [f, cx.spec.z0_ohms() / cx.spec.index_ratio(f * 1e9).norm()]);
             plots.push(PlotData {
                 title: "Z0(f)".to_owned(),
                 x_label: "Frequency (GHz)".to_owned(),
                 y_label: "Z0 (Ω)".to_owned(),
-                series: vec![PlotSeries::solid("FDTD", m.z0_curve.clone()), PlotSeries::dashed("Exact", exact)],
+                series: vec![PlotSeries::solid("FDTD", m.z0_curve.clone()), PlotSeries::dashed("Exact", exact.collect())],
             });
+            if cx.spec.loss_tangent > 0.0 {
+                let exact = m.loss_curve.iter().map(|&[f, _]| [f, cx.spec.loss_db(f * 1e9)]);
+                plots.push(PlotData {
+                    title: "Loss between the planes".to_owned(),
+                    x_label: "Frequency (GHz)".to_owned(),
+                    y_label: "Loss (dB)".to_owned(),
+                    series: vec![
+                        PlotSeries::solid("FDTD", m.loss_curve.clone()),
+                        PlotSeries::dashed("Exact", exact.collect()),
+                    ],
+                });
+            }
         }
         plots
     }
@@ -383,6 +463,14 @@ impl ScenarioFamily for CoaxLine {
             });
             ui.end_row();
             crate::editors::mm_row(ui, "Cells (mm)", &mut spec.cell_m, 0.03..=0.25);
+            for (label, value, range) in [
+                ("Filling εr", &mut spec.epsilon_r, 1.0..=5.0),
+                ("Loss tangent", &mut spec.loss_tangent, 0.0..=0.1),
+            ] {
+                ui.label(label);
+                ui.add(egui::DragValue::new(value).speed(0.005).range(range));
+                ui.end_row();
+            }
         });
     }
 }

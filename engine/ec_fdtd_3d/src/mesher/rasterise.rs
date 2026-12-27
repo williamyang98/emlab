@@ -41,10 +41,56 @@ pub(super) struct Volume {
     pub epsilon_r: Array3<f32>,
     pub sigma_k: Array3<f32>,
     pub mu_r: Array3<f32>,
+    pub loss_tangent: Array3<f32>,
     /// Subcell samples per cell (`subcell_samples³`).
     pub samples_per_cell: u32,
     /// Sample counts per material, by material id, for every cell holding more than one.
     pub mixed_cells: BTreeMap<[usize; 3], Vec<(MaterialId, u32)>>,
+}
+
+impl Volume {
+    pub fn set_cell(&mut self, idx: [usize; 3], props: CellProps) {
+        self.epsilon_r[idx] = props.epsilon_r;
+        self.sigma_k[idx] = props.sigma_k;
+        self.mu_r[idx] = props.mu_r;
+        self.loss_tangent[idx] = props.loss / props.epsilon_r;
+    }
+}
+
+/// What the material of a cell is to the solver.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CellProps {
+    epsilon_r: f32,
+    sigma_k: f32,
+    mu_r: f32,
+    /// `epsilon_r * loss_tangent`, which can be averaged. The loss tangent can't.
+    loss: f32,
+}
+
+impl CellProps {
+    /// Of a perfect conductor it is air, as that is applied to the edges.
+    pub fn of(scene: &ContinuousScene, id: MaterialId) -> Self {
+        match scene.material(id).expect("scene materials are valid").kind {
+            MaterialKind::Dielectric { epsilon_r, sigma_k, mu_r, loss_tangent } => {
+                Self { epsilon_r, sigma_k, mu_r, loss: epsilon_r * loss_tangent }
+            }
+            MaterialKind::Pec => Self { epsilon_r: AIR_EPSILON_R, sigma_k: 0.0, mu_r: VACUUM_MU_R, loss: 0.0 },
+        }
+    }
+
+    /// Weighted by how often each was found.
+    pub fn mean(found: impl Iterator<Item = (Self, u32)>) -> Self {
+        let (mut sum, mut total) = ([0.0f64; 4], 0.0);
+        for (props, count) in found {
+            let count = f64::from(count);
+            for (sum, value) in sum.iter_mut().zip([props.epsilon_r, props.sigma_k, props.mu_r, props.loss]) {
+                *sum += f64::from(value) * count;
+            }
+            total += count;
+        }
+        let [epsilon_r, sigma_k, mu_r, loss] = sum.map(|sum| (sum / total) as f32);
+        Self { epsilon_r, sigma_k, mu_r, loss }
+    }
 }
 
 pub(super) fn discretise(
@@ -71,6 +117,7 @@ pub(super) fn discretise(
     d.epsilon_r = volume.epsilon_r.clone();
     d.sigma_k = volume.sigma_k.clone();
     d.mu_r = volume.mu_r.clone();
+    d.loss_tangent = volume.loss_tangent.clone();
     d.pml = pml_config(&grid, &mesher.pml_settings);
     for sheet in pec_sheets {
         d.add_pec_sheet(sheet)?;
@@ -200,19 +247,6 @@ fn pml_config(grid: &MeshGrid, settings: &PmlConfig) -> PmlConfig {
     pml
 }
 
-/// FDTD `(epsilon_r, sigma_k, mu_r)` of a material. Volumetric PEC is applied as PEC edges, so
-/// its cells stay air.
-pub(super) fn cell_props(scene: &ContinuousScene, id: MaterialId) -> (f32, f32, f32) {
-    match scene.material(id).expect("scene materials are valid").kind {
-        MaterialKind::Dielectric {
-            epsilon_r,
-            sigma_k,
-            mu_r,
-        } => (epsilon_r, sigma_k, mu_r),
-        MaterialKind::Pec => (AIR_EPSILON_R, 0.0, VACUUM_MU_R),
-    }
-}
-
 pub(super) fn is_pec(scene: &ContinuousScene, id: MaterialId) -> bool {
     scene
         .material(id)
@@ -267,8 +301,8 @@ impl<'a> Solid<'a> {
 
 /// Samples every cell at `n_sub³` points. The cell's material is the most-sampled one (ties to
 /// the higher id), its owner the shape owning most samples of that material (ties to the later
-/// shape), and ε/σ/μ the mean over all samples. Samples in the PML are taken on the domain face
-/// they extend ([`onto_interior`]).
+/// shape), and ε, σ, μ and the loss the mean over all samples. Samples in the PML are taken on the
+/// domain face they extend ([`onto_interior`]).
 pub(super) fn sample_volume(scene: &ContinuousScene, grid: &MeshGrid, n_sub: usize) -> Volume {
     let inner = interior_bounds(grid);
     let shape = grid.size.into_ndarray_shape();
@@ -278,11 +312,11 @@ pub(super) fn sample_volume(scene: &ContinuousScene, grid: &MeshGrid, n_sub: usi
         epsilon_r: Array3::from_elem(shape, AIR_EPSILON_R),
         sigma_k: Array3::zeros(shape),
         mu_r: Array3::from_elem(shape, VACUUM_MU_R),
+        loss_tangent: Array3::zeros(shape),
         samples_per_cell: (n_sub * n_sub * n_sub) as u32,
         mixed_cells: BTreeMap::new(),
     };
     let inv_n = 1.0 / n_sub as f64;
-    let total = (n_sub * n_sub * n_sub) as f64;
     // Shape ids are painter's positions, so "later shape" is the larger id; `None` ranks lowest.
     let rank = |o: Option<ShapeId>| o.map_or(0, |id| id.index() + 1);
     let mut counts: Vec<(MaterialId, u32)> = Vec::new();
@@ -316,10 +350,9 @@ pub(super) fn sample_volume(scene: &ContinuousScene, grid: &MeshGrid, n_sub: usi
                 if n_sub == 1 {
                     let p = Vector3::new(x0 + 0.5 * dx, y0 + 0.5 * dy, z0 + 0.5 * dz);
                     let (mat, owner) = eval(onto_interior(&inner, p));
-                    let (er, sk, mr) = cell_props(scene, mat);
                     v.materials[idx] = mat.0;
                     v.owners[idx] = owner;
-                    (v.epsilon_r[idx], v.sigma_k[idx], v.mu_r[idx]) = (er, sk, mr);
+                    v.set_cell(idx, CellProps::of(scene, mat));
                     continue;
                 }
 
@@ -357,17 +390,7 @@ pub(super) fn sample_volume(scene: &ContinuousScene, grid: &MeshGrid, n_sub: usi
                     .filter(|(m, _, _)| *m == dominant)
                     .max_by_key(|&&(_, o, n)| (n, rank(o)))
                     .and_then(|&(_, o, _)| o);
-                let mut sum = (0.0f64, 0.0f64, 0.0f64);
-                for &(m, n) in &counts {
-                    let (er, sk, mr) = cell_props(scene, m);
-                    let n = n as f64;
-                    sum.0 += er as f64 * n;
-                    sum.1 += sk as f64 * n;
-                    sum.2 += mr as f64 * n;
-                }
-                v.epsilon_r[idx] = (sum.0 / total) as f32;
-                v.sigma_k[idx] = (sum.1 / total) as f32;
-                v.mu_r[idx] = (sum.2 / total) as f32;
+                v.set_cell(idx, CellProps::mean(counts.iter().map(|&(m, n)| (CellProps::of(scene, m), n))));
                 if counts.len() > 1 {
                     let mut mix = counts.clone();
                     mix.sort_by_key(|&(m, _)| m);

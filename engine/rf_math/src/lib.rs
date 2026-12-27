@@ -12,7 +12,8 @@ pub mod param_search;
 pub mod search;
 pub mod tdr;
 pub use dielectric::{
-    DebyeTerm, LOSS_REFERENCE_HZ, LOSS_SHAPE_AT_INFINITY, LOSS_TERMS, loss_shape, permittivity_with_loss,
+    DebyeTerm, LOSS_REFERENCE_HZ, LOSS_SHAPE_AT_INFINITY, LOSS_TERMS, loss_shape, max_loss_tangent,
+    permittivity_with_loss,
 };
 pub use line::{LineAnalytics, LineMode, LineModes};
 pub use line_search::{LineParam, LinePlanes, LineTarget};

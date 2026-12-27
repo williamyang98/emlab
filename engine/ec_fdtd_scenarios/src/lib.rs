@@ -292,6 +292,7 @@ pub enum ScenarioId {
     MetalBoxAirFine,
     MetalBoxUneven,
     MetalBoxLossy,
+    MetalBoxFr4,
     MetalBoxMagnetic,
     CoaxRound8Cells,
     CoaxRound16Cells,
@@ -299,10 +300,11 @@ pub enum ScenarioId {
     CoaxSquare8Cells,
     CoaxSquare16Cells,
     CoaxSquare32Cells,
+    CoaxRoundFr4,
 }
 
 impl ScenarioId {
-    pub const ALL: [Self; 53] = [
+    pub const ALL: [Self; 55] = [
         Self::Dipole,
         Self::SingleEndedMicrostrip,
         Self::DifferentialPair,
@@ -349,6 +351,7 @@ impl ScenarioId {
         Self::MetalBoxAirFine,
         Self::MetalBoxUneven,
         Self::MetalBoxLossy,
+        Self::MetalBoxFr4,
         Self::MetalBoxMagnetic,
         Self::CoaxRound8Cells,
         Self::CoaxRound16Cells,
@@ -356,6 +359,7 @@ impl ScenarioId {
         Self::CoaxSquare8Cells,
         Self::CoaxSquare16Cells,
         Self::CoaxSquare32Cells,
+        Self::CoaxRoundFr4,
     ];
 
     /// The family [`Variant`](family::Variant) declaring this scenario: its slug, label,
@@ -408,6 +412,7 @@ impl ScenarioId {
             Self::MetalBoxAirFine => &metal_box::AIR_FINE,
             Self::MetalBoxUneven => &metal_box::UNEVEN,
             Self::MetalBoxLossy => &metal_box::LOSSY,
+            Self::MetalBoxFr4 => &metal_box::FR4,
             Self::MetalBoxMagnetic => &metal_box::MAGNETIC,
             Self::CoaxRound8Cells => &coax_line::ROUND_8,
             Self::CoaxRound16Cells => &coax_line::ROUND_16,
@@ -415,6 +420,7 @@ impl ScenarioId {
             Self::CoaxSquare8Cells => &coax_line::SQUARE_8,
             Self::CoaxSquare16Cells => &coax_line::SQUARE_16,
             Self::CoaxSquare32Cells => &coax_line::SQUARE_32,
+            Self::CoaxRoundFr4 => &coax_line::ROUND_FR4,
         }
     }
 

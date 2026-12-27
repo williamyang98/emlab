@@ -1009,6 +1009,7 @@ dependencies = [
  "ndarray",
  "num-complex",
  "pollster 1.0.3",
+ "rf_math",
  "thiserror 2.0.21",
  "wgpu",
 ]

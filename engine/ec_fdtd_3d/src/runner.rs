@@ -2,7 +2,7 @@ use gpu_common::memory::TrackedDevice as _;
 use cgmath::Vector3;
 use gpu_common::{
     GpuError, GpuStream,
-    ndgpuarray::{GpuBufferBinding, GpuVector3Ref},
+    ndgpuarray::{GpuBufferBinding, GpuVector3Ref, NdGpuArray},
     primitives::{AsNdArrayShape, Axis3D, HasAxis3D},
 };
 use ndarray::{Array1, Array3};
@@ -10,6 +10,7 @@ use ndarray::{Array1, Array3};
 use crate::{
     cpml::{EPSILON_0, PmlConfig},
     cut_copper::CutCopper,
+    dielectric_loss::DielectricLoss,
     error::{FdtdError, FdtdResult},
     features::{
         FarFieldId, LinePortId, LinePortSpec, LumpedPortSpec, PortId, ProbeId, ScaledProbeSpec,
@@ -33,6 +34,7 @@ use crate::{
         kernel_write_subvolume::KernelWriteSubvolume,
     },
     ntff::NtffProbeSpec,
+    scene::validate_loss_tangent,
     simulation::Simulation,
 };
 
@@ -183,6 +185,9 @@ pub struct DiscreteScene {
     pub sigma_k: Array3<f32>,
     /// Cell-centered relative permeability (`shape = [nz, ny, nx]`).
     pub mu_r: Array3<f32>,
+    /// Cell-centered loss tangent of the dielectric, at 10 GHz as `epsilon_r` (`shape = [nz, ny, nx]`). A scene in which
+    /// it isn't 0 everywhere needs about a third more GPU memory.
+    pub loss_tangent: Array3<f32>,
     pub pml: PmlConfig,
     /// Courant stability factor in `(0.0, 1.0]` used to compute `dt` from grid spacing.
     pub courant_number: f64,
@@ -215,6 +220,7 @@ impl DiscreteScene {
             epsilon_r: Array3::from_elem(size.into_ndarray_shape(), AIR_EPSILON_R),
             sigma_k: Array3::zeros(size.into_ndarray_shape()),
             mu_r: Array3::from_elem(size.into_ndarray_shape(), VACUUM_MU_R),
+            loss_tangent: Array3::zeros(size.into_ndarray_shape()),
             pml: PmlConfig::disabled(),
             courant_number: DEFAULT_COURANT_NUMBER,
             dt: 0.0,
@@ -271,6 +277,7 @@ impl DiscreteScene {
         self.epsilon_r.fill(AIR_EPSILON_R);
         self.mu_r.fill(VACUUM_MU_R);
         self.sigma_k.fill(0.0);
+        self.loss_tangent.fill(0.0);
         self.dt = self.calculate_minimum_timestep();
     }
 
@@ -465,6 +472,10 @@ impl DiscreteScene {
         self.lumped_elements.iter().cloned().chain(ports).collect()
     }
 
+    pub fn has_loss(&self) -> bool {
+        self.loss_tangent.iter().any(|&tan| tan > 0.0)
+    }
+
     /// Validates all CPU-side setup parameters (`size`, `dt`, spacing, materials, CPML, PEC
     /// sheets, lumped elements) without allocating any GPU resources.
     pub fn validate(&self) -> FdtdResult<()> {
@@ -494,6 +505,9 @@ impl DiscreteScene {
             return Err(FdtdError::InvalidMaterial(
                 "sigma_k must contain only finite, non-negative values".to_owned(),
             ));
+        }
+        for (&epsilon_r, &loss_tangent) in self.epsilon_r.iter().zip(&self.loss_tangent) {
+            validate_loss_tangent(epsilon_r, loss_tangent)?;
         }
         for sheet in &self.pec_sheets {
             sheet.validate(self.size)?;
@@ -566,7 +580,11 @@ impl DiscreteScene {
 
         let lumped_elements = self.baked_lumped_elements();
         let cut_copper = self.cut_copper.stable_with(self.dt, &self.grid_spacing);
-        let mut engine = Engine::new(device);
+        let loss_source = self.has_loss().then(|| {
+            grid.loss = Some(DielectricLoss::new(&device, self.size, self.dt, &self.epsilon_r, &self.loss_tangent));
+            &self.epsilon_r * &self.loss_tangent
+        });
+        let mut engine = Engine::new(device, grid.loss.is_some());
         let mut lumped_inductors = LumpedInductorGpuState::default();
         engine.encode_bake_materials(
             &stream,
@@ -574,6 +592,7 @@ impl DiscreteScene {
             &self.pec_sheets,
             &lumped_elements,
             &cut_copper,
+            loss_source.as_ref(),
             &mut lumped_inductors,
         )?;
         engine.stage_field_uniforms(&stream, &grid)?;
@@ -623,7 +642,8 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn new(device: wgpu::Device) -> Self {
+    /// `with_loss` is for a grid with a [`DielectricLoss`].
+    pub fn new(device: wgpu::Device, with_loss: bool) -> Self {
         gpu_common::profile_scope!("Engine::new");
         let workgroup_size = Vector3 { x: 16, y: 16, z: 1 };
         let field_workgroup_size = Vector3 { x: 32, y: 4, z: 1 };
@@ -642,7 +662,11 @@ impl Engine {
             kernel_extract_subvolume: KernelExtractSubvolume::new(device.clone()),
             kernel_lumped_inductor: KernelLumpedInductor::new(device.clone()),
             kernel_update_current: KernelUpdateCurrent::new(device.clone(), field_workgroup_size),
-            kernel_update_voltage: KernelUpdateVoltage::new(device.clone(), field_workgroup_size),
+            kernel_update_voltage: KernelUpdateVoltage::new(
+                device.clone(),
+                field_workgroup_size,
+                with_loss,
+            ),
             kernel_write_subvolume: KernelWriteSubvolume::new(device.clone()),
             params_bake_alpha_beta: GpuBufferBinding::new(
                 device.clone(),
@@ -693,6 +717,8 @@ impl Engine {
         }
     }
 
+    /// `loss_source` is `epsilon_r * loss_tangent` of each cell, for a grid with loss.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode_bake_materials(
         &mut self,
         stream: &GpuStream,
@@ -700,6 +726,7 @@ impl Engine {
         pec_sheets: &[PecSheet],
         lumped_elements: &[LumpedElement],
         cut_copper: &CutCopper,
+        loss_source: Option<&Array3<f32>>,
         lumped_inductors: &mut LumpedInductorGpuState,
     ) -> FdtdResult<()> {
         gpu_common::profile_scope!("Engine::encode_bake_materials");
@@ -723,19 +750,10 @@ impl Engine {
         self.params_bake_rlc.stage_write(stream)?;
 
         let rlc = RlcBuffers::new(self.device.clone(), grid.size);
-        stream.with_encoder(|encoder| {
-            self.kernel_bake_rlc.create_pass(
-                encoder,
-                &grid.grid_spacing.as_vec_ref(),
-                &grid.epsilon_r.gpu,
-                &grid.sigma_k.gpu,
-                &grid.mu_r.gpu,
-                &rlc.resistance.as_vec_ref(),
-                &rlc.capacitance.as_vec_ref(),
-                &rlc.inductance.as_vec_ref(),
-                &self.params_bake_rlc,
-            );
-        });
+        if let (Some(loss), Some(source)) = (&grid.loss, loss_source) {
+            self.encode_bake_loss(stream, grid, loss, source, &rlc)?;
+        }
+        self.encode_bake_cells(stream, grid, &rlc);
 
         if !pec_sheets.is_empty() || !lumped_elements.is_empty() || !cut_copper.is_empty() {
             let mut compiled = CompiledLumpedData::compile(
@@ -773,6 +791,10 @@ impl Engine {
                         rlc.resistance.get_axis(axis),
                         rlc.capacitance.get_axis(axis),
                     );
+                    if let Some(loss) = &grid.loss {
+                        let capacitance = loss.capacitance.get_axis(axis);
+                        self.kernel_apply_edge_overrides.create_loss_pass(encoder, params, &overrides_buffer, capacitance);
+                    }
                 });
             }
 
@@ -830,6 +852,61 @@ impl Engine {
         Ok(())
     }
 
+    /// `R`, `C` and `L` as the materials of the cells make them.
+    fn encode_bake_cells(&self, stream: &GpuStream, grid: &Grid, rlc: &RlcBuffers) {
+        let with_loss = grid.loss.as_ref().map(|loss| self.upload_cells(stream, &loss.epsilon_r_within_step));
+        let epsilon_r = with_loss.as_ref().unwrap_or(&grid.epsilon_r.gpu);
+        stream.with_encoder(|encoder| {
+            self.kernel_bake_rlc.create_pass(
+                encoder,
+                &grid.grid_spacing.as_vec_ref(),
+                epsilon_r,
+                &grid.sigma_k.gpu,
+                &grid.mu_r.gpu,
+                &rlc.resistance.as_vec_ref(),
+                &rlc.capacitance.as_vec_ref(),
+                &rlc.inductance.as_vec_ref(),
+                &self.params_bake_rlc,
+            );
+        });
+    }
+
+    /// `K` is to `epsilon_r * loss_tangent` what a capacitance is to `epsilon_r`. This also writes to the resistance in
+    /// `rlc`, so it goes before [`encode_bake_cells`](Self::encode_bake_cells).
+    ///
+    /// @equation(7.2.2)
+    fn encode_bake_loss(
+        &self,
+        stream: &GpuStream,
+        grid: &Grid,
+        loss: &DielectricLoss,
+        source: &Array3<f32>,
+        rlc: &RlcBuffers,
+    ) -> FdtdResult<()> {
+        loss.terms.stage_write(stream)?;
+        let source = self.upload_cells(stream, source);
+        stream.with_encoder(|encoder| {
+            self.kernel_bake_rlc.create_rc_pass(
+                encoder,
+                &grid.grid_spacing.as_vec_ref(),
+                &source,
+                &grid.sigma_k.gpu,
+                &rlc.resistance.as_vec_ref(),
+                &loss.capacitance.as_vec_ref(),
+                &self.params_bake_rlc,
+            );
+        });
+        Ok(())
+    }
+
+    /// Only for the bake, so that it takes no memory afterwards.
+    fn upload_cells(&self, stream: &GpuStream, cells: &Array3<f32>) -> NdGpuArray<f32, 3> {
+        let (nz, ny, nx) = cells.dim();
+        let on_gpu = NdGpuArray::new(self.device.clone(), [nz, ny, nx], Some("bake_cells"), None, None);
+        on_gpu.write(stream.queue(), cells);
+        on_gpu
+    }
+
     /// Lowers the inductance of the faces that are partly inside copper. Their counts are in `params_cut_faces`.
     fn encode_cut_faces(&self, stream: &GpuStream, rlc: &RlcBuffers, cut_copper: &CutCopper) {
         for axis in Axis3D::ALL {
@@ -863,19 +940,7 @@ impl Engine {
         cut_copper: &CutCopper,
     ) -> FdtdResult<RlcBuffers> {
         let rlc = RlcBuffers::new(self.device.clone(), grid.size);
-        stream.with_encoder(|encoder| {
-            self.kernel_bake_rlc.create_pass(
-                encoder,
-                &grid.grid_spacing.as_vec_ref(),
-                &grid.epsilon_r.gpu,
-                &grid.sigma_k.gpu,
-                &grid.mu_r.gpu,
-                &rlc.resistance.as_vec_ref(),
-                &rlc.capacitance.as_vec_ref(),
-                &rlc.inductance.as_vec_ref(),
-                &self.params_bake_rlc,
-            );
-        });
+        self.encode_bake_cells(stream, grid, &rlc);
 
         if !pec_sheets.is_empty() || !lumped_elements.is_empty() || !cut_copper.is_empty() {
             let mut compiled = CompiledLumpedData::compile(
@@ -1003,6 +1068,7 @@ impl Engine {
             &grid.bake_alpha_beta.as_vec_ref(),
             &grid.psi_v.as_vec_ref(),
             &grid.cpml_e.as_vec_ref(),
+            grid.loss.as_ref(),
             &self.params_update_voltage,
         );
         let current = self.kernel_update_current.create_bind_group(

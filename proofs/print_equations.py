@@ -770,14 +770,16 @@ def print_dielectric_loss(writer: LatexWriter, namespace: Namespace, config: Con
         write("0", loss.current_law)
         write("0", loss.charge_law(p))
 
-    # 7.3.1 - 7.3.6: Coefficients, the stored state, and the frequency that the steps make
+    # 7.3.1 - 7.3.8: Coefficients, the stored state, the lag, and the frequency that the steps make
     writer.write_subsection_header("Extracted symbols")
     if config.print_formatted:
         write(loss.b[p], loss.b_expr(p))
         write(loss.G[p], loss.G_expr(p))
+        write(loss.C_step, loss.C_step_expr)
         write(loss.A0, loss.A0_expr)
         write(loss.A1, loss.A1_expr)
         write(loss.Q[p, n], loss.Q_def(p))
+        write(f"{sp.latex(loss.D[p, n])} = {sp.latex(loss.D_def(p))}", loss.D_expr(p))
         write(loss.w_step, loss.w_step_expr)
 
     # 7.4.1 - 7.4.2: The update equations

@@ -45,6 +45,18 @@ In 3D, with PTFE. Both shapes have an exact formula, so all of the difference is
 
 Before cells could be cut, round copper was made of steps, and the impedance was 7.1, 4.2 and 2.0 % too low.
 
+### With loss
+
+The round cable with 8 cells, filled with FR-4 instead: εr 4.4 with a loss tangent of 0.02. This is the loss over 5 mm:
+
+| Frequency | Exact | Ours | Difference | Limit |
+| ---: | ---: | ---: | ---: | ---: |
+| 5 GHz | 0.0891 dB | 0.0901 dB | +1.1 % | 2 % |
+| 10 GHz | 0.1909 dB | 0.1930 dB | +1.1 % | 2 % |
+| 20 GHz | 0.4235 dB | 0.4285 dB | +1.2 % | 2 % |
+
+**It loses more for the same reason that it is too slow**: a wave with an εr that is 2 % too high makes 1 % more periods on the way. Finer cells bring both closer.
+
 ## Exact cross-sections in 2D
 
 These have an exact formula too, except for the coplanar line, whose formula is only close. So the difference is ours.

@@ -12,6 +12,7 @@ num-complex = { workspace = true }
 thiserror = { workspace = true }
 wgpu = { workspace = true, features = ["naga-ir"] }
 gpu_common = { path = "../gpu_common" }
+rf_math = { path = "../rf_math" }
 
 [dev-dependencies]
 pollster = { workspace = true, features = ["macro"] }

@@ -13,6 +13,7 @@ use ndarray::Array1;
 
 use crate::{
     cpml::{CpmlCoefficients, CpmlPsi, PmlConfig, bake_cpml_axis},
+    dielectric_loss::DielectricLoss,
     error::{FdtdError, FdtdResult},
     field_component::{FieldComponent, FieldTarget, HasFieldComponents},
     render::{FieldRenderShader, RenderView, encode_render},
@@ -228,6 +229,7 @@ pub struct FieldSliceRef<'a> {
 #[derive(Clone, Debug)]
 pub struct RlcBuffers {
     pub resistance: Vector3<NdGpuArray<f32, 3>>,
+    /// In a dielectric with loss, as large as it is within one step.
     pub capacitance: Vector3<NdGpuArray<f32, 3>>,
     pub inductance: Vector3<NdGpuArray<f32, 3>>,
 }
@@ -311,6 +313,8 @@ pub struct Grid {
     pub bake_alpha_beta: Vector3<NdGpuArray<[f32; 2], 3>>,
     /// VRAM-only baked current update coefficients (`phi`).
     pub bake_phi: Vector3<NdGpuArray<f32, 3>>,
+    /// `None` if no dielectric has loss.
+    pub loss: Option<DielectricLoss>,
 }
 
 impl Grid {
@@ -456,6 +460,7 @@ impl Grid {
                 Vector3 { x, y, z }
             },
             bake_phi: create_face_gpu_arrays("bake_phi"),
+            loss: None,
         }
     }
 
@@ -505,12 +510,16 @@ impl Grid {
     }
 
     /// Encodes zero-copy GPU buffer clears (`encoder.clear_buffer`) for all dynamic electromagnetic
-    /// and CPML auxiliary fields (`voltage`, `current`, `psi_v`, `psi_i`).
+    /// and CPML auxiliary fields (`voltage`, `current`, `psi_v`, `psi_i`), and the delayed voltages of dielectrics with
+    /// loss.
     pub fn encode_clear_fields(&self, encoder: &mut wgpu::CommandEncoder) {
         encoder.clear_buffer(&self.voltage.x.data, 0, None);
         encoder.clear_buffer(&self.current.x.data, 0, None);
         encoder.clear_buffer(&self.psi_v.x.data, 0, None);
         encoder.clear_buffer(&self.psi_i.x.data, 0, None);
+        if let Some(loss) = &self.loss {
+            encoder.clear_buffer(&loss.delayed_voltage.x.data, 0, None);
+        }
     }
 
     pub fn target_array(&self, target: FieldTarget) -> &NdGpuArray<f32, 3> {

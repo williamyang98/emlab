@@ -250,10 +250,6 @@ What stays as it was:
 
 ## Dielectric Loss
 
-::: info Not in the solver yet
-The equations are derived and verified. Building them into the solver is the next step of [the plan](../todo/dielectric_loss).
-:::
-
 A conductivity can't stand for the loss of a dielectric such as FR-4. Its loss tangent, $\sigma / (\omega \varepsilon)$, falls with frequency, while that of FR-4 stays about the same. What such a material has instead is charges that follow the field a little late. Each kind of charge is one term of $s$, with its weight $w_p$ and its delay $\tau_p$:
 
 $$
@@ -295,33 +291,42 @@ It is the same for the edges along x, y and z, so the indices of the place are l
 
 ### Update Equations
 
-Solving both for $V_n$ gives the coefficients. $A_0$ and $A_1$ are those of `(3.3.1)` and `(3.3.4)`, with $C_\infty$ for $C$, and $\sum_p G_p$ next to the resistor:
+Solving both for $V_n$ gives the coefficients. $A_0$ and $A_1$ are those of `(3.3.1)` and `(3.3.4)`, only with $C_\Delta$ for $C$. That is what the edge has within one step, with the part of the charges that follows at once:
 
 $$
 \begin{align}
 b_p &= \frac{\Delta t}{2 \tau_p + \Delta t} \tag{7.3.1} \\
 G_p &= \frac{w_p K b_p}{\Delta t} \tag{7.3.2} \\
-A_0 &= \frac{1}{\frac{C_\infty}{\Delta t} + \frac{1}{2R} + \sum_p G_p} \tag{7.3.3} \\
-A_1 &= A_0 \left( \frac{C_\infty}{\Delta t} - \frac{1}{2R} - \sum_p G_p \right) \tag{7.3.4} \\
-Q_{p,n} &= U_{p,n} - b_p V_n \tag{7.3.5}
+C_\Delta &= C_\infty + \Delta t \sum_p G_p \tag{7.3.3} \\
+A_0 &= \frac{1}{\frac{C_\Delta}{\Delta t} + \frac{1}{2R}} \tag{7.3.4} \\
+A_1 &= A_0 \left( \frac{C_\Delta}{\Delta t} - \frac{1}{2R} \right) \tag{7.3.5} \\
+Q_{p,n} &= U_{p,n} - b_p V_n \tag{7.3.6}
 \end{align}
+$$
+
+What moves the charges is how far they are behind the voltage, $D_p$:
+
+$$
+D_{p,n} = V_n - U_{p,n} = (1 - b_p)\, V_n - Q_{p,n} \tag{7.3.7}
 $$
 
 $$
 \begin{align}
-V_n &= A_1 V_{n-1} + A_0 \left( \bar{I}_{n-\frac{1}{2}} - {\sum I}_{n-\frac{1}{2}} + 2 \sum_p G_p \left( Q_{p,n-1} + b_p V_{n-1} \right) \right) \tag{7.4.1} \\
-Q_{p,n} &= (1 - 2 b_p)\, Q_{p,n-1} + 2 b_p (1 - b_p)\, V_{n-1} \tag{7.4.2}
+V_n &= A_1 V_{n-1} + A_0 \left( \bar{I}_{n-\frac{1}{2}} - {\sum I}_{n-\frac{1}{2}} - 2 \sum_p G_p D_{p,n-1} \right) \tag{7.4.1} \\
+Q_{p,n} &= Q_{p,n-1} + 2 b_p D_{p,n-1} \tag{7.4.2}
 \end{align}
 $$
 
 **We store $Q_p$, not $U_p$**, because the new $Q_p$ doesn't need the new voltage. Sources add their current to $V_n$ in a step of their own afterwards, and $U_p$ would miss it.
+
+In the solver, $K$ is baked like a capacitance, and the numbers that are the same for every edge are in `dielectric_loss::LossTerms`. Edges with $K = 0$ skip the sums, and a scene without any loss runs a shader without them.
 
 ### What the Steps Make of the Material
 
 They make exactly $\varepsilon(\omega)$, only at a frequency that is a little higher:
 
 $$
-\tilde{\omega} = \frac{2}{\Delta t} \tan\left( \frac{\omega \Delta t}{2} \right) \approx \omega \left( 1 + \frac{(\omega \Delta t)^2}{12} \right) \tag{7.3.6}
+\tilde{\omega} = \frac{2}{\Delta t} \tan\left( \frac{\omega \Delta t}{2} \right) \approx \omega \left( 1 + \frac{(\omega \Delta t)^2}{12} \right) \tag{7.3.8}
 $$
 
 - **At 40 GHz with a step of 0.1 ps, that is 0.005 %.** So the loss in the solver is that of the material, whatever the cells.

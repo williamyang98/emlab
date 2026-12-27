@@ -2,7 +2,10 @@
 use std::borrow::Cow;
 use bytemuck::{Pod, Zeroable};
 use cgmath::Vector3;
-use crate::cpml::{CpmlCoefficients, CpmlPsi};
+use crate::{
+    cpml::{CpmlCoefficients, CpmlPsi},
+    dielectric_loss::DielectricLoss,
+};
 use gpu_common::{
     bindings::{bind_gpu_buffer, layout_storage, layout_uniform},
     ndgpuarray::{GpuBufferBinding, NdGpuArray},
@@ -43,23 +46,39 @@ pub struct KernelUpdateVoltage {
 }
 
 impl KernelUpdateVoltage {
-    pub fn new(device: wgpu::Device, workgroup_size: Vector3<usize>) -> Self {
+    /// `with_loss` is for a grid with a [`DielectricLoss`], and slower.
+    pub fn new(device: wgpu::Device, workgroup_size: Vector3<usize>, with_loss: bool) -> Self {
         let label = "kernel_update_voltage";
-        let shader_source = Cow::from(include_str!("../../shaders/kernel_update_voltage.wgsl"));
+        let update_edge = if with_loss {
+            include_str!("../../shaders/update_edge_with_loss.wgsl")
+        } else {
+            include_str!("../../shaders/update_edge_without_loss.wgsl")
+        };
+        let shader_source: Cow<'static, str> =
+            Cow::from(format!("{}\n{update_edge}", include_str!("../../shaders/kernel_update_voltage.wgsl")));
         let shader_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(&format!("{label}:shader_module")),
             source: wgpu::ShaderSource::Wgsl(shader_source.clone()),
         });
+        let mut entries = vec![
+            layout_uniform(0, wgpu::ShaderStages::COMPUTE),        // params
+            layout_storage(1, wgpu::ShaderStages::COMPUTE, false), // V (Vx || Vy || Vz)
+            layout_storage(2, wgpu::ShaderStages::COMPUTE, true),  // I (Ix || Iy || Iz)
+            layout_storage(3, wgpu::ShaderStages::COMPUTE, true),  // alpha_beta (vec2<f32>)
+            layout_storage(4, wgpu::ShaderStages::COMPUTE, false), // psi_v (x || y || z)
+            layout_storage(5, wgpu::ShaderStages::COMPUTE, true),  // cpml_e (x || y || z)
+        ];
+        if with_loss {
+            // 7 storage buffers in total (<= WebGPU baseline limit of 8)
+            entries.extend([
+                layout_storage(6, wgpu::ShaderStages::COMPUTE, true),  // loss_capacitance (x || y || z)
+                layout_storage(7, wgpu::ShaderStages::COMPUTE, false), // delayed_voltage (x || y || z)
+                layout_uniform(8, wgpu::ShaderStages::COMPUTE),        // loss_terms
+            ]);
+        }
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some(&format!("{label}:bind_group_layout")),
-            entries: &[
-                layout_uniform(0, wgpu::ShaderStages::COMPUTE),        // params
-                layout_storage(1, wgpu::ShaderStages::COMPUTE, false), // V (Vx || Vy || Vz)
-                layout_storage(2, wgpu::ShaderStages::COMPUTE, true),  // I (Ix || Iy || Iz)
-                layout_storage(3, wgpu::ShaderStages::COMPUTE, true),  // alpha_beta (vec2<f32>)
-                layout_storage(4, wgpu::ShaderStages::COMPUTE, false), // psi_v (x || y || z)
-                layout_storage(5, wgpu::ShaderStages::COMPUTE, true),  // cpml_e (x || y || z)
-            ],
+            entries: &entries,
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(&format!("{label}:pipeline_layout")),
@@ -103,6 +122,7 @@ impl KernelUpdateVoltage {
         alpha_beta: &Vector3<&NdGpuArray<[f32; 2], 3>>,
         psi_v: &Vector3<&NdGpuArray<CpmlPsi, 3>>,
         cpml_e: &Vector3<&NdGpuArray<CpmlCoefficients, 1>>,
+        loss: Option<&DielectricLoss>,
         params: &GpuBufferBinding<Params>,
     ) -> wgpu::BindGroup {
         let nx = params.cpu.size_x as usize;
@@ -128,17 +148,29 @@ impl KernelUpdateVoltage {
         debug_assert_eq!(alpha_beta.y.elem_offset(), psi_v.y.elem_offset());
         debug_assert_eq!(alpha_beta.z.elem_offset(), psi_v.z.elem_offset());
 
+        let mut entries = vec![
+            bind_gpu_buffer(0, &params.gpu.data),
+            bind_gpu_buffer(1, &voltage.x.data),
+            bind_gpu_buffer(2, &current.x.data),
+            bind_gpu_buffer(3, &alpha_beta.x.data),
+            bind_gpu_buffer(4, &psi_v.x.data),
+            bind_gpu_buffer(5, &cpml_e.x.data),
+        ];
+        if let Some(loss) = loss {
+            debug_assert_eq!(loss.capacitance.y.elem_offset(), voltage.y.elem_offset());
+            debug_assert_eq!(loss.capacitance.z.elem_offset(), voltage.z.elem_offset());
+            debug_assert_eq!(loss.delayed_voltage.y.elem_offset(), psi_v.y.elem_offset());
+            debug_assert_eq!(loss.delayed_voltage.z.elem_offset(), psi_v.z.elem_offset());
+            entries.extend([
+                bind_gpu_buffer(6, &loss.capacitance.x.data),
+                bind_gpu_buffer(7, &loss.delayed_voltage.x.data),
+                bind_gpu_buffer(8, &loss.terms.gpu.data),
+            ]);
+        }
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(&format!("{}:bind_group", self.label)),
             layout: &self.bind_group_layout,
-            entries: &[
-                bind_gpu_buffer(0, &params.gpu.data),
-                bind_gpu_buffer(1, &voltage.x.data),
-                bind_gpu_buffer(2, &current.x.data),
-                bind_gpu_buffer(3, &alpha_beta.x.data),
-                bind_gpu_buffer(4, &psi_v.x.data),
-                bind_gpu_buffer(5, &cpml_e.x.data),
-            ],
+            entries: &entries,
         })
     }
 

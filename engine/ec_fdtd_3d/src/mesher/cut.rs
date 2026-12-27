@@ -11,7 +11,7 @@ use gpu_common::primitives::{Axis3D, HasAxis3D};
 use super::{
     Mesher,
     grid::MeshGrid,
-    rasterise::{Solid, Volume, cell_props, interior_bounds, is_pec, onto_interior},
+    rasterise::{CellProps, Solid, Volume, interior_bounds, is_pec, onto_interior},
     report::SheetPlane,
 };
 use crate::{
@@ -482,17 +482,8 @@ impl Cutter<'_> {
     fn fill_around(&self, volume: &mut Volume) {
         let solids = Solid::all_of(self.scene);
         let mut without = Vec::new();
-        let mut fill = |[k, j, i]: [usize; 3], (er, sk, mr): (f64, f64, f64)| {
-            volume.epsilon_r[[k, j, i]] = er as f32;
-            volume.sigma_k[[k, j, i]] = sk as f32;
-            volume.mu_r[[k, j, i]] = mr as f32;
-        };
-        let mean = |found: &[(f32, f32, f32)]| {
-            let n = found.len() as f64;
-            let sum = |part: fn(&(f32, f32, f32)) -> f32| found.iter().map(|m| f64::from(part(m))).sum::<f64>() / n;
-            (sum(|m| m.0), sum(|m| m.1), sum(|m| m.2))
-        };
-        let mut filled: HashMap<[usize; 3], (f64, f64, f64)> = HashMap::new();
+        let mean = |found: &[CellProps]| CellProps::mean(found.iter().map(|&props| (props, 1)));
+        let mut filled: HashMap<[usize; 3], CellProps> = HashMap::new();
         for &cell in &self.cells {
             let at = Vector3::from(cell);
             let is_mixed = volume.mixed_cells.contains_key(&[at.z, at.y, at.x]);
@@ -512,7 +503,7 @@ impl Cutter<'_> {
                 let place = self.place(p, at);
                 let (material, _) = ContinuousScene::eval_volume_of(shapes, |shape| place.of(shape));
                 if !is_pec(self.scene, material) {
-                    found.push(cell_props(self.scene, material));
+                    found.push(CellProps::of(self.scene, material));
                 }
             }
             if found.is_empty() {
@@ -530,20 +521,20 @@ impl Cutter<'_> {
                     if i >= *self.grid.size.get_axis(a) {
                         continue;
                     }
-                    if let Some(&(er, sk, mr)) = filled.get(&key(next)) {
-                        found.push((er as f32, sk as f32, mr as f32));
+                    if let Some(&props) = filled.get(&key(next)) {
+                        found.push(props);
                     } else if !self.is_copper(next) {
                         let material = MaterialId(volume.materials[[next.z, next.y, next.x]]);
-                        found.push(cell_props(self.scene, material));
+                        found.push(CellProps::of(self.scene, material));
                     }
                 }
             }
             if !found.is_empty() {
-                fill([at.z, at.y, at.x], mean(&found));
+                volume.set_cell([at.z, at.y, at.x], mean(&found));
             }
         }
         for ([i, j, k], materials) in filled {
-            fill([k, j, i], materials);
+            volume.set_cell([k, j, i], materials);
         }
     }
 

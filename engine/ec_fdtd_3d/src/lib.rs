@@ -12,7 +12,7 @@
 //!    (@pitfall(PIT-007)). `Mesher::mesh` returns a `DiscreteScene` and a `MeshReport` (a
 //!    per-id `Trace`, cell owners, mixed-cell composition and warnings); `Mesher::mesh_onto`
 //!    reuses a given grid (another scene's, or `MeshGrid::uniform`).
-//! 3. **Bake** the `DiscreteScene` (meshed ε/σ/μ, spacing, PEC sheets, lumped elements and the
+//! 3. **Bake** the `DiscreteScene` (meshed ε/σ/μ and loss, spacing, PEC sheets, lumped elements and the
 //!    declared features) into a `Simulation`, and look features up by id with
 //!    `Simulation::source`, `probe`, `port`, `line_port` and `far_field`.
 //!
@@ -31,6 +31,7 @@
 pub mod circuit;
 pub mod cpml;
 pub mod cut_copper;
+pub mod dielectric_loss;
 pub mod error;
 pub mod features;
 pub mod field_component;
