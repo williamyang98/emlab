@@ -18,20 +18,10 @@ took 10 to 25 s. For 15 lines and modes with thin copper, both say the same abou
 
 ## Why a hatch raises the impedance
 
-<svg viewBox="0 0 760 389" role="img" aria-label="The return current in a solid plane and in a hatched one, seen from above: straight lines below the trace, and lines that wind around the openings" style="width:100%;max-width:860px;font-family:inherit;font-size:14px">
-<defs><clipPath id="hatch-flow"><rect width="339.4" height="315.0"/></clipPath></defs>
-<g transform="translate(6 44)"><text x="0" y="-26" style="fill:var(--vp-c-text-1)">Solid plane</text><text x="0" y="-10" style="fill:var(--vp-c-text-2)">The current goes straight back below the trace</text><rect width="339.4" height="315.0" fill="#8a8f98" fill-opacity="0.22"/><path d="M0.0 281.5L339.4 281.5M0.0 233.0L339.4 233.0M0.0 210.9L339.4 210.9M0.0 197.6L339.4 197.6M0.0 188.0L339.4 188.0M0.0 180.2L339.4 180.2M0.0 173.3L339.4 173.3M0.0 166.9L339.4 166.9M0.0 160.6L339.4 160.6M0.0 154.4L339.4 154.4M0.0 148.1L339.4 148.1M0.0 141.7L339.4 141.7M0.0 134.8L339.4 134.8M0.0 127.0L339.4 127.0M0.0 117.4L339.4 117.4M0.0 104.1L339.4 104.1M0.0 82.0L339.4 82.0M0.0 33.5L339.4 33.5" fill="none" stroke="#d08700" stroke-width="1.5" stroke-linejoin="round"/><rect x="0" y="132.0" width="339.4" height="51.0" fill="none" style="stroke:var(--vp-c-text-1)" stroke-width="1.2" stroke-dasharray="6 4"/></g>
-<g transform="translate(414.6 44)"><text x="0" y="-26" style="fill:var(--vp-c-text-1)">Hatched plane, 0.2 mm bars and 0.6 mm gaps</text><text x="0" y="-10" style="fill:var(--vp-c-text-2)">It has to go around the openings</text><g clip-path="url(#hatch-flow)"><rect width="339.4" height="315.0" fill="#8a8f98" fill-opacity="0.22"/><path d="M21.2 327.2L84.9 390.8L148.5 327.2L84.9 263.6ZM-63.6 242.4L0.0 306.0L63.6 242.4L0.0 178.7ZM190.9 327.2L254.6 390.8L318.2 327.2L254.6 263.6ZM106.1 242.4L169.7 306.0L233.3 242.4L169.7 178.7ZM21.2 157.5L84.9 221.1L148.5 157.5L84.9 93.9ZM-63.6 72.6L0.0 136.3L63.6 72.6L0.0 9.0ZM275.8 242.4L339.4 306.0L403.1 242.4L339.4 178.7ZM190.9 157.5L254.6 221.1L318.2 157.5L254.6 93.9ZM106.1 72.6L169.7 136.3L233.3 72.6L169.7 9.0ZM21.2 -12.2L84.9 51.4L148.5 -12.2L84.9 -75.8ZM275.8 72.6L339.4 136.3L403.1 72.6L339.4 9.0ZM190.9 -12.2L254.6 51.4L318.2 -12.2L254.6 -75.8Z" style="fill:var(--vp-c-bg)"/><path d="M-4.4 312.1L0.9 312.5L6.2 311.7L11.5 309.8L18.6 306.3L29.2 299.6L60.8 276.8L77.6 266.2L84.0 262.9L87.5 263.6L106.2 275.1L140.8 299.8L152.1 306.9L158.2 309.8L163.5 311.7L168.8 312.5L174.1 312.1L183.0 309.1L191.8 304.3L233.2 275.1L251.9 263.6L255.4 262.9L261.8 266.2L278.6 276.8L308.5 298.3L318.7 305.1L329.7 310.5L333.2 311.7L338.5 312.5M-4.4 301.3L-0.9 304.4L0.9 304.4L2.2 303.3L52.1 254.6L59.2 248.8L62.8 247.6L85.7 248.2L105.2 247.5L108.7 248.0L110.5 248.8L121.1 258.0L165.5 301.6L168.8 304.4L170.6 304.4L179.4 296.3L218.3 258.0L228.9 248.8L230.7 248.0L234.2 247.5L255.4 248.2L274.9 247.5L278.4 248.0L280.2 248.8L285.5 253.0L338.5 304.4M-4.4 182.1L-0.9 179.2L1.4 179.6L46.8 217.5L61.0 227.8L68.1 231.4L73.4 233.3L80.4 234.7L85.7 234.9L92.8 234.1L98.1 232.7L105.2 229.8L110.5 226.7L124.6 216.1L168.3 179.6L170.6 179.2L216.6 217.5L228.9 226.7L236.0 230.6L243.1 233.3L250.1 234.7L255.4 234.9L262.5 234.1L269.6 232.1L274.9 229.8L282.0 225.5L294.3 216.1L338.5 179.2M-4.4 179.6L-0.9 178.0L2.7 178.6L31.7 195.5L60.4 216.7L68.5 222.0L73.4 224.7L78.7 226.7L85.7 227.6L92.8 226.1L101.3 222.0L108.7 217.1L129.9 201.1L140.7 193.7L167.1 178.6L170.6 178.0L180.5 183.1L201.4 195.5L230.2 216.7L238.2 222.0L243.1 224.7L248.4 226.7L255.4 227.6L262.5 226.1L271.4 221.8L279.0 216.7L307.7 195.5L328.6 183.1L338.5 178.0M-4.4 176.0L0.9 175.4L6.2 176.5L16.8 180.2L27.4 184.9L41.6 193.7L73.4 218.7L80.4 222.8L85.7 223.7L89.3 222.8L96.7 218.5L125.7 195.5L139.0 186.7L149.4 181.6L160.0 177.6L167.1 175.6L172.4 175.6L186.5 180.2L200.6 186.8L213.7 195.5L243.1 218.7L250.1 222.8L255.4 223.7L259.0 222.8L266.4 218.5L295.4 195.5L308.5 186.8L324.1 179.6L333.2 176.5L338.5 175.4M-4.4 171.5L4.4 171.5L13.3 173.0L22.1 175.6L30.9 179.7L43.3 188.1L74.1 215.0L80.9 220.3L84.0 221.8L85.7 221.8L87.5 221.1L92.8 217.3L124.6 189.5L133.5 183.0L140.5 178.8L151.1 174.4L161.8 171.9L170.6 171.2L179.4 172.2L186.5 173.9L193.6 176.3L200.4 179.6L205.9 183.0L218.3 192.5L245.9 216.7L251.9 221.1L253.7 221.8L255.4 221.8L258.5 220.3L265.4 215.0L294.3 189.5L306.7 180.7L313.8 177.0L321.3 174.3L329.7 172.2L338.5 171.2M-4.4 166.1L6.2 166.2L16.8 167.6L23.9 169.6L30.9 173.3L43.3 183.0L84.0 220.9L85.7 220.9L88.8 218.5L128.2 181.4L135.2 175.7L142.3 171.2L151.1 167.9L161.8 166.4L174.1 166.1L186.5 167.6L195.3 170.4L200.6 173.3L205.9 177.1L218.3 187.8L250.6 218.5L253.7 220.9L255.4 220.9L296.1 183.0L308.5 173.3L313.8 170.4L320.8 167.9L329.7 166.5L338.5 166.0M-4.4 160.4L18.6 161.1L22.1 162.0L25.6 163.9L38.0 174.9L84.0 219.5L85.7 219.5L87.1 218.5L133.5 173.2L142.3 165.2L145.8 162.8L151.1 161.1L161.8 160.5L179.4 160.5L190.0 161.5L195.3 163.9L200.6 168.3L250.4 216.7L253.7 219.5L255.4 219.5L301.4 174.9L313.8 163.9L317.3 162.0L320.8 161.1L338.5 160.4M-4.4 154.6L18.6 153.9L22.1 153.0L25.6 151.1L38.0 140.1L84.0 95.5L85.7 95.5L87.1 96.5L133.5 141.8L142.3 149.8L145.8 152.2L151.1 153.9L161.8 154.5L179.4 154.5L190.0 153.5L195.3 151.1L200.6 146.7L250.4 98.3L253.7 95.5L255.4 95.5L301.4 140.1L313.8 151.1L317.3 153.0L320.8 153.9L338.5 154.6M-4.4 148.9L6.2 148.8L16.8 147.4L23.9 145.4L30.9 141.7L43.3 132.0L84.0 94.1L85.7 94.1L88.8 96.5L128.2 133.6L135.2 139.3L142.3 143.8L151.1 147.1L161.8 148.6L174.1 148.9L186.5 147.4L195.3 144.6L200.6 141.7L205.9 137.9L218.3 127.2L250.6 96.5L253.7 94.1L255.4 94.1L296.1 132.0L308.5 141.7L313.8 144.6L320.8 147.1L329.7 148.5L338.5 149.0M-4.4 143.5L4.4 143.5L13.3 142.0L22.1 139.4L30.9 135.3L43.3 126.9L74.1 100.0L80.9 94.7L84.0 93.2L85.7 93.2L87.5 93.9L92.8 97.7L124.6 125.5L133.5 132.0L140.5 136.2L151.1 140.6L161.8 143.1L170.6 143.8L179.4 142.8L186.5 141.1L193.6 138.7L200.4 135.4L205.9 132.0L218.3 122.5L245.9 98.3L251.9 93.9L253.7 93.2L255.4 93.2L258.5 94.7L265.4 100.0L294.3 125.5L306.7 134.3L313.8 138.0L321.3 140.7L329.7 142.8L338.5 143.8M-4.4 139.0L0.9 139.6L6.2 138.5L16.8 134.8L27.4 130.1L41.6 121.3L73.4 96.3L80.4 92.2L85.7 91.3L89.3 92.2L96.7 96.5L125.7 119.5L139.0 128.3L149.4 133.4L160.0 137.4L167.1 139.4L172.4 139.4L186.5 134.8L200.6 128.2L213.7 119.5L243.1 96.3L250.1 92.2L255.4 91.3L259.0 92.2L266.4 96.5L295.4 119.5L308.5 128.2L324.1 135.4L333.2 138.5L338.5 139.6M-4.4 135.4L-0.9 137.0L2.7 136.4L31.7 119.5L60.4 98.3L68.5 93.0L73.4 90.3L78.7 88.3L85.7 87.4L92.8 88.9L101.3 93.0L108.7 97.9L129.9 113.9L140.7 121.3L167.1 136.4L170.6 137.0L180.5 131.9L201.4 119.5L230.2 98.3L238.2 93.0L243.1 90.3L248.4 88.3L255.4 87.4L262.5 88.9L271.4 93.2L279.0 98.3L307.7 119.5L328.6 131.9L338.5 137.0M-4.4 132.9L-0.9 135.8L1.4 135.4L46.8 97.5L61.0 87.2L68.1 83.6L73.4 81.7L80.4 80.3L85.7 80.1L92.8 80.9L98.1 82.3L105.2 85.2L110.5 88.3L124.6 98.9L168.3 135.4L170.6 135.8L216.6 97.5L228.9 88.3L236.0 84.4L243.1 81.7L250.1 80.3L255.4 80.1L262.5 80.9L269.6 82.9L274.9 85.2L282.0 89.5L294.3 98.9L338.5 135.8M-4.4 13.7L-0.9 10.6L0.9 10.6L2.2 11.7L52.1 60.4L59.2 66.2L62.8 67.4L85.7 66.8L105.2 67.5L108.7 67.0L110.5 66.2L121.1 57.0L165.5 13.4L168.8 10.6L170.6 10.6L179.4 18.7L218.3 57.0L228.9 66.2L230.7 67.0L234.2 67.5L253.7 66.8L274.9 67.5L278.4 67.0L280.2 66.2L285.5 62.0L338.5 10.6M-4.4 2.9L0.9 2.5L6.2 3.3L11.5 5.2L17.6 8.1L28.9 15.2L63.5 39.9L82.2 51.4L85.7 52.1L92.1 48.8L108.9 38.2L140.5 15.4L151.1 8.7L158.2 5.2L163.5 3.3L168.8 2.5L174.1 2.9L183.0 5.9L191.8 10.7L233.2 39.9L251.9 51.4L255.4 52.1L261.8 48.8L278.6 38.2L308.5 16.7L318.7 9.9L329.7 4.5L333.2 3.3L338.5 2.5" fill="none" stroke="#d08700" stroke-width="1.5" stroke-linejoin="round"/><rect x="0" y="132.0" width="339.4" height="51.0" fill="none" style="stroke:var(--vp-c-text-1)" stroke-width="1.2" stroke-dasharray="6 4"/></g></g>
-<line x1="6" y1="377" x2="30" y2="377" stroke="#d08700" stroke-width="2"/><text x="36" y="381" style="fill:var(--vp-c-text-2)">5 % of the current flows between two lines</text>
-<line x1="414.6" y1="377" x2="438.6" y2="377" style="stroke:var(--vp-c-text-1)" stroke-width="1.2" stroke-dasharray="6 4"/><text x="444.6" y="381" style="fill:var(--vp-c-text-2)">The trace, 0.2 mm above</text>
-</svg>
-
-*The microstrip of the [example](#an-example): 0.34 mm wide, on 0.2 mm of FR-4.*
-
-- **The current takes a longer way.** It can only flow in the bars, further from the trace and in a zigzag. So the
-  magnetic field takes up more space, and the inductance $L$ goes up.
+- **The current takes a longer way.** It can only flow in the bars, further from the trace and in a zigzag
+  (picture 4 [below](#step-by-step)). So the magnetic field takes up more space, and the inductance $L$ goes up.
 - **There is less copper for the electric field to end on.** Above an opening it has to reach a bar at the side or go through to
-  what is behind. So the capacitance $C$ goes down.
+  what is behind. So there is less charge (picture 3), and the capacitance $C$ goes down.
 
 Both raise the impedance $Z = \sqrt{L / C}$. They almost cancel in the speed of the wave, which depends on $L C$.
 
@@ -42,76 +32,38 @@ the trace is too far away to tell its bars apart.
 
 <!--@include: ../svgs/hatched_planes/steps.svg-->
 
-*The steps for the microstrip of the [example](#an-example). The planes are seen from above, with the edges of the trace dashed.
+*The steps for the microstrip of the [example](#an-example): 0.34 mm wide, on 0.2 mm of FR-4, over a hatch with 0.2 mm bars and
+0.6 mm gaps. The planes are seen from above, with the edges of the trace dashed.
 Stronger blue is more charge, and a tenth of the current flows between two lines.*
 
-1. **Take one period of the hatch.** The hatch repeats along the line, so what happens in one period happens in all of them.
-2. **Cut it into cells.** The traces and each hatched plane are flat sheets, seen from above. Each of their cells is copper or
-   opening.
-3. **Find the charge, for the capacitance.** Put the trace at 1 V and all other copper at 0 V. Then look for the charge on each
-   cell that makes these voltages:
-   - Start without any charge.
-   - Work out the voltage that the charge makes at each cell, and how far it is off on the copper: 1 V on the trace at first.
-   - Work out which charge would make up for that error if there were copper everywhere, which is quick. Keep only what is on
-     copper.
-   - Add as much of it as brings the voltages closest, and repeat with the error that is left. This takes 10 to 30 rounds.
+### Steps 1 and 2: one period, in cells
 
-   $C$ is the charge on the trace at the end, divided by the length of the period.
-4. **Find the current, for the inductance.** Send 1 A along the trace and back through the planes. The current can only flow in
-   copper, and at high frequency it spreads so that no magnetic field goes through the copper. The solver looks for that spread
-   in the same way: work out the field that still goes through the copper, correct the current, repeat. $L$ follows from the energy of the magnetic field.
-5. **Do steps 3 and 4 again with solid planes**, in cells of the same width.
-6. **Scale the 2D result** by what the openings changed:
+- **Take one period of the hatch.** The hatch repeats along the line, so what happens in one period happens in all of them.
+- **Cut it into cells.** The traces and each hatched plane are flat sheets, seen from above. Each of their cells is copper or
+  opening.
 
-$$
-f_C = \frac{C_\text{hatched}}{C_\text{solid}}, \quad f_L = \frac{L_\text{hatched}}{L_\text{solid}}
-\qquad\Rightarrow\qquad
-Z = Z_\text{2D} \sqrt{\frac{f_L}{f_C}}, \quad \varepsilon_\text{eff} = \varepsilon_\text{eff, 2D}\, f_C f_L
-$$
+### Step 3: the charge, for the capacitance
 
-**Why not use the $C$ and $L$ of the planar solver directly?** Its copper is flat, while 2D knows the thickness of the trace, its
-slanted sides and the solder mask. What the planar solver leaves out is nearly the same with and without openings, and so is the
-error of its cells. So both drop out of the ratios.
+Put the trace at 1 V and all other copper at 0 V. Then look for the charge on each cell that makes these voltages:
 
-### The charge, round by round
+1. Start without any charge.
+2. Work out the voltage that the charge makes at each cell, and how far it is off on the copper: 1 V on the trace at first.
+3. Work out which charge would make up for that error if there were copper everywhere, which is quick. Keep only what is on
+   copper.
+4. Add as much of it as brings the voltages closest, and go back to 2 with the error that is left. This takes 10 to 30 rounds.
+
+$C$ is the charge on the trace at the end, divided by the length of the period.
 
 <!--@include: ../svgs/hatched_planes/rounds.svg-->
 
-*The charge of step 3 for the [example](#an-example), on the hatched plane. Round 1 isn't shown, as it adds hardly any charge.*
+*The charge on the hatched plane of the [example](#an-example). Round 1 isn't shown, as it adds hardly any charge.*
 
 - **After round 2** there is too little charge. The trace lifts the voltage of the whole plane, where it should be 0 V.
-- **Rounds 3 and 4** add charge below the trace and at the edges of the openings. Far from the
-  trace there is too much at first, which later rounds take away again.
+- **Rounds 3 and 4** add charge below the trace and at the edges of the openings. Far from the trace there is too much at first,
+  which later rounds take away again.
 - **In the last round** all copper has its voltage, and $C$ doesn't change any more.
 
-### Look at it
-
-The 2D Workbench of the Transmission Line page has these steps for a line with a hatched plane. Click one to see what its number
-comes from:
-
-| Step | What it shows |
-| --- | --- |
-| **Solid planes** | The cut across the line with solid planes, which is what a line without a hatch has too |
-| **Capacitance** | The charge from above, the voltage that it makes, and how far that is off. A slider goes through the rounds of step 3 |
-| **Inductance** | The current from above as lines that wind around the openings, and the magnetic field through them |
-| **Hatched planes** | The copper, in the cells of step 2 |
-
-**Hatched** and **Solid** switch between the two solves whose ratio is taken, with the same colours. Python has the same
-pictures as arrays: [`hatch_pictures`](../python/designs#hatched-planes).
-
-### An example
-
-A microstrip of 0.34 mm on 0.2 mm of FR-4 with an εr of 4.4, copper of 5 µm, and a hatch at 45° with bars of 0.2 mm and gaps of
-0.6 mm:
-
-| | 2D, solid | Factor | 2D, hatched |
-| --- | ---: | ---: | ---: |
-| $C$ | 114.3 pF/m | × 0.822 | 94.0 pF/m |
-| $L$ | 319.7 nH/m | × 1.232 | 393.8 nH/m |
-| $Z$ | 52.9 Ω | × 1.224 | 64.7 Ω |
-| Effective εr | 3.28 | × 1.013 | 3.33 |
-
-### What the FFT is for
+#### What the FFT is for
 
 **Only for speed.** It has nothing to do with the frequency of the signal.
 
@@ -136,6 +88,72 @@ repeats three times in a millimetre.*
 With a hatched plane, the waves of the charge on each layer also reach the other one. Then there is a number for each pair of layers.
 
 This gives the same result with about a thousand times less work. Step 4 uses it too, to get the magnetic field from the current.
+
+### Step 4: the current, for the inductance
+
+Send 1 A along the trace and back through the planes. At high frequency, the current spreads so that no magnetic field goes
+through the copper. The solver looks for that spread as it does for the charge, with the field in place of the voltage:
+
+1. Start with the current all over the plane, but not in the openings.
+2. Work out the magnetic field that the current makes, and how much of it goes through the copper.
+3. Work out which current would take that field away if there were copper everywhere. Keep only what is on copper.
+4. Add as much of it as lowers the energy of the field most, and go back to 2 with the field that is left. This also takes 10 to
+   30 rounds.
+
+$L$ follows from the energy of the magnetic field at the end.
+
+<!--@include: ../svgs/hatched_planes/current.svg-->
+
+*The current in the hatched plane of the [example](#an-example). The field in the openings isn't shown, as it may stay.*
+
+- **After round 1** the current runs along the edges of all bars, also far from the trace. That is a large loop, so $L$ is much too
+  high.
+- **Rounds 3 and 5** bring it back below the trace, and the field through the copper fades.
+- **In the last round** most of it winds along the openings below the trace. What is left of the field is at the edges of the
+  copper, where the cells are too coarse to follow it.
+
+So $C$ comes from below and $L$ from above: with too few rounds, both would give an impedance that is too high.
+
+### Steps 5 and 6: solid planes, and the ratios
+
+Do steps 3 and 4 again with solid planes, in cells of the same width. Then scale the 2D result by what the openings changed:
+
+$$
+f_C = \frac{C_\text{hatched}}{C_\text{solid}}, \quad f_L = \frac{L_\text{hatched}}{L_\text{solid}}
+\qquad\Rightarrow\qquad
+Z = Z_\text{2D} \sqrt{\frac{f_L}{f_C}}, \quad \varepsilon_\text{eff} = \varepsilon_\text{eff, 2D}\, f_C f_L
+$$
+
+**Why not use the $C$ and $L$ of the planar solver directly?** Its copper is flat, while 2D knows the thickness of the trace, its
+slanted sides and the solder mask. What the planar solver leaves out is nearly the same with and without openings, and so is the
+error of its cells. So both drop out of the ratios.
+
+#### An example
+
+A microstrip of 0.34 mm on 0.2 mm of FR-4 with an εr of 4.4, copper of 5 µm, and a hatch at 45° with bars of 0.2 mm and gaps of
+0.6 mm:
+
+| | 2D, solid | Factor | 2D, hatched |
+| --- | ---: | ---: | ---: |
+| $C$ | 114.3 pF/m | × 0.822 | 94.0 pF/m |
+| $L$ | 319.7 nH/m | × 1.232 | 393.8 nH/m |
+| $Z$ | 52.9 Ω | × 1.224 | 64.7 Ω |
+| Effective εr | 3.28 | × 1.013 | 3.33 |
+
+### Look at it
+
+The 2D Workbench of the Transmission Line page has these steps for a line with a hatched plane. Click one to see what its number
+comes from:
+
+| Step | What it shows |
+| --- | --- |
+| **Solid planes** | The cut across the line with solid planes, which is what a line without a hatch has too |
+| **Capacitance** | The charge from above, the voltage that it makes, and how far that is off. A slider goes through the rounds of step 3 |
+| **Inductance** | The current from above as lines that wind around the openings, and the magnetic field through them. The slider goes through the rounds of step 4 |
+| **Hatched planes** | The copper, in the cells of step 2 |
+
+**Hatched** and **Solid** switch between the two solves whose ratio is taken, with the same colours. Python has the same
+pictures as arrays: [`hatch_pictures`](../python/designs#hatched-planes).
 
 ## The details
 
@@ -191,7 +209,7 @@ A pair is solved once for each trace, which gives a 2 by 2 matrix.
 
 ### The current
 
-A steady current doesn't pile up anywhere, so it flows along the contour lines of some hill $\psi$, as in the drawing above.
+A steady current doesn't pile up anywhere, so it flows along the contour lines of some hill $\psi$, as in picture 4 of the [steps](#step-by-step).
 How steep the hill is says how much flows there. The unknown is the height of that hill at each cell:
 
 - **On copper**, it can have any shape. The right one has no field through the copper, as at high frequency.
