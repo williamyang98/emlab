@@ -16,7 +16,7 @@ use sim_report::{InfoRow, Report};
 use transmission_line_2d::{HatchEffect, Line2d};
 use transmission_line_3d::{Line3d, TransmissionLineResults, TransmissionLineSimulation};
 
-use crate::{checks, running::Env};
+use crate::{checks, hatched_converged, running::Env};
 
 const MM: f64 = 1e-3;
 /// Copper this thin is nearly the same in 3D as the flat sheets that 2D has for a hatch.
@@ -28,6 +28,10 @@ pub enum HatchedLine {
     ChargeInVolume,
     /// The loss of their copper, against finite differences.
     CopperLossInVolume,
+    /// A slow line, for the speed of the planar solver and that it stops late enough.
+    ThinPairGuards,
+    /// The same for ten quicker ones.
+    Presets,
     /// Bars at 45°, with the loss of the copper.
     Diagonal,
     /// Bars along the trace, which is above one of them.
@@ -44,9 +48,11 @@ pub enum HatchedLine {
 }
 
 impl HatchedLine {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::ChargeInVolume,
         Self::CopperLossInVolume,
+        Self::ThinPairGuards,
+        Self::Presets,
         Self::Diagonal,
         Self::OverBar,
         Self::OverOpenings,
@@ -61,6 +67,8 @@ impl HatchedLine {
         match self {
             Self::ChargeInVolume => "line_hatched/charge_in_volume",
             Self::CopperLossInVolume => "line_hatched/copper_loss_in_volume",
+            Self::ThinPairGuards => "line_hatched/thin_pair_guards",
+            Self::Presets => "line_hatched/presets",
             Self::Diagonal => "line_hatched/microstrip_45deg",
             Self::OverBar => "line_hatched/microstrip_over_bar",
             Self::OverOpenings => "line_hatched/microstrip_over_openings",
@@ -76,6 +84,8 @@ impl HatchedLine {
         match self {
             Self::ChargeInVolume => "Hatched plane, charge",
             Self::CopperLossInVolume => "Hatched plane, loss of the copper",
+            Self::ThinPairGuards => "Hatched plane, pair on a thin dielectric",
+            Self::Presets => "Hatched planes, ten lines",
             Self::Diagonal => "Hatched plane, microstrip at 45°",
             Self::OverBar => "Hatched plane, trace over a bar",
             Self::OverOpenings => "Hatched plane, trace over openings",
@@ -89,7 +99,12 @@ impl HatchedLine {
 
     /// Whether it compares with 3D. The others are for 2D alone, and need no GPU.
     pub(crate) fn is_3d(self) -> bool {
-        !matches!(self, Self::ChargeInVolume | Self::CopperLossInVolume)
+        !matches!(self, Self::ChargeInVolume | Self::CopperLossInVolume) && !self.is_converged()
+    }
+
+    /// Whether it compares with the converged result of the same solver.
+    pub(crate) fn is_converged(self) -> bool {
+        matches!(self, Self::ThinPairGuards | Self::Presets)
     }
 }
 
@@ -102,6 +117,8 @@ pub(crate) async fn compare(env: Env, line: HatchedLine) -> Result<Report, Strin
     match line {
         HatchedLine::ChargeInVolume => charge_in_volume(env).await,
         HatchedLine::CopperLossInVolume => copper_loss_in_volume(env).await,
+        HatchedLine::ThinPairGuards => hatched_converged::compare_thin_pair(env).await,
+        HatchedLine::Presets => hatched_converged::compare_presets(env).await,
         HatchedLine::Diagonal => compare_diagonal(env).await,
         HatchedLine::OverBar => compare_effect(env, below(microstrip(single), straight, 0.0), 0.02).await,
         HatchedLine::OverOpenings => compare_effect(env, below(microstrip(single), straight, 0.4), 0.02).await,

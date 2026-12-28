@@ -5056,7 +5056,6 @@ dependencies = [
  "pcb_stackup",
  "planar_mom",
  "rf_math",
- "scope",
 ]
 
 [[package]]

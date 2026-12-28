@@ -476,8 +476,8 @@ plane too. The other hatches with thick copper, the limits of the tests, and wha
 | `engine/page_line/src/hatch_view.rs` | The steps and views in the 2D Workbench |
 | `web_app/scripts/draw_hatch_figures.py` | Draws the figures of the steps, the rounds and the FFT from the solver. Run it again when that changes |
 
-`cargo run --release -p transmission_line_2d --example profile_hatched` times each part for a few lines, and prints what the hatches
-change with all digits. Compare both before and after a change to the solver. In the browser, the FFTs use the SIMD of
-WebAssembly, which `.cargo/config.toml` turns on.
+To make it faster, [benchmark](../guide/benchmark#hatched-planes) the scenarios `line_hatched/thin_pair_guards` and `line_hatched/presets`.
+In the browser, the FFTs use the SIMD of WebAssembly, which `.cargo/config.toml` turns on. The benchmarks don't measure that, but
+the Profiler of the Transmission Line page does.
 
 It runs [as a job](./web_workers) of its own beside those of the fields, so it doesn't hold up the page.

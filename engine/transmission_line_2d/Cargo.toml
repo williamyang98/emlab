@@ -10,6 +10,3 @@ line_design = { path = "../line_design" }
 pcb_stackup = { path = "../pcb_stackup" }
 planar_mom = { path = "../planar_mom" }
 rf_math = { path = "../rf_math" }
-
-[dev-dependencies]
-scope = { path = "../scope" }

@@ -342,6 +342,7 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 | `engine/ec_fdtd_scenarios/src/cases/stripline.rs` | Striplines in 3D | No, needs a GPU |
 | `engine/board_scenarios/src/lines.rs` | The same line in 2D and 3D | No, needs a GPU |
 | `engine/board_scenarios/src/hatched.rs` | Hatched planes in 2D, against the solve of the volume | Yes |
+| `engine/board_scenarios/src/hatched_converged.rs` | That the solver for hatched planes in 2D stops late enough, for eleven lines | Yes |
 | `engine/board_scenarios/src/hatched.rs` | Hatched planes in 2D and 3D | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/coax_line.rs` | Coaxial cables in 3D | No, needs a GPU |
 | `engine/transmission_line_3d/tests/transmission_line_pipeline.rs` | That finer cells measure the same line, that a port on a hatched plane measures the same as one on a solid plane, and the loss of a stripline | No, needs a GPU |

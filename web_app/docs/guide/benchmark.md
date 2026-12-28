@@ -83,6 +83,23 @@ compare, and passes if both give the same result:
 | `pool_trace/olimex_usb_pair` | the USB pair of the Olimex ESP32-PoE, a dense board with 4 layers |
 | `pool_via/four_layer` | the first design of the Via page |
 
+### Hatched planes
+
+Two scenarios are for the speed of the [planar solver](../design/planar_mom), and solve nothing else. Both need no GPU:
+
+| scenario | what it solves |
+|---|---|
+| `line_hatched/thin_pair_guards` | a pair with guards on 50 µm of polyimide, the slowest line that we know |
+| `line_hatched/presets` | ten lines, most of which take a few milliseconds |
+
+```sh
+cargo run -p bench_scenarios --release -- -s line_hatched/thin_pair_guards line_hatched/presets
+```
+
+They pass if the capacitance, the inductance and the loss of the copper are within 0.1 % of the same solver with a
+residual of 1e-8. So a change that only stops earlier fails. If a change moves the converged result itself, such as
+other cells, the numbers in `board_scenarios/src/hatched_converged.rs` need to be found again.
+
 ## What a run writes
 
 ```text

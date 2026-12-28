@@ -15,7 +15,7 @@ const CURRENT_AT_EDGES: f64 = 0.55;
 const LOOP_TOLERANCE: f64 = 2e-3;
 /// What a cell weighs in the preconditioner if it is only partly copper, and by how much to multiply one over the
 /// resistance of its rest. The solution is the same with any. These were found by counting rounds: up to 40 % fewer
-/// than with 1 and 1, and close to the best for all lines of `profile_hatched`.
+/// than with 1 and 1, and close to the best for `line_hatched/thin_pair_guards` and all of `line_hatched/presets`.
 const EDGES_WEIGH: f64 = 0.5;
 const REST_WEIGHS: f64 = 3.0;
 
