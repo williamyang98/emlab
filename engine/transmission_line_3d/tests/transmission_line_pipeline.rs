@@ -3,12 +3,13 @@
 //! formulas is checked by `ec_fdtd_scenarios`.
 
 use cgmath::Vector3;
-use ec_fdtd_3d::{DiscreteScene, MaterialKind, MeshReport};
+use ec_fdtd_3d::{DiscreteScene, MaterialKind, MeshReport, PulsedRun as _, pulsed_run::run_to_completion};
 use gpu_common::{primitives::Axis3D, tests::get_test_context};
 use pcb_stackup::{PcbStackup, StackupLayer};
+use rf_math::LineLoss;
 use transmission_line_3d::{
     Broadside, CoplanarGuard, CoupledExcitationMode, GuardStitchingVias, HatchAngle, Line3d, LineConfig, LinePreset,
-    LineResultKind, LineTopology, PlaneHatch,
+    LineResultKind, LineTopology, PlaneHatch, TransmissionLineResults, TransmissionLineSimulation,
     simulate_transmission_line,
 };
 
@@ -178,6 +179,7 @@ async fn gpu_ports_measure_the_same_from_a_hatched_plane_as_from_a_solid_one() {
     let ctx = get_test_context().await;
     let mut solid = Line3d(LineConfig::from_preset(LinePreset::StriplineSingle));
     solid.settings_3d.resolution_m = 0.05e-3;
+    solid.stackup.set_loss_tangent(None);
     let z0 = async |line: &Line3d| {
         let mode = simulate_transmission_line(&ctx, line).await.unwrap().modes().single.unwrap();
         // All of the field is in the same material, up to what goes through the openings
@@ -524,6 +526,69 @@ fn discrete_scene_verifies_differential_gap_solder_mask_flow_and_gcpw_guards() {
         sy,
         upper_plane_z
     ));
+}
+
+#[test]
+fn every_dielectric_has_the_loss_of_its_layer() {
+    let mut line = LineConfig::from_preset(LinePreset::MicrostripSingle);
+    line.stackup.set_loss_tangent(Some(0.02));
+    line.hatch_below = Some(PlaneHatch { bar_m: 0.2e-3, gap_m: 0.4e-3, ..PlaneHatch::default() });
+    for (loss_tangent, expected) in [(Some(0.02), true), (None, false)] {
+        line.stackup.set_loss_tangent(loss_tangent);
+        let (_, discrete, _) = Line3d(line.clone()).mesh().unwrap();
+        assert_eq!(discrete.has_loss(), expected);
+        // Cells that are partly air have less of both
+        let cells = discrete.epsilon_r.iter().zip(&discrete.loss_tangent);
+        let without = cells.filter(|&(&er, &tan)| er > 3.0 && tan < 0.015).count();
+        assert_eq!(without == 0, expected, "{without}");
+    }
+}
+
+/// Between two planes all of the field is in the board, so the loss tangent of the line is that of the board.
+#[pollster::test]
+async fn gpu_a_stripline_loses_what_its_board_takes() {
+    let ctx = get_test_context().await;
+    let mut line = Line3d(LineConfig::from_preset(LinePreset::StriplineSingle));
+    line.settings_3d.resolution_m *= 1.6;
+    line.stackup.set_loss_tangent(None);
+    let ideal = simulate_transmission_line(&ctx, &line).await.unwrap();
+    assert_eq!(ideal.median_loss_tangent, Some(0.0));
+    line.stackup.set_loss_tangent(Some(0.02));
+    let lossy = simulate_transmission_line(&ctx, &line).await.unwrap();
+    let found = lossy.median_loss_tangent.unwrap();
+    assert!((found / 0.02 - 1.0).abs() < 0.04, "{found}");
+    assert_eq!(lossy.modes(), ideal.modes(), "they are those without loss");
+    let hz = 20e9;
+    let expected = LineLoss { loss_tangent: 0.02, ..LineLoss::from(ideal.modes().single.unwrap()) }.db_per_m(hz);
+    let measured = lossy.signal_loss_at(hz).unwrap().db_per_m(hz);
+    assert!((measured.total() / expected.total() - 1.0).abs() < 0.12, "{measured:?}, {expected:?}");
+    let least = |results: &TransmissionLineResults| match &results.kind {
+        LineResultKind::SingleEnded(line) => line.min_s21_db.unwrap(),
+        LineResultKind::Coupled(_) => unreachable!("it is one trace"),
+    };
+    assert!(least(&lossy) < least(&ideal));
+
+    // The line without loss keeps up, whoever takes the steps
+    let stream = ctx.stream(Some("line_with_loss"));
+    let (mut sim, run) = TransmissionLineSimulation::from_config(stream, line).unwrap().0.into_parts();
+    let total = run.total_steps();
+    for step in 0..5 {
+        let updates: Vec<_> =
+            run.sources().iter().enumerate().map(|(i, &source)| (source, run.source_sample(step, i))).collect();
+        sim.update_sources(&updates).unwrap();
+        sim.step();
+        sim.sample_probes(&run.probes()).unwrap();
+    }
+    while sim.current_step() < total {
+        let left = total - sim.current_step();
+        run.step_nonblocking(&mut sim, left).unwrap();
+        ctx.poll_once();
+    }
+    run_to_completion(&run, &mut sim).await.unwrap();
+    let again = run.results(total).median_loss_tangent.unwrap();
+    assert!((again / found - 1.0).abs() < 1e-3, "{again}, {found}");
+    run.reset(&mut sim);
+    assert_eq!(run.results(0).median_loss_tangent, None);
 }
 
 #[test]

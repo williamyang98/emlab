@@ -74,7 +74,7 @@ pub use probes::{
     ProbeHandle, ProbeReduction, ProbeRegion, ProbeSample, ProbeSpec, ProbeTicket,
     VectorProbeHandle, VectorProbeSpec,
 };
-pub use pulsed_run::PulsedRun;
+pub use pulsed_run::{Alongside, PulsedRun};
 pub use render::{
     FieldRenderShader, ReadSpec, RenderTarget, RenderView, RgbaImage, TextureSpec, WriteSpec,
 };

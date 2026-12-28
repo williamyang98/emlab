@@ -3,7 +3,7 @@
 
 use ec_fdtd_3d::MeshSummary;
 use rf_math::{
-    LineAnalytics, LineMode, LineModes, TwoPortNetworkResult, extract_two_port_network, median,
+    Complex64, LineAnalytics, LineLoss, LineMode, LineModes, TwoPortNetworkResult, extract_two_port_network, median,
 };
 
 use crate::{CoupledExcitationMode, Line3d};
@@ -67,6 +67,9 @@ pub enum LineResultKind {
 }
 
 /// Complete post-processed output of a 3D transmission-line simulation.
+///
+/// The impedances and permittivities are those of the line without loss. The waveforms, networks and S-parameters have
+/// the loss of the dielectrics. The copper is perfect.
 #[derive(Clone, Debug)]
 pub struct TransmissionLineResults {
     pub dt_s: f64,
@@ -75,6 +78,10 @@ pub struct TransmissionLineResults {
     pub complete: bool,
     pub mesh: MeshSummary,
     pub analytics: Option<LineAnalytics>,
+    /// In-band `(freq_ghz, loss tangent)` of the dielectrics and the air as a whole, for the mode that carries a signal.
+    /// See [`LineLoss::loss_tangent`]. 0 without loss, and empty if it wasn't measured.
+    pub loss_tangent_curve: Vec<[f64; 2]>,
+    pub median_loss_tangent: Option<f64>,
     pub kind: LineResultKind,
 }
 
@@ -126,6 +133,77 @@ impl TransmissionLineResults {
         Some(LineMode { z0_ohms: z0_ohms?, eps_eff: eps_eff? })
     }
 
+    /// The same mode with the loss of the dielectrics.
+    pub fn signal_loss_at(&self, freq_hz: f64) -> Option<LineLoss> {
+        let loss_tangent = between_points(&self.loss_tangent_curve, freq_hz * 1e-9)?;
+        Some(LineLoss { loss_tangent, ..LineLoss::from(self.signal_mode_at(freq_hz)?) })
+    }
+
+    /// The same from the medians over the pulse's band, for any frequency.
+    pub fn signal_loss(&self) -> Option<LineLoss> {
+        let modes = self.modes();
+        let mode = modes.single.or_else(|| modes.differential())?;
+        Some(LineLoss { loss_tangent: self.median_loss_tangent?, ..LineLoss::from(mode) })
+    }
+
+    /// The network of the mode that carries a signal.
+    fn signal_network(&self) -> Option<&TwoPortNetworkResult> {
+        match &self.kind {
+            LineResultKind::SingleEnded(line) => Some(&line.network),
+            LineResultKind::Coupled(pair) => pair.odd_network.as_ref(),
+        }
+    }
+
+    /// For materials that have no loss.
+    pub(crate) fn with_no_loss(mut self) -> Self {
+        let [_, eps_eff] = self.signal_curves();
+        self.loss_tangent_curve = eps_eff.iter().map(|&[ghz, _]| [ghz, 0.0]).collect();
+        self.median_loss_tangent = (!self.loss_tangent_curve.is_empty()).then_some(0.0);
+        self
+    }
+
+    /// Measures the loss with `reference`, which is the same run of the same line without loss.
+    ///
+    /// How much a wave fades between the ports of one run says little: the waves that the launch sends beside the line,
+    /// and what the sides of the grid leave of them, change it by up to 40 % of the loss of a microstrip. They are the
+    /// same in both runs.
+    pub(crate) fn compared_with(self, reference: Self, config: &Line3d) -> Self {
+        let loss_tangent_curve = Extraction::new(config).loss_tangent_curve(&self, &reference);
+        let loss_tangents: Vec<f64> = loss_tangent_curve.iter().map(|point| point[1]).collect();
+        let kind = match (self.kind, reference.kind) {
+            (LineResultKind::SingleEnded(line), LineResultKind::SingleEnded(reference)) => {
+                LineResultKind::SingleEnded(Box::new(SingleEndedLineResult {
+                    z0_curve: reference.z0_curve,
+                    eps_eff_curve: reference.eps_eff_curve,
+                    median_z0_ohms: reference.median_z0_ohms,
+                    median_eps_eff: reference.median_eps_eff,
+                    ..*line
+                }))
+            }
+            (LineResultKind::Coupled(pair), LineResultKind::Coupled(reference)) => {
+                let pair = *pair;
+                LineResultKind::Coupled(Box::new(CoupledLineResult {
+                    time_ns: pair.time_ns,
+                    v1_a: pair.v1_a,
+                    v1_b: pair.v1_b,
+                    v2_a: pair.v2_a,
+                    v2_b: pair.v2_b,
+                    even_network: pair.even_network,
+                    odd_network: pair.odd_network,
+                    mode_balance_ratio: pair.mode_balance_ratio,
+                    ..*reference
+                }))
+            }
+            (kind, _) => kind,
+        };
+        Self {
+            median_loss_tangent: (!loss_tangents.is_empty()).then(|| median(&loss_tangents)),
+            loss_tangent_curve,
+            kind,
+            ..self
+        }
+    }
+
     /// The frequencies that [`Self::signal_mode_at`] was measured at.
     pub fn signal_band_hz(&self) -> Option<(f64, f64)> {
         let [z0, eps] = self.signal_curves().map(|curve| Some((curve.first()?[0], curve.last()?[0])));
@@ -145,9 +223,10 @@ struct Extraction {
 }
 
 impl Extraction {
-    /// `highest` is the part of the pulse's band to use for solid planes.
-    fn new(config: &Line3d, highest: f64) -> Self {
+    fn new(config: &Line3d) -> Self {
         let run = config.run_settings();
+        // The part of the pulse's band to use for solid planes
+        let highest = if config.is_coupled() { 0.65 } else { 0.70 };
         let hatch_band_hz = config.hatch_band_hz();
         Self {
             port_separation_m: run.port_separation_m,
@@ -161,6 +240,35 @@ impl Extraction {
         let min_nfft = if self.is_symmetric_section { 1 << 17 } else { 1 << 14 };
         let network = extract_two_port_network(v1, i1, v2, i2, dt, self.port_separation_m, z_ref_ohms, 1, min_nfft);
         if self.is_symmetric_section { network.as_symmetric_section(self.port_separation_m) } else { network }
+    }
+
+    /// How much a wave fades from the first port to the second, for each metre.
+    fn nepers_per_m(&self, network: &TwoPortNetworkResult, k: usize) -> f64 {
+        let ports = [(network.v1_f[k], network.i1_f[k]), (network.v2_f[k], network.i2_f[k])];
+        let [first, second] = if self.is_symmetric_section {
+            // Without the waves that come back
+            ports.map(|(v, i)| (v + network.z0_port1[k] * i).norm())
+        } else {
+            ports.map(|(v, i): (Complex64, Complex64)| (v * i.conj()).re.max(0.0).sqrt())
+        };
+        (first / second).ln() / self.port_separation_m
+    }
+
+    /// See [`TransmissionLineResults::loss_tangent_curve`].
+    fn loss_tangent_curve(&self, run: &TransmissionLineResults, reference: &TransmissionLineResults) -> Vec<[f64; 2]> {
+        let Some((with, without)) = run.signal_network().zip(reference.signal_network()) else { return Vec::new() };
+        if with.freqs_hz != without.freqs_hz {
+            return Vec::new();
+        }
+        let (from, to) = self.band_hz;
+        let in_band = without.freqs_hz.iter().copied().enumerate().filter(|(_, hz)| (from..=to).contains(hz));
+        let point = |(k, hz): (usize, f64)| {
+            let mode = LineMode { z0_ohms: without.z0_port1[k].re, eps_eff: without.eps_eff[k] };
+            let fades = self.nepers_per_m(with, k) - self.nepers_per_m(without, k);
+            let is_measured = mode.eps_eff.is_finite() && mode.eps_eff >= 0.9 && fades.is_finite();
+            is_measured.then(|| [hz * 1e-9, LineLoss::fading_by(mode, fades, hz).loss_tangent])
+        };
+        in_band.filter_map(point).collect()
     }
 }
 
@@ -178,7 +286,7 @@ pub(crate) fn extract_single_ended(
     let dt = mesh.dt_s;
     let n = v1.len().min(i1.len()).min(v2.len()).min(i2.len());
     let time_ns: Vec<f64> = (0..n).map(|k| (k as f64) * dt * 1e9).collect();
-    let extraction = Extraction::new(config, 0.70);
+    let extraction = Extraction::new(config);
     let analytics = config.analytics().and_then(Result::ok);
     let z_ref = analytics.map_or(50.0, |a| a.nominal_z0_ohms());
 
@@ -242,6 +350,8 @@ pub(crate) fn extract_single_ended(
         complete,
         mesh,
         analytics,
+        loss_tangent_curve: Vec::new(),
+        median_loss_tangent: None,
         kind: LineResultKind::SingleEnded(Box::new(SingleEndedLineResult {
             network,
             time_ns,
@@ -291,7 +401,7 @@ pub(crate) fn extract_coupled(
     .min()
     .unwrap_or(0);
     let time_ns: Vec<f64> = (0..n).map(|k| (k as f64) * dt * 1e9).collect();
-    let extraction = Extraction::new(config, 0.65);
+    let extraction = Extraction::new(config);
     let analytics = config.analytics().and_then(Result::ok);
     // Without ground there is only one mode
     let excitation = if config.has_ground() {
@@ -408,6 +518,8 @@ pub(crate) fn extract_coupled(
         complete,
         mesh,
         analytics,
+        loss_tangent_curve: Vec::new(),
+        median_loss_tangent: None,
         kind: LineResultKind::Coupled(Box::new(CoupledLineResult {
             excitation,
             time_ns,

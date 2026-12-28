@@ -30,12 +30,13 @@ pub fn line_f_max_hz(height_m: f64, epsilon_r: f64) -> f64 {
     C0_SI / (8.0 * height_m * epsilon_r.max(1.0).sqrt())
 }
 
-fn dielectric_material(label: &str, epsilon_r: f32, kind: DielectricKind) -> Material {
+fn dielectric_material(layer: &StackupLayer) -> Option<Material> {
+    let StackupLayerKind::Dielectric { material, epsilon_r, loss_tangent, kind, .. } = &layer.kind else { return None };
     let color = match kind {
         DielectricKind::Dielectric => [0.16, 0.45, 0.24, 0.45],
         DielectricKind::SolderMask => [0.10, 0.52, 0.42, 0.35],
     };
-    Material::dielectric(label, epsilon_r, 0.0, 1.0, color)
+    Some(Material::dielectric(material, *epsilon_r, 0.0, 1.0, color).with_loss_tangent(loss_tangent.unwrap_or(0.0)))
 }
 
 /// Every setting of a run that [`Settings3d`] can leave to the board and the cells.
@@ -413,12 +414,8 @@ impl Line3d {
     /// What flows into the openings of the plane `idx`: the material on its far side from the traces.
     fn hatch_fill(&self, idx: usize, is_below: bool) -> Material {
         let beyond = if is_below { Some(idx + 1) } else { idx.checked_sub(1) };
-        match beyond.and_then(|i| self.stackup.layers.get(i)).map(|layer| &layer.kind) {
-            Some(StackupLayerKind::Dielectric { material, epsilon_r, kind, .. }) => {
-                dielectric_material(material, *epsilon_r, *kind)
-            }
-            _ => Material::air(),
-        }
+        let layer = beyond.and_then(|i| self.stackup.layers.get(i));
+        layer.and_then(dielectric_material).unwrap_or_else(Material::air)
     }
 
     /// The line, its launch and its ports as a [`ContinuousScene`] in metres. All copper is a perfect conductor, as only
@@ -476,12 +473,8 @@ impl Line3d {
 
         // 1. All dielectric layers in the stackup
         for (idx, layer) in self.stackup.layers.iter().enumerate() {
-            if let StackupLayerKind::Dielectric {
-                material,
-                epsilon_r,
-                kind,
-                ..
-            } = &layer.kind
+            if let StackupLayerKind::Dielectric { kind, .. } = &layer.kind
+                && let Some(material) = dielectric_material(layer)
             {
                 let (mut z0, mut z1) = z.layer_spans[idx];
                 let mask_m = z1 - z0;
@@ -499,7 +492,6 @@ impl Line3d {
                 if z1 <= z0 {
                     continue;
                 }
-                let material = dielectric_material(material, *epsilon_r, *kind);
                 if let Some(row) = covered.filter(|_| is_mask && sig_t > 0.0) {
                     // As thick over the copper and on its sides as on the bare board
                     let guards = self.guard_y_spans().into_iter().flatten();

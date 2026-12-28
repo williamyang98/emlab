@@ -365,7 +365,7 @@ class LineConfig:
     def copper_roughness_m(self) -> float | None:
         """Roughness of the copper of the traces and the ground: Rz, as in data sheets of foils. 0 is
         smooth copper, which still has a loss from its skin effect, and `None` is copper without any
-        loss. Only `transmission_line_2d.loss` uses it: in 3D, lines have no loss."""
+        loss. Only `transmission_line_2d.loss` uses it: in 3D, copper is perfect."""
     @property
     def settings_2d(self) -> Settings2d: ...
     @property

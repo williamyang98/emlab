@@ -1,6 +1,8 @@
 //! [`PulsedRun`]: stepping a [`Simulation`] that is driven by a finite pulse and read through
 //! scalar probes, shared by the designs that measure a network's response.
 
+use std::sync::{Mutex, MutexGuard};
+
 use gpu_common::GpuError;
 
 use crate::{
@@ -11,7 +13,7 @@ use crate::{
 
 /// What drives and what records one run of a [`Simulation`]. It does not own the simulation, so
 /// the caller can also render it, stream its fields or step it some other way.
-pub trait PulsedRun {
+pub trait PulsedRun: Sized {
     /// What the probes' samples are turned into.
     type Results;
 
@@ -29,10 +31,19 @@ pub trait PulsedRun {
     /// The results after `steps_completed` steps, from the samples that have been read back.
     fn results(&self, steps_completed: usize) -> Self::Results;
 
+    /// A second simulation that takes the same steps, if the results compare the two.
+    fn alongside(&self) -> Option<&Alongside<Self>> {
+        None
+    }
+
     /// Queues `steps` steps from wherever `sim` is, with their source updates and probe samples,
     /// and submits them. Blocks while the probes' readback rings are full; where that is not
     /// possible (`wasm32`), use [`Self::step_nonblocking`].
     fn step(&self, sim: &mut Simulation, steps: usize) -> Result<(), String> {
+        // First, so that its samples are back before those of `sim`
+        if let Some(other) = self.alongside() {
+            other.step_to(sim.current_step() + steps)?;
+        }
         if steps == 0 {
             return Ok(());
         }
@@ -50,7 +61,10 @@ pub trait PulsedRun {
 
     /// Queues as many of `max_steps` as fit the probes' readback rings, and returns how many.
     fn step_nonblocking(&self, sim: &mut Simulation, max_steps: usize) -> Result<usize, String> {
-        let steps = max_steps.min(sim.max_probe_samples_before_ring_full(&self.probes()));
+        let mut steps = max_steps.min(sim.max_probe_samples_before_ring_full(&self.probes()));
+        if let Some(other) = self.alongside() {
+            steps = steps.min(other.room_from(sim.current_step())?);
+        }
         if steps == 0 {
             sim.flush();
             return Ok(0);
@@ -69,6 +83,9 @@ pub trait PulsedRun {
 
     /// Clears the fields and probe histories, ready for step 0.
     fn reset(&self, sim: &mut Simulation) {
+        if let Some(other) = self.alongside() {
+            other.run.reset(&mut other.sim());
+        }
         sim.reset_fields();
         let mut updates = Vec::new();
         stage_drive(self, 0, &mut updates);
@@ -77,8 +94,67 @@ pub trait PulsedRun {
     }
 }
 
+/// A [`Simulation`] that follows the one of a [`PulsedRun`], step by step. Whoever steps the run only has to know about
+/// the first one.
+pub struct Alongside<R> {
+    sim: Mutex<Simulation>,
+    run: R,
+}
+
+impl<R: PulsedRun> Alongside<R> {
+    pub fn new(sim: Simulation, run: R) -> Self {
+        Self { sim: Mutex::new(sim), run }
+    }
+
+    pub fn run(&self) -> &R {
+        &self.run
+    }
+
+    fn sim(&self) -> MutexGuard<'_, Simulation> {
+        self.sim.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Steps up to `target`. The last step of the run also sends the samples that don't fill a batch.
+    fn step_to(&self, target: usize) -> Result<(), String> {
+        let mut sim = self.sim();
+        let steps = target.saturating_sub(sim.current_step());
+        if steps == 0 {
+            return Ok(());
+        }
+        self.run.step(&mut sim, steps)?;
+        if sim.current_step() >= self.run.total_steps() {
+            // The samples also arrive without their tickets
+            drop(self.run.flush_probes(&mut sim).map_err(|e| e.to_string())?);
+        }
+        Ok(())
+    }
+
+    /// How many steps after `step` it can take without blocking. Catches up with `step` as far as it can.
+    fn room_from(&self, step: usize) -> Result<usize, String> {
+        let (behind, room) = {
+            let (sim, probes) = (self.sim(), self.run.probes());
+            // The samples that don't fill the last batch need a place too
+            let batch = probes.iter().map(|probe| probe.spec().batch_size).max().unwrap_or(0);
+            let room = sim.max_probe_samples_before_ring_full(&probes).saturating_sub(batch);
+            (step.saturating_sub(sim.current_step()), room)
+        };
+        let caught_up = behind.min(room);
+        self.step_to(step - (behind - caught_up))?;
+        Ok(if caught_up < behind { 0 } else { room - caught_up })
+    }
+
+    /// Waits for the samples of all steps so far.
+    async fn read_probes(&self) -> Result<(), String> {
+        drop(self.run.flush_probes(&mut self.sim()).map_err(|e| e.to_string())?);
+        for probe in self.run.probes() {
+            probe.read_history().await.map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
+
 /// Replaces `updates` with every source's drive during `step`.
-fn stage_drive<R: PulsedRun + ?Sized>(
+fn stage_drive<R: PulsedRun>(
     run: &R,
     step: usize,
     updates: &mut Vec<(SourceHandle, f32)>,
@@ -96,6 +172,9 @@ pub async fn run_to_completion(run: &impl PulsedRun, sim: &mut Simulation) -> Re
     run.flush_probes(sim).map_err(|e| e.to_string())?;
     for probe in run.probes() {
         probe.read_history().await.map_err(|e| e.to_string())?;
+    }
+    if let Some(other) = run.alongside() {
+        other.read_probes().await?;
     }
     Ok(())
 }

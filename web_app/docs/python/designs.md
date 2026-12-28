@@ -72,7 +72,16 @@ for roughness_m in (None, 0.0, 3e-6):
   flexible one the 0.003 of polyimide, and `LineConfig()` has none.
 - **The copper** loses if `copper_roughness_m` is given. It is Rz, as in the data sheet of a foil, and 0 is smooth copper.
   The ground counts too, and copper without thickness has no loss.
-- **Only 2D has loss.** In 3D, lines have none.
+- **In 3D, only the dielectrics have loss.** The results have it at the frequencies that were measured, in the same form:
+
+```python
+measured = line_3d.simulate(context, line).loss
+in_2d = line_2d.loss(line, solved, measured.freqs_hz)
+print(np.median(measured.dielectric_db_per_m / in_2d.dielectric_db_per_m))
+```
+
+3D takes twice as long for a line whose dielectrics have a loss tangent, as it runs a second time without it to
+[compare the two](../design/line_page#what-each-solver-gives).
 
 ## Comparing with a formula
 

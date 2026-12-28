@@ -74,6 +74,18 @@ pub struct PyLineLoss {
     copper_db_per_m: Reals,
 }
 
+impl PyLineLoss {
+    pub(crate) fn new(py: Python<'_>, freqs_hz: Vec<f64>, lost: &[DbPerM]) -> Self {
+        let of = |read: fn(&DbPerM) -> f64| reals(py, lost.iter().map(read).collect());
+        Self {
+            total_db_per_m: of(DbPerM::total),
+            dielectric_db_per_m: of(|lost| lost.dielectric),
+            copper_db_per_m: of(|lost| lost.copper),
+            freqs_hz: reals(py, freqs_hz),
+        }
+    }
+}
+
 /// The loss of `config`, or of its differential mode, from what `solve(config)` gave. Solves nothing again.
 #[pyfunction]
 fn loss(
@@ -94,13 +106,7 @@ fn loss(
         value_err("the loss of the copper isn't known for some shapes, and for hatched planes if some copper has no thickness: copper_roughness_m=None leaves it out")
     })?;
     let lost: Vec<DbPerM> = freqs.iter().map(|&f| loss.db_per_m(f)).collect();
-    let of = |read: fn(&DbPerM) -> f64| reals(py, lost.iter().map(read).collect());
-    Ok(PyLineLoss {
-        total_db_per_m: of(DbPerM::total),
-        dielectric_db_per_m: of(|lost| lost.dielectric),
-        copper_db_per_m: of(|lost| lost.copper),
-        freqs_hz: reals(py, freqs),
-    })
+    Ok(PyLineLoss::new(py, freqs, &lost))
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

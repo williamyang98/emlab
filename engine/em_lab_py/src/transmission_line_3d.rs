@@ -15,6 +15,7 @@ use crate::{
     fdtd_3d::{PyContinuousScene, PyDiscreteScene, PyMeshReport, PyMesher},
     line_design::{PyLineConfig, PySettings3d},
     rf_math::{PyLineModes, PyTwoPortNetworkResult},
+    transmission_line_2d::PyLineLoss,
     value_err,
 };
 
@@ -93,6 +94,9 @@ pulsed_simulation_class! {
 /// the pulse's band. Those that do not apply to the line or its excitation, and those that no
 /// sample has arrived for yet, are `None`.
 ///
+/// The dielectrics have the loss of their layers, and the copper is perfect. The impedances and
+/// permittivities are those without loss. The waveforms and networks are those with it.
+///
 /// Field names match `em_lab.electrostatic_2d.TemParameters`.
 #[pyclass(
     name = "TransmissionLineResults",
@@ -128,6 +132,11 @@ pub struct PyTransmissionLineResults {
     eps_eff_even: Option<f64>,
     eps_eff_odd: Option<f64>,
     coupling_k: Option<f64>,
+    /// Loss tangent of the dielectrics and the air as a whole, like `TemResults2d.loss_tangent`:
+    /// the median over the pulse's band.
+    loss_tangent: Option<f64>,
+    /// What the dielectrics take of the only mode or the differential one, over the pulse's band.
+    loss: Option<Py<PyLineLoss>>,
 }
 
 impl PyTransmissionLineResults {
@@ -137,6 +146,10 @@ impl PyTransmissionLineResults {
                 .map(|inner| Py::new(py, PyTwoPortNetworkResult { inner }))
                 .transpose()
         };
+        let points = results.loss_tangent_curve.iter().map(|point| point[0] * 1e9);
+        let lost = points.filter_map(|hz| Some((hz, results.signal_loss_at(hz)?.db_per_m(hz))));
+        let (freqs_hz, lost): (Vec<f64>, Vec<_>) = lost.unzip();
+        let loss = (!lost.is_empty()).then(|| Py::new(py, PyLineLoss::new(py, freqs_hz, &lost))).transpose()?;
         let waveforms = PyDict::new(py);
         let add =
             |name: &str, samples: Vec<f64>| waveforms.set_item(name, samples.into_pyarray(py));
@@ -160,6 +173,8 @@ impl PyTransmissionLineResults {
             eps_eff_even: None,
             eps_eff_odd: None,
             coupling_k: None,
+            loss_tangent: results.median_loss_tangent,
+            loss,
         };
         Ok(match results.kind {
             LineResultKind::SingleEnded(line) => {

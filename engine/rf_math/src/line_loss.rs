@@ -99,6 +99,20 @@ impl LineLoss {
         [end * (1.0 - through * through) / bounced, (1.0 - end * end) * through / bounced]
     }
 
+    /// The line whose dielectrics make a wave fade by `nepers_per_m` at a frequency, with perfect copper.
+    pub fn fading_by(mode: LineMode, nepers_per_m: f64, freq_hz: f64) -> Self {
+        let mut line = Self::from(mode);
+        // As for little loss, and then what the rest of the formula makes of it
+        line.loss_tangent = (-2.0 * nepers_per_m / (line.radians_per_m(freq_hz) * loss_shape(freq_hz).im)).max(0.0);
+        for _ in 0..3 {
+            let fades = line.propagation_per_m(freq_hz).re;
+            if fades > 0.0 {
+                line.loss_tangent *= nepers_per_m / fades;
+            }
+        }
+        line
+    }
+
     /// What the dielectrics take alone, and what the copper takes on top.
     pub fn db_per_m(&self, freq_hz: f64) -> DbPerM {
         let db = |copper| 20.0 / LN_10 * self.propagation_with(copper, freq_hz).re;
@@ -127,6 +141,16 @@ mod tests {
         assert!((found.dielectric / dielectric - 1.0).abs() < 1e-3, "{found:?}, {dielectric}");
         assert!((found.copper / (db * resistance / 100.0) - 1.0).abs() < 0.02, "{found:?}");
         assert!((found.total() / db - line.propagation_per_m(10e9).re).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_line_is_found_from_how_it_fades() {
+        for (loss_tangent, hz) in [(0.0, 5e9), (0.002, 1e9), (0.02, 10e9), (0.1, 40e9)] {
+            let line = LineLoss { loss_tangent, ..LineLoss::from(MODE) };
+            let found = LineLoss::fading_by(MODE, line.propagation_per_m(hz).re, hz);
+            assert!((found.loss_tangent - loss_tangent).abs() < 1e-5, "{loss_tangent}, {found:?}");
+        }
+        assert_eq!(LineLoss::fading_by(MODE, -0.1, 1e9).loss_tangent, 0.0);
     }
 
     /// A quarter of a wave between ports that it doesn't match, half of one, and a line that matches.

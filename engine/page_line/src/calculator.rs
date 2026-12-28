@@ -74,21 +74,30 @@ fn capitalised(text: &str) -> String {
     chars.next().map_or(String::new(), |first| first.to_uppercase().chain(chars).collect())
 }
 
-/// The loss that 2D works out at `hz`. `None` before there are results.
-fn loss_rows(line: &LineConfig, numbers: Option<LineNumbers>, hz: f64) -> Vec<ComparedRow<'static>> {
+/// The loss of both solvers at `hz`: `measured` is what 3D found for the dielectrics. `None` before there are results.
+fn loss_rows(
+    line: &LineConfig,
+    numbers: Option<LineNumbers>,
+    measured: Option<Option<LineLoss>>,
+    hz: f64,
+) -> Vec<ComparedRow<'static>> {
     let at_hz = |loss: Option<LineLoss>| loss.map(|loss| loss.db_per_m(hz));
     // That of the copper isn't always known
     let all = numbers.map(|numbers| at_hz(numbers.loss(line)));
     let dielectric = numbers.map(|numbers| at_hz(numbers.dielectric_loss()));
-    let row = |label: &str, help: &'static str, loss: Option<Option<DbPerM>>, read: fn(&DbPerM) -> f64| {
+    let measured = measured.map(at_hz);
+    // Copper is perfect in 3D, so it only has all of the loss if that is what the design asks for
+    let all_measured = measured.map(|loss| loss.filter(|_| line.copper_surface().is_none()));
+    let row = |label: &str, help: &'static str, losses: [Option<Option<DbPerM>>; 2], read: fn(&DbPerM) -> f64| {
         let text = |loss: Option<DbPerM>| loss.map_or_else(|| "n/a".to_owned(), |loss| format!("{:.2}", read(&loss)));
-        let none = || Some("n/a".to_owned());
-        ComparedRow { label: label.to_owned(), help, cells: vec![loss.map(text), none()] }
+        ComparedRow { label: label.to_owned(), help, cells: losses.map(|loss| loss.map(text)).to_vec() }
     };
     vec![
-        row("Loss (dB/m)", "How much weaker a signal gets for each metre. Of the odd mode of a pair", all, DbPerM::total),
-        row("in dielectrics", "From their loss tangents", dielectric, |loss| loss.dielectric),
-        row("in copper", "From the resistance of its skin, where the current flows", all, |loss| loss.copper),
+        row("Loss (dB/m)", "How much weaker a signal gets for each metre. Of the odd mode of a pair", [all, all_measured], DbPerM::total),
+        row("in dielectrics", "From their loss tangents", [dielectric, measured], |loss| loss.dielectric),
+        row("in copper", "From the resistance of its skin, where the current flows. Not in 3D", [all, all_measured], |loss| {
+            loss.copper
+        }),
     ]
 }
 
@@ -162,7 +171,8 @@ impl LinePage {
         .map(|(source, is_current)| ComparedColumn { title: source.name(), color: source.color(dark), is_current });
         let modes = [quick, fdtd.map(|run| run.results.modes())];
         let mut rows = mode_rows(&self.design, &modes);
-        rows.extend(loss_rows(&self.design, numbers, self.loss_ghz * 1e9));
+        let measured = fdtd.map(|run| run.results.signal_loss());
+        rows.extend(loss_rows(&self.design, numbers, measured, self.loss_ghz * 1e9));
         ui::comparison_table(ui, COLUMN_WIDTH, &columns, &rows);
     }
 

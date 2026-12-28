@@ -20,18 +20,20 @@ impl LineConfig {
         }
     }
 
-    /// This line with only what 3D uses. It has no loss, so what the materials are called doesn't matter either.
+    /// This line with only what 3D uses. Its copper is perfect, and what the materials are called doesn't matter.
     pub fn for_3d_only(&self) -> Self {
         let mut line = Self {
             label: String::new(),
-            stackup: self.stackup.clone().without_loss(),
+            stackup: self.stackup.clone(),
             copper_roughness_m: None,
             settings_2d: Settings2d::default(),
             ..self.clone()
         };
         for layer in &mut line.stackup.layers {
-            if let StackupLayerKind::Dielectric { material, .. } = &mut layer.kind {
+            if let StackupLayerKind::Dielectric { material, loss_tangent, .. } = &mut layer.kind {
                 material.clear();
+                // One that isn't known is no loss
+                loss_tangent.get_or_insert(0.0);
             }
         }
         line
@@ -73,6 +75,10 @@ impl LineConfig {
                 let format: &dyn Fn(f64) -> String = if param.is_length() { &length } else { &plain };
                 number(&self.param_symbol(param), from, to, format);
             }
+        }
+        for (from, to) in before.stackup.layers.iter().zip(&self.stackup.layers) {
+            let tan = |layer: &StackupLayer| f64::from(layer.loss_tangent().unwrap_or(0.0));
+            number(&format!("loss tangent of {}", to.name), tan(from), tan(to), &|x| format!("{x:.4}"));
         }
         if let (Some(from), Some(to)) = (before.broadside, self.broadside) {
             number("BS", from.offset_m, to.offset_m, &length);
@@ -177,7 +183,10 @@ mod tests {
         assert!(line.is_same_in_2d(&other), "the field is the same");
         other.stackup.set_loss_tangent(Some(0.01));
         assert!(!line.is_same_in_2d(&other));
-        assert!(other.changes_in_3d_since(&line, LengthUnit::Mm).is_empty(), "3D has no loss");
+        let changes = other.changes_in_3d_since(&line, LengthUnit::Mm);
+        assert!(!changes.is_empty() && changes.iter().all(|c| c.starts_with("loss tangent of ")), "{changes:?}");
+        other.stackup.set_loss_tangent(Some(0.0));
+        assert!(other.changes_in_3d_since(&line, LengthUnit::Mm).is_empty(), "3D has perfect copper");
         other = line.clone();
         other.settings_2d.max_ratio = 1.4;
         assert!(!line.is_same_in_2d(&other));

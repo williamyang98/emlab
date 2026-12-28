@@ -184,9 +184,26 @@ The formulas have no loss of their own. These numbers are how much their impedan
 
 ## Loss
 
-In 2D, in dB/m. 3D lines have no loss, so the two can't be compared.
+In dB/m. Both solvers have the loss of the dielectrics, and only 2D that of the copper. What a hatched plane adds to that is [above](#hatched-planes).
 
 **From the dielectrics.** A line with a single dielectric all around loses $\pi f \sqrt{\varepsilon_r} \tan\delta / c$, whatever its shape. At 10 GHz, a stripline and a stripline pair in FR-4 agree with it to within 0.1 %, which is also the limit. At other frequencies the [material itself](../derivations/3d_ec_fdtd) is the limit: from 1 to 40 GHz its loss tangent is within 12 % of the given one.
+
+**The dielectrics in 3D agree with 2D.** This is the loss tangent of the whole line, by how much 3D is higher. It is the median over the frequencies of the run, with the usual cells:
+
+| Line | 3D to 2D |
+| --- | ---: |
+| Microstrip | +4.9 % |
+| Microstrip pair | +3.2 % |
+| Coplanar microstrip, and the pair | +3.0 %, +2.3 % |
+| Broadside microstrip pair, and with guards | +2.4 %, +2.8 % |
+| Flexible pair | +2.1 % |
+| Striplines, all six | −1.2 to +0.3 % |
+| Stripline over a hatched plane, bars of 0.15 mm and gaps of 0.3 mm | +0.2 % |
+| Microstrip over the same | +0.7 % |
+
+- **Striplines are the test of the solver**, as all of their field is in the board: their loss tangent has to be that of the FR-4.
+- **Open lines lose more in 3D at high frequencies.** More of the field of a microstrip goes into the board there, so its effective εr and its loss rise. 2D is for low frequencies. With 3 mm between the ports and twice the usual way to them, 3D is 0 to 1 % higher at 5 to 10 GHz, and 12 % at 60 GHz.
+- **At a single frequency it is less exact**: up to 15 % from 2D for open lines, and 7 to 9 % for most striplines, but 24 % at the lowest frequency of one. There, a wave hardly fades over the short distance between the ports.
 
 **From the copper**, for the slanted sides that etched traces have. There is no formula for them. Instead, the line is solved again with copper that is really 0.5 µm thinner and thicker, on very fine cells, and its inductance compared. This is how far the squares per metre are off, for copper of 35 µm:
 
@@ -255,7 +272,7 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 
 - **A measurement** of a line or a pair, and one that is long enough for losses.
 - **A measurement or another solver for [hatched planes](#hatched-planes).** Only our own solvers are compared with each other.
-- **Loss in 3D**, to compare that of 2D with.
+- **Loss of the copper in 3D**, to compare that of 2D with.
 - **Shifted and mirrored broadside traces.** Only our 2D solver does them, and the tests only check that they are sensible. Those right above each other are only compared with [our 3D solver](#the-same-line-in-2d-and-3d).
 - **A reference from someone else** for coplanar lines of thick copper, slanted sides and solder mask. Only [our own two solvers](#the-same-line-in-2d-and-3d) are compared. The formula for coplanar lines is for copper without thickness, and 35 µm lower the impedance by 5 to 12 %.
 
@@ -276,7 +293,7 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 | `engine/ec_fdtd_scenarios/src/cases/stripline.rs` | Striplines in 3D | No, needs a GPU |
 | `engine/board_scenarios/src/lines.rs` | The same line in 2D and 3D, and hatched planes | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/coax_line.rs` | Coaxial cables in 3D | No, needs a GPU |
-| `engine/transmission_line_3d/tests/transmission_line_pipeline.rs` | That finer cells measure the same line, and that a port on a hatched plane measures the same as one on a solid plane | No, needs a GPU |
+| `engine/transmission_line_3d/tests/transmission_line_pipeline.rs` | That finer cells measure the same line, that a port on a hatched plane measures the same as one on a solid plane, and the loss of a stripline | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/terminated_line.rs` | The same line with five meshes | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/stepped_sparams.rs` | The wide piece | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/lumped_load.rs` | What is at the end of the line | No, needs a GPU |

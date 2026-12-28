@@ -64,18 +64,26 @@ pub(crate) fn title(preset: LinePreset) -> &'static str {
     }
 }
 
+/// These also compare the loss of the dielectrics, which takes 3D twice as long.
+const WITH_LOSS: [LinePreset; 3] =
+    [LinePreset::MicrostripSingle, LinePreset::MicrostripDifferential, LinePreset::FlexDifferential];
+
 pub(crate) async fn compare(env: Env, preset: LinePreset) -> Result<Report, String> {
     let config = LineConfig::from_preset(preset);
-    let in_2d = env.solve(Line2d(config.clone()).prepare()?).await?.modes();
+    let results_2d = env.solve(Line2d(config.clone()).prepare()?).await?;
+    let in_2d = results_2d.modes();
 
     // The impedance and the permittivity of a microstrip rise with frequency, and 2D is for low ones
     let mut line = Line3d(config);
+    if !WITH_LOSS.contains(&preset) {
+        line.stackup = line.stackup.clone().without_loss();
+    }
     let f_max_hz = 0.25 * line.run_settings().f_max_hz;
     line.settings_3d.f_max_hz = Some(f_max_hz);
-    let in_3d = env
+    let results_3d = env
         .simulate(|ctx| Ok(TransmissionLineSimulation::from_config(ctx.stream(Some("line_3d")), line)?.0.into_parts()))
-        .await?
-        .modes();
+        .await?;
+    let in_3d = results_3d.modes();
 
     let modes = [
         ("", in_2d.single, in_3d.single),
@@ -99,13 +107,20 @@ pub(crate) async fn compare(env: Env, preset: LinePreset) -> Result<Report, Stri
         let name = format!("Effective εr{of_mode}, 3D to 2D");
         report.metrics.push(checks::ratio(&name, eps_eff, (1.0, ""), 0.98..=1.02));
     }
+    if WITH_LOSS.contains(&preset) {
+        let in_3d = results_3d.median_loss_tangent.ok_or("the 3D simulation has no loss")?;
+        // More of the field is in the board at high frequencies, and 2D is for low ones
+        let both = [in_3d, results_2d.loss_tangent];
+        report.metrics.push(checks::ratio("Loss tangent of the line, 3D to 2D", both, (1.0, ""), 0.97..=1.06));
+    }
     Ok(report)
 }
 
 /// A stripline with one plane hatched: first the one that the ports measure from, then the other. In the middle between
 /// the planes, both are the same line. And a small microstrip, where a hatch does the most.
 pub(crate) async fn compare_hatched(env: Env) -> Result<Report, String> {
-    let solid = LineConfig::from_preset(LinePreset::StriplineSingle);
+    let mut solid = LineConfig::from_preset(LinePreset::StriplineSingle);
+    solid.stackup = solid.stackup.without_loss();
     let mut microstrip = LineConfig {
         stackup: PcbStackup::microstrip_2layer(0.2e-3, FR4_EPSILON_R, 0.018e-3, None),
         topology: LineTopology::SingleEnded { width_m: 0.34e-3 },

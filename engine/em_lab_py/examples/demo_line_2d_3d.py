@@ -65,13 +65,17 @@ def main() -> None:
     print(f"Solved in {seconds_2d:.2f} s in 2D and {seconds_3d:.1f} s in 3D")
     compare(results_2d.tem.modes, results_3d.modes)
 
-    # The copper and the dielectrics turn some of the signal into heat. In 3D, the line has no loss
+    # The copper and the dielectrics turn some of the signal into heat. In 3D, only the dielectrics do
     loss = transmission_line_2d.loss(line, results_2d, np.array(LOSS_AT_GHZ) * 1e9)
-    print("\nOnly in 2D: loss (dB/m)      dielectric    copper     total")
-    for ghz, dielectric, copper, total in zip(
-        LOSS_AT_GHZ, loss.dielectric_db_per_m, loss.copper_db_per_m, loss.total_db_per_m
+    in_3d = np.full(len(LOSS_AT_GHZ), np.nan)
+    if results_3d.loss is not None:
+        measured = results_3d.loss
+        in_3d = np.interp(loss.freqs_hz, measured.freqs_hz, measured.dielectric_db_per_m, left=np.nan, right=np.nan)
+    print("\nLoss (dB/m)                  dielectric     in 3D    copper     total")
+    for ghz, dielectric, dielectric_3d, copper, total in zip(
+        LOSS_AT_GHZ, loss.dielectric_db_per_m, in_3d, loss.copper_db_per_m, loss.total_db_per_m
     ):
-        print(f"  at {ghz:>4.0f} GHz                 {dielectric:>10.2f}{copper:>10.2f}{total:>10.2f}")
+        print(f"  at {ghz:>4.0f} GHz                 {dielectric:>10.2f}{dielectric_3d:>10.2f}{copper:>10.2f}{total:>10.2f}")
 
     network = results_3d.network or results_3d.odd_network
     if network is None:

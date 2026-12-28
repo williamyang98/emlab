@@ -37,7 +37,7 @@ impl MeasurementsView {
     fn name_and_help(self) -> (&'static str, &'static str) {
         match self {
             Self::Size => ("One Size", "What 2D gives over a range of one size"),
-            Self::Loss => ("Loss over Frequency", "What the dielectrics and the copper take of the signal, in 2D"),
+            Self::Loss => ("Loss over Frequency", "What the dielectrics and the copper take of the signal. 3D only has that of the dielectrics"),
             Self::Impedance => ("Z over Frequency", "Measured in 3D. 2D has one value for all frequencies"),
             Self::Permittivity => {
                 ("εr over Frequency", "The effective εr, measured in 3D. 2D has one value for all frequencies")
@@ -266,11 +266,23 @@ impl LinePage {
             });
     }
 
-    /// What the line loses over frequency in 2D, and in which of its materials.
+    /// What the line loses over frequency, and in which of its materials.
     fn loss_ui(&self, ui: &mut egui::Ui) {
         let numbers = self.quick.results().map(LineNumbers::from);
         ui::padded(ui, |ui| match numbers.and_then(|numbers| numbers.loss(&self.design)) {
-            Some(loss) => ui::cartesian_plot(ui, "line:loss", &loss_plot(&loss)),
+            Some(loss) => {
+                let mut plot = loss_plot(&loss);
+                if let Some(run) = self.fdtd_run_so_far().filter(|run| run.is_pair == self.design.is_coupled()) {
+                    let old = if run.is_current { "" } else { ", old design" };
+                    let at = |hz: f64| Some(run.results.signal_loss_at(hz)?.db_per_m(hz).dielectric);
+                    let ghz = run.results.loss_tangent_curve.iter().map(|point| point[0]).filter(|ghz| *ghz <= LOSS_GHZ.1);
+                    let curve: Vec<_> = ghz.filter_map(|ghz| Some([ghz, at(ghz * 1e9)?])).collect();
+                    if !curve.is_empty() {
+                        plot.series.push(PlotSeries::dashed(format!("Dielectrics in 3D{old}"), curve));
+                    }
+                }
+                ui::cartesian_plot(ui, "line:loss", &plot);
+            }
             None => {
                 let why = if numbers.is_some() { self.why_no_copper_loss() } else { "2D has no results yet." };
                 ui.centered_and_justified(|ui| ui.weak(why));

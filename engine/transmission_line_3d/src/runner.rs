@@ -1,9 +1,10 @@
 //! [`TransmissionLineSimulation`]: bakes a [`DiscreteScene`] into a [`Simulation`], resolves
 //! launch sources and [`PortProbe`]s by label from [`ContinuousScene`], drives the line with a
 //! broadband Gaussian pulse (balanced opposing sources for stripline), and extracts
-//! [`TransmissionLineResults`].
+//! [`TransmissionLineResults`]. A line with loss is simulated twice, once without it.
 
 use ec_fdtd_3d::{
+    Alongside,
     ContinuousScene, DiscreteScene, MeshReport, MeshSummary, SourceId,
     probes::{PortProbe, ProbeHandle},
     pulsed_run::{PulsedRun, run_to_completion},
@@ -49,6 +50,8 @@ pub struct TransmissionLineProbeSet {
     pub pulse: Vec<f32>,
     pub total_steps: usize,
     pub trace_z: usize,
+    /// The same line without loss, if it has any.
+    without_loss: Option<Box<Alongside<Self>>>,
 }
 
 impl PulsedRun for TransmissionLineProbeSet {
@@ -96,8 +99,26 @@ impl PulsedRun for TransmissionLineProbeSet {
         self.total_steps
     }
 
+    fn alongside(&self) -> Option<&Alongside<Self>> {
+        self.without_loss.as_deref()
+    }
+
     fn results(&self, steps_completed: usize) -> TransmissionLineResults {
         gpu_common::profile_scope!("TransmissionLineProbeSet::results");
+        let results = self.of_this_simulation(steps_completed);
+        let Some(without_loss) = &self.without_loss else { return results.with_no_loss() };
+        let samples = |run: &Self| run.probes().iter().map(|probe| probe.history().len()).min();
+        // It is behind if the caller took the steps, and not this run
+        if samples(without_loss.run()) < samples(self) {
+            return results;
+        }
+        results.compared_with(without_loss.run().of_this_simulation(steps_completed), &self.config)
+    }
+}
+
+impl TransmissionLineProbeSet {
+    /// The results without those of [`PulsedRun::alongside`].
+    fn of_this_simulation(&self, steps_completed: usize) -> TransmissionLineResults {
         match &self.ports {
             BakedLinePorts::SingleEnded { port1, port2 } => {
                 let (v1, i1) = port1.extract_vi_from_history();
@@ -198,6 +219,25 @@ impl TransmissionLineSimulation {
         report: &MeshReport,
     ) -> Result<Self, String> {
         gpu_common::profile_scope!("TransmissionLineSimulation::from_meshed");
+        let mut without_loss = None;
+        if discrete.has_loss() {
+            let mut discrete = discrete.clone();
+            discrete.loss_tangent.fill(0.0);
+            let Self { sim, handles } = Self::bake(stream.clone(), config.clone(), scene, discrete, report)?;
+            without_loss = Some(Box::new(Alongside::new(sim, handles)));
+        }
+        let mut simulation = Self::bake(stream, config, scene, discrete, report)?;
+        simulation.handles.without_loss = without_loss;
+        Ok(simulation)
+    }
+
+    fn bake(
+        stream: GpuStream,
+        config: Line3d,
+        scene: &ContinuousScene,
+        discrete: DiscreteScene,
+        report: &MeshReport,
+    ) -> Result<Self, String> {
         // Resolve feature IDs before baking
         let launches = config.launches()?.into_iter();
         let source_specs = launches
@@ -288,6 +328,7 @@ impl TransmissionLineSimulation {
                 pulse,
                 total_steps,
                 trace_z,
+                without_loss: None,
             },
         })
     }

@@ -18,6 +18,7 @@ from .ec_fdtd_3d import (
 from .gpu import GpuContext, GpuStream
 from .line_design import LineConfig, Settings3d
 from .rf_math import LineModes, TwoPortNetworkResult
+from .transmission_line_2d import LineLoss
 
 
 def run_settings(config: LineConfig) -> Settings3d:
@@ -104,6 +105,9 @@ class TransmissionLineResults:
     over the pulse's band. Those that do not apply to the line or its excitation, and those that no
     sample has arrived for yet, are `None`.
 
+    The dielectrics have the loss of their layers, and the copper is perfect. The impedances and
+    permittivities are those without loss. The waveforms and networks are those with it.
+
     Field names match `em_lab.electrostatic_2d.TemParameters`."""
 
     @property
@@ -155,6 +159,15 @@ class TransmissionLineResults:
     @property
     def coupling_k(self) -> float | None:
         """`(z0_even - z0_odd) / (z0_even + z0_odd)`."""
+    @property
+    def loss_tangent(self) -> float | None:
+        """Loss tangent of the dielectrics and the air as a whole at 10 GHz, for the only mode or the
+        differential one: the median over the pulse's band. `transmission_line_2d.solve` gives the
+        same as `loss_tangent`. It needs the steps to be taken by this module, see `simulate`."""
+    @property
+    def loss(self) -> LineLoss | None:
+        """What the dielectrics take of that mode, at the frequencies of the pulse's band. The copper
+        takes nothing."""
 
 
 def simulate(
@@ -165,6 +178,11 @@ def simulate(
     mesher: Mesher | None = None,
 ) -> TransmissionLineResults:
     """Meshes, bakes and runs a line. Releases the GIL.
+
+    If a dielectric has a loss tangent, a second simulation without loss takes the same steps, and
+    the loss is what differs. This takes about twice as long and twice the GPU memory. The second
+    one follows `run`, `step` and `step_nonblocking` of `TransmissionLineSimulation`, but not steps
+    that you take with its `simulation`.
 
     Pass `scene` to simulate your own version of `build(config)`, with shapes added or carved away.
     The results still take the pulse and the distance between the ports from `config`. `mesher`

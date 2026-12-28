@@ -107,12 +107,12 @@ fn gpu_a_hatched_plane_is_solved_in_2d_and_3d() {
     wait_for_2d(&mut h);
     assert_eq!(h.state().chip(), "2D only");
     h.get_by_label_contains("the hatch is much finer than the wave");
-    // Those of 3D, and that of the copper and with it the total in 2D, as this copper has no thickness
-    assert_eq!(h.query_all_by_label("n/a").count(), 5);
+    // That of the copper, and with it the total, as this copper has no thickness
+    assert_eq!(h.query_all_by_label("n/a").count(), 2);
     h.get_by_label_contains("only known if all of it has a thickness");
     h.state_mut().page.design_mut().stackup.set_all_copper_thickness_m(0.1e-3);
     wait_for_2d(&mut h);
-    assert_eq!(h.query_all_by_label("n/a").count(), 3, "those of 3D");
+    assert_eq!(h.query_all_by_label("n/a").count(), 0);
     h.state_mut().page.design_mut().stackup.set_all_copper_thickness_m(0.0);
     wait_for_2d(&mut h);
     h.state_mut().page.show(Tab::Workbench2d);
@@ -148,7 +148,7 @@ fn gpu_one_design_gives_both_results_and_they_say_what_they_are_of() {
     wait_for_2d(&mut h);
     assert_eq!(h.state().chip(), "2D only");
     assert!(!h.state().page.has_3d(), "nothing is made for 3D before it is needed");
-    assert_eq!(dashes(&h), 5, "one for each row of 3D");
+    assert_eq!(dashes(&h), 8, "one for each row of 3D");
 
     // It goes on whichever tab shows. Not in every frame, as a run also waits for its samples to be read back
     click(&mut h, "Run 3D");
@@ -214,7 +214,7 @@ fn gpu_a_pair_has_all_its_modes_in_both_solvers() {
     wait_for_2d(&mut h);
     run_3d(&mut h);
     assert_eq!(h.state().chip(), "Both up to date");
-    assert_eq!((dashes(&h), h.query_all_by_label("n/a").count()), (0, 3), "only 2D has loss");
+    assert_eq!((dashes(&h), h.query_all_by_label("n/a").count()), (0, 0));
     for label in ["Zdiff (Ω)", "Zcommon (Ω)", "Zeven (Ω)", "Zodd (Ω)", "Coupling (%)", "Odd εr", "Even C (pF/cm)"] {
         h.get_by_label(label);
     }
@@ -223,7 +223,7 @@ fn gpu_a_pair_has_all_its_modes_in_both_solvers() {
     h.state_mut().page.design_mut().topology = LineTopology::SingleEnded { width_m: 1.6e-3 };
     wait_for_2d(&mut h);
     h.get_by_label_contains("3D is of the design before: another kind of line");
-    assert_eq!(dashes(&h), 5, "a pair has no Z0");
+    assert_eq!(dashes(&h), 8, "a pair has no Z0");
 }
 
 #[test]
@@ -284,7 +284,11 @@ fn gpu_both_solvers_have_s_parameters() {
     h.step();
     step_until(&mut h, "done in 3D", |s| s.page.going_3d().is_none());
     assert_eq!(dashes(&h), 0);
-    h.get_by_label_contains("3D has no loss");
+
+    assert!(h.query_by_label_contains("3D has perfect copper").is_none(), "it is so in 2D too");
+    h.state_mut().page.design_mut().copper_roughness_m = Some(0.0);
+    h.run_steps(2);
+    h.get_by_label_contains("3D has perfect copper");
 
     // The results of a single trace say nothing about a pair
     h.state_mut().page.design_mut().topology = LineTopology::DifferentialPair { width_m: 1e-3, gap_m: 0.5e-3 };
@@ -320,6 +324,27 @@ fn gpu_the_loss_follows_the_roughness_without_solving_again() {
     h.run_steps(2);
     assert!(h.query_by_label_contains("2D has no results yet").is_none());
     assert!(h.query_by_label_contains("Run 3D in the Calculator").is_none() && !h.state().page.has_3d());
+}
+
+/// 3D measures the loss of the dielectrics. That of the copper outdates nothing, as there is none in 3D.
+#[test]
+fn gpu_the_loss_of_the_dielectrics_is_in_both_solvers() {
+    let mut line = single();
+    line.stackup.set_loss_tangent(Some(0.02));
+    line.copper_roughness_m = Some(0.0);
+    let mut h = harness(line);
+    wait_for_2d(&mut h);
+    run_3d(&mut h);
+    assert_eq!((dashes(&h), h.query_all_by_label("n/a").count()), (0, 2), "the copper and the total");
+    h.state_mut().page.design_mut().copper_roughness_m = Some(3e-6);
+    h.run_steps(2);
+    assert_eq!(h.state().chip(), "Both up to date");
+    h.state_mut().page.show_measurements(MeasurementsView::Loss);
+    h.run_steps(2);
+    h.state_mut().page.show(Tab::Calculator);
+    h.state_mut().page.design_mut().stackup.set_loss_tangent(Some(0.01));
+    wait_for_2d(&mut h);
+    h.get_by_label_contains("3D is of the design before: loss tangent of ");
 }
 
 /// What is only in 3D changes nothing in 2D, and an impossible design starts nothing.
