@@ -444,7 +444,7 @@ shifted trace is 0.28 mm beside the crossings of the bars.
 - **In 3D it matters which plane the ports measure from.** The striplines with one hatched plane are measured from the solid one.
   Measured from the hatched one, the even mode has +13.2 % instead of +9.8 %, though the line is the same.
 
-**With thick copper, 2D is a bit too high.** The planar solver doesn't see the sides of the bars. With copper of 35 µm and solder
+**With thick copper, 2D is too high.** The planar solver doesn't see the sides of the bars. With copper of 35 µm and solder
 mask, the line of the example has 61.3 Ω in 2D and 60.0 Ω in 3D. That is 2.1 % apart, of which 0.5 % are there with a solid
 plane too. The other hatches with thick copper, the limits of the tests, and what isn't checked at all are in
 [Lines and Pairs](../validation/lines#hatched-planes).
@@ -457,7 +457,9 @@ plane too. The other hatches with thick copper, the limits of the tests, and wha
 - **The loss of the copper for the even mode**, or without a thickness of the copper. 3D has the latter.
 - **The electric field around a hatched plane.** Only the charge and the current on the copper are worked out. The
   [cut across the line](#look-at-it) has solid planes.
-- **The sides of thick bars.** With copper of 35 µm, the change from the hatch comes out up to 1.6 % too large.
+- **The sides of thick bars.** With copper of 35 µm on 0.2 mm, the change from the hatch comes out up to 1.6 % too large. On
+  a thin dielectric it is more: with copper of 15 µm on 25 µm of polyimide, a pair reads
+  [2 to 6 % above 3D](../validation/lines#against-what-others-published).
 - **Anything over frequency.** Near the limit of an eighth of a wavelength, 3D is the one to ask.
 
 ## On several workers

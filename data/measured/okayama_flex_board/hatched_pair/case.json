@@ -1,0 +1,18 @@
+{
+  "layers": [
+    { "kind": "dielectric", "thickness_um": 12.5, "epsilon_r": 3.4, "loss_tangent": 0.007 },
+    { "kind": "dielectric", "thickness_um": 25.0, "epsilon_r": 3.3, "loss_tangent": 0.025 },
+    { "kind": "signal", "thickness_um": 15.0 },
+    { "kind": "dielectric", "thickness_um": 25.0, "epsilon_r": 3.2, "loss_tangent": 0.005 },
+    { "kind": "plane", "thickness_um": 15.0 },
+    { "kind": "dielectric", "thickness_um": 25.0, "epsilon_r": 3.3, "loss_tangent": 0.025 },
+    { "kind": "dielectric", "thickness_um": 12.5, "epsilon_r": 3.4, "loss_tangent": 0.007 }
+  ],
+  "trace_width_mm": 0.07,
+  "trace_gap_mm": 0.1,
+  "bar_mm": 0.105,
+  "opening_mm": 0.395,
+  "over_bar": { "angle_deg": 0, "shift_mm": 0.0, "measured_ohms": 87.2 },
+  "over_openings": { "angle_deg": 0, "shift_mm": 0.25, "measured_ohms": 97.4 },
+  "over_crossing": { "angle_deg": 45, "shift_mm": 0.0, "measured_ohms": 88.4 }
+}

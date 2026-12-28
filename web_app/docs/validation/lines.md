@@ -63,8 +63,8 @@ The limit is 2 % for all of them. Three things matter for how close they are:
 
 ## Hatched planes
 
-There is no formula for them. **No reference from someone else, and no measurement, is compared yet.** But our two solvers
-work in very different ways: 3D cuts the openings into the plane, and 2D [solves a period from above](../design/planar_mom).
+There is no formula for them. But our two solvers work in very different ways: 3D cuts the openings into the plane, and 2D
+[solves a period from above](../design/planar_mom). Two papers have numbers from [others](#against-what-others-published).
 
 **2D and 3D agree within 2.5 % for single traces.** This microstrip is 0.34 mm wide and 0.2 mm above its plane, with cells of
 0.025 mm in 3D:
@@ -80,7 +80,8 @@ work in very different ways: 3D cuts the openings into the plane, and 2D [solves
 
 - **The second and third hatch have the same share of copper**, 44 %, but not the same impedance.
 - **Most of the largest differences is the thickness of the plane**, 35 µm here. The planar solver has thin sheets, so it
-  misses the sides of the bars. With copper of 5 µm, what the hatch changes is the same in both to within 0.7 %.
+  misses the sides of the bars. With copper of 5 µm, what the hatch changes is the same in both to within 0.7 %. On a thin
+  dielectric it [matters more](#against-what-others-published).
 - **More of 3D changes little.** For 0.2 and 0.6 mm, cells from 0.016 to 0.035 mm, more board and air around it, and ports
   further apart all change the result by less than 0.5 %.
 
@@ -158,6 +159,56 @@ one hatched. But our ports measure from the lower one, so any mistake at the por
 | Effective εr, to that of the board | 4.47 | 4.40 | +1.6 % | 2 % |
 | Lower plane hatched, to 2D | 52.2 Ω | 52.2 Ω | 0.0 % | 2 % |
 | The microstrip above, without solder mask and with copper of 18 µm, to 2D | 62.6 Ω | 63.3 Ω | −1.1 % | −3 to +2 % |
+
+### Against what others published
+
+Both are only solved in 2D, so they need no GPU and run in CI. Their numbers are quoted from papers, mostly read off figures.
+The READMEs beside them say how well they can be read, and what isn't known.
+
+**A single trace, in CST.** Someone else's 3D solver, on 51 mm of line: a trace of 0.25 mm, 0.08 mm of air, copper of 30 µm,
+bars of 0.3 mm and openings of 1 mm at 45°. The trace is above the middle of the openings, or 0.35 mm beside it:
+
+| | Ours, middle | CST | Difference | Ours, beside | CST | Difference | Limit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Impedance | 106.4 Ω | 104.4 Ω | +1.9 % | 92.2 Ω | 90.0 Ω | +2.5 % | 3 % |
+| Delay, to that in air | 1.160 | 1.153 | +0.6 % | 1.144 | 1.134 | +0.9 % | 1.5 % |
+| Loss of the copper at 8 GHz | 4.17 dB/m | 4.35 dB/m | −4.1 % | 5.59 dB/m | 5.95 dB/m | −6.1 % | 10 % |
+| Size of S21 up to 10 GHz, largest difference | | | 0.15 dB | | | 0.13 dB | 0.2 dB |
+
+- **The first three aren't in the paper.** We fitted a line to its S21. The last row is compared with S21 itself.
+- **Thick copper probably explains the impedance.** Ours is too high for it, and the copper here is more than a third as thick as
+  the gap below it.
+- **The paper doesn't say how well its copper conducts.** We took the usual 5.8·10⁷ S/m.
+
+**A pair on a flexible board, measured.** Traces of 0.07 mm, 0.1 mm apart, on 25 µm of polyimide, with copper of 15 µm, bars
+of 0.105 mm and openings of 0.395 mm. The pair is at three places of the hatch:
+
+| | 2D | Measured | Difference | Limit |
+| --- | ---: | ---: | ---: | ---: |
+| 0°, over a bar | 99.7 Ω | 87.2 Ω | +14.4 % | −5 to +20 % |
+| 0°, over the openings | 111.0 Ω | 97.4 Ω | +13.9 % | −5 to +20 % |
+| 45°, over a crossing | 98.0 Ω | 88.4 Ω | +10.9 % | −5 to +20 % |
+| Over the openings, to over a bar | +11.2 % | +11.7 % | −0.4 % | 5 % |
+| Over a crossing, to over a bar | −1.7 % | +1.4 % | −3.0 % | 5 % |
+
+**What the place changes says more than the impedance itself**, as the dimensions are only nominal. Traces that are 10 µm
+wider than drawn already have 3 to 5 Ω less.
+
+**But part of the difference is ours.** We solved the same pair once in 3D, with cells of 0.0125 mm. No test repeats that:
+
+| | Measured | 3D | 2D | 2D to 3D |
+| --- | ---: | ---: | ---: | ---: |
+| 0°, over a bar | 87.2 Ω | 93.9 Ω | 99.7 Ω | +6 % |
+| 0°, over the openings | 97.4 Ω | 104.3 Ω | 111.0 Ω | +6 % |
+| 45°, over a crossing | 88.4 Ω | 95.8 Ω | 98.0 Ω | +2 % |
+
+- **Copper that is thick for its dielectric is the cause.** With a solid plane, 2D and 3D are within 0.2 % for this pair. With
+  copper without thickness, 2D isn't above 3D: it is 2 % below it over the openings, 3 % over a crossing, and 2 % with a solid
+  plane.
+- **3D has the order of the three places right**, and is 7 to 8 % above the measurement at each of them. That can be the
+  etching or the pads for the probes. We don't know which.
+- **3D isn't exact here either.** There are two cells across the polyimide. With cells of 0.0093 mm, over the openings, it has
+  105.7 Ω.
 
 ## Coaxial cable
 
@@ -320,8 +371,8 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 
 ## What is missing
 
-- **A measurement** of a line or a pair, and one that is long enough for losses.
-- **A measurement or another solver for [hatched planes](#hatched-planes).** Only our own solvers are compared with each other.
+- **A measurement** of a line or a pair over a solid plane, and one that is long enough for losses.
+- **A pair, a stripline or guards over [hatched planes](#hatched-planes) from another solver.** The only one that we have is of a single trace at 45° in air. The measured pair has nominal dimensions.
 - **Shifted and mirrored broadside traces.** Only our 2D solver does them, and the tests only check that they are sensible. Those right above each other are only compared with [our 3D solver](#the-same-line-in-2d-and-3d).
 - **A reference from someone else** for coplanar lines of thick copper, slanted sides and solder mask. Only [our own two solvers](#the-same-line-in-2d-and-3d) are compared. The formula for coplanar lines is for copper without thickness, and 35 µm lower the impedance by 5 to 12 %.
 
@@ -343,6 +394,9 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 | `engine/board_scenarios/src/lines.rs` | The same line in 2D and 3D | No, needs a GPU |
 | `engine/board_scenarios/src/hatched.rs` | Hatched planes in 2D, against the solve of the volume | Yes |
 | `engine/board_scenarios/src/hatched_converged.rs` | That the solver for hatched planes in 2D stops late enough, for eleven lines | Yes |
+| `engine/board_scenarios/src/hatched_published.rs` | Hatched planes in 2D, against CST and a measured pair | Yes |
+| `data/simulated/cst_meshed_plane/cases.json` | The line in CST | Yes |
+| `data/measured/okayama_flex_board/hatched_pair` | The measured pair | Yes |
 | `engine/board_scenarios/src/hatched.rs` | Hatched planes in 2D and 3D | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/coax_line.rs` | Coaxial cables in 3D | No, needs a GPU |
 | `engine/transmission_line_3d/tests/transmission_line_pipeline.rs` | That finer cells measure the same line, that a port on a hatched plane measures the same as one on a solid plane, and the loss of a stripline | No, needs a GPU |

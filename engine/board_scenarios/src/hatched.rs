@@ -1,5 +1,5 @@
 //! Lines over hatched planes: 2D against 3D, and what 2D adds for the openings against finite differences in the whole
-//! volume.
+//! volume. What others published is in [`hatched_published`].
 //!
 //! What counts most is what a hatch changes, so each line is solved with solid planes too, in both. An error that
 //! has nothing to do with the hatch cancels then. The capacitance and the inductance are compared on their own, as they
@@ -16,7 +16,7 @@ use sim_report::{InfoRow, Report};
 use transmission_line_2d::{HatchEffect, Line2d};
 use transmission_line_3d::{Line3d, TransmissionLineResults, TransmissionLineSimulation};
 
-use crate::{checks, hatched_converged, running::Env};
+use crate::{checks, hatched_converged, hatched_published, running::Env};
 
 const MM: f64 = 1e-3;
 /// Copper this thin is nearly the same in 3D as the flat sheets that 2D has for a hatch.
@@ -32,6 +32,10 @@ pub enum HatchedLine {
     ThinPairGuards,
     /// The same for ten quicker ones.
     Presets,
+    /// A microstrip that others solved with CST.
+    PublishedCst,
+    /// A pair on a flexible board that others measured.
+    MeasuredFlexPair,
     /// Bars at 45°, with the loss of the copper.
     Diagonal,
     /// Bars along the trace, which is above one of them.
@@ -48,11 +52,13 @@ pub enum HatchedLine {
 }
 
 impl HatchedLine {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::ChargeInVolume,
         Self::CopperLossInVolume,
         Self::ThinPairGuards,
         Self::Presets,
+        Self::PublishedCst,
+        Self::MeasuredFlexPair,
         Self::Diagonal,
         Self::OverBar,
         Self::OverOpenings,
@@ -69,6 +75,8 @@ impl HatchedLine {
             Self::CopperLossInVolume => "line_hatched/copper_loss_in_volume",
             Self::ThinPairGuards => "line_hatched/thin_pair_guards",
             Self::Presets => "line_hatched/presets",
+            Self::PublishedCst => "line_hatched/cst_microstrip",
+            Self::MeasuredFlexPair => "line_hatched/measured_flex_pair",
             Self::Diagonal => "line_hatched/microstrip_45deg",
             Self::OverBar => "line_hatched/microstrip_over_bar",
             Self::OverOpenings => "line_hatched/microstrip_over_openings",
@@ -86,6 +94,8 @@ impl HatchedLine {
             Self::CopperLossInVolume => "Hatched plane, loss of the copper",
             Self::ThinPairGuards => "Hatched plane, pair on a thin dielectric",
             Self::Presets => "Hatched planes, ten lines",
+            Self::PublishedCst => "Hatched plane, microstrip in CST",
+            Self::MeasuredFlexPair => "Hatched plane, measured pair",
             Self::Diagonal => "Hatched plane, microstrip at 45°",
             Self::OverBar => "Hatched plane, trace over a bar",
             Self::OverOpenings => "Hatched plane, trace over openings",
@@ -99,12 +109,17 @@ impl HatchedLine {
 
     /// Whether it compares with 3D. The others are for 2D alone, and need no GPU.
     pub(crate) fn is_3d(self) -> bool {
-        !matches!(self, Self::ChargeInVolume | Self::CopperLossInVolume) && !self.is_converged()
+        let is_in_volume = matches!(self, Self::ChargeInVolume | Self::CopperLossInVolume);
+        !is_in_volume && !self.is_converged() && !self.is_published()
     }
 
     /// Whether it compares with the converged result of the same solver.
     pub(crate) fn is_converged(self) -> bool {
         matches!(self, Self::ThinPairGuards | Self::Presets)
+    }
+
+    fn is_published(self) -> bool {
+        matches!(self, Self::PublishedCst | Self::MeasuredFlexPair)
     }
 }
 
@@ -119,6 +134,8 @@ pub(crate) async fn compare(env: Env, line: HatchedLine) -> Result<Report, Strin
         HatchedLine::CopperLossInVolume => copper_loss_in_volume(env).await,
         HatchedLine::ThinPairGuards => hatched_converged::compare_thin_pair(env).await,
         HatchedLine::Presets => hatched_converged::compare_presets(env).await,
+        HatchedLine::PublishedCst => hatched_published::compare_cst(env).await,
+        HatchedLine::MeasuredFlexPair => hatched_published::compare_flex_pair(env).await,
         HatchedLine::Diagonal => compare_diagonal(env).await,
         HatchedLine::OverBar => compare_effect(env, below(microstrip(single), straight, 0.0), 0.02).await,
         HatchedLine::OverOpenings => compare_effect(env, below(microstrip(single), straight, 0.4), 0.02).await,

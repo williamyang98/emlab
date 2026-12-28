@@ -11,6 +11,7 @@ mod checks;
 mod files;
 mod hatched;
 mod hatched_converged;
+mod hatched_published;
 pub mod impedora;
 mod lines;
 mod measured;
@@ -53,7 +54,8 @@ pub enum BoardScenarioId {
     MeasuredStub,
     /// A built-in line in 2D and 3D.
     Line2dAnd3d(LinePreset),
-    /// A line over a hatched plane: in 2D and 3D, or 2D alone against finite differences or its own converged result.
+    /// A line over a hatched plane: in 2D and 3D, or 2D alone against finite differences, its own converged result or
+    /// what others published.
     Hatched(HatchedLine),
 }
 
@@ -145,6 +147,8 @@ impl BoardScenarioId {
     pub fn compared_with(self) -> ComparedWith {
         match self {
             Self::Hatched(line) if line.is_converged() => ComparedWith::Limits,
+            Self::Hatched(HatchedLine::PublishedCst) => ComparedWith::OtherProgram,
+            Self::Hatched(HatchedLine::MeasuredFlexPair) => ComparedWith::Measurement,
             Self::Via25dImpedora(_) | Self::Via3dImpedora(_) | Self::Via3dImpedoraFine(_) => ComparedWith::OtherProgram,
             Self::Via25dAnd3d(_)
             | Self::Via25dAnd3dLayers
