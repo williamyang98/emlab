@@ -89,7 +89,7 @@ Two scenarios are for the speed of the [planar solver](../design/planar_mom), an
 
 | scenario | what it solves |
 |---|---|
-| `line_hatched/thin_pair_guards` | a pair with guards on 50 µm of polyimide, the slowest line that we know |
+| `line_hatched/thin_pair_guards` | a pair with guards on 50 µm of polyimide, the slowest line that we know. It is large enough to be [cut into several jobs](../design/planar_mom#on-several-workers) |
 | `line_hatched/presets` | ten lines, most of which take a few milliseconds |
 
 ```sh

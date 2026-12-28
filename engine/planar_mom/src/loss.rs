@@ -8,12 +8,12 @@
 use std::f64::consts::{FRAC_1_PI, FRAC_1_SQRT_2};
 
 use rf_math::MU_0_SI;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     current::{Circuit, Currents, Flow},
-    grid::Copper,
     line::{PlanarLine, Sheets},
-    solve::{CURRENT_GROWS, Convolver, copper_of},
+    solve::{CURRENT_GROWS, Convolver, copper_of, signals},
 };
 
 /// In thicknesses of the copper: `1 / (4π e^π)`. It follows from the loss of a wide strip by Wheeler's rule.
@@ -22,50 +22,73 @@ const STOPS_BEFORE_EDGE: f64 = 1.0 / 290.8;
 /// which the solver with thick copper gives the loss.
 const CELLS_STOP_BEFORE_EDGE: f64 = 0.349;
 
-/// How many squares of the surface lie one after the other in a metre of the line, as in
-/// `electrostatic_2d::TemResults2d::squares_per_m`: for a single trace, or the odd mode of a pair. `None` if the
-/// thickness of some copper isn't known.
-pub(crate) fn squares_per_m(
-    line: &PlanarLine,
-    sheets: &Sheets,
-    circuit: &Circuit,
-    convolver: &mut Convolver,
-    copper: &[Copper],
-    currents: &Currents,
-) -> Result<Option<f64>, String> {
-    let thickness_m = |sheet: usize| sheets.hatches[sheet].map_or(line.strip_thickness_m, |hatch| hatch.thickness_m);
-    let traces: &[f64] = match currents.inductance().len() {
-        1 => &[1.0],
-        2 => &[1.0, -1.0],
-        _ => return Ok(None),
-    };
-    if (0..copper.len()).any(|sheet| thickness_m(sheet) <= 0.0) {
-        return Ok(None);
+/// The loss is a sum of these. Each only needs the currents.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub(crate) enum LossPart {
+    /// What both faces of all copper lose, up to near its edges.
+    Faces,
+    /// Half of what the edges on a sheet lose, which follows from the inductance with these edges moved.
+    Edges { sheet: usize, is_outwards: bool },
+}
+
+fn thickness_m(line: &PlanarLine, sheets: &Sheets, sheet: usize) -> f64 {
+    sheets.hatches[sheet].map_or(line.strip_thickness_m, |hatch| hatch.thickness_m)
+}
+
+/// The sum of these parts is how many squares of the surface lie one after the other in a metre of the line, as in
+/// `electrostatic_2d::TemResults2d::squares_per_m`, for the currents of a single trace or the odd mode of a pair.
+/// `None` if the thickness of some copper isn't known.
+pub(crate) fn loss_parts(line: &PlanarLine, sheets: &Sheets) -> Option<Vec<LossPart>> {
+    let count = sheets.hatches.len();
+    if signals(line).len() > 2 || (0..count).any(|sheet| thickness_m(line, sheets, sheet) <= 0.0) {
+        return None;
     }
-    scope::scope!("planar::loss");
-    let amps = currents.share(traces);
-    let mut squares = on_faces(circuit, convolver, copper, &currents.flow(&amps));
-    let grid = convolver.grid;
-    for sheet in 0..copper.len() {
+    let edges = (0..count).flat_map(|sheet| [false, true].map(|is_outwards| LossPart::Edges { sheet, is_outwards }));
+    Some([LossPart::Faces].into_iter().chain(edges).collect())
+}
+
+impl LossPart {
+    /// In squares per metre, see [`loss_parts`].
+    pub fn squares_per_m(
+        self,
+        line: &PlanarLine,
+        sheets: &Sheets,
+        circuit: &Circuit,
+        convolver: &mut Convolver,
+        currents: &Currents,
+    ) -> Result<f64, String> {
+        scope::scope!("planar::loss");
+        let (sheet, is_outwards) = match self {
+            Self::Faces => return Ok(on_faces(circuit, convolver, &currents.flow)),
+            Self::Edges { sheet, is_outwards } => (sheet, is_outwards),
+        };
+        let grid = convolver.grid;
         // The inductance falls as an edge moves out, and by how much tells how strong the current is there. Between
         // both ends, the edge passes one row of cells
         let cells = if sheets.hatches[sheet].is_some_and(|hatch| hatch.is_diagonal) { 0.5 * FRAC_1_SQRT_2 } else { 0.5 };
-        let mut moved = |by: f64| {
-            let copper = copper_of(line, sheets, &grid, |at| CURRENT_GROWS + if at == sheet { by } else { 0.0 });
-            circuit.loop_inductance(convolver, &copper, &amps, currents)
-        };
-        let change = moved(-cells)? - moved(cells)?;
+        let by = if is_outwards { cells } else { -cells };
+        let copper = copper_of(line, sheets, &grid, |at| CURRENT_GROWS + if at == sheet { by } else { 0.0 });
+        let inductance = circuit.loop_inductance(convolver, &copper, currents)?;
         let cell_m = if sheets.hatches[sheet].is_some() { grid.side_m() } else { grid.cell_m()[1] };
-        let edges = change / (2.0 * cells * cell_m * MU_0_SI);
-        let from_stop = CELLS_STOP_BEFORE_EDGE * grid.side_m() / (STOPS_BEFORE_EDGE * thickness_m(sheet));
-        squares += FRAC_1_PI * edges * from_stop.ln();
+        let edges = -inductance / (2.0 * by * cell_m * MU_0_SI);
+        let from_stop = CELLS_STOP_BEFORE_EDGE * grid.side_m() / (STOPS_BEFORE_EDGE * thickness_m(line, sheets, sheet));
+        Ok(FRAC_1_PI * edges * from_stop.ln())
     }
-    Ok(Some(squares))
+
+    /// `currents` with only what this part looks at, as they are sent to where it runs.
+    pub fn needs(self, currents: &Currents) -> Currents {
+        let Currents { inductance, amps, flow, unknowns } = currents;
+        let (flow, unknowns) = match self {
+            Self::Faces => (flow.clone(), Vec::new()),
+            Self::Edges { .. } => (Flow::default(), unknowns.clone()),
+        };
+        Currents { inductance: inductance.clone(), amps: amps.clone(), flow, unknowns }
+    }
 }
 
 /// The square of the magnetic field along both faces of all copper, summed over a period and per metre of it (1/m).
-fn on_faces(circuit: &Circuit, convolver: &mut Convolver, copper: &[Copper], flow: &Flow) -> f64 {
-    let grid = convolver.grid;
+fn on_faces(circuit: &Circuit, convolver: &mut Convolver, flow: &Flow) -> f64 {
+    let (grid, copper) = (convolver.grid, &circuit.copper);
     let (cells, count) = (grid.cells(), copper.len());
     let [cell_x, cell_y] = grid.cell_m();
     let through = convolver.spectra_of(&flow.through);

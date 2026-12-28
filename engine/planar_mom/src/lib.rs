@@ -25,8 +25,10 @@ mod grid;
 mod layers;
 mod line;
 mod loss;
+mod parts;
 mod pictures;
 mod solve;
 
 pub use line::{HatchEffect, ModeFactors, PlanarHatch, PlanarLayer, PlanarLine, PlanarMatrices, Strip};
+pub use parts::{HatchPart, HatchPartOutput};
 pub use pictures::{HatchPictures, HatchPicturesJob, PlanarMode, PlanarSolve, SheetPicture, SheetPlace};

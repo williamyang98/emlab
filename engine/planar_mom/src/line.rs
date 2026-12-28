@@ -1,12 +1,11 @@
 //! [`PlanarLine`]: the line and its board, and [`HatchEffect`], what is solved.
 
-use job_pool::{Job, JobContext, JobError};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     grid::Grid,
     layers::{Between, Slab},
-    solve::solve,
+    solve::{Solved, solve},
 };
 
 /// The pattern of a hatched plane: bars with square openings between them.
@@ -109,11 +108,28 @@ pub struct HatchEffect {
     pub even: Option<ModeFactors>,
     /// How much more is lost in all copper by the current of `signal`. `None` if some copper has no thickness.
     pub copper_loss: Option<f64>,
-    /// How long it took (seconds).
+    /// How long the solver took, added up if it ran in several places at once (seconds).
     pub solve_s: f64,
 }
 
 impl HatchEffect {
+    pub(crate) fn new(hatched: &Solved, solid: &Solved, solve_s: f64) -> Result<Self, String> {
+        let mode = |of: fn(&[Vec<f64>]) -> f64| ModeFactors {
+            capacitance: of(&hatched.matrices.capacitance) / of(&solid.matrices.capacitance),
+            inductance: of(&hatched.matrices.inductance) / of(&solid.matrices.inductance),
+        };
+        let (signal, even) = match hatched.matrices.capacitance.len() {
+            1 => (mode(|m| m[0][0]), None),
+            2 => (
+                mode(|m| m[0][0] + m[1][1] - m[0][1] - m[1][0]),
+                Some(mode(|m| m[0][0] + m[1][1] + m[0][1] + m[1][0])),
+            ),
+            traces => return Err(format!("a line has one or two traces, not {traces}")),
+        };
+        let copper_loss = hatched.squares_per_m.zip(solid.squares_per_m).map(|(hatched, solid)| hatched / solid);
+        Ok(Self { signal, even, copper_loss, solve_s })
+    }
+
     /// The squares of copper in a metre of the line (see `rf_math::LineCopper`), from those with solid planes. `None` if
     /// they aren't known.
     pub fn squares_per_m(&self, solid: Option<f64>) -> Option<f64> {
@@ -262,32 +278,14 @@ impl PlanarLine {
         let sheets = self.sheets()?;
         let grid = Grid::new(self, &sheets);
         let hatched = solve(self, &sheets, grid)?;
-        // With the same cells across, so that what they do to the edges of the traces cancels
-        let solid_line = self.with_solid_planes();
-        let solid = solve(&solid_line, &solid_line.sheets()?, grid.uniform_along())?;
-        let mode = |of: fn(&[Vec<f64>]) -> f64| ModeFactors {
-            capacitance: of(&hatched.matrices.capacitance) / of(&solid.matrices.capacitance),
-            inductance: of(&hatched.matrices.inductance) / of(&solid.matrices.inductance),
-        };
-        let (signal, even) = match hatched.matrices.capacitance.len() {
-            1 => (mode(|m| m[0][0]), None),
-            2 => (
-                mode(|m| m[0][0] + m[1][1] - m[0][1] - m[1][0]),
-                Some(mode(|m| m[0][0] + m[1][1] + m[0][1] + m[1][0])),
-            ),
-            traces => return Err(format!("a line has one or two traces, not {traces}")),
-        };
-        let copper_loss = hatched.squares_per_m.zip(solid.squares_per_m).map(|(hatched, solid)| hatched / solid);
-        Ok(HatchEffect { signal, even, copper_loss, solve_s: 1e-9 * (scope::timing::now_ns() - started_ns) as f64 })
+        let solid = self.solve_solid(grid)?;
+        HatchEffect::new(&hatched, &solid, 1e-9 * (scope::timing::now_ns() - started_ns) as f64)
     }
-}
 
-impl Job for PlanarLine {
-    const NAME: &'static str = "Hatched planes";
-    type Output = HatchEffect;
-    type Error = String;
-
-    fn run(self, _: &JobContext) -> Result<HatchEffect, JobError<String>> {
-        self.hatch_effect().map_err(JobError::Failed)
+    /// The line over solid planes, with the same cells across as with the hatched ones, so that what they do to the
+    /// edges of the traces cancels.
+    pub(crate) fn solve_solid(&self, grid: Grid) -> Result<Solved, String> {
+        let line = self.with_solid_planes();
+        solve(&line, &line.sheets()?, grid.uniform_along())
     }
 }

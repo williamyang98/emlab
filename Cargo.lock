@@ -3786,6 +3786,7 @@ name = "planar_mom"
 version = "0.1.0"
 dependencies = [
  "job_pool",
+ "pollster 1.0.3",
  "rf_math",
  "rustfft",
  "scope",

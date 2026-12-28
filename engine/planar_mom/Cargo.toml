@@ -11,6 +11,9 @@ rustfft = { workspace = true }
 scope = { path = "../scope" }
 serde = { workspace = true }
 
+[dev-dependencies]
+pollster = { workspace = true }
+
 # Without `simd128` from `.cargo/config.toml`, the FFTs would be several times slower with this than without
 [target.'cfg(all(target_arch = "wasm32", target_feature = "simd128"))'.dependencies]
 rustfft = { workspace = true, features = ["wasm_simd"] }

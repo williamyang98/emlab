@@ -13,8 +13,8 @@ period of the hatch, cut into small cells. It finds the charge on the copper, wh
 gives $L$. It does this twice, with the openings and with solid planes, and the ratios of the two say what the hatch changes.
 The 2D result is scaled by these ratios. A hatch lowers $C$ and raises $L$, which adds 3 to 24 % to $Z$ in the lines below.
 
-This takes 2 to 50 ms for most lines, of which about half is for the [loss of the copper](#the-loss-of-the-copper), and 0.2 s for a
-pair with guards on a dielectric of 50 µm. A browser needs about twice as long. The 3D runs below took 10 to 25 s. For 15 lines and modes with thin copper, both say the same about what a hatch adds to the impedance,
+This takes 2 to 50 ms for most lines, of which about half is for the [loss of the copper](#the-loss-of-the-copper), and 0.1 s for a
+pair with guards on a dielectric of 50 µm, which [several workers share](#on-several-workers). A browser needs about twice as long. The 3D runs below took 10 to 25 s. For 15 lines and modes with thin copper, both say the same about what a hatch adds to the impedance,
 [to within 2.1 %](#compared-with-3d).
 
 ## Why a hatch raises the impedance
@@ -460,6 +460,27 @@ plane too. The other hatches with thick copper, the limits of the tests, and wha
 - **The sides of thick bars.** With copper of 35 µm, the change from the hatch comes out up to 1.6 % too large.
 - **Anything over frequency.** Near the limit of an eighth of a wavelength, 3D is the one to ask.
 
+## On several workers
+
+A line runs [as a job](./web_workers) beside those of the fields, so it doesn't hold up the page. One with 20,000 cells or more on
+all sheets is cut into jobs that run at the same time:
+
+| Stage | Jobs |
+| --- | --- |
+| 1 | The charge. The current of the traces. The current of the guards and planes. The line with solid planes |
+| 2, once both currents are there | The loss of the faces, and that of the edges, with two jobs for each sheet |
+
+| `line_hatched/thin_pair_guards`, with 80,000 cells | One job | Cut up |
+| --- | --- | --- |
+| Native | 258 ms | 127 ms |
+| The app in a browser, with 4 workers | 495 ms | 283 ms |
+
+- **The result is the same, bit by bit**, as both ways call the same functions. A test compares them.
+- **Smaller lines stay one job.** They would also take about half as long with workers to spare. But the page starts stage 2 in its
+  next frame, up to 17 ms later, which is more than they save.
+- **The page adds up both currents** and sends each job only what it needs, in 7 to 9 ms for a line of this size in the browser.
+- **`hatch_effect` itself uses one thread**, also from Python.
+
 ## In the code
 
 | File | What it has |
@@ -470,6 +491,7 @@ plane too. The other hatches with thick copper, the limits of the tests, and wha
 | `engine/planar_mom/src/solve.rs` | Step 3: the charge, and the search that it shares with the current |
 | `engine/planar_mom/src/current.rs` | Step 4: the current |
 | `engine/planar_mom/src/loss.rs` | The loss of the copper |
+| `engine/planar_mom/src/parts.rs` | The jobs, and how large a line must be to be cut up |
 | `engine/planar_mom/src/pictures.rs` | The charge after each round and the current, kept to look at |
 | `engine/transmission_line_2d/src/hatched.rs` | Step 6: makes the `PlanarLine` of a design, and applies the effect |
 | `engine/em_lab_py/src/planar_mom.rs` | `em_lab.planar_mom`: the same steps from Python |
@@ -479,5 +501,3 @@ plane too. The other hatches with thick copper, the limits of the tests, and wha
 To make it faster, [benchmark](../guide/benchmark#hatched-planes) the scenarios `line_hatched/thin_pair_guards` and `line_hatched/presets`.
 In the browser, the FFTs use the SIMD of WebAssembly, which `.cargo/config.toml` turns on. The benchmarks don't measure that, but
 the Profiler of the Transmission Line page does.
-
-It runs [as a job](./web_workers) of its own beside those of the fields, so it doesn't hold up the page.

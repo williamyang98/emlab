@@ -11,7 +11,7 @@ use crate::{
     current::Circuit,
     grid::{Copper, Grid},
     line::{ModeFactors, PlanarLine, Sheets},
-    solve::{CHARGE_GROWS, CURRENT_GROWS, Charges, Convolver, copper_of, signals},
+    solve::{CHARGE_GROWS, Charges, Convolver, copper_of, signals},
 };
 
 /// How the traces are driven.
@@ -364,12 +364,11 @@ fn pictures(line: &PlanarLine, sheets: &Sheets, grid: Grid, mode: PlanarMode) ->
     }
 
     // The current
-    let current_copper = copper_of(line, sheets, &grid, |_| CURRENT_GROWS);
     let circuit = Circuit::new(line, sheets, &convolver)?;
     // How guards and planes share the return current is known first, so that this is one search for all of it
-    let amps = circuit.solve(&mut convolver, &current_copper)?.share(&drive);
+    let amps = circuit.solve(&mut convolver, &drive)?.amps;
     let mut inductance = Vec::new();
-    for (flow, of_loop) in circuit.rounds(&mut convolver, &current_copper, &amps)? {
+    for (flow, of_loop) in circuit.rounds(&mut convolver, &amps)? {
         inductance.push(per_trace * of_loop);
         // The current that a sheet carries along the line, on top of what only goes around
         let with_net = |stream: &[f64], sheet: usize| -> Vec<f32> {

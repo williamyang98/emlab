@@ -6,6 +6,7 @@
 
 use rf_math::EPSILON_0_SI;
 use rustfft::num_complex::Complex64;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     current::Circuit,
@@ -13,7 +14,7 @@ use crate::{
     grid::{Copper, Grid},
     layers::{MAX_SHEETS, Matrix, inverse},
     line::{PlanarLine, PlanarMatrices, Sheets},
-    loss::squares_per_m,
+    loss::{LossPart, loss_parts},
 };
 
 /// Cells that are only partly copper resist charge and current, so that the result changes smoothly with the sizes.
@@ -210,20 +211,26 @@ pub(crate) fn copper_of(line: &PlanarLine, sheets: &Sheets, grid: &Grid, grow: i
     sheets.hatches.iter().enumerate().map(of).collect()
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Solved {
     pub matrices: PlanarMatrices,
-    /// See [`squares_per_m`].
+    /// See [`loss_parts`].
     pub squares_per_m: Option<f64>,
 }
 
 pub(crate) fn solve(line: &PlanarLine, sheets: &Sheets, grid: Grid) -> Result<Solved, String> {
     let mut convolver = Convolver::new(grid, sheets.hatches.len());
     let capacitance = capacitance(line, sheets, &mut convolver, &copper_of(line, sheets, &grid, |_| CHARGE_GROWS))?;
-    let copper = copper_of(line, sheets, &grid, |_| CURRENT_GROWS);
     let circuit = Circuit::new(line, sheets, &convolver)?;
-    let currents = circuit.solve(&mut convolver, &copper)?;
-    let squares_per_m = squares_per_m(line, sheets, &circuit, &mut convolver, &copper, &currents)?;
-    Ok(Solved { matrices: PlanarMatrices { capacitance, inductance: currents.inductance() }, squares_per_m })
+    let currents = circuit.solve(&mut convolver, &signal_amps(line))?;
+    let of_part = |part: LossPart| part.squares_per_m(line, sheets, &circuit, &mut convolver, &currents);
+    let squares_per_m = loss_parts(line, sheets).map(|parts| parts.into_iter().map(of_part).sum()).transpose()?;
+    Ok(Solved { matrices: PlanarMatrices { capacitance, inductance: currents.inductance }, squares_per_m })
+}
+
+/// What each trace carries for the loss: a single one, or the odd mode of a pair.
+pub(crate) fn signal_amps(line: &PlanarLine) -> Vec<f64> {
+    [1.0, -1.0].into_iter().chain(std::iter::repeat(0.0)).take(signals(line).len()).collect()
 }
 
 /// The strips that are traces.
@@ -307,7 +314,7 @@ impl<'a> Charges<'a> {
 }
 
 /// The charge of each trace on each other, with one of them at 1 V and all other copper at 0.
-fn capacitance(
+pub(crate) fn capacitance(
     line: &PlanarLine,
     sheets: &Sheets,
     convolver: &mut Convolver,

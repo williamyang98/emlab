@@ -10,6 +10,7 @@
 //! @design(web_workers)
 
 mod handle;
+mod polled;
 mod shared;
 mod status;
 #[cfg(not(target_arch = "wasm32"))]
@@ -31,6 +32,7 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 pub use handle::JobHandle;
+pub use polled::Polled;
 pub use shared::{Shared, SharedData, register_shared};
 pub use status::{JobStats, PoolStatus, ScopeMemory, WorkerMemory, WorkerState, WorkerStatus};
 #[cfg(not(target_arch = "wasm32"))]

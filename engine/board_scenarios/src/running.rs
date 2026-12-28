@@ -63,9 +63,8 @@ impl Env {
 
     /// Solves what the hatched planes of a line do on the job pool.
     pub async fn solve_hatch(&self, line: PlanarLine) -> Result<HatchEffect, String> {
-        let mut running = job_pool::submit(line).on_done(self.notifier());
-        let result = poll_fn(|_| running.try_take().map_or(Poll::Pending, Poll::Ready)).await;
-        result.map_err(|e| e.to_string())
+        let mut running = job_pool::Polled::new(line.start(), self.notifier());
+        poll_fn(|_| running.try_take().map_or(Poll::Pending, Poll::Ready)).await
     }
 
     /// Solves a 2.5D via on the job pool.

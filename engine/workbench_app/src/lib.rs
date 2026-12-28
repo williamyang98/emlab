@@ -9,6 +9,7 @@ pub mod app;
 pub fn register_jobs() {
     job_pool::register::<electrostatic_2d::SolveJob>();
     job_pool::register::<planar_mom::PlanarLine>();
+    job_pool::register::<planar_mom::HatchPart>();
     job_pool::register::<planar_mom::HatchPicturesJob>();
     pcb_import::register_jobs();
     test_catalog::register_jobs();
@@ -24,6 +25,7 @@ mod tests {
         let expected = [
             "2D solve",
             "Hatched planes",
+            "Part of hatched planes",
             "Pictures of hatched planes",
             "measure what the sizes of a via do",
             "plan a trace",

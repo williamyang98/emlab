@@ -51,6 +51,24 @@ Why not one large enum in the code as well?
 
 A native thread gets the job as it is, without turning it into bytes.
 
+## Work in stages
+
+Some jobs need the results of others, and a job can't start any. So whoever asks for the work does, in an `async` function. An app that draws frames puts it in a `Polled`, and asks that once per frame, like a handle:
+
+```rust
+let work = async {
+    let parts = [0, 1].map(|half| submit(SolveHalf { half }));
+    let mut halves = Vec::new();
+    for part in parts {
+        halves.push(part.await?);
+    }
+    submit(Join { halves }).await
+};
+let mut work = Polled::new(work, request_repaint);
+```
+
+It only moves on when it is asked, so the next stage starts a frame later. Dropping it stops its jobs. The [hatched planes](./planar_mom#on-several-workers) of a large line use this.
+
 ## What can happen to a job
 
 | Result | When |
@@ -176,7 +194,7 @@ Jobs that were stopped or lost in the browser aren't in the timeline, as nothing
 | Branches and gaps of a trace | One each, once all cuts are there, as they use them |
 | A 2.5D via, also in its optimiser | One for each trace that wasn't solved before, and one for each cut, with its mesh. The cuts wait for the traces if a width isn't known yet |
 | The start of the via optimiser | One, for the widths of the traces, and in 3D for its first guess from the 2.5D model |
-| 2D solves of the other pages | One for each field. Their mesh is still made on the app's thread. One more for [hatched planes](./planar_mom) |
+| 2D solves of the other pages | One for each field. Their mesh is still made on the app's thread. One more for [hatched planes](./planar_mom), or about nine in two stages if they are large |
 
 The 3D solver isn't part of it, as it runs on the GPU.
 
@@ -203,8 +221,8 @@ If that changes, they can replace the workers behind the same handle.
 
 ## In the code
 
-- `engine/job_pool/src/lib.rs`: `Job`, `submit`, `JobError`. `handle.rs`: the handle. `shared.rs`: data that many jobs need. `status.rs`: what the monitor shows. `times.rs`: what a worker sends to the profiler. `engine/scope/src/timing.rs`: where all scopes are recorded.
+- `engine/job_pool/src/lib.rs`: `Job`, `submit`, `JobError`. `handle.rs`: the handle. `polled.rs`: work in stages. `shared.rs`: data that many jobs need. `status.rs`: what the monitor shows. `times.rs`: what a worker sends to the profiler. `engine/scope/src/timing.rs`: where all scopes are recorded.
 - `threads.rs`: the native pool. `web.rs`: the pool in the browser, and what a worker calls. `engine/workbench_app/job_worker.ts`: the worker's side of the messages. How it finds the program is [PIT-008](../pitfalls/PIT-008).
-- Jobs: `SolveJob` in `electrostatic_2d`, `jobs.rs` in `pcb_import`, `SolveFeed` in `via_design`, and `SolveCut` and `StartOptimiser` in `via_25d`.
+- Jobs: `SolveJob` in `electrostatic_2d`, `PlanarLine` and `HatchPart` in `planar_mom`, `jobs.rs` in `pcb_import`, `SolveFeed` in `via_design`, and `SolveCut` and `StartOptimiser` in `via_25d`.
 
 **To add a kind of job**, implement `Job` for a type with its data, and add it to `workbench_app::register_jobs`. A test there has the list. Without that, it works on native but crashes in the browser, where the error says that it isn't registered.

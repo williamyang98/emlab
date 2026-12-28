@@ -404,7 +404,12 @@ impl Line2d {
         let solve = Solve2d::tem(meshed, "gnd", signals)?;
         Ok(match planar {
             None => solve,
-            Some(planar) => solve.with_job(planar, |line| line.hatch_effect(), |solid, effect| with_hatches(solid, &effect)),
+            Some(planar) => solve.with_work(
+                planar,
+                |line| line.hatch_effect(),
+                PlanarLine::start,
+                |solid, effect| with_hatches(solid, &effect),
+            ),
         })
     }
 
