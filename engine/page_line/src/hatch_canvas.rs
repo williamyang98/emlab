@@ -25,9 +25,18 @@ pub enum Quantity {
 }
 
 impl Quantity {
-    /// Whether it is there after each round of the solver.
-    pub fn has_rounds(self) -> bool {
-        matches!(self, Self::Charge | Self::Voltage | Self::VoltageError)
+    /// After how many rounds of the solver it is there. The copper doesn't change.
+    pub fn rounds(self, solve: &PlanarSolve) -> Option<usize> {
+        match self {
+            Self::Copper => None,
+            Self::Charge | Self::Voltage | Self::VoltageError => Some(solve.charge_rounds()),
+            Self::Current | Self::Flux => Some(solve.current_rounds()),
+        }
+    }
+
+    /// The round after which the solver was done.
+    pub fn last_round(self, solve: &PlanarSolve) -> usize {
+        self.rounds(solve).map_or(0, |rounds| rounds - 1)
     }
 
     fn is_signed(self) -> bool {
@@ -61,8 +70,8 @@ impl Quantity {
                 sheet.voltage[round].iter().zip(&solve.target_v).map(|(voltage, target)| voltage - target).collect()
             }
             Self::VoltageError => sheet.voltage[round].clone(),
-            Self::Current => solve.current(sheet),
-            Self::Flux => sheet.flux.clone(),
+            Self::Current => solve.current(sheet, round),
+            Self::Flux => sheet.flux[round].clone(),
         }
     }
 }
@@ -130,8 +139,9 @@ fn most_of(values: &[f32], sheet: &SheetPicture, is_everywhere: bool) -> f64 {
 fn scale_of(solved: &SolvedPictures, shown: Shown) -> f64 {
     let hatched = &solved.pictures.hatched;
     let Some(sheet) = hatched.sheet(shown.place) else { return 1.0 };
-    let most = || most_of(&shown.quantity.values(hatched, sheet, hatched.rounds() - 1), sheet, shown.quantity.is_everywhere());
-    let most = match shown.quantity {
+    let quantity = shown.quantity;
+    let most = || most_of(&quantity.values(hatched, sheet, quantity.last_round(hatched)), sheet, quantity.is_everywhere());
+    let most = match quantity {
         Quantity::Copper => 1.0,
         Quantity::VoltageError => ERROR_V,
         Quantity::Voltage if shown.place == SheetPlace::Traces => 1.0,
@@ -192,7 +202,10 @@ impl Drawn {
             wrap_mode: egui::TextureWrapMode::Repeat,
             ..egui::TextureOptions::NEAREST
         };
-        let lines = if shown.quantity == Quantity::Current { solve.stream_lines(sheet, AMPS_PER_LINE) } else { Vec::new() };
+        let lines = match shown.quantity {
+            Quantity::Current => solve.stream_lines(sheet, shown.round, AMPS_PER_LINE),
+            _ => Vec::new(),
+        };
         let texture = ui.ctx().load_texture("line:hatch", image, options);
         Some(Self { of, texture, values, most, lines })
     }
@@ -499,11 +512,13 @@ mod tests {
         assert!(first > 0.0);
         assert_eq!(scale_of(&solved, Shown { round: 3, ..shown }), first);
         assert_eq!(scale_of(&solved, Shown { is_solid: true, ..shown }), first);
+        let current = Shown { quantity: Quantity::Current, ..shown };
+        assert_eq!(scale_of(&solved, Shown { round: 3, ..current }), scale_of(&solved, current));
         // The trace has the 1 V that it is given
         let trace = Shown { quantity: Quantity::VoltageError, place: SheetPlace::Traces, ..shown };
         let solve = &solved.pictures.hatched;
         let sheet = solve.sheet(SheetPlace::Traces).unwrap();
-        let errors = trace.quantity.values(solve, sheet, solve.rounds() - 1);
+        let errors = trace.quantity.values(solve, sheet, trace.quantity.last_round(solve));
         assert!(most_of(&errors, sheet, false) < 0.1);
     }
 

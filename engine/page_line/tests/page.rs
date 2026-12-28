@@ -162,6 +162,12 @@ fn gpu_the_2d_workbench_shows_a_hatched_plane_from_above() {
     h.key_press(egui::Key::ArrowRight);
     h.run_steps(3);
     h.get_by_label("Current, from above");
+    h.get_by_label("Rounds of the Solver");
+    h.get_by_label_contains("L ");
+    // The copper is the same in all rounds
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(3);
+    h.get_by_label("Copper, from above");
     assert!(h.query_by_label("Rounds of the Solver").is_none() && h.query_by_label("Even").is_none());
 
     // A pair has two modes, and the line can lose its hatch while it shows

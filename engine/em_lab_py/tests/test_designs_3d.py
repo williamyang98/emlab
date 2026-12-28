@@ -179,8 +179,12 @@ def test_a_hatched_plane_can_be_seen_from_above() -> None:
     cell_m = seen.hatched.width_m / trace.copper.shape[1]
     charge = trace.charge_c_per_m2[-1].mean(axis=0).sum() * cell_m
     assert charge == pytest.approx(seen.hatched.capacitance_f_per_m[-1], rel=1e-4)
-    assert trace.stream_a[:, -1] - trace.stream_a[:, 0] == pytest.approx(1.0, abs=1e-3)
-    assert trace.current_a_per_m.shape == plane.flux_t.shape == plane.copper.shape
+    assert trace.stream_a[-1, :, -1] - trace.stream_a[-1, :, 0] == pytest.approx(1.0, abs=1e-3)
+    inductance = seen.hatched.inductance_h_per_m
+    shape = (len(inductance), *plane.copper.shape)
+    assert trace.stream_a.shape == trace.current_a_per_m.shape == plane.flux_t.shape == shape
+    assert inductance[0] > inductance[-1]
+    assert inductance[-1] / seen.solid.inductance_h_per_m[-1] == pytest.approx(seen.inductance_factor)
 
     with pytest.raises(ValueError, match="hatched plane"):
         transmission_line_2d.hatch_pictures(solid)

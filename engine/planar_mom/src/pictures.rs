@@ -44,15 +44,15 @@ pub struct SheetPicture {
     /// The voltage that all charge makes, after each round (V). Without a solid plane, nothing holds the copper at 0 V, and
     /// all of it can be off by the same voltage before the last round. That changes no capacitance, so it is left out.
     pub voltage: Vec<Vec<f32>>,
-    /// The stream function (A). The current flows along its contours, and as much flows between two places as it
-    /// differs between them. It is flat in an opening.
-    pub stream: Vec<f32>,
-    /// The magnetic field through the sheet (T).
-    pub flux: Vec<f32>,
+    /// The stream function after each round (A). The current flows along its contours, and as much flows between two
+    /// places as it differs between them. It is flat in an opening.
+    pub stream: Vec<Vec<f32>>,
+    /// The magnetic field through the sheet after each round (T). In the end, none goes through copper.
+    pub flux: Vec<Vec<f32>>,
 }
 
 /// One solve of [`HatchPictures`]: 1 V on each trace for the charge, and 1 A along each for the current. For the odd
-/// mode of a pair, the second trace has −1 V and −1 A.
+/// mode of a pair, the second trace has −1 V and −1 A. Both are searched for in rounds, but not in as many.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PlanarSolve {
     /// Cells along the line and across it. A line with solid planes only has one along it, as nothing changes there.
@@ -65,10 +65,10 @@ pub struct PlanarSolve {
     pub sheets: Vec<SheetPicture>,
     /// The voltage that each cell of the traces' sheet should have if it is copper. It is 0 on all planes.
     pub target_v: Vec<f32>,
-    /// Of the mode, after each round (F/m).
+    /// Of the mode, after each round of the charge (F/m).
     pub capacitance: Vec<f64>,
-    /// Of the mode (H/m).
-    pub inductance: f64,
+    /// Of the mode, after each round of the current (H/m).
+    pub inductance: Vec<f64>,
 }
 
 /// A line with its hatched planes, and the same line with solid ones. Their ratios are the [`HatchEffect`].
@@ -84,19 +84,30 @@ impl HatchPictures {
     pub fn factors(&self) -> ModeFactors {
         ModeFactors {
             capacitance: self.hatched.last_capacitance() / self.solid.last_capacitance(),
-            inductance: self.hatched.inductance / self.solid.inductance,
+            inductance: self.hatched.last_inductance() / self.solid.last_inductance(),
         }
     }
 }
 
 impl PlanarSolve {
-    pub fn rounds(&self) -> usize {
+    /// How many it took to find the charge.
+    pub fn charge_rounds(&self) -> usize {
         self.capacitance.len()
+    }
+
+    /// How many it took to find the current.
+    pub fn current_rounds(&self) -> usize {
+        self.inductance.len()
     }
 
     /// After the last round (F/m).
     pub fn last_capacitance(&self) -> f64 {
         self.capacitance.last().copied().unwrap_or(f64::NAN)
+    }
+
+    /// After the last round (H/m).
+    pub fn last_inductance(&self) -> f64 {
+        self.inductance.last().copied().unwrap_or(f64::NAN)
     }
 
     pub fn sheet(&self, place: SheetPlace) -> Option<&SheetPicture> {
@@ -124,11 +135,12 @@ impl PlanarSolve {
         Some(self.cell(along.min(self.nx - 1), across as usize))
     }
 
-    /// How much current flows in each cell of a sheet, per metre across it (A/m).
-    pub fn current(&self, sheet: &SheetPicture) -> Vec<f32> {
+    /// How much current flows in each cell of a sheet after a round, per metre across it (A/m).
+    pub fn current(&self, sheet: &SheetPicture, round: usize) -> Vec<f32> {
+        let values = &sheet.stream[round];
         let [cell_x, cell_y] = self.cell_m();
-        let stream = |along: usize, across: usize| f64::from(sheet.stream[self.cell(along, across)]);
-        let mut current = Vec::with_capacity(sheet.stream.len());
+        let stream = |along: usize, across: usize| f64::from(values[self.cell(along, across)]);
+        let mut current = Vec::with_capacity(values.len());
         for i in 0..self.nx {
             let [before, after] = [(i + self.nx - 1) % self.nx, (i + 1) % self.nx];
             for j in 0..self.ny {
@@ -141,9 +153,9 @@ impl PlanarSolve {
         current
     }
 
-    /// Lines along which the current of a sheet flows, with `amps` between each and the next. Each is a row of points
-    /// (metres, along the line and across it), for one period.
-    pub fn stream_lines(&self, sheet: &SheetPicture, amps: f64) -> Vec<Vec<[f64; 2]>> {
+    /// Lines along which the current of a sheet flows after a round, with `amps` between each and the next. Each is a row
+    /// of points (metres, along the line and across it), for one period.
+    pub fn stream_lines(&self, sheet: &SheetPicture, round: usize, amps: f64) -> Vec<Vec<[f64; 2]>> {
         let [cell_x, cell_y] = self.cell_m();
         let mut pieces = Pieces::default();
         for i in 0..self.nx {
@@ -155,7 +167,7 @@ impl PlanarSolve {
                 if cells.iter().all(|&cell| sheet.copper[cell] < 0.5) {
                     continue;
                 }
-                let values = cells.map(|cell| f64::from(sheet.stream[cell]) / amps);
+                let values = cells.map(|cell| f64::from(sheet.stream[round][cell]) / amps);
                 let low = values.iter().copied().fold(f64::INFINITY, f64::min);
                 let high = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
                 // Halfway between whole numbers, as 0 and 1 A are flat beside the traces
@@ -316,7 +328,7 @@ fn pictures(line: &PlanarLine, sheets: &Sheets, grid: Grid, mode: PlanarMode) ->
         charge: Vec::new(),
         voltage: Vec::new(),
         stream: Vec::new(),
-        flux: vec![0.0; cells],
+        flux: Vec::new(),
     };
     let mut kept: Vec<SheetPicture> =
         copper.iter().enumerate().map(|(sheet, copper)| new(place(sheet), scaled(&copper.share, 1.0))).collect();
@@ -355,28 +367,31 @@ fn pictures(line: &PlanarLine, sheets: &Sheets, grid: Grid, mode: PlanarMode) ->
     // The current
     let current_copper = copper_of(line, sheets, &grid, |_| CURRENT_GROWS);
     let circuit = Circuit::new(line, sheets, &convolver)?;
-    let currents = circuit.solve(&mut convolver, &current_copper)?;
-    let matrix = currents.inductance();
-    let inductance = matrix.iter().zip(&drive).flat_map(|(row, a)| row.iter().zip(&drive).map(move |(l, b)| a * b * l)).sum::<f64>();
-    let flow = currents.flow(&currents.share(&drive));
-    // The current that a sheet carries along the line, on top of what only goes around
-    let with_net = |stream: &[f64], sheet: usize| -> Vec<f32> {
-        let across = |cell: usize| grid.middle_m(cell)[1] / grid.width_m;
-        stream.iter().enumerate().map(|(cell, stream)| (stream + flow.net[sheet] * across(cell)) as f32).collect()
-    };
-    let through = convolver.spectra_of(&flow.through);
-    for side in (0..2).filter(|&side| is_solid[side]) {
-        convolver.inverse_of(&mut on_plane, |i, k| {
-            if k == 0.0 { Default::default() } else { -circuit.vacuum.on_side(k, strips, side == 1).1 / (k * k) * through[strips][i] }
-        });
-        solid[side].stream = with_net(&on_plane, if side == 0 { circuit.first - 1 } else { circuit.first + count });
-    }
-    let mut stream = flow.through.clone();
-    convolver.apply(&circuit.stream_of, &mut stream);
-    for (at, sheet) in kept.iter_mut().enumerate() {
-        let of_sheet = at * cells..(at + 1) * cells;
-        sheet.stream = with_net(&stream[of_sheet.clone()], circuit.first + at);
-        sheet.flux = scaled(&flow.through[of_sheet], MU_0_SI);
+    // How guards and planes share the return current is known first, so that this is one search for all of it
+    let amps = circuit.solve(&mut convolver, &current_copper)?.share(&drive);
+    let mut inductance = Vec::new();
+    for (flow, of_loop) in circuit.rounds(&mut convolver, &current_copper, &amps)? {
+        inductance.push(per_trace * of_loop);
+        // The current that a sheet carries along the line, on top of what only goes around
+        let with_net = |stream: &[f64], sheet: usize| -> Vec<f32> {
+            let across = |cell: usize| grid.middle_m(cell)[1] / grid.width_m;
+            stream.iter().enumerate().map(|(cell, stream)| (stream + flow.net[sheet] * across(cell)) as f32).collect()
+        };
+        let through = convolver.spectra_of(&flow.through);
+        for side in (0..2).filter(|&side| is_solid[side]) {
+            convolver.inverse_of(&mut on_plane, |i, k| {
+                if k == 0.0 { Default::default() } else { -circuit.vacuum.on_side(k, strips, side == 1).1 / (k * k) * through[strips][i] }
+            });
+            solid[side].stream.push(with_net(&on_plane, if side == 0 { circuit.first - 1 } else { circuit.first + count }));
+            solid[side].flux.push(vec![0.0; cells]);
+        }
+        let mut stream = flow.through.clone();
+        convolver.apply(&circuit.stream_of, &mut stream);
+        for (at, sheet) in kept.iter_mut().enumerate() {
+            let of_sheet = at * cells..(at + 1) * cells;
+            sheet.stream.push(with_net(&stream[of_sheet.clone()], circuit.first + at));
+            sheet.flux.push(scaled(&flow.through[of_sheet], MU_0_SI));
+        }
     }
 
     // A second hatched plane on one side isn't possible, so what is left is beside the traces
@@ -391,7 +406,7 @@ fn pictures(line: &PlanarLine, sheets: &Sheets, grid: Grid, mode: PlanarMode) ->
         sheets: below.into_iter().chain(kept).chain(above).collect(),
         target_v,
         capacitance,
-        inductance: per_trace * inductance,
+        inductance,
     })
 }
 
@@ -426,8 +441,9 @@ mod tests {
 
     #[test]
     fn the_pictures_have_the_effect_of_the_hatch() {
+        // The pictures have one search for all currents, and the effect one for each conductor
         let is_close = |a: ModeFactors, b: ModeFactors| {
-            (a.capacitance / b.capacitance - 1.0).abs() < 1e-5 && (a.inductance / b.inductance - 1.0).abs() < 1e-5
+            (a.capacitance / b.capacitance - 1.0).abs() < 1e-5 && (a.inductance / b.inductance - 1.0).abs() < 5e-5
         };
         let single = line(vec![hatch(), CORE, PlanarLayer::Strips], &SINGLE);
         let effect = single.hatch_effect().unwrap();
@@ -457,7 +473,7 @@ mod tests {
                 }
                 worst
             };
-            let last = solve.rounds() - 1;
+            let last = solve.charge_rounds() - 1;
             assert!(rounds.contains(&last) && error(1) > first_error && error(last) < 5e-3, "{last}: {} {}", error(1), error(last));
             assert!((solve.capacitance[last - 1] / solve.capacitance[last] - 1.0).abs() < 1e-4);
             // In no round is all copper off together, which would look like a step back
@@ -490,15 +506,19 @@ mod tests {
                 assert!(all.abs() < 0.01 * charge(trace), "{all}");
 
                 // 1 A from one side of each sheet to the other, and as much back
-                let amps = |sheet: &SheetPicture| f64::from(sheet.stream[solve.ny - 1] - sheet.stream[0]);
+                let amps = |sheet: &SheetPicture| {
+                    let stream = sheet.stream.last().unwrap();
+                    f64::from(stream[solve.ny - 1] - stream[0])
+                };
                 assert!((amps(trace) - 1.0).abs() < 1e-3, "{}", amps(trace));
                 let all: f64 = solve.sheets.iter().map(amps).sum();
                 assert!(all.abs() < 0.02, "{all}");
                 // Hardly any field goes through copper: a cell at an edge is partly outside
                 for sheet in &solve.sheets {
+                    let flux = sheet.flux.last().unwrap();
                     let most = |is_copper: bool| {
-                        let on = (0..sheet.flux.len()).filter(|&cell| (sheet.copper[cell] > 0.99) == is_copper);
-                        on.fold(0.0_f32, |most, cell| most.max(sheet.flux[cell].abs()))
+                        let on = (0..flux.len()).filter(|&cell| (sheet.copper[cell] > 0.99) == is_copper);
+                        on.fold(0.0_f32, |most, cell| most.max(flux[cell].abs()))
                     };
                     assert!(most(true) <= 0.15 * most(false), "{} and {} T", most(true), most(false));
                 }
@@ -512,7 +532,8 @@ mod tests {
         for (solve, winds) in [(&pictures.hatched, true), (&pictures.solid, false)] {
             let plane = solve.sheet(SheetPlace::PlaneBelow).unwrap();
             // Each of the ten goes all the way along, in one piece
-            let lines = solve.stream_lines(plane, 0.1);
+            let last = solve.current_rounds() - 1;
+            let lines = solve.stream_lines(plane, last, 0.1);
             assert_eq!(lines.len(), 10);
             for line in &lines {
                 let [first, last] = [line[0], line[line.len() - 1]];
@@ -523,9 +544,37 @@ mod tests {
             let most = lines.iter().map(across).fold(0.0, f64::max);
             assert_eq!(most > 0.2 * solve.period_m, winds, "{most}");
             let trace = solve.sheet(SheetPlace::Traces).unwrap();
-            let current = solve.current(trace);
+            let current = solve.current(trace, last);
             let across: f64 = current[..solve.ny].iter().map(|&current| f64::from(current)).sum::<f64>() * solve.cell_m()[1];
             assert!((across - 1.0).abs() < 0.05, "{across}");
+        }
+    }
+
+    #[test]
+    fn each_round_takes_field_out_of_the_copper() {
+        let with_and_without = [vec![hatch(), CORE, PlanarLayer::Strips], vec![hatch(), CORE, PlanarLayer::Strips, CORE, PlanarLayer::SolidPlane]];
+        for layers in with_and_without {
+            let pictures = solve(&line(layers, &SINGLE), PlanarMode::Signal);
+            for (solve, rounds) in [(&pictures.hatched, 6..40), (&pictures.solid, 1..12)] {
+                let last = solve.current_rounds() - 1;
+                assert!(rounds.contains(&last), "{last}");
+                for sheet in &solve.sheets {
+                    assert!(sheet.stream.len() == last + 1 && sheet.flux.len() == last + 1);
+                }
+                // The energy gets smaller, up to rounding, and so does the inductance
+                for (before, after) in solve.inductance.iter().zip(&solve.inductance[1..]) {
+                    assert!(*after < before * (1.0 + 5e-4), "{before} to {after}");
+                }
+                assert!((solve.inductance[last - 1] / solve.inductance[last] - 1.0).abs() < 1e-3);
+                let through = |round: usize| {
+                    let on = |sheet: &SheetPicture| -> f64 {
+                        let on = sheet.flux[round].iter().zip(&sheet.copper).filter(|(_, copper)| **copper > 0.99);
+                        on.map(|(flux, _)| f64::from(*flux).powi(2)).sum()
+                    };
+                    solve.sheets.iter().map(on).sum::<f64>().sqrt()
+                };
+                assert!(through(last) < 0.5 * through(0), "{} to {}", through(0), through(last));
+            }
         }
     }
 

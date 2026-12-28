@@ -127,7 +127,10 @@ impl HatchedView {
                          this is gone"
                     }
                     Quantity::Current => "Where 1 A along the trace flows, and how it comes back in the planes",
-                    Quantity::Flux => "The magnetic field that goes through the openings",
+                    Quantity::Flux => {
+                        "The magnetic field that goes through the openings. The solver moves current until none goes \
+                         through the copper"
+                    }
                 };
                 (quantity.unit().0, help)
             }
@@ -262,12 +265,12 @@ impl HatchView {
                 return;
             };
             let solve = if self.is_solid { &solved.pictures.solid } else { &solved.pictures.hatched };
-            let last = solve.rounds() - 1;
+            let last = quantity.last_round(solve);
             let shown = Shown {
                 quantity,
                 place: self.place,
                 is_solid: self.is_solid,
-                round: self.round.filter(|_| quantity.has_rounds()).unwrap_or(last).min(last),
+                round: self.round.unwrap_or(last).min(last),
             };
             self.canvas.ui(ui, solved, shown);
         });
@@ -316,14 +319,21 @@ impl HatchView {
             }
         });
 
-        let Some(solved) = self.pictures.results().filter(|_| quantity.has_rounds()) else { return };
+        let Some(solved) = self.pictures.results() else { return };
         let solve = if self.is_solid { &solved.pictures.solid } else { &solved.pictures.hatched };
-        let rounds = solve.rounds();
+        let Some(rounds) = quantity.rounds(solve) else { return };
+        let is_current = matches!(quantity, Quantity::Current | Quantity::Flux);
         let mut round = self.round.map_or(rounds, |round| round + 1).min(rounds);
         let before = round;
         ui::title_bar(ui, "Rounds of the Solver", |ui| {
-            let capacitance = short_number(1e12 * solve.capacitance[round - 1]);
-            ui.label(format!("C {capacitance} pF/m")).on_hover_text("The capacitance from the charge after this round");
+            let (result, help) = if is_current {
+                let inductance = short_number(1e9 * solve.inductance[round - 1]);
+                (format!("L {inductance} nH/m"), "The inductance from the current after this round")
+            } else {
+                let capacitance = short_number(1e12 * solve.capacitance[round - 1]);
+                (format!("C {capacitance} pF/m"), "The capacitance from the charge after this round")
+            };
+            ui.label(result).on_hover_text(help);
             ui.weak(format!("{round} of {rounds}"));
             for (icon, by, help) in
                 [(icons::ICON_CHEVRON_RIGHT, 1, "Next round"), (icons::ICON_CHEVRON_LEFT, -1, "Previous round")]
@@ -334,8 +344,13 @@ impl HatchView {
                 }
             }
             ui.spacing_mut().slider_width = (ui.available_width() - 16.0).clamp(60.0, 220.0);
-            let help = "The solver starts without charge. After each round, it moves charge to where the voltage on the \
-                        copper is still wrong";
+            let help = if is_current {
+                "The solver starts with current all over the planes. In each round, it moves current to where field still \
+                 goes through the copper"
+            } else {
+                "The solver starts without charge. In each round, it moves charge to where the voltage on the copper is \
+                 still wrong"
+            };
             ui.add(ui::slider(&mut round, 1..=rounds).show_value(false)).on_hover_text(help);
         });
         if round != before {
@@ -531,13 +546,14 @@ fn details_ui(
             }
             Step::Inductance => {
                 if let Some(pictures) = pictures {
-                    detail_row(ui, "With openings", &nh(pictures.hatched.inductance));
-                    detail_row(ui, "With solid planes", &nh(pictures.solid.inductance));
+                    detail_row(ui, "With openings", &nh(pictures.hatched.last_inductance()));
+                    detail_row(ui, "With solid planes", &nh(pictures.solid.last_inductance()));
                 }
                 result(ui, "How much it grows");
                 ui.weak(format!(
-                    "{}, and the planes bring it back. The current has to go around the openings, and field goes through \
-                     them. 0.1 A flows between each line and the next.",
+                    "{}, and the planes bring it back. The solver looks for the current that lets no field through the \
+                     copper. It has to go around the openings, and field goes through them. 0.1 A flows between each \
+                     line and the next.",
                     driven.amps,
                 ));
                 ui.add_space(12.0);

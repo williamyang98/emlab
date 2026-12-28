@@ -117,9 +117,9 @@ pub struct PySheetPicture {
     copper: Py<PyArray2<f32>>,
     charge_c_per_m2: Py<PyArray3<f32>>,
     voltage_v: Py<PyArray3<f32>>,
-    stream_a: Py<PyArray2<f32>>,
-    current_a_per_m: Py<PyArray2<f32>>,
-    flux_t: Py<PyArray2<f32>>,
+    stream_a: Py<PyArray3<f32>>,
+    current_a_per_m: Py<PyArray3<f32>>,
+    flux_t: Py<PyArray3<f32>>,
 }
 
 /// The charge and the current of a line from above.
@@ -129,7 +129,7 @@ pub struct PyPlanarSolve {
     width_m: f64,
     sheets: Vec<Py<PySheetPicture>>,
     capacitance_f_per_m: Reals,
-    inductance_h_per_m: f64,
+    inductance_h_per_m: Reals,
 }
 
 impl PyPlanarSolve {
@@ -141,6 +141,7 @@ impl PyPlanarSolve {
             Ok::<_, PyErr>(values.concat().into_pyarray(py).reshape(shape)?.unbind())
         };
         let sheets = solve.sheets.iter().map(|sheet| {
+            let current: Vec<Vec<f32>> = (0..solve.current_rounds()).map(|round| solve.current(sheet, round)).collect();
             let picture = PySheetPicture {
                 place: match sheet.place {
                     SheetPlace::PlaneBelow => "plane_below",
@@ -150,9 +151,9 @@ impl PyPlanarSolve {
                 copper: picture(sheet.copper.clone())?,
                 charge_c_per_m2: rounds(&sheet.charge)?,
                 voltage_v: rounds(&sheet.voltage)?,
-                stream_a: picture(sheet.stream.clone())?,
-                current_a_per_m: picture(solve.current(sheet))?,
-                flux_t: picture(sheet.flux.clone())?,
+                stream_a: rounds(&sheet.stream)?,
+                current_a_per_m: rounds(&current)?,
+                flux_t: rounds(&sheet.flux)?,
             };
             Py::new(py, picture)
         });
@@ -161,7 +162,7 @@ impl PyPlanarSolve {
             width_m: solve.width_m,
             sheets: sheets.collect::<PyResult<_>>()?,
             capacitance_f_per_m: reals(py, solve.capacitance.clone()),
-            inductance_h_per_m: solve.inductance,
+            inductance_h_per_m: reals(py, solve.inductance.clone()),
         })
     }
 }

@@ -164,6 +164,19 @@ impl<'a> Circuit<'a> {
         pattern: &Pattern,
         tolerance: f64,
     ) -> Result<Flow, String> {
+        let mut rounds = self.flow_by_round(convolver, copper, pattern, tolerance, false)?;
+        rounds.pop().ok_or_else(|| "the solver for hatched planes found no current".to_owned())
+    }
+
+    /// After each round of the search, or only after the last one.
+    fn flow_by_round(
+        &self,
+        convolver: &mut Convolver,
+        copper: &[Copper],
+        pattern: &Pattern,
+        tolerance: f64,
+        is_each_kept: bool,
+    ) -> Result<Vec<Flow>, String> {
         let share: Vec<f64> = copper.iter().flat_map(|sheet| &sheet.share).copied().collect();
         let root: Vec<f64> = share.iter().map(|share| share.sqrt()).collect();
         let resist = CURRENT_AT_EDGES / convolver.grid.side_m();
@@ -211,11 +224,23 @@ impl<'a> Circuit<'a> {
                 product[i] += own * (1.0 - share[i]) * vector[i];
             }
         };
-        let unknowns = solve_linear(&rhs, tolerance, apply, |_| ())?;
-        stream(&unknowns, &mut picture);
-        picture.iter_mut().zip(&pattern.fixed).for_each(|(at, fixed)| *at += fixed);
-        convolver.apply(&self.through_of, &mut picture);
-        Ok(Flow { through: picture, net: pattern.net.clone() })
+        let mut rounds = Vec::new();
+        let last = solve_linear(&rhs, tolerance, apply, |unknowns| {
+            if is_each_kept {
+                rounds.push(unknowns.to_vec());
+            }
+        })?;
+        if rounds.is_empty() {
+            rounds.push(last);
+        }
+        let flows = rounds.into_iter().map(|unknowns| {
+            let mut through = vec![0.0; share.len()];
+            stream(&unknowns, &mut through);
+            through.iter_mut().zip(&pattern.fixed).for_each(|(at, fixed)| *at += fixed);
+            convolver.apply(&self.through_of, &mut through);
+            Flow { through, net: pattern.net.clone() }
+        });
+        Ok(flows.collect())
     }
 
     /// Twice the energy that two patterns have together (H/m for 1 A each). It is enough to know what the other can't
@@ -249,6 +274,23 @@ impl<'a> Circuit<'a> {
             }
         }
         Ok(Currents { flows, energies, traces: self.traces })
+    }
+
+    /// The field for these amperes on each conductor after each round of the search, and the inductance of the loop that
+    /// they make (H/m, times A²). That falls from round to round as the energy does, up to rounding.
+    pub fn rounds(
+        &self,
+        convolver: &mut Convolver,
+        copper: &[Copper],
+        amps: &[f64],
+    ) -> Result<Vec<(Flow, f64)>, String> {
+        let pattern = self.pattern(convolver, copper, amps);
+        let flows = self.flow_by_round(convolver, copper, &pattern, TOLERANCE, true)?;
+        let with_energy = flows.into_iter().map(|flow| {
+            let energy = self.energy(convolver, &flow, &pattern);
+            (flow, energy)
+        });
+        Ok(with_energy.collect())
     }
 
     /// The inductance of the loop that these amperes on each conductor make, on other copper (H/m, times A²).

@@ -71,8 +71,8 @@ def loss(config: LineConfig, results: TemResults2d, freqs_hz: ArrayLike) -> Line
 
 
 class SheetPicture:
-    """One layer of copper from above. Pictures are indexed `[along the line, across it]`, and those
-    that change as the solver goes on `[round, along, across]`."""
+    """One layer of copper from above. `copper` is indexed `[along the line, across it]`, and the others
+    `[round, along, across]`. The charge and the current take a different number of rounds."""
 
     @property
     def place(self) -> Literal["plane_below", "traces", "plane_above"]: ...
@@ -90,13 +90,14 @@ class SheetPicture:
     @property
     def stream_a(self) -> NDArray[np.float32]:
         """The current flows along the contours of this, with 1 A along the trace. As much flows
-        between two cells as it differs between them."""
+        between two cells as it differs between them. After each round."""
     @property
     def current_a_per_m(self) -> NDArray[np.float32]:
-        """How much current flows in each cell, per metre across it."""
+        """How much current flows in each cell after each round, per metre across it."""
     @property
     def flux_t(self) -> NDArray[np.float32]:
-        """The magnetic field through the sheet, with 1 A along the trace."""
+        """The magnetic field through the sheet after each round, with 1 A along the trace. The solver
+        moves the current until none goes through copper."""
 
 
 class PlanarSolve:
@@ -113,9 +114,10 @@ class PlanarSolve:
         """The traces and the planes right below and above them, from the bottom up."""
     @property
     def capacitance_f_per_m(self) -> NDArray[np.float64]:
-        """After each round of the solver."""
+        """After each round of the charge."""
     @property
-    def inductance_h_per_m(self) -> float: ...
+    def inductance_h_per_m(self) -> NDArray[np.float64]:
+        """After each round of the current."""
 
 
 class HatchPictures:
