@@ -3,6 +3,7 @@
 How the 2D results of a line get a hatched plane, step by step, and how close that is to 3D. A cut through such a line has a
 bar in one place and an opening in the next, so no cut shows what the line is like. `engine/planar_mom` looks at the planes
 from above instead. It is a planar method of moments (MoM): only the copper has unknowns, and not the space around it.
+[Where the methods fit in](#where-the-methods-fit-in) says what that does in each step.
 
 ## In short
 
@@ -36,21 +37,53 @@ the trace is too far away to tell its bars apart.
 0.6 mm gaps. The planes are seen from above, with the edges of the trace dashed.
 Stronger blue is more charge, and a tenth of the current flows between two lines.*
 
+### Where the methods fit in
+
+Steps 3 and 4 use three methods together, and each has a job of its own:
+
+| Method | Its job | Where |
+| --- | --- | --- |
+| **Method of moments** (MoM) | Turns the question into equations: each copper cell has one unknown, and one condition to meet | Sets up steps 3 and 4, on the cells of step 2 |
+| **Conjugate gradients** (CG) | Solves these equations in rounds, by correcting a guess | Runs the rounds of steps 3 and 4 |
+| **FFT** | Works out fast what a guess leads to | Inside each round |
+
+So the method of moments says *what* to solve, conjugate gradients *how* to get there, and the FFT makes each round quick. Step 5
+runs all three again for solid planes. Steps 1 and 6 need none of them.
+
 ### Steps 1 and 2: one period, in cells
 
 - **Take one period of the hatch.** The hatch repeats along the line, so what happens in one period happens in all of them.
 - **Cut it into cells.** The traces and each hatched plane are flat sheets, seen from above. Each of their cells is copper or
-  opening.
+  opening. Those with copper get the unknowns of the method of moments.
 
 ### Step 3: the charge, for the capacitance
 
-Put the trace at 1 V and all other copper at 0 V. Then look for the charge on each cell that makes these voltages:
+Put the trace at 1 V and all other copper at 0 V. Which charge on each cell makes these voltages?
+
+**The equations: method of moments.** The unknowns are the charges $q_j$ of the copper cells. Each copper cell $i$ also has one
+equation: the voltages that all charges make there have to add up to the one that it should have.
+
+$$
+\sum_j G_{ij}\, q_j = V_i
+$$
+
+$G_{ij}$ is the voltage that a charge in cell $j$ makes in cell $i$. It has the layers of the board in it, so the space around the
+copper needs no cells. The [example](#an-example) has about 2,200 cells with copper on the plane and the trace, so 2,200 equations
+with as many unknowns.
+
+**The rounds: conjugate gradients.** Solving the equations directly would take all 2,200 × 2,200 numbers $G_{ij}$, and far more for
+larger lines. It is quicker to start with a guess and correct it:
 
 1. Start without any charge.
-2. Work out the voltage that the charge makes at each cell, and how far it is off on the copper: 1 V on the trace at first.
-3. Work out which charge would make up for that error if there were copper everywhere, which is quick. Keep only what is on
-   copper.
-4. Add as much of it as brings the voltages closest, and go back to 2 with the error that is left. This takes 10 to 30 rounds.
+2. Work out the voltage that the charge makes at each cell, and how far it is off on the copper: 1 V on the trace at first. The
+   sum over all cells is done with the [FFT](#what-the-fft-is-for).
+3. Work out which charge would make up for that error if there were copper everywhere, which is quick with the FFT too. Keep only
+   what is on copper.
+4. Mix in some of the correction of the round before, so that this one doesn't undo what is already right. Then add as much of it
+   as brings the voltages closest, and go back to 2 with the error that is left. These two choices are what conjugate gradients is
+   about.
+
+This takes 10 to 30 rounds.
 
 $C$ is the charge on the trace at the end, divided by the length of the period.
 
@@ -67,7 +100,7 @@ $C$ is the charge on the trace at the end, divided by the length of the period.
 
 **Only for speed.** It has nothing to do with the frequency of the signal.
 
-In step 3, each round needs the voltage that all charges make together. The charge of a cell raises the voltage around it, and
+In step 3, each round needs the voltage that all charges make together, which is the sum with $G_{ij}$. The charge of a cell raises the voltage around it, and
 less so further away. How much depends only on the offset between the two cells, not on where they are on the board. So the
 voltage is a blurred picture of the charge, with the same blur everywhere. That needs a uniform grid of cells, like the pixels
 of an image. So this grid can't get finer near the copper, as the meshes of the other solvers do.
@@ -92,13 +125,21 @@ This gives the same result with about a thousand times less work. Step 4 uses it
 ### Step 4: the current, for the inductance
 
 Send 1 A along the trace and back through the planes. At high frequency, the current spreads so that no magnetic field goes
-through the copper. The solver looks for that spread as it does for the charge, with the field in place of the voltage:
+through the copper. The same methods find that spread, with the field in place of the voltage.
+
+**The equations: method of moments.** Each copper cell has one unknown again, which says how the current flows there (see
+[the current](#the-current)), and one equation: no field goes through it. Each opening has one more unknown, for the current that
+flows all the way around it.
+
+**The rounds: conjugate gradients.** The guess and its corrections are now currents:
 
 1. Start with the current all over the plane, but not in the openings.
-2. Work out the magnetic field that the current makes, and how much of it goes through the copper.
-3. Work out which current would take that field away if there were copper everywhere. Keep only what is on copper.
-4. Add as much of it as lowers the energy of the field most, and go back to 2 with the field that is left. This also takes 10 to
-   30 rounds.
+2. Work out the magnetic field that the current makes with the FFT, and how much of it goes through the copper.
+3. Work out which current would take that field away if there were copper everywhere, with the FFT too. Keep only what is on copper.
+4. Mix in some of the correction of the round before. Then add as much of it as lowers the energy of the field most, and go back to
+   2 with the field that is left.
+
+This also takes 10 to 30 rounds.
 
 $L$ follows from the energy of the magnetic field at the end.
 
@@ -168,8 +209,8 @@ The rest of this part is the maths behind the steps, for those who want to check
   eighth of a wavelength per period, where [3D also stops](./line_page#hatched-planes-in-3d). Above that, the line has no
   single impedance.
 
-A general planar solver (method of moments) also has the frequency, radiation, and vias as currents that go up. A straight
-line needs none of these, and without them it is small and fast.
+Planar solvers for whole boards use the method of moments too, but also have the frequency, radiation, and vias as currents that
+go up. A straight line needs none of these, and without them the solver is small and fast.
 
 ### From charge to voltage
 
@@ -200,7 +241,7 @@ $$
 
 ### The charge
 
-The unknown is the charge $q$ of each cell with copper:
+The unknown of the method of moments is the charge $q$ of each cell with copper:
 
 - **On copper**, the voltage that all charge makes together has to be the one given.
 - **In an opening**, there is no charge, and the voltage is whatever comes out.
@@ -236,9 +277,15 @@ This takes all grounds as connected. The guards are at ground everywhere, as in 
 
 ### The search for the solution
 
-The charge and the current share their code (`solve.rs`). The way to correct a guess is called conjugate gradients. It only needs
-to know what a guess leads to, which takes an FFT and one back, so no matrix is stored. If all cells were copper, the answer
-would be known at once. Each correction starts from that, so 10 to 30 of them are enough.
+The charge and the current share the code of the conjugate gradients (`solve_linear` in `solve.rs`). It never needs the numbers
+$G_{ij}$ themselves, only what a guess leads to. That takes an FFT and one back, so no matrix is stored.
+
+- **The first idea for a correction** is the answer that would be right if all cells were copper (a *preconditioner*). That is known
+  at once, with another FFT and one back, and it is why 10 to 30 rounds are enough.
+- **The direction** is that idea with some of the one before mixed in. Then each round only improves on the ones before it, and the
+  search doesn't zigzag.
+- **The search stops** when the error is 0.01 % of what it was at the start. $C$ and $L$ are closer than that, as a small
+  error in the charge or the current hardly changes the energy.
 
 <!--@include: ../svgs/hatched_planes/convergence.svg-->
 
