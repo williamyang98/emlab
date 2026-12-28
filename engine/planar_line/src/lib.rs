@@ -14,6 +14,8 @@
 //! with a hatch, which is what this gives: `transmission_line_2d` applies it to its result for solid planes. Only the
 //! loss of the copper has to know the thickness, as the current at the edge of a sheet without one has no end.
 //!
+//! [`HatchPictures`] keeps the charge and the current themselves, to look at.
+//!
 //! @design(planar_line)
 
 mod current;
@@ -21,7 +23,9 @@ mod fft;
 mod layers;
 mod line;
 mod loss;
+mod pictures;
 mod pixels;
 mod solve;
 
 pub use line::{HatchEffect, ModeFactors, PlanarHatch, PlanarLayer, PlanarLine, PlanarMatrices, Strip};
+pub use pictures::{HatchPictures, HatchPicturesJob, PlanarMode, PlanarSolve, SheetPicture, SheetPlace};

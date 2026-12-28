@@ -199,6 +199,17 @@ across it with `angle_deg=0`. `shift_m` moves the trace sideways from where bars
 fields and the loss tangent are those of solid planes, and the loss of the copper has what the hatch adds: see
 [how it works](../design/planar_line).
 
+`hatch_pictures` has the charge and the current on the copper from above, which the 2D Workbench [shows](../design/planar_line#look-at-it):
+
+```python
+seen = line_2d.hatch_pictures(hatched)
+print(f"C x {seen.capacitance_factor:.3f}, L x {seen.inductance_factor:.3f}")
+plane, trace = seen.hatched.sheets
+print(plane.charge_c_per_m2.shape)  # rounds of the solver, pixels along the line, pixels across it
+# C x 0.824, L x 1.229
+# (13, 24, 160)
+```
+
 ## Choosing a resolution
 
 `resolution_m` is the cell size where the fields matter. Smaller cells are more accurate, but halving

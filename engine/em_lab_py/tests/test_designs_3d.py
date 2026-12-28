@@ -161,6 +161,33 @@ def test_a_hatched_plane_loses_more_in_its_copper() -> None:
         transmission_line_2d.loss(flat, transmission_line_2d.solve(flat), [10e9])
 
 
+def test_a_hatched_plane_can_be_seen_from_above() -> None:
+    solid = LineConfig(width_m=0.34 * MM)
+    line = solid.replace(hatch_below=PlaneHatch(0.2 * MM, 0.6 * MM))
+    seen = transmission_line_2d.hatch_pictures(line)
+    ohms = [transmission_line_2d.solve(config).tem.z0_ohms or 0.0 for config in (solid, line)]
+    factor = (seen.inductance_factor / seen.capacitance_factor) ** 0.5
+    assert ohms[1] / ohms[0] == pytest.approx(factor, rel=1e-4)
+
+    plane, trace = seen.hatched.sheets
+    assert (plane.place, trace.place) == ("plane_below", "traces")
+    rounds = len(seen.hatched.capacitance_f_per_m)
+    assert plane.charge_c_per_m2.shape == plane.voltage_v.shape == (rounds, *plane.copper.shape)
+    assert seen.solid.sheets[0].copper.shape == (1, plane.copper.shape[1])
+    # The solver gets to 1 V on the trace, and its charge is the capacitance
+    assert trace.voltage_v[-1][trace.copper == 1] == pytest.approx(1.0, abs=5e-3)
+    pixel_m = seen.hatched.width_m / trace.copper.shape[1]
+    charge = trace.charge_c_per_m2[-1].mean(axis=0).sum() * pixel_m
+    assert charge == pytest.approx(seen.hatched.capacitance_f_per_m[-1], rel=1e-4)
+    assert trace.stream_a[:, -1] - trace.stream_a[:, 0] == pytest.approx(1.0, abs=1e-3)
+    assert trace.current_a_per_m.shape == plane.flux_t.shape == plane.copper.shape
+
+    with pytest.raises(ValueError, match="hatched plane"):
+        transmission_line_2d.hatch_pictures(solid)
+    with pytest.raises(ValueError, match="even mode"):
+        transmission_line_2d.hatch_pictures(line, even=True)
+
+
 def test_a_line_has_the_same_loss_in_2d_and_3d(context: gpu.GpuContext) -> None:
     preset = LineConfig.from_preset("stripline_single")
     line = preset.replace(settings_3d=preset.settings_3d.replace(resolution_m=0.05e-3))

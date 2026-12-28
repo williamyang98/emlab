@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
@@ -66,3 +68,71 @@ def loss(config: LineConfig, results: TemResults2d, freqs_hz: ArrayLike) -> Line
     Solves nothing again, so `config` can also have another `copper_roughness_m` than the one that
     was solved. Below about 50 MHz the current goes deeper into the copper than this takes into
     account."""
+
+
+class SheetPicture:
+    """One layer of copper from above. Pictures are indexed `[along the line, across it]`, and those
+    that change as the solver goes on `[round, along, across]`."""
+
+    @property
+    def place(self) -> Literal["plane_below", "traces", "plane_above"]: ...
+    @property
+    def copper(self) -> NDArray[np.float32]:
+        """The part of each pixel that is copper."""
+    @property
+    def charge_c_per_m2(self) -> NDArray[np.float32]:
+        """After each round, with 1 V on the trace. Both faces of the copper together."""
+    @property
+    def voltage_v(self) -> NDArray[np.float32]:
+        """What all charge makes, after each round. It gets to 1 V on the trace, and 0 on the planes."""
+    @property
+    def stream_a(self) -> NDArray[np.float32]:
+        """The current flows along the contours of this, with 1 A along the trace. As much flows
+        between two pixels as it differs between them."""
+    @property
+    def current_a_per_m(self) -> NDArray[np.float32]:
+        """How much current flows in each pixel, per metre across it."""
+    @property
+    def flux_t(self) -> NDArray[np.float32]:
+        """The magnetic field through the sheet, with 1 A along the trace."""
+
+
+class PlanarSolve:
+    """The charge and the current of a line from above, for one period of the hatch."""
+
+    @property
+    def period_m(self) -> float:
+        """What the pixels cover along the line. With solid planes, that is a single pixel."""
+    @property
+    def width_m(self) -> float:
+        """What they cover across it, with the middle of the line in the middle."""
+    @property
+    def sheets(self) -> list[SheetPicture]:
+        """The traces and the planes right below and above them, from the bottom up."""
+    @property
+    def capacitance_f_per_m(self) -> NDArray[np.float64]:
+        """After each round of the solver."""
+    @property
+    def inductance_h_per_m(self) -> float: ...
+
+
+class HatchPictures:
+    """What a line with hatched planes looks like from above, and the same line with solid ones."""
+
+    @property
+    def hatched(self) -> PlanarSolve: ...
+    @property
+    def solid(self) -> PlanarSolve: ...
+    @property
+    def capacitance_factor(self) -> float:
+        """How much of the capacitance is left with the openings. `solve` scales its result by it."""
+    @property
+    def inductance_factor(self) -> float:
+        """How much larger the inductance is with the openings."""
+
+
+def hatch_pictures(config: LineConfig, *, even: bool = False) -> HatchPictures:
+    """Solves a line with a hatched plane from above, and keeps the charge and the current.
+
+    For a pair they are of the odd mode, with −1 V and −1 A on the second trace, or of the `even`
+    one. `solve` has the impedance. Raises `ValueError` if all planes are solid. Releases the GIL."""

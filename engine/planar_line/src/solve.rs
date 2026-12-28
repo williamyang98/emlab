@@ -21,7 +21,7 @@ use crate::{
 /// pixel...
 const CHARGE_AT_EDGES: f64 = 0.85;
 /// ... namely this one, which is taken off the copper beforehand.
-const CHARGE_GROWS: f64 = 0.19;
+pub(crate) const CHARGE_GROWS: f64 = 0.19;
 pub(crate) const CURRENT_GROWS: f64 = -0.195;
 
 /// Relative residual to stop at. The results are energies, whose error is about the square of it.
@@ -40,7 +40,7 @@ pub(crate) struct Convolver {
 }
 
 impl Convolver {
-    fn new(grid: Grid, sheets: usize) -> Self {
+    pub fn new(grid: Grid, sheets: usize) -> Self {
         let fft = RealFft2::new(grid.nx, grid.ny);
         let spectra = vec![vec![Complex64::ZERO; fft.spectrum_len()]; sheets];
         Self { grid, sheets, fft, spectra }
@@ -125,11 +125,13 @@ pub(crate) enum Apply {
     Preconditioner,
 }
 
-/// Conjugate gradients, up to a relative residual. `apply` takes a vector and writes the product.
+/// Conjugate gradients, up to a relative residual. `apply` takes a vector and writes the product. `watch` sees the
+/// solution after each step.
 pub(crate) fn solve_linear(
     rhs: &[f64],
     tolerance: f64,
     mut apply: impl FnMut(Apply, &[f64], &mut [f64]),
+    mut watch: impl FnMut(&[f64]),
 ) -> Result<Vec<f64>, String> {
     let mut x = vec![0.0; rhs.len()];
     let mut residual = rhs.to_vec();
@@ -148,6 +150,7 @@ pub(crate) fn solve_linear(
             x[i] += step * direction[i];
             residual[i] -= step * product[i];
         }
+        watch(&x);
         apply(Apply::Preconditioner, &residual, &mut better);
         let next = dot(&residual, &better);
         let keep = next / size;
@@ -187,7 +190,78 @@ pub(crate) fn signals(line: &PlanarLine) -> Vec<usize> {
     (0..line.strips.len()).filter(|&i| line.strips[i].is_signal).collect()
 }
 
-/// The charge that puts one trace at 1 V and all other copper at 0, for each trace.
+/// The equations for the charge on all copper.
+pub(crate) struct Charges<'a> {
+    sheets: &'a Sheets,
+    copper: &'a [Copper],
+    /// What potential makes of charge, and back, per `ε0`.
+    charge_of: Kernel,
+    potential_of: Kernel,
+    /// The part of each pixel that is copper, of all sheets, and its root.
+    share: Vec<f64>,
+    root: Vec<f64>,
+    /// Of the rest of a pixel, for each sheet.
+    resist: Vec<f64>,
+}
+
+impl<'a> Charges<'a> {
+    pub fn new(sheets: &'a Sheets, convolver: &Convolver, copper: &'a [Copper]) -> Self {
+        let grid = convolver.grid;
+        // Without a solid plane, nothing sets the potential of all copper together. Then a trace of charge on it all does
+        let leak = if sheets.between.has_solid_plane() { 0.0 } else { 1e-3 / grid.width_m };
+        let count = sheets.hatches.len();
+        let [charge_of, potential_of] = convolver.kernels(|k| {
+            let mut matrix = sheets.between.admittance(k);
+            if k == 0.0 {
+                (0..count).for_each(|i| matrix[i][i] += leak);
+            }
+            [matrix, inverse(matrix, count)]
+        });
+        let share: Vec<f64> = copper.iter().flat_map(|sheet| &sheet.share).copied().collect();
+        let root = share.iter().map(|share| share.sqrt()).collect();
+        let resist = (0..count)
+            .map(|sheet| 0.5 * CHARGE_AT_EDGES * grid.side_m() / sheets.between.permittivity_at(sheet))
+            .collect();
+        Self { sheets, copper, charge_of, potential_of, share, root, resist }
+    }
+
+    /// The charge per `ε0` that puts each strip at its `volts`, and all other copper at 0. `watch` gets the charge after
+    /// each round.
+    pub fn solve(
+        &self,
+        convolver: &mut Convolver,
+        volts: impl Fn(usize) -> f64,
+        mut watch: impl FnMut(Vec<f64>),
+    ) -> Result<Vec<f64>, String> {
+        let Self { share, root, resist, .. } = self;
+        let pixels = convolver.grid.pixels();
+        let first = self.sheets.strips * pixels;
+        let mut rhs = vec![0.0; share.len()];
+        for (at, strip) in self.copper[self.sheets.strips].strip.iter().enumerate() {
+            rhs[first + at] = strip.map_or(0.0, |strip| volts(strip) * root[first + at]);
+        }
+        let charge = |scaled: &[f64]| -> Vec<f64> { scaled.iter().zip(root).map(|(charge, root)| charge * root).collect() };
+        let mut picture = vec![0.0; share.len()];
+        let apply = |what, vector: &[f64], product: &mut [f64]| {
+            picture.iter_mut().zip(vector.iter().zip(root)).for_each(|(at, (v, root))| *at = v * root);
+            let is_matrix = matches!(what, Apply::Matrix);
+            convolver.apply(if is_matrix { &self.potential_of } else { &self.charge_of }, &mut picture);
+            for i in 0..product.len() {
+                let resist = resist[i / pixels];
+                let own = if is_matrix { resist } else { 1.0 / resist };
+                product[i] = root[i] * picture[i] + own * (1.0 - share[i]) * vector[i];
+            }
+        };
+        Ok(charge(&solve_linear(&rhs, TOLERANCE, apply, |scaled| watch(charge(scaled)))?))
+    }
+
+    /// Turns the charge per `ε0` of all sheets into the potential that it makes (V).
+    pub fn voltage(&self, convolver: &mut Convolver, charge: &mut [f64]) {
+        convolver.apply(&self.potential_of, charge);
+    }
+}
+
+/// The charge of each trace on each other, with one of them at 1 V and all other copper at 0.
 fn capacitance(
     line: &PlanarLine,
     sheets: &Sheets,
@@ -195,47 +269,16 @@ fn capacitance(
     copper: &[Copper],
 ) -> Result<Vec<Vec<f64>>, String> {
     scope::scope!("planar::charge");
-    let grid = convolver.grid;
-    let pixels = grid.pixels();
-    // Without a solid plane, nothing sets the potential of all copper together. Then a trace of charge on it all does
-    let leak = if sheets.between.has_solid_plane() { 0.0 } else { 1e-3 / grid.width_m };
-    let count = sheets.hatches.len();
-    let [charge_of, potential_of] = convolver.kernels(|k| {
-        let mut matrix = sheets.between.admittance(k);
-        if k == 0.0 {
-            (0..count).for_each(|i| matrix[i][i] += leak);
-        }
-        [matrix, inverse(matrix, count)]
-    });
-    let share: Vec<f64> = copper.iter().flat_map(|sheet| &sheet.share).copied().collect();
-    let root: Vec<f64> = share.iter().map(|share| share.sqrt()).collect();
-    let resist: Vec<f64> = (0..count)
-        .map(|sheet| 0.5 * CHARGE_AT_EDGES * grid.side_m() / sheets.between.permittivity_at(sheet))
-        .collect();
-
+    let charges = Charges::new(sheets, convolver, copper);
     let signals = signals(line);
-    let on_strips = sheets.strips * pixels..(sheets.strips + 1) * pixels;
-    let strip = &copper[sheets.strips].strip;
+    let (grid, strip) = (convolver.grid, &copper[sheets.strips].strip);
+    let [pixel_x, pixel_y] = grid.pixel_m();
+    let per_metre = EPSILON_0_SI * pixel_x * pixel_y / grid.period_m;
     let mut rows = Vec::new();
     for &signal in &signals {
-        let mut rhs = vec![0.0; share.len()];
-        for (rhs, (root, strip)) in rhs[on_strips.clone()].iter_mut().zip(root[on_strips.clone()].iter().zip(strip)) {
-            *rhs = if *strip == Some(signal) { *root } else { 0.0 };
-        }
-        let mut picture = vec![0.0; share.len()];
-        let scaled = solve_linear(&rhs, TOLERANCE, |what, vector, product| {
-            picture.iter_mut().zip(vector.iter().zip(&root)).for_each(|(at, (v, root))| *at = v * root);
-            convolver.apply(if matches!(what, Apply::Matrix) { &potential_of } else { &charge_of }, &mut picture);
-            for i in 0..product.len() {
-                let resist = resist[i / pixels];
-                let own = if matches!(what, Apply::Matrix) { resist } else { 1.0 / resist };
-                product[i] = root[i] * picture[i] + own * (1.0 - share[i]) * vector[i];
-            }
-        })?;
-        let charges: Vec<f64> = scaled[on_strips.clone()].iter().zip(&root[on_strips.clone()]).map(|(q, r)| q * r).collect();
-        let [pixel_x, pixel_y] = grid.pixel_m();
-        let per_metre = EPSILON_0_SI * pixel_x * pixel_y / grid.period_m;
-        let on = |other: usize| charges.iter().zip(strip).filter(|(_, at)| **at == Some(other)).map(|(q, _)| q).sum::<f64>();
+        let charge = charges.solve(convolver, |strip| f64::from(u8::from(strip == signal)), |_| ())?;
+        let charge = &charge[sheets.strips * grid.pixels()..];
+        let on = |other: usize| charge.iter().zip(strip).filter(|(_, at)| **at == Some(other)).map(|(q, _)| q).sum::<f64>();
         rows.push(signals.iter().map(|&other| per_metre * on(other)).collect());
     }
     Ok(rows)

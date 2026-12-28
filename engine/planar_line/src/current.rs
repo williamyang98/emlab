@@ -45,7 +45,7 @@ pub(crate) struct Circuit<'a> {
     pub vacuum: Between,
     /// The field through the sheets for a stream function on them, and back.
     through_of: Kernel,
-    stream_of: Kernel,
+    pub stream_of: Kernel,
     /// How many solid planes are below the first sheet with unknowns.
     pub first: usize,
     /// How many sheets there are with the solid planes, and how far each is from the next (metres).
@@ -201,7 +201,7 @@ impl<'a> Circuit<'a> {
         let mut rhs = vec![0.0; share.len() + openings];
         gather(&picture, &mut rhs);
         rhs.iter_mut().for_each(|value| *value = -*value);
-        let unknowns = solve_linear(&rhs, tolerance, |what, vector, product| {
+        let apply = |what, vector: &[f64], product: &mut [f64]| {
             stream(vector, &mut picture);
             let is_matrix = matches!(what, Apply::Matrix);
             convolver.apply(if is_matrix { &self.through_of } else { &self.stream_of }, &mut picture);
@@ -210,7 +210,8 @@ impl<'a> Circuit<'a> {
             for i in 0..share.len() {
                 product[i] += own * (1.0 - share[i]) * vector[i];
             }
-        })?;
+        };
+        let unknowns = solve_linear(&rhs, tolerance, apply, |_| ())?;
         stream(&unknowns, &mut picture);
         picture.iter_mut().zip(&pattern.fixed).for_each(|(at, fixed)| *at += fixed);
         convolver.apply(&self.through_of, &mut picture);

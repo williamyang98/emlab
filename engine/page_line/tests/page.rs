@@ -115,9 +115,6 @@ fn gpu_a_hatched_plane_is_solved_in_2d_and_3d() {
     assert_eq!(h.query_all_by_label("n/a").count(), 0);
     h.state_mut().page.design_mut().stackup.set_all_copper_thickness_m(0.0);
     wait_for_2d(&mut h);
-    h.state_mut().page.show(Tab::Workbench2d);
-    h.run_steps(3);
-    h.get_by_label_contains("with solid planes");
     h.state_mut().page.show(Tab::Calculator);
     h.run_steps(3);
 
@@ -140,6 +137,44 @@ fn gpu_a_hatched_plane_is_solved_in_2d_and_3d() {
     wait_for_2d(&mut h);
     assert_eq!(h.state().chip(), "3D outdated");
     h.get_by_label_contains("hatched planes");
+}
+
+#[test]
+fn gpu_the_2d_workbench_shows_a_hatched_plane_from_above() {
+    let mut h = harness(single());
+    h.state_mut().page.show(Tab::Workbench2d);
+    wait_for_2d(&mut h);
+    h.get_by_label("The line is taken as endless, so every cut is the same");
+    assert!(h.query_by_label("Hatched Planes").is_none() && !h.state().page.is_hatch_solved());
+
+    h.state_mut().page.design_mut().hatch_below = Some(PlaneHatch::default());
+    step_until(&mut h, "solved from above", |s| s.page.is_2d_solved() && s.page.is_hatch_solved());
+    h.get_by_label("Hatched Planes");
+    h.get_by_label("Solid planes");
+    // Each step goes to the view that explains it
+    click(&mut h, "Capacitance ×");
+    h.get_by_label("Charge, from above");
+    h.get_by_label("Rounds of the Solver");
+    h.get_by_label("Solid").click();
+    h.run_steps(2);
+    click(&mut h, "Voltage error");
+    h.get_by_label("Voltage error, from above");
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(3);
+    h.get_by_label("Current, from above");
+    assert!(h.query_by_label("Rounds of the Solver").is_none() && h.query_by_label("Even").is_none());
+
+    // A pair has two modes, and the line can lose its hatch while it shows
+    let topology = LineTopology::DifferentialPair { width_m: 1.6e-3, gap_m: 0.8e-3 };
+    *h.state_mut().page.design_mut() = LineConfig { hatch_below: Some(PlaneHatch::default()), ..coarse(topology) };
+    step_until(&mut h, "a pair", |s| s.page.is_2d_solved() && s.page.is_hatch_solved());
+    h.get_by_label("Even").click();
+    h.run_steps(2);
+    step_until(&mut h, "the even mode", |s| s.page.is_hatch_solved());
+    h.get_by_label("Even mode");
+    h.state_mut().page.design_mut().hatch_below = None;
+    wait_for_2d(&mut h);
+    h.get_by_label("The line is taken as endless, so every cut is the same");
 }
 
 #[test]

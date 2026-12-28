@@ -17,4 +17,7 @@ pub use electrostatic_2d::TemResults2d;
 pub use line::Line2d;
 pub use numbers::LineNumbers;
 pub use line_design::*;
-pub use planar_line::{HatchEffect, ModeFactors};
+pub use planar_line::{
+    HatchEffect, HatchPictures, HatchPicturesJob, ModeFactors, PlanarHatch, PlanarLayer, PlanarLine, PlanarMode,
+    PlanarSolve, SheetPicture, SheetPlace,
+};

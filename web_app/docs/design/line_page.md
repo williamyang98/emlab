@@ -26,7 +26,11 @@ worked out are the same, and shared in `engine/design_runs`. This page says what
   `LineConfig::for_3d_only` say which those are. 2D works its loss out from the field that it has, so a new
   roughness solves nothing again. 3D simulates the loss, so there it does.
 
-- **The 2D Workbench shows solid planes for a hatched line**, and says so. A cut through it can't show the hatch.
+- **The 2D Workbench shows a cut across the line.** It takes the line as endless and the same all along, and says so.
+- **A line with a hatched plane also has views from above**, which only show then. A cut can't show a hatch, so that one has
+  solid planes and is marked. The strip on top has the steps from its impedance to that with the openings, and the views show
+  the charge and the current [behind each step](./planar_line#look-at-it). They are only solved while the workbench is open, in
+  20 to 90 ms, so the Calculator and the search for a size stay as fast.
 
 - **There is no column for a textbook formula.** Few lines have one: no guards, hatches or solder mask on top. 2D
   covers all of those, and is closer. The formula still gives a search its first size, and the 3D Workbench checks a run
@@ -140,6 +144,7 @@ is valid, the formulas and what a search can change. It builds and solves nothin
 | --- | --- |
 | `lib.rs` | The page, its tabs, and what each shows |
 | `designer.rs` | The left column with the 3D drawing, both meshers, and which size is shown |
+| `hatch_view.rs`, `hatch_steps.rs`, `hatch_canvas.rs` | The 2D Workbench of a hatched line: its panels, the numbers of its steps, and the view from above |
 | `designer/tables.rs` | The tables of the traces, copper layers, hatched planes and dielectrics, and the search buttons |
 | `designer/guard.rs` | The panel of the guards, with their drawing |
 | `calculator.rs` | The table with both results, and the buttons of a 3D run |

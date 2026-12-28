@@ -6,14 +6,15 @@ from above instead.
 
 ## In short
 
-1. **2D solves the line with solid planes**, with its thick copper, slanted sides and solder mask, as always.
-2. **A planar solver solves one period of the hatch twice**: with the openings, and with solid planes. All copper is flat
-   there, and everything is cut into the same pixels.
-3. **What the openings change is applied to the 2D result**: one factor for the capacitance and one for the inductance
-   of each mode, and one for the [loss of the copper](#the-loss-of-the-copper).
+The impedance is $Z = \sqrt{L / C}$, so we need to know how much the openings change the capacitance $C$ and the inductance $L$.
+2D first solves the line as if its planes were solid. Then a second, *planar* solver looks at the line from above and takes one
+period of the hatch, cut into small pixels. It finds the charge on the copper, which gives $C$, and the current in it, which
+gives $L$. It does this twice, with the openings and with solid planes, and the ratios of the two say what the hatch changes.
+The 2D result is scaled by these ratios. A hatch lowers $C$ and raises $L$, which adds 3 to 24 % to $Z$ in the lines below.
 
-This takes 20 to 250 ms, of which about two thirds are for the loss of the copper, and the 3D runs below took 10 to 25 s. For 15 lines and modes with thin copper, both say the same about what a hatch
-adds to the impedance, [to within 2.1 %](#compared-with-3d).
+This takes 20 to 250 ms, of which about two thirds are for the [loss of the copper](#the-loss-of-the-copper). The 3D runs below
+took 10 to 25 s. For 15 lines and modes with thin copper, both say the same about what a hatch adds to the impedance,
+[to within 2.1 %](#compared-with-3d).
 
 ## Why a hatch raises the impedance
 
@@ -37,7 +38,86 @@ Both raise the impedance $Z = \sqrt{L / C}$. They almost cancel in the speed of 
 **The share of copper doesn't say how much.** With the same share, a fine hatch is much closer to solid than a coarse one, since
 the trace is too far away to tell its bars apart.
 
-## Why one period without a frequency is enough
+## Step by step
+
+1. **Take one period of the hatch.** The hatch repeats along the line, so what happens in one period happens in all of them.
+2. **Cut it into pixels.** The traces and each hatched plane are flat sheets, seen from above. Each of their pixels is copper or
+   opening.
+3. **Find the charge, for the capacitance.** Put the trace at 1 V and all other copper at 0 V. Then look for the charge on each
+   pixel that makes these voltages:
+   - Start without any charge.
+   - Work out the voltage that the charge makes at each pixel, and how far it is off on the copper: 1 V on the trace at first.
+   - Work out which charge would make up for that error if there were copper everywhere, which is quick. Keep only what is on
+     copper.
+   - Add as much of it as brings the voltages closest, and repeat with the error that is left. This takes 10 to 30 rounds.
+
+   $C$ is the charge on the trace at the end, divided by the length of the period.
+4. **Find the current, for the inductance.** Send 1 A along the trace and back through the planes. The current can only flow in
+   copper, and at high frequency it spreads so that no magnetic field goes through the copper. The solver looks for that spread
+   in the same way: work out the field that still goes through the copper, correct the current, repeat. $L$ follows from the energy of the magnetic field.
+5. **Do steps 3 and 4 again with solid planes**, in pixels of the same width.
+6. **Scale the 2D result** by what the openings changed:
+
+$$
+f_C = \frac{C_\text{hatched}}{C_\text{solid}}, \quad f_L = \frac{L_\text{hatched}}{L_\text{solid}}
+\qquad\Rightarrow\qquad
+Z = Z_\text{2D} \sqrt{\frac{f_L}{f_C}}, \quad \varepsilon_\text{eff} = \varepsilon_\text{eff, 2D}\, f_C f_L
+$$
+
+**Why not use the $C$ and $L$ of the planar solver directly?** Its copper is flat, while 2D knows the thickness of the trace, its
+slanted sides and the solder mask. What the planar solver leaves out is nearly the same with and without openings, and so is the
+error of its pixels. So both drop out of the ratios.
+
+### Look at it
+
+The 2D Workbench of the Transmission Line page has these steps for a line with a hatched plane. Click one to see what its number
+comes from:
+
+| Step | What it shows |
+| --- | --- |
+| **Solid planes** | The cut across the line with solid planes, which is what a line without a hatch has too |
+| **Capacitance** | The charge from above, the voltage that it makes, and how far that is off. A slider goes through the rounds of step 3 |
+| **Inductance** | The current from above as lines that wind around the openings, and the magnetic field through them |
+| **Hatched planes** | The copper, in the pixels of step 2 |
+
+**Hatched** and **Solid** switch between the two solves whose ratio is taken, with the same colours. Python has the same
+pictures as arrays: [`hatch_pictures`](../python/designs#hatched-planes).
+
+### An example
+
+A microstrip of 0.34 mm on 0.2 mm of FR-4 with an εr of 4.4, copper of 5 µm, and a hatch at 45° with bars of 0.2 mm and gaps of
+0.6 mm:
+
+| | 2D, solid | Factor | 2D, hatched |
+| --- | ---: | ---: | ---: |
+| $C$ | 114.3 pF/m | × 0.822 | 94.0 pF/m |
+| $L$ | 319.7 nH/m | × 1.232 | 393.8 nH/m |
+| $Z$ | 52.9 Ω | × 1.224 | 64.7 Ω |
+| Effective εr | 3.28 | × 1.013 | 3.33 |
+
+### What the FFT is for
+
+**Only for speed.** It has nothing to do with the frequency of the signal.
+
+In step 3, each round needs the voltage that all charges make together. The charge of a pixel raises the voltage around it, and
+less so further away. How much depends only on the offset between the two pixels, not on where they are on the board. So the
+voltage is a blurred picture of the charge, with the same blur everywhere.
+
+Adding up what each pixel does to each other one would take 160,000 × 160,000 products for a sheet with the most pixels. An
+FFT is the usual shortcut for a blur:
+
+1. The FFT writes the picture of the charge as a sum of waves, some long and some short.
+2. A blur only makes each wave weaker or stronger. So each is multiplied by one number, which depends on its wavelength and the
+   layers of the board.
+3. Another FFT turns the waves back into a picture: the voltage.
+
+This gives the same result with about a thousand times less work. Step 4 uses it too, to get the magnetic field from the current.
+
+## The details
+
+The rest of this part is the maths behind the steps, for those who want to check or change the solver.
+
+### Why one period without a frequency is enough
 
 - **The hatch repeats along the line**, and so do the charge and the current. A period is bar and gap together, times
   $\sqrt 2$ at 45°.
@@ -49,19 +129,20 @@ the trace is too far away to tell its bars apart.
 A general planar solver (method of moments) also has the frequency, radiation, and vias as currents that go up. A straight
 line needs none of these, and without them it is small and fast.
 
-## Step 1: What flat layers do
+### From charge to voltage
 
-**The layers are known, only the copper isn't.** So the dielectrics and the air need no cells, at any thickness.
+This is about the number that each wave of the [FFT](#what-the-fft-is-for) is multiplied by. It has the dielectrics and the air in
+it, so those need no pixels, at any thickness.
 
-Take a wave-shaped pattern of voltage on one sheet, that repeats every $2\pi / k$. In flat layers it makes the same pattern of
-charge on every sheet, only weaker or stronger. For a layer of thickness $t$ between two sheets with the voltages $\varphi_1$
-and $\varphi_2$, the charge on the first is
+The formula is simpler the other way around, from voltage to charge. Take a voltage on one sheet that goes up and down like a
+wave, and repeats every $2\pi / k$. In flat layers it makes a charge of the same shape on every sheet, only weaker or stronger.
+For a layer of thickness $t$ between two sheets with the voltages $\varphi_1$ and $\varphi_2$, the charge on the first is
 
 $$
 q_1 = \varepsilon_0 \varepsilon_r k \left( \frac{\varphi_1}{\tanh k t} - \frac{\varphi_2}{\sinh k t} \right)
 $$
 
-Open air behind the last layer has $q = \varepsilon_0 k \varphi$. **A fine pattern hardly reaches the next sheet**, as $\sinh k t$
+Open air behind the last layer has $q = \varepsilon_0 k \varphi$. **A short wave hardly reaches the next sheet**, as $\sinh k t$
 is large then. That is why a fine hatch is close to solid.
 
 Several layers on top of each other are joined by asking for no charge between them. For all sheets together, this gives a small
@@ -71,23 +152,20 @@ $$
 \mathbf q = \mathbf Y(k)\, \boldsymbol\varphi, \qquad \boldsymbol\varphi = \mathbf Y(k)^{-1} \mathbf q
 $$
 
-An FFT turns the pixels into such patterns and back.
-
 - **A solid plane isn't a sheet here.** It ends the layers, and what is behind it doesn't matter. What is behind a hatched one
   does, so the whole board is there.
 - **Up to three sheets are left**: the traces, and a hatched plane on either side.
 
-## Step 2: The charge, for the capacitance
+### The charge
 
-The trace is at 1 V and all other copper at 0. The unknown is the charge $q$ of each pixel with copper:
+The unknown is the charge $q$ of each pixel with copper:
 
 - **On copper**, the voltage that all charge makes together has to be the one given.
 - **In an opening**, there is no charge, and the voltage is whatever comes out.
 
-The capacitance per metre is the charge on the trace, divided by the period. A pair is solved once for each trace, which gives a
-2 by 2 matrix.
+A pair is solved once for each trace, which gives a 2 by 2 matrix.
 
-## Step 3: The current, for the inductance
+### The current
 
 A steady current doesn't pile up anywhere, so it flows along the contour lines of some hill $\psi$, as in the drawing above.
 How steep the hill is says how much flows there. The unknown is the height of that hill at each pixel:
@@ -114,11 +192,11 @@ $$
 
 This takes all grounds as connected. The guards are at ground everywhere, as in all of 2D.
 
-## Step 4: Solving it
+### The search for the solution
 
-Both problems share their code (`solve.rs`): conjugate gradients, which only need to know what a guess for the pixels leads to.
-That is two FFTs, so no matrix is stored. If all pixels were copper, the answer would be known
-at once. Each step starts from that, so 10 to 30 of them are enough.
+The charge and the current share their code (`solve.rs`). The way to correct a guess is called conjugate gradients. It only needs
+to know what a guess leads to, which takes an FFT and one back, so no matrix is stored. If all pixels were copper, the answer
+would be known at once. Each correction starts from that, so 10 to 30 of them are enough.
 
 - **The pixels** are a quarter of the narrowest bar, gap, trace or height, and larger if there would be more than 160,000 on a
   sheet (`pixels.rs`).
@@ -127,31 +205,10 @@ at once. Each step starts from that, so 10 to 30 of them are enough.
 - **Pixels that are only partly copper count partly.** Otherwise the impedance would jump when an edge gets to the next
   pixel, and a search for a size would stop there. The constants for that are at the top of `solve.rs` and `current.rs`.
 
-## Step 5: Back to the 2D result
+### Pairs
 
-A pair is split into its modes first: $C_{11} - C_{12}$ and $L_{11} - L_{12}$ for the odd one, and the sums for the even one. Then
-the same line is solved with solid planes, in pixels of the same width, and only the ratios are kept:
-
-$$
-f_C = \frac{C_\text{hatched}}{C_\text{solid}}, \quad f_L = \frac{L_\text{hatched}}{L_\text{solid}}
-\qquad\Rightarrow\qquad
-Z = Z_\text{2D} \sqrt{\frac{f_L}{f_C}}, \quad \varepsilon_\text{eff} = \varepsilon_\text{eff, 2D}\, f_C f_L
-$$
-
-**What the planar solver leaves out is nearly the same in both of its solves and drops out**, such as the sides of the trace
-and the error of the pixels.
-
-### An example
-
-A microstrip of 0.34 mm on 0.2 mm of FR-4 with an εr of 4.4, copper of 5 µm, and a hatch at 45° with bars of 0.2 mm and gaps of
-0.6 mm:
-
-| | 2D, solid | Factor | 2D, hatched |
-| --- | ---: | ---: | ---: |
-| $C$ | 114.3 pF/m | × 0.822 | 94.0 pF/m |
-| $L$ | 319.7 nH/m | × 1.232 | 393.8 nH/m |
-| $Z$ | 52.9 Ω | × 1.224 | 64.7 Ω |
-| Effective εr | 3.28 | × 1.013 | 3.33 |
+A pair is split into its modes before the ratios are taken: $C_{11} - C_{12}$ and $L_{11} - L_{12}$ for the odd one, and the sums for
+the even one. Each mode has factors of its own.
 
 ## The loss of the copper
 
@@ -160,7 +217,7 @@ is the sum of its square, $\int H^2\, dA$, over both faces of all copper. 2D alr
 [squares per metre](./via_25d_solver#loss-in-the-copper). The hatch gives a factor for that number. Only the single or the odd
 mode has one, as those are the lines whose loss we show.
 
-**On the faces**, the field follows from step 3. What goes through the sheets is known, and between them the field is the slope
+**On the faces**, the field follows from the [current](#the-current). What goes through the sheets is known, and between them the field is the slope
 of a potential. So each face takes one more FFT.
 
 **At the edges, that sum has no end.** The current of a sheet without thickness grows with $A / \sqrt{x}$ towards an edge, so its
@@ -275,7 +332,8 @@ plane too. The other hatches with thick copper, the limits of the tests, and wha
   field into the air or out of it, and the loss tangent doesn't follow that. For the two hatches we tried, 3D has a loss
   tangent [less than 1 % away](../validation/lines#loss).
 - **The loss of the copper for the even mode**, or without a thickness of the copper. 3D has the latter.
-- **Fields to look at.** The 2D Workbench shows those with solid planes, and says so.
+- **The electric field around a hatched plane.** Only the charge and the current on the copper are worked out. The
+  [cut across the line](#look-at-it) has solid planes.
 - **The sides of thick bars.** With copper of 35 µm, the change from the hatch comes out up to 1.6 % too large.
 - **Anything over frequency.** Near the limit of an eighth of a wavelength, 3D is the one to ask.
 
@@ -284,11 +342,13 @@ plane too. The other hatches with thick copper, the limits of the tests, and wha
 | File | What it has |
 | --- | --- |
 | `engine/planar_line/src/line.rs` | `PlanarLine`, its checks, and `HatchEffect`: what comes out |
-| `engine/planar_line/src/layers.rs` | Step 1: what flat layers do to a pattern of each wavelength |
-| `engine/planar_line/src/pixels.rs` | How many pixels, and what is copper |
-| `engine/planar_line/src/solve.rs` | Steps 2 and 4: the charge, and what it shares with the current |
-| `engine/planar_line/src/current.rs` | Step 3: the current |
+| `engine/planar_line/src/layers.rs` | From charge to voltage: what flat layers do to a wave of each length |
+| `engine/planar_line/src/pixels.rs` | Step 2: how many pixels, and what is copper |
+| `engine/planar_line/src/solve.rs` | Step 3: the charge, and the search that it shares with the current |
+| `engine/planar_line/src/current.rs` | Step 4: the current |
 | `engine/planar_line/src/loss.rs` | The loss of the copper |
-| `engine/transmission_line_2d/src/hatched.rs` | Step 5: makes the `PlanarLine` of a design, and applies the effect |
+| `engine/planar_line/src/pictures.rs` | The charge after each round and the current, kept to look at |
+| `engine/transmission_line_2d/src/hatched.rs` | Step 6: makes the `PlanarLine` of a design, and applies the effect |
+| `engine/page_line/src/hatch_view.rs` | The steps and views in the 2D Workbench |
 
 It runs [as a job](./web_workers) of its own beside those of the fields, so it doesn't hold up the page.

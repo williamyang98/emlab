@@ -2,7 +2,7 @@
 
 use electrostatic_2d::TemResults2d;
 use pcb_stackup::StackupLayerKind;
-use planar_line::{HatchEffect, PlanarHatch, PlanarLayer, PlanarLine, Strip};
+use planar_line::{HatchEffect, HatchPicturesJob, PlanarHatch, PlanarLayer, PlanarLine, PlanarMode, Strip};
 
 use crate::{HatchAngle, Line2d, PlaneHatch};
 
@@ -50,6 +50,15 @@ impl Line2d {
         let strip_thickness_m = self.stackup.layers[self.signal_layer_index].thickness_m;
         Ok(Some(PlanarLine { layers: layers.collect(), strips, strip_thickness_m, pixel_m: None, width_m: None }))
     }
+
+    /// Solves the line again to see the charge and the current on its copper from above. `None` if all of its planes are
+    /// solid, as nothing changes along the line then.
+    pub fn hatch_pictures(&self, mode: PlanarMode) -> Result<Option<HatchPicturesJob>, String> {
+        if mode == PlanarMode::Even && !self.is_coupled() {
+            return Err("only a pair has an even mode".to_owned());
+        }
+        Ok(self.planar()?.map(|line| HatchPicturesJob { line, mode }))
+    }
 }
 
 /// `results` of the line with solid planes, with what `effect` says the hatches change. The fields stay those of solid
@@ -85,6 +94,18 @@ mod tests {
         let [left, trace, right] = planar.strips[..] else { panic!("{:?}", planar.strips) };
         assert!(trace.is_signal && !left.is_signal && left.y_m[0] == f64::NEG_INFINITY && right.y_m[1] == f64::INFINITY);
         assert!((right.y_m[0] - trace.y_m[1]) >= 0.2e-3 - 1e-12 && trace.y_m[1] == -trace.y_m[0]);
+    }
+
+    #[test]
+    fn a_hatched_line_has_pictures_from_above() {
+        let mut line = Line2d(LineConfig::from_preset(LinePreset::MicrostripSingle));
+        assert_eq!(line.hatch_pictures(PlanarMode::Signal), Ok(None));
+        assert!(line.hatch_pictures(PlanarMode::Even).is_err());
+        let solid = line.solve().unwrap().modes().single.unwrap();
+        line.hatch_below = Some(PlaneHatch::default());
+        let hatched = line.solve().unwrap().modes().single.unwrap();
+        let factors = line.hatch_pictures(PlanarMode::Signal).unwrap().unwrap().execute().unwrap().factors();
+        assert!((solid.z0_ohms * factors.impedance() / hatched.z0_ohms - 1.0).abs() < 1e-5);
     }
 
     /// Hatches change what comes out, but not the picture of the cross-section.

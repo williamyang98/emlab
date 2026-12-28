@@ -9,6 +9,9 @@ mod calculator;
 mod designer;
 pub mod fdtd;
 mod goals;
+mod hatch_canvas;
+pub mod hatch_steps;
+mod hatch_view;
 mod measurements;
 pub mod quick;
 mod s_parameters;
@@ -24,14 +27,17 @@ use transmission_line_3d::{Line3d, TransmissionLineResults};
 use visualiser_ui::{
     driver::SimSource as _,
     profiler_panel::SharedProfiler,
-    ui::{self, OtherParts, PartView, ViewBar, ViewTab, icons, theme},
+    ui::{self, OtherParts, PartView, ViewBar, ViewTab, theme},
 };
 
+pub use hatch_canvas::Quantity;
+pub use hatch_view::HatchedView;
 pub use measurements::MeasurementsView;
 use measurements::Measurements;
 use designer::LineDesigner;
 use fdtd::SolverFdtd;
 use goals::Goals;
+use hatch_view::{Cut, HatchView};
 use quick::Solver2d;
 use size_search::SizeSearch;
 
@@ -110,6 +116,8 @@ pub struct LinePage {
     fdtd: Lazy3d<SolverFdtd>,
     measurements: Measurements,
     viewport_2d: Viewport2d,
+    /// The 2D Workbench of a hatched line.
+    hatch: HatchView,
     profiler: SharedProfiler,
 }
 
@@ -127,6 +135,7 @@ impl LinePage {
             fdtd: Lazy3d::new(render_state),
             measurements: Measurements::default(),
             viewport_2d: Viewport2d::default(),
+            hatch: HatchView::default(),
             profiler: SharedProfiler::default(),
         }
     }
@@ -154,6 +163,17 @@ impl LinePage {
     pub fn show_measurements(&mut self, view: MeasurementsView) {
         self.show(Tab::Measurements);
         self.measurements.view = view;
+    }
+
+    /// Shows a line with hatched planes in the 2D Workbench.
+    pub fn show_hatched(&mut self, view: HatchedView) {
+        self.show(Tab::Workbench2d);
+        self.hatch.view = view;
+    }
+
+    /// Whether the 2D Workbench has the charge and the current of a hatched line.
+    pub fn is_hatch_solved(&self) -> bool {
+        self.hatch.is_solved(&self.design)
     }
 
     pub fn design(&self) -> &LineConfig {
@@ -299,7 +319,7 @@ impl LinePage {
             Tab::Calculator => ViewTab::new((), "Calculator"),
             Tab::Measurements => ViewTab::new((), "Measurements")
                 .hover("What one size does to the impedance, the S-parameters, the loss, and what 3D measured"),
-            Tab::Workbench2d => workbench("The fields across the line, and their mesh"),
+            Tab::Workbench2d => workbench("The fields across the line, and the charge and current of hatched planes"),
             Tab::Workbench3d => workbench("The 3D scene, its layers and mesh, and the fields in it"),
         }
     }
@@ -374,19 +394,27 @@ impl LinePage {
     }
 
     fn workbench_2d_ui(&mut self, ui: &mut egui::Ui) {
-        if self.design.is_hatched() {
-            egui::Panel::top("line:hatched_2d").show(ui, |ui| {
-                let text = "A cut can't show a hatch, so these are the fields with solid planes. The impedance in the \
-                            Calculator has the openings.";
-                ui.weak(ui::icon_text(icons::ICON_INFO, text));
-            });
-        }
         let data = self.quick.results().map(|results| Workbench2dData {
             scene: Some(&results.scene),
             discrete: &results.discrete,
             report: &results.mesh,
             solutions: &results.solutions,
         });
-        self.viewport_2d.ui(ui, data, self.quick.is_solving());
+        let is_solving = self.quick.is_solving();
+        if self.design.is_hatched() {
+            let modes = self.quick.results().map(|results| results.modes());
+            let cut = Cut { data, solved: self.quick.solved().zip(modes), is_solving };
+            self.hatch.ui(ui, &self.design, cut, &mut self.viewport_2d, self.designer.unit);
+            return;
+        }
+        let add_header = |ui: &mut egui::Ui| {
+            ui::title_bar(ui, "Across the Line", |ui| {
+                ui.weak("The line is taken as endless, so every cut is the same").on_hover_text(
+                    "With solid planes, nothing changes along the line. With a hatched one, this workbench also shows the \
+                     charge and the current on the copper from above.",
+                );
+            });
+        };
+        self.viewport_2d.ui_with_header(ui, data, is_solving, add_header);
     }
 }
