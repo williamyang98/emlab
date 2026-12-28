@@ -205,7 +205,7 @@ fields and the loss tangent are those of solid planes, and the loss of the coppe
 seen = line_2d.hatch_pictures(hatched)
 print(f"C x {seen.capacitance_factor:.3f}, L x {seen.inductance_factor:.3f}")
 plane, trace = seen.hatched.sheets
-print(plane.charge_c_per_m2.shape)  # rounds of the solver, pixels along the line, pixels across it
+print(plane.charge_c_per_m2.shape)  # rounds of the solver, cells along the line, cells across it
 # C x 0.824, L x 1.229
 # (13, 24, 160)
 ```

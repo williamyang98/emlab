@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use rustfft::{Fft, FftPlanner, num_complex::Complex64};
 
-/// Pictures have `nx` rows of `ny` pixels, and `ny` is even. Their spectrum has a row of `nx` for each of the
+/// Pictures have `nx` rows of `ny` cells, and `ny` is even. Their spectrum has a row of `nx` for each of the
 /// `ny / 2 + 1` frequencies across. The others are the same, as the picture is real.
 pub(crate) struct RealFft2 {
     nx: usize,

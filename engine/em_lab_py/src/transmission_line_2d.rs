@@ -109,7 +109,7 @@ fn loss(
     Ok(PyLineLoss::new(py, freqs, &lost))
 }
 
-/// One layer of copper from above. Pixels are `[along the line, across it]`.
+/// One layer of copper from above. Cells are `[along the line, across it]`.
 #[pyclass(name = "SheetPicture", module = "em_lab.transmission_line_2d", frozen, get_all)]
 pub struct PySheetPicture {
     /// `"plane_below"`, `"traces"` or `"plane_above"`.

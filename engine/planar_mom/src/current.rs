@@ -3,9 +3,9 @@
 use rf_math::MU_0_SI;
 
 use crate::{
+    grid::{Copper, NO_OPENING},
     layers::{Between, Matrix, inverse},
     line::{PlanarLine, Sheets},
-    pixels::{Copper, NO_OPENING},
     solve::{Apply, Convolver, Kernel, TOLERANCE, dot, signals, solve_linear},
 };
 
@@ -121,8 +121,8 @@ impl<'a> Circuit<'a> {
     /// `amps` are those of each conductor.
     fn pattern(&self, convolver: &Convolver, copper: &[Copper], amps: &[f64]) -> Pattern {
         let grid = convolver.grid;
-        let pixels = grid.pixels();
-        let mut pattern = Pattern { fixed: vec![0.0; copper.len() * pixels], net: vec![0.0; self.all] };
+        let cells = grid.cells();
+        let mut pattern = Pattern { fixed: vec![0.0; copper.len() * cells], net: vec![0.0; self.all] };
         let add_plane = |pattern: &mut Pattern, sheet: usize, amps: f64| {
             pattern.net[sheet] += amps;
             if self.is_solid(sheet) {
@@ -132,7 +132,7 @@ impl<'a> Circuit<'a> {
             let sheet = sheet - self.first;
             for (i, from_middle) in copper[sheet].from_middle_m.iter().enumerate() {
                 if copper[sheet].opening[i] != NO_OPENING {
-                    pattern.fixed[sheet * pixels + i] -= amps * from_middle / grid.width_m;
+                    pattern.fixed[sheet * cells + i] -= amps * from_middle / grid.width_m;
                 }
             }
         };
@@ -143,10 +143,10 @@ impl<'a> Circuit<'a> {
                 Conductor::Strip(middle) => {
                     let strips = self.sheets.strips;
                     pattern.net[self.first + strips] += amps;
-                    for i in (0..pixels).filter(|&i| copper[strips].share[i] < 1.0) {
+                    for i in (0..cells).filter(|&i| copper[strips].share[i] < 1.0) {
                         let [_, y] = grid.middle_m(i);
                         let past = f64::from(u8::from(y > middle));
-                        pattern.fixed[strips * pixels + i] += amps * (past - (y / grid.width_m + 0.5));
+                        pattern.fixed[strips * cells + i] += amps * (past - (y / grid.width_m + 0.5));
                     }
                 }
             }
@@ -179,7 +179,7 @@ impl<'a> Circuit<'a> {
         opening.iter().flatten().for_each(|&at| weight[at] += 1.0);
         weight.iter_mut().for_each(|weight: &mut f64| *weight = 1.0 / weight.max(1.0).sqrt());
 
-        // The unknowns are the pixels, by the root of their share, and then the openings
+        // The unknowns are the cells, by the root of their share, and then the openings
         let stream = |unknowns: &[f64], picture: &mut [f64]| {
             for i in 0..picture.len() {
                 let of_opening = opening[i].map_or(0.0, |at| weight[at] * unknowns[picture.len() + at]);
@@ -222,11 +222,11 @@ impl<'a> Circuit<'a> {
     /// choose, as the rest has no energy with a solution.
     fn energy(&self, convolver: &Convolver, flow: &Flow, other: &Pattern) -> f64 {
         let grid = convolver.grid;
-        let [pixel_x, pixel_y] = grid.pixel_m();
+        let [cell_x, cell_y] = grid.cell_m();
         let upto = |net: &[f64], sheet: usize| net[..=sheet].iter().sum::<f64>();
         let uniform: f64 =
             self.distances.iter().enumerate().map(|(i, m)| m * upto(&flow.net, i) * upto(&other.net, i)).sum();
-        MU_0_SI * (dot(&other.fixed, &flow.through) * pixel_x * pixel_y / grid.period_m + uniform / grid.width_m)
+        MU_0_SI * (dot(&other.fixed, &flow.through) * cell_x * cell_y / grid.period_m + uniform / grid.width_m)
     }
 
     pub fn solve(&self, convolver: &mut Convolver, copper: &[Copper]) -> Result<Currents, String> {

@@ -30,12 +30,12 @@ fn pair(width_mm: f64, gap_mm: f64) -> Vec<Strip> {
 }
 
 fn microstrip(plane: PlanarLayer, epsilon_r: f64, strips: Vec<Strip>) -> PlanarLine {
-    PlanarLine { layers: vec![plane, core(epsilon_r), PlanarLayer::Strips], strips, strip_thickness_m: COPPER, pixel_m: None, width_m: None }
+    PlanarLine { layers: vec![plane, core(epsilon_r), PlanarLayer::Strips], strips, strip_thickness_m: COPPER, cell_m: None, width_m: None }
 }
 
 fn stripline(below: PlanarLayer, above: PlanarLayer, strips: Vec<Strip>) -> PlanarLine {
     let layers = vec![below, core(4.4), PlanarLayer::Strips, core(4.4), above];
-    PlanarLine { layers, strips, strip_thickness_m: COPPER, pixel_m: None, width_m: None }
+    PlanarLine { layers, strips, strip_thickness_m: COPPER, cell_m: None, width_m: None }
 }
 
 fn effect(line: &PlanarLine) -> HatchEffect {
@@ -134,7 +134,7 @@ fn copper_without_thickness_has_no_loss() {
 }
 
 #[test]
-fn more_pixels_and_more_room_change_little() {
+fn more_cells_and_more_room_change_little() {
     let guarded = vec![strip(-0.8, -0.3, false), strip(-0.15, 0.15, true), strip(0.3, 0.8, false)];
     let lines = [
         microstrip(hatch(0.2, 0.6, true, 0.28), 4.4, single(0.34)),
@@ -144,8 +144,8 @@ fn more_pixels_and_more_room_change_little() {
     ];
     for line in lines {
         let coarse = effect(&line);
-        let fine = effect(&PlanarLine { pixel_m: Some(0.017 * MM), ..line.clone() });
-        let wide = effect(&PlanarLine { width_m: Some(18.0 * MM), pixel_m: Some(0.05 * MM), ..line });
+        let fine = effect(&PlanarLine { cell_m: Some(0.017 * MM), ..line.clone() });
+        let wide = effect(&PlanarLine { width_m: Some(18.0 * MM), cell_m: Some(0.05 * MM), ..line });
         for (other, what) in [(fine, "fine"), (wide, "wide")] {
             let near = |a: planar_mom::ModeFactors, b: planar_mom::ModeFactors| is_near(a.impedance(), b.impedance(), 0.006);
             assert!(near(coarse.signal, other.signal), "{what}: {coarse:?}, {other:?}");
@@ -155,13 +155,13 @@ fn more_pixels_and_more_room_change_little() {
     }
 }
 
-/// A search for a size needs that. The pixels are five times as large as these steps, of which each changes the
+/// A search for a size needs that. The cells are five times as large as these steps, of which each changes the
 /// impedance itself by about 1 %.
 #[test]
 fn the_effect_changes_smoothly_with_a_size() {
     let at = |width_mm: f64| {
         let line = microstrip(hatch(0.2, 0.6, true, 0.0), 4.4, single(width_mm));
-        PlanarLine { width_m: Some(6.0 * MM), pixel_m: Some(0.05 * MM), ..line }.hatch_effect().unwrap().signal.impedance()
+        PlanarLine { width_m: Some(6.0 * MM), cell_m: Some(0.05 * MM), ..line }.hatch_effect().unwrap().signal.impedance()
     };
     let values: Vec<f64> = (0..=20).map(|i| at(0.3 + 0.01 * f64::from(i))).collect();
     let steps: Vec<f64> = values.windows(2).map(|pair| pair[1] - pair[0]).collect();
@@ -215,5 +215,5 @@ fn it_says_what_it_can_not_solve() {
     assert!(with(|line| line.layers[0] = hatch(0.0, 0.6, true, 0.0)).contains("wider than 0"));
     assert!(with(|line| line.layers.extend([core(4.4), hatch(0.2, 0.3, true, 0.0)])).contains("same angle"));
     assert!(with(|line| line.strip_thickness_m = -1.0).contains("thinner than 0"));
-    assert!(with(|line| line.pixel_m = Some(0.0)).contains("more than 0"));
+    assert!(with(|line| line.cell_m = Some(0.0)).contains("more than 0"));
 }

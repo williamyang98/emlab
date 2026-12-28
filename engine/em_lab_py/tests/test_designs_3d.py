@@ -176,8 +176,8 @@ def test_a_hatched_plane_can_be_seen_from_above() -> None:
     assert seen.solid.sheets[0].copper.shape == (1, plane.copper.shape[1])
     # The solver gets to 1 V on the trace, and its charge is the capacitance
     assert trace.voltage_v[-1][trace.copper == 1] == pytest.approx(1.0, abs=5e-3)
-    pixel_m = seen.hatched.width_m / trace.copper.shape[1]
-    charge = trace.charge_c_per_m2[-1].mean(axis=0).sum() * pixel_m
+    cell_m = seen.hatched.width_m / trace.copper.shape[1]
+    charge = trace.charge_c_per_m2[-1].mean(axis=0).sum() * cell_m
     assert charge == pytest.approx(seen.hatched.capacitance_f_per_m[-1], rel=1e-4)
     assert trace.stream_a[:, -1] - trace.stream_a[:, 0] == pytest.approx(1.0, abs=1e-3)
     assert trace.current_a_per_m.shape == plane.flux_t.shape == plane.copper.shape

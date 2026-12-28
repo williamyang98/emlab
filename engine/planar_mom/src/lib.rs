@@ -2,7 +2,7 @@
 //! layers, and only the copper has unknowns. Conjugate gradients solve for them, with FFTs in each round.
 //!
 //! ```text
-//! PlanarLine ──► one period of the hatch, as pixels ──► charge ──► capacitance ──┐
+//! PlanarLine ──► one period of the hatch, as cells ──► charge ──► capacitance ──┐
 //!                                                  └──► current ─► inductance ──┼──► HatchEffect
 //!                                                                └─► copper loss ─┘
 //! ```
@@ -21,11 +21,11 @@
 
 mod current;
 mod fft;
+mod grid;
 mod layers;
 mod line;
 mod loss;
 mod pictures;
-mod pixels;
 mod solve;
 
 pub use line::{HatchEffect, ModeFactors, PlanarHatch, PlanarLayer, PlanarLine, PlanarMatrices, Strip};

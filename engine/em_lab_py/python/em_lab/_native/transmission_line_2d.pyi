@@ -78,7 +78,7 @@ class SheetPicture:
     def place(self) -> Literal["plane_below", "traces", "plane_above"]: ...
     @property
     def copper(self) -> NDArray[np.float32]:
-        """The part of each pixel that is copper."""
+        """The part of each cell that is copper."""
     @property
     def charge_c_per_m2(self) -> NDArray[np.float32]:
         """After each round, with 1 V on the trace. Both faces of the copper together."""
@@ -88,10 +88,10 @@ class SheetPicture:
     @property
     def stream_a(self) -> NDArray[np.float32]:
         """The current flows along the contours of this, with 1 A along the trace. As much flows
-        between two pixels as it differs between them."""
+        between two cells as it differs between them."""
     @property
     def current_a_per_m(self) -> NDArray[np.float32]:
-        """How much current flows in each pixel, per metre across it."""
+        """How much current flows in each cell, per metre across it."""
     @property
     def flux_t(self) -> NDArray[np.float32]:
         """The magnetic field through the sheet, with 1 A along the trace."""
@@ -102,7 +102,7 @@ class PlanarSolve:
 
     @property
     def period_m(self) -> float:
-        """What the pixels cover along the line. With solid planes, that is a single pixel."""
+        """What the cells cover along the line. With solid planes, that is a single cell."""
     @property
     def width_m(self) -> float:
         """What they cover across it, with the middle of the line in the middle."""

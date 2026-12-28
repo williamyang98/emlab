@@ -11,16 +11,16 @@ use rf_math::MU_0_SI;
 
 use crate::{
     current::{Circuit, Currents, Flow},
+    grid::Copper,
     line::{PlanarLine, Sheets},
-    pixels::Copper,
     solve::{CURRENT_GROWS, Convolver, copper_of},
 };
 
 /// In thicknesses of the copper: `1 / (4π e^π)`. It follows from the loss of a wide strip by Wheeler's rule.
 const STOPS_BEFORE_EDGE: f64 = 1.0 / 290.8;
-/// How far before an edge the sum over the pixels stops, in pixels. Found with a microstrip of very thin copper, for
+/// How far before an edge the sum over the cells stops, in cells. Found with a microstrip of very thin copper, for
 /// which the solver with thick copper gives the loss.
-const PIXELS_STOP_BEFORE_EDGE: f64 = 0.349;
+const CELLS_STOP_BEFORE_EDGE: f64 = 0.349;
 
 /// How many squares of the surface lie one after the other in a metre of the line, as in
 /// `electrostatic_2d::TemResults2d::squares_per_m`: for a single trace, or the odd mode of a pair. `None` if the
@@ -48,16 +48,16 @@ pub(crate) fn squares_per_m(
     let grid = convolver.grid;
     for sheet in 0..copper.len() {
         // The inductance falls as an edge moves out, and by how much tells how strong the current is there. Between
-        // both ends, the edge passes one row of pixels
-        let pixels = if sheets.hatches[sheet].is_some_and(|hatch| hatch.is_diagonal) { 0.5 * FRAC_1_SQRT_2 } else { 0.5 };
+        // both ends, the edge passes one row of cells
+        let cells = if sheets.hatches[sheet].is_some_and(|hatch| hatch.is_diagonal) { 0.5 * FRAC_1_SQRT_2 } else { 0.5 };
         let mut moved = |by: f64| {
             let copper = copper_of(line, sheets, &grid, |at| CURRENT_GROWS + if at == sheet { by } else { 0.0 });
             circuit.loop_inductance(convolver, &copper, &amps)
         };
-        let change = moved(-pixels)? - moved(pixels)?;
-        let pixel_m = if sheets.hatches[sheet].is_some() { grid.side_m() } else { grid.pixel_m()[1] };
-        let edges = change / (2.0 * pixels * pixel_m * MU_0_SI);
-        let from_stop = PIXELS_STOP_BEFORE_EDGE * grid.side_m() / (STOPS_BEFORE_EDGE * thickness_m(sheet));
+        let change = moved(-cells)? - moved(cells)?;
+        let cell_m = if sheets.hatches[sheet].is_some() { grid.side_m() } else { grid.cell_m()[1] };
+        let edges = change / (2.0 * cells * cell_m * MU_0_SI);
+        let from_stop = CELLS_STOP_BEFORE_EDGE * grid.side_m() / (STOPS_BEFORE_EDGE * thickness_m(sheet));
         squares += FRAC_1_PI * edges * from_stop.ln();
     }
     Ok(Some(squares))
@@ -66,10 +66,10 @@ pub(crate) fn squares_per_m(
 /// The square of the magnetic field along both faces of all copper, summed over a period and per metre of it (1/m).
 fn on_faces(circuit: &Circuit, convolver: &mut Convolver, copper: &[Copper], flow: &Flow) -> f64 {
     let grid = convolver.grid;
-    let (pixels, count) = (grid.pixels(), copper.len());
-    let [pixel_x, pixel_y] = grid.pixel_m();
+    let (cells, count) = (grid.cells(), copper.len());
+    let [cell_x, cell_y] = grid.cell_m();
     let through = convolver.spectra_of(&flow.through);
-    let mut potential = vec![0.0; pixels];
+    let mut potential = vec![0.0; cells];
     let mut sum = 0.0;
     // The field on the face of `sheet` towards `next`, which is above or below it. Solid planes have no field through
     // them, so they only see that of the other sheet
@@ -94,16 +94,16 @@ fn on_faces(circuit: &Circuit, convolver: &mut Convolver, copper: &[Copper], flo
         );
         let passed = if is_above { below + 1 } else { below };
         let uniform = flow.net[..passed].iter().sum::<f64>() / grid.width_m * if is_above { 1.0 } else { -1.0 };
-        let share = |pixel: usize| sheet.map_or(1.0, |sheet| copper[sheet].share[pixel]);
-        // From one pixel to the next. At an edge, the mean of two measures depends the least on where in a pixel it is
+        let share = |cell: usize| sheet.map_or(1.0, |sheet| copper[sheet].share[cell]);
+        // From one cell to the next. At an edge, the mean of two measures depends the least on where in a cell it is
         let counts = |a: f64, b: f64| 0.5 * (0.5 * (a + b) + a.min(b));
-        for pixel in 0..pixels {
-            let (i, j) = (pixel / grid.ny, pixel % grid.ny);
+        for cell in 0..cells {
+            let (i, j) = (cell / grid.ny, cell % grid.ny);
             let along = (i + 1) % grid.nx * grid.ny + j;
             let across = i * grid.ny + (j + 1) % grid.ny;
-            let own = share(pixel);
-            let field_x = (potential[along] - potential[pixel]) / pixel_x;
-            let field_y = (potential[across] - potential[pixel]) / pixel_y + uniform;
+            let own = share(cell);
+            let field_x = (potential[along] - potential[cell]) / cell_x;
+            let field_y = (potential[across] - potential[cell]) / cell_y + uniform;
             sum += counts(own, share(along)) * field_x * field_x + counts(own, share(across)) * field_y * field_y;
         }
     };
@@ -118,15 +118,15 @@ fn on_faces(circuit: &Circuit, convolver: &mut Convolver, copper: &[Copper], flo
     if has_solid_above {
         add_face(None, Some(count - 1), false);
     }
-    sum * pixel_x * pixel_y / grid.period_m
+    sum * cell_x * cell_y / grid.period_m
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::{PlanarLayer, PlanarLine, Strip, pixels::Grid, solve::solve};
+    use crate::{PlanarLayer, PlanarLine, Strip, grid::Grid, solve::solve};
 
     /// The references are from the solver with thick copper, `transmission_line_2d`, for 2 µm. The first one set
-    /// `PIXELS_STOP_BEFORE_EDGE`. Even that thin, the narrow trace loses 3 % less than a sheet, with any pixels.
+    /// `CELLS_STOP_BEFORE_EDGE`. Even that thin, the narrow trace loses 3 % less than a sheet, with any cells.
     #[test]
     fn the_loss_over_a_solid_plane_agrees_with_thin_copper() {
         let strip = |from: f64, to: f64, is_signal| Strip { y_m: [1e-3 * from, 1e-3 * to], is_signal };
@@ -145,7 +145,7 @@ mod tests {
         ] {
             let core = PlanarLayer::Dielectric { thickness_m: 0.2e-3, epsilon_r: 4.4 };
             let layers = vec![PlanarLayer::SolidPlane, core, PlanarLayer::Strips];
-            let line = PlanarLine { layers, strips, strip_thickness_m: 2e-6, pixel_m: None, width_m: None };
+            let line = PlanarLine { layers, strips, strip_thickness_m: 2e-6, cell_m: None, width_m: None };
             let sheets = line.sheets().unwrap();
             let squares = solve(&line, &sheets, Grid::new(&line, &sheets)).unwrap().squares_per_m.unwrap();
             assert!((squares / expected - 1.0).abs() < 0.04, "{squares}, not {expected}");

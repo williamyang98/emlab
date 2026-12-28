@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     current::Circuit,
+    grid::{Copper, Grid},
     line::{ModeFactors, PlanarLine, Sheets},
-    pixels::{Copper, Grid},
     solve::{CHARGE_GROWS, CURRENT_GROWS, Charges, Convolver, copper_of, signals},
 };
 
@@ -32,12 +32,12 @@ pub enum SheetPlace {
     PlaneAbove,
 }
 
-/// The copper right below, beside or above the traces, from above. Each picture has a value per pixel, see
-/// [`PlanarSolve::pixel`].
+/// The copper right below, beside or above the traces, from above. Each picture has a value per cell, see
+/// [`PlanarSolve::cell`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SheetPicture {
     pub place: SheetPlace,
-    /// The part of each pixel that is copper.
+    /// The part of each cell that is copper.
     pub copper: Vec<f32>,
     /// The charge after each round, on both faces together (C/m²).
     pub charge: Vec<Vec<f32>>,
@@ -54,15 +54,15 @@ pub struct SheetPicture {
 /// mode of a pair, the second trace has −1 V and −1 A.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PlanarSolve {
-    /// Pixels along the line and across it. A line with solid planes only has one along it, as nothing changes there.
+    /// Cells along the line and across it. A line with solid planes only has one along it, as nothing changes there.
     pub nx: usize,
     pub ny: usize,
-    /// What the pixels cover, along the line and across it (metres). It repeats in both directions.
+    /// What the cells cover, along the line and across it (metres). It repeats in both directions.
     pub period_m: f64,
     pub width_m: f64,
     /// From the bottom up.
     pub sheets: Vec<SheetPicture>,
-    /// The voltage that each pixel of the traces' sheet should have if it is copper. It is 0 on all planes.
+    /// The voltage that each cell of the traces' sheet should have if it is copper. It is 0 on all planes.
     pub target_v: Vec<f32>,
     /// Of the mode, after each round (F/m).
     pub capacitance: Vec<f64>,
@@ -102,38 +102,38 @@ impl PlanarSolve {
         self.sheets.iter().find(|sheet| sheet.place == place)
     }
 
-    /// Size of a pixel along the line and across it (metres).
-    pub fn pixel_m(&self) -> [f64; 2] {
+    /// Size of a cell along the line and across it (metres).
+    pub fn cell_m(&self) -> [f64; 2] {
         [self.period_m / self.nx as f64, self.width_m / self.ny as f64]
     }
 
-    /// The place of a pixel in the pictures: its number along the line, and across it from `-width_m / 2`.
-    pub fn pixel(&self, along: usize, across: usize) -> usize {
+    /// The place of a cell in the pictures: its number along the line, and across it from `-width_m / 2`.
+    pub fn cell(&self, along: usize, across: usize) -> usize {
         along * self.ny + across
     }
 
-    /// The pixel at a place, which can be any number of periods along the line. The middle of the line is at `y = 0`.
-    pub fn pixel_at(&self, x_m: f64, y_m: f64) -> Option<usize> {
-        let [pixel_x, pixel_y] = self.pixel_m();
-        let across = ((y_m + 0.5 * self.width_m) / pixel_y).floor();
+    /// The cell at a place, which can be any number of periods along the line. The middle of the line is at `y = 0`.
+    pub fn cell_at(&self, x_m: f64, y_m: f64) -> Option<usize> {
+        let [cell_x, cell_y] = self.cell_m();
+        let across = ((y_m + 0.5 * self.width_m) / cell_y).floor();
         if !(across >= 0.0 && across < self.ny as f64 && x_m.is_finite()) {
             return None;
         }
-        let along = (x_m.rem_euclid(self.period_m) / pixel_x) as usize;
-        Some(self.pixel(along.min(self.nx - 1), across as usize))
+        let along = (x_m.rem_euclid(self.period_m) / cell_x) as usize;
+        Some(self.cell(along.min(self.nx - 1), across as usize))
     }
 
-    /// How much current flows in each pixel of a sheet, per metre across it (A/m).
+    /// How much current flows in each cell of a sheet, per metre across it (A/m).
     pub fn current(&self, sheet: &SheetPicture) -> Vec<f32> {
-        let [pixel_x, pixel_y] = self.pixel_m();
-        let stream = |along: usize, across: usize| f64::from(sheet.stream[self.pixel(along, across)]);
+        let [cell_x, cell_y] = self.cell_m();
+        let stream = |along: usize, across: usize| f64::from(sheet.stream[self.cell(along, across)]);
         let mut current = Vec::with_capacity(sheet.stream.len());
         for i in 0..self.nx {
             let [before, after] = [(i + self.nx - 1) % self.nx, (i + 1) % self.nx];
             for j in 0..self.ny {
                 let [left, right] = [j.saturating_sub(1), (j + 1).min(self.ny - 1)];
-                let along = (stream(i, right) - stream(i, left)) / ((right - left) as f64 * pixel_y);
-                let across = (stream(after, j) - stream(before, j)) / (2.0 * pixel_x);
+                let along = (stream(i, right) - stream(i, left)) / ((right - left) as f64 * cell_y);
+                let across = (stream(after, j) - stream(before, j)) / (2.0 * cell_x);
                 current.push(along.hypot(across) as f32);
             }
         }
@@ -143,18 +143,18 @@ impl PlanarSolve {
     /// Lines along which the current of a sheet flows, with `amps` between each and the next. Each is a row of points
     /// (metres, along the line and across it), for one period.
     pub fn stream_lines(&self, sheet: &SheetPicture, amps: f64) -> Vec<Vec<[f64; 2]>> {
-        let [pixel_x, pixel_y] = self.pixel_m();
+        let [cell_x, cell_y] = self.cell_m();
         let mut pieces = Pieces::default();
         for i in 0..self.nx {
             for j in 0..self.ny - 1 {
-                // The middles of four pixels, anticlockwise
+                // The middles of four cells, anticlockwise
                 let corners = [[0, 0], [1, 0], [1, 1], [0, 1]];
-                let pixels = corners.map(|[a, b]| self.pixel((i + a) % self.nx, j + b));
+                let cells = corners.map(|[a, b]| self.cell((i + a) % self.nx, j + b));
                 // An opening is flat, up to rounding
-                if pixels.iter().all(|&pixel| sheet.copper[pixel] < 0.5) {
+                if cells.iter().all(|&cell| sheet.copper[cell] < 0.5) {
                     continue;
                 }
-                let values = pixels.map(|pixel| f64::from(sheet.stream[pixel]) / amps);
+                let values = cells.map(|cell| f64::from(sheet.stream[cell]) / amps);
                 let low = values.iter().copied().fold(f64::INFINITY, f64::min);
                 let high = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
                 // Halfway between whole numbers, as 0 and 1 A are flat beside the traces
@@ -170,10 +170,10 @@ impl PlanarSolve {
                                 a + part * (b - a)
                             };
                             let at_m = [
-                                (i as f64 + 0.5 + at(0)) * pixel_x,
-                                (j as f64 + 0.5 + at(1)) * pixel_y - 0.5 * self.width_m,
+                                (i as f64 + 0.5 + at(0)) * cell_x,
+                                (j as f64 + 0.5 + at(1)) * cell_y - 0.5 * self.width_m,
                             ];
-                            // The side is also one of the next four pixels
+                            // The side is also one of the next four cells
                             let first = corners[if side < 2 { from } else { to }];
                             let crossing =
                                 Crossing { level: level.floor() as i64, along: i + first[0], across: j + first[1], is_across: side % 2 == 1 };
@@ -189,7 +189,7 @@ impl PlanarSolve {
     }
 }
 
-/// Where a line goes from four pixels to the next four.
+/// Where a line goes from four cells to the next four.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Crossing {
     level: i64,
@@ -281,11 +281,11 @@ fn pictures(line: &PlanarLine, sheets: &Sheets, grid: Grid, mode: PlanarMode) ->
         (traces, _) => return Err(format!("a line has one or two traces, not {traces}")),
     };
     let per_trace = 1.0 / signals.len() as f64;
-    let (pixels, count, strips) = (grid.pixels(), sheets.hatches.len(), sheets.strips);
-    let on_strips = strips * pixels..(strips + 1) * pixels;
+    let (cells, count, strips) = (grid.cells(), sheets.hatches.len(), sheets.strips);
+    let on_strips = strips * cells..(strips + 1) * cells;
     let mut convolver = Convolver::new(grid, count);
 
-    // As drawn. The solver moves the edges by a part of a pixel
+    // As drawn. The solver moves the edges by a part of a cell
     let copper = copper_of(line, sheets, &grid, |_| 0.0);
     let volts = |strip: Option<usize>| {
         strip.and_then(|strip| signals.iter().position(|&signal| signal == strip)).map_or(0.0, |trace| drive[trace])
@@ -304,38 +304,38 @@ fn pictures(line: &PlanarLine, sheets: &Sheets, grid: Grid, mode: PlanarMode) ->
         charge: Vec::new(),
         voltage: Vec::new(),
         stream: Vec::new(),
-        flux: vec![0.0; pixels],
+        flux: vec![0.0; cells],
     };
     let mut kept: Vec<SheetPicture> =
         copper.iter().enumerate().map(|(sheet, copper)| new(place(sheet), scaled(&copper.share, 1.0))).collect();
     let is_solid = [strips == 0, strips + 1 == count];
     let is_solid = [0, 1].map(|side| is_solid[side] && sheets.between.outside[side].1);
-    let mut solid = [SheetPlace::PlaneBelow, SheetPlace::PlaneAbove].map(|place| new(place, vec![1.0; pixels]));
+    let mut solid = [SheetPlace::PlaneBelow, SheetPlace::PlaneAbove].map(|place| new(place, vec![1.0; cells]));
 
     // The charge
     let charge_copper: Vec<Copper> = copper_of(line, sheets, &grid, |_| CHARGE_GROWS);
     let charges = Charges::new(sheets, &convolver, &charge_copper);
     let mut rounds: Vec<Vec<f64>> = Vec::new();
     charges.solve(&mut convolver, |strip| volts(Some(strip)), |charge| rounds.push(charge))?;
-    let [pixel_x, pixel_y] = grid.pixel_m();
+    let [cell_x, cell_y] = grid.cell_m();
     let mut capacitance = Vec::with_capacity(rounds.len());
-    let mut on_plane = vec![0.0; pixels];
+    let mut on_plane = vec![0.0; cells];
     for charge in &mut rounds {
         let of_traces: f64 =
             charge[on_strips.clone()].iter().zip(&charge_copper[strips].strip).map(|(charge, &strip)| charge * volts(strip)).sum();
-        capacitance.push(per_trace * EPSILON_0_SI * of_traces * pixel_x * pixel_y / grid.period_m);
-        for (sheet, charge) in kept.iter_mut().zip(charge.chunks(pixels)) {
+        capacitance.push(per_trace * EPSILON_0_SI * of_traces * cell_x * cell_y / grid.period_m);
+        for (sheet, charge) in kept.iter_mut().zip(charge.chunks(cells)) {
             sheet.charge.push(scaled(charge, EPSILON_0_SI));
         }
         charges.voltage(&mut convolver, charge);
-        for (sheet, voltage) in kept.iter_mut().zip(charge.chunks(pixels)) {
+        for (sheet, voltage) in kept.iter_mut().zip(charge.chunks(cells)) {
             sheet.voltage.push(scaled(voltage, 1.0));
         }
         let voltage = convolver.spectra_of(charge);
         for side in (0..2).filter(|&side| is_solid[side]) {
             convolver.inverse_of(&mut on_plane, |i, k| -sheets.between.on_side(k, strips, side == 1).1 * voltage[strips][i]);
             solid[side].charge.push(scaled(&on_plane, EPSILON_0_SI));
-            solid[side].voltage.push(vec![0.0; pixels]);
+            solid[side].voltage.push(vec![0.0; cells]);
         }
     }
 
@@ -348,8 +348,8 @@ fn pictures(line: &PlanarLine, sheets: &Sheets, grid: Grid, mode: PlanarMode) ->
     let flow = currents.flow(&currents.share(&drive));
     // The current that a sheet carries along the line, on top of what only goes around
     let with_net = |stream: &[f64], sheet: usize| -> Vec<f32> {
-        let across = |pixel: usize| grid.middle_m(pixel)[1] / grid.width_m;
-        stream.iter().enumerate().map(|(pixel, stream)| (stream + flow.net[sheet] * across(pixel)) as f32).collect()
+        let across = |cell: usize| grid.middle_m(cell)[1] / grid.width_m;
+        stream.iter().enumerate().map(|(cell, stream)| (stream + flow.net[sheet] * across(cell)) as f32).collect()
     };
     let through = convolver.spectra_of(&flow.through);
     for side in (0..2).filter(|&side| is_solid[side]) {
@@ -361,7 +361,7 @@ fn pictures(line: &PlanarLine, sheets: &Sheets, grid: Grid, mode: PlanarMode) ->
     let mut stream = flow.through.clone();
     convolver.apply(&circuit.stream_of, &mut stream);
     for (at, sheet) in kept.iter_mut().enumerate() {
-        let of_sheet = at * pixels..(at + 1) * pixels;
+        let of_sheet = at * cells..(at + 1) * cells;
         sheet.stream = with_net(&stream[of_sheet.clone()], circuit.first + at);
         sheet.flux = scaled(&flow.through[of_sheet], MU_0_SI);
     }
@@ -401,7 +401,7 @@ mod tests {
 
     fn line(layers: Vec<PlanarLayer>, traces: &[[f64; 2]]) -> PlanarLine {
         let strips = traces.iter().map(|y_m| Strip { y_m: *y_m, is_signal: true }).collect();
-        PlanarLine { layers, strips, strip_thickness_m: 0.0, pixel_m: None, width_m: None }
+        PlanarLine { layers, strips, strip_thickness_m: 0.0, cell_m: None, width_m: None }
     }
 
     fn solve(line: &PlanarLine, mode: PlanarMode) -> HatchPictures {
@@ -437,9 +437,9 @@ mod tests {
             let error = |round: usize| {
                 let mut worst = 0.0_f32;
                 for sheet in &solve.sheets {
-                    for pixel in (0..solve.nx * solve.ny).filter(|&pixel| sheet.copper[pixel] > 0.99) {
-                        let target = if sheet.place == SheetPlace::Traces { solve.target_v[pixel] } else { 0.0 };
-                        worst = worst.max((sheet.voltage[round][pixel] - target).abs());
+                    for cell in (0..solve.nx * solve.ny).filter(|&cell| sheet.copper[cell] > 0.99) {
+                        let target = if sheet.place == SheetPlace::Traces { solve.target_v[cell] } else { 0.0 };
+                        worst = worst.max((sheet.voltage[round][cell] - target).abs());
                     }
                 }
                 worst
@@ -450,11 +450,11 @@ mod tests {
         }
         // No charge in the openings
         let plane = pictures.hatched.sheet(SheetPlace::PlaneBelow).unwrap();
-        let open = (0..plane.copper.len()).filter(|&pixel| plane.copper[pixel] == 0.0);
+        let open = (0..plane.copper.len()).filter(|&cell| plane.copper[cell] == 0.0);
         let most = plane.charge.last().unwrap().iter().fold(0.0_f32, |most, charge| most.max(charge.abs()));
         assert!(open.clone().count() > 100);
-        for pixel in open {
-            assert!(plane.charge.last().unwrap()[pixel].abs() < 0.3 * most);
+        for cell in open {
+            assert!(plane.charge.last().unwrap()[cell].abs() < 0.3 * most);
         }
     }
 
@@ -463,9 +463,9 @@ mod tests {
         for layers in [vec![hatch(), CORE, PlanarLayer::Strips], vec![hatch(), CORE, PlanarLayer::Strips, CORE, PlanarLayer::SolidPlane]] {
             let pictures = solve(&line(layers, &SINGLE), PlanarMode::Signal);
             for solve in [&pictures.hatched, &pictures.solid] {
-                let [pixel_x, pixel_y] = solve.pixel_m();
+                let [cell_x, cell_y] = solve.cell_m();
                 let charge = |sheet: &SheetPicture| {
-                    sheet.charge.last().unwrap().iter().map(|&charge| f64::from(charge)).sum::<f64>() * pixel_x * pixel_y / solve.period_m
+                    sheet.charge.last().unwrap().iter().map(|&charge| f64::from(charge)).sum::<f64>() * cell_x * cell_y / solve.period_m
                 };
                 let trace = solve.sheet(SheetPlace::Traces).unwrap();
                 assert!((charge(trace) / solve.last_capacitance() - 1.0).abs() < 1e-5);
@@ -477,11 +477,11 @@ mod tests {
                 assert!((amps(trace) - 1.0).abs() < 1e-3, "{}", amps(trace));
                 let all: f64 = solve.sheets.iter().map(amps).sum();
                 assert!(all.abs() < 0.02, "{all}");
-                // Hardly any field goes through copper: a pixel at an edge is partly outside
+                // Hardly any field goes through copper: a cell at an edge is partly outside
                 for sheet in &solve.sheets {
                     let most = |is_copper: bool| {
-                        let on = (0..sheet.flux.len()).filter(|&pixel| (sheet.copper[pixel] > 0.99) == is_copper);
-                        on.fold(0.0_f32, |most, pixel| most.max(sheet.flux[pixel].abs()))
+                        let on = (0..sheet.flux.len()).filter(|&cell| (sheet.copper[cell] > 0.99) == is_copper);
+                        on.fold(0.0_f32, |most, cell| most.max(sheet.flux[cell].abs()))
                     };
                     assert!(most(true) <= 0.15 * most(false), "{} and {} T", most(true), most(false));
                 }
@@ -507,22 +507,22 @@ mod tests {
             assert_eq!(most > 0.2 * solve.period_m, winds, "{most}");
             let trace = solve.sheet(SheetPlace::Traces).unwrap();
             let current = solve.current(trace);
-            let across: f64 = current[..solve.ny].iter().map(|&current| f64::from(current)).sum::<f64>() * solve.pixel_m()[1];
+            let across: f64 = current[..solve.ny].iter().map(|&current| f64::from(current)).sum::<f64>() * solve.cell_m()[1];
             assert!((across - 1.0).abs() < 0.05, "{across}");
         }
     }
 
     #[test]
-    fn a_place_finds_its_pixel() {
+    fn a_place_finds_its_cell() {
         let pictures = solve(&line(vec![hatch(), CORE, PlanarLayer::Strips], &SINGLE), PlanarMode::Signal);
         let solve = &pictures.hatched;
-        let [pixel_x, pixel_y] = solve.pixel_m();
-        assert_eq!(solve.pixel_at(2.5 * pixel_x, 0.5 * pixel_y), Some(solve.pixel(2, solve.ny / 2)));
-        assert_eq!(solve.pixel_at(2.5 * pixel_x - 3.0 * solve.period_m, 0.5 * pixel_y), Some(solve.pixel(2, solve.ny / 2)));
-        assert_eq!(solve.pixel_at(0.0, 0.51 * solve.width_m), None);
+        let [cell_x, cell_y] = solve.cell_m();
+        assert_eq!(solve.cell_at(2.5 * cell_x, 0.5 * cell_y), Some(solve.cell(2, solve.ny / 2)));
+        assert_eq!(solve.cell_at(2.5 * cell_x - 3.0 * solve.period_m, 0.5 * cell_y), Some(solve.cell(2, solve.ny / 2)));
+        assert_eq!(solve.cell_at(0.0, 0.51 * solve.width_m), None);
         // A bar crosses another at the middle, and an opening is half a period further
         let plane = solve.sheet(SheetPlace::PlaneBelow).unwrap();
-        let copper = |x_m: f64| plane.copper[solve.pixel_at(x_m, 0.5 * pixel_y).unwrap()];
+        let copper = |x_m: f64| plane.copper[solve.cell_at(x_m, 0.5 * cell_y).unwrap()];
         assert!(copper(0.0) == 1.0 && copper(0.5 * solve.period_m) == 0.0);
     }
 }

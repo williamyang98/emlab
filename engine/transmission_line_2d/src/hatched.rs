@@ -48,7 +48,7 @@ impl Line2d {
             copper.iter().map(|piece| strip(piece.x, piece.lean, piece.signal.is_some())).collect();
         strips.sort_by(|a, b| a.y_m[0].total_cmp(&b.y_m[0]));
         let strip_thickness_m = self.stackup.layers[self.signal_layer_index].thickness_m;
-        Ok(Some(PlanarLine { layers: layers.collect(), strips, strip_thickness_m, pixel_m: None, width_m: None }))
+        Ok(Some(PlanarLine { layers: layers.collect(), strips, strip_thickness_m, cell_m: None, width_m: None }))
     }
 
     /// Solves the line again to see the charge and the current on its copper from above. `None` if all of its planes are

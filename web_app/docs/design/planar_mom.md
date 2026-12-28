@@ -8,7 +8,7 @@ from above instead. It is a planar method of moments (MoM): only the copper has 
 
 The impedance is $Z = \sqrt{L / C}$, so we need to know how much the openings change the capacitance $C$ and the inductance $L$.
 2D first solves the line as if its planes were solid. Then a second, *planar* solver looks at the line from above and takes one
-period of the hatch, cut into small pixels. It finds the charge on the copper, which gives $C$, and the current in it, which
+period of the hatch, cut into small cells. It finds the charge on the copper, which gives $C$, and the current in it, which
 gives $L$. It does this twice, with the openings and with solid planes, and the ratios of the two say what the hatch changes.
 The 2D result is scaled by these ratios. A hatch lowers $C$ and raises $L$, which adds 3 to 24 % to $Z$ in the lines below.
 
@@ -41,12 +41,12 @@ the trace is too far away to tell its bars apart.
 ## Step by step
 
 1. **Take one period of the hatch.** The hatch repeats along the line, so what happens in one period happens in all of them.
-2. **Cut it into pixels.** The traces and each hatched plane are flat sheets, seen from above. Each of their pixels is copper or
+2. **Cut it into cells.** The traces and each hatched plane are flat sheets, seen from above. Each of their cells is copper or
    opening.
 3. **Find the charge, for the capacitance.** Put the trace at 1 V and all other copper at 0 V. Then look for the charge on each
-   pixel that makes these voltages:
+   cell that makes these voltages:
    - Start without any charge.
-   - Work out the voltage that the charge makes at each pixel, and how far it is off on the copper: 1 V on the trace at first.
+   - Work out the voltage that the charge makes at each cell, and how far it is off on the copper: 1 V on the trace at first.
    - Work out which charge would make up for that error if there were copper everywhere, which is quick. Keep only what is on
      copper.
    - Add as much of it as brings the voltages closest, and repeat with the error that is left. This takes 10 to 30 rounds.
@@ -55,7 +55,7 @@ the trace is too far away to tell its bars apart.
 4. **Find the current, for the inductance.** Send 1 A along the trace and back through the planes. The current can only flow in
    copper, and at high frequency it spreads so that no magnetic field goes through the copper. The solver looks for that spread
    in the same way: work out the field that still goes through the copper, correct the current, repeat. $L$ follows from the energy of the magnetic field.
-5. **Do steps 3 and 4 again with solid planes**, in pixels of the same width.
+5. **Do steps 3 and 4 again with solid planes**, in cells of the same width.
 6. **Scale the 2D result** by what the openings changed:
 
 $$
@@ -66,7 +66,7 @@ $$
 
 **Why not use the $C$ and $L$ of the planar solver directly?** Its copper is flat, while 2D knows the thickness of the trace, its
 slanted sides and the solder mask. What the planar solver leaves out is nearly the same with and without openings, and so is the
-error of its pixels. So both drop out of the ratios.
+error of its cells. So both drop out of the ratios.
 
 ### Look at it
 
@@ -78,7 +78,7 @@ comes from:
 | **Solid planes** | The cut across the line with solid planes, which is what a line without a hatch has too |
 | **Capacitance** | The charge from above, the voltage that it makes, and how far that is off. A slider goes through the rounds of step 3 |
 | **Inductance** | The current from above as lines that wind around the openings, and the magnetic field through them |
-| **Hatched planes** | The copper, in the pixels of step 2 |
+| **Hatched planes** | The copper, in the cells of step 2 |
 
 **Hatched** and **Solid** switch between the two solves whose ratio is taken, with the same colours. Python has the same
 pictures as arrays: [`hatch_pictures`](../python/designs#hatched-planes).
@@ -99,11 +99,12 @@ A microstrip of 0.34 mm on 0.2 mm of FR-4 with an εr of 4.4, copper of 5 µm, a
 
 **Only for speed.** It has nothing to do with the frequency of the signal.
 
-In step 3, each round needs the voltage that all charges make together. The charge of a pixel raises the voltage around it, and
-less so further away. How much depends only on the offset between the two pixels, not on where they are on the board. So the
-voltage is a blurred picture of the charge, with the same blur everywhere.
+In step 3, each round needs the voltage that all charges make together. The charge of a cell raises the voltage around it, and
+less so further away. How much depends only on the offset between the two cells, not on where they are on the board. So the
+voltage is a blurred picture of the charge, with the same blur everywhere. That needs a uniform grid of cells, like the pixels
+of an image. So this grid can't get finer near the copper, as the meshes of the other solvers do.
 
-Adding up what each pixel does to each other one would take 160,000 × 160,000 products for a sheet with the most pixels. An
+Adding up what each cell does to each other one would take 160,000 × 160,000 products for a sheet with the most cells. An
 FFT is the usual shortcut for a blur:
 
 1. The FFT writes the picture of the charge as a sum of waves, some long and some short.
@@ -132,7 +133,7 @@ line needs none of these, and without them it is small and fast.
 ### From charge to voltage
 
 This is about the number that each wave of the [FFT](#what-the-fft-is-for) is multiplied by. It has the dielectrics and the air in
-it, so those need no pixels, at any thickness.
+it, so those need no cells, at any thickness.
 
 The formula is simpler the other way around, from voltage to charge. Take a voltage on one sheet that goes up and down like a
 wave, and repeats every $2\pi / k$. In flat layers it makes a charge of the same shape on every sheet, only weaker or stronger.
@@ -158,7 +159,7 @@ $$
 
 ### The charge
 
-The unknown is the charge $q$ of each pixel with copper:
+The unknown is the charge $q$ of each cell with copper:
 
 - **On copper**, the voltage that all charge makes together has to be the one given.
 - **In an opening**, there is no charge, and the voltage is whatever comes out.
@@ -168,7 +169,7 @@ A pair is solved once for each trace, which gives a 2 by 2 matrix.
 ### The current
 
 A steady current doesn't pile up anywhere, so it flows along the contour lines of some hill $\psi$, as in the drawing above.
-How steep the hill is says how much flows there. The unknown is the height of that hill at each pixel:
+How steep the hill is says how much flows there. The unknown is the height of that hill at each cell:
 
 - **On copper**, it can have any shape. The right one has no field through the copper, as at high frequency.
 - **In an opening**, it is flat, since no current flows there. How high it is stays unknown, as some current may flow all the way
@@ -195,15 +196,15 @@ This takes all grounds as connected. The guards are at ground everywhere, as in 
 ### The search for the solution
 
 The charge and the current share their code (`solve.rs`). The way to correct a guess is called conjugate gradients. It only needs
-to know what a guess leads to, which takes an FFT and one back, so no matrix is stored. If all pixels were copper, the answer
+to know what a guess leads to, which takes an FFT and one back, so no matrix is stored. If all cells were copper, the answer
 would be known at once. Each correction starts from that, so 10 to 30 of them are enough.
 
-- **The pixels** are a quarter of the narrowest bar, gap, trace or height, and larger if there would be more than 160,000 on a
-  sheet (`pixels.rs`).
+- **The cells** are a quarter of the narrowest bar, gap, trace or height, and larger if there would be more than 160,000 on a
+  sheet (`grid.rs`).
 - **The board is as wide as the field needs**: 15 heights on each side of a microstrip, and at least 3 periods. Less
   between two planes, where the field fades sooner.
-- **Pixels that are only partly copper count partly.** Otherwise the impedance would jump when an edge gets to the next
-  pixel, and a search for a size would stop there. The constants for that are at the top of `solve.rs` and `current.rs`.
+- **Cells that are only partly copper count partly.** Otherwise the impedance would jump when an edge gets to the next
+  cell, and a search for a size would stop there. The constants for that are at the top of `solve.rs` and `current.rs`.
 
 ### Pairs
 
@@ -228,15 +229,15 @@ $$
 \Delta = \frac{t}{4\pi e^{\pi}} \approx \frac{t}{291}
 $$
 
-This follows from the formula for the loss of a wide strip. The pixels stop too, about a third of a pixel before the edge. So what
+This follows from the formula for the loss of a wide strip. The cells stop too, about a third of a cell before the edge. So what
 is missing is the logarithm between the two, times how strong the edge is:
 
 $$
 \frac{E}{\pi} \ln \frac{0.349\, h}{\Delta}, \quad E = \frac{1}{\mu_0} \frac{dL}{dn}
 $$
 
-$h$ is the size of a pixel, and $dL/dn$ is how much the inductance grows when all edges of a sheet recede. The solver finds it by
-moving them half a pixel in and out, with the currents of each conductor as they are. The 0.349 is from a microstrip with
+$h$ is the size of a cell, and $dL/dn$ is how much the inductance grows when all edges of a sheet recede. The solver finds it by
+moving them half a cell in and out, with the currents of each conductor as they are. The 0.349 is from a microstrip with
 copper of 2 µm, compared with the 2D solver for thick copper.
 
 **A hatch loses less than its number of squares suggests.** The impedance is higher as well, so the same power needs less
@@ -343,7 +344,7 @@ plane too. The other hatches with thick copper, the limits of the tests, and wha
 | --- | --- |
 | `engine/planar_mom/src/line.rs` | `PlanarLine`, its checks, and `HatchEffect`: what comes out |
 | `engine/planar_mom/src/layers.rs` | From charge to voltage: what flat layers do to a wave of each length |
-| `engine/planar_mom/src/pixels.rs` | Step 2: how many pixels, and what is copper |
+| `engine/planar_mom/src/grid.rs` | Step 2: how many cells, and what is copper |
 | `engine/planar_mom/src/solve.rs` | Step 3: the charge, and the search that it shares with the current |
 | `engine/planar_mom/src/current.rs` | Step 4: the current |
 | `engine/planar_mom/src/loss.rs` | The loss of the copper |

@@ -4,8 +4,8 @@ use job_pool::{Job, JobContext, JobError};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    grid::Grid,
     layers::{Between, Slab},
-    pixels::Grid,
     solve::solve,
 };
 
@@ -66,8 +66,8 @@ pub struct PlanarLine {
     pub strips: Vec<Strip>,
     /// Of their copper (metres). Only the loss depends on it.
     pub strip_thickness_m: f64,
-    /// Size of the pixels, or `None` for what the line needs (metres).
-    pub pixel_m: Option<f64>,
+    /// Size of the cells, or `None` for what the line needs (metres).
+    pub cell_m: Option<f64>,
     /// What is solved repeats across the line after about this distance. `None` for what the line needs (metres).
     pub width_m: Option<f64>,
 }
@@ -222,7 +222,7 @@ impl PlanarLine {
         if thicknesses.any(|thickness_m| !(thickness_m.is_finite() && thickness_m >= 0.0)) {
             return Err("copper can't be thinner than 0".to_owned());
         }
-        for (name, value) in [("pixels", self.pixel_m), ("width", self.width_m)] {
+        for (name, value) in [("cells", self.cell_m), ("width", self.width_m)] {
             if value.is_some_and(|value| !(value.is_finite() && value > 0.0)) {
                 return Err(format!("the {name} must be more than 0"));
             }
@@ -244,7 +244,7 @@ impl PlanarLine {
         let sheets = self.sheets()?;
         let grid = Grid::new(self, &sheets);
         let hatched = solve(self, &sheets, grid)?;
-        // With the same pixels across, so that what they do to the edges of the traces cancels
+        // With the same cells across, so that what they do to the edges of the traces cancels
         let solid_line = self.with_solid_planes();
         let solid = solve(&solid_line, &solid_line.sheets()?, grid.uniform_along())?;
         let mode = |of: fn(&[Vec<f64>]) -> f64| ModeFactors {

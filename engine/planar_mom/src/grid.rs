@@ -1,13 +1,13 @@
-//! [`Grid`], the pixels that a period of the line is cut into, and [`Copper`], how much of each is copper.
+//! [`Grid`], the cells that a period of the line is cut into, and [`Copper`], how much of each is copper.
 
 use std::collections::HashMap;
 
 use crate::line::{PlanarHatch, PlanarLine, Sheets};
 
-/// Pixels across the narrowest bar, gap or trace, and between two sheets.
-const PIXELS_ACROSS: f64 = 4.0;
-/// Pixels are made larger if there would be more than this on a sheet.
-const MAX_PIXELS: f64 = 160e3;
+/// Cells across the narrowest bar, gap or trace, and between two sheets.
+const CELLS_ACROSS: f64 = 4.0;
+/// Cells are made larger if there would be more than this on a sheet.
+const MAX_CELLS: f64 = 160e3;
 /// Room beside the outermost copper, for a line that is open on one side, in heights above the plane.
 const HEIGHTS_BESIDE: f64 = 15.0;
 /// The same between two planes, in distances between the planes. The field fades much sooner there.
@@ -15,7 +15,7 @@ const SPACINGS_BESIDE: f64 = 3.0;
 /// The least room in periods of the hatch: open on one side, and between two planes.
 const PERIODS_BESIDE: [f64; 2] = [3.0, 1.5];
 
-/// A period of the line, `nx` by `ny` pixels. It repeats in both directions.
+/// A period of the line, `nx` by `ny` cells. It repeats in both directions.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Grid {
     pub nx: usize,
@@ -74,9 +74,9 @@ impl Grid {
         let bars = hatches().flat_map(|hatch| [hatch.bar_m, hatch.gap_m]);
         let smallest = strips.chain(gaps).chain(bars).chain(heights.iter().copied()).fold(f64::INFINITY, f64::min);
         let area = width_m * period_m.unwrap_or(0.0);
-        let pixel_m = line.pixel_m.unwrap_or((smallest / PIXELS_ACROSS).max((area / MAX_PIXELS).sqrt()));
-        let ny = quick_size(width_m / pixel_m);
-        let nx = period_m.map_or(1, |period_m| quick_size(period_m / pixel_m));
+        let cell_m = line.cell_m.unwrap_or((smallest / CELLS_ACROSS).max((area / MAX_CELLS).sqrt()));
+        let ny = quick_size(width_m / cell_m);
+        let nx = period_m.map_or(1, |period_m| quick_size(period_m / cell_m));
         Self { nx, ny, period_m: period_m.unwrap_or(width_m / ny as f64), width_m }
     }
 
@@ -85,61 +85,61 @@ impl Grid {
         Self { nx: 1, period_m: self.width_m / self.ny as f64, ..self }
     }
 
-    pub fn pixels(&self) -> usize {
+    pub fn cells(&self) -> usize {
         self.nx * self.ny
     }
 
-    /// Size of a pixel along the line and across it.
-    pub fn pixel_m(&self) -> [f64; 2] {
+    /// Size of a cell along the line and across it.
+    pub fn cell_m(&self) -> [f64; 2] {
         [self.period_m / self.nx as f64, self.width_m / self.ny as f64]
     }
 
-    /// Side of a square with the area of a pixel.
+    /// Side of a square with the area of a cell.
     pub fn side_m(&self) -> f64 {
-        let [x, y] = self.pixel_m();
+        let [x, y] = self.cell_m();
         (x * y).sqrt()
     }
 
-    /// The middle of a pixel. The middle of the line is at 0.
-    pub fn middle_m(&self, pixel: usize) -> [f64; 2] {
-        let [x, y] = self.pixel_m();
-        let (i, j) = (pixel / self.ny, pixel % self.ny);
+    /// The middle of a cell. The middle of the line is at 0.
+    pub fn middle_m(&self, cell: usize) -> [f64; 2] {
+        let [x, y] = self.cell_m();
+        let (i, j) = (cell / self.ny, cell % self.ny);
         [(i as f64 + 0.5) * x, (j as f64 + 0.5) * y - 0.5 * self.width_m]
     }
 }
 
-/// An opening of a hatch or a gap beside the strips: no pixel is in this one.
+/// An opening of a hatch or a gap beside the strips: no cell is in this one.
 pub(crate) const NO_OPENING: u32 = u32::MAX;
 
-/// The copper on one sheet, per pixel.
+/// The copper on one sheet, per cell.
 pub(crate) struct Copper {
     /// The part that is copper.
     pub share: Vec<f64>,
-    /// Which opening of the hatch the pixel is in, also if only partly.
+    /// Which opening of the hatch the cell is in, also if only partly.
     pub opening: Vec<u32>,
     pub openings: usize,
     /// From the middle of that opening across the line (metres).
     pub from_middle_m: Vec<f64>,
-    /// Which strip the pixel is on. Only for the sheet of the strips.
+    /// Which strip the cell is on. Only for the sheet of the strips.
     pub strip: Vec<Option<usize>>,
 }
 
-/// The part of a pixel that is copper, whose middle is `inside` an edge by this many pixels.
+/// The part of a cell that is copper, whose middle is `inside` an edge by this many cells.
 fn covered(inside: f64) -> f64 {
     (inside + 0.5).clamp(0.0, 1.0)
 }
 
 impl Copper {
-    /// All copper is wider by `grow` pixels on every side.
+    /// All copper is wider by `grow` cells on every side.
     pub fn of_strips(line: &PlanarLine, grid: &Grid, grow: f64) -> Self {
-        let [_, pixel_m] = grid.pixel_m();
+        let [_, cell_m] = grid.cell_m();
         let across: Vec<(f64, Option<usize>)> = (0..grid.ny)
             .map(|j| {
                 let [_, y] = grid.middle_m(j);
                 let on = line.strips.iter().enumerate().map(|(i, strip)| {
-                    let inside = (y - strip.y_m[0]).min(strip.y_m[1] - y) / pixel_m + grow;
-                    // One that is narrower than a pixel can't cover all of it
-                    (covered(inside).min((strip.y_m[1] - strip.y_m[0]) / pixel_m), i)
+                    let inside = (y - strip.y_m[0]).min(strip.y_m[1] - y) / cell_m + grow;
+                    // One that is narrower than a cell can't cover all of it
+                    (covered(inside).min((strip.y_m[1] - strip.y_m[0]) / cell_m), i)
                 });
                 on.filter(|on| on.0 > 0.0).max_by(|a, b| a.0.total_cmp(&b.0)).map_or((0.0, None), |(share, i)| (share, Some(i)))
             })
@@ -147,9 +147,9 @@ impl Copper {
         let all = || (0..grid.nx).flat_map(|_| across.iter());
         Self {
             share: all().map(|on| on.0).collect(),
-            opening: vec![NO_OPENING; grid.pixels()],
+            opening: vec![NO_OPENING; grid.cells()],
             openings: 0,
-            from_middle_m: vec![0.0; grid.pixels()],
+            from_middle_m: vec![0.0; grid.cells()],
             strip: all().map(|on| on.1).collect(),
         }
     }
@@ -162,14 +162,14 @@ impl Copper {
         let repeats = (grid.width_m / hatch.period_m()).round() as i64;
         let mut ids = HashMap::new();
         let mut copper = Self {
-            share: Vec::with_capacity(grid.pixels()),
-            opening: Vec::with_capacity(grid.pixels()),
+            share: Vec::with_capacity(grid.cells()),
+            opening: Vec::with_capacity(grid.cells()),
             openings: 0,
-            from_middle_m: Vec::with_capacity(grid.pixels()),
-            strip: vec![None; grid.pixels()],
+            from_middle_m: Vec::with_capacity(grid.cells()),
+            strip: vec![None; grid.cells()],
         };
-        for pixel in 0..grid.pixels() {
-            let [x, y] = grid.middle_m(pixel);
+        for cell in 0..grid.cells() {
+            let [x, y] = grid.middle_m(cell);
             let y = y + hatch.shift_m;
             let [u, v] = if hatch.is_diagonal { [half_diagonal * (x + y), half_diagonal * (y - x)] } else { [x, y] };
             // The opening that is nearest, and how far inside its edges
@@ -212,7 +212,7 @@ mod tests {
             let hatch = PlanarHatch { bar_m: 0.2e-3, gap_m: 0.6e-3, is_diagonal, shift_m: 0.13e-3, thickness_m: 0.0 };
             let grid = Grid { nx: 40, ny: 120, period_m: hatch.period_m(), width_m: 3.0 * hatch.period_m() };
             let copper = Copper::of_hatch(&hatch, &grid, 0.0);
-            let share = copper.share.iter().sum::<f64>() / grid.pixels() as f64;
+            let share = copper.share.iter().sum::<f64>() / grid.cells() as f64;
             assert!((share - 0.4375).abs() < 0.01, "{share}");
             // Two per period at 45°, as each is a square on its corner
             assert_eq!(copper.openings, if is_diagonal { 6 } else { 3 });

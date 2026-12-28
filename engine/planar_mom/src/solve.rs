@@ -1,6 +1,6 @@
 //! What the charge and the current on the sheets of a period share, and the charge. The current is in [`crate::current`].
 //!
-//! Both are solved the same way. The unknowns are on the pixels with copper, and what they make on all others is a
+//! Both are solved the same way. The unknowns are on the cells with copper, and what they make on all others is a
 //! product with [`Kernel`] in the spectrum. So no matrix is stored, and conjugate gradients needs 10 to 30 steps, as the
 //! inverse of the kernel is known too.
 
@@ -10,15 +10,15 @@ use rustfft::num_complex::Complex64;
 use crate::{
     current::Circuit,
     fft::RealFft2,
+    grid::{Copper, Grid},
     layers::{MAX_SHEETS, Matrix, inverse},
     line::{PlanarLine, PlanarMatrices, Sheets},
     loss::squares_per_m,
-    pixels::{Copper, Grid},
 };
 
-/// Pixels that are only partly copper resist charge and current, so that the result changes smoothly with the sizes.
-/// With this and `CURRENT_AT_EDGES`, the edge of a strip is always the same part of a pixel off, wherever it is in the
-/// pixel...
+/// Cells that are only partly copper resist charge and current, so that the result changes smoothly with the sizes.
+/// With this and `CURRENT_AT_EDGES`, the edge of a strip is always the same part of a cell off, wherever it is in the
+/// cell...
 const CHARGE_AT_EDGES: f64 = 0.85;
 /// ... namely this one, which is taken off the copper beforehand.
 pub(crate) const CHARGE_GROWS: f64 = 0.19;
@@ -68,7 +68,7 @@ impl Convolver {
 
     /// Of each sheet. `pictures` has those of all sheets, one after the other.
     pub fn spectra_of(&mut self, pictures: &[f64]) -> Vec<Vec<Complex64>> {
-        for (picture, spectrum) in pictures.chunks(self.grid.pixels()).zip(&mut self.spectra) {
+        for (picture, spectrum) in pictures.chunks(self.grid.cells()).zip(&mut self.spectra) {
             self.fft.forward(picture, spectrum);
         }
         self.spectra.clone()
@@ -82,8 +82,8 @@ impl Convolver {
 
     /// `pictures` has those of all sheets, one after the other.
     pub fn apply(&mut self, kernel: &Kernel, pictures: &mut [f64]) {
-        let pixels = self.grid.pixels();
-        for (picture, spectrum) in pictures.chunks(pixels).zip(&mut self.spectra) {
+        let cells = self.grid.cells();
+        for (picture, spectrum) in pictures.chunks(cells).zip(&mut self.spectra) {
             self.fft.forward(picture, spectrum);
         }
         match self.sheets {
@@ -108,7 +108,7 @@ impl Convolver {
                 }
             }
         }
-        for (picture, spectrum) in pictures.chunks_mut(pixels).zip(&mut self.spectra) {
+        for (picture, spectrum) in pictures.chunks_mut(cells).zip(&mut self.spectra) {
             self.fft.inverse(spectrum, picture);
         }
     }
@@ -160,7 +160,7 @@ pub(crate) fn solve_linear(
     Err("the solver for hatched planes didn't converge".to_owned())
 }
 
-/// The copper of each sheet, where it is wider by `grow` pixels on every side.
+/// The copper of each sheet, where it is wider by `grow` cells on every side.
 pub(crate) fn copper_of(line: &PlanarLine, sheets: &Sheets, grid: &Grid, grow: impl Fn(usize) -> f64) -> Vec<Copper> {
     let of = |(sheet, hatch): (usize, &Option<_>)| match hatch {
         Some(hatch) => Copper::of_hatch(hatch, grid, grow(sheet)),
@@ -197,10 +197,10 @@ pub(crate) struct Charges<'a> {
     /// What potential makes of charge, and back, per `ε0`.
     charge_of: Kernel,
     potential_of: Kernel,
-    /// The part of each pixel that is copper, of all sheets, and its root.
+    /// The part of each cell that is copper, of all sheets, and its root.
     share: Vec<f64>,
     root: Vec<f64>,
-    /// Of the rest of a pixel, for each sheet.
+    /// Of the rest of a cell, for each sheet.
     resist: Vec<f64>,
 }
 
@@ -234,8 +234,8 @@ impl<'a> Charges<'a> {
         mut watch: impl FnMut(Vec<f64>),
     ) -> Result<Vec<f64>, String> {
         let Self { share, root, resist, .. } = self;
-        let pixels = convolver.grid.pixels();
-        let first = self.sheets.strips * pixels;
+        let cells = convolver.grid.cells();
+        let first = self.sheets.strips * cells;
         let mut rhs = vec![0.0; share.len()];
         for (at, strip) in self.copper[self.sheets.strips].strip.iter().enumerate() {
             rhs[first + at] = strip.map_or(0.0, |strip| volts(strip) * root[first + at]);
@@ -247,7 +247,7 @@ impl<'a> Charges<'a> {
             let is_matrix = matches!(what, Apply::Matrix);
             convolver.apply(if is_matrix { &self.potential_of } else { &self.charge_of }, &mut picture);
             for i in 0..product.len() {
-                let resist = resist[i / pixels];
+                let resist = resist[i / cells];
                 let own = if is_matrix { resist } else { 1.0 / resist };
                 product[i] = root[i] * picture[i] + own * (1.0 - share[i]) * vector[i];
             }
@@ -272,12 +272,12 @@ fn capacitance(
     let charges = Charges::new(sheets, convolver, copper);
     let signals = signals(line);
     let (grid, strip) = (convolver.grid, &copper[sheets.strips].strip);
-    let [pixel_x, pixel_y] = grid.pixel_m();
-    let per_metre = EPSILON_0_SI * pixel_x * pixel_y / grid.period_m;
+    let [cell_x, cell_y] = grid.cell_m();
+    let per_metre = EPSILON_0_SI * cell_x * cell_y / grid.period_m;
     let mut rows = Vec::new();
     for &signal in &signals {
         let charge = charges.solve(convolver, |strip| f64::from(u8::from(strip == signal)), |_| ())?;
-        let charge = &charge[sheets.strips * grid.pixels()..];
+        let charge = &charge[sheets.strips * grid.cells()..];
         let on = |other: usize| charge.iter().zip(strip).filter(|(_, at)| **at == Some(other)).map(|(q, _)| q).sum::<f64>();
         rows.push(signals.iter().map(|&other| per_metre * on(other)).collect());
     }

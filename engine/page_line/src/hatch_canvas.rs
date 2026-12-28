@@ -51,7 +51,7 @@ impl Quantity {
         }
     }
 
-    /// The value of each pixel, in SI units.
+    /// The value of each cell, in SI units.
     pub fn values(self, solve: &PlanarSolve, sheet: &SheetPicture, round: usize) -> Vec<f32> {
         match self {
             Self::Copper => sheet.copper.clone(),
@@ -84,7 +84,7 @@ pub(crate) struct Probe {
     pub at_m: [f64; 2],
     /// In the unit of the quantity. `None` where there is none, as there is no copper.
     pub value: Option<f64>,
-    /// The part of the pixel that is copper.
+    /// The part of the cell that is copper.
     pub copper: f32,
 }
 
@@ -162,7 +162,7 @@ impl Colors {
         Self { canvas, copper, below: vp.axis_z, above }
     }
 
-    /// `part` is of the scale, and `copper` how much of the pixel is copper.
+    /// `part` is of the scale, and `copper` how much of the cell is copper.
     fn at(&self, quantity: Quantity, part: f64, copper: f32) -> Color32 {
         let base = self.canvas.lerp_to_gamma(self.copper, copper);
         if quantity == Quantity::Copper {
@@ -180,11 +180,11 @@ impl Drawn {
         let most = scale_of(solved, shown);
         let values = shown.quantity.values(solve, sheet, shown.round);
         let colors = Colors::new(ui, shown);
-        // The line goes from left to right
-        let pixels = (0..solve.ny).rev().flat_map(|across| (0..solve.nx).map(move |along| (along, across)));
-        let pixels = pixels.map(|(along, across)| {
-            let pixel = solve.pixel(along, across);
-            colors.at(shown.quantity, f64::from(values[pixel]) / most, sheet.copper[pixel])
+        // A pixel for each cell. The line goes from left to right
+        let cells = (0..solve.ny).rev().flat_map(|across| (0..solve.nx).map(move |along| (along, across)));
+        let pixels = cells.map(|(along, across)| {
+            let cell = solve.cell(along, across);
+            colors.at(shown.quantity, f64::from(values[cell]) / most, sheet.copper[cell])
         });
         let image = ColorImage::new([solve.nx, solve.ny], pixels.collect());
         let options = egui::TextureOptions {
@@ -295,10 +295,10 @@ impl HatchCanvas {
 
         if let (Some(pos), Some(sheet)) = (response.hover_pos(), solve.sheet(shown.place)) {
             let at_m = to_line(pos);
-            self.probe = solve.pixel_at(at_m[0], at_m[1]).map(|pixel| {
-                let copper = sheet.copper[pixel];
+            self.probe = solve.cell_at(at_m[0], at_m[1]).map(|cell| {
+                let copper = sheet.copper[cell];
                 let has_value = copper > 0.0 || shown.quantity.is_everywhere();
-                let value = f64::from(drawn.values[pixel]) * shown.quantity.unit().2;
+                let value = f64::from(drawn.values[cell]) * shown.quantity.unit().2;
                 Probe { at_m, value: has_value.then_some(value), copper }
             });
         }
@@ -469,9 +469,9 @@ mod tests {
         SolvedPictures { id: 0, pictures: job.execute().unwrap(), line: job.line }
     }
 
-    /// The edges are drawn from the sizes, and the pixels come from the solver.
+    /// The edges are drawn from the sizes, and the cells come from the solver.
     #[test]
-    fn the_openings_that_are_drawn_are_those_of_the_pixels() {
+    fn the_openings_that_are_drawn_are_those_of_the_cells() {
         for angle in [HatchAngle::Straight, HatchAngle::Diagonal] {
             let solved = solved(angle);
             assert!(hatch_at(&solved, SheetPlace::PlaneAbove).is_none());
@@ -481,10 +481,10 @@ mod tests {
             for (i, j) in [(0, 0), (1, 0), (-2, 1)] {
                 let corners = opening(&hatch, i, j);
                 let middle = [0, 1].map(|axis| corners.iter().map(|corner| corner[axis]).sum::<f64>() / 4.0);
-                // From the middle past the corner, by as much of a pixel as the corner of a square can cover
+                // From the middle past the corner, by as much of a cell as the corner of a square can cover
                 let copper = |part: f64| {
                     let at = [0, 1].map(|axis| middle[axis] + part * (corners[0][axis] - middle[axis]));
-                    plane.copper[solve.pixel_at(at[0], at[1]).unwrap()]
+                    plane.copper[solve.cell_at(at[0], at[1]).unwrap()]
                 };
                 assert!(copper(0.0) == 0.0 && copper(0.5) == 0.0 && copper(1.6) == 1.0, "{angle:?} {i} {j}");
             }

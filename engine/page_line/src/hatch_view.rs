@@ -119,7 +119,7 @@ impl HatchedView {
             Self::Across => ("Across", "A cut across the line, with solid planes"),
             Self::Above(quantity) => {
                 let help = match quantity {
-                    Quantity::Copper => "The copper, in the pixels that the solver uses",
+                    Quantity::Copper => "The copper, in the cells that the solver uses",
                     Quantity::Charge => "Where the charge sits with 1 V on the trace",
                     Quantity::Voltage => "The voltage that the charge makes, on the copper and in the openings",
                     Quantity::VoltageError => {
