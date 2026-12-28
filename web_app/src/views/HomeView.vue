@@ -86,8 +86,8 @@ const docsUrl = computed(() => `${import.meta.env.BASE_URL}docs/`);
         <div class="card-body">
           <h2 class="card-title">Transmission Line Designer</h2>
           <p class="text-sm text-base-content/75">
-            Design a microstrip, stripline, pair or coplanar line once, and compare two solvers on it: 2D
-            follows your edits, and 3D FDTD adds stitching vias, S-parameters and curves over frequency.
+            Design a microstrip, stripline, pair or coplanar line over solid or hatched planes once, and
+            compare two solvers on it: 2D follows your edits, and 3D FDTD simulates it over frequency.
           </p>
           <div class="card-actions justify-end pt-2">
             <span class="btn btn-outline btn-sm">Open Transmission Line</span>

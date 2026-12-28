@@ -29,7 +29,7 @@ in the WGSL compute kernels 1-to-1.
 from __future__ import annotations
 import sympy as sp
 from .primitives import Vector3, Axis, AXES, get_perpendicular_axes
-from .extras import replace_indexed_with_expr, expand_and_cancel, remove_common_denominator
+from .extras import replace_indexed_with_expr
 from . import maxwell
 from . import yee_grid
 from . import fdtd

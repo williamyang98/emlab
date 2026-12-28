@@ -81,8 +81,8 @@ struct SlotInner {
 /// [`crate::stream::GpuReadback`].
 ///
 /// Supports all three CUDA-style synchronization patterns without callback re-entrancy hazards:
-/// - Non-blocking query (`poll_status`)
-/// - Async / callback notification (`register_waker`, `on_ready`)
+/// - Non-blocking query (`query`)
+/// - Async / callback notification (`poll_waker`, `on_ready`)
 /// - Native `SubmissionIndex`-scoped blocking wait (`wait_blocking`)
 pub(crate) struct CompletionSlot {
     inner: Mutex<SlotInner>,

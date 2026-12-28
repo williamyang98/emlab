@@ -165,12 +165,6 @@ impl LinePage {
         self.measurements.view = view;
     }
 
-    /// Shows a line with hatched planes in the 2D Workbench.
-    pub fn show_hatched(&mut self, view: HatchedView) {
-        self.show(Tab::Workbench2d);
-        self.hatch.view = view;
-    }
-
     /// Whether the 2D Workbench has the charge and the current of a hatched line.
     pub fn is_hatch_solved(&self) -> bool {
         self.hatch.is_solved(&self.design)

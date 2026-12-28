@@ -1,7 +1,7 @@
 # The Transmission Line Page
 
-How `engine/page_line` shows one line with the results of two solvers: 2D, which takes well under 0.1 s, or up to 0.3 s with hatched planes, and 3D FDTD, which
-takes seconds.
+How `engine/page_line` shows one line with the results of two solvers: 2D, which takes well under 0.1 s, or up to 0.3 s with hatched
+planes, and 3D FDTD, which takes seconds.
 
 It works like the [Via page](./via_page): when a solver runs, which design a result is of, and how the status is
 worked out are the same, and shared in `engine/design_runs`. This page says what is different for lines.
@@ -118,7 +118,8 @@ side. **The middle column has the sizes**, in a table each for the traces, the c
 - **The ends of the board are solid**, as the absorbing layers continue what is there.
 - **Results stop where a period of the hatch is an eighth of a wavelength.** Above that, the plane doesn't act as a uniform
   one, and the line has no single impedance. Solid planes go to higher frequencies, where a microstrip reads up to 4 %
-  more. So give both the same `f_max_hz` to compare them in 3D, or use 2D.
+  more. So give both the same `f_max_hz` to compare them in 3D, and read them over the same frequencies with
+  `TransmissionLineResults::modes_between`, or use 2D.
 - **Openings are filled with what is on the far side of the plane**, as solder mask or adhesive flows in.
 - **Vias of guards land on a strip of ground.** It runs along the plane below each row of vias, over the bars and openings. The
   vias are in its middle, and it starts below the edge of the guard that faces the trace, so the hatch below the trace stays as
@@ -137,8 +138,8 @@ is valid, the formulas and what a search can change. It builds and solves nothin
   unless they are given: `Line3d::run_settings`.
 - **`LineConfig::param_symbol` has the letter of a size** for the drawing, the search and the list of what changed. Copper and
   dielectrics have the number of their layer, so the letters stay right when layers are added.
-- **Python has the same design.** `examples/demo_line_2d_3d.py` solves one line in both and prints what each gives. See
-  [PCB designs](../python/designs).
+- **Python has the same design.** `examples/demo_line_2d_3d.py` solves one line in both and prints what each gives, and
+  `examples/demo_hatched_ground.py` compares solid and hatched planes. See [PCB designs](../python/designs).
 
 ## In the code
 

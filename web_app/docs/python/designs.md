@@ -86,8 +86,8 @@ print(f"3D to 2D: {np.median(measured.dielectric_db_per_m / in_2d.dielectric_db_
 # 3D to 2D: 1.00
 ```
 
-3D takes twice as long for a line whose dielectrics have a loss tangent, as it runs a second time without it to
-[compare the two](../design/line_page#what-each-solver-gives).
+It takes longer because it runs the line again without each loss, to
+[compare them](../design/line_page#what-each-solver-gives).
 
 ## Comparing with a formula
 

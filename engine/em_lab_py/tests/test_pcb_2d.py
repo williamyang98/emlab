@@ -16,7 +16,7 @@ import pytest
 
 import em_lab
 from em_lab import pcb_import, profiler, transmission_line_2d, via_25d
-from em_lab.electrostatic_2d import Material2d, Shape2d
+from em_lab.electrostatic_2d import Shape2d
 from em_lab.line_design import CoplanarGuard, LineConfig, Settings2d
 from em_lab.pcb_stackup import COPPER_OZ_M, DIELECTRIC_EPSILON_R, PcbStackup, StackupLayer
 from em_lab.rf_math import (

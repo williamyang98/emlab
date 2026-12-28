@@ -5,7 +5,7 @@ Maxwell's equations discretised against Yee grid
 import sympy as sp
 from .primitives import Vector3
 from .yee_grid import (
-    i, j, k, n, dS, HALF,
+    i, j, k, n, HALF,
     get_discrete_differential_along_axis, get_discrete_curl, get_discrete_divergence,
     stagger_indices_along_edges, stagger_indices_along_faces,
 )

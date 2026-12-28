@@ -464,6 +464,7 @@ plane too. The other hatches with thick copper, the limits of the tests, and wha
 | `engine/planar_mom/src/loss.rs` | The loss of the copper |
 | `engine/planar_mom/src/pictures.rs` | The charge after each round and the current, kept to look at |
 | `engine/transmission_line_2d/src/hatched.rs` | Step 6: makes the `PlanarLine` of a design, and applies the effect |
+| `engine/em_lab_py/src/planar_mom.rs` | `em_lab.planar_mom`: the same steps from Python |
 | `engine/page_line/src/hatch_view.rs` | The steps and views in the 2D Workbench |
 | `web_app/scripts/draw_hatch_figures.py` | Draws the figures of the steps, the rounds and the FFT from the solver. Run it again when that changes |
 

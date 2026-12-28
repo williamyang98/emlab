@@ -6,8 +6,9 @@
 
 use super::*;
 
-/// Places that still wait, so that the picture has solved ones and grey ones.
-const WAITING: usize = 8;
+/// Places that still wait, so that the picture has solved ones and grey ones. Its caption has this number too. Equal
+/// cuts are solved once, so many places are done at the same time, and few numbers are possible.
+const WAITING: usize = 35;
 
 #[test]
 #[ignore = "docs: regenerate the screenshots of the Impedance tab"]
@@ -21,9 +22,9 @@ fn gpu_generate_impedance_tab_screenshots() {
     let waiting = |running: &impedance::RunningProfile| running.partial().map_or(usize::MAX, |p| p.waiting.len());
     while page.running.as_ref().is_some_and(|running| waiting(running) > WAITING) {
         page.poll_analysis(&ctx);
-        std::thread::sleep(std::time::Duration::from_millis(1));
+        std::thread::yield_now();
     }
-    assert!(page.running.is_some(), "it failed, or was done before the picture");
+    assert_eq!(page.running.as_ref().map(waiting), Some(WAITING), "it failed, or went on before the picture");
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web_app/docs/public/screenshots");
     for (theme, name) in [(egui::Theme::Light, "light"), (egui::Theme::Dark, "dark")] {
         visualiser_ui::kittest::render_to_png_with_setup(

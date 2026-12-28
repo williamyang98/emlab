@@ -17,8 +17,6 @@ from __future__ import annotations
 import argparse
 import time
 
-import numpy as np
-
 from em_lab import gpu
 from em_lab.rf_math import TdrProfile, to_db
 from em_lab.via_25d import CoaxAnalytics

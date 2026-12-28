@@ -4,10 +4,9 @@ Time is also staggered between electric field and magnetic field updates
 """
 from __future__ import annotations
 import sympy as sp 
-from .primitives import Vector3, Axis, AXES, get_perpendicular_axes
+from .primitives import Vector3, Axis, AXES
 from .extras import expand_and_cancel
 from typing import Literal, Tuple
-from dataclasses import dataclass
 
 # yee grid
 size: Vector3[sp.Symbol] = Vector3(

@@ -620,11 +620,7 @@ impl ScenarioFamily for SteppedMicrostrip {
 
 #[cfg(feature = "ui")]
 mod editor {
-    #![allow(unused_imports)]
-    use gpu_common::primitives::Axis3D;
-
     use super::*;
-    use crate::editors::*;
 
     pub(super) fn render_stepped_spec_editor(ui: &mut egui::Ui, spec: &mut SteppedMicrostripSpec) {
         egui::Grid::new("cfg:stepped")

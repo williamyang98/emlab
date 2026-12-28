@@ -23,7 +23,6 @@ from typing import Any, NamedTuple
 import mpmath as mp
 import sympy as sp
 from sympy.core.function import AppliedUndef
-from dataclasses import dataclass
 
 type Real = Any # mp.mpf
 type Index = Any # grid index offset: int or sp.Rational

@@ -33,7 +33,7 @@ Pairs have their differential impedance here. The tests also check the common mo
 
 ## The same line in 2D and 3D
 
-No formula has etched sides, solder mask or coplanar copper of 35 µm. Our two solvers do, and they work in different ways. So each preset of the 2D page also runs in 3D, except for the mirrored broadside ones, which 3D can't do. This is how far 3D is from 2D, with cells of 0.025 mm:
+No formula has etched sides, solder mask or coplanar copper of 35 µm. Our two solvers do, and they work in different ways. So each preset of the Transmission Line page also runs in 3D, except for the mirrored broadside ones, which 3D can't do. This is how far 3D is from 2D, with cells of 0.025 mm:
 
 | Line | Impedance | Effective εr |
 | --- | ---: | ---: |
@@ -334,7 +334,7 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 | `engine/via_25d/tests/dielectric_loss.rs` | Loss of the dielectric along the traces beside a via, in 2D | Yes |
 | `engine/via_25d/tests/copper_loss.rs` | Loss of the copper of those traces, in 2D | Yes |
 | `engine/electrostatic_2d/tests/pipeline.rs` | Loss of the copper of a square cable and of slanted sides, in 2D | Yes |
-| `engine/electrostatic_2d_scenarios/src/cases.rs` | The presets of the 2D page | Yes |
+| `engine/electrostatic_2d_scenarios/src/cases.rs` | The presets of the Transmission Line page, in 2D | Yes |
 | `engine/electrostatic_2d_scenarios/src/exact.rs` | Exact cross-sections in 2D | Yes |
 | `engine/rf_math/tests/rf_formulas.rs` | The formulas themselves | Yes |
 | `engine/ec_fdtd_scenarios/src/cases/microstrip_z0.rs` | Microstrips in 3D | No, needs a GPU |

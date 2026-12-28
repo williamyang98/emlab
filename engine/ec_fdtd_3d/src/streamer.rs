@@ -1,5 +1,4 @@
-//! Buffered zero-stall GPU-to-CPU async field/slice streaming (`FieldStreamer`) and standalone
-//! non-blocking field readbacks (`PendingFieldReadback`).
+//! Buffered zero-stall GPU-to-CPU async field/slice streaming (`FieldStreamer`).
 //!
 //! Built directly on shared, cheaply cloneable `(FieldData, GpuStream)` handles so streaming
 //! synchronizes with `Simulation::step()` purely through call order on the shared stream.

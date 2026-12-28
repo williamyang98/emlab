@@ -736,11 +736,7 @@ impl ScenarioFamily for MeshConvergence {
 
 #[cfg(feature = "ui")]
 mod editor {
-    #![allow(unused_imports)]
-    use gpu_common::primitives::Axis3D;
-
     use super::*;
-    use crate::editors::*;
 
     pub(super) fn render_terminated_line_editor(ui: &mut egui::Ui, spec: &mut TerminatedLineSpec) {
         egui::Grid::new("cfg:terminated_line")

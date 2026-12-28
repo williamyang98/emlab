@@ -5,16 +5,14 @@ FDTD discretisation but substituted to get equivalent circuit representation
 import sympy as sp
 from .primitives import Vector3, AXES, Axis
 from .yee_grid import (
-    i, j, k, n, dS, dA,
-    stagger_indices_along_edges, stagger_indices_along_faces,
+    dS, dA,
 )
 from .fdtd import (
-    E, H, J, rho, epsilon, mu, sigma,
+    E, H, J, epsilon, mu, sigma,
     create_discretise_spacetime,
 )
 from .extras import replace_indexed_with_expr, expand_and_cancel, remove_common_denominator
 from . import fdtd
-from dataclasses import dataclass
 
 # equivalent circuit voltages and currents
 V: Vector3[sp.Indexed] = Vector3.from_axes(lambda axis: create_discretise_spacetime(f"V_{axis}")) # Yee grid electric field

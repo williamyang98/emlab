@@ -1,7 +1,7 @@
 from __future__ import annotations
 import sympy as sp
 import typing
-from typing import Callable, Literal, TypeAlias, TypedDict, Protocol, Self
+from typing import Callable, Literal, Protocol
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 

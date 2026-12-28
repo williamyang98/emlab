@@ -20,8 +20,6 @@ Run with:  python -m proofs.test_cpml  (or via  python -m proofs.run_tests)
 
 from __future__ import annotations
 import sys
-from collections.abc import Sequence
-from typing import Any
 import mpmath as mp
 import sympy as sp
 from sympy.core.function import AppliedUndef
@@ -32,20 +30,16 @@ from . import yee_grid as grid
 from . import ec_fdtd
 from . import cpml
 from .test_fdtd import (
-    Active,
     CASES,
     ErrorFn,
     FIELDS_3D,
     FIELDS_4D,
     FieldFn,
     Law,
-    NOISE_FLOOR,
     Offsets,
     POINT,
-    RATIOS,
     Real,
     SCALES,
-    TINY,
     check_convergence,
     hx,
     hy,

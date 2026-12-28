@@ -5,7 +5,8 @@ NumPy arrays in and out.
 
 - **3D, on the GPU:** an equivalent-circuit FDTD solver with ports, probes, far fields and live
   field streaming. It runs on any GPU with Vulkan, DirectX 12 or Metal, without CUDA.
-- **2D, on the CPU:** an electrostatic solver for the impedance of any cross-section.
+- **2D, on the CPU:** an electrostatic solver for the impedance of any cross-section, and a planar one for what hatched
+  ground planes change.
 - **Designs:** transmission lines, differential pairs, vias and patch arrays, from a short config to
   impedances, TDR, S-parameters and radiation patterns.
 - **Helpers:** textbook RF formulas, pulses, TDR and S-parameter extraction, a CPU/GPU profiler, and

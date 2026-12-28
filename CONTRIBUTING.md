@@ -56,7 +56,6 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/workbench_app` | Desktop and browser app hosting the workbench pages |
 | `engine/remote_workbench` | Native window host (`RemoteWindow`) for `page_remote`, used by the Python bindings |
 | `engine/em_lab_py` | Python / NumPy bindings (the `em_lab` package) |
-| `engine/electrostatic_3d` | Placeholder for a 3D electrostatic solver; only draft shaders so far |
 | `data/` | Boards, saved curves and measurements that the tests compare with: see `data/README.md` |
 | `proofs/` | SymPy derivations of the update equations, and the cross-reference checks |
 | `web_app/` | Vue site with the browser workbench and the VitePress docs (`web_app/docs/`), including the `em_lab` guide (`web_app/docs/python/`) |

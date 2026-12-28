@@ -29,16 +29,6 @@ class LatexDocumentBlock(LatexBase):
     def __exit__(self, type_: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None) -> None:
         self.writeln("\\end{document}")
 
-class LatexAlignBlock(LatexBase):
-    def __init__(self, fp: TextIO) -> None:
-        super().__init__(fp)
-
-    def __enter__(self) -> None:
-        self.writeln("\\begin{align}")
-
-    def __exit__(self, type_: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None) -> None:
-        self.writeln("\\end{align}")
-
 class LatexWriter(LatexBase):
     def __init__(self, fp: TextIO) -> None:
         super().__init__(fp)
@@ -72,9 +62,6 @@ class LatexWriter(LatexBase):
 
     def get_document_block(self) -> LatexDocumentBlock:
         return LatexDocumentBlock(self.fp)
-
-    def get_align_block(self) -> LatexAlignBlock:
-        return LatexAlignBlock(self.fp)
 
 @dataclass(slots=True)
 class Config:

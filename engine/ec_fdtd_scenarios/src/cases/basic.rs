@@ -26,7 +26,7 @@ use crate::{
 /// Full duration of the symmetric dipole bipolar Gaussian pulse (`step = 0..=28`, centered at
 /// `step = 14`, `sigma = 3.5` so `sum(I) == 0` identically with zero residual static charge).
 const DIPOLE_PULSE_STEPS: usize = 29;
-/// Transit margin `k` (`1 < k << 2`) applied to `max_distance_to_cpml / c0` so the tail of the
+/// Transit margin `k` (`1 < k << 2`) applied to `max_distance_to_cpml_m / c0` so the tail of the
 /// radiated spherical wavefront finishes entering and being absorbed by the CPML.
 const DIPOLE_CPML_TRANSIT_MARGIN: f64 = 1.35;
 /// Required interior electric-energy drop (relative to peak) once the wave has cleared into the

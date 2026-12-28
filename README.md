@@ -34,7 +34,8 @@ written in Rust on WebGPU compute shaders.
 ## What you can do with it
 
 - **Design transmission lines**: microstrips, symmetric/offset striplines, differential pairs,
-  broadside pairs and coplanar guard traces with stitching vias (`Z0`, `Z_diff`/`Z_comm`, `ε_eff`, S-parameters).
+  broadside pairs and coplanar guard traces with stitching vias, over solid or hatched ground planes (`Z0`,
+  `Z_diff`/`Z_comm`, `ε_eff`, loss, S-parameters).
   A 2D solver follows every edit, and a 3D simulation of the same design checks it.
 - **Design 3D PCB vias**: single-ended and differential vias in a ring of return vias, with
   port-1 TDR along the full signal path, two-plane core `Z0(f)`, and 2-port S-parameters. An
@@ -120,8 +121,9 @@ geometry of your own. [`engine/em_lab_py/examples/`](engine/em_lab_py/examples/)
 
 ## How results are checked
 
-The same scenarios run as tests (`cargo test --release -p ec_fdtd_scenarios`) and in the workbench, each
-checked against an independent reference:
+The same scenarios run as tests (`cargo test --release -p test_catalog --test catalog`) and on the Tests page of the
+workbench, each checked against an independent reference. These are the ones for the 3D solver. The 2D and 2.5D solvers,
+hatched ground planes and imported boards have [theirs](web_app/docs/validation/) too:
 
 | Group | Scenarios | Checked against |
 | --- | --- | --- |

@@ -16,8 +16,7 @@ pub enum OuterBoundary {
     ///
     /// Models a metallic shielding enclosure.
     Dirichlet(f64),
-    /// Ghost-grounded boundary ($V = 0$ one cell outside the domain), matching the implicit
-    /// boundary behaviour of the 3D draft shaders (`electrostatic_3d`).
+    /// Ghost-grounded boundary ($V = 0$ one cell outside the domain).
     GhostZero,
 }
 

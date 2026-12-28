@@ -750,11 +750,7 @@ impl ScenarioFamily for MicrostripZ0 {
 
 #[cfg(feature = "ui")]
 mod editor {
-    #![allow(unused_imports)]
-    use gpu_common::primitives::Axis3D;
-
     use super::*;
-    use crate::editors::*;
 
     pub(super) fn render_microstrip_spec_editor(ui: &mut egui::Ui, spec: &mut MicrostripSpec) {
         egui::Grid::new("cfg:microstrip")
