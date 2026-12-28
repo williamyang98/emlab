@@ -407,7 +407,6 @@ fn new_worker(id: u64) -> Result<(Worker, Callbacks), String> {
     let text = |e: JsValue| format!("{e:?}");
     let module_url = find_url(&["link[rel='modulepreload'][href*='workbench_app']", "script[src*='workbench_app']"])
         .ok_or("the page has no link to the program")?;
-    let wasm_url = find_url(&["link[rel='preload'][href$='.wasm']", "link[href*='_bg.wasm']", "link[href$='.wasm']"]);
     // @pitfall(PIT-008)
     let tag = module_url.rsplit('/').next().unwrap_or("v1");
     let url = Url::new_with_base(&format!("job_worker.js?v={tag}"), &module_url).map_err(text)?.href();
@@ -427,7 +426,8 @@ fn new_worker(id: u64) -> Result<(Worker, Callbacks), String> {
     });
     worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
 
-    let fields = [("moduleUrl", module_url.into()), ("wasmUrl", wasm_url.map_or(JsValue::UNDEFINED, JsValue::from))];
+    // The page has compiled the program already, which takes a second or two
+    let fields = [("moduleUrl", module_url.into()), ("wasm", wasm_bindgen::module())];
     worker.post_message(&message("init", &fields)).map_err(text)?;
     Ok((worker, (on_message, on_error)))
 }

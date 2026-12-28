@@ -5,7 +5,7 @@
 // Compiled from TypeScript by Trunk's pre_build `tsc` hook into `gen/job_worker.js` and copied next to the program.
 
 interface Program {
-  default: (options?: { module_or_path?: string }) => Promise<unknown>;
+  default: (options?: { module_or_path?: WebAssembly.Module }) => Promise<unknown>;
   job_pool_run: (name: string, bytes: Uint8Array, isRecording: boolean) => Uint8Array;
   job_pool_times: () => Uint8Array;
   job_pool_memory: () => Uint8Array;
@@ -14,7 +14,7 @@ interface Program {
 }
 
 type PageMessage =
-  | { type: "init"; moduleUrl: string; wasmUrl?: string }
+  | { type: "init"; moduleUrl: string; wasm: WebAssembly.Module }
   | { type: "share"; id: number; kind: string; bytes: ArrayBuffer }
   | { type: "forget"; id: number }
   | { type: "job"; name: string; isRecording: boolean; bytes: ArrayBuffer };
@@ -34,7 +34,7 @@ function post(message: WorkerMessage, transfer: Transferable[] = []): void {
 async function handle(message: PageMessage): Promise<void> {
   if (message.type === "init") {
     const loaded = (await import(message.moduleUrl)) as Program;
-    await loaded.default(message.wasmUrl ? { module_or_path: message.wasmUrl } : undefined);
+    await loaded.default({ module_or_path: message.wasm });
     program = loaded;
     post({ type: "ready" });
     return;

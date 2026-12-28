@@ -132,6 +132,34 @@ Work without a loop, such as solving one matrix, runs to its end on native. Its 
 4. **The pool knows nothing of egui or boards.** It runs in tests and Python without a user interface.
 5. **One pool for the app.** Native uses one thread less than the processor has, and the browser up to 4 workers, because of their memory. Libraries that a job calls start no threads of their own.
 
+## Starting a worker
+
+This is for the browser only. On native, all threads run the same program anyway.
+
+A worker runs the whole app, which is a WebAssembly file of about 30 MB. The browser has to compile that before it can run, but **only once**: the page has done it already, and sends the result to each worker with its first message.
+
+```rust
+// The page, in web.rs
+let fields = [("moduleUrl", module_url.into()), ("wasm", wasm_bindgen::module())];
+```
+
+```ts
+// The worker, in job_worker.ts
+await loaded.default({ module_or_path: message.wasm });
+```
+
+Before, each worker got the address of the file, and loaded and compiled it again. Four that start together did that four times, at the same time. For the slowest [hatched line](./planar_mom#on-several-workers), in a build without `wasm-opt`:
+
+| Solve | Each compiles its own | The page's is sent |
+| --- | --- | --- |
+| The first, which starts 4 workers | 3.6 s | 0.38 s |
+| After a pause in which they ended | 4.0 s | 0.34 s |
+| With the workers running | 0.28 s | 0.29 s |
+
+The second row matters most: a worker ends [after 30 seconds without a job](#watching-the-workers), so it is what you get after thinking about a design for a while.
+
+**Only the code is shared.** Each worker still has a memory of its own, so everything below about sending data stays true. That is also why it needs none of what [shared memory](#why-not-shared-memory) does.
+
 ## Sending data
 
 This is for the browser only.
