@@ -429,7 +429,7 @@ mod tests {
 
     fn line(layers: Vec<PlanarLayer>, traces: &[[f64; 2]]) -> PlanarLine {
         let strips = traces.iter().map(|y_m| Strip { y_m: *y_m, is_signal: true }).collect();
-        PlanarLine { layers, strips, strip_thickness_m: 0.0, cell_m: None, width_m: None }
+        PlanarLine { layers, strips, plane_strips_m: vec![], strip_thickness_m: 0.0, cell_m: None, width_m: None }
     }
 
     fn solve(line: &PlanarLine, mode: PlanarMode) -> HatchPictures {

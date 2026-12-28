@@ -40,8 +40,9 @@ pub(super) fn guard_ui(ui: &mut Ui, line: &mut LineConfig, fields: &mut Fields) 
             cells.setting(ui, label, help, |ui| cells::no_number(ui, "no vias"));
         }
         let mut has_vias = guard.stitching.is_some();
-        let help = "Ground vias along the guards. Only 3D has them: without them, the guards float there and the \
-                    impedance is some percent higher. In 2D, guards are always at ground.";
+        let help = "Ground vias along the guards. Without them, the guards float in 3D and the impedance is some \
+                    percent higher. In 2D, guards are always at ground. On a hatched plane, a strip of ground links the \
+                    vias, in 2D too.";
         if tick(ui, cells, &mut has_vias, "Vias", help) {
             guard.stitching = has_vias.then(|| GuardStitchingVias::fitting(guard.guard_width_m));
         }

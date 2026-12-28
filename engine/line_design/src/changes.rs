@@ -6,14 +6,16 @@ use rf_math::LineParam;
 use crate::{HatchAngle, LineConfig, LineTopology, Settings2d};
 
 impl LineConfig {
-    /// Whether 2D solves the same field for both: it doesn't use the settings of a 3D run or stitching vias. The loss
-    /// of the copper is worked out from the field afterwards.
+    /// Whether 2D solves the same field for both: it doesn't use the settings of a 3D run. Of stitching vias, it only has
+    /// the ground that links them on a hatched plane. The loss of the copper is worked out from the field afterwards.
     pub fn is_same_in_2d(&self, other: &Self) -> bool {
         // Most often they are equal
         self == other || {
             let mut same = Self { label: other.label.clone(), settings_3d: other.settings_3d, ..self.clone() };
             same.copper_roughness_m = other.copper_roughness_m;
-            if let (Some(guard), Some(others)) = (&mut same.coplanar_guard, other.coplanar_guard) {
+            if let (Some(guard), Some(others)) = (&mut same.coplanar_guard, other.coplanar_guard)
+                && self.plane_strips_m() == other.plane_strips_m()
+            {
                 guard.stitching = others.stitching;
             }
             same == *other

@@ -64,7 +64,9 @@ pub struct PlanarLine {
     /// From the bottom to the top. Below and above them is air. Sheets of copper need a dielectric between them.
     pub layers: Vec<PlanarLayer>,
     pub strips: Vec<Strip>,
-    /// Of their copper (metres). Only the loss depends on it.
+    /// Straight copper over the hatch of every hatched plane, from where to where across the line. The openings end there.
+    pub plane_strips_m: Vec<[f64; 2]>,
+    /// Of the copper of `strips` (metres). Only the loss depends on it.
     pub strip_thickness_m: f64,
     /// Size of the cells, or `None` for what the line needs (metres).
     pub cell_m: Option<f64>,
@@ -137,6 +139,7 @@ impl PlanarLine {
                 *layer = PlanarLayer::SolidPlane;
             }
         }
+        line.plane_strips_m.clear();
         line
     }
 
@@ -207,6 +210,13 @@ impl PlanarLine {
         }
         if !self.strips.iter().any(|strip| strip.is_signal) {
             return Err("the line has no trace".to_owned());
+        }
+        let mut last = f64::NEG_INFINITY;
+        for &[from, to] in &self.plane_strips_m {
+            if !(from.is_finite() && to.is_finite() && from > last && from < to) {
+                return Err("strips on a hatched plane must be wider than 0, from left to right, and not touch".to_owned());
+            }
+            last = to;
         }
         let mut pattern: Option<PlanarHatch> = None;
         for hatch in sheets.hatches.iter().flatten() {

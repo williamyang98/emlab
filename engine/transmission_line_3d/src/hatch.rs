@@ -127,7 +127,8 @@ impl Line3d {
         (self.run_settings().launch_x_m + solid_m, self.board_length_m() - solid_m)
     }
 
-    /// Cuts the openings of `hatch` into the plane that reaches over `z`. `fill` is what flows into them.
+    /// Cuts the openings of `hatch` into the plane that reaches over `z`, and links the vias of the guards on it. `fill`
+    /// is what flows into the openings.
     pub(crate) fn cut_hatch(
         &self,
         scene: &mut ContinuousScene,
@@ -140,12 +141,28 @@ impl Line3d {
         let (sig_y, board_y) = self.signal_y_spans();
         let middle = 0.5 * (sig_y[0].0 + sig_y[sig_y.len() - 1].1);
         let crossing = [self.port_x_m()[0] - along.bar_from_crossing_m, middle - hatch.shift_m];
-        let vias = self.guard_vias();
+        let strips = self.plane_strips_y();
+        // Those that a strip covers all of would only add lines to the grid
+        let is_covered = |opening: &Opening| {
+            let (y0, y1) = opening.bounds()[1];
+            strips.iter().flatten().any(|strip| strip.0 <= y0 && y1 <= strip.1)
+        };
         let openings = openings(hatch, crossing, [self.hatched_x_m(), (0.0, board_y)]);
-        for (i, opening) in openings.into_iter().filter(|opening| !opening.touches(&vias)).enumerate() {
+        for (i, opening) in openings.into_iter().filter(|opening| !is_covered(opening)).enumerate() {
             let id = scene.replace(Material::pec(), fill.clone(), opening.shape(z));
             scene.label(id, format!("{OPENING_LABEL}_{name}_{i}"));
         }
+        for (side, y) in ["left", "right"].into_iter().zip(strips.into_iter().flatten()) {
+            let id = scene.add(Material::pec(), strip(self.board_length_m(), y, z));
+            scene.label(id, format!("{name}_via_strip_{side}"));
+        }
+    }
+
+    /// From where to where across the board the ground reaches that links the vias of each guard on a hatched plane.
+    pub(crate) fn plane_strips_y(&self) -> Option<[(f64, f64); 2]> {
+        let strips = self.plane_strips_m()?;
+        let middle = 0.5 * self.signal_y_spans().1;
+        Some(strips.map(|[from, to]| (middle + from, middle + to)))
     }
 }
 
@@ -155,26 +172,13 @@ pub(crate) fn hole_grid(hatch: PlaneHatch, crossing: [f64; 2]) -> HoleGrid {
     HoleGrid { crossing, pitch_m: hatch.pitch_m(), hole_m: hatch.gap_m, angle }
 }
 
-/// The openings of `hatch` that stay copper because `vias` land in them, on a plane that reaches over `z`. There is a
-/// crossing of bars at `crossing`, and the vias are centres and a radius.
-pub(crate) fn pads(
-    hatch: PlaneHatch,
-    crossing: [f64; 2],
-    vias: &(Vec<[f64; 2]>, f64),
-    z: (f64, f64),
-) -> Vec<Shape> {
-    let reach = vias.1 + 2.0 * hatch.period_m();
-    let mut pads: Vec<Opening> = Vec::new();
-    for via in &vias.0 {
-        for opening in openings(hatch, crossing, via.map(|at| (at - reach, at + reach))) {
-            let is_same = |other: &Opening| (0..2).all(|k| (other.centre[k] - opening.centre[k]).abs() < 1e-9);
-            if opening.touches(&(vec![*via], vias.1)) && !pads.iter().any(is_same) {
-                pads.push(opening);
-            }
-        }
+/// Copper all along a plane that reaches over `z` and is `length_m` long.
+pub(crate) fn strip(length_m: f64, y: (f64, f64), z: (f64, f64)) -> Shape {
+    if z.1 <= z.0 {
+        Shape::sheet_xy(z.0, (0.0, length_m), y)
+    } else {
+        Shape::cuboid([0.0, y.0, z.0], [length_m, y.1, z.1])
     }
-    // Slightly into the bars round them, so that no gap is drawn between the two
-    pads.iter().map(|opening| Opening { side_m: 1.02 * opening.side_m, ..*opening }.shape(z)).collect()
 }
 
 /// A square without copper.
@@ -221,20 +225,6 @@ impl Opening {
     fn profile(&self) -> Profile2d {
         let ([x, y], r) = (self.centre, self.reach_m());
         Profile2d::Polygon { vertices: vec![[x + r, y], [x, y + r], [x - r, y], [x, y - r]] }
-    }
-
-    /// Whether one of `vias` would land in it, given as centres and a radius. It then stays copper, as a pad.
-    fn touches(&self, (centres, radius): &(Vec<[f64; 2]>, f64)) -> bool {
-        centres.iter().any(|via| {
-            let [dx, dy] = [via[0] - self.centre[0], via[1] - self.centre[1]];
-            // Along the sides of the square
-            let [u, v] = match self.angle {
-                HatchAngle::Straight => [dx, dy],
-                HatchAngle::Diagonal => [dx + dy, dy - dx].map(|d| d * std::f64::consts::FRAC_1_SQRT_2),
-            };
-            let [u, v] = [u, v].map(|d| (d.abs() - 0.5 * self.side_m).max(0.0));
-            u.hypot(v) < *radius
-        })
     }
 }
 
@@ -371,20 +361,66 @@ mod tests {
         assert_eq!(line.hatch_band_hz(), None);
     }
 
+    /// The vias of guards land on copper, and the hatch below the trace is the same as without them.
     #[test]
-    fn vias_of_guards_land_on_copper() {
-        let mut line = line(LinePreset::MicrostripSingle, HatchAngle::Diagonal, 0.0);
-        let vias = GuardStitchingVias { pitch_m: 0.5e-3, via_radius_m: 0.1e-3, inset_from_edge_m: 0.25e-3 };
-        line.coplanar_guard = Some(CoplanarGuard { gap_m: 0.2e-3, guard_width_m: Some(0.5e-3), stitching: Some(vias) });
-        let openings = built(&line);
-        assert!(openings.len() > 4, "{}", openings.len());
-        let (centres, radius) = line.guard_vias();
-        assert!(centres.len() > 10);
-        for [x, y] in centres {
-            for i in 0..16 {
-                let turn = f64::from(i) * std::f64::consts::TAU / 16.0;
-                let [x, y] = [x + 0.99 * radius * turn.cos(), y + 0.99 * radius * turn.sin()];
-                assert!(!is_open(&openings, x, y));
+    fn vias_of_guards_are_linked_and_leave_the_openings_below_the_trace() {
+        for angle in HatchAngle::ALL {
+            for thickness_m in [0.035e-3, 0.0] {
+                // Over the openings, for the straight one
+                let mut line = line(LinePreset::MicrostripSingle, angle, 0.4e-3);
+                line.stackup.set_all_copper_thickness_m(thickness_m);
+                line.settings_3d.resolution_m = 0.05e-3;
+                let vias = GuardStitchingVias { pitch_m: 0.5e-3, via_radius_m: 0.1e-3, inset_from_edge_m: 0.25e-3 };
+                let guard = CoplanarGuard { gap_m: 0.2e-3, guard_width_m: Some(0.5e-3), stitching: None };
+                line.coplanar_guard = Some(guard);
+                let copper = |line: &Line3d| {
+                    let (scene, _, report) = line.mesh().unwrap();
+                    let z = line.levels().unwrap().plane_below.unwrap();
+                    let at_z = 0.5 * (z.0 + z.1);
+                    let sheet = (thickness_m == 0.0).then(|| {
+                        let index = report.grid.nearest_line(Axis3D::Z, at_z).0;
+                        let mut planes = report.sheet_planes.iter();
+                        planes.find(|plane| plane.normal == Axis3D::Z && plane.plane_index == index).unwrap().clone()
+                    });
+                    move |x: f64, y: f64| {
+                        let at = cgmath::Vector3::new(x, y, at_z);
+                        match &sheet {
+                            Some(sheet) => {
+                                let cell = report.grid.cell_at(at).unwrap();
+                                sheet.get(cell.x, cell.y).is_some()
+                            }
+                            None => {
+                                let material = scene.material(scene.eval_volume(at).0).unwrap();
+                                material.kind == ec_fdtd_3d::scene::MaterialKind::Pec
+                            }
+                        }
+                    }
+                };
+                let without = copper(&line);
+                line.coplanar_guard = Some(CoplanarGuard { stitching: Some(vias), ..guard });
+                let with = copper(&line);
+
+                let (centres, radius) = line.guard_vias();
+                assert!(centres.len() > 10);
+                for [x, y] in centres {
+                    for i in 0..16 {
+                        let turn = f64::from(i) * std::f64::consts::TAU / 16.0;
+                        assert!(with(x + 0.9 * radius * turn.cos(), y + 0.9 * radius * turn.sin()), "{angle:?}");
+                    }
+                }
+                let ([port1, port2], (y0, y1)) = (line.port_x_m(), line.signal_y_spans().0[0]);
+                let mut open = 0;
+                for i in 0..200 {
+                    let x = port1 + (port2 - port1) * f64::from(i) / 200.0;
+                    for part in [0.1, 0.5, 0.9] {
+                        let y = y0 + part * (y1 - y0);
+                        // Without a thickness it is only known per cell, and the two lines have other cells
+                        let is_same = thickness_m == 0.0 || with(x, y) == without(x, y);
+                        assert!(is_same, "{angle:?} at {x}, {y}");
+                        open += usize::from(!with(x, y));
+                    }
+                }
+                assert!(open > 100, "{angle:?}: {open}");
             }
         }
     }

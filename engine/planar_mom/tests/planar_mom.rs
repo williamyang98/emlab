@@ -30,12 +30,12 @@ fn pair(width_mm: f64, gap_mm: f64) -> Vec<Strip> {
 }
 
 fn microstrip(plane: PlanarLayer, epsilon_r: f64, strips: Vec<Strip>) -> PlanarLine {
-    PlanarLine { layers: vec![plane, core(epsilon_r), PlanarLayer::Strips], strips, strip_thickness_m: COPPER, cell_m: None, width_m: None }
+    PlanarLine { layers: vec![plane, core(epsilon_r), PlanarLayer::Strips], strips, plane_strips_m: vec![], strip_thickness_m: COPPER, cell_m: None, width_m: None }
 }
 
 fn stripline(below: PlanarLayer, above: PlanarLayer, strips: Vec<Strip>) -> PlanarLine {
     let layers = vec![below, core(4.4), PlanarLayer::Strips, core(4.4), above];
-    PlanarLine { layers, strips, strip_thickness_m: COPPER, cell_m: None, width_m: None }
+    PlanarLine { layers, strips, plane_strips_m: vec![], strip_thickness_m: COPPER, cell_m: None, width_m: None }
 }
 
 fn effect(line: &PlanarLine) -> HatchEffect {
@@ -199,6 +199,30 @@ fn a_finer_hatch_is_closer_to_solid_and_a_solid_plane_behind_it_helps() {
     assert_eq!(effect(&backed).signal, behind);
 }
 
+/// Straight copper over the hatch takes the openings below it away, and nothing else.
+#[test]
+fn strips_on_the_plane_close_the_openings_below_them() {
+    for is_diagonal in [false, true] {
+        let hatched = microstrip(hatch(0.2, 0.6, is_diagonal, 0.4), 4.4, single(0.3));
+        let with = |strips: &[[f64; 2]]| {
+            let plane_strips_m = strips.iter().map(|strip| strip.map(|y| y * MM)).collect();
+            effect(&PlanarLine { plane_strips_m, width_m: Some(9.0 * MM), ..hatched.clone() })
+        };
+        let none = with(&[]);
+        let of = |effect: &HatchEffect| [effect.signal.capacitance, effect.signal.inductance, effect.copper_loss.unwrap()];
+        for (all, none) in of(&with(&[[-20.0, 20.0]])).into_iter().zip(of(&none)) {
+            assert!(is_near(all, 1.0, 1e-3) && !is_near(none, 1.0, 0.05), "{all} is a solid plane, {none} isn't");
+        }
+        for (far, none) in of(&with(&[[-3.6, -3.1], [3.1, 3.6]])).into_iter().zip(of(&none)) {
+            assert!(is_near(far, none, 0.004), "{far}, {none} without");
+        }
+        // The current goes back on them, and the charge of the trace ends there
+        let near = with(&[[-0.8, -0.3], [0.3, 0.8]]).signal;
+        assert!(near.capacitance > none.signal.capacitance && near.capacitance < 1.0);
+        assert!(near.inductance < 0.985 * none.signal.inductance && near.inductance > 1.0, "{near:?}");
+    }
+}
+
 #[test]
 fn it_says_what_it_can_not_solve() {
     let good = microstrip(hatch(0.2, 0.6, true, 0.0), 4.4, single(0.34));
@@ -214,6 +238,7 @@ fn it_says_what_it_can_not_solve() {
     assert!(with(|line| line.strips.push(strip(0.1, 0.5, false))).contains("not touch"));
     assert!(with(|line| line.layers[0] = hatch(0.0, 0.6, true, 0.0)).contains("wider than 0"));
     assert!(with(|line| line.layers.extend([core(4.4), hatch(0.2, 0.3, true, 0.0)])).contains("same angle"));
+    assert!(with(|line| line.plane_strips_m = vec![[0.5 * MM, 0.5 * MM]]).contains("wider than 0"));
     assert!(with(|line| line.strip_thickness_m = -1.0).contains("thinner than 0"));
     assert!(with(|line| line.cell_m = Some(0.0)).contains("more than 0"));
 }

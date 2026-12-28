@@ -226,6 +226,33 @@ fn opening(hatch: &PlanarHatch, i: i32, j: i32) -> [[f64; 2]; 4] {
     })
 }
 
+/// What `strips` leave of an opening, each part with its corners. They are straight copper across it.
+fn beside_strips(corners: &[[f64; 2]; 4], strips: &[[f64; 2]]) -> Vec<Vec<[f64; 2]>> {
+    // The part of a shape on one side of `y`
+    let cut = |shape: Vec<[f64; 2]>, y: f64, is_above: bool| {
+        let is_in = |corner: &[f64; 2]| if is_above { corner[1] >= y } else { corner[1] <= y };
+        let mut part = Vec::with_capacity(shape.len() + 1);
+        for (i, a) in shape.iter().enumerate() {
+            let b = &shape[(i + 1) % shape.len()];
+            if is_in(a) {
+                part.push(*a);
+            }
+            if is_in(a) != is_in(b) {
+                part.push([a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]), y]);
+            }
+        }
+        part
+    };
+    let starts = strips.iter().map(|strip| Some(strip[1]));
+    let ends = strips.iter().map(|strip| Some(strip[0]));
+    let between = [None].into_iter().chain(starts).zip(ends.chain([None]));
+    let parts = between.map(|(from, to)| {
+        let shape = from.map_or(corners.to_vec(), |y| cut(corners.to_vec(), y, true));
+        to.map_or(shape.clone(), |y| cut(shape, y, false))
+    });
+    parts.filter(|part| part.len() > 2).collect()
+}
+
 /// The hatch of the plane next to the traces, on one side.
 fn hatch_at(solved: &SolvedPictures, place: SheetPlace) -> Option<PlanarHatch> {
     let layers = &solved.line.layers;
@@ -344,7 +371,7 @@ impl HatchCanvas {
         fit_px_per_m * self.zoom
     }
 
-    /// The openings of the hatch, and the traces above or below it.
+    /// The openings of the hatch around the ground that links vias, and the traces above or below it.
     fn edges_ui(
         painter: &egui::Painter,
         rect: Rect,
@@ -373,10 +400,14 @@ impl HatchCanvas {
             if range(0).count() * range(1).count() < 20_000 {
                 for (i, j) in range(0).flat_map(|i| range(1).map(move |j| (i, j))) {
                     let corners = opening(&hatch, i, j);
-                    let ends = corners.map(to_screen);
-                    let is_on_board = corners.iter().any(|corner| corner[1].abs() < half_width_m);
-                    if is_on_board && ends.iter().any(|&end| rect.expand(50.0).contains(end)) {
-                        painter.add(Shape::closed_line(ends.to_vec(), Stroke::new(1.0, vp.guide)));
+                    if corners.iter().all(|corner| corner[1].abs() >= half_width_m) {
+                        continue;
+                    }
+                    for part in beside_strips(&corners, &solved.line.plane_strips_m) {
+                        let ends: Vec<Pos2> = part.into_iter().map(to_screen).collect();
+                        if ends.iter().any(|&end| rect.expand(50.0).contains(end)) {
+                            painter.add(Shape::closed_line(ends, Stroke::new(1.0, vp.guide)));
+                        }
                     }
                 }
             }
@@ -502,6 +533,16 @@ mod tests {
                 assert!(copper(0.0) == 0.0 && copper(0.5) == 0.0 && copper(1.6) == 1.0, "{angle:?} {i} {j}");
             }
         }
+    }
+
+    #[test]
+    fn strips_cut_the_openings_that_are_drawn() {
+        let opening = [[0.0, -2.0], [2.0, 0.0], [0.0, 2.0], [-2.0, 0.0]];
+        assert_eq!(beside_strips(&opening, &[]), [opening.to_vec()]);
+        assert_eq!(beside_strips(&opening, &[[5.0, 6.0]]), [opening.to_vec()]);
+        assert!(beside_strips(&opening, &[[-3.0, 3.0]]).is_empty());
+        let parts = beside_strips(&opening, &[[-1.0, 1.0], [5.0, 6.0]]);
+        assert_eq!(parts, [[[0.0, -2.0], [1.0, -1.0], [-1.0, -1.0]], [[1.0, 1.0], [0.0, 2.0], [-1.0, 1.0]]]);
     }
 
     #[test]

@@ -48,7 +48,14 @@ impl Line2d {
             copper.iter().map(|piece| strip(piece.x, piece.lean, piece.signal.is_some())).collect();
         strips.sort_by(|a, b| a.y_m[0].total_cmp(&b.y_m[0]));
         let strip_thickness_m = self.stackup.layers[self.signal_layer_index].thickness_m;
-        Ok(Some(PlanarLine { layers: layers.collect(), strips, strip_thickness_m, cell_m: None, width_m: None }))
+        Ok(Some(PlanarLine {
+            layers: layers.collect(),
+            strips,
+            plane_strips_m: self.plane_strips_m().map_or(Vec::new(), Vec::from),
+            strip_thickness_m,
+            cell_m: None,
+            width_m: None,
+        }))
     }
 
     /// Solves the line again to see the charge and the current on its copper from above. `None` if all of its planes are
@@ -77,7 +84,7 @@ pub(crate) fn with_hatches(results: TemResults2d, effect: HatchEffect) -> TemRes
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CoplanarGuard, LineConfig, LinePreset};
+    use crate::{CoplanarGuard, GuardStitchingVias, LineConfig, LinePreset, TraceEtch};
 
     #[test]
     fn the_whole_board_and_all_copper_are_there() {
@@ -94,6 +101,32 @@ mod tests {
         let [left, trace, right] = planar.strips[..] else { panic!("{:?}", planar.strips) };
         assert!(trace.is_signal && !left.is_signal && left.y_m[0] == f64::NEG_INFINITY && right.y_m[1] == f64::INFINITY);
         assert!((right.y_m[0] - trace.y_m[1]) >= 0.2e-3 - 1e-12 && trace.y_m[1] == -trace.y_m[0]);
+        assert!(planar.plane_strips_m.is_empty());
+    }
+
+    /// The vias are linked by ground that starts where the guards do, and that lowers the impedance.
+    #[test]
+    fn vias_of_guards_add_ground_to_a_hatched_plane() {
+        let mut line = Line2d(LineConfig::from_preset(LinePreset::MicrostripSingle));
+        line.trace_etch = TraceEtch::AngleDeg(90.0);
+        let guard = CoplanarGuard { gap_m: 0.2e-3, guard_width_m: Some(0.5e-3), stitching: None };
+        line.coplanar_guard = Some(guard);
+        let mut with_vias = line.clone();
+        with_vias.coplanar_guard = Some(CoplanarGuard { stitching: Some(GuardStitchingVias::fitting(Some(0.5e-3))), ..guard });
+        assert!(line.is_same_in_2d(&with_vias), "nothing changes with solid planes");
+        let hatch = Some(PlaneHatch { gap_m: 0.6e-3, ..PlaneHatch::default() });
+        (line.hatch_below, with_vias.hatch_below) = (hatch, hatch);
+        assert!(!line.is_same_in_2d(&with_vias));
+        let planar = with_vias.planar().unwrap().unwrap();
+        let [left, _, right] = planar.strips[..] else { panic!("{:?}", planar.strips) };
+        let ends = planar.plane_strips_m.iter().flatten().zip(left.y_m.iter().chain(&right.y_m));
+        assert!(planar.plane_strips_m.len() == 2 && ends.into_iter().all(|(a, b)| (a - b).abs() < 1e-12), "{planar:?}");
+        let [without, with] = [&line, &with_vias].map(|line| line.solve().unwrap().modes().single.unwrap().z0_ohms);
+        assert!(with < 0.998 * without, "{with} and {without}");
+        // How far they are apart doesn't matter in 2D
+        let mut sparse = with_vias.clone();
+        sparse.coplanar_guard.as_mut().unwrap().stitching.as_mut().unwrap().pitch_m *= 2.0;
+        assert!(sparse.is_same_in_2d(&with_vias));
     }
 
     #[test]

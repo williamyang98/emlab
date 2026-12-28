@@ -117,9 +117,11 @@ fn dielectric_material(layer: &StackupLayer, kind: DielectricKind, stripe_idx: u
 impl Line2d {
     /// Whether the line can be solved in 2D.
     pub fn validate(&self) -> Result<(), String> {
-        // Guards are ground all along the line here, with or without vias
+        // Guards are ground all along the line here, with or without vias. Those only matter on a hatched plane
         let mut line = self.0.clone();
-        if let Some(guard) = &mut line.coplanar_guard {
+        if let Some(guard) = &mut line.coplanar_guard
+            && !self.is_hatched()
+        {
             guard.stitching = None;
         }
         line.validate()?;

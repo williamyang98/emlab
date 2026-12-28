@@ -50,7 +50,8 @@ impl Grid {
         let planes = between.outside.iter().filter(|(_, is_solid)| *is_solid).map(|(slabs, _)| thickness(slabs));
         // To the hatched and the solid planes
         let heights: Vec<f64> = between.inside.iter().map(|slabs| thickness(slabs)).chain(planes).collect();
-        let sides = line.strips.iter().flat_map(|strip| strip.y_m).filter(|y| y.is_finite());
+        let on_planes = line.plane_strips_m.iter().flatten().copied();
+        let sides = line.strips.iter().flat_map(|strip| strip.y_m).filter(|y| y.is_finite()).chain(on_planes);
         let reach = sides.map(f64::abs).fold(0.0, f64::max);
         let is_shielded = between.outside.iter().zip([0, sheets.hatches.len() - 1]).all(|((_, is_solid), sheet)| {
             *is_solid || sheets.hatches[sheet].is_some()
@@ -70,6 +71,7 @@ impl Grid {
         }
 
         let strips = line.strips.iter().filter(|strip| !strip.is_flood()).map(|strip| strip.y_m[1] - strip.y_m[0]);
+        let strips = strips.chain(line.plane_strips_m.iter().map(|[from, to]| to - from));
         let gaps = line.strips.windows(2).map(|pair| pair[1].y_m[0] - pair[0].y_m[1]);
         let bars = hatches().flat_map(|hatch| [hatch.bar_m, hatch.gap_m]);
         let smallest = strips.chain(gaps).chain(bars).chain(heights.iter().copied()).fold(f64::INFINITY, f64::min);
@@ -115,7 +117,7 @@ pub(crate) const NO_OPENING: u32 = u32::MAX;
 pub(crate) struct Copper {
     /// The part that is copper.
     pub share: Vec<f64>,
-    /// Which opening of the hatch the cell is in, also if only partly.
+    /// Which opening of the hatch the cell is in, also if only partly. A strip across one leaves two.
     pub opening: Vec<u32>,
     pub openings: usize,
     /// From the middle of that opening across the line (metres).
@@ -129,6 +131,14 @@ fn covered(inside: f64) -> f64 {
     (inside + 0.5).clamp(0.0, 1.0)
 }
 
+/// The part of a cell that a straight strip covers, which is wider by `grow` cells on both sides. The middle of the cell
+/// is at `y`.
+fn covered_by_strip(y: f64, [from, to]: [f64; 2], cell_m: f64, grow: f64) -> f64 {
+    let inside = (y - from).min(to - y) / cell_m + grow;
+    // One that is narrower than a cell can't cover all of it
+    covered(inside).min((to - from) / cell_m)
+}
+
 impl Copper {
     /// All copper is wider by `grow` cells on every side.
     pub fn of_strips(line: &PlanarLine, grid: &Grid, grow: f64) -> Self {
@@ -136,11 +146,8 @@ impl Copper {
         let across: Vec<(f64, Option<usize>)> = (0..grid.ny)
             .map(|j| {
                 let [_, y] = grid.middle_m(j);
-                let on = line.strips.iter().enumerate().map(|(i, strip)| {
-                    let inside = (y - strip.y_m[0]).min(strip.y_m[1] - y) / cell_m + grow;
-                    // One that is narrower than a cell can't cover all of it
-                    (covered(inside).min((strip.y_m[1] - strip.y_m[0]) / cell_m), i)
-                });
+                let on = line.strips.iter().enumerate();
+                let on = on.map(|(i, strip)| (covered_by_strip(y, strip.y_m, cell_m, grow), i));
                 on.filter(|on| on.0 > 0.0).max_by(|a, b| a.0.total_cmp(&b.0)).map_or((0.0, None), |(share, i)| (share, Some(i)))
             })
             .collect();
@@ -154,9 +161,17 @@ impl Copper {
         }
     }
 
-    /// Like [`Self::of_strips`].
-    pub fn of_hatch(hatch: &PlanarHatch, grid: &Grid, grow: f64) -> Self {
+    /// Like [`Self::of_strips`], with `strips` of copper over the hatch.
+    pub fn of_hatch(hatch: &PlanarHatch, strips: &[[f64; 2]], grid: &Grid, grow: f64) -> Self {
         let (pitch_m, side_m) = (hatch.pitch_m(), grid.side_m());
+        let [_, cell_m] = grid.cell_m();
+        // How many strips there are up to `y`, as they repeat after the width too
+        let strips_upto = |y: f64| {
+            let turns = (y / grid.width_m + 0.5).floor();
+            let within = y - turns * grid.width_m;
+            let passed = strips.iter().filter(|[from, to]| 0.5 * (from + to) <= within).count();
+            turns as i64 * strips.len() as i64 + passed as i64
+        };
         let half_diagonal = std::f64::consts::FRAC_1_SQRT_2;
         // How often the hatch repeats across the line
         let repeats = (grid.width_m / hatch.period_m()).round() as i64;
@@ -169,14 +184,15 @@ impl Copper {
             strip: vec![None; grid.cells()],
         };
         for cell in 0..grid.cells() {
-            let [x, y] = grid.middle_m(cell);
-            let y = y + hatch.shift_m;
+            let [x, from_line] = grid.middle_m(cell);
+            let y = from_line + hatch.shift_m;
             let [u, v] = if hatch.is_diagonal { [half_diagonal * (x + y), half_diagonal * (y - x)] } else { [x, y] };
             // The opening that is nearest, and how far inside its edges
             let [i, j] = [u, v].map(|at| (at / pitch_m).floor());
             let [middle_u, middle_v] = [i, j].map(|at| (at + 0.5) * pitch_m);
             let open = |from_middle: f64| covered((0.5 * hatch.gap_m - from_middle.abs()) / side_m - grow);
-            let share = 1.0 - open(u - middle_u) * open(v - middle_v);
+            let on_strip = strips.iter().map(|&strip| covered_by_strip(from_line, strip, cell_m, grow)).fold(0.0, f64::max);
+            let share = 1.0 - open(u - middle_u) * open(v - middle_v) * (1.0 - on_strip);
             let (i, j) = (i as i64, j as i64);
             // The same after a period along the line and after the width
             let (key, middle_y) = if hatch.is_diagonal {
@@ -184,8 +200,10 @@ impl Copper {
             } else {
                 ((0, j.rem_euclid(repeats)), middle_v)
             };
+            // On which side of a strip that crosses the opening
+            let part = strips_upto(from_line) - strips_upto(middle_y - hatch.shift_m);
             let next = ids.len() as u32;
-            copper.opening.push(if share < 1.0 { *ids.entry(key).or_insert(next) } else { NO_OPENING });
+            copper.opening.push(if share < 1.0 { *ids.entry((key, part)).or_insert(next) } else { NO_OPENING });
             copper.from_middle_m.push(y - middle_y);
             copper.share.push(share);
         }
@@ -211,7 +229,7 @@ mod tests {
         for is_diagonal in [false, true] {
             let hatch = PlanarHatch { bar_m: 0.2e-3, gap_m: 0.6e-3, is_diagonal, shift_m: 0.13e-3, thickness_m: 0.0 };
             let grid = Grid { nx: 40, ny: 120, period_m: hatch.period_m(), width_m: 3.0 * hatch.period_m() };
-            let copper = Copper::of_hatch(&hatch, &grid, 0.0);
+            let copper = Copper::of_hatch(&hatch, &[], &grid, 0.0);
             let share = copper.share.iter().sum::<f64>() / grid.cells() as f64;
             assert!((share - 0.4375).abs() < 0.01, "{share}");
             // Two per period at 45°, as each is a square on its corner
@@ -223,6 +241,50 @@ mod tests {
             }
             let furthest = copper.from_middle_m.iter().fold(0.0_f64, |most, y| most.max(y.abs()));
             assert!(furthest <= 0.51 * hatch.period_m(), "{furthest}");
+        }
+    }
+
+    /// Two cells have the same opening if there is a way between them that isn't blocked by copper, and only then.
+    #[test]
+    fn strips_over_a_hatch_cut_its_openings_in_two() {
+        for is_diagonal in [false, true] {
+            for (gap_m, inner, outer) in [(0.6e-3, 0.3e-3, 0.7e-3), (0.6e-3, 0.45e-3, 0.52e-3), (2.0e-3, 0.3e-3, 0.5e-3)] {
+                let hatch = PlanarHatch { bar_m: 0.2e-3, gap_m, is_diagonal, shift_m: 0.13e-3, thickness_m: 0.0 };
+                let period_m = hatch.period_m();
+                let grid = Grid { nx: (period_m / 0.02e-3) as usize, ny: (3.0 * period_m / 0.02e-3) as usize, period_m, width_m: 3.0 * period_m };
+                let strips = [[-outer, -inner], [inner, outer]];
+                let plain = Copper::of_hatch(&hatch, &[], &grid, 0.0);
+                let copper = Copper::of_hatch(&hatch, &strips, &grid, 0.0);
+                let mut found = vec![None; copper.openings];
+                let mut seen = vec![false; grid.cells()];
+                for start in 0..grid.cells() {
+                    let y = grid.middle_m(start)[1].abs();
+                    if y > inner + 0.02e-3 && y < outer - 0.02e-3 {
+                        assert_eq!((copper.share[start], copper.opening[start]), (1.0, NO_OPENING));
+                    } else if y < inner - 0.02e-3 || y > outer + 0.02e-3 {
+                        assert_eq!(copper.share[start], plain.share[start]);
+                    }
+                    if seen[start] || copper.share[start] > 0.0 {
+                        continue;
+                    }
+                    let opening = copper.opening[start];
+                    assert_eq!(found[opening as usize].replace(start), None, "one opening in two places");
+                    let mut next = vec![start];
+                    seen[start] = true;
+                    while let Some(cell) = next.pop() {
+                        assert_eq!(copper.opening[cell], opening);
+                        let (i, j) = (cell / grid.ny, cell % grid.ny);
+                        let beside = [(i + 1, j), (i + grid.nx - 1, j), (i, j + 1), (i, j + grid.ny - 1)];
+                        for at in beside.map(|(i, j)| i % grid.nx * grid.ny + j % grid.ny) {
+                            if !seen[at] && copper.share[at] == 0.0 {
+                                seen[at] = true;
+                                next.push(at);
+                            }
+                        }
+                    }
+                }
+                assert!(copper.openings > plain.openings, "{} of {}", copper.openings, plain.openings);
+            }
         }
     }
 }

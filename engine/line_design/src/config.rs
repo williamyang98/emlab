@@ -39,6 +39,15 @@ pub struct CoplanarGuard {
     pub stitching: Option<GuardStitchingVias>,
 }
 
+impl CoplanarGuard {
+    /// How wide the ground is that links the vias of a guard on a hatched plane (metres). They are in its middle, and it
+    /// starts below the edge that faces the trace. `None` without vias.
+    pub fn plane_strip_width_m(&self) -> Option<f64> {
+        let width_m = 2.0 * self.stitching?.inset_from_edge_m;
+        Some(width_m.min(self.guard_width_m.unwrap_or(f64::INFINITY)))
+    }
+}
+
 /// Traces on two signal layers that face each other, with the same copper on both. Their wide sides
 /// face each other too.
 ///

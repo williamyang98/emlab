@@ -14,7 +14,7 @@ worked out are the same, and shared in `engine/design_runs`. This page says what
 | **Loss** of the dielectrics | Yes | Yes, over the frequencies of the run |
 | **Loss** of the copper | Yes, except for a few shapes | Yes, over the frequencies of the run |
 | **S-parameters** of any length | Yes | Over the frequencies of the run |
-| **Stitching vias** along the guards | No: guards are at ground everywhere | Yes. Without them, the guards float |
+| **Stitching vias** along the guards | Only the ground that [links them on a hatched plane](#hatched-planes-in-3d). Guards are at ground everywhere | Yes. Without them, the guards float |
 | **Broadside traces** | All | Right above each other, with one trace on each layer |
 | **Hatched planes** right above and below the traces | [What they change](./planar_mom), on top of the result for solid ones | As openings in the copper |
 
@@ -120,7 +120,9 @@ side. **The middle column has the sizes**, in a table each for the traces, the c
   one, and the line has no single impedance. Solid planes go to higher frequencies, where a microstrip reads up to 4 %
   more. So give both the same `f_max_hz` to compare them in 3D, or use 2D.
 - **Openings are filled with what is on the far side of the plane**, as solder mask or adhesive flows in.
-- **Vias of guards land on copper**: an opening that one would end in is left out.
+- **Vias of guards land on a strip of ground.** It runs along the plane below each row of vias, over the bars and openings. The
+  vias are in its middle, and it starts below the edge of the guard that faces the trace, so the hatch below the trace stays as
+  it is. 2D has the same strips (`LineConfig::plane_strips_m`). Without a fence there are none.
 
 The code is in `engine/line_design/src/hatch.rs` and `engine/transmission_line_3d/src/hatch.rs`. How 2D does them is on [its own page](./planar_mom).
 

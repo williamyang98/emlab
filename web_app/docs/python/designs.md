@@ -145,7 +145,7 @@ their sum and their difference are waves of their own, and one run measures both
 mirrored ones, which 2D can solve. Without planes or guards there is only the differential mode.
 
 Give coplanar guards their `stitching` vias here. Without them the guards float, while 2D has them at ground all along
-the line.
+the line. On a hatched plane, a strip of ground links the vias of each guard, in 2D too.
 
 `settings_2d` and `settings_3d` hold what only one of the solvers uses:
 

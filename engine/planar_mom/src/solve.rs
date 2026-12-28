@@ -163,7 +163,7 @@ pub(crate) fn solve_linear(
 /// The copper of each sheet, where it is wider by `grow` cells on every side.
 pub(crate) fn copper_of(line: &PlanarLine, sheets: &Sheets, grid: &Grid, grow: impl Fn(usize) -> f64) -> Vec<Copper> {
     let of = |(sheet, hatch): (usize, &Option<_>)| match hatch {
-        Some(hatch) => Copper::of_hatch(hatch, grid, grow(sheet)),
+        Some(hatch) => Copper::of_hatch(hatch, &line.plane_strips_m, grid, grow(sheet)),
         None => Copper::of_strips(line, grid, grow(sheet)),
     };
     sheets.hatches.iter().enumerate().map(of).collect()

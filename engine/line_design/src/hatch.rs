@@ -2,7 +2,7 @@
 
 use std::f64::consts::SQRT_2;
 
-use crate::LineConfig;
+use crate::{LineConfig, LineTopology};
 
 /// How the bars of a hatch lie to the line. There are always two sets of them, at a right angle to each other.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -124,6 +124,20 @@ impl LineConfig {
         self.hatch_below.is_some() || self.hatch_above.is_some()
     }
 
+    /// Straight ground on the hatched planes, below or above each row of vias: from where to where across the line, with
+    /// the middle of the trace or pair at 0 (metres). It ties the vias to the hatch and leaves the openings below the
+    /// traces. `None` for solid planes and guards without vias.
+    pub fn plane_strips_m(&self) -> Option<[[f64; 2]; 2]> {
+        let guard = self.coplanar_guard.filter(|_| self.is_hatched())?;
+        let copper_m = match self.topology {
+            LineTopology::SingleEnded { width_m } => width_m,
+            LineTopology::DifferentialPair { width_m, gap_m } => 2.0 * width_m + gap_m,
+        };
+        let inner = 0.5 * copper_m + guard.gap_m;
+        let outer = inner + guard.plane_strip_width_m()?;
+        Some([[-outer, -inner], [inner, outer]])
+    }
+
     /// Changes the hatches as little as needed after an edit of the board or the traces: drops those of planes that are
     /// gone, and centres a pair.
     pub fn fit_hatches(&mut self) {
@@ -173,10 +187,29 @@ impl LineConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{LinePreset, LineTopology};
+    use crate::{CoplanarGuard, GuardStitchingVias, LinePreset};
 
     fn hatched(preset: LinePreset, hatch: PlaneHatch) -> LineConfig {
         LineConfig { hatch_below: Some(hatch), ..LineConfig::from_preset(preset) }
+    }
+
+    #[test]
+    fn vias_of_guards_are_linked_on_hatched_planes() {
+        let mut line = hatched(LinePreset::MicrostripSingle, PlaneHatch::default());
+        line.topology = LineTopology::DifferentialPair { width_m: 0.2e-3, gap_m: 0.1e-3 };
+        assert_eq!(line.plane_strips_m(), None);
+        let vias = GuardStitchingVias { pitch_m: 0.5e-3, via_radius_m: 0.1e-3, inset_from_edge_m: 0.2e-3 };
+        for (guard_width_m, width_m) in [(None, 0.4e-3), (Some(1.0e-3), 0.4e-3), (Some(0.35e-3), 0.35e-3)] {
+            line.coplanar_guard = Some(CoplanarGuard { gap_m: 0.15e-3, guard_width_m, stitching: Some(vias) });
+            let [left, right] = line.plane_strips_m().unwrap();
+            assert_eq!(left, [-right[1], -right[0]]);
+            assert!((right[0] - 0.4e-3).abs() < 1e-12 && (right[1] - right[0] - width_m).abs() < 1e-12, "{right:?}");
+        }
+        line.hatch_below = None;
+        assert_eq!(line.plane_strips_m(), None, "a solid plane has copper everywhere");
+        line.coplanar_guard.as_mut().unwrap().stitching = None;
+        line.hatch_below = Some(PlaneHatch::default());
+        assert_eq!(line.plane_strips_m(), None);
     }
 
     #[test]

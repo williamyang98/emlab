@@ -145,7 +145,7 @@ mod tests {
         ] {
             let core = PlanarLayer::Dielectric { thickness_m: 0.2e-3, epsilon_r: 4.4 };
             let layers = vec![PlanarLayer::SolidPlane, core, PlanarLayer::Strips];
-            let line = PlanarLine { layers, strips, strip_thickness_m: 2e-6, cell_m: None, width_m: None };
+            let line = PlanarLine { layers, strips, plane_strips_m: vec![], strip_thickness_m: 2e-6, cell_m: None, width_m: None };
             let sheets = line.sheets().unwrap();
             let squares = solve(&line, &sheets, Grid::new(&line, &sheets)).unwrap().squares_per_m.unwrap();
             assert!((squares / expected - 1.0).abs() < 0.04, "{squares}, not {expected}");

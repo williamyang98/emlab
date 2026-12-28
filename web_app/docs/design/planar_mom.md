@@ -55,6 +55,8 @@ runs all three again for solid planes. Steps 1 and 6 need none of them.
 - **Take one period of the hatch.** The hatch repeats along the line, so what happens in one period happens in all of them.
 - **Cut it into cells.** The traces and each hatched plane are flat sheets, seen from above. Each of their cells is copper or
   opening. Those with copper get the unknowns of the method of moments.
+- **Add the ground that links fence vias.** With vias along the guards, a strip of copper runs along each hatched plane below
+  them, over the bars and openings, [as in 3D](./line_page#hatched-planes-in-3d). The vias themselves aren't there.
 
 ### Step 3: the charge, for the capacitance
 
@@ -255,7 +257,7 @@ How steep the hill is says how much flows there. The unknown is the height of th
 
 - **On copper**, it can have any shape. The right one has no field through the copper, as at high frequency.
 - **In an opening**, it is flat, since no current flows there. How high it is stays unknown, as some current may flow all the way
-  around the opening.
+  around the opening. A strip that links vias cuts an opening in two, and each part has a height of its own.
 
 **This is nearly the same problem as the charge.** The field through a sheet follows from the hill by the same matrix, with air
 in place of every dielectric:
@@ -367,13 +369,13 @@ Copper is 5 µm thick here, so that both have nearly the same line. The dielectr
 <g><title>45°, the same, trace shifted: 2D +19.6 %, 3D +20.2 %</title><rect x="0" y="88" width="760" height="20" fill="transparent"/><text x="12" y="102" style="fill:var(--vp-c-text-2)">45°, the same, trace shifted</text><line x1="576.8" y1="98" x2="585.5" y2="98" style="stroke:var(--vp-c-text-3)" stroke-width="2"/><circle cx="585.5" cy="98" r="7.5" fill="#d08700" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/><circle cx="576.8" cy="98" r="4" fill="#3b82f6" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/></g>
 <g><title>45°, 0.1 / 0.3 mm: 2D +11.5 %, 3D +12.3 %</title><rect x="0" y="108" width="760" height="20" fill="transparent"/><text x="12" y="122" style="fill:var(--vp-c-text-2)">45°, 0.1 / 0.3 mm</text><line x1="459.1" y1="118" x2="470.8" y2="118" style="stroke:var(--vp-c-text-3)" stroke-width="2"/><circle cx="470.8" cy="118" r="7.5" fill="#d08700" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/><circle cx="459.1" cy="118" r="4" fill="#3b82f6" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/></g>
 <g><title>0°, 0.2 / 0.6 mm, over a bar: 2D +12.8 %, 3D +12.2 %</title><rect x="0" y="128" width="760" height="20" fill="transparent"/><text x="12" y="142" style="fill:var(--vp-c-text-2)">0°, 0.2 / 0.6 mm, over a bar</text><line x1="478.3" y1="138" x2="468.5" y2="138" style="stroke:var(--vp-c-text-3)" stroke-width="2"/><circle cx="468.5" cy="138" r="7.5" fill="#d08700" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/><circle cx="478.3" cy="138" r="4" fill="#3b82f6" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/></g>
-<g><title>45°, 0.2 / 0.6 mm, with guards: 2D +14.8 %, 3D +14.3 %</title><rect x="0" y="148" width="760" height="20" fill="transparent"/><text x="12" y="162" style="fill:var(--vp-c-text-2)">45°, 0.2 / 0.6 mm, with guards</text><line x1="507.2" y1="158" x2="499.5" y2="158" style="stroke:var(--vp-c-text-3)" stroke-width="2"/><circle cx="499.5" cy="158" r="7.5" fill="#d08700" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/><circle cx="507.2" cy="158" r="4" fill="#3b82f6" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/></g>
+<g><title>45°, 0.2 / 0.6 mm, with guards: 2D +13.6 %, 3D +13.1 %</title><rect x="0" y="148" width="760" height="20" fill="transparent"/><text x="12" y="162" style="fill:var(--vp-c-text-2)">45°, 0.2 / 0.6 mm, with guards</text><line x1="488.8" y1="158" x2="482.1" y2="158" style="stroke:var(--vp-c-text-3)" stroke-width="2"/><circle cx="482.1" cy="158" r="7.5" fill="#d08700" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/><circle cx="488.8" cy="158" r="4" fill="#3b82f6" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/></g>
 <text x="0" y="192" style="fill:var(--vp-c-text-1)" font-weight="600">Microstrip pair</text><g><title>0.2 / 0.6 mm, odd: 2D +7.5 %, 3D +7.1 %</title><rect x="0" y="200" width="760" height="20" fill="transparent"/><text x="12" y="214" style="fill:var(--vp-c-text-2)">0.2 / 0.6 mm, odd</text><line x1="399.8" y1="210" x2="393.4" y2="210" style="stroke:var(--vp-c-text-3)" stroke-width="2"/><circle cx="393.4" cy="210" r="7.5" fill="#d08700" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/><circle cx="399.8" cy="210" r="4" fill="#3b82f6" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/></g>
 <g><title>0.2 / 0.6 mm, even: 2D +23.6 %, 3D +26.3 %</title><rect x="0" y="220" width="760" height="20" fill="transparent"/><text x="12" y="234" style="fill:var(--vp-c-text-2)">0.2 / 0.6 mm, even</text><line x1="636.5" y1="230" x2="675.9" y2="230" style="stroke:var(--vp-c-text-3)" stroke-width="2"/><circle cx="675.9" cy="230" r="7.5" fill="#d08700" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/><circle cx="636.5" cy="230" r="4" fill="#3b82f6" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/></g>
 <g><title>0.1 / 0.3 mm, odd: 2D +5.8 %, 3D +6.5 %</title><rect x="0" y="240" width="760" height="20" fill="transparent"/><text x="12" y="254" style="fill:var(--vp-c-text-2)">0.1 / 0.3 mm, odd</text><line x1="374.5" y1="250" x2="385.8" y2="250" style="stroke:var(--vp-c-text-3)" stroke-width="2"/><circle cx="385.8" cy="250" r="7.5" fill="#d08700" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/><circle cx="374.5" cy="250" r="4" fill="#3b82f6" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/></g>
 <g><title>0.1 / 0.3 mm, even: 2D +13.5 %, 3D +14.3 %</title><rect x="0" y="260" width="760" height="20" fill="transparent"/><text x="12" y="274" style="fill:var(--vp-c-text-2)">0.1 / 0.3 mm, even</text><line x1="487.4" y1="270" x2="499.6" y2="270" style="stroke:var(--vp-c-text-3)" stroke-width="2"/><circle cx="499.6" cy="270" r="7.5" fill="#d08700" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/><circle cx="487.4" cy="270" r="4" fill="#3b82f6" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/></g>
-<g><title>0.2 / 0.6 mm with guards, odd: 2D +4.9 %, 3D +4.1 %</title><rect x="0" y="280" width="760" height="20" fill="transparent"/><text x="12" y="294" style="fill:var(--vp-c-text-2)">0.2 / 0.6 mm with guards, odd</text><line x1="361.6" y1="290" x2="350.8" y2="290" style="stroke:var(--vp-c-text-3)" stroke-width="2"/><circle cx="350.8" cy="290" r="7.5" fill="#d08700" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/><circle cx="361.6" cy="290" r="4" fill="#3b82f6" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/></g>
-<g><title>0.2 / 0.6 mm with guards, even: 2D +17.0 %, 3D +17.5 %</title><rect x="0" y="300" width="760" height="20" fill="transparent"/><text x="12" y="314" style="fill:var(--vp-c-text-2)">0.2 / 0.6 mm with guards, even</text><line x1="539.0" y1="310" x2="547.3" y2="310" style="stroke:var(--vp-c-text-3)" stroke-width="2"/><circle cx="547.3" cy="310" r="7.5" fill="#d08700" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/><circle cx="539.0" cy="310" r="4" fill="#3b82f6" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/></g>
+<g><title>0.2 / 0.6 mm with guards, odd: 2D +4.5 %, 3D +4.8 %</title><rect x="0" y="280" width="760" height="20" fill="transparent"/><text x="12" y="294" style="fill:var(--vp-c-text-2)">0.2 / 0.6 mm with guards, odd</text><line x1="355.5" y1="290" x2="360.5" y2="290" style="stroke:var(--vp-c-text-3)" stroke-width="2"/><circle cx="360.5" cy="290" r="7.5" fill="#d08700" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/><circle cx="355.5" cy="290" r="4" fill="#3b82f6" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/></g>
+<g><title>0.2 / 0.6 mm with guards, even: 2D +16.2 %, 3D +18.8 %</title><rect x="0" y="300" width="760" height="20" fill="transparent"/><text x="12" y="314" style="fill:var(--vp-c-text-2)">0.2 / 0.6 mm with guards, even</text><line x1="527.8" y1="310" x2="565.1" y2="310" style="stroke:var(--vp-c-text-3)" stroke-width="2"/><circle cx="565.1" cy="310" r="7.5" fill="#d08700" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/><circle cx="527.8" cy="310" r="4" fill="#3b82f6" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/></g>
 <text x="0" y="344" style="fill:var(--vp-c-text-1)" font-weight="600">Stripline, 0.2 / 0.6 mm</text><g><title>One plane hatched: 2D +9.0 %, 3D +9.2 %</title><rect x="0" y="352" width="760" height="20" fill="transparent"/><text x="12" y="366" style="fill:var(--vp-c-text-2)">One plane hatched</text><line x1="421.4" y1="362" x2="424.4" y2="362" style="stroke:var(--vp-c-text-3)" stroke-width="2"/><circle cx="424.4" cy="362" r="7.5" fill="#d08700" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/><circle cx="421.4" cy="362" r="4" fill="#3b82f6" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/></g>
 <g><title>Both planes hatched: 2D +21.1 %, 3D +23.1 %</title><rect x="0" y="372" width="760" height="20" fill="transparent"/><text x="12" y="386" style="fill:var(--vp-c-text-2)">Both planes hatched</text><line x1="599.5" y1="382" x2="629.5" y2="382" style="stroke:var(--vp-c-text-3)" stroke-width="2"/><circle cx="629.5" cy="382" r="7.5" fill="#d08700" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/><circle cx="599.5" cy="382" r="4" fill="#3b82f6" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/></g>
 <g><title>Pair, one plane hatched, odd: 2D +2.7 %, 3D +2.9 %</title><rect x="0" y="392" width="760" height="20" fill="transparent"/><text x="12" y="406" style="fill:var(--vp-c-text-2)">Pair, one plane hatched, odd</text><line x1="330.1" y1="402" x2="331.9" y2="402" style="stroke:var(--vp-c-text-3)" stroke-width="2"/><circle cx="331.9" cy="402" r="7.5" fill="#d08700" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/><circle cx="330.1" cy="402" r="4" fill="#3b82f6" style="stroke:var(--vp-c-bg)" stroke-width="1.5"/></g>
@@ -392,14 +394,14 @@ In percent, with the capacitance and inductance apart:
 | 45°, the same, trace shifted | −15.6 | −15.9 | +20.6 | +21.3 | +19.6 | +20.2 | −0.5 |
 | 45°, 0.1 / 0.3 mm | −10.1 | −10.6 | +11.9 | +12.8 | +11.5 | +12.3 | −0.7 |
 | 0°, 0.2 / 0.6 mm, over a bar | −10.4 | −9.9 | +14.1 | +13.4 | +12.8 | +12.2 | +0.6 |
-| 45°, 0.2 / 0.6 mm, with guards | −14.2 | −13.9 | +13.2 | +12.5 | +14.8 | +14.3 | +0.5 |
+| 45°, 0.2 / 0.6 mm, with guards | −13.7 | −13.5 | +11.3 | +10.6 | +13.6 | +13.1 | +0.4 |
 | **Microstrip pair** | | | | | | | |
 | 0.2 / 0.6 mm, odd | −7.3 | −7.6 | +7.1 | +5.9 | +7.5 | +7.1 | +0.4 |
 | 0.2 / 0.6 mm, even | −17.7 | −19.5 | +25.8 | +28.4 | +23.6 | +26.3 | −2.1 |
 | 0.1 / 0.3 mm, odd | −6.0 | −6.9 | +5.2 | +5.6 | +5.8 | +6.5 | −0.7 |
 | 0.1 / 0.3 mm, even | −11.3 | −11.9 | +14.1 | +15.1 | +13.5 | +14.3 | −0.7 |
-| 0.2 / 0.6 mm with guards, odd | −5.2 | −4.1 | +4.3 | +4.0 | +4.9 | +4.1 | +0.7 |
-| 0.2 / 0.6 mm with guards, even | −14.8 | −14.5 | +16.6 | +18.2 | +17.0 | +17.5 | −0.5 |
+| 0.2 / 0.6 mm with guards, odd | −4.8 | −5.1 | +3.9 | +4.2 | +4.5 | +4.8 | −0.3 |
+| 0.2 / 0.6 mm with guards, even | −14.3 | −15.9 | +15.8 | +18.6 | +16.2 | +18.8 | −2.1 |
 | **Stripline, 0.2 / 0.6 mm** | | | | | | | |
 | One plane hatched | −7.5 | −8.1 | +9.8 | +9.6 | +9.0 | +9.2 | −0.2 |
 | Both planes hatched | −15.9 | −17.2 | +23.3 | +25.5 | +21.1 | +23.1 | −1.7 |
@@ -410,12 +412,15 @@ The traces are 0.34 mm wide, or 0.3 mm with guards. Those of pairs are 0.25 mm w
 The striplines are 0.17 mm wide, and 0.13 mm as a pair. Guards are 0.5 mm wide and 0.15 mm away, with a via every 0.5 mm. The
 shifted trace is 0.28 mm beside the crossings of the bars.
 
-- **They agree on the reason too, not just on the impedance.** The capacitance and the inductance are each within 2.2 % of
+- **They agree on the reason too, not just on the impedance.** The capacitance and the inductance are each within 2.4 % of
   those in 3D. They come from two separate solves here, and from one wave there.
-- **Neither is always higher.** 2D is from 2.1 % below 3D to 0.7 % above it, and within 0.7 % for 13 of the 15.
-- **The even mode of the coarse hatch is furthest off**, by 2.1 %. Finer 3D cells bring it closer: with 0.04 mm, 3D has +26.8 %,
-  and with 0.03 mm, +26.3 %. The rest seems to be the ports. We think so because a [third solver](../validation/lines#hatched-planes)
-  has the capacitance of such a pair to within 0.2 % of the planar one, though over a hatch at 0°.
+- **Neither is always higher.** 2D is from 2.1 % below 3D to 0.7 % above it, and within 0.7 % for 12 of the 15.
+- **The even mode of the coarse hatch is furthest off**, by 2.1 % with and without guards. Finer 3D cells bring it closer: without
+  guards, 3D has +26.8 % with 0.04 mm, and +26.3 % with 0.03 mm. The rest seems to be the ports. We think so because a
+  [third solver](../validation/lines#hatched-planes) has the capacitance of such a pair to within 0.2 % of the planar one, though over a hatch at 0°.
+- **A fence doesn't close the hatch below the trace.** We used to leave out every opening that a via touched. With the
+  guards of the table and the trace shifted by 0.28 mm, that closed all openings below the trace, and 3D gave the same
+  impedance as with a solid plane. With the strips, the hatch adds 8.6 % in 3D and 8.9 % in 2D.
 - **In 3D it matters which plane the ports measure from.** The striplines with one hatched plane are measured from the solid one.
   Measured from the hatched one, the even mode has +13.2 % instead of +9.8 %, though the line is the same.
 

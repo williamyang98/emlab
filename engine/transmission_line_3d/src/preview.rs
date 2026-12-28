@@ -304,7 +304,10 @@ impl Line3d {
             via.shape = through_the_copper(via.shape.clone(), &piece.stackup.copper_indices(), &z, &z_map);
         }
         let hatches = self.hatched_in(&piece, &z);
-        for Hatched { layer, hatch, grid, z } in &hatches {
+        // The piece itself has no hatches
+        let middle_y = 0.5 * piece.signal_y_spans().1;
+        let strips = self.plane_strips_m().map(|strips| strips.map(|[from, to]| (middle_y + from, middle_y + to)));
+        for Hatched { layer, grid, z, .. } in &hatches {
             let (width, length) = (piece.signal_y_spans().1, piece.board_length_m());
             let plane = Shape::cuboid([0.0, 0.0, z.0], [length, width, z.1]);
             solids.push(PreviewSolid {
@@ -312,10 +315,9 @@ impl Line3d {
                 shape: stretch_shape(&plane, &z_map),
                 step: Step::CutGrid(*grid),
             });
-            let pads = hatch::pads(*hatch, grid.crossing, &piece.guard_vias(), *z);
-            solids.extend(pads.into_iter().map(|pad| PreviewSolid {
+            solids.extend(strips.into_iter().flatten().map(|y| PreviewSolid {
                 part: self.plane_part(*layer),
-                shape: stretch_shape(&pad, &z_map),
+                shape: stretch_shape(&hatch::strip(length, y, *z), &z_map),
                 step: Step::Add { copper: true },
             }));
         }

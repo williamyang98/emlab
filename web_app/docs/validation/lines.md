@@ -84,10 +84,11 @@ work in very different ways: 3D cuts the openings into the plane, and 2D [solves
 - **More of 3D changes little.** For 0.2 and 0.6 mm, cells from 0.016 to 0.035 mm, more board and air around it, and ports
   further apart all change the result by less than 0.5 %.
 
-**With thin copper, pairs, guards and striplines agree too.** What a hatch adds to the impedance is within 0.7 % of 3D for 13 of
-15 lines and modes. The even mode of a microstrip pair is 2.1 % off, and a stripline with both planes hatched 1.7 %. All of them
-are in [Hatched Planes in 2D](../design/planar_mom#compared-with-3d), with the capacitance and inductance apart. There 3D is the
-less certain one: between two planes, it reads up to 3 % higher if its ports measure from the hatched one instead of the solid one.
+**With thin copper, pairs, guards and striplines agree too.** What a hatch adds to the impedance is within 0.7 % of 3D for 12 of
+15 lines and modes. The even mode of a microstrip pair is 2.1 % off, with and without guards, and a stripline with
+both planes hatched 1.7 %. All of them are in [Hatched Planes in 2D](../design/planar_mom#compared-with-3d), with the capacitance
+and inductance apart. There 3D is the less certain one: between two planes, it reads up to 3 % higher if its ports measure from
+the hatched one instead of the solid one.
 
 **The charge agrees with a third way to solve it.** Finite differences in the whole volume, without any FDTD or port, with cells
 of 0.05 and 0.025 mm that line up with the copper and extrapolated from there. The capacitance over a hatch at 0°, as a part of

@@ -125,6 +125,9 @@ fn a_hatch_is_one_cut_below_the_vias() {
             assert_eq!(preview.solids[at].part, LinePart::Openings { layer });
             let first_via = preview.solids.iter().position(|solid| solid.part == LinePart::GuardVia).unwrap();
             assert!(at < first_via);
+            // On ground that goes over the openings
+            let strips = preview.solids[at..first_via].iter().filter(|solid| matches!(solid.part, LinePart::Plane { .. }));
+            assert_eq!(strips.map(|strip| strip.shape.aabb().size().x).collect::<Vec<_>>(), [preview.bounds.size().x; 2]);
 
             // It is marked where it is
             for (size, value) in [(LineSize::HatchBar { layer }, 0.1e-3), (LineSize::HatchGap { layer }, gap_m)] {

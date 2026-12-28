@@ -63,7 +63,8 @@ class CoplanarGuard:
         """`gap_m` away from the signal, and `guard_width_m` wide or (`None`) to the board's
         edge, both at the bottom of the copper. The sides slope like the trace's. Only the 3D
         solver has the `stitching` vias: in 2D, guards are at ground all along the line. Without
-        vias, guards float in 3D, and the impedance is some percent higher."""
+        vias, guards float in 3D, and the impedance is some percent higher. On a hatched plane, a
+        strip of ground links the vias of each guard, in both solvers."""
     @property
     def gap_m(self) -> float: ...
     @property
