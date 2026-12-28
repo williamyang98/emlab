@@ -15,6 +15,7 @@ use electrostatic_2d::Solve2d;
 use gpu_common::{GpuContext, profiler::now_ns};
 use pcb_import::{PcbBoard, TraceAnalysis, TracePlan, TraceProfileResults, TraceSetup};
 use sim_report::Report;
+use transmission_line_2d::{HatchEffect, PlanarLine};
 use via_25d::{SolvedVia25d, Via25dConfig};
 
 /// What a scenario has done so far.
@@ -58,6 +59,13 @@ impl Env {
     pub async fn solve<R>(&self, solve: Solve2d<R>) -> Result<R, String> {
         let mut running = solve.start(self.notifier());
         poll_fn(|_| running.poll().map_or(Poll::Pending, Poll::Ready)).await
+    }
+
+    /// Solves what the hatched planes of a line do on the job pool.
+    pub async fn solve_hatch(&self, line: PlanarLine) -> Result<HatchEffect, String> {
+        let mut running = job_pool::submit(line).on_done(self.notifier());
+        let result = poll_fn(|_| running.try_take().map_or(Poll::Pending, Poll::Ready)).await;
+        result.map_err(|e| e.to_string())
     }
 
     /// Solves a 2.5D via on the job pool.

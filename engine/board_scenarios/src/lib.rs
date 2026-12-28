@@ -9,6 +9,7 @@
 
 mod checks;
 mod files;
+mod hatched;
 pub mod impedora;
 mod lines;
 mod measured;
@@ -23,6 +24,7 @@ use line_design::LinePreset;
 use sim_report::{ComparedWith, Tier};
 use via_25d::ViaPreset;
 
+pub use hatched::HatchedLine;
 use impedora::ImpedoraVia;
 pub use running::{RunningBoardScenario, Work};
 use traces::TraceCase;
@@ -50,8 +52,8 @@ pub enum BoardScenarioId {
     MeasuredStub,
     /// A built-in line in 2D and 3D.
     Line2dAnd3d(LinePreset),
-    /// A stripline with a hatched plane, measured from that plane and from the solid one.
-    HatchedPlane,
+    /// A line over a hatched plane, in 2D and 3D or against finite differences.
+    Hatched(HatchedLine),
 }
 
 static ALL: LazyLock<Vec<BoardScenarioId>> = LazyLock::new(|| {
@@ -63,7 +65,8 @@ static ALL: LazyLock<Vec<BoardScenarioId>> = LazyLock::new(|| {
     let with_loss = presets::WITH_LOSS.into_iter().map(Id::Via25dAnd3dLoss);
     let vias = vias.chain([Id::Via25dAnd3dLayers, Id::Via25dAnd3dSlot]).chain(with_loss);
     let traces = TraceCase::ALL.into_iter().map(Id::Trace).chain([Id::TraceDirections, Id::MeasuredStub]);
-    vias.chain(traces).chain(lines::PRESETS.into_iter().map(Id::Line2dAnd3d)).chain([Id::HatchedPlane]).collect()
+    let lines = lines::PRESETS.into_iter().map(Id::Line2dAnd3d).chain(HatchedLine::ALL.into_iter().map(Id::Hatched));
+    vias.chain(traces).chain(lines).collect()
 });
 
 impl BoardScenarioId {
@@ -86,7 +89,7 @@ impl BoardScenarioId {
             Self::TraceDirections => "trace_3d/line_directions",
             Self::MeasuredStub => "trace_measured/antmicro_stub_short",
             Self::Line2dAnd3d(preset) => lines::slug(preset),
-            Self::HatchedPlane => "line_3d/hatched_plane",
+            Self::Hatched(line) => line.slug(),
         }
     }
 
@@ -103,7 +106,7 @@ impl BoardScenarioId {
             Self::TraceDirections => "Straight line at 0° and 45°",
             Self::MeasuredStub => "Line with an open stub, measured",
             Self::Line2dAnd3d(preset) => lines::title(preset),
-            Self::HatchedPlane => "Stripline with a hatched plane",
+            Self::Hatched(line) => line.title(),
         }
     }
 
@@ -117,14 +120,16 @@ impl BoardScenarioId {
             | Self::Via25dAnd3dLoss(_) => "Vias in 2.5D and 3D",
             Self::Trace(_) | Self::TraceDirections => "Traces in 2.5D and 3D",
             Self::MeasuredStub => "Measured traces",
-            Self::Line2dAnd3d(_) | Self::HatchedPlane => "Lines in 2D and 3D",
+            Self::Line2dAnd3d(_) => "Lines in 2D and 3D",
+            Self::Hatched(_) => "Hatched planes",
         }
     }
 
     pub fn tier(self) -> Tier {
         match self {
             Self::Via25dImpedora(_) | Self::Trace(_) | Self::MeasuredStub => Tier::Quick,
-            Self::TraceDirections | Self::Line2dAnd3d(_) | Self::HatchedPlane => Tier::Standard,
+            Self::Hatched(line) if !line.is_3d() => Tier::Quick,
+            Self::TraceDirections | Self::Line2dAnd3d(_) | Self::Hatched(_) => Tier::Standard,
             // One through the board, one blind and one with a stub, as each takes 10 to 20 seconds
             Self::Via3dImpedora(ImpedoraVia::Ms2Ms2 | ImpedoraVia::Ms2Bl5 | ImpedoraVia::Ms2Th2) => Tier::Standard,
             Self::Via3dImpedora(_)
@@ -145,17 +150,24 @@ impl BoardScenarioId {
             | Self::Via25dAnd3dLoss(_)
             | Self::Trace(_)
             | Self::TraceDirections
-            | Self::Line2dAnd3d(_) => {
-                ComparedWith::OtherSolver
-            }
+            | Self::Line2dAnd3d(_)
+            | Self::Hatched(_) => ComparedWith::OtherSolver,
             Self::MeasuredStub => ComparedWith::Measurement,
-            Self::HatchedPlane => ComparedWith::Limits,
         }
     }
 
     /// Whether the 3D solver is what it tests, and not 2.5D.
     pub fn is_3d(self) -> bool {
-        matches!(self, Self::Via3dImpedora(_) | Self::Via3dImpedoraFine(_) | Self::Line2dAnd3d(_) | Self::HatchedPlane)
+        match self {
+            Self::Via3dImpedora(_) | Self::Via3dImpedoraFine(_) | Self::Line2dAnd3d(_) => true,
+            Self::Hatched(line) => line.is_3d(),
+            _ => false,
+        }
+    }
+
+    /// Whether only a cross-section and its hatched planes are solved.
+    pub fn is_2d(self) -> bool {
+        matches!(self, Self::Hatched(line) if !line.is_3d())
     }
 
     pub fn needs_gpu(self) -> bool {
@@ -212,7 +224,9 @@ impl BoardScenarioId {
             Self::Line2dAnd3d(preset) => {
                 RunningBoardScenario::new(ctx, on_progress, move |env| lines::compare(env, preset))
             }
-            Self::HatchedPlane => RunningBoardScenario::new(ctx, on_progress, lines::compare_hatched),
+            Self::Hatched(line) => {
+                RunningBoardScenario::new(ctx, on_progress, move |env| hatched::compare(env, line))
+            }
         }
     }
 }

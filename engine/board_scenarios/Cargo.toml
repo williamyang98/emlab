@@ -11,6 +11,7 @@ serde_json = { workspace = true }
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 electrostatic_2d = { path = "../electrostatic_2d" }
 gpu_common = { path = "../gpu_common" }
+job_pool = { path = "../job_pool" }
 line_design = { path = "../line_design" }
 pcb_import = { path = "../pcb_import" }
 pcb_stackup = { path = "../pcb_stackup" }

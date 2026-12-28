@@ -19,7 +19,12 @@ pub(crate) fn ratio(
 ) -> MetricCheck {
     let ratio = ours / theirs;
     let text = |number: f64| format!("{:.3} {unit}", number * scale).trim_end().to_owned();
-    let [low, high] = [limits.start(), limits.end()].map(|limit| format!("{:+.0} %", 100.0 * (limit - 1.0)));
+    let [low, high] = [limits.start(), limits.end()].map(|limit| {
+        let percent = 100.0 * (limit - 1.0);
+        // Such as `+2 %`, or `+0.5 %`
+        let digits = usize::from((percent - percent.round()).abs() > 1e-6);
+        format!("{percent:+.digits$} %")
+    });
     MetricCheck::evaluated(
         name,
         text(ours),

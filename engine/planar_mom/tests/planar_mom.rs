@@ -1,4 +1,5 @@
-//! The planar solver, against what is known exactly, a formula, and a solver that works another way.
+//! The planar solver, against what is known exactly and a formula. `board_scenarios` compares it with finite differences
+//! in the whole volume and with 3D.
 
 use planar_mom::{HatchEffect, PlanarHatch, PlanarLayer, PlanarLine, Strip};
 use rf_math::C0_SI;
@@ -82,48 +83,6 @@ fn a_solid_plane_agrees_with_the_formula() {
     let (z0, eps_eff) = ((l / c).sqrt(), C0_SI * C0_SI * l * c);
     assert!(is_near(z0, formula.z0_ohms, 0.01), "{z0} and {}", formula.z0_ohms);
     assert!(is_near(eps_eff, formula.eps_eff, 0.01), "{eps_eff} and {}", formula.eps_eff);
-}
-
-/// The references are from finite differences in the whole volume, with cells of 0.05 and 0.025 mm that line up with all
-/// copper, and extrapolated to none: `web_app/docs/validation/lines.md`.
-#[test]
-fn the_capacitance_agrees_with_finite_differences_in_the_volume() {
-    let over_bar = hatch(0.2, 0.6, false, 0.0);
-    let over_gap = hatch(0.2, 0.6, false, 0.4);
-    for (plane, strips, signal, even) in [
-        (over_bar, single(0.4), 0.8801, None),
-        (over_bar, pair(0.2, 0.2), 0.8883, Some(0.8295)),
-        (over_gap, pair(0.2, 0.2), 0.9401, Some(0.8030)),
-    ] {
-        let effect = effect(&PlanarLine { width_m: Some(4.8 * MM), ..microstrip(plane, 4.4, strips) });
-        assert!(is_near(effect.signal.capacitance, signal, 0.005), "{effect:?}, not {signal}");
-        if let (Some(solved), Some(even)) = (effect.even, even) {
-            assert!(is_near(solved.capacitance, even, 0.005), "{effect:?}, not {even}");
-        }
-    }
-}
-
-/// The references are how fast the inductance grows when all copper recedes, from finite differences in the whole volume
-/// with bars of real copper: `web_app/docs/validation/lines.md`. A hatch without thickness loses a little more, as its
-/// copper has no sides that the current can spread over.
-#[test]
-fn the_copper_loss_agrees_with_thick_bars_in_the_volume() {
-    for (bar_mm, gap_mm, shift_mm, thickness_mm, expected) in [
-        (0.2, 0.6, 0.0, 0.035, 1.174),
-        (0.2, 0.6, 0.4, 0.035, 1.229),
-        (0.2, 0.6, 0.0, 0.018, 1.188),
-        (0.2, 0.6, 0.4, 0.018, 1.265),
-        (0.1, 0.3, 0.0, 0.035, 1.193),
-        (0.1, 0.3, 0.2, 0.018, 1.266),
-        (0.3, 0.3, 0.0, 0.035, 1.065),
-        (0.3, 0.3, 0.3, 0.035, 1.108),
-    ] {
-        let PlanarLayer::HatchedPlane(mut pattern) = hatch(bar_mm, gap_mm, false, shift_mm) else { unreachable!() };
-        pattern.thickness_m = thickness_mm * MM;
-        let line = microstrip(PlanarLayer::HatchedPlane(pattern), 1.0, single(0.34));
-        let loss = effect(&PlanarLine { strip_thickness_m: thickness_mm * MM, ..line }).copper_loss.unwrap();
-        assert!((0.99..1.07).contains(&(loss / expected)), "{bar_mm} and {gap_mm} mm: {loss}, not {expected}");
-    }
 }
 
 #[test]

@@ -843,7 +843,7 @@ mod tests {
         );
         assert_eq!(
             select(&args(&["--solver", "2d"])).unwrap().len(),
-            Scenario2dId::ALL.len()
+            Scenario2dId::ALL.len() + BoardScenarioId::all().filter(|id| id.is_2d()).count()
         );
         assert_eq!(
             select(&args(&["--solver", "pool"])).unwrap(),

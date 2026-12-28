@@ -90,6 +90,27 @@ both planes hatched 1.7 %. All of them are in [Hatched Planes in 2D](../design/p
 and inductance apart. There 3D is the less certain one: between two planes, it reads up to 3 % higher if its ports measure from
 the hatched one instead of the solid one.
 
+**Tests check this for six lines.** They have bars of 0.2 mm and gaps of 0.6 mm, 0.2 mm of FR-4, copper of 5 µm without loss,
+and cells of 0.04 mm in 3D. Each line is solved with solid planes too, over the same frequencies. This is what the hatch adds
+to the impedance:
+
+| Line | 2D | 3D | 3D to 2D | Limit |
+| --- | ---: | ---: | ---: | ---: |
+| Microstrip, 0°, over a bar | +12.8 % | +12.2 % | −0.5 % | 2 % |
+| Microstrip, 0°, over the openings | +29.5 % | +31.0 % | +1.2 % | 2 % |
+| Microstrip with a via fence, 45° | +8.9 % | +8.7 % | −0.2 % | 2 % |
+| Microstrip pair, 45°, odd | +7.5 % | +7.5 % | 0.0 % | 3.5 % |
+| Microstrip pair, 45°, even | +23.6 % | +27.3 % | +3.0 % | 3.5 % |
+| Pair with a via fence, 45°, odd | +4.5 % | +4.8 % | +0.3 % | 3.5 % |
+| Pair with a via fence, 45°, even | +16.2 % | +19.2 % | +2.6 % | 3.5 % |
+| Stripline, both planes hatched, 45° | +21.1 % | +23.2 % | +1.8 % | 3 % |
+
+- **The capacitance and the inductance have the same limits**, each on its own, so that two mistakes can't cancel.
+- **The impedance itself may be 5.5 % lower or 3 % higher in 3D.** With these cells, 3D reads the odd mode of a pair 4 % low, and does so
+  with solid planes too. Cells of 0.03 mm leave about 3 %.
+- **Without its vias, the line with the fence reads 12 % higher in 3D**, as guards that float carry no current back. 2D always has
+  them at ground, so only 3D can compare the two.
+
 **The charge agrees with a third way to solve it.** Finite differences in the whole volume, without any FDTD or port, with cells
 of 0.05 and 0.025 mm that line up with the copper and extrapolated from there. The capacitance over a hatch at 0°, as a part of
 that over a solid plane:
@@ -115,7 +136,7 @@ change of the inductance gives the loss. This is by how much a hatch at 0° rais
 | 0.2 and 0.6 mm, over a bar, 18 µm | +18.8 % | +22.1 % | +2.7 % | −1 to +7 % |
 | 0.2 and 0.6 mm, over the openings, 18 µm | +26.5 % | +33.1 % | +5.2 % | −1 to +7 % |
 | 0.1 and 0.3 mm, over a bar, 35 µm | +19.3 % | +27.3 % | +6.7 % | −1 to +7 % |
-| 0.1 and 0.3 mm, over the openings, 18 µm | +26.6 % | +33.1 % | +5.1 % | −1 to +7 % |
+| 0.1 and 0.3 mm, over the openings, 18 µm | +26.6 % | +33.1 % | +5.2 % | −1 to +7 % |
 | 0.3 and 0.3 mm, over a bar, 35 µm | +6.5 % | +7.9 % | +1.3 % | −1 to +7 % |
 | 0.3 and 0.3 mm, over the openings, 35 µm | +10.8 % | +14.5 % | +3.4 % | −1 to +7 % |
 
@@ -136,7 +157,7 @@ one hatched. But our ports measure from the lower one, so any mistake at the por
 | Lower plane hatched, to upper plane hatched | 52.2 Ω | 51.6 Ω | +1.2 % | 2 % |
 | Effective εr, to that of the board | 4.47 | 4.40 | +1.6 % | 2 % |
 | Lower plane hatched, to 2D | 52.2 Ω | 52.2 Ω | 0.0 % | 2 % |
-| The microstrip above, without solder mask and with copper of 18 µm, to 2D | 62.5 Ω | 63.3 Ω | −1.3 % | −3 to +2 % |
+| The microstrip above, without solder mask and with copper of 18 µm, to 2D | 62.6 Ω | 63.3 Ω | −1.1 % | −3 to +2 % |
 
 ## Coaxial cable
 
@@ -309,7 +330,7 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 | Where | What | In CI? |
 | --- | --- | --- |
 | `engine/transmission_line_2d/tests/transmission_line_2d_pipeline.rs` | Lines and pairs in 2D, and their loss | Yes |
-| `engine/planar_mom/tests/planar_mom.rs` | What hatched planes change, against the solve of the volume | Yes |
+| `engine/planar_mom/tests/planar_mom.rs` | Hatched planes in 2D: exact cases, a formula, and that more cells change little | Yes |
 | `engine/via_25d/tests/dielectric_loss.rs` | Loss of the dielectric along the traces beside a via, in 2D | Yes |
 | `engine/via_25d/tests/copper_loss.rs` | Loss of the copper of those traces, in 2D | Yes |
 | `engine/electrostatic_2d/tests/pipeline.rs` | Loss of the copper of a square cable and of slanted sides, in 2D | Yes |
@@ -319,7 +340,9 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 | `engine/ec_fdtd_scenarios/src/cases/microstrip_z0.rs` | Microstrips in 3D | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/coupled_microstrip.rs` | Microstrip pairs in 3D | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/stripline.rs` | Striplines in 3D | No, needs a GPU |
-| `engine/board_scenarios/src/lines.rs` | The same line in 2D and 3D, and hatched planes | No, needs a GPU |
+| `engine/board_scenarios/src/lines.rs` | The same line in 2D and 3D | No, needs a GPU |
+| `engine/board_scenarios/src/hatched.rs` | Hatched planes in 2D, against the solve of the volume | Yes |
+| `engine/board_scenarios/src/hatched.rs` | Hatched planes in 2D and 3D | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/coax_line.rs` | Coaxial cables in 3D | No, needs a GPU |
 | `engine/transmission_line_3d/tests/transmission_line_pipeline.rs` | That finer cells measure the same line, that a port on a hatched plane measures the same as one on a solid plane, and the loss of a stripline | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/src/cases/terminated_line.rs` | The same line with five meshes | No, needs a GPU |

@@ -128,6 +128,7 @@ impl TestId {
             Self::Fdtd3d(_) => Solver::Fdtd3d,
             Self::Electrostatic2d(_) => Solver::Electrostatic2d,
             Self::Board(id) if id.is_3d() => Solver::Fdtd3d,
+            Self::Board(id) if id.is_2d() => Solver::Electrostatic2d,
             Self::Board(_) => Solver::Joined25d,
             Self::Pool(_) => Solver::Pool,
         }

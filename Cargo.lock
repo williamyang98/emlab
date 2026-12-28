@@ -544,6 +544,7 @@ dependencies = [
  "ec_fdtd_3d",
  "electrostatic_2d",
  "gpu_common",
+ "job_pool",
  "line_design",
  "pcb_import",
  "pcb_stackup",
