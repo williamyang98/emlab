@@ -141,6 +141,27 @@ fn it_does_not_matter_which_side_is_hatched() {
     assert!(both.impedance() > below.impedance() + 0.05, "{both:?}");
 }
 
+/// If both sides are the same, the second trace and the second guard aren't solved. Moving the hatch by a nanometre
+/// makes them differ, and then all are.
+#[test]
+fn a_pair_is_the_same_with_and_without_its_symmetry() {
+    let guarded = |shift_mm: f64| {
+        let strips = vec![strip(-0.9, -0.55, false), strip(-0.325, -0.125, true), strip(0.125, 0.325, true), strip(0.55, 0.9, false)];
+        let mut line = microstrip(hatch(0.25, 0.6, true, shift_mm), 3.4, strips);
+        line.plane_strips_m = vec![[-0.8 * MM, -0.65 * MM], [0.65 * MM, 0.8 * MM]];
+        effect(&line)
+    };
+    let (symmetric, moved) = (guarded(0.0), guarded(1e-6));
+    let of = |effect: &HatchEffect| {
+        let even = effect.even.unwrap();
+        [effect.signal.capacitance, effect.signal.inductance, even.capacitance, even.inductance, effect.copper_loss.unwrap()]
+    };
+    for (a, b) in of(&symmetric).into_iter().zip(of(&moved)) {
+        assert!(is_near(a, b, 3e-4), "{symmetric:?}, {moved:?}");
+    }
+    assert!(symmetric.signal != moved.signal, "the hatch has to move for this");
+}
+
 #[test]
 fn a_finer_hatch_is_closer_to_solid_and_a_solid_plane_behind_it_helps() {
     let coarse = microstrip(hatch(0.2, 0.6, true, 0.0), 4.4, single(0.34));

@@ -52,7 +52,7 @@ pub(crate) fn squares_per_m(
         let cells = if sheets.hatches[sheet].is_some_and(|hatch| hatch.is_diagonal) { 0.5 * FRAC_1_SQRT_2 } else { 0.5 };
         let mut moved = |by: f64| {
             let copper = copper_of(line, sheets, &grid, |at| CURRENT_GROWS + if at == sheet { by } else { 0.0 });
-            circuit.loop_inductance(convolver, &copper, &amps)
+            circuit.loop_inductance(convolver, &copper, &amps, currents)
         };
         let change = moved(-cells)? - moved(cells)?;
         let cell_m = if sheets.hatches[sheet].is_some() { grid.side_m() } else { grid.cell_m()[1] };
@@ -99,7 +99,8 @@ fn on_faces(circuit: &Circuit, convolver: &mut Convolver, copper: &[Copper], flo
         let counts = |a: f64, b: f64| 0.5 * (0.5 * (a + b) + a.min(b));
         for cell in 0..cells {
             let (i, j) = (cell / grid.ny, cell % grid.ny);
-            let along = (i + 1) % grid.nx * grid.ny + j;
+            // Nothing changes from here to the other half of the period, which is the mirror image
+            let along = (i + 1).min(grid.nx - 1) * grid.ny + j;
             let across = i * grid.ny + (j + 1) % grid.ny;
             let own = share(cell);
             let field_x = (potential[along] - potential[cell]) / cell_x;
@@ -118,7 +119,7 @@ fn on_faces(circuit: &Circuit, convolver: &mut Convolver, copper: &[Copper], flo
     if has_solid_above {
         add_face(None, Some(count - 1), false);
     }
-    sum * cell_x * cell_y / grid.period_m
+    sum * grid.sum_to_per_metre()
 }
 
 #[cfg(test)]

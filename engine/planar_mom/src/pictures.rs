@@ -264,7 +264,7 @@ impl HatchPicturesJob {
         let solid_line = self.line.with_solid_planes();
         let mut solid = pictures(&solid_line, &solid_line.sheets()?, grid.uniform_along(), self.mode)?;
         // The same at every length
-        solid.period_m = grid.period_m;
+        solid.period_m = 2.0 * grid.half_period_m;
         Ok(HatchPictures { hatched, solid })
     }
 }
@@ -341,13 +341,12 @@ fn pictures(line: &PlanarLine, sheets: &Sheets, grid: Grid, mode: PlanarMode) ->
     let charges = Charges::new(sheets, &convolver, &charge_copper);
     let mut rounds: Vec<Vec<f64>> = Vec::new();
     charges.solve(&mut convolver, |strip| volts(Some(strip)), |charge| rounds.push(charge))?;
-    let [cell_x, cell_y] = grid.cell_m();
     let mut capacitance = Vec::with_capacity(rounds.len());
     let mut on_plane = vec![0.0; cells];
     for charge in &mut rounds {
         let of_traces: f64 =
             charge[on_strips.clone()].iter().zip(&charge_copper[strips].strip).map(|(charge, &strip)| charge * volts(strip)).sum();
-        capacitance.push(per_trace * EPSILON_0_SI * of_traces * cell_x * cell_y / grid.period_m);
+        capacitance.push(per_trace * EPSILON_0_SI * of_traces * grid.sum_to_per_metre());
         for (sheet, charge) in kept.iter_mut().zip(charge.chunks(cells)) {
             sheet.charge.push(scaled(charge, EPSILON_0_SI));
         }
@@ -398,12 +397,28 @@ fn pictures(line: &PlanarLine, sheets: &Sheets, grid: Grid, mode: PlanarMode) ->
     let [below, above] = solid;
     let below = is_solid[0].then_some(below);
     let above = is_solid[1].then_some(above);
+    let mut sheets: Vec<SheetPicture> = below.into_iter().chain(kept).chain(above).collect();
+    let mut target_v = target_v;
+    let is_hatched = line.is_hatched();
+    if is_hatched {
+        // The other half of the period is the mirror image
+        let unfold = |values: &mut Vec<f32>| {
+            let rows: Vec<f32> = values.chunks(grid.ny).rev().flatten().copied().collect();
+            values.extend(rows);
+        };
+        unfold(&mut target_v);
+        for sheet in &mut sheets {
+            unfold(&mut sheet.copper);
+            [&mut sheet.charge, &mut sheet.voltage, &mut sheet.stream, &mut sheet.flux].into_iter().flatten().for_each(unfold);
+        }
+    }
+    let halves = if is_hatched { 2 } else { 1 };
     Ok(PlanarSolve {
-        nx: grid.nx,
+        nx: halves * grid.nx,
         ny: grid.ny,
-        period_m: grid.period_m,
+        period_m: halves as f64 * grid.half_period_m,
         width_m: grid.width_m,
-        sheets: below.into_iter().chain(kept).chain(above).collect(),
+        sheets,
         target_v,
         capacitance,
         inductance,

@@ -13,8 +13,8 @@ period of the hatch, cut into small cells. It finds the charge on the copper, wh
 gives $L$. It does this twice, with the openings and with solid planes, and the ratios of the two say what the hatch changes.
 The 2D result is scaled by these ratios. A hatch lowers $C$ and raises $L$, which adds 3 to 24 % to $Z$ in the lines below.
 
-This takes 20 to 250 ms, of which about two thirds are for the [loss of the copper](#the-loss-of-the-copper). The 3D runs below
-took 10 to 25 s. For 15 lines and modes with thin copper, both say the same about what a hatch adds to the impedance,
+This takes 2 to 50 ms for most lines, of which about half is for the [loss of the copper](#the-loss-of-the-copper), and 0.2 s for a
+pair with guards on a dielectric of 50 µm. A browser needs about twice as long. The 3D runs below took 10 to 25 s. For 15 lines and modes with thin copper, both say the same about what a hatch adds to the impedance,
 [to within 2.1 %](#compared-with-3d).
 
 ## Why a hatch raises the impedance
@@ -53,6 +53,7 @@ runs all three again for solid planes. Steps 1 and 6 need none of them.
 ### Steps 1 and 2: one period, in cells
 
 - **Take one period of the hatch.** The hatch repeats along the line, so what happens in one period happens in all of them.
+  The solver only needs [half of it](#why-one-period-without-a-frequency-is-enough).
 - **Cut it into cells.** The traces and each hatched plane are flat sheets, seen from above. Each of their cells is copper or
   opening. Those with copper get the unknowns of the method of moments.
 - **Add the ground that links fence vias.** With vias along the guards, a strip of copper runs along each hatched plane below
@@ -218,6 +219,9 @@ The rest of this part is the maths behind the steps, for those who want to check
 
 - **The hatch repeats along the line**, and so do the charge and the current. A period is bar and gap together, times
   $\sqrt 2$ at 45°.
+- **Half a period has all of it.** Seen from where two bars cross, or from the middle of an opening, a hatch looks the same in
+  both directions along the line. So the other half is the mirror image, and along the line the waves of the FFT are only cosines.
+  The pictures show the whole period.
 - **It is much finer than the wave.** Within a period, all of the line is at nearly the same moment of the wave, so the
   charge can be solved as if it stood still, and the current as if it were steady. This stops being true at about an
   eighth of a wavelength per period, where [3D also stops](./line_page#hatched-planes-in-3d). Above that, the line has no
@@ -295,11 +299,14 @@ The charge and the current share the code of the conjugate gradients (`solve_lin
 $G_{ij}$ themselves, only what a guess leads to. That takes an FFT and one back, so no matrix is stored.
 
 - **The first idea for a correction** is the answer that would be right if all cells were copper (a *preconditioner*). That is known
-  at once, with another FFT and one back, and it is why 10 to 30 rounds are enough.
+  at once, with another FFT and one back, and it is why 10 to 30 rounds are enough. For the current, it counts cells less that
+  are only partly copper, which saves up to 40 % of the rounds. Fine cells on a thin dielectric still take up to 40.
 - **The direction** is that idea with some of the one before mixed in. Then each round only improves on the ones before it, and the
   search doesn't zigzag.
 - **The search stops** when the error is 0.01 % of what it was at the start. $C$ and $L$ are closer than that, as a small
   error in the charge or the current hardly changes the energy.
+- **Some solves are not needed.** If both sides of the line are the same, the second trace of a pair and the second guard have the
+  mirror image of what the first has.
 
 <!--@include: ../svgs/hatched_planes/convergence.svg-->
 
@@ -307,7 +314,7 @@ $G_{ij}$ themselves, only what a guess leads to. That takes an FFT and one back,
 the trace is left to find.*
 
 - **All copper can be off by the same voltage** while the search goes on, as nothing holds it at 0 V without a solid plane. In
-  round 5 of the example that is 4.4 V. It doesn't change $C$, which only depends on the voltage between the trace and the plane, so the
+  round 5 of the example that is more than 4 V. It doesn't change $C$, which only depends on the voltage between the trace and the plane, so the
   figures and the 2D Workbench leave it out.
 
 - **The cells** are a quarter of the narrowest bar, gap, trace or height, and larger if there would be more than 160,000 on a
@@ -348,7 +355,8 @@ $$
 $$
 
 $h$ is the size of a cell, and $dL/dn$ is how much the inductance grows when all edges of a sheet recede. The solver finds it by
-moving them half a cell in and out, with the currents of each conductor as they are. The 0.349 is from a microstrip with
+moving them half a cell in and out, with the currents of each conductor as they are. Both searches start from the current that is
+already known, so they take fewer rounds. The 0.349 is from a microstrip with
 copper of 2 µm, compared with the 2D solver for thick copper.
 
 **A hatch loses less than its number of squares suggests.** The impedance is higher as well, so the same power needs less
@@ -467,5 +475,9 @@ plane too. The other hatches with thick copper, the limits of the tests, and wha
 | `engine/em_lab_py/src/planar_mom.rs` | `em_lab.planar_mom`: the same steps from Python |
 | `engine/page_line/src/hatch_view.rs` | The steps and views in the 2D Workbench |
 | `web_app/scripts/draw_hatch_figures.py` | Draws the figures of the steps, the rounds and the FFT from the solver. Run it again when that changes |
+
+`cargo run --release -p transmission_line_2d --example profile_hatched` times each part for a few lines, and prints what the hatches
+change with all digits. Compare both before and after a change to the solver. In the browser, the FFTs use the SIMD of
+WebAssembly, which `.cargo/config.toml` turns on.
 
 It runs [as a job](./web_workers) of its own beside those of the fields, so it doesn't hold up the page.

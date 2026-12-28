@@ -1,0 +1,3 @@
+# All browsers with WebGPU have this. It makes the solver for hatched planes faster, see `engine/planar_mom/Cargo.toml`.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]

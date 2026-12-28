@@ -3,16 +3,21 @@
 use rf_math::MU_0_SI;
 
 use crate::{
-    grid::{Copper, NO_OPENING},
+    grid::{Copper, Grid, NO_OPENING},
     layers::{Between, Matrix, inverse},
     line::{PlanarLine, Sheets},
-    solve::{Apply, Convolver, Kernel, TOLERANCE, dot, signals, solve_linear},
+    solve::{Apply, Convolver, Kernel, TOLERANCE, dot, is_mirrored, mirrored, signals, solve_linear},
 };
 
 /// See `CHARGE_AT_EDGES`.
 const CURRENT_AT_EDGES: f64 = 0.55;
 /// The residual for [`Circuit::loop_inductance`]. That is one number, whose error is about the square of this.
-const LOOP_TOLERANCE: f64 = 5e-3;
+const LOOP_TOLERANCE: f64 = 2e-3;
+/// What a cell weighs in the preconditioner if it is only partly copper, and by how much to multiply one over the
+/// resistance of its rest. The solution is the same with any. These were found by counting rounds: up to 40 % fewer
+/// than with 1 and 1, and close to the best for all lines of `profile_hatched`.
+const EDGES_WEIGH: f64 = 0.5;
+const REST_WEIGHS: f64 = 3.0;
 
 /// Copper that carries a current of its own along the line.
 #[derive(Clone, Copy, PartialEq)]
@@ -31,7 +36,114 @@ struct Pattern {
     net: Vec<f64>,
 }
 
+/// What can be chosen of the stream function on some copper: a number for each cell, times the root of how much of it is
+/// copper, and one for each opening.
+struct Unknowns {
+    /// By [`Apply::index`], as all arrays of two here. The second has less at the edges of the copper.
+    root: [Vec<f64>; 2],
+    /// What the rest of each cell resists, and about one over that.
+    rest: [Vec<f64>; 2],
+    /// The cells that are in an opening, with its place among those of all sheets.
+    open: Vec<(u32, u32)>,
+    /// Of each opening: one over the root of its cells.
+    weight: Vec<f64>,
+}
+
+impl Unknowns {
+    fn new(grid: &Grid, copper: &[Copper]) -> Self {
+        let share = || copper.iter().flat_map(|sheet| &sheet.share);
+        let resist = CURRENT_AT_EDGES / grid.side_m();
+        let mut open = Vec::new();
+        let mut weight = Vec::new();
+        for (sheet, copper) in copper.iter().enumerate() {
+            let [first_cell, first_opening] = [sheet * grid.cells(), weight.len()];
+            weight.resize(first_opening + copper.openings, 0.0);
+            for (cell, &at) in copper.opening.iter().enumerate().filter(|(_, at)| **at != NO_OPENING) {
+                let at = first_opening + at as usize;
+                weight[at] += 1.0;
+                open.push(((first_cell + cell) as u32, at as u32));
+            }
+        }
+        weight.iter_mut().for_each(|weight: &mut f64| *weight = 1.0 / weight.max(1.0).sqrt());
+        Self {
+            root: [1.0, EDGES_WEIGH].map(|edge| {
+                share().map(|&share| if share < 1.0 { edge * share.sqrt() } else { 1.0 }).collect()
+            }),
+            rest: [resist, REST_WEIGHS / resist].map(|resist| share().map(|share| (1.0 - share) * resist).collect()),
+            open,
+            weight,
+        }
+    }
+
+    /// How many of them are cells. The openings follow.
+    fn cells(&self) -> usize {
+        self.root[0].len()
+    }
+
+    fn len(&self) -> usize {
+        self.cells() + self.weight.len()
+    }
+
+    /// The stream function on all sheets.
+    fn stream(&self, what: Apply, unknowns: &[f64], picture: &mut [f64]) {
+        let (on_cells, on_openings) = unknowns.split_at(self.cells());
+        picture.iter_mut().zip(on_cells.iter().zip(&self.root[what.index()])).for_each(|(at, (value, root))| *at = root * value);
+        for &(cell, at) in &self.open {
+            picture[cell as usize] += self.weight[at as usize] * on_openings[at as usize];
+        }
+    }
+
+    /// The other way: how much a picture on all sheets pulls at each unknown.
+    fn gather(&self, what: Apply, picture: &[f64], unknowns: &mut [f64]) {
+        let (on_cells, on_openings) = unknowns.split_at_mut(self.cells());
+        on_cells.iter_mut().zip(picture.iter().zip(&self.root[what.index()])).for_each(|(value, (at, root))| *value = root * at);
+        on_openings.fill(0.0);
+        for &(cell, at) in &self.open {
+            on_openings[at as usize] += picture[cell as usize];
+        }
+        on_openings.iter_mut().zip(&self.weight).for_each(|(value, weight)| *value *= weight);
+    }
+
+    fn opening_of_cells(&self) -> Vec<Option<usize>> {
+        let mut opening_of = vec![None; self.cells()];
+        self.open.iter().for_each(|&(cell, at)| opening_of[cell as usize] = Some(at as usize));
+        opening_of
+    }
+
+    /// What was found for the conductor on the other side of the line, if all copper is the same there.
+    fn mirrored(&self, grid: &Grid, found: &Found) -> Found {
+        let cells = self.cells();
+        let mut unknowns = mirrored(grid, &found.unknowns[..cells], -1.0);
+        unknowns.resize(self.len(), 0.0);
+        let opening_of = self.opening_of_cells();
+        for &(cell, at) in &self.open {
+            let cell = cell as usize;
+            let on_sheet = cell % grid.cells();
+            if let Some(other) = opening_of[cell - on_sheet + grid.across_the_line(on_sheet)] {
+                unknowns[cells + at as usize] = -found.unknowns[cells + other];
+            }
+        }
+        let through = mirrored(grid, &found.flow.through, -1.0);
+        Found { flow: Flow { through, net: found.flow.net.clone() }, unknowns, missing: found.missing }
+    }
+
+    /// Unknowns that were found for `other` copper, which has its edges somewhere else, as a guess for this one.
+    fn guess(&self, other: &Self, unknowns: &[f64]) -> Vec<f64> {
+        let cells = self.cells();
+        let opening_of = other.opening_of_cells();
+        let mut guess = unknowns[..cells].to_vec();
+        guess.resize(self.len(), 0.0);
+        for &(cell, at) in &self.open {
+            if let Some(before) = opening_of[cell as usize] {
+                guess[cells + at as usize] = unknowns[cells + before] * other.weight[before] / self.weight[at as usize];
+            }
+        }
+        guess
+    }
+}
+
 /// The field of a [`Pattern`] where the current flows as it likes on all copper.
+#[derive(Clone)]
 pub(crate) struct Flow {
     /// The magnetic field through each sheet with unknowns, one after the other (A/m).
     pub through: Vec<f64>,
@@ -58,10 +170,20 @@ pub(crate) struct Circuit<'a> {
     traces: usize,
 }
 
+/// What was found for a [`Pattern`].
+#[derive(Clone)]
+struct Found {
+    flow: Flow,
+    unknowns: Vec<f64>,
+    /// How much of its energy [`Circuit::energy`] doesn't know about, as the search stopped before the end.
+    missing: f64,
+}
+
 /// The currents of a [`Circuit`] while all other copper shares the return current of the traces as it likes.
 pub(crate) struct Currents {
     /// For 1 A on each conductor.
-    flows: Vec<Flow>,
+    found: Vec<Found>,
+    unknowns: Unknowns,
     /// Of each conductor with each other (H/m). Each ground is eliminated from the rows before its own.
     energies: Vec<Vec<f64>>,
     traces: usize,
@@ -157,101 +279,51 @@ impl<'a> Circuit<'a> {
     /// The current of a sheet flows along the contours of a stream function, which can be anything on copper and is
     /// constant in each opening. The one with the least energy is right: then no flux goes through copper, nor through
     /// an opening that has copper all round.
-    fn flow(
+    ///
+    /// The search starts from `guess`, and `watch` gets the unknowns after each round.
+    fn find(
         &self,
         convolver: &mut Convolver,
-        copper: &[Copper],
+        unknowns: &Unknowns,
         pattern: &Pattern,
+        guess: Option<Vec<f64>>,
         tolerance: f64,
-    ) -> Result<Flow, String> {
-        let mut rounds = self.flow_by_round(convolver, copper, pattern, tolerance, false)?;
-        rounds.pop().ok_or_else(|| "the solver for hatched planes found no current".to_owned())
-    }
-
-    /// After each round of the search, or only after the last one.
-    fn flow_by_round(
-        &self,
-        convolver: &mut Convolver,
-        copper: &[Copper],
-        pattern: &Pattern,
-        tolerance: f64,
-        is_each_kept: bool,
-    ) -> Result<Vec<Flow>, String> {
-        let share: Vec<f64> = copper.iter().flat_map(|sheet| &sheet.share).copied().collect();
-        let root: Vec<f64> = share.iter().map(|share| share.sqrt()).collect();
-        let resist = CURRENT_AT_EDGES / convolver.grid.side_m();
-
-        // The openings of all sheets, one after the other
-        let mut openings = 0;
-        let mut opening = Vec::with_capacity(share.len());
-        for sheet in copper {
-            opening.extend(sheet.opening.iter().map(|&at| (at != NO_OPENING).then(|| openings + at as usize)));
-            openings += sheet.openings;
-        }
-        let mut weight = vec![0.0; openings];
-        opening.iter().flatten().for_each(|&at| weight[at] += 1.0);
-        weight.iter_mut().for_each(|weight: &mut f64| *weight = 1.0 / weight.max(1.0).sqrt());
-
-        // The unknowns are the cells, by the root of their share, and then the openings
-        let stream = |unknowns: &[f64], picture: &mut [f64]| {
-            for i in 0..picture.len() {
-                let of_opening = opening[i].map_or(0.0, |at| weight[at] * unknowns[picture.len() + at]);
-                picture[i] = root[i] * unknowns[i] + of_opening;
-            }
-        };
-        let gather = |picture: &[f64], unknowns: &mut [f64]| {
-            unknowns[picture.len()..].fill(0.0);
-            for (i, value) in picture.iter().enumerate() {
-                unknowns[i] = root[i] * value;
-                if let Some(at) = opening[i] {
-                    unknowns[picture.len() + at] += weight[at] * value;
-                }
-            }
-        };
-
+        watch: impl FnMut(&[f64]),
+    ) -> Result<Found, String> {
         let mut picture = pattern.fixed.clone();
         convolver.apply(&self.through_of, &mut picture);
-        let mut rhs = vec![0.0; share.len() + openings];
-        gather(&picture, &mut rhs);
+        let mut rhs = vec![0.0; unknowns.len()];
+        unknowns.gather(Apply::Matrix, &picture, &mut rhs);
         rhs.iter_mut().for_each(|value| *value = -*value);
-        let apply = |what, vector: &[f64], product: &mut [f64]| {
-            stream(vector, &mut picture);
-            let is_matrix = matches!(what, Apply::Matrix);
-            convolver.apply(if is_matrix { &self.through_of } else { &self.stream_of }, &mut picture);
-            gather(&picture, product);
-            let own = if is_matrix { resist } else { 1.0 / resist };
-            for i in 0..share.len() {
-                product[i] += own * (1.0 - share[i]) * vector[i];
-            }
+        let kernels = [&self.through_of, &self.stream_of];
+        let apply = |what: Apply, vector: &[f64], product: &mut [f64]| {
+            unknowns.stream(what, vector, &mut picture);
+            convolver.apply(kernels[what.index()], &mut picture);
+            unknowns.gather(what, &picture, product);
+            let own = unknowns.rest[what.index()].iter().zip(vector);
+            product.iter_mut().zip(own).for_each(|(product, (rest, value))| *product += rest * value);
         };
-        let mut rounds = Vec::new();
-        let last = solve_linear(&rhs, tolerance, apply, |unknowns| {
-            if is_each_kept {
-                rounds.push(unknowns.to_vec());
-            }
-        })?;
-        if rounds.is_empty() {
-            rounds.push(last);
-        }
-        let flows = rounds.into_iter().map(|unknowns| {
-            let mut through = vec![0.0; share.len()];
-            stream(&unknowns, &mut through);
-            through.iter_mut().zip(&pattern.fixed).for_each(|(at, fixed)| *at += fixed);
-            convolver.apply(&self.through_of, &mut through);
-            Flow { through, net: pattern.net.clone() }
-        });
-        Ok(flows.collect())
+        let solution = solve_linear(&rhs, guess, tolerance, apply, watch)?;
+        let flow = self.flow(convolver, unknowns, pattern, &solution.x);
+        Ok(Found { flow, unknowns: solution.x, missing: solution.missing })
+    }
+
+    fn flow(&self, convolver: &mut Convolver, unknowns: &Unknowns, pattern: &Pattern, values: &[f64]) -> Flow {
+        let mut through = vec![0.0; pattern.fixed.len()];
+        unknowns.stream(Apply::Matrix, values, &mut through);
+        through.iter_mut().zip(&pattern.fixed).for_each(|(at, fixed)| *at += fixed);
+        convolver.apply(&self.through_of, &mut through);
+        Flow { through, net: pattern.net.clone() }
     }
 
     /// Twice the energy that two patterns have together (H/m for 1 A each). It is enough to know what the other can't
-    /// choose, as the rest has no energy with a solution.
-    fn energy(&self, convolver: &Convolver, flow: &Flow, other: &Pattern) -> f64 {
+    /// choose, as the rest has no energy with a solution. `missing` is the energy that it still has.
+    fn energy(&self, convolver: &Convolver, flow: &Flow, other: &Pattern, missing: f64) -> f64 {
         let grid = convolver.grid;
-        let [cell_x, cell_y] = grid.cell_m();
         let upto = |net: &[f64], sheet: usize| net[..=sheet].iter().sum::<f64>();
         let uniform: f64 =
             self.distances.iter().enumerate().map(|(i, m)| m * upto(&flow.net, i) * upto(&other.net, i)).sum();
-        MU_0_SI * (dot(&other.fixed, &flow.through) * cell_x * cell_y / grid.period_m + uniform / grid.width_m)
+        MU_0_SI * ((dot(&other.fixed, &flow.through) - missing) * grid.sum_to_per_metre() + uniform / grid.width_m)
     }
 
     pub fn solve(&self, convolver: &mut Convolver, copper: &[Copper]) -> Result<Currents, String> {
@@ -259,12 +331,21 @@ impl<'a> Circuit<'a> {
         let count = self.conductors.len();
         let one = |on: usize| (0..count).map(|i| f64::from(u8::from(i == on))).collect::<Vec<f64>>();
         let patterns: Vec<Pattern> = (0..count).map(|i| self.pattern(convolver, copper, &one(i))).collect();
-        let mut flows = Vec::with_capacity(count);
+        let grid = convolver.grid;
+        let unknowns = Unknowns::new(&grid, copper);
+        let mut found: Vec<Found> = Vec::with_capacity(count);
+        let is_symmetric = is_mirrored(&grid, &unknowns.root[0], &unknowns.root[0], 1.0);
         for pattern in &patterns {
-            flows.push(self.flow(convolver, copper, pattern, TOLERANCE)?);
+            // The other trace of a pair, and the other guard, often have the same current, seen from the other side
+            let is_mirror = |other: &&Pattern| pattern.net == other.net && is_mirrored(&grid, &pattern.fixed, &other.fixed, -1.0);
+            let same = patterns.iter().zip(&found).find(|(other, _)| is_symmetric && is_mirror(other));
+            found.push(match same {
+                Some((_, same)) => unknowns.mirrored(&grid, same),
+                None => self.find(convolver, &unknowns, pattern, None, TOLERANCE, |_| ())?,
+            });
         }
-        let row = |flow| patterns.iter().map(|other| self.energy(convolver, flow, other)).collect();
-        let mut energies: Vec<Vec<f64>> = flows.iter().map(row).collect();
+        let row = |found: &Found| patterns.iter().map(|other| self.energy(convolver, &found.flow, other, 0.0)).collect();
+        let mut energies: Vec<Vec<f64>> = found.iter().map(row).collect();
         // The grounds after the traces take the currents with the least energy: one after the other is eliminated
         for ground in (self.traces..count).rev() {
             let own = energies[ground].clone();
@@ -273,7 +354,7 @@ impl<'a> Circuit<'a> {
                 row.iter_mut().zip(&own).for_each(|(entry, own)| *entry -= factor * own);
             }
         }
-        Ok(Currents { flows, energies, traces: self.traces })
+        Ok(Currents { found, unknowns, energies, traces: self.traces })
     }
 
     /// The field for these amperes on each conductor after each round of the search, and the inductance of the loop that
@@ -285,19 +366,31 @@ impl<'a> Circuit<'a> {
         amps: &[f64],
     ) -> Result<Vec<(Flow, f64)>, String> {
         let pattern = self.pattern(convolver, copper, amps);
-        let flows = self.flow_by_round(convolver, copper, &pattern, TOLERANCE, true)?;
-        let with_energy = flows.into_iter().map(|flow| {
-            let energy = self.energy(convolver, &flow, &pattern);
+        let unknowns = Unknowns::new(&convolver.grid, copper);
+        let mut rounds = Vec::new();
+        self.find(convolver, &unknowns, &pattern, None, TOLERANCE, |values| rounds.push(values.to_vec()))?;
+        let with_energy = rounds.into_iter().map(|values| {
+            let flow = self.flow(convolver, &unknowns, &pattern, &values);
+            let energy = self.energy(convolver, &flow, &pattern, 0.0);
             (flow, energy)
         });
         Ok(with_energy.collect())
     }
 
-    /// The inductance of the loop that these amperes on each conductor make, on other copper (H/m, times A²).
-    pub fn loop_inductance(&self, convolver: &mut Convolver, copper: &[Copper], amps: &[f64]) -> Result<f64, String> {
+    /// The inductance of the loop that these amperes on each conductor make, on `copper` whose edges are not far from
+    /// where they are for `currents` (H/m, times A²).
+    pub fn loop_inductance(
+        &self,
+        convolver: &mut Convolver,
+        copper: &[Copper],
+        amps: &[f64],
+        currents: &Currents,
+    ) -> Result<f64, String> {
         let pattern = self.pattern(convolver, copper, amps);
-        let flow = self.flow(convolver, copper, &pattern, LOOP_TOLERANCE)?;
-        Ok(self.energy(convolver, &flow, &pattern))
+        let unknowns = Unknowns::new(&convolver.grid, copper);
+        let guess = unknowns.guess(&currents.unknowns, &currents.sum(amps, |found| &found.unknowns));
+        let found = self.find(convolver, &unknowns, &pattern, Some(guess), LOOP_TOLERANCE, |_| ())?;
+        Ok(self.energy(convolver, &found.flow, &pattern, found.missing))
     }
 }
 
@@ -319,13 +412,14 @@ impl Currents {
 
     /// The field for these amperes on each conductor.
     pub fn flow(&self, amps: &[f64]) -> Flow {
-        let sum = |of: fn(&Flow) -> &[f64]| {
-            let mut sum = vec![0.0; of(&self.flows[0]).len()];
-            for (flow, amps) in self.flows.iter().zip(amps) {
-                sum.iter_mut().zip(of(flow)).for_each(|(sum, value)| *sum += amps * value);
-            }
-            sum
-        };
-        Flow { through: sum(|flow| &flow.through), net: sum(|flow| &flow.net) }
+        Flow { through: self.sum(amps, |found| &found.flow.through), net: self.sum(amps, |found| &found.flow.net) }
+    }
+
+    fn sum(&self, amps: &[f64], of: fn(&Found) -> &[f64]) -> Vec<f64> {
+        let mut sum = vec![0.0; of(&self.found[0]).len()];
+        for (found, amps) in self.found.iter().zip(amps) {
+            sum.iter_mut().zip(of(found)).for_each(|(sum, value)| *sum += amps * value);
+        }
+        sum
     }
 }

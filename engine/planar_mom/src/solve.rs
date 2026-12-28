@@ -9,7 +9,7 @@ use rustfft::num_complex::Complex64;
 
 use crate::{
     current::Circuit,
-    fft::RealFft2,
+    fft::HalfFft,
     grid::{Copper, Grid},
     layers::{MAX_SHEETS, Matrix, inverse},
     line::{PlanarLine, PlanarMatrices, Sheets},
@@ -31,17 +31,38 @@ const MAX_STEPS: usize = 400;
 /// What a pattern on each sheet makes on each other, by its spectrum: for each pair of sheets `a <= b`.
 pub(crate) struct Kernel(Vec<Vec<f64>>);
 
+impl Kernel {
+    /// Written out for each number of sheets, as this runs twice in each round.
+    fn apply(&self, spectra: &mut [Vec<Complex64>]) {
+        match (spectra, self.0.as_slice()) {
+            ([a], [aa]) => a.iter_mut().zip(aa).for_each(|(a, aa)| *a *= aa),
+            ([a, b], [aa, ab, bb]) => {
+                for (((a, b), aa), (ab, bb)) in a.iter_mut().zip(b).zip(aa).zip(ab.iter().zip(bb)) {
+                    (*a, *b) = (*a * aa + *b * ab, *a * ab + *b * bb);
+                }
+            }
+            ([a, b, c], [aa, ab, ac, bb, bc, cc]) => {
+                let factors = aa.iter().zip(ab).zip(ac).zip(bb.iter().zip(bc).zip(cc));
+                for (((a, b), c), (((aa, ab), ac), ((bb, bc), cc))) in a.iter_mut().zip(b).zip(c).zip(factors) {
+                    (*a, *b, *c) = (*a * aa + *b * ab + *c * ac, *a * ab + *b * bb + *c * bc, *a * ac + *b * bc + *c * cc);
+                }
+            }
+            (spectra, _) => unreachable!("there are 1 to {MAX_SHEETS} sheets, not {}", spectra.len()),
+        }
+    }
+}
+
 /// Applies kernels to all sheets.
 pub(crate) struct Convolver {
     pub grid: Grid,
     sheets: usize,
-    fft: RealFft2,
+    fft: HalfFft,
     spectra: Vec<Vec<Complex64>>,
 }
 
 impl Convolver {
     pub fn new(grid: Grid, sheets: usize) -> Self {
-        let fft = RealFft2::new(grid.nx, grid.ny);
+        let fft = HalfFft::new(grid.nx, grid.ny);
         let spectra = vec![vec![Complex64::ZERO; fft.spectrum_len()]; sheets];
         Self { grid, sheets, fft, spectra }
     }
@@ -61,9 +82,9 @@ impl Convolver {
 
     /// The wave number of a place in a spectrum (rad/m).
     fn wave(&self, i: usize) -> f64 {
-        let Grid { nx, period_m, width_m, .. } = self.grid;
+        let Grid { nx, half_period_m, width_m, .. } = self.grid;
         let (kx, ky) = (i % nx, i / nx);
-        std::f64::consts::TAU * (kx.min(nx - kx) as f64 / period_m).hypot(ky as f64 / width_m)
+        std::f64::consts::PI * (kx as f64 / half_period_m).hypot(2.0 * ky as f64 / width_m)
     }
 
     /// Of each sheet. `pictures` has those of all sheets, one after the other.
@@ -86,36 +107,34 @@ impl Convolver {
         for (picture, spectrum) in pictures.chunks(cells).zip(&mut self.spectra) {
             self.fft.forward(picture, spectrum);
         }
-        match self.sheets {
-            1 => self.spectra[0].iter_mut().zip(&kernel.0[0]).for_each(|(z, factor)| *z *= factor),
-            sheets => {
-                for i in 0..self.fft.spectrum_len() {
-                    let mut sums = [Complex64::ZERO; MAX_SHEETS];
-                    let mut pair = 0;
-                    for a in 0..sheets {
-                        for b in a..sheets {
-                            let factor = kernel.0[pair][i];
-                            pair += 1;
-                            sums[a] += factor * self.spectra[b][i];
-                            if a != b {
-                                sums[b] += factor * self.spectra[a][i];
-                            }
-                        }
-                    }
-                    for (spectrum, sum) in self.spectra.iter_mut().zip(sums) {
-                        spectrum[i] = sum;
-                    }
-                }
-            }
-        }
+        kernel.apply(&mut self.spectra);
         for (picture, spectrum) in pictures.chunks_mut(cells).zip(&mut self.spectra) {
             self.fft.inverse(spectrum, picture);
         }
     }
 }
 
+/// Has eight sums, as the compiler can't add in another order by itself.
 pub(crate) fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(a, b)| a * b).sum()
+    let ((a, rest_a), (b, rest_b)) = (a.as_chunks::<8>(), b.as_chunks::<8>());
+    let mut sums = [0.0; 8];
+    for (a, b) in a.iter().zip(b) {
+        for i in 0..8 {
+            sums[i] += a[i] * b[i];
+        }
+    }
+    sums.iter().sum::<f64>() + rest_a.iter().zip(rest_b).map(|(a, b)| a * b).sum::<f64>()
+}
+
+/// Whether `values` on one side of the line are `sign` times those `of` the other side, on all sheets.
+pub(crate) fn is_mirrored(grid: &Grid, values: &[f64], of: &[f64], sign: f64) -> bool {
+    let cells = grid.cells();
+    (0..values.len()).all(|i| (values[i] - sign * of[i - i % cells + grid.across_the_line(i % cells)]).abs() < 1e-9)
+}
+
+/// The same on the other side of the line, on all sheets.
+pub(crate) fn mirrored(grid: &Grid, values: &[f64], sign: f64) -> Vec<f64> {
+    values.chunks(grid.ny).flat_map(|row| row.iter().rev().map(move |value| sign * value)).collect()
 }
 
 #[derive(Clone, Copy)]
@@ -125,31 +144,53 @@ pub(crate) enum Apply {
     Preconditioner,
 }
 
-/// Conjugate gradients, up to a relative residual. `apply` takes a vector and writes the product. `watch` sees the
-/// solution after each step.
+impl Apply {
+    /// Which of the two arrays that each kind of unknowns has for this.
+    pub fn index(self) -> usize {
+        match self {
+            Self::Matrix => 0,
+            Self::Preconditioner => 1,
+        }
+    }
+}
+
+pub(crate) struct Solution {
+    pub x: Vec<f64>,
+    /// The part of `x · A x` that is still missing from `x · rhs`. Without a guess to start from, it is 0.
+    pub missing: f64,
+}
+
+/// Conjugate gradients, up to a relative residual. They start from `guess`, or from 0. `apply` takes a vector and
+/// writes the product. `watch` sees the solution after each step.
 pub(crate) fn solve_linear(
     rhs: &[f64],
+    guess: Option<Vec<f64>>,
     tolerance: f64,
     mut apply: impl FnMut(Apply, &[f64], &mut [f64]),
     mut watch: impl FnMut(&[f64]),
-) -> Result<Vec<f64>, String> {
-    let mut x = vec![0.0; rhs.len()];
+) -> Result<Solution, String> {
     let mut residual = rhs.to_vec();
     let (mut better, mut product) = (vec![0.0; rhs.len()], vec![0.0; rhs.len()]);
+    let mut x = guess.unwrap_or_default();
+    if x.is_empty() {
+        x.resize(rhs.len(), 0.0);
+    } else {
+        apply(Apply::Matrix, &x, &mut product);
+        residual.iter_mut().zip(&product).for_each(|(residual, product)| *residual -= product);
+    }
     apply(Apply::Preconditioner, &residual, &mut better);
     let mut direction = better.clone();
     let mut size = dot(&residual, &better);
     let goal = tolerance * tolerance * dot(rhs, rhs);
     for _ in 0..MAX_STEPS {
         if dot(&residual, &residual) <= goal {
-            return Ok(x);
+            let missing = dot(&x, &residual);
+            return Ok(Solution { x, missing });
         }
         apply(Apply::Matrix, &direction, &mut product);
         let step = size / dot(&direction, &product);
-        for i in 0..x.len() {
-            x[i] += step * direction[i];
-            residual[i] -= step * product[i];
-        }
+        x.iter_mut().zip(&direction).for_each(|(x, direction)| *x += step * direction);
+        residual.iter_mut().zip(&product).for_each(|(residual, product)| *residual -= step * product);
         watch(&x);
         apply(Apply::Preconditioner, &residual, &mut better);
         let next = dot(&residual, &better);
@@ -200,8 +241,8 @@ pub(crate) struct Charges<'a> {
     /// The part of each cell that is copper, of all sheets, and its root.
     share: Vec<f64>,
     root: Vec<f64>,
-    /// Of the rest of a cell, for each sheet.
-    resist: Vec<f64>,
+    /// What the rest of each cell resists, and one over how much that is for a cell without copper.
+    rest: [Vec<f64>; 2],
 }
 
 impl<'a> Charges<'a> {
@@ -219,10 +260,15 @@ impl<'a> Charges<'a> {
         });
         let share: Vec<f64> = copper.iter().flat_map(|sheet| &sheet.share).copied().collect();
         let root = share.iter().map(|share| share.sqrt()).collect();
-        let resist = (0..count)
+        let resist: Vec<f64> = (0..count)
             .map(|sheet| 0.5 * CHARGE_AT_EDGES * grid.side_m() / sheets.between.permittivity_at(sheet))
             .collect();
-        Self { sheets, copper, charge_of, potential_of, share, root, resist }
+        let of_cells = |of: fn(f64) -> f64| -> Vec<f64> {
+            let sheets = copper.iter().zip(&resist);
+            sheets.flat_map(|(copper, &resist)| copper.share.iter().map(move |share| (1.0 - share) * of(resist))).collect()
+        };
+        let rest = [of_cells(|resist| resist), of_cells(|resist| 1.0 / resist)];
+        Self { sheets, copper, charge_of, potential_of, share, root, rest }
     }
 
     /// The charge per `ε0` that puts each strip at its `volts`, and all other copper at 0. `watch` gets the charge after
@@ -233,7 +279,7 @@ impl<'a> Charges<'a> {
         volts: impl Fn(usize) -> f64,
         mut watch: impl FnMut(Vec<f64>),
     ) -> Result<Vec<f64>, String> {
-        let Self { share, root, resist, .. } = self;
+        let Self { share, root, rest, .. } = self;
         let cells = convolver.grid.cells();
         let first = self.sheets.strips * cells;
         let mut rhs = vec![0.0; share.len()];
@@ -242,17 +288,16 @@ impl<'a> Charges<'a> {
         }
         let charge = |scaled: &[f64]| -> Vec<f64> { scaled.iter().zip(root).map(|(charge, root)| charge * root).collect() };
         let mut picture = vec![0.0; share.len()];
-        let apply = |what, vector: &[f64], product: &mut [f64]| {
+        let kernels = [&self.potential_of, &self.charge_of];
+        let apply = |what: Apply, vector: &[f64], product: &mut [f64]| {
             picture.iter_mut().zip(vector.iter().zip(root)).for_each(|(at, (v, root))| *at = v * root);
-            let is_matrix = matches!(what, Apply::Matrix);
-            convolver.apply(if is_matrix { &self.potential_of } else { &self.charge_of }, &mut picture);
-            for i in 0..product.len() {
-                let resist = resist[i / cells];
-                let own = if is_matrix { resist } else { 1.0 / resist };
-                product[i] = root[i] * picture[i] + own * (1.0 - share[i]) * vector[i];
+            convolver.apply(kernels[what.index()], &mut picture);
+            let own = rest[what.index()].iter().zip(vector);
+            for ((product, (picture, root)), (rest, v)) in product.iter_mut().zip(picture.iter().zip(root)).zip(own) {
+                *product = root * picture + rest * v;
             }
         };
-        Ok(charge(&solve_linear(&rhs, TOLERANCE, apply, |scaled| watch(charge(scaled)))?))
+        Ok(charge(&solve_linear(&rhs, None, TOLERANCE, apply, |scaled| watch(charge(scaled)))?.x))
     }
 
     /// Turns the charge per `ε0` of all sheets into the potential that it makes (V).
@@ -272,14 +317,24 @@ fn capacitance(
     let charges = Charges::new(sheets, convolver, copper);
     let signals = signals(line);
     let (grid, strip) = (convolver.grid, &copper[sheets.strips].strip);
-    let [cell_x, cell_y] = grid.cell_m();
-    let per_metre = EPSILON_0_SI * cell_x * cell_y / grid.period_m;
+    let per_metre = EPSILON_0_SI * grid.sum_to_per_metre();
+    let is_symmetric = is_mirrored(&grid, &charges.share, &charges.share, 1.0);
     let mut rows = Vec::new();
+    let mut found: Vec<(usize, Vec<f64>)> = Vec::new();
     for &signal in &signals {
-        let charge = charges.solve(convolver, |strip| f64::from(u8::from(strip == signal)), |_| ())?;
-        let charge = &charge[sheets.strips * grid.cells()..];
-        let on = |other: usize| charge.iter().zip(strip).filter(|(_, at)| **at == Some(other)).map(|(q, _)| q).sum::<f64>();
+        let is_mirror_of = |other: usize| {
+            let on = |cell: usize, strip_of: usize| strip[cell] == Some(strip_of);
+            is_symmetric && (0..grid.cells()).all(|cell| on(cell, signal) == on(grid.across_the_line(cell), other))
+        };
+        // The other trace of a pair often has the same charge, seen from the other side
+        let charge = match found.iter().find(|(other, _)| is_mirror_of(*other)) {
+            Some((_, charge)) => mirrored(&grid, charge, 1.0),
+            None => charges.solve(convolver, |strip| f64::from(u8::from(strip == signal)), |_| ())?,
+        };
+        let on_strips = &charge[sheets.strips * grid.cells()..];
+        let on = |other: usize| on_strips.iter().zip(strip).filter(|(_, at)| **at == Some(other)).map(|(q, _)| q).sum::<f64>();
         rows.push(signals.iter().map(|&other| per_metre * on(other)).collect());
+        found.push((signal, charge));
     }
     Ok(rows)
 }
