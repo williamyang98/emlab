@@ -84,22 +84,10 @@ work in very different ways: 3D cuts the openings into the plane, and 2D [solves
 - **More of 3D changes little.** For 0.2 and 0.6 mm, cells from 0.016 to 0.035 mm, more board and air around it, and ports
   further apart all change the result by less than 0.5 %.
 
-**The even mode of a pair is up to 3 % apart, and there 3D is the less certain one.** What a hatch changes, for thin copper:
-
-| Line | Mode | 2D | 3D |
-| --- | --- | ---: | ---: |
-| Microstrip pair, 0.2 and 0.6 mm | odd | +7.5 % | +7.1 % |
-| | even | +23.6 % | +26.5 % |
-| The same, 0.1 and 0.3 mm | odd | +5.8 % | +6.5 % |
-| | even | +13.5 % | +14.3 % |
-| Microstrip with guards | | +14.8 % | +14.3 % |
-| Stripline, one plane hatched | | +9.0 % | +10.4 %, or +9.2 % if the ports measure from the solid one |
-| Stripline, both planes hatched | | +21.1 % | +23.2 % |
-| Stripline pair, one plane hatched | odd | +2.7 % | +3.0 % |
-| | even | +9.8 % | +13.0 %, or +9.7 % if the ports measure from the solid one |
-
-3D reads higher where its ports measure from a hatched plane between two planes. Measured from the solid one, the same line
-agrees with 2D.
+**With thin copper, pairs, guards and striplines agree too.** What a hatch adds to the impedance is within 0.7 % of 3D for 13 of
+15 lines and modes. The even mode of a microstrip pair is 2.1 % off, and a stripline with both planes hatched 1.7 %. All of them
+are in [Hatched Planes in 2D](../design/planar_line#compared-with-3d), with the capacitance and inductance apart. There 3D is the
+less certain one: between two planes, it reads up to 3 % higher if its ports measure from the hatched one instead of the solid one.
 
 **The charge agrees with a third way to solve it.** Finite differences in the whole volume, without any FDTD or port, with cells
 of 0.05 and 0.025 mm that line up with the copper and extrapolated from there. The capacitance over a hatch at 0°, as a part of
