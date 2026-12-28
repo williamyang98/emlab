@@ -14,8 +14,8 @@ Each cell has the largest difference. "Missing" is where a new case would help.
 | [Branch](./traces) | Missing | Only on a real layout | Missing | Open stub, against 3D: 8.2 % | The same stub: about 10 % in frequency |
 | [Gap in a plane](./traces) | Missing | 2.5D and 3D: 8.5 % | Missing | Only as part of the USB pair | Missing |
 | [Antenna](./antennas) | 3D: 5 % in frequency | Missing | Missing | Missing | Missing |
-| [Hatched plane](./lines#hatched-planes) | Missing | 2D and 3D, what it adds to the impedance: 2.8 % | Single trace in 2D: 2.5 % | Missing | Pair in 2D: 14 %, what its place changes: 3 % |
-| Losses | In a material: 1.3 %. In copper, 2D: 3.8 %, 3D: 5.2 % | [2D and 3D lines](./lines#loss): 7.4 %, [2.5D and 3D vias](./vias#loss-of-the-dielectric): 4.4 % | [Copper over a hatched plane](./lines#against-what-others-published), 2D: 6 % | Missing | Missing |
+| [Hatched plane](./lines#hatched-planes) | Missing | 2D and 3D, what it adds to the impedance: 2.9 % | Single trace in 2D: 0.3 % | Missing | Pair in 2D: 10 %, what its place changes: 1.2 % |
+| Losses | In a material: 1.3 %. In copper, 2D: 3.8 %, 3D: 5.2 % | [2D and 3D lines](./lines#loss): 7.4 %, [2.5D and 3D vias](./vias#loss-of-the-dielectric): 4.4 % | [Copper over a hatched plane](./lines#against-what-others-published), 2D: 4 % | Missing | Missing |
 
 The columns are in order of how much they prove:
 

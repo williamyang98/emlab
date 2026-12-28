@@ -21,7 +21,8 @@ class PlanarHatch:
         thickness_m: float = 0.0,
     ) -> PlanarHatch:
         """As in `em_lab.line_design.PlaneHatch`: bars at 45 or 0 degrees to the line, and `shift_m`
-        from where they cross to `y = 0`. Only the loss depends on `thickness_m`."""
+        from where they cross to `y = 0`. The copper is `thickness_m` thick, on the side away from
+        the traces."""
     @property
     def bar_m(self) -> float: ...
     @property
@@ -77,7 +78,7 @@ class Strip:
 
 
 class PlanarLine:
-    """A line whose copper is all flat sheets, and its board. Immutable, and always valid.
+    """A line and its board, for the solver with flat sheets of copper. Immutable, and always valid.
 
     `transmission_line_2d.planar` makes one from a `LineConfig`."""
 
@@ -92,11 +93,11 @@ class PlanarLine:
         width_m: float | None = ...,
     ) -> PlanarLine:
         """- `layers` go from the bottom to the top, with air below and above them. There must be a
-          dielectric between two layers of copper.
+          dielectric between two layers of copper, whose thickness is that from the one to the other.
         - `strips` go from left to right: one trace or two, and any ground beside them.
         - `plane_strips_m` is straight copper over the openings of every hatched plane, from where to
           where across the line. Those that link the vias of guards are here.
-        - `strip_thickness_m` is that of the copper of `strips`. Only the loss depends on it.
+        - `strip_thickness_m` is that of the copper of `strips`.
         - `cell_m` is the size of the cells, and `width_m` how much of the line they cover from side
           to side, after which it repeats. `None` is what the line needs."""
     def replace(
@@ -131,7 +132,7 @@ class PlanarLine:
         the GIL."""
     def matrices(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         """The capacitance (F/m) and inductance (H/m) of the traces over ground, `[row, column]` in the
-        order of the strips. Copper without thickness has less of the first and more of the second than
+        order of the strips, with flat copper. That has less of the first and more of the second than
         real copper, so `hatch_effect` is more useful. Releases the GIL."""
     def hatch_pictures(self, *, even: bool = False) -> HatchPictures:
         """Solves the line again, and keeps the charge and the current. For a pair they are of the odd
@@ -228,7 +229,8 @@ class HatchPictures:
     def solid(self) -> PlanarSolve: ...
     @property
     def capacitance_factor(self) -> float:
-        """How much of the capacitance is left with the openings. `with_hatches` scales a result by it."""
+        """How much of the capacitance is left with the openings, as in `HatchEffect`. `hatched` and `solid`
+        have flat copper, and this is corrected for its thickness."""
     @property
     def inductance_factor(self) -> float:
-        """How much larger the inductance is with the openings."""
+        """How much larger the inductance is with the openings, for the thickness of the copper too."""

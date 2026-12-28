@@ -66,47 +66,48 @@ The limit is 2 % for all of them. Three things matter for how close they are:
 There is no formula for them. But our two solvers work in very different ways: 3D cuts the openings into the plane, and 2D
 [solves a period from above](../design/planar_mom). Two papers have numbers from [others](#against-what-others-published).
 
-**2D and 3D agree within 2.5 % for single traces.** This microstrip is 0.34 mm wide and 0.2 mm above its plane, with cells of
+**2D and 3D agree within 1 % for single traces.** This microstrip is 0.34 mm wide and 0.2 mm above its plane, with cells of
 0.025 mm in 3D:
 
 | Bars and gaps | 2D | To solid | 3D | 3D to 2D |
 | --- | ---: | ---: | ---: | ---: |
 | Solid | 50.2 Ω | | 49.9 Ω | −0.5 % |
-| 0.1 and 0.2 mm, 45° | 53.2 Ω | +6 % | 53.2 Ω | 0.0 % |
-| 0.1 and 0.3 mm, 45° | 55.9 Ω | +11 % | 55.2 Ω | −1.2 % |
-| 0.2 and 0.6 mm, 45° | 61.3 Ω | +22 % | 60.0 Ω | −2.1 % |
-| 0.2 and 0.6 mm, 0°, trace over a bar | 56.6 Ω | +13 % | 56.0 Ω | −1.1 % |
-| 0.2 and 0.6 mm, 0°, trace over the openings | 64.8 Ω | +29 % | 63.2 Ω | −2.4 % |
+| 0.1 and 0.2 mm, 45° | 52.7 Ω | +5 % | 53.2 Ω | +1.0 % |
+| 0.1 and 0.3 mm, 45° | 55.0 Ω | +10 % | 55.2 Ω | +0.3 % |
+| 0.2 and 0.6 mm, 45° | 60.3 Ω | +20 % | 60.0 Ω | −0.5 % |
+| 0.2 and 0.6 mm, 0°, trace over a bar | 56.3 Ω | +12 % | 56.0 Ω | −0.6 % |
+| 0.2 and 0.6 mm, 0°, trace over the openings | 63.4 Ω | +26 % | 63.2 Ω | −0.3 % |
 
 - **The second and third hatch have the same share of copper**, 44 %, but not the same impedance.
-- **Most of the largest differences is the thickness of the plane**, 35 µm here. The planar solver has thin sheets, so it
-  misses the sides of the bars. With copper of 5 µm, what the hatch changes is the same in both to within 0.7 %. On a thin
-  dielectric it [matters more](#against-what-others-published).
+- **The copper is 35 µm thick**, and what a hatch changes depends on that. The planar solver has flat sheets, and
+  [corrects them for the thickness](../design/planar_mom#the-thickness-of-the-copper).
 - **More of 3D changes little.** For 0.2 and 0.6 mm, cells from 0.016 to 0.035 mm, more board and air around it, and ports
   further apart all change the result by less than 0.5 %.
 
-**With thin copper, pairs, guards and striplines agree too.** What a hatch adds to the impedance is within 0.7 % of 3D for 12 of
-15 lines and modes. The even mode of a microstrip pair is 2.1 % off, with and without guards, and a stripline with
-both planes hatched 1.7 %. All of them are in [Hatched Planes in 2D](../design/planar_mom#compared-with-3d), with the capacitance
+**With thin copper, pairs, guards and striplines agree too.** What a hatch adds to the impedance is within 1.2 % of 3D for 11 of
+15 lines and modes. The even mode of a microstrip pair is 2.6 % off, with and without guards, and a stripline with
+both planes hatched 1.9 %. All of them are in [Hatched Planes in 2D](../design/planar_mom#compared-with-3d), with the capacitance
 and inductance apart. There 3D is the less certain one: between two planes, it reads up to 3 % higher if its ports measure from
 the hatched one instead of the solid one.
 
 **Tests check this for six lines.** They have bars of 0.2 mm and gaps of 0.6 mm, 0.2 mm of FR-4, copper of 5 µm without loss,
-and cells of 0.04 mm in 3D. Each line is solved with solid planes too, over the same frequencies. This is what the hatch adds
+and cells of 0.04 mm in 3D, or 0.028 mm for the trace over the openings and the pair without vias. Each line is solved with solid planes too, over the same frequencies. This is what the hatch adds
 to the impedance:
 
 | Line | 2D | 3D | 3D to 2D | Limit |
 | --- | ---: | ---: | ---: | ---: |
-| Microstrip, 0°, over a bar | +12.8 % | +12.4 % | −0.4 % | 2 % |
-| Microstrip, 0°, over the openings | +29.5 % | +31.1 % | +1.3 % | 2 % |
-| Microstrip with a via fence, 45° | +8.9 % | +8.7 % | −0.2 % | 2 % |
-| Microstrip pair, 45°, odd | +7.5 % | +7.4 % | −0.1 % | 3.5 % |
-| Microstrip pair, 45°, even | +23.6 % | +27.1 % | +2.8 % | 3.5 % |
-| Pair with a via fence, 45°, odd | +4.5 % | +4.8 % | +0.3 % | 3.5 % |
-| Pair with a via fence, 45°, even | +16.2 % | +19.0 % | +2.4 % | 3.5 % |
-| Stripline, both planes hatched, 45° | +21.1 % | +23.3 % | +1.8 % | 3 % |
+| Microstrip, 0°, over a bar | +12.5 % | +12.4 % | −0.1 % | 2 % |
+| Microstrip, 0°, over the openings | +28.8 % | +29.9 % | +0.9 % | 2 % |
+| Microstrip with a via fence, 45° | +8.5 % | +8.7 % | +0.2 % | 2 % |
+| Microstrip pair, 45°, odd | +7.3 % | +7.4 % | +0.1 % | 3.5 % |
+| Microstrip pair, 45°, even | +23.0 % | +26.4 % | +2.8 % | 3.5 % |
+| Pair with a via fence, 45°, odd | +4.3 % | +4.8 % | +0.4 % | 3.5 % |
+| Pair with a via fence, 45°, even | +15.7 % | +19.0 % | +2.9 % | 3.5 % |
+| Stripline, both planes hatched, 45° | +20.8 % | +23.3 % | +2.1 % | 3 % |
 
 - **The capacitance and the inductance have the same limits**, each on its own, so that two mistakes can't cancel.
+- **Finer cells bring 3D closer to 2D.** With 0.04 mm, the hatch adds 31.1 % over the openings, and 27.1 % for the even mode of the
+  pair. The inductance alone would be 2.4 and 3.7 % apart, which is over the limit.
 - **The impedance itself may be 5.5 % lower or 3 % higher in 3D.** With these cells, 3D reads the odd mode of a pair 4 % low, and does so
   with solid planes too. Cells of 0.03 mm leave about 3 %.
 - **Without its vias, the line with the fence reads 12 % higher in 3D**, as guards that float carry no current back. 2D always has
@@ -121,6 +122,22 @@ that over a solid plane:
 | Single trace over a bar | 0.880 | within 0.2 % | 0.5 % |
 | Pair over a bar, odd and even | 0.888 and 0.830 | within 0.2 % | 0.5 % |
 | Pair over the openings, odd and even | 0.940 and 0.803 | within 0.2 % | 0.5 % |
+
+**With thick copper, 2D is within 2 % of the volume.** Here it also has the real thickness of the traces and the bars, and both
+fields. The cells were made finer until about 0.3 % is left. This is what a hatch at 0° adds to the impedance:
+
+| Line | Volume | Flat copper | 2D | 2D to volume | Limit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 35 µm on 0.2 mm, bars of 0.2 and gaps of 0.6 mm, over a bar | +11.7 % | +12.8 % | +11.8 % | +0.1 % | 2.1 % |
+| The same, over the openings | +26.3 % | +29.5 % | +26.9 % | +0.5 % | 2.1 % |
+| 35 µm on 0.2 mm, bars of 0.1 and gaps of 0.2 mm, over a bar | +4.9 % | +6.1 % | +5.1 % | +0.1 % | 2.1 % |
+| 35 µm on 0.2 mm, bars of 0.05 and gaps of 0.15 mm, over a bar | +4.8 % | +6.1 % | +5.0 % | +0.2 % | 2.1 % |
+| [Flexible pair](#against-what-others-published), 15 µm on 25 µm, over bars | +37.5 % | +42.9 % | +37.9 % | +0.3 % | 2.1 % |
+| The same, over the openings | +52.2 % | +58.2 % | +55.3 % | +2.0 % | 2.1 % |
+
+"Flat copper" is the planar solver without its [correction](../design/planar_mom#the-thickness-of-the-copper). The capacitance and
+the inductance have limits of their own, from 0.5 to 3 %. The last line is the worst that we know: a first correction isn't quite
+enough for thick traces that are close to each other.
 
 **The current over a solid plane has to fit the charge** in air, as waves go at the speed of light there. It does, to within
 0.4 %.
@@ -143,8 +160,8 @@ change of the inductance gives the loss. This is by how much a hatch at 0° rais
 
 - **The volume itself is good to about 1 %.** Cells of half the size move its values by less than that, which we tried for the first two rows.
 - **Narrower bars are worse.** With bars of 0.05 mm, gaps of 0.15 mm and copper of 35 µm, the total is 12 % too high.
-- **The sides of the bars explain it.** If the bars of the planar solver are widened by what their thickness takes from the
-  inductance of the hatch, the difference is −2 to +4 %. We don't do that, as the roughness of copper is known less well.
+- **The sides of the bars explain it.** They carry some of the current, which the loss doesn't know. We leave it at that, as the
+  roughness of copper is known less well.
 - **For hatches at 45°, 3D is the reference.** With bars of 0.2 mm and gaps of 0.6 mm under the same microstrip, copper of
   18 µm and cells of 0.04 mm, the squares per metre of 3D are 13 % below those of 2D, with limits of −15 and +10 %. With
   cells of 0.028 mm that is only 6 %. Over solid copper, 3D is 1 and 2 % above 2D there.
@@ -157,8 +174,8 @@ one hatched. But our ports measure from the lower one, so any mistake at the por
 | --- | ---: | ---: | ---: | ---: |
 | Lower plane hatched, to upper plane hatched | 52.2 Ω | 51.6 Ω | +1.2 % | 2 % |
 | Effective εr, to that of the board | 4.47 | 4.40 | +1.6 % | 2 % |
-| Lower plane hatched, to 2D | 52.2 Ω | 52.2 Ω | 0.0 % | 2 % |
-| The microstrip above, without solder mask and with copper of 18 µm, to 2D | 62.6 Ω | 63.3 Ω | −1.1 % | −3 to +2 % |
+| Lower plane hatched, to 2D | 52.2 Ω | 52.1 Ω | +0.2 % | 2 % |
+| The microstrip above, without solder mask and with copper of 18 µm, to 2D | 62.6 Ω | 62.6 Ω | 0.0 % | −3 to +2 % |
 
 ### Against what others published
 
@@ -170,14 +187,14 @@ bars of 0.3 mm and openings of 1 mm at 45°. The trace is above the middle of th
 
 | | Ours, middle | CST | Difference | Ours, beside | CST | Difference | Limit |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Impedance | 106.4 Ω | 104.4 Ω | +1.9 % | 92.2 Ω | 90.0 Ω | +2.5 % | 3 % |
-| Delay, to that in air | 1.160 | 1.153 | +0.6 % | 1.144 | 1.134 | +0.9 % | 1.5 % |
-| Loss of the copper at 8 GHz | 4.17 dB/m | 4.35 dB/m | −4.1 % | 5.59 dB/m | 5.95 dB/m | −6.1 % | 10 % |
-| Size of S21 up to 10 GHz, largest difference | | | 0.15 dB | | | 0.13 dB | 0.2 dB |
+| Impedance | 104.7 Ω | 104.4 Ω | +0.3 % | 90.2 Ω | 90.0 Ω | +0.2 % | 1.5 % |
+| Delay, to that in air | 1.160 | 1.153 | +0.6 % | 1.136 | 1.134 | +0.2 % | 1.5 % |
+| Loss of the copper at 8 GHz | 4.24 dB/m | 4.35 dB/m | −2.6 % | 5.71 dB/m | 5.95 dB/m | −4.0 % | 8 % |
+| Size of S21 up to 10 GHz, largest difference | | | 0.12 dB | | | 0.04 dB | 0.2 dB |
 
 - **The first three aren't in the paper.** We fitted a line to its S21. The last row is compared with S21 itself.
-- **Thick copper probably explains the impedance.** Ours is too high for it, and the copper here is more than a third as thick as
-  the gap below it.
+- **The copper is more than a third as thick as the gap below it.** Without the correction for its thickness, our impedance is
+  about 2 % too high.
 - **The paper doesn't say how well its copper conducts.** We took the usual 5.8·10⁷ S/m.
 
 **A pair on a flexible board, measured.** Traces of 0.07 mm, 0.1 mm apart, on 25 µm of polyimide, with copper of 15 µm, bars
@@ -185,30 +202,27 @@ of 0.105 mm and openings of 0.395 mm. The pair is at three places of the hatch:
 
 | | 2D | Measured | Difference | Limit |
 | --- | ---: | ---: | ---: | ---: |
-| 0°, over a bar | 99.7 Ω | 87.2 Ω | +14.4 % | −5 to +20 % |
-| 0°, over the openings | 111.0 Ω | 97.4 Ω | +13.9 % | −5 to +20 % |
-| 45°, over a crossing | 98.0 Ω | 88.4 Ω | +10.9 % | −5 to +20 % |
-| Over the openings, to over a bar | +11.2 % | +11.7 % | −0.4 % | 5 % |
-| Over a crossing, to over a bar | −1.7 % | +1.4 % | −3.0 % | 5 % |
+| 0°, over a bar | 95.4 Ω | 87.2 Ω | +9.4 % | −5 to +15 % |
+| 0°, over the openings | 107.5 Ω | 97.4 Ω | +10.3 % | −5 to +15 % |
+| 45°, over a crossing | 95.6 Ω | 88.4 Ω | +8.1 % | −5 to +15 % |
+| Over the openings, to over a bar | +12.6 % | +11.7 % | +0.8 % | 3 % |
+| Over a crossing, to over a bar | +0.1 % | +1.4 % | −1.2 % | 3 % |
 
 **What the place changes says more than the impedance itself**, as the dimensions are only nominal. Traces that are 10 µm
 wider than drawn already have 3 to 5 Ω less.
 
-**But part of the difference is ours.** We solved the same pair once in 3D, with cells of 0.0125 mm. No test repeats that:
+**3D is as far above the measurement.** We solved the same pair once with it, with cells of 0.0125 mm. No test repeats that:
 
 | | Measured | 3D | 2D | 2D to 3D |
 | --- | ---: | ---: | ---: | ---: |
-| 0°, over a bar | 87.2 Ω | 93.9 Ω | 99.7 Ω | +6 % |
-| 0°, over the openings | 97.4 Ω | 104.3 Ω | 111.0 Ω | +6 % |
-| 45°, over a crossing | 88.4 Ω | 95.8 Ω | 98.0 Ω | +2 % |
+| 0°, over a bar | 87.2 Ω | 93.9 Ω | 95.4 Ω | +1.6 % |
+| 0°, over the openings | 97.4 Ω | 104.3 Ω | 107.5 Ω | +3.0 % |
+| 45°, over a crossing | 88.4 Ω | 95.8 Ω | 95.6 Ω | −0.2 % |
 
-- **Copper that is thick for its dielectric is the cause.** With a solid plane, 2D and 3D are within 0.2 % for this pair. With
-  copper without thickness, 2D isn't above 3D: it is 2 % below it over the openings, 3 % over a crossing, and 2 % with a solid
-  plane.
-- **3D has the order of the three places right**, and is 7 to 8 % above the measurement at each of them. That can be the
-  etching or the pads for the probes. We don't know which.
 - **3D isn't exact here either.** There are two cells across the polyimide. With cells of 0.0093 mm, over the openings, it has
-  105.7 Ω.
+  105.7 Ω, and 2D is 1.7 % above that. The volume above has about the same, so most of what is left is ours.
+- **Both have the order of the three places right.** 3D is 7 to 8 % above the measurement at each of them, and 2D 8 to 10 %. That
+  can be the etching or the pads for the probes. We don't know which.
 
 ## Coaxial cable
 
@@ -393,6 +407,7 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 | `engine/ec_fdtd_scenarios/src/cases/stripline.rs` | Striplines in 3D | No, needs a GPU |
 | `engine/board_scenarios/src/lines.rs` | The same line in 2D and 3D | No, needs a GPU |
 | `engine/board_scenarios/src/hatched.rs` | Hatched planes in 2D, against the solve of the volume | Yes |
+| `engine/planar_mom/tests/planar_mom.rs` | The same with thick copper | Yes |
 | `engine/board_scenarios/src/hatched_converged.rs` | That the solver for hatched planes in 2D stops late enough, for eleven lines | Yes |
 | `engine/board_scenarios/src/hatched_published.rs` | Hatched planes in 2D, against CST and a measured pair | Yes |
 | `data/simulated/cst_meshed_plane/cases.json` | The line in CST | Yes |

@@ -19,7 +19,7 @@ use transmission_line_3d::{Line3d, TransmissionLineResults, TransmissionLineSimu
 use crate::{checks, hatched_converged, hatched_published, running::Env};
 
 const MM: f64 = 1e-3;
-/// Copper this thin is nearly the same in 3D as the flat sheets that 2D has for a hatch.
+/// For copper this thin, 2D only has to correct its flat sheets a little for a hatch.
 const THIN_M: f64 = 0.005e-3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -138,13 +138,13 @@ pub(crate) async fn compare(env: Env, line: HatchedLine) -> Result<Report, Strin
         HatchedLine::MeasuredFlexPair => hatched_published::compare_flex_pair(env).await,
         HatchedLine::Diagonal => compare_diagonal(env).await,
         HatchedLine::OverBar => compare_effect(env, below(microstrip(single), straight, 0.0), 0.02).await,
-        HatchedLine::OverOpenings => compare_effect(env, below(microstrip(single), straight, 0.4), 0.02).await,
+        HatchedLine::OverOpenings => compare_effect(env, finer(below(microstrip(single), straight, 0.4)), 0.02).await,
         HatchedLine::Fence => {
             // Here, vias in every opening that they touch would leave none below the trace
             let line = microstrip(LineTopology::SingleEnded { width_m: 0.3 * MM });
             compare_fence(env, below(with_fence(line), diagonal, 0.28)).await
         }
-        HatchedLine::Pair => compare_effect(env, below(microstrip(pair), diagonal, 0.0), 0.035).await,
+        HatchedLine::Pair => compare_effect(env, finer(below(microstrip(pair), diagonal, 0.0)), 0.035).await,
         HatchedLine::PairWithFence => {
             let line = microstrip(LineTopology::DifferentialPair { width_m: 0.22 * MM, gap_m: 0.2 * MM });
             compare_effect(env, below(with_fence(line), diagonal, 0.0), 0.035).await
@@ -177,6 +177,13 @@ fn without_loss(stackup: PcbStackup, topology: LineTopology) -> LineConfig {
     };
     line.settings_2d.resolution_m = 0.01 * MM;
     line.settings_3d.resolution_m = 0.04 * MM;
+    line
+}
+
+/// 3D takes a hatch for more than it is with cells of 0.04 mm, most of all where a lot of the field goes through the
+/// openings. It gets closer to 2D with finer ones, and to finite differences in the volume.
+fn finer(mut line: LineConfig) -> LineConfig {
+    line.settings_3d.resolution_m = 0.028 * MM;
     line
 }
 

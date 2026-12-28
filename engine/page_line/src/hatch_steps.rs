@@ -60,6 +60,7 @@ impl QuickSolver for SolverPictures {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HatchSteps {
     pub solid: LineMode,
+    /// With the thickness of the copper.
     pub factors: ModeFactors,
     pub hatched: LineMode,
 }
@@ -75,7 +76,7 @@ pub fn driven_mode(modes: &LineModes, mode: PlanarMode) -> Option<LineMode> {
 impl HatchSteps {
     /// `modes` are those that 2D gives for the line with its hatched planes.
     pub fn new(modes: &LineModes, mode: PlanarMode, pictures: &HatchPictures) -> Option<Self> {
-        let (hatched, factors) = (driven_mode(modes, mode)?, pictures.factors());
+        let (hatched, factors) = (driven_mode(modes, mode)?, pictures.factors);
         let solid = LineMode {
             z0_ohms: hatched.z0_ohms / factors.impedance(),
             eps_eff: hatched.eps_eff / factors.eps_eff(),

@@ -33,9 +33,9 @@
 <line x1="373.0" y1="293.0" x2="379.0" y2="293.0" stroke-width="1.5" style="stroke:var(--vp-c-text-2)"/><path d="M387.0 293.0L379.0 289.0L379.0 297.0Z" style="fill:var(--vp-c-text-2)"/>
 <line x1="0.0" y1="396.0" x2="760.0" y2="396.0" stroke-width="1.0" style="stroke:var(--vp-c-divider)"/>
 <text x="0.0" y="424.0" text-anchor="start" font-size="14" font-weight="600" style="fill:var(--vp-c-text-1)">6. Scale the 2D result by the ratios</text>
-<text x="0.0" y="444.0" text-anchor="start" font-size="14" style="fill:var(--vp-c-text-2)">52.9 Ω × √(1.232 / 0.822) = 64.7 Ω</text>
-<text x="390.0" y="424.0" text-anchor="start" font-size="14" font-weight="600" style="fill:var(--vp-c-text-1)">C × 0.822</text>
+<text x="0.0" y="444.0" text-anchor="start" font-size="14" style="fill:var(--vp-c-text-2)">52.9 Ω × √(1.224 / 0.824) = 64.4 Ω</text>
+<text x="390.0" y="424.0" text-anchor="start" font-size="14" font-weight="600" style="fill:var(--vp-c-text-1)">C × 0.824</text>
 <text x="390.0" y="444.0" text-anchor="start" font-size="13" style="fill:var(--vp-c-text-2)">with openings / solid</text>
-<text x="585.0" y="424.0" text-anchor="start" font-size="14" font-weight="600" style="fill:var(--vp-c-text-1)">L × 1.232</text>
+<text x="585.0" y="424.0" text-anchor="start" font-size="14" font-weight="600" style="fill:var(--vp-c-text-1)">L × 1.224</text>
 <text x="585.0" y="444.0" text-anchor="start" font-size="13" style="fill:var(--vp-c-text-2)">with openings / solid</text>
 </svg>

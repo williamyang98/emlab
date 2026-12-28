@@ -531,6 +531,8 @@ fn details_ui(
                 if let Some(pictures) = pictures {
                     detail_row(ui, "With openings", &pf(pictures.hatched.last_capacitance()));
                     detail_row(ui, "With solid planes", &pf(pictures.solid.last_capacitance()));
+                    let thickness = factors.capacitance / pictures.flat_factors().capacitance;
+                    detail_row(ui, "Copper thickness", &format!("× {thickness:.3}"));
                 }
                 result(ui, "What is left");
                 ui.weak(format!(
@@ -542,12 +544,15 @@ fn details_ui(
                 ui.strong("In the line");
                 detail_row(ui, "Solid planes", &pf(solid.capacitance_f_per_m()));
                 detail_row(ui, "Hatched planes", &pf(hatched.capacitance_f_per_m()));
-                ui.weak("The solver from above takes copper as flat. So only the ratio of its two results is used.");
+                ui.weak("The solver from above takes copper as flat, and corrects how much less the openings change with \
+                     its thickness. Only the ratio of its two results is used.");
             }
             Step::Inductance => {
                 if let Some(pictures) = pictures {
                     detail_row(ui, "With openings", &nh(pictures.hatched.last_inductance()));
                     detail_row(ui, "With solid planes", &nh(pictures.solid.last_inductance()));
+                    let thickness = factors.inductance / pictures.flat_factors().inductance;
+                    detail_row(ui, "Copper thickness", &format!("× {thickness:.3}"));
                 }
                 result(ui, "How much it grows");
                 ui.weak(format!(

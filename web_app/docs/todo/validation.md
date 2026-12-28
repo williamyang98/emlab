@@ -25,15 +25,6 @@ Tests that would show more than the ones we have. What is compared now, and how 
   `coupled_stripline_cohn` in `rf_math/src/lib.rs`. Done when a test compares it with 2D for several gaps, to
   within 2.5 %.
 
-## Thick copper over hatched planes in 2D
-
-- **The impedance is too high on a thin dielectric.** With copper of 15 µm on 25 µm of polyimide, a pair over a hatched plane
-  reads 2 to 6 % above 3D, though both agree to within 0.2 % over a solid plane. The planar solver has flat sheets, and what
-  a hatch changes is taken from those. Where: `hatch_effect` in `planar_mom/src/line.rs`, and `tem_with_hatches` in
-  `transmission_line_2d/src/hatched.rs`. The lines to try it on are in
-  [Lines and Pairs](../validation/lines#against-what-others-published). Done when the pair is within 2 % of 3D at all three
-  places, with nothing fitted to the measurement, and the other tests for hatched planes still pass.
-
 ## Curved dielectrics in 2D
 
 - **The effective εr is too high where a boundary between dielectrics is curved**, by 0.9 % in a cable with two of them

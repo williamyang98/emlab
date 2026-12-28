@@ -11,7 +11,7 @@ use crate::{
     current::Circuit,
     grid::{Copper, Grid},
     line::{ModeFactors, PlanarLine, Sheets},
-    solve::{CHARGE_GROWS, Charges, Convolver, copper_of, signals},
+    solve::{Charges, Convolver, charged_copper, copper_of, signals},
 };
 
 /// How the traces are driven.
@@ -71,17 +71,23 @@ pub struct PlanarSolve {
     pub inductance: Vec<f64>,
 }
 
-/// A line with its hatched planes, and the same line with solid ones. Their ratios are the [`HatchEffect`].
+/// A line with its hatched planes, and the same line with solid ones, both with flat copper. Their ratios are the
+/// [`HatchEffect`], up to what the thickness of the copper changes.
 ///
 /// [`HatchEffect`]: crate::HatchEffect
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HatchPictures {
     pub hatched: PlanarSolve,
     pub solid: PlanarSolve,
+    /// Of the mode in the [`HatchEffect`], so with the thickness of the copper.
+    ///
+    /// [`HatchEffect`]: crate::HatchEffect
+    pub factors: ModeFactors,
 }
 
 impl HatchPictures {
-    pub fn factors(&self) -> ModeFactors {
+    /// The ratios of the pictures, which have flat copper.
+    pub fn flat_factors(&self) -> ModeFactors {
         ModeFactors {
             capacitance: self.hatched.last_capacitance() / self.solid.last_capacitance(),
             inductance: self.hatched.last_inductance() / self.solid.last_inductance(),
@@ -261,11 +267,16 @@ impl HatchPicturesJob {
         let sheets = self.line.sheets()?;
         let grid = Grid::new(&self.line, &sheets);
         let hatched = pictures(&self.line, &sheets, grid, self.mode)?;
-        let solid_line = self.line.with_solid_planes();
-        let mut solid = pictures(&solid_line, &solid_line.sheets()?, grid.uniform_along(), self.mode)?;
+        let (solid_line, solid_sheets) = self.line.over_solid_planes(&sheets)?;
+        let mut solid = pictures(&solid_line, &solid_sheets, grid.uniform_along(), self.mode)?;
         // The same at every length
         solid.period_m = 2.0 * grid.half_period_m;
-        Ok(HatchPictures { hatched, solid })
+        let effect = self.line.hatch_effect()?;
+        let factors = match self.mode {
+            PlanarMode::Signal => Some(effect.signal),
+            PlanarMode::Even => effect.even,
+        };
+        Ok(HatchPictures { hatched, solid, factors: factors.ok_or("a single trace has no even mode")? })
     }
 }
 
@@ -337,7 +348,7 @@ fn pictures(line: &PlanarLine, sheets: &Sheets, grid: Grid, mode: PlanarMode) ->
     let mut solid = [SheetPlace::PlaneBelow, SheetPlace::PlaneAbove].map(|place| new(place, vec![1.0; cells]));
 
     // The charge
-    let charge_copper: Vec<Copper> = copper_of(line, sheets, &grid, |_| CHARGE_GROWS);
+    let charge_copper: Vec<Copper> = charged_copper(line, sheets, &grid);
     let charges = Charges::new(sheets, &convolver, &charge_copper);
     let mut rounds: Vec<Vec<f64>> = Vec::new();
     charges.solve(&mut convolver, |strip| volts(Some(strip)), |charge| rounds.push(charge))?;
@@ -366,7 +377,7 @@ fn pictures(line: &PlanarLine, sheets: &Sheets, grid: Grid, mode: PlanarMode) ->
     // The current
     let circuit = Circuit::new(line, sheets, &convolver)?;
     // How guards and planes share the return current is known first, so that this is one search for all of it
-    let amps = circuit.solve(&mut convolver, &drive)?.amps;
+    let amps = circuit.solve(&mut convolver, &[drive])?.modes.remove(0).amps;
     let mut inductance = Vec::new();
     for (flow, of_loop) in circuit.rounds(&mut convolver, &amps)? {
         inductance.push(per_trace * of_loop);
@@ -461,14 +472,25 @@ mod tests {
         };
         let single = line(vec![hatch(), CORE, PlanarLayer::Strips], &SINGLE);
         let effect = single.hatch_effect().unwrap();
-        assert!(is_close(solve(&single, PlanarMode::Signal).factors(), effect.signal));
+        let pictures = solve(&single, PlanarMode::Signal);
+        assert!(is_close(pictures.flat_factors(), effect.signal) && pictures.factors == effect.signal);
         assert!(HatchPicturesJob { line: single, mode: PlanarMode::Even }.execute().is_err());
 
         // A stripline between a solid and a hatched plane
         let pair = line(vec![PlanarLayer::SolidPlane, CORE, PlanarLayer::Strips, CORE, hatch()], &PAIR);
         let effect = pair.hatch_effect().unwrap();
-        assert!(is_close(solve(&pair, PlanarMode::Signal).factors(), effect.signal));
-        assert!(is_close(solve(&pair, PlanarMode::Even).factors(), effect.even.unwrap()));
+        assert!(is_close(solve(&pair, PlanarMode::Signal).flat_factors(), effect.signal));
+        assert!(is_close(solve(&pair, PlanarMode::Even).flat_factors(), effect.even.unwrap()));
+
+        // With thick copper, less changes than the pictures show
+        let mut thick = pair;
+        thick.strip_thickness_m = 35e-6;
+        let PlanarLayer::HatchedPlane(hatch) = &mut thick.layers[4] else { panic!("the last layer is hatched") };
+        hatch.thickness_m = 35e-6;
+        let pictures = solve(&thick, PlanarMode::Even);
+        assert_eq!(Some(pictures.factors), thick.hatch_effect().unwrap().even);
+        let thickness = pictures.factors.impedance() / pictures.flat_factors().impedance();
+        assert!(0.97 < thickness && thickness < 0.999, "{thickness}");
     }
 
     #[test]

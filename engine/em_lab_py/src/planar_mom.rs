@@ -380,8 +380,7 @@ impl PyPlanarLine {
         let mode = if even { PlanarMode::Even } else { PlanarMode::Signal };
         let job = HatchPicturesJob { line: self.inner.clone(), mode };
         let pictures = py.detach(|| job.execute()).map_err(value_err)?;
-        let factors = pictures.factors();
-        let HatchPictures { hatched, solid } = pictures;
+        let HatchPictures { hatched, solid, factors } = pictures;
         let solve = |solve| Py::new(py, PyPlanarSolve::new(py, solve)?);
         Ok(PyHatchPictures {
             hatched: solve(hatched)?,

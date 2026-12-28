@@ -196,8 +196,8 @@ for hatch in (PlaneHatch(0.1 * MM, 0.3 * MM), PlaneHatch(0.2 * MM, 0.6 * MM)):
 in_3d = line_3d.simulate(context, hatched)
 print(f"the last one in 3D: {in_3d.z0_ohms:.1f} ohm")
 # solid: 50.2 ohm
-# 44% copper, 0.3 mm gaps: 55.9 ohm
-# 44% copper, 0.6 mm gaps: 61.3 ohm
+# 44% copper, 0.3 mm gaps: 55.0 ohm
+# 44% copper, 0.6 mm gaps: 60.3 ohm
 # the last one in 3D: 60.0 ohm
 ```
 
@@ -216,7 +216,7 @@ print(f"the hatch adds {in_3d.z0_ohms / before - 1:.0%}")
 # the hatch adds 22%
 ```
 
-2D gives 22 % too. With both at their default settings, it would look like 17 %.
+2D gives 20 %. With both at their default settings, it would look like 17 %.
 
 In 2D the fields and the loss tangent are those of solid planes. What the openings change is worked out from above by
 [`em_lab.planar_mom`](./api/planar_mom.md), and put on top: see [how it works](../design/planar_mom). `solve` does all of it, but
@@ -228,8 +228,8 @@ effect = planar.replace(cell_m=0.02 * MM).hatch_effect()
 print(f"C x {effect.signal.capacitance:.3f}, L x {effect.signal.inductance:.3f}")
 over_solid = line_2d.solve(microstrip)
 print(f"{line_2d.with_hatches(over_solid, effect).tem.z0_ohms:.1f} ohm")
-# C x 0.824, L x 1.229
-# 61.3 ohm
+# C x 0.830, L x 1.203
+# 60.4 ohm
 ```
 
 `line_2d.solve(hatched, planar=...)` takes a `PlanarLine` that you changed too.
@@ -244,7 +244,7 @@ seen = line_2d.hatch_pictures(hatched)
 print(f"C x {seen.capacitance_factor:.3f}, L x {seen.inductance_factor:.3f}")
 plane, layer_of_trace = seen.hatched.sheets
 print(plane.charge_c_per_m2.shape)  # rounds of the solver, cells along the line, cells across it
-# C x 0.824, L x 1.229
+# C x 0.831, L x 1.202
 # (13, 24, 160)
 ```
 

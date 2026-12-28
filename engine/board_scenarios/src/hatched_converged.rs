@@ -46,9 +46,9 @@ fn thin_pair_guards() -> Case {
             copper_roughness_m: Some(0.0),
             ..LineConfig::default()
         },
-        signal: [0.773520, 1.401121],
-        even: Some([0.726604, 1.674364]),
-        copper_loss: 1.097542,
+        signal: [0.78817, 1.33988],
+        even: Some([0.72940, 1.58911]),
+        copper_loss: 1.09754,
     }
 }
 
@@ -62,39 +62,39 @@ fn presets() -> Vec<Case> {
     let with_fence = LineConfig { coplanar_guard: Some(fence), ..below(P::MicrostripSingle, hatch(0.2, 0.6)) };
     let case = |name, line, signal, even, copper_loss| Case { name, line, signal, even, copper_loss };
     vec![
-        case("Microstrip", below(P::MicrostripSingle, hatch(0.2, 0.3)), [0.943440, 1.077351], None, 1.161263),
-        case("Microstrip, 0°", below(P::MicrostripSingle, straight), [0.893196, 1.136899], None, 1.196767),
-        case("Microstrip, shifted hatch", below(P::MicrostripSingle, shifted), [0.832919, 1.217410], None, 1.258302),
-        case("Microstrip with a fence", with_fence, [0.848014, 1.149107], None, 1.136568),
+        case("Microstrip", below(P::MicrostripSingle, hatch(0.2, 0.3)), [0.94635, 1.06124], None, 1.16126),
+        case("Microstrip, 0°", below(P::MicrostripSingle, straight), [0.89004, 1.12262], None, 1.19677),
+        case("Microstrip, shifted hatch", below(P::MicrostripSingle, shifted), [0.83795, 1.19063], None, 1.25830),
+        case("Microstrip with a fence", with_fence, [0.86323, 1.12580], None, 1.13657),
         case(
             "Microstrip pair",
             below(P::MicrostripDifferential, hatch(0.2, 0.3)),
-            [0.971935, 1.032346],
-            Some([0.938070, 1.085642]),
-            1.040267,
+            [0.97337, 1.02754],
+            Some([0.93902, 1.06957]),
+            1.04027,
         ),
-        case("Stripline, one plane", below(P::StriplineSingle, hatch(0.2, 0.3)), [0.988529, 1.017641], None, 1.047359),
-        case("Stripline, both planes", both(P::StriplineSingle, hatch(0.2, 0.3)), [0.975668, 1.035738], None, 1.101269),
+        case("Stripline, one plane", below(P::StriplineSingle, hatch(0.2, 0.3)), [0.98787, 1.01468], None, 1.05030),
+        case("Stripline, both planes", both(P::StriplineSingle, hatch(0.2, 0.3)), [0.97623, 1.02840], None, 1.09838),
         case(
             "Stripline pair, both planes",
             both(P::StriplineDifferential, hatch(0.2, 0.6)),
-            [0.985383, 1.017185],
-            Some([0.911876, 1.118406]),
-            1.015942,
+            [0.98587, 1.01529],
+            Some([0.91316, 1.10413]),
+            1.01474,
         ),
         case(
             "Flex pair, fine hatch",
             below(P::FlexDifferential, hatch(0.1, 0.1)),
-            [0.982106, 1.034734],
-            Some([0.968674, 1.066126]),
-            1.038562,
+            [0.98476, 1.02929],
+            Some([0.97207, 1.05660]),
+            1.03856,
         ),
         case(
             "Flex pair, coarse hatch",
             below(P::FlexDifferential, hatch(0.1, 0.4)),
-            [0.862262, 1.194421],
-            Some([0.706617, 1.662281]),
-            0.998243,
+            [0.88214, 1.18576],
+            Some([0.73086, 1.64494]),
+            0.99824,
         ),
     ]
 }

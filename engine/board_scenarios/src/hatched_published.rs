@@ -110,10 +110,10 @@ pub(crate) async fn compare_cst(env: Env) -> Result<Report, String> {
             let limits = 1.0 - most..=1.0 + most;
             report.metrics.push(checks::ratio(&format!("{what}, {name}"), numbers, (1.0, unit), limits));
         };
-        check("Impedance", [hatched.mode.z0_ohms, theirs.z0_ohms], "Ω", 0.03);
+        check("Impedance", [hatched.mode.z0_ohms, theirs.z0_ohms], "Ω", 0.015);
         check("Delay to that in air", [hatched.mode.eps_eff.sqrt(), theirs.eps_eff.sqrt()], "", 0.015);
         let loss_db_m = hatched.db_per_m(line.loss_ghz * 1e9).copper;
-        check(&format!("Loss at {} GHz", line.loss_ghz), [loss_db_m, theirs.loss_db_m], "dB/m", 0.1);
+        check(&format!("Loss at {} GHz", line.loss_ghz), [loss_db_m, theirs.loss_db_m], "dB/m", 0.08);
 
         let ours: Vec<_> = case.s21_db.iter().map(|&[ghz, _]| [ghz, line.s21_db(&hatched, &solid, ghz)]).collect();
         let differences = ours.iter().zip(&case.s21_db).map(|(ours, theirs)| (ours[1] - theirs[1]).abs());
@@ -217,14 +217,14 @@ pub(crate) async fn compare_flex_pair(env: Env) -> Result<Report, String> {
         let mode = results.modes().differential().ok_or("2D has no differential mode")?;
         let numbers = [mode.z0_ohms, place.measured_ohms];
         let name_of = format!("Impedance {name}, {}°", place.angle_deg);
-        report.metrics.push(checks::ratio(&name_of, numbers, (1.0, "Ω"), 0.95..=1.2));
+        report.metrics.push(checks::ratio(&name_of, numbers, (1.0, "Ω"), 0.95..=1.15));
         solved.push((name, numbers));
     }
     let over_bar = solved[0].1;
     let mut changes = Vec::new();
     for (name, numbers) in &solved[1..] {
         let change = [0, 1].map(|i| numbers[i] / over_bar[i]);
-        report.metrics.push(checks::ratio(&format!("{name}, to over a bar"), change, (1.0, ""), 0.95..=1.05));
+        report.metrics.push(checks::ratio(&format!("{name}, to over a bar"), change, (1.0, ""), 0.97..=1.03));
         changes.push(format!("{name} {}, measured {}", checks::percent(change[0]), checks::percent(change[1])));
     }
     report.summary = format!("To over a bar: {}", changes.join("; "));

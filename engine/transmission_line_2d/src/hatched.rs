@@ -172,8 +172,8 @@ mod tests {
         let solid = line.solve().unwrap().modes().single.unwrap();
         line.hatch_below = Some(PlaneHatch::default());
         let hatched = line.solve().unwrap().modes().single.unwrap();
-        let factors = line.hatch_pictures(PlanarMode::Signal).unwrap().unwrap().execute().unwrap().factors();
-        assert!((solid.z0_ohms * factors.impedance() / hatched.z0_ohms - 1.0).abs() < 1e-5);
+        let factors = line.hatch_pictures(PlanarMode::Signal).unwrap().unwrap().execute().unwrap().factors;
+        assert!((solid.z0_ohms * factors.impedance() / hatched.z0_ohms - 1.0).abs() < 1e-9);
     }
 
     /// Hatches change what comes out, but not the picture of the cross-section.

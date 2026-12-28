@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     grid::Grid,
     layers::{Between, Slab},
-    solve::{Solved, solve},
+    solve::{Solved, solve, solve_flat},
+    surface::modes,
 };
 
 /// The pattern of a hatched plane: bars with square openings between them.
@@ -19,7 +20,7 @@ pub struct PlanarHatch {
     pub is_diagonal: bool,
     /// How far `y = 0` is from where bars cross (metres).
     pub shift_m: f64,
-    /// Of its copper (metres). Only the loss depends on it.
+    /// Of its copper (metres). It is on the side away from the traces.
     pub thickness_m: f64,
 }
 
@@ -57,15 +58,16 @@ impl Strip {
     }
 }
 
-/// A line whose copper is all flat sheets. All planes are ground.
+/// A line and its board, for the solver with flat sheets of copper. All planes are ground.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlanarLine {
-    /// From the bottom to the top. Below and above them is air. Sheets of copper need a dielectric between them.
+    /// From the bottom to the top. Below and above them is air. Layers of copper need a dielectric between them, whose
+    /// thickness is that from the one copper to the other.
     pub layers: Vec<PlanarLayer>,
     pub strips: Vec<Strip>,
     /// Straight copper over the hatch of every hatched plane, from where to where across the line. The openings end there.
     pub plane_strips_m: Vec<[f64; 2]>,
-    /// Of the copper of `strips` (metres). Only the loss depends on it.
+    /// Of the copper of `strips` (metres).
     pub strip_thickness_m: f64,
     /// Size of the cells, or `None` for what the line needs (metres).
     pub cell_m: Option<f64>,
@@ -113,20 +115,17 @@ pub struct HatchEffect {
 }
 
 impl HatchEffect {
-    pub(crate) fn new(hatched: &Solved, solid: &Solved, solve_s: f64) -> Result<Self, String> {
-        let mode = |of: fn(&[Vec<f64>]) -> f64| ModeFactors {
-            capacitance: of(&hatched.matrices.capacitance) / of(&solid.matrices.capacitance),
-            inductance: of(&hatched.matrices.inductance) / of(&solid.matrices.inductance),
+    pub(crate) fn new(line: &PlanarLine, hatched: &Solved, solid: &Solved, solve_s: f64) -> Result<Self, String> {
+        let factors = modes(line).into_iter().enumerate().map(|(i, mode)| {
+            let [with, without] = [hatched, solid].map(|solved| solved.of_mode(&mode, i));
+            ModeFactors { capacitance: with[0] / without[0], inductance: with[1] / without[1] }
+        });
+        let (signal, even) = match factors.collect::<Vec<_>>()[..] {
+            [signal] => (signal, None),
+            [odd, even] => (odd, Some(even)),
+            _ => return Err(format!("a line has one or two traces, not {}", hatched.matrices.capacitance.len())),
         };
-        let (signal, even) = match hatched.matrices.capacitance.len() {
-            1 => (mode(|m| m[0][0]), None),
-            2 => (
-                mode(|m| m[0][0] + m[1][1] - m[0][1] - m[1][0]),
-                Some(mode(|m| m[0][0] + m[1][1] + m[0][1] + m[1][0])),
-            ),
-            traces => return Err(format!("a line has one or two traces, not {traces}")),
-        };
-        let copper_loss = hatched.squares_per_m.zip(solid.squares_per_m).map(|(hatched, solid)| hatched / solid);
+        let copper_loss = hatched.squares_per_m().zip(solid.squares_per_m()).map(|(hatched, solid)| hatched / solid);
         Ok(Self { signal, even, copper_loss, solve_s })
     }
 
@@ -144,11 +143,34 @@ pub(crate) struct Sheets {
     pub hatches: Vec<Option<PlanarHatch>>,
     /// Which of them has the strips.
     pub strips: usize,
+    /// On which side of their sheet the copper of the strips is.
+    pub strips_grow_up: bool,
+}
+
+impl Sheets {
+    /// Whether the copper of a sheet is above it. That of a plane is on the side away from the strips.
+    pub fn grows_up(&self, sheet: usize) -> bool {
+        if sheet == self.strips { self.strips_grow_up } else { sheet > self.strips }
+    }
 }
 
 impl PlanarLine {
     pub fn is_hatched(&self) -> bool {
         self.layers.iter().any(|layer| matches!(layer, PlanarLayer::HatchedPlane(_)))
+    }
+
+    /// Whether all copper is its own mirror image, from one side of the line to the other.
+    pub(crate) fn is_symmetric(&self, sheets: &Sheets) -> bool {
+        let is_same = |a: f64, b: f64| a == b || (a - b).abs() < 1e-12;
+        let is_mirrored = |[from, to]: [f64; 2], other: [f64; 2]| is_same(from, -other[1]) && is_same(to, -other[0]);
+        let on_planes = &self.plane_strips_m;
+        let is_same_strip = |(a, b): (&Strip, &Strip)| is_mirrored(a.y_m, b.y_m) && a.is_signal == b.is_signal;
+        self.strips.iter().zip(self.strips.iter().rev()).all(is_same_strip)
+            && on_planes.iter().zip(on_planes.iter().rev()).all(|(a, b)| is_mirrored(*a, *b))
+            && sheets.hatches.iter().flatten().all(|hatch| {
+                let halves = 2.0 * hatch.shift_m / hatch.period_m();
+                (halves - halves.round()).abs() < 1e-9
+            })
     }
 
     /// Whether it can be solved.
@@ -167,15 +189,25 @@ impl PlanarLine {
         line
     }
 
+    /// The strips are where they face a hatched plane, as that is what makes a difference. Only one above gets them to grow
+    /// down.
     pub(crate) fn sheets(&self) -> Result<Sheets, String> {
+        let from_strips = || self.layers.iter().skip_while(|layer| **layer != PlanarLayer::Strips);
+        let hatches = |layer: &&PlanarLayer| matches!(layer, PlanarLayer::HatchedPlane(_));
+        let above = from_strips().filter(hatches).count();
+        self.sheets_with(above == 0 || self.layers.iter().filter(hatches).count() > above)
+    }
+
+    fn sheets_with(&self, strips_grow_up: bool) -> Result<Sheets, String> {
         let is_strips = |layer: &PlanarLayer| *layer == PlanarLayer::Strips;
         let at = self.layers.iter().position(is_strips).ok_or("the line has no layer with strips")?;
         if self.layers[at + 1..].iter().any(is_strips) {
             return Err("the line has more than one layer with strips".to_owned());
         }
         type Side = (Vec<Vec<Slab>>, Vec<PlanarHatch>, bool);
-        // From the strips outwards: the slabs before each sheet and those behind the last
-        fn walk<'a>(layers: impl Iterator<Item = &'a PlanarLayer>) -> Result<Side, String> {
+        // From the strips outwards: the slabs before each sheet and those behind the last. What is beside copper that is
+        // `grown_m` thick is as the layer that comes next
+        fn walk<'a>(layers: impl Iterator<Item = &'a PlanarLayer>, mut grown_m: f64) -> Result<Side, String> {
             let (mut slabs, mut hatches) = (vec![Vec::new()], Vec::new());
             for layer in layers {
                 match *layer {
@@ -184,7 +216,8 @@ impl PlanarLine {
                             return Err(format!("a layer can't have {thickness_m} m of εr {epsilon_r}"));
                         }
                         if thickness_m > 0.0 {
-                            slabs.last_mut().expect("there is always one").push((thickness_m, epsilon_r));
+                            slabs.last_mut().expect("there is always one").push((thickness_m + grown_m, epsilon_r));
+                            grown_m = 0.0;
                         }
                     }
                     PlanarLayer::Strips => unreachable!("there is only one"),
@@ -195,13 +228,16 @@ impl PlanarLine {
                         let PlanarLayer::HatchedPlane(hatch) = *layer else { return Ok((slabs, hatches, true)) };
                         hatches.push(hatch);
                         slabs.push(Vec::new());
+                        grown_m = hatch.thickness_m;
                     }
                 }
             }
             Ok((slabs, hatches, false))
         }
-        let (mut below, hatches_below, is_solid_below) = walk(self.layers[..at].iter().rev())?;
-        let (mut above, hatches_above, is_solid_above) = walk(self.layers[at + 1..].iter())?;
+        let grown_m = |grows: bool| if grows { self.strip_thickness_m } else { 0.0 };
+        let [grown_below, grown_above] = [!strips_grow_up, strips_grow_up].map(grown_m);
+        let (mut below, hatches_below, is_solid_below) = walk(self.layers[..at].iter().rev(), grown_below)?;
+        let (mut above, hatches_above, is_solid_above) = walk(self.layers[at + 1..].iter(), grown_above)?;
         if hatches_below.len() > 1 || hatches_above.len() > 1 {
             return Err("only the planes right below and above the traces can be hatched".to_owned());
         }
@@ -217,6 +253,7 @@ impl PlanarLine {
             between: Between { outside, inside: upwards.chain(above).collect() },
             hatches: hatches.collect(),
             strips,
+            strips_grow_up,
         };
         self.validate_copper(&sheets)?;
         Ok(sheets)
@@ -264,11 +301,11 @@ impl PlanarLine {
         Ok(())
     }
 
-    /// The capacitance and inductance of the line itself. Copper without thickness has less of the first and more of
-    /// the second than real copper, so [`Self::hatch_effect`] is more useful.
+    /// The capacitance and inductance of the line itself, with flat copper. That has less of the first and more of the
+    /// second than real copper, so [`Self::hatch_effect`] is more useful.
     pub fn matrices(&self) -> Result<PlanarMatrices, String> {
         let sheets = self.sheets()?;
-        Ok(solve(self, &sheets, Grid::new(self, &sheets))?.matrices)
+        solve_flat(self, &sheets, Grid::new(self, &sheets))
     }
 
     /// What the hatches do to the line.
@@ -278,14 +315,21 @@ impl PlanarLine {
         let sheets = self.sheets()?;
         let grid = Grid::new(self, &sheets);
         let hatched = solve(self, &sheets, grid)?;
-        let solid = self.solve_solid(grid)?;
-        HatchEffect::new(&hatched, &solid, 1e-9 * (scope::timing::now_ns() - started_ns) as f64)
+        let solid = self.solve_solid(&sheets, grid)?;
+        HatchEffect::new(self, &hatched, &solid, 1e-9 * (scope::timing::now_ns() - started_ns) as f64)
     }
 
     /// The line over solid planes, with the same cells across as with the hatched ones, so that what they do to the
     /// edges of the traces cancels.
-    pub(crate) fn solve_solid(&self, grid: Grid) -> Result<Solved, String> {
+    pub(crate) fn solve_solid(&self, sheets: &Sheets, grid: Grid) -> Result<Solved, String> {
+        let (line, solid) = self.over_solid_planes(sheets)?;
+        solve(&line, &solid, grid.uniform_along())
+    }
+
+    /// With the copper of the strips on the same side as over the hatched planes.
+    pub(crate) fn over_solid_planes(&self, sheets: &Sheets) -> Result<(Self, Sheets), String> {
         let line = self.with_solid_planes();
-        solve(&line, &line.sheets()?, grid.uniform_along())
+        let solid = line.sheets_with(sheets.strips_grow_up)?;
+        Ok((line, solid))
     }
 }

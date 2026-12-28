@@ -2,10 +2,14 @@
 //!
 //! ```text
 //! solid planes ───────────────────────────────────────────────┐
-//! charge ─────────────────────────────────────────────────────┤
-//! current of the traces ──┬──► loss of the faces ─────────────┼──► HatchEffect
-//! current of the grounds ─┴──► loss of the edges, 2 per sheet ┘
+//! charge ─────────────────────┬──► on the faces ──────────────┼──► HatchEffect
+//!                             └──► at the edges, 2 per sheet ─┤
+//! current of the traces ──┬───┬──► on the faces ──────────────┤
+//! current of the grounds ─┘   └──► at the edges, 2 per sheet ─┘
 //! ```
+//!
+//! What follows the charge and the current is in [`crate::surface`]. There are twice as many edges for a pair that isn't
+//! symmetric.
 //!
 //! The parts are the same functions that [`PlanarLine::hatch_effect`] calls one after the other, so the result is the
 //! same.
@@ -17,15 +21,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     HatchEffect, PlanarLine, PlanarMatrices,
-    current::{Carriers, Circuit, Currents, PartOfCurrents},
+    current::{Carriers, Circuit, CurrentsOfMode, PartOfCurrents},
     grid::Grid,
-    loss::{LossPart, loss_parts},
-    solve::{CHARGE_GROWS, Convolver, Solved, capacitance, copper_of, signal_amps},
+    solve::{Charged, Charges, Convolver, Solved, charged_copper},
+    surface::{OnSurface, SurfacePart, has_loss, modes, of_charge, of_current, surface_parts},
 };
 
 /// From this many cells on, over all sheets with unknowns, a line is cut into parts. With workers to spare, that takes
-/// about half as long for any line. But the loss only starts once a page asks how far it is, which is in its next frame,
-/// up to 17 ms later. Here, about 20 ms are saved on native and 30 to 50 ms in the browser.
+/// about half as long for any line. But what needs the charge and the currents only starts once a page asks how far it
+/// is, which is in its next frame, up to 17 ms later. Here, about 20 ms are saved on native and 30 to 50 ms in the
+/// browser.
 const LARGE: usize = 20_000;
 
 impl Job for PlanarLine {
@@ -43,8 +48,10 @@ enum Part {
     Solid,
     Charge,
     Current(Carriers),
-    /// With [`LossPart::needs`] of the currents.
-    Loss(LossPart, Currents),
+    /// With [`SurfacePart::of_charges`].
+    OfCharge(SurfacePart, Vec<Vec<f64>>),
+    /// With [`SurfacePart::of_currents`].
+    OfCurrent(SurfacePart, Vec<CurrentsOfMode>),
 }
 
 /// One of the parts that [`PlanarLine::start`] cuts a large line into.
@@ -57,9 +64,10 @@ pub struct HatchPart {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 enum Output {
     Solid(Solved),
-    Charge(Vec<Vec<f64>>),
+    Charge(Charged),
     Current(PartOfCurrents),
-    Loss(f64),
+    /// For each mode.
+    Surface([OnSurface; 2]),
 }
 
 /// What a [`HatchPart`] gives.
@@ -88,18 +96,22 @@ impl HatchPart {
         let grid = Grid::new(line, sheets);
         let mut convolver = Convolver::new(grid, sheets.hatches.len());
         Ok(match self.part {
-            Part::Solid => Output::Solid(line.solve_solid(grid)?),
+            Part::Solid => Output::Solid(line.solve_solid(sheets, grid)?),
             Part::Charge => {
-                let copper = copper_of(line, sheets, &grid, |_| CHARGE_GROWS);
-                Output::Charge(capacitance(line, sheets, &mut convolver, &copper)?)
+                let charges = Charges::new(sheets, &convolver, &charged_copper(line, sheets, &grid));
+                Output::Charge(charges.of_modes(line, &mut convolver, &modes(line))?)
             }
             Part::Current(carriers) => {
                 let circuit = Circuit::new(line, sheets, &convolver)?;
-                Output::Current(circuit.solve_part(&mut convolver, carriers, &signal_amps(line))?)
+                Output::Current(circuit.solve_part(&mut convolver, carriers, &modes(line))?)
             }
-            Part::Loss(part, currents) => {
+            Part::OfCharge(part, charge) => {
+                let charges = Charges::new(sheets, &convolver, &charged_copper(line, sheets, &grid));
+                Output::Surface(of_charge(part, line, sheets, &charges, &mut convolver, &charge)?)
+            }
+            Part::OfCurrent(part, currents) => {
                 let circuit = Circuit::new(line, sheets, &convolver)?;
-                Output::Loss(part.squares_per_m(line, sheets, &circuit, &mut convolver, &currents)?)
+                Output::Surface(of_current(part, line, sheets, &circuit, &mut convolver, &currents)?)
             }
         })
     }
@@ -134,25 +146,32 @@ impl PlanarLine {
         let currents = [Carriers::Traces, Carriers::Grounds].map(|carriers| start(Part::Current(carriers)));
         let others = [Part::Charge, Part::Solid].map(start);
 
+        let sheets = self.sheets()?;
+        let parts = surface_parts(&self, &sheets);
+        let [charge, solid] = others;
         let [traces, grounds] = currents;
         let Output::Current(traces) = output_of(traces, &mut solve_s).await? else { return Err(wrong()) };
         let Output::Current(grounds) = output_of(grounds, &mut solve_s).await? else { return Err(wrong()) };
         let currents = traces.with_grounds(grounds);
-        let parts = loss_parts(&self, &self.sheets()?);
-        let loss = parts.map(|parts| -> Vec<_> {
-            parts.into_iter().map(|part| start(Part::Loss(part, part.needs(&currents)))).collect()
-        });
+        let of_current = |&part: &SurfacePart| start(Part::OfCurrent(part, part.of_currents(&currents.modes)));
+        let of_current: Vec<_> = parts.iter().map(of_current).collect();
+        let Output::Charge(charged) = output_of(charge, &mut solve_s).await? else { return Err(wrong()) };
+        let of_charge = |&part: &SurfacePart| start(Part::OfCharge(part, part.of_charges(&charged.modes)));
+        let of_charge: Vec<_> = parts.iter().map(of_charge).collect();
 
-        let [charge, solid] = others;
-        let Output::Charge(capacitance) = output_of(charge, &mut solve_s).await? else { return Err(wrong()) };
         let Output::Solid(solid) = output_of(solid, &mut solve_s).await? else { return Err(wrong()) };
-        let mut squares_per_m = None;
-        for part in loss.into_iter().flatten() {
-            let Output::Loss(squares) = output_of(part, &mut solve_s).await? else { return Err(wrong()) };
-            *squares_per_m.get_or_insert(0.0) += squares;
+        let mut hatched = Solved {
+            matrices: PlanarMatrices { capacitance: charged.capacitance, inductance: currents.inductance },
+            on_surface: Default::default(),
+            has_loss: has_loss(&self, &sheets),
+        };
+        for (modes, parts) in hatched.on_surface.iter_mut().zip([of_charge, of_current]) {
+            for part in parts {
+                let Output::Surface(part) = output_of(part, &mut solve_s).await? else { return Err(wrong()) };
+                modes.iter_mut().zip(part).for_each(|(mode, part)| *mode += part);
+            }
         }
-        let matrices = PlanarMatrices { capacitance, inductance: currents.inductance };
-        HatchEffect::new(&Solved { matrices, squares_per_m }, &solid, solve_s)
+        HatchEffect::new(&self, &hatched, &solid, solve_s)
     }
 }
 

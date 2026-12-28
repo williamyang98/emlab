@@ -89,7 +89,54 @@ fn a_solid_plane_agrees_with_the_formula() {
 fn copper_without_thickness_has_no_loss() {
     let line = microstrip(hatch(0.2, 0.6, true, 0.0), 4.4, single(0.34));
     let without = effect(&PlanarLine { strip_thickness_m: 0.0, ..line.clone() });
-    assert_eq!((without.copper_loss, without.signal), (None, effect(&line).signal));
+    assert_eq!(without.copper_loss, None);
+    assert!(without.signal != effect(&line).signal && effect(&line).copper_loss.is_some());
+}
+
+/// The references are finite differences in the volume with thick copper, for hatches at 0°. Their cells were made finer
+/// until what is left is about 0.3 %. Flat copper gives up to 4 % more here, and nothing is fitted to these lines.
+#[test]
+fn thick_copper_agrees_with_the_volume() {
+    let um = |values: [f64; 2]| strip(1e-3 * values[0], 1e-3 * values[1], true);
+    // 15 µm of copper on a flexible board, whose dielectric is only 25 µm. The pair is over bars, or beside them
+    let flexible = |shift_mm: f64, copper: [f64; 2]| {
+        let slab = |um: f64, epsilon_r: f64| PlanarLayer::Dielectric { thickness_m: um * 1e-6, epsilon_r };
+        let PlanarLayer::HatchedPlane(plane) = hatch(0.105, 0.395, false, shift_mm) else { unreachable!() };
+        let plane = PlanarLayer::HatchedPlane(PlanarHatch { thickness_m: copper[0] * 1e-6, ..plane });
+        PlanarLine {
+            layers: vec![
+                slab(12.5, 3.4), slab(25.0, 3.3), plane, slab(25.0, 3.2), PlanarLayer::Strips, slab(25.0, 3.3), slab(12.5, 3.4),
+            ],
+            strips: vec![um([-120.0, -50.0]), um([50.0, 120.0])],
+            strip_thickness_m: copper[1] * 1e-6,
+            ..microstrip(core(4.4), 4.4, vec![])
+        }
+    };
+    let fr4 = |bar_mm: f64, gap_mm: f64, shift_mm: f64| microstrip(hatch(bar_mm, gap_mm, false, shift_mm), 4.4, single(0.34));
+    let cases = [
+        (flexible(0.0, [4.0, 0.0]), [0.7275, 1.4595], 0.005),
+        (flexible(0.0, [15.0, 0.0]), [0.7411, 1.4345], 0.015),
+        (flexible(0.25, [15.0, 0.0]), [0.6685, 1.6332], 0.01),
+        (flexible(0.0, [15.0, 15.0]), [0.7507, 1.4192], 0.01),
+        // The worst: thick traces that are close to each other, with nothing below them
+        (flexible(0.25, [15.0, 15.0]), [0.6858, 1.5896], 0.03),
+        (fr4(0.2, 0.6, 0.0), [0.9020, 1.1258], 0.005),
+        (fr4(0.2, 0.6, 0.4), [0.7857, 1.2530], 0.01),
+        // Bars as thick as their openings are deep
+        (fr4(0.1, 0.2, 0.0), [0.9528, 1.0488], 0.005),
+        (fr4(0.05, 0.15, 0.0), [0.9529, 1.0469], 0.005),
+    ];
+    std::thread::scope(|scope| {
+        for (line, [capacitance, inductance], limit) in cases {
+            scope.spawn(move || {
+                let found = effect(&line).signal;
+                let is_right = is_near(found.capacitance, capacitance, limit) && is_near(found.inductance, inductance, limit);
+                assert!(is_right, "{found:?}, not {capacitance} and {inductance} for {line:?}");
+                let expected = (inductance / capacitance).sqrt();
+                assert!(is_near(found.impedance(), expected, 0.021), "{}, not {expected}", found.impedance());
+            });
+        }
+    });
 }
 
 #[test]

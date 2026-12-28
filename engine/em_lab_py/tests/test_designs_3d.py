@@ -186,7 +186,9 @@ def test_a_hatched_plane_can_be_seen_from_above() -> None:
     shape = (len(inductance), *plane.copper.shape)
     assert trace.stream_a.shape == trace.current_a_per_m.shape == plane.flux_t.shape == shape
     assert inductance[0] > inductance[-1]
-    assert inductance[-1] / seen.solid.inductance_h_per_m[-1] == pytest.approx(seen.inductance_factor)
+    # The pictures have flat copper. With its thickness, the openings change less
+    flat = inductance[-1] / seen.solid.inductance_h_per_m[-1]
+    assert 0.95 * flat < seen.inductance_factor < flat
 
     with pytest.raises(ValueError, match="hatched plane"):
         transmission_line_2d.hatch_pictures(solid)

@@ -8,14 +8,13 @@ use crate::{
     layers::{Between, Matrix, inverse},
     line::{PlanarLine, Sheets},
     solve::{
-        Apply, CURRENT_GROWS, Convolver, Kernel, TOLERANCE, copper_of, dot, is_mirrored, mirrored, signals, solve_linear,
+        Apply, CURRENT_GROWS, Convolver, Kernel, NUMBER_TOLERANCE, Solution, TOLERANCE, copper_of, dot, is_mirrored,
+        mirrored, signals, solve_linear,
     },
 };
 
 /// See `CHARGE_AT_EDGES`.
 const CURRENT_AT_EDGES: f64 = 0.55;
-/// The residual for [`Circuit::loop_inductance`]. That is one number, whose error is about the square of this.
-const LOOP_TOLERANCE: f64 = 2e-3;
 /// What a cell weighs in the preconditioner if it is only partly copper, and by how much to multiply one over the
 /// resistance of its rest. The solution is the same with any. These were found by counting rounds: up to 40 % fewer
 /// than with 1 and 1, and close to the best for `line_hatched/thin_pair_guards` and all of `line_hatched/presets`.
@@ -113,21 +112,20 @@ impl Unknowns {
         opening_of
     }
 
-    /// What was found for the conductor on the other side of the line, if all copper is the same there.
-    fn mirrored(&self, grid: &Grid, found: &Found) -> Found {
+    /// `values` for the conductor on the other side of the line, if all copper is the same there.
+    fn mirrored(&self, grid: &Grid, values: &[f64]) -> Vec<f64> {
         let cells = self.cells();
-        let mut unknowns = mirrored(grid, &found.unknowns[..cells], -1.0);
+        let mut unknowns = mirrored(grid, &values[..cells], -1.0);
         unknowns.resize(self.len(), 0.0);
         let opening_of = self.opening_of_cells();
         for &(cell, at) in &self.open {
             let cell = cell as usize;
             let on_sheet = cell % grid.cells();
             if let Some(other) = opening_of[cell - on_sheet + grid.across_the_line(on_sheet)] {
-                unknowns[cells + at as usize] = -found.unknowns[cells + other];
+                unknowns[cells + at as usize] = -values[cells + other];
             }
         }
-        let through = mirrored(grid, &found.flow.through, -1.0);
-        Found { flow: Flow { through, net: found.flow.net.clone() }, unknowns, missing: found.missing }
+        unknowns
     }
 
     /// Unknowns that were found for `other` copper, which has its edges somewhere else, as a guess for this one.
@@ -180,8 +178,6 @@ pub(crate) struct Circuit<'a> {
 struct Found {
     flow: Flow,
     unknowns: Vec<f64>,
-    /// How much of its energy [`Circuit::energy`] doesn't know about, as the search stopped before the end.
-    missing: f64,
 }
 
 /// Some of the conductors of a [`Circuit`]. What each one does is solved on its own, so these are two parts of the work.
@@ -198,20 +194,24 @@ pub(crate) struct PartOfCurrents {
     /// Of each of them with each conductor (H/m). Each ground is eliminated from the rows before its own.
     energies: Vec<Vec<f64>>,
     /// As in [`Currents`], for these conductors only.
-    amps: Vec<f64>,
-    flow: Flow,
-    unknowns: Vec<f64>,
+    modes: Vec<CurrentsOfMode>,
 }
 
 /// The currents of a [`Circuit`] for some amperes on the traces.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct Currents {
-    /// Of the traces with each other, whatever they carry (H/m).
-    pub inductance: Vec<Vec<f64>>,
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct CurrentsOfMode {
     /// What each conductor carries.
     pub amps: Vec<f64>,
     pub flow: Flow,
     pub unknowns: Vec<f64>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Currents {
+    /// Of the traces with each other, whatever they carry (H/m).
+    pub inductance: Vec<Vec<f64>>,
+    /// For each of the modes that were asked for.
+    pub modes: Vec<CurrentsOfMode>,
 }
 
 impl<'a> Circuit<'a> {
@@ -316,7 +316,7 @@ impl<'a> Circuit<'a> {
         guess: Option<Vec<f64>>,
         tolerance: f64,
         watch: impl FnMut(&[f64]),
-    ) -> Result<Found, String> {
+    ) -> Result<Solution, String> {
         let mut picture = pattern.fixed.clone();
         convolver.apply(&self.through_of, &mut picture);
         let mut rhs = vec![0.0; unknowns.len()];
@@ -330,9 +330,7 @@ impl<'a> Circuit<'a> {
             let own = unknowns.rest[what.index()].iter().zip(vector);
             product.iter_mut().zip(own).for_each(|(product, (rest, value))| *product += rest * value);
         };
-        let solution = solve_linear(&rhs, guess, tolerance, apply, watch)?;
-        let flow = self.flow(convolver, unknowns, pattern, &solution.x);
-        Ok(Found { flow, unknowns: solution.x, missing: solution.missing })
+        solve_linear(&rhs, guess, tolerance, apply, watch)
     }
 
     fn flow(&self, convolver: &mut Convolver, unknowns: &Unknowns, pattern: &Pattern, values: &[f64]) -> Flow {
@@ -353,10 +351,10 @@ impl<'a> Circuit<'a> {
         MU_0_SI * ((dot(&other.fixed, &flow.through) - missing) * grid.sum_to_per_metre() + uniform / grid.width_m)
     }
 
-    /// The currents for these amperes on each trace.
-    pub fn solve(&self, convolver: &mut Convolver, traces: &[f64]) -> Result<Currents, String> {
-        let of_traces = self.solve_part(convolver, Carriers::Traces, traces)?;
-        Ok(of_traces.with_grounds(self.solve_part(convolver, Carriers::Grounds, traces)?))
+    /// The currents for the amperes on each trace, which each of the `modes` has.
+    pub fn solve(&self, convolver: &mut Convolver, modes: &[Vec<f64>]) -> Result<Currents, String> {
+        let of_traces = self.solve_part(convolver, Carriers::Traces, modes)?;
+        Ok(of_traces.with_grounds(self.solve_part(convolver, Carriers::Grounds, modes)?))
     }
 
     /// One of the two parts of [`Self::solve`], in any order.
@@ -364,7 +362,7 @@ impl<'a> Circuit<'a> {
         &self,
         convolver: &mut Convolver,
         carriers: Carriers,
-        traces: &[f64],
+        modes: &[Vec<f64>],
     ) -> Result<PartOfCurrents, String> {
         scope::scope!("planar::current");
         let Self { copper, unknowns, .. } = self;
@@ -384,37 +382,46 @@ impl<'a> Circuit<'a> {
             let is_mirror = |other: &&Pattern| pattern.net == other.net && is_mirrored(&grid, &pattern.fixed, &other.fixed, -1.0);
             let same = own.iter().zip(&found).find(|(other, _)| is_symmetric && is_mirror(other));
             found.push(match same {
-                Some((_, same)) => unknowns.mirrored(&grid, same),
-                None => self.find(convolver, unknowns, pattern, None, TOLERANCE, |_| ())?,
+                Some((_, Found { flow, unknowns: values })) => {
+                    let flow = Flow { through: mirrored(&grid, &flow.through, -1.0), net: flow.net.clone() };
+                    Found { flow, unknowns: unknowns.mirrored(&grid, values) }
+                }
+                None => {
+                    let values = self.find(convolver, unknowns, pattern, None, TOLERANCE, |_| ())?.x;
+                    Found { flow: self.flow(convolver, unknowns, pattern, &values), unknowns: values }
+                }
             });
         }
         let row = |found: &Found| patterns.iter().map(|other| self.energy(convolver, &found.flow, other, 0.0)).collect();
         let mut energies: Vec<Vec<f64>> = found.iter().map(row).collect();
-        let amps = match carriers {
-            Carriers::Traces => traces.to_vec(),
-            Carriers::Grounds => {
-                for ground in (1..energies.len()).rev() {
-                    let (before, own) = energies.split_at_mut(ground);
-                    before.iter_mut().for_each(|row| eliminate(row, &own[0], first + ground));
-                }
-                let mut amps = traces.to_vec();
+        if let Carriers::Grounds = carriers {
+            for ground in (1..energies.len()).rev() {
+                let (before, own) = energies.split_at_mut(ground);
+                before.iter_mut().for_each(|row| eliminate(row, &own[0], first + ground));
+            }
+        }
+        let of_mode = |traces: &Vec<f64>| {
+            let mut amps = traces.clone();
+            if let Carriers::Grounds = carriers {
                 for own in &energies {
                     let ground = amps.len();
                     amps.push(-dot(&own[..ground], &amps) / own[ground]);
                 }
-                amps.split_off(first)
+                amps = amps.split_off(first);
             }
+            let sum = |of: fn(&Found) -> &[f64]| {
+                let mut sum = Vec::new();
+                for (found, amps) in found.iter().zip(&amps) {
+                    sum.resize(of(found).len(), 0.0);
+                    add(&mut sum, *amps, of(found));
+                }
+                sum
+            };
+            let flow = Flow { through: sum(|found| &found.flow.through), net: sum(|found| &found.flow.net) };
+            CurrentsOfMode { flow, unknowns: sum(|found| &found.unknowns), amps }
         };
-        let sum = |of: fn(&Found) -> &[f64]| {
-            let mut sum = Vec::new();
-            for (found, amps) in found.iter().zip(&amps) {
-                sum.resize(of(found).len(), 0.0);
-                add(&mut sum, *amps, of(found));
-            }
-            sum
-        };
-        let flow = Flow { through: sum(|found| &found.flow.through), net: sum(|found| &found.flow.net) };
-        Ok(PartOfCurrents { energies, flow, unknowns: sum(|found| &found.unknowns), amps })
+        let modes = modes.iter().map(of_mode).collect();
+        Ok(PartOfCurrents { energies, modes })
     }
 
     /// The field for these amperes on each conductor after each round of the search, and the inductance of the loop that
@@ -437,18 +444,27 @@ impl<'a> Circuit<'a> {
     }
 
     /// The inductance of the loop that the amperes of `currents` make on `copper`, whose edges are not far from where
-    /// they are for `currents` (H/m, times A²).
-    pub fn loop_inductance(
+    /// they are for `currents` (H/m, times A²). And that with the loop of the `mirrored_amps`, if there are any: then all
+    /// copper is its own mirror image.
+    pub fn energies_with(
         &self,
         convolver: &mut Convolver,
         copper: &[Copper],
-        currents: &Currents,
-    ) -> Result<f64, String> {
+        currents: &CurrentsOfMode,
+        mirrored_amps: &[f64],
+    ) -> Result<[f64; 2], String> {
         let pattern = self.pattern(convolver, copper, &currents.amps);
         let unknowns = Unknowns::new(&convolver.grid, copper);
         let guess = unknowns.guess(&self.unknowns, &currents.unknowns);
-        let found = self.find(convolver, &unknowns, &pattern, Some(guess), LOOP_TOLERANCE, |_| ())?;
-        Ok(self.energy(convolver, &found.flow, &pattern, found.missing))
+        let found = self.find(convolver, &unknowns, &pattern, Some(guess), NUMBER_TOLERANCE, |_| ())?;
+        let flow = self.flow(convolver, &unknowns, &pattern, &found.x);
+        let own = self.energy(convolver, &flow, &pattern, found.missing());
+        if mirrored_amps.is_empty() {
+            return Ok([own, 0.0]);
+        }
+        let grid = convolver.grid;
+        let missing = found.missing_across(|values| unknowns.mirrored(&grid, values));
+        Ok([own, self.energy(convolver, &flow, &self.pattern(convolver, copper, mirrored_amps), missing)])
     }
 }
 
@@ -463,19 +479,21 @@ fn add(sum: &mut [f64], times: f64, values: &[f64]) {
 }
 
 impl PartOfCurrents {
-    /// The whole, from what is solved for the traces and for the grounds, with the same amperes.
+    /// The whole, from what is solved for the traces and for the grounds, with the same modes.
     pub fn with_grounds(self, grounds: Self) -> Currents {
-        let Self { mut energies, mut amps, mut flow, mut unknowns } = self;
-        let traces = amps.len();
+        let Self { mut energies, mut modes } = self;
+        let traces = energies.len();
         for (i, own) in grounds.energies.iter().enumerate().rev() {
             energies.iter_mut().for_each(|row| eliminate(row, own, traces + i));
         }
         energies.iter_mut().for_each(|row| row.truncate(traces));
         // They already have their amperes
-        add(&mut flow.through, 1.0, &grounds.flow.through);
-        add(&mut flow.net, 1.0, &grounds.flow.net);
-        add(&mut unknowns, 1.0, &grounds.unknowns);
-        amps.extend(grounds.amps);
-        Currents { inductance: energies, amps, flow, unknowns }
+        for (mode, grounds) in modes.iter_mut().zip(grounds.modes) {
+            add(&mut mode.flow.through, 1.0, &grounds.flow.through);
+            add(&mut mode.flow.net, 1.0, &grounds.flow.net);
+            add(&mut mode.unknowns, 1.0, &grounds.unknowns);
+            mode.amps.extend(grounds.amps);
+        }
+        Currents { inductance: energies, modes }
     }
 }

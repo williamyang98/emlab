@@ -112,12 +112,20 @@ impl Between {
         }
     }
 
-    /// Mean relative permittivity right beside each sheet.
+    /// Relative permittivity right below or above a sheet.
+    pub fn permittivity_beside(&self, sheet: usize, is_above: bool) -> f64 {
+        let slab = match is_above {
+            false if sheet == 0 => self.outside[0].0.first(),
+            false => self.inside[sheet - 1].last(),
+            true if sheet + 1 == self.sheets() => self.outside[1].0.first(),
+            true => self.inside[sheet].first(),
+        };
+        slab.map_or(1.0, |slab| slab.1)
+    }
+
+    /// The mean of both sides.
     pub fn permittivity_at(&self, sheet: usize) -> f64 {
-        let er = |slab: Option<&Slab>| slab.map_or(1.0, |slab| slab.1);
-        let below = if sheet == 0 { self.outside[0].0.first() } else { self.inside[sheet - 1].last() };
-        let above = if sheet + 1 == self.sheets() { self.outside[1].0.first() } else { self.inside[sheet].first() };
-        0.5 * (er(below) + er(above))
+        0.5 * (self.permittivity_beside(sheet, false) + self.permittivity_beside(sheet, true))
     }
 }
 
