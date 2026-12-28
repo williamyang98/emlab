@@ -40,6 +40,11 @@ the trace is too far away to tell its bars apart.
 
 ## Step by step
 
+<!--@include: ../svgs/hatched_planes/steps.svg-->
+
+*The steps for the microstrip of the [example](#an-example). The planes are seen from above, with the edges of the trace dashed.
+Stronger blue is more charge, and a tenth of the current flows between two lines.*
+
 1. **Take one period of the hatch.** The hatch repeats along the line, so what happens in one period happens in all of them.
 2. **Cut it into cells.** The traces and each hatched plane are flat sheets, seen from above. Each of their cells is copper or
    opening.
@@ -67,6 +72,17 @@ $$
 **Why not use the $C$ and $L$ of the planar solver directly?** Its copper is flat, while 2D knows the thickness of the trace, its
 slanted sides and the solder mask. What the planar solver leaves out is nearly the same with and without openings, and so is the
 error of its cells. So both drop out of the ratios.
+
+### The charge, round by round
+
+<!--@include: ../svgs/hatched_planes/rounds.svg-->
+
+*The charge of step 3 for the [example](#an-example), on the hatched plane. Round 1 isn't shown, as it adds hardly any charge.*
+
+- **After round 2** there is too little charge. The trace lifts the voltage of the whole plane, where it should be 0 V.
+- **Rounds 3 and 4** add charge below the trace and at the edges of the openings. Far from the
+  trace there is too much at first, which later rounds take away again.
+- **In the last round** all copper has its voltage, and $C$ doesn't change any more.
 
 ### Look at it
 
@@ -111,6 +127,13 @@ FFT is the usual shortcut for a blur:
 2. A blur only makes each wave weaker or stronger. So each is multiplied by one number, which depends on its wavelength and the
    layers of the board.
 3. Another FFT turns the waves back into a picture: the voltage.
+
+<!--@include: ../svgs/hatched_planes/fft.svg-->
+
+*A cut across the trace of the [example](#an-example), with a solid plane, once the charge is found. "3 per mm" is a wave that
+repeats three times in a millimetre.*
+
+With a hatched plane, the waves of the charge on each layer also reach the other one. Then there is a number for each pair of layers.
 
 This gives the same result with about a thousand times less work. Step 4 uses it too, to get the magnetic field from the current.
 
@@ -198,6 +221,15 @@ This takes all grounds as connected. The guards are at ground everywhere, as in 
 The charge and the current share their code (`solve.rs`). The way to correct a guess is called conjugate gradients. It only needs
 to know what a guess leads to, which takes an FFT and one back, so no matrix is stored. If all cells were copper, the answer
 would be known at once. Each correction starts from that, so 10 to 30 of them are enough.
+
+<!--@include: ../svgs/hatched_planes/convergence.svg-->
+
+*The [example](#an-example), with the worst voltage of all copper after each round. A solid plane has copper everywhere, so only
+the trace is left to find.*
+
+- **All copper can be off by the same voltage** while the search goes on, as nothing holds it at 0 V without a solid plane. In
+  round 5 of the example that is 4.4 V. It doesn't change $C$, which only depends on the voltage between the trace and the plane, so the
+  figures and the 2D Workbench leave it out.
 
 - **The cells** are a quarter of the narrowest bar, gap, trace or height, and larger if there would be more than 160,000 on a
   sheet (`grid.rs`).
@@ -351,5 +383,6 @@ plane too. The other hatches with thick copper, the limits of the tests, and wha
 | `engine/planar_mom/src/pictures.rs` | The charge after each round and the current, kept to look at |
 | `engine/transmission_line_2d/src/hatched.rs` | Step 6: makes the `PlanarLine` of a design, and applies the effect |
 | `engine/page_line/src/hatch_view.rs` | The steps and views in the 2D Workbench |
+| `web_app/scripts/draw_hatch_figures.py` | Draws the figures of the steps, the rounds and the FFT from the solver. Run it again when that changes |
 
 It runs [as a job](./web_workers) of its own beside those of the fields, so it doesn't hold up the page.
