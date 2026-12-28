@@ -8,5 +8,5 @@ description = "The 2D solver for PCB transmission lines (microstrip, stripline, 
 electrostatic_2d = { path = "../electrostatic_2d" }
 line_design = { path = "../line_design" }
 pcb_stackup = { path = "../pcb_stackup" }
-planar_line = { path = "../planar_line" }
+planar_mom = { path = "../planar_mom" }
 rf_math = { path = "../rf_math" }

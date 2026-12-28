@@ -1,8 +1,8 @@
 [package]
-name = "planar_line"
+name = "planar_mom"
 version = "0.1.0"
 edition = "2024"
-description = "Planar solver for what hatched planes do to the capacitance and inductance of a PCB line"
+description = "Planar method of moments (MoM) for what hatched planes do to a PCB line, solved by conjugate gradients with FFTs"
 
 [dependencies]
 job_pool = { path = "../job_pool" }

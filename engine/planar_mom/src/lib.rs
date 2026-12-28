@@ -1,4 +1,5 @@
-//! What hatched planes do to a line. A planar solver: all copper is flat sheets between flat layers.
+//! What hatched planes do to a line, with a planar method of moments (MoM): all copper is flat sheets between flat
+//! layers, and only the copper has unknowns. Conjugate gradients solve for them, with FFTs in each round.
 //!
 //! ```text
 //! PlanarLine ──► one period of the hatch, as pixels ──► charge ──► capacitance ──┐
@@ -16,7 +17,7 @@
 //!
 //! [`HatchPictures`] keeps the charge and the current themselves, to look at.
 //!
-//! @design(planar_line)
+//! @design(planar_mom)
 
 mod current;
 mod fft;

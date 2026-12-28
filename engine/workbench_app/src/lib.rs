@@ -8,8 +8,8 @@ pub mod app;
 /// @design(web_workers)
 pub fn register_jobs() {
     job_pool::register::<electrostatic_2d::SolveJob>();
-    job_pool::register::<planar_line::PlanarLine>();
-    job_pool::register::<planar_line::HatchPicturesJob>();
+    job_pool::register::<planar_mom::PlanarLine>();
+    job_pool::register::<planar_mom::HatchPicturesJob>();
     pcb_import::register_jobs();
     test_catalog::register_jobs();
     via_3d::register_jobs();

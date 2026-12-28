@@ -197,9 +197,9 @@ across it with `angle_deg=0`. `shift_m` moves the trace sideways from where bars
 
 3D places its ports over copper [by itself](../design/line_page#hatched-planes-in-3d). In 2D the
 fields and the loss tangent are those of solid planes, and the loss of the copper has what the hatch adds: see
-[how it works](../design/planar_line).
+[how it works](../design/planar_mom).
 
-`hatch_pictures` has the charge and the current on the copper from above, which the 2D Workbench [shows](../design/planar_line#look-at-it):
+`hatch_pictures` has the charge and the current on the copper from above, which the 2D Workbench [shows](../design/planar_mom#look-at-it):
 
 ```python
 seen = line_2d.hatch_pictures(hatched)

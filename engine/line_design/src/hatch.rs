@@ -35,7 +35,7 @@ impl HatchAngle {
 /// The pattern of a hatched plane: bars with square openings between them.
 ///
 /// The return current has to go around the openings, and less of the plane faces the trace. So the impedance is higher
-/// than over solid copper. A cut through the line can't show that, so 2D adds what `planar_line` gives for the openings.
+/// than over solid copper. A cut through the line can't show that, so 2D adds what `planar_mom` gives for the openings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlaneHatch {
     /// Width of each bar (metres).

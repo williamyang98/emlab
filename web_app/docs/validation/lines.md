@@ -64,7 +64,7 @@ The limit is 2 % for all of them. Three things matter for how close they are:
 ## Hatched planes
 
 There is no formula for them. **No reference from someone else, and no measurement, is compared yet.** But our two solvers
-work in very different ways: 3D cuts the openings into the plane, and 2D [solves a period from above](../design/planar_line).
+work in very different ways: 3D cuts the openings into the plane, and 2D [solves a period from above](../design/planar_mom).
 
 **2D and 3D agree within 2.5 % for single traces.** This microstrip is 0.34 mm wide and 0.2 mm above its plane, with cells of
 0.025 mm in 3D:
@@ -86,7 +86,7 @@ work in very different ways: 3D cuts the openings into the plane, and 2D [solves
 
 **With thin copper, pairs, guards and striplines agree too.** What a hatch adds to the impedance is within 0.7 % of 3D for 13 of
 15 lines and modes. The even mode of a microstrip pair is 2.1 % off, and a stripline with both planes hatched 1.7 %. All of them
-are in [Hatched Planes in 2D](../design/planar_line#compared-with-3d), with the capacitance and inductance apart. There 3D is the
+are in [Hatched Planes in 2D](../design/planar_mom#compared-with-3d), with the capacitance and inductance apart. There 3D is the
 less certain one: between two planes, it reads up to 3 % higher if its ports measure from the hatched one instead of the solid one.
 
 **The charge agrees with a third way to solve it.** Finite differences in the whole volume, without any FDTD or port, with cells
@@ -308,7 +308,7 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 | Where | What | In CI? |
 | --- | --- | --- |
 | `engine/transmission_line_2d/tests/transmission_line_2d_pipeline.rs` | Lines and pairs in 2D, and their loss | Yes |
-| `engine/planar_line/tests/planar_line.rs` | What hatched planes change, against the solve of the volume | Yes |
+| `engine/planar_mom/tests/planar_mom.rs` | What hatched planes change, against the solve of the volume | Yes |
 | `engine/via_25d/tests/dielectric_loss.rs` | Loss of the dielectric along the traces beside a via, in 2D | Yes |
 | `engine/via_25d/tests/copper_loss.rs` | Loss of the copper of those traces, in 2D | Yes |
 | `engine/electrostatic_2d/tests/pipeline.rs` | Loss of the copper of a square cable and of slanted sides, in 2D | Yes |

@@ -1,8 +1,8 @@
 # Hatched Planes in 2D
 
 How the 2D results of a line get a hatched plane, step by step, and how close that is to 3D. A cut through such a line has a
-bar in one place and an opening in the next, so no cut shows what the line is like. `engine/planar_line` looks at the planes
-from above instead.
+bar in one place and an opening in the next, so no cut shows what the line is like. `engine/planar_mom` looks at the planes
+from above instead. It is a planar method of moments (MoM): only the copper has unknowns, and not the space around it.
 
 ## In short
 
@@ -341,13 +341,13 @@ plane too. The other hatches with thick copper, the limits of the tests, and wha
 
 | File | What it has |
 | --- | --- |
-| `engine/planar_line/src/line.rs` | `PlanarLine`, its checks, and `HatchEffect`: what comes out |
-| `engine/planar_line/src/layers.rs` | From charge to voltage: what flat layers do to a wave of each length |
-| `engine/planar_line/src/pixels.rs` | Step 2: how many pixels, and what is copper |
-| `engine/planar_line/src/solve.rs` | Step 3: the charge, and the search that it shares with the current |
-| `engine/planar_line/src/current.rs` | Step 4: the current |
-| `engine/planar_line/src/loss.rs` | The loss of the copper |
-| `engine/planar_line/src/pictures.rs` | The charge after each round and the current, kept to look at |
+| `engine/planar_mom/src/line.rs` | `PlanarLine`, its checks, and `HatchEffect`: what comes out |
+| `engine/planar_mom/src/layers.rs` | From charge to voltage: what flat layers do to a wave of each length |
+| `engine/planar_mom/src/pixels.rs` | Step 2: how many pixels, and what is copper |
+| `engine/planar_mom/src/solve.rs` | Step 3: the charge, and the search that it shares with the current |
+| `engine/planar_mom/src/current.rs` | Step 4: the current |
+| `engine/planar_mom/src/loss.rs` | The loss of the copper |
+| `engine/planar_mom/src/pictures.rs` | The charge after each round and the current, kept to look at |
 | `engine/transmission_line_2d/src/hatched.rs` | Step 6: makes the `PlanarLine` of a design, and applies the effect |
 | `engine/page_line/src/hatch_view.rs` | The steps and views in the 2D Workbench |
 

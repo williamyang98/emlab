@@ -2,7 +2,7 @@
 
 use electrostatic_2d::TemResults2d;
 use pcb_stackup::StackupLayerKind;
-use planar_line::{HatchEffect, HatchPicturesJob, PlanarHatch, PlanarLayer, PlanarLine, PlanarMode, Strip};
+use planar_mom::{HatchEffect, HatchPicturesJob, PlanarHatch, PlanarLayer, PlanarLine, PlanarMode, Strip};
 
 use crate::{HatchAngle, Line2d, PlaneHatch};
 
@@ -17,7 +17,7 @@ fn planar_hatch(hatch: PlaneHatch, thickness_m: f64) -> PlanarHatch {
 }
 
 impl Line2d {
-    /// The line for [`planar_line`], or `None` if all of its planes are solid. It has the whole board, as the field goes
+    /// The line for [`planar_mom`], or `None` if all of its planes are solid. It has the whole board, as the field goes
     /// through a hatched plane to what is behind it.
     pub fn planar(&self) -> Result<Option<PlanarLine>, String> {
         if !self.is_hatched() {
@@ -64,7 +64,7 @@ impl Line2d {
 /// `results` of the line with solid planes, with what `effect` says the hatches change. The fields stay those of solid
 /// planes, and so does the loss tangent.
 pub(crate) fn with_hatches(results: TemResults2d, effect: HatchEffect) -> TemResults2d {
-    let factors = |mode: planar_line::ModeFactors| [mode.capacitance, mode.inductance];
+    let factors = |mode: planar_mom::ModeFactors| [mode.capacitance, mode.inductance];
     let odd = factors(effect.signal);
     TemResults2d {
         tem: results.tem.with_modes_scaled(odd, effect.even.map_or(odd, factors)),

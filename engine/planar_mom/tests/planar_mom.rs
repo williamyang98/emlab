@@ -1,6 +1,6 @@
 //! The planar solver, against what is known exactly, a formula, and a solver that works another way.
 
-use planar_line::{HatchEffect, PlanarHatch, PlanarLayer, PlanarLine, Strip};
+use planar_mom::{HatchEffect, PlanarHatch, PlanarLayer, PlanarLine, Strip};
 use rf_math::C0_SI;
 
 const MM: f64 = 1e-3;
@@ -147,7 +147,7 @@ fn more_pixels_and_more_room_change_little() {
         let fine = effect(&PlanarLine { pixel_m: Some(0.017 * MM), ..line.clone() });
         let wide = effect(&PlanarLine { width_m: Some(18.0 * MM), pixel_m: Some(0.05 * MM), ..line });
         for (other, what) in [(fine, "fine"), (wide, "wide")] {
-            let near = |a: planar_line::ModeFactors, b: planar_line::ModeFactors| is_near(a.impedance(), b.impedance(), 0.006);
+            let near = |a: planar_mom::ModeFactors, b: planar_mom::ModeFactors| is_near(a.impedance(), b.impedance(), 0.006);
             assert!(near(coarse.signal, other.signal), "{what}: {coarse:?}, {other:?}");
             assert!(is_near(coarse.copper_loss.unwrap(), other.copper_loss.unwrap(), 0.012), "{what}: {coarse:?}, {other:?}");
             assert!(coarse.even.zip(other.even).is_none_or(|(a, b)| near(a, b)), "{what}: {coarse:?}, {other:?}");

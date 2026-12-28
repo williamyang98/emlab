@@ -16,7 +16,7 @@ worked out are the same, and shared in `engine/design_runs`. This page says what
 | **S-parameters** of any length | Yes | Over the frequencies of the run |
 | **Stitching vias** along the guards | No: guards are at ground everywhere | Yes. Without them, the guards float |
 | **Broadside traces** | All | Right above each other, with one trace on each layer |
-| **Hatched planes** right above and below the traces | [What they change](./planar_line), on top of the result for solid ones | As openings in the copper |
+| **Hatched planes** right above and below the traces | [What they change](./planar_mom), on top of the result for solid ones | As openings in the copper |
 
 - **The two aren't the same number.** The effective εr of a microstrip rises with frequency, so 3D reads a few percent
   higher. The Measurements show both over frequency.
@@ -29,7 +29,7 @@ worked out are the same, and shared in `engine/design_runs`. This page says what
 - **The 2D Workbench shows a cut across the line.** It takes the line as endless and the same all along, and says so.
 - **A line with a hatched plane also has views from above**, which only show then. A cut can't show a hatch, so that one has
   solid planes and is marked. The strip on top has the steps from its impedance to that with the openings, and the views show
-  the charge and the current [behind each step](./planar_line#look-at-it). They are only solved while the workbench is open, in
+  the charge and the current [behind each step](./planar_mom#look-at-it). They are only solved while the workbench is open, in
   20 to 90 ms, so the Calculator and the search for a size stay as fast.
 
 - **There is no column for a textbook formula.** Few lines have one: no guards, hatches or solder mask on top. 2D
@@ -122,7 +122,7 @@ side. **The middle column has the sizes**, in a table each for the traces, the c
 - **Openings are filled with what is on the far side of the plane**, as solder mask or adhesive flows in.
 - **Vias of guards land on copper**: an opening that one would end in is left out.
 
-The code is in `engine/line_design/src/hatch.rs` and `engine/transmission_line_3d/src/hatch.rs`. How 2D does them is on [its own page](./planar_line).
+The code is in `engine/line_design/src/hatch.rs` and `engine/transmission_line_3d/src/hatch.rs`. How 2D does them is on [its own page](./planar_mom).
 
 ## The design in code
 

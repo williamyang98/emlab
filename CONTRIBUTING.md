@@ -30,7 +30,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/transmission_line_3d` | Design: traces and differential pairs, in 3D |
 | `engine/via_3d` | Design: vias, in 3D, with their optimiser |
 | `engine/phased_array_3d` | Design: 1D and 2D patch arrays, in 3D |
-| `engine/planar_line` | What hatched planes change on a line: a planar solver of one period of the hatch, on the CPU, as a job of `job_pool` |
+| `engine/planar_mom` | What hatched planes change on a line: a planar method of moments (MoM) for one period of the hatch, on the CPU, as a job of `job_pool` |
 | `engine/transmission_line_2d` | Design: the cross-section of a trace or pair, with solid or hatched planes |
 | `engine/via_design` | Shared via config, stackup presets, 3D preview, 2D feed solver, TDR optimiser, calculator panels, and result types |
 | `engine/via_25d` | Design: fast 2.5D hybrid electrostatic + ABCD via solver |
