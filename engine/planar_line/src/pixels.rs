@@ -209,7 +209,7 @@ mod tests {
     #[test]
     fn a_hatch_has_its_share_of_copper_and_whole_openings() {
         for is_diagonal in [false, true] {
-            let hatch = PlanarHatch { bar_m: 0.2e-3, gap_m: 0.6e-3, is_diagonal, shift_m: 0.13e-3 };
+            let hatch = PlanarHatch { bar_m: 0.2e-3, gap_m: 0.6e-3, is_diagonal, shift_m: 0.13e-3, thickness_m: 0.0 };
             let grid = Grid { nx: 40, ny: 120, period_m: hatch.period_m(), width_m: 3.0 * hatch.period_m() };
             let copper = Copper::of_hatch(&hatch, &grid, 0.0);
             let share = copper.share.iter().sum::<f64>() / grid.pixels() as f64;

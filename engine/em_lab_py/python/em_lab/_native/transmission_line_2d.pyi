@@ -40,9 +40,9 @@ def solve(
     Connect added copper to one of its nets: another net would turn the line into a coupled one.
     `mesher` replaces `mesher(config)`, for example to refine around an added shape.
 
-    The cross-section always has solid planes. For hatched ones, `tem` also has what their openings
-    change, which a planar solver works out for one period of the hatch. The fields don't, and the
-    loss of the copper isn't known then."""
+    The cross-section always has solid planes. For hatched ones, `tem` and `squares_per_m` also
+    have what their openings change, which a planar solver works out for one period of the hatch.
+    The fields and `loss_tangent` don't."""
 
 
 class LineLoss:

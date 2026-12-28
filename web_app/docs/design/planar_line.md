@@ -10,9 +10,9 @@ from above instead.
 2. **A planar solver solves one period of the hatch twice**: with the openings, and with solid planes. All copper is flat
    there, and everything is cut into the same pixels.
 3. **What the openings change is applied to the 2D result**: one factor for the capacitance and one for the inductance
-   of each mode.
+   of each mode, and one for the [loss of the copper](#the-loss-of-the-copper).
 
-This takes about 20 ms, and the 3D runs below took 10 to 25 s. For 15 lines and modes with thin copper, both say the same about what a hatch
+This takes 20 to 250 ms, of which about two thirds are for the loss of the copper, and the 3D runs below took 10 to 25 s. For 15 lines and modes with thin copper, both say the same about what a hatch
 adds to the impedance, [to within 2.1 %](#compared-with-3d).
 
 ## Why a hatch raises the impedance
@@ -125,7 +125,7 @@ at once. Each step starts from that, so 10 to 30 of them are enough.
 - **The board is as wide as the field needs**: 15 heights on each side of a microstrip, and at least 3 periods. Less
   between two planes, where the field fades sooner.
 - **Pixels that are only partly copper count partly.** Otherwise the impedance would jump when an edge gets to the next
-  pixel, and a search for a size would stop there. The constants for that are at the top of `solve.rs`.
+  pixel, and a search for a size would stop there. The constants for that are at the top of `solve.rs` and `current.rs`.
 
 ## Step 5: Back to the 2D result
 
@@ -152,6 +152,49 @@ A microstrip of 0.34 mm on 0.2 mm of FR-4 with an εr of 4.4, copper of 5 µm, a
 | $L$ | 319.7 nH/m | × 1.232 | 393.8 nH/m |
 | $Z$ | 52.9 Ω | × 1.224 | 64.7 Ω |
 | Effective εr | 3.28 | × 1.013 | 3.33 |
+
+## The loss of the copper
+
+At high frequency the current flows in a thin skin, and each ampere per metre of the surface loses power there. So the loss
+is the sum of its square, $\int H^2\, dA$, over both faces of all copper. 2D already gives it for solid planes, as a number of
+[squares per metre](./via_25d_solver#loss-in-the-copper). The hatch gives a factor for that number. Only the single or the odd
+mode has one, as those are the lines whose loss we show.
+
+**On the faces**, the field follows from step 3. What goes through the sheets is known, and between them the field is the slope
+of a potential. So each face takes one more FFT.
+
+**At the edges, that sum has no end.** The current of a sheet without thickness grows with $A / \sqrt{x}$ towards an edge, so its
+square adds up to a logarithm of the smallest $x$. Real copper has a thickness $t$, and there the current turns the corner.
+For a rectangular edge, the loss is the same as if the sheet just stopped a little earlier:
+
+$$
+\Delta = \frac{t}{4\pi e^{\pi}} \approx \frac{t}{291}
+$$
+
+This follows from the formula for the loss of a wide strip. The pixels stop too, about a third of a pixel before the edge. So what
+is missing is the logarithm between the two, times how strong the edge is:
+
+$$
+\frac{E}{\pi} \ln \frac{0.349\, h}{\Delta}, \quad E = \frac{1}{\mu_0} \frac{dL}{dn}
+$$
+
+$h$ is the size of a pixel, and $dL/dn$ is how much the inductance grows when all edges of a sheet recede. The solver finds it by
+moving them half a pixel in and out, with the currents of each conductor as they are. The 0.349 is from a microstrip with
+copper of 2 µm, compared with the 2D solver for thick copper.
+
+**A hatch loses less than its number of squares suggests.** The impedance is higher as well, so the same power needs less
+current. For a microstrip of 0.34 mm on 0.2 mm, with smooth copper of 35 µm at 10 GHz:
+
+| Bars and gaps | Squares per metre | Copper loss |
+| --- | ---: | ---: |
+| Solid | 2682 | 5.96 dB/m |
+| 0.1 and 0.3 mm, 45° | 3508 | 6.99 dB/m |
+| 0.2 and 0.3 mm, 45° | 3129 | 6.50 dB/m |
+| 0.2 and 0.6 mm, 45° | 3380 | 6.14 dB/m |
+
+**It is a little too high.** Compared with [thick bars in the volume](../validation/lines#hatched-planes), all of the copper loses
+1 to 7 % too much. That is because the sides of the bars also carry current, which a flat sheet doesn't know. It is
+worst when the bars are hardly wider than the copper is thick: 12 % for bars of 50 µm and copper of 35 µm.
 
 ## Compared with 3D
 
@@ -228,8 +271,9 @@ plane too. The other hatches with thick copper, the limits of the tests, and wha
 
 ## What it doesn't have
 
-- **The loss of the copper.** The current crowds at the edges of the bars, more than a sheet without thickness can tell. The
-  loss of the dielectrics is there.
+- **Its own loss of the dielectrics.** The loss tangent of the line is that with solid planes. A hatch moves a little of the
+  field into the air or out of it, and the loss tangent doesn't follow that.
+- **The loss of the copper for the even mode**, or without a thickness of the copper.
 - **Fields to look at.** The 2D Workbench shows those with solid planes, and says so.
 - **The sides of thick bars.** With copper of 35 µm, the change from the hatch comes out up to 1.6 % too large.
 - **Anything over frequency.** Near the limit of an eighth of a wavelength, 3D is the one to ask.
@@ -241,7 +285,9 @@ plane too. The other hatches with thick copper, the limits of the tests, and wha
 | `engine/planar_line/src/line.rs` | `PlanarLine`, its checks, and `HatchEffect`: what comes out |
 | `engine/planar_line/src/layers.rs` | Step 1: what flat layers do to a pattern of each wavelength |
 | `engine/planar_line/src/pixels.rs` | How many pixels, and what is copper |
-| `engine/planar_line/src/solve.rs` | Steps 2 to 4: the charge and the current |
+| `engine/planar_line/src/solve.rs` | Steps 2 and 4: the charge, and what it shares with the current |
+| `engine/planar_line/src/current.rs` | Step 3: the current |
+| `engine/planar_line/src/loss.rs` | The loss of the copper |
 | `engine/transmission_line_2d/src/hatched.rs` | Step 5: makes the `PlanarLine` of a design, and applies the effect |
 
 It runs [as a job](./web_workers) of its own beside those of the fields, so it doesn't hold up the page.

@@ -99,8 +99,31 @@ that over a solid plane:
 | Pair over a bar, odd and even | 0.888 and 0.830 | within 0.2 % | 0.5 % |
 | Pair over the openings, odd and even | 0.940 and 0.803 | within 0.2 % | 0.5 % |
 
-**The current over a hatch is only checked against 3D.** Over solid planes in air it has to fit the charge, as waves go at the
-speed of light there, and does to within 0.4 %.
+**The current over a solid plane has to fit the charge** in air, as waves go at the speed of light there. It does, to within
+0.4 %.
+
+**The loss of the copper is up to 7 % too high.** The reference is again the whole volume in finite differences, now for the
+magnetic field and with bars of real thickness. All copper is made 2 % of its thickness thinner and thicker there, and the
+change of the inductance gives the loss. This is by how much a hatch at 0° raises the resistance of a microstrip of
+0.34 mm on 0.2 mm, trace and plane together:
+
+| Bars and gaps, copper | Volume | Planar | Difference of the total | Limit |
+| --- | ---: | ---: | ---: | ---: |
+| 0.2 and 0.6 mm, over a bar, 35 µm | +17.4 % | +20.3 % | +2.4 % | −1 to +7 % |
+| 0.2 and 0.6 mm, over the openings, 35 µm | +22.9 % | +29.5 % | +5.4 % | −1 to +7 % |
+| 0.2 and 0.6 mm, over a bar, 18 µm | +18.8 % | +22.1 % | +2.7 % | −1 to +7 % |
+| 0.2 and 0.6 mm, over the openings, 18 µm | +26.5 % | +33.1 % | +5.2 % | −1 to +7 % |
+| 0.1 and 0.3 mm, over a bar, 35 µm | +19.3 % | +27.3 % | +6.7 % | −1 to +7 % |
+| 0.1 and 0.3 mm, over the openings, 18 µm | +26.6 % | +33.1 % | +5.1 % | −1 to +7 % |
+| 0.3 and 0.3 mm, over a bar, 35 µm | +6.5 % | +7.9 % | +1.3 % | −1 to +7 % |
+| 0.3 and 0.3 mm, over the openings, 35 µm | +10.8 % | +14.5 % | +3.4 % | −1 to +7 % |
+
+- **The volume itself is good to about 1 %.** Cells of half the size move its values by less than that, which we tried for the first two rows.
+- **Narrower bars are worse.** With bars of 0.05 mm, gaps of 0.15 mm and copper of 35 µm, the total is 12 % too high.
+- **The sides of the bars explain it.** If the bars of the planar solver are widened by what their thickness takes from the
+  inductance of the hatch, the difference is −2 to +4 %. We don't do that, as the roughness of copper is known less well.
+- **Hatches at 45° have no reference** for the loss. For a current that is the same everywhere, theirs comes out within 3 % of that
+  at 0°, as it has to.
 
 **In 3D, it doesn't matter which plane is hatched.** A stripline in the middle between two planes is the same line with either
 one hatched. But our ports measure from the lower one, so any mistake at the ports would make the two differ. With bars of

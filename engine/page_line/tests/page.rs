@@ -107,8 +107,14 @@ fn gpu_a_hatched_plane_is_solved_in_2d_and_3d() {
     wait_for_2d(&mut h);
     assert_eq!(h.state().chip(), "2D only");
     h.get_by_label_contains("the hatch is much finer than the wave");
-    // Those of 3D, and that of the copper and with it the total in 2D
+    // Those of 3D, and that of the copper and with it the total in 2D, as this copper has no thickness
     assert_eq!(h.query_all_by_label("n/a").count(), 5);
+    h.get_by_label_contains("only known if all of it has a thickness");
+    h.state_mut().page.design_mut().stackup.set_all_copper_thickness_m(0.1e-3);
+    wait_for_2d(&mut h);
+    assert_eq!(h.query_all_by_label("n/a").count(), 3, "those of 3D");
+    h.state_mut().page.design_mut().stackup.set_all_copper_thickness_m(0.0);
+    wait_for_2d(&mut h);
     h.state_mut().page.show(Tab::Workbench2d);
     h.run_steps(3);
     h.get_by_label_contains("with solid planes");

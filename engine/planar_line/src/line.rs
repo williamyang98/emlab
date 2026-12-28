@@ -20,6 +20,8 @@ pub struct PlanarHatch {
     pub is_diagonal: bool,
     /// How far `y = 0` is from where bars cross (metres).
     pub shift_m: f64,
+    /// Of its copper (metres). Only the loss depends on it.
+    pub thickness_m: f64,
 }
 
 impl PlanarHatch {
@@ -62,6 +64,8 @@ pub struct PlanarLine {
     /// From the bottom to the top. Below and above them is air. Sheets of copper need a dielectric between them.
     pub layers: Vec<PlanarLayer>,
     pub strips: Vec<Strip>,
+    /// Of their copper (metres). Only the loss depends on it.
+    pub strip_thickness_m: f64,
     /// Size of the pixels, or `None` for what the line needs (metres).
     pub pixel_m: Option<f64>,
     /// What is solved repeats across the line after about this distance. `None` for what the line needs (metres).
@@ -101,6 +105,8 @@ pub struct HatchEffect {
     pub signal: ModeFactors,
     /// Of the even mode of a pair.
     pub even: Option<ModeFactors>,
+    /// How much more is lost in all copper by the current of `signal`. `None` if some copper has no thickness.
+    pub copper_loss: Option<f64>,
     /// How long it took (seconds).
     pub solve_s: f64,
 }
@@ -212,6 +218,10 @@ impl PlanarLine {
                 return Err("two hatched planes need the same angle, and the same sum of bar and gap".to_owned());
             }
         }
+        let mut thicknesses = sheets.hatches.iter().map(|hatch| hatch.map_or(self.strip_thickness_m, |hatch| hatch.thickness_m));
+        if thicknesses.any(|thickness_m| !(thickness_m.is_finite() && thickness_m >= 0.0)) {
+            return Err("copper can't be thinner than 0".to_owned());
+        }
         for (name, value) in [("pixels", self.pixel_m), ("width", self.width_m)] {
             if value.is_some_and(|value| !(value.is_finite() && value > 0.0)) {
                 return Err(format!("the {name} must be more than 0"));
@@ -224,7 +234,7 @@ impl PlanarLine {
     /// the second than real copper, so [`Self::hatch_effect`] is more useful.
     pub fn matrices(&self) -> Result<PlanarMatrices, String> {
         let sheets = self.sheets()?;
-        solve(self, &sheets, Grid::new(self, &sheets))
+        Ok(solve(self, &sheets, Grid::new(self, &sheets))?.matrices)
     }
 
     /// What the hatches do to the line.
@@ -238,10 +248,10 @@ impl PlanarLine {
         let solid_line = self.with_solid_planes();
         let solid = solve(&solid_line, &solid_line.sheets()?, grid.uniform_along())?;
         let mode = |of: fn(&[Vec<f64>]) -> f64| ModeFactors {
-            capacitance: of(&hatched.capacitance) / of(&solid.capacitance),
-            inductance: of(&hatched.inductance) / of(&solid.inductance),
+            capacitance: of(&hatched.matrices.capacitance) / of(&solid.matrices.capacitance),
+            inductance: of(&hatched.matrices.inductance) / of(&solid.matrices.inductance),
         };
-        let (signal, even) = match hatched.capacitance.len() {
+        let (signal, even) = match hatched.matrices.capacitance.len() {
             1 => (mode(|m| m[0][0]), None),
             2 => (
                 mode(|m| m[0][0] + m[1][1] - m[0][1] - m[1][0]),
@@ -249,7 +259,8 @@ impl PlanarLine {
             ),
             traces => return Err(format!("a line has one or two traces, not {traces}")),
         };
-        Ok(HatchEffect { signal, even, solve_s: 1e-9 * (scope::timing::now_ns() - started_ns) as f64 })
+        let copper_loss = hatched.squares_per_m.zip(solid.squares_per_m).map(|(hatched, solid)| hatched / solid);
+        Ok(HatchEffect { signal, even, copper_loss, solve_s: 1e-9 * (scope::timing::now_ns() - started_ns) as f64 })
     }
 }
 

@@ -5,6 +5,7 @@ use rf_math::C0_SI;
 
 const MM: f64 = 1e-3;
 const H: f64 = 0.2 * MM;
+const COPPER: f64 = 0.035 * MM;
 
 fn core(epsilon_r: f64) -> PlanarLayer {
     PlanarLayer::Dielectric { thickness_m: H, epsilon_r }
@@ -12,7 +13,7 @@ fn core(epsilon_r: f64) -> PlanarLayer {
 
 fn hatch(bar_mm: f64, gap_mm: f64, is_diagonal: bool, shift_mm: f64) -> PlanarLayer {
     let [bar_m, gap_m, shift_m] = [bar_mm, gap_mm, shift_mm].map(|mm| mm * MM);
-    PlanarLayer::HatchedPlane(PlanarHatch { bar_m, gap_m, is_diagonal, shift_m })
+    PlanarLayer::HatchedPlane(PlanarHatch { bar_m, gap_m, is_diagonal, shift_m, thickness_m: COPPER })
 }
 
 fn strip(from_mm: f64, to_mm: f64, is_signal: bool) -> Strip {
@@ -29,12 +30,12 @@ fn pair(width_mm: f64, gap_mm: f64) -> Vec<Strip> {
 }
 
 fn microstrip(plane: PlanarLayer, epsilon_r: f64, strips: Vec<Strip>) -> PlanarLine {
-    PlanarLine { layers: vec![plane, core(epsilon_r), PlanarLayer::Strips], strips, pixel_m: None, width_m: None }
+    PlanarLine { layers: vec![plane, core(epsilon_r), PlanarLayer::Strips], strips, strip_thickness_m: COPPER, pixel_m: None, width_m: None }
 }
 
 fn stripline(below: PlanarLayer, above: PlanarLayer, strips: Vec<Strip>) -> PlanarLine {
     let layers = vec![below, core(4.4), PlanarLayer::Strips, core(4.4), above];
-    PlanarLine { layers, strips, pixel_m: None, width_m: None }
+    PlanarLine { layers, strips, strip_thickness_m: COPPER, pixel_m: None, width_m: None }
 }
 
 fn effect(line: &PlanarLine) -> HatchEffect {
@@ -102,6 +103,36 @@ fn the_capacitance_agrees_with_finite_differences_in_the_volume() {
     }
 }
 
+/// The references are how fast the inductance grows when all copper recedes, from finite differences in the whole volume
+/// with bars of real copper: `web_app/docs/validation/lines.md`. A hatch without thickness loses a little more, as its
+/// copper has no sides that the current can spread over.
+#[test]
+fn the_copper_loss_agrees_with_thick_bars_in_the_volume() {
+    for (bar_mm, gap_mm, shift_mm, thickness_mm, expected) in [
+        (0.2, 0.6, 0.0, 0.035, 1.174),
+        (0.2, 0.6, 0.4, 0.035, 1.229),
+        (0.2, 0.6, 0.0, 0.018, 1.188),
+        (0.2, 0.6, 0.4, 0.018, 1.265),
+        (0.1, 0.3, 0.0, 0.035, 1.193),
+        (0.1, 0.3, 0.2, 0.018, 1.266),
+        (0.3, 0.3, 0.0, 0.035, 1.065),
+        (0.3, 0.3, 0.3, 0.035, 1.108),
+    ] {
+        let PlanarLayer::HatchedPlane(mut pattern) = hatch(bar_mm, gap_mm, false, shift_mm) else { unreachable!() };
+        pattern.thickness_m = thickness_mm * MM;
+        let line = microstrip(PlanarLayer::HatchedPlane(pattern), 1.0, single(0.34));
+        let loss = effect(&PlanarLine { strip_thickness_m: thickness_mm * MM, ..line }).copper_loss.unwrap();
+        assert!((0.99..1.07).contains(&(loss / expected)), "{bar_mm} and {gap_mm} mm: {loss}, not {expected}");
+    }
+}
+
+#[test]
+fn copper_without_thickness_has_no_loss() {
+    let line = microstrip(hatch(0.2, 0.6, true, 0.0), 4.4, single(0.34));
+    let without = effect(&PlanarLine { strip_thickness_m: 0.0, ..line.clone() });
+    assert_eq!((without.copper_loss, without.signal), (None, effect(&line).signal));
+}
+
 #[test]
 fn more_pixels_and_more_room_change_little() {
     let guarded = vec![strip(-0.8, -0.3, false), strip(-0.15, 0.15, true), strip(0.3, 0.8, false)];
@@ -118,6 +149,7 @@ fn more_pixels_and_more_room_change_little() {
         for (other, what) in [(fine, "fine"), (wide, "wide")] {
             let near = |a: planar_line::ModeFactors, b: planar_line::ModeFactors| is_near(a.impedance(), b.impedance(), 0.006);
             assert!(near(coarse.signal, other.signal), "{what}: {coarse:?}, {other:?}");
+            assert!(is_near(coarse.copper_loss.unwrap(), other.copper_loss.unwrap(), 0.012), "{what}: {coarse:?}, {other:?}");
             assert!(coarse.even.zip(other.even).is_none_or(|(a, b)| near(a, b)), "{what}: {coarse:?}, {other:?}");
         }
     }
@@ -143,6 +175,9 @@ fn it_does_not_matter_which_side_is_hatched() {
     let below = effect(&stripline(pattern, PlanarLayer::SolidPlane, single(0.17))).signal;
     let above = effect(&stripline(PlanarLayer::SolidPlane, pattern, single(0.17))).signal;
     assert!(is_near(below.impedance(), above.impedance(), 1e-4) && is_near(below.eps_eff(), above.eps_eff(), 1e-4));
+    let [loss_below, loss_above] = [&stripline(pattern, PlanarLayer::SolidPlane, single(0.17)), &stripline(PlanarLayer::SolidPlane, pattern, single(0.17))]
+        .map(|line| line.hatch_effect().unwrap().copper_loss.unwrap());
+    assert!(is_near(loss_below, loss_above, 1e-4) && loss_below > 1.02, "{loss_below}, {loss_above}");
     let both = effect(&stripline(pattern, pattern, single(0.17))).signal;
     assert!(both.impedance() > below.impedance() + 0.05, "{both:?}");
 }
@@ -179,5 +214,6 @@ fn it_says_what_it_can_not_solve() {
     assert!(with(|line| line.strips.push(strip(0.1, 0.5, false))).contains("not touch"));
     assert!(with(|line| line.layers[0] = hatch(0.0, 0.6, true, 0.0)).contains("wider than 0"));
     assert!(with(|line| line.layers.extend([core(4.4), hatch(0.2, 0.3, true, 0.0)])).contains("same angle"));
+    assert!(with(|line| line.strip_thickness_m = -1.0).contains("thinner than 0"));
     assert!(with(|line| line.pixel_m = Some(0.0)).contains("more than 0"));
 }

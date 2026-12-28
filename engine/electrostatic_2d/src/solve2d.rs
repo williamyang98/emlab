@@ -229,7 +229,7 @@ pub struct TemResults2d {
     /// What the copper of the signals and the ground adds up to for the single or the odd mode: a metre of the
     /// line has as much resistance as this many squares of its surface, one after the other. At high frequency, where
     /// the current only flows in a thin skin. `None` if some copper is neither a rectangle nor a trace with slanted
-    /// sides. A sheet without thickness has none.
+    /// sides. A sheet without thickness has none. `transmission_line_2d` adds what hatched planes change.
     pub squares_per_m: Option<f64>,
     /// How long the solver took (seconds).
     pub solve_s: f64,

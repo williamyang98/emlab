@@ -97,6 +97,21 @@ impl Between {
         matrix
     }
 
+    /// What a sheet sees on one side: the charge there per potential of its own, and less per potential of what is next.
+    pub fn on_side(&self, k: f64, sheet: usize, is_above: bool) -> (f64, f64) {
+        let is_last = if is_above { sheet + 1 == self.sheets() } else { sheet == 0 };
+        let (slabs, is_open) = if is_last {
+            let (slabs, is_solid) = &self.outside[usize::from(is_above)];
+            (slabs, !is_solid)
+        } else {
+            (&self.inside[if is_above { sheet } else { sheet - 1 }], false)
+        };
+        match TwoSides::through(k, slabs).filter(|_| !is_open) {
+            Some(sides) => (if is_above || is_last { sides.near } else { sides.far }, sides.across),
+            None => (open(k, slabs), 0.0),
+        }
+    }
+
     /// Mean relative permittivity right beside each sheet.
     pub fn permittivity_at(&self, sheet: usize) -> f64 {
         let er = |slab: Option<&Slab>| slab.map_or(1.0, |slab| slab.1);
@@ -142,6 +157,20 @@ mod tests {
                 assert!((a - b).abs() <= 1e-9 * whole.near, "k {k}: {a} and {b}");
             }
             assert!((open(k, &[(0.1e-3, 1.0), (0.2e-3, 1.0)]) - k).abs() <= 1e-9 * k, "air is air");
+        }
+    }
+
+    #[test]
+    fn both_sides_of_a_sheet_are_its_admittance() {
+        let between = Between {
+            outside: [(vec![(0.1e-3, 3.5)], false), (vec![(0.2e-3, 4.4)], true)],
+            inside: vec![vec![(0.2e-3, 4.4)], vec![(0.1e-3, 3.0), (0.1e-3, 4.0)]],
+        };
+        let matrix = between.admittance(5e3);
+        for sheet in 0..3 {
+            let [below, above] = [false, true].map(|is_above| between.on_side(5e3, sheet, is_above));
+            assert!((below.0 + above.0 - matrix[sheet][sheet]).abs() < 1e-9 * matrix[sheet][sheet]);
+            assert!(sheet == 2 || (above.1 + matrix[sheet][sheet + 1]).abs() < 1e-9 * above.1);
         }
     }
 

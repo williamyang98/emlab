@@ -1,6 +1,6 @@
 # The Transmission Line Page
 
-How `engine/page_line` shows one line with the results of two solvers: 2D, which takes well under 0.1 s, and 3D FDTD, which
+How `engine/page_line` shows one line with the results of two solvers: 2D, which takes well under 0.1 s, or up to 0.3 s with hatched planes, and 3D FDTD, which
 takes seconds.
 
 It works like the [Via page](./via_page): when a solver runs, which design a result is of, and how the status is
@@ -11,7 +11,7 @@ worked out are the same, and shared in `engine/design_runs`. This page says what
 | | 2D | 3D |
 | --- | --- | --- |
 | **Impedances, effective εr, delay, L and C** | One value for all frequencies | Over frequency. The table has the middle value |
-| **Loss** of the dielectrics and the copper | Yes, but not that of the copper with hatched planes | No: the materials have none, and the copper is perfect |
+| **Loss** of the dielectrics and the copper | Yes | No: the materials have none, and the copper is perfect |
 | **S-parameters** of any length | With loss | Without loss, over the frequencies of the run |
 | **Stitching vias** along the guards | No: guards are at ground everywhere | Yes. Without them, the guards float |
 | **Broadside traces** | All | Right above each other, with one trace on each layer |

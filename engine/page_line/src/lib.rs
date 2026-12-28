@@ -226,8 +226,9 @@ impl LinePage {
 
     /// Why 2D has no loss of the copper, if it has none.
     fn why_no_copper_loss(&self) -> &'static str {
-        if self.design.is_hatched() {
-            "The loss of the copper of a hatched plane isn't known."
+        let mut copper = self.design.stackup.layers.iter().filter(|layer| layer.is_copper());
+        if self.design.is_hatched() && copper.any(|layer| layer.thickness_m <= 0.0) {
+            "With a hatched plane, the loss of the copper is only known if all of it has a thickness."
         } else {
             // Where a slanted side of one piece of copper ends in the middle of another
             "The loss of this shape of copper isn't known."

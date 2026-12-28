@@ -184,8 +184,9 @@ print(f"the last one in 3D: {line_3d.simulate(context, hatched).z0_ohms:.1f} ohm
 The share of copper doesn't set the impedance: a finer hatch is closer to solid. Bars are at 45° to the line, or along and
 across it with `angle_deg=0`. `shift_m` moves the trace sideways from where bars cross, and pairs stay centred.
 
-3D places its ports over copper [by itself](../design/line_page#hatched-planes-in-3d). 2D has no loss of the copper for a
-hatched plane, and its fields are those of solid ones: see [how it works](../design/planar_line).
+3D places its ports over copper [by itself](../design/line_page#hatched-planes-in-3d). In 2D the
+fields and the loss tangent are those of solid planes, and the loss of the copper has what the hatch adds: see
+[how it works](../design/planar_line).
 
 ## Choosing a resolution
 

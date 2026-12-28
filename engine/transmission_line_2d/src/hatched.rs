@@ -6,12 +6,13 @@ use planar_line::{HatchEffect, PlanarHatch, PlanarLayer, PlanarLine, Strip};
 
 use crate::{HatchAngle, Line2d, PlaneHatch};
 
-fn planar_hatch(hatch: PlaneHatch) -> PlanarHatch {
+fn planar_hatch(hatch: PlaneHatch, thickness_m: f64) -> PlanarHatch {
     PlanarHatch {
         bar_m: hatch.bar_m,
         gap_m: hatch.gap_m,
         is_diagonal: hatch.angle == HatchAngle::Diagonal,
         shift_m: hatch.shift_m,
+        thickness_m,
     }
 }
 
@@ -24,7 +25,7 @@ impl Line2d {
         }
         let layers = self.stackup.layers.iter().enumerate().rev().filter_map(|(i, layer)| {
             if layer.is_plane() {
-                let hatched = |hatch| PlanarLayer::HatchedPlane(planar_hatch(hatch));
+                let hatched = |hatch| PlanarLayer::HatchedPlane(planar_hatch(hatch, layer.thickness_m));
                 return Some(self.hatch_of(i).map_or(PlanarLayer::SolidPlane, hatched));
             }
             match layer.kind {
@@ -46,19 +47,19 @@ impl Line2d {
         let mut strips: Vec<Strip> =
             copper.iter().map(|piece| strip(piece.x, piece.lean, piece.signal.is_some())).collect();
         strips.sort_by(|a, b| a.y_m[0].total_cmp(&b.y_m[0]));
-        Ok(Some(PlanarLine { layers: layers.collect(), strips, pixel_m: None, width_m: None }))
+        let strip_thickness_m = self.stackup.layers[self.signal_layer_index].thickness_m;
+        Ok(Some(PlanarLine { layers: layers.collect(), strips, strip_thickness_m, pixel_m: None, width_m: None }))
     }
 }
 
 /// `results` of the line with solid planes, with what `effect` says the hatches change. The fields stay those of solid
-/// planes. More of the current is at the edges of the bars than a plane without thickness can tell, so there is no loss
-/// of the copper.
+/// planes, and so does the loss tangent.
 pub(crate) fn with_hatches(results: TemResults2d, effect: HatchEffect) -> TemResults2d {
     let factors = |mode: planar_line::ModeFactors| [mode.capacitance, mode.inductance];
     let odd = factors(effect.signal);
     TemResults2d {
         tem: results.tem.with_modes_scaled(odd, effect.even.map_or(odd, factors)),
-        squares_per_m: None,
+        squares_per_m: results.squares_per_m.zip(effect.copper_loss).map(|(squares, factor)| squares * factor),
         solve_s: results.solve_s + effect.solve_s,
         ..results
     }
@@ -100,7 +101,8 @@ mod tests {
                 assert!(b.z0_ohms > a.z0_ohms && b.z0_ohms < 1.2 * a.z0_ohms, "{preset:?}: {a:?}, {b:?}");
             }
             assert_eq!(solid.solutions[0].1.voltages(), hatched.solutions[0].1.voltages());
-            assert!(solid.squares_per_m.is_some() && hatched.squares_per_m.is_none());
+            let [smooth, barred] = [&solid, &hatched].map(|results| results.squares_per_m.unwrap());
+            assert!(1.02 * smooth < barred && barred < 1.4 * smooth, "{preset:?}: {smooth} and {barred} squares");
             // The product of both gives the speed of the wave, so they have to go together
             let (c, l) = (hatched.tem.capacitance.get(0, 0), hatched.tem.inductance(0, 0));
             if let Some(single) = b.single {

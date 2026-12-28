@@ -398,7 +398,8 @@ class TemResults2d:
     def squares_per_m(self) -> float | None:
         """How many ohms a metre of the copper has for each ohm of a square of its surface, for a
         current in a thin skin. Copper without thickness has none. `None` if some copper is neither a
-        rectangle nor a trace with slanted sides."""
+        rectangle nor a trace with slanted sides, or if there is a hatched plane and some copper has
+        no thickness."""
 
 
 def solve_tem(scene: DiscreteScene2d, reference: str) -> TemParameters:

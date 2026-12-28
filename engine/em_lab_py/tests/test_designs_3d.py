@@ -146,6 +146,21 @@ def test_hatched_planes_are_solved_in_2d_and_cut_in_3d(context: gpu.GpuContext) 
     assert ohms[1] / ohms[0] == pytest.approx(in_2d[1] / in_2d[0], rel=0.05)
 
 
+def test_a_hatched_plane_loses_more_in_its_copper() -> None:
+    solid = LineConfig(width_m=0.34 * MM, copper_roughness_m=0.0)
+    hatch = PlaneHatch(0.2 * MM, 0.6 * MM)
+    lost = []
+    for line in (solid, solid.replace(hatch_below=hatch)):
+        loss = transmission_line_2d.loss(line, transmission_line_2d.solve(line), [10e9])
+        lost.append(loss.copper_db_per_m[0])
+    # The current crowds into the bars. The higher impedance needs less of it, but not by as much
+    assert 1.01 < lost[1] / lost[0] < 1.4
+
+    flat = solid.replace(hatch_below=hatch, stackup=solid.stackup.with_copper_thickness(0.0))
+    with pytest.raises(ValueError, match="no thickness"):
+        transmission_line_2d.loss(flat, transmission_line_2d.solve(flat), [10e9])
+
+
 def test_the_presets_build_in_3d() -> None:
     mirrored = [
         line
