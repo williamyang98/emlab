@@ -8,6 +8,7 @@ pub mod app;
 /// @design(web_workers)
 pub fn register_jobs() {
     job_pool::register::<electrostatic_2d::SolveJob>();
+    job_pool::register::<planar_line::PlanarLine>();
     pcb_import::register_jobs();
     test_catalog::register_jobs();
     via_3d::register_jobs();
@@ -21,6 +22,7 @@ mod tests {
         super::register_jobs();
         let expected = [
             "2D solve",
+            "Hatched planes",
             "measure what the sizes of a via do",
             "plan a trace",
             "prepare the via optimiser",

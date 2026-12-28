@@ -35,7 +35,7 @@ impl HatchAngle {
 /// The pattern of a hatched plane: bars with square openings between them.
 ///
 /// The return current has to go around the openings, and less of the plane faces the trace. So the impedance is higher
-/// than over solid copper. Only 3D can solve it, as the line isn't the same all along.
+/// than over solid copper. A cut through the line can't show that, so 2D adds what `planar_line` gives for the openings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlaneHatch {
     /// Width of each bar (metres).
@@ -119,7 +119,7 @@ impl LineConfig {
         }
     }
 
-    /// Whether a plane is hatched. Only 3D solves such a line.
+    /// Whether a plane is hatched.
     pub fn is_hatched(&self) -> bool {
         self.hatch_below.is_some() || self.hatch_above.is_some()
     }

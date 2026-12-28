@@ -1,0 +1,12 @@
+[package]
+name = "planar_line"
+version = "0.1.0"
+edition = "2024"
+description = "Planar solver for what hatched planes do to the capacitance and inductance of a PCB line"
+
+[dependencies]
+job_pool = { path = "../job_pool" }
+rf_math = { path = "../rf_math" }
+rustfft = { workspace = true }
+scope = { path = "../scope" }
+serde = { workspace = true }

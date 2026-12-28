@@ -1,12 +1,13 @@
 //! The Calculator: the design, and the results of both solvers in one table.
 
 use design_runs::{Fit, Status};
-use rf_math::{DbPerM, LineMode, LineModes, LineTarget};
+use line_design::LineConfig;
+use rf_math::{DbPerM, LineLoss, LineMode, LineModes, LineTarget};
 use transmission_line_2d::LineNumbers;
 use transmission_line_3d::Line3d;
 use visualiser_ui::ui::{self, ComparedColumn, ComparedRow, Tone, icon_text, icons};
 
-use crate::{LinePage, LOSS_GHZ, NO_COPPER_LOSS, NOT_IN_2D, Source, designer::Searching, size_search::Goal};
+use crate::{LinePage, LOSS_GHZ, Source, designer::Searching, size_search::Goal};
 
 /// Wide enough for a title, and for numbers such as `103.52`.
 const COLUMN_WIDTH: f32 = 62.0;
@@ -15,7 +16,7 @@ const MIDDLE_OF_3D: &str =
     "3D gives the middle value over its frequencies, and 2D that of low ones. The Measurements show all of them.";
 
 /// The numbers of a line that the solvers have in common.
-fn mode_rows(line: &line_design::LineConfig, columns: &[Option<LineModes>]) -> Vec<ComparedRow<'static>> {
+fn mode_rows(line: &LineConfig, columns: &[Option<LineModes>]) -> Vec<ComparedRow<'static>> {
     type Read = fn(&LineModes) -> Option<LineMode>;
     let mut rows = Vec::new();
     let mut row = |label: String, help: &'static str, read: &dyn Fn(&LineModes) -> Option<String>| {
@@ -73,17 +74,21 @@ fn capitalised(text: &str) -> String {
     chars.next().map_or(String::new(), |first| first.to_uppercase().chain(chars).collect())
 }
 
-/// The loss that 2D works out: `None` before there are results, and `Some(None)` if it has none.
-fn loss_rows(loss: Option<Option<DbPerM>>) -> Vec<ComparedRow<'static>> {
-    let row = |label: &str, help: &'static str, read: fn(&DbPerM) -> f64| {
+/// The loss that 2D works out at `hz`. `None` before there are results.
+fn loss_rows(line: &LineConfig, numbers: Option<LineNumbers>, hz: f64) -> Vec<ComparedRow<'static>> {
+    let at_hz = |loss: Option<LineLoss>| loss.map(|loss| loss.db_per_m(hz));
+    // That of the copper isn't always known
+    let all = numbers.map(|numbers| at_hz(numbers.loss(line)));
+    let dielectric = numbers.map(|numbers| at_hz(numbers.dielectric_loss()));
+    let row = |label: &str, help: &'static str, loss: Option<Option<DbPerM>>, read: fn(&DbPerM) -> f64| {
         let text = |loss: Option<DbPerM>| loss.map_or_else(|| "n/a".to_owned(), |loss| format!("{:.2}", read(&loss)));
         let none = || Some("n/a".to_owned());
         ComparedRow { label: label.to_owned(), help, cells: vec![loss.map(text), none()] }
     };
     vec![
-        row("Loss (dB/m)", "How much weaker a signal gets for each metre. Of the odd mode of a pair", DbPerM::total),
-        row("in dielectrics", "From their loss tangents", |loss| loss.dielectric),
-        row("in copper", "From the resistance of its skin, where the current flows", |loss| loss.copper),
+        row("Loss (dB/m)", "How much weaker a signal gets for each metre. Of the odd mode of a pair", all, DbPerM::total),
+        row("in dielectrics", "From their loss tangents", dielectric, |loss| loss.dielectric),
+        row("in copper", "From the resistance of its skin, where the current flows", all, |loss| loss.copper),
     ]
 }
 
@@ -94,7 +99,7 @@ impl LinePage {
         ui::Split::designer_right("line:results").default_size(340.0).show(ui, |ui| self.results_ui(ui));
         ui::main_area(ui, |ui| {
             ui::panel_stack(ui, "line:params_scroll", |ui| {
-                let can_start = !self.search.is_running() && self.is_valid() && !self.is_only_3d();
+                let can_start = !self.search.is_running() && self.is_valid();
                 let searching = Searching { param: self.search.searched(), can_start };
                 if let Some(param) = self.designer.parameter_panels(ui, &mut self.design, searching) {
                     self.find_size(ui.ctx(), param);
@@ -147,23 +152,17 @@ impl LinePage {
     fn table_ui(&self, ui: &mut egui::Ui, status: &Status) {
         let dark = ui.visuals().dark_mode;
         let numbers = self.quick.results().filter(|_| self.quick_is_same_kind()).map(LineNumbers::from);
-        let loss_hz = self.loss_ghz * 1e9;
-        let mut loss = numbers.map(|numbers| numbers.loss(&self.design).map(|loss| loss.db_per_m(loss_hz)));
-        let mut quick = numbers.map(|numbers| numbers.modes);
+        let quick = numbers.map(|numbers| numbers.modes);
         // Results of a single trace have no numbers for a pair
         let fdtd = self.fdtd_run().filter(|run| run.is_pair == self.design.is_coupled());
-        if status.is_only_3d {
-            // Not missing, but not to be had
-            (quick, loss) = (Some(LineModes::default()), Some(None));
-        }
         let columns = [
-            (Source::Solver2d, status.is_only_3d || status.quick == Fit::Current),
+            (Source::Solver2d, status.quick == Fit::Current),
             (Source::Fdtd3d, fdtd.is_none_or(|run| run.is_current)),
         ]
         .map(|(source, is_current)| ComparedColumn { title: source.name(), color: source.color(dark), is_current });
         let modes = [quick, fdtd.map(|run| run.results.modes())];
         let mut rows = mode_rows(&self.design, &modes);
-        rows.extend(loss_rows(loss));
+        rows.extend(loss_rows(&self.design, numbers, self.loss_ghz * 1e9));
         ui::comparison_table(ui, COLUMN_WIDTH, &columns, &rows);
     }
 
@@ -190,21 +189,6 @@ impl LinePage {
             note(Some(Tone::Fail), why.clone());
             return;
         }
-        if status.is_only_3d {
-            note(None, icon_text(icons::ICON_INFO, NOT_IN_2D));
-            if let Some((_, high_hz)) = Line3d(self.design.clone()).hatch_band_hz() {
-                let text = format!(
-                    "3D is up to {:.0} GHz here, while the hatch is much finer than the wave. With solid planes it goes \
-                     higher, where a microstrip reads up to 4 % more. So compare with 2D of the solid plane.",
-                    high_hz * 1e-9
-                );
-                note(None, icon_text(icons::ICON_INFO, &text));
-            }
-            if let Some(why) = self.fdtd.error() {
-                note(Some(Tone::Fail), why.to_owned());
-            }
-            return;
-        }
         if let Some(why) = self.quick.error() {
             note(Some(Tone::Fail), why.to_owned());
         }
@@ -218,7 +202,15 @@ impl LinePage {
         }
         let numbers = self.quick.results().map(LineNumbers::from);
         if numbers.is_some_and(|numbers| numbers.loss(&self.design).is_none()) {
-            note(None, icon_text(icons::ICON_INFO, NO_COPPER_LOSS));
+            note(None, icon_text(icons::ICON_INFO, self.why_no_copper_loss()));
+        }
+        if let Some((_, high_hz)) = Line3d(self.design.clone()).hatch_band_hz() {
+            let text = format!(
+                "Up to about {:.0} GHz, the hatch is much finer than the wave and the line has one impedance. 3D only \
+                 measures up to there.",
+                high_hz * 1e-9
+            );
+            note(None, icon_text(icons::ICON_INFO, &text));
         }
     }
 

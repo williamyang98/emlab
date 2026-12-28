@@ -1,6 +1,7 @@
-//! The same line in 2D and 3D, for each of the built-in ones that 3D can do. And hatched planes, which only 3D can do.
+//! The same line in 2D and 3D, for each of the built-in ones that 3D can do, and for hatched planes.
 
-use line_design::{HatchAngle, LineConfig, LinePreset, PlaneHatch};
+use line_design::{FR4_EPSILON_R, HatchAngle, LineConfig, LinePreset, LineTopology, PlaneHatch};
+use pcb_stackup::PcbStackup;
 use rf_math::LineMode;
 use sim_report::{InfoRow, Report};
 use transmission_line_2d::Line2d;
@@ -102,15 +103,28 @@ pub(crate) async fn compare(env: Env, preset: LinePreset) -> Result<Report, Stri
 }
 
 /// A stripline with one plane hatched: first the one that the ports measure from, then the other. In the middle between
-/// the planes, both are the same line.
+/// the planes, both are the same line. And a small microstrip, where a hatch does the most.
 pub(crate) async fn compare_hatched(env: Env) -> Result<Report, String> {
     let solid = LineConfig::from_preset(LinePreset::StriplineSingle);
-    let in_2d = env.solve(Line2d(solid.clone()).prepare()?).await?.modes().single.ok_or("2D has no impedance")?;
+    let mut microstrip = LineConfig {
+        stackup: PcbStackup::microstrip_2layer(0.2e-3, FR4_EPSILON_R, 0.018e-3, None),
+        topology: LineTopology::SingleEnded { width_m: 0.34e-3 },
+        ..LineConfig::default()
+    };
+    microstrip.settings_2d.resolution_m = 0.01e-3;
+    microstrip.settings_3d.resolution_m = 0.04e-3;
     let hatch = Some(PlaneHatch { bar_m: 0.2e-3, gap_m: 0.6e-3, angle: HatchAngle::Diagonal, shift_m: 0.1e-3 });
-    let mut modes = Vec::new();
+    let [mut in_2d, mut modes] = [Vec::new(), Vec::new()];
+    for line in [&solid, &microstrip] {
+        for hatch_below in [None, hatch] {
+            let solve = Line2d(LineConfig { hatch_below, ..line.clone() }).prepare()?;
+            in_2d.push(env.solve(solve).await?.modes().single.ok_or("2D has no impedance")?);
+        }
+    }
     for line in [
         LineConfig { hatch_below: hatch, ..solid.clone() },
         LineConfig { hatch_above: hatch, ..solid.clone() },
+        LineConfig { hatch_below: hatch, ..microstrip },
     ] {
         let results = env.simulate(|ctx| {
             let stream = ctx.stream(Some("line_3d_hatched"));
@@ -118,10 +132,11 @@ pub(crate) async fn compare_hatched(env: Env) -> Result<Report, String> {
         });
         modes.push(results.await?.modes().single.ok_or("the 3D simulation has no impedance")?);
     }
-    let [below, above] = [modes[0], modes[1]];
+    let [below, above, thin] = [modes[0], modes[1], modes[2]];
+    let [solid_2d, stripline_2d, thin_solid_2d, thin_2d] = [in_2d[0], in_2d[1], in_2d[2], in_2d[3]];
     let er = f64::from(solid.stackup.max_epsilon_r());
     Ok(Report {
-        summary: format!("{:.1} Ω, and {:.1} Ω with solid planes", below.z0_ohms, in_2d.z0_ohms),
+        summary: format!("{:.1} Ω, and {:.1} Ω with solid planes", stripline_2d.z0_ohms, solid_2d.z0_ohms),
         info: vec![InfoRow::new("Hatch", "Bars of 0.2 mm and gaps of 0.6 mm at 45°".to_owned())],
         metrics: vec![
             checks::ratio(
@@ -131,11 +146,15 @@ pub(crate) async fn compare_hatched(env: Env) -> Result<Report, String> {
                 0.98..=1.02,
             ),
             checks::ratio("Effective εr to that of the board", [below.eps_eff, er], (1.0, ""), 0.98..=1.02),
+            checks::ratio("Z0, 3D to 2D", [below.z0_ohms, stripline_2d.z0_ohms], (1.0, "Ω"), 0.98..=1.02),
+            checks::ratio("Z0, hatched to solid in 2D", [stripline_2d.z0_ohms, solid_2d.z0_ohms], (1.0, "Ω"), 1.02..=1.08),
+            checks::ratio("Microstrip: Z0, 3D to 2D", [thin.z0_ohms, thin_2d.z0_ohms], (1.0, "Ω"), 0.97..=1.02),
+            checks::ratio("Microstrip: effective εr, 3D to 2D", [thin.eps_eff, thin_2d.eps_eff], (1.0, ""), 0.97..=1.03),
             checks::ratio(
-                "Z0, hatched to solid in 2D",
-                [below.z0_ohms, in_2d.z0_ohms],
+                "Microstrip: Z0, hatched to solid in 2D",
+                [thin_2d.z0_ohms, thin_solid_2d.z0_ohms],
                 (1.0, "Ω"),
-                1.02..=1.08,
+                1.15..=1.27,
             ),
         ],
         ..Report::default()

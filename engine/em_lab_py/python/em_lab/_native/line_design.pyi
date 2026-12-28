@@ -268,7 +268,7 @@ class LineConfig:
           unless you give `settings_2d`, a side without one gets enough air.
           `to_broadside()` adds the second layer for you.
         - `hatch_below` and `hatch_above` make the plane right below or above the traces a grid of
-          bars. Only the 3D solver can do that. Two hatched planes need the same pitch and angle.
+          bars. Two hatched planes need the same pitch and angle. Both solvers do that.
         - `copper_roughness_m` gives the copper the loss of real copper, in 2D only. It is Rz, as in
           data sheets of foils: 0 is smooth copper, 2 to 4 µm low-profile foil, and `None` no loss.
           The dielectrics lose as much as the `loss_tangent` of their layers says.
@@ -357,8 +357,7 @@ class LineConfig:
         traces."""
     @property
     def hatch_below(self) -> PlaneHatch | None:
-        """The pattern of the plane right below the traces, or `None` if it is solid. Only 3D can solve
-        a hatched plane."""
+        """The pattern of the plane right below the traces, or `None` if it is solid."""
     @property
     def hatch_above(self) -> PlaneHatch | None:
         """The pattern of the plane right above the traces, like `hatch_below`."""

@@ -18,6 +18,7 @@ page_line = { path = "../page_line" }
 page_tests = { path = "../page_tests" }
 page_via = { path = "../page_via" }
 pcb_import = { path = "../pcb_import", features = ["ui"] }
+planar_line = { path = "../planar_line" }
 phased_array_3d = { path = "../phased_array_3d", features = ["ui"] }
 scope = { path = "../scope" }
 test_catalog = { path = "../test_catalog" }

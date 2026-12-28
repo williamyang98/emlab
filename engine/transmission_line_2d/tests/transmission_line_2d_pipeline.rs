@@ -949,9 +949,17 @@ fn bare_lines_are_accurate_at_their_own_resolution() {
 }
 
 #[test]
-fn a_hatched_plane_is_refused_with_a_reason() {
+fn a_hatched_line_solves_the_same_here_and_on_the_pool() {
     let hatch_below = Some(line_design::PlaneHatch::default());
-    let line = Line2d(LineConfig { hatch_below, ..LineConfig::from_preset(LinePreset::MicrostripSingle) });
-    let why = line.validate().unwrap_err();
-    assert!(why.contains("hatched plane"), "{why}");
+    let line = Line2d(LineConfig { hatch_below, ..LineConfig::from_preset(LinePreset::MicrostripDifferential) });
+    let here = line.solve().unwrap().modes();
+    let mut running = line.prepare().unwrap().start(|| ());
+    let there = loop {
+        if let Some(results) = running.poll() {
+            break results.unwrap().modes();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    assert_eq!(here, there);
+    assert!(running.poll().is_none(), "the results are only given once");
 }

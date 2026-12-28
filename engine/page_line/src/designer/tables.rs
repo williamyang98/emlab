@@ -267,7 +267,7 @@ pub(super) fn copper_ui(ui: &mut Ui, line: &mut LineConfig, selected: &mut Optio
             "Fill",
             Unit::None,
             "Solid copper, or a hatch of bars that lets a flexible board bend. Only the planes right above and below the \
-             traces can be hatched, and only 3D can solve that.",
+             traces can be hatched.",
         ),
         Column::shared("Use", Unit::None, "What the line has on this layer"),
     ];

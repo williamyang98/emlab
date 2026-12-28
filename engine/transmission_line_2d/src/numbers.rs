@@ -35,4 +35,10 @@ impl LineNumbers {
         };
         Some(LineLoss { mode, loss_tangent: self.loss_tangent, copper })
     }
+
+    /// The same without that of the copper, which is always known.
+    pub fn dielectric_loss(&self) -> Option<LineLoss> {
+        let mode = self.modes.single.or_else(|| self.modes.differential())?;
+        Some(LineLoss { mode, loss_tangent: self.loss_tangent, copper: None })
+    }
 }

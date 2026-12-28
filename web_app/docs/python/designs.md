@@ -164,7 +164,7 @@ across the trace.
 ### Hatched planes
 
 Flexible boards often have a grid of bars instead of solid ground. `hatch_below` and `hatch_above` make that of the planes
-right below and above the traces. Only 3D can solve it: 2D raises `ValueError`, and `analytics()` returns `None`.
+right below and above the traces. Both solvers do that, and `analytics()` returns `None`.
 
 ```python
 from em_lab.line_design import PlaneHatch
@@ -172,16 +172,20 @@ from em_lab.line_design import PlaneHatch
 microstrip = LineConfig.from_preset("microstrip_single")
 print(f"solid: {line_2d.solve(microstrip).tem.z0_ohms:.1f} ohm")
 for hatch in (PlaneHatch(0.1 * MM, 0.3 * MM), PlaneHatch(0.2 * MM, 0.6 * MM)):
-    hatched = line_3d.simulate(context, microstrip.replace(hatch_below=hatch))
-    print(f"{hatch.copper_share:.0%} copper, {hatch.gap_m / MM:.1f} mm gaps: {hatched.z0_ohms:.1f} ohm")
+    hatched = microstrip.replace(hatch_below=hatch)
+    print(f"{hatch.copper_share:.0%} copper, {hatch.gap_m / MM:.1f} mm gaps: {line_2d.solve(hatched).tem.z0_ohms:.1f} ohm")
+print(f"the last one in 3D: {line_3d.simulate(context, hatched).z0_ohms:.1f} ohm")
 # solid: 50.2 ohm
-# 44% copper, 0.3 mm gaps: 55.2 ohm
-# 44% copper, 0.6 mm gaps: 60.0 ohm
+# 44% copper, 0.3 mm gaps: 55.9 ohm
+# 44% copper, 0.6 mm gaps: 61.3 ohm
+# the last one in 3D: 60.0 ohm
 ```
 
 The share of copper doesn't set the impedance: a finer hatch is closer to solid. Bars are at 45° to the line, or along and
-across it with `angle_deg=0`. `shift_m` moves the trace sideways from where bars cross, and pairs stay centred. The ports
-are placed over copper [by themselves](../design/line_page#hatched-planes-in-3d).
+across it with `angle_deg=0`. `shift_m` moves the trace sideways from where bars cross, and pairs stay centred.
+
+3D places its ports over copper [by itself](../design/line_page#hatched-planes-in-3d). 2D has no loss of the copper for a
+hatched plane, and its fields are those of solid ones: see [how it works](../design/planar_line).
 
 ## Choosing a resolution
 

@@ -699,7 +699,7 @@ impl PyLineConfig {
         self.inner.broadside.map(|b| b.offset_m)
     }
 
-    /// The pattern of the plane right below the traces, or `None` if it is solid. Only 3D can solve a hatched plane.
+    /// The pattern of the plane right below the traces, or `None` if it is solid.
     #[getter]
     fn hatch_below(&self) -> Option<PyPlaneHatch> {
         self.inner.hatch_below.map(|inner| PyPlaneHatch { inner })

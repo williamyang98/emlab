@@ -387,6 +387,28 @@ impl TemParameters {
         }
     }
 
+    /// The same line after its modes changed: `[capacitance, inductance]` of the single or odd mode and those of the even
+    /// one are this many times as large. Two nets have to be mirror images.
+    ///
+    /// The capacitance without a dielectric then stands for the inductance, as everything here takes one from the other.
+    pub fn with_modes_scaled(&self, odd: [f64; 2], even: [f64; 2]) -> Self {
+        let scaled = |data: &[f64], [odd, even]: [f64; 2]| match *data {
+            [own] => vec![own * odd],
+            [first, across, back, second] => {
+                let (own, across) = (0.5 * (first + second), 0.5 * (across + back));
+                let (odd, even) = (0.5 * odd * (own - across), 0.5 * even * (own + across));
+                vec![even + odd, even - odd, even - odd, even + odd]
+            }
+            _ => data.to_vec(),
+        };
+        let of = |matrix: &CapacitanceMatrix, by| CapacitanceMatrix { data: scaled(&matrix.data, by), ..matrix.clone() };
+        Self {
+            capacitance: of(&self.capacitance, [odd[0], even[0]]),
+            capacitance_vacuum: of(&self.capacitance_vacuum, [1.0 / odd[1], 1.0 / even[1]]),
+            inductance: scaled(&self.inductance, [odd[1], even[1]]),
+        }
+    }
+
     /// Whether any field ends on ground. If not, the nets only return each other's current.
     pub fn is_grounded(&self) -> bool {
         is_grounded(&self.capacitance_vacuum)

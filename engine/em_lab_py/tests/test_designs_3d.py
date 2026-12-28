@@ -116,7 +116,7 @@ def test_invalid_lines_are_refused() -> None:
         transmission_line_3d.build(line.to_broadside(0.1 * MM))
 
 
-def test_hatched_planes_are_cut_and_only_solved_in_3d(context: gpu.GpuContext) -> None:
+def test_hatched_planes_are_solved_in_2d_and_cut_in_3d(context: gpu.GpuContext) -> None:
     hatch = PlaneHatch(0.8 * MM, 1.6 * MM, angle_deg=0.0)
     assert (hatch.angle_deg, hatch.shift_m) == (0.0, 0.0)
     assert hatch.copper_share == pytest.approx(1 - (2 / 3) ** 2)
@@ -130,8 +130,8 @@ def test_hatched_planes_are_cut_and_only_solved_in_3d(context: gpu.GpuContext) -
     assert line.replace(hatch_below=None) == solid
     with pytest.raises(ValueError, match="above"):
         solid.replace(hatch_above=hatch)
-    with pytest.raises(ValueError, match="hatched plane"):
-        transmission_line_2d.solve(line)
+    in_2d = [transmission_line_2d.solve(line).tem.z0_ohms for line in (solid, line)]
+    assert in_2d[0] is not None and in_2d[1] is not None
 
     scene = transmission_line_3d.build(line)
     labels = [scene.label_of(id) for id in scene.shape_ids()]
@@ -142,7 +142,8 @@ def test_hatched_planes_are_cut_and_only_solved_in_3d(context: gpu.GpuContext) -
     assert apart_m / (2.4 * MM) == pytest.approx(round(apart_m / (2.4 * MM)))
     ohms = [transmission_line_3d.simulate(context, line).z0_ohms for line in (solid, line)]
     assert ohms[0] is not None and ohms[1] is not None
-    assert 1.02 * ohms[0] < ohms[1] < 1.4 * ohms[0]
+    # The coarse cells of 3D matter less for what the hatch changes
+    assert ohms[1] / ohms[0] == pytest.approx(in_2d[1] / in_2d[0], rel=0.05)
 
 
 def test_the_presets_build_in_3d() -> None:

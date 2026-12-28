@@ -9,9 +9,12 @@ use electrostatic_2d::{
 use line_design::{CoplanarGuard, LineConfig, LineLevels, LineTopology};
 use pcb_stackup::{DielectricKind, StackupLayer, StackupLayerKind};
 
+use crate::hatched::with_hatches;
+
 /// A [`LineConfig`] for the 2D solver, which uses its [`settings_2d`](LineConfig::settings_2d).
 ///
-/// Guards are held at ground, as if stitched to the plane below all along the line.
+/// Guards are held at ground, as if stitched to the plane below all along the line. The cross-section always has solid
+/// planes. What the openings of hatched ones change comes on top of its results, see [`Self::planar`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Line2d(pub LineConfig);
 
@@ -30,7 +33,7 @@ impl DerefMut for Line2d {
 }
 
 /// A signal layer that carries copper.
-struct SignalRow {
+pub(crate) struct SignalRow {
     /// Index in the stackup.
     layer: usize,
     /// The side of the copper that was not etched, and is the widest.
@@ -52,16 +55,16 @@ impl SignalRow {
 }
 
 /// One piece of copper on a signal layer: a trace or a guard.
-struct LayerCopper {
+pub(crate) struct LayerCopper {
     name: String,
     /// Which of the line's [`SignalRow`]s it is on.
     row: usize,
     /// Index of its signal net, or `None` for a guard.
-    signal: Option<usize>,
+    pub signal: Option<usize>,
     /// Left and right edge at the bottom of the copper.
-    x: [f64; 2],
+    pub x: [f64; 2],
     /// How far the left and right side lean inwards from the bottom of the copper to its top.
-    lean: [f64; 2],
+    pub lean: [f64; 2],
 }
 
 impl LayerCopper {
@@ -120,9 +123,8 @@ impl Line2d {
             guard.stitching = None;
         }
         line.validate()?;
-        if self.is_hatched() {
-            return Err("a cut through the line can't show a hatched plane, whose return current goes around the openings"
-                .to_owned());
+        if let Some(planar) = self.planar()? {
+            planar.validate()?;
         }
         self.settings_2d.validate()?;
         let is_flood = self.coplanar_guard.is_some_and(|guard| guard.guard_width_m.is_none());
@@ -136,7 +138,7 @@ impl Line2d {
     }
 
     /// The signal layers that carry copper, from the top.
-    fn signal_rows(&self, levels: &LineLevels) -> Result<Vec<SignalRow>, String> {
+    pub(crate) fn signal_rows(&self, levels: &LineLevels) -> Result<Vec<SignalRow>, String> {
         let rows = self.signal_layers()?.into_iter().enumerate().map(|(i, layer)| {
             let (y_lo, y_hi) = levels.layer_spans[layer];
             if i == 0 {
@@ -151,7 +153,7 @@ impl Line2d {
     }
 
     /// The traces and guards on `rows`, in a model that reaches to `±board_half_x`.
-    fn layer_copper(&self, rows: &[SignalRow], board_half_x: f64) -> Vec<LayerCopper> {
+    pub(crate) fn layer_copper(&self, rows: &[SignalRow], board_half_x: f64) -> Vec<LayerCopper> {
         let offset = self.broadside.map_or(0.0, |b| b.offset_m);
         let mut copper = Vec::new();
         for (row, signal_row) in rows.iter().enumerate() {
@@ -389,7 +391,13 @@ impl Line2d {
     /// added to it. It must have the nets of [`Self::build`].
     pub fn prepare_meshed(&self, meshed: Meshed2d) -> Result<Solve2d<TemResults2d>, String> {
         let signals: &[&str] = if self.is_coupled() { &["sig_p", "sig_n"] } else { &["sig"] };
-        Solve2d::tem(meshed, "gnd", signals)
+        let solve = Solve2d::tem(meshed, "gnd", signals)?;
+        match self.planar()? {
+            None => Ok(solve),
+            Some(planar) => {
+                Ok(solve.with_job(planar, |line| line.hatch_effect(), |results, effect| Ok(with_hatches(results, effect))))
+            }
+        }
     }
 
     /// Meshes and solves the line on this thread.

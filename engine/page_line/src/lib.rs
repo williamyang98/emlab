@@ -24,7 +24,7 @@ use transmission_line_3d::{Line3d, TransmissionLineResults};
 use visualiser_ui::{
     driver::SimSource as _,
     profiler_panel::SharedProfiler,
-    ui::{self, OtherParts, PartView, ViewBar, ViewTab, theme},
+    ui::{self, OtherParts, PartView, ViewBar, ViewTab, icons, theme},
 };
 
 pub use measurements::MeasurementsView;
@@ -86,12 +86,6 @@ impl Source {
 /// Where a loss is shown. The materials are made for up to 40 GHz, see [`rf_math::loss_shape`]. Below the start, the
 /// current goes deep into the copper.
 const LOSS_GHZ: (f64, f64) = (0.1, 40.0);
-
-/// Where a slanted side of one piece of copper ends in the middle of another.
-const NO_COPPER_LOSS: &str = "The loss of this shape of copper isn't known.";
-
-/// Why there are no results of 2D for a line with a hatched plane.
-const NOT_IN_2D: &str = "Not in 2D: a hatched plane differs along the line, so only 3D can solve it.";
 
 /// The results of a 3D run.
 #[derive(Clone, Copy)]
@@ -225,14 +219,19 @@ impl LinePage {
         }
     }
 
-    /// Whether the design is possible, for 2D or else for 3D.
+    /// Whether the design is possible.
     fn validate(&self) -> Result<(), String> {
-        if self.is_only_3d() { self.validate_3d() } else { Solver2d::validate(&self.design) }
+        Solver2d::validate(&self.design)
     }
 
-    /// Whether 2D can't solve this kind of line at all.
-    fn is_only_3d(&self) -> bool {
-        self.design.is_hatched()
+    /// Why 2D has no loss of the copper, if it has none.
+    fn why_no_copper_loss(&self) -> &'static str {
+        if self.design.is_hatched() {
+            "The loss of the copper of a hatched plane isn't known."
+        } else {
+            // Where a slanted side of one piece of copper ends in the middle of another
+            "The loss of this shape of copper isn't known."
+        }
     }
 
     fn is_valid(&self) -> bool {
@@ -249,7 +248,6 @@ impl LinePage {
         Status {
             quick_name: Source::Solver2d.name(),
             is_valid: self.is_valid(),
-            is_only_3d: self.is_only_3d(),
             quick: self.quick.fit(&self.design, now_s),
             has_quick_failed: self.quick.error().is_some(),
             fdtd: self.fdtd.fit(&Line3d(self.design.clone())),
@@ -373,9 +371,12 @@ impl LinePage {
     }
 
     fn workbench_2d_ui(&mut self, ui: &mut egui::Ui) {
-        if self.is_only_3d() {
-            ui::main_area(ui, |ui| ui.centered_and_justified(|ui| ui.weak(NOT_IN_2D)));
-            return;
+        if self.design.is_hatched() {
+            egui::Panel::top("line:hatched_2d").show(ui, |ui| {
+                let text = "A cut can't show a hatch, so these are the fields with solid planes. The impedance in the \
+                            Calculator has the openings.";
+                ui.weak(ui::icon_text(icons::ICON_INFO, text));
+            });
         }
         let data = self.quick.results().map(|results| Workbench2dData {
             scene: Some(&results.scene),

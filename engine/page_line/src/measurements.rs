@@ -12,7 +12,7 @@ use visualiser_ui::{
 };
 
 use crate::{
-    LOSS_GHZ, LinePage, NO_COPPER_LOSS, NOT_IN_2D, Source,
+    LOSS_GHZ, LinePage, Source,
     goals::Shown,
     s_parameters::Piece,
     size_curve::{SizeCurve, crossings},
@@ -97,10 +97,6 @@ impl LinePage {
                 }
             }
         });
-        if self.is_only_3d() && matches!(self.measurements.view, MeasurementsView::Size | MeasurementsView::Loss) {
-            ui.centered_and_justified(|ui| ui.weak(NOT_IN_2D));
-            return;
-        }
         match self.measurements.view {
             MeasurementsView::Size => self.size_ui(ui),
             MeasurementsView::SParameters => self.s_parameters_ui(ui),
@@ -276,7 +272,7 @@ impl LinePage {
         ui::padded(ui, |ui| match numbers.and_then(|numbers| numbers.loss(&self.design)) {
             Some(loss) => ui::cartesian_plot(ui, "line:loss", &loss_plot(&loss)),
             None => {
-                let why = if numbers.is_some() { NO_COPPER_LOSS } else { "2D has no results yet." };
+                let why = if numbers.is_some() { self.why_no_copper_loss() } else { "2D has no results yet." };
                 ui.centered_and_justified(|ui| ui.weak(why));
             }
         });

@@ -11,11 +11,11 @@ worked out are the same, and shared in `engine/design_runs`. This page says what
 | | 2D | 3D |
 | --- | --- | --- |
 | **Impedances, effective εr, delay, L and C** | One value for all frequencies | Over frequency. The table has the middle value |
-| **Loss** of the dielectrics and the copper | Yes | No: the materials have none, and the copper is perfect |
+| **Loss** of the dielectrics and the copper | Yes, but not that of the copper with hatched planes | No: the materials have none, and the copper is perfect |
 | **S-parameters** of any length | With loss | Without loss, over the frequencies of the run |
 | **Stitching vias** along the guards | No: guards are at ground everywhere | Yes. Without them, the guards float |
 | **Broadside traces** | All | Right above each other, with one trace on each layer |
-| **Hatched planes** | No: a cut has either a bar or a gap | The planes right above and below the traces |
+| **Hatched planes** right above and below the traces | [What they change](./planar_line), on top of the result for solid ones | As openings in the copper |
 
 - **The two aren't the same number.** The effective εr of a microstrip rises with frequency, so 3D reads a few percent
   higher. The Measurements show both over frequency.
@@ -24,8 +24,7 @@ worked out are the same, and shared in `engine/design_runs`. This page says what
 - **A setting that only one solver has doesn't outdate the other.** `LineConfig::is_same_in_2d` and
   `LineConfig::for_3d_only` say which those are. Loss is only in 2D, so 3D results stay valid when a loss tangent changes.
 
-- **A hatched line is valid without 2D.** Its 2D column is n/a, the 🔍 buttons and the size curves are off, and
-  the status only counts 3D.
+- **The 2D Workbench shows solid planes for a hatched line**, and says so. A cut through it can't show the hatch.
 
 - **There is no column for a textbook formula.** Few lines have one: no guards, hatches or solder mask on top. 2D
   covers all of those, and is closer. The formula still gives a search its first size, and the 3D Workbench checks a run
@@ -101,11 +100,11 @@ side. **The middle column has the sizes**, in a table each for the traces, the c
 - **The ends of the board are solid**, as the absorbing layers continue what is there.
 - **Results stop where a period of the hatch is an eighth of a wavelength.** Above that, the plane doesn't act as a uniform
   one, and the line has no single impedance. Solid planes go to higher frequencies, where a microstrip reads up to 4 %
-  more. So compare a hatched microstrip with 2D of the solid one, or give both the same `f_max_hz`.
+  more. So give both the same `f_max_hz` to compare them in 3D, or use 2D.
 - **Openings are filled with what is on the far side of the plane**, as solder mask or adhesive flows in.
 - **Vias of guards land on copper**: an opening that one would end in is left out.
 
-The code is in `engine/line_design/src/hatch.rs` and `engine/transmission_line_3d/src/hatch.rs`.
+The code is in `engine/line_design/src/hatch.rs` and `engine/transmission_line_3d/src/hatch.rs`. How 2D does them is on [its own page](./planar_line).
 
 ## The design in code
 

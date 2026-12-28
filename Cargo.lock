@@ -3783,6 +3783,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
+name = "planar_line"
+version = "0.1.0"
+dependencies = [
+ "job_pool",
+ "rf_math",
+ "rustfft",
+ "scope",
+ "serde",
+]
+
+[[package]]
 name = "png"
 version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5044,6 +5055,7 @@ dependencies = [
  "electrostatic_2d",
  "line_design",
  "pcb_stackup",
+ "planar_line",
  "rf_math",
 ]
 
@@ -6069,6 +6081,7 @@ dependencies = [
  "page_via",
  "pcb_import",
  "phased_array_3d",
+ "planar_line",
  "scope",
  "test_catalog",
  "via_3d",

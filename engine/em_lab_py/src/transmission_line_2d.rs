@@ -91,7 +91,7 @@ fn loss(
         return Err(value_err("results must be of one trace or a pair"));
     }
     let loss = numbers.loss(&config.inner).ok_or_else(|| {
-        value_err("the loss of this shape of copper isn't known: copper_roughness_m=None leaves it out")
+        value_err("the loss of the copper isn't known for hatched planes and for some shapes: copper_roughness_m=None leaves it out")
     })?;
     let lost: Vec<DbPerM> = freqs.iter().map(|&f| loss.db_per_m(f)).collect();
     let of = |read: fn(&DbPerM) -> f64| reals(py, lost.iter().map(read).collect());

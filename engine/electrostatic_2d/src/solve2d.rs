@@ -1,7 +1,9 @@
 //! [`Solve2d`]: a design's meshed scene, ready to solve on this thread or in the background, and
 //! [`TemResults2d`], what that gives for the cross-section of a line.
 
-use job_pool::{JobError, JobHandle, Priority, submit_with};
+use std::any::Any;
+
+use job_pool::{Job, JobError, JobHandle, Priority, submit_with};
 use rf_math::LineModes;
 use serde::{Deserialize, Serialize};
 
@@ -10,12 +12,58 @@ use crate::{
     Solution2d, SolveJob, SolveOutput, TemParameters,
 };
 
-type Finish<R> = Box<dyn FnOnce(Vec<SolveOutput>) -> Result<R, String> + Send>;
+/// The output of a job of any kind.
+type AnyOutput = Box<dyn Any + Send>;
+type Finish<R> = Box<dyn FnOnce(Vec<AnyOutput>) -> Result<R, String> + Send>;
+type OnProgress = Box<dyn Fn() + Send>;
+
+/// A job of any kind that is not started yet.
+trait AnyJob: Send {
+    fn run(self: Box<Self>) -> Result<AnyOutput, String>;
+    fn start(self: Box<Self>, on_progress: OnProgress) -> Box<dyn AnyRunning>;
+}
+
+/// A job of any kind in the background.
+trait AnyRunning: Send {
+    fn try_take(&mut self) -> Option<Result<AnyOutput, String>>;
+}
+
+/// A job, and how it runs on this thread.
+struct OneJob<J: Job, F> {
+    job: J,
+    execute: F,
+}
+
+impl<J, F> AnyJob for OneJob<J, F>
+where
+    J: Job<Error = String>,
+    F: FnOnce(J) -> Result<J::Output, String> + Send,
+{
+    fn run(self: Box<Self>) -> Result<AnyOutput, String> {
+        (self.execute)(self.job).map(|output| Box::new(output) as AnyOutput)
+    }
+
+    fn start(self: Box<Self>, on_progress: OnProgress) -> Box<dyn AnyRunning> {
+        Box::new(submit_with(Priority::First, self.job).on_done(on_progress))
+    }
+}
+
+impl<J: Job<Error = String>> AnyRunning for JobHandle<J> {
+    fn try_take(&mut self) -> Option<Result<AnyOutput, String>> {
+        let result = JobHandle::try_take(self)?;
+        Some(result.map(|output| Box::new(output) as AnyOutput).map_err(|e: JobError<String>| e.to_string()))
+    }
+}
+
+/// `output` as what the job that made it gives.
+fn output_of<T: 'static>(output: AnyOutput) -> Result<T, String> {
+    output.downcast().map(|output| *output).map_err(|_| "a job gave the output of another".to_owned())
+}
 
 /// Solver jobs and how to turn their outputs into results. [`Self::run`] and [`Self::start`] give
 /// the same results.
 pub struct Solve2d<R> {
-    jobs: Vec<SolveJob>,
+    jobs: Vec<Box<dyn AnyJob>>,
     finish: Finish<R>,
 }
 
@@ -25,7 +73,34 @@ impl<R> Solve2d<R> {
         jobs: Vec<SolveJob>,
         finish: impl FnOnce(Vec<SolveOutput>) -> Result<R, String> + Send + 'static,
     ) -> Self {
-        Self { jobs, finish: Box::new(finish) }
+        let any = |job| Box::new(OneJob { job, execute: SolveJob::execute }) as Box<dyn AnyJob>;
+        Self {
+            jobs: jobs.into_iter().map(any).collect(),
+            finish: Box::new(move |outputs| finish(outputs.into_iter().map(output_of).collect::<Result<_, _>>()?)),
+        }
+    }
+
+    /// Also does `job`, at the same time in the background, and then turns both results into one. `execute` does the job
+    /// on this thread.
+    pub fn with_job<J, U>(
+        self,
+        job: J,
+        execute: impl FnOnce(J) -> Result<J::Output, String> + Send + 'static,
+        finish: impl FnOnce(R, J::Output) -> Result<U, String> + Send + 'static,
+    ) -> Solve2d<U>
+    where
+        J: Job<Error = String>,
+        R: 'static,
+    {
+        let Self { mut jobs, finish: before } = self;
+        jobs.push(Box::new(OneJob { job, execute }));
+        Solve2d {
+            jobs,
+            finish: Box::new(move |mut outputs| {
+                let output = outputs.pop().ok_or("a job gave no output")?;
+                finish(before(outputs)?, output_of(output)?)
+            }),
+        }
     }
 
     /// Transforms the finished result while keeping the underlying solver jobs unchanged,
@@ -47,7 +122,7 @@ impl<R> Solve2d<R> {
     /// Solves on this thread.
     pub fn run(self) -> Result<R, String> {
         let outputs: Result<_, String> =
-            self.jobs.into_iter().map(SolveJob::execute).collect();
+            self.jobs.into_iter().map(AnyJob::run).collect();
         (self.finish)(outputs?)
     }
 
@@ -57,7 +132,7 @@ impl<R> Solve2d<R> {
         let jobs = self
             .jobs
             .into_iter()
-            .map(|job| (submit_with(Priority::First, job).on_done(on_progress.clone()), None))
+            .map(|job| (job.start(Box::new(on_progress.clone())), None))
             .collect();
         RunningSolve2d { jobs, finish: Some(self.finish) }
     }
@@ -113,12 +188,12 @@ impl Solve2d<TemResults2d> {
     }
 }
 
-type JobOutput = Result<SolveOutput, String>;
+/// A job in the background, and its output once it is done.
+type JobAndOutput = (Box<dyn AnyRunning>, Option<Result<AnyOutput, String>>);
 
 /// A [`Solve2d`] in the background. Dropping it stops it.
 pub struct RunningSolve2d<R> {
-    /// With the output of those that are done.
-    jobs: Vec<(JobHandle<SolveJob>, Option<JobOutput>)>,
+    jobs: Vec<JobAndOutput>,
     finish: Option<Finish<R>>,
 }
 
@@ -127,7 +202,7 @@ impl<R> RunningSolve2d<R> {
     pub fn poll(&mut self) -> Option<Result<R, String>> {
         for (job, output) in &mut self.jobs {
             if output.is_none() {
-                *output = job.try_take().map(|result| result.map_err(|e: JobError<String>| e.to_string()));
+                *output = job.try_take();
             }
         }
         if self.jobs.iter().any(|(_, output)| output.is_none()) {

@@ -109,6 +109,7 @@ export default defineConfig({
           { text: "Tuning a Via", link: "/design/via_tuning" },
           { text: "Via Page", link: "/design/via_page" },
           { text: "Transmission Line Page", link: "/design/line_page" },
+          { text: "Hatched Planes in 2D", link: "/design/planar_line" },
           { text: "2.5D Trace Impedance", link: "/design/trace_impedance" },
           { text: "PCB & 3D Visualisation", link: "/design/pcb_visualisation" },
           { text: "Job Pool & Web Workers", link: "/design/web_workers" },

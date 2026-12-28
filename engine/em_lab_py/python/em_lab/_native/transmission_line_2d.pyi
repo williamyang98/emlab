@@ -38,7 +38,11 @@ def solve(
 
     Pass `scene` to solve your own version of `build(config)`, with shapes added or carved away.
     Connect added copper to one of its nets: another net would turn the line into a coupled one.
-    `mesher` replaces `mesher(config)`, for example to refine around an added shape."""
+    `mesher` replaces `mesher(config)`, for example to refine around an added shape.
+
+    The cross-section always has solid planes. For hatched ones, `tem` also has what their openings
+    change, which a planar solver works out for one period of the hatch. The fields don't, and the
+    loss of the copper isn't known then."""
 
 
 class LineLoss:

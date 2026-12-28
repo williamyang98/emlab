@@ -10,7 +10,7 @@ use visualiser_ui::{
     ui::{self, ComparedColumn, ComparedRow, LengthSetting, icon_text, icons},
 };
 
-use crate::{LOSS_GHZ, LinePage, NO_COPPER_LOSS, NOT_IN_2D, Source};
+use crate::{LOSS_GHZ, LinePage, Source};
 
 const POINTS: u32 = 2000;
 /// What a line that matches its ports sends back is shown as this, instead of as minus infinity.
@@ -83,16 +83,12 @@ impl LinePage {
         let up_to = piece.up_to_ghz;
         let (mut solved, mut notes) = (Vec::new(), Vec::new());
 
-        if self.is_only_3d() {
-            notes.push(NOT_IN_2D.to_owned());
-        } else if let Some(numbers) = self.quick.results().filter(|_| self.quick_is_same_kind()).map(LineNumbers::from) {
+        if let Some(numbers) = self.quick.results().filter(|_| self.quick_is_same_kind()).map(LineNumbers::from) {
             let loss = numbers.loss(&self.design);
             if loss.is_none() {
-                notes.push(format!("{NO_COPPER_LOSS} So 2D only has that of the dielectrics here."));
+                notes.push(format!("{} So 2D only has that of the dielectrics here.", self.why_no_copper_loss()));
             }
-            let mode = numbers.modes.single.or_else(|| numbers.modes.differential());
-            let without_copper = mode.map(|mode| LineLoss { loss_tangent: numbers.loss_tangent, ..mode.into() });
-            if let Some(wave) = loss.or(without_copper) {
+            if let Some(wave) = loss.or_else(|| numbers.dielectric_loss()) {
                 let curves = Curves::new(piece, port_ohms, (LOSS_GHZ.0, up_to), |_| Some(wave));
                 solved.push(Solved { source: Source::Solver2d, is_current: self.is_2d_solved(), curves });
             }

@@ -13,7 +13,8 @@ A page names the functions, types and constants that matter, so that they can be
 | [via_25d_solver](./via_25d_solver) | `engine/via_25d/src/` | What the 2.5D via solver makes of each part of a via, and which solve it comes from, as a walk through one via |
 | [via_tuning](./via_tuning) | `engine/via_25d/src/effects.rs`, `engine/via_design/src/optimiser.rs` | What each size of a via does to its TDR, and how to reach a flat one: by hand, or with the optimiser |
 | [via_page](./via_page) | `engine/page_via/src/` | How the Via page edits one design layer by layer and compares two solvers on it: when each runs, and which design a result is of |
-| [line_page](./line_page) | `engine/page_line/src/` | How the Transmission Line page edits one line and compares 2D, 3D and the formula on it: what each gives, and how one size is found |
+| [line_page](./line_page) | `engine/page_line/src/` | How the Transmission Line page edits one line and compares 2D and 3D on it: what each gives, and how one size is found |
+| [planar_line](./planar_line) | `engine/planar_line/src/` | How a line over hatched planes gets its 2D results: one period of the hatch seen from above, and what its openings change |
 | [trace_impedance](./trace_impedance) | `engine/pcb_import/src/` | How the impedance along a trace of an imported board is found, as a walk along one trace |
 | [pcb_visualisation](./pcb_visualisation) | `engine/ec_fdtd_3d/src/scene/`, `engine/visualiser_ui/src/`, `engine/pcb_import/src/preview3d/` | Architecture of PCB & 3D scene visualisation: `ShapeMeta` layer/net colouring, visual axis scaling, 4× MSAA `SceneComposer`, view-space depth bias, 3D workbench `Search`/`Mesh`/`Layers` docks, and progressive net→role→shape selection |
 | [web_workers](./web_workers) | `engine/job_pool`, `engine/workbench_app/job_worker.ts` | How heavy work runs on threads or in Web Workers behind one handle, with errors as results |

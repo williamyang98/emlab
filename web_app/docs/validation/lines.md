@@ -63,10 +63,58 @@ The limit is 2 % for all of them. Three things matter for how close they are:
 
 ## Hatched planes
 
-Only 3D can do them, and there is no formula. **No reference from someone else, and no measurement, is compared yet.** So this
-only shows that the results don't depend on how we get them.
+There is no formula for them. **No reference from someone else, and no measurement, is compared yet.** But our two solvers
+work in very different ways: 3D cuts the openings into the plane, and 2D [solves a period from above](../design/planar_line).
 
-**It doesn't matter which plane is hatched.** A stripline in the middle between two planes is the same line with either
+**2D and 3D agree within 2.5 % for single traces.** This microstrip is 0.34 mm wide and 0.2 mm above its plane, with cells of
+0.025 mm in 3D:
+
+| Bars and gaps | 2D | To solid | 3D | 3D to 2D |
+| --- | ---: | ---: | ---: | ---: |
+| Solid | 50.2 Ω | | 49.9 Ω | −0.5 % |
+| 0.1 and 0.2 mm, 45° | 53.2 Ω | +6 % | 53.2 Ω | 0.0 % |
+| 0.1 and 0.3 mm, 45° | 55.9 Ω | +11 % | 55.2 Ω | −1.2 % |
+| 0.2 and 0.6 mm, 45° | 61.3 Ω | +22 % | 60.0 Ω | −2.1 % |
+| 0.2 and 0.6 mm, 0°, trace over a bar | 56.6 Ω | +13 % | 56.0 Ω | −1.1 % |
+| 0.2 and 0.6 mm, 0°, trace over the openings | 64.8 Ω | +29 % | 63.2 Ω | −2.4 % |
+
+- **The second and third hatch have the same share of copper**, 44 %, but not the same impedance.
+- **Most of the largest differences is the thickness of the plane**, 35 µm here. The planar solver has thin sheets, so it
+  misses the sides of the bars. With copper of 5 µm, what the hatch changes is the same in both to within 0.7 %.
+- **More of 3D changes little.** For 0.2 and 0.6 mm, cells from 0.016 to 0.035 mm, more board and air around it, and ports
+  further apart all change the result by less than 0.5 %.
+
+**The even mode of a pair is up to 3 % apart, and there 3D is the less certain one.** What a hatch changes, for thin copper:
+
+| Line | Mode | 2D | 3D |
+| --- | --- | ---: | ---: |
+| Microstrip pair, 0.2 and 0.6 mm | odd | +7.5 % | +7.1 % |
+| | even | +23.6 % | +26.5 % |
+| The same, 0.1 and 0.3 mm | odd | +5.8 % | +6.5 % |
+| | even | +13.5 % | +14.3 % |
+| Microstrip with guards | | +14.8 % | +14.3 % |
+| Stripline, one plane hatched | | +9.0 % | +10.4 %, or +9.2 % if the ports measure from the solid one |
+| Stripline, both planes hatched | | +21.1 % | +23.2 % |
+| Stripline pair, one plane hatched | odd | +2.7 % | +3.0 % |
+| | even | +9.8 % | +13.0 %, or +9.7 % if the ports measure from the solid one |
+
+3D reads higher where its ports measure from a hatched plane between two planes. Measured from the solid one, the same line
+agrees with 2D.
+
+**The charge agrees with a third way to solve it.** Finite differences in the whole volume, without any FDTD or port, with cells
+of 0.05 and 0.025 mm that line up with the copper and extrapolated from there. The capacitance over a hatch at 0°, as a part of
+that over a solid plane:
+
+| Line | Volume | Planar | Limit |
+| --- | ---: | ---: | ---: |
+| Single trace over a bar | 0.880 | within 0.2 % | 0.5 % |
+| Pair over a bar, odd and even | 0.888 and 0.830 | within 0.2 % | 0.5 % |
+| Pair over the openings, odd and even | 0.940 and 0.803 | within 0.2 % | 0.5 % |
+
+**The current over a hatch is only checked against 3D.** Over solid planes in air it has to fit the charge, as waves go at the
+speed of light there, and does to within 0.4 %.
+
+**In 3D, it doesn't matter which plane is hatched.** A stripline in the middle between two planes is the same line with either
 one hatched. But our ports measure from the lower one, so any mistake at the ports would make the two differ. With bars of
 0.2 mm and gaps of 0.6 mm at 45°:
 
@@ -74,21 +122,8 @@ one hatched. But our ports measure from the lower one, so any mistake at the por
 | --- | ---: | ---: | ---: | ---: |
 | Lower plane hatched, to upper plane hatched | 52.2 Ω | 51.6 Ω | +1.2 % | 2 % |
 | Effective εr, to that of the board | 4.47 | 4.40 | +1.6 % | 2 % |
-| Hatched, to solid in 2D | 52.2 Ω | 50.0 Ω | +4.5 % | 2 to 8 % |
-
-**On a microstrip it matters much more**, as there is no other plane. This one is 0.34 mm wide and 0.2 mm above its plane,
-and has 49.9 Ω over solid copper at the same frequencies:
-
-| Bars and gaps | Impedance | To solid |
-| --- | ---: | ---: |
-| 0.1 and 0.2 mm, 45° | 53.2 Ω | +7 % |
-| 0.1 and 0.3 mm, 45° | 55.2 Ω | +11 % |
-| 0.2 and 0.6 mm, 45° | 60.0 Ω | +20 % |
-| 0.2 and 0.6 mm, 0°, trace over a bar | 56.0 Ω | +12 % |
-| 0.2 and 0.6 mm, 0°, trace over the openings | 63.2 Ω | +27 % |
-
-The second and third have the same share of copper, 44 %. For the third, cells from 0.016 to 0.035 mm, more board and air
-around it, and ports further apart all change the result by less than 0.5 %. Moving the trace sideways changes it by 2 %.
+| Lower plane hatched, to 2D | 52.2 Ω | 52.2 Ω | 0.0 % | 2 % |
+| The microstrip above, without solder mask and with copper of 18 µm, to 2D | 62.5 Ω | 63.3 Ω | −1.3 % | −3 to +2 % |
 
 ## Coaxial cable
 
@@ -208,7 +243,7 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 ## What is missing
 
 - **A measurement** of a line or a pair, and one that is long enough for losses.
-- **A measurement or another solver for [hatched planes](#hatched-planes).** Only our own results are compared with each other.
+- **A measurement or another solver for [hatched planes](#hatched-planes).** Only our own solvers are compared with each other.
 - **Loss in 3D**, to compare that of 2D with.
 - **Shifted and mirrored broadside traces.** Only our 2D solver does them, and the tests only check that they are sensible. Those right above each other are only compared with [our 3D solver](#the-same-line-in-2d-and-3d).
 - **A reference from someone else** for coplanar lines of thick copper, slanted sides and solder mask. Only [our own two solvers](#the-same-line-in-2d-and-3d) are compared. The formula for coplanar lines is for copper without thickness, and 35 µm lower the impedance by 5 to 12 %.
@@ -218,6 +253,7 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 | Where | What | In CI? |
 | --- | --- | --- |
 | `engine/transmission_line_2d/tests/transmission_line_2d_pipeline.rs` | Lines and pairs in 2D, and their loss | Yes |
+| `engine/planar_line/tests/planar_line.rs` | What hatched planes change, against the solve of the volume | Yes |
 | `engine/via_25d/tests/dielectric_loss.rs` | Loss of the dielectric along the traces beside a via, in 2D | Yes |
 | `engine/via_25d/tests/copper_loss.rs` | Loss of the copper of those traces, in 2D | Yes |
 | `engine/electrostatic_2d/tests/pipeline.rs` | Loss of the copper of a square cable and of slanted sides, in 2D | Yes |

@@ -9,6 +9,7 @@ use egui_kittest::{Harness, kittest::{NodeT as _, Queryable as _}};
 use line_design::{Broadside, CoplanarGuard, GuardStitchingVias, HatchAngle, LineConfig, LineTopology, PlaneHatch};
 use page_line::{LinePage, MeasurementsView, Tab};
 use rf_math::{LineParam, LineTarget};
+use transmission_line_2d::Line2d;
 use visualiser_ui::{kittest, profiler_panel::SharedProfiler, ui::theme};
 
 struct State {
@@ -98,29 +99,37 @@ fn set_width(h: &mut Page, width_m: f64) {
 }
 
 #[test]
-fn gpu_a_hatched_plane_is_only_solved_in_3d() {
-    let mut h = harness(single());
+fn gpu_a_hatched_plane_is_solved_in_2d_and_3d() {
+    let mut h = harness(LineConfig { copper_roughness_m: Some(0.0), ..single() });
     wait_for_2d(&mut h);
     let hatch = PlaneHatch { bar_m: 1.2e-3, gap_m: 1.2e-3, angle: HatchAngle::Straight, shift_m: 0.0 };
     h.state_mut().page.design_mut().hatch_below = Some(hatch);
+    wait_for_2d(&mut h);
+    assert_eq!(h.state().chip(), "2D only");
+    h.get_by_label_contains("the hatch is much finer than the wave");
+    // Those of 3D, and that of the copper and with it the total in 2D
+    assert_eq!(h.query_all_by_label("n/a").count(), 5);
+    h.state_mut().page.show(Tab::Workbench2d);
     h.run_steps(3);
-    assert_eq!(h.state().chip(), "Needs 3D");
-    let not_in_2d = "Not in 2D";
-    h.get_by_label_contains(not_in_2d);
-    assert!(h.get_by_label("Find W").accesskit_node().is_disabled());
-    // The numbers of the solid plane are gone, and not only grey. Those of 3D are still to come
-    assert_eq!(dashes(&h), 5);
-    for tab in [Tab::Measurements, Tab::Workbench2d] {
-        h.state_mut().page.show(tab);
-        h.run_steps(3);
-        h.get_by_label_contains(not_in_2d);
-    }
+    h.get_by_label_contains("with solid planes");
     h.state_mut().page.show(Tab::Calculator);
+    h.run_steps(3);
+
+    // A size can be found for it too, and is another one than over solid copper
+    h.get_by_label("Find W").click();
+    h.run_steps(2);
+    assert!(h.state().page.searched().is_some());
+    step_until(&mut h, "a width", |s| s.page.searched().is_none() && s.page.is_2d_solved());
+    let width_m = h.state().page.design().trace_bottom_width_m();
+    let z0 = |hatch_below| {
+        let line = LineConfig { hatch_below, ..h.state().page.design().clone() };
+        Line2d(line).solve().unwrap().modes().single.unwrap().z0_ohms
+    };
+    assert!((z0(Some(hatch)) - 50.0).abs() < 0.2 && z0(None) < 48.5, "{width_m}: {}, {}", z0(Some(hatch)), z0(None));
 
     run_3d(&mut h);
-    assert_eq!(h.state().chip(), "3D up to date");
+    assert_eq!(h.state().chip(), "Both up to date");
     assert_eq!(dashes(&h), 0);
-    // Back to a solid plane, which 2D has solved before
     h.state_mut().page.design_mut().hatch_below = None;
     wait_for_2d(&mut h);
     assert_eq!(h.state().chip(), "3D outdated");
@@ -276,12 +285,10 @@ fn gpu_both_solvers_have_s_parameters() {
     wait_for_2d(&mut h);
     h.get_by_label("Highest Sdd11 (dB)");
     assert_eq!(dashes(&h), 2);
-    // Only 3D solves a hatched plane
     let hatch = PlaneHatch { bar_m: 1.2e-3, gap_m: 1.2e-3, angle: HatchAngle::Straight, shift_m: 0.0 };
     h.state_mut().page.design_mut().hatch_below = Some(hatch);
-    h.run_steps(3);
-    h.get_by_label("Nothing is solved yet.");
-    h.get_by_label_contains("Not in 2D");
+    wait_for_2d(&mut h);
+    h.get_by_label("Highest Sdd11 (dB)");
 }
 
 /// The loss is worked out from the field that is there. So what only it uses starts no solver and outdates nothing.
