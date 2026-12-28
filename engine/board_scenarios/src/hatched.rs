@@ -190,13 +190,13 @@ async fn solve(env: &Env, line: &LineConfig) -> Result<Solved, String> {
     let mut solid = with_solid_planes(line);
     let hatched_2d = env.solve(Line2d(line.clone()).prepare()?).await?.modes();
     let solid_2d = env.solve(Line2d(solid.clone()).prepare()?).await?.modes();
-    // The impedance rises with frequency. That of a hatched line is from lower ones by itself, and that of a solid line
-    // from up to about 0.7 of the highest in the pulse. Without this, 1.5 % of what the hatch does went missing.
-    let (_, highest_hz) = Line3d(line.clone()).hatch_band_hz().ok_or("the line has no hatched plane")?;
-    solid.settings_3d.f_max_hz = Some(highest_hz / 0.7);
-    let solid_3d = simulate(env, solid).await?.modes();
-    let hatched_3d = simulate(env, line.clone()).await?.modes();
-    Ok(Solved { hatched: [hatched_2d, hatched_3d], solid: [solid_2d, solid_3d] })
+    let hatched_3d = simulate(env, line.clone()).await?;
+    // The impedance rises with frequency, and that of a hatched line is from lower ones by itself. Without the same pulse
+    // and frequencies, a part of what the hatch does goes missing.
+    solid.settings_3d.f_max_hz = Some(Line3d(line.clone()).run_settings().f_max_hz);
+    let (from_hz, to_hz) = hatched_3d.band_hz;
+    let solid_3d = simulate(env, solid).await?.modes_between(from_hz, to_hz)?;
+    Ok(Solved { hatched: [hatched_2d, hatched_3d.modes()], solid: [solid_2d, solid_3d] })
 }
 
 /// 3D to 2D for each mode: the impedance itself, and what the hatch does to it, which may be apart by `most`.

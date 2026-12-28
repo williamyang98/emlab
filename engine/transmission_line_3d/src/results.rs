@@ -73,6 +73,10 @@ pub enum LineResultKind {
 /// the loss of the dielectrics and the copper.
 #[derive(Clone, Debug)]
 pub struct TransmissionLineResults {
+    /// The frequencies that the impedances and permittivities are of: the part of the pulse's band that measures them well.
+    /// Hatched planes have a lower one than solid planes, and the impedance rises with frequency. So to compare two lines,
+    /// give them the same `f_max_hz`, and read them with [`Self::modes_between`].
+    pub band_hz: (f64, f64),
     pub dt_s: f64,
     pub steps_completed: usize,
     pub total_steps: usize,
@@ -92,8 +96,65 @@ pub struct TransmissionLineResults {
     pub kind: LineResultKind,
 }
 
+/// The impedance and permittivity of each mode over frequency, in [`TransmissionLineResults::band_hz`].
+#[derive(Clone, Debug)]
+pub struct ModeCurves {
+    band_hz: (f64, f64),
+    single: [Vec<[f64; 2]>; 2],
+    odd: [Vec<[f64; 2]>; 2],
+    even: [Vec<[f64; 2]>; 2],
+}
+
+impl ModeCurves {
+    /// The medians from one frequency to the other (Hz), without what is outside of the band. Refuses frequencies that
+    /// are all outside.
+    pub fn between(&self, from_hz: f64, to_hz: f64) -> Result<LineModes, String> {
+        let (low, high) = self.band_hz;
+        let overlaps = from_hz <= to_hz && from_hz <= high && to_hz >= low;
+        if !overlaps {
+            let [from, to, low, high] = [from_hz, to_hz, low, high].map(|hz| hz * 1e-9);
+            return Err(format!(
+                "the line was measured from {low:.1} to {high:.1} GHz, and not from {from:.1} to {to:.1} GHz: to compare \
+                 two lines, give both the same f_max_hz"
+            ));
+        }
+        let median_of = |curve: &Vec<[f64; 2]>| {
+            let is_in = |&&[ghz, _]: &&[f64; 2]| (from_hz..=to_hz).contains(&(ghz * 1e9));
+            let values: Vec<f64> = curve.iter().filter(is_in).map(|point| point[1]).collect();
+            (!values.is_empty()).then(|| median(&values))
+        };
+        let mode = |[z0, eps]: &[Vec<[f64; 2]>; 2]| Some(LineMode { z0_ohms: median_of(z0)?, eps_eff: median_of(eps)? });
+        Ok(LineModes { single: mode(&self.single), odd: mode(&self.odd), even: mode(&self.even) })
+    }
+}
+
 impl TransmissionLineResults {
-    /// The modes that were excited, from the medians over the pulse's band. A mode needs both its
+    pub fn mode_curves(&self) -> ModeCurves {
+        let none = ModeCurves {
+            band_hz: self.band_hz,
+            single: Default::default(),
+            odd: Default::default(),
+            even: Default::default(),
+        };
+        match &self.kind {
+            LineResultKind::SingleEnded(line) => {
+                ModeCurves { single: [line.z0_curve.clone(), line.eps_eff_curve.clone()], ..none }
+            }
+            LineResultKind::Coupled(pair) => ModeCurves {
+                odd: [pair.z0o_curve.clone(), pair.eps_eff_o_curve.clone()],
+                even: [pair.z0e_curve.clone(), pair.eps_eff_e_curve.clone()],
+                ..none
+            },
+        }
+    }
+
+    /// [`Self::modes`] over other frequencies (Hz), such as the [`Self::band_hz`] of the line to compare with. See
+    /// [`ModeCurves::between`].
+    pub fn modes_between(&self, from_hz: f64, to_hz: f64) -> Result<LineModes, String> {
+        self.mode_curves().between(from_hz, to_hz)
+    }
+
+    /// The modes that were excited, from the medians over [`Self::band_hz`]. A mode needs both its
     /// impedance and its permittivity.
     pub fn modes(&self) -> LineModes {
         let mode = |z0_ohms: Option<f64>, eps_eff: Option<f64>| {
@@ -389,6 +450,7 @@ pub(crate) fn extract_single_ended(
     let min_s21_db = s21_db.iter().map(|p| p[1]).reduce(f64::min);
 
     TransmissionLineResults {
+        band_hz: extraction.band_hz,
         dt_s: dt,
         steps_completed,
         total_steps,
@@ -560,6 +622,7 @@ pub(crate) fn extract_coupled(
     };
 
     TransmissionLineResults {
+        band_hz: extraction.band_hz,
         dt_s: dt,
         steps_completed,
         total_steps,
@@ -603,6 +666,17 @@ pub(crate) fn extract_coupled(
 mod tests {
     use super::*;
     use crate::LineConfig;
+
+    #[test]
+    fn modes_can_be_read_over_a_part_of_the_band() {
+        let z0 = vec![[1.0, 50.0], [2.0, 51.0], [3.0, 54.0], [4.0, 58.0]];
+        let eps = vec![[1.0, 3.0], [2.0, 3.1], [3.0, 3.2], [4.0, 3.4]];
+        let curves =
+            ModeCurves { band_hz: (1.0e9, 4.0e9), single: Default::default(), odd: [z0, eps], even: Default::default() };
+        assert_eq!(curves.between(0.0, 3.0e9).unwrap().odd, Some(LineMode { z0_ohms: 51.0, eps_eff: 3.1 }));
+        assert_eq!(curves.between(3.5e9, 9.0e9).unwrap().odd, Some(LineMode { z0_ohms: 58.0, eps_eff: 3.4 }));
+        assert!(curves.between(5.0e9, 9.0e9).unwrap_err().contains("f_max_hz"));
+    }
 
     #[test]
     fn a_curve_has_values_between_its_points_only() {

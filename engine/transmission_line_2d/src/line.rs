@@ -8,6 +8,7 @@ use electrostatic_2d::{
 };
 use line_design::{CoplanarGuard, LineConfig, LineLevels, LineTopology};
 use pcb_stackup::{DielectricKind, StackupLayer, StackupLayerKind};
+use planar_mom::PlanarLine;
 
 use crate::hatched::with_hatches;
 
@@ -390,16 +391,21 @@ impl Line2d {
     }
 
     /// [`Self::prepare`] for a cross-section that is already meshed, such as the one this line builds with more shapes
-    /// added to it. It must have the nets of [`Self::build`].
+    /// added to it. It must have the nets of [`Self::build`]. What hatched planes change is that of [`Self::planar`], so
+    /// it doesn't know such shapes.
     pub fn prepare_meshed(&self, meshed: Meshed2d) -> Result<Solve2d<TemResults2d>, String> {
+        self.prepare_with(meshed, self.planar()?)
+    }
+
+    /// [`Self::prepare_meshed`] with another line from above than [`Self::planar`], such as one with smaller cells, or
+    /// `None` to leave the planes solid. The same as [`with_hatches`] with its effect.
+    pub fn prepare_with(&self, meshed: Meshed2d, planar: Option<PlanarLine>) -> Result<Solve2d<TemResults2d>, String> {
         let signals: &[&str] = if self.is_coupled() { &["sig_p", "sig_n"] } else { &["sig"] };
         let solve = Solve2d::tem(meshed, "gnd", signals)?;
-        match self.planar()? {
-            None => Ok(solve),
-            Some(planar) => {
-                Ok(solve.with_job(planar, |line| line.hatch_effect(), |results, effect| Ok(with_hatches(results, effect))))
-            }
-        }
+        Ok(match planar {
+            None => solve,
+            Some(planar) => solve.with_job(planar, |line| line.hatch_effect(), |solid, effect| with_hatches(solid, &effect)),
+        })
     }
 
     /// Meshes and solves the line on this thread.

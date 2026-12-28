@@ -1,15 +1,18 @@
 //! `em_lab.transmission_line_2d`: PCB line cross-sections, from a `LineConfig` to impedances and losses.
 
 use gpu_common::profile_scope;
-use numpy::{AllowTypeChange, IntoPyArray, PyArray2, PyArray3, PyArrayLike1, PyArrayMethods};
+use numpy::{AllowTypeChange, PyArrayLike1};
 use pyo3::prelude::*;
 use rf_math::DbPerM;
-use transmission_line_2d::{HatchPictures, Line2d, PlanarMode, PlanarSolve, SheetPlace};
+use transmission_line_2d::{Line2d, tem_with_hatches};
 
 use crate::{
     arrays::{Reals, reals},
-    electrostatic_2d::{PyContinuousScene2d, PyDiscreteScene2d, PyMeshReport2d, PyMesher2d, PyTemResults2d},
+    electrostatic_2d::{
+        PyContinuousScene2d, PyDiscreteScene2d, PyMeshReport2d, PyMesher2d, PyTemParameters, PyTemResults2d,
+    },
     line_design::PyLineConfig,
+    planar_mom::{PyHatchEffect, PyHatchPictures, PyPlanarLine},
     value_err,
 };
 
@@ -42,22 +45,25 @@ fn mesh(
 }
 
 /// Meshes and solves a line's cross-section. `scene` is meshed instead of `build(config)`, with
-/// `mesher` instead of `mesher(config)`. Releases the GIL.
+/// `mesher` instead of `mesher(config)`. What hatched planes change is that of `planar` instead of `planar(config)`.
+/// Releases the GIL.
 #[pyfunction]
-#[pyo3(signature = (config, *, scene = None, mesher = None))]
+#[pyo3(signature = (config, *, scene = None, mesher = None, planar = None))]
 fn solve(
     py: Python<'_>,
     config: &PyLineConfig,
     scene: Option<PyContinuousScene2d>,
     mesher: Option<PyMesher2d>,
+    planar: Option<PyPlanarLine>,
 ) -> PyResult<PyTemResults2d> {
     let scene = scene.map_or_else(|| build(config), Ok)?;
     let mesher = mesher.map_or_else(|| self::mesher(config), Ok)?;
+    let planar = planar.map_or_else(|| self::planar(config), |planar| Ok(Some(planar)))?.map(|planar| planar.inner);
     let line = line(config);
     let results = py
         .detach(|| {
             profile_scope!("transmission_line_2d::solve");
-            line.prepare_meshed(mesher.mesh_design(scene)?)?.run()
+            line.prepare_with(mesher.mesh_design(scene)?, planar)?.run()
         })
         .map_err(value_err)?;
     PyTemResults2d::new(py, results)
@@ -109,90 +115,50 @@ fn loss(
     Ok(PyLineLoss::new(py, freqs, &lost))
 }
 
-/// One layer of copper from above. Cells are `[along the line, across it]`.
-#[pyclass(name = "SheetPicture", module = "em_lab.transmission_line_2d", frozen, get_all)]
-pub struct PySheetPicture {
-    /// `"plane_below"`, `"traces"` or `"plane_above"`.
-    place: &'static str,
-    copper: Py<PyArray2<f32>>,
-    charge_c_per_m2: Py<PyArray3<f32>>,
-    voltage_v: Py<PyArray3<f32>>,
-    stream_a: Py<PyArray3<f32>>,
-    current_a_per_m: Py<PyArray3<f32>>,
-    flux_t: Py<PyArray3<f32>>,
+/// The line and its board from above, for `em_lab.planar_mom`. `None` if all planes are solid.
+#[pyfunction]
+fn planar(config: &PyLineConfig) -> PyResult<Option<PyPlanarLine>> {
+    let planar = line(config).planar().map_err(value_err)?;
+    Ok(planar.map(|inner| PyPlanarLine { inner }))
 }
 
-/// The charge and the current of a line from above.
-#[pyclass(name = "PlanarSolve", module = "em_lab.transmission_line_2d", frozen, get_all)]
-pub struct PyPlanarSolve {
-    period_m: f64,
-    width_m: f64,
-    sheets: Vec<Py<PySheetPicture>>,
-    capacitance_f_per_m: Reals,
-    inductance_h_per_m: Reals,
+/// What [`with_hatches`] takes.
+#[derive(FromPyObject)]
+enum OfSolidPlanes<'py> {
+    Results(Bound<'py, PyTemResults2d>),
+    Tem(Bound<'py, PyTemParameters>),
 }
 
-impl PyPlanarSolve {
-    fn new(py: Python<'_>, solve: PlanarSolve) -> PyResult<Self> {
-        let shape = [solve.nx, solve.ny];
-        let picture = |values: Vec<f32>| Ok::<_, PyErr>(values.into_pyarray(py).reshape(shape)?.unbind());
-        let rounds = |values: &[Vec<f32>]| {
-            let shape = [values.len(), solve.nx, solve.ny];
-            Ok::<_, PyErr>(values.concat().into_pyarray(py).reshape(shape)?.unbind())
-        };
-        let sheets = solve.sheets.iter().map(|sheet| {
-            let current: Vec<Vec<f32>> = (0..solve.current_rounds()).map(|round| solve.current(sheet, round)).collect();
-            let picture = PySheetPicture {
-                place: match sheet.place {
-                    SheetPlace::PlaneBelow => "plane_below",
-                    SheetPlace::Traces => "traces",
-                    SheetPlace::PlaneAbove => "plane_above",
-                },
-                copper: picture(sheet.copper.clone())?,
-                charge_c_per_m2: rounds(&sheet.charge)?,
-                voltage_v: rounds(&sheet.voltage)?,
-                stream_a: rounds(&sheet.stream)?,
-                current_a_per_m: rounds(&current)?,
-                flux_t: rounds(&sheet.flux)?,
-            };
-            Py::new(py, picture)
-        });
-        Ok(Self {
-            period_m: solve.period_m,
-            width_m: solve.width_m,
-            sheets: sheets.collect::<PyResult<_>>()?,
-            capacitance_f_per_m: reals(py, solve.capacitance.clone()),
-            inductance_h_per_m: reals(py, solve.inductance.clone()),
-        })
-    }
+/// What [`with_hatches`] returns.
+#[derive(IntoPyObject)]
+enum OfHatchedPlanes {
+    Results(PyTemResults2d),
+    Tem(PyTemParameters),
 }
 
-/// What a line with hatched planes looks like from above, and the same line with solid ones.
-#[pyclass(name = "HatchPictures", module = "em_lab.transmission_line_2d", frozen, get_all)]
-pub struct PyHatchPictures {
-    hatched: Py<PyPlanarSolve>,
-    solid: Py<PyPlanarSolve>,
-    capacitance_factor: f64,
-    inductance_factor: f64,
+/// The results of a line with solid planes, with what `effect` says that hatches change.
+#[pyfunction]
+fn with_hatches(py: Python<'_>, results: OfSolidPlanes<'_>, effect: &PyHatchEffect) -> PyResult<OfHatchedPlanes> {
+    let scaled = |tem: &PyTemParameters| {
+        let inner = tem_with_hatches(&tem.inner, &effect.inner).map_err(value_err)?;
+        Ok::<_, PyErr>(tem.with(inner))
+    };
+    Ok(match results {
+        OfSolidPlanes::Tem(tem) => OfHatchedPlanes::Tem(scaled(tem.get())?),
+        OfSolidPlanes::Results(results) => {
+            let results = results.get();
+            let squares_per_m = effect.inner.squares_per_m(results.numbers().squares_per_m);
+            OfHatchedPlanes::Results(results.with(py, scaled(results.tem(py))?, squares_per_m)?)
+        }
+    })
 }
 
 /// Solves a line with a hatched plane from above. Releases the GIL.
 #[pyfunction]
 #[pyo3(signature = (config, *, even = false))]
 fn hatch_pictures(py: Python<'_>, config: &PyLineConfig, even: bool) -> PyResult<PyHatchPictures> {
-    let mode = if even { PlanarMode::Even } else { PlanarMode::Signal };
-    let job = line(config).hatch_pictures(mode).map_err(value_err)?;
-    let job = job.ok_or_else(|| value_err("the line needs a hatched plane: hatch_below or hatch_above"))?;
-    let pictures = py.detach(|| job.execute()).map_err(value_err)?;
-    let factors = pictures.factors();
-    let HatchPictures { hatched, solid } = pictures;
-    let solve = |solve| Py::new(py, PyPlanarSolve::new(py, solve)?);
-    Ok(PyHatchPictures {
-        hatched: solve(hatched)?,
-        solid: solve(solid)?,
-        capacitance_factor: factors.capacitance,
-        inductance_factor: factors.inductance,
-    })
+    let line = planar(config)?.ok_or_else(|| value_err("the line needs a hatched plane: hatch_below or hatch_above"))?;
+    line.hatch_pictures(py, even)
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -202,8 +168,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(solve, m)?)?;
     m.add_class::<PyLineLoss>()?;
     m.add_function(wrap_pyfunction!(loss, m)?)?;
-    m.add_class::<PySheetPicture>()?;
-    m.add_class::<PyPlanarSolve>()?;
-    m.add_class::<PyHatchPictures>()?;
+    m.add_function(wrap_pyfunction!(planar, m)?)?;
+    m.add_function(wrap_pyfunction!(with_hatches, m)?)?;
     m.add_function(wrap_pyfunction!(hatch_pictures, m)?)
 }

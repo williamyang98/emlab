@@ -76,8 +76,8 @@ def main() -> None:
         ]
     print("\nLoss (dB/m)     dielectric     in 3D    copper     in 3D     total     in 3D")
     columns = [column for pair in zip(parts, in_3d) for column in pair]
-    for ghz, *row in zip(LOSS_AT_GHZ, *columns):
-        print(f"  at {ghz:>4.0f} GHz    " + "".join(f"{value:>10.2f}" for value in row))
+    for ghz, *losses in zip(LOSS_AT_GHZ, *columns):
+        print(f"  at {ghz:>4.0f} GHz    " + "".join(f"{value:>10.2f}" for value in losses))
 
     network = results_3d.network or results_3d.odd_network
     if network is None:

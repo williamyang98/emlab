@@ -113,6 +113,14 @@ pub struct HatchEffect {
     pub solve_s: f64,
 }
 
+impl HatchEffect {
+    /// The squares of copper in a metre of the line (see `rf_math::LineCopper`), from those with solid planes. `None` if
+    /// they aren't known.
+    pub fn squares_per_m(&self, solid: Option<f64>) -> Option<f64> {
+        Some(solid? * self.copper_loss?)
+    }
+}
+
 /// What is between the solid planes that are nearest to the traces, as nothing gets past those.
 pub(crate) struct Sheets {
     pub between: Between,

@@ -3,6 +3,7 @@
 - `em_lab.gpu`: the GPU context and command streams the GPU solvers share.
 - `em_lab.ec_fdtd_3d`: the 3D EC-FDTD solver.
 - `em_lab.electrostatic_2d`: the 2D electrostatic solver, on the CPU.
+- `em_lab.planar_mom`: what hatched planes do to a line, with a planar method of moments on the CPU.
 - `em_lab.line_design`: a PCB trace or differential pair, for its 2D and 3D solvers.
 - `em_lab.transmission_line_2d`, `em_lab.via_25d`: PCB lines and vias solved with fast 2D / 2.5D solvers.
 - `em_lab.transmission_line_3d`, `em_lab.via_3d`, `em_lab.phased_array_3d`: PCB lines, vias and
@@ -24,6 +25,7 @@ from . import (
     pcb_import,
     pcb_stackup,
     phased_array_3d,
+    planar_mom,
     profiler,
     rf_math,
     testbenches,
@@ -42,6 +44,7 @@ __all__ = [
     "pcb_import",
     "pcb_stackup",
     "phased_array_3d",
+    "planar_mom",
     "profiler",
     "rf_math",
     "testbenches",

@@ -23,7 +23,7 @@ from numpy.typing import NDArray
 from em_lab import transmission_line_2d
 from em_lab.line_design import LineConfig, PlaneHatch
 from em_lab.pcb_stackup import PcbStackup, StackupLayer
-from em_lab.transmission_line_2d import PlanarSolve
+from em_lab.planar_mom import PlanarSolve
 
 Reals = NDArray[np.float64]
 

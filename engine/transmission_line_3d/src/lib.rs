@@ -17,7 +17,7 @@ pub use line::{LAUNCH_HEIGHTS, LINE_CELLS_PER_WAVELENGTH, Line3d, RunSettings, l
 pub use line_design::*;
 pub use preview::{LineKind, LineNote, LinePart, LinePreview, LineSize};
 pub use results::{
-    CoupledLineResult, LineResultKind, SingleEndedLineResult,
+    CoupledLineResult, LineResultKind, ModeCurves, SingleEndedLineResult,
     TransmissionLineResults,
 };
 pub use runner::{

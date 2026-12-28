@@ -76,9 +76,14 @@ for roughness_m in (None, 0.0, 3e-6):
   and no `loss_tangent`. The results have the loss at the frequencies that were measured, in the same form:
 
 ```python
+import numpy as np
+from em_lab import gpu, transmission_line_3d as line_3d
+
+context = gpu.GpuContext()
 measured = line_3d.simulate(context, line).loss
 in_2d = line_2d.loss(line, solved, measured.freqs_hz)
-print(np.median(measured.dielectric_db_per_m / in_2d.dielectric_db_per_m))
+print(f"3D to 2D: {np.median(measured.dielectric_db_per_m / in_2d.dielectric_db_per_m):.2f}")
+# 3D to 2D: 1.00
 ```
 
 3D takes twice as long for a line whose dielectrics have a loss tangent, as it runs a second time without it to
@@ -172,6 +177,9 @@ across the trace.
 
 `examples/demo_line_2d_3d.py` solves one line in 2D and in 3D, and prints what both give and what only one of them does.
 
+The impedance rises a little with frequency, and `band_hz` says which frequencies a result is of. When a few percent matter,
+[compare two lines](#hatched-planes) over the same ones.
+
 ### Hatched planes
 
 Flexible boards often have a grid of bars instead of solid ground. `hatch_below` and `hatch_above` make that of the planes
@@ -185,7 +193,8 @@ print(f"solid: {line_2d.solve(microstrip).tem.z0_ohms:.1f} ohm")
 for hatch in (PlaneHatch(0.1 * MM, 0.3 * MM), PlaneHatch(0.2 * MM, 0.6 * MM)):
     hatched = microstrip.replace(hatch_below=hatch)
     print(f"{hatch.copper_share:.0%} copper, {hatch.gap_m / MM:.1f} mm gaps: {line_2d.solve(hatched).tem.z0_ohms:.1f} ohm")
-print(f"the last one in 3D: {line_3d.simulate(context, hatched).z0_ohms:.1f} ohm")
+in_3d = line_3d.simulate(context, hatched)
+print(f"the last one in 3D: {in_3d.z0_ohms:.1f} ohm")
 # solid: 50.2 ohm
 # 44% copper, 0.3 mm gaps: 55.9 ohm
 # 44% copper, 0.6 mm gaps: 61.3 ohm
@@ -195,16 +204,45 @@ print(f"the last one in 3D: {line_3d.simulate(context, hatched).z0_ohms:.1f} ohm
 The share of copper doesn't set the impedance: a finer hatch is closer to solid. Bars are at 45° to the line, or along and
 across it with `angle_deg=0`. `shift_m` moves the trace sideways from where bars cross, and pairs stay centred.
 
-3D places its ports over copper [by itself](../design/line_page#hatched-planes-in-3d). In 2D the
-fields and the loss tangent are those of solid planes, and the loss of the copper has what the hatch adds: see
-[how it works](../design/planar_mom).
+3D places its ports over copper [by itself](../design/line_page#hatched-planes-in-3d). It measures a hatched line at lower
+frequencies than a solid one. To see what only the hatch changes, give the solid line the same pulse and read it over the same
+frequencies:
+
+```python
+settings = Settings3d(f_max_hz=line_3d.run_settings(hatched).f_max_hz)
+solid_3d = line_3d.simulate(context, microstrip.replace(settings_3d=settings))
+before = solid_3d.modes_between(*in_3d.band_hz).single.z0_ohms
+print(f"the hatch adds {in_3d.z0_ohms / before - 1:.0%}")
+# the hatch adds 22%
+```
+
+2D gives 22 % too. With both at their default settings, it would look like 17 %.
+
+In 2D the fields and the loss tangent are those of solid planes. What the openings change is worked out from above by
+[`em_lab.planar_mom`](./api/planar_mom.md), and put on top: see [how it works](../design/planar_mom). `solve` does all of it, but
+you can also take the steps yourself, for example with smaller cells:
+
+```python
+planar = line_2d.planar(hatched)
+effect = planar.replace(cell_m=0.02 * MM).hatch_effect()
+print(f"C x {effect.signal.capacitance:.3f}, L x {effect.signal.inductance:.3f}")
+over_solid = line_2d.solve(microstrip)
+print(f"{line_2d.with_hatches(over_solid, effect).tem.z0_ohms:.1f} ohm")
+# C x 0.824, L x 1.229
+# 61.3 ohm
+```
+
+`line_2d.solve(hatched, planar=...)` takes a `PlanarLine` that you changed too.
+
+`examples/demo_hatched_ground.py` has a pair on a flexible board: what a fine and a coarse hatch do to it, the trace width that
+gets its impedance back, and a check in 3D.
 
 `hatch_pictures` has the charge and the current on the copper from above, which the 2D Workbench [shows](../design/planar_mom#look-at-it):
 
 ```python
 seen = line_2d.hatch_pictures(hatched)
 print(f"C x {seen.capacitance_factor:.3f}, L x {seen.inductance_factor:.3f}")
-plane, trace = seen.hatched.sheets
+plane, layer_of_trace = seen.hatched.sheets
 print(plane.charge_c_per_m2.shape)  # rounds of the solver, cells along the line, cells across it
 # C x 0.824, L x 1.229
 # (13, 24, 160)
@@ -629,6 +667,25 @@ Things to watch:
   what you add. Pass your own, such as
   `mesher=line_2d.mesher(trace).refine(guard_id, 0.01 * MM)`.
 - **Keep the labels.** The ports and probes are found by name, so keep the ones `build` made.
+- **A hatched plane needs to know in 2D.** `scene` is the cut across the line, and what the openings change comes from
+  `planar`. So give both the same copper:
+
+```python
+from em_lab.planar_mom import Strip
+
+scene = line_2d.build(hatched)
+shapes = {scene.label_of(id): id for id in scene.shape_ids()}
+(_, bottom), (edge, top) = scene.shape(shapes["trace"]).aabb
+left, right = edge + 0.1 * MM, edge + 0.6 * MM
+scene.add_conductor("gnd", Shape2d.rect((left, bottom), (right, top)))
+
+planar = line_2d.planar(hatched)
+planar = planar.replace(strips=[*planar.strips, Strip(left, right)])
+print(f"{line_2d.solve(hatched, scene=scene).tem.z0_ohms:.1f} ohm if only the scene has the guard")
+print(f"{line_2d.solve(hatched, scene=scene, planar=planar).tem.z0_ohms:.1f} ohm")
+# 54.9 ohm if only the scene has the guard
+# 52.5 ohm
+```
 
 If the design's results are not the ones you want, stop using it after `build` and continue with
 [your own scene](./scenes.md): mesh it, run it and read your own probes.

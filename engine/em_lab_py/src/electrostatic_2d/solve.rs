@@ -341,11 +341,16 @@ impl PyFactorizedSolver {
 /// Field names match the analytical results in `em_lab.rf_math`.
 #[pyclass(name = "TemParameters", module = "em_lab.electrostatic_2d", frozen)]
 pub struct PyTemParameters {
-    inner: TemParameters,
+    pub(crate) inner: TemParameters,
     reference: String,
 }
 
 impl PyTemParameters {
+    /// The same line with other parameters.
+    pub(crate) fn with(&self, inner: TemParameters) -> Self {
+        Self { inner, reference: self.reference.clone() }
+    }
+
     fn capacitance_of(&self, inner: &CapacitanceMatrix) -> PyCapacitanceMatrix {
         PyCapacitanceMatrix {
             inner: inner.clone(),
@@ -483,6 +488,23 @@ pub struct PyTemResults2d {
 }
 
 impl PyTemResults2d {
+    pub(crate) fn tem<'a>(&'a self, _: Python<'a>) -> &'a PyTemParameters {
+        self.tem.get()
+    }
+
+    /// The same cross-section and fields with other parameters.
+    pub(crate) fn with(&self, py: Python<'_>, tem: PyTemParameters, squares_per_m: Option<f64>) -> PyResult<Self> {
+        Ok(Self {
+            scene: self.scene.clone_ref(py),
+            discrete: self.discrete.clone_ref(py),
+            mesh: self.mesh.clone_ref(py),
+            tem: Py::new(py, tem)?,
+            solutions: self.solutions.clone_ref(py),
+            loss_tangent: self.loss_tangent,
+            squares_per_m,
+        })
+    }
+
     pub(crate) fn numbers(&self) -> LineNumbers {
         LineNumbers {
             modes: self.tem.get().inner.modes(),

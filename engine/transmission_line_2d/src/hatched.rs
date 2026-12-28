@@ -1,6 +1,6 @@
 //! What hatched planes add to the results of a cross-section, which has solid ones.
 
-use electrostatic_2d::TemResults2d;
+use electrostatic_2d::{TemParameters, TemResults2d};
 use pcb_stackup::StackupLayerKind;
 use planar_mom::{HatchEffect, HatchPicturesJob, PlanarHatch, PlanarLayer, PlanarLine, PlanarMode, Strip};
 
@@ -68,17 +68,26 @@ impl Line2d {
     }
 }
 
-/// `results` of the line with solid planes, with what `effect` says the hatches change. The fields stay those of solid
-/// planes, and so does the loss tangent.
-pub(crate) fn with_hatches(results: TemResults2d, effect: HatchEffect) -> TemResults2d {
+/// `tem` of a line with solid planes, with what `effect` says the hatches change.
+pub fn tem_with_hatches(tem: &TemParameters, effect: &HatchEffect) -> Result<TemParameters, String> {
     let factors = |mode: planar_mom::ModeFactors| [mode.capacitance, mode.inductance];
     let odd = factors(effect.signal);
-    TemResults2d {
-        tem: results.tem.with_modes_scaled(odd, effect.even.map_or(odd, factors)),
-        squares_per_m: results.squares_per_m.zip(effect.copper_loss).map(|(squares, factor)| squares * factor),
+    match (tem.len(), effect.even) {
+        (1, None) => Ok(tem.with_modes_scaled(odd, odd)),
+        (2, Some(even)) => Ok(tem.with_modes_scaled(odd, factors(even))),
+        _ => Err("the cross-section and the hatched planes must be of the same line: a single trace or a pair".to_owned()),
+    }
+}
+
+/// `results` of a line with solid planes, with what `effect` says the hatches change. The fields stay those of solid
+/// planes, and so does the loss tangent.
+pub fn with_hatches(results: TemResults2d, effect: &HatchEffect) -> Result<TemResults2d, String> {
+    Ok(TemResults2d {
+        tem: tem_with_hatches(&results.tem, effect)?,
+        squares_per_m: effect.squares_per_m(results.squares_per_m),
         solve_s: results.solve_s + effect.solve_s,
         ..results
-    }
+    })
 }
 
 #[cfg(test)]
@@ -127,6 +136,32 @@ mod tests {
         let mut sparse = with_vias.clone();
         sparse.coplanar_guard.as_mut().unwrap().stitching.as_mut().unwrap().pitch_m *= 2.0;
         assert!(sparse.is_same_in_2d(&with_vias));
+    }
+
+    /// Architecture, rule 3: a shortcut only combines public steps.
+    #[test]
+    fn the_steps_by_hand_give_the_same_as_solve() {
+        for preset in [LinePreset::MicrostripSingle, LinePreset::MicrostripDifferential] {
+            let solid = Line2d(LineConfig::from_preset(preset));
+            let line = Line2d(LineConfig { hatch_below: Some(PlaneHatch::default()), ..solid.0.clone() });
+            let effect = line.planar().unwrap().unwrap().hatch_effect().unwrap();
+            let by_hand = with_hatches(solid.solve().unwrap(), &effect).unwrap();
+            let solved = line.solve().unwrap();
+            assert_eq!(by_hand.modes(), solved.modes());
+            assert_eq!(by_hand.squares_per_m, solved.squares_per_m);
+
+            // Another board from above goes in instead of the one of the line
+            let finer = PlanarLine { cell_m: Some(0.02e-3), ..line.planar().unwrap().unwrap() };
+            let finer = line.prepare_with(line.mesh().unwrap(), Some(finer)).unwrap().run().unwrap();
+            assert_ne!(finer.modes(), solved.modes());
+            let no_hatch = line.prepare_with(line.mesh().unwrap(), None).unwrap().run().unwrap();
+            assert_eq!(no_hatch.modes(), solid.solve().unwrap().modes());
+        }
+        let hatch_below = Some(PlaneHatch::default());
+        let [single, pair] = [LinePreset::MicrostripSingle, LinePreset::MicrostripDifferential]
+            .map(|preset| Line2d(LineConfig { hatch_below, ..LineConfig::from_preset(preset) }));
+        let mixed = pair.prepare_with(pair.mesh().unwrap(), single.planar().unwrap()).unwrap().run();
+        assert!(mixed.is_err_and(|e| e.to_string().contains("same line")));
     }
 
     #[test]

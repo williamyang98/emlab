@@ -33,6 +33,7 @@ mem_track = { path = "../mem_track" }
 pcb_import = { path = "../pcb_import" }
 pcb_stackup = { path = "../pcb_stackup" }
 phased_array_3d = { path = "../phased_array_3d" }
+planar_mom = { path = "../planar_mom" }
 remote_workbench = { path = "../remote_workbench", optional = true }
 rf_math = { path = "../rf_math" }
 transmission_line_2d = { path = "../transmission_line_2d" }

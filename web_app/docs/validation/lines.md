@@ -96,14 +96,14 @@ to the impedance:
 
 | Line | 2D | 3D | 3D to 2D | Limit |
 | --- | ---: | ---: | ---: | ---: |
-| Microstrip, 0°, over a bar | +12.8 % | +12.2 % | −0.5 % | 2 % |
-| Microstrip, 0°, over the openings | +29.5 % | +31.0 % | +1.2 % | 2 % |
+| Microstrip, 0°, over a bar | +12.8 % | +12.4 % | −0.4 % | 2 % |
+| Microstrip, 0°, over the openings | +29.5 % | +31.1 % | +1.3 % | 2 % |
 | Microstrip with a via fence, 45° | +8.9 % | +8.7 % | −0.2 % | 2 % |
-| Microstrip pair, 45°, odd | +7.5 % | +7.5 % | 0.0 % | 3.5 % |
-| Microstrip pair, 45°, even | +23.6 % | +27.3 % | +3.0 % | 3.5 % |
+| Microstrip pair, 45°, odd | +7.5 % | +7.4 % | −0.1 % | 3.5 % |
+| Microstrip pair, 45°, even | +23.6 % | +27.1 % | +2.8 % | 3.5 % |
 | Pair with a via fence, 45°, odd | +4.5 % | +4.8 % | +0.3 % | 3.5 % |
-| Pair with a via fence, 45°, even | +16.2 % | +19.2 % | +2.6 % | 3.5 % |
-| Stripline, both planes hatched, 45° | +21.1 % | +23.2 % | +1.8 % | 3 % |
+| Pair with a via fence, 45°, even | +16.2 % | +19.0 % | +2.4 % | 3.5 % |
+| Stripline, both planes hatched, 45° | +21.1 % | +23.3 % | +1.8 % | 3 % |
 
 - **The capacitance and the inductance have the same limits**, each on its own, so that two mistakes can't cancel.
 - **The impedance itself may be 5.5 % lower or 3 % higher in 3D.** With these cells, 3D reads the odd mode of a pair 4 % low, and does so

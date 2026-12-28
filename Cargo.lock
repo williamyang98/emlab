@@ -1309,6 +1309,7 @@ dependencies = [
  "pcb_import",
  "pcb_stackup",
  "phased_array_3d",
+ "planar_mom",
  "pollster 1.0.3",
  "pyo3",
  "remote_workbench",

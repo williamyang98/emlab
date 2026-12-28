@@ -14,6 +14,7 @@ mod numbers;
 mod search;
 
 pub use electrostatic_2d::TemResults2d;
+pub use hatched::{tem_with_hatches, with_hatches};
 pub use line::Line2d;
 pub use numbers::LineNumbers;
 pub use line_design::*;

@@ -6,7 +6,7 @@ use line_design::LineConfig;
 use numpy::IntoPyArray;
 use pyo3::{prelude::*, types::PyDict};
 use transmission_line_3d::{
-    Line3d, LineResultKind, TransmissionLineProbeSet, TransmissionLineResults, TransmissionLineSimulation,
+    Line3d, LineResultKind, ModeCurves, TransmissionLineProbeSet, TransmissionLineResults, TransmissionLineSimulation,
 };
 
 use crate::{
@@ -101,44 +101,69 @@ pulsed_simulation_class! {
 #[pyclass(
     name = "TransmissionLineResults",
     module = "em_lab.transmission_line_3d",
-    frozen,
-    get_all
+    frozen
 )]
 pub struct PyTransmissionLineResults {
+    curves: ModeCurves,
+    /// The frequencies that the impedances and permittivities are of (Hz).
+    #[pyo3(get)]
+    band_hz: (f64, f64),
     /// Whether the run is over and every sample has been read back.
+    #[pyo3(get)]
     complete: bool,
+    #[pyo3(get)]
     steps_completed: usize,
+    #[pyo3(get)]
     total_steps: usize,
+    #[pyo3(get)]
     dt_s: f64,
     /// Time of each sample of `waveforms`.
+    #[pyo3(get)]
     time_s: Reals,
     /// Voltages (and, for a single trace, currents) at the ports: `v1`, `i1`, `v2`, `i2`, or
     /// `v1_a`, `v1_b`, `v2_a`, `v2_b`.
+    #[pyo3(get)]
     waveforms: Py<PyDict>,
     /// Line and S-parameters of a single trace against frequency.
+    #[pyo3(get)]
     network: Option<Py<PyTwoPortNetworkResult>>,
     /// Those of a pair's even mode: both traces driven alike.
+    #[pyo3(get)]
     even_network: Option<Py<PyTwoPortNetworkResult>>,
     /// Those of a pair's odd mode: the traces driven against each other.
+    #[pyo3(get)]
     odd_network: Option<Py<PyTwoPortNetworkResult>>,
     /// Each measured mode with its delay, inductance and capacitance per length.
+    #[pyo3(get)]
     modes: Py<PyLineModes>,
+    #[pyo3(get)]
     z0_ohms: Option<f64>,
+    #[pyo3(get)]
     eps_eff: Option<f64>,
+    #[pyo3(get)]
     z0_even_ohms: Option<f64>,
+    #[pyo3(get)]
     z0_odd_ohms: Option<f64>,
+    #[pyo3(get)]
     z_diff_ohms: Option<f64>,
+    #[pyo3(get)]
     z_common_ohms: Option<f64>,
+    #[pyo3(get)]
     eps_eff_even: Option<f64>,
+    #[pyo3(get)]
     eps_eff_odd: Option<f64>,
+    #[pyo3(get)]
     coupling_k: Option<f64>,
     /// Loss tangent of the dielectrics and the air as a whole, like `TemResults2d.loss_tangent`:
     /// the median over the pulse's band.
+    #[pyo3(get)]
     loss_tangent: Option<f64>,
     /// Squares of copper that follow each other in a metre, like `TemResults2d.squares_per_m`:
     /// the median over the pulse's band.
+    #[pyo3(get)]
     squares_per_m: Option<f64>,
     /// What the line takes of the only mode or the differential one, over the pulse's band.
+    #[pyo3(get)]
     loss: Option<Py<PyLineLoss>>,
 }
 
@@ -157,6 +182,8 @@ impl PyTransmissionLineResults {
         let add =
             |name: &str, samples: Vec<f64>| waveforms.set_item(name, samples.into_pyarray(py));
         let common = Self {
+            curves: results.mode_curves(),
+            band_hz: results.band_hz,
             complete: results.complete,
             steps_completed: results.steps_completed,
             total_steps: results.total_steps,
@@ -228,6 +255,11 @@ impl PyTransmissionLineResults {
 
 #[pymethods]
 impl PyTransmissionLineResults {
+    /// `modes` over other frequencies, without what is outside of `band_hz`.
+    fn modes_between(&self, from_hz: f64, to_hz: f64) -> PyResult<PyLineModes> {
+        self.curves.between(from_hz, to_hz).map(|inner| PyLineModes { inner }).map_err(value_err)
+    }
+
     fn __repr__(&self) -> String {
         let progress = if self.complete {
             "complete".to_owned()

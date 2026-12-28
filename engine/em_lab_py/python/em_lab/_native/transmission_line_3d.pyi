@@ -102,7 +102,7 @@ class TransmissionLineSimulation:
 
 class TransmissionLineResults:
     """Line parameters measured between two planes. The impedances and permittivities are medians
-    over the pulse's band. Those that do not apply to the line or its excitation, and those that no
+    over `band_hz`. Those that do not apply to the line or its excitation, and those that no
     sample has arrived for yet, are `None`.
 
     The dielectrics have the loss of their layers, and the copper that of its
@@ -136,8 +136,18 @@ class TransmissionLineResults:
     def odd_network(self) -> TwoPortNetworkResult | None:
         """Those of a pair's odd mode: the traces driven against each other."""
     @property
+    def band_hz(self) -> tuple[float, float]:
+        """The frequencies that the impedances and permittivities are of: the part of the pulse's band
+        that measures them well. Hatched planes have a lower one than solid planes, and the impedance
+        rises with frequency. To compare such lines, give both the same `f_max_hz`, and read them
+        with `modes_between`."""
+    @property
     def modes(self) -> LineModes:
         """Each measured mode with its delay, inductance and capacitance per length."""
+    def modes_between(self, from_hz: float, to_hz: float) -> LineModes:
+        """`modes` over other frequencies, such as the `band_hz` of the line to compare with:
+        `solid.modes_between(*hatched.band_hz)`. What is outside of `band_hz` doesn't count. Raises
+        `ValueError` if all of it is outside."""
     @property
     def z0_ohms(self) -> float | None: ...
     @property

@@ -14,6 +14,7 @@ import pytest
 
 import em_lab
 from em_lab import (
+    electrostatic_2d,
     gpu,
     phased_array_3d,
     rf_math,
@@ -26,6 +27,7 @@ from em_lab.ec_fdtd_3d import ContinuousScene, Material, Shape
 from em_lab.line_design import CoplanarGuard, GuardStitchingVias, LineConfig, PlaneHatch, Settings3d
 from em_lab.pcb_stackup import DIELECTRIC_LOSS_TANGENT, PcbStackup
 from em_lab.phased_array_3d import PhasedArrayConfig, PhasedArraySimulation
+from em_lab.planar_mom import PlanarHatch, PlanarLayer, PlanarLine, Strip
 from em_lab.rf_math import (
     CoupledMicrostripAnalytics,
     DiffCoaxAnalytics,
@@ -192,6 +194,78 @@ def test_a_hatched_plane_can_be_seen_from_above() -> None:
         transmission_line_2d.hatch_pictures(line, even=True)
 
 
+@pytest.mark.parametrize(
+    "solid", [LineConfig.from_preset("microstrip_single"), LineConfig.from_preset("flex_differential")]
+)
+def test_the_steps_for_hatched_planes_give_the_same_as_solve(solid: LineConfig) -> None:
+    line = solid.replace(hatch_below=PlaneHatch(0.2 * MM, 0.6 * MM))
+    solved = transmission_line_2d.solve(line)
+    planar = transmission_line_2d.planar(line)
+    assert planar is not None and planar.is_hatched
+    assert transmission_line_2d.planar(solid) is None
+
+    effect = planar.hatch_effect()
+    assert effect.signal.impedance > 1.1 and (effect.even is None) == (solid.gap_m is None)
+    _, discrete, _ = transmission_line_2d.mesh(line)
+    tem = electrostatic_2d.solve_tem(discrete, "gnd")
+    assert transmission_line_2d.with_hatches(tem, effect).modes == solved.tem.modes
+    by_hand = transmission_line_2d.with_hatches(transmission_line_2d.solve(solid), effect)
+    assert by_hand.tem.modes == solved.tem.modes
+    assert by_hand.squares_per_m == solved.squares_per_m
+    assert transmission_line_2d.solve(line, planar=planar).tem.modes == solved.tem.modes
+    assert transmission_line_2d.solve(line, planar=planar.replace(cell_m=0.03 * MM)).tem.modes != solved.tem.modes
+
+
+def test_copper_that_a_config_does_not_have_can_be_added_over_a_hatch() -> None:
+    line = LineConfig(
+        stackup=PcbStackup.microstrip_2layer(0.2 * MM, 4.4, 18e-6),
+        width_m=0.34 * MM,
+        hatch_below=PlaneHatch(0.2 * MM, 0.6 * MM),
+    )
+    guarded = line.replace(coplanar_guard=CoplanarGuard(gap_m=0.1 * MM, guard_width_m=0.5 * MM))
+    scene = transmission_line_2d.build(guarded)
+    planar = transmission_line_2d.planar(line)
+    assert planar is not None
+    trace = planar.strips[0]
+    beside = [trace.right_m + 0.1 * MM, trace.right_m + 0.6 * MM]
+    guards = [Strip(-beside[1], -beside[0]), Strip(beside[0], beside[1])]
+    added = planar.replace(strips=[guards[0], trace, guards[1]])
+
+    expected = transmission_line_2d.solve(guarded).tem.z0_ohms
+    # Without `planar`, the guards would count for the cross-section only
+    only_scene, both = (
+        transmission_line_2d.solve(line, scene=scene, planar=planar).tem.z0_ohms for planar in (planar, added)
+    )
+    assert expected is not None and only_scene is not None and both is not None
+    assert both == pytest.approx(expected, rel=0.02)
+    assert only_scene > 1.05 * expected
+
+
+def test_a_planar_line_needs_no_config() -> None:
+    hatch = PlanarHatch(0.2 * MM, 0.6 * MM, thickness_m=18e-6)
+    layers = [PlanarLayer.hatched_plane(hatch), PlanarLayer.dielectric(0.2 * MM, 4.4), PlanarLayer.strips()]
+    line = PlanarLine(layers, [Strip(-0.17 * MM, 0.17 * MM, is_signal=True)], strip_thickness_m=18e-6)
+    assert [layer.kind for layer in line.layers] == ["hatched_plane", "dielectric", "strips"]
+    assert line.layers[0].hatch == hatch and line.layers[1].epsilon_r == 4.4
+    assert line.replace(cell_m=None) == line and line.with_solid_planes() != line
+
+    effect = line.hatch_effect()
+    assert effect.even is None and effect.copper_loss is not None
+    assert effect.signal.impedance == pytest.approx((effect.signal.inductance / effect.signal.capacitance) ** 0.5)
+    capacitance, inductance = line.matrices()
+    over_solid = line.with_solid_planes().hatch_effect().signal
+    assert capacitance.shape == inductance.shape == (1, 1)
+    assert (over_solid.capacitance, over_solid.inductance) == (1.0, 1.0)
+
+    with pytest.raises(ValueError, match="strips"):
+        line.replace(layers=layers[:2])
+    with pytest.raises(ValueError, match="0 or 45"):
+        PlanarHatch(MM, MM, angle_deg=30.0)
+    pair = transmission_line_2d.solve(LineConfig.from_preset("microstrip_differential"))
+    with pytest.raises(ValueError, match="same line"):
+        transmission_line_2d.with_hatches(pair, effect)
+
+
 def test_a_line_has_the_same_loss_in_2d_and_3d(context: gpu.GpuContext) -> None:
     preset = LineConfig.from_preset("stripline_single")
     line = preset.replace(settings_3d=preset.settings_3d.replace(resolution_m=0.05e-3))
@@ -255,6 +329,13 @@ def test_line_run_measures_its_impedance(context: gpu.GpuContext) -> None:
     assert results.z_diff_ohms is None and results.odd_network is None
     assert results.z0_ohms is not None and results.eps_eff is not None
     assert results.modes.single == LineMode(results.z0_ohms, results.eps_eff)
+    low, high = results.band_hz
+    assert 0 < low < high and results.modes_between(low, high) == results.modes
+    # It changes with frequency
+    halves = [results.modes_between(*ends).single for ends in ((low, 0.5 * (low + high)), (0.5 * (low + high), high))]
+    assert halves[0] is not None and halves[1] is not None and halves[0] != halves[1]
+    with pytest.raises(ValueError, match="f_max_hz"):
+        results.modes_between(2 * high, 3 * high)
     assert results.network is not None
     f, s21 = results.network.freqs_hz, results.network.s21
     f_max_hz = transmission_line_3d.run_settings(line).f_max_hz
@@ -277,6 +358,7 @@ def test_a_pair_driven_in_one_mode_measures_only_that_mode(context: gpu.GpuConte
     assert results.modes.even is None and results.modes.coupling_k is None
     assert results.modes.differential is not None
     assert results.modes.differential.z0_ohms == results.z_diff_ohms
+    assert results.modes_between(*results.band_hz) == results.modes
 
 
 def test_broadside_lines_without_ground_have_one_mode(context: gpu.GpuContext) -> None:

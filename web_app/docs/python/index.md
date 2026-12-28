@@ -51,6 +51,7 @@ say so: `width_m`, `f_max_hz`, `z0_ohms`.
 | TDR and S-parameters of a via with its traces | [`em_lab.via_3d`](./api/via_3d.md) | GPU, a minute or more |
 | Via dimensions that match an impedance | [`optimise`](./designs.md#matching-a-via) in `via_25d` or `via_3d` | CPU, seconds, or GPU, minutes |
 | The pattern of a patch array | [`em_lab.phased_array_3d`](./api/phased_array_3d.md) | GPU, seconds |
+| What a hatched plane changes, and why | [`em_lab.planar_mom`](./api/planar_mom.md) | CPU, about a second |
 | Any other cross-section | [`em_lab.electrostatic_2d`](./api/electrostatic_2d.md) | CPU |
 | Any other 3D geometry | [`em_lab.ec_fdtd_3d`](./api/ec_fdtd_3d.md) | GPU |
 
@@ -72,6 +73,7 @@ step you want to change, and leave the rest as it is:
 | A dimension | `config.replace(...)` |
 | The geometry | Change the scene from `config.build()` and [pass it back](./designs.md#customising-a-design) |
 | The mesh | Pass your own `mesher` in the same way |
+| What hatched planes do in 2D | [Pass your own `planar`](./designs.md#hatched-planes) in the same way |
 | What drives a 3D design, or what it records | [Run it yourself](./designs.md#running-a-design-yourself) and use its `simulation` |
 | How a result is calculated | Take the raw waves or fields from the results, with `rf_math` or NumPy |
 | The whole structure | Draw [your own scene](./scenes.md) |

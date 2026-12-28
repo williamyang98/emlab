@@ -19,6 +19,7 @@ mod parse;
 mod pcb_import;
 mod pcb_stackup;
 mod phased_array_3d;
+mod planar_mom;
 mod profiler;
 mod rf_math;
 mod transmission_line_2d;
@@ -76,6 +77,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     add_submodule(m, "pcb_import", pcb_import::register)?;
     add_submodule(m, "pcb_stackup", pcb_stackup::register)?;
     add_submodule(m, "phased_array_3d", phased_array_3d::register)?;
+    add_submodule(m, "planar_mom", planar_mom::register)?;
     add_submodule(m, "profiler", profiler::register)?;
     add_submodule(m, "rf_math", rf_math::register)?;
     add_submodule(m, "transmission_line_2d", transmission_line_2d::register)?;

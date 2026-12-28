@@ -198,6 +198,18 @@ comes from:
 **Hatched** and **Solid** switch between the two solves whose ratio is taken, with the same colours. Python has the same
 pictures as arrays: [`hatch_pictures`](../python/designs#hatched-planes).
 
+### From Python
+
+Each step can be taken by itself, and `solve` of `em_lab.transmission_line_2d` gives exactly the same:
+
+| Step | What does it |
+| --- | --- |
+| The line as flat sheets, as in step 1 | `planar(config)`, or your own `PlanarLine` from `em_lab.planar_mom` |
+| Steps 2 to 5 | `PlanarLine.hatch_effect()`. `cell_m` and `width_m` set the cells of step 2 |
+| Step 6 | `with_hatches(results, effect)` |
+
+So you can change the copper or the cells in between: see [an example](../python/designs#hatched-planes).
+
 ## The details
 
 The rest of this part is the maths behind the steps, for those who want to check or change the solver.

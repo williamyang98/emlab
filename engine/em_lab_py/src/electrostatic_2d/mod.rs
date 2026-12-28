@@ -18,7 +18,7 @@ use pyo3::{
 
 pub use mesh::{PyDiscreteScene2d, PyMeshReport2d, PyMesher2d};
 pub use scene::PyContinuousScene2d;
-pub use solve::PyTemResults2d;
+pub use solve::{PyTemParameters, PyTemResults2d};
 
 use crate::value_err;
 
@@ -67,7 +67,7 @@ fn find_net(nets: &[String], name: &str) -> PyResult<NetId> {
 }
 
 /// Row-major data with `x` fastest, as an array of shape `(rows, columns)`, which is `(y, x)`.
-fn array2<'py, T: Element>(
+pub(crate) fn array2<'py, T: Element>(
     py: Python<'py>,
     rows: usize,
     columns: usize,
