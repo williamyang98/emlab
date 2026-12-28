@@ -274,7 +274,7 @@ plane too. The other hatches with thick copper, the limits of the tests, and wha
 - **Its own loss of the dielectrics.** The loss tangent of the line is that with solid planes. A hatch moves a little of the
   field into the air or out of it, and the loss tangent doesn't follow that. For the two hatches we tried, 3D has a loss
   tangent [less than 1 % away](../validation/lines#loss).
-- **The loss of the copper for the even mode**, or without a thickness of the copper.
+- **The loss of the copper for the even mode**, or without a thickness of the copper. 3D has the latter.
 - **Fields to look at.** The 2D Workbench shows those with solid planes, and says so.
 - **The sides of thick bars.** With copper of 35 µm, the change from the hatch comes out up to 1.6 % too large.
 - **Anything over frequency.** Near the limit of an eighth of a wavelength, 3D is the one to ask.

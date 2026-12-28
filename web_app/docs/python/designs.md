@@ -72,7 +72,8 @@ for roughness_m in (None, 0.0, 3e-6):
   flexible one the 0.003 of polyimide, and `LineConfig()` has none.
 - **The copper** loses if `copper_roughness_m` is given. It is Rz, as in the data sheet of a foil, and 0 is smooth copper.
   The ground counts too, and copper without thickness has no loss.
-- **In 3D, only the dielectrics have loss.** The results have it at the frequencies that were measured, in the same form:
+- **3D measures both.** It takes up to three times as long as without loss, and nothing extra with `copper_roughness_m=None`
+  and no `loss_tangent`. The results have the loss at the frequencies that were measured, in the same form:
 
 ```python
 measured = line_3d.simulate(context, line).loss
@@ -136,7 +137,8 @@ device, so threads would not make them faster.
 
 `transmission_line_3d` takes the same `LineConfig`. It sends a pulse down the line and measures it at two
 planes. It adds what a cross-section cannot show: S-parameters, dispersion and stitching vias. Etched
-copper has slanted sides, as in 2D. All copper is a perfect conductor.
+copper has slanted sides, as in 2D. The copper has the loss of its
+`copper_roughness_m`.
 
 Broadside traces must be right above each other, with one trace per layer and the same layers above and below them. Then
 their sum and their difference are waves of their own, and one run measures both. 3D raises `ValueError` for shifted and
@@ -367,7 +369,7 @@ for loss_tangent in (DIELECTRIC_LOSS_TANGENT["FR-4"], DIELECTRIC_LOSS_TANGENT["R
 ```
 
 **The copper of the traces has loss if `copper_roughness_m` is given**, in 2.5D only. It is Rz, as in the data sheet of
-a foil: 0 is smooth copper, which the presets have. `None` is perfect copper, as in 3D:
+a foil: 0 is smooth copper, which the presets have. `None` is perfect copper, as vias have in 3D:
 
 ```python
 for roughness_m in (None, 0.0, 3e-6):

@@ -74,7 +74,7 @@ fn capitalised(text: &str) -> String {
     chars.next().map_or(String::new(), |first| first.to_uppercase().chain(chars).collect())
 }
 
-/// The loss of both solvers at `hz`: `measured` is what 3D found for the dielectrics. `None` before there are results.
+/// The loss of both solvers at `hz`: `measured` is what 3D found. `None` before there are results.
 fn loss_rows(
     line: &LineConfig,
     numbers: Option<LineNumbers>,
@@ -82,22 +82,18 @@ fn loss_rows(
     hz: f64,
 ) -> Vec<ComparedRow<'static>> {
     let at_hz = |loss: Option<LineLoss>| loss.map(|loss| loss.db_per_m(hz));
-    // That of the copper isn't always known
+    // 2D doesn't always know that of the copper
     let all = numbers.map(|numbers| at_hz(numbers.loss(line)));
     let dielectric = numbers.map(|numbers| at_hz(numbers.dielectric_loss()));
     let measured = measured.map(at_hz);
-    // Copper is perfect in 3D, so it only has all of the loss if that is what the design asks for
-    let all_measured = measured.map(|loss| loss.filter(|_| line.copper_surface().is_none()));
     let row = |label: &str, help: &'static str, losses: [Option<Option<DbPerM>>; 2], read: fn(&DbPerM) -> f64| {
         let text = |loss: Option<DbPerM>| loss.map_or_else(|| "n/a".to_owned(), |loss| format!("{:.2}", read(&loss)));
         ComparedRow { label: label.to_owned(), help, cells: losses.map(|loss| loss.map(text)).to_vec() }
     };
     vec![
-        row("Loss (dB/m)", "How much weaker a signal gets for each metre. Of the odd mode of a pair", [all, all_measured], DbPerM::total),
+        row("Loss (dB/m)", "How much weaker a signal gets for each metre. Of the odd mode of a pair", [all, measured], DbPerM::total),
         row("in dielectrics", "From their loss tangents", [dielectric, measured], |loss| loss.dielectric),
-        row("in copper", "From the resistance of its skin, where the current flows. Not in 3D", [all, all_measured], |loss| {
-            loss.copper
-        }),
+        row("in copper", "From the resistance of its skin, where the current flows", [all, measured], |loss| loss.copper),
     ]
 }
 
@@ -213,6 +209,9 @@ impl LinePage {
         let numbers = self.quick.results().map(LineNumbers::from);
         if numbers.is_some_and(|numbers| numbers.loss(&self.design).is_none()) {
             note(None, icon_text(icons::ICON_INFO, self.why_no_copper_loss()));
+        } else if self.design.copper_surface().is_some() && self.has_copper_without_thickness() {
+            let text = "2D takes copper without thickness as perfect, and 3D doesn't.";
+            note(None, icon_text(icons::ICON_INFO, text));
         }
         if let Some((_, high_hz)) = Line3d(self.design.clone()).hatch_band_hz() {
             let text = format!(

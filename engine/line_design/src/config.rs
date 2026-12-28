@@ -89,8 +89,7 @@ pub struct LineConfig {
     /// The pattern of the plane above the traces (`None` = solid copper).
     pub hatch_above: Option<PlaneHatch>,
     /// Roughness of the copper of the traces and the ground (metres): Rz, as in data sheets of foils. 0 is smooth
-    /// copper, which still has a loss from its skin effect. `None` is copper without any loss. Only 2D has a loss in
-    /// the copper.
+    /// copper, which still has a loss from its skin effect. `None` is copper without any loss.
     pub copper_roughness_m: Option<f64>,
     pub settings_2d: Settings2d,
     pub settings_3d: Settings3d,

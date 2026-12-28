@@ -16,16 +16,18 @@ pub struct Params {
 }
 
 #[repr(C)]
-#[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
-pub struct CutFace {
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
+pub struct FaceChange {
     pub face_idx: u32,
     /// The part of the face outside of the copper.
     pub free: f32,
+    /// What copper with loss adds (H).
+    pub added_inductance: f32,
 }
 
 const _: () = {
     assert!(std::mem::size_of::<Params>() == 16);
-    assert!(std::mem::size_of::<CutFace>() == 8);
+    assert!(std::mem::size_of::<FaceChange>() == 12);
 };
 
 const WORKGROUP_SIZE: u32 = 64;

@@ -303,10 +303,13 @@ pub enum ScenarioId {
     CoaxTurned8Cells,
     CoaxTurned16Cells,
     CoaxRoundFr4,
+    CoaxRoundSteel,
+    CoaxSquareSteel,
+    CoaxTurnedSteel,
 }
 
 impl ScenarioId {
-    pub const ALL: [Self; 57] = [
+    pub const ALL: [Self; 60] = [
         Self::Dipole,
         Self::SingleEndedMicrostrip,
         Self::DifferentialPair,
@@ -364,6 +367,9 @@ impl ScenarioId {
         Self::CoaxTurned8Cells,
         Self::CoaxTurned16Cells,
         Self::CoaxRoundFr4,
+        Self::CoaxRoundSteel,
+        Self::CoaxSquareSteel,
+        Self::CoaxTurnedSteel,
     ];
 
     /// The family [`Variant`](family::Variant) declaring this scenario: its slug, label,
@@ -427,6 +433,9 @@ impl ScenarioId {
             Self::CoaxTurned8Cells => &coax_line::TURNED_8,
             Self::CoaxTurned16Cells => &coax_line::TURNED_16,
             Self::CoaxRoundFr4 => &coax_line::ROUND_FR4,
+            Self::CoaxRoundSteel => &coax_line::ROUND_STEEL,
+            Self::CoaxSquareSteel => &coax_line::SQUARE_STEEL,
+            Self::CoaxTurnedSteel => &coax_line::TURNED_STEEL,
         }
     }
 

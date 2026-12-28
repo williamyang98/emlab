@@ -3,6 +3,9 @@
 //!
 //! The line runs into the absorber at both ends. The launch is four sources around the inner conductor, as one alone
 //! would also start waves that go round it.
+//!
+//! One filled with FR-4 has the loss of its dielectric, and some are made of steel, which loses 6 times what copper does.
+//! Both losses are exact too.
 
 use std::f64::consts::{PI, SQRT_2};
 
@@ -18,13 +21,17 @@ use crate::{
     family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
     report::{InfoRow, PlotData, PlotSeries},
     rf_math::{
-        C0_SI, Complex64, extract_two_port_network, median, permittivity_with_loss,
+        C0_SI, Complex64, CopperSurface, MU_0_SI, extract_two_port_network, median, permittivity_with_loss,
         recommended_gaussian_pulse, round_coax_z0, square_coax_z0,
     },
 };
 
 /// As a part of the loss. The cells slow the wave down by 1 %, so it also loses 1 % more on the way.
 const LOSS_TOLERANCE: f64 = 0.02;
+/// Of steel conductors.
+const STEEL_LOSS_TOLERANCE: f64 = 0.06;
+/// Stainless steel.
+const STEEL_S_M: f64 = 1.4e6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CoaxShape {
@@ -51,6 +58,14 @@ impl CoaxShape {
         self.radii_m().map(|r| r * to_corner)
     }
 
+    /// Exact.
+    fn z0_ohms(self, [inner, outer]: [f64; 2], epsilon_r: f64) -> f64 {
+        match self {
+            Self::Round => round_coax_z0(inner, outer, epsilon_r),
+            Self::Square | Self::TurnedSquare => square_coax_z0(2.0 * inner, 2.0 * outer, epsilon_r),
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::Round => "Round",
@@ -68,6 +83,8 @@ pub struct CoaxLineSpec {
     /// Of the filling, at 10 GHz.
     pub epsilon_r: f32,
     pub loss_tangent: f32,
+    /// Whether both conductors are of steel, and not perfect.
+    pub is_steel: bool,
 }
 
 impl Default for CoaxLineSpec {
@@ -105,9 +122,46 @@ impl CoaxLineSpec {
         if self.epsilon_r == Self::PTFE_EPSILON_R { "PTFE" } else { "Filling" }
     }
 
-    /// How much slower waves are at `freq_hz` than at 10 GHz. Without loss it is 1.
-    fn index_ratio(&self, freq_hz: f64) -> Complex64 {
+    /// How much slower the filling makes waves at `freq_hz` than at 10 GHz. Without loss it is 1.
+    fn filling_ratio(&self, freq_hz: f64) -> Complex64 {
         permittivity_with_loss(1.0, self.loss_tangent.into(), freq_hz).sqrt()
+    }
+
+    /// How much slower waves are than at 10 GHz with perfect conductors.
+    fn index_ratio(&self, freq_hz: f64) -> Complex64 {
+        self.filling_ratio(freq_hz) * self.conductor_ratio(freq_hz)
+    }
+
+    /// How much higher the impedance is than at 10 GHz with perfect conductors.
+    fn z0_ratio(&self, freq_hz: f64) -> f64 {
+        (self.conductor_ratio(freq_hz) / self.filling_ratio(freq_hz)).norm()
+    }
+
+    fn surface(&self) -> Option<CopperSurface> {
+        self.is_steel.then_some(CopperSurface { conductivity_s_m: STEEL_S_M, roughness_m: 0.0 })
+    }
+
+    /// What the conductors make of both the impedance and the index: they go with the root of the impedance along the
+    /// line.
+    fn conductor_ratio(&self, freq_hz: f64) -> Complex64 {
+        let Some(surface) = self.surface() else { return Complex64::ONE };
+        // The inductance of a metre over that of free space, and how it grows when both surfaces recede
+        let inductance = |by: f64| {
+            let [inner, outer] = self.shape.radii_m();
+            self.shape.z0_ohms([inner - by, outer + by], 1.0) / (MU_0_SI * C0_SI)
+        };
+        let step = 1e-7;
+        let squares_per_m = (inductance(step) - inductance(-step)) / (2.0 * step);
+        let own = Complex64::new(0.0, 2.0 * PI * freq_hz * MU_0_SI * inductance(0.0));
+        (1.0 + surface.impedance_ohms(freq_hz) * squares_per_m / own).sqrt()
+    }
+
+    fn has_loss(&self) -> bool {
+        self.loss_tangent > 0.0 || self.is_steel
+    }
+
+    fn loss_tolerance(&self) -> f64 {
+        if self.is_steel { STEEL_LOSS_TOLERANCE } else { LOSS_TOLERANCE }
     }
 
     /// From the first plane to the second, exact.
@@ -120,11 +174,7 @@ impl CoaxLineSpec {
 
     /// Exact, at 10 GHz.
     pub fn z0_ohms(&self) -> f64 {
-        let ([inner, outer], er) = (self.shape.radii_m(), f64::from(self.epsilon_r));
-        match self.shape {
-            CoaxShape::Round => round_coax_z0(inner, outer, er),
-            CoaxShape::Square | CoaxShape::TurnedSquare => square_coax_z0(2.0 * inner, 2.0 * outer, er),
-        }
+        self.shape.z0_ohms(self.shape.radii_m(), self.epsilon_r.into())
     }
 
     pub fn cells_across_inner(&self) -> f64 {
@@ -157,6 +207,7 @@ impl CoaxLineSpec {
             }
         };
         let mut scene = ContinuousScene::new();
+        scene.copper_surface = self.surface();
         scene.add(Material::pec(), square(outer + 2.0 * self.cell_m));
         scene.add(
             Material::dielectric(self.filling(), self.epsilon_r, 0.0, 1.0, [0.9, 0.9, 0.85, 0.3])
@@ -236,12 +287,16 @@ impl LiveRun for CoaxLineRun {
 /// A coaxial line.
 pub struct CoaxLine;
 
+const fn steel(line: CoaxLineSpec) -> CoaxLineSpec {
+    CoaxLineSpec { is_steel: true, ..line }
+}
+
 const fn turned(cell_m: f64) -> CoaxLineSpec {
     CoaxLineSpec { shape: CoaxShape::TurnedSquare, ..round(cell_m) }
 }
 
 const fn round(cell_m: f64) -> CoaxLineSpec {
-    CoaxLineSpec { shape: CoaxShape::Round, cell_m, epsilon_r: CoaxLineSpec::PTFE_EPSILON_R, loss_tangent: 0.0 }
+    CoaxLineSpec { shape: CoaxShape::Round, cell_m, epsilon_r: CoaxLineSpec::PTFE_EPSILON_R, loss_tangent: 0.0, is_steel: false }
 }
 
 const fn square(cell_m: f64) -> CoaxLineSpec {
@@ -302,6 +357,24 @@ pub static ROUND_FR4: Variant<CoaxLine> = Variant {
     brief: "Loss of a coax in a dielectric with a loss tangent, exact",
     spec: CoaxLineSpec::fr4,
 };
+pub static ROUND_STEEL: Variant<CoaxLine> = Variant {
+    slug: "coax_line/round_steel",
+    label: "Coax: Round, of Steel",
+    brief: "Loss of round conductors, exact",
+    spec: || steel(round(CoaxLineSpec::CELL_M)),
+};
+pub static SQUARE_STEEL: Variant<CoaxLine> = Variant {
+    slug: "coax_line/square_steel",
+    label: "Coax: Square, of Steel",
+    brief: "Loss of conductors with corners, exact",
+    spec: || steel(square(CoaxLineSpec::CELL_M)),
+};
+pub static TURNED_STEEL: Variant<CoaxLine> = Variant {
+    slug: "coax_line/turned_steel",
+    label: "Coax: Square at 45°, of Steel",
+    brief: "Loss of conductors with corners between the cells, exact",
+    spec: || steel(turned(CoaxLineSpec::CELL_M)),
+};
 
 #[derive(Clone, Debug)]
 pub struct CoaxLineMeasured {
@@ -327,8 +400,9 @@ impl ScenarioFamily for CoaxLine {
     const COMPARED_WITH: ComparedWith = ComparedWith::Formula;
 
     fn variants() -> &'static [&'static Variant<Self>] {
-        static VARIANTS: [&Variant<CoaxLine>; 9] = [
+        static VARIANTS: [&Variant<CoaxLine>; 12] = [
             &ROUND_8, &ROUND_16, &ROUND_32, &SQUARE_8, &SQUARE_16, &SQUARE_32, &TURNED_8, &TURNED_16, &ROUND_FR4,
+            &ROUND_STEEL, &SQUARE_STEEL, &TURNED_STEEL,
         ];
         &VARIANTS
     }
@@ -356,7 +430,7 @@ impl ScenarioFamily for CoaxLine {
         let [[v1, i1], [v2, i2]] = features.planes;
 
         // The pulse, and the way to the far end and a half more. The small loss at low frequencies needs a longer record.
-        let transits = if spec.loss_tangent > 0.0 { 6.0 } else { 1.5 };
+        let transits = if spec.has_loss() { 6.0 } else { 1.5 };
         let (sigmas, attenuation_db) = (5.0, 20.0);
         let sigma_s = (attenuation_db / 10.0 * 10f64.ln()).sqrt() / (2.0 * PI * CoaxLineSpec::F_MAX_HZ);
         let transit_s = CoaxLineSpec::LENGTH_M * f64::from(spec.epsilon_r).sqrt() / C0_SI;
@@ -390,12 +464,12 @@ impl ScenarioFamily for CoaxLine {
                 .unit("Ω"),
             Expect::near("eps_eff", |m: &CoaxLineMeasured| m.eps_eff, er, er_tolerance * er),
         ];
-        if spec.loss_tangent > 0.0 {
+        if spec.has_loss() {
             let read: [fn(&CoaxLineMeasured) -> f64; 3] = [|m| m.loss_db[0], |m| m.loss_db[1], |m| m.loss_db[2]];
             for (freq_hz, read) in CoaxLineSpec::LOSS_AT_HZ.into_iter().zip(read) {
                 let exact = spec.loss_db(freq_hz);
                 let label = format!("Loss at {:.0} GHz", freq_hz * 1e-9);
-                checks.push(Expect::near(label, read, exact, LOSS_TOLERANCE * exact).digits(4).unit("dB"));
+                checks.push(Expect::near(label, read, exact, spec.loss_tolerance() * exact).digits(4).unit("dB"));
             }
         }
         checks
@@ -410,6 +484,11 @@ impl ScenarioFamily for CoaxLine {
         if len < run.pulse.len() {
             return Err(Pending(format!("Propagating pulse ({len} / {} steps)...", run.pulse.len())));
         }
+        // Lines with resistance keep a small voltage that fades slowly. The record cuts it off, and that step would be in
+        // all of the spectrum. The change from sample to sample has none, and it is the same factor for all four.
+        let samples = samples.map(|plane| {
+            plane.map(|samples| samples.windows(2).map(|pair| pair[1] - pair[0]).collect::<Vec<_>>())
+        });
         let [[v1, i1], [v2, i2]] = &samples;
         let [x1, x2] = CoaxLineSpec::PLANES_X_M;
         let net = extract_two_port_network(v1, i1, v2, i2, cx.dt, x2 - x1, Some(cx.spec.z0_ohms()), 1, 8192);
@@ -418,9 +497,9 @@ impl ScenarioFamily for CoaxLine {
         // Without its phase, as the current is measured half a cell and half a step away from the voltage
         let z0_curve: Vec<[f64; 2]> =
             bins.iter().map(|&k| [net.freqs_hz[k] * 1e-9, net.z0_port1[k].norm()]).collect();
-        // A material with loss changes with the frequency, so each is brought to 10 GHz
+        // Materials with loss change with the frequency, so each is brought to 10 GHz and perfect conductors
         let index_ratio = |k: usize| cx.spec.index_ratio(net.freqs_hz[k]);
-        let z0_ohms: Vec<f64> = bins.iter().zip(&z0_curve).map(|(&k, p)| p[1] * index_ratio(k).norm()).collect();
+        let z0_ohms: Vec<f64> = bins.iter().zip(&z0_curve).map(|(&k, p)| p[1] / cx.spec.z0_ratio(net.freqs_hz[k])).collect();
         let eps_eff: Vec<f64> = bins.iter().map(|&k| net.eps_eff[k] / index_ratio(k).re.powi(2)).collect();
         // With the currents too, a small echo from the absorber doesn't matter
         let loss = |k: usize| {
@@ -457,14 +536,14 @@ impl ScenarioFamily for CoaxLine {
             ],
         }];
         if let Some(m) = measured {
-            let exact = m.z0_curve.iter().map(|&[f, _]| [f, cx.spec.z0_ohms() / cx.spec.index_ratio(f * 1e9).norm()]);
+            let exact = m.z0_curve.iter().map(|&[f, _]| [f, cx.spec.z0_ohms() * cx.spec.z0_ratio(f * 1e9)]);
             plots.push(PlotData {
                 title: "Z0(f)".to_owned(),
                 x_label: "Frequency (GHz)".to_owned(),
                 y_label: "Z0 (Ω)".to_owned(),
                 series: vec![PlotSeries::solid("FDTD", m.z0_curve.clone()), PlotSeries::dashed("Exact", exact.collect())],
             });
-            if cx.spec.loss_tangent > 0.0 {
+            if cx.spec.has_loss() {
                 let exact = m.loss_curve.iter().map(|&[f, _]| [f, cx.spec.loss_db(f * 1e9)]);
                 plots.push(PlotData {
                     title: "Loss between the planes".to_owned(),
@@ -505,6 +584,9 @@ impl ScenarioFamily for CoaxLine {
                 ui.add(egui::DragValue::new(value).speed(0.005).range(range));
                 ui.end_row();
             }
+            ui.label("Conductors");
+            ui.checkbox(&mut spec.is_steel, "Of steel");
+            ui.end_row();
         });
     }
 }

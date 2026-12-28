@@ -1,7 +1,7 @@
 //! The S-parameters of a piece of the line between two ports, from both solvers.
 //!
 //! Neither solver simulates this piece. 2D gives the impedance, delay and loss of the line, and 3D measures them over
-//! frequency, without the loss of the copper. Both then go through the same formula, so that they can be compared, for any length and ports.
+//! frequency. Both then go through the same formula, so that they can be compared, for any length and ports.
 
 use rf_math::{Complex64, LineLoss, LineTarget};
 use transmission_line_2d::LineNumbers;
@@ -86,7 +86,7 @@ impl LinePage {
         if let Some(numbers) = self.quick.results().filter(|_| self.quick_is_same_kind()).map(LineNumbers::from) {
             let loss = numbers.loss(&self.design);
             if loss.is_none() {
-                notes.push(format!("{} So 2D only has that of the dielectrics here.", self.why_no_copper_loss()));
+                notes.push(format!("{} It only has that of the dielectrics here.", self.why_no_copper_loss()));
             }
             if let Some(wave) = loss.or_else(|| numbers.dielectric_loss()) {
                 let curves = Curves::new(piece, port_ohms, (LOSS_GHZ.0, up_to), |_| Some(wave));
@@ -105,9 +105,6 @@ impl LinePage {
                         solved.push(Solved { source: Source::Fdtd3d, is_current: run.is_current, curves });
                     } else {
                         notes.push(format!("3D only starts at {:.1} GHz.", band.0));
-                    }
-                    if self.design.copper_surface().is_some() {
-                        notes.push("3D has perfect copper, so its S21 falls less than in 2D.".to_owned());
                     }
                 } else if run.results.complete {
                     notes.push("3D only drove the even mode, which carries no differential signal.".to_owned());

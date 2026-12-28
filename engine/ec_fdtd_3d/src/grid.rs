@@ -13,6 +13,7 @@ use ndarray::Array1;
 
 use crate::{
     cpml::{CpmlCoefficients, CpmlPsi, PmlConfig, bake_cpml_axis},
+    copper_loss::CopperLoss,
     dielectric_loss::DielectricLoss,
     error::{FdtdError, FdtdResult},
     field_component::{FieldComponent, FieldTarget, HasFieldComponents},
@@ -315,6 +316,8 @@ pub struct Grid {
     pub bake_phi: Vector3<NdGpuArray<f32, 3>>,
     /// `None` if no dielectric has loss.
     pub loss: Option<DielectricLoss>,
+    /// `None` if the copper is perfect.
+    pub copper_loss: Option<CopperLoss>,
 }
 
 impl Grid {
@@ -461,6 +464,7 @@ impl Grid {
             },
             bake_phi: create_face_gpu_arrays("bake_phi"),
             loss: None,
+            copper_loss: None,
         }
     }
 
@@ -510,8 +514,8 @@ impl Grid {
     }
 
     /// Encodes zero-copy GPU buffer clears (`encoder.clear_buffer`) for all dynamic electromagnetic
-    /// and CPML auxiliary fields (`voltage`, `current`, `psi_v`, `psi_i`), and the delayed voltages of dielectrics with
-    /// loss.
+    /// and CPML auxiliary fields (`voltage`, `current`, `psi_v`, `psi_i`), and what dielectrics and
+    /// copper with loss remember.
     pub fn encode_clear_fields(&self, encoder: &mut wgpu::CommandEncoder) {
         encoder.clear_buffer(&self.voltage.x.data, 0, None);
         encoder.clear_buffer(&self.current.x.data, 0, None);
@@ -519,6 +523,9 @@ impl Grid {
         encoder.clear_buffer(&self.psi_i.x.data, 0, None);
         if let Some(loss) = &self.loss {
             encoder.clear_buffer(&loss.delayed_voltage.x.data, 0, None);
+        }
+        if let Some(loss) = &self.copper_loss {
+            encoder.clear_buffer(&loss.delayed_current, 0, None);
         }
     }
 

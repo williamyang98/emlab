@@ -213,7 +213,6 @@ impl LinePage {
         if let Some((config, _)) = self.fdtd.driver().and_then(|driver| driver.latest()) {
             self.design = LineConfig {
                 settings_2d: self.design.settings_2d,
-                copper_roughness_m: self.design.copper_roughness_m,
                 ..config.0.clone()
             };
         }
@@ -226,13 +225,16 @@ impl LinePage {
 
     /// Why 2D has no loss of the copper, if it has none.
     fn why_no_copper_loss(&self) -> &'static str {
-        let mut copper = self.design.stackup.layers.iter().filter(|layer| layer.is_copper());
-        if self.design.is_hatched() && copper.any(|layer| layer.thickness_m <= 0.0) {
-            "With a hatched plane, the loss of the copper is only known if all of it has a thickness."
+        if self.design.is_hatched() && self.has_copper_without_thickness() {
+            "With a hatched plane, 2D only knows the loss of the copper if all of it has a thickness."
         } else {
             // Where a slanted side of one piece of copper ends in the middle of another
-            "The loss of this shape of copper isn't known."
+            "2D doesn't know the loss of this shape of copper."
         }
+    }
+
+    fn has_copper_without_thickness(&self) -> bool {
+        self.design.stackup.layers.iter().any(|layer| layer.is_copper() && layer.thickness_m <= 0.0)
     }
 
     fn is_valid(&self) -> bool {

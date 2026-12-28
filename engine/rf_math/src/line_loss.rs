@@ -113,6 +113,22 @@ impl LineLoss {
         line
     }
 
+    /// The same line with copper that makes a wave fade by `nepers_per_m` more at a frequency.
+    pub fn with_copper_fading_by(self, surface: CopperSurface, nepers_per_m: f64, freq_hz: f64) -> Self {
+        let with = |squares_per_m| Self { copper: Some(LineCopper { surface, squares_per_m }), ..self };
+        let without = self.propagation_with(None, freq_hz).re;
+        // As for little loss, and then what the rest of the formula makes of it
+        let mut squares_per_m =
+            (2.0 * self.mode.z0_ohms * nepers_per_m / surface.impedance_ohms(freq_hz).re).max(0.0);
+        for _ in 0..3 {
+            let fades = with(squares_per_m).propagation_per_m(freq_hz).re - without;
+            if fades > 0.0 {
+                squares_per_m *= nepers_per_m / fades;
+            }
+        }
+        with(squares_per_m)
+    }
+
     /// What the dielectrics take alone, and what the copper takes on top.
     pub fn db_per_m(&self, freq_hz: f64) -> DbPerM {
         let db = |copper| 20.0 / LN_10 * self.propagation_with(copper, freq_hz).re;
@@ -151,6 +167,14 @@ mod tests {
             assert!((found.loss_tangent - loss_tangent).abs() < 1e-5, "{loss_tangent}, {found:?}");
         }
         assert_eq!(LineLoss::fading_by(MODE, -0.1, 1e9).loss_tangent, 0.0);
+
+        let fr4 = LineLoss { loss_tangent: 0.02, ..LineLoss::from(MODE) };
+        for (squares_per_m, hz) in [(0.0, 5e9), (5e3, 1e9), (5e3, 40e9), (3e4, 0.5e9)] {
+            let line = LineLoss { copper: Some(LineCopper { surface: SMOOTH, squares_per_m }), ..fr4 };
+            let of_copper = line.propagation_per_m(hz).re - fr4.propagation_per_m(hz).re;
+            let found = fr4.with_copper_fading_by(SMOOTH, of_copper, hz).copper.unwrap().squares_per_m;
+            assert!((found - squares_per_m).abs() < 1e-3 * squares_per_m.max(1.0), "{squares_per_m}, {found}");
+        }
     }
 
     /// A quarter of a wave between ports that it doesn't match, half of one, and a line that matches.

@@ -1,5 +1,7 @@
 //! Unit tests for analytical RF microstrip and S-parameter reference formulas.
 
+use std::f64::consts::PI;
+
 use rf_math::{
     C0_SI, Complex64, ETA_0_SI, box_resonance_hz, cascaded_line_sparams, coupled_microstrip_kirschning_jensen,
     fft_inplace, ifft_inplace, irfft_real, microstrip_hammerstad_jensen, microstrip_wheeler,
@@ -39,6 +41,26 @@ fn a_section_between_two_ports_is_measured_whatever_the_line_ends_in() {
         let power = section.s11[k].norm_sqr() + section.s21[k].norm_sqr();
         assert!((power - 1.0).abs() < 1e-9 && section.s11[k].norm() < 0.14);
     }
+}
+
+/// `exp(-t / tau)` with a record that ends long before it is over, against its spectrum.
+#[test]
+fn the_tail_of_a_record_is_added_to_its_spectrum() {
+    let (dt, tau) = (1e-12, 1e-9);
+    let samples: Vec<f64> = (0..1000).map(|n| (-(n as f64) * dt / tau).exp()).collect();
+    let (freqs, v, i) = rf_math::compute_port_spectrum_with_tail(&samples, &samples, dt, 1 << 14);
+    let (_, cut_off, _) = rf_math::compute_port_spectrum(&samples, &samples, dt, 1, 1 << 14);
+    let error = |found: Complex64, hz: f64| {
+        let turn = Complex64::cis(-2.0 * PI * hz * dt) * (-dt / tau).exp();
+        (found * (1.0 - turn) - 1.0).norm()
+    };
+    for k in (0..freqs.len()).filter(|&k| (2e9..100e9).contains(&freqs[k])) {
+        assert!(error(v[k], freqs[k]) < 0.006, "{} at {}", error(v[k], freqs[k]), freqs[k]);
+        assert!(error(cut_off[k], freqs[k]) > 0.3);
+        let aligned = v[k] * Complex64::cis(-PI * freqs[k] * dt);
+        assert!((i[k] - aligned).norm() < 1e-9 * aligned.norm());
+    }
+    assert_eq!(v[0], cut_off[0]);
 }
 
 #[test]

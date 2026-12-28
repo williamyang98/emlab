@@ -269,8 +269,8 @@ class LineConfig:
           `to_broadside()` adds the second layer for you.
         - `hatch_below` and `hatch_above` make the plane right below or above the traces a grid of
           bars. Two hatched planes need the same pitch and angle. Both solvers do that.
-        - `copper_roughness_m` gives the copper the loss of real copper, in 2D only. It is Rz, as in
-          data sheets of foils: 0 is smooth copper, 2 to 4 µm low-profile foil, and `None` no loss.
+        - `copper_roughness_m` gives the copper the loss of real copper. It is Rz, as in data sheets
+          of foils: 0 is smooth copper, 2 to 4 µm low-profile foil, and `None` no loss.
           The dielectrics lose as much as the `loss_tangent` of their layers says.
         - `settings_2d` and `settings_3d` are how each solver is to solve the line. The 3D solver
           only takes broadside traces that are right above each other, with one trace per layer and
@@ -365,7 +365,7 @@ class LineConfig:
     def copper_roughness_m(self) -> float | None:
         """Roughness of the copper of the traces and the ground: Rz, as in data sheets of foils. 0 is
         smooth copper, which still has a loss from its skin effect, and `None` is copper without any
-        loss. Only `transmission_line_2d.loss` uses it: in 3D, copper is perfect."""
+        loss. In 3D, the loss takes another simulation, see `transmission_line_3d.simulate`."""
     @property
     def settings_2d(self) -> Settings2d: ...
     @property

@@ -438,7 +438,7 @@ A trace then has a series impedance per metre, on top of its inductance. It is t
 **Good to know**
 - **Only the traces have it.** The barrel, pads and planes are short and wide. The barrel of a 1.6 mm board has about 0.07 Ω at 20 GHz, which is 0.006 dB.
 - **It holds above about 50 MHz**, where the skin is much thinner than the copper. Copper without thickness has no loss.
-- **3D doesn't have it.** Its copper is perfect, so its $S_{21}$ is higher than that of 2.5D by the values above.
+- **Vias in 3D don't have it.** Their copper is perfect, so their $S_{21}$ is higher than that of 2.5D by the values above.
 - The resistance also lifts the TDR along a trace: by about 0.6 Ω for a pair of 100 Ω.
 
 **In the code:** `rf_math::copper` for the surface, `copper_loss.rs` in `engine/electrostatic_2d/src/` for the squares, and `TraceCopper` in `cascade.rs`. The [Transmission Line page](../validation/lines#loss) and Python work out the dB/m of a line from the same squares, with `rf_math::LineLoss`.

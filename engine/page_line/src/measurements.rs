@@ -8,7 +8,7 @@ use transmission_line_2d::LineNumbers;
 use transmission_line_3d::{LineResultKind, TransmissionLineResults};
 use visualiser_ui::{
     report::{PlotData, PlotSeries},
-    ui::{self, Palette, icon_text, icons},
+    ui::{self, Palette, icon_text, icons, theme},
 };
 
 use crate::{
@@ -37,7 +37,7 @@ impl MeasurementsView {
     fn name_and_help(self) -> (&'static str, &'static str) {
         match self {
             Self::Size => ("One Size", "What 2D gives over a range of one size"),
-            Self::Loss => ("Loss over Frequency", "What the dielectrics and the copper take of the signal. 3D only has that of the dielectrics"),
+            Self::Loss => ("Loss over Frequency", "What the dielectrics and the copper take of the signal: solid in 2D, dashed as 3D measured it"),
             Self::Impedance => ("Z over Frequency", "Measured in 3D. 2D has one value for all frequencies"),
             Self::Permittivity => {
                 ("εr over Frequency", "The effective εr, measured in 3D. 2D has one value for all frequencies")
@@ -233,7 +233,10 @@ impl LinePage {
         let fdtd = self.fdtd_run().filter(|run| run.is_current);
         let fdtd = of_design(fdtd.and_then(|run| match shown {
             Shown::Target(target) => target.read(&run.results.modes()),
-            Shown::Loss => None,
+            Shown::Loss => {
+                let hz = self.loss_ghz * 1e9;
+                Some(run.results.signal_loss()?.db_per_m(hz).total())
+            }
         }));
 
         let name = self.design.param_name(param);
@@ -272,16 +275,23 @@ impl LinePage {
         ui::padded(ui, |ui| match numbers.and_then(|numbers| numbers.loss(&self.design)) {
             Some(loss) => {
                 let mut plot = loss_plot(&loss);
+                let parts = plot.series.len();
                 if let Some(run) = self.fdtd_run_so_far().filter(|run| run.is_pair == self.design.is_coupled()) {
                     let old = if run.is_current { "" } else { ", old design" };
-                    let at = |hz: f64| Some(run.results.signal_loss_at(hz)?.db_per_m(hz).dielectric);
                     let ghz = run.results.loss_tangent_curve.iter().map(|point| point[0]).filter(|ghz| *ghz <= LOSS_GHZ.1);
-                    let curve: Vec<_> = ghz.filter_map(|ghz| Some([ghz, at(ghz * 1e9)?])).collect();
-                    if !curve.is_empty() {
-                        plot.series.push(PlotSeries::dashed(format!("Dielectrics in 3D{old}"), curve));
+                    let at = |ghz: f64| Some((ghz, run.results.signal_loss_at(ghz * 1e9)?.db_per_m(ghz * 1e9)));
+                    let measured: Vec<_> = ghz.filter_map(at).collect();
+                    if !measured.is_empty() {
+                        let curves = LOSS_PARTS.map(|(name, read)| {
+                            let curve = measured.iter().map(|(ghz, loss)| [*ghz, read(loss)]).collect();
+                            PlotSeries::dashed(format!("{name} in 3D{old}"), curve)
+                        });
+                        plot.series.extend(curves);
                     }
                 }
-                ui::cartesian_plot(ui, "line:loss", &plot);
+                // Each part has one colour in both
+                let dark = ui.visuals().dark_mode;
+                ui::cartesian_plot_in_colors(ui, "line:loss", &plot, |i| theme::series(i % parts, dark));
             }
             None => {
                 let why = if numbers.is_some() { self.why_no_copper_loss() } else { "2D has no results yet." };
@@ -315,6 +325,10 @@ impl LinePage {
     }
 }
 
+type ReadLoss = fn(&DbPerM) -> f64;
+const LOSS_PARTS: [(&str, ReadLoss); 3] =
+    [("Total", DbPerM::total), ("Dielectrics", |loss| loss.dielectric), ("Copper", |loss| loss.copper)];
+
 fn loss_plot(loss: &LineLoss) -> PlotData {
     const POINTS: u32 = 200;
     let (from, to) = LOSS_GHZ;
@@ -322,18 +336,14 @@ fn loss_plot(loss: &LineLoss) -> PlotData {
         .map(|i| from + (to - from) * f64::from(i) / f64::from(POINTS))
         .map(|ghz| (ghz, loss.db_per_m(ghz * 1e9)))
         .collect();
-    let series = |name: &str, read: fn(&DbPerM) -> f64| {
+    let series = LOSS_PARTS.map(|(name, read)| {
         PlotSeries::solid(name, at.iter().map(|(ghz, loss)| [*ghz, read(loss)]).collect())
-    };
+    });
     PlotData {
         title: MeasurementsView::Loss.name_and_help().0.to_owned(),
         x_label: "Frequency (GHz)".to_owned(),
         y_label: "Loss (dB/m)".to_owned(),
-        series: vec![
-            series("Total", DbPerM::total),
-            series("Dielectrics", |loss| loss.dielectric),
-            series("Copper", |loss| loss.copper),
-        ],
+        series: series.into(),
     }
 }
 

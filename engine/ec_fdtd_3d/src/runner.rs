@@ -6,9 +6,11 @@ use gpu_common::{
     primitives::{AsNdArrayShape, Axis3D, HasAxis3D},
 };
 use ndarray::{Array1, Array3};
+use rf_math::CopperSurface;
 
 use crate::{
     cpml::{EPSILON_0, PmlConfig},
+    copper_loss::{CopperLoss, changed_faces, copper_faces},
     cut_copper::CutCopper,
     dielectric_loss::DielectricLoss,
     error::{FdtdError, FdtdResult},
@@ -22,7 +24,8 @@ use crate::{
         kernel_apply_current_source::{
             I_SOURCE_BYTE_OFFSET, KernelApplyCurrentSource, Params as ParamsCurrentSource,
         },
-        kernel_apply_cut_faces::{KernelApplyCutFaces, Params as ParamsCutFaces},
+        kernel_apply_cut_faces::{FaceChange, KernelApplyCutFaces, Params as ParamsCutFaces},
+        kernel_copper_loss::KernelCopperLoss,
         kernel_apply_edge_overrides::{KernelApplyEdgeOverrides, Params as ParamsEdgeOverrides},
         kernel_bake_alpha_beta::{KernelBakeAlphaBeta, Params as ParamsBakeAlphaBeta},
         kernel_bake_phi::{KernelBakePhi, Params as ParamsBakePhi},
@@ -197,6 +200,8 @@ pub struct DiscreteScene {
     pub lumped_elements: Vec<LumpedElement>,
     /// Edges and faces near copper that cuts cells. They replace what the sheets and the solid copper above make of them.
     pub cut_copper: CutCopper,
+    /// What the sheets, the solid copper and the cut copper lose. Without, they are perfect.
+    pub copper_surface: Option<CopperSurface>,
     /// Current sources, registered at bake in order; [`SourceId`] indexes this list.
     pub sources: Vec<SourceSpec>,
     /// Probes, registered at bake in order; [`ProbeId`] indexes this list.
@@ -227,6 +232,7 @@ impl DiscreteScene {
             pec_sheets: Vec::new(),
             lumped_elements: Vec::new(),
             cut_copper: CutCopper::default(),
+            copper_surface: None,
             sources: Vec::new(),
             probes: Vec::new(),
             ports: Vec::new(),
@@ -509,6 +515,9 @@ impl DiscreteScene {
         for (&epsilon_r, &loss_tangent) in self.epsilon_r.iter().zip(&self.loss_tangent) {
             validate_loss_tangent(epsilon_r, loss_tangent)?;
         }
+        if let Some(surface) = &self.copper_surface {
+            surface.validate().map_err(FdtdError::InvalidMaterial)?;
+        }
         for sheet in &self.pec_sheets {
             sheet.validate(self.size)?;
         }
@@ -584,6 +593,14 @@ impl DiscreteScene {
             grid.loss = Some(DielectricLoss::new(&device, self.size, self.dt, &self.epsilon_r, &self.loss_tangent));
             &self.epsilon_r * &self.loss_tangent
         });
+        if let Some(surface) = &self.copper_surface {
+            let mut compiled =
+                CompiledLumpedData::compile(self.size, grid.dt_f32(), &self.pec_sheets, &lumped_elements)?;
+            compiled.cut(&cut_copper);
+            let faces = copper_faces(self.size, &self.grid_spacing, &compiled.edge_overrides, &cut_copper);
+            let offsets = Vector3::from_axes(|axis| grid.current.get_axis(axis).elem_offset());
+            grid.copper_loss = CopperLoss::new(&stream, surface, self.dt, faces, offsets);
+        }
         let mut engine = Engine::new(device, grid.loss.is_some());
         let mut lumped_inductors = LumpedInductorGpuState::default();
         engine.encode_bake_materials(
@@ -616,6 +633,8 @@ pub(crate) struct StepBindGroups {
     pub voltage: wgpu::BindGroup,
     pub current: wgpu::BindGroup,
     pub inductors: Vec<(u32, wgpu::BindGroup)>,
+    /// Of the faces beside copper with loss, and how many there are.
+    pub copper_loss: Option<(u32, wgpu::BindGroup)>,
 }
 
 /// Low-level FDTD compute kernel collection and uniform bindings.
@@ -624,6 +643,7 @@ pub struct Engine {
     pub kernel_apply_current_source: KernelApplyCurrentSource,
     pub kernel_apply_cut_faces: KernelApplyCutFaces,
     pub kernel_apply_edge_overrides: KernelApplyEdgeOverrides,
+    pub kernel_copper_loss: KernelCopperLoss,
     pub kernel_bake_alpha_beta: KernelBakeAlphaBeta,
     pub kernel_bake_phi: KernelBakePhi,
     pub kernel_bake_rlc: KernelBakeRlc,
@@ -656,6 +676,7 @@ impl Engine {
             ),
             kernel_apply_cut_faces: KernelApplyCutFaces::new(device.clone()),
             kernel_apply_edge_overrides: KernelApplyEdgeOverrides::new(device.clone()),
+            kernel_copper_loss: KernelCopperLoss::new(device.clone()),
             kernel_bake_alpha_beta: KernelBakeAlphaBeta::new(device.clone(), workgroup_size),
             kernel_bake_phi: KernelBakePhi::new(device.clone(), workgroup_size),
             kernel_bake_rlc: KernelBakeRlc::new(device.clone(), workgroup_size),
@@ -803,13 +824,14 @@ impl Engine {
             *lumped_inductors = LumpedInductorGpuState::default();
         }
 
+        let changes = changed_faces(cut_copper, grid.copper_loss.as_ref());
         for axis in Axis3D::ALL {
             let params = self.params_cut_faces.get_axis_mut(axis);
-            params.cpu.count = cut_copper.faces.get_axis(axis).len() as u32;
+            params.cpu.count = changes.get_axis(axis).len() as u32;
             params.cpu.max_inductance = MAX_INDUCTANCE;
             params.stage_write(stream)?;
         }
-        self.encode_cut_faces(stream, &rlc, cut_copper);
+        self.encode_changed_faces(stream, &rlc, &changes);
 
         // resistance, capacitance -> alpha, beta
         self.params_bake_alpha_beta.cpu.size_x = grid.size.x as u32;
@@ -907,10 +929,10 @@ impl Engine {
         on_gpu
     }
 
-    /// Lowers the inductance of the faces that are partly inside copper. Their counts are in `params_cut_faces`.
-    fn encode_cut_faces(&self, stream: &GpuStream, rlc: &RlcBuffers, cut_copper: &CutCopper) {
+    /// Changes the inductance of the faces near copper. Their counts are in `params_cut_faces`.
+    fn encode_changed_faces(&self, stream: &GpuStream, rlc: &RlcBuffers, changes: &Vector3<Vec<FaceChange>>) {
         for axis in Axis3D::ALL {
-            let faces = cut_copper.faces.get_axis(axis);
+            let faces = changes.get_axis(axis);
             if faces.is_empty() {
                 continue;
             }
@@ -976,7 +998,7 @@ impl Engine {
                 });
             }
         }
-        self.encode_cut_faces(stream, &rlc, cut_copper);
+        self.encode_changed_faces(stream, &rlc, &changed_faces(cut_copper, grid.copper_loss.as_ref()));
         Ok(rlc)
     }
 
@@ -1096,6 +1118,10 @@ impl Engine {
             voltage,
             current,
             inductors,
+            copper_loss: grid.copper_loss.as_ref().map(|loss| {
+                let (current, phi) = (&grid.current.x.data, &grid.bake_phi.x.data);
+                (loss.count(), self.kernel_copper_loss.create_bind_group(loss, current, phi))
+            }),
         }
     }
 
@@ -1134,6 +1160,10 @@ impl Engine {
         command_encoder: &mut wgpu::CommandEncoder,
         bind_groups: &StepBindGroups,
     ) {
+        // It needs the currents before the update, and only adds to them
+        if let Some((count, bind_group)) = &bind_groups.copper_loss {
+            self.kernel_copper_loss.create_pass(command_encoder, *count, bind_group);
+        }
         self.kernel_update_current.create_pass_with_bind_group(
             command_encoder,
             bind_groups.size,

@@ -12,8 +12,8 @@ worked out are the same, and shared in `engine/design_runs`. This page says what
 | --- | --- | --- |
 | **Impedances, effective εr, delay, L and C** | One value for all frequencies | Over frequency. The table has the middle value |
 | **Loss** of the dielectrics | Yes | Yes, over the frequencies of the run |
-| **Loss** of the copper | Yes | No: it is perfect |
-| **S-parameters** of any length | Yes | Without the loss of the copper, over the frequencies of the run |
+| **Loss** of the copper | Yes, except for a few shapes | Yes, over the frequencies of the run |
+| **S-parameters** of any length | Yes | Over the frequencies of the run |
 | **Stitching vias** along the guards | No: guards are at ground everywhere | Yes. Without them, the guards float |
 | **Broadside traces** | All | Right above each other, with one trace on each layer |
 | **Hatched planes** right above and below the traces | [What they change](./planar_line), on top of the result for solid ones | As openings in the copper |
@@ -23,8 +23,8 @@ worked out are the same, and shared in `engine/design_runs`. This page says what
 - **What a solver can't do is said where its numbers would be**: "n/a" in the table, and the reason under it. 2D goes on
   working for a line that 3D can't do.
 - **A setting that only one solver has doesn't outdate the other.** `LineConfig::is_same_in_2d` and
-  `LineConfig::for_3d_only` say which those are. The copper is perfect in 3D, so its results stay valid when
-  the roughness changes, but not when a loss tangent does.
+  `LineConfig::for_3d_only` say which those are. 2D works its loss out from the field that it has, so a new
+  roughness solves nothing again. 3D simulates the loss, so there it does.
 
 - **The 2D Workbench shows solid planes for a hatched line**, and says so. A cut through it can't show the hatch.
 
@@ -32,11 +32,18 @@ worked out are the same, and shared in `engine/design_runs`. This page says what
   covers all of those, and is closer. The formula still gives a search its first size, and the 3D Workbench checks a run
   against it.
 
-- **3D simulates a line with loss twice**, once without it, and the loss is by how much more the wave fades. One run alone
-  isn't enough: the launch also sends waves beside the line, and those change how much arrives by up to 40 % of the loss of
-  a microstrip. They are the same in both runs. This takes twice as long, but only if a dielectric has a loss tangent. The
-  impedance and εr are those of the run without loss, as in 2D. `PulsedRun::alongside` in `engine/ec_fdtd_3d` keeps the two
-  in step, so that a page only has to know about one.
+- **3D simulates a line with loss up to three times**: with all of its loss, with perfect copper, and without any. The
+  loss is by how much more the wave fades from one to the next. One run alone isn't enough: the launch also sends waves
+  beside the line, and those change how much arrives by up to 40 % of the loss of a microstrip. They are the same in all
+  runs. Each takes as long as the first, and there are only as many as there are losses to tell apart. The impedance and
+  εr are those of the run without loss, as in 2D. `PulsedRun::alongside` in `engine/ec_fdtd_3d` keeps them in step, so
+  that a page only has to know about one.
+- **The loss of the copper is measured as squares per metre**, like in 2D: how many squares of its surface the current
+  flows through, one after the other. That hardly changes with frequency, so one number is good for any.
+- **A run ends before the current in the copper does.** It fades ever more slowly, and cutting it off would show as waves
+  in the loss over frequency, of up to 30 %. So `compute_port_spectrum_with_tail` in `engine/rf_math` adds what comes
+  after the end, as a straight line.
+- **Copper without thickness** has loss in 3D, but not in 2D. The page says so.
 
 How far both are from formulas and measurements is in [Lines and Pairs](../validation/lines).
 
@@ -47,7 +54,6 @@ How far both are from formulas and measurements is in [Lines and Pairs](../valid
   those. So the two can be compared, and a longer line takes no longer.
 - **Both ports have the target impedance.** The S11 is then how far the design is from its target. A pair has those of its
   differential signal, `Sdd11` and `Sdd21`.
-- **Only 2D has the loss of the copper.** So the S21 of 3D falls less, and the page says so.
 - **S11 and S21 have a plot each**, as one is tens of dB below the other. The worst values beside them are over the
   frequencies that both solvers have.
 

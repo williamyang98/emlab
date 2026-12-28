@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use cgmath::Vector3;
+use cgmath::{InnerSpace, Vector3};
 use gpu_common::primitives::{Axis3D, HasAxis3D};
 
 use super::{
@@ -29,6 +29,9 @@ type At = Vector3<usize>;
 const BESIDE_M: f64 = 2.0e-9;
 /// How far from the ends of an edge to look, in cells.
 const NEAR_END: f64 = 1.0e-3;
+
+/// How far to the side of an edge to look for the direction of a surface, in cells.
+const BESIDE_EDGE: f64 = 0.02;
 
 /// Points per cell and axis for the materials around copper.
 const SAMPLES: usize = 4;
@@ -56,6 +59,8 @@ struct Cutter<'a> {
     /// The cells that a surface goes through.
     cells: BTreeSet<[usize; 3]>,
     edges: Vector3<HashMap<[usize; 3], f64>>,
+    /// Of the surface at the edges that are partly free, if the scene needs it.
+    normals: Vector3<HashMap<[usize; 3], Vector3<f64>>>,
     nodes: HashMap<[usize; 3], bool>,
 }
 
@@ -80,6 +85,7 @@ pub(super) fn cut_copper(
         copper: volume.materials.mapv(|m| is_pec(scene, MaterialId(m))),
         cells: BTreeSet::new(),
         edges: Vector3::from_axes(|_| HashMap::new()),
+        normals: Vector3::from_axes(|_| HashMap::new()),
         nodes: HashMap::new(),
     };
     cutter.find_cells();
@@ -330,6 +336,58 @@ impl<'a> Cutter<'a> {
         if free <= 0.0 { 0.0 } else if free > 1.0 - least { 1.0 } else { free.max(least) }
     }
 
+    /// Which way the surface faces where it cuts the edge along `axis` at `at`, away from the copper. `None` if it isn't
+    /// cut just once.
+    fn normal(&self, near: &[&Placed], axis: Axis3D, at: At) -> Option<Vector3<f64>> {
+        let (all, sheets) = (self.around(Some(axis), at), self.sheets_at(Some(axis), at));
+        let (start, width) = (self.corner(at), self.width(axis, *at.get_axis(axis)));
+        // Where it is cut, and whether the start is copper
+        let cut = |aside: Option<(Axis3D, f64)>| {
+            let is_there = |cell: &At| {
+                aside.is_none_or(|(a, by)| (*cell.get_axis(a) == *at.get_axis(a)) == (by > 0.0))
+            };
+            let cells: Vec<At> = all.iter().copied().filter(is_there).collect();
+            let mut from = start;
+            if let Some((a, by)) = aside {
+                *from.get_axis_mut(a) += by;
+            }
+            let in_copper = |t: f64| {
+                let mut exact = from;
+                *exact.get_axis_mut(axis) += t * width;
+                self.in_copper(near, Some(axis), &cells, &sheets, exact)
+            };
+            let (mut lo, mut hi) = (NEAR_END, 1.0 - NEAR_END);
+            let is_first = in_copper(lo);
+            if is_first == in_copper(hi) {
+                return None;
+            }
+            for _ in 0..24 {
+                let middle = 0.5 * (lo + hi);
+                if in_copper(middle) == is_first { lo = middle } else { hi = middle }
+            }
+            Some((0.5 * (lo + hi) * width, is_first))
+        };
+        let (here, is_first) = cut(None)?;
+        let outwards = if is_first { 1.0 } else { -1.0 };
+        let normal = Vector3::from_axes(|a| {
+            if a == axis {
+                return outwards;
+            }
+            // Beyond a corner of the copper there may be nothing on one side
+            let line = *at.get_axis(a);
+            let cells = [line.checked_sub(1), Some(line).filter(|&cell| cell < *self.grid.size.get_axis(a))];
+            let slopes = cells.into_iter().zip([-1.0, 1.0]).filter_map(|(cell, side)| {
+                let by = side * BESIDE_EDGE * self.width(a, cell?);
+                let (there, still_first) = cut(Some((a, by)))?;
+                (still_first == is_first).then_some((there - here) / by)
+            });
+            let slopes: Vec<f64> = slopes.collect();
+            let mean = slopes.iter().sum::<f64>() / slopes.len().max(1) as f64;
+            -outwards * mean
+        });
+        Some(normal.normalize())
+    }
+
     fn node_in_copper(&self, near: &[&Placed], at: At) -> bool {
         self.in_copper(near, None, &self.around(None, at), &self.sheets_at(None, at), self.corner(at))
     }
@@ -337,11 +395,18 @@ impl<'a> Cutter<'a> {
     /// Looks at every edge and corner of the cells.
     fn measure(&mut self) {
         let mut edges = Vector3::from_axes(|_| HashMap::new());
+        let mut normals = Vector3::from_axes(|_| HashMap::new());
         let mut nodes = HashMap::new();
         self.visit_cells(|cell, near| {
             for axis in Axis3D::ALL {
                 for at in edges_of(cell, axis) {
-                    edges.get_axis_mut(axis).entry(key(at)).or_insert_with(|| self.free_part(near, axis, at));
+                    edges.get_axis_mut(axis).entry(key(at)).or_insert_with(|| {
+                        let free = self.free_part(near, axis, at);
+                        if self.scene.copper_surface.is_some() && free > 0.0 && free < 1.0 {
+                            normals.get_axis_mut(axis).extend(self.normal(near, axis, at).map(|n| (key(at), n)));
+                        }
+                        free
+                    });
                 }
             }
             for at in nodes_of(cell) {
@@ -349,6 +414,7 @@ impl<'a> Cutter<'a> {
             }
         });
         self.edges = edges;
+        self.normals = normals;
         self.nodes = nodes;
     }
 
@@ -557,9 +623,11 @@ impl<'a> Cutter<'a> {
         for axis in Axis3D::ALL {
             let shape = axis.edge_shape(self.grid.size);
             let edges = out.edges.get_axis_mut(axis);
+            let normals = self.normals.get_axis(axis);
             edges.extend(self.edges.get_axis(axis).iter().map(|(&at, &free)| CutEdge {
                 edge_idx: flatten(shape, Vector3::from(at)),
                 free: free as f32,
+                normal: normals.get(&at).map_or(Vector3::new(0.0, 0.0, 0.0), |n| n.map(|v| v as f32)),
             }));
             edges.sort_by_key(|edge| edge.edge_idx);
 

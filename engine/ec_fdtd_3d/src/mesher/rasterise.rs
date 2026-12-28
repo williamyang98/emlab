@@ -130,6 +130,7 @@ pub(super) fn discretise(
 
     // After the sheets and the solid copper, as it replaces a part of them
     d.cut_copper = cut_copper;
+    d.copper_surface = scene.copper_surface;
 
     let mut f = Features {
         scene,

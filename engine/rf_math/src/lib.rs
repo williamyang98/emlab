@@ -13,7 +13,7 @@ pub mod line_search;
 pub mod param_search;
 pub mod search;
 pub mod tdr;
-pub use copper::CopperSurface;
+pub use copper::{CopperSurface, SKIN_TERMS, SkinCircuit, SkinTerm};
 pub use dielectric::{
     DebyeTerm, LOSS_REFERENCE_HZ, LOSS_SHAPE_AT_INFINITY, LOSS_TERMS, loss_shape, max_loss_tangent,
     permittivity_with_loss,
@@ -613,6 +613,45 @@ pub fn compute_port_spectrum(
     (freqs, v_f, i_f)
 }
 
+/// The same for a record that ends before the signal does. Copper keeps a small current that fades ever more slowly, and
+/// where the record cuts it off, there would be a step that is in all of the spectrum.
+///
+/// The rest is taken to go on as straight as the end of the record. That is right for all frequencies at which it takes
+/// much longer than a wave to fade. The one at 0 Hz stays as it is.
+pub fn compute_port_spectrum_with_tail(
+    v_t: &[f64],
+    i_t: &[f64],
+    dt: f64,
+    min_nfft: usize,
+) -> (Vec<f64>, Vec<Complex64>, Vec<Complex64>) {
+    let (freqs, mut v_f, mut i_f) = compute_port_spectrum(v_t, i_t, dt, 1, min_nfft);
+    let [v_end, i_end] = [v_t, i_t].map(end_of_record);
+    for (k, &f) in freqs.iter().enumerate().skip(1) {
+        let turn = -2.0 * PI * f * dt;
+        let z = Complex64::cis(turn);
+        // Sums of `z^n` and `n z^n` over all samples that are missing
+        let tail = |[next, slope]: [f64; 2]| {
+            Complex64::cis(turn * v_t.len() as f64) / (1.0 - z) * (next + slope * z / (1.0 - z))
+        };
+        v_f[k] += tail(v_end);
+        i_f[k] += tail(i_end) * Complex64::cis(-PI * f * dt);
+    }
+    (freqs, v_f, i_f)
+}
+
+/// What comes after the last sample, and how much each one after that adds: a line through the means of the last two
+/// twentieths, so that noise doesn't matter.
+fn end_of_record(samples: &[f64]) -> [f64; 2] {
+    let count = samples.len() / 20;
+    if count == 0 {
+        return [0.0; 2];
+    }
+    let mean = |part: &[f64]| part.iter().sum::<f64>() / count as f64;
+    let (before, late) = samples[samples.len() - 2 * count..].split_at(count);
+    let slope = (mean(late) - mean(before)) / count as f64;
+    [mean(late) + 0.5 * slope * (count + 1) as f64, slope]
+}
+
 fn safe_div(num: Complex64, den: Complex64) -> Complex64 {
     if den.norm() > 1e-30 {
         num / den
@@ -635,9 +674,33 @@ pub fn extract_two_port_network(
     record_stride: usize,
     min_nfft: usize,
 ) -> TwoPortNetworkResult {
-    let (freqs, v1_f, i1_f) = compute_port_spectrum(v1_t, i1_t, dt, record_stride, min_nfft);
-    let (_, v2_f, i2_f) = compute_port_spectrum(v2_t, i2_t, dt, record_stride, min_nfft);
+    let spectrum = |v: &[f64], i: &[f64]| compute_port_spectrum(v, i, dt, record_stride, min_nfft);
+    let sample_dt = dt * record_stride.max(1) as f64;
+    two_port_network([v1_t, v2_t], [spectrum(v1_t, i1_t), spectrum(v2_t, i2_t)], sample_dt, port_separation_m, z_ref_ohms)
+}
 
+/// The same for records with every step that end before the signals do, see [`compute_port_spectrum_with_tail`].
+pub fn extract_two_port_network_with_tail(
+    [v1_t, i1_t, v2_t, i2_t]: [&[f64]; 4],
+    dt: f64,
+    port_separation_m: f64,
+    z_ref_ohms: Option<f64>,
+    min_nfft: usize,
+) -> TwoPortNetworkResult {
+    let spectrum = |v: &[f64], i: &[f64]| compute_port_spectrum_with_tail(v, i, dt, min_nfft);
+    two_port_network([v1_t, v2_t], [spectrum(v1_t, i1_t), spectrum(v2_t, i2_t)], dt, port_separation_m, z_ref_ohms)
+}
+
+/// Frequencies, and the voltage and current of a port at each.
+type PortSpectrum = (Vec<f64>, Vec<Complex64>, Vec<Complex64>);
+
+fn two_port_network(
+    [v1_t, v2_t]: [&[f64]; 2],
+    [(freqs, v1_f, i1_f), (_, v2_f, i2_f)]: [PortSpectrum; 2],
+    sample_dt: f64,
+    port_separation_m: f64,
+    z_ref_ohms: Option<f64>,
+) -> TwoPortNetworkResult {
     let bins = freqs.len();
     let mut z0_port1 = Vec::with_capacity(bins);
     let mut z0_port2 = Vec::with_capacity(bins);
@@ -731,7 +794,7 @@ pub fn extract_two_port_network(
                     best_lag = lag as isize;
                 }
             }
-            let tau_delay = (best_lag as f64) * dt * (record_stride.max(1) as f64);
+            let tau_delay = (best_lag as f64) * sample_dt;
             let expected_phi_peak = -2.0 * PI * freqs[k_peak] * tau_delay;
             let shift = ((unwrapped[k_peak] - expected_phi_peak) / (2.0 * PI)).round() * (2.0 * PI);
             for p in &mut unwrapped {

@@ -544,15 +544,23 @@ fn every_dielectric_has_the_loss_of_its_layer() {
     }
 }
 
-/// Between two planes all of the field is in the board, so the loss tangent of the line is that of the board.
+/// Between two planes all of the field is in the board, so the loss tangent of the line is that of the board. 2D finds
+/// 2570 squares of copper in a metre of it.
 #[pollster::test]
-async fn gpu_a_stripline_loses_what_its_board_takes() {
+async fn gpu_a_stripline_loses_what_its_board_and_its_copper_take() {
     let ctx = get_test_context().await;
     let mut line = Line3d(LineConfig::from_preset(LinePreset::StriplineSingle));
     line.settings_3d.resolution_m *= 1.6;
     line.stackup.set_loss_tangent(None);
+    line.copper_roughness_m = None;
     let ideal = simulate_transmission_line(&ctx, &line).await.unwrap();
-    assert_eq!(ideal.median_loss_tangent, Some(0.0));
+    assert_eq!((ideal.median_loss_tangent, ideal.median_squares_per_m), (Some(0.0), Some(0.0)));
+    assert_eq!(ideal.signal_loss().unwrap().copper, None);
+
+    line.copper_roughness_m = Some(2e-6);
+    let rough = simulate_transmission_line(&ctx, &line).await.unwrap();
+    assert_eq!(rough.median_loss_tangent, Some(0.0));
+    line.copper_roughness_m = Some(0.0);
     line.stackup.set_loss_tangent(Some(0.02));
     let lossy = simulate_transmission_line(&ctx, &line).await.unwrap();
     let found = lossy.median_loss_tangent.unwrap();
@@ -561,14 +569,19 @@ async fn gpu_a_stripline_loses_what_its_board_takes() {
     let hz = 20e9;
     let expected = LineLoss { loss_tangent: 0.02, ..LineLoss::from(ideal.modes().single.unwrap()) }.db_per_m(hz);
     let measured = lossy.signal_loss_at(hz).unwrap().db_per_m(hz);
-    assert!((measured.total() / expected.total() - 1.0).abs() < 0.12, "{measured:?}, {expected:?}");
+    assert!((measured.dielectric / expected.dielectric - 1.0).abs() < 0.12, "{measured:?}, {expected:?}");
+    // The roughness changes the resistance of a square, and not how many there are
+    let squares = [&rough, &lossy].map(|results| results.median_squares_per_m.unwrap());
+    assert!(squares.iter().all(|squares| (0.88..1.05).contains(&(squares / 2570.0))), "{squares:?}");
+    let of_copper = [&rough, &lossy].map(|results| results.signal_loss_at(hz).unwrap().db_per_m(hz).copper);
+    assert!(of_copper[0] > 1.3 * of_copper[1] && of_copper[1] > 1.0, "{of_copper:?}");
     let least = |results: &TransmissionLineResults| match &results.kind {
         LineResultKind::SingleEnded(line) => line.min_s21_db.unwrap(),
         LineResultKind::Coupled(_) => unreachable!("it is one trace"),
     };
     assert!(least(&lossy) < least(&ideal));
 
-    // The line without loss keeps up, whoever takes the steps
+    // The lines with less loss keep up, whoever takes the steps
     let stream = ctx.stream(Some("line_with_loss"));
     let (mut sim, run) = TransmissionLineSimulation::from_config(stream, line).unwrap().0.into_parts();
     let total = run.total_steps();
@@ -585,10 +598,15 @@ async fn gpu_a_stripline_loses_what_its_board_takes() {
         ctx.poll_once();
     }
     run_to_completion(&run, &mut sim).await.unwrap();
-    let again = run.results(total).median_loss_tangent.unwrap();
-    assert!((again / found - 1.0).abs() < 1e-3, "{again}, {found}");
+    let again = run.results(total);
+    for (again, found) in [
+        (again.median_loss_tangent.unwrap(), found),
+        (again.median_squares_per_m.unwrap(), squares[1]),
+    ] {
+        assert!((again / found - 1.0).abs() < 1e-3, "{again}, {found}");
+    }
     run.reset(&mut sim);
-    assert_eq!(run.results(0).median_loss_tangent, None);
+    assert_eq!((run.results(0).median_loss_tangent, run.results(0).median_squares_per_m), (None, None));
 }
 
 #[test]

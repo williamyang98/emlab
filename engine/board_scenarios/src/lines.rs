@@ -64,9 +64,13 @@ pub(crate) fn title(preset: LinePreset) -> &'static str {
     }
 }
 
-/// These also compare the loss of the dielectrics, which takes 3D twice as long.
-const WITH_LOSS: [LinePreset; 3] =
-    [LinePreset::MicrostripSingle, LinePreset::MicrostripDifferential, LinePreset::FlexDifferential];
+/// These also compare the loss of the dielectrics and the copper, which takes 3D three times as long.
+const WITH_LOSS: [LinePreset; 4] = [
+    LinePreset::MicrostripSingle,
+    LinePreset::MicrostripDifferential,
+    LinePreset::StriplineSingle,
+    LinePreset::FlexDifferential,
+];
 
 pub(crate) async fn compare(env: Env, preset: LinePreset) -> Result<Report, String> {
     let config = LineConfig::from_preset(preset);
@@ -77,6 +81,7 @@ pub(crate) async fn compare(env: Env, preset: LinePreset) -> Result<Report, Stri
     let mut line = Line3d(config);
     if !WITH_LOSS.contains(&preset) {
         line.stackup = line.stackup.clone().without_loss();
+        line.copper_roughness_m = None;
     }
     let f_max_hz = 0.25 * line.run_settings().f_max_hz;
     line.settings_3d.f_max_hz = Some(f_max_hz);
@@ -112,6 +117,10 @@ pub(crate) async fn compare(env: Env, preset: LinePreset) -> Result<Report, Stri
         // More of the field is in the board at high frequencies, and 2D is for low ones
         let both = [in_3d, results_2d.loss_tangent];
         report.metrics.push(checks::ratio("Loss tangent of the line, 3D to 2D", both, (1.0, ""), 0.97..=1.06));
+        let in_3d = results_3d.median_squares_per_m.ok_or("the 3D simulation has no loss of the copper")?;
+        let in_2d = results_2d.squares_per_m.ok_or("2D has no loss of the copper")?;
+        let name = "Resistance of the copper, 3D to 2D";
+        report.metrics.push(checks::ratio(name, [in_3d, in_2d], (1.0, "squares/m"), 0.92..=1.05));
     }
     Ok(report)
 }
@@ -121,19 +130,24 @@ pub(crate) async fn compare(env: Env, preset: LinePreset) -> Result<Report, Stri
 pub(crate) async fn compare_hatched(env: Env) -> Result<Report, String> {
     let mut solid = LineConfig::from_preset(LinePreset::StriplineSingle);
     solid.stackup = solid.stackup.without_loss();
+    solid.copper_roughness_m = None;
     let mut microstrip = LineConfig {
         stackup: PcbStackup::microstrip_2layer(0.2e-3, FR4_EPSILON_R, 0.018e-3, None),
         topology: LineTopology::SingleEnded { width_m: 0.34e-3 },
+        copper_roughness_m: Some(0.0),
         ..LineConfig::default()
     };
     microstrip.settings_2d.resolution_m = 0.01e-3;
     microstrip.settings_3d.resolution_m = 0.04e-3;
     let hatch = Some(PlaneHatch { bar_m: 0.2e-3, gap_m: 0.6e-3, angle: HatchAngle::Diagonal, shift_m: 0.1e-3 });
     let [mut in_2d, mut modes] = [Vec::new(), Vec::new()];
+    let [mut squares_2d, mut squares_3d] = [Vec::new(), Vec::new()];
     for line in [&solid, &microstrip] {
         for hatch_below in [None, hatch] {
             let solve = Line2d(LineConfig { hatch_below, ..line.clone() }).prepare()?;
-            in_2d.push(env.solve(solve).await?.modes().single.ok_or("2D has no impedance")?);
+            let results = env.solve(solve).await?;
+            in_2d.push(results.modes().single.ok_or("2D has no impedance")?);
+            squares_2d.push(results.squares_per_m.ok_or("2D has no loss of the copper")?);
         }
     }
     for line in [
@@ -145,7 +159,9 @@ pub(crate) async fn compare_hatched(env: Env) -> Result<Report, String> {
             let stream = ctx.stream(Some("line_3d_hatched"));
             Ok(TransmissionLineSimulation::from_config(stream, Line3d(line))?.0.into_parts())
         });
-        modes.push(results.await?.modes().single.ok_or("the 3D simulation has no impedance")?);
+        let results = results.await?;
+        modes.push(results.modes().single.ok_or("the 3D simulation has no impedance")?);
+        squares_3d.push(results.median_squares_per_m.ok_or("the 3D simulation has no loss of the copper")?);
     }
     let [below, above, thin] = [modes[0], modes[1], modes[2]];
     let [solid_2d, stripline_2d, thin_solid_2d, thin_2d] = [in_2d[0], in_2d[1], in_2d[2], in_2d[3]];
@@ -170,6 +186,18 @@ pub(crate) async fn compare_hatched(env: Env) -> Result<Report, String> {
                 [thin_2d.z0_ohms, thin_solid_2d.z0_ohms],
                 (1.0, "Ω"),
                 1.15..=1.27,
+            ),
+            checks::ratio(
+                "Microstrip: resistance of the copper, 3D to 2D",
+                [squares_3d[2], squares_2d[3]],
+                (1.0, "squares/m"),
+                0.85..=1.10,
+            ),
+            checks::ratio(
+                "Microstrip: resistance of the copper, hatched to solid in 2D",
+                [squares_2d[3], squares_2d[2]],
+                (1.0, "squares/m"),
+                1.2..=1.4,
             ),
         ],
         ..Report::default()

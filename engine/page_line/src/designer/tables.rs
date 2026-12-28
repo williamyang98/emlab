@@ -154,7 +154,7 @@ pub(super) fn traces_ui(
     if let TraceEtch::TopWidthM(top_m) = &mut line.trace_etch {
         *top_m = top_m.min(width_m);
     }
-    ui::panel_body(ui, |ui| copper_loss_ui(ui, &mut line.copper_roughness_m, "2D"));
+    ui::panel_body(ui, |ui| copper_loss_ui(ui, &mut line.copper_roughness_m, None));
 }
 
 /// The range that a length can be set to by hand.

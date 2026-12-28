@@ -13,7 +13,6 @@ use ndarray::Array1;
 
 use crate::ntff::C0_SI;
 
-pub use crate::shaders::kernel_apply_cut_faces::CutFace;
 
 /// The least part of an edge that can be free. Less of it is as good as copper, but would need larger numbers.
 pub const MIN_FREE_EDGE: f32 = 1.0e-3;
@@ -24,6 +23,17 @@ pub struct CutEdge {
     /// Into the voltages along the edge's axis.
     pub edge_idx: u32,
     /// The part of its length outside of the copper. 0 is all copper.
+    pub free: f32,
+    /// Which way the surface faces where it cuts the edge, away from the copper. 0 where that isn't known. Only a scene
+    /// with a [`CopperSurface`](rf_math::CopperSurface) needs it.
+    pub normal: Vector3<f32>,
+}
+
+/// A face near copper that cuts cells.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CutFace {
+    pub face_idx: u32,
+    /// The part of the face outside of the copper.
     pub free: f32,
 }
 
@@ -62,10 +72,7 @@ impl CutCopper {
         const MOST: f64 = 1.5;
         let size = Vector3::from_axes(|a| spacing.get_axis(a).len());
         let width = |a: Axis3D, i: usize| spacing.get_axis(a).get(i).map_or(0.0, |&d| f64::from(d));
-        // Between the middles of the cells on either side of a grid line. There is none outside of the grid.
-        let between = |a: Axis3D, line: usize| {
-            0.5 * (width(a, line) + line.checked_sub(1).map_or(0.0, |before| width(a, before)))
-        };
+        let between = |a: Axis3D, line: usize| between(spacing.get_axis(a), line);
         let narrowest =
             Vector3::from_axes(|a| spacing.get_axis(a).iter().map(|&d| f64::from(d)).fold(f64::MAX, f64::min));
         let per_dt = (dt * C0_SI).powi(-2);
@@ -157,6 +164,12 @@ impl CutCopper {
         let shape = axis.edge_shape(size);
         self.edges.get_axis_mut(axis).retain(|edge| !holds(unflatten(shape, edge.edge_idx)));
     }
+}
+
+/// From the middle of the cell before grid line `line` to that of the cell after it. There is none outside of the grid.
+pub(crate) fn between(spacing: &Array1<f32>, line: usize) -> f64 {
+    let width = |i: usize| spacing.get(i).map_or(0.0, |&d| f64::from(d));
+    0.5 * (width(line) + line.checked_sub(1).map_or(0.0, width))
 }
 
 /// The index of `at` in an array of `shape`, with x the fastest. The size of a grid is checked before its bake.

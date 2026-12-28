@@ -1,7 +1,8 @@
 //! [`TransmissionLineSimulation`]: bakes a [`DiscreteScene`] into a [`Simulation`], resolves
 //! launch sources and [`PortProbe`]s by label from [`ContinuousScene`], drives the line with a
 //! broadband Gaussian pulse (balanced opposing sources for stripline), and extracts
-//! [`TransmissionLineResults`]. A line with loss is simulated twice, once without it.
+//! [`TransmissionLineResults`]. A line with loss is also simulated without it, and one with loss in both its copper and
+//! its dielectrics a third time, with perfect copper.
 
 use ec_fdtd_3d::{
     Alongside,
@@ -50,8 +51,9 @@ pub struct TransmissionLineProbeSet {
     pub pulse: Vec<f32>,
     pub total_steps: usize,
     pub trace_z: usize,
-    /// The same line without loss, if it has any.
-    without_loss: Option<Box<Alongside<Self>>>,
+    has_copper_loss: bool,
+    /// The same line without the loss of its copper, or without any if its copper is perfect. `None` if it has no loss.
+    with_less_loss: Option<Box<Alongside<Self>>>,
 }
 
 impl PulsedRun for TransmissionLineProbeSet {
@@ -100,19 +102,26 @@ impl PulsedRun for TransmissionLineProbeSet {
     }
 
     fn alongside(&self) -> Option<&Alongside<Self>> {
-        self.without_loss.as_deref()
+        self.with_less_loss.as_deref()
     }
 
     fn results(&self, steps_completed: usize) -> TransmissionLineResults {
         gpu_common::profile_scope!("TransmissionLineProbeSet::results");
         let results = self.of_this_simulation(steps_completed);
-        let Some(without_loss) = &self.without_loss else { return results.with_no_loss() };
         let samples = |run: &Self| run.probes().iter().map(|probe| probe.history().len()).min();
-        // It is behind if the caller took the steps, and not this run
-        if samples(without_loss.run()) < samples(self) {
-            return results;
+        let mut others = Vec::new();
+        let mut next = self.alongside();
+        while let Some(other) = next {
+            // It is behind if the caller took the steps, and not this run
+            if samples(other.run()) < samples(self) {
+                return results;
+            }
+            others.push(other.run().of_this_simulation(steps_completed));
+            next = other.run().alongside();
         }
-        results.compared_with(without_loss.run().of_this_simulation(steps_completed), &self.config)
+        let mut others = others.into_iter();
+        let without_copper = if self.has_copper_loss { others.next() } else { None };
+        results.compared_with(without_copper, others.next(), &self.config)
     }
 }
 
@@ -219,16 +228,25 @@ impl TransmissionLineSimulation {
         report: &MeshReport,
     ) -> Result<Self, String> {
         gpu_common::profile_scope!("TransmissionLineSimulation::from_meshed");
-        let mut without_loss = None;
-        if discrete.has_loss() {
-            let mut discrete = discrete.clone();
-            discrete.loss_tangent.fill(0.0);
-            let Self { sim, handles } = Self::bake(stream.clone(), config.clone(), scene, discrete, report)?;
-            without_loss = Some(Box::new(Alongside::new(sim, handles)));
+        let mut scenes = vec![discrete];
+        if scenes[0].copper_surface.is_some() {
+            scenes.push(DiscreteScene { copper_surface: None, ..scenes[0].clone() });
         }
-        let mut simulation = Self::bake(stream, config, scene, discrete, report)?;
-        simulation.handles.without_loss = without_loss;
-        Ok(simulation)
+        if scenes[0].has_loss() {
+            let mut without_loss = scenes[scenes.len() - 1].clone();
+            without_loss.loss_tangent.fill(0.0);
+            scenes.push(without_loss);
+        }
+        let mut with_less_loss = None;
+        while let Some(discrete) = scenes.pop() {
+            let mut line = Self::bake(stream.clone(), config.clone(), scene, discrete, report)?;
+            line.handles.with_less_loss = with_less_loss;
+            if scenes.is_empty() {
+                return Ok(line);
+            }
+            with_less_loss = Some(Box::new(Alongside::new(line.sim, line.handles)));
+        }
+        unreachable!("the scene itself is the last one")
     }
 
     fn bake(
@@ -250,6 +268,7 @@ impl TransmissionLineSimulation {
         };
         let port_ids = names.iter().map(|name| scene.find_line_port(name)).collect::<Result<Vec<_>, _>>()?;
 
+        let has_copper_loss = discrete.copper_surface.is_some();
         let sim = discrete
             .bake_simulation(stream)
             .map_err(|e| e.to_string())?;
@@ -328,7 +347,8 @@ impl TransmissionLineSimulation {
                 pulse,
                 total_steps,
                 trace_z,
-                without_loss: None,
+                has_copper_loss,
+                with_less_loss: None,
             },
         })
     }

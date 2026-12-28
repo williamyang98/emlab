@@ -17,6 +17,7 @@ use std::collections::HashMap;
 
 use cgmath::Vector3;
 use gpu_common::primitives::{Axis3D, HasAxis3D};
+use rf_math::CopperSurface;
 
 pub(crate) use material::validate_loss_tangent;
 pub use material::{Material, MaterialId, MaterialKind, MaterialVisual};
@@ -237,6 +238,8 @@ pub struct ContinuousScene {
     pub probes: Vec<Probe>,
     pub far_fields: Vec<FarField>,
     pub line_ports: Vec<LinePort>,
+    /// What all of its copper ([`MaterialKind::Pec`]) loses. Without, it is perfect.
+    pub copper_surface: Option<CopperSurface>,
     labels: HashMap<SceneId, String>,
     shape_meta: HashMap<ShapeId, ShapeMeta>,
 }
@@ -263,6 +266,7 @@ impl ContinuousScene {
             probes: Vec::new(),
             far_fields: Vec::new(),
             line_ports: Vec::new(),
+            copper_surface: None,
             labels: HashMap::new(),
             shape_meta: HashMap::new(),
         }

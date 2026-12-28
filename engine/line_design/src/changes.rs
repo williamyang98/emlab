@@ -20,12 +20,11 @@ impl LineConfig {
         }
     }
 
-    /// This line with only what 3D uses. Its copper is perfect, and what the materials are called doesn't matter.
+    /// This line with only what 3D uses. What the materials are called doesn't matter.
     pub fn for_3d_only(&self) -> Self {
         let mut line = Self {
             label: String::new(),
             stackup: self.stackup.clone(),
-            copper_roughness_m: None,
             settings_2d: Settings2d::default(),
             ..self.clone()
         };
@@ -80,6 +79,9 @@ impl LineConfig {
             let tan = |layer: &StackupLayer| f64::from(layer.loss_tangent().unwrap_or(0.0));
             number(&format!("loss tangent of {}", to.name), tan(from), tan(to), &|x| format!("{x:.4}"));
         }
+        if let (Some(from), Some(to)) = (before.copper_roughness_m, self.copper_roughness_m) {
+            number("Rz", from, to, &|m| LengthUnit::Um.format(m));
+        }
         if let (Some(from), Some(to)) = (before.broadside, self.broadside) {
             number("BS", from.offset_m, to.offset_m, &length);
         }
@@ -109,6 +111,7 @@ impl LineConfig {
             (stitching(self) != stitching(before), "stitching vias"),
             (hatch_angles(self) != hatch_angles(before), "hatched planes"),
             (to.excitation != from.excitation, "excitation"),
+            (self.copper_roughness_m.is_some() != before.copper_roughness_m.is_some(), "loss of the copper"),
         ];
         changes.extend(others.into_iter().filter(|(is_changed, _)| *is_changed).map(|(_, name)| name.to_owned()));
         if changes.is_empty() {
@@ -181,12 +184,17 @@ mod tests {
         assert!(!line.is_same_in_2d(&other));
         other = LineConfig { copper_roughness_m: Some(2e-6), ..line.clone() };
         assert!(line.is_same_in_2d(&other), "the field is the same");
+        assert_eq!(other.changes_in_3d_since(&line, LengthUnit::Mm), ["loss of the copper"]);
+        let rougher = LineConfig { copper_roughness_m: Some(4e-6), ..line.clone() };
+        let changes = rougher.changes_in_3d_since(&other, LengthUnit::Mm);
+        assert!(changes.len() == 1 && changes[0].starts_with("Rz 2"), "{changes:?}");
+        other.copper_roughness_m = None;
         other.stackup.set_loss_tangent(Some(0.01));
         assert!(!line.is_same_in_2d(&other));
         let changes = other.changes_in_3d_since(&line, LengthUnit::Mm);
         assert!(!changes.is_empty() && changes.iter().all(|c| c.starts_with("loss tangent of ")), "{changes:?}");
         other.stackup.set_loss_tangent(Some(0.0));
-        assert!(other.changes_in_3d_since(&line, LengthUnit::Mm).is_empty(), "3D has perfect copper");
+        assert!(other.changes_in_3d_since(&line, LengthUnit::Mm).is_empty(), "one that isn't known is none");
         other = line.clone();
         other.settings_2d.max_ratio = 1.4;
         assert!(!line.is_same_in_2d(&other));

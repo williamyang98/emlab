@@ -36,6 +36,11 @@ def test_dielectric_loss() -> int:
     from .test_dielectric_loss import test
     return test()
 
+@register_test("copper_loss")
+def test_copper_loss() -> int:
+    from .test_copper_loss import test
+    return test()
+
 @register_test("equations")
 def test_equations() -> int:
     from .test_equation_refs import test

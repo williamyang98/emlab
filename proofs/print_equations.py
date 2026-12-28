@@ -796,6 +796,53 @@ def print_dielectric_loss(writer: LatexWriter, namespace: Namespace, config: Con
         write("\\Delta \\varepsilon(\\tilde{\\omega})", loss.material_error())
 
 
+@register_namespace("copper_loss", "Copper Loss (EC-FDTD)", 8)
+def print_copper_loss(writer: LatexWriter, namespace: Namespace, config: Config) -> None:
+    from . import copper_loss as loss
+
+    p = loss.p
+
+    def write(lhs: sp.Expr | str, rhs: sp.Expr | int) -> None:
+        left = lhs if isinstance(lhs, str) else sp.latex(lhs)
+        writer.write_equation(f"{left} = {sp.latex(rhs)}")
+
+    writer.write_section_header(namespace.title, namespace.section_id)
+
+    # 8.1.1: The surface
+    writer.write_subsection_header("Surface")
+    if config.print_full:
+        write(loss.Z_s, loss.Z_s_expr)
+
+    # 8.2.1 - 8.2.2: The circuit of a face
+    writer.write_subsection_header("Circuit of a face")
+    if config.print_full:
+        write("0", loss.voltage_law)
+        write("0", loss.delay_law(p))
+
+    # 8.3.1 - 8.3.6: Coefficients, the stored state and the lag
+    writer.write_subsection_header("Extracted symbols")
+    if config.print_formatted:
+        write(loss.b[p], loss.b_expr(p))
+        write(loss.H[p], loss.H_expr(p))
+        write(loss.L_step, loss.L_step_expr)
+        write(loss.Q[p, loss.NEW], loss.Q_def(p))
+        write(f"{sp.latex(loss.D[p, loss.NEW])} = {sp.latex(loss.D_def(p))}", loss.D_expr(p))
+        write(loss.A2, loss.A2_expr)
+
+    # 8.4.1 - 8.4.2: The update equations
+    writer.write_subsection_header("Formatted expressions")
+    if config.print_formatted:
+        write(loss.I[loss.NEW], loss.I_update)
+        write(loss.Q[p, loss.NEW], loss.Q_update(p))
+
+    writer.write_subsection_header("Errors")
+    if config.print_error:
+        write(f"\\Delta {sp.latex(loss.I[loss.NEW])}", loss.current_error())
+        for term in range(1, loss.TOTAL_TERMS + 1):
+            write(f"\\Delta {sp.latex(loss.Q[term, loss.NEW])}", loss.state_error(term))
+        write("\\Delta Z_s(\\tilde{\\omega})", loss.surface_error())
+
+
 def main() -> None:
     parent_folder = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(

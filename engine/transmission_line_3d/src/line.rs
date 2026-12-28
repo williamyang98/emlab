@@ -155,7 +155,7 @@ pub(crate) struct Launch {
 
 impl Line3d {
     /// Whether both give the same run. A value that follows the board is the same as that value set by hand. The label,
-    /// losses and the settings of the 2D solver don't matter.
+    /// the names of the materials and the settings of the 2D solver don't matter.
     pub fn runs_like(&self, other: &Self) -> bool {
         let resolved = |line: &Self| {
             let mut config = line.for_3d_only();
@@ -419,7 +419,8 @@ impl Line3d {
     }
 
     /// The line, its launch and its ports as a [`ContinuousScene`] in metres. All copper is a perfect conductor, as only
-    /// that can have slanted sides, see [`Mesher::cut_copper`]. Its conductivity doesn't matter in 3D.
+    /// that can have slanted sides, see [`Mesher::cut_copper`]. Its loss is that of its surface, see
+    /// [`ContinuousScene::copper_surface`].
     ///
     /// Stable feature labels:
     /// - Single-ended: `"port1"`, `"port2"`, `"launch_bottom"` (and `"launch_top"` for stripline)
@@ -433,6 +434,7 @@ impl Line3d {
         gpu_common::profile_scope!("Line3d::build");
         self.validate()?;
         let mut scene = ContinuousScene::new();
+        scene.copper_surface = self.copper_surface();
         let board = self.add_board(&mut scene)?;
         self.add_ports(&mut scene, &board)?;
         Ok(scene)

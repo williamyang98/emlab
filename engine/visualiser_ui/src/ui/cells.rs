@@ -192,16 +192,20 @@ pub fn name(response: &Response, name: String) {
     response.ctx.accesskit_node_builder(response.id, |node| node.set_label(name));
 }
 
-/// The loss of the copper of the traces and the ground: a tick, and how rough the copper is (Rz). `solver` is the one
-/// that has this loss.
-pub fn copper_loss_ui(ui: &mut Ui, roughness_m: &mut Option<f64>, solver: &str) {
+/// The loss of the copper of the traces and the ground: a tick, and how rough the copper is (Rz). `only_in` is the solver
+/// that has this loss, if not all have it.
+pub fn copper_loss_ui(ui: &mut Ui, roughness_m: &mut Option<f64>, only_in: Option<&str>) {
     let cells = &mut Cells::new(ui, "traces");
     let mut has_loss = roughness_m.is_some();
-    let help = format!(
-        "The current flows in a thin skin of the traces and the ground under them, which turns some of the signal into \
-         heat. Only {solver} has this loss. In 3D, all copper is perfect."
-    );
-    if cells.checkbox(ui, &mut has_loss, &format!("Copper loss ({solver})"), &help) {
+    let mut help = "The current flows in a thin skin of the traces and the ground under them, which turns some of the \
+                    signal into heat."
+        .to_owned();
+    let mut label = "Copper loss".to_owned();
+    if let Some(solver) = only_in {
+        help += &format!(" Only {solver} has this loss. In 3D, all copper is perfect.");
+        label += &format!(" ({solver})");
+    }
+    if cells.checkbox(ui, &mut has_loss, &label, &help) {
         *roughness_m = has_loss.then_some(0.0);
     }
     if let Some(roughness_m) = roughness_m {

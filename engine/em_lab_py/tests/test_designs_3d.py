@@ -161,7 +161,7 @@ def test_a_hatched_plane_loses_more_in_its_copper() -> None:
         transmission_line_2d.loss(flat, transmission_line_2d.solve(flat), [10e9])
 
 
-def test_the_dielectrics_have_the_same_loss_in_2d_and_3d(context: gpu.GpuContext) -> None:
+def test_a_line_has_the_same_loss_in_2d_and_3d(context: gpu.GpuContext) -> None:
     preset = LineConfig.from_preset("stripline_single")
     line = preset.replace(settings_3d=preset.settings_3d.replace(resolution_m=0.05e-3))
     results = transmission_line_3d.simulate(context, line)
@@ -171,7 +171,9 @@ def test_the_dielectrics_have_the_same_loss_in_2d_and_3d(context: gpu.GpuContext
     expected = transmission_line_2d.loss(line, in_2d, results.loss.freqs_hz)
     ratio = results.loss.dielectric_db_per_m / expected.dielectric_db_per_m
     assert np.median(ratio) == pytest.approx(1.0, abs=0.05)
-    assert not results.loss.copper_db_per_m.any()
+    assert results.squares_per_m == pytest.approx(in_2d.squares_per_m, rel=0.1)
+    ratio = results.loss.copper_db_per_m / expected.copper_db_per_m
+    assert np.median(ratio) == pytest.approx(1.0, abs=0.1)
 
 
 def test_the_presets_build_in_3d() -> None:

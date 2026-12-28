@@ -94,8 +94,8 @@ pulsed_simulation_class! {
 /// the pulse's band. Those that do not apply to the line or its excitation, and those that no
 /// sample has arrived for yet, are `None`.
 ///
-/// The dielectrics have the loss of their layers, and the copper is perfect. The impedances and
-/// permittivities are those without loss. The waveforms and networks are those with it.
+/// The dielectrics have the loss of their layers, and the copper that of its
+/// `copper_roughness_m`. The impedances and permittivities are those without loss. The waveforms and networks are those with it.
 ///
 /// Field names match `em_lab.electrostatic_2d.TemParameters`.
 #[pyclass(
@@ -135,7 +135,10 @@ pub struct PyTransmissionLineResults {
     /// Loss tangent of the dielectrics and the air as a whole, like `TemResults2d.loss_tangent`:
     /// the median over the pulse's band.
     loss_tangent: Option<f64>,
-    /// What the dielectrics take of the only mode or the differential one, over the pulse's band.
+    /// Squares of copper that follow each other in a metre, like `TemResults2d.squares_per_m`:
+    /// the median over the pulse's band.
+    squares_per_m: Option<f64>,
+    /// What the line takes of the only mode or the differential one, over the pulse's band.
     loss: Option<Py<PyLineLoss>>,
 }
 
@@ -174,6 +177,7 @@ impl PyTransmissionLineResults {
             eps_eff_odd: None,
             coupling_k: None,
             loss_tangent: results.median_loss_tangent,
+            squares_per_m: results.median_squares_per_m,
             loss,
         };
         Ok(match results.kind {

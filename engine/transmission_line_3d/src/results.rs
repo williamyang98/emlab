@@ -3,7 +3,8 @@
 
 use ec_fdtd_3d::MeshSummary;
 use rf_math::{
-    Complex64, LineAnalytics, LineLoss, LineMode, LineModes, TwoPortNetworkResult, extract_two_port_network, median,
+    Complex64, CopperSurface, LineAnalytics, LineCopper, LineLoss, LineMode, LineModes, TwoPortNetworkResult,
+    extract_two_port_network, extract_two_port_network_with_tail, median,
 };
 
 use crate::{CoupledExcitationMode, Line3d};
@@ -69,7 +70,7 @@ pub enum LineResultKind {
 /// Complete post-processed output of a 3D transmission-line simulation.
 ///
 /// The impedances and permittivities are those of the line without loss. The waveforms, networks and S-parameters have
-/// the loss of the dielectrics. The copper is perfect.
+/// the loss of the dielectrics and the copper.
 #[derive(Clone, Debug)]
 pub struct TransmissionLineResults {
     pub dt_s: f64,
@@ -82,6 +83,12 @@ pub struct TransmissionLineResults {
     /// See [`LineLoss::loss_tangent`]. 0 without loss, and empty if it wasn't measured.
     pub loss_tangent_curve: Vec<[f64; 2]>,
     pub median_loss_tangent: Option<f64>,
+    /// `None` for perfect copper.
+    pub copper_surface: Option<CopperSurface>,
+    /// In-band `(freq_ghz, squares per metre)` of the copper, for the same mode. See [`LineCopper::squares_per_m`]. 0 for
+    /// perfect copper, and empty if it wasn't measured.
+    pub squares_per_m_curve: Vec<[f64; 2]>,
+    pub median_squares_per_m: Option<f64>,
     pub kind: LineResultKind,
 }
 
@@ -133,17 +140,23 @@ impl TransmissionLineResults {
         Some(LineMode { z0_ohms: z0_ohms?, eps_eff: eps_eff? })
     }
 
-    /// The same mode with the loss of the dielectrics.
+    /// The same mode with its loss.
     pub fn signal_loss_at(&self, freq_hz: f64) -> Option<LineLoss> {
         let loss_tangent = between_points(&self.loss_tangent_curve, freq_hz * 1e-9)?;
-        Some(LineLoss { loss_tangent, ..LineLoss::from(self.signal_mode_at(freq_hz)?) })
+        let squares_per_m = between_points(&self.squares_per_m_curve, freq_hz * 1e-9)?;
+        Some(LineLoss { mode: self.signal_mode_at(freq_hz)?, loss_tangent, copper: self.copper_of(squares_per_m) })
     }
 
     /// The same from the medians over the pulse's band, for any frequency.
     pub fn signal_loss(&self) -> Option<LineLoss> {
         let modes = self.modes();
         let mode = modes.single.or_else(|| modes.differential())?;
-        Some(LineLoss { loss_tangent: self.median_loss_tangent?, ..LineLoss::from(mode) })
+        let copper = self.copper_of(self.median_squares_per_m?);
+        Some(LineLoss { mode, loss_tangent: self.median_loss_tangent?, copper })
+    }
+
+    fn copper_of(&self, squares_per_m: f64) -> Option<LineCopper> {
+        self.copper_surface.map(|surface| LineCopper { surface, squares_per_m })
     }
 
     /// The network of the mode that carries a signal.
@@ -154,22 +167,42 @@ impl TransmissionLineResults {
         }
     }
 
-    /// For materials that have no loss.
-    pub(crate) fn with_no_loss(mut self) -> Self {
-        let [_, eps_eff] = self.signal_curves();
-        self.loss_tangent_curve = eps_eff.iter().map(|&[ghz, _]| [ghz, 0.0]).collect();
-        self.median_loss_tangent = (!self.loss_tangent_curve.is_empty()).then_some(0.0);
-        self
-    }
-
-    /// Measures the loss with `reference`, which is the same run of the same line without loss.
+    /// Measures the loss with other runs of the same line: `without_copper` has perfect copper, and `reference` has no
+    /// loss at all. `None` for one that would be the same as the run before it.
     ///
     /// How much a wave fades between the ports of one run says little: the waves that the launch sends beside the line,
     /// and what the sides of the grid leave of them, change it by up to 40 % of the loss of a microstrip. They are the
-    /// same in both runs.
-    pub(crate) fn compared_with(self, reference: Self, config: &Line3d) -> Self {
-        let loss_tangent_curve = Extraction::new(config).loss_tangent_curve(&self, &reference);
-        let loss_tangents: Vec<f64> = loss_tangent_curve.iter().map(|point| point[1]).collect();
+    /// same in all runs.
+    pub(crate) fn compared_with(self, without_copper: Option<Self>, reference: Option<Self>, config: &Line3d) -> Self {
+        let losses = {
+            let without_copper = without_copper.as_ref().unwrap_or(&self);
+            let reference = reference.as_ref().unwrap_or(without_copper);
+            Extraction::new(config, self.complete).losses([&self, without_copper, reference], self.copper_surface)
+        };
+        let curve = |read: fn(&LineLoss) -> f64| -> Vec<[f64; 2]> {
+            losses.iter().map(|(hz, loss)| [hz * 1e-9, read(loss)]).collect()
+        };
+        let loss_tangent_curve = curve(|loss| loss.loss_tangent);
+        let squares_per_m_curve = curve(|loss| loss.copper.map_or(0.0, |copper| copper.squares_per_m));
+        let median_of = |curve: &[[f64; 2]]| {
+            let values: Vec<f64> = curve.iter().map(|point| point[1]).collect();
+            (!values.is_empty()).then(|| median(&values))
+        };
+        let measured = Self {
+            median_loss_tangent: median_of(&loss_tangent_curve),
+            loss_tangent_curve,
+            median_squares_per_m: median_of(&squares_per_m_curve),
+            squares_per_m_curve,
+            ..self
+        };
+        match reference.or(without_copper) {
+            Some(reference) => measured.with_modes_of(reference),
+            None => measured,
+        }
+    }
+
+    /// With the impedances and permittivities of `reference`.
+    fn with_modes_of(self, reference: Self) -> Self {
         let kind = match (self.kind, reference.kind) {
             (LineResultKind::SingleEnded(line), LineResultKind::SingleEnded(reference)) => {
                 LineResultKind::SingleEnded(Box::new(SingleEndedLineResult {
@@ -196,12 +229,7 @@ impl TransmissionLineResults {
             }
             (kind, _) => kind,
         };
-        Self {
-            median_loss_tangent: (!loss_tangents.is_empty()).then(|| median(&loss_tangents)),
-            loss_tangent_curve,
-            kind,
-            ..self
-        }
+        Self { kind, ..self }
     }
 
     /// The frequencies that [`Self::signal_mode_at`] was measured at.
@@ -220,10 +248,12 @@ struct Extraction {
     /// Along a hatched plane, waves come back from where the hatch ends. See
     /// [`TwoPortNetworkResult::as_symmetric_section`].
     is_symmetric_section: bool,
+    /// Whether the records are as long as they get. Before that, how they go on isn't known.
+    is_complete: bool,
 }
 
 impl Extraction {
-    fn new(config: &Line3d) -> Self {
+    fn new(config: &Line3d, is_complete: bool) -> Self {
         let run = config.run_settings();
         // The part of the pulse's band to use for solid planes
         let highest = if config.is_coupled() { 0.65 } else { 0.70 };
@@ -232,13 +262,19 @@ impl Extraction {
             port_separation_m: run.port_separation_m,
             band_hz: hatch_band_hz.unwrap_or((0.05 * run.f_max_hz, highest * run.f_max_hz)),
             is_symmetric_section: hatch_band_hz.is_some(),
+            is_complete,
         }
     }
 
     fn network(&self, [v1, i1, v2, i2]: [&[f64]; 4], dt: f64, z_ref_ohms: Option<f64>) -> TwoPortNetworkResult {
         // The band of a hatched line is lower, so it needs closer frequencies
         let min_nfft = if self.is_symmetric_section { 1 << 17 } else { 1 << 14 };
-        let network = extract_two_port_network(v1, i1, v2, i2, dt, self.port_separation_m, z_ref_ohms, 1, min_nfft);
+        let apart_m = self.port_separation_m;
+        let network = if self.is_complete {
+            extract_two_port_network_with_tail([v1, i1, v2, i2], dt, apart_m, z_ref_ohms, min_nfft)
+        } else {
+            extract_two_port_network(v1, i1, v2, i2, dt, apart_m, z_ref_ohms, 1, min_nfft)
+        };
         if self.is_symmetric_section { network.as_symmetric_section(self.port_separation_m) } else { network }
     }
 
@@ -254,19 +290,28 @@ impl Extraction {
         (first / second).ln() / self.port_separation_m
     }
 
-    /// See [`TransmissionLineResults::loss_tangent_curve`].
-    fn loss_tangent_curve(&self, run: &TransmissionLineResults, reference: &TransmissionLineResults) -> Vec<[f64; 2]> {
-        let Some((with, without)) = run.signal_network().zip(reference.signal_network()) else { return Vec::new() };
-        if with.freqs_hz != without.freqs_hz {
+    /// The line at each frequency (Hz) that it was measured at. The runs are those of
+    /// [`TransmissionLineResults::compared_with`].
+    fn losses(&self, runs: [&TransmissionLineResults; 3], surface: Option<CopperSurface>) -> Vec<(f64, LineLoss)> {
+        let [Some(with), Some(without_copper), Some(reference)] = runs.map(|run| run.signal_network()) else {
+            return Vec::new();
+        };
+        if with.freqs_hz != reference.freqs_hz || without_copper.freqs_hz != reference.freqs_hz {
             return Vec::new();
         }
+        // The network of a pair is of one trace against the middle, and the signal is between both
+        let impedances = if matches!(runs[0].kind, LineResultKind::Coupled(_)) { 2.0 } else { 1.0 };
         let (from, to) = self.band_hz;
-        let in_band = without.freqs_hz.iter().copied().enumerate().filter(|(_, hz)| (from..=to).contains(hz));
+        let in_band = reference.freqs_hz.iter().copied().enumerate().filter(|(_, hz)| (from..=to).contains(hz));
         let point = |(k, hz): (usize, f64)| {
-            let mode = LineMode { z0_ohms: without.z0_port1[k].re, eps_eff: without.eps_eff[k] };
-            let fades = self.nepers_per_m(with, k) - self.nepers_per_m(without, k);
-            let is_measured = mode.eps_eff.is_finite() && mode.eps_eff >= 0.9 && fades.is_finite();
-            is_measured.then(|| [hz * 1e-9, LineLoss::fading_by(mode, fades, hz).loss_tangent])
+            let mode = LineMode { z0_ohms: impedances * reference.z0_port1[k].re, eps_eff: reference.eps_eff[k] };
+            let [all, others, none] = [with, without_copper, reference].map(|network| self.nepers_per_m(network, k));
+            let (by_copper, by_dielectrics) = (all - others, others - none);
+            let is_measured = mode.eps_eff.is_finite() && mode.eps_eff >= 0.9 && (all - none).is_finite();
+            let line = LineLoss::fading_by(mode, by_dielectrics, hz);
+            is_measured.then(|| {
+                (hz, surface.map_or(line, |surface| line.with_copper_fading_by(surface, by_copper, hz)))
+            })
         };
         in_band.filter_map(point).collect()
     }
@@ -286,11 +331,11 @@ pub(crate) fn extract_single_ended(
     let dt = mesh.dt_s;
     let n = v1.len().min(i1.len()).min(v2.len()).min(i2.len());
     let time_ns: Vec<f64> = (0..n).map(|k| (k as f64) * dt * 1e9).collect();
-    let extraction = Extraction::new(config);
+    let complete = n >= total_steps && total_steps > 0;
+    let extraction = Extraction::new(config, complete);
     let analytics = config.analytics().and_then(Result::ok);
     let z_ref = analytics.map_or(50.0, |a| a.nominal_z0_ohms());
 
-    let complete = n >= total_steps && total_steps > 0;
     let network = if n >= 32 {
         extraction.network([&v1[..n], &i1[..n], &v2[..n], &i2[..n]], dt, Some(z_ref))
     } else {
@@ -352,6 +397,9 @@ pub(crate) fn extract_single_ended(
         analytics,
         loss_tangent_curve: Vec::new(),
         median_loss_tangent: None,
+        copper_surface: config.copper_surface(),
+        squares_per_m_curve: Vec::new(),
+        median_squares_per_m: None,
         kind: LineResultKind::SingleEnded(Box::new(SingleEndedLineResult {
             network,
             time_ns,
@@ -401,7 +449,8 @@ pub(crate) fn extract_coupled(
     .min()
     .unwrap_or(0);
     let time_ns: Vec<f64> = (0..n).map(|k| (k as f64) * dt * 1e9).collect();
-    let extraction = Extraction::new(config);
+    let complete = n >= total_steps && total_steps > 0;
+    let extraction = Extraction::new(config, complete);
     let analytics = config.analytics().and_then(Result::ok);
     // Without ground there is only one mode
     let excitation = if config.has_ground() {
@@ -409,7 +458,6 @@ pub(crate) fn extract_coupled(
     } else {
         CoupledExcitationMode::OddDifferential
     };
-    let complete = n >= total_steps && total_steps > 0;
 
     // Modal decomposition: even = 0.5 * (A + B), odd = 0.5 * (A - B)
     let v1_e: Vec<f64> = (0..n).map(|k| 0.5 * (v1_a[k] + v1_b[k])).collect();
@@ -520,6 +568,9 @@ pub(crate) fn extract_coupled(
         analytics,
         loss_tangent_curve: Vec::new(),
         median_loss_tangent: None,
+        copper_surface: config.copper_surface(),
+        squares_per_m_curve: Vec::new(),
+        median_squares_per_m: None,
         kind: LineResultKind::Coupled(Box::new(CoupledLineResult {
             excitation,
             time_ns,

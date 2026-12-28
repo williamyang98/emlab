@@ -162,7 +162,7 @@ pub(super) fn tables_ui(
     });
     fields.unit = *unit;
     table(ui, "via_design:traces", |ui| traces_ui(ui, config, selected, fields));
-    ui::panel_body(ui, |ui| copper_loss_ui(ui, &mut config.copper_roughness_m, "2.5D"));
+    ui::panel_body(ui, |ui| copper_loss_ui(ui, &mut config.copper_roughness_m, Some("2.5D")));
     let kind = config.via_kind().label();
     ui::title_bar(ui, "Copper Layers and Signal Via", |ui| ui.weak(kind));
     let place = table(ui, "via_design:copper", |ui| copper_ui(ui, config, selected, fields));

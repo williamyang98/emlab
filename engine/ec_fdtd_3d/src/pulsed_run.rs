@@ -31,7 +31,7 @@ pub trait PulsedRun: Sized {
     /// The results after `steps_completed` steps, from the samples that have been read back.
     fn results(&self, steps_completed: usize) -> Self::Results;
 
-    /// A second simulation that takes the same steps, if the results compare the two.
+    /// A second simulation that takes the same steps, if the results compare the two. It can have one of its own.
     fn alongside(&self) -> Option<&Alongside<Self>> {
         None
     }
@@ -131,12 +131,20 @@ impl<R: PulsedRun> Alongside<R> {
 
     /// How many steps after `step` it can take without blocking. Catches up with `step` as far as it can.
     fn room_from(&self, step: usize) -> Result<usize, String> {
+        // One that follows this one catches up with it first
+        let others_room = match self.run.alongside() {
+            Some(other) => {
+                let step = self.sim().current_step();
+                other.room_from(step)?
+            }
+            None => usize::MAX,
+        };
         let (behind, room) = {
             let (sim, probes) = (self.sim(), self.run.probes());
             // The samples that don't fill the last batch need a place too
             let batch = probes.iter().map(|probe| probe.spec().batch_size).max().unwrap_or(0);
             let room = sim.max_probe_samples_before_ring_full(&probes).saturating_sub(batch);
-            (step.saturating_sub(sim.current_step()), room)
+            (step.saturating_sub(sim.current_step()), room.min(others_room))
         };
         let caught_up = behind.min(room);
         self.step_to(step - (behind - caught_up))?;
@@ -173,8 +181,10 @@ pub async fn run_to_completion(run: &impl PulsedRun, sim: &mut Simulation) -> Re
     for probe in run.probes() {
         probe.read_history().await.map_err(|e| e.to_string())?;
     }
-    if let Some(other) = run.alongside() {
+    let mut next = run.alongside();
+    while let Some(other) = next {
         other.read_probes().await?;
+        next = other.run.alongside();
     }
     Ok(())
 }

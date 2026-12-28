@@ -545,12 +545,12 @@ fn the_losses_of_the_materials_are_edited() {
     assert_eq!(layer(&h).loss_tangent(), None);
 
     assert!(!has(&h, "Roughness, traces"));
-    click(&mut h, "Copper loss (2D)");
+    click(&mut h, "Copper loss");
     assert_eq!(h.state().line.copper_roughness_m, Some(0.0));
     set(&mut h, "Roughness, traces", "2.5");
     assert!((h.state().line.copper_roughness_m.unwrap() - 2.5e-6).abs() < 1e-12);
     assert_valid(&h);
-    click(&mut h, "Copper loss (2D)");
+    click(&mut h, "Copper loss");
     assert_eq!(h.state().line.copper_roughness_m, None);
 }
 

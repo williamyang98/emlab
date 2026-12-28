@@ -245,7 +245,7 @@ What cuts cells: cylinders, discs, balls, cones, polygons, tracks, pads with rou
 What doesn't:
 
 - **Upright boxes and sheets** follow the grid, which has lines on their sides.
-- **Copper with a conductivity.** Only perfect conductors cut cells.
+- **Materials with a conductivity.** Only perfect conductors cut cells. Copper with loss is one of them, with [a surface](#copper-loss).
 - **Copper that is thinner than a cell** stays whole cells, as no corner of the grid may be in it to carry a current.
 - **Along the axis of a cylinder or an extruded outline**, a cell is either in or out.
 - **The mesh view in the app** draws each cell as either copper or not.
@@ -365,6 +365,75 @@ $$
 **It needs 37 more bytes per cell**, 158 instead of 121, and 7 of the 8 storage buffers that WebGPU guarantees. A scene without loss needs neither, and gives the same numbers as before to the last bit.
 
 `proofs/test_dielectric_loss.py` checks the equations symbolically. The numbers of the material have tests in `rf_math::dielectric`, and [Lines and pairs](../validation/lines#with-loss) compares the solver with exact answers.
+
+## Copper Loss {#copper-loss}
+
+At high frequency, the current only flows in a thin skin of the copper: 0.66 µm at 10 GHz. No grid has cells that small. So the copper stays a perfect conductor, and its surface gets an impedance $Z_s$ for each square that the current flows through. For smooth copper it goes with the root of the frequency:
+
+$$
+Z_s(\omega) = (1 + j) \sqrt{\frac{\omega \mu_0}{2 \sigma}}
+$$
+
+Roughness makes it larger, see `rf_math::copper`. A solver that goes step by step in time can't take a root of the frequency. But a sum of resistors that each have an inductor beside them comes close, with one more inductor in series:
+
+$$
+Z_s(\omega) = j \omega \ell + \sum_p \frac{j \omega \tau_p R_p}{1 + j \omega \tau_p} \tag{8.1.1}
+$$
+
+- **We use eight terms**, at frequencies from 0.03 GHz up, each five times the one before. From 0.5 to 200 GHz the sum is within 1.5 % of the real surface, smooth or rough.
+- **All parts are positive.** So the surface can only take energy, and never give any.
+
+### The Circuit of a Face
+
+In the circuit of the grid, the current $I$ belongs to a face. Where a face is beside copper, $N$ squares of the surface are in series with its $L$. $J_p$ is the current through the inductor of a term, which follows $I$ with a delay:
+
+$$
+\begin{align}
+0 &= {\sum V}_n - (L + N \ell) \frac{I_{n+\frac{1}{2}} - I_{n-\frac{1}{2}}}{\Delta t} - N \sum_p R_p \tau_p \frac{J_{p,n+\frac{1}{2}} - J_{p,n-\frac{1}{2}}}{\Delta t} \tag{8.2.1} \\
+0 &= \tau_p \frac{J_{p,n+\frac{1}{2}} - J_{p,n-\frac{1}{2}}}{\Delta t} - \frac{I_{n+\frac{1}{2}} + I_{n-\frac{1}{2}}}{2} + \frac{J_{p,n+\frac{1}{2}} + J_{p,n-\frac{1}{2}}}{2} \tag{8.2.2}
+\end{align}
+$$
+
+This is the [circuit of a dielectric with loss](#dielectric-loss) with voltages and currents swapped, and it is solved the same way.
+
+### The Update of a Face
+
+$$
+\begin{align}
+b_p &= \frac{\Delta t}{2 \tau_p + \Delta t} \tag{8.3.1} \\
+H_p &= \frac{2 R_p \tau_p b_p}{\Delta t} \tag{8.3.2} \\
+L_\Delta &= L + N \left( \ell + \sum_p R_p \tau_p b_p \right) \tag{8.3.3} \\
+Q_{p,n+\frac{1}{2}} &= J_{p,n+\frac{1}{2}} - b_p I_{n+\frac{1}{2}} \tag{8.3.4} \\
+D_{p,n+\frac{1}{2}} &= I_{n+\frac{1}{2}} - J_{p,n+\frac{1}{2}} = (1 - b_p)\, I_{n+\frac{1}{2}} - Q_{p,n+\frac{1}{2}} \tag{8.3.5} \\
+A_2 &= \frac{\Delta t}{L_\Delta} \tag{8.3.6}
+\end{align}
+$$
+
+$$
+\begin{align}
+I_{n+\frac{1}{2}} &= I_{n-\frac{1}{2}} + A_2 \left( {\sum V}_n - N \sum_p H_p D_{p,n-\frac{1}{2}} \right) \tag{8.4.1} \\
+Q_{p,n+\frac{1}{2}} &= Q_{p,n-\frac{1}{2}} + 2 b_p D_{p,n-\frac{1}{2}} \tag{8.4.2}
+\end{align}
+$$
+
+- **The part of the surface goes first**, in a small shader over the faces beside copper. The usual update then adds $A_2 {\sum V}_n$, with $L_\Delta$ baked in place of $L$.
+- **The time step stays as it is**, as $L_\Delta$ is never less than $L$.
+- **The steps make exactly $Z_s$**, at the same slightly higher frequency as in `(7.3.8)`.
+
+### How Many Squares a Face Has
+
+If all copper recedes by a little, the area of the faces beside it grows. $N$ is how fast, divided by the length of the edge that the field of the face goes along. For a flat surface along the grid, that is simply its length over its width. Two things need more:
+
+- **Slanted surfaces.** Where one cuts an edge, that edge gets longer by $1 / \cos$ of the angle between them. That is at most counted 3 times, which is about what the 70° sides of etched copper need. Where a surface is almost along an edge, it only cuts few of them, and the coarse field there isn't exact enough. Without this limit, a round cable lost up to 12 % too much.
+- **Corners.** The current is crowded there, in far less than a cell. What a face misses only depends on the angle of the corner and its place in the cell, as the field near every corner has the same shape. `corner_factor` is a formula for that, fitted to the exact fields of single corners. Without it, a trace loses 17 to 34 % too little.
+
+Copper without thickness has a surface on both sides, and its rim is a corner that turns all the way round. How crowded the current is at such a rim has no limit, so the loss of a thin sheet depends a little on the cells.
+
+### In the Solver
+
+`ContinuousScene::copper_surface` gives all perfect conductors of a scene this loss. `copper_loss.rs` finds the faces and their squares. The shader takes about 6 % of the GPU time of a run. A scene without it needs no memory for it.
+
+`proofs/test_copper_loss.py` checks the equations symbolically. `tests/copper_loss.rs` checks that runs are stable, and [Lines and pairs](../validation/lines#with-loss) compares the solver with exact answers and with 2D.
 
 ## Circuit Interpretation of the Equivalent-Circuit Yee Cell
 

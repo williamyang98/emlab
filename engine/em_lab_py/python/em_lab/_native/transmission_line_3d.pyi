@@ -105,8 +105,8 @@ class TransmissionLineResults:
     over the pulse's band. Those that do not apply to the line or its excitation, and those that no
     sample has arrived for yet, are `None`.
 
-    The dielectrics have the loss of their layers, and the copper is perfect. The impedances and
-    permittivities are those without loss. The waveforms and networks are those with it.
+    The dielectrics have the loss of their layers, and the copper that of its
+    `copper_roughness_m`. The impedances and permittivities are those without loss. The waveforms and networks are those with it.
 
     Field names match `em_lab.electrostatic_2d.TemParameters`."""
 
@@ -165,9 +165,15 @@ class TransmissionLineResults:
         differential one: the median over the pulse's band. `transmission_line_2d.solve` gives the
         same as `loss_tangent`. It needs the steps to be taken by this module, see `simulate`."""
     @property
+    def squares_per_m(self) -> float | None:
+        """How many squares of copper follow each other in a metre, for the same mode: the resistance
+        of a metre is that many times the one of a square of the surface. The median over the pulse's
+        band, and 0 for perfect copper. `transmission_line_2d.solve` gives the same as
+        `squares_per_m`, but it ignores copper without thickness."""
+    @property
     def loss(self) -> LineLoss | None:
-        """What the dielectrics take of that mode, at the frequencies of the pulse's band. The copper
-        takes nothing."""
+        """What the dielectrics and the copper take of that mode, at the frequencies of the pulse's
+        band."""
 
 
 def simulate(
@@ -179,9 +185,10 @@ def simulate(
 ) -> TransmissionLineResults:
     """Meshes, bakes and runs a line. Releases the GIL.
 
-    If a dielectric has a loss tangent, a second simulation without loss takes the same steps, and
-    the loss is what differs. This takes about twice as long and twice the GPU memory. The second
-    one follows `run`, `step` and `step_nonblocking` of `TransmissionLineSimulation`, but not steps
+    If the dielectrics have a loss tangent or the copper a `copper_roughness_m`, a second simulation
+    without loss takes the same steps, and the loss is what differs. With both, there is a third one
+    that tells them apart. Each takes as long and as much GPU memory as the first. They
+    follow `run`, `step` and `step_nonblocking` of `TransmissionLineSimulation`, but not steps
     that you take with its `simulation`.
 
     Pass `scene` to simulate your own version of `build(config)`, with shapes added or carved away.

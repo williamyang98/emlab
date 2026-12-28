@@ -49,11 +49,93 @@ impl CopperSurface {
     }
 }
 
+/// How many [`SkinTerm`]s there are.
+pub const SKIN_TERMS: usize = 8;
+/// Where the first one takes over (Hz), and how much further up each of the next ones does.
+const FIRST_TERM_HZ: f64 = 0.03e9;
+const TERMS_APART: f64 = 5.0;
+
+/// A resistor with an inductor across it. At low frequencies the current goes through the inductor, and loses nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SkinTerm {
+    pub resistance_ohms: f64,
+    /// How long the current takes to move over to the inductor.
+    pub delay_s: f64,
+}
+
+/// [`CopperSurface::impedance_ohms`] as a circuit of a few parts in series, for solvers that go step by step in time.
+/// Every part only takes energy.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkinCircuit {
+    pub terms: [SkinTerm; SKIN_TERMS],
+    /// What the terms leave out at the highest frequencies (H).
+    pub inductance_h: f64,
+}
+
+impl SkinCircuit {
+    /// Good to 1.5 % from 0.5 to 200 GHz.
+    pub fn impedance_ohms(&self, freq_hz: f64) -> Complex64 {
+        let jw = Complex64::new(0.0, 2.0 * PI * freq_hz);
+        let of_term = |term: &SkinTerm| term.resistance_ohms * jw * term.delay_s / (1.0 + jw * term.delay_s);
+        self.terms.iter().map(of_term).sum::<Complex64>() + jw * self.inductance_h
+    }
+}
+
+impl CopperSurface {
+    /// The root of a frequency is a sum of [`SkinTerm`]s that are spread over all frequencies, and so is what roughness
+    /// adds. This takes one for each stretch of them.
+    ///
+    /// @equation(8.1.1)
+    pub fn circuit(&self) -> SkinCircuit {
+        let bump = (SPHERE_RADIUS_PER_RZ * self.roughness_m).powi(2) * MU_0_SI * self.conductivity_s_m;
+        // For each stretch of `x`, which is a frequency (rad/s)
+        let density = |x: f64| {
+            let rough = SPHERES_LOSS * bump * x / (1.0 + bump * x);
+            (MU_0_SI / (self.conductivity_s_m * x)).sqrt() / PI * (1.0 + rough)
+        };
+        let at = |term: f64| 2.0 * PI * FIRST_TERM_HZ * TERMS_APART.powf(term);
+        let mut terms = std::array::from_fn(|term| {
+            let x = at(term as f64);
+            SkinTerm { resistance_ohms: density(x) * x * TERMS_APART.ln(), delay_s: 1.0 / x }
+        });
+        // Everything below the first stretch goes to its term
+        let lowest = at(-0.5);
+        terms[0].resistance_ohms += 2.0 * density(lowest) * lowest;
+        SkinCircuit { terms, inductance_h: 2.0 * density(at(SKIN_TERMS as f64 - 0.5)) }
+    }
+
+    /// Why no solver can take it, if so.
+    pub fn validate(&self) -> Result<(), String> {
+        if !(self.conductivity_s_m.is_finite() && self.conductivity_s_m > 0.0) {
+            return Err(format!("the conductivity of copper must be positive (got {} S/m)", self.conductivity_s_m));
+        }
+        if !(0.0..=Self::MAX_ROUGHNESS_M).contains(&self.roughness_m) {
+            let max = Self::MAX_ROUGHNESS_M * 1e6;
+            return Err(format!("the roughness of copper must be 0 to {max} um (got {} um)", self.roughness_m * 1e6));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const SMOOTH: CopperSurface = CopperSurface { conductivity_s_m: 5.8e7, roughness_m: 0.0 };
+
+    #[test]
+    fn the_circuit_acts_like_the_surface() {
+        for roughness_m in [0.0, 1e-6, 5e-6, 20e-6] {
+            let surface = CopperSurface { roughness_m, ..SMOOTH };
+            let circuit = surface.circuit();
+            assert!(circuit.terms.iter().all(|term| term.resistance_ohms > 0.0 && term.delay_s > 0.0));
+            for step in 0..=60 {
+                let freq_hz = 0.5e9 * 400f64.powf(f64::from(step) / 60.0);
+                let ratio = circuit.impedance_ohms(freq_hz) / surface.impedance_ohms(freq_hz);
+                assert!((ratio - 1.0).norm() < 0.015, "{ratio} at {freq_hz:.2e} Hz with {roughness_m} m");
+            }
+        }
+    }
 
     #[test]
     fn smooth_copper_has_the_textbook_values() {

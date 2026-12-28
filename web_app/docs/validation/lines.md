@@ -122,8 +122,9 @@ change of the inductance gives the loss. This is by how much a hatch at 0° rais
 - **Narrower bars are worse.** With bars of 0.05 mm, gaps of 0.15 mm and copper of 35 µm, the total is 12 % too high.
 - **The sides of the bars explain it.** If the bars of the planar solver are widened by what their thickness takes from the
   inductance of the hatch, the difference is −2 to +4 %. We don't do that, as the roughness of copper is known less well.
-- **Hatches at 45° have no reference** for the loss. For a current that is the same everywhere, theirs comes out within 3 % of that
-  at 0°, as it has to.
+- **For hatches at 45°, 3D is the reference.** With bars of 0.2 mm and gaps of 0.6 mm under the same microstrip, copper of
+  18 µm and cells of 0.04 mm, the squares per metre of 3D are 13 % below those of 2D, with limits of −15 and +10 %. With
+  cells of 0.028 mm that is only 6 %. Over solid copper, 3D is 1 and 2 % above 2D there.
 
 **In 3D, it doesn't matter which plane is hatched.** A stripline in the middle between two planes is the same line with either
 one hatched. But our ports measure from the lower one, so any mistake at the ports would make the two differ. With bars of
@@ -164,6 +165,20 @@ The round cable with 8 cells, filled with FR-4 instead: εr 4.4 with a loss tang
 
 **It loses more for the same reason that it is too slow**: a wave with an εr that is 2 % too high makes 1 % more periods on the way. Finer cells bring both closer.
 
+**With loss in the metal**, and PTFE between. The metal conducts 40 times worse than copper, like steel, so that 5 mm of it lose
+enough to measure. This is with 8 cells:
+
+| Frequency | Round, exact | Ours | Square, exact | Ours | Turned square, exact | Ours |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5 GHz | 0.0203 dB | −1.5 % | 0.0462 dB | +1.5 % | 0.0344 dB | +5.2 % |
+| 10 GHz | 0.0287 dB | −2.8 % | 0.0655 dB | +0.2 % | 0.0488 dB | +3.9 % |
+| 20 GHz | 0.0407 dB | −2.2 % | 0.0927 dB | +1.1 % | 0.0691 dB | +5.1 % |
+
+- **The limit is 6 %.** With 16 cells, all three were within 1 % at 20 GHz.
+- **How the solver treats [slanted surfaces and corners](../derivations/3d_ec_fdtd#copper-loss) was partly fitted**, and one of
+  its numbers to the round and the turned cable here. So these two are less of a test than the square one and the lines
+  [below](#loss).
+
 The [2.5D via solver](../design/via_25d_solver) takes the loss of its traces from their cross-section in 2D:
 
 | Line, with FR-4 as above | Compared with | Ours | Difference | Limit |
@@ -184,7 +199,7 @@ The formulas have no loss of their own. These numbers are how much their impedan
 
 ## Loss
 
-In dB/m. Both solvers have the loss of the dielectrics, and only 2D that of the copper. What a hatched plane adds to that is [above](#hatched-planes).
+In dB/m. Both solvers have that of the dielectrics and that of the copper. What a hatched plane adds to the latter is [above](#hatched-planes).
 
 **From the dielectrics.** A line with a single dielectric all around loses $\pi f \sqrt{\varepsilon_r} \tan\delta / c$, whatever its shape. At 10 GHz, a stripline and a stripline pair in FR-4 agree with it to within 0.1 %, which is also the limit. At other frequencies the [material itself](../derivations/3d_ec_fdtd) is the limit: from 1 to 40 GHz its loss tangent is within 12 % of the given one.
 
@@ -205,7 +220,20 @@ In dB/m. Both solvers have the loss of the dielectrics, and only 2D that of the 
 - **Open lines lose more in 3D at high frequencies.** More of the field of a microstrip goes into the board there, so its effective εr and its loss rise. 2D is for low frequencies. With 3 mm between the ports and twice the usual way to them, 3D is 0 to 1 % higher at 5 to 10 GHz, and 12 % at 60 GHz.
 - **At a single frequency it is less exact**: up to 15 % from 2D for open lines, and 7 to 9 % for most striplines, but 24 % at the lowest frequency of one. There, a wave hardly fades over the short distance between the ports.
 
-**From the copper**, for the slanted sides that etched traces have. There is no formula for them. Instead, the line is solved again with copper that is really 0.5 µm thinner and thicker, on very fine cells, and its inductance compared. This is how far the squares per metre are off, for copper of 35 µm:
+**The copper in 3D is a few percent lower than in 2D.** These are the squares of the surface that follow each other in a metre. Times the resistance of a square, that is the resistance of the line:
+
+| Line, with 70° sides | 2D | 3D | 3D to 2D |
+| --- | ---: | ---: | ---: |
+| Microstrip | 2909 | 2737 | −5.9 % |
+| Microstrip pair | 7100 | 6572 | −7.4 % |
+| Stripline | 2570 | 2494 | −3.0 % |
+| Flexible pair | 20962 | 19563 | −6.7 % |
+| Limit | | | −8 to +5 % |
+
+- **The cells are the reason.** The current is crowded at the edges of a trace, in far less than a cell. 3D [makes up for that](../derivations/3d_ec_fdtd#copper-loss) with a formula that is good to a few percent.
+- **It hardly matters for a line on FR-4**, whose dielectric loses 3 to 6 times as much at 10 GHz as smooth copper does.
+
+**From the copper in 2D**, for the slanted sides that etched traces have. There is no formula for them. Instead, the line is solved again with copper that is really 0.5 µm thinner and thicker, on very fine cells, and its inductance compared. This is how far the squares per metre are off, for copper of 35 µm:
 
 | Traces, width at the bottom and top | Squares per metre | Cells of 8 µm | Cells of 4 µm |
 | --- | ---: | ---: | ---: |
@@ -272,7 +300,6 @@ With a wide piece in the middle of the line, the size of S11 and S21 is off by u
 
 - **A measurement** of a line or a pair, and one that is long enough for losses.
 - **A measurement or another solver for [hatched planes](#hatched-planes).** Only our own solvers are compared with each other.
-- **Loss of the copper in 3D**, to compare that of 2D with.
 - **Shifted and mirrored broadside traces.** Only our 2D solver does them, and the tests only check that they are sensible. Those right above each other are only compared with [our 3D solver](#the-same-line-in-2d-and-3d).
 - **A reference from someone else** for coplanar lines of thick copper, slanted sides and solder mask. Only [our own two solvers](#the-same-line-in-2d-and-3d) are compared. The formula for coplanar lines is for copper without thickness, and 35 µm lower the impedance by 5 to 12 %.
 

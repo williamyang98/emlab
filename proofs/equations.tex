@@ -295,6 +295,147 @@
 \begin{dmath}[number={3.5.6}]
 \Delta {I_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n + \frac{1}{2}} = 0
 \end{dmath}
+\setcounter{section}{3}
+\section{Uniaxial Perfectly Matched Layer Derivation}
+\subsection{Definitions for UPML}
+\begin{dmath}[number={4.1.1}]
+s_{x} = \kappa{\left(x \right)} + \frac{\sigma{\left(x \right)}}{j \omega \varepsilon_{0} + \alpha{\left(x \right)}}
+\end{dmath}
+\begin{dmath}[number={4.1.2}]
+s_{y} = \kappa{\left(y \right)} + \frac{\sigma{\left(y \right)}}{j \omega \varepsilon_{0} + \alpha{\left(y \right)}}
+\end{dmath}
+\begin{dmath}[number={4.1.3}]
+s_{z} = \kappa{\left(z \right)} + \frac{\sigma{\left(z \right)}}{j \omega \varepsilon_{0} + \alpha{\left(z \right)}}
+\end{dmath}
+\begin{dmath}[number={4.1.4}]
+\bar{S} = \left[\begin{matrix}\frac{s_{y} s_{z}}{s_{x}} & 0 & 0\\0 & \frac{s_{x} s_{z}}{s_{y}} & 0\\0 & 0 & \frac{s_{x} s_{y}}{s_{z}}\end{matrix}\right]
+\end{dmath}
+\begin{dmath}[number={4.1.5}]
+S_e = \bar{S} \varepsilon_{r}
+\end{dmath}
+\begin{dmath}[number={4.1.6}]
+S_m = \bar{S} \mu_{r}
+\end{dmath}
+\begin{dmath}[number={4.1.7}]
+\nabla \times \vec{H} = - j S_{e} \omega \varepsilon_{0} \vec{E}
+\end{dmath}
+\begin{dmath}[number={4.1.8}]
+\nabla \times \vec{E} = - j S_{m} \mu_{0} \omega \vec{H}
+\end{dmath}
+\subsection{Full x-axis UPML definition}
+\begin{dmath}[number={4.2.1}]
+- \varepsilon_{0} \varepsilon_{r} \frac{\partial}{\partial t} E_{x}{\left(x,y,z,t \right)} - \kappa{\left(x \right)} \frac{\partial}{\partial z} H_{y}{\left(x,y,z,t \right)} + \kappa{\left(x \right)} \frac{\partial}{\partial y} H_{z}{\left(x,y,z,t \right)} + \frac{\sigma{\left(x \right)} \int\limits_{-\infty}^{t} \left(- e^{\frac{\tau \alpha{\left(x \right)}}{\varepsilon_{0}} - \frac{t \alpha{\left(x \right)}}{\varepsilon_{0}}} \frac{\partial}{\partial z} H_{y}{\left(x,y,z,\tau \right)} + e^{\frac{\tau \alpha{\left(x \right)}}{\varepsilon_{0}} - \frac{t \alpha{\left(x \right)}}{\varepsilon_{0}}} \frac{\partial}{\partial y} H_{z}{\left(x,y,z,\tau \right)}\right)\, d\tau}{\varepsilon_{0}} = 0
+\end{dmath}
+\begin{dmath}[number={4.2.2}]
+- \varepsilon_{0} \varepsilon_{r} \kappa{\left(x \right)} \frac{\partial}{\partial t} E_{y}{\left(x,y,z,t \right)} - \varepsilon_{r} E_{y}{\left(x,y,z,t \right)} \sigma{\left(x \right)} + \frac{\partial}{\partial z} H_{x}{\left(x,y,z,t \right)} - \frac{\partial}{\partial x} H_{z}{\left(x,y,z,t \right)} + \frac{\varepsilon_{r} \alpha{\left(x \right)} \sigma{\left(x \right)} \int\limits_{-\infty}^{t} E_{y}{\left(x,y,z,\tau \right)} e^{\frac{\tau \alpha{\left(x \right)}}{\varepsilon_{0}} - \frac{t \alpha{\left(x \right)}}{\varepsilon_{0}}}\, d\tau}{\varepsilon_{0}} = 0
+\end{dmath}
+\begin{dmath}[number={4.2.3}]
+- \varepsilon_{0} \varepsilon_{r} \kappa{\left(x \right)} \frac{\partial}{\partial t} E_{z}{\left(x,y,z,t \right)} - \varepsilon_{r} E_{z}{\left(x,y,z,t \right)} \sigma{\left(x \right)} - \frac{\partial}{\partial y} H_{x}{\left(x,y,z,t \right)} + \frac{\partial}{\partial x} H_{y}{\left(x,y,z,t \right)} + \frac{\varepsilon_{r} \alpha{\left(x \right)} \sigma{\left(x \right)} \int\limits_{-\infty}^{t} E_{z}{\left(x,y,z,\tau \right)} e^{\frac{\tau \alpha{\left(x \right)}}{\varepsilon_{0}} - \frac{t \alpha{\left(x \right)}}{\varepsilon_{0}}}\, d\tau}{\varepsilon_{0}} = 0
+\end{dmath}
+\begin{dmath}[number={4.2.4}]
+\mu_{0} \mu_{r} \frac{\partial}{\partial t} H_{x}{\left(x,y,z,t \right)} - \kappa{\left(x \right)} \frac{\partial}{\partial z} E_{y}{\left(x,y,z,t \right)} + \kappa{\left(x \right)} \frac{\partial}{\partial y} E_{z}{\left(x,y,z,t \right)} + \frac{\sigma{\left(x \right)} \int\limits_{-\infty}^{t} \left(- e^{\frac{\tau \alpha{\left(x \right)}}{\varepsilon_{0}} - \frac{t \alpha{\left(x \right)}}{\varepsilon_{0}}} \frac{\partial}{\partial z} E_{y}{\left(x,y,z,\tau \right)} + e^{\frac{\tau \alpha{\left(x \right)}}{\varepsilon_{0}} - \frac{t \alpha{\left(x \right)}}{\varepsilon_{0}}} \frac{\partial}{\partial y} E_{z}{\left(x,y,z,\tau \right)}\right)\, d\tau}{\varepsilon_{0}} = 0
+\end{dmath}
+\begin{dmath}[number={4.2.5}]
+\mu_{0} \mu_{r} \kappa{\left(x \right)} \frac{\partial}{\partial t} H_{y}{\left(x,y,z,t \right)} + \frac{\mu_{0} \mu_{r} H_{y}{\left(x,y,z,t \right)} \sigma{\left(x \right)}}{\varepsilon_{0}} - \frac{\mu_{0} \mu_{r} \alpha{\left(x \right)} \sigma{\left(x \right)} \int\limits_{-\infty}^{t} H_{y}{\left(x,y,z,\tau \right)} e^{\frac{\tau \alpha{\left(x \right)}}{\varepsilon_{0}} - \frac{t \alpha{\left(x \right)}}{\varepsilon_{0}}}\, d\tau}{\varepsilon_{0}^{2}} + \frac{\partial}{\partial z} E_{x}{\left(x,y,z,t \right)} - \frac{\partial}{\partial x} E_{z}{\left(x,y,z,t \right)} = 0
+\end{dmath}
+\begin{dmath}[number={4.2.6}]
+\mu_{0} \mu_{r} \kappa{\left(x \right)} \frac{\partial}{\partial t} H_{z}{\left(x,y,z,t \right)} + \frac{\mu_{0} \mu_{r} H_{z}{\left(x,y,z,t \right)} \sigma{\left(x \right)}}{\varepsilon_{0}} - \frac{\mu_{0} \mu_{r} \alpha{\left(x \right)} \sigma{\left(x \right)} \int\limits_{-\infty}^{t} H_{z}{\left(x,y,z,\tau \right)} e^{\frac{\tau \alpha{\left(x \right)}}{\varepsilon_{0}} - \frac{t \alpha{\left(x \right)}}{\varepsilon_{0}}}\, d\tau}{\varepsilon_{0}^{2}} - \frac{\partial}{\partial y} E_{x}{\left(x,y,z,t \right)} + \frac{\partial}{\partial x} E_{y}{\left(x,y,z,t \right)} = 0
+\end{dmath}
+\subsection{Full y-axis UPML definition}
+\begin{dmath}[number={4.3.1}]
+- \varepsilon_{0} \varepsilon_{r} \kappa{\left(y \right)} \frac{\partial}{\partial t} E_{x}{\left(x,y,z,t \right)} - \varepsilon_{r} E_{x}{\left(x,y,z,t \right)} \sigma{\left(y \right)} - \frac{\partial}{\partial z} H_{y}{\left(x,y,z,t \right)} + \frac{\partial}{\partial y} H_{z}{\left(x,y,z,t \right)} + \frac{\varepsilon_{r} \alpha{\left(y \right)} \sigma{\left(y \right)} \int\limits_{-\infty}^{t} E_{x}{\left(x,y,z,\tau \right)} e^{\frac{\tau \alpha{\left(y \right)}}{\varepsilon_{0}} - \frac{t \alpha{\left(y \right)}}{\varepsilon_{0}}}\, d\tau}{\varepsilon_{0}} = 0
+\end{dmath}
+\begin{dmath}[number={4.3.2}]
+- \varepsilon_{0} \varepsilon_{r} \frac{\partial}{\partial t} E_{y}{\left(x,y,z,t \right)} + \kappa{\left(y \right)} \frac{\partial}{\partial z} H_{x}{\left(x,y,z,t \right)} - \kappa{\left(y \right)} \frac{\partial}{\partial x} H_{z}{\left(x,y,z,t \right)} + \frac{\sigma{\left(y \right)} \int\limits_{-\infty}^{t} \left(e^{\frac{\tau \alpha{\left(y \right)}}{\varepsilon_{0}} - \frac{t \alpha{\left(y \right)}}{\varepsilon_{0}}} \frac{\partial}{\partial z} H_{x}{\left(x,y,z,\tau \right)} - e^{\frac{\tau \alpha{\left(y \right)}}{\varepsilon_{0}} - \frac{t \alpha{\left(y \right)}}{\varepsilon_{0}}} \frac{\partial}{\partial x} H_{z}{\left(x,y,z,\tau \right)}\right)\, d\tau}{\varepsilon_{0}} = 0
+\end{dmath}
+\begin{dmath}[number={4.3.3}]
+- \varepsilon_{0} \varepsilon_{r} \kappa{\left(y \right)} \frac{\partial}{\partial t} E_{z}{\left(x,y,z,t \right)} - \varepsilon_{r} E_{z}{\left(x,y,z,t \right)} \sigma{\left(y \right)} - \frac{\partial}{\partial y} H_{x}{\left(x,y,z,t \right)} + \frac{\partial}{\partial x} H_{y}{\left(x,y,z,t \right)} + \frac{\varepsilon_{r} \alpha{\left(y \right)} \sigma{\left(y \right)} \int\limits_{-\infty}^{t} E_{z}{\left(x,y,z,\tau \right)} e^{\frac{\tau \alpha{\left(y \right)}}{\varepsilon_{0}} - \frac{t \alpha{\left(y \right)}}{\varepsilon_{0}}}\, d\tau}{\varepsilon_{0}} = 0
+\end{dmath}
+\begin{dmath}[number={4.3.4}]
+\mu_{0} \mu_{r} \kappa{\left(y \right)} \frac{\partial}{\partial t} H_{x}{\left(x,y,z,t \right)} + \frac{\mu_{0} \mu_{r} H_{x}{\left(x,y,z,t \right)} \sigma{\left(y \right)}}{\varepsilon_{0}} - \frac{\mu_{0} \mu_{r} \alpha{\left(y \right)} \sigma{\left(y \right)} \int\limits_{-\infty}^{t} H_{x}{\left(x,y,z,\tau \right)} e^{\frac{\tau \alpha{\left(y \right)}}{\varepsilon_{0}} - \frac{t \alpha{\left(y \right)}}{\varepsilon_{0}}}\, d\tau}{\varepsilon_{0}^{2}} - \frac{\partial}{\partial z} E_{y}{\left(x,y,z,t \right)} + \frac{\partial}{\partial y} E_{z}{\left(x,y,z,t \right)} = 0
+\end{dmath}
+\begin{dmath}[number={4.3.5}]
+\mu_{0} \mu_{r} \frac{\partial}{\partial t} H_{y}{\left(x,y,z,t \right)} + \kappa{\left(y \right)} \frac{\partial}{\partial z} E_{x}{\left(x,y,z,t \right)} - \kappa{\left(y \right)} \frac{\partial}{\partial x} E_{z}{\left(x,y,z,t \right)} + \frac{\sigma{\left(y \right)} \int\limits_{-\infty}^{t} \left(e^{\frac{\tau \alpha{\left(y \right)}}{\varepsilon_{0}} - \frac{t \alpha{\left(y \right)}}{\varepsilon_{0}}} \frac{\partial}{\partial z} E_{x}{\left(x,y,z,\tau \right)} - e^{\frac{\tau \alpha{\left(y \right)}}{\varepsilon_{0}} - \frac{t \alpha{\left(y \right)}}{\varepsilon_{0}}} \frac{\partial}{\partial x} E_{z}{\left(x,y,z,\tau \right)}\right)\, d\tau}{\varepsilon_{0}} = 0
+\end{dmath}
+\begin{dmath}[number={4.3.6}]
+\mu_{0} \mu_{r} \kappa{\left(y \right)} \frac{\partial}{\partial t} H_{z}{\left(x,y,z,t \right)} + \frac{\mu_{0} \mu_{r} H_{z}{\left(x,y,z,t \right)} \sigma{\left(y \right)}}{\varepsilon_{0}} - \frac{\mu_{0} \mu_{r} \alpha{\left(y \right)} \sigma{\left(y \right)} \int\limits_{-\infty}^{t} H_{z}{\left(x,y,z,\tau \right)} e^{\frac{\tau \alpha{\left(y \right)}}{\varepsilon_{0}} - \frac{t \alpha{\left(y \right)}}{\varepsilon_{0}}}\, d\tau}{\varepsilon_{0}^{2}} - \frac{\partial}{\partial y} E_{x}{\left(x,y,z,t \right)} + \frac{\partial}{\partial x} E_{y}{\left(x,y,z,t \right)} = 0
+\end{dmath}
+\subsection{Full z-axis UPML definition}
+\begin{dmath}[number={4.4.1}]
+- \varepsilon_{0} \varepsilon_{r} \kappa{\left(z \right)} \frac{\partial}{\partial t} E_{x}{\left(x,y,z,t \right)} - \varepsilon_{r} E_{x}{\left(x,y,z,t \right)} \sigma{\left(z \right)} - \frac{\partial}{\partial z} H_{y}{\left(x,y,z,t \right)} + \frac{\partial}{\partial y} H_{z}{\left(x,y,z,t \right)} + \frac{\varepsilon_{r} \alpha{\left(z \right)} \sigma{\left(z \right)} \int\limits_{-\infty}^{t} E_{x}{\left(x,y,z,\tau \right)} e^{\frac{\tau \alpha{\left(z \right)}}{\varepsilon_{0}} - \frac{t \alpha{\left(z \right)}}{\varepsilon_{0}}}\, d\tau}{\varepsilon_{0}} = 0
+\end{dmath}
+\begin{dmath}[number={4.4.2}]
+- \varepsilon_{0} \varepsilon_{r} \kappa{\left(z \right)} \frac{\partial}{\partial t} E_{y}{\left(x,y,z,t \right)} - \varepsilon_{r} E_{y}{\left(x,y,z,t \right)} \sigma{\left(z \right)} + \frac{\partial}{\partial z} H_{x}{\left(x,y,z,t \right)} - \frac{\partial}{\partial x} H_{z}{\left(x,y,z,t \right)} + \frac{\varepsilon_{r} \alpha{\left(z \right)} \sigma{\left(z \right)} \int\limits_{-\infty}^{t} E_{y}{\left(x,y,z,\tau \right)} e^{\frac{\tau \alpha{\left(z \right)}}{\varepsilon_{0}} - \frac{t \alpha{\left(z \right)}}{\varepsilon_{0}}}\, d\tau}{\varepsilon_{0}} = 0
+\end{dmath}
+\begin{dmath}[number={4.4.3}]
+- \varepsilon_{0} \varepsilon_{r} \frac{\partial}{\partial t} E_{z}{\left(x,y,z,t \right)} - \kappa{\left(z \right)} \frac{\partial}{\partial y} H_{x}{\left(x,y,z,t \right)} + \kappa{\left(z \right)} \frac{\partial}{\partial x} H_{y}{\left(x,y,z,t \right)} + \frac{\sigma{\left(z \right)} \int\limits_{-\infty}^{t} \left(- e^{\frac{\tau \alpha{\left(z \right)}}{\varepsilon_{0}} - \frac{t \alpha{\left(z \right)}}{\varepsilon_{0}}} \frac{\partial}{\partial y} H_{x}{\left(x,y,z,\tau \right)} + e^{\frac{\tau \alpha{\left(z \right)}}{\varepsilon_{0}} - \frac{t \alpha{\left(z \right)}}{\varepsilon_{0}}} \frac{\partial}{\partial x} H_{y}{\left(x,y,z,\tau \right)}\right)\, d\tau}{\varepsilon_{0}} = 0
+\end{dmath}
+\begin{dmath}[number={4.4.4}]
+\mu_{0} \mu_{r} \kappa{\left(z \right)} \frac{\partial}{\partial t} H_{x}{\left(x,y,z,t \right)} + \frac{\mu_{0} \mu_{r} H_{x}{\left(x,y,z,t \right)} \sigma{\left(z \right)}}{\varepsilon_{0}} - \frac{\mu_{0} \mu_{r} \alpha{\left(z \right)} \sigma{\left(z \right)} \int\limits_{-\infty}^{t} H_{x}{\left(x,y,z,\tau \right)} e^{\frac{\tau \alpha{\left(z \right)}}{\varepsilon_{0}} - \frac{t \alpha{\left(z \right)}}{\varepsilon_{0}}}\, d\tau}{\varepsilon_{0}^{2}} - \frac{\partial}{\partial z} E_{y}{\left(x,y,z,t \right)} + \frac{\partial}{\partial y} E_{z}{\left(x,y,z,t \right)} = 0
+\end{dmath}
+\begin{dmath}[number={4.4.5}]
+\mu_{0} \mu_{r} \kappa{\left(z \right)} \frac{\partial}{\partial t} H_{y}{\left(x,y,z,t \right)} + \frac{\mu_{0} \mu_{r} H_{y}{\left(x,y,z,t \right)} \sigma{\left(z \right)}}{\varepsilon_{0}} - \frac{\mu_{0} \mu_{r} \alpha{\left(z \right)} \sigma{\left(z \right)} \int\limits_{-\infty}^{t} H_{y}{\left(x,y,z,\tau \right)} e^{\frac{\tau \alpha{\left(z \right)}}{\varepsilon_{0}} - \frac{t \alpha{\left(z \right)}}{\varepsilon_{0}}}\, d\tau}{\varepsilon_{0}^{2}} + \frac{\partial}{\partial z} E_{x}{\left(x,y,z,t \right)} - \frac{\partial}{\partial x} E_{z}{\left(x,y,z,t \right)} = 0
+\end{dmath}
+\begin{dmath}[number={4.4.6}]
+\mu_{0} \mu_{r} \frac{\partial}{\partial t} H_{z}{\left(x,y,z,t \right)} - \kappa{\left(z \right)} \frac{\partial}{\partial y} E_{x}{\left(x,y,z,t \right)} + \kappa{\left(z \right)} \frac{\partial}{\partial x} E_{y}{\left(x,y,z,t \right)} + \frac{\sigma{\left(z \right)} \int\limits_{-\infty}^{t} \left(- e^{\frac{\tau \alpha{\left(z \right)}}{\varepsilon_{0}} - \frac{t \alpha{\left(z \right)}}{\varepsilon_{0}}} \frac{\partial}{\partial y} E_{x}{\left(x,y,z,\tau \right)} + e^{\frac{\tau \alpha{\left(z \right)}}{\varepsilon_{0}} - \frac{t \alpha{\left(z \right)}}{\varepsilon_{0}}} \frac{\partial}{\partial x} E_{y}{\left(x,y,z,\tau \right)}\right)\, d\tau}{\varepsilon_{0}} = 0
+\end{dmath}
+\subsection{Basic x-axis UPML definition (\kappa = 1, \alpha = 0)}
+\begin{dmath}[number={4.5.1}]
+- \varepsilon_{0} \varepsilon_{r} \frac{\partial}{\partial t} E_{x}{\left(x,y,z,t \right)} - \frac{\partial}{\partial z} H_{y}{\left(x,y,z,t \right)} + \frac{\partial}{\partial y} H_{z}{\left(x,y,z,t \right)} + \frac{\sigma{\left(x \right)} \int\limits_{-\infty}^{t} \left(- \frac{\partial}{\partial z} H_{y}{\left(x,y,z,\tau \right)} + \frac{\partial}{\partial y} H_{z}{\left(x,y,z,\tau \right)}\right)\, d\tau}{\varepsilon_{0}} = 0
+\end{dmath}
+\begin{dmath}[number={4.5.2}]
+- \varepsilon_{0} \varepsilon_{r} \frac{\partial}{\partial t} E_{y}{\left(x,y,z,t \right)} - \varepsilon_{r} E_{y}{\left(x,y,z,t \right)} \sigma{\left(x \right)} + \frac{\partial}{\partial z} H_{x}{\left(x,y,z,t \right)} - \frac{\partial}{\partial x} H_{z}{\left(x,y,z,t \right)} = 0
+\end{dmath}
+\begin{dmath}[number={4.5.3}]
+- \varepsilon_{0} \varepsilon_{r} \frac{\partial}{\partial t} E_{z}{\left(x,y,z,t \right)} - \varepsilon_{r} E_{z}{\left(x,y,z,t \right)} \sigma{\left(x \right)} - \frac{\partial}{\partial y} H_{x}{\left(x,y,z,t \right)} + \frac{\partial}{\partial x} H_{y}{\left(x,y,z,t \right)} = 0
+\end{dmath}
+\begin{dmath}[number={4.5.4}]
+\mu_{0} \mu_{r} \frac{\partial}{\partial t} H_{x}{\left(x,y,z,t \right)} - \frac{\partial}{\partial z} E_{y}{\left(x,y,z,t \right)} + \frac{\partial}{\partial y} E_{z}{\left(x,y,z,t \right)} + \frac{\sigma{\left(x \right)} \int\limits_{-\infty}^{t} \left(- \frac{\partial}{\partial z} E_{y}{\left(x,y,z,\tau \right)} + \frac{\partial}{\partial y} E_{z}{\left(x,y,z,\tau \right)}\right)\, d\tau}{\varepsilon_{0}} = 0
+\end{dmath}
+\begin{dmath}[number={4.5.5}]
+\mu_{0} \mu_{r} \frac{\partial}{\partial t} H_{y}{\left(x,y,z,t \right)} + \frac{\mu_{0} \mu_{r} H_{y}{\left(x,y,z,t \right)} \sigma{\left(x \right)}}{\varepsilon_{0}} + \frac{\partial}{\partial z} E_{x}{\left(x,y,z,t \right)} - \frac{\partial}{\partial x} E_{z}{\left(x,y,z,t \right)} = 0
+\end{dmath}
+\begin{dmath}[number={4.5.6}]
+\mu_{0} \mu_{r} \frac{\partial}{\partial t} H_{z}{\left(x,y,z,t \right)} + \frac{\mu_{0} \mu_{r} H_{z}{\left(x,y,z,t \right)} \sigma{\left(x \right)}}{\varepsilon_{0}} - \frac{\partial}{\partial y} E_{x}{\left(x,y,z,t \right)} + \frac{\partial}{\partial x} E_{y}{\left(x,y,z,t \right)} = 0
+\end{dmath}
+\subsection{Basic y-axis UPML definition (\kappa = 1, \alpha = 0)}
+\begin{dmath}[number={4.6.1}]
+- \varepsilon_{0} \varepsilon_{r} \frac{\partial}{\partial t} E_{x}{\left(x,y,z,t \right)} - \varepsilon_{r} E_{x}{\left(x,y,z,t \right)} \sigma{\left(y \right)} - \frac{\partial}{\partial z} H_{y}{\left(x,y,z,t \right)} + \frac{\partial}{\partial y} H_{z}{\left(x,y,z,t \right)} = 0
+\end{dmath}
+\begin{dmath}[number={4.6.2}]
+- \varepsilon_{0} \varepsilon_{r} \frac{\partial}{\partial t} E_{y}{\left(x,y,z,t \right)} + \frac{\partial}{\partial z} H_{x}{\left(x,y,z,t \right)} - \frac{\partial}{\partial x} H_{z}{\left(x,y,z,t \right)} + \frac{\sigma{\left(y \right)} \int\limits_{-\infty}^{t} \left(\frac{\partial}{\partial z} H_{x}{\left(x,y,z,\tau \right)} - \frac{\partial}{\partial x} H_{z}{\left(x,y,z,\tau \right)}\right)\, d\tau}{\varepsilon_{0}} = 0
+\end{dmath}
+\begin{dmath}[number={4.6.3}]
+- \varepsilon_{0} \varepsilon_{r} \frac{\partial}{\partial t} E_{z}{\left(x,y,z,t \right)} - \varepsilon_{r} E_{z}{\left(x,y,z,t \right)} \sigma{\left(y \right)} - \frac{\partial}{\partial y} H_{x}{\left(x,y,z,t \right)} + \frac{\partial}{\partial x} H_{y}{\left(x,y,z,t \right)} = 0
+\end{dmath}
+\begin{dmath}[number={4.6.4}]
+\mu_{0} \mu_{r} \frac{\partial}{\partial t} H_{x}{\left(x,y,z,t \right)} + \frac{\mu_{0} \mu_{r} H_{x}{\left(x,y,z,t \right)} \sigma{\left(y \right)}}{\varepsilon_{0}} - \frac{\partial}{\partial z} E_{y}{\left(x,y,z,t \right)} + \frac{\partial}{\partial y} E_{z}{\left(x,y,z,t \right)} = 0
+\end{dmath}
+\begin{dmath}[number={4.6.5}]
+\mu_{0} \mu_{r} \frac{\partial}{\partial t} H_{y}{\left(x,y,z,t \right)} + \frac{\partial}{\partial z} E_{x}{\left(x,y,z,t \right)} - \frac{\partial}{\partial x} E_{z}{\left(x,y,z,t \right)} + \frac{\sigma{\left(y \right)} \int\limits_{-\infty}^{t} \left(\frac{\partial}{\partial z} E_{x}{\left(x,y,z,\tau \right)} - \frac{\partial}{\partial x} E_{z}{\left(x,y,z,\tau \right)}\right)\, d\tau}{\varepsilon_{0}} = 0
+\end{dmath}
+\begin{dmath}[number={4.6.6}]
+\mu_{0} \mu_{r} \frac{\partial}{\partial t} H_{z}{\left(x,y,z,t \right)} + \frac{\mu_{0} \mu_{r} H_{z}{\left(x,y,z,t \right)} \sigma{\left(y \right)}}{\varepsilon_{0}} - \frac{\partial}{\partial y} E_{x}{\left(x,y,z,t \right)} + \frac{\partial}{\partial x} E_{y}{\left(x,y,z,t \right)} = 0
+\end{dmath}
+\subsection{Basic z-axis UPML definition (\kappa = 1, \alpha = 0)}
+\begin{dmath}[number={4.7.1}]
+- \varepsilon_{0} \varepsilon_{r} \frac{\partial}{\partial t} E_{x}{\left(x,y,z,t \right)} - \varepsilon_{r} E_{x}{\left(x,y,z,t \right)} \sigma{\left(z \right)} - \frac{\partial}{\partial z} H_{y}{\left(x,y,z,t \right)} + \frac{\partial}{\partial y} H_{z}{\left(x,y,z,t \right)} = 0
+\end{dmath}
+\begin{dmath}[number={4.7.2}]
+- \varepsilon_{0} \varepsilon_{r} \frac{\partial}{\partial t} E_{y}{\left(x,y,z,t \right)} - \varepsilon_{r} E_{y}{\left(x,y,z,t \right)} \sigma{\left(z \right)} + \frac{\partial}{\partial z} H_{x}{\left(x,y,z,t \right)} - \frac{\partial}{\partial x} H_{z}{\left(x,y,z,t \right)} = 0
+\end{dmath}
+\begin{dmath}[number={4.7.3}]
+- \varepsilon_{0} \varepsilon_{r} \frac{\partial}{\partial t} E_{z}{\left(x,y,z,t \right)} - \frac{\partial}{\partial y} H_{x}{\left(x,y,z,t \right)} + \frac{\partial}{\partial x} H_{y}{\left(x,y,z,t \right)} + \frac{\sigma{\left(z \right)} \int\limits_{-\infty}^{t} \left(- \frac{\partial}{\partial y} H_{x}{\left(x,y,z,\tau \right)} + \frac{\partial}{\partial x} H_{y}{\left(x,y,z,\tau \right)}\right)\, d\tau}{\varepsilon_{0}} = 0
+\end{dmath}
+\begin{dmath}[number={4.7.4}]
+\mu_{0} \mu_{r} \frac{\partial}{\partial t} H_{x}{\left(x,y,z,t \right)} + \frac{\mu_{0} \mu_{r} H_{x}{\left(x,y,z,t \right)} \sigma{\left(z \right)}}{\varepsilon_{0}} - \frac{\partial}{\partial z} E_{y}{\left(x,y,z,t \right)} + \frac{\partial}{\partial y} E_{z}{\left(x,y,z,t \right)} = 0
+\end{dmath}
+\begin{dmath}[number={4.7.5}]
+\mu_{0} \mu_{r} \frac{\partial}{\partial t} H_{y}{\left(x,y,z,t \right)} + \frac{\mu_{0} \mu_{r} H_{y}{\left(x,y,z,t \right)} \sigma{\left(z \right)}}{\varepsilon_{0}} + \frac{\partial}{\partial z} E_{x}{\left(x,y,z,t \right)} - \frac{\partial}{\partial x} E_{z}{\left(x,y,z,t \right)} = 0
+\end{dmath}
+\begin{dmath}[number={4.7.6}]
+\mu_{0} \mu_{r} \frac{\partial}{\partial t} H_{z}{\left(x,y,z,t \right)} - \frac{\partial}{\partial y} E_{x}{\left(x,y,z,t \right)} + \frac{\partial}{\partial x} E_{y}{\left(x,y,z,t \right)} + \frac{\sigma{\left(z \right)} \int\limits_{-\infty}^{t} \left(- \frac{\partial}{\partial y} E_{x}{\left(x,y,z,\tau \right)} + \frac{\partial}{\partial x} E_{y}{\left(x,y,z,\tau \right)}\right)\, d\tau}{\varepsilon_{0}} = 0
+\end{dmath}
 \setcounter{section}{4}
 \section{Convolutional Perfectly Matched Layer (CPML)}
 \subsection{Stretched coordinates and recursive-convolution coefficients}
@@ -707,5 +848,57 @@ A_{1} = A_{0} \left(\frac{C_{\Delta}}{\Delta t} - \frac{1}{2 R}\right)
 \end{dmath}
 \begin{dmath}[number={7.5.4}]
 \Delta \varepsilon(\tilde{\omega}) = 0
+\end{dmath}
+\setcounter{section}{7}
+\section{Copper Loss (EC-FDTD)}
+\subsection{Surface}
+\begin{dmath}[number={8.1.1}]
+Z_{s(\omega)} = i \ell \omega + \sum_{p=1}^{P} \frac{i \omega {R}_{p} {\tau}_{p}}{i \omega {\tau}_{p} + 1}
+\end{dmath}
+\subsection{Circuit of a face}
+\begin{dmath}[number={8.2.1}]
+0 = - N \sum_{p=1}^{P} \frac{\left({J}_{p,n + \frac{1}{2}} - {J}_{p,n - \frac{1}{2}}\right) {R}_{p} {\tau}_{p}}{\Delta t} + {\sum V}_{n} - \frac{\left(L + N \ell\right) \left({I}_{n + \frac{1}{2}} - {I}_{n - \frac{1}{2}}\right)}{\Delta t}
+\end{dmath}
+\begin{dmath}[number={8.2.2}]
+0 = - \frac{{I}_{n + \frac{1}{2}}}{2} - \frac{{I}_{n - \frac{1}{2}}}{2} + \frac{{J}_{p,n + \frac{1}{2}}}{2} + \frac{{J}_{p,n - \frac{1}{2}}}{2} + \frac{\left({J}_{p,n + \frac{1}{2}} - {J}_{p,n - \frac{1}{2}}\right) {\tau}_{p}}{\Delta t}
+\end{dmath}
+\subsection{Extracted symbols}
+\begin{dmath}[number={8.3.1}]
+{b}_{p} = \frac{\Delta t}{\Delta t + 2 {\tau}_{p}}
+\end{dmath}
+\begin{dmath}[number={8.3.2}]
+{H}_{p} = \frac{2 {R}_{p} {\tau}_{p} {b}_{p}}{\Delta t}
+\end{dmath}
+\begin{dmath}[number={8.3.3}]
+L_{\Delta} = L + N \left(\ell + \sum_{p=1}^{P} {R}_{p} {\tau}_{p} {b}_{p}\right)
+\end{dmath}
+\begin{dmath}[number={8.3.4}]
+{Q}_{p,n + \frac{1}{2}} = - {I}_{n + \frac{1}{2}} {b}_{p} + {J}_{p,n + \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={8.3.5}]
+{D}_{p,n + \frac{1}{2}} = {I}_{n + \frac{1}{2}} - {J}_{p,n + \frac{1}{2}} = \left(1 - {b}_{p}\right) {I}_{n + \frac{1}{2}} - {Q}_{p,n + \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={8.3.6}]
+A_{2} = \frac{\Delta t}{L_{\Delta}}
+\end{dmath}
+\subsection{Formatted expressions}
+\begin{dmath}[number={8.4.1}]
+{I}_{n + \frac{1}{2}} = A_{2} \left(- N \sum_{p=1}^{P} {D}_{p,n - \frac{1}{2}} {H}_{p} + {\sum V}_{n}\right) + {I}_{n - \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={8.4.2}]
+{Q}_{p,n + \frac{1}{2}} = 2 {D}_{p,n - \frac{1}{2}} {b}_{p} + {Q}_{p,n - \frac{1}{2}}
+\end{dmath}
+\subsection{Errors}
+\begin{dmath}[number={8.5.1}]
+\Delta {I}_{n + \frac{1}{2}} = 0
+\end{dmath}
+\begin{dmath}[number={8.5.2}]
+\Delta {Q}_{1,n + \frac{1}{2}} = 0
+\end{dmath}
+\begin{dmath}[number={8.5.3}]
+\Delta {Q}_{2,n + \frac{1}{2}} = 0
+\end{dmath}
+\begin{dmath}[number={8.5.4}]
+\Delta Z_s(\tilde{\omega}) = 0
 \end{dmath}
 \end{document}
