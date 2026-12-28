@@ -84,7 +84,9 @@ class SheetPicture:
         """After each round, with 1 V on the trace. Both faces of the copper together."""
     @property
     def voltage_v(self) -> NDArray[np.float32]:
-        """What all charge makes, after each round. It gets to 1 V on the trace, and 0 on the planes."""
+        """What all charge makes, after each round. It gets to 1 V on the trace, and 0 on the planes.
+        Without a solid plane, all copper can be off by the same voltage on the way. That changes no
+        capacitance, and is left out."""
     @property
     def stream_a(self) -> NDArray[np.float32]:
         """The current flows along the contours of this, with 1 A along the trace. As much flows

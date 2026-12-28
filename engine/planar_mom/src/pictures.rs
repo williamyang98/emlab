@@ -41,7 +41,8 @@ pub struct SheetPicture {
     pub copper: Vec<f32>,
     /// The charge after each round, on both faces together (C/m²).
     pub charge: Vec<Vec<f32>>,
-    /// The voltage that all charge makes, after each round (V).
+    /// The voltage that all charge makes, after each round (V). Without a solid plane, nothing holds the copper at 0 V, and
+    /// all of it can be off by the same voltage before the last round. That changes no capacitance, so it is left out.
     pub voltage: Vec<Vec<f32>>,
     /// The stream function (A). The current flows along its contours, and as much flows between two places as it
     /// differs between them. It is flat in an opening.
@@ -290,7 +291,18 @@ fn pictures(line: &PlanarLine, sheets: &Sheets, grid: Grid, mode: PlanarMode) ->
     let volts = |strip: Option<usize>| {
         strip.and_then(|strip| signals.iter().position(|&signal| signal == strip)).map_or(0.0, |trace| drive[trace])
     };
-    let target_v = copper[strips].strip.iter().map(|&strip| volts(strip) as f32).collect();
+    let target_v: Vec<f32> = copper[strips].strip.iter().map(|&strip| volts(strip) as f32).collect();
+    // How far all copper is off together
+    let shift = |voltage: &[f64]| {
+        let (mut sum, mut count) = (0.0, 0_u32);
+        for (sheet, (copper, voltage)) in copper.iter().zip(voltage.chunks(cells)).enumerate() {
+            for cell in (0..cells).filter(|&cell| copper.share[cell] > 0.99) {
+                sum += voltage[cell] - if sheet == strips { f64::from(target_v[cell]) } else { 0.0 };
+                count += 1;
+            }
+        }
+        if count > 0 { sum / f64::from(count) } else { 0.0 }
+    };
 
     // A solid plane isn't a sheet of the solver: what is on it follows from the sheet of the traces
     let place = |sheet: usize| match sheet.cmp(&strips) {
@@ -328,8 +340,9 @@ fn pictures(line: &PlanarLine, sheets: &Sheets, grid: Grid, mode: PlanarMode) ->
             sheet.charge.push(scaled(charge, EPSILON_0_SI));
         }
         charges.voltage(&mut convolver, charge);
+        let shift = if sheets.between.has_solid_plane() { 0.0 } else { shift(charge) };
         for (sheet, voltage) in kept.iter_mut().zip(charge.chunks(cells)) {
-            sheet.voltage.push(scaled(voltage, 1.0));
+            sheet.voltage.push(voltage.iter().map(|voltage| (voltage - shift) as f32).collect());
         }
         let voltage = convolver.spectra_of(charge);
         for side in (0..2).filter(|&side| is_solid[side]) {
@@ -447,6 +460,10 @@ mod tests {
             let last = solve.rounds() - 1;
             assert!(rounds.contains(&last) && error(1) > first_error && error(last) < 5e-3, "{last}: {} {}", error(1), error(last));
             assert!((solve.capacitance[last - 1] / solve.capacitance[last] - 1.0).abs() < 1e-4);
+            // In no round is all copper off together, which would look like a step back
+            for round in 1..=last {
+                assert!(error(round) < 1.1 * error(round - 1) + 1e-5, "round {round}: {} to {}", error(round - 1), error(round));
+            }
         }
         // No charge in the openings
         let plane = pictures.hatched.sheet(SheetPlace::PlaneBelow).unwrap();
