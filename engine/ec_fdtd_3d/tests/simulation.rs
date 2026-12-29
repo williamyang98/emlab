@@ -529,7 +529,7 @@ async fn gpu_runtime_write_data_mutates_fields_and_rebakes_rlc_mid_simulation() 
         "opening runtime switch should let field propagate below z={sheet_z}: below={max_below_open}"
     );
 
-    // 4. Runtime Inductance write_data automatically re-bakes phi = dt / L.
+    // 4. Runtime Inductance write_data automatically updates phi = dt / L.
     let custom_l = 2.5e-6f32;
     let l_patch = Array3::<f32>::from_elem((1, 1, 1), custom_l);
     sim.write_data(

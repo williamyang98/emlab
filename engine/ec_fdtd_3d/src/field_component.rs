@@ -56,13 +56,13 @@ pub enum FieldTarget {
     Resistance(Axis3D),
     /// Equivalent-circuit edge capacitances (`Cx`, `Cy`, `Cz`) — readable & writable (auto-rebakes `alpha`/`beta`).
     Capacitance(Axis3D),
-    /// Equivalent-circuit face inductances (`Lx`, `Ly`, `Lz`) — readable & writable (auto-rebakes `phi`).
+    /// Equivalent-circuit face inductances (`Lx`, `Ly`, `Lz`) — readable & writable (updates `phi`).
     Inductance(Axis3D),
     /// Baked voltage update coefficient (`alpha_x`, `alpha_y`, `alpha_z`) — readable.
     Alpha(Axis3D),
     /// Baked voltage damping coefficient (`beta_x`, `beta_y`, `beta_z`) — readable.
     Beta(Axis3D),
-    /// Baked current update coefficient (`phi_x`, `phi_y`, `phi_z`) — readable.
+    /// Current update coefficient `dt / L` (`phi_x`, `phi_y`, `phi_z`) — readable.
     Phi(Axis3D),
     /// Cell-centered relative permittivity (`epsilon_r`) — readable.
     EpsilonR,

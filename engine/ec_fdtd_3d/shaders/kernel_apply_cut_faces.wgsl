@@ -1,5 +1,5 @@
 // @bindings(wgpu) kernel_apply_cut_faces
-// Changes the baked inductance of faces that are partly inside copper, or beside copper with loss, between kernel_bake_rlc and kernel_bake_phi.
+// Changes the inductance of faces that are partly inside copper, or beside copper with loss, after kernel_bake_rlc.
 
 struct Params {
     count: u32,

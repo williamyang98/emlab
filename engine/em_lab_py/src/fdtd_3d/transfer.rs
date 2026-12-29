@@ -10,7 +10,7 @@ use crate::parse::{parse_axis, parse_field_target, parse_stride_2d, parse_stride
 ///
 /// Supports dynamic fields (`"Vx".."Iz"`) and equivalent-circuit parameters (`"Rx".."Lz"`).
 /// Mutating `R` or `C` automatically re-bakes `alpha`/`beta` on that axis in stream order;
-/// mutating `L` automatically re-bakes `phi` in stream order.
+/// mutating `L` automatically updates `phi` in stream order.
 #[pyclass(name = "WriteSpec", module = "em_lab.ec_fdtd_3d")]
 #[derive(Clone)]
 pub struct PyWriteSpec {

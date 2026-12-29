@@ -28,6 +28,10 @@ Known problems of the 3D solver itself, `ec_fdtd_3d`.
     slow connection, and the original size is slow again right after.
   - **What we think:** the graphics driver swaps the compiled shader for a slower version, and gives that to every later pipeline
     with the same shader. We can't see inside the driver to check. All of this is with Vulkan on an RTX 5060 Ti with driver 621.47.
+  - **Another hint:** the first run of a program under a new file name is the fastest. With `coax_via/cells_50um`, the current
+    pass takes about 405 µs in the first run and 437 µs from the third on, with the same results. The driver keeps compiled
+    shaders on the disk for each program, so the later runs may get theirs from there. The slot and phased array antennas don't
+    have this.
   - **What to try next:** DirectX 12, another driver version, and another graphics card.
   - **Where:** `Engine::new` in `ec_fdtd_3d/src/runner.rs` creates the pipelines, once for each simulation.
   - **Done when** the last of the six scenes is as fast as alone in ten runs, or the driver is shown to be the cause and we have a

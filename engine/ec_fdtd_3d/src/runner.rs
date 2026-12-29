@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use gpu_common::memory::TrackedDevice as _;
 use cgmath::Vector3;
 use gpu_common::{
@@ -11,6 +13,7 @@ use rf_math::CopperSurface;
 use crate::{
     cpml::{EPSILON_0, PmlConfig},
     copper_loss::{CopperLoss, changed_faces, copper_faces},
+    current_factors::CurrentFactors,
     cut_copper::CutCopper,
     dielectric_loss::DielectricLoss,
     error::{FdtdError, FdtdResult},
@@ -18,7 +21,7 @@ use crate::{
         FarFieldId, LinePortId, LinePortSpec, LumpedPortSpec, PortId, ProbeId, ScaledProbeSpec,
         SourceId, next_id,
     },
-    grid::{AIR_EPSILON_R, CellMaterials, DEFAULT_COURANT_NUMBER, Grid, RlcBuffers, VACUUM_MU_R, upload_cells},
+    grid::{AIR_EPSILON_R, CellMaterials, DEFAULT_COURANT_NUMBER, Grid, RlcBuffers, VACUUM_MU_R, edge_values, upload_cells},
     lumped::{CompiledLumpedData, LumpedElement, LumpedInductorGpuState, LumpedKind, PecSheet, voltage_edge_shape},
     shaders::{
         kernel_apply_current_source::{
@@ -28,7 +31,6 @@ use crate::{
         kernel_copper_loss::KernelCopperLoss,
         kernel_apply_edge_overrides::{KernelApplyEdgeOverrides, Params as ParamsEdgeOverrides},
         kernel_bake_alpha_beta::{KernelBakeAlphaBeta, Params as ParamsBakeAlphaBeta},
-        kernel_bake_phi::{KernelBakePhi, Params as ParamsBakePhi},
         kernel_bake_rlc::{KernelBakeRlc, Params as ParamsBakeRlc},
         kernel_extract_subvolume::KernelExtractSubvolume,
         kernel_lumped_inductor::KernelLumpedInductor,
@@ -598,7 +600,12 @@ impl DiscreteScene {
             let offsets = Vector3::from_axes(|axis| grid.current.get_axis(axis).elem_offset());
             grid.copper_loss = CopperLoss::new(&stream, surface, self.dt, faces, offsets);
         }
-        let mut engine = Engine::new(device, grid.loss.is_some());
+        let mu_r = grid.materials.mu_r.values();
+        let changes = changed_faces(&cut_copper, grid.copper_loss.as_ref());
+        let offsets = Vector3::from_axes(|axis| grid.current.get_axis(axis).elem_offset());
+        let phi = CurrentFactors::new(&device, self.dt, &self.grid_spacing, mu_r, &changes, offsets);
+        let mut engine = Engine::new(device, grid.loss.is_some(), phi.has_stored());
+        grid.phi = Some(Arc::new(phi));
         let mut lumped_inductors = LumpedInductorGpuState::default();
         engine.encode_bake_materials(
             &stream,
@@ -642,7 +649,6 @@ pub struct Engine {
     pub kernel_apply_edge_overrides: KernelApplyEdgeOverrides,
     pub kernel_copper_loss: KernelCopperLoss,
     pub kernel_bake_alpha_beta: KernelBakeAlphaBeta,
-    pub kernel_bake_phi: KernelBakePhi,
     pub kernel_bake_rlc: KernelBakeRlc,
     pub kernel_extract_subvolume: KernelExtractSubvolume,
     pub kernel_lumped_inductor: KernelLumpedInductor,
@@ -650,20 +656,20 @@ pub struct Engine {
     pub kernel_update_voltage: KernelUpdateVoltage,
     pub kernel_write_subvolume: KernelWriteSubvolume,
     pub params_bake_alpha_beta: GpuBufferBinding<ParamsBakeAlphaBeta>,
-    pub params_bake_phi: GpuBufferBinding<ParamsBakePhi>,
     pub params_bake_rlc: GpuBufferBinding<ParamsBakeRlc>,
-    pub params_cut_faces: Vector3<GpuBufferBinding<ParamsCutFaces>>,
     pub params_edge_overrides: Vector3<GpuBufferBinding<ParamsEdgeOverrides>>,
     pub params_update_voltage: GpuBufferBinding<ParamsUpdateVoltage>,
     pub params_update_current: GpuBufferBinding<ParamsUpdateCurrent>,
 }
 
 impl Engine {
-    /// `with_loss` is for a grid with a [`DielectricLoss`].
-    pub fn new(device: wgpu::Device, with_loss: bool) -> Self {
+    const FIELD_WORKGROUP_SIZE: Vector3<usize> = Vector3 { x: 32, y: 4, z: 1 };
+
+    /// `with_loss` is for a grid with a [`DielectricLoss`], and `with_stored_phi` for one whose [`CurrentFactors`] have
+    /// some stored.
+    pub fn new(device: wgpu::Device, with_loss: bool, with_stored_phi: bool) -> Self {
         gpu_common::profile_scope!("Engine::new");
         let workgroup_size = Vector3 { x: 16, y: 16, z: 1 };
-        let field_workgroup_size = Vector3 { x: 32, y: 4, z: 1 };
         let uniform_usage = Some(wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
         Self {
             device: device.clone(),
@@ -675,14 +681,17 @@ impl Engine {
             kernel_apply_edge_overrides: KernelApplyEdgeOverrides::new(device.clone()),
             kernel_copper_loss: KernelCopperLoss::new(device.clone()),
             kernel_bake_alpha_beta: KernelBakeAlphaBeta::new(device.clone(), workgroup_size),
-            kernel_bake_phi: KernelBakePhi::new(device.clone(), workgroup_size),
             kernel_bake_rlc: KernelBakeRlc::new(device.clone(), workgroup_size),
             kernel_extract_subvolume: KernelExtractSubvolume::new(device.clone()),
             kernel_lumped_inductor: KernelLumpedInductor::new(device.clone()),
-            kernel_update_current: KernelUpdateCurrent::new(device.clone(), field_workgroup_size),
+            kernel_update_current: KernelUpdateCurrent::new(
+                device.clone(),
+                Self::FIELD_WORKGROUP_SIZE,
+                with_stored_phi,
+            ),
             kernel_update_voltage: KernelUpdateVoltage::new(
                 device.clone(),
-                field_workgroup_size,
+                Self::FIELD_WORKGROUP_SIZE,
                 with_loss,
             ),
             kernel_write_subvolume: KernelWriteSubvolume::new(device.clone()),
@@ -692,26 +701,12 @@ impl Engine {
                 uniform_usage,
                 None,
             ),
-            params_bake_phi: GpuBufferBinding::new(
-                device.clone(),
-                Some("params_bake_phi:uniform"),
-                uniform_usage,
-                None,
-            ),
             params_bake_rlc: GpuBufferBinding::new(
                 device.clone(),
                 Some("params_bake_rlc:uniform"),
                 uniform_usage,
                 None,
             ),
-            params_cut_faces: Vector3::from_axes(|axis| {
-                GpuBufferBinding::new(
-                    device.clone(),
-                    Some(&format!("params_cut_faces_{}:uniform", axis.label())),
-                    uniform_usage,
-                    None,
-                )
-            }),
             params_edge_overrides: Vector3::from_axes(|axis| {
                 GpuBufferBinding::new(
                     device.clone(),
@@ -764,12 +759,14 @@ impl Engine {
         self.params_bake_rlc.cpu.max_resistance = MAX_RESISTANCE;
         self.params_bake_rlc.stage_write(stream)?;
 
-        let rlc = RlcBuffers::new(self.device.clone(), grid.size);
+        // Only needed for alpha and beta. Reading or writing them later makes them again (`encode_materialize_rlc`).
+        let resistance = edge_values(&self.device, grid.size, "bake_resistance");
+        let capacitance = edge_values(&self.device, grid.size, "bake_capacitance");
         let sigma_k = grid.materials.sigma_k.for_bake();
         if let (Some(loss), Some(source)) = (&grid.loss, loss_source) {
-            self.encode_bake_loss(stream, grid, loss, source, &sigma_k, &rlc)?;
+            self.encode_bake_loss(stream, grid, loss, source, &sigma_k, &resistance)?;
         }
-        self.encode_bake_cells(stream, grid, &sigma_k, &rlc);
+        self.encode_bake_edges(stream, grid, &sigma_k, &resistance, &capacitance);
 
         if !pec_sheets.is_empty() || !lumped_elements.is_empty() || !cut_copper.is_empty() {
             let mut compiled = CompiledLumpedData::compile(
@@ -804,8 +801,8 @@ impl Engine {
                         encoder,
                         params,
                         &overrides_buffer,
-                        rlc.resistance.get_axis(axis),
-                        rlc.capacitance.get_axis(axis),
+                        resistance.get_axis(axis),
+                        capacitance.get_axis(axis),
                     );
                     if let Some(loss) = &grid.loss {
                         let capacitance = loss.capacitance.get_axis(axis);
@@ -819,15 +816,6 @@ impl Engine {
             *lumped_inductors = LumpedInductorGpuState::default();
         }
 
-        let changes = changed_faces(cut_copper, grid.copper_loss.as_ref());
-        for axis in Axis3D::ALL {
-            let params = self.params_cut_faces.get_axis_mut(axis);
-            params.cpu.count = changes.get_axis(axis).len() as u32;
-            params.cpu.max_inductance = MAX_INDUCTANCE;
-            params.stage_write(stream)?;
-        }
-        self.encode_changed_faces(stream, &rlc, &changes);
-
         // resistance, capacitance -> alpha, beta
         self.params_bake_alpha_beta.cpu.size_x = grid.size.x as u32;
         self.params_bake_alpha_beta.cpu.size_y = grid.size.y as u32;
@@ -836,63 +824,48 @@ impl Engine {
         self.params_bake_alpha_beta.cpu.max_resistance = MAX_RESISTANCE;
         self.params_bake_alpha_beta.stage_write(stream)?;
 
-        // inductance -> phi
-        self.params_bake_phi.cpu.size_x = grid.size.x as u32;
-        self.params_bake_phi.cpu.size_y = grid.size.y as u32;
-        self.params_bake_phi.cpu.size_z = grid.size.z as u32;
-        self.params_bake_phi.cpu.dt = grid.dt_f32();
-        self.params_bake_phi.cpu.max_inductance = MAX_INDUCTANCE;
-        self.params_bake_phi.cpu.phi_off_x = grid.bake_phi.x.elem_offset();
-        self.params_bake_phi.cpu.phi_off_y = grid.bake_phi.y.elem_offset();
-        self.params_bake_phi.cpu.phi_off_z = grid.bake_phi.z.elem_offset();
-        self.params_bake_phi.stage_write(stream)?;
-
         stream.with_encoder(|encoder| {
             self.kernel_bake_alpha_beta.create_pass(
                 encoder,
-                &rlc.resistance.as_vec_ref(),
-                &rlc.capacitance.as_vec_ref(),
+                &resistance.as_vec_ref(),
+                &capacitance.as_vec_ref(),
                 &grid.bake_alpha_beta.as_vec_ref(),
                 &self.params_bake_alpha_beta,
             );
-            self.kernel_bake_phi.create_pass(
-                encoder,
-                &rlc.inductance.as_vec_ref(),
-                &grid.bake_phi.as_vec_ref(),
-                &self.params_bake_phi,
-            );
         });
-        // Drop temporary R/C/L buffers once alpha_beta and phi are baked; they can be
-        // re-materialized on demand via `encode_materialize_rlc`.
         grid.bake_rlc = None;
 
         Ok(())
     }
 
-    /// `R`, `C` and `L` as the materials of the cells make them.
-    fn encode_bake_cells(&self, stream: &GpuStream, grid: &Grid, sigma_k: &NdGpuArray<f32, 3>, rlc: &RlcBuffers) {
+    /// `R` and `C` as the materials of the cells make them.
+    fn encode_bake_edges(
+        &self,
+        stream: &GpuStream,
+        grid: &Grid,
+        sigma_k: &NdGpuArray<f32, 3>,
+        resistance: &Vector3<NdGpuArray<f32, 3>>,
+        capacitance: &Vector3<NdGpuArray<f32, 3>>,
+    ) {
         let epsilon_r = match &grid.loss {
             Some(loss) => upload_cells(&self.device, "epsilon_r_within_step", &loss.epsilon_r_within_step),
             None => grid.materials.epsilon_r.for_bake(),
         };
-        let mu_r = grid.materials.mu_r.for_bake();
         stream.with_encoder(|encoder| {
-            self.kernel_bake_rlc.create_pass(
+            self.kernel_bake_rlc.create_rc_pass(
                 encoder,
                 &grid.grid_spacing.as_vec_ref(),
                 &epsilon_r,
                 sigma_k,
-                &mu_r,
-                &rlc.resistance.as_vec_ref(),
-                &rlc.capacitance.as_vec_ref(),
-                &rlc.inductance.as_vec_ref(),
+                &resistance.as_vec_ref(),
+                &capacitance.as_vec_ref(),
                 &self.params_bake_rlc,
             );
         });
     }
 
-    /// `K` is to `epsilon_r * loss_tangent` what a capacitance is to `epsilon_r`. This also writes to the resistance in
-    /// `rlc`, so it goes before [`encode_bake_cells`](Self::encode_bake_cells).
+    /// `K` is to `epsilon_r * loss_tangent` what a capacitance is to `epsilon_r`. This also writes to `resistance`,
+    /// so it goes before [`encode_bake_edges`](Self::encode_bake_edges).
     ///
     /// @equation(7.2.2)
     fn encode_bake_loss(
@@ -902,7 +875,7 @@ impl Engine {
         loss: &DielectricLoss,
         source: &Array3<f32>,
         sigma_k: &NdGpuArray<f32, 3>,
-        rlc: &RlcBuffers,
+        resistance: &Vector3<NdGpuArray<f32, 3>>,
     ) -> FdtdResult<()> {
         loss.terms.stage_write(stream)?;
         let source = upload_cells(&self.device, "loss_source", source);
@@ -912,7 +885,7 @@ impl Engine {
                 &grid.grid_spacing.as_vec_ref(),
                 &source,
                 sigma_k,
-                &rlc.resistance.as_vec_ref(),
+                &resistance.as_vec_ref(),
                 &loss.capacitance.as_vec_ref(),
                 &self.params_bake_rlc,
             );
@@ -920,8 +893,13 @@ impl Engine {
         Ok(())
     }
 
-    /// Changes the inductance of the faces near copper. Their counts are in `params_cut_faces`.
-    fn encode_changed_faces(&self, stream: &GpuStream, rlc: &RlcBuffers, changes: &Vector3<Vec<FaceChange>>) {
+    /// Changes the inductance of the faces near copper.
+    fn encode_changed_faces(
+        &self,
+        stream: &GpuStream,
+        rlc: &RlcBuffers,
+        changes: &Vector3<Vec<FaceChange>>,
+    ) -> FdtdResult<()> {
         for axis in Axis3D::ALL {
             let faces = changes.get_axis(axis);
             if faces.is_empty() {
@@ -935,11 +913,19 @@ impl Engine {
                 mapped_at_creation: false,
             });
             stream.queue().write_buffer(&buffer, 0, bytes);
+            let usage = Some(wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+            let mut params = GpuBufferBinding::new(self.device.clone(), Some("params_cut_faces:uniform"), usage, None);
+            params.cpu = ParamsCutFaces {
+                count: faces.len() as u32,
+                max_inductance: MAX_INDUCTANCE,
+                ..Default::default()
+            };
+            params.stage_write(stream)?;
             stream.with_encoder(|encoder| {
-                let params = self.params_cut_faces.get_axis(axis);
-                self.kernel_apply_cut_faces.create_pass(encoder, params, &buffer, rlc.inductance.get_axis(axis));
+                self.kernel_apply_cut_faces.create_pass(encoder, &params, &buffer, rlc.inductance.get_axis(axis));
             });
         }
+        Ok(())
     }
 
     /// Re-allocates and bakes `R`, `C`, `L` on `stream` from `grid`'s cell materials, PEC sheets,
@@ -953,7 +939,17 @@ impl Engine {
         cut_copper: &CutCopper,
     ) -> FdtdResult<RlcBuffers> {
         let rlc = RlcBuffers::new(self.device.clone(), grid.size);
-        self.encode_bake_cells(stream, grid, &grid.materials.sigma_k.for_bake(), &rlc);
+        self.encode_bake_edges(stream, grid, &grid.materials.sigma_k.for_bake(), &rlc.resistance, &rlc.capacitance);
+        let mu_r = grid.materials.mu_r.for_bake();
+        stream.with_encoder(|encoder| {
+            self.kernel_bake_rlc.create_l_pass(
+                encoder,
+                &grid.grid_spacing.as_vec_ref(),
+                &mu_r,
+                &rlc.inductance.as_vec_ref(),
+                &self.params_bake_rlc,
+            );
+        });
 
         if !pec_sheets.is_empty() || !lumped_elements.is_empty() || !cut_copper.is_empty() {
             let mut compiled = CompiledLumpedData::compile(
@@ -989,7 +985,7 @@ impl Engine {
                 });
             }
         }
-        self.encode_changed_faces(stream, &rlc, &changed_faces(cut_copper, grid.copper_loss.as_ref()));
+        self.encode_changed_faces(stream, &rlc, &changed_faces(cut_copper, grid.copper_loss.as_ref()))?;
         Ok(rlc)
     }
 
@@ -1017,20 +1013,11 @@ impl Engine {
         });
     }
 
-    /// Re-bakes `phi` on `stream` after runtime `L` mutation via `write_data`.
-    pub(crate) fn encode_rebake_phi(&self, stream: &GpuStream, grid: &Grid) {
-        let rlc = grid
-            .bake_rlc
-            .as_ref()
-            .expect("R/C/L buffers must be materialized before rebaking");
-        stream.with_encoder(|encoder| {
-            self.kernel_bake_phi.create_pass(
-                encoder,
-                &rlc.inductance.as_vec_ref(),
-                &grid.bake_phi.as_vec_ref(),
-                &self.params_bake_phi,
-            );
-        });
+    /// Makes the current update look for faces with a stored `phi`, which there may not have been before.
+    pub(crate) fn use_stored_phi(&mut self) {
+        if !self.kernel_update_current.with_stored_phi {
+            self.kernel_update_current = KernelUpdateCurrent::new(self.device.clone(), Self::FIELD_WORKGROUP_SIZE, true);
+        }
     }
 
     pub(crate) fn stage_field_uniforms(
@@ -1092,10 +1079,12 @@ impl Engine {
             grid.loss.as_ref(),
             &self.params_update_voltage,
         );
+        let stored_phi = grid.phi().upload_stored();
         let current = self.kernel_update_current.create_bind_group(
             &grid.current.as_vec_ref(),
             &grid.voltage.as_vec_ref(),
-            &grid.bake_phi.as_vec_ref(),
+            &grid.phi().upload_axes(),
+            stored_phi.as_ref(),
             &grid.psi_i,
             &grid.cpml_m.as_vec_ref(),
             &self.params_update_current,
@@ -1118,8 +1107,8 @@ impl Engine {
             current,
             inductors,
             copper_loss: grid.copper_loss.as_ref().map(|loss| {
-                let (current, phi) = (&grid.current.x.data, &grid.bake_phi.x.data);
-                (loss.count(), self.kernel_copper_loss.create_bind_group(loss, current, phi))
+                let stored = stored_phi.as_ref().expect("the faces beside copper with loss have a mark");
+                (loss.count(), self.kernel_copper_loss.create_bind_group(loss, &grid.current.x.data, stored))
             }),
         }
     }

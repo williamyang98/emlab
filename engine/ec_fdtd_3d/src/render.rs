@@ -86,7 +86,7 @@ impl ReadSpec {
 ///
 /// Supports dynamic fields (`Vx..Iz`) and equivalent-circuit parameters (`Rx..Lz`). Mutating `R`
 /// or `C` automatically re-bakes `alpha`/`beta` on that axis in stream order; mutating `L`
-/// automatically re-bakes `phi` in stream order.
+/// automatically updates `phi` in stream order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WriteSpec {
     pub field: FieldTarget,

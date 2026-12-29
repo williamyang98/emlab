@@ -28,6 +28,10 @@ few shaders tens of thousands of times. [What it gave us](#what-it-gave-us) has 
 - **Repeat, and alternate old and new.** Single runs of the same code differ by a few percent, and sometimes by 10 %.
 - **Time a large scene by itself.** After other scenes in the same run, it can take up to twice as long, because of
   [a slowdown we can't explain yet](../todo/solver_3d#speed).
+- **Compare first runs with first runs.** The first run of a program under a new file name can be up to 10 % faster than its later
+  runs, and two versions can switch at different times. So copy each version to a new name, run it a few times, and compare the
+  first runs with each other and the last ones with each other. We think it is
+  [the driver's store of compiled shaders](../todo/solver_3d#speed).
 - **Write the numbers into the commit message.** The commits in the table below had none, so we had to build and time them again.
 
 ## Do less for each cell
@@ -84,6 +88,12 @@ For a large grid, the GPU mostly waits for memory, not for its arithmetic.
 - **Check before you read.** The absorbing boundary needs extra values, but only near the edges of the grid. The shader looks at
   a short list per axis first. It says whether the cell is in the boundary, and in which layer.
 - **Read a value once.** The update of the x, y and z parts shares its reads.
+- **Calculate what is cheaper to calculate than to read.** The current update needs the inductance of each face, which follows from
+  the widths of its cell. So the shader multiplies [three numbers from short tables](../derivations/3d_ec_fdtd#deriving-current-update-equations),
+  one for each axis. The few faces that are different have a bit set, and their values are in a list. In a scene without such
+  faces, the shader doesn't look for them.
+- **Small changes in the text can matter.** That multiplication made the pass 7 % slower when it was done once at the top,
+  instead of in the branches that use it. So time the final text of a shader, and not only the first try.
 - **Handle the inside and the edges apart.** Cells inside the grid have all neighbours, so they skip the checks for a missing one.
 - **Follow the order of the memory.** Workgroups are 32 × 4 × 1 cells, long in x, as neighbours in x are next to each other in
   memory. They were 16 × 16 × 1.
@@ -197,7 +207,23 @@ to within 1 %, except for the smallest scene, where the noise is larger. The res
 | Via, 2.4 million | 192 → 164 MB | −15 % |
 | Via, 5.6 million | 440 → 373 MB | −15 % |
 
-The most memory in use at once is still that of the bake, 729 MB for the largest via.
+**Then the shader calculated the inductances of the faces**, instead of reading 12 bytes for every cell. Old and new ran in turns,
+three runs each under two new file names. The times are the mean of the last runs of both names. All results are the same in all digits:
+
+| Scene | GPU memory | | Most at once | µs per step | |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Microstrip, 0.09 million cells | 8.5 → 7.4 MB | −13 % | 15 → 12 MB | 79 → 77 | noise |
+| Phased array, 0.7 million | 56 → 47 MB | −15 % | 102 → 80 MB | 439 → 406 | −8 % |
+| Slot antenna, 0.7 million | 71 → 62 MB | −12 % | 117 → 94 MB | 412 → 376 | −9 % |
+| Patch antenna, 1.1 million | 106 → 92 MB | −13 % | 178 → 141 MB | 687 → 647 | −6 % |
+| Via, 0.9 million | 64 → 54 MB | −16 % | 121 → 93 MB | 429 → 380 | −11 % |
+| Via, 2.4 million | 163 → 136 MB | −17 % | 315 → 241 MB | 982 → 961 | −2 % |
+| Coaxial cable, 3.1 million | 191 → 158 MB | −18 % | 515 → 417 MB | 1156 → 1110 | −4 % |
+| Via, 5.6 million (one run of 500 steps) | 373 → 309 MB | −17 % | 729 → 556 MB | 1940 → 1864 | −4 % |
+
+- **The microstrip** varies by 8 µs from run to run, so its 2 µs mean nothing. The time in its table row is the median of six runs.
+- **Magnetic materials don't make it slower.** Their faces need a stored value each. With all of 2.4 million cells magnetic, a step
+  still went from 731 to 721 µs. Setting up that scene takes 0.16 s longer, and it saves no memory.
 
 ## What is left
 

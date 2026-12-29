@@ -535,7 +535,7 @@ impl PySimulation {
     // --- Stream-ordered runtime field & circuit I/O ---
 
     /// Stream-ordered host-to-GPU write into a field (`Vx..Iz`) or equivalent-circuit parameter
-    /// (`Rx..Lz`), automatically re-baking `alpha`/`beta` or `phi` on GPU in stream order.
+    /// (`Rx..Lz`), automatically updating `alpha`/`beta` or `phi` in stream order.
     #[pyo3(signature = (data, spec = None, *, field = None, offset = (0, 0, 0), size = None))]
     fn write_data(
         &mut self,

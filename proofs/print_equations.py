@@ -320,10 +320,17 @@ def print_ec_fdtd(writer: LatexWriter, namespace: Namespace, config: Config) -> 
         symbols[sum_I[axis]] = sum_I_expr[axis]
     for axis in AXES:
         symbols[sum_V[axis]] = sum_V_expr[axis]
+    # A2 again, but from the cell widths, as the shader calculates it
+    s_L: Vector3[sp.Expr] = stagger_indices_along_faces(L)
+    A2_widths: Vector3[sp.Expr] = Vector3.from_axes(lambda axis: (
+        A2_expr[axis].subs(s_L[axis], solve(mu_subs[axis] - s_mu[axis], s_L[axis]))
+    ))
     writer.write_subsection_header("Extracted symbols")
     if config.print_formatted:
         for symbol, expr in symbols.items():
             writer.write_equation("{0} = {1}".format(sp.latex(symbol), sp.latex(expr)))
+        for axis in AXES:
+            writer.write_equation("{0} = {1}".format(sp.latex(A2[axis]), sp.latex(A2_widths[axis])))
 
     # step 3: build simplified expressions
     V_simp = Vector3.from_axes(lambda axis: (

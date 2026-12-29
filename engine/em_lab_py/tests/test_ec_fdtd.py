@@ -161,7 +161,7 @@ def test_runtime_write_data_fields_and_circuit_parameters() -> None:
     beta_after = sim.read_data(field="beta_z", offset=(8, 8, 6), size=(1, 1, 1)).wait()
     assert float(beta_after[0, 0, 0]) < float(beta_before[0, 0, 0])
 
-    # 3. Runtime Lz mutation re-bakes phi_z
+    # 3. Runtime Lz mutation updates phi_z
     phi_before = sim.read_data(field="phi_z", offset=(8, 8, 6), size=(1, 1, 1)).wait()
     l_patch = np.full((1, 1, 1), 1e-6, dtype=np.float32)
     sim.write_data(l_patch, field="Lz", offset=(8, 8, 6), size=(1, 1, 1))

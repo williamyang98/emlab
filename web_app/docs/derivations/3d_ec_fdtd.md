@@ -168,7 +168,7 @@ $$
 \end{align}
 $$
 
-Solving for $I$ at $n + \frac{1}{2}$ gives Equations `(3.2.4)`–`(3.2.6)`. Extracting the pre-baked face inductance coefficients (stored as `phi` in `kernel_bake_phi.wgsl`):
+Solving for $I$ at $n + \frac{1}{2}$ gives Equations `(3.2.4)`–`(3.2.6)`. Extracting the face inductance coefficients (`phi` in the code):
 
 $$
 \begin{align}
@@ -177,6 +177,20 @@ $$
 {A_{2z}}_{i+\frac{1}{2},j+\frac{1}{2},k} &= \frac{\Delta t}{{L_z}_{i+\frac{1}{2},j+\frac{1}{2},k}} \tag{3.3.9}
 \end{align}
 $$
+
+With $L$ from `(3.1.10)`–`(3.1.12)`, they follow from the cell widths alone:
+
+$$
+\begin{align}
+{A_{2x}}_{i,j+\frac{1}{2},k+\frac{1}{2}} &= \frac{\Delta t\,\Delta x_i}{\mu_{i,j+\frac{1}{2},k+\frac{1}{2}}} \cdot \frac{1}{\Delta y_{j+\frac{1}{2}}} \cdot \frac{1}{\Delta z_{k+\frac{1}{2}}} \tag{3.3.16} \\
+{A_{2y}}_{i+\frac{1}{2},j,k+\frac{1}{2}} &= \frac{\Delta t\,\Delta y_j}{\mu_{i+\frac{1}{2},j,k+\frac{1}{2}}} \cdot \frac{1}{\Delta x_{i+\frac{1}{2}}} \cdot \frac{1}{\Delta z_{k+\frac{1}{2}}} \tag{3.3.17} \\
+{A_{2z}}_{i+\frac{1}{2},j+\frac{1}{2},k} &= \frac{\Delta t\,\Delta z_k}{\mu_{i+\frac{1}{2},j+\frac{1}{2},k}} \cdot \frac{1}{\Delta x_{i+\frac{1}{2}}} \cdot \frac{1}{\Delta y_{j+\frac{1}{2}}} \tag{3.3.18}
+\end{align}
+$$
+
+**So the shader multiplies three numbers, one from each axis, instead of reading one for every face.** That works where
+$\mu = \mu_0$ and the face is whole. The other faces have a mark and a stored value: faces cut by round copper, beside copper
+with loss, or of a magnetic cell, and those whose $L$ was set during the run. See `current_factors.rs`.
 
 ### Current Update Equations
 
@@ -362,7 +376,7 @@ $$
 | Coaxial cable, 3.2 million cells | 1.34 times |
 | Loss in all of the cells, 4 million | 1.46 times |
 
-**It needs 37 more bytes per cell**, on top of about 80, and 7 of the 8 storage buffers that WebGPU guarantees. A scene without loss needs neither, and gives the same numbers as before to the last bit.
+**It needs 37 more bytes per cell**, on top of about 55, and 7 of the 8 storage buffers that WebGPU guarantees. A scene without loss needs neither, and gives the same numbers as before to the last bit.
 
 `proofs/test_dielectric_loss.py` checks the equations symbolically. The numbers of the material have tests in `rf_math::dielectric`, and [Lines and pairs](../validation/lines#with-loss) compares the solver with exact answers.
 

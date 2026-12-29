@@ -20,7 +20,7 @@ struct Face {
 @group(0) @binding(1) var<storage, read> faces: array<Face>;
 @group(0) @binding(2) var<storage, read_write> delayed_current: array<array<vec4<f32>, 2>>; // Q
 @group(0) @binding(3) var<storage, read_write> I: array<f32>;
-@group(0) @binding(4) var<storage, read> phi: array<f32>;
+// phi is in stored_phi.wgsl, which is added to this file. All of these faces have a mark.
 
 @compute
 @workgroup_size(64, 1, 1)
@@ -38,5 +38,5 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
         drop += dot(terms.resistance[p], lag);
         delayed_current[n][p] = Q + terms.catch_up[p] * lag; // @equation(8.4.2)
     }
-    I[face.current_idx] = current - phi[face.current_idx] * face.squares * drop; // @equation(8.4.1)
+    I[face.current_idx] = current - phi_of_face(face.current_idx, 0.0) * face.squares * drop; // @equation(8.4.1)
 }

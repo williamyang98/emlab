@@ -31,6 +31,7 @@
 pub mod circuit;
 pub mod cpml;
 pub mod copper_loss;
+pub mod current_factors;
 pub mod cut_copper;
 pub mod dielectric_loss;
 pub mod error;

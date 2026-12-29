@@ -481,8 +481,8 @@ impl Simulation {
     /// equivalent-circuit parameter (`Rx..Lz`).
     ///
     /// Mutating `Resistance(axis)` or `Capacitance(axis)` automatically enqueues a stream-ordered
-    /// re-bake of `alpha`/`beta` on `axis`; mutating `Inductance(_)` automatically enqueues a
-    /// stream-ordered re-bake of `phi`.
+    /// re-bake of `alpha`/`beta` on `axis`; mutating `Inductance(axis)` changes `phi` of these faces
+    /// for the steps after it.
     pub fn write_data(&mut self, data: &Array3<f32>, spec: WriteSpec) -> FdtdResult<()> {
         gpu_common::profile_scope!("Simulation::write_data");
         if !spec.field.is_writable() {
@@ -603,8 +603,10 @@ impl Simulation {
                 self.engine
                     .encode_rebake_alpha_beta_axis(&self.stream, &self.grid, axis);
             }
-            FieldTarget::Inductance(_) => {
-                self.engine.encode_rebake_phi(&self.stream, &self.grid);
+            FieldTarget::Inductance(axis) => {
+                self.grid.phi().set_inductance(&self.stream, axis, offset, data)?;
+                self.engine.use_stored_phi();
+                self.step_bind_groups = self.engine.create_step_bind_groups(&self.grid, &self.lumped_inductors);
             }
             _ => {}
         }

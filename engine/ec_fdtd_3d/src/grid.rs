@@ -14,6 +14,7 @@ use ndarray::{Array1, Array3};
 use crate::{
     cpml::{CpmlCoefficients, CpmlMemory, PmlConfig, bake_cpml_axis},
     copper_loss::CopperLoss,
+    current_factors::CurrentFactors,
     dielectric_loss::DielectricLoss,
     error::{FdtdError, FdtdResult},
     field_component::{FieldComponent, FieldTarget, HasFieldComponents},
@@ -55,8 +56,8 @@ pub struct FieldData {
     pub rlc: Option<RlcBuffers>,
     /// Interleaved baked voltage update/damping coefficients (`(alpha, beta)`).
     pub alpha_beta: Vector3<NdGpuArray<[f32; 2], 3>>,
-    /// Baked current update coefficients (`phi`).
-    pub phi: Vector3<NdGpuArray<f32, 3>>,
+    /// The factors of the current update (`phi`), on the GPU for every face once something asks for them.
+    pub phi: Arc<CurrentFactors>,
     /// The materials of the cells, on the GPU once something asks for them.
     pub materials: Arc<CellMaterials>,
     /// Shared atomic step counter updated by [`crate::simulation::Simulation::step`].
@@ -64,6 +65,7 @@ pub struct FieldData {
 }
 
 impl FieldData {
+    /// `grid` must be baked.
     pub fn from_grid(grid: &Grid, current_step: Arc<AtomicUsize>) -> Self {
         let x_lines_cpu = grid.grid_lines.x.cpu.to_vec();
         let y_lines_cpu = grid.grid_lines.y.cpu.to_vec();
@@ -96,7 +98,7 @@ impl FieldData {
             current: grid.current.clone(),
             rlc: grid.bake_rlc.clone(),
             alpha_beta: grid.bake_alpha_beta.clone(),
-            phi: grid.bake_phi.clone(),
+            phi: Arc::clone(grid.phi()),
             materials: Arc::clone(&grid.materials),
             current_step,
         }
@@ -151,7 +153,7 @@ impl FieldData {
             }
             FieldTarget::Alpha(axis) => Some(ab(self.alpha_beta.get_axis(axis), 0)),
             FieldTarget::Beta(axis) => Some(ab(self.alpha_beta.get_axis(axis), 1)),
-            FieldTarget::Phi(axis) => Some(plain(self.phi.get_axis(axis))),
+            FieldTarget::Phi(axis) => Some(plain(self.phi.on_gpu().get_axis(axis))),
             FieldTarget::EpsilonR => Some(plain(self.materials.epsilon_r.on_gpu())),
             FieldTarget::SigmaK => Some(plain(self.materials.sigma_k.on_gpu())),
             FieldTarget::MuR => Some(plain(self.materials.mu_r.on_gpu())),
@@ -231,17 +233,6 @@ pub struct RlcBuffers {
 
 impl RlcBuffers {
     pub fn new(device: wgpu::Device, size: Vector3<usize>) -> Self {
-        let create_edge = |label: &str| {
-            Vector3::from_axes(|axis| {
-                NdGpuArray::<f32, 3>::new(
-                    device.clone(),
-                    axis.edge_shape(size).into_ndarray_shape(),
-                    Some(&format!("{label}_{}", axis.label())),
-                    None,
-                    None,
-                )
-            })
-        };
         let create_face = |label: &str| {
             Vector3::from_axes(|axis| {
                 NdGpuArray::<f32, 3>::new(
@@ -254,8 +245,8 @@ impl RlcBuffers {
             })
         };
         Self {
-            resistance: create_edge("bake_resistance"),
-            capacitance: create_edge("bake_capacitance"),
+            resistance: edge_values(&device, size, "bake_resistance"),
+            capacitance: edge_values(&device, size, "bake_capacitance"),
             inductance: create_face("bake_inductance"),
         }
     }
@@ -278,6 +269,15 @@ impl RlcBuffers {
     }
 }
 
+/// A value for each edge, with a buffer of its own for each axis.
+#[track_caller]
+pub(crate) fn edge_values(device: &wgpu::Device, size: Vector3<usize>, label: &str) -> Vector3<NdGpuArray<f32, 3>> {
+    Vector3::from_axes(|axis| {
+        let shape = axis.edge_shape(size).into_ndarray_shape();
+        NdGpuArray::new(device.clone(), shape, Some(&format!("{label}_{}", axis.label())), None, None)
+    })
+}
+
 /// One material property of every cell (`shape = [nz, ny, nx]`). It stays on the CPU, as no step
 /// reads it. A copy on the GPU takes 4 bytes for each cell.
 #[derive(Debug)]
@@ -292,6 +292,11 @@ impl CellValues {
     fn new(device: &wgpu::Device, label: &'static str, values: &Array3<f32>) -> Self {
         let values = values.as_standard_layout().into_owned();
         Self { device: device.clone(), label, values, gpu: OnceLock::new() }
+    }
+
+    /// `[z, y, x]`, contiguous.
+    pub(crate) fn values(&self) -> &Array3<f32> {
+        &self.values
     }
 
     /// The copy on the GPU, for the viewer and for reading back. The first call uploads it, and it
@@ -367,8 +372,8 @@ pub struct Grid {
     pub bake_rlc: Option<RlcBuffers>,
     /// VRAM-only interleaved baked voltage update/damping coefficients (`(alpha, beta)`).
     pub bake_alpha_beta: Vector3<NdGpuArray<[f32; 2], 3>>,
-    /// VRAM-only baked current update coefficients (`phi`).
-    pub bake_phi: Vector3<NdGpuArray<f32, 3>>,
+    /// The factors of the current update. `None` before the bake.
+    pub phi: Option<Arc<CurrentFactors>>,
     /// `None` if no dielectric has loss.
     pub loss: Option<DielectricLoss>,
     /// `None` if the copper is perfect.
@@ -495,7 +500,7 @@ impl Grid {
                 );
                 Vector3 { x, y, z }
             },
-            bake_phi: create_face_gpu_arrays("bake_phi"),
+            phi: None,
             loss: None,
             copper_loss: None,
         }
@@ -503,6 +508,11 @@ impl Grid {
 
     pub fn dt_f32(&self) -> f32 {
         self.dt as f32
+    }
+
+    #[track_caller]
+    pub fn phi(&self) -> &Arc<CurrentFactors> {
+        self.phi.as_ref().expect("the grid is baked")
     }
 
     pub fn bake_cpml(&mut self) -> FdtdResult<()> {
@@ -590,7 +600,7 @@ impl Grid {
             FieldTarget::Alpha(_) | FieldTarget::Beta(_) => {
                 unreachable!("Alpha/Beta are read-only interleaved coefficients; use FieldData::target_slice")
             }
-            FieldTarget::Phi(axis) => self.bake_phi.get_axis(axis),
+            FieldTarget::Phi(axis) => self.phi().on_gpu().get_axis(axis),
             FieldTarget::EpsilonR => self.materials.epsilon_r.on_gpu(),
             FieldTarget::SigmaK => self.materials.sigma_k.on_gpu(),
             FieldTarget::MuR => self.materials.mu_r.on_gpu(),

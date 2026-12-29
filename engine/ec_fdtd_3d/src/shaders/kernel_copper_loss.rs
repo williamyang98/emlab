@@ -1,7 +1,10 @@
 // @bindings(wgpu) kernel_copper_loss
 use gpu_common::bindings::{bind_gpu_buffer, layout_storage, layout_uniform};
 
-use crate::copper_loss::{CopperLoss, FaceInStep, SkinTerms};
+use crate::{
+    copper_loss::{CopperLoss, FaceInStep, SkinTerms},
+    current_factors::StoredPhi,
+};
 
 const _: () = {
     assert!(std::mem::size_of::<SkinTerms>() == 112);
@@ -25,7 +28,14 @@ impl KernelCopperLoss {
         let label = Some(Self::LABEL);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label,
-            source: wgpu::ShaderSource::Wgsl(include_str!("../../shaders/kernel_copper_loss.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("../../shaders/kernel_copper_loss.wgsl"),
+                    "\n",
+                    include_str!("../../shaders/stored_phi.wgsl")
+                )
+                .into(),
+            ),
         });
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label,
@@ -34,7 +44,8 @@ impl KernelCopperLoss {
                 layout_storage(1, wgpu::ShaderStages::COMPUTE, true),  // faces
                 layout_storage(2, wgpu::ShaderStages::COMPUTE, false), // delayed_current
                 layout_storage(3, wgpu::ShaderStages::COMPUTE, false), // I
-                layout_storage(4, wgpu::ShaderStages::COMPUTE, true),  // phi
+                layout_storage(6, wgpu::ShaderStages::COMPUTE, true),  // phi_marks
+                layout_storage(7, wgpu::ShaderStages::COMPUTE, true),  // stored_phi
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -53,12 +64,12 @@ impl KernelCopperLoss {
         Self { device, bind_group_layout, pipeline }
     }
 
-    /// `current` and `phi` have those of all axes.
+    /// `current` has those of all axes.
     pub(crate) fn create_bind_group(
         &self,
         loss: &CopperLoss,
         current: &wgpu::Buffer,
-        phi: &wgpu::Buffer,
+        stored: &StoredPhi,
     ) -> wgpu::BindGroup {
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(Self::LABEL),
@@ -68,7 +79,8 @@ impl KernelCopperLoss {
                 bind_gpu_buffer(1, &loss.faces_in_step),
                 bind_gpu_buffer(2, &loss.delayed_current),
                 bind_gpu_buffer(3, current),
-                bind_gpu_buffer(4, phi),
+                bind_gpu_buffer(6, &stored.marks),
+                bind_gpu_buffer(7, &stored.values),
             ],
         })
     }

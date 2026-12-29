@@ -1134,7 +1134,7 @@ class WriteSpec:
 
     Supports dynamic fields (`"Vx".."Iz"`) and equivalent-circuit parameters (`"Rx".."Lz"`).
     Mutating `R` or `C` automatically re-bakes `alpha`/`beta` on that axis in stream order;
-    mutating `L` automatically re-bakes `phi` in stream order.
+    mutating `L` automatically updates `phi` in stream order.
     """
 
     def __init__(
@@ -1479,7 +1479,7 @@ class Simulation:
         size: tuple[int, int, int] | None = None,
     ) -> None:
         """Stream-ordered host-to-GPU write into a field (`Vx..Iz`) or equivalent-circuit parameter
-        (`Rx..Lz`), automatically re-baking `alpha`/`beta` or `phi` on GPU in stream order."""
+        (`Rx..Lz`), automatically updating `alpha`/`beta` or `phi` in stream order."""
     def read_data(
         self,
         spec: ReadSpec | None = None,

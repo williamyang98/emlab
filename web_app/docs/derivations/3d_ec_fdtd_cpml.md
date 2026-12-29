@@ -410,6 +410,6 @@ Each edge and face has two values of $\Psi$, one for each axis across it. Such a
 - **The table of $\frac{1}{\kappa}$, $b$ and $a$ also has the number of the layer.** It counts from the negative end on through the positive one. The shader reads this table anyway, and works out the place in the block from it.
 - **Cells in a corner are in more than one block.** That is right, as each axis across them has a $\Psi$ of its own.
 
-If the boundary is the share $f_x$, $f_y$ and $f_z$ of the layers of each axis, this takes $16 (f_x + f_y + f_z)$ bytes per cell. That is 6 to 11 bytes for our vias and antennas, instead of 48 for a grid with all values everywhere. The other fields and coefficients take 73. [Fast Shaders](../guide/fast_shaders#what-it-gave-us) has what it does for the time and memory of a run.
+If the boundary is the share $f_x$, $f_y$ and $f_z$ of the layers of each axis, this takes $16 (f_x + f_y + f_z)$ bytes per cell. That is 6 to 11 bytes for our vias and antennas, instead of 48 for a grid with all values everywhere. The other fields and coefficients take 48. [Fast Shaders](../guide/fast_shaders#what-it-gave-us) has what it does for the time and memory of a run.
 
 `tests/cpml_memory.rs` compares the shaders with the same update on the CPU, which has all values everywhere.

@@ -135,20 +135,15 @@ impl KernelBakeRlc {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn create_pass(
+    /// The inductance of the faces.
+    pub fn create_l_pass(
         &self,
         command_encoder: &mut wgpu::CommandEncoder,
         grid_spacing: &Vector3<&NdGpuArray<f32, 1>>,
-        epsilon_r: &NdGpuArray<f32, 3>,
-        sigma_k: &NdGpuArray<f32, 3>,
         mu_r: &NdGpuArray<f32, 3>,
-        resistance: &Vector3<&NdGpuArray<f32, 3>>,
-        capacitance: &Vector3<&NdGpuArray<f32, 3>>,
         inductance: &Vector3<&NdGpuArray<f32, 3>>,
         params: &GpuBufferBinding<Params>,
     ) {
-        self.create_rc_pass(command_encoder, grid_spacing, epsilon_r, sigma_k, resistance, capacitance, params);
         let nx = params.cpu.size_x as usize;
         let ny = params.cpu.size_y as usize;
         let nz = params.cpu.size_z as usize;
@@ -188,7 +183,7 @@ impl KernelBakeRlc {
         }
     }
 
-    /// Only the resistance and capacitance of the edges.
+    /// The resistance and capacitance of the edges.
     #[allow(clippy::too_many_arguments)]
     pub fn create_rc_pass(
         &self,
