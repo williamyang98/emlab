@@ -312,6 +312,25 @@ guides, and a model that can read the web can be given their address.
 2026, only Chrome has it, as a trial. The outline and tools don't depend on how they are called, so they could be offered
 that way later.
 
+### Screen readers in the browser
+
+They get nothing today, and neither do browser agents that read the page. egui makes the same tree as on the desktop, but the web part
+of eframe drops it, and a browser only knows HTML elements. So something has to keep invisible elements over the canvas that
+match the tree. No setting of eframe does that.
+
+[`egui-web-accesskit`](https://github.com/Spodeian/egui-web-accesskit) does, as a plugin for egui. **It is left for later**, and
+hasn't been tried here. What its docs and parts of its code say, as of December 2026:
+
+| For it | Against it |
+| --- | --- |
+| Version 0.37.7 is for egui 0.37 | Newer fixes are only in the version for egui 0.38 |
+| Clicks, focus, text fields and dialogs work too, not only reading | From November 2026, with one maintainer |
+| It has tests in three browsers | No results with a real screen reader are written down |
+| It can wait until somebody turns it on. A page can't tell if a screen reader runs | No limit on how often it updates was found, and a running simulation changes numbers in every frame |
+
+To try it: only in the web build, with the exact version, and behind a button. Then measure the size of the download and the time
+per frame while a simulation runs, and use each page with NVDA or Narrator.
+
 ## Why not something else
 
 | Instead | Why not |
