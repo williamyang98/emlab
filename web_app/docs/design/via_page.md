@@ -14,9 +14,9 @@ the table of the copper layers.
 - **The traces have a row each**, with their width, the gap of a pair and the gap to the pour. Grey values of the Out
   trace follow the In trace. Editing a value makes it the trace's own, and ⟲ gives up its gaps again. The columns are
   only there for a pair and for poured layers. Which layers have a trace or pour is chosen in the next table.
-- **The loss of the copper is below the traces**, as only they have it: a tick, and the roughness `Rz` of the foil. It
-  is [only in 2.5D](./via_25d_solver#loss-in-the-copper), and says so. So 3D results stay valid when it changes, and
-  $S_{21}$ is a little lower in 2.5D than in 3D.
+- **The loss of the copper is below the traces**, where most of it is lost: a tick, and the roughness `Rz` of the foil.
+  [2.5D](./via_25d_solver#loss-in-the-copper) has it for the traces, and [3D](../derivations/3d_ec_fdtd#copper-loss) for
+  all copper. [They agree](../validation/vias#loss-of-the-copper). It makes a 3D run take 5 to 30 % longer.
 
 - **Copper layers and dielectrics have a table each.** They share only their thickness. Layers have the numbers of the
   list on the left: copper is L0, L2 and so on, with the dielectrics between them. Selecting a layer in one place selects

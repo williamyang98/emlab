@@ -168,7 +168,7 @@ fn both_text([a, b]: [String; 2]) -> String {
     format!("{a} in 2.5D, {b} in 3D")
 }
 
-/// Without the loss of the copper, which only 2.5D has.
+/// Without the loss of the copper, which [`compare_copper`] is for.
 fn preset_for_both(preset: ViaPreset) -> ViaConfig {
     ViaConfig { resolution_m: CELL_M, copper_roughness_m: None, ..ViaConfig::from_preset(preset) }
 }
@@ -214,6 +214,12 @@ pub(crate) const WITH_LOSS: [ViaPreset; 2] = [ViaPreset::FourLayer, ViaPreset::S
 pub(crate) async fn compare_loss(env: Env, preset: ViaPreset) -> Result<Report, String> {
     let with = preset_for_both(preset);
     let without = ViaConfig { stackup: with.stackup.clone().without_loss(), ..with.clone() };
+    compare_lost(env, [with, without], 0.06).await
+}
+
+/// What S21 loses from the second via to the first, which 2.5D may have more or less of than 3D by `most`.
+async fn compare_lost(env: Env, [with, without]: [ViaConfig; 2], most: f64) -> Result<Report, String> {
+    let limits = 1.0 - most..=1.0 + most;
     let with = Solved::new(&env, with).await?;
     let without = Solved::new(&env, without).await?;
     let s21 = |solved: &Solved| solved.sparams.each_ref().map(|s| s.s21_db());
@@ -223,9 +229,23 @@ pub(crate) async fn compare_loss(env: Env, preset: ViaPreset) -> Result<Report, 
     let [in_25d, in_3d] = lost_db(10.0).map(|db| format!("{db:.2} dB"));
     report.summary = format!("{} lost at 10 GHz", both_text([in_25d, in_3d]));
     report.metrics = [10.0, 20.0]
-        .map(|ghz| checks::ratio(&format!("Lost at {ghz} GHz, 2.5D to 3D"), lost_db(ghz), (1.0, "dB"), 0.94..=1.06))
+        .map(|ghz| checks::ratio(&format!("Lost at {ghz} GHz, 2.5D to 3D"), lost_db(ghz), (1.0, "dB"), limits.clone()))
         .to_vec();
     Ok(report)
+}
+
+/// What rough copper takes from S21, compared as in [`compare_loss`]. The traces are half as long again as those of
+/// the preset, as most of this is lost there.
+pub(crate) async fn compare_copper(env: Env) -> Result<Report, String> {
+    let preset = preset_for_both(ViaPreset::FourLayer);
+    let without = ViaConfig {
+        entry_length_m: 1.5 * preset.entry_length_m,
+        exit_length_m: 1.5 * preset.exit_length_m,
+        duration_s: 1.2 * preset.duration_s,
+        ..preset
+    };
+    let with = ViaConfig { copper_roughness_m: Some(3e-6), ..without.clone() };
+    compare_lost(env, [with, without], 0.1).await
 }
 
 /// How much the impedance changes from one via to another says whether both solvers use what differs alike, even where

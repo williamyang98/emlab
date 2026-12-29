@@ -734,8 +734,8 @@ pub struct ViaConfig {
     #[serde(default)]
     pub antipad_shape: AntipadShape,
     /// Roughness of the copper of the traces and the ground beside them (metres): Rz, as in data sheets of foils. 0 is
-    /// smooth copper, which still has a loss from its skin effect. `None` is copper without any loss. Only 2.5D has
-    /// this loss: in 3D, all copper is perfect.
+    /// smooth copper, which still has a loss from its skin effect. `None` is copper without any loss. In 3D, the
+    /// barrel, the pads and the planes have it too.
     #[serde(default)]
     pub copper_roughness_m: Option<f64>,
     /// Ground vias on a ring round each signal barrel, returning its current between the planes.
@@ -790,6 +790,11 @@ impl ViaConfig {
         let layer = self.stackup.layers.get(self.feed_idx(end)?)?;
         let conductivity_s_m = f64::from(layer.conductivity_s_m()?);
         self.copper_roughness_m.map(|roughness_m| CopperSurface { conductivity_s_m, roughness_m })
+    }
+
+    /// The surface of all copper in 3D, where there is only one: that of the entry trace.
+    fn copper_surface_3d(&self) -> Option<CopperSurface> {
+        self.copper_surface(FeedEnd::Entry)
     }
 
     /// The baseline 4-layer FR-4 coaxial via at a chosen cell resolution (metres).
@@ -3480,6 +3485,7 @@ impl ViaConfig {
             _ => "_n",
         };
         let mut scene = ContinuousScene::new();
+        scene.copper_surface = self.copper_surface_3d();
 
         // 1. Dielectric and optional surface soldermask layers across the full stackup, each
         // filling in round the traces of a signal layer beside it.
@@ -4136,6 +4142,18 @@ mod tests {
     use super::*;
 
     /// The page's list of layers and scripts edit the stackup like this.
+    /// 3D has one surface for all copper, with the loss that the design asks for.
+    #[test]
+    fn the_scene_has_the_loss_of_the_copper() {
+        let smooth = ViaConfig::from_preset(crate::ViaPreset::FourLayer);
+        for copper_roughness_m in [None, Some(0.0), Some(3e-6)] {
+            let via = ViaConfig { copper_roughness_m, ..smooth.clone() };
+            let (scene, discrete, _) = via.mesh().unwrap();
+            assert_eq!(scene.copper_surface.map(|copper| copper.roughness_m), copper_roughness_m);
+            assert_eq!(discrete.copper_surface, scene.copper_surface);
+        }
+    }
+
     #[test]
     fn a_via_stays_on_its_layers_when_the_stackup_changes() {
         let mut via = ViaConfig {

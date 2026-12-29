@@ -19,18 +19,6 @@ impl ViaConfig {
         }
     }
 
-    /// `self` with the settings of `other` that only 2.5D uses: the loss of the copper.
-    pub fn with_25d_settings_of(&self, other: &Self) -> Self {
-        Self { copper_roughness_m: other.copper_roughness_m, ..self.clone() }
-    }
-
-    /// Whether 3D gives the same for both.
-    pub fn is_same_in_3d(&self, other: &Self) -> bool {
-        // Most often they are equal, or differ in more
-        self == other
-            || (self.copper_roughness_m != other.copper_roughness_m && self.with_25d_settings_of(other) == *other)
-    }
-
     /// What was changed since `before`, such as `Da 1.00 → 1.20 mm`. Only empty if the designs are equal.
     pub fn changes_since(&self, before: &Self, unit: LengthUnit) -> Vec<String> {
         if self == before {
@@ -149,15 +137,6 @@ impl ViaConfig {
 mod tests {
     use super::*;
     use crate::{TraceWidth, ViaPreset, ViaSpan};
-
-    #[test]
-    fn the_loss_of_the_copper_changes_nothing_in_3d() {
-        let via = ViaConfig::from_preset(ViaPreset::FourLayer);
-        let rough = ViaConfig { copper_roughness_m: Some(2e-6), ..via.clone() };
-        assert!(via.is_same_in_3d(&rough) && via.is_same_in_3d(&via));
-        assert!(!via.is_same_in_3d(&ViaConfig { pad_diameter_m: 0.7e-3, ..rough }));
-        assert!(!via.is_same_in_3d(&ViaConfig { pad_diameter_m: 0.7e-3, ..via.clone() }));
-    }
 
     #[test]
     fn changes_name_what_was_edited() {

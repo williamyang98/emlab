@@ -162,7 +162,7 @@ pub(super) fn tables_ui(
     });
     fields.unit = *unit;
     table(ui, "via_design:traces", |ui| traces_ui(ui, config, selected, fields));
-    ui::panel_body(ui, |ui| copper_loss_ui(ui, &mut config.copper_roughness_m, Some("2.5D")));
+    ui::panel_body(ui, |ui| copper_loss_ui(ui, &mut config.copper_roughness_m));
     let kind = config.via_kind().label();
     ui::title_bar(ui, "Copper Layers and Signal Via", |ui| ui.weak(kind));
     let place = table(ui, "via_design:copper", |ui| copper_ui(ui, config, selected, fields));
@@ -885,10 +885,10 @@ mod tests {
         type_into(&mut h, "Roughness, traces", "2.5");
         assert!((h.state().config.copper_roughness_m.unwrap() - 2.5e-6).abs() < 1e-12);
         h.state().config.validate().unwrap();
-        click(&mut h, "Copper loss (2.5D)");
+        click(&mut h, "Copper loss");
         assert_eq!(h.state().config.copper_roughness_m, None);
         assert!(h.query_by_label("Roughness, traces").is_none());
-        click(&mut h, "Copper loss (2.5D)");
+        click(&mut h, "Copper loss");
         assert_eq!(h.state().config.copper_roughness_m, Some(0.0));
     }
 

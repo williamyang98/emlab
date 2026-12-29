@@ -234,7 +234,7 @@ impl ViaPage {
         let live = self.driver().and_then(FdtdDriver::live_results);
         match (self.fdtd_run(), live) {
             (Some(run), _) if run.is_current => Some(run),
-            (_, Some((config, results))) if config.is_same_in_3d(&self.design.via) => {
+            (_, Some((config, results))) if *config == self.design.via => {
                 Some(ComparedRun { run: results.measurements(config), is_current: true })
             }
             (run, _) => run,
@@ -244,8 +244,7 @@ impl ViaPage {
     /// What was changed since the last 3D results.
     fn changes_since_3d(&self) -> Option<String> {
         let (config, _) = self.driver()?.latest()?;
-        let design = self.design.via.with_25d_settings_of(config);
-        Some(short_list(&design.changes_since(config, self.designer.unit)))
+        Some(short_list(&self.design.via.changes_since(config, self.designer.unit)))
     }
 
     /// Why 3D didn't run, if it didn't.

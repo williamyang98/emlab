@@ -43,7 +43,7 @@ Both have the notch of a stub at the right frequency, to within the 1 GHz betwee
 
 ## The whole via: 2.5D and 3D
 
-Each preset, with cells of 0.1 mm in 3D. All are FR-4 with a loss tangent of 0.02, and perfect copper, as 3D has no other. The difference is the RMS between the two TDR curves over the via. $S_{21}$ is the lowest value in the band that the app judges a via by (`s11_limit_ghz`).
+Each preset, with cells of 0.1 mm in 3D. All are FR-4 with a loss tangent of 0.02, and perfect copper. The difference is the RMS between the two TDR curves over the via. $S_{21}$ is the lowest value in the band that the app judges a via by (`s11_limit_ghz`).
 
 | Preset | TDR difference | $S_{21}$ in 2.5D | $S_{21}$ in 3D |
 | --- | ---: | ---: | ---: |
@@ -90,6 +90,33 @@ $|S_{21}|$. The solvers already differ a little without it, so only the differen
 
 Most of it is lost in the 14 mm of traces, not in the via. The [leak between the planes](../design/via_25d_solver) has
 no loss in 2.5D. That can stay: the via between striplines, which passes the most planes, doesn't lose too little.
+
+### Loss of the copper {#loss-of-the-copper}
+
+The same for the copper: each via with its loss and with perfect copper. A test runs the 4-layer, through-hole preset
+with traces half as long again, 21 mm in all, and an $R_z$ of 3 µm:
+
+| Frequency | 2.5D | 3D | Difference | Limit |
+| ---: | ---: | ---: | ---: | ---: |
+| 10 GHz | 0.222 dB | 0.231 dB | −4.0 % | 10 % |
+| 20 GHz | 0.384 dB | 0.407 dB | −5.7 % | 10 % |
+
+These ran once, by hand, with the 14 mm of traces of the presets. Each has the loss in 2.5D and then in 3D:
+
+| Preset | Copper | 10 GHz | 20 GHz |
+| --- | --- | ---: | ---: |
+| 4-layer, through-hole | Smooth | 0.092 and 0.096 dB | 0.135 and 0.139 dB |
+| | $R_z$ of 3 µm | 0.151 and 0.155 dB | 0.276 and 0.281 dB |
+| 4-layer, through-hole, differential | Smooth | 0.107 and 0.111 dB | 0.148 and 0.158 dB |
+| | $R_z$ of 3 µm | 0.185 and 0.183 dB | 0.307 and 0.326 dB |
+| 6-layer, stripline to stripline | Smooth | 0.077 and 0.079 dB | 0.108 and 0.119 dB |
+| | $R_z$ of 3 µm | 0.128 and 0.132 dB | 0.225 and 0.257 dB |
+
+- **3D most often loses a little more.** There the barrel, pads and planes have a loss too. In 2.5D only the traces do.
+- **The difference depends on the frequency.** The echoes between the ports and the via make $S_{21}$ go up and down, and
+  not at quite the same frequencies in both. At 15 GHz, 3D loses 10 to 15 % more for the first preset.
+- **Finer cells bring 3D closer.** With cells of 0.07 instead of 0.1 mm, the first preset is within 2.5 % at 10 and
+  20 GHz, and 8 to 12 % off at 15 GHz.
 
 ### Wide antipads of a pair
 
@@ -141,7 +168,7 @@ The formula for a ring of thin return vias is within 0.5 % of the 2D solver. Wit
 | --- | --- | --- |
 | `engine/board_scenarios/src/impedora.rs` | 2.5D and 3D against Impedora | 2.5D only |
 | `data/simulated/impedora_vias/cases.json` | Impedora's vias, with their curves beside it | Yes |
-| `engine/board_scenarios/src/presets.rs` | 2.5D and 3D, for all presets, with different layers, and with loss | No, needs a GPU |
+| `engine/board_scenarios/src/presets.rs` | 2.5D and 3D, for all presets, with different layers, and with the loss of the dielectric or the copper | No, needs a GPU |
 | `engine/via_3d/tests/via_pipeline.rs` | 3D and 2D, also for a pair | Meshes only |
 | `engine/ec_fdtd_scenarios/src/cases/coax_via.rs` | 3D and 2D, with four cell sizes | No, needs a GPU |
 | `engine/ec_fdtd_scenarios/tests/coax_via.rs` | How they get closer with finer cells | No, needs a GPU |

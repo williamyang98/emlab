@@ -166,13 +166,13 @@ fn gpu_both_solvers_run_from_one_design_and_say_what_they_are_of() {
     wait_for_25d(&mut h);
     assert_eq!(h.state().chip(), "Both up to date");
 
-    // 4. The loss of the copper is only in 2.5D, so 3D needs no new run
+    // 4. Both have the loss of the copper
     h.state_mut().page.design_mut().copper_roughness_m = Some(3e-6);
     h.run_steps(2);
     assert!(!h.state().page.is_25d_solved());
     wait_for_25d(&mut h);
-    assert_eq!(h.state().chip(), "Both up to date");
-    assert!(h.query_by_label_contains("3D is of the design before").is_none());
+    assert_eq!(h.state().page.status(0.0).fdtd, Fit::Outdated);
+    assert!(h.query_by_label_contains("loss of the copper").is_some());
 }
 
 #[test]
@@ -274,6 +274,8 @@ fn gpu_the_button_beside_a_size_tunes_it_and_says_how_it_ended() {
 fn harness_3d() -> Page {
     let mut h = harness();
     h.state_mut().page.design_mut().duration_s = 0.4e-9;
+    // The loss of the copper makes these runs a quarter slower
+    h.state_mut().page.design_mut().copper_roughness_m = None;
     h.state_mut().page.optimiser_solver = ViaSolver::Fdtd3d;
     wait_for_25d(&mut h);
     h

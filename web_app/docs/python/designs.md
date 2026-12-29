@@ -417,8 +417,8 @@ for loss_tangent in (DIELECTRIC_LOSS_TANGENT["FR-4"], DIELECTRIC_LOSS_TANGENT["R
 # None: -0.31 dB at 10 GHz
 ```
 
-**The copper of the traces has loss if `copper_roughness_m` is given**, in 2.5D only. It is Rz, as in the data sheet of
-a foil: 0 is smooth copper, which the presets have. `None` is perfect copper, as vias have in 3D:
+**The copper has loss if `copper_roughness_m` is given**: that of the traces, and in 3D all of it. It is Rz, as in the
+data sheet of a foil: 0 is smooth copper, which the presets have. `None` is perfect copper:
 
 ```python
 for roughness_m in (None, 0.0, 3e-6):

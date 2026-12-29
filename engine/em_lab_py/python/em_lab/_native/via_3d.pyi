@@ -363,7 +363,7 @@ class ViaConfig:
           layers without a trace. `layers` has what single layers have of their own (see `with_layer`).
         - `antipad_shape="slot"` makes one slot round both barrels of a pair, as wide as the antipads,
           instead of a circle round each. A single via ignores it.
-        - `copper_roughness_m` gives the traces the loss of real copper, in 2.5D only. It is Rz, as in
+        - `copper_roughness_m` gives the copper its loss: that of the traces, and in 3D all of it. It is Rz, as in
           data sheets of foils: 0 is smooth copper, 2 to 4 µm low-profile foil, and `None` no loss.
         - `pour` sets the clearance and fence of the ground copper on the layers the stackup
           pours (see `with_poured_feeds`), and `return_vias` is the ring of ground
@@ -507,7 +507,7 @@ class ViaConfig:
     def copper_roughness_m(self) -> float | None:
         """Roughness of the copper of the traces and the ground beside them: Rz, as in data sheets of foils. 0 is
         smooth copper, which still has a loss from its skin effect, and `None` is copper without any loss.
-        Only 2.5D has this loss: in 3D, all copper is perfect."""
+        In 3D, the barrel, the pads and the planes have it too."""
     def slot_layers(self) -> list[int]:
         """The layers where the antipad is a slot."""
     @property

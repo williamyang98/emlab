@@ -1074,7 +1074,7 @@ impl PyViaConfig {
 
     /// Roughness of the copper of the traces and the ground beside them: Rz, as in data sheets of foils. 0 is
     /// smooth copper, which still has a loss from its skin effect, and `None` is copper without any loss.
-    /// Only 2.5D has this loss: in 3D, all copper is perfect.
+    /// In 3D, the barrel, the pads and the planes have it too.
     #[getter]
     fn copper_roughness_m(&self) -> Option<f64> {
         self.inner.copper_roughness_m

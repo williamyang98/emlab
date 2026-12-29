@@ -46,7 +46,7 @@ impl Solver3d for Via3d {
     }
 
     fn gives_the_same(a: &ViaConfig, b: &ViaConfig) -> bool {
-        a.is_same_in_3d(b)
+        a == b
     }
 
     fn is_complete(results: &ViaResults) -> bool {

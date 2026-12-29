@@ -15,7 +15,7 @@ Each cell has the largest difference. "Missing" is where a new case would help.
 | [Gap in a plane](./traces) | Missing | 2.5D and 3D: 8.5 % | Missing | Only as part of the USB pair | Missing |
 | [Antenna](./antennas) | 3D: 5 % in frequency | Missing | Missing | Missing | Missing |
 | [Hatched plane](./lines#hatched-planes) | Missing | 2D and 3D, what it adds to the impedance: 2.9 % | Single trace in 2D: 0.3 % | Missing | Pair in 2D: 10 %, what its place changes: 1.2 % |
-| Losses | In a material: 1.3 %. In copper, 2D: 3.8 %, 3D: 5.2 % | [2D and 3D lines](./lines#loss): 7.4 %, [2.5D and 3D vias](./vias#loss-of-the-dielectric): 4.4 % | [Copper over a hatched plane](./lines#against-what-others-published), 2D: 4 % | Missing | Missing |
+| Losses | In a material: 1.3 %. In copper, 2D: 3.8 %, 3D: 5.2 % | [2D and 3D lines](./lines#loss): 7.4 %, [2.5D and 3D vias](./vias#loss-of-the-dielectric): 5.7 % | [Copper over a hatched plane](./lines#against-what-others-published), 2D: 4 % | Missing | Missing |
 
 The columns are in order of how much they prove:
 
@@ -32,7 +32,7 @@ The differences are from 26 to 29 December 2026. The tests only hold the limits,
 1. **A measured pair over a solid plane**: S-parameters or a TDR curve, with its layout and stackup. USB, Ethernet and most other fast signals are pairs. The one that we have is over a hatched plane, with nominal dimensions, and only its impedance is known.
 2. **A measured via**, best of all once with a stub and once without.
 3. **A second measured board with a single trace.** With only one, we can't tell if its 10 % are from us or from that board.
-4. **A measured line that is long enough to show losses.** Lines, and vias in 2.5D, have loss in the copper too, but how roughness adds to it is from the literature.
+4. **A measured line that is long enough to show losses.** Lines and vias have loss in the copper too, but how roughness adds to it is from the literature.
 5. **An antenna** whose dimensions and measurement are both published.
 
 `data/README.md` has the steps for adding a measured board, which licences rule one out, and how to quote numbers from a paper that can't be shared.
