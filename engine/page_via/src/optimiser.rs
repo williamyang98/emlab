@@ -8,6 +8,7 @@ use egui_plot::{
     uniform_grid_spacer,
 };
 use pcb_stackup::LengthUnit;
+use visualiser_ui::report::{PlotData, PlotSeries};
 use visualiser_ui::ui::{self, Palette, icons, theme};
 
 
@@ -300,11 +301,21 @@ fn sparam_graph_ui<R: OptimisedResults>(
         for (i, (ui, name)) in columns.iter_mut().zip(sparam_names(config)).enumerate() {
             // Where the curves are not: S11 starts low, S21 starts at the top.
             let corner = [Corner::RightBottom, Corner::LeftBottom][i];
+            let curves: Vec<_> = lines
+                .iter()
+                .filter_map(|line| {
+                    let sparams = measured(line.point).sparams?;
+                    let mut curve = if i == 0 { sparams.s11_db() } else { sparams.s21_db() };
+                    curve.retain(|&[f, _]| full_band || f <= limit_ghz);
+                    Some((line, curve))
+                })
+                .collect();
+            let [x_label, y_label] = ["Frequency (GHz)".to_owned(), format!("|{name}| (dB)")];
             let mut plot = Plot::new(("via_optimiser_sparams", i, full_band))
                 .grid_color(ui::Palette::of_ui(ui).plot_axis)
                 .legend(Legend::default().position(corner))
-                .x_axis_label("Frequency (GHz)")
-                .y_axis_label(format!("|{name}| (dB)"))
+                .x_axis_label(x_label.as_str())
+                .y_axis_label(y_label.as_str())
                 .height(height);
             if !full_band {
                 // The default grid only labels decades, which leaves one label in this range.
@@ -324,22 +335,19 @@ fn sparam_graph_ui<R: OptimisedResults>(
                             .border_width(0.0),
                     );
                 }
-                for line in &lines {
-                    let Some(sparams) = measured(line.point).sparams else {
-                        continue;
-                    };
-                    let mut curve = if i == 0 {
-                        sparams.s11_db()
-                    } else {
-                        sparams.s21_db()
-                    };
-                    curve.retain(|&[f, _]| full_band || f <= limit_ghz);
+                for (line, curve) in &curves {
                     plot.line(
-                        Line::new(&line.name, PlotPoints::from(curve))
+                        Line::new(&line.name, PlotPoints::from(curve.clone()))
                             .width(line.width)
                             .color(line.color),
                     );
                 }
+            });
+            ui::copy_data_button(ui, || {
+                // The others are only there for context
+                let named = curves.into_iter().filter(|(line, _)| !line.name.is_empty());
+                let series = named.map(|(line, curve)| PlotSeries::solid(line.name.as_str(), curve)).collect();
+                PlotData { title: name.to_owned(), x_label, y_label, series }
             });
         }
     });
@@ -380,11 +388,12 @@ fn score_graph_ui<R: OptimisedResults>(ui: &mut egui::Ui, engine: &ViaOptimiser<
             MarkerShape::Diamond,
         ),
     ];
+    let [x_label, y_label] = ["Run", "Score (Ω), lower is better"];
     Plot::new("via_optimiser_scores")
         .grid_color(ui::Palette::of_ui(ui).plot_axis)
         .legend(Legend::default())
-        .x_axis_label("Run")
-        .y_axis_label("Score (Ω), lower is better")
+        .x_axis_label(x_label)
+        .y_axis_label(y_label)
         .x_grid_spacer(uniform_grid_spacer(|_| [1.0, 5.0, 10.0]))
         .x_axis_formatter(|mark, _| {
             if mark.value >= 1.0 && mark.value.fract() == 0.0 {
@@ -399,7 +408,7 @@ fn score_graph_ui<R: OptimisedResults>(ui: &mut egui::Ui, engine: &ViaOptimiser<
         .height(ui.available_height().max(160.0))
         .show(ui, |plot| {
             plot.line(
-                Line::new("Best so far", PlotPoints::from(best_so_far))
+                Line::new("Best so far", PlotPoints::from(best_so_far.clone()))
                     .width(1.4)
                     .style(LineStyle::dashed_dense())
                     .color(theme::series(2, dark)),
@@ -426,6 +435,15 @@ fn score_graph_ui<R: OptimisedResults>(ui: &mut egui::Ui, engine: &ViaOptimiser<
                     .color(muted),
             );
         });
+    ui::copy_data_button(ui, || PlotData {
+        title: "Scores".to_owned(),
+        x_label: x_label.to_owned(),
+        y_label: y_label.to_owned(),
+        series: vec![
+            PlotSeries::solid("This run", (0..points.len()).map(at).collect()),
+            PlotSeries::dashed("Best so far", best_so_far),
+        ],
+    });
 }
 
 impl OptimiserForm {

@@ -1,11 +1,12 @@
 //! Tabbed cartesian and polar plot views.
 
-use egui::{AsIdSalt, Ui};
+use egui::{AsIdSalt, Rect, Role, Ui, UiBuilder, WidgetInfo, vec2};
 use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints};
 
 use super::chrome::{page_tabs, tab};
+use super::material::icon_button;
 use super::panels::padded;
-use super::theme::{self, Palette};
+use super::theme::{self, CONTROL_HEIGHT, Palette, icons};
 
 use crate::{
     plot_panel::{PolarPlotState, render_polar_plot},
@@ -53,6 +54,41 @@ pub fn tab_strip<'a>(
         .inner
 }
 
+/// The button that copies the data of the plot which `ui` has just drawn. It is in the corner between the two axes,
+/// where every plot has room for it, and nothing it would cover. Not needed after [`cartesian_plot`] or a polar plot,
+/// which have it already.
+///
+/// `data` is only asked for on a click. It has what was solved or measured, without lines such as the target.
+pub fn copy_data_button(ui: &mut Ui, data: impl FnOnce() -> PlotData) {
+    copy_button_in_corner(ui, ui.min_rect(), || data().to_table_text());
+}
+
+/// A button in the lower left corner of `rect` that copies `text`, and shows for a moment that it did.
+pub(crate) fn copy_button_in_corner(ui: &mut Ui, rect: Rect, text: impl FnOnce() -> String) {
+    const SHOWN_S: f64 = 1.5;
+    let size = vec2(CONTROL_HEIGHT, CONTROL_HEIGHT);
+    let corner = Rect::from_min_size(rect.left_bottom() - vec2(0.0, size.y), size);
+    let mut ui = ui.new_child(UiBuilder::new().id_salt("copy_data").max_rect(corner));
+    // Not its plain id, which is the same in every column beside each other
+    let id = ui.unique_id();
+    let now = ui.input(|i| i.time);
+    let copied_at = ui.data(|data| data.get_temp::<f64>(id));
+    let left_s = copied_at.map(|at| at + SHOWN_S - now).filter(|left| *left > 0.0);
+    if let Some(left) = left_s {
+        ui.ctx().request_repaint_after_secs(left as f32);
+    }
+    let icon = if left_s.is_some() { icons::ICON_CHECK } else { icons::ICON_CONTENT_COPY };
+    let button = ui.add(icon_button(icon));
+    let is_enabled = ui.is_enabled();
+    button.widget_info(|| WidgetInfo::labeled(Role::Button, is_enabled, "Copy data"));
+    let help = if left_s.is_some() { "Copied" } else { "Copy data: the points of each line, to paste into a spreadsheet" };
+    if button.on_hover_text(help).clicked() {
+        ui.ctx().copy_text(text());
+        ui.data_mut(|data| data.insert_temp(id, now));
+        ui.ctx().request_repaint();
+    }
+}
+
 /// Line chart of `plot`, filling the available height. Dashed series draw dashed.
 pub fn cartesian_plot(ui: &mut Ui, id_salt: impl AsIdSalt, plot: &PlotData) {
     let dark = ui.visuals().dark_mode;
@@ -84,6 +120,7 @@ pub fn cartesian_plot_in_colors(
                 plot_ui.line(line);
             }
         });
+    copy_data_button(ui, || plot.clone());
 }
 
 /// Draws `item` as a cartesian chart or a polar pattern.

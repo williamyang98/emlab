@@ -4,6 +4,7 @@
 
 use egui::{Color32, Rect, Sense, Shape, Stroke, StrokeKind, UiBuilder, vec2};
 use egui_plot::{Line, LineStyle, Plot, PlotPoints, Polygon, VLine, uniform_grid_spacer};
+use visualiser_ui::report::{PlotData, PlotSeries};
 use visualiser_ui::ui::{self, Tone};
 
 use super::{PcbImportPage, draw::BoardColors, impedance::Picked, results::shown_profile, timeline::{Stop, Timeline, bar_color}};
@@ -237,6 +238,13 @@ impl PcbImportPage {
                 .y_axis_label(y)
         };
 
+        let data = |title: &str, [x, y]: [&str; 2], series: Vec<PlotSeries>| PlotData {
+            title: title.to_owned(),
+            x_label: x.to_owned(),
+            y_label: y.to_owned(),
+            series,
+        };
+
         let mut picked = None;
         let frame;
         match self.plot_tab {
@@ -256,7 +264,8 @@ impl PcbImportPage {
                 let selected_via = self.selected_via;
                 // A zoom isn't kept for a trace of another length
                 let id = format!("pcb_import_impedance:{max_d}");
-                let plot = new_plot(&id, "Distance along trace (mm)", "Impedance (Ω)")
+                let labels = ["Distance along trace (mm)", "Impedance (Ω)"];
+                let plot = new_plot(&id, labels[0], labels[1])
                     // The TDR goes on into the port, which would leave less room for the trace
                     .default_x_bounds(0.0, max_d)
                     .y_grid_spacer(uniform_grid_spacer(|_| [100.0, 20.0, 5.0]))
@@ -299,6 +308,13 @@ impl PcbImportPage {
                         }
                     });
                 frame = *plot.transform.frame();
+                ui::copy_data_button(ui, || {
+                    let of_places = self::steps(&solved.stops, |picked| ((), impedance_of(res, picked)));
+                    let of_places = of_places.into_iter().flat_map(|(_, points)| points).collect();
+                    let series =
+                        [PlotSeries::solid("Trace", of_places), PlotSeries::solid("TDR", res.tdr_by_distance_mm.clone())];
+                    data("Impedance", labels, series.into())
+                });
                 if plot.response.clicked()
                     && let Some(pos) = plot.response.interact_pointer_pos()
                 {
@@ -328,14 +344,19 @@ impl PcbImportPage {
                     .collect();
                 let [s11_color, s21_color] =
                     [0, 1].map(|i| ui::ViewportPalette::of_ui(ui).probe(i));
-                let plot = new_plot("pcb_import_sparams", "Frequency (GHz)", "Magnitude (dB)");
+                let labels = ["Frequency (GHz)", "Magnitude (dB)"];
+                let plot = new_plot("pcb_import_sparams", labels[0], labels[1]);
                 // Numbers at every 20 dB
                 let plot = plot.y_grid_spacer(uniform_grid_spacer(|_| [100.0, 20.0, 5.0]));
                 let plot = plot.show(ui, |p| {
-                        p.line(Line::new("|S11|", PlotPoints::from(s11_db)).color(s11_color));
-                        p.line(Line::new("|S21|", PlotPoints::from(s21_db)).color(s21_color));
+                        p.line(Line::new("|S11|", PlotPoints::from(s11_db.clone())).color(s11_color));
+                        p.line(Line::new("|S21|", PlotPoints::from(s21_db.clone())).color(s21_color));
                     });
                 frame = *plot.transform.frame();
+                ui::copy_data_button(ui, || {
+                    let series = [PlotSeries::solid("|S11|", s11_db), PlotSeries::solid("|S21|", s21_db)];
+                    data("S-Parameters", labels, series.into())
+                });
             }
         }
         (picked, Some(frame))

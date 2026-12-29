@@ -14,6 +14,7 @@ use egui::{Align, Color32, Layout, RichText};
 use egui_extras::{Column, TableBuilder};
 use egui_plot::{HLine, Legend, Line, LineStyle, MarkerShape, Plot, PlotPoints, Points};
 
+use visualiser_ui::report::{PlotData, PlotSeries};
 use visualiser_ui::ui::{self, MetricRow, Tone};
 
 use crate::run_state_view::run_state_tone;
@@ -405,6 +406,25 @@ pub fn render_cell_size_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
                 );
             }
         });
+    ui::copy_data_button(ui, || {
+        let of_mesh = |mesh: LineMeshKind| {
+            let mut points: Vec<[f64; 2]> = rows
+                .iter()
+                .filter(|r| r.spec.mesh == mesh)
+                .filter_map(|r| Some([r.spec.resolution_m * 1e3, r.measured()?]))
+                .collect();
+            points.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            PlotSeries::solid(mesh.label(), points)
+        };
+        let at_zero = extrapolated.map(|z| [0.0, z]);
+        let at_zero = PlotSeries::solid("Extrapolated to 0 mm", Vec::from_iter(at_zero));
+        PlotData {
+            title: "Z0 vs cell size".to_owned(),
+            x_label: "Cell size at the conductors (mm)".to_owned(),
+            y_label: "Z0 (Ω)".to_owned(),
+            series: LineMeshKind::ALL.map(of_mesh).into_iter().chain([at_zero]).collect(),
+        }
+    });
 }
 
 /// `Z0(f)` over the measured band for every mesh, with Hammerstad-Jensen.
@@ -439,6 +459,15 @@ pub fn render_spectrum_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
                 }
             }
         });
+    ui::copy_data_button(ui, || {
+        let measured = rows.iter().filter_map(|r| Some(PlotSeries::solid(r.spec.label(), r.point?.z0_curve.clone())));
+        PlotData {
+            title: "Z0(f) per mesh".to_owned(),
+            x_label: "Frequency (GHz)".to_owned(),
+            y_label: "Z0 (Ω)".to_owned(),
+            series: measured.collect(),
+        }
+    });
 }
 
 /// Splits a sampled curve where the spacing jumps to more than twice its smallest step.

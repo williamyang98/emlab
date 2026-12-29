@@ -305,6 +305,9 @@ pub fn render_polar_plot(
         pal.text,
     );
 
+    // The corner that has neither the legend nor a readout
+    crate::ui::plots::copy_button_in_corner(ui, rect.shrink(4.0), || plot.to_table_text());
+
     // Interactive hover readout
     if let Some(pointer) = response.hover_pos() {
         let rel = pointer - center;

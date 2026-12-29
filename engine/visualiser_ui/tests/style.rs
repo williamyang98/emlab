@@ -7,7 +7,9 @@
 use egui_kittest::{Harness, kittest::Queryable as _};
 use visualiser_ui::{
     kittest::gpu_setup,
+    plot_panel::PolarPlotState,
     profiler_panel::SharedProfiler,
+    report::{PlotData, PlotSeries, PolarPlotData, PolarPlotSeries},
     ui::{self, StyleGallery, ViewBar, ViewTab, theme},
 };
 
@@ -208,4 +210,52 @@ fn a_narrow_view_bar_shows_the_shared_tabs_as_icons() {
     assert_eq!(narrow[0], wide[0], "the page's own tabs keep their titles");
     assert!(narrow[1] < wide[1] / 2.0, "{narrow:?} {wide:?}");
     assert_eq!(resize(900.0), (false, wide));
+}
+
+#[test]
+fn every_plot_copies_its_own_data() {
+    let [title, x_label, y_label] = ["Impedance", "f (GHz)", "Z0 (Ω)"].map(str::to_owned);
+    let series = vec![PlotSeries::solid("3D", vec![[1.0, 50.5], [2.0, 51.0]])];
+    let plot = PlotData { title, x_label, y_label, series };
+    let polar = PolarPlotData {
+        title: "Elevation".to_owned(),
+        unit_label: "dBi".to_owned(),
+        floor_db: -30.0,
+        ceil_db: None,
+        series: vec![PolarPlotSeries::solid("Live", vec![[-90.0, 1.0], [0.0, 7.5]])],
+    };
+    let expected = [plot.to_table_text(), polar.to_table_text(), plot.to_table_text()];
+    let mut harness = Harness::builder()
+        .with_size([1500.0, 400.0])
+        .with_context_setup(theme::install)
+        .build_ui_state(
+            |ui, state: &mut PolarPlotState| {
+                ui.columns(3, |columns| {
+                    ui::cartesian_plot(&mut columns[0], "first", &plot);
+                    ui::plot_view(&mut columns[1], "polar", ui::PlotItem::Polar(&polar), state);
+                    ui::cartesian_plot(&mut columns[2], "last", &plot);
+                });
+            },
+            PolarPlotState::default(),
+        );
+    harness.run();
+    for (i, expected) in expected.iter().enumerate() {
+        let mut buttons: Vec<_> = harness.get_all_by_label("Copy data").collect();
+        buttons.sort_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
+        assert_eq!(buttons.len(), 3);
+        buttons[i].click();
+        harness.step();
+        assert_eq!(copied(harness.output()), [expected.as_str()]);
+    }
+}
+
+/// What the last frame put on the clipboard.
+fn copied(output: &egui::FullOutput) -> Vec<&str> {
+    let commands = output.platform_output.commands.iter();
+    commands
+        .filter_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
 }

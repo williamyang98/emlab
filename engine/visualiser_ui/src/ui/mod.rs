@@ -46,7 +46,9 @@ pub use panels::{
     Split, foldable_panel, folded_panel, main_area, padded, panel, panel_body, numbers_button, panel_stack,
     pinned_panel, title_bar,
 };
-pub use plots::{PlotItem, cartesian_plot, cartesian_plot_in_colors, plot_tabs, plot_view, tab_strip};
+pub use plots::{
+    PlotItem, cartesian_plot, cartesian_plot_in_colors, copy_data_button, plot_tabs, plot_view, tab_strip,
+};
 pub use preset_picker::PresetPicker;
 pub use pcb_stackup::LengthUnit;
 pub use search::{SearchQuery, search_box};

@@ -5,6 +5,7 @@ use egui_plot::{
     Axis, HLine, HoverPosition, Legend, Line, LineStyle, Plot, PlotPoint, PlotPoints, PlotTransform, Span,
 };
 use rf_math::TdrRegion;
+use visualiser_ui::report::{PlotData, PlotSeries};
 use visualiser_ui::ui::{self, Palette, ViewportPalette, theme};
 
 use crate::TdrResult;
@@ -90,7 +91,7 @@ fn small_tdr_plot_ui(ui: &mut egui::Ui, id: &str, lines: &[TdrLine<'_>], target_
         .height(height)
         .allow_scroll(false)
         .allow_boxed_zoom(false)
-        .x_axis_label("Round-trip time (ps)")
+        .x_axis_label(x_label(false))
         .y_axis_label("Z (Ω)")
         .label_formatter(hover_label("ps"))
         .include_y(y_lo)
@@ -117,6 +118,27 @@ fn small_tdr_plot_ui(ui: &mut egui::Ui, id: &str, lines: &[TdrLine<'_>], target_
             }
         });
     mark_extremes(ui, &plot.transform, lines, false);
+    ui::copy_data_button(ui, || plot_data(lines, false));
+}
+
+/// The lines with a name, to copy.
+fn plot_data(lines: &[TdrLine<'_>], by_distance: bool) -> PlotData {
+    let series = lines.iter().filter(|line| !line.name.is_empty());
+    let series = series.map(|line| PlotSeries::solid(line.name.as_str(), trace_of(line.tdr, by_distance).to_vec()));
+    PlotData {
+        title: "TDR".to_owned(),
+        x_label: x_label(by_distance).to_owned(),
+        y_label: "Z (Ω)".to_owned(),
+        series: series.collect(),
+    }
+}
+
+fn trace_of(tdr: &TdrResult, by_distance: bool) -> &[[f64; 2]] {
+    if by_distance { &tdr.by_distance_mm } else { &tdr.by_time_ps }
+}
+
+fn x_label(by_distance: bool) -> &'static str {
+    if by_distance { "Distance along path (mm)" } else { "Round-trip time (ps)" }
 }
 
 /// The name of the line under the pointer, and its impedance there.
@@ -134,7 +156,7 @@ fn hover_label(x_unit: &'static str) -> impl Fn(&HoverPosition<'_>) -> Option<St
 /// at the ports themselves, as [`TdrProfile::overall`](rf_math::TdrProfile::overall) does.
 fn extremes(tdr: &TdrResult, by_distance: bool) -> Option<[[f64; 2]; 2]> {
     let (start, end) = x_range(tdr.profile.overall.as_ref()?, by_distance);
-    let trace = if by_distance { &tdr.by_distance_mm } else { &tdr.by_time_ps };
+    let trace = trace_of(tdr, by_distance);
     let inside = || trace.iter().copied().filter(|p| (start..=end).contains(&p[0]) && p[1].is_finite());
     let by_ohms = |a: &[f64; 2], b: &[f64; 2]| a[1].total_cmp(&b[1]);
     Some([inside().min_by(by_ohms)?, inside().max_by(by_ohms)?])
@@ -163,7 +185,7 @@ fn mark_extremes(ui: &egui::Ui, transform: &PlotTransform, lines: &[TdrLine<'_>]
     }
     let on_lines: Vec<_> = lines
         .iter()
-        .flat_map(|line| if by_distance { &line.tdr.by_distance_mm } else { &line.tdr.by_time_ps })
+        .flat_map(|line| trace_of(line.tdr, by_distance))
         .map(|&[x, z]| transform.position_from_point(&PlotPoint::new(x, z)))
         .collect();
     for (_, dot, ohms, down) in marks {
@@ -236,11 +258,7 @@ pub fn tdr_view_ui<'a>(ui: &mut egui::Ui, state: &mut TdrViewState, view: Option
 
     let by_distance = state.by_distance;
     let tdr = view.shaded;
-    let (x_label, ideal_series) = if by_distance {
-        ("Distance along path (mm)", &tdr.ideal_profile_distance_mm)
-    } else {
-        ("Round-trip time (ps)", &tdr.ideal_profile)
-    };
+    let ideal_series = if by_distance { &tdr.ideal_profile_distance_mm } else { &tdr.ideal_profile };
 
     let dark = ui.visuals().dark_mode;
     let pal = Palette::of_ui(ui);
@@ -309,22 +327,20 @@ pub fn tdr_view_ui<'a>(ui: &mut egui::Ui, state: &mut TdrViewState, view: Option
         ui::padded(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label("X-axis:");
-                ui.selectable_value(&mut state.by_distance, false, "Round-trip time (ps)");
-                ui.selectable_value(&mut state.by_distance, true, "Distance along path (mm)");
+                ui.selectable_value(&mut state.by_distance, false, x_label(false));
+                ui.selectable_value(&mut state.by_distance, true, x_label(true));
             });
             ui.add_space(4.0);
             let height = ui.available_height().max(160.0);
-            let trace_of = |line: &TdrLine<'a>| -> &'a [[f64; 2]] {
-                if by_distance { &line.tdr.by_distance_mm } else { &line.tdr.by_time_ps }
-            };
-            let ohms = view.lines.iter().flat_map(&trace_of).map(|p| p[1]).filter(|z| z.is_finite());
+            let points = view.lines.iter().flat_map(|line| trace_of(line.tdr, by_distance));
+            let ohms = points.map(|p| p[1]).filter(|z| z.is_finite());
             let (lowest, highest) = ohms.fold((f64::MAX, f64::MIN), |(lo, hi), z| (lo.min(z), hi.max(z)));
             // The names of the sections are above the lines
             let names = (highest - lowest) * f64::from(72.0 / (height - 72.0).max(72.0));
             let plot_resp = Plot::new((view.id, "Reflectometer (TDR)", by_distance))
                 .grid_color(ui::Palette::of_ui(ui).plot_axis)
                 .legend(Legend::default())
-                .x_axis_label(x_label)
+                .x_axis_label(x_label(by_distance))
                 .y_axis_label("Z (Ω)")
                 .label_formatter(hover_label(if by_distance { "mm" } else { "ps" }))
                 .include_y(highest + names.max(0.0))
@@ -332,7 +348,7 @@ pub fn tdr_view_ui<'a>(ui: &mut egui::Ui, state: &mut TdrViewState, view: Option
                 .show(ui, |plot_ui| {
                     for line in &view.lines {
                         plot_ui.line(
-                            Line::new(&line.name, PlotPoints::from(trace_of(line).to_vec()))
+                            Line::new(&line.name, PlotPoints::from(trace_of(line.tdr, by_distance).to_vec()))
                                 .width(line.width)
                                 .color(line.color),
                         );
@@ -444,6 +460,7 @@ pub fn tdr_view_ui<'a>(ui: &mut egui::Ui, state: &mut TdrViewState, view: Option
             }
 
             mark_extremes(ui, &transform, &view.lines, by_distance);
+            ui::copy_data_button(ui, || plot_data(&view.lines, by_distance));
 
             // Floating stats callout when hovering a region on the plot
             if let Some(idx) = plot_hovered_region

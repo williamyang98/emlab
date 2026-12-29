@@ -245,28 +245,36 @@ impl LinePage {
             "" => self.shown_name(shown),
             unit => format!("{} ({unit})", self.shown_name(shown)),
         };
+        let solved: Vec<_> = points.iter().map(|&[size, value]| [scaled(size), value]).collect();
+        let markers = [(Source::Solver2d, quick), (Source::Fdtd3d, fdtd)]
+            .map(|(source, point)| (source, format!("{} of the design", source.name()), point));
         Plot::new(("line:size_plot", x_label.as_str(), y_label.as_str()))
             .legend(Legend::default())
             .grid_color(Palette::of(dark).plot_axis)
-            .x_axis_label(x_label)
-            .y_axis_label(y_label)
+            .x_axis_label(x_label.as_str())
+            .y_axis_label(y_label.as_str())
             .height(ui.available_height().max(110.0))
             .show(ui, |plot| {
-                let solved: Vec<_> = points.iter().map(|&[size, value]| [scaled(size), value]).collect();
                 let color = Source::Solver2d.color(dark);
-                plot.line(Line::new(Source::Solver2d.name(), PlotPoints::from(solved)).width(1.8).color(color));
+                let line = Line::new(Source::Solver2d.name(), PlotPoints::from(solved.clone()));
+                plot.line(line.width(1.8).color(color));
                 let goal = HLine::new("Target", self.goals.value(shown)).color(muted);
                 plot.hline(goal.style(LineStyle::dashed_loose()));
                 if let Some(size) = size {
                     plot.vline(VLine::new("Design", size).color(muted).style(LineStyle::dotted_dense()));
                 }
-                for (source, point) in [(Source::Solver2d, quick), (Source::Fdtd3d, fdtd)] {
-                    if let Some(point) = point {
-                        let marker = Points::new(format!("{} of the design", source.name()), vec![point]);
+                for (source, name, point) in &markers {
+                    if let Some(point) = *point {
+                        let marker = Points::new(name, vec![point]);
                         plot.points(marker.radius(5.0).shape(MarkerShape::Circle).color(source.color(dark)));
                     }
                 }
             });
+        ui::copy_data_button(ui, || {
+            let of_design = markers.into_iter().map(|(_, name, point)| PlotSeries::solid(name, Vec::from_iter(point)));
+            let series = std::iter::once(PlotSeries::solid(Source::Solver2d.name(), solved)).chain(of_design).collect();
+            PlotData { title: self.shown_name(shown), x_label, y_label, series }
+        });
     }
 
     /// What the line loses over frequency, and in which of its materials.

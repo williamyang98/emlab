@@ -84,6 +84,9 @@ different from what you fill in. Use the plain egui widget unless the table name
   page. A stroke set in `ui.visuals_mut().widgets` still wins, for `ui::with_dirty_outline`.
 - **Buttons and fields are `theme::CONTROL_HEIGHT` (24 px) high**, also where `add_sized` sets a size.
 - **Plots use the palette for their grid**: `.grid_color(ui::Palette::of_ui(ui).plot_axis)`.
+- **Every plot can copy its data**, as a table for a spreadsheet. `ui::cartesian_plot` and the polar plots have the button
+  already. Where a page draws its own curves, call `ui::copy_data_button` right after `Plot::show`, in the same `ui`. Give
+  it what was solved or measured, without helpers such as the target line.
 - The palette button at the right of the view bar, or `Ctrl+Shift+G`, opens the style gallery, with
   every colour and control in both themes. A host draws its window with `StyleGallery::window_ui`.
 

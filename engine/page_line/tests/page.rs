@@ -292,6 +292,14 @@ fn gpu_the_measurements_show_one_size_and_what_3d_measured() {
     h.run_steps(2);
     step_until(&mut h, "a curve", |s| s.page.is_curve_solved());
     h.get_by_label("Z0 by Trace width W");
+    h.get_by_label("Copy data").click();
+    h.step();
+    let commands = &h.output().platform_output.commands;
+    let [egui::OutputCommand::CopyText(text)] = &commands[..] else { panic!("{commands:?}") };
+    let titles = text.lines().next().unwrap_or_default();
+    assert!(titles.starts_with("Trace width W (mm)\t2D: Z0"), "{titles}");
+    assert!(titles.contains("2D of the design"), "{titles}");
+    assert!(text.lines().count() > 5, "{text}");
     click(&mut h, "Use");
     let used = h.state().page.design().clone();
     assert_ne!(used, single());
