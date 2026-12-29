@@ -26,9 +26,8 @@ few shaders tens of thousands of times. [What it gave us](#what-it-gave-us) has 
 - **Measure a small and a large scene.** Small ones are limited by the CPU and the gaps between passes, and large ones by
   memory. The same change made one scene 34 % faster and others not at all.
 - **Repeat, and alternate old and new.** Single runs of the same code differ by a few percent, and sometimes by 10 %.
-- **Time a large scene by itself.** A via with 2.4 million cells takes about 910 µs per step alone. As the last of six scenes in one
-  run, it mostly took 1300 to 1750 µs. At some point, each pass suddenly takes twice as long, and stays that way until the program
-  ends. The GPU keeps its clocks, and nothing else uses it. We don't know the cause.
+- **Time a large scene by itself.** After other scenes in the same run, it can take up to twice as long, because of
+  [a slowdown we can't explain yet](../todo/solver_3d#speed).
 - **Write the numbers into the commit message.** The commits in the table below had none, so we had to build and time them again.
 
 ## Do less for each cell
