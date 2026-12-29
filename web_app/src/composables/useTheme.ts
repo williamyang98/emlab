@@ -1,4 +1,4 @@
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watchEffect } from "vue";
 
 export type ThemePreference = "system" | "light" | "dark";
 
@@ -6,93 +6,47 @@ export type ThemePreference = "system" | "light" | "dark";
 const THEME_STORAGE_KEY = "vitepress-theme-appearance";
 
 function storageToPreference(raw: string | null): ThemePreference {
-  if (raw === "dark" || raw === "light") {
-    return raw;
-  }
-  return "system";
+  return raw === "dark" || raw === "light" ? raw : "system";
 }
 
-function preferenceToStorage(pref: ThemePreference): string {
-  return pref === "system" ? "auto" : pref;
-}
-
-const preference = ref<ThemePreference>(
-  typeof window !== "undefined"
-    ? storageToPreference(window.localStorage.getItem(THEME_STORAGE_KEY))
-    : "system",
-);
-
-const systemPrefersDark = ref<boolean>(
-  typeof window !== "undefined" && typeof window.matchMedia === "function"
-    ? window.matchMedia("(prefers-color-scheme: dark)").matches
-    : true,
-);
-
-const resolvedTheme = computed<"dark" | "light">(() => {
-  if (preference.value === "system") {
-    return systemPrefersDark.value ? "dark" : "light";
-  }
-  return preference.value;
-});
-
-function applyToDocument(): void {
-  if (typeof document === "undefined") {
-    return;
-  }
-  const theme = resolvedTheme.value;
-  document.documentElement.dataset.theme = theme;
-  document.documentElement.classList.toggle("dark", theme === "dark");
-}
-
-function setThemePreference(next: ThemePreference): void {
-  preference.value = next;
-  if (typeof window !== "undefined") {
-    window.localStorage.setItem(THEME_STORAGE_KEY, preferenceToStorage(next));
-  }
-  applyToDocument();
-}
-
-let listenerCount = 0;
-let mediaQuery: MediaQueryList | null = null;
-
-function onMediaChange(ev: MediaQueryListEvent): void {
-  systemPrefersDark.value = ev.matches;
-  applyToDocument();
-}
-
-function onStorageChange(ev: StorageEvent): void {
-  if (ev.key === THEME_STORAGE_KEY) {
-    preference.value = storageToPreference(ev.newValue);
-    applyToDocument();
-  }
-}
-
+/** The choice of theme, which the page follows while the component that calls this is mounted. */
 export function useTheme() {
+  const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+  const systemPrefersDark = ref(mediaQuery.matches);
+  const preference = ref(storageToPreference(localStorage.getItem(THEME_STORAGE_KEY)));
+  const isDark = computed(() =>
+    preference.value === "system" ? systemPrefersDark.value : preference.value === "dark",
+  );
+
+  watchEffect(() => {
+    document.documentElement.dataset.theme = isDark.value ? "dark" : "light";
+    document.documentElement.classList.toggle("dark", isDark.value);
+  });
+
+  function setThemePreference(next: ThemePreference): void {
+    preference.value = next;
+    localStorage.setItem(THEME_STORAGE_KEY, next === "system" ? "auto" : next);
+  }
+
+  function onMediaChange(event: MediaQueryListEvent): void {
+    systemPrefersDark.value = event.matches;
+  }
+
+  // Only sent when another tab changes it, such as the docs or the workbench
+  function onStorageChange(event: StorageEvent): void {
+    if (event.key === THEME_STORAGE_KEY) {
+      preference.value = storageToPreference(event.newValue);
+    }
+  }
+
   onMounted(() => {
-    applyToDocument();
-    if (listenerCount === 0 && typeof window !== "undefined") {
-      if (typeof window.matchMedia === "function") {
-        mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
-        systemPrefersDark.value = mediaQuery.matches;
-        mediaQuery.addEventListener("change", onMediaChange);
-      }
-      window.addEventListener("storage", onStorageChange);
-      applyToDocument();
-    }
-    listenerCount += 1;
+    mediaQuery.addEventListener("change", onMediaChange);
+    window.addEventListener("storage", onStorageChange);
   });
-
   onUnmounted(() => {
-    listenerCount = Math.max(0, listenerCount - 1);
-    if (listenerCount === 0 && typeof window !== "undefined") {
-      mediaQuery?.removeEventListener("change", onMediaChange);
-      mediaQuery = null;
-      window.removeEventListener("storage", onStorageChange);
-    }
+    mediaQuery.removeEventListener("change", onMediaChange);
+    window.removeEventListener("storage", onStorageChange);
   });
 
-  return {
-    preference,
-    setThemePreference,
-  };
+  return { preference, setThemePreference };
 }

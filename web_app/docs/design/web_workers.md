@@ -136,7 +136,7 @@ Work without a loop, such as solving one matrix, runs to its end on native. Its 
 
 This is for the browser only. On native, all threads run the same program anyway.
 
-A worker runs the whole app, which is a WebAssembly file of about 30 MB. The browser has to compile that before it can run, but **only once**: the page has done it already, and sends the result to each worker with its first message.
+A worker runs the whole app, which is a WebAssembly file of about 24 MB. The browser has to compile that before it can run, but **only once**: the page has done it already, and sends the result to each worker with its first message.
 
 ```rust
 // The page, in web.rs
