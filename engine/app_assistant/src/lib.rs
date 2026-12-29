@@ -1,0 +1,19 @@
+//! Lets the user's own AI model see the running app and point at its controls, so that somebody new can ask it how to
+//! use the app. It can't change anything.
+//!
+//! - [`outline`] turns the AccessKit tree of a page into text. It needs no window.
+//! - [`tools`] are what a model can call, on a running [`egui::Context`].
+//! - [`link`] joins the app to the program that speaks to the model.
+//! - [`mcp`] is that program: MCP over stdin and stdout.
+//!
+//! A prototype, to find out what gets in the way.
+//!
+//! @design(assistant)
+
+pub mod link;
+pub mod mcp;
+pub mod outline;
+mod ring;
+pub mod tools;
+
+pub use tools::Assistant;

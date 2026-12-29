@@ -6,9 +6,18 @@ static ALLOCATOR: mem_track::TrackingAllocator = mem_track::TrackingAllocator::n
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    use app_assistant::{Assistant, link, mcp};
     use workbench_app::app::{PageId, WorkbenchApp};
 
     env_logger::init();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Started by the program that runs the user's AI model, see `app_assistant`
+    if args.first().is_some_and(|arg| arg == "mcp") {
+        let file = link::default_file().expect("a home folder");
+        let done = mcp::serve(std::io::stdin().lock(), std::io::stdout(), |tool, args| link::call(&file, tool, args));
+        return done.map_err(|e| eframe::Error::AppCreation(e.into()));
+    }
+    let has_assistant = args.iter().any(|arg| arg == "--assistant");
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -21,8 +30,11 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Impedance Lab Workbench",
         native_options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             visualiser_ui::ui::theme::install(&cc.egui_ctx);
+            if has_assistant && let Some(file) = link::default_file() {
+                link::serve(Assistant::new(&cc.egui_ctx), &file)?;
+            }
             Ok(Box::new(WorkbenchApp::new(PageId::Tests, None)))
         }),
     )

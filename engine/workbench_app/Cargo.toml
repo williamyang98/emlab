@@ -26,10 +26,12 @@ via_3d = { path = "../via_3d" }
 visualiser_ui = { path = "../visualiser_ui" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+app_assistant = { path = "../app_assistant" }
 env_logger = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-egui_kittest = { workspace = true }
+egui_kittest = { workspace = true, features = ["eframe"] }
+serde_json = { workspace = true }
 egui-wgpu = { workspace = true }
 visualiser_ui = { path = "../visualiser_ui", features = ["tests"] }
 

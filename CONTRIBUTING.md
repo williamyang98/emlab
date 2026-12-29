@@ -41,6 +41,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/board_scenarios` | The validation scenarios for lines in 2D and 3D, hatched planes, and vias and traces on boards, against 3D, someone else's solver and a measurement |
 | `engine/test_catalog` | The list of all validation tests, and what runs them for `cargo test` or in the app, without a UI |
 | `engine/bench_common` | Shared benchmark run history, tagging, baseline diffing, call trees, parallelism and churn helpers |
+| `engine/app_assistant` | Prototype: lets the user's own AI model see the running app, over MCP |
 | `engine/bench_render` | Headless GPU/CPU frame-time benchmark runner for `visualiser_ui` render layers |
 | `engine/bench_scenarios` | Scenario benchmark runner and history tracking (3D EC-FDTD, 2D electrostatic, vias and traces on boards, and the job pool) |
 | `engine/sim_report` | Report data (metrics, plots, radiation patterns) shared by scenarios and UI |

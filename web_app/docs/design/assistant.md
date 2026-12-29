@@ -4,8 +4,9 @@ How somebody new to the desktop app can ask their own AI model "how do I use thi
 their screen.
 
 ::: warning Proposed
-Only the names and help texts of the controls, the descriptions of the views, and the data of the plots exist so far. The
-rest of this page is a plan. Turn it into a description of the code as the [steps](#steps) are done.
+A prototype in `engine/app_assistant` has five of the tools, all but `read_guide`, and answers with
+`workbench_app --assistant`. It was made to [find out what gets in the way](#what-the-first-trial-showed). The Assistant
+window and the guides are still a plan.
 :::
 
 ## In short
@@ -24,6 +25,61 @@ For example, somebody has the Transmission Line page open and asks "How do I get
 | `read_guide("transmission-line")` | How to set the target, and that `Find W` looks for the width |
 | `point_at("Find W")` | The app draws a ring around that button |
 | Answers | "Your line is at 61 Ω. Press the button I marked, beside the width. It finds the width for 50 Ω." |
+
+## What the first trial showed
+
+In December 2026, three models got the same ten questions of a beginner, such as "How do I get a 90 ohm differential pair?" and
+"Is my via any good?". They only had the tools.
+
+| Model | Result |
+| --- | --- |
+| **Qwen3.5 9B**, local, with the first version of the outline | 5 of 10 without an answer. It called `point_at` with a name that wasn't found, over and over |
+| **Sonnet**, with the outline changed as below | 7 good, two half (the differential pair and Excel), and one wrong (how to load a KiCad board) |
+| **Haiku**, the same | 7 good, two half (the pair and Excel), and one without a result (the electric field) |
+
+The local model wasn't tried again after the changes, so whether they are enough for it is open.
+
+**The connection was the easy part.** An answer takes 6 ms, or 220 ms with the window minimised. The trouble is in what the
+pages say.
+
+### What the pages don't say
+
+| Found | What it led to |
+| --- | --- |
+| **What a list offers** isn't in the tree while it is closed, and the one with "single-ended" has no name either | No model could say how to get a differential pair. All guessed that the list has one |
+| **What can be opened.** Nothing on PCB Import says that it takes a `.kicad_pcb` file | Sonnet told the user to export Gerber files first, which isn't needed |
+| **What a good value is**, for the TDR, S11 and S21 of a via. "Core alone" has no help text | Models used rules of thumb of their own |
+| **Where something is, if not on this page.** The Calculator doesn't mention that plots can be copied, or where the electric field is | Four searches for "export", "CSV" and the like. Haiku didn't find the field, which is in the 2.5D Workbench |
+| **What a button does next.** Copy data doesn't say that it opens a menu, or that a spreadsheet takes the table | Both models said "press it and paste", which leaves out a step |
+| **What a dash means** in the 3D column | Both worked it out from "2D only" and Run 3D |
+| **Which one.** Four buttons are called "Remove layer". Those that are off are called "Cannot place two copper layers directly adjacent", which is the reason and not the name | `point_at` can only ring the first of them |
+| **That a checkbox shows a layer.** The ones in the workbenches have no name | The outline left them out at first, so nobody could see if a layer is shown |
+| **Where to start.** The app opens on Tests | The 9B model called it "a good starting point for basic calculations" |
+
+### What was wrong with the tools
+
+These are changed in the prototype. No model has tried the third and the fourth yet:
+
+- **Marks such as `{Via}` and `(Run 3D)` were taken for part of the name.** The outline now says `tab "Via"` and `button "Run 3D"`,
+  and names are found with or without marks and values.
+- **An error that only says "not found" is repeated.** It now lists the names that are closest.
+- **A control without a name was left out without a word.** It is shown as "without a name".
+- **`about` found nothing with one word too many.** It now takes the rows with the most of the words.
+- **`Settle` of `egui_inspection` can wait for ever** if the app is idle, as it doesn't ask for frames. `open_tab` asks for the
+  tree a few times instead.
+
+### What to keep in mind
+
+- **The user and the model share one window.** Somebody used it during the first trial, and the model described another page
+  than the one that it was asked about. The other way round, models open tabs to look around, which moves the page away from the user.
+- **Whether a picture helps is still open.** Sonnet took two, but the script of the trial couldn't show them.
+- **`about` was used a lot**, and is how models get at help texts. The Tests page is mostly twenty nearly equal rows.
+- **Trials don't need a window.** The test `gpu_serve` in `engine/workbench_app/tests/assistant.rs` runs apps offscreen, so
+  that several questions go at once and nobody clicks in between.
+- **Screen readers got nothing from the desktop app**, as it was built without the `accesskit` feature of eframe. The assistant
+  doesn't need it, but it is on now, also for agents of the operating system. It adds three crates and 0.4 MB to the 39 MB of
+  the program. Making the tree takes 0.2 to 0.5 ms per frame, only while something asks for it. Windows then sees the names and
+  roles of the controls, but with the letters of the icon font in them, which only the outline takes out.
 
 ## What it is not for
 
@@ -87,13 +143,14 @@ Page: Transmission Line. Tab: Calculator (others: Measurements, 2D Workbench, 3D
 
 Traces
   Layer | Width W (mm) | Top W0 (mm) | Angle θ (°)
-  L1 Signal | [W on L1: 0.34] (Find W) | [Top width on L1: 0.315] | [Angle on L1: 70.0]
-  [x] Copper loss    [Roughness, traces: 0 µm]
+  L1 Signal | field "W on L1" = 0.34 | button "Find W" | field "Top width on L1" = 0.315 | field "Angle on L1" = 70.0
+  checkbox "Copper loss" on | field "Roughness, traces" = 0 µm
 Impedance
-  [Z0 target: 50.0 Ω]    [Loss at: 10.0 GHz]
-             | 2D    | 3D
-  Z0 (Ω)     | 50.16 | —
-  (Run 3D)
+  field "Z0 target" = 50.0 Ω
+  field "Loss at" = 10.0 GHz
+  2D | 3D
+  Z0 (Ω) | 50.16 | —
+  button "Run 3D"
 ```
 
 The tree isn't enough as it is. These rules come from reading that of each page, in December 2026:
@@ -103,6 +160,7 @@ The tree isn't enough as it is. These rules come from reading that of each page,
 - **Controls stand under the title of their panel.** Both meshers have a "Fine cell".
 - **A label that only names a control is left out**, as the control has the same name.
 - **Icons are taken out of names.** They are letters of the icon font, which mean nothing to a model.
+- **A control without a name is shown as such**, as it is there and the user sees it.
 - **Help texts are left out** unless `about` asks for them. On the Transmission Line and Via pages they are more than half of the
   text.
 
@@ -203,15 +261,17 @@ is renamed, the guide that still has the old name fails.
                                           guides                                outline, plots, ring, tabs, picture
 ```
 
-- **`workbench_app mcp`** has no window. The model's program starts and ends it. It speaks MCP with the `rmcp` crate,
-  answers `read_guide` itself, and passes everything else on.
+- **`workbench_app mcp`** has no window. The model's program starts and ends it. The prototype
+  speaks the little of MCP that tools need by itself, and `rmcp` is the plan. It answers `read_guide` itself, and passes
+  everything else on.
 - **The app does the rest.** A new crate, `app_assistant`, has the outline and the tools. `InspectionPlugin` from the
   `egui_inspection` crate gives it the tree and the pictures, and wakes the app up if its window is hidden. It is called
   directly, without the port that it can open.
 - **The outline is a plain function** from an AccessKit tree to text, so it is tested without a window, GPU or model.
-- **They find each other through a small file** in the user's data folder, with the port and a random key, which the app
+- **They find each other through a small file** in the user's home folder, with the port and a random key, which the app
   writes when the switch is turned on. So no port has to be free or typed in, and the order in which the two start
-  doesn't matter. With two windows of the app, the one that was switched on last is used.
+  doesn't matter. Not in `AppData`, as programs from the Microsoft Store see a copy of their own there.
+  With two windows of the app, the one that was switched on last is used.
 
 ### What keeps it safe
 
@@ -264,8 +324,9 @@ that way later.
 
 Each is of use without the next, and starts with [its test](#how-it-is-tested):
 
-1. **Names.** The large views have theirs. Name the nine lists and the icon buttons, turn the check back on in those 15
-   tests, and add the one for icons.
+1. **Names.** The large views have theirs. Name the nine lists, the checkboxes of the layers and the icon buttons, with what
+   they act on. Turn the check back on in those 15 tests, and add the one for icons. Also add the help texts that
+   [the trial](#what-the-first-trial-showed) missed.
 2. **The outline** in `app_assistant`, with the text of each page kept beside its test. Reading those shows what a page
    doesn't say yet.
 3. **The tools**, as functions that a test calls.

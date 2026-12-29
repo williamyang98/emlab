@@ -1,0 +1,16 @@
+[package]
+name = "app_assistant"
+version = "0.1.0"
+edition = "2024"
+description = "Lets the user's own AI model see the running app and point at its controls, over MCP"
+
+[dependencies]
+egui = { workspace = true }
+egui_inspection = { workspace = true }
+log = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+visualiser_ui = { path = "../visualiser_ui" }
+
+[dev-dependencies]
+egui_kittest = { workspace = true }

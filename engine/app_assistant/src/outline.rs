@@ -1,0 +1,468 @@
+//! The text that a model gets of a page, from the tree that egui makes for screen readers.
+
+use std::collections::{HashMap, HashSet};
+
+use egui::{
+    Rect,
+    accesskit::{Node, NodeId, Role, Toggled, TreeUpdate},
+    pos2,
+};
+
+/// Something on the page that has a name, a value or a text.
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub id: NodeId,
+    pub role: Role,
+    /// Without icons. Empty if nothing names it.
+    pub name: String,
+    pub value: String,
+    pub help: String,
+    pub rect: Rect,
+    pub is_disabled: bool,
+    /// For what is on or off, such as a tab or a checkbox.
+    pub is_on: Option<bool>,
+    /// Which panel it is in, in the order of the tree.
+    pub panel: usize,
+}
+
+/// Everything on a page.
+#[derive(Clone, Debug, Default)]
+pub struct Outline {
+    pub items: Vec<Item>,
+}
+
+impl Outline {
+    pub fn new(update: &TreeUpdate) -> Self {
+        let nodes: HashMap<NodeId, &Node> =
+            update.nodes.iter().map(|(id, node)| (*id, node)).collect();
+        // What only names a control is left out, as the control has the same name
+        let names: HashSet<NodeId> = nodes
+            .values()
+            .flat_map(|node| node.labelled_by())
+            .copied()
+            .collect();
+        let mut outline = Self::default();
+        let mut panels = 0;
+        let mut todo: Vec<(NodeId, usize)> =
+            update.tree.iter().map(|tree| (tree.root, 0)).collect();
+        while let Some((id, mut panel)) = todo.pop() {
+            let Some(node) = nodes.get(&id) else { continue };
+            if matches!(node.role(), Role::Pane | Role::Dialog | Role::Window) {
+                panels += 1;
+                panel = panels;
+            }
+            if !names.contains(&id) {
+                outline.items.extend(item(id, node, &nodes, panel));
+            }
+            // The last one is taken first
+            todo.extend(node.children().iter().rev().map(|&child| (child, panel)));
+        }
+        outline
+    }
+
+    pub fn tabs(&self) -> impl Iterator<Item = &Item> {
+        self.items.iter().filter(|item| item.role == Role::Tab)
+    }
+
+    /// The rows of each panel, from the top, and each row from the left.
+    fn panels(&self) -> Vec<Vec<Vec<&Item>>> {
+        let mut panels: Vec<(usize, Vec<&Item>)> = Vec::new();
+        for item in &self.items {
+            match panels.iter_mut().find(|(panel, _)| *panel == item.panel) {
+                Some((_, items)) => items.push(item),
+                None => panels.push((item.panel, vec![item])),
+            }
+        }
+        panels.into_iter().map(|(_, items)| rows(items)).collect()
+    }
+
+    /// The whole page.
+    pub fn text(&self) -> String {
+        let panels = self.panels().into_iter().map(|rows| {
+            let rows = rows.iter().map(|row| {
+                row.iter()
+                    .map(|item| item.text())
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            });
+            rows.collect::<Vec<_>>().join("\n")
+        });
+        panels.collect::<Vec<_>>().join("\n\n")
+    }
+
+    /// The rows with something `about` this, with the help of what is in them. If nothing has all of the words, those
+    /// with the most of them.
+    pub fn text_about(&self, about: &str) -> Option<String> {
+        let words: Vec<String> = about.split_whitespace().map(str::to_lowercase).collect();
+        let count = |item: &Item| {
+            let all = format!("{} {} {}", item.name, item.value, item.help).to_lowercase();
+            words
+                .iter()
+                .filter(|word| all.contains(word.as_str()))
+                .count()
+        };
+        let most = self.items.iter().map(count).max()?;
+        let mut told = HashSet::new();
+        let rows = self
+            .panels()
+            .into_iter()
+            .flatten()
+            .filter(|row| row.iter().any(|item| most > 0 && count(item) == most));
+        let rows = rows.map(|row| {
+            let text = row
+                .iter()
+                .map(|item| item.text())
+                .collect::<Vec<_>>()
+                .join(" | ");
+            let helps = row
+                .iter()
+                .filter(|item| !item.help.is_empty() && item.help != item.any_name());
+            let helps = helps.map(|item| {
+                // The same column of the next row has the same help
+                if !told.insert(&item.help) {
+                    return String::new();
+                }
+                format!(
+                    "\n    {}: {}",
+                    item.any_name(),
+                    item.help.replace('\n', " ")
+                )
+            });
+            text + &helps.collect::<String>()
+        });
+        let rows: Vec<String> = rows.collect();
+        (!rows.is_empty()).then(|| rows.join("\n"))
+    }
+
+    /// What `name` means: the ones with exactly that name, or else those with it in their name or help.
+    pub fn find(&self, name: &str) -> Vec<&Item> {
+        // Models copy more than the name: `tab "Via"`, `(Run 3D)` or `Z0 target: 50 Ω`
+        let name = name.split('"').nth(1).unwrap_or(name);
+        let name = plain(name.trim_matches(|c: char| "{}()[]<>`'* ".contains(c))).to_lowercase();
+        let before_value = name
+            .split_once(": ")
+            .map_or(name.as_str(), |(name, _)| name)
+            .to_owned();
+        let by = |is_it: &dyn Fn(&Item) -> bool| {
+            self.items
+                .iter()
+                .filter(|item| is_it(item))
+                .collect::<Vec<_>>()
+        };
+        let exact = by(&|item| {
+            [&item.name, &item.value]
+                .iter()
+                .any(|text| [&name, &before_value].contains(&&text.to_lowercase()))
+        });
+        if !exact.is_empty() {
+            return exact;
+        }
+        let part = by(&|item| {
+            [&item.name, &item.value]
+                .iter()
+                .any(|text| text.to_lowercase().contains(&name))
+        });
+        if part.is_empty() {
+            by(&|item| item.help.to_lowercase().contains(&name))
+        } else {
+            part
+        }
+    }
+
+    /// The names that share the most words with `name`, the closest first.
+    pub fn similar(&self, name: &str) -> Vec<&str> {
+        let words = |text: &str| -> HashSet<String> {
+            let words = text
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|word| word.len() > 1);
+            words.map(str::to_lowercase).collect()
+        };
+        let wanted = words(name);
+        let shared = |item: &Item| {
+            words(&format!("{} {}", item.any_name(), item.help))
+                .intersection(&wanted)
+                .count()
+        };
+        let mut names: Vec<(usize, &str)> = self
+            .items
+            .iter()
+            .map(|item| (shared(item), item.any_name()))
+            .collect();
+        names.retain(|(shared, _)| *shared > 0);
+        names.sort_by_key(|(shared, _)| std::cmp::Reverse(*shared));
+        let mut seen = HashSet::new();
+        names
+            .into_iter()
+            .map(|(_, name)| name)
+            .filter(|name| seen.insert(*name))
+            .take(5)
+            .collect()
+    }
+
+    /// The row that something is in.
+    pub fn row_of(&self, id: NodeId) -> String {
+        let row = self
+            .panels()
+            .into_iter()
+            .flatten()
+            .find(|row| row.iter().any(|item| item.id == id));
+        row.map_or_else(String::new, |row| {
+            row.iter()
+                .map(|item| item.text())
+                .collect::<Vec<_>>()
+                .join(" | ")
+        })
+    }
+}
+
+impl Item {
+    /// Its name, or else what else tells it apart.
+    pub fn any_name(&self) -> &str {
+        [&self.name, &self.value, &self.help]
+            .into_iter()
+            .find(|text| !text.is_empty())
+            .map_or("without a name", String::as_str)
+    }
+
+    fn text(&self) -> String {
+        let Self { name, value, .. } = self;
+        let text = match self.role {
+            Role::Label => value.clone(),
+            Role::CheckBox => format!(
+                "checkbox \"{}\" {}",
+                self.any_name(),
+                if self.is_on == Some(true) {
+                    "on"
+                } else {
+                    "off"
+                }
+            ),
+            Role::Tab => format!(
+                "tab \"{name}\"{}",
+                if self.is_on == Some(true) {
+                    " (open)"
+                } else {
+                    ""
+                }
+            ),
+            Role::Image => format!("picture \"{name}\""),
+            Role::Button => {
+                format!(
+                    "button \"{}\"{}",
+                    self.any_name(),
+                    if self.is_on == Some(true) {
+                        " (on)"
+                    } else {
+                        ""
+                    }
+                )
+            }
+            _ if name.is_empty() => format!("field = {value}"),
+            _ => format!("field \"{name}\" = {value}"),
+        };
+        if self.is_disabled {
+            text + " (disabled)"
+        } else {
+            text
+        }
+    }
+}
+
+fn item(id: NodeId, node: &Node, nodes: &HashMap<NodeId, &Node>, panel: usize) -> Option<Item> {
+    let is_layout = matches!(
+        node.role(),
+        Role::GenericContainer
+            | Role::TextRun
+            | Role::Splitter
+            | Role::ScrollBar
+            | Role::Pane
+            | Role::Window
+            | Role::Menu
+            // Such as the coloured mark of a layer
+            | Role::Unknown
+    );
+    let bounds = node.bounds()?;
+    let named_by = node
+        .labelled_by()
+        .iter()
+        .filter_map(|id| nodes.get(id)?.value());
+    let name = node
+        .label()
+        .map_or_else(|| named_by.collect::<Vec<_>>().join(" "), str::to_owned);
+    let number = node.numeric_value().map(|value| value.to_string());
+    let item = Item {
+        id,
+        role: node.role(),
+        name: plain(&name),
+        value: node.value().map(plain).or(number).unwrap_or_default(),
+        help: node.description().map(plain).unwrap_or_default(),
+        rect: Rect::from_min_max(
+            pos2(bounds.x0 as f32, bounds.y0 as f32),
+            pos2(bounds.x1 as f32, bounds.y1 as f32),
+        ),
+        is_disabled: node.is_disabled(),
+        is_on: node.toggled().map(|toggled| toggled == Toggled::True),
+        panel,
+    };
+    // A control without any name is still there, and the model has to know that it is
+    let has_text = [&item.name, &item.value, &item.help]
+        .iter()
+        .any(|text| !text.is_empty());
+    let is_control = matches!(
+        node.role(),
+        Role::Button | Role::CheckBox | Role::ComboBox | Role::TextInput
+    );
+    (!is_layout && (is_control || has_text)).then_some(item)
+}
+
+/// Without the letters of the icon font, which mean nothing to a model.
+fn plain(text: &str) -> String {
+    let is_icon = |c: char| ('\u{e000}'..='\u{f8ff}').contains(&c);
+    text.chars()
+        .filter(|&c| !is_icon(c))
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+/// Those beside each other, from the top and from the left.
+fn rows(mut items: Vec<&Item>) -> Vec<Vec<&Item>> {
+    items.sort_by(|a, b| a.rect.center().y.total_cmp(&b.rect.center().y));
+    let mut rows: Vec<Vec<&Item>> = Vec::new();
+    for item in items {
+        match rows.last_mut() {
+            Some(row) if (row[0].rect.center().y - item.rect.center().y).abs() < 9.0 => {
+                row.push(item)
+            }
+            _ => rows.push(vec![item]),
+        }
+    }
+    for row in &mut rows {
+        row.sort_by(|a, b| a.rect.left().total_cmp(&b.rect.left()));
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::Ui;
+    use egui_inspection::{InspectionPlugin, Request, Response};
+    use egui_kittest::Harness;
+
+    use super::*;
+
+    /// The outline of what `add` lays out. Needs no GPU.
+    fn outline(add: impl FnMut(&mut Ui) + 'static) -> Outline {
+        let mut add = add;
+        let mut window = Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(move |ui| add(ui));
+        window.ctx.add_plugin(InspectionPlugin::new(None));
+        let (send, answer) = std::sync::mpsc::channel();
+        let send = std::sync::Mutex::new(send);
+        window.ctx.with_plugin(|plugin: &mut InspectionPlugin| {
+            plugin.submit(Request::GetTree, move |tree| {
+                send.lock().unwrap().send(tree).unwrap()
+            });
+        });
+        window.run_steps(2);
+        match answer.try_recv() {
+            Ok(Response::Tree {
+                accesskit: Some(tree),
+                ..
+            }) => Outline::new(&tree),
+            other => panic!("no tree: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_row_reads_from_the_left_even_if_it_was_laid_out_from_the_right() {
+        let page = outline(|ui| {
+            egui::Sides::new().show(
+                ui,
+                |ui| ui.label("Z0 (Ω)"),
+                |ui| {
+                    ui.label("—");
+                    ui.label("50.16");
+                },
+            );
+        });
+        assert_eq!(page.text(), "Z0 (Ω) | 50.16 | —");
+    }
+
+    #[test]
+    fn a_control_without_a_name_is_not_left_out() {
+        let page = outline(|ui| {
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut false, "");
+                ui.label("Electric Field Vectors");
+            });
+        });
+        assert_eq!(
+            page.text(),
+            "checkbox \"without a name\" off | Electric Field Vectors"
+        );
+    }
+
+    #[test]
+    fn a_label_that_names_a_control_is_left_out() {
+        let page = outline(|ui| {
+            ui.horizontal(|ui| {
+                let label = ui.label("Fine cell");
+                ui.add(egui::DragValue::new(&mut 0.5).suffix(" mm"))
+                    .labelled_by(label.id);
+            });
+            let _ = ui.button("Run 3D");
+        });
+        assert_eq!(
+            page.text(),
+            "field \"Fine cell\" = 0.5 mm\nbutton \"Run 3D\""
+        );
+        assert_eq!(
+            plain("\u{e037}  Run 3D"),
+            "Run 3D",
+            "without the letter of the icon font"
+        );
+    }
+
+    #[test]
+    fn a_control_is_found_as_models_write_it() {
+        let page = outline(|ui| {
+            let _ = ui.button("Run 3D");
+            let _ = ui.button("Run all");
+            let label = ui.label("Z0 target");
+            ui.add(egui::DragValue::new(&mut 50.0).suffix(" Ω"))
+                .labelled_by(label.id);
+        });
+        for name in [
+            "Run 3D",
+            "run 3d",
+            "(Run 3D)",
+            "{Run 3D}",
+            "button \"Run 3D\"",
+            "`Run 3D`",
+        ] {
+            assert_eq!(page.find(name).len(), 1, "{name}");
+            assert_eq!(page.find(name)[0].name, "Run 3D", "{name}");
+        }
+        assert_eq!(page.find("[Z0 target: 50.0 Ω]")[0].name, "Z0 target");
+        assert!(page.find("Export").is_empty());
+        assert_eq!(page.similar("Run the 3D solver")[0], "Run 3D");
+    }
+
+    #[test]
+    fn about_finds_rows_by_any_of_its_words_and_prefers_those_with_more() {
+        let page = outline(|ui| {
+            ui.label("Worst |S11|").on_hover_text("Reflection");
+            ui.label("Worst |S21|");
+            ui.label("Drill");
+        });
+        assert_eq!(page.text_about("worst s21").unwrap(), "Worst |S21|");
+        assert_eq!(
+            page.text_about("worst value").unwrap().lines().count(),
+            3,
+            "two rows and a help text"
+        );
+        assert_eq!(page.text_about("excel"), None);
+    }
+}

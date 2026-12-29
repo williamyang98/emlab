@@ -102,6 +102,24 @@ pub fn copy_data_button<R>(ui: &mut Ui, plot: &PlotResponse<R>, title: &str, dat
     });
 }
 
+fn wanted_plots() -> egui::Id {
+    egui::Id::unique("wanted_plots")
+}
+
+/// Makes every plot of the next frame hand over its data, for [`take_plots`].
+pub fn want_plots(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.insert_temp(wanted_plots(), Vec::<PlotExport>::new()));
+}
+
+/// The plots that were drawn since [`want_plots`].
+pub fn take_plots(ctx: &egui::Context) -> Vec<PlotExport> {
+    let mut plots: Vec<PlotExport> = ctx.data_mut(|data| data.remove_temp(wanted_plots())).unwrap_or_default();
+    // More than one frame may have passed
+    let mut seen = std::collections::HashSet::new();
+    plots.retain(|plot| seen.insert(plot.to_json()));
+    plots
+}
+
 /// A button in the lower left corner of `rect` with a menu to copy `data`, which shows for a moment that it did.
 pub(crate) fn copy_button_in_corner(ui: &mut Ui, rect: Rect, data: impl FnOnce() -> PlotExport) {
     const SHOWN_S: f64 = 1.5;
@@ -128,10 +146,19 @@ pub(crate) fn copy_button_in_corner(ui: &mut Ui, rect: Rect, data: impl FnOnce()
         });
         clicked.into_iter().flatten().next()
     });
-    if let Some(copy_as) = chosen.and_then(|menu| menu.inner) {
-        ui.ctx().copy_text(copy_as.text(&data()));
+    let chosen = chosen.and_then(|menu| menu.inner);
+    let is_wanted = ui.data(|data| data.get_temp::<Vec<PlotExport>>(wanted_plots()).is_some());
+    if chosen.is_none() && !is_wanted {
+        return;
+    }
+    let export = data();
+    if let Some(copy_as) = chosen {
+        ui.ctx().copy_text(copy_as.text(&export));
         ui.data_mut(|data| data.insert_temp(id, now));
         ui.ctx().request_repaint();
+    }
+    if is_wanted {
+        ui.data_mut(|data| data.get_temp_mut_or_default::<Vec<PlotExport>>(wanted_plots()).push(export));
     }
 }
 
