@@ -181,6 +181,7 @@ one hatched. But our ports measure from the lower one, so any mistake at the por
 
 Both are only solved in 2D, so they need no GPU and run in CI. Their numbers are quoted from papers, mostly read off figures.
 The READMEs beside them say how well they can be read, and what isn't known.
+Lines that we solve ourselves with someone else's solver are [still to do](../todo/validation#hatched-planes-in-a-solver-that-isn-t-ours).
 
 **A single trace, in CST.** Someone else's 3D solver, on 51 mm of line: a trace of 0.25 mm, 0.08 mm of air, copper of 30 µm,
 bars of 0.3 mm and openings of 1 mm at 45°. The trace is above the middle of the openings, or 0.35 mm beside it:

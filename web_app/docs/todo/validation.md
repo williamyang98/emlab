@@ -25,6 +25,23 @@ Tests that would show more than the ones we have. What is compared now, and how 
   `coupled_stripline_cohn` in `rf_math/src/lib.rs`. Done when a test compares it with 2D for several gaps, to
   within 2.5 %.
 
+## Hatched planes in a solver that isn't ours
+
+- **Solve a few hatched lines with [Palace](https://github.com/awslabs/palace)**, which is free and uses finite elements. It would
+  show who is right where [2D and 3D differ](../validation/lines#hatched-planes): 2.6 % for the even mode of a pair, and
+  2 to 3 % for a flexible pair over the openings. For bars at 45°, we only have one line that others solved with CST.
+  - **What to solve:** half a period of the hatch, once for the electric field and once for the magnetic one. That gives the
+    capacitance and the inductance without ports or a pulse, which are what we don't trust in our 3D.
+  - **Try it on two lines first:** over a solid plane, and over the openings of a hatch at 0°. Both should be within 0.5 % of
+    what we have. Then a microstrip and a pair at 45°, the flexible pair at two places, and a stripline with both planes
+    hatched, each with finer meshes until the result stays the same.
+  - **The inductance is the hard part.** The current has to come in through a gap in the trace, which adds some of its own.
+    Solving two lengths and taking the difference should remove it.
+  - **It has no Windows version**, but can be built in WSL. The tests only need its numbers, so CI doesn't need Palace.
+
+  Where: a folder in `data/simulated`, as `data/README.md` says, with the script that makes the numbers. The tests go beside
+  those in `board_scenarios/src/hatched_published.rs`. Done when 2D is compared with it for these lines.
+
 ## Curved dielectrics in 2D
 
 - **The effective εr is too high where a boundary between dielectrics is curved**, by 0.9 % in a cable with two of them
