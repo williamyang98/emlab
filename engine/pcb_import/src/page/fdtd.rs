@@ -177,17 +177,21 @@ impl PcbImportPage {
                 let mut x1_mm = hi[0] * 1e3;
                 let mut y0_mm = lo[1] * 1e3;
                 let mut y1_mm = hi[1] * 1e3;
+                let edge = |ui: &mut egui::Ui, value_mm: &mut f64, name: &str| {
+                    let field = egui::DragValue::new(value_mm).speed(0.1).fixed_decimals(2);
+                    ui.add(field).accessible_name(name).on_hover_text("Only the board between these edges is simulated");
+                };
                 egui::Grid::new("pcb_fdtd_crop_grid")
                     .num_columns(3)
                     .spacing([6.0, 4.0])
                     .show(ui, |ui| {
                         ui.label("X (mm)");
-                        ui.add(egui::DragValue::new(&mut x0_mm).speed(0.1).fixed_decimals(2));
-                        ui.add(egui::DragValue::new(&mut x1_mm).speed(0.1).fixed_decimals(2));
+                        edge(ui, &mut x0_mm, "X from");
+                        edge(ui, &mut x1_mm, "X to");
                         ui.end_row();
                         ui.label("Y (mm)");
-                        ui.add(egui::DragValue::new(&mut y0_mm).speed(0.1).fixed_decimals(2));
-                        ui.add(egui::DragValue::new(&mut y1_mm).speed(0.1).fixed_decimals(2));
+                        edge(ui, &mut y0_mm, "Y from");
+                        edge(ui, &mut y1_mm, "Y to");
                         ui.end_row();
                     });
                 if x1_mm > x0_mm {
@@ -219,39 +223,53 @@ impl PcbImportPage {
                 .num_columns(2)
                 .spacing([6.0, 4.0])
                 .show(ui, |ui| {
-                    ui.label("f_max (GHz)");
+                    let label = ui.label("f_max (GHz)").id;
                     ui.add(
                         egui::DragValue::new(&mut self.fdtd_f_max_ghz)
                             .speed(0.5)
                             .range(1.0..=60.0),
-                    );
+                    )
+                    .labelled_by(label)
+                    .on_hover_text("The highest frequency to simulate. A higher one needs smaller cells");
                     ui.end_row();
-                    ui.label("min_cell (mm)");
+                    let label = ui.label("min_cell (mm)").id;
                     ui.add(
                         egui::DragValue::new(&mut self.fdtd_min_cell_mm)
                             .speed(0.01)
                             .range(0.02..=2.0)
                             .fixed_decimals(3),
+                    )
+                    .labelled_by(label)
+                    .on_hover_text(
+                        "No cell is smaller than this. Smaller cells follow the copper closer, and run longer",
                     );
                     ui.end_row();
-                    ui.label("max_ratio");
+                    let label = ui.label("max_ratio").id;
                     ui.add(
                         egui::DragValue::new(&mut self.fdtd_max_ratio)
                             .speed(0.05)
                             .range(1.1..=2.5)
                             .fixed_decimals(2),
+                    )
+                    .labelled_by(label)
+                    .on_hover_text(
+                        "How much larger a cell may be than the one beside it. Lower is smoother, with more cells",
                     );
                     ui.end_row();
-                    ui.label("Padding (mm)");
+                    let label = ui.label("Padding (mm)").id;
                     ui.add(
                         egui::DragValue::new(&mut self.fdtd_padding_mm)
                             .speed(0.1)
                             .range(0.0..=10.0)
                             .fixed_decimals(2),
-                    );
+                    )
+                    .labelled_by(label)
+                    .on_hover_text("Room around the part of the board, before the edge of the simulation");
                     ui.end_row();
-                    ui.label("PML cells");
-                    ui.add(egui::DragValue::new(&mut self.fdtd_pml).range(0..=12));
+                    let label = ui.label("PML cells").id;
+                    ui.add(egui::DragValue::new(&mut self.fdtd_pml).range(0..=12))
+                        .labelled_by(label)
+                        .on_hover_text("Cells at the edges that absorb the waves. More of them reflect less");
                     ui.end_row();
                 });
             ui.add_space(8.0);

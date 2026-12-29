@@ -242,7 +242,6 @@ mod tests {
         }
         let mut h = Harness::builder()
             .with_size([1280.0, 800.0])
-            .with_accessibility_check(false)
             .with_context_setup(theme::install)
             .build_ui_state(
                 |ui, s: &mut State| {

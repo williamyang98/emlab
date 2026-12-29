@@ -102,7 +102,10 @@ impl Toast {
                     .horizontal(|ui| {
                         tone_label(ui, self.tone, icon_text(icon, &self.title));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.add(icon_button(icons::ICON_CLOSE)).on_hover_text("Close").clicked()
+                            ui.add(icon_button(icons::ICON_CLOSE))
+                                .accessible_name("Close")
+                                .on_hover_text("Close")
+                                .clicked()
                         })
                         .inner
                     })
@@ -142,7 +145,7 @@ mod tests {
         }
         assert!(h.query_by_label("all good").is_none());
         h.get_by_label("bad file");
-        h.get_by_label_contains(icons::ICON_CLOSE.codepoint).click();
+        h.get_by_label("Close").click();
         h.run_steps(2);
         assert!(h.query_by_label("bad file").is_none());
     }

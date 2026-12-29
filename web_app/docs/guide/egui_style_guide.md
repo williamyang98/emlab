@@ -165,6 +165,9 @@ There are two rows, and no third:
 - **When the bar is too narrow, shared tabs and tools become icons**, and the page's own tabs keep their
   titles. The bar tells its tools with `is_narrow`, and the steps per frame and progress go if they have no room. An icon alone needs a name for screen readers and a hover
   text that starts with it.
+- **A control without a label of its own gets a name**, for screen readers, tests and the
+  [assistant](../design/assistant). With a label beside it, use `.labelled_by(label.id)`. Otherwise use
+  `.accessible_name("Remove L1")`, which says what it acts on, as each row has the same button.
 
 ### Layout: Splits, Panels and Groups
 

@@ -10,7 +10,7 @@ use line_design::{HatchAngle, PlaneHatch, TraceEtch};
 use pcb_stackup::{DielectricKind, PcbStackup, StackupLayerKind};
 use rf_math::LineTarget;
 use transmission_line_3d::LinePart;
-use visualiser_ui::ui::{icons, theme};
+use visualiser_ui::ui::theme;
 
 use super::*;
 
@@ -30,8 +30,6 @@ fn harness(line: LineConfig) -> Panels {
 fn harness_of_width(line: LineConfig, width: f32) -> Panels {
     let mut h = Harness::builder()
         .with_size([width, 1100.0])
-        // The combo boxes of the left column have no names
-        .with_accessibility_check(false)
         .with_context_setup(theme::install)
         .build_ui_state(
             |ui, State { designer, line, searched }: &mut State| {
@@ -245,7 +243,7 @@ fn broadside_traces_keep_their_two_layers() {
     // Neither button can break the pair up, and ground goes below both layers
     h.get_by_label("+ Signal").click_accesskit();
     h.run();
-    let remove: Vec<_> = h.query_all_by_label(icons::ICON_CLOSE.codepoint).collect();
+    let remove: Vec<_> = h.query_all_by_label_contains("Remove L").collect();
     assert_eq!(remove.len(), line(&h).stackup.layers.len());
     remove[layers[0]].click_accesskit();
     h.run();
@@ -481,13 +479,13 @@ fn the_layers_of_broadside_traces_are_locked() {
     assert!(h.get_by_label("+ Signal").accesskit_node().is_disabled());
     assert!(!h.get_by_label("+ Ground").accesskit_node().is_disabled());
     let layers = h.state().line.signal_layers().unwrap();
-    for (i, remove) in h.get_all_by_label(icons::ICON_CLOSE.codepoint).enumerate() {
+    for (i, remove) in h.get_all_by_label_contains("Remove L").enumerate() {
         if layers.contains(&i) {
             assert!(remove.accesskit_node().is_disabled(), "L{i}");
         }
     }
     // The planes can go, and the model then gets air in their place
-    h.get_all_by_label(icons::ICON_CLOSE.codepoint).next().unwrap().click_accesskit();
+    h.get_by_label("Remove L0").click_accesskit();
     h.run();
     let line = &h.state().line;
     assert_eq!(line.plane_above_index(), None);

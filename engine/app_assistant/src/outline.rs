@@ -54,6 +54,16 @@ impl Outline {
             if !names.contains(&id) {
                 outline.items.extend(item(id, node, &nodes, panel));
             }
+            // With a label beside them, egui names the field with the value of a slider like the slider. One is enough
+            if let [.., slider, field] = outline.items.as_mut_slice()
+                && (slider.role, field.role) == (Role::Slider, Role::SpinButton)
+                && slider.name == field.name
+            {
+                if field.help.is_empty() {
+                    field.help = std::mem::take(&mut slider.help);
+                }
+                outline.items.remove(outline.items.len() - 2);
+            }
             // The last one is taken first
             todo.extend(node.children().iter().rev().map(|&child| (child, panel)));
         }
@@ -268,6 +278,16 @@ impl Item {
     }
 }
 
+/// The name that a control has itself, or that the labels beside it give it.
+fn name_of(node: &Node, nodes: &HashMap<NodeId, &Node>) -> String {
+    let labels = node
+        .labelled_by()
+        .iter()
+        .filter_map(|id| nodes.get(id)?.value());
+    node.label()
+        .map_or_else(|| labels.collect::<Vec<_>>().join(" "), str::to_owned)
+}
+
 fn item(id: NodeId, node: &Node, nodes: &HashMap<NodeId, &Node>, panel: usize) -> Option<Item> {
     let is_layout = matches!(
         node.role(),
@@ -282,20 +302,24 @@ fn item(id: NodeId, node: &Node, nodes: &HashMap<NodeId, &Node>, panel: usize) -
             | Role::Unknown
     );
     let bounds = node.bounds()?;
-    let named_by = node
+    // Without a label, the slider itself names the field with its value
+    let slider = node
         .labelled_by()
         .iter()
-        .filter_map(|id| nodes.get(id)?.value());
-    let name = node
-        .label()
-        .map_or_else(|| named_by.collect::<Vec<_>>().join(" "), str::to_owned);
-    let number = node.numeric_value().map(|value| value.to_string());
+        .filter_map(|id| nodes.get(id).copied())
+        .find(|by| by.role() == Role::Slider);
+    let name = name_of(slider.unwrap_or(node), nodes);
+    let help = node
+        .description()
+        .or(slider.and_then(|by| by.description()));
+    // As `f32`, without the digits that turning 0.8 into `f64` adds
+    let number = node.numeric_value().map(|value| (value as f32).to_string());
     let item = Item {
         id,
         role: node.role(),
         name: plain(&name),
         value: node.value().map(plain).or(number).unwrap_or_default(),
-        help: node.description().map(plain).unwrap_or_default(),
+        help: help.map(plain).unwrap_or_default(),
         rect: Rect::from_min_max(
             pos2(bounds.x0 as f32, bounds.y0 as f32),
             pos2(bounds.x1 as f32, bounds.y1 as f32),
@@ -423,6 +447,19 @@ mod tests {
             "Run 3D",
             "without the letter of the icon font"
         );
+    }
+
+    #[test]
+    fn a_slider_and_the_field_with_its_value_are_one() {
+        let page = outline(|ui| {
+            let label = ui.label("Gain");
+            ui.add(egui::Slider::new(&mut 0.8_f32, 0.0..=1.0))
+                .labelled_by(label.id)
+                .on_hover_text("How bright it is");
+            ui.add(egui::Slider::new(&mut 0.8_f32, 0.0..=1.0).show_value(false));
+        });
+        assert_eq!(page.text(), "field \"Gain\" = 0.80\nfield = 0.8");
+        assert_eq!(page.find("Gain")[0].help, "How bright it is");
     }
 
     #[test]

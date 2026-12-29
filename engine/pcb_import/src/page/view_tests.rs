@@ -90,7 +90,6 @@ fn gpu_a_copied_impedance_plot_has_every_place_on_the_trace() {
     calculate(&mut page);
     let mut h = egui_kittest::Harness::builder()
         .with_size([1400.0, 880.0])
-        .with_accessibility_check(false)
         .with_context_setup(visualiser_ui::ui::theme::install)
         .build_ui_state(|ui, page: &mut PcbImportPage| page.impedance_tab_ui(ui), page);
     h.run_steps(3);
@@ -122,7 +121,6 @@ fn gpu_the_board_says_what_it_shows_in_2d_and_3d() {
     page.set_board(PcbBoard::demo_4layer_single_ended(), "Demo");
     let mut h = egui_kittest::Harness::builder()
         .with_size([1400.0, 880.0])
-        .with_accessibility_check(false)
         .with_context_setup(visualiser_ui::ui::theme::install)
         .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
         .build_ui_state(|ui, page: &mut PcbImportPage| page.board_canvas_ui(ui, false), page);

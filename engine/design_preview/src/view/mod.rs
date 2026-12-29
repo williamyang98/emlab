@@ -790,11 +790,15 @@ impl<K: DesignKind> DesignPreview3d<K> {
 
         let settings = left
             .add(egui::Button::new(icon_text(icons::ICON_SETTINGS, "")).frame(true))
-            .on_hover_text("View settings");
+            .accessible_name("View settings")
+            .on_hover_text("View settings: how see-through the board is, and which labels and dimensions show");
         egui::Popup::menu(&settings).show(|ui| {
             ui.set_min_width(190.0);
             ui.horizontal(|ui| {
-                ui.add(slider(&mut self.settings.dielectric_opacity, 0.0..=1.0));
+                ui
+                    .add(slider(&mut self.settings.dielectric_opacity, 0.0..=1.0))
+                    .accessible_name("Opacity of the dielectrics")
+                    .on_hover_text("How see-through the board is, to look at the copper in it");
                 ui.label("Dielectric");
             });
             checkbox(ui, &mut self.settings.see_through_copper, "See-through planes");

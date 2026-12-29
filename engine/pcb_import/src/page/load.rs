@@ -11,6 +11,11 @@ use crate::load_board_dir;
 /// The toast that says why a board couldn't be opened.
 const LOAD_TOAST: &str = "pcb_import:load";
 
+#[cfg(not(target_arch = "wasm32"))]
+const FOLDER_HELP: &str = "Open a folder with a KiCad board (.kicad_pcb), or with the Gerber and drill files of one";
+const FILES_HELP: &str = "Open a KiCad board (.kicad_pcb, from KiCad 6 on), or all Gerber (.gbr, .gtl, .gbl, .gko), job \
+                          (.gbrjob) and drill files (.drl, .xln) of a board together";
+
 impl PcbImportPage {
     /// Opens the board that was loaded, or says why there is none and keeps the one that is open.
     fn finish_load(&mut self, ctx: &egui::Context, loaded: Result<PcbBoard, String>, source_label: &str) {
@@ -103,12 +108,12 @@ impl PcbImportPage {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 ui.horizontal(|ui| {
-                    if ui.button("Open Folder…").clicked()
+                    if ui.button("Open Folder…").on_hover_text(FOLDER_HELP).clicked()
                         && let Some(dir) = rfd::FileDialog::new().pick_folder()
                     {
                         self.load_folder(ui.ctx(), &dir);
                     }
-                    if ui.button("Open Files…").clicked()
+                    if ui.button("Open Files…").on_hover_text(FILES_HELP).clicked()
                         && let Some(files) = rfd::FileDialog::new()
                             .add_filter(
                                 "KiCad / Gerber / Drill / Manifest",
@@ -125,8 +130,11 @@ impl PcbImportPage {
                             .desired_width(ui.available_width() - 60.0)
                             .hint_text("Path to a KiCad board or a folder…"),
                     );
+                    let resp = resp
+                        .accessible_name("Path of the board")
+                        .on_hover_text("A .kicad_pcb file, or a folder with one or with Gerber files");
                     let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if ui.button("Load").clicked() || enter {
+                    if ui.button("Load").on_hover_text("Open the board at this path").clicked() || enter {
                         let p = std::path::PathBuf::from(self.folder_path.trim());
                         if p.is_file() {
                             self.load_native_file_list(ui.ctx(), &[p]);
@@ -139,7 +147,7 @@ impl PcbImportPage {
 
             #[cfg(target_arch = "wasm32")]
             {
-                if ui.button("Open Files…").clicked() {
+                if ui.button("Open Files…").on_hover_text(FILES_HELP).clicked() {
                     let slot = self.pending_async_load.clone();
                     let ctx = ui.ctx().clone();
                     wasm_bindgen_futures::spawn_local(async move {

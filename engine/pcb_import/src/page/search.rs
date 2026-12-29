@@ -63,6 +63,8 @@ struct BoardItem {
     kind: &'static str,
     name: String,
     detail: String,
+    /// The detail in words, where it is only letters.
+    in_words: Option<String>,
     /// What free text is searched in, in lower case like `nets` and `layers`.
     text: String,
     nets: Vec<String>,
@@ -177,6 +179,7 @@ fn collect_items(board: &PcbBoard) -> Vec<BoardItem> {
             };
             copper.push(BoardItem {
                 group: Group::Copper,
+                in_words: None,
                 kind: role,
                 detail: format!("{} · {}", net.unwrap_or("no net"), layer.name),
                 name,
@@ -202,6 +205,7 @@ fn collect_items(board: &PcbBoard) -> Vec<BoardItem> {
         let spans = |row: usize| (start..=end).contains(&row);
         drills.push(BoardItem {
             group: Group::Drills,
+            in_words: None,
             kind,
             name: d.net.clone().unwrap_or_else(|| kind.to_owned()),
             detail: format!(
@@ -232,6 +236,7 @@ fn collect_items(board: &PcbBoard) -> Vec<BoardItem> {
             kind: "net",
             name: net.to_owned(),
             detail: stats.get(net).map(NetStats::to_string).unwrap_or_default(),
+            in_words: stats.get(net).map(NetStats::in_words),
             nets: vec![net.to_owned()],
             layers: names(&parts.layers),
             role: "",
@@ -246,6 +251,7 @@ fn collect_items(board: &PcbBoard) -> Vec<BoardItem> {
         let layers = names(&parts.layers);
         BoardItem {
             group: Group::Components,
+            in_words: None,
             kind: "component",
             name: refdes.to_owned(),
             detail: format!("{} · {}", count(parts.pins.len(), "pin"), layers.join(", ")),
@@ -277,6 +283,7 @@ fn port_item<'a>(port: &PortSpec, layer_name: impl Fn(usize) -> &'a str) -> Boar
     let layer = layer_name(layer);
     BoardItem {
         group: Group::Ports,
+        in_words: None,
         kind: "port",
         name: name.clone(),
         detail: format!("{z0:.0} Ω · {} · {layer}", nets.join(" / ")),
@@ -431,11 +438,12 @@ impl PcbImportPage {
                 };
                 text.append(&item.name, 0.0, egui::TextFormat::simple(font.clone(), strong));
                 text.append(&item.detail, 8.0, egui::TextFormat::simple(font, weak));
-                let help = format!("{}\n{}", item.name, item.detail);
+                let help = format!("{}\n{}", item.name, item.in_words.as_ref().unwrap_or(&item.detail));
                 ui.selectable_label(is_shown, text).on_hover_text(help).clicked()
             },
             |ui| {
                 let button = ui.small_button(icons::ICON_VISIBILITY);
+                let button = button.accessible_name(format!("Move the view to {}, {}", item.name, item.detail));
                 item.bounds.is_some() && button.on_hover_text("Move the view to it").clicked()
             },
         );

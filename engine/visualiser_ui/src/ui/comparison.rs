@@ -35,7 +35,7 @@ pub fn comparison_table(ui: &mut Ui, column_width: f32, columns: &[ComparedColum
             label.on_hover_text(help);
         }
     };
-    let row = |ui: &mut Ui, label: RichText, help: &str, cells: Vec<RichText>| {
+    let row = |ui: &mut Ui, label: RichText, help: &str, cells: Vec<(RichText, String)>| {
         let height = ui.text_style_height(&TextStyle::Body);
         let label = if is_narrow && !label.is_empty() {
             with_help(ui.label(label.color(muted)), help);
@@ -49,11 +49,11 @@ pub fn comparison_table(ui: &mut Ui, column_width: f32, columns: &[ComparedColum
             |ui| {
                 ui.spacing_mut().item_spacing.x = GAP;
                 // From the right
-                for cell in cells.into_iter().rev() {
+                for (cell, help) in cells.into_iter().rev() {
                     let layout = Layout::right_to_left(Align::Center);
                     ui.allocate_ui_with_layout(vec2(column_width, height), layout, |ui| {
                         ui.set_width(column_width);
-                        ui.label(cell);
+                        with_help(ui.label(cell), &help);
                     });
                 }
             },
@@ -61,12 +61,13 @@ pub fn comparison_table(ui: &mut Ui, column_width: f32, columns: &[ComparedColum
         ui.add_space(2.0);
     };
     let titles = columns.iter().map(|column| RichText::new(column.title).strong().color(column.color));
+    let titles = titles.map(|title| (title, String::new()));
     row(ui, RichText::new(""), "", titles.collect());
     for ComparedRow { label, help, cells } in rows {
         let cells = cells.iter().zip(columns).map(|(cell, column)| match cell {
-            None => RichText::new("—").color(muted),
-            Some(text) if column.is_current => RichText::new(text),
-            Some(text) => RichText::new(text).color(muted).italics(),
+            None => (RichText::new("—").color(muted), format!("{} has no result for this yet", column.title)),
+            Some(text) if column.is_current => (RichText::new(text), String::new()),
+            Some(text) => (RichText::new(text).color(muted).italics(), "Of the design before".to_owned()),
         });
         row(ui, RichText::new(label), help, cells.collect());
     }

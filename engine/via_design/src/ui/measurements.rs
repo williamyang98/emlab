@@ -141,9 +141,23 @@ pub fn compared_readings_ui(ui: &mut egui::Ui, config: &ViaConfig, runs: [Option
             help: match reading {
                 ViaReading::TdrRange => {
                     "Lowest and highest impedance between the ports, traces included. Leaves out the spikes at the \
-                     ports themselves."
+                     ports themselves. The closer both are to the target, the less is reflected."
                 }
-                _ => "",
+                ViaReading::Traces => {
+                    "Impedance of the traces into and out of the via. A via with the same impedance reflects least."
+                }
+                ViaReading::WorstS11 => {
+                    "The most that is reflected, up to this frequency. Lower is better: -20 dB is 1% of the power, \
+                     -10 dB is 10%."
+                }
+                ViaReading::WorstS21 => {
+                    "The least that gets through, up to this frequency. Closer to 0 dB is better: at -3 dB, half of \
+                     the power is lost or reflected."
+                }
+                ViaReading::Core => {
+                    "Impedance of the via between two planes, without its pads and traces. Closer to the target is \
+                     better. 3D has no single number for it, see its plot under Measurements."
+                }
             },
             cells: runs.into_iter().map(value).collect(),
         }

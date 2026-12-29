@@ -353,7 +353,6 @@ async fn gpu_the_panels_menu_is_disabled_without_side_panels() {
     let page = PlotsOnly(FieldDataInspector::new("One step", sim.field_data()));
     let mut h = Harness::builder()
         .with_size([1280.0, 800.0])
-        .with_accessibility_check(false)
         .with_context_setup(visualiser_ui::ui::theme::install)
         .build_ui_state(
             |ui, app: &mut VisualiserUi<PlotsOnly>| app.render_ui(ui),

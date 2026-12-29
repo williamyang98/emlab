@@ -138,7 +138,11 @@ pub(crate) fn copy_button_in_corner(ui: &mut Ui, rect: Rect, data: impl FnOnce()
     let button = ui.add(icon_button(icon));
     let is_enabled = ui.is_enabled();
     button.widget_info(|| WidgetInfo::labeled(Role::Button, is_enabled, "Copy data"));
-    let button = button.on_hover_text(if left_s.is_some() { "Copied" } else { "Copy data" });
+    let button = button.on_hover_text(if left_s.is_some() {
+        "Copied"
+    } else {
+        "Copy data: opens a menu to copy the numbers for a spreadsheet such as Excel, as text, or as JSON"
+    });
     let chosen = egui::Popup::menu(&button).show(|ui| {
         let clicked = CopyAs::ALL.map(|copy_as| {
             let (name, help) = copy_as.name_and_help();

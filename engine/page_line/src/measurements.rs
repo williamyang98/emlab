@@ -136,7 +136,7 @@ impl LinePage {
 
     fn curve_form(&mut self, ui: &mut egui::Ui, param: LineParam, shown: Shown) {
         let line = &self.design;
-        ui.label("Size");
+        let label = ui.label("Size").id;
         egui::ComboBox::from_id_salt("line:curve_param")
             .width(ui.available_width())
             .selected_text(line.param_name(param))
@@ -146,9 +146,11 @@ impl LinePage {
                         self.measurements.vary(line, other);
                     }
                 }
-            });
+            })
+            .response
+            .labelled_by(label);
         ui.add_space(4.0);
-        ui.label("Shows");
+        let label = ui.label("Shows").id;
         egui::ComboBox::from_id_salt("line:curve_target")
             .width(ui.available_width())
             .selected_text(shown.name())
@@ -156,7 +158,9 @@ impl LinePage {
                 for other in Shown::all_of(line) {
                     ui.selectable_value(&mut self.measurements.shown, Some(other), other.name());
                 }
-            });
+            })
+            .response
+            .labelled_by(label);
         ui.add_space(8.0);
 
         let unit = self.designer.unit;

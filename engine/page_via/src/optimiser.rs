@@ -573,7 +573,7 @@ fn param_row_ui(
             match vars.find(|v| v.param == row.param) {
                 Some(var) => {
                     let mut bounds = var.bounds;
-                    if bounds_ui(ui, unit, &mut bounds) {
+                    if bounds_ui(ui, unit, &row.param.label(config), &mut bounds) {
                         row.bounds = Some(bounds);
                     }
                 }
@@ -593,10 +593,10 @@ fn param_row_ui(
 }
 
 /// Edits a `min – max` range in display units, returning whether it changed.
-fn bounds_ui(ui: &mut egui::Ui, unit: LengthUnit, bounds: &mut (f64, f64)) -> bool {
+fn bounds_ui(ui: &mut egui::Ui, unit: LengthUnit, param: &str, bounds: &mut (f64, f64)) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        let mut drag = |ui: &mut egui::Ui, value_m: &mut f64| {
+        let mut drag = |ui: &mut egui::Ui, value_m: &mut f64, end: &str, help: &str| {
             let mut v = unit.from_m(*value_m);
             let response = ui.add(
                 egui::DragValue::new(&mut v)
@@ -605,14 +605,15 @@ fn bounds_ui(ui: &mut egui::Ui, unit: LengthUnit, bounds: &mut (f64, f64)) -> bo
                     .max_decimals(3)
                     .suffix(format!(" {}", unit.label())),
             );
+            let response = response.accessible_name(format!("{end} {param}")).on_hover_text(help);
             if response.changed() {
                 *value_m = unit.to_m(v);
                 changed = true;
             }
         };
-        drag(ui, &mut bounds.0);
+        drag(ui, &mut bounds.0, "Smallest", "The tuning tries no smaller size than this");
         ui.label("to");
-        drag(ui, &mut bounds.1);
+        drag(ui, &mut bounds.1, "Largest", "The tuning tries no larger size than this");
     });
     changed
 }
@@ -811,16 +812,20 @@ impl OptimiserForm {
 
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label("Target");
+            let label = ui.label("Target").id;
             ui.add(
                 egui::DragValue::new(&mut new_target)
                     .speed(0.5)
                     .range(10.0..=200.0)
                     .suffix(" Ω"),
-            );
+            )
+            .labelled_by(label)
+            .on_hover_text("The impedance that the TDR should have everywhere");
             ui.add_space(12.0);
-            ui.label("Max tuning runs");
-            ui.add(egui::DragValue::new(&mut state.max_runs).range(2..=30));
+            let label = ui.label("Max tuning runs").id;
+            ui.add(egui::DragValue::new(&mut state.max_runs).range(2..=30))
+                .labelled_by(label)
+                .on_hover_text("The tuning stops after so many simulations, if it isn't done before. More take longer");
             if solver != ViaSolver::Fdtd3d {
                 return;
             }
@@ -1317,7 +1322,6 @@ mod tests {
         let design = config.clone();
         let mut h = Harness::builder()
             .with_size([1280.0, 1000.0])
-            .with_accessibility_check(false)
             .with_context_setup(theme::install)
             .build_ui_state(
                 move |ui, (form, solver): &mut (OptimiserForm, ViaSolver)| {

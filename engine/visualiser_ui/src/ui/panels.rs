@@ -16,7 +16,6 @@
 use egui::{
     AsIdSalt, Frame, InnerResponse, Margin, Panel, Rect, Sense, Stroke, Ui, UiBuilder, vec2,
 };
-
 use super::chrome::section_header_row;
 use super::material::icon_button;
 use super::settings::fold_button;
@@ -214,7 +213,7 @@ pub fn numbers_button(ui: &mut Ui, show_numbers: &mut bool) {
     } else {
         (icons::ICON_VISIBILITY_OFF, "Showing symbolic labels (click for numeric values)")
     };
-    if ui.add(icon_button(icon)).on_hover_text(hover).clicked() {
+    if ui.add(icon_button(icon)).accessible_name("Numbers in the drawings").on_hover_text(hover).clicked() {
         *show_numbers = !*show_numbers;
     }
 }

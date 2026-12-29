@@ -8,7 +8,6 @@
 //!
 //! The shell gathers [`TabSpec`]s from the driver and its own built-in tabs every frame, and a
 //! [`DockLayout`] per view remembers which docks are open and which tab each one shows.
-
 use super::chrome::{tab, tab_row_sides};
 use super::panels::{Split, padded};
 use super::theme::{AREA_PADDING, icons};
@@ -263,6 +262,7 @@ impl DockLayout {
                             ui.add_space(f32::from(AREA_PADDING));
                             hide = ui
                                 .add(egui::Button::new(icons::ICON_CLOSE).frame(false))
+                                .accessible_name(format!("Hide panel: {}", dock_label(tabs, dock).unwrap_or_default()))
                                 .on_hover_text("Hide panel (reopen it from the Panels menu)")
                                 .clicked();
                         }

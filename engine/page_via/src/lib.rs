@@ -257,11 +257,15 @@ impl ViaPage {
             OtherParts { workbench_of: tab.workbench_of(), ..OtherParts::default() }.workbench(()).hover(hover)
         };
         match tab {
-            Tab::Calculator => ViewTab::new((), "Calculator"),
+            Tab::Calculator => ViewTab::new((), "Calculator")
+                .hover("The layers and sizes of the via, and its impedance"),
             Tab::Optimiser => ViewTab::new((), self.optimiser_title())
                 .hover("Tunes several parameters at once, until the TDR is as close to the target as it gets"),
-            Tab::Measurements => ViewTab::new((), "Measurements"),
-            Tab::Workbench25d => workbench("The circuit of the via, and the fields that its values come from"),
+            Tab::Measurements => ViewTab::new((), "Measurements")
+                .hover("The TDR, S-parameters and other plots of the results. The numbers of a plot can be copied"),
+            Tab::Workbench25d => {
+                workbench("The circuit of the via, and the voltage and electric field that its values come from")
+            }
             Tab::Workbench3d => workbench("The 3D scene, its layers and mesh, and the fields in it"),
         }
     }

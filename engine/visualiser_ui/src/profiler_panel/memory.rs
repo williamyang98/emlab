@@ -275,7 +275,9 @@ impl MemoryView {
                 egui::TextEdit::singleline(&mut self.filter)
                     .hint_text("Filter by scope, label or file")
                     .desired_width(260.0),
-            );
+            )
+            .accessible_name("Filter the memory")
+            .on_hover_text("Shows only what has this in its scope, label or file");
             let mut by_line = self.by_line;
             if capture::CAN_CAPTURE
                 && ui

@@ -48,6 +48,7 @@ impl Summary {
             ui::panel_body(ui, |ui| self.run_ui(ui, rows, &kept, progress, &mut action));
             ui::title_bar(ui, "Tests", |ui| {
                 let copy = ui.add(ui::icon_button(icons::ICON_CONTENT_COPY));
+                let copy = copy.accessible_name("Copy results");
                 if copy.on_hover_text("Copy results: this table as Markdown, with the name of the GPU").clicked() {
                     ui.ctx().copy_text(rows::to_markdown(&kept, gpu));
                 }
@@ -207,7 +208,7 @@ impl Summary {
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    run_button(ui, row, Button::new(icon_text(icons::ICON_PLAY_ARROW, "Run")), action);
+                    run_button(ui, row, Button::new(icon_text(icons::ICON_PLAY_ARROW, "Run")), "Run", action);
                     if has_page(id) {
                         let open = ui.button(icon_text(icons::ICON_OPEN_IN_NEW, "Show fields"));
                         if open.on_hover_text(OPEN_HELP).clicked() {
@@ -297,9 +298,9 @@ fn row_ui(table_row: &mut TableRow<'_, '_>, row: &Row<'_>, has_all_columns: bool
     }
     table_row.col(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
-        run_button(ui, row, ui::icon_button(icons::ICON_PLAY_ARROW), action);
+        run_button(ui, row, ui::icon_button(icons::ICON_PLAY_ARROW), &format!("Run {}", id.title()), action);
         if has_page(id) {
-            let open = ui.add(ui::icon_button(icons::ICON_OPEN_IN_NEW));
+            let open = ui.add(ui::icon_button(icons::ICON_OPEN_IN_NEW)).accessible_name(format!("Open {}", id.title()));
             if open.on_hover_text(OPEN_HELP).clicked() {
                 *action = Some(Action::Open(id));
             }
@@ -308,12 +309,13 @@ fn row_ui(table_row: &mut TableRow<'_, '_>, row: &Row<'_>, has_all_columns: bool
 }
 
 /// Runs one test, after those that wait.
-fn run_button(ui: &mut Ui, row: &Row<'_>, button: Button<'_>, action: &mut Option<Action>) {
+fn run_button(ui: &mut Ui, row: &Row<'_>, button: Button<'_>, name: &str, action: &mut Option<Action>) {
     let is_queued = matches!(row.verdict, Verdict::Waiting | Verdict::Running(_));
     let is_available = row.id.is_available();
     let why = if is_available { "It is running or waiting" } else { "It reads a board that is only in the repository" };
     let run = ui
         .add_enabled(is_available && !is_queued, button)
+        .accessible_name(name)
         .on_hover_text("Run this test")
         .on_disabled_hover_text(why);
     if run.clicked() {

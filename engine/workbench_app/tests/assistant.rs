@@ -3,7 +3,8 @@
 
 use std::{thread, time::Duration};
 
-use app_assistant::{Assistant, tools::Answer};
+use app_assistant::{Assistant, outline::{Item, Outline}, tools::Answer};
+use egui::accesskit::Role;
 use egui_kittest::Harness;
 use serde_json::{Value, json};
 use visualiser_ui::{kittest, ui::theme};
@@ -48,13 +49,88 @@ impl App {
             Answer::Picture(png) => format!("{:?}", png.size),
         })
     }
+
+    fn outline(&mut self) -> Outline {
+        let assistant = self.assistant.clone();
+        let call = thread::spawn(move || assistant.outline());
+        while !call.is_finished() {
+            self.window.step();
+            thread::sleep(Duration::from_millis(1));
+        }
+        call.join().unwrap().unwrap()
+    }
+}
+
+/// On all tabs of a page, every control has a name, and no two buttons or checkboxes of a panel share one. Otherwise
+/// neither a screen reader nor the assistant can tell them apart.
+fn check_names(page: PageId) {
+    let mut app = App::new(page);
+    let is_page = |name: &str| PageId::ALL.iter().any(|page| page.title() == name);
+    let mut problems = std::collections::BTreeSet::new();
+    // Each tab, after those that were open where it was found, as it may be inside of them
+    let mut ways: Vec<Vec<String>> = vec![Vec::new()];
+    let mut next = 0;
+    while let Some(way) = ways.get(next).cloned() {
+        next += 1;
+        for (i, tab) in way.iter().enumerate() {
+            let opened = app.call("open_tab", json!({"name": tab}));
+            assert!(opened.is_ok() || i + 1 < way.len(), "{way:?}: {opened:?}");
+        }
+        let shown = way.last().map_or(page.title(), String::as_str);
+        let outline = app.outline();
+        let tabs = || outline.tabs().filter(|tab| !is_page(&tab.name));
+        let open: Vec<_> = tabs().filter(|tab| tab.is_on == Some(true)).map(|tab| tab.name.clone()).collect();
+        for tab in tabs() {
+            if !ways.iter().any(|way| way.last() == Some(&tab.name)) {
+                ways.push(open.iter().chain([&tab.name]).cloned().collect());
+            }
+        }
+        let items = &outline.items;
+        for item in items.iter().filter(|item| !matches!(item.role, Role::Label | Role::Image)) {
+            if item.name.is_empty() {
+                problems.insert(format!("{shown}: {:?} without a name, {:?} {:?}", item.role, item.value, item.help));
+            }
+            let is_same = |other: &&Item| {
+                (other.role, other.panel, &other.name) == (item.role, item.panel, &item.name)
+            };
+            if matches!(item.role, Role::Button | Role::CheckBox) && items.iter().filter(is_same).count() > 1 {
+                problems.insert(format!("{shown}: more than one {:?} {:?}", item.role, item.name));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+#[test]
+fn gpu_the_tests_page_has_names() {
+    check_names(PageId::Tests);
+}
+
+#[test]
+fn gpu_the_pcb_import_has_names() {
+    check_names(PageId::PcbImport);
+}
+
+#[test]
+fn gpu_the_phased_array_has_names() {
+    check_names(PageId::PhasedArray3d);
+}
+
+#[test]
+fn gpu_the_via_page_has_names() {
+    check_names(PageId::Via);
+}
+
+#[test]
+fn gpu_the_transmission_line_has_names() {
+    check_names(PageId::TransmissionLine);
 }
 
 #[test]
 fn gpu_the_tools_change_nothing_but_the_tab() {
     let mut app = App::new(PageId::TransmissionLine);
     let before = app.call("look", json!({})).unwrap();
-    for control in ["Remove layer", "Find W", "W on L1", "Run 3D", "Coplanar guard", "Phased Array 3D"] {
+    for control in ["Remove L1", "Find W", "W on L1", "Run 3D", "Coplanar guard", "Phased Array 3D"] {
         app.call("point_at", json!({"control": control})).unwrap();
         assert_eq!(app.call("look", json!({})).unwrap(), before, "after pointing at {control}");
     }
@@ -67,7 +143,7 @@ fn gpu_the_tools_change_nothing_but_the_tab() {
     let plot = app.call("read_plot", json!({})).unwrap();
     assert!(plot.contains("Trace width W") && plot.contains("Target"), "{plot}");
     let shown = app.call("open_tab", json!({"name": "2D Workbench"})).unwrap();
-    assert!(shown.contains("checkbox \"without a name\""), "the layers can be hidden: {shown}");
+    assert!(shown.contains("checkbox \"Show Mesh\""), "the layers can be hidden: {shown}");
     app.call("open_tab", json!({"name": "Calculator"})).unwrap();
     assert_eq!(app.call("look", json!({})).unwrap(), before, "after opening other tabs");
 }

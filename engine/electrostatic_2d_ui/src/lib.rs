@@ -215,7 +215,6 @@ mod tests {
         let (discrete, report) = Mesher2d::new().max_cell(0.5e-3).mesh(&scene).unwrap();
         let mut harness = Harness::builder()
             .with_size([1200.0, 800.0])
-            .with_accessibility_check(false)
             .with_context_setup(visualiser_ui::ui::theme::install)
             .build_ui_state(
                 |ui, page: &mut Workbench2dUi<MeshedPage>| {
@@ -244,7 +243,6 @@ mod tests {
         report.warnings.push("the grid is coarse".to_owned());
         let page = Workbench2dUi::new(MeshedPage((scene, discrete, report)));
         let mut harness = Harness::builder()
-            .with_accessibility_check(false)
             .with_context_setup(visualiser_ui::ui::theme::install)
             .build_ui_state(|ui, page: &mut Workbench2dUi<MeshedPage>| page.ui(ui), page);
         harness.run();
@@ -263,7 +261,6 @@ mod tests {
         let (discrete, report) = Mesher2d::new().max_cell(0.5e-3).mesh(&scene).unwrap();
         let mut harness = Harness::builder()
             .with_size([1200.0, 800.0])
-            .with_accessibility_check(false)
             .with_context_setup(visualiser_ui::ui::theme::install)
             .build_ui_state(
                 |ui, (viewport, page, has_data): &mut (Viewport2d, MeshedPage, bool)| {

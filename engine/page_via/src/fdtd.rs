@@ -82,7 +82,6 @@ mod tests {
         let driver = FdtdDriver::new(rs.device.clone(), rs.queue.clone(), design).unwrap();
         Harness::builder()
             .with_size([900.0, 200.0])
-            .with_accessibility_check(false)
             .with_context_setup(theme::install)
             .build_ui_state(
                 |ui, driver: &mut FdtdDriver| {

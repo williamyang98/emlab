@@ -48,8 +48,6 @@ fn harness(line: LineConfig) -> Page {
     *page.design_mut() = line;
     Harness::builder()
         .with_size([1440.0, 1000.0])
-        // The combo boxes of the left column have no names
-        .with_accessibility_check(false)
         .with_step_dt(1.0 / 60.0)
         .with_context_setup(theme::install)
         .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))

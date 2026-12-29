@@ -39,7 +39,7 @@ pub fn topology_picker(ui: &mut egui::Ui, config: &mut ViaConfig) -> bool {
     let label = |pair| if pair { "differential" } else { "single-ended" };
     let was_pair = config.is_differential();
     let mut pair = was_pair;
-    egui::ComboBox::from_id_salt("via_topology")
+    let combo = egui::ComboBox::from_id_salt("via_topology")
         .width(ui.available_width())
         .selected_text(label(pair))
         .show_ui(ui, |ui| {
@@ -47,6 +47,9 @@ pub fn topology_picker(ui: &mut egui::Ui, config: &mut ViaConfig) -> bool {
                 ui.selectable_value(&mut pair, choice, label(choice));
             }
         });
+    combo.response.accessible_name("Single-ended or differential").on_hover_text(
+        "One via that carries the signal alone, or a pair of vias that carry it as the difference between them",
+    );
     if pair != was_pair {
         *config = config.with_differential(pair);
     }
@@ -133,8 +136,7 @@ mod tests {
 
     #[test]
     fn the_topology_picker_switches_the_design_to_a_pair_and_back() {
-        // The combo box has no name of its own, as elsewhere in these panels
-        let mut harness = Harness::builder().with_accessibility_check(false).build_ui_state(
+        let mut harness = Harness::builder().build_ui_state(
             |ui, (config, changes): &mut (ViaConfig, u32)| {
                 *changes += u32::from(topology_picker(ui, config));
             },
@@ -157,7 +159,6 @@ mod tests {
     fn the_backdrill_stays_wider_than_the_drill() {
         let mut harness = Harness::builder()
             .with_size([400.0, 1400.0])
-            .with_accessibility_check(false)
             .with_context_setup(visualiser_ui::ui::theme::install)
             .build_ui_state(
                 |ui, config: &mut ViaConfig| {
@@ -183,7 +184,6 @@ mod tests {
         via.pour.fence = Some(crate::StitchingFence::default());
         let mut harness = Harness::builder()
             .with_size([452.0, 1500.0])
-            .with_accessibility_check(false)
             .with_context_setup(visualiser_ui::ui::theme::install)
             .build_ui_state(
                 |ui, config: &mut ViaConfig| {

@@ -310,10 +310,14 @@ impl LinePage {
             OtherParts { workbench_of: tab.workbench_of(), ..OtherParts::default() }.workbench(()).hover(hover)
         };
         match tab {
-            Tab::Calculator => ViewTab::new((), "Calculator"),
+            Tab::Calculator => ViewTab::new((), "Calculator")
+                .hover("The layers and sizes of the line, and its impedance and loss"),
             Tab::Measurements => ViewTab::new((), "Measurements")
-                .hover("What one size does to the impedance, the S-parameters, the loss, and what 3D measured"),
-            Tab::Workbench2d => workbench("The fields across the line, and the charge and current of hatched planes"),
+                .hover("What one size does to the impedance, the S-parameters, the loss, and what 3D measured. The \
+                        numbers of a plot can be copied"),
+            Tab::Workbench2d => {
+                workbench("The voltage and electric field across the line, and the charge and current of hatched planes")
+            }
             Tab::Workbench3d => workbench("The 3D scene, its layers and mesh, and the fields in it"),
         }
     }

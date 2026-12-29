@@ -727,11 +727,13 @@ impl PhasedArray3dDriver {
                     } else {
                         ui::icon_text(ui::icons::ICON_PLAY_ARROW, "Play")
                     };
-                    if ui.button(label).clicked() {
+                    let help = "Runs the simulation, or holds it where it is";
+                    if ui.button(label).on_hover_text(help).clicked() {
                         self.set_running(!self.is_running);
                     }
                     if ui
                         .button(ui::icon_text(ui::icons::ICON_RESTART_ALT, "Reset"))
+                        .on_hover_text("Back to step 0, without fields and results")
                         .clicked()
                     {
                         self.reset();

@@ -3,7 +3,7 @@
 use egui::{Sense, Vec2};
 use visualiser_ui::ui::{self, Tone};
 
-use super::{PageSubTab, PcbImportPage, draw::layer_color};
+use super::{PageSubTab, PcbImportPage, count, draw::layer_color};
 use crate::{FeatureRole, MissingPart, Polarity};
 
 impl PcbImportPage {
@@ -60,12 +60,18 @@ impl PcbImportPage {
                     if let Some(problem) = problem {
                         ui::tone_label(ui, Tone::Warn, "missing").on_hover_text(problem.to_string());
                     } else {
-                        ui.weak(format!("{n_traces}t · {n_pads}p · {n_pours}z"));
+                        ui.weak(format!("{n_traces}t · {n_pads}p · {n_pours}z")).on_hover_text(format!(
+                            "{}, {} and {} on this layer",
+                            count(n_traces, "trace"),
+                            count(n_pads, "pad"),
+                            count(n_pours, "copper pour")
+                        ));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .small_button("S")
-                            .on_hover_text("Solo this copper layer")
+                            .accessible_name(format!("Solo {}", layer.name))
+                            .on_hover_text("Solo: show this copper layer alone")
                             .clicked()
                         {
                             solo_idx = Some(idx);

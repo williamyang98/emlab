@@ -82,6 +82,15 @@ struct NetStats {
     vias: usize,
 }
 
+impl NetStats {
+    /// What the letters of the short text stand for.
+    fn in_words(&self) -> String {
+        [(self.traces, "trace"), (self.pads, "pad"), (self.pours, "copper pour"), (self.vias, "via")]
+            .map(|(n, what)| count(n, what))
+            .join(", ")
+    }
+}
+
 impl std::fmt::Display for NetStats {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}t · {}p · {}z · {}v", self.traces, self.pads, self.pours, self.vias)

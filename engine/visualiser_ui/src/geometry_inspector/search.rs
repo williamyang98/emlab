@@ -533,9 +533,16 @@ const SELECTED_PANEL: &str = "visualiser:selected";
 /// the selection were clicked.
 fn selection_bar(ui: &mut egui::Ui, title: &str, can_focus: bool) -> (bool, bool) {
     title_bar(ui, title, |ui| {
-        let clear = ui.add(icon_button(icons::ICON_CLOSE)).on_hover_text("Clear selection (Esc)");
+        let clear = ui
+            .add(icon_button(icons::ICON_CLOSE))
+            .accessible_name("Clear selection")
+            .on_hover_text("Clear selection (Esc)");
         let focus = can_focus
-            && ui.add(icon_button(icons::ICON_VISIBILITY)).on_hover_text("Focus camera").clicked();
+            && ui
+                .add(icon_button(icons::ICON_VISIBILITY))
+                .accessible_name("Focus camera on the selection")
+                .on_hover_text("Focus camera")
+                .clicked();
         (focus, clear.clicked())
     })
 }
@@ -686,6 +693,7 @@ impl GeometryInspector {
                                         |ui| {
                                             if ui
                                                 .small_button(icons::ICON_VISIBILITY)
+                                                .accessible_name(format!("Focus camera on {}", row.label))
                                                 .on_hover_text("Focus camera")
                                                 .clicked()
                                             {
@@ -743,6 +751,7 @@ impl GeometryInspector {
                                         |ui| {
                                             if ui
                                                 .small_button(icons::ICON_VISIBILITY)
+                                                .accessible_name(format!("Focus camera on {}", row.label))
                                                 .on_hover_text("Focus camera")
                                                 .clicked()
                                             {
@@ -793,6 +802,7 @@ impl GeometryInspector {
                                     |ui| {
                                         if ui
                                             .small_button(icons::ICON_VISIBILITY)
+                                            .accessible_name(format!("Focus camera on {net}"))
                                             .on_hover_text("Focus camera on net")
                                             .clicked()
                                             && let Some(b) = net_bounds(scene, net)
@@ -829,7 +839,9 @@ impl GeometryInspector {
                             let active =
                                 self.highlighted_layer.as_deref() == Some(layer.as_str());
                             ui.horizontal(|ui| {
-                                if crate::ui::checkbox(ui, &mut visible, "").changed() {
+                                let shown = crate::ui::checkbox(ui, &mut visible, "")
+                                    .accessible_name(format!("Show {layer}"));
+                                if shown.changed() {
                                     if visible {
                                         self.hidden_layers.remove(layer);
                                     } else {
@@ -852,6 +864,7 @@ impl GeometryInspector {
                                                 .show_value(false),
                                         );
                                         ui.spacing_mut().slider_width = prev;
+                                        let resp = resp.accessible_name(format!("Opacity of {layer}"));
                                         if resp.changed() {
                                             if alpha >= 0.995 {
                                                 self.layer_opacity.remove(layer);
@@ -884,7 +897,9 @@ impl GeometryInspector {
                             let mut alpha = self.role_opacity.get(role).copied().unwrap_or(1.0);
                             let active = self.highlighted_role == Some(*role);
                             ui.horizontal(|ui| {
-                                if crate::ui::checkbox(ui, &mut visible, "").changed() {
+                                let shown = crate::ui::checkbox(ui, &mut visible, "")
+                                    .accessible_name(format!("Show {}", role.label()));
+                                if shown.changed() {
                                     if visible {
                                         self.hidden_roles.remove(role);
                                     } else {
@@ -906,6 +921,7 @@ impl GeometryInspector {
                                                 .show_value(false),
                                         );
                                         ui.spacing_mut().slider_width = prev;
+                                        let resp = resp.accessible_name(format!("Opacity of {}", role.label()));
                                         if resp.changed() {
                                             if alpha >= 0.995 {
                                                 self.role_opacity.remove(role);
@@ -975,6 +991,7 @@ impl GeometryInspector {
                                     |ui| {
                                         if ui
                                             .small_button(icons::ICON_VISIBILITY)
+                                            .accessible_name(format!("Focus camera on {id} {label}"))
                                             .on_hover_text("Focus camera")
                                             .clicked()
                                         {

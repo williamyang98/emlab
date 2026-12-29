@@ -359,16 +359,16 @@ impl Viewport2d {
             // Photoshop convention: top-most composited layer (last index) shown at the top.
             for idx in (0..n_layers).rev() {
                 let is_selected = self.selected_layer_idx == idx;
+                let name = self.layers[idx].name();
                 ui::list_row(ui, is_selected)
                     .show(ui, |ui| {
                         egui::Sides::new().shrink_left().truncate().show(
                             ui,
                             |ui| {
                                 let mut vis = self.layers[idx].visible();
-                                if ui::checkbox(ui, &mut vis, "").changed() {
+                                if ui::checkbox(ui, &mut vis, "").accessible_name(format!("Show {name}")).changed() {
                                     self.layers[idx].set_visible(vis);
                                 }
-                                let name = self.layers[idx].name();
                                 if ui
                                     .add(egui::Button::selectable(is_selected, name).truncate())
                                     .clicked()
@@ -382,6 +382,7 @@ impl Viewport2d {
                                         idx > 0,
                                         ui::icon_button(icons::ICON_ARROW_DOWNWARD),
                                     )
+                                    .accessible_name(format!("Move {name} down"))
                                     .on_hover_text("Move layer down")
                                     .clicked()
                                 {
@@ -392,6 +393,7 @@ impl Viewport2d {
                                         idx + 1 < n_layers,
                                         ui::icon_button(icons::ICON_ARROW_UPWARD),
                                     )
+                                    .accessible_name(format!("Move {name} up"))
                                     .on_hover_text("Move layer up")
                                     .clicked()
                                 {
@@ -410,6 +412,7 @@ impl Viewport2d {
                                         .show_value(false)
                                         .clamping(egui::SliderClamping::Always),
                                 )
+                                .accessible_name(format!("Opacity of {name}"))
                                 .changed()
                             {
                                 self.layers[idx].set_opacity(op);
@@ -507,7 +510,7 @@ impl Viewport2d {
                         .spacing([6.0, 4.0])
                         .show(ui, |ui| {
                             if data.solutions.len() > 1 {
-                                ui.label("Excitation");
+                                let label = ui.label("Excitation").id;
                                 egui::ComboBox::from_id_salt("wb2d:exc")
                                     .selected_text(&data.solutions[self.selected_solution].0)
                                     .show_ui(ui, |ui| {
@@ -518,18 +521,22 @@ impl Viewport2d {
                                                 label,
                                             );
                                         }
-                                    });
+                                    })
+                                    .response
+                                    .labelled_by(label);
                                 ui.end_row();
                             }
 
-                            ui.label("Quantity");
+                            let label = ui.label("Quantity").id;
                             egui::ComboBox::from_id_salt("wb2d:comp")
                                 .selected_text(component.label(coord))
                                 .show_ui(ui, |ui| {
                                     for c in FieldComponent2d::ALL {
                                         ui.selectable_value(component, c, c.label(coord));
                                     }
-                                });
+                                })
+                                .response
+                                .labelled_by(label);
                             ui.end_row();
 
                             ui.label("Colormap");
@@ -558,7 +565,7 @@ impl Viewport2d {
                         .spacing([6.0, 4.0])
                         .show(ui, |ui| {
                             if data.solutions.len() > 1 {
-                                ui.label("Excitation");
+                                let label = ui.label("Excitation").id;
                                 egui::ComboBox::from_id_salt("wb2d:vec_exc")
                                     .selected_text(&data.solutions[self.selected_solution].0)
                                     .show_ui(ui, |ui| {
@@ -569,16 +576,18 @@ impl Viewport2d {
                                                 label,
                                             );
                                         }
-                                    });
+                                    })
+                                    .response
+                                    .labelled_by(label);
                                 ui.end_row();
                             }
 
-                            ui.label("Density");
-                            ui.add(ui::slider(density, 8..=36));
+                            let label = ui.label("Density").id;
+                            ui.add(ui::slider(density, 8..=36)).labelled_by(label);
                             ui.end_row();
 
-                            ui.label("Scale");
-                            ui.add(ui::slider(arrow_scale, 0.4..=2.2).fixed_decimals(2));
+                            let label = ui.label("Scale").id;
+                            ui.add(ui::slider(arrow_scale, 0.4..=2.2).fixed_decimals(2)).labelled_by(label);
                             ui.end_row();
 
                             ui.label("Color");

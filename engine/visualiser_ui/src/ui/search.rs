@@ -63,7 +63,10 @@ pub fn search_box(ui: &mut Ui, query: &mut String, hint: &str, help: &str) {
             let field = egui::TextEdit::singleline(query).desired_width(width).clip_text(true).hint_text(hint);
             ui.add(field).on_hover_text(help);
         },
-        |ui| has_query && ui.small_button(icons::ICON_CLOSE).on_hover_text("Clear search").clicked(),
+        |ui| {
+            let clear = |ui: &mut Ui| ui.small_button(icons::ICON_CLOSE).accessible_name("Clear search");
+            has_query && clear(ui).on_hover_text("Clear search").clicked()
+        },
     );
     if is_cleared {
         query.clear();

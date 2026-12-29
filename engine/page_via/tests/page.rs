@@ -40,8 +40,6 @@ fn harness_on(rs: egui_wgpu::RenderState) -> Page {
     page.design_mut().resolution_m = ViaConfig::SWEEP_M[0];
     Harness::builder()
         .with_size([1440.0, 900.0])
-        // The fields of the shared designer have no names yet
-        .with_accessibility_check(false)
         .with_step_dt(1.0 / 60.0)
         .with_context_setup(theme::install)
         .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))

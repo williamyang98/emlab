@@ -77,11 +77,13 @@ impl CircuitStrip<'_> {
         let mut picked = None;
         ui::title_bar(ui, "Circuit", |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            for (icon, by, help) in
-                [(icons::ICON_CHEVRON_RIGHT, 1, "Next part (→)"), (icons::ICON_CHEVRON_LEFT, -1, "Previous part (←)")]
-            {
+            for (icon, by, name, help) in [
+                (icons::ICON_CHEVRON_RIGHT, 1, "Next part", "Next part (→)"),
+                (icons::ICON_CHEVRON_LEFT, -1, "Previous part", "Previous part (←)"),
+            ] {
                 let to = self.step(by);
-                if ui.add_enabled(to.is_some(), ui::icon_button(icon)).on_hover_text(help).clicked() {
+                let button = ui.add_enabled(to.is_some(), ui::icon_button(icon));
+                if button.accessible_name(name).on_hover_text(help).clicked() {
                     picked = to;
                 }
             }

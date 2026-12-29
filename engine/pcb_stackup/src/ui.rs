@@ -431,7 +431,7 @@ fn layer_list_ui(
                     ui.label(cur_type.label());
                 } else {
                     let combo_w = (ui.available_width() - 4.0).clamp(80.0, 165.0);
-                    egui::ComboBox::from_id_salt(("pcb_compact_type", idx))
+                    let combo = egui::ComboBox::from_id_salt(("pcb_compact_type", idx))
                         .width(combo_w)
                         .selected_text(cur_type.label())
                         .show_ui(ui, |ui| {
@@ -444,6 +444,10 @@ fn layer_list_ui(
                                 }
                             }
                         });
+                    combo.response.accessible_name(format!("Type of L{idx}")).on_hover_text(
+                        "What the layer is: copper with traces, copper around them that is filled in, a plane, a \
+                         dielectric or solder mask",
+                    );
                 }
             },
             |ui| {
@@ -452,8 +456,8 @@ fn layer_list_ui(
                     [56.0, 18.0],
                     egui::Label::new(egui::RichText::new(sym_tag).weak()),
                 );
-                if ui
-                    .add_enabled(can_up, icon_button(icons::ICON_ARROW_UPWARD))
+                let up = ui.add_enabled(can_up, icon_button(icons::ICON_ARROW_UPWARD));
+                if up.accessible_name(format!("Move L{idx} up"))
                     .on_hover_text(if can_up {
                         "Move up"
                     } else {
@@ -463,8 +467,8 @@ fn layer_list_ui(
                 {
                     pending_move_up = Some(idx);
                 }
-                if ui
-                    .add_enabled(can_down, icon_button(icons::ICON_ARROW_DOWNWARD))
+                let down = ui.add_enabled(can_down, icon_button(icons::ICON_ARROW_DOWNWARD));
+                if down.accessible_name(format!("Move L{idx} down"))
                     .on_hover_text(if can_down {
                         "Move down"
                     } else {
@@ -474,8 +478,8 @@ fn layer_list_ui(
                 {
                     pending_move_down = Some(idx);
                 }
-                if ui
-                    .add_enabled(can_del, icon_button(icons::ICON_CLOSE))
+                let remove = ui.add_enabled(can_del, icon_button(icons::ICON_CLOSE));
+                if remove.accessible_name(format!("Remove L{idx}"))
                     .on_hover_text("Remove layer")
                     .on_disabled_hover_text(if is_broadside_sig {
                         BROADSIDE_LOCK_HINT

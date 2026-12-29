@@ -2735,14 +2735,16 @@ impl GeometryInspector {
                 .on_hover_text("The grading ratio the rulers show red at");
             }
             ui.horizontal(|ui| {
-                ui.label("Colour by");
+                let label = ui.label("Colour by").id;
                 egui::ComboBox::from_id_salt("geom_color_by")
                     .selected_text(self.color_by.label())
                     .show_ui(ui, |ui| {
                         for mode in ColorBy::ALL {
                             ui.selectable_value(&mut self.color_by, mode, mode.label());
                         }
-                    });
+                    })
+                    .response
+                    .labelled_by(label);
             })
             .response
             .on_hover_text(
@@ -2756,12 +2758,14 @@ impl GeometryInspector {
                         crate::ui::slider(&mut self.clip_min[axis_i], 0.0..=0.95)
                             .max_decimals(2)
                             .show_value(false),
-                    );
+                    )
+                    .accessible_name(format!("{label} from"));
                     ui.add(
                         crate::ui::slider(&mut self.clip_max[axis_i], 0.05..=1.0)
                             .max_decimals(2)
                             .show_value(false),
-                    );
+                    )
+                    .accessible_name(format!("{label} to"));
                     if self.clip_min[axis_i] >= self.clip_max[axis_i] {
                         self.clip_min[axis_i] = (self.clip_max[axis_i] - 0.05).max(0.0);
                     }
@@ -2801,7 +2805,8 @@ impl GeometryInspector {
             let responses = egui::Sides::new().shrink_left().show(
                 ui,
                 |ui| ui.horizontal(|ui| {
-                    crate::ui::checkbox(ui, &mut self.painter_ops[idx].visible, "");
+                    let shown = crate::ui::checkbox(ui, &mut self.painter_ops[idx].visible, "");
+                    shown.accessible_name(format!("Show {id}"));
                     let badge = if is_add { "+" } else { "-" };
                     ui.colored_label(rgba_to_color32(item_color), badge);
                     let label = ui
@@ -2817,6 +2822,7 @@ impl GeometryInspector {
                 |ui| ui.horizontal(|ui| {
                     if ui
                         .small_button(icons::ICON_VISIBILITY)
+                        .accessible_name(format!("Focus camera on {id}"))
                         .on_hover_text("Focus camera on this primitive")
                         .clicked()
                     {
@@ -2825,6 +2831,7 @@ impl GeometryInspector {
                     if is_add {
                         let solo_btn = ui
                             .selectable_label(is_solo, icons::ICON_CROP_FREE)
+                            .accessible_name(format!("Show only {id}"))
                             .on_hover_text("Solo / isolate this primitive");
                         if solo_btn.clicked() {
                             is_solo_view = true;

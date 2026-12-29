@@ -173,7 +173,7 @@ impl LineDesigner {
         } else {
             ["single-ended", "differential"]
         };
-        egui::ComboBox::from_id_salt("line:topology")
+        let combo = egui::ComboBox::from_id_salt("line:topology")
             .width(ui.available_width())
             .selected_text(if is_pair { pair_label } else { single_label })
             .show_ui(ui, |ui| {
@@ -186,6 +186,9 @@ impl LineDesigner {
                     line.topology = LineTopology::DifferentialPair { width_m, gap_m };
                 }
             });
+        combo.response.accessible_name("Single-ended or differential").on_hover_text(
+            "One trace that carries the signal alone, or a pair of traces that carry it as the difference between them",
+        );
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let mut has_guard = line.coplanar_guard.is_some();
@@ -246,9 +249,9 @@ impl LineDesigner {
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.weak("Layer of the trace:");
+            let label = ui.weak("Layer of the trace:").id;
             let current = line.active_signal_layer().map_or("(none)", |layer| layer.name.as_str());
-            egui::ComboBox::from_id_salt("line:signal_layer").selected_text(current).show_ui(ui, |ui| {
+            let combo = egui::ComboBox::from_id_salt("line:signal_layer").selected_text(current).show_ui(ui, |ui| {
                 for i in signals {
                     let name = format!("L{i}: {}", line.stackup.layers[i].name);
                     if ui.selectable_value(&mut line.signal_layer_index, i, name).changed() {
@@ -256,6 +259,7 @@ impl LineDesigner {
                     }
                 }
             });
+            combo.response.labelled_by(label);
         });
     }
 

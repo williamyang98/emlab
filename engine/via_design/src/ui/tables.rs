@@ -627,7 +627,6 @@ mod tests {
     fn harness(config: ViaConfig) -> Tables {
         let mut h = Harness::builder()
             .with_size([900.0, 1200.0])
-            .with_accessibility_check(false)
             .with_context_setup(theme::install)
             .build_ui_state(
                 |ui, s: &mut State| {

@@ -335,16 +335,19 @@ impl SceneViewport {
             // Photoshop convention: top-most composited layer (last index) shown at the top of the list.
             for idx in (0..n_layers).rev() {
                 let is_selected = self.selected_layer_idx == idx;
+                let name = composer.layers[idx].name();
                 crate::ui::list_row(ui, is_selected)
                     .show(ui, |ui| {
                         egui::Sides::new().shrink_left().truncate().show(
                             ui,
                             |ui| {
                                 let mut vis = composer.layers[idx].visible();
-                                if crate::ui::checkbox(ui, &mut vis, "").changed() {
+                                if crate::ui::checkbox(ui, &mut vis, "")
+                                    .accessible_name(format!("Show {name}"))
+                                    .changed()
+                                {
                                     composer.layers[idx].set_visible(vis);
                                 }
-                                let name = composer.layers[idx].name();
                                 if ui
                                     .add(egui::Button::selectable(is_selected, name).truncate())
                                     .clicked()
@@ -358,6 +361,7 @@ impl SceneViewport {
                                         idx > 0,
                                         crate::ui::icon_button(icons::ICON_ARROW_DOWNWARD),
                                     )
+                                    .accessible_name(format!("Move {name} down"))
                                     .on_hover_text("Move layer down")
                                     .clicked()
                                 {
@@ -368,6 +372,7 @@ impl SceneViewport {
                                         idx + 1 < n_layers,
                                         crate::ui::icon_button(icons::ICON_ARROW_UPWARD),
                                     )
+                                    .accessible_name(format!("Move {name} up"))
                                     .on_hover_text("Move layer up")
                                     .clicked()
                                 {
@@ -386,6 +391,7 @@ impl SceneViewport {
                                         .show_value(false)
                                         .clamping(egui::SliderClamping::Always),
                                 )
+                                .accessible_name(format!("Opacity of {name}"))
                                 .changed()
                             {
                                 composer.layers[idx].set_opacity(op);
@@ -425,14 +431,16 @@ impl SceneViewport {
                         .num_columns(2)
                         .spacing([6.0, 4.0])
                         .show(ui, |ui| {
-                            ui.label("Quantity");
+                            let label = ui.label("Quantity").id;
                             egui::ComboBox::from_id_salt("scene_vp:vol_qty")
                                 .selected_text(v.quantity.label())
                                 .show_ui(ui, |ui| {
                                     for q in Quantity::ALL {
                                         ui.selectable_value(&mut v.quantity, q, q.label());
                                     }
-                                });
+                                })
+                                .response
+                                .labelled_by(label);
                             ui.end_row();
 
                             if v.quantity.uses_axis() {
@@ -445,34 +453,40 @@ impl SceneViewport {
                                 ui.end_row();
                             }
 
-                            ui.label("Gain (dB)");
-                            ui.add(crate::ui::slider(&mut v.scale_db, -60.0..=60.0).fixed_decimals(1));
+                            let label = ui.label("Gain (dB)").id;
+                            ui.add(crate::ui::slider(&mut v.scale_db, -60.0..=60.0).fixed_decimals(1)).labelled_by(label);
                             ui.end_row();
 
-                            ui.label("Density");
-                            ui.add(crate::ui::slider(&mut v.density, 0.001..=1.0).logarithmic(true));
+                            let label = ui.label("Density").id;
+                            ui.add(crate::ui::slider(&mut v.density, 0.001..=1.0).logarithmic(true)).labelled_by(label);
                             ui.end_row();
 
-                            ui.label("Bounds");
-                            crate::ui::checkbox(ui, &mut v.show_bounds, "");
+                            let label = ui.label("Bounds").id;
+                            crate::ui::checkbox(ui, &mut v.show_bounds, "").labelled_by(label);
                             ui.end_row();
 
                             ui.label("Clip X");
                             ui.horizontal(|ui| {
-                                ui.add(egui::DragValue::new(&mut v.clip_min[0]).speed(0.01).range(0.0..=1.0));
-                                ui.add(egui::DragValue::new(&mut v.clip_max[0]).speed(0.01).range(0.0..=1.0));
+                                for (value, name) in [(&mut v.clip_min[0], "from"), (&mut v.clip_max[0], "to")] {
+                                    let field = egui::DragValue::new(value).speed(0.01).range(0.0..=1.0);
+                                    ui.add(field).accessible_name(format!("Clip X {name}"));
+                                }
                             });
                             ui.end_row();
                             ui.label("Clip Y");
                             ui.horizontal(|ui| {
-                                ui.add(egui::DragValue::new(&mut v.clip_min[1]).speed(0.01).range(0.0..=1.0));
-                                ui.add(egui::DragValue::new(&mut v.clip_max[1]).speed(0.01).range(0.0..=1.0));
+                                for (value, name) in [(&mut v.clip_min[1], "from"), (&mut v.clip_max[1], "to")] {
+                                    let field = egui::DragValue::new(value).speed(0.01).range(0.0..=1.0);
+                                    ui.add(field).accessible_name(format!("Clip Y {name}"));
+                                }
                             });
                             ui.end_row();
                             ui.label("Clip Z");
                             ui.horizontal(|ui| {
-                                ui.add(egui::DragValue::new(&mut v.clip_min[2]).speed(0.01).range(0.0..=1.0));
-                                ui.add(egui::DragValue::new(&mut v.clip_max[2]).speed(0.01).range(0.0..=1.0));
+                                for (value, name) in [(&mut v.clip_min[2], "from"), (&mut v.clip_max[2], "to")] {
+                                    let field = egui::DragValue::new(value).speed(0.01).range(0.0..=1.0);
+                                    ui.add(field).accessible_name(format!("Clip Z {name}"));
+                                }
                             });
                             ui.end_row();
                         });
@@ -498,18 +512,20 @@ impl SceneViewport {
                             });
                             ui.end_row();
 
-                            ui.label("Index");
-                            ui.add(crate::ui::slider(&mut s.slice_index, 0..=max_idx));
+                            let label = ui.label("Index").id;
+                            ui.add(crate::ui::slider(&mut s.slice_index, 0..=max_idx)).labelled_by(label);
                             ui.end_row();
 
-                            ui.label("Quantity");
+                            let label = ui.label("Quantity").id;
                             egui::ComboBox::from_id_salt("scene_vp:slice_qty")
                                 .selected_text(s.quantity.label())
                                 .show_ui(ui, |ui| {
                                     for q in Quantity::ALL {
                                         ui.selectable_value(&mut s.quantity, q, q.label());
                                     }
-                                });
+                                })
+                                .response
+                                .labelled_by(label);
                             ui.end_row();
 
                             if s.quantity.uses_axis() {
@@ -522,16 +538,16 @@ impl SceneViewport {
                                 ui.end_row();
                             }
 
-                            ui.label("Gain (dB)");
-                            ui.add(crate::ui::slider(&mut s.scale_db, -60.0..=60.0).fixed_decimals(1));
+                            let label = ui.label("Gain (dB)").id;
+                            ui.add(crate::ui::slider(&mut s.scale_db, -60.0..=60.0).fixed_decimals(1)).labelled_by(label);
                             ui.end_row();
 
                             ui.label("X-Ray");
                             crate::ui::checkbox(ui, &mut s.xray_transparency, "Transparent zero");
                             ui.end_row();
 
-                            ui.label("Border");
-                            crate::ui::checkbox(ui, &mut s.show_border, "");
+                            let label = ui.label("Border").id;
+                            crate::ui::checkbox(ui, &mut s.show_border, "").labelled_by(label);
                             ui.end_row();
                         });
                 }
@@ -550,21 +566,24 @@ impl SceneViewport {
                             });
                             ui.end_row();
 
-                            ui.label("Size");
-                            ui.add(crate::ui::slider(&mut l.size_scale, 0.25..=2.5).fixed_decimals(2));
+                            let label = ui.label("Size").id;
+                            ui.add(crate::ui::slider(&mut l.size_scale, 0.25..=2.5).fixed_decimals(2)).labelled_by(label);
                             ui.end_row();
 
-                            ui.label("Range");
+                            let label = ui.label("Range").id;
                             ui.add(
                                 crate::ui::slider(&mut l.dynamic_range_db, 15.0..=50.0)
                                     .suffix(" dB")
                                     .fixed_decimals(0),
-                            );
+                            )
+                            .labelled_by(label);
                             ui.end_row();
 
-                            ui.label("Iso-dB");
+                            let label = ui.label("Iso-dB").id;
                             ui.horizontal(|ui| {
-                                crate::ui::checkbox(ui, &mut l.show_contours, "");
+                                crate::ui::checkbox(ui, &mut l.show_contours, "")
+                                    .labelled_by(label)
+                                    .on_hover_text("Lines of equal gain on the lobes, every so many dB");
                                 if l.show_contours {
                                     ui.selectable_value(&mut l.contour_step_db, 3.0, "3");
                                     ui.selectable_value(&mut l.contour_step_db, 5.0, "5");
@@ -628,7 +647,8 @@ impl SceneViewport {
                         .prefix("FOV ")
                         .suffix("°")
                         .fixed_decimals(0),
-                );
+                )
+                .accessible_name("Field of view");
             });
             ui.horizontal(|ui| {
                 ui.label("Scale");
@@ -639,7 +659,8 @@ impl SceneViewport {
                             .speed(0.1)
                             .range(0.25..=20.0)
                             .fixed_decimals(1),
-                    );
+                    )
+                    .accessible_name(format!("Scale of {}", ["X", "Y", "Z"][idx]));
                 }
                 if composer.camera.axis_scale != [1.0, 1.0, 1.0]
                     && ui.small_button("1:1").on_hover_text("Reset axis scale to 1:1:1").clicked()

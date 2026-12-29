@@ -42,7 +42,9 @@ The local model wasn't tried again after the changes, so whether they are enough
 **The connection was the easy part.** An answer takes 6 ms, or 220 ms with the window minimised. The trouble is in what the
 pages say.
 
-### What the pages don't say
+### What the pages didn't say
+
+All but the last have names and help texts now. No model has tried the pages again since.
 
 | Found | What it led to |
 | --- | --- |
@@ -223,14 +225,14 @@ full format, as the others can be made from it, but not the other way round.
 
 This helps screen readers and tests as much as the assistant:
 
-1. **Every input has a name.** `egui_kittest` checks that unless a test turns it off, and 15 do. Little is
-   missing: on the pages as they open, only nine inputs have no name, all of them lists on the left of the Transmission Line
-   and Via pages.
+1. **Every input has a name**: `labelled_by` the label beside it, or else `accessible_name`. `egui_kittest` checks that in the
+   tests of each page.
 2. **An icon alone has a name in words**, which says what it acts on: "Move L1 down". The check above accepts the icon itself as
-   a name, so it needs a test of its own. Tests has 45 such buttons, the Via page 23, and Transmission Line 14.
+   a name. So `engine/workbench_app/tests/assistant.rs` opens every tab of the app, and fails if a control has no name, or if two
+   buttons or checkboxes of a panel share one. It only sees what shows with the first design, and not what is in closed lists.
 3. **A setting has a help text that says what it does**, and what a larger or smaller value changes. `setting_row` in
-   `engine/visualiser_ui/src/ui/settings.rs` asks for one, and gives the control its name too. PCB Import needs the most work
-   here: nothing explains its `4t · 2p · 0z`.
+   `engine/visualiser_ui/src/ui/settings.rs` asks for one, and gives the control its name too. No test checks this,
+   and some settings of the workbenches still have none.
 4. **What is drawn by hand has a name and says what it shows.** The large views do: the 3D scene, the design preview, the 2D
    fields, the board, the hatched planes, the plots and the charts of the profiler. `describe_view` in
    `engine/visualiser_ui/src/ui/describe.rs` does it, and the test of each page looks for large views without a name.
@@ -324,9 +326,7 @@ that way later.
 
 Each is of use without the next, and starts with [its test](#how-it-is-tested):
 
-1. **Names.** The large views have theirs. Name the nine lists, the checkboxes of the layers and the icon buttons, with what
-   they act on. Turn the check back on in those 15 tests, and add the one for icons. Also add the help texts that
-   [the trial](#what-the-first-trial-showed) missed.
+1. **Names.** Done, with the help texts that [the trial](#what-the-first-trial-showed) missed.
 2. **The outline** in `app_assistant`, with the text of each page kept beside its test. Reading those shows what a page
    doesn't say yet.
 3. **The tools**, as functions that a test calls.
