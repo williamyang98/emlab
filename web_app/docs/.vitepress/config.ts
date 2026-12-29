@@ -98,6 +98,7 @@ export default defineConfig({
           { text: "Contributing", link: "/guide/contributing" },
           { text: "Testing", link: "/guide/testing" },
           { text: "Benchmarking", link: "/guide/benchmark" },
+          { text: "Fast Shaders", link: "/guide/fast_shaders" },
           { text: "egui Style Guide", link: "/guide/egui_style_guide" },
         ],
       },

@@ -120,7 +120,8 @@ rules, slow tests (`#[ignore]`), scenario catalog conventions, and profiling slo
 test that needs a GPU a `gpu_` name prefix, and no other test.
 
 To time scenarios and compare runs, use `cargo run -p bench_scenarios --release`; its guide is
-`web_app/docs/guide/benchmark.md` (Benchmarking on the docs site).
+`web_app/docs/guide/benchmark.md` (Benchmarking on the docs site). What makes our shaders fast is in
+`web_app/docs/guide/fast_shaders.md`.
 
 **Doc comments.** Link public items as `` [`Item`] ``, so that `rustdoc` notices when one is renamed or
 removed, and use plain backticks for private ones. Clippy doesn't check these links, so run:

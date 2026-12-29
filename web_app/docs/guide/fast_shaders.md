@@ -1,0 +1,157 @@
+# Fast Shaders
+
+What makes our WebGPU code fast, as rules for the next shader. The examples are mostly from the 3D solver, as it runs the same
+few shaders tens of thousands of times. [What it gave us](#what-it-gave-us) has the measurements.
+
+## In short
+
+1. **[Measure first.](#measure-first)** The shader may not be what is slow.
+2. **[Do less for each cell.](#do-less-for-each-cell)** Work out before the run what doesn't change during it.
+3. **[Leave out what a scene doesn't need.](#leave-out-what-a-scene-doesn-t-need)** Choose the shader and its buffers when the scene is set up.
+4. **[Read less memory.](#read-less-memory)** Keep together what is read together, and don't read what isn't used.
+5. **[Use few passes.](#use-few-passes)** The GPU waits between them.
+6. **[Keep the CPU out of the loop.](#keep-the-cpu-out-of-the-loop)** Queue many steps at once, and never wait for an answer before queueing more.
+
+## Measure first
+
+`bench_scenarios` [says what limits a run](./benchmark#bottlenecks), and each answer needs something else:
+
+| It says | So |
+| --- | --- |
+| GPU | Make the shaders do or read less |
+| pass gaps | Use fewer passes |
+| submit | Queue more in one go, or upload less |
+| sync stalls | Don't wait for results |
+
+- **Measure a small and a large scene.** Small ones are limited by the CPU and the gaps between passes, and large ones by
+  memory. The same change made one scene 34 % faster and others not at all.
+- **Repeat, and alternate old and new.** Single runs of the same code differ by a few percent, and sometimes by 10 %.
+- **Write the numbers into the commit message.** The commits in the table below had none, so we had to build and time them again.
+
+## Do less for each cell
+
+**Bake what stays the same.** Each step needs a few numbers per edge that follow from its materials and size. A shader works
+them out once, before the run. Then a step is a few additions and multiplications, whatever the materials are. The buffers that
+only the bake needs are freed after it.
+
+**Merge what is alike.** Copper is given to the GPU as boxes instead of cells. For one via that is 357 entries instead of 13,782.
+
+**Take fewer steps.** This isn't about shaders, but it often gives more than they do. The
+[longest stable time step](../derivations/3d_ec_fdtd#time-step) saved 39 % of the time of all 3D scenarios.
+
+## Leave out what a scene doesn't need
+
+Most scenes don't use every feature. There are three ways not to pay for those, from best to worst:
+
+| How | When it fits | Example |
+| --- | --- | --- |
+| **Don't record the pass**, or make its buffers | The feature is a step of its own | Copper with loss, coils, sources |
+| **Another version of the shader** | It changes the main update, for many cells | Dielectrics with loss |
+| **An `if` in the shader** | It depends on the cell | The absorbing boundary, and air beside a dielectric with loss |
+
+- **Decide once, when the scene is set up**, from the data itself: is any loss tangent above zero? In the code, the feature is an
+  `Option`, such as `Grid::loss`. `None` means no buffers, no pass and the plain shader.
+- **WGSL has no `#ifdef`.** We add one of two short files to the end of the shader, `update_edge_with_loss.wgsl` or
+  `update_edge_without_loss.wgsl`. Both have a function with the same name, so the rest is written only once. For a single number,
+  such as the workgroup size, use an `override` constant.
+- **Keep the number of versions small.** Two features of this kind already make four versions to test. A pass of its own can be
+  combined with anything.
+- **Test that the version without the feature gives the same numbers as before.**
+
+### A list or the whole grid
+
+| | A list of the cells that matter | A value for every cell |
+| --- | --- | --- |
+| **Fits** | Few cells: copper surfaces, coils, probes | Many cells: the fields, dielectrics |
+| **Costs** | An index for each entry, a pass of its own, and reads from all over the memory | Memory and reads for cells that don't use it |
+| **Example** | Copper with loss: 40 bytes for each face beside copper | Dielectrics with loss: 37 bytes for each cell |
+
+## Read less memory
+
+For a large grid, the GPU mostly waits for memory, not for its arithmetic.
+
+- **Put values that are read together into one element.** The two baked numbers of an edge are a `vec2<f32>`, and not in two
+  buffers.
+- **Pack arrays of the same kind into one buffer.** The x, y and z parts of a field are one buffer, with the start of each in the
+  uniform. This is what lets one shader update all three. It also keeps us within the
+  [8 storage buffers](../pitfalls/PIT-001) that browsers guarantee. `NdGpuArray::new_packed` makes such a buffer.
+- **Check before you read.** The absorbing boundary needs extra values, but only near the edges of the grid. The shader looks at
+  a short list per axis first, and only then reads the large buffer.
+- **Read a value once.** The update of the x, y and z parts shares its reads.
+- **Handle the inside and the edges apart.** Cells inside the grid have all neighbours, so they skip the checks for a missing one.
+- **Follow the order of the memory.** Workgroups are 32 × 4 × 1 cells, long in x, as neighbours in x are next to each other in
+  memory. They were 16 × 16 × 1.
+
+## Use few passes
+
+The GPU has to finish one pass before the next can read its results. For a small grid, these gaps take longer than the shaders.
+
+- **One pass for x, y and z**, instead of three.
+- **One pass for all probes of a field**, instead of one for each.
+- **Only the cells that change.** A source runs over its own few cells, not over the grid.
+
+## Keep the CPU out of the loop
+
+- **Queue many steps, then submit once.** `GpuStream` collects commands until `flush`.
+- **Make pipelines, bind groups and labels once**, before the first step. `StepBindGroups` has all that a step needs.
+- **Write uniforms once.** Sizes and offsets don't change during a run. If one number does, such as the value of a source, upload
+  those 4 bytes and not the struct.
+- **Upload in the order of the stream.** `GpuStream::stage_write` copies at that point of the queue, so each step can have its own
+  value. `queue.write_buffer` acts before everything in the submission, so only the last value would be left. Upload buffers are
+  used again, see `UploadArenaPool`.
+- **Let the GPU count.** A probe writes its sample and then moves its own index on, so nothing is uploaded for it.
+- **Read back in batches, without waiting.** A probe keeps 64 samples before it copies them. Three buffers take turns, so the next
+  steps are queued while the last samples are on their way.
+- **Leave large data on the GPU.** The far field of an antenna is added up there, and only the result comes back.
+
+## Starting up
+
+- **Don't let `wgpu` clear workgroup arrays** that are written before they are read. One shader took
+  [11 s to compile](../pitfalls/PIT-015) on DirectX 12, and now takes 0.2 s.
+- **Ask Vulkan and Metal for a GPU first.** DirectX 12 takes over a second to answer. Connecting went from 1.7 s to between
+  0.1 and 0.4 s.
+
+## What must still hold
+
+- **It has to run in a browser.** That means at most [8 storage buffers](../pitfalls/PIT-001) for a shader and 256 threads in a
+  workgroup, and [the right padding](../pitfalls/PIT-003) in structs. Check the size of a buffer against the limits of the device
+  before making it, as `DiscreteScene::bake_simulation` does.
+- **The results stay right.** The scenarios check them in the same run that measures the time. A `FAIL` means that it isn't an
+  optimisation.
+
+## What it gave us
+
+Seven commits from 21 December 2026, each built and timed again on an RTX 5060 Ti. The numbers are µs per step, as the mean of two
+runs. Differences below 5 to 10 % can be noise.
+
+| After | Microstrip, 0.09 million cells | Via, 1.0 million | Patch antenna, 1.1 million |
+| --- | ---: | ---: | ---: |
+| Before | 199 | 649 | 1347 |
+| One pass for x, y and z, and boundary values only read where needed (`90d8b45`) | 133 | 570 | 1259 |
+| Long workgroups, and no checks for neighbours inside (`1838d89`) | 134 | 501 | 1139 |
+| Packed buffers, and x, y and z in one dispatch (`a94f2a5`) | 133 | 503 | 1062 |
+| One pass for all probes of a field (`b6491e8`) | 114 | 459 | 1001 |
+| The two numbers of an edge in one buffer (`e7875ae`) | 102 | 454 | 1018 |
+| Probes that count for themselves, and no waiting for the energy (`b0a79b4`) | 68 | 458 | 950 |
+| Buffers of the bake freed (`6672369`) | 68 | 455 | 1112 |
+| **In all** | **2.9 times as fast** | **1.4 times** | **1.2 times** |
+
+- **Larger grids gained more than the via above.** With 5.8 million cells, a step of the via went from 3423 to 2029 µs, which is
+  1.7 times as fast (one run each).
+- **Freeing the buffers of the bake is for memory**, and saves about a fifth of it. The patch antenna got slower, by 2 to 20 % from
+  run to run, and we don't know why. A slot antenna and the via didn't.
+- **The packed buffers gave little by themselves**, except for the patch antenna. But they are what leaves room for the two extra
+  buffers of dielectrics with loss.
+
+What the losses cost, for the 4-layer via with cells of 0.08 mm: 15 % for copper, 18 % for dielectrics, and 33 % for both.
+Without them, a run has none of that.
+
+## What is left
+
+Ideas that we haven't tried, so their gain is a guess:
+
+- **The absorbing boundary only needs memory near the edges.** Its values are kept for every cell, which is 48 of the 121 bytes of
+  a cell. The shader already skips them inside.
+- **Dielectrics with loss often fill only some layers of the grid.** One such layer now switches the whole grid to the slower
+  shader. The air above and below a board could keep the fast one.
+- **The gaps between passes** still take more than half of the time of the microstrip and of the patch antenna.

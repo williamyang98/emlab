@@ -160,7 +160,7 @@ the biggest loss:
 
 | bottleneck | the GPU was | so look at |
 |---|---|---|
-| GPU | running passes most of the time | the kernels themselves |
+| GPU | running passes most of the time | the kernels themselves, see [Fast Shaders](./fast_shaders) |
 | pass gaps | busy, but between passes (barriers and dispatch overhead) | fewer or fused passes |
 | sync stalls | idle while a CPU thread waited for it | queueing the next work before waiting (the summary names the wait and its call path) |
 | submit | idle with nothing queued and nothing waiting | CPU-side cost of feeding it, often `queue.submit` (see the CPU call tree) |
