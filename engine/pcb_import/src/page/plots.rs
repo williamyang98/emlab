@@ -238,8 +238,7 @@ impl PcbImportPage {
                 .y_axis_label(y)
         };
 
-        let data = |title: &str, [x, y]: [&str; 2], curves: Vec<PlotSeries>| PlotExport {
-            title: title.to_owned(),
+        let data = |[x, y]: [&str; 2], curves: Vec<PlotSeries>| PlotExport {
             x_label: x.to_owned(),
             y_label: y.to_owned(),
             context: vec![
@@ -316,7 +315,7 @@ impl PcbImportPage {
                         }
                     });
                 frame = *plot.transform.frame();
-                ui::copy_data_button(ui, &plot.transform, || {
+                ui::copy_data_button(ui, &plot, "Impedance", || {
                     let of_places = self::steps(&solved.stops, |picked| ((), impedance_of(res, picked)));
                     let of_places = of_places.into_iter().flat_map(|(_, points)| points).collect();
                     let series =
@@ -341,7 +340,7 @@ impl PcbImportPage {
                     let selected = selected.map(|at_m| line("Selected", PlotAxis::X, at_m * 1e3));
                     let name = "Within tolerance".to_owned();
                     let within = PlotBand { name, axis: PlotAxis::Y, from: low, to: high };
-                    let mut export = data("Impedance", labels, series.into());
+                    let mut export = data(labels, series.into());
                     export.sections = sections.collect();
                     export.lines = std::iter::once(line("Target", PlotAxis::Y, target)).chain(selected).collect();
                     export.bands = vec![within];
@@ -385,9 +384,9 @@ impl PcbImportPage {
                         p.line(Line::new("|S21|", PlotPoints::from(s21_db.clone())).color(s21_color));
                     });
                 frame = *plot.transform.frame();
-                ui::copy_data_button(ui, &plot.transform, || {
+                ui::copy_data_button(ui, &plot, "S-Parameters", || {
                     let series = [PlotSeries::solid("|S11|", s11_db), PlotSeries::solid("|S21|", s21_db)];
-                    data("S-Parameters", labels, series.into())
+                    data(labels, series.into())
                 });
             }
         }

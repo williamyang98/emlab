@@ -241,6 +241,9 @@ fn every_plot_copies_its_own_data_in_each_format() {
             PolarPlotState::default(),
         );
     harness.run();
+    assert_eq!(harness.get_all_by_role_and_label(egui::accesskit::Role::Image, "Impedance").count(), 2);
+    let pattern = visualiser_ui::kittest::description_of(&harness, "Elevation");
+    assert_eq!(pattern, "Polar plot in dBi. Live is highest at 0°, with 7.5 dBi");
     let mut copy = |i: usize, format: &str| {
         let mut buttons: Vec<_> = harness.get_all_by_label("Copy data").collect();
         buttons.sort_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));

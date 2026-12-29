@@ -406,7 +406,7 @@ pub fn render_cell_size_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
                 );
             }
         });
-    ui::copy_data_button(ui, &shown_plot.transform, || {
+    ui::copy_data_button(ui, &shown_plot, "Z0 vs cell size", || {
         let of_mesh = |mesh: LineMeshKind| {
             let mut points: Vec<[f64; 2]> = rows
                 .iter()
@@ -419,7 +419,6 @@ pub fn render_cell_size_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
         let at_zero = extrapolated.map(|z| [0.0, z]);
         let at_zero = PlotSeries::solid("Extrapolated to 0 mm", Vec::from_iter(at_zero));
         PlotExport {
-            title: "Z0 vs cell size".to_owned(),
             x_label: "Cell size at the conductors (mm)".to_owned(),
             y_label: "Z0 (Ω)".to_owned(),
             curves: LineMeshKind::ALL.map(of_mesh).into_iter().chain([at_zero]).collect(),
@@ -465,10 +464,9 @@ pub fn render_spectrum_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
                 }
             }
         });
-    ui::copy_data_button(ui, &shown_plot.transform, || {
+    ui::copy_data_button(ui, &shown_plot, "Z0(f) per mesh", || {
         let measured = rows.iter().filter_map(|r| Some(PlotSeries::solid(r.spec.label(), r.point?.z0_curve.clone())));
         PlotExport {
-            title: "Z0(f) per mesh".to_owned(),
             x_label: "Frequency (GHz)".to_owned(),
             y_label: "Z0 (Ω)".to_owned(),
             curves: measured.collect(),

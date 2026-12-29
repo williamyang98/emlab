@@ -89,6 +89,10 @@ different from what you fill in. Use the plain egui widget unless the table name
   `PlotExport` of all that the plot shows: curves, helper lines, shaded areas and sections.
 - **A copied plot says what it is of**: the solver, the sizes, and whether it is still the design. Add that as the `context`,
   in `ui::cartesian_plot_with` or the `PlotExport`.
+- **Every large view that is drawn by hand has a name and says what it shows**, for those who can't see it: screen readers,
+  tests and the [assistant](../design/assistant). Call `ui::describe_view` with a name that never changes, and what is in the
+  view now: its size, layers and selection. `copy_data_button` does it for a plot. In the test of a page,
+  `kittest::views_without_name` finds those that were forgotten.
 - The palette button at the right of the view bar, or `Ctrl+Shift+G`, opens the style gallery, with
   every colour and control in both themes. A host draws its window with `StyleGallery::window_ui`.
 

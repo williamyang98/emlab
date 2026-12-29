@@ -25,6 +25,32 @@ pub(super) enum HoveredItem {
 }
 
 impl PcbImportPage {
+    /// The board and its size, the copper that is on, and what stands out. Names from the board are in quotes, as they
+    /// can be anything.
+    fn board_description(&self, highlight: &Highlight) -> String {
+        let quoted = |names: &mut dyn Iterator<Item = &str>| {
+            names.map(|name| format!("\"{name}\"")).collect::<Vec<_>>().join(", ")
+        };
+        let mut text = format!("Board \"{}\"", self.board.name);
+        if let Some((min, max)) = self.board.bounds_m() {
+            text += &format!(", {:.1} × {:.1} mm", (max[0] - min[0]) * 1e3, (max[1] - min[1]) * 1e3);
+        }
+        if self.view_mode == ViewMode::View2d {
+            text += if self.flip_bottom { ", seen from the bottom" } else { ", seen from the top" };
+        }
+        let is_on = |i: usize| self.layer_visible.get(i).copied().unwrap_or(true);
+        let layers = self.board.layers.iter().enumerate().filter(|(i, _)| is_on(*i));
+        text += &format!(". Copper layers: {}", quoted(&mut layers.map(|(_, layer)| layer.name.as_str())));
+        match highlight {
+            Highlight::None => {}
+            Highlight::Nets(nets) => {
+                text += &format!(". Highlighted nets: {}", quoted(&mut nets.iter().map(String::as_str)));
+            }
+            Highlight::Component(name) => text += &format!(". Highlighted component: \"{name}\""),
+        }
+        text
+    }
+
     /// The board under a bar with its tools. It fills the area.
     pub(super) fn board_canvas_ui(&mut self, ui: &mut egui::Ui, show_solver_overlay: bool) {
         let side = if self.view_mode == ViewMode::View3d {
@@ -196,6 +222,8 @@ impl PcbImportPage {
                 &opts,
             );
 
+            ui::describe_view(ui, &frame.response, "Board in 3D", || self.board_description(&highlight));
+
             // 3D hover ray picking + click-to-highlight (suppressed while over the axis triad)
             if !frame.triad_hovered
                 && let Some(hpos) = frame.response.hover_pos()
@@ -293,6 +321,8 @@ impl PcbImportPage {
         self.hovered_item = self
             .cursor_board_m
             .and_then(|bp| self.hit_test(bp, 8.0 / self.view_scale));
+
+        ui::describe_view(ui, &resp, "Board in 2D", || self.board_description(&highlight));
 
         let painter = ui.painter_at(rect);
         let colors = BoardColors::of_ui(ui);

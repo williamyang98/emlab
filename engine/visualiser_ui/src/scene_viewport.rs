@@ -653,6 +653,34 @@ impl SceneViewport {
         });
     }
 
+    /// What is in the scene, and from where it is seen.
+    fn description(&self) -> String {
+        if self.field_data.is_none() {
+            return "Empty, as nothing has been meshed yet".to_owned();
+        }
+        let view = self.camera_view.map_or("turned by hand".to_owned(), |view| view.label().to_owned());
+        let composer = self.composer();
+        let has_something = |layer: &&SceneLayer| match layer {
+            SceneLayer::Lobe3D(lobe) => lobe.has_pattern(),
+            SceneLayer::Geometry(geometry) => geometry.has_scene(),
+            SceneLayer::Mesh(mesh) => mesh.has_mesh(),
+            _ => true,
+        };
+        let is_shown = |layer: &&SceneLayer| layer.visible() && layer.opacity() > 0.0 && has_something(layer);
+        let layers = composer.layers.iter().rev().filter(is_shown);
+        let layers = layers.map(|layer| match layer {
+            SceneLayer::Volume(volume) => format!("{} of {}", layer.name(), volume.quantity.label()),
+            SceneLayer::Slice3D(slice) => {
+                let (axis, cell) = (CameraView::Axis(slice.slice_axis).label(), slice.slice_index);
+                format!("{} of {} at cell {cell} along {axis}", layer.name(), slice.quantity.label())
+            }
+            _ => layer.name().to_owned(),
+        });
+        let layers = layers.collect::<Vec<_>>().join(", ");
+        let size = self.grid_size;
+        format!("View: {view}. {} × {} × {} cells. Layers: {layers}", size.x, size.y, size.z)
+    }
+
     fn render_canvas(&mut self, ui: &mut egui::Ui) -> SceneCanvas {
         let available = ui.available_size();
         let desired = egui::Vec2::new(available.x.max(1.0), available.y.max(1.0));
@@ -714,6 +742,8 @@ impl SceneViewport {
                 },
             ));
         }
+
+        crate::ui::describe_view(ui, &response, "3D scene", || self.description());
 
         ui.painter().rect_stroke(
             rect,

@@ -541,11 +541,11 @@ fn gpu_the_preset_picker_draws_every_preset_and_applies_the_one_clicked() {
 fn gpu_the_tdr_stays_in_view_with_geometry_below_it() {
     let mut h = harness();
     wait_for_25d(&mut h);
-    let bottom = |h: &Page, label: &str| h.get_by_label(label).rect().bottom();
     for size in [egui::vec2(1440.0, 900.0), egui::vec2(1280.0, 720.0)] {
         h.set_size(size);
         h.run_steps(3);
-        let tdr = bottom(&h, "TDR");
+        // The title. The plot has the same name
+        let tdr = h.get_by_role_and_label(egui::accesskit::Role::Label, "TDR").rect().bottom();
         // The panel after the plot starts at the lower edge of the window or above it, and is open
         let after = h.get_by_label("Geometry").rect().top();
         assert!(tdr + 130.0 < after && after < size.y + 10.0, "{size}: TDR to {tdr}, Geometry from {after}");
@@ -667,4 +667,25 @@ fn gpu_a_copied_tdr_has_its_sections_and_what_it_is_of() {
         assert!(text.contains(part), "{part} in {text}");
     }
     assert!(!text.contains("Mesh Density"), "2.5D has none: {text}");
+}
+
+#[test]
+fn gpu_every_view_has_a_name_and_says_what_it_shows() {
+    let mut h = harness();
+    wait_for_25d(&mut h);
+    for tab in Tab::ALL {
+        h.state_mut().page.show(tab);
+        h.run_steps(3);
+        assert_eq!(kittest::views_without_name(&h), [], "{tab:?}");
+    }
+    h.state_mut().page.show(Tab::Calculator);
+    h.run_steps(3);
+    let preview = kittest::description_of(&h, "Design preview");
+    for part in ["View: Iso", "Sizes: ", "Labels: "] {
+        assert!(preview.contains(part), "{part} in {preview}");
+    }
+    h.state_mut().page.show(Tab::Workbench25d);
+    h.run_steps(3);
+    let field = kittest::description_of(&h, "Cross-section");
+    assert!(field.contains("cells") && field.contains("Mesh"), "{field}");
 }

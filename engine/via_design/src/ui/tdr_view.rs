@@ -133,7 +133,7 @@ fn small_tdr_plot_ui(
             }
         });
     mark_extremes(ui, &plot.transform, lines, false);
-    ui::copy_data_button(ui, &plot.transform, || PlotExport {
+    ui::copy_data_button(ui, &plot, "TDR", || PlotExport {
         context: context(),
         ..export(lines, Some(target_ohms), false)
     });
@@ -159,7 +159,6 @@ fn export(lines: &[TdrLine<'_>], target_ohms: Option<f64>, by_distance: bool) ->
     });
     let target = target_ohms.map(|at| PlotMarker { name: "Target".to_owned(), axis: PlotAxis::Y, at });
     PlotExport {
-        title: "TDR".to_owned(),
         x_label: x_label(by_distance).to_owned(),
         y_label: "Z (Ω)".to_owned(),
         curves: lines.iter().map(curve).collect(),
@@ -507,7 +506,7 @@ pub fn tdr_view_ui<'a>(ui: &mut egui::Ui, state: &mut TdrViewState, view: Option
             }
 
             mark_extremes(ui, &transform, &view.lines, by_distance);
-            ui::copy_data_button(ui, &transform, || {
+            ui::copy_data_button(ui, &plot_resp, "TDR", || {
                 let mut export = export(&view.lines, view.target_ohms, by_distance);
                 export.context = (view.context)();
                 if view.compare.is_none() && !ideal_series.is_empty() {

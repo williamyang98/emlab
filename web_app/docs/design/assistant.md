@@ -4,8 +4,8 @@ How somebody new to the desktop app can ask their own AI model "how do I use thi
 their screen.
 
 ::: warning Proposed
-Only the names and help texts of the controls, and the data of the plots, exist so far. The rest of this page is a plan.
-Turn it into a description of the code as the [steps](#steps) are done.
+Only the names and help texts of the controls, the descriptions of the views, and the data of the plots exist so far. The
+rest of this page is a plan. Turn it into a description of the code as the [steps](#steps) are done.
 :::
 
 ## In short
@@ -70,7 +70,7 @@ There are only six, with short answers, as small local models get lost in many t
 | `read_plot(name?, curve?, from?, to?)` | What a [plot](#the-plots) on the page shows, in numbers. With a curve, some of its points |
 | `point_at(control)` | Scrolls to the control and draws a ring around it for some seconds. If several match, their names instead |
 | `open_tab(name)` | Opens a page or a tab. It only takes tabs, so it can't press another button. Phased Array 3D starts to simulate when it opens, as it does for a person |
-| `screenshot()` | A picture of the window, for models that can see. The only way to see a 3D view |
+| `screenshot()` | A picture of the window, for models that can see. The only way to see what a 3D view looks like |
 
 - **An error says what to do next.** "No control is called `Grading`. Did you mean `Grading ratio`, in 2D Mesher?"
 - **If the app is closed or the switch is off**, every tool says so, and how to turn it on. `read_guide` still works, as the
@@ -119,7 +119,12 @@ The size matters for local models, which often have little room:
 These are from before the rules above. At about 4 characters per token, even the Via page needs less than 2 000 tokens
 without help texts.
 
-**What the outline can't tell:** what a 3D view or drawing shows, and what is in a list that isn't open. The guides
+**Views that are only drawn say what they show**, in one line that `about` brings up. For the workbench of a via:
+
+> Cross-section: 5.758 × 3.480 mm, with 141 × 158 cells. Solved for Via (+1 V). Layers: Electric Field Vectors, Voltage V (V)
+> from 0.0000 to 1.0000, Mesh, Analytical Geometry
+
+**What the outline can't tell:** where something is in such a view, and what is in a list that isn't open. The guides
 have to cover those. Of a plot it only has the name, for `read_plot`.
 
 ## The plots
@@ -168,7 +173,9 @@ This helps screen readers and tests as much as the assistant:
 3. **A setting has a help text that says what it does**, and what a larger or smaller value changes. `setting_row` in
    `engine/visualiser_ui/src/ui/settings.rs` asks for one, and gives the control its name too. PCB Import needs the most work
    here: nothing explains its `4t · 2p · 0z`.
-4. **What is drawn by hand describes itself**, with `Response::widget_info`.
+4. **What is drawn by hand has a name and says what it shows.** The large views do: the 3D scene, the design preview, the 2D
+   fields, the board, the hatched planes, the plots and the charts of the profiler. `describe_view` in
+   `engine/visualiser_ui/src/ui/describe.rs` does it, and the test of each page looks for large views without a name.
 5. **A plot has its sections, helper lines and context** in its `PlotExport`. Missing are the context
    of the mesh comparison in Tests, and all of the lumped load there and of the memory plot of the profiler.
 
@@ -216,6 +223,24 @@ is renamed, the guide that still has the old name fails.
   tools, such as a shell, and the app can't know what it does with those. So the window says to be careful with boards from
   strangers.
 
+## How it is tested
+
+Nearly all of it is tested without a window, a socket or a model, so each part can start with a test that fails:
+
+| Part | The test calls | With |
+| --- | --- | --- |
+| **Outline** | the function from a tree to text | the tree of a page in `egui_kittest`, which is the same one that the app gives to a screen reader |
+| **Tools** | `look`, `point_at` and the others, as functions | a page in `egui_kittest`. After `point_at`, the ring is there in the next frame, and nothing in the design has changed |
+| **MCP** | the server, as a client | both ends of `rmcp` in one process, joined in memory. The app is a fake with fixed answers |
+| **Connection** | `workbench_app mcp`, as a program | an app that runs in the test, without a window. The key is wrong, the app is closed, the switch is off |
+| **Usefulness** | the ten questions of the last step, by hand | a real model, as its answers differ each time |
+
+- **The outline comes first**, as everything else sends its text, and a mistake in it misleads the model without a sign. Its first
+  test is the table with the impedance on the Transmission Line page, which reads from the right today.
+- **Tests compare the text**, not pictures. So a change of a page shows up as a few changed lines that can be read.
+- **Most pages need a GPU to be created**, also when nothing is rendered. Those tests are named `gpu_` and don't run on CI. So
+  the rules of the outline have tests of their own, on small layouts that need none.
+
 ## In the browser
 
 A web page can't be an MCP server, so this is only for the desktop app. In the browser, the Docs button leads to the same
@@ -233,17 +258,20 @@ that way later.
 | **The app as an MCP server over HTTP** | Without the second process, but Claude Desktop only starts local servers as programs, and a model's program that starts before the app finds nothing. Worth adding if somebody needs it: Open WebUI only takes HTTP |
 | **A chat inside the app** | It would need keys, a choice of models and a chat window. The user already has all three |
 | **Tools that fill in the form** | Beginners learn less, a small model makes mistakes, and the app has no undo. Whoever wants the work done for them is better off with `em_lab` |
-| **Only a website with guides** | Needed anyway, and the first thing to do. But it doesn't know what is on the screen |
+| **Only a website with guides** | Needed anyway, and one of the steps. But it doesn't know what is on the screen |
 
 ## Steps
 
-Each is of use without the next:
+Each is of use without the next, and starts with [its test](#how-it-is-tested):
 
-1. **Names.** Name the nine lists and the icon buttons, turn the check back on in those 15 tests, and add the one for icons.
-2. **Guides.** Write one for each page and one for the words, with the test for the names of controls. Add them to the website.
-3. **The outline and the tools** in `app_assistant`, with a snapshot of the outline of each page.
-4. **The connection**: `workbench_app mcp`, the file with the key, and the Assistant window.
-5. **Try it** with ten questions that a beginner would ask, on one small local model and one large one. Write down the
+1. **Names.** The large views have theirs. Name the nine lists and the icon buttons, turn the check back on in those 15
+   tests, and add the one for icons.
+2. **The outline** in `app_assistant`, with the text of each page kept beside its test. Reading those shows what a page
+   doesn't say yet.
+3. **The tools**, as functions that a test calls.
+4. **Guides.** Write one for each page and one for the words, with the test for the names of controls. Add them to the website.
+5. **The connection**: `workbench_app mcp`, the file with the key, and the Assistant window.
+6. **Try it** with ten questions that a beginner would ask, on one small local model and one large one. Write down the
    questions and what a good answer has in it, to try them again after changes.
 
 It works if somebody who has never seen the app gets a line to 50 Ω with only the help of a local model.

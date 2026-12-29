@@ -306,6 +306,14 @@ pub fn timeline_ui(
         .show(ui, |ui| {
             let size = vec2(ui.available_width(), content_h.max(ui.available_height()));
             let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+            crate::ui::describe_view(ui, &response, "Timeline", || {
+                let names = lanes.iter().map(|lane| match lane {
+                    Lane::Cpu { name, .. } => name.clone(),
+                    Lane::Device { device } => format!("GPU {device}"),
+                    Lane::Gpu { stream, .. } => stream.to_string(),
+                });
+                format!("{} are in view. From above: {}", time_label(t1 - t0), names.collect::<Vec<_>>().join(", "))
+            });
             let plot = Rect::from_min_max(pos2(rect.left() + GUTTER_W, rect.top()), rect.max);
             let ns_per_px = (t1 - t0) / plot.width().max(1.0) as f64;
             let x_of = |t: f64| plot.left() + ((t - t0) / ns_per_px) as f32;

@@ -111,3 +111,29 @@ fn gpu_a_copied_impedance_plot_has_every_place_on_the_trace() {
         assert!(text.contains(&part), "{part} in {text}");
     }
 }
+
+#[test]
+fn gpu_the_board_says_what_it_shows_in_2d_and_3d() {
+    use visualiser_ui::kittest;
+
+    let rs = kittest::shared_render_state();
+    crate::preview3d::install(&rs);
+    let mut page = PcbImportPage::new(&rs);
+    page.set_board(PcbBoard::demo_4layer_single_ended(), "Demo");
+    let mut h = egui_kittest::Harness::builder()
+        .with_size([1400.0, 880.0])
+        .with_accessibility_check(false)
+        .with_context_setup(visualiser_ui::ui::theme::install)
+        .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+        .build_ui_state(|ui, page: &mut PcbImportPage| page.board_canvas_ui(ui, false), page);
+    for (mode, name) in [(ViewMode::View2d, "Board in 2D"), (ViewMode::View3d, "Board in 3D")] {
+        h.state_mut().view_mode = mode;
+        h.state_mut().layer_visible = vec![true, false, true, true];
+        h.state_mut().highlight = Highlight::Nets(vec!["SIG1".to_owned()]);
+        h.run_steps(3);
+        assert_eq!(kittest::views_without_name(&h), [], "{name}");
+        let text = kittest::description_of(&h, name);
+        let hidden = &h.state().board.layers[1].name;
+        assert!(text.contains("mm") && text.contains("SIG1") && !text.contains(hidden.as_str()), "{text}");
+    }
+}

@@ -133,6 +133,12 @@ pub fn flame_ui(ui: &mut Ui, root: &FlameNode, focus: &mut Vec<String>, colors: 
         vec2(ui.available_width(), depth as f32 * ROW_H),
         Sense::click(),
     );
+    crate::ui::describe_view(ui, &response, &format!("{} flame graph", root.name), || {
+        // The way down along what takes the most time
+        let path = std::iter::successors(Some(top), |node| node.children.first());
+        let path = path.map(|node| format!("{} {}", node.name, time_label(node.total_ns)));
+        format!("Most of the time is in {}", path.collect::<Vec<_>>().join(", in there "))
+    });
     let painter = ui.painter_at(rect);
     let pointer = response.hover_pos();
     let mut hovered: Option<(Vec<String>, &FlameNode)> = None;

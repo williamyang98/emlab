@@ -367,12 +367,11 @@ fn sparam_graph_ui<R: OptimisedResults>(
                     );
                 }
             });
-            ui::copy_data_button(ui, &shown_plot.transform, || {
+            ui::copy_data_button(ui, &shown_plot, name, || {
                 let curves = curves.into_iter().map(|(line, curve)| PlotSeries::solid(line.name.as_str(), curve));
                 let scored =
                     PlotBand { name: "Scored".to_owned(), axis: PlotAxis::X, from: 0.0, to: limit_ghz };
                 PlotExport {
-                    title: name.to_owned(),
                     x_label,
                     y_label,
                     context: plot_context(engine),
@@ -467,8 +466,7 @@ fn score_graph_ui<R: OptimisedResults>(ui: &mut egui::Ui, engine: &ViaOptimiser<
                     .color(muted),
             );
         });
-    ui::copy_data_button(ui, &shown_plot.transform, || PlotExport {
-        title: "Scores".to_owned(),
+    ui::copy_data_button(ui, &shown_plot, "Scores", || PlotExport {
         x_label: x_label.to_owned(),
         y_label: y_label.to_owned(),
         context: plot_context(engine),

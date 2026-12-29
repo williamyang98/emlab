@@ -126,6 +126,13 @@ pub fn render_polar_plot(
     let avail = ui.available_size();
     let desired = egui::vec2(avail.x.max(220.0), avail.y.max(150.0));
     let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::hover());
+    crate::ui::describe_view(ui, &response, &plot.title, || {
+        let peaks = plot.series.iter().filter_map(|series| {
+            let [at, most] = series.points_deg_dbi.iter().max_by(|a, b| a[1].total_cmp(&b[1]))?;
+            Some(format!(". {} is highest at {at}°, with {most:.1} {}", series.name, plot.unit_label))
+        });
+        format!("Polar plot in {}{}", plot.unit_label, peaks.collect::<String>())
+    });
     let painter = ui.painter_at(rect);
     let pal = Palette::of_ui(ui);
     let dark = ui.visuals().dark_mode;

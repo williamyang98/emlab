@@ -148,8 +148,22 @@ fn gpu_the_details_have_the_curves_of_a_test_without_a_page() {
     assert!(h.query_by_label("TDR").is_none());
     h.get_by_label(pair.title()).click();
     h.run_steps(3);
-    for text in ["Largest TDR difference", "TDR"] {
-        assert!(h.query_by_label(text).is_some(), "{text}");
-    }
+    assert!(h.query_by_label("Largest TDR difference").is_some());
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Image, "TDR").is_some());
     assert!(h.query_by_label_contains("Show fields").is_none());
+}
+
+#[test]
+fn gpu_every_view_has_a_name() {
+    let mut h = harness();
+    for part in Part::ALL {
+        h.state_mut().page.show(part);
+        h.run_steps(5);
+        assert_eq!(kittest::views_without_name(&h), [], "{part:?}");
+    }
+    h.state_mut().page.show(Part::Fdtd3d { is_workbench: true });
+    h.run_steps(5);
+    let scene = kittest::description_of(&h, "3D scene");
+    assert!(scene.starts_with("View: Iso. ") && scene.contains("Analytical Geometry"), "{scene}");
+    assert!(!scene.contains("Lobe"), "there is none to see: {scene}");
 }

@@ -331,3 +331,18 @@ fn table_counts_every_pass() {
     assert!(summary.gpu.iter().all(|r| r.count == 120));
     harness.get_by_label("kernel_update_voltage:Z:compute_pass");
 }
+
+#[test]
+fn every_view_has_a_name_and_says_what_it_shows() {
+    let mut harness = harness(false);
+    harness.run();
+    let timeline = kittest::description_of(&harness, "Timeline");
+    assert!(timeline.contains("main") && timeline.contains("ms"), "{timeline}");
+    for tab in ["Timeline", "Flamegraph", "Memory"] {
+        show(&mut harness, tab);
+        assert_eq!(kittest::views_without_name(&harness), [], "{tab}");
+    }
+    show(&mut harness, "Flamegraph");
+    let flame = kittest::description_of(&harness, "GPU flame graph");
+    assert!(flame.contains("kernel_update_voltage"), "{flame}");
+}

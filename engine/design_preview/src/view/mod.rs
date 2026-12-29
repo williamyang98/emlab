@@ -29,7 +29,7 @@ use egui::{
     Align, Align2, Color32, FontId, Layout, Pos2, Rect, Sense, Shape, Stroke, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 use pcb_stackup::{LengthUnit, PcbTheme};
-use visualiser_ui::ui::{checkbox, icon_text, icons, slider, toolbar_group};
+use visualiser_ui::ui::{checkbox, describe_view, icon_text, icons, slider, toolbar_group};
 
 use crate::{
     DesignKind, Edited, Features, LayerName, Look, Measure, Note, NotePlace, NoteTone, Part as _, Preview, PreviewDimension, PreviewLabel,
@@ -514,7 +514,38 @@ impl<K: DesignKind> DesignPreview3d<K> {
 
         self.paint(ui, rect, unit);
         self.controls_ui(ui, rect);
+        describe_view(ui, &response, "Design preview", || self.description(unit));
         (response, dragged)
+    }
+
+    /// The view, and the sizes and labels of what is in focus, also those that the picture has no room for.
+    fn description(&self, unit: LengthUnit) -> String {
+        let preview = match &self.drawn {
+            Ok(drawn) => &drawn.preview,
+            Err(e) => return format!("Can't draw this design: {e}"),
+        };
+        let is_seen_from = |view: &&PreviewView| view.angles() == (self.camera.yaw, self.camera.pitch);
+        let view = K::VIEWS.iter().find(is_seen_from).map_or("turned by hand", |view| view.label());
+        let mut text = format!("View: {view}");
+        if let Some((_, name)) = K::FOCUSES.iter().find(|(features, _)| *features == self.focus) {
+            text += &format!(". Focus: {name}");
+        }
+        let mut add = |title: &str, all: &mut dyn Iterator<Item = String>| {
+            let mut once: Vec<String> = Vec::new();
+            for one in all {
+                if !once.contains(&one) {
+                    once.push(one);
+                }
+            }
+            if !once.is_empty() {
+                text += &format!(". {title}: {}", once.join(", "));
+            }
+        };
+        let sizes = preview.dimensions.iter().filter(|dim| self.shown().dimension(dim));
+        add("Sizes", &mut sizes.map(|dim| format!("{} = {}", dim.dimension.symbol(), unit.format(dim.value_m))));
+        let labels = preview.labels.iter().filter(|label| self.shown().label(label));
+        add("Labels", &mut labels.filter_map(|label| Some(label.annotation.text(unit)?.text)));
+        text
     }
 
     /// Draws the preview into `rect` without taking any input: for a thumbnail, or a frame of

@@ -287,13 +287,12 @@ impl LinePage {
                     }
                 }
             });
-        ui::copy_data_button(ui, &shown_plot.transform, || {
+        ui::copy_data_button(ui, &shown_plot, &self.shown_name(shown), || {
             let target = PlotMarker { name: "Target".to_owned(), axis: PlotAxis::Y, at: self.goals.value(shown) };
             let design = size.map(|at| PlotMarker { name: "Design".to_owned(), axis: PlotAxis::X, at });
             let of_design = markers.into_iter().map(|(_, name, point)| PlotSeries::solid(name, Vec::from_iter(point)));
             let series = std::iter::once(PlotSeries::solid(Source::Solver2d.name(), solved)).chain(of_design).collect();
             PlotExport {
-                title: self.shown_name(shown),
                 x_label,
                 y_label,
                 context: self.plot_context(),

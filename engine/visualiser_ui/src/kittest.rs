@@ -9,6 +9,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+use egui_kittest::kittest::NodeT as _;
 use egui_wgpu::wgpu;
 
 use crate::ui::theme;
@@ -173,4 +174,27 @@ pub fn render_themes_to_png_with_setup(
     render_to_png_with_setup(&dark, size, egui::Theme::Dark, &mut setup_render_state, &mut ui)?;
     render_to_png_with_setup(&light, size, egui::Theme::Light, &mut setup_render_state, &mut ui)?;
     Ok((dark, light))
+}
+
+/// Every large area that takes clicks or drags but has no name, by its place on the screen. A screen reader, a test or
+/// the assistant can't tell what those are, so a page should have none: see [`crate::ui::describe_view`].
+pub fn views_without_name<S>(harness: &egui_kittest::Harness<'_, S>) -> Vec<egui::Rect> {
+    use egui::accesskit::Action;
+
+    const LARGE: egui::Vec2 = egui::vec2(120.0, 80.0);
+    let nodes = harness.root().children_recursive();
+    let nameless = nodes.filter(|node| {
+        let node = node.accesskit_node();
+        let has_name = [node.label(), node.value()].into_iter().flatten().any(|name| !name.is_empty());
+        !has_name && node.data().supports_action(Action::Click)
+    });
+    nameless.map(|node| node.rect()).filter(|rect| rect.width() > LARGE.x && rect.height() > LARGE.y).collect()
+}
+
+/// What the view called `name` says that it shows.
+pub fn description_of<S>(harness: &egui_kittest::Harness<'_, S>, name: &str) -> String {
+    use egui_kittest::kittest::Queryable as _;
+
+    let view = harness.get_by_role_and_label(egui::accesskit::Role::Image, name);
+    view.accesskit_node().data().description().unwrap_or_default().to_owned()
 }

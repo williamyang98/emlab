@@ -697,6 +697,8 @@ mod view {
                 }
                 plot.pointer_coordinate()
             });
+        let name = "Reflection over load resistance";
+        response.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, name));
         if response.response.clicked()
             && let Some(pos) = response.inner
             && let Some(draft) = cx.draft

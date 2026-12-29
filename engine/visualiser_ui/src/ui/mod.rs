@@ -10,6 +10,7 @@ pub mod actions;
 pub mod cells;
 pub mod chrome;
 pub mod comparison;
+pub mod describe;
 pub mod dock;
 pub mod gallery;
 pub mod info;
@@ -36,6 +37,7 @@ pub use chrome::{
     toolbar_group,
 };
 pub use comparison::{ComparedColumn, ComparedRow, comparison_table};
+pub use describe::describe_view;
 pub use dock::{Dock, DockLayout, TabId, TabSpec, ViewId, ViewSpec, dock_label, is_all_center};
 pub use gallery::StyleGallery;
 pub use info::{data_table, info_grid, sim_setup_grid};

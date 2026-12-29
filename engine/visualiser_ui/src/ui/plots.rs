@@ -1,9 +1,10 @@
 //! Tabbed cartesian and polar plot views.
 
 use egui::{AsIdSalt, Rect, Role, Ui, UiBuilder, WidgetInfo, vec2};
-use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints, PlotTransform};
+use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints, PlotResponse};
 
 use super::chrome::{page_tabs, tab};
+use super::describe::describe_view;
 use super::material::icon_button;
 use super::panels::padded;
 use super::theme::{self, CONTROL_HEIGHT, Palette, icons};
@@ -86,17 +87,18 @@ impl CopyAs {
     }
 }
 
-/// The button that copies the data of the plot which `ui` has just drawn. It is in the corner between the two axes,
-/// where every plot has room for it, and nothing it would cover. Not needed after [`cartesian_plot`] or a polar plot,
-/// which have it already.
+/// Names the `plot` that `ui` has just drawn, and adds the button that copies its data. It is in the corner between the
+/// two axes, where every plot has room for it, and nothing it would cover. Not needed after [`cartesian_plot`] or a
+/// polar plot, which have both already.
 ///
-/// `transform` is that of the plot, for the range in view. `data` is only asked for on a click. It has all that the plot
-/// shows, and what it is of.
-pub fn copy_data_button(ui: &mut Ui, transform: &PlotTransform, data: impl FnOnce() -> PlotExport) {
+/// `data` is only asked for on a click. It has all that the plot shows, and what it is of. The title and the range in
+/// view are added to it.
+pub fn copy_data_button<R>(ui: &mut Ui, plot: &PlotResponse<R>, title: &str, data: impl FnOnce() -> PlotExport) {
+    describe_view(ui, &plot.response, title, || "A plot. Its numbers are in Copy data".to_owned());
     copy_button_in_corner(ui, ui.min_rect(), || {
-        let bounds = transform.bounds();
+        let bounds = plot.transform.bounds();
         let ([x0, y0], [x1, y1]) = (bounds.min(), bounds.max());
-        PlotExport { shown: Some([[x0, x1], [y0, y1]]), ..data() }
+        PlotExport { title: title.to_owned(), shown: Some([[x0, x1], [y0, y1]]), ..data() }
     });
 }
 
@@ -176,7 +178,7 @@ pub fn cartesian_plot_with(
                 plot_ui.line(line);
             }
         });
-    copy_data_button(ui, &shown.transform, || {
+    copy_data_button(ui, &shown, &plot.title, || {
         let mut export = PlotExport::from(plot.clone());
         add_details(&mut export);
         export

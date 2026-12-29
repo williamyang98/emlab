@@ -4,7 +4,7 @@
 use egui::{Align2, Color32, ColorImage, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureHandle, pos2, vec2};
 use pcb_stackup::ui::PcbMaterialPalette;
 use transmission_line_2d::{PlanarHatch, PlanarLayer, PlanarSolve, SheetPicture, SheetPlace};
-use visualiser_ui::ui::{Palette, ViewportPalette};
+use visualiser_ui::ui::{Palette, ViewportPalette, describe_view};
 
 use crate::hatch_steps::SolvedPictures;
 
@@ -342,8 +342,17 @@ impl HatchCanvas {
                 Probe { at_m, value: has_value.then_some(value), copper }
             });
         }
-        let (name, ..) = shown.quantity.unit();
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, format!("{name}, from above")));
+        describe_view(ui, &response, "Hatch from above", || {
+            let (name, unit, _) = shown.quantity.unit();
+            let place = match shown.place {
+                SheetPlace::PlaneBelow => "the plane below the traces",
+                SheetPlace::Traces => "the layer of the traces",
+                SheetPlace::PlaneAbove => "the plane above the traces",
+            };
+            let planes = if shown.is_solid { "solid planes" } else { "hatched planes" };
+            let most = if unit.is_empty() { String::new() } else { format!(", up to {:.3} {unit}", drawn.most) };
+            format!("{name} on {place}, with {planes}{most}. One period is {:.3} mm", solve.period_m * 1e3)
+        });
     }
 
     /// Pans and zooms like the other canvases. Returns the scale.

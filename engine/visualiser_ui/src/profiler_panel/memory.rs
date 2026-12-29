@@ -301,7 +301,7 @@ impl MemoryView {
                 .width(1.8)
                 .color(series(i, dark))
         };
-        Plot::new("profiler:memory_plot")
+        let plot = Plot::new("profiler:memory_plot")
             .legend(Legend::default().position(egui_plot::Corner::LeftTop))
             .grid_color(Palette::of(dark).plot_axis)
             .x_axis_formatter(|mark, _| format!("{} s", mark.value))
@@ -325,6 +325,10 @@ impl MemoryView {
                 plot.line(line("CPU", 0, |s| s.cpu_bytes));
                 plot.line(line("GPU", 1, |s| s.gpu_bytes));
             });
+        crate::ui::describe_view(ui, &plot.response, "Memory over time", || {
+            let most = |bytes: fn(&MemorySample) -> u64| byte_label(self.samples.iter().map(bytes).max().unwrap_or(0));
+            format!("Up to {} on the CPU and {} on the GPU", most(|s| s.cpu_bytes), most(|s| s.gpu_bytes))
+        });
     }
 }
 

@@ -812,6 +812,23 @@ impl Viewport2d {
 
         let sol = data.solutions.get(self.selected_solution).map(|(_, s)| s);
 
+        ui::describe_view(ui, &response, "Cross-section", || {
+            let size = format!("{:.3} × {:.3} mm, with {nx} × {ny} cells", world_w * 1e3, world_h * 1e3);
+            let solved = match data.solutions.get(self.selected_solution) {
+                Some((name, _)) => format!("Solved for {name}"),
+                None => "Not solved yet".to_owned(),
+            };
+            let layers = self.layers.iter().rev().filter(|layer| layer.visible() && layer.opacity() > 1e-3);
+            let layers = layers.map(|layer| match (layer, sol) {
+                (Layer2d::ScalarField { component, .. }, Some(solution)) => {
+                    let (low, high) = field_range(solution, *component);
+                    format!("{} from {low:.4} to {high:.4}", component.label(coord))
+                }
+                _ => layer.name().to_owned(),
+            });
+            format!("{size}. {solved}. Layers: {}", layers.collect::<Vec<_>>().join(", "))
+        });
+
         // Track active scalar field info for the colorbar HUD
         let mut colorbar_info: Option<(f64, f64, Colormap2d, FieldComponent2d)> = None;
 

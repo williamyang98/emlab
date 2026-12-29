@@ -153,21 +153,21 @@ fn gpu_the_2d_workbench_shows_a_hatched_plane_from_above() {
     h.get_by_label("Solid planes");
     // Each step goes to the view that explains it
     click(&mut h, "Capacitance ×");
-    h.get_by_label("Charge, from above");
+    assert!(kittest::description_of(&h, "Hatch from above").starts_with("Charge on "));
     h.get_by_label("Rounds of the Solver");
     h.get_by_label("Solid").click();
     h.run_steps(2);
     click(&mut h, "Voltage error");
-    h.get_by_label("Voltage error, from above");
+    assert!(kittest::description_of(&h, "Hatch from above").starts_with("Voltage error on "));
     h.key_press(egui::Key::ArrowRight);
     h.run_steps(3);
-    h.get_by_label("Current, from above");
+    assert!(kittest::description_of(&h, "Hatch from above").starts_with("Current on "));
     h.get_by_label("Rounds of the Solver");
     h.get_by_label_contains("L ");
     // The copper is the same in all rounds
     h.key_press(egui::Key::ArrowRight);
     h.run_steps(3);
-    h.get_by_label("Copper, from above");
+    assert!(kittest::description_of(&h, "Hatch from above").starts_with("Copper on "));
     assert!(h.query_by_label("Rounds of the Solver").is_none() && h.query_by_label("Even").is_none());
 
     // A pair has two modes, and the line can lose its hatch while it shows
@@ -433,4 +433,15 @@ fn gpu_stitching_vias_only_outdate_3d_and_an_impossible_line_says_so() {
     h.state_mut().page.run_3d();
     h.run_steps(2);
     assert_eq!(h.state().page.going_3d(), None);
+}
+
+#[test]
+fn gpu_every_view_has_a_name() {
+    let mut h = harness(single());
+    wait_for_2d(&mut h);
+    for tab in Tab::ALL {
+        h.state_mut().page.show(tab);
+        h.run_steps(3);
+        assert_eq!(kittest::views_without_name(&h), [], "{tab:?}");
+    }
 }
