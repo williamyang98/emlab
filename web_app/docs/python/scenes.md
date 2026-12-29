@@ -113,7 +113,8 @@ effective permittivity.
 ## Far fields
 
 `add_far_field` records the fields on a box around an antenna, at the frequencies you name. Evaluate
-it in any directions afterwards. This is a short dipole, driven at its centre:
+it in any directions afterwards. Call `sample_probe` after every step: it skips the steps that aren't needed
+for the mesher's highest frequency, so don't drive anything above that. This is a short dipole, driven at its centre:
 
 ```python
 FREQ = 10e9

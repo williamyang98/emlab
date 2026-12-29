@@ -211,8 +211,11 @@ pub(super) fn discretise(
             (b.hi - b.lo).map(|v| v as u32),
             ff.freqs_hz.clone(),
         );
+        let f_max_hz = ff.freqs_hz.iter().copied().fold(mesher.f_max_hz, f64::max);
+        let stride = NtffProbeSpec::steps_between_samples(f_max_hz, d.dt);
+        spec = spec.with_sample_stride(stride);
         if let Some(t) = ff.decay_time_s {
-            spec = spec.with_decay((-d.dt / t).exp() as f32);
+            spec = spec.with_decay((-(stride as f64) * d.dt / t).exp() as f32);
         }
         d.add_far_field(spec)?;
     }

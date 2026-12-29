@@ -625,7 +625,7 @@ fn problems_are_reported_or_rejected() {
 }
 
 #[test]
-fn far_field_decay_time_becomes_a_per_step_decay() {
+fn far_field_boxes_get_their_interval_and_decay_from_the_timestep() {
     let mut scene = ContinuousScene::new();
     scene.add(Material::fr4(), Shape::cuboid([0.0; 3], [8e-3, 8e-3, 1e-3]));
     let plain = scene.add_far_field(ec_fdtd_3d::FarFieldRegion::Inset(2), vec![5e9]);
@@ -636,9 +636,17 @@ fn far_field_decay_time_becomes_a_per_step_decay() {
     let m = Mesher::new(10e9).padding(3e-3).pml(4);
     let (d, _) = m.mesh(&scene).unwrap();
     assert_eq!(d.far_fields[plain.index()].decay, 1.0);
-    let expected = (-d.dt / tau).exp() as f32;
+    let stride = d.far_fields[leaky.index()].sample_stride;
+    let per_period = 1.0 / (10e9 * stride as f64 * d.dt);
+    assert!(stride > 1 && (8.0..9.0).contains(&per_period), "{stride} steps, {per_period}");
+    let expected = (-(stride as f64) * d.dt / tau).exp() as f32;
     assert_eq!(d.far_fields[leaky.index()].decay, expected);
     assert!(expected < 1.0);
+
+    // A box above the mesher's highest frequency is sampled for its own.
+    let high = scene.add_far_field(ec_fdtd_3d::FarFieldRegion::Inset(2), vec![5e9, 20e9]);
+    let (d, _) = m.mesh(&scene).unwrap();
+    assert_eq!(d.far_fields[high.index()].sample_stride, stride / 2);
 
     // A decay time that is not finite and positive is rejected, naming the box.
     scene.far_field_decay_time(leaky, 0.0);

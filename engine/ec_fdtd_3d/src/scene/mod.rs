@@ -519,7 +519,9 @@ impl ContinuousScene {
         })
     }
 
-    /// A far-field box recording at `freqs_hz`.
+    /// A far-field box recording at `freqs_hz`. The mesher works out how many timesteps to leave
+    /// between samples from its highest frequency, so nothing above that should be driven. Call
+    /// `sample_probe` after every step, and it skips the ones in between.
     pub fn add_far_field(
         &mut self,
         region: impl Into<FarFieldRegion>,
@@ -535,7 +537,7 @@ impl ContinuousScene {
 
     /// Makes far-field box `id` a leaky DFT whose older samples fade with e-folding time
     /// `time_s` seconds, so its pattern follows a steered or retuned excitation. The mesher turns
-    /// it into a per-timestep decay once the timestep is known.
+    /// it into a decay per sample once the timestep is known.
     ///
     /// # Panics
     /// If `id` was not returned by this scene's [`add_far_field`](Self::add_far_field).

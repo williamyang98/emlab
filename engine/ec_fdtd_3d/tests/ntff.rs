@@ -1,7 +1,10 @@
 use std::f64::consts::PI;
 
 use cgmath::Vector3;
-use ec_fdtd_3d::{DiscreteScene, NtffProbeSpec, SourceSpec, cpml::PmlConfig};
+use ec_fdtd_3d::{
+    Aabb, ContinuousScene, DiscreteScene, FarFieldRegion, Material, Mesher, NtffProbeSpec, Shape,
+    SourceSpec, cpml::PmlConfig,
+};
 use gpu_common::{primitives::Axis3D, tests::get_test_context};
 
 const C0_SI: f64 = 299_792_458.0;
@@ -201,4 +204,76 @@ async fn gpu_hertzian_dipole_ntff_matches_analytic_directivity_pattern_and_poynt
         .expect("Some");
     assert_eq!(zero_data.num_samples, 0);
     assert_eq!(zero_data.radiated_power()[0], 0.0);
+}
+
+/// The mesher leaves timesteps out between far-field samples. That must give the same fields as
+/// sampling after every one, for plain and leaky boxes.
+#[pollster::test]
+async fn gpu_far_field_sampled_at_the_mesher_interval_matches_every_step() {
+    let ctx = get_test_context().await;
+    let (f_hz, f_max_hz) = (10.0e9, 16.0e9);
+    let mut scene = ContinuousScene::new();
+    let half = 0.5e-3;
+    for (lo, hi) in [(-3.0e-3, -half), (half, 3.0e-3)] {
+        let arm = Shape::cuboid([-half, -half, lo], [half, half, hi]);
+        scene.add(Material::pec(), arm);
+    }
+    let gap = Aabb::cuboid([0.0, 0.0, -half], [0.0, 0.0, half]);
+    let source = scene.add_source(gap, Axis3D::Z);
+    scene.add_resistor(gap, Axis3D::Z, 50.0);
+    let freqs = vec![0.75 * f_hz, f_hz, f_max_hz];
+    let plain = scene.add_far_field(FarFieldRegion::Inset(2), freqs.clone());
+    let leaky = scene.add_far_field(FarFieldRegion::Inset(2), freqs);
+    scene.far_field_decay_time(leaky, 4.0 / f_hz);
+    let mesher = Mesher::new(f_max_hz).max_cell(1.0e-3).padding(6.0e-3).pml(6);
+    let (mut discrete, _) = mesher.mesh(&scene).unwrap();
+
+    // The same two boxes, sampled after every step.
+    let stride = discrete.far_fields[plain.index()].sample_stride;
+    assert!(stride >= 3, "{stride}");
+    let mut ids = vec![plain, leaky];
+    for id in [plain, leaky] {
+        let mut spec = discrete.far_fields[id.index()].clone().with_sample_stride(1);
+        spec.decay = spec.decay.powf(1.0 / stride as f32);
+        ids.push(discrete.add_far_field(spec).unwrap());
+    }
+
+    let mut sim = discrete.bake_simulation(ctx.stream(Some("far_field_interval"))).unwrap();
+    let source = sim.source(source).unwrap();
+    let boxes: Vec<_> = ids.iter().map(|&id| sim.far_field(id).unwrap().clone()).collect();
+
+    // A pulse that is 20 dB down at the highest frequency, as the antennas use.
+    let sigma = (2.0 * 10f64.ln()).sqrt() / (2.0 * PI * f_max_hz);
+    let steps = (16.0 / f_hz / sim.dt()) as usize;
+    for step in 0..steps {
+        let t = (step as f64 * sim.dt() - 5.0 * sigma) / sigma;
+        sim.update_source(source, (-t * (-0.5 * t * t).exp()) as f32).unwrap();
+        sim.step();
+        for b in &boxes {
+            sim.sample_probe(b).unwrap();
+        }
+    }
+    let mut data = Vec::new();
+    for b in &boxes {
+        data.push(sim.flush_probe(b).unwrap().await.unwrap().unwrap());
+    }
+    assert_eq!(data[0].num_samples, steps.div_ceil(stride));
+    assert_eq!(data[2].num_samples, steps);
+
+    // A leaky box fades a little less when its last sample is a few steps old. That scales all of
+    // its fields alike, by up to `exp(stride * dt / tau)`.
+    for (name, few, every, limit) in [("plain", 0, 2, 1e-4), ("leaky", 1, 3, 2e-2)] {
+        let (mut diff, mut sum) = (0.0, 0.0);
+        for (a, b) in data[few].faces.iter().zip(&data[every].faces) {
+            for (a, b) in [(&a.e1, &b.e1), (&a.e2, &b.e2)] {
+                for (a, b) in a.iter().zip(b) {
+                    diff += (*a - *b).norm_sqr();
+                    sum += b.norm_sqr();
+                }
+            }
+        }
+        let error = (diff / sum).sqrt();
+        println!("{name}: every {stride} steps differs by {error:.2e} from every step");
+        assert!(sum > 0.0 && error < limit, "{name}: {error:.2e}");
+    }
 }

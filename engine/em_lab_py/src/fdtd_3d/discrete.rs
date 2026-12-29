@@ -480,7 +480,7 @@ impl PyDiscreteScene {
         self.inner.line_ports.len()
     }
 
-    /// Gives every declared far-field box a leaky DFT with per-sample decay `decay` in
+    /// Gives every declared far-field box a leaky DFT that decays by `decay` per timestep, in
     /// `(0, 1]`, so its spectrum tracks a changing excitation. Call before baking.
     fn set_far_field_decay(&mut self, decay: f32) -> PyResult<()> {
         if !decay.is_finite() || decay <= 0.0 || decay > 1.0 {
@@ -489,7 +489,7 @@ impl PyDiscreteScene {
             )));
         }
         for ff in &mut self.inner.far_fields {
-            *ff = ff.clone().with_decay(decay);
+            *ff = ff.clone().with_decay(decay.powi(ff.sample_stride as i32));
         }
         Ok(())
     }

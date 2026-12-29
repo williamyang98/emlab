@@ -136,6 +136,11 @@ pub enum NtffRegion {
     InsetFromPml { margin: u32 },
 }
 
+/// Far-field samples in a period of the highest frequency. A sum over samples can't tell `f` from
+/// `f_s - f`, with `f_s` the sampling rate. At 8 per period only what lies above 7 times the
+/// highest frequency lands in the band, and a pulse has nothing left there.
+pub const SAMPLES_PER_PERIOD: f64 = 8.0;
+
 /// Declarative descriptor for a 6-face Huygens-box GPU running-DFT probe registered via
 /// `sim.add_probe(spec)`.
 #[derive(Clone, Debug, PartialEq)]
@@ -147,7 +152,9 @@ pub struct NtffProbeSpec {
     pub freqs_hz: Vec<f64>,
     /// Enabled mask ordered as `[NegX, PosX, NegY, PosY, NegZ, PosZ]`.
     pub faces: [bool; 6],
-    /// Temporal sampling stride (in FDTD timesteps) between consecutive `sample_probe` calls.
+    /// Timesteps between samples. `sample_probe` can be called after every step: it does nothing
+    /// until this many have passed since the last sample. Use 1, or few enough steps for
+    /// [`steps_between_samples`](Self::steps_between_samples).
     pub sample_stride: usize,
     /// Per-sample exponential decay factor `d` in `(0, 1]` applied to the running DFT accumulator
     /// (`accum = accum * d + sample * e^{-j w t}`). Default `1.0` gives an exact un-decayed DFT;
@@ -200,10 +207,17 @@ impl NtffProbeSpec {
         self
     }
 
-    /// Set the temporal stride (in timesteps) between consecutive `sample_probe` calls.
+    /// Set the timesteps between samples. See [`sample_stride`](Self::sample_stride).
     pub fn with_sample_stride(mut self, sample_stride: usize) -> Self {
         self.sample_stride = sample_stride;
         self
+    }
+
+    /// The most timesteps of `dt` seconds between samples that still give
+    /// [`SAMPLES_PER_PERIOD`] of them in a period of `f_max_hz`, the highest frequency in the
+    /// fields.
+    pub fn steps_between_samples(f_max_hz: f64, dt: f64) -> usize {
+        ((1.0 / (SAMPLES_PER_PERIOD * f_max_hz * dt)) as usize).max(1)
     }
 
     /// Set the per-sample exponential decay factor `d` in `(0, 1]` for a leaky DFT accumulator.
@@ -720,6 +734,7 @@ struct RegisteredNtffProbe {
     box_center_m: [f64; 3],
     dt: f64,
     num_samples: usize,
+    last_sample_time: Option<f64>,
 }
 
 struct FarFieldGpuDecoder {
@@ -1122,6 +1137,7 @@ impl NtffBank {
             box_center_m,
             dt: field_data.dt,
             num_samples: 0,
+            last_sample_time: None,
         });
 
         Ok(NtffProbeHandle {
@@ -1154,6 +1170,13 @@ impl NtffBank {
             .as_ref()
             .expect("NTFF kernel initialized on add_probe");
         let probe = &mut self.probes[id];
+
+        // Half a step of slack for rounding.
+        let wait = (probe.spec.sample_stride as f64 - 0.5) * probe.dt;
+        if probe.last_sample_time.is_some_and(|last| time - last < wait) {
+            return Ok(NtffTicket::Empty);
+        }
+        probe.last_sample_time = Some(time);
 
         // Precompute exact f64 (cos(-2*pi*f*t), sin(-2*pi*f*t)) on CPU to eliminate f32 phase drift.
         let mut trig = Vec::with_capacity(probe.spec.freqs_hz.len() * 2);
@@ -1381,6 +1404,7 @@ impl NtffBank {
             for probe in &mut self.probes {
                 encoder.clear_buffer(&probe.accum_buffer, 0, None);
                 probe.num_samples = 0;
+                probe.last_sample_time = None;
             }
         });
     }

@@ -93,6 +93,11 @@ The GPU has to finish one pass before the next can read its results. For a small
 - **One pass for x, y and z**, instead of three.
 - **One pass for all probes of a field**, instead of one for each.
 - **Only the cells that change.** A source runs over its own few cells, not over the grid.
+- **Only the steps that matter.** The time step is short to keep the fields stable, so it is far shorter than a wave needs. The far
+  field of an antenna is a sum over time, and 8 samples in a period of the highest frequency are enough. That is every 25th step
+  of the patch antenna. `NtffProbeSpec::steps_between_samples` works it out.
+- **A small pass can cost a lot.** Adding up the far field took 4 µs by the GPU's own timer, but leaving most of them out saved
+  over 400 µs per step of the patch antenna. The rest was in the gaps. So time a run with and without the pass.
 
 ## Keep the CPU out of the loop
 
@@ -166,10 +171,22 @@ table. Its two updates only take 0.2 µs longer, so most of it is between the pa
 What the losses cost, for the 4-layer via with cells of 0.08 mm: 15 % for copper, 18 % for dielectrics, and 33 % for both.
 Without them, a run has none of that.
 
+**Then the far field was sampled less often.** The table has the median of three runs each, old and new in turns:
+
+| µs per step | Every step | 8 samples per period | |
+| --- | ---: | ---: | ---: |
+| Patch antenna | 1174 | 690 | −41 % |
+| Slot antenna | 715 | 444 | −38 % |
+| Phased array, 4 × 4 | 547 | 519 | −5 % |
+
+The recorded fields differ by 2 parts per million in a test with a dipole. No result of the three scenes changed by more than
+0.02 dB.
+
 ## What is left
 
 Ideas that we haven't tried, so their gain is a guess:
 
 - **Dielectrics with loss often fill only some layers of the grid.** One such layer now switches the whole grid to the slower
   shader. The air above and below a board could keep the fast one.
-- **The gaps between passes** still take more than half of the time of the microstrip and of the patch antenna.
+- **The gaps between passes** still take more than half of the time of the microstrip, and a third of that of the patch antenna.
+  Vias of the same size have hardly any.

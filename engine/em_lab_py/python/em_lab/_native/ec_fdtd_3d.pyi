@@ -231,7 +231,8 @@ class DiscreteScene:
     def num_line_ports(self) -> int:
         """Transmission-line ports declared by a meshed `ContinuousScene`, baked with the scene."""
     def set_far_field_decay(self, decay: float) -> None:
-        """Give every declared far-field box a leaky DFT with per-sample `decay` in `(0, 1]`."""
+        """Give every declared far-field box a leaky DFT that decays by `decay` per timestep, in
+        `(0, 1]`."""
     def copy(self) -> DiscreteScene: ...
     def bake_simulation(
         self,
@@ -406,7 +407,9 @@ class ContinuousScene:
         `reference` conductor shapes. The voltage loop spans the gap below the signal; the current
         loop wraps the signal with `margin_across` beside it and `margin_above` over it."""
     def add_far_field(self, region: Region | int, freqs_hz: Sequence[float]) -> SceneId:
-        """A box in metres, or an `int` to inset the box that many cells inside the PML."""
+        """A box in metres, or an `int` to inset the box that many cells inside the PML. The mesher
+        sets how often it is sampled from its highest frequency, so drive nothing above that.
+        Call `sample_probe` after every step, and it skips the ones in between."""
     def label(self, id: SceneId, label: str) -> None:
         """Names a declaration for reports and debugging."""
     def label_of(self, id: SceneId) -> str | None:
@@ -940,7 +943,8 @@ class NtffProbeSpec:
         sample_stride: int = 1,
     ) -> None:
         """A box of cells around everything that radiates. `faces` picks the recorded faces, `(-x,
-        +x, -y, +y, -z, +z)`. `sample_stride` is the number of steps between samples."""
+        +x, -y, +y, -z, +z)`. `sample_stride` is the number of steps between samples:
+        `sample_probe` skips the ones in between."""
     @staticmethod
     def box(
         label: str,
@@ -967,7 +971,8 @@ class NtffProbeSpec:
         """Picks the recorded faces. Leave out one that a ground plane or the board runs
         through."""
     def with_sample_stride(self, sample_stride: int) -> NtffProbeSpec:
-        """Sets the number of steps between calls of `sample_probe`."""
+        """Sets the number of steps between samples. Call `sample_probe` after every step, and it
+        skips the ones in between."""
     @property
     def label(self) -> str: ...
     @property
