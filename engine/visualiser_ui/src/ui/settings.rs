@@ -189,6 +189,8 @@ pub fn setting_columns(
 
 /// One setting: `label` on the left and the control on the right, with `help` when hovering over
 /// either. Controls are laid out from the right.
+///
+/// Both also name and describe the control for screen readers and tests, see `@design(assistant)`.
 pub fn setting_row(
     ui: &mut Ui,
     label: &str,

@@ -1,0 +1,219 @@
+# Help from an Assistant
+
+How somebody new to the desktop app can ask their own AI model "how do I use this?", and get an answer about what is on
+their screen.
+
+::: warning Proposed
+Only the names and help texts of the controls exist so far. The rest of this page is a plan. Turn it into a description of the
+code as the [steps](#steps) are done.
+:::
+
+## In short
+
+1. The user connects their model to the app once, over [MCP](https://modelcontextprotocol.io). It can be a local model.
+2. The model gets **five tools**: look at the page, read a guide, point at a control, open a tab, take a picture.
+3. **It explains and points. The user does the clicking.** No tool changes a design.
+4. What it reads is what egui already collects for screen readers (AccessKit): the name, value and help text of each
+   control. So a page needs no code for the assistant, only good names and help texts.
+
+For example, somebody has the Transmission Line page open and asks "How do I get 50 ohm?":
+
+| The model | What it gets, or what happens |
+| --- | --- |
+| `look()` | The Transmission Line page, Calculator tab. `Z0 target` is 50 Ω, and `Z0` in 2D is 61.3 |
+| `read_guide("transmission-line")` | How to set the target, and that `Find W` looks for the width |
+| `point_at("Find W")` | The app draws a ring around that button |
+| Answers | "Your line is at 61 Ω. Press the button I marked, beside the width. It finds the width for 50 Ω." |
+
+## What it is not for
+
+| To | Use |
+| --- | --- |
+| Calculate, sweep, optimise or automate | [`em_lab`](../python/), the scripting layer. A model writes Python with it |
+| Test a page | `egui_kittest`, see [Testing](../guide/testing#egui-kittest-ui-tests) |
+| Let a coding agent click through the app while working on it | [`egui_mcp`](https://github.com/rerun-io/egui_crates/tree/main/crates/egui_mcp), from the makers of egui. It needs eframe's `inspection` feature, which releases should not have |
+
+The app has prebuilt tools for people. If a question is really a script, such as "try 40 widths", the guides tell the
+model to say so and to use `em_lab`.
+
+## Connecting a model
+
+The header of the desktop app gets an **Assistant** button, which opens a window with:
+
+- **A switch**, which is off at first. While it is off, the app listens to nothing, and collects nothing for it.
+- **What to copy**, with the path of the program filled in. One is a command for Claude Code:
+
+  ```bash
+  claude mcp add impedance-lab -- "C:\Tools\impedance-lab\workbench_app.exe" mcp
+  ```
+
+  The other is for programs with an `mcp.json`, such as LM Studio, which runs local models:
+
+  ```json
+  { "mcpServers": { "impedance-lab": { "command": "C:\\Tools\\impedance-lab\\workbench_app.exe", "args": ["mcp"] } } }
+  ```
+
+- **What the model can see**: the text on the page, and pictures of the window if it asks for one. It goes to the model
+  that the user chose. If that one runs in the cloud, so do the names of their boards and nets.
+- **When it last asked for something**, so that the user can tell that it works.
+
+Nothing else has to be installed: the server is the app's own program, started with `mcp`.
+
+## The tools
+
+There are only five, with short answers, as small local models get lost in many tools and long texts.
+
+| Tool | Answer |
+| --- | --- |
+| `look(about?)` | The page and tab that are open, and an outline of what is on them. With `about`, only the controls whose name or section matches, with their full help texts |
+| `read_guide(topic?)` | A [guide](#the-guides). Without a topic, the list of them |
+| `point_at(control)` | Scrolls to the control and draws a ring around it for some seconds. If several match, their names instead |
+| `open_tab(name)` | Opens a page or a tab. It only takes tabs, so it can't press another button. Phased Array 3D starts to simulate when it opens, as it does for a person |
+| `screenshot()` | A picture of the window, for models that can see. The only way to see a 3D view or a plot |
+
+- **An error says what to do next.** "No control is called `Grading`. Did you mean `Grading ratio`, in 2D Mesher?"
+- **If the app is closed or the switch is off**, every tool says so, and how to turn it on. `read_guide` still works, as the
+  guides are part of the program.
+- **The server introduces itself** with a few sentences that every model gets: what the app is, to look before answering, to
+  point rather than describe a place, and when to use `em_lab`.
+
+## The outline
+
+`look` turns the AccessKit tree into text. For the Transmission Line page:
+
+```text
+Page: Transmission Line. Tab: Calculator (others: Measurements, 2D Workbench, 3D Workbench, Profiler)
+
+Traces
+  Layer | Width W (mm) | Top W0 (mm) | Angle θ (°)
+  L1 Signal | [W on L1: 0.34] (Find W) | [Top width on L1: 0.315] | [Angle on L1: 70.0]
+  [x] Copper loss    [Roughness, traces: 0 µm]
+Impedance
+  [Z0 target: 50.0 Ω]    [Loss at: 10.0 GHz]
+             | 2D    | 3D
+  Z0 (Ω)     | 50.16 | —
+  (Run 3D)
+```
+
+The tree isn't enough as it is. These rules come from reading that of each page, in December 2026:
+
+- **Rows are put together by position.** Rows that are laid out from the right are also in the tree from the right. The one for
+  the impedance is `—`, `50.16`, `Z0 (Ω)`, so a model would take the 2D result for the 3D one.
+- **Controls stand under the title of their panel.** Both meshers have a "Fine cell".
+- **A label that only names a control is left out**, as the control has the same name.
+- **Icons are taken out of names.** They are letters of the icon font, which mean nothing to a model.
+- **Help texts are left out** unless `about` asks for them. On the Transmission Line and Via pages they are more than half of the
+  text.
+
+The size matters for local models, which often have little room:
+
+| Page, as it opens | Controls | With a help text | Outline | With help texts |
+| --- | --- | --- | --- | --- |
+| Transmission Line | 88 | 51 | 3 800 characters | 10 200 |
+| Via | 150 | 83 | 6 800 | 17 900 |
+| PCB Import | 40 | 11 | 1 800 | 2 400 |
+| Phased Array 3D | 49 | 18 | 2 600 | 4 500 |
+| Tests | 59 | 55 | 4 500 | 8 700 |
+
+These are from before the rules above. At about 4 characters per token, even the Via page needs less than 2 000 tokens
+without help texts.
+
+**What the outline can't tell:** what a 3D view, plot or drawing shows, and what is in a list that isn't open. The guides
+have to cover those.
+
+## What a page has to do
+
+This helps screen readers and tests as much as the assistant:
+
+1. **Every input has a name.** `egui_kittest` checks that unless a test turns it off, and 15 do. Little is
+   missing: on the pages as they open, only nine inputs have no name, all of them lists on the left of the Transmission Line
+   and Via pages.
+2. **An icon alone has a name in words**, which says what it acts on: "Move L1 down". The check above accepts the icon itself as
+   a name, so it needs a test of its own. Tests has 45 such buttons, the Via page 23, and Transmission Line 14.
+3. **A setting has a help text that says what it does**, and what a larger or smaller value changes. `setting_row` in
+   `engine/visualiser_ui/src/ui/settings.rs` asks for one, and gives the control its name too. PCB Import needs the most work
+   here: nothing explains its `4t · 2p · 0z`.
+4. **What is drawn by hand describes itself**, with `Response::widget_info`.
+
+## The guides
+
+Help texts say what each control is, but not where to start. So each page gets a short guide, for people first:
+
+- **What the page is for**, and what it can't do.
+- **The usual steps**, from opening it to a result.
+- **How to read the results**, and what to do if they look wrong.
+- **When to use `em_lab` instead.**
+
+One more has the words that a beginner may not know, such as impedance, stackup and TDR.
+
+**They are pages of this website**, in a new section "Using the app", and are also built into the program. So there is one
+text for three readers: people, the assistant, and models that can only read the web.
+
+**A test keeps them true.** Names of controls are in bold, and a headless test looks each of them up on its page. When a button
+is renamed, the guide that still has the old name fails.
+
+## How it fits together
+
+```text
+ the user's model ── MCP over stdio ──► workbench_app mcp ── local socket ──► the running app
+                                          guides                                outline, ring, tabs, picture
+```
+
+- **`workbench_app mcp`** has no window. The model's program starts and ends it. It speaks MCP with the `rmcp` crate,
+  answers `read_guide` itself, and passes everything else on.
+- **The app does the rest.** A new crate, `app_assistant`, has the outline and the tools. `InspectionPlugin` from the
+  `egui_inspection` crate gives it the tree and the pictures, and wakes the app up if its window is hidden. It is called
+  directly, without the port that it can open.
+- **The outline is a plain function** from an AccessKit tree to text, so it is tested without a window, GPU or model.
+- **They find each other through a small file** in the user's data folder, with the port and a random key, which the app
+  writes when the switch is turned on. So no port has to be free or typed in, and the order in which the two start
+  doesn't matter. With two windows of the app, the one that was switched on last is used.
+
+### What keeps it safe
+
+- **The app listens only on this computer, and only to who has the key.** A website can reach local ports too, but can't read
+  the file.
+- **The app itself has no more than the tools above.** Even a program with the key can't press a button or change a value.
+- **Text from a board is data.** A net or file can have any name, also one that reads like an instruction. The outline puts
+  them in quotes, and the introduction says what those are. That lowers the risk, but doesn't remove it: a model may have other
+  tools, such as a shell, and the app can't know what it does with those. So the window says to be careful with boards from
+  strangers.
+
+## In the browser
+
+A web page can't be an MCP server, so this is only for the desktop app. In the browser, the Docs button leads to the same
+guides, and a model that can read the web can be given their address.
+
+[WebMCP](https://github.com/webmachinelearning/webmcp) would let a page offer tools to the browser's own model. As of December
+2026, only Chrome has it, as a trial. The outline and tools don't depend on how they are called, so they could be offered
+that way later.
+
+## Why not something else
+
+| Instead | Why not |
+| --- | --- |
+| **`egui_mcp` as it is** | Made for developers: it has to be installed on its own, and can press everything. It also leaves out the help texts, which are what a beginner needs. No guides |
+| **The app as an MCP server over HTTP** | Without the second process, but Claude Desktop only starts local servers as programs, and a model's program that starts before the app finds nothing. Worth adding if somebody needs it: Open WebUI only takes HTTP |
+| **A chat inside the app** | It would need keys, a choice of models and a chat window. The user already has all three |
+| **Tools that fill in the form** | Beginners learn less, a small model makes mistakes, and the app has no undo. Whoever wants the work done for them is better off with `em_lab` |
+| **Only a website with guides** | Needed anyway, and the first thing to do. But it doesn't know what is on the screen |
+
+## Steps
+
+Each is of use without the next:
+
+1. **Names.** Name the nine lists and the icon buttons, turn the check back on in those 15 tests, and add the one for icons.
+2. **Guides.** Write one for each page and one for the words, with the test for the names of controls. Add them to the website.
+3. **The outline and the tools** in `app_assistant`, with a snapshot of the outline of each page.
+4. **The connection**: `workbench_app mcp`, the file with the key, and the Assistant window.
+5. **Try it** with ten questions that a beginner would ask, on one small local model and one large one. Write down the
+   questions and what a good answer has in it, to try them again after changes.
+
+It works if somebody who has never seen the app gets a line to 50 Ω with only the help of a local model.
+
+## Open questions
+
+- **Should the app remember that the switch is on?** It saves nothing today on the desktop, not even the theme. Without that,
+  the switch has to be turned on after every start.
+- **Which local model is the smallest that has to work?** That decides how short the outline has to be.
+- **Is a picture worth it?** Many small models can't see. It could wait until somebody misses it.
