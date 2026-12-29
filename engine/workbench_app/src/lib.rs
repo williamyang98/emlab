@@ -2,6 +2,9 @@
 //! for both native desktop (`eframe::run_native`) and browser WebGPU/WASM (`eframe::WebRunner`).
 
 pub mod app;
+pub mod header;
+#[cfg(target_arch = "wasm32")]
+pub mod web;
 
 /// Everything that a Web Worker can be asked to do. The page and its workers both call this first.
 ///

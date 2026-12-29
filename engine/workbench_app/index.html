@@ -64,6 +64,18 @@
       text-align: center;
       padding: 24px;
     }
+    #home_link {
+      position: absolute;
+      top: 16px;
+      left: 16px;
+      color: var(--fg);
+      font-size: 15px;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    #home_link:hover {
+      color: var(--accent);
+    }
     .loader-card {
       width: min(420px, 90vw);
       display: flex;
@@ -326,7 +338,8 @@
 </head>
 <body>
   <div id="loading_overlay">
-    <div class="loader-card">
+    <a id="home_link" href="../">Impedance Lab</a>
+    <div id="loading_card" class="loader-card">
       <div class="spinner"></div>
       <div id="loading_title">Loading Impedance Lab WebGPU Workbench…</div>
       <div id="loading_version"></div>

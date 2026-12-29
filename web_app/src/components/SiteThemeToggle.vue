@@ -1,12 +1,8 @@
 <script lang="ts" setup>
 import { useTheme, type ThemePreference } from "../composables/useTheme";
 import { Monitor, Moon, Sun, type LucideIcon } from "@lucide/vue";
-import { watch } from "vue";
 
-const props = defineProps<{
-  onResolvedThemeChange?: (isDark: boolean) => void,
-}>();
-const { preference, resolvedTheme, setThemePreference } = useTheme();
+const { preference, setThemePreference } = useTheme();
 
 interface ThemeOption {
   value: ThemePreference;
@@ -26,10 +22,6 @@ function getThemeIcon(theme: ThemePreference): LucideIcon {
   case "dark": return Moon;
   }
 }
-
-watch(resolvedTheme, (theme) => {
-  props.onResolvedThemeChange?.(theme === "dark");
-}, { immediate: true });
 </script>
 
 <template>

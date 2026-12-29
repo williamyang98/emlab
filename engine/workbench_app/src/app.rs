@@ -1,6 +1,6 @@
 //! Platform-agnostic `eframe::App` host managing registered `page_*` crates.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use page_line::LinePage;
@@ -10,8 +10,10 @@ use pcb_import::PcbImportPage;
 use phased_array_3d::PhasedArray3dPage;
 use visualiser_ui::{
     profiler_panel::{self, SharedProfiler},
-    ui::{self, MaterialIcon, StyleGallery, Toast, icon_text, icons},
+    ui::{MaterialIcon, StyleGallery, Toast, icons},
 };
+
+use crate::header::{AppHeader, SiteLinks};
 
 /// Registered top-level pages hosted by [`WorkbenchApp`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,17 +35,19 @@ impl PageId {
     ];
 
     pub fn from_slug(slug: &str) -> Option<Self> {
-        match slug {
-            // The tests in 3D and 2D were pages of their own before: keep old links working.
-            "tests" | "tests-3d" | "tests-2d" => Some(Self::Tests),
-            "pcb-import" => Some(Self::PcbImport),
-            // "phased-array-2d" was its name before: keep old links working.
-            "phased-array-3d" | "phased-array-2d" => Some(Self::PhasedArray3d),
-            // Each solver had a page of its own before: keep old links working.
-            "via" | "via-3d" | "via-25d" | "single-ended-via-side-2d" | "via-top-2d" => Some(Self::Via),
-            "transmission-line" | "transmission-line-2d" | "transmission-line-3d" => Some(Self::TransmissionLine),
-            _ => None,
-        }
+        Self::ALL.iter().copied().find(|page| page.slug() == slug)
+    }
+
+    /// The page that the part of an address after `#` names, such as `#/via`. A query may follow the name, as in
+    /// `#/via?a=b`, but no page reads one yet.
+    pub fn from_hash(hash: &str) -> Option<Self> {
+        let path = hash.strip_prefix("#/")?;
+        Self::from_slug(path.split('?').next()?)
+    }
+
+    /// The link to this page from within the workbench's website.
+    pub fn href(self) -> String {
+        format!("#/{}", self.slug())
     }
 
     pub fn slug(self) -> &'static str {
@@ -71,28 +75,9 @@ impl PageId {
             Self::Tests => icons::ICON_SCIENCE,
             Self::PcbImport => icons::ICON_LAYERS,
             Self::PhasedArray3d => icons::ICON_SETTINGS_INPUT_ANTENNA,
-            Self::Via => icons::ICON_LAYERS,
+            Self::Via => icons::ICON_ADJUST,
             Self::TransmissionLine => icons::ICON_LINEAR_SCALE,
         }
-    }
-}
-
-/// Shared handle allowing external hosts (such as the browser Vue hash router via
-/// `postMessage`) to switch the active [`PageId`] without reloading the app.
-#[derive(Clone, Default)]
-pub struct RouteHandle {
-    pending: Arc<Mutex<Option<PageId>>>,
-}
-
-impl RouteHandle {
-    pub fn set_page(&self, page: PageId) {
-        if let Ok(mut guard) = self.pending.lock() {
-            *guard = Some(page);
-        }
-    }
-
-    fn take_pending(&self) -> Option<PageId> {
-        self.pending.lock().ok().and_then(|mut guard| guard.take())
     }
 }
 
@@ -200,24 +185,24 @@ impl HostedPage for LinePage {
 /// Standalone multi-page `eframe::App` with a slot for each [`PageId`].
 pub struct WorkbenchApp {
     active_page: PageId,
-    route_handle: RouteHandle,
-    show_native_tabs: bool,
+    /// Only on the web, where the address decides which page shows.
+    site: Option<SiteLinks>,
     tests_page: Option<Result<TestsPage, String>>,
     pcb_import_page: Option<Result<PcbImportPage, String>>,
     phased_array_3d_page: Option<Result<PhasedArray3dPage, String>>,
     via_page: Option<Result<ViaPage, String>>,
     transmission_line_page: Option<Result<LinePage, String>>,
-    /// The profiler every page offers as a tab beside its workspace (also on the web, where the
-    /// native tab bar is hidden). Profiling starts the first time it is shown.
+    /// The profiler every page offers as a tab beside its workspace. Profiling starts the first time it is shown.
     profiler: SharedProfiler,
 }
 
 impl WorkbenchApp {
-    pub fn new(initial_page: PageId, route_handle: RouteHandle, show_native_tabs: bool) -> Self {
+    /// `site` is the website that the app is a part of, if any. A click on a page then goes to its address, and the
+    /// host has to call [`Self::show_page`] when the address changes.
+    pub fn new(initial_page: PageId, site: Option<SiteLinks>) -> Self {
         Self {
             active_page: initial_page,
-            route_handle,
-            show_native_tabs,
+            site,
             tests_page: None,
             pcb_import_page: None,
             phased_array_3d_page: None,
@@ -225,6 +210,10 @@ impl WorkbenchApp {
             transmission_line_page: None,
             profiler: SharedProfiler::default(),
         }
+    }
+
+    pub fn show_page(&mut self, page: PageId) {
+        self.active_page = page;
     }
 
     /// Switches to or from the profiler on [`PROFILER_SHORTCUT`], and takes what it recorded this
@@ -268,9 +257,6 @@ impl WorkbenchApp {
 
 impl eframe::App for WorkbenchApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        if let Some(next_page) = self.route_handle.take_pending() {
-            self.active_page = next_page;
-        }
         let _page = scope::Scope::enter_untimed(self.active_page.slug());
         StyleGallery::window_ui(ui.ctx());
         Toast::window_ui(ui.ctx());
@@ -280,36 +266,8 @@ impl eframe::App for WorkbenchApp {
             page.poll(ui.ctx());
         }
 
-        if self.show_native_tabs {
-            // No vertical margin, so the selected tab's underline sits on the panel's edge.
-            let frame =
-                egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(8, 0));
-            egui::Panel::top("workbench_native_tabs")
-                .frame(frame)
-                .show(ui, |ui| {
-                    egui::Sides::new().shrink_left().show(
-                        ui,
-                        |ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            let shortcut = ui.ctx().format_shortcut(&GALLERY_SHORTCUT);
-                            ui.strong("Impedance Lab")
-                                .on_hover_text(format!("Style gallery: {shortcut}"));
-                            ui.add_space(12.0);
-                            for &page in PageId::ALL {
-                                let selected = self.active_page == page;
-                                if ui::tab(ui, selected, icon_text(page.icon(), page.title()))
-                                    .clicked()
-                                {
-                                    self.active_page = page;
-                                }
-                            }
-                        },
-                        |ui| {
-                            // On the web the Vue header owns the theme choice and posts it in.
-                            visualiser_ui::ui::theme_picker(ui);
-                        },
-                    );
-                });
+        if let Some(page) = AppHeader::new(self.active_page, self.site.as_ref()).show(ui) {
+            self.active_page = page;
         }
 
         let render_state = frame.wgpu_render_state();
@@ -358,5 +316,34 @@ impl eframe::App for WorkbenchApp {
                 |rs| Ok(LinePage::new(rs)),
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_to_a_page_opens_it() {
+        for &page in PageId::ALL {
+            assert_eq!(PageId::from_hash(&page.href()), Some(page));
+        }
+        assert_eq!(PageId::from_hash("#/via?layers=4"), Some(PageId::Via));
+        for hash in ["", "#", "#/", "#via", "#/no-such-page"] {
+            assert_eq!(PageId::from_hash(hash), None, "{hash}");
+        }
+    }
+
+    /// The website's home page has a card for every page, and can't take the list from here.
+    #[test]
+    fn the_home_page_links_to_every_page() {
+        let home = include_str!("../../../web_app/src/views/HomeView.vue");
+        let linked: Vec<_> = home
+            .split("\"app/#/")
+            .skip(1)
+            .map(|rest| rest.split('"').next().unwrap_or_default())
+            .collect();
+        let slugs: Vec<_> = PageId::ALL.iter().map(|page| page.slug()).collect();
+        assert_eq!(linked, slugs);
     }
 }

@@ -134,9 +134,10 @@ readouts stay visually uniform.
 
 There are two rows, and no third:
 
-1. **The app row** switches between pages. The website draws it (`SiteHeader.vue`), so that pages have links and
-   work with the browser's back button. The desktop app draws its own (`workbench_app`). It has only what
-   both can offer: the pages and the light or dark theme.
+1. **The app row** (`AppHeader` in `engine/workbench_app/src/header.rs`) switches between pages, and has the light
+   or dark theme. On the website its tabs are links such as `/app/#/via`, so that the browser's back button and new
+   tabs work, and it also links to the home page and the docs. In a narrow window the docs become icons first, and
+   then the tabs.
 2. **The view bar** (`ui::ViewBar`) has all navigation within a page:
    `[<Page Tabs> | Workbench | Profiler]`, then the page's tools. At the right are the PCB colours, if the page
    draws the layers of a board, and the style gallery.

@@ -2,8 +2,8 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 
 export type ThemePreference = "system" | "light" | "dark";
 
-export const THEME_STORAGE_KEY = "vitepress-theme-appearance";
-export const THEME_MESSAGE_TYPE = "impedance-lab:theme";
+/** Where VitePress keeps the choice, which the workbench (`engine/workbench_app/src/web.rs`) uses too. */
+const THEME_STORAGE_KEY = "vitepress-theme-appearance";
 
 function storageToPreference(raw: string | null): ThemePreference {
   if (raw === "dark" || raw === "light") {
@@ -52,13 +52,6 @@ function setThemePreference(next: ThemePreference): void {
   applyToDocument();
 }
 
-function cycleThemePreference(): void {
-  const order: readonly ThemePreference[] = ["system", "light", "dark"];
-  const idx = order.indexOf(preference.value);
-  const next = order[(idx + 1) % order.length] ?? "system";
-  setThemePreference(next);
-}
-
 let listenerCount = 0;
 let mediaQuery: MediaQueryList | null = null;
 
@@ -100,8 +93,6 @@ export function useTheme() {
 
   return {
     preference,
-    resolvedTheme,
     setThemePreference,
-    cycleThemePreference,
   };
 }

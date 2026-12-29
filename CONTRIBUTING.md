@@ -58,7 +58,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/em_lab_py` | Python / NumPy bindings (the `em_lab` package) |
 | `data/` | Boards, saved curves and measurements that the tests compare with: see `data/README.md` |
 | `proofs/` | SymPy derivations of the update equations, and the cross-reference checks |
-| `web_app/` | Vue site with the browser workbench and the VitePress docs (`web_app/docs/`), including the `em_lab` guide (`web_app/docs/python/`) |
+| `web_app/` | Vue home page of the website, and the VitePress docs (`web_app/docs/`), including the `em_lab` guide (`web_app/docs/python/`) |
 | `pdfs/` | Reference papers and lecture notes |
 
 A design crate with one solver holds the config, scene, results and, behind its `ui` feature, the workbench page. Lines
@@ -154,7 +154,7 @@ A page is the front end of a design, in the same crate: the architecture guide s
    `electrostatic_2d::Solve2d`, to `run` or to `start` in the background.
 2. **Register the page** in the workspace's `Cargo.toml` (`members` and `default-members`), in
    `engine/workbench_app` (`Cargo.toml`, with `features = ["ui"]`, and `PageId` in `src/app.rs`) and on
-   the website (`web_app/src/workbenchPages.ts`, and a card in `web_app/src/views/HomeView.vue`).
+   the website's home page (a card in `web_app/src/views/HomeView.vue`).
 
 For how pages look and behave, follow `web_app/docs/guide/egui_style_guide.md` (egui Style Guide on the
 docs site).
@@ -241,8 +241,10 @@ To change an equation: edit the derivation in `proofs/`, regenerate `equations.t
 
 ## Website and docs
 
-`web_app/` builds one static site: the home page, the browser workbench (`#/app/*`), the Rust
-API docs and the VitePress docs (`/docs/`). From `web_app/`:
+`web_app/` builds one static site: the home page, which links to the rest, the browser workbench (`/app/`,
+with a page such as Via at `/app/#/via`), the Rust API docs (`/rustdocs/`) and the VitePress docs (`/docs/`).
+The workbench draws its own header and handles its own address (`engine/workbench_app/src/web.rs`). From
+`web_app/`:
 
 ```bash
 npm run dev          # all dev servers at once (see the dev:* scripts in package.json)

@@ -135,6 +135,30 @@ pub struct ViewBar<'a, V> {
     has_pcb_palette: bool,
 }
 
+/// Draws the contents of a bar, and tells them whether their full size is wider than `available`. They return the
+/// width that they took.
+///
+/// That width is only known once they are drawn. So a bar that turns out too narrow is drawn again, and what it needed
+/// is kept until its `titles` change.
+pub fn shrink_to_fit<R>(
+    ui: &mut Ui,
+    id: &'static str,
+    titles: Vec<String>,
+    available: f32,
+    add_contents: impl FnOnce(&mut Ui, bool) -> (R, f32),
+) -> R {
+    let fit_id = Id::unique((id, "fit"));
+    let is_narrow = ui
+        .data(|data| data.get_temp::<Fit>(fit_id))
+        .is_some_and(|fit| fit.titles == titles && available < fit.needed);
+    let (result, needed) = add_contents(ui, is_narrow);
+    if !is_narrow && needed > available + 0.5 {
+        ui.data_mut(|data| data.insert_temp(fit_id, Fit { titles, needed }));
+        ui.ctx().request_discard("the bar is too narrow");
+    }
+    result
+}
+
 /// What the last frame of a bar learnt: `needed` is the width at which its full contents did not fit.
 #[derive(Clone, PartialEq)]
 struct Fit {
@@ -209,24 +233,13 @@ impl<'a, V: Copy + PartialEq> ViewBar<'a, V> {
         profiler: &SharedProfiler,
         add_tools: impl FnOnce(&mut Ui, bool),
     ) -> Option<V> {
-        // The width of the tools is only known once they are drawn. So a bar that turns out too narrow is
-        // drawn again, and what it needed is kept until its tabs change.
-        let fit_id = Id::unique((self.id, "fit"));
-        let titles: Vec<String> = self.tabs.iter().map(|tab| tab.title.clone()).collect();
+        let titles = self.tabs.iter().map(|tab| tab.title.clone()).collect();
         let available = ui.max_rect().width();
-        let is_narrow = ui
-            .data(|data| data.get_temp::<Fit>(fit_id))
-            .is_some_and(|fit| fit.titles == titles && available < fit.needed);
-
-        let picked = self.tabs_ui(ui, view, profiler, is_narrow);
-        add_tools(ui, is_narrow);
-
-        let needed = ui.min_rect().width();
-        if !is_narrow && needed > available + 0.5 {
-            ui.data_mut(|data| data.insert_temp(fit_id, Fit { titles, needed }));
-            ui.ctx().request_discard("the view bar is too narrow");
-        }
-        picked
+        shrink_to_fit(ui, self.id, titles, available, |ui, is_narrow| {
+            let picked = self.tabs_ui(ui, view, profiler, is_narrow);
+            add_tools(ui, is_narrow);
+            (picked, ui.min_rect().width())
+        })
     }
 
     fn tabs_ui(

@@ -6072,7 +6072,6 @@ dependencies = [
  "env_logger",
  "gpu_common",
  "job_pool",
- "js-sys",
  "log",
  "mem_track",
  "page_line",
