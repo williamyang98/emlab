@@ -26,13 +26,16 @@ few shaders tens of thousands of times. [What it gave us](#what-it-gave-us) has 
 - **Measure a small and a large scene.** Small ones are limited by the CPU and the gaps between passes, and large ones by
   memory. The same change made one scene 34 % faster and others not at all.
 - **Repeat, and alternate old and new.** Single runs of the same code differ by a few percent, and sometimes by 10 %.
+- **Time a large scene by itself.** A via with 2.4 million cells takes about 910 µs per step alone. As the last of six scenes in one
+  run, it mostly took 1300 to 1750 µs. At some point, each pass suddenly takes twice as long, and stays that way until the program
+  ends. The GPU keeps its clocks, and nothing else uses it. We don't know the cause.
 - **Write the numbers into the commit message.** The commits in the table below had none, so we had to build and time them again.
 
 ## Do less for each cell
 
 **Bake what stays the same.** Each step needs a few numbers per edge that follow from its materials and size. A shader works
 them out once, before the run. Then a step is a few additions and multiplications, whatever the materials are. The buffers that
-only the bake needs are freed after it.
+only the bake needs are freed after it, the materials too. If the viewer shows one of those, `CellValues::on_gpu` uploads it again.
 
 **Merge what is alike.** Copper is given to the GPU as boxes instead of cells. For one via that is 357 entries instead of 13,782.
 
@@ -182,6 +185,21 @@ Without them, a run has none of that.
 The recorded fields differ by 2 parts per million in a test with a dipole. No result of the three scenes changed by more than
 0.02 dB.
 
+**Then the materials left the GPU after the bake.** No step reads them, but they were 12 bytes of every cell. The time is the same
+to within 1 %, except for the smallest scene, where the noise is larger. The results are the same in all digits:
+
+| Scene | GPU memory | |
+| --- | ---: | ---: |
+| Microstrip, 0.09 million cells | 9.6 → 8.5 MB | −11 % |
+| Phased array, 0.7 million | 64 → 56 MB | −13 % |
+| Slot antenna, 0.7 million | 80 → 71 MB | −11 % |
+| Patch antenna, 1.1 million | 120 → 106 MB | −11 % |
+| Via, 0.9 million | 75 → 64 MB | −14 % |
+| Via, 2.4 million | 192 → 164 MB | −15 % |
+| Via, 5.6 million | 440 → 373 MB | −15 % |
+
+The most memory in use at once is still that of the bake, 729 MB for the largest via.
+
 ## What is left
 
 Ideas that we haven't tried, so their gain is a guess:
@@ -190,3 +208,5 @@ Ideas that we haven't tried, so their gain is a guess:
   shader. The air above and below a board could keep the fast one.
 - **The gaps between passes** still take more than half of the time of the microstrip, and a third of that of the patch antenna.
   Vias of the same size have hardly any.
+- **The bake needs about twice the memory of the run.** Baking one axis after the other would need less, so larger scenes would
+  fit.

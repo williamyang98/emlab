@@ -200,3 +200,43 @@ fn gpu_volume_reads_packed_voltage_y_and_z_at_nonzero_buffer_offsets() {
         assert!(lit_zz > 20, "Excited Vz should illuminate > 20 pixels, got {lit_zz}");
     });
 }
+
+/// The materials leave the GPU after the bake, so the viewer has to bring them back.
+#[test]
+fn gpu_slices_show_the_materials() {
+    pollster::block_on(async {
+        let ctx = get_test_context().await;
+        let size = Vector3::new(16, 14, 12);
+        let mut setup = DiscreteScene::uniform(size, Vector3::new(1e-3, 1e-3, 1e-3)).unwrap();
+        // Another material in the upper half of x.
+        for ((_, _, x), epsilon_r) in setup.epsilon_r.indexed_iter_mut() {
+            *epsilon_r = if x < 8 { 1.0 } else { 9.0 };
+        }
+        for (sigma_k, epsilon_r) in setup.sigma_k.iter_mut().zip(&setup.epsilon_r) {
+            *sigma_k = epsilon_r - 1.0;
+        }
+        setup.mu_r.assign(&setup.epsilon_r);
+        let mut sim = setup.bake_simulation(ctx.stream(Some("material_slices"))).unwrap();
+        sim.step();
+
+        let target = RenderTarget::rgba8(&ctx, 160, 120).unwrap();
+        let mut slice = Slice3DLayer::default();
+        slice.visible = true;
+        slice.opacity = 1.0;
+        slice.xray_transparency = false;
+        slice.scale_db = -20.0; // colours end at 1, so 9 becomes 0.9
+        slice.slice_axis = Axis3D::Z;
+        slice.slice_index = 6;
+        slice.camera = Camera3D::fit_slice(sim.size(), Axis3D::Z, 6, 160.0 / 120.0, 45.0);
+        for quantity in [Quantity::EpsilonR, Quantity::SigmaK, Quantity::MuR] {
+            slice.quantity = quantity;
+            target.clear(&sim.stream(), [0.02, 0.03, 0.06, 1.0]);
+            sim.render(&mut slice, &target).unwrap();
+            let img = target.read_to_cpu(&sim.stream()).unwrap().await.unwrap();
+            let pixel = |x: usize| &img.pixels[4 * (60 * 160 + x)..][..3];
+            let (left, right) = (pixel(60), pixel(100));
+            let contrast: i32 = left.iter().zip(right).map(|(a, b)| (*a as i32 - *b as i32).abs()).sum();
+            assert!(contrast > 40, "{quantity:?}: {left:?} beside {right:?}");
+        }
+    });
+}

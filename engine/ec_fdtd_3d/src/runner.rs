@@ -18,7 +18,7 @@ use crate::{
         FarFieldId, LinePortId, LinePortSpec, LumpedPortSpec, PortId, ProbeId, ScaledProbeSpec,
         SourceId, next_id,
     },
-    grid::{AIR_EPSILON_R, DEFAULT_COURANT_NUMBER, Grid, RlcBuffers, VACUUM_MU_R},
+    grid::{AIR_EPSILON_R, CellMaterials, DEFAULT_COURANT_NUMBER, Grid, RlcBuffers, VACUUM_MU_R, upload_cells},
     lumped::{CompiledLumpedData, LumpedElement, LumpedInductorGpuState, LumpedKind, PecSheet, voltage_edge_shape},
     shaders::{
         kernel_apply_current_source::{
@@ -569,7 +569,8 @@ impl DiscreteScene {
             });
         }
 
-        let mut grid = Grid::new(device.clone(), self.size, self.pml.clone());
+        let materials = CellMaterials::new(&device, &self.epsilon_r, &self.sigma_k, &self.mu_r);
+        let mut grid = Grid::new(device.clone(), self.size, self.pml.clone(), materials);
         grid.dt = self.dt;
         grid.courant_number = self.courant_number;
         for axis in Axis3D::ALL {
@@ -582,9 +583,6 @@ impl DiscreteScene {
                 .cpu
                 .assign(self.grid_lines.get_axis(axis));
         }
-        grid.epsilon_r.cpu.assign(&self.epsilon_r);
-        grid.sigma_k.cpu.assign(&self.sigma_k);
-        grid.mu_r.cpu.assign(&self.mu_r);
 
         let lumped_elements = self.baked_lumped_elements();
         let cut_copper = self.cut_copper.stable_with(self.dt, &self.grid_spacing);
@@ -758,9 +756,6 @@ impl Engine {
             grid.cpml_e.get_axis(axis).write(&queue);
             grid.cpml_m.get_axis(axis).write(&queue);
         }
-        grid.epsilon_r.write(&queue);
-        grid.sigma_k.write(&queue);
-        grid.mu_r.write(&queue);
 
         self.params_bake_rlc.cpu.size_x = grid.size.x as u32;
         self.params_bake_rlc.cpu.size_y = grid.size.y as u32;
@@ -770,10 +765,11 @@ impl Engine {
         self.params_bake_rlc.stage_write(stream)?;
 
         let rlc = RlcBuffers::new(self.device.clone(), grid.size);
+        let sigma_k = grid.materials.sigma_k.for_bake();
         if let (Some(loss), Some(source)) = (&grid.loss, loss_source) {
-            self.encode_bake_loss(stream, grid, loss, source, &rlc)?;
+            self.encode_bake_loss(stream, grid, loss, source, &sigma_k, &rlc)?;
         }
-        self.encode_bake_cells(stream, grid, &rlc);
+        self.encode_bake_cells(stream, grid, &sigma_k, &rlc);
 
         if !pec_sheets.is_empty() || !lumped_elements.is_empty() || !cut_copper.is_empty() {
             let mut compiled = CompiledLumpedData::compile(
@@ -874,16 +870,19 @@ impl Engine {
     }
 
     /// `R`, `C` and `L` as the materials of the cells make them.
-    fn encode_bake_cells(&self, stream: &GpuStream, grid: &Grid, rlc: &RlcBuffers) {
-        let with_loss = grid.loss.as_ref().map(|loss| self.upload_cells(stream, &loss.epsilon_r_within_step));
-        let epsilon_r = with_loss.as_ref().unwrap_or(&grid.epsilon_r.gpu);
+    fn encode_bake_cells(&self, stream: &GpuStream, grid: &Grid, sigma_k: &NdGpuArray<f32, 3>, rlc: &RlcBuffers) {
+        let epsilon_r = match &grid.loss {
+            Some(loss) => upload_cells(&self.device, "epsilon_r_within_step", &loss.epsilon_r_within_step),
+            None => grid.materials.epsilon_r.for_bake(),
+        };
+        let mu_r = grid.materials.mu_r.for_bake();
         stream.with_encoder(|encoder| {
             self.kernel_bake_rlc.create_pass(
                 encoder,
                 &grid.grid_spacing.as_vec_ref(),
-                epsilon_r,
-                &grid.sigma_k.gpu,
-                &grid.mu_r.gpu,
+                &epsilon_r,
+                sigma_k,
+                &mu_r,
                 &rlc.resistance.as_vec_ref(),
                 &rlc.capacitance.as_vec_ref(),
                 &rlc.inductance.as_vec_ref(),
@@ -902,30 +901,23 @@ impl Engine {
         grid: &Grid,
         loss: &DielectricLoss,
         source: &Array3<f32>,
+        sigma_k: &NdGpuArray<f32, 3>,
         rlc: &RlcBuffers,
     ) -> FdtdResult<()> {
         loss.terms.stage_write(stream)?;
-        let source = self.upload_cells(stream, source);
+        let source = upload_cells(&self.device, "loss_source", source);
         stream.with_encoder(|encoder| {
             self.kernel_bake_rlc.create_rc_pass(
                 encoder,
                 &grid.grid_spacing.as_vec_ref(),
                 &source,
-                &grid.sigma_k.gpu,
+                sigma_k,
                 &rlc.resistance.as_vec_ref(),
                 &loss.capacitance.as_vec_ref(),
                 &self.params_bake_rlc,
             );
         });
         Ok(())
-    }
-
-    /// Only for the bake, so that it takes no memory afterwards.
-    fn upload_cells(&self, stream: &GpuStream, cells: &Array3<f32>) -> NdGpuArray<f32, 3> {
-        let (nz, ny, nx) = cells.dim();
-        let on_gpu = NdGpuArray::new(self.device.clone(), [nz, ny, nx], Some("bake_cells"), None, None);
-        on_gpu.write(stream.queue(), cells);
-        on_gpu
     }
 
     /// Changes the inductance of the faces near copper. Their counts are in `params_cut_faces`.
@@ -961,7 +953,7 @@ impl Engine {
         cut_copper: &CutCopper,
     ) -> FdtdResult<RlcBuffers> {
         let rlc = RlcBuffers::new(self.device.clone(), grid.size);
-        self.encode_bake_cells(stream, grid, &rlc);
+        self.encode_bake_cells(stream, grid, &grid.materials.sigma_k.for_bake(), &rlc);
 
         if !pec_sheets.is_empty() || !lumped_elements.is_empty() || !cut_copper.is_empty() {
             let mut compiled = CompiledLumpedData::compile(

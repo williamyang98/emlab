@@ -1,5 +1,5 @@
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicUsize, Ordering},
 };
 
@@ -9,7 +9,7 @@ use gpu_common::{
     ndgpuarray::{GpuVector3Ref, NdGpuArray, NdGpuArrayBinding},
     primitives::{AsNdArrayShape, Axis3D, HasAxis3D},
 };
-use ndarray::Array1;
+use ndarray::{Array1, Array3};
 
 use crate::{
     cpml::{CpmlCoefficients, CpmlMemory, PmlConfig, bake_cpml_axis},
@@ -57,12 +57,8 @@ pub struct FieldData {
     pub alpha_beta: Vector3<NdGpuArray<[f32; 2], 3>>,
     /// Baked current update coefficients (`phi`).
     pub phi: Vector3<NdGpuArray<f32, 3>>,
-    /// Cell-centered relative permittivity (`epsilon_r`).
-    pub epsilon_r: NdGpuArray<f32, 3>,
-    /// Cell-centered electrical conductivity (`sigma_k`).
-    pub sigma_k: NdGpuArray<f32, 3>,
-    /// Cell-centered relative permeability (`mu_r`).
-    pub mu_r: NdGpuArray<f32, 3>,
+    /// The materials of the cells, on the GPU once something asks for them.
+    pub materials: Arc<CellMaterials>,
     /// Shared atomic step counter updated by [`crate::simulation::Simulation::step`].
     pub current_step: Arc<AtomicUsize>,
 }
@@ -101,9 +97,7 @@ impl FieldData {
             rlc: grid.bake_rlc.clone(),
             alpha_beta: grid.bake_alpha_beta.clone(),
             phi: grid.bake_phi.clone(),
-            epsilon_r: grid.epsilon_r.gpu.clone(),
-            sigma_k: grid.sigma_k.gpu.clone(),
-            mu_r: grid.mu_r.gpu.clone(),
+            materials: Arc::clone(&grid.materials),
             current_step,
         }
     }
@@ -158,9 +152,9 @@ impl FieldData {
             FieldTarget::Alpha(axis) => Some(ab(self.alpha_beta.get_axis(axis), 0)),
             FieldTarget::Beta(axis) => Some(ab(self.alpha_beta.get_axis(axis), 1)),
             FieldTarget::Phi(axis) => Some(plain(self.phi.get_axis(axis))),
-            FieldTarget::EpsilonR => Some(plain(&self.epsilon_r)),
-            FieldTarget::SigmaK => Some(plain(&self.sigma_k)),
-            FieldTarget::MuR => Some(plain(&self.mu_r)),
+            FieldTarget::EpsilonR => Some(plain(self.materials.epsilon_r.on_gpu())),
+            FieldTarget::SigmaK => Some(plain(self.materials.sigma_k.on_gpu())),
+            FieldTarget::MuR => Some(plain(self.materials.mu_r.on_gpu())),
         }
     }
 
@@ -284,6 +278,69 @@ impl RlcBuffers {
     }
 }
 
+/// One material property of every cell (`shape = [nz, ny, nx]`). It stays on the CPU, as no step
+/// reads it. A copy on the GPU takes 4 bytes for each cell.
+#[derive(Debug)]
+pub struct CellValues {
+    device: wgpu::Device,
+    label: &'static str,
+    values: Array3<f32>,
+    gpu: OnceLock<NdGpuArray<f32, 3>>,
+}
+
+impl CellValues {
+    fn new(device: &wgpu::Device, label: &'static str, values: &Array3<f32>) -> Self {
+        let values = values.as_standard_layout().into_owned();
+        Self { device: device.clone(), label, values, gpu: OnceLock::new() }
+    }
+
+    /// The copy on the GPU, for the viewer and for reading back. The first call uploads it, and it
+    /// stays as long as the simulation.
+    pub fn on_gpu(&self) -> &NdGpuArray<f32, 3> {
+        self.gpu.get_or_init(|| upload_cells(&self.device, self.label, &self.values))
+    }
+
+    /// For the bake: a copy that is freed after it, unless there is one that stays.
+    pub(crate) fn for_bake(&self) -> NdGpuArray<f32, 3> {
+        let kept = self.gpu.get().cloned();
+        kept.unwrap_or_else(|| upload_cells(&self.device, self.label, &self.values))
+    }
+}
+
+/// The materials of the cells, which only the bake needs on the GPU.
+#[derive(Debug)]
+pub struct CellMaterials {
+    /// Relative permittivity.
+    pub epsilon_r: CellValues,
+    /// Electrical conductivity.
+    pub sigma_k: CellValues,
+    /// Relative permeability.
+    pub mu_r: CellValues,
+}
+
+impl CellMaterials {
+    pub fn new(device: &wgpu::Device, epsilon_r: &Array3<f32>, sigma_k: &Array3<f32>, mu_r: &Array3<f32>) -> Self {
+        Self {
+            epsilon_r: CellValues::new(device, "epsilon_r", epsilon_r),
+            sigma_k: CellValues::new(device, "sigma_k", sigma_k),
+            mu_r: CellValues::new(device, "mu_r", mu_r),
+        }
+    }
+}
+
+/// `cells` must be contiguous.
+#[track_caller]
+pub(crate) fn upload_cells(device: &wgpu::Device, label: &str, cells: &Array3<f32>) -> NdGpuArray<f32, 3> {
+    let (nz, ny, nx) = cells.dim();
+    let on_gpu = NdGpuArray::new(device.clone(), [nz, ny, nx], Some(label), None, Some(true));
+    let cells = cells.as_slice().expect("cells are contiguous");
+    let mut mapped = on_gpu.data.slice(..).get_mapped_range_mut().expect("the buffer is mapped when it is made");
+    mapped.copy_from_slice(bytemuck::cast_slice(cells));
+    drop(mapped);
+    on_gpu.data.unmap();
+    on_gpu
+}
+
 /// GPU-allocated staggered Yee FDTD grid holding dynamic fields, CPML auxiliary fields, and
 /// baked equivalent-circuit parameters.
 #[derive(Clone)]
@@ -295,9 +352,7 @@ pub struct Grid {
     pub pml: PmlConfig,
     pub grid_lines: Vector3<NdGpuArrayBinding<f32, 1>>,
     pub grid_spacing: Vector3<NdGpuArrayBinding<f32, 1>>,
-    pub sigma_k: NdGpuArrayBinding<f32, 3>,
-    pub epsilon_r: NdGpuArrayBinding<f32, 3>,
-    pub mu_r: NdGpuArrayBinding<f32, 3>,
+    pub materials: Arc<CellMaterials>,
     /// VRAM-only Yee edge voltages (`Vx`, `Vy`, `Vz`).
     pub voltage: Vector3<NdGpuArray<f32, 3>>,
     /// VRAM-only Yee face currents (`Ix`, `Iy`, `Iz`).
@@ -351,17 +406,8 @@ impl Grid {
     }
 
     /// `pml` can't change afterwards, as the grid only has memory for its layers.
-    pub fn new(device: wgpu::Device, size: Vector3<usize>, pml: PmlConfig) -> Self {
+    pub fn new(device: wgpu::Device, size: Vector3<usize>, pml: PmlConfig, materials: CellMaterials) -> Self {
         gpu_common::profile_scope!("Grid::new");
-        let create_cell_array = |label: String| {
-            NdGpuArrayBinding::<f32, 3>::new(
-                device.clone(),
-                size.into_ndarray_shape(),
-                Some(&label),
-                None,
-                None,
-            )
-        };
         let edge_shapes = Axis3D::ALL.map(|axis| axis.edge_shape(size).into_ndarray_shape());
         let face_shapes = Axis3D::ALL.map(|axis| axis.face_shape(size).into_ndarray_shape());
         let create_edge_gpu_arrays = |label: &str| {
@@ -434,9 +480,7 @@ impl Grid {
             pml,
             grid_spacing,
             grid_lines,
-            sigma_k: create_cell_array("sigma_k".to_owned()),
-            epsilon_r: create_cell_array("epsilon_r".to_owned()),
-            mu_r: create_cell_array("mu_r".to_owned()),
+            materials: Arc::new(materials),
             voltage: create_edge_gpu_arrays("voltage"),
             current: create_face_gpu_arrays("current"),
             cpml_e,
@@ -547,9 +591,9 @@ impl Grid {
                 unreachable!("Alpha/Beta are read-only interleaved coefficients; use FieldData::target_slice")
             }
             FieldTarget::Phi(axis) => self.bake_phi.get_axis(axis),
-            FieldTarget::EpsilonR => &self.epsilon_r.gpu,
-            FieldTarget::SigmaK => &self.sigma_k.gpu,
-            FieldTarget::MuR => &self.mu_r.gpu,
+            FieldTarget::EpsilonR => self.materials.epsilon_r.on_gpu(),
+            FieldTarget::SigmaK => self.materials.sigma_k.on_gpu(),
+            FieldTarget::MuR => self.materials.mu_r.on_gpu(),
         }
     }
 

@@ -84,9 +84,9 @@ impl Quantity {
 
     pub fn cell_array(self, data: &FieldData) -> Option<&NdGpuArray<f32, 3>> {
         match self {
-            Self::EpsilonR => Some(&data.epsilon_r),
-            Self::SigmaK => Some(&data.sigma_k),
-            Self::MuR => Some(&data.mu_r),
+            Self::EpsilonR => Some(data.materials.epsilon_r.on_gpu()),
+            Self::SigmaK => Some(data.materials.sigma_k.on_gpu()),
+            Self::MuR => Some(data.materials.mu_r.on_gpu()),
             _ => None,
         }
     }

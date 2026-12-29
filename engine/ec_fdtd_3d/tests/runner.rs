@@ -3,7 +3,7 @@ use ec_fdtd_3d::{
     FieldComponent, FieldTarget, MAX_RESISTANCE, ProbeSpec, ReadSpec, DiscreteScene, SourceSpec,
     WriteSpec,
     cpml::{CpmlCoefficients, PmlConfig},
-    grid::{DEFAULT_COURANT_NUMBER, Grid},
+    grid::{CellMaterials, DEFAULT_COURANT_NUMBER, Grid},
 };
 use gpu_common::{
     GpuContext,
@@ -177,12 +177,43 @@ async fn gpu_bake_materials_unit_empty_grid() {
     assert!(bake_pz.slice(s![1..-1, .., ..]).iter().all(|v| v.abs_diff_eq(&estimated_phi, MAX_REL_ERROR * estimated_phi)));
 }
 
+/// They leave the GPU after the bake, and come back when something reads or shows them.
+#[pollster::test]
+async fn gpu_materials_come_back_on_demand() {
+    let ctx = get_test_context().await;
+    let mut setup = DiscreteScene::new(Vector3::new(7, 6, 5));
+    fill_array3(&mut setup.epsilon_r, 1.0);
+    fill_array3(&mut setup.sigma_k, 0.1);
+    fill_array3(&mut setup.mu_r, 2.0);
+    let sim = setup.bake_simulation(ctx.stream(Some("materials"))).unwrap();
+    let read = async |target| into_3d(sim.read_data(ReadSpec::full(target)).unwrap().await.unwrap());
+
+    let circuit = [FieldTarget::Resistance(Axis3D::X), FieldTarget::Capacitance(Axis3D::Y), FieldTarget::Inductance(Axis3D::Z)];
+    let mut before = Vec::new();
+    for target in circuit {
+        before.push(read(target).await);
+    }
+
+    assert_eq!(read(FieldTarget::EpsilonR).await, setup.epsilon_r);
+    assert_eq!(read(FieldTarget::SigmaK).await, setup.sigma_k);
+    assert_eq!(read(FieldTarget::MuR).await, setup.mu_r);
+    // Everyone with the fields shares one copy.
+    let (a, b) = (sim.field_data(), sim.field_data());
+    assert_eq!(a.materials.epsilon_r.on_gpu().data, b.materials.epsilon_r.on_gpu().data);
+
+    // Baking again now uses the copies that are there.
+    for (target, before) in circuit.into_iter().zip(before) {
+        assert_eq!(read(target).await, before, "{target:?}");
+    }
+}
+
 #[pollster::test]
 async fn gpu_cpml_disabled_and_enabled_profiles_bake_symmetrically() {
     let ctx = get_test_context().await;
     let setup = DiscreteScene::new(Vector3::new(20, 20, 20));
     let baked = |pml: PmlConfig| {
-        let mut grid = Grid::new(ctx.device.clone(), setup.size, pml);
+        let materials = CellMaterials::new(&ctx.device, &setup.epsilon_r, &setup.sigma_k, &setup.mu_r);
+        let mut grid = Grid::new(ctx.device.clone(), setup.size, pml, materials);
         for axis in Axis3D::ALL {
             grid.grid_spacing.get_axis_mut(axis).cpu.assign(setup.grid_spacing.get_axis(axis));
             grid.grid_lines.get_axis_mut(axis).cpu.assign(setup.grid_lines.get_axis(axis));

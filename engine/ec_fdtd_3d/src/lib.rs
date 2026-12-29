@@ -61,8 +61,8 @@ pub use features::{
 };
 pub use field_component::{FieldComponent, FieldTarget, FieldVector, HasFieldComponents};
 pub use grid::{
-    AIR_EPSILON_R, COPPER_SIGMA, DEFAULT_COURANT_NUMBER, FR4_EPSILON_R, FieldData, Grid,
-    VACUUM_MU_R,
+    AIR_EPSILON_R, COPPER_SIGMA, CellMaterials, CellValues, DEFAULT_COURANT_NUMBER, FR4_EPSILON_R,
+    FieldData, Grid, VACUUM_MU_R,
 };
 pub use lumped::{LumpedElement, LumpedKind, PecSheet};
 pub use mesher::{Element, MeshGrid, MeshReport, MeshSummary, Mesher, NodeBox, Region, Trace};
