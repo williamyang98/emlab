@@ -401,3 +401,15 @@ $$
 $$
 
 Outside the PML region ($\kappa = 1$, $a = 0$, $b = 0$, $\Psi = 0$), Equations `(5.4.1)`–`(5.4.6)` reduce identically to the standard EC-FDTD updates `(3.4.1)`–`(3.4.6)`. Every identity — partial-fraction split (`(5.5.1)`–`(5.5.3)`), discrete impulse integral (`(5.5.4)`–`(5.5.6)`), field updates (`(5.5.7)`–`(5.5.12)`), and all twelve $\Psi$ recurrences (`(5.5.13)`–`(5.5.24)`) — is symbolically verified to zero residual in `proofs/equations.tex`.
+
+## 9. Where the Boundary Has Memory {#memory}
+
+Each edge and face has two values of $\Psi$, one for each axis across it. Such a value is only needed in the layers of the boundary along that axis, as it is 0 elsewhere. So `CpmlMemory` has a block for each of them, six for the voltages and six for the currents:
+
+- **A block is as large as its component, but only has the layers at the two ends of its axis.** For $\Psi_{V_x,y}$, that is all of $x$ and $z$, and the layers along $y$.
+- **The table of $\frac{1}{\kappa}$, $b$ and $a$ also has the number of the layer.** It counts from the negative end on through the positive one. The shader reads this table anyway, and works out the place in the block from it.
+- **Cells in a corner are in more than one block.** That is right, as each axis across them has a $\Psi$ of its own.
+
+If the boundary is the share $f_x$, $f_y$ and $f_z$ of the layers of each axis, this takes $16 (f_x + f_y + f_z)$ bytes per cell. That is 6 to 11 bytes for our vias and antennas, instead of 48 for a grid with all values everywhere. The other fields and coefficients take 73. [Fast Shaders](../guide/fast_shaders#what-it-gave-us) has what it does for the time and memory of a run.
+
+`tests/cpml_memory.rs` compares the shaders with the same update on the CPU, which has all values everywhere.

@@ -132,7 +132,7 @@ class DiscreteScene:
     @property
     def loss_tangent(self) -> NDArray[np.float32]:
         """Loss tangent of the dielectric per cell at 10 GHz, shape `(nz, ny, nx)`. The array is live, as
-        for `epsilon_r`. A scene in which it isn't 0 everywhere needs about a third more GPU memory."""
+        for `epsilon_r`. A scene in which it isn't 0 everywhere needs almost half more GPU memory."""
     @loss_tangent.setter
     def loss_tangent(self, arr: ArrayLike) -> None: ...
     def fill_material_box(

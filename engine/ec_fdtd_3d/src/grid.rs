@@ -12,7 +12,7 @@ use gpu_common::{
 use ndarray::Array1;
 
 use crate::{
-    cpml::{CpmlCoefficients, CpmlPsi, PmlConfig, bake_cpml_axis},
+    cpml::{CpmlCoefficients, CpmlMemory, PmlConfig, bake_cpml_axis},
     copper_loss::CopperLoss,
     dielectric_loss::DielectricLoss,
     error::{FdtdError, FdtdResult},
@@ -303,9 +303,9 @@ pub struct Grid {
     /// VRAM-only Yee face currents (`Ix`, `Iy`, `Iz`).
     pub current: Vector3<NdGpuArray<f32, 3>>,
     /// VRAM-only CPML electric auxiliary fields.
-    pub psi_v: Vector3<NdGpuArray<CpmlPsi, 3>>,
+    pub psi_v: CpmlMemory,
     /// VRAM-only CPML magnetic auxiliary fields.
-    pub psi_i: Vector3<NdGpuArray<CpmlPsi, 3>>,
+    pub psi_i: CpmlMemory,
     pub cpml_e: Vector3<NdGpuArrayBinding<CpmlCoefficients, 1>>,
     pub cpml_m: Vector3<NdGpuArrayBinding<CpmlCoefficients, 1>>,
     /// Lazily materialized R/C/L buffers (`None` after initial baking to save VRAM).
@@ -322,8 +322,9 @@ pub struct Grid {
 
 impl Grid {
     /// Exact byte size of the largest single storage buffer binding allocated by [`Grid::new`] for
-    /// `size` (the 3-axis packed `vec2<f32>` / `CpmlPsi` buffers `bake_alpha_beta`, `psi_v`, and
-    /// `psi_i`, with 256-byte slice alignment matching [`NdGpuArray::new_packed`]).
+    /// `size` (the 3-axis packed `vec2<f32>` buffer `bake_alpha_beta`, with 256-byte slice alignment
+    /// matching [`NdGpuArray::new_packed`]). The memory of the absorbing boundary is smaller, even
+    /// for one that fills the grid.
     ///
     /// Returns `None` if the grid dimensions overflow `u64`.
     pub fn max_storage_binding_bytes(size: Vector3<usize>) -> Option<u64> {
@@ -346,15 +347,11 @@ impl Grid {
             Some(cursor)
         };
         let edge_shapes = Axis3D::ALL.map(|axis| axis.edge_shape(size).into_ndarray_shape());
-        let face_shapes = Axis3D::ALL.map(|axis| axis.face_shape(size).into_ndarray_shape());
-        let elem_bytes = std::mem::size_of::<CpmlPsi>()
-            .max(std::mem::size_of::<[f32; 2]>()) as u64;
-        let edge_bytes = packed_bytes(edge_shapes, elem_bytes)?;
-        let face_bytes = packed_bytes(face_shapes, elem_bytes)?;
-        Some(edge_bytes.max(face_bytes))
+        packed_bytes(edge_shapes, std::mem::size_of::<[f32; 2]>() as u64)
     }
 
-    pub fn new(device: wgpu::Device, size: Vector3<usize>) -> Self {
+    /// `pml` can't change afterwards, as the grid only has memory for its layers.
+    pub fn new(device: wgpu::Device, size: Vector3<usize>, pml: PmlConfig) -> Self {
         gpu_common::profile_scope!("Grid::new");
         let create_cell_array = |label: String| {
             NdGpuArrayBinding::<f32, 3>::new(
@@ -375,24 +372,6 @@ impl Grid {
         let create_face_gpu_arrays = |label: &str| {
             let [x, y, z] =
                 NdGpuArray::<f32, 3>::new_packed(device.clone(), face_shapes, Some(label), None);
-            Vector3 { x, y, z }
-        };
-        let create_edge_psi_arrays = |label: &str| {
-            let [x, y, z] = NdGpuArray::<CpmlPsi, 3>::new_packed(
-                device.clone(),
-                edge_shapes,
-                Some(label),
-                None,
-            );
-            Vector3 { x, y, z }
-        };
-        let create_face_psi_arrays = |label: &str| {
-            let [x, y, z] = NdGpuArray::<CpmlPsi, 3>::new_packed(
-                device.clone(),
-                face_shapes,
-                Some(label),
-                None,
-            );
             Vector3 { x, y, z }
         };
 
@@ -440,7 +419,19 @@ impl Grid {
             device: device.clone(),
             dt: 0.0,
             courant_number: DEFAULT_COURANT_NUMBER,
-            pml: PmlConfig::disabled(),
+            psi_v: CpmlMemory::new(
+                &device,
+                "psi_v",
+                Vector3::from_axes(|axis| axis.edge_shape(size)),
+                &pml.thickness,
+            ),
+            psi_i: CpmlMemory::new(
+                &device,
+                "psi_i",
+                Vector3::from_axes(|axis| axis.face_shape(size)),
+                &pml.thickness,
+            ),
+            pml,
             grid_spacing,
             grid_lines,
             sigma_k: create_cell_array("sigma_k".to_owned()),
@@ -448,8 +439,6 @@ impl Grid {
             mu_r: create_cell_array("mu_r".to_owned()),
             voltage: create_edge_gpu_arrays("voltage"),
             current: create_face_gpu_arrays("current"),
-            psi_v: create_edge_psi_arrays("psi_v"),
-            psi_i: create_face_psi_arrays("psi_i"),
             cpml_e,
             cpml_m,
             bake_rlc: None,
@@ -519,8 +508,8 @@ impl Grid {
     pub fn encode_clear_fields(&self, encoder: &mut wgpu::CommandEncoder) {
         encoder.clear_buffer(&self.voltage.x.data, 0, None);
         encoder.clear_buffer(&self.current.x.data, 0, None);
-        encoder.clear_buffer(&self.psi_v.x.data, 0, None);
-        encoder.clear_buffer(&self.psi_i.x.data, 0, None);
+        encoder.clear_buffer(self.psi_v.buffer(), 0, None);
+        encoder.clear_buffer(self.psi_i.buffer(), 0, None);
         if let Some(loss) = &self.loss {
             encoder.clear_buffer(&loss.delayed_voltage.x.data, 0, None);
         }

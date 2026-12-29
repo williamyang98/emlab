@@ -66,6 +66,10 @@ Most scenes don't use every feature. There are three ways not to pay for those, 
 | **Costs** | An index for each entry, a pass of its own, and reads from all over the memory | Memory and reads for cells that don't use it |
 | **Example** | Copper with loss: 40 bytes for each face beside copper | Dielectrics with loss: 37 bytes for each cell |
 
+**Blocks are better than both, if the cells are in layers.** The absorbing boundary is 8 to 10 cells at each end of an axis, which
+is 35 to 57 % of the cells of our scenes. That is too many for a list. So it has [a block for each axis](../derivations/3d_ec_fdtd_cpml#memory),
+with only those layers. The place of a cell follows from its position, without an index to store or read.
+
 ## Read less memory
 
 For a large grid, the GPU mostly waits for memory, not for its arithmetic.
@@ -76,7 +80,7 @@ For a large grid, the GPU mostly waits for memory, not for its arithmetic.
   uniform. This is what lets one shader update all three. It also keeps us within the
   [8 storage buffers](../pitfalls/PIT-001) that browsers guarantee. `NdGpuArray::new_packed` makes such a buffer.
 - **Check before you read.** The absorbing boundary needs extra values, but only near the edges of the grid. The shader looks at
-  a short list per axis first, and only then reads the large buffer.
+  a short list per axis first. It says whether the cell is in the boundary, and in which layer.
 - **Read a value once.** The update of the x, y and z parts shares its reads.
 - **Handle the inside and the edges apart.** Cells inside the grid have all neighbours, so they skip the checks for a missing one.
 - **Follow the order of the memory.** Workgroups are 32 × 4 × 1 cells, long in x, as neighbours in x are next to each other in
@@ -143,6 +147,22 @@ runs. Differences below 5 to 10 % can be noise.
 - **The packed buffers gave little by themselves**, except for the patch antenna. But they are what leaves room for the two extra
   buffers of dielectrics with loss.
 
+**Later, the absorbing boundary got memory only where it is.** Before that, it was 48 of the 121 bytes of every cell. The fields
+stayed the same to the last bit. Old and new ran in turns, and the times are the middle of three runs:
+
+| Scene | GPU memory | | µs per step | |
+| --- | ---: | ---: | ---: | ---: |
+| Microstrip, 0.09 million cells | 12.3 → 9.6 MB | −22 % | 73.8 → 76.2 | +3 % |
+| Phased array, 0.7 million | 91 → 64 MB | −29 % | 549 → 499 | −9 % |
+| Slot antenna, 0.7 million | 108 → 80 MB | −26 % | 729 → 736 | +1 % |
+| Patch antenna, 1.1 million | 165 → 120 MB | −28 % | 1153 → 1122 | −3 % |
+| Via, 0.9 million | 110 → 75 MB | −32 % | 418 → 395 | −6 % |
+| Via, 2.4 million | 292 → 192 MB | −34 % | 958 → 908 | −5 % |
+| Via, 5.6 million (one run) | 683 → 440 MB | −36 % | 2035 → 1935 | −5 % |
+
+The antennas are within the noise. The microstrip is really a little slower, by 2.4 µs in 8 more rounds, which are the ones in the
+table. Its two updates only take 0.2 µs longer, so most of it is between the passes, and we don't know why.
+
 What the losses cost, for the 4-layer via with cells of 0.08 mm: 15 % for copper, 18 % for dielectrics, and 33 % for both.
 Without them, a run has none of that.
 
@@ -150,8 +170,6 @@ Without them, a run has none of that.
 
 Ideas that we haven't tried, so their gain is a guess:
 
-- **The absorbing boundary only needs memory near the edges.** Its values are kept for every cell, which is 48 of the 121 bytes of
-  a cell. The shader already skips them inside.
 - **Dielectrics with loss often fill only some layers of the grid.** One such layer now switches the whole grid to the slower
   shader. The air above and below a board could keep the fast one.
 - **The gaps between passes** still take more than half of the time of the microstrip and of the patch antenna.

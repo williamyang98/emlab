@@ -1,5 +1,9 @@
 use bytemuck::{Pod, Zeroable};
 use cgmath::Vector3;
+use gpu_common::{
+    ndgpuarray::NdGpuArray,
+    primitives::{AsNdArrayShape, Axis3D, HasAxis3D},
+};
 
 use crate::error::{FdtdError, FdtdResult};
 
@@ -15,13 +19,16 @@ pub const DEFAULT_CPML_ALPHA_FACTOR: f32 = 0.0005;
 /// - `inv_kappa = 1 / kappa` (@equation(5.1.4), @equation(5.1.5), @equation(5.1.6))
 /// - `b = exp(-(sigma_pml/kappa + alpha_pml) * dt / eps_0)` (@equation(5.1.7), @equation(5.1.8), @equation(5.1.9))
 /// - `a = sigma_pml / (sigma_pml*kappa + alpha_pml*kappa^2) * (b - 1)` (@equation(5.1.10), @equation(5.1.11), @equation(5.1.12))
+///
+/// `layer` counts the samples in the boundary along the axis, first those at the negative end. It is where [`CpmlMemory`]
+/// has their values.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct CpmlCoefficients {
     pub inv_kappa: f32,
     pub b: f32,
     pub a: f32,
-    pub _pad_0: f32,
+    pub layer: u32,
 }
 
 const _: () = {
@@ -33,25 +40,62 @@ impl CpmlCoefficients {
         inv_kappa: 1.0,
         b: 0.0,
         a: 0.0,
-        _pad_0: 0.0,
+        layer: 0,
     };
 }
 
-/// Per-element 3D CPML recursive convolution memory along the two transverse axes (`8` bytes).
-///
-/// Stores circuit-unit auxiliary fields `(Psi_{next}, Psi_{prev})`:
+/// The recursive convolution memory of the boundary (`Psi`), in circuit units:
 /// - For voltage edges (`psi_v`, Amperes): @equation(5.2.1)–@equation(5.2.6), updated via @equation(5.3.13)–@equation(5.3.18)
 /// - For current faces (`psi_i`, Volts): @equation(5.2.7)–@equation(5.2.12), updated via @equation(5.3.19)–@equation(5.3.24)
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
-pub struct CpmlPsi {
-    pub next: f32,
-    pub prev: f32,
+///
+/// Every component has a block for each of the two axes across it, in the order of [`Axis3D::curl_axes`]. A block is as
+/// large as the component, except that it only has the [layers](CpmlCoefficients::layer) of the boundary along its axis.
+/// So cells inside need no memory, and those in a corner of the grid are in more than one block.
+#[derive(Clone)]
+pub struct CpmlMemory {
+    /// All in one buffer
+    blocks: [NdGpuArray<f32, 3>; 6],
+    /// Along x and y. The shader doesn't need how many there are along z.
+    layers: [u32; 2],
 }
 
-const _: () = {
-    assert!(std::mem::size_of::<CpmlPsi>() == 8);
-};
+impl CpmlMemory {
+    /// `shapes` is `(nx, ny, nz)` of each component.
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        label: &str,
+        shapes: Vector3<Vector3<usize>>,
+        thickness: &Vector3<PmlFaceThickness>,
+    ) -> Self {
+        let blocks = Axis3D::ALL.map(|component| {
+            let (next, prev) = component.curl_axes();
+            [next, prev].map(|axis| {
+                let mut shape = *shapes.get_axis(component);
+                *shape.get_axis_mut(axis) = thickness.get_axis(axis).layers();
+                shape.into_ndarray_shape()
+            })
+        });
+        let [[a, b], [c, d], [e, f]] = blocks;
+        Self {
+            blocks: NdGpuArray::new_packed(device.clone(), [a, b, c, d, e, f], Some(label), None),
+            layers: [thickness.x.layers() as u32, thickness.y.layers() as u32],
+        }
+    }
+
+    pub(crate) fn buffer(&self) -> &wgpu::Buffer {
+        &self.blocks[0].data
+    }
+
+    /// Where the two blocks of each component start, for the uniforms of the update shaders.
+    pub(crate) fn offsets(&self) -> [[u32; 2]; 3] {
+        let at = |i: usize| self.blocks[i].elem_offset();
+        [[at(0), at(1)], [at(2), at(3)], [at(4), at(5)]]
+    }
+
+    pub(crate) fn layers(&self) -> [u32; 2] {
+        self.layers
+    }
+}
 
 /// PML cell thickness on the negative and positive ends of a single axis.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -67,6 +111,23 @@ impl PmlFaceThickness {
 
     pub fn is_zero(self) -> bool {
         self.neg == 0 && self.pos == 0
+    }
+
+    /// At both ends together.
+    pub fn layers(self) -> usize {
+        self.neg + self.pos
+    }
+
+    /// The [`CpmlCoefficients::layer`] of sample `i` of `len` along the axis, or 0 for one inside.
+    fn layer_of(self, i: usize, len: usize) -> u32 {
+        let layer = if i < self.neg {
+            i
+        } else if i >= len - self.pos {
+            self.neg + i - (len - self.pos)
+        } else {
+            0
+        };
+        layer as u32
     }
 }
 
@@ -169,7 +230,7 @@ fn eval_cpml_coefficients(
         inv_kappa,
         b,
         a,
-        _pad_0: 0.0,
+        layer: 0,
     }
 }
 
@@ -270,11 +331,11 @@ pub fn bake_cpml_axis(
     };
 
     for (i, out) in cpml_e_out.iter_mut().enumerate() {
-        *out = sample(grid_lines[i]);
+        *out = CpmlCoefficients { layer: thickness.layer_of(i, n + 1), ..sample(grid_lines[i]) };
     }
     for (i, out) in cpml_m_out.iter_mut().enumerate() {
         let center = 0.5 * (grid_lines[i] + grid_lines[i + 1]);
-        *out = sample(center);
+        *out = CpmlCoefficients { layer: thickness.layer_of(i, n), ..sample(center) };
     }
     Ok(())
 }

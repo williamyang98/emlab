@@ -362,7 +362,7 @@ $$
 | Coaxial cable, 3.2 million cells | 1.34 times |
 | Loss in all of the cells, 4 million | 1.46 times |
 
-**It needs 37 more bytes per cell**, 158 instead of 121, and 7 of the 8 storage buffers that WebGPU guarantees. A scene without loss needs neither, and gives the same numbers as before to the last bit.
+**It needs 37 more bytes per cell**, on top of about 80, and 7 of the 8 storage buffers that WebGPU guarantees. A scene without loss needs neither, and gives the same numbers as before to the last bit.
 
 `proofs/test_dielectric_loss.py` checks the equations symbolically. The numbers of the material have tests in `rf_math::dielectric`, and [Lines and pairs](../validation/lines#with-loss) compares the solver with exact answers.
 

@@ -7,7 +7,7 @@ use ec_fdtd_3d::{
 };
 use gpu_common::{
     GpuContext,
-    primitives::Axis3D,
+    primitives::{Axis3D, HasAxis3D},
     tests::{fill_array3, get_test_context, get_test_context_with_limits},
 };
 use ndarray::{Array3, Ix3, s};
@@ -180,23 +180,24 @@ async fn gpu_bake_materials_unit_empty_grid() {
 #[pollster::test]
 async fn gpu_cpml_disabled_and_enabled_profiles_bake_symmetrically() {
     let ctx = get_test_context().await;
-    let mut grid = Grid::new(ctx.device.clone(), Vector3::new(20, 20, 20));
-    let setup_disabled = DiscreteScene::new(Vector3::new(20, 20, 20));
-    grid.grid_spacing.x.cpu.assign(&setup_disabled.grid_spacing.x);
-    grid.grid_spacing.y.cpu.assign(&setup_disabled.grid_spacing.y);
-    grid.grid_spacing.z.cpu.assign(&setup_disabled.grid_spacing.z);
-    grid.grid_lines.x.cpu.assign(&setup_disabled.grid_lines.x);
-    grid.grid_lines.y.cpu.assign(&setup_disabled.grid_lines.y);
-    grid.grid_lines.z.cpu.assign(&setup_disabled.grid_lines.z);
-    grid.dt = setup_disabled.dt;
-    grid.bake_cpml().unwrap();
+    let setup = DiscreteScene::new(Vector3::new(20, 20, 20));
+    let baked = |pml: PmlConfig| {
+        let mut grid = Grid::new(ctx.device.clone(), setup.size, pml);
+        for axis in Axis3D::ALL {
+            grid.grid_spacing.get_axis_mut(axis).cpu.assign(setup.grid_spacing.get_axis(axis));
+            grid.grid_lines.get_axis_mut(axis).cpu.assign(setup.grid_lines.get_axis(axis));
+        }
+        grid.dt = setup.dt;
+        grid.bake_cpml().unwrap();
+        grid
+    };
+    let grid = baked(PmlConfig::disabled());
     assert!(grid.cpml_e.x.cpu.iter().all(|&v| v == CpmlCoefficients::IDENTITY));
     assert!(grid.cpml_m.x.cpu.iter().all(|&v| v == CpmlCoefficients::IDENTITY));
 
     let mut pml = PmlConfig::uniform(6);
     pml.kappa_max = 3.0;
-    grid.pml = pml;
-    grid.bake_cpml().unwrap();
+    let grid = baked(pml);
 
     let cpml_ex = &grid.cpml_e.x.cpu;
     let cpml_mx = &grid.cpml_m.x.cpu;
@@ -209,6 +210,7 @@ async fn gpu_cpml_disabled_and_enabled_profiles_bake_symmetrically() {
     for i in 0..6 {
         let neg = cpml_ex[i];
         let pos = cpml_ex[20 - i];
+        assert_eq!([neg.layer, pos.layer], [i as u32, 11 - i as u32]);
         assert!(neg.inv_kappa > 0.0 && neg.inv_kappa < 1.0);
         assert!(neg.b > 0.0 && neg.b < 1.0);
         assert!(neg.a < 0.0);
@@ -218,6 +220,7 @@ async fn gpu_cpml_disabled_and_enabled_profiles_bake_symmetrically() {
 
         let m_neg = cpml_mx[i];
         let m_pos = cpml_mx[19 - i];
+        assert_eq!([m_neg.layer, m_pos.layer], [i as u32, 11 - i as u32]);
         assert!(m_neg.inv_kappa > 0.0 && m_neg.inv_kappa < 1.0);
         assert!(m_neg.b > 0.0 && m_neg.b < 1.0);
         assert!(m_neg.a < 0.0);

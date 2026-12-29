@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use bytemuck::{Pod, Zeroable};
 use cgmath::Vector3;
 use crate::{
-    cpml::{CpmlCoefficients, CpmlPsi},
+    cpml::{CpmlCoefficients, CpmlMemory},
     dielectric_loss::DielectricLoss,
 };
 use gpu_common::{
@@ -22,14 +22,18 @@ pub struct Params {
     pub v_off_z: u32,
     pub i_off_y: u32,
     pub i_off_z: u32,
-    pub psi_off_y: u32,
-    pub psi_off_z: u32,
+    pub alpha_beta_off_y: u32,
+    pub alpha_beta_off_z: u32,
     pub cpml_off_y: u32,
     pub cpml_off_z: u32,
+    pub psi_layers: [u32; 2],
+    pub psi_off_x: [u32; 2],
+    pub psi_off_y: [u32; 2],
+    pub psi_off_z: [u32; 2],
 }
 
 const _: () = {
-    assert!(std::mem::size_of::<Params>() == 48);
+    assert!(std::mem::size_of::<Params>() == 80);
 };
 
 pub struct KernelUpdateVoltage {
@@ -65,7 +69,7 @@ impl KernelUpdateVoltage {
             layout_storage(1, wgpu::ShaderStages::COMPUTE, false), // V (Vx || Vy || Vz)
             layout_storage(2, wgpu::ShaderStages::COMPUTE, true),  // I (Ix || Iy || Iz)
             layout_storage(3, wgpu::ShaderStages::COMPUTE, true),  // alpha_beta (vec2<f32>)
-            layout_storage(4, wgpu::ShaderStages::COMPUTE, false), // psi_v (x || y || z)
+            layout_storage(4, wgpu::ShaderStages::COMPUTE, false), // psi_v (6 blocks, see CpmlMemory)
             layout_storage(5, wgpu::ShaderStages::COMPUTE, true),  // cpml_e (x || y || z)
         ];
         if with_loss {
@@ -120,7 +124,7 @@ impl KernelUpdateVoltage {
         voltage: &Vector3<&NdGpuArray<f32, 3>>,
         current: &Vector3<&NdGpuArray<f32, 3>>,
         alpha_beta: &Vector3<&NdGpuArray<[f32; 2], 3>>,
-        psi_v: &Vector3<&NdGpuArray<CpmlPsi, 3>>,
+        psi_v: &CpmlMemory,
         cpml_e: &Vector3<&NdGpuArray<CpmlCoefficients, 1>>,
         loss: Option<&DielectricLoss>,
         params: &GpuBufferBinding<Params>,
@@ -137,30 +141,25 @@ impl KernelUpdateVoltage {
         assert_eq!(alpha_beta.x.shape, [nz + 1, ny + 1, nx]);
         assert_eq!(alpha_beta.y.shape, [nz + 1, ny, nx + 1]);
         assert_eq!(alpha_beta.z.shape, [nz, ny + 1, nx + 1]);
-        assert_eq!(psi_v.x.shape, [nz + 1, ny + 1, nx]);
-        assert_eq!(psi_v.y.shape, [nz + 1, ny, nx + 1]);
-        assert_eq!(psi_v.z.shape, [nz, ny + 1, nx + 1]);
         assert_eq!(cpml_e.x.shape, [nx + 1]);
         assert_eq!(cpml_e.y.shape, [ny + 1]);
         assert_eq!(cpml_e.z.shape, [nz + 1]);
         debug_assert_eq!(voltage.x.elem_offset(), 0);
         debug_assert_eq!(alpha_beta.x.elem_offset(), 0);
-        debug_assert_eq!(alpha_beta.y.elem_offset(), psi_v.y.elem_offset());
-        debug_assert_eq!(alpha_beta.z.elem_offset(), psi_v.z.elem_offset());
 
         let mut entries = vec![
             bind_gpu_buffer(0, &params.gpu.data),
             bind_gpu_buffer(1, &voltage.x.data),
             bind_gpu_buffer(2, &current.x.data),
             bind_gpu_buffer(3, &alpha_beta.x.data),
-            bind_gpu_buffer(4, &psi_v.x.data),
+            bind_gpu_buffer(4, psi_v.buffer()),
             bind_gpu_buffer(5, &cpml_e.x.data),
         ];
         if let Some(loss) = loss {
             debug_assert_eq!(loss.capacitance.y.elem_offset(), voltage.y.elem_offset());
             debug_assert_eq!(loss.capacitance.z.elem_offset(), voltage.z.elem_offset());
-            debug_assert_eq!(loss.delayed_voltage.y.elem_offset(), psi_v.y.elem_offset());
-            debug_assert_eq!(loss.delayed_voltage.z.elem_offset(), psi_v.z.elem_offset());
+            debug_assert_eq!(loss.delayed_voltage.y.elem_offset(), alpha_beta.y.elem_offset());
+            debug_assert_eq!(loss.delayed_voltage.z.elem_offset(), alpha_beta.z.elem_offset());
             entries.extend([
                 bind_gpu_buffer(6, &loss.capacitance.x.data),
                 bind_gpu_buffer(7, &loss.delayed_voltage.x.data),

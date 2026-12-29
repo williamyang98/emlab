@@ -2,7 +2,7 @@
 use std::borrow::Cow;
 use bytemuck::{Pod, Zeroable};
 use cgmath::Vector3;
-use crate::cpml::{CpmlCoefficients, CpmlPsi};
+use crate::cpml::{CpmlCoefficients, CpmlMemory};
 use gpu_common::{
     bindings::{bind_gpu_buffer, layout_storage, layout_uniform},
     ndgpuarray::{GpuBufferBinding, NdGpuArray},
@@ -19,14 +19,16 @@ pub struct Params {
     pub i_off_z: u32,
     pub v_off_y: u32,
     pub v_off_z: u32,
-    pub psi_off_y: u32,
-    pub psi_off_z: u32,
     pub cpml_off_y: u32,
     pub cpml_off_z: u32,
+    pub psi_layers: [u32; 2],
+    pub psi_off_x: [u32; 2],
+    pub psi_off_y: [u32; 2],
+    pub psi_off_z: [u32; 2],
 }
 
 const _: () = {
-    assert!(std::mem::size_of::<Params>() == 48);
+    assert!(std::mem::size_of::<Params>() == 72);
 };
 
 pub struct KernelUpdateCurrent {
@@ -57,7 +59,7 @@ impl KernelUpdateCurrent {
                 layout_storage(1, wgpu::ShaderStages::COMPUTE, false), // I (Ix || Iy || Iz)
                 layout_storage(2, wgpu::ShaderStages::COMPUTE, true),  // V (Vx || Vy || Vz)
                 layout_storage(3, wgpu::ShaderStages::COMPUTE, true),  // phi (px || py || pz)
-                layout_storage(4, wgpu::ShaderStages::COMPUTE, false), // psi_i (x || y || z)
+                layout_storage(4, wgpu::ShaderStages::COMPUTE, false), // psi_i (6 blocks, see CpmlMemory)
                 layout_storage(5, wgpu::ShaderStages::COMPUTE, true),  // cpml_m (x || y || z)
             ],
         });
@@ -100,7 +102,7 @@ impl KernelUpdateCurrent {
         current: &Vector3<&NdGpuArray<f32, 3>>,
         voltage: &Vector3<&NdGpuArray<f32, 3>>,
         phi: &Vector3<&NdGpuArray<f32, 3>>,
-        psi_i: &Vector3<&NdGpuArray<CpmlPsi, 3>>,
+        psi_i: &CpmlMemory,
         cpml_m: &Vector3<&NdGpuArray<CpmlCoefficients, 1>>,
         params: &GpuBufferBinding<Params>,
     ) -> wgpu::BindGroup {
@@ -116,9 +118,6 @@ impl KernelUpdateCurrent {
         assert_eq!(phi.x.shape, [nz, ny, nx + 1]);
         assert_eq!(phi.y.shape, [nz, ny + 1, nx]);
         assert_eq!(phi.z.shape, [nz + 1, ny, nx]);
-        assert_eq!(psi_i.x.shape, [nz, ny, nx + 1]);
-        assert_eq!(psi_i.y.shape, [nz, ny + 1, nx]);
-        assert_eq!(psi_i.z.shape, [nz + 1, ny, nx]);
         assert_eq!(cpml_m.x.shape, [nx]);
         assert_eq!(cpml_m.y.shape, [ny]);
         assert_eq!(cpml_m.z.shape, [nz]);
@@ -134,7 +133,7 @@ impl KernelUpdateCurrent {
                 bind_gpu_buffer(1, &current.x.data),
                 bind_gpu_buffer(2, &voltage.x.data),
                 bind_gpu_buffer(3, &phi.x.data),
-                bind_gpu_buffer(4, &psi_i.x.data),
+                bind_gpu_buffer(4, psi_i.buffer()),
                 bind_gpu_buffer(5, &cpml_m.x.data),
             ],
         })

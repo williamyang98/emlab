@@ -569,10 +569,9 @@ impl DiscreteScene {
             });
         }
 
-        let mut grid = Grid::new(device.clone(), self.size);
+        let mut grid = Grid::new(device.clone(), self.size, self.pml.clone());
         grid.dt = self.dt;
         grid.courant_number = self.courant_number;
-        grid.pml = self.pml.clone();
         for axis in Axis3D::ALL {
             grid.grid_spacing
                 .get_axis_mut(axis)
@@ -1047,6 +1046,7 @@ impl Engine {
         stream: &GpuStream,
         grid: &Grid,
     ) -> Result<(), GpuError> {
+        let [psi_off_x, psi_off_y, psi_off_z] = grid.psi_v.offsets();
         self.params_update_voltage.cpu = ParamsUpdateVoltage {
             size_x: grid.size.x as u32,
             size_y: grid.size.y as u32,
@@ -1056,12 +1056,17 @@ impl Engine {
             v_off_z: grid.voltage.z.elem_offset(),
             i_off_y: grid.current.y.elem_offset(),
             i_off_z: grid.current.z.elem_offset(),
-            psi_off_y: grid.psi_v.y.elem_offset(),
-            psi_off_z: grid.psi_v.z.elem_offset(),
+            alpha_beta_off_y: grid.bake_alpha_beta.y.elem_offset(),
+            alpha_beta_off_z: grid.bake_alpha_beta.z.elem_offset(),
             cpml_off_y: grid.cpml_e.y.gpu.elem_offset(),
             cpml_off_z: grid.cpml_e.z.gpu.elem_offset(),
+            psi_layers: grid.psi_v.layers(),
+            psi_off_x,
+            psi_off_y,
+            psi_off_z,
         };
         self.params_update_voltage.stage_write(stream)?;
+        let [psi_off_x, psi_off_y, psi_off_z] = grid.psi_i.offsets();
         self.params_update_current.cpu = ParamsUpdateCurrent {
             size_x: grid.size.x as u32,
             size_y: grid.size.y as u32,
@@ -1071,10 +1076,12 @@ impl Engine {
             i_off_z: grid.current.z.elem_offset(),
             v_off_y: grid.voltage.y.elem_offset(),
             v_off_z: grid.voltage.z.elem_offset(),
-            psi_off_y: grid.psi_i.y.elem_offset(),
-            psi_off_z: grid.psi_i.z.elem_offset(),
             cpml_off_y: grid.cpml_m.y.gpu.elem_offset(),
             cpml_off_z: grid.cpml_m.z.gpu.elem_offset(),
+            psi_layers: grid.psi_i.layers(),
+            psi_off_x,
+            psi_off_y,
+            psi_off_z,
         };
         self.params_update_current.stage_write(stream)
     }
@@ -1088,7 +1095,7 @@ impl Engine {
             &grid.voltage.as_vec_ref(),
             &grid.current.as_vec_ref(),
             &grid.bake_alpha_beta.as_vec_ref(),
-            &grid.psi_v.as_vec_ref(),
+            &grid.psi_v,
             &grid.cpml_e.as_vec_ref(),
             grid.loss.as_ref(),
             &self.params_update_voltage,
@@ -1097,7 +1104,7 @@ impl Engine {
             &grid.current.as_vec_ref(),
             &grid.voltage.as_vec_ref(),
             &grid.bake_phi.as_vec_ref(),
-            &grid.psi_i.as_vec_ref(),
+            &grid.psi_i,
             &grid.cpml_m.as_vec_ref(),
             &self.params_update_current,
         );
