@@ -34,8 +34,8 @@ cargo run -p bench_scenarios --release -- --help
 ## Two ways to use it
 
 **Suite mode** (no selection, or a few namespaces) runs each scenario once, exactly as its
-validation test does, as a regression and timing sweep. All of them take about five minutes
-on an RTX 5060 Ti. Use it to check nothing broke or slowed down, and to find where to look next.
+validation test does, as a regression and timing sweep. All of them take about 14 minutes
+on an RTX 5060 Ti, mostly for vias in 3D. Use it to check nothing broke or slowed down, and to find where to look next.
 
 **Focus mode** (exactly one scenario, or only some that don't need the GPU) is the optimisation loop: one untimed warm-up run, then
 three timed repetitions, reported as their median with the spread. Make a change, run it again,
@@ -415,10 +415,10 @@ recording.profile.write_chrome_trace("trace.json")
 An agent or a person optimising the patch antenna:
 
 1. `cargo run -p bench_scenarios --release -- -s antenna/patch_10ghz -m "baseline" --tag patch-start`
-2. Read the bottleneck: *pass-gap-bound, 48% of the run between passes*. The passes table shows
-   six update kernels of about 100 µs each, every step.
+2. Read the bottleneck: *pass-gap-bound, 33% of the run between passes*. The passes table shows which
+   passes run in every step.
 3. Change the code: for example, fuse passes to cut the gaps between them.
-4. `cargo run -p bench_scenarios --release -- -s antenna/patch_10ghz -m "fused current updates"`
+4. `cargo run -p bench_scenarios --release -- -s antenna/patch_10ghz -m "fused probes and sources"`
 5. Read the comparison: µs per step, between passes, and each pass's mean. A `~` change is noise;
    a `FAIL` means the change broke the physics.
 6. Repeat from 3. Compare against `--baseline patch-start` to see the total gain so far, or

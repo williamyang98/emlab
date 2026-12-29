@@ -12,7 +12,6 @@
 - `em_lab.pcb_stackup`: the layers of a board, for the line and via designs.
 - `em_lab.rf_math`: analytical RF and antenna formulas, pulses, TDR and S-parameters.
 - `em_lab.profiler`: records CPU scopes and GPU passes, as tables or a Chrome trace.
-- `em_lab.testbenches`: ready-made microstrip boards for `em_lab.ec_fdtd_3d`.
 - `em_lab.ui`: offscreen renderers and the native window. Import it explicitly: a headless build
   does not have it.
 """
@@ -28,7 +27,6 @@ from . import (
     planar_mom,
     profiler,
     rf_math,
-    testbenches,
     transmission_line_2d,
     transmission_line_3d,
     via_25d,
@@ -47,7 +45,6 @@ __all__ = [
     "planar_mom",
     "profiler",
     "rf_math",
-    "testbenches",
     "transmission_line_2d",
     "transmission_line_3d",
     "via_25d",

@@ -91,7 +91,8 @@ def test_memory_lists_a_simulation_until_it_is_dropped() -> None:
     gpu_fields = [c for c in fields if c.usage.kind == "gpu"]
     # At least the six field components, as 32-bit floats.
     assert sum(c.change for c in gpu_fields) >= 6 * 32**3 * 4
-    assert all(c.usage.location and "grid.rs:" in c.usage.location for c in gpu_fields)
+    # The absorbing boundary has a file of its own
+    assert {(c.usage.location or "").rsplit("/")[-1].split(":")[0] for c in gpu_fields} == {"grid.rs", "cpml.rs"}
     assert any(c.usage.kind == "cpu" for c in fields)
     assert built.cpu_peak_bytes >= built.cpu_bytes > 0
     assert "Grid::new" in str(built)
@@ -117,8 +118,10 @@ def test_captured_memory_is_listed_by_line() -> None:
     finally:
         profiler.capture_memory_lines(False)
     lines = [r for r in profiler.memory().by_line().rows if r.kind == "cpu" and r.stack]
-    fields = [r for r in lines if r.scope.endswith("Grid::new")]
-    # Each of its arrays is one large block, so is counted exactly.
-    assert sum(r.bytes for r in fields) >= 64**3 * 4
-    assert all("Grid" in (r.stack or "") for r in fields)
-    assert len({r.label for r in lines}) > 1
+    materials = [r for r in lines if r.scope.endswith("DiscreteScene::bake_simulation")]
+    # Three arrays, each of them one large block, so they are counted exactly.
+    assert sum(r.bytes for r in materials) >= 3 * 64**3 * 4
+    # A release build has no names of functions.
+    if any("::" in (r.stack or "") for r in lines):
+        assert sum(r.bytes for r in materials if "CellMaterials" in (r.stack or "")) >= 3 * 64**3 * 4
+        assert len({r.label for r in lines}) > 1

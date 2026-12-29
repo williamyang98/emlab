@@ -220,9 +220,8 @@ pub struct FieldSliceRef<'a> {
     pub elem_offset: u32,
 }
 
-/// Intermediate equivalent-circuit GPU buffers (`R`, `C`, `L`). Allocated temporarily during
-/// material baking and discarded afterward to save ~25–30% VRAM; re-materialized on demand if
-/// `Simulation::read_data` or `Simulation::write_data` accesses `Resistance`/`Capacitance`/`Inductance`.
+/// Equivalent-circuit GPU buffers (`R`, `C`, `L`). No step reads them, so those of the bake are freed after it. They are
+/// made again if `Simulation::read_data` or `Simulation::write_data` accesses one of them.
 #[derive(Clone, Debug)]
 pub struct RlcBuffers {
     pub resistance: Vector3<NdGpuArray<f32, 3>>,
@@ -368,7 +367,7 @@ pub struct Grid {
     pub psi_i: CpmlMemory,
     pub cpml_e: Vector3<NdGpuArrayBinding<CpmlCoefficients, 1>>,
     pub cpml_m: Vector3<NdGpuArrayBinding<CpmlCoefficients, 1>>,
-    /// Lazily materialized R/C/L buffers (`None` after initial baking to save VRAM).
+    /// `None` after the bake, until something reads or writes one of them.
     pub bake_rlc: Option<RlcBuffers>,
     /// VRAM-only interleaved baked voltage update/damping coefficients (`(alpha, beta)`).
     pub bake_alpha_beta: Vector3<NdGpuArray<[f32; 2], 3>>,

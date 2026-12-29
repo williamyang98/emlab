@@ -6,7 +6,7 @@ import SiteThemeToggle from "./SiteThemeToggle.vue";
 
 export type SiteSection = "home" | "docs" | WorkbenchPageSlug;
 
-const _props = defineProps<{
+defineProps<{
   activeSection: SiteSection,
   siteBase: string,
   fixed?: boolean,

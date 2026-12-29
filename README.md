@@ -11,7 +11,8 @@
 A GPU electromagnetic field solver for PCB traces and antennas. You describe a board's geometry,
 and it simulates how signals travel along it and radiate off it, then shows the fields, the
 impedance and the radiation pattern live in 3D. It runs on the desktop, in the browser (WebGPU)
-and from Python, and it is validated against textbook formulas in more than 50 built-in scenarios.
+and from Python, and it is checked in more than 150 built-in scenarios, against textbook
+formulas, other solvers and measurements.
 
 Under the hood it is a 3D **Equivalent-Circuit Finite-Difference Time-Domain (EC-FDTD)** solver
 written in Rust on WebGPU compute shaders.
@@ -131,7 +132,7 @@ hatched ground planes and imported boards have [theirs](web_app/docs/validation/
 | Microstrip impedance | 33, 50 and 80 Ω on FR-4, Rogers, air, zero-thickness copper | Hammerstad-Jensen, Wheeler |
 | Differential pairs | 85, 100 and 120 Ω edge-coupled pairs, odd mode | Kirschning & Jansen (1984) |
 | Striplines | A 50 Ω trace and a 100 Ω pair between two planes on FR-4 | Cohn |
-| Coaxial cable | Round and square cables, also with FR-4 and its loss | Exact formula |
+| Coaxial cable | Round and square cables, also with the loss of FR-4 and of steel | Exact formula |
 | Metal box | Resonances along X, Y and Z, and how fast a lossy filling fades | Exact formula |
 | 2-port S-parameters | Stepped-impedance line | Lossless ABCD cascade |
 | Lumped elements | 50 and 150 Ω loads, short, RC step, LC resonator | Γ(f), τ = RC, f₀ = 1/(2π√LC) |

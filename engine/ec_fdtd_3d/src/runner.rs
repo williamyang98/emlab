@@ -191,7 +191,7 @@ pub struct DiscreteScene {
     /// Cell-centered relative permeability (`shape = [nz, ny, nx]`).
     pub mu_r: Array3<f32>,
     /// Cell-centered loss tangent of the dielectric, at 10 GHz as `epsilon_r` (`shape = [nz, ny, nx]`). A scene in which
-    /// it isn't 0 everywhere needs about a third more GPU memory.
+    /// it isn't 0 everywhere needs 37 bytes more for each cell on the GPU, which is up to two thirds more.
     pub loss_tangent: Array3<f32>,
     pub pml: PmlConfig,
     /// Courant stability factor in `(0.0, 1.0]` used to compute `dt` from grid spacing.
@@ -535,8 +535,6 @@ impl DiscreteScene {
         Ok(())
     }
 
-    /// Allocates GPU grid & engine resources, uploads materials/CPML/PEC/lumped overrides, bakes
-    /// equivalent-circuit coefficients (`R, C, L -> alpha, beta, phi`) onto `stream`, and returns
     /// Exact byte size of the largest single GPU storage binding required to bake this scene.
     ///
     /// Callers (design pages, mesher checks, Python scripts) can compare this against

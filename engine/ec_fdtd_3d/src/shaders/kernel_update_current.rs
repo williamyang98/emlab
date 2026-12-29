@@ -49,7 +49,7 @@ pub struct KernelUpdateCurrent {
 }
 
 impl KernelUpdateCurrent {
-    /// `with_stored_phi` is for a grid where some faces have a [`StoredPhi`], and slower.
+    /// `with_stored_phi` is for a grid where some faces have a stored `phi`, and slower.
     pub fn new(device: wgpu::Device, workgroup_size: Vector3<usize>, with_stored_phi: bool) -> Self {
         let label = "kernel_update_current";
         let phi_of_face = if with_stored_phi {
