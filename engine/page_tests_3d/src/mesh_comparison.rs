@@ -14,7 +14,7 @@ use egui::{Align, Color32, Layout, RichText};
 use egui_extras::{Column, TableBuilder};
 use egui_plot::{HLine, Legend, Line, LineStyle, MarkerShape, Plot, PlotPoints, Points};
 
-use visualiser_ui::report::{PlotData, PlotSeries};
+use visualiser_ui::report::{PlotAxis, PlotExport, PlotMarker, PlotSeries};
 use visualiser_ui::ui::{self, MetricRow, Tone};
 
 use crate::run_state_view::run_state_tone;
@@ -349,7 +349,7 @@ pub fn render_cell_size_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
 
     let theory_col = theory_color(ui);
     let dark_mode = ui.visuals().dark_mode;
-    Plot::new("mesh_comparison:cell_size")
+    let shown_plot = Plot::new("mesh_comparison:cell_size")
         .grid_color(ui::Palette::of_ui(ui).plot_axis)
         .legend(Legend::default())
         .x_axis_label("Cell size at the conductors (mm)")
@@ -406,7 +406,7 @@ pub fn render_cell_size_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
                 );
             }
         });
-    ui::copy_data_button(ui, || {
+    ui::copy_data_button(ui, &shown_plot.transform, || {
         let of_mesh = |mesh: LineMeshKind| {
             let mut points: Vec<[f64; 2]> = rows
                 .iter()
@@ -418,13 +418,19 @@ pub fn render_cell_size_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
         };
         let at_zero = extrapolated.map(|z| [0.0, z]);
         let at_zero = PlotSeries::solid("Extrapolated to 0 mm", Vec::from_iter(at_zero));
-        PlotData {
+        PlotExport {
             title: "Z0 vs cell size".to_owned(),
             x_label: "Cell size at the conductors (mm)".to_owned(),
             y_label: "Z0 (Ω)".to_owned(),
-            series: LineMeshKind::ALL.map(of_mesh).into_iter().chain([at_zero]).collect(),
+            curves: LineMeshKind::ALL.map(of_mesh).into_iter().chain([at_zero]).collect(),
+            lines: vec![theory_line(theory)],
+            ..PlotExport::default()
         }
     });
+}
+
+fn theory_line(ohms: f64) -> PlotMarker {
+    PlotMarker { name: "Hammerstad-Jensen".to_owned(), axis: PlotAxis::Y, at: ohms }
 }
 
 /// `Z0(f)` over the measured band for every mesh, with Hammerstad-Jensen.
@@ -432,7 +438,7 @@ pub fn render_spectrum_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
     let theory = theory_ohms();
     let theory_col = theory_color(ui);
     let dark_mode = ui.visuals().dark_mode;
-    Plot::new("mesh_comparison:spectrum")
+    let shown_plot = Plot::new("mesh_comparison:spectrum")
         .grid_color(ui::Palette::of_ui(ui).plot_axis)
         .legend(Legend::default())
         .x_axis_label("Frequency (GHz)")
@@ -459,13 +465,15 @@ pub fn render_spectrum_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
                 }
             }
         });
-    ui::copy_data_button(ui, || {
+    ui::copy_data_button(ui, &shown_plot.transform, || {
         let measured = rows.iter().filter_map(|r| Some(PlotSeries::solid(r.spec.label(), r.point?.z0_curve.clone())));
-        PlotData {
+        PlotExport {
             title: "Z0(f) per mesh".to_owned(),
             x_label: "Frequency (GHz)".to_owned(),
             y_label: "Z0 (Ω)".to_owned(),
-            series: measured.collect(),
+            curves: measured.collect(),
+            lines: vec![theory_line(theory)],
+            ..PlotExport::default()
         }
     });
 }

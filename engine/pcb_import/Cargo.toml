@@ -19,13 +19,14 @@ ui = [
     "pcb_stackup/ui",
 ]
 # Renders the page in tests, for the pictures in the docs
-screenshots = ["ui", "visualiser_ui/tests"]
+screenshots = ["ui", "dep:egui_kittest", "visualiser_ui/tests"]
 
 [dependencies]
 bytemuck = { workspace = true, optional = true }
 cgmath = { workspace = true, optional = true }
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
+egui_kittest = { workspace = true, optional = true }
 egui_plot = { workspace = true, optional = true }
 egui-wgpu = { workspace = true, optional = true }
 faer = { workspace = true }

@@ -6,7 +6,7 @@
 use rf_math::{Complex64, LineLoss, LineTarget};
 use transmission_line_2d::LineNumbers;
 use visualiser_ui::{
-    report::{PlotData, PlotSeries},
+    report::{InfoRow, PlotData, PlotSeries},
     ui::{self, ComparedColumn, ComparedRow, LengthSetting, icon_text, icons},
 };
 
@@ -156,7 +156,14 @@ impl LinePage {
                 series: solved.iter().map(series).collect(),
             };
             ui::padded(ui, |ui| {
-                ui::cartesian_plot_in_colors(ui, ("line:s", ports), &data, |i| solved[i].color(dark));
+                let color_of = |i: usize| solved[i].color(dark);
+                ui::cartesian_plot_with(ui, ("line:s", ports), &data, color_of, |export| {
+                    let length = self.designer.unit.format(self.measurements.piece.length_m);
+                    let port_ohms = self.goals.value(self.port_target());
+                    export.context = self.plot_context();
+                    export.context.push(InfoRow::new("Length", length));
+                    export.context.push(InfoRow::new("Port impedance", format!("{port_ohms} Ω")));
+                });
             });
         };
         let half = 0.5 * ui.available_height();

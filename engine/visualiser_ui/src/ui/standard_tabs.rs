@@ -128,6 +128,7 @@ pub fn plots_tab(
         ui,
         "workbench:plots",
         &items,
+        report.map_or(&[], |report| &report.info),
         selected,
         polar_state,
         "No plot curves yet.",

@@ -78,3 +78,36 @@ fn gpu_a_new_trace_is_shown_in_full_and_the_view_then_stays() {
     show(&mut page, ViewMode::View3d, "other_board");
     assert_eq!(page.preview3d.camera.pan, [0.0; 3]);
 }
+
+#[test]
+fn gpu_a_copied_impedance_plot_has_every_place_on_the_trace() {
+    use egui_kittest::kittest::Queryable as _;
+
+    let mut page = PcbImportPage::new(&visualiser_ui::kittest::shared_render_state());
+    page.set_board(PcbBoard::demo_4layer_single_ended(), "Demo");
+    page.sub_tab = PageSubTab::Impedance;
+    page.view_mode = ViewMode::View2d;
+    calculate(&mut page);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size([1400.0, 880.0])
+        .with_accessibility_check(false)
+        .with_context_setup(visualiser_ui::ui::theme::install)
+        .build_ui_state(|ui, page: &mut PcbImportPage| page.impedance_tab_ui(ui), page);
+    h.run_steps(3);
+    h.get_by_label("Copy data").click();
+    h.run_steps(2);
+    h.get_by_label("Copy as text").click();
+    h.step();
+    let commands = &h.output().platform_output.commands;
+    let [egui::OutputCommand::CopyText(text)] = &commands[..] else { panic!("{commands:?}") };
+    let places = h.state().solved().unwrap().results.samples.len();
+    for part in [
+        "Settings: as now\n".to_owned(),
+        "\nTarget\ty\t50\n".to_owned(),
+        "\nWithin tolerance\ty\t45\t55\n".to_owned(),
+        format!("\nTrace\tCross-section {places}\t"),
+        "\nTrace\tVia 1\t".to_owned(),
+    ] {
+        assert!(text.contains(&part), "{part} in {text}");
+    }
+}

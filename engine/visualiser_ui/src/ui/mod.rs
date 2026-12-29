@@ -47,7 +47,8 @@ pub use panels::{
     pinned_panel, title_bar,
 };
 pub use plots::{
-    PlotItem, cartesian_plot, cartesian_plot_in_colors, copy_data_button, plot_tabs, plot_view, tab_strip,
+    PlotItem, cartesian_plot, cartesian_plot_in_colors, cartesian_plot_with, copy_data_button, plot_tabs, plot_view,
+    tab_strip,
 };
 pub use preset_picker::PresetPicker;
 pub use pcb_stackup::LengthUnit;

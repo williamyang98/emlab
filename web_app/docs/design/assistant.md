@@ -4,14 +4,14 @@ How somebody new to the desktop app can ask their own AI model "how do I use thi
 their screen.
 
 ::: warning Proposed
-Only the names and help texts of the controls exist so far. The rest of this page is a plan. Turn it into a description of the
-code as the [steps](#steps) are done.
+Only the names and help texts of the controls, and the data of the plots, exist so far. The rest of this page is a plan.
+Turn it into a description of the code as the [steps](#steps) are done.
 :::
 
 ## In short
 
 1. The user connects their model to the app once, over [MCP](https://modelcontextprotocol.io). It can be a local model.
-2. The model gets **five tools**: look at the page, read a guide, point at a control, open a tab, take a picture.
+2. The model gets **six tools**: look at the page, read a guide, read a plot, point at a control, open a tab, take a picture.
 3. **It explains and points. The user does the clicking.** No tool changes a design.
 4. What it reads is what egui already collects for screen readers (AccessKit): the name, value and help text of each
    control. So a page needs no code for the assistant, only good names and help texts.
@@ -61,15 +61,16 @@ Nothing else has to be installed: the server is the app's own program, started w
 
 ## The tools
 
-There are only five, with short answers, as small local models get lost in many tools and long texts.
+There are only six, with short answers, as small local models get lost in many tools and long texts.
 
 | Tool | Answer |
 | --- | --- |
 | `look(about?)` | The page and tab that are open, and an outline of what is on them. With `about`, only the controls whose name or section matches, with their full help texts |
 | `read_guide(topic?)` | A [guide](#the-guides). Without a topic, the list of them |
+| `read_plot(name?, curve?, from?, to?)` | What a [plot](#the-plots) on the page shows, in numbers. With a curve, some of its points |
 | `point_at(control)` | Scrolls to the control and draws a ring around it for some seconds. If several match, their names instead |
 | `open_tab(name)` | Opens a page or a tab. It only takes tabs, so it can't press another button. Phased Array 3D starts to simulate when it opens, as it does for a person |
-| `screenshot()` | A picture of the window, for models that can see. The only way to see a 3D view or a plot |
+| `screenshot()` | A picture of the window, for models that can see. The only way to see a 3D view |
 
 - **An error says what to do next.** "No control is called `Grading`. Did you mean `Grading ratio`, in 2D Mesher?"
 - **If the app is closed or the switch is off**, every tool says so, and how to turn it on. `read_guide` still works, as the
@@ -118,8 +119,42 @@ The size matters for local models, which often have little room:
 These are from before the rules above. At about 4 characters per token, even the Via page needs less than 2 000 tokens
 without help texts.
 
-**What the outline can't tell:** what a 3D view, plot or drawing shows, and what is in a list that isn't open. The guides
-have to cover those.
+**What the outline can't tell:** what a 3D view or drawing shows, and what is in a list that isn't open. The guides
+have to cover those. Of a plot it only has the name, for `read_plot`.
+
+## The plots
+
+A model is bad at working things out from hundreds of numbers, and at matching two long lists. So `read_plot` answers with what
+sums the plot up:
+
+```text
+TDR
+2.5D: 2D cuts, joined to a circuit, ports of 50 Ω
+Drill: through-hole · L0 → L6
+x: Round-trip time (ps), in view from -78 to 322
+y: Z (Ω), in view from 44 to 72
+
+Lines
+Line    Axis  At
+Target  y     50
+
+Sections
+Curve  Section           x from  to     Lowest y  Mean y  Highest y  Std
+2.5D   Entry transition  77.3    80.8   45.2      45.3    45.5       0.09
+2.5D   Via core          80.8    103.2  45.3      51.0    55.7       3.83
+```
+
+- **Points only on request.** With a curve and a range, the answer is a table of about 50 points. It keeps the highest and lowest
+  of each stretch, so that no spike is lost.
+- **For Python, a file.** Numbers that go through the model are slow, and it can get digits wrong. So the answer ends with the path
+  of a JSON file with everything, in the temporary folder of the user. A script reads it in
+  [a few lines](../python/viewing#from-a-plot-of-the-app), without `em_lab`. That needs Python on the same computer. A new
+  calculation should use `em_lab`.
+- **The file is the only thing that the app writes for the model.** It replaces the last one of the same plot.
+
+`PlotExport` in `engine/sim_report/src/export.rs` has all three: `to_summary_text`, `points_text` and `to_json`. The button in the
+corner of each plot copies the same data for people, and the table for a spreadsheet is made from it too. JSON is the
+full format, as the others can be made from it, but not the other way round.
 
 ## What a page has to do
 
@@ -134,6 +169,8 @@ This helps screen readers and tests as much as the assistant:
    `engine/visualiser_ui/src/ui/settings.rs` asks for one, and gives the control its name too. PCB Import needs the most work
    here: nothing explains its `4t · 2p · 0z`.
 4. **What is drawn by hand describes itself**, with `Response::widget_info`.
+5. **A plot has its sections, helper lines and context** in its `PlotExport`. Missing are the context
+   of the mesh comparison in Tests, and all of the lumped load there and of the memory plot of the profiler.
 
 ## The guides
 
@@ -156,7 +193,7 @@ is renamed, the guide that still has the old name fails.
 
 ```text
  the user's model ── MCP over stdio ──► workbench_app mcp ── local socket ──► the running app
-                                          guides                                outline, ring, tabs, picture
+                                          guides                                outline, plots, ring, tabs, picture
 ```
 
 - **`workbench_app mcp`** has no window. The model's program starts and ends it. It speaks MCP with the `rmcp` crate,

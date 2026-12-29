@@ -105,13 +105,13 @@ impl ScenarioDriver {
         let idx = self.selected_plot_idx;
         if let Some(plot) = self.last_report.plots.get(idx) {
             let plot = PlotItem::Cartesian(plot);
-            ui::padded(ui, |ui| ui::plot_view(ui, id_salt, plot, &mut self.polar_plot_state));
+            ui::padded(ui, |ui| ui::plot_view(ui, id_salt, plot, &self.last_report.info, &mut self.polar_plot_state));
         } else if let Some(polar) = idx
             .checked_sub(n_cartesian)
             .and_then(|i| self.last_polar_plots.get(i))
         {
             let plot = PlotItem::Polar(polar);
-            ui::padded(ui, |ui| ui::plot_view(ui, id_salt, plot, &mut self.polar_plot_state));
+            ui::padded(ui, |ui| ui::plot_view(ui, id_salt, plot, &self.last_report.info, &mut self.polar_plot_state));
         } else {
             ui.centered_and_justified(|ui| {
                 ui.weak(

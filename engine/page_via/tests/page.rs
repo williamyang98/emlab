@@ -646,3 +646,25 @@ fn gpu_the_circuit_follows_the_keys_and_says_what_moves_a_part() {
     press(&mut h, egui::Key::Escape);
     assert!(h.query_by_label("In the circuit").is_none());
 }
+
+#[test]
+fn gpu_a_copied_tdr_has_its_sections_and_what_it_is_of() {
+    let mut h = harness();
+    wait_for_25d(&mut h);
+    h.state_mut().page.show(Tab::Measurements);
+    click(&mut h, "Copy data");
+    h.get_by_label("Copy as text").click();
+    h.step();
+    let commands = &h.output().platform_output.commands;
+    let [egui::OutputCommand::CopyText(text)] = &commands[..] else { panic!("{commands:?}") };
+    for part in [
+        "2.5D: 2D cuts",
+        "\nDrill: through-hole",
+        "\nTarget\ty\t50\n",
+        "\n2.5D\tVia core\t",
+        "\nIdeal sections\t",
+    ] {
+        assert!(text.contains(part), "{part} in {text}");
+    }
+    assert!(!text.contains("Mesh Density"), "2.5D has none: {text}");
+}

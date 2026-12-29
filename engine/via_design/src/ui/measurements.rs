@@ -1,11 +1,14 @@
 //! What was measured of a via: the plots of the Measurements tab, and the results of the calculator. For the run of one
 //! solver, or for those of both beside each other.
 
+use pcb_stackup::LengthUnit;
+use visualiser_ui::report::InfoRow;
 use visualiser_ui::ui::{self, ComparedColumn, ComparedRow, Palette, theme};
 
+use super::geometry::geometry_rows;
 use super::tdr_view::{TdrCompare, TdrLine, TdrView, TdrViewState, tdr_view_ui};
 use crate::{
-    ViaConfig,
+    ViaConfig, ViaMeasurements,
     measurements::{ComparedRun, ViaPlot, ViaReading, ViaSolver},
 };
 
@@ -41,6 +44,28 @@ pub fn solver_color(solver: ViaSolver, is_current: bool, dark_mode: bool) -> egu
     if is_current { color } else { ui::with_alpha(color, 110) }
 }
 
+/// What the plots of `runs` are of, for a copy of their data. The sizes are those of the design, if a run is of it.
+pub fn plot_context(runs: &[ComparedRun<'_>]) -> Vec<InfoRow> {
+    let unit = LengthUnit::Mm;
+    let solved_with = runs.iter().map(|run| {
+        let ViaMeasurements { solver, config, .. } = run.run;
+        let ports = format!("ports of {} Ω", config.port_ohms);
+        let how = match solver {
+            ViaSolver::Cuts25d => format!("2D cuts, joined to a circuit, {ports}"),
+            ViaSolver::Fdtd3d => format!("FDTD with cells of {}, {ports}", unit.format(config.resolution_m)),
+        };
+        InfoRow::new(run.name(), how)
+    });
+    let sized = runs.iter().find(|run| run.is_current).or(runs.first());
+    solved_with.chain(sized.into_iter().flat_map(|run| design_context(run.run.config))).collect()
+}
+
+/// The rows of the Geometry panel for the context of a plot, without the cells: only 3D has those.
+pub fn design_context(config: &ViaConfig) -> impl Iterator<Item = InfoRow> {
+    let rows = geometry_rows(config, LengthUnit::Mm).into_iter();
+    rows.filter(|(label, _)| label != "Mesh Density").map(|(label, value)| InfoRow::new(label, value))
+}
+
 /// The plots of all `runs`, each in one colour. The sections of the TDR are those of the last run that is current.
 pub fn compared_measurements_ui(
     ui: &mut egui::Ui,
@@ -57,6 +82,7 @@ pub fn compared_measurements_ui(
         measured.sort_by_key(|(run, _)| run.is_current);
         let lines = measured.iter().map(|&(run, tdr)| TdrLine {
             name: run.name(),
+            in_legend: true,
             tdr,
             color: solver_color(run.run.solver, run.is_current, dark),
             width: 2.0,
@@ -76,6 +102,7 @@ pub fn compared_measurements_ui(
             shaded,
             compare,
             target_ohms: Some(target_ohms),
+            context: Box::new(|| plot_context(runs)),
         });
         tdr_view_ui(ui, &mut state.tdr, view);
     } else if let Some((plot, run_of)) = state.plot.compare(runs) {
@@ -84,7 +111,9 @@ pub fn compared_measurements_ui(
             Some(run) => solver_color(runs[run].run.solver, runs[run].is_current, dark),
             None => muted,
         };
-        ui::padded(ui, |ui| ui::cartesian_plot_in_colors(ui, id, &plot, color_of));
+        ui::padded(ui, |ui| {
+            ui::cartesian_plot_with(ui, id, &plot, color_of, |export| export.context = plot_context(runs));
+        });
     } else {
         ui.centered_and_justified(|ui| ui.weak("Nothing is measured yet."));
     }

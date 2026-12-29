@@ -5,15 +5,22 @@ use egui_plot::{
     Axis, HLine, HoverPosition, Legend, Line, LineStyle, Plot, PlotPoint, PlotPoints, PlotTransform, Span,
 };
 use rf_math::TdrRegion;
-use visualiser_ui::report::{PlotData, PlotSeries};
+use visualiser_ui::report::{InfoRow, PlotAxis, PlotExport, PlotMarker, PlotSection, PlotSeries};
 use visualiser_ui::ui::{self, Palette, ViewportPalette, theme};
 
 use crate::TdrResult;
 
 /// The TDR of a design in the results column of a calculator, as a panel in its stack. The plot takes `room`, the height
 /// of the column that is left, but in a high column it leaves some for the next panel. Returns whether "Full plots" was
-/// clicked.
-pub fn tdr_panel(ui: &mut egui::Ui, id: &str, lines: &[TdrLine<'_>], target_ohms: f64, room: f32) -> bool {
+/// clicked. `context` says what the lines are of, for a copy of their data.
+pub fn tdr_panel(
+    ui: &mut egui::Ui,
+    id: &str,
+    lines: &[TdrLine<'_>],
+    target_ohms: f64,
+    room: f32,
+    context: impl FnOnce() -> Vec<InfoRow>,
+) -> bool {
     let top = ui.cursor().top();
     let is_clicked = ui::title_bar(ui, "TDR", |ui| ui.button("Full plots").clicked());
     ui::panel_body(ui, |ui| {
@@ -21,7 +28,8 @@ pub fn tdr_panel(ui: &mut egui::Ui, id: &str, lines: &[TdrLine<'_>], target_ohms
         ui.add_space(4.0);
         let padding = 12.0;
         let room = room - (ui.cursor().top() - top) - padding;
-        small_tdr_plot_ui(ui, id, lines, target_ohms, room.min((0.6 * room).max(200.0)).clamp(130.0, 320.0));
+        let height = room.min((0.6 * room).max(200.0)).clamp(130.0, 320.0);
+        small_tdr_plot_ui(ui, id, lines, target_ohms, height, context);
     });
     is_clicked
 }
@@ -65,7 +73,14 @@ fn via_shade(ui: &egui::Ui) -> egui::Color32 {
 
 /// The TDR of each line over round-trip time, with the lowest and highest impedance of each marked. The via is shaded
 /// where the first line has it (`regions[1..=3]`).
-fn small_tdr_plot_ui(ui: &mut egui::Ui, id: &str, lines: &[TdrLine<'_>], target_ohms: f64, height: f32) {
+fn small_tdr_plot_ui(
+    ui: &mut egui::Ui,
+    id: &str,
+    lines: &[TdrLine<'_>],
+    target_ohms: f64,
+    height: f32,
+    context: impl FnOnce() -> Vec<InfoRow>,
+) {
     let Some(first) = lines.first().filter(|line| !line.tdr.by_time_ps.is_empty()) else { return };
     let pal = Palette::of_ui(ui);
     let shade = via_shade(ui);
@@ -111,25 +126,46 @@ fn small_tdr_plot_ui(ui: &mut egui::Ui, id: &str, lines: &[TdrLine<'_>], target_
             );
             for line in lines {
                 plot_ui.line(
-                    Line::new(&line.name, PlotPoints::from(line.tdr.by_time_ps.clone()))
+                    Line::new(line.legend_name(), PlotPoints::from(line.tdr.by_time_ps.clone()))
                         .width(line.width)
                         .color(line.color),
                 );
             }
         });
     mark_extremes(ui, &plot.transform, lines, false);
-    ui::copy_data_button(ui, || plot_data(lines, false));
+    ui::copy_data_button(ui, &plot.transform, || PlotExport {
+        context: context(),
+        ..export(lines, Some(target_ohms), false)
+    });
 }
 
-/// The lines with a name, to copy.
-fn plot_data(lines: &[TdrLine<'_>], by_distance: bool) -> PlotData {
-    let series = lines.iter().filter(|line| !line.name.is_empty());
-    let series = series.map(|line| PlotSeries::solid(line.name.as_str(), trace_of(line.tdr, by_distance).to_vec()));
-    PlotData {
+/// The data of the plots, with the sections of the lines in the legend.
+fn export(lines: &[TdrLine<'_>], target_ohms: Option<f64>, by_distance: bool) -> PlotExport {
+    let curve = |line: &TdrLine<'_>| PlotSeries::solid(line.name.as_str(), trace_of(line.tdr, by_distance).to_vec());
+    let sections = lines.iter().filter(|line| line.in_legend).flat_map(|line| {
+        line.tdr.profile.regions.iter().map(move |region| {
+            let (from, to) = x_range(region, by_distance);
+            PlotSection {
+                curve: line.name.clone(),
+                name: region.name.clone(),
+                from,
+                to,
+                min: region.min_ohms,
+                mean: region.mean_ohms,
+                max: region.max_ohms,
+                std: region.std_ohms,
+            }
+        })
+    });
+    let target = target_ohms.map(|at| PlotMarker { name: "Target".to_owned(), axis: PlotAxis::Y, at });
+    PlotExport {
         title: "TDR".to_owned(),
         x_label: x_label(by_distance).to_owned(),
         y_label: "Z (Ω)".to_owned(),
-        series: series.collect(),
+        curves: lines.iter().map(curve).collect(),
+        lines: target.into_iter().collect(),
+        sections: sections.collect(),
+        ..PlotExport::default()
     }
 }
 
@@ -162,7 +198,7 @@ fn extremes(tdr: &TdrResult, by_distance: bool) -> Option<[[f64; 2]; 2]> {
     Some([inside().min_by(by_ohms)?, inside().max_by(by_ohms)?])
 }
 
-/// A dot at the lowest and highest impedance of each line with a name, with the value beside it. The values stay clear
+/// A dot at the lowest and highest impedance of each line in the legend, with the value beside it. The values stay clear
 /// of each other, and of the lines where there is room.
 fn mark_extremes(ui: &egui::Ui, transform: &PlotTransform, lines: &[TdrLine<'_>], by_distance: bool) {
     const GAP: f32 = 6.0;
@@ -171,7 +207,7 @@ fn mark_extremes(ui: &egui::Ui, transform: &PlotTransform, lines: &[TdrLine<'_>]
     let painter = ui.painter_at(frame);
     let marks: Vec<_> = lines
         .iter()
-        .filter(|line| !line.name.is_empty())
+        .filter(|line| line.in_legend)
         .filter_map(|line| Some((line, extremes(line.tdr, by_distance)?)))
         .flat_map(|(line, [low, high])| [(line, low, 1.0), (line, high, -1.0)])
         .map(|(line, [x, z], down)| (line, transform.position_from_point(&PlotPoint::new(x, z)), z, down))
@@ -217,12 +253,21 @@ pub struct TdrViewState {
     plot_hovered_region: Option<usize>,
 }
 
-/// One impedance trace. An empty `name` keeps it out of the legend.
+/// One impedance trace.
 pub struct TdrLine<'a> {
     pub name: String,
+    /// Not for those that are only there for context.
+    pub in_legend: bool,
     pub tdr: &'a TdrResult,
     pub color: egui::Color32,
     pub width: f32,
+}
+
+impl TdrLine<'_> {
+    /// Without a name, a line has no entry.
+    fn legend_name(&self) -> &str {
+        if self.in_legend { &self.name } else { "" }
+    }
 }
 
 /// The run the shaded one is compared with in the table.
@@ -244,6 +289,8 @@ pub struct TdrView<'a> {
     /// Lists both runs' section impedances instead of one run's full statistics.
     pub compare: Option<TdrCompare<'a>>,
     pub target_ohms: Option<f64>,
+    /// What the lines are of, for a copy of their data.
+    pub context: Box<dyn Fn() -> Vec<InfoRow> + 'a>,
 }
 
 /// Draws `view` with an axis switch, or a hint when there is nothing measured yet. It fills its area to
@@ -348,7 +395,7 @@ pub fn tdr_view_ui<'a>(ui: &mut egui::Ui, state: &mut TdrViewState, view: Option
                 .show(ui, |plot_ui| {
                     for line in &view.lines {
                         plot_ui.line(
-                            Line::new(&line.name, PlotPoints::from(trace_of(line.tdr, by_distance).to_vec()))
+                            Line::new(line.legend_name(), PlotPoints::from(trace_of(line.tdr, by_distance).to_vec()))
                                 .width(line.width)
                                 .color(line.color),
                         );
@@ -460,7 +507,16 @@ pub fn tdr_view_ui<'a>(ui: &mut egui::Ui, state: &mut TdrViewState, view: Option
             }
 
             mark_extremes(ui, &transform, &view.lines, by_distance);
-            ui::copy_data_button(ui, || plot_data(&view.lines, by_distance));
+            ui::copy_data_button(ui, &transform, || {
+                let mut export = export(&view.lines, view.target_ohms, by_distance);
+                export.context = (view.context)();
+                if view.compare.is_none() && !ideal_series.is_empty() {
+                    export.curves.push(PlotSeries::dashed("Ideal sections", ideal_series.clone()));
+                    let help = "The calculated impedance of each section, as if a TDR had perfect resolution";
+                    export.context.push(InfoRow::new("Ideal sections", help));
+                }
+                export
+            });
 
             // Floating stats callout when hovering a region on the plot
             if let Some(idx) = plot_hovered_region

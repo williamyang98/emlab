@@ -9,7 +9,7 @@ use visualiser_ui::{
     kittest::gpu_setup,
     plot_panel::PolarPlotState,
     profiler_panel::SharedProfiler,
-    report::{PlotData, PlotSeries, PolarPlotData, PolarPlotSeries},
+    report::{InfoRow, PlotData, PlotExport, PlotSeries, PolarPlotData, PolarPlotSeries},
     ui::{self, StyleGallery, ViewBar, ViewTab, theme},
 };
 
@@ -213,7 +213,7 @@ fn a_narrow_view_bar_shows_the_shared_tabs_as_icons() {
 }
 
 #[test]
-fn every_plot_copies_its_own_data() {
+fn every_plot_copies_its_own_data_in_each_format() {
     let [title, x_label, y_label] = ["Impedance", "f (GHz)", "Z0 (Ω)"].map(str::to_owned);
     let series = vec![PlotSeries::solid("3D", vec![[1.0, 50.5], [2.0, 51.0]])];
     let plot = PlotData { title, x_label, y_label, series };
@@ -224,7 +224,9 @@ fn every_plot_copies_its_own_data() {
         ceil_db: None,
         series: vec![PolarPlotSeries::solid("Live", vec![[-90.0, 1.0], [0.0, 7.5]])],
     };
-    let expected = [plot.to_table_text(), polar.to_table_text(), plot.to_table_text()];
+    let context = [InfoRow::new("Array", "4 × 4 patches")];
+    let table = PlotExport::from(plot.clone()).to_table_text();
+    let polar_text = PlotExport { context: context.to_vec(), ..polar.clone().into() }.to_details_text();
     let mut harness = Harness::builder()
         .with_size([1500.0, 400.0])
         .with_context_setup(theme::install)
@@ -232,21 +234,31 @@ fn every_plot_copies_its_own_data() {
             |ui, state: &mut PolarPlotState| {
                 ui.columns(3, |columns| {
                     ui::cartesian_plot(&mut columns[0], "first", &plot);
-                    ui::plot_view(&mut columns[1], "polar", ui::PlotItem::Polar(&polar), state);
+                    ui::plot_view(&mut columns[1], "polar", ui::PlotItem::Polar(&polar), &context, state);
                     ui::cartesian_plot(&mut columns[2], "last", &plot);
                 });
             },
             PolarPlotState::default(),
         );
     harness.run();
-    for (i, expected) in expected.iter().enumerate() {
+    let mut copy = |i: usize, format: &str| {
         let mut buttons: Vec<_> = harness.get_all_by_label("Copy data").collect();
         buttons.sort_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
         assert_eq!(buttons.len(), 3);
         buttons[i].click();
+        harness.run_steps(2);
+        harness.get_by_label(format).click();
         harness.step();
-        assert_eq!(copied(harness.output()), [expected.as_str()]);
-    }
+        let [text] = copied(harness.output())[..] else { panic!("nothing was copied") };
+        let text = text.to_owned();
+        harness.run_steps(2);
+        text
+    };
+    assert_eq!(copy(0, "Copy table"), table);
+    assert_eq!(copy(1, "Copy as text"), polar_text);
+    let json = copy(2, "Copy JSON");
+    assert!(json.contains(r#""x":[1.0,2.0],"y":[50.5,51.0]"#), "{json}");
+    assert!(json.contains(r#""x":{"label":"f (GHz)","shown":["#), "{json}");
 }
 
 /// What the last frame put on the clipboard.

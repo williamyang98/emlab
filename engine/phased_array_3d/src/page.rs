@@ -20,7 +20,7 @@ use visualiser_ui::{
     geometry_inspector::SceneGeometry,
     overlays::SceneOverlay,
     plot_panel::{PolarPlotState, render_polar_plot},
-    report::{MetricCheck, MetricStatus, PolarPlotData, PolarPlotSeries, RadiationPattern3D},
+    report::{InfoRow, MetricCheck, MetricStatus, PolarPlotData, PolarPlotSeries, RadiationPattern3D},
     ui::{
         self, Actions, Dock, LengthSetting, LengthUnit, Mesher3dFields, MetricRow, TabId, TabSpec,
         ViewId, ViewSpec, icons,
@@ -809,6 +809,15 @@ impl PhasedArray3dDriver {
 
     fn pattern_ui(&mut self, ui: &mut egui::Ui) {
         let (elev_plot, azim_plot) = self.build_plots();
+        let cfg = self.runner.config();
+        let context = [
+            InfoRow::new(
+                "Array",
+                format!("{} × {} patches, {} λ apart", cfg.nx_elements, cfg.ny_elements, cfg.spacing_wavelengths),
+            ),
+            InfoRow::new("Frequency", format!("{} GHz", cfg.freq_hz * 1e-9)),
+            InfoRow::new("Steered to", format!("θ = {}°, φ = {}°", cfg.steer_theta_deg, cfg.steer_phi_deg)),
+        ];
         ui::page_tabs(ui, |ui| {
             ui::tab_strip(
                 ui,
@@ -819,8 +828,8 @@ impl PhasedArray3dDriver {
             );
         });
         ui::padded(ui, |ui| match self.selected_plot_index {
-            0 => render_polar_plot(ui, &elev_plot, &mut self.elev_plot_state),
-            _ => render_polar_plot(ui, &azim_plot, &mut self.azim_plot_state),
+            0 => render_polar_plot(ui, &elev_plot, &context, &mut self.elev_plot_state),
+            _ => render_polar_plot(ui, &azim_plot, &context, &mut self.azim_plot_state),
         });
     }
 }

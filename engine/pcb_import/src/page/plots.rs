@@ -4,7 +4,7 @@
 
 use egui::{Color32, Rect, Sense, Shape, Stroke, StrokeKind, UiBuilder, vec2};
 use egui_plot::{Line, LineStyle, Plot, PlotPoints, Polygon, VLine, uniform_grid_spacer};
-use visualiser_ui::report::{PlotData, PlotSeries};
+use visualiser_ui::report::{InfoRow, PlotAxis, PlotBand, PlotExport, PlotMarker, PlotSection, PlotSeries};
 use visualiser_ui::ui::{self, Tone};
 
 use super::{PcbImportPage, draw::BoardColors, impedance::Picked, results::shown_profile, timeline::{Stop, Timeline, bar_color}};
@@ -238,11 +238,19 @@ impl PcbImportPage {
                 .y_axis_label(y)
         };
 
-        let data = |title: &str, [x, y]: [&str; 2], series: Vec<PlotSeries>| PlotData {
+        let data = |title: &str, [x, y]: [&str; 2], curves: Vec<PlotSeries>| PlotExport {
             title: title.to_owned(),
             x_label: x.to_owned(),
             y_label: y.to_owned(),
-            series,
+            context: vec![
+                InfoRow::new("Net", solved.inputs.nets.join(" and ")),
+                InfoRow::new("Target", format!("{} Ω ±{} %", res.target_z0_ohms, self.tolerance_pct)),
+                InfoRow::new("Length", format!("{:.2} mm", res.total_length_m * 1e3)),
+                InfoRow::new("Solved", if solved.is_complete() { "completely" } else { "not yet everywhere" }),
+                InfoRow::new("Settings", if self.is_outdated(solved) { "changed since" } else { "as now" }),
+            ],
+            curves,
+            ..PlotExport::default()
         };
 
         let mut picked = None;
@@ -308,12 +316,36 @@ impl PcbImportPage {
                         }
                     });
                 frame = *plot.transform.frame();
-                ui::copy_data_button(ui, || {
+                ui::copy_data_button(ui, &plot.transform, || {
                     let of_places = self::steps(&solved.stops, |picked| ((), impedance_of(res, picked)));
                     let of_places = of_places.into_iter().flat_map(|(_, points)| points).collect();
                     let series =
                         [PlotSeries::solid("Trace", of_places), PlotSeries::solid("TDR", res.tdr_by_distance_mm.clone())];
-                    data("Impedance", labels, series.into())
+                    let sections = solved.stops.iter().filter_map(|stop| {
+                        let name = match stop.picked {
+                            Picked::Slice(i) => format!("Cross-section {}", i + 1),
+                            Picked::Via(i) => format!("Via {}", i + 1),
+                            Picked::ViaPart(..) => return None,
+                        };
+                        let ([from, to], z) = (stop.range_m.map(|m| m * 1e3), impedance_of(res, stop.picked));
+                        let curve = "Trace".to_owned();
+                        Some(PlotSection { curve, name, from, to, min: z, mean: z, max: z, std: 0.0 })
+                    });
+                    let selected = match self.selected() {
+                        Picked::Slice(i) => res.samples.get(i).map(|s| s.distance_m),
+                        Picked::Via(i) | Picked::ViaPart(i, _) => {
+                            res.via_jumps.get(i).map(|via| via.distance_m + 0.5 * via.length_m)
+                        }
+                    };
+                    let line = |name: &str, axis, at| PlotMarker { name: name.to_owned(), axis, at };
+                    let selected = selected.map(|at_m| line("Selected", PlotAxis::X, at_m * 1e3));
+                    let name = "Within tolerance".to_owned();
+                    let within = PlotBand { name, axis: PlotAxis::Y, from: low, to: high };
+                    let mut export = data("Impedance", labels, series.into());
+                    export.sections = sections.collect();
+                    export.lines = std::iter::once(line("Target", PlotAxis::Y, target)).chain(selected).collect();
+                    export.bands = vec![within];
+                    export
                 });
                 if plot.response.clicked()
                     && let Some(pos) = plot.response.interact_pointer_pos()
@@ -353,7 +385,7 @@ impl PcbImportPage {
                         p.line(Line::new("|S21|", PlotPoints::from(s21_db.clone())).color(s21_color));
                     });
                 frame = *plot.transform.frame();
-                ui::copy_data_button(ui, || {
+                ui::copy_data_button(ui, &plot.transform, || {
                     let series = [PlotSeries::solid("|S11|", s11_db), PlotSeries::solid("|S21|", s21_db)];
                     data("S-Parameters", labels, series.into())
                 });

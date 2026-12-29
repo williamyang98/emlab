@@ -4,7 +4,10 @@ use egui::{Align, Button, ComboBox, Label, Layout, Role, Sense, Ui, Vec2, Widget
 use egui_extras::{Column, TableBuilder, TableRow};
 use sim_report::{ComparedWith, Tier};
 use test_catalog::{Solver, TestId};
-use visualiser_ui::ui::{self, MetricRow, Tone, icon_text, icons};
+use visualiser_ui::{
+    plot_panel::PolarPlotState,
+    ui::{self, MetricRow, Tone, icon_text, icons},
+};
 
 use crate::{
     rows::{self, Filter, Outcome, Row, Totals, Verdict},
@@ -225,7 +228,9 @@ impl Summary {
             for plot in report.plots.iter().filter(|_| !has_page(id)) {
                 ui::panel(ui, &plot.title, |ui| {
                     let size = Vec2::new(ui.available_width(), PLOT_HEIGHT);
-                    ui.allocate_ui(size, |ui| ui::cartesian_plot(ui, "tests:plot", plot));
+                    let item = ui::PlotItem::Cartesian(plot);
+                    let mut polar = PolarPlotState::default();
+                    ui.allocate_ui(size, |ui| ui::plot_view(ui, "tests:plot", item, &report.info, &mut polar));
                 });
             }
             if !report.info.is_empty() {

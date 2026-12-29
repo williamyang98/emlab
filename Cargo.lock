@@ -3614,6 +3614,7 @@ dependencies = [
  "ec_fdtd_3d",
  "egui",
  "egui-wgpu",
+ "egui_kittest",
  "egui_plot",
  "electrostatic_2d",
  "electrostatic_2d_ui",
@@ -4600,6 +4601,10 @@ dependencies = [
 [[package]]
 name = "sim_report"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "simd-adler32"

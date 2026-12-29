@@ -8,13 +8,14 @@ use egui_plot::{
     uniform_grid_spacer,
 };
 use pcb_stackup::LengthUnit;
-use visualiser_ui::report::{PlotData, PlotSeries};
+use visualiser_ui::report::{InfoRow, PlotAxis, PlotBand, PlotExport, PlotSeries};
 use visualiser_ui::ui::{self, Palette, icons, theme};
 
 
 use via_design::{
     FeedEnd, OptimisedResults, ViaConfig, ViaMeasurements, ViaOptimiseOutcome, ViaOptimisePhase, ViaOptimisePoint,
     ViaOptimiseSpec, ViaOptimiseStage, ViaOptimiseStatus, ViaOptimiser, ViaSearchParam, ViaSolver, s11_limit_ghz,
+    ui::measurements::design_context,
     ui::tdr_view::{TdrCompare, TdrLine, TdrView, TdrViewState, tdr_view_ui},
 };
 
@@ -97,8 +98,9 @@ impl Default for OptimiserForm {
 
 /// How one run is drawn in every graph.
 struct RunLine<'a, R> {
-    /// Empty for the runs that are only shown for context.
     name: String,
+    /// Not for the runs that are only shown for context.
+    in_legend: bool,
     point: &'a ViaOptimisePoint<R>,
     color: egui::Color32,
     width: f32,
@@ -109,19 +111,19 @@ fn run_lines<R: OptimisedResults>(engine: &ViaOptimiser<R>, shown: usize, dark: 
     let best = engine.best_index().unwrap_or(0);
     let mut lines: Vec<(u8, RunLine<'_, R>)> = (engine.points().iter().enumerate())
         .map(|(i, point)| {
-            let (rank, name, color) = if i == 0 {
-                (1, "Original".to_owned(), theme::series(0, dark))
+            let (rank, color) = if i == 0 {
+                (1, theme::series(0, dark))
             } else if i == best {
-                (2, run_name(engine, i), theme::series(1, dark))
+                (2, theme::series(1, dark))
             } else if i == shown {
-                (3, run_name(engine, i), theme::series(3, dark))
+                (3, theme::series(3, dark))
             } else {
-                let grey = egui::Color32::GRAY;
-                (0, String::new(), ui::with_alpha(grey, 90))
+                (0, ui::with_alpha(egui::Color32::GRAY, 90))
             };
             let width = if rank == 0 { 1.0 } else { 1.9 };
             let line = RunLine {
-                name,
+                name: run_name(engine, i),
+                in_legend: rank > 0,
                 point,
                 color,
                 width,
@@ -131,6 +133,26 @@ fn run_lines<R: OptimisedResults>(engine: &ViaOptimiser<R>, shown: usize, dark: 
         .collect();
     lines.sort_by_key(|(rank, _)| *rank);
     lines.into_iter().map(|(_, line)| line).collect()
+}
+
+/// What was optimised and what each run changed, for a copy of the data of a plot.
+fn plot_context<R: OptimisedResults>(engine: &ViaOptimiser<R>) -> Vec<InfoRow> {
+    let (spec, original, unit) = (engine.spec(), engine.original(), LengthUnit::Mm);
+    let mut context = vec![
+        InfoRow::new("Solver", spec.solver.name()),
+        InfoRow::new("Target", format!("{} Ω", spec.target_ohms)),
+    ];
+    context.extend(design_context(original));
+    context.extend(engine.points().iter().enumerate().map(|(i, point)| {
+        let score = format!("score {:.2} Ω", point.metrics.score_ohms);
+        let text = if i == 0 {
+            format!("{score}, with the sizes above")
+        } else {
+            format!("{score}. Changed from the original: {}", changes(spec, original, &point.config, unit))
+        };
+        InfoRow::new(run_name(engine, i), text)
+    }));
+    context
 }
 
 fn run_name<R: OptimisedResults>(engine: &ViaOptimiser<R>, index: usize) -> String {
@@ -246,6 +268,7 @@ fn tdr_graph_ui<R: OptimisedResults>(
                 .filter_map(|line| {
                     Some(TdrLine {
                         name: line.name,
+                        in_legend: line.in_legend,
                         tdr: measured(line.point).tdr?,
                         color: line.color,
                         width: line.width,
@@ -260,6 +283,7 @@ fn tdr_graph_ui<R: OptimisedResults>(
                 is_progress: true,
             }),
             target_ohms: Some(engine.spec().target_ohms),
+            context: Box::new(|| plot_context(engine)),
         }),
         _ => None,
     };
@@ -326,7 +350,7 @@ fn sparam_graph_ui<R: OptimisedResults>(
                         [step, 5.0 * step, 10.0 * step]
                     }));
             }
-            plot.show(ui, |plot| {
+            let shown_plot = plot.show(ui, |plot| {
                 if full_band {
                     plot.span(
                         Span::new("", 0.0..=limit_ghz)
@@ -337,17 +361,25 @@ fn sparam_graph_ui<R: OptimisedResults>(
                 }
                 for (line, curve) in &curves {
                     plot.line(
-                        Line::new(&line.name, PlotPoints::from(curve.clone()))
+                        Line::new(if line.in_legend { &line.name } else { "" }, PlotPoints::from(curve.clone()))
                             .width(line.width)
                             .color(line.color),
                     );
                 }
             });
-            ui::copy_data_button(ui, || {
-                // The others are only there for context
-                let named = curves.into_iter().filter(|(line, _)| !line.name.is_empty());
-                let series = named.map(|(line, curve)| PlotSeries::solid(line.name.as_str(), curve)).collect();
-                PlotData { title: name.to_owned(), x_label, y_label, series }
+            ui::copy_data_button(ui, &shown_plot.transform, || {
+                let curves = curves.into_iter().map(|(line, curve)| PlotSeries::solid(line.name.as_str(), curve));
+                let scored =
+                    PlotBand { name: "Scored".to_owned(), axis: PlotAxis::X, from: 0.0, to: limit_ghz };
+                PlotExport {
+                    title: name.to_owned(),
+                    x_label,
+                    y_label,
+                    context: plot_context(engine),
+                    curves: curves.collect(),
+                    bands: full_band.then_some(scored).into_iter().collect(),
+                    ..PlotExport::default()
+                }
             });
         }
     });
@@ -389,7 +421,7 @@ fn score_graph_ui<R: OptimisedResults>(ui: &mut egui::Ui, engine: &ViaOptimiser<
         ),
     ];
     let [x_label, y_label] = ["Run", "Score (Ω), lower is better"];
-    Plot::new("via_optimiser_scores")
+    let shown_plot = Plot::new("via_optimiser_scores")
         .grid_color(ui::Palette::of_ui(ui).plot_axis)
         .legend(Legend::default())
         .x_axis_label(x_label)
@@ -435,14 +467,16 @@ fn score_graph_ui<R: OptimisedResults>(ui: &mut egui::Ui, engine: &ViaOptimiser<
                     .color(muted),
             );
         });
-    ui::copy_data_button(ui, || PlotData {
+    ui::copy_data_button(ui, &shown_plot.transform, || PlotExport {
         title: "Scores".to_owned(),
         x_label: x_label.to_owned(),
         y_label: y_label.to_owned(),
-        series: vec![
-            PlotSeries::solid("This run", (0..points.len()).map(at).collect()),
+        context: plot_context(engine),
+        curves: vec![
+            PlotSeries::solid("Each run", (0..points.len()).map(at).collect()),
             PlotSeries::dashed("Best so far", best_so_far),
         ],
+        ..PlotExport::default()
     });
 }
 

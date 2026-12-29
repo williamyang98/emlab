@@ -5,7 +5,7 @@ use electrostatic_2d_ui::{Mesher2dFields, mesher_2d_panel};
 use via_25d::Via25dConfig;
 use via_design::{ViaConfig, ui::{
     geometry::geometry_rows,
-    measurements::{compared_readings_ui, solver_color},
+    measurements::{compared_readings_ui, plot_context, solver_color},
     readout_rows_ui,
     tdr_view::{TdrLine, tdr_panel},
 }};
@@ -121,18 +121,21 @@ impl ViaPage {
     /// The TDR of both solvers, once there is one.
     fn tdr_ui(&mut self, ui: &mut egui::Ui, status: &Status, room: f32) {
         let dark = ui.visuals().dark_mode;
-        let runs = [self.cuts_run(status), self.fdtd_run()].into_iter().flatten();
+        let runs: Vec<_> = [self.cuts_run(status), self.fdtd_run()].into_iter().flatten().collect();
         let lines: Vec<_> = runs
+            .iter()
             .filter_map(|run| {
                 Some(TdrLine {
                     name: run.name(),
+                    in_legend: true,
                     tdr: run.run.tdr?,
                     color: solver_color(run.run.solver, run.is_current, dark),
                     width: 2.0,
                 })
             })
             .collect();
-        if !lines.is_empty() && tdr_panel(ui, "via:tdr", &lines, self.design.via.port_ohms, room) {
+        let target_ohms = self.design.via.port_ohms;
+        if !lines.is_empty() && tdr_panel(ui, "via:tdr", &lines, target_ohms, room, || plot_context(&runs)) {
             self.show(Tab::Measurements);
         }
     }

@@ -66,6 +66,25 @@ print(image.shape, image.dtype)
 Each `render` draws over the one before, so clear the target between frames.
 `examples/demo_headless_video.py` turns this into a video.
 
+## From a plot of the app
+
+Every plot of the desktop and web app has a button in its lower left corner. **Copy JSON** there copies all that the plot
+shows. Save it to a file, and read it with any Python:
+
+```python no-run
+import json
+
+import numpy as np
+
+plot = json.load(open("tdr.json", "rb"))
+x, y = (np.array(plot["curves"][0][axis], float) for axis in "xy")
+core = next(s for s in plot["sections"] if s["name"] == "Via core")
+print(f"{core['min']:.1f} to {core['max']:.1f} ohm")
+```
+
+`plot["context"]` says what was solved, and how. The target and other helper lines are in `plot["lines"]`, and shaded areas in
+`plot["bands"]`. Each curve has its own `x` values, so interpolate one before you subtract two: `np.interp(x, x2, y2)`.
+
 ## Finding out where the time goes
 
 [`em_lab.profiler`](./api/profiler.md) times the GPU passes and the solver's CPU work, along with any

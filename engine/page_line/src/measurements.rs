@@ -7,7 +7,7 @@ use rf_math::{DbPerM, LineLoss, LineModes, LineParam, LineTarget};
 use transmission_line_2d::LineNumbers;
 use transmission_line_3d::{LineResultKind, TransmissionLineResults};
 use visualiser_ui::{
-    report::{PlotData, PlotSeries},
+    report::{InfoRow, PlotAxis, PlotData, PlotExport, PlotMarker, PlotSeries},
     ui::{self, Palette, icon_text, icons, theme},
 };
 
@@ -220,6 +220,23 @@ impl LinePage {
         if param.is_length() { self.designer.unit.format(size) } else { format!("{size:.2}") }
     }
 
+    /// What the plots of this page are of, for a copy of their data.
+    pub(crate) fn plot_context(&self) -> Vec<InfoRow> {
+        let line = &self.design;
+        let kind = if line.is_coupled() { "Differential pair" } else { "Single-ended" };
+        let sizes = line.params().into_iter().filter_map(|param| {
+            Some(InfoRow::new(line.param_name(param), self.size_text(param, line.param_value(param)?)))
+        });
+        let fdtd = self.fdtd_run_so_far().map(|run| {
+            if run.is_current {
+                return format!("cells of {}", self.designer.unit.format(line.settings_3d.resolution_m));
+            }
+            format!("of the design before: {}", self.changes_since_3d().unwrap_or_default())
+        });
+        let fdtd = fdtd.map(|text| InfoRow::new(Source::Fdtd3d.name(), text));
+        std::iter::once(InfoRow::new("Line", kind)).chain(sizes).chain(fdtd).collect()
+    }
+
     fn size_plot(&self, ui: &mut egui::Ui, param: LineParam, shown: Shown) {
         let dark = ui.visuals().dark_mode;
         let muted = Palette::of(dark).text_muted;
@@ -248,7 +265,7 @@ impl LinePage {
         let solved: Vec<_> = points.iter().map(|&[size, value]| [scaled(size), value]).collect();
         let markers = [(Source::Solver2d, quick), (Source::Fdtd3d, fdtd)]
             .map(|(source, point)| (source, format!("{} of the design", source.name()), point));
-        Plot::new(("line:size_plot", x_label.as_str(), y_label.as_str()))
+        let shown_plot = Plot::new(("line:size_plot", x_label.as_str(), y_label.as_str()))
             .legend(Legend::default())
             .grid_color(Palette::of(dark).plot_axis)
             .x_axis_label(x_label.as_str())
@@ -270,10 +287,20 @@ impl LinePage {
                     }
                 }
             });
-        ui::copy_data_button(ui, || {
+        ui::copy_data_button(ui, &shown_plot.transform, || {
+            let target = PlotMarker { name: "Target".to_owned(), axis: PlotAxis::Y, at: self.goals.value(shown) };
+            let design = size.map(|at| PlotMarker { name: "Design".to_owned(), axis: PlotAxis::X, at });
             let of_design = markers.into_iter().map(|(_, name, point)| PlotSeries::solid(name, Vec::from_iter(point)));
             let series = std::iter::once(PlotSeries::solid(Source::Solver2d.name(), solved)).chain(of_design).collect();
-            PlotData { title: self.shown_name(shown), x_label, y_label, series }
+            PlotExport {
+                title: self.shown_name(shown),
+                x_label,
+                y_label,
+                context: self.plot_context(),
+                curves: series,
+                lines: std::iter::once(target).chain(design).collect(),
+                ..PlotExport::default()
+            }
         });
     }
 
@@ -299,7 +326,10 @@ impl LinePage {
                 }
                 // Each part has one colour in both
                 let dark = ui.visuals().dark_mode;
-                ui::cartesian_plot_in_colors(ui, "line:loss", &plot, |i| theme::series(i % parts, dark));
+                let color_of = |i| theme::series(i % parts, dark);
+                ui::cartesian_plot_with(ui, "line:loss", &plot, color_of, |export| {
+                    export.context = self.plot_context();
+                });
             }
             None => {
                 let why = if numbers.is_some() { self.why_no_copper_loss() } else { "2D has no results yet." };
@@ -324,11 +354,12 @@ impl LinePage {
         let quick = quick.map(|results| results.modes());
         let (plot, sources) = frequency_plot(self.measurements.view, run.results, quick);
         let dark = ui.visuals().dark_mode;
-        ui::padded(ui, |ui| match sources {
-            Some(sources) => {
-                ui::cartesian_plot_in_colors(ui, "line:curves", &plot, |i| sources[i].color(dark));
-            }
-            None => ui::cartesian_plot(ui, "line:curves", &plot),
+        let color_of = |i: usize| match &sources {
+            Some(sources) => sources[i].color(dark),
+            None => theme::series(i, dark),
+        };
+        ui::padded(ui, |ui| {
+            ui::cartesian_plot_with(ui, "line:curves", &plot, color_of, |export| export.context = self.plot_context());
         });
     }
 }

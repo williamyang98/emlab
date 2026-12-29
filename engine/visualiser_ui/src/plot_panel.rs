@@ -1,7 +1,7 @@
 //! The polar radiation-pattern renderer and its view settings. The report types it draws live in
 //! [`crate::report`]; the badge, metric table and plot tabs live in [`crate::ui`].
 
-use crate::report::PolarPlotData;
+use crate::report::{InfoRow, PlotExport, PolarPlotData};
 use crate::ui::theme::{self, Palette, with_alpha};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,9 +91,12 @@ fn sample_polar_series(points: &[[f64; 2]], query_deg: f64) -> Option<f64> {
 ///
 /// Angle convention: `0°` at top (`+Z` broadside), `+90°` at right, `180°` at bottom (`-Z`),
 /// `-90°` (`270°`) at left.
+///
+/// `context` says what the plot is of, for a copy of its data.
 pub fn render_polar_plot(
     ui: &mut egui::Ui,
     plot: &PolarPlotData,
+    context: &[InfoRow],
     state: &mut PolarPlotState,
 ) {
     ui.horizontal(|ui| {
@@ -306,7 +309,10 @@ pub fn render_polar_plot(
     );
 
     // The corner that has neither the legend nor a readout
-    crate::ui::plots::copy_button_in_corner(ui, rect.shrink(4.0), || plot.to_table_text());
+    crate::ui::plots::copy_button_in_corner(ui, rect.shrink(4.0), || PlotExport {
+        context: context.to_vec(),
+        ..plot.clone().into()
+    });
 
     // Interactive hover readout
     if let Some(pointer) = response.hover_pos() {

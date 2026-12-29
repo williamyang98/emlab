@@ -1,14 +1,16 @@
 //! Diagnostic reports: summary, info rows, pass/fail metric checks, cartesian and polar plots,
 //! and full-sphere radiation patterns.
 //!
-//! Plain data with no dependencies, shared by headless validation (`ec_fdtd_scenarios`, which
+//! Plain data, shared by headless validation (`ec_fdtd_scenarios`, which
 //! produces and asserts on reports) and the workbench UI (`visualiser_ui`, which draws them), so
 //! a report travels from a scenario, a Rust loop or a Python script to the screen unconverted.
 
+mod export;
 mod kind;
 
 use std::fmt;
 
+pub use export::{PlotAxis, PlotBand, PlotExport, PlotMarker, PlotSection};
 pub use kind::{ComparedWith, Tier};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,56 +102,6 @@ pub struct PlotData {
     pub series: Vec<PlotSeries>,
 }
 
-impl PlotData {
-    /// The points as a table to paste into a spreadsheet, with tabs between the columns. Each line of the plot has a
-    /// column, and those with the same x values share the one for x.
-    pub fn to_table_text(&self) -> String {
-        let series = self.series.iter().map(|one| (one.name.as_str(), one.points.as_slice()));
-        table_text(&self.x_label, &self.y_label, series)
-    }
-}
-
-/// The name and the points of a line.
-type NamedPoints<'a> = (&'a str, &'a [[f64; 2]]);
-
-fn table_text<'a>(x_label: &str, y_label: &str, series: impl Iterator<Item = NamedPoints<'a>>) -> String {
-    let mut groups: Vec<Vec<NamedPoints<'a>>> = Vec::new();
-    for one in series.filter(|(_, points)| !points.is_empty()) {
-        let xs = || one.1.iter().map(|point| point[0]);
-        match groups.iter_mut().find(|group| group[0].1.iter().map(|point| point[0]).eq(xs())) {
-            Some(group) => group.push(one),
-            None => groups.push(vec![one]),
-        }
-    }
-
-    let y_title = |name: &str| match (name, y_label) {
-        ("", label) => label.to_owned(),
-        (name, "") => name.to_owned(),
-        (name, label) => format!("{name}: {label}"),
-    };
-    let titles = groups.iter().flat_map(|group| {
-        std::iter::once(x_label.to_owned()).chain(group.iter().map(|(name, _)| y_title(name)))
-    });
-    let mut text = titles.map(|title| title.replace(['\t', '\n', '\r'], " ")).collect::<Vec<_>>().join("\t");
-    text.push('\n');
-    let rows = groups.iter().map(|group| group[0].1.len()).max().unwrap_or(0);
-    for row in 0..rows {
-        let cells = groups.iter().flat_map(|group| {
-            let x = group[0].1.get(row).map(|point| point[0]);
-            std::iter::once(x).chain(group.iter().map(move |(_, points)| points.get(row).map(|point| point[1])))
-        });
-        text += &cells.map(cell_text).collect::<Vec<_>>().join("\t");
-        text.push('\n');
-    }
-    text
-}
-
-/// To 10 digits, which hides what is only from rounding, such as in 0.30000000000000004. Empty without a number.
-fn cell_text(value: Option<f64>) -> String {
-    let Some(value) = value.filter(|value| value.is_finite()) else { return String::new() };
-    format!("{value:.9e}").parse::<f64>().unwrap_or(value).to_string()
-}
-
 /// One curve on a 2D polar radiation pattern plot (`[angle_deg, value_dbi]`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PolarPlotSeries {
@@ -186,14 +138,6 @@ pub struct PolarPlotData {
     pub floor_db: f64,
     pub ceil_db: Option<f64>,
     pub series: Vec<PolarPlotSeries>,
-}
-
-impl PolarPlotData {
-    /// See [`PlotData::to_table_text`].
-    pub fn to_table_text(&self) -> String {
-        let series = self.series.iter().map(|one| (one.name.as_str(), one.points_deg_dbi.as_slice()));
-        table_text("Angle (°)", &self.unit_label, series)
-    }
 }
 
 /// Full-sphere 3D far-field directivity grid (`n_theta × n_phi`) for dedicated 3D lobe rendering.
@@ -320,50 +264,5 @@ impl Report {
                 details.join("\n")
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn plot(series: Vec<PlotSeries>) -> PlotData {
-        let [title, x_label, y_label] = ["Impedance", "f (GHz)", "Z0 (Ω)"].map(str::to_owned);
-        PlotData { title, x_label, y_label, series }
-    }
-
-    #[test]
-    fn lines_with_the_same_x_values_share_their_column() {
-        let text = plot(vec![
-            PlotSeries::solid("3D", vec![[1.0, 50.5], [2.0, 51.0], [3.0, 52.0]]),
-            PlotSeries::dashed("2D", vec![[1.0, 50.0], [3.0, 50.0]]),
-            PlotSeries::solid("Old", vec![[1.0, 60.0], [2.0, 61.0], [3.0, 62.0]]),
-            PlotSeries::solid("Not there yet", Vec::new()),
-        ])
-        .to_table_text();
-        let expected = "f (GHz)\t3D: Z0 (Ω)\tOld: Z0 (Ω)\tf (GHz)\t2D: Z0 (Ω)\n\
-                        1\t50.5\t60\t1\t50\n\
-                        2\t51\t61\t3\t50\n\
-                        3\t52\t62\t\t\n";
-        assert_eq!(text, expected);
-    }
-
-    #[test]
-    fn a_table_has_no_rounding_errors_holes_or_broken_columns() {
-        let text = plot(vec![PlotSeries::solid("a\tb", vec![[0.1 + 0.2, f64::NAN], [1.5e-12, -0.25]])]).to_table_text();
-        assert_eq!(text, "f (GHz)\ta b: Z0 (Ω)\n0.3\t\n0.0000000000015\t-0.25\n");
-        assert_eq!(plot(Vec::new()).to_table_text(), "\n");
-    }
-
-    #[test]
-    fn a_polar_plot_is_a_table_over_its_angle() {
-        let plot = PolarPlotData {
-            title: "Elevation".to_owned(),
-            unit_label: "dBi".to_owned(),
-            floor_db: -30.0,
-            ceil_db: None,
-            series: vec![PolarPlotSeries::solid("", vec![[-90.0, 1.0], [0.0, 7.5]])],
-        };
-        assert_eq!(plot.to_table_text(), "Angle (°)\tdBi\n-90\t1\n0\t7.5\n");
     }
 }
