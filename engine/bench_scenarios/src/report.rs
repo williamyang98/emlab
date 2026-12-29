@@ -41,6 +41,8 @@ const GPU_BOUND: f64 = 0.85;
 const NOISE_REPEATED: f64 = 0.03;
 /// The same for memory: the profiler's records make the peak of a run vary by a few percent.
 const NOISE_MEMORY: f64 = 0.05;
+/// What the voltages and currents of a cell need. With less than that at the end, the run has freed its simulation.
+const FIELD_BYTES_PER_CELL: f64 = 24.0;
 /// Minimum cross-repetition memory growth flagged as a retention warning.
 const RETENTION_WARN_BYTES: i64 = 64 << 10;
 /// The matrix library keeps a buffer of this size on each thread that has factorised a large matrix, so the memory
@@ -270,6 +272,18 @@ fn verdict(gpu: &Value) -> Value {
     json!({"kind": kind, "share": share, "text": text.replace("{}", &pct(Some(share)))})
 }
 
+/// What the GPU holds at the end, and the peak if that is clearly more.
+fn gpu_memory(m: &Value) -> Option<String> {
+    let end = m["gpu_bytes"].as_u64();
+    let peak = m["gpu_peak_bytes"].as_u64();
+    let peak = peak.filter(|&peak| peak as f64 > (1.0 + NOISE_MEMORY) * end.unwrap_or(0) as f64);
+    match (end, peak) {
+        (Some(end), Some(peak)) => Some(format!("{} (peak {})", byte_label(end), byte_label(peak))),
+        (None, Some(peak)) => Some(format!("peak {}", byte_label(peak))),
+        (end, None) => end.map(byte_label),
+    }
+}
+
 fn memory_json(
     m: &RepMemory,
     retention: Option<RepRetention>,
@@ -326,7 +340,8 @@ fn memory_json(
         .collect();
     let gpu_bytes_per_cell = (cells > 0)
         .then(|| m.end.gpu_bytes.map(|b| b as f64 / cells as f64))
-        .flatten();
+        .flatten()
+        .filter(|&bytes| bytes >= FIELD_BYTES_PER_CELL);
     json!({
         "cpu_lines": (!m.end.cpu_lines.is_empty()).then(|| cpu_lines.collect::<Vec<_>>()),
         "cpu_build_peak_bytes": m.build_peak_bytes,
@@ -652,9 +667,7 @@ pub fn markdown(results: &Value, baseline: Option<&Value>, brief: bool) -> Strin
             } else {
                 "FAIL"
             };
-            let gpu_mem = s["memory"]["gpu_bytes"]
-                .as_u64()
-                .map_or_else(dash, byte_label);
+            let gpu_mem = gpu_memory(&s["memory"]).unwrap_or_else(dash);
             let cpu_peak = [
                 s["memory"]["cpu_build_peak_bytes"].as_u64(),
                 s["memory"]["cpu_run_peak_bytes"].as_u64(),
@@ -862,7 +875,8 @@ fn comparison_table(out: &mut String, s: &Value, base: &Value) {
         ("CPU memory peak, building", "cpu_build_peak_bytes"),
         ("CPU memory peak, running", "cpu_run_peak_bytes"),
         ("CPU memory, held at end", "cpu_bytes"),
-        ("GPU memory", "gpu_bytes"),
+        ("GPU memory, peak", "gpu_peak_bytes"),
+        ("GPU memory, held at end", "gpu_bytes"),
     ] {
         let of = |v: &Value| v["memory"][key].as_u64();
         if let (Some(now), Some(then)) = (of(s), of(base)) {
@@ -1237,20 +1251,16 @@ fn scenario_markdown(out: &mut String, s: &Value, base: Option<&Value>) {
             .as_u64()
             .filter(|&b| b > 0)
             .map_or(String::new(), |b| format!(" (profiler {})", byte_label(b)));
-        let gpu_peak_note = match (m["gpu_peak_bytes"].as_u64(), m["gpu_bytes"].as_u64()) {
-            (Some(peak), Some(live)) if peak > live => format!(" (peak {})", byte_label(peak)),
-            _ => String::new(),
-        };
         let per_cell = f(&m["gpu_bytes_per_cell"]).map_or(String::new(), |b| {
             format!(", {}/cell", byte_label(b.round() as u64))
         });
         let _ = writeln!(
             out,
-            "- memory: CPU peak {} building, {} running{profiler_note}, {} held at the end; GPU {}{gpu_peak_note} ({} reserved{per_cell})",
+            "- memory: CPU peak {} building, {} running{profiler_note}, {} held at the end; GPU {} ({} reserved{per_cell})",
             bytes("cpu_build_peak_bytes"),
             bytes("cpu_run_peak_bytes"),
             bytes("cpu_bytes"),
-            bytes("gpu_bytes"),
+            gpu_memory(m).unwrap_or_else(dash),
             bytes("gpu_reserved_bytes"),
         );
         if m["retention"].is_object() {
@@ -1492,6 +1502,16 @@ mod tests {
                 "dropped": {},
             },
         })
+    }
+
+    #[test]
+    fn a_peak_shows_what_a_run_has_freed_by_its_end() {
+        let gpu = |end: Option<u64>, peak: Option<u64>| gpu_memory(&json!({"gpu_bytes": end, "gpu_peak_bytes": peak}));
+        assert_eq!(gpu(Some(1_000_000), Some(158_000_000)).unwrap(), "1.0 MB (peak 158.0 MB)");
+        assert_eq!(gpu(Some(100_000_000), Some(101_000_000)).unwrap(), "100.0 MB");
+        assert_eq!(gpu(Some(100_000_000), None).unwrap(), "100.0 MB");
+        assert_eq!(gpu(None, Some(158_000_000)).unwrap(), "peak 158.0 MB");
+        assert_eq!(gpu(None, None), None);
     }
 
     #[test]

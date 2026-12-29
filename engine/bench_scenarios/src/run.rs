@@ -34,7 +34,8 @@ pub struct RepMemory {
     pub profiler_cpu_peak_bytes: u64,
     /// Snapshot right after `build()`, before run peaks are reset.
     pub build_end: MemorySnapshot,
-    /// Highest GPU memory observed across build, sampled run timeline, and end of run.
+    /// Highest GPU memory seen while building (if that is timed apart), in the profiler's samples of the run and at its
+    /// end. `None` if that would miss what the run frees again.
     pub gpu_peak_bytes: Option<u64>,
     /// Cumulative solver CPU allocation churn during `build()`.
     pub build_churn: PhaseChurn,
@@ -213,10 +214,7 @@ fn run_once(
         .fold((0u64, 0u64), |(live, peak), r| {
             (live + r.bytes, peak + r.peak_bytes.unwrap_or(r.bytes))
         });
-    let sampled_gpu_peak = batch
-        .as_ref()
-        .and_then(|b| b.memory_samples.iter().map(|s| s.gpu_bytes).max());
-    let gpu_peak_bytes = [build_end.gpu_bytes, end.gpu_bytes, sampled_gpu_peak]
+    let gpu_peak_bytes = [build_end.gpu_bytes, end.gpu_bytes, sampled_gpu_peak(batch.as_ref())]
         .into_iter()
         .flatten()
         .max();
@@ -326,7 +324,12 @@ pub fn run_scenario(ctx: &GpuContext, id: ScenarioId, options: RunOptions) -> Sc
     })
 }
 
-/// Builds and runs something once that doesn't need the GPU. [`Once::rep`] has no metrics yet.
+/// `None` without the profiler, or if the run didn't use the GPU.
+fn sampled_gpu_peak(batch: Option<&ProfileBatch>) -> Option<u64> {
+    batch?.memory_samples.iter().map(|s| s.gpu_bytes).max().filter(|&bytes| bytes > 0)
+}
+
+/// Builds and runs something once that makes its own simulation, or needs no GPU. [`Once::rep`] has no metrics yet.
 fn measure_on_cpu<B, O>(
     slug: &str,
     profile: bool,
@@ -375,6 +378,8 @@ fn measure_on_cpu<B, O>(
         .fold((0u64, 0u64), |(live, peak), r| {
             (live + r.bytes, peak + r.peak_bytes.unwrap_or(r.bytes))
         });
+    // A via or a trace on a board frees its 3D simulation before the run ends, so only the samples have it
+    let gpu_peak_bytes = sampled_gpu_peak(batch.as_ref()).map(|peak| peak.max(end.gpu_bytes.unwrap_or(0)));
     let memory = RepMemory {
         build_peak_bytes: build_peak.saturating_sub(before),
         run_peak_bytes: end.cpu_peak_bytes.saturating_sub(before),
@@ -382,7 +387,7 @@ fn measure_on_cpu<B, O>(
         profiler_cpu_bytes,
         profiler_cpu_peak_bytes,
         build_end,
-        gpu_peak_bytes: None,
+        gpu_peak_bytes,
         build_churn,
         run_churn,
         end,

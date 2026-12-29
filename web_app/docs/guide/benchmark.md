@@ -143,7 +143,7 @@ baseline came from (see [Comparing runs](#comparing-runs)).
 | µs/step | run time per step: the number to compare between runs |
 | Mcell/s | million cell updates per second |
 | GPU busy | share of the run the GPU was executing this run's submissions |
-| GPU mem | GPU buffer and texture memory held at the end of the run |
+| GPU mem | GPU buffer and texture memory held at the end of the run, and the peak if that is over 5 % more |
 | CPU peak | highest CPU heap usage during the build or the run |
 | bottleneck | what limits the run (below) |
 | vs baseline | change in µs per step against the baseline |
@@ -180,9 +180,10 @@ Unless `--brief`, each scenario gets a section:
 - **Bottleneck**, as a sentence.
 - **Memory**: the most CPU memory at once while building and while running (with the profiler's
   own peak broken out separately), what is held at the end of the run on the CPU and the GPU (plus
-  GPU peak when higher and GPU bytes per cell), and cumulative CPU allocation churn (bytes and
-  allocations per step, excluding profiler overhead). CPU memory held before the build doesn't
-  count. In focus mode (multiple repetitions), cross-repetition memory retention ≥ 64 KiB is
+  the GPU peak when over 5 % higher, and GPU bytes per cell). A via or a trace on a board frees its 3D
+  simulation before the end, so only the peak has that, and `--no-profile` leaves it out. Then there
+  is cumulative CPU allocation churn (bytes and allocations per step, excluding profiler overhead).
+  CPU memory held before the build doesn't count. In focus mode (multiple repetitions), cross-repetition memory retention ≥ 64 KiB is
   flagged as a warning. `--no-profile` leaves out the profiler's own records. Each scenario also
   prints tables of the **largest memory holders** at the end of the run (with per-holder baseline
   diffs), the **CPU build peak scopes**, and the **CPU run churn scopes**. `--memory-lines`
