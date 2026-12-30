@@ -1,6 +1,7 @@
 //! The results of a quick solver, which follow the design. Draws nothing.
 
 use gpu_common::profiler::{ProfileSession, session as profile_session};
+use visualiser_ui::solver_report::{SolverReport, SolverState, report_solver};
 
 use crate::status::Fit;
 
@@ -11,6 +12,9 @@ pub trait QuickSolver {
     type Results;
     /// In the background. Dropping it stops it.
     type Running;
+
+    /// What the page calls it, such as "2D".
+    const NAME: &'static str;
 
     /// `on_progress` is called when there is something to [`poll`](Self::poll).
     fn start(
@@ -60,6 +64,26 @@ impl<S: QuickSolver> Default for Following<S> {
 }
 
 impl<S: QuickSolver> Following<S> {
+    /// [`Self::follow`] in the frame that `ctx` draws. Also reports how it is doing, so a page has nothing to do for that.
+    pub fn follow_in(&mut self, ctx: &egui::Context, design: &S::Design) {
+        let repaint = ctx.clone();
+        self.follow(design, ctx.input(|i| i.time), move || repaint.request_repaint());
+        report_solver(ctx, || SolverReport { name: S::NAME, follows_design: true, state: self.state(design) });
+    }
+
+    /// How it is doing with `design`. Unlike [`Self::fit`], old results never pass for new ones.
+    fn state(&self, design: &S::Design) -> SolverState {
+        if self.has_results_of(design) {
+            SolverState::Done
+        } else if let Err(why) = S::validate(design) {
+            SolverState::Impossible(why)
+        } else if let Some(why) = self.error() {
+            SolverState::Failed(why.to_owned())
+        } else {
+            SolverState::Running { fraction: None, is_paused: false, other: None }
+        }
+    }
+
     /// Takes what is solved, and solves `design` if that isn't it. Call it once a frame. `on_progress` is called when
     /// there is something to take.
     pub fn follow(
@@ -163,6 +187,8 @@ mod tests {
         type Results = i32;
         type Running = i32;
 
+        const NAME: &'static str = "Fake";
+
         fn start(&(size, _): &(i32, i32), _: impl Fn() + Clone + Send + 'static) -> Result<i32, String> {
             Ok(size)
         }
@@ -229,6 +255,9 @@ mod tests {
     fn it_waits_for_a_design_that_is_possible() {
         let mut quick = Following::<Fake>::default();
         solve(&mut quick, (1, 0), 0.0);
+        assert_eq!(quick.state(&(1, 0)), SolverState::Done);
+        assert!(quick.state(&(2, 0)).is_running(), "also in the moment that the old results pass for the new ones");
+        assert_eq!(quick.state(&(-1, 0)), SolverState::Impossible("too small".to_owned()));
         quick.follow(&(-1, 0), 1.0, || ());
         assert!(!quick.is_solving() && !quick.is_current(&(-1, 0), 1.0));
         assert_eq!(quick.results(), Some(&1), "the old numbers stay");
@@ -237,6 +266,7 @@ mod tests {
         solve(&mut quick, (13, 0), 2.0);
         quick.follow(&(13, 0), 3.0, || ());
         assert!(!quick.is_solving() && quick.error() == Some("unlucky"));
+        assert_eq!(quick.state(&(13, 0)), SolverState::Failed("unlucky".to_owned()));
         solve(&mut quick, (2, 0), 4.0);
         assert!(quick.error().is_none() && quick.results() == Some(&2));
     }

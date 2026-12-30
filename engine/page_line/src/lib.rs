@@ -332,15 +332,12 @@ impl LinePage {
 
     pub fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&RenderState>) {
         let ctx = ui.ctx().clone();
-        let repaint = {
-            let ctx = ctx.clone();
-            move || ctx.request_repaint()
-        };
-        if let Some(found) = self.search.advance(&self.design, repaint.clone()) {
+        let repaint = ctx.clone();
+        if let Some(found) = self.search.advance(&self.design, move || repaint.request_repaint()) {
             self.design = found;
         }
-        self.quick.follow(&self.design, ctx.input(|i| i.time), repaint);
-        self.fdtd.sync(&Line3d(self.design.clone()), self.designer.unit);
+        self.quick.follow_in(&ctx, &self.design);
+        self.fdtd.follow_in(&ctx, &Line3d(self.design.clone()), self.designer.unit);
 
         let parts = self.other_parts();
         let picked = if self.tab == Tab::Workbench3d && self.has_3d() {

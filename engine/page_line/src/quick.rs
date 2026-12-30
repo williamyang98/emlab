@@ -13,6 +13,8 @@ impl QuickSolver for Solver2d {
     type Results = TemResults2d;
     type Running = RunningSolve2d<TemResults2d>;
 
+    const NAME: &'static str = "2D";
+
     fn start(
         design: &LineConfig,
         on_progress: impl Fn() + Clone + Send + 'static,

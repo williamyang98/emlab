@@ -213,10 +213,8 @@ impl HatchView {
         if !is_pair {
             self.mode = PlanarMode::Signal;
         }
-        let ctx = ui.ctx().clone();
-        let now_s = ctx.input(|i| i.time);
         let seen = Seen { line: line.clone(), mode: self.mode };
-        self.pictures.follow(&seen, now_s, move || ctx.request_repaint());
+        self.pictures.follow_in(ui.ctx(), &seen);
         if let (Some(of), Some(solved), Some((line, modes))) =
             (self.pictures.solved(), self.pictures.results(), &cut.solved)
             && of.line.is_same_in_2d(line)

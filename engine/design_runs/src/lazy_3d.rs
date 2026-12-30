@@ -5,10 +5,11 @@ use pcb_stackup::LengthUnit;
 use visualiser_ui::{
     app::VisualiserUi,
     profiler_panel::SharedProfiler,
+    solver_report::{SolverReport, SolverState, report_solver},
     ui::{self, OtherParts, icon_text, icons},
 };
 
-use crate::{FdtdDriver, Fit, Solver3d};
+use crate::{FdtdDriver, Fit, Solver3d, short_list};
 
 /// The [`FdtdDriver`] in the shell of the 3D Workbench. It is only made when it is first needed, so that the page opens
 /// sooner, and the other solver also works where 3D can't.
@@ -65,8 +66,38 @@ impl<S: Solver3d> Lazy3d<S> {
         Ok(shell)
     }
 
-    /// Hands the design to the driver, if there is one.
-    pub fn sync(&mut self, design: &S::Design, unit: LengthUnit) {
+    /// Hands the design to the driver, if there is one. Call it once a frame. Also reports how 3D is doing, so a page has
+    /// nothing to do for that.
+    pub fn follow_in(&mut self, ctx: &egui::Context, design: &S::Design, unit: LengthUnit) {
+        self.sync(design, unit);
+        report_solver(ctx, || SolverReport { name: "3D", follows_design: false, state: self.state(design, unit) });
+    }
+
+    fn state(&self, design: &S::Design, unit: LengthUnit) -> SolverState {
+        let changes = |from| short_list(&S::changes(from, design, unit));
+        if let Some((driver, going)) = self.driver().and_then(|driver| Some((driver, driver.going()?))) {
+            let other = if going.is_optimiser {
+                Some("the optimiser".to_owned())
+            } else if S::gives_the_same(driver.live_design(), design) {
+                None
+            } else {
+                Some(format!("a design before. Changed since: {}", changes(driver.live_design())))
+            };
+            return SolverState::Running { fraction: Some(going.fraction), is_paused: going.is_paused, other };
+        }
+        if self.fit(design) == Fit::Current {
+            SolverState::Done
+        } else if let Err(why) = S::validate(design) {
+            SolverState::Impossible(why)
+        } else if let Some(why) = self.error() {
+            SolverState::Failed(why.to_owned())
+        } else {
+            let latest = self.driver().and_then(FdtdDriver::latest);
+            latest.map_or(SolverState::NotStarted, |(solved, _)| SolverState::Outdated(changes(solved)))
+        }
+    }
+
+    fn sync(&mut self, design: &S::Design, unit: LengthUnit) {
         // Another design may work
         if self.error.as_ref().is_some_and(|(failed, _)| !S::gives_the_same(failed, design)) {
             self.error = None;

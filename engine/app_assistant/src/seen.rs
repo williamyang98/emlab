@@ -1,0 +1,156 @@
+//! What the model saw last, and what is different since. See "What the user and the solvers do" in the design page.
+
+use egui::{Context, Ui};
+use visualiser_ui::solver_report::{SolverReport, take_solver_reports, want_solver_reports};
+
+use crate::outline::Outline;
+
+/// More rows than this are for `look`.
+const MOST_ROWS: usize = 30;
+
+/// Keeps what the solvers of the open page reported in the last pass.
+#[derive(Default)]
+pub(crate) struct Solvers(pub Vec<SolverReport>);
+
+impl egui::Plugin for Solvers {
+    fn debug_name(&self) -> &'static str {
+        "assistant_solvers"
+    }
+
+    fn setup(&mut self, ctx: &Context) {
+        want_solver_reports(ctx);
+    }
+
+    fn on_end_pass(&mut self, ui: &mut Ui) {
+        self.0 = take_solver_reports(ui.ctx());
+    }
+}
+
+/// The open page at one moment.
+#[derive(Clone, Debug, Default)]
+pub struct Seen {
+    pub page: Outline,
+    pub solvers: Vec<SolverReport>,
+}
+
+impl Seen {
+    /// The whole page.
+    pub fn text(&self) -> String {
+        self.with_solvers(self.page.text())
+    }
+
+    /// `text`, and then how the solvers are doing.
+    pub fn with_solvers(&self, text: String) -> String {
+        if self.solvers.is_empty() {
+            return text;
+        }
+        let solvers = self
+            .solvers
+            .iter()
+            .map(|solver| format!("\n  {}: {}", solver.name, solver.state.text()));
+        format!("{text}\n\nSolvers{}", solvers.collect::<String>())
+    }
+
+    pub fn solver(&self, name: &str) -> Option<&SolverReport> {
+        let name = name.trim();
+        self.solvers
+            .iter()
+            .find(|solver| solver.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Whether a solver works on the newest change, which only takes a moment.
+    pub fn is_catching_up(&self) -> bool {
+        self.solvers
+            .iter()
+            .any(|solver| solver.follows_design && solver.state.is_running())
+    }
+
+    /// What the user did since `before`, and what became of the solvers, each in a line.
+    pub fn changes_since(&self, before: &Self) -> Vec<String> {
+        let mut changes = self.page.changes_since(&before.page);
+        for solver in &self.solvers {
+            let old = before.solver(solver.name).map(|old| &old.state);
+            if let Some(old) = old
+                && !old.is_like(&solver.state)
+            {
+                changes.push(format!(
+                    "{}: {} → {}",
+                    solver.name,
+                    old.name(),
+                    solver.state.name()
+                ));
+            }
+        }
+        changes
+    }
+
+    /// The `changes` since `before`, with the rows of the page that are different now.
+    pub fn text_since(&self, before: &Self, changes: &[String]) -> String {
+        let mut text = match changes {
+            [] => "The user changed nothing.".to_owned(),
+            _ => format!("Changed since you last looked:\n  {}", changes.join("\n  ")),
+        };
+        let old = before.page.text();
+        let old: std::collections::HashSet<&str> = old.lines().collect();
+        let new = self.page.text();
+        let rows: Vec<&str> = new.lines().filter(|row| !old.contains(row)).collect();
+        if rows.len() > MOST_ROWS {
+            text += "\n\nMost of the page is different now: call `look` to see it";
+        } else if !rows.is_empty() {
+            text += &format!(
+                "\n\nRows that are different now, with their new values:\n  {}",
+                rows.join("\n  ")
+            );
+        }
+        self.with_solvers(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use visualiser_ui::solver_report::SolverState;
+
+    use super::*;
+
+    fn seen(name: &'static str, follows_design: bool, state: SolverState) -> Seen {
+        Seen {
+            solvers: vec![SolverReport {
+                name,
+                follows_design,
+                state,
+            }],
+            ..Seen::default()
+        }
+    }
+
+    fn running(fraction: f32) -> SolverState {
+        SolverState::Running {
+            fraction: Some(fraction),
+            is_paused: false,
+            other: None,
+        }
+    }
+
+    #[test]
+    fn a_solver_that_gets_further_is_no_change() {
+        let half = seen("3D", false, running(0.5));
+        assert!(
+            half.changes_since(&seen("3D", false, running(0.1)))
+                .is_empty()
+        );
+        assert!(!half.is_catching_up(), "3D takes too long to wait for");
+        assert!(seen("2D", true, running(0.5)).is_catching_up());
+
+        let done = seen("3D", false, SolverState::Done);
+        let changes = done.changes_since(&half);
+        assert_eq!(changes, ["3D: running → done"]);
+        let text = done.text_since(&half, &changes);
+        assert!(text.ends_with("Solvers\n  3D: done"), "{text}");
+        assert!(done.solver("3d ").is_some());
+        // The solvers of another page aren't news
+        assert!(
+            done.changes_since(&seen("2.5D", true, SolverState::Done))
+                .is_empty()
+        );
+    }
+}

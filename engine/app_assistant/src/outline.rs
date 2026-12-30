@@ -101,23 +101,24 @@ impl Outline {
     }
 
     /// The rows with something `about` this, with the help of what is in them. If nothing has all of the words, those
-    /// with the most of them.
+    /// with the most of them. Models also search as with `grep`: `Z0|Loss` has the rows about either.
     pub fn text_about(&self, about: &str) -> Option<String> {
-        let words: Vec<String> = about.split_whitespace().map(str::to_lowercase).collect();
-        let count = |item: &Item| {
-            let all = format!("{} {} {}", item.name, item.value, item.help).to_lowercase();
-            words
-                .iter()
-                .filter(|word| all.contains(word.as_str()))
-                .count()
-        };
-        let most = self.items.iter().map(count).max()?;
+        let about = about.to_lowercase();
+        let searches = about.split('|').map(|search| {
+            let words: Vec<&str> = search.split_whitespace().collect();
+            let count = move |item: &Item| {
+                let all = format!("{} {} {}", item.name, item.value, item.help).to_lowercase();
+                words.iter().filter(|word| all.contains(**word)).count()
+            };
+            let most = self.items.iter().map(&count).max().unwrap_or_default();
+            move |item: &Item| most > 0 && count(item) == most
+        });
+        let searches: Vec<_> = searches.collect();
         let mut told = HashSet::new();
-        let rows = self
-            .panels()
-            .into_iter()
-            .flatten()
-            .filter(|row| row.iter().any(|item| most > 0 && count(item) == most));
+        let rows = self.panels().into_iter().flatten().filter(|row| {
+            row.iter()
+                .any(|item| searches.iter().any(|is_found| is_found(item)))
+        });
         let rows = rows.map(|row| {
             let text = row
                 .iter()
@@ -177,6 +178,51 @@ impl Outline {
         } else {
             part
         }
+    }
+
+    /// What is set differently than `before`, in words. Not what the page only shows, such as results.
+    pub fn changes_since(&self, before: &Self) -> Vec<String> {
+        // Several can have the same name, in panels that come and go
+        type Key<'a> = (Role, &'a str, usize);
+        fn settings(page: &Outline) -> Vec<(Key<'_>, &Item)> {
+            let mut count: HashMap<(Role, &str), usize> = HashMap::new();
+            let is_set = |item: &&Item| match item.role {
+                Role::SpinButton | Role::Slider | Role::ComboBox | Role::TextInput => true,
+                _ => item.is_on.is_some(),
+            };
+            let settings = page.items.iter().filter(is_set).map(|item| {
+                let nth = count.entry((item.role, &item.name)).or_default();
+                *nth += 1;
+                ((item.role, item.name.as_str(), *nth), item)
+            });
+            settings.collect()
+        }
+        let old: HashMap<Key<'_>, &Item> = settings(before).into_iter().collect();
+        let on_off = |item: &Item| match item.is_on {
+            Some(true) => "on",
+            Some(false) => "off",
+            None => "",
+        };
+        let mut changes = Vec::new();
+        for (key, item) in settings(self) {
+            let old = old.get(&key);
+            let name = &item.name;
+            if item.role == Role::Tab {
+                let was_open = old.is_some_and(|old| old.is_on == Some(true));
+                if item.is_on == Some(true) && !was_open {
+                    changes.push(format!("opened the tab \"{name}\""));
+                }
+                continue;
+            }
+            let Some(old) = old else { continue };
+            if old.value != item.value {
+                changes.push(format!("\"{name}\": {} → {}", old.value, item.value));
+            }
+            if old.is_on != item.is_on {
+                changes.push(format!("\"{name}\": {} → {}", on_off(old), on_off(item)));
+            }
+        }
+        changes
     }
 
     /// The names that share the most words with `name`, the closest first.
@@ -375,6 +421,39 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn only_settings_are_changes() {
+        let page = |width: f64, has_loss: bool, tab: &'static str, result: &'static str| {
+            outline(move |ui| {
+                for name in ["Calculator", "Plots"] {
+                    let button = ui.button(name);
+                    button.widget_info(|| {
+                        egui::WidgetInfo::selected(Role::Tab, true, name == tab, name)
+                    });
+                }
+                let (mut width, mut has_loss) = (width, has_loss);
+                // Two with the same name, of which one changes
+                for value in [&mut 1.0, &mut width] {
+                    ui.add(egui::DragValue::new(value)).accessible_name("Width");
+                }
+                ui.checkbox(&mut has_loss, "Loss");
+                ui.label(result);
+            })
+        };
+        let before = page(2.0, true, "Calculator", "50 Ω");
+        let same = page(2.0, true, "Calculator", "60 Ω");
+        assert!(same.changes_since(&before).is_empty(), "a result isn't set");
+        let after = page(3.0, false, "Plots", "60 Ω");
+        assert_eq!(
+            after.changes_since(&before),
+            [
+                "opened the tab \"Plots\"",
+                "\"Width\": 2 → 3",
+                "\"Loss\": on → off"
+            ]
+        );
+    }
+
     /// The outline of what `add` lays out. Needs no GPU.
     fn outline(add: impl FnMut(&mut Ui) + 'static) -> Outline {
         let mut add = add;
@@ -501,5 +580,9 @@ mod tests {
             "two rows and a help text"
         );
         assert_eq!(page.text_about("excel"), None);
+        assert_eq!(
+            page.text_about("drill|excel| s21").unwrap(),
+            "Worst |S21|\nDrill"
+        );
     }
 }

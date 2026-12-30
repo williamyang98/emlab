@@ -13,6 +13,8 @@ impl QuickSolver for Cuts {
     type Results = Via25dResults;
     type Running = RunningVia25d;
 
+    const NAME: &'static str = "2.5D";
+
     fn start(design: &Via25dConfig, on_progress: impl Fn() + Clone + Send + 'static) -> Result<RunningVia25d, String> {
         design.start(on_progress)
     }

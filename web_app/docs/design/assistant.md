@@ -4,15 +4,16 @@ How somebody new to the desktop app can ask their own AI model "how do I use thi
 their screen.
 
 ::: warning Proposed
-A prototype in `engine/app_assistant` has five of the tools, all but `read_guide`, and answers with
-`workbench_app --assistant`, which `--help` explains. It was made to [find out what gets in the way](#what-the-first-trial-showed). The Assistant
-window and the guides are still a plan.
+A prototype in `engine/app_assistant` has all of the tools but `read_guide`, and answers with `workbench_app --assistant`,
+which `--help` explains. It was made to [find out what gets in the way](#what-the-first-trial-showed). The Assistant window,
+the guides, and [`guide` and `propose`](#what-builds-on-it) are still a plan.
 :::
 
 ## In short
 
 1. The user connects their model to the app once, over [MCP](https://modelcontextprotocol.io). It can be a local model.
-2. The model gets **six tools**: look at the page, read a guide, read a plot, point at a control, open a tab, take a picture.
+2. The model gets **eight tools**: look at the page, read a guide, read a plot, save a plot for a script, point at a control,
+   open a tab, wait for the user or a solver, take a picture.
 3. **It explains and points. The user does the clicking.** No tool changes a design.
 4. What it reads is what egui already collects for screen readers (AccessKit): the name, value and help text of each
    control. So a page needs no code for the assistant, only good names and help texts.
@@ -119,13 +120,15 @@ Nothing else has to be installed: the server is the app's own program, started w
 
 ## The tools
 
-There are only six, with short answers, as small local models get lost in many tools and long texts.
+There are only eight, with short answers, as small local models get lost in many tools and long texts.
 
 | Tool | Answer |
 | --- | --- |
 | `look(about?)` | The page and tab that are open, and an outline of what is on them. With `about`, only the controls whose name or section matches, with their full help texts |
 | `read_guide(topic?)` | A [guide](#the-guides). Without a topic, the list of them |
 | `read_plot(name?, curve?, from?, to?)` | What a [plot](#the-plots) on the page shows, in numbers. With a curve, some of its points |
+| `export_plot(name?)` | Saves [plots](#the-plots) as JSON for a script, and answers with the paths. Without a name, all on the page |
+| `wait_for(solver?, seconds?)` | Waits until that solver is finished. Without one, until the user has changed something. See [the contract](#what-the-user-and-the-solvers-do) |
 | `point_at(control)` | Scrolls to the control and draws a ring around it for some seconds. If several match, their names instead |
 | `open_tab(name)` | Opens a page or a tab. It only takes tabs, so it can't press another button. Phased Array 3D starts to simulate when it opens, as it does for a person |
 | `screenshot()` | A picture of the window, for models that can see. The only way to see what a 3D view looks like |
@@ -214,15 +217,98 @@ Curve  Section           x from  to     Lowest y  Mean y  Highest y  Std
 
 - **Points only on request.** With a curve and a range, the answer is a table of about 50 points. It keeps the highest and lowest
   of each stretch, so that no spike is lost.
-- **For Python, a file.** Numbers that go through the model are slow, and it can get digits wrong. So the answer ends with the path
-  of a JSON file with everything, in the temporary folder of the user. A script reads it in
-  [a few lines](../python/viewing#from-a-plot-of-the-app), without `em_lab`. That needs Python on the same computer. A new
-  calculation should use `em_lab`.
-- **The file is the only thing that the app writes for the model.** It replaces the last one of the same plot.
+- **For Python, a file.** Numbers that go through the model are slow, and it can get digits wrong. So `export_plot` saves a JSON
+  file with everything, in `.impedance-lab/plots` in the home folder, and answers with its path. A script reads it in
+  [a few lines](../python/viewing#from-a-plot-of-the-app), without `em_lab`. That needs a model that can run Python on the same
+  computer. A new calculation should use `em_lab`.
+- **These files are the only thing that the app writes for the model**, and only when it asks for them. Each replaces the last one
+  of a plot with the same title.
 
 `PlotExport` in `engine/sim_report/src/export.rs` has all three: `to_summary_text`, `points_text` and `to_json`. The button in the
 corner of each plot copies the same data for people, and the table for a spreadsheet is made from it too. JSON is the
 full format, as the others can be made from it, but not the other way round.
+
+## What the user and the solvers do
+
+A model only hears something when a tool answers. So this is what it can count on, and how it finds out.
+
+**The state, not a list of events.** An event that nobody listened to is lost, but the state can always be read. `wait_for`
+answers at once if what it waits for is already so, and otherwise as soon as it is.
+
+**The app remembers what the model saw last**, and compares with that. So nothing is missed between two calls, and the model has no
+number to keep and hand back, which small models get wrong. A change that was undone in between isn't told.
+
+### Solvers
+
+Each solver of the open page is in one of these states. `look`, `open_tab`, `read_plot`, `export_plot` and `wait_for` end with them:
+
+| State | Says |
+| --- | --- |
+| **not started** | It has no results. 3D only runs when the user starts it |
+| **running**, or **paused** | How far it is, and if it is for another design than the one on the page |
+| **done** | The results are of the design on the page |
+| **outdated** | The results are of a design before, and what was changed since |
+| **failed** | Why |
+| **can't run** | Why the design on the page isn't possible |
+
+`wait_for` with a solver ends when that one is done, has failed or can't run, or when a run ends that was going.
+
+### What the user did
+
+`wait_for` without a solver ends when one of these is different from what the model saw last:
+
+- the value of a field, a list or a checkbox,
+- the page or tab that is open,
+- the state of a solver.
+
+The answer has each change from and to, such as `"Z0 target": 50.0 Ω → 90.0 Ω`, and the rows of the page that are different now, which
+includes the results. Three rules keep it useful:
+
+- **Only what is finished.** Nothing is told while a mouse button is down or a value was changed in the last second. A drag is one
+  change. Solvers that follow the design by themselves are waited for too, so that the results fit the change.
+- **The result, not the click.** "3D: running" also holds if it was started in another way.
+- **Only the open page**, nothing outside of the window, and nothing is written down.
+
+### It always answers in time
+
+Programs give up on a tool that takes too long, often after a minute. So `wait_for` answers "Not yet" after 30 seconds, or up to 50 if
+asked, with the state as it is, and the model can call it again. The other tools can be used in the meantime. Once the model has ended
+its turn, it hears nothing until the user writes again.
+
+### Where it comes from
+
+Changes are found by comparing two [outlines](#the-outline), so a page needs nothing for them. egui can't know about solvers. Those are
+reported by the code that runs them, `Following` and `Lazy3d` in `engine/design_runs`, with `report_solver` from
+`engine/visualiser_ui/src/solver_report.rs`. So a page that uses these has nothing to do either. Transmission Line and Via do.
+PCB Import, Phased Array 3D and Tests run their solvers in ways of their own, and don't report yet.
+
+### What a trial of it showed
+
+In December 2026, Haiku got four tasks on apps without a window, with a script that did what a user might do:
+
+| Task | What the script did | Result |
+| --- | --- | --- |
+| **Guide me to a 90 Ω pair, and check it in 3D** | Set the target to 95 Ω first | It saw the 95 and asked for 90, then led on to 90.0 Ω in 2D and 92.0 Ω in 3D |
+| **Tell me when 3D is done, and if 2D agrees** | Changed the width while 3D ran | It said that the result is of the old width, asked for another run, and compared that one |
+| **For how long is the TDR more than 5 % off? Use Python** | Nothing | Right, with three calls and a script of its own |
+| **Tell me what each change did** | Changed the antipad of a via twice | Named both changes and their effect with the right numbers. It chose the best one by the middle of the TDR, although S11 and S21 were better with another |
+
+The last one is still open: [the page doesn't say what a good via is](#what-the-pages-didn-t-say). Three things in the tools got in its way,
+and are changed. No model has tried them since:
+
+- **`about` was used like `grep`**, as in `Z0|Loss`, and found nothing. It takes that now.
+- **"3D is now done" didn't say that it had just run.** The change is now told from and to, such as "3D: not started → done".
+- **"Run 3D" can't be found while 3D runs**, as the button is then called "Cancel 3D". The error now has the states of the solvers.
+
+### What builds on it
+
+Neither is there yet:
+
+- **`guide(steps)`** shows the user one step after the other, each with a ring and what to do. A step is done when its control has the
+  value, or its solver the state, that the step says. So the app goes on by itself, and tells the model when the user is done, stops
+  or seems stuck.
+- **`propose(changes)`** shows new values beside the old ones. Nothing changes until the user presses Apply, and Undo brings all of
+  the old ones back. It sets the controls themselves, so their limits and units hold, and no page needs a list of its settings.
 
 ## What a page has to do
 
@@ -240,7 +326,8 @@ This helps screen readers and tests as much as the assistant:
 4. **What is drawn by hand has a name and says what it shows.** The large views do: the 3D scene, the design preview, the 2D
    fields, the board, the hatched planes, the plots and the charts of the profiler. `describe_view` in
    `engine/visualiser_ui/src/ui/describe.rs` does it, and the test of each page looks for large views without a name.
-5. **A plot has its sections, helper lines and context** in its `PlotExport`. Missing are the context
+5. **A solver reports its state**, see [above](#where-it-comes-from).
+6. **A plot has its sections, helper lines and context** in its `PlotExport`. Missing are the context
    of the mesh comparison in Tests, and all of the lumped load there and of the memory plot of the profiler.
 
 ## The guides
@@ -283,7 +370,8 @@ is renamed, the guide that still has the old name fails.
 
 - **The app listens only on this computer, and only to who has the key.** A website can reach local ports too, but can't read
   the file.
-- **The app itself has no more than the tools above.** Even a program with the key can't press a button or change a value.
+- **The app itself has no more than the tools above.** Even a program with the key can't press a button or change a value. The only
+  files that it writes are the plots, in a folder of their own.
 - **Text from a board is data.** A net or file can have any name, also one that reads like an instruction. The outline puts
   them in quotes, and the introduction says what those are. That lowers the risk, but doesn't remove it: a model may have other
   tools, such as a shell, and the app can't know what it does with those. So the window says to be careful with boards from
@@ -342,7 +430,7 @@ per frame while a simulation runs, and use each page with NVDA or Narrator.
 | **`egui_mcp` as it is** | Made for developers: it has to be installed on its own, and can press everything. It also leaves out the help texts, which are what a beginner needs. No guides |
 | **The app as an MCP server over HTTP** | Without the second process, but Claude Desktop only starts local servers as programs, and a model's program that starts before the app finds nothing. Worth adding if somebody needs it: Open WebUI only takes HTTP |
 | **A chat inside the app** | It would need keys, a choice of models and a chat window. The user already has all three |
-| **Tools that fill in the form** | Beginners learn less, a small model makes mistakes, and the app has no undo. Whoever wants the work done for them is better off with `em_lab` |
+| **Tools that press and type by themselves** | Beginners learn less, a small model makes mistakes, and the app has no undo. [`propose`](#what-builds-on-it) leaves the last word to the user |
 | **Only a website with guides** | Needed anyway, and one of the steps. But it doesn't know what is on the screen |
 
 ## Steps

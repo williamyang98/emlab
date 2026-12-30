@@ -9,8 +9,12 @@ pub struct Cli {
     /// Let your own AI model see the app, so that you can ask it how to use it
     ///
     /// The model sees what is in the window: its text and values, the numbers in its
-    /// plots, and pictures of it. It can point at a control and open a tab, but not
-    /// press other buttons or change values.
+    /// plots, and pictures of it. It can also wait until you change something or a
+    /// solver is finished. It can point at a control and open a tab, but not press
+    /// other buttons or change values.
+    ///
+    /// If it needs the numbers of a plot for a script, the app saves them in
+    /// `.impedance-lab/plots` in your home folder.
     ///
     /// If the model runs online, what it sees goes to its provider. That includes the
     /// names in a board that you opened.

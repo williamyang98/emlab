@@ -286,9 +286,8 @@ impl ViaPage {
             self.follow_design();
         }
         self.designer.drive_feed_sizing(&ctx, &self.design.via);
-        let repaint = ctx.clone();
-        self.cuts.follow(&self.design, ctx.input(|i| i.time), move || repaint.request_repaint());
-        self.fdtd.sync(&self.design.via, self.designer.unit);
+        self.cuts.follow_in(&ctx, &self.design);
+        self.fdtd.follow_in(&ctx, &self.design.via, self.designer.unit);
 
         let parts = self.other_parts();
         let picked = if self.tab == Tab::Workbench3d && self.has_3d() {

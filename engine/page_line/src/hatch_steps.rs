@@ -32,6 +32,8 @@ impl QuickSolver for SolverPictures {
     type Results = SolvedPictures;
     type Running = (PlanarLine, JobHandle<HatchPicturesJob>);
 
+    const NAME: &'static str = "Hatch from above";
+
     fn start(seen: &Seen, on_progress: impl Fn() + Clone + Send + 'static) -> Result<Self::Running, String> {
         let job = Line2d(seen.line.clone()).hatch_pictures(seen.mode)?.ok_or("the line has no hatched plane")?;
         Ok((job.line.clone(), submit(job).on_done(on_progress)))

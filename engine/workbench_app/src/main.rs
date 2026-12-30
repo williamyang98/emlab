@@ -37,7 +37,7 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             visualiser_ui::ui::theme::install(&cc.egui_ctx);
             if cli.assistant && let Some(file) = link::default_file() {
-                link::serve(Assistant::new(&cc.egui_ctx), &file)?;
+                link::serve(Assistant::new(&cc.egui_ctx, file.with_file_name("plots")), &file)?;
             }
             Ok(Box::new(WorkbenchApp::new(PageId::Tests, None)))
         }),

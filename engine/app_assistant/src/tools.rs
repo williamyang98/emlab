@@ -1,6 +1,13 @@
 //! What a model can ask of the running app.
 
-use std::{sync::mpsc, time::Duration};
+use std::{
+    collections::HashMap,
+    fs,
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
 
 use egui::{
     Context, Event, ViewportCommand, ViewportId,
@@ -13,10 +20,22 @@ use visualiser_ui::{report::PlotExport, ui::plots};
 use crate::{
     outline::{Item, Outline},
     ring::Ring,
+    seen::{Seen, Solvers},
 };
 
 /// The most points of a curve in an answer.
 const POINTS: usize = 50;
+
+/// How long `wait_for` waits, unless the model asks for something else.
+const WAIT_S: f64 = 30.0;
+/// Many programs give up on a tool after a minute.
+const LONGEST_WAIT_S: f64 = 50.0;
+/// A value that changed less than this ago may still be typed or dragged.
+const SETTLED_AFTER: Duration = Duration::from_secs(1);
+/// Something that never stops changing is told anyway.
+const TOLD_AFTER: Duration = Duration::from_secs(8);
+/// Each look makes the app draw a frame.
+const LOOK_EVERY: Duration = Duration::from_millis(200);
 
 /// What a tool says. An error is for the model too, and says what to do next.
 pub enum Answer {
@@ -31,7 +50,7 @@ pub struct Tool {
     pub name: &'static str,
     pub help: &'static str,
     pub inputs: &'static [Input],
-    /// Whether the app looks the same to the user afterwards. A ring that goes away by itself doesn't count.
+    /// Whether everything is the same afterwards, in the app and on the disk. A ring that goes away by itself doesn't count.
     pub is_read_only: bool,
     run: fn(&Assistant, &Inputs) -> Result<Answer>,
 }
@@ -149,6 +168,38 @@ pub const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "export_plot",
+        help: "Saves plots of the page as JSON files with all of their points, and tells you the paths. For when you want \
+               to work with the numbers in a script, instead of reading them here.",
+        inputs: &[Input::text(
+            "name",
+            "Only the plot with this title. Without it, all on the page",
+        )],
+        is_read_only: false,
+        run: |app, inputs| app.export_plot(inputs.text("name")).map(Answer::Text),
+    },
+    Tool {
+        name: "wait_for",
+        help: "Waits until the user has changed something or a solver is finished, and says what is different since you \
+               last looked. Tell the user what to do first, then call this. It answers \"Not yet\" if nothing happens: \
+               call it again to go on waiting.",
+        inputs: &[
+            Input::text(
+                "solver",
+                "Wait until this solver is finished, such as \"3D\". Without it, until the user changes something",
+            ),
+            Input::number(
+                "seconds",
+                "The longest to wait: 30 if you don't say, and at most 50",
+            ),
+        ],
+        is_read_only: true,
+        run: |app, inputs| {
+            app.wait_for(inputs.text("solver"), inputs.number("seconds"))
+                .map(Answer::Text)
+        },
+    },
+    Tool {
         name: "screenshot",
         help: "A picture of the window, if you can see pictures and `look` isn't enough.",
         inputs: &[],
@@ -157,18 +208,52 @@ pub const TOOLS: &[Tool] = &[
     },
 ];
 
+/// A panic elsewhere leaves nothing half done in these.
+fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `title` with only what every system takes in the name of a file.
+fn file_name(title: &str) -> String {
+    let words = title
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty());
+    let name = words
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>()
+        .join("-");
+    // `plot-` keeps clear of names that Windows reserves, such as `con`
+    format!("plot-{name}")
+        .trim_end_matches('-')
+        .chars()
+        .take(80)
+        .collect()
+}
+
 /// The tools, on a running app. A call waits for the next frame, so it has to come from another thread than the app's.
 #[derive(Clone)]
 pub struct Assistant {
     ctx: Context,
+    /// Where `export_plot` saves.
+    plots_folder: PathBuf,
+    /// What the model saw last. Two models at once would share it.
+    seen: Arc<Mutex<Option<Seen>>>,
+    /// Held while the plots of a frame are collected, as there is one place for them.
+    plots: Arc<Mutex<()>>,
 }
 
 impl Assistant {
-    /// Makes egui collect the tree from now on.
-    pub fn new(ctx: &Context) -> Self {
+    /// Makes egui collect the tree from now on. Plots are saved in `plots_folder`, which is made when it is needed.
+    pub fn new(ctx: &Context, plots_folder: impl Into<PathBuf>) -> Self {
         ctx.add_plugin(InspectionPlugin::new(None));
         ctx.add_plugin(Ring::default());
-        Self { ctx: ctx.clone() }
+        ctx.add_plugin(Solvers::default());
+        Self {
+            ctx: ctx.clone(),
+            plots_folder: plots_folder.into(),
+            seen: Arc::default(),
+            plots: Arc::default(),
+        }
     }
 
     pub fn call(&self, tool: &str, args: &Value) -> Result<Answer> {
@@ -197,19 +282,111 @@ impl Assistant {
     }
 
     fn look(&self, about: Option<&str>) -> Result<String> {
-        let page = self.outline()?;
         let Some(about) = about else {
-            return Ok(page.text());
+            return self.look_at_all();
         };
-        page.text_about(about).ok_or_else(|| {
+        let now = self.see()?;
+        let found = now.page.text_about(about).ok_or_else(|| {
             format!(
                 "Nothing on this page is about \"{about}\". Call `look` without `about` for all of it, or open another tab"
             )
+        });
+        Ok(now.with_solvers(found?))
+    }
+
+    /// The whole page, which the model has seen from now on.
+    fn look_at_all(&self) -> Result<String> {
+        let now = self.see()?;
+        let text = now.text();
+        *lock(&self.seen) = Some(now);
+        Ok(text)
+    }
+
+    /// The page and the solvers as they are now.
+    fn see(&self) -> Result<Seen> {
+        let page = self.outline()?;
+        let solvers = self
+            .ctx
+            .with_plugin(|solvers: &mut Solvers| solvers.0.clone());
+        Ok(Seen {
+            page,
+            solvers: solvers.unwrap_or_default(),
         })
     }
 
+    fn wait_for(&self, solver: Option<&str>, seconds: Option<f64>) -> Result<String> {
+        let start = Instant::now();
+        let longest = Duration::from_secs_f64(seconds.unwrap_or(WAIT_S).clamp(0.0, LONGEST_WAIT_S));
+        let mut now = self.see()?;
+        let before = lock(&self.seen).get_or_insert_with(|| now.clone()).clone();
+        if let Some(name) = solver
+            && now.solver(name).is_none()
+        {
+            let names: Vec<String> = now
+                .solvers
+                .iter()
+                .map(|solver| format!("\"{}\"", solver.name))
+                .collect();
+            return Err(if names.is_empty() {
+                "The solvers of this page don't say how they are doing. Call `wait_for` without `solver`, or `look`".to_owned()
+            } else {
+                format!(
+                    "There is no solver \"{name}\" on this page. There are: {}",
+                    names.join(", ")
+                )
+            });
+        }
+        let mut was_running = false;
+        let mut changes = now.changes_since(&before);
+        let mut changed_at = Instant::now();
+        // `None` while there is no change
+        let mut first_change = (!changes.is_empty()).then_some(changed_at);
+        loop {
+            let is_over = start.elapsed() >= longest;
+            let is_settled = changed_at.elapsed() >= SETTLED_AFTER
+                && !now.is_catching_up()
+                && !self.ctx.input(|input| input.pointer.any_down());
+            let is_done = match solver {
+                Some(name) => {
+                    // It is gone if the user opened another page
+                    let state = now.solver(name).map(|solver| &solver.state);
+                    let is_running = state.is_some_and(|state| state.is_running());
+                    let has_ended = was_running && !is_running;
+                    was_running |= is_running;
+                    has_ended || state.is_none_or(|state| state.is_settled())
+                }
+                None => {
+                    let is_long_ago = first_change.is_some_and(|at| at.elapsed() >= TOLD_AFTER);
+                    !changes.is_empty() && (is_settled || is_long_ago || is_over)
+                }
+            };
+            if is_done {
+                let text = now.text_since(&before, &changes);
+                *lock(&self.seen) = Some(now);
+                return Ok(text);
+            }
+            if is_over {
+                let what = match solver {
+                    Some(name) => format!("{name} isn't finished"),
+                    None => "the user has changed nothing".to_owned(),
+                };
+                return Ok(now.with_solvers(format!(
+                    "Not yet: {what}. Call `wait_for` again to go on waiting"
+                )));
+            }
+            thread::sleep(LOOK_EVERY);
+            now = self.see()?;
+            let new = now.changes_since(&before);
+            if new != changes {
+                (changes, changed_at) = (new, Instant::now());
+                first_change = (!changes.is_empty()).then(|| first_change.unwrap_or(changed_at));
+            }
+        }
+    }
+
     fn point_at(&self, control: &str) -> Result<String> {
-        let page = self.outline()?;
+        let now = self.see()?;
+        let page = &now.page;
         let found = page.find(control);
         let one = match found[..] {
             [] => {
@@ -224,9 +401,10 @@ impl Assistant {
                 } else {
                     format!(" Do you mean one of these: {similar}?")
                 };
-                return Err(format!(
+                // While a solver runs, the button that starts it has another name
+                return Err(now.with_solvers(format!(
                     "Nothing on this page is called \"{control}\".{hint} It may be on another tab: `look` names them"
-                ));
+                )));
             }
             [one] => one,
             _ => {
@@ -282,7 +460,7 @@ impl Assistant {
         Ok(format!(
             "Opened \"{}\". It shows:\n\n{}",
             tab.name,
-            self.outline()?.text()
+            self.look_at_all()?
         ))
     }
 
@@ -293,30 +471,14 @@ impl Assistant {
         from: Option<f64>,
         to: Option<f64>,
     ) -> Result<String> {
-        plots::want_plots(&self.ctx);
-        self.outline()?;
-        let plots = plots::take_plots(&self.ctx);
-        let is_it = |plot: &&PlotExport| {
-            name.is_none_or(|name| plot.title.to_lowercase().contains(&name.to_lowercase()))
-        };
-        let titles = || {
-            plots
-                .iter()
-                .map(|plot| format!("\"{}\"", plot.title))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        let found: Vec<&PlotExport> = plots.iter().filter(is_it).collect();
-        match (found.as_slice(), curve) {
-            ([], _) if plots.is_empty() => {
-                Err("There is no plot on this page. Open the tab that has one".to_owned())
-            }
-            ([], _) => Err(format!("No plot has that name. There are: {}", titles())),
+        let found = self.plots(name)?;
+        let text = match (found.as_slice(), curve) {
             (found, None) => Ok(found
                 .iter()
                 .map(|plot| plot.to_summary_text())
                 .collect::<Vec<_>>()
                 .join("\n\n")),
+            ([], Some(_)) => unreachable!("it is an error if there is none"),
             ([plot, ..], Some(curve)) => {
                 let range = from.unwrap_or(f64::NEG_INFINITY)..=to.unwrap_or(f64::INFINITY);
                 plot.points_text(curve, range, POINTS).ok_or_else(|| {
@@ -332,7 +494,71 @@ impl Assistant {
                     )
                 })
             }
+        };
+        // Whether they are of the design on the page
+        Ok(self.see()?.with_solvers(text?))
+    }
+
+    /// The plots that the page shows, with `name` in their title. An error if there is none.
+    fn plots(&self, name: Option<&str>) -> Result<Vec<PlotExport>> {
+        let plots = {
+            let _one_at_a_time = lock(&self.plots);
+            plots::want_plots(&self.ctx);
+            self.outline()?;
+            plots::take_plots(&self.ctx)
+        };
+        if plots.is_empty() {
+            return Err("There is no plot on this page. Open the tab that has one".to_owned());
         }
+        let titles: Vec<String> = plots
+            .iter()
+            .map(|plot| format!("\"{}\"", plot.title))
+            .collect();
+        let is_it = |plot: &PlotExport| {
+            name.is_none_or(|name| plot.title.to_lowercase().contains(&name.to_lowercase()))
+        };
+        let found: Vec<PlotExport> = plots.into_iter().filter(is_it).collect();
+        if found.is_empty() {
+            return Err(format!(
+                "No plot has that name. There are: {}",
+                titles.join(", ")
+            ));
+        }
+        Ok(found)
+    }
+
+    fn export_plot(&self, name: Option<&str>) -> Result<String> {
+        let plots = self.plots(name)?;
+        let failed =
+            |e: std::io::Error| format!("Can't save in {}: {e}", self.plots_folder.display());
+        fs::create_dir_all(&self.plots_folder).map_err(failed)?;
+        let mut used: HashMap<String, usize> = HashMap::new();
+        let mut text = String::new();
+        for plot in &plots {
+            let name = file_name(&plot.title);
+            let count = used.entry(name.clone()).or_default();
+            *count += 1;
+            let name = if *count > 1 {
+                format!("{name}-{count}")
+            } else {
+                name
+            };
+            let path = self.plots_folder.join(name + ".json");
+            fs::write(&path, plot.to_json()).map_err(failed)?;
+            text += &format!("Saved \"{}\" to {}\n", plot.title, path.display());
+            for (i, curve) in plot.curves.iter().enumerate() {
+                text += &format!(
+                    "  curves[{i}]: \"{}\", {} points\n",
+                    curve.name,
+                    curve.points.len()
+                );
+            }
+        }
+        text += "\nIn Python:\n  import json\n  plot = json.load(open(path, encoding=\"utf-8\"))\n  \
+                 x, y = plot[\"curves\"][0][\"x\"], plot[\"curves\"][0][\"y\"]\n\
+                 plot[\"x\"][\"label\"] and plot[\"y\"][\"label\"] have the units. Also in it: context, lines, bands, sections";
+        // Whether they are of the design on the page
+        Ok(self.see()?.with_solvers(text))
     }
 
     fn place(&self, item: &Item) -> String {

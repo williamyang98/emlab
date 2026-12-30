@@ -1,14 +1,18 @@
 //! The assistant on the whole app, offscreen.
 #![cfg(not(target_arch = "wasm32"))]
 
-use std::{thread, time::Duration};
+use std::{thread, time::{Duration, Instant}};
 
 use app_assistant::{Assistant, outline::{Item, Outline}, tools::Answer};
 use egui::accesskit::Role;
-use egui_kittest::Harness;
+use egui_kittest::{Harness, kittest::Queryable as _};
 use serde_json::{Value, json};
 use visualiser_ui::{kittest, ui::theme};
 use workbench_app::app::{PageId, WorkbenchApp};
+
+fn plots_folder() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("assistant_plots")
+}
 
 struct App {
     window: Harness<'static, WorkbenchApp>,
@@ -24,7 +28,7 @@ impl App {
             .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(kittest::shared_render_state()))
             .build_eframe(|cc| {
                 theme::install(&cc.egui_ctx);
-                assistant = Some(Assistant::new(&cc.egui_ctx));
+                assistant = Some(Assistant::new(&cc.egui_ctx, plots_folder()));
                 WorkbenchApp::new(page, None)
             });
         let mut app = Self { window, assistant: assistant.unwrap() };
@@ -38,9 +42,25 @@ impl App {
 
     /// Calls a tool as the model does, from another thread, while the app draws.
     fn call(&mut self, tool: &'static str, args: Value) -> Result<String, String> {
+        self.call_while(tool, args, |_| ())
+    }
+
+    /// [`Self::call`], with what a `user` does half a second after that.
+    fn call_while(
+        &mut self,
+        tool: &'static str,
+        args: Value,
+        user: impl FnOnce(&mut Harness<'static, WorkbenchApp>),
+    ) -> Result<String, String> {
         let assistant = self.assistant.clone();
         let call = thread::spawn(move || assistant.call(tool, &args));
+        let (start, mut user) = (Instant::now(), Some(user));
         while !call.is_finished() {
+            if start.elapsed() > Duration::from_millis(500)
+                && let Some(user) = user.take()
+            {
+                user(&mut self.window);
+            }
             self.window.step();
             thread::sleep(Duration::from_millis(1));
         }
@@ -136,7 +156,78 @@ fn gpu_the_tools_change_nothing_but_the_tab() {
     assert_eq!(app.call("look", json!({})).unwrap(), before, "after opening other tabs");
 }
 
+#[test]
+fn gpu_the_model_hears_what_the_user_and_the_solvers_do_to_a_line() {
+    let mut app = App::new(PageId::TransmissionLine);
+    let set_width = |mm: f64| move |window: &mut Harness<'static, WorkbenchApp>| {
+        window.get_by_label("W on L1").set_value_accesskit(mm);
+    };
+    let page = app.call("look", json!({})).unwrap();
+    assert!(page.contains("Solvers\n  2D: done\n  3D: not started"), "{page}");
+    let nothing = app.call("wait_for", json!({"seconds": 1})).unwrap();
+    assert!(nothing.starts_with("Not yet: the user has changed nothing"), "{nothing}");
+
+    let widened = app.call_while("wait_for", json!({}), set_width(0.5)).unwrap();
+    println!("{widened}\n");
+    assert!(widened.contains("\"W on L1\": 0.34 → 0.5"), "{widened}");
+    assert!(widened.contains("Z0 (Ω) | ") && widened.contains("2D: done"), "with the new result: {widened}");
+    // What happens between two calls isn't missed
+    set_width(0.4)(&mut app.window);
+    app.window.run_steps(5);
+    let between = app.call("wait_for", json!({})).unwrap();
+    assert!(between.contains("\"W on L1\": 0.50 → 0.40"), "{between}");
+
+    let ran = app.call_while("wait_for", json!({"solver": "3d", "seconds": 50}), |window| {
+        window.get_by_label_contains("Run 3D").click();
+    });
+    let ran = ran.unwrap();
+    println!("{ran}\n");
+    assert!(ran.contains("3D: not started → done") && ran.contains("3D: done"), "{ran}");
+    let outdated = app.call_while("wait_for", json!({}), set_width(0.3)).unwrap();
+    println!("{outdated}\n");
+    assert!(outdated.contains("3D: outdated, of a design before. Changed since: W"), "{outdated}");
+
+    let moved = app.call_while("wait_for", json!({}), |window| window.get_by_label("Measurements").click()).unwrap();
+    assert!(moved.contains("opened the tab \"Measurements\""), "{moved}");
+    let unknown = app.call("wait_for", json!({"solver": "2.5D"})).unwrap_err();
+    assert!(unknown.contains("There are: \"2D\", \"3D\""), "{unknown}");
+}
+
+#[test]
+fn gpu_a_plot_is_saved_for_a_script() {
+    let mut app = App::new(PageId::Via);
+    let page = app.call("look", json!({})).unwrap();
+    assert!(page.contains("Solvers\n  2.5D: done\n  3D: not started"), "{page}");
+    app.call("open_tab", json!({"name": "Measurements"})).unwrap();
+    let saved = app.call("export_plot", json!({"name": "TDR"})).unwrap();
+    println!("{saved}\n");
+    let path = saved.lines().next().unwrap().split_once(" to ").unwrap().1;
+    let plot: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert!(plot["title"].as_str().unwrap().contains("TDR"));
+    assert!(plot["curves"][0]["x"].as_array().unwrap().len() > 10);
+    assert!(app.call("export_plot", json!({"name": "no such"})).unwrap_err().contains("There are: "));
+}
+
+/// Does what is in `file`, once: a line for each, such as `click Run 3D` or `set W on L1 = 0.3`.
+fn act_as_user(file: &std::path::Path, window: &mut Harness<'static, WorkbenchApp>) {
+    let Ok(todo) = std::fs::read_to_string(file) else { return };
+    std::fs::remove_file(file).unwrap();
+    for line in todo.lines() {
+        let (what, name) = line.split_once(' ').unwrap();
+        let (name, value) = name.split_once(" = ").unwrap_or((name, ""));
+        // With an icon, which is a letter in the label, only a part of it is the name
+        let part = || window.query_all_by_label_contains(name).next();
+        match (what, window.query_all_by_label(name).next().or_else(part)) {
+            (_, None) => println!("the user can't find {name}"),
+            ("set", Some(field)) => field.set_value_accesskit(value.parse().unwrap()),
+            (_, Some(control)) => control.click_accesskit(),
+        }
+        window.run_steps(5);
+    }
+}
+
 /// Apps without a window, to try models on: one for each of the files in `ASSISTANT_FILES`, until the first is deleted.
+/// What is written to a file with `.user` after that name is done as the user does it, see [`act_as_user`].
 #[test]
 #[ignore = "runs until it is stopped"]
 fn gpu_serve() {
@@ -148,7 +239,9 @@ fn gpu_serve() {
             scope.spawn(|| {
                 let mut app = App::new(PageId::Tests);
                 app_assistant::link::serve(app.assistant.clone(), file).unwrap();
+                let user = file.with_added_extension("user");
                 while files[0].exists() {
+                    act_as_user(&user, &mut app.window);
                     app.window.step();
                     thread::sleep(Duration::from_millis(60));
                 }
