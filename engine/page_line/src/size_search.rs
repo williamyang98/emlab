@@ -43,6 +43,8 @@ pub struct Outcome {
     pub from: f64,
     /// The size that comes closest, and what 2D gives for it.
     pub found: Result<(f64, f64), String>,
+    /// Even the last size of the range doesn't get to the target.
+    pub is_out_of_range: bool,
     /// The design with that size.
     design: LineConfig,
 }
@@ -85,7 +87,7 @@ impl SizeSearch {
     fn fail(&mut self, design: &LineConfig, goal: Goal, why: String) {
         self.running = None;
         let from = design.param_value(goal.param).unwrap_or(0.0);
-        self.outcome = Some(Outcome { goal, from, found: Err(why), design: design.clone() });
+        self.outcome = Some(Outcome { goal, from, found: Err(why), is_out_of_range: false, design: design.clone() });
     }
 
     /// Takes in what was solved. Gives the design with the size that was found, once. An edit of `design` meanwhile
@@ -133,10 +135,12 @@ impl SizeSearch {
                     return None;
                 };
                 let from = design.param_value(goal.param).unwrap_or(size);
+                let is_out_of_range = matches!(running.search.status(), SearchStatus::OutOfBounds { .. });
                 // Of the design as it is now, as what only 3D uses can have changed
                 let mut design = design.clone();
                 design.set_param(goal.param, size);
-                self.outcome = Some(Outcome { goal, from, found: Ok((size, value)), design: design.clone() });
+                let found = Ok((size, value));
+                self.outcome = Some(Outcome { goal, from, found, is_out_of_range, design: design.clone() });
                 self.running = None;
                 Some(design)
             }
@@ -160,7 +164,7 @@ impl SizeSearch {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use line_design::LinePreset;
+    use line_design::{LinePreset, PlaneHatch};
 
     use super::*;
 
@@ -197,6 +201,32 @@ mod tests {
         assert!(search.outcome().is_none());
     }
 
+    /// The two planes are changed together, and the pair stays over the middle of the openings.
+    #[test]
+    fn it_finds_the_bars_and_gaps_of_hatched_planes() {
+        let hatch = PlaneHatch::default();
+        let mut line = LineConfig::from_preset(LinePreset::StriplineDifferential);
+        line.hatch_below = Some(PlaneHatch { shift_m: hatch.symmetric_shift_m(), ..hatch });
+        line.hatch_above = Some(hatch);
+        let z_diff = |line: &LineConfig| Line2d(line.clone()).solve().unwrap().modes().differential().unwrap().z0_ohms;
+        let own = z_diff(&line);
+        for (param, change, is_wider) in
+            [(LineParam::HatchGap, 0.5, true), (LineParam::HatchGap, 1.5, true), (LineParam::HatchBar, 0.3, false)]
+        {
+            let mut search = SizeSearch::default();
+            search.start(&line, Goal { param, target: LineTarget::ZDiff, value: own + change }, || ());
+            let found = finish(&mut search, &line).expect("a size");
+            let outcome = search.outcome().unwrap();
+            assert!(!outcome.is_out_of_range, "{outcome:?}");
+            assert_eq!(found.param_value(param).unwrap() > outcome.from, is_wider, "{outcome:?}");
+            // The impedance jumps by up to 0.4 % where a hatch of another size gets other cells
+            assert!((z_diff(&found) - own - change).abs() < 0.3, "{outcome:?}");
+            let [below, above] = [found.hatch_below.unwrap(), found.hatch_above.unwrap()];
+            assert_eq!((below.bar_m, below.gap_m, above.shift_m), (above.bar_m, above.gap_m, 0.0));
+            assert!((below.shift_m - below.symmetric_shift_m()).abs() < 1e-12, "over the openings");
+        }
+    }
+
     #[test]
     fn it_says_when_the_target_is_out_of_reach_and_ends_with_an_edit() {
         let line = LineConfig::from_preset(LinePreset::MicrostripSingle);
@@ -205,7 +235,7 @@ mod tests {
         search.start(&line, goal, || ());
         finish(&mut search, &line);
         let outcome = search.outcome().unwrap();
-        assert!(!outcome.is_reached() && outcome.found.is_ok(), "{outcome:?}");
+        assert!(!outcome.is_reached() && outcome.is_out_of_range && outcome.found.is_ok(), "{outcome:?}");
 
         search.start(&line, Goal { param: LineParam::PairGap, ..goal }, || ());
         assert!(!search.is_running() && search.outcome().unwrap().found.is_err(), "it has no pair");

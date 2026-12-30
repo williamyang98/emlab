@@ -275,7 +275,13 @@ fn outcome_text(
                 (Tone::Pass, format!("{change}: {value}"))
             } else {
                 let goal = format!("{goal:.1} {}", target.unit());
-                (Tone::Warn, format!("{change}: {value}. {symbol} alone doesn't reach {goal}"))
+                let why = if outcome.is_out_of_range {
+                    format!("{symbol} alone doesn't reach {goal}")
+                } else {
+                    // The solver of the hatches jumps a little where it needs other cells
+                    format!("It is the closest to {goal} that 2D found")
+                };
+                (Tone::Warn, format!("{change}: {value}. {why}"))
             }
         }
     }

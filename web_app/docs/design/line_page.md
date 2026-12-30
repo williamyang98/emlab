@@ -104,9 +104,15 @@ side. **The middle column has the sizes**, in a table each for the traces, the c
   the design at once. A line under the table says what the size was and is, or that it can't reach the target alone.
 - **There is no optimiser**, as one size is enough for a target. The Via page has one because the parts of a via
   depend on each other.
-- **One Size, in the Measurements, shows what a size does over its whole range**, also to the loss. Its points are solved from coarse to fine, so
-  the shape shows early, and kept when only the range changes. It also lists every size that reaches the target, as some
-  curves pass it twice.
+- **Parameter Sweep, in the Measurements, shows what a size or εr does over its whole range**, also to the loss. It
+  changes nothing in the design, so it isn't called a search. Its points are solved from coarse to fine, so the shape shows
+  early, and kept when only the range changes. It also lists every value that reaches the target, as some curves pass it
+  twice.
+- **The bar and gap of a hatch are found for both hatched planes at once**, as the two have to fit each other. A pair stays
+  centred on the bars or on the openings meanwhile. A hatch only raises the impedance above that of solid copper, so many
+  targets are out of its reach.
+- **A search on a hatched line can end a little beside its target**, and then says that it is the closest. The impedance jumps
+  by up to 0.4 % where a hatch of another size gets other cells, which is less than what 2D is off by.
 
 ## Hatched planes in 3D
 

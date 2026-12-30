@@ -129,6 +129,10 @@ fn planes_beside_the_traces_are_hatched_in_their_row() {
     };
     assert!(is_near(h.state().line.hatch_below.unwrap(), own));
     assert_valid(&h);
+    for (button, param) in [("Find HB", LineParam::HatchBar), ("Find HG", LineParam::HatchGap)] {
+        click(&mut h, button);
+        assert_eq!(h.state().searched, Some(param));
+    }
 
     // A second hatched plane starts alike, and follows, so that the two always fit
     h.get_by_label("Fill of L0").click();
@@ -138,6 +142,7 @@ fn planes_beside_the_traces_are_hatched_in_their_row() {
     let line = &h.state().line;
     assert!([line.hatch_below, line.hatch_above].iter().all(|hatch| (hatch.unwrap().gap_m - 0.4e-3).abs() < 1e-9));
     assert_valid(&h);
+    assert_eq!(h.get_all_by_label("Find HG").count(), 1, "one for both");
 
     // A pair is centred, and broadside traces have solid planes
     pick(&mut h, "single-ended", "differential");
@@ -385,8 +390,8 @@ fn the_drawing_shows_the_size_in_use() {
         ("Width, guard", LineSize::GuardWidth, "CW"),
         ("Pitch, guard", LineSize::ViaPitch, "VP"),
         ("Thickness of L2", LineSize::CopperThickness { layer: 2 }, "T2"),
-        ("Hatch bar of L4", LineSize::HatchBar { layer: 4 }, "Bar"),
-        ("Hatch gap of L4", LineSize::HatchGap { layer: 4 }, "Gap"),
+        ("Hatch bar of L4", LineSize::HatchBar { layer: 4 }, "HB"),
+        ("Hatch gap of L4", LineSize::HatchGap { layer: 4 }, "HG"),
         ("Height of L1", LineSize::DielectricHeight { layer: 1 }, "H1"),
         ("Dielectric constant of L3", LineSize::EpsilonR { layer: 3 }, "ER3"),
     ];

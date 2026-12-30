@@ -1,4 +1,4 @@
-//! The Measurements: one size against the impedance in 2D, the S-parameters, the loss, and what 3D measured over
+//! The Measurements: one size or εr against the impedance in 2D, the S-parameters, the loss, and what 3D measured over
 //! frequency.
 
 use egui_plot::{HLine, Legend, Line, LineStyle, MarkerShape, Plot, PlotPoints, Points, VLine};
@@ -22,7 +22,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MeasurementsView {
     #[default]
-    Size,
+    Sweep,
     SParameters,
     Loss,
     Impedance,
@@ -32,11 +32,11 @@ pub enum MeasurementsView {
 
 impl MeasurementsView {
     const ALL: [Self; 6] =
-        [Self::Size, Self::SParameters, Self::Loss, Self::Impedance, Self::Permittivity, Self::Voltages];
+        [Self::Sweep, Self::SParameters, Self::Loss, Self::Impedance, Self::Permittivity, Self::Voltages];
 
     fn name_and_help(self) -> (&'static str, &'static str) {
         match self {
-            Self::Size => ("One Size", "What 2D gives over a range of one size"),
+            Self::Sweep => ("Parameter Sweep", "Varies one size or εr over a range, and plots what 2D gives for each value"),
             Self::Loss => ("Loss over Frequency", "What the dielectrics and the copper take of the signal: solid in 2D, dashed as 3D measured it"),
             Self::Impedance => ("Z over Frequency", "Measured in 3D. 2D has one value for all frequencies"),
             Self::Permittivity => {
@@ -98,15 +98,15 @@ impl LinePage {
             }
         });
         match self.measurements.view {
-            MeasurementsView::Size => self.size_ui(ui),
+            MeasurementsView::Sweep => self.sweep_ui(ui),
             MeasurementsView::SParameters => self.s_parameters_ui(ui),
             MeasurementsView::Loss => self.loss_ui(ui),
             _ => self.frequency_ui(ui),
         }
     }
 
-    /// One size against what it does, with the form for it on the left.
-    fn size_ui(&mut self, ui: &mut egui::Ui) {
+    /// One size or εr against what it does, with the form for it on the left.
+    fn sweep_ui(&mut self, ui: &mut egui::Ui) {
         let (param, shown) = self.measurements.fit_to(&self.design);
         let repaint = ui.ctx().clone();
         let range = self.measurements.range;
@@ -114,8 +114,8 @@ impl LinePage {
 
         ui::Split::left("line:curve").default_size(300.0).min_size(240.0).show(ui, |ui| {
             ui::panel_stack(ui, "line:curve_scroll", |ui| {
-                ui::panel(ui, "Curve", |ui| self.curve_form(ui, param, shown));
-                ui::panel(ui, "Sizes for the Target", |ui| self.crossings_ui(ui, param, shown));
+                ui::panel(ui, "Sweep", |ui| self.curve_form(ui, param, shown));
+                ui::panel(ui, "Values for the Target", |ui| self.crossings_ui(ui, param, shown));
             });
         });
         ui::main_area(ui, |ui| {
@@ -136,7 +136,7 @@ impl LinePage {
 
     fn curve_form(&mut self, ui: &mut egui::Ui, param: LineParam, shown: Shown) {
         let line = &self.design;
-        let label = ui.label("Size").id;
+        let label = ui.label("Parameter").id;
         egui::ComboBox::from_id_salt("line:curve_param")
             .width(ui.available_width())
             .selected_text(line.param_name(param))
@@ -212,7 +212,7 @@ impl LinePage {
                 ui,
                 |ui| ui.label(text),
                 |ui| {
-                    if ui.button("Use").on_hover_text("Give the design this size").clicked() {
+                    if ui.button("Use").on_hover_text("Give the design this value").clicked() {
                         self.design.set_param(param, size);
                     }
                 },

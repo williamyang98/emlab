@@ -76,6 +76,10 @@ pub enum LineParam {
     GuardGap,
     /// How far broadside traces are moved apart sideways.
     BroadsideOffset,
+    /// Width of the copper bars of a hatched plane.
+    HatchBar,
+    /// Between the bars of a hatched plane.
+    HatchGap,
     LayerThickness(usize),
     LayerEpsilonR(usize),
 }
@@ -102,6 +106,9 @@ impl LineParam {
             Self::PairGap => around(0.2, 4.0, 5.0e-3),
             Self::GuardGap => around(0.25, 4.0, 4.0e-3),
             Self::BroadsideOffset => (0.01e-3, (4.0 * current).clamp(1.0e-3, 5.0e-3)),
+            // Those of flexible boards can be finer than anything else
+            Self::HatchBar => ((0.25 * current).max(current.min(0.05e-3)), (4.0 * current).min(2.0e-3)),
+            Self::HatchGap => ((0.25 * current).max(current.min(0.05e-3)), (4.0 * current).min(5.0e-3)),
             Self::LayerThickness(_) => around(0.25, 3.5, 6.0e-3),
             Self::LayerEpsilonR(_) => (1.5, 12.0),
         }
@@ -123,6 +130,11 @@ impl LineParam {
             (Self::GuardGap, _) => Increasing,
 
             (Self::BroadsideOffset, _) => AutoDetect,
+
+            // The openings add inductance, and take away capacitance. Which of them wins depends on the board
+            (Self::HatchBar | Self::HatchGap, EpsEff) => AutoDetect,
+            (Self::HatchBar, _) => Decreasing,
+            (Self::HatchGap, _) => Increasing,
 
             (Self::LayerThickness(i), _) => {
                 let LinePlanes {

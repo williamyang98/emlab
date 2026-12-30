@@ -103,11 +103,17 @@ pub enum LineSize {
 impl LineSize {
     /// What `param` of `line` stands for.
     pub fn of(line: &LineConfig, param: LineParam) -> Self {
+        let hatched_layer = || {
+            let plane = if line.hatch_below.is_some() { line.plane_below_index() } else { line.plane_above_index() };
+            plane.unwrap_or(line.signal_layer_index)
+        };
         match param {
             LineParam::TraceWidth => Self::TraceWidth,
             LineParam::PairGap => Self::PairGap,
             LineParam::GuardGap => Self::GuardGap,
             LineParam::BroadsideOffset => Self::BroadsideOffset,
+            LineParam::HatchBar => Self::HatchBar { layer: hatched_layer() },
+            LineParam::HatchGap => Self::HatchGap { layer: hatched_layer() },
             LineParam::LayerEpsilonR(layer) => Self::EpsilonR { layer },
             LineParam::LayerThickness(layer) => {
                 let is_copper = line.stackup.layers.get(layer).is_some_and(|layer| !layer.is_dielectric());
@@ -135,9 +141,9 @@ impl Size for LineSize {
             Self::DielectricHeight { layer } => format!("H{layer}"),
             Self::EpsilonR { layer } => format!("ER{layer}"),
             Self::CopperThickness { layer } => format!("T{layer}"),
-            Self::HatchBar { .. } => "Bar".to_owned(),
-            Self::HatchGap { .. } => "Gap".to_owned(),
-            Self::HatchShift { .. } => "Shift".to_owned(),
+            Self::HatchBar { .. } => "HB".to_owned(),
+            Self::HatchGap { .. } => "HG".to_owned(),
+            Self::HatchShift { .. } => "HS".to_owned(),
         }
     }
 

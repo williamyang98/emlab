@@ -124,6 +124,25 @@ impl LineConfig {
         self.hatch_below.is_some() || self.hatch_above.is_some()
     }
 
+    /// The hatch of the plane below the traces, or else of the one above. A second one has the same pattern.
+    pub fn hatch(&self) -> Option<PlaneHatch> {
+        self.hatch_below.or(self.hatch_above)
+    }
+
+    /// Gives every hatched plane the bars, the gaps and the angle of `like`, as two of them have to fit each other. Each
+    /// keeps its shift, except that a pair stays centred on what it was centred on: the bars or the openings.
+    pub fn set_hatch_pattern(&mut self, like: PlaneHatch) {
+        let is_pair = self.has_pair_per_layer();
+        for own in [&mut self.hatch_below, &mut self.hatch_above].into_iter().flatten() {
+            let shift_m = if is_pair && own.is_symmetric() {
+                (own.shift_m / own.symmetric_shift_m()).round() * like.symmetric_shift_m()
+            } else {
+                own.shift_m
+            };
+            *own = PlaneHatch { shift_m, ..like };
+        }
+    }
+
     /// Straight ground on the hatched planes, below or above each row of vias: from where to where across the line, with
     /// the middle of the trace or pair at 0 (metres). It ties the vias to the hatch and leaves the openings below the
     /// traces. `None` for solid planes and guards without vias.
@@ -186,6 +205,8 @@ impl LineConfig {
 
 #[cfg(test)]
 mod tests {
+    use rf_math::LineParam;
+
     use super::*;
     use crate::{CoplanarGuard, GuardStitchingVias, LinePreset};
 
@@ -262,6 +283,23 @@ mod tests {
     }
 
     #[test]
+    fn two_hatched_planes_change_together() {
+        let mut line = hatched(LinePreset::StriplineSingle, PlaneHatch { shift_m: 0.1e-3, ..PlaneHatch::default() });
+        line.hatch_above = Some(PlaneHatch::default());
+        line.set_param(LineParam::HatchGap, 0.6e-3);
+        line.set_param(LineParam::HatchBar, 0.1e-3);
+        line.validate().unwrap();
+        let own = |shift_m| Some(PlaneHatch { bar_m: 0.1e-3, gap_m: 0.6e-3, angle: HatchAngle::Diagonal, shift_m });
+        assert_eq!([line.hatch_below, line.hatch_above], [own(0.1e-3), own(0.0)]);
+        assert_eq!(line.param_value(LineParam::HatchGap), Some(0.6e-3));
+
+        // Only the plane above is hatched
+        line.hatch_below = None;
+        line.set_param(LineParam::HatchBar, 0.3e-3);
+        assert_eq!((line.param_value(LineParam::HatchBar), line.hatch_below), (Some(0.3e-3), None));
+    }
+
+    #[test]
     fn pairs_stay_centred() {
         let shifted = PlaneHatch { shift_m: 0.1e-3, ..PlaneHatch::default() };
         let mut line = hatched(LinePreset::MicrostripSingle, shifted);
@@ -277,5 +315,12 @@ mod tests {
         line.fit_hatches();
         line.validate().unwrap();
         assert_eq!(line.hatch_below, Some(straight));
+        // And they stay there when the openings get larger, or the bars turn
+        line.set_param(LineParam::HatchGap, 0.6e-3);
+        line.validate().unwrap();
+        assert!((line.hatch_below.unwrap().shift_m - 0.4e-3).abs() < 1e-12);
+        line.set_hatch_pattern(PlaneHatch::default());
+        line.validate().unwrap();
+        assert!((line.hatch_below.unwrap().shift_m - 0.25e-3 * SQRT_2).abs() < 1e-12);
     }
 }

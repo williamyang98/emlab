@@ -3,14 +3,16 @@
 
 use rf_math::{LineParam, LinePlanes, LineTarget, Monotonicity};
 
-use crate::{LineConfig, LineTopology};
+use crate::{LineConfig, LineTopology, PlaneHatch};
 
 impl LineConfig {
     /// Everything that a search can change on the line.
     pub fn params(&self) -> Vec<LineParam> {
         let layers = self.stackup.layers.iter().enumerate().filter(|(_, layer)| layer.is_dielectric());
-        [LineParam::TraceWidth, LineParam::PairGap, LineParam::BroadsideOffset, LineParam::GuardGap]
+        let sizes = [LineParam::TraceWidth, LineParam::PairGap, LineParam::BroadsideOffset, LineParam::GuardGap];
+        sizes
             .into_iter()
+            .chain([LineParam::HatchBar, LineParam::HatchGap])
             .chain(layers.flat_map(|(i, _)| [LineParam::LayerThickness(i), LineParam::LayerEpsilonR(i)]))
             .filter(|&param| self.param_value(param).is_some())
             .collect()
@@ -32,6 +34,8 @@ impl LineConfig {
             LineParam::PairGap => "S".to_owned(),
             LineParam::GuardGap => "CS".to_owned(),
             LineParam::BroadsideOffset => "BS".to_owned(),
+            LineParam::HatchBar => "HB".to_owned(),
+            LineParam::HatchGap => "HG".to_owned(),
             LineParam::LayerThickness(i) => {
                 let is_copper = self.stackup.layers.get(i).is_some_and(|layer| !layer.is_dielectric());
                 format!("{}{i}", if is_copper { 'T' } else { 'H' })
@@ -48,6 +52,8 @@ impl LineConfig {
             LineParam::PairGap => "Pair gap".to_owned(),
             LineParam::GuardGap => "Guard gap".to_owned(),
             LineParam::BroadsideOffset => "Broadside spacing".to_owned(),
+            LineParam::HatchBar => "Hatch bar".to_owned(),
+            LineParam::HatchGap => "Hatch gap".to_owned(),
             LineParam::LayerThickness(i) => format!("Height of {}", layer(i)),
             LineParam::LayerEpsilonR(i) => format!("εr of {}", layer(i)),
         };
@@ -63,6 +69,8 @@ impl LineConfig {
             (LineParam::GuardGap, _) => self.coplanar_guard.map(|g| g.gap_m),
             // A search works with ratios, so it can't start at zero
             (LineParam::BroadsideOffset, _) => self.broadside.map(|b| b.offset_m.max(0.01e-3)),
+            (LineParam::HatchBar, _) => self.hatch().map(|hatch| hatch.bar_m),
+            (LineParam::HatchGap, _) => self.hatch().map(|hatch| hatch.gap_m),
             (LineParam::LayerThickness(i), _) => self.stackup.layer_thickness_m(i),
             (LineParam::LayerEpsilonR(i), _) => self.stackup.layer_epsilon_r(i),
         }
@@ -85,6 +93,16 @@ impl LineConfig {
             (LineParam::BroadsideOffset, _) => {
                 if let Some(broadside) = &mut self.broadside {
                     broadside.offset_m = value;
+                }
+            }
+            (LineParam::HatchBar, _) => {
+                if let Some(hatch) = self.hatch() {
+                    self.set_hatch_pattern(PlaneHatch { bar_m: value, ..hatch });
+                }
+            }
+            (LineParam::HatchGap, _) => {
+                if let Some(hatch) = self.hatch() {
+                    self.set_hatch_pattern(PlaneHatch { gap_m: value, ..hatch });
                 }
             }
             (LineParam::LayerThickness(i), _) => self.stackup.set_layer_thickness_m(i, value),
@@ -130,6 +148,7 @@ mod tests {
             assert_eq!(params.contains(&LineParam::BroadsideOffset), line.broadside.is_some(), "{}", line.label);
             assert_eq!(params.contains(&LineParam::GuardGap), line.coplanar_guard.is_some(), "{}", line.label);
             assert!(params.iter().any(|param| matches!(param, LineParam::LayerThickness(_))), "{}", line.label);
+            assert_eq!(params.contains(&LineParam::HatchGap), line.is_hatched(), "{}", line.label);
             let main = if line.is_coupled() { LineTarget::ZDiff } else { LineTarget::Z0 };
             assert_eq!(line.targets()[0], main, "{}", line.label);
         }

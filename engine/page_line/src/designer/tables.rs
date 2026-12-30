@@ -42,10 +42,11 @@ pub(super) fn search_button(ui: &mut Ui, line: &LineConfig, param: LineParam, fi
     let symbol = line.param_symbol(param);
     let size = [ICON_WIDTH, theme::CONTROL_HEIGHT];
     let response = ui.add_enabled_ui(fields.searching.can_start, |ui| ui.add_sized(size, button)).inner;
-    let mut response = response.on_hover_text(format!("Find {symbol} for the target"));
-    if line.is_hatched() {
-        response = response.on_disabled_hover_text("Sizes are found in 2D, which can't solve a line with a hatched plane");
-    }
+    let why_not = match fields.searching.param {
+        Some(_) => "2D is looking for a size",
+        None => "This line can't be solved. Impedance says why",
+    };
+    let response = response.on_hover_text(format!("Find {symbol} for the target")).on_disabled_hover_text(why_not);
     name(&response, format!("Find {symbol}"));
     if response.clicked() {
         fields.clicked = Some(param);
@@ -302,7 +303,7 @@ pub(super) fn copper_ui(ui: &mut Ui, line: &mut LineConfig, selected: &mut Optio
 /// Whether the plane on `layer` is solid or hatched. Empty for layers that can't be hatched.
 fn fill_cell(ui: &mut Ui, line: &mut LineConfig, layer: usize, selected: &mut Option<usize>) {
     // Two hatched planes have to fit each other
-    let other = line.hatch_below.or(line.hatch_above).unwrap_or_default();
+    let other = line.hatch().unwrap_or_default();
     let Some(hatch) = line.hatch_mut(layer) else { return };
     let mut is_hatched = hatch.is_some();
     let text = |is_hatched| if is_hatched { "Hatched" } else { "Solid" };
@@ -332,10 +333,10 @@ pub(super) fn hatches_ui(ui: &mut Ui, line: &mut LineConfig, selected: &mut Opti
     let size = |title, help| Column::shared(title, Unit::Size, help);
     let columns = [
         layer_column("The plane that is hatched"),
-        size("Bar", "Width of the copper bars. Two hatched planes have the same"),
-        size("Gap", "Between the edges of two bars. A wider gap gives a higher impedance. Two hatched planes have the same"),
+        size("Bar HB", "Width of the copper bars. Two hatched planes have the same"),
+        size("Gap HG", "Between the edges of two bars. A wider gap gives a higher impedance. Two hatched planes have the same"),
         Column::shared("Angle", Unit::None, "Of the bars to the line. At 45° it matters less where the trace is"),
-        size("Shift", "How far the middle of the trace is moved sideways from where bars cross. A pair stays centred"),
+        size("Shift HS", "How far the middle of the trace is moved sideways from where bars cross. A pair stays centred"),
         Column::shared(
             "Copper",
             Unit::None,
@@ -395,16 +396,23 @@ pub(super) fn hatches_ui(ui: &mut Ui, line: &mut LineConfig, selected: &mut Opti
             if hatch != before {
                 set_hatch(line, layer, hatch);
             }
+            // Both planes get what is found
+            if row == 0 {
+                for (column, param) in [(1, LineParam::HatchBar), (2, LineParam::HatchGap)] {
+                    grid.beside(ui, row, column, |ui| search_button(ui, line, param, fields));
+                }
+            }
         }
     });
 }
 
 /// Gives the plane on `layer` this hatch. A second hatched plane gets the same bars, and keeps its shift.
 fn set_hatch(line: &mut LineConfig, layer: usize, hatch: PlaneHatch) {
-    for own in [&mut line.hatch_below, &mut line.hatch_above].into_iter().flatten() {
-        *own = PlaneHatch { shift_m: own.shift_m, ..hatch };
-    }
-    if let Some(own) = line.hatch_mut(layer) {
+    line.set_hatch_pattern(hatch);
+    // A pair has no field for it
+    if !line.has_pair_per_layer()
+        && let Some(own) = line.hatch_mut(layer)
+    {
         *own = Some(hatch);
     }
 }
