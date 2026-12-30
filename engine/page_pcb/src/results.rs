@@ -5,6 +5,7 @@
 
 use egui::Sense;
 use job_pool::Shared;
+use pcb_features::TraceFeatures;
 use visualiser_ui::ui::{self, Tone, icons};
 
 use super::{
@@ -30,6 +31,11 @@ impl Profiles {
 
     pub(super) fn others(&self) -> impl Iterator<Item = (usize, &SolvedProfile)> {
         self.items.iter().enumerate().filter(|(i, _)| Some(*i) != self.shown)
+    }
+
+    /// What each finished trace was made of, with its nets.
+    pub(super) fn features(&self) -> impl Iterator<Item = (&[String], &TraceFeatures)> {
+        self.items.iter().filter_map(|item| Some((&item.inputs.nets[..], item.features.as_deref()?)))
     }
 
     /// Adds and shows `profile`, in place of an earlier one of the same trace.
@@ -228,6 +234,7 @@ mod tests {
             stops: Vec::new(),
             waiting: Vec::new(),
             beside: Vec::new(),
+            features: None,
             results: results.clone(),
         };
         let nets = |p: &Profiles| p.shown().map(|p| p.inputs.nets.join(" "));

@@ -11,7 +11,7 @@ use super::{
     BOARD_MIN_WIDTH, InspectorLeftTab, PcbImportPage, overlay::GapShape, ports::Ports,
     search::Bounds, timeline::{self, Stop},
 };
-use pcb_features::{SignalNets, plane_nets, reference::is_ground_name, reference_nets};
+use pcb_features::{SignalNets, TraceFeatures, plane_nets, reference::is_ground_name, reference_nets};
 use pcb_impedance::{
     ImpedanceError, LumpedPlan, PlanTrace, ProfileConfig, TraceAnalysis, TraceProfileResults, TraceSection, TraceSegment,
     ViaField,
@@ -66,6 +66,13 @@ impl RunningProfile {
         }
     }
 
+    fn features(&self) -> Option<Box<TraceFeatures>> {
+        match &self.stage {
+            Stage::Planning(_) => None,
+            Stage::Solving { analysis, .. } => Some(Box::new(analysis.plan().features.clone())),
+        }
+    }
+
     /// The part that is done, from 0 to 1.
     fn progress(&self) -> f32 {
         match &self.stage {
@@ -109,6 +116,8 @@ pub(super) struct SolvedProfile {
     /// Around the whole trace. `None` if it has no length.
     pub(super) bounds: Option<Bounds>,
     pub(super) results: TraceProfileResults,
+    /// What the trace was found to be made of. `None` until it is solved.
+    pub(super) features: Option<Box<TraceFeatures>>,
     pub(super) sections: Vec<TraceSection>,
     /// For each of its gaps in a plane.
     pub(super) gaps: Vec<GapShape>,
@@ -136,6 +145,7 @@ impl SolvedProfile {
             stops: timeline::stops(&results),
             waiting: Vec::new(),
             beside: Vec::new(),
+            features: None,
             results,
         }
     }
@@ -273,7 +283,9 @@ impl PcbImportPage {
             Ok(Some(results)) => {
                 let Some(running) = self.running.take() else { return };
                 let bounds = running.partial().and_then(|partial| partial.bounds);
-                self.profiles.insert(SolvedProfile::new(running.inputs, running.board, bounds, results));
+                let features = running.features();
+                let solved = SolvedProfile::new(running.inputs, running.board, bounds, results);
+                self.profiles.insert(SolvedProfile { features, ..solved });
                 // Others may have been chosen since. What is selected stays, as it was in the partial results
                 self.profiles.show(&self.profile_inputs().nets);
             }

@@ -243,6 +243,7 @@ mod tests {
             results,
             waiting: Vec::new(),
             beside: Vec::new(),
+            features: None,
         };
         let ctx = egui::Context::default();
         let mut fields = CutFields::default();

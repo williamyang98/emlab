@@ -3692,6 +3692,8 @@ dependencies = [
  "pcb_stackup",
  "rf_math",
  "rfd",
+ "scope",
+ "serde",
  "via_25d",
  "visualiser_ui",
  "wasm-bindgen-futures",

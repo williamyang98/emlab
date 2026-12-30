@@ -1,7 +1,7 @@
 //! The picture of the Impedance tab in the design page of the trace impedance. Run after visual changes:
 //!
 //! ```sh
-//! cargo test --release -p pcb_import --features screenshots --lib -- --ignored gpu_generate_impedance_tab
+//! cargo test --release -p page_pcb --features screenshots --lib -- --ignored gpu_generate_impedance_tab
 //! ```
 
 use super::*;

@@ -31,6 +31,9 @@ What is on a board is found in levels. Each says a bit more about what the coppe
 `pcb_import` has the first level, and `pcb_features` the others. The elements are done, in `Elements::find`. Above them, only some of the
 patterns are found, and the route and the structures are found together.
 
+**The page shows them** in the `Levels` tab of the Board Inspector: what a level found, what each piece was made from and what uses it, and what
+was nearly found. It has the elements so far.
+
 ### Elements
 
 | Element | What it says |
@@ -116,7 +119,8 @@ Parts in the way of the signal, such as a capacitor in series, are on the list o
    something that isn't there.
 3. **Copper on the route that no structure has is in a list**, and not silently left out.
 4. **A level never changes one below it.** So the first level that looks wrong is where the mistake is.
-5. **All of it is text and JSON**, from Rust and Python, before the page shows it.
+5. **All of it is text and JSON**, from Rust and Python, before the page shows it. What a click means is also answered without the page, by
+   `Elements::at`, `sources` and `uses_of`.
 
 ### How to test a level
 
@@ -168,7 +172,8 @@ A level is done when
 1. the small boards made for it pass, also those that only just fail,
 2. what it finds on the demo boards and the Olimex board is saved, and compared in a test,
 3. a script can print what it found, what that was made from, and what was nearly found,
-4. **today's code uses it, with the same results** as in `engine/pcb_impedance/tests/saved_results.rs`. Otherwise a mistake in how a level hands over its things only shows two levels later.
+4. **today's code uses it, with the same results** as in `engine/pcb_impedance/tests/saved_results.rs`, as a mistake in how a level hands over its things otherwise only shows two levels later,
+5. the page shows it in the `Levels` tab, where a click leads down to what it was made from.
 
 **If something is wrong later,** find the lowest level whose output is wrong. Add a test there that fails, and only then fix it. If all
 levels below are right, the mistake is in the newest one.
@@ -177,15 +182,6 @@ levels below are right, the mistake is in the newest one.
 what those have. If a step touches something that none of them has, add a trace with it first.
 
 ## Steps
-
-### The levels on the page
-
-This is early, as an opening in the wrong place is found quickest by looking at it.
-
-- **What:** choose a level, and see what it found on the board. A click on something shows what it was made from and what uses it, and a list has
-  what was nearly found. It begins with the elements, and each step after this one adds its level.
-- **Where:** `engine/page_pcb/src/overlay.rs` and `engine/page_pcb/src/layers.rs`. Read the [style guide](../guide/egui_style_guide) first.
-- **Done when** all elements can be shown, and a click on an opening of the demo board says which plane it is in and how large it is.
 
 ### Rebuild Patterns
 

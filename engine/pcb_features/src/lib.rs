@@ -11,6 +11,7 @@
 //! No solver is known here. `pcb_impedance` and `pcb_3d` solve the features, each in its own way.
 
 pub mod cut;
+pub mod element_id;
 pub mod elements;
 pub mod error;
 pub mod features;
@@ -24,6 +25,7 @@ pub mod stubs;
 pub mod via;
 
 pub use cut::{CopperPart, CutCopper, CutLayout, CutLine, SignalNets, SliceSignature, measure_cut};
+pub use element_id::{ElementId, ElementUse, Source, UseKind};
 pub use elements::{AreaKind, CopperArea, ElementKind, Elements, NearMiss, PlaneAt, TraceSegment, Via, ViaPad};
 pub use error::FeatureError;
 pub use features::{LineFeature, TraceFeatures, WayFeature};

@@ -1,6 +1,7 @@
 //! The PCB Import page of the workbench ([`PcbImportPage`]).
 //!
 //! - The board as it was imported: its copper, holes, outline and stackup, in 2D and 3D, to check the files with.
+//! - What `pcb_features` found on it, level by level, to check that with.
 //! - The impedance along a trace, from `pcb_impedance`, and the field at each cut and via.
 //! - A piece of the board for the 3D solver.
 //!
@@ -11,6 +12,7 @@ mod details;
 #[cfg(all(test, feature = "screenshots", not(target_arch = "wasm32")))]
 mod docs_screenshot;
 mod draw;
+mod elements;
 mod fdtd;
 mod field_view;
 mod highlight;
@@ -18,6 +20,9 @@ mod impedance;
 mod inspector;
 mod labels;
 mod layers;
+#[cfg(all(test, feature = "screenshots", not(target_arch = "wasm32")))]
+mod level_tests;
+mod levels;
 mod load;
 mod overlay;
 mod plots;
@@ -41,6 +46,7 @@ use visualiser_ui::{
 use pcb_impedance::ProfileConfig;
 use pcb_import::{CopperShape, FeatureRole, PcbBoard, Polarity};
 use canvas::HoveredItem;
+use elements::LevelView;
 use field_view::CutFields;
 use highlight::Highlight;
 use impedance::{RunningProfile, TraceMode};
@@ -66,6 +72,8 @@ enum PageSubTab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InspectorLeftTab {
     Layers,
+    /// What was found on the board.
+    Levels,
     Search,
     Stackup,
 }
@@ -100,6 +108,11 @@ impl std::fmt::Display for NetStats {
     }
 }
 
+/// Lets Web Workers run the jobs of this page, apart from those of `pcb_impedance`.
+pub fn register_jobs() {
+    job_pool::register::<elements::FindElements>();
+}
+
 /// Interactive PCB Board Inspector & Trace Impedance page hosted by `WorkbenchApp`.
 pub struct PcbImportPage {
     board: PcbBoard,
@@ -132,6 +145,7 @@ pub struct PcbImportPage {
     /// Highlights the trace that is chosen on the Impedance tab.
     highlight_trace: bool,
     search: BoardSearch,
+    levels: LevelView,
     /// Moves the view to this part of the board in the next frame.
     focus: Option<Bounds>,
     /// The same for the 2D view, until it is open.
@@ -252,6 +266,7 @@ impl PcbImportPage {
             highlight: Highlight::None,
             highlight_trace: true,
             search: BoardSearch::default(),
+            levels: LevelView::default(),
             focus: None,
             focus_2d: None,
             hovered_item: None,
@@ -342,6 +357,7 @@ impl PcbImportPage {
         self.config.trace.reference_nets = None;
         self.search = BoardSearch::of_board(&self.board);
         self.clear_highlight();
+        self.levels.reset();
         self.focus = None;
         self.focus_2d = None;
         self.preview3d.set_iso();

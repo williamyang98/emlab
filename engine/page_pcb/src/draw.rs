@@ -43,6 +43,8 @@ pub(super) struct BoardColors {
     pub(super) on_target: Color32,
     pub(super) below_target: Color32,
     pub(super) above_target: Color32,
+    /// For each [`Kind`](super::elements::Kind) of element, in its order.
+    pub(super) elements: [Color32; 7],
 }
 
 impl BoardColors {
@@ -73,6 +75,7 @@ impl BoardColors {
             on_target: Tone::Pass.in_ui(ui),
             below_target: vp.axis_z,
             above_target: Tone::Fail.in_ui(ui),
+            elements: [6, 3, 7, 2, 0, 1, 4].map(|i| vp.probe(i)),
         }
     }
 

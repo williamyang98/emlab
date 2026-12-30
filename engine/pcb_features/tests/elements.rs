@@ -15,7 +15,9 @@ use std::{
     sync::LazyLock,
 };
 
-use pcb_features::{Elements, NearMiss, Opening, PlaneAt, TraceConfig, TraceFeatures, TraceSetup};
+use pcb_features::{
+    ElementId, ElementUse, Elements, NearMiss, Opening, PlaneAt, Source, TraceConfig, TraceFeatures, TraceSetup, UseKind,
+};
 use pcb_import::{
     BadFiles, CopperFeature, CopperShape, DrillHole, FeatureRole, PcbBoard, Polarity, load_gerber_dir, load_kicad_pcb,
 };
@@ -275,6 +277,100 @@ fn gaps_and_vias_name_their_openings() {
                 let Some(opening) = opening else { continue };
                 assert!((0..2).all(|k| (opening.center[k] - via.center()[k]).abs() < 1e-8), "{layer:?}");
             }
+        }
+    }
+}
+
+/// The rows of the copper layers of a demo board, seen from the top at `at` (mm).
+fn from_top(at: [f64; 2]) -> [(usize, [f64; 2]); 4] {
+    [0, PLANE, 4, 6].map(|row| (row, mm(at)))
+}
+
+/// All that is at a place, with the pour that covers it all last.
+#[test]
+fn a_click_finds_the_small_things_first() {
+    use ElementId::{Area, Opening, Plane, Trace, Via};
+    let found = Elements::find(&PcbBoard::demo_4layer_single_ended());
+    let at = |p: [f64; 2]| found.at(&from_top(p), 0.05e-3);
+    // The pads, traces and vias are in the order of the board: see `demo.txt`
+    assert_eq!(at([4.0, 0.0]), [Trace(0), Opening(0), Plane(1), Area(2)]);
+    assert_eq!(at([4.0, 1.0]), [Opening(0), Plane(1), Area(2)]);
+    assert_eq!(at([0.0, 5.0]), [Plane(0), Area(1), Plane(1), Area(2)]);
+    assert_eq!(at([0.0, 0.2]), [Trace(0), Plane(0), Area(1), Plane(1), Area(2)], "near the trace");
+    assert_eq!(at([12.0, 2.0])[..2], [Via(0), Area(0)]);
+    assert_eq!(at([50.0, 0.0]), []);
+    // What is hidden can't be found, and from below the last layer is the first
+    assert_eq!(found.at(&from_top([4.0, 0.0])[..1], 0.0), [Trace(0)]);
+    let mut from_below = from_top([0.0, 5.0]);
+    from_below.reverse();
+    assert_eq!(found.at(&from_below, 0.0)[0], Plane(1));
+}
+
+/// From an opening down to the copper, and up to the trace over it.
+#[test]
+fn an_element_says_what_it_was_made_from_and_what_uses_it() {
+    use ElementId::{Area, Opening, Plane, Trace, Via};
+    let copper = |layer, feature| Source::Copper { layer, feature };
+    let board = PcbBoard::demo_4layer_single_ended();
+    let found = Elements::find(&board);
+    assert_eq!(found.sources(&board, Opening(0)), [Source::Element(Plane(0)), copper(PLANE, 1)]);
+    assert_eq!(found.sources(&board, Opening(1)), [Source::Element(Plane(0)), copper(PLANE, 2)]);
+    assert_eq!(found.sources(&board, Plane(0)), [Source::Element(Area(1))]);
+    assert_eq!(found.sources(&board, Area(1)), [copper(PLANE, 0)]);
+    assert_eq!(found.sources(&board, Trace(0)), [copper(0, 0)]);
+    let pads = [Area(0), Area(3)].map(Source::Element);
+    assert_eq!(found.sources(&board, Via(0)), [Source::Hole(0), pads[0], pads[1]]);
+
+    assert_eq!(found.made_of(Plane(0)), [Opening(0), Opening(1)]);
+    assert_eq!(found.made_of(Area(1)), [Plane(0)]);
+    assert_eq!(found.made_of(Area(0)), [Via(0)]);
+    assert_eq!(found.through(Via(0)), [Opening(1), Opening(2)]);
+    assert_eq!(found.through(Opening(1)), [Via(0)]);
+    assert_eq!(found.through(Opening(0)), []);
+
+    let setup = TraceSetup::single_ended(&board, "SIG1", &TraceConfig::default()).unwrap();
+    let trace = TraceFeatures::find(&board, &setup).unwrap();
+    let uses = |id| -> Vec<(UseKind, Option<[f64; 2]>)> {
+        let round = |range: [f64; 2]| range.map(|v| (v * 1e4).round() / 10.0);
+        trace.uses_of(&found, id).iter().map(|ElementUse { kind, range_m }| (*kind, range_m.map(round))).collect()
+    };
+    // 6 mm, then 2.83 and 4 mm to the via
+    assert_eq!(uses(Trace(2)), [(UseKind::Line, Some([0.0, 12.8]))]);
+    assert_eq!(uses(Trace(3)).len(), 1);
+    assert_eq!(uses(Opening(0)), [(UseKind::Gap, Some([3.0, 5.0]))]);
+    assert_eq!(uses(Opening(1)), [(UseKind::Via, Some([12.8; 2]))]);
+    assert_eq!(uses(Via(0)), [(UseKind::Via, Some([12.8; 2]))]);
+    assert_eq!(uses(Via(1)), [(UseKind::ReturnVia, Some([12.8; 2]))]);
+    assert_eq!(uses(Plane(0)), [(UseKind::Ground, None)]);
+}
+
+/// On a real board, a click on each element finds it, and each is made from something.
+#[test]
+fn every_element_can_be_clicked_and_has_a_source() {
+    let board = &*OLIMEX;
+    let found = Elements::find(board);
+    let is_at = |id: ElementId, layer: usize, p: [f64; 2]| found.at(&[(layer, p)], 0.0).contains(&id);
+    for (i, trace) in found.traces.iter().enumerate() {
+        assert!(is_at(ElementId::Trace(i), trace.layer, trace.ends[0]), "{trace:?}");
+    }
+    for (i, via) in found.vias.iter().enumerate() {
+        assert!(is_at(ElementId::Via(i), via.hole.start_layer, via.hole.center), "{via:?}");
+        let openings = found.through(ElementId::Via(i));
+        assert!(openings.iter().all(|&opening| found.through(opening).contains(&ElementId::Via(i))));
+    }
+    for (i, plane) in found.planes.iter().enumerate() {
+        // The outline is the edge of the copper, so it isn't in the openings either
+        let area_m2: f64 = plane.pieces.iter().map(|piece| piece.area_m2()).sum();
+        assert!((area_m2 - plane.area_m2).abs() < 1e-12);
+        assert_eq!(found.sources(board, ElementId::Plane(i)).len(), plane.features.len());
+    }
+    for (i, opening) in found.openings.iter().enumerate() {
+        let id = ElementId::Opening(i);
+        let sources = found.sources(board, id);
+        assert_eq!(sources.len(), opening.nets.len(), "KiCad draws its pours around the openings: {sources:?}");
+        for source in sources {
+            let Source::Element(plane) = source else { panic!("{source:?}") };
+            assert!(found.made_of(plane).contains(&id));
         }
     }
 }

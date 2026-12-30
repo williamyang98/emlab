@@ -301,6 +301,9 @@ impl PcbImportPage {
     /// What stands out on the board: what was picked, or else the trace in the controls of the Impedance tab.
     pub(super) fn shown_highlight(&self) -> Highlight {
         let is_trace = self.sub_tab == PageSubTab::Impedance && self.highlight_trace;
+        if self.shows_elements() && !self.highlight.is_some() {
+            return Highlight::Faded;
+        }
         if self.highlight.is_some() || !is_trace {
             return self.highlight.clone();
         }
@@ -342,18 +345,21 @@ impl PcbImportPage {
                 self.clear_highlight();
                 self.highlight = highlight;
             }
-            Target::Item(item) => {
-                // It can't be seen on a hidden layer
-                if let HoveredItem::Feature { layer_idx, .. } = item
-                    && let Some(is_visible) = self.layer_visible.get_mut(layer_idx)
-                    && !*is_visible
-                {
-                    *is_visible = true;
-                    self.preview3d.invalidate();
-                }
-                self.highlight_item(item);
-            }
+            Target::Item(item) => self.show_item(item),
         }
+    }
+
+    /// Highlights `item`, and shows its layer if that is off.
+    pub(super) fn show_item(&mut self, item: HoveredItem) {
+        // It can't be seen on a hidden layer
+        if let HoveredItem::Feature { layer_idx, .. } = item
+            && let Some(is_visible) = self.layer_visible.get_mut(layer_idx)
+            && !*is_visible
+        {
+            *is_visible = true;
+            self.preview3d.invalidate();
+        }
+        self.highlight_item(item);
     }
 
     /// The search box, which stays in place, over a list of what was found.

@@ -16,6 +16,7 @@ egui_kittest = { workspace = true, optional = true }
 egui_plot = { workspace = true }
 egui-wgpu = { workspace = true }
 rfd = { workspace = true }
+serde = { workspace = true }
 wgpu = { workspace = true }
 # workspace crates
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
@@ -29,6 +30,7 @@ pcb_impedance = { path = "../pcb_impedance" }
 pcb_import = { path = "../pcb_import" }
 pcb_stackup = { path = "../pcb_stackup", features = ["ui"] }
 rf_math = { path = "../rf_math" }
+scope = { path = "../scope" }
 via_25d = { path = "../via_25d" }
 visualiser_ui = { path = "../visualiser_ui" }
 

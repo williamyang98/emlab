@@ -1,0 +1,194 @@
+//! The levels of a board on the page, with clicks as a user would make them.
+//!
+//! ```sh
+//! cargo test --release -p page_pcb --features screenshots --lib -- level_tests
+//! ```
+
+use egui::{Event, Modifiers, PointerButton, Pos2, accesskit::Role};
+use egui_kittest::{Harness, kittest::{NodeT as _, Queryable as _}};
+use visualiser_ui::kittest;
+
+use super::{elements::{Kind, Level}, *};
+
+type Page<'a> = Harness<'a, PcbImportPage>;
+
+/// The Board Inspector with the elements of `board`, once they are found.
+fn elements_of<'a>(board: PcbBoard, view_mode: ViewMode) -> Page<'a> {
+    let rs = kittest::shared_render_state();
+    crate::preview3d::install(&rs);
+    let mut page = PcbImportPage::new(&rs);
+    page.set_board(board, "Test");
+    page.left_tab = InspectorLeftTab::Levels;
+    page.view_mode = view_mode;
+    let mut h = Harness::builder()
+        .with_size([1400.0, 880.0])
+        .with_context_setup(visualiser_ui::ui::theme::install)
+        .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+        .build_ui_state(|ui, page: &mut PcbImportPage| page.standalone_inspector_ui(ui), page);
+    h.run_steps(3);
+    h.get_by_label("Elements").click();
+    h.run_steps(2);
+    while h.state().levels.found().is_none() {
+        assert_eq!(h.state().levels.error, None);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        h.step();
+    }
+    h.run_steps(2);
+    h
+}
+
+/// Where a place on the board is on the screen in 2D (mm).
+fn on_screen(h: &Page<'_>, at_mm: [f64; 2]) -> Pos2 {
+    let middle = h.get_by_role_and_label(Role::Image, "Board in 2D").rect().center();
+    let page = h.state();
+    let [x, y] = [0, 1].map(|i| ((at_mm[i] * 1e-3 - page.view_center[i]) * page.view_scale) as f32);
+    middle + egui::vec2(x, -y)
+}
+
+fn click(h: &mut Page<'_>, pos: Pos2) {
+    h.event(Event::PointerMoved(pos));
+    h.step();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.step();
+    }
+    // Off the board, so that what is selected is in the panel
+    h.event(Event::PointerMoved(Pos2::new(700.0, 875.0)));
+    h.run_steps(2);
+}
+
+/// The text of all rows and labels in the window.
+fn texts(h: &Page<'_>) -> Vec<String> {
+    let nodes = h.root().children_recursive();
+    nodes.filter_map(|node| node.accesskit_node().label().or(node.accesskit_node().value())).collect()
+}
+
+fn assert_has(h: &Page<'_>, wanted: &[&str]) {
+    let texts = texts(h);
+    for text in wanted {
+        assert!(texts.iter().any(|t| t == text), "'{text}' isn't in {texts:#?}");
+    }
+}
+
+#[test]
+fn gpu_a_click_on_an_opening_says_its_plane_and_size() {
+    let mut h = elements_of(PcbBoard::demo_4layer_single_ended(), ViewMode::View2d);
+    assert_eq!(kittest::views_without_name(&h), []);
+    let text = kittest::description_of(&h, "Board in 2D");
+    assert!(text.contains("3 openings, 2 planes, 2 pours, 3 vias, 4 trace segments, 2 pads"), "{text}");
+
+    // Beside the trace over it
+    let opening = on_screen(&h, [4.0, 1.4]);
+    click(&mut h, opening);
+    let cut = "Cut-out 1 · In1.Cu · 2.00 × 4.00 mm";
+    assert_has(&h, &["Opening", "In1.Cu", "GND", "2.00 × 4.00 mm", "8.00 mm²", "(4.000, 0.000) mm", "Plane · GND · In1.Cu", cut]);
+    // What is behind it, and then nothing
+    click(&mut h, opening);
+    assert_has(&h, &["Plane", "In2.Cu", "391.05 mm²", "Opening in GND · In1.Cu · 2.00 × 4.00 mm"]);
+    click(&mut h, opening);
+    assert_has(&h, &["Pour"]);
+    click(&mut h, opening);
+    assert_eq!(h.state().levels.selected, None);
+
+    // What is hidden can't be picked
+    h.get_by_role_and_label(Role::CheckBox, "Openings").click();
+    h.run_steps(2);
+    click(&mut h, opening);
+    assert_has(&h, &["Plane", "In2.Cu"]);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert_eq!(h.state().levels.selected, None);
+}
+
+/// From the via to its antipad, on to what cut that out of the plane, and to that copper in the file.
+#[test]
+fn gpu_the_details_lead_down_to_the_copper() {
+    let mut h = elements_of(PcbBoard::demo_4layer_single_ended(), ViewMode::View2d);
+    let via = on_screen(&h, [12.0, 2.0]);
+    click(&mut h, via);
+    assert_has(&h, &["Via", "SIG1", "Ø0.30 mm", "F.Cu, B.Cu", "Hole 0 · Ø0.30 mm"]);
+    h.state_mut().levels.hidden.push(Kind::Opening);
+    h.state_mut().layer_visible = vec![true, false, false, true];
+    h.run_steps(2);
+    h.get_by_label("Opening in GND · In1.Cu · 1.10 × 1.10 mm").click();
+    h.run_steps(2);
+    assert_has(&h, &["Opening", "Via · SIG1 · Ø0.30 mm"]);
+    assert!(h.state().levels.hidden.is_empty(), "it is shown again");
+    assert_eq!(h.state().layer_visible, [true, true, false, true], "and its layer too");
+
+    h.get_by_label("Cut-out 2 · In1.Cu · 1.10 × 1.10 mm").click();
+    h.run_steps(2);
+    assert_eq!(h.state().levels.level, Level::Board);
+    assert_eq!(h.state().selected_item, Some(HoveredItem::Feature { layer_idx: 1, feat_idx: 2 }));
+    assert_has(&h, &["Selected Entity", "Cut-out"]);
+}
+
+/// Without a trace it says how to get one, and then where the trace is over the opening.
+#[test]
+fn gpu_an_opening_says_which_trace_goes_over_it() {
+    let mut h = elements_of(PcbBoard::demo_4layer_single_ended(), ViewMode::View2d);
+    let opening = on_screen(&h, [4.0, 1.4]);
+    click(&mut h, opening);
+    assert_has(&h, &["Calculate a trace on the Impedance tab to see where it uses this."]);
+    let ctx = h.ctx.clone();
+    let page = h.state_mut();
+    page.start_analysis(&ctx);
+    while page.running.is_some() {
+        page.poll_analysis(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(page.profile_error, None);
+    page.focus = None;
+    h.run_steps(2);
+    // In steps of 0.05 mm
+    assert_has(&h, &["SIG1: gap under it from 3.02 to 5.02 mm"]);
+}
+
+/// Another board has other elements, at the same level. In 3D, a click goes to the same ones.
+#[test]
+fn gpu_elements_are_of_the_board_in_the_view() {
+    let mut h = elements_of(PcbBoard::demo_4layer_single_ended(), ViewMode::View3d);
+    h.state_mut().preview3d.set_top();
+    h.run_steps(2);
+    let text = kittest::description_of(&h, "Board in 3D");
+    assert!(text.contains("3 openings"), "{text}");
+    let middle = h.get_by_role_and_label(Role::Image, "Board in 3D").rect().center();
+    // Of the board, which is on no trace
+    click(&mut h, middle);
+    assert_has(&h, &["Plane", "In1.Cu", "383.05 mm²"]);
+
+    h.state_mut().set_board(PcbBoard::demo_4layer_differential(), "Test");
+    assert_eq!(h.state().levels.selected, None);
+    while h.state().levels.found().is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        h.step();
+    }
+    h.run_steps(2);
+    let text = kittest::description_of(&h, "Board in 3D");
+    assert!(text.contains("2 openings"), "{text}");
+}
+
+/// A click on a near miss moves the view to it, and a click beside the board clears all that is marked.
+#[test]
+fn gpu_a_near_miss_can_be_looked_at() {
+    let mut board = PcbBoard::demo_4layer_single_ended();
+    board.drills[1].plated = false;
+    let mut h = elements_of(board, ViewMode::View2d);
+    assert_has(&h, &["Near Misses (1)"]);
+    let far = h.state().view_scale;
+    h.get_by_label("No via · GND\nthe hole of Ø0.30 mm isn't plated").click();
+    h.run_steps(3);
+    let page = h.state();
+    assert_eq!(page.levels.near_miss, Some(0));
+    assert!((0..2).all(|i| (page.view_center[i] - [12.0e-3, 2.85e-3][i]).abs() < 1e-9), "{:?}", page.view_center);
+    assert!(page.view_scale > 2.0 * far);
+
+    let page = h.state_mut();
+    page.highlight = Highlight::Nets(vec!["SIG1".to_owned()]);
+    page.needs_fit = true;
+    h.run_steps(2);
+    let beside = on_screen(&h, [-5.0, 0.0]);
+    click(&mut h, beside);
+    let page = h.state();
+    assert_eq!((page.levels.near_miss, page.levels.selected, &page.highlight), (None, None, &Highlight::None));
+}

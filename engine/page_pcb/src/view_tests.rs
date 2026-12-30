@@ -1,7 +1,7 @@
 //! Where the views of the board are, on a real board with a short trace.
 //!
 //! ```sh
-//! cargo test --release -p pcb_import --features screenshots --lib -- gpu_a_new_trace
+//! cargo test --release -p page_pcb --features screenshots --lib -- gpu_a_new_trace
 //! ```
 
 use super::*;

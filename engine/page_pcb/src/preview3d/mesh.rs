@@ -4,6 +4,7 @@
 use std::f64::consts::TAU;
 
 use bytemuck::{Pod, Zeroable};
+use serde::{Deserialize, Serialize};
 use pcb_stackup::{DielectricAppearance, DielectricKind, PcbRole, PcbTheme, StackupLayerKind};
 
 use crate::highlight::{FADED, FADED_POUR, Highlight};
@@ -46,7 +47,7 @@ impl BoardMesh3d {
 const FADED_DIELECTRIC: f32 = 0.3;
 
 /// Cached triangulation of one polygon (shared with the 2D Board Inspector).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CachedPolygon {
     pub verts: Vec<[f64; 2]>,
     pub tris: Vec<[usize; 3]>,

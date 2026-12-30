@@ -13,6 +13,8 @@ pub enum Highlight {
     /// Nothing is, so nothing is faded either.
     #[default]
     None,
+    /// Nothing is, but all is faded for what is drawn over it.
+    Faded,
     /// All copper and drills of these nets, such as the two of a pair.
     Nets(Vec<String>),
     /// The pads of the component with this reference designator.
@@ -24,7 +26,7 @@ impl Highlight {
         *self != Self::None
     }
 
-    fn has_net(&self, net: Option<&str>) -> bool {
+    pub fn has_net(&self, net: Option<&str>) -> bool {
         matches!((self, net), (Self::Nets(nets), Some(net)) if nets.iter().any(|n| n == net))
     }
 
@@ -43,7 +45,7 @@ impl Highlight {
 impl std::fmt::Display for Highlight {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::None => f.write_str("nothing"),
+            Self::None | Self::Faded => f.write_str("nothing"),
             Self::Nets(nets) => f.write_str(&nets.join(" / ")),
             Self::Component(refdes) => f.write_str(refdes),
         }

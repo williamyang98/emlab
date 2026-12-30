@@ -48,6 +48,8 @@ pub struct Plane {
     pub net: Option<String>,
     /// Of its copper, without the openings (square metres).
     pub area_m2: f64,
+    /// That copper. The islands of a piece are the openings in it, cracks, and slots that split it.
+    pub pieces: Vec<Region>,
     /// Which features of the layer it is made from.
     pub features: Vec<usize>,
 }
@@ -152,7 +154,12 @@ pub(crate) fn find_planes(layer: &CopperLayer) -> LayerPlanes {
         }
         let pieces = copper_of(&layer.features, is_of_net);
         let area_m2 = area_m2_of(&pieces);
-        found.planes.push(Plane { layer: row, net: net.map(str::to_owned), area_m2, features });
+        let regions = pieces.iter().filter_map(|rings| {
+            let (outline, islands) = rings.split_first()?;
+            Some(Region { outline: outline.clone(), islands: islands.to_vec() })
+        });
+        let (net_name, regions) = (net.map(str::to_owned), regions.collect());
+        found.planes.push(Plane { layer: row, net: net_name, area_m2, pieces: regions, features });
         copper.insert(net, pieces);
     }
     let corners: Vec<(Option<&str>, HashSet<[i64; 2]>)> = if copper.len() > 1 {
@@ -208,6 +215,24 @@ pub(crate) fn find_planes(layer: &CopperLayer) -> LayerPlanes {
     found
 }
 
+/// Which features of `layer` cut out a part of `opening`, once there was copper of `planes`. None if the pours were drawn
+/// around it.
+pub(crate) fn cuts_of(layer: &CopperLayer, opening: &Opening, planes: &[&Plane]) -> Vec<usize> {
+    let Some(&first) = planes.iter().flat_map(|plane| &plane.features).min() else { return Vec::new() };
+    let (min, max) = opening.region.bounds();
+    let rings: Pieces = vec![std::iter::once(&opening.region.outline).chain(&opening.region.islands).cloned().collect()];
+    let is_in = |cut: &CopperFeature| {
+        let (a, b) = cut.shape.aabb();
+        (0..2).all(|i| a[i] <= max[i] && b[i] >= min[i]) && {
+            let cut: Pieces = vec![rings_of(&cut.shape)];
+            // More than the rounding where they only touch
+            area_m2_of(&rings.overlay(&cut, OverlayRule::Intersect, FillRule::NonZero)) > 1.0e-3 * MIN_OPENING_AREA_M2
+        }
+    };
+    let cuts = layer.features.iter().enumerate().skip(first + 1);
+    cuts.filter(|(_, feat)| feat.polarity == Polarity::Clear && is_in(feat)).map(|(i, _)| i).collect()
+}
+
 fn is_pour(feat: &CopperFeature) -> bool {
     feat.role == FeatureRole::Pour && feat.polarity == Polarity::Dark
 }
@@ -241,6 +266,15 @@ fn copper_of(features: &[CopperFeature], is_in: impl Fn(&CopperFeature) -> bool)
         copper = copper.overlay(&shapes, rule, FillRule::Positive);
     }
     copper
+}
+
+/// The outlines of what is drawn as `shape`, each with the holes in it. An arc is many pieces that overlap.
+pub fn outlines_of(shape: &CopperShape) -> Vec<Vec<Vec<[f64; 2]>>> {
+    let rings = rings_of(shape);
+    match shape {
+        CopperShape::Polygon { .. } if !rings.is_empty() => vec![rings],
+        _ => rings.into_iter().map(|ring| vec![ring]).collect(),
+    }
 }
 
 /// Outlines go around to the left, and holes to the right.

@@ -7,7 +7,7 @@ use visualiser_ui::ui::{self, Tone, icons};
 use super::{BOARD_MIN_WIDTH, InspectorLeftTab, PcbImportPage, canvas::HoveredItem};
 use crate::highlight::Highlight;
 use pcb_import::{
-    CopperShape, ImportProblem, MissingPart, geometry::hypot2, triangulate::polygon_signed_area,
+    CopperShape, ImportProblem, MissingPart, Polarity, geometry::hypot2, triangulate::polygon_signed_area,
 };
 
 impl PcbImportPage {
@@ -17,15 +17,17 @@ impl PcbImportPage {
             .leave(BOARD_MIN_WIDTH + 220.0)
             .show(ui, |ui| {
                 self.loader_ui(ui);
-                use InspectorLeftTab::{Layers, Search, Stackup};
-                self.board_tabs_ui(ui, &[Layers, Search, Stackup]);
+                use InspectorLeftTab::{Layers, Levels, Search, Stackup};
+                self.board_tabs_ui(ui, &[Layers, Levels, Search, Stackup]);
             });
         ui::Split::right("pcb_inspector:entity")
             .default_size(270.0)
             .min_size(220.0)
             .leave(BOARD_MIN_WIDTH)
             .show(ui, |ui| {
-                ui::panel_stack(ui, "pcb_inspector:entity_scroll", |ui| self.entity_ui(ui));
+                ui::panel_stack(ui, "pcb_inspector:entity_scroll", |ui| {
+                    if self.shows_elements() { self.element_ui(ui) } else { self.entity_ui(ui) }
+                });
             });
         ui::main_area(ui, |ui| {
             // Its height is fixed, so that the board stays in place when the pointer moves over it
@@ -178,7 +180,8 @@ impl PcbImportPage {
                             .spacing([8.0, 4.0])
                             .show(ui, |ui| {
                                 ui.weak("Type");
-                                ui.strong(format!("{:?}", f.role));
+                                let role = format!("{:?}", f.role);
+                                ui.strong(if f.polarity == Polarity::Clear { "Cut-out" } else { &role });
                                 ui.end_row();
 
                                 ui.weak("Layer");
@@ -338,6 +341,7 @@ impl PcbImportPage {
     pub(super) fn board_tabs_ui(&mut self, ui: &mut egui::Ui, tabs: &[InspectorLeftTab]) {
         let label = |tab: InspectorLeftTab| match tab {
             InspectorLeftTab::Layers => "Layers",
+            InspectorLeftTab::Levels => "Levels",
             InspectorLeftTab::Search => "Search",
             InspectorLeftTab::Stackup => "Stackup",
         };
@@ -348,6 +352,7 @@ impl PcbImportPage {
         sub_tab_bar(ui, &mut self.left_tab, &tabs);
         match self.left_tab {
             InspectorLeftTab::Search => self.search_tab_ui(ui),
+            InspectorLeftTab::Levels => self.levels_tab_ui(ui),
             tab => ui::panel_stack(ui, ("pcb_import:board_tab", label(tab)), |ui| {
                 ui::panel_body(ui, |ui| match tab {
                     InspectorLeftTab::Stackup => self.stackup_panel_ui(ui),
@@ -459,10 +464,19 @@ impl PcbImportPage {
                     ));
                 }
             } else {
-                ui.weak("Hover over board to inspect features, click to highlight net");
+                ui.weak(if self.shows_elements() {
+                    "Hover over board to inspect elements, click to select one"
+                } else {
+                    "Hover over board to inspect features, click to highlight net"
+                });
             }
             if self.hovered_item.is_some() || self.highlight.is_some() {
                 ui.separator();
+            }
+            if let Some(text) = self.hovered_element_text().filter(|_| self.shows_elements()) {
+                ui.separator();
+                ui.strong(text);
+                return;
             }
             match &self.hovered_item {
                 Some(HoveredItem::Drill(d_idx)) => {

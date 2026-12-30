@@ -19,6 +19,9 @@ use pcb_import::{FeatureRole, Polarity, geometry::hypot2};
 /// How much of the board is shown around what the view moves to (metres).
 const FOCUS_MARGIN_M: f64 = 1.0e-3;
 
+/// Closer than this to a small thing counts as on it (points).
+const REACH_PX: f64 = 8.0;
+
 /// What the cursor is hovering over or has pinned on the 2D/3D board canvas.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum HoveredItem {
@@ -44,11 +47,14 @@ impl PcbImportPage {
         let layers = self.board.layers.iter().enumerate().filter(|(i, _)| is_on(*i));
         text += &format!(". Copper layers: {}", quoted(&mut layers.map(|(_, layer)| layer.name.as_str())));
         match highlight {
-            Highlight::None => {}
+            Highlight::None | Highlight::Faded => {}
             Highlight::Nets(nets) => {
                 text += &format!(". Highlighted nets: {}", quoted(&mut nets.iter().map(String::as_str)));
             }
             Highlight::Component(name) => text += &format!(". Highlighted component: \"{name}\""),
+        }
+        if self.shows_elements() {
+            text += &format!(". {}", self.elements_description());
         }
         text
     }
@@ -62,7 +68,8 @@ impl PcbImportPage {
         } else {
             "Top View"
         };
-        let title = format!("{} — {side}", self.board.name);
+        let level = if self.shows_elements() { ", Elements" } else { "" };
+        let title = format!("{} — {side}{level}", self.board.name);
         ui::title_bar(ui, &title, |ui| {
             // From the right
             ui.selectable_value(&mut self.view_mode, ViewMode::View3d, "3D");
@@ -189,8 +196,10 @@ impl PcbImportPage {
         let is_typing = ui.memory(|m| m.focused().is_some());
         if !is_typing && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.clear_highlight();
+            self.levels.clear_selection();
             self.is_focused = false;
         }
+        self.poll_elements(ui.ctx());
         let highlight = self.shown_highlight();
 
         // Both views move, so that the other one is there too when it is opened
@@ -231,9 +240,14 @@ impl PcbImportPage {
                 && let Some(hpos) = frame.response.hover_pos()
             {
                 let (hit, hit_xy) = self.hit_test_3d(&frame, hpos);
-                self.hovered_item = hit;
+                self.hovered_item = hit.filter(|_| !self.shows_elements());
                 self.cursor_board_m = hit_xy;
+                if self.shows_elements() {
+                    let places = self.places_3d(&frame, hpos);
+                    self.levels.hover(&places, (REACH_PX * frame.meters_per_pixel).min(0.5e-3));
+                }
             } else {
+                self.levels.hover(&[], 0.0);
                 self.hovered_item = None;
                 self.cursor_board_m = None;
             }
@@ -247,6 +261,11 @@ impl PcbImportPage {
                 pixels_per_m: 1.0 / frame.meters_per_pixel,
                 is_3d: true,
             };
+            if self.shows_elements() {
+                // The line of sight goes up if the eye is below the board
+                let middle = frame.unproject_ray(frame.rect.center());
+                self.draw_elements(&painter, &colors, &view, middle.is_some_and(|(_, dir)| dir[2] > 0.0));
+            }
             let pins = self.show_pad_labels.then(|| self.draw_pin_names(&painter, &colors, &view, show_solver_overlay));
             self.draw_selected_item(&painter, &colors, &view);
             if show_solver_overlay {
@@ -320,9 +339,13 @@ impl PcbImportPage {
 
         // Update hover cursor & hit test
         self.cursor_board_m = resp.hover_pos().map(to_board);
-        self.hovered_item = self
-            .cursor_board_m
-            .and_then(|bp| self.hit_test(bp, 8.0 / self.view_scale));
+        if self.shows_elements() {
+            self.hovered_item = None;
+            let places = self.cursor_board_m.map(|p| self.places_2d(p)).unwrap_or_default();
+            self.levels.hover(&places, REACH_PX / self.view_scale);
+        } else {
+            self.hovered_item = self.cursor_board_m.and_then(|bp| self.hit_test(bp, REACH_PX / self.view_scale));
+        }
 
         ui::describe_view(ui, &resp, "Board in 2D", || self.board_description(&highlight));
 
@@ -457,12 +480,15 @@ impl PcbImportPage {
             }
         }
 
-        // 5. Optional solver overlay (only on Impedance tab)
+        // 5. What was found on the board, then the solver overlay (only on Impedance tab)
         let view = BoardView {
             project: &|[x, y, _]| Some(to_screen([x, y])),
             pixels_per_m: self.view_scale,
             is_3d: false,
         };
+        if self.shows_elements() {
+            self.draw_elements(&painter, &colors, &view, self.flip_bottom);
+        }
         let has_names = self.show_pad_labels && self.view_scale >= 12_000.0;
         let pins = has_names.then(|| self.draw_pin_names(&painter, &colors, &view, show_solver_overlay));
         self.draw_selected_item(&painter, &colors, &view);
@@ -587,6 +613,13 @@ impl PcbImportPage {
     }
 
     fn apply_inspector_click(&mut self) {
+        if self.shows_elements() {
+            self.levels.click();
+            if !self.levels.is_anything_hovered() {
+                self.clear_highlight();
+            }
+            return;
+        }
         match self.hovered_item.clone() {
             Some(item) if self.selected_item.as_ref() != Some(&item) => self.highlight_item(item),
             _ => self.clear_highlight(),
@@ -594,6 +627,9 @@ impl PcbImportPage {
     }
 
     fn short_hover_tag(&self) -> Option<String> {
+        if self.shows_elements() {
+            return self.hovered_element_text();
+        }
         match self.hovered_item.as_ref()? {
             HoveredItem::Drill(i) => {
                 let d = self.board.drills.get(*i)?;
