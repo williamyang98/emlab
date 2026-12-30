@@ -2,8 +2,6 @@
 //!
 //! 2D follows the design ([`quick`]), as it takes well under 0.1 s. 3D runs when it is asked to ([`fdtd`]), and goes on
 //! whichever tab shows. The 3D Workbench has the shell of the other 3D pages, and the page draws the rest.
-//!
-//! @design(line_page)
 
 mod calculator;
 mod designer;
@@ -80,6 +78,15 @@ impl Source {
         match self {
             Self::Solver2d => "2D",
             Self::Fdtd3d => "3D",
+        }
+    }
+
+    fn help(self) -> &'static str {
+        match self {
+            Self::Solver2d => "A cut across the line, at low frequencies. It is solved again by itself after each change",
+            Self::Fdtd3d => {
+                "A pulse along a piece of the line, which measures it over frequency. It only runs when you start it"
+            }
         }
     }
 

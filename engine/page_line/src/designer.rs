@@ -1,8 +1,6 @@
 //! The panels that edit the design: the board on the left, and the sizes and both meshers in the middle.
 //!
 //! The 3D drawing of the board turns to the size being edited in the middle, and marks the one being pointed at.
-//!
-//! @design(line_page)
 
 mod guard;
 mod tables;
@@ -192,7 +190,9 @@ impl LineDesigner {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let mut has_guard = line.coplanar_guard.is_some();
-            if ui::checkbox(ui, &mut has_guard, "Coplanar guard").changed() {
+            let help = "Ground copper on both sides of the traces, on the same layer. It lowers the impedance, and its \
+                        sizes get a panel below the traces.";
+            if ui::checkbox(ui, &mut has_guard, "Coplanar guard").on_hover_text(help).changed() {
                 let guard_width_m = Some(line.trace_bottom_width_m());
                 line.coplanar_guard =
                     has_guard.then_some(CoplanarGuard { gap_m: 0.25e-3, guard_width_m, stitching: None });

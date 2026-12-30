@@ -154,8 +154,8 @@ An app, a command or a binding for another language. It may skip layers: a scrip
 without a design.
 
 Pages for the workbench have their own steps in
-[Contributing](./contributing.md#adding-a-new-workbench-page) and their own
-[style guide](./egui_style_guide.md).
+[Contributing](./contributing.md#adding-a-new-workbench-page), and guides for
+[what they should do](./designing_a_page.md) and [how they look](./egui_style_guide.md).
 
 ## The Python library
 

@@ -11,7 +11,7 @@ use visualiser_ui::ui::{
     icons,
     layer_table::{
         COPPER_THICKNESS, Column, DielectricsTable, Grid, HEADER_HEIGHT, ROW_HEIGHT, Unit, copper_thickness, layer_cell,
-        length, select_with, size_unit_picker, table,
+        length, name_cell, select_with, size_unit_picker, table,
     },
     theme,
 };
@@ -113,7 +113,8 @@ fn trace_columns(config: &ViaConfig) -> (Vec<TraceColumn>, Vec<Column>) {
             Column {
                 title: "Width W",
                 unit: Unit::Size,
-                help: "Width of the trace. Grey is solved or follows the other trace; edit it to set your own.",
+                help: "Width of the trace. A wider one has a lower impedance. Grey is solved or follows the other trace; \
+                       edit it to set your own.",
                 width: [66.0, 100.0],
             },
         ),
@@ -235,7 +236,7 @@ fn trace_gap_cell(
     let unit = fields.unit;
     fields.watch_as(ui, what, |ui| {
         let (response, edited) = length(ui, unit, is_own, gap_m, 0.05e-3..=3.0e-3);
-        name(&response, format!("{kind} gap on L{layer}"));
+        name_cell(ui, &response, format!("{kind} gap on L{layer}"));
         select_with(&response, layer, selected);
         edited
     })
@@ -403,7 +404,7 @@ fn shape_combo(ui: &mut Ui, label: &str, now: AntipadShape, is_own: bool) -> (Re
 fn pour_cell(ui: &mut Ui, config: &mut ViaConfig, layer: usize, selected: &mut Option<usize>) {
     let mut poured = config.stackup.layers[layer].is_ground();
     let response = ui::checkbox(ui, &mut poured, "");
-    name(&response, format!("Pour on L{layer}"));
+    name_cell(ui, &response, format!("Pour on L{layer}"));
     select_with(&response, layer, selected);
     if response.changed() {
         let content = if poured { CopperContent::SIGNAL_AND_GROUND } else { CopperContent::SIGNAL };
@@ -427,7 +428,7 @@ fn trace_cell(ui: &mut Ui, config: &mut ViaConfig, layer: usize, selected: &mut 
                 ui.selectable_value(&mut picked, Some(end), end_name(end)).on_hover_text(help);
             }
         });
-    name(&combo.response, format!("Trace on L{layer}"));
+    name_cell(ui, &combo.response, format!("Trace on L{layer}"));
     select_with(&combo.response, layer, selected);
     if picked != now
         && let Some(end) = picked
@@ -479,7 +480,7 @@ fn width_cell(
         ui.allocate_ui(vec2(ui.available_width() - ICON_WIDTH, theme::CONTROL_HEIGHT), |ui| {
             let is_own = matches!(before, TraceWidth::FixedM(_));
             let (response, edited) = length(ui, unit, is_own, width_m, 0.05e-3..=4.0e-3);
-            name(&response, format!("Width on L{layer}"));
+            name_cell(ui, &response, format!("Width on L{layer}"));
             select_with(&response, layer, selected);
             response.on_hover_text(now);
             if let Some(width_m) = edited {
@@ -515,16 +516,18 @@ fn pad_cell(ui: &mut Ui, config: &mut ViaConfig, layer: usize, selected: &mut Op
     let is_needed = config.needs_pad(layer);
     let mut is_kept = is_needed || config.keeps_unused_pad(layer);
     let checkbox = ui.add_enabled_ui(!is_needed, |ui| ui::checkbox(ui, &mut is_kept, "")).inner;
-    name(&checkbox, format!("Pad on L{layer}"));
     select_with(&checkbox, layer, selected);
     if checkbox.changed() {
         config.edit_layer(layer, |own| own.pad = Some(is_kept));
     }
-    if is_needed {
-        checkbox.on_disabled_hover_text("Needed: a trace joins the via here, or its barrel ends");
+    let checkbox = if is_needed {
+        checkbox.on_disabled_hover_text("Needed: a trace joins the via here, or its barrel ends")
     } else if is_kept && !config.has_pad(layer) {
-        checkbox.on_hover_text("Left out, as it would touch the ground copper: make the antipad wider than the pad");
-    }
+        checkbox.on_hover_text("Left out, as it would touch the ground copper: make the antipad wider than the pad")
+    } else {
+        checkbox
+    };
+    name_cell(ui, &checkbox, format!("Pad on L{layer}"));
     if !config.has_pad(layer) {
         return;
     }
@@ -536,7 +539,7 @@ fn pad_cell(ui: &mut Ui, config: &mut ViaConfig, layer: usize, selected: &mut Op
             length(ui, unit, is_own, diameter_m, 0.2e-3..=2.5e-3)
         });
         let response = if let Some(why) = problem { response.on_hover_text(why) } else { response };
-        name(&response, format!("Pad diameter on L{layer}"));
+        name_cell(ui, &response, format!("Pad diameter on L{layer}"));
         select_with(&response, layer, selected);
         if edited.is_some() {
             config.edit_layer(layer, |own| own.pad_diameter_m = edited);
@@ -554,7 +557,7 @@ fn antipad_cell(ui: &mut Ui, config: &mut ViaConfig, layer: usize, selected: &mu
             length(ui, unit, is_own, diameter_m, 0.3e-3..=5.0e-3)
         });
         let response = if let Some(why) = problem { response.on_hover_text(why) } else { response };
-        name(&response, format!("Antipad on L{layer}"));
+        name_cell(ui, &response, format!("Antipad on L{layer}"));
         select_with(&response, layer, selected);
         if edited.is_some() {
             config.edit_layer(layer, |own| own.antipad_diameter_m = edited);
@@ -568,6 +571,7 @@ fn shape_cell(ui: &mut Ui, config: &mut ViaConfig, layer: usize, selected: &mut 
     fields.watch_as(ui, Editing::LayerAntipad { layer }, |ui| {
         let label = format!("Antipad shape on L{layer}");
         let (response, picked) = shape_combo(ui, &label, config.antipad_shape_at(layer), is_own);
+        name_cell(ui, &response, label);
         select_with(&response, layer, selected);
         if picked.is_some() {
             config.edit_layer(layer, |own| own.antipad_shape = picked);

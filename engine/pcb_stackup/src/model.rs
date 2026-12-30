@@ -116,7 +116,15 @@ impl DielectricPreset {
         }
     }
 
-    /// At about 10 GHz, from the data sheets. FR-4 and solder mask differ a lot between makers, so theirs are typical.
+    /// At about 10 GHz, from the data sheets:
+    ///
+    /// - FR-4 differs a lot between makers, from about 0.015 to 0.025.
+    /// - [RO4350B](https://rogerscorp.com/advanced-electronics-solutions/ro4000-series-laminates/ro4350b-laminates)
+    /// - [RO4003C](https://www.rogerscorp.com/advanced-electronics-solutions/ro4000-series-laminates/ro4003c-laminates)
+    /// - [Megtron 6](https://industrial.panasonic.com/ww/products/pt/megtron/megtron6), at 12 GHz
+    /// - [Polyimide](https://insulectro.com/wp-content/uploads/2025/04/Pyralux-AP-Laminate-Data-Sheet-2-25.pdf), as
+    ///   Pyralux AP
+    /// - [Solder mask](https://www.taiyo-hd.co.jp/_cms/wp-content/uploads/2016/02/nepcon2015_8.pdf), usual ones at 1 GHz
     pub fn loss_tangent(self) -> f32 {
         match self {
             Self::Fr4 | Self::SolderMask => 0.02,

@@ -82,7 +82,8 @@ impl App {
 }
 
 /// On all tabs of a page, every control has a name, and no two buttons or checkboxes of a panel share one. Otherwise
-/// neither a screen reader nor the assistant can tell them apart.
+/// neither a screen reader nor the assistant can tell them apart. What a design is made of, in the Calculator, also has a
+/// help text.
 fn check_names(page: PageId) {
     let mut app = App::new(page);
     let is_page = |name: &str| PageId::ALL.iter().any(|page| page.title() == name);
@@ -111,6 +112,10 @@ fn check_names(page: PageId) {
             let is_only_value = !matches!(item.role, Role::Button | Role::Tab) && item.value.contains(&item.name);
             if item.name.is_empty() || is_only_value {
                 problems.insert(format!("{shown}: {:?} without a name, {:?} {:?}", item.role, item.value, item.help));
+            }
+            let is_input = matches!(item.role, Role::SpinButton | Role::ComboBox | Role::CheckBox | Role::Slider);
+            if shown == "Calculator" && is_input && item.help.is_empty() {
+                problems.insert(format!("{shown}: {:?} {:?} without a help text", item.role, item.name));
             }
             let is_same = |other: &&Item| {
                 (other.role, other.panel, &other.name) == (item.role, item.panel, &item.name)

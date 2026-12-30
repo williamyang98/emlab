@@ -14,7 +14,7 @@ use visualiser_ui::ui::{
     icons,
     layer_table::{
         COPPER_THICKNESS, Column, DielectricsTable, Grid, Place, Unit, copper_thickness, is_edited, layer_cell, length,
-        number, select_with, size_unit_picker, table,
+        name_cell, number, select_with, size_unit_picker, table,
     },
     theme,
 };
@@ -46,7 +46,9 @@ pub(super) fn search_button(ui: &mut Ui, line: &LineConfig, param: LineParam, fi
         Some(_) => "2D is looking for a size",
         None => "This line can't be solved. Impedance says why",
     };
-    let response = response.on_hover_text(format!("Find {symbol} for the target")).on_disabled_hover_text(why_not);
+    let response = response
+        .on_hover_text(format!("Find the {symbol} that gives the target impedance in 2D. It only changes that size"))
+        .on_disabled_hover_text(why_not);
     name(&response, format!("Find {symbol}"));
     if response.clicked() {
         fields.clicked = Some(param);
@@ -72,8 +74,16 @@ fn trace_columns(line: &LineConfig) -> (Vec<TraceColumn>, Vec<Column>) {
     let size = |title, help| Column::shared(title, Unit::Size, help);
     let columns = [
         (true, TraceColumn::Layer, layer_column("Its number in the stackup")),
-        (true, TraceColumn::Width, size("Width W", "Width of a trace at the bottom of its copper")),
-        (line.has_pair_per_layer(), TraceColumn::PairGap, size("Gap S", "Between the edges of the traces of a layer")),
+        (
+            true,
+            TraceColumn::Width,
+            size("Width W", "Width of a trace at the bottom of its copper. A wider one has a lower impedance"),
+        ),
+        (
+            line.has_pair_per_layer(),
+            TraceColumn::PairGap,
+            size("Gap S", "Between the edges of the traces of a layer. Closer ones have a lower differential impedance"),
+        ),
         (
             line.broadside.is_some(),
             TraceColumn::Offset,
@@ -117,7 +127,7 @@ pub(super) fn traces_ui(
         let layers = line.signal_layers().unwrap_or_else(|_| vec![line.signal_layer_index]);
         let places: Vec<_> =
             (0..columns.len()).map(|i| i.checked_sub(1).map_or(Place::Layer, Place::Field)).collect();
-        let grid = Grid::shared(ui, &places, layers.len());
+        let grid = Grid::shared(ui, &columns, &places, layers.len());
         grid.header(ui, &columns, fields.unit);
         for (row, &layer) in layers.iter().enumerate() {
             grid.row(ui, "Traces on", row, layer, selected);
@@ -190,7 +200,7 @@ fn param_cell(
     let unit = fields.unit;
     let edited = fields.spotlight.watch(ui, LineSize::of(line, param), |ui| {
         let (response, edited) = length(ui, unit, true, value_m, range_m(param));
-        name(&response, format!("{symbol} on L{layer}"));
+        name_cell(ui, &response, format!("{symbol} on L{layer}"));
         select_with(&response, layer, selected);
         edited
     });
@@ -224,8 +234,8 @@ fn etch_cell(
 ) {
     let is_own = is_angle == matches!(line.trace_etch, TraceEtch::AngleDeg(_));
     let hover = line.trace_etch_factor().map(|factor| format!("Etch factor {factor:.2}"));
-    let finish = |response: Response, label: &str, selected: &mut Option<usize>| {
-        name(&response, format!("{label} on L{layer}"));
+    let finish = |ui: &Ui, response: Response, label: &str, selected: &mut Option<usize>| {
+        name_cell(ui, &response, format!("{label} on L{layer}"));
         select_with(&response, layer, selected);
         let response = match hover {
             Some(text) => response.on_hover_text(text),
@@ -245,7 +255,7 @@ fn etch_cell(
                 if is_edited(&response, before, degrees, 1) {
                     line.trace_etch = TraceEtch::AngleDeg(degrees);
                 }
-                finish(response, "Angle", selected);
+                finish(ui, response, "Angle", selected);
             } else {
                 let width_m = line.trace_bottom_width_m();
                 let range = 0.005e-3_f64.min(width_m)..=width_m;
@@ -253,7 +263,7 @@ fn etch_cell(
                 if let Some(top_m) = edited {
                     line.trace_etch = TraceEtch::TopWidthM(top_m);
                 }
-                finish(response, "Top width", selected);
+                finish(ui, response, "Top width", selected);
             }
         });
     });
@@ -277,7 +287,7 @@ pub(super) fn copper_ui(ui: &mut Ui, line: &mut LineConfig, selected: &mut Optio
     table(ui, "line:copper", |ui| {
         let traces = line.signal_layers().unwrap_or_default();
         let layers = line.stackup.copper_indices();
-        let grid = Grid::shared(ui, &places, layers.len());
+        let grid = Grid::shared(ui, &columns, &places, layers.len());
         grid.header(ui, &columns, fields.unit);
         for (row, layer) in layers.into_iter().enumerate() {
             grid.row(ui, "Layer", row, layer, selected);
@@ -315,7 +325,7 @@ fn fill_cell(ui: &mut Ui, line: &mut LineConfig, layer: usize, selected: &mut Op
                 ui.selectable_value(&mut is_hatched, choice, text(choice));
             }
         });
-    name(&combo.response, format!("Fill of L{layer}"));
+    name_cell(ui, &combo.response, format!("Fill of L{layer}"));
     select_with(&combo.response, layer, selected);
     if is_hatched != hatch.is_some() {
         *hatch = is_hatched.then_some(other);
@@ -349,7 +359,7 @@ pub(super) fn hatches_ui(ui: &mut Ui, line: &mut LineConfig, selected: &mut Opti
     ui::title_bar(ui, "Hatched Planes", |_| ());
     let is_pair = line.has_pair_per_layer();
     table(ui, "line:hatches", |ui| {
-        let grid = Grid::shared(ui, &places, layers.len());
+        let grid = Grid::shared(ui, &columns, &places, layers.len());
         grid.header(ui, &columns, unit);
         for (row, layer) in layers.into_iter().enumerate() {
             grid.row(ui, "Hatch of", row, layer, selected);
@@ -359,7 +369,7 @@ pub(super) fn hatches_ui(ui: &mut Ui, line: &mut LineConfig, selected: &mut Opti
             let mut field = |ui: &mut Ui, size: LineSize, label: &str, value_m: &mut f64, range_m| {
                 fields.spotlight.watch(ui, size, |ui| {
                     let (response, edited) = length(ui, unit, true, *value_m, range_m);
-                    name(&response, format!("{label} of L{layer}"));
+                    name_cell(ui, &response, format!("{label} of L{layer}"));
                     select_with(&response, layer, selected);
                     *value_m = edited.unwrap_or(*value_m);
                 });
@@ -386,7 +396,7 @@ pub(super) fn hatches_ui(ui: &mut Ui, line: &mut LineConfig, selected: &mut Opti
                             ui.selectable_value(&mut hatch.angle, angle, angle.label());
                         }
                     });
-                name(&combo.response, format!("Hatch angle of L{layer}"));
+                name_cell(ui, &combo.response, format!("Hatch angle of L{layer}"));
                 select_with(&combo.response, layer, selected);
             });
             grid.cell(ui, row, 5, |ui| {

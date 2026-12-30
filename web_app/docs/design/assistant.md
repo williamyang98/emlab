@@ -24,7 +24,7 @@ doesn't do yet is in [To Do](../todo/assistant).
 
 **No page is described a second time for the model.** egui already collects the name, value and help text of each control for
 screen readers (AccessKit), and the assistant reads that. So a new page works with it if its controls have
-[good names and help texts](#what-a-page-has-to-do).
+[good names and help texts](../guide/designing_a_page#a-page-explains-itself).
 
 All of it is in `engine/app_assistant/src`:
 
@@ -103,21 +103,6 @@ A model looks first. Then it explains, leads the user, or suggests values, and r
 - **They can let the model go on without asking**, with a checkbox on the card. That is for one tab, and ends with Stop, Undo all, or
   when they change a value there themselves.
 - **Only the user starts a long run**, such as 3D or the Optimiser.
-
-## What a page has to do
-
-This helps screen readers and tests as much as the assistant:
-
-1. **Every input has a name**: `labelled_by` the label beside it, or else `accessible_name`. An icon alone has one in words, which
-   says what it acts on: "Move L1 down".
-2. **A setting has a help text** that says what it does, and what a larger or smaller value changes. `setting_row` asks for one.
-3. **What is drawn by hand says what it shows**, with `describe_view`.
-4. **A solver reports its state**, with `report_solver`. `Following` and `Lazy3d` in `engine/design_runs` already do.
-5. **A page keeps its design** with `keep_state` at the start of its `ui`, so that Undo is exact. Without it, the user can't let the
-   model go on without asking.
-6. **A plot has its sections, helper lines and context** in its `PlotExport`.
-
-The test `gpu_every_page_has_names` opens every tab of the app, and fails if a control has no name. No test checks the help texts.
 
 ## Testing with agents
 

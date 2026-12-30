@@ -148,7 +148,8 @@ impl LinePage {
                 }
             })
             .response
-            .labelled_by(label);
+            .labelled_by(label)
+            .on_hover_text("What is varied along the plot. It changes nothing in the design");
         ui.add_space(4.0);
         let label = ui.label("Shows").id;
         egui::ComboBox::from_id_salt("line:curve_target")

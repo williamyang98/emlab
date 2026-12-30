@@ -141,6 +141,7 @@ pub fn compared_readings_ui(ui: &mut egui::Ui, config: &ViaConfig, runs: [Option
     let solvers = [ViaSolver::Cuts25d, ViaSolver::Fdtd3d];
     let columns = [0, 1].map(|i| ComparedColumn {
         title: solvers[i].name(),
+        help: solvers[i].help(),
         color: solver_color(solvers[i], true, dark),
         is_current: runs[i].is_some_and(|run| run.is_current),
     });

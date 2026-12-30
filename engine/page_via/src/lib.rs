@@ -1,5 +1,4 @@
 //! The Via page of the workbench: one design, and what 2.5D and 3D give for it, beside each other.
-//! @design(via_page)
 //!
 //! 2.5D follows the design ([`cuts`]), as it takes a fraction of a second. 3D runs when it is asked to ([`fdtd`]), and
 //! goes on whichever tab shows. The optimisers of both ([`optimisers`]) run beside that, and 3D does

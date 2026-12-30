@@ -164,7 +164,12 @@ impl LinePage {
             (Source::Solver2d, status.quick == Fit::Current),
             (Source::Fdtd3d, fdtd.is_none_or(|run| run.is_current)),
         ]
-        .map(|(source, is_current)| ComparedColumn { title: source.name(), color: source.color(dark), is_current });
+        .map(|(source, is_current)| ComparedColumn {
+            title: source.name(),
+            help: source.help(),
+            color: source.color(dark),
+            is_current,
+        });
         let modes = [quick, fdtd.map(|run| run.results.modes())];
         let mut rows = mode_rows(&self.design, &modes);
         let measured = fdtd.map(|run| run.results.signal_loss());
@@ -235,7 +240,10 @@ impl LinePage {
                 let can_run = self.validate_3d();
                 let mut response = ui
                     .add_enabled(can_run.is_ok(), button)
-                    .on_hover_text("Simulate the design as it is now in 3D. It goes on while you look at other tabs.");
+                    .on_hover_text(
+                    "Simulate the design as it is now in 3D. It goes on while you look at other tabs. A line with loss takes \
+                     up to three times as long, as it is compared with itself without the loss.",
+                );
                 if let Err(why) = can_run {
                     response = response.on_disabled_hover_text(why);
                 }

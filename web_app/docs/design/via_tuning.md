@@ -4,7 +4,7 @@ How the sizes of a via change what a signal sees, and how to find the ones that 
 optimiser in `engine/via_design/src/optimiser.rs`. Both do the same. They look at where the TDR curve is off, and change
 the sizes that show there.
 
-The [2.5D solver](./via_25d_solver) explains how the numbers are calculated, and [the Via page](./via_page) the app.
+The [2.5D solver](./via_25d_solver) explains how the numbers are calculated.
 Code that this page describes carries `@design(via_tuning)`.
 
 ## The goal

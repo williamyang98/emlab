@@ -157,8 +157,8 @@ A page is the front end of a design, in the same crate: the architecture guide s
    `engine/workbench_app` (`Cargo.toml`, with `features = ["ui"]`, and `PageId` in `src/app.rs`) and on
    the website's home page (a card in `web_app/src/views/HomeView.vue`).
 
-For how pages look and behave, follow `web_app/docs/guide/egui_style_guide.md` (egui Style Guide on the
-docs site).
+For what a page should do, follow `web_app/docs/guide/designing_a_page.md` (Designing a Page on the docs site), and for
+how it looks `web_app/docs/guide/egui_style_guide.md` (egui Style Guide).
 
 ### Browser build (`wasm32`)
 

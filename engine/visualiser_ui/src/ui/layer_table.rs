@@ -3,7 +3,7 @@
 //! Most have a row for a layer of the board, with the same number as in the list of layers. Selecting it in one place
 //! selects it in all.
 
-use egui::{Align, DragValue, Label, Layout, Rect, Response, RichText, Sense, Ui, UiBuilder, vec2};
+use egui::{Align, DragValue, Label, Layout, Rect, Response, RichText, Sense, Ui, UiBuilder, UiStackInfo, vec2};
 use pcb_stackup::{
     DielectricPreset, LengthUnit, PcbStackup, StackupLayerKind,
     ui::{loss_tangent_number, material_name, preset_label},
@@ -44,7 +44,7 @@ pub struct Column {
     /// With the symbol, if it has one, after the last space.
     pub title: &'static str,
     pub unit: Unit,
-    /// On hover.
+    /// On hover, also of the controls below it that have a [`name_cell`].
     pub help: &'static str,
     /// The least and most width, in a table of its own ([`Grid::new`]).
     pub width: [f32; 2],
@@ -142,7 +142,12 @@ pub struct Grid {
     top: f32,
     header_height: f32,
     columns: Vec<egui::Rangef>,
+    /// Of each column.
+    helps: Vec<&'static str>,
 }
+
+/// The tag of a cell that has the help of its column.
+const COLUMN_HELP: &str = "layer_table:column_help";
 
 impl Grid {
     /// Room for `rows` rows below a header with the titles of `columns`, beside a drawing of a width within `drawing`,
@@ -167,6 +172,7 @@ impl Grid {
         let left = rect.left() + PADDING;
         let mut x = left + between(drawing);
         let drawing = Rect::from_x_y_ranges(left..=x - MARGIN, rect.y_range());
+        let helps = columns.iter().map(|column| column.help).collect();
         let columns: Vec<_> = columns
             .iter()
             .map(|column| {
@@ -175,22 +181,24 @@ impl Grid {
                 span
             })
             .collect();
-        (Self { left: rect.left(), top: rect.top() + header_height, header_height, columns }, drawing)
+        (Self { left: rect.left(), top: rect.top() + header_height, header_height, columns, helps }, drawing)
     }
 
-    /// Room for `rows` rows below a header, with its columns in `places` of the [`SharedColumns`].
-    pub fn shared(ui: &mut Ui, places: &[Place], rows: usize) -> Self {
+    /// Room for `rows` rows below a header, with the `columns` in `places` of the [`SharedColumns`].
+    pub fn shared(ui: &mut Ui, columns: &[Column], places: &[Place], rows: usize) -> Self {
         let shared = SharedColumns::new(ui.available_width());
         let header_height = shared.header_height();
         let width = ui.available_width().max(PADDING + shared.width() + MARGIN);
         let size = vec2(width, header_height + rows as f32 * ROW_HEIGHT);
         let rect = ui.allocate_exact_size(size, Sense::hover()).0;
         let left = rect.left() + PADDING;
+        let helps = columns.iter().map(|column| column.help).collect();
         let columns = places.iter().map(|&place| {
             let span = shared.span(place);
             egui::Rangef::new(left + span.min, left + span.max)
         });
-        Self { left: rect.left(), top: rect.top() + header_height, header_height, columns: columns.collect() }
+        let columns = columns.collect();
+        Self { left: rect.left(), top: rect.top() + header_height, header_height, columns, helps }
     }
 
     pub fn header(&self, ui: &mut Ui, columns: &[Column], unit: LengthUnit) {
@@ -231,9 +239,9 @@ impl Grid {
             let lines = if is_one_line { 1.0 } else { 2.0 };
             let top = self.top - 0.5 * (self.header_height + lines * line);
             let rect = Rect::from_x_y_ranges(span, top..=top + line);
-            cell(ui, rect, |ui| ui.label(title).on_hover_text(column.help));
+            cell(ui, rect, "", |ui| ui.label(title).on_hover_text(column.help));
             if !under.is_empty() {
-                cell(ui, rect.translate(vec2(0.0, line)), |ui| ui.weak(under).on_hover_text(column.help));
+                cell(ui, rect.translate(vec2(0.0, line)), "", |ui| ui.weak(under).on_hover_text(column.help));
             }
         }
     }
@@ -276,7 +284,7 @@ impl Grid {
     /// The place of an icon beside the field of `column`.
     pub fn beside<R>(&self, ui: &mut Ui, row: usize, column: usize, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
         let right = self.columns[column].max;
-        cell(ui, self.rect(row, column).with_min_x(right).with_max_x(right + ICON_WIDTH), add_contents)
+        cell(ui, self.rect(row, column).with_min_x(right).with_max_x(right + ICON_WIDTH), "", add_contents)
     }
 
     /// One cell over all of `columns`.
@@ -289,17 +297,30 @@ impl Grid {
     ) -> R {
         let y = self.row_centre(row);
         let x = self.columns[*columns.start()].min..=self.columns[*columns.end()].max;
-        cell(ui, Rect::from_x_y_ranges(x, y - 0.5 * ROW_HEIGHT..=y + 0.5 * ROW_HEIGHT), add_contents)
+        let rect = Rect::from_x_y_ranges(x, y - 0.5 * ROW_HEIGHT..=y + 0.5 * ROW_HEIGHT);
+        cell(ui, rect, self.helps[*columns.start()], add_contents)
     }
 }
 
-/// Adds to `rect`, centred between its top and bottom.
-fn cell<R>(ui: &mut Ui, rect: Rect, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+/// Adds to `rect`, centred between its top and bottom. `help` is for [`name_cell`].
+fn cell<R>(ui: &mut Ui, rect: Rect, help: &'static str, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
     let layout = Layout::left_to_right(Align::Center);
-    let mut ui = ui.new_child(UiBuilder::new().max_rect(rect).layout(layout));
+    let info = UiStackInfo::default().with_tag_value(COLUMN_HELP, help);
+    let mut ui = ui.new_child(UiBuilder::new().max_rect(rect).layout(layout).ui_stack_info(info));
     ui.spacing_mut().item_spacing.x = 2.0;
     ui.spacing_mut().button_padding.x = 4.0;
     add_contents(&mut ui)
+}
+
+/// Names the control of a cell, which also gets the help of its column. Screen readers and the assistant only see the
+/// title of a column as a text somewhere above. A control with a help text of its own keeps that one for them, if it
+/// has it before this.
+pub fn name_cell(ui: &Ui, response: &Response, text: String) {
+    name(response, text);
+    let help = ui.stack().iter().find_map(|ui| ui.tags().get_downcast::<&'static str>(COLUMN_HELP));
+    if let Some(help) = help.filter(|help| !help.is_empty()) {
+        response.clone().on_hover_text(*help);
+    }
 }
 
 /// Selects `layer` once the user does something in one of its cells.
@@ -395,7 +416,7 @@ pub fn copper_thickness(ui: &mut Ui, stackup: &mut PcbStackup, layer: usize, sel
     let mut value = LengthUnit::Um.from_m(stackup.layers[layer].thickness_m);
     let field = DragValue::new(&mut value).speed(1.0).range(0.0..=210.0).max_decimals(1);
     let response = number(ui, true, field);
-    name(&response, format!("Thickness of L{layer}"));
+    name_cell(ui, &response, format!("Thickness of L{layer}"));
     select_with(&response, layer, selected);
     if response.changed() {
         stackup.layers[layer].thickness_m = LengthUnit::Um.to_m(value);
@@ -411,9 +432,19 @@ fn dielectric_columns() -> [Column; 7] {
     [
         LAYER,
         Column { title: "Material", unit: Unit::None, help: "Sets εr and tan δ", width: [78.0, 190.0] },
-        Column { title: "Height", unit: Unit::Size, help: "Thickness of the layer", width: [56.0, 90.0] },
+        Column {
+            title: "Height",
+            unit: Unit::Size,
+            help: "Thickness of the layer. A trace further from its plane has a higher impedance",
+            width: [56.0, 90.0],
+        },
         button(ICON_WIDTH),
-        Column { title: "εr", unit: Unit::None, help: "Dielectric constant, at 10 GHz", width: [50.0, 90.0] },
+        Column {
+            title: "εr",
+            unit: Unit::None,
+            help: "Dielectric constant, at 10 GHz. A higher one gives a lower impedance, and slower signals",
+            width: [50.0, 90.0],
+        },
         button(0.0),
         Column {
             title: "tan δ",
@@ -464,7 +495,7 @@ impl DielectricsTable {
         let layers: Vec<usize> = (0..stackup.layers.len()).filter(|&i| stackup.layers[i].is_dielectric()).collect();
         let columns = dielectric_columns();
         let grid = if is_shared {
-            Grid::shared(ui, &Self::PLACES, layers.len())
+            Grid::shared(ui, &columns, &Self::PLACES, layers.len())
         } else {
             Grid::new(ui, &columns, HEADER_HEIGHT[0], None, layers.len()).0
         };
@@ -476,7 +507,7 @@ impl DielectricsTable {
             grid.cell(ui, row, Self::HEIGHT, |ui| {
                 let own = &mut stackup.layers[layer];
                 let (response, edited) = length(ui, unit, true, own.thickness_m, 0.005e-3..=10.0e-3);
-                name(&response, format!("Height of L{layer}"));
+                name_cell(ui, &response, format!("Height of L{layer}"));
                 select_with(&response, layer, selected);
                 own.thickness_m = edited.unwrap_or(own.thickness_m);
             });
@@ -487,7 +518,7 @@ impl DielectricsTable {
             };
             grid.cell(ui, row, Self::EPSILON_R, |ui| {
                 let response = number(ui, true, DragValue::new(epsilon_r).speed(0.05).range(1.0..=20.0));
-                name(&response, format!("Dielectric constant of L{layer}"));
+                name_cell(ui, &response, format!("Dielectric constant of L{layer}"));
                 select_with(&response, layer, selected);
                 if response.changed() {
                     *material = material_name(*epsilon_r, *loss_tangent);
@@ -497,7 +528,7 @@ impl DielectricsTable {
                 let mut tan = loss_tangent.map_or(0.0, f64::from);
                 let field = loss_tangent_number(&mut tan, max_loss_tangent(f64::from(*epsilon_r)));
                 let response = number(ui, true, field);
-                name(&response, format!("Loss tangent of L{layer}"));
+                name_cell(ui, &response, format!("Loss tangent of L{layer}"));
                 select_with(&response, layer, selected);
                 if response.changed() {
                     *loss_tangent = (tan > 0.0).then_some(tan as f32);
@@ -524,7 +555,7 @@ fn material_combo(ui: &mut Ui, stackup: &mut PcbStackup, layer: usize, selected:
                 |p: &DielectricPreset| ui.selectable_label(material == p.name(), preset_label(*p)).clicked();
             DielectricPreset::ALL.into_iter().filter(|preset| clicked(preset)).last()
         });
-    name(&combo.response, format!("Material of L{layer}"));
+    name_cell(ui, &combo.response, format!("Material of L{layer}"));
     select_with(&combo.response, layer, selected);
     if let Some(preset) = combo.inner.flatten() {
         (*epsilon_r, *material) = (preset.epsilon_r(), preset.name().to_owned());

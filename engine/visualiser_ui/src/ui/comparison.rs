@@ -11,6 +11,8 @@ const GAP: f32 = 4.0;
 /// The results of one solver in a [`comparison_table`].
 pub struct ComparedColumn<'a> {
     pub title: &'a str,
+    /// What the solver does, and when it runs.
+    pub help: &'a str,
     pub color: Color32,
     /// The numbers of another design are grey.
     pub is_current: bool,
@@ -60,8 +62,9 @@ pub fn comparison_table(ui: &mut Ui, column_width: f32, columns: &[ComparedColum
         );
         ui.add_space(2.0);
     };
-    let titles = columns.iter().map(|column| RichText::new(column.title).strong().color(column.color));
-    let titles = titles.map(|title| (title, String::new()));
+    let titles = columns.iter().map(|column| {
+        (RichText::new(column.title).strong().color(column.color), column.help.to_owned())
+    });
     row(ui, RichText::new(""), "", titles.collect());
     for ComparedRow { label, help, cells } in rows {
         let cells = cells.iter().zip(columns).map(|(cell, column)| match cell {

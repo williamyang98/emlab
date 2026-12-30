@@ -130,6 +130,7 @@ pub fn mesher_3d_form(
                             less, and cost time.";
                 domain_changed |= setting_row(ui, label, help, |ui| {
                     // Rows are laid out from the right
+                    let last = pml_cells.len() - 1;
                     let numbers = pml_cells.iter_mut().enumerate().rev().map(|(axis, cells)| {
                         let number = DragValue::new(cells)
                             .speed(0.1)
@@ -139,7 +140,8 @@ pub fn mesher_3d_form(
                         ui.ctx().accesskit_node_builder(number.id, |node| {
                             node.set_label(format!("PML cells, axis {axis}"));
                         });
-                        number
+                        // The row gives it to the first of them
+                        if axis == last { number } else { number.on_hover_text(help) }
                     });
                     numbers.reduce(|a, b| a | b).expect("at least one axis")
                 })

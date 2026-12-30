@@ -26,6 +26,14 @@ impl ViaSolver {
         }
     }
 
+    /// What it does, and when it runs, for the title of its results.
+    pub fn help(self) -> &'static str {
+        match self {
+            Self::Cuts25d => "Cuts through the via, joined to a circuit. It is solved again by itself after each change",
+            Self::Fdtd3d => "The whole via in one simulation, to check 2.5D with. It only runs when you start it",
+        }
+    }
+
     fn core_label(self) -> &'static str {
         match self {
             Self::Cuts25d => "2.5D Core Z",

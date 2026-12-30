@@ -438,14 +438,14 @@ A trace then has a series impedance per metre, on top of its inductance. It is t
 **Good to know**
 - **Only the traces have it.** The barrel, pads and planes are short and wide. The barrel of a 1.6 mm board has about 0.07 Ω at 20 GHz, which is 0.006 dB.
 - **It holds above about 50 MHz**, where the skin is much thinner than the copper. Copper without thickness has no loss.
-- **In 3D, all copper has it**, also the barrel, pads and planes, with the conductivity of the layer of the entry trace. It [loses about as much](../validation/vias#loss-of-the-copper). Copper without thickness has a loss there too.
+- **In 3D, all copper has it**, also the barrel, pads and planes, with the conductivity of the layer of the entry trace. It [loses about as much](../validation/vias#loss-of-the-copper), and makes a run take 5 to 30 % longer. Copper without thickness has a loss there too.
 - The resistance also lifts the TDR along a trace: by about 0.6 Ω for a pair of 100 Ω.
 
 **In the code:** `rf_math::copper` for the surface, `copper_loss.rs` in `engine/electrostatic_2d/src/` for the squares, and `TraceCopper` in `cascade.rs`. The [Transmission Line page](../validation/lines#loss) and Python work out the dB/m of a line from the same squares, with `rf_math::LineLoss`.
 
 ## Looking at the circuit
 
-The [2.5D Workbench](./via_page#the-2-5d-workbench) shows it above the fields. Click a part to see how its value was
+The 2.5D Workbench of the Via page shows it above the fields. Click a part to see how its value was
 worked out, which is from `Via25dResults::working` in `working.rs`.
 
 `ViaNetworkModel::circuit` in `circuit.rs` gives the circuit as a list, from port 1 to port 2. Each part says what it

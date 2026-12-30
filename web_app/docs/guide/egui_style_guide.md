@@ -3,14 +3,15 @@
 Visual, layout, and interaction standards for `egui` pages, shared UI crates (`visualiser_ui`,
 `electrostatic_2d_ui`, `pcb_stackup`), and custom 2D/3D viewports in the workbench.
 
-Use these rules for any new page or widget. In short:
+What a page should do, such as when a solver runs and what each tab is for, is in [Designing a Page](./designing_a_page). This is how it
+looks. In short:
 
 1. **A page is columns of panels.** Each panel has a tinted title bar and 1 px edges, whether it is beside
    or below another ([Layout](#layout-splits-panels-and-groups)).
 2. **Colours, sizes and text styles come from `visualiser_ui::ui`**, never from a page
    ([Theme](#_1-theme-colours-light-dark-system)).
 3. **Reuse the shared form and run controls** instead of writing them again ([Forms](#forms),
-   [Runs](#_5-explicit-run-dirty-state-feedback)).
+   [Runs](#_5-runs-and-old-results)).
 4. **What can be selected, and what a dock holds, is the same on every page**
    ([Workbench](#_6-workbench-viewport-docks)).
 5. **Look at the result in both themes** before finishing ([Inspection](#_9-visual-inspection-iterating-on-ui)).
@@ -89,10 +90,9 @@ different from what you fill in. Use the plain egui widget unless the table name
   `PlotExport` of all that the plot shows: curves, helper lines, shaded areas and sections.
 - **A copied plot says what it is of**: the solver, the sizes, and whether it is still the design. Add that as the `context`,
   in `ui::cartesian_plot_with` or the `PlotExport`.
-- **Every large view that is drawn by hand has a name and says what it shows**, for those who can't see it: screen readers,
-  tests and the [assistant](../design/assistant). Call `ui::describe_view` with a name that never changes, and what is in the
-  view now: its size, layers and selection. `copy_data_button` does it for a plot. In the test of a page,
-  `kittest::views_without_name` finds those that were forgotten.
+- **Every large view that is drawn by hand [says what it shows](./designing_a_page#a-page-explains-itself).** Call
+  `ui::describe_view` with a name that never changes, and what is in the view now: its size, layers and selection.
+  `copy_data_button` does it for a plot. In the test of a page, `kittest::views_without_name` finds those that were forgotten.
 - The palette button at the right of the view bar, or `Ctrl+Shift+G`, opens the style gallery, with
   every colour and control in both themes. A host draws its window with `StyleGallery::window_ui`.
 
@@ -165,9 +165,6 @@ There are two rows, and no third:
 - **When the bar is too narrow, shared tabs and tools become icons**, and the page's own tabs keep their
   titles. The bar tells its tools with `is_narrow`, and the steps per frame and progress go if they have no room. An icon alone needs a name for screen readers and a hover
   text that starts with it.
-- **A control without a label of its own gets a name**, for screen readers, tests and the
-  [assistant](../design/assistant). With a label beside it, use `.labelled_by(label.id)`. Otherwise use
-  `.accessible_name("Remove L1")`, which says what it acts on, as each row has the same button.
 
 ### Layout: Splits, Panels and Groups
 
@@ -293,33 +290,25 @@ The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
     that only this design has.
   - Put settings in `ui::SettingGrid`, which gives all forms of a column the same columns and field width, so that the
     fields of one panel line up with those of the next. `ui::setting_row` is for a single setting.
-  - Give every setting help on hover that says what it is and what changing it does
-    (`ui::setting_row`, `ui::LengthSetting`).
+  - Give every setting [help on hover](./designing_a_page#a-page-explains-itself) (`ui::setting_row`, `ui::LengthSetting`). The cells of
+    a table get that of their column with `layer_table::name_cell`.
 
 ---
 
-## 5. Explicit Run & Dirty-State Feedback
+## 5. Runs and Old Results
 
-- **Prefer explicit run/calculate over auto-solving on every edit.** Keep editable draft state
-  separate from the last solved configuration (auto-solving only on initial page load or when
-  loading a preset).
-- **What takes less than 0.2 s, also in a browser, may follow every edit** instead, without a button.
-  Measure it in a release build first. Solve in the background, so that a drag stays smooth, and keep
-  the last results until the new ones are there. Use `design_runs::Following` for it.
+When a solver runs, and what happens to its old results, is in
+[Designing a Page](./designing_a_page#fast-runs-by-itself-slow-waits-for-the-user). This is how it looks:
+
+- **A run that the user starts has a `ui::filled_button`**, with `ICON_PLAY_ARROW`, below the results that it is for.
 - **Pause or Cancel, never "Stop".** `Pause` holds a run that `Start` picks up again: it is in the
   toolbar (`ui::playback_bar`), which looks the same in every view. `Cancel` ends a run or search
   for good (`ui::cancel_button`): it takes the place of the button that started it meanwhile.
-- **Make stale/dirty state obvious**:
-  - Highlight modified inputs with a `Tone::Warn` border (`ui::with_dirty_outline`),
-    and make `Calculate` a `ui::filled_button` while there is something to calculate.
-  - Display a clear status indicator (`ui::tone_chip`) in the title bar of the results when the draft
-    diverges from the last solve, falling back to live analytical/closed-form previews when available.
-- **Finding one size for a target**:
-  - Put an `ICON_SEARCH` button beside each size that can reach the target. There is no search tab.
-  - Where solves are quick, as in 2D on the Transmission Line page, the button changes the size at once
-    (`engine/page_line/src/size_search.rs`), and a curve over one size (`size_curve.rs`) shows the rest.
-  - Where the page has an optimiser of several parameters, as the [Via page](../design/via_page#the-optimiser) has, the
-    buttons run that on one parameter.
+- **Old numbers are grey and italic** (`ui::comparison_table`), and a `ui::tone_chip` in the title bar of the results says how the
+  solvers are doing.
+- **Finding one size for a target has an `ICON_SEARCH` button** beside each size that can reach it. There is no search tab.
+- **Outlines tell what is wrong with a field**: `ui::with_tone_outline` with `Tone::Fail` for a size that can't be made.
+
 
 ---
 
@@ -404,9 +393,7 @@ palette and the stackup model/editor from `pcb_stackup`:
 
 ## 8. Responsiveness & WASM Portability
 
-- Never block the UI thread on native or `wasm32` (`PIT-005`). Run heavy work on the CPU as a
-  job of the [job pool](../design/web_workers), which uses threads or Web Workers, and step a 3D FDTD on the
-  GPU without blocking.
+- [Never block the window](./designing_a_page#never-block-the-window). What breaks in a browser is in `PIT-005`.
 - Keep a `gpu_common::profiler::session` open during a calculation, so the `Profiler` tab records it. Jobs of the
   [pool](../design/web_workers#profiling-the-jobs) show up in it by themselves.
 - Check UI changes on both native and `wasm32-unknown-unknown` targets with `cargo clippy`.

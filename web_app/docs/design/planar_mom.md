@@ -58,7 +58,7 @@ runs all three again for solid planes. Steps 1 and 6 need none of them.
 - **Cut it into cells.** The traces and each hatched plane are flat sheets, seen from above. Each of their cells is copper or
   opening. Those with copper get the unknowns of the method of moments.
 - **Add the ground that links fence vias.** With vias along the guards, a strip of copper runs along each hatched plane below
-  them, over the bars and openings, [as in 3D](./line_page#hatched-planes-in-3d). The vias themselves aren't there.
+  them, over the bars and openings, [as in 3D](./line_solvers#hatched-planes-in-3d). The vias themselves aren't there.
 
 ### Step 3: the charge, for the capacitance
 
@@ -236,7 +236,7 @@ The rest of this part is the maths behind the steps, for those who want to check
   The pictures show the whole period.
 - **It is much finer than the wave.** Within a period, all of the line is at nearly the same moment of the wave, so the
   charge can be solved as if it stood still, and the current as if it were steady. This stops being true at about an
-  eighth of a wavelength per period, where [3D also stops](./line_page#hatched-planes-in-3d). Above that, the line has no
+  eighth of a wavelength per period, where [3D also stops](./line_solvers#hatched-planes-in-3d). Above that, the line has no
   single impedance.
 
 Planar solvers for whole boards use the method of moments too, but also have the frequency, radiation, and vias as currents that
@@ -428,7 +428,7 @@ wider than the copper is thick: 12 % for bars of 50 µm and copper of 35 µm.
 
 ## Compared with 3D
 
-The [3D solver](./line_page#hatched-planes-in-3d) shares nothing with this but the design: it cuts the openings into the copper,
+The [3D solver](./line_solvers#hatched-planes-in-3d) shares nothing with this but the design: it cuts the openings into the copper,
 sends a pulse down the line and measures it at two ports. **What it can't tell us is who is right**, as it has an error of its
 own, from its cells and ports.
 

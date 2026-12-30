@@ -206,6 +206,7 @@ impl LinePage {
         let of = |source| solved.iter().find(|one| one.source == source);
         let columns = sources.map(|source| ComparedColumn {
             title: source.name(),
+            help: source.help(),
             color: source.color(dark),
             is_current: of(source).is_none_or(|one| one.is_current),
         });

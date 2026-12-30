@@ -87,7 +87,7 @@ print(f"3D to 2D: {np.median(measured.dielectric_db_per_m / in_2d.dielectric_db_
 ```
 
 It takes longer because it runs the line again without each loss, to
-[compare them](../design/line_page#what-each-solver-gives).
+[compare them](../design/line_solvers#loss-in-3d).
 
 ## Comparing with a formula
 
@@ -204,7 +204,7 @@ print(f"the last one in 3D: {in_3d.z0_ohms:.1f} ohm")
 The share of copper doesn't set the impedance: a finer hatch is closer to solid. Bars are at 45° to the line, or along and
 across it with `angle_deg=0`. `shift_m` moves the trace sideways from where bars cross, and pairs stay centred.
 
-3D places its ports over copper [by itself](../design/line_page#hatched-planes-in-3d). It measures a hatched line at lower
+3D places its ports over copper [by itself](../design/line_solvers#hatched-planes-in-3d). It measures a hatched line at lower
 frequencies than a solid one. To see what only the hatch changes, give the solid line the same pulse and read it over the same
 frequencies:
 
