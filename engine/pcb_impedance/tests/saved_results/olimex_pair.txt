@@ -1,0 +1,103 @@
+trace /TD+ /TD- length=25.5411339801
+path from=LAN_CON1.1 to=U4.29 branches=3.0256177044 across_copper=0
+path from=LAN_CON1.2 to=U4.28 branches=2.4982509468 across_copper=0
+cut at=0.9324764427 length=1.8649528854 place=12.9504768803,12.9475231197 layer=7 width=0.1524 gap=0.4288074469 reach=6 ohms=120.9784168647 common_ohms=47.7961414502 eps_eff=2.9559128904 borrowed=none
+cut at=2.7974293282 length=1.8649528854 place=11.7187930756,13.1251069244 layer=7 width=0.1524 gap=0.1529287081 reach=6 ohms=111.1400784491 common_ohms=78.2615431633 eps_eff=2.9904403159 borrowed=none
+cut at=4.6623822136 length=1.8649528854 place=11.2214,14.9032158793 layer=7 width=0.1524 gap=0.1524 reach=6 ohms=110.0434079394 common_ohms=73.1971974335 eps_eff=3.0012640529 borrowed=none
+cut at=6.527335099 length=1.8649528854 place=12.8852587298,15.5656 layer=7 width=0.1524 gap=0.1524 reach=6 ohms=110.9969839247 common_ohms=69.1815854965 eps_eff=2.9997219167 borrowed=none
+cut at=8.3922879845 length=1.8649528854 place=13.9138,16.6554339192 layer=7 width=0.1524 gap=0.1524 reach=2.7 ohms=107.1931384961 common_ohms=57.6953092855 eps_eff=3.0038961299 borrowed=none
+cut at=10.2572408699 length=1.8649528854 place=14.4999557451,18.4104 layer=7 width=0.1524 gap=0.1524 reach=2.7 ohms=109.8106861148 common_ohms=63.4553397002 eps_eff=3.0076954099 borrowed=none
+cut at=12.1221937553 length=1.8649528854 place=16.32426,17.9545862285 layer=7 width=0.1524 gap=0.1524 reach=2.7 ohms=111.3991040237 common_ohms=69.073664332 eps_eff=3.0089183532 borrowed=none
+cut at=13.9871466408 length=2.5271815863 place=16.2565843622,17.45917 layer=7 width=0.1524 gap=0.6646343328 reach=2.9 ohms=164.7675917557 common_ohms=51.5605373133 eps_eff=2.9771592244 borrowed=none
+cut at=18.5514677185 length=2.3522056195 place=18.7471552004,16.8410903224 layer=1 width=0.1524 gap=0.3955942212 reach=6 ohms=146.561737818 common_ohms=55.161645431 eps_eff=2.9562958124 borrowed=none
+cut at=20.4066470892 length=2.2712943697 place=20.5010498679,16.1888945 layer=1 width=0.1524 gap=0.154389 reach=2.7 ohms=111.7368079216 common_ohms=67.1687305699 eps_eff=3.0011822017 borrowed=none
+cut at=24.7382668412 length=2.2457822065 place=20.6879100481,18.2578344789 layer=7 width=0.1524 gap=0.1855010931 reach=2.7 ohms=115.4701720929 common_ohms=58.1019946476 eps_eff=2.9878440052 borrowed=none
+via at=15.5818517843 place=17.969,16.695 layers=7,1 drill=0.4 pads=1:0.7,3:0.7,5:0.7,7:0.7 antipad=1.2200556858 zone=0.6334419591 parts=11 ohms=62.6970778555 core_ohms=87.0663054352 coupling_ff=16.0514553368,25.8777386526 return_vias=15.895,16.353
+via at=21.7503517736 place=21.7625,17.026 layers=1,7 drill=0.4 pads=1:0.7,3:0.7,5:0.7,7:0.7 antipad=1.2538829176 zone=0.6441669398 parts=11 ohms=63.8037568482 core_ohms=85.4025627658 coupling_ff=12.3255684163,16.3475942171 return_vias=
+stub at=0 net=/TD+ place=12.466,14.344 layer=7 length=0 ff=255.1853144247
+stub at=0.5045946063 net=/TD+ place=12.62556025,13.90743975 layer=7 length=0 ff=1.7308136508
+stub at=0.6055980263 net=/TD- place=13.22499775,12.03800225 layer=7 length=0 ff=2.0522422695
+stub at=13.1598482733 net=/TD+ place=15.514,17.491 layer=7 length=0 ff=74.7461478064
+stub at=13.3830032641 net=/TD+ place=15.514,17.268704 layer=7 length=0 ff=2.4832432209
+stub at=14.0105855397 net=/TD- place=17.1350795,17.623 layer=7 length=0 ff=3.4966877
+stub at=14.5042818441 net=/TD- place=17.576,17.491 layer=7 length=0 ff=80.8523543326
+stub at=14.965660819 net=/TD- place=18.00777,17.41523 layer=7 length=0 ff=6.7727596517
+stub at=15.5818517843 net=/TD- place=18.44516,16.97784 layer=7 length=0.2199132 ff=13.6462687308
+stub at=17.1268517843 net=/TD+ place=17.6476,16.7086 layer=1 length=0.078846 ff=4.97587141
+stub at=17.1268517843 net=/TD- place=18.53787,16.58795 layer=1 length=0.0550669305 ff=3.5195219509
+stub at=21.7503517736 net=/TD+ place=21.483,16.861 layer=1 length=1.0602378564 ff=158.9704266863
+stub at=21.7503517736 net=/TD- place=22.0672,16.988 layer=1 length=0.9964922672 ff=136.8587520247
+stub at=23.2953517736 net=/TD+ place=21.2036,17.1404 layer=7 length=0.4861253403 ff=93.5449988885
+stub at=23.2953517736 net=/TD- place=22.17642,16.988 layer=7 length=0.3302 ff=76.6765228952
+stub at=25.5411339801 net=/TD+ place=20.344,18.856 layer=7 length=0 ff=21.3379953998
+stub at=25.5411339801 net=/TD- place=20.844,18.856 layer=7 length=0 ff=24.6807010592
+pulse at=0.0167204456 ohms=89.5108620479
+pulse at=0.5834270164 ohms=91.1350100439
+pulse at=1.1501335872 ohms=94.6536470824
+pulse at=1.716840158 ohms=99.2333492154
+pulse at=2.2811231846 ohms=103.710943481
+pulse at=2.8445486789 ohms=107.1515204968
+pulse at=3.4079741732 ohms=109.2348733424
+pulse at=3.9709638133 ohms=110.2030940659
+pulse at=4.5333724231 ohms=110.512230504
+pulse at=5.095781033 ohms=110.5255822333
+pulse at=5.6582059197 ohms=110.4133139888
+pulse at=6.2207590762 ohms=110.2092730351
+pulse at=6.7833122326 ohms=109.9123732313
+pulse at=7.345865389 ohms=109.555918417
+pulse at=7.908106745 ohms=109.2171305023
+pulse at=8.4702689038 ohms=108.9861923197
+pulse at=9.0324310625 ohms=108.914718612
+pulse at=9.5944227453 ohms=109.0015883786
+pulse at=10.156229734 ohms=109.2101456731
+pulse at=10.7180367227 ohms=109.5062627877
+pulse at=11.2798253941 ohms=109.900184944
+pulse at=11.8415182009 ohms=110.4430409947
+pulse at=12.4032110077 ohms=111.1580566351
+pulse at=12.9649038146 ohms=111.9169219343
+pulse at=13.5291071039 ohms=112.3286689477
+pulse at=14.0937879189 ohms=111.7549996668
+pulse at=14.6584687338 ohms=109.5332892274
+pulse at=15.2231495487 ohms=105.3657138805
+pulse at=15.7493911368 ohms=99.6394306158
+pulse at=16.2086925768 ohms=93.4146357349
+pulse at=16.6679940168 ohms=88.0659449121
+pulse at=17.1273991718 ohms=84.8316651244
+pulse at=17.6940690393 ohms=84.5113539981
+pulse at=18.2607389068 ohms=87.3274539931
+pulse at=18.8274087744 ohms=92.8414550269
+pulse at=19.3940786419 ohms=99.8935863029
+pulse at=19.9571327962 ohms=106.7091576201
+pulse at=20.5195490753 ohms=111.3572867683
+pulse at=21.0819653544 ohms=112.4641800647
+pulse at=21.6443816334 ohms=109.718316199
+pulse at=22.12311191 ohms=103.8405673601
+pulse at=22.58241335 ohms=96.1788660118
+pulse at=23.04171479 ohms=88.2568355825
+pulse at=23.5477501397 ohms=81.3898812174
+pulse at=24.1114203774 ohms=76.4159964896
+pulse at=24.675090615 ohms=73.5905717013
+pulse at=25.2387608527 ohms=72.6578423747
+pulse at=25.8024310903 ohms=73.0761170145
+pulse at=26.366101328 ohms=74.32349001
+pulse at=26.9297715657 ohms=76.1420151968
+pulse at=27.4934418033 ohms=78.5662449264
+pulse at=28.057112041 ohms=81.7117107576
+pulse at=28.6207822787 ohms=85.484832593
+pulse at=29.1844525163 ohms=89.4439008889
+pulse at=29.748122754 ohms=92.9541215458
+pulse at=30.3117929917 ohms=95.5602257977
+pulse at=30.8754632293 ohms=97.2760438671
+pulse at=31.439133467 ohms=98.5236750112
+pulse at=32.0028037047 ohms=99.7955658491
+wave ghz=5 s11=0.1000435937,0.0783133737 s21=0.7595160605,0.6379605385
+wave ghz=10 s11=-0.1118562701,-0.8773615298 s21=0.0320215814,0.4655099776
+wave ghz=15 s11=-0.4699356604,-0.719039739 s21=-0.5108092088,0.034875222
+wave ghz=20 s11=-0.0697272481,-0.0475343695 s21=-0.9496559954,0.3017152383
+caveat '/TD+' is profiled from LAN_CON1.1 to U4.29. Its 3.0 mm of branches to R13.2, TVS2.2, TVS1.3 count as open, without the parts at their ends.
+caveat '/TD-' is profiled from LAN_CON1.2 to U4.28. Its 2.5 mm of branches to R12.2, TVS2.1, TVS1.4 count as open, without the parts at their ends.
+caveat A via has no ground via within 2.5 mm of it. One was assumed at that distance, so its impedance is higher than shown.
+caveat +3.3V counts as ground here. That takes capacitors from there to ground near the trace.
+caveat The copper of Net-(LAN_CON1-Shield) doesn't count as ground, and carries no return current.
+caveat Only 1 return via(s): radial parallel-plate radiation is modelled (open-plane Z_pp), but finite board-edge cavity resonances are omitted; check with 3D.
+caveat Only 2 return via(s): radial parallel-plate radiation is modelled (open-plane Z_pp), but finite board-edge cavity resonances are omitted; check with 3D.

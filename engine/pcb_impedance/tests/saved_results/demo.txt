@@ -1,0 +1,109 @@
+trace SIG1 length=22.5334271247
+path from=none to=none branches=0 across_copper=0
+cut at=0.2450229581 length=0.4900459162 place=0.2450229581,0 layer=0 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=0.7350688742 length=0.4900459162 place=0.7350688742,0 layer=0 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=1.2251147904 length=0.4900459162 place=1.2251147904,0 layer=0 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=1.7151607066 length=0.4900459162 place=1.7151607066,0 layer=0 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=2.2052066227 length=0.4900459162 place=2.2052066227,0 layer=0 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=2.6952525389 length=0.5359877208 place=2.6952525389,0 layer=0 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=3.1852984551 length=0.4441041115 place=3.1852984551,0 layer=0 width=0.34 gap=none reach=6 ohms=115.3617476853 common_ohms=none eps_eff=2.8598743875 borrowed=none
+cut at=3.6753443712 length=0.4900459162 place=3.6753443712,0 layer=0 width=0.34 gap=none reach=6 ohms=115.3617476853 common_ohms=none eps_eff=2.8598743875 borrowed=none
+cut at=4.1653902874 length=0.4900459162 place=4.1653902874,0 layer=0 width=0.34 gap=none reach=6 ohms=115.3617476853 common_ohms=none eps_eff=2.8598743875 borrowed=none
+cut at=4.6554362036 length=0.5972434603 place=4.6554362036,0 layer=0 width=0.34 gap=none reach=6 ohms=115.3617476853 common_ohms=none eps_eff=2.8598743875 borrowed=none
+cut at=5.1454821197 length=0.382848372 place=5.1454821197,0 layer=0 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=5.6355280359 length=0.4900459162 place=5.6355280359,0 layer=0 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=6.1255739521 length=0.4900459162 place=6.088794193,0.088794193 layer=0 width=0.34 gap=none reach=3.2 ohms=50.9943953552 common_ohms=none eps_eff=3.1939385243 borrowed=none
+cut at=6.6156198682 length=0.4900459162 place=6.4353089835,0.4353089835 layer=0 width=0.34 gap=none reach=3.2 ohms=50.9790188428 common_ohms=none eps_eff=3.1922542565 borrowed=none
+cut at=7.1056657844 length=0.4900459162 place=6.7818237739,0.7818237739 layer=0 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=7.5957117006 length=0.4900459162 place=7.1283385643,1.1283385643 layer=0 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=8.0857576167 length=0.4900459162 place=7.4748533547,1.4748533547 layer=0 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=8.5758035329 length=0.4900459162 place=7.8213681451,1.8213681451 layer=0 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=9.0658494491 length=0.4900459162 place=8.2374223243,2 layer=0 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=9.5558953652 length=0.4900459162 place=8.7274682405,2 layer=0 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=10.0459412814 length=0.4900459162 place=9.2175141566,2 layer=0 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=10.5359871976 length=0.4900459162 place=9.7075600728,2 layer=0 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=11.0260331137 length=0.4900459162 place=10.197605989,2 layer=0 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=11.5160790299 length=0.4900459162 place=10.6876519051,2 layer=0 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=12.006124946 length=1.0673251368 place=11.1776978213,2 layer=0 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=15.3414271247 length=1.056 place=12.808,2 layer=6 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=15.8374271247 length=0.496 place=13.304,2 layer=6 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=16.3334271247 length=0.496 place=13.8,2 layer=6 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=16.8294271247 length=0.496 place=14.296,2 layer=6 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=17.3254271247 length=0.496 place=14.792,2 layer=6 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=17.8214271247 length=0.496 place=15.288,2 layer=6 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=18.3174271247 length=0.496 place=15.784,2 layer=6 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=18.8134271247 length=0.496 place=16.28,2 layer=6 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=19.3094271247 length=0.496 place=16.776,2 layer=6 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=19.8054271247 length=0.496 place=17.272,2 layer=6 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=20.3014271247 length=0.496 place=17.768,2 layer=6 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=20.7974271247 length=0.496 place=18.264,2 layer=6 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=21.2934271247 length=0.496 place=18.76,2 layer=6 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=21.7894271247 length=0.496 place=19.256,2 layer=6 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+cut at=22.2854271247 length=0.496 place=19.752,2 layer=6 width=0.34 gap=none reach=3.2 ohms=50.9768096411 common_ohms=none eps_eff=3.1921411099 borrowed=none
+via at=12.8284271247 place=12,2 layers=0,6 drill=0.3 pads=0:0.6,6:0.6 antipad=1.1 zone=0.55 parts=9 ohms=48.4275943601 core_ohms=63.7293250417 coupling_ff=0,0 return_vias=12,2.85;12,1.15
+gap from=3.0199215605 to=5.0165639145 layer=2 cells=800 ground_vias=0 ohms=138.3761696388 nh=1.2628626947
+pulse at=0.0160898732 ohms=51.1234719639
+pulse at=0.519475623 ohms=52.0687750673
+pulse at=1.0228613727 ohms=53.7266373342
+pulse at=1.5262471224 ohms=56.4440402669
+pulse at=2.0296328722 ohms=60.5397621144
+pulse at=2.5330186219 ohms=66.1381408038
+pulse at=3.0360267528 ohms=72.9363627512
+pulse at=3.4793995058 ohms=79.9849967884
+pulse at=3.9227722588 ohms=85.7174459679
+pulse at=4.3661450118 ohms=88.5078830233
+pulse at=4.8095177648 ohms=87.5932178685
+pulse at=5.2793545576 ohms=83.5529560591
+pulse at=5.7827403073 ohms=77.8416696376
+pulse at=6.2860119207 ohms=71.913522339
+pulse at=6.7893664383 ohms=66.6956608425
+pulse at=7.2927509248 ohms=62.5423783633
+pulse at=7.7961366745 ohms=59.4235744157
+pulse at=8.2995224243 ohms=57.1323622778
+pulse at=8.802908174 ohms=55.4332831286
+pulse at=9.3062939237 ohms=54.1389822197
+pulse at=9.8096796735 ohms=53.1263064412
+pulse at=10.3130654232 ohms=52.3277958358
+pulse at=10.8164511729 ohms=51.7124380353
+pulse at=11.3198369227 ohms=51.2685429281
+pulse at=11.8232226724 ohms=50.9791096421
+pulse at=12.3266084221 ohms=50.8016965223
+pulse at=12.829761865 ohms=50.6746985333
+pulse at=13.2585232002 ohms=50.5488180858
+pulse at=13.6872845354 ohms=50.4190398651
+pulse at=14.1160458706 ohms=50.3198008075
+pulse at=14.5467878692 ohms=50.2834847472
+pulse at=15.050173619 ohms=50.304588154
+pulse at=15.5535593687 ohms=50.3454197216
+pulse at=16.0569451184 ohms=50.3747108568
+pulse at=16.5603308682 ohms=50.3946322518
+pulse at=17.0637166179 ohms=50.4299673148
+pulse at=17.5671023676 ohms=50.4954652069
+pulse at=18.0704881174 ohms=50.5792178996
+pulse at=18.5738738671 ohms=50.6545948036
+pulse at=19.0772596168 ohms=50.7047203153
+pulse at=19.5806453666 ohms=50.7328571839
+pulse at=20.0840311163 ohms=50.7526088621
+pulse at=20.587416866 ohms=50.769995763
+pulse at=21.0908026157 ohms=50.7765595731
+pulse at=21.5941883655 ohms=50.7582125467
+pulse at=22.0975741152 ohms=50.7097464711
+pulse at=22.6009598649 ohms=50.6408529487
+pulse at=23.1043456147 ohms=50.5680250756
+pulse at=23.6077313644 ohms=50.5020350071
+pulse at=24.1111171141 ohms=50.4428452789
+pulse at=24.6145028639 ohms=50.3851859312
+pulse at=25.1178886136 ohms=50.3270372059
+pulse at=25.6212743633 ohms=50.2718151491
+pulse at=26.1246601131 ohms=50.2242667176
+pulse at=26.6280458628 ohms=50.1861159149
+pulse at=27.1314316125 ohms=50.1558882963
+pulse at=27.6348173623 ohms=50.131199797
+pulse at=28.138203112 ohms=50.1105052871
+pulse at=28.6415888617 ohms=50.0930442519
+pulse at=29.1449746115 ohms=50.0784319221
+wave ghz=5 s11=0.4246117204,-0.1356571947 s21=-0.1103090113,0.8136788567
+wave ghz=10 s11=-0.223227738,-0.5412454618 s21=-0.5238731399,-0.288955252
+wave ghz=15 s11=-0.5683044694,0.2097562035 s21=0.3391309585,-0.1889309789
+wave ghz=20 s11=0.2094270966,0.5333604415 s21=-0.1263602113,0.3490830902
+caveat Only 2 return via(s): radial parallel-plate radiation is modelled (open-plane Z_pp), but finite board-edge cavity resonances are omitted; check with 3D.

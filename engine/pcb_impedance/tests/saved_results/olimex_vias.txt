@@ -1,0 +1,111 @@
+trace /GPIO5\SPI_CS length=67.8525909849
+path from=EXT1.10 to=U6.29 branches=6.745638921 across_copper=0
+cut at=1.7022231106 length=3.4044462212 place=2.6641659692,24.862 layer=1 width=0.1524 gap=none reach=4.9 ohms=86.3032045044 common_ohms=none eps_eff=3.0386223847 borrowed=none
+cut at=5.1066693318 length=3.4044462212 place=5.6582922355,23.8714 layer=1 width=0.1524 gap=none reach=4.9 ohms=72.5016882294 common_ohms=none eps_eff=3.0292762392 borrowed=none
+cut at=8.511115553 length=3.4044462212 place=8.783,24.4338389915 layer=1 width=0.1524 gap=none reach=4.9 ohms=85.697072017 common_ohms=none eps_eff=3.1045450532 borrowed=none
+cut at=11.9155617741 length=3.4044462212 place=9.9895258445,27.3385258445 layer=1 width=0.1524 gap=none reach=6 ohms=83.8214007782 common_ohms=none eps_eff=3.0676780207 borrowed=none
+cut at=15.3200079953 length=3.4044462212 place=12.9547944355,28.3987944355 layer=1 width=0.1524 gap=none reach=6 ohms=85.3838790846 common_ohms=none eps_eff=3.0699395153 borrowed=none
+cut at=18.7244542165 length=4.0361991282 place=14.8182598393,30.323 layer=1 width=0.1524 gap=none reach=6 ohms=94.2268454864 common_ohms=none eps_eff=3.1714852716 borrowed=none
+cut at=24.6891371227 length=3.683845933 place=16.911,33.4247068885 layer=7 width=0.1524 gap=none reach=4.9 ohms=69.2958871062 common_ohms=none eps_eff=3.0323709212 borrowed=none
+cut at=27.8854152116 length=3.1962780889 place=16.911,36.6209849774 layer=7 width=0.1524 gap=none reach=4.9 ohms=69.3291882503 common_ohms=none eps_eff=3.0325484878 borrowed=none
+cut at=31.0816933005 length=3.9547169575 place=16.911,39.8172630664 layer=7 width=0.1524 gap=none reach=4.9 ohms=71.6415488405 common_ohms=none eps_eff=3.0290039907 borrowed=none
+cut at=36.4994722788 length=4.3900018367 place=16.784,43.2125447187 layer=5 width=0.1524 gap=none reach=6 ohms=62.2255068725 common_ohms=none eps_eff=4.4955200273 borrowed=none
+cut at=40.1870738217 length=3.6876015429 place=16.784,46.9001462615 layer=5 width=0.1524 gap=none reach=6 ohms=72.5299496928 common_ohms=none eps_eff=4.476972239 borrowed=none
+cut at=43.8746753646 length=3.6876015429 place=19.0493017026,48.992 layer=5 width=0.1524 gap=none reach=6 ohms=76.8599319346 common_ohms=none eps_eff=4.361759569 borrowed=/GPIO2\HS2_DATA0
+cut at=47.5622769074 length=3.6876015429 place=21.737,50.7358520213 layer=5 width=0.1524 gap=none reach=4.9 ohms=65.6762600174 common_ohms=none eps_eff=4.4711562668 borrowed=none
+cut at=51.2498784503 length=3.6876015429 place=21.737,54.4234535642 layer=5 width=0.1524 gap=none reach=4.9 ohms=62.0289943973 common_ohms=none eps_eff=4.490533083 borrowed=none
+cut at=54.9374799932 length=3.6876015429 place=21.737,58.111055107 layer=5 width=0.1524 gap=none reach=4.9 ohms=61.5073165934 common_ohms=none eps_eff=4.4998675727 borrowed=none
+cut at=58.625081536 length=3.6876015429 place=20.7635567475,61.3954432525 layer=5 width=0.1524 gap=none reach=4.9 ohms=71.2877618319 common_ohms=none eps_eff=4.4891338142 borrowed=none
+cut at=62.3126830789 length=4.7021797451 place=19.832,64.6971813564 layer=5 width=0.1524 gap=none reach=4.9 ohms=62.1095338033 common_ohms=none eps_eff=4.4999999953 borrowed=none
+cut at=67.5677022441 length=1.6515289323 place=22.2051112592,67.412 layer=1 width=0.762 gap=none reach=6 ohms=49.724085073 common_ohms=none eps_eff=3.2354903949 borrowed=none
+via at=21.0584302341 place=16.784,31.212 layers=1,7 drill=0.4 pads=1:0.7,3:0.7,5:0.7,7:0.7 antipad=1.2194311 zone=0.60971555 parts=9 ohms=46.0976320415 core_ohms=94.3907571559 coupling_ff=0,0 return_vias=15.641,31.085
+via at=33.4382712135 place=15.387,41.245 layers=7,5 drill=0.4 pads=1:0.7,3:0.7,5:0.7,7:0.7 antipad=1.385079276 zone=0.692539638 parts=6 ohms=37.6617125426 core_ohms=115.0084274726 coupling_ff=0,0 return_vias=15.133,39.543
+via at=65.1710620526 place=20.975,67.082 layers=5,1 drill=0.4 pads=1:0.7,3:0.7,5:0.7,7:0.7 antipad=3.0894 zone=1 parts=8 ohms=44.2406400089 core_ohms=85.1750639591 coupling_ff=0,0 return_vias=19.34,67.082;20.848,65.248
+stub at=0 net=/GPIO5\SPI_CS place=1.29,24.07 layer=1 length=0 ff=1370.9920260796
+stub at=0.5731804033 net=/GPIO5\SPI_CS place=1.69529975,24.47529975 layer=1 length=0 ff=0.8318999838
+stub at=20.7635585746 net=/GPIO5\SPI_CS place=16.57549425,31.00349425 layer=1 length=0 ff=2.4290574083
+stub at=22.8148007341 net=/GPIO5\SPI_CS place=16.911,31.5503705 layer=7 length=0 ff=2.308703966
+stub at=33.0914827135 net=/GPIO5\SPI_CS place=15.7337885,41.245 layer=7 length=0 ff=1.5211599513
+stub at=34.248142873 net=/GPIO5\SPI_CS place=15.59550575,41.45350575 layer=5 length=0 ff=1.9792545099
+stub at=45.0814426619 net=/GPIO5\SPI_CS place=20.256069,48.992 layer=5 length=0 ff=2.2820141092
+stub at=45.4719787843 net=/GPIO5\SPI_CS place=20.594,49.119 layer=5 length=0.6735 ff=604.561790823
+stub at=45.8544575683 net=/GPIO5\SPI_CS place=20.7297495,49.4452495 layer=5 length=0 ff=2.1973327743
+stub at=64.8764661648 net=/GPIO5\SPI_CS place=20.76649425,66.87388425 layer=5 length=0 ff=2.4053247129
+stub at=67.0491334849 net=/GPIO5\SPI_CS place=21.6865425,67.412 layer=1 length=0 ff=0.1420121666
+stub at=67.8525909849 net=/GPIO5\SPI_CS place=22.49,67.412 layer=1 length=0 ff=67.1717311461
+stub at=67.8525909849 net=/GPIO5\SPI_CS place=22.49,67.412 layer=1 length=3.6399945286 ff=374.7870691864
+pulse at=0.0164913154 ohms=24.0436233242
+pulse at=1.3923452289 ohms=18.2093990893
+pulse at=2.7681991424 ohms=22.7255282027
+pulse at=4.1451931219 ohms=32.5897306643
+pulse at=5.5231678437 ohms=43.2667519007
+pulse at=6.9000174148 ohms=53.0543282576
+pulse at=8.2611853394 ohms=61.2309092078
+pulse at=9.622353264 ohms=67.1987173866
+pulse at=10.9881353533 ohms=71.1974101508
+pulse at=12.3574580369 ohms=74.0582853622
+pulse at=13.7267405668 ohms=76.4319314214
+pulse at=15.0955587965 ohms=78.6059105064
+pulse at=16.4643770262 ohms=80.5458911904
+pulse at=17.8201067646 ohms=82.352100492
+pulse at=19.1668330615 ohms=84.0816938445
+pulse at=20.5135593585 ohms=84.7607154904
+pulse at=21.731594668 ohms=82.9855730233
+pulse at=22.9186401038 ohms=78.8682435515
+pulse at=24.2959115009 ohms=73.947963431
+pulse at=25.6731828981 ohms=69.74651397
+pulse at=27.0504319515 ohms=67.024042466
+pulse at=28.4276630259 ohms=65.5268497008
+pulse at=29.8050820591 ohms=64.6939589961
+pulse at=31.183118706 ohms=64.4450693654
+pulse at=32.5611553529 ohms=64.779919866
+pulse at=33.8538875725 ohms=65.3513110524
+pulse at=34.9861004424 ohms=65.56127175
+pulse at=36.1172518011 ohms=64.7852132013
+pulse at=37.2484031599 ohms=63.2185182263
+pulse at=38.3796295968 ohms=61.8781877126
+pulse at=39.5131216749 ohms=61.1038526497
+pulse at=40.646613753 ohms=60.4653970392
+pulse at=41.7801058311 ohms=59.9160469788
+pulse at=42.925180167 ohms=59.7984008878
+pulse at=44.0735448527 ohms=60.3906163689
+pulse at=45.2219095383 ohms=61.7115223786
+pulse at=46.3622510048 ohms=63.1089759066
+pulse at=47.4964800529 ohms=63.4941479745
+pulse at=48.630709101 ohms=62.318254768
+pulse at=49.764163064 ohms=59.9279389963
+pulse at=50.8959423464 ohms=57.2181419653
+pulse at=52.0277216288 ohms=54.9173668956
+pulse at=53.1594326058 ohms=53.1062404513
+pulse at=54.2900374018 ohms=51.7779600296
+pulse at=55.4206421978 ohms=51.2105597988
+pulse at=56.5512469938 ohms=51.4138069552
+pulse at=57.6829278036 ohms=52.1271642489
+pulse at=58.8148834608 ohms=53.2766488261
+pulse at=59.946839118 ohms=54.946291106
+pulse at=61.0780579502 ohms=57.3964672619
+pulse at=62.2086461108 ohms=60.6790944551
+pulse at=63.3392342714 ohms=63.8660283725
+pulse at=64.469822432 ohms=65.4799954809
+pulse at=65.6052621376 ohms=64.8466920389
+pulse at=66.8396061457 ohms=62.6748931347
+pulse at=68.1729452996 ohms=60.4227175619
+pulse at=69.5062844535 ohms=58.9494036735
+pulse at=70.8396236073 ohms=58.00378753
+pulse at=72.1729627612 ohms=57.1582289316
+pulse at=73.5063019151 ohms=56.3001611814
+wave ghz=5 s11=-0.6884003142,-0.0744290266 s21=-0.4297795005,0.5602468416
+wave ghz=10 s11=-0.829645641,-0.5422910804 s21=0.0168225784,-0.0637542304
+wave ghz=15 s11=-0.9252830412,-0.3160233643 s21=-0.0302499226,-0.0155172712
+wave ghz=20 s11=-0.9709800921,-0.2207652685 s21=0.001144254,-0.0006126545
+caveat '/GPIO5\SPI_CS' is profiled from EXT1.10 to U6.29. Its 6.7 mm of branches to UEXT1.10, R36.2 count as open, without the parts at their ends.
+caveat The plane has a gap from 43.1 to 46.5 mm that goes on for more than 6 mm beside the trace. The way of the return current round it isn't counted, so the impedance there is higher than shown.
+caveat The plane has a gap from 58.4 to 62.2 mm that goes on for more than 6 mm beside the trace. The way of the return current round it isn't counted, so the impedance there is higher than shown.
+caveat The plane has a gap from 41.5 to 44.2 mm that goes on for more than 6 mm beside the trace. The way of the return current round it isn't counted, so the impedance there is higher than shown.
+caveat The plane has a gap from 44.8 to 47.0 mm that goes on for more than 6 mm beside the trace. The way of the return current round it isn't counted, so the impedance there is higher than shown.
+caveat The plane has a gap from 47.2 to 57.0 mm that goes on for more than 6 mm beside the trace. The way of the return current round it isn't counted, so the impedance there is higher than shown.
+caveat A via has ground within 2.0 mm of it on fewer layers than its model needs. The ground that is further off is taken to reach it, so its impedance is higher than shown.
+caveat +3.3V counts as ground here. That takes capacitors from there to ground near the trace.
+caveat The copper of Net-(D5-K), Net-(R28-Pad1), Spare2 doesn't count as ground, and carries no return current.
+caveat Only 1 return via(s): radial parallel-plate radiation is modelled (open-plane Z_pp), but finite board-edge cavity resonances are omitted; check with 3D.
+caveat Only 2 return via(s): radial parallel-plate radiation is modelled (open-plane Z_pp), but finite board-edge cavity resonances are omitted; check with 3D.

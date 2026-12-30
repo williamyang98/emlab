@@ -90,6 +90,14 @@ npm --prefix web_app run build:pydocs && npm --prefix web_app run build:vitepres
 - **Slow tests.** Mark tests that take over a minute with `#[ignore = "slow: …"]`, and keep a quick test beside them that covers the same code.
 - **A scenario runs once.** `test_catalog/tests/catalog.rs` runs every scenario on [the list](#the-list-of-validation-tests) and checks what it declares. Add it to its page in [Validation](../validation/), too. Write a separate test only for something the catalog cannot check (such as comparing several runs). When a new test replaces old ones, delete the old ones in the same commit.
 
+### Saved results of traces on boards
+
+`engine/pcb_impedance/tests/saved_results.rs` compares ten traces on boards with results that are saved as text, to 8 digits. It says that something changed, and not whether it is right. The first line that differs is the first thing on the way of the signal that did. If a change is meant to be, save the new results in the same commit, and say what changed and why:
+
+```bash
+SAVE_RESULTS=1 cargo test --release -p pcb_impedance --test saved_results
+```
+
 ### The list of validation tests
 
 `engine/test_catalog` has one list of all validation tests: the 3D scenarios, the 2D ones, the vias, traces on boards and lines in several solvers (`engine/board_scenarios`), and what checks the job pool. `cargo test`, `bench_scenarios` and the [Tests page](#the-tests-page) take the tests from it, so none is defined twice. It doesn't depend on any UI:

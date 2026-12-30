@@ -1,0 +1,80 @@
+trace /RD+ length=11.9698331166
+path from=LAN_CON1.3 to=U4.31 branches=1.3526051224 across_copper=0
+cut at=0.9974860931 length=1.9949721861 place=15.1562503573,13.4087496427 layer=7 width=0.1524 gap=none reach=6 ohms=136.7768452853 common_ohms=none eps_eff=2.8323197933 borrowed=/TD-
+cut at=2.9924582792 length=1.9949721861 place=16.149,14.233432667 layer=7 width=0.1524 gap=none reach=6 ohms=81.5748322478 common_ohms=none eps_eff=3.0104483948 borrowed=/RD-
+cut at=4.9874304653 length=1.9949721861 place=15.761379241,15.718 layer=7 width=0.1524 gap=none reach=6 ohms=86.9062676969 common_ohms=none eps_eff=2.979142567 borrowed=none
+cut at=6.9824026514 length=1.9949721861 place=17.5985360599,16.099 layer=7 width=0.1524 gap=none reach=6 ohms=70.7356608304 common_ohms=none eps_eff=3.0239736648 borrowed=none
+cut at=8.9773748375 length=1.9949721861 place=19.4639825916,16.4117025916 layer=7 width=0.1524 gap=none reach=4.9 ohms=95.0765714692 common_ohms=none eps_eff=3.1544754731 borrowed=none
+cut at=10.9723470236 length=1.9949721861 place=19.7003436997,18.0061163003 layer=7 width=0.1524 gap=none reach=6 ohms=83.0483934577 common_ohms=none eps_eff=3.0625870087 borrowed=none
+stub at=0.5202005 net=/RD+ place=15.006,13.8237995 layer=7 length=0 ff=0.1571393222
+stub at=4.6130512242 net=/RD+ place=15.514,15.591 layer=7 length=0 ff=30.0331799416
+stub at=8.8130768363 net=/RD+ place=19.324,16.353 layer=7 length=0 ff=20.4100307967
+stub at=10.2175707513 net=/RD+ place=19.578,17.369 layer=7 length=0.16002 ff=227.7172235131
+stub at=11.9698331166 net=/RD+ place=19.344,18.856 layer=7 length=0 ff=17.9153090439
+pulse at=0.0170813629 ohms=77.3433963342
+pulse at=0.3510847195 ohms=82.6297765889
+pulse at=0.6850880761 ohms=87.5272228173
+pulse at=1.0190914327 ohms=91.5703100779
+pulse at=1.3530947893 ohms=94.3784378388
+pulse at=1.6870981458 ohms=95.7580973043
+pulse at=2.0203166785 ohms=95.7506919308
+pulse at=2.3442878613 ohms=94.599489771
+pulse at=2.6682590441 ohms=92.6607009208
+pulse at=2.992230227 ohms=90.3047309549
+pulse at=3.3162014098 ohms=87.846067652
+pulse at=3.6401725927 ohms=85.5124260217
+pulse at=3.9641437755 ohms=83.4395266847
+pulse at=4.2896775023 ohms=81.6876931544
+pulse at=4.6153464355 ohms=80.2610300011
+pulse at=4.9410153687 ohms=79.1277123725
+pulse at=5.2666843019 ohms=78.2381767717
+pulse at=5.5923532352 ohms=77.538306818
+pulse at=5.9180221684 ohms=76.9765230782
+pulse at=6.2417657432 ohms=76.5096838307
+pulse at=6.5650116042 ohms=76.1014383983
+pulse at=6.8882574652 ohms=75.7156946185
+pulse at=7.2115033262 ohms=75.3093064608
+pulse at=7.5347491872 ohms=74.8251601106
+pulse at=7.8579950482 ohms=74.1923254954
+pulse at=8.177031911 ohms=73.3323986891
+pulse at=8.4935207487 ohms=72.1762187087
+pulse at=8.8100095865 ohms=70.6852840233
+pulse at=9.1264984242 ohms=68.8717255391
+pulse at=9.442987262 ohms=66.8062045238
+pulse at=9.7594760997 ohms=64.6126948137
+pulse at=10.0774704674 ohms=62.4465561695
+pulse at=10.3986721096 ohms=60.465013876
+pulse at=10.7198737518 ohms=58.7992305559
+pulse at=11.041075394 ohms=57.5335178406
+pulse at=11.3622770362 ohms=56.6947209009
+pulse at=11.6834786784 ohms=56.2526856896
+pulse at=12.0046803206 ohms=56.1290950385
+pulse at=12.3258819628 ohms=56.2138460182
+pulse at=12.647083605 ohms=56.3855445515
+pulse at=12.9682852472 ohms=56.5331083073
+pulse at=13.2894868894 ohms=56.5731408014
+pulse at=13.6106885316 ohms=56.4601931189
+pulse at=13.9318901738 ohms=56.1863555336
+pulse at=14.253091816 ohms=55.7730527778
+pulse at=14.5742934582 ohms=55.2585349224
+pulse at=14.8954951004 ohms=54.6874027657
+pulse at=15.2166967426 ohms=54.1020439986
+pulse at=15.5378983848 ohms=53.5393082984
+pulse at=15.859100027 ohms=53.0289450688
+pulse at=16.1803016692 ohms=52.5931452021
+pulse at=16.5015033115 ohms=52.2463722736
+pulse at=16.8227049537 ohms=51.9942556136
+pulse at=17.1439065959 ohms=51.8323914529
+pulse at=17.4651082381 ohms=51.7453915769
+pulse at=17.7863098803 ohms=51.7079952267
+pulse at=18.1075115225 ohms=51.6874202847
+pulse at=18.4287131647 ohms=51.6484295154
+pulse at=18.7499148069 ohms=51.5597611579
+wave ghz=5 s11=0.40705338,0.1127560272 s21=-0.7390470242,-0.5247886434
+wave ghz=10 s11=0.3130758067,0.2957513123 s21=0.4540506236,0.7799696992
+wave ghz=15 s11=0.799485654,-0.112353824 s21=0.2634104705,-0.5280286273
+wave ghz=20 s11=0.8990286184,0.258737942 s21=-0.1809323142,0.3034233318
+caveat '/RD+' has no ground above or below it from 0.0 to 4.0 mm. The impedance there is that to /RD- and /TD- beside it, which reads too low: by 15 to 25 % in 3D simulations. For one trace of a pair, profile the pair instead.
+caveat '/RD+' is profiled from LAN_CON1.3 to U4.31. Its 1.4 mm of branches to R11.2, TVS3.1, TVS1.1 count as open, without the parts at their ends.
+caveat +3.3V counts as ground here. That takes capacitors from there to ground near the trace.
+caveat The copper of Net-(LAN_CON1-Shield) doesn't count as ground, and carries no return current.

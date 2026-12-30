@@ -151,34 +151,25 @@ trace of 0.34 mm that is h = 0.2 mm above its plane:
 
 ## How the work goes
 
-**Upwards, one level at a time.** Steps 1 to 6 put what is found today on the new levels, and change no result. What changes results
-comes after them, each as a small addition that goes up through the levels.
+**Upwards, one level at a time.** The steps up to Structures put what is found today on the new levels, and change no result. What changes
+results comes after them, each as a small addition that goes up through the levels.
 
 A level is done when
 
 1. the small boards made for it pass, also those that only just fail,
 2. what it finds on the demo boards and the Olimex board is saved, and compared in a test,
 3. a script can print what it found, what that was made from, and what was nearly found,
-4. **today's code uses it, with the same results.** Otherwise a mistake in how a level hands over its things only shows two levels later.
+4. **today's code uses it, with the same results** as in `engine/pcb_impedance/tests/saved_results.rs`. Otherwise a mistake in how a level hands over its things only shows two levels later.
 
 **If something is wrong later,** find the lowest level whose output is wrong. Add a test there that fails, and only then fix it. If all
 levels below are right, the mistake is in the newest one.
 
-**A change of the results has a commit of its own**, with the numbers before and after.
+**A change of the results has a commit of its own**, with the numbers before and after. The saved results are of ten traces, and only see
+what those have. If a step touches something that none of them has, add a trace with it first.
 
 ## Steps
 
-### 1. Board
-
-`pcb_import` has this level, with tests for damaged files, pads, drills, arcs, and the same board from KiCad and Gerber files.
-
-- **What:** save what the code of today gives, so that all steps after this one can be compared with it: the impedance of each piece, the TDR
-  curve and the caveats, for traces on both demo boards, the Olimex board and `data/boards/via_2_layer_differential`. Compare to
-  about nine digits, as the last one can change from run to run and between computers.
-- **Where:** `engine/pcb_impedance/tests`. The format in which the levels are saved can be tried here first.
-- **Done when** the test passes on CI, and fails if a constant such as `PAIR_REACH` in `engine/pcb_features/src/cut.rs` changes slightly.
-
-### 2. Elements
+### Rebuild Elements
 
 - **What:** trace segments, pads, vias with their pads and layers, planes, and the openings in the planes. All of them are found for the board,
   without a trace.
@@ -190,7 +181,7 @@ levels below are right, the mistake is in the newest one.
   that.
 - **Done when** the graph of a net, the vias and the gaps are made from elements.
 
-### 3. The levels on the page
+### The levels on the page
 
 This is early, as an opening in the wrong place is found quickest by looking at it.
 
@@ -199,7 +190,7 @@ This is early, as an opening in the wrong place is found quickest by looking at 
 - **Where:** `engine/page_pcb/src/overlay.rs` and `engine/page_pcb/src/layers.rs`. Read the [style guide](../guide/egui_style_guide) first.
 - **Done when** all elements can be shown, and a click on an opening of the demo board says which plane it is in and how large it is.
 
-### 4. Patterns
+### Rebuild Patterns
 
 - **What:** only pairs at first: two traces that run side by side. The names of their nets only choose between several. Today the names alone
   are used, in the page, so Python can't ask for the partner of a net.
@@ -207,7 +198,7 @@ This is early, as an opening in the wrong place is found quickest by looking at 
 - **Done when** the page takes its pairs from here, a script gets those of the Olimex board, and two nets with matching names that don't run
   side by side give a reason.
 
-### 5. Route
+### Rebuild Route
 
 - **What:** the way of the signal, with all that it meets in order: changes of layer and width, bends, pads, branches, and the openings that
   it crosses. `extract_trace_path` finds the way today, and the rest is found in several places. Bends are only listed, and not solved.
@@ -216,7 +207,7 @@ This is early, as an opening in the wrong place is found quickest by looking at 
 - **Where:** `engine/pcb_features/src/path.rs` and `engine/pcb_features/src/setup.rs`, and `engine/page_pcb/src/ports.rs` for the ports.
 - **Done when** `TraceFeatures::find` is made from the route, and a port can be moved to any place on the trace where it fits.
 
-### 6. Structures
+### Rebuild Structures
 
 - **What:** lines, stubs, gaps and transitions, as in `TraceFeatures` today, but each names what it was made from. The openings get their names
   here: an antipad belongs to a transition, and a gap to a line.
@@ -224,7 +215,7 @@ This is early, as an opening in the wrong place is found quickest by looking at 
 - **Done when** the check in `find_gaps` that a gap isn't an antipad is gone, copper on the route that no structure has is in a list, and a
   script can print the tree of a transition as [above](#how-to-see-what-went-wrong).
 
-### 7. Score and ignore
+### Score and ignore
 
 - **What:** a score for each structure and for the copper beside it, the tolerance in `TraceConfig`, and the list of what is ignored
   in `TraceFeatures`.
@@ -291,6 +282,6 @@ A guard counts as ground by its name alone, also without a single via.
 ## Open questions
 
 - **Is 1 % the right tolerance?** Board makers often promise 10 % or 5 %, so more may do, but the errors of the solver come on top.
-  *For step 7.*
+  *For the score.*
 - **Where does what is beside a line go?** It could be a list beside `way`, each with its stretch, or be part of a line. A guard can run past
-  several lines, which speaks for the list. *For step 6.*
+  several lines, which speaks for the list. *For Structures.*
