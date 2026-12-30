@@ -1,11 +1,6 @@
-//! Ucamco `.gbrjob` parser and multi-file Gerber + Excellon bundle loader into [`PcbBoard`].
-//!
-//! Works both from an in-memory file map ([`load_gerber_bundle`], WASM-safe and test-friendly)
-//! and from a directory on disk ([`load_gerber_dir`]).
+//! Ucamco `.gbrjob` files, and loading a bundle of Gerber and drill files into a [`PcbBoard`].
 
-use std::borrow::Cow;
 use std::collections::HashMap;
-use std::path::Path;
 
 use pcb_stackup::{DielectricKind, PcbStackup, StackupLayer};
 use serde::{Deserialize, Deserializer};
@@ -17,8 +12,8 @@ use crate::{
     connectivity::infer_missing_nets,
     error::PcbImportError,
     excellon::{DrillHit, ParsedDrillFile, parse_excellon},
+    files::{BadFiles, Source},
     geometry::CopperFeature,
-    kicad::load_kicad_pcb,
     gerber::{GerberFileFunction, Outline, find_file_function, parse_file_function, parse_gerber},
 };
 
@@ -205,32 +200,6 @@ pub fn load_gerber_bundle(
     load_sources(&sources, stackup_override, bad_files)
 }
 
-/// What to do with a file that belongs to the board, but can't be read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BadFiles {
-    /// Fail with the reason.
-    Reject,
-    /// Import the rest, and list the file in [`PcbBoard::import_problems`]. A board needs at least one
-    /// copper layer that can be read. No part of a bad file is used: a position in it may depend on the
-    /// one before, so that the copper after an unreadable line could be in the wrong place.
-    LeaveOut,
-}
-
-/// One file, with its text or why the file couldn't be opened.
-struct Source<'a> {
-    name: &'a str,
-    text: Result<Cow<'a, str>, String>,
-}
-
-impl Source<'_> {
-    fn text(&self) -> Result<&str, PcbImportError> {
-        match &self.text {
-            Ok(text) => Ok(text),
-            Err(e) => Err(PcbImportError::Unreadable(format!("can't be opened: {e}"))),
-        }
-    }
-}
-
 /// A copper file, or the place of one that couldn't be read.
 struct ParsedCopper {
     layer_num: usize,
@@ -243,7 +212,7 @@ fn base_name(path: &str) -> String {
     path.rsplit(['/', '\\']).next().unwrap_or(path).to_ascii_lowercase()
 }
 
-fn load_sources(
+pub(crate) fn load_sources(
     files: &[Source],
     stackup_override: Option<PcbStackup>,
     bad_files: BadFiles,
@@ -615,116 +584,6 @@ fn problem(file: &str, error: PcbImportError, missing: MissingPart) -> ImportPro
     ImportProblem { file: Some(file.to_owned()), reason: error.to_string(), missing }
 }
 
-/// A file that someone picked: its name, and its contents or why it couldn't be opened.
-pub type PickedFile = (String, Result<Vec<u8>, String>);
-
-/// Loads a board from picked files: a JSON manifest on its own, a KiCad board, or a bundle as in
-/// [`load_gerber_bundle`].
-pub fn load_board_files(
-    files: &[PickedFile],
-    stackup_override: Option<PcbStackup>,
-    bad_files: BadFiles,
-) -> Result<PcbBoard, PcbImportError> {
-    // Lossy, as comments may be in an older encoding. Anywhere else, the parsers reject the
-    // replacement character
-    let sources: Vec<Source> = files
-        .iter()
-        .map(|(name, bytes)| Source {
-            name,
-            text: bytes.as_ref().map(|b| String::from_utf8_lossy(b)).map_err(Clone::clone),
-        })
-        .collect();
-    if let [source] = sources.as_slice()
-        && source.name.to_ascii_lowercase().ends_with(".json")
-    {
-        return source.text().and_then(PcbBoard::from_json).map_err(|e| e.in_file(source.name));
-    }
-    let is_board = |s: &&Source| s.name.to_ascii_lowercase().ends_with(".kicad_pcb");
-    match sources.iter().filter(is_board).collect::<Vec<_>>()[..] {
-        [] => load_sources(&sources, stackup_override, bad_files),
-        [source] => {
-            let text = source.text().map_err(|e| e.in_file(source.name))?;
-            let mut board = load_kicad_pcb(source.name, text, stackup_override, bad_files)?;
-            // It has all that the others could add
-            for other in sources.iter().filter(|s| !is_board(s)) {
-                board.source_files.push(SourceFileInfo {
-                    filename: other.name.to_owned(),
-                    role: "Skipped, as there is a KiCad board".into(),
-                    item_count: 0,
-                });
-            }
-            Ok(board)
-        }
-        [first, second, ..] => Err(PcbImportError::Unreadable(format!(
-            "there are several KiCad boards, such as {} and {}: open one of them",
-            first.name, second.name
-        ))),
-    }
-}
-
-/// Loads the KiCad board in a folder, or else its Gerber files as in [`load_gerber_dir`].
-pub fn load_board_dir(
-    dir: &Path,
-    stackup_override: Option<PcbStackup>,
-    bad_files: BadFiles,
-) -> Result<PcbBoard, PcbImportError> {
-    let paths = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path());
-    let boards: Vec<PickedFile> = paths
-        .filter(|path| path.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("kicad_pcb")))
-        .filter_map(|path| Some((path.file_name()?.to_str()?.to_owned(), std::fs::read(&path).map_err(|e| e.to_string()))))
-        // A copy that KiCad saves while the board is being edited
-        .filter(|(name, _)| !name.starts_with("_autosave-"))
-        .collect();
-    if boards.is_empty() {
-        return load_gerber_dir(dir, stackup_override, bad_files);
-    }
-    load_board_files(&boards, stackup_override, bad_files)
-}
-
-/// Loads all Gerber, Excellon, and `.gbrjob` files from a directory on disk into a [`PcbBoard`].
-pub fn load_gerber_dir(
-    dir: &Path,
-    stackup_override: Option<PcbStackup>,
-    bad_files: BadFiles,
-) -> Result<PcbBoard, PcbImportError> {
-    let entries = std::fs::read_dir(dir)
-        .map_err(|e| PcbImportError::Unreadable(format!("can't open the folder {}: {e}", dir.display())))?;
-    let mut files: Vec<PickedFile> = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let lower = name.to_ascii_lowercase();
-        let is_supported = lower.ends_with(".gbr")
-            || lower.ends_with(".gbrjob")
-            || lower.ends_with(".drl")
-            || lower.ends_with(".xln")
-            || lower.ends_with(".gtl")
-            || lower.ends_with(".gbl")
-            || lower.ends_with(".gko")
-            || lower.ends_with(".gm1")
-            || (lower.contains(".g")
-                && lower
-                    .rsplit_once('.')
-                    .is_some_and(|(_, ext)| ext.starts_with('g') && ext.len() <= 3));
-        if !is_supported {
-            continue;
-        }
-        files.push((name.to_owned(), std::fs::read(&path).map_err(|e| e.to_string())));
-    }
-    if files.is_empty() {
-        return Err(PcbImportError::Unreadable(format!(
-            "no Gerber, drill or job files in {}",
-            dir.display()
-        )));
-    }
-    load_board_files(&files, stackup_override, bad_files)
-}
-
 /// Whether a file with this name can only be a Gerber file.
 fn has_gerber_extension(lower: &str) -> bool {
     let Some((_, ext)) = lower.rsplit_once('.') else {
@@ -846,7 +705,6 @@ fn default_stackup_for_copper_count(n_copper: usize) -> PcbStackup {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CrossSectionConfig, analyze_trace_single_ended};
 
     fn synthetic_4layer_gerber_bundle(include_x2_nets: bool) -> Vec<(&'static str, String)> {
         let gbrjob = r#"{
@@ -898,7 +756,7 @@ mod tests {
     }
 
     #[test]
-    fn loads_and_analyzes_gerber_x2_bundle_with_via_jump() {
+    fn a_bundle_with_x2_attributes_is_a_whole_board() {
         let owned = synthetic_4layer_gerber_bundle(true);
         let refs: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let board = load_gerber_bundle(&refs, None, BadFiles::Reject).expect("load gerber bundle");
@@ -906,14 +764,6 @@ mod tests {
         assert_eq!(board.layers.len(), 4);
         assert_eq!(board.drills.len(), 3);
         assert_eq!(board.outline.len(), 4);
-
-        let res = analyze_trace_single_ended(&board, "SIG_NET", &CrossSectionConfig::default())
-            .expect("analyze SIG_NET");
-        assert_eq!(res.via_jumps.len(), 1);
-        assert_eq!(res.via_jumps[0].return_via_count, 2);
-        assert!((res.via_jumps[0].antipad_diameter_m - 1.1e-3).abs() < 2e-5);
-        let z0 = res.samples[0].z0_ohms.unwrap();
-        assert!((46.0..=55.0).contains(&z0), "expected ~50 ohm, got {z0:.2}");
     }
 
     #[test]
@@ -923,15 +773,6 @@ mod tests {
         let board = load_gerber_bundle(&refs, None, BadFiles::Reject).expect("load plain rs274x");
         let nets = board.net_names();
         assert!(nets.iter().any(|n| n == "GND"), "expected GND in {nets:?}");
-        let sig_net = nets
-            .iter()
-            .find(|n| n.starts_with("NET_"))
-            .expect("expected inferred NET_1")
-            .clone();
-
-        let res = analyze_trace_single_ended(&board, &sig_net, &CrossSectionConfig::default())
-            .expect("analyze inferred net");
-        assert_eq!(res.via_jumps.len(), 1);
-        assert_eq!(res.via_jumps[0].return_via_count, 2);
+        assert!(nets.iter().any(|n| n.starts_with("NET_")), "expected a name for the signal in {nets:?}");
     }
 }

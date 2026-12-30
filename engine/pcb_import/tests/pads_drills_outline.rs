@@ -1,8 +1,6 @@
 //! Pads, holes and outlines as board tools write them, on small boards made here.
 
-use ec_fdtd_3d::{ShapeRole, scene::{MaterialId, sheet_point_to_3d}};
-use gpu_common::primitives::Axis3D;
-use pcb_import::{BadFiles, BoardCrop3d, CopperShape, MissingPart, PcbBoard, build_fdtd_scene, load_gerber_bundle};
+use pcb_import::{BadFiles, CopperShape, MissingPart, PcbBoard, load_gerber_bundle};
 
 const PLAIN: &str = "%ADD10C,0.2*%\nD10*\nX0Y0D02*\nX1000000Y0D01*";
 const SQUARE: &str = "X0Y0D02*\nX9000000Y0D01*\nX9000000Y9000000D01*\nX0Y9000000D01*\nX0Y0D01*";
@@ -100,35 +98,6 @@ fn only_closed_rings_inside_the_board_are_cut_out() {
 }
 
 #[test]
-fn a_cutout_is_air_in_the_simulation() {
-    // Copper all over the board, also where the cut-out is
-    let copper = format!("G36*\n{SQUARE}\nG37*");
-    let board = board(&copper, &format!("{SQUARE}\n{}", square(3, 3, 2)), "T1C0.3\n%\nT1\nX3.0Y4.0");
-    let whole = PcbBoard { cutouts: Vec::new(), ..board.clone() };
-    for copper_as_sheets in [true, false] {
-        // The second crop ends inside the cut-out
-        for x_range_m in [(0.0, 9e-3), (2e-3, 4.5e-3)] {
-            let crop = BoardCrop3d { copper_as_sheets, x_range_m, ..BoardCrop3d::full_board(&board).unwrap() };
-            let [cut, whole] = [&board, &whole].map(|b| build_fdtd_scene(b, &crop).unwrap());
-            let height = cut.size_m[2];
-            for (x, is_hole) in [(2.5e-3, false), (3.05e-3, true), (4.4e-3, true)] {
-                let x = x - x_range_m.0;
-                for step in 0..=20 {
-                    let z = height * (f64::from(step) * 0.999 + 0.01) / 20.0;
-                    let at = |scene: &pcb_import::BoardFdtdScene| scene.scene.eval_volume(sheet_point_to_3d(Axis3D::Z, z, x, 4e-3)).0;
-                    assert_ne!(at(&whole), MaterialId::AIR, "x={x} z={z}");
-                    assert_eq!(at(&cut) == MaterialId::AIR, is_hole, "x={x} z={z}");
-                }
-                for z in [0.0, height].into_iter().filter(|_| copper_as_sheets) {
-                    let has_sheet = |scene: &pcb_import::BoardFdtdScene| scene.scene.eval_sheet(Axis3D::Z, z, x, 4e-3, 1e-9).0.is_some();
-                    assert_eq!((has_sheet(&whole), has_sheet(&cut)), (true, !is_hole), "x={x} z={z}");
-                }
-            }
-        }
-    }
-}
-
-#[test]
 fn plated_and_unplated_holes_can_share_a_file() {
     let drills = "; #@! TF.FileFunction,MixedPlating,1,2\n; #@! TA.AperFunction,Plated,PTH,ViaDrill\nT1C0.3\n\
         ; #@! TA.AperFunction,NonPlated,NPTH,ComponentDrill\nT2C2.5\n%\nT1\nX1.0Y0.0\nT2\nX5.0Y5.0";
@@ -148,14 +117,6 @@ fn a_slot_keeps_its_length() {
     assert_eq!([a, b].map(|p| p.map(|v| (v * 1e6).round())), [[3000.0, 4000.0], [5000.0, 4000.0]]);
     assert!((width_m - 0.6e-3).abs() < 1e-12);
     assert_eq!(PcbBoard::from_json(&board.to_json().unwrap()).unwrap().drills, board.drills);
-
-    let built = build_fdtd_scene(&board, &BoardCrop3d::full_board(&board).unwrap()).unwrap();
-    let is_via = |id| built.scene.meta(id).is_some_and(|meta| meta.role == ShapeRole::Via);
-    let (_, op) = built.scene.shapes().find(|(id, _)| is_via(*id)).expect("a barrel");
-    for (axis, length_m) in [(Axis3D::X, 2.6e-3), (Axis3D::Y, 0.6e-3)] {
-        let (low, high) = op.shape().aabb().axis_range(axis);
-        assert!((high - low - length_m).abs() < 1e-5, "{axis:?}: {low} {high}");
-    }
 }
 
 #[test]

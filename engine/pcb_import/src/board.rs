@@ -1,18 +1,12 @@
-//! Canonical solver-agnostic [`PcbBoard`] intermediate representation (IR) and JSON manifest I/O.
-//!
-//! Both Gerber/Excellon/`.gbrjob` imports and programmatic/KiCad builders lower into [`PcbBoard`].
-//! Downstream 2D cross-section slicers, 2.5D via-jump cascades, and (later) 3D FDTD corridor
-//! builders all consume this single IR.
+//! [`PcbBoard`]: a board as every importer makes it and every solver reads it, and its JSON form.
 
-use std::f64::consts::TAU;
-
+use job_pool::SharedData;
 use pcb_stackup::{CopperContent, PcbStackup, StackupLayerKind};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     error::PcbImportError,
-    geometry::{CopperFeature, CopperShape, FeatureRole, Polarity, hypot2, intersect_layer_cut},
-    reference::ReferenceNets,
+    geometry::{CopperFeature, CopperShape, FeatureRole, Polarity, hypot2},
 };
 
 /// One copper layer in a [`PcbBoard`], mapped to a copper row in [`PcbBoard::stackup`].
@@ -249,6 +243,11 @@ pub(crate) fn set_copper_content(stackup: &mut PcbStackup, layer: &CopperLayer) 
     }
 }
 
+/// Web Workers get each board once.
+impl SharedData for PcbBoard {
+    const NAME: &'static str = "board";
+}
+
 impl PcbBoard {
     /// Serialises this board / manifest to pretty-printed JSON.
     pub fn to_json(&self) -> Result<String, PcbImportError> {
@@ -365,68 +364,6 @@ impl PcbBoard {
         names.sort();
         names.dedup();
         names
-    }
-
-    /// Measures how far the ground on `stackup_row`, a plane or a pour, stays from `center` (metres),
-    /// past the pads and traces of `signals`. `None` if there is none around it.
-    ///
-    /// This is the median of 16 directions, so that a trace that leaves the pad, or the clearance of the
-    /// other via of a pair, doesn't count.
-    pub fn measure_ground_radius_m(
-        &self,
-        center: [f64; 2],
-        stackup_row: usize,
-        signals: &[&str],
-        references: &ReferenceNets,
-    ) -> Option<f64> {
-        const DIRECTIONS: usize = 16;
-        const MAX_RADIUS_M: f64 = 4.0e-3;
-        let layer = self.layer_by_row(stackup_row)?;
-        let mut radii: Vec<f64> = (0..DIRECTIONS)
-            .filter_map(|k| {
-                let (sin, cos) = (TAU * k as f64 / DIRECTIONS as f64).sin_cos();
-                let cut = intersect_layer_cut(&layer.features, center, [cos, sin], MAX_RADIUS_M);
-                let mut ground = cut.iter().filter(|iv| {
-                    let is_signal = iv.net.as_deref().is_some_and(|net| signals.contains(&net));
-                    !is_signal && references.holds_copper(iv.net.as_deref(), iv.role)
-                });
-                ground.find(|iv| iv.u1 > 1e-6).map(|iv| iv.u0.max(0.0))
-            })
-            .collect();
-        radii.sort_by(f64::total_cmp);
-        // Ground on one side only isn't around it
-        (radii.len() > DIRECTIONS / 2).then(|| radii[radii.len() / 2])
-    }
-
-    /// How far the ground on `stackup_row` stays from the line between the vias of a pair at `barrels` (metres), square
-    /// to that line and halfway along it: 0 if there is ground on it, and `None` if there is none beside it. Two round
-    /// antipads are narrower there than beside the vias, and a slot isn't.
-    pub fn measure_opening_between_m(
-        &self,
-        [p, n]: [[f64; 2]; 2],
-        stackup_row: usize,
-        signals: &[&str],
-        references: &ReferenceNets,
-    ) -> Option<f64> {
-        const MAX_WIDTH_M: f64 = 4.0e-3;
-        let layer = self.layer_by_row(stackup_row)?;
-        let along = [n[0] - p[0], n[1] - p[1]];
-        let pitch_m = along[0].hypot(along[1]);
-        if pitch_m <= 0.0 {
-            return None;
-        }
-        let across = [-along[1] / pitch_m, along[0] / pitch_m];
-        // A bridge of copper between the vias need not be exactly halfway
-        let openings = [0.4, 0.5, 0.6].into_iter().flat_map(|share| {
-            let at = [p[0] + share * along[0], p[1] + share * along[1]];
-            let cut = intersect_layer_cut(&layer.features, at, across, MAX_WIDTH_M);
-            let ground = cut.into_iter().filter(|iv| {
-                let is_signal = iv.net.as_deref().is_some_and(|net| signals.contains(&net));
-                !is_signal && references.holds_copper(iv.net.as_deref(), iv.role)
-            });
-            ground.map(|iv| iv.u0.max(-iv.u1).max(0.0)).collect::<Vec<_>>()
-        });
-        openings.min_by(f64::total_cmp)
     }
 
     /// Measures the circular pad diameter at `center` on `stackup_row` (if a circular pad sits there).
@@ -751,15 +688,5 @@ mod tests {
             let back = PcbBoard::from_json(&json).expect("deserialize");
             assert_eq!(board, back);
         }
-    }
-
-    #[test]
-    fn antipad_measurement_recovers_exact_radius() {
-        let board = PcbBoard::demo_4layer_single_ended();
-        let references = ReferenceNets::new(&board, &crate::CrossSectionConfig::default());
-        let r = board
-            .measure_ground_radius_m([12.0e-3, 2.0e-3], 2, &["SIG1"], &references)
-            .expect("antipad on In1.Cu");
-        assert!((r - 0.55e-3).abs() < 1e-6, "got {r}");
     }
 }

@@ -1,9 +1,9 @@
 //! Shared PCB colour palettes (`KiCad`, `Altium`, `Copper`), dielectric appearances, and
 //! role-to-depth-priority mapping for all 2D and 3D PCB stackup visualisations.
 //!
-//! Pure Rust (no GPU or UI dependencies) so headless builders (`pcb_import`, `via_design`),
+//! Pure Rust (no GPU or UI dependencies) so headless builders (`pcb_3d`, `via_design`),
 //! 2D schematic diagrams (`pcb_stackup::ui`), and 3D GPU renderers (`visualiser_ui`,
-//! `pcb_import::preview3d`, `design_preview::view`) all stay visually consistent and can switch
+//! `page_pcb::preview3d`, `design_preview::view`) all stay visually consistent and can switch
 //! themes live without rebuilding geometry.
 
 use serde::{Deserialize, Serialize};

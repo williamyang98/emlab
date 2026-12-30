@@ -46,18 +46,18 @@ def print_report(title: str, res: TraceProfileResults, elapsed_s: float) -> None
 
 
 def main() -> None:
-    cfg = CrossSectionConfig(sample_step_m=0.5e-3)
+    cuts = CrossSectionConfig(sample_step_m=0.5e-3)
 
     # 1. Single-ended trace with ground-plane cutout + 45-degree bend + PTH via jump
     se_board = PcbBoard.from_json(PcbBoard.demo_4layer_single_ended().to_json())
     t0 = time.perf_counter()
-    se_res = pcb_import.analyze_trace(se_board, "SIG1", cfg)
+    se_res = pcb_import.analyze_trace(se_board, "SIG1", cuts=cuts)
     print_report("4-Layer Single-Ended Trace (with GND cutout + via jump)", se_res, time.perf_counter() - t0)
 
     # 2. Differential pair with fanout + differential via jump
     diff_board = PcbBoard.from_json(PcbBoard.demo_4layer_differential().to_json())
     t0 = time.perf_counter()
-    diff_res = pcb_import.analyze_differential_pair(diff_board, "USB_DP", "USB_DN", cfg)
+    diff_res = pcb_import.analyze_differential_pair(diff_board, "USB_DP", "USB_DN", cuts=cuts)
     print_report("4-Layer Differential Pair (with fanout + diff via jump)", diff_res, time.perf_counter() - t0)
 
 

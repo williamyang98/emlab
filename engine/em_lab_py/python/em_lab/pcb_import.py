@@ -1,4 +1,4 @@
-"""Canonical 2D-vector PCB board IR, JSON manifest I/O, and fast CPU 2D/2.5D trace profiling."""
+"""Boards from their files, the traces on them, and their impedance in 2D, 2.5D and 3D."""
 
 from ._native.pcb_import import (
     BoardCrop3d,
@@ -18,6 +18,7 @@ from ._native.pcb_import import (
     StubResult,
     TdrDifference,
     Trace3dResults,
+    TraceConfig,
     TracePlan,
     TraceProfileResults,
     TraceSetup,
@@ -51,6 +52,7 @@ __all__ = [
     "StubResult",
     "TdrDifference",
     "Trace3dResults",
+    "TraceConfig",
     "TracePlan",
     "TraceProfileResults",
     "TraceSetup",

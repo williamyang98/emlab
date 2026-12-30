@@ -12,6 +12,7 @@ ec_fdtd_scenarios = { path = "../ec_fdtd_scenarios", default-features = false }
 electrostatic_2d_scenarios = { path = "../electrostatic_2d_scenarios" }
 gpu_common = { path = "../gpu_common" }
 job_pool = { path = "../job_pool" }
+pcb_impedance = { path = "../pcb_impedance" }
 pcb_import = { path = "../pcb_import" }
 sim_report = { path = "../sim_report" }
 via_25d = { path = "../via_25d" }

@@ -687,6 +687,9 @@ dependencies = [
  "gpu_common",
  "job_pool",
  "line_design",
+ "pcb_3d",
+ "pcb_features",
+ "pcb_impedance",
  "pcb_import",
  "pcb_stackup",
  "pollster 1.0.3",
@@ -1460,6 +1463,9 @@ dependencies = [
  "ndarray",
  "num-complex",
  "numpy",
+ "pcb_3d",
+ "pcb_features",
+ "pcb_impedance",
  "pcb_import",
  "pcb_stackup",
  "phased_array_3d",
@@ -3664,6 +3670,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "page_pcb"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "cgmath",
+ "ec_fdtd_3d",
+ "egui",
+ "egui-wgpu",
+ "egui_kittest",
+ "egui_plot",
+ "electrostatic_2d",
+ "electrostatic_2d_ui",
+ "gpu_common",
+ "job_pool",
+ "pcb_3d",
+ "pcb_features",
+ "pcb_impedance",
+ "pcb_import",
+ "pcb_stackup",
+ "rf_math",
+ "rfd",
+ "via_25d",
+ "visualiser_ui",
+ "wasm-bindgen-futures",
+ "wgpu",
+]
+
+[[package]]
 name = "page_remote"
 version = "0.1.0"
 dependencies = [
@@ -3777,33 +3811,60 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
-name = "pcb_import"
+name = "pcb_3d"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
- "cgmath",
  "ec_fdtd_3d",
- "egui",
- "egui-wgpu",
- "egui_kittest",
- "egui_plot",
- "electrostatic_2d",
- "electrostatic_2d_ui",
- "faer",
  "gpu_common",
- "job_pool",
- "kicad-pcb",
+ "pcb_features",
+ "pcb_impedance",
+ "pcb_import",
  "pcb_stackup",
  "rf_math",
- "rfd",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "pcb_features"
+version = "0.1.0"
+dependencies = [
+ "pcb_import",
+ "pcb_stackup",
+ "scope",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "pcb_impedance"
+version = "0.1.0"
+dependencies = [
+ "electrostatic_2d",
+ "faer",
+ "job_pool",
+ "pcb_features",
+ "pcb_import",
+ "pcb_stackup",
+ "rf_math",
+ "scope",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "via_25d",
  "via_design",
- "visualiser_ui",
- "wasm-bindgen-futures",
- "wgpu",
+]
+
+[[package]]
+name = "pcb_import"
+version = "0.1.0"
+dependencies = [
+ "job_pool",
+ "kicad-pcb",
+ "pcb_stackup",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -5099,6 +5160,7 @@ dependencies = [
  "gpu_common",
  "job_pool",
  "libtest-mimic",
+ "pcb_impedance",
  "pcb_import",
  "pollster 1.0.3",
  "serde",
@@ -6309,9 +6371,10 @@ dependencies = [
  "log",
  "mem_track",
  "page_line",
+ "page_pcb",
  "page_tests",
  "page_via",
- "pcb_import",
+ "pcb_impedance",
  "phased_array_3d",
  "planar_mom",
  "scope",

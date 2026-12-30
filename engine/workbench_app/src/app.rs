@@ -6,7 +6,7 @@ use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use page_line::LinePage;
 use page_tests::TestsPage;
 use page_via::ViaPage;
-use pcb_import::PcbImportPage;
+use page_pcb::PcbImportPage;
 use phased_array_3d::PhasedArray3dPage;
 use visualiser_ui::{
     profiler_panel::{self, SharedProfiler},

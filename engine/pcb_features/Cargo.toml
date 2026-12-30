@@ -1,0 +1,15 @@
+[package]
+name = "pcb_features"
+version = "0.1.0"
+edition = "2024"
+description = "Finds what a signal meets on its way across a board: traces, vias, pads, branches and gaps in the planes. Knows no solver"
+
+[dependencies]
+pcb_import = { path = "../pcb_import" }
+pcb_stackup = { path = "../pcb_stackup" }
+scope = { path = "../scope" }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

@@ -183,5 +183,4 @@ Pages for the workbench have their own steps in
 Where the code doesn't follow this page yet. Remove an entry when it is fixed, and add one rather than
 bending a rule without saying so.
 
-- **`pcb_import` is one crate for a board, three solvers and a page**, against rule 6, and parts of its `TracePlan` are private,
-  against rule 2. [Splitting PCB Import](../todo/pcb_import_split) is the plan for it.
+None at the moment.

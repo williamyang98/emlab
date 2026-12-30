@@ -1,0 +1,23 @@
+[package]
+name = "pcb_impedance"
+version = "0.1.0"
+edition = "2024"
+description = "The impedance along a trace of a board: 2D cuts, 2.5D vias, and models for pads, branches and gaps, joined into one TDR curve"
+
+[dependencies]
+electrostatic_2d = { path = "../electrostatic_2d" }
+faer = { workspace = true }
+job_pool = { path = "../job_pool" }
+pcb_features = { path = "../pcb_features" }
+pcb_import = { path = "../pcb_import" }
+pcb_stackup = { path = "../pcb_stackup" }
+rf_math = { path = "../rf_math" }
+scope = { path = "../scope" }
+# `rc`: the fields of a via are shared
+serde = { workspace = true, features = ["rc"] }
+thiserror = { workspace = true }
+via_25d = { path = "../via_25d" }
+via_design = { path = "../via_design" }
+
+[dev-dependencies]
+serde_json = { workspace = true }

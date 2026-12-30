@@ -13,6 +13,9 @@ electrostatic_2d = { path = "../electrostatic_2d" }
 gpu_common = { path = "../gpu_common" }
 job_pool = { path = "../job_pool" }
 line_design = { path = "../line_design" }
+pcb_3d = { path = "../pcb_3d" }
+pcb_features = { path = "../pcb_features" }
+pcb_impedance = { path = "../pcb_impedance" }
 pcb_import = { path = "../pcb_import" }
 pcb_stackup = { path = "../pcb_stackup" }
 rf_math = { path = "../rf_math" }

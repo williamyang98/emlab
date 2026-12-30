@@ -8,9 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use job_pool::{Job, JobContext, JobError, JobHandle, Shared};
-use pcb_import::{
-    BadFiles, CrossSectionConfig, PcbBoard, PlanTrace, TraceAnalysis, TracePlan, load_gerber_dir,
-};
+use pcb_impedance::{PlanTrace, ProfileConfig, TraceAnalysis, TracePlan};
+use pcb_import::{BadFiles, PcbBoard, load_gerber_dir};
 use serde::{Deserialize, Serialize};
 use sim_report::{MetricCheck, Tier};
 use via_25d::{RunningVia25d, Via25dConfig};
@@ -85,7 +84,7 @@ impl PoolScenarioId {
         let trace = |files: &str| {
             let dir = boards_dir().join(files);
             let board = load_gerber_dir(&dir, None, BadFiles::Reject).map_err(|e| e.to_string())?;
-            Ok(PoolScenario::Trace { board: board.into(), nets: ["/D+", "/D-"], config: CrossSectionConfig::default() })
+            Ok(PoolScenario::Trace { board: board.into(), nets: ["/D+", "/D-"], config: ProfileConfig::default() })
         };
         match self {
             Self::TraceTwoLayerPair => trace("via_2_layer_differential/output"),
@@ -103,7 +102,7 @@ fn boards_dir() -> PathBuf {
 
 /// What a scenario solves.
 pub enum PoolScenario {
-    Trace { board: Shared<PcbBoard>, nets: [&'static str; 2], config: CrossSectionConfig },
+    Trace { board: Shared<PcbBoard>, nets: [&'static str; 2], config: ProfileConfig },
     Via(Box<Via25dConfig>),
 }
 

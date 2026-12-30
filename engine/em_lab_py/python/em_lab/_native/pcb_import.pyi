@@ -62,7 +62,32 @@ class PcbBoard:
     @property
     def drill_count(self) -> int: ...
 
+class TraceConfig:
+    """Which stretch of a trace is tested, over which ground, and against what. The profile and the 3D simulation both
+    read it."""
+    def __init__(self, **fields: Any) -> None: ...
+    def replace(self, **changes: Any) -> TraceConfig: ...
+    @property
+    def ends(self) -> tuple[str, str] | None: ...
+    @property
+    def range_m(self) -> tuple[float, float] | None:
+        """The stretch to profile, as distances along the first trace, to which vias add nothing. `None`
+        takes all of it."""
+    @property
+    def reference_nets(self) -> list[str] | None:
+        """The nets that count as ground. `None` takes those of `PcbBoard.reference_nets()`. Other
+        nets with a plane float: they carry no net charge or return current."""
+    @property
+    def branches(self) -> bool:
+        """Counts branches as open stubs, and the pads on the way as capacitance. Without it, the profile is
+        that of the traces alone."""
+    @property
+    def target_z0_ohms(self) -> float | None: ...
+    @property
+    def f_max_hz(self) -> float: ...
+
 class CrossSectionConfig:
+    """How the cuts across a trace are placed, and solved in 2D."""
     def __init__(self, **fields: Any) -> None: ...
     def replace(self, **changes: Any) -> CrossSectionConfig: ...
     @property
@@ -75,24 +100,6 @@ class CrossSectionConfig:
     def air_margin_m(self) -> float: ...
     @property
     def sample_step_m(self) -> float: ...
-    @property
-    def target_z0_ohms(self) -> float | None: ...
-    @property
-    def f_max_hz(self) -> float: ...
-    @property
-    def ends(self) -> tuple[str, str] | None: ...
-    @property
-    def reference_nets(self) -> list[str] | None:
-        """The nets that count as ground. `None` takes those of `PcbBoard.reference_nets()`. Other
-        nets with a plane float: they carry no net charge or return current."""
-    @property
-    def range_m(self) -> tuple[float, float] | None:
-        """The stretch to profile, as distances along the first trace, to which vias add nothing. `None`
-        takes all of it."""
-    @property
-    def branches(self) -> bool:
-        """Counts branches as open stubs, and the pads on the way as capacitance. Without it, the profile is
-        that of the traces alone."""
 
 class SliceResult:
     @property
@@ -279,7 +286,9 @@ def slice_single(
     cut_dy: float,
     layer: int,
     net: str,
-    config: CrossSectionConfig | None = None,
+    cuts: CrossSectionConfig | None = None,
+    *,
+    reference_nets: list[str] | None = None,
 ) -> SliceResult: ...
 
 def slice_differential(
@@ -291,7 +300,9 @@ def slice_differential(
     layer: int,
     net_p: str,
     net_n: str,
-    config: CrossSectionConfig | None = None,
+    cuts: CrossSectionConfig | None = None,
+    *,
+    reference_nets: list[str] | None = None,
 ) -> SliceResult: ...
 
 class CutCopper:
@@ -527,7 +538,8 @@ class TracePlan:
 def plan_trace(
     board: PcbBoard,
     net: str,
-    config: CrossSectionConfig | None = None,
+    trace: TraceConfig | None = None,
+    cuts: CrossSectionConfig | None = None,
 ) -> TracePlan:
     """Splits a trace into the places to solve, without solving them."""
 
@@ -535,20 +547,23 @@ def plan_differential_pair(
     board: PcbBoard,
     net_p: str,
     net_n: str,
-    config: CrossSectionConfig | None = None,
+    trace: TraceConfig | None = None,
+    cuts: CrossSectionConfig | None = None,
 ) -> TracePlan: ...
 
 def analyze_trace(
     board: PcbBoard,
     net: str,
-    config: CrossSectionConfig | None = None,
+    trace: TraceConfig | None = None,
+    cuts: CrossSectionConfig | None = None,
 ) -> TraceProfileResults: ...
 
 def analyze_differential_pair(
     board: PcbBoard,
     net_p: str,
     net_n: str,
-    config: CrossSectionConfig | None = None,
+    trace: TraceConfig | None = None,
+    cuts: CrossSectionConfig | None = None,
 ) -> TraceProfileResults: ...
 
 class BoardFdtdPort:
@@ -642,14 +657,14 @@ class TraceSetup:
     def single_ended(
         board: PcbBoard,
         net: str,
-        config: CrossSectionConfig | None = None,
+        trace: TraceConfig | None = None,
     ) -> TraceSetup: ...
     @staticmethod
     def differential(
         board: PcbBoard,
         net_p: str,
         net_n: str,
-        config: CrossSectionConfig | None = None,
+        trace: TraceConfig | None = None,
     ) -> TraceSetup: ...
     def between_ports(self) -> TraceSetup:
         """The same traces between the first and the last place where a port of the 3D simulation fits:
@@ -660,10 +675,10 @@ class TraceSetup:
     def port_ohms(self) -> float:
         """Impedance of the ports, of a pair the differential one."""
     @property
-    def config(self) -> CrossSectionConfig: ...
-    def plan(self) -> TracePlan:
+    def config(self) -> TraceConfig: ...
+    def plan(self, cuts: CrossSectionConfig | None = None) -> TracePlan:
         """What the 2.5D profile solves, without solving it."""
-    def profile(self) -> TraceProfileResults:
+    def profile(self, cuts: CrossSectionConfig | None = None) -> TraceProfileResults:
         """The 2.5D profile."""
     def simulate(
         self,
@@ -672,7 +687,7 @@ class TraceSetup:
         resolution_m: float | None = None,
         margin_m: float | None = None,
     ) -> Trace3dResults:
-        """Simulates the traces in 3D, which can take minutes. `CrossSectionConfig.branches` says whether they
+        """Simulates the traces in 3D, which can take minutes. `TraceConfig.branches` says whether they
         have their branches and pads, as for the profile."""
 
 class Trace3dResults:

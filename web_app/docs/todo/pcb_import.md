@@ -1,20 +1,20 @@
 # PCB Import
 
-The import page (`engine/pcb_import`) reads KiCad boards, and Gerber and drill files, shows the board, and
+The import page (`engine/page_pcb`) reads KiCad boards, and Gerber and drill files, shows the board, and
 calculates the impedance along a trace. How that works is in [Trace Impedance](../design/trace_impedance).
 
 ## Impedance tab
 
 - **Gaps under a pair aren't shown.** A pair's profile has no `plane_gaps`, so the page has no outline or section for a
   gap, and nothing says why the impedance goes up. Where:
-  `Tracer::plane_gaps` in `trace_plan.rs`. Done when a pair's gaps are marked on the board, with the impedance of
+  `TraceFeatures::gaps` in `features.rs`. Done when a pair's gaps are marked on the board, with the impedance of
   the cuts and without a detour.
 
 ## Layout of the page
 
 - **Show the cross-section beside the board.** Moving along the trace and looking at the field means switching tabs.
   The timeline is on both. Where: `impedance_tab_ui` in
-  `page/impedance.rs` and `field_view_ui` in `page/field_view.rs`. Done when a click on the trace updates a small field view on the
+  `impedance.rs` and `field_view_ui` in `field_view.rs`. Done when a click on the trace updates a small field view on the
   Impedance tab, and the 2D Cross-Section tab is no longer needed.
 
 ## Analyses from the stackup
@@ -33,17 +33,17 @@ These need only the stackup and what is imported already.
   their limits. Done when the plot can show the range beside the nominal value.
 - **Return path check.** Places on the whole board where a trace crosses a gap in its plane, or changes layers with no
   ground via near. The Impedance tab shows the gaps under the one trace that was calculated. Where: `find_gaps` and
-  `ViaStep::return_vias` find them without solving any fields. Done when the crossings of every net are listed and marked
+  `return_vias` in `via_plan.rs` find them without solving any fields. Done when the crossings of every net are listed and marked
   on the board, without a profile.
 - **Crosstalk.** Near and far-end coupling between a trace and its neighbours, from the capacitance matrix of the same
-  cut. Where: `build_cross_section_scene` holds other nets at 0 V now. Done when the closest aggressor of a trace is
+  cut. Where: `CutScene::new` holds other nets at 0 V now. Done when the closest aggressor of a trace is
   named with its coupling.
 
 ## Accuracy of the trace impedance
 
 - **The edge of the board.** The 3D simulation has dielectric up to the edge of the crop, also beyond the board's outline
   and in its notches. Only cut-outs are air. The cross-sections of a trace have dielectric everywhere, also in a cut-out.
-  Where: step 1 of `build_fdtd_scene` in `fdtd3d.rs`, and `build_cross_section_scene` in `slicer.rs`. Done when a trace
+  Where: step 1 of `build_fdtd_scene` in `board_scene.rs`, and `CutScene::new` in `cross_section.rs`. Done when a trace
   beside a slot or the edge has air there in both.
 - **Losses.** Lines are lossless, so long traces show too little |S21| loss. The stackup has the loss tangent of a KiCad
   board or job file (`StackupLayer::loss_tangent`), but no copper roughness. Its vias can have the loss of the

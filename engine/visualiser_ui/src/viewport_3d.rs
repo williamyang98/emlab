@@ -1,5 +1,5 @@
 //! Shared lightweight 3D viewport primitives reused across `visualiser_ui`, `via_design`, and
-//! `pcb_import`:
+//! `page_pcb`:
 //!
 //! - [`draw_axis_triad`]: clickable spinning X/Y/Z orientation triad overlay that works with any
 //!   3D camera (Y-up or Z-up, perspective or orthographic) via its `(right, up, forward)` basis.

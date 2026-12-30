@@ -30,6 +30,9 @@ electrostatic_2d = { path = "../electrostatic_2d" }
 gpu_common = { path = "../gpu_common" }
 line_design = { path = "../line_design" }
 mem_track = { path = "../mem_track" }
+pcb_3d = { path = "../pcb_3d" }
+pcb_features = { path = "../pcb_features" }
+pcb_impedance = { path = "../pcb_impedance" }
 pcb_import = { path = "../pcb_import" }
 pcb_stackup = { path = "../pcb_stackup" }
 phased_array_3d = { path = "../phased_array_3d" }

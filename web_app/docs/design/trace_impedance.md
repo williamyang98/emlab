@@ -1,6 +1,6 @@
 # 2.5D Trace Impedance
 
-How `engine/pcb_import` finds the impedance along a trace of an imported board without simulating it in 3D. This page follows one trace from port 1 to port 2, with a stop for everything that a signal meets on the way.
+How the impedance along a trace of an imported board is found without simulating it in 3D. This page follows one trace from port 1 to port 2, with a stop for everything that a signal meets on the way.
 
 The trace is `SIG1` of the built-in demo board: 22.5 mm long, meant to be 50 Ω, over a gap in its ground plane and then through a via to the other side. The bar is the timeline that the app shows for it. Click a number to go to its stop.
 
@@ -80,6 +80,17 @@ The trace is `SIG1` of the built-in demo board: 22.5 mm long, meant to be 50 Ω,
 
 Everything is measured against **ground**, which is a list of nets (`ReferenceNets`). By default it has the nets named like ground, and those named like a supply that have a plane, since capacitors tie them to ground at these frequencies. Planes of other nets float and carry no return current.
 
+Each crate does one part, and knows nothing about those below it:
+
+| Crate | From | To |
+| --- | --- | --- |
+| `engine/pcb_import` | Files | `PcbBoard`: the stackup, copper, drills and nets |
+| `engine/pcb_features` | The board, and which trace | `TraceFeatures`: the lines, vias, pads, branches and gaps on the way, without a solver |
+| `engine/pcb_impedance` | The features | `TracePlan`, then `TraceProfileResults`: the impedance of each place, and the TDR curve |
+| `engine/pcb_3d` | The board, and which trace | The TDR curve of the whole trace in 3D, to compare with |
+
+The features can be changed before they are solved, and saved as JSON. Without one of its `stubs`, a trace is solved as if that pad weren't there.
+
 ## 1. Find the path
 
 The copper of a net is a graph: traces, joined by pads, pours and plated holes. The path is the shortest way through it between two ends. For a pair, the second trace goes between the same parts as the first.
@@ -87,10 +98,10 @@ The copper of a net is a graph: traces, joined by pads, pours and plated holes. 
 **Here:** from (0, 0) along the top, down the via, and along the bottom to the other port. That gives 40 places to cut and one via to solve.
 
 **Good to know**
-- `CrossSectionConfig::ends` names the ends, by pin (`U4.29`) or by part (`U4`). Without it, they are the net's ports, or else the two pins that are furthest apart.
+- `TraceConfig::ends` names the ends, by pin (`U4.29`) or by part (`U4`). Without it, they are the net's ports, or else the two pins that are furthest apart.
 - `TraceProfileResults::coverage` says which pins the path connects, and how much of the net it leaves out.
 
-**In the code:** `extract_trace_path` in `path.rs`, on the graph of `net_graph.rs`. Ground is in `reference.rs`.
+**In the code:** `extract_trace_path` in `path.rs`, on the graph of `net_graph.rs`. Ground is in `reference.rs`. All are in `engine/pcb_features/src`.
 
 ## 2. Cut across the trace
 
@@ -114,7 +125,7 @@ A pair needs less, as the fields of its two traces cancel a little way off. On a
 - Where two neighbouring cuts differ, the place where it changes is found to 1/16 of the step, by comparing them without solving.
 - No cuts are made inside a via's antipad. The trace is over a hole there, and the via's own model has it.
 
-**In the code:** `Tracer::segments` in `trace_plan.rs`, `solve_cross_section` in `slicer.rs`, and `intersect_trace_cut` in `geometry.rs`.
+**In the code:** `measure_cut` in `cut.rs` measures the copper. `Planner::segments` in `plan.rs` places the cuts, and `CutScene` in `cross_section.rs` solves one.
 
 ## 3. Cross a gap
 
@@ -127,7 +138,7 @@ Where the plane below the trace has a gap, the return current has to go round it
 - Ground vias beside the gap let part of the current past it, on the next plane.
 - A gap that goes on for more than 6 mm beside the trace isn't solved. A caveat says where it is.
 
-**In the code:** `plane_gaps.rs`, which also says what was tried and dropped.
+**In the code:** `plane_gaps.rs` in `pcb_features` finds the gaps. The one in `pcb_impedance` solves them, and says what was tried and dropped.
 
 ## 4. Go through a via
 
@@ -152,7 +163,7 @@ A via is measured on the board, with its drill, pads, antipads and the ground vi
 - The ground between the vias of a pair keeps their pads apart, as far as it isn't open there. The coupling is worked out over each plane as if it were closed, and over the next one behind it. The share that gets through a plane is $s^2$, where $s$ is how much of it is open within a pitch of the middle: the field goes through and back again. Solving the pads together with the outline of the plane gives nearly the same. In the demo board, with the antipads 0.04 mm apart, 13 % of the coupling gets through, and 35 % with a slot. The rule says 21 % and 26 %.
 - It also needs two layers of ground. If fewer reach the via, it takes ground that is further off, and then ground beside the traces that isn't there. A caveat says which.
 
-**In the code:** `Tracer::via_plan` in `via_plan.rs`, `StubSolver::via_coupling_f` in `stubs.rs`, `parts_of_jump` in `cascade.rs`, and
+**In the code:** `ViaFeature` in `via.rs` is what the board has, and `ViaPlanner` in `via_plan.rs` makes the model of it. `StubSolver::via_coupling_f` in `stubs.rs`, `parts_of_jump` in `cascade.rs`, and
 `ViaNetworkModel::via_parts` in `engine/via_25d/src/circuit.rs`.
 
 ## 5. Pass pads and branches
@@ -163,9 +174,9 @@ A pad is wider than its trace, and so adds capacitance where the trace goes over
 
 **Good to know**
 - `TraceProfileResults::stubs` lists them all, with their place along the trace.
-- `CrossSectionConfig::branches` turns them off, for the bare trace.
+- `TraceConfig::branches` turns them off, for the bare trace.
 
-**In the code:** `stubs.rs` and `patches.rs`.
+**In the code:** `stubs.rs` in `pcb_features` finds them. The one in `pcb_impedance` solves them, with `patches.rs`.
 
 ## 6. Join it all
 
@@ -186,7 +197,7 @@ It goes in three steps: split the trace into pieces, solve each of them on its o
 
 | Step | What it does |
 | --- | --- |
-| Plan | `TracePlan` has the pieces, measured on the board without solving a field. `segments`, in the order of the signal: each is a `CrossSectionPlan` (stop 2) or a `ViaJumpPlan` (stop 4). `lumped`: the gaps, pads and branches (stops 3 and 5) |
+| Plan | `TracePlan` has the pieces, made from the `TraceFeatures` without solving a field. `segments`, in the order of the signal: each is a `CrossSectionPlan` (stop 2) or a `ViaJumpPlan` (stop 4). `lumped`: the gaps, pads and branches (stops 3 and 5) |
 | Solve | Each piece gets its impedance, or its capacitance or inductance, from its own fields. A piece doesn't change what another one is |
 | Cascade | Everything gets its place along the path, and `TraceProfileResults` has the TDR curve (stop 6). No field is solved, so this takes milliseconds |
 

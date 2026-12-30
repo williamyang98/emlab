@@ -188,7 +188,7 @@ pub fn slug_matches(slug: &str, pattern: &str) -> bool {
 }
 
 /// Lets Web Workers run what only the tests hand to the job pool. Their solvers have other jobs: see
-/// [`pcb_import::register_jobs`].
+/// [`pcb_impedance::register_jobs`].
 pub fn register_jobs() {
     job_pool::register::<pool::SolveOnOneThread>();
 }

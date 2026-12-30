@@ -13,7 +13,9 @@ use std::{
 use ec_fdtd_3d::{pulsed_run::PulsedRun, simulation::Simulation};
 use electrostatic_2d::Solve2d;
 use gpu_common::{GpuContext, profiler::now_ns};
-use pcb_import::{PcbBoard, TraceAnalysis, TracePlan, TraceProfileResults, TraceSetup};
+use pcb_features::TraceSetup;
+use pcb_impedance::{CrossSectionConfig, TraceAnalysis, TracePlan, TraceProfileResults};
+use pcb_import::PcbBoard;
 use sim_report::Report;
 use transmission_line_2d::{HatchEffect, PlanarLine};
 use via_25d::{SolvedVia25d, Via25dConfig};
@@ -75,7 +77,7 @@ impl Env {
 
     /// Solves the 2.5D profile of a trace on the job pool.
     pub async fn solve_trace(&self, board: &PcbBoard, setup: &TraceSetup) -> Result<TraceProfileResults, String> {
-        let plan = self.build(|| TracePlan::new(board.clone(), setup)).map_err(|e| e.to_string())?;
+        let plan = self.build(|| TracePlan::new(board.clone(), setup, &CrossSectionConfig::default())).map_err(|e| e.to_string())?;
         let mut analysis = TraceAnalysis::new(plan);
         poll_fn(|_| {
             let is_done = analysis.poll(self.notifier());

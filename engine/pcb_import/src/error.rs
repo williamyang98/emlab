@@ -1,10 +1,9 @@
-//! Error types for PCB board import, validation, path tracing, and cross-section solving.
+//! Why a board or a file of it can't be used.
 
-use job_pool::JobError;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Errors returned by [`crate::PcbBoard`] validation, manifest I/O, path tracing, and solving.
+/// Why files don't make a board, or why a [`PcbBoard`](crate::PcbBoard) is invalid.
 #[derive(Clone, Debug, PartialEq, Error, Serialize, Deserialize)]
 pub enum PcbImportError {
     #[error("invalid board: {0}")]
@@ -19,40 +18,11 @@ pub enum PcbImportError {
 
     #[error("unreadable JSON: {0}")]
     Manifest(String),
-
-    #[error("trace path error: {0}")]
-    PathNotFound(String),
-
-    #[error("2D cross-section solver error: {0}")]
-    Electrostatic(String),
-
-    #[error("2.5D via solver error: {0}")]
-    Via25d(String),
-
-    /// Solved pieces that don't belong to the plan that they are joined for.
-    #[error("wrong pieces for this trace: {0}")]
-    WrongPieces(String),
-
-    #[error("3D FDTD scene error: {0}")]
-    Fdtd3d(String),
-
-    /// A job was stopped or crashed.
-    #[error("the calculation didn't finish: {0}")]
-    Job(String),
 }
 
 impl From<serde_json::Error> for PcbImportError {
     fn from(error: serde_json::Error) -> Self {
         Self::Manifest(error.to_string())
-    }
-}
-
-impl From<JobError<Self>> for PcbImportError {
-    fn from(error: JobError<Self>) -> Self {
-        match error {
-            JobError::Failed(error) => error,
-            other => Self::Job(other.to_string()),
-        }
     }
 }
 

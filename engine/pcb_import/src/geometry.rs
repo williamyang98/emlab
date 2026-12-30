@@ -217,7 +217,7 @@ pub struct CutInterval {
 
 impl CopperShape {
     /// This shape, moved by `by` (metres).
-    pub(crate) fn moved_by(&self, by: [f64; 2]) -> Self {
+    pub fn moved_by(&self, by: [f64; 2]) -> Self {
         let mut shape = self.clone();
         let points: Vec<&mut [f64; 2]> = match &mut shape {
             Self::Segment { a, b, .. } => vec![a, b],
@@ -435,7 +435,7 @@ pub fn intersect_layer_cut(
 /// crosses them at a slant. The copper beyond the outermost of them moves along, so that its clearance
 /// is the one square to the trace. Their pads and teardrops are left out where the cut
 /// crosses the trace itself.
-pub(crate) fn intersect_trace_cut(
+pub fn intersect_trace_cut(
     features: &[CopperFeature],
     origin: [f64; 2],
     unit_dir: [f64; 2],
@@ -727,11 +727,11 @@ fn clamp_and_merge(intervals: &mut Vec<(f64, f64)>, lo: f64, hi: f64) -> Vec<(f6
 }
 
 #[inline]
-pub(crate) fn hypot2(dx: f64, dy: f64) -> f64 {
+pub fn hypot2(dx: f64, dy: f64) -> f64 {
     (dx * dx + dy * dy).sqrt()
 }
 
-pub(crate) fn point_to_segment_dist(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+pub fn point_to_segment_dist(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     let ab = [b[0] - a[0], b[1] - a[1]];
     let len2 = ab[0] * ab[0] + ab[1] * ab[1];
     if len2 <= 1e-24 {
@@ -742,7 +742,7 @@ pub(crate) fn point_to_segment_dist(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f6
     hypot2(p[0] - proj[0], p[1] - proj[1])
 }
 
-pub(crate) fn sample_arc_points(
+pub fn sample_arc_points(
     center: [f64; 2],
     radius_m: f64,
     start_rad: f64,
@@ -916,7 +916,7 @@ fn intersect_line_ring(origin: [f64; 2], dir: [f64; 2], ring: &[[f64; 2]]) -> Ve
     intervals
 }
 
-pub(crate) fn point_in_ring(p: [f64; 2], ring: &[[f64; 2]]) -> bool {
+pub fn point_in_ring(p: [f64; 2], ring: &[[f64; 2]]) -> bool {
     let n = ring.len();
     let mut inside = false;
     for i in 0..n {
@@ -931,7 +931,7 @@ pub(crate) fn point_in_ring(p: [f64; 2], ring: &[[f64; 2]]) -> bool {
     inside
 }
 
-pub(crate) fn ring_edge_dist(p: [f64; 2], ring: &[[f64; 2]]) -> f64 {
+pub fn ring_edge_dist(p: [f64; 2], ring: &[[f64; 2]]) -> f64 {
     let n = ring.len();
     let mut best = f64::INFINITY;
     for i in 0..n {

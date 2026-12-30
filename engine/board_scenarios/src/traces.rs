@@ -19,7 +19,7 @@
 //! What has to be the same in both:
 //! - A port goes from the trace to its closest ground, and is on bare trace with ground all round
 //!   ([`TraceSetup::between_ports`]).
-//! - Branches and pads count in both or in neither ([`CrossSectionConfig::branches`]).
+//! - Branches and pads count in both or in neither ([`TraceConfig::branches`]).
 //! - Only copper connects the planes in 3D. The profile takes a supply plane as ground, because of the capacitors of
 //!   the board, which the simulation doesn't have.
 //!
@@ -44,9 +44,9 @@
 
 use std::path::PathBuf;
 
-use pcb_import::{
-    CopperFeature, CrossSectionConfig, DrillHole, PcbBoard, TdrDifference, Trace3dConfig, Trace3dScene, TraceSetup,
-};
+use pcb_3d::{Pcb3dError, TdrDifference, Trace3dConfig, Trace3dScene};
+use pcb_features::{TraceConfig, TraceSetup};
+use pcb_import::{CopperFeature, DrillHole, PcbBoard};
 use pcb_stackup::PcbStackup;
 use rf_math::TdrProfile;
 use serde::{Deserialize, Serialize};
@@ -278,24 +278,24 @@ impl TraceCase {
     /// Reads or makes the board, and finds the trace.
     pub fn build(self) -> Result<TraceScene, String> {
         let fine = Trace3dConfig { resolution_m: 0.04e-3, ..Default::default() };
-        let config = CrossSectionConfig::default();
-        let single = |board: PcbBoard, net: &str, config: CrossSectionConfig| {
+        let config = TraceConfig::default();
+        let single = |board: PcbBoard, net: &str, config: TraceConfig| {
             let setup = TraceSetup::single_ended(&board, net, &config)?;
             Ok(TraceScene { board, setup, config: fine.clone() })
         };
         // Between the ports, which are on bare trace
         let pair = |[net_p, net_n]: [&str; 2], branches: bool| {
             let board = files::olimex()?;
-            let config = CrossSectionConfig { branches, ..Default::default() };
+            let config = TraceConfig { branches, ..Default::default() };
             let setup = TraceSetup::differential(&board, net_p, net_n, &config)?.between_ports(&board)?;
             Ok(TraceScene { board, setup, config: fine.clone() })
         };
-        let built: Result<TraceScene, pcb_import::PcbImportError> = match self {
+        let built: Result<TraceScene, Pcb3dError> = match self {
             Self::Line => {
-                single(line_board(0.0), "SIG1", CrossSectionConfig { target_z0_ohms: Some(75.0), ..config })
+                single(line_board(0.0), "SIG1", TraceConfig { target_z0_ohms: Some(75.0), ..config })
             }
             Self::PlaneGap => {
-                let config = CrossSectionConfig { range_m: Some([0.3e-3, 10.0e-3]), branches: false, ..config };
+                let config = TraceConfig { range_m: Some([0.3e-3, 10.0e-3]), branches: false, ..config };
                 single(PcbBoard::demo_4layer_single_ended(), "SIG1", config)
             }
             Self::GapWithVias => single(board_with_a_gap(&["SIG1"], 8.0e-3, true), "SIG1", config).map(|built| {
@@ -304,11 +304,12 @@ impl TraceCase {
             }),
             Self::PairOverGap => {
                 let board = board_with_a_gap(&["P", "N"], 4.0e-3, false);
-                let setup = TraceSetup::differential(&board, "P", "N", &config);
+                let setup = TraceSetup::differential(&board, "P", "N", &config).map_err(Pcb3dError::from);
                 setup.map(|setup| TraceScene { board, setup, config: fine.clone() })
             }
             // The board of `crate::measured`
             Self::OpenStub => files::antmicro("stub_short")
+                .map_err(Pcb3dError::from)
                 .and_then(|board| single(board, "Net-(J10-Pad1)", config))
                 .and_then(|built| Ok(TraceScene { setup: built.setup.between_ports(&built.board)?, ..built })),
             Self::Usb => pair(["/D+", "/D-"], false),
@@ -348,7 +349,7 @@ pub(crate) async fn compare_saved(env: Env, case: TraceCase) -> Result<Report, S
     })?;
     let is_same = now.matches(&saved.fingerprint);
     let profile = env.solve_trace(&built.board, &built.setup).await?;
-    let difference = TdrDifference::new(&profile, &saved.tdr()).map_err(|e| e.to_string())?;
+    let difference = TdrDifference::new(&profile.tdr, &saved.tdr(), profile.f_max_hz).map_err(|e| e.to_string())?;
     let up_to_date = MetricCheck::evaluated(
         "Saved 3D curve",
         if is_same { "up to date" } else { "out of date" },
@@ -375,21 +376,21 @@ pub(crate) async fn compare_directions(env: Env) -> Result<Report, String> {
     let mut report = Report::default();
     let mut levels = Vec::new();
     for degrees in [0.0, 45.0] {
-        let config = CrossSectionConfig { target_z0_ohms: Some(75.0), ..Default::default() };
+        let config = TraceConfig { target_z0_ohms: Some(75.0), ..Default::default() };
         let (board, setup, scene) = env
             .build(|| {
                 let board = line_board(degrees);
                 let setup = TraceSetup::single_ended(&board, "SIG1", &config)?;
                 let config = Trace3dConfig { resolution_m: 0.04e-3, ..Default::default() };
                 let scene = Trace3dScene::new(&board, &setup, &config)?;
-                Ok::<_, pcb_import::PcbImportError>((board, setup, scene))
+                Ok::<_, Pcb3dError>((board, setup, scene))
             })
             .map_err(|e| e.to_string())?;
         let profile = env.solve_trace(&board, &setup).await?;
         let simulated = env
             .simulate(|ctx| Ok(scene.simulation(ctx).map_err(|e| e.to_string())?.into_parts()))
             .await?;
-        let difference = simulated.compare(&profile).map_err(|e| e.to_string())?;
+        let difference = simulated.compare(&profile.tdr).map_err(|e| e.to_string())?;
         report.metrics.push(worst_check(&format!("TDR difference at {degrees}°"), &difference, 0.05));
         report.plots.push(tdr_plot(&format!("TDR at {degrees}°"), &difference));
         levels.push(simulated.tdr.median_ohms(50e-12, 90e-12).ok_or("the TDR curve is too short")?);

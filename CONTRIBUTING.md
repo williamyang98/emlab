@@ -34,7 +34,11 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/transmission_line_2d` | Design: the cross-section of a trace or pair, with solid or hatched planes |
 | `engine/via_design` | Shared via config, stackup presets, 3D preview, 2D feed solver, TDR optimiser, calculator panels, and result types |
 | `engine/via_25d` | Design: fast 2.5D hybrid electrostatic + ABCD via solver |
-| `engine/pcb_import` | Reads KiCad boards, and Gerber and drill files, shows the board, and finds the impedance along a trace |
+| `engine/pcb_import` | Reads KiCad boards, and Gerber and drill files, into one `PcbBoard`: its stackup, copper, drills and nets |
+| `engine/pcb_features` | Finds what a signal meets on its way across a board, without a solver: lines, vias, pads, branches and gaps in the planes |
+| `engine/pcb_impedance` | The impedance along a trace, from its features: 2D cuts, 2.5D vias, and the TDR curve of it all |
+| `engine/pcb_3d` | Boards in the 3D solver: a scene of a piece of a board, and the TDR curve of a trace |
+| `engine/page_pcb` | The PCB Import page: shows a board in 2D and 3D, and the impedance along its traces |
 | `engine/pcb_stackup` | The layers of a board, with presets and, with `ui`, a table editor and diagram |
 | `engine/design_preview` | The 3D drawing of a design that is being edited, for the pages of vias and lines: its model, and the widget with `ui` |
 | `engine/ec_fdtd_scenarios` | The 3D EC-FDTD validation scenarios |

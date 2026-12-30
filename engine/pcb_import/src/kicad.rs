@@ -21,7 +21,7 @@ use crate::{
     board::{CopperLayer, DrillHole, ImportProblem, MissingPart, PcbBoard, SourceFileInfo, set_copper_content},
     connectivity::infer_missing_nets,
     error::{PcbImportError, checked_length},
-    gbrjob::BadFiles,
+    files::BadFiles,
     geometry::{CopperFeature, CopperShape, FeatureRole, Polarity, sample_arc_points},
     gerber::outline_of,
 };

@@ -13,7 +13,7 @@ pub fn register_jobs() {
     job_pool::register::<electrostatic_2d::SolveJob>();
     job_pool::register::<planar_mom::PlanarLine>();
     job_pool::register::<planar_mom::HatchPart>();
-    pcb_import::register_jobs();
+    pcb_impedance::register_jobs();
     test_catalog::register_jobs();
     via_3d::register_jobs();
 }

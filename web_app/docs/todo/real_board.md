@@ -24,7 +24,7 @@ What is left of testing the trace impedance on the Olimex ESP32-PoE, in
   | 1.2 mm | 96.1 Ω | 135.8 Ω | 110.7 Ω | 109.9 Ω |
 
   Without a plane, as at the start of `/TD+`, it was closer to floating: the pulse sees 95 to 115 Ω in 3D, 82 to 86 Ω at
-  0 V, and 98 to 111 Ω floating. Such stretches have a caveat now. Where: `build_scene` in `slicer.rs`. Done when a trace
+  0 V, and 98 to 111 Ω floating. Such stretches have a caveat now. Where: `CutScene::new` in `cross_section.rs`. Done when a trace
   beside a quiet one is within 10 % of 3D at all three heights, and at the start of `/TD+`.
 - **A plane that is split right across the board.** The way of the return current round it isn't counted. To see it: a
   trace over the slot between two supply planes, which has a caveat. Where: `find_gaps` in `plane_gaps.rs`. A pulse only

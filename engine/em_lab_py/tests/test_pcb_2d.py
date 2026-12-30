@@ -587,9 +587,9 @@ def test_trace_between_chosen_pins() -> None:
     board = pcb_import.PcbBoard.from_gerber_dir(fixture)
     assert sorted(board.net_pins("/RD+")) == ["LAN_CON1.3", "R11.2", "TVS1.1", "TVS3.1", "U4.31"]
 
-    config = pcb_import.CrossSectionConfig(ends=("U4", "LAN_CON1"), sample_step_m=5 * MM)
+    config = pcb_import.TraceConfig(ends=("U4", "LAN_CON1"))
     assert config.ends == ("U4", "LAN_CON1")
-    result = pcb_import.analyze_trace(board, "/RD+", config)
+    result = pcb_import.analyze_trace(board, "/RD+", config, pcb_import.CrossSectionConfig(sample_step_m=5 * MM))
     (coverage,) = result.coverage
     assert coverage.ends == ("U4.31", "LAN_CON1.3")
     assert coverage.unconnected_pins == [] and 1 * MM < coverage.branch_length_m < 2 * MM
@@ -643,7 +643,7 @@ def test_a_pair_on_a_board_gets_the_slots_of_its_planes() -> None:
 
 def test_pieces_are_solved_changed_and_cascaded() -> None:
     board = pcb_import.PcbBoard.demo_4layer_single_ended()
-    plan = pcb_import.plan_trace(board, "SIG1", pcb_import.CrossSectionConfig(sample_step_m=2 * MM))
+    plan = pcb_import.plan_trace(board, "SIG1", cuts=pcb_import.CrossSectionConfig(sample_step_m=2 * MM))
     segments = [segment.solve() for segment in plan.segments]
     (gap,) = [lumped.solve() for lumped in plan.lumped]
     whole = plan.solve()
@@ -680,10 +680,11 @@ def test_supply_plane_as_ground_or_floating() -> None:
     assert board.reference_nets() == ["+3.3V", "GND"]
     assert "Spare2" in board.plane_nets()
 
-    config = pcb_import.CrossSectionConfig(sample_step_m=1 * MM)
+    cuts = pcb_import.CrossSectionConfig(sample_step_m=1 * MM)
+    config = pcb_import.TraceConfig()
     assert config.reference_nets is None
-    grounded = pcb_import.analyze_trace(board, "/RD+", config)
-    floating = pcb_import.analyze_trace(board, "/RD+", config.replace(reference_nets=["GND"]))
+    grounded = pcb_import.analyze_trace(board, "/RD+", config, cuts)
+    floating = pcb_import.analyze_trace(board, "/RD+", config.replace(reference_nets=["GND"]), cuts)
     ratios = [
         f.primary_z_ohms / g.primary_z_ohms
         for f, g in zip(floating.samples, grounded.samples, strict=True)
@@ -693,7 +694,7 @@ def test_supply_plane_as_ground_or_floating() -> None:
 
 def test_a_plane_gap_adds_inductance() -> None:
     board = pcb_import.PcbBoard.demo_4layer_single_ended()
-    config = pcb_import.CrossSectionConfig(range_m=(0.3 * MM, 10 * MM))
+    config = pcb_import.TraceConfig(range_m=(0.3 * MM, 10 * MM))
     (gap,) = pcb_import.TraceSetup.single_ended(board, "SIG1", config).profile().plane_gaps
     assert gap.layer == 2 and gap.ground_vias == 0
     # Counted from the start of the range
@@ -708,7 +709,7 @@ def test_stubs_of_a_trace_can_be_left_out() -> None:
     board = pcb_import.PcbBoard.from_gerber_dir(Path(__file__).parents[3] / "data/boards/olimex_esp32_poe_m2/gerbers")
     profiles = []
     for branches in (True, False):
-        config = pcb_import.CrossSectionConfig(range_m=(12 * MM, 14 * MM), branches=branches)
+        config = pcb_import.TraceConfig(range_m=(12 * MM, 14 * MM), branches=branches)
         assert config.branches is branches
         profiles.append(pcb_import.TraceSetup.single_ended(board, "/TD+", config).profile())
     pad = max(profiles[0].stubs, key=lambda stub: stub.capacitance_f)
@@ -718,15 +719,16 @@ def test_stubs_of_a_trace_can_be_left_out() -> None:
 
 def test_a_trace_without_a_plane_names_what_stands_in_for_ground() -> None:
     board = pcb_import.PcbBoard.from_gerber_dir(Path(__file__).parents[3] / "data/boards/olimex_esp32_poe_m2/gerbers")
-    config = pcb_import.CrossSectionConfig(range_m=(4 * MM, 10 * MM), sample_step_m=1 * MM)
-    profile = pcb_import.TraceSetup.single_ended(board, "/TD+", config).profile()
+    config = pcb_import.TraceConfig(range_m=(4 * MM, 10 * MM))
+    cuts = pcb_import.CrossSectionConfig(sample_step_m=1 * MM)
+    profile = pcb_import.TraceSetup.single_ended(board, "/TD+", config).profile(cuts)
     assert [profile.samples[0].borrowed_ground, profile.samples[-1].borrowed_ground] == ["/TD-", None]
     assert "no ground above or below" in profile.caveats[0]
 
 
 def test_trace_setup_is_simulated_as_it_is_profiled() -> None:
     board = pcb_import.PcbBoard.demo_4layer_single_ended()
-    config = pcb_import.CrossSectionConfig(range_m=(7 * MM, 16 * MM), target_z0_ohms=60.0)
+    config = pcb_import.TraceConfig(range_m=(7 * MM, 16 * MM), target_z0_ohms=60.0)
     setup = pcb_import.TraceSetup.single_ended(board, "SIG1", config)
     assert setup.port_ohms == 60.0 and setup.config.range_m == (7 * MM, 16 * MM)
     profile = setup.profile()

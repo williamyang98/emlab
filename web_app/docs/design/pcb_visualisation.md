@@ -1,6 +1,6 @@
 # PCB & 3D Scene Visualisation
 
-Architecture of the 3D PCB and EM scene visualisation stack across `ec_fdtd_3d`, `pcb_import`, `via_design`, and `visualiser_ui`.
+Architecture of the 3D PCB and EM scene visualisation stack across `ec_fdtd_3d`, `pcb_3d`, `page_pcb`, `via_design`, and `visualiser_ui`.
 
 ## Three 3D Viewers
 
@@ -8,7 +8,7 @@ The first two share camera, triad, and MSAA helpers in `visualiser_ui::viewport_
 
 | Viewer | Input | Role |
 | --- | --- | --- |
-| `pcb_import::preview3d::BoardPreview3d` | Raw `PcbBoard` (KiCad or Gerber/Excellon) | Fast full-board CAD inspection in 2 draw calls (opaque + translucent), 4× MSAA, native `CopperFeature` / `DrillHole` ray picking for the Entity Inspector, and projected 2D pad labels |
+| `page_pcb::preview3d::BoardPreview3d` | Raw `PcbBoard` (KiCad or Gerber/Excellon) | Fast full-board CAD inspection in 2 draw calls (opaque + translucent), 4× MSAA, native `CopperFeature` / `DrillHole` ray picking for the Entity Inspector, and projected 2D pad labels |
 | `visualiser_ui::SceneComposer` (`SceneViewport`) | `ContinuousScene` + `DiscreteScene` + `MeshReport` | Cropped 3D FDTD simulation workbench: analytical CSG (`CsgGeomLayer`), meshed Yee grid (`YeeGridLayer`), 3D fields, radiation lobes, cutaways, and depth-tested gizmos (`GizmoLayer`) |
 | `design_preview::view::DesignPreview3d` | `design_preview::Preview` of a via or a line | The design being edited on the Via and Transmission Line pages, before anything runs: stretched thin layers, dimensions, and a camera that turns to the size being edited |
 
@@ -29,7 +29,7 @@ Physical materials (`MaterialId`) remain minimal and deduplicated (one PEC, $N$ 
 - `role`: `ShapeRole::{Trace, Pad, Pour, Via, Dielectric, Other}`
 - `color`: default display colour (KiCad-style copper layer palette + gold vias)
 
-Populated by `pcb_import::build_fdtd_scene` and `via_design::ViaConfig::build_scene`, this lets `GeometryInspector` switch colour modes instantaneously with **zero re-meshing**:
+Populated by `pcb_3d::build_fdtd_scene` and `via_design::ViaConfig::build_scene`, this lets `GeometryInspector` switch colour modes instantaneously with **zero re-meshing**:
 
 - **Material** — classic EM copper + dielectric view.
 - **PCB Layer** — per-layer copper colours and gold vias (auto-selected when `ShapeMeta` is present).
@@ -63,7 +63,7 @@ Thin PCBs ($22\text{ mm} \times 11\text{ mm} \times 1.6\text{ mm}$ with $35\ \mu
 
 ## Preventing Z-Fighting with View-Space Depth Bias
 
-PCB scenes have many **coplanar** surfaces: pads on traces, traces on pours, via barrels flush with copper layers, and copper flush with dielectric slabs. Both `shader_csg_raster.wgsl` and `pcb_import::preview3d::board3d.wgsl` resolve coplanar Z-fighting in the vertex shader without modifying physical vertex positions.
+PCB scenes have many **coplanar** surfaces: pads on traces, traces on pours, via barrels flush with copper layers, and copper flush with dielectric slabs. Both `shader_csg_raster.wgsl` and `page_pcb::preview3d::board3d.wgsl` resolve coplanar Z-fighting in the vertex shader without modifying physical vertex positions.
 
 ### Why Naive Offsets Fail
 1. **World-space Z offsets** (e.g. shifting pads up by `eps` in Z) only separate horizontal (XY) faces — vertical coplanar sidewalls still fight, and thin features visibly bloat when viewed edge-on.
@@ -119,7 +119,7 @@ To keep the 3D workbench consistent with `BoardPreview3d` and prevent UI clutter
 ### The Board Viewer of PCB Import
 The Board Inspector and the Impedance tab share one board view and the tabs beside it (`board_tabs_ui`).
 
-- **`Search`** (`page/search.rs`) finds nets, components, vias and holes, ports, and single pieces of copper. It has the search box and query of the 3D workbench (`ui::search_box`, `ui::SearchQuery`). A list of everything on the board is made once, when the board is loaded.
+- **`Search`** (`search.rs`) finds nets, components, vias and holes, ports, and single pieces of copper. It has the search box and query of the 3D workbench (`ui::search_box`, `ui::SearchQuery`). A list of everything on the board is made once, when the board is loaded.
 - **Only one thing is highlighted** (`Highlight`): one or more nets, or a component. The rest of the board is see-through (`FADED` in `highlight.rs`), so that no layer covers it, and labels of other pads are hidden, in 2D and 3D. In 2D it is drawn over all layers, except for its pours, which stay below what is cut out of them.
 - **On the Impedance tab the chosen net or pair is highlighted**, unless something else is picked in the search. `Highlight Chosen Trace` in the Layers tab turns that off.
 - A via or piece of copper that is picked also has a frame, because its whole net is highlighted.

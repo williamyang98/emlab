@@ -251,6 +251,6 @@ If that changes, they can replace the workers behind the same handle.
 
 - `engine/job_pool/src/lib.rs`: `Job`, `submit`, `JobError`. `handle.rs`: the handle. `polled.rs`: work in stages. `shared.rs`: data that many jobs need. `status.rs`: what the monitor shows. `times.rs`: what a worker sends to the profiler. `engine/scope/src/timing.rs`: where all scopes are recorded.
 - `threads.rs`: the native pool. `web.rs`: the pool in the browser, and what a worker calls. `engine/workbench_app/job_worker.ts`: the worker's side of the messages. How it finds the program is [PIT-008](../pitfalls/PIT-008).
-- Jobs: `SolveJob` in `electrostatic_2d`, `PlanarLine` and `HatchPart` in `planar_mom`, `jobs.rs` in `pcb_import`, `SolveFeed` in `via_design`, and `SolveCut` and `StartOptimiser` in `via_25d`.
+- Jobs: `SolveJob` in `electrostatic_2d`, `PlanarLine` and `HatchPart` in `planar_mom`, `jobs.rs` in `pcb_impedance`, `SolveFeed` in `via_design`, and `SolveCut` and `StartOptimiser` in `via_25d`.
 
 **To add a kind of job**, implement `Job` for a type with its data, and add it to `workbench_app::register_jobs`. A test there has the list. Without that, it works on native but crashes in the browser, where the error says that it isn't registered.

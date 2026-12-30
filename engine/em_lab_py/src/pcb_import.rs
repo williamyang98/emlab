@@ -1,5 +1,6 @@
-//! `em_lab.pcb_import`: canonical 2D-vector PCB board IR, JSON manifest I/O, perpendicular
-//! 2D cross-section slicing, and fast CPU trace + via-jump impedance profiling.
+//! `em_lab.pcb_import`: boards from their files, the traces on them, and their impedance in 2D, 2.5D and 3D.
+//!
+//! One module in Python for what are `pcb_import`, `pcb_features`, `pcb_impedance` and `pcb_3d` in Rust.
 
 use std::{
     path::PathBuf,
@@ -8,15 +9,20 @@ use std::{
 
 use num_complex::Complex64;
 use numpy::{IntoPyArray, PyArray1};
-use pcb_import::{
-    BadFiles, BoardCrop3d, BoardFdtdPort, BoardFdtdScene, CopperPart, CrossSectionConfig, CrossSectionPlan, CutCopper,
-    CachedSliceImpedance, LumpedKind, LumpedPlan, PcbImportError, SliceCache, SolvedLumped, SolvedSegment, SolvedVia,
-    TraceSegment, ViaJumpPlan, PathCoverage, PcbBoard,
-    SignalNets, SliceResult, TdrDifference, Trace3dConfig, Trace3dResults, Trace3dScene,
-    PlaneGapResult, StubResult, TraceAnalysis, TracePlan, TraceProfileResults, TraceSetup, ViaJumpResult, analyze_trace_differential,
-    analyze_trace_single_ended, build_fdtd_scene as rust_build_fdtd_scene, extract_trace_path,
-    load_gerber_bundle, load_gerber_dir, load_kicad_pcb, net_pins, solve_cross_section,
+use pcb_3d::{
+    BoardCrop3d, BoardFdtdPort, BoardFdtdScene, TdrDifference, Trace3dConfig, Trace3dResults, Trace3dScene,
+    build_fdtd_scene as rust_build_fdtd_scene,
 };
+use pcb_features::{
+    CopperPart, CutCopper, CutLine, PathCoverage, ReferenceNets, SignalNets, TraceConfig, TraceSetup, extract_trace_path,
+    net_pins, plane_nets, reference_nets,
+};
+use pcb_impedance::{
+    CachedSliceImpedance, CrossSectionConfig, CrossSectionPlan, ImpedanceError, LumpedKind, LumpedPlan, PlaneGapResult,
+    SliceCache, SliceResult, SolvedLumped, SolvedSegment, SolvedVia, StubResult, TraceAnalysis, TracePlan,
+    TraceProfileResults, TraceSegment, ViaJumpPlan, ViaJumpResult, solve_cross_section,
+};
+use pcb_import::{BadFiles, PcbBoard, load_gerber_bundle, load_gerber_dir, load_kicad_pcb};
 use pyo3::{prelude::*, types::PyDict};
 
 use via_25d::Via25dConfig;
@@ -134,15 +140,15 @@ impl PyPcbBoard {
         net_pins(&self.inner, net)
     }
 
-    /// The nets that count as ground unless `CrossSectionConfig.reference_nets` says otherwise: those
+    /// The nets that count as ground unless `TraceConfig.reference_nets` says otherwise: those
     /// named like ground, and those named like a supply that have a plane.
     fn reference_nets(&self) -> Vec<String> {
-        self.inner.reference_nets()
+        reference_nets(&self.inner)
     }
 
     /// The nets with a pour large enough to carry a return current.
     fn plane_nets(&self) -> Vec<String> {
-        self.inner.plane_nets()
+        plane_nets(&self.inner)
     }
 
     #[getter]
@@ -184,42 +190,111 @@ impl PyPcbBoard {
     }
 }
 
-/// Settings for perpendicular 2D cross-section slicing and full-path impedance profiling.
-#[pyclass(
-    name = "CrossSectionConfig",
-    module = "em_lab.pcb_import",
-    frozen,
-    eq,
-    from_py_object
-)]
+/// Which stretch of a trace is tested, over which ground, and against what. The profile and the 3D simulation both read it.
+#[pyclass(name = "TraceConfig", module = "em_lab.pcb_import", frozen, eq, from_py_object)]
+#[derive(Clone, PartialEq)]
+pub struct PyTraceConfig {
+    pub(crate) inner: TraceConfig,
+}
+
+impl PyTraceConfig {
+    fn changed(mut cfg: TraceConfig, function: &str, fields: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        set_fields(function, fields, |name, value| {
+            match name {
+                "ends" => cfg.ends = value.extract::<Option<(String, String)>>()?.map(|(a, b)| [a, b]),
+                "range_m" => cfg.range_m = value.extract::<Option<(f64, f64)>>()?.map(|(a, b)| [a, b]),
+                "reference_nets" => cfg.reference_nets = value.extract()?,
+                "branches" => cfg.branches = value.extract()?,
+                "target_z0_ohms" => cfg.target_z0_ohms = value.extract()?,
+                "f_max_hz" => cfg.f_max_hz = value.extract()?,
+                _ => return Ok(false),
+            }
+            Ok(true)
+        })?;
+        Ok(Self { inner: cfg })
+    }
+
+    fn or_default(config: Option<&Self>) -> TraceConfig {
+        config.map_or_else(TraceConfig::default, |config| config.inner.clone())
+    }
+}
+
+#[pymethods]
+impl PyTraceConfig {
+    #[new]
+    #[pyo3(signature = (**fields))]
+    fn new(fields: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        Self::changed(TraceConfig::default(), "TraceConfig", fields)
+    }
+
+    #[pyo3(signature = (**changes))]
+    fn replace(&self, changes: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        Self::changed(self.inner.clone(), "replace", changes)
+    }
+
+    #[getter]
+    fn ends(&self) -> Option<(String, String)> {
+        self.inner.ends.clone().map(|[start, end]| (start, end))
+    }
+    #[getter]
+    fn range_m(&self) -> Option<(f64, f64)> {
+        self.inner.range_m.map(|[start, end]| (start, end))
+    }
+    #[getter]
+    fn reference_nets(&self) -> Option<Vec<String>> {
+        self.inner.reference_nets.clone()
+    }
+    #[getter]
+    fn branches(&self) -> bool {
+        self.inner.branches
+    }
+    #[getter]
+    fn target_z0_ohms(&self) -> Option<f64> {
+        self.inner.target_z0_ohms
+    }
+    #[getter]
+    fn f_max_hz(&self) -> f64 {
+        self.inner.f_max_hz
+    }
+
+    fn __repr__(&self) -> String {
+        class_repr(
+            "TraceConfig",
+            &[
+                ("ends", format!("{:?}", self.inner.ends)),
+                ("range_m", format!("{:?}", self.inner.range_m)),
+                ("branches", if self.inner.branches { "True" } else { "False" }.to_owned()),
+            ],
+        )
+    }
+}
+
+/// How the cuts across a trace are placed, and solved in 2D.
+#[pyclass(name = "CrossSectionConfig", module = "em_lab.pcb_import", frozen, eq, from_py_object)]
 #[derive(Clone, PartialEq)]
 pub struct PyCrossSectionConfig {
     pub(crate) inner: CrossSectionConfig,
 }
 
-fn changed_config(
-    mut cfg: CrossSectionConfig,
-    function: &str,
-    fields: Option<&Bound<'_, PyDict>>,
-) -> PyResult<PyCrossSectionConfig> {
-    set_fields(function, fields, |name, value| {
-        match name {
-            "half_width_m" => cfg.half_width_m = value.extract()?,
-            "resolution_m" => cfg.resolution_m = value.extract()?,
-            "max_cell_m" => cfg.max_cell_m = value.extract()?,
-            "air_margin_m" => cfg.air_margin_m = value.extract()?,
-            "sample_step_m" => cfg.sample_step_m = value.extract()?,
-            "target_z0_ohms" => cfg.target_z0_ohms = value.extract()?,
-            "f_max_hz" => cfg.f_max_hz = value.extract()?,
-            "ends" => cfg.ends = value.extract::<Option<(String, String)>>()?.map(|(a, b)| [a, b]),
-            "reference_nets" => cfg.reference_nets = value.extract()?,
-            "branches" => cfg.branches = value.extract()?,
-            "range_m" => cfg.range_m = value.extract::<Option<(f64, f64)>>()?.map(|(a, b)| [a, b]),
-            _ => return Ok(false),
-        }
-        Ok(true)
-    })?;
-    Ok(PyCrossSectionConfig { inner: cfg })
+impl PyCrossSectionConfig {
+    fn changed(mut cfg: CrossSectionConfig, function: &str, fields: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        set_fields(function, fields, |name, value| {
+            match name {
+                "half_width_m" => cfg.half_width_m = value.extract()?,
+                "resolution_m" => cfg.resolution_m = value.extract()?,
+                "max_cell_m" => cfg.max_cell_m = value.extract()?,
+                "air_margin_m" => cfg.air_margin_m = value.extract()?,
+                "sample_step_m" => cfg.sample_step_m = value.extract()?,
+                _ => return Ok(false),
+            }
+            Ok(true)
+        })?;
+        Ok(Self { inner: cfg })
+    }
+
+    fn or_default(config: Option<&Self>) -> CrossSectionConfig {
+        config.map_or_else(CrossSectionConfig::default, |config| config.inner.clone())
+    }
 }
 
 #[pymethods]
@@ -227,12 +302,12 @@ impl PyCrossSectionConfig {
     #[new]
     #[pyo3(signature = (**fields))]
     fn new(fields: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
-        changed_config(CrossSectionConfig::default(), "CrossSectionConfig", fields)
+        Self::changed(CrossSectionConfig::default(), "CrossSectionConfig", fields)
     }
 
     #[pyo3(signature = (**changes))]
     fn replace(&self, changes: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
-        changed_config(self.inner.clone(), "replace", changes)
+        Self::changed(self.inner.clone(), "replace", changes)
     }
 
     #[getter]
@@ -254,30 +329,6 @@ impl PyCrossSectionConfig {
     #[getter]
     fn sample_step_m(&self) -> f64 {
         self.inner.sample_step_m
-    }
-    #[getter]
-    fn target_z0_ohms(&self) -> Option<f64> {
-        self.inner.target_z0_ohms
-    }
-    #[getter]
-    fn f_max_hz(&self) -> f64 {
-        self.inner.f_max_hz
-    }
-    #[getter]
-    fn ends(&self) -> Option<(String, String)> {
-        self.inner.ends.clone().map(|[start, end]| (start, end))
-    }
-    #[getter]
-    fn reference_nets(&self) -> Option<Vec<String>> {
-        self.inner.reference_nets.clone()
-    }
-    #[getter]
-    fn range_m(&self) -> Option<(f64, f64)> {
-        self.inner.range_m.map(|[start, end]| (start, end))
-    }
-    #[getter]
-    fn branches(&self) -> bool {
-        self.inner.branches
     }
 
     fn __repr__(&self) -> String {
@@ -669,9 +720,25 @@ impl PyTraceProfileResults {
     }
 }
 
-/// Solves a single perpendicular 2D cross-section cut for a single-ended net.
+/// Solves the cut along `line` without the interpreter.
+fn solve_slice(
+    py: Python<'_>,
+    board: &PyPcbBoard,
+    line: CutLine<'_>,
+    cuts: Option<&PyCrossSectionConfig>,
+    reference_nets: Option<Vec<String>>,
+) -> PyResult<PySliceResult> {
+    let cuts = PyCrossSectionConfig::or_default(cuts);
+    let solve = || {
+        let references = ReferenceNets::checked(&board.inner, reference_nets.as_deref())?;
+        solve_cross_section(&board.inner, &references, line, &cuts, None)
+    };
+    Ok(py.detach(solve).map_err(|e: ImpedanceError| value_err(e.to_string()))?.into())
+}
+
+/// Solves one cut across the trace of `net`.
 #[pyfunction]
-#[pyo3(signature = (board, x_m, y_m, cut_dx, cut_dy, layer, net, config = None))]
+#[pyo3(signature = (board, x_m, y_m, cut_dx, cut_dy, layer, net, cuts = None, *, reference_nets = None))]
 #[allow(clippy::too_many_arguments)]
 fn slice_single(
     py: Python<'_>,
@@ -682,31 +749,16 @@ fn slice_single(
     cut_dy: f64,
     layer: usize,
     net: &str,
-    config: Option<&PyCrossSectionConfig>,
+    cuts: Option<&PyCrossSectionConfig>,
+    reference_nets: Option<Vec<String>>,
 ) -> PyResult<PySliceResult> {
-    let b = board.inner.clone();
-    let cfg = config.map_or_else(CrossSectionConfig::default, |c| c.inner.clone());
-    let net_owned = net.to_owned();
-    let res = py
-        .detach(move || {
-            solve_cross_section(
-                &b,
-                0.0,
-                [x_m, y_m],
-                [cut_dx, cut_dy],
-                layer,
-                SignalNets::Single(&net_owned),
-                &cfg,
-                None,
-            )
-        })
-        .map_err(|e| value_err(e.to_string()))?;
-    Ok(res.into())
+    let line = CutLine { center: [x_m, y_m], direction: [cut_dx, cut_dy], layer, nets: SignalNets::Single(net) };
+    solve_slice(py, board, line, cuts, reference_nets)
 }
 
-/// Solves a single perpendicular 2D cross-section cut for a coupled differential pair.
+/// Solves one cut across the pair `(net_p, net_n)`.
 #[pyfunction]
-#[pyo3(signature = (board, x_m, y_m, cut_dx, cut_dy, layer, net_p, net_n, config = None))]
+#[pyo3(signature = (board, x_m, y_m, cut_dx, cut_dy, layer, net_p, net_n, cuts = None, *, reference_nets = None))]
 #[allow(clippy::too_many_arguments)]
 fn slice_differential(
     py: Python<'_>,
@@ -718,27 +770,12 @@ fn slice_differential(
     layer: usize,
     net_p: &str,
     net_n: &str,
-    config: Option<&PyCrossSectionConfig>,
+    cuts: Option<&PyCrossSectionConfig>,
+    reference_nets: Option<Vec<String>>,
 ) -> PyResult<PySliceResult> {
-    let b = board.inner.clone();
-    let cfg = config.map_or_else(CrossSectionConfig::default, |c| c.inner.clone());
-    let np = net_p.to_owned();
-    let nn = net_n.to_owned();
-    let res = py
-        .detach(move || {
-            solve_cross_section(
-                &b,
-                0.0,
-                [x_m, y_m],
-                [cut_dx, cut_dy],
-                layer,
-                SignalNets::Differential { pos: &np, neg: &nn },
-                &cfg,
-                None,
-            )
-        })
-        .map_err(|e| value_err(e.to_string()))?;
-    Ok(res.into())
+    let nets = SignalNets::Differential { pos: net_p, neg: net_n };
+    let line = CutLine { center: [x_m, y_m], direction: [cut_dx, cut_dy], layer, nets };
+    solve_slice(py, board, line, cuts, reference_nets)
 }
 
 /// A piece of copper in a cut across a trace.
@@ -1064,7 +1101,7 @@ impl Place {
         self.plan.cache.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    fn solve_cut(&self) -> Result<CachedSliceImpedance, PcbImportError> {
+    fn solve_cut(&self) -> Result<CachedSliceImpedance, ImpedanceError> {
         let TraceSegment::CrossSection(cut) = &self.plan.plan.segments[self.index] else {
             unreachable!("a cross-section has the place of one");
         };
@@ -1077,14 +1114,14 @@ impl Place {
         Ok(solved)
     }
 
-    fn solve_via(&self, model: &Via25dConfig) -> Result<SolvedVia, PcbImportError> {
+    fn solve_via(&self, model: &Via25dConfig) -> Result<SolvedVia, ImpedanceError> {
         let TraceSegment::ViaJump(via) = &self.plan.plan.segments[self.index] else {
             unreachable!("a via has the place of one");
         };
         self.plan.plan.solve_via(via, model)
     }
 
-    fn solve_lumped(&self) -> Result<SolvedLumped, PcbImportError> {
+    fn solve_lumped(&self) -> Result<SolvedLumped, ImpedanceError> {
         self.plan.plan.solve_lumped(&self.plan.plan.lumped[self.index], &mut self.cache())
     }
 }
@@ -1371,65 +1408,56 @@ fn option_repr(value: Option<usize>) -> String {
 
 /// Splits a trace into the places to solve, without solving them.
 #[pyfunction]
-#[pyo3(signature = (board, net, config = None))]
+#[pyo3(signature = (board, net, trace = None, cuts = None))]
 fn plan_trace(
     py: Python<'_>,
     board: &PyPcbBoard,
     net: &str,
-    config: Option<&PyCrossSectionConfig>,
+    trace: Option<&PyTraceConfig>,
+    cuts: Option<&PyCrossSectionConfig>,
 ) -> PyResult<PyTracePlan> {
-    PyTraceSetup::single_ended(board, net, config)?.plan(py)
+    PyTraceSetup::single_ended(board, net, trace)?.plan(py, cuts)
 }
 
 /// Like `plan_trace`, for the pair `(net_p, net_n)`.
 #[pyfunction]
-#[pyo3(signature = (board, net_p, net_n, config = None))]
+#[pyo3(signature = (board, net_p, net_n, trace = None, cuts = None))]
 fn plan_differential_pair(
     py: Python<'_>,
     board: &PyPcbBoard,
     net_p: &str,
     net_n: &str,
-    config: Option<&PyCrossSectionConfig>,
+    trace: Option<&PyTraceConfig>,
+    cuts: Option<&PyCrossSectionConfig>,
 ) -> PyResult<PyTracePlan> {
-    PyTraceSetup::differential(board, net_p, net_n, config)?.plan(py)
+    PyTraceSetup::differential(board, net_p, net_n, trace)?.plan(py, cuts)
 }
 
 /// Profiles a single-ended trace (and all its via jumps) on `board`.
 #[pyfunction]
-#[pyo3(signature = (board, net, config = None))]
+#[pyo3(signature = (board, net, trace = None, cuts = None))]
 fn analyze_trace(
     py: Python<'_>,
     board: &PyPcbBoard,
     net: &str,
-    config: Option<&PyCrossSectionConfig>,
+    trace: Option<&PyTraceConfig>,
+    cuts: Option<&PyCrossSectionConfig>,
 ) -> PyResult<PyTraceProfileResults> {
-    let b = board.inner.clone();
-    let cfg = config.map_or_else(CrossSectionConfig::default, |c| c.inner.clone());
-    let net_owned = net.to_owned();
-    let inner = py
-        .detach(move || analyze_trace_single_ended(&b, &net_owned, &cfg))
-        .map_err(|e| value_err(e.to_string()))?;
-    Ok(PyTraceProfileResults { inner })
+    PyTraceSetup::single_ended(board, net, trace)?.profile(py, cuts)
 }
 
 /// Profiles a differential pair `(net_p, net_n)` (and all its via jumps) on `board`.
 #[pyfunction]
-#[pyo3(signature = (board, net_p, net_n, config = None))]
+#[pyo3(signature = (board, net_p, net_n, trace = None, cuts = None))]
 fn analyze_differential_pair(
     py: Python<'_>,
     board: &PyPcbBoard,
     net_p: &str,
     net_n: &str,
-    config: Option<&PyCrossSectionConfig>,
+    trace: Option<&PyTraceConfig>,
+    cuts: Option<&PyCrossSectionConfig>,
 ) -> PyResult<PyTraceProfileResults> {
-    let b = board.inner.clone();
-    let cfg = config.map_or_else(CrossSectionConfig::default, |c| c.inner.clone());
-    let np = net_p.to_owned();
-    let nn = net_n.to_owned();
-    let inner = py
-        .detach(move || analyze_trace_differential(&b, &np, &nn, &cfg))
-        .map_err(|e| value_err(e.to_string()))?;
-    Ok(PyTraceProfileResults { inner })
+    PyTraceSetup::differential(board, net_p, net_n, trace)?.profile(py, cuts)
 }
 
 /// Optional lumped port to place inside a cropped 3D FDTD board subsection.
@@ -1674,22 +1702,22 @@ pub struct PyTraceSetup {
 #[pymethods]
 impl PyTraceSetup {
     #[staticmethod]
-    #[pyo3(signature = (board, net, config = None))]
-    fn single_ended(board: &PyPcbBoard, net: &str, config: Option<&PyCrossSectionConfig>) -> PyResult<Self> {
-        let config = config.map_or_else(CrossSectionConfig::default, |c| c.inner.clone());
+    #[pyo3(signature = (board, net, trace = None))]
+    fn single_ended(board: &PyPcbBoard, net: &str, trace: Option<&PyTraceConfig>) -> PyResult<Self> {
+        let config = PyTraceConfig::or_default(trace);
         let inner = TraceSetup::single_ended(&board.inner, net, &config).map_err(|e| value_err(e.to_string()))?;
         Ok(Self { board: Arc::new(board.inner.clone()), inner })
     }
 
     #[staticmethod]
-    #[pyo3(signature = (board, net_p, net_n, config = None))]
+    #[pyo3(signature = (board, net_p, net_n, trace = None))]
     fn differential(
         board: &PyPcbBoard,
         net_p: &str,
         net_n: &str,
-        config: Option<&PyCrossSectionConfig>,
+        trace: Option<&PyTraceConfig>,
     ) -> PyResult<Self> {
-        let config = config.map_or_else(CrossSectionConfig::default, |c| c.inner.clone());
+        let config = PyTraceConfig::or_default(trace);
         let inner =
             TraceSetup::differential(&board.inner, net_p, net_n, &config).map_err(|e| value_err(e.to_string()))?;
         Ok(Self { board: Arc::new(board.inner.clone()), inner })
@@ -1712,21 +1740,26 @@ impl PyTraceSetup {
         self.inner.port_ohms
     }
     #[getter]
-    fn config(&self) -> PyCrossSectionConfig {
-        PyCrossSectionConfig { inner: self.inner.config.clone() }
+    fn config(&self) -> PyTraceConfig {
+        PyTraceConfig { inner: self.inner.config.clone() }
     }
 
     /// What the 2.5D profile solves, without solving it.
-    fn plan(&self, py: Python<'_>) -> PyResult<PyTracePlan> {
-        let inner =
-            py.detach(|| TracePlan::new(self.board.clone(), &self.inner)).map_err(|e| value_err(e.to_string()))?;
+    #[pyo3(signature = (cuts = None))]
+    fn plan(&self, py: Python<'_>, cuts: Option<&PyCrossSectionConfig>) -> PyResult<PyTracePlan> {
+        let cuts = PyCrossSectionConfig::or_default(cuts);
+        let inner = py
+            .detach(|| TracePlan::new(self.board.clone(), &self.inner, &cuts))
+            .map_err(|e| value_err(e.to_string()))?;
         Ok(PyTracePlan { inner: Arc::new(PlanOfPieces { plan: inner, cache: Mutex::default() }) })
     }
 
     /// The 2.5D profile.
-    fn profile(&self, py: Python<'_>) -> PyResult<PyTraceProfileResults> {
+    #[pyo3(signature = (cuts = None))]
+    fn profile(&self, py: Python<'_>, cuts: Option<&PyCrossSectionConfig>) -> PyResult<PyTraceProfileResults> {
+        let cuts = PyCrossSectionConfig::or_default(cuts);
         let inner = py
-            .detach(|| TraceAnalysis::new(TracePlan::new(self.board.clone(), &self.inner)?).run())
+            .detach(|| TraceAnalysis::new(TracePlan::new(self.board.clone(), &self.inner, &cuts)?).run())
             .map_err(|e| value_err(e.to_string()))?;
         Ok(PyTraceProfileResults { inner })
     }
@@ -1782,7 +1815,7 @@ impl PyTrace3dResults {
     /// Compares the TDR curve of the profile of the same setup with this one, except for the rise time at
     /// each end.
     fn compare(&self, profile: &PyTraceProfileResults) -> PyResult<PyTdrDifference> {
-        let inner = self.inner.compare(&profile.inner).map_err(|e| value_err(e.to_string()))?;
+        let inner = self.inner.compare(&profile.inner.tdr).map_err(|e| value_err(e.to_string()))?;
         Ok(PyTdrDifference { inner })
     }
 }
@@ -1816,6 +1849,7 @@ impl PyTdrDifference {
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyPcbBoard>()?;
+    m.add_class::<PyTraceConfig>()?;
     m.add_class::<PyCrossSectionConfig>()?;
     m.add_class::<PySliceResult>()?;
     m.add_class::<PyViaJumpResult>()?;

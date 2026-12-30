@@ -1,0 +1,36 @@
+[package]
+name = "page_pcb"
+version = "0.1.0"
+edition = "2024"
+description = "The PCB Import page of the workbench: shows a board in 2D and 3D, and the impedance along its traces"
+
+[features]
+# Renders the page in tests, for the pictures in the docs
+screenshots = ["dep:egui_kittest", "visualiser_ui/tests"]
+
+[dependencies]
+bytemuck = { workspace = true }
+cgmath = { workspace = true }
+egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
+egui_kittest = { workspace = true, optional = true }
+egui_plot = { workspace = true }
+egui-wgpu = { workspace = true }
+rfd = { workspace = true }
+wgpu = { workspace = true }
+# workspace crates
+ec_fdtd_3d = { path = "../ec_fdtd_3d" }
+electrostatic_2d = { path = "../electrostatic_2d" }
+electrostatic_2d_ui = { path = "../electrostatic_2d_ui" }
+gpu_common = { path = "../gpu_common" }
+job_pool = { path = "../job_pool" }
+pcb_3d = { path = "../pcb_3d" }
+pcb_features = { path = "../pcb_features" }
+pcb_impedance = { path = "../pcb_impedance" }
+pcb_import = { path = "../pcb_import" }
+pcb_stackup = { path = "../pcb_stackup", features = ["ui"] }
+rf_math = { path = "../rf_math" }
+via_25d = { path = "../via_25d" }
+visualiser_ui = { path = "../visualiser_ui" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures = { workspace = true }

@@ -5,7 +5,8 @@
 
 use std::{f64::consts::PI, fs};
 
-use pcb_import::{CrossSectionConfig, TraceProfileResults, TraceSetup};
+use pcb_features::{TraceConfig, TraceSetup};
+use pcb_impedance::TraceProfileResults;
 use rf_math::Complex64;
 use serde::Deserialize;
 use sim_report::{InfoRow, MetricCheck, PlotData, PlotSeries, Report};
@@ -75,7 +76,7 @@ pub(crate) async fn compare_short_stub(env: Env) -> Result<Report, String> {
 
     let mut profiles = Vec::new();
     for branches in [true, false] {
-        let config = CrossSectionConfig { branches, ..Default::default() };
+        let config = TraceConfig { branches, ..Default::default() };
         let setup = TraceSetup::single_ended(&board, &case.net, &config).map_err(|e| e.to_string())?;
         profiles.push(env.solve_trace(&board, &setup).await?);
     }
