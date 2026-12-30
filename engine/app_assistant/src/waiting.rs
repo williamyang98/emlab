@@ -1,5 +1,5 @@
-//! Waits for the user or a solver, and tells the model what is different then. See "What the user and the solvers do" in
-//! the design page.
+//! Waits for the user or a solver, and tells the model what is different then. It answers at once if that is already so.
+//! It only tells what is finished, so a drag is one change, and the results fit it.
 
 use std::{
     sync::{Mutex, MutexGuard, PoisonError},

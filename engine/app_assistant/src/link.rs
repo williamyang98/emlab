@@ -1,5 +1,8 @@
 //! How the program that speaks MCP finds the running app: a file with a port and a key. One request per connection, each
 //! a line of JSON.
+//!
+//! So no port has to be free or typed in, and either of the two can start first. Of two running apps, the one that was
+//! started last is used, as it wrote the file.
 
 use std::{
     fs,

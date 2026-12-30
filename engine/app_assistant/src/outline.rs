@@ -1,4 +1,9 @@
 //! The text that a model gets of a page, from the tree that egui makes for screen readers.
+//!
+//! The tree alone isn't enough. What is laid out from the right is also in it from the right, so rows are put together
+//! by position, or a model would take the result of 2D for that of 3D. Controls stand under the title of their panel, as
+//! two panels can have a "Fine cell". Names are in quotes, as models took marks such as `(open)` for part of one. Help is
+//! only there if it is asked for, as it can be more than half of the text, and local models have little room.
 
 use std::collections::{HashMap, HashSet};
 

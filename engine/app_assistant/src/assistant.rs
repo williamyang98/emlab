@@ -427,6 +427,7 @@ impl Assistant {
         Ok(found)
     }
 
+    /// Numbers that go through the model are slow, and it can get digits wrong. So a script gets a file.
     pub(crate) fn export_plot(&self, name: Option<&str>) -> Result<String> {
         let plots = self.plots(name)?;
         let failed =

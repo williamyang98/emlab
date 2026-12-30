@@ -1,5 +1,7 @@
-//! Leads the user through steps that the model wrote. What a step waits for, without drawing anything. See "One step
-//! after the other" in the design page.
+//! Leads the user through steps that the model wrote. What a step waits for, without drawing anything.
+//!
+//! The model sends all steps at once, so nobody waits for it between two of them. A guide never presses or changes
+//! anything. What is already so is passed by, so it can start in the middle of a design.
 
 use egui::accesskit::{NodeId, Role};
 use serde::Deserialize;

@@ -1,6 +1,9 @@
 //! Copies of what the user has set on a page, to go back to later. A page says once what that is, so whatever wants to
 //! undo something needs to know nothing of the page.
 //!
+//! To set the old numbers again isn't enough, as some follow others until somebody edits them, such as the width of the top
+//! of a trace. Setting the old one would not make it follow again.
+//!
 //! @design(assistant)
 
 use std::{any::Any, collections::HashMap, sync::Arc};

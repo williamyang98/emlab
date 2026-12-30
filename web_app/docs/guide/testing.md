@@ -206,15 +206,21 @@ program too.
 
 4. **Read `a.json.log`, not only the report.** It has each call with its answer, and what the user did. Models often don't notice
    what went wrong, or name another reason for it.
-5. **Turn what you find into a test without a model**, then fix it, and give the same task to a new subagent that knows nothing of
+5. **Write down each task in a row**, so that the same trouble shows in several of them:
+
+   | Task | What the model did | What the user got | Why | Fix |
+   | --- | --- | --- | --- | --- |
+   | In the words of the user | Its calls, in short: `look`, then `propose` with 2 changes | The result with its numbers, and if it is right | What the model didn't know, or took for something else | The test and the change, or "None" |
+
+6. **Turn what went wrong into a test without a model**, then fix it, and give the same task to a new subagent that knows nothing of
    the first try.
 
 What to tell the small model:
 
 > You are the assistant that a user has connected to the desktop app Impedance Lab. Use only these commands: *the ones above, and*
 > `tell "<text>"`, *which is all that the user sees of you*. Don't read any files of the project. The user writes: "*the task*". Do
-> that, and tell the user the result. Then report to me: the result with its numbers, what you did, what the user did, and what in
-> the tools or their answers was confusing or in your way.
+> that, and tell the user the result. Then report to me in a table, with a row for each call: what you wanted to know or do, the call,
+> what it answered in a few words, and what was confusing or in your way. Below that, the result with its numbers.
 
 - **Write the task as a user would**, who doesn't know the names of the controls: "I need 100 ohm between two ground planes". Not
   "set `Zdiff target`".
@@ -223,8 +229,8 @@ What to tell the small model:
 - **Three or four tasks at once** are enough to see what comes up again. What only one model says once may be chance.
 - **Let the small model have no more than the app.** With the code at hand, it finds its way around what the tools don't say.
 
-What such trials have found is in [the design page](../design/assistant#what-the-trials-taught). Add a line there if a trial changes a
-rule, not a report of each.
+[The design page](../design/assistant#testing-with-agents) has a few such rows as examples. Replace one there if a new trial shows more,
+and leave the rest to the commit that fixes it.
 
 ### Standalone GPU tests
 

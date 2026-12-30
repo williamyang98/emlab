@@ -1,4 +1,8 @@
-//! What the model saw last, and what is different since. See "What the user and the solvers do" in the design page.
+//! What the model saw last, and what is different since.
+//!
+//! A model only hears something when a tool answers, so an event could be missed. The state can always be read, and is
+//! compared with what the model saw last. The app remembers that, as small models get a number to hand back wrong. What
+//! was changed and changed back in between isn't told.
 
 use std::collections::HashMap;
 
@@ -152,7 +156,8 @@ impl Seen {
         self.text_after(before, changes, &[])
     }
 
-    /// [`Self::text_since`] after a proposal, with the settings that weren't in it but changed with it.
+    /// [`Self::text_since`] after a proposal, with the settings that weren't in it but changed with it. Don't tell a model
+    /// that they weren't in it: that made it put them back, and so undo its own change.
     pub fn text_after(&self, before: &Self, changes: &[String], follows: &[String]) -> String {
         let mut parts = Vec::new();
         if !changes.is_empty() {
