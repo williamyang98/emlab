@@ -1,14 +1,14 @@
-# Splitting PCB Import
+# Finding Features on a Board
 
-`engine/pcb_import` was one crate for file formats, the board, finding a trace, three solvers and a page. It is five now, so that a
-new file format, a new kind of feature or a new solver only touches one of them. [Trace Impedance](../design/trace_impedance)
-says what each does. This page has what is left to build on them.
+The solvers need to know what a signal meets on its way: lines, vias, gaps, hatches and more. This page plans how those are found on an
+imported board, in levels that can each be tested and looked at alone. How it works today is in
+[Trace Impedance](../design/trace_impedance), and which crates there are in [Contributing](../guide/contributing#repository-layout).
 
-What the page itself still lacks is in [PCB Import](./pcb_import).
+What the page of the app still lacks is in [PCB Import](./pcb_import), and new solvers are in [Solvers for Traces on Boards](./trace_solvers).
 
-**How to use this page:** the next two sections say how the board is read, and what may be left out. All after them are work, in order:
-do the first that is left, and delete it in the commit that finishes it. If it turns out differently than planned, change those
-after it in the same commit.
+**How to use this page:** first it says how a board is read, and what may be left out. Then comes the work, in order: do the first
+step that is left, and delete it in the commit that finishes it. If it turns out differently than planned, change those after it in the
+same commit.
 
 ## Five levels
 
@@ -79,7 +79,7 @@ What a structure is follows from how the copper around the trace changes along i
 | | Gap | A lumped element | Yes |
 | | Turn | To be decided | No |
 | Repeats | Line over a hatch | `planar_mom` | No |
-| Keeps changing | Line over an uneven plane | [Crops](#a-solver-for-uneven-planes) | No |
+| Keeps changing | Line over an uneven plane | [Crops](./trace_solvers#uneven-planes) | No |
 | Goes to another layer | Transition | 2.5D, or 3D | Partly, as `ViaFeature` |
 
 - **A transition is one unit**: the signal via or the two of a pair, their pads and antipads, the traces inside the antipad, the planes
@@ -149,112 +149,148 @@ trace of 0.34 mm that is h = 0.2 mm above its plane:
 8. **The score is for one question.** What hardly changes the impedance can still matter for crosstalk, or turn part of a pair's signal
    into its common mode. So the score says what it is for.
 
-## Openings through all levels
+## How the work goes
 
-One thin chain from the board to the structures comes first. It shows if the levels are worth it before everything else is moved
-to them.
+**Upwards, one level at a time.** Steps 1 to 6 put what is found today on the new levels, and change no result. What changes results
+comes after them, each as a small addition that goes up through the levels.
 
-- **What:** find the openings in the planes near the trace once, as elements. Route says which ones the trace crosses, and Structures makes
-  antipads and gaps of them. Each names what it was made from, and an opening that is neither says why.
-- **To check first:** a board with a hatch can have thousands of openings. Finding them all has to stay fast, or only be done near a trace.
-- **Where:** `find_gaps` in `engine/pcb_features/src/plane_gaps.rs`, and `ground_around` in `engine/pcb_features/src/via.rs`, which measure them
-  separately now.
-- **Done when** the check for antipads in `find_gaps` is gone, all traces have the results of today, and a script can print the tree of
-  a transition and the reason for each opening that isn't used.
+A level is done when
 
-## Ground that is connected
+1. the small boards made for it pass, also those that only just fail,
+2. what it finds on the demo boards and the Olimex board is saved, and compared in a test,
+3. a script can print what it found, what that was made from, and what was nearly found,
+4. **today's code uses it, with the same results.** Otherwise a mistake in how a level hands over its things only shows two levels later.
 
-- **Return vias aren't checked for their layers.** A ground via close to a signal via counts, also if it doesn't reach the planes that the
-  return current moves between. To see it: a board with a blind ground via beside a through signal via. This is from reading the code,
-  and hasn't been tried. Where: `ViaFeature::measure` in `engine/pcb_features/src/via.rs`. `GapSolver::solve` does check it for gaps.
-- **A guard counts as ground by its name alone**, also without a single via. Where: `measure` in `engine/pcb_features/src/cut.rs`.
-- **To check first:** a guard without vias, and one with a few, in 3D. In 2D, the two ends of the range are 5.8 % apart.
-- **Done when** vias are elements and fences are patterns, a transition has the planes that its return current moves between and
-  the vias that join them, and a guard has its fence, or the reason why it has none.
+**If something is wrong later,** find the lowest level whose output is wrong. Add a test there that fails, and only then fix it. If all
+levels below are right, the mistake is in the newest one.
 
-## Pairs by their shape
+**A change of the results has a commit of its own**, with the numbers before and after.
 
-- **What:** find the two traces that run side by side, and use the names of their nets only to choose between several. Names alone are
-  tried now, in the page, so Python can't ask for the partner of a net.
+## Steps
+
+### 1. Board
+
+`pcb_import` has this level, with tests for damaged files, pads, drills, arcs, and the same board from KiCad and Gerber files.
+
+- **What:** save what the code of today gives, so that all steps after this one can be compared with it: the impedance of each piece, the TDR
+  curve and the caveats, for traces on both demo boards, the Olimex board and `data/boards/via_2_layer_differential`. Compare to
+  about nine digits, as the last one can change from run to run and between computers.
+- **Where:** `engine/pcb_impedance/tests`. The format in which the levels are saved can be tried here first.
+- **Done when** the test passes on CI, and fails if a constant such as `PAIR_REACH` in `engine/pcb_features/src/cut.rs` changes slightly.
+
+### 2. Elements
+
+- **What:** trace segments, pads, vias with their pads and layers, planes, and the openings in the planes. All of them are found for the board,
+  without a trace.
+- **Openings are the new part.** `find_gaps` in `engine/pcb_features/src/plane_gaps.rs` and `ground_around` in
+  `engine/pcb_features/src/via.rs` find them separately today. Both should take them from here. How they measure one can stay as it is.
+- **To check first:** a board with a hatch can have thousands of openings. If finding them all isn't fast, only do it near a trace that is asked
+  for.
+- **Names that stay:** an element is named by its layer and place, and not by its number in a list. The levels above and later the edits need
+  that.
+- **Done when** the graph of a net, the vias and the gaps are made from elements.
+
+### 3. The levels on the page
+
+This is early, as an opening in the wrong place is found quickest by looking at it.
+
+- **What:** choose a level, and see what it found on the board. A click on something shows what it was made from and what uses it, and a list has
+  what was nearly found. It begins with the elements, and each step after this one adds its level.
+- **Where:** `engine/page_pcb/src/overlay.rs` and `engine/page_pcb/src/layers.rs`. Read the [style guide](../guide/egui_style_guide) first.
+- **Done when** all elements can be shown, and a click on an opening of the demo board says which plane it is in and how large it is.
+
+### 4. Patterns
+
+- **What:** only pairs at first: two traces that run side by side. The names of their nets only choose between several. Today the names alone
+  are used, in the page, so Python can't ask for the partner of a net.
 - **Where:** `pair_partner` in `engine/page_pcb/src/impedance.rs`, which belongs in `engine/pcb_features`.
-- **Done when** a script gets the pairs of the Olimex board, and two nets with matching names that don't run side by side give a reason.
+- **Done when** the page takes its pairs from here, a script gets those of the Olimex board, and two nets with matching names that don't run
+  side by side give a reason.
 
-## Score and ignore
+### 5. Route
+
+- **What:** the way of the signal, with all that it meets in order: changes of layer and width, bends, pads, branches, and the openings that
+  it crosses. `extract_trace_path` finds the way today, and the rest is found in several places. Bends are only listed, and not solved.
+- **Ports are its ends.** Each says why it is where it is, such as "bare trace, ground below", or why none fits. There is a list of the other
+  places that would do, and a port can be moved along the trace. Today they are at two pins, and `TraceSetup::between_ports` moves them for 3D.
+- **Where:** `engine/pcb_features/src/path.rs` and `engine/pcb_features/src/setup.rs`, and `engine/page_pcb/src/ports.rs` for the ports.
+- **Done when** `TraceFeatures::find` is made from the route, and a port can be moved to any place on the trace where it fits.
+
+### 6. Structures
+
+- **What:** lines, stubs, gaps and transitions, as in `TraceFeatures` today, but each names what it was made from. The openings get their names
+  here: an antipad belongs to a transition, and a gap to a line.
+- **Where:** `engine/pcb_features/src/features.rs`.
+- **Done when** the check in `find_gaps` that a gap isn't an antipad is gone, copper on the route that no structure has is in a list, and a
+  script can print the tree of a transition as [above](#how-to-see-what-went-wrong).
+
+### 7. Score and ignore
 
 - **What:** a score for each structure and for the copper beside it, the tolerance in `TraceConfig`, and the list of what is ignored
   in `TraceFeatures`.
 - **To check first:** the charge on each piece of copper may show how much it matters, so that one solve scores them all. Compare that
-  with solving each case of the table above with and without the piece. If it isn't close, use the distance in heights over the plane.
+  with solving each case of the [table](#rules-for-what-to-ignore) with and without the piece. If it isn't close, use the distance in heights
+  over the plane.
 - **Where:** a score that needs a solver belongs in `pcb_impedance`, as `pcb_features` knows none. One from distances can be in
   `engine/pcb_features/src/cut.rs`, beside `needed_half_width_m`, which already leaves out what is far away.
 - **Done when** each ignored piece has a reason, the traces of the Olimex board stay within the tolerance of their results without it,
   and a tolerance of 0 gives exactly those of today.
 
-## The levels on the page
+## Additions
 
-- **What:** choose a level, and see what it found on the board. A click on something shows what it was made from and what uses it, and a list has
-  what was nearly found.
-- **Where:** `engine/page_pcb/src/overlay.rs` and `engine/page_pcb/src/layers.rs`. Read the [style guide](../guide/egui_style_guide) first.
-- **Done when** a click on the via of the demo board leads to its drill, its antipads and its ground vias.
+Each goes up through the levels on its own, and none needs another one of them.
 
-## Turns, hatches and uneven planes
+### Return vias that reach the planes
 
-- **A hatch is found from its openings:** many of the same size, on a regular grid. Where they leave the grid, it is an uneven plane. Telling a
-  seam between two hatches from a random cutout is hard, and a solver that takes [any copper](#a-solver-for-uneven-planes) needn't know.
-- **The cuts along a line can confirm it.** Their signature (`SliceSignature`) stays the same on a line, changes once at something short, and
-  keeps changing over an uneven plane. Over a hatch at an angle to the trace it may never repeat, so it can't be the only sign.
-- **To check first:** a turn over a solid plane may be too small to see. One bend in 3D would tell if it is worth solving.
-- **Where:** `WayFeature` and `TraceFeatures::find` in `engine/pcb_features/src/features.rs`.
-- **Done when** a trace that has them has them in its `TraceFeatures`, with the results of all other traces as before.
+A ground via close to a signal via counts, also if it doesn't reach the planes that the return current moves between. To see it: a board with
+a blind ground via beside a through signal via. This is from reading the code, and hasn't been tried.
 
-## Ports that can be moved
+- **Elements** has the layers that a via joins. **Structures** has to use them: `ViaFeature::measure` in `engine/pcb_features/src/via.rs` doesn't,
+  though `GapSolver::solve` does for gaps.
+- **Done when** a transition names the planes that its return current moves between, and only the vias that join them count.
 
-- **What works already:** ports are at two pins that are chosen or found. For 3D, `TraceSetup::between_ports` moves them to the closest bare
-  trace with ground above or below.
-- **What:** say why a port is where it is, such as "bare trace, ground below", or why none fits. List the other places that would do, and
-  let a person or an agent choose one or move it along the trace.
-- **Where:** `engine/pcb_features/src/setup.rs`, and `engine/page_pcb/src/ports.rs`.
-- **Done when** a port can be moved to any place on the trace, and one that doesn't fit says why.
+### Fences and guards
+
+A guard counts as ground by its name alone, also without a single via.
+
+- **Patterns** gets fences: vias of one net in a row, how far apart they are, and which planes they join. **Structures** gets guards, with their
+  fence or the reason why they have none. `measure` in `engine/pcb_features/src/cut.rs` then uses that.
+- **To check first:** a guard without vias, and one with a few, in 3D. In 2D, the two ends of the range are 5.8 % apart.
+- **Done when** a guard without vias has a caveat, and its impedance is close to that in 3D.
+
+### Hatches and uneven planes
+
+- **Elements:** a hatch may be drawn as traces, and not as a zone. `find_gaps` only takes pours for a plane, so it would miss that one. This is
+  from reading the code, and hasn't been tried.
+- **Patterns:** a hatch is many openings of the same size, on a regular grid. Where they leave the grid, it is an uneven plane. Telling a seam
+  between two hatches from a random cutout is hard, and a [solver](./trace_solvers#uneven-planes) that takes any copper needn't know.
+- **Structures:** the cuts along a line can confirm it. Their signature (`SliceSignature`) stays the same on a line, changes once at something
+  short, and keeps changing over an uneven plane. Over a hatch at an angle to the trace it may never repeat, so it can't be the only sign.
+- **Done when** a line over a regular hatch is solved with `planar_mom`, and one over an uneven plane has a caveat until there is a solver for it.
+
+### Turns
+
+- **To check first:** a turn over a solid plane may be too small to see. One bend in 3D would tell if it is worth solving. If it isn't, delete
+  this.
+- **Route** has the bends already. **Structures** gets turns, with their angle and how much longer the outer trace of a pair is.
+- **Done when** a trace with a bend is closer to 3D than without this.
 
 ## Features that a person or an agent can edit
 
 - **What works already:** in Rust, `TraceFeatures` can be changed, saved as JSON and solved. In Python they aren't there yet.
 - **What:** remove a feature, add one, bring back one that is ignored, or change what it says, such as "this net is ground". The page
-  shows what was changed, and by whom.
+  shows what was changed, and by whom. This comes last, as it needs all levels.
 - **An edit goes in at the level where the mistake is**, such as "this opening is a slot", and all levels above are found again. Edits are kept as
-  a list, so that they can be applied again when the board is imported again. One that no longer fits says so. For that, things need
-  names that stay, such as their layer and place, and not their number in a list.
+  a list, so that they can be applied again when the board is imported again. One that no longer fits says so.
 - **For an agent:** first in Python, as [the assistant](../design/assistant) isn't for calculating and a model can already write scripts
   with `em_lab`. Tools over MCP for the open board can come after, and like all of its proposals, a change waits for the user.
 - **Names from a board are data**, and never instructions to the model.
 - **Done when** an agent gets the features of a trace on the Olimex board, takes out a pad, solves it again and says what
   changed.
 
-## A solver for uneven planes
-
-The 2D cuts take every opening in a plane to go on forever along the trace, so they are wrong over a hatch.
-[`planar_mom`](../design/planar_mom) is right there, but only for a straight line over a regular hatch.
-
-- **What:** solve overlapping crops along the trace with the real copper on them, and keep the middle of each. The kernels and
-  the search for the solution of `planar_mom` can stay. New are: any copper on the cells, openings that are found by filling them,
-  an FFT without a mirror, and a current that enters and leaves at the ends of a crop.
-- **What it won't have:** current from one layer to another in vias, or anything over frequency. A crop has to be much smaller than
-  a wavelength.
-- **To check first:** a straight line over a regular hatch has to give what `planar_mom` gives. Then a bend of 45° over a solid plane, and
-  one over a hatch, both against 3D.
-- **A hatch may be drawn as traces**, and not as a zone. `find_gaps` only takes pours for a plane, so it would miss that one. This is
-  from reading the code, and hasn't been tried.
-- **Done when** a trace with a bend, over two hatches that meet at an angle, is within 5 % of 3D.
-
-## Another solver for one feature
-
-- **What:** choose for each feature how it is solved, such as one via in 3D and the rest in 2.5D. Today it is one or the other for
-  the whole trace.
-- **Done when** a via of the demo board is solved in 3D and joined with the cuts beside it.
-
 ## Open questions
 
 - **Is 1 % the right tolerance?** Board makers often promise 10 % or 5 %, so more may do, but the errors of the solver come on top.
-  *For the score.*
-- **Where do surroundings go?** They could be a list beside `way`, each with its stretch, or be part of a line. *For the ground that is
-  connected.*
+  *For step 7.*
+- **Where does what is beside a line go?** It could be a list beside `way`, each with its stretch, or be part of a line. A guard can run past
+  several lines, which speaks for the list. *For step 6.*
