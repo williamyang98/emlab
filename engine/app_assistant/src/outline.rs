@@ -8,8 +8,8 @@ use egui::{
     pos2,
 };
 
-/// The name of the card that a guide shows. What is in it is left out, as the model wrote it.
-pub(crate) const GUIDE_CARD: &str = "Guide of the assistant";
+/// The name of the card that a guide or a proposal shows. What is in it is left out, as the model wrote it.
+pub(crate) const CARD: &str = "Card of the assistant";
 
 /// Something on the page that has a name, a value or a text.
 #[derive(Clone, Debug)]
@@ -19,6 +19,11 @@ pub struct Item {
     /// Without icons. Empty if nothing names it.
     pub name: String,
     pub value: String,
+    /// The value of a number, with all of its digits, and its lowest and highest.
+    pub number: Option<f64>,
+    pub range: Option<(f64, f64)>,
+    /// An entry of a list that is open.
+    pub is_in_list: bool,
     pub help: String,
     pub rect: Rect,
     pub is_disabled: bool,
@@ -46,19 +51,26 @@ impl Outline {
             .collect();
         let mut outline = Self::default();
         let mut panels = 0;
-        let mut todo: Vec<(NodeId, usize)> =
-            update.tree.iter().map(|tree| (tree.root, 0)).collect();
-        while let Some((id, mut panel)) = todo.pop() {
+        let mut todo: Vec<(NodeId, usize, bool)> = update
+            .tree
+            .iter()
+            .map(|tree| (tree.root, 0, false))
+            .collect();
+        while let Some((id, mut panel, mut is_in_list)) = todo.pop() {
             let Some(node) = nodes.get(&id) else { continue };
-            if node.label() == Some(GUIDE_CARD) {
+            if node.label() == Some(CARD) {
                 continue;
             }
             if matches!(node.role(), Role::Pane | Role::Dialog | Role::Window) {
                 panels += 1;
                 panel = panels;
             }
+            is_in_list |= node.role() == Role::ListBox;
             if !names.contains(&id) {
-                outline.items.extend(item(id, node, &nodes, panel));
+                let item = item(id, node, &nodes, panel);
+                outline
+                    .items
+                    .extend(item.map(|item| Item { is_in_list, ..item }));
             }
             // With a label beside them, egui names the field with the value of a slider like the slider. One is enough
             if let [.., slider, field] = outline.items.as_mut_slice()
@@ -71,7 +83,12 @@ impl Outline {
                 outline.items.remove(outline.items.len() - 2);
             }
             // The last one is taken first
-            todo.extend(node.children().iter().rev().map(|&child| (child, panel)));
+            todo.extend(
+                node.children()
+                    .iter()
+                    .rev()
+                    .map(|&child| (child, panel, is_in_list)),
+            );
         }
         outline
     }
@@ -188,6 +205,11 @@ impl Outline {
 
     /// What is set differently than `before`, in words. Not what the page only shows, such as results.
     pub fn changes_since(&self, before: &Self) -> Vec<String> {
+        self.changes_of(before, |_| true)
+    }
+
+    /// [`Self::changes_since`], only of controls with such a role.
+    pub fn changes_of(&self, before: &Self, is_it: impl Fn(Role) -> bool) -> Vec<String> {
         // Several can have the same name, in panels that come and go
         type Key<'a> = (Role, &'a str, usize);
         fn settings(page: &Outline) -> Vec<(Key<'_>, &Item)> {
@@ -211,6 +233,9 @@ impl Outline {
         };
         let mut changes = Vec::new();
         for (key, item) in settings(self) {
+            if !is_it(item.role) {
+                continue;
+            }
             let old = old.get(&key);
             let name = &item.name;
             if item.role == Role::Tab {
@@ -396,6 +421,9 @@ fn item(id: NodeId, node: &Node, nodes: &HashMap<NodeId, &Node>, panel: usize) -
         id,
         role: node.role(),
         name: plain(&name),
+        number: node.numeric_value(),
+        range: node.min_numeric_value().zip(node.max_numeric_value()),
+        is_in_list: false,
         value: node.value().map(plain).or(number).unwrap_or_default(),
         help: help.map(plain).unwrap_or_default(),
         rect: Rect::from_min_max(

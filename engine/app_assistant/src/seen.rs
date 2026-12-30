@@ -33,6 +33,8 @@ pub struct Seen {
     pub solvers: Vec<SolverReport>,
     /// Where the user is in a guide, if there is one.
     pub guide: Option<String>,
+    /// What became of a proposal, if the model doesn't know yet.
+    pub proposal: Option<String>,
 }
 
 impl Seen {
@@ -41,10 +43,13 @@ impl Seen {
         self.with_solvers(self.page.text())
     }
 
-    /// `text`, and then how the solvers are doing, and where the user is in a guide.
+    /// `text`, and then how the solvers are doing, and where the user is in a guide or with a proposal.
     pub fn with_solvers(&self, mut text: String) -> String {
         if let Some(guide) = &self.guide {
             text += &format!("\n\nGuide\n  {guide}");
+        }
+        if let Some(proposal) = &self.proposal {
+            text += &format!("\n\nProposal\n  {proposal}");
         }
         if self.solvers.is_empty() {
             return text;

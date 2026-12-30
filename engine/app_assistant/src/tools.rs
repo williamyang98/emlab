@@ -14,13 +14,20 @@ use egui::{
     accesskit::{Action, ActionRequest, NodeId, Role, TreeId},
 };
 use egui_inspection::{EncodedPng, InspectionPlugin, Request, Response};
+use serde::de::DeserializeOwned;
 use serde_json::Value;
-use visualiser_ui::{report::PlotExport, ui::plots};
+use visualiser_ui::{
+    kept_state::{take_copies, want_copies},
+    report::PlotExport,
+    ui::plots,
+};
 
 use crate::{
     card::Lead,
     guide::{Guide, Step},
+    offer::Offer,
     outline::{Item, Outline},
+    proposal::{self, Change, Phase, Proposal},
     ring::Ring,
     seen::{Seen, Solvers},
 };
@@ -69,8 +76,8 @@ pub struct Input {
 pub enum InputKind {
     Text,
     Number,
-    /// What [`Step::schema`] describes.
-    Steps,
+    /// Of what the function describes, as JSON Schema.
+    List(fn() -> Value),
 }
 
 impl Input {
@@ -92,11 +99,11 @@ impl Input {
         }
     }
 
-    const fn steps(name: &'static str, help: &'static str) -> Self {
+    const fn list(name: &'static str, help: &'static str, schema: fn() -> Value) -> Self {
         Self {
             name,
             help,
-            kind: InputKind::Steps,
+            kind: InputKind::List(schema),
             is_needed: false,
         }
     }
@@ -123,19 +130,19 @@ impl<'a> Inputs<'a> {
     }
 
     /// Some models write the list as text.
-    fn steps(&self, name: &str) -> Result<Vec<Step>> {
-        let steps = match self.0.get(name) {
+    fn list<T: DeserializeOwned>(&self, name: &str) -> Result<Vec<T>> {
+        let list = match self.0.get(name) {
             Some(Value::String(text)) => serde_json::from_str(text),
-            steps => serde_json::from_value(steps.cloned().unwrap_or_default()),
+            list => serde_json::from_value(list.cloned().unwrap_or_default()),
         };
-        steps.map_err(|e| format!("`{name}` isn't a list of steps: {e}"))
+        list.map_err(|e| format!("`{name}` isn't as described: {e}"))
     }
 
     fn has(&self, input: &Input) -> bool {
         match input.kind {
             InputKind::Text => self.text(input.name).is_some(),
             InputKind::Number => self.number(input.name).is_some(),
-            InputKind::Steps => match self.0.get(input.name) {
+            InputKind::List(_) => match self.0.get(input.name) {
                 None | Some(Value::Null) => false,
                 Some(Value::Array(steps)) => !steps.is_empty(),
                 Some(_) => true,
@@ -174,9 +181,29 @@ pub const TOOLS: &[Tool] = &[
                adds controls to the page that you haven't seen yet, end with it, and send a new guide after that. It \
                answers when the user is through, has stopped or can't go on, with what is different then. If it \
                answers \"Not yet\", call `wait_for` to go on waiting.",
-        inputs: &[Input::steps("steps", "All steps, in order").needed()],
+        inputs: &[Input::list("steps", "All steps, in order", Step::schema).needed()],
         is_read_only: true,
-        run: |app, inputs| app.guide(inputs.steps("steps")?).map(Answer::Text),
+        run: |app, inputs| app.guide(inputs.list("steps")?).map(Answer::Text),
+    },
+    Tool {
+        name: "propose",
+        help: "Suggests values to the user, on a card that shows them beside those on the page. The user applies all \
+               of them or none, and can undo it. The card also has a button to run a slow solver such as 3D after \
+               that, so leave \"Run 3D\" out. If a change adds controls that you haven't seen yet, such as \
+               \"differential\", end with it, and send the rest after that. It answers when the user has decided and \
+               the quick solvers are done, with what is different then. If it answers \"Not yet\", call `wait_for`.",
+        inputs: &[
+            Input::list("changes", "What to set, in this order", Change::schema).needed(),
+            Input::text(
+                "say",
+                "What this is for, for the user, in a sentence or two",
+            ),
+        ],
+        is_read_only: false,
+        run: |app, inputs| {
+            let say = inputs.text("say").unwrap_or_default();
+            app.propose(inputs.list("changes")?, say).map(Answer::Text)
+        },
     },
     Tool {
         name: "open_tab",
@@ -219,7 +246,8 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "wait_for",
         help: "Waits until the user has changed something or a solver is finished, and says what is different since you \
-               last looked. While the user is on a `guide`, it waits for the end of that. It answers \"Not yet\" if nothing happens: \
+               last looked. While the user is on a `guide` or decides about \
+               a proposal, it waits for the end of that. It answers \"Not yet\" if nothing happens: \
                call it again to go on waiting.",
         inputs: &[
             Input::text(
@@ -298,6 +326,7 @@ impl Assistant {
         ctx.add_plugin(Solvers::default());
         // After the solvers, as it reads them
         ctx.add_plugin(Lead::default());
+        ctx.add_plugin(Offer::default());
         Self {
             ctx: ctx.clone(),
             plots_folder: plots_folder.into(),
@@ -350,6 +379,17 @@ impl Assistant {
         let text = now.text();
         // Unless the guide went on since then
         let told = now.guide.clone();
+        let decided = now.proposal.clone();
+        self.ctx.with_plugin(|offer: &mut Offer| {
+            let shown = offer
+                .untold()
+                .map(|(_, proposal, _)| (proposal.phase(), proposal.text()));
+            if let Some((phase, text)) = shown
+                && decided.as_ref() == Some(&text)
+            {
+                offer.tell(phase);
+            }
+        });
         self.ctx.with_plugin(|lead: &mut Lead| {
             if lead.untold().map(|(_, guide)| guide.text()) == told {
                 lead.tell();
@@ -369,6 +409,7 @@ impl Assistant {
             page,
             solvers: solvers.unwrap_or_default(),
             guide: self.lead().map(|(_, guide)| guide.text()),
+            proposal: self.offer().map(|(_, proposal, _)| proposal.text()),
         })
     }
 
@@ -382,13 +423,96 @@ impl Assistant {
         if steps.is_empty() {
             return Err("`guide` needs at least one step".to_owned());
         }
+        self.check_not_at_work()?;
         // What is there before the user begins
         let now = self.see()?;
         lock(&self.seen).get_or_insert(now);
+        self.ctx.with_plugin(Offer::clear);
         self.ctx
             .with_plugin(|lead: &mut Lead| lead.start(Guide::new(steps)));
         self.ctx.request_repaint();
         self.wait_for_guide(Duration::from_secs_f64(WAIT_S))
+    }
+
+    /// The proposal that the user has, with its number, and whether they are done with it.
+    fn offer(&self) -> Option<(u64, Proposal, bool)> {
+        let offer = |offer: &mut Offer| {
+            let (number, proposal, is_over) = offer.untold()?;
+            Some((number, proposal.clone(), is_over))
+        };
+        self.ctx.with_plugin(offer).flatten()
+    }
+
+    /// To stop halfway would leave some of the changes there, without Undo.
+    fn check_not_at_work(&self) -> Result<()> {
+        match self.offer() {
+            Some((_, proposal, _)) if proposal.is_at_work() => {
+                Err(format!("{}. Call `wait_for` first", proposal.text()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn propose(&self, changes: Vec<Change>, say: &str) -> Result<String> {
+        if changes.is_empty() {
+            return Err("`propose` needs at least one change".to_owned());
+        }
+        self.check_not_at_work()?;
+        // The page gives out copies if it keeps its design
+        want_copies(&self.ctx);
+        self.see()?;
+        let now = self.see()?;
+        let keeps_design = !take_copies(&self.ctx).is_empty();
+        proposal::check(&changes, &now, keeps_design).map_err(|why| {
+            let missing = changes.iter().map(|change| &change.control);
+            let missing = missing
+                .filter(|name| now.page.control(name).is_none())
+                .find(|name| why.contains(*name));
+            why + &missing.map_or_else(String::new, |name| did_you_mean(&now.page, name))
+        })?;
+        let proposal = Proposal::new(changes, say.to_owned(), &now);
+        lock(&self.seen).get_or_insert(now);
+        self.ctx.with_plugin(Lead::clear);
+        self.ctx
+            .with_plugin(|offer: &mut Offer| offer.start(proposal));
+        self.ctx.request_repaint();
+        self.wait_for_proposal(Duration::from_secs_f64(WAIT_S))
+    }
+
+    /// Waits until the user has decided, and what they decided is done.
+    fn wait_for_proposal(&self, longest: Duration) -> Result<String> {
+        let start = Instant::now();
+        let mut now = self.see()?;
+        let before = lock(&self.seen).get_or_insert_with(|| now.clone()).clone();
+        let first = self.offer().map(|(number, ..)| number);
+        loop {
+            // It is told here in full
+            now.proposal = None;
+            let offer = self.offer().filter(|(number, ..)| Some(*number) == first);
+            let Some((_, proposal, is_over)) = offer else {
+                return Ok(now.with_solvers(
+                    "Another proposal or guide took the place of this one".to_owned(),
+                ));
+            };
+            let text = proposal.text();
+            if is_over {
+                let phase: Phase = proposal.phase();
+                self.ctx.with_plugin(|offer: &mut Offer| offer.tell(phase));
+                // With what the last change did
+                now = self.see()?;
+                let changes = now.changes_since(&before);
+                let changes = now.text_since(&before, &changes);
+                *lock(&self.seen) = Some(now);
+                return Ok(format!("{text}\n\n{changes}"));
+            }
+            if start.elapsed() >= longest {
+                return Ok(
+                    now.with_solvers(format!("Not yet: {text}. Call `wait_for` to go on waiting"))
+                );
+            }
+            thread::sleep(LOOK_EVERY);
+            now = self.see()?;
+        }
     }
 
     /// Waits until the user is through the guide, has stopped it, or can't go on.
@@ -450,6 +574,9 @@ impl Assistant {
     fn wait_for(&self, solver: Option<&str>, seconds: Option<f64>) -> Result<String> {
         let start = Instant::now();
         let longest = Duration::from_secs_f64(seconds.unwrap_or(WAIT_S).clamp(0.0, LONGEST_WAIT_S));
+        if solver.is_none() && self.offer().is_some() {
+            return self.wait_for_proposal(longest);
+        }
         if solver.is_none() && self.lead().is_some() {
             return self.wait_for_guide(longest);
         }
@@ -478,6 +605,10 @@ impl Assistant {
         // `None` while there is no change
         let mut first_change = (!changes.is_empty()).then_some(changed_at);
         loop {
+            if solver.is_none() && now.proposal.is_some() {
+                // The user pressed Undo
+                return self.wait_for_proposal(longest.saturating_sub(start.elapsed()));
+            }
             let is_over = start.elapsed() >= longest;
             let is_settled = changed_at.elapsed() >= SETTLED_AFTER
                 && !now.is_catching_up()

@@ -25,8 +25,10 @@ use line_design::{LineConfig, LinePreset};
 use rf_math::{LOSS_REFERENCE_HZ, LineParam, LineTarget};
 use transmission_line_3d::{Line3d, TransmissionLineResults};
 use visualiser_ui::{
+    kept_state::keep_state,
     driver::SimSource as _,
     profiler_panel::SharedProfiler,
+    solver_report::{SolverReport, SolverState, report_solver},
     ui::{self, OtherParts, PartView, ViewBar, ViewTab, theme},
 };
 
@@ -332,9 +334,17 @@ impl LinePage {
 
     pub fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&RenderState>) {
         let ctx = ui.ctx().clone();
+        keep_state(&ctx, "line: design", &mut self.design);
+        keep_state(&ctx, "line: goals", &mut self.goals);
+        keep_state(&ctx, "line: frequency of the loss", &mut self.loss_ghz);
         let repaint = ctx.clone();
         if let Some(found) = self.search.advance(&self.design, move || repaint.request_repaint()) {
             self.design = found;
+        }
+        if self.search.is_running() {
+            // So that nobody takes the size from before for the one that it finds
+            let state = SolverState::Running { fraction: None, is_paused: false, other: None };
+            report_solver(&ctx, || SolverReport { name: "Size search", follows_design: true, state });
         }
         self.quick.follow_in(&ctx, &self.design);
         self.fdtd.follow_in(&ctx, &Line3d(self.design.clone()), self.designer.unit);

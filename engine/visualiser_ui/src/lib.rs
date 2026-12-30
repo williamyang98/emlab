@@ -44,6 +44,7 @@ pub mod pulsed_driver;
 pub mod scene_pack;
 pub mod scene_viewport;
 pub mod shaders;
+pub mod kept_state;
 pub mod solver_report;
 pub mod ui;
 pub mod viewport_3d;

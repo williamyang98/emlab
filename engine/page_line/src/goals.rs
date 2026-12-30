@@ -49,7 +49,7 @@ impl Shown {
 }
 
 /// A target value for each number. The Calculator and the Measurements share them.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Goals {
     /// Those that were set.
     set: Vec<(Shown, f64)>,

@@ -5,16 +5,17 @@ their screen.
 
 ::: warning Proposed
 A prototype in `engine/app_assistant` has all of the tools but `read_guide`, and answers with `workbench_app --assistant`,
-which `--help` explains. It was made to [find out what gets in the way](#what-the-first-trial-showed). The Assistant window,
-the written guides, and [`propose`](#what-builds-on-it) are still a plan.
+which `--help` explains. It was made to [find out what gets in the way](#what-the-first-trial-showed). The Assistant window
+and the written guides are still a plan.
 :::
 
 ## In short
 
 1. The user connects their model to the app once, over [MCP](https://modelcontextprotocol.io). It can be a local model.
-2. The model gets **nine tools**: look at the page, read a guide, read a plot, save a plot for a script, point at a control,
-   open a tab, lead the user through some steps, wait for the user or a solver, take a picture.
-3. **It explains and points. The user does the clicking.** No tool changes a design.
+2. The model gets **ten tools**: look at the page, read a guide, read a plot, save a plot for a script, point at a control,
+   open a tab, lead the user through some steps, suggest values, wait for the user or a solver, take a picture.
+3. **It explains and points. The user does the clicking.** No tool changes a design. The
+   model can fill in values, but [the user applies them](#values-that-the-user-applies).
 4. What it reads is what egui already collects for screen readers (AccessKit): the name, value and help text of each
    control. So a page needs no code for the assistant, only good names and help texts.
 
@@ -120,7 +121,7 @@ Nothing else has to be installed: the server is the app's own program, started w
 
 ## The tools
 
-There are only nine, with short answers, as small local models get lost in many tools and long texts.
+There are only ten, with short answers, as small local models get lost in many tools and long texts.
 
 | Tool | Answer |
 | --- | --- |
@@ -130,6 +131,7 @@ There are only nine, with short answers, as small local models get lost in many 
 | `export_plot(name?)` | Saves [plots](#the-plots) as JSON for a script, and answers with the paths. Without a name, all on the page |
 | `wait_for(solver?, seconds?)` | Waits until that solver is finished. Without one, until the user has changed something. See [the contract](#what-the-user-and-the-solvers-do) |
 | `guide(steps)` | Leads the user through [some steps](#one-step-after-the-other), each with a ring and a card |
+| `propose(changes, say?)` | Suggests [new values](#values-that-the-user-applies), which the user applies or not |
 | `point_at(control)` | Scrolls to the control and draws a ring around it for some seconds. If several match, their names instead |
 | `open_tab(name)` | Opens a page or a tab. It only takes tabs, so it can't press another button. Phased Array 3D starts to simulate when it opens, as it does for a person |
 | `screenshot()` | A picture of the window, for models that can see. The only way to see what a 3D view looks like |
@@ -303,10 +305,8 @@ and are changed. No model has tried them since:
 
 ### What builds on it
 
-It isn't there yet:
-
-- **`propose(changes)`** shows new values beside the old ones. Nothing changes until the user presses Apply, and Undo brings all of
-  the old ones back. It sets the controls themselves, so their limits and units hold, and no page needs a list of its settings.
+- **[`guide`](#one-step-after-the-other)** leads the user through steps, which each wait for a value or a solver.
+- **[`propose`](#values-that-the-user-applies)** fills in values that the user then applies.
 
 ## One step after the other
 
@@ -343,6 +343,42 @@ In a trial, Haiku led a pretend user to a 90 Ω pair, to a coplanar line and thr
 - **It knew what to do when the user did something else.** One pressed Stop, and it asked if they want to go on. One opened
   another page, and it brought them back. For that it had to `look` first, so the answer now says what was opened.
 
+## Values that the user applies
+
+With `propose`, the model sends the new values, and a card shows them beside those on the page. Nothing changes until the
+user presses a button:
+
+| Button | Does |
+| --- | --- |
+| Apply | Sets one control after the other, as the user would |
+| Apply and run 3D | Presses "Run 3D" after that. It is there if the page has that button. Only the user can start a long run |
+| Dismiss | Closes the card |
+| Undo | Brings back what was there before Apply, also what the user changed since |
+
+- **It sets the controls themselves**, so their limits and units hold, and no page needs a list of its settings. A change
+  can also press a button such as "Find S", but only on a page where Undo can take that back, and never one that starts a solver.
+- **What can't work is refused before the user sees it**: a control that isn't there, a number out of its range or in another unit.
+  A control may only be missing if a change before it can bring it, such as the choice of a pair.
+- **If a change doesn't take, it stops there.** The card and the model hear which one, and Undo still takes back the rest.
+- **Undo is exact.** Some values follow others until somebody edits them, such as the width of the top of a trace. To set the old
+  number again would not make it follow again. So a page hands out a copy of its design, with `keep_state` in
+  `engine/visualiser_ui/src/kept_state.rs`. What isn't in that goes back through its control.
+- **There is one card**: a new proposal or guide takes the place of the one before, and its Undo with it.
+
+`propose` answers when the user has decided and the quick solvers are done, with what is different then. Otherwise it
+answers "Not yet", like `wait_for`.
+
+In a trial, Haiku filled in three designs for a pretend user, and all came out right:
+
+- **A pair with 90 Ω**: it chose the pair first, and then sent the target, the width and "Find S" together. The user started
+  3D from the card.
+- **A coplanar line on a stackup of the user**, with seven values at once. The user dismissed it at first. It asked how to
+  go on, and didn't just send it again.
+- **Two antipads of a via**: the user took the first one back with Undo. It noticed that, and tried the other size.
+
+It put "Run 3D" into the changes once, was told that the card has a button for that, and sent the rest. The help of the
+tool now says so.
+
 ## What a page has to do
 
 This helps screen readers and tests as much as the assistant:
@@ -360,7 +396,9 @@ This helps screen readers and tests as much as the assistant:
    fields, the board, the hatched planes, the plots and the charts of the profiler. `describe_view` in
    `engine/visualiser_ui/src/ui/describe.rs` does it, and the test of each page looks for large views without a name.
 5. **A solver reports its state**, see [above](#where-it-comes-from).
-6. **A plot has its sections, helper lines and context** in its `PlotExport`. Missing are the context
+6. **A page keeps its design** with one line, `keep_state`, at the start of its `ui`, so that
+   [Undo](#values-that-the-user-applies) is exact. Transmission Line and Via do.
+7. **A plot has its sections, helper lines and context** in its `PlotExport`. Missing are the context
    of the mesh comparison in Tests, and all of the lumped load there and of the memory plot of the profiler.
 
 ## The guides
@@ -463,7 +501,7 @@ per frame while a simulation runs, and use each page with NVDA or Narrator.
 | **`egui_mcp` as it is** | Made for developers: it has to be installed on its own, and can press everything. It also leaves out the help texts, which are what a beginner needs. No guides |
 | **The app as an MCP server over HTTP** | Without the second process, but Claude Desktop only starts local servers as programs, and a model's program that starts before the app finds nothing. Worth adding if somebody needs it: Open WebUI only takes HTTP |
 | **A chat inside the app** | It would need keys, a choice of models and a chat window. The user already has all three |
-| **Tools that press and type by themselves** | Beginners learn less, a small model makes mistakes, and the app has no undo. [`propose`](#what-builds-on-it) leaves the last word to the user |
+| **Tools that press and type by themselves** | Beginners learn less, a small model makes mistakes, and there was no undo. [`propose`](#values-that-the-user-applies) leaves the last word to the user |
 | **Only a website with guides** | Needed anyway, and one of the steps. But it doesn't know what is on the screen |
 
 ## Steps

@@ -28,6 +28,7 @@ use via_design::{
     },
 };
 use visualiser_ui::{
+    kept_state::keep_state,
     driver::SimSource as _,
     profiler_panel::SharedProfiler,
     ui::{self, OtherParts, PartView, ViewBar, ViewTab},
@@ -280,6 +281,7 @@ impl ViaPage {
 
     pub fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&RenderState>) {
         let ctx = ui.ctx().clone();
+        keep_state(&ctx, "via: design", &mut self.design);
         let inspected = self.inspected_runs();
         if self.design != self.followed_design {
             self.optimiser_25d.forget_tuned();

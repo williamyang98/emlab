@@ -261,6 +261,94 @@ fn gpu_a_guide_leads_the_user_to_a_pair() {
     assert!(away.contains("\"W on L1\" isn't on the page") && away.contains("opened the tab \"Via\""), "{away}");
 }
 
+/// All fields, lists and checkboxes that the page shows, and what they are set to.
+fn settings(app: &mut App) -> Vec<(String, String)> {
+    let is_setting = |item: &Item| matches!(item.role, Role::SpinButton | Role::ComboBox | Role::CheckBox);
+    let items = app.outline().items.into_iter().filter(is_setting);
+    items.map(|item| (item.name, format!("{} {:?} {:?}", item.value, item.number, item.is_on))).collect()
+}
+
+#[test]
+fn gpu_a_proposal_is_applied_and_taken_back() {
+    let mut app = App::new(PageId::TransmissionLine);
+    let before = settings(&mut app);
+    let refused = app.call("propose", json!({"changes": [{"control": "Zdiff target", "value": 90}]})).unwrap_err();
+    assert!(refused.contains("no control \"Zdiff target\"") && refused.contains("\"Z0 target\""), "{refused}");
+
+    let changes = json!({"say": "A pair with 90 Ω, on the same layers.", "changes": [
+        {"control": "Colour theme", "value": "Light"},
+        {"control": "Single-ended or differential", "value": "differential"},
+        {"control": "Zdiff target", "value": 90},
+        {"control": "W on L1", "value": "0.3"},
+        {"control": "Find S"},
+    ]});
+    let applied = app.call_while("propose", changes, |window| {
+        window.get_by_label("not there yet");
+        save_picture(window, "proposal");
+        window.get_by_label("Apply").click();
+    });
+    let applied = applied.unwrap();
+    println!("{applied}\n");
+    assert!(applied.starts_with("The user applied the proposal\n"), "{applied}");
+    assert!(applied.contains("Zdiff (Ω) | 90.0") && applied.contains("\"W on L1\": 0.34 → 0.3"), "{applied}");
+    save_picture(&mut app.window, "applied");
+
+    // Also what the user changed since
+    app.window.get_by_label("W on L1").set_value_accesskit(0.6);
+    app.window.run_steps(5);
+    let undone = app.call_while("wait_for", json!({}), |window| window.get_by_label("Undo").click()).unwrap();
+    println!("{undone}\n");
+    assert!(undone.starts_with("The user took the proposal back with Undo\n"), "{undone}");
+    let page = app.call("look", json!({})).unwrap();
+    assert!(!page.contains("Proposal\n"), "{page}");
+    let now = settings(&mut app);
+    let missing: Vec<_> = before.iter().filter(|setting| !now.contains(setting)).collect();
+    let new: Vec<_> = now.iter().filter(|setting| !before.contains(setting)).collect();
+    assert!(missing.is_empty() && new.is_empty(), "missing: {missing:?}, new: {new:?}");
+    // The width of the top follows the width again
+    app.window.get_by_label("W on L1").set_value_accesskit(0.5);
+    app.window.run_steps(20);
+    let top = app.outline().items.into_iter().find(|item| item.name == "Top width on L1").unwrap();
+    assert!((top.number.unwrap() - 0.475).abs() < 0.001, "{top:?}");
+
+    let dismissed = app.call_while(
+        "propose",
+        json!({"changes": [{"control": "W on L1", "value": 0.2}]}),
+        |window| window.get_by_label("Dismiss").click(),
+    );
+    assert!(dismissed.unwrap().starts_with("The user dismissed the proposal"));
+}
+
+#[test]
+fn gpu_a_proposal_can_start_3d() {
+    let mut app = App::new(PageId::Via);
+    let before = settings(&mut app);
+    let changes = json!({"changes": [
+        {"control": "Antipad on L0", "value": 1.5},
+        {"control": "Antipad on L6", "value": 1.5},
+    ]});
+    let started = app.call_while("propose", changes, |window| {
+        window.get_by_label("Apply and run 3D").click();
+    });
+    let started = started.unwrap();
+    println!("{started}\n");
+    assert!(started.starts_with("The user applied the proposal and started 3D"), "{started}");
+    assert!(started.contains("3D: running"), "{started}");
+    app.window.get_by_label("Undo").click();
+    app.window.run_steps(40);
+    let after = app.call("look", json!({})).unwrap();
+    let now = settings(&mut app);
+    let missing: Vec<_> = before.iter().filter(|setting| !now.contains(setting)).collect();
+    // 3D can bring some of its own
+    assert!(missing.is_empty(), "{missing:?}");
+    assert!(after.contains("The user took the proposal back with Undo"), "{after}");
+}
+
+fn save_picture(window: &mut Harness<'static, WorkbenchApp>, name: &str) {
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.png"));
+    window.render().unwrap().save(path).unwrap();
+}
+
 /// Does what is in `file`, once: a line for each, such as `click Run 3D` or `set W on L1 = 0.3`. Lines after
 /// `at Step 2 of 5` are only done if the window shows that.
 fn act_as_user(file: &std::path::Path, window: &mut Harness<'static, WorkbenchApp>) {

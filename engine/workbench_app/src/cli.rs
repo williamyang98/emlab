@@ -11,8 +11,8 @@ pub struct Cli {
     /// The model sees what is in the window: its text and values, the numbers in its
     /// plots, and pictures of it. It can also wait until you change something or a
     /// solver is finished. It can point at a control, lead you
-    /// through steps with a card for each, and open a tab, but not press
-    /// other buttons or change values.
+    /// through steps with a card for each, and open a tab. It can suggest values, which
+    /// only change when you press Apply. It can't press anything else.
     ///
     /// If it needs the numbers of a plot for a script, the app saves them in
     /// `.impedance-lab/plots` in your home folder.
