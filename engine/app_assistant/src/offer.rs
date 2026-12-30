@@ -18,7 +18,7 @@ use crate::{
     controls::{act_on, response},
     lead::Lead,
     outline::Outline,
-    proposal::{Act, Phase, Proposal, is_setting},
+    proposal::{Act, Change, Phase, Proposal, is_setting},
     ring::draw_ring,
     seen::Seen,
 };
@@ -54,6 +54,8 @@ pub(crate) struct News {
     /// Whether it changes the page in this moment.
     pub is_at_work: bool,
     phase: Phase,
+    /// Settings that changed with those of the proposal.
+    pub follows: Vec<String>,
 }
 
 /// The proposal that the user has, or had last.
@@ -82,6 +84,8 @@ pub(crate) struct Offer {
     /// It was different in the last look. The next one has to agree: in the frame in which another tab opens, the old one
     /// is still marked as open.
     is_maybe_changed: bool,
+    /// Why a proposal was refused that the model may still send again.
+    warned: Option<String>,
     copies: Copies,
     is_copying: bool,
     act: Option<Act>,
@@ -110,6 +114,17 @@ impl Offer {
             proposal.apply_by_itself();
         }
         self.proposal = Some(proposal);
+    }
+
+    /// Refuses once to put back what only followed from the last proposal.
+    pub fn check(&mut self, changes: &[Change], page: &Outline) -> Result<(), String> {
+        let last = self.proposal.as_ref();
+        let why = last.and_then(|last| last.is_put_back_by(changes, page));
+        if why == self.warned {
+            return Ok(());
+        }
+        self.warned.clone_from(&why);
+        why.map_or(Ok(()), Err)
     }
 
     /// Something else takes its place. What was applied without asking can still be taken back.
@@ -161,6 +176,7 @@ impl Offer {
                 is_over: true,
                 is_at_work: false,
                 phase: Phase::Dismissed,
+                follows: Vec::new(),
             });
         };
         let (phase, is_at_work) = (proposal.phase(), proposal.is_at_work());
@@ -192,6 +208,10 @@ impl Offer {
             is_over,
             is_at_work,
             phase,
+            follows: match phase {
+                Phase::Applied if !is_known => proposal.follows().to_vec(),
+                _ => Vec::new(),
+            },
         })
     }
 

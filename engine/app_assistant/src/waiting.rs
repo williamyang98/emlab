@@ -46,8 +46,9 @@ impl Assistant {
                 self.ctx.with_plugin(|offer: &mut Offer| offer.tell(&news));
                 // With what the last change did
                 now = self.see()?;
-                let changes = now.changes_since(&before);
-                let changes = now.text_since(&before, &changes);
+                let mut changes = now.changes_since(&before);
+                changes.retain(|change| !news.follows.contains(change));
+                let changes = now.text_after(&before, &changes, &news.follows);
                 *lock(&self.seen) = Some(now);
                 return Ok(format!("{text}\n\n{changes}"));
             }

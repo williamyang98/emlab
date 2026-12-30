@@ -274,7 +274,23 @@ user presses a button:
   `engine/visualiser_ui/src/kept_state.rs`. What isn't in that goes back through its control.
 - **There is one card**: a new proposal or guide takes the place of the one before, and its Undo with it.
 
-`propose` answers when the user has decided and the quick solvers are done, with what is different then.
+`propose` answers when the user has decided and the quick solvers are done, with what is different then. Settings that changed
+without being in the proposal are listed apart, as part of the same change:
+
+```text
+Changed since you last looked:
+  "Antipad on L0": 1.10 → 1.30
+
+Part of the same change, as the page works these out from what you set, or shows the same in another way. Leave them as they are:
+  "Setup": 4-layer, through-hole → Custom design
+  "Gap on L0": 0.25 → 0.35
+```
+
+If two changes of one proposal set the same thing, such as that antipad and that gap, it says which one didn't stay.
+No page has to say what depends on what: the app compares the page before and after.
+
+A proposal that only puts such a setting back is refused once, as that mostly undoes the change before. The model can send it
+again if it means that.
 
 ### Without asking
 
@@ -369,7 +385,7 @@ wrong at first led to most of the rules on this page:
 | After "Remove L0", the layers have other numbers, and the rest of the proposal was meant for the old ones | A button can only be the last change of a proposal |
 | "L0:" went from on to off, and was taken for a layer that was turned off. It was only no longer selected | The name "Select L0" |
 | The user changed the drill between two proposals, and the model took that for something its own proposal had done | The answer names what the user changed themselves |
-| The gap follows the antipad, so a model put it back to touch nothing else. That undid its own change | The help text of the gap says that they are one setting |
+| The gap follows the antipad, so a model put it back to touch nothing else. That undid its own change | The answer lists what follows from a proposal as part of the same change, and to only put that back is refused once. To say that it "wasn't in the proposal" made it worse: two more models then put it back to keep to what the user had asked for |
 
 Haiku used `guide` and `propose` by itself, asked how to go on when the user pressed Stop or Dismiss, and noticed an Undo. It also
 said so when a page doesn't have what the user asked for.

@@ -361,6 +361,34 @@ fn allow_without_asking_again(app: &mut App) {
     assert!(next.unwrap().contains("without asking"));
 }
 
+/// The gap and the antipad of a via are one setting. A model that puts back the gap undoes its own change.
+#[test]
+fn gpu_the_model_hears_what_follows_from_its_changes() {
+    let mut app = App::new(PageId::Via);
+    fn propose(app: &mut App, changes: Value) -> (String, String) {
+        let changes = json!({"changes": changes});
+        let answer = app.call_while("propose", changes, |window| window.get_by_label("Apply").click()).unwrap();
+        println!("{answer}\n");
+        let (own, follows) = answer.split_once("Part of the same change").unwrap();
+        (own.to_owned(), follows.split("\n\n").next().unwrap().to_owned())
+    }
+    let (own, follows) = propose(&mut app, json!([{"control": "Antipad on L0", "value": 1.3}]));
+    assert!(own.contains("\"Antipad on L0\": 1.10 → 1.30") && !own.contains("\"Gap on L0\":"), "{own}");
+    assert!(follows.contains("\"Gap on L0\": 0.25 → 0.35") && follows.contains("\"Setup\":"), "{follows}");
+
+    let back = json!([{"control": "Gap on L0", "value": 0.25}]);
+    let refused = app.call("propose", json!({"changes": back})).unwrap_err();
+    println!("{refused}\n");
+    assert!(refused.starts_with("\"Gap on L0\" changed because you set \"Antipad on L0\""), "{refused}");
+    // It may still mean that
+    let (_, follows) = propose(&mut app, back);
+    assert!(follows.contains("\"Antipad on L0\": 1.30 → 1.10"), "{follows}");
+
+    let both = json!([{"control": "Antipad on L0", "value": 1.3}, {"control": "Gap on L0", "value": 0.3}]);
+    let (own, _) = propose(&mut app, both);
+    assert!(own.contains("\"Antipad on L0\" didn't stay at 1.3") && own.contains("now 1.20"), "{own}");
+}
+
 #[test]
 fn gpu_the_user_can_let_the_model_apply_without_asking() {
     let mut app = App::new(PageId::TransmissionLine);

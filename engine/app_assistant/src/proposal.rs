@@ -140,6 +140,14 @@ pub struct Proposal {
     is_chained: bool,
     /// The user lets the model apply without asking.
     is_by_itself: bool,
+    /// The page before its first change. Unlike `before`, this isn't that of an earlier proposal.
+    start: Option<Outline>,
+    /// The controls that it set or pressed, as the page calls them.
+    own: Vec<String>,
+    /// Other settings that changed with them, such as the gap of a via with its antipad.
+    follows: Vec<String>,
+    /// Those of its own that a later one changed again.
+    moved: Vec<String>,
 }
 
 /// Whether such a control holds a value that somebody sets, and not what is selected or shown.
@@ -308,6 +316,10 @@ impl Proposal {
             run: None,
             is_chained: false,
             is_by_itself: false,
+            start: None,
+            own: Vec::new(),
+            follows: Vec::new(),
+            moved: Vec::new(),
         };
         proposal.follow(page, 0.0);
         proposal
@@ -375,6 +387,44 @@ impl Proposal {
 
     pub fn rows(&self) -> &[Row] {
         &self.rows
+    }
+
+    /// What changed with it, though it wasn't in it.
+    pub fn follows(&self) -> &[String] {
+        &self.follows
+    }
+
+    /// Why `changes` would only put back what followed from this one, for the model. That mostly undoes it, as the
+    /// gap of a via is its antipad in another way.
+    pub fn is_put_back_by(&self, changes: &[Change], page: &Outline) -> Option<String> {
+        // What a button such as "Find S" changed can only be put back so
+        let has_pressed = self.changes.iter().any(|change| change.value.is_none());
+        if self.phase != Phase::Applied || has_pressed {
+            return None;
+        }
+        let is_put_back = |change: &Change| {
+            let (Some(value), Some(item)) = (&change.value, page.control(&change.control)) else {
+                return false;
+            };
+            let start = format!("\"{}\": ", item.name);
+            let mut follows = self.follows.iter();
+            let values = follows.find_map(|change| change.strip_prefix(&start)?.split_once(" → "));
+            values.is_some_and(|(old, new)| is_value(value, old) && item.value == new)
+        };
+        if !changes.iter().all(is_put_back) {
+            return None;
+        }
+        let quoted = |names: &mut dyn Iterator<Item = &String>| {
+            let names: Vec<String> = names.map(|name| format!("\"{name}\"")).collect();
+            names.join(", ")
+        };
+        let back = quoted(&mut changes.iter().map(|change| &change.control));
+        let own = quoted(&mut self.changes.iter().map(|change| &change.control));
+        Some(format!(
+            "{back} changed because you set {own}, so it is part of that change and no other one. To put it back would \
+             most likely undo yours. Leave it as it is, or set {own} to something else. If you still want \
+             this, send the same proposal again"
+        ))
     }
 
     /// The solver that the user can start with it.
@@ -513,6 +563,7 @@ impl Proposal {
         if self.phase == Phase::Applying {
             self.phase = Phase::Applied;
             self.remember_choices(&page.page);
+            self.compare(&page.page);
             return;
         }
         self.phase = Phase::Undone;
@@ -520,6 +571,38 @@ impl Proposal {
         let left = page.page.changes_of(&self.before, is_setting);
         if !left.is_empty() {
             self.problem = Some(format!("Still different from before: {}", left.join(", ")));
+        }
+    }
+
+    /// Finds what is different now, other than what was asked for.
+    fn compare(&mut self, now: &Outline) {
+        let Some(start) = self.start.take() else {
+            return;
+        };
+        let own: Vec<String> = self
+            .own
+            .iter()
+            .map(|name| format!("\"{name}\": "))
+            .collect();
+        self.follows = now.changes_of(&start, is_setting);
+        self.follows
+            .retain(|change| !own.iter().any(|own| change.starts_with(own)));
+        // It had each value once, or it would have stopped there
+        if self.problem.is_some() {
+            return;
+        }
+        for (i, change) in self.changes.iter().enumerate() {
+            let is_again = |later: &Change| later.control == change.control;
+            let item = now.control(&change.control).filter(|item| is_number(item));
+            if let (Some(value), Some(item)) = (&change.value, item)
+                && !self.changes[i + 1..].iter().any(is_again)
+                && !is_value(value, &item.value)
+            {
+                self.moved.push(format!(
+                    "\"{}\" didn't stay at {value}: a later change of yours moved it, and it is now {}",
+                    item.name, item.value
+                ));
+            }
         }
     }
 
@@ -606,6 +689,10 @@ impl Proposal {
             if is_tab || starts_solver(item, page, self.is_by_itself) {
                 return Step::Fail(format!("only the user presses \"{name}\""), None);
             }
+        }
+        if self.phase == Phase::Applying {
+            self.start.get_or_insert_with(|| page.page.clone());
+            self.own.push(item.name.clone());
         }
         let shown = set_to(item);
         let is_met = match aim {
@@ -752,6 +839,16 @@ impl Proposal {
 
     /// What became of it, for the model.
     pub fn text(&self) -> String {
+        let mut text = self.phase_text();
+        if self.phase == Phase::Applied {
+            for moved in &self.moved {
+                text += &format!(". {moved}");
+            }
+        }
+        text
+    }
+
+    fn phase_text(&self) -> String {
         let problem = self.problem.as_deref();
         match self.phase {
             Phase::Asked => "The user hasn't decided about the proposal".to_owned(),
@@ -976,6 +1073,55 @@ mod tests {
         assert_eq!((page.is_pair, page.width), (false, 0.342));
         assert_eq!(second.problem(), None);
         assert!(second.text().contains("Undo all"), "{second:?}");
+    }
+
+    #[test]
+    fn what_follows_from_a_change_is_told_apart() {
+        let mut page = Page {
+            is_pair: true,
+            ..Page::new()
+        };
+        let mut found = proposal(&[("W", "0.5"), ("Find S", "")], &page);
+        found.apply(None);
+        page.follow(&mut found);
+        assert_eq!(found.follows(), ["\"S\": 0.20 mm → 0.33 mm"]);
+        assert_eq!(found.text(), "The user applied the proposal");
+        let back = changes(&[("S", "0.2")]);
+        assert_eq!(
+            found.is_put_back_by(&back, &page.seen().page),
+            None,
+            "a search has no other way back"
+        );
+
+        // As if the gap came with the width
+        found.changes.pop();
+        let why = found.is_put_back_by(&back, &page.seen().page).unwrap();
+        assert!(
+            why.starts_with("\"S\" changed because you set \"W\""),
+            "{why}"
+        );
+        for other in [&[("S", "0.3")][..], &[("S", "0.2"), ("W", "0.4")]] {
+            assert_eq!(
+                found.is_put_back_by(&changes(other), &page.seen().page),
+                None
+            );
+        }
+        page.gap = 0.6;
+        assert_eq!(
+            found.is_put_back_by(&back, &page.seen().page),
+            None,
+            "the user changed it since"
+        );
+
+        let mut moved = proposal(&[("S", "0.4"), ("Find S", "")], &page);
+        moved.apply(None);
+        page.follow(&mut moved);
+        assert!(moved.follows().is_empty(), "{moved:?}");
+        let text = moved.text();
+        assert!(
+            text.contains("\"S\" didn't stay at 0.4") && text.contains("now 0.33 mm"),
+            "{text}"
+        );
     }
 
     #[test]

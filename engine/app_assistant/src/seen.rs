@@ -149,10 +149,27 @@ impl Seen {
 
     /// The `changes` since `before`, with the rows of the page that are different now.
     pub fn text_since(&self, before: &Self, changes: &[String]) -> String {
-        let mut text = match changes {
-            [] => "The settings and the solvers are as you last saw them.".to_owned(),
-            _ => format!("Changed since you last looked:\n  {}", changes.join("\n  ")),
-        };
+        self.text_after(before, changes, &[])
+    }
+
+    /// [`Self::text_since`] after a proposal, with the settings that weren't in it but changed with it.
+    pub fn text_after(&self, before: &Self, changes: &[String], follows: &[String]) -> String {
+        let mut parts = Vec::new();
+        if !changes.is_empty() {
+            let changes = changes.join("\n  ");
+            parts.push(format!("Changed since you last looked:\n  {changes}"));
+        }
+        if !follows.is_empty() {
+            let follows = follows.join("\n  ");
+            parts.push(format!(
+                "Part of the same change, as the page works these out from what you set, or shows the same in another \
+                 way. Leave them as they are:\n  {follows}"
+            ));
+        }
+        if parts.is_empty() {
+            parts.push("The settings and the solvers are as you last saw them.".to_owned());
+        }
+        let mut text = parts.join("\n\n");
         let old = before.page.text();
         let old: std::collections::HashSet<&str> = old.lines().collect();
         let new = self.page.text();

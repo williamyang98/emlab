@@ -282,6 +282,9 @@ impl Assistant {
                 .find(|name| why.contains(*name));
             why + &missing.map_or_else(String::new, |name| self.hint(&now.page, name))
         })?;
+        self.ctx
+            .with_plugin(|offer: &mut Offer| offer.check(&changes, &now.page))
+            .unwrap_or(Ok(()))?;
         let proposal = Proposal::new(changes, say.to_owned(), &now);
         lock(&self.seen).get_or_insert_with(|| now.clone());
         self.ctx.with_plugin(Lead::clear);
