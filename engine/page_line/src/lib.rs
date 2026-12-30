@@ -344,7 +344,9 @@ impl LinePage {
         if self.search.is_running() {
             // So that nobody takes the size from before for the one that it finds
             let state = SolverState::Running { fraction: None, is_paused: false, other: None };
-            report_solver(&ctx, || SolverReport { name: "Size search", follows_design: true, state });
+            report_solver(&ctx, || {
+                SolverReport { name: "Size search", is_quick: true, button: None, state }
+            });
         }
         self.quick.follow_in(&ctx, &self.design);
         self.fdtd.follow_in(&ctx, &Line3d(self.design.clone()), self.designer.unit);

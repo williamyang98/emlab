@@ -6,12 +6,15 @@ use via_design::{
     ComparedRun, OptimisedResults, ViaOptimiseStatus, ViaOptimiser, ViaSearchParam, ViaSolver,
 };
 use pcb_stackup::LengthUnit;
-use visualiser_ui::ui::{self, Tone};
+use visualiser_ui::{
+    solver_report::SolverReport,
+    ui::{self, Tone},
+};
 
 use crate::{
     ViaPage,
     fdtd::InspectedRun,
-    optimiser::{OptimiserAction, OptimiserView},
+    optimiser::{OPTIMISE, OptimiserAction, OptimiserView},
 };
 
 /// How far off the target one size may leave the via or the traces to have reached it.
@@ -223,6 +226,22 @@ impl ViaPage {
 
     pub(crate) fn back_to_design(&mut self) {
         (self.optimiser_25d.runs.inspected, self.optimiser_3d.runs.inspected) = (None, None);
+    }
+
+    /// How the optimiser is doing: the one that runs, or else the one that is chosen.
+    pub(crate) fn optimiser_report(&self) -> SolverReport {
+        let is_quick = match (self.optimiser_25d.is_running(), self.optimiser_3d.is_running()) {
+            (is_25d, is_3d) if is_25d != is_3d => is_25d,
+            _ => self.optimiser_solver == ViaSolver::Cuts25d,
+        };
+        let design = &self.design.via;
+        let state = if is_quick {
+            self.optimiser_25d.runs.state(design, false)
+        } else {
+            let is_paused = self.going_3d().is_some_and(|going| going.is_paused);
+            self.optimiser_3d.runs.state(design, is_paused)
+        };
+        SolverReport { name: "Optimiser", is_quick, button: Some(OPTIMISE), state }
     }
 
     pub(crate) fn optimiser_ui(&mut self, ui: &mut egui::Ui) {

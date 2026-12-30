@@ -5,6 +5,7 @@ use via_25d::StartingOptimiser;
 use via_design::{
     OptimisedResults, ViaConfig, ViaOptimisePoint, ViaOptimiseSpec, ViaOptimiseStatus, ViaOptimiser,
 };
+use visualiser_ui::solver_report::SolverState;
 
 /// The page solves each [`Self::next_config`] and hands back its results.
 pub struct OptimiserRuns<R> {
@@ -147,6 +148,34 @@ impl<R: OptimisedResults> OptimiserRuns<R> {
         match self.points().len() {
             0 => "Optimiser".to_owned(),
             n => format!("Optimiser ({n})"),
+        }
+    }
+
+    /// How it is doing with `design`. `is_paused` is of the solver that it runs on.
+    pub fn state(&self, design: &ViaConfig, is_paused: bool) -> SolverState {
+        if self.is_starting() {
+            return SolverState::Running { fraction: None, is_paused, other: None };
+        }
+        if let Some(why) = self.start_error() {
+            return SolverState::Failed(why.to_owned());
+        }
+        let Some(engine) = self.engine() else {
+            return SolverState::NotStarted;
+        };
+        match engine.status() {
+            ViaOptimiseStatus::Running => {
+                // The original comes before the tuning runs. It can end earlier
+                let most = 1 + engine.spec().max_runs;
+                let fraction = (engine.points().len() as f32 / most as f32).min(1.0);
+                SolverState::Running { fraction: Some(fraction), is_paused, other: None }
+            }
+            ViaOptimiseStatus::Failed(why) => SolverState::Failed(why.clone()),
+            ViaOptimiseStatus::Stopped => SolverState::NotStarted,
+            // Also once the design that it found is used
+            ViaOptimiseStatus::Converged | ViaOptimiseStatus::RunLimit => match self.run_of(design) {
+                Some(_) => SolverState::Done,
+                None => SolverState::Outdated(String::new()),
+            },
         }
     }
 

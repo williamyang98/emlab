@@ -5,7 +5,7 @@ use std::{thread, time::{Duration, Instant}};
 
 use app_assistant::{Assistant, outline::{Item, Outline}, tools::Answer};
 use egui::accesskit::Role;
-use egui_kittest::{Harness, kittest::Queryable as _};
+use egui_kittest::{Harness, kittest::{NodeT as _, Queryable as _}};
 use serde_json::{Value, json};
 use visualiser_ui::{kittest, ui::theme};
 use workbench_app::app::{PageId, WorkbenchApp};
@@ -204,7 +204,21 @@ fn gpu_a_plot_is_saved_for_a_script() {
     let path = saved.lines().next().unwrap().split_once(" to ").unwrap().1;
     let plot: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     assert!(plot["title"].as_str().unwrap().contains("TDR"));
+    assert!(plot["context"].to_string().contains("0.30 mm"), "which design it is of: {}", plot["context"]);
     assert!(plot["curves"][0]["x"].as_array().unwrap().len() > 10);
+    // The same again is the same file, and another design doesn't write over it
+    let again = app.call("export_plot", json!({"name": "TDR"})).unwrap();
+    let elsewhere = app.call("propose", json!({"changes": [{"control": "Drill Ø, signal via", "value": 0.2}]}));
+    assert!(elsewhere.unwrap_err().contains("It was on the tab \"Calculator\""));
+    assert!(again.contains(path), "{again}");
+    app.call("open_tab", json!({"name": "Calculator"})).unwrap();
+    let change = json!({"changes": [{"control": "Drill Ø, signal via", "value": 0.2}]});
+    app.call_while("propose", change, |window| window.get_by_label("Apply").click()).unwrap();
+    app.call("open_tab", json!({"name": "Measurements"})).unwrap();
+    let other = app.call("export_plot", json!({"name": "TDR"})).unwrap();
+    assert!(!other.contains(path), "{other}");
+    assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(path).unwrap()).unwrap(), plot);
+
     assert!(app.call("export_plot", json!({"name": "no such"})).unwrap_err().contains("There are: "));
 }
 
@@ -268,6 +282,13 @@ fn settings(app: &mut App) -> Vec<(String, String)> {
     items.map(|item| (item.name, format!("{} {:?} {:?}", item.value, item.number, item.is_on))).collect()
 }
 
+/// That all are as `before`. A page can have more of them after a solver has run.
+fn check_settings(app: &mut App, before: &[(String, String)]) {
+    let now = settings(app);
+    let missing: Vec<_> = before.iter().filter(|setting| !now.contains(setting)).collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
 #[test]
 fn gpu_a_proposal_is_applied_and_taken_back() {
     let mut app = App::new(PageId::TransmissionLine);
@@ -284,14 +305,12 @@ fn gpu_a_proposal_is_applied_and_taken_back() {
     ]});
     let applied = app.call_while("propose", changes, |window| {
         window.get_by_label("not there yet");
-        save_picture(window, "proposal");
         window.get_by_label("Apply").click();
     });
     let applied = applied.unwrap();
     println!("{applied}\n");
     assert!(applied.starts_with("The user applied the proposal\n"), "{applied}");
     assert!(applied.contains("Zdiff (Ω) | 90.0") && applied.contains("\"W on L1\": 0.34 → 0.3"), "{applied}");
-    save_picture(&mut app.window, "applied");
 
     // Also what the user changed since
     app.window.get_by_label("W on L1").set_value_accesskit(0.6);
@@ -301,10 +320,7 @@ fn gpu_a_proposal_is_applied_and_taken_back() {
     assert!(undone.starts_with("The user took the proposal back with Undo\n"), "{undone}");
     let page = app.call("look", json!({})).unwrap();
     assert!(!page.contains("Proposal\n"), "{page}");
-    let now = settings(&mut app);
-    let missing: Vec<_> = before.iter().filter(|setting| !now.contains(setting)).collect();
-    let new: Vec<_> = now.iter().filter(|setting| !before.contains(setting)).collect();
-    assert!(missing.is_empty() && new.is_empty(), "missing: {missing:?}, new: {new:?}");
+    check_settings(&mut app, &before);
     // The width of the top follows the width again
     app.window.get_by_label("W on L1").set_value_accesskit(0.5);
     app.window.run_steps(20);
@@ -337,16 +353,49 @@ fn gpu_a_proposal_can_start_3d() {
     app.window.get_by_label("Undo").click();
     app.window.run_steps(40);
     let after = app.call("look", json!({})).unwrap();
-    let now = settings(&mut app);
-    let missing: Vec<_> = before.iter().filter(|setting| !now.contains(setting)).collect();
-    // 3D can bring some of its own
-    assert!(missing.is_empty(), "{missing:?}");
+    check_settings(&mut app, &before);
     assert!(after.contains("The user took the proposal back with Undo"), "{after}");
 }
 
-fn save_picture(window: &mut Harness<'static, WorkbenchApp>, name: &str) {
-    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.png"));
-    window.render().unwrap().save(path).unwrap();
+#[test]
+fn gpu_only_the_user_starts_the_optimiser() {
+    let mut app = App::new(PageId::Via);
+    app.call("open_tab", json!({"name": "Optimiser"})).unwrap();
+    let choice = |app: &mut App| {
+        let is_it = |item: &Item| ["2.5D", "3D"].contains(&&*item.name) && item.is_on == Some(true);
+        app.outline().items.into_iter().find(is_it).unwrap().name
+    };
+    assert_eq!(choice(&mut app), "3D");
+    let start = json!({"changes": [{"control": "2.5D"}, {"control": "Optimise"}]});
+    let refused = app.call("propose", start).unwrap_err();
+    assert!(refused.contains("Leave out \"Optimise\""), "{refused}");
+    let started = app.call_while("propose", json!({"changes": [{"control": "2.5D"}]}), |window| {
+        window.get_by_label("Apply and optimise").click();
+    });
+    let started = started.unwrap();
+    println!("{started}\n");
+    assert!(started.starts_with("The user applied the proposal and started Optimiser"), "{started}");
+    let done = app.call("wait_for", json!({"solver": "Optimiser", "seconds": 50})).unwrap();
+    println!("{done}\n");
+    assert!(done.contains("  Optimiser: done"), "{done}");
+    assert!(!done.contains("opened the tab \"Optimiser"), "only its title is different: {done}");
+    app.call_while("wait_for", json!({}), |window| window.get_by_label("Undo").click()).unwrap();
+    assert_eq!(choice(&mut app), "3D");
+}
+
+#[test]
+fn gpu_a_steered_antenna_is_told_once_it_has_settled() {
+    let mut app = App::new(PageId::PhasedArray3d);
+    let before = settings(&mut app);
+    let text = json!({"changes": [{"control": "Taper:", "value": "Binomial"}]});
+    let refused = app.call("propose", text).unwrap_err();
+    assert!(refused.contains("beside it: Taper: | button \"Uniform\" (on) | button \"Binomial\""), "{refused}");
+    let steer = json!({"changes": [{"control": "Elevation θ₀ (°)", "value": 30}]});
+    let steered = app.call_while("propose", steer, |window| window.get_by_label("Apply").click()).unwrap();
+    println!("{steered}\n");
+    assert!(steered.contains("Solvers\n  3D: done") && steered.contains("(exp: +30.0°)"), "{steered}");
+    app.call_while("wait_for", json!({}), |window| window.get_by_label("Undo").click()).unwrap();
+    check_settings(&mut app, &before);
 }
 
 /// Does what is in `file`, once: a line for each, such as `click Run 3D` or `set W on L1 = 0.3`. Lines after
@@ -365,8 +414,12 @@ fn act_as_user(file: &std::path::Path, window: &mut Harness<'static, WorkbenchAp
         }
         let (what, name) = line.split_once(' ').unwrap();
         let (name, value) = name.split_once(" = ").unwrap_or((name, ""));
-        // With an icon, which is a letter in the label, only a part of it is the name
-        let part = || window.query_all_by_label_contains(name).next();
+        // An icon is a letter in the label too
+        let is_name = |label: &str| label.trim_start_matches(|c: char| !c.is_ascii() || c == ' ') == name;
+        let has_name = |node: &egui_kittest::Node<'_>| {
+            node.accesskit_node().label().is_some_and(|label| is_name(&label.to_string()))
+        };
+        let part = || window.query_all_by_label_contains(name).find(has_name);
         match (what, window.query_all_by_label(name).next().or_else(part)) {
             (_, None) => println!("the user can't find {name}"),
             ("set", Some(field)) => field.set_value_accesskit(value.parse().unwrap()),

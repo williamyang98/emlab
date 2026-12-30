@@ -29,6 +29,7 @@ use via_design::{
 };
 use visualiser_ui::{
     kept_state::keep_state,
+    solver_report::report_solver,
     driver::SimSource as _,
     profiler_panel::SharedProfiler,
     ui::{self, OtherParts, PartView, ViewBar, ViewTab},
@@ -299,6 +300,8 @@ impl ViaPage {
             self.own_ui(ui, parts)
         };
         self.advance_optimisers(&ctx);
+        // After the page, so that it runs from the frame of the click on
+        report_solver(&ctx, || self.optimiser_report());
         self.keep_newest_inspection(inspected);
         self.show_inspected_checks();
         if let Some(tab) = picked.and_then(|i| self.tab.others().nth(i)) {

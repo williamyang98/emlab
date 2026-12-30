@@ -8,7 +8,7 @@ use visualiser_ui::ui::{self, ComparedColumn, ComparedRow, Palette, theme};
 use super::geometry::geometry_rows;
 use super::tdr_view::{TdrCompare, TdrLine, TdrView, TdrViewState, tdr_view_ui};
 use crate::{
-    ViaConfig, ViaMeasurements,
+    ViaConfig, ViaMeasurements, ViaSearchParam,
     measurements::{ComparedRun, ViaPlot, ViaReading, ViaSolver},
 };
 
@@ -60,10 +60,24 @@ pub fn plot_context(runs: &[ComparedRun<'_>]) -> Vec<InfoRow> {
     solved_with.chain(sized.into_iter().flat_map(|run| design_context(run.run.config))).collect()
 }
 
-/// The rows of the Geometry panel for the context of a plot, without the cells: only 3D has those.
+/// The sizes of the via and the rows of the Geometry panel, for the context of a plot. Without the cells: only 3D has
+/// those.
 pub fn design_context(config: &ViaConfig) -> impl Iterator<Item = InfoRow> {
     let rows = geometry_rows(config, LengthUnit::Mm).into_iter();
-    rows.filter(|(label, _)| label != "Mesh Density").map(|(label, value)| InfoRow::new(label, value))
+    let rows = rows.filter(|(label, _)| label != "Mesh Density").map(|(label, value)| InfoRow::new(label, value));
+    let mut sizes = vec![ViaSearchParam::DrillDiameter, ViaSearchParam::PadDiameter];
+    if config.has_antipad() {
+        sizes.push(ViaSearchParam::AntipadDiameter);
+    }
+    for (&i, own) in &config.layers {
+        sizes.extend(own.pad_diameter_m.map(|_| ViaSearchParam::LayerPad(i)));
+        sizes.extend(own.antipad_diameter_m.map(|_| ViaSearchParam::LayerAntipad(i)));
+    }
+    sizes.extend([ViaSearchParam::RingDistance, ViaSearchParam::ViaPitch]);
+    let sizes = sizes.into_iter().filter_map(|size| {
+        Some(InfoRow::new(size.label(config), LengthUnit::Mm.format(config.param_value(size)?)))
+    });
+    rows.chain(sizes.collect::<Vec<_>>())
 }
 
 /// The plots of all `runs`, each in one colour. The sections of the TDR are those of the last run that is current.

@@ -3,9 +3,9 @@
 use std::time::Duration;
 
 use egui::{
-    Align, Button, Context, Event, FullOutput, Grid, Label, Layout, RawInput, RichText, ScrollArea,
-    Ui, Vec2,
-    accesskit::{Action, ActionData, ActionRequest, NodeId, TreeId},
+    Align, Button, Context, FullOutput, Grid, Label, Layout, RawInput, RichText, ScrollArea, Ui,
+    Vec2,
+    accesskit::{Action, ActionData, NodeId},
 };
 use visualiser_ui::{
     kept_state::{Copies, put_back, take_copies, want_copies},
@@ -13,11 +13,11 @@ use visualiser_ui::{
 };
 
 use crate::{
-    card::{response, show_card},
-    outline::Outline,
+    card::show_card,
+    controls::{act_on, response},
     proposal::{Act, Phase, Proposal},
     ring::draw_ring,
-    seen::{Seen, Solvers},
+    seen::Seen,
 };
 
 /// How often the card is brought up to date while the user decides.
@@ -77,27 +77,20 @@ impl egui::Plugin for Offer {
     }
 
     fn input_hook(&mut self, _: &Context, input: &mut RawInput) {
-        let (action, target_node, data) = match self.act.take() {
+        let event = match self.act.take() {
             None => return,
-            Some(Act::Click(node)) => (Action::Click, node, None),
+            Some(Act::Click(node)) => act_on(node, Action::Click, None),
             Some(Act::SetNumber(node, number)) => {
                 let data = ActionData::NumericValue(number);
-                (Action::SetValue, node, Some(data))
+                act_on(node, Action::SetValue, Some(data))
             }
             Some(Act::SetText(node, text)) => {
                 let data = ActionData::Value(text.into());
-                (Action::SetValue, node, Some(data))
+                act_on(node, Action::SetValue, Some(data))
             }
             Some(Act::Copy | Act::PutBack) => unreachable!("they are no input"),
         };
-        let target_tree = TreeId::ROOT;
-        let request = ActionRequest {
-            action,
-            target_tree,
-            target_node,
-            data,
-        };
-        input.events.push(Event::AccessKitActionRequest(request));
+        input.events.push(event);
     }
 
     fn on_end_pass(&mut self, ui: &mut Ui) {
@@ -153,17 +146,10 @@ impl egui::Plugin for Offer {
         if !proposal.is_at_work() && (!is_asked || is_early) {
             return;
         }
-        let Some(update) = &output.platform_output.accesskit_update else {
+        let Some(page) = Seen::in_frame(ctx, output) else {
             return;
         };
         self.looked_at_s = now_s;
-        let page = Seen {
-            page: Outline::new(update),
-            solvers: ctx
-                .with_plugin(|solvers: &mut Solvers| solvers.0.clone())
-                .unwrap_or_default(),
-            ..Seen::default()
-        };
         match proposal.follow(&page, now_s) {
             Some(Act::Copy) => {
                 want_copies(ctx);
@@ -184,6 +170,13 @@ struct Shown {
     /// The control of the row that the mouse is on.
     hovered: Option<NodeId>,
     is_closed: bool,
+}
+
+/// `name` without its capital: "run 3D".
+fn in_a_sentence(name: &str) -> String {
+    let mut letters = name.chars();
+    let first = letters.next().map(|first| first.to_lowercase().to_string());
+    first.unwrap_or_default() + letters.as_str()
 }
 
 fn card_ui(ui: &mut Ui, proposal: &mut Proposal, tone: Tone) -> Shown {
@@ -244,10 +237,12 @@ fn card_ui(ui: &mut Ui, proposal: &mut Proposal, tone: Tone) -> Shown {
             if ui.add(filled_button("Apply")).clicked() {
                 proposal.apply(None);
             }
-            if let Some(solver) = proposal.run()
-                && ui.button(format!("Apply and run {solver}")).clicked()
+            if let Some(start) = proposal.run()
+                && ui
+                    .button(format!("Apply and {}", in_a_sentence(start.button)))
+                    .clicked()
             {
-                proposal.apply(Some(solver));
+                proposal.apply(Some(start));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui

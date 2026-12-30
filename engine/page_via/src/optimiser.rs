@@ -21,6 +21,9 @@ use via_design::{
 
 use crate::optimiser_runs::OptimiserRuns;
 
+/// The button that starts it.
+pub(crate) const OPTIMISE: &str = "Optimise";
+
 /// One parameter row of the form. `bounds` stays `None` until edited, so untouched limits keep
 /// following the draft geometry.
 #[derive(Clone)]
@@ -1135,7 +1138,7 @@ fn controls_ui<R: OptimisedResults>(
         return is_cancelled.then_some(OptimiserAction::Cancel);
     }
     let valid = view.design.validate();
-    let button = egui::Button::new(ui::icon_text(icons::ICON_SEARCH, "Optimise"));
+    let button = egui::Button::new(ui::icon_text(icons::ICON_SEARCH, OPTIMISE));
     let is_started = ui.add_enabled(view.is_idle && valid.is_ok(), button).clicked();
     if let Err(err) = &valid {
         ui.colored_label(ui::Tone::Fail.in_ui(ui), err);

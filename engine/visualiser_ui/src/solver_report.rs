@@ -9,8 +9,10 @@ use egui::{Context, Id};
 pub struct SolverReport {
     /// What the page calls it, such as "3D".
     pub name: &'static str,
-    /// Whether it solves every change of the design by itself, in a moment.
-    pub follows_design: bool,
+    /// Whether it only takes a moment, so that anybody may start it and can wait for it.
+    pub is_quick: bool,
+    /// The button that starts it, if there is one.
+    pub button: Option<&'static str>,
     pub state: SolverState,
 }
 
@@ -126,7 +128,7 @@ mod tests {
     #[test]
     fn nothing_is_asked_until_somebody_wants_to_know() {
         let ctx = Context::default();
-        let report = || SolverReport { name: "2D", follows_design: true, state: SolverState::Done };
+        let report = || SolverReport { name: "2D", is_quick: true, button: None, state: SolverState::Done };
         report_solver(&ctx, || unreachable!("nobody asked"));
         want_solver_reports(&ctx);
         report_solver(&ctx, report);

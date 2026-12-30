@@ -224,8 +224,8 @@ Curve  Section           x from  to     Lowest y  Mean y  Highest y  Std
   file with everything, in `.impedance-lab/plots` in the home folder, and answers with its path. A script reads it in
   [a few lines](../python/viewing#from-a-plot-of-the-app), without `em_lab`. That needs a model that can run Python on the same
   computer. A new calculation should use `em_lab`.
-- **These files are the only thing that the app writes for the model**, and only when it asks for them. Each replaces the last one
-  of a plot with the same title.
+- **These files are the only thing that the app writes for the model**, and only when it asks for them. A plot that is different
+  gets a file of its own, so that a script can compare two designs. Each file says which design it is of.
 
 `PlotExport` in `engine/sim_report/src/export.rs` has all three: `to_summary_text`, `points_text` and `to_json`. The button in the
 corner of each plot copies the same data for people, and the table for a spreadsheet is made from it too. JSON is the
@@ -283,7 +283,10 @@ its turn, it hears nothing until the user writes again.
 Changes are found by comparing two [outlines](#the-outline), so a page needs nothing for them. egui can't know about solvers. Those are
 reported by the code that runs them, `Following` and `Lazy3d` in `engine/design_runs`, with `report_solver` from
 `engine/visualiser_ui/src/solver_report.rs`. So a page that uses these has nothing to do either. Transmission Line and Via do.
-PCB Import, Phased Array 3D and Tests run their solvers in ways of their own, and don't report yet.
+The Optimiser of Via and the simulation of Phased Array 3D report themselves. PCB Import and Tests don't yet.
+
+A report also says whether the solver is quick, and which button starts it. Quick ones are waited for after each change. Only the
+user starts the others.
 
 ### What a trial of it showed
 
@@ -318,7 +321,7 @@ control, and a card at the bottom of the window with what to do. So nobody waits
 | `control` | Its name as in `look` | It was changed or pressed, or the tab is open, if the step has no more than this |
 | `say` | What the card tells the user | |
 | `value` | What the control should be, such as `90` or `differential` | It has this value |
-| `solver` | The solver that the step starts, such as `3D` | That is done. It doesn't matter who started it |
+| `solver` | The solver that the step starts, such as `3D` | That is done. It doesn't matter who started it. A quick one also needs the press, as it was mostly done before |
 
 - **What is already so is passed by.** So a guide can start in the middle of a design.
 - **A wrong value is told at once, by the app.** The card says "Now 95.0 Ω" until it is 90. A number fits if it is the same with
@@ -351,7 +354,7 @@ user presses a button:
 | Button | Does |
 | --- | --- |
 | Apply | Sets one control after the other, as the user would |
-| Apply and run 3D | Presses "Run 3D" after that. It is there if the page has that button. Only the user can start a long run |
+| Apply and run 3D | Presses "Run 3D" after that. It is there if the page has that button, and is "Apply and optimise" in the Optimiser. Only the user can start a long run |
 | Dismiss | Closes the card |
 | Undo | Brings back what was there before Apply, also what the user changed since |
 
@@ -378,6 +381,27 @@ In a trial, Haiku filled in three designs for a pretend user, and all came out r
 
 It put "Run 3D" into the changes once, was told that the card has a button for that, and sent the rest. The help of the
 tool now says so.
+
+### What more trials showed
+
+Haiku then got five tasks on three pages, and three of them again after the changes:
+
+| Task | Result |
+| --- | --- |
+| **How do I even use this?** A 90 Ω pair for USB, on the stackup of a board house | Right, with two proposals |
+| **Improve my via, and teach me how** | At first the step "Optimise" was over before the user pressed it. Then right: S11 went from -9.6 to -14.5 dB |
+| **Compare two drills, in Python** | Right both times. At first, the second file replaced the first |
+| **Steer an antenna array, and compare two tapers** | Right, but it had to find the side lobes among the points of the plot |
+| **A 100 Ω stripline, checked in 3D** | Right. It had to try twice, as it can't see what is in a closed list |
+
+What got in the way, and is changed:
+
+- **The Optimiser and the antenna didn't report how they are doing**, so nobody could wait for them.
+- **A control on another tab was just "not there".** The answer now names the tab that it was on.
+- **"Taper:" is a text beside two buttons**, and was taken for a control. The answer now shows the buttons.
+- **A choice of two buttons, such as "2.5D" and "3D"**, didn't go back with Undo.
+
+A closed list still only tells what is in it once the user has pressed Apply and the value isn't there.
 
 ## What a page has to do
 

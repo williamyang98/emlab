@@ -21,6 +21,7 @@ use visualiser_ui::{
     overlays::SceneOverlay,
     plot_panel::{PolarPlotState, render_polar_plot},
     report::{InfoRow, MetricCheck, MetricStatus, PolarPlotData, PolarPlotSeries, RadiationPattern3D},
+    solver_report::{SolverReport, SolverState, report_solver},
     ui::{
         self, Actions, Dock, LengthSetting, LengthUnit, Mesher3dFields, MetricRow, TabId, TabSpec,
         ViewId, ViewSpec, icons,
@@ -202,6 +203,25 @@ impl PhasedArray3dDriver {
             self.is_running = true;
             self.last_error = None;
         }
+    }
+
+    /// Without auto-pause it never ends, so there is nothing to wait for.
+    fn report(&self) -> SolverReport {
+        let left = self.steps_until_auto_stop as f32 / self.settle_steps() as f32;
+        let running = |is_paused| SolverState::Running {
+            fraction: self.auto_stop_on_settle.then_some((1.0 - left).clamp(0.0, 1.0)),
+            is_paused,
+            other: None,
+        };
+        let state = match &self.last_error {
+            Some(why) => SolverState::Failed(why.clone()),
+            None if self.is_running => running(false),
+            // The last pattern is still being worked out
+            None if !self.pending_ntff.is_empty() => running(false),
+            None if self.auto_stop_on_settle && self.steps_until_auto_stop == 0 => SolverState::Done,
+            None => running(true),
+        };
+        SolverReport { name: "3D", is_quick: self.auto_stop_on_settle, button: None, state }
     }
 
     /// Compares the last pattern with the new direction, and runs until the array settles on it.
@@ -819,6 +839,7 @@ impl PhasedArray3dDriver {
             ),
             InfoRow::new("Frequency", format!("{} GHz", cfg.freq_hz * 1e-9)),
             InfoRow::new("Steered to", format!("θ = {}°, φ = {}°", cfg.steer_theta_deg, cfg.steer_phi_deg)),
+            InfoRow::new("Taper", format!("{:?}", cfg.taper)),
         ];
         ui::page_tabs(ui, |ui| {
             ui::tab_strip(
@@ -862,6 +883,7 @@ impl PhasedArray3dPage {
 
     pub fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
         self.ui_app.render_ui(ui);
+        report_solver(ui.ctx(), || self.ui_app.driver().report());
         if let Some(render_state) = render_state {
             self.ui_app
                 .sync_renderer(&mut render_state.renderer.write());

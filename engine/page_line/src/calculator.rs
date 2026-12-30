@@ -1,6 +1,6 @@
 //! The Calculator: the design, and the results of both solvers in one table.
 
-use design_runs::{Fit, Status};
+use design_runs::{Fit, RUN_3D, Status};
 use line_design::LineConfig;
 use rf_math::{DbPerM, LineLoss, LineMode, LineModes, LineTarget};
 use transmission_line_2d::LineNumbers;
@@ -230,7 +230,7 @@ impl LinePage {
                 self.cancel_3d();
             }
             if status.going.is_none() || is_paused {
-                let text = if is_paused { "Continue 3D" } else { "Run 3D" };
+                let text = if is_paused { "Continue 3D" } else { RUN_3D };
                 let button = ui::filled_button(icon_text(icons::ICON_PLAY_ARROW, text));
                 let can_run = self.validate_3d();
                 let mut response = ui

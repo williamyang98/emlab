@@ -11,5 +11,5 @@ pub mod status;
 
 pub use fdtd::{FdtdDriver, Going, InspectedRun, Solver3d};
 pub use following::{Following, QuickSolver};
-pub use lazy_3d::Lazy3d;
+pub use lazy_3d::{Lazy3d, RUN_3D};
 pub use status::{Fit, Status, short_list};

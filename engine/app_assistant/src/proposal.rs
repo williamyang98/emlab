@@ -4,6 +4,7 @@
 use egui::accesskit::{NodeId, Role};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use visualiser_ui::solver_report::SolverReport;
 
 use crate::{
     outline::{Item, Outline},
@@ -74,8 +75,8 @@ enum Job {
     PutBack,
     /// Until the quick solvers are done.
     Settle,
-    /// Presses the button that starts this solver.
-    Run(&'static str),
+    /// Presses the button of a slow solver.
+    Run(Start),
 }
 
 /// How far a job is.
@@ -102,6 +103,13 @@ pub enum Phase {
     Dismissed,
 }
 
+/// How to start a slow solver, which only the user can.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Start {
+    pub solver: &'static str,
+    pub button: &'static str,
+}
+
 /// A change as the card shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
@@ -126,14 +134,9 @@ pub struct Proposal {
     before: Outline,
     old: Vec<(String, Aim)>,
     problem: Option<String>,
-    has_run: Option<&'static str>,
+    has_run: Option<Start>,
     rows: Vec<Row>,
-    run: Option<&'static str>,
-}
-
-/// The name of the button that starts a solver.
-fn run_button(solver: &str) -> String {
-    format!("Run {solver}")
+    run: Option<Start>,
 }
 
 fn is_number(item: &Item) -> bool {
@@ -223,11 +226,10 @@ pub fn check(changes: &[Change], page: &Seen, keeps_design: bool) -> Result<(), 
                 ));
             }
             (None, Role::Button) if item.is_on.is_none() => {
-                if page
-                    .solvers
-                    .iter()
-                    .any(|solver| run_button(solver.name) == *name)
-                {
+                let is_start = |solver: &SolverReport| {
+                    !solver.is_quick && solver.button.is_some_and(|button| button == name)
+                };
+                if page.solvers.iter().any(is_start) {
                     return Err(format!(
                         "Leave out \"{name}\": the card has a button for that, as only the user starts a solver"
                     ));
@@ -238,6 +240,11 @@ pub fn check(changes: &[Change], page: &Seen, keeps_design: bool) -> Result<(), 
                     ));
                 }
                 (can_be_new, is_new) = (true, true);
+            }
+            // One of several buttons, such as "2.5D | 3D"
+            (None, Role::Button) => {
+                is_new |= item.is_on != Some(true);
+                can_be_new = true;
             }
             (None, _) => return Err(format!("\"{name}\" needs a `value`")),
         }
@@ -279,7 +286,7 @@ impl Proposal {
     }
 
     /// The solver that the user can start with it.
-    pub fn run(&self) -> Option<&'static str> {
+    pub fn run(&self) -> Option<Start> {
         self.run
     }
 
@@ -300,7 +307,7 @@ impl Proposal {
         (self.phase, self.attempt, self.problem) = (phase, None, None);
     }
 
-    pub fn apply(&mut self, run: Option<&'static str>) {
+    pub fn apply(&mut self, run: Option<Start>) {
         if self.phase != Phase::Asked {
             return;
         }
@@ -395,18 +402,24 @@ impl Proposal {
             }
         });
         self.rows = rows.collect();
-        let mut slow = page.solvers.iter().filter(|solver| !solver.follows_design);
-        self.run = slow
-            .find(|solver| {
-                let button = page.page.control(&run_button(solver.name));
-                button.is_some_and(|button| !button.is_disabled)
+        let mut starts = page.solvers.iter().filter_map(|solver| {
+            let button = solver.button.filter(|_| !solver.is_quick)?;
+            let name = solver.name;
+            Some(Start {
+                solver: name,
+                button,
             })
-            .map(|solver| solver.name);
+        });
+        self.run = starts.find(|start| {
+            let button = page.page.control(start.button);
+            button.is_some_and(|button| !button.is_disabled)
+        });
     }
 
     fn end(&mut self, page: &Seen) {
         if self.phase == Phase::Applying {
             self.phase = Phase::Applied;
+            self.remember_choices(&page.page);
             return;
         }
         self.phase = Phase::Undone;
@@ -453,15 +466,16 @@ impl Proposal {
                     _ => Step::Wait,
                 }
             }
-            Job::Run(solver) => {
+            Job::Run(start) => {
+                let solver = start.solver;
                 let state = page.solver(solver).map(|solver| &solver.state);
                 if attempt.has_acted
                     && state.is_some_and(|state| state.is_running() || state.is_done())
                 {
-                    self.has_run = Some(solver);
+                    self.has_run = Some(*start);
                     return Step::Next;
                 }
-                match page.page.control(&run_button(solver)) {
+                match page.page.control(start.button) {
                     Some(button) if !attempt.has_acted && !button.is_disabled => {
                         Step::Do(Act::Click(button.id))
                     }
@@ -501,7 +515,7 @@ impl Proposal {
         };
         let shown = set_to(item);
         let is_met = match aim {
-            Aim::Press => item.role == Role::Tab && item.is_on == Some(true),
+            Aim::Press => item.is_on == Some(true),
             Aim::Number(number) => item.number == Some(*number),
             Aim::Text(text) => match item.is_on {
                 Some(is_on) => on_or_off(text) == Some(is_on),
@@ -590,7 +604,8 @@ impl Proposal {
 
     /// Keeps what a control was set to, for Undo.
     fn remember(&mut self, name: &str, item: &Item, aim: &Aim) {
-        if self.phase != Phase::Applying || *aim == Aim::Press {
+        let is_choice = item.is_on.is_some() && item.role != Role::Tab;
+        if self.phase != Phase::Applying || (*aim == Aim::Press && !is_choice) {
             return;
         }
         let old = match item.number {
@@ -598,6 +613,33 @@ impl Proposal {
             None => Aim::Text(set_to(item)),
         };
         self.old.push((name.to_owned(), old));
+    }
+
+    /// If one of several buttons beside each other was chosen, the one from before has to be pressed to go back.
+    fn remember_choices(&mut self, now: &Outline) {
+        let button = |page: &Outline, name: &str| {
+            let is_it = |item: &&Item| item.role == Role::Button && item.name == name;
+            page.items.iter().find(is_it).cloned()
+        };
+        for (name, aim) in &mut self.old {
+            let Some(chosen) = button(&self.before, name).filter(|item| item.is_on == Some(false))
+            else {
+                continue;
+            };
+            let is_beside = |item: &&Item| {
+                item.role == Role::Button
+                    && item.is_on == Some(true)
+                    && item.panel == chosen.panel
+                    && (item.rect.center().y - chosen.rect.center().y).abs() < 1.0
+            };
+            let mut others = self.before.items.iter().filter(is_beside);
+            let left = others.find(|other| {
+                button(now, &other.name).is_some_and(|other| other.is_on == Some(false))
+            });
+            if let Some(left) = left {
+                (*name, *aim) = (left.name.clone(), Aim::Press);
+            }
+        }
     }
 
     /// What became of it, for the model.
@@ -612,7 +654,7 @@ impl Proposal {
                         "The user pressed Apply, but it stopped where something didn't work: {why}"
                     )
                 }
-                (None, Some(solver)) => format!(
+                (None, Some(Start { solver, .. })) => format!(
                     "The user applied the proposal and started {solver}. Call `wait_for` with this solver for its results"
                 ),
                 (None, None) => "The user applied the proposal".to_owned(),
@@ -653,6 +695,10 @@ mod tests {
         copy: Option<(f64, bool, f64)>,
     }
 
+    const RUN: Start = Start {
+        solver: "3D",
+        button: "Run 3D",
+    };
     const IDS: [&str; 7] = ["Kind", "single", "pair", "W", "S", "Find S", "Run 3D"];
 
     impl Page {
@@ -707,7 +753,8 @@ mod tests {
             items.push(button("Run 3D"));
             let solver = SolverReport {
                 name: "3D",
-                follows_design: false,
+                is_quick: false,
+                button: Some("Run 3D"),
                 state: self.state.clone(),
             };
             Seen {
@@ -768,7 +815,7 @@ mod tests {
             "nothing happens without Apply"
         );
         assert_eq!(proposal.rows()[1].now, "0.34 mm");
-        assert_eq!(proposal.run(), Some("3D"));
+        assert_eq!(proposal.run(), Some(RUN));
         proposal.apply(proposal.run());
         page.follow(&mut proposal);
         assert_eq!((page.is_pair, page.width, page.gap), (true, 0.5, 0.3281));
@@ -813,7 +860,7 @@ mod tests {
         ] {
             let mut page = Page::new();
             let mut proposal = proposal(&all, &page);
-            proposal.apply(Some("3D"));
+            proposal.apply(Some(RUN));
             page.follow(&mut proposal);
             assert!(proposal.problem().unwrap().contains(why), "{proposal:?}");
             assert!(page.width == 0.342 && page.state == SolverState::NotStarted && !page.is_open);

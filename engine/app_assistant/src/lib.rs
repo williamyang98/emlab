@@ -4,18 +4,19 @@
 //!
 //! - [`outline`] turns the AccessKit tree of a page into text. It needs no window.
 //! - [`seen`] tells what is different since the model last looked.
-//! - [`tools`] are what a model can call, on a running [`egui::Context`].
+//! - [`tools`] are what a model can call, and [`assistant`] does that on a running [`egui::Context`].
 //! - [`guide`] leads the user through steps, and tells when each is done.
 //! - [`proposal`] applies the values that a model suggests, once the user agrees, and takes them back.
 //! - [`link`] joins the app to the program that speaks to the model.
 //! - [`mcp`] is that program: MCP over stdin and stdout.
 //!
-//! A prototype, to find out what gets in the way.
-//!
 //! @design(assistant)
 
+pub mod assistant;
 mod card;
+mod controls;
 pub mod guide;
+mod lead;
 pub mod link;
 pub mod mcp;
 mod offer;
@@ -25,5 +26,6 @@ mod ring;
 pub mod seen;
 pub mod tools;
 mod values;
+mod waiting;
 
-pub use tools::Assistant;
+pub use assistant::Assistant;

@@ -68,7 +68,9 @@ impl<S: QuickSolver> Following<S> {
     pub fn follow_in(&mut self, ctx: &egui::Context, design: &S::Design) {
         let repaint = ctx.clone();
         self.follow(design, ctx.input(|i| i.time), move || repaint.request_repaint());
-        report_solver(ctx, || SolverReport { name: S::NAME, follows_design: true, state: self.state(design) });
+        report_solver(ctx, || {
+            SolverReport { name: S::NAME, is_quick: true, button: None, state: self.state(design) }
+        });
     }
 
     /// How it is doing with `design`. Unlike [`Self::fit`], old results never pass for new ones.

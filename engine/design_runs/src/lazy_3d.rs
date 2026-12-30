@@ -11,6 +11,9 @@ use visualiser_ui::{
 
 use crate::{FdtdDriver, Fit, Solver3d, short_list};
 
+/// The button of a page that starts its design in 3D.
+pub const RUN_3D: &str = "Run 3D";
+
 /// The [`FdtdDriver`] in the shell of the 3D Workbench. It is only made when it is first needed, so that the page opens
 /// sooner, and the other solver also works where 3D can't.
 pub struct Lazy3d<S: Solver3d> {
@@ -70,7 +73,9 @@ impl<S: Solver3d> Lazy3d<S> {
     /// nothing to do for that.
     pub fn follow_in(&mut self, ctx: &egui::Context, design: &S::Design, unit: LengthUnit) {
         self.sync(design, unit);
-        report_solver(ctx, || SolverReport { name: "3D", follows_design: false, state: self.state(design, unit) });
+        report_solver(ctx, || {
+            SolverReport { name: "3D", is_quick: false, button: Some(RUN_3D), state: self.state(design, unit) }
+        });
     }
 
     fn state(&self, design: &S::Design, unit: LengthUnit) -> SolverState {

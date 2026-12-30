@@ -1,7 +1,9 @@
 //! What the model saw last, and what is different since. See "What the user and the solvers do" in the design page.
 
-use egui::{Context, Ui};
-use visualiser_ui::solver_report::{SolverReport, take_solver_reports, want_solver_reports};
+use egui::{Context, FullOutput, Ui};
+use visualiser_ui::solver_report::{
+    SolverReport, SolverState, take_solver_reports, want_solver_reports,
+};
 
 use crate::outline::Outline;
 
@@ -38,6 +40,22 @@ pub struct Seen {
 }
 
 impl Seen {
+    /// The page and its solvers in the frame that was just drawn, if egui made the tree of it.
+    pub(crate) fn in_frame(ctx: &Context, output: &FullOutput) -> Option<Self> {
+        let update = output.platform_output.accesskit_update.as_ref()?;
+        Some(Self::new(ctx, Outline::new(update)))
+    }
+
+    /// `page` with the solvers as they are now.
+    pub(crate) fn new(ctx: &Context, page: Outline) -> Self {
+        let solvers = ctx.with_plugin(|solvers: &mut Solvers| solvers.0.clone());
+        Self {
+            page,
+            solvers: solvers.unwrap_or_default(),
+            ..Self::default()
+        }
+    }
+
     /// The whole page.
     pub fn text(&self) -> String {
         self.with_solvers(self.page.text())
@@ -68,11 +86,18 @@ impl Seen {
             .find(|solver| solver.name.eq_ignore_ascii_case(name))
     }
 
-    /// Whether a solver works on the newest change, which only takes a moment.
+    /// Whether a quick solver is at work, which is worth waiting for. A paused one could stay so.
     pub fn is_catching_up(&self) -> bool {
-        self.solvers
-            .iter()
-            .any(|solver| solver.follows_design && solver.state.is_running())
+        self.solvers.iter().any(|solver| {
+            solver.is_quick
+                && matches!(
+                    solver.state,
+                    SolverState::Running {
+                        is_paused: false,
+                        ..
+                    }
+                )
+        })
     }
 
     /// What the user did since `before`, and what became of the solvers, each in a line.
@@ -118,15 +143,14 @@ impl Seen {
 
 #[cfg(test)]
 mod tests {
-    use visualiser_ui::solver_report::SolverState;
-
     use super::*;
 
-    fn seen(name: &'static str, follows_design: bool, state: SolverState) -> Seen {
+    fn seen(name: &'static str, is_quick: bool, state: SolverState) -> Seen {
         Seen {
             solvers: vec![SolverReport {
                 name,
-                follows_design,
+                is_quick,
+                button: None,
                 state,
             }],
             ..Seen::default()

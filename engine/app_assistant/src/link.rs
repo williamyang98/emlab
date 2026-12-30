@@ -14,7 +14,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::tools::{Answer, Assistant};
+use crate::{assistant::Assistant, tools::Answer};
 
 #[derive(Serialize, Deserialize)]
 struct Address {

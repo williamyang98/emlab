@@ -1,6 +1,6 @@
 //! The Calculator: the design, and the results of both solvers in one table.
 
-use design_runs::{Fit, Status};
+use design_runs::{Fit, RUN_3D, Status};
 use electrostatic_2d_ui::{Mesher2dFields, mesher_2d_panel};
 use via_25d::Via25dConfig;
 use via_design::{ViaConfig, ui::{
@@ -196,7 +196,7 @@ impl ViaPage {
             if status.going.is_none() || is_paused {
                 let button = ui::filled_button(icon_text(
                     icons::ICON_PLAY_ARROW,
-                    if is_paused { "Continue 3D" } else { "Run 3D" },
+                    if is_paused { "Continue 3D" } else { RUN_3D },
                 ));
                 let mut response = ui
                     .add_enabled(validation.is_ok(), button)

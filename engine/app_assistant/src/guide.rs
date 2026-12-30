@@ -279,7 +279,9 @@ impl Guide {
                         progress.note = format!("{} was stopped before it was done", solver.name);
                     }
                     progress.was_running |= state.is_running();
-                    state.is_done() && (step.value.is_none() || is_control_met)
+                    // A quick one was done before the step too, so that says nothing
+                    let is_enough = step.value.is_none() && !solver.is_quick;
+                    state.is_done() && (is_enough || is_control_met)
                 }
             },
         };
@@ -461,7 +463,8 @@ mod tests {
         let with = |button: &str, state: SolverState| Seen {
             solvers: vec![SolverReport {
                 name: "3D",
-                follows_design: false,
+                is_quick: false,
+                button: Some("Run 3D"),
                 state,
             }],
             ..page(vec![item(Role::Button, button, "", None)])
@@ -493,6 +496,35 @@ mod tests {
             cancelled.trouble(65.0),
             Some("3D was stopped before it was done")
         );
+    }
+
+    #[test]
+    fn a_quick_solver_that_was_done_before_doesnt_end_the_step() {
+        let with = |state: SolverState| Seen {
+            solvers: vec![SolverReport {
+                name: "Optimiser",
+                is_quick: true,
+                button: Some("Optimise"),
+                state,
+            }],
+            ..page(vec![item(Role::Button, "Optimise", "", None)])
+        };
+        let mut guide = Guide::new(vec![Step {
+            solver: Some("Optimiser".to_owned()),
+            ..step("Optimise", None)
+        }]);
+        guide.follow(&with(SolverState::Done), IDLE, 0.0);
+        guide.follow(&with(SolverState::Done), IDLE, 9.0);
+        assert!(guide.end().is_none());
+        let running = SolverState::Running {
+            fraction: None,
+            is_paused: false,
+            other: None,
+        };
+        guide.follow(&with(running), PRESS, 10.0);
+        assert!(guide.end().is_none());
+        guide.follow(&with(SolverState::Done), IDLE, 12.0);
+        assert!(guide.end().is_some());
     }
 
     #[test]

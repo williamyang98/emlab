@@ -239,6 +239,11 @@ impl Outline {
             let old = old.get(&key);
             let name = &item.name;
             if item.role == Role::Tab {
+                // Its title can have changed, such as with the number of runs in it
+                let is_same = |old: &Item| old.id == item.id && old.role == Role::Tab;
+                let old = old
+                    .copied()
+                    .or_else(|| before.items.iter().find(|old| is_same(old)));
                 let was_open = old.is_some_and(|old| old.is_on == Some(true));
                 if item.is_on == Some(true) && !was_open {
                     changes.push(format!("opened the tab \"{name}\""));
@@ -370,6 +375,8 @@ impl Item {
                     }
                 )
             }
+            // Its value isn't known if it only says what goes on
+            Role::ProgressIndicator if !name.is_empty() => name.clone(),
             _ if name.is_empty() => format!("field = {value}"),
             _ => format!("field \"{name}\" = {value}"),
         };
@@ -378,6 +385,34 @@ impl Item {
         } else {
             text
         }
+    }
+}
+
+/// On which tabs the controls were that the model has seen, so that it can be told where to go back to.
+#[derive(Debug, Default)]
+pub(crate) struct Places(HashMap<String, Vec<String>>);
+
+impl Places {
+    pub fn note(&mut self, page: &Outline) {
+        let tabs: Vec<String> = page
+            .tabs()
+            .filter(|tab| tab.is_on == Some(true))
+            .map(|tab| tab.name.clone())
+            .collect();
+        let is_control = |item: &&Item| !matches!(item.role, Role::Label | Role::Image | Role::Tab);
+        for item in page.items.iter().filter(is_control) {
+            self.0.insert(item.name.to_lowercase(), tabs.clone());
+        }
+    }
+
+    /// The first tab that has to be opened to get from `page` to `control`, or the last one that can be opened here.
+    pub fn tab_of(&self, control: &str, page: &Outline) -> Option<&str> {
+        let tabs = self.0.get(&control.trim().to_lowercase())?;
+        let is_closed = |tab: &&String| {
+            let mut tabs = page.tabs();
+            tabs.any(|here| here.name == **tab && here.is_on != Some(true))
+        };
+        tabs.iter().find(is_closed).map(String::as_str)
     }
 }
 
@@ -536,6 +571,29 @@ mod tests {
             }) => Outline::new(&tree),
             other => panic!("no tree: {other:?}"),
         }
+    }
+
+    #[test]
+    fn it_is_known_where_a_control_was() {
+        let page = |open: &'static str| {
+            outline(move |ui| {
+                for name in ["Via", "Calculator", "Plots"] {
+                    let is_open = name == open || name == "Via";
+                    let button = ui.button(name);
+                    button
+                        .widget_info(|| egui::WidgetInfo::selected(Role::Tab, true, is_open, name));
+                }
+                if open == "Calculator" {
+                    ui.add(egui::DragValue::new(&mut 0.3))
+                        .accessible_name("Drill");
+                }
+            })
+        };
+        let mut places = Places::default();
+        places.note(&page("Calculator"));
+        places.note(&page("Plots"));
+        assert_eq!(places.tab_of("drill", &page("Plots")), Some("Calculator"));
+        assert_eq!(places.tab_of("Antipad", &page("Plots")), None);
     }
 
     #[test]
