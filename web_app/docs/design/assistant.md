@@ -133,6 +133,9 @@ There are only six, with short answers, as small local models get lost in many t
 - **An error says what to do next.** "No control is called `Grading`. Did you mean `Grading ratio`, in 2D Mesher?"
 - **If the app is closed or the switch is off**, every tool says so, and how to turn it on. `read_guide` still works, as the
   guides are part of the program.
+- **The assistant names no page or control itself.** What it knows comes from the app: the tree, the plots, and what each page is for,
+  which is also on its tab (`PageId::about`). So a new page needs no code or text for the assistant.
+- **A tool is described where it is written**: one table in `app_assistant/src/tools.rs` has its name, help, inputs and code.
 - **The server introduces itself** with a few sentences that every model gets: what the app is, to look before answering, to
   point rather than describe a place, and when to use `em_lab`.
 
@@ -229,7 +232,8 @@ This helps screen readers and tests as much as the assistant:
    tests of each page.
 2. **An icon alone has a name in words**, which says what it acts on: "Move L1 down". The check above accepts the icon itself as
    a name. So `engine/workbench_app/tests/assistant.rs` opens every tab of the app, and fails if a control has no name, or if two
-   buttons or checkboxes of a panel share one. It only sees what shows with the first design, and not what is in closed lists.
+   buttons or checkboxes of a panel share one. A number without a name fails too, although egui calls it after its unit.
+   The test only sees what shows with the first design, and not what is in closed lists.
 3. **A setting has a help text that says what it does**, and what a larger or smaller value changes. `setting_row` in
    `engine/visualiser_ui/src/ui/settings.rs` asks for one, and gives the control its name too. No test checks this,
    and some settings of the workbenches still have none.

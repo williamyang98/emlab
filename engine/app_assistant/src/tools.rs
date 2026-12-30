@@ -26,6 +26,137 @@ pub enum Answer {
 
 type Result<T> = std::result::Result<T, String>;
 
+/// A tool, with all that is known of it: what the model is told, and what it does.
+pub struct Tool {
+    pub name: &'static str,
+    pub help: &'static str,
+    pub inputs: &'static [Input],
+    /// Whether the app looks the same to the user afterwards. A ring that goes away by itself doesn't count.
+    pub is_read_only: bool,
+    run: fn(&Assistant, &Inputs) -> Result<Answer>,
+}
+
+/// What a tool can be given.
+pub struct Input {
+    pub name: &'static str,
+    pub help: &'static str,
+    pub kind: InputKind,
+    pub is_needed: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum InputKind {
+    Text,
+    Number,
+}
+
+impl Input {
+    const fn text(name: &'static str, help: &'static str) -> Self {
+        Self {
+            name,
+            help,
+            kind: InputKind::Text,
+            is_needed: false,
+        }
+    }
+
+    const fn number(name: &'static str, help: &'static str) -> Self {
+        Self {
+            name,
+            help,
+            kind: InputKind::Number,
+            is_needed: false,
+        }
+    }
+
+    const fn needed(self) -> Self {
+        Self {
+            is_needed: true,
+            ..self
+        }
+    }
+}
+
+/// What a tool was given.
+struct Inputs<'a>(&'a Value);
+
+impl<'a> Inputs<'a> {
+    fn text(&self, name: &str) -> Option<&'a str> {
+        let text = self.0.get(name)?.as_str()?;
+        (!text.trim().is_empty()).then_some(text)
+    }
+
+    fn number(&self, name: &str) -> Option<f64> {
+        self.0.get(name)?.as_f64()
+    }
+
+    fn has(&self, input: &Input) -> bool {
+        match input.kind {
+            InputKind::Text => self.text(input.name).is_some(),
+            InputKind::Number => self.number(input.name).is_some(),
+        }
+    }
+}
+
+/// All tools. A new one only has to be added here.
+pub const TOOLS: &[Tool] = &[
+    Tool {
+        name: "look",
+        help: "What the user has on the screen now, as text, a row of the screen per line. Names are in quotes. Call it \
+               again after the user has done something.",
+        inputs: &[Input::text(
+            "about",
+            "Only the rows with these words, but with what each control in them does",
+        )],
+        is_read_only: true,
+        run: |app, inputs| app.look(inputs.text("about")).map(Answer::Text),
+    },
+    Tool {
+        name: "point_at",
+        help: "Shows the user where a control is: scrolls to it and draws a ring around it. Doesn't click it.",
+        inputs: &[Input::text("control", "Its name as in `look`").needed()],
+        is_read_only: true,
+        run: |app, inputs| {
+            app.point_at(inputs.text("control").unwrap_or_default())
+                .map(Answer::Text)
+        },
+    },
+    Tool {
+        name: "open_tab",
+        help: "Opens a page or a tab for the user. The answer is what `look` says of it, so don't call that too.",
+        inputs: &[Input::text("name", "The name of the tab, as in `look`").needed()],
+        is_read_only: false,
+        run: |app, inputs| {
+            app.open_tab(inputs.text("name").unwrap_or_default())
+                .map(Answer::Text)
+        },
+    },
+    Tool {
+        name: "read_plot",
+        help: "The numbers in the plots on the page: what each is of, and its lowest, highest and mean values. With a \
+               curve, some of its points.",
+        inputs: &[
+            Input::text("name", "Only the plot with this title"),
+            Input::text("curve", "The name of a curve, for its points"),
+            Input::number("from", "Only the points from this x"),
+            Input::number("to", "Only the points up to this x"),
+        ],
+        is_read_only: true,
+        run: |app, inputs| {
+            let (name, curve) = (inputs.text("name"), inputs.text("curve"));
+            app.read_plot(name, curve, inputs.number("from"), inputs.number("to"))
+                .map(Answer::Text)
+        },
+    },
+    Tool {
+        name: "screenshot",
+        help: "A picture of the window, if you can see pictures and `look` isn't enough.",
+        inputs: &[],
+        is_read_only: true,
+        run: |app, _| app.screenshot().map(Answer::Picture),
+    },
+];
+
 /// The tools, on a running app. A call waits for the next frame, so it has to come from another thread than the app's.
 #[derive(Clone)]
 pub struct Assistant {
@@ -41,28 +172,27 @@ impl Assistant {
     }
 
     pub fn call(&self, tool: &str, args: &Value) -> Result<Answer> {
-        let text = |name: &str| {
-            args.get(name)
-                .and_then(Value::as_str)
-                .filter(|text| !text.trim().is_empty())
+        let found = TOOLS.iter().find(|known| known.name == tool);
+        let Some(found) = found else {
+            return Err(format!("there is no tool `{tool}`"));
         };
-        let needed = |name: &str| text(name).ok_or_else(|| format!("`{tool}` needs `{name}`"));
-        match tool {
-            "look" => self.look(text("about")).map(Answer::Text),
-            "point_at" => self.point_at(needed("control")?).map(Answer::Text),
-            "open_tab" => self.open_tab(needed("name")?).map(Answer::Text),
-            "read_plot" => {
-                let number = |name: &str| args.get(name).and_then(Value::as_f64);
-                self.read_plot(text("name"), text("curve"), number("from"), number("to"))
-                    .map(Answer::Text)
-            }
-            "screenshot" => match self.ask(Request::GetScreenshot {
-                pixels_per_point: Some(1.0),
-            })? {
-                Response::Screenshot(png) => Ok(Answer::Picture(png)),
-                other => Err(format!("no picture: {other:?}")),
-            },
-            _ => Err(format!("there is no tool `{tool}`")),
+        let inputs = Inputs(args);
+        let missing = found
+            .inputs
+            .iter()
+            .find(|input| input.is_needed && !inputs.has(input));
+        if let Some(missing) = missing {
+            return Err(format!("`{tool}` needs `{}`", missing.name));
+        }
+        (found.run)(self, &inputs)
+    }
+
+    fn screenshot(&self) -> Result<EncodedPng> {
+        match self.ask(Request::GetScreenshot {
+            pixels_per_point: Some(1.0),
+        })? {
+            Response::Screenshot(png) => Ok(png),
+            other => Err(format!("no picture: {other:?}")),
         }
     }
 

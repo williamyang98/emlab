@@ -87,7 +87,9 @@ fn check_names(page: PageId) {
         }
         let items = &outline.items;
         for item in items.iter().filter(|item| !matches!(item.role, Role::Label | Role::Image)) {
-            if item.name.is_empty() {
+            // egui names a number after its unit if nothing else does
+            let is_only_value = !matches!(item.role, Role::Button | Role::Tab) && item.value.contains(&item.name);
+            if item.name.is_empty() || is_only_value {
                 problems.insert(format!("{shown}: {:?} without a name, {:?} {:?}", item.role, item.value, item.help));
             }
             let is_same = |other: &&Item| {
@@ -101,35 +103,21 @@ fn check_names(page: PageId) {
     assert!(problems.is_empty(), "{problems:#?}");
 }
 
+/// Goes over the app's own list, so that a new page is checked too. The pages are checked at the same time, as opening
+/// all of their tabs takes some seconds.
 #[test]
-fn gpu_the_tests_page_has_names() {
-    check_names(PageId::Tests);
-}
-
-#[test]
-fn gpu_the_pcb_import_has_names() {
-    check_names(PageId::PcbImport);
-}
-
-#[test]
-fn gpu_the_phased_array_has_names() {
-    check_names(PageId::PhasedArray3d);
-}
-
-#[test]
-fn gpu_the_via_page_has_names() {
-    check_names(PageId::Via);
-}
-
-#[test]
-fn gpu_the_transmission_line_has_names() {
-    check_names(PageId::TransmissionLine);
+fn gpu_every_page_has_names() {
+    let checks: Vec<_> = PageId::ALL.iter().map(|&page| (page, thread::spawn(move || check_names(page)))).collect();
+    let failed: Vec<_> =
+        checks.into_iter().filter_map(|(page, check)| check.join().is_err().then_some(page.title())).collect();
+    assert!(failed.is_empty(), "see above for what is wrong on {failed:?}");
 }
 
 #[test]
 fn gpu_the_tools_change_nothing_but_the_tab() {
     let mut app = App::new(PageId::TransmissionLine);
     let before = app.call("look", json!({})).unwrap();
+    assert_eq!(app.call("point_at", json!({"control": " "})).unwrap_err(), "`point_at` needs `control`");
     for control in ["Remove L1", "Find W", "W on L1", "Run 3D", "Coplanar guard", "Phased Array 3D"] {
         app.call("point_at", json!({"control": control})).unwrap();
         assert_eq!(app.call("look", json!({})).unwrap(), before, "after pointing at {control}");

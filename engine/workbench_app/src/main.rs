@@ -14,7 +14,9 @@ fn main() -> eframe::Result {
     // Started by the program that runs the user's AI model, see `app_assistant`
     if args.first().is_some_and(|arg| arg == "mcp") {
         let file = link::default_file().expect("a home folder");
-        let done = mcp::serve(std::io::stdin().lock(), std::io::stdout(), |tool, args| link::call(&file, tool, args));
+        let pages: Vec<_> = PageId::ALL.iter().map(|page| (page.title(), page.about())).collect();
+        let call = |tool: &str, args| link::call(&file, tool, args);
+        let done = mcp::serve(&pages, std::io::stdin().lock(), std::io::stdout(), call);
         return done.map_err(|e| eframe::Error::AppCreation(e.into()));
     }
     let has_assistant = args.iter().any(|arg| arg == "--assistant");

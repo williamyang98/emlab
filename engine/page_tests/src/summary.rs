@@ -1,6 +1,6 @@
 //! The summary: every test in a table, what is known of the selected one, and the buttons that run them.
 
-use egui::{Align, Button, ComboBox, Label, Layout, Role, Sense, Ui, Vec2, WidgetInfo};
+use egui::{Align, Button, ComboBox, Label, Layout, Sense, Ui, Vec2};
 use egui_extras::{Column, TableBuilder, TableRow};
 use sim_report::{ComparedWith, Tier};
 use test_catalog::{Solver, TestId};
@@ -106,10 +106,10 @@ impl Summary {
     fn filter_ui(&mut self, ui: &mut Ui) {
         let filter = &mut self.filter;
         ui.horizontal(|ui| {
-            choice(ui, "tests:solver", "Any solver", &mut filter.solver, &Solver::ALL, Solver::label);
+            choice(ui, "Filter by solver", "Any solver", &mut filter.solver, &Solver::ALL, Solver::label);
             let sources = &ComparedWith::ALL;
-            choice(ui, "tests:compared", "Any comparison", &mut filter.compared_with, sources, ComparedWith::label);
-            choice(ui, "tests:outcome", "Any result", &mut filter.outcome, &Outcome::ALL, Outcome::label);
+            choice(ui, "Filter by comparison", "Any comparison", &mut filter.compared_with, sources, ComparedWith::label);
+            choice(ui, "Filter by result", "Any result", &mut filter.outcome, &Outcome::ALL, Outcome::label);
             let help = "Words in the name, category or solver of a test, such as `coax 3d`";
             ui::search_box(ui, &mut filter.text, "Search tests", help);
         });
@@ -344,22 +344,21 @@ fn last_run_ui(ui: &mut Ui, row: &Row<'_>) {
     ui::info_grid(ui, "tests:last_run", facts);
 }
 
-/// A list to pick one of `options` from, or none, which is called `any`.
+/// A list to pick one of `options` from, or none, which is called `any`. Its `name` only shows on hover.
 fn choice<T: Copy + PartialEq>(
     ui: &mut Ui,
-    id: &str,
+    name: &str,
     any: &'static str,
     picked: &mut Option<T>,
     options: &[T],
     label: impl Fn(T) -> &'static str,
 ) {
     let shown = picked.map_or(any, &label);
-    let list = ComboBox::from_id_salt(id).selected_text(shown).width(124.0).show_ui(ui, |ui| {
+    let list = ComboBox::from_id_salt(("tests:filter", name)).selected_text(shown).width(124.0).show_ui(ui, |ui| {
         ui.selectable_value(picked, None, any);
         for &option in options {
             ui.selectable_value(picked, Some(option), label(option));
         }
     });
-    let is_enabled = ui.is_enabled();
-    list.response.widget_info(|| WidgetInfo::labeled(Role::ComboBox, is_enabled, shown));
+    list.response.accessible_name(name).on_hover_text(name);
 }

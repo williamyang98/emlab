@@ -93,11 +93,16 @@ impl<'a> AppHeader<'a> {
         for &page in PageId::ALL {
             let is_active = self.active == page;
             let title = if is_narrow { "" } else { page.title() };
-            let mut tab = ui::tab(ui, is_active, icon_text(page.icon(), title));
+            let tab = ui::tab(ui, is_active, icon_text(page.icon(), title));
             if is_narrow {
                 tab.widget_info(|| WidgetInfo::selected(Role::Tab, true, is_active, page.title()));
-                tab = tab.on_hover_text(page.title());
             }
+            // An icon alone says its name first
+            let tab = tab.on_hover_text(if is_narrow {
+                format!("{}: {}", page.title(), page.about())
+            } else {
+                page.about().to_owned()
+            });
             if self.site.is_some() {
                 open_on_click(ui, &tab, &page.href(), false);
             } else if tab.clicked() {

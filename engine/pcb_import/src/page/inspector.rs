@@ -403,7 +403,8 @@ impl PcbImportPage {
                         .speed(0.005)
                         .fixed_decimals(3)
                         .suffix(" mm");
-                    if ui.add(field).changed() {
+                    let field = ui.add(field).accessible_name(format!("Thickness of L{i} {}", layer.name));
+                    if field.changed() {
                         layer.thickness_m = thickness_mm * 1e-3;
                         is_edited = true;
                     }
@@ -425,7 +426,8 @@ impl PcbImportPage {
                                         .speed(0.01)
                                         .fixed_decimals(2)
                                         .prefix("εr ");
-                                    is_edited |= ui.add(field).changed();
+                                    let name = format!("Dielectric constant of L{i} {}", layer.name);
+                                    is_edited |= ui.add(field).accessible_name(name).changed();
                                     ui.label(material.as_str());
                                 });
                                 if let Some(tan) = loss_tangent {
