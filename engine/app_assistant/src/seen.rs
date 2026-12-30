@@ -31,6 +31,8 @@ impl egui::Plugin for Solvers {
 pub struct Seen {
     pub page: Outline,
     pub solvers: Vec<SolverReport>,
+    /// Where the user is in a guide, if there is one.
+    pub guide: Option<String>,
 }
 
 impl Seen {
@@ -39,8 +41,11 @@ impl Seen {
         self.with_solvers(self.page.text())
     }
 
-    /// `text`, and then how the solvers are doing.
-    pub fn with_solvers(&self, text: String) -> String {
+    /// `text`, and then how the solvers are doing, and where the user is in a guide.
+    pub fn with_solvers(&self, mut text: String) -> String {
+        if let Some(guide) = &self.guide {
+            text += &format!("\n\nGuide\n  {guide}");
+        }
         if self.solvers.is_empty() {
             return text;
         }

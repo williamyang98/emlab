@@ -8,6 +8,9 @@ use egui::{
     pos2,
 };
 
+/// The name of the card that a guide shows. What is in it is left out, as the model wrote it.
+pub(crate) const GUIDE_CARD: &str = "Guide of the assistant";
+
 /// Something on the page that has a name, a value or a text.
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -47,6 +50,9 @@ impl Outline {
             update.tree.iter().map(|tree| (tree.root, 0)).collect();
         while let Some((id, mut panel)) = todo.pop() {
             let Some(node) = nodes.get(&id) else { continue };
+            if node.label() == Some(GUIDE_CARD) {
+                continue;
+            }
             if matches!(node.role(), Role::Pane | Role::Dialog | Role::Window) {
                 panels += 1;
                 panel = panels;
@@ -223,6 +229,32 @@ impl Outline {
             }
         }
         changes
+    }
+
+    /// The control that `name` means: the one with exactly that name, or else the only one with it in its name. Nothing
+    /// that is only a text.
+    pub fn control(&self, name: &str) -> Option<&Item> {
+        let mut found = self.find(name);
+        found.retain(|item| !matches!(item.role, Role::Label | Role::Image));
+        let wanted = plain(name.trim()).to_lowercase();
+        let exact = found.iter().find(|item| item.name.to_lowercase() == wanted);
+        let has_it = |item: &&&Item| item.name.to_lowercase().contains(&wanted);
+        match (exact, found.as_slice()) {
+            (Some(item), _) => Some(item),
+            // Marks, such as in `button "Find W"`, are only known to `find`
+            (None, [one]) if !one.name.is_empty() && (has_it(&one) || name.contains(&one.name)) => {
+                Some(one)
+            }
+            (None, [first, others @ ..])
+                if name.contains(&first.name) && !first.name.is_empty() =>
+            {
+                others
+                    .iter()
+                    .all(|other| other.name == first.name)
+                    .then_some(first)
+            }
+            _ => None,
+        }
     }
 
     /// The names that share the most words with `name`, the closest first.

@@ -40,9 +40,19 @@ impl SolverState {
         matches!(self, Self::Running { .. })
     }
 
+    /// Whether the results are of the design on the page.
+    pub fn is_done(&self) -> bool {
+        matches!(self, Self::Done)
+    }
+
+    /// Whether it can't get to results, unless something is changed.
+    pub fn is_blocked(&self) -> bool {
+        matches!(self, Self::Failed(_) | Self::Impossible(_))
+    }
+
     /// Whether there is nothing to wait for, unless the design changes.
     pub fn is_settled(&self) -> bool {
-        matches!(self, Self::Done | Self::Failed(_) | Self::Impossible(_))
+        self.is_done() || self.is_blocked()
     }
 
     /// Whether both say the same, apart from how far it is and the reasons.

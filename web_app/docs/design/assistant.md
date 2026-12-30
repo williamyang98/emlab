@@ -6,14 +6,14 @@ their screen.
 ::: warning Proposed
 A prototype in `engine/app_assistant` has all of the tools but `read_guide`, and answers with `workbench_app --assistant`,
 which `--help` explains. It was made to [find out what gets in the way](#what-the-first-trial-showed). The Assistant window,
-the guides, and [`guide` and `propose`](#what-builds-on-it) are still a plan.
+the written guides, and [`propose`](#what-builds-on-it) are still a plan.
 :::
 
 ## In short
 
 1. The user connects their model to the app once, over [MCP](https://modelcontextprotocol.io). It can be a local model.
-2. The model gets **eight tools**: look at the page, read a guide, read a plot, save a plot for a script, point at a control,
-   open a tab, wait for the user or a solver, take a picture.
+2. The model gets **nine tools**: look at the page, read a guide, read a plot, save a plot for a script, point at a control,
+   open a tab, lead the user through some steps, wait for the user or a solver, take a picture.
 3. **It explains and points. The user does the clicking.** No tool changes a design.
 4. What it reads is what egui already collects for screen readers (AccessKit): the name, value and help text of each
    control. So a page needs no code for the assistant, only good names and help texts.
@@ -120,7 +120,7 @@ Nothing else has to be installed: the server is the app's own program, started w
 
 ## The tools
 
-There are only eight, with short answers, as small local models get lost in many tools and long texts.
+There are only nine, with short answers, as small local models get lost in many tools and long texts.
 
 | Tool | Answer |
 | --- | --- |
@@ -129,6 +129,7 @@ There are only eight, with short answers, as small local models get lost in many
 | `read_plot(name?, curve?, from?, to?)` | What a [plot](#the-plots) on the page shows, in numbers. With a curve, some of its points |
 | `export_plot(name?)` | Saves [plots](#the-plots) as JSON for a script, and answers with the paths. Without a name, all on the page |
 | `wait_for(solver?, seconds?)` | Waits until that solver is finished. Without one, until the user has changed something. See [the contract](#what-the-user-and-the-solvers-do) |
+| `guide(steps)` | Leads the user through [some steps](#one-step-after-the-other), each with a ring and a card |
 | `point_at(control)` | Scrolls to the control and draws a ring around it for some seconds. If several match, their names instead |
 | `open_tab(name)` | Opens a page or a tab. It only takes tabs, so it can't press another button. Phased Array 3D starts to simulate when it opens, as it does for a person |
 | `screenshot()` | A picture of the window, for models that can see. The only way to see what a 3D view looks like |
@@ -302,13 +303,45 @@ and are changed. No model has tried them since:
 
 ### What builds on it
 
-Neither is there yet:
+It isn't there yet:
 
-- **`guide(steps)`** shows the user one step after the other, each with a ring and what to do. A step is done when its control has the
-  value, or its solver the state, that the step says. So the app goes on by itself, and tells the model when the user is done, stops
-  or seems stuck.
 - **`propose(changes)`** shows new values beside the old ones. Nothing changes until the user presses Apply, and Undo brings all of
   the old ones back. It sets the controls themselves, so their limits and units hold, and no page needs a list of its settings.
+
+## One step after the other
+
+With `guide`, the model sends all steps at once, and the app leads the user through them. Each has a ring around its
+control, and a card at the bottom of the window with what to do. So nobody waits for the model between two steps.
+
+| Part of a step | Means | The step is done when |
+| --- | --- | --- |
+| `control` | Its name as in `look` | It was changed or pressed, or the tab is open, if the step has no more than this |
+| `say` | What the card tells the user | |
+| `value` | What the control should be, such as `90` or `differential` | It has this value |
+| `solver` | The solver that the step starts, such as `3D` | That is done. It doesn't matter who started it |
+
+- **What is already so is passed by.** So a guide can start in the middle of a design.
+- **A wrong value is told at once, by the app.** The card says "Now 95.0 Ω" until it is 90. A number fits if it is the same with
+  the digits that the field shows. One in another unit doesn't.
+- **The user is in charge.** The card has Back, Skip and Stop. After Back, a step waits for Next, as it is mostly done
+  already. The guide never presses or changes anything.
+- **Later steps can name what isn't there yet**, such as the fields that only a pair has. If the control of a step
+  isn't on the page when it is its turn, the card says so. The model hears it once, after 3 seconds, with what the user
+  changed, such as the page. So it can send better steps.
+
+`guide` answers like `wait_for`: when the user is through, has stopped, or can't go on, and otherwise with "Not yet"
+and the step that they are at. While a guide is on, `wait_for` waits for its end and not for each change. A new guide
+takes the place of the old one.
+
+The card isn't in what `look` shows, as the model wrote it. `look` says which step the user is at.
+
+In a trial, Haiku led a pretend user to a 90 Ω pair, to a coplanar line and through a change to a via:
+
+- **It used `guide` by itself**, with one to four steps at a time, and needed two or three guides for each task.
+- **It can't know names that it hasn't seen.** It asked for "Z0 target" after the step that makes a pair, where the field
+  is "Zdiff target". It heard that and sent the right name. The tool now tells it to end a guide at such a step.
+- **It knew what to do when the user did something else.** One pressed Stop, and it asked if they want to go on. One opened
+  another page, and it brought them back. For that it had to `look` first, so the answer now says what was opened.
 
 ## What a page has to do
 

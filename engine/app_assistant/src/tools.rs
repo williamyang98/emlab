@@ -18,6 +18,8 @@ use serde_json::Value;
 use visualiser_ui::{report::PlotExport, ui::plots};
 
 use crate::{
+    card::Lead,
+    guide::{Guide, Step},
     outline::{Item, Outline},
     ring::Ring,
     seen::{Seen, Solvers},
@@ -67,6 +69,8 @@ pub struct Input {
 pub enum InputKind {
     Text,
     Number,
+    /// What [`Step::schema`] describes.
+    Steps,
 }
 
 impl Input {
@@ -84,6 +88,15 @@ impl Input {
             name,
             help,
             kind: InputKind::Number,
+            is_needed: false,
+        }
+    }
+
+    const fn steps(name: &'static str, help: &'static str) -> Self {
+        Self {
+            name,
+            help,
+            kind: InputKind::Steps,
             is_needed: false,
         }
     }
@@ -109,10 +122,24 @@ impl<'a> Inputs<'a> {
         self.0.get(name)?.as_f64()
     }
 
+    /// Some models write the list as text.
+    fn steps(&self, name: &str) -> Result<Vec<Step>> {
+        let steps = match self.0.get(name) {
+            Some(Value::String(text)) => serde_json::from_str(text),
+            steps => serde_json::from_value(steps.cloned().unwrap_or_default()),
+        };
+        steps.map_err(|e| format!("`{name}` isn't a list of steps: {e}"))
+    }
+
     fn has(&self, input: &Input) -> bool {
         match input.kind {
             InputKind::Text => self.text(input.name).is_some(),
             InputKind::Number => self.number(input.name).is_some(),
+            InputKind::Steps => match self.0.get(input.name) {
+                None | Some(Value::Null) => false,
+                Some(Value::Array(steps)) => !steps.is_empty(),
+                Some(_) => true,
+            },
         }
     }
 }
@@ -139,6 +166,17 @@ pub const TOOLS: &[Tool] = &[
             app.point_at(inputs.text("control").unwrap_or_default())
                 .map(Answer::Text)
         },
+    },
+    Tool {
+        name: "guide",
+        help: "Leads the user through steps: each has a ring around its control and a card with what to do, and the app \
+               goes on by itself when it is done. Steps that are already done are passed by. If a step \
+               adds controls to the page that you haven't seen yet, end with it, and send a new guide after that. It \
+               answers when the user is through, has stopped or can't go on, with what is different then. If it \
+               answers \"Not yet\", call `wait_for` to go on waiting.",
+        inputs: &[Input::steps("steps", "All steps, in order").needed()],
+        is_read_only: true,
+        run: |app, inputs| app.guide(inputs.steps("steps")?).map(Answer::Text),
     },
     Tool {
         name: "open_tab",
@@ -181,7 +219,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "wait_for",
         help: "Waits until the user has changed something or a solver is finished, and says what is different since you \
-               last looked. Tell the user what to do first, then call this. It answers \"Not yet\" if nothing happens: \
+               last looked. While the user is on a `guide`, it waits for the end of that. It answers \"Not yet\" if nothing happens: \
                call it again to go on waiting.",
         inputs: &[
             Input::text(
@@ -207,6 +245,16 @@ pub const TOOLS: &[Tool] = &[
         run: |app, _| app.screenshot().map(Answer::Picture),
     },
 ];
+
+/// The names on the page that are like `control`, as a question to the model. Empty if there is none.
+fn did_you_mean(page: &Outline, control: &str) -> String {
+    let names = page.similar(control);
+    let names: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
+    if names.is_empty() {
+        return String::new();
+    }
+    format!(" Do you mean one of these: {}?", names.join(", "))
+}
 
 /// A panic elsewhere leaves nothing half done in these.
 fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -248,6 +296,8 @@ impl Assistant {
         ctx.add_plugin(InspectionPlugin::new(None));
         ctx.add_plugin(Ring::default());
         ctx.add_plugin(Solvers::default());
+        // After the solvers, as it reads them
+        ctx.add_plugin(Lead::default());
         Self {
             ctx: ctx.clone(),
             plots_folder: plots_folder.into(),
@@ -298,6 +348,13 @@ impl Assistant {
     fn look_at_all(&self) -> Result<String> {
         let now = self.see()?;
         let text = now.text();
+        // Unless the guide went on since then
+        let told = now.guide.clone();
+        self.ctx.with_plugin(|lead: &mut Lead| {
+            if lead.untold().map(|(_, guide)| guide.text()) == told {
+                lead.tell();
+            }
+        });
         *lock(&self.seen) = Some(now);
         Ok(text)
     }
@@ -311,12 +368,91 @@ impl Assistant {
         Ok(Seen {
             page,
             solvers: solvers.unwrap_or_default(),
+            guide: self.lead().map(|(_, guide)| guide.text()),
         })
+    }
+
+    /// The guide that the user is on, with its number.
+    fn lead(&self) -> Option<(u64, Guide)> {
+        let lead = |lead: &mut Lead| lead.untold().map(|(number, guide)| (number, guide.clone()));
+        self.ctx.with_plugin(lead).flatten()
+    }
+
+    fn guide(&self, steps: Vec<Step>) -> Result<String> {
+        if steps.is_empty() {
+            return Err("`guide` needs at least one step".to_owned());
+        }
+        // What is there before the user begins
+        let now = self.see()?;
+        lock(&self.seen).get_or_insert(now);
+        self.ctx
+            .with_plugin(|lead: &mut Lead| lead.start(Guide::new(steps)));
+        self.ctx.request_repaint();
+        self.wait_for_guide(Duration::from_secs_f64(WAIT_S))
+    }
+
+    /// Waits until the user is through the guide, has stopped it, or can't go on.
+    fn wait_for_guide(&self, longest: Duration) -> Result<String> {
+        let start = Instant::now();
+        let mut now = self.see()?;
+        let before = lock(&self.seen).get_or_insert_with(|| now.clone()).clone();
+        let first = self.lead().map(|(number, _)| number);
+        let mut ended_at = None;
+        loop {
+            let now_s = self.ctx.input(|input| input.time);
+            let has_news = |lead: &mut Lead| lead.has_news_of_trouble(now_s);
+            let has_news = self.ctx.with_plugin(has_news).unwrap_or_default();
+            // It is told here in full
+            now.guide = None;
+            let Some((_, guide)) = self.lead().filter(|(number, _)| Some(*number) == first) else {
+                return Ok(
+                    now.with_solvers("This guide is over, or another took its place".to_owned())
+                );
+            };
+            if guide.end().is_some() {
+                let ended_at = *ended_at.get_or_insert_with(Instant::now);
+                if !now.is_catching_up() || ended_at.elapsed() >= TOLD_AFTER {
+                    let changes = now.changes_since(&before);
+                    let text = now.text_since(&before, &changes);
+                    *lock(&self.seen) = Some(now);
+                    self.ctx.with_plugin(Lead::tell);
+                    return Ok(format!("{}\n\n{text}", guide.text()));
+                }
+            } else if has_news {
+                self.ctx.with_plugin(Lead::tell);
+                let hint = match guide.node() {
+                    Some(_) => String::new(),
+                    None => did_you_mean(&now.page, &guide.step().0.control),
+                };
+                let text = format!(
+                    "The guide can't go on. {}.{hint} Send better steps with `guide`, or tell the user what to do",
+                    guide.text()
+                );
+                // Such as that the user opened another page
+                let changes = now.changes_since(&before);
+                if changes.is_empty() {
+                    return Ok(now.with_solvers(text));
+                }
+                let changes = now.text_since(&before, &changes);
+                *lock(&self.seen) = Some(now);
+                return Ok(format!("{text}\n\n{changes}"));
+            } else if start.elapsed() >= longest {
+                return Ok(now.with_solvers(format!(
+                    "Not yet: {}. Call `wait_for` to go on waiting",
+                    guide.text()
+                )));
+            }
+            thread::sleep(LOOK_EVERY);
+            now = self.see()?;
+        }
     }
 
     fn wait_for(&self, solver: Option<&str>, seconds: Option<f64>) -> Result<String> {
         let start = Instant::now();
         let longest = Duration::from_secs_f64(seconds.unwrap_or(WAIT_S).clamp(0.0, LONGEST_WAIT_S));
+        if solver.is_none() && self.lead().is_some() {
+            return self.wait_for_guide(longest);
+        }
         let mut now = self.see()?;
         let before = lock(&self.seen).get_or_insert_with(|| now.clone()).clone();
         if let Some(name) = solver
@@ -390,17 +526,7 @@ impl Assistant {
         let found = page.find(control);
         let one = match found[..] {
             [] => {
-                let similar = page
-                    .similar(control)
-                    .iter()
-                    .map(|name| format!("\"{name}\""))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let hint = if similar.is_empty() {
-                    String::new()
-                } else {
-                    format!(" Do you mean one of these: {similar}?")
-                };
+                let hint = did_you_mean(page, control);
                 // While a solver runs, the button that starts it has another name
                 return Err(now.with_solvers(format!(
                     "Nothing on this page is called \"{control}\".{hint} It may be on another tab: `look` names them"

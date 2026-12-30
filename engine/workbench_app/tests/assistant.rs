@@ -208,11 +208,73 @@ fn gpu_a_plot_is_saved_for_a_script() {
     assert!(app.call("export_plot", json!({"name": "no such"})).unwrap_err().contains("There are: "));
 }
 
-/// Does what is in `file`, once: a line for each, such as `click Run 3D` or `set W on L1 = 0.3`.
+#[test]
+fn gpu_a_guide_leads_the_user_to_a_pair() {
+    let mut app = App::new(PageId::TransmissionLine);
+    let steps = json!({"steps": [
+        {"control": "Calculator", "say": "Open the calculator."},
+        {"control": "Single-ended or differential", "say": "Choose a pair.", "value": "differential"},
+        {"control": "Zdiff target", "say": "Enter the impedance.", "value": 90},
+        {"control": "Find S", "say": "Let the app find the gap."},
+    ]});
+    let through = app.call_while("guide", steps, |window| {
+        // Longer than a value has to stay the same
+        let wait = |window: &mut Harness<'static, WorkbenchApp>| window.run_steps(20);
+        window.get_by_label_contains("Step 2 of 4");
+        window.get_by_label("Single-ended or differential").click();
+        wait(window);
+        window.get_by_label_contains("Step 2 of 4");
+        window.get_by_label("differential").click();
+        wait(window);
+        window.get_by_label_contains("Step 3 of 4");
+        window.get_by_label("Zdiff target").set_value_accesskit(95.0);
+        wait(window);
+        window.get_by_label("Now 95.0 Ω. It should be 90");
+        window.get_by_label("Zdiff target").set_value_accesskit(90.0);
+        wait(window);
+        window.get_by_label_contains("Step 4 of 4");
+        window.get_by_label("Back").click();
+        wait(window);
+        window.get_by_label("Next").click();
+        wait(window);
+        window.get_by_label("Find S").click();
+    });
+    let through = through.unwrap();
+    println!("{through}\n");
+    assert!(through.starts_with("The user is through the guide with 4 steps\n"), "{through}");
+    assert!(through.contains("single-ended → differential") && through.contains("2D: done"), "{through}");
+
+    let unknown = json!({"steps": [{"control": "Find the gap", "say": "Not on the page."}]});
+    let stuck = app.call("guide", unknown).unwrap();
+    assert!(stuck.contains("\"Find the gap\" isn't on the page") && stuck.contains("Do you mean"), "{stuck}");
+    let page = app.call("look", json!({})).unwrap();
+    assert!(page.contains("Guide\n  The user is at step 1 of 1") && !page.contains("Not on the page."), "{page}");
+    let stopped = app.call_while("wait_for", json!({}), |window| window.get_by_label("Stop").click()).unwrap();
+    assert!(stopped.contains("The user stopped the guide at step 1"), "{stopped}");
+    let page = app.call("look", json!({})).unwrap();
+    assert!(!page.contains("Guide\n"), "it is over, and the model knows: {page}");
+
+    let steps = json!({"steps": [{"control": "W on L1", "say": "Make it narrower.", "value": 0.2}]});
+    let away = app.call_while("guide", steps, |window| {
+        window.get_all_by_label_contains("Via").next().unwrap().click();
+    }).unwrap();
+    assert!(away.contains("\"W on L1\" isn't on the page") && away.contains("opened the tab \"Via\""), "{away}");
+}
+
+/// Does what is in `file`, once: a line for each, such as `click Run 3D` or `set W on L1 = 0.3`. Lines after
+/// `at Step 2 of 5` are only done if the window shows that.
 fn act_as_user(file: &std::path::Path, window: &mut Harness<'static, WorkbenchApp>) {
     let Ok(todo) = std::fs::read_to_string(file) else { return };
     std::fs::remove_file(file).unwrap();
+    let mut is_there = true;
     for line in todo.lines() {
+        if let Some(label) = line.strip_prefix("at ") {
+            is_there = window.query_all_by_label_contains(label).next().is_some();
+            continue;
+        }
+        if !is_there {
+            continue;
+        }
         let (what, name) = line.split_once(' ').unwrap();
         let (name, value) = name.split_once(" = ").unwrap_or((name, ""));
         // With an icon, which is a letter in the label, only a part of it is the name

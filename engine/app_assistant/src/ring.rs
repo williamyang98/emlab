@@ -20,6 +20,25 @@ impl Ring {
     }
 }
 
+/// Draws a ring around `rect` that is there for `age_s`. It pulses for the first two seconds, to be found.
+pub(crate) fn draw_ring(ui: &Ui, rect: Rect, age_s: f64) {
+    let more = if age_s < 2.0 {
+        6.0 * (age_s * std::f64::consts::TAU).sin().abs() as f32
+    } else {
+        0.0
+    };
+    let painter = ui.ctx().layer_painter(LayerId::new(
+        Order::Tooltip,
+        egui::Id::unique("assistant_ring"),
+    ));
+    painter.rect_stroke(
+        rect.expand(4.0 + more),
+        6.0,
+        Stroke::new(3.0, ui.visuals().warn_fg_color),
+        StrokeKind::Outside,
+    );
+}
+
 impl egui::Plugin for Ring {
     fn debug_name(&self) -> &'static str {
         "assistant_ring"
@@ -35,24 +54,7 @@ impl egui::Plugin for Ring {
             return;
         }
         if let Some(rect) = self.rect {
-            // It pulses for the first two seconds, to be found
-            let age = now - (until - SHOWN_S);
-            let more = if age < 2.0 {
-                6.0 * (age * std::f64::consts::TAU).sin().abs() as f32
-            } else {
-                0.0
-            };
-            let painter = ui.ctx().layer_painter(LayerId::new(
-                Order::Tooltip,
-                egui::Id::unique("assistant_ring"),
-            ));
-            let color = ui.visuals().warn_fg_color;
-            painter.rect_stroke(
-                rect.expand(4.0 + more),
-                6.0,
-                Stroke::new(3.0, color),
-                StrokeKind::Outside,
-            );
+            draw_ring(ui, rect, now - (until - SHOWN_S));
         }
         ui.ctx().request_repaint();
     }
