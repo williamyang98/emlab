@@ -1245,13 +1245,8 @@ impl ViaConfig {
         }
     }
 
-    /// Straight entry trace centre `y` coordinates: `[yc]` for single-ended or
-    /// `[y_plus, y_minus]` for differential. See [`Self::trace_centres_y_at`].
-    pub fn trace_centres_y(&self) -> Result<Vec<f64>, String> {
-        self.trace_centres_y_at(FeedEnd::Entry)
-    }
-
-    /// Straight trace centre `y` coordinates at one end of the path.
+    /// Straight trace centre `y` coordinates at one end of the path: `[yc]` for single-ended or
+    /// `[y_plus, y_minus]` for differential.
     pub fn trace_centres_y_at(&self, end: FeedEnd) -> Result<Vec<f64>, String> {
         let (_, yc) = self.via_centre();
         match self.trace_gap_at(end) {

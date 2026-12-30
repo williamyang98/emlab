@@ -322,11 +322,6 @@ impl LineConfig {
         }
     }
 
-    /// Width of each guard at the top of the copper, or `None` without guards of a finite width.
-    pub fn guard_top_width_m(&self) -> Option<f64> {
-        Some(self.coplanar_guard?.guard_width_m? - 2.0 * self.side_lean_m())
-    }
-
     /// Returns the resolved sidewall etch angle in degrees (`90°` = rectangular).
     pub fn trace_etch_angle_deg(&self) -> f64 {
         self.trace_etch

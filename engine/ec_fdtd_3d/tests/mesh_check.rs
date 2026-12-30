@@ -277,8 +277,7 @@ fn cell_width(report: &MeshReport, axis: Axis3D, coord: f64) -> f64 {
     (lines[i + 1] - lines[i]) / MM
 }
 
-/// Formerly PIT-007 known gap 1: the edges a removal cuts (a slot) are outline edges and get
-/// straddling cells.
+/// The edges a removal cuts (a slot) are outline edges and get straddling cells.
 #[test]
 fn slot_edges_get_straddling_cells() {
     let mut scene = ContinuousScene::new();
@@ -310,8 +309,7 @@ fn slot_edges_get_straddling_cells() {
     }
 }
 
-/// Formerly PIT-007 known gap 2: two edges closer than 4/3 of the straddling cell share its outer
-/// line, with the cell shrunk to 3/4 of the gap.
+/// Two edges closer than 4/3 of the straddling cell share its outer line, with the cell shrunk to 3/4 of the gap.
 #[test]
 fn narrow_gaps_shrink_the_straddling_cells() {
     let mut scene = ContinuousScene::new();
@@ -339,8 +337,8 @@ fn narrow_gaps_shrink_the_straddling_cells() {
     assert!(!straddled(&report, Axis3D::X, 9.3), "the shared outer line");
 }
 
-/// Formerly PIT-007 known gap 2: the default straddling cell is sized for the substrate around
-/// the edge, so grading no longer splits it on a long FR-4 trace.
+/// The default straddling cell is sized for the substrate around the edge, so grading doesn't split it on a long FR-4
+/// trace.
 #[test]
 fn default_straddle_fits_the_substrate() {
     let scene = fr4_trace(2.0, 18.0);

@@ -460,7 +460,6 @@ fn guards_and_their_mask_slope_like_the_trace() {
     let levels = cfg.levels().unwrap();
     let lean = 45.0 * um / 70f64.to_radians().tan();
     assert!((cfg.side_lean_m() - lean).abs() < 1e-12);
-    assert!((cfg.guard_top_width_m().unwrap() - (0.3e-3 - 2.0 * lean)).abs() < 1e-12);
 
     let just_below_top = levels.signal.1 - 0.5 * um;
     let just_above_bottom = levels.signal.0 + 0.5 * um;
@@ -482,7 +481,6 @@ fn guards_and_their_mask_slope_like_the_trace() {
     let edge = 0.2e-3 + flood.settings_2d.side_margin_m - 1.0 * um;
     assert!(material(&flood, edge, just_below_top).0);
     assert!(!material(&flood, inner + 2.0 * um, just_below_top).0);
-    assert_eq!(flood.guard_top_width_m(), None);
 
     // 2 × 16.4 µm of slope doesn't fit in 30 µm
     assert!(guarded_line(Some(0.03e-3)).validate().unwrap_err().contains("too narrow"));

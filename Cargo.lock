@@ -3655,7 +3655,6 @@ dependencies = [
  "electrostatic_2d",
  "electrostatic_2d_ui",
  "gpu_common",
- "job_pool",
  "line_design",
  "pcb_stackup",
  "rf_math",

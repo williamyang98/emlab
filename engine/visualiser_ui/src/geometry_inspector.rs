@@ -2622,11 +2622,6 @@ impl GeometryInspector {
         self.cell_colors_pending = true;
     }
 
-    /// Backwards-compatible wrapper around [`Self::mesh_panel_ui`] with no overlay metadata.
-    pub fn ui(&mut self, ui: &mut egui::Ui, composer: &mut SceneComposer) {
-        self.mesh_panel_ui(ui, composer, None, 0);
-    }
-
     /// The panels of the Mesh tab: grid summary, display & cutaway controls, colour-by,
     /// grading rulers, mesh lines, equivalent circuit, inspected cell, and painter's list.
     pub fn mesh_panel_ui(

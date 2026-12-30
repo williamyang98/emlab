@@ -1402,7 +1402,7 @@ fn differential_via_meshes_cleanly_with_dogbone_and_return_rings() {
     }
 
     // Verify 45° zero-thickness dogbone copper owns sheet faces outside the pad along the diagonal on L1
-    let trace_ys = cfg.trace_centres_y().unwrap();
+    let trace_ys = cfg.trace_centres_y_at(FeedEnd::Entry).unwrap();
     let dog_x_in = vx - 0.75 * dogbone_dx;
     let dog_y_p = trace_ys[0] + 0.25 * (barrels[0].1 - trace_ys[0]);
     let dog_top_p = scene.find_shape("dogbone_top_p").unwrap();

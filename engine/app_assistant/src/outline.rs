@@ -31,7 +31,7 @@ pub struct Item {
     pub range: Option<(f64, f64)>,
     /// An entry of a list that is open.
     pub is_in_list: bool,
-    /// What there is to choose from in a closed list. Empty unless it was [read](crate::lists).
+    /// What there is to choose from in a closed list. Empty unless it was read (see `lists.rs`).
     pub choices: Vec<String>,
     pub help: String,
     pub rect: Rect,

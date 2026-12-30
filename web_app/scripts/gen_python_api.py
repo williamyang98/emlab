@@ -207,7 +207,7 @@ class Writer:
         }
         for name, node in module.names.items():
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                anchor = f"fn-{name.lower()}" if name.lower() in class_anchors else name.lower()
+                anchor = f"fn-{slug(name)}" if name.lower() in class_anchors else slug(name)
                 out += [f"## {name} {{#{anchor}}}", *self.function(node, module.name)]
         for name, node in module.names.items():
             if isinstance(node, ast.ClassDef):
@@ -264,7 +264,7 @@ class Writer:
                 continue
             shown.setdefault(method.name, []).append(method)
         for name, overloads in shown.items():
-            out.append(f"### {name} {{#{anchor}-{name}}}")
+            out.append(f"### {name} {{#{anchor}-{slug(name)}}}")
             out.append(code_block("\n".join(signature(m) for m in overloads)))
             out.append(self.text(next((d for m in overloads if (d := ast.get_docstring(m))), ""), module))
         return out
@@ -276,6 +276,11 @@ ESCAPES = {"<": "&lt;", "$": "&#36;", "*": r"\*", "_": r"\_", "{": "&#123;", "|"
 def is_property(node: ast.stmt) -> bool:
     decorators = [ast.unparse(d) for d in getattr(node, "decorator_list", [])]
     return "property" in decorators
+
+
+def slug(name: str) -> str:
+    """The anchor of a name. VitePress turns the underscores of a link into dashes, but not those of an anchor."""
+    return name.lower().replace("_", "-")
 
 
 def code_block(code: str) -> str:

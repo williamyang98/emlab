@@ -248,6 +248,11 @@ fn load_sources(
     stackup_override: Option<PcbStackup>,
     bad_files: BadFiles,
 ) -> Result<PcbBoard, PcbImportError> {
+    // A folder on Linux lists its files in any order, and the board has to be the same each time
+    let mut sorted: Vec<&Source> = files.iter().collect();
+    sorted.sort_by_key(|file| file.name);
+    let files = sorted.as_slice();
+
     let mut board_name = "imported_gerber_board".to_owned();
     let mut job_stackup: Option<PcbStackup> = None;
     let mut job_file: Option<&str> = None;

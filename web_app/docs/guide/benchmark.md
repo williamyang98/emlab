@@ -462,7 +462,8 @@ function that returns a report, and waits only with the methods of its `Env`, so
 A 2D scenario is a variant of `Scenario2dId` (`electrostatic_2d_scenarios/src/lib.rs`), built in `cases.rs`.
 
 A 3D scenario is a `Variant` of a `ScenarioFamily` (`ec_fdtd_scenarios/src/family.rs`). Add it to the family's
-`variants()` and to `ScenarioId`, and a new family to `family_variants()`. It then appears in the bench, the
+`variants()` and to `ScenarioId`, and a new family to `family_variants()` in the tests of `lib.rs`, which check that
+none is missing from the list. It then appears in the bench, the
 workbench and the tests. The family also says what it is compared with (`COMPARED_WITH`), and `tier` if it takes
 more than about a second. A family runs its recommended steps unless it declares a `stop_rule`. If that waits for a pulse's energy to decay,
 implement `LiveRun::pulse_duration_s` too, so that a run never stops before the pulse ends.

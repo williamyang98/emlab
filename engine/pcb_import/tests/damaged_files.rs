@@ -110,6 +110,15 @@ fn other_files_are_skipped_and_listed() {
     assert!(skipped.contains(&"report.txt") && skipped.contains(&"board.png"), "{skipped:?}");
 }
 
+/// A folder on Linux lists its files in any order.
+#[test]
+fn the_order_of_the_files_does_not_matter() {
+    let mut files = fixture();
+    let expected = load(&files, BadFiles::Reject).unwrap();
+    files.reverse();
+    assert!(load(&files, BadFiles::Reject).unwrap() == expected);
+}
+
 #[test]
 fn files_that_are_no_board_give_an_error() {
     let text = "Rotated 90° for the café".as_bytes().to_vec();
@@ -224,7 +233,7 @@ fn a_board_without_readable_copper_is_an_error() {
         *bytes = "é".into();
     }
     let message = load(&files, BadFiles::LeaveOut).unwrap_err().to_string();
-    assert_eq!(message, "a-F_Cu.gbr: this is not a Gerber file");
+    assert_eq!(message, "a-B_Cu.gbr: this is not a Gerber file");
 }
 
 #[test]

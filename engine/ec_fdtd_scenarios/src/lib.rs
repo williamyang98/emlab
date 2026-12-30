@@ -483,30 +483,6 @@ impl ScenarioId {
     }
 }
 
-/// Every scenario, as its family declares it, in catalogue order.
-pub fn family_variants() -> Vec<&'static dyn AnyVariant> {
-    use family::entries;
-    entries::<basic::Dipole>()
-        .chain(entries::<basic::SingleEndedMicrostrip>())
-        .chain(entries::<basic::DifferentialPair>())
-        .chain(entries::<cpml_line::CpmlLine>())
-        .chain(entries::<microstrip_z0::MicrostripZ0>())
-        .chain(entries::<coupled_microstrip::CoupledMicrostrip>())
-        .chain(entries::<stepped_sparams::SteppedMicrostrip>())
-        .chain(entries::<lumped_load::LumpedLoad>())
-        .chain(entries::<lumped_circuits::LumpedRc>())
-        .chain(entries::<lumped_circuits::LumpedLc>())
-        .chain(entries::<planar_phased_array::PlanarPhasedArray>())
-        .chain(entries::<patch_antenna::PatchAntenna>())
-        .chain(entries::<slot_antenna::SlotAntenna>())
-        .chain(entries::<terminated_line::MeshConvergence>())
-        .chain(entries::<coax_via::CoaxVia>())
-        .chain(entries::<stripline::Stripline>())
-        .chain(entries::<metal_box::MetalBox>())
-        .chain(entries::<coax_line::CoaxLine>())
-        .collect()
-}
-
 /// A scenario's declared scene with the mesh it bakes: the scene, its discrete form, and the
 /// mesher's report.
 pub type CompiledScene =
@@ -843,6 +819,30 @@ mod registry_tests {
         }
         assert!(!decays(ScenarioId::CoaxVia50um));
         assert!(!decays(ScenarioId::LumpedRcStep));
+    }
+
+    /// Every scenario, as its family declares it, in catalogue order.
+    fn family_variants() -> Vec<&'static dyn AnyVariant> {
+        use family::entries;
+        entries::<basic::Dipole>()
+            .chain(entries::<basic::SingleEndedMicrostrip>())
+            .chain(entries::<basic::DifferentialPair>())
+            .chain(entries::<cpml_line::CpmlLine>())
+            .chain(entries::<microstrip_z0::MicrostripZ0>())
+            .chain(entries::<coupled_microstrip::CoupledMicrostrip>())
+            .chain(entries::<stepped_sparams::SteppedMicrostrip>())
+            .chain(entries::<lumped_load::LumpedLoad>())
+            .chain(entries::<lumped_circuits::LumpedRc>())
+            .chain(entries::<lumped_circuits::LumpedLc>())
+            .chain(entries::<planar_phased_array::PlanarPhasedArray>())
+            .chain(entries::<patch_antenna::PatchAntenna>())
+            .chain(entries::<slot_antenna::SlotAntenna>())
+            .chain(entries::<terminated_line::MeshConvergence>())
+            .chain(entries::<coax_via::CoaxVia>())
+            .chain(entries::<stripline::Stripline>())
+            .chain(entries::<metal_box::MetalBox>())
+            .chain(entries::<coax_line::CoaxLine>())
+            .collect()
     }
 
     #[test]

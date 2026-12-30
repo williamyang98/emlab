@@ -1,5 +1,4 @@
-//! Core setup builder and early verification scenario integration tests (moved from
-//! `ec_fdtd_3d/tests/setup.rs`).
+//! Core setup builder and early verification scenario integration tests.
 
 use cgmath::Vector3;
 use ec_fdtd_3d::cpml::PmlConfig;

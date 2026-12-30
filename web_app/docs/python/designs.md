@@ -493,7 +493,7 @@ for preset in ("stub_6layer", "backdrilled_6layer", "blind_6layer"):
 ```
 
 To make a TDR trace from waves you recorded yourself, use `tdr_profile` in
-[`em_lab.rf_math`](./api/rf_math.md#tdr_profile).
+[`em_lab.rf_math`](./api/rf_math.md#tdr-profile).
 
 ## Matching a via
 

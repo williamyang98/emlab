@@ -232,13 +232,6 @@ impl PhasedArray3dDriver {
         self.mark_dirty();
     }
 
-    /// Rebuilds the simulation for an `nx × ny` array, replacing the grid on success.
-    pub fn rebake_array(&mut self, nx: usize, ny: usize) {
-        self.draft.nx_elements = nx.clamp(1, 6);
-        self.draft.ny_elements = ny.clamp(1, 6);
-        self.rebake_draft();
-    }
-
     /// The draft, steered like the running array.
     fn next_config(&self) -> PhasedArrayConfig {
         let current = self.runner.config();
@@ -921,7 +914,8 @@ mod tests {
         assert_eq!(patches(&first), 16);
         assert!(first.discrete.far_fields[0].decay < 1.0);
 
-        driver.rebake_array(3, 2);
+        (driver.draft.nx_elements, driver.draft.ny_elements) = (3, 2);
+        driver.rebake_draft();
         assert_eq!(driver.last_error, None);
         let second = driver.scene_geometry().unwrap();
         assert!(!Arc::ptr_eq(&first, &second));

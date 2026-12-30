@@ -134,7 +134,7 @@ impl PcbImportPage {
                 .show(ui, |ui| {
                     ui::panel_stack(ui, "pcb_fdtd3d:inspector_scroll", |ui| {
                         ui::title_bar(ui, "Mesh", |_| ());
-                        self.fdtd_inspector.ui(ui, &mut self.fdtd_viewport.composer());
+                        self.fdtd_inspector.mesh_panel_ui(ui, &mut self.fdtd_viewport.composer(), None, 0);
                     });
                 });
         }
