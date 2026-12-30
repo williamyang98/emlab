@@ -17,12 +17,11 @@
 
 use std::cell::RefCell;
 
-use electrostatic_2d::TemResults2d;
 use job_pool::{Job, JobContext, JobError, JobHandle, Priority, submit_with};
 use pcb_stackup::CopperContent;
 use rf_math::{LineParam, LineTarget, ParamSearch, SearchSpec, SearchStatus};
 use serde::{Deserialize, Serialize};
-use transmission_line_2d::{CoplanarGuard, Line2d, LineConfig, LineTopology, Settings2d};
+use transmission_line_2d::{CoplanarGuard, Line2d, LineConfig, LineResults2d, LineTopology, Settings2d};
 
 use crate::{
     config::{FeedEnd, TraceWidth, ViaConfig},
@@ -43,12 +42,12 @@ pub struct FeedSolution {
     pub eps_eff: f64,
     /// Of the line as a whole. Lower than that of the board where a part of the field is in the air.
     pub loss_tangent: f64,
-    /// Its resistance per metre for each ohm that a square of its copper has, see [`TemResults2d::squares_per_m`].
+    /// Its resistance per metre for each ohm that a square of its copper has, see [`electrostatic_2d::TemResults2d::squares_per_m`].
     pub squares_per_m: f64,
 }
 
 impl FeedSolution {
-    fn from_results(width_m: f64, results: &TemResults2d) -> Result<Self, String> {
+    fn from_results(width_m: f64, results: &LineResults2d) -> Result<Self, String> {
         let modes = results.modes();
         let mode = modes
             .single

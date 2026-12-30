@@ -1,21 +1,22 @@
 //! [`LineNumbers`]: what a solved cross-section says about a line.
 
-use electrostatic_2d::TemResults2d;
 use line_design::LineConfig;
 use rf_math::{LineCopper, LineLoss, LineModes};
 
-/// The numbers of [`TemResults2d`], without its fields.
+use crate::LineResults2d;
+
+/// The numbers of [`LineResults2d`], without its fields.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LineNumbers {
     pub modes: LineModes,
-    /// See [`TemResults2d::loss_tangent`].
+    /// See [`crate::TemResults2d::loss_tangent`].
     pub loss_tangent: f64,
-    /// See [`TemResults2d::squares_per_m`].
+    /// See [`crate::TemResults2d::squares_per_m`].
     pub squares_per_m: Option<f64>,
 }
 
-impl From<&TemResults2d> for LineNumbers {
-    fn from(results: &TemResults2d) -> Self {
+impl From<&LineResults2d> for LineNumbers {
+    fn from(results: &LineResults2d) -> Self {
         Self {
             modes: results.modes(),
             loss_tangent: results.loss_tangent,
@@ -26,7 +27,7 @@ impl From<&TemResults2d> for LineNumbers {
 
 impl LineNumbers {
     /// The loss of `line`, which has these numbers: that of its only mode, or of the differential one. `None` if that
-    /// of the copper isn't known, see [`TemResults2d::squares_per_m`].
+    /// of the copper isn't known, see [`crate::TemResults2d::squares_per_m`].
     pub fn loss(&self, line: &LineConfig) -> Option<LineLoss> {
         let mode = self.modes.single.or_else(|| self.modes.differential())?;
         let copper = match line.copper_surface() {

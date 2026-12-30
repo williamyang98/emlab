@@ -128,15 +128,12 @@ class PlanarLine:
     @property
     def is_hatched(self) -> bool: ...
     def hatch_effect(self) -> HatchEffect:
-        """What the hatched planes do to the line. Solves it with them and with solid ones. Releases
-        the GIL."""
+        """What the hatched planes do to the line, and the charge and the current that say so. Solves it
+        with them and with solid ones. Releases the GIL."""
     def matrices(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         """The capacitance (F/m) and inductance (H/m) of the traces over ground, `[row, column]` in the
         order of the strips, with flat copper. That has less of the first and more of the second than
         real copper, so `hatch_effect` is more useful. Releases the GIL."""
-    def hatch_pictures(self, *, even: bool = False) -> HatchPictures:
-        """Solves the line again, and keeps the charge and the current. For a pair they are of the odd
-        mode, with −1 V and −1 A on the second trace, or of the `even` one. Releases the GIL."""
     def __eq__(self, other: object, /) -> bool: ...
 
 
@@ -168,11 +165,13 @@ class HatchEffect:
     def copper_loss(self) -> float | None:
         """How much more is lost in all copper by the current of `signal`. `None` if some copper has no
         thickness."""
+    @property
+    def pictures(self) -> HatchPictures:
+        """The charge and the current that all of this comes from."""
 
 
 class SheetPicture:
-    """One layer of copper from above. `copper` is indexed `[along the line, across it]`, and the others
-    `[round, along, across]`. The charge and the current take a different number of rounds."""
+    """One layer of copper from above. Arrays are indexed `[along the line, across it]`."""
 
     @property
     def place(self) -> Literal["plane_below", "traces", "plane_above"]: ...
@@ -181,27 +180,27 @@ class SheetPicture:
         """The part of each cell that is copper."""
     @property
     def charge_c_per_m2(self) -> NDArray[np.float32]:
-        """After each round, with 1 V on the trace. Both faces of the copper together."""
+        """With 1 V on the trace. Both faces of the copper together."""
     @property
     def voltage_v(self) -> NDArray[np.float32]:
-        """What all charge makes, after each round. It gets to 1 V on the trace, and 0 on the planes.
-        Without a solid plane, all copper can be off by the same voltage on the way. That changes no
-        capacitance, and is left out."""
+        """What all charge makes: 1 V on the trace, 0 on the planes, and something between in the
+        openings."""
     @property
     def stream_a(self) -> NDArray[np.float32]:
         """The current flows along the contours of this, with 1 A along the trace. As much flows
-        between two cells as it differs between them. After each round."""
+        between two cells as it differs between them."""
     @property
     def current_a_per_m(self) -> NDArray[np.float32]:
-        """How much current flows in each cell after each round, per metre across it."""
+        """How much current flows in each cell, per metre across it."""
     @property
     def flux_t(self) -> NDArray[np.float32]:
-        """The magnetic field through the sheet after each round, with 1 A along the trace. The solver
-        moves the current until none goes through copper."""
+        """The magnetic field through the sheet, with 1 A along the trace. Hardly any goes through
+        copper."""
 
 
 class PlanarSolve:
-    """The charge and the current of a line from above, for one period of the hatch."""
+    """The charge and the current of a line from above, in one mode and for one period of the hatch.
+    For the odd mode of a pair, the second trace has −1 V and −1 A. All copper is flat."""
 
     @property
     def period_m(self) -> float:
@@ -213,24 +212,36 @@ class PlanarSolve:
     def sheets(self) -> list[SheetPicture]:
         """The traces and the planes right below and above them, from the bottom up."""
     @property
-    def capacitance_f_per_m(self) -> NDArray[np.float64]:
-        """After each round of the charge."""
+    def capacitance_f_per_m(self) -> float: ...
     @property
-    def inductance_h_per_m(self) -> NDArray[np.float64]:
-        """After each round of the current."""
+    def inductance_h_per_m(self) -> float: ...
+    @property
+    def charge_rounds(self) -> int:
+        """How many rounds the solver took until the charge was right, for the slowest piece of copper."""
+    @property
+    def current_rounds(self) -> int:
+        """The same for the current."""
 
 
-class HatchPictures:
-    """What a line with hatched planes looks like from above, and the same line with solid ones."""
+class ModePictures:
+    """A line with hatched planes, and the same line with solid ones. The ratios of their capacitance and
+    inductance are the `ModeFactors` before these are corrected for the thickness of the copper."""
 
     @property
     def hatched(self) -> PlanarSolve: ...
     @property
     def solid(self) -> PlanarSolve: ...
+
+
+class HatchPictures:
+    """What a line with hatched planes looks like from above."""
+
     @property
-    def capacitance_factor(self) -> float:
-        """How much of the capacitance is left with the openings, as in `HatchEffect`. `hatched` and `solid`
-        have flat copper, and this is corrected for its thickness."""
+    def line(self) -> PlanarLine:
+        """What was solved."""
     @property
-    def inductance_factor(self) -> float:
-        """How much larger the inductance is with the openings, for the thickness of the copper too."""
+    def signal(self) -> ModePictures:
+        """Of a single trace, or of the odd mode of a pair."""
+    @property
+    def even(self) -> ModePictures | None:
+        """Of the even mode of a pair."""

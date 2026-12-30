@@ -16,7 +16,7 @@ from .electrostatic_2d import (
     TemResults2d,
 )
 from .line_design import LineConfig
-from .planar_mom import HatchEffect, HatchPictures, PlanarLine
+from .planar_mom import HatchEffect, PlanarLine
 
 
 def build(config: LineConfig) -> ContinuousScene2d:
@@ -47,7 +47,8 @@ def solve(
 
     The cross-section always has solid planes, also that of `build` and `mesh`. For hatched ones,
     `planar(config).hatch_effect()` says what their openings change, and `with_hatches` puts that on
-    top. The fields and `loss_tangent` don't have it. `planar` replaces `planar(config)`, for example
+    top. The fields and `loss_tangent` don't have it, but `hatch.pictures` has the charge and the
+    current around the openings. `planar` replaces `planar(config)`, for example
     with smaller cells. It doesn't know what you change in `scene`: give it the same copper, as
     another `Strip`."""
 
@@ -83,19 +84,11 @@ def planar(config: LineConfig) -> PlanarLine | None:
 @overload
 def with_hatches(results: TemResults2d, effect: HatchEffect) -> TemResults2d:
     """The results of a line with solid planes, with what `effect` says that hatches change. That is
-    the capacitance and the inductance of each mode, and `squares_per_m`. The fields and the
-    `loss_tangent` stay those of solid planes.
+    the capacitance and the inductance of each mode, and `squares_per_m`. `effect` becomes the
+    `hatch` of the results. The fields and the `loss_tangent` stay those of solid planes.
 
     Raises `ValueError` if one is of a single trace and the other of a pair."""
 
 
 @overload
 def with_hatches(results: TemParameters, effect: HatchEffect) -> TemParameters: ...
-
-
-def hatch_pictures(config: LineConfig, *, even: bool = False) -> HatchPictures:
-    """Solves a line with a hatched plane from above, and keeps the charge and the current.
-
-    For a pair they are of the odd mode, with −1 V and −1 A on the second trace, or of the `even`
-    one. `solve` has the impedance. The same as `planar(config).hatch_pictures()`, but raises
-    `ValueError` if all planes are solid. Releases the GIL."""

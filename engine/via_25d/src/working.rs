@@ -213,6 +213,7 @@ pub fn trace_field(via: &ViaConfig, end: FeedEnd, width_m: f64) -> Result<Solve2
     }
     let solve = via.feed_line_2d(end, width_m)?.prepare()?;
     Ok(solve.map(move |tem| {
+        let tem = tem.cut;
         Ok(SolvedSlice2d { name, scene: tem.scene, discrete: tem.discrete, mesh: tem.mesh, solutions: tem.solutions })
     }))
 }

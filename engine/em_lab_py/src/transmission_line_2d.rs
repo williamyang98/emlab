@@ -12,7 +12,7 @@ use crate::{
         PyContinuousScene2d, PyDiscreteScene2d, PyMeshReport2d, PyMesher2d, PyTemParameters, PyTemResults2d,
     },
     line_design::PyLineConfig,
-    planar_mom::{PyHatchEffect, PyHatchPictures, PyPlanarLine},
+    planar_mom::{PyHatchEffect, PyPlanarLine},
     value_err,
 };
 
@@ -66,7 +66,9 @@ fn solve(
             line.prepare_with(mesher.mesh_design(scene)?, planar)?.run()
         })
         .map_err(value_err)?;
-    PyTemResults2d::new(py, results)
+    let mut solved = PyTemResults2d::new(py, results.cut)?;
+    solved.hatch = results.hatch.map(|hatch| Py::new(py, PyHatchEffect::from(hatch))).transpose()?;
+    Ok(solved)
 }
 
 /// How much weaker a wave gets for each metre of a line, at each of `freqs_hz`.
@@ -138,27 +140,20 @@ enum OfHatchedPlanes {
 
 /// The results of a line with solid planes, with what `effect` says that hatches change.
 #[pyfunction]
-fn with_hatches(py: Python<'_>, results: OfSolidPlanes<'_>, effect: &PyHatchEffect) -> PyResult<OfHatchedPlanes> {
+fn with_hatches(py: Python<'_>, results: OfSolidPlanes<'_>, effect: Py<PyHatchEffect>) -> PyResult<OfHatchedPlanes> {
+    let numbers = &effect.get().inner;
     let scaled = |tem: &PyTemParameters| {
-        let inner = tem_with_hatches(&tem.inner, &effect.inner).map_err(value_err)?;
+        let inner = tem_with_hatches(&tem.inner, numbers).map_err(value_err)?;
         Ok::<_, PyErr>(tem.with(inner))
     };
     Ok(match results {
         OfSolidPlanes::Tem(tem) => OfHatchedPlanes::Tem(scaled(tem.get())?),
         OfSolidPlanes::Results(results) => {
             let results = results.get();
-            let squares_per_m = effect.inner.squares_per_m(results.numbers().squares_per_m);
-            OfHatchedPlanes::Results(results.with(py, scaled(results.tem(py))?, squares_per_m)?)
+            let squares_per_m = numbers.squares_per_m(results.numbers().squares_per_m);
+            OfHatchedPlanes::Results(results.with(py, scaled(results.tem(py))?, squares_per_m, effect)?)
         }
     })
-}
-
-/// Solves a line with a hatched plane from above. Releases the GIL.
-#[pyfunction]
-#[pyo3(signature = (config, *, even = false))]
-fn hatch_pictures(py: Python<'_>, config: &PyLineConfig, even: bool) -> PyResult<PyHatchPictures> {
-    let line = planar(config)?.ok_or_else(|| value_err("the line needs a hatched plane: hatch_below or hatch_above"))?;
-    line.hatch_pictures(py, even)
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -169,6 +164,5 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyLineLoss>()?;
     m.add_function(wrap_pyfunction!(loss, m)?)?;
     m.add_function(wrap_pyfunction!(planar, m)?)?;
-    m.add_function(wrap_pyfunction!(with_hatches, m)?)?;
-    m.add_function(wrap_pyfunction!(hatch_pictures, m)?)
+    m.add_function(wrap_pyfunction!(with_hatches, m)?)
 }

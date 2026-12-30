@@ -318,7 +318,8 @@ fn build_line_preset(id: Scenario2dId, preset: LinePreset) -> Result<BuiltScenar
         _ => 12.0,
     };
 
-    let solve = config.prepare_meshed(meshed)?.map(move |res: TemResults2d| {
+    let solve = config.prepare_meshed(meshed)?.map(move |res| {
+        let res = res.cut;
         let modes = res.tem.modes();
         let mut metrics = Vec::new();
         let summary = if is_coupled {

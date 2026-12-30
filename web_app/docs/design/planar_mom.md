@@ -197,12 +197,19 @@ comes from:
 | Step | What it shows |
 | --- | --- |
 | **Solid planes** | The cut across the line with solid planes, which is what a line without a hatch has too |
-| **Capacitance** | The charge from above, the voltage that it makes, and how far that is off. A slider goes through the rounds of step 3 |
-| **Inductance** | The current from above as lines that wind around the openings, and the magnetic field through them. The slider goes through the rounds of step 4 |
+| **Capacitance** | The charge from above, the voltage that it makes, and how far that is off |
+| **Inductance** | The current from above as lines that wind around the openings, and the magnetic field through them |
 | **Hatched planes** | The copper, in the cells of step 2 |
 
-**Hatched** and **Solid** switch between the two solves whose ratio is taken, with the same colours. Python has the same
-pictures as arrays: [`hatch_pictures`](../python/designs#hatched-planes).
+**Hatched** and **Solid** switch between the two solves whose ratio is taken, with the same colours. A pair also has **Odd** and
+**Even**.
+
+- **Nothing is solved for these views.** The solver keeps its charge and current for both modes, after the last round, and the
+  views show them. So a picture is always what its number came from.
+- **Only one period is drawn**, in a dashed outline, as that is what the solver has. **Repeat along the line** draws copies of it.
+- **The rounds before the last one aren't kept.** The panel beside the picture says how many it took.
+
+Python has the same pictures as arrays: [`results.hatch.pictures`](../python/designs#hatched-planes).
 
 ### From Python
 
@@ -516,7 +523,7 @@ all sheets is cut into jobs that run at the same time:
 | Stage | Jobs |
 | --- | --- |
 | 1 | The charge. The current of the traces. The current of the guards and planes. The line with solid planes |
-| 2, once the charge or both currents are there | What the [thickness](#the-thickness-of-the-copper) and the [loss](#the-loss-of-the-copper) need from them: the faces, and the edges, with two jobs for each sheet. A pair whose sides differ needs four |
+| 2, once the charge or both currents are there | The [pictures](#look-at-it). What the [thickness](#the-thickness-of-the-copper) and the [loss](#the-loss-of-the-copper) need from them: the faces, and the edges, with two jobs for each sheet. A pair whose sides differ needs four |
 
 `line_hatched/thin_pair_guards` has 80,000 cells. On native it takes 380 ms as one job, and about 250 ms cut up.
 
@@ -537,11 +544,11 @@ all sheets is cut into jobs that run at the same time:
 | `engine/planar_mom/src/current.rs` | Step 4: the current |
 | `engine/planar_mom/src/surface.rs` | The thickness and the loss of the copper, from the fields on its faces and at its edges |
 | `engine/planar_mom/src/parts.rs` | The jobs, and how large a line must be to be cut up |
-| `engine/planar_mom/src/pictures.rs` | The charge after each round and the current, kept to look at |
+| `engine/planar_mom/src/pictures.rs` | The charge and the current of both modes, as the result keeps them |
 | `engine/transmission_line_2d/src/hatched.rs` | Step 6: makes the `PlanarLine` of a design, and applies the effect |
 | `engine/em_lab_py/src/planar_mom.rs` | `em_lab.planar_mom`: the same steps from Python |
 | `engine/page_line/src/hatch_view.rs` | The steps and views in the 2D Workbench |
-| `web_app/scripts/draw_hatch_figures.py` | Draws the figures of the steps, the rounds and the FFT from the solver. Run it again when that changes |
+| `web_app/scripts/draw_hatch_figures.py` | Draws the figures of the steps and the FFT from the solver. Run it again when that changes. Those of the rounds were drawn when it still kept each one |
 
 To make it faster, [benchmark](../guide/benchmark#hatched-planes) the scenarios `line_hatched/thin_pair_guards` and `line_hatched/presets`.
 In the browser, the FFTs use the SIMD of WebAssembly, which `.cargo/config.toml` turns on. The benchmarks don't measure that, but

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     grid::Grid,
     layers::{Between, Slab},
+    pictures::{HatchPictures, ModePictures, PlanarMode},
     solve::{Solved, solve, solve_flat},
     surface::modes,
 };
@@ -102,7 +103,7 @@ impl ModeFactors {
 }
 
 /// The line with its hatched planes, to the same line over solid ones.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HatchEffect {
     /// Of a single trace, or of the odd mode of a pair.
     pub signal: ModeFactors,
@@ -110,14 +111,16 @@ pub struct HatchEffect {
     pub even: Option<ModeFactors>,
     /// How much more is lost in all copper by the current of `signal`. `None` if some copper has no thickness.
     pub copper_loss: Option<f64>,
+    /// The charge and the current that all of this comes from.
+    pub pictures: HatchPictures,
     /// How long the solver took, added up if it ran in several places at once (seconds).
     pub solve_s: f64,
 }
 
 impl HatchEffect {
-    pub(crate) fn new(line: &PlanarLine, hatched: &Solved, solid: &Solved, solve_s: f64) -> Result<Self, String> {
+    pub(crate) fn new(line: &PlanarLine, hatched: Solved, solid: Solved, solve_s: f64) -> Result<Self, String> {
         let factors = modes(line).into_iter().enumerate().map(|(i, mode)| {
-            let [with, without] = [hatched, solid].map(|solved| solved.of_mode(&mode, i));
+            let [with, without] = [&hatched, &solid].map(|solved| solved.of_mode(&mode, i));
             ModeFactors { capacitance: with[0] / without[0], inductance: with[1] / without[1] }
         });
         let (signal, even) = match factors.collect::<Vec<_>>()[..] {
@@ -126,7 +129,18 @@ impl HatchEffect {
             _ => return Err(format!("a line has one or two traces, not {}", hatched.matrices.capacitance.len())),
         };
         let copper_loss = hatched.squares_per_m().zip(solid.squares_per_m()).map(|(hatched, solid)| hatched / solid);
-        Ok(Self { signal, even, copper_loss, solve_s })
+        let mut modes = hatched.pictures.into_iter().zip(solid.pictures).map(|(hatched, solid)| ModePictures { hatched, solid });
+        let signal_pictures = modes.next().ok_or("the line has no trace")?;
+        let pictures = HatchPictures { line: line.clone(), signal: signal_pictures, even: modes.next() };
+        Ok(Self { signal, even, copper_loss, pictures, solve_s })
+    }
+
+    /// `None` for the even mode of a single trace.
+    pub fn factors(&self, mode: PlanarMode) -> Option<ModeFactors> {
+        match mode {
+            PlanarMode::Signal => Some(self.signal),
+            PlanarMode::Even => self.even,
+        }
     }
 
     /// The squares of copper in a metre of the line (see `rf_math::LineCopper`), from those with solid planes. `None` if
@@ -316,18 +330,21 @@ impl PlanarLine {
         let grid = Grid::new(self, &sheets);
         let hatched = solve(self, &sheets, grid)?;
         let solid = self.solve_solid(&sheets, grid)?;
-        HatchEffect::new(self, &hatched, &solid, 1e-9 * (scope::timing::now_ns() - started_ns) as f64)
+        HatchEffect::new(self, hatched, solid, 1e-9 * (scope::timing::now_ns() - started_ns) as f64)
     }
 
     /// The line over solid planes, with the same cells across as with the hatched ones, so that what they do to the
     /// edges of the traces cancels.
     pub(crate) fn solve_solid(&self, sheets: &Sheets, grid: Grid) -> Result<Solved, String> {
         let (line, solid) = self.over_solid_planes(sheets)?;
-        solve(&line, &solid, grid.uniform_along())
+        let mut solved = solve(&line, &solid, grid.uniform_along())?;
+        // The same at every length
+        solved.pictures.iter_mut().for_each(|picture| picture.period_m = 2.0 * grid.half_period_m);
+        Ok(solved)
     }
 
     /// With the copper of the strips on the same side as over the hatched planes.
-    pub(crate) fn over_solid_planes(&self, sheets: &Sheets) -> Result<(Self, Sheets), String> {
+    fn over_solid_planes(&self, sheets: &Sheets) -> Result<(Self, Sheets), String> {
         let line = self.with_solid_planes();
         let solid = line.sheets_with(sheets.strips_grow_up)?;
         Ok((line, solid))

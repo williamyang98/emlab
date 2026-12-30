@@ -1,12 +1,12 @@
-//! The canvas that shows a line with hatched planes from above: the charge or the current on one layer of copper, for as
-//! many periods as fit.
+//! The canvas that shows a line with hatched planes from above: the charge or the current on one layer of copper, for the
+//! period that is solved or for as many as fit.
 
 use egui::{Align2, Color32, ColorImage, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureHandle, pos2, vec2};
 use pcb_stackup::ui::PcbMaterialPalette;
-use transmission_line_2d::{PlanarHatch, PlanarLayer, PlanarSolve, SheetPicture, SheetPlace};
+use transmission_line_2d::{
+    HatchPictures, PlanarHatch, PlanarLayer, PlanarLine, PlanarMode, PlanarSolve, SheetPicture, SheetPlace,
+};
 use visualiser_ui::ui::{Palette, ViewportPalette, describe_view};
-
-use crate::hatch_steps::SolvedPictures;
 
 /// How much current flows between a line and the next (A).
 const AMPS_PER_LINE: f64 = 0.1;
@@ -25,20 +25,6 @@ pub enum Quantity {
 }
 
 impl Quantity {
-    /// After how many rounds of the solver it is there. The copper doesn't change.
-    pub fn rounds(self, solve: &PlanarSolve) -> Option<usize> {
-        match self {
-            Self::Copper => None,
-            Self::Charge | Self::Voltage | Self::VoltageError => Some(solve.charge_rounds()),
-            Self::Current | Self::Flux => Some(solve.current_rounds()),
-        }
-    }
-
-    /// The round after which the solver was done.
-    pub fn last_round(self, solve: &PlanarSolve) -> usize {
-        self.rounds(solve).map_or(0, |rounds| rounds - 1)
-    }
-
     fn is_signed(self) -> bool {
         self != Self::Current
     }
@@ -61,17 +47,17 @@ impl Quantity {
     }
 
     /// The value of each cell, in SI units.
-    pub fn values(self, solve: &PlanarSolve, sheet: &SheetPicture, round: usize) -> Vec<f32> {
+    pub fn values(self, solve: &PlanarSolve, sheet: &SheetPicture) -> Vec<f32> {
         match self {
             Self::Copper => sheet.copper.clone(),
-            Self::Charge => sheet.charge[round].clone(),
-            Self::Voltage => sheet.voltage[round].clone(),
+            Self::Charge => sheet.charge.clone(),
+            Self::Voltage => sheet.voltage.clone(),
             Self::VoltageError if sheet.place == SheetPlace::Traces => {
-                sheet.voltage[round].iter().zip(&solve.target_v).map(|(voltage, target)| voltage - target).collect()
+                sheet.voltage.iter().zip(&solve.target_v).map(|(voltage, target)| voltage - target).collect()
             }
-            Self::VoltageError => sheet.voltage[round].clone(),
-            Self::Current => solve.current(sheet, round),
-            Self::Flux => sheet.flux[round].clone(),
+            Self::VoltageError => sheet.voltage.clone(),
+            Self::Current => solve.current(sheet),
+            Self::Flux => sheet.flux.clone(),
         }
     }
 }
@@ -81,9 +67,16 @@ impl Quantity {
 pub(crate) struct Shown {
     pub quantity: Quantity,
     pub place: SheetPlace,
+    pub mode: PlanarMode,
     /// The line with solid planes, instead of with openings.
     pub is_solid: bool,
-    pub round: usize,
+}
+
+impl Shown {
+    fn solve(self, pictures: &HatchPictures) -> Option<&PlanarSolve> {
+        let pictures = pictures.of(self.mode)?;
+        Some(if self.is_solid { &pictures.solid } else { &pictures.hatched })
+    }
 }
 
 /// The value under the pointer.
@@ -99,7 +92,7 @@ pub(crate) struct Probe {
 
 /// What is drawn from the pictures, kept until something else is shown.
 struct Drawn {
-    of: (u64, Shown, bool),
+    of: (PlanarLine, Shown, bool),
     texture: TextureHandle,
     values: Vec<f32>,
     /// The value with the full colour.
@@ -112,14 +105,15 @@ pub(crate) struct HatchCanvas {
     /// The place in the middle (metres).
     middle_m: [f64; 2],
     pub show_edges: bool,
-    pub show_period: bool,
+    /// Shows copies of the period that is solved, all along the line.
+    pub is_repeated: bool,
     pub probe: Option<Probe>,
     drawn: Option<Drawn>,
 }
 
 impl Default for HatchCanvas {
     fn default() -> Self {
-        Self { zoom: 1.0, middle_m: [0.0; 2], show_edges: true, show_period: true, probe: None, drawn: None }
+        Self { zoom: 1.0, middle_m: [0.0; 2], show_edges: true, is_repeated: false, probe: None, drawn: None }
     }
 }
 
@@ -134,13 +128,12 @@ fn most_of(values: &[f32], sheet: &SheetPicture, is_everywhere: bool) -> f64 {
     f64::from(*sizes.select_nth_unstable_by(at, f32::total_cmp).1)
 }
 
-/// The value with the full colour: the same for all rounds, and with solid planes as with hatched ones, so that they can
-/// be compared.
-fn scale_of(solved: &SolvedPictures, shown: Shown) -> f64 {
-    let hatched = &solved.pictures.hatched;
+/// The value with the full colour: the same with solid planes as with hatched ones, so that they can be compared.
+fn scale_of(pictures: &HatchPictures, shown: Shown) -> f64 {
+    let Some(hatched) = (Shown { is_solid: false, ..shown }).solve(pictures) else { return 1.0 };
     let Some(sheet) = hatched.sheet(shown.place) else { return 1.0 };
     let quantity = shown.quantity;
-    let most = || most_of(&quantity.values(hatched, sheet, quantity.last_round(hatched)), sheet, quantity.is_everywhere());
+    let most = || most_of(&quantity.values(hatched, sheet), sheet, quantity.is_everywhere());
     let most = match quantity {
         Quantity::Copper => 1.0,
         Quantity::VoltageError => ERROR_V,
@@ -184,11 +177,11 @@ impl Colors {
 }
 
 impl Drawn {
-    fn new(ui: &egui::Ui, solved: &SolvedPictures, shown: Shown, of: (u64, Shown, bool)) -> Option<Self> {
-        let solve = if shown.is_solid { &solved.pictures.solid } else { &solved.pictures.hatched };
+    fn new(ui: &egui::Ui, pictures: &HatchPictures, shown: Shown) -> Option<Self> {
+        let solve = shown.solve(pictures)?;
         let sheet = solve.sheet(shown.place)?;
-        let most = scale_of(solved, shown);
-        let values = shown.quantity.values(solve, sheet, shown.round);
+        let most = scale_of(pictures, shown);
+        let values = shown.quantity.values(solve, sheet);
         let colors = Colors::new(ui, shown);
         // A pixel for each cell. The line goes from left to right
         let cells = (0..solve.ny).rev().flat_map(|across| (0..solve.nx).map(move |along| (along, across)));
@@ -203,10 +196,11 @@ impl Drawn {
             ..egui::TextureOptions::NEAREST
         };
         let lines = match shown.quantity {
-            Quantity::Current => solve.stream_lines(sheet, shown.round, AMPS_PER_LINE),
+            Quantity::Current => solve.stream_lines(sheet, AMPS_PER_LINE),
             _ => Vec::new(),
         };
         let texture = ui.ctx().load_texture("line:hatch", image, options);
+        let of = (pictures.line.clone(), shown, ui.visuals().dark_mode);
         Some(Self { of, texture, values, most, lines })
     }
 }
@@ -254,8 +248,8 @@ fn beside_strips(corners: &[[f64; 2]; 4], strips: &[[f64; 2]]) -> Vec<Vec<[f64; 
 }
 
 /// The hatch of the plane next to the traces, on one side.
-fn hatch_at(solved: &SolvedPictures, place: SheetPlace) -> Option<PlanarHatch> {
-    let layers = &solved.line.layers;
+fn hatch_at(line: &PlanarLine, place: SheetPlace) -> Option<PlanarHatch> {
+    let layers = &line.layers;
     let traces = layers.iter().position(|layer| *layer == PlanarLayer::Strips)?;
     let next = |layer: &PlanarLayer| match layer {
         PlanarLayer::HatchedPlane(hatch) => Some(Some(*hatch)),
@@ -275,26 +269,30 @@ impl HatchCanvas {
     }
 
     /// How far from the middle of the line is still in view with [`Self::fit`].
-    fn reach_m(solved: &SolvedPictures) -> f64 {
-        let traces = solved.line.strips.iter().filter(|strip| strip.is_signal).flat_map(|strip| strip.y_m);
-        let hatched = &solved.pictures.hatched;
+    fn reach_m(line: &PlanarLine, solve: &PlanarSolve) -> f64 {
+        let traces = line.strips.iter().filter(|strip| strip.is_signal).flat_map(|strip| strip.y_m);
         let reach = traces.fold(0.0_f64, |most, y| most.max(y.abs()));
-        (reach + 1.2 * hatched.period_m).min(0.5 * hatched.width_m)
+        (reach + 1.2 * solve.period_m).min(0.5 * solve.width_m)
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, solved: &SolvedPictures, shown: Shown) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, pictures: &HatchPictures, shown: Shown) {
         let vp = ViewportPalette::of_ui(ui);
-        let of = (solved.id, shown, ui.visuals().dark_mode);
-        if self.drawn.as_ref().is_none_or(|drawn| drawn.of != of) {
-            self.drawn = Drawn::new(ui, solved, shown, of);
+        let is_drawn = |drawn: &Drawn| {
+            let (line, what, is_dark) = &drawn.of;
+            *line == pictures.line && *what == shown && *is_dark == ui.visuals().dark_mode
+        };
+        if !self.drawn.as_ref().is_some_and(is_drawn) {
+            self.drawn = Drawn::new(ui, pictures, shown);
         }
-        let solve = if shown.is_solid { &solved.pictures.solid } else { &solved.pictures.hatched };
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0, vp.canvas());
+        self.probe = None;
+        let Some(solve) = shown.solve(pictures) else { return };
 
-        let fit_px_per_m = 0.5 * f64::from(rect.height()).max(1.0) / Self::reach_m(solved);
-        let px_per_m = self.move_camera(ui, &response, rect, fit_px_per_m);
+        let fit_height = 0.5 * f64::from(rect.height()).max(1.0) / Self::reach_m(&pictures.line, solve);
+        let fit_width = 0.9 * f64::from(rect.width()).max(1.0) / solve.period_m;
+        let px_per_m = self.move_camera(ui, &response, rect, fit_height.min(fit_width));
         let middle_m = self.middle_m;
         let to_screen = |[x, y]: [f64; 2]| {
             rect.center() + vec2(((x - middle_m[0]) * px_per_m) as f32, ((middle_m[1] - y) * px_per_m) as f32)
@@ -303,30 +301,37 @@ impl HatchCanvas {
             let from = pos - rect.center();
             [middle_m[0] + f64::from(from.x) / px_per_m, middle_m[1] - f64::from(from.y) / px_per_m]
         };
-        let [left_m, right_m] = [rect.left_center(), rect.right_center()].map(|pos| to_line(pos)[0]);
-        let periods = |from: f64, to: f64| (from / solve.period_m).floor() as i32..=(to / solve.period_m).floor() as i32;
+        // Bars cross in the middle of the period that is solved, as at both of its ends
+        let half_period_m = 0.5 * solve.period_m;
+        let [left_m, right_m] = if self.is_repeated {
+            [rect.left_center(), rect.right_center()].map(|pos| to_line(pos)[0])
+        } else {
+            [-half_period_m, half_period_m]
+        };
+        let half_width_m = 0.5 * solve.width_m;
+        let solved = Rect::from_min_max(to_screen([-half_period_m, half_width_m]), to_screen([half_period_m, -half_width_m]));
 
-        self.probe = None;
         let Some(drawn) = &self.drawn else { return };
         // The texture repeats along the line
-        let half_width_m = 0.5 * solve.width_m;
         let picture = Rect::from_min_max(to_screen([left_m, half_width_m]), to_screen([right_m, -half_width_m]));
         let [from, to] = [left_m, right_m].map(|x| (x / solve.period_m) as f32);
-        painter.image(drawn.texture.id(), picture, Rect::from_min_max(pos2(from, 0.0), pos2(to, 1.0)), Color32::WHITE);
+        let inside = painter.with_clip_rect(rect.intersect(picture));
+        inside.image(drawn.texture.id(), picture, Rect::from_min_max(pos2(from, 0.0), pos2(to, 1.0)), Color32::WHITE);
 
         let line = Stroke::new(1.2, vp.text);
-        for period in periods(left_m, right_m).filter(|_| !drawn.lines.is_empty()) {
+        let periods = (left_m / solve.period_m).floor() as i32..=(right_m / solve.period_m).floor() as i32;
+        for period in periods.filter(|_| !drawn.lines.is_empty()) {
             let start_m = f64::from(period) * solve.period_m;
-            painter.extend(drawn.lines.iter().map(|points| {
+            inside.extend(drawn.lines.iter().map(|points| {
                 Shape::line(points.iter().map(|&[x, y]| to_screen([x + start_m, y])).collect(), line)
             }));
         }
         if self.show_edges {
-            Self::edges_ui(&painter, rect, solved, shown, vp, &to_screen, &to_line);
+            Self::edges_ui(&inside, rect, pictures, shown, vp, &to_screen, &to_line);
         }
-        if self.show_period && !shown.is_solid {
-            Self::period_ui(&painter, rect, solve.period_m, vp, &to_screen);
-        }
+        // Solid planes are the same at every length, so that isn't what the solver has
+        let name = if shown.is_solid { "One period" } else { "Solved: one period" };
+        Self::outline_ui(&painter, rect, solved, name, vp);
         Self::direction_ui(&painter, rect, vp);
         if shown.quantity != Quantity::Copper {
             Self::scale_ui(ui, &painter, rect, shown, drawn.most);
@@ -335,7 +340,8 @@ impl HatchCanvas {
 
         if let (Some(pos), Some(sheet)) = (response.hover_pos(), solve.sheet(shown.place)) {
             let at_m = to_line(pos);
-            self.probe = solve.cell_at(at_m[0], at_m[1]).map(|cell| {
+            let is_shown = self.is_repeated || at_m[0].abs() <= half_period_m;
+            self.probe = solve.cell_at(at_m[0], at_m[1]).filter(|_| is_shown).map(|cell| {
                 let copper = sheet.copper[cell];
                 let has_value = copper > 0.0 || shown.quantity.is_everywhere();
                 let value = f64::from(drawn.values[cell]) * shown.quantity.unit().2;
@@ -351,7 +357,9 @@ impl HatchCanvas {
             };
             let planes = if shown.is_solid { "solid planes" } else { "hatched planes" };
             let most = if unit.is_empty() { String::new() } else { format!(", up to {:.3} {unit}", drawn.most) };
-            format!("{name} on {place}, with {planes}{most}. One period is {:.3} mm", solve.period_m * 1e3)
+            let part = if self.is_repeated { "Many periods" } else { "One period" };
+            let period_mm = solve.period_m * 1e3;
+            format!("{name} on {place}, with {planes}{most}. {part} of the hatch, each {period_mm:.3} mm along the line")
         });
     }
 
@@ -384,17 +392,18 @@ impl HatchCanvas {
     fn edges_ui(
         painter: &egui::Painter,
         rect: Rect,
-        solved: &SolvedPictures,
+        pictures: &HatchPictures,
         shown: Shown,
         vp: &ViewportPalette,
         to_screen: &impl Fn([f64; 2]) -> Pos2,
         to_line: &impl Fn(Pos2) -> [f64; 2],
     ) {
+        let line = &pictures.line;
         let is_traces = shown.place == SheetPlace::Traces;
-        if let Some(hatch) = hatch_at(solved, shown.place).filter(|_| !shown.is_solid) {
+        if let Some(hatch) = hatch_at(line, shown.place).filter(|_| !shown.is_solid) {
             // Every corner of the view, in the directions of the bars
             let pitch_m = hatch.bar_m + hatch.gap_m;
-            let half_width_m = 0.5 * solved.pictures.hatched.width_m;
+            let half_width_m = 0.5 * pictures.signal.hatched.width_m;
             let corners = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()].map(|corner| {
                 let [x, y] = to_line(corner);
                 let y = y.clamp(-half_width_m, half_width_m) + hatch.shift_m;
@@ -412,7 +421,7 @@ impl HatchCanvas {
                     if corners.iter().all(|corner| corner[1].abs() >= half_width_m) {
                         continue;
                     }
-                    for part in beside_strips(&corners, &solved.line.plane_strips_m) {
+                    for part in beside_strips(&corners, &line.plane_strips_m) {
                         let ends: Vec<Pos2> = part.into_iter().map(to_screen).collect();
                         if ends.iter().any(|&end| rect.expand(50.0).contains(end)) {
                             painter.add(Shape::closed_line(ends, Stroke::new(1.0, vp.guide)));
@@ -421,7 +430,7 @@ impl HatchCanvas {
                 }
             }
         }
-        for strip in &solved.line.strips {
+        for strip in &line.strips {
             for y in strip.y_m.into_iter().filter(|y| y.is_finite()) {
                 let y = to_screen([0.0, y]).y;
                 let ends = [pos2(rect.left(), y), pos2(rect.right(), y)];
@@ -435,19 +444,26 @@ impl HatchCanvas {
         }
     }
 
-    /// The part that is solved, which is one period of the hatch.
-    fn period_ui(painter: &egui::Painter, rect: Rect, period_m: f64, vp: &ViewportPalette, to_screen: &impl Fn([f64; 2]) -> Pos2) {
-        let [left, right] = [-0.5, 0.5].map(|part| to_screen([part * period_m, 0.0]).x);
-        let y = rect.top() + 26.0;
-        if right - left < 90.0 {
+    /// Around what is solved: one period of the hatch, up to where the solver ends across the line.
+    fn outline_ui(painter: &egui::Painter, rect: Rect, solved: Rect, name: &str, vp: &ViewportPalette) {
+        // Zoomed in, only the dashes that show
+        let seen = solved.intersect(rect.expand(20.0));
+        if !seen.is_positive() {
             return;
         }
         let stroke = Stroke::new(1.5, vp.highlight);
-        painter.hline(left..=right, y, stroke);
-        for x in [left, right] {
-            painter.vline(x, y - 6.0..=y + 6.0, stroke);
+        for ends in [
+            [seen.left_top(), seen.left_bottom()],
+            [seen.right_top(), seen.right_bottom()],
+            [seen.left_top(), seen.right_top()],
+            [seen.left_bottom(), seen.right_bottom()],
+        ] {
+            painter.extend(Shape::dashed_line(&ends, stroke, 8.0, 6.0));
         }
-        plate_text(painter, pos2(0.5 * (left + right), y), Align2::CENTER_CENTER, "One period", vp);
+        let seen = solved.intersect(rect);
+        if seen.width() >= 110.0 && seen.height() >= 60.0 {
+            plate_text(painter, pos2(seen.center().x, seen.top() + 26.0), Align2::CENTER_CENTER, name, vp);
+        }
     }
 
     fn direction_ui(painter: &egui::Painter, rect: Rect, vp: &ViewportPalette) {
@@ -511,15 +527,14 @@ pub(crate) fn short_number(value: f64) -> String {
 #[cfg(test)]
 mod tests {
     use line_design::{HatchAngle, LineConfig, LinePreset, PlaneHatch};
-    use transmission_line_2d::{Line2d, PlanarMode};
+    use transmission_line_2d::Line2d;
 
     use super::*;
 
-    fn solved(angle: HatchAngle) -> SolvedPictures {
+    fn solved(angle: HatchAngle) -> HatchPictures {
         let hatch = PlaneHatch { angle, shift_m: 0.1e-3, ..PlaneHatch::default() };
         let line = LineConfig { hatch_below: Some(hatch), ..LineConfig::from_preset(LinePreset::MicrostripSingle) };
-        let job = Line2d(line).hatch_pictures(PlanarMode::Signal).unwrap().unwrap();
-        SolvedPictures { id: 0, pictures: job.execute().unwrap(), line: job.line }
+        Line2d(line).solve().unwrap().hatch.unwrap().pictures
     }
 
     /// The edges are drawn from the sizes, and the cells come from the solver.
@@ -527,9 +542,9 @@ mod tests {
     fn the_openings_that_are_drawn_are_those_of_the_cells() {
         for angle in [HatchAngle::Straight, HatchAngle::Diagonal] {
             let solved = solved(angle);
-            assert!(hatch_at(&solved, SheetPlace::PlaneAbove).is_none());
-            let hatch = hatch_at(&solved, SheetPlace::PlaneBelow).unwrap();
-            let solve = &solved.pictures.hatched;
+            assert!(hatch_at(&solved.line, SheetPlace::PlaneAbove).is_none());
+            let hatch = hatch_at(&solved.line, SheetPlace::PlaneBelow).unwrap();
+            let solve = &solved.signal.hatched;
             let plane = solve.sheet(SheetPlace::PlaneBelow).unwrap();
             for (i, j) in [(0, 0), (1, 0), (-2, 1)] {
                 let corners = opening(&hatch, i, j);
@@ -555,21 +570,17 @@ mod tests {
     }
 
     #[test]
-    fn every_round_has_the_same_scale() {
+    fn solid_planes_have_the_scale_of_hatched_ones() {
         let solved = solved(HatchAngle::Diagonal);
-        let shown = Shown { quantity: Quantity::Charge, place: SheetPlace::PlaneBelow, is_solid: false, round: 0 };
-        let first = scale_of(&solved, shown);
-        assert!(first > 0.0);
-        assert_eq!(scale_of(&solved, Shown { round: 3, ..shown }), first);
-        assert_eq!(scale_of(&solved, Shown { is_solid: true, ..shown }), first);
-        let current = Shown { quantity: Quantity::Current, ..shown };
-        assert_eq!(scale_of(&solved, Shown { round: 3, ..current }), scale_of(&solved, current));
+        let place = SheetPlace::PlaneBelow;
+        let shown = Shown { quantity: Quantity::Charge, place, mode: PlanarMode::Signal, is_solid: false };
+        let hatched = scale_of(&solved, shown);
+        assert!(hatched > 0.0);
+        assert_eq!(scale_of(&solved, Shown { is_solid: true, ..shown }), hatched);
         // The trace has the 1 V that it is given
-        let trace = Shown { quantity: Quantity::VoltageError, place: SheetPlace::Traces, ..shown };
-        let solve = &solved.pictures.hatched;
+        let solve = &solved.signal.hatched;
         let sheet = solve.sheet(SheetPlace::Traces).unwrap();
-        let errors = trace.quantity.values(solve, sheet, trace.quantity.last_round(solve));
-        assert!(most_of(&errors, sheet, false) < 0.1);
+        assert!(most_of(&Quantity::VoltageError.values(solve, sheet), sheet, false) < 0.1);
     }
 
     #[test]

@@ -846,7 +846,7 @@ fn broadside_meshes_resolve_every_conductor() {
                 let is_empty = name == "gnd" && !config.has_ground();
                 assert_eq!(count == 0, is_empty, "{}: {count} nodes of {name}", setup.label);
             }
-            let tem = config.solve().unwrap().tem;
+            let tem = config.solve().unwrap().cut.tem;
             let c = [0, 1].map(|i| tem.capacitance.get(i, i));
             if offset_m == 0.0 || !config.has_pair_per_layer() {
                 assert!((c[0] / c[1] - 1.0).abs() < 1e-3, "{}: {c:?}", setup.label);

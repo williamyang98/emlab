@@ -15,7 +15,7 @@
 //! traces have no slope. That matters little for how the line *changes* with a hatch, which is what this gives:
 //! `transmission_line_2d` applies it to its result for solid planes.
 //!
-//! [`HatchPictures`] keeps the charge and the current themselves, to look at.
+//! The effect also keeps the charge and the current that it comes from, as [`HatchPictures`].
 //!
 //! @design(planar_mom)
 
@@ -31,4 +31,4 @@ mod surface;
 
 pub use line::{HatchEffect, ModeFactors, PlanarHatch, PlanarLayer, PlanarLine, PlanarMatrices, Strip};
 pub use parts::{HatchPart, HatchPartOutput};
-pub use pictures::{HatchPictures, HatchPicturesJob, PlanarMode, PlanarSolve, SheetPicture, SheetPlace};
+pub use pictures::{HatchPictures, ModePictures, PlanarMode, PlanarSolve, SheetPicture, SheetPlace};

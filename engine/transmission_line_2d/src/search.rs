@@ -1,15 +1,14 @@
 //! What a search can vary and read on a line. [`ParamSearch`](rf_math::ParamSearch) does the
 //! searching, starting from the textbook formula when one applies.
 
-use electrostatic_2d::TemResults2d;
 use rf_math::{LineParam, LineTarget, Monotonicity, SearchDesign};
 
-use crate::Line2d;
+use crate::{Line2d, LineResults2d};
 
 impl SearchDesign for Line2d {
     type Param = LineParam;
     type Target = LineTarget;
-    type Results = TemResults2d;
+    type Results = LineResults2d;
 
     const MIN_LENGTH_STEP_M: f64 = 2e-6;
     const MAX_RUNS: usize = 10;
@@ -34,7 +33,7 @@ impl SearchDesign for Line2d {
         self.0.param_trend(param, target)
     }
 
-    fn measure(target: LineTarget, results: &TemResults2d) -> Option<f64> {
+    fn measure(target: LineTarget, results: &LineResults2d) -> Option<f64> {
         target.read(&results.modes())
     }
 

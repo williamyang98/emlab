@@ -4,6 +4,9 @@ Run it again when the solver changes, with `em_lab` built (see `CONTRIBUTING.md`
 
     python web_app/scripts/draw_hatch_figures.py
 
+`rounds.svg`, `current.svg` and `convergence.svg` aren't drawn here. They show the solver on its way, and it only
+keeps its last round now. Commit ba59a5b still has what drew them.
+
 The doc includes the SVGs, so that their text follows the theme of the page. Pictures of cells are
 see-through where there is no copper, which works on a light and on a dark page.
 """
@@ -58,18 +61,9 @@ def example() -> tuple[LineConfig, LineConfig]:
 # What the solver found
 
 
-def voltage_errors(solve: PlanarSolve, round_: int) -> tuple[Reals, float]:
-    """How far the voltage of the plane is off after a round, and the worst of all copper."""
-    plane, trace = solve.sheets
-    of_plane = plane.voltage_v[round_].astype(float)
-    of_trace = trace.voltage_v[round_].astype(float) - 1.0
-    on_copper = np.concatenate([of_plane[plane.copper > 0.99], of_trace[trace.copper > 0.99]])
-    return of_plane, float(np.abs(on_copper).max())
-
-
 def flow_lines(solve: PlanarSolve, count: int) -> list[Reals]:
     """How far across the line `count` lines of current are, at each cell along it (metres)."""
-    stream = solve.sheets[0].stream_a[-1].astype(float)
+    stream = solve.sheets[0].stream_a.astype(float)
     if np.any(np.diff(stream, axis=1) > 1e-6):
         raise ValueError("the current of the plane flows both ways, so its lines need a real contour")
     across = middles(solve)
@@ -221,14 +215,6 @@ def openings(view: View) -> str:
     return f'<path d="{board}{"".join(parts)}" fill-rule="evenodd" fill="{GRAY}" fill-opacity="{COPPER_ALPHA + 0.15}"/>'
 
 
-def scale(x: float, y: float, below: str | None, above: str, ends: tuple[str, str]) -> str:
-    """A bar with the colours of copper, 160 wide, with its ends named beside it."""
-    values = np.linspace(-1.0 if below else 0.0, 1.0, 81)[None]
-    image = png(cell_colors(np.ones_like(values), values, below or above, above))
-    bar = f'<image x="{x:.1f}" y="{y - 10:.1f}" width="160" height="11" preserveAspectRatio="none" href="{image}"/>'
-    return text(x - 8, y, ends[0], anchor="end", size=13) + bar + text(x + 168, y, ends[1], size=13)
-
-
 # The figures
 
 
@@ -238,7 +224,7 @@ def draw_steps(hatched: PlanarSolve, solid: PlanarSolve, ohms: tuple[float, floa
     xs = [i * (width + gap) for i in range(4)]
     tops = (52.0, 232.0)
     period_m = hatched.period_m
-    most = float(np.abs(hatched.sheets[0].charge_c_per_m2[-1]).max())
+    most = float(np.abs(hatched.sheets[0].charge_c_per_m2).max())
     parts = []
     titles = (("1", "Take one period"), ("2", "Cut it into cells"), ("3", "Find the charge"), ("4", "Find the current"))
     for x, (number, title) in zip(xs, titles):
@@ -269,14 +255,14 @@ def draw_steps(hatched: PlanarSolve, solid: PlanarSolve, ohms: tuple[float, floa
     for row, (solve, top) in enumerate(zip((hatched, solid), tops)):
         charge = View(xs[2], top, width, height, 2, period_m)
         current = View(xs[3], top, width, height, 2, period_m)
-        shown = solve.sheets[0].charge_c_per_m2[-1].astype(float) / (0.75 * most)
+        shown = solve.sheets[0].charge_c_per_m2.astype(float) / (0.75 * most)
         nothing = np.zeros(solve.sheets[0].copper.shape)
         parts.append(charge.clipped(f"hatch-steps-3{row}", [charge.cells(solve, shown), charge.trace()]))
         parts.append(current.clipped(f"hatch-steps-4{row}", [current.cells(solve, nothing), current.flow(solve), current.trace()]))
         parts += [charge.frame(), current.frame()]
         below = top + height + 20
-        parts.append(text(xs[2], below, f"C = {solve.capacitance_f_per_m[-1] * 1e12:.1f} pF/m", color=STRONG))
-        parts.append(text(xs[3], below, f"L = {solve.inductance_h_per_m[-1] * 1e9:.1f} nH/m", color=STRONG))
+        parts.append(text(xs[2], below, f"C = {solve.capacitance_f_per_m * 1e12:.1f} pF/m", color=STRONG))
+        parts.append(text(xs[3], below, f"L = {solve.inductance_h_per_m * 1e9:.1f} nH/m", color=STRONG))
 
     parts.append(arrow(xs[0] + width + 3, middle, xs[1] - 3, middle))
     parts.append(arrow(xs[1] + width + 3, middle, xs[2] - 3, middle))
@@ -295,69 +281,6 @@ def draw_steps(hatched: PlanarSolve, solid: PlanarSolve, ohms: tuple[float, floa
         parts.append(text(x, y + 20, "with openings / solid", size=13))
     label = "The six steps: one period, its cells, the charge and the current, both again with a solid plane, and the scaled impedance"
     write("steps", y + 28, label, parts)
-
-
-def draw_rounds(solve: PlanarSolve) -> None:
-    """The charge of the plane after some rounds, and how far its voltage is off."""
-    width, height, gap = 175.0, 128.0, 20.0
-    last = len(solve.capacitance_f_per_m) - 1
-    plane = solve.sheets[0]
-    most = float(np.percentile(np.abs(plane.charge_c_per_m2[-1][plane.copper > 0.99]), 99.0))
-    most_v = 0.2
-    tops = (76.0, 246.0)
-    parts = [text(0, 66, "The charge on the plane", size=13), text(0, 236, "How far its voltage is off, which should be 0", size=13)]
-    for i, round_ in enumerate((1, 2, 3, last)):
-        x = i * (width + gap)
-        name = f"Round {round_ + 1}" + (", the last" if round_ == last else "")
-        parts.append(text(x, 18, name, color=STRONG, bold=True))
-        parts.append(text(x, 38, f"C = {solve.capacitance_f_per_m[round_] * 1e12:.1f} pF/m", color=STRONG))
-        errors, _ = voltage_errors(solve, round_)
-        charge = plane.charge_c_per_m2[round_].astype(float)
-        # The solver only aims at the voltage where a cell is all copper
-        errors[plane.copper < 0.99] = 0.0
-        for row, (top, shown) in enumerate(zip(tops, (charge / most, errors / most_v))):
-            view = View(x, top, width, height, 2, solve.period_m)
-            parts.append(view.clipped(f"hatch-rounds-{i}{row}", [view.cells(solve, shown), view.trace()]))
-            parts.append(view.frame())
-    y = 400.0
-    parts.append(scale(50, y, None, BLUE, ("None", "Most charge")))
-    parts.append(scale(356, y, BLUE, RED, (f"−{most_v} V", f"+{most_v} V or more")))
-    parts.append(line(636, y - 5, 664, y - 5, color=STRONG, width=1.2, dash="6 4"))
-    parts.append(text(672, y, "Trace above", size=13))
-    label = "The charge on a hatched plane after rounds 2, 3, 4 and the last, and how the error of its voltage fades"
-    write("rounds", y + 12, label, parts)
-
-
-def draw_current(solve: PlanarSolve) -> None:
-    """The current of the plane after some rounds, and the field that still goes through its copper."""
-    width, height, gap = 175.0, 128.0, 20.0
-    last = len(solve.inductance_h_per_m) - 1
-    plane = solve.sheets[0]
-    current = plane.current_a_per_m.astype(float)
-    most = float(np.percentile(current[-1][plane.copper > 0.99], 99.0))
-    most_t = 1e-3
-    tops = (76.0, 246.0)
-    parts = [text(0, 66, "The current in the plane", size=13)]
-    parts.append(text(0, 236, "The magnetic field through its copper, which should be 0", size=13))
-    for i, round_ in enumerate((0, 2, 4, last)):
-        x = i * (width + gap)
-        name = f"Round {round_ + 1}" + (", the last" if round_ == last else "")
-        parts.append(text(x, 18, name, color=STRONG, bold=True))
-        parts.append(text(x, 38, f"L = {solve.inductance_h_per_m[round_] * 1e9:.1f} nH/m", color=STRONG))
-        flux = plane.flux_t[round_].astype(float)
-        # The solver only aims at no field where a cell is all copper
-        flux[plane.copper < 0.99] = 0.0
-        for row, (top, shown, above) in enumerate(zip(tops, (current[round_] / most, flux / most_t), (AMBER, RED))):
-            view = View(x, top, width, height, 2, solve.period_m)
-            parts.append(view.clipped(f"hatch-current-{i}{row}", [view.cells(solve, shown, above=above), view.trace()]))
-            parts.append(view.frame())
-    y = 400.0
-    parts.append(scale(50, y, None, AMBER, ("None", "Most current")))
-    parts.append(scale(356, y, BLUE, RED, (f"−{most_t * 1e3:g} mT", f"+{most_t * 1e3:g} mT or more")))
-    parts.append(line(636, y - 5, 664, y - 5, color=STRONG, width=1.2, dash="6 4"))
-    parts.append(text(672, y, "Trace above", size=13))
-    label = "The current in a hatched plane after rounds 1, 3, 5 and the last, and how the field through its copper fades"
-    write("current", y + 12, label, parts)
 
 
 class Plot:
@@ -402,8 +325,8 @@ class Plot:
 def draw_fft(solve: PlanarSolve) -> None:
     """From the charge across the trace to its voltage, by way of waves. With a solid plane, only the trace has cells."""
     trace = solve.sheets[1]
-    charge = trace.charge_c_per_m2[-1][0].astype(float)
-    voltage = trace.voltage_v[-1][0].astype(float)
+    charge = trace.charge_c_per_m2[0].astype(float)
+    voltage = trace.voltage_v[0].astype(float)
     across_mm = middles(solve) / MM
     per_mm = np.fft.rfftfreq(len(charge), solve.width_m / len(charge)) * MM
     charge_waves, voltage_waves = np.fft.rfft(charge), np.fft.rfft(voltage)
@@ -465,52 +388,15 @@ def draw_fft(solve: PlanarSolve) -> None:
     write("fft", tops[2] + height + 26, label, parts)
 
 
-def draw_convergence(hatched: PlanarSolve, solid: PlanarSolve) -> None:
-    """The worst voltage of the copper after each round."""
-    left, top, width, height = 74.0, 34.0, 560.0, 240.0
-    rounds = len(hatched.capacitance_f_per_m)
-    decades = 6
-
-    def at(round_: int, volts: float) -> tuple[float, float]:
-        down = min(-math.log10(max(volts, 1e-12)) / decades, 1.0)
-        return left + (round_ - 1) / (rounds - 1) * width, top + down * height
-
-    parts = [text(0, 14, "How far the voltage of the copper is off at most", color=STRONG, bold=True)]
-    for decade, name in enumerate(("1 V", "0.1 V", "10 mV", "1 mV", "0.1 mV", "0.01 mV", "0.001 mV")):
-        y = top + decade / decades * height
-        parts += [line(left, y, left + width, y), text(left - 10, y + 4, name, anchor="end", size=13)]
-    for round_ in range(1, rounds + 1):
-        parts.append(text(at(round_, 1.0)[0], top + height + 20, str(round_), anchor="middle", size=13))
-    parts.append(text(left + 0.5 * width, top + height + 42, "Round", anchor="middle", size=13))
-    for solve, color, name in ((hatched, BLUE, "Hatched plane"), (solid, AMBER, "Solid plane")):
-        errors = [voltage_errors(solve, i)[1] for i in range(len(solve.capacitance_f_per_m))]
-        points = [at(i + 1, volts) for i, volts in enumerate(errors)]
-        parts.append(path(points, color, 2.0))
-        for i, ((x, y), volts) in enumerate(zip(points, errors)):
-            farads = solve.capacitance_f_per_m[i] * 1e12
-            off = f"{1e3 * volts:.2g} mV" if volts >= 10.0**-decades else "less than 0.001 mV"
-            hover = f"{name}, round {i + 1}: {off} off, C = {farads:.1f} pF/m"
-            parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4.5" fill="{color}" stroke-width="1.5" style="stroke:var(--vp-c-bg)"><title>{hover}</title></circle>')
-        # Too small for the numbers that the solver gives
-        ending = name + (", less than this" if errors[-1] < 10.0**-decades else "")
-        x, y = points[-1]
-        parts.append(text(x + 12, y - 8 if errors[-1] < 10.0**-decades else y + 4, ending, color=STRONG, size=13))
-    label = f"The error of the voltage falls below a tenth of a millivolt in {rounds} rounds with a hatched plane, and in fewer with a solid one"
-    write("convergence", top + height + 50, label, parts)
-
-
 def main() -> None:
     solid_line, hatched_line = example()
-    pictures = transmission_line_2d.hatch_pictures(hatched_line)
-    hatched, solid = pictures.hatched, pictures.solid
-    before, after = (transmission_line_2d.solve(config).tem.z0_ohms for config in (solid_line, hatched_line))
-    if before is None or after is None:
+    over_solid, results = (transmission_line_2d.solve(config) for config in (solid_line, hatched_line))
+    before, after, effect = over_solid.tem.z0_ohms, results.tem.z0_ohms, results.hatch
+    if before is None or after is None or effect is None:
         raise ValueError("the example is a single trace, so it has one impedance")
-    draw_steps(hatched, solid, (before, after), (pictures.capacitance_factor, pictures.inductance_factor))
-    draw_rounds(hatched)
-    draw_current(hatched)
+    hatched, solid = effect.pictures.signal.hatched, effect.pictures.signal.solid
+    draw_steps(hatched, solid, (before, after), (effect.signal.capacitance, effect.signal.inductance))
     draw_fft(solid)
-    draw_convergence(hatched, solid)
 
 
 if __name__ == "__main__":

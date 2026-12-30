@@ -237,15 +237,16 @@ print(f"{line_2d.with_hatches(over_solid, effect).tem.z0_ohms:.1f} ohm")
 `examples/demo_hatched_ground.py` has a pair on a flexible board: what a fine and a coarse hatch do to it, the trace width that
 gets its impedance back, and a check in 3D.
 
-`hatch_pictures` has the charge and the current on the copper from above, which the 2D Workbench [shows](../design/planar_mom#look-at-it):
+The `hatch` of the results also has the charge and the current on the copper from above, which the 2D Workbench
+[shows](../design/planar_mom#look-at-it). A pair has them for its odd mode in `signal`, and for the `even` one:
 
 ```python
-seen = line_2d.hatch_pictures(hatched)
-print(f"C x {seen.capacitance_factor:.3f}, L x {seen.inductance_factor:.3f}")
-plane, layer_of_trace = seen.hatched.sheets
-print(plane.charge_c_per_m2.shape)  # rounds of the solver, cells along the line, cells across it
+effect = line_2d.solve(hatched).hatch
+print(f"C x {effect.signal.capacitance:.3f}, L x {effect.signal.inductance:.3f}")
+plane, layer_of_trace = effect.pictures.signal.hatched.sheets
+print(plane.charge_c_per_m2.shape)  # cells along the line, cells across it
 # C x 0.831, L x 1.202
-# (13, 24, 160)
+# (24, 160)
 ```
 
 ## Choosing a resolution

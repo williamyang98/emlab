@@ -1,8 +1,10 @@
 //! What hatched planes add to the results of a cross-section, which has solid ones.
 
+use std::ops::Deref;
+
 use electrostatic_2d::{TemParameters, TemResults2d};
 use pcb_stackup::StackupLayerKind;
-use planar_mom::{HatchEffect, HatchPicturesJob, PlanarHatch, PlanarLayer, PlanarLine, PlanarMode, Strip};
+use planar_mom::{HatchEffect, PlanarHatch, PlanarLayer, PlanarLine, Strip};
 
 use crate::{HatchAngle, Line2d, PlaneHatch};
 
@@ -57,14 +59,23 @@ impl Line2d {
             width_m: None,
         }))
     }
+}
 
-    /// Solves the line again to see the charge and the current on its copper from above. `None` if all of its planes are
-    /// solid, as nothing changes along the line then.
-    pub fn hatch_pictures(&self, mode: PlanarMode) -> Result<Option<HatchPicturesJob>, String> {
-        if mode == PlanarMode::Even && !self.is_coupled() {
-            return Err("only a pair has an even mode".to_owned());
-        }
-        Ok(self.planar()?.map(|line| HatchPicturesJob { line, mode }))
+/// What [`Line2d`] gives.
+#[derive(Clone, Debug)]
+pub struct LineResults2d {
+    /// The cross-section. Its numbers are those of the line, but its fields are always those of solid planes.
+    pub cut: TemResults2d,
+    /// What the openings of hatched planes change in those numbers, with the charge and the current that say so. `None` if
+    /// all planes are solid.
+    pub hatch: Option<HatchEffect>,
+}
+
+impl Deref for LineResults2d {
+    type Target = TemResults2d;
+
+    fn deref(&self) -> &TemResults2d {
+        &self.cut
     }
 }
 
@@ -81,13 +92,14 @@ pub fn tem_with_hatches(tem: &TemParameters, effect: &HatchEffect) -> Result<Tem
 
 /// `results` of a line with solid planes, with what `effect` says the hatches change. The fields stay those of solid
 /// planes, and so does the loss tangent.
-pub fn with_hatches(results: TemResults2d, effect: &HatchEffect) -> Result<TemResults2d, String> {
-    Ok(TemResults2d {
-        tem: tem_with_hatches(&results.tem, effect)?,
+pub fn with_hatches(results: TemResults2d, effect: HatchEffect) -> Result<LineResults2d, String> {
+    let cut = TemResults2d {
+        tem: tem_with_hatches(&results.tem, &effect)?,
         squares_per_m: effect.squares_per_m(results.squares_per_m),
         solve_s: results.solve_s + effect.solve_s,
         ..results
-    })
+    };
+    Ok(LineResults2d { cut, hatch: Some(effect) })
 }
 
 #[cfg(test)]
@@ -145,8 +157,10 @@ mod tests {
             let solid = Line2d(LineConfig::from_preset(preset));
             let line = Line2d(LineConfig { hatch_below: Some(PlaneHatch::default()), ..solid.0.clone() });
             let effect = line.planar().unwrap().unwrap().hatch_effect().unwrap();
-            let by_hand = with_hatches(solid.solve().unwrap(), &effect).unwrap();
+            let by_hand = with_hatches(solid.solve().unwrap().cut, effect).unwrap();
             let solved = line.solve().unwrap();
+            assert_eq!(by_hand.hatch.unwrap().pictures, solved.hatch.as_ref().unwrap().pictures);
+            let by_hand = by_hand.cut;
             assert_eq!(by_hand.modes(), solved.modes());
             assert_eq!(by_hand.squares_per_m, solved.squares_per_m);
 
@@ -164,18 +178,6 @@ mod tests {
         assert!(mixed.is_err_and(|e| e.to_string().contains("same line")));
     }
 
-    #[test]
-    fn a_hatched_line_has_pictures_from_above() {
-        let mut line = Line2d(LineConfig::from_preset(LinePreset::MicrostripSingle));
-        assert_eq!(line.hatch_pictures(PlanarMode::Signal), Ok(None));
-        assert!(line.hatch_pictures(PlanarMode::Even).is_err());
-        let solid = line.solve().unwrap().modes().single.unwrap();
-        line.hatch_below = Some(PlaneHatch::default());
-        let hatched = line.solve().unwrap().modes().single.unwrap();
-        let factors = line.hatch_pictures(PlanarMode::Signal).unwrap().unwrap().execute().unwrap().factors;
-        assert!((solid.z0_ohms * factors.impedance() / hatched.z0_ohms - 1.0).abs() < 1e-9);
-    }
-
     /// Hatches change what comes out, but not the picture of the cross-section.
     #[test]
     fn a_hatch_raises_the_impedance_of_every_mode() {
@@ -184,7 +186,11 @@ mod tests {
             let solid = line.solve().unwrap();
             line.hatch_below = Some(PlaneHatch::default());
             let hatched = line.solve().unwrap();
-            let [a, b] = [&solid, &hatched].map(TemResults2d::modes);
+            assert!(solid.hatch.is_none());
+            let pictures = &hatched.hatch.as_ref().unwrap().pictures;
+            assert_eq!(pictures.even.is_some(), line.is_coupled());
+            assert_eq!(Some(&pictures.line), line.planar().unwrap().as_ref());
+            let [a, b] = [&solid, &hatched].map(|results| results.modes());
             for (a, b) in [(a.single, b.single), (a.odd, b.odd), (a.even, b.even)] {
                 let Some((a, b)) = a.zip(b) else { continue };
                 assert!(b.z0_ohms > a.z0_ohms && b.z0_ohms < 1.2 * a.z0_ohms, "{preset:?}: {a:?}, {b:?}");

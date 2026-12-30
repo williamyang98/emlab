@@ -143,16 +143,16 @@ fn gpu_the_2d_workbench_shows_a_hatched_plane_from_above() {
     h.state_mut().page.show(Tab::Workbench2d);
     wait_for_2d(&mut h);
     h.get_by_label("The line is taken as endless, so every cut is the same");
-    assert!(h.query_by_label("Hatched Planes").is_none() && !h.state().page.is_hatch_solved());
+    assert!(h.query_by_label("Hatched Planes").is_none());
 
     h.state_mut().page.design_mut().hatch_below = Some(PlaneHatch::default());
-    step_until(&mut h, "solved from above", |s| s.page.is_2d_solved() && s.page.is_hatch_solved());
+    wait_for_2d(&mut h);
     h.get_by_label("Hatched Planes");
     h.get_by_label("Solid planes");
     // Each step goes to the view that explains it
     click(&mut h, "Capacitance ×");
     assert!(kittest::description_of(&h, "Hatch from above").starts_with("Charge on "));
-    h.get_by_label("Rounds of the Solver");
+    h.get_by_label("Rounds of the solver");
     h.get_by_label("Solid").click();
     h.run_steps(2);
     click(&mut h, "Voltage error");
@@ -160,22 +160,28 @@ fn gpu_the_2d_workbench_shows_a_hatched_plane_from_above() {
     h.key_press(egui::Key::ArrowRight);
     h.run_steps(3);
     assert!(kittest::description_of(&h, "Hatch from above").starts_with("Current on "));
-    h.get_by_label("Rounds of the Solver");
-    h.get_by_label_contains("L ");
-    // The copper is the same in all rounds
+    h.get_by_label("Rounds of the solver");
+    // Only what is solved, until copies of it are asked for
+    assert!(kittest::description_of(&h, "Hatch from above").contains("One period of the hatch"));
+    h.get_by_label("Repeat along the line").click();
+    h.run_steps(3);
+    assert!(kittest::description_of(&h, "Hatch from above").contains("Many periods of the hatch"));
     h.key_press(egui::Key::ArrowRight);
     h.run_steps(3);
     assert!(kittest::description_of(&h, "Hatch from above").starts_with("Copper on "));
-    assert!(h.query_by_label("Rounds of the Solver").is_none() && h.query_by_label("Even").is_none());
+    assert!(h.query_by_label("Rounds of the solver").is_none() && h.query_by_label("Even").is_none());
 
     // A pair has two modes, and the line can lose its hatch while it shows
     let topology = LineTopology::DifferentialPair { width_m: 1.6e-3, gap_m: 0.8e-3 };
     *h.state_mut().page.design_mut() = LineConfig { hatch_below: Some(PlaneHatch::default()), ..coarse(topology) };
-    step_until(&mut h, "a pair", |s| s.page.is_2d_solved() && s.page.is_hatch_solved());
+    wait_for_2d(&mut h);
+    click(&mut h, "Capacitance ×");
+    h.get_by_label("Odd mode");
+    // Both modes are in the results, so this solves nothing
     h.get_by_label("Even").click();
     h.run_steps(2);
-    step_until(&mut h, "the even mode", |s| s.page.is_hatch_solved());
     h.get_by_label("Even mode");
+    assert!(h.state().page.is_2d_solved());
     h.state_mut().page.design_mut().hatch_below = None;
     wait_for_2d(&mut h);
     h.get_by_label("The line is taken as endless, so every cut is the same");

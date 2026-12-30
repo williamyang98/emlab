@@ -4,7 +4,7 @@ use electrostatic_2d::RunningSolve2d;
 use gpu_common::profiler::{ProfileSession, session};
 use line_design::LineConfig;
 use rf_math::{LineParam, LineTarget, ParamSearch, SearchSpec, SearchStatus};
-use transmission_line_2d::{Line2d, TemResults2d};
+use transmission_line_2d::{Line2d, LineResults2d};
 
 /// What to change, and what to reach with it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,7 +30,7 @@ struct Running {
     design: LineConfig,
     goal: Goal,
     search: ParamSearch<Line2d>,
-    solve: RunningSolve2d<TemResults2d>,
+    solve: RunningSolve2d<LineResults2d>,
     /// For the profiler, for as long as the search runs.
     _session: ProfileSession,
 }

@@ -1,7 +1,7 @@
 //! The 2D solver for PCB lines, built on [`electrostatic_2d`].
 //!
 //! ```text
-//! LineConfig ──► Line2d ──► ContinuousScene2d ──► Mesher2d ──► DiscreteScene2d ──► Solve2d ──► TemResults2d
+//! LineConfig ──► Line2d ──► ContinuousScene2d ──► Mesher2d ──► DiscreteScene2d ──► Solve2d ──► LineResults2d
 //!                      └──► PlanarLine ──► HatchEffect ──────────────────────────────────────────┘
 //! ```
 //!
@@ -14,11 +14,11 @@ mod numbers;
 mod search;
 
 pub use electrostatic_2d::TemResults2d;
-pub use hatched::{tem_with_hatches, with_hatches};
+pub use hatched::{LineResults2d, tem_with_hatches, with_hatches};
 pub use line::Line2d;
 pub use numbers::LineNumbers;
 pub use line_design::*;
 pub use planar_mom::{
-    HatchEffect, HatchPictures, HatchPicturesJob, ModeFactors, PlanarHatch, PlanarLayer, PlanarLine, PlanarMode,
+    HatchEffect, HatchPictures, ModeFactors, ModePictures, PlanarHatch, PlanarLayer, PlanarLine, PlanarMode,
     PlanarSolve, SheetPicture, SheetPlace,
 };

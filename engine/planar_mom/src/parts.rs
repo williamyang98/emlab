@@ -2,10 +2,11 @@
 //!
 //! ```text
 //! solid planes ───────────────────────────────────────────────┐
-//! charge ─────────────────────┬──► on the faces ──────────────┼──► HatchEffect
+//! charge ─────────────────┬───┬──► on the faces ──────────────┼──► HatchEffect
 //!                             └──► at the edges, 2 per sheet ─┤
 //! current of the traces ──┬───┬──► on the faces ──────────────┤
-//! current of the grounds ─┘   └──► at the edges, 2 per sheet ─┘
+//! current of the grounds ─┘   ├──► at the edges, 2 per sheet ─┤
+//! both ───────────────────────┴──► the pictures ──────────────┘
 //! ```
 //!
 //! What follows the charge and the current is in [`crate::surface`]. There are twice as many edges for a pair that isn't
@@ -20,9 +21,10 @@ use job_pool::{Job, JobContext, JobError, JobHandle, Priority, submit_with};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    HatchEffect, PlanarLine, PlanarMatrices,
+    HatchEffect, PlanarLine, PlanarSolve,
     current::{Carriers, Circuit, CurrentsOfMode, PartOfCurrents},
     grid::Grid,
+    pictures::{Found, pictures},
     solve::{Charged, Charges, Convolver, Solved, charged_copper},
     surface::{OnSurface, SurfacePart, has_loss, modes, of_charge, of_current, surface_parts},
 };
@@ -52,6 +54,7 @@ enum Part {
     OfCharge(SurfacePart, Vec<Vec<f64>>),
     /// With [`SurfacePart::of_currents`].
     OfCurrent(SurfacePart, Vec<CurrentsOfMode>),
+    Pictures(Found),
 }
 
 /// One of the parts that [`PlanarLine::start`] cuts a large line into.
@@ -68,6 +71,7 @@ enum Output {
     Current(PartOfCurrents),
     /// For each mode.
     Surface([OnSurface; 2]),
+    Pictures(Vec<PlanarSolve>),
 }
 
 /// What a [`HatchPart`] gives.
@@ -112,6 +116,11 @@ impl HatchPart {
             Part::OfCurrent(part, currents) => {
                 let circuit = Circuit::new(line, sheets, &convolver)?;
                 Output::Surface(of_current(part, line, sheets, &circuit, &mut convolver, &currents)?)
+            }
+            Part::Pictures(found) => {
+                let charges = Charges::new(sheets, &convolver, &charged_copper(line, sheets, &grid));
+                let circuit = Circuit::new(line, sheets, &convolver)?;
+                Output::Pictures(pictures(line, sheets, &charges, &circuit, &mut convolver, &found))
             }
         })
     }
@@ -158,12 +167,16 @@ impl PlanarLine {
         let Output::Charge(charged) = output_of(charge, &mut solve_s).await? else { return Err(wrong()) };
         let of_charge = |&part: &SurfacePart| start(Part::OfCharge(part, part.of_charges(&charged.modes)));
         let of_charge: Vec<_> = parts.iter().map(of_charge).collect();
+        let found = Found::new(charged, currents);
+        let matrices = found.matrices.clone();
+        let pictures = start(Part::Pictures(found));
 
         let Output::Solid(solid) = output_of(solid, &mut solve_s).await? else { return Err(wrong()) };
         let mut hatched = Solved {
-            matrices: PlanarMatrices { capacitance: charged.capacitance, inductance: currents.inductance },
+            matrices,
             on_surface: Default::default(),
             has_loss: has_loss(&self, &sheets),
+            pictures: Vec::new(),
         };
         for (modes, parts) in hatched.on_surface.iter_mut().zip([of_charge, of_current]) {
             for part in parts {
@@ -171,7 +184,9 @@ impl PlanarLine {
                 modes.iter_mut().zip(part).for_each(|(mode, part)| *mode += part);
             }
         }
-        HatchEffect::new(&self, &hatched, &solid, solve_s)
+        let Output::Pictures(pictures) = output_of(pictures, &mut solve_s).await? else { return Err(wrong()) };
+        hatched.pictures = pictures;
+        HatchEffect::new(&self, hatched, solid, solve_s)
     }
 }
 

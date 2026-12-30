@@ -21,6 +21,7 @@ use super::{
 };
 use crate::{
     fields::{class_repr, float_repr},
+    planar_mom::PyHatchEffect,
     rf_math::PyLineModes,
     value_err,
 };
@@ -485,6 +486,8 @@ pub struct PyTemResults2d {
     /// Ohms that a metre of the copper has for each ohm of a square of its surface. `None` for copper of a shape whose
     /// loss isn't known.
     squares_per_m: Option<f64>,
+    /// What the openings of hatched planes change, for a line that has some.
+    pub(crate) hatch: Option<Py<PyHatchEffect>>,
 }
 
 impl PyTemResults2d {
@@ -492,8 +495,14 @@ impl PyTemResults2d {
         self.tem.get()
     }
 
-    /// The same cross-section and fields with other parameters.
-    pub(crate) fn with(&self, py: Python<'_>, tem: PyTemParameters, squares_per_m: Option<f64>) -> PyResult<Self> {
+    /// The same cross-section and fields with the parameters that `hatch` leads to.
+    pub(crate) fn with(
+        &self,
+        py: Python<'_>,
+        tem: PyTemParameters,
+        squares_per_m: Option<f64>,
+        hatch: Py<PyHatchEffect>,
+    ) -> PyResult<Self> {
         Ok(Self {
             scene: self.scene.clone_ref(py),
             discrete: self.discrete.clone_ref(py),
@@ -502,6 +511,7 @@ impl PyTemResults2d {
             solutions: self.solutions.clone_ref(py),
             loss_tangent: self.loss_tangent,
             squares_per_m,
+            hatch: Some(hatch),
         })
     }
 
@@ -540,6 +550,7 @@ impl PyTemResults2d {
             solutions: fields.unbind(),
             loss_tangent,
             squares_per_m,
+            hatch: None,
         })
     }
 }

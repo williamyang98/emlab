@@ -1,15 +1,13 @@
 //! `em_lab.planar_mom`: what hatched planes do to a line, from the line and its board as flat sheets.
 
 use gpu_common::profile_scope;
-use numpy::{IntoPyArray, PyArray2, PyArray3, PyArrayMethods};
+use numpy::{IntoPyArray, PyArray2, PyArrayMethods};
 use planar_mom::{
-    HatchEffect, HatchPictures, HatchPicturesJob, ModeFactors, PlanarHatch, PlanarLayer, PlanarLine, PlanarMode,
-    PlanarSolve, SheetPlace, Strip,
+    HatchEffect, ModeFactors, ModePictures, PlanarHatch, PlanarLayer, PlanarLine, PlanarSolve, SheetPlace, Strip,
 };
-use pyo3::{prelude::*, types::PyDict};
+use pyo3::{prelude::*, sync::PyOnceLock, types::PyDict};
 
 use crate::{
-    arrays::{Reals, reals},
     electrostatic_2d::array2,
     fields::{class_repr, float_repr, set_fields},
     value_err,
@@ -230,6 +228,14 @@ impl PyModeFactors {
 #[pyclass(name = "HatchEffect", module = "em_lab.planar_mom", frozen)]
 pub struct PyHatchEffect {
     pub(crate) inner: HatchEffect,
+    /// Made when they are asked for.
+    pictures: PyOnceLock<Py<PyHatchPictures>>,
+}
+
+impl From<HatchEffect> for PyHatchEffect {
+    fn from(inner: HatchEffect) -> Self {
+        Self { inner, pictures: PyOnceLock::new() }
+    }
 }
 
 #[pymethods]
@@ -250,6 +256,22 @@ impl PyHatchEffect {
     #[getter]
     fn copper_loss(&self) -> Option<f64> {
         self.inner.copper_loss
+    }
+
+    /// The charge and the current that all of this comes from.
+    #[getter]
+    fn pictures(&self, py: Python<'_>) -> PyResult<Py<PyHatchPictures>> {
+        let new = || {
+            let mode = |pictures: &ModePictures| {
+                let solve = |solve| Py::new(py, PyPlanarSolve::new(py, solve)?);
+                Py::new(py, PyModePictures { hatched: solve(&pictures.hatched)?, solid: solve(&pictures.solid)? })
+            };
+            let pictures = &self.inner.pictures;
+            let line = Py::new(py, PyPlanarLine { inner: pictures.line.clone() })?;
+            let even = pictures.even.as_ref().map(mode).transpose()?;
+            Py::new(py, PyHatchPictures { line, signal: mode(&pictures.signal)?, even })
+        };
+        self.pictures.get_or_try_init(py, new).map(|pictures| pictures.clone_ref(py))
     }
 
     fn __repr__(&self) -> String {
@@ -364,7 +386,7 @@ impl PyPlanarLine {
             profile_scope!("planar_mom::hatch_effect");
             self.inner.hatch_effect()
         };
-        py.detach(solve).map(|inner| PyHatchEffect { inner }).map_err(value_err)
+        py.detach(solve).map(PyHatchEffect::from).map_err(value_err)
     }
 
     /// The capacitance (F/m) and inductance (H/m) of the traces over ground. Releases the GIL.
@@ -372,22 +394,6 @@ impl PyPlanarLine {
         let matrices = py.detach(|| self.inner.matrices()).map_err(value_err)?;
         let array = |rows: Vec<Vec<f64>>| array2(py, rows.len(), rows.len(), rows.concat());
         Ok((array(matrices.capacitance), array(matrices.inductance)))
-    }
-
-    /// Solves the line again, and keeps the charge and the current. Releases the GIL.
-    #[pyo3(signature = (*, even = false))]
-    pub(crate) fn hatch_pictures(&self, py: Python<'_>, even: bool) -> PyResult<PyHatchPictures> {
-        let mode = if even { PlanarMode::Even } else { PlanarMode::Signal };
-        let job = HatchPicturesJob { line: self.inner.clone(), mode };
-        let pictures = py.detach(|| job.execute()).map_err(value_err)?;
-        let HatchPictures { hatched, solid, factors } = pictures;
-        let solve = |solve| Py::new(py, PyPlanarSolve::new(py, solve)?);
-        Ok(PyHatchPictures {
-            hatched: solve(hatched)?,
-            solid: solve(solid)?,
-            capacitance_factor: factors.capacitance,
-            inductance_factor: factors.inductance,
-        })
     }
 
     fn __repr__(&self) -> String {
@@ -410,33 +416,30 @@ pub struct PySheetPicture {
     /// `"plane_below"`, `"traces"` or `"plane_above"`.
     place: &'static str,
     copper: Py<PyArray2<f32>>,
-    charge_c_per_m2: Py<PyArray3<f32>>,
-    voltage_v: Py<PyArray3<f32>>,
-    stream_a: Py<PyArray3<f32>>,
-    current_a_per_m: Py<PyArray3<f32>>,
-    flux_t: Py<PyArray3<f32>>,
+    charge_c_per_m2: Py<PyArray2<f32>>,
+    voltage_v: Py<PyArray2<f32>>,
+    stream_a: Py<PyArray2<f32>>,
+    current_a_per_m: Py<PyArray2<f32>>,
+    flux_t: Py<PyArray2<f32>>,
 }
 
-/// The charge and the current of a line from above.
+/// The charge and the current of a line from above, in one mode.
 #[pyclass(name = "PlanarSolve", module = "em_lab.planar_mom", frozen, get_all)]
 pub struct PyPlanarSolve {
     period_m: f64,
     width_m: f64,
     sheets: Vec<Py<PySheetPicture>>,
-    capacitance_f_per_m: Reals,
-    inductance_h_per_m: Reals,
+    capacitance_f_per_m: f64,
+    inductance_h_per_m: f64,
+    charge_rounds: usize,
+    current_rounds: usize,
 }
 
 impl PyPlanarSolve {
-    fn new(py: Python<'_>, solve: PlanarSolve) -> PyResult<Self> {
+    fn new(py: Python<'_>, solve: &PlanarSolve) -> PyResult<Self> {
         let shape = [solve.nx, solve.ny];
         let picture = |values: Vec<f32>| Ok::<_, PyErr>(values.into_pyarray(py).reshape(shape)?.unbind());
-        let rounds = |values: &[Vec<f32>]| {
-            let shape = [values.len(), solve.nx, solve.ny];
-            Ok::<_, PyErr>(values.concat().into_pyarray(py).reshape(shape)?.unbind())
-        };
         let sheets = solve.sheets.iter().map(|sheet| {
-            let current: Vec<Vec<f32>> = (0..solve.current_rounds()).map(|round| solve.current(sheet, round)).collect();
             let picture = PySheetPicture {
                 place: match sheet.place {
                     SheetPlace::PlaneBelow => "plane_below",
@@ -444,11 +447,11 @@ impl PyPlanarSolve {
                     SheetPlace::PlaneAbove => "plane_above",
                 },
                 copper: picture(sheet.copper.clone())?,
-                charge_c_per_m2: rounds(&sheet.charge)?,
-                voltage_v: rounds(&sheet.voltage)?,
-                stream_a: rounds(&sheet.stream)?,
-                current_a_per_m: rounds(&current)?,
-                flux_t: rounds(&sheet.flux)?,
+                charge_c_per_m2: picture(sheet.charge.clone())?,
+                voltage_v: picture(sheet.voltage.clone())?,
+                stream_a: picture(sheet.stream.clone())?,
+                current_a_per_m: picture(solve.current(sheet))?,
+                flux_t: picture(sheet.flux.clone())?,
             };
             Py::new(py, picture)
         });
@@ -456,19 +459,27 @@ impl PyPlanarSolve {
             period_m: solve.period_m,
             width_m: solve.width_m,
             sheets: sheets.collect::<PyResult<_>>()?,
-            capacitance_f_per_m: reals(py, solve.capacitance.clone()),
-            inductance_h_per_m: reals(py, solve.inductance.clone()),
+            capacitance_f_per_m: solve.capacitance,
+            inductance_h_per_m: solve.inductance,
+            charge_rounds: solve.charge_rounds,
+            current_rounds: solve.current_rounds,
         })
     }
 }
 
-/// What a line with hatched planes looks like from above, and the same line with solid ones.
-#[pyclass(name = "HatchPictures", module = "em_lab.planar_mom", frozen, get_all)]
-pub struct PyHatchPictures {
+/// A line with hatched planes, and the same line with solid ones.
+#[pyclass(name = "ModePictures", module = "em_lab.planar_mom", frozen, get_all)]
+pub struct PyModePictures {
     hatched: Py<PyPlanarSolve>,
     solid: Py<PyPlanarSolve>,
-    capacitance_factor: f64,
-    inductance_factor: f64,
+}
+
+/// What each mode of a line with hatched planes looks like from above.
+#[pyclass(name = "HatchPictures", module = "em_lab.planar_mom", frozen, get_all)]
+pub struct PyHatchPictures {
+    line: Py<PyPlanarLine>,
+    signal: Py<PyModePictures>,
+    even: Option<Py<PyModePictures>>,
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -480,5 +491,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyHatchEffect>()?;
     m.add_class::<PySheetPicture>()?;
     m.add_class::<PyPlanarSolve>()?;
+    m.add_class::<PyModePictures>()?;
     m.add_class::<PyHatchPictures>()
 }

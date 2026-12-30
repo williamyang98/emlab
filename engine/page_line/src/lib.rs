@@ -20,7 +20,7 @@ pub mod size_search;
 
 use design_runs::{Following, Going, Lazy3d, QuickSolver as _, Status, short_list};
 use egui_wgpu::RenderState;
-use electrostatic_2d_ui::{Viewport2d, Workbench2dData};
+use electrostatic_2d_ui::Viewport2d;
 use line_design::{LineConfig, LinePreset};
 use rf_math::{LOSS_REFERENCE_HZ, LineParam, LineTarget};
 use transmission_line_3d::{Line3d, TransmissionLineResults};
@@ -39,7 +39,7 @@ use measurements::Measurements;
 use designer::LineDesigner;
 use fdtd::SolverFdtd;
 use goals::Goals;
-use hatch_view::{Cut, HatchView};
+use hatch_view::{HatchView, Solved2d, cut_of};
 use quick::Solver2d;
 use size_search::SizeSearch;
 
@@ -165,11 +165,6 @@ impl LinePage {
     pub fn show_measurements(&mut self, view: MeasurementsView) {
         self.show(Tab::Measurements);
         self.measurements.view = view;
-    }
-
-    /// Whether the 2D Workbench has the charge and the current of a hatched line.
-    pub fn is_hatch_solved(&self) -> bool {
-        self.hatch.is_solved(&self.design)
     }
 
     pub fn design(&self) -> &LineConfig {
@@ -401,17 +396,11 @@ impl LinePage {
     }
 
     fn workbench_2d_ui(&mut self, ui: &mut egui::Ui) {
-        let data = self.quick.results().map(|results| Workbench2dData {
-            scene: Some(&results.scene),
-            discrete: &results.discrete,
-            report: &results.mesh,
-            solutions: &results.solutions,
-        });
+        let results = self.quick.results();
         let is_solving = self.quick.is_solving();
         if self.design.is_hatched() {
-            let modes = self.quick.results().map(|results| results.modes());
-            let cut = Cut { data, solved: self.quick.solved().zip(modes), is_solving };
-            self.hatch.ui(ui, &self.design, cut, &mut self.viewport_2d, self.designer.unit);
+            let solved = Solved2d { results, is_solving, error: self.quick.error() };
+            self.hatch.ui(ui, solved, &mut self.viewport_2d, self.designer.unit);
             return;
         }
         let add_header = |ui: &mut egui::Ui| {
@@ -422,6 +411,6 @@ impl LinePage {
                 );
             });
         };
-        self.viewport_2d.ui_with_header(ui, data, is_solving, add_header);
+        self.viewport_2d.ui_with_header(ui, results.map(cut_of), is_solving, add_header);
     }
 }

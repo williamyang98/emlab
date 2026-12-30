@@ -4,18 +4,15 @@
 //!
 //! @design(line_page)
 
-use design_runs::Following;
 use egui::{Align2, Key, Rect, Sense, Stroke, StrokeKind, WidgetInfo, vec2};
 use electrostatic_2d_ui::{Viewport2d, Workbench2dData};
-use line_design::LineConfig;
 use pcb_stackup::LengthUnit;
-use rf_math::LineModes;
-use transmission_line_2d::{PlanarMode, SheetPlace};
+use transmission_line_2d::{HatchEffect, HatchPictures, LineResults2d, ModePictures, PlanarMode, SheetPlace};
 use visualiser_ui::ui::{self, Tone, icons};
 
 use crate::{
     hatch_canvas::{HatchCanvas, Quantity, Shown, short_number},
-    hatch_steps::{HatchSteps, Seen, SolvedPictures, SolverPictures},
+    hatch_steps::HatchSteps,
 };
 
 const DOCK_MIN_WIDTH: f32 = 220.0;
@@ -166,71 +163,49 @@ fn place_name(place: SheetPlace, is_pair: bool) -> &'static str {
 }
 
 pub(crate) struct HatchView {
-    pictures: Following<SolverPictures>,
-    /// Those of the last design for which both solvers were done.
-    steps: Option<HatchSteps>,
     pub view: HatchedView,
     place: SheetPlace,
     mode: PlanarMode,
     is_solid: bool,
-    /// The round of the solver that shows, or the last one.
-    round: Option<usize>,
     canvas: HatchCanvas,
 }
 
 impl Default for HatchView {
     fn default() -> Self {
         Self {
-            pictures: Following::default(),
-            steps: None,
             view: HatchedView::default(),
             place: SheetPlace::PlaneBelow,
             mode: PlanarMode::Signal,
             is_solid: false,
-            round: None,
             canvas: HatchCanvas::default(),
         }
     }
 }
 
-/// The 2D solve of the line, to go with the pictures.
-pub(crate) struct Cut<'a> {
-    pub data: Option<Workbench2dData<'a>>,
-    /// The line that it is of, and its modes.
-    pub solved: Option<(&'a LineConfig, LineModes)>,
+/// How the line is solved in 2D, which has all that shows here.
+pub(crate) struct Solved2d<'a> {
+    /// They can be of the design before for a moment.
+    pub results: Option<&'a LineResults2d>,
     pub is_solving: bool,
+    pub error: Option<&'a str>,
 }
 
 impl HatchView {
-    /// Whether the pictures of `line` are there.
-    pub fn is_solved(&self, line: &LineConfig) -> bool {
-        self.pictures.has_results_of(&Seen { line: line.clone(), mode: self.mode })
-    }
-
-    /// The workbench of `line`, which has a hatched plane.
-    pub fn ui(&mut self, ui: &mut egui::Ui, line: &LineConfig, cut: Cut<'_>, viewport: &mut Viewport2d, unit: LengthUnit) {
-        let is_pair = line.is_coupled();
-        if !is_pair {
+    /// The workbench of a line that has a hatched plane.
+    pub fn ui(&mut self, ui: &mut egui::Ui, solved: Solved2d<'_>, cut: &mut Viewport2d, unit: LengthUnit) {
+        let effect = solved.results.and_then(|results| results.hatch.as_ref());
+        if effect.is_some_and(|effect| effect.even.is_none()) {
             self.mode = PlanarMode::Signal;
         }
-        let seen = Seen { line: line.clone(), mode: self.mode };
-        self.pictures.follow_in(ui.ctx(), &seen);
-        if let (Some(of), Some(solved), Some((line, modes))) =
-            (self.pictures.solved(), self.pictures.results(), &cut.solved)
-            && of.line.is_same_in_2d(line)
-        {
-            self.steps = HatchSteps::new(modes, of.mode, &solved.pictures);
-        }
-
-        // Of what the numbers are, which can be of the mode before for a moment
-        let mode = self.pictures.solved().map_or(self.mode, |seen| seen.mode);
-        let driven = Driven::new(mode, is_pair);
-        let HatchedView::Above(quantity) = self.view else {
-            let steps = self.steps;
-            let mut view = self.view;
-            let add_header = |ui: &mut egui::Ui| header_ui(ui, steps.as_ref(), &mut view, self.pictures.error());
+        let solved_hatch = solved.results.zip(effect);
+        let steps = solved_hatch.and_then(|(results, effect)| HatchSteps::new(&results.modes(), self.mode, effect));
+        let driven = Driven::new(self.mode, effect.is_some_and(|effect| effect.even.is_some()));
+        let mut view = self.view;
+        let HatchedView::Above(quantity) = view else {
+            let add_header = |ui: &mut egui::Ui| header_ui(ui, steps.as_ref(), &mut view, solved.error);
             let add_details = |ui: &mut egui::Ui| details_ui(ui, Step::Solid, steps.as_ref(), None, &driven);
-            viewport.ui_with_panels(ui, cut.data, cut.is_solving, add_header, add_details);
+            let data = solved.results.map(cut_of);
+            cut.ui_with_panels(ui, data, solved.is_solving, add_header, add_details);
             self.view = view;
             return;
         };
@@ -246,39 +221,31 @@ impl HatchView {
             .leave(CANVAS_MIN_WIDTH)
             .show(ui, |ui| {
                 ui::panel_stack(ui, "line:hatch_details", |ui| {
-                    details_ui(ui, self.view.step(), self.steps.as_ref(), self.pictures.results(), &driven);
+                    let pictures = effect.and_then(|effect| effect.pictures.of(self.mode));
+                    details_ui(ui, view.step(), steps.as_ref(), pictures, &driven);
                     self.probe_ui(ui, quantity, unit);
                 });
             });
         ui::main_area(ui, |ui| {
-            let mut view = self.view;
-            header_ui(ui, self.steps.as_ref(), &mut view, self.pictures.error());
-            self.scene_ui(ui, is_pair, quantity);
+            header_ui(ui, steps.as_ref(), &mut view, solved.error);
             self.view = view;
-            let Some(solved) = self.pictures.results() else {
-                ui.centered_and_justified(|ui| match self.pictures.error() {
+            let Some(HatchEffect { pictures, .. }) = effect else {
+                ui.centered_and_justified(|ui| match solved.error {
                     Some(why) => ui.label(format!("There are no pictures of this line: {why}.")),
                     None => ui.label("Solving the line from above..."),
                 });
                 return;
             };
-            let solve = if self.is_solid { &solved.pictures.solid } else { &solved.pictures.hatched };
-            let last = quantity.last_round(solve);
-            let shown = Shown {
-                quantity,
-                place: self.place,
-                is_solid: self.is_solid,
-                round: self.round.unwrap_or(last).min(last),
-            };
-            self.canvas.ui(ui, solved, shown);
+            self.scene_ui(ui, pictures);
+            let shown = Shown { quantity, place: self.place, mode: self.mode, is_solid: self.is_solid };
+            self.canvas.ui(ui, pictures, shown);
         });
     }
 
-    /// What is on the canvas: which copper, of which line, and after how many rounds.
-    fn scene_ui(&mut self, ui: &mut egui::Ui, is_pair: bool, quantity: Quantity) {
-        let solved = self.pictures.results();
-        let places: Vec<SheetPlace> =
-            solved.map_or_else(Vec::new, |solved| solved.pictures.hatched.sheets.iter().map(|sheet| sheet.place).collect());
+    /// What is on the canvas: which copper, of which line, and in which mode.
+    fn scene_ui(&mut self, ui: &mut egui::Ui, pictures: &HatchPictures) {
+        let is_pair = pictures.even.is_some();
+        let places: Vec<SheetPlace> = pictures.signal.hatched.sheets.iter().map(|sheet| sheet.place).collect();
         if let Some(&first) = places.first()
             && !places.contains(&self.place)
         {
@@ -316,53 +283,16 @@ impl HatchView {
                 }
             }
         });
-
-        let Some(solved) = self.pictures.results() else { return };
-        let solve = if self.is_solid { &solved.pictures.solid } else { &solved.pictures.hatched };
-        let Some(rounds) = quantity.rounds(solve) else { return };
-        let is_current = matches!(quantity, Quantity::Current | Quantity::Flux);
-        let mut round = self.round.map_or(rounds, |round| round + 1).min(rounds);
-        let before = round;
-        ui::title_bar(ui, "Rounds of the Solver", |ui| {
-            let (result, help) = if is_current {
-                let inductance = short_number(1e9 * solve.inductance[round - 1]);
-                (format!("L {inductance} nH/m"), "The inductance from the current after this round")
-            } else {
-                let capacitance = short_number(1e12 * solve.capacitance[round - 1]);
-                (format!("C {capacitance} pF/m"), "The capacitance from the charge after this round")
-            };
-            ui.label(result).on_hover_text(help);
-            ui.weak(format!("{round} of {rounds}"));
-            for (icon, by, help) in
-                [(icons::ICON_CHEVRON_RIGHT, 1, "Next round"), (icons::ICON_CHEVRON_LEFT, -1, "Previous round")]
-            {
-                let to = round.checked_add_signed(by).filter(|to| (1..=rounds).contains(to));
-                if ui.add_enabled(to.is_some(), ui::icon_button(icon)).on_hover_text(help).clicked() {
-                    round = to.unwrap_or(round);
-                }
-            }
-            ui.spacing_mut().slider_width = (ui.available_width() - 16.0).clamp(60.0, 220.0);
-            let help = if is_current {
-                "The solver starts with current all over the planes. In each round, it moves current to where field still \
-                 goes through the copper"
-            } else {
-                "The solver starts without charge. In each round, it moves charge to where the voltage on the copper is \
-                 still wrong"
-            };
-            ui.add(ui::slider(&mut round, 1..=rounds).show_value(false)).on_hover_text(help);
-        });
-        if round != before {
-            // The last one stays the last one when the line changes
-            self.round = (round < rounds).then(|| round - 1);
-        }
     }
 
     fn drawing_dock_ui(&mut self, ui: &mut egui::Ui) {
         ui::panel(ui, "Lines", |ui| {
             ui::checkbox(ui, &mut self.canvas.show_edges, "Edges of the copper")
                 .on_hover_text("The openings, and the traces above or below them (dashed)");
-            ui::checkbox(ui, &mut self.canvas.show_period, "One period")
-                .on_hover_text("The part that is solved. The rest of the line repeats it");
+            ui::checkbox(ui, &mut self.canvas.is_repeated, "Repeat along the line").on_hover_text(
+                "Only one period of the hatch is solved, which is what the dashed outline has. The line goes on like that, so \
+                 this draws copies of it",
+            );
         });
         ui::panel(ui, "Camera", |ui| {
             let fit = ui.small_button(ui::icon_text(icons::ICON_FIT_SCREEN, "Fit"));
@@ -394,6 +324,16 @@ impl HatchView {
                 detail_row(ui, name, &format!("{} {unit}", short_number(value)));
             }
         });
+    }
+}
+
+/// The cut across the line, for its own viewport.
+pub(crate) fn cut_of(results: &LineResults2d) -> Workbench2dData<'_> {
+    Workbench2dData {
+        scene: Some(&results.scene),
+        discrete: &results.discrete,
+        report: &results.mesh,
+        solutions: &results.solutions,
     }
 }
 
@@ -496,7 +436,7 @@ fn details_ui(
     ui: &mut egui::Ui,
     step: Step,
     steps: Option<&HatchSteps>,
-    solved: Option<&SolvedPictures>,
+    pictures: Option<&ModePictures>,
     driven: &Driven,
 ) {
     ui::panel(ui, step.title(), |ui| {
@@ -514,7 +454,12 @@ fn details_ui(
             ui.separator();
             egui::Sides::new().height(18.0).show(ui, |ui| ui.strong(name), |ui| ui.strong(step.value(steps)));
         };
-        let pictures = solved.map(|solved| &solved.pictures);
+        let rounds = |ui: &mut egui::Ui, hatched: usize, solid: usize| {
+            let help = "The solver improves its answer in rounds until it is right. The pictures are of the last one";
+            let label = |ui: &mut egui::Ui| ui.label("Rounds of the solver").on_hover_text(help);
+            let value = |ui: &mut egui::Ui| ui.label(format!("{hatched}, solid {solid}")).on_hover_text(help);
+            egui::Sides::new().height(18.0).shrink_left().truncate().show(ui, label, value);
+        };
         match step {
             Step::Solid => {
                 detail_row(ui, "Capacitance", &pf(solid.capacitance_f_per_m()));
@@ -527,10 +472,11 @@ fn details_ui(
             }
             Step::Capacitance => {
                 if let Some(pictures) = pictures {
-                    detail_row(ui, "With openings", &pf(pictures.hatched.last_capacitance()));
-                    detail_row(ui, "With solid planes", &pf(pictures.solid.last_capacitance()));
+                    detail_row(ui, "With openings", &pf(pictures.hatched.capacitance));
+                    detail_row(ui, "With solid planes", &pf(pictures.solid.capacitance));
                     let thickness = factors.capacitance / pictures.flat_factors().capacitance;
                     detail_row(ui, "Copper thickness", &format!("× {thickness:.3}"));
+                    rounds(ui, pictures.hatched.charge_rounds, pictures.solid.charge_rounds);
                 }
                 result(ui, "What is left");
                 ui.weak(format!(
@@ -547,10 +493,11 @@ fn details_ui(
             }
             Step::Inductance => {
                 if let Some(pictures) = pictures {
-                    detail_row(ui, "With openings", &nh(pictures.hatched.last_inductance()));
-                    detail_row(ui, "With solid planes", &nh(pictures.solid.last_inductance()));
+                    detail_row(ui, "With openings", &nh(pictures.hatched.inductance));
+                    detail_row(ui, "With solid planes", &nh(pictures.solid.inductance));
                     let thickness = factors.inductance / pictures.flat_factors().inductance;
                     detail_row(ui, "Copper thickness", &format!("× {thickness:.3}"));
+                    rounds(ui, pictures.hatched.current_rounds, pictures.solid.current_rounds);
                 }
                 result(ui, "How much it grows");
                 ui.weak(format!(

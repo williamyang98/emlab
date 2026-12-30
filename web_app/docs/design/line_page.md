@@ -29,8 +29,8 @@ worked out are the same, and shared in `engine/design_runs`. This page says what
 - **The 2D Workbench shows a cut across the line.** It takes the line as endless and the same all along, and says so.
 - **A line with a hatched plane also has views from above**, which only show then. A cut can't show a hatch, so that one has
   solid planes and is marked. The strip on top has the steps from its impedance to that with the openings, and the views show
-  the charge and the current [behind each step](./planar_mom#look-at-it). They are only solved while the workbench is open, in
-  20 to 90 ms, so the Calculator and the search for a size stay as fast.
+  the charge and the current [behind each step](./planar_mom#look-at-it). They are a part of the 2D results, so the workbench
+  solves nothing for them.
 
 - **There is no column for a textbook formula.** Few lines have one: no guards, hatches or solder mask on top. 2D
   covers all of those, and is closer. The formula still gives a search its first size, and the 3D Workbench checks a run

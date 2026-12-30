@@ -3,15 +3,15 @@
 use design_runs::QuickSolver;
 use electrostatic_2d::RunningSolve2d;
 use line_design::LineConfig;
-use transmission_line_2d::{Line2d, TemResults2d};
+use transmission_line_2d::{Line2d, LineResults2d};
 
 /// The 2D solver.
 pub struct Solver2d;
 
 impl QuickSolver for Solver2d {
     type Design = LineConfig;
-    type Results = TemResults2d;
-    type Running = RunningSolve2d<TemResults2d>;
+    type Results = LineResults2d;
+    type Running = RunningSolve2d<LineResults2d>;
 
     const NAME: &'static str = "2D";
 
@@ -22,7 +22,7 @@ impl QuickSolver for Solver2d {
         Ok(Line2d(design.clone()).prepare()?.start(on_progress))
     }
 
-    fn poll(running: &mut Self::Running) -> Option<Result<TemResults2d, String>> {
+    fn poll(running: &mut Self::Running) -> Option<Result<LineResults2d, String>> {
         running.poll()
     }
 

@@ -4,13 +4,12 @@ use std::ops::{Deref, DerefMut};
 
 use electrostatic_2d::{
     Aabb2d, Axis2d, ContinuousScene2d, DiscreteScene2d, Material2d, MeshReport2d, Meshed2d, Mesher2d, Shape2d, Solve2d,
-    TemResults2d,
 };
 use line_design::{CoplanarGuard, LineConfig, LineLevels, LineTopology};
 use pcb_stackup::{DielectricKind, StackupLayer, StackupLayerKind};
 use planar_mom::PlanarLine;
 
-use crate::hatched::with_hatches;
+use crate::hatched::{LineResults2d, with_hatches};
 
 /// A [`LineConfig`] for the 2D solver, which uses its [`settings_2d`](LineConfig::settings_2d).
 ///
@@ -386,35 +385,35 @@ impl Line2d {
     }
 
     /// Meshes the cross-section. Then `run` or `start` the solve.
-    pub fn prepare(&self) -> Result<Solve2d<TemResults2d>, String> {
+    pub fn prepare(&self) -> Result<Solve2d<LineResults2d>, String> {
         self.prepare_meshed(self.mesh()?)
     }
 
     /// [`Self::prepare`] for a cross-section that is already meshed, such as the one this line builds with more shapes
     /// added to it. It must have the nets of [`Self::build`]. What hatched planes change is that of [`Self::planar`], so
     /// it doesn't know such shapes.
-    pub fn prepare_meshed(&self, meshed: Meshed2d) -> Result<Solve2d<TemResults2d>, String> {
+    pub fn prepare_meshed(&self, meshed: Meshed2d) -> Result<Solve2d<LineResults2d>, String> {
         self.prepare_with(meshed, self.planar()?)
     }
 
     /// [`Self::prepare_meshed`] with another line from above than [`Self::planar`], such as one with smaller cells, or
     /// `None` to leave the planes solid. The same as [`with_hatches`] with its effect.
-    pub fn prepare_with(&self, meshed: Meshed2d, planar: Option<PlanarLine>) -> Result<Solve2d<TemResults2d>, String> {
+    pub fn prepare_with(&self, meshed: Meshed2d, planar: Option<PlanarLine>) -> Result<Solve2d<LineResults2d>, String> {
         let signals: &[&str] = if self.is_coupled() { &["sig_p", "sig_n"] } else { &["sig"] };
         let solve = Solve2d::tem(meshed, "gnd", signals)?;
         Ok(match planar {
-            None => solve,
+            None => solve.map(|cut| Ok(LineResults2d { cut, hatch: None })),
             Some(planar) => solve.with_work(
                 planar,
                 |line| line.hatch_effect(),
                 PlanarLine::start,
-                |solid, effect| with_hatches(solid, &effect),
+                with_hatches,
             ),
         })
     }
 
     /// Meshes and solves the line on this thread.
-    pub fn solve(&self) -> Result<TemResults2d, String> {
+    pub fn solve(&self) -> Result<LineResults2d, String> {
         self.prepare()?.run()
     }
 }

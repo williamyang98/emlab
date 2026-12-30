@@ -3,7 +3,7 @@
 use electrostatic_2d::RunningSolve2d;
 use line_design::LineConfig;
 use rf_math::LineParam;
-use transmission_line_2d::{Line2d, LineNumbers, TemResults2d};
+use transmission_line_2d::{Line2d, LineNumbers, LineResults2d};
 
 /// Solves in a curve. One more than a power of two, so that each can be halfway between those before.
 const POINTS: usize = 33;
@@ -16,7 +16,7 @@ pub struct SizeCurve {
     of: Option<(LineConfig, LineParam)>,
     /// By size, in order. `Err` where the line can't be made.
     points: Vec<(f64, Result<LineNumbers, String>)>,
-    running: Vec<(f64, RunningSolve2d<TemResults2d>)>,
+    running: Vec<(f64, RunningSolve2d<LineResults2d>)>,
 }
 
 /// The sizes of a curve in the order that they are solved in, so that its shape shows early. Lengths are closer

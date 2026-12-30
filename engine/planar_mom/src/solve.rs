@@ -14,6 +14,7 @@ use crate::{
     grid::{Copper, Grid},
     layers::{MAX_SHEETS, Matrix, inverse},
     line::{PlanarLine, PlanarMatrices, Sheets, Strip},
+    pictures::{Found, PlanarSolve, pictures},
     surface::{OnSurface, has_loss, modes, of_charge, of_current, surface_parts},
 };
 
@@ -159,6 +160,8 @@ impl Apply {
 
 pub(crate) struct Solution {
     pub x: Vec<f64>,
+    /// How many it took.
+    pub rounds: usize,
     residual: Vec<f64>,
     /// About what the residual still changes.
     better: Vec<f64>,
@@ -182,13 +185,12 @@ impl Solution {
 }
 
 /// Conjugate gradients, up to a relative residual. They start from `guess`, or from 0. `apply` takes a vector and
-/// writes the product. `watch` sees the solution after each step.
+/// writes the product.
 pub(crate) fn solve_linear(
     rhs: &[f64],
     guess: Option<Vec<f64>>,
     tolerance: f64,
     mut apply: impl FnMut(Apply, &[f64], &mut [f64]),
-    mut watch: impl FnMut(&[f64]),
 ) -> Result<Solution, String> {
     let mut residual = rhs.to_vec();
     let (mut better, mut product) = (vec![0.0; rhs.len()], vec![0.0; rhs.len()]);
@@ -203,15 +205,14 @@ pub(crate) fn solve_linear(
     let mut direction = better.clone();
     let mut size = dot(&residual, &better);
     let goal = tolerance * tolerance * dot(rhs, rhs);
-    for _ in 0..MAX_STEPS {
+    for rounds in 0..MAX_STEPS {
         if dot(&residual, &residual) <= goal {
-            return Ok(Solution { x, residual, better });
+            return Ok(Solution { x, residual, better, rounds });
         }
         apply(Apply::Matrix, &direction, &mut product);
         let step = size / dot(&direction, &product);
         x.iter_mut().zip(&direction).for_each(|(x, direction)| *x += step * direction);
         residual.iter_mut().zip(&product).for_each(|(residual, product)| *residual -= step * product);
-        watch(&x);
         apply(Apply::Preconditioner, &residual, &mut better);
         let next = dot(&residual, &better);
         let keep = next / size;
@@ -238,6 +239,8 @@ pub(crate) struct Solved {
     pub on_surface: [[OnSurface; 2]; 2],
     /// Whether it says what is lost too.
     pub has_loss: bool,
+    /// For each of the [`modes`].
+    pub pictures: Vec<PlanarSolve>,
 }
 
 impl Solved {
@@ -282,8 +285,9 @@ pub(crate) fn solve(line: &PlanarLine, sheets: &Sheets, grid: Grid) -> Result<So
             on_surface[1][mode] += of_current[mode];
         }
     }
-    let matrices = PlanarMatrices { capacitance: charged.capacitance, inductance: currents.inductance };
-    Ok(Solved { matrices, on_surface, has_loss: has_loss(line, sheets) })
+    let found = Found::new(charged, currents);
+    let pictures = pictures(line, sheets, &charges, &circuit, &mut convolver, &found);
+    Ok(Solved { matrices: found.matrices, on_surface, has_loss: has_loss(line, sheets), pictures })
 }
 
 /// The copper as the charge needs it.
@@ -345,6 +349,8 @@ pub(crate) struct Charged {
     pub capacitance: Vec<Vec<f64>>,
     /// On all sheets for each of the modes that were asked for, per `ε0`.
     pub modes: Vec<Vec<f64>>,
+    /// How many it took for a trace, at most.
+    pub rounds: usize,
 }
 
 impl<'a> Charges<'a> {
@@ -366,17 +372,17 @@ impl<'a> Charges<'a> {
         Self { sheets, on: Chargeable::new(sheets, copper, &resist), resist, charge_of, potential_of }
     }
 
-    /// The charge per `ε0` that puts each strip at its `volts`, and all other copper at 0. `watch` gets the charge after
-    /// each round.
+    /// The charge per `ε0` that puts each strip at its `volts`, and all other copper at 0.
+    /// And how many rounds that took.
     pub fn solve(
         &self,
         convolver: &mut Convolver,
         volts: impl Fn(usize) -> f64,
-        mut watch: impl FnMut(Vec<f64>),
-    ) -> Result<Vec<f64>, String> {
-        let charge = |scaled: &[f64]| -> Vec<f64> { scaled.iter().zip(&self.on.root).map(|(charge, root)| charge * root).collect() };
+    ) -> Result<(Vec<f64>, usize), String> {
         let rhs = self.pull(&self.on, volts);
-        Ok(charge(&self.find(convolver, &self.on, &rhs, None, TOLERANCE, |scaled| watch(charge(scaled)))?.x))
+        let found = self.find(convolver, &self.on, &rhs, None, TOLERANCE)?;
+        let charge = found.x.iter().zip(&self.on.root).map(|(charge, root)| charge * root);
+        Ok((charge.collect(), found.rounds))
     }
 
     /// How much the volts of the strips pull at each unknown.
@@ -397,7 +403,6 @@ impl<'a> Charges<'a> {
         rhs: &[f64],
         guess: Option<Vec<f64>>,
         tolerance: f64,
-        watch: impl FnMut(&[f64]),
     ) -> Result<Solution, String> {
         let root = &on.root;
         let mut picture = vec![0.0; rhs.len()];
@@ -410,7 +415,7 @@ impl<'a> Charges<'a> {
                 *product = root * picture + rest * v;
             }
         };
-        solve_linear(rhs, guess, tolerance, apply, watch)
+        solve_linear(rhs, guess, tolerance, apply)
     }
 
     /// The capacitance for some `volts` on the strips (F/m, times V²), on `copper` whose edges are not far from where they
@@ -426,7 +431,7 @@ impl<'a> Charges<'a> {
         let on = Chargeable::new(self.sheets, copper, &self.resist);
         let guess = charge.iter().zip(&self.on.root).map(|(charge, root)| if *root > 0.0 { charge / root } else { 0.0 });
         let rhs = self.pull(&on, volts);
-        let found = self.find(convolver, &on, &rhs, Some(guess.collect()), NUMBER_TOLERANCE, |_| ())?;
+        let found = self.find(convolver, &on, &rhs, Some(guess.collect()), NUMBER_TOLERANCE)?;
         let grid = convolver.grid;
         let own = dot(&found.x, &rhs) + found.missing();
         let across = mirrored_volts.map_or(0.0, |volts| {
@@ -462,6 +467,7 @@ impl<'a> Charges<'a> {
         let is_symmetric = is_mirrored(&grid, &on.share, &on.share, 1.0);
         let mut capacitance = Vec::new();
         let mut found: Vec<Vec<f64>> = Vec::new();
+        let mut most_rounds = 0;
         for &signal in &signals {
             let is_mirror_of = |other: usize| {
                 let on = |cell: usize, strip_of: usize| on.strip[cell] == Some(strip_of);
@@ -470,7 +476,11 @@ impl<'a> Charges<'a> {
             // The other trace of a pair often has the same charge, seen from the other side
             let charge = match found.iter().zip(&signals).find(|(_, other)| is_mirror_of(**other)) {
                 Some((charge, _)) => mirrored(&grid, charge, 1.0),
-                None => self.solve(convolver, |strip| f64::from(u8::from(strip == signal)), |_| ())?,
+                None => {
+                    let (charge, rounds) = self.solve(convolver, |strip| f64::from(u8::from(strip == signal)))?;
+                    most_rounds = most_rounds.max(rounds);
+                    charge
+                }
             };
             let on_strips = &charge[self.sheets.strips * grid.cells()..];
             let on = |other: usize| {
@@ -487,6 +497,6 @@ impl<'a> Charges<'a> {
             }
             sum
         };
-        Ok(Charged { capacitance, modes: modes.iter().map(of_mode).collect() })
+        Ok(Charged { capacitance, modes: modes.iter().map(of_mode).collect(), rounds: most_rounds })
     }
 }

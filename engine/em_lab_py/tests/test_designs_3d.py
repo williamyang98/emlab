@@ -166,34 +166,34 @@ def test_a_hatched_plane_loses_more_in_its_copper() -> None:
 def test_a_hatched_plane_can_be_seen_from_above() -> None:
     solid = LineConfig(width_m=0.34 * MM)
     line = solid.replace(hatch_below=PlaneHatch(0.2 * MM, 0.6 * MM))
-    seen = transmission_line_2d.hatch_pictures(line)
-    ohms = [transmission_line_2d.solve(config).tem.z0_ohms or 0.0 for config in (solid, line)]
-    factor = (seen.inductance_factor / seen.capacitance_factor) ** 0.5
-    assert ohms[1] / ohms[0] == pytest.approx(factor, rel=1e-4)
+    assert transmission_line_2d.solve(solid).hatch is None
+    effect = transmission_line_2d.solve(line).hatch
+    assert effect is not None and effect.pictures.line == transmission_line_2d.planar(line)
+    pictures = effect.pictures
+    assert pictures.even is None and pictures.signal is effect.pictures.signal
+    hatched, over_solid = pictures.signal.hatched, pictures.signal.solid
 
-    plane, trace = seen.hatched.sheets
+    plane, trace = hatched.sheets
     assert (plane.place, trace.place) == ("plane_below", "traces")
-    rounds = len(seen.hatched.capacitance_f_per_m)
-    assert plane.charge_c_per_m2.shape == plane.voltage_v.shape == (rounds, *plane.copper.shape)
-    assert seen.solid.sheets[0].copper.shape == (1, plane.copper.shape[1])
-    # The solver gets to 1 V on the trace, and its charge is the capacitance
-    assert trace.voltage_v[-1][trace.copper == 1] == pytest.approx(1.0, abs=5e-3)
-    cell_m = seen.hatched.width_m / trace.copper.shape[1]
-    charge = trace.charge_c_per_m2[-1].mean(axis=0).sum() * cell_m
-    assert charge == pytest.approx(seen.hatched.capacitance_f_per_m[-1], rel=1e-4)
-    assert trace.stream_a[-1, :, -1] - trace.stream_a[-1, :, 0] == pytest.approx(1.0, abs=1e-3)
-    inductance = seen.hatched.inductance_h_per_m
-    shape = (len(inductance), *plane.copper.shape)
-    assert trace.stream_a.shape == trace.current_a_per_m.shape == plane.flux_t.shape == shape
-    assert inductance[0] > inductance[-1]
+    assert plane.charge_c_per_m2.shape == plane.voltage_v.shape == plane.copper.shape
+    assert trace.stream_a.shape == trace.current_a_per_m.shape == plane.flux_t.shape == plane.copper.shape
+    assert over_solid.sheets[0].copper.shape == (1, plane.copper.shape[1])
+    assert hatched.charge_rounds > over_solid.charge_rounds and hatched.current_rounds > 5
+    # The trace has 1 V, and its charge is the capacitance
+    assert trace.voltage_v[trace.copper == 1] == pytest.approx(1.0, abs=5e-3)
+    cell_m = hatched.width_m / trace.copper.shape[1]
+    charge = trace.charge_c_per_m2.mean(axis=0).sum() * cell_m
+    assert charge == pytest.approx(hatched.capacitance_f_per_m, rel=1e-4)
+    assert trace.stream_a[:, -1] - trace.stream_a[:, 0] == pytest.approx(1.0, abs=1e-3)
     # The pictures have flat copper. With its thickness, the openings change less
-    flat = inductance[-1] / seen.solid.inductance_h_per_m[-1]
-    assert 0.95 * flat < seen.inductance_factor < flat
+    flat = hatched.inductance_h_per_m / over_solid.inductance_h_per_m
+    assert 0.95 * flat < effect.signal.inductance < flat
 
-    with pytest.raises(ValueError, match="hatched plane"):
-        transmission_line_2d.hatch_pictures(solid)
-    with pytest.raises(ValueError, match="even mode"):
-        transmission_line_2d.hatch_pictures(line, even=True)
+    pair = LineConfig.from_preset("microstrip_differential").replace(hatch_below=line.hatch_below)
+    of_pair = transmission_line_2d.solve(pair).hatch
+    assert of_pair is not None and of_pair.pictures.even is not None
+    traces = of_pair.pictures.even.hatched.sheets[1]
+    assert traces.voltage_v[traces.copper == 1].min() > 0.99
 
 
 @pytest.mark.parametrize(
@@ -213,7 +213,7 @@ def test_the_steps_for_hatched_planes_give_the_same_as_solve(solid: LineConfig) 
     assert transmission_line_2d.with_hatches(tem, effect).modes == solved.tem.modes
     by_hand = transmission_line_2d.with_hatches(transmission_line_2d.solve(solid), effect)
     assert by_hand.tem.modes == solved.tem.modes
-    assert by_hand.squares_per_m == solved.squares_per_m
+    assert by_hand.squares_per_m == solved.squares_per_m and by_hand.hatch is effect
     assert transmission_line_2d.solve(line, planar=planar).tem.modes == solved.tem.modes
     assert transmission_line_2d.solve(line, planar=planar.replace(cell_m=0.03 * MM)).tem.modes != solved.tem.modes
 

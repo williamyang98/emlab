@@ -222,7 +222,7 @@ Jobs that were stopped or lost in the browser aren't in the timeline, as nothing
 | Branches and gaps of a trace | One each, once all cuts are there, as they use them |
 | A 2.5D via, also in its optimiser | One for each trace that wasn't solved before, and one for each cut, with its mesh. The cuts wait for the traces if a width isn't known yet |
 | The start of the via optimiser | One, for the widths of the traces, and in 3D for its first guess from the 2.5D model |
-| 2D solves of the other pages | One for each field. Their mesh is still made on the app's thread. One more for [hatched planes](./planar_mom), or about nine in two stages if they are large |
+| 2D solves of the other pages | One for each field. Their mesh is still made on the app's thread. One more for [hatched planes](./planar_mom), or about ten in two stages if they are large |
 
 The 3D solver isn't part of it, as it runs on the GPU.
 

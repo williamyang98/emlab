@@ -12,6 +12,7 @@ from typing import Literal, TypeAlias, Union
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from .planar_mom import HatchEffect
 from .rf_math import LineModes
 
 Point: TypeAlias = tuple[float, float]
@@ -400,6 +401,10 @@ class TemResults2d:
         current in a thin skin. Copper without thickness has none. `None` if some copper is neither a
         rectangle nor a trace with slanted sides, or if there is a hatched plane and some copper has
         no thickness."""
+    @property
+    def hatch(self) -> HatchEffect | None:
+        """What the openings of hatched planes change, which `tem` and `squares_per_m` have in them. Its
+        `pictures` show the charge and the current from above. `None` if all planes are solid."""
 
 
 def solve_tem(scene: DiscreteScene2d, reference: str) -> TemParameters:

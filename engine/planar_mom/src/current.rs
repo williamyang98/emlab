@@ -195,6 +195,7 @@ pub(crate) struct PartOfCurrents {
     energies: Vec<Vec<f64>>,
     /// As in [`Currents`], for these conductors only.
     modes: Vec<CurrentsOfMode>,
+    rounds: usize,
 }
 
 /// The currents of a [`Circuit`] for some amperes on the traces.
@@ -212,6 +213,8 @@ pub(crate) struct Currents {
     pub inductance: Vec<Vec<f64>>,
     /// For each of the modes that were asked for.
     pub modes: Vec<CurrentsOfMode>,
+    /// How many it took for a conductor, at most.
+    pub rounds: usize,
 }
 
 impl<'a> Circuit<'a> {
@@ -307,7 +310,7 @@ impl<'a> Circuit<'a> {
     /// constant in each opening. The one with the least energy is right: then no flux goes through copper, nor through
     /// an opening that has copper all round.
     ///
-    /// The search starts from `guess`, and `watch` gets the unknowns after each round.
+    /// The search starts from `guess`.
     fn find(
         &self,
         convolver: &mut Convolver,
@@ -315,7 +318,6 @@ impl<'a> Circuit<'a> {
         pattern: &Pattern,
         guess: Option<Vec<f64>>,
         tolerance: f64,
-        watch: impl FnMut(&[f64]),
     ) -> Result<Solution, String> {
         let mut picture = pattern.fixed.clone();
         convolver.apply(&self.through_of, &mut picture);
@@ -330,7 +332,7 @@ impl<'a> Circuit<'a> {
             let own = unknowns.rest[what.index()].iter().zip(vector);
             product.iter_mut().zip(own).for_each(|(product, (rest, value))| *product += rest * value);
         };
-        solve_linear(&rhs, guess, tolerance, apply, watch)
+        solve_linear(&rhs, guess, tolerance, apply)
     }
 
     fn flow(&self, convolver: &mut Convolver, unknowns: &Unknowns, pattern: &Pattern, values: &[f64]) -> Flow {
@@ -376,6 +378,7 @@ impl<'a> Circuit<'a> {
         let grid = convolver.grid;
         let own = &patterns[first..last];
         let mut found: Vec<Found> = Vec::with_capacity(own.len());
+        let mut most_rounds = 0;
         let is_symmetric = is_mirrored(&grid, &unknowns.root[0], &unknowns.root[0], 1.0);
         for pattern in own {
             // The other trace of a pair, and the other guard, often have the same current, seen from the other side
@@ -387,7 +390,8 @@ impl<'a> Circuit<'a> {
                     Found { flow, unknowns: unknowns.mirrored(&grid, values) }
                 }
                 None => {
-                    let values = self.find(convolver, unknowns, pattern, None, TOLERANCE, |_| ())?.x;
+                    let Solution { x: values, rounds, .. } = self.find(convolver, unknowns, pattern, None, TOLERANCE)?;
+                    most_rounds = most_rounds.max(rounds);
                     Found { flow: self.flow(convolver, unknowns, pattern, &values), unknowns: values }
                 }
             });
@@ -421,26 +425,7 @@ impl<'a> Circuit<'a> {
             CurrentsOfMode { flow, unknowns: sum(|found| &found.unknowns), amps }
         };
         let modes = modes.iter().map(of_mode).collect();
-        Ok(PartOfCurrents { energies, modes })
-    }
-
-    /// The field for these amperes on each conductor after each round of the search, and the inductance of the loop that
-    /// they make (H/m, times A²). That falls from round to round as the energy does, up to rounding.
-    pub fn rounds(
-        &self,
-        convolver: &mut Convolver,
-        amps: &[f64],
-    ) -> Result<Vec<(Flow, f64)>, String> {
-        let pattern = self.pattern(convolver, &self.copper, amps);
-        let unknowns = &self.unknowns;
-        let mut rounds = Vec::new();
-        self.find(convolver, unknowns, &pattern, None, TOLERANCE, |values| rounds.push(values.to_vec()))?;
-        let with_energy = rounds.into_iter().map(|values| {
-            let flow = self.flow(convolver, unknowns, &pattern, &values);
-            let energy = self.energy(convolver, &flow, &pattern, 0.0);
-            (flow, energy)
-        });
-        Ok(with_energy.collect())
+        Ok(PartOfCurrents { energies, modes, rounds: most_rounds })
     }
 
     /// The inductance of the loop that the amperes of `currents` make on `copper`, whose edges are not far from where
@@ -456,7 +441,7 @@ impl<'a> Circuit<'a> {
         let pattern = self.pattern(convolver, copper, &currents.amps);
         let unknowns = Unknowns::new(&convolver.grid, copper);
         let guess = unknowns.guess(&self.unknowns, &currents.unknowns);
-        let found = self.find(convolver, &unknowns, &pattern, Some(guess), NUMBER_TOLERANCE, |_| ())?;
+        let found = self.find(convolver, &unknowns, &pattern, Some(guess), NUMBER_TOLERANCE)?;
         let flow = self.flow(convolver, &unknowns, &pattern, &found.x);
         let own = self.energy(convolver, &flow, &pattern, found.missing());
         if mirrored_amps.is_empty() {
@@ -481,7 +466,7 @@ fn add(sum: &mut [f64], times: f64, values: &[f64]) {
 impl PartOfCurrents {
     /// The whole, from what is solved for the traces and for the grounds, with the same modes.
     pub fn with_grounds(self, grounds: Self) -> Currents {
-        let Self { mut energies, mut modes } = self;
+        let Self { mut energies, mut modes, rounds } = self;
         let traces = energies.len();
         for (i, own) in grounds.energies.iter().enumerate().rev() {
             energies.iter_mut().for_each(|row| eliminate(row, own, traces + i));
@@ -494,6 +479,6 @@ impl PartOfCurrents {
             add(&mut mode.unknowns, 1.0, &grounds.unknowns);
             mode.amps.extend(grounds.amps);
         }
-        Currents { inductance: energies, modes }
+        Currents { inductance: energies, modes, rounds: rounds.max(grounds.rounds) }
     }
 }
