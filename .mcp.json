@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "impedance-lab": {
+      "command": "./target/release/workbench_app",
+      "args": ["mcp"]
+    }
+  }
+}
