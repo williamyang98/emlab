@@ -119,7 +119,8 @@ pub const TOOLS: &[Tool] = &[
                again after the user has done something.",
         inputs: &[Input::text(
             "about",
-            "Only the rows with these words, but with what each control in them does",
+            "Only the rows with these words, but with what each control in them does, and what there is to choose from \
+             in a list",
         )],
         is_read_only: true,
         run: |app, inputs| app.look(inputs.text("about")).map(Answer::Text),
@@ -149,8 +150,8 @@ pub const TOOLS: &[Tool] = &[
         name: "propose",
         help: "Suggests values to the user, on a card that shows them beside those on the page. The user applies all \
                of them or none, and can undo it. The card also has a button to run a slow solver such as 3D after \
-               that, so leave \"Run 3D\" out. If a change adds controls that you haven't seen yet, such as \
-               \"differential\", end with it, and send the rest after that. It answers when the user has decided and \
+               that, so leave \"Run 3D\" out. If a change adds or renames controls, such as \"differential\" or \
+               another \"Setup\", end with it, look, and send the rest after that. It answers when the user has decided and \
                the quick solvers are done, with what is different then. If it answers \"Not yet\", call `wait_for`.",
         inputs: &[
             Input::list("changes", "What to set, in this order", Change::schema).needed(),

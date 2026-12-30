@@ -2,7 +2,10 @@
 
 use gpu_common::profiler::{self, ProfileSession};
 use job_pool::{JobHandle, Priority, Shared, submit_with};
-use visualiser_ui::ui::{self, CalculateAction, Tone};
+use visualiser_ui::{
+    solver_report::{SolverReport, SolverState},
+    ui::{self, CalculateAction, Tone},
+};
 
 use super::{
     BOARD_MIN_WIDTH, InspectorLeftTab, PcbImportPage, overlay::GapShape, ports::Ports,
@@ -421,17 +424,7 @@ impl PcbImportPage {
             self.reference_nets_ui(ui);
 
             ui.add_space(6.0);
-            let valid = if self.net_primary.is_empty() {
-                Err("Select a signal net".to_owned())
-            } else if is_pair && self.net_secondary.is_empty() {
-                Err("Select both + and − nets".to_owned())
-            } else if is_pair && self.net_primary == self.net_secondary {
-                Err("Select two different nets".to_owned())
-            } else if let Some(missing) = self.ports.missing() {
-                Err(format!("Click a pad of the net for port {}", missing + 1))
-            } else {
-                Ok(())
-            };
+            let valid = self.check_trace();
             let right_to_left = egui::Layout::right_to_left(egui::Align::Center);
             ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 28.0), right_to_left, |ui| {
                 match ui::calculate_button(ui, self.running.is_some(), &valid) {
@@ -454,6 +447,52 @@ impl PcbImportPage {
         if self.profile_inputs().nets != nets_before {
             self.nets_changed();
         }
+    }
+
+    /// Why the trace that is chosen can't be calculated.
+    fn check_trace(&self) -> Result<(), String> {
+        let is_pair = self.mode == TraceMode::Differential;
+        if self.net_primary.is_empty() {
+            Err("Select a signal net".to_owned())
+        } else if is_pair && self.net_secondary.is_empty() {
+            Err("Select both + and − nets".to_owned())
+        } else if is_pair && self.net_primary == self.net_secondary {
+            Err("Select two different nets".to_owned())
+        } else if let Some(missing) = self.ports.missing() {
+            Err(format!("Click a pad of the net for port {}", missing + 1))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// How the profile of the chosen trace is doing.
+    pub(super) fn report(&self) -> SolverReport {
+        let state = if let Some(running) = &self.running {
+            let now = self.profile_inputs();
+            let is_of_now = running.inputs == now && running.board.stackup == self.board.stackup;
+            let other = || match running.inputs.nets == now.nets {
+                true => "the settings or stackup from before".to_owned(),
+                false => running.inputs.nets.join(" / "),
+            };
+            SolverState::Running {
+                fraction: Some(running.progress()),
+                is_paused: false,
+                other: (!is_of_now).then(other),
+            }
+        } else if let Err(why) = self.check_trace() {
+            SolverState::Impossible(why)
+        } else if let Some(why) = &self.profile_error {
+            SolverState::Failed(why.clone())
+        } else {
+            match self.solved() {
+                None => SolverState::NotStarted,
+                Some(solved) if self.is_outdated(solved) => {
+                    SolverState::Outdated("the settings or the stackup".to_owned())
+                }
+                Some(_) => SolverState::Done,
+            }
+        };
+        SolverReport { name: "Impedance", is_quick: false, button: Some("Calculate"), state }
     }
 
     /// Which nets count as ground.

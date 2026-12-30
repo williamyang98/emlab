@@ -9,6 +9,7 @@ use visualiser_ui::{
     overlays::SceneOverlay,
     probe_readback::ProbeReadback,
     report::RadiationPattern3D,
+    solver_report::{SolverReport, SolverState},
 };
 
 use super::{
@@ -242,6 +243,38 @@ impl ScenarioDriver {
                 .suite_runner
                 .as_ref()
                 .is_some_and(|r| r.awaiting_final_readback)
+    }
+
+    /// How the focused test is doing, or all of a suite.
+    pub(crate) fn solver_report(&self) -> SolverReport {
+        let step = self.built.sim.current_step();
+        let part = (step as f32 / self.target_steps().max(1) as f32).clamp(0.0, 1.0);
+        let record = self.record_for(self.selected_id);
+        // An edited one leaves the record of the test as it is
+        let is_declared = self.active_config == self.selected_id.default_config();
+        let has_result = matches!(record.state, ScenarioRunState::Passed | ScenarioRunState::Failed);
+        let state = if let Some((at, count, _)) = self.suite_progress() {
+            SolverState::Running {
+                fraction: Some(((at - 1) as f32 + part) / count as f32),
+                is_paused: false,
+                other: Some(format!("{count} tests")),
+            }
+        } else if self.run_active() {
+            let fraction = self.auto_stop_at_target.then_some(part);
+            SolverState::Running { fraction, is_paused: false, other: None }
+        } else if let Some(why) = &self.last_error {
+            SolverState::Failed(why.clone())
+        } else if self.is_done() || (step == 0 && is_declared && has_result) {
+            match self.draft_config == self.active_config {
+                true => SolverState::Done,
+                false => SolverState::Outdated("parameters that need \"Bake & Apply\"".to_owned()),
+            }
+        } else if step > 0 {
+            SolverState::Running { fraction: Some(part), is_paused: true, other: None }
+        } else {
+            SolverState::NotStarted
+        };
+        SolverReport { name: "3D", is_quick: false, button: Some("Run to Target"), state }
     }
 
     /// Keeps one profiler session open per run (when `profile_runs` is checked), so the profiler

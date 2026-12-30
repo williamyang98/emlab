@@ -15,7 +15,10 @@ pub mod scenario_ui;
 
 use ec_fdtd_scenarios::ScenarioId;
 use ec_fdtd_scenarios::report::Report;
-use visualiser_ui::{app::VisualiserUi, ui::{MaterialIcon, OtherParts, ViewId, ViewTab, icons}};
+use visualiser_ui::{
+    app::VisualiserUi, solver_report::report_solver,
+    ui::{MaterialIcon, OtherParts, ViewId, ViewTab, icons},
+};
 
 use crate::scenario_ui::{SCENARIOS_VIEW, ScenarioDriver};
 
@@ -96,6 +99,7 @@ impl Tests3dPage {
 
     pub fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
         self.ui_app.render_ui(ui);
+        report_solver(ui.ctx(), || self.ui_app.driver().solver_report());
         if let Some(render_state) = render_state {
             self.ui_app
                 .sync_renderer(&mut render_state.renderer.write());

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use visualiser_ui::solver_report::SolverState;
 
 use crate::{
-    outline::Item,
+    outline::{Item, Outline},
     seen::Seen,
     values::{any_text, is_value, set_to},
 };
@@ -88,6 +88,23 @@ struct Progress {
     trouble_since_s: Option<f64>,
     /// How far it is.
     note: String,
+}
+
+/// Why a step can't be done, as its list doesn't have that. For the model, before the user sees anything.
+pub fn check(steps: &[Step], page: &Outline) -> Result<(), String> {
+    for step in steps {
+        let Some(item) = page.control(&step.control) else {
+            break;
+        };
+        if let Some(value) = step.value.as_ref().filter(|_| item.role == Role::ComboBox) {
+            item.check_choice(value)?;
+        }
+        // Anything but a number can bring other choices
+        if !matches!(item.role, Role::SpinButton | Role::Slider) {
+            break;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug)]
@@ -349,6 +366,7 @@ mod tests {
             number: None,
             range: None,
             is_in_list: false,
+            choices: Vec::new(),
             rect: Rect::ZERO,
             is_disabled: false,
             is_on,

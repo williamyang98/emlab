@@ -555,8 +555,9 @@ fn the_losses_of_the_materials_are_edited() {
 /// Picking a preset replaces the whole design.
 #[test]
 fn the_preset_picker_filters_and_loads() {
+    let setup = |h: &Panels| h.get_by_label("Setup").value();
     let mut h = harness(preset("Microstrip Single"));
-    click(&mut h, "Microstrip Single");
+    click(&mut h, "Setup");
     for preset in LineConfig::presets() {
         assert!(h.query_all_by_label(&preset.label).next().is_some(), "{}", preset.label);
     }
@@ -571,7 +572,8 @@ fn the_preset_picker_filters_and_loads() {
     assert!(h.query_by_label("Microstrip Coplanar Differential").is_none(), "still open");
 
     // Escape closes it and leaves the design alone
-    click(&mut h, "Stripline Coplanar Differential");
+    assert_eq!(setup(&h).as_deref(), Some("Stripline Coplanar Differential"));
+    click(&mut h, "Setup");
     assert!(h.query_by_label("Stripline Single").is_some());
     h.key_press(egui::Key::Escape);
     h.run_steps(4);
@@ -581,10 +583,10 @@ fn the_preset_picker_filters_and_loads() {
     // An edit makes it a design of its own, unless it only changes how it is solved
     h.state_mut().line.settings_3d.resolution_m *= 2.0;
     h.run();
-    assert!(h.query_by_label("Custom design").is_none());
+    assert_eq!(setup(&h).as_deref(), Some("Stripline Coplanar Differential"));
     h.state_mut().line.set_param(LineParam::TraceWidth, 0.123e-3);
     h.run();
-    assert!(h.query_by_label("Custom design").is_some());
+    assert_eq!(setup(&h).as_deref(), Some("Custom design"));
 }
 
 /// The rest of the 3D settings follow the size of the cells, until they are to be set by hand.

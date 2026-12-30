@@ -8,6 +8,8 @@ use egui::{
     pos2,
 };
 
+use crate::values::is_value;
+
 /// The name of the card that a guide or a proposal shows. What is in it is left out, as the model wrote it.
 pub(crate) const CARD: &str = "Card of the assistant";
 
@@ -24,6 +26,8 @@ pub struct Item {
     pub range: Option<(f64, f64)>,
     /// An entry of a list that is open.
     pub is_in_list: bool,
+    /// What there is to choose from in a closed list. Empty unless it was [read](crate::lists).
+    pub choices: Vec<String>,
     pub help: String,
     pub rect: Rect,
     pub is_disabled: bool,
@@ -61,7 +65,10 @@ impl Outline {
             if node.label() == Some(CARD) {
                 continue;
             }
-            if matches!(node.role(), Role::Pane | Role::Dialog | Role::Window) {
+            if matches!(
+                node.role(),
+                Role::Pane | Role::Dialog | Role::Window | Role::ListBox
+            ) {
                 panels += 1;
                 panel = panels;
             }
@@ -123,9 +130,9 @@ impl Outline {
         panels.collect::<Vec<_>>().join("\n\n")
     }
 
-    /// The rows with something `about` this, with the help of what is in them. If nothing has all of the words, those
-    /// with the most of them. Models also search as with `grep`: `Z0|Loss` has the rows about either.
-    pub fn text_about(&self, about: &str) -> Option<String> {
+    /// The rows with something `about` this. If nothing has all of the words, those with the most of them. Models also
+    /// search as with `grep`: `Z0|Loss` has the rows about either.
+    pub fn rows_about(&self, about: &str) -> Vec<Vec<&Item>> {
         let about = about.to_lowercase();
         let searches = about.split('|').map(|search| {
             let words: Vec<&str> = search.split_whitespace().collect();
@@ -137,12 +144,17 @@ impl Outline {
             move |item: &Item| most > 0 && count(item) == most
         });
         let searches: Vec<_> = searches.collect();
-        let mut told = HashSet::new();
         let rows = self.panels().into_iter().flatten().filter(|row| {
             row.iter()
                 .any(|item| searches.iter().any(|is_found| is_found(item)))
         });
-        let rows = rows.map(|row| {
+        rows.collect()
+    }
+
+    /// [`Self::rows_about`] with the help of what is in them, and what there is to choose from. `None` if there are none.
+    pub fn text_about(&self, about: &str) -> Option<String> {
+        let mut told = HashSet::new();
+        let rows = self.rows_about(about).into_iter().map(|row| {
             let text = row
                 .iter()
                 .map(|item| item.text())
@@ -162,7 +174,12 @@ impl Outline {
                     item.help.replace('\n', " ")
                 )
             });
-            text + &helps.collect::<String>()
+            let lists = row.iter().filter(|item| !item.choices.is_empty());
+            let lists = lists.map(|item| {
+                let (name, choices) = (item.any_name(), item.choices_text());
+                format!("\n    {name} can be: {choices}")
+            });
+            text + &helps.collect::<String>() + &lists.collect::<String>()
         });
         let rows: Vec<String> = rows.collect();
         (!rows.is_empty()).then(|| rows.join("\n"))
@@ -342,6 +359,34 @@ impl Item {
             .map_or("without a name", String::as_str)
     }
 
+    /// What there is to choose from, in quotes.
+    pub fn choices_text(&self) -> String {
+        const MOST: usize = 40;
+        let names = self.choices.iter().take(MOST);
+        let mut text = names
+            .map(|name| format!("\"{name}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if self.choices.len() > MOST {
+            text += &format!(" and {} more", self.choices.len() - MOST);
+        }
+        text
+    }
+
+    /// Why a list can't be set to `value`, if what is in it is known.
+    pub fn check_choice(&self, value: &str) -> Result<(), String> {
+        let is_it = |choice: &String| choice.eq_ignore_ascii_case(value.trim());
+        // An entry can have a longer name than the list shows for it
+        if self.choices.is_empty() || self.choices.iter().any(is_it) || is_value(value, &self.value)
+        {
+            return Ok(());
+        }
+        let (name, choices) = (&self.name, self.choices_text());
+        Err(format!(
+            "\"{name}\" has no \"{value}\" now. It has: {choices}"
+        ))
+    }
+
     fn text(&self) -> String {
         let Self { name, value, .. } = self;
         let text = match self.role {
@@ -377,6 +422,7 @@ impl Item {
             }
             // Its value isn't known if it only says what goes on
             Role::ProgressIndicator if !name.is_empty() => name.clone(),
+            Role::ComboBox if !name.is_empty() => format!("list \"{name}\" = {value}"),
             _ if name.is_empty() => format!("field = {value}"),
             _ => format!("field \"{name}\" = {value}"),
         };
@@ -459,6 +505,7 @@ fn item(id: NodeId, node: &Node, nodes: &HashMap<NodeId, &Node>, panel: usize) -
         number: node.numeric_value(),
         range: node.min_numeric_value().zip(node.max_numeric_value()),
         is_in_list: false,
+        choices: Vec::new(),
         value: node.value().map(plain).or(number).unwrap_or_default(),
         help: help.map(plain).unwrap_or_default(),
         rect: Rect::from_min_max(
@@ -481,7 +528,7 @@ fn item(id: NodeId, node: &Node, nodes: &HashMap<NodeId, &Node>, panel: usize) -
 }
 
 /// Without the letters of the icon font, which mean nothing to a model.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let is_icon = |c: char| ('\u{e000}'..='\u{f8ff}').contains(&c);
     text.chars()
         .filter(|&c| !is_icon(c))

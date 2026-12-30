@@ -40,19 +40,32 @@ impl PresetPicker {
             // It picks a value, so it looks like the drop-downs below it
             .with_class(egui::ComboBox::CLASS);
         let button = ui.add(button).on_hover_text("Start from a common setup");
-        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, current));
+        button.widget_info(|| {
+            let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Setup");
+            info.current_text_value = Some(current.to_owned());
+            info
+        });
         let just_opened = button.clicked();
         if just_opened {
             self.open = true;
             self.search.clear();
         }
         if !self.open {
+            // A click opens the grid instead. This is for who asks egui to open it as it does a `ComboBox`, such as the
+            // assistant, which wants to know the names
+            egui::Popup::from_response(&button).id(button.id.with("popup")).open_memory(None).show(|ui| {
+                for preset in presets() {
+                    let _ = ui.button(label(&preset));
+                }
+            });
             return None;
         }
 
         let screen = ui.ctx().content_rect().size();
         let size = vec2((screen.x - 80.0).min(1240.0), (screen.y - 100.0).min(760.0)).max(vec2(200.0, 150.0));
         let modal = Modal::new(egui::Id::unique(("preset_picker", id))).show(ui.ctx(), |ui| {
+            // What it is for screen readers and the assistant
+            ui.ctx().accesskit_node_builder(ui.unique_id(), |node| node.set_role(egui::Role::ListBox));
             ui.set_width(size.x);
             let mut presets = presets();
             let columns = (((size.x + GAP) / (TILE_MIN_WIDTH + GAP)) as usize).max(1);

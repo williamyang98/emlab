@@ -193,8 +193,25 @@ without help texts.
 > Cross-section: 5.758 × 3.480 mm, with 141 × 158 cells. Solved for Via (+1 V). Layers: Electric Field Vectors, Voltage V (V)
 > from 0.0000 to 1.0000, Mesh, Analytical Geometry
 
-**What the outline can't tell:** where something is in such a view, and what is in a list that isn't open. The guides
-have to cover those. Of a plot it only has the name, for `read_plot`.
+**What the outline can't tell:** where something is in such a view. The guides have to cover that. Of a plot it only has the name,
+for `read_plot`.
+
+### What is in a closed list
+
+egui only draws the entries of a list while it is open, so nobody knows them before that, not even egui. The assistant opens the list
+for itself, and the user doesn't see it. egui can throw away what it has drawn and draw the frame again (`request_discard`), so one
+frame has three passes:
+
+1. The list opens. egui doesn't show it yet, as it only measures how large it will be.
+2. Now the entries have names, which are kept. The list closes again.
+3. The frame that the user sees, without the list.
+
+This works for every `egui::ComboBox`, so a page has nothing to do for it. The grid of setups isn't one, but opens a list with
+their names if egui is asked to. It is in `engine/app_assistant/src/lists.rs`. `look`
+with `about` tells the entries of the lists that it finds. `propose` and `guide` refuse an entry that isn't there, before the user
+sees anything. If a change before it could bring other entries, that is only known once it was applied.
+
+While the user has a list open, no other is read, as egui only has one open at a time.
 
 ## The plots
 
@@ -283,7 +300,16 @@ its turn, it hears nothing until the user writes again.
 Changes are found by comparing two [outlines](#the-outline), so a page needs nothing for them. egui can't know about solvers. Those are
 reported by the code that runs them, `Following` and `Lazy3d` in `engine/design_runs`, with `report_solver` from
 `engine/visualiser_ui/src/solver_report.rs`. So a page that uses these has nothing to do either. Transmission Line and Via do.
-The Optimiser of Via and the simulation of Phased Array 3D report themselves. PCB Import and Tests don't yet.
+These report themselves, in a line or two where they are drawn:
+
+| Page | Solver | Done means |
+| --- | --- | --- |
+| Via | Optimiser | It has found its best design |
+| Phased Array 3D | 3D | The pattern has settled |
+| PCB Import | Impedance | The profile is of the chosen trace, with the settings and the stackup of now |
+| Tests | Tests, or 2D and 3D on their own tabs | They have run. If they passed is in the table |
+
+"Build & Mesh" of PCB Import doesn't report. It only makes the mesh, and the app stands still until it is there.
 
 A report also says whether the solver is quick, and which button starts it. Quick ones are waited for after each change. Only the
 user starts the others.
@@ -392,7 +418,7 @@ Haiku then got five tasks on three pages, and three of them again after the chan
 | **Improve my via, and teach me how** | At first the step "Optimise" was over before the user pressed it. Then right: S11 went from -9.6 to -14.5 dB |
 | **Compare two drills, in Python** | Right both times. At first, the second file replaced the first |
 | **Steer an antenna array, and compare two tapers** | Right, but it had to find the side lobes among the points of the plot |
-| **A 100 Ω stripline, checked in 3D** | Right. It had to try twice, as it can't see what is in a closed list |
+| **A 100 Ω stripline, checked in 3D** | Right. It had to try twice, as it couldn't see what is in a closed list |
 
 What got in the way, and is changed:
 
@@ -401,7 +427,24 @@ What got in the way, and is changed:
 - **"Taper:" is a text beside two buttons**, and was taken for a control. The answer now shows the buttons.
 - **A choice of two buttons, such as "2.5D" and "3D"**, didn't go back with Undo.
 
-A closed list still only tells what is in it once the user has pressed Apply and the value isn't there.
+After that, the assistant could [read closed lists](#what-is-in-a-closed-list), and all pages reported their solvers. Seven more trials
+with Haiku:
+
+| Task | Result |
+| --- | --- |
+| **A 100 Ω stripline** | Right. First with five proposals, as it built the layers one by one. With the setups in a list, two were enough |
+| **Is the pair on my board 100 Ω?** On PCB Import | Right: about 98 Ω, but 83 Ω at the via |
+| **Do the 2D tests pass here?** On Tests | Right, but it didn't notice a second run that had the same results. Now it does |
+| **Make the antipads of my via square** | It said that a single via has no such choice, and changed nothing |
+| **Try the other antipad shape of a pair** | Right: "slot" instead of "round", and S11 went from -18.2 to -18.8 dB |
+
+What came up:
+
+- **The button with the setups** only had the name of the setup, so nobody could tell that there are others. It is a list called "Setup"
+  now, also for screen readers.
+- **A quick run with the same results looks like no run.** The assistant counts them now.
+- **A setup can rename a control**: "Z0 target" is "Zdiff target" for a pair. If both are in one proposal, it stops halfway, and says so.
+- **The table of the tests has no errors in numbers**, only how many checks passed. To find the worst one, each test has to be opened.
 
 ## What a page has to do
 
@@ -412,7 +455,7 @@ This helps screen readers and tests as much as the assistant:
 2. **An icon alone has a name in words**, which says what it acts on: "Move L1 down". The check above accepts the icon itself as
    a name. So `engine/workbench_app/tests/assistant.rs` opens every tab of the app, and fails if a control has no name, or if two
    buttons or checkboxes of a panel share one. A number without a name fails too, although egui calls it after its unit.
-   The test only sees what shows with the first design, and not what is in closed lists.
+   The test only sees what shows with the first design. Another one there checks that every closed list can be read.
 3. **A setting has a help text that says what it does**, and what a larger or smaller value changes. `setting_row` in
    `engine/visualiser_ui/src/ui/settings.rs` asks for one, and gives the control its name too. No test checks this,
    and some settings of the workbenches still have none.

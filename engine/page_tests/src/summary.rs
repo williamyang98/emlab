@@ -35,6 +35,11 @@ pub(crate) struct Summary {
 }
 
 impl Summary {
+    /// What the button that runs the tests in the table starts with.
+    pub fn run_label(&self) -> &'static str {
+        if self.filter.is_empty() { "Run all" } else { "Run shown" }
+    }
+
     /// `gpu` is the name of the graphics card.
     pub fn ui(&mut self, ui: &mut Ui, rows: &[Row<'_>], progress: Option<Progress>, gpu: &str) -> Option<Action> {
         let mut action = None;
@@ -89,7 +94,7 @@ impl Summary {
                 return;
             }
             let tests = rows::to_run(kept, self.has_long);
-            let what = if self.filter.is_empty() { "Run all" } else { "Run shown" };
+            let what = self.run_label();
             let button = ui::filled_button(icon_text(icons::ICON_PLAY_ARROW, format!("{what} ({})", tests.len())));
             let run = ui
                 .add_enabled(!tests.is_empty(), button)

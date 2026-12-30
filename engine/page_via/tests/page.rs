@@ -511,7 +511,8 @@ fn gpu_the_preset_picker_draws_every_preset_and_applies_the_one_clicked() {
     let design = h.state().page.design();
     let is_first = |preset: &ViaConfig| *design == ViaConfig { resolution_m: design.resolution_m, ..preset.clone() };
     let (first, _) = presets.iter().find(|(_, preset)| is_first(preset)).expect("the page starts with a preset");
-    h.get_by_label(first).click();
+    assert_eq!(h.get_by_label("Setup").value().as_deref(), Some(*first));
+    h.get_by_label("Setup").click();
     h.run_steps(3);
     h.render().unwrap();
     let tiles = &h.state().page.designer().preset_tiles;
@@ -532,7 +533,7 @@ fn gpu_the_preset_picker_draws_every_preset_and_applies_the_one_clicked() {
     let design = h.state().page.design();
     assert_eq!(*design, ViaConfig { resolution_m: design.resolution_m, ..preset.clone() });
     // The picker closed, and its button names the preset now in use
-    h.get_by_label(name);
+    assert_eq!(h.get_by_label("Setup").value().as_deref(), Some(*name));
 }
 
 #[test]

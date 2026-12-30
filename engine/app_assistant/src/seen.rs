@@ -1,5 +1,7 @@
 //! What the model saw last, and what is different since. See "What the user and the solvers do" in the design page.
 
+use std::collections::HashMap;
+
 use egui::{Context, FullOutput, Ui};
 use visualiser_ui::solver_report::{
     SolverReport, SolverState, take_solver_reports, want_solver_reports,
@@ -12,7 +14,11 @@ const MOST_ROWS: usize = 30;
 
 /// Keeps what the solvers of the open page reported in the last pass.
 #[derive(Default)]
-pub(crate) struct Solvers(pub Vec<SolverReport>);
+pub(crate) struct Solvers {
+    reports: Vec<SolverReport>,
+    /// How often each has ended. A quick one can run between two looks at the page.
+    runs: HashMap<&'static str, usize>,
+}
 
 impl egui::Plugin for Solvers {
     fn debug_name(&self) -> &'static str {
@@ -24,7 +30,14 @@ impl egui::Plugin for Solvers {
     }
 
     fn on_end_pass(&mut self, ui: &mut Ui) {
-        self.0 = take_solver_reports(ui.ctx());
+        let now = take_solver_reports(ui.ctx());
+        for solver in self.reports.iter().filter(|old| old.state.is_running()) {
+            let is_it = |now: &&SolverReport| now.name == solver.name && !now.state.is_running();
+            if now.iter().any(|now| is_it(&now)) {
+                *self.runs.entry(solver.name).or_default() += 1;
+            }
+        }
+        self.reports = now;
     }
 }
 
@@ -33,6 +46,8 @@ impl egui::Plugin for Solvers {
 pub struct Seen {
     pub page: Outline,
     pub solvers: Vec<SolverReport>,
+    /// How often each solver has ended so far.
+    pub runs: HashMap<&'static str, usize>,
     /// Where the user is in a guide, if there is one.
     pub guide: Option<String>,
     /// What became of a proposal, if the model doesn't know yet.
@@ -48,10 +63,12 @@ impl Seen {
 
     /// `page` with the solvers as they are now.
     pub(crate) fn new(ctx: &Context, page: Outline) -> Self {
-        let solvers = ctx.with_plugin(|solvers: &mut Solvers| solvers.0.clone());
+        let solvers = |solvers: &mut Solvers| (solvers.reports.clone(), solvers.runs.clone());
+        let (solvers, runs) = ctx.with_plugin(solvers).unwrap_or_default();
         Self {
             page,
-            solvers: solvers.unwrap_or_default(),
+            solvers,
+            runs,
             ..Self::default()
         }
     }
@@ -116,13 +133,24 @@ impl Seen {
                 ));
             }
         }
+        if changes.is_empty() {
+            // Such as tests that were run once more, with the same results
+            let has_run = |solver: &&SolverReport| {
+                before.solver(solver.name).is_some()
+                    && self.runs.get(solver.name) > before.runs.get(solver.name)
+            };
+            let again = self.solvers.iter().filter(has_run);
+            changes.extend(
+                again.map(|solver| format!("{}: ran, now {}", solver.name, solver.state.name())),
+            );
+        }
         changes
     }
 
     /// The `changes` since `before`, with the rows of the page that are different now.
     pub fn text_since(&self, before: &Self, changes: &[String]) -> String {
         let mut text = match changes {
-            [] => "The user changed nothing.".to_owned(),
+            [] => "The settings and the solvers are as you last saw them.".to_owned(),
             _ => format!("Changed since you last looked:\n  {}", changes.join("\n  ")),
         };
         let old = before.page.text();
@@ -181,6 +209,11 @@ mod tests {
         let text = done.text_since(&half, &changes);
         assert!(text.ends_with("Solvers\n  3D: done"), "{text}");
         assert!(done.solver("3d ").is_some());
+        let again = Seen {
+            runs: HashMap::from([("3D", 1)]),
+            ..done.clone()
+        };
+        assert_eq!(again.changes_since(&done), ["3D: ran, now done"]);
         // The solvers of another page aren't news
         assert!(
             done.changes_since(&seen("2.5D", true, SolverState::Done))

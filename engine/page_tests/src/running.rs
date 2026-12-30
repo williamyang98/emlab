@@ -7,7 +7,7 @@ use gpu_common::{
     profiler::{self, ProfileSession, now_ns},
 };
 use test_catalog::{TestId, TestRunner, TestState};
-use visualiser_ui::profiler_panel::SharedProfiler;
+use visualiser_ui::{profiler_panel::SharedProfiler, solver_report::SolverState};
 
 use crate::pacing::Pacer;
 
@@ -82,6 +82,17 @@ impl Running {
         Some(Progress { running, n_done, n_all, part: (n_done as f32 + part) / n_all as f32 })
     }
 
+    /// The tests that were started last. How each went is in the table.
+    pub fn report(&self) -> SolverState {
+        match self.progress() {
+            Some(progress) => {
+                SolverState::Running { fraction: Some(progress.part), is_paused: false, other: None }
+            }
+            None if self.n_started == 0 => SolverState::NotStarted,
+            None => SolverState::Done,
+        }
+    }
+
     pub fn start(&mut self, tests: impl IntoIterator<Item = TestId>) {
         if !self.is_running() {
             self.n_started = 0;
@@ -93,6 +104,7 @@ impl Running {
 
     pub fn stop(&mut self) {
         self.runner.stop();
+        self.n_started = 0;
         self.session = None;
     }
 

@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex};
 use electrostatic_2d_ui::Viewport2d;
 use visualiser_ui::{
     geometry_inspector::GeometryInspector, profiler_panel::SharedProfiler,
-    scene_viewport::SceneViewport, ui::{self, Tone, ViewBar, ViewTab},
+    scene_viewport::SceneViewport, solver_report::report_solver, ui::{self, Tone, ViewBar, ViewTab},
 };
 
 use crate::{
@@ -400,6 +400,7 @@ impl PcbImportPage {
                 PageSubTab::Slice2d => self.field_view_ui(ui),
             }
         });
+        report_solver(ui.ctx(), || self.report());
     }
 }
 

@@ -210,6 +210,10 @@ pub fn check(changes: &[Change], page: &Seen, keeps_design: bool) -> Result<(), 
                 number_for(value, item)?;
             }
             (Some(value), Role::TextInput | Role::ComboBox) => {
+                // A choice before can bring others
+                if !can_be_new {
+                    item.check_choice(value)?;
+                }
                 is_new |= !is_value(value, &item.value);
                 can_be_new |= item.role == Role::ComboBox;
             }
@@ -226,8 +230,10 @@ pub fn check(changes: &[Change], page: &Seen, keeps_design: bool) -> Result<(), 
                 ));
             }
             (None, Role::Button) if item.is_on.is_none() => {
+                // Its name can be longer, such as "Run all (12)"
                 let is_start = |solver: &SolverReport| {
-                    !solver.is_quick && solver.button.is_some_and(|button| button == name)
+                    let button = solver.button.and_then(|button| page.page.control(button));
+                    !solver.is_quick && button.is_some_and(|button| button.id == item.id)
                 };
                 if page.solvers.iter().any(is_start) {
                     return Err(format!(
@@ -723,6 +729,7 @@ mod tests {
                 number: None,
                 range: None,
                 is_in_list: false,
+                choices: Vec::new(),
                 help: String::new(),
                 rect: Rect::ZERO,
                 is_disabled: false,

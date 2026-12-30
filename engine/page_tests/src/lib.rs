@@ -22,6 +22,7 @@ use sim_report::Report;
 use test_catalog::{TestId, TestState};
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
+    solver_report::{SolverReport, report_solver},
     ui::{self, OtherParts, ViewBar, ViewTab, icons},
 };
 
@@ -269,6 +270,12 @@ impl TestsPage {
             Some(Action::Open(id)) => self.open(id, ui.ctx()),
             None => {}
         }
+        report_solver(ui.ctx(), || SolverReport {
+            name: "Tests",
+            is_quick: false,
+            button: Some(self.summary.run_label()),
+            state: self.running.report(),
+        });
         picked
     }
 }

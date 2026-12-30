@@ -336,6 +336,87 @@ fn gpu_a_proposal_is_applied_and_taken_back() {
 }
 
 #[test]
+fn gpu_the_model_knows_what_is_in_a_closed_list() {
+    let mut app = App::new(PageId::TransmissionLine);
+    let row = app.call("look", json!({"about": "Single-ended or differential"})).unwrap();
+    println!("{row}\n");
+    assert!(row.contains("Single-ended or differential can be: \"single-ended\", \"differential\""), "{row}");
+
+    // The setups are a grid with drawings, but have names too
+    let row = app.call("look", json!({"about": "Setup"})).unwrap();
+    assert!(row.contains("list \"Setup\" = Microstrip Single") && row.contains("\"Stripline Differential\""), "{row}");
+    let before = settings(&mut app);
+    let stripline = json!({"changes": [{"control": "Setup", "value": "Stripline Differential"}]});
+    let applied = app.call_while("propose", stripline, |window| window.get_by_label("Apply").click()).unwrap();
+    assert!(applied.contains("\"Setup\": Microstrip Single → Stripline Differential"), "{applied}");
+    let undone = app.call_while("wait_for", json!({}), |window| window.get_by_label("Undo").click()).unwrap();
+    assert!(undone.starts_with("The user took the proposal back with Undo\n"), "{undone}");
+    check_settings(&mut app, &before);
+
+    // The user isn't asked to apply what can't work
+    let change = json!([{"control": "Single-ended or differential", "value": "coplanar"}]);
+    let refused = app.call("propose", json!({"changes": change})).unwrap_err();
+    assert!(refused.contains("has no \"coplanar\" now. It has: \"single-ended\""), "{refused}");
+    let steps = json!([{"control": "Single-ended or differential", "value": "coplanar", "say": "Pick it"}]);
+    assert_eq!(app.call("guide", json!({"steps": steps})).unwrap_err(), refused);
+
+    // Every list of every tab can be read
+    for page in PageId::ALL {
+        app.call("open_tab", json!({"name": page.title()})).unwrap();
+        let lists: Vec<_> = app.outline().items.into_iter().filter(|item| item.role == Role::ComboBox).collect();
+        for list in lists {
+            let row = app.call("look", json!({"about": list.name})).unwrap();
+            assert!(row.contains(&format!("{} can be: ", list.name)), "{}: {row}", page.title());
+        }
+    }
+}
+
+#[test]
+fn gpu_the_impedance_of_a_board_is_told_when_it_is_done() {
+    let mut app = App::new(PageId::PcbImport);
+    let page = app.call("open_tab", json!({"name": "Impedance (2D/2.5D)"})).unwrap();
+    assert!(page.contains("Impedance: not started"), "{page}");
+    // It can take a minute, so only the user starts it
+    let refused = app.call("propose", json!({"changes": [{"control": "Calculate"}]})).unwrap_err();
+    assert!(refused.contains("the card has a button for that"), "{refused}");
+    let done = app.call_while("propose", json!({"changes": [{"control": "Sample step", "value": 2}]}), |window| {
+        window.get_by_label("Apply and calculate").click();
+    });
+    println!("{}\n", done.unwrap());
+    let done = app.call("wait_for", json!({"solver": "Impedance", "seconds": 50})).unwrap();
+    println!("{done}\n");
+    assert!(done.contains("Impedance: done"), "{done}");
+    app.window.get_by_label("Sample step").set_value_accesskit(3.0);
+    let changed = app.call("wait_for", json!({})).unwrap();
+    assert!(changed.contains("Impedance: outdated"), "{changed}");
+}
+
+#[test]
+fn gpu_the_tests_are_told_when_they_are_done() {
+    let mut app = App::new(PageId::Tests);
+    let page = app.call("look", json!({})).unwrap();
+    assert!(page.contains("Tests: not started"), "{page}");
+    let run = app.outline().items.into_iter().find(|item| item.name.starts_with("Run Microstrip")).unwrap();
+    println!("{}", run.name);
+    let done = app.call_while("wait_for", json!({"solver": "Tests", "seconds": 50}), |window| {
+        window.get_by_label(&run.name).click();
+    });
+    println!("{}\n", done.unwrap());
+
+    let page = app.call("open_tab", json!({"name": "2D"})).unwrap();
+    println!("{page}\n");
+    let done = app.call_while("wait_for", json!({"solver": "2D"}), |window| {
+        window.get_by_label("Run Selected").click();
+    });
+    assert!(done.unwrap().contains("2D: done"));
+    app.call("look", json!({})).unwrap();
+    let again = app.call_while("wait_for", json!({}), |window| window.get_by_label("Run Selected").click()).unwrap();
+    assert!(again.contains("2D: ran, now done"), "it has the same result: {again}");
+    let page = app.call("open_tab", json!({"name": "3D FDTD"})).unwrap();
+    assert!(page.contains("3D: done"), "it has the result of the summary: {page}");
+}
+
+#[test]
 fn gpu_a_proposal_can_start_3d() {
     let mut app = App::new(PageId::Via);
     let before = settings(&mut app);

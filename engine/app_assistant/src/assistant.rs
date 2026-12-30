@@ -1,6 +1,7 @@
 //! The tools at work on the running app.
 
 use std::{
+    collections::HashSet,
     fs,
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
@@ -21,8 +22,9 @@ use visualiser_ui::{
 
 use crate::{
     controls::act_on,
-    guide::{Guide, Step},
+    guide::{self, Guide, Step},
     lead::Lead,
+    lists::Lists,
     offer::Offer,
     outline::{Item, Outline, Places},
     proposal::{self, Change, Proposal},
@@ -34,6 +36,8 @@ use crate::{
 
 /// The most points of a curve in an answer.
 const POINTS: usize = 50;
+/// The most lists that `look` tells the entries of. Each takes some frames.
+const MOST_LISTS: usize = 12;
 
 /// `title` with only what every system takes in the name of a file.
 fn file_name(title: &str) -> String {
@@ -63,6 +67,8 @@ pub struct Assistant {
     places: Arc<Mutex<Places>>,
     /// Held while the plots of a frame are collected, as there is one place for them.
     plots: Arc<Mutex<()>>,
+    /// Held while lists are read, for the same reason.
+    reading_lists: Arc<Mutex<()>>,
 }
 
 impl Assistant {
@@ -74,12 +80,14 @@ impl Assistant {
         // After the solvers, as it reads them
         ctx.add_plugin(Lead::default());
         ctx.add_plugin(Offer::default());
+        ctx.add_plugin(Lists::default());
         Self {
             ctx: ctx.clone(),
             plots_folder: plots_folder.into(),
             seen: Arc::default(),
             places: Arc::default(),
             plots: Arc::default(),
+            reading_lists: Arc::default(),
         }
     }
 
@@ -112,7 +120,13 @@ impl Assistant {
         let Some(about) = about else {
             return self.look_at_all();
         };
-        let now = self.see()?;
+        let mut now = self.see()?;
+        let lists: HashSet<NodeId> = {
+            let rows = now.page.rows_about(about).into_iter().flatten();
+            let lists = rows.filter(|item| item.role == Role::ComboBox);
+            lists.map(|item| item.id).take(MOST_LISTS).collect()
+        };
+        self.read_lists(&mut now.page, |item| lists.contains(&item.id))?;
         let found = now.page.text_about(about).ok_or_else(|| {
             format!(
                 "Nothing on this page is about \"{about}\". Call `look` without `about` for all of it, or open \
@@ -159,6 +173,42 @@ impl Assistant {
         })
     }
 
+    /// Finds out what there is to choose from in the lists that are wanted, which takes some frames for each.
+    fn read_lists(&self, page: &mut Outline, is_wanted: impl Fn(&Item) -> bool) -> Result<()> {
+        let is_list = |item: &&mut Item| item.role == Role::ComboBox && is_wanted(item);
+        let mut lists: Vec<&mut Item> = page.items.iter_mut().filter(is_list).collect();
+        if lists.is_empty() {
+            return Ok(());
+        }
+        let _one_at_a_time = lock(&self.reading_lists);
+        let ids: Vec<NodeId> = lists.iter().map(|item| item.id).collect();
+        self.ctx.with_plugin(|lists: &mut Lists| lists.want(ids));
+        // Not for ever, as the user can have one open
+        for _ in 0..3 * lists.len() + 3 {
+            self.outline()?;
+            if self.ctx.with_plugin(|lists: &mut Lists| lists.is_done()) == Some(true) {
+                break;
+            }
+        }
+        let mut found = self.ctx.with_plugin(Lists::take).unwrap_or_default();
+        for item in &mut lists {
+            item.choices = found.remove(&item.id).unwrap_or_default();
+        }
+        Ok(())
+    }
+
+    /// [`Self::read_lists`] of those that `names` mean.
+    fn read_lists_of<'a>(
+        &self,
+        page: &mut Outline,
+        names: impl Iterator<Item = &'a String>,
+    ) -> Result<()> {
+        let ids: HashSet<NodeId> = names
+            .filter_map(|name| page.control(name).map(|item| item.id))
+            .collect();
+        self.read_lists(page, |item| ids.contains(&item.id))
+    }
+
     /// Where `control` is, which isn't on the page, or what else it could mean. Empty if nothing is like it.
     pub(crate) fn hint(&self, page: &Outline, control: &str) -> String {
         let mut texts = page.items.iter().filter(|item| item.role == Role::Label);
@@ -191,7 +241,9 @@ impl Assistant {
         }
         self.check_not_at_work()?;
         // What is there before the user begins
-        let now = self.see()?;
+        let mut now = self.see()?;
+        self.read_lists_of(&mut now.page, steps.iter().map(|step| &step.control))?;
+        guide::check(&steps, &now.page)?;
         lock(&self.seen).get_or_insert(now);
         self.ctx.with_plugin(Offer::clear);
         self.ctx
@@ -227,8 +279,9 @@ impl Assistant {
         // The page gives out copies if it keeps its design
         want_copies(&self.ctx);
         self.see()?;
-        let now = self.see()?;
+        let mut now = self.see()?;
         let keeps_design = !take_copies(&self.ctx).is_empty();
+        self.read_lists_of(&mut now.page, changes.iter().map(|change| &change.control))?;
         proposal::check(&changes, &now, keeps_design).map_err(|why| {
             let missing = changes.iter().map(|change| &change.control);
             let missing = missing

@@ -12,6 +12,7 @@ use electrostatic_2d_ui::{
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
     report::Report,
+    solver_report::{SolverReport, SolverState, report_solver},
     ui::{self, MetricRow, OtherParts, Tone, ViewTab, icons},
 };
 
@@ -97,6 +98,17 @@ impl Tests2dDriver {
     /// Whether the fields of `id` are there to be drawn.
     fn is_solved(&self, id: Scenario2dId) -> bool {
         self.solved.as_ref().is_some_and(|run| run.id == id)
+    }
+
+    /// How the selected test is doing. While several run, it is each of them in turn.
+    fn report(&self) -> SolverReport {
+        let state = match self.outcomes.get(&self.selected) {
+            _ if self.is_running() => SolverState::Running { fraction: None, is_paused: false, other: None },
+            Some(ScenarioOutcome::Done(_)) => SolverState::Done,
+            Some(ScenarioOutcome::Error(why)) => SolverState::Failed(why.clone()),
+            None => SolverState::NotStarted,
+        };
+        SolverReport { name: "2D", is_quick: true, button: Some("Run Selected"), state }
     }
 
     fn status_badge(&self, id: Scenario2dId) -> (&'static str, Tone) {
@@ -342,6 +354,7 @@ impl Tests2dPage {
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         self.shell.ui(ui);
+        report_solver(ui.ctx(), || self.shell.driver().report());
     }
 }
 
