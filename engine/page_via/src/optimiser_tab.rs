@@ -7,7 +7,7 @@ use via_design::{
 };
 use pcb_stackup::LengthUnit;
 use visualiser_ui::{
-    solver_report::SolverReport,
+    solver_report::{SolverReport, Starts},
     ui::{self, Tone},
 };
 
@@ -241,7 +241,7 @@ impl ViaPage {
             let is_paused = self.going_3d().is_some_and(|going| going.is_paused);
             self.optimiser_3d.runs.state(design, is_paused)
         };
-        SolverReport { name: "Optimiser", is_quick, button: Some(OPTIMISE), state }
+        SolverReport { name: "Optimiser", is_quick, starts: Starts::With(OPTIMISE), state }
     }
 
     pub(crate) fn optimiser_ui(&mut self, ui: &mut egui::Ui) {

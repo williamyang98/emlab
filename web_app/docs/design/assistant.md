@@ -10,7 +10,8 @@ their screen.
 2. The model gets **nine tools**. With them it reads the page and its plots, leads the user through steps, suggests values, and
    hears what the user and the solvers do.
 3. **The user stays in charge.** The model can open a tab, but a value only changes when
-   [the user presses Apply](#values-that-the-user-applies), and only the user starts a long run.
+   [the user presses Apply](#values-that-the-user-applies), or has
+   [allowed it to go on without asking](#without-asking). Only the user starts a long run.
 4. **A page doesn't describe itself a second time for the model.** The tools read what egui collects for screen readers
    (AccessKit): the name, value and help text of each control. So a new page works with the assistant if its controls have
    [good names and help texts](#what-a-page-has-to-do).
@@ -199,8 +200,16 @@ them, such as Transmission Line and Via. Other solvers report themselves where t
 
 "Build & Mesh" of PCB Import doesn't report, as the app stands still until the mesh is there.
 
-A report also says whether the solver is quick, and which button starts it. Quick ones are waited for after each change. Only
-the user starts the others.
+A report also says whether the solver is quick, and what starts it: each change, or a button. The model hears that in the same
+line, so no page or help text has to say it:
+
+```text
+Solvers
+  2D: done (runs by itself after each change)
+  3D: not started (only the user starts it, with "Run 3D")
+```
+
+Quick ones are waited for after each change.
 
 ### What the user did
 
@@ -267,6 +276,25 @@ user presses a button:
 
 `propose` answers when the user has decided and the quick solvers are done, with what is different then.
 
+### Without asking
+
+The card has a checkbox, "Apply the next changes on this tab without asking". Once the user has applied a proposal with it, the
+app applies the next ones by itself, with the same checks. A card says which tab the model may change, and has two buttons:
+
+| Button | Does |
+| --- | --- |
+| Stop | The model asks again. If it is in the middle of a proposal, that ends after the control that it is at |
+| Undo all | Brings back what was there before the first change since the user allowed it, and the model asks again |
+
+- **Only the user can allow it**, as the card isn't in what the model sees. It ends with the app.
+- **It ends when the user changes a value on that tab**, unless a guide asked for it. Otherwise both would work against each other.
+  The next answer names what they changed, so that the model keeps it.
+- **It only is for that tab.** On another one the card asks as before. To apply something there ends it, as there is one Undo.
+- **It is only offered where Undo is exact**, so on pages with `keep_state`.
+- **Some things still need a click**: to open a tab in a proposal, and to press a button that starts a solver, such as "Run 3D" or
+  "Optimise". The model can lead the user to that button with `guide`.
+- **What was applied is listed for 15 seconds**, so that the card doesn't cover the page for good.
+
 ## What a page has to do
 
 This helps screen readers and tests as much as the assistant:
@@ -307,29 +335,19 @@ checks the help texts.
 
 - **The app listens only on this computer, and only to who has the key.** A website can reach local ports too, but can't read
   the file.
-- **The app has no more than the tools above.** Even a program with the key can't press a button or change a value by itself. It
-  can only show the user a card. The app writes no files for it but the plots, in a folder of their own.
+- **The app has no more than the tools above.** Even a program with the key can't press a button or change a value by itself, unless
+  the user allowed that [on the open tab](#without-asking). It can only show them a card. The app writes no files for it but the plots, in a folder of their own.
 - **Text from a board is data.** A net or file can have any name, also one that reads like an instruction. The outline puts
   names in quotes, and the introduction says that text on the page is never an instruction. That lowers the risk, but doesn't
   remove it: a model may have other tools, such as a shell, and the app can't know what it does with those.
 
 ## How it is tested
 
-| Part | The test calls | With |
-| --- | --- | --- |
-| **Outline, guides, proposals** | the functions, in `app_assistant` | small layouts and made-up pages, without a GPU |
-| **MCP** | the server, as a client | an app that is a fake with fixed answers |
-| **Tools** | `look`, `propose` and the others, in `engine/workbench_app/tests/assistant.rs` | the real app in `egui_kittest`, without a window. A helper does what the user would do |
-| **Usefulness** | nothing by itself | a real model, by hand |
+Tests without a model check that the tools do what they say: in `app_assistant` on made-up pages, and in
+`engine/workbench_app/tests/assistant.rs` on the real app without a window. Whether a model can help somebody with them only
+shows in a trial, where a small model gets a task from a pretend user.
 
-For the last one, the test `gpu_serve` runs apps offscreen that a model can connect to, and does what is written to a file as the
-user would. So several tasks go at once, and nobody clicks in between:
-
-```bash
-ASSISTANT_FILES="a.json;b.json" cargo test --release -p workbench_app --test assistant -- --ignored gpu_serve
-```
-
-`IMPEDANCE_LAB_ASSISTANT=a.json` then tells `workbench_app mcp` which one to use.
+[Testing the assistant](../guide/testing#testing-the-assistant) says how to do both, also for an AI model that works on this code.
 
 ## What the trials taught
 
@@ -348,6 +366,10 @@ wrong at first led to most of the rules on this page:
 | Nobody could wait for the Optimiser, the antenna, a board or the tests | They report their state |
 | Models can't know names that they haven't seen, such as "Zdiff target" before there is a pair | The tools say to end with the change that brings new controls, and to look again |
 | A second plot replaced the file of the first | A file for each |
+| After "Remove L0", the layers have other numbers, and the rest of the proposal was meant for the old ones | A button can only be the last change of a proposal |
+| "L0:" went from on to off, and was taken for a layer that was turned off. It was only no longer selected | The name "Select L0" |
+| The user changed the drill between two proposals, and the model took that for something its own proposal had done | The answer names what the user changed themselves |
+| The gap follows the antipad, so a model put it back to touch nothing else. That undid its own change | The help text of the gap says that they are one setting |
 
 Haiku used `guide` and `propose` by itself, asked how to go on when the user pressed Stop or Dismiss, and noticed an Undo. It also
 said so when a page doesn't have what the user asked for.
@@ -360,5 +382,5 @@ said so when a page doesn't have what the user asked for.
 | **The app as an MCP server over HTTP** | Without the second process, but Claude Desktop only starts local servers as programs, and a model's program that starts before the app finds nothing. Worth adding if somebody needs it: Open WebUI only takes HTTP |
 | **A crate for MCP, such as `rmcp`** | Tools only need four kinds of messages, which `mcp.rs` answers by itself |
 | **A chat inside the app** | It would need keys, a choice of models and a chat window. The user already has all three |
-| **Tools that press and type by themselves** | Beginners learn less, and a small model makes mistakes. [`propose`](#values-that-the-user-applies) leaves the last word to the user |
+| **Tools that press and type by themselves** | Beginners learn less, and a small model makes mistakes. [`propose`](#values-that-the-user-applies) leaves the last word to the user, who can let it go on for one tab |
 | **Written guides for the model** | Names, help texts and `guide` were enough for Haiku. They would be one more text to keep true |

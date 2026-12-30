@@ -1,7 +1,7 @@
 //! The assistant on the whole app, offscreen.
 #![cfg(not(target_arch = "wasm32"))]
 
-use std::{thread, time::{Duration, Instant}};
+use std::{io::Write as _, thread, time::{Duration, Instant}};
 
 use app_assistant::{Assistant, outline::{Item, Outline}, tools::Answer};
 use egui::accesskit::Role;
@@ -163,7 +163,8 @@ fn gpu_the_model_hears_what_the_user_and_the_solvers_do_to_a_line() {
         window.get_by_label("W on L1").set_value_accesskit(mm);
     };
     let page = app.call("look", json!({})).unwrap();
-    assert!(page.contains("Solvers\n  2D: done\n  3D: not started"), "{page}");
+    let solvers = "Solvers\n  2D: done (runs by itself after each change)\n  3D: not started (only the user starts it";
+    assert!(page.contains(solvers), "{page}");
     let nothing = app.call("wait_for", json!({"seconds": 1})).unwrap();
     assert!(nothing.starts_with("Not yet: the user has changed nothing"), "{nothing}");
 
@@ -197,7 +198,7 @@ fn gpu_the_model_hears_what_the_user_and_the_solvers_do_to_a_line() {
 fn gpu_a_plot_is_saved_for_a_script() {
     let mut app = App::new(PageId::Via);
     let page = app.call("look", json!({})).unwrap();
-    assert!(page.contains("Solvers\n  2.5D: done\n  3D: not started"), "{page}");
+    assert!(page.contains("Solvers\n  2.5D: done (runs by itself after each change)\n  3D: not started ("), "{page}");
     app.call("open_tab", json!({"name": "Measurements"})).unwrap();
     let saved = app.call("export_plot", json!({"name": "TDR"})).unwrap();
     println!("{saved}\n");
@@ -333,6 +334,111 @@ fn gpu_a_proposal_is_applied_and_taken_back() {
         |window| window.get_by_label("Dismiss").click(),
     );
     assert!(dismissed.unwrap().starts_with("The user dismissed the proposal"));
+}
+
+const WITHOUT_ASKING: &str = "Apply the next changes on this tab without asking";
+
+/// Applies a change of the width with the tick, so that the next ones need no click.
+fn allow_without_asking(app: &mut App) {
+    let first = json!({"changes": [{"control": "W on L1", "value": 0.3}]});
+    let allowed = app.call_while("propose", first, |window| {
+        window.get_by_label(WITHOUT_ASKING).click();
+        window.run_steps(3);
+        window.get_by_label("Apply").click();
+    });
+    let allowed = allowed.unwrap();
+    assert!(allowed.starts_with("The user applied the proposal. They let you go on"), "{allowed}");
+}
+
+fn allow_without_asking_again(app: &mut App) {
+    let next = json!({"changes": [{"control": "W on L1", "value": 0.4}]});
+    let next = app.call_while("propose", next, |window| {
+        window.get_by_label("Undo all");
+        window.get_by_label(WITHOUT_ASKING).click();
+        window.run_steps(3);
+        window.get_by_label("Apply").click();
+    });
+    assert!(next.unwrap().contains("without asking"));
+}
+
+#[test]
+fn gpu_the_user_can_let_the_model_apply_without_asking() {
+    let mut app = App::new(PageId::TransmissionLine);
+    let before = settings(&mut app);
+    allow_without_asking(&mut app);
+    let page = app.call("look", json!({})).unwrap();
+    assert!(!page.contains("without asking"), "the card isn't for the model: {page}");
+
+    let pair = json!({"say": "A pair with 90 Ω.", "changes": [
+        {"control": "Single-ended or differential", "value": "differential"},
+        {"control": "Zdiff target", "value": 90},
+        {"control": "Find S"},
+    ]});
+    let applied = app.call("propose", pair).unwrap();
+    println!("{applied}\n");
+    assert!(applied.starts_with("It is applied, as the user lets you"), "{applied}");
+    assert!(applied.contains("Zdiff (Ω) | 90.0") && applied.contains("lead them to \"Run 3D\""), "{applied}");
+    let refused = app.call("propose", json!({"changes": [{"control": "Run 3D"}]})).unwrap_err();
+    assert!(refused.contains("only the user starts a solver"), "{refused}");
+
+    // A guide has a card beside it, and what the user does there is what the model wants
+    let steps = json!({"steps": [{"control": "Loss at", "value": "5", "say": "Set it to 5."}]});
+    let guided = app.call_while("guide", steps, |window| {
+        window.get_by_label("Undo all");
+        window.get_by_label("Loss at").set_value_accesskit(5.0);
+    });
+    assert!(guided.unwrap().starts_with("The user is through the guide"));
+    let again = app.call("propose", json!({"changes": [{"control": "W on L1", "value": 0.2}]})).unwrap();
+    assert!(again.starts_with("It is applied"), "{again}");
+
+    let undone = app.call_while("wait_for", json!({}), |window| window.get_by_label("Undo all").click()).unwrap();
+    println!("{undone}\n");
+    assert!(undone.starts_with("The user took back all that was applied on this tab with Undo all. The user decides"));
+    check_settings(&mut app, &before);
+    app.window.get_by_label("W on L1").set_value_accesskit(0.5);
+    app.window.run_steps(20);
+    let top = app.outline().items.into_iter().find(|item| item.name == "Top width on L1").unwrap();
+    assert!((top.number.unwrap() - 0.475).abs() < 0.001, "it follows the width again: {top:?}");
+    let asked = json!({"changes": [{"control": "W on L1", "value": 0.2}]});
+    let asked = app.call_while("propose", asked, |window| window.get_by_label("Dismiss").click()).unwrap();
+    assert!(asked.starts_with("The user dismissed"), "{asked}");
+}
+
+#[test]
+fn gpu_the_model_asks_again_after_stop_or_a_change_of_the_user() {
+    let mut app = App::new(PageId::TransmissionLine);
+    let before = settings(&mut app);
+    allow_without_asking(&mut app);
+    let stopped = app.call_while("wait_for", json!({}), |window| window.get_by_label("Stop").click()).unwrap();
+    assert!(stopped.starts_with("The user decides about each proposal again"), "{stopped}");
+
+    // Undo all is still there while the next one is asked, and is for that too
+    allow_without_asking_again(&mut app);
+    app.window.get_by_label("W on L1").set_value_accesskit(0.6);
+    for _ in 0..4 {
+        app.window.run_steps(5);
+        thread::sleep(Duration::from_millis(100));
+    }
+    app.window.get_by_label_contains("as you changed something");
+    let next = json!({"changes": [{"control": "W on L1", "value": 0.2}]});
+    let next = app.call_while("propose", next, |window| window.get_by_label("Apply").click()).unwrap();
+    assert!(next.starts_with("The user applied the proposal. Before that, they made changes of their own"), "{next}");
+    assert!(next.lines().next().unwrap().contains("→ 0.6"), "{next}");
+    app.call_while("wait_for", json!({}), |window| window.get_by_label("Undo all").click()).unwrap();
+    check_settings(&mut app, &before);
+
+    // Only on that tab, and what it is told there can't be undone from another
+    allow_without_asking(&mut app);
+    app.call("open_tab", json!({"name": "Via"})).unwrap();
+    let other = json!({"changes": [{"control": "Antipad on L0", "value": 1.5}]});
+    let other = app.call_while("propose", other, |window| {
+        window.get_by_label_contains("The assistant may change Transmission Line › Calculator");
+        window.get_by_label("Undo all");
+        window.get_by_label("Dismiss").click();
+    });
+    assert!(other.unwrap().starts_with("The user dismissed"));
+    app.call_while("wait_for", json!({}), |window| window.get_by_label("Undo all").click()).unwrap();
+    check_settings(&mut app, &before);
 }
 
 #[test]
@@ -483,7 +589,10 @@ fn gpu_a_steered_antenna_is_told_once_it_has_settled() {
 /// `at Step 2 of 5` are only done if the window shows that.
 fn act_as_user(file: &std::path::Path, window: &mut Harness<'static, WorkbenchApp>) {
     let Ok(todo) = std::fs::read_to_string(file) else { return };
-    std::fs::remove_file(file).unwrap();
+    // Something else can have it open for a moment, such as a virus scanner. It is done in the next frame then
+    if std::fs::remove_file(file).is_err() {
+        return;
+    }
     let mut is_there = true;
     for line in todo.lines() {
         if let Some(label) = line.strip_prefix("at ") {
@@ -502,7 +611,11 @@ fn act_as_user(file: &std::path::Path, window: &mut Harness<'static, WorkbenchAp
         };
         let part = || window.query_all_by_label_contains(name).find(has_name);
         match (what, window.query_all_by_label(name).next().or_else(part)) {
-            (_, None) => println!("the user can't find {name}"),
+            (_, None) => {
+                let log = file.with_extension("log");
+                let mut log = std::fs::File::options().create(true).append(true).open(log).unwrap();
+                writeln!(log, "The user can't find \"{name}\"").unwrap();
+            }
             ("set", Some(field)) => field.set_value_accesskit(value.parse().unwrap()),
             (_, Some(control)) => control.click_accesskit(),
         }

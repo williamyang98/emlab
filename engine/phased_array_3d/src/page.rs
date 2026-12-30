@@ -21,7 +21,7 @@ use visualiser_ui::{
     overlays::SceneOverlay,
     plot_panel::{PolarPlotState, render_polar_plot},
     report::{InfoRow, MetricCheck, MetricStatus, PolarPlotData, PolarPlotSeries, RadiationPattern3D},
-    solver_report::{SolverReport, SolverState, report_solver},
+    solver_report::{SolverReport, SolverState, Starts, report_solver},
     ui::{
         self, Actions, Dock, LengthSetting, LengthUnit, Mesher3dFields, MetricRow, TabId, TabSpec,
         ViewId, ViewSpec, icons,
@@ -221,7 +221,7 @@ impl PhasedArray3dDriver {
             None if self.auto_stop_on_settle && self.steps_until_auto_stop == 0 => SolverState::Done,
             None => running(true),
         };
-        SolverReport { name: "3D", is_quick: self.auto_stop_on_settle, button: None, state }
+        SolverReport { name: "3D", is_quick: self.auto_stop_on_settle, starts: Starts::ByItself, state }
     }
 
     /// Compares the last pattern with the new direction, and runs until the array settles on it.

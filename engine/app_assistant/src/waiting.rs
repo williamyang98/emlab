@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{assistant::Assistant, lead::Lead, offer::Offer, proposal::Phase, tools::Result};
+use crate::{assistant::Assistant, lead::Lead, offer::Offer, tools::Result};
 
 /// How long a call waits, unless the model asks for something else.
 pub(crate) const WAIT: Duration = Duration::from_secs(30);
@@ -31,20 +31,19 @@ impl Assistant {
         let start = Instant::now();
         let mut now = self.see()?;
         let before = lock(&self.seen).get_or_insert_with(|| now.clone()).clone();
-        let first = self.offer().map(|(number, ..)| number);
+        let first = self.offer().map(|news| news.number);
         loop {
             // It is told here in full
             now.proposal = None;
-            let offer = self.offer().filter(|(number, ..)| Some(*number) == first);
-            let Some((_, proposal, is_over)) = offer else {
+            let offer = self.offer().filter(|news| Some(news.number) == first);
+            let Some(news) = offer else {
                 return Ok(now.with_solvers(
                     "Another proposal or guide took the place of this one".to_owned(),
                 ));
             };
-            let text = proposal.text();
-            if is_over {
-                let phase: Phase = proposal.phase();
-                self.ctx.with_plugin(|offer: &mut Offer| offer.tell(phase));
+            let text = &news.text;
+            if news.is_over {
+                self.ctx.with_plugin(|offer: &mut Offer| offer.tell(&news));
                 // With what the last change did
                 now = self.see()?;
                 let changes = now.changes_since(&before);

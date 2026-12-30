@@ -9,6 +9,7 @@ How tests are organised across Rust, `egui_kittest`, Python, proofs, and the web
 | Rust CPU | Unit, mesher, math, config, 2D solvers | No | No | Yes | Default |
 | Rust UI (headless) | `egui_kittest` layout, input, state, labels | No | No | Yes | Default |
 | Rust UI (GPU) | `egui_kittest` PNG snapshots & pixel/callback probes | Yes | No | No | `--skip gpu_` (`UPDATE_SNAPSHOTS=1`) |
+| Rust UI (assistant) | The [assistant's tools](#testing-the-assistant) on the whole app | Yes | No | No | `-p workbench_app --test assistant` |
 | Rust GPU (quick) | Shaders, FDTD pipelines, scenario catalog | Yes | No | No | `--skip gpu_` |
 | Rust GPU (slow) | Long accuracy/convergence runs (>1 min) | Yes | No | No | `#[ignore]`; run with `-- --ignored` |
 | Python (`em_lab_py`) | Bindings, `rf_math`, designs, `test_docs.py` | Mostly | `test_window.py` only | No (`mypy` only) | `EM_LAB_SKIP_WINDOW_TESTS=1` |
@@ -138,6 +139,92 @@ For any GPU `egui_kittest` test, enable `visualiser_ui = { path = "../visualiser
 
 - Never hardcode `wgpu::Backends::VULKAN` — `gpu_setup()` and `shared_render_state()` rank adapters across all native backends (excluding `BROWSER_WEBGPU`), preferring discrete/integrated GPUs over software adapters.
 - `shared_render_state()` shares one `(Instance, Adapter, Device, Queue)` via `OnceLock` across parallel tests in a binary (creating a fresh `RenderState` per test) to avoid `Device(Lost)` on Vulkan.
+
+### Testing the assistant
+
+The [assistant](../design/assistant) lets the user's AI model see the app and suggest values, over MCP. Two questions need two kinds
+of tests:
+
+- **Do the tools do what they say?** Tests without a model answer that. They give the same answer each time.
+- **Can a model help somebody with them?** Only [a trial with a model](#trials-with-a-model) shows what is missing or misunderstood.
+  Its answers differ each time, so it is no test that can fail, and never runs by itself.
+
+#### Without a model
+
+```bash
+# The outline, guides, proposals and the MCP messages. No GPU, so also on CI
+cargo test --release -p app_assistant
+
+# The tools on the real app, offscreen
+cargo test --release -p workbench_app --test assistant
+```
+
+| To check | Write the test in | How |
+| --- | --- | --- |
+| What a step or a proposal does next | `app_assistant/src/guide.rs`, `proposal.rs` | A made-up page, as a list of items. Time is a number that the test counts up |
+| What a layout looks like as text | `app_assistant/src/outline.rs` | A small layout in `egui_kittest`, and its text |
+| What the server says to an AI program | `app_assistant/src/mcp.rs` | Lines of JSON in and out, with an app that is a fake |
+| A tool on a page | `workbench_app/tests/assistant.rs` | `App::call` calls it on a thread, as it waits for frames that the test draws. `App::call_while` also does what the user does meanwhile, such as a click on Apply |
+| That a new page works with it | Nothing to write | `gpu_every_page_has_names` opens every tab of every page |
+
+- **Check what the user has, not only the answer.** After Undo, all settings have to be as before. The answer can say so and be wrong.
+- **Check what must not happen too**: that a solver isn't started, and that the card isn't in what the model sees.
+
+#### Trials with a model
+
+A strong model runs the trial and changes the code. A small and cheap one plays the assistant, as it stumbles over what a strong
+one works out by itself, and is closer to a local model. It only gets the app, not the code. This works for a person with an AI
+program too.
+
+1. **Start apps without a window**, one for each task. They run until the first of the files is deleted. The build replaces
+   `target/release/workbench_app`, so copy it if you want to go on building:
+
+   ```bash
+   ASSISTANT_FILES="<folder>/a.json;<folder>/b.json" \
+     cargo test --release -p workbench_app --test assistant -- --ignored gpu_serve --nocapture
+   ```
+
+2. **Let the small model use one.** An AI program can start `workbench_app mcp` with `IMPEDANCE_LAB_ASSISTANT=<folder>/a.json`. A
+   subagent often can't add an MCP server, but can run commands:
+
+   ```bash
+   python engine/workbench_app/tests/assistant_trial.py <folder>/a.json intro
+   python engine/workbench_app/tests/assistant_trial.py <folder>/a.json look '{"about": "Z0"}'
+   ```
+
+   `WORKBENCH_APP` names the copy of the program from the first step.
+
+3. **The script is also the user.** It presses Apply, and does the steps of a guide while the tool waits. `a.json.plan` has a line
+   for each proposal if they should do something else, such as `Dismiss`, or `tick, Apply` to let the model go on without asking.
+   To step in by hand:
+
+   ```bash
+   python engine/workbench_app/tests/assistant_trial.py <folder>/a.json user "click Stop"
+   ```
+
+   It says so if there is no control with that name.
+
+4. **Read `a.json.log`, not only the report.** It has each call with its answer, and what the user did. Models often don't notice
+   what went wrong, or name another reason for it.
+5. **Turn what you find into a test without a model**, then fix it, and give the same task to a new subagent that knows nothing of
+   the first try.
+
+What to tell the small model:
+
+> You are the assistant that a user has connected to the desktop app Impedance Lab. Use only these commands: *the ones above, and*
+> `tell "<text>"`, *which is all that the user sees of you*. Don't read any files of the project. The user writes: "*the task*". Do
+> that, and tell the user the result. Then report to me: the result with its numbers, what you did, what the user did, and what in
+> the tools or their answers was confusing or in your way.
+
+- **Write the task as a user would**, who doesn't know the names of the controls: "I need 100 ohm between two ground planes". Not
+  "set `Zdiff target`".
+- **Know the right answer before**, or work it out in the log. A report can sound right with numbers of an older design.
+- **Vary the user**: one who dismisses, presses Stop, opens another page, or asks for what the app can't do.
+- **Three or four tasks at once** are enough to see what comes up again. What only one model says once may be chance.
+- **Let the small model have no more than the app.** With the code at hand, it finds its way around what the tools don't say.
+
+What such trials have found is in [the design page](../design/assistant#what-the-trials-taught). Add a line there if a trial changes a
+rule, not a report of each.
 
 ### Standalone GPU tests
 

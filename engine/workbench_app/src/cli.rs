@@ -12,7 +12,8 @@ pub struct Cli {
     /// plots, and pictures of it. It can also wait until you change something or a
     /// solver is finished. It can point at a control, lead you
     /// through steps with a card for each, and open a tab. It can suggest values, which
-    /// only change when you press Apply. It can't press anything else.
+    /// only change when you press Apply. There you can also let it apply the next ones
+    /// without asking, until you press Stop. Only you start 3D and other long runs.
     ///
     /// If it needs the numbers of a plot for a script, the app saves them in
     /// `.impedance-lab/plots` in your home folder.

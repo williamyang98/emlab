@@ -92,7 +92,7 @@ impl Seen {
         let solvers = self
             .solvers
             .iter()
-            .map(|solver| format!("\n  {}: {}", solver.name, solver.state.text()));
+            .map(|solver| format!("\n  {}", solver.text()));
         format!("{text}\n\nSolvers{}", solvers.collect::<String>())
     }
 
@@ -171,6 +171,8 @@ impl Seen {
 
 #[cfg(test)]
 mod tests {
+    use visualiser_ui::solver_report::Starts;
+
     use super::*;
 
     fn seen(name: &'static str, is_quick: bool, state: SolverState) -> Seen {
@@ -178,7 +180,7 @@ mod tests {
             solvers: vec![SolverReport {
                 name,
                 is_quick,
-                button: None,
+                starts: Starts::ByItself,
                 state,
             }],
             ..Seen::default()
@@ -207,7 +209,7 @@ mod tests {
         let changes = done.changes_since(&half);
         assert_eq!(changes, ["3D: running → done"]);
         let text = done.text_since(&half, &changes);
-        assert!(text.ends_with("Solvers\n  3D: done"), "{text}");
+        assert!(text.contains("Solvers\n  3D: done ("), "{text}");
         assert!(done.solver("3d ").is_some());
         let again = Seen {
             runs: HashMap::from([("3D", 1)]),

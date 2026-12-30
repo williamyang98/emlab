@@ -4,7 +4,6 @@
 use egui::accesskit::{NodeId, Role};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use visualiser_ui::solver_report::SolverReport;
 
 use crate::{
     outline::{Item, Outline},
@@ -137,6 +136,33 @@ pub struct Proposal {
     has_run: Option<Start>,
     rows: Vec<Row>,
     run: Option<Start>,
+    /// Undo goes back to before others that were applied earlier too.
+    is_chained: bool,
+    /// The user lets the model apply without asking.
+    is_by_itself: bool,
+}
+
+/// Whether such a control holds a value that somebody sets, and not what is selected or shown.
+pub(crate) fn is_setting(role: Role) -> bool {
+    matches!(
+        role,
+        Role::SpinButton | Role::Slider | Role::ComboBox | Role::CheckBox | Role::TextInput
+    )
+}
+
+/// Whether `item` starts a solver. Quick ones only count if `with_quick`.
+fn starts_solver(item: &Item, page: &Seen, with_quick: bool) -> bool {
+    page.solvers.iter().any(|solver| {
+        // Its name can be longer, such as "Run all (12)"
+        let button = solver.button().and_then(|button| page.page.control(button));
+        (with_quick || !solver.is_quick) && button.is_some_and(|button| button.id == item.id)
+    })
+}
+
+/// The tabs that are open, the pages first.
+fn open_tabs(page: &Outline) -> Vec<String> {
+    let open = page.tabs().filter(|tab| tab.is_on == Some(true));
+    open.map(|tab| tab.name.clone()).collect()
 }
 
 fn is_number(item: &Item) -> bool {
@@ -188,7 +214,15 @@ pub fn check(changes: &[Change], page: &Seen, keeps_design: bool) -> Result<(), 
     // A choice before can bring controls that aren't there yet
     let mut can_be_new = false;
     let mut is_new = false;
+    let mut pressed: Option<&str> = None;
     for change in changes {
+        // After "Remove L0", "L2" can be another layer, and the wrong one would be set without a word
+        if let Some(pressed) = pressed {
+            return Err(format!(
+                "\"{pressed}\" is a button, and what comes after it can have another name then. End with it, look \
+                 at what it did, and send the rest after that"
+            ));
+        }
         let name = &change.control;
         let Some(item) = page.page.control(name) else {
             if !can_be_new {
@@ -230,12 +264,7 @@ pub fn check(changes: &[Change], page: &Seen, keeps_design: bool) -> Result<(), 
                 ));
             }
             (None, Role::Button) if item.is_on.is_none() => {
-                // Its name can be longer, such as "Run all (12)"
-                let is_start = |solver: &SolverReport| {
-                    let button = solver.button.and_then(|button| page.page.control(button));
-                    !solver.is_quick && button.is_some_and(|button| button.id == item.id)
-                };
-                if page.solvers.iter().any(is_start) {
+                if starts_solver(item, page, false) {
                     return Err(format!(
                         "Leave out \"{name}\": the card has a button for that, as only the user starts a solver"
                     ));
@@ -245,7 +274,7 @@ pub fn check(changes: &[Change], page: &Seen, keeps_design: bool) -> Result<(), 
                         "Undo couldn't take back \"{name}\" on this page. Use `guide`, so that the user presses it"
                     ));
                 }
-                (can_be_new, is_new) = (true, true);
+                (pressed, is_new) = (Some(name.as_str()), true);
             }
             // One of several buttons, such as "2.5D | 3D"
             (None, Role::Button) => {
@@ -264,11 +293,10 @@ pub fn check(changes: &[Change], page: &Seen, keeps_design: bool) -> Result<(), 
 
 impl Proposal {
     pub fn new(changes: Vec<Change>, say: String, page: &Seen) -> Self {
-        let tabs = page.page.tabs().filter(|tab| tab.is_on == Some(true));
         let mut proposal = Self {
             say,
             changes,
-            tabs: tabs.map(|tab| tab.name.clone()).collect(),
+            tabs: open_tabs(&page.page),
             phase: Phase::Asked,
             jobs: Vec::new(),
             attempt: None,
@@ -278,9 +306,67 @@ impl Proposal {
             has_run: None,
             rows: Vec::new(),
             run: None,
+            is_chained: false,
+            is_by_itself: false,
         };
         proposal.follow(page, 0.0);
         proposal
+    }
+
+    /// Makes Undo go back to before `last`, which was applied. Only if this one is for the same tab, as only that is put
+    /// back.
+    pub fn continue_from(&mut self, last: &Self) {
+        if self.phase == Phase::Asked && self.tabs == last.tabs {
+            self.before = last.before.clone();
+            self.old = last.old.clone();
+            self.is_chained = true;
+        }
+    }
+
+    /// The tab that it is for, after those that it is in.
+    pub fn place(&self) -> String {
+        self.tabs.join(" › ")
+    }
+
+    /// Whether `page` has the tab open that it is for.
+    pub fn is_for(&self, page: &Outline) -> bool {
+        open_tabs(page) == self.tabs
+    }
+
+    pub fn is_chained(&self) -> bool {
+        self.is_chained
+    }
+
+    pub fn is_by_itself(&self) -> bool {
+        self.is_by_itself
+    }
+
+    /// Whether the user has to agree, even if they let the model apply by itself: it opens a tab or starts a solver.
+    pub fn needs_user(&self, page: &Seen) -> bool {
+        self.changes.iter().any(|change| {
+            let item = page.page.control(&change.control);
+            item.is_some_and(|item| item.role == Role::Tab || starts_solver(item, page, true))
+        })
+    }
+
+    /// Applies it without asking.
+    pub fn apply_by_itself(&mut self) {
+        self.is_by_itself = true;
+        self.apply(None);
+    }
+
+    /// Ends after the change that it is at. Undo still takes back what was done.
+    pub fn halt(&mut self) {
+        let is_setting = matches!(
+            self.jobs.last(),
+            Some(Job::Copy | Job::Open(_) | Job::Set(..))
+        );
+        if self.phase != Phase::Applying || !is_setting {
+            return;
+        }
+        let current = self.jobs.pop();
+        self.jobs = [Job::Settle].into_iter().chain(current).collect();
+        self.problem = Some("the user pressed Stop".to_owned());
     }
 
     pub fn phase(&self) -> Phase {
@@ -317,7 +403,8 @@ impl Proposal {
         if self.phase != Phase::Asked {
             return;
         }
-        let mut jobs = vec![Job::Copy];
+        // The copy from before the first one stays
+        let mut jobs = Vec::from_iter((!self.is_chained).then_some(Job::Copy));
         jobs.extend(self.changes.iter().map(|change| {
             let aim = change.value.clone().map_or(Aim::Press, Aim::Text);
             Job::Set(change.control.clone(), aim)
@@ -409,7 +496,7 @@ impl Proposal {
         });
         self.rows = rows.collect();
         let mut starts = page.solvers.iter().filter_map(|solver| {
-            let button = solver.button.filter(|_| !solver.is_quick)?;
+            let button = solver.button().filter(|_| !solver.is_quick)?;
             let name = solver.name;
             Some(Start {
                 solver: name,
@@ -430,12 +517,6 @@ impl Proposal {
         }
         self.phase = Phase::Undone;
         // Rows can be selected by what was done, which is no setting
-        let is_setting = |role| {
-            matches!(
-                role,
-                Role::SpinButton | Role::Slider | Role::ComboBox | Role::CheckBox | Role::TextInput
-            )
-        };
         let left = page.page.changes_of(&self.before, is_setting);
         if !left.is_empty() {
             self.problem = Some(format!("Still different from before: {}", left.join(", ")));
@@ -519,6 +600,13 @@ impl Proposal {
                 false => Step::Wait,
             };
         };
+        // Those that weren't there when it was checked
+        if *aim == Aim::Press && self.phase == Phase::Applying {
+            let is_tab = self.is_by_itself && item.role == Role::Tab;
+            if is_tab || starts_solver(item, page, self.is_by_itself) {
+                return Step::Fail(format!("only the user presses \"{name}\""), None);
+            }
+        }
         let shown = set_to(item);
         let is_met = match aim {
             Aim::Press => item.is_on == Some(true),
@@ -614,6 +702,20 @@ impl Proposal {
         if self.phase != Phase::Applying || (*aim == Aim::Press && !is_choice) {
             return;
         }
+        let first;
+        let item = if self.is_chained {
+            // What it was before the first of them. What wasn't there then goes away with the rest
+            if self.old.iter().any(|(old, _)| old == name) {
+                return;
+            }
+            let Some(item) = self.before.control(name) else {
+                return;
+            };
+            first = item.clone();
+            &first
+        } else {
+            item
+        };
         let old = match item.number {
             Some(number) => Aim::Number(number),
             None => Aim::Text(set_to(item)),
@@ -654,6 +756,17 @@ impl Proposal {
         match self.phase {
             Phase::Asked => "The user hasn't decided about the proposal".to_owned(),
             Phase::Applying => "The changes are being applied".to_owned(),
+            Phase::Applied if self.is_by_itself => match problem {
+                Some(why) => format!("It was applied without asking, but stopped there: {why}"),
+                None => {
+                    let start = self.run.map(|Start { solver, button }| {
+                        format!(". Only the user can start {solver}: lead them to \"{button}\" with `guide` if needed")
+                    });
+                    "It is applied, as the user lets you do that on this tab without asking"
+                        .to_owned()
+                        + &start.unwrap_or_default()
+                }
+            },
             Phase::Applied => match (problem, self.has_run) {
                 (Some(why), _) => {
                     format!(
@@ -668,7 +781,13 @@ impl Proposal {
             Phase::Undoing => "The changes are being taken back".to_owned(),
             Phase::Undone => {
                 let problem = problem.map(|why| format!(". {why}")).unwrap_or_default();
-                format!("The user took the proposal back with Undo{problem}")
+                if self.is_chained || self.is_by_itself {
+                    format!(
+                        "The user took back all that was applied on this tab with Undo all{problem}"
+                    )
+                } else {
+                    format!("The user took the proposal back with Undo{problem}")
+                }
             }
             Phase::Dismissed => "The user dismissed the proposal".to_owned(),
         }
@@ -686,7 +805,7 @@ enum Step {
 #[cfg(test)]
 mod tests {
     use egui::Rect;
-    use visualiser_ui::solver_report::{SolverReport, SolverState};
+    use visualiser_ui::solver_report::{SolverReport, SolverState, Starts};
 
     use super::*;
 
@@ -761,7 +880,7 @@ mod tests {
             let solver = SolverReport {
                 name: "3D",
                 is_quick: false,
-                button: Some("Run 3D"),
+                starts: Starts::With("Run 3D"),
                 state: self.state.clone(),
             };
             Seen {
@@ -835,6 +954,73 @@ mod tests {
     }
 
     #[test]
+    fn undo_goes_back_to_before_the_first_of_several() {
+        let mut page = Page::new();
+        let mut first = proposal(&[("Kind", "pair"), ("W", "0.5")], &page);
+        first.apply(None);
+        page.follow(&mut first);
+        let mut second = proposal(&[("W", "0.7"), ("S", "0.4")], &page);
+        second.continue_from(&first);
+        second.apply_by_itself();
+        page.follow(&mut second);
+        assert_eq!((page.is_pair, page.width, page.gap), (true, 0.7, 0.4));
+        let text = second.text();
+        assert!(
+            text.contains("without asking") && text.contains("lead them to \"Run 3D\""),
+            "{text}"
+        );
+        second.undo();
+        // As if the page kept nothing
+        page.copy = Some((page.width, page.is_pair, page.gap));
+        page.follow(&mut second);
+        assert_eq!((page.is_pair, page.width), (false, 0.342));
+        assert_eq!(second.problem(), None);
+        assert!(second.text().contains("Undo all"), "{second:?}");
+    }
+
+    #[test]
+    fn stop_ends_it_after_the_change_that_it_is_at() {
+        let mut page = Page::new();
+        let mut stopped = proposal(&[("Kind", "pair"), ("W", "0.5"), ("S", "0.4")], &page);
+        stopped.apply_by_itself();
+        while !page.is_open {
+            if let Some(act) = stopped.follow(&page.seen(), page.now_s) {
+                page.act(act);
+            }
+        }
+        stopped.halt();
+        page.follow(&mut stopped);
+        assert_eq!(
+            (page.is_pair, page.is_open, page.width),
+            (true, false, 0.342)
+        );
+        assert!(
+            stopped.text().contains("the user pressed Stop"),
+            "{stopped:?}"
+        );
+        stopped.undo();
+        page.follow(&mut stopped);
+        assert!(!page.is_pair);
+    }
+
+    #[test]
+    fn a_solver_still_needs_the_user() {
+        let mut page = Page {
+            is_pair: true,
+            ..Page::new()
+        };
+        assert!(proposal(&[("W", "0.5"), ("Run 3D", "")], &page).needs_user(&page.seen()));
+        assert!(!proposal(&[("W", "0.5"), ("Find S", "")], &page).needs_user(&page.seen()));
+        // Even if it got past the check, as when a change before brings the button
+        let mut sneaky = proposal(&[("W", "0.5"), ("Run 3D", "")], &page);
+        sneaky.apply_by_itself();
+        page.follow(&mut sneaky);
+        assert_eq!(page.state, SolverState::NotStarted);
+        let problem = sneaky.problem().unwrap();
+        assert!(problem.contains("only the user presses"), "{problem}");
+    }
+
+    #[test]
     fn a_page_that_keeps_nothing_goes_back_through_its_controls() {
         let mut page = Page::new();
         let mut proposal = proposal(&[("Kind", "pair"), ("W", "0.5"), ("S", "0.4")], &page);
@@ -902,7 +1088,9 @@ mod tests {
             ..Page::new()
         }
         .seen();
-        check(&changes(&[("Find S", "")]), &pair, true).unwrap();
+        check(&changes(&[("W", "0.5"), ("Find S", "")]), &pair, true).unwrap();
+        let refused = check(&changes(&[("Find S", ""), ("W", "0.5")]), &pair, true).unwrap_err();
+        assert!(refused.contains("End with it"), "{refused}");
         let refused = check(&changes(&[("Find S", "")]), &pair, false).unwrap_err();
         assert!(refused.contains("Undo couldn't take back"), "{refused}");
     }

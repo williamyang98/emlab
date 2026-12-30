@@ -11,9 +11,44 @@ pub struct SolverReport {
     pub name: &'static str,
     /// Whether it only takes a moment, so that anybody may start it and can wait for it.
     pub is_quick: bool,
-    /// The button that starts it, if there is one.
-    pub button: Option<&'static str>,
+    pub starts: Starts,
     pub state: SolverState,
+}
+
+/// What makes a solver run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Starts {
+    /// Each change of what it solves.
+    ByItself,
+    /// The button with this name.
+    With(&'static str),
+    /// Several controls, which say so themselves.
+    Elsewhere,
+}
+
+impl SolverReport {
+    /// The button that starts it, if there is one.
+    pub fn button(&self) -> Option<&'static str> {
+        match self.starts {
+            Starts::With(button) => Some(button),
+            Starts::ByItself | Starts::Elsewhere => None,
+        }
+    }
+
+    /// How it is doing, and what makes it run again, in a line.
+    pub fn text(&self) -> String {
+        let mut text = format!("{}: {}", self.name, self.state.text());
+        if self.state.is_running() || matches!(self.state, SolverState::Impossible(_)) {
+            return text;
+        }
+        text += &match self.starts {
+            Starts::ByItself => " (runs by itself after each change)".to_owned(),
+            Starts::With(button) if self.is_quick => format!(" (starts with \"{button}\")"),
+            Starts::With(button) => format!(" (only the user starts it, with \"{button}\")"),
+            Starts::Elsewhere => String::new(),
+        };
+        text
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -128,7 +163,16 @@ mod tests {
     #[test]
     fn nothing_is_asked_until_somebody_wants_to_know() {
         let ctx = Context::default();
-        let report = || SolverReport { name: "2D", is_quick: true, button: None, state: SolverState::Done };
+        let report =
+            || SolverReport { name: "2D", is_quick: true, starts: Starts::ByItself, state: SolverState::Done };
+        assert_eq!(report().text(), "2D: done (runs by itself after each change)");
+        let slow = SolverReport {
+            name: "3D",
+            is_quick: false,
+            starts: Starts::With("Run 3D"),
+            state: SolverState::NotStarted,
+        };
+        assert_eq!(slow.text(), "3D: not started (only the user starts it, with \"Run 3D\")");
         report_solver(&ctx, || unreachable!("nobody asked"));
         want_solver_reports(&ctx);
         report_solver(&ctx, report);

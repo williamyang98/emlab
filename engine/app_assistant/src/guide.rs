@@ -350,7 +350,7 @@ impl Guide {
 #[cfg(test)]
 mod tests {
     use egui::Rect;
-    use visualiser_ui::solver_report::{SolverReport, SolverState};
+    use visualiser_ui::solver_report::{SolverReport, SolverState, Starts};
 
     use super::*;
     use crate::outline::Outline;
@@ -482,7 +482,7 @@ mod tests {
             solvers: vec![SolverReport {
                 name: "3D",
                 is_quick: false,
-                button: Some("Run 3D"),
+                starts: Starts::With("Run 3D"),
                 state,
             }],
             ..page(vec![item(Role::Button, button, "", None)])
@@ -522,7 +522,7 @@ mod tests {
             solvers: vec![SolverReport {
                 name: "Optimiser",
                 is_quick: true,
-                button: Some("Optimise"),
+                starts: Starts::With("Optimise"),
                 state,
             }],
             ..page(vec![item(Role::Button, "Optimise", "", None)])

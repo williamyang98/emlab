@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use egui::{
-    Align, Context, FullOutput, Label, Layout, RawInput, Response, RichText, Ui, Vec2,
+    Align, Context, FullOutput, Label, Layout, RawInput, Rect, Response, RichText, Ui, Vec2,
     accesskit::{Action, NodeId},
 };
 use visualiser_ui::ui::{Palette, Tone, filled_button, icon_text, icons, tone_label, tone_text};
@@ -37,6 +37,8 @@ pub(crate) struct Lead {
     ring: Option<(usize, NodeId, f64)>,
     scroll_to: Option<NodeId>,
     card_size: Vec2,
+    /// The card and the control of the step, as they are on the screen.
+    shown: Vec<Rect>,
 }
 
 impl Lead {
@@ -52,6 +54,11 @@ impl Lead {
     /// Something else takes its place.
     pub fn clear(&mut self) {
         (self.guide, self.number) = (None, self.number + 1);
+    }
+
+    /// What nothing else should cover. Empty if the user isn't on a guide.
+    pub fn shown(&self) -> &[Rect] {
+        &self.shown
     }
 
     /// The guide with its number, until the model knows how it ended.
@@ -90,6 +97,7 @@ impl egui::Plugin for Lead {
     }
 
     fn on_end_pass(&mut self, ui: &mut Ui) {
+        self.shown.clear();
         let Some(guide) = &mut self.guide else {
             return;
         };
@@ -119,10 +127,12 @@ impl egui::Plugin for Lead {
             Tone::Active
         };
         let id = "assistant_guide_card";
-        let wants_to_see = show_card(&ctx, id, tone, &mut self.card_size, shown, |ui| {
+        self.shown.extend(shown);
+        let card = show_card(&ctx, id, tone, &mut self.card_size, &self.shown, |ui| {
             card_ui(ui, guide, tone, now_s, is_hidden)
         });
-        if wants_to_see {
+        self.shown.push(card.response.rect);
+        if card.inner {
             self.scroll_to = guide.node();
         }
         // Whether a step is done also depends on the time

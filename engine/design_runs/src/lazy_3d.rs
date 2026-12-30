@@ -5,7 +5,7 @@ use pcb_stackup::LengthUnit;
 use visualiser_ui::{
     app::VisualiserUi,
     profiler_panel::SharedProfiler,
-    solver_report::{SolverReport, SolverState, report_solver},
+    solver_report::{SolverReport, SolverState, Starts, report_solver},
     ui::{self, OtherParts, icon_text, icons},
 };
 
@@ -74,7 +74,7 @@ impl<S: Solver3d> Lazy3d<S> {
     pub fn follow_in(&mut self, ctx: &egui::Context, design: &S::Design, unit: LengthUnit) {
         self.sync(design, unit);
         report_solver(ctx, || {
-            SolverReport { name: "3D", is_quick: false, button: Some(RUN_3D), state: self.state(design, unit) }
+            SolverReport { name: "3D", is_quick: false, starts: Starts::With(RUN_3D), state: self.state(design, unit) }
         });
     }
 

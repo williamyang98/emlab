@@ -25,7 +25,7 @@ use crate::{
     guide::{self, Guide, Step},
     lead::Lead,
     lists::Lists,
-    offer::Offer,
+    offer::{News, Offer},
     outline::{Item, Outline, Places},
     proposal::{self, Change, Proposal},
     ring::Ring,
@@ -144,13 +144,10 @@ impl Assistant {
         let told = now.guide.clone();
         let decided = now.proposal.clone();
         self.ctx.with_plugin(|offer: &mut Offer| {
-            let shown = offer
-                .untold()
-                .map(|(_, proposal, _)| (proposal.phase(), proposal.text()));
-            if let Some((phase, text)) = shown
-                && decided.as_ref() == Some(&text)
+            if let Some(news) = offer.untold()
+                && decided.as_ref() == Some(&news.text)
             {
-                offer.tell(phase);
+                offer.tell(&news);
             }
         });
         self.ctx.with_plugin(|lead: &mut Lead| {
@@ -168,7 +165,7 @@ impl Assistant {
         lock(&self.places).note(&page);
         Ok(Seen {
             guide: self.lead().map(|(_, guide)| guide.text()),
-            proposal: self.offer().map(|(_, proposal, _)| proposal.text()),
+            proposal: self.offer().map(|news| news.text),
             ..Seen::new(&self.ctx, page)
         })
     }
@@ -252,21 +249,17 @@ impl Assistant {
         self.wait_for_guide(WAIT)
     }
 
-    /// The proposal that the user has, with its number, and whether they are done with it.
-    pub(crate) fn offer(&self) -> Option<(u64, Proposal, bool)> {
-        let offer = |offer: &mut Offer| {
-            let (number, proposal, is_over) = offer.untold()?;
-            Some((number, proposal.clone(), is_over))
-        };
-        self.ctx.with_plugin(offer).flatten()
+    /// What the model doesn't know yet of the proposal that the user has.
+    pub(crate) fn offer(&self) -> Option<News> {
+        self.ctx
+            .with_plugin(|offer: &mut Offer| offer.untold())
+            .flatten()
     }
 
     /// To stop halfway would leave some of the changes there, without Undo.
     fn check_not_at_work(&self) -> Result<()> {
         match self.offer() {
-            Some((_, proposal, _)) if proposal.is_at_work() => {
-                Err(format!("{}. Call `wait_for` first", proposal.text()))
-            }
+            Some(news) if news.is_at_work => Err(format!("{}. Call `wait_for` first", news.text)),
             _ => Ok(()),
         }
     }
@@ -290,10 +283,10 @@ impl Assistant {
             why + &missing.map_or_else(String::new, |name| self.hint(&now.page, name))
         })?;
         let proposal = Proposal::new(changes, say.to_owned(), &now);
-        lock(&self.seen).get_or_insert(now);
+        lock(&self.seen).get_or_insert_with(|| now.clone());
         self.ctx.with_plugin(Lead::clear);
         self.ctx
-            .with_plugin(|offer: &mut Offer| offer.start(proposal));
+            .with_plugin(|offer: &mut Offer| offer.start(proposal, &now, keeps_design));
         self.ctx.request_repaint();
         self.wait_for_proposal(WAIT)
     }

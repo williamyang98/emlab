@@ -150,9 +150,11 @@ pub const TOOLS: &[Tool] = &[
         name: "propose",
         help: "Suggests values to the user, on a card that shows them beside those on the page. The user applies all \
                of them or none, and can undo it. The card also has a button to run a slow solver such as 3D after \
-               that, so leave \"Run 3D\" out. If a change adds or renames controls, such as \"differential\" or \
-               another \"Setup\", end with it, look, and send the rest after that. It answers when the user has decided and \
-               the quick solvers are done, with what is different then. If it answers \"Not yet\", call `wait_for`.",
+               that, so leave \"Run 3D\" out. A button such as \"Find W\" can only come last. If a change adds or \
+               renames controls, such as \"differential\" or another \"Setup\", end with it, look, and send the rest \
+               after that. It answers when the user has decided and the quick solvers are done, with what is \
+               different then. If it answers \"Not yet\", call `wait_for`. \
+               The user can let you apply the next ones without asking, which the answer then says.",
         inputs: &[
             Input::list("changes", "What to set, in this order", Change::schema).needed(),
             Input::text(

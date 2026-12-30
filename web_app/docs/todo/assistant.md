@@ -11,7 +11,7 @@ A user can ask their own AI model about the desktop app. How that works is in
   start. Where: `link::serve` in `engine/app_assistant`, called in `engine/workbench_app/src/main.rs`. Done when
   somebody can connect a model without a command line for the app.
 - **No small local model has tried it since it got better.** The first version was too hard for Qwen3.5 9B, and all good results
-  since then are from Haiku. Where: the test `gpu_serve`, see [how it is tested](../design/assistant#how-it-is-tested). Done when
+  since then are from Haiku. Where: the test `gpu_serve`, see [Trials with a model](../guide/testing#trials-with-a-model). Done when
   it is written down which is the smallest model that gets a line to 50 Ω for a beginner. If names, help texts and `guide`
   aren't enough for it, a written guide for each page is the next thing to try.
 

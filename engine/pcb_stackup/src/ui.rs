@@ -407,6 +407,8 @@ fn layer_list_ui(
                 let prefix = format!("L{idx}:");
                 if ui
                     .selectable_label(is_selected, egui::RichText::new(prefix).weak())
+                    .accessible_name(format!("Select L{idx}"))
+                    .on_hover_text("Highlight this layer. It changes nothing in the design")
                     .clicked()
                 {
                     *selected_layer = Some(idx);

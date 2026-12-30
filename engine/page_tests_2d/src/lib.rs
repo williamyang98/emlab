@@ -12,7 +12,7 @@ use electrostatic_2d_ui::{
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
     report::Report,
-    solver_report::{SolverReport, SolverState, report_solver},
+    solver_report::{SolverReport, SolverState, Starts, report_solver},
     ui::{self, MetricRow, OtherParts, Tone, ViewTab, icons},
 };
 
@@ -108,7 +108,7 @@ impl Tests2dDriver {
             Some(ScenarioOutcome::Error(why)) => SolverState::Failed(why.clone()),
             None => SolverState::NotStarted,
         };
-        SolverReport { name: "2D", is_quick: true, button: Some("Run Selected"), state }
+        SolverReport { name: "2D", is_quick: true, starts: Starts::With("Run Selected"), state }
     }
 
     fn status_badge(&self, id: Scenario2dId) -> (&'static str, Tone) {

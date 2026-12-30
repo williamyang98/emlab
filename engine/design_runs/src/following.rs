@@ -1,7 +1,7 @@
 //! The results of a quick solver, which follow the design. Draws nothing.
 
 use gpu_common::profiler::{ProfileSession, session as profile_session};
-use visualiser_ui::solver_report::{SolverReport, SolverState, report_solver};
+use visualiser_ui::solver_report::{SolverReport, SolverState, Starts, report_solver};
 
 use crate::status::Fit;
 
@@ -69,7 +69,7 @@ impl<S: QuickSolver> Following<S> {
         let repaint = ctx.clone();
         self.follow(design, ctx.input(|i| i.time), move || repaint.request_repaint());
         report_solver(ctx, || {
-            SolverReport { name: S::NAME, is_quick: true, button: None, state: self.state(design) }
+            SolverReport { name: S::NAME, is_quick: true, starts: Starts::ByItself, state: self.state(design) }
         });
     }
 

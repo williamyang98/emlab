@@ -1,6 +1,6 @@
 //! Lets the user's own AI model see the running app and point at its controls, so that somebody new can ask it how to
-//! use the app. It can suggest values, but only the user can apply them. The only files that it writes are the plots
-//! that the model asks for.
+//! use the app. It can suggest values, but only applies them if the user agrees. The only files that it writes are
+//! the plots that the model asks for.
 //!
 //! - [`outline`] turns the AccessKit tree of a page into text. It needs no window.
 //! - [`seen`] tells what is different since the model last looked.

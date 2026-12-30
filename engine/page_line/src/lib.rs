@@ -28,7 +28,7 @@ use visualiser_ui::{
     kept_state::keep_state,
     driver::SimSource as _,
     profiler_panel::SharedProfiler,
-    solver_report::{SolverReport, SolverState, report_solver},
+    solver_report::{SolverReport, SolverState, Starts, report_solver},
     ui::{self, OtherParts, PartView, ViewBar, ViewTab, theme},
 };
 
@@ -345,7 +345,7 @@ impl LinePage {
             // So that nobody takes the size from before for the one that it finds
             let state = SolverState::Running { fraction: None, is_paused: false, other: None };
             report_solver(&ctx, || {
-                SolverReport { name: "Size search", is_quick: true, button: None, state }
+                SolverReport { name: "Size search", is_quick: true, starts: Starts::Elsewhere, state }
             });
         }
         self.quick.follow_in(&ctx, &self.design);

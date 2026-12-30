@@ -3,7 +3,7 @@
 use gpu_common::profiler::{self, ProfileSession};
 use job_pool::{JobHandle, Priority, Shared, submit_with};
 use visualiser_ui::{
-    solver_report::{SolverReport, SolverState},
+    solver_report::{SolverReport, SolverState, Starts},
     ui::{self, CalculateAction, Tone},
 };
 
@@ -492,7 +492,7 @@ impl PcbImportPage {
                 Some(_) => SolverState::Done,
             }
         };
-        SolverReport { name: "Impedance", is_quick: false, button: Some("Calculate"), state }
+        SolverReport { name: "Impedance", is_quick: false, starts: Starts::With("Calculate"), state }
     }
 
     /// Which nets count as ground.

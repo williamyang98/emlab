@@ -59,7 +59,7 @@ const COPPER: [Column; 8] = [
         title: "Gap",
         unit: Unit::Size,
         help: "The antipad as the distance from the via to the ground copper: from the pad, or from the barrel \
-               without one",
+               without one. The two are one setting: if you change one, the other follows.",
         width: [40.0, 84.0],
     },
     // The buttons of the selected layer
@@ -583,6 +583,10 @@ fn gap_cell(ui: &mut Ui, config: &mut ViaConfig, layer: usize, selected: &mut Op
     let unit = fields.unit;
     fields.watch_as(ui, Editing::PadGap { layer }, |ui| {
         let (response, edited) = length(ui, unit, is_own, gap_m, 0.05e-3..=3.0e-3);
+        let response = response.on_hover_text(format!(
+            "From the via's copper to the edge of the antipad. It is the same setting as \"Antipad on L{layer}\": if you \
+             change one, the other follows"
+        ));
         name(&response, format!("Gap on L{layer}"));
         select_with(&response, layer, selected);
         if let Some(gap_m) = edited {

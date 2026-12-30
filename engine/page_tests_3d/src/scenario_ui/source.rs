@@ -9,7 +9,7 @@ use visualiser_ui::{
     overlays::SceneOverlay,
     probe_readback::ProbeReadback,
     report::RadiationPattern3D,
-    solver_report::{SolverReport, SolverState},
+    solver_report::{SolverReport, SolverState, Starts},
 };
 
 use super::{
@@ -274,7 +274,7 @@ impl ScenarioDriver {
         } else {
             SolverState::NotStarted
         };
-        SolverReport { name: "3D", is_quick: false, button: Some("Run to Target"), state }
+        SolverReport { name: "3D", is_quick: false, starts: Starts::With("Run to Target"), state }
     }
 
     /// Keeps one profiler session open per run (when `profile_runs` is checked), so the profiler

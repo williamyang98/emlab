@@ -1,7 +1,8 @@
 //! The card that a guide or a proposal shows to the user.
 
 use egui::{
-    Align2, Area, Context, Frame, Id, Margin, Order, Rect, Stroke, Ui, Vec2, accesskit::Role, vec2,
+    Align2, Area, Context, Frame, Id, InnerResponse, Margin, Order, Rect, Stroke, Ui, Vec2,
+    accesskit::Role, vec2,
 };
 use visualiser_ui::ui::{Palette, Tone};
 
@@ -11,26 +12,35 @@ const WIDTH: f32 = 420.0;
 /// Above the status bar that some pages have, and below the tabs.
 const MARGIN: f32 = 48.0;
 
-/// Shows a card at the bottom of the window, or at the top if it would cover `avoid` there. `size` is that of the card
-/// in the last frame.
+/// Shows a card at the bottom of the window. If it would cover one of `avoid` there, it is at the top, or else below one
+/// of them. `size` is that of the card in the last frame.
 pub(crate) fn show_card<R>(
     ctx: &Context,
     id: &'static str,
     tone: Tone,
     size: &mut Vec2,
-    avoid: Option<Rect>,
+    avoid: &[Rect],
     add_contents: impl FnOnce(&mut Ui) -> R,
-) -> R {
+) -> InnerResponse<R> {
     let window = ctx.content_rect();
-    let at_bottom = Align2::CENTER_BOTTOM
-        .align_size_within_rect(*size, window)
-        .translate(vec2(0.0, -MARGIN));
-    let is_covered = avoid.is_some_and(|rect| rect.expand(12.0).intersects(at_bottom));
-    let (side, offset) = if is_covered {
-        (Align2::CENTER_TOP, MARGIN)
-    } else {
-        (Align2::CENTER_BOTTOM, -MARGIN)
+    let is_free = |(side, offset): &(Align2, f32)| {
+        let place = side.align_size_within_rect(*size, window);
+        let place = place.translate(vec2(0.0, *offset));
+        !avoid.iter().any(|rect| rect.expand(12.0).intersects(place))
     };
+    let (bottom, top) = (
+        (Align2::CENTER_BOTTOM, -MARGIN),
+        (Align2::CENTER_TOP, MARGIN),
+    );
+    let below = avoid
+        .iter()
+        .map(|rect| (Align2::CENTER_TOP, rect.bottom() + 13.0 - window.top()));
+    // What has to be avoided can be all over the window
+    let (side, offset) = [bottom, top]
+        .into_iter()
+        .chain(below)
+        .find(is_free)
+        .unwrap_or(top);
     let card = Area::new(Id::unique(id))
         .order(Order::Foreground)
         .anchor(side, vec2(0.0, offset))
@@ -49,5 +59,5 @@ pub(crate) fn show_card<R>(
                 .inner
         });
     *size = card.response.rect.size();
-    card.inner
+    card
 }
