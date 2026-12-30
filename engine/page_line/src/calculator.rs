@@ -145,7 +145,6 @@ impl LinePage {
         let target = self.design.targets()[0];
         let help = "What the search buttons beside the sizes aim for";
         ui::number_row(ui, &format!("{} target", target.name()), help, false, self.goals.field(target));
-        self.loss_frequency_ui(ui);
     }
 
     pub(crate) fn loss_frequency_ui(&mut self, ui: &mut egui::Ui) {
@@ -154,7 +153,7 @@ impl LinePage {
         ui::number_row(ui, "Loss at", "The frequency of the loss", false, number.suffix(" GHz"));
     }
 
-    fn table_ui(&self, ui: &mut egui::Ui, status: &Status) {
+    fn table_ui(&mut self, ui: &mut egui::Ui, status: &Status) {
         let dark = ui.visuals().dark_mode;
         let numbers = self.quick.results().filter(|_| self.quick_is_same_kind()).map(LineNumbers::from);
         let quick = numbers.map(|numbers| numbers.modes);
@@ -171,9 +170,14 @@ impl LinePage {
             is_current,
         });
         let modes = [quick, fdtd.map(|run| run.results.modes())];
-        let mut rows = mode_rows(&self.design, &modes);
+        let rows = mode_rows(&self.design, &modes);
         let measured = fdtd.map(|run| run.results.signal_loss());
-        rows.extend(loss_rows(&self.design, numbers, measured, self.loss_ghz * 1e9));
+        ui::comparison_table(ui, COLUMN_WIDTH, &columns, &rows);
+
+        ui.separator();
+
+        self.loss_frequency_ui(ui);
+        let rows = loss_rows(&self.design, numbers, measured, self.loss_ghz * 1e9);
         ui::comparison_table(ui, COLUMN_WIDTH, &columns, &rows);
     }
 
