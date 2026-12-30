@@ -5,11 +5,13 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-use pcb_import::{CopperShape, FeatureRole, PcbBoard, PcbImportError, Polarity, triangulate::polygon_signed_area};
+use pcb_import::{
+    CopperShape, FeatureRole, PcbBoard, PcbImportError, Polarity, board::CopperLayer, triangulate::polygon_signed_area,
+};
 
 /// A net with a pour of at least this area has a plane (square metres). Smaller ones are pads and
 /// teardrops drawn as pours.
-const MIN_PLANE_AREA_M2: f64 = 25.0e-6;
+pub(crate) const MIN_PLANE_AREA_M2: f64 = 25.0e-6;
 
 /// The nets that count as ground in an analysis (0 V), from [`TraceConfig::reference_nets`](crate::TraceConfig::reference_nets).
 ///
@@ -80,19 +82,23 @@ pub fn reference_nets(board: &PcbBoard) -> Vec<String> {
 pub fn plane_nets(board: &PcbBoard) -> Vec<String> {
     let mut largest_m2: BTreeMap<&str, f64> = BTreeMap::new();
     for layer in &board.layers {
-        let mut areas_m2: BTreeMap<&str, f64> = BTreeMap::new();
-        for feat in layer.features.iter().filter(|f| f.role == FeatureRole::Pour && f.polarity == Polarity::Dark) {
-            if let Some(net) = feat.net.as_deref() {
-                *areas_m2.entry(net).or_default() += pour_area_m2(&feat.shape);
-            }
-        }
-        for (net, area_m2) in areas_m2 {
+        for (net, area_m2) in pour_areas_m2(layer) {
+            let Some(net) = net else { continue };
             let largest = largest_m2.entry(net).or_default();
             *largest = largest.max(area_m2);
         }
     }
     largest_m2.retain(|_, area_m2| *area_m2 >= MIN_PLANE_AREA_M2);
     largest_m2.into_keys().map(str::to_owned).collect()
+}
+
+/// How much pour each net has on `layer`, before anything is cut out of it.
+pub(crate) fn pour_areas_m2(layer: &CopperLayer) -> BTreeMap<Option<&str>, f64> {
+    let mut areas_m2 = BTreeMap::new();
+    for feat in layer.features.iter().filter(|f| f.role == FeatureRole::Pour && f.polarity == Polarity::Dark) {
+        *areas_m2.entry(feat.net.as_deref()).or_default() += pour_area_m2(&feat.shape);
+    }
+    areas_m2
 }
 
 fn pour_area_m2(shape: &CopperShape) -> f64 {

@@ -1,0 +1,16 @@
+trace F.Cu from=0,0 to=6,0 width=0.34 net=SIG1 feature=0
+trace F.Cu from=6,0 to=8,2 width=0.34 net=SIG1 feature=1
+trace F.Cu from=8,2 to=12,2 width=0.34 net=SIG1 feature=2
+trace B.Cu from=12,2 to=20,2 width=0.34 net=SIG1 feature=1
+pad F.Cu at=12,2 size=0.6x0.6 net=SIG1 pin=none feature=3
+pour In1.Cu at=10,1 size=28x14 net=GND feature=0
+pour In2.Cu at=10,1 size=28x14 net=GND feature=0
+pad B.Cu at=12,2 size=0.6x0.6 net=SIG1 pin=none feature=0
+via at=12,2 hole=Ø0.30mm from=F.Cu to=B.Cu joins=F.Cu,B.Cu pads=F.Cu:0.6,B.Cu:0.6 net=SIG1 drill=0
+via at=12,2.85 hole=Ø0.30mm from=F.Cu to=B.Cu joins=In1.Cu,In2.Cu pads=none net=GND drill=1
+via at=12,1.15 hole=Ø0.30mm from=F.Cu to=B.Cu joins=In1.Cu,In2.Cu pads=none net=GND drill=2
+plane In1.Cu net=GND area=383.0512 features=0
+plane In2.Cu net=GND area=391.0512 features=0
+opening In1.Cu at=4,0 size=2x4 area=8 planes=GND islands=0 drills=none
+opening In1.Cu at=12,2 size=1.1x1.1 area=0.9488 planes=GND islands=0 drills=0
+opening In2.Cu at=12,2 size=1.1x1.1 area=0.9488 planes=GND islands=0 drills=0

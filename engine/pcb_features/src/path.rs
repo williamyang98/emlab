@@ -9,11 +9,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 use pcb_import::{
-    CopperFeature, CopperShape, DrillHole, FeatureRole, PcbBoard, Polarity, PortSpec,
+    CopperShape, DrillHole, PcbBoard, PortSpec,
     geometry::{hypot2, point_to_segment_dist},
 };
 
 use crate::{
+    elements::{AreaKind, CopperArea, Elements},
     error::FeatureError,
     net_graph::{EdgeKind, NetGraph},
     stubs::is_around_a_hole,
@@ -298,7 +299,7 @@ pub struct PathCoverage {
 
 /// The pins of `net`, such as `U4.29`: part and pad.
 pub fn net_pins(board: &PcbBoard, net: &str) -> Vec<String> {
-    NetGraph::new(board, net).pins.into_iter().map(|(name, _)| name).collect()
+    NetGraph::new(&Elements::of_net(board, net), net).pins.into_iter().map(|(name, _)| name).collect()
 }
 
 /// A place on the board: a position and a stackup row.
@@ -317,11 +318,11 @@ pub fn extract_trace_path(
     start_hint: Option<Place>,
     end_hint: Option<Place>,
 ) -> Result<TracePath, FeatureError> {
-    let graph = net_graph(board, net)?;
+    let (elements, graph) = net_graph(board, net)?;
     let (port_start, port_end) = ports_for_net(board, net);
     if let (Some(start), Some(end)) = (start_hint.or(port_start), end_hint.or(port_end)) {
         let ends = [start, end].map(|place| graph.nearest_node(place).into_iter().collect::<Vec<_>>());
-        return path_between(board, net, &graph, &ends[0], &ends[1]);
+        return path_between(board, &elements, net, &graph, &ends[0], &ends[1]);
     }
 
     let [start, end] = furthest_pins(board, &graph)
@@ -332,9 +333,9 @@ pub fn extract_trace_path(
         a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])).is_le()
     };
     if left_first(&start, &end) {
-        path_between(board, net, &graph, &start, &end)
+        path_between(board, &elements, net, &graph, &start, &end)
     } else {
-        path_between(board, net, &graph, &end, &start)
+        path_between(board, &elements, net, &graph, &end, &start)
     }
 }
 
@@ -346,7 +347,7 @@ pub fn extract_path_between(
     start: &str,
     end: &str,
 ) -> Result<TracePath, FeatureError> {
-    let graph = net_graph(board, net)?;
+    let (elements, graph) = net_graph(board, net)?;
     let find = |name: &str| {
         let is_it = |pin: &str| pin == name || part_of(pin) == name;
         let nodes: Vec<usize> =
@@ -360,7 +361,7 @@ pub fn extract_path_between(
         }
         Ok(nodes)
     };
-    path_between(board, net, &graph, &find(start)?, &find(end)?)
+    path_between(board, &elements, net, &graph, &find(start)?, &find(end)?)
 }
 
 /// `U4` of `U4.29`.
@@ -368,10 +369,12 @@ pub fn part_of(pin: &str) -> &str {
     pin.rsplit_once('.').map_or(pin, |(part, _)| part)
 }
 
-fn net_graph(board: &PcbBoard, net: &str) -> Result<NetGraph, FeatureError> {
-    let graph = NetGraph::new(board, net);
+/// The pieces of `net`, and what they connect.
+fn net_graph(board: &PcbBoard, net: &str) -> Result<(Elements, NetGraph), FeatureError> {
+    let elements = Elements::of_net(board, net);
+    let graph = NetGraph::new(&elements, net);
     if graph.adj.iter().flatten().any(|edge| edge.kind == EdgeKind::Trace) {
-        Ok(graph)
+        Ok((elements, graph))
     } else {
         Err(FeatureError::PathNotFound(format!("no trace segments found for net '{net}'")))
     }
@@ -410,6 +413,7 @@ fn furthest_apart(graph: &NetGraph, places: Vec<(usize, Vec<usize>)>) -> Option<
 /// The shortest way from one of the nodes `starts` to one of `ends`.
 fn path_between(
     board: &PcbBoard,
+    elements: &Elements,
     net: &str,
     graph: &NetGraph,
     starts: &[usize],
@@ -421,7 +425,7 @@ fn path_between(
         FeatureError::PathNotFound(format!("net '{net}' is disconnected between start and end"))
     })?;
     let steps = routes.steps_to(end);
-    let (branches, pads) = branches_and_pads(board, net, graph, &steps, end);
+    let (branches, pads) = branches_and_pads(board, elements, net, graph, &steps, end);
     let start = steps.first().map_or(end, |&(node, _)| node);
 
     let pin_at = |node: usize| {
@@ -451,7 +455,7 @@ fn path_between(
     let mut current_span: Option<TraceSpan> = None;
     for (u, edge_idx) in steps {
         let edge = &graph.adj[u][edge_idx];
-        let EdgeKind::Via { drill_idx } = edge.kind else {
+        let EdgeKind::Via { via } = edge.kind else {
             total_planar_length_m += edge.length_m;
             let span = current_span.get_or_insert_with(|| TraceSpan {
                 layer: nodes[u].layer,
@@ -465,7 +469,7 @@ fn path_between(
             continue;
         };
         items.extend(current_span.take().map(TracePathItem::Span));
-        let drill = board.drills[drill_idx].clone();
+        let drill = elements.vias[via].hole.clone();
         items.push(TracePathItem::ViaJump(ViaJump {
             center: drill.center,
             drill,
@@ -479,37 +483,27 @@ fn path_between(
 }
 
 /// Copper of `net` that is neither trace, pad nor pour, where the path of `steps` goes over it.
-fn teardrops(board: &PcbBoard, net: &str, graph: &NetGraph, steps: &[(usize, usize)]) -> Vec<PathPad> {
-    let mut out = Vec::new();
-    for layer in &board.layers {
-        let row = layer.stackup_row;
-        let is_crossed = |shape: &CopperShape| {
-            steps.iter().any(|&(from, edge)| {
-                let [a, b] = [&graph.nodes[from], &graph.nodes[graph.adj[from][edge].to]];
-                a.layer == row
-                    && b.layer == row
-                    && (0..=10).map(|k| f64::from(k) / 10.0).any(|t| {
-                        let p = [0, 1].map(|i| a.pos[i] + t * (b.pos[i] - a.pos[i]));
-                        shape.contains_point(p)
-                    })
-            })
-        };
-        for feat in &layer.features {
-            let is_other = !matches!(feat.role, FeatureRole::Pad | FeatureRole::Pour)
-                && !matches!(feat.shape, CopperShape::Segment { .. } | CopperShape::Arc { .. });
-            let is_of_net = feat.net.as_deref() == Some(net) && feat.polarity == Polarity::Dark;
-            if is_other && is_of_net && is_crossed(&feat.shape) {
-                out.push(PathPad { layer: row, shape: feat.shape.clone() });
-            }
-        }
-    }
-    out
+fn teardrops(elements: &Elements, net: &str, graph: &NetGraph, steps: &[(usize, usize)]) -> Vec<PathPad> {
+    let is_crossed = |area: &&CopperArea| {
+        steps.iter().any(|&(from, edge)| {
+            let [a, b] = [&graph.nodes[from], &graph.nodes[graph.adj[from][edge].to]];
+            a.layer == area.layer
+                && b.layer == area.layer
+                && (0..=10).map(|k| f64::from(k) / 10.0).any(|t| {
+                    let p = [0, 1].map(|i| a.pos[i] + t * (b.pos[i] - a.pos[i]));
+                    area.shape.contains_point(p)
+                })
+        })
+    };
+    let others = elements.areas.iter().filter(|area| area.kind == AreaKind::Other && area.net.as_deref() == Some(net));
+    others.filter(is_crossed).map(|area| PathPad { layer: area.layer, shape: area.shape.clone() }).collect()
 }
 
 /// What hangs off the path of `steps` to `end`, and the pads on it. A loop is cut open where its two ways are
 /// equally long.
 fn branches_and_pads(
     board: &PcbBoard,
+    elements: &Elements,
     net: &str,
     graph: &NetGraph,
     steps: &[(usize, usize)],
@@ -521,12 +515,8 @@ fn branches_and_pads(
         (0..graph.nodes.len()).filter(|n| !on_path.contains(n) && routes.distance_m(*n).is_some()).collect();
     away.sort_by(|&a, &b| routes.distance_m(a).partial_cmp(&routes.distance_m(b)).expect("distances are finite"));
 
-    let mut pads: Vec<(usize, &CopperShape)> = Vec::new();
-    for layer in &board.layers {
-        let of_net = |f: &&CopperFeature| f.net.as_deref() == Some(net) && f.polarity == Polarity::Dark;
-        let features = layer.features.iter().filter(of_net).filter(|f| f.role == FeatureRole::Pad);
-        pads.extend(features.map(|f| (layer.stackup_row, &f.shape)));
-    }
+    let of_net = elements.pads().filter(|(pad, _)| pad.net.as_deref() == Some(net));
+    let mut pads: Vec<(usize, &CopperShape)> = of_net.map(|(pad, _)| (pad.layer, &pad.shape)).collect();
     let mut take_pads = |node: usize| {
         let node = &graph.nodes[node];
         let is_here = |(layer, shape): &(usize, &CopperShape)| *layer == node.layer && shape.contains_point(node.pos);
@@ -540,7 +530,7 @@ fn branches_and_pads(
         let here = take_pads(node).into_iter().filter(|shape| !is_around_a_hole(board, net, shape));
         on_way.extend(here.map(|shape| PathPad { layer, shape }));
     }
-    on_way.extend(teardrops(board, net, graph, steps));
+    on_way.extend(teardrops(elements, net, graph, steps));
 
     let mut found: Vec<(usize, Branch)> = Vec::new();
     // Of each node: its branch and piece
@@ -569,7 +559,7 @@ fn branches_and_pads(
             end: graph.nodes[node].pos,
             width_m: (edge.kind == EdgeKind::Trace).then_some(edge.width_m),
             via: match edge.kind {
-                EdgeKind::Via { drill_idx } => Some(board.drills[drill_idx].clone()),
+                EdgeKind::Via { via } => Some(elements.vias[via].hole.clone()),
                 _ => None,
             },
             pads: take_pads(node),
@@ -614,6 +604,7 @@ fn ports_for_net(board: &PcbBoard, net: &str) -> (Option<Place>, Option<Place>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pcb_import::CopperFeature;
 
     #[test]
     fn extracts_single_ended_path_with_via_jump() {

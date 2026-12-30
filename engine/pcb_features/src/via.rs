@@ -10,7 +10,12 @@ use pcb_import::{
     geometry::{hypot2, intersect_layer_cut},
 };
 
-use crate::{path::ViaJump, reference::ReferenceNets};
+use crate::{
+    elements::{Elements, Via},
+    openings::{OpeningName, apart_m},
+    path::ViaJump,
+    reference::ReferenceNets,
+};
 
 /// The antipad of a via is its own discontinuity up to this radius (metres). A larger opening is one
 /// in the plane, which the cuts have to see.
@@ -61,10 +66,14 @@ pub struct ViaLayer {
     pub ground_radius_m: Option<f64>,
     /// The two vias of a pair share one opening in the ground, which is as wide between them as beside them.
     pub is_slot: bool,
+    /// The opening of the planes that the via is in, and that of the other one of a pair.
+    #[serde(default)]
+    pub openings: [Option<OpeningName>; 2],
 }
 
 /// A place where one or two traces of a path change layers.
 pub(crate) struct ViaPlace<'a> {
+    pub elements: &'a Elements,
     pub jump: &'a ViaJump,
     pub partner: Option<&'a ViaJump>,
     pub distance_m: f64,
@@ -77,9 +86,14 @@ impl ViaFeature {
     pub(crate) fn measure(board: &PcbBoard, references: &ReferenceNets, nets: &[&str], place: &ViaPlace<'_>) -> Self {
         let jump = place.jump;
         let layers = ground_around_both(board, references, nets, place);
-        let pad_diameter_m = pad_diameter(board, jump);
+        let element = element_of(board, place.elements, jump);
+        let pad_diameter_m = pad_diameter(&element, jump);
+        let around = |row: usize, jump: Option<&ViaJump>| {
+            Some(place.elements.opening_at(row, jump?.center)?.name())
+        };
         let layers = layers.into_iter().map(|layer| ViaLayer {
-            pad_diameter_m: pad_diameter_on(board, jump, &layer, pad_diameter_m),
+            pad_diameter_m: pad_diameter_on(&element, jump, &layer, pad_diameter_m),
+            openings: [Some(jump), place.partner].map(|jump| around(layer.layer, jump)),
             ..layer
         });
         let z_spans = board.stackup.z_spans_from_bottom();
@@ -94,10 +108,11 @@ impl ViaFeature {
             pad_diameter_m,
             layers: layers.collect(),
             ground_vias: Vec::new(),
-            zone_radius_m: zone_radius(board, references, nets, jump),
+            zone_radius_m: zone_radius(board, place.elements, references, nets, jump),
         };
-        let is_ground = |hole: &&DrillHole| hole.plated && hole.net.as_deref().is_some_and(|net| references.holds(net));
-        let near = board.drills.iter().filter(is_ground).map(|hole| (via.distance_to_barrel(hole.center), hole));
+        let is_ground = |hole: &&DrillHole| hole.net.as_deref().is_some_and(|net| references.holds(net));
+        let holes = place.elements.vias.iter().map(|via| &via.hole);
+        let near = holes.filter(is_ground).map(|hole| (via.distance_to_barrel(hole.center), hole));
         let mut near: Vec<(f64, &DrillHole)> = near.filter(|(away_m, _)| *away_m <= MAX_RETURN_VIA_DISTANCE_M).collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
         via.ground_vias = near.into_iter().map(|(_, hole)| hole.clone()).collect();
@@ -139,10 +154,16 @@ fn guessed_antipad_radius(drill_diameter_m: f64, pad_diameter_m: f64) -> f64 {
 }
 
 /// See [`ViaFeature::zone_radius_m`].
-pub(crate) fn zone_radius(board: &PcbBoard, references: &ReferenceNets, nets: &[&str], jump: &ViaJump) -> f64 {
+pub(crate) fn zone_radius(
+    board: &PcbBoard,
+    elements: &Elements,
+    references: &ReferenceNets,
+    nets: &[&str],
+    jump: &ViaJump,
+) -> f64 {
     let layers = ground_around(board, references, nets, jump).into_iter();
     let radii = layers.filter(|layer| layer.is_drilled).filter_map(|layer| layer.ground_radius_m);
-    let guessed = || guessed_antipad_radius(jump.drill.drill_diameter_m, pad_diameter(board, jump));
+    let guessed = || guessed_antipad_radius(jump.drill.drill_diameter_m, pad_diameter(&element_of(board, elements, jump), jump));
     radii.reduce(f64::max).unwrap_or_else(guessed).min(MAX_VIA_ZONE_M)
 }
 
@@ -159,6 +180,7 @@ fn ground_around(board: &PcbBoard, references: &ReferenceNets, nets: &[&str], ju
             ground_radius_m: measure_ground_radius_m(board, jump.center, row, nets, references)
                 .filter(|&radius_m| radius_m <= MAX_ANTIPAD_RADIUS_M),
             is_slot: false,
+            openings: [None; 2],
         })
         .collect()
 }
@@ -203,11 +225,16 @@ fn is_slot(
     opening_m.is_none_or(|opening_m| opening_m > 0.5 * (of_circles_m + radius_m))
 }
 
+/// The via that the path goes through at `jump`. One that a script made up isn't on the board, and has no pads there.
+fn element_of(board: &PcbBoard, elements: &Elements, jump: &ViaJump) -> Via {
+    let is_it = |via: &&Via| apart_m(via.hole.center, jump.center) < 1.0e-9 && via.hole.net == jump.drill.net;
+    elements.vias.iter().find(is_it).cloned().unwrap_or_else(|| Via::measure(board, &jump.drill, None))
+}
+
 /// The pad of a via on its entry layer, as drilled, drawn or guessed (metres).
-fn pad_diameter(board: &PcbBoard, jump: &ViaJump) -> f64 {
+fn pad_diameter(via: &Via, jump: &ViaJump) -> f64 {
     let drill = &jump.drill;
-    let measured =
-        || board.measure_pad_diameter_m(jump.center, jump.entry_layer, drill.net.as_deref());
+    let measured = || via.pad_diameter_m(jump.entry_layer);
     drill
         .pad_diameter_m
         .or_else(measured)
@@ -217,12 +244,12 @@ fn pad_diameter(board: &PcbBoard, jump: &ViaJump) -> f64 {
 
 /// The pad of the via of `jump` on `layer` (metres), as drawn. Without a drawn one, the layer that the trace leaves
 /// on has that of the entry layer, and the others have none.
-fn pad_diameter_on(board: &PcbBoard, jump: &ViaJump, layer: &ViaLayer, of_entry_m: f64) -> Option<f64> {
+fn pad_diameter_on(via: &Via, jump: &ViaJump, layer: &ViaLayer, of_entry_m: f64) -> Option<f64> {
     let drill_m = jump.drill.drill_diameter_m;
     if layer.layer == jump.entry_layer {
         return Some(of_entry_m);
     }
-    let drawn = board.measure_pad_diameter_m(jump.center, layer.layer, jump.drill.net.as_deref());
+    let drawn = via.pad_diameter_m(layer.layer);
     let drawn = drawn.filter(|&pad_m| layer.is_drilled && pad_m > drill_m);
     drawn.map(|pad_m| pad_m.max(drill_m + MIN_PAD_RING_M)).or(layer.has_traces.then_some(of_entry_m))
 }

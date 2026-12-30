@@ -12,6 +12,14 @@ from .pcb_stackup import PcbStackup
 from .rf_math import TdrProfile
 from .via_25d import Via25dConfig
 
+class Elements:
+    """The pieces that a board is made of, found without knowing which trace is asked for.
+
+    `print` it for one line for each, in millimetres, and last what is nearly one and why not."""
+
+    def to_json(self) -> str:
+        """All of them in metres, with their outlines."""
+
 class PcbBoard:
     @staticmethod
     def from_json(json: str) -> PcbBoard: ...
@@ -51,6 +59,8 @@ class PcbBoard:
     def net_pins(self, net: str) -> list[str]: ...
     def reference_nets(self) -> list[str]: ...
     def plane_nets(self) -> list[str]: ...
+    def elements(self) -> Elements:
+        """What each piece of copper is: trace segments, pads, vias, planes and the openings in them."""
     @property
     def name(self) -> str: ...
     @property

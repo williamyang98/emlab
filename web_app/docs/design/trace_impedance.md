@@ -101,7 +101,7 @@ The copper of a net is a graph: traces, joined by pads, pours and plated holes. 
 - `TraceConfig::ends` names the ends, by pin (`U4.29`) or by part (`U4`). Without it, they are the net's ports, or else the two pins that are furthest apart.
 - `TraceProfileResults::coverage` says which pins the path connects, and how much of the net it leaves out.
 
-**In the code:** `extract_trace_path` in `path.rs`, on the graph of `net_graph.rs`. Ground is in `reference.rs`. All are in `engine/pcb_features/src`.
+**In the code:** `Elements` in `elements.rs` has the pieces of the board, and `openings.rs` finds the openings in its planes. `extract_trace_path` in `path.rs` finds the way, on the graph of `net_graph.rs`. Ground is in `reference.rs`. All are in `engine/pcb_features/src`.
 
 ## 2. Cut across the trace
 

@@ -23,6 +23,7 @@ numpy = { workspace = true }
 pollster = { workspace = true }
 # One wheel per platform for every CPython from 3.10 on (pyproject.toml's requires-python).
 pyo3 = { workspace = true, features = ["abi3-py310"] }
+serde_json = { workspace = true }
 wgpu = { workspace = true }
 # local workspace crates
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }

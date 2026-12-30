@@ -14,8 +14,8 @@ use pcb_3d::{
     build_fdtd_scene as rust_build_fdtd_scene,
 };
 use pcb_features::{
-    CopperPart, CutCopper, CutLine, PathCoverage, ReferenceNets, SignalNets, TraceConfig, TraceSetup, extract_trace_path,
-    net_pins, plane_nets, reference_nets,
+    CopperPart, CutCopper, CutLine, Elements, PathCoverage, ReferenceNets, SignalNets, TraceConfig, TraceSetup,
+    extract_trace_path, net_pins, plane_nets, reference_nets,
 };
 use pcb_impedance::{
     CachedSliceImpedance, CrossSectionConfig, CrossSectionPlan, ImpedanceError, LumpedKind, LumpedPlan, PlaneGapResult,
@@ -151,6 +151,14 @@ impl PyPcbBoard {
         plane_nets(&self.inner)
     }
 
+    /// What each piece of copper is: trace segments, pads, vias, planes and the openings in them.
+    fn elements(&self, py: Python<'_>) -> PyElements {
+        py.detach(|| {
+            let inner = Elements::find(&self.inner);
+            PyElements { text: inner.to_text(&self.inner), inner }
+        })
+    }
+
     #[getter]
     fn name(&self) -> &str {
         &self.inner.name
@@ -185,6 +193,41 @@ impl PyPcbBoard {
                 ("name", format!("{:?}", self.inner.name)),
                 ("layers", self.inner.layers.len().to_string()),
                 ("drills", self.inner.drills.len().to_string()),
+            ],
+        )
+    }
+}
+
+/// The pieces that a board is made of, found without knowing which trace is asked for.
+///
+/// `print` it for one line for each, in millimetres, and last what is nearly one and why not.
+#[pyclass(name = "Elements", module = "em_lab.pcb_import", frozen)]
+pub struct PyElements {
+    inner: Elements,
+    text: String,
+}
+
+#[pymethods]
+impl PyElements {
+    /// All of them in metres, with their outlines.
+    fn to_json(&self) -> PyResult<String> {
+        serde_json::to_string_pretty(&self.inner).map_err(|e| value_err(e.to_string()))
+    }
+
+    fn __str__(&self) -> &str {
+        &self.text
+    }
+
+    fn __repr__(&self) -> String {
+        let found = &self.inner;
+        class_repr(
+            "Elements",
+            &[
+                ("traces", found.traces.len().to_string()),
+                ("areas", found.areas.len().to_string()),
+                ("vias", found.vias.len().to_string()),
+                ("planes", found.planes.len().to_string()),
+                ("openings", found.openings.len().to_string()),
             ],
         )
     }
@@ -1849,6 +1892,7 @@ impl PyTdrDifference {
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyPcbBoard>()?;
+    m.add_class::<PyElements>()?;
     m.add_class::<PyTraceConfig>()?;
     m.add_class::<PyCrossSectionConfig>()?;
     m.add_class::<PySliceResult>()?;

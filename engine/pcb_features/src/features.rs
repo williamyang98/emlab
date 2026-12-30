@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use pcb_import::{PcbBoard, geometry::hypot2};
 
 use crate::{
+    elements::Elements,
     error::FeatureError,
     path::{PairPoint, TracePathItem, TraceSpan},
     plane_gaps::{PathPoint, PlaneGap, find_gaps},
@@ -112,13 +113,14 @@ impl TraceFeatures {
     pub fn find(board: &PcbBoard, setup: &TraceSetup) -> Result<Self, FeatureError> {
         scope::scope!("TraceFeatures::find");
         let references = setup.references(board)?;
+        let elements = Elements::find(board);
         let names = setup.nets();
         let nets: Vec<&str> = names.iter().map(String::as_str).collect();
         // The two of a pair have the same kind of item at each place
         let items: Vec<&TracePathItem> = setup.items().map(|(_, item, _)| item).collect();
         let zone = |i: Option<usize>| match items.get(i?)? {
             TracePathItem::ViaJump(jump) => {
-                Some(Zone { center: jump.center, radius_m: zone_radius(board, &references, &nets, jump) })
+                Some(Zone { center: jump.center, radius_m: zone_radius(board, &elements, &references, &nets, jump) })
             }
             TracePathItem::Span(_) => None,
         };
@@ -147,6 +149,7 @@ impl TraceFeatures {
                         _ => None,
                     };
                     let place = ViaPlace {
+                        elements: &elements,
                         jump,
                         partner,
                         distance_m: total_length_m,
@@ -168,12 +171,12 @@ impl TraceFeatures {
         };
         let mut found =
             Self { setup: setup.clone(), references, way, stubs, plane_gaps: Vec::new(), endless_gaps_m: Vec::new(), total_length_m };
-        (found.plane_gaps, found.endless_gaps_m) = found.gaps(board);
+        (found.plane_gaps, found.endless_gaps_m) = found.gaps(board, &elements);
         Ok(found)
     }
 
     /// The gaps in the planes under each line, and where they are too large to have an end.
-    fn gaps(&self, board: &PcbBoard) -> (Vec<PlaneGap>, Vec<[f64; 2]>) {
+    fn gaps(&self, board: &PcbBoard, elements: &Elements) -> (Vec<PlaneGap>, Vec<[f64; 2]>) {
         const STEP_M: f64 = 0.05e-3;
         let mut found = (Vec::new(), Vec::new());
         for line in self.lines() {
@@ -185,7 +188,7 @@ impl TraceFeatures {
                 (line.start_m + along * length_m, at, across, line.span.sample_at(along * line.span.length_m).2)
             };
             let points: Vec<PathPoint> = (0..=steps).map(point).collect();
-            let (gaps, endless) = find_gaps(board, &self.references, &self.setup.paths, line.span.layer, &points);
+            let (gaps, endless) = find_gaps(board, elements, &self.references, &self.setup.paths, line.span.layer, &points);
             found.0.extend(gaps);
             found.1.extend(endless);
         }

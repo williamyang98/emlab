@@ -1,0 +1,1275 @@
+B.Cu net=+3.3V copper=20 sum=540.514
+B.Cu net=+3.3V pad=26 sum=682.590
+B.Cu net=+3.3V traces=35 sum=25.236
+B.Cu net=+3.3VLAN copper=17 sum=440.784
+B.Cu net=+3.3VLAN pad=16 sum=423.038
+B.Cu net=+3.3VLAN traces=58 sum=64.828
+B.Cu net=+5V copper=6 sum=70.240
+B.Cu net=+5V pad=10 sum=156.666
+B.Cu net=+5V pour=3 sum=66.329
+B.Cu net=+5V traces=24 sum=38.819
+B.Cu net=+5VP pad=3 sum=58.813
+B.Cu net=+5VP pour=3 sum=58.482
+B.Cu net=+5VP traces=4 sum=5.771
+B.Cu net=/+5V_USB copper=3 sum=35.224
+B.Cu net=/+5V_USB pad=6 sum=78.843
+B.Cu net=/+5V_USB traces=16 sum=19.943
+B.Cu net=/D+ copper=1 sum=9.775
+B.Cu net=/D+ pad=2 sum=21.021
+B.Cu net=/D+ traces=7 sum=4.195
+B.Cu net=/D- copper=1 sum=9.417
+B.Cu net=/D- pad=2 sum=20.630
+B.Cu net=/D- traces=7 sum=5.261
+B.Cu net=/D_Com copper=2 sum=45.738
+B.Cu net=/D_Com pad=3 sum=85.936
+B.Cu net=/D_Com traces=10 sum=37.337
+B.Cu net=/ESP_EN copper=4 sum=126.189
+B.Cu net=/ESP_EN pad=4 sum=115.375
+B.Cu net=/ESP_EN pour=1 sum=18.671
+B.Cu net=/ESP_EN traces=18 sum=45.107
+B.Cu net=/GPI34\BUT1 copper=2 sum=73.215
+B.Cu net=/GPI34\BUT1 pad=5 sum=180.366
+B.Cu net=/GPI34\BUT1 traces=12 sum=22.851
+B.Cu net=/GPI35 copper=3 sum=45.669
+B.Cu net=/GPI35 pad=6 sum=122.433
+B.Cu net=/GPI35 traces=34 sum=70.318
+B.Cu net=/GPI36\U1RXD copper=3 sum=88.457
+B.Cu net=/GPI36\U1RXD pad=5 sum=157.187
+B.Cu net=/GPI36\U1RXD traces=6 sum=4.315
+B.Cu net=/GPI39 copper=3 sum=93.211
+B.Cu net=/GPI39 pad=5 sum=168.318
+B.Cu net=/GPI39 traces=13 sum=10.534
+B.Cu net=/GPIO0 copper=2 sum=64.031
+B.Cu net=/GPIO0 pad=4 sum=120.470
+B.Cu net=/GPIO0 pour=1 sum=17.660
+B.Cu net=/GPIO0 traces=14 sum=33.376
+B.Cu net=/GPIO12\PHY_PWR copper=1 sum=28.148
+B.Cu net=/GPIO12\PHY_PWR pad=2 sum=55.908
+B.Cu net=/GPIO12\PHY_PWR traces=2 sum=1.438
+B.Cu net=/GPIO13\I2C-SDA copper=7 sum=192.774
+B.Cu net=/GPIO13\I2C-SDA pad=7 sum=192.372
+B.Cu net=/GPIO13\I2C-SDA pour=1 sum=25.126
+B.Cu net=/GPIO13\I2C-SDA traces=31 sum=38.876
+B.Cu net=/GPIO14\HS2_CLK copper=3 sum=101.698
+B.Cu net=/GPIO14\HS2_CLK pad=4 sum=128.110
+B.Cu net=/GPIO14\HS2_CLK pour=1 sum=26.159
+B.Cu net=/GPIO14\HS2_CLK traces=12 sum=24.425
+B.Cu net=/GPIO15\HS2_CMD copper=4 sum=134.525
+B.Cu net=/GPIO15\HS2_CMD pad=5 sum=163.954
+B.Cu net=/GPIO15\HS2_CMD pour=1 sum=27.175
+B.Cu net=/GPIO15\HS2_CMD traces=28 sum=51.660
+B.Cu net=/GPIO16\I2C-SCL copper=2 sum=70.832
+B.Cu net=/GPIO16\I2C-SCL pad=6 sum=198.411
+B.Cu net=/GPIO16\I2C-SCL pour=1 sum=28.191
+B.Cu net=/GPIO16\I2C-SCL traces=24 sum=40.221
+B.Cu net=/GPIO17\EMAC_CLK_OUT_180 copper=4 sum=102.789
+B.Cu net=/GPIO17\EMAC_CLK_OUT_180 pad=5 sum=156.242
+B.Cu net=/GPIO17\EMAC_CLK_OUT_180 traces=20 sum=42.745
+B.Cu net=/GPIO18\MDIO(RMII) copper=2 sum=58.492
+B.Cu net=/GPIO18\MDIO(RMII) pad=4 sum=113.726
+B.Cu net=/GPIO18\MDIO(RMII) traces=14 sum=40.432
+B.Cu net=/GPIO19\EMAC_TXD0(RMII) copper=1 sum=27.190
+B.Cu net=/GPIO19\EMAC_TXD0(RMII) pad=4 sum=121.851
+B.Cu net=/GPIO19\EMAC_TXD0(RMII) traces=16 sum=39.936
+B.Cu net=/GPIO1\U0TXD copper=3 sum=57.889
+B.Cu net=/GPIO1\U0TXD pad=5 sum=116.433
+B.Cu net=/GPIO1\U0TXD pour=1 sum=16.639
+B.Cu net=/GPIO1\U0TXD traces=22 sum=48.000
+B.Cu net=/GPIO21\EMAC_TX_EN(RMII) copper=1 sum=27.232
+B.Cu net=/GPIO21\EMAC_TX_EN(RMII) pad=4 sum=123.314
+B.Cu net=/GPIO21\EMAC_TX_EN(RMII) traces=17 sum=40.400
+B.Cu net=/GPIO22\EMAC_TXD1(RMII) copper=1 sum=27.254
+B.Cu net=/GPIO22\EMAC_TXD1(RMII) pad=3 sum=82.455
+B.Cu net=/GPIO22\EMAC_TXD1(RMII) traces=16 sum=39.837
+B.Cu net=/GPIO23\MDC(RMII) copper=1 sum=27.433
+B.Cu net=/GPIO23\MDC(RMII) pad=3 sum=85.431
+B.Cu net=/GPIO23\MDC(RMII) traces=15 sum=37.832
+B.Cu net=/GPIO25\EMAC_RXD0(RMII) copper=2 sum=56.767
+B.Cu net=/GPIO25\EMAC_RXD0(RMII) pad=4 sum=108.968
+B.Cu net=/GPIO25\EMAC_RXD0(RMII) traces=14 sum=39.837
+B.Cu net=/GPIO26\EMAC_RXD1(RMII) copper=2 sum=55.896
+B.Cu net=/GPIO26\EMAC_RXD1(RMII) pad=4 sum=107.226
+B.Cu net=/GPIO26\EMAC_RXD1(RMII) traces=14 sum=39.556
+B.Cu net=/GPIO27\EMAC_RX_CRS_DV copper=2 sum=57.598
+B.Cu net=/GPIO27\EMAC_RX_CRS_DV pad=4 sum=110.921
+B.Cu net=/GPIO27\EMAC_RX_CRS_DV traces=14 sum=40.300
+B.Cu net=/GPIO2\HS2_DATA0 copper=4 sum=122.503
+B.Cu net=/GPIO2\HS2_DATA0 pad=6 sum=167.068
+B.Cu net=/GPIO2\HS2_DATA0 pour=1 sum=15.584
+B.Cu net=/GPIO2\HS2_DATA0 traces=17 sum=38.912
+B.Cu net=/GPIO32 copper=1 sum=40.472
+B.Cu net=/GPIO32 pad=3 sum=102.580
+B.Cu net=/GPIO32 pour=1 sum=29.207
+B.Cu net=/GPIO32 traces=20 sum=41.422
+B.Cu net=/GPIO33 copper=1 sum=31.736
+B.Cu net=/GPIO33 pad=4 sum=122.115
+B.Cu net=/GPIO33 traces=1 sum=1.143
+B.Cu net=/GPIO3\U0RXD copper=7 sum=119.795
+B.Cu net=/GPIO3\U0RXD pad=6 sum=131.576
+B.Cu net=/GPIO3\U0RXD pour=1 sum=14.876
+B.Cu net=/GPIO3\U0RXD traces=23 sum=50.294
+B.Cu net=/GPIO4\U1TXD copper=2 sum=42.746
+B.Cu net=/GPIO4\U1TXD pad=4 sum=88.731
+B.Cu net=/GPIO4\U1TXD traces=8 sum=14.468
+B.Cu net=/GPIO5\SPI_CS copper=2 sum=46.940
+B.Cu net=/GPIO5\SPI_CS pad=5 sum=128.329
+B.Cu net=/GPIO5\SPI_CS traces=4 sum=11.014
+B.Cu net=/RD+ copper=1 sum=14.516
+B.Cu net=/RD+ pad=5 sum=82.312
+B.Cu net=/RD+ traces=22 sum=12.560
+B.Cu net=/RD- copper=3 sum=47.222
+B.Cu net=/RD- pad=5 sum=85.703
+B.Cu net=/RD- traces=17 sum=11.936
+B.Cu net=/TD+ copper=4 sum=64.780
+B.Cu net=/TD+ pad=6 sum=100.288
+B.Cu net=/TD+ traces=31 sum=19.062
+B.Cu net=/TD- copper=5 sum=82.792
+B.Cu net=/TD- pad=6 sum=102.882
+B.Cu net=/TD- traces=26 sum=19.070
+B.Cu net=GND pad=137 sum=3533.453
+B.Cu net=GND pour=40 sum=1051.528
+B.Cu net=GND traces=215 sum=230.924
+B.Cu net=NET_4 traces=3 sum=1.553
+B.Cu net=Net-(ACT1-A) copper=1 sum=17.703
+B.Cu net=Net-(ACT1-A) pad=2 sum=35.656
+B.Cu net=Net-(ACT1-A) traces=6 sum=3.427
+B.Cu net=Net-(ACT1-K) copper=2 sum=40.591
+B.Cu net=Net-(ACT1-K) pad=2 sum=40.662
+B.Cu net=Net-(ACT1-K) traces=5 sum=2.856
+B.Cu net=Net-(BAT_SENS_E1-Pad2) pad=4 sum=7.911
+B.Cu net=Net-(BAT_SENS_E1-Pad2) traces=4 sum=2.974
+B.Cu net=Net-(C10-Pad2) copper=3 sum=62.037
+B.Cu net=Net-(C10-Pad2) pad=4 sum=89.514
+B.Cu net=Net-(C10-Pad2) traces=15 sum=22.824
+B.Cu net=Net-(C26-Pad1) copper=6 sum=153.082
+B.Cu net=Net-(C26-Pad1) pad=2 sum=50.961
+B.Cu net=Net-(C26-Pad1) traces=13 sum=6.334
+B.Cu net=Net-(Class4_EN1-Pad1) copper=3 sum=109.840
+B.Cu net=Net-(Class4_EN1-Pad1) pad=4 sum=145.077
+B.Cu net=Net-(Class4_EN1-Pad1) traces=3 sum=2.571
+B.Cu net=Net-(D4-K) copper=1 sum=28.275
+B.Cu net=Net-(D4-K) pad=2 sum=56.728
+B.Cu net=Net-(D4-K) traces=1 sum=0.762
+B.Cu net=Net-(D5-K) copper=2 sum=53.078
+B.Cu net=Net-(D5-K) pad=2 sum=53.172
+B.Cu net=Net-(D5-K) traces=2 sum=0.895
+B.Cu net=Net-(D6-K) copper=3 sum=42.209
+B.Cu net=Net-(D6-K) pad=4 sum=56.276
+B.Cu net=Net-(D6-K) traces=7 sum=8.580
+B.Cu net=Net-(D7-A) copper=5 sum=71.356
+B.Cu net=Net-(D7-A) pad=5 sum=71.229
+B.Cu net=Net-(D7-A) traces=9 sum=5.918
+B.Cu net=Net-(D9-K) copper=2 sum=46.547
+B.Cu net=Net-(D9-K) pad=2 sum=46.593
+B.Cu net=Net-(D9-K) traces=3 sum=1.458
+B.Cu net=Net-(L3-Pad1) copper=6 sum=51.672
+B.Cu net=Net-(L3-Pad1) pad=6 sum=52.083
+B.Cu net=Net-(L3-Pad1) traces=13 sum=15.657
+B.Cu net=Net-(LAN_CON1-RCT) copper=13 sum=232.750
+B.Cu net=Net-(LAN_CON1-RCT) pad=11 sum=192.348
+B.Cu net=Net-(LAN_CON1-RCT) pour=2 sum=30.762
+B.Cu net=Net-(LAN_CON1-RCT) traces=49 sum=38.341
+B.Cu net=Net-(LAN_CON1-Shield) pad=15 sum=174.801
+B.Cu net=Net-(LAN_CON1-Shield) pour=1 sum=28.074
+B.Cu net=Net-(LAN_CON1-Shield) traces=17 sum=31.878
+B.Cu net=Net-(LNK1-A) copper=2 sum=41.461
+B.Cu net=Net-(LNK1-A) pad=2 sum=41.310
+B.Cu net=Net-(LNK1-A) traces=2 sum=0.809
+B.Cu net=Net-(LNK1-K) copper=1 sum=17.321
+B.Cu net=Net-(LNK1-K) pad=2 sum=35.418
+B.Cu net=Net-(LNK1-K) traces=8 sum=7.302
+B.Cu net=Net-(MICRO_SD1-CD/DAT3/CS) pad=2 sum=69.689
+B.Cu net=Net-(MICRO_SD1-CD/DAT3/CS) traces=5 sum=8.968
+B.Cu net=Net-(MICRO_SD1-CLK/SCLK) copper=3 sum=105.845
+B.Cu net=Net-(MICRO_SD1-CLK/SCLK) pad=4 sum=140.481
+B.Cu net=Net-(MICRO_SD1-CLK/SCLK) traces=5 sum=5.993
+B.Cu net=Net-(MICRO_SD1-DAT0/DO) copper=2 sum=62.686
+B.Cu net=Net-(MICRO_SD1-DAT0/DO) pad=4 sum=124.390
+B.Cu net=Net-(MICRO_SD1-DAT0/DO) traces=4 sum=2.307
+B.Cu net=Net-(MICRO_SD1-DAT1/RES) copper=3 sum=100.863
+B.Cu net=Net-(MICRO_SD1-DAT1/RES) pad=4 sum=133.951
+B.Cu net=Net-(MICRO_SD1-DAT1/RES) traces=4 sum=7.969
+B.Cu net=Net-(MICRO_SD1-DAT2/RES) pad=2 sum=70.620
+B.Cu net=Net-(MICRO_SD1-DAT2/RES) traces=5 sum=8.828
+B.Cu net=Net-(MICRO_SD1-VDD) copper=1 sum=33.305
+B.Cu net=Net-(MICRO_SD1-VDD) pad=3 sum=101.051
+B.Cu net=Net-(MICRO_SD1-VDD) traces=5 sum=10.074
+B.Cu net=Net-(Q2-B) copper=4 sum=93.484
+B.Cu net=Net-(Q2-B) pad=2 sum=46.898
+B.Cu net=Net-(Q2-B) traces=5 sum=2.544
+B.Cu net=Net-(Q2-E) copper=3 sum=65.491
+B.Cu net=Net-(Q2-E) pad=3 sum=55.878
+B.Cu net=Net-(Q2-E) traces=18 sum=28.815
+B.Cu net=Net-(Q3-B) copper=3 sum=69.621
+B.Cu net=Net-(Q3-B) pad=2 sum=46.235
+B.Cu net=Net-(Q3-B) traces=8 sum=5.153
+B.Cu net=Net-(Q3-C) copper=3 sum=59.836
+B.Cu net=Net-(Q3-C) pad=4 sum=84.357
+B.Cu net=Net-(Q3-C) traces=4 sum=8.137
+B.Cu net=Net-(Q3-E) copper=4 sum=76.305
+B.Cu net=Net-(Q3-E) pad=4 sum=76.040
+B.Cu net=Net-(Q3-E) traces=23 sum=29.398
+B.Cu net=Net-(R28-Pad1) copper=2 sum=50.860
+B.Cu net=Net-(R28-Pad1) pad=9 sum=211.782
+B.Cu net=Net-(R28-Pad1) pour=2 sum=51.007
+B.Cu net=Net-(R28-Pad1) traces=10 sum=9.710
+B.Cu net=Net-(T1-C) copper=3 sum=78.500
+B.Cu net=Net-(T1-C) pad=2 sum=51.463
+B.Cu net=Net-(T1-C) traces=11 sum=12.800
+B.Cu net=Net-(U1-CTS#) copper=3 sum=42.387
+B.Cu net=Net-(U1-CTS#) pad=4 sum=54.346
+B.Cu net=Net-(U1-CTS#) traces=5 sum=1.618
+B.Cu net=Net-(U1-V3) copper=5 sum=70.686
+B.Cu net=Net-(U1-V3) pad=5 sum=69.764
+B.Cu net=Net-(U1-V3) traces=11 sum=10.023
+B.Cu net=Net-(U3-CHRGb) copper=1 sum=3.649
+B.Cu net=Net-(U3-CHRGb) pad=2 sum=7.830
+B.Cu net=Net-(U3-CHRGb) traces=3 sum=1.156
+B.Cu net=Net-(U3-PROG) pad=2 sum=11.629
+B.Cu net=Net-(U3-PROG) traces=2 sum=1.550
+B.Cu net=Net-(U3-VBAT) copper=1 sum=5.000
+B.Cu net=Net-(U3-VBAT) pad=4 sum=23.226
+B.Cu net=Net-(U3-VBAT) pour=1 sum=4.535
+B.Cu net=Net-(U3-VBAT) traces=6 sum=6.096
+B.Cu net=Net-(U4-NRST) copper=1 sum=21.369
+B.Cu net=Net-(U4-NRST) pad=2 sum=42.681
+B.Cu net=Net-(U4-NRST) traces=2 sum=1.079
+B.Cu net=Net-(U4-RBIAS) copper=1 sum=16.517
+B.Cu net=Net-(U4-RBIAS) pad=2 sum=34.455
+B.Cu net=Net-(U4-RBIAS) traces=6 sum=2.291
+B.Cu net=Net-(U4-RXCLK/PHYAD1) copper=1 sum=20.799
+B.Cu net=Net-(U4-RXCLK/PHYAD1) pad=2 sum=40.039
+B.Cu net=Net-(U4-RXCLK/PHYAD1) traces=8 sum=5.630
+B.Cu net=Net-(U4-RXD2/RMIISEL) copper=1 sum=21.605
+B.Cu net=Net-(U4-RXD2/RMIISEL) pad=2 sum=41.265
+B.Cu net=Net-(U4-RXD2/RMIISEL) traces=8 sum=6.297
+B.Cu net=Net-(U4-RXD3/PHYAD2) copper=1 sum=21.289
+B.Cu net=Net-(U4-RXD3/PHYAD2) pad=2 sum=40.468
+B.Cu net=Net-(U4-RXD3/PHYAD2) traces=8 sum=6.158
+B.Cu net=Net-(U4-RXER/RXD4/PHYAD0) copper=1 sum=21.490
+B.Cu net=Net-(U4-RXER/RXD4/PHYAD0) pad=2 sum=42.191
+B.Cu net=Net-(U4-RXER/RXD4/PHYAD0) traces=4 sum=1.984
+B.Cu net=Net-(U4-VDDCR) copper=4 sum=74.188
+B.Cu net=Net-(U4-VDDCR) pad=3 sum=56.578
+B.Cu net=Net-(U4-VDDCR) traces=8 sum=3.647
+B.Cu net=Net-(U5-EN) copper=2 sum=55.262
+B.Cu net=Net-(U5-EN) pad=2 sum=55.587
+B.Cu net=Net-(U5-EN) traces=16 sum=22.065
+B.Cu net=Net-(U9-CLS) copper=2 sum=67.354
+B.Cu net=Net-(U9-CLS) pad=4 sum=136.154
+B.Cu net=Net-(U9-CLS) traces=5 sum=5.346
+B.Cu net=Net-(U9-DEN) copper=2 sum=63.642
+B.Cu net=Net-(U9-DEN) pad=2 sum=63.660
+B.Cu net=Net-(U9-DEN) traces=3 sum=1.781
+B.Cu net=Spare1 copper=9 sum=219.730
+B.Cu net=Spare1 pad=13 sum=321.333
+B.Cu net=Spare1 pour=9 sum=222.730
+B.Cu net=Spare1 traces=31 sum=30.060
+B.Cu net=Spare2 copper=2 sum=37.807
+B.Cu net=Spare2 pad=11 sum=323.757
+B.Cu net=Spare2 pour=6 sum=150.549
+B.Cu net=Spare2 traces=12 sum=10.442
+B.Cu net=unconnected-(FID4-FID*-PadFid1) pad=1 sum=33.570
+B.Cu net=unconnected-(FID5-FID*-PadFid1) pad=1 sum=45.889
+B.Cu net=unconnected-(FID6-FID*-PadFid1) pad=1 sum=15.116
+B.Cu net=unconnected-(MICRO_SD1-Card_Detect-PadCD1) pad=1 sum=35.135
+B.Cu net=unconnected-(RM1-Pad4.1) pad=1 sum=21.474
+B.Cu net=unconnected-(RM1-Pad4.2) pad=1 sum=22.236
+B.Cu net=unconnected-(U4-CRS-Pad14) pad=1 sum=20.762
+B.Cu net=unconnected-(U4-NINT/TXER/TXD4-Pad18) pad=1 sum=21.269
+B.Cu net=unconnected-(U4-RXDV-Pad26) pad=1 sum=19.052
+B.Cu net=unconnected-(U4-TXCLK-Pad20) pad=1 sum=20.869
+B.Cu net=unconnected-(U4-XTAL2-Pad4) pad=1 sum=18.219
+B.Cu net=unconnected-(U8-NC-Pad1) pad=1 sum=38.002
+B.Cu net=unconnected-(U9-T2P-Pad7) pad=1 sum=29.378
+F.Cu net=+3.3V copper=13 sum=291.700
+F.Cu net=+3.3V pad=27 sum=724.876
+F.Cu net=+3.3V pour=1 sum=20.998
+F.Cu net=+3.3V traces=31 sum=35.642
+F.Cu net=+3.3VLAN copper=4 sum=81.368
+F.Cu net=+3.3VLAN pad=5 sum=130.733
+F.Cu net=+3.3VLAN traces=13 sum=11.561
+F.Cu net=+5V copper=7 sum=66.509
+F.Cu net=+5V pad=12 sum=167.426
+F.Cu net=+5V pour=3 sum=43.032
+F.Cu net=+5V traces=40 sum=49.397
+F.Cu net=+5VP copper=2 sum=38.579
+F.Cu net=+5VP pad=5 sum=93.885
+F.Cu net=+5VP pour=2 sum=41.285
+F.Cu net=+5VP traces=20 sum=20.941
+F.Cu net=/+5V_USB copper=7 sum=71.360
+F.Cu net=/+5V_USB pad=5 sum=68.013
+F.Cu net=/+5V_USB traces=15 sum=11.017
+F.Cu net=/D+ copper=1 sum=9.795
+F.Cu net=/D+ pad=2 sum=19.526
+F.Cu net=/D+ traces=9 sum=11.568
+F.Cu net=/D- copper=1 sum=9.474
+F.Cu net=/D- pad=2 sum=19.195
+F.Cu net=/D- traces=9 sum=10.501
+F.Cu net=/D_Com copper=4 sum=88.881
+F.Cu net=/D_Com pad=6 sum=158.201
+F.Cu net=/D_Com traces=10 sum=4.320
+F.Cu net=/ESP_EN copper=6 sum=170.488
+F.Cu net=/ESP_EN pad=7 sum=194.525
+F.Cu net=/ESP_EN pour=1 sum=19.029
+F.Cu net=/ESP_EN traces=12 sum=7.076
+F.Cu net=/GPI34\BUT1 copper=8 sum=306.368
+F.Cu net=/GPI34\BUT1 pad=9 sum=337.294
+F.Cu net=/GPI34\BUT1 pour=1 sum=31.239
+F.Cu net=/GPI34\BUT1 traces=25 sum=23.071
+F.Cu net=/GPI35 copper=2 sum=66.059
+F.Cu net=/GPI35 pad=6 sum=152.583
+F.Cu net=/GPI35 traces=3 sum=1.771
+F.Cu net=/GPI36\U1RXD copper=3 sum=98.480
+F.Cu net=/GPI36\U1RXD pad=4 sum=131.992
+F.Cu net=/GPI36\U1RXD pour=1 sum=33.059
+F.Cu net=/GPI36\U1RXD traces=19 sum=29.406
+F.Cu net=/GPI39 copper=3 sum=102.601
+F.Cu net=/GPI39 pad=6 sum=198.174
+F.Cu net=/GPI39 pour=1 sum=34.459
+F.Cu net=/GPI39 traces=14 sum=26.556
+F.Cu net=/GPIO0 copper=5 sum=167.247
+F.Cu net=/GPIO0 pad=6 sum=173.603
+F.Cu net=/GPIO0 pour=1 sum=17.464
+F.Cu net=/GPIO0 traces=18 sum=13.762
+F.Cu net=/GPIO12\PHY_PWR copper=1 sum=28.939
+F.Cu net=/GPIO12\PHY_PWR pad=2 sum=57.476
+F.Cu net=/GPIO12\PHY_PWR traces=2 sum=1.308
+F.Cu net=/GPIO13\I2C-SDA copper=8 sum=226.225
+F.Cu net=/GPIO13\I2C-SDA pad=9 sum=254.101
+F.Cu net=/GPIO13\I2C-SDA traces=10 sum=9.243
+F.Cu net=/GPIO14\HS2_CLK copper=2 sum=66.649
+F.Cu net=/GPIO14\HS2_CLK pad=5 sum=150.940
+F.Cu net=/GPIO14\HS2_CLK pour=1 sum=29.092
+F.Cu net=/GPIO14\HS2_CLK traces=9 sum=18.401
+F.Cu net=/GPIO15\HS2_CMD copper=8 sum=285.142
+F.Cu net=/GPIO15\HS2_CMD pad=8 sum=266.753
+F.Cu net=/GPIO15\HS2_CMD pour=1 sum=27.573
+F.Cu net=/GPIO15\HS2_CMD traces=19 sum=26.062
+F.Cu net=/GPIO16\I2C-SCL copper=4 sum=144.931
+F.Cu net=/GPIO16\I2C-SCL pad=8 sum=272.795
+F.Cu net=/GPIO16\I2C-SCL pour=1 sum=26.647
+F.Cu net=/GPIO16\I2C-SCL traces=14 sum=17.061
+F.Cu net=/GPIO17\EMAC_CLK_OUT_180 copper=4 sum=148.856
+F.Cu net=/GPIO17\EMAC_CLK_OUT_180 pad=4 sum=137.413
+F.Cu net=/GPIO17\EMAC_CLK_OUT_180 traces=13 sum=18.992
+F.Cu net=/GPIO18\MDIO(RMII) copper=2 sum=73.449
+F.Cu net=/GPIO18\MDIO(RMII) pad=3 sum=103.384
+F.Cu net=/GPIO18\MDIO(RMII) traces=5 sum=11.600
+F.Cu net=/GPIO19\EMAC_TXD0(RMII) copper=2 sum=80.008
+F.Cu net=/GPIO19\EMAC_TXD0(RMII) pad=4 sum=142.557
+F.Cu net=/GPIO19\EMAC_TXD0(RMII) traces=3 sum=2.929
+F.Cu net=/GPIO1\U0TXD copper=3 sum=71.058
+F.Cu net=/GPIO1\U0TXD pad=5 sum=145.834
+F.Cu net=/GPIO1\U0TXD traces=15 sum=11.575
+F.Cu net=/GPIO21\EMAC_TX_EN(RMII) copper=1 sum=41.492
+F.Cu net=/GPIO21\EMAC_TX_EN(RMII) pad=4 sum=144.837
+F.Cu net=/GPIO21\EMAC_TX_EN(RMII) traces=3 sum=1.490
+F.Cu net=/GPIO22\EMAC_TXD1(RMII) copper=2 sum=77.830
+F.Cu net=/GPIO22\EMAC_TXD1(RMII) pad=3 sum=105.901
+F.Cu net=/GPIO22\EMAC_TXD1(RMII) traces=5 sum=16.271
+F.Cu net=/GPIO23\MDC(RMII) copper=2 sum=79.770
+F.Cu net=/GPIO23\MDC(RMII) pad=3 sum=108.185
+F.Cu net=/GPIO23\MDC(RMII) traces=3 sum=14.063
+F.Cu net=/GPIO25\EMAC_RXD0(RMII) copper=3 sum=94.788
+F.Cu net=/GPIO25\EMAC_RXD0(RMII) pad=3 sum=91.884
+F.Cu net=/GPIO25\EMAC_RXD0(RMII) traces=7 sum=4.466
+F.Cu net=/GPIO26\EMAC_RXD1(RMII) copper=3 sum=92.943
+F.Cu net=/GPIO26\EMAC_RXD1(RMII) pad=3 sum=90.138
+F.Cu net=/GPIO26\EMAC_RXD1(RMII) traces=6 sum=3.693
+F.Cu net=/GPIO27\EMAC_RX_CRS_DV copper=2 sum=62.554
+F.Cu net=/GPIO27\EMAC_RX_CRS_DV pad=3 sum=91.441
+F.Cu net=/GPIO27\EMAC_RX_CRS_DV traces=2 sum=5.192
+F.Cu net=/GPIO2\HS2_DATA0 copper=8 sum=257.665
+F.Cu net=/GPIO2\HS2_DATA0 pad=8 sum=224.891
+F.Cu net=/GPIO2\HS2_DATA0 pour=1 sum=15.596
+F.Cu net=/GPIO2\HS2_DATA0 traces=20 sum=10.587
+F.Cu net=/GPIO32 copper=1 sum=32.617
+F.Cu net=/GPIO32 pad=4 sum=135.256
+F.Cu net=/GPIO32 traces=2 sum=3.045
+F.Cu net=/GPIO33 copper=2 sum=61.020
+F.Cu net=/GPIO33 pad=4 sum=123.155
+F.Cu net=/GPIO33 pour=1 sum=30.223
+F.Cu net=/GPIO33 traces=19 sum=33.077
+F.Cu net=/GPIO3\U0RXD copper=1 sum=41.954
+F.Cu net=/GPIO3\U0RXD pad=4 sum=129.836
+F.Cu net=/GPIO3\U0RXD traces=2 sum=1.447
+F.Cu net=/GPIO4\U1TXD copper=4 sum=112.938
+F.Cu net=/GPIO4\U1TXD pad=6 sum=153.043
+F.Cu net=/GPIO4\U1TXD pour=1 sum=13.371
+F.Cu net=/GPIO4\U1TXD traces=18 sum=28.521
+F.Cu net=/GPIO5\SPI_CS copper=5 sum=143.121
+F.Cu net=/GPIO5\SPI_CS pad=8 sum=239.846
+F.Cu net=/GPIO5\SPI_CS traces=26 sum=29.276
+F.Cu net=/RD+ copper=2 sum=35.266
+F.Cu net=/RD+ pad=3 sum=50.461
+F.Cu net=/RD+ traces=1 sum=0.762
+F.Cu net=/RD- copper=2 sum=36.217
+F.Cu net=/RD- pad=3 sum=52.303
+F.Cu net=/RD- traces=2 sum=0.815
+F.Cu net=/TD+ copper=2 sum=36.894
+F.Cu net=/TD+ pad=4 sum=67.177
+F.Cu net=/TD+ traces=11 sum=6.479
+F.Cu net=/TD- copper=2 sum=37.806
+F.Cu net=/TD- pad=4 sum=68.158
+F.Cu net=/TD- traces=12 sum=5.898
+F.Cu net=GND pad=111 sum=3016.720
+F.Cu net=GND pour=37 sum=1012.918
+F.Cu net=GND traces=208 sum=209.996
+F.Cu net=NET_1 traces=5 sum=1.512
+F.Cu net=Net-(ACT1-A) copper=2 sum=37.650
+F.Cu net=Net-(ACT1-A) pad=2 sum=37.875
+F.Cu net=Net-(ACT1-A) traces=10 sum=11.900
+F.Cu net=Net-(ACT1-K) copper=2 sum=40.762
+F.Cu net=Net-(ACT1-K) pad=2 sum=40.695
+F.Cu net=Net-(ACT1-K) traces=3 sum=1.997
+F.Cu net=Net-(BUT1-Pad2) copper=1 sum=43.460
+F.Cu net=Net-(BUT1-Pad2) pad=2 sum=87.208
+F.Cu net=Net-(BUT1-Pad2) traces=3 sum=1.648
+F.Cu net=Net-(C12-Pad2) copper=1 sum=21.570
+F.Cu net=Net-(C12-Pad2) pad=2 sum=42.391
+F.Cu net=Net-(C12-Pad2) traces=2 sum=1.248
+F.Cu net=Net-(CHRG1-K) copper=1 sum=7.771
+F.Cu net=Net-(CHRG1-K) pad=2 sum=14.537
+F.Cu net=Net-(CHRG1-K) traces=2 sum=1.279
+F.Cu net=Net-(D3-K) copper=3 sum=37.253
+F.Cu net=Net-(D3-K) pad=6 sum=79.966
+F.Cu net=Net-(D3-K) pour=2 sum=26.406
+F.Cu net=Net-(D3-K) traces=16 sum=11.800
+F.Cu net=Net-(D4-K) copper=1 sum=28.280
+F.Cu net=Net-(D4-K) pad=2 sum=56.355
+F.Cu net=Net-(D4-K) pour=1 sum=28.240
+F.Cu net=Net-(D4-K) traces=2 sum=3.729
+F.Cu net=Net-(D5-K) pad=5 sum=122.892
+F.Cu net=Net-(D5-K) pour=1 sum=37.507
+F.Cu net=Net-(D5-K) traces=26 sum=33.775
+F.Cu net=Net-(D6-K) copper=2 sum=25.656
+F.Cu net=Net-(D6-K) pad=2 sum=25.782
+F.Cu net=Net-(D6-K) traces=4 sum=2.722
+F.Cu net=Net-(D7-A) copper=2 sum=27.486
+F.Cu net=Net-(D7-A) pad=2 sum=27.702
+F.Cu net=Net-(D7-A) traces=4 sum=4.339
+F.Cu net=Net-(D9-K) copper=2 sum=43.383
+F.Cu net=Net-(D9-K) pad=2 sum=43.390
+F.Cu net=Net-(D9-K) traces=3 sum=4.995
+F.Cu net=Net-(L3-Pad1) copper=1 sum=7.511
+F.Cu net=Net-(L3-Pad1) pad=7 sum=57.929
+F.Cu net=Net-(L3-Pad1) traces=5 sum=3.363
+F.Cu net=Net-(LAN_CON1-RCT) copper=10 sum=187.835
+F.Cu net=Net-(LAN_CON1-RCT) pad=9 sum=161.874
+F.Cu net=Net-(LAN_CON1-RCT) pour=2 sum=30.964
+F.Cu net=Net-(LAN_CON1-RCT) traces=14 sum=9.371
+F.Cu net=Net-(LAN_CON1-Shield) copper=1 sum=8.961
+F.Cu net=Net-(LAN_CON1-Shield) pad=14 sum=163.551
+F.Cu net=Net-(LAN_CON1-Shield) pour=1 sum=27.624
+F.Cu net=Net-(LAN_CON1-Shield) traces=15 sum=35.493
+F.Cu net=Net-(LNK1-A) copper=2 sum=42.174
+F.Cu net=Net-(LNK1-A) pad=2 sum=41.660
+F.Cu net=Net-(LNK1-A) traces=2 sum=0.914
+F.Cu net=Net-(LNK1-K) copper=2 sum=39.495
+F.Cu net=Net-(LNK1-K) pad=2 sum=39.209
+F.Cu net=Net-(LNK1-K) traces=9 sum=14.365
+F.Cu net=Net-(MICRO_SD1-CLK/SCLK) copper=2 sum=69.442
+F.Cu net=Net-(MICRO_SD1-CLK/SCLK) pad=2 sum=69.335
+F.Cu net=Net-(MICRO_SD1-CLK/SCLK) traces=3 sum=7.319
+F.Cu net=Net-(MICRO_SD1-DAT0/DO) pad=2 sum=62.498
+F.Cu net=Net-(MICRO_SD1-DAT1/RES) copper=2 sum=67.648
+F.Cu net=Net-(MICRO_SD1-DAT1/RES) pad=2 sum=67.816
+F.Cu net=Net-(MICRO_SD1-DAT1/RES) traces=2 sum=6.721
+F.Cu net=Net-(PWR1-K) copper=1 sum=5.831
+F.Cu net=Net-(PWR1-K) pad=2 sum=11.044
+F.Cu net=Net-(PWR1-K) traces=2 sum=1.945
+F.Cu net=Net-(Q3-C) copper=4 sum=76.261
+F.Cu net=Net-(Q3-C) pad=4 sum=76.345
+F.Cu net=Net-(Q3-C) traces=7 sum=7.568
+F.Cu net=Net-(R28-Pad1) copper=2 sum=48.077
+F.Cu net=Net-(R28-Pad1) pad=10 sum=235.806
+F.Cu net=Net-(R28-Pad1) pour=5 sum=121.312
+F.Cu net=Net-(R28-Pad1) traces=14 sum=18.526
+F.Cu net=Net-(U1-CTS#) copper=2 sum=27.083
+F.Cu net=Net-(U1-CTS#) pad=2 sum=27.171
+F.Cu net=Net-(U1-CTS#) traces=3 sum=6.009
+F.Cu net=Net-(U1-V3) copper=2 sum=27.149
+F.Cu net=Net-(U1-V3) pad=2 sum=26.994
+F.Cu net=Net-(U1-V3) traces=7 sum=10.590
+F.Cu net=Net-(U3-CHRGb) copper=2 sum=10.018
+F.Cu net=Net-(U3-CHRGb) pad=2 sum=10.024
+F.Cu net=Net-(U3-CHRGb) traces=4 sum=6.331
+F.Cu net=Net-(U3-VBAT) copper=2 sum=22.766
+F.Cu net=Net-(U3-VBAT) pad=3 sum=27.803
+F.Cu net=Net-(U3-VBAT) traces=2 sum=2.388
+F.Cu net=Net-(U4-NRST) copper=2 sum=42.889
+F.Cu net=Net-(U4-NRST) pad=3 sum=63.838
+F.Cu net=Net-(U4-NRST) traces=6 sum=2.173
+F.Cu net=Net-(U5-BS) copper=3 sum=61.345
+F.Cu net=Net-(U5-BS) pad=2 sum=41.134
+F.Cu net=Net-(U5-BS) traces=8 sum=3.568
+F.Cu net=Net-(U5-EN) copper=2 sum=47.664
+F.Cu net=Net-(U5-EN) pad=2 sum=47.684
+F.Cu net=Net-(U5-EN) traces=12 sum=13.860
+F.Cu net=Net-(U5-FB) copper=1 sum=22.068
+F.Cu net=Net-(U5-FB) pad=4 sum=83.197
+F.Cu net=Net-(U5-FB) traces=7 sum=4.501
+F.Cu net=Net-(U7-FB) copper=4 sum=53.323
+F.Cu net=Net-(U7-FB) pad=4 sum=54.033
+F.Cu net=Net-(U7-FB) traces=6 sum=4.338
+F.Cu net=Net-(U7-SW) copper=1 sum=15.921
+F.Cu net=Net-(U7-SW) pad=2 sum=31.278
+F.Cu net=Net-(U7-SW) traces=5 sum=3.267
+F.Cu net=Spare1 copper=2 sum=53.833
+F.Cu net=Spare1 pad=8 sum=192.330
+F.Cu net=Spare1 pour=4 sum=92.405
+F.Cu net=Spare1 traces=23 sum=39.036
+F.Cu net=Spare2 copper=2 sum=54.789
+F.Cu net=Spare2 pad=6 sum=174.850
+F.Cu net=Spare2 pour=2 sum=60.414
+F.Cu net=Spare2 traces=20 sum=46.095
+F.Cu net=unconnected-(FID1-FID*-PadFid1) pad=1 sum=33.570
+F.Cu net=unconnected-(FID2-FID*-PadFid1) pad=1 sum=45.889
+F.Cu net=unconnected-(FID3-FID*-PadFid1) pad=1 sum=15.116
+F.Cu net=unconnected-(U5-POK-Pad7) pad=1 sum=21.601
+F.Cu net=unconnected-(U6-NC-Pad17) copper=1 sum=30.923
+F.Cu net=unconnected-(U6-NC-Pad17) pad=2 sum=59.727
+F.Cu net=unconnected-(U6-NC-Pad17) traces=9 sum=6.972
+F.Cu net=unconnected-(U6-NC-Pad18) pad=2 sum=59.854
+F.Cu net=unconnected-(U6-NC-Pad18) traces=9 sum=8.768
+F.Cu net=unconnected-(U6-NC-Pad19) pad=2 sum=59.981
+F.Cu net=unconnected-(U6-NC-Pad19) traces=7 sum=10.564
+F.Cu net=unconnected-(U6-NC-Pad20) copper=2 sum=67.866
+F.Cu net=unconnected-(U6-NC-Pad20) pad=2 sum=69.116
+F.Cu net=unconnected-(U6-NC-Pad20) traces=9 sum=10.787
+F.Cu net=unconnected-(U6-NC-Pad21) pad=2 sum=70.259
+F.Cu net=unconnected-(U6-NC-Pad21) traces=8 sum=8.768
+F.Cu net=unconnected-(U6-NC-Pad22) copper=1 sum=35.606
+F.Cu net=unconnected-(U6-NC-Pad22) pad=2 sum=71.402
+F.Cu net=unconnected-(U6-NC-Pad22) traces=8 sum=6.972
+F.Cu net=unconnected-(U6-NC-Pad32) pad=1 sum=41.684
+F.Cu net=unconnected-(U7-PG-Pad6) pad=1 sum=13.725
+F.Cu net=unconnected-(USB-UART1-ID-Pad4) pad=1 sum=9.266
+L2 net=+3.3V pad=15 sum=380.209
+L2 net=+3.3VLAN copper=2 sum=70.207
+L2 net=+3.3VLAN pad=4 sum=109.143
+L2 net=+3.3VLAN traces=8 sum=16.443
+L2 net=+5V pad=5 sum=78.157
+L2 net=+5VP pad=1 sum=18.421
+L2 net=/+5V_USB pad=3 sum=37.583
+L2 net=/D+ pad=1 sum=10.000
+L2 net=/D- pad=1 sum=9.409
+L2 net=/D_Com copper=2 sum=68.863
+L2 net=/D_Com pad=3 sum=85.936
+L2 net=/D_Com traces=6 sum=21.571
+L2 net=/ESP_EN pad=3 sum=81.773
+L2 net=/GPI34\BUT1 copper=2 sum=75.510
+L2 net=/GPI34\BUT1 pad=5 sum=180.366
+L2 net=/GPI34\BUT1 traces=7 sum=20.474
+L2 net=/GPI35 copper=2 sum=73.909
+L2 net=/GPI35 pad=5 sum=119.399
+L2 net=/GPI35 traces=5 sum=19.599
+L2 net=/GPI36\U1RXD pad=3 sum=97.285
+L2 net=/GPI39 copper=2 sum=69.471
+L2 net=/GPI39 pad=4 sum=136.034
+L2 net=/GPI39 traces=8 sum=23.853
+L2 net=/GPIO0 copper=2 sum=64.464
+L2 net=/GPIO0 pad=3 sum=82.089
+L2 net=/GPIO0 traces=12 sum=25.069
+L2 net=/GPIO12\PHY_PWR pad=1 sum=27.848
+L2 net=/GPIO13\I2C-SDA pad=6 sum=165.054
+L2 net=/GPIO14\HS2_CLK pad=3 sum=91.318
+L2 net=/GPIO15\HS2_CMD pad=4 sum=128.094
+L2 net=/GPIO16\I2C-SCL copper=2 sum=72.314
+L2 net=/GPIO16\I2C-SCL pad=5 sum=167.690
+L2 net=/GPIO16\I2C-SCL traces=4 sum=16.314
+L2 net=/GPIO17\EMAC_CLK_OUT_180 pad=3 sum=97.761
+L2 net=/GPIO18\MDIO(RMII) pad=2 sum=62.717
+L2 net=/GPIO19\EMAC_TXD0(RMII) copper=2 sum=74.110
+L2 net=/GPIO19\EMAC_TXD0(RMII) pad=3 sum=101.381
+L2 net=/GPIO19\EMAC_TXD0(RMII) traces=7 sum=16.714
+L2 net=/GPIO1\U0TXD copper=2 sum=73.138
+L2 net=/GPIO1\U0TXD pad=4 sum=102.626
+L2 net=/GPIO1\U0TXD traces=3 sum=21.200
+L2 net=/GPIO21\EMAC_TX_EN(RMII) copper=2 sum=75.028
+L2 net=/GPIO21\EMAC_TX_EN(RMII) pad=3 sum=102.645
+L2 net=/GPIO21\EMAC_TX_EN(RMII) traces=4 sum=15.439
+L2 net=/GPIO22\EMAC_TXD1(RMII) pad=2 sum=62.185
+L2 net=/GPIO23\MDC(RMII) pad=2 sum=63.961
+L2 net=/GPIO25\EMAC_RXD0(RMII) pad=2 sum=60.224
+L2 net=/GPIO26\EMAC_RXD1(RMII) pad=2 sum=58.986
+L2 net=/GPIO27\EMAC_RX_CRS_DV pad=2 sum=60.797
+L2 net=/GPIO2\HS2_DATA0 copper=2 sum=61.718
+L2 net=/GPIO2\HS2_DATA0 pad=4 sum=104.948
+L2 net=/GPIO2\HS2_DATA0 traces=2 sum=17.998
+L2 net=/GPIO32 copper=2 sum=73.093
+L2 net=/GPIO32 pad=3 sum=102.580
+L2 net=/GPIO32 traces=3 sum=16.840
+L2 net=/GPIO33 pad=3 sum=90.988
+L2 net=/GPIO3\U0RXD copper=2 sum=72.507
+L2 net=/GPIO3\U0RXD pad=3 sum=87.136
+L2 net=/GPIO3\U0RXD traces=5 sum=22.398
+L2 net=/GPIO4\U1TXD pad=4 sum=88.731
+L2 net=/GPIO5\SPI_CS pad=5 sum=128.329
+L2 net=/RD+ pad=2 sum=32.757
+L2 net=/RD- pad=2 sum=34.091
+L2 net=/TD+ pad=3 sum=48.521
+L2 net=/TD- pad=3 sum=49.057
+L2 net=GND pad=92 sum=2550.132
+L2 net=GND pour=9 sum=336.951
+L2 net=GND traces=20 sum=41.658
+L2 net=NET_2 traces=10 sum=1.802
+L2 net=Net-(ACT1-A) pad=1 sum=17.637
+L2 net=Net-(ACT1-K) pad=1 sum=19.694
+L2 net=Net-(D4-K) pad=1 sum=28.178
+L2 net=Net-(D5-K) pad=1 sum=26.542
+L2 net=Net-(D6-K) pad=2 sum=25.782
+L2 net=Net-(D7-A) pad=2 sum=27.702
+L2 net=Net-(D9-K) pad=1 sum=22.577
+L2 net=Net-(L3-Pad1) pad=5 sum=43.626
+L2 net=Net-(LAN_CON1-RCT) pad=4 sum=68.871
+L2 net=Net-(LAN_CON1-Shield) copper=1 sum=8.982
+L2 net=Net-(LAN_CON1-Shield) pad=14 sum=163.551
+L2 net=Net-(LAN_CON1-Shield) pour=1 sum=27.699
+L2 net=Net-(LNK1-A) pad=1 sum=20.812
+L2 net=Net-(LNK1-K) pad=1 sum=17.599
+L2 net=Net-(MICRO_SD1-CLK/SCLK) pad=2 sum=69.335
+L2 net=Net-(MICRO_SD1-DAT0/DO) copper=2 sum=62.434
+L2 net=Net-(MICRO_SD1-DAT0/DO) pad=2 sum=62.498
+L2 net=Net-(MICRO_SD1-DAT0/DO) traces=5 sum=8.839
+L2 net=Net-(MICRO_SD1-DAT1/RES) pad=2 sum=67.816
+L2 net=Net-(Q3-C) pad=3 sum=59.822
+L2 net=Net-(R28-Pad1) pad=8 sum=185.799
+L2 net=Net-(R28-Pad1) pour=1 sum=52.258
+L2 net=Net-(R28-Pad1) traces=1 sum=1.778
+L2 net=Net-(U1-CTS#) pad=2 sum=27.171
+L2 net=Net-(U1-V3) pad=2 sum=26.994
+L2 net=Net-(U3-CHRGb) pad=1 sum=3.483
+L2 net=Net-(U3-VBAT) pad=2 sum=15.477
+L2 net=Net-(U4-NRST) pad=1 sum=21.612
+L2 net=Net-(U5-EN) pad=1 sum=25.575
+L2 net=Spare1 copper=2 sum=62.686
+L2 net=Spare1 pad=6 sum=140.893
+L2 net=Spare1 pour=1 sum=28.070
+L2 net=Spare1 traces=12 sum=23.477
+L2 net=Spare2 pad=5 sum=147.432
+L2 net=Spare2 pour=1 sum=37.521
+L3 net=+3.3V pad=15 sum=380.209
+L3 net=+3.3V pour=1 sum=80.458
+L3 net=+3.3VLAN pad=4 sum=109.143
+L3 net=+5V pad=5 sum=78.157
+L3 net=+5VP pad=1 sum=18.421
+L3 net=/+5V_USB pad=3 sum=37.583
+L3 net=/D+ pad=1 sum=10.000
+L3 net=/D- pad=1 sum=9.409
+L3 net=/D_Com pad=3 sum=85.936
+L3 net=/ESP_EN pad=3 sum=81.773
+L3 net=/GPI34\BUT1 pad=5 sum=180.366
+L3 net=/GPI35 copper=3 sum=53.493
+L3 net=/GPI35 pad=5 sum=119.399
+L3 net=/GPI35 pour=1 sum=32.071
+L3 net=/GPI35 traces=23 sum=46.834
+L3 net=/GPI36\U1RXD copper=2 sum=63.723
+L3 net=/GPI36\U1RXD pad=3 sum=97.285
+L3 net=/GPI36\U1RXD traces=6 sum=24.767
+L3 net=/GPI39 pad=4 sum=136.034
+L3 net=/GPIO0 pad=3 sum=82.089
+L3 net=/GPIO12\PHY_PWR pad=1 sum=27.848
+L3 net=/GPIO13\I2C-SDA copper=2 sum=56.987
+L3 net=/GPIO13\I2C-SDA pad=6 sum=165.054
+L3 net=/GPIO13\I2C-SDA traces=3 sum=6.917
+L3 net=/GPIO14\HS2_CLK copper=2 sum=65.243
+L3 net=/GPIO14\HS2_CLK pad=3 sum=91.318
+L3 net=/GPIO14\HS2_CLK traces=9 sum=20.915
+L3 net=/GPIO15\HS2_CMD pad=4 sum=128.094
+L3 net=/GPIO16\I2C-SCL copper=4 sum=139.466
+L3 net=/GPIO16\I2C-SCL pad=5 sum=167.690
+L3 net=/GPIO16\I2C-SCL traces=12 sum=24.641
+L3 net=/GPIO17\EMAC_CLK_OUT_180 copper=2 sum=58.059
+L3 net=/GPIO17\EMAC_CLK_OUT_180 pad=3 sum=97.761
+L3 net=/GPIO17\EMAC_CLK_OUT_180 traces=3 sum=11.104
+L3 net=/GPIO18\MDIO(RMII) copper=2 sum=62.592
+L3 net=/GPIO18\MDIO(RMII) pad=2 sum=62.717
+L3 net=/GPIO18\MDIO(RMII) traces=2 sum=9.904
+L3 net=/GPIO19\EMAC_TXD0(RMII) copper=2 sum=61.099
+L3 net=/GPIO19\EMAC_TXD0(RMII) pad=3 sum=101.381
+L3 net=/GPIO19\EMAC_TXD0(RMII) traces=5 sum=24.305
+L3 net=/GPIO1\U0TXD pad=4 sum=102.626
+L3 net=/GPIO21\EMAC_TX_EN(RMII) copper=2 sum=62.008
+L3 net=/GPIO21\EMAC_TX_EN(RMII) pad=3 sum=102.645
+L3 net=/GPIO21\EMAC_TX_EN(RMII) traces=6 sum=24.900
+L3 net=/GPIO22\EMAC_TXD1(RMII) copper=2 sum=61.803
+L3 net=/GPIO22\EMAC_TXD1(RMII) pad=2 sum=62.185
+L3 net=/GPIO22\EMAC_TXD1(RMII) traces=7 sum=27.983
+L3 net=/GPIO23\MDC(RMII) copper=2 sum=63.567
+L3 net=/GPIO23\MDC(RMII) pad=2 sum=63.961
+L3 net=/GPIO23\MDC(RMII) traces=7 sum=26.794
+L3 net=/GPIO25\EMAC_RXD0(RMII) copper=2 sum=60.303
+L3 net=/GPIO25\EMAC_RXD0(RMII) pad=2 sum=60.224
+L3 net=/GPIO25\EMAC_RXD0(RMII) traces=2 sum=11.050
+L3 net=/GPIO26\EMAC_RXD1(RMII) copper=2 sum=59.070
+L3 net=/GPIO26\EMAC_RXD1(RMII) pad=2 sum=58.986
+L3 net=/GPIO26\EMAC_RXD1(RMII) traces=2 sum=9.687
+L3 net=/GPIO27\EMAC_RX_CRS_DV copper=2 sum=60.528
+L3 net=/GPIO27\EMAC_RX_CRS_DV pad=2 sum=60.797
+L3 net=/GPIO27\EMAC_RX_CRS_DV traces=3 sum=8.168
+L3 net=/GPIO2\HS2_DATA0 copper=2 sum=62.979
+L3 net=/GPIO2\HS2_DATA0 pad=4 sum=104.948
+L3 net=/GPIO2\HS2_DATA0 traces=7 sum=17.456
+L3 net=/GPIO32 pad=3 sum=102.580
+L3 net=/GPIO33 copper=2 sum=60.604
+L3 net=/GPIO33 pad=3 sum=90.988
+L3 net=/GPIO33 traces=7 sum=19.346
+L3 net=/GPIO3\U0RXD pad=3 sum=87.136
+L3 net=/GPIO4\U1TXD copper=2 sum=56.413
+L3 net=/GPIO4\U1TXD pad=4 sum=88.731
+L3 net=/GPIO4\U1TXD traces=3 sum=23.364
+L3 net=/GPIO5\SPI_CS copper=4 sum=124.628
+L3 net=/GPIO5\SPI_CS pad=5 sum=128.329
+L3 net=/GPIO5\SPI_CS traces=11 sum=31.218
+L3 net=/RD+ pad=2 sum=32.757
+L3 net=/RD- pad=2 sum=34.091
+L3 net=/TD+ pad=3 sum=48.521
+L3 net=/TD- pad=3 sum=49.057
+L3 net=GND pad=92 sum=2550.132
+L3 net=GND pour=6 sum=156.804
+L3 net=GND traces=6 sum=7.279
+L3 net=NET_3 traces=13 sum=1.925
+L3 net=Net-(ACT1-A) pad=1 sum=17.637
+L3 net=Net-(ACT1-K) pad=1 sum=19.694
+L3 net=Net-(D4-K) pad=1 sum=28.178
+L3 net=Net-(D5-K) pad=1 sum=26.542
+L3 net=Net-(D6-K) pad=2 sum=25.782
+L3 net=Net-(D7-A) pad=2 sum=27.702
+L3 net=Net-(D9-K) pad=1 sum=22.577
+L3 net=Net-(L3-Pad1) pad=5 sum=43.626
+L3 net=Net-(LAN_CON1-RCT) pad=4 sum=68.871
+L3 net=Net-(LAN_CON1-Shield) copper=1 sum=8.966
+L3 net=Net-(LAN_CON1-Shield) pad=14 sum=163.551
+L3 net=Net-(LAN_CON1-Shield) pour=1 sum=27.682
+L3 net=Net-(LNK1-A) pad=1 sum=20.812
+L3 net=Net-(LNK1-K) pad=1 sum=17.599
+L3 net=Net-(MICRO_SD1-CLK/SCLK) pad=2 sum=69.335
+L3 net=Net-(MICRO_SD1-DAT0/DO) pad=2 sum=62.498
+L3 net=Net-(MICRO_SD1-DAT1/RES) pad=2 sum=67.816
+L3 net=Net-(Q3-C) pad=3 sum=59.822
+L3 net=Net-(R28-Pad1) pad=8 sum=185.799
+L3 net=Net-(U1-CTS#) pad=2 sum=27.171
+L3 net=Net-(U1-V3) pad=2 sum=26.994
+L3 net=Net-(U3-CHRGb) pad=1 sum=3.483
+L3 net=Net-(U3-VBAT) copper=1 sum=10.923
+L3 net=Net-(U3-VBAT) pad=2 sum=15.477
+L3 net=Net-(U3-VBAT) pour=1 sum=5.292
+L3 net=Net-(U3-VBAT) traces=13 sum=22.859
+L3 net=Net-(U4-NRST) pad=1 sum=21.612
+L3 net=Net-(U5-EN) pad=1 sum=25.575
+L3 net=Spare1 pad=6 sum=140.893
+L3 net=Spare2 pad=5 sum=147.432
+L3 net=Spare2 pour=1 sum=37.132
+via at=0.909,66.137 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=+3.3V drill=13
+via at=0.909,6.193 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=14
+via at=0.909,5.177 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPI35 drill=15
+via at=1.036,69.947 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=16
+via at=1.29,19.909 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=17
+via at=1.417,75.027 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO1\U0TXD drill=18
+via at=1.68,4.42 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(U3-CHRGb) drill=19
+via at=1.798,62.432 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO0 drill=20
+via at=1.798,49.627 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=21
+via at=2.039,27.852 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO1\U0TXD drill=22
+via at=2.052,69.668 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/ESP_EN drill=23
+via at=2.179,74.138 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=24
+via at=2.433,11.4 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(L3-Pad1) drill=25
+via at=2.484,60.752 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO2\HS2_DATA0 drill=26
+via at=2.941,24.227 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(U1-V3) drill=27
+via at=3.068,67.026 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(MICRO_SD1-DAT0/DO) drill=28
+via at=3.463,17.007 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/D- drill=29
+via at=3.703,72.233 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO3\U0RXD drill=30
+via at=3.957,73.249 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPI39 drill=31
+via at=3.957,65.883 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/D_Com drill=32
+via at=3.957,64.867 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPI39 drill=33
+via at=3.957,59.787 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=34
+via at=3.957,18.766 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=35
+via at=4.084,62.327 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO12\PHY_PWR drill=36
+via at=4.096,76.226 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/ESP_EN drill=37
+via at=4.119,17.663 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/D+ drill=38
+via at=4.465,22.576 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(U1-CTS#) drill=39
+via at=4.719,32.66 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=+3.3V drill=40
+via at=5.227,31.847 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=41
+via at=5.314,6.599 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=+5V drill=42
+via at=5.735,32.682 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/D_Com drill=43
+via at=5.735,21.941 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(D6-K) drill=44
+via at=6.116,48.865 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=45
+via at=6.497,38.705 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(Q3-C) drill=46
+via at=6.497,22.576 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(D7-A) drill=47
+via at=6.751,32.736 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(Q3-C) drill=48
+via at=7.005,75.916 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO22\EMAC_TXD1(RMII) drill=49
+via at=7.005,73.884 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPI34\BUT1 drill=50
+via at=7.005,71.598 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPI35 drill=51
+via at=7.079,66.893 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO17\EMAC_CLK_OUT_180 drill=52
+via at=7.132,68.677 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO33 drill=53
+via at=7.38,59.818 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO13\I2C-SDA drill=54
+via at=7.384,66.01 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO26\EMAC_RXD1(RMII) drill=55
+via at=7.675,56.266 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO17\EMAC_CLK_OUT_180 drill=56
+via at=7.767,44.547 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(D9-K) drill=57
+via at=7.849,73.291 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO19\EMAC_TXD0(RMII) drill=58
+via at=7.856,74.537 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO21\EMAC_TX_EN(RMII) drill=59
+via at=8.016,67.265 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO25\EMAC_RXD0(RMII) drill=60
+via at=8.037,20.925 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(D6-K) drill=61
+via at=8.257,68.568 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO16\I2C-SCL drill=62
+via at=8.275,69.566 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO32 drill=63
+via at=8.523,11.143 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPI35 drill=64
+via at=8.529,77.567 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO23\MDC(RMII) drill=65
+via at=8.765,56.894 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO26\EMAC_RXD1(RMII) drill=66
+via at=8.91,22.576 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=67
+via at=9.022,67.138 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=68
+via at=9.21,74.829 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPI36\U1RXD drill=69
+via at=9.617,56.879 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO25\EMAC_RXD0(RMII) drill=70
+via at=9.799,17.877 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=+3.3V drill=71
+via at=10.037,54.754 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO23\MDC(RMII) drill=72
+via at=10.053,22.83 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(U1-CTS#) drill=73
+via at=10.226,66.131 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(MICRO_SD1-DAT1/RES) drill=74
+via at=10.307,53.945 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO21\EMAC_TX_EN(RMII) drill=75
+via at=10.307,21.3 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(D7-A) drill=76
+via at=10.409,41.982 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(Q3-C) drill=77
+via at=10.463,64.586 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO27\EMAC_RX_CRS_DV drill=78
+via at=10.469,56.865 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO27\EMAC_RX_CRS_DV drill=79
+via at=10.561,53.056 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO19\EMAC_TXD0(RMII) drill=80
+via at=10.688,63.216 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=+3.3VLAN drill=81
+via at=11.175,67.039 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(MICRO_SD1-DAT0/DO) drill=82
+via at=11.196,52.421 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO22\EMAC_TXD1(RMII) drill=83
+via at=11.278,55.088 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPI36\U1RXD drill=84
+via at=11.278,55.94 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO13\I2C-SDA drill=85
+via at=11.322,56.874 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO18\MDIO(RMII) drill=86
+via at=11.323,21.052 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(U1-V3) drill=87
+via at=11.873,66.549 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO18\MDIO(RMII) drill=88
+via at=11.958,64.486 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO4\U1TXD drill=89
+via at=12.085,21.687 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=90
+via at=12.212,16.302 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=91
+via at=12.339,28.799 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO4\U1TXD drill=92
+via at=12.339,20.798 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=93
+via at=12.593,54.072 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO33 drill=94
+via at=12.593,53.056 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO16\I2C-SCL drill=95
+via at=12.974,52.04 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(D4-K) drill=96
+via at=12.987,41.596 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO4\U1TXD drill=97
+via at=13.101,49.881 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO13\I2C-SDA drill=98
+via at=13.355,56.955 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=+3.3V drill=99
+via at=13.863,53.564 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO15\HS2_CMD drill=100
+via at=13.863,33.879 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(R28-Pad1) drill=101
+via at=13.99,38.197 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(R28-Pad1) drill=102
+via at=14.117,62.962 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(MICRO_SD1-CLK/SCLK) drill=103
+via at=14.117,52.167 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=+3.3V drill=104
+via at=14.371,23.846 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(LNK1-K) drill=105
+via at=14.752,22.322 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=106
+via at=14.879,38.197 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(R28-Pad1) drill=107
+via at=14.879,33.879 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(R28-Pad1) drill=108
+via at=15.387,41.245 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO5\SPI_CS drill=109
+via at=15.693,62.962 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO15\HS2_CMD drill=110
+via at=15.697,47.214 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO2\HS2_DATA0 drill=111
+via at=15.768,38.197 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(R28-Pad1) drill=112
+via at=15.768,22.195 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(ACT1-A) drill=113
+via at=15.895,33.879 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(R28-Pad1) drill=114
+via at=15.895,16.353 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=115
+via at=16.149,46.071 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO13\I2C-SDA drill=116
+via at=16.657,65.431 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(MICRO_SD1-DAT1/RES) drill=117
+via at=16.784,31.212 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO5\SPI_CS drill=118
+via at=17.493,16.709 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/TD+ drill=119
+via at=18.054,44.547 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO13\I2C-SDA drill=120
+via at=18.206,18.995 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(LAN_CON1-RCT) drill=121
+via at=18.445,16.681 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/TD- drill=122
+via at=19.07,45.182 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO14\HS2_CLK drill=123
+via at=19.34,67.082 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=124
+via at=19.578,17.369 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/RD+ drill=125
+via at=19.832,57.12 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=+3.3V drill=126
+via at=19.857,25.065 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=+3.3VLAN drill=127
+via at=20.455,60.688 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO2\HS2_DATA0 drill=128
+via at=20.467,17.369 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/RD- drill=129
+via at=20.594,49.119 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO5\SPI_CS drill=130
+via at=20.721,63.47 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO14\HS2_CLK drill=131
+via at=20.721,62.454 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(MICRO_SD1-CLK/SCLK) drill=132
+via at=20.848,71.471 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO19\EMAC_TXD0(RMII) drill=133
+via at=20.975,67.082 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO5\SPI_CS drill=134
+via at=21.102,75.027 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO1\U0TXD drill=135
+via at=21.102,72.487 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO21\EMAC_TX_EN(RMII) drill=136
+via at=21.169,73.824 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO3\U0RXD drill=137
+via at=21.28,17.064 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/TD+ drill=138
+via at=21.483,34.895 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(U5-EN) drill=139
+via at=22.245,16.988 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/TD- drill=140
+via at=22.931,35.505 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(D5-K) drill=141
+via at=23.36,18.9 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(LAN_CON1-RCT) drill=142
+via at=24.023,62.2 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO0 drill=143
+via at=24.023,61.184 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=144
+via at=24.023,21.814 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(U4-NRST) drill=145
+via at=24.051,68.014 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO16\I2C-SCL drill=146
+via at=24.079,68.917 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO32 drill=147
+via at=24.15,71.852 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPI34\BUT1 drill=148
+via at=24.404,63.597 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO16\I2C-SCL drill=149
+via at=24.404,48.865 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPI34\BUT1 drill=150
+via at=24.658,69.693 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPI35 drill=151
+via at=24.658,16.226 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(ACT1-K) drill=152
+via at=24.792,65.248 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO17\EMAC_CLK_OUT_180 drill=153
+via at=24.912,66.456 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/D_Com drill=154
+via at=24.94,18.667 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=Net-(LNK1-A) drill=155
+via at=25.039,20.036 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=156
+via at=25.293,58.644 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=157
+via at=25.476,68.042 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPI34\BUT1 drill=158
+via at=25.674,60.041 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPIO15\HS2_CMD drill=159
+via at=25.801,76.424 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=160
+via at=25.801,62.037 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=+3.3VLAN drill=161
+via at=26.182,55.596 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=162
+via at=27.071,50.008 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=163
+via at=27.079,66.772 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=+3.3V drill=164
+via at=27.126,65.757 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=/GPI39 drill=165
+via at=19.294,21.806 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=166
+via at=19.294,20.806 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=167
+via at=20.094,22.606 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=168
+via at=20.094,20.006 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=169
+via at=21.094,22.606 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=170
+via at=21.094,20.006 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=171
+via at=21.894,21.806 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=172
+via at=21.894,20.806 hole=Ø0.40mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.7,L2:0.7,L3:0.7,B.Cu:0.7 net=GND drill=173
+via at=3.703,32.736 hole=Ø0.50mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.8,L2:0.8,L3:0.8,B.Cu:0.8 net=GND drill=174
+via at=15.641,31.085 hole=Ø0.50mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.8,L2:0.8,L3:0.8,B.Cu:0.8 net=+3.3V drill=175
+via at=17.673,47.722 hole=Ø0.50mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.8,L2:0.8,L3:0.8,B.Cu:0.8 net=GND drill=176
+via at=1.163,55.596 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=177
+via at=1.29,22.322 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=Net-(U3-VBAT) drill=178
+via at=1.29,21.052 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=+5V drill=179
+via at=3.83,78.837 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=180
+via at=3.83,77.611 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=+3.3V drill=181
+via at=4.719,46.96 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=+5V drill=182
+via at=5.1,10.892 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=183
+via at=5.608,20.925 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=184
+via at=6.37,46.833 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=+3.3V drill=185
+via at=6.37,14.194 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=/+5V_USB drill=186
+via at=7.005,77.572 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=+3.3V drill=187
+via at=7.132,78.842 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=188
+via at=7.386,14.194 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=/+5V_USB drill=189
+via at=7.513,62.454 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=190
+via at=7.942,40.717 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=+3.3V drill=191
+via at=8.181,9.94 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=192
+via at=8.181,8.987 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=193
+via at=8.91,28.799 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=/+5V_USB drill=194
+via at=9.164,30.45 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=+5V drill=195
+via at=9.545,16.353 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=196
+via at=10.815,74.392 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=197
+via at=10.815,39.086 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=198
+via at=11.831,39.086 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=199
+via at=11.958,1.367 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=Net-(LAN_CON1-Shield) drill=200
+via at=12.085,78.837 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=201
+via at=12.085,74.392 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=202
+via at=12.339,25.116 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=203
+via at=12.339,23.846 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=+3.3V drill=204
+via at=12.339,22.83 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=+3.3V drill=205
+via at=13.355,74.392 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=206
+via at=13.482,8.204 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=Net-(LAN_CON1-Shield) drill=207
+via at=13.863,3.018 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=Net-(LAN_CON1-Shield) drill=208
+via at=13.99,25.243 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=+3.3VLAN drill=209
+via at=14.625,78.837 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=210
+via at=14.625,74.392 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=211
+via at=15.006,55.85 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=Spare1 drill=212
+via at=15.133,39.543 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=213
+via at=15.133,1.367 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=Net-(LAN_CON1-Shield) drill=214
+via at=15.768,5.304 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=Net-(LAN_CON1-Shield) drill=215
+via at=16.022,55.85 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=Spare1 drill=216
+via at=16.149,74.265 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=217
+via at=16.149,72.995 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=218
+via at=16.149,71.725 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=219
+via at=16.149,70.455 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=220
+via at=16.784,3.018 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=Net-(LAN_CON1-Shield) drill=221
+via at=17.165,78.837 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=222
+via at=17.419,74.265 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=223
+via at=17.419,72.995 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=224
+via at=17.419,71.725 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=225
+via at=17.419,70.455 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=226
+via at=18.054,5.304 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=Net-(LAN_CON1-Shield) drill=227
+via at=18.054,1.367 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=Net-(LAN_CON1-Shield) drill=228
+via at=18.689,72.995 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=229
+via at=18.689,71.725 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=230
+via at=18.689,70.455 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=231
+via at=19.07,78.837 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=232
+via at=19.451,3.018 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=Net-(LAN_CON1-Shield) drill=233
+via at=20.34,53.564 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=Spare2 drill=234
+via at=20.34,52.548 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=Spare2 drill=235
+via at=20.34,51.532 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=Spare2 drill=236
+via at=20.467,34.768 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=Net-(R28-Pad1) drill=237
+via at=20.594,47.976 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=238
+via at=20.594,46.96 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=239
+via at=20.721,5.304 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=Net-(LAN_CON1-Shield) drill=240
+via at=20.848,65.248 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=241
+via at=20.848,1.367 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=Net-(LAN_CON1-Shield) drill=242
+via at=20.934,27.11 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=243
+via at=20.975,78.837 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=244
+via at=21.229,10.13 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=Spare1 drill=245
+via at=21.991,44.801 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=246
+via at=21.991,43.785 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=247
+via at=21.991,42.769 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=248
+via at=22.245,10.13 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=Spare1 drill=249
+via at=22.372,3.018 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=Net-(LAN_CON1-Shield) drill=250
+via at=23.261,29.942 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=251
+via at=23.261,28.926 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=252
+via at=24.15,78.837 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:0.9,L2:0.9,L3:0.9,B.Cu:0.9 net=GND drill=253
+via at=11.19,73.132 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.3,L2:1.3,L3:1.3,B.Cu:1.3 net=GND drill=254
+via at=11.19,71.332 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.3,L2:1.3,L3:1.3,B.Cu:1.3 net=GND drill=255
+via at=11.19,69.532 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.3,L2:1.3,L3:1.3,B.Cu:1.3 net=GND drill=256
+via at=12.99,73.132 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.3,L2:1.3,L3:1.3,B.Cu:1.3 net=GND drill=257
+via at=12.99,69.532 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.3,L2:1.3,L3:1.3,B.Cu:1.3 net=GND drill=258
+via at=14.79,73.132 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.3,L2:1.3,L3:1.3,B.Cu:1.3 net=GND drill=259
+via at=14.79,71.332 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.3,L2:1.3,L3:1.3,B.Cu:1.3 net=GND drill=260
+via at=14.79,69.532 hole=Ø0.60mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.3,L2:1.3,L3:1.3,B.Cu:1.3 net=GND drill=261
+via at=2.921,3.92 hole=Ø0.90mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=none net=Net-(U3-VBAT) drill=262
+via at=2.923,1.89 hole=Ø0.90mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.4,L2:1.4,L3:1.4,B.Cu:1.4 net=GND drill=263
+via at=5.608,36.78 hole=Ø0.90mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=none net=GND drill=264
+via at=5.608,34.28 hole=Ø0.90mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.524,L2:1.524,L3:1.524,B.Cu:1.524 net=+5VP drill=265
+via at=20.741,37.816 hole=Ø0.90mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.524,L2:1.524,L3:1.524,B.Cu:1.524 net=Spare1 drill=266
+via at=23.241,37.816 hole=Ø0.90mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=none net=GND drill=267
+via at=1.29,46.93 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=none net=+5V drill=268
+via at=1.29,44.39 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.778,L2:1.778,L3:1.778,B.Cu:1.778 net=+3.3V drill=269
+via at=1.29,41.85 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.778,L2:1.778,L3:1.778,B.Cu:1.778 net=GND drill=270
+via at=1.29,39.31 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.778,L2:1.778,L3:1.778,B.Cu:1.778 net=/ESP_EN drill=271
+via at=1.29,36.77 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.778,L2:1.778,L3:1.778,B.Cu:1.778 net=/GPIO0 drill=272
+via at=1.29,34.23 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.778,L2:1.778,L3:1.778,B.Cu:1.778 net=/GPIO1\U0TXD drill=273
+via at=1.29,31.69 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.778,L2:1.778,L3:1.778,B.Cu:1.778 net=/GPIO2\HS2_DATA0 drill=274
+via at=1.29,29.15 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.778,L2:1.778,L3:1.778,B.Cu:1.778 net=/GPIO3\U0RXD drill=275
+via at=1.29,26.61 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.778,L2:1.778,L3:1.778,B.Cu:1.778 net=/GPIO4\U1TXD drill=276
+via at=1.29,24.07 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.778,L2:1.778,L3:1.778,B.Cu:1.778 net=/GPIO5\SPI_CS drill=277
+via at=12.466,14.344 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.524,L2:1.524,L3:1.524,B.Cu:1.524 net=/TD+ drill=278
+via at=13.736,11.804 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.524,L2:1.524,L3:1.524,B.Cu:1.524 net=/TD- drill=279
+via at=15.006,14.344 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.524,L2:1.524,L3:1.524,B.Cu:1.524 net=/RD+ drill=280
+via at=16.276,11.804 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.524,L2:1.524,L3:1.524,B.Cu:1.524 net=Net-(LAN_CON1-RCT) drill=281
+via at=17.546,14.344 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.524,L2:1.524,L3:1.524,B.Cu:1.524 net=Net-(LAN_CON1-RCT) drill=282
+via at=18.816,11.804 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.524,L2:1.524,L3:1.524,B.Cu:1.524 net=/RD- drill=283
+via at=20.086,14.344 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.524,L2:1.524,L3:1.524,B.Cu:1.524 net=GND drill=284
+via at=21.356,11.804 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.524,L2:1.524,L3:1.524,B.Cu:1.524 net=GND drill=285
+via at=22.626,14.344 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.524,L2:1.524,L3:1.524,B.Cu:1.524 net=Spare1 drill=286
+via at=23.896,11.804 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.524,L2:1.524,L3:1.524,B.Cu:1.524 net=Spare2 drill=287
+via at=26.69,46.93 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=none net=/GPI39 drill=288
+via at=26.69,44.39 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.778,L2:1.778,L3:1.778,B.Cu:1.778 net=/GPI36\U1RXD drill=289
+via at=26.69,41.85 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.778,L2:1.778,L3:1.778,B.Cu:1.778 net=/GPI35 drill=290
+via at=26.69,39.31 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.778,L2:1.778,L3:1.778,B.Cu:1.778 net=/GPI34\BUT1 drill=291
+via at=26.69,36.77 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.778,L2:1.778,L3:1.778,B.Cu:1.778 net=/GPIO33 drill=292
+via at=26.69,34.23 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.778,L2:1.778,L3:1.778,B.Cu:1.778 net=/GPIO32 drill=293
+via at=26.69,31.69 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.778,L2:1.778,L3:1.778,B.Cu:1.778 net=/GPIO16\I2C-SCL drill=294
+via at=26.69,29.15 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.778,L2:1.778,L3:1.778,B.Cu:1.778 net=/GPIO15\HS2_CMD drill=295
+via at=26.69,26.61 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.778,L2:1.778,L3:1.778,B.Cu:1.778 net=/GPIO14\HS2_CLK drill=296
+via at=26.69,24.07 hole=Ø1.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.778,L2:1.778,L3:1.778,B.Cu:1.778 net=/GPIO13\I2C-SDA drill=297
+via at=14.879,36.165 hole=Ø1.20mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.8,L2:1.8,L3:1.8,B.Cu:1.8 net=Net-(R28-Pad1) drill=298
+via at=17.8,51.913 hole=Ø1.20mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:1.8,L2:1.8,L3:1.8,B.Cu:1.8 net=Spare2 drill=299
+via at=20.594,21.306 hole=Ø1.20mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=none net=GND drill=300
+via at=12.99,71.332 hole=Ø1.30mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=F.Cu:2,L2:2,L3:2,B.Cu:2 net=GND drill=301
+via at=3.326,15.508 hole=0.60×1.20mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=none net=Net-(L3-Pad1) drill=302
+via at=3.326,8.308 hole=0.60×1.20mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=none net=Net-(L3-Pad1) drill=303
+via at=6.796,15.508 hole=0.60×1.20mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=none net=Net-(L3-Pad1) drill=304
+via at=6.796,8.308 hole=0.60×1.20mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=none net=Net-(L3-Pad1) drill=305
+via at=10.381,8.204 hole=0.60×2.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=none net=Net-(LAN_CON1-Shield) drill=306
+via at=25.981,8.204 hole=0.60×2.00mm from=F.Cu to=B.Cu joins=F.Cu,L2,L3,B.Cu pads=none net=Net-(LAN_CON1-Shield) drill=307
+plane F.Cu net=GND area=518.6518 features=1453,1457,1458,1459,1460,1461,1462,1463,1464,1465,1466,1467,1468,1469,1470,1471,1472,1473,1474,1475,1476,1477,1478,1479,1480,1481,1482,1483,1484,1485,1486,1487,1488,1489,1490,1491,1492
+plane F.Cu net=Net-(D5-K) area=57.4893 features=1454
+plane F.Cu net=Net-(LAN_CON1-Shield) area=106.5061 features=1455
+plane F.Cu net=Spare2 area=34.8015 features=1493,1595
+plane L2 net=GND area=952.7338 features=420,421,422,423,424,425,426,427,428
+plane L2 net=Net-(LAN_CON1-Shield) area=112.6304 features=418
+plane L2 net=Net-(R28-Pad1) area=361.9514 features=417
+plane L2 net=Spare2 area=27.5347 features=429
+plane L3 net=+3.3V area=1090.7261 features=447
+plane L3 net=GND area=59.7546 features=449,450,458,459,460,461
+plane L3 net=Net-(LAN_CON1-Shield) area=112.27 features=445
+plane B.Cu net=GND area=487.9252 features=1848,1849,1850,1851,1852,1853,1854,1855,1856,1857,1858,1859,1860,1861,1862,1863,1864,1865,1866,1867,1868,1869,1870,1871,1872,1873,1874,1875,1876,1877,1878,1879,1880,1881,1882,1883,1884,1885,1886,1887
+plane B.Cu net=Net-(LAN_CON1-Shield) area=81.3984 features=1847
+plane B.Cu net=Spare2 area=30.9976 features=1888,1980,1981,1982,1984,1985
+opening F.Cu at=1.271,70.963 size=1.0058x1.0058 area=0.7996 planes=GND islands=0 drills=2
+opening F.Cu at=1.29,41.85 size=1x1 area=0.7904 planes=GND islands=0 drills=270
+opening F.Cu at=1.317,72.436 size=0.808x0.508 area=0.3566 planes=GND islands=0 drills=none
+opening F.Cu at=1.317,73.844 size=0.808x0.508 area=0.3566 planes=GND islands=0 drills=none
+opening F.Cu at=1.417,75.027 size=1.3202x1.3106 area=1.3557 planes=GND islands=0 drills=18
+opening F.Cu at=1.8679,1.8902 size=0.3146x0.5562 area=0.09 planes=GND islands=0 drills=none
+opening F.Cu at=2.9232,0.8349 size=0.5562x0.3146 area=0.09 planes=GND islands=0 drills=none
+opening F.Cu at=2.9232,1.8902 size=0.9076x0.9 area=0.6408 planes=GND islands=0 drills=263
+opening F.Cu at=3.071,70.963 size=1.0058x1.0058 area=0.7996 planes=GND islands=0 drills=3
+opening F.Cu at=3.9785,1.8902 size=0.3146x0.5562 area=0.09 planes=GND islands=0 drills=none
+opening F.Cu at=4.6555,37.7325 size=0.635x0.635 area=0.3493 planes=GND islands=0 drills=none
+opening F.Cu at=5.608,36.78 size=0.9076x0.9 area=0.6408 planes=GND islands=0 drills=264
+opening F.Cu at=5.7476,9.908 size=1.4567x0.9058 area=0.9487 planes=GND islands=0 drills=1
+opening F.Cu at=7.5175,10.0165 size=1.083x0.508 area=0.4963 planes=GND islands=0 drills=none
+opening F.Cu at=8.156,47.3755 size=0.508x2.133 area=1.0297 planes=GND islands=0 drills=none
+opening F.Cu at=8.156,50.5085 size=0.508x2.133 area=1.0297 planes=GND islands=0 drills=none
+opening F.Cu at=9.041,37.1895 size=0.508x0.533 area=0.2169 planes=GND islands=0 drills=none
+opening F.Cu at=9.664,50.5085 size=0.508x2.133 area=1.0297 planes=GND islands=0 drills=none
+opening F.Cu at=15.796,26.884 size=1.754x1.504 area=2.5841 planes=Net-(D5-K) islands=0 drills=none
+opening F.Cu at=18.058,26.884 size=1.754x1.504 area=2.5841 planes=Net-(D5-K) islands=0 drills=none
+opening F.Cu at=18.433,38.624 size=0.908x0.508 area=0.4074 planes=GND islands=0 drills=none
+opening F.Cu at=19.701,20.4255 size=0.508x0.533 area=0.2169 planes=GND islands=0 drills=none
+opening F.Cu at=20.8362,30.887 size=1.954x1.354 area=2.5918 planes=Net-(D5-K) islands=0 drills=none
+opening F.Cu at=20.8362,32.749 size=1.954x1.354 area=2.5918 planes=Net-(D5-K) islands=0 drills=none
+opening F.Cu at=23.241,37.816 size=0.9076x0.9 area=0.6408 planes=GND islands=0 drills=267
+opening F.Cu at=23.896,5.46 size=3.6058x4.2179 area=10.8785 planes=Net-(LAN_CON1-Shield) islands=0 drills=12
+opening F.Cu at=26.3175,76.293 size=0.533x0.508 area=0.2169 planes=GND islands=0 drills=none
+opening L2 at=1.271,70.963 size=1.0058x1.0058 area=0.7996 planes=GND islands=0 drills=2
+opening L2 at=2.052,69.6676 size=1.2194x1.2194 area=1.1546 planes=GND islands=0 drills=23
+opening L2 at=2.433,11.4 size=1.2194x1.2194 area=1.1546 planes=GND islands=0 drills=25
+opening L2 at=3.071,70.963 size=1.0058x1.0058 area=0.7996 planes=GND islands=0 drills=3
+opening L2 at=3.326,8.308 size=2.3166x1.709 area=3.3281 planes=GND islands=0 drills=303
+opening L2 at=3.4484,16.4633 size=2.5614x3.6196 area=5.5581 planes=GND islands=0 drills=29,38,302
+opening L2 at=4.736,46.96 size=1.4534x1.409 area=1.5692 planes=GND islands=0 drills=182
+opening L2 at=5.3135,6.5994 size=1.2194x1.2194 area=1.1546 planes=GND islands=0 drills=42
+opening L2 at=5.476,9.908 size=0.9135x0.9058 area=0.6491 planes=GND islands=0 drills=1
+opening L2 at=5.481,22.2585 size=3.2514x1.8544 area=3.401 planes=GND islands=0 drills=39,44,47
+opening L2 at=6.5575,14.9088 size=3.0764x2.9074 area=6.5032 planes=GND islands=0 drills=0,186,189,304
+opening L2 at=6.796,8.308 size=2.3166x1.709 area=3.3281 planes=GND islands=0 drills=305
+opening L2 at=7.767,44.547 size=1.2194x1.2194 area=1.1546 planes=Net-(R28-Pad1) islands=0 drills=57
+opening L2 at=7.9423,40.7167 size=1.4193x1.409 area=1.5669 planes=Net-(R28-Pad1) islands=0 drills=191
+opening L2 at=8.0366,20.925 size=1.2194x1.2194 area=1.1546 planes=GND islands=0 drills=61
+opening L2 at=8.91,28.799 size=1.4193x1.409 area=1.5669 planes=Net-(R28-Pad1) islands=0 drills=194
+opening L2 at=9.164,30.45 size=1.4193x1.409 area=1.5669 planes=Net-(R28-Pad1) islands=0 drills=195
+opening L2 at=9.799,17.877 size=1.2194x1.2194 area=1.1546 planes=GND islands=0 drills=71
+opening L2 at=10.053,22.83 size=1.2194x1.2194 area=1.1546 planes=GND islands=0 drills=73
+opening L2 at=10.18,45.817 size=1.5135x1.5058 area=1.7887 planes=Net-(R28-Pad1) islands=0 drills=6
+opening L2 at=10.4086,41.9816 size=1.2194x1.2194 area=1.1546 planes=Net-(R28-Pad1) islands=0 drills=77
+opening L2 at=10.815,21.176 size=2.2354x1.4673 area=2.2526 planes=GND islands=0 drills=76,87
+opening L2 at=11.323,39.086 size=2.4353x1.409 area=1.5077 planes=Net-(R28-Pad1) islands=1 drills=none
+opening L2 at=12.339,23.338 size=1.4193x2.425 area=2.8712 planes=GND islands=0 drills=204,205
+opening L2 at=12.339,28.799 size=1.2194x1.2194 area=1.1546 planes=Net-(R28-Pad1) islands=0 drills=92
+opening L2 at=12.9867,41.5955 size=1.2194x1.2194 area=1.1546 planes=Net-(R28-Pad1) islands=0 drills=97
+opening L2 at=13.101,49.881 size=1.2194x1.2194 area=1.1546 planes=Net-(R28-Pad1) islands=0 drills=98
+opening L2 at=13.355,53.056 size=2.7434x3.2514 area=6.2337 planes=Net-(R28-Pad1) islands=0 drills=94,95,96,100,104
+opening L2 at=14.3101,40.483 size=20.4017x34.4934 area=93.1785 planes=GND islands=3 drills=7,40,43,46,48,56,66,70,72,75,79,80,83,84,85,86,99,105,120,123,126,127,130,141,185,209,212,216,264,265,266,267
+opening L2 at=14.879,36.165 size=2.8257x2.816 area=4.5787 planes=Net-(R28-Pad1) islands=0 drills=298
+opening L2 at=15.133,39.5432 size=1.4193x1.409 area=0.9424 planes=Net-(R28-Pad1) islands=1 drills=none
+opening L2 at=15.387,41.245 size=1.2194x1.2194 area=1.1546 planes=Net-(R28-Pad1) islands=0 drills=109
+opening L2 at=15.768,22.195 size=1.2194x1.2194 area=1.1546 planes=GND islands=0 drills=113
+opening L2 at=15.9232,46.6425 size=1.671x2.3624 area=2.3455 planes=Net-(R28-Pad1) islands=0 drills=111,116
+opening L2 at=16.1877,31.1261 size=2.412x1.3912 area=2.4824 planes=Net-(R28-Pad1) islands=0 drills=118,175
+opening L2 at=18.2064,18.9946 size=1.2194x1.2194 area=1.1546 planes=GND islands=0 drills=121
+opening L2 at=19.8688,17.0248 size=5.9718x1.9078 area=6.3706 planes=GND islands=0 drills=119,122,125,129,138,140
+opening L2 at=21.483,34.895 size=1.2194x1.2194 area=1.1546 planes=Net-(R28-Pad1) islands=0 drills=139
+opening L2 at=23.36,18.9 size=1.2194x1.2194 area=1.1546 planes=GND islands=0 drills=142
+opening L2 at=23.896,5.46 size=3.6058x4.2179 area=10.8785 planes=Net-(LAN_CON1-Shield) islands=0 drills=12
+opening L2 at=24.023,21.814 size=1.2194x1.2194 area=1.1546 planes=GND islands=0 drills=145
+opening L2 at=24.277,75.6938 size=1.27x5.0165 area=6.371 planes=GND islands=0 drills=none
+opening L2 at=24.404,48.865 size=1.2194x1.2194 area=1.1546 planes=GND islands=0 drills=150
+opening L2 at=24.9399,18.6669 size=1.2194x1.2194 area=1.1546 planes=GND islands=0 drills=155
+opening L2 at=25.674,60.041 size=1.2194x1.2194 area=1.1546 planes=GND islands=0 drills=159
+opening L2 at=26.709,70.963 size=1.0058x1.0058 area=0.7996 planes=GND islands=0 drills=5
+opening L3 at=1.798,62.4315 size=1.2194x1.2194 area=1.1546 planes=+3.3V islands=0 drills=20
+opening L3 at=1.798,74.5825 size=1.9814x2.1084 area=2.323 planes=+3.3V islands=0 drills=18,24
+opening L3 at=2.433,11.4 size=1.2194x1.2194 area=1.1546 planes=GND islands=0 drills=25
+opening L3 at=2.4838,60.7522 size=1.2194x1.2194 area=1.1546 planes=+3.3V islands=0 drills=26
+opening L3 at=3.068,67.026 size=1.2194x1.2194 area=1.1599 planes=+3.3V islands=0 drills=28
+opening L3 at=3.071,70.963 size=1.0058x1.0058 area=0.7996 planes=+3.3V islands=0 drills=3
+opening L3 at=3.703,32.736 size=1.3186x1.309 area=1.3524 planes=+3.3V islands=0 drills=174
+opening L3 at=3.83,72.741 size=1.4734x2.2354 area=2.254 planes=+3.3V islands=0 drills=30,31
+opening L3 at=3.957,59.787 size=1.2194x1.2194 area=1.1546 planes=+3.3V islands=0 drills=34
+opening L3 at=3.957,65.375 size=1.2194x2.2354 area=2.237 planes=+3.3V islands=0 drills=32,33
+opening L3 at=4.084,62.327 size=1.2194x1.2194 area=1.1546 planes=+3.3V islands=0 drills=36
+opening L3 at=4.0962,76.2264 size=1.2194x1.2194 area=1.1546 planes=+3.3V islands=0 drills=37
+opening L3 at=4.719,46.96 size=1.4193x1.409 area=1.5669 planes=+3.3V islands=0 drills=182
+opening L3 at=5.608,36.78 size=2.033x2.033 area=4.0796 planes=+3.3V islands=0 drills=264
+opening L3 at=5.9736,33.2694 size=2.7741x4.0641 area=6.5647 planes=+3.3V islands=0 drills=41,43,48,265
+opening L3 at=6.116,48.865 size=1.2194x1.2194 area=1.1546 planes=+3.3V islands=0 drills=45
+opening L3 at=6.497,38.705 size=1.2194x1.2194 area=1.1546 planes=+3.3V islands=0 drills=46
+opening L3 at=7.767,44.547 size=1.2194x1.2194 area=1.1546 planes=+3.3V islands=0 drills=57
+opening L3 at=8.0366,20.925 size=1.2194x1.2194 area=1.1546 planes=+3.3V islands=0 drills=61
+opening L3 at=8.91,28.799 size=1.4193x1.409 area=1.5669 planes=+3.3V islands=0 drills=194
+opening L3 at=9.164,30.45 size=1.4193x1.409 area=1.5669 planes=+3.3V islands=0 drills=195
+opening L3 at=9.4815,22.703 size=2.3624x1.4734 area=2.3219 planes=+3.3V islands=0 drills=67,73
+opening L3 at=10.18,45.817 size=1.5135x1.5058 area=1.7887 planes=+3.3V islands=0 drills=6
+opening L3 at=10.4086,41.9816 size=1.2194x1.2194 area=1.1546 planes=+3.3V islands=0 drills=77
+opening L3 at=11.323,21.2425 size=3.2514x2.1084 area=4.2539 planes=+3.3V islands=0 drills=76,87,90,93
+opening L3 at=11.323,39.086 size=2.4353x1.409 area=2.8721 planes=+3.3V islands=0 drills=198,199
+opening L3 at=12.171,59.5813 size=14.4554x37.1909 area=212.9239 planes=+3.3V islands=0 drills=49,50,51,52,53,54,55,56,58,59,60,62,63,65,66,68,69,70,72,74,75,78,79,80,81,82,83,84,85,86,88,89,94,95,96,97,100,190,197,202,206,211,217,218,219,220,223,224,225,226,229,230,231,254,255,256,257,258,259,260,261,301
+opening L3 at=12.339,28.799 size=1.2194x1.2194 area=1.1546 planes=+3.3V islands=0 drills=92
+opening L3 at=12.3564,25.116 size=1.4541x1.409 area=1.5692 planes=+3.3V islands=0 drills=203
+opening L3 at=13.101,49.881 size=1.2194x1.2194 area=1.1546 planes=+3.3V islands=0 drills=98
+opening L3 at=14.1131,24.5919 size=1.7352x2.7112 area=2.7829 planes=+3.3V islands=0 drills=105,209
+opening L3 at=14.117,62.962 size=1.2194x1.2194 area=1.1546 planes=+3.3V islands=0 drills=103
+opening L3 at=14.879,33.879 size=3.2514x1.2194 area=3.3088 planes=+3.3V islands=0 drills=101,108,114
+opening L3 at=14.879,36.165 size=2.116x2.116 area=3.494 planes=+3.3V islands=0 drills=298
+opening L3 at=14.879,38.9175 size=2.9974x2.6604 area=4.7926 planes=+3.3V islands=0 drills=102,107,112,213
+opening L3 at=15.26,22.2585 size=2.2354x1.3464 area=2.2355 planes=+3.3V islands=0 drills=106,113
+opening L3 at=15.514,55.85 size=2.4353x1.409 area=2.8721 planes=+3.3V islands=0 drills=212,216
+opening L3 at=15.6928,62.962 size=1.2194x1.2194 area=1.1546 planes=+3.3V islands=0 drills=110
+opening L3 at=16.657,65.4314 size=1.2194x1.2194 area=1.1546 planes=+3.3V islands=0 drills=117
+opening L3 at=16.784,31.212 size=1.2194x1.2194 area=1.1546 planes=+3.3V islands=0 drills=118
+opening L3 at=18.2064,18.9946 size=1.2194x1.2194 area=1.1546 planes=+3.3V islands=0 drills=121
+opening L3 at=19.8574,25.0652 size=1.2194x1.2194 area=1.1546 planes=+3.3V islands=0 drills=127
+opening L3 at=19.8688,17.0248 size=5.9718x1.9078 area=6.3706 planes=+3.3V islands=0 drills=119,122,125,129,138,140
+opening L3 at=20.594,21.306 size=3.8194x3.8194 area=11.0601 planes=+3.3V islands=0 drills=166,167,168,169,170,171,172,173,300
+opening L3 at=20.741,37.816 size=2.0428x2.0428 area=3.2566 planes=+3.3V islands=0 drills=266
+opening L3 at=20.925,34.7841 size=2.3354x1.4412 area=2.5683 planes=+3.3V islands=0 drills=139,237
+opening L3 at=20.9344,27.1099 size=1.4193x1.409 area=1.5669 planes=+3.3V islands=0 drills=243
+opening L3 at=21.0083,73.249 size=1.5399x4.7754 area=4.6467 planes=+3.3V islands=0 drills=133,135,136,137
+opening L3 at=21.991,43.785 size=1.4193x3.441 area=4.1756 planes=+3.3V islands=0 drills=246,247,248
+opening L3 at=22.9308,35.5046 size=1.2194x1.2194 area=1.1546 planes=+3.3V islands=0 drills=141
+opening L3 at=23.241,37.816 size=2.033x2.033 area=4.0796 planes=+3.3V islands=0 drills=267
+opening L3 at=23.261,29.434 size=1.4193x2.425 area=2.8712 planes=+3.3V islands=0 drills=251,252
+opening L3 at=23.36,18.9 size=1.2194x1.2194 area=1.1546 planes=+3.3V islands=0 drills=142
+opening L3 at=23.896,5.46 size=3.6058x4.2179 area=10.8785 planes=Net-(LAN_CON1-Shield) islands=0 drills=12
+opening L3 at=24.023,21.814 size=1.2194x1.2194 area=1.1546 planes=+3.3V islands=0 drills=145
+opening L3 at=24.9895,19.3515 size=1.3185x2.5885 area=2.3621 planes=+3.3V islands=0 drills=155,156
+opening L3 at=25.293,58.6535 size=1.2194x1.2384 area=1.1569 planes=+3.3V islands=0 drills=157
+opening L3 at=25.674,60.0315 size=1.2194x1.2384 area=1.1569 planes=+3.3V islands=0 drills=159
+opening L3 at=25.801,76.424 size=1.2194x1.2194 area=1.1546 planes=+3.3V islands=0 drills=160
+opening L3 at=26.709,70.963 size=1.0058x1.0058 area=0.7996 planes=+3.3V islands=0 drills=5
+opening B.Cu at=2.437,73.6215 size=0.508x0.533 area=0.2169 planes=GND islands=0 drills=none
+opening B.Cu at=2.9232,0.8349 size=0.5562x0.3146 area=0.09 planes=GND islands=0 drills=none
+opening B.Cu at=2.9232,1.8902 size=0.9076x0.9 area=0.6408 planes=GND islands=0 drills=263
+opening B.Cu at=3.9785,1.8902 size=0.3146x0.5562 area=0.09 planes=GND islands=0 drills=none
+opening B.Cu at=6.3065,11.527 size=0.635x0.762 area=0.4556 planes=GND islands=0 drills=none
+opening B.Cu at=7.005,75.9422 size=1.3202x1.3629 area=1.3588 planes=GND islands=0 drills=49
+opening B.Cu at=7.717,77.5502 size=2.9442x1.5637 area=3.2206 planes=GND islands=0 drills=65,187
+opening B.Cu at=8.1077,74.0603 size=3.5257x2.8488 area=5.1975 planes=GND islands=0 drills=50,58,59,69
+opening B.Cu at=20.23,53.988 size=0.55x0.95 area=0.4703 planes=Spare2 islands=0 drills=none
+opening B.Cu at=20.587,46.7988 size=1.608x0.508 area=0.763 planes=GND islands=0 drills=239
+opening B.Cu at=20.7626,67.0824 size=1.7451x1.3106 area=1.5807 planes=GND islands=0 drills=134
+opening B.Cu at=21.0083,73.249 size=1.6407x4.8666 area=5.3091 planes=GND islands=0 drills=133,135,136,137
+opening B.Cu at=22.5395,65.457 size=0.833x0.508 area=0.3693 planes=GND islands=0 drills=none
+opening B.Cu at=23.241,37.816 size=0.9076x0.9 area=0.6408 planes=GND islands=0 drills=267
+opening B.Cu at=26.709,70.963 size=1.0058x1.0058 area=0.7996 planes=GND islands=0 drills=5
+opening B.Cu at=26.8255,19.397 size=0.533x0.508 area=0.2169 planes=GND islands=0 drills=none
+no via at=5.476,13.908 net=none: the hole of Ø0.60 mm isn't plated
+no via at=5.476,9.908 net=none: the hole of Ø0.60 mm isn't plated
+no via at=1.271,70.963 net=none: the hole of Ø0.70 mm isn't plated
+no via at=3.071,70.963 net=none: the hole of Ø0.70 mm isn't plated
+no via at=24.909,70.963 net=none: the hole of Ø0.70 mm isn't plated
+no via at=26.709,70.963 net=none: the hole of Ø0.70 mm isn't plated
+no via at=10.18,45.817 net=none: the hole of Ø1.20 mm isn't plated
+no via at=17.8,45.817 net=none: the hole of Ø1.20 mm isn't plated
+no via at=2.56,52.675 net=none: the hole of Ø2.20 mm isn't plated
+no via at=7.386,2.637 net=none: the hole of Ø2.20 mm isn't plated
+no via at=25.42,52.675 net=none: the hole of Ø2.20 mm isn't plated
+no via at=12.466,5.154 net=none: the hole of Ø3.30 mm isn't plated
+no via at=23.896,5.154 net=none: the hole of Ø3.30 mm isn't plated
+no plane F.Cu at=2.1794,44.39 net=+3.3V: 2.19 mm² of pour, and a plane has 25 mm² or more
+no plane F.Cu at=2.045,19.2129 net=+5V: 5.82 mm² of pour, and a plane has 25 mm² or more
+no plane F.Cu at=5.8874,27.9682 net=+5VP: 17.53 mm² of pour, and a plane has 25 mm² or more
+no plane F.Cu at=2.2147,39.4421 net=/ESP_EN: 1.86 mm² of pour, and a plane has 25 mm² or more
+no plane F.Cu at=26.5579,40.0978 net=/GPI34\BUT1: 1.44 mm² of pour, and a plane has 25 mm² or more
+no plane F.Cu at=26.1588,44.81 net=/GPI36\U1RXD: 1.54 mm² of pour, and a plane has 25 mm² or more
+no plane F.Cu at=26.6071,47.7765 net=/GPI39: 1.38 mm² of pour, and a plane has 25 mm² or more
+no plane F.Cu at=1.7826,36.2919 net=/GPIO0: 1.57 mm² of pour, and a plane has 25 mm² or more
+no plane F.Cu at=19.07,43.9564 net=/GPIO14\HS2_CLK: 1.38 mm² of pour, and a plane has 25 mm² or more
+no plane F.Cu at=16.0766,43.9039 net=/GPIO15\HS2_CMD: 1.40 mm² of pour, and a plane has 25 mm² or more
+no plane F.Cu at=13.99,44.0239 net=/GPIO16\I2C-SCL: 1.50 mm² of pour, and a plane has 25 mm² or more
+no plane F.Cu at=2.0679,31.5323 net=/GPIO2\HS2_DATA0: 1.71 mm² of pour, and a plane has 25 mm² or more
+no plane F.Cu at=26.5579,37.5578 net=/GPIO33: 1.44 mm² of pour, and a plane has 25 mm² or more
+no plane F.Cu at=1.7681,26.1315 net=/GPIO4\U1TXD: 1.55 mm² of pour, and a plane has 25 mm² or more
+no plane F.Cu at=7.1688,18.916 net=Net-(D3-K): 4.26 mm² of pour, and a plane has 25 mm² or more
+no plane F.Cu at=11.9841,50.2195 net=Net-(D4-K): 1.70 mm² of pour, and a plane has 25 mm² or more
+no plane F.Cu at=16.2772,12.5538 net=Net-(LAN_CON1-RCT): 2.73 mm² of pour, and a plane has 25 mm² or more
+no plane F.Cu at=14.879,37.0654 net=Net-(R28-Pad1): 12.49 mm² of pour, and a plane has 25 mm² or more
+no plane F.Cu at=22.626,13.5816 net=Spare1: 5.86 mm² of pour, and a plane has 25 mm² or more
+no plane L2 at=21.087,38.3841 net=Spare1: 1.63 mm² of pour, and a plane has 25 mm² or more
+no plane L3 at=26.1841,42.308 net=/GPI35: 1.56 mm² of pour, and a plane has 25 mm² or more
+no plane L3 at=3.2186,4.5541 net=Net-(U3-VBAT): 1.38 mm² of pour, and a plane has 25 mm² or more
+no plane L3 at=18.8157,53.1195 net=Spare2: 23.00 mm² of pour, and a plane has 25 mm² or more
+no plane B.Cu at=5.1004,43.0713 net=+5V: 5.50 mm² of pour, and a plane has 25 mm² or more
+no plane B.Cu at=4.5319,38.3939 net=+5VP: 5.70 mm² of pour, and a plane has 25 mm² or more
+no plane B.Cu at=1.422,40.0978 net=/ESP_EN: 1.44 mm² of pour, and a plane has 25 mm² or more
+no plane B.Cu at=1.4219,37.5614 net=/GPIO0: 1.44 mm² of pour, and a plane has 25 mm² or more
+no plane B.Cu at=26.5571,24.8455 net=/GPIO13\I2C-SDA: 1.46 mm² of pour, and a plane has 25 mm² or more
+no plane B.Cu at=26.5579,27.3978 net=/GPIO14\HS2_CLK: 1.44 mm² of pour, and a plane has 25 mm² or more
+no plane B.Cu at=26.5579,29.9378 net=/GPIO15\HS2_CMD: 1.44 mm² of pour, and a plane has 25 mm² or more
+no plane B.Cu at=26.5579,32.4778 net=/GPIO16\I2C-SCL: 1.44 mm² of pour, and a plane has 25 mm² or more
+no plane B.Cu at=1.422,35.0178 net=/GPIO1\U0TXD: 1.44 mm² of pour, and a plane has 25 mm² or more
+no plane B.Cu at=1.654,32.4259 net=/GPIO2\HS2_DATA0: 1.38 mm² of pour, and a plane has 25 mm² or more
+no plane B.Cu at=26.5579,35.0178 net=/GPIO32: 1.44 mm² of pour, and a plane has 25 mm² or more
+no plane B.Cu at=2.1562,29.1148 net=/GPIO3\U0RXD: 2.12 mm² of pour, and a plane has 25 mm² or more
+no plane B.Cu at=15.81,11.3384 net=Net-(LAN_CON1-RCT): 2.65 mm² of pour, and a plane has 25 mm² or more
+no plane B.Cu at=14.7266,34.3481 net=Net-(R28-Pad1): 11.69 mm² of pour, and a plane has 25 mm² or more
+no plane B.Cu at=2.3575,3.5086 net=Net-(U3-VBAT): 1.40 mm² of pour, and a plane has 25 mm² or more
+no plane B.Cu at=22.7613,9.567 net=Spare1: 13.74 mm² of pour, and a plane has 25 mm² or more
+no opening B.Cu at=1.9303,1.1183 net=GND: a crack of 0.0002 mm², and an opening has 0.01 mm² or more

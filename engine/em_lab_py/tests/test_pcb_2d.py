@@ -582,6 +582,16 @@ def test_kicad_board_is_the_same_as_its_gerber_files() -> None:
         pcb_import.PcbBoard.from_kicad_pcb(fixture / "none.kicad_pcb")
 
 
+def test_elements_of_a_board() -> None:
+    found = pcb_import.PcbBoard.demo_4layer_single_ended().elements()
+    openings = [line for line in str(found).splitlines() if line.startswith("opening In1.Cu")]
+    assert openings == [
+        "opening In1.Cu at=4,0 size=2x4 area=8 planes=GND islands=0 drills=none",
+        "opening In1.Cu at=12,2 size=1.1x1.1 area=0.9488 planes=GND islands=0 drills=0",
+    ]
+    assert [via["joins"] for via in json.loads(found.to_json())["vias"]] == [[0, 6], [2, 4], [2, 4]]
+
+
 def test_trace_between_chosen_pins() -> None:
     fixture = Path(__file__).parents[3] / "data/boards/olimex_esp32_poe_m2/gerbers"
     board = pcb_import.PcbBoard.from_gerber_dir(fixture)

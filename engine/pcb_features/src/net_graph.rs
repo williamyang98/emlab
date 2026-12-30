@@ -6,13 +6,11 @@ use std::{
     cmp::Reverse,
     collections::{BinaryHeap, HashMap, HashSet},
     f64::consts::FRAC_PI_4,
-    ops::RangeInclusive,
 };
 
-use pcb_import::{
-    board::{DrillHole, PcbBoard},
-    geometry::{CopperFeature, CopperShape, FeatureRole, Polarity, hypot2, sample_arc_points},
-};
+use pcb_import::geometry::{CopperShape, hypot2};
+
+use crate::elements::{AreaKind, CopperArea, Elements, TraceSegment, Via, closest_on};
 
 /// Points on one layer that are closer than this are the same (metres).
 const NODE_MERGE_TOL_M: f64 = 0.05e-3;
@@ -31,7 +29,8 @@ pub(crate) enum EdgeKind {
     Trace,
     /// Straight across a pad, a pour, or the overlap of two traces.
     Copper,
-    Via { drill_idx: usize },
+    /// One of [`Elements::vias`].
+    Via { via: usize },
 }
 
 #[derive(Clone, Debug)]
@@ -42,26 +41,22 @@ pub(crate) struct Edge {
     pub length_m: f64,
 }
 
-/// A straight piece of a trace's centre line.
-struct Stroke {
-    a: [f64; 2],
-    b: [f64; 2],
-    width_m: f64,
-    layer: usize,
+/// A piece of a trace, and what meets it.
+struct Stroke<'a> {
+    trace: &'a TraceSegment,
     /// Where others meet it, as fractions of its length. Its ends are in it.
     cuts: Vec<f64>,
 }
 
-impl Stroke {
+impl Stroke<'_> {
     fn at(&self, t: f64) -> [f64; 2] {
-        [self.a[0] + t * (self.b[0] - self.a[0]), self.a[1] + t * (self.b[1] - self.a[1])]
+        let [a, b] = self.trace.ends;
+        [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
     }
 
     /// The fraction of its length that is closest to `p`.
     fn closest(&self, p: [f64; 2]) -> f64 {
-        let d = [self.b[0] - self.a[0], self.b[1] - self.a[1]];
-        (((p[0] - self.a[0]) * d[0] + (p[1] - self.a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]))
-            .clamp(0.0, 1.0)
+        closest_on(self.trace.ends, p)
     }
 }
 
@@ -120,24 +115,6 @@ fn root(parent: &mut [usize], mut node: usize) -> usize {
     node
 }
 
-/// The plated holes that may be on `net`.
-fn net_drills<'a>(board: &'a PcbBoard, net: &'a str) -> impl Iterator<Item = &'a DrillHole> {
-    board.drills.iter().filter(move |d| d.plated && d.net.as_deref().is_none_or(|n| n == net))
-}
-
-fn layers_of(drill: &DrillHole) -> RangeInclusive<usize> {
-    drill.start_layer.min(drill.end_layer)..=drill.start_layer.max(drill.end_layer)
-}
-
-/// How far from its centre a via connects to a trace (metres).
-fn via_reach_m(drill: &DrillHole) -> f64 {
-    (0.5 * drill.drill_diameter_m).max(0.15e-3) + 0.10e-3
-}
-
-fn pin_name(feat: &CopperFeature) -> Option<String> {
-    Some(format!("{}.{}", feat.refdes.as_ref()?, feat.pin.as_ref()?))
-}
-
 fn middle(shape: &CopperShape) -> [f64; 2] {
     let (min, max) = shape.aabb();
     [0.5 * (min[0] + max[0]), 0.5 * (min[1] + max[1])]
@@ -154,52 +131,36 @@ fn rim_points(pad: &CopperShape) -> [[f64; 2]; 8] {
 }
 
 impl NetGraph {
-    pub fn new(board: &PcbBoard, net: &str) -> Self {
-        let copper: Vec<(usize, &CopperFeature)> = board
-            .layers
-            .iter()
-            .flat_map(|layer| layer.features.iter().map(|feat| (layer.stackup_row, feat)))
-            .filter(|(_, f)| f.polarity == Polarity::Dark && f.net.as_deref() == Some(net))
-            .collect();
-        let mut strokes: Vec<Stroke> = Vec::new();
-        for &(layer, feat) in copper.iter().filter(|(_, f)| f.role != FeatureRole::Pour) {
-            let mut add = |a: [f64; 2], b: [f64; 2], width_m: f64| {
-                if hypot2(b[0] - a[0], b[1] - a[1]) > 1e-9 {
-                    strokes.push(Stroke { a, b, width_m, layer, cuts: vec![0.0, 1.0] });
-                }
-            };
-            match feat.shape {
-                CopperShape::Segment { a, b, width_m } => add(a, b, width_m),
-                CopperShape::Arc { center, radius_m, start_rad, sweep_rad, width_m } => {
-                    let points = sample_arc_points(center, radius_m, start_rad, sweep_rad);
-                    points.windows(2).for_each(|w| add(w[0], w[1], width_m));
-                }
-                _ => {}
-            }
-        }
-        let pads: Vec<(usize, &CopperFeature, String)> = copper
-            .iter()
-            .filter(|(_, feat)| feat.role == FeatureRole::Pad)
-            .filter_map(|&(layer, feat)| Some((layer, feat, pin_name(feat)?)))
+    /// `elements` are those of [`Elements::find`] or [`Elements::of_net`].
+    pub fn new(elements: &Elements, net: &str) -> Self {
+        let traces = elements.traces.iter().filter(|trace| trace.net.as_deref() == Some(net));
+        let mut strokes: Vec<Stroke<'_>> = traces.map(|trace| Stroke { trace, cuts: vec![0.0, 1.0] }).collect();
+        let areas: Vec<&CopperArea> = elements.areas.iter().filter(|area| area.net.as_deref() == Some(net)).collect();
+        let may_be_of_net = |(_, via): &(usize, &Via)| via.hole.net.as_deref().is_none_or(|n| n == net);
+        let vias: Vec<(usize, &Via)> = elements.vias.iter().enumerate().filter(may_be_of_net).collect();
+        let pads: Vec<(&CopperArea, &str)> = elements
+            .pads()
+            .filter(|(area, _)| area.net.as_deref() == Some(net))
+            .filter_map(|(area, pin)| Some((area, pin?)))
             .collect();
 
         // A trace that ends on the side of another
         let mut overlaps: Vec<Overlap> = Vec::new();
         for i in 0..strokes.len() {
-            for p in [strokes[i].a, strokes[i].b] {
+            for p in strokes[i].trace.ends {
                 for j in (0..strokes.len()).filter(|&j| j != i) {
                     let other = &strokes[j];
-                    if other.layer != strokes[i].layer {
+                    if other.trace.layer != strokes[i].trace.layer {
                         continue;
                     }
                     let t = other.closest(p);
                     let q = other.at(t);
                     let apart = hypot2(p[0] - q[0], p[1] - q[1]);
-                    if apart >= 0.5 * (strokes[i].width_m + other.width_m) {
+                    if apart >= 0.5 * (strokes[i].trace.width_m + other.trace.width_m) {
                         continue;
                     }
                     if apart > NODE_MERGE_TOL_M {
-                        let (layer, width_m) = (other.layer, strokes[i].width_m);
+                        let (layer, width_m) = (other.trace.layer, strokes[i].trace.width_m);
                         overlaps.push(Overlap { end: p, side: q, layer, width_m });
                     }
                     strokes[j].cuts.push(t);
@@ -207,25 +168,25 @@ impl NetGraph {
             }
         }
         // Vias that a trace goes over
-        for drill in net_drills(board, net) {
-            for stroke in strokes.iter_mut().filter(|s| layers_of(drill).contains(&s.layer)) {
-                let t = stroke.closest(drill.center);
-                let [at, c] = [stroke.at(t), drill.center];
-                if hypot2(at[0] - c[0], at[1] - c[1]) <= via_reach_m(drill) {
+        for (_, via) in &vias {
+            for stroke in strokes.iter_mut().filter(|s| via.joins.contains(&s.trace.layer)) {
+                let t = stroke.closest(via.hole.center);
+                let [at, c] = [stroke.at(t), via.hole.center];
+                if hypot2(at[0] - c[0], at[1] - c[1]) <= via.reach_m() {
                     stroke.cuts.push(t);
                 }
             }
         }
         // Pads that a trace ends in or goes over
         let mut on_pads: Vec<([f64; 2], [f64; 2], usize, f64)> = Vec::new();
-        for (layer, feat, _) in &pads {
-            let center = middle(&feat.shape);
-            for stroke in strokes.iter_mut().filter(|s| s.layer == *layer) {
+        for (pad, _) in &pads {
+            let center = middle(&pad.shape);
+            for stroke in strokes.iter_mut().filter(|s| s.trace.layer == pad.layer) {
                 let t = stroke.closest(center);
                 let at = stroke.at(t);
-                if feat.shape.contains_point(at) {
+                if pad.shape.contains_point(at) {
                     stroke.cuts.push(t);
-                    on_pads.push((center, at, *layer, stroke.width_m));
+                    on_pads.push((center, at, pad.layer, stroke.trace.width_m));
                 }
             }
         }
@@ -234,9 +195,9 @@ impl NetGraph {
         for stroke in &mut strokes {
             stroke.cuts.sort_by(f64::total_cmp);
             let nodes: Vec<usize> =
-                stroke.cuts.iter().map(|&t| graph.node(stroke.at(t), stroke.layer)).collect();
+                stroke.cuts.iter().map(|&t| graph.node(stroke.at(t), stroke.trace.layer)).collect();
             for w in nodes.windows(2) {
-                graph.join(w[0], w[1], EdgeKind::Trace, stroke.width_m);
+                graph.join(w[0], w[1], EdgeKind::Trace, stroke.trace.width_m);
             }
         }
         for (center, at, layer, width_m) in on_pads {
@@ -244,17 +205,17 @@ impl NetGraph {
             graph.join(pad, trace, EdgeKind::Copper, width_m);
         }
         let mut pad_nodes: Vec<(CopperShape, usize)> = Vec::new();
-        for (layer, feat, name) in pads {
-            let node = graph.node(middle(&feat.shape), layer);
-            pad_nodes.push((feat.shape.clone(), node));
-            match graph.pins.iter_mut().find(|(pin, _)| *pin == name) {
+        for (pad, name) in pads {
+            let node = graph.node(middle(&pad.shape), pad.layer);
+            pad_nodes.push((pad.shape.clone(), node));
+            match graph.pins.iter_mut().find(|(pin, _)| pin == name) {
                 Some((_, nodes)) => nodes.push(node),
-                None => graph.pins.push((name, vec![node])),
+                None => graph.pins.push((name.to_owned(), vec![node])),
             }
         }
-        pad_nodes.extend(graph.add_vias_into_copper(board, net, &copper));
-        graph.join_through_vias(board, net);
-        graph.join_through_copper(&copper, &pad_nodes, overlaps);
+        pad_nodes.extend(graph.add_vias_into_copper(&vias, &areas));
+        graph.join_through_vias(&vias);
+        graph.join_through_copper(&areas, &pad_nodes, overlaps);
         graph
     }
 
@@ -285,40 +246,31 @@ impl NetGraph {
 
     /// Vias go into pours where no trace leads to them. Returns the area that each connects in, and its
     /// node.
-    fn add_vias_into_copper(
-        &mut self,
-        board: &PcbBoard,
-        net: &str,
-        copper: &[(usize, &CopperFeature)],
-    ) -> Vec<(CopperShape, usize)> {
+    fn add_vias_into_copper(&mut self, vias: &[(usize, &Via)], areas: &[&CopperArea]) -> Vec<(CopperShape, usize)> {
         let mut added = Vec::new();
-        for drill in net_drills(board, net).filter(|d| d.net.is_some()) {
-            for (layer, feat) in copper.iter().filter(|(_, feat)| feat.role == FeatureRole::Pour) {
-                if layers_of(drill).contains(layer)
-                    && feat.shape.distance_to_point(drill.center) <= via_reach_m(drill)
-                {
-                    let area = CopperShape::Circle { center: drill.center, radius_m: via_reach_m(drill) };
-                    added.push((area, self.node(drill.center, *layer)));
+        for (_, via) in vias.iter().filter(|(_, via)| via.hole.net.is_some()) {
+            let (center, radius_m) = (via.hole.center, via.reach_m());
+            for pour in areas.iter().filter(|area| area.kind == AreaKind::Pour) {
+                if via.joins.contains(&pour.layer) && pour.shape.distance_to_point(center) <= radius_m {
+                    let area = CopperShape::Circle { center, radius_m };
+                    added.push((area, self.node(center, pour.layer)));
                 }
             }
         }
         added
     }
 
-    fn join_through_vias(&mut self, board: &PcbBoard, net: &str) {
-        for (drill_idx, drill) in board.drills.iter().enumerate() {
-            if !drill.plated || drill.net.as_deref().is_some_and(|n| n != net) {
-                continue;
-            }
-            let (layers, c) = (layers_of(drill), drill.center);
+    fn join_through_vias(&mut self, vias: &[(usize, &Via)]) {
+        for &(index, via) in vias {
+            let c = via.hole.center;
             let is_at = |n: &Node| {
-                layers.contains(&n.layer) && hypot2(n.pos[0] - c[0], n.pos[1] - c[1]) <= via_reach_m(drill)
+                via.joins.contains(&n.layer) && hypot2(n.pos[0] - c[0], n.pos[1] - c[1]) <= via.reach_m()
             };
             let here: Vec<usize> = (0..self.nodes.len()).filter(|&i| is_at(&self.nodes[i])).collect();
             for (k, &u) in here.iter().enumerate() {
                 for &v in &here[k + 1..] {
                     if self.nodes[u].layer != self.nodes[v].layer {
-                        self.join(u, v, EdgeKind::Via { drill_idx }, 0.0);
+                        self.join(u, v, EdgeKind::Via { via: index }, 0.0);
                     }
                 }
             }
@@ -328,7 +280,7 @@ impl NetGraph {
     /// Joins what is still apart where copper of the net connects it, by the shortest ways.
     fn join_through_copper(
         &mut self,
-        copper: &[(usize, &CopperFeature)],
+        areas: &[&CopperArea],
         pads: &[(CopperShape, usize)],
         overlaps: Vec<Overlap>,
     ) {
@@ -344,20 +296,20 @@ impl NetGraph {
             let apart = hypot2(end[0] - side[0], end[1] - side[1]);
             ways.push((apart, self.node(end, layer), self.node(side, layer), width_m));
         }
-        for &(layer, feat) in copper {
-            if matches!(feat.shape, CopperShape::Segment { .. } | CopperShape::Arc { .. }) {
+        for area in areas {
+            if matches!(area.shape, CopperShape::Segment { .. } | CopperShape::Arc { .. }) {
                 continue;
             }
             // A stroke that ends at the rim of the copper overlaps it with its round end
             // and a pad may only touch the spokes of a pour
             let touches_pad = |i: usize| {
                 pads.iter().any(|(pad, node)| {
-                    *node == i && rim_points(pad).iter().any(|&p| feat.shape.contains_point(p))
+                    *node == i && rim_points(pad).iter().any(|&p| area.shape.contains_point(p))
                 })
             };
             let is_on = |&i: &usize| {
-                self.nodes[i].layer == layer
-                    && (feat.shape.distance_to_point(self.nodes[i].pos) <= NODE_MERGE_TOL_M
+                self.nodes[i].layer == area.layer
+                    && (area.shape.distance_to_point(self.nodes[i].pos) <= NODE_MERGE_TOL_M
                         || touches_pad(i))
             };
             let here: Vec<usize> = (0..self.nodes.len()).filter(is_on).collect();

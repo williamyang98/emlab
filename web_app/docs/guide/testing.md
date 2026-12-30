@@ -98,6 +98,8 @@ npm --prefix web_app run build:pydocs && npm --prefix web_app run build:vitepres
 SAVE_RESULTS=1 cargo test --release -p pcb_impedance --test saved_results
 ```
 
+`engine/pcb_features/tests/elements.rs` does the same for the pieces that whole boards are made of. If both tests fail, look at that one first, as the traces are found from those pieces.
+
 ### The list of validation tests
 
 `engine/test_catalog` has one list of all validation tests: the 3D scenarios, the 2D ones, the vias, traces on boards and lines in several solvers (`engine/board_scenarios`), and what checks the job pool. `cargo test`, `bench_scenarios` and the [Tests page](#the-tests-page) take the tests from it, so none is defined twice. It doesn't depend on any UI:

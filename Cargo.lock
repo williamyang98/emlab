@@ -1474,6 +1474,7 @@ dependencies = [
  "pyo3",
  "remote_workbench",
  "rf_math",
+ "serde_json",
  "transmission_line_2d",
  "transmission_line_3d",
  "via_25d",
@@ -3828,6 +3829,7 @@ dependencies = [
 name = "pcb_features"
 version = "0.1.0"
 dependencies = [
+ "i_overlay",
  "pcb_import",
  "pcb_stackup",
  "scope",

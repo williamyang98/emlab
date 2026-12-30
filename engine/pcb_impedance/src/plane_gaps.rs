@@ -303,7 +303,7 @@ mod tests {
         }
         let range_m = [0.0, 2.0 * half_m[0]];
         let (at, across) = ([0.0; 2], [0.0, 1.0]);
-        PlaneGap { layer: 2, trace_layer: 0, range_m, at, across, width_m: 0.34e-3, cells, side_m }
+        PlaneGap { layer: 2, trace_layer: 0, range_m, at, across, width_m: 0.34e-3, cells, side_m, opening: None }
     }
 
     const FREE: Heights = Heights { trace_m: 0.2e-3, over_trace_m: None, next_plane_m: None };

@@ -1,0 +1,90 @@
+trace F.Cu from=104,-109.25 to=103.2634,-109.9867 width=0.4267 net=/D+ feature=3
+trace F.Cu from=99.775,-109.75 to=98.5,-109.75 width=0.4267 net=/D+ feature=4
+trace F.Cu from=100.0117,-109.9867 to=99.775,-109.75 width=0.4267 net=/D+ feature=5
+trace F.Cu from=103.2634,-109.9867 to=100.0117,-109.9867 width=0.4267 net=/D+ feature=6
+trace F.Cu from=104,-111.5 to=103.2634,-110.7634 width=0.4267 net=/D- feature=7
+trace F.Cu from=103.2634,-110.7634 to=100.0117,-110.7634 width=0.4267 net=/D- feature=8
+trace F.Cu from=99.775,-111 to=98.5,-111 width=0.4267 net=/D- feature=9
+trace F.Cu from=100.0117,-110.7634 to=99.775,-111 width=0.4267 net=/D- feature=10
+trace B.Cu from=104.7366,-109.9867 to=107.8383,-109.9867 width=0.4267 net=/D+ feature=3
+trace B.Cu from=107.8383,-109.9867 to=108.075,-109.75 width=0.4267 net=/D+ feature=4
+trace B.Cu from=104,-109.25 to=104.7366,-109.9867 width=0.4267 net=/D+ feature=5
+trace B.Cu from=108.075,-109.75 to=109.35,-109.75 width=0.4267 net=/D+ feature=6
+trace B.Cu from=108.075,-111 to=109.35,-111 width=0.4267 net=/D- feature=7
+trace B.Cu from=104,-111.5 to=104.7366,-110.7634 width=0.4267 net=/D- feature=8
+trace B.Cu from=107.8383,-110.7634 to=108.075,-111 width=0.4267 net=/D- feature=9
+trace B.Cu from=104.7366,-110.7634 to=107.8383,-110.7634 width=0.4267 net=/D- feature=10
+pour F.Cu at=99.0841,-109.75 size=1.1317x0.5983 net=/D+ feature=0
+pour F.Cu at=99.0839,-111 size=1.1321x0.5986 net=/D- feature=1
+pour F.Cu at=103.875,-110.25 size=21.249x9.999 net=GND feature=2
+pad F.Cu at=106.25,-112 size=0.5x0.5 net=GND pin=none feature=11
+pad F.Cu at=111,-111 size=0.5x0.5 net=GND pin=none feature=12
+pad F.Cu at=111,-109.75 size=0.5x0.5 net=GND pin=none feature=13
+pad F.Cu at=107.5,-108.75 size=0.5x0.5 net=GND pin=none feature=14
+pad F.Cu at=101.75,-112 size=0.5x0.5 net=GND pin=none feature=15
+pad F.Cu at=104,-107.75 size=0.5x0.5 net=GND pin=none feature=16
+pad F.Cu at=101.75,-108.75 size=0.5x0.5 net=GND pin=none feature=17
+pad F.Cu at=100.5,-112 size=0.5x0.5 net=GND pin=none feature=18
+pad F.Cu at=106.25,-108.75 size=0.5x0.5 net=GND pin=none feature=19
+pad F.Cu at=96.75,-109.75 size=0.5x0.5 net=GND pin=none feature=20
+pad F.Cu at=96.75,-111 size=0.5x0.5 net=GND pin=none feature=21
+pad F.Cu at=104,-113 size=0.5x0.5 net=GND pin=none feature=22
+pad F.Cu at=100.5,-108.75 size=0.5x0.5 net=GND pin=none feature=23
+pad F.Cu at=107.5,-112 size=0.5x0.5 net=GND pin=none feature=24
+pad F.Cu at=104,-109.25 size=0.5x0.5 net=/D+ pin=none feature=25
+pad F.Cu at=104,-111.5 size=0.5x0.5 net=/D- pin=none feature=26
+pad F.Cu at=98.5,-108.5 size=1.7x0.6 net=GND pin=J1.1 feature=27
+pad F.Cu at=98.5,-109.75 size=1.7x0.6 net=/D+ pin=J1.2 feature=28
+pad F.Cu at=98.5,-111 size=1.7x0.6 net=/D- pin=J1.3 feature=29
+pad F.Cu at=98.5,-112.25 size=1.7x0.6 net=GND pin=J1.4 feature=30
+pad F.Cu at=95.3,-106.65 size=2.7x1 net=GND pin=J1.MP feature=31
+pad F.Cu at=95.3,-114.1 size=2.7x1 net=GND pin=J1.MP feature=32
+pour B.Cu at=103.875,-110.25 size=21.249x9.999 net=GND feature=0
+pour B.Cu at=108.7659,-109.75 size=1.1317x0.5983 net=/D+ feature=1
+pour B.Cu at=108.7661,-111 size=1.1321x0.5986 net=/D- feature=2
+pad B.Cu at=106.25,-112 size=0.5x0.5 net=GND pin=none feature=11
+pad B.Cu at=111,-111 size=0.5x0.5 net=GND pin=none feature=12
+pad B.Cu at=111,-109.75 size=0.5x0.5 net=GND pin=none feature=13
+pad B.Cu at=107.5,-108.75 size=0.5x0.5 net=GND pin=none feature=14
+pad B.Cu at=101.75,-112 size=0.5x0.5 net=GND pin=none feature=15
+pad B.Cu at=104,-107.75 size=0.5x0.5 net=GND pin=none feature=16
+pad B.Cu at=101.75,-108.75 size=0.5x0.5 net=GND pin=none feature=17
+pad B.Cu at=100.5,-112 size=0.5x0.5 net=GND pin=none feature=18
+pad B.Cu at=106.25,-108.75 size=0.5x0.5 net=GND pin=none feature=19
+pad B.Cu at=96.75,-109.75 size=0.5x0.5 net=GND pin=none feature=20
+pad B.Cu at=96.75,-111 size=0.5x0.5 net=GND pin=none feature=21
+pad B.Cu at=104,-113 size=0.5x0.5 net=GND pin=none feature=22
+pad B.Cu at=100.5,-108.75 size=0.5x0.5 net=GND pin=none feature=23
+pad B.Cu at=107.5,-112 size=0.5x0.5 net=GND pin=none feature=24
+pad B.Cu at=104,-109.25 size=0.5x0.5 net=/D+ pin=none feature=25
+pad B.Cu at=104,-111.5 size=0.5x0.5 net=/D- pin=none feature=26
+pad B.Cu at=109.35,-108.5 size=1.7x0.6 net=GND pin=J2.1 feature=27
+pad B.Cu at=109.35,-109.75 size=1.7x0.6 net=/D+ pin=J2.2 feature=28
+pad B.Cu at=109.35,-111 size=1.7x0.6 net=/D- pin=J2.3 feature=29
+pad B.Cu at=109.35,-112.25 size=1.7x0.6 net=GND pin=J2.4 feature=30
+pad B.Cu at=112.55,-106.65 size=2.7x1 net=GND pin=J2.MP feature=31
+pad B.Cu at=112.55,-114.1 size=2.7x1 net=GND pin=J2.MP feature=32
+via at=106.25,-112 hole=Ø0.30mm from=F.Cu to=B.Cu joins=F.Cu,B.Cu pads=F.Cu:0.5,B.Cu:0.5 net=GND drill=0
+via at=111,-111 hole=Ø0.30mm from=F.Cu to=B.Cu joins=F.Cu,B.Cu pads=F.Cu:0.5,B.Cu:0.5 net=GND drill=1
+via at=111,-109.75 hole=Ø0.30mm from=F.Cu to=B.Cu joins=F.Cu,B.Cu pads=F.Cu:0.5,B.Cu:0.5 net=GND drill=2
+via at=107.5,-108.75 hole=Ø0.30mm from=F.Cu to=B.Cu joins=F.Cu,B.Cu pads=F.Cu:0.5,B.Cu:0.5 net=GND drill=3
+via at=101.75,-112 hole=Ø0.30mm from=F.Cu to=B.Cu joins=F.Cu,B.Cu pads=F.Cu:0.5,B.Cu:0.5 net=GND drill=4
+via at=104,-107.75 hole=Ø0.30mm from=F.Cu to=B.Cu joins=F.Cu,B.Cu pads=F.Cu:0.5,B.Cu:0.5 net=GND drill=5
+via at=101.75,-108.75 hole=Ø0.30mm from=F.Cu to=B.Cu joins=F.Cu,B.Cu pads=F.Cu:0.5,B.Cu:0.5 net=GND drill=6
+via at=100.5,-112 hole=Ø0.30mm from=F.Cu to=B.Cu joins=F.Cu,B.Cu pads=F.Cu:0.5,B.Cu:0.5 net=GND drill=7
+via at=106.25,-108.75 hole=Ø0.30mm from=F.Cu to=B.Cu joins=F.Cu,B.Cu pads=F.Cu:0.5,B.Cu:0.5 net=GND drill=8
+via at=96.75,-109.75 hole=Ø0.30mm from=F.Cu to=B.Cu joins=F.Cu,B.Cu pads=F.Cu:0.5,B.Cu:0.5 net=GND drill=9
+via at=96.75,-111 hole=Ø0.30mm from=F.Cu to=B.Cu joins=F.Cu,B.Cu pads=F.Cu:0.5,B.Cu:0.5 net=GND drill=10
+via at=104,-113 hole=Ø0.30mm from=F.Cu to=B.Cu joins=F.Cu,B.Cu pads=F.Cu:0.5,B.Cu:0.5 net=GND drill=11
+via at=100.5,-108.75 hole=Ø0.30mm from=F.Cu to=B.Cu joins=F.Cu,B.Cu pads=F.Cu:0.5,B.Cu:0.5 net=GND drill=12
+via at=107.5,-112 hole=Ø0.30mm from=F.Cu to=B.Cu joins=F.Cu,B.Cu pads=F.Cu:0.5,B.Cu:0.5 net=GND drill=13
+via at=104,-109.25 hole=Ø0.30mm from=F.Cu to=B.Cu joins=F.Cu,B.Cu pads=F.Cu:0.5,B.Cu:0.5 net=/D+ drill=14
+via at=104,-111.5 hole=Ø0.30mm from=F.Cu to=B.Cu joins=F.Cu,B.Cu pads=F.Cu:0.5,B.Cu:0.5 net=/D- drill=15
+plane F.Cu net=GND area=196.1576 features=2
+plane B.Cu net=GND area=196.4433 features=0
+opening F.Cu at=100.95,-110.375 size=7.301x3.451 area=16.2891 planes=GND islands=0 drills=14,15
+opening B.Cu at=106.975,-110.375 size=7.151x3.451 area=16.0035 planes=GND islands=0 drills=14,15
+no plane F.Cu at=99.0841,-109.75 net=/D+: 0.44 mm² of pour, and a plane has 25 mm² or more
+no plane F.Cu at=99.0839,-111 net=/D-: 0.44 mm² of pour, and a plane has 25 mm² or more
+no plane B.Cu at=108.7659,-109.75 net=/D+: 0.44 mm² of pour, and a plane has 25 mm² or more
+no plane B.Cu at=108.7661,-111 net=/D-: 0.44 mm² of pour, and a plane has 25 mm² or more

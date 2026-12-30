@@ -5,6 +5,8 @@ edition = "2024"
 description = "Finds what a signal meets on its way across a board: traces, vias, pads, branches and gaps in the planes. Knows no solver"
 
 [dependencies]
+# Cuts polygons out of others. The KiCad reader already brings it along
+i_overlay = "4.5"
 pcb_import = { path = "../pcb_import" }
 pcb_stackup = { path = "../pcb_stackup" }
 scope = { path = "../scope" }

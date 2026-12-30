@@ -10,7 +10,7 @@ use pcb_import::{
     geometry::{hypot2, sample_layer_point},
 };
 
-use crate::{path::TracePath, reference::ReferenceNets};
+use crate::{elements::Elements, openings::{Opening, OpeningName}, path::TracePath, reference::ReferenceNets};
 
 /// Gaps shorter than this along the trace hardly matter, and are too fine to solve (metres).
 const MIN_GAP_M: f64 = 0.1e-3;
@@ -36,6 +36,9 @@ pub struct PlaneGap {
     /// Its area as squares: their middles on the board, and their size (metres).
     pub cells: Vec<[f64; 2]>,
     pub side_m: f64,
+    /// The opening of the planes that it is in. `None` if it is beside the planes of the layer.
+    #[serde(default)]
+    pub opening: Option<OpeningName>,
 }
 
 /// Points along a path: distance from its start, position, direction of a cut, and width of the trace.
@@ -45,6 +48,7 @@ pub(crate) type PathPoint = (f64, [f64; 2], [f64; 2], f64);
 /// trace, which can't be solved.
 pub(crate) fn find_gaps(
     board: &PcbBoard,
+    elements: &Elements,
     references: &ReferenceNets,
     paths: &[TracePath],
     trace_layer: usize,
@@ -119,7 +123,8 @@ pub(crate) fn find_gaps(
             });
             if !is_antipad && !cells.is_empty() {
                 let layer = *row;
-                found.push(PlaneGap { layer, trace_layer, range_m, at, across, width_m, cells, side_m });
+                let opening = over.iter().find_map(|&p| elements.opening_at(layer, p)).map(Opening::name);
+                found.push(PlaneGap { layer, trace_layer, range_m, at, across, width_m, cells, side_m, opening });
             }
         }
     }

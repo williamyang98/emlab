@@ -28,21 +28,30 @@ What is on a board is found in levels. Each says a bit more about what the coppe
 - **What matters is no level either.** It is a [score](#rules-for-what-to-ignore) that structures get afterwards. No level leaves something out because it
   looks unimportant.
 
-`pcb_import` has the first level, and `pcb_features` the others. Today, `extract_trace_path` finds elements and the route in one go, and
-only some of the patterns are found at all.
+`pcb_import` has the first level, and `pcb_features` the others. The elements are done, in `Elements::find`. Above them, only some of the
+patterns are found, and the route and the structures are found together.
 
 ### Elements
 
-| Element | What it says | Found today |
-| --- | --- | --- |
-| Trace segment | Its centre line, width, layer and net | Yes, along the route |
-| Pad | Its copper, and its pin | Yes |
-| Via | The hole, its pad on each layer, and the layers it joins | Along the route |
-| Plane | A pour that is large enough to carry a return current | Only as the nets that have one |
-| Opening | Where a plane has no copper, and its outline | Twice, in two ways: as an antipad around a via, and as a gap under a trace |
+| Element | What it says |
+| --- | --- |
+| Trace segment | Its centre line, width, layer and net |
+| Area | A pad with its pin, a pour of any size, or other copper such as a teardrop |
+| Via | The hole, its pad on each layer, and the layers it joins |
+| Plane | The pours of one net on one layer, if they are large enough to carry a return current |
+| Opening | Where the planes of a layer have no copper, its outline, which planes are around it, and the holes in it |
 
 **An opening doesn't say what it is for.** An antipad, a slot and a hole of a hatch look alike, and only what is around them tells which one it
 is. So a higher level gives it its name. Today `find_gaps` has a check of its own that a gap isn't an antipad.
+
+**A slot that is open at the edge of the plane is no opening**, but a part of what is outside. `Elements::plane_at` says which of the two a place
+is in.
+
+**An element is named by its layer and place**, and not by its number in a list. Two openings can have the same middle, as with a plane inside of
+an opening of another one, so the name of an opening has its size too.
+
+The gaps and the vias name the openings they are in. How large they are is still measured on the copper itself, along the trace for a gap and
+in 16 directions for a via.
 
 ### Patterns
 
@@ -169,18 +178,6 @@ what those have. If a step touches something that none of them has, add a trace 
 
 ## Steps
 
-### Rebuild Elements
-
-- **What:** trace segments, pads, vias with their pads and layers, planes, and the openings in the planes. All of them are found for the board,
-  without a trace.
-- **Openings are the new part.** `find_gaps` in `engine/pcb_features/src/plane_gaps.rs` and `ground_around` in
-  `engine/pcb_features/src/via.rs` find them separately today. Both should take them from here. How they measure one can stay as it is.
-- **To check first:** a board with a hatch can have thousands of openings. If finding them all isn't fast, only do it near a trace that is asked
-  for.
-- **Names that stay:** an element is named by its layer and place, and not by its number in a list. The levels above and later the edits need
-  that.
-- **Done when** the graph of a net, the vias and the gaps are made from elements.
-
 ### The levels on the page
 
 This is early, as an opening in the wrong place is found quickest by looking at it.
@@ -239,6 +236,14 @@ a blind ground via beside a through signal via. This is from reading the code, a
 - **Elements** has the layers that a via joins. **Structures** has to use them: `ViaFeature::measure` in `engine/pcb_features/src/via.rs` doesn't,
   though `GapSolver::solve` does for gaps.
 - **Done when** a transition names the planes that its return current moves between, and only the vias that join them count.
+
+### Teardrops from KiCad files
+
+A KiCad file has its teardrops as small pours, and the Gerber files of the same board have them as copper without a role. Only the latter
+count as pads on the way of a trace, so the same trace may get another result from each. How much that changes hasn't been measured.
+
+- **Elements** would have to call both the same. `load_kicad_pcb` could say that such a zone is a teardrop.
+- **Done when** `a_board_has_the_same_elements_from_kicad_and_gerber_files` in `engine/pcb_features/tests/elements.rs` compares the teardrops too.
 
 ### Fences and guards
 
