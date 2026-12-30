@@ -6298,6 +6298,7 @@ name = "workbench_app"
 version = "0.1.0"
 dependencies = [
  "app_assistant",
+ "clap",
  "eframe",
  "egui",
  "egui-wgpu",

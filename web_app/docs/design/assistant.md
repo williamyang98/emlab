@@ -5,7 +5,7 @@ their screen.
 
 ::: warning Proposed
 A prototype in `engine/app_assistant` has five of the tools, all but `read_guide`, and answers with
-`workbench_app --assistant`. It was made to [find out what gets in the way](#what-the-first-trial-showed). The Assistant
+`workbench_app --assistant`, which `--help` explains. It was made to [find out what gets in the way](#what-the-first-trial-showed). The Assistant
 window and the guides are still a plan.
 :::
 

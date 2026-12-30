@@ -1,5 +1,8 @@
 use workbench_app::app::wgpu_configuration;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod cli;
+
 /// Counts memory by the scope that allocated it, for `mem_track::snapshot`.
 #[global_allocator]
 static ALLOCATOR: mem_track::TrackingAllocator = mem_track::TrackingAllocator::new();
@@ -7,19 +10,18 @@ static ALLOCATOR: mem_track::TrackingAllocator = mem_track::TrackingAllocator::n
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     use app_assistant::{Assistant, link, mcp};
+    use clap::Parser as _;
     use workbench_app::app::{PageId, WorkbenchApp};
 
+    let cli = cli::Cli::parse();
     env_logger::init();
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    // Started by the program that runs the user's AI model, see `app_assistant`
-    if args.first().is_some_and(|arg| arg == "mcp") {
+    if let Some(cli::Command::Mcp) = cli.command {
         let file = link::default_file().expect("a home folder");
         let pages: Vec<_> = PageId::ALL.iter().map(|page| (page.title(), page.about())).collect();
         let call = |tool: &str, args| link::call(&file, tool, args);
         let done = mcp::serve(&pages, std::io::stdin().lock(), std::io::stdout(), call);
         return done.map_err(|e| eframe::Error::AppCreation(e.into()));
     }
-    let has_assistant = args.iter().any(|arg| arg == "--assistant");
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -34,7 +36,7 @@ fn main() -> eframe::Result {
         native_options,
         Box::new(move |cc| {
             visualiser_ui::ui::theme::install(&cc.egui_ctx);
-            if has_assistant && let Some(file) = link::default_file() {
+            if cli.assistant && let Some(file) = link::default_file() {
                 link::serve(Assistant::new(&cc.egui_ctx), &file)?;
             }
             Ok(Box::new(WorkbenchApp::new(PageId::Tests, None)))

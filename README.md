@@ -84,6 +84,9 @@ Run the desktop workbench (requires Rust 1.95+ and a Vulkan, DX12, Metal, or Ope
 cargo run --release -p workbench_app
 ```
 
+Add `-- --assistant` to let your own AI model see the app, so that you can ask it how to use it. `-- --help` says what it
+can see, and how to connect it.
+
 Or open the same workbench directly in a WebGPU browser at [williamyang98.github.io/emlab](https://williamyang98.github.io/emlab/). For local browser builds and full prerequisites, see [Contributing](CONTRIBUTING.md).
 
 ## From Python

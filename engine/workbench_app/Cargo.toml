@@ -27,6 +27,7 @@ visualiser_ui = { path = "../visualiser_ui" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 app_assistant = { path = "../app_assistant" }
+clap = { workspace = true }
 env_logger = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
