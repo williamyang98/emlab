@@ -68,7 +68,7 @@ structures of /TD+ /TD- length=25.5411
     pad B.Cu at=17.576,17.491 pin=TVS1.4 feature=173
   14.9657 at=18.0078,17.4152 B.Cu: pad
     copper B.Cu at=17.9014,17.3089 feature=2124
-  15.5819,17.1269 at=17.969,16.695 B.Cu: transition to F.Cu
+  15.5819,17.1269 at=17.969,16.695 B.Cu: transition to F.Cu, return from L3 to L2
     via at=17.493,16.709 drill=119
     pad F.Cu at=17.4927,16.7086 feature=447
     pad L2 at=17.4927,16.7086 feature=275
@@ -84,7 +84,7 @@ structures of /TD+ /TD- length=25.5411
     plane F.Cu net=GND
     plane L2 net=GND
     plane L3 net=+3.3V
-    return via at=15.895,16.353 drill=115 away=1.6372
+    via at=15.895,16.353 drill=115 away=1.6372, doesn't join the planes of the return current
     trace B.Cu from=16.8751,16.8969 to=17.038,16.734 feature=1672
     trace B.Cu from=17.038,16.734 to=17.4673,16.734 feature=1677
     trace B.Cu from=17.5226,17.5444 to=17.576,17.491 feature=1693
@@ -109,7 +109,7 @@ structures of /TD+ /TD- length=25.5411
     trace F.Cu from=17.6476,16.7086 to=17.493,16.7086 feature=1359
   17.1269 at=18.5379,16.5879 F.Cu: branch
     trace F.Cu from=18.4452,16.6807 to=18.5379,16.5879 feature=1379
-  21.7504,23.2954 at=21.7625,17.026 F.Cu: transition to B.Cu
+  21.7504,23.2954 at=21.7625,17.026 F.Cu: transition to B.Cu, return from L2 to L3
     via at=21.28,17.064 drill=138
     pad F.Cu at=21.2798,17.0642 feature=448
     pad L2 at=21.2798,17.0642 feature=276

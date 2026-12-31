@@ -196,14 +196,29 @@ what those have. If a step touches something that none of them has, add a trace 
 
 Each goes up through the levels on its own, and none needs another one of them.
 
-### Return vias that reach the planes
+### The return via that is assumed
 
-A ground via close to a signal via counts, also if it doesn't reach the planes that the return current moves between. To see it: a board with
-a blind ground via beside a through signal via. This is from reading the code, and hasn't been tried.
+A via without a return via gets one 2.5 mm away. In 3D, the planes carry the return current better than that.
 
-- **Elements** has the layers that a via joins. **Structures** has to use them: `ViaFeature::measure` in `engine/pcb_features/src/via.rs` doesn't,
-  though `GapSolver::solve` does for gaps.
-- **Done when** a transition names the planes that its return current moves between, and only the vias that join them count.
+- **To see it:** the difference from 3D (RMS) of four small boards without return vias, and of three stretches of the Olimex board where the
+  ground vias don't join the planes:
+
+  | Assumed at | Small boards | `/TD+` | `/GPIO15\HS2_CMD` | `/GPI34\BUT1` |
+  | --- | --- | --- | --- | --- |
+  | 1.2 mm | 1.4 to 4.7 % | 13.0 % | 11.7 % | 14.1 % |
+  | 1.6 mm | 2.0 to 3.5 % | 15.9 % | 13.6 % | 14.6 % |
+  | 2.5 mm, as now | 3.0 to 5.6 % | 21.7 % | 16.8 % | 16.9 % |
+
+- When the ground vias of these stretches still counted, they were at 14.1, 10.1 and 14.4 %. That was luck: without these vias, the 3D curve
+  only changes by 1.7, 6.5 and 2.8 %.
+- A trace that goes from the top into a gap of a supply plane, with ground only on the two outer layers, is like that too. This is the first via
+  of `/GPI36\U1RXD`. On a small board, the ground vias hardly change the 3D curve, but it is 17.8 % off without them, and 10.2 % with them.
+- A real return via at 2.5 mm may not be worse than none, so it also has to be known what those further off than the assumed one do.
+- `GapSolver::solve` in `engine/pcb_impedance/src/plane_gaps.rs` still takes all ground vias that are drilled through both planes, also those
+  that don't touch them.
+- 3D has coarse cells away from the signal. They can join a ground via to a plane of another net that it goes through 0.2 mm away, which makes
+  the via look like a return via. Compare with fine cells around the ground vias too.
+- **Done when** a via without return vias is as close to 3D as one with them, and one of the three stretches is a saved 3D curve of `TraceCase`.
 
 ### Load of short branches
 

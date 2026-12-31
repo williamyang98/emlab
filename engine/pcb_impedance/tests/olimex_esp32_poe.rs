@@ -119,9 +119,10 @@ fn vias_beside_traces_and_ground_vias_have_a_result() {
     std::thread::scope(|scope| {
         for (net, return_vias) in [
             ("/D+", vec![1]),
-            ("/GPI36\\U1RXD", vec![1, 0]),
+            // The ground via beside the first joins the ground on both sides, but not the supply under the trace
+            ("/GPI36\\U1RXD", vec![0, 0]),
             // The first has only a 3.3 V via near it
-            ("/GPIO5\\SPI_CS", vec![1, 1, 2]),
+            ("/GPIO5\\SPI_CS", vec![1, 0, 2]),
             ("/GPIO26\\EMAC_RXD1(RMII)", vec![1, 0]),
         ] {
             let (board, config) = (&board, &config);

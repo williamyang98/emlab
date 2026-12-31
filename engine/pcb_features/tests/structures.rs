@@ -18,7 +18,7 @@ use pcb_features::{
     StructureId, StructureKind, Structures, TraceConfig, TraceFeatures, TraceSetup, WayFeature,
     reference::is_ground_name,
 };
-use pcb_import::{CopperFeature, CopperShape, DrillHole, FeatureRole, PcbBoard, Polarity};
+use pcb_import::{CopperFeature, CopperLayer, CopperShape, DrillHole, FeatureRole, PcbBoard, Polarity};
 
 const TOP: usize = 0;
 const PLANE: usize = 2;
@@ -89,7 +89,7 @@ fn a_transition_is_a_tree_down_to_the_board() {
     let transition: Vec<&str> = text.lines().skip_while(|line| !line.contains("transition")).take(14).collect();
     assert_eq!(
         transition.join("\n"),
-        "  12.8284,14.5334 at=12,2 F.Cu: transition to B.Cu
+        "  12.8284,14.5334 at=12,2 F.Cu: transition to B.Cu, return from In1.Cu to In2.Cu
     via at=12,2 drill=0
     pad F.Cu at=12,2 feature=3
     pad B.Cu at=12,2 feature=0
@@ -118,6 +118,152 @@ fn a_pair_has_one_transition() {
     let count = |role: PartRole| transition.parts.iter().filter(|part| part.role == role).count();
     let roles = [PartRole::Via, PartRole::Pad, PartRole::Trace, PartRole::Antipad, PartRole::ReturnVia, PartRole::Plane];
     assert_eq!(roles.map(count), [2, 4, 4, 2, 4, 2]);
+}
+
+/// Six copper layers with ground on the rows `grounds`, and a via at 7 mm from the top to row `exit`. Around it are ground
+/// vias from one row to another, each at another place 0.85 mm away.
+fn board_with_ground_vias(exit: usize, grounds: &[usize], ground_vias: &[[usize; 2]]) -> PcbBoard {
+    let mut board = PcbBoard::demo_4layer_single_ended();
+    board.stackup = pcb_stackup::PcbStackup::standard_6layer(35e-6);
+    let at = [7.0, 0.0];
+    let layer = |row: usize| {
+        let mut features = Vec::new();
+        if grounds.contains(&row) {
+            features.push(CopperFeature::rect_pour([-9e-3; 2], [23e-3; 2], "GND"));
+            features.push(CopperFeature::clear_circle(mm(at), 0.55e-3));
+        }
+        match row {
+            0 => features.extend(trace(&[[0.0, 0.0], at])),
+            _ if row == exit => features.extend(trace(&[at, [14.0, 0.0]])),
+            _ => {}
+        }
+        if row == 0 || row == exit {
+            features.push(pad(at, 0.3));
+        }
+        CopperLayer { name: format!("L{row}"), stackup_row: row, features }
+    };
+    board.layers = (0..=10).step_by(2).map(layer).collect();
+    board.ports.clear();
+    let [signal, ground] = [0, 1].map(|i| board.drills[i].clone());
+    board.drills = vec![DrillHole { center: mm(at), net: Some("T".into()), start_layer: 0, end_layer: exit, ..signal }];
+    let around = [[7.0, 0.85], [7.0, -0.85], [7.85, 0.0], [6.15, 0.0]];
+    board.drills.extend(ground_vias.iter().zip(around).map(|(&[start_layer, end_layer], at)| DrillHole {
+        center: mm(at),
+        start_layer,
+        end_layer,
+        ..ground.clone()
+    }));
+    board
+}
+
+/// The return layers of the only via, and which of the ground vias are return vias. No via is left out.
+fn returns(board: &PcbBoard) -> ([Vec<usize>; 2], Vec<usize>) {
+    let found = find(board, &["T"], &TraceConfig::default());
+    let via = found.features.vias().next().unwrap();
+    assert_eq!(via.ground_vias.len() + via.other_ground_vias.len(), board.drills.len() - 1);
+    let transition = found.structures.all.iter().find(|one| one.kind == StructureKind::Transition).unwrap();
+    let count = |role: PartRole| transition.parts.iter().filter(|part| part.role == role).count();
+    assert_eq!(count(PartRole::ReturnVia), via.ground_vias.len());
+    assert_eq!(count(PartRole::OtherGroundVia), via.other_ground_vias.len());
+    let is_return = |i: &usize| via.ground_vias.iter().any(|hole| hole.center == board.drills[*i + 1].center);
+    (via.return_layers.clone(), (0..board.drills.len() - 1).filter(is_return).collect())
+}
+
+/// Only the vias that join a plane of the one trace to one of the other count, alone or together. All cases with a
+/// result other than what the distance alone gives were compared with 3D.
+#[test]
+fn a_return_via_joins_the_planes_that_the_return_current_moves_between() {
+    let three = &[2, 6, 10][..];
+    let four = &[2, 4, 6, 10][..];
+    /// The row of the exit, those with ground, the ground vias, the return layers, and which ground vias count.
+    type Case<'a> = (usize, &'a [usize], &'a [[usize; 2]], [Vec<usize>; 2], &'a [usize]);
+    let cases: [Case<'_>; 12] = [
+        // To the bottom: through, buried, and blind from both sides
+        (10, &[2, 8], &[[0, 10], [2, 8], [0, 2], [8, 10]], [vec![2], vec![8]], &[0, 1]),
+        (10, &[2, 8], &[[0, 2], [8, 10]], [vec![2], vec![8]], &[]),
+        // To a layer between two planes
+        (4, three, &[[0, 6], [0, 2], [4, 6]], [vec![2], vec![2, 6]], &[0]),
+        (8, three, &[[2, 6], [0, 2]], [vec![2], vec![6, 10]], &[0]),
+        (8, three, &[[6, 10], [0, 2]], [vec![2], vec![6, 10]], &[]),
+        // Two that meet at a plane in between, and ones that don't
+        (8, four, &[[2, 4], [4, 6]], [vec![2], vec![6, 10]], &[0, 1]),
+        (8, four, &[[2, 4], [6, 10]], [vec![2], vec![6, 10]], &[]),
+        (8, three, &[[2, 4], [4, 6]], [vec![2], vec![6, 10]], &[]),
+        // The return current stays in the only plane, so there is nothing to join
+        (10, &[4], &[[0, 4], [0, 2]], [vec![4], vec![4]], &[0, 1]),
+        (2, &[4], &[[0, 10]], [vec![4], vec![4]], &[0]),
+        // Of a board without planes inside, the ground is beside the traces
+        (10, &[0, 10], &[[0, 10], [0, 4]], [vec![10], vec![0]], &[0]),
+        (10, &[], &[[0, 10]], [vec![], vec![]], &[0]),
+    ];
+    for (exit, grounds, ground_vias, layers, expected) in cases {
+        let board = board_with_ground_vias(exit, grounds, ground_vias);
+        assert_eq!(returns(&board), (layers, expected.to_vec()), "to {exit}, grounds {grounds:?}, vias {ground_vias:?}");
+    }
+}
+
+/// A ground via that goes through a plane only joins it if it touches it.
+#[test]
+fn a_return_via_touches_its_planes() {
+    let board = board_with_ground_vias(10, &[2, 8], &[[0, 10], [0, 10]]);
+    let place = board.drills[1].center;
+    let with = |change: &dyn Fn(&mut Vec<CopperFeature>)| {
+        let mut board = board.clone();
+        change(&mut board.layers[4].features);
+        returns(&board).1
+    };
+    let isolate = |features: &mut Vec<CopperFeature>| features.push(CopperFeature::clear_circle(place, 0.45e-3));
+    let own_pad = || CopperFeature::round_pad(place, 0.6e-3, Some("GND".into()));
+    assert_eq!(with(&|_| {}), [0, 1]);
+    assert_eq!(with(&isolate), [1]);
+    // Its own pad in the opening makes no difference
+    assert_eq!(with(&|features| { isolate(features); features.push(own_pad()); }), [1]);
+    // With a spoke from the pad to the plane it does
+    let spoke = || {
+        let at = [place[0] + 0.28e-3, place[1] - 0.1e-3];
+        CopperFeature::rect_pour(at, [place[0] + 0.6e-3, place[1] + 0.1e-3], "GND")
+    };
+    assert_eq!(with(&|features| { isolate(features); features.extend([own_pad(), spoke()]); }), [0, 1]);
+}
+
+/// A supply counts as ground, but ground vias don't join it, and those of the supply don't join ground.
+#[test]
+fn vias_through_a_plane_of_another_net_are_no_return_vias() {
+    let mut board = board_with_ground_vias(10, &[2, 8], &[[0, 10], [0, 10]]);
+    let [ground, supply] = [1, 2].map(|i| board.drills[i].center);
+    board.drills[2].net = Some("+3V3".into());
+    board.layers[1].features.push(CopperFeature::clear_circle(supply, 0.45e-3));
+    let of_supply = &mut board.layers[4].features;
+    of_supply[0].net = Some("+3V3".into());
+    of_supply.push(CopperFeature::clear_circle(ground, 0.45e-3));
+    assert_eq!(returns(&board), ([vec![2], vec![8]], vec![]));
+    let text = find(&board, &["T"], &TraceConfig::default()).to_text(&board);
+    assert!(text.contains("transition to L10, return from L2 to L8"), "{text}");
+    assert!(text.contains("away=0.85, doesn't join the planes of the return current"), "{text}");
+}
+
+/// The return current gets from a supply to a ground pour next to it, so a via that joins this pour is a return via. In
+/// 3D, this is so for a pour beside the trace that is next to the supply, and not for one beside the other trace.
+#[test]
+fn a_ground_pour_beside_the_trace_stands_for_the_plane_next_to_it() {
+    let mut board = board_with_ground_vias(10, &[2, 8], &[[0, 10], [0, 2]]);
+    let place = board.drills[1].center;
+    let supply = &mut board.layers[4].features;
+    supply[0].net = Some("+3V3".into());
+    supply.push(CopperFeature::clear_circle(place, 0.45e-3));
+    let with_pour_on = |index: usize| {
+        let mut board = board.clone();
+        let pour = CopperFeature::rect_pour([-9e-3; 2], [23e-3; 2], "GND");
+        let shape = CopperShape::Segment { a: mm([-9.0, 0.0]), b: mm([23.0, 0.0]), width_m: 0.7e-3 };
+        let cut = CopperFeature { shape, polarity: Polarity::Clear, net: None, ..trace(&[[0.0, 0.0], [1.0, 0.0]])[0].clone() };
+        let opening = CopperFeature::clear_circle(mm([7.0, 0.0]), 0.55e-3);
+        board.layers[index].features.splice(0..0, [pour, cut, opening]);
+        returns(&board)
+    };
+    let layers = [vec![2], vec![8]];
+    assert_eq!(returns(&board), (layers.clone(), vec![]));
+    assert_eq!(with_pour_on(0), (layers.clone(), vec![]));
+    assert_eq!(with_pour_on(5), (layers, vec![0]));
 }
 
 /// What an opening is follows from what goes through it, and from how the trace goes over it.

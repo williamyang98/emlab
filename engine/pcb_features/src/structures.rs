@@ -62,6 +62,8 @@ pub enum PartRole {
     Opening,
     /// It carries the return current from one plane to another.
     ReturnVia,
+    /// A ground via that is as close, but doesn't join the planes that the return current moves between.
+    OtherGroundVia,
     /// It carries the return current.
     Plane,
 }
@@ -332,6 +334,7 @@ impl Finder<'_> {
         }
         parts.extend(via.planes.iter().filter_map(|name| self.plane(name)));
         parts.extend(via.ground_vias.iter().flat_map(|hole| self.via(PartRole::ReturnVia, hole)));
+        parts.extend(via.other_ground_vias.iter().flat_map(|hole| self.via(PartRole::OtherGroundVia, hole)));
         parts
     }
 
@@ -525,7 +528,11 @@ impl Structures {
         for structure in &self.all {
             let what = match (structure.id, structure.kind) {
                 (StructureId::Way(i), StructureKind::Transition) => match &features.way[i] {
-                    WayFeature::Via(via) => format!("transition to {}", on(via.jump.exit_layer)),
+                    WayFeature::Via(via) => {
+                        let names = |rows: &Vec<usize>| rows.iter().map(|&row| on(row)).collect::<Vec<_>>().join(",");
+                        let [from, to] = via.return_layers.each_ref().map(names);
+                        format!("transition to {}, return from {from} to {to}", on(via.jump.exit_layer))
+                    }
                     WayFeature::Line(_) => "transition".to_owned(),
                 },
                 (StructureId::Gap(i), _) => format!("gap in {}", on(features.plane_gaps[i].layer)),
@@ -618,6 +625,10 @@ fn part_text<'a>(
         }
         (PartRole::ReturnVia, ElementId::Via(i), Some(via)) => {
             format!("return {element} away={}", mm(via.distance_to_barrel(elements.vias[i].hole.center)))
+        }
+        (PartRole::OtherGroundVia, ElementId::Via(i), Some(via)) => {
+            let away_m = via.distance_to_barrel(elements.vias[i].hole.center);
+            format!("{element} away={}, doesn't join the planes of the return current", mm(away_m))
         }
         _ => element,
     }

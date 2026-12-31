@@ -19,7 +19,7 @@ use super::{
 };
 use pcb_features::{
     ElementId, OverOpening, Part, PartRole, Rest, Structure, StructureId, StructureKind, Structures, StubKind, TraceConfig,
-    TraceFeatures, TraceSetup, WayFeature, ignored::{IgnoredStretch, stretches_of},
+    TraceFeatures, TraceSetup, ViaFeature, WayFeature, ignored::{IgnoredStretch, stretches_of},
 };
 use pcb_import::PcbBoard;
 use pcb_stackup::PcbStackup;
@@ -175,6 +175,7 @@ fn structure_name(board: &PcbBoard, features: &TraceFeatures, structure: &Struct
 pub(super) fn use_name(kind: StructureKind, role: PartRole) -> &'static str {
     match (kind, role) {
         (_, PartRole::ReturnVia) => "return via",
+        (_, PartRole::OtherGroundVia) => "ground via that isn't used",
         (_, PartRole::Antipad) => "antipad",
         (_, PartRole::Plane) => "ground",
         (StructureKind::Line, _) => "line",
@@ -185,6 +186,15 @@ pub(super) fn use_name(kind: StructureKind, role: PartRole) -> &'static str {
     }
 }
 
+/// The planes that the return current of `via` moves between.
+fn return_text(board: &PcbBoard, via: &ViaFeature) -> String {
+    let [from, to] = via.return_layers.each_ref().map(|rows| {
+        let names: Vec<&str> = rows.iter().map(|&row| layer_name(board, row)).collect();
+        if names.is_empty() { "no plane".to_owned() } else { names.join(" and ") }
+    });
+    if from == to { format!("Stays on {from}") } else { format!("{from} to {to}") }
+}
+
 /// The heading of the parts with this role, and what they are.
 fn role_title(role: PartRole) -> [&'static str; 2] {
     match role {
@@ -193,7 +203,11 @@ fn role_title(role: PartRole) -> [&'static str; 2] {
         PartRole::Pad => ["Pads", "The pads of the signal"],
         PartRole::Antipad => ["Antipads", "The openings in the planes around the vias of the signal"],
         PartRole::Opening => ["Opening", "Where the plane has no copper under the trace"],
-        PartRole::ReturnVia => ["Ground Vias", "The return current changes layers in them"],
+        PartRole::ReturnVia => ["Return Vias", "The return current changes layers in them"],
+        PartRole::OtherGroundVia => [
+            "Other Ground Vias",
+            "As close, but they don't join the planes that the return current moves between, so they make no difference",
+        ],
         PartRole::Plane => ["Planes", "The return current flows in them"],
     }
 }
@@ -426,7 +440,7 @@ impl PcbImportPage {
                 let color = kind_color(kind, colors);
                 for part in &structure.parts {
                     let color = match part.role {
-                        PartRole::Plane => continue,
+                        PartRole::Plane | PartRole::OtherGroundVia => continue,
                         PartRole::Antipad | PartRole::ReturnVia => color.gamma_multiply(0.5),
                         _ => color,
                     };
@@ -534,7 +548,7 @@ impl PcbImportPage {
             }
         };
         let parts = Self::parts_of(found, elements, one);
-        let own = parts.iter().filter(|part| part.role != PartRole::ReturnVia);
+        let own = parts.iter().filter(|part| !matches!(part.role, PartRole::ReturnVia | PartRole::OtherGroundVia));
         let bounds = own.filter_map(|part| self.element_bounds(part.element));
         let around = bounds.reduce(|(a, b), (c, d)| {
             ([a[0].min(c[0]), a[1].min(c[1])], [b[0].max(d[0]), b[1].max(d[1])])
@@ -564,6 +578,7 @@ impl PcbImportPage {
                             facts.extend([
                                 ("From", on(via.jump.entry_layer)),
                                 ("To", on(via.jump.exit_layer)),
+                                ("Return current", return_text(&self.board, via)),
                                 ("Height", mm(via.length_m)),
                                 ("Hole", via.jump.drill.size_label()),
                             ]);
@@ -629,7 +644,7 @@ impl PcbImportPage {
                 let radius_m = via.layers.iter().find(|layer| layer.layer == row).and_then(|layer| layer.ground_radius_m);
                 radius_m.map_or_else(|| name.clone(), |radius_m| format!("{on} · radius {}", mm(radius_m)))
             }
-            (PartRole::ReturnVia, ElementId::Via(i), Some(via)) => {
+            (PartRole::ReturnVia | PartRole::OtherGroundVia, ElementId::Via(i), Some(via)) => {
                 let hole = &elements.elements.vias[i].hole;
                 let net = hole.net.as_deref().unwrap_or("no net");
                 format!("{net} · {} away", mm(via.distance_to_barrel(hole.center)))
@@ -686,8 +701,8 @@ impl PcbImportPage {
                 return;
             };
             let parts = found.structure(id).map_or(&[][..], |structure| &structure.parts);
-            use PartRole::{Antipad, Opening, Pad, Plane, ReturnVia, Trace, Via};
-            for role in [Via, Pad, Antipad, Opening, ReturnVia, Plane, Trace] {
+            use PartRole::{Antipad, Opening, OtherGroundVia, Pad, Plane, ReturnVia, Trace, Via};
+            for role in [Via, Pad, Antipad, Opening, ReturnVia, OtherGroundVia, Plane, Trace] {
                 let [title, help] = role_title(role);
                 let rows = parts.iter().filter(|part| part.role == role).map(row).collect();
                 list_ui(ui, title, help, rows, &mut wanted);

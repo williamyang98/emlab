@@ -443,6 +443,8 @@ fn gpu_a_structure_says_what_it_was_made_from() {
             "Change of Layer",
             "Via · SIG1 · Ø0.30 mm",
             "In1.Cu · radius 0.55 mm",
+            "In1.Cu to In2.Cu",
+            "Return Vias",
             "GND · 0.85 mm away",
             "Plane · GND · In2.Cu",
             "SIG1 · F.Cu · 0.340 mm wide · 14 %",
@@ -452,6 +454,20 @@ fn gpu_a_structure_says_what_it_was_made_from() {
         assert_eq!(h.state().levels.level, Level::Elements);
         assert_has(&h, &["Opening", "Via · SIG1 · Ø0.30 mm"]);
     }
+}
+
+/// Ground vias that end at the first plane are named, but not as return vias.
+#[test]
+fn gpu_a_ground_via_that_is_not_used_says_so() {
+    let mut board = PcbBoard::demo_4layer_single_ended();
+    for hole in board.drills.iter_mut().filter(|hole| hole.net.as_deref() == Some("GND")) {
+        hole.end_layer = 2;
+    }
+    let mut h = structures_of(board, ViewMode::View2d);
+    h.get_by_label("12.83 to 14.53 mm · Via to B.Cu").click();
+    h.run_steps(3);
+    assert_has(&h, &["In1.Cu to In2.Cu", "Other Ground Vias", "GND · 0.85 mm away"]);
+    assert!(h.query_by_label("Return Vias").is_none());
 }
 
 /// A click on the same segment is the line or the via, by which has that part of it.

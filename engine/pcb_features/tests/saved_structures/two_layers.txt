@@ -17,7 +17,7 @@ structures of /D+ /D- length=12.0913
     copper F.Cu at=99.0839,-111 feature=32
   0.5841 at=99.0841,-109.75 F.Cu: pad
     copper F.Cu at=99.0841,-109.75 feature=31
-  5.9032,6.3382 at=104,-110.375 F.Cu: transition to B.Cu
+  5.9032,6.3382 at=104,-110.375 F.Cu: transition to B.Cu, return from B.Cu to F.Cu
     via at=104,-109.25 drill=7
     pad F.Cu at=104,-109.25 feature=20
     pad B.Cu at=104,-109.25 feature=20

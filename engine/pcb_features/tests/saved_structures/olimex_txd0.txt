@@ -12,7 +12,7 @@ structures of /GPIO19\EMAC_TXD0(RMII) length=85.3292
     copper F.Cu at=21.7656,70.0463 feature=1514
   2.4787 at=20.848,71.1206 F.Cu: pad
     copper F.Cu at=20.848,71.1206 feature=1513
-  2.8292,3.3442 at=20.848,71.471 F.Cu: transition to L2
+  2.8292,3.3442 at=20.848,71.471 F.Cu: transition to L2, return from L2 to L3
     via at=20.848,71.471 drill=133
     pad F.Cu at=20.848,71.471 feature=436
     pad L2 at=20.848,71.471 feature=264
@@ -23,8 +23,8 @@ structures of /GPIO19\EMAC_TXD0(RMII) length=85.3292
     plane L2 net=GND
     plane L3 net=+3.3V
     plane B.Cu net=GND
-    return via at=18.689,71.725 drill=230 away=2.1739
-    return via at=18.689,70.455 drill=231 away=2.3861
+    via at=18.689,71.725 drill=230 away=2.1739, doesn't join the planes of the return current
+    via at=18.689,70.455 drill=231 away=2.3861, doesn't join the planes of the return current
     trace F.Cu from=20.848,71.471 to=20.848,70.8061 feature=554
     trace L2 from=20.848,71.471 to=20.3753,71.9437 feature=338
   3.3442,20.058 at=14.5836,75.535 L2: line
@@ -42,7 +42,7 @@ structures of /GPIO19\EMAC_TXD0(RMII) length=85.3292
     copper L2 at=20.6397,71.6797 feature=438
   19.7632 at=8.0573,73.4997 L2: pad
     copper L2 at=8.0575,73.4995 feature=439
-  20.058,20.573 at=7.849,73.291 L2: transition to L3
+  20.058,20.573 at=7.849,73.291 L2: transition to L3, return from F.Cu,B.Cu to L2,B.Cu
     via at=7.849,73.291 drill=58
     pad F.Cu at=7.8488,73.2912 feature=438
     pad L2 at=7.8488,73.2912 feature=266
@@ -68,7 +68,7 @@ structures of /GPIO19\EMAC_TXD0(RMII) length=85.3292
     copper L3 at=7.8487,72.9408 feature=491
   44.5276 at=10.2106,53.056 L3: pad
     copper L3 at=10.2106,53.056 feature=492
-  44.878,45.393 at=10.561,53.056 L3: transition to B.Cu
+  44.878,45.393 at=10.561,53.056 L3: transition to B.Cu, return from F.Cu to F.Cu
     via at=10.561,53.056 drill=80
     pad F.Cu at=10.561,53.056 feature=437
     pad L2 at=10.561,53.056 feature=265

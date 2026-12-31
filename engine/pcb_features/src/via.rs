@@ -6,13 +6,13 @@ use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
 
 use pcb_import::{
-    DrillHole, PcbBoard,
+    DrillHole, FeatureRole, PcbBoard, Polarity,
     geometry::{hypot2, intersect_layer_cut},
 };
 
 use crate::{
     elements::{Elements, Via},
-    openings::{OpeningName, PlaneName, apart_m},
+    openings::{OpeningName, PlaneName, apart_m, is_cut_away},
     path::ViaJump,
     reference::ReferenceNets,
 };
@@ -44,8 +44,16 @@ pub struct ViaFeature {
     pub pad_diameter_m: f64,
     /// Each copper layer of the board, from the top down.
     pub layers: Vec<ViaLayer>,
-    /// The ground vias within [`MAX_RETURN_VIA_DISTANCE_M`] of a barrel, closest first.
+    /// The ground vias within [`MAX_RETURN_VIA_DISTANCE_M`] of a barrel that join the planes of `return_layers`, closest
+    /// first. A ground pour beside the trace stands for the planes next to it. The return current changes layers in them.
     pub ground_vias: Vec<DrillHole>,
+    /// Those that are as close, but don't join these planes, closest first. They make no difference.
+    #[serde(default)]
+    pub other_ground_vias: Vec<DrillHole>,
+    /// Stackup rows of the closest ground above and below the trace that leads to it, and of that of the trace that
+    /// leaves it. The return current moves from the first to the second.
+    #[serde(default)]
+    pub return_layers: [Vec<usize>; 2],
     /// The traces this close to a barrel belong to the via (metres). They are inside its antipad, and too short to be a
     /// line.
     pub zone_radius_m: f64,
@@ -117,17 +125,74 @@ impl ViaFeature {
             pad_diameter_m,
             layers: layers.collect(),
             ground_vias: Vec::new(),
+            other_ground_vias: Vec::new(),
+            return_layers: [Vec::new(), Vec::new()],
             zone_radius_m: zone_radius(board, place.elements, references, nets, jump),
             planes: Vec::new(),
         };
         via.planes = planes_around(place.elements, references, &via);
-        let is_ground = |hole: &&DrillHole| hole.net.as_deref().is_some_and(|net| references.holds(net));
-        let holes = place.elements.vias.iter().map(|via| &via.hole);
-        let near = holes.filter(is_ground).map(|hole| (via.distance_to_barrel(hole.center), hole));
-        let mut near: Vec<(f64, &DrillHole)> = near.filter(|(away_m, _)| *away_m <= MAX_RETURN_VIA_DISTANCE_M).collect();
+        via.return_layers = [jump.entry_layer, jump.exit_layer].map(|row| via.grounds_beside(row));
+        let is_ground = |hole: &DrillHole| hole.net.as_deref().is_some_and(|net| references.holds(net));
+        let grounds = place.elements.vias.iter().filter(|other| is_ground(&other.hole));
+        let near = grounds.map(|other| (via.distance_to_barrel(other.hole.center), other));
+        let mut near: Vec<(f64, &Via)> = near.filter(|(away_m, _)| *away_m <= MAX_RETURN_VIA_DISTANCE_M).collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
-        via.ground_vias = near.into_iter().map(|(_, hole)| hole.clone()).collect();
+        let joined = near.iter().map(|(_, other)| via.with_planes_beside_pours(via.grounds_joined_by(board, other)));
+        let joined: Vec<Vec<usize>> = joined.collect();
+        for ((_, other), is_return) in near.iter().zip(return_vias(&via.return_layers, &joined)) {
+            let list = if is_return { &mut via.ground_vias } else { &mut via.other_ground_vias };
+            list.push(other.hole.clone());
+        }
         via
+    }
+
+    /// Stackup rows of the closest ground above and below a trace on stackup row `row`. Without any, that beside it.
+    fn grounds_beside(&self, row: usize) -> Vec<usize> {
+        let grounds = || self.layers.iter().filter(|layer| layer.ground_radius_m.is_some()).map(|layer| layer.layer);
+        let above = grounds().filter(|&other| other < row).max();
+        let below = grounds().filter(|&other| other > row).min();
+        let closest: Vec<usize> = above.into_iter().chain(below).collect();
+        if closest.is_empty() { grounds().filter(|&other| other == row).collect() } else { closest }
+    }
+
+    /// Stackup rows of the ground around this via that `other` touches. Its own pad isn't enough: in 3D, a via that
+    /// goes through a plane without touching it makes no difference, even if it is only 0.1 mm away.
+    fn grounds_joined_by(&self, board: &PcbBoard, other: &Via) -> Vec<usize> {
+        /// Between a pad and the copper that it is on, from rounding (metres).
+        const TOUCHES_M: f64 = 0.01e-3;
+        let hole = &other.hole;
+        let rows = hole.start_layer.min(hole.end_layer)..=hole.start_layer.max(hole.end_layer);
+        let grounds = self.layers.iter().filter(|layer| layer.ground_radius_m.is_some() && rows.contains(&layer.layer));
+        let is_joined = |row: usize| {
+            let Some(layer) = board.layer_by_row(row) else { return false };
+            // The spokes of a thermal relief end at the pad
+            let pad_radius_m = other.pad_diameter_m(row).map_or(0.0, |pad_m| 0.5 * pad_m);
+            let reach_m = other.reach_m().max(pad_radius_m + TOUCHES_M);
+            // Only one of two planes on a layer is around this via
+            let on_layer = self.planes.iter().filter(|plane| plane.layer == row);
+            let nets: Vec<&Option<String>> = on_layer.map(|plane| &plane.net).collect();
+            layer.features.iter().enumerate().any(|(i, feat)| {
+                feat.role == FeatureRole::Pour
+                    && feat.polarity == Polarity::Dark
+                    && (feat.net.is_none() || feat.net == hole.net)
+                    && (nets.is_empty() || nets.contains(&&feat.net))
+                    && feat.shape.distance_to_point(hole.center) <= reach_m
+                    && !is_cut_away(&layer.features, i, hole.center, reach_m)
+            })
+        };
+        grounds.map(|layer| layer.layer).filter(|&row| is_joined(row)).collect()
+    }
+
+    /// Adds the planes that the return current gets to through a pour beside the trace, to the stackup rows that a via
+    /// `joined`. In 3D, a via that joins such a pour is as good as one that joins the plane next to it, which can be a
+    /// supply. If there is no plane, the pour of the one trace is that of the other.
+    fn with_planes_beside_pours(&self, mut joined: Vec<usize>) -> Vec<usize> {
+        for (row, planes) in [self.jump.entry_layer, self.jump.exit_layer].into_iter().zip(&self.return_layers) {
+            if joined.contains(&row) && !self.return_layers.iter().flatten().any(|&plane| plane == row) {
+                joined.extend(planes.iter().filter(|plane| !joined.contains(plane)).copied().collect::<Vec<_>>());
+            }
+        }
+        joined
     }
 
     /// Those that it or the other one of a pair is in, on all layers.
@@ -163,6 +228,30 @@ impl ViaFeature {
     pub fn guessed_antipad_radius_m(&self) -> f64 {
         guessed_antipad_radius(self.jump.drill.drill_diameter_m, self.pad_diameter_m)
     }
+}
+
+/// Which vias the return current takes from one of the layers `from` to one of `to`, given the layers that each via
+/// `joined`. Several can do it together, if they meet at a plane in between. If it stays in the same planes, all of them.
+fn return_vias([from, to]: &[Vec<usize>; 2], joined: &[Vec<usize>]) -> Vec<bool> {
+    let ways = from.iter().flat_map(|&a| to.iter().map(move |&b| (a.min(b), a.max(b))));
+    let ways: Vec<(usize, usize)> = ways.filter(|(a, b)| a != b && from != to).collect();
+    let mut is_return = vec![ways.is_empty(); joined.len()];
+    for (top, bottom) in ways {
+        let between = |rows: &Vec<usize>| rows.iter().copied().filter(|row| (top..=bottom).contains(row)).collect();
+        let links: Vec<Vec<usize>> = joined.iter().map(between).collect();
+        let mut reached = vec![top];
+        while let Some(link) = links.iter().find(|link| {
+            link.iter().any(|row| reached.contains(row)) && link.iter().any(|row| !reached.contains(row))
+        }) {
+            reached.extend(link);
+        }
+        if reached.contains(&bottom) {
+            for (is_return, link) in is_return.iter_mut().zip(&links) {
+                *is_return |= link.len() > 1 && link.iter().any(|row| reached.contains(row));
+            }
+        }
+    }
+    is_return
 }
 
 fn guessed_antipad_radius(drill_diameter_m: f64, pad_diameter_m: f64) -> f64 {

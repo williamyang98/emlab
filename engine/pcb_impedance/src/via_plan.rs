@@ -224,11 +224,7 @@ impl ViaPlanner<'_> {
         let layers: Vec<ViaLayerPlan> = layers.collect();
         let mut caveats = Vec::new();
         if return_vias.is_empty() {
-            caveats.push(format!(
-                "A via has no ground via within {:.1} mm of it. One was assumed at that distance, so \
-                 its impedance is higher than shown.",
-                MAX_RETURN_VIA_DISTANCE_M * 1e3
-            ));
+            caveats.push(self.no_return_via(via));
         }
         if model.via.stackup == self.stackup_at(via, ExtraGround::None) {
             // As it is on the board
@@ -261,6 +257,26 @@ impl ViaPlanner<'_> {
             model,
         };
         (plan, caveats)
+    }
+
+    /// What is assumed for a `via` without any that its return current can take.
+    fn no_return_via(&self, via: &ViaFeature) -> String {
+        let reach_mm = MAX_RETURN_VIA_DISTANCE_M * 1e3;
+        let assumed = "One was assumed at that distance, so its impedance is only an estimate.";
+        if !via.ground_vias.is_empty() || via.other_ground_vias.is_empty() {
+            return format!("A via has no ground via within {reach_mm:.1} mm of it. {assumed}");
+        }
+        let name = |&row: &usize| {
+            let layer = self.board.layer_by_row(row).map_or("?", |layer| &layer.name);
+            let nets = via.planes.iter().filter(|plane| plane.layer == row).filter_map(|plane| plane.net.as_deref());
+            let nets: Vec<&str> = nets.collect();
+            if nets.is_empty() { layer.to_owned() } else { format!("{layer} ({})", nets.join(", ")) }
+        };
+        let [from, to] = via.return_layers.each_ref().map(|rows| rows.iter().map(name).collect::<Vec<_>>().join(" and "));
+        format!(
+            "The return current of a via moves from {from} to {to}, and no ground via within {reach_mm:.1} mm joins \
+             them. {assumed}"
+        )
     }
 
     /// Gives the traces that leave `via` the gaps of the cut after it. Until then they have those of the cut before it.
@@ -439,6 +455,8 @@ mod tests {
             pad_diameter_m: 0.6e-3,
             layers: Vec::new(),
             ground_vias: Vec::new(),
+            other_ground_vias: Vec::new(),
+            return_layers: [Vec::new(), Vec::new()],
             zone_radius_m: 0.55e-3,
             planes: Vec::new(),
         }

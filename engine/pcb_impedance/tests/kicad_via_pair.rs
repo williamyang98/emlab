@@ -75,6 +75,31 @@ fn profiles_each_net_of_the_pair_alone() {
     assert!((z_pos / z_neg - 1.0).abs() < 0.02, "they mirror each other: {z_pos} and {z_neg}");
 }
 
+/// The ground vias of a board with two planes, as blind, buried, and not there. In 3D, a blind one makes no difference
+/// either: the trace has 62.4 ohm at the via with it and without any, and 51.8 with the others.
+#[test]
+fn a_ground_via_that_joins_only_one_plane_makes_no_difference() {
+    let through = PcbBoard::demo_4layer_single_ended();
+    let with_span = |from: usize, to: usize| {
+        let mut board = through.clone();
+        for hole in board.drills.iter_mut().filter(|hole| hole.net.as_deref() == Some("GND")) {
+            (hole.start_layer, hole.end_layer) = (from, to);
+        }
+        board
+    };
+    let mut bare = through.clone();
+    bare.drills.retain(|hole| hole.net.as_deref() != Some("GND"));
+    let cfg = ProfileConfig::with_step(2.0e-3);
+    let solve = |board: &PcbBoard| analyze_trace_single_ended(board, "SIG1", &cfg).unwrap();
+    let [through, buried, blind, bare] = [&through, &with_span(2, 4), &with_span(0, 2), &bare].map(solve);
+    assert_eq!([&through, &buried, &blind, &bare].map(|res| res.via_jumps[0].return_via_count), [2, 2, 0, 0]);
+    assert_eq!(buried.tdr_by_time_ps, through.tdr_by_time_ps);
+    assert_eq!(blind.tdr_by_time_ps, bare.tdr_by_time_ps);
+    let says = |res: &TraceProfileResults, what: &str| res.caveats.iter().any(|caveat| caveat.contains(what));
+    assert!(says(&blind, "moves from In1.Cu (GND) to In2.Cu (GND), and no ground via"), "{:?}", blind.caveats);
+    assert!(says(&bare, "A via has no ground via within 2.5 mm"), "{:?}", bare.caveats);
+}
+
 /// Such a via counts as one with a return via that is just near enough, and the results say so.
 #[test]
 fn a_via_without_ground_vias_still_has_a_result() {

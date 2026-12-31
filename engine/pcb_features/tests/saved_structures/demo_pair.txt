@@ -5,7 +5,7 @@ structures of USB_DP USB_DN length=21.723
     trace F.Cu from=0,-0.21 to=8,-0.21 feature=3
     trace F.Cu from=8,-0.21 to=9.5018,-0.3527 feature=4
     plane In1.Cu net=GND
-  10.009,11.714 at=10,0 F.Cu: transition to B.Cu
+  10.009,11.714 at=10,0 F.Cu: transition to B.Cu, return from In1.Cu to In2.Cu
     via at=10,0.4 drill=0
     pad F.Cu at=10,0.4 feature=2
     pad B.Cu at=10,0.4 feature=0

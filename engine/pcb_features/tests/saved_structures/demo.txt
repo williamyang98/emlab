@@ -7,7 +7,7 @@ structures of SIG1 length=22.5334
     plane In2.Cu net=GND
   3.0199,5.0166 at=4.0432,0 F.Cu: gap in In1.Cu
     opening In1.Cu at=4,0
-  12.8284,14.5334 at=12,2 F.Cu: transition to B.Cu
+  12.8284,14.5334 at=12,2 F.Cu: transition to B.Cu, return from In1.Cu to In2.Cu
     via at=12,2 drill=0
     pad F.Cu at=12,2 feature=3
     pad B.Cu at=12,2 feature=0
