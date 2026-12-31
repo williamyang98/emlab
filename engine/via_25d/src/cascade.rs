@@ -18,6 +18,7 @@ use via_design::{
 };
 
 use crate::{
+    config::Via25dConfig,
     parallel_plate::ParallelPlateCavity,
     slices::{SideModelGeometry, layer_z_bins, local_barrel_centres},
 };
@@ -296,14 +297,18 @@ impl CascadeElement {
         }
     }
 
-    fn without_loss(mut self) -> Self {
-        match &mut self {
-            Self::BarrelLine { loss_tangent, .. }
-            | Self::ParallelPlateBarrel { loss_tangent, .. }
-            | Self::ShuntCap { loss_tangent, .. } => *loss_tangent = 0.0,
-            Self::SeriesInd { .. } => {}
+    /// Also without what leaks out between two planes.
+    fn without_loss(self) -> Self {
+        match self {
+            Self::BarrelLine { layer_idx, length_m, z0_ohms, vp_m_s, .. }
+            | Self::ParallelPlateBarrel { layer_idx, length_m, z0_ohms, vp_m_s, .. } => {
+                Self::BarrelLine { layer_idx, length_m, z0_ohms, vp_m_s, loss_tangent: 0.0 }
+            }
+            Self::ShuntCap { layer_idx, capacitance_f, .. } => {
+                Self::ShuntCap { layer_idx, capacitance_f, loss_tangent: 0.0 }
+            }
+            Self::SeriesInd { .. } => self,
         }
-        self
     }
 }
 
@@ -394,7 +399,8 @@ pub struct ViaNetworkModel {
     pub bends: [Option<BendInductance>; 2],
     pub entry_feed: FeedSegment,
     pub exit_feed: FeedSegment,
-    /// Characteristic impedance (`Z0` or `Z_diff`) of the vertical core in `core_er`.
+    /// Characteristic impedance (`Z0` or `Z_diff`) of the vertical core in `core_er`. For a single via, no more than that
+    /// between two planes that no return via joins.
     pub core_z_ohms: f64,
     pub core_er: f64,
     /// Ordered elements along the main signal path between `entry_feed` and `exit_feed`.
@@ -684,10 +690,21 @@ impl BendInductance {
     }
 }
 
+/// Where the return current of a single via is at most, outside of the planes, in radii of the antipad. It is on the plane
+/// that the trace goes over, whose edge is at 1. From 1 to 3, the TDR curves of 13 vias without return vias are 2.2 to
+/// 2.3 % from 3D (RMS). With 2.5, those that have return vias close by stay the same.
+const RETURN_ON_PLANE: f64 = 2.5;
+
+/// Impedance and speed of a line with the capacitance of this one, but another inductance per metre.
+fn with_inductance(z0_ohms: f64, vp_m_s: f64, henries_per_m: f64) -> [f64; 2] {
+    let farads_per_m = 1.0 / (z0_ohms * vp_m_s);
+    [(henries_per_m / farads_per_m).sqrt(), 1.0 / (henries_per_m * farads_per_m).sqrt()]
+}
+
 /// Builds a [`ViaNetworkModel`] from solved 2D feeds, Top Core impedance, and Side excess
 /// capacitances.
 pub fn build_network_model(
-    via: &ViaConfig,
+    config: &Via25dConfig,
     geom: &SideModelGeometry,
     [entry_feed_sol, exit_feed_sol]: [FeedSolution; 2],
     core_z_ohms: f64,
@@ -695,6 +712,7 @@ pub fn build_network_model(
     single_barrel_caps: &[LayerCapacitance],
     bends: [Option<BendInductance>; 2],
 ) -> Result<ViaNetworkModel, String> {
+    let via = &config.via;
     let entry_idx = via.entry_signal_idx().ok_or("no entry signal layer")?;
     let exit_idx = via.exit_signal_idx().ok_or("no exit signal layer")?;
     let spans = &geom.layer_spans;
@@ -742,45 +760,51 @@ pub fn build_network_model(
     let signal_pos = local_barrel_centres(via);
     let ret_pos = via.return_via_positions_rel();
     let ret_span = via.return_via_span_indices();
-    let make_barrel_el = |layer_idx: usize, len: f64, er: f64| -> CascadeElement {
-        let z0 = z_in_er(er);
-        let vp = vp_in_er(er);
+    let open_cavity = |height_m: f64, er: f64| {
+        // The frequency only says how much of the wave is in the line, and hardly changes the curve. With a quarter of the
+        // band, two return vias 1.2 mm away still keep their own inductance.
+        ParallelPlateCavity::without_return_vias(height_m, er, via.barrel_radius_m(), 0.25 * via.f_max_hz)
+    };
+    let make_barrel_el = |layer_idx: usize, length_m: f64, er: f64| -> CascadeElement {
+        let (z0_ohms, vp_m_s) = (z_in_er(er), vp_in_er(er));
         let loss_tangent = loss_tangent_of(&via.stackup.layers[layer_idx]);
-        if !is_diff {
-            let above_plane = plane_indices.iter().rev().copied().find(|&p| p < layer_idx);
-            let below_plane = plane_indices.iter().copied().find(|&p| p > layer_idx);
-            if let (Some(p_top), Some(p_bot)) = (above_plane, below_plane) {
-                let cavity_returns = match ret_span {
-                    Some((a, b)) if a <= p_top && b >= p_bot => ret_pos.clone(),
-                    _ => Vec::new(),
-                };
-                if !cavity_returns.is_empty() {
-                    let cavity = ParallelPlateCavity::new(
-                        len,
-                        er,
-                        via.barrel_radius_m(),
-                        signal_pos.clone(),
-                        cavity_returns,
-                        via.return_vias.via.radius_m(),
-                    );
-                    return CascadeElement::ParallelPlateBarrel {
-                        layer_idx,
-                        length_m: len,
-                        z0_ohms: z0,
-                        vp_m_s: vp,
-                        loss_tangent,
-                        cavity,
-                    };
-                }
+        let line = |[z0_ohms, vp_m_s]: [f64; 2]| {
+            CascadeElement::BarrelLine { layer_idx, length_m, z0_ohms, vp_m_s, loss_tangent }
+        };
+        if is_diff {
+            return line([z0_ohms, vp_m_s]);
+        }
+        let above = plane_indices.iter().rev().copied().find(|&plane| plane < layer_idx);
+        let below = plane_indices.iter().copied().find(|&plane| plane > layer_idx);
+        let (Some(top), Some(bottom)) = (above, below) else {
+            // Between a trace and its plane. The current returns on that plane, and not in the return vias
+            let end = if above.is_none() { FeedEnd::Entry } else { FeedEnd::Exit };
+            let furthest = RETURN_ON_PLANE * via.antipad_radius_beside(end) / via.barrel_radius_m();
+            let most_h_per_m = MU_0_SI / (2.0 * PI) * furthest.max(1.0).ln();
+            return line(if z0_ohms / vp_m_s > most_h_per_m && most_h_per_m > 0.0 {
+                with_inductance(z0_ohms, vp_m_s, most_h_per_m)
+            } else {
+                [z0_ohms, vp_m_s]
+            });
+        };
+        let ([z0_ohms, vp_m_s], cavity) = if config.no_return_vias {
+            let cavity = open_cavity(length_m, er);
+            (with_inductance(z0_ohms, vp_m_s, cavity.dc_inductance_h / length_m), cavity)
+        } else if ret_span.is_some_and(|(a, b)| a <= top && b >= bottom) && !ret_pos.is_empty() {
+            let (barrel_m, return_m) = (via.barrel_radius_m(), via.return_vias.via.radius_m());
+            let most_h = open_cavity(length_m, er).dc_inductance_h;
+            let cavity =
+                ParallelPlateCavity::new(length_m, er, barrel_m, signal_pos.clone(), ret_pos.clone(), return_m);
+            if cavity.dc_inductance_h > most_h {
+                // More of the current is in the wave than in the return vias
+                (with_inductance(z0_ohms, vp_m_s, most_h / length_m), cavity.with_inductance_at_most(most_h))
+            } else {
+                ([z0_ohms, vp_m_s], cavity)
             }
-        }
-        CascadeElement::BarrelLine {
-            layer_idx,
-            length_m: len,
-            z0_ohms: z0,
-            vp_m_s: vp,
-            loss_tangent,
-        }
+        } else {
+            return line([z0_ohms, vp_m_s]);
+        };
+        CascadeElement::ParallelPlateBarrel { layer_idx, length_m, z0_ohms, vp_m_s, loss_tangent, cavity }
     };
 
     for idx in (entry_idx + 1)..exit_idx {
@@ -884,6 +908,13 @@ pub fn build_network_model(
         })
     } else {
         None
+    };
+
+    let open_z_ohms = with_inductance(core_z_ohms, vp_in_er(core_er), open_cavity(1.0, core_er).dc_inductance_h)[0];
+    let core_z_ohms = match (is_diff, config.no_return_vias) {
+        (true, _) => core_z_ohms,
+        (false, true) => open_z_ohms,
+        (false, false) => core_z_ohms.min(open_z_ohms),
     };
 
     Ok(ViaNetworkModel {

@@ -196,30 +196,6 @@ what those have. If a step touches something that none of them has, add a trace 
 
 Each goes up through the levels on its own, and none needs another one of them.
 
-### The return via that is assumed
-
-A via without a return via gets one 2.5 mm away. In 3D, the planes carry the return current better than that.
-
-- **To see it:** the difference from 3D (RMS) of four small boards without return vias, and of three stretches of the Olimex board where the
-  ground vias don't join the planes:
-
-  | Assumed at | Small boards | `/TD+` | `/GPIO15\HS2_CMD` | `/GPI34\BUT1` |
-  | --- | --- | --- | --- | --- |
-  | 1.2 mm | 1.4 to 4.7 % | 13.0 % | 11.7 % | 14.1 % |
-  | 1.6 mm | 2.0 to 3.5 % | 15.9 % | 13.6 % | 14.6 % |
-  | 2.5 mm, as now | 3.0 to 5.6 % | 21.7 % | 16.8 % | 16.9 % |
-
-- When the ground vias of these stretches still counted, they were at 14.1, 10.1 and 14.4 %. That was luck: without these vias, the 3D curve
-  only changes by 1.7, 6.5 and 2.8 %.
-- A trace that goes from the top into a gap of a supply plane, with ground only on the two outer layers, is like that too. This is the first via
-  of `/GPI36\U1RXD`. On a small board, the ground vias hardly change the 3D curve, but it is 17.8 % off without them, and 10.2 % with them.
-- A real return via at 2.5 mm may not be worse than none, so it also has to be known what those further off than the assumed one do.
-- `GapSolver::solve` in `engine/pcb_impedance/src/plane_gaps.rs` still takes all ground vias that are drilled through both planes, also those
-  that don't touch them.
-- 3D has coarse cells away from the signal. They can join a ground via to a plane of another net that it goes through 0.2 mm away, which makes
-  the via look like a return via. Compare with fine cells around the ground vias too.
-- **Done when** a via without return vias is as close to 3D as one with them, and one of the three stretches is a saved 3D curve of `TraceCase`.
-
 ### Load of short branches
 
 A branch that is no longer than the pads around it is made of a line, pads and teardrops that are solved one by one. Each shields the others,
@@ -259,6 +235,20 @@ A guard counts as ground by its name alone, also without a single via.
   this.
 - **Route** has the bends already. **Structures** gets turns, with their angle and how much longer the outer trace of a pair is.
 - **Done when** a trace with a bend is closer to 3D than without this.
+
+### Vias on a dense board
+
+Without return vias, a via on a small board is 2.2 % from 3D (RMS). On the Olimex board it is still 5 to 14 %, on seven stretches.
+
+- **To see it:** `/GPI34\BUT1`, `/GPIO33` and `/GPIO32` are the furthest off, with 10 to 14 %. For the first two, the highest impedance is too
+  low: 87 and 93 Ω, where 3D has 104 and 99 Ω. What part of that is the via and what is the trace beside it isn't known.
+- With ground only beside the traces, the line itself is off as well: 73 Ω where 3D has 82 Ω. One small board got worse when the planes
+  took over from the assumed via, from 2.8 to 5.2 %: there the trace ends in a gap of the plane that the barrel goes down to.
+- `GapSolver::solve` in `engine/pcb_impedance/src/plane_gaps.rs` still takes all ground vias that are drilled through both planes, also those
+  that don't touch them.
+- 3D has coarse cells away from the signal. They can join a ground via to a plane of another net that it goes through 0.2 mm away. On three
+  of these stretches, fine cells there gave the same curve.
+- **Done when** it is known why `/GPIO32` is off, and it is within 10 % everywhere.
 
 ## Features that a person or an agent can edit
 

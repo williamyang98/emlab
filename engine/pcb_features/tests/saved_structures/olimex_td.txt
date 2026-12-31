@@ -85,6 +85,8 @@ structures of /TD+ /TD- length=25.5411
     plane L2 net=GND
     plane L3 net=+3.3V
     via at=15.895,16.353 drill=115 away=1.6372, doesn't join the planes of the return current
+    via at=20.086,14.344 drill=284 away=2.8556, doesn't join the planes of the return current
+    via at=20.094,20.006 drill=169 away=3.7114, doesn't join the planes of the return current
     trace B.Cu from=16.8751,16.8969 to=17.038,16.734 feature=1672
     trace B.Cu from=17.038,16.734 to=17.4673,16.734 feature=1677
     trace B.Cu from=17.5226,17.5444 to=17.576,17.491 feature=1693
@@ -124,6 +126,10 @@ structures of /TD+ /TD- length=25.5411
     antipad radius=0.6269: opening L3 at=19.8688,17.0248
     plane L2 net=GND
     plane L3 net=+3.3V
+    via at=21.094,20.006 drill=171 away=2.9479, doesn't join the planes of the return current
+    via at=20.086,14.344 drill=284 away=2.9705, doesn't join the planes of the return current
+    via at=20.094,20.006 drill=169 away=3.1721, doesn't join the planes of the return current
+    via at=21.894,20.806 drill=173 away=3.792, doesn't join the planes of the return current
     trace F.Cu from=21.483,16.48 to=21.4415,16.4385 feature=1360
     trace F.Cu from=21.483,16.861 to=21.483,16.48 feature=1363
     trace F.Cu from=21.6574,16.2226 to=21.7878,16.353 feature=1372

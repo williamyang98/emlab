@@ -481,7 +481,8 @@ class ViaJumpPlan:
         """Each copper layer of the board, from the top down."""
     @property
     def return_vias(self) -> list[tuple[float, float]]:
-        """The ground vias that the model takes into account, closest first. Without any, it assumes one."""
+        """The ground vias that the model takes into account, closest first. Without any, it has
+        `no_return_vias`."""
     @property
     def zone_radius_m(self) -> float:
         """The model stands for the traces up to this far from each barrel. No cuts are made there."""

@@ -62,7 +62,7 @@ fn loads_and_profiles_real_kicad_2layer_differential_via_board() {
     assert!(via.z0_ohms < 0.9 * via.core_z_ohms && via.z0_ohms > 80.0, "{} ohm", via.z0_ohms);
 }
 
-/// The via of a single net has an odd number of return vias here, with no room for one on the trace.
+/// The via of a single net has more ground vias near it than count, none of them where the trace is.
 #[test]
 fn profiles_each_net_of_the_pair_alone() {
     let fixture_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -71,7 +71,7 @@ fn profiles_each_net_of_the_pair_alone() {
     let cfg = ProfileConfig::with_step(2.0e-3);
     let results = ["/D+", "/D-"].map(|net| analyze_trace_single_ended(&board, net, &cfg).unwrap());
     let [z_pos, z_neg] = results.each_ref().map(|res| res.via_jumps[0].core_z_ohms);
-    assert_eq!(results[0].via_jumps[0].return_via_count % 2, 1);
+    assert_eq!(results.each_ref().map(|res| res.via_jumps[0].return_via_count), [8, 8]);
     assert!((z_pos / z_neg - 1.0).abs() < 0.02, "they mirror each other: {z_pos} and {z_neg}");
 }
 
@@ -97,10 +97,10 @@ fn a_ground_via_that_joins_only_one_plane_makes_no_difference() {
     assert_eq!(blind.tdr_by_time_ps, bare.tdr_by_time_ps);
     let says = |res: &TraceProfileResults, what: &str| res.caveats.iter().any(|caveat| caveat.contains(what));
     assert!(says(&blind, "moves from In1.Cu (GND) to In2.Cu (GND), and no ground via"), "{:?}", blind.caveats);
-    assert!(says(&bare, "A via has no ground via within 2.5 mm"), "{:?}", bare.caveats);
+    assert!(says(&bare, "A via has no ground via within 4.0 mm"), "{:?}", bare.caveats);
 }
 
-/// Such a via counts as one with a return via that is just near enough, and the results say so.
+/// Such a via is like one with a return via that is just near enough, and the results say so.
 #[test]
 fn a_via_without_ground_vias_still_has_a_result() {
     let real = PcbBoard::demo_4layer_differential();
@@ -110,7 +110,7 @@ fn a_via_without_ground_vias_still_has_a_result() {
     let mut far = bare.clone();
     let mut ground = real.drills.iter().find(|d| is_ground(d)).unwrap().clone();
     let signal = bare.drills.iter().find(|d| d.net.as_deref() == Some("USB_DP")).unwrap();
-    ground.center = [signal.center[0] + 2.49e-3, signal.center[1]];
+    ground.center = [signal.center[0] + 3.99e-3, signal.center[1]];
     far.drills.push(ground);
 
     let cfg = ProfileConfig::with_step(2.0e-3);
@@ -124,6 +124,8 @@ fn a_via_without_ground_vias_still_has_a_result() {
     }
     let [far, bare] = [single(&far), single(&bare)];
     assert!(!is_assumed(&far));
-    let ratio = far.via_jumps[0].core_z_ohms / bare.via_jumps[0].core_z_ohms;
-    assert!((ratio - 1.0).abs() < 0.01, "{ratio}");
+    assert_eq!(far.via_jumps[0].return_via_count, 1);
+    let highest = |res: &TraceProfileResults| res.tdr_by_time_ps.iter().map(|[_, ohms]| *ohms).fold(0.0, f64::max);
+    let ratio = highest(&far) / highest(&bare);
+    assert!((ratio - 1.0).abs() < 0.02, "{ratio}");
 }

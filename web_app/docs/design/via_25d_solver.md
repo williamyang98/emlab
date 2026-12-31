@@ -212,6 +212,8 @@ $$
 
 **Here:** 71 Ω. The board is FR-4 all through, so every piece of the barrel has the same impedance, and only the lengths differ.
 
+The pieces **between a trace and its plane** are an exception. There the current of a single via returns on that plane, not in the return vias. So their inductance is at most that of a cable whose shield is 2.5 antipad radii away. It is less than that of the core if the return vias are far away or the antipad is small.
+
 Between two ground planes, a bit of the signal also **leaks out sideways**, as a wave between the planes. The return vias hold it back, but two of them can't hold all of it. This adds an impedance in the middle of that piece of barrel. Here that is the second piece, with a resistance of 0.4 Ω at 10 GHz and 26 Ω at 40 GHz.
 
 ::: details How the leak is worked out
@@ -238,13 +240,18 @@ $$
 $$
 
 What is left goes to zero at low frequencies, and its resistance is never negative. It goes between two halves of the piece of barrel.
+
+**4. Without return vias**, only $Z_{SS}$ is left. The return current then crosses from one plane to the other as a wave that runs outwards. That is less of an obstacle than a return via 2.5 mm away: at 20 GHz in FR-4, the wave has the inductance of a cable with a shield 1.3 mm away.
+
+It has no inductance at low frequency that could be taken off, as it goes on rising the slower the signal is. So the line gets that at a quarter of `f_max_hz`, and $\Delta Z_{\text{pp}}$ is what is left. Return vias that have more inductance than that are treated alike. This only says how much of the wave is shown as part of the line, and hardly changes the results.
 :::
 
 **Good to know**
 - The leak is only added for a single via, and only where the return vias go through both planes. The two barrels of a pair carry opposite currents, so hardly anything leaks.
+- `no_return_vias` says that there are none. The core solve still needs some to have a field, but from 1 to 4 mm away it hardly matters where they are: 13 vias are then 2.1 to 2.4 % from 3D (RMS). Imported boards use this.
 - Copper layers have no length of their own in the circuit. What they add is their capacitance.
 
-**In the code:** `mesh_top_core` in `slices.rs`, `make_barrel_el` in `cascade.rs`, and `parallel_plate.rs`.
+**In the code:** `mesh_top_core` in `slices.rs`, `make_barrel_el` and `RETURN_ON_PLANE` in `cascade.rs`, and `parallel_plate.rs`.
 
 ## 4. Pass a plane
 
@@ -468,12 +475,12 @@ That is fast enough to try many designs. The [via optimiser](./via_tuning#the-op
 
 ## How far to trust it
 
-Over most vias, its TDR curve is within 1.1 to 2.6 Ω of a 3D FDTD simulation (RMS), and takes 0.04 to 0.3 s instead of 7 to 46 s. [Vias](../validation/vias) has the numbers for each preset.
+Over most vias, its TDR curve is within 1.3 to 2.8 Ω of a 3D FDTD simulation (RMS), and takes 0.04 to 0.3 s instead of 7 to 46 s. [Vias](../validation/vias) has the numbers for each preset.
 
 The app shows a caveat for the first three of these:
 
-- **No ground planes inside the board.** The return current goes through the pour and the return vias, which a cut can't show. A single via on a 2-layer board can be off by 7 Ω.
+- **No ground planes inside the board.** The return current goes through the pour and the return vias, which a cut can't show. A single via on a 2-layer board can be off by 6 Ω.
 - **Two return vias or fewer.** The leak is worked out for planes that never end. The edges of the board and the fence of vias around it would reflect some of it, so the loss is too high on boards with a fence.
 - **Above the cutoff of the core** (`core_cutoff_hz`). Other waves between the planes take over there.
-- **The delay is too long.** The trace goes to the middle of the via, and the pad has its full capacitance on top. So the stretch over the pad counts twice. The inductance is up to 40 % and the capacitance up to 63 % too high, against [someone else's 3D solver](../validation/vias#the-whole-via-someone-else-s-3d). The impedance is still within 9 %, unless the holes in the planes are much wider than the pads.
+- **The delay is too long.** The trace goes to the middle of the via, and the pad has its full capacitance on top. So the stretch over the pad counts twice. The inductance is up to 40 % and the capacitance up to 63 % too high, against [someone else's 3D solver](../validation/vias#the-whole-via-someone-else-s-3d). The impedance is still within 10 %, unless the holes in the planes are much wider than the pads.
 - **No loss in the copper of the barrel, pads and planes**, only in [that of the traces](#loss-in-the-copper).

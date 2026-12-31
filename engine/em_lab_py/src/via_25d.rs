@@ -61,6 +61,7 @@ fn changed(
             "resolution_2d_m" => config.resolution_2d_m = value.extract()?,
             "max_cell_2d_m" => config.max_cell_2d_m = value.extract()?,
             "max_ratio_2d" => config.max_ratio_2d = value.extract()?,
+            "no_return_vias" => config.no_return_vias = value.extract()?,
             _ => return Ok(false),
         }
         Ok(true)
@@ -121,6 +122,11 @@ impl PyVia25dConfig {
         self.inner.max_ratio_2d
     }
 
+    #[getter]
+    fn no_return_vias(&self) -> bool {
+        self.inner.no_return_vias
+    }
+
     fn __repr__(&self) -> String {
         class_repr(
             "Via25dConfig",
@@ -128,6 +134,7 @@ impl PyVia25dConfig {
                 ("resolution_2d_m", float_repr(self.inner.resolution_2d_m)),
                 ("max_cell_2d_m", float_repr(self.inner.max_cell_2d_m)),
                 ("max_ratio_2d", float_repr(self.inner.max_ratio_2d)),
+                ("no_return_vias", if self.inner.no_return_vias { "True" } else { "False" }.to_owned()),
             ],
         )
     }

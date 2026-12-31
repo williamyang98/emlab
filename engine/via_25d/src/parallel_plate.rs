@@ -147,7 +147,8 @@ pub struct ParallelPlateCavity {
     pub return_positions: Vec<(f64, f64)>,
     /// Equivalent circular radius of each return via (metres).
     pub return_radius_m: f64,
-    /// Cached low-frequency inductance $L_{\text{pp},0}$ (Henries) for excess-impedance extraction.
+    /// Cached low-frequency inductance $L_{\text{pp},0}$ (Henries) for excess-impedance extraction. Less if return vias
+    /// are missing or far away, see [`Self::without_return_vias`] and [`Self::with_inductance_at_most`].
     pub dc_inductance_h: f64,
 }
 
@@ -176,6 +177,29 @@ impl ParallelPlateCavity {
             return_radius_m,
             dc_inductance_h,
         }
+    }
+
+    /// Planes that no return via joins, around one barrel. The return current gets across as a wave that runs outwards, on
+    /// planes without an end. It has no inductance at low frequency, as less and less of it does: that at `freq_hz` stands
+    /// for it.
+    pub fn without_return_vias(height_m: f64, epsilon_r: f64, barrel_radius_m: f64, freq_hz: f64) -> Self {
+        let mut cavity = Self {
+            height_m,
+            epsilon_r,
+            barrel_radius_m,
+            signal_positions: vec![(0.0, 0.0)],
+            return_positions: Vec::new(),
+            return_radius_m: 0.0,
+            dc_inductance_h: 0.0,
+        };
+        cavity.dc_inductance_h = (cavity.impedance(freq_hz).im / (2.0 * PI * freq_hz)).max(0.0);
+        cavity
+    }
+
+    /// Counts no more than `henries` as the inductance, and what is above it as excess impedance. The impedance stays the
+    /// same.
+    pub fn with_inductance_at_most(self, henries: f64) -> Self {
+        Self { dc_inductance_h: self.dc_inductance_h.min(henries), ..self }
     }
 
     /// Evaluates the reduced parallel-plate port impedance $Z_{\text{pp}}(f)$ seen by the signal
@@ -264,7 +288,7 @@ impl ParallelPlateCavity {
     /// Frequency-dependent excess parallel-plate impedance relative to its DC inductance:
     /// $\Delta Z_{\text{pp}}(f) = Z_{\text{pp}}(f) - j\omega L_{\text{pp},0}$.
     ///
-    /// Vanishes at $f \to 0$, has $\text{Re}[\Delta Z_{\text{pp}}(f)] \ge 0$ (radial radiation
+    /// With return vias, it vanishes at $f \to 0$. It has $\text{Re}[\Delta Z_{\text{pp}}(f)] \ge 0$ (radial radiation
     /// loss), and captures high-frequency inductive roll-off when return vias are sparse.
     pub fn excess_impedance(&self, freq_hz: f64) -> Complex64 {
         if freq_hz <= 0.0 {
@@ -392,6 +416,25 @@ mod tests {
             cavity.dc_inductance_h * 1e9,
             exact_l * 1e9
         );
+    }
+
+    /// The farther a return via is away, the less it does. At 20 GHz, the wave has the inductance of a cable with a shield
+    /// 1.3 mm away: `2 exp(-0.577) / k`.
+    #[test]
+    fn a_far_return_via_is_like_none() {
+        let (h, er, rb, freq_hz) = (1.0e-3, 4.4, 0.15e-3, 20e9);
+        let open = ParallelPlateCavity::without_return_vias(h, er, rb, freq_hz);
+        assert!(open.excess_impedance(freq_hz).im.abs() < 1e-9);
+        let apart = [1.0e-3, 4.0e-3, 40.0e-3].map(|away_m| {
+            let with_via = ParallelPlateCavity::new(h, er, rb, vec![(0.0, 0.0)], vec![(away_m, 0.0)], rb);
+            (with_via.impedance(freq_hz) - open.impedance(freq_hz)).norm() / open.impedance(freq_hz).norm()
+        });
+        assert!(apart[0] > 2.0 * apart[1] && apart[1] > 2.0 * apart[2] && apart[2] < 0.05, "{apart:?}");
+        let shield_m = rb * (open.dc_inductance_h * 2.0 * PI / (MU_0_SI * h)).exp();
+        assert!((shield_m - 1.3e-3).abs() < 0.05e-3, "{shield_m}");
+        let far = ParallelPlateCavity::new(h, er, rb, vec![(0.0, 0.0)], vec![(4.0e-3, 0.0)], rb);
+        let limited = far.clone().with_inductance_at_most(open.dc_inductance_h);
+        assert_eq!((limited.dc_inductance_h, limited.impedance(5e9)), (open.dc_inductance_h, far.impedance(5e9)));
     }
 
     #[test]

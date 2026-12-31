@@ -163,15 +163,16 @@ A via is measured on the board, with its drill, pads, antipads and the ground vi
 | Stub, drilled beyond the trace | A capacitance | The field from the side |
 | Coupling between the two sides of a pair | A capacitance | The pads and traces of the layer |
 
-**Here:** the barrel alone is 63.7 Ω. The pads and the two planes that it goes through add capacitance, and bring the whole via down to 48.4 Ω.
+**Here:** the barrel alone is 63.7 Ω. The pads and the two planes that it goes through add capacitance, and bring the whole via down to 48.6 Ω.
 
 **Good to know**
 - The impedance of a via is $\sqrt{L / C}$ of all its parts together (`ViaJumpResult::z0_ohms`).
 - A layer is a plane to the via if there is ground around it there, whatever else is on that layer.
-- The return current moves from the closest planes above and below the one trace to those of the other (`ViaFeature::return_layers`). Only the ground vias within 2.5 mm that join these planes count, alone or several that meet at a plane in between. Its own pad in the opening of a plane isn't enough.
+- The return current moves from the closest planes above and below the one trace to those of the other (`ViaFeature::return_layers`). Only the ground vias within 4 mm that join these planes count, alone or several that meet at a plane in between. Its own pad in the opening of a plane isn't enough.
   - A ground pour beside the trace stands for the plane next to it. In 3D, a ground via through a supply that it doesn't touch is as good as any other if it joins such a pour, from about 6 mm across.
   - The other ground vias are in `ViaFeature::other_ground_vias`, and `print(setup.structures())` says that they don't join the planes. In the demo board, with ground vias that only go from the top to the first plane, the via is as high as without any, in 3D as well (62.4 Ω, and 51.8 Ω with the right ones).
-- The model needs a ground via. Without one that counts, it takes one 2.5 mm away, and a caveat names the planes. That is only an estimate: on small boards it reads 68.7 Ω where 3D has 62.4 Ω.
+- Without a ground via that counts, the planes carry the return current alone, as a [wave that runs outwards](./via_25d_solver#_3-go-down-the-barrel), and a caveat names them. On small boards, the profile is then about as close to 3D as with ground vias: 2.2 % (RMS), and at most 62.8 Ω where 3D has 62.4 Ω. The planes are taken to have no end, so there are no resonances between them.
+- On a dense board it is less exact. Seven vias of the Olimex board, most of them between ground and a supply plane, are 5 to 14 % from 3D (RMS).
 - Each layer has its own antipad and pad, with their sizes on the board. Both vias of a pair have the same model, so it gets the mean of their antipads, and the pads of the first.
 - A plane has [one slot round both vias](./via_25d_solver#a-slot-round-both-vias) of a pair if its opening is about as wide between the vias as beside them. Two round antipads that overlap are narrower there. Each layer of the model has the shape that it has on the board.
 - The ground between the vias of a pair keeps their pads apart, as far as it isn't open there. The coupling is worked out over each plane as if it were closed, and over the next one behind it. The share that gets through a plane is $s^2$, where $s$ is how much of it is open within a pitch of the middle: the field goes through and back again. Solving the pads together with the outline of the plane gives nearly the same. In the demo board, with the antipads 0.04 mm apart, 13 % of the coupling gets through, and 35 % with a slot. The rule says 21 % and 26 %.

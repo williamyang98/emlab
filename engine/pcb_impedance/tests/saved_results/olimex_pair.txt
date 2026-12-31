@@ -96,8 +96,7 @@ wave ghz=15 s11=-0.4691816173,-0.7268116042 s21=-0.4932393021,-0.0912605763
 wave ghz=20 s11=-0.3241525644,-0.7692215889 s21=-0.4155911362,-0.3612578992
 caveat '/TD+' is profiled from LAN_CON1.1 to U4.29. Its 3.0 mm of branches to R13.2, TVS2.2, TVS1.3 count as open, without the parts at their ends.
 caveat '/TD-' is profiled from LAN_CON1.2 to U4.28. Its 2.5 mm of branches to R12.2, TVS2.1, TVS1.4 count as open, without the parts at their ends.
-caveat The return current of a via moves from L3 (+3.3V) to L2 (GND), and no ground via within 2.5 mm joins them. One was assumed at that distance, so its impedance is only an estimate.
-caveat A via has no ground via within 2.5 mm of it. One was assumed at that distance, so its impedance is only an estimate.
+caveat The return current of a via moves from L3 (+3.3V) to L2 (GND), and no ground via within 4.0 mm joins them. That hardly matters for a pair, whose two sides return each other's current.
+caveat The return current of a via moves from L2 (GND) to L3 (+3.3V), and no ground via within 4.0 mm joins them. That hardly matters for a pair, whose two sides return each other's current.
 caveat +3.3V counts as ground here. That takes capacitors from there to ground near the trace.
 caveat The copper of Net-(LAN_CON1-Shield) doesn't count as ground, and carries no return current.
-caveat Only 2 return via(s): radial parallel-plate radiation is modelled (open-plane Z_pp), but finite board-edge cavity resonances are omitted; check with 3D.

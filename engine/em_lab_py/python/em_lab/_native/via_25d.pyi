@@ -30,6 +30,10 @@ class Via25dConfig:
     def max_cell_2d_m(self) -> float: ...
     @property
     def max_ratio_2d(self) -> float: ...
+    @property
+    def no_return_vias(self) -> bool:
+        """The return vias of `via` are only there to have a field around the barrel, as there are none. The return
+        current of a single via then crosses between two planes as a wave that runs outwards."""
 
 class ViaPart:
     """One part of the circuit that a via is solved as: what it is, its value, and where that comes from.

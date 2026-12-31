@@ -38,6 +38,7 @@ structures of /+5V_USB length=25.0967
     plane L2 net=GND
     plane L3 net=+3.3V
     plane B.Cu net=GND
+    return via at=9.545,16.353 drill=196 away=3.0533
     trace F.Cu from=7.2512,13.8208 to=6.8074,13.3769 feature=909
     trace B.Cu from=8.2863,14.7133 to=7.767,14.194 feature=938
   0.7428 at=7.2512,13.8208 F.Cu: pad

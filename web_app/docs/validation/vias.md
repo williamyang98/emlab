@@ -10,15 +10,15 @@ L and C are the inductance and capacitance of the via, and Z is $\sqrt{L/C}$, it
 
 | Via | 2.5D: L | C | Z | S | 3D: L | C | Z | S |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `ms1_ms1`, through the board | +17 % | +33 % | −6 % | 0.22 | +5 % | +9 % | −2 % | 0.03 |
-| `ms2_ms2`, thinner board | +12 % | +37 % | −9 % | 0.06 | +4 % | +8 % | −2 % | 0.02 |
-| `ms1a_ms1a`, small holes | +21 % | +24 % | −1 % | 0.20 | +5 % | +7 % | −1 % | 0.02 |
-| `ms2a_ms2a`, small holes | +20 % | +26 % | −2 % | 0.09 | +4 % | +7 % | −1 % | 0.02 |
-| `ms1_bl1`, blind | +29 % | +30 % | 0 % | 0.08 | +8 % | +11 % | −1 % | 0.02 |
-| `ms2_bl2`, blind | +40 % | +39 % | 0 % | 0.08 | −3 % | +15 % | −8 % | 0.02 |
-| `ms2_bl5`, blind | +40 % | +35 % | +2 % | 0.08 | 0 % | +13 % | −6 % | 0.02 |
-| `ms1_th1`, stub of 0.8 mm | +29 % | +23 % | +2 % | 0.04 | +8 % | +8 % | 0 % | 0.01 |
-| `ms2_th2`, stub of 1.3 mm | +38 % | +20 % | +7 % | 0.09 | −3 % | +7 % | −5 % | 0.02 |
+| `ms1_ms1`, through the board | +14 % | +33 % | −7 % | 0.23 | +5 % | +9 % | −2 % | 0.03 |
+| `ms2_ms2`, thinner board | +11 % | +37 % | −10 % | 0.07 | +4 % | +8 % | −2 % | 0.02 |
+| `ms1a_ms1a`, small holes | +15 % | +24 % | −4 % | 0.24 | +5 % | +7 % | −1 % | 0.02 |
+| `ms2a_ms2a`, small holes | +16 % | +26 % | −4 % | 0.08 | +4 % | +7 % | −1 % | 0.02 |
+| `ms1_bl1`, blind | +27 % | +30 % | −1 % | 0.09 | +8 % | +11 % | −1 % | 0.02 |
+| `ms2_bl2`, blind | +39 % | +39 % | 0 % | 0.08 | −3 % | +15 % | −8 % | 0.02 |
+| `ms2_bl5`, blind | +39 % | +35 % | +2 % | 0.08 | 0 % | +13 % | −6 % | 0.02 |
+| `ms1_th1`, stub of 0.8 mm | +27 % | +23 % | +2 % | 0.05 | +8 % | +8 % | 0 % | 0.01 |
+| `ms2_th2`, stub of 1.3 mm | +37 % | +20 % | +7 % | 0.10 | −3 % | +7 % | −5 % | 0.02 |
 | `md1_md1`, pair | +17 % | +28 % | −5 % | 0.09 | +7 % | +8 % | 0 % | 0.02 |
 | `ms1b_ms1b`, wide holes | +10 % | +50 % | −14 % | 0.22 | +4 % | +11 % | −3 % | 0.03 |
 | `ms2b_ms2b`, wide holes | −2 % | +63 % | −22 % | 0.07 | +3 % | +10 % | −3 % | 0.02 |
@@ -47,22 +47,22 @@ Each preset, with cells of 0.1 mm in 3D. All are FR-4 with a loss tangent of 0.0
 
 | Preset | TDR difference | $S_{21}$ in 2.5D | $S_{21}$ in 3D |
 | --- | ---: | ---: | ---: |
-| 6-layer, backdrilled | 1.13 Ω | −1.55 dB | −1.16 dB |
+| 6-layer, through via with stub | 1.27 Ω | −24.96 dB | −24.32 dB |
+| 6-layer, backdrilled | 1.33 Ω | −1.58 dB | −1.16 dB |
 | 6-layer, stripline to stripline | 1.34 Ω | −2.61 dB | −2.68 dB |
-| 6-layer, through via with stub | 1.49 Ω | −25.03 dB | −24.32 dB |
-| 6-layer, top to bottom, each layer different (not a preset) | 1.49 Ω | **−3.89 dB** | −1.64 dB |
-| 4-layer, through-hole, differential, 0.8 mm slots (not a preset) | 1.68 Ω | −0.90 dB | −0.99 dB |
-| 4-layer, through-hole, differential | 1.78 Ω | −0.89 dB | −0.97 dB |
+| 6-layer, top to bottom, each layer different (not a preset) | 1.50 Ω | **−3.96 dB** | −1.64 dB |
+| 4-layer, through-hole, differential, 0.8 mm slots (not a preset) | 1.69 Ω | −0.90 dB | −0.99 dB |
+| 4-layer, through-hole, differential | 1.80 Ω | −0.89 dB | −0.97 dB |
 | 4-layer, return ring without pour (6 return vias) | 1.90 Ω | −1.32 dB | −1.15 dB |
 | 2-layer, through-hole, differential | 2.06 Ω | −0.83 dB | **−4.37 dB** |
-| 4-layer, through-hole (2 return vias and a fence) | 2.39 Ω | **−2.82 dB** | −1.24 dB |
-| 4-layer, top to inner (2 return vias and a fence) | 2.56 Ω | **−3.05 dB** | −1.31 dB |
-| 4-layer, top to inner, differential | 2.64 Ω | −1.20 dB | −1.23 dB |
-| 2-layer, through-hole (no planes) | **6.67 Ω** | −5.39 dB | −7.75 dB |
+| 4-layer, through-hole (2 return vias and a fence) | 2.16 Ω | **−2.85 dB** | −1.24 dB |
+| 4-layer, top to inner (2 return vias and a fence) | 2.40 Ω | **−3.04 dB** | −1.31 dB |
+| 4-layer, top to inner, differential | 2.75 Ω | −1.20 dB | −1.23 dB |
+| 2-layer, through-hole (no planes) | **5.90 Ω** | −4.92 dB | −7.75 dB |
 
 The bold ones are where 2.5D shouldn't be trusted. [2.5D via solver](../design/via_25d_solver#how-far-to-trust-it) says why, and which of them the app warns about.
 
-**Layers with an antipad or pad of their own** change the via alike in both solvers. The via with different layers also runs with all of them alike. The smaller antipads and the extra pads lower its mean impedance by 2.32 Ω in 2.5D and by 2.02 Ω in 3D. The test allows 2.5D to be 50 % off here, and fails if one of the two ignores the layers.
+**Layers with an antipad or pad of their own** change the via alike in both solvers. The via with different layers also runs with all of them alike. The smaller antipads and the extra pads lower its mean impedance by 2.15 Ω in 2.5D and by 2.02 Ω in 3D. The test allows 2.5D to be 50 % off here, and fails if one of the two ignores the layers.
 
 **A slot round both vias of a pair** raises the impedance in both solvers. The pair with slots also runs with round antipads. On average over the via, the slots add 0.97 Ω in 2.5D and 1.31 Ω in 3D, and the same 50 % is allowed. 2.5D shows less of it the further apart the vias are:
 

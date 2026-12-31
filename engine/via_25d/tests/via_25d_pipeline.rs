@@ -8,7 +8,7 @@ use via_25d::{
     slices::build_side_scene,
 };
 use pcb_stackup::CopperContent;
-use via_design::{AntipadShape, ViaLayer};
+use via_design::{AntipadShape, RingAngles, ViaLayer};
 
 /// One antipad and one pad change only their own layer, and both change the via.
 #[test]
@@ -172,6 +172,25 @@ fn a_via_reflects_like_a_line_of_its_whole_inductance_and_capacitance() {
         assert!(off < 0.02, "{preset:?}: S11 is off by {off:.4} of {:.4}", exact.norm());
         assert!(off < barrel_off, "{preset:?}: the barrel alone is as good");
     }
+}
+
+/// The return vias of a via that has none are only there for the field around its barrel. On a small board in 3D,
+/// real ones 3.9 mm away change the highest impedance by 0.5 %, and one 1.6 mm away by 5 %.
+#[test]
+fn without_return_vias_it_hardly_matters_where_they_are_drawn() {
+    let highest = |away_m: f64, no_return_vias: bool| {
+        let mut via = ViaConfig::from_preset(ViaPreset::FourLayer);
+        via.board_width_m = 14.0e-3;
+        via.return_vias.distance_m = away_m;
+        via.return_vias.angles = RingAngles::Placed(vec![(0.0, away_m)]);
+        let config = Via25dConfig { no_return_vias, ..Via25dConfig::from_via(via) };
+        run_sync(&config).unwrap().tdr.z_max_ohms.unwrap()
+    };
+    let [near, far] = [1.6e-3, 3.9e-3].map(|away_m| highest(away_m, true));
+    assert!((near / far - 1.0).abs() < 0.03, "{near} and {far}");
+    let [real_near, real_far] = [1.6e-3, 3.9e-3].map(|away_m| highest(away_m, false));
+    assert!(real_near < real_far, "{real_near} and {real_far}");
+    assert!((real_far / far - 1.0).abs() < 0.02, "one that is far away is like none: {real_far} and {far}");
 }
 
 #[test]

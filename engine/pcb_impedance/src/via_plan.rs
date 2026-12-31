@@ -25,6 +25,8 @@ use crate::{config::CrossSectionConfig, cross_section::CrossSectionPlan};
 const MAX_RETURN_VIAS_PER_BARREL: usize = 8;
 /// Size of a return via that is assumed (metres).
 const DEFAULT_RETURN_VIA_RADIUS_M: f64 = 0.15e-3;
+/// How far away it is (metres). From 1 to 4 mm, 13 vias are 2.1 to 2.4 % from 3D (RMS).
+const ASSUMED_RETURN_VIA_M: f64 = 2.5e-3;
 /// Closest that the via model lets the ground pour come (metres).
 const MIN_POUR_GAP_M: f64 = 0.05e-3;
 /// The smallest gap between the traces of a pair in the model of a via (metres).
@@ -161,8 +163,8 @@ fn return_vias(via: &ViaFeature, antipad_radius_m: f64, slot_radius_m: Option<f6
 }
 
 /// The return vias of the model: `vias` where they are, relative to the via's centre and turned so
-/// that a pair is along `y`. All have the mean of their sizes. Without any, one for each barrel is
-/// assumed as far away as one still counts. An even ring would have no room for them if a trace is in the way.
+/// that a pair is along `y`. All have the mean of their sizes. Without any, the field from above still needs one for each
+/// barrel, see [`Via25dConfig::no_return_vias`]. An even ring would have no room for them if a trace is in the way.
 fn return_via_ring(via: &ViaFeature, vias: &[&DrillHole], barrel_radius_m: f64) -> ReturnViaRing {
     let (center, barrels) = (via.center(), via.barrels());
     let half_pitch_m = 0.5 * via.pitch_m().unwrap_or(0.0);
@@ -181,7 +183,7 @@ fn return_via_ring(via: &ViaFeature, vias: &[&DrillHole], barrel_radius_m: f64) 
         .collect();
     let mut via_radius_m = DEFAULT_RETURN_VIA_RADIUS_M;
     if placed.is_empty() {
-        let y = half_pitch_m + MAX_RETURN_VIA_DISTANCE_M;
+        let y = half_pitch_m + ASSUMED_RETURN_VIA_M;
         placed.push((0.0, y));
         if barrels.len() > 1 {
             placed.push((0.0, -y));
@@ -262,9 +264,13 @@ impl ViaPlanner<'_> {
     /// What is assumed for a `via` without any that its return current can take.
     fn no_return_via(&self, via: &ViaFeature) -> String {
         let reach_mm = MAX_RETURN_VIA_DISTANCE_M * 1e3;
-        let assumed = "One was assumed at that distance, so its impedance is only an estimate.";
+        let assumed = if via.partner.is_some() {
+            "That hardly matters for a pair, whose two sides return each other's current."
+        } else {
+            "The planes were taken to carry it alone, as if they had no end. Resonances between them are left out."
+        };
         if !via.ground_vias.is_empty() || via.other_ground_vias.is_empty() {
-            return format!("A via has no ground via within {reach_mm:.1} mm of it. {assumed}");
+            return format!("A via has no ground via within {reach_mm:.1} mm of it for its return current. {assumed}");
         }
         let name = |&row: &usize| {
             let layer = self.board.layer_by_row(row).map_or("?", |layer| &layer.name);
@@ -394,7 +400,8 @@ impl ViaPlanner<'_> {
             }
             via_cfg.stackup = self.stackup_at(via, extra);
         }
-        (Via25dConfig::from_via(via_cfg), return_vias.iter().map(|hole| hole.center).collect())
+        let model = Via25dConfig { no_return_vias: return_vias.is_empty(), ..Via25dConfig::from_via(via_cfg) };
+        (model, return_vias.iter().map(|hole| hole.center).collect())
     }
 }
 
@@ -692,6 +699,6 @@ mod tests {
         let single = feature(jump(1.0, 0.0), None);
         assert!(near(placed(&return_via_ring(&single, &[&beside_p], 0.15e-3))[0], [1.0, 0.0]));
         let assumed = placed(&return_via_ring(&single, &[], 0.15e-3));
-        assert!(near(assumed[0], [0.0, MAX_RETURN_VIA_DISTANCE_M * 1e3]) && assumed.len() == 1);
+        assert!(near(assumed[0], [0.0, ASSUMED_RETURN_VIA_M * 1e3]) && assumed.len() == 1);
     }
 }

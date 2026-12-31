@@ -34,6 +34,10 @@ structures of /D+ /D- length=12.0913
     return via at=106.25,-112 drill=11 away=2.3049
     return via at=101.75,-108.75 drill=4 away=2.3049
     return via at=101.75,-112 drill=5 away=2.3049
+    return via at=107.5,-108.75 drill=12 away=3.5355
+    return via at=107.5,-112 drill=13 away=3.5355
+    return via at=100.5,-108.75 drill=2 away=3.5355
+    return via at=100.5,-112 drill=3 away=3.5355
     trace F.Cu from=104,-109.25 to=103.5617,-109.6883 feature=22
     trace F.Cu from=104,-111.5 to=103.5617,-111.0617 feature=26
     trace B.Cu from=104,-109.25 to=104.4373,-109.6873 feature=24

@@ -25,6 +25,10 @@ structures of /GPIO19\EMAC_TXD0(RMII) length=85.3292
     plane B.Cu net=GND
     via at=18.689,71.725 drill=230 away=2.1739, doesn't join the planes of the return current
     via at=18.689,70.455 drill=231 away=2.3861, doesn't join the planes of the return current
+    via at=18.689,72.995 drill=229 away=2.6427, doesn't join the planes of the return current
+    via at=17.419,71.725 drill=225 away=3.4384, doesn't join the planes of the return current
+    via at=17.419,70.455 drill=226 away=3.5764, doesn't join the planes of the return current
+    via at=17.419,72.995 drill=224 away=3.7524, doesn't join the planes of the return current
     trace F.Cu from=20.848,71.471 to=20.848,70.8061 feature=554
     trace L2 from=20.848,71.471 to=20.3753,71.9437 feature=338
   3.3442,20.058 at=14.5836,75.535 L2: line
@@ -53,6 +57,9 @@ structures of /GPIO19\EMAC_TXD0(RMII) length=85.3292
     plane F.Cu net=GND
     plane L2 net=GND
     plane B.Cu net=GND
+    return via at=10.815,74.392 drill=197 away=3.1638
+    return via at=11.19,73.132 drill=254 away=3.3448
+    return via at=11.19,71.332 drill=255 away=3.873
     trace L2 from=8.3215,73.7639 to=7.8488,73.2912 feature=343
     trace L3 from=7.8488,73.2912 to=7.8488,72.6228 feature=425
   20.573,44.878 at=5.5826,62.0774 L3: line
@@ -77,6 +84,7 @@ structures of /GPIO19\EMAC_TXD0(RMII) length=85.3292
     antipad radius=none: opening L2 at=14.3101,40.483
     antipad radius=none: opening L3 at=12.171,59.5813
     plane F.Cu net=GND
+    return via at=14.117,52.167 drill=104 away=3.6654
     trace L3 from=9.7103,53.056 to=10.561,53.056 feature=426
     trace B.Cu from=10.561,52.1574 to=10.561,53.056 feature=1600
   45.393,85.3292 at=19.3538,36.73 B.Cu: line

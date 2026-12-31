@@ -3,7 +3,9 @@
 
 use std::{collections::BTreeMap, fs, path::PathBuf, sync::Arc};
 
-use pcb_features::{CopperPart, TraceConfig, TracePath, TracePathItem, extract_trace_path};
+use pcb_features::{
+    CopperPart, TraceConfig, TracePath, TracePathItem, extract_trace_path, via::MAX_RETURN_VIA_DISTANCE_M,
+};
 use pcb_impedance::{
     ProfileConfig, TraceAnalysis, TracePlan, TraceProfileResults, TraceSegment,
     analyze_trace_differential, analyze_trace_single_ended,
@@ -93,7 +95,7 @@ fn check_plan(board: &Arc<PcbBoard>, net: &str, config: &ProfileConfig) {
         assert!(via.barrels.len() == 1 && is_hole(&via.barrels[0], false), "{net}: {via:?}");
         assert!(via.return_vias.iter().all(|at| is_hole(at, true)), "{net}: {via:?}");
         let to_via = |at: &[f64; 2]| (at[0] - via.center[0]).hypot(at[1] - via.center[1]);
-        assert!(via.return_vias.iter().map(to_via).is_sorted_by(|a, b| a <= b && *b <= 2.5e-3 + 1e-9), "{net}");
+        assert!(via.return_vias.iter().map(to_via).is_sorted_by(|a, b| a <= b && *b <= MAX_RETURN_VIA_DISTANCE_M + 1e-9), "{net}");
         assert_eq!(via.layers.len(), 4, "{net}");
     }
 }
@@ -118,12 +120,12 @@ fn vias_beside_traces_and_ground_vias_have_a_result() {
     // The ground vias of these are close to each other, to a trace, or on one side only
     std::thread::scope(|scope| {
         for (net, return_vias) in [
-            ("/D+", vec![1]),
+            ("/D+", vec![3]),
             // The ground via beside the first joins the ground on both sides, but not the supply under the trace
-            ("/GPI36\\U1RXD", vec![0, 0]),
+            ("/GPI36\\U1RXD", vec![0, 1]),
             // The first has only a 3.3 V via near it
             ("/GPIO5\\SPI_CS", vec![1, 0, 2]),
-            ("/GPIO26\\EMAC_RXD1(RMII)", vec![1, 0]),
+            ("/GPIO26\\EMAC_RXD1(RMII)", vec![2, 0]),
         ] {
             let (board, config) = (&board, &config);
             scope.spawn(move || {

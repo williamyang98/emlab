@@ -39,7 +39,8 @@ fn initial_return_cyl_r(via: &ViaConfig) -> f64 {
 }
 
 /// Honest physics caveats where the v1 2.5D cascaded model can diverge from full 3D FDTD.
-fn build_caveats(via: &ViaConfig) -> Vec<String> {
+fn build_caveats(config: &Via25dConfig) -> Vec<String> {
+    let via = &config.via;
     let mut caveats = Vec::new();
     let n_planes = via
         .stackup
@@ -54,6 +55,8 @@ fn build_caveats(via: &ViaConfig) -> Vec<String> {
              coplanar pour and return vias; check the coupling in 3D."
                 .to_owned(),
         );
+    } else if config.no_return_vias {
+        // Whoever left them out says so
     } else if n_ret <= 2 {
         caveats.push(format!(
             "Only {n_ret} return via(s): radial parallel-plate radiation is modelled (open-plane \
@@ -173,7 +176,7 @@ impl Via25dConfig {
             .ok_or("top core TEM solve produced no driven mode")?
             .z0_ohms;
         let network = build_network_model(
-            via,
+            self,
             &side.geometry,
             [entry_feed, exit_feed],
             core_z_ohms,
@@ -201,7 +204,7 @@ impl Via25dConfig {
             top_core_tem: *core,
             total_side_capacitance_f: side.capacitance_f,
             slices,
-            caveats: build_caveats(via),
+            caveats: build_caveats(self),
         })
     }
 

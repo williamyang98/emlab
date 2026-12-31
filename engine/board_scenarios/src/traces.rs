@@ -153,7 +153,7 @@ macro_rules! cases {
         }
 
         impl TraceCase {
-            pub const ALL: [Self; 9] = [$(Self::$case,)*];
+            pub const ALL: [Self; 10] = [$(Self::$case,)*];
 
             pub fn name(self) -> &'static str {
                 match self {
@@ -186,6 +186,7 @@ cases! {
     UsbAsBuilt "usb_as_built";
     Ethernet "ethernet";
     EthernetAsBuilt "ethernet_as_built";
+    SupplyVia "supply_via";
 }
 
 /// A board, the trace on it, and how it is simulated.
@@ -235,6 +236,7 @@ impl TraceCase {
             Self::UsbAsBuilt => "USB pair with branches and pads",
             Self::Ethernet => "Ethernet pair of a real board",
             Self::EthernetAsBuilt => "Ethernet pair with branches and pads",
+            Self::SupplyVia => "Via from ground to a supply plane",
         }
     }
 
@@ -255,6 +257,10 @@ impl TraceCase {
                 "12 mm with bends all along and a via. Each of its traces passes close by the via pad of the other."
             }
             Self::EthernetAsBuilt => "The path goes over the pads of an ESD protection chip, and teardrops.",
+            Self::SupplyVia => {
+                "One trace of the Ethernet pair, over ground and then below the 3.3 V plane. No via joins the two, so the \
+                 return current crosses between them all around."
+            }
         }
     }
 
@@ -316,6 +322,10 @@ impl TraceCase {
             Self::UsbAsBuilt => pair(["/D+", "/D-"], true),
             Self::Ethernet => pair(["/TD+", "/TD-"], false),
             Self::EthernetAsBuilt => pair(["/TD+", "/TD-"], true),
+            Self::SupplyVia => files::olimex().map_err(Pcb3dError::from).and_then(|board| {
+                let range_m = Some([12.72e-3, 19.07e-3]);
+                single(board, "/TD+", TraceConfig { range_m, branches: false, f_max_hz: 40.0e9, ..config })
+            }),
         };
         built.map_err(|e| e.to_string())
     }

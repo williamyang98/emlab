@@ -4,7 +4,7 @@
 //! @design(via_25d_solver)
 
 use electrostatic_2d::{RunningSolve2d, Solve2d};
-use pcb_stackup::LengthUnit;
+use pcb_stackup::{LengthUnit, StackupLayerKind};
 use via_design::{FeedEnd, ViaConfig};
 
 use crate::{
@@ -109,6 +109,14 @@ impl Via25dResults {
         }
     }
 
+    /// Whether a piece of barrel has less inductance than the field from above says. Then the signal is faster than the
+    /// dielectric allows a plain line.
+    fn returns_closer(&self, layer: usize, vp_m_s: f64) -> bool {
+        let layer = self.config.via.stackup.layers.get(layer).map(|layer| &layer.kind);
+        matches!(layer, Some(StackupLayerKind::Dielectric { epsilon_r, .. })
+            if vp_m_s * f64::from(*epsilon_r).sqrt() > (1.0 + 1e-6) * rf_math::C0_SI)
+    }
+
     /// How the value of `part` was worked out, which is one of [`Self::circuit`].
     pub fn working(&self, part: &ViaPart, unit: LengthUnit) -> PartWorking {
         let via = &self.config.via;
@@ -162,6 +170,24 @@ impl Via25dResults {
                         "µ₀ h / 4π × (1 + ln(Da / Dp)), for both sides. A formula, so it has no field."
                     } else {
                         "µ₀ h / 8π × (1 + ln(Da / Dp)). A formula, so it has no field."
+                    },
+                }
+            }
+            &ViaPartKind::Barrel { z0_ohms, vp_m_s, has_leak } if self.returns_closer(part.layer, vp_m_s) => {
+                let mut inputs = vec![
+                    row("Capacitance", format!("{:.1} fF/mm", 1e12 / (z0_ohms * vp_m_s))),
+                    row("Inductance", format!("{:.1} pH/mm", 1e9 * z0_ohms / vp_m_s)),
+                ];
+                inputs.extend(line(vp_m_s));
+                PartWorking {
+                    inputs,
+                    how: if has_leak {
+                        "√(inductance / capacitance). The capacitance is from the field from above. The return vias are \
+                         missing or far away, so the inductance is that of the wave that runs outwards between the two \
+                         planes, in the middle of the band."
+                    } else {
+                        "√(inductance / capacitance). The capacitance is from the field from above. The current returns \
+                         on the plane that the trace goes over, which is closer than the return vias."
                     },
                 }
             }
@@ -258,6 +284,9 @@ mod tests {
                     let sides = if via.is_differential() { 2.0 } else { 1.0 };
                     // µ₀ / 8π is 50 pH per mm
                     (sides * 50.0 * number("Height") * shape, 0.6)
+                }
+                ViaPartKind::Barrel { .. } if working.inputs[0].0 == "Capacitance" => {
+                    ((1e3 * number("Inductance") / number("Capacitance")).sqrt(), 0.11)
                 }
                 ViaPartKind::Barrel { vp_m_s, .. } => {
                     let er = (rf_math::C0_SI / vp_m_s).powi(2);

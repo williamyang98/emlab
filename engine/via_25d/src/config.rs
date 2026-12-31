@@ -16,6 +16,11 @@ pub struct Via25dConfig {
     pub max_cell_2d_m: f64,
     /// Adjacent cell geometric grading ratio (`>= 1.0`).
     pub max_ratio_2d: f64,
+    /// There are no return vias. Those of `via` are only there for the field around the barrel, where it hardly matters
+    /// how far away they are. Between two planes, the return current of a single via then goes from one to the other as a
+    /// wave that runs outwards.
+    #[serde(default)]
+    pub no_return_vias: bool,
 }
 
 impl Default for Via25dConfig {
@@ -35,6 +40,7 @@ impl Via25dConfig {
             resolution_2d_m: Self::DEFAULT_RESOLUTION_2D_M,
             max_cell_2d_m: Self::DEFAULT_MAX_CELL_2D_M,
             max_ratio_2d: Self::DEFAULT_MAX_RATIO_2D,
+            no_return_vias: false,
         }
     }
 

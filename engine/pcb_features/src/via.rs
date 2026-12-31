@@ -21,7 +21,7 @@ use crate::{
 /// in the plane, which the cuts have to see.
 const MAX_VIA_ZONE_M: f64 = 1.0e-3;
 /// Ground vias further from a via's barrel than this don't count as its return vias (metres).
-pub const MAX_RETURN_VIA_DISTANCE_M: f64 = 2.5e-3;
+pub const MAX_RETURN_VIA_DISTANCE_M: f64 = 4.0e-3;
 /// Ground that starts further from a via than this isn't a plane that it goes through (metres).
 pub const MAX_ANTIPAD_RADIUS_M: f64 = 2.0e-3;
 /// How much wider than its drill a pad is at least (metres).

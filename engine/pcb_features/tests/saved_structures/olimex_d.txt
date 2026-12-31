@@ -39,6 +39,8 @@ structures of /D+ /D- length=17.3067
     plane L3 net=GND
     plane B.Cu net=GND
     return via at=3.957,18.766 drill=35 away=1.1148
+    return via at=5.608,20.925 drill=184 away=3.5858
+    return via at=1.29,19.909 drill=17 away=3.6122
     trace B.Cu from=3.252,18.1776 to=3.7663,17.6634 feature=1325
     trace B.Cu from=3.7663,17.6634 to=4.119,17.6634 feature=1326
     trace B.Cu from=2.9485,17.8741 to=3.4628,17.3598 feature=1345

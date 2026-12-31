@@ -53,4 +53,5 @@ simulate_again! {
     gpu_usb_as_built: UsbAsBuilt;
     gpu_ethernet: Ethernet;
     gpu_ethernet_as_built: EthernetAsBuilt;
+    gpu_supply_via: SupplyVia;
 }
