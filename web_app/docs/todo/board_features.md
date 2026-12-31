@@ -28,11 +28,11 @@ What is on a board is found in levels. Each says a bit more about what the coppe
 - **What matters is no level either.** It is a [score](#rules-for-what-to-ignore) that structures get afterwards. No level leaves something out because it
   looks unimportant.
 
-`pcb_import` has the first level, and `pcb_features` the others. The elements are done, in `Elements::find`. Above them, only some of the
-patterns are found, and the route and the structures are found together.
+`pcb_import` has the first level, and `pcb_features` the others. The elements are done, in `Elements::find`, and so
+are the pairs, in `Patterns::find`. The other patterns aren't found yet, and the route and the structures are found together.
 
 **The page shows them** in the `Levels` tab of the Board Inspector: what a level found, what each piece was made from and what uses it, and what
-was nearly found. It has the elements so far.
+was nearly found. It has the elements and the pairs so far.
 
 ### Elements
 
@@ -60,9 +60,13 @@ in 16 directions for a via.
 
 | Pattern | Made of | What it says | Found today |
 | --- | --- | --- | --- |
-| Pair | Two rows of trace segments | From where to where they run side by side, and how far apart | By the names of the nets, in the page |
+| Pair | Two rows of trace segments | From where to where they run side by side, and how far apart | Yes |
 | Hatch | Openings on a regular grid | Pitch, angle, share of copper, and where it stops being regular | No |
 | Via fence | Vias of one net in a row | How far apart they are, and which planes they join | No |
+
+**How the traces run decides what a pair is, and names only choose between several.** On the Olimex board, two nets of a bus are beside each other
+for 88 % of their way, and the two of an Ethernet pair for 64 %. So lengths alone can't tell. What counts is in
+[Trace Impedance](../design/trace_impedance#_1-find-the-path).
 
 The frequency up to which a fence shields is a formula of its spacing, so it isn't stored.
 
@@ -183,18 +187,11 @@ what those have. If a step touches something that none of them has, add a trace 
 
 ## Steps
 
-### Rebuild Patterns
-
-- **What:** only pairs at first: two traces that run side by side. The names of their nets only choose between several. Today the names alone
-  are used, in the page, so Python can't ask for the partner of a net.
-- **Where:** `pair_partner` in `engine/page_pcb/src/impedance.rs`, which belongs in `engine/pcb_features`.
-- **Done when** the page takes its pairs from here, a script gets those of the Olimex board, and two nets with matching names that don't run
-  side by side give a reason.
-
 ### Rebuild Route
 
 - **What:** the way of the signal, with all that it meets in order: changes of layer and width, bends, pads, branches, and the openings that
   it crosses. `extract_trace_path` finds the way today, and the rest is found in several places. Bends are only listed, and not solved.
+- **For a pair,** the ways of both nets are found alone, and then compared. The stretches of the `Pair` say where they are beside each other.
 - **Ports are its ends.** Each says why it is where it is, such as "bare trace, ground below", or why none fits. There is a list of the other
   places that would do, and a port can be moved along the trace. Today they are at two pins, and `TraceSetup::between_ports` moves them for 3D.
 - **Where:** `engine/pcb_features/src/path.rs` and `engine/pcb_features/src/setup.rs`, and `engine/page_pcb/src/ports.rs` for the ports.

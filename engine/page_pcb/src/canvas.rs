@@ -55,6 +55,8 @@ impl PcbImportPage {
         }
         if self.shows_elements() {
             text += &format!(". {}", self.elements_description());
+        } else if self.shows_patterns() {
+            text += &format!(". {}", self.patterns_description());
         }
         text
     }
@@ -68,7 +70,11 @@ impl PcbImportPage {
         } else {
             "Top View"
         };
-        let level = if self.shows_elements() { ", Elements" } else { "" };
+        let level = match () {
+            () if self.shows_elements() => ", Elements",
+            () if self.shows_patterns() => ", Patterns",
+            () => "",
+        };
         let title = format!("{} — {side}{level}", self.board.name);
         ui::title_bar(ui, &title, |ui| {
             // From the right
@@ -240,14 +246,12 @@ impl PcbImportPage {
                 && let Some(hpos) = frame.response.hover_pos()
             {
                 let (hit, hit_xy) = self.hit_test_3d(&frame, hpos);
-                self.hovered_item = hit.filter(|_| !self.shows_elements());
+                self.hovered_item = hit.filter(|_| !self.shows_elements() && !self.shows_patterns());
                 self.cursor_board_m = hit_xy;
-                if self.shows_elements() {
-                    let places = self.places_3d(&frame, hpos);
-                    self.levels.hover(&places, (REACH_PX * frame.meters_per_pixel).min(0.5e-3));
-                }
+                let places = self.places_3d(&frame, hpos);
+                self.hover_level(&places, (REACH_PX * frame.meters_per_pixel).min(0.5e-3));
             } else {
-                self.levels.hover(&[], 0.0);
+                self.hover_level(&[], 0.0);
                 self.hovered_item = None;
                 self.cursor_board_m = None;
             }
@@ -265,6 +269,8 @@ impl PcbImportPage {
                 // The line of sight goes up if the eye is below the board
                 let middle = frame.unproject_ray(frame.rect.center());
                 self.draw_elements(&painter, &colors, &view, middle.is_some_and(|(_, dir)| dir[2] > 0.0));
+            } else if self.shows_patterns() {
+                self.draw_patterns(&painter, &colors, &view);
             }
             let pins = self.show_pad_labels.then(|| self.draw_pin_names(&painter, &colors, &view, show_solver_overlay));
             self.draw_selected_item(&painter, &colors, &view);
@@ -328,21 +334,22 @@ impl PcbImportPage {
             }
         }
 
+        let (center, scale) = (self.view_center, self.view_scale);
         let to_screen =
-            |p: [f64; 2]| -> Pos2 { board_to_screen(rect, self.view_center, self.view_scale, x_sign, p) };
-        let to_board = |sp: Pos2| -> [f64; 2] {
+            move |p: [f64; 2]| -> Pos2 { board_to_screen(rect, center, scale, x_sign, p) };
+        let to_board = move |sp: Pos2| -> [f64; 2] {
             [
-                self.view_center[0] + ((sp.x - rect.center().x) as f64 / self.view_scale) * x_sign,
-                self.view_center[1] - (sp.y - rect.center().y) as f64 / self.view_scale,
+                center[0] + ((sp.x - rect.center().x) as f64 / scale) * x_sign,
+                center[1] - (sp.y - rect.center().y) as f64 / scale,
             ]
         };
 
         // Update hover cursor & hit test
         self.cursor_board_m = resp.hover_pos().map(to_board);
-        if self.shows_elements() {
+        if self.shows_elements() || self.shows_patterns() {
             self.hovered_item = None;
             let places = self.cursor_board_m.map(|p| self.places_2d(p)).unwrap_or_default();
-            self.levels.hover(&places, REACH_PX / self.view_scale);
+            self.hover_level(&places, REACH_PX / self.view_scale);
         } else {
             self.hovered_item = self.cursor_board_m.and_then(|bp| self.hit_test(bp, REACH_PX / self.view_scale));
         }
@@ -488,6 +495,8 @@ impl PcbImportPage {
         };
         if self.shows_elements() {
             self.draw_elements(&painter, &colors, &view, self.flip_bottom);
+        } else if self.shows_patterns() {
+            self.draw_patterns(&painter, &colors, &view);
         }
         let has_names = self.show_pad_labels && self.view_scale >= 12_000.0;
         let pins = has_names.then(|| self.draw_pin_names(&painter, &colors, &view, show_solver_overlay));
@@ -620,6 +629,13 @@ impl PcbImportPage {
             }
             return;
         }
+        if self.shows_patterns() {
+            self.levels.patterns.click();
+            if !self.levels.patterns.is_anything_hovered() {
+                self.clear_highlight();
+            }
+            return;
+        }
         match self.hovered_item.clone() {
             Some(item) if self.selected_item.as_ref() != Some(&item) => self.highlight_item(item),
             _ => self.clear_highlight(),
@@ -627,8 +643,8 @@ impl PcbImportPage {
     }
 
     fn short_hover_tag(&self) -> Option<String> {
-        if self.shows_elements() {
-            return self.hovered_element_text();
+        if self.shows_elements() || self.shows_patterns() {
+            return self.hovered_level_text();
         }
         match self.hovered_item.as_ref()? {
             HoveredItem::Drill(i) => {

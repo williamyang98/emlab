@@ -26,7 +26,11 @@ impl PcbImportPage {
             .leave(BOARD_MIN_WIDTH)
             .show(ui, |ui| {
                 ui::panel_stack(ui, "pcb_inspector:entity_scroll", |ui| {
-                    if self.shows_elements() { self.element_ui(ui) } else { self.entity_ui(ui) }
+                    match () {
+                        () if self.shows_elements() => self.element_ui(ui),
+                        () if self.shows_patterns() => self.pattern_ui(ui),
+                        () => self.entity_ui(ui),
+                    }
                 });
             });
         ui::main_area(ui, |ui| {
@@ -466,6 +470,8 @@ impl PcbImportPage {
             } else {
                 ui.weak(if self.shows_elements() {
                     "Hover over board to inspect elements, click to select one"
+                } else if self.shows_patterns() {
+                    "Hover over a pair to inspect it, click to select it"
                 } else {
                     "Hover over board to inspect features, click to highlight net"
                 });
@@ -473,7 +479,7 @@ impl PcbImportPage {
             if self.hovered_item.is_some() || self.highlight.is_some() {
                 ui.separator();
             }
-            if let Some(text) = self.hovered_element_text().filter(|_| self.shows_elements()) {
+            if let Some(text) = self.hovered_level_text() {
                 ui.separator();
                 ui.strong(text);
                 return;

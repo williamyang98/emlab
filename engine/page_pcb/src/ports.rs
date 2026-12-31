@@ -9,7 +9,7 @@ use super::{
     PcbImportPage,
     canvas::HoveredItem,
     draw::{BoardColors, Pill},
-    impedance::{TraceMode, pair_partner},
+    impedance::TraceMode,
     overlay::BoardView,
 };
 use pcb_features::{path::part_of, reference::is_ground_name};
@@ -143,16 +143,12 @@ impl PcbImportPage {
     }
 
     /// The nets that are chosen if `net` is clicked: itself, and its partner if it is one of a pair.
-    fn nets_for(&self, net: &str) -> Vec<String> {
+    pub(super) fn nets_for(&self, net: &str) -> Vec<String> {
         let chosen = self.profile_inputs().nets;
         if chosen.iter().any(|name| name == net) {
             return chosen;
         }
-        match pair_partner(&self.signal_nets(), net) {
-            Some((partner, true)) => vec![net.to_owned(), partner],
-            Some((partner, false)) => vec![partner, net.to_owned()],
-            None => vec![net.to_owned()],
-        }
+        self.patterns.pair_of(net).map_or_else(|| vec![net.to_owned()], |pair| pair.nets.to_vec())
     }
 
     fn choose_nets(&mut self, nets: &[String]) {

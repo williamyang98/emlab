@@ -20,6 +20,21 @@ class Elements:
     def to_json(self) -> str:
         """All of them in metres, with their outlines."""
 
+class Patterns:
+    """What belongs together on a board by its shape, found without knowing which trace is asked for. It has the pairs
+    so far.
+
+    `print` it for one line for each pair and each stretch of it, in millimetres, and last what is nearly one and why
+    not."""
+
+    @property
+    def pairs(self) -> list[tuple[str, str]]:
+        """The nets of each pair, the positive one first if their names say which it is."""
+    def pair_of(self, net: str) -> tuple[str, str] | None:
+        """The pair that `net` is one of, as in `pairs`."""
+    def to_json(self) -> str:
+        """All of them in metres, with the trace segments of `PcbBoard.elements()` that they were made from."""
+
 class PcbBoard:
     @staticmethod
     def from_json(json: str) -> PcbBoard: ...
@@ -61,6 +76,9 @@ class PcbBoard:
     def plane_nets(self) -> list[str]: ...
     def elements(self) -> Elements:
         """What each piece of copper is: trace segments, pads, vias, planes and the openings in them."""
+    def patterns(self) -> Patterns:
+        """What belongs together by its shape: the traces that run as a pair, found by how close they run and by their
+        names."""
     @property
     def name(self) -> str: ...
     @property

@@ -92,7 +92,7 @@ npm --prefix web_app run build:pydocs && npm --prefix web_app run build:vitepres
 
 ### Saved results of traces on boards
 
-`engine/pcb_impedance/tests/saved_results.rs` compares ten traces on boards with results that are saved as text, to 8 digits. It says that something changed, and not whether it is right. The first line that differs is the first thing on the way of the signal that did. If a change is meant to be, save the new results in the same commit, and say what changed and why:
+`engine/pcb_impedance/tests/saved_results.rs` compares ten traces on boards with results that are saved as text, to 8 digits. It says that something changed, and not whether it is right. The first line that differs is the first thing on the way of the signal that did. If a change is meant to be, save the new results in the same commit, and say what changed and why. The elements and patterns of whole boards are saved in the same way, in `engine/pcb_features/tests`:
 
 ```bash
 SAVE_RESULTS=1 cargo test --release -p pcb_impedance --test saved_results

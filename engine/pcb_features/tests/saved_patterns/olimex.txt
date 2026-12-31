@@ -1,0 +1,38 @@
+pair /D+ /D- by=names beside=14.7338,14.7338 traces=15.7624,15.7624
+  beside F.Cu from=3.9676,17.1585 to=7.7504,12.233 length=9.5436 gap=0.2286,0.2286 traces=703+719,707+720,708+722,702+721,705+718,706+723
+  beside F.Cu from=6.726,12.233 to=7.64,12.233 length=0.914 gap=0.3452,0.3452 traces=709+717
+  beside B.Cu from=3.6145,17.5116 to=3.6676,20.175 length=3.6362 gap=0.2286,0.2286 traces=2039+2059,2038+2056,2037+2057,2036+2060
+  beside B.Cu from=3.711,20.175 to=4.351,20.175 length=0.64 gap=0.246,0.246 traces=2042+2061
+pair /RD+ /RD- by=names beside=5.3713,5.6115 traces=13.3224,12.7506
+  beside F.Cu from=20.0225,17.369 to=20.0225,18.004 length=0.635 gap=0.635,0.635 traces=908+910
+  beside B.Cu from=16.3014,13.8892 to=16.3014,14.7782 length=0.889 gap=0.1524,0.1524 traces=2437+2460
+  beside B.Cu from=16.5116,15.6094 to=16.6018,15.6996 length=0.1275 gap=0.1547,0.1547 traces=2446+2466
+  beside B.Cu from=16.784,15.845 to=17.576,15.845 length=0.792 gap=0.3556,0.3556 traces=2441+2455
+  beside B.Cu from=17.7792,15.9466 to=19.07,15.9466 length=1.2908 gap=0.1524,0.1524 traces=2441+2458
+  beside B.Cu from=19.324,16.0736 to=19.4053,16.0736 length=0.0813 gap=0.4064,0.4064 traces=2445+2458
+  beside B.Cu from=19.594,18.3625 to=19.594,18.856 length=0.4935 gap=0.246,0.3476 traces=2431+2459,2438+2459,2438+2465
+  beside B.Cu from=19.7303,18.2035 to=19.9336,17.75 length=0.528 gap=0.1524,0.1691 traces=2432+2467,2447+2452
+  beside B.Cu from=19.8637,17.5277 to=20.0847,17.3068 length=0.3125 gap=0.4762,0.4762 traces=2434+2468
+  beside B.Cu from=19.945,17.2915 to=20.0034,17.3499 length=0.0826 gap=0.4762,0.4762 traces=2450+2461
+  beside B.Cu from=20.0149,16.8102 to=20.0149,17.0693 length=0.2591 gap=0.1524,0.1524 traces=2443+2463
+pair /TD+ /TD- by=names beside=16.3314,18.435 traces=25.5414,24.9677
+  beside F.Cu from=18.6503,16.8858 to=18.743,16.7931 length=0.1311 gap=0.4277,0.4277 traces=885+907
+  beside F.Cu from=19.0325,16.6965 to=21.6354,16.7086 length=3.1706 gap=0.1524,0.1547 traces=885+905,889+906,888+900,891+904
+  beside F.Cu from=21.8101,17.1404 to=21.8101,18.004 length=0.8636 gap=0.6542,0.6542 traces=893+897
+  beside B.Cu from=12.3962,13.1844 to=12.4851,13.0954 length=0.1257 gap=1.0168,1.0168 traces=2401+2429
+  beside B.Cu from=12.6438,12.7716 to=16.3243,17.8033 length=11.0472 gap=0.1524,0.1529 traces=2377+2411,2402+2429,2374+2408,2400+2413,2383+2417,2394+2406,2392+2427,2403+2415,2390+2405,2396+2404,2381+2410
+  beside B.Cu from=20.594,18.389 to=20.594,18.856 length=0.483 gap=0.246,0.2968 traces=2376+2412,2376+2418
+  beside B.Cu from=20.7341,18.2106 to=21.3135,17.6313 length=0.8193 gap=0.1583,0.1583 traces=2384+2426
+  beside B.Cu from=21.4087,17.3455 to=21.4849,17.2693 length=0.1078 gap=0.4277,0.4277 traces=2398+2426
+  beside B.Cu from=21.737,16.353 to=21.737,16.988 length=0.635 gap=0.762,0.762 traces=2379+2421
+no pair /GPIO18\MDIO(RMII) /GPIO27\EMAC_RX_CRS_DV B.Cu at=18.2869,36.5417: /GPIO18\MDIO(RMII) is also beside /GPIO23\MDC(RMII) for 34.25 mm, and no name says which one it belongs to
+no pair /GPIO19\EMAC_TXD0(RMII) /GPIO21\EMAC_TX_EN(RMII) L3 at=5.735,62.7358: /GPIO19\EMAC_TXD0(RMII) is also beside /GPIO22\EMAC_TXD1(RMII) for 54.47 mm, and no name says which one it belongs to
+no pair /GPIO19\EMAC_TXD0(RMII) /GPIO22\EMAC_TXD1(RMII) L3 at=5.4302,62.7358: /GPIO19\EMAC_TXD0(RMII) is also beside /GPIO21\EMAC_TX_EN(RMII) for 68.16 mm, and no name says which one it belongs to
+no pair /GPIO21\EMAC_TX_EN(RMII) /GPIO23\MDC(RMII) L3 at=6.0398,62.7358: /GPIO21\EMAC_TX_EN(RMII) is also beside /GPIO19\EMAC_TXD0(RMII) for 67.51 mm, and no name says which one it belongs to
+no pair /GPIO25\EMAC_RXD0(RMII) /GPIO26\EMAC_RXD1(RMII) B.Cu at=17.6773,36.2884: /GPIO25\EMAC_RXD0(RMII) is also beside /GPIO27\EMAC_RX_CRS_DV for 38.58 mm, and no name says which one it belongs to
+no pair /GPIO25\EMAC_RXD0(RMII) /GPIO27\EMAC_RX_CRS_DV B.Cu at=17.9821,36.415: /GPIO25\EMAC_RXD0(RMII) is also beside /GPIO26\EMAC_RXD1(RMII) for 36.36 mm, and no name says which one it belongs to
+no pair Net-(MICRO_SD1-CD/DAT3/CS) Net-(MICRO_SD1-DAT2/RES) B.Cu at=17.8,63.2795: Net-(MICRO_SD1-CD/DAT3/CS) is also beside Net-(MICRO_SD1-DAT1/RES) for 6.15 mm, and no name says which one it belongs to
+no pair unconnected-(U6-NC-Pad17) unconnected-(U6-NC-Pad18) F.Cu at=8.7219,58.8218: unconnected-(U6-NC-Pad17) is also beside /GPIO13\I2C-SDA for 4.64 mm, and no name says which one it belongs to
+no pair unconnected-(U6-NC-Pad18) unconnected-(U6-NC-Pad19) F.Cu at=9.3799,58.4154: unconnected-(U6-NC-Pad18) is also beside unconnected-(U6-NC-Pad17) for 5.56 mm, and no name says which one it belongs to
+no pair unconnected-(U6-NC-Pad20) unconnected-(U6-NC-Pad21) F.Cu at=18.6255,58.517: unconnected-(U6-NC-Pad21) is also beside unconnected-(U6-NC-Pad22) for 5.79 mm, and no name says which one it belongs to
+no pair unconnected-(U6-NC-Pad21) unconnected-(U6-NC-Pad22) F.Cu at=19.3113,58.9742: unconnected-(U6-NC-Pad21) is also beside unconnected-(U6-NC-Pad20) for 7.81 mm, and no name says which one it belongs to

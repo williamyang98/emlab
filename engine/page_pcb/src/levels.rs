@@ -2,13 +2,14 @@
 //!
 //! @design(pcb_visualisation)
 
-use egui::{Sense, Vec2};
+use egui::{Painter, Sense, Stroke, Vec2};
 use visualiser_ui::ui::{self, Tone, icons};
 
 use super::{
     PcbImportPage, canvas::HoveredItem, count,
     draw::BoardColors,
     elements::{Found, Kind, Level},
+    overlay::BoardView,
     search::Bounds,
 };
 use pcb_features::{AreaKind, ElementId, ElementKind, Source, UseKind};
@@ -20,7 +21,7 @@ const MAX_ROWS: usize = 12;
 const NEAR_MISS_VIEW_M: f64 = 1.0e-3;
 
 /// What a click in the details asks for.
-enum Wanted {
+pub(super) enum Wanted {
     Element(ElementId),
     /// On the level of the board.
     Item(HoveredItem),
@@ -28,11 +29,11 @@ enum Wanted {
     Clear,
 }
 
-fn layer_name(board: &PcbBoard, row: usize) -> &str {
+pub(super) fn layer_name(board: &PcbBoard, row: usize) -> &str {
     board.layer_by_row(row).map_or("?", |layer| &layer.name)
 }
 
-fn place(at: [f64; 2]) -> String {
+pub(super) fn place(at: [f64; 2]) -> String {
     // No -0.000
     let [x, y] = at.map(|v| (v * 1e6).round() / 1e3 + 0.0);
     format!("({x:.3}, {y:.3}) mm")
@@ -56,7 +57,7 @@ fn names<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
 }
 
 /// One line for a list or beside the pointer: its kind, whose it is, its layer and how large it is.
-fn short_name(board: &PcbBoard, found: &Found, id: ElementId) -> String {
+pub(super) fn short_name(board: &PcbBoard, found: &Found, id: ElementId) -> String {
     let elements = &found.elements;
     let kind = found.kind(id).names()[0];
     let on = |row: usize| layer_name(board, row);
@@ -180,7 +181,7 @@ fn source_row(board: &PcbBoard, found: &Found, source: Source) -> Option<(String
 }
 
 /// A list under a heading, with nothing if it is empty. A click on a row sets `wanted`.
-fn list_ui(ui: &mut egui::Ui, title: &str, help: &str, rows: Vec<(String, Wanted)>, wanted: &mut Option<Wanted>) {
+pub(super) fn list_ui(ui: &mut egui::Ui, title: &str, help: &str, rows: Vec<(String, Wanted)>, wanted: &mut Option<Wanted>) {
     if rows.is_empty() {
         return;
     }
@@ -218,7 +219,93 @@ fn use_name(kind: UseKind) -> &'static str {
     }
 }
 
+/// Something that was nearly found.
+pub(super) struct MissRow<'a> {
+    pub(super) name: String,
+    pub(super) reason: &'a str,
+    /// In the board (metres).
+    pub(super) at: [f64; 2],
+}
+
+/// Most questions are about something that isn't there, so this says why. Gives the row that was clicked, and its place.
+pub(super) fn near_misses_ui<'a>(
+    ui: &mut egui::Ui,
+    rows: impl ExactSizeIterator<Item = MissRow<'a>>,
+    selected: Option<usize>,
+    none: &str,
+) -> Option<(usize, [f64; 2])> {
+    const MAX_MISSES: usize = 100;
+    let mut picked = None;
+    let n_rows = rows.len();
+    ui::panel(ui, &format!("Near Misses ({n_rows})"), |ui| {
+        if n_rows == 0 {
+            ui.weak(none);
+        }
+        for (i, miss) in rows.enumerate().take(MAX_MISSES) {
+            let is_picked = selected == Some(i);
+            let visuals = ui.visuals();
+            let [strong, weak] = if is_picked {
+                [visuals.selection.stroke.color; 2]
+            } else {
+                [visuals.text_color(), visuals.weak_text_color()]
+            };
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let mut text = egui::text::LayoutJob::default();
+            text.append(&miss.name, 0.0, egui::TextFormat::simple(font.clone(), strong));
+            text.append(&format!("\n{}", miss.reason), 0.0, egui::TextFormat::simple(font, weak));
+            let help = format!("At {}. Click to move the view there", place(miss.at));
+            if ui.add(egui::Button::selectable(is_picked, text).wrap()).on_hover_text(help).clicked() {
+                picked = Some((i, miss.at));
+            }
+        }
+        if let Some(more @ 1..) = n_rows.checked_sub(MAX_MISSES) {
+            ui.weak(format!("{more} more"));
+        }
+    });
+    picked
+}
+
+/// The part of the board to show for a near miss.
+pub(super) fn view_around(at: [f64; 2]) -> Bounds {
+    (at.map(|v| v - NEAR_MISS_VIEW_M), at.map(|v| v + NEAR_MISS_VIEW_M))
+}
+
+/// Marks a near miss at height `z` in the board.
+pub(super) fn draw_near_miss(painter: &Painter, colors: &BoardColors, view: &BoardView<'_>, at: [f64; 2], z: f64) {
+    if let Some(at) = (view.project)([at[0], at[1], z]) {
+        painter.circle_stroke(at, 12.0, Stroke::new(2.5, colors.plane_gap));
+        painter.circle_filled(at, 2.5, colors.plane_gap);
+    }
+}
+
+/// Names and their values, one below the other.
+pub(super) fn facts_ui(ui: &mut egui::Ui, facts: Vec<(&'static str, String)>) {
+    egui::Grid::new("pcb_import:facts").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+        for (name, value) in facts {
+            ui.weak(name);
+            ui.add(egui::Label::new(value).wrap());
+            ui.end_row();
+        }
+    });
+}
+
 impl PcbImportPage {
+    /// Finds what is under the pointer on the level that is shown. `places` as in [`pcb_features::Elements::at`].
+    pub(super) fn hover_level(&mut self, places: &[(usize, [f64; 2])], reach_m: f64) {
+        let is_patterns = self.shows_patterns();
+        self.levels.hover(if is_patterns { &[] } else { places }, reach_m);
+        self.levels.patterns.hover(if is_patterns { self.patterns.pairs_at(places, reach_m) } else { Vec::new() });
+    }
+
+    /// What is under the pointer on the level that is shown.
+    pub(super) fn hovered_level_text(&self) -> Option<String> {
+        match self.levels.level {
+            _ if self.shows_elements() => self.hovered_element_text(),
+            _ if self.shows_patterns() => self.hovered_pattern_text(),
+            _ => None,
+        }
+    }
+
     /// For the bar over the board and the label beside the pointer.
     pub(super) fn hovered_element_text(&self) -> Option<String> {
         let found = self.levels.found()?;
@@ -248,9 +335,17 @@ impl PcbImportPage {
                     .on_hover_text("The copper, holes and nets, as they are in the files");
                 ui.selectable_value(level, Level::Elements, "Elements")
                     .on_hover_text("What each piece of copper is, and where the planes are open. They are drawn over the board");
+                ui.selectable_value(level, Level::Patterns, "Patterns")
+                    .on_hover_text("What belongs together by its shape. So far that is the traces that run as a pair");
             });
             if self.levels.level == Level::Board {
-                ui.weak("The board as it is in the files. Choose Elements to see what was found on it.");
+                ui.weak("The board as it is in the files. Choose another level to see what was found on it.");
+                return;
+            }
+            if self.levels.level == Level::Patterns {
+                ui.weak("Click a pair to see how it runs, and what it was made from.");
+                ui.add_space(12.0);
+                self.pairs_list_ui(ui);
                 return;
             }
             ui.weak("Click something to see what it was made from. Click again for what is behind it.");
@@ -263,8 +358,10 @@ impl PcbImportPage {
             }
             self.kinds_ui(ui);
         });
-        if self.levels.level == Level::Elements {
-            ui::panel_stack(ui, "pcb_import:near_misses", |ui| self.near_misses_ui(ui));
+        match self.levels.level {
+            Level::Board => {}
+            Level::Elements => ui::panel_stack(ui, "pcb_import:near_misses", |ui| self.element_misses_ui(ui)),
+            Level::Patterns => ui::panel_stack(ui, "pcb_import:pair_misses", |ui| self.pair_misses_ui(ui)),
         }
     }
 
@@ -293,50 +390,24 @@ impl PcbImportPage {
         }
     }
 
-    /// Most questions are about something that isn't there, so this says why.
-    fn near_misses_ui(&mut self, ui: &mut egui::Ui) {
-        const MAX_MISSES: usize = 100;
-        let mut picked = None;
+    fn element_misses_ui(&mut self, ui: &mut egui::Ui) {
         let Some(found) = self.levels.found() else { return };
-        let misses = &found.elements.near_misses;
-        ui::panel(ui, &format!("Near Misses ({})", misses.len()), |ui| {
-            if misses.is_empty() {
-                ui.weak("Nothing on the board is nearly an element.");
-            }
-            for (i, miss) in misses.iter().enumerate().take(MAX_MISSES) {
-                let kind = match miss.kind {
-                    ElementKind::Trace => "trace",
-                    ElementKind::Via => "via",
-                    ElementKind::Plane => "plane",
-                    ElementKind::Opening => "opening",
-                };
-                let on = miss.layer.map(|row| format!(" · {}", layer_name(&self.board, row))).unwrap_or_default();
-                let net = miss.net.as_ref().map(|net| format!(" · {net}")).unwrap_or_default();
-                let name = format!("No {kind}{net}{on}");
-                let is_picked = self.levels.near_miss == Some(i);
-                let visuals = ui.visuals();
-                let [strong, weak] = if is_picked {
-                    [visuals.selection.stroke.color; 2]
-                } else {
-                    [visuals.text_color(), visuals.weak_text_color()]
-                };
-                let font = egui::TextStyle::Button.resolve(ui.style());
-                let mut text = egui::text::LayoutJob::default();
-                text.append(&name, 0.0, egui::TextFormat::simple(font.clone(), strong));
-                text.append(&format!("\n{}", miss.reason), 0.0, egui::TextFormat::simple(font, weak));
-                let help = format!("At {}. Click to move the view there", place(miss.at));
-                if ui.add(egui::Button::selectable(is_picked, text).wrap()).on_hover_text(help).clicked() {
-                    picked = Some((i, miss.at));
-                }
-            }
-            if let Some(more @ 1..) = misses.len().checked_sub(MAX_MISSES) {
-                ui.weak(format!("{more} more"));
-            }
+        let rows = found.elements.near_misses.iter().map(|miss| {
+            let kind = match miss.kind {
+                ElementKind::Trace => "trace",
+                ElementKind::Via => "via",
+                ElementKind::Plane => "plane",
+                ElementKind::Opening => "opening",
+            };
+            let on = miss.layer.map(|row| format!(" · {}", layer_name(&self.board, row))).unwrap_or_default();
+            let net = miss.net.as_ref().map(|net| format!(" · {net}")).unwrap_or_default();
+            MissRow { name: format!("No {kind}{net}{on}"), reason: &miss.reason, at: miss.at }
         });
+        let picked = near_misses_ui(ui, rows, self.levels.near_miss, "Nothing on the board is nearly an element.");
         if let Some((i, at)) = picked {
             self.levels.clear_selection();
             self.levels.near_miss = Some(i);
-            self.focus = Some((at.map(|v| v - NEAR_MISS_VIEW_M), at.map(|v| v + NEAR_MISS_VIEW_M)));
+            self.focus = Some(view_around(at));
         }
     }
 
@@ -363,13 +434,7 @@ impl PcbImportPage {
             }
         });
         ui::panel_body(ui, |ui| {
-            egui::Grid::new("pcb_import:element").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-                for (name, value) in facts(&self.board, found, id) {
-                    ui.weak(name);
-                    ui.add(egui::Label::new(value).wrap());
-                    ui.end_row();
-                }
-            });
+            facts_ui(ui, facts(&self.board, found, id));
             let elements = &found.elements;
             let element_rows = |ids: Vec<ElementId>| -> Vec<(String, Wanted)> {
                 ids.into_iter().map(|id| (short_name(&self.board, found, id), Wanted::Element(id))).collect()

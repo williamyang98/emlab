@@ -14,6 +14,11 @@ type Page<'a> = Harness<'a, PcbImportPage>;
 
 /// The Board Inspector with the elements of `board`, once they are found.
 fn elements_of<'a>(board: PcbBoard, view_mode: ViewMode) -> Page<'a> {
+    level_of(board, view_mode, "Elements")
+}
+
+/// The same with one of the levels that need them.
+fn level_of<'a>(board: PcbBoard, view_mode: ViewMode, level: &str) -> Page<'a> {
     let rs = kittest::shared_render_state();
     crate::preview3d::install(&rs);
     let mut page = PcbImportPage::new(&rs);
@@ -26,7 +31,7 @@ fn elements_of<'a>(board: PcbBoard, view_mode: ViewMode) -> Page<'a> {
         .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
         .build_ui_state(|ui, page: &mut PcbImportPage| page.standalone_inspector_ui(ui), page);
     h.run_steps(3);
-    h.get_by_label("Elements").click();
+    h.get_by_label(level).click();
     h.run_steps(2);
     while h.state().levels.found().is_none() {
         assert_eq!(h.state().levels.error, None);
@@ -191,4 +196,100 @@ fn gpu_a_near_miss_can_be_looked_at() {
     click(&mut h, beside);
     let page = h.state();
     assert_eq!((page.levels.near_miss, page.levels.selected, &page.highlight), (None, None, &Highlight::None));
+}
+
+fn olimex() -> PcbBoard {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/boards/olimex_esp32_poe_m2/gerbers");
+    load_gerber_dir(&dir, None, BadFiles::Reject).unwrap()
+}
+
+#[test]
+fn gpu_a_click_on_a_pair_says_how_it_runs() {
+    for view_mode in [ViewMode::View2d, ViewMode::View3d] {
+        let mut h = level_of(PcbBoard::demo_4layer_differential(), view_mode, "Patterns");
+        assert_eq!(kittest::views_without_name(&h), []);
+        let view = if view_mode == ViewMode::View2d { "Board in 2D" } else { "Board in 3D" };
+        let text = kittest::description_of(&h, view);
+        assert!(text.contains("The 1 pair found on it: USB_DP / USB_DN"), "{text}");
+        assert_has(&h, &["Pairs (1)", "Near Misses (0)"]);
+        if view_mode == ViewMode::View2d {
+            // Between the two traces
+            let at = on_screen(&h, [4.0, 0.0]);
+            click(&mut h, at);
+        } else {
+            h.get_by_label("USB_DP / USB_DN").click();
+            h.run_steps(2);
+        }
+        assert_eq!(h.state().levels.patterns.selected, Some(0));
+        assert_has(&h, &[
+            "Pair", "USB_DP", "USB_DN", "16.00 mm of 20.02 mm", "0.180 mm", "The names match", "F.Cu · 8.00 mm · gap 0.180 mm",
+        ]);
+    }
+    // Down to the elements
+    let mut h = level_of(PcbBoard::demo_4layer_differential(), ViewMode::View2d, "Patterns");
+    let at = on_screen(&h, [4.0, 0.0]);
+    click(&mut h, at);
+    let segment = "Trace Segment · USB_DP · F.Cu · 0.240 mm wide";
+    h.get_all_by_label(segment).next().unwrap().click();
+    h.run_steps(3);
+    assert_eq!(h.state().levels.level, Level::Elements);
+    assert_has(&h, &["Trace Segment", "USB_DP", "8.000 mm"]);
+    // And back to the same pair
+    h.get_by_label("Patterns").click();
+    h.run_steps(2);
+    assert_has(&h, &["Pair", "16.00 mm of 20.02 mm"]);
+}
+
+#[test]
+fn gpu_nets_that_are_nearly_a_pair_say_why() {
+    let mut h = level_of(olimex(), ViewMode::View2d, "Patterns");
+    assert_has(&h, &["Pairs (3)", "/D+ / /D-", "/RD+ / /RD-", "/TD+ / /TD-", "Near Misses (11)"]);
+    let miss = h.state().patterns.near_misses[1].clone();
+    h.get_by_label(&format!("No pair · {}\n{}", miss.nets.join(" / "), miss.reason)).click();
+    h.run_steps(3);
+    let page = h.state();
+    assert_eq!(page.levels.patterns.near_miss, Some(1));
+    assert!((0..2).all(|i| (page.view_center[i] - miss.at[i]).abs() < 1e-9));
+}
+
+/// The trace to calculate is a pair if it runs as one, and not only by its names.
+#[test]
+fn gpu_the_impedance_tab_takes_its_pairs_from_how_they_run() {
+    let rs = kittest::shared_render_state();
+    crate::preview3d::install(&rs);
+    let mut page = PcbImportPage::new(&rs);
+    page.set_board(olimex(), "Test");
+    assert_eq!((page.mode, &*page.net_primary, &*page.net_secondary), (TraceMode::Differential, "/D+", "/D-"));
+    assert_eq!(page.nets_for("/TD-"), ["/TD+", "/TD-"]);
+    assert_eq!(page.nets_for("/GPIO19\\EMAC_TXD0(RMII)"), ["/GPIO19\\EMAC_TXD0(RMII)"]);
+
+    let mut board = PcbBoard::demo_4layer_differential();
+    let rename = |net: &mut Option<String>, from: &str, to: &str| {
+        if net.as_deref() == Some(from) {
+            *net = Some(to.to_owned());
+        }
+    };
+    let nets = board.layers.iter_mut().flat_map(|layer| &mut layer.features).map(|feature| &mut feature.net);
+    for net in nets.chain(board.drills.iter_mut().map(|hole| &mut hole.net)) {
+        rename(net, "USB_DP", "B");
+        rename(net, "USB_DN", "A");
+    }
+    page.set_board(board, "Test");
+    assert_eq!((page.mode, &*page.net_primary, &*page.net_secondary), (TraceMode::Differential, "A", "B"));
+
+    // Names alone make no pair
+    let mut board = PcbBoard::demo_4layer_differential();
+    for layer in &mut board.layers {
+        layer.features.retain(|feature| feature.net.as_deref() != Some("USB_DN") || layer.stackup_row != 0);
+        for feature in &mut layer.features {
+            if layer.stackup_row != 0 && feature.net.as_deref() == Some("USB_DP") {
+                feature.net = None;
+            }
+        }
+    }
+    page.set_board(board, "Test");
+    assert_eq!(page.mode, TraceMode::SingleEnded);
+    assert_eq!(page.nets_for("USB_DP"), ["USB_DP"]);
+    let reason = &page.patterns.near_misses[0].reason;
+    assert_eq!(reason, "they have no traces on the same layer");
 }

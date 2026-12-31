@@ -116,7 +116,7 @@ pub fn is_ground_name(net: &str) -> bool {
 }
 
 /// `+3.3V`, `VCC`, `VDD_IO`, `3V3`, `P1V8`, `5V`
-fn is_power_name(net: &str) -> bool {
+pub(crate) fn is_power_name(net: &str) -> bool {
     let net = net.rsplit('/').next().unwrap_or(net).to_ascii_uppercase();
     let is_voltage = net.as_bytes().windows(2).any(|pair| pair[0].is_ascii_digit() && pair[1] == b'V');
     let has_name = ["+", "VCC", "VDD", "VBUS", "VBAT", "VIN", "VSYS", "PWR"].iter().any(|name| net.starts_with(name));

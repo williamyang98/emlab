@@ -301,7 +301,7 @@ impl PcbImportPage {
     /// What stands out on the board: what was picked, or else the trace in the controls of the Impedance tab.
     pub(super) fn shown_highlight(&self) -> Highlight {
         let is_trace = self.sub_tab == PageSubTab::Impedance && self.highlight_trace;
-        if self.shows_elements() && !self.highlight.is_some() {
+        if (self.shows_elements() || self.shows_patterns()) && !self.highlight.is_some() {
             return Highlight::Faded;
         }
         if self.highlight.is_some() || !is_trace {

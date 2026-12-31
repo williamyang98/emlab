@@ -1,0 +1,5 @@
+pair /D+ /D- by=names beside=8.9034,8.9034 traces=11.6563,11.6563
+  beside F.Cu from=98.5,-110.375 to=99.775,-110.375 length=1.275 gap=0.8233,0.8233 traces=1+6
+  beside F.Cu from=100.0117,-110.375 to=103.2634,-110.375 length=3.2517 gap=0.35,0.35 traces=3+5
+  beside B.Cu from=104.7366,-110.375 to=107.8383,-110.375 length=3.1017 gap=0.35,0.35 traces=8+15
+  beside B.Cu from=108.075,-110.375 to=109.35,-110.375 length=1.275 gap=0.8233,0.8233 traces=11+12

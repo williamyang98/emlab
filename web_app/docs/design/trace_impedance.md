@@ -101,7 +101,12 @@ The copper of a net is a graph: traces, joined by pads, pours and plated holes. 
 - `TraceConfig::ends` names the ends, by pin (`U4.29`) or by part (`U4`). Without it, they are the net's ports, or else the two pins that are furthest apart.
 - `TraceProfileResults::coverage` says which pins the path connects, and how much of the net it leaves out.
 
-**In the code:** `Elements` in `elements.rs` has the pieces of the board, and `openings.rs` finds the openings in its planes. `extract_trace_path` in `path.rs` finds the way, on the graph of `net_graph.rs`. Ground is in `reference.rs`. All are in `engine/pcb_features/src`.
+- `Patterns` says which nets are a pair, and the page and Python (`PcbBoard.patterns()`) take it from there. Two traces are side by side if they are parallel on one layer, at most 0.5 mm or three widths apart, with no other copper between them.
+  - If the names match, such as `USB_DP` and `USB_DN`, a quarter of the shorter net has to be beside the other one.
+  - If they don't, it takes half of both nets, 5 mm or more, and the same width. Neither may be beside a third signal, as on a bus. Ground and supplies don't count.
+  - Two nets that nearly are a pair have the reason why they aren't.
+
+**In the code:** `Patterns` is in `patterns.rs`. `Elements` in `elements.rs` has the pieces of the board, and `openings.rs` finds the openings in its planes. `extract_trace_path` in `path.rs` finds the way, on the graph of `net_graph.rs`. Ground is in `reference.rs`. All are in `engine/pcb_features/src`.
 
 ## 2. Cut across the trace
 

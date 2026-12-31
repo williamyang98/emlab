@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use super::{
     PageSubTab, PcbImportPage,
     draw::{BoardColors, around},
+    levels::draw_near_miss,
     overlay::BoardView,
+    patterns::PatternView,
     search::Bounds,
 };
 use crate::{
@@ -25,6 +27,7 @@ pub(super) enum Level {
     #[default]
     Board,
     Elements,
+    Patterns,
 }
 
 /// What can be shown and hidden, in the order of the list.
@@ -243,6 +246,7 @@ pub(super) struct LevelView {
     pub(super) clicked: Vec<ElementId>,
     /// One of [`Elements::near_misses`].
     pub(super) near_miss: Option<usize>,
+    pub(super) patterns: PatternView,
 }
 
 impl LevelView {
@@ -259,6 +263,7 @@ impl LevelView {
         self.selected = None;
         self.near_miss = None;
         self.clicked.clear();
+        self.patterns.clear_selection();
     }
 
     /// Selects `id` from a list.
@@ -304,7 +309,7 @@ impl PcbImportPage {
         self.sub_tab == PageSubTab::Inspector && self.levels.level == Level::Elements
     }
 
-    /// Finds the elements when they are first looked at. Call it in each frame.
+    /// Finds the elements when they are first looked at, or patterns that were made from them. Call it in each frame.
     pub(super) fn poll_elements(&mut self, ctx: &egui::Context) {
         if let Some(result) = self.levels.running.as_mut().and_then(JobHandle::try_take) {
             self.levels.running = None;
@@ -314,7 +319,7 @@ impl PcbImportPage {
             }
         }
         let is_missing = self.levels.found.is_none() && self.levels.running.is_none() && self.levels.error.is_none();
-        if self.shows_elements() && is_missing {
+        if (self.shows_elements() || self.shows_patterns()) && is_missing {
             let ctx = ctx.clone();
             let job = submit_with(Priority::First, FindElements { board: self.board.clone().into() });
             self.levels.running = Some(job.on_done(move || ctx.request_repaint()));
@@ -391,10 +396,7 @@ impl PcbImportPage {
         }
         if let Some(miss) = self.levels.near_miss.and_then(|i| found.elements.near_misses.get(i)) {
             let z = height(miss.layer.unwrap_or(rows.last().copied().unwrap_or(0)));
-            if let Some(at) = (view.project)([miss.at[0], miss.at[1], z]) {
-                painter.circle_stroke(at, 12.0, Stroke::new(2.5, colors.plane_gap));
-                painter.circle_filled(at, 2.5, colors.plane_gap);
-            }
+            draw_near_miss(painter, colors, view, miss.at, z);
         }
     }
 

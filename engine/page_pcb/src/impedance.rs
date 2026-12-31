@@ -11,7 +11,7 @@ use super::{
     BOARD_MIN_WIDTH, InspectorLeftTab, PcbImportPage, overlay::GapShape, ports::Ports,
     search::Bounds, timeline::{self, Stop},
 };
-use pcb_features::{SignalNets, TraceFeatures, plane_nets, reference::is_ground_name, reference_nets};
+use pcb_features::{ChosenBy, PairMiss, SignalNets, TraceFeatures, plane_nets, reference::is_ground_name, reference_nets};
 use pcb_impedance::{
     ImpedanceError, LumpedPlan, PlanTrace, ProfileConfig, TraceAnalysis, TraceProfileResults, TraceSection, TraceSegment,
     ViaField,
@@ -209,14 +209,12 @@ impl PcbImportPage {
     pub(super) fn auto_select_nets(&mut self) {
         self.ports = Ports::default();
         let nets = self.signal_nets();
-        for net in &nets {
-            if let Some((partner, true)) = pair_partner(&nets, net) {
-                self.mode = TraceMode::Differential;
-                self.net_primary = net.clone();
-                self.net_secondary = partner;
-                self.target_z0_ohms = 100.0;
-                return;
-            }
+        let pairs = &self.patterns.pairs;
+        if let Some(pair) = pairs.iter().find(|pair| pair.chosen_by == ChosenBy::Names).or(pairs.first()) {
+            self.mode = TraceMode::Differential;
+            [self.net_primary, self.net_secondary] = pair.nets.clone();
+            self.target_z0_ohms = 100.0;
+            return;
         }
         self.mode = TraceMode::SingleEnded;
         self.net_primary = nets.first().cloned().unwrap_or_default();
@@ -372,19 +370,24 @@ impl PcbImportPage {
             let nets = self.signal_nets();
             let net_before = self.net_primary.clone();
             let (label, help) = if is_pair {
-                ("Net +", "The positive net of the pair. Its partner is picked if the names match.")
+                ("Net +", "The positive net of the pair. Its partner is picked if one was found beside it.")
             } else {
                 ("Net", "The net whose trace is followed from end to end, through its vias")
             };
             net_row(ui, label, help, &nets, &mut self.net_primary);
             if is_pair {
                 if self.net_primary != net_before
-                    && let Some((partner, _)) = pair_partner(&nets, &self.net_primary)
+                    && let Some(pair) = self.patterns.pair_of(&self.net_primary)
+                    && let Some(partner) = pair.nets.iter().find(|net| **net != self.net_primary)
                 {
-                    self.net_secondary = partner;
+                    self.net_secondary = partner.clone();
                 }
                 let help = "The negative net of the pair. It has to run beside the positive one.";
                 net_row(ui, "Net −", help, &nets, &mut self.net_secondary);
+                let is_chosen = |miss: &&PairMiss| miss.nets.contains(&self.net_secondary);
+                if let Some(miss) = self.patterns.misses_of(&self.net_primary).find(is_chosen) {
+                    ui.add(egui::Label::new(egui::RichText::new(format!("Not found as a pair: {}.", miss.reason)).weak()).wrap());
+                }
             }
             self.ports_ui(ui);
             ui::setting_row(
@@ -544,15 +547,6 @@ impl PcbImportPage {
     }
 }
 
-/// The other net of a pair by the usual names, and whether `net` is the positive one.
-pub(super) fn pair_partner(nets: &[String], net: &str) -> Option<(String, bool)> {
-    [("+", "-"), ("_DP", "_DN"), ("_P", "_N")].iter().find_map(|(pos, neg)| {
-        let as_negative = || net.strip_suffix(neg).map(|name| (format!("{name}{pos}"), false));
-        let as_positive = net.strip_suffix(pos).map(|name| (format!("{name}{neg}"), true));
-        as_positive.or_else(as_negative).filter(|(partner, _)| nets.contains(partner))
-    })
-}
-
 fn net_row(ui: &mut egui::Ui, label: &str, help: &str, nets: &[String], net: &mut String) {
     ui::setting_row(ui, label, help, |ui| {
         egui::ComboBox::from_id_salt(label)
@@ -564,19 +558,4 @@ fn net_row(ui: &mut egui::Ui, label: &str, help: &str, nets: &[String], net: &mu
             })
             .response
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn partner_nets_are_found_by_name() {
-        let nets = ["/D+", "/D-", "CLK_P", "RX_N", "RX_P", "USB_DN", "USB_DP"].map(String::from);
-        let partner = |net| pair_partner(&nets, net);
-        assert_eq!(partner("/D+"), Some(("/D-".into(), true)));
-        assert_eq!(partner("USB_DN"), Some(("USB_DP".into(), false)));
-        assert_eq!(partner("RX_P"), Some(("RX_N".into(), true)));
-        assert_eq!(partner("CLK_P"), None, "it has no partner on the board");
-    }
 }

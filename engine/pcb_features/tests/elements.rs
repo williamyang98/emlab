@@ -6,47 +6,23 @@
 //! SAVE_RESULTS=1 cargo test --release -p pcb_features --test elements
 //! ```
 
+mod common;
+
 use std::{
     collections::BTreeMap,
     f64::consts::{FRAC_PI_2, FRAC_PI_6},
     fmt::Write as _,
-    fs,
-    path::{Path, PathBuf},
-    sync::LazyLock,
 };
+
+use common::{OLIMEX, compare, is_same, mm, moved, two_layers_from_gerber, two_layers_from_kicad};
 
 use pcb_features::{
     ElementId, ElementUse, Elements, NearMiss, Opening, PlaneAt, Source, TraceConfig, TraceFeatures, TraceSetup, UseKind,
 };
-use pcb_import::{
-    BadFiles, CopperFeature, CopperShape, DrillHole, FeatureRole, PcbBoard, Polarity, load_gerber_dir, load_kicad_pcb,
-};
+use pcb_import::{CopperFeature, CopperShape, DrillHole, FeatureRole, PcbBoard, Polarity};
 
-/// The saved text has 4 digits after the point (mm and mm²), and the last one may be rounded either way.
-const TOLERANCE: f64 = 1.5e-4;
 /// Stackup row of the first plane of the demo boards.
 const PLANE: usize = 2;
-
-static OLIMEX: LazyLock<PcbBoard> =
-    LazyLock::new(|| load_gerber_dir(&data("olimex_esp32_poe_m2/gerbers"), None, BadFiles::Reject).unwrap());
-
-fn data(path: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/boards").join(path)
-}
-
-fn two_layers_from_gerber() -> PcbBoard {
-    load_gerber_dir(&data("via_2_layer_differential/output"), None, BadFiles::LeaveOut).unwrap()
-}
-
-fn two_layers_from_kicad() -> PcbBoard {
-    let name = "via_2_layer_differential.kicad_pcb";
-    let text = fs::read_to_string(data("via_2_layer_differential").join(name)).unwrap();
-    load_kicad_pcb(name, &text, None, BadFiles::LeaveOut).unwrap()
-}
-
-fn mm(at: [f64; 2]) -> [f64; 2] {
-    at.map(|v| v * 1e-3)
-}
 
 /// From one corner to the other (mm).
 fn pour(min: [f64; 2], max: [f64; 2], net: &str) -> CopperFeature {
@@ -375,36 +351,6 @@ fn every_element_can_be_clicked_and_has_a_source() {
     }
 }
 
-/// Turned by `angle_rad`, then mirrored at the x axis or not, and moved (metres).
-fn moved(board: &PcbBoard, angle_rad: f64, mirrored: bool, by: [f64; 2]) -> PcbBoard {
-    let sign = if mirrored { -1.0 } else { 1.0 };
-    let (sin, cos) = angle_rad.sin_cos();
-    let place = |[x, y]: [f64; 2]| [x * cos - y * sin + by[0], sign * (x * sin + y * cos) + by[1]];
-    let mut board = board.clone();
-    for feat in board.layers.iter_mut().flat_map(|layer| &mut layer.features) {
-        match &mut feat.shape {
-            CopperShape::Segment { a, b, .. } => [*a, *b] = [*a, *b].map(place),
-            CopperShape::Circle { center, .. } => *center = place(*center),
-            CopperShape::Arc { center, start_rad, sweep_rad, .. } => {
-                *center = place(*center);
-                *start_rad = sign * (*start_rad + angle_rad);
-                *sweep_rad *= sign;
-            }
-            CopperShape::RoundedRect { center, rotation_rad, .. } => {
-                *center = place(*center);
-                *rotation_rad = sign * (*rotation_rad + angle_rad);
-            }
-            CopperShape::Polygon { outer, holes } => {
-                outer.iter_mut().chain(holes.iter_mut().flatten()).for_each(|p| *p = place(*p));
-            }
-        }
-    }
-    for drill in &mut board.drills {
-        drill.center = place(drill.center);
-    }
-    board
-}
-
 #[test]
 fn a_turned_mirrored_or_moved_board_has_the_same_elements() {
     let board = &*OLIMEX;
@@ -515,17 +461,6 @@ fn can_be_saved_as_json() {
     assert_eq!(loaded.to_text(&board), found.to_text(&board));
 }
 
-/// Whether two lines have the same words, and numbers within [`TOLERANCE`].
-fn is_same(a: &str, b: &str) -> bool {
-    let words = |line: &str| -> Vec<String> { line.split([' ', '=', ',', ':', 'x']).map(str::to_owned).collect() };
-    let (a, b) = (words(a), words(b));
-    a.len() == b.len()
-        && a.iter().zip(&b).all(|(a, b)| match (a.parse::<f64>(), b.parse::<f64>()) {
-            (Ok(x), Ok(y)) => (x - y).abs() <= TOLERANCE,
-            _ => a == b,
-        })
-}
-
 /// With one line for all traces, pads and so on of a net on a layer, as a real board has thousands.
 fn summary(board: &PcbBoard, found: &Elements) -> String {
     let mut sums: BTreeMap<[&str; 3], (usize, f64)> = BTreeMap::new();
@@ -553,25 +488,6 @@ fn summary(board: &PcbBoard, found: &Elements) -> String {
     out
 }
 
-fn compare(name: &str, now: &str) {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/saved_elements").join(format!("{name}.txt"));
-    if std::env::var_os("SAVE_RESULTS").is_some() {
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(&file, now).unwrap();
-        return;
-    }
-    let saved = fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-    let (saved, now): (Vec<&str>, Vec<&str>) = (saved.lines().collect(), now.lines().collect());
-    for i in 0..saved.len().max(now.len()) {
-        let [saved, now] = [&saved, &now].map(|lines| lines.get(i).copied().unwrap_or("nothing"));
-        assert!(
-            is_same(saved, now),
-            "{name}, line {}\n  saved: {saved}\n  now:   {now}\nIf that is meant to be, see the top of this file",
-            i + 1
-        );
-    }
-}
-
 #[test]
 fn whole_boards_have_the_saved_elements() {
     for (name, board) in [
@@ -579,7 +495,7 @@ fn whole_boards_have_the_saved_elements() {
         ("demo_pair", PcbBoard::demo_4layer_differential()),
         ("two_layers", two_layers_from_kicad()),
     ] {
-        compare(name, &Elements::find(&board).to_text(&board));
+        compare(&format!("saved_elements/{name}"), &Elements::find(&board).to_text(&board));
     }
-    compare("olimex", &summary(&OLIMEX, &Elements::find(&OLIMEX)));
+    compare("saved_elements/olimex", &summary(&OLIMEX, &Elements::find(&OLIMEX)));
 }

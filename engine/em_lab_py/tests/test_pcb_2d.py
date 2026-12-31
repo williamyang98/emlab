@@ -592,6 +592,22 @@ def test_elements_of_a_board() -> None:
     assert [via["joins"] for via in json.loads(found.to_json())["vias"]] == [[0, 6], [2, 4], [2, 4]]
 
 
+def test_pairs_of_a_board() -> None:
+    fixture = Path(__file__).parents[3] / "data/boards/olimex_esp32_poe_m2/gerbers"
+    board = pcb_import.PcbBoard.from_gerber_dir(fixture)
+    found = board.patterns()
+    assert found.pairs == [("/D+", "/D-"), ("/RD+", "/RD-"), ("/TD+", "/TD-")]
+    assert found.pair_of("/TD-") == ("/TD+", "/TD-")
+    assert found.pair_of("/GPIO0") is None
+    # The two of a bus that are beside each other for longest
+    assert "L3 at=5.735,62.7358: /GPIO19\\EMAC_TXD0(RMII) is also beside /GPIO22" in str(found)
+    # Down to the elements
+    traces = json.loads(board.elements().to_json())["traces"]
+    usb = json.loads(found.to_json())["pairs"][0]
+    parts = [part for stretch in usb["stretches"] for part in stretch["parts"]]
+    assert all([traces[i]["net"] for i in part["traces"]] == usb["nets"] for part in parts)
+
+
 def test_trace_between_chosen_pins() -> None:
     fixture = Path(__file__).parents[3] / "data/boards/olimex_esp32_poe_m2/gerbers"
     board = pcb_import.PcbBoard.from_gerber_dir(fixture)

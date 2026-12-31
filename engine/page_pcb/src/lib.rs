@@ -25,6 +25,7 @@ mod level_tests;
 mod levels;
 mod load;
 mod overlay;
+mod patterns;
 mod plots;
 mod ports;
 pub mod preview3d;
@@ -43,6 +44,7 @@ use visualiser_ui::{
     scene_viewport::SceneViewport, solver_report::report_solver, ui::{self, Tone, ViewBar, ViewTab},
 };
 
+use pcb_features::{Elements, Patterns};
 use pcb_impedance::ProfileConfig;
 use pcb_import::{CopperShape, FeatureRole, PcbBoard, Polarity};
 use canvas::HoveredItem;
@@ -146,6 +148,8 @@ pub struct PcbImportPage {
     highlight_trace: bool,
     search: BoardSearch,
     levels: LevelView,
+    /// Which nets are pairs.
+    patterns: Patterns,
     /// Moves the view to this part of the board in the next frame.
     focus: Option<Bounds>,
     /// The same for the 2D view, until it is open.
@@ -267,6 +271,7 @@ impl PcbImportPage {
             highlight_trace: true,
             search: BoardSearch::default(),
             levels: LevelView::default(),
+            patterns: Patterns::default(),
             focus: None,
             focus_2d: None,
             hovered_item: None,
@@ -358,6 +363,7 @@ impl PcbImportPage {
         self.search = BoardSearch::of_board(&self.board);
         self.clear_highlight();
         self.levels.reset();
+        self.patterns = Patterns::find(&self.board, &Elements::copper_of(&self.board));
         self.focus = None;
         self.focus_2d = None;
         self.preview3d.set_iso();

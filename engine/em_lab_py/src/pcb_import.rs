@@ -14,7 +14,7 @@ use pcb_3d::{
     build_fdtd_scene as rust_build_fdtd_scene,
 };
 use pcb_features::{
-    CopperPart, CutCopper, CutLine, Elements, PathCoverage, ReferenceNets, SignalNets, TraceConfig, TraceSetup,
+    CopperPart, CutCopper, CutLine, Elements, PathCoverage, Patterns, ReferenceNets, SignalNets, TraceConfig, TraceSetup,
     extract_trace_path, net_pins, plane_nets, reference_nets,
 };
 use pcb_impedance::{
@@ -159,6 +159,14 @@ impl PyPcbBoard {
         })
     }
 
+    /// What belongs together by its shape: the traces that run as a pair, found by how close they run and by their names.
+    fn patterns(&self, py: Python<'_>) -> PyPatterns {
+        py.detach(|| {
+            let inner = Patterns::find(&self.inner, &Elements::copper_of(&self.inner));
+            PyPatterns { text: inner.to_text(&self.inner), inner }
+        })
+    }
+
     #[getter]
     fn name(&self) -> &str {
         &self.inner.name
@@ -230,6 +238,42 @@ impl PyElements {
                 ("openings", found.openings.len().to_string()),
             ],
         )
+    }
+}
+
+/// What belongs together on a board by its shape, found without knowing which trace is asked for. It has the pairs so far.
+///
+/// `print` it for one line for each pair and each stretch of it, in millimetres, and last what is nearly one and why not.
+#[pyclass(name = "Patterns", module = "em_lab.pcb_import", frozen)]
+pub struct PyPatterns {
+    inner: Patterns,
+    text: String,
+}
+
+#[pymethods]
+impl PyPatterns {
+    /// The nets of each pair, the positive one first if their names say which it is.
+    #[getter]
+    fn pairs(&self) -> Vec<(String, String)> {
+        self.inner.pairs.iter().map(|pair| pair.nets.clone().into()).collect()
+    }
+
+    /// The pair that `net` is one of, as in `pairs`.
+    fn pair_of(&self, net: &str) -> Option<(String, String)> {
+        self.inner.pair_of(net).map(|pair| pair.nets.clone().into())
+    }
+
+    /// All of them in metres, with the trace segments of `PcbBoard.elements()` that they were made from.
+    fn to_json(&self) -> PyResult<String> {
+        serde_json::to_string_pretty(&self.inner).map_err(|e| value_err(e.to_string()))
+    }
+
+    fn __str__(&self) -> &str {
+        &self.text
+    }
+
+    fn __repr__(&self) -> String {
+        class_repr("Patterns", &[("pairs", self.inner.pairs.len().to_string())])
     }
 }
 
@@ -1893,6 +1937,7 @@ impl PyTdrDifference {
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyPcbBoard>()?;
     m.add_class::<PyElements>()?;
+    m.add_class::<PyPatterns>()?;
     m.add_class::<PyTraceConfig>()?;
     m.add_class::<PyCrossSectionConfig>()?;
     m.add_class::<PySliceResult>()?;

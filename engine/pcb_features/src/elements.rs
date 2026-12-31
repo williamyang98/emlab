@@ -193,6 +193,11 @@ impl Elements {
         Self::copper(board, Some(net))
     }
 
+    /// The traces, areas and vias of all nets, without the planes and openings.
+    pub fn copper_of(board: &PcbBoard) -> Self {
+        Self::copper(board, None)
+    }
+
     fn copper(board: &PcbBoard, only: Option<&str>) -> Self {
         let mut found = Self::default();
         for layer in &board.layers {
@@ -355,7 +360,7 @@ fn number(value: f64) -> String {
     if text == "-0" { "0".to_owned() } else { text.to_owned() }
 }
 
-fn mm(value_m: f64) -> String {
+pub(crate) fn mm(value_m: f64) -> String {
     number(value_m * 1e3)
 }
 
@@ -363,7 +368,7 @@ fn mm2(value_m2: f64) -> String {
     number(value_m2 * 1e6)
 }
 
-fn place(at_m: [f64; 2]) -> String {
+pub(crate) fn place(at_m: [f64; 2]) -> String {
     at_m.map(mm).join(",")
 }
 

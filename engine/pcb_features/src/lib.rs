@@ -3,9 +3,11 @@
 //!
 //! 1. [`Elements`] are the pieces of the board: trace segments, pads, vias, planes and the openings in them. They don't
 //!    depend on the trace.
-//! 2. [`TraceConfig`] says which trace, over which ground, and what is asked of it.
-//! 3. [`TraceSetup`] is the path of the trace or of the two of a pair, with its ports.
-//! 4. [`TraceFeatures::find`] measures the lines, vias, pads, branches and gaps in the planes along it.
+//! 2. [`Patterns`] are elements that belong together by their shape, such as the two traces of a pair. They don't depend
+//!    on the trace either.
+//! 3. [`TraceConfig`] says which trace, over which ground, and what is asked of it.
+//! 4. [`TraceSetup`] is the path of the trace or of the two of a pair, with its ports.
+//! 5. [`TraceFeatures::find`] measures the lines, vias, pads, branches and gaps in the planes along it.
 //!
 //! Everything is public and can be saved as JSON, so a script can change what was found, or make it without a board file.
 //! No solver is known here. `pcb_impedance` and `pcb_3d` solve the features, each in its own way.
@@ -18,6 +20,7 @@ pub mod features;
 mod net_graph;
 pub mod openings;
 pub mod path;
+pub mod patterns;
 pub mod plane_gaps;
 pub mod reference;
 pub mod setup;
@@ -34,6 +37,7 @@ pub use path::{
     Branch, BranchPiece, PathCoverage, PathPad, TracePath, TracePathItem, TraceSpan, ViaJump, extract_path_between,
     extract_trace_path, net_pins,
 };
+pub use patterns::{ChosenBy, Pair, PairMiss, PairPart, PairStretch, Patterns};
 pub use plane_gaps::PlaneGap;
 pub use reference::{ReferenceNets, plane_nets, reference_nets};
 pub use setup::{PortLead, TraceConfig, TracePort, TraceSetup};
