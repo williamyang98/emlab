@@ -1,9 +1,10 @@
 use faer::Mat;
 use faer::sparse::{SparseColMat, SymbolicSparseColMat};
+use sparse_cholesky::Cholesky;
 
 use crate::{
     EPSILON_0, ElectrostaticError, OuterBoundary, Problem2d, Solution2d,
-    cholesky::{Cholesky, grid_order},
+    grid_order::grid_order,
     solution::node_charge_from,
 };
 
@@ -34,7 +35,7 @@ impl FactorizedSolver {
         if !free_to_node.is_empty() {
             let matrix = assemble_matrix(&problem, &node_to_free, free_to_node.len())?;
             let order = grid_order(problem.grid().mx(), problem.grid().my(), &node_to_free);
-            cholesky = Some(Cholesky::new(&matrix, &order)?);
+            cholesky = Some(Cholesky::new(&matrix, Some(&order)).map_err(ElectrostaticError::Factorisation)?);
         }
         Ok(Self { problem, node_to_free, free_to_node, cholesky })
     }
@@ -52,7 +53,7 @@ impl FactorizedSolver {
         let mut cholesky = None;
         if let Some(template) = &template.cholesky {
             let matrix = assemble_matrix(&problem, &node_to_free, free_to_node.len())?;
-            cholesky = Some(template.of_same_pattern(&matrix)?);
+            cholesky = Some(template.of_same_pattern(&matrix).map_err(ElectrostaticError::Factorisation)?);
         }
         Ok(Self { problem, node_to_free, free_to_node, cholesky })
     }

@@ -1,0 +1,110 @@
+# Power on a Board
+
+How `pcb_import::power` finds what happens when current flows through an imported board: the voltage drop, how the current
+spreads over planes and vias, the power that is lost, and how hot that makes the board. It uses `engine/sheet_25d`, which
+solves the steady flow in thin sheets and knows no boards.
+
+## In short
+
+Put a current or a voltage on pins, such as 3 A into `J1.1` and 0 V at `J2.1`. Everything else is a result:
+
+```rust
+let config = PowerConfig::inject(3.0, Place::pin("J1.1"), Place::pin("J2.1"));
+let results = power::analyze(&board, &config)?;
+```
+
+| Result | What it says |
+| --- | --- |
+| `terminals` | Voltage and current of each pin, so also the drop and the resistance between two |
+| `vias` | Current, limit, power and temperature of each via, with the busiest first |
+| `layers` | Voltage and current density all over each net |
+| `heat` | Temperature of each layer, the hottest place, and how much heat leaves at the top and bottom |
+| `problems` | The limits that are broken: temperature, current of a via, voltage drop, or a board that heats up without end |
+| `headroom` | How many times larger the currents could be before the first limit |
+
+The supply of the [Olimex board](#how-close-it-is) takes about 2 s.
+
+## On the page
+
+The Power tab of PCB Import does the same without code:
+
+1. Click the pad where the current goes in, then the one where it comes out. Any other copper works too, as if a probe touched
+   it. The lists beside the board pick pins by name. Both places have to be on the same net.
+2. Set the current, or the voltage between the two, and press Calculate.
+3. Pick a map above the board: the voltage, the current density or the temperature. The pointer reads its value.
+
+The rings of the vias are green up to 80 % of their limit, yellow up to it, and red above. A click on a via or on a row of the
+problems shows it on the board. Cooling, limits and the plating of the vias are in Cooling and Limits.
+
+The map of the temperature is that of the upper layer that is shown, since each layer covers the whole board. The other
+two show the layers through each other. The scale of the current density is logarithmic, from its peak down to a hundredth. It leaves out the
+0.2 % of the copper with the most, as the peak has no limit at a sharp corner.
+
+`analyze` runs as a job, `AnalyzePower`, so the window stays free. The tab only fills in a `PowerConfig` and shows the `PowerResults`.
+
+## The current
+
+**Each layer is a flat sheet.** Copper is about 35 µm thick, and hardly any of it is narrower than 100 µm, so the voltage is the
+same through its thickness. That leaves $\nabla \cdot (\sigma t\, \nabla V) = 0$ on each layer, and vias join the layers.
+
+**The cells know how wide the copper is.** The sheet is cut into cells of 0.1 mm, but copper rarely ends between two of them. So the
+conductance from a cell to the next is that of a whole cell, times how much of the line between them copper covers. This
+is measured exactly, from the shapes of the board. The resistance of a trace is then exact at any angle, even if it is narrower
+than a cell. Counting each cell as copper or not was up to 14 % off on the Olimex board.
+
+**A gap has to be wider than 1.42 cells**, which is the diagonal of one. A narrower gap within a net may be bridged. Two nets never
+touch, as each has cells of its own.
+
+**A via touches a layer along its rim.** The current spreads out from there evenly, so the first cells around it follow the formula
+for a ring instead of a straight line. Without that, the result would depend on the size of the cells. Between two layers, the via is
+the resistance of its barrel. `DrillHole::drill_diameter_m` is taken to be the outside of the barrel, and its copper is 20 µm thick
+unless `plating_m` says otherwise.
+
+**A pin has one voltage all over its pad**, since solder and the lead of the part carry the current across it.
+
+**The matrix is solved directly**, with a sparse Cholesky factorisation. Iterating with multigrid took about as long, and
+only needs less memory on far larger boards.
+
+## The heat
+
+Heat follows the same equation as current, with the temperature in place of the voltage. So the same solver finds it, with
+other sheets:
+
+- **Every layer covers the whole board**, with the copper of all nets and the dielectric next to it.
+- **Heat gets from layer to layer** through the dielectric, and through all plated holes. That is how stitching vias
+  and a ground plane cool a part.
+- **It leaves to the air** at the top and the bottom, by `to_air_w_m2k` for each square metre and degree. The edges of the board don't
+  count.
+- **It comes from** the current in the copper, vias and series parts, and from `sources`, such as a regulator.
+
+Warm copper resists more: 0.39 % for each degree. So the current and the temperature are solved in turn until no place
+changes by more than 0.05 K. If each round changes more than the one before, the board would heat up without end, which is
+`Problem::Runaway`.
+
+## What to be careful with
+
+- **The air decides most.** `to_air_w_m2k` is 10 by default, but 5 to 15 are all possible in still air, and a fan gives far more. The
+  temperature rise is nearly in proportion to it. Try both ends of the range before trusting a temperature.
+- **The limit of a via is a rule of thumb.** Without `via_current_a`, it is the current of IPC-2221 for a rise of 10 K, which doesn't
+  know the planes that cool the via. The temperature in the results does.
+- **The peak of the current density has no limit at a sharp inner corner.** Smaller cells give a higher one. Its map shows where
+  the current crowds, but compare the temperature with a limit instead.
+- **Narrow traces need small cells for the temperature.** With cells of 0.4 mm, a trace of 0.25 mm was 8 % less warm than with 0.1 mm.
+  With 0.2 mm, the default, it was within 1 %.
+- **Left out:** the housings and heat sinks of parts, other boards and the case nearby, the wind of a fan along the board, and
+  anything that changes over time. Holes that aren't plated count as board.
+
+## How close it is
+
+| Compared with | Largest difference |
+| --- | --- |
+| Formula of a straight trace, at any angle and width | 0.1 % |
+| Formula of the corner of a trace | 0.5 % |
+| Formula of a round contact, from a tenth of a cell to 4 cells in radius | 1.5 % |
+| Trace, via and trace, added up by hand | 1.4 % |
+| Formula of a cooling fin, for the heat along a board | 1.6 % |
+| Olimex board, 3.3 V supply and ground: cells of 0.1 and 0.05 mm | 0.1 % |
+
+In all of them, the power that goes in, the power lost in the copper and the heat that leaves to the air are the same to 0.1 %.
+
+No case is compared with a measurement or another solver yet, see [what is left to do](../todo/board_power).

@@ -8,7 +8,7 @@ use visualiser_ui::{
 };
 
 use super::{
-    BOARD_MIN_WIDTH, InspectorLeftTab, PcbImportPage, overlay::GapShape, ports::Ports,
+    BOARD_MIN_WIDTH, BoardTab, InspectorLeftTab, PcbImportPage, overlay::GapShape, ports::Ports,
     search::Bounds, timeline::{self, Stop},
 };
 use crate::{
@@ -316,7 +316,7 @@ impl PcbImportPage {
                 .min_size(270.0)
                 .leave(220.0)
                 .show(ui, |ui| self.plots_ui(ui));
-            ui::main_area(ui, |ui| self.board_canvas_ui(ui, true));
+            ui::main_area(ui, |ui| self.board_canvas_ui(ui, BoardTab::Trace));
         });
     }
 

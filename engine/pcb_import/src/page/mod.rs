@@ -4,6 +4,7 @@
 //!   netlist connectivity, and dielectric stackup.
 //! - **Impedance (2D/2.5D)** & **2D Cross-Section**: optional fast CPU solver tabs attached to the
 //!   imported [`PcbBoard`].
+//! - **Power**: what a current between two pins does to the board.
 
 mod canvas;
 mod details;
@@ -20,6 +21,10 @@ mod load;
 mod overlay;
 mod plots;
 mod ports;
+mod power;
+mod power_map;
+#[cfg(all(test, feature = "screenshots", not(target_arch = "wasm32")))]
+mod power_tests;
 mod results;
 mod search;
 mod timeline;
@@ -44,6 +49,7 @@ use field_view::CutFields;
 use impedance::{RunningProfile, TraceMode};
 use plots::PlotTab;
 use ports::Ports;
+use power::PowerTab;
 use results::Profiles;
 use search::{BoardSearch, Bounds};
 
@@ -57,7 +63,16 @@ enum PageSubTab {
     Inspector,
     Fdtd3d,
     Impedance,
+    Power,
     Slice2d,
+}
+
+/// What the board is shown for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BoardTab {
+    Inspector,
+    Trace,
+    Power,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,6 +214,8 @@ pub struct PcbImportPage {
     timeline_margins: [f32; 2],
     viewport: Viewport2d,
 
+    power: PowerTab,
+
     // 2D board pan/zoom state (board coords in metres)
     view_center: [f64; 2],
     view_scale: f64,
@@ -300,6 +317,7 @@ impl PcbImportPage {
             field_kind: None,
             timeline_margins: timeline::DEFAULT_MARGINS,
             viewport: Viewport2d::default(),
+            power: PowerTab::default(),
             view_center: [0.0, 0.0],
             view_scale: 40_000.0,
             needs_fit: true,
@@ -357,12 +375,14 @@ impl PcbImportPage {
         self.needs_fit = true;
         self.preview3d.invalidate();
         self.auto_select_nets();
+        self.power.set_board(&self.board);
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
         self.handle_dropped_files(ui.ctx());
         self.poll_async_load(ui.ctx());
         self.poll_analysis(ui.ctx());
+        self.power.poll();
 
         if self.pending_send_to_fdtd {
             self.pending_send_to_fdtd = false;
@@ -374,6 +394,7 @@ impl PcbImportPage {
             ViewTab::new(PageSubTab::Inspector, "Board Inspector"),
             ViewTab::new(PageSubTab::Fdtd3d, "3D FDTD"),
             ViewTab::new(PageSubTab::Impedance, "Impedance (2D/2.5D)"),
+            ViewTab::new(PageSubTab::Power, "Power"),
             ViewTab::new(PageSubTab::Slice2d, "2D Cross-Section"),
         ];
         let picked = ViewBar::new("pcb_import:view_bar", &tabs)
@@ -381,8 +402,8 @@ impl PcbImportPage {
             .show(ui, self.sub_tab, &self.profiler, |_, _| ());
         if let Some(tab) = picked.filter(|tab| *tab != self.sub_tab) {
             self.sub_tab = tab;
-            if tab == PageSubTab::Impedance {
-                // Its own trace stands out there
+            if matches!(tab, PageSubTab::Impedance | PageSubTab::Power) {
+                // Its own trace or net stands out there
                 self.clear_highlight();
             }
         }
@@ -397,10 +418,12 @@ impl PcbImportPage {
                 PageSubTab::Inspector => self.standalone_inspector_ui(ui),
                 PageSubTab::Fdtd3d => self.fdtd3d_tab_ui(ui, render_state),
                 PageSubTab::Impedance => self.impedance_tab_ui(ui),
+                PageSubTab::Power => self.power_tab_ui(ui),
                 PageSubTab::Slice2d => self.field_view_ui(ui),
             }
         });
         report_solver(ui.ctx(), || self.report());
+        report_solver(ui.ctx(), || self.power_report());
     }
 }
 

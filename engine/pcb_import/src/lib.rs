@@ -23,6 +23,7 @@ mod net_graph;
 mod patches;
 pub mod path;
 pub mod plane_gaps;
+pub mod power;
 pub mod profile;
 pub mod reference;
 pub mod slicer;
@@ -49,7 +50,7 @@ pub use geometry::{CopperFeature, CopperShape, CutInterval, FeatureRole, Polarit
 pub use gerber::{GerberFileFunction, Outline, ParsedGerber, parse_gerber};
 pub use highlight::Highlight;
 pub use kicad::load_kicad_pcb;
-pub use jobs::{PlanTrace, register_jobs};
+pub use jobs::{AnalyzePower, PlanTrace, register_jobs};
 pub use path::{
     Branch, BranchPiece, PathCoverage, PathPad, TracePath, TracePathItem, TraceSpan, ViaJump, extract_path_between, extract_trace_path,
     net_pins,

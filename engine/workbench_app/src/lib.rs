@@ -28,6 +28,7 @@ mod tests {
             "2D solve",
             "Hatched planes",
             "Part of hatched planes",
+            "find what a current does to a board",
             "measure what the sizes of a via do",
             "plan a trace",
             "prepare the via optimiser",

@@ -1,10 +1,12 @@
 //! The board in 2D or 3D: drawing it, moving the view, and picking what is under the cursor.
 
+use std::collections::HashMap;
+
 use egui::{Pos2, Rect, Sense, Stroke, Vec2};
 use visualiser_ui::ui;
 
 use super::{
-    PcbImportPage, ViewMode,
+    BoardTab, PcbImportPage, ViewMode,
     draw::{BoardColors, draw_copper_shape, draw_label_pill, draw_scale_bar, fill_polygon, layer_color},
     overlay::BoardView,
 };
@@ -52,8 +54,12 @@ impl PcbImportPage {
     }
 
     /// The board under a bar with its tools. It fills the area.
-    pub(super) fn board_canvas_ui(&mut self, ui: &mut egui::Ui, show_solver_overlay: bool) {
-        let side = if self.view_mode == ViewMode::View3d {
+    pub(super) fn board_canvas_ui(&mut self, ui: &mut egui::Ui, tab: BoardTab) {
+        let (is_inspector, is_trace) = (tab == BoardTab::Inspector, tab == BoardTab::Trace);
+        let is_power = tab == BoardTab::Power;
+        // The maps of the Power tab are flat
+        let is_3d = self.view_mode == ViewMode::View3d && !is_power;
+        let side = if is_3d {
             "3D View"
         } else if self.flip_bottom {
             "Bottom View"
@@ -63,10 +69,14 @@ impl PcbImportPage {
         let title = format!("{} — {side}", self.board.name);
         ui::title_bar(ui, &title, |ui| {
             // From the right
-            ui.selectable_value(&mut self.view_mode, ViewMode::View3d, "3D");
-            ui.selectable_value(&mut self.view_mode, ViewMode::View2d, "2D");
+            if is_power {
+                self.map_picker_ui(ui);
+            } else {
+                ui.selectable_value(&mut self.view_mode, ViewMode::View3d, "3D");
+                ui.selectable_value(&mut self.view_mode, ViewMode::View2d, "2D");
+            }
             ui.separator();
-            if self.view_mode == ViewMode::View3d {
+            if is_3d {
                 if ui.button("Side").clicked() {
                     self.preview3d.set_side();
                 }
@@ -79,7 +89,7 @@ impl PcbImportPage {
                 if ui.button("Iso").clicked() {
                     self.preview3d.set_iso();
                 }
-                self.trace_button_ui(ui, show_solver_overlay);
+                self.trace_button_ui(ui, is_trace);
                 ui.separator();
                 let mut diel_pct = (self.preview3d.dielectric_alpha * 100.0).round();
                 if ui
@@ -113,7 +123,7 @@ impl PcbImportPage {
                 if ui.button("Fit").on_hover_text("Show the whole board").clicked() {
                     self.needs_fit = true;
                 }
-                self.trace_button_ui(ui, show_solver_overlay);
+                self.trace_button_ui(ui, is_trace);
                 if ui
                     .button(if self.flip_bottom { "Top" } else { "Flip" })
                     .on_hover_text("Flip board between Top and Bottom view")
@@ -121,7 +131,7 @@ impl PcbImportPage {
                 {
                     self.flip_bottom = !self.flip_bottom;
                 }
-                if !show_solver_overlay {
+                if is_inspector {
                     let btn = ui
                         .selectable_label(self.measure_mode, "Ruler")
                         .on_hover_text("Click two points on the 2D board to measure distance");
@@ -188,6 +198,7 @@ impl PcbImportPage {
         if !is_typing && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.clear_highlight();
             self.is_focused = false;
+            self.power.select_via(None);
         }
         let highlight = self.shown_highlight();
 
@@ -200,9 +211,9 @@ impl PcbImportPage {
             self.preview3d.focus(center, 1.2 * radius_m + FOCUS_MARGIN_M);
             self.focus_2d = Some((min, max));
         }
-        if self.view_mode == ViewMode::View3d {
+        if is_3d {
             let colors = BoardColors::of_ui(ui);
-            let volumes = if show_solver_overlay { self.via_volumes(&colors) } else { Vec::new() };
+            let volumes = if is_trace { self.via_volumes(&colors) } else { Vec::new() };
             let opts = Mesh3dOptions {
                 layer_visible: &self.layer_visible,
                 show_pth_drills: self.show_pth_drills,
@@ -235,7 +246,7 @@ impl PcbImportPage {
                 self.hovered_item = None;
                 self.cursor_board_m = None;
             }
-            if !show_solver_overlay && !frame.triad_hovered && frame.response.clicked() {
+            if is_inspector && !frame.triad_hovered && frame.response.clicked() {
                 self.apply_inspector_click();
             }
 
@@ -245,9 +256,9 @@ impl PcbImportPage {
                 pixels_per_m: 1.0 / frame.meters_per_pixel,
                 is_3d: true,
             };
-            let pins = self.show_pad_labels.then(|| self.draw_pin_names(&painter, &colors, &view, show_solver_overlay));
+            let pins = self.show_pad_labels.then(|| self.draw_pin_names(&painter, &colors, &view, is_trace));
             self.draw_selected_item(&painter, &colors, &view);
-            if show_solver_overlay {
+            if is_trace {
                 self.draw_profile(&painter, &colors, &view, pins.unwrap_or_default());
                 if !frame.triad_hovered
                     && frame.response.clicked()
@@ -257,7 +268,7 @@ impl PcbImportPage {
                 }
             }
             if let Some(hpos) = frame.response.hover_pos()
-                && let Some(tag) = self.port_hint().filter(|_| show_solver_overlay).or_else(|| self.short_hover_tag())
+                && let Some(tag) = self.port_hint().filter(|_| is_trace).or_else(|| self.short_hover_tag())
             {
                 draw_label_pill(
                     &painter,
@@ -291,7 +302,7 @@ impl PcbImportPage {
 
         // Pan & zoom (in Crop 3D mode, primary drag draws the crop rectangle; secondary/middle pans)
         let primary_crop_drag =
-            !show_solver_overlay && self.crop_mode && resp.dragged_by(egui::PointerButton::Primary);
+            is_inspector && self.crop_mode && resp.dragged_by(egui::PointerButton::Primary);
         if resp.dragged() && !primary_crop_drag {
             let d = resp.drag_delta();
             self.fitted_size = None;
@@ -322,7 +333,10 @@ impl PcbImportPage {
             .cursor_board_m
             .and_then(|bp| self.hit_test(bp, 8.0 / self.view_scale));
 
-        ui::describe_view(ui, &resp, "Board in 2D", || self.board_description(&highlight));
+        ui::describe_view(ui, &resp, "Board in 2D", || {
+            let power = if is_power { self.power_description() } else { String::new() };
+            self.board_description(&highlight) + &power
+        });
 
         let painter = ui.painter_at(rect);
         let colors = BoardColors::of_ui(ui);
@@ -334,7 +348,7 @@ impl PcbImportPage {
             fill_polygon(&painter, &self.outline_poly, colors.substrate, &to_screen);
             painter.add(egui::Shape::closed_line(pts, Stroke::new(1.5, colors.edge)));
             // The size of the crop goes in the same place
-            let has_crop_label = self.crop_mode && !show_solver_overlay;
+            let has_crop_label = self.crop_mode && is_inspector;
             if !has_crop_label && let Some((bmin, bmax)) = self.board.bounds_m() {
                 let top_mid = to_screen([0.5 * (bmin[0] + bmax[0]), bmax[1]]);
                 painter.text(
@@ -355,7 +369,8 @@ impl PcbImportPage {
             (0..n_layers).rev().collect()
         };
 
-        let fades_others = highlight.is_some();
+        let has_map = is_power && self.has_power_map();
+        let fades_others = highlight.is_some() || has_map;
         let pcb_theme = pcb_stackup::ui::active_pcb_theme(ui.ctx());
 
         // What is highlighted goes over all layers
@@ -367,7 +382,7 @@ impl PcbImportPage {
             }
             let base = layer_color(pcb_theme, idx);
             for (f_idx, feat) in self.board.layers[idx].features.iter().enumerate() {
-                let is_highlighted = highlight.has_feature(feat);
+                let is_highlighted = !has_map && highlight.has_feature(feat);
                 // A pour stays below what is cut out of it
                 let goes_on_top = is_highlighted && feat.role != FeatureRole::Pour;
                 if goes_on_top != is_on_top {
@@ -414,6 +429,12 @@ impl PcbImportPage {
             }
         }
 
+        if has_map {
+            let shown = layer_order.iter().copied().filter(|&idx| self.layer_visible.get(idx) != Some(&false));
+            self.draw_power_map(&painter, &colors, &shown.collect::<Vec<_>>(), &to_screen);
+        }
+        let loads = if is_power { self.via_loads() } else { HashMap::new() };
+
         // 3. Drills (PTH / NPTH)
         for (d_idx, d) in self.board.drills.iter().enumerate() {
             if d.plated && !self.show_pth_drills {
@@ -426,7 +447,10 @@ impl PcbImportPage {
             let r_px = (0.5 * d.drill_diameter_m * self.view_scale).max(2.0) as f32;
             let is_hl = highlight.has_drill(d);
             let is_hov = matches!(self.hovered_item, Some(HoveredItem::Drill(i)) if i == d_idx);
-            let ring_col = if is_hov {
+            let load = loads.get(&d_idx);
+            let ring_col = if let (Some(tone), false) = (load, is_hov) {
+                tone.in_ui(ui)
+            } else if is_hov {
                 colors.hover
             } else if is_hl {
                 colors.via_highlight
@@ -437,7 +461,8 @@ impl PcbImportPage {
             } else {
                 colors.text_muted
             };
-            for (radius, color) in [(r_px + 1.4, ring_col), ((r_px * 0.65).max(1.0), colors.canvas)] {
+            let ring_px = if load.is_some() { 3.0 } else { 1.4 };
+            for (radius, color) in [(r_px + ring_px, ring_col), ((r_px * 0.65).max(1.0), colors.canvas)] {
                 painter.circle_filled(ends[0], radius, color);
                 if d.slot_half_m.is_some() {
                     painter.line_segment(ends, Stroke::new(2.0 * radius, color));
@@ -462,15 +487,25 @@ impl PcbImportPage {
             is_3d: false,
         };
         let has_names = self.show_pad_labels && self.view_scale >= 12_000.0;
-        let pins = has_names.then(|| self.draw_pin_names(&painter, &colors, &view, show_solver_overlay));
+        let pins = has_names.then(|| self.draw_pin_names(&painter, &colors, &view, is_trace));
         self.draw_selected_item(&painter, &colors, &view);
-        if show_solver_overlay {
+        if is_trace {
             self.draw_profile(&painter, &colors, &view, pins.unwrap_or_default());
             if let Some(at) = resp.hover_pos()
                 && let Some(hint) = self.port_hint()
             {
                 draw_label_pill(&painter, at + Vec2::new(12.0, -14.0), &hint, colors.plate, colors.hover);
             }
+        }
+
+        if is_power {
+            self.draw_power_marks(&painter, &colors, &to_screen);
+            if let Some(at) = resp.hover_pos()
+                && let Some(hint) = self.power_hint()
+            {
+                draw_label_pill(&painter, at + Vec2::new(12.0, -14.0), &hint, colors.plate, colors.hover);
+            }
+            self.draw_color_bar(ui, &painter, rect);
         }
 
         // 6. Auto-scaling metric scale bar in bottom-left corner
@@ -502,7 +537,7 @@ impl PcbImportPage {
         }
 
         // 2D Crop 3D drag interaction & overlay
-        if !show_solver_overlay && self.crop_mode {
+        if is_inspector && self.crop_mode {
             if resp.drag_started_by(egui::PointerButton::Primary)
                 && let Some(pos) = resp.interact_pointer_pos()
             {
@@ -524,7 +559,7 @@ impl PcbImportPage {
             }
         }
 
-        if !show_solver_overlay
+        if is_inspector
             && self.crop_mode
             && let Some((c_lo, c_hi)) = self.crop_rect_m
             && (c_hi[0] - c_lo[0]) > 1e-6
@@ -560,7 +595,7 @@ impl PcbImportPage {
         // 7. Click interaction
         let mut clicked = None;
         if resp.clicked() {
-            if self.measure_mode && !show_solver_overlay {
+            if self.measure_mode && is_inspector {
                 if let Some(bp) = self.cursor_board_m {
                     if self.measure_start.is_none() || self.measure_end.is_some() {
                         self.measure_start = Some(bp);
@@ -569,8 +604,10 @@ impl PcbImportPage {
                         self.measure_end = Some(bp);
                     }
                 }
-            } else if show_solver_overlay {
+            } else if is_trace {
                 clicked = resp.interact_pointer_pos();
+            } else if is_power {
+                self.click_on_power_board();
             } else {
                 self.apply_inspector_click();
             }

@@ -13,10 +13,10 @@
 //! See `web_app/docs/derivations/3d_electrostatic.md` and `proofs/electrostatic.py`
 //! (Section 6 of `proofs/equations.tex`) for the full derivation.
 
-mod cholesky;
 mod copper_loss;
 mod error;
 mod grid;
+mod grid_order;
 pub mod mesher;
 mod problem;
 mod results;

@@ -1,0 +1,12 @@
+[package]
+name = "sheet_25d"
+version = "0.1.0"
+edition = "2024"
+description = "Steady flow of current or heat in stacked thin sheets that are joined in places, solved directly"
+
+[dependencies]
+faer = { workspace = true }
+scope = { path = "../scope" }
+serde = { workspace = true }
+sparse_cholesky = { path = "../sparse_cholesky" }
+thiserror = { workspace = true }

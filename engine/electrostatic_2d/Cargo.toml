@@ -10,4 +10,5 @@ job_pool = { path = "../job_pool" }
 rf_math = { path = "../rf_math" }
 scope = { path = "../scope" }
 serde = { workspace = true }
+sparse_cholesky = { path = "../sparse_cholesky" }
 thiserror = { workspace = true }

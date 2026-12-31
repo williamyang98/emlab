@@ -42,6 +42,8 @@ rf_math = { path = "../rf_math" }
 # `rc`: the fields of a via are shared
 serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true }
+scope = { path = "../scope" }
+sheet_25d = { path = "../sheet_25d" }
 thiserror = { workspace = true }
 via_25d = { path = "../via_25d" }
 via_design = { path = "../via_design" }

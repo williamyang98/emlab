@@ -74,7 +74,7 @@ impl PageId {
     pub fn about(self) -> &'static str {
         match self {
             Self::Tests => "Checks the solvers against known answers. Not the place to start with a design of your own",
-            Self::PcbImport => "Opens a board from KiCad or Gerber files, and calculates the impedance of its traces",
+            Self::PcbImport => "Opens a board from KiCad or Gerber files, and calculates the impedance of its traces and how a current heats it",
             Self::PhasedArray3d => "Simulates an array of antennas and where it radiates to",
             Self::Via => "Calculates and tunes the impedance of a via, or a pair of vias, through a stackup",
             Self::TransmissionLine => "Calculates and tunes the impedance of a trace, or a pair of traces, on a stackup",

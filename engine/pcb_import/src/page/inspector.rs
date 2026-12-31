@@ -4,7 +4,7 @@ use electrostatic_2d_ui::sub_tab_bar;
 use pcb_stackup::{StackupLayerKind, ui::compact_stackup_list_ui};
 use visualiser_ui::ui::{self, Tone, icons};
 
-use super::{BOARD_MIN_WIDTH, InspectorLeftTab, PcbImportPage, canvas::HoveredItem};
+use super::{BOARD_MIN_WIDTH, BoardTab, InspectorLeftTab, PcbImportPage, canvas::HoveredItem};
 use crate::{
     CopperShape, Highlight, ImportProblem, MissingPart, geometry::hypot2, triangulate::polygon_signed_area,
 };
@@ -31,7 +31,7 @@ impl PcbImportPage {
             egui::Panel::bottom("pcb_inspector:status")
                 .exact_size(32.0)
                 .show(ui, |ui| self.hover_audit_strip_ui(ui));
-            ui::main_area(ui, |ui| self.board_canvas_ui(ui, false));
+            ui::main_area(ui, |ui| self.board_canvas_ui(ui, BoardTab::Inspector));
         });
     }
 

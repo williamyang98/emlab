@@ -1,0 +1,153 @@
+//! What an analysis gives.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TerminalResult {
+    /// Of its [`super::Place`].
+    pub label: String,
+    pub net: String,
+    pub voltage_v: f64,
+    /// Into the board (A).
+    pub current_a: f64,
+}
+
+/// A plated hole of a net that was solved.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ViaResult {
+    /// Index into [`crate::PcbBoard::drills`].
+    pub drill: usize,
+    pub net: String,
+    pub position_m: [f64; 2],
+    pub drill_diameter_m: f64,
+    /// Between the two layers where it carries the most (A).
+    pub current_a: f64,
+    pub limit_a: f64,
+    pub power_w: f64,
+    /// `None` without [`super::PowerConfig::heat`].
+    pub temperature_c: Option<f64>,
+}
+
+/// One of [`super::PowerConfig::parts`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PartResult {
+    /// From its first end to its second (A).
+    pub current_a: f64,
+    pub drop_v: f64,
+    pub power_w: f64,
+}
+
+/// One layer of one net, as a picture: row by row from the lowest y. NaN where the net has no copper that is connected
+/// to a terminal.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LayerMap {
+    /// In the stackup.
+    pub row: usize,
+    pub net: String,
+    /// Where the first cell is (metres).
+    pub origin_m: [f64; 2],
+    pub cell_m: f64,
+    pub nx: usize,
+    pub voltage_v: Vec<f32>,
+    /// 0 on pads with a terminal and in vias (A/m²). At a sharp inner corner it has no limit, so the peak there grows as the
+    /// cells get smaller.
+    pub current_density_a_m2: Vec<f32>,
+}
+
+/// One copper layer of the whole board, with the dielectric next to it. In the order of [`LayerMap`], and NaN beside the
+/// board.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TemperatureMap {
+    /// In the stackup.
+    pub row: usize,
+    pub origin_m: [f64; 2],
+    pub cell_m: f64,
+    pub nx: usize,
+    pub celsius: Vec<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Hottest {
+    pub celsius: f64,
+    pub position_m: [f64; 2],
+    /// In the stackup.
+    pub row: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HeatResults {
+    pub hottest: Hottest,
+    /// From the top and from the bottom of the board (W). Together, all that the board and its parts lose.
+    pub to_air_w: [f64; 2],
+    /// One for each copper layer from the top.
+    pub layers: Vec<TemperatureMap>,
+    /// How many times the current was solved with warmer copper.
+    pub rounds: usize,
+}
+
+/// A limit that is broken.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Problem {
+    /// Warmer copper loses more power, which makes it warmer still, and this never settles or only far beyond what a board
+    /// survives. The other results are of when this was given up.
+    Runaway,
+    TooHot { hottest: Hottest, limit_c: f64 },
+    ViaCurrent { via: ViaResult },
+    Drop { net: String, drop_v: f64, limit_v: f64 },
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mm = |[x, y]: [f64; 2]| format!("({:.2}, {:.2}) mm", x * 1e3, y * 1e3);
+        match self {
+            Self::Runaway => write!(f, "The board heats up without end"),
+            Self::TooHot { hottest, limit_c } => {
+                let at = mm(hottest.position_m);
+                write!(f, "{:.0} °C at {at} on row {}, above {limit_c:.0} °C", hottest.celsius, hottest.row)
+            }
+            Self::ViaCurrent { via } => {
+                let at = mm(via.position_m);
+                write!(f, "{:.2} A in the via of {} at {at}, above {:.2} A", via.current_a, via.net, via.limit_a)
+            }
+            Self::Drop { net, drop_v, limit_v } => {
+                write!(f, "{:.1} mV lost along {net}, above {:.1} mV", drop_v * 1e3, limit_v * 1e3)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PowerResults {
+    /// In the order of [`super::PowerConfig::terminals`].
+    pub terminals: Vec<TerminalResult>,
+    /// Those that carry the largest part of their limit first.
+    pub vias: Vec<ViaResult>,
+    pub parts: Vec<PartResult>,
+    /// Lost in the copper of the layers (W).
+    pub copper_w: f64,
+    /// Lost in the vias (W).
+    pub vias_w: f64,
+    pub layers: Vec<LayerMap>,
+    pub heat: Option<HeatResults>,
+    pub problems: Vec<Problem>,
+    /// How many times larger all currents could be before the first limit of a via or of the temperature is reached. An
+    /// estimate, as all copper is taken to be as warm as the hottest. The temperature only counts if no part heats the board
+    /// by itself.
+    pub headroom: Option<f64>,
+}
+
+impl PowerResults {
+    /// Between two terminals (Ω), where all current goes in at the first and out at the second.
+    pub fn resistance_ohm(&self, from: usize, to: usize) -> f64 {
+        let (from, to) = (&self.terminals[from], &self.terminals[to]);
+        (from.voltage_v - to.voltage_v) / from.current_a
+    }
+
+    /// Lost in the board and in its series parts (W).
+    pub fn total_w(&self) -> f64 {
+        self.copper_w + self.vias_w + self.parts.iter().map(|part| part.power_w).sum::<f64>()
+    }
+}

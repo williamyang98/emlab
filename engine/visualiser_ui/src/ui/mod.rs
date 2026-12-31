@@ -63,7 +63,7 @@ pub use spotlight::Spotlight;
 pub use standard_tabs::{has_metrics, metrics_tab, plots_tab, tables_tab};
 pub use theme::{
     AccentSlider, MaterialIcon, Palette, Tone, ViewportPalette, icon_text, icons, legible,
-    progress_bar, series, slider, theme_picker, bold_label, tone_label, tone_text, with_alpha,
+    progress_bar, series, slider, theme_picker, bold_label, tone_label, tone_text, viridis, with_alpha,
 };
 pub use toast::Toast;
 pub use view_bar::{OtherParts, PartView, ViewBar, ViewTab, shrink_to_fit};

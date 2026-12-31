@@ -30,7 +30,7 @@ use crate::{
     layers::{SceneComposer, SceneLayer, pack_rgba8},
     scene_pack::{GpuMaterialVisual, OP_FLAG_HIDDEN, OP_FLAG_HIGHLIGHT, pack_materials},
     scene_viewport::SceneCanvas,
-    ui::theme::{Tone, ViewportPalette, icon_text, icons, legible},
+    ui::theme::{Tone, ViewportPalette, icon_text, icons, legible, viridis},
 };
 
 mod inspect;
@@ -313,14 +313,14 @@ fn circuit_color(q: CircuitQuantity, v: f32, range: Option<(f32, f32)>) -> Rgba 
         }
     }
     let Some((lo, hi)) = range else {
-        return colormap(0.5);
+        return viridis(0.5);
     };
     let t = if hi - lo > 1e-6 {
         (v.max(1e-30).log10() - lo) / (hi - lo)
     } else {
         0.5
     };
-    colormap(t)
+    viridis(t)
 }
 
 /// Key for the legend shown over the 3D view in a colour-by mode.
@@ -335,27 +335,6 @@ enum Legend {
     },
     /// Discrete entries (owning ops).
     Swatches(Vec<(String, Rgba)>),
-}
-
-/// A perceptually ordered scale (viridis stops), `t` in `[0, 1]`.
-fn colormap(t: f32) -> Rgba {
-    const STOPS: [[f32; 3]; 5] = [
-        [0.267, 0.005, 0.329],
-        [0.229, 0.322, 0.546],
-        [0.128, 0.567, 0.551],
-        [0.369, 0.789, 0.383],
-        [0.993, 0.906, 0.144],
-    ];
-    let x = t.clamp(0.0, 1.0) * (STOPS.len() - 1) as f32;
-    let i = (x.floor() as usize).min(STOPS.len() - 2);
-    let f = x - i as f32;
-    let (a, b) = (STOPS[i], STOPS[i + 1]);
-    [
-        a[0] + (b[0] - a[0]) * f,
-        a[1] + (b[1] - a[1]) * f,
-        a[2] + (b[2] - a[2]) * f,
-        1.0,
-    ]
 }
 
 /// A stable, well-spread colour per declaration (golden-ratio hues).
@@ -2349,7 +2328,7 @@ impl GeometryInspector {
                     .zip(values.iter())
                     .map(|(&m, &v)| {
                         let t = if span > 1e-9 { (f(v) - lo) / span } else { 0.5 };
-                        pack(m, colormap(t))
+                        pack(m, viridis(t))
                     })
                     .collect();
                 let title = ColorBy::Quantity(q).label();
@@ -2430,7 +2409,7 @@ impl GeometryInspector {
                     painter.rect_filled(
                         strip,
                         0.0,
-                        rgba_to_color32(colormap((s as f32 + 0.5) / n as f32)),
+                        rgba_to_color32(viridis((s as f32 + 0.5) / n as f32)),
                     );
                 }
                 let fmt = |v: f32| {
@@ -3140,11 +3119,11 @@ mod tests {
             [0.18, 0.19, 0.22, 1.0]
         );
         assert_eq!(circuit_color(r, 0.0, range), [1.0, 0.82, 0.3, 1.0]);
-        assert_eq!(circuit_color(r, 1.0, range), colormap(0.0));
-        assert_eq!(circuit_color(r, 100.0, range), colormap(1.0));
+        assert_eq!(circuit_color(r, 1.0, range), viridis(0.0));
+        assert_eq!(circuit_color(r, 100.0, range), viridis(1.0));
         assert_eq!(
             circuit_color(CircuitQuantity::Capacitance, 10.0, range),
-            colormap(0.5)
+            viridis(0.5)
         );
         assert!(!circuit_scalable(r, OPEN_RESISTANCE) && !circuit_scalable(r, 0.0));
         assert!(circuit_scalable(CircuitQuantity::Inductance, 1e-12));

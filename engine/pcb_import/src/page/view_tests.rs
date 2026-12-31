@@ -123,7 +123,7 @@ fn gpu_the_board_says_what_it_shows_in_2d_and_3d() {
         .with_size([1400.0, 880.0])
         .with_context_setup(visualiser_ui::ui::theme::install)
         .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
-        .build_ui_state(|ui, page: &mut PcbImportPage| page.board_canvas_ui(ui, false), page);
+        .build_ui_state(|ui, page: &mut PcbImportPage| page.board_canvas_ui(ui, BoardTab::Inspector), page);
     for (mode, name) in [(ViewMode::View2d, "Board in 2D"), (ViewMode::View3d, "Board in 3D")] {
         h.state_mut().view_mode = mode;
         h.state_mut().layer_visible = vec![true, false, true, true];

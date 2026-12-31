@@ -1,9 +1,11 @@
-//! The jobs that make and solve a [`TracePlan`] on the [`job_pool`], one for each thing that can be done on its own.
+//! The jobs that make and solve a [`TracePlan`] on the [`job_pool`], one for each thing that can be done on its own, and
+//! the one that finds what a current does to a board.
 //!
 //! The board and the plan are [`Shared`], so that a Web Worker gets each of them once. A cut is meshed in its job.
 //!
 //! @design(trace_impedance)
 //! @design(web_workers)
+//! @design(board_power)
 
 use job_pool::{Job, JobContext, JobError, Shared, SharedData};
 use serde::{Deserialize, Serialize};
@@ -11,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     PcbImportError, SolvedLumped, TracePlan, TraceSegment,
     board::PcbBoard,
+    power::{self, PowerConfig, PowerError, PowerResults},
     slicer::{CachedSliceImpedance, CrossSectionConfig, SliceCache},
 };
 
@@ -54,6 +57,13 @@ pub(crate) struct SolveLumped {
     pub cuts: SliceCache,
 }
 
+/// [`power::analyze`].
+#[derive(Serialize, Deserialize)]
+pub struct AnalyzePower {
+    pub board: Shared<PcbBoard>,
+    pub config: PowerConfig,
+}
+
 /// Lets Web Workers run them, and those of the vias.
 pub fn register_jobs() {
     via_25d::register_jobs();
@@ -63,6 +73,7 @@ pub fn register_jobs() {
     job_pool::register::<SolveCut>();
     job_pool::register::<SolveViaCoupling>();
     job_pool::register::<SolveLumped>();
+    job_pool::register::<AnalyzePower>();
 }
 
 impl Job for PlanTrace {
@@ -78,6 +89,16 @@ impl Job for PlanTrace {
             _ => Err(PcbImportError::PathNotFound(format!("a trace has one net or two, not {}", nets.len()))),
         };
         plan.map_err(JobError::Failed)
+    }
+}
+
+impl Job for AnalyzePower {
+    const NAME: &'static str = "find what a current does to a board";
+    type Output = PowerResults;
+    type Error = PowerError;
+
+    fn run(self, _: &JobContext) -> Result<PowerResults, JobError<PowerError>> {
+        power::analyze(&self.board, &self.config).map_err(JobError::Failed)
     }
 }
 

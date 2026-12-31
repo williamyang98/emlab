@@ -76,17 +76,17 @@ impl Ports {
 }
 
 /// `U4.29` if it is a pad of a part.
-fn pin_name(feature: &CopperFeature) -> Option<String> {
+pub(super) fn pin_name(feature: &CopperFeature) -> Option<String> {
     Some(format!("{}.{}", feature.refdes.as_ref()?, feature.pin.as_ref()?))
 }
 
-fn middle(feature: &CopperFeature) -> [f64; 2] {
+pub(super) fn middle(feature: &CopperFeature) -> [f64; 2] {
     let (min, max) = feature.shape.aabb();
     [0, 1].map(|k| 0.5 * (min[k] + max[k]))
 }
 
 /// The pads of parts on `net`, with the index of their layer. One through a hole has several.
-fn pads<'a>(board: &'a PcbBoard, net: &'a str) -> impl Iterator<Item = (String, usize, &'a CopperFeature)> {
+pub(super) fn pads<'a>(board: &'a PcbBoard, net: &'a str) -> impl Iterator<Item = (String, usize, &'a CopperFeature)> {
     let layers = board.layers.iter().enumerate();
     layers.flat_map(move |(i, layer)| {
         let of_net = layer.features.iter().filter(move |f| f.net.as_deref() == Some(net));
@@ -94,7 +94,7 @@ fn pads<'a>(board: &'a PcbBoard, net: &'a str) -> impl Iterator<Item = (String, 
     })
 }
 
-fn pins(board: &PcbBoard, net: &str) -> Vec<String> {
+pub(super) fn pins(board: &PcbBoard, net: &str) -> Vec<String> {
     let mut pins: Vec<String> = pads(board, net).map(|(pin, ..)| pin).collect();
     pins.sort();
     pins.dedup();
@@ -111,20 +111,26 @@ fn pin_beside(board: &PcbBoard, net: &str, pin: &str, at: [f64; 2]) -> Option<St
 }
 
 impl PcbImportPage {
-    /// The pad under the pointer that a port can go on: its net and pin, and where it is.
-    fn port_pad(&self) -> Option<(&str, String, [f64; 2])> {
+    /// The pads of parts under the pointer, on the layer that it is over, or on all of them at a hole.
+    pub(super) fn pads_under_pointer(&self) -> impl Iterator<Item = &CopperFeature> {
         let is_on_layer = |i: usize| match self.hovered_item {
             Some(HoveredItem::Feature { layer_idx, .. }) => i == layer_idx,
             // Through all of them
             Some(HoveredItem::Drill(_)) => true,
             None => false,
         };
-        let at = self.cursor_board_m?;
-        let layers = self.board.layers.iter().enumerate().filter(|(i, _)| is_on_layer(*i));
-        layers.flat_map(|(_, layer)| &layer.features).find_map(|f| {
+        let layers = self.board.layers.iter().enumerate().filter(move |(i, _)| is_on_layer(*i));
+        layers.flat_map(|(_, layer)| &layer.features).filter(|f| {
+            let is_under = || self.cursor_board_m.is_some_and(|at| f.shape.contains_point(at));
+            f.polarity == Polarity::Dark && f.refdes.is_some() && is_under()
+        })
+    }
+
+    /// The pad under the pointer that a port can go on: its net and pin, and where it is.
+    fn port_pad(&self) -> Option<(&str, String, [f64; 2])> {
+        self.pads_under_pointer().find_map(|f| {
             let net = f.net.as_deref().filter(|net| !is_ground_name(net))?;
-            let is_pad = f.polarity == Polarity::Dark && f.refdes.is_some() && f.shape.contains_point(at);
-            is_pad.then(|| Some((net, pin_name(f)?, middle(f)))).flatten()
+            Some((net, pin_name(f)?, middle(f)))
         })
     }
 

@@ -1,0 +1,9 @@
+[package]
+name = "sparse_cholesky"
+version = "0.1.0"
+edition = "2024"
+description = "Sparse Cholesky factorisation on one thread, to keep and solve with many times"
+
+[dependencies]
+faer = { workspace = true }
+scope = { path = "../scope" }

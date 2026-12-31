@@ -21,7 +21,7 @@ const WORKBENCH_CARDS: Card[] = [
     href: "app/#/pcb-import",
     title: "PCB Import",
     text: "Open a board's Gerber files to inspect its layers, nets and stackup, then check trace impedance and 2D "
-      + "cross-sections, and mesh a crop of the board for 3D FDTD.",
+      + "cross-sections, see how a current heats it, and mesh a crop of the board for 3D FDTD.",
     action: "Open PCB Import",
   },
   {

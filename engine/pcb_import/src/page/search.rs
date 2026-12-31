@@ -299,6 +299,9 @@ fn port_item<'a>(port: &PortSpec, layer_name: impl Fn(usize) -> &'a str) -> Boar
 impl PcbImportPage {
     /// What stands out on the board: what was picked, or else the trace in the controls of the Impedance tab.
     pub(super) fn shown_highlight(&self) -> Highlight {
+        if self.sub_tab == PageSubTab::Power && !self.highlight.is_some() {
+            return self.power.highlight();
+        }
         let is_trace = self.sub_tab == PageSubTab::Impedance && self.highlight_trace;
         if self.highlight.is_some() || !is_trace {
             return self.highlight.clone();

@@ -1420,6 +1420,7 @@ dependencies = [
  "rf_math",
  "scope",
  "serde",
+ "sparse_cholesky",
  "thiserror 2.0.21",
 ]
 
@@ -3796,8 +3797,10 @@ dependencies = [
  "pcb_stackup",
  "rf_math",
  "rfd",
+ "scope",
  "serde",
  "serde_json",
+ "sheet_25d",
  "thiserror 2.0.21",
  "via_25d",
  "via_design",
@@ -4801,6 +4804,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sheet_25d"
+version = "0.1.0"
+dependencies = [
+ "faer",
+ "scope",
+ "serde",
+ "sparse_cholesky",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4962,6 +4976,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd538fb6910ac1099850255cf94a94df6551fbdd602454387d0adb2d1ca6dead"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "sparse_cholesky"
+version = "0.1.0"
+dependencies = [
+ "faer",
+ "scope",
 ]
 
 [[package]]
