@@ -11,6 +11,7 @@
 //! `pcb_3d` simulates the same trace in one go instead.
 
 pub mod analysis;
+mod barrel;
 mod cascade;
 pub mod config;
 pub mod cross_section;

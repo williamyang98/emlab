@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use std::{f64::consts::TAU, fmt};
 
-use pcb_import::{CopperFeature, FeatureRole, PcbBoard, geometry::sample_layer_point};
+use pcb_import::{CopperFeature, CopperShape, FeatureRole, PcbBoard, geometry::sample_layer_point};
 
 use crate::{
     error::FeatureError,
@@ -47,7 +47,8 @@ pub struct PortLead {
 pub enum PortFit {
     /// On bare trace, with ground all around it right above or below.
     Fits { reference_layer: usize },
-    /// On a pad or other copper that isn't a trace. The planes stay clear of that of a pin, for one.
+    /// On a pad, a teardrop or other copper that isn't a trace. The planes stay clear of the pad of a pin, for one, and
+    /// a teardrop ties its pad to the port, also where the pad is past the end.
     OnPad,
     NoGround,
     /// The closest copper above and below it is ground in some places around it only.
@@ -64,7 +65,7 @@ impl fmt::Display for PortFit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Fits { .. } => "bare trace, with ground right above or below",
-            Self::OnPad => "on a pad",
+            Self::OnPad => "on a pad or a teardrop",
             Self::NoGround => "no ground right above or below",
             Self::PartlyGround => "the ground above or below ends too close to it",
         })
@@ -150,8 +151,13 @@ impl<'a> PortFinder<'a> {
     fn fit_of(&self, layer: usize, leads: &[PortLead]) -> PortFit {
         let is_on_pad = leads.iter().zip(&self.setup.paths).any(|(lead, path)| {
             self.layers[layer].iter().any(|(feat, _)| {
+                let is_stroke = matches!(feat.shape, CopperShape::Segment { .. } | CopperShape::Arc { .. });
                 feat.net.as_deref() == Some(&path.net)
-                    && matches!(feat.role, FeatureRole::Pad | FeatureRole::Unknown)
+                    && match feat.role {
+                        FeatureRole::Pad | FeatureRole::Unknown => true,
+                        FeatureRole::Trace => !is_stroke,
+                        FeatureRole::Pour => false,
+                    }
                     && feat.shape.distance_to_point(lead.position_m) < 0.5 * lead.width_m
             })
         });

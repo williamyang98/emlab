@@ -308,7 +308,7 @@ fn a_port_can_be_moved_to_where_it_fits() {
     );
     assert_eq!(
         why(&setup, 1, 12.6),
-        "port 2 doesn't fit at 12.60 mm: on a pad. The closest place where one fits is 11.90 mm"
+        "port 2 doesn't fit at 12.60 mm: on a pad or a teardrop. The closest place where one fits is 11.90 mm"
     );
     assert_eq!(why(&both, 1, 5.5), "port 2 doesn't fit at 5.50 mm: port 1 is at 6.00 mm");
     assert!(why(&setup, 1, 30.0).contains("the trace is 20.83 mm long"));
@@ -437,4 +437,22 @@ fn whole_boards_have_the_routes_that_were_saved() {
     let kicad = two_layers_from_kicad();
     let [a, b] = [&board, &kicad].map(|board| Route::find(board, &pair(board, nets)).unwrap().length_m);
     assert!((a - b).abs() < 1e-6, "{a} {b}");
+}
+
+/// It ties its pad to the port, and the pad may be past the end of what is tested.
+#[test]
+fn no_port_fits_on_a_teardrop() {
+    let outer = [[1.4, 0.3], [2.4, 0.0], [1.4, -0.3]].map(|p| p.map(|v| v * 1e-3)).to_vec();
+    let teardrop = CopperFeature {
+        role: FeatureRole::Trace,
+        shape: CopperShape::Polygon { outer, holes: Vec::new() },
+        ..trace("T", &[[0.0, 0.0], [1.0, 0.0]])[0].clone()
+    };
+    let line = trace("T", &[[0.0, 0.0], [2.7, 0.0]]);
+    let fit = |top: Vec<CopperFeature>| {
+        let board = board_with(vec![top]);
+        single(&board, "T").port_places(&board).unwrap().at(2.0e-3).unwrap().fit
+    };
+    assert!(fit(line.clone()).fits());
+    assert_eq!(fit([line, vec![teardrop]].concat()), PortFit::OnPad);
 }

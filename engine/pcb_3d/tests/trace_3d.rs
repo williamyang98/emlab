@@ -6,7 +6,7 @@ use std::{path::PathBuf, sync::Arc};
 use pcb_3d::{Trace3dConfig, Trace3dScene};
 use pcb_features::{TraceConfig, TraceSetup};
 use pcb_impedance::{CrossSectionConfig, TraceAnalysis, TracePlan, TraceProfileResults};
-use pcb_import::{BadFiles, PcbBoard, load_gerber_dir};
+use pcb_import::{BadFiles, CopperFeature, FeatureRole, PcbBoard, load_gerber_dir};
 
 fn olimex() -> PcbBoard {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/boards/olimex_esp32_poe_m2/gerbers");
@@ -112,4 +112,47 @@ fn no_trace_goes_on_behind_a_port() {
         };
         assert!(is_copper(0.2e-3) && !is_copper(-0.2e-3), "with branches: {branches}");
     }
+}
+
+/// A pad past a port isn't on what is tested, but would load it from close by. A branch between the ports stays, and one past
+/// them doesn't make the simulated board larger.
+#[test]
+fn only_pads_and_branches_between_the_ports_stay() {
+    let mut board = PcbBoard::demo_4layer_single_ended();
+    board.drills.clear();
+    let line = |a: [f64; 2], b: [f64; 2]| CopperFeature::trace_segment(a, b, 0.3e-3, "SIG1");
+    let pad = |x: f64, y: f64| CopperFeature {
+        role: FeatureRole::Pad,
+        ..CopperFeature::rect_pour([x - 0.4e-3, y - 0.3e-3], [x + 0.4e-3, y + 0.3e-3], "SIG1")
+    };
+    for layer in &mut board.layers {
+        layer.features = match layer.stackup_row {
+            0 => vec![
+                line([0.0, 0.0], [20.0e-3, 0.0]),
+                line([10.0e-3, 0.0], [10.0e-3, 2.0e-3]),
+                line([19.0e-3, 0.0], [19.0e-3, 12.0e-3]),
+                pad(0.0, 0.0),
+                pad(4.4e-3, 0.0),
+                pad(10.0e-3, 2.0e-3),
+                pad(19.0e-3, 12.0e-3),
+                pad(20.0e-3, 0.0),
+            ],
+            2 => vec![CopperFeature::rect_pour([-9.0e-3; 2], [30.0e-3; 2], "GND")],
+            _ => Vec::new(),
+        };
+    }
+    let config = TraceConfig { range_m: Some([5.0e-3, 14.0e-3]), ..Default::default() };
+    let setup = TraceSetup::single_ended(&board, "SIG1", &config).unwrap();
+    let built = Trace3dScene::new(&board, &setup, &Trace3dConfig::default()).unwrap().built;
+    let is_signal = |id| built.scene.meta(id).is_some_and(|meta| meta.net.as_deref() == Some("SIG1"));
+    let mut right_ends: Vec<f64> = built
+        .scene
+        .shapes()
+        .filter(|(id, _)| is_signal(*id))
+        .map(|(_, op)| ((op.shape().aabb().max.x + built.origin_xy_m[0]) * 1e5).round() / 1e2)
+        .collect();
+    right_ends.sort_by(f64::total_cmp);
+    // The trace up to the branch, the branch, its pad, and the trace from there to port 2. All have round ends
+    assert_eq!(right_ends, [10.15, 10.15, 10.4, 14.15]);
+    assert!(built.size_m[1] < 11.0e-3, "{:?}", built.size_m);
 }

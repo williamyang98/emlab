@@ -1,5 +1,5 @@
 route /D+ /D- length=17.3067 partner_longer=0.0002
-port 1 along=0 at=4.351,19.925 B.Cu pin=U1.1: on a pad
+port 1 along=0 at=4.351,19.925 B.Cu pin=U1.1: on a pad or a teardrop
   0 at=4.351,19.925 B.Cu: pad /D+
   0 at=4.351,20.425 B.Cu: pad /D-
   0,0.4728 at=4.1303,20.175 B.Cu: over L3 opening=none, from the start on this layer
@@ -26,4 +26,4 @@ port 1 along=0 at=4.351,19.925 B.Cu pin=U1.1: on a pad
   16.4349 at=7.64,11.908 F.Cu: width from=0.2007 to=0.3048
   17.3067 at=6.726,11.908 F.Cu: pad /D+
   17.3067 at=6.726,12.558 F.Cu: pad /D-
-port 2 along=15.7616 at=6.726,11.908 F.Cu pin=USB-UART1.3: on a pad
+port 2 along=15.7616 at=6.726,11.908 F.Cu pin=USB-UART1.3: on a pad or a teardrop

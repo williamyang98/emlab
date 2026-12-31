@@ -196,20 +196,6 @@ what those have. If a step touches something that none of them has, add a trace 
 
 Each goes up through the levels on its own, and none needs another one of them.
 
-### Load of short branches
-
-A branch that is no longer than the pads around it is made of a line, pads and teardrops that are solved one by one. Each shields the others,
-and only some of that is counted.
-
-- **To see it:** eight stretches of the Olimex board, in 3D with and without what hangs off the trace. The change in how much of a step comes
-  back, added up over time, is the capacitance. Where the curves settle, the solver has 4 to 15 % too much.
-  - `/GPIO15\HS2_CMD` around 35.6 mm has 86 fF in stubs, and 3D sees several times that. The reason isn't known: 3D may have copper of the
-    net there that isn't in the branch. `/GPIO5\SPI_CS` around 43.4 mm also has too little, by a third.
-  - A run has to be long enough. For `/TD+` the 3D curve still rings after 600 ps, so only its first 100 ps can be compared.
-- **What isn't right yet:** the line of a branch also counts inside the pad of a via, which has it already. A teardrop at the end of a branch
-  can lower the capacitance by 4 %, as the trace in it no longer counts as a line.
-- **Done when** a stretch from that list is a saved 3D curve of `TraceCase`, and the reason for `/GPIO15\HS2_CMD` is known.
-
 ### Fences and guards
 
 A guard counts as ground by its name alone, also without a single via.
@@ -242,6 +228,11 @@ Without return vias, a via on a small board is 2.2 % from 3D (RMS). On the Olime
 
 - **To see it:** `/GPI34\BUT1`, `/GPIO33` and `/GPIO32` are the furthest off, with 10 to 14 %. For the first two, the highest impedance is too
   low: 87 and 93 Ω, where 3D has 104 and 99 Ω. What part of that is the via and what is the trace beside it isn't known.
+- Stretches without a via, with a pad or a short branch in their middle, are 18 to 41 % off at worst, and 7 to 33 % without what hangs off the
+  trace. So it is mostly the line, among its neighbours. The load itself is within 24 % of 3D on seven of them.
+  - The two ports of a stretch have to share a ground. With one on GND and one on +3.3V, which only capacitors join, the 3D curve never settles.
+    That is so for `/GPIO18`, `/TD+`, and `/GPIO15`.
+- On a board with two layers, the via of a branch has 283 fF, where 3D has 194 fF. There the ground is only beside it.
 - With ground only beside the traces, the line itself is off as well: 73 Ω where 3D has 82 Ω. One small board got worse when the planes
   took over from the assumed via, from 2.8 to 5.2 %: there the trace ends in a gap of the plane that the barrel goes down to.
 - `GapSolver::solve` in `engine/pcb_impedance/src/plane_gaps.rs` still takes all ground vias that are drilled through both planes, also those
@@ -267,6 +258,6 @@ Without return vias, a via on a small board is 2.2 % from 3D (RMS). On the Olime
 
 - **Should something be ignored by default?** The tolerance is 0, as the score costs more than it saves: each 2D cut is solved twice for it,
   and as many different cuts are left. It pays off where one solve is slow. With 1 %, the largest change on three traces of the
-  Olimex board was 0.65 %. *For the first solver that takes minutes.*
+  Olimex board was 0.86 %. *For the first solver that takes minutes.*
 - **Where does what is beside a line go?** It could be a list beside `way`, each with its stretch, or be part of a line. A guard can run past
   several lines, which speaks for the list. *For Structures.*

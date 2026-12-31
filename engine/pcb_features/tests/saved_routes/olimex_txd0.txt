@@ -1,5 +1,5 @@
 route /GPIO19\EMAC_TXD0(RMII) length=85.3292
-port 1 along=0 at=22.49,69.952 F.Cu pin=U6.31: on a pad
+port 1 along=0 at=22.49,69.952 F.Cu pin=U6.31: on a pad or a teardrop
   0 at=22.49,69.952 F.Cu: pad /GPIO19\EMAC_TXD0(RMII)
   0 at=22.49,69.952 F.Cu: branch /GPIO19\EMAC_TXD0(RMII) length=0.1
   0.7244 at=21.7656,69.952 F.Cu: pad /GPIO19\EMAC_TXD0(RMII)
@@ -64,4 +64,4 @@ port 1 along=0 at=22.49,69.952 F.Cu pin=U6.31: on a pad
   84.2112 at=24.162,20.556 B.Cu: bend angle=-45.00
   84.8702 at=23.503,20.556 B.Cu: width from=0.1524 to=0.254
   85.3292 at=23.044,20.556 B.Cu: pad /GPIO19\EMAC_TXD0(RMII)
-port 2 along=83.7842 at=23.044,20.556 B.Cu pin=U4.22: on a pad
+port 2 along=83.7842 at=23.044,20.556 B.Cu pin=U4.22: on a pad or a teardrop

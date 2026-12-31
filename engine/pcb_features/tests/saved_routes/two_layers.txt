@@ -1,5 +1,5 @@
 route /D+ /D- length=12.0913 partner_longer=0
-port 1 along=0 at=98.5,-109.75 F.Cu pin=J1.2: on a pad
+port 1 along=0 at=98.5,-109.75 F.Cu pin=J1.2: on a pad or a teardrop
   0 at=98.5,-109.75 F.Cu: pad /D+
   0 at=98.5,-111 F.Cu: pad /D-
   0.5839 at=99.0839,-111 F.Cu: pad /D-
@@ -13,4 +13,4 @@ port 1 along=0 at=98.5,-109.75 F.Cu pin=J1.2: on a pad
   11.5074 at=108.7661,-111 B.Cu: pad /D-
   12.0913 at=109.35,-109.75 B.Cu: pad /D+
   12.0913 at=109.35,-111 B.Cu: pad /D-
-port 2 along=11.6563 at=109.35,-109.75 B.Cu pin=J2.2: on a pad
+port 2 along=11.6563 at=109.35,-109.75 B.Cu pin=J2.2: on a pad or a teardrop

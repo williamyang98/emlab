@@ -108,7 +108,7 @@ The copper of a net is a graph: traces, joined by pads, pours and plated holes. 
   - The two ways of a pair are found alone and then compared, which gives the skew, and which trace is longer in a bend. Bends and skew are listed, but not solved.
 - `Structures` says which elements of the board each line, via, pad, branch and gap of `TraceFeatures` was made from, and what no structure has, with the reason. Each piece of copper is in one structure only. In Python, `print(setup.structures())` lists it as a tree.
 - The ports are the ends of the path. `TraceSetup::move_port` puts one anywhere else on the trace where it fits, and `TraceSetup::port_places` lists all places, with the reason where none does.
-  - The 3D simulation needs bare trace, with ground right above or below it. That ground has to go on all round, for 0.3 mm and for the width of the trace.
+  - The 3D simulation needs bare trace, without a pad or a teardrop, and with ground right above or below it. That ground has to go on all round, for 0.3 mm and for the width of the trace.
   - A profile may also start where no port of the 3D simulation fits, as at a pin.
 
 **In the code:** `Route` is in `route.rs`, `Structures` in `structures.rs`, `TracePort` in `ports.rs`, and `Patterns` in `patterns.rs`. `Elements` in `elements.rs` has the pieces of the board, and `openings.rs` finds the openings in its planes. `extract_trace_path` in `path.rs` finds the way, on the graph of `net_graph.rs`. Ground is in `reference.rs`. All are in `engine/pcb_features/src`.
@@ -183,7 +183,7 @@ A via is measured on the board, with its drill, pads, antipads and the ground vi
 
 ## 5. Pass pads and branches
 
-A pad is wider than its trace, and so adds capacitance where the trace goes over it. A branch that leads away from the path is an open stub, without the part at its end. Both draw current from the trace at one place, and have no length along it.
+A pad is wider than its trace, and so adds capacitance where the trace goes over it. A branch that leads away from the path is an open stub, with all of its pads and vias, but without the part at its end. Both draw current from the trace at one place, and have no length along it.
 
 **Here:** there are none. On the Ethernet pair of a real board they matter: counting them halved the difference from the 3D simulation.
 
@@ -192,9 +192,13 @@ A pad is wider than its trace, and so adds capacitance where the trace goes over
 - A pad needs no pin name, and may be in the middle of a straight trace. It counts if the trace goes over it for 0.05 mm or more. If it only touches the edge, `Structures` says so.
 - A teardrop is a load too, from a KiCad file or from Gerber files, and both give the same result. A teardrop of a ground net is a part of its pour.
 - Pads and teardrops overlap. They are solved one after the other, pads first, and each only has what it adds to those before it. So copper that is drawn twice counts once.
+- The ground below a pad is the closest one, which may be beside it at the rim of an opening. Copper of other nets counts as 0 V if it is within 0.4 mm on the same layer.
+- The barrel of a via in a branch, its pads and the openings around them are solved together, as if all were round. The part that the signal goes through is a short line. A pin or a via at the end of a branch counts in the same way. Adding up a part for the barrel and one for each pad gave a quarter too much.
 - `TraceConfig::branches` turns them off, for the bare trace.
 
-**In the code:** `stubs.rs` in `pcb_features` finds them. The one in `pcb_impedance` solves them, with `patches.rs`.
+**How close it is:** on small made-up boards, the capacitance is within 2 % of 3D for pads and teardrops, and 4 to 10 % above it for most vias and pins. It is up to 19 % too much if a via has a wide opening, or only one plane. On a board with two layers, with ground beside the via only, it is 283 fF where 3D has 194 fF.
+
+**In the code:** `stubs.rs` in `pcb_features` finds them. The one in `pcb_impedance` solves them, with `patches.rs` for pads and `barrel.rs` for holes.
 
 ## 6. Join it all
 
@@ -283,9 +287,11 @@ With a tolerance of 1 %, on the Olimex board:
 
 | Trace | Pieces of copper in the cuts | Pads, branches and gaps | Largest change of the TDR curve |
 | --- | --- | --- | --- |
-| `/TD+` and `/TD-` | 203 → 52 | 20 → 16 | 0.31 % |
-| `/RD+` | 156 → 36 | 8 → 4 | 0.65 % |
-| `/GPIO5\SPI_CS` | 432 → 127 | 14 → 12 | 0.62 % |
+| `/TD+` and `/TD-` | 203 → 52 | 20 → 13 | 0.38 % |
+| `/RD+` | 156 → 36 | 8 → 4 | 0.59 % |
+| `/GPIO5\SPI_CS` | 432 → 127 | 14 → 12 | 0.86 % |
+
+Without some of the copper, the signal is also up to 0.5 % faster, which the table leaves out. Where the curve is steep, it can then change by a little more at one time: 1.11 % for `/GPIO5\SPI_CS`.
 
 What is ignored stays in `TraceFeatures::ignored`, with the reason. In Python:
 

@@ -1,7 +1,7 @@
 //! What hangs off a trace, as open stubs: branches, and pads that the trace goes over.
 //!
-//! A branch is a tree of lines with the capacitance of its pads and vias. A pad or teardrop on the way is the
-//! capacitance that it adds to the trace, and to the other pads there. Of a pair, each hangs on one trace only, and
+//! A branch is a tree of lines with the capacitance of its pads. The barrel of a via is a line too. A pad or teardrop is
+//! the capacitance that it adds to the traces, and to the other pads there. Of a pair, each hangs on one trace only, and
 //! loads the differential mode with a quarter of its admittance: it sees half of the voltage, and half of its
 //! current is differential. Two alike, one on each trace, then make up a half, as between two traces in series.
 //!
@@ -13,14 +13,13 @@
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
 
-use rf_math::{Complex64, EPSILON_0_SI};
+use rf_math::{C0_SI, Complex64};
 use via_25d::Abcd;
 
 use pcb_features::{
     Branch, BranchLoad, BranchPiece, CutLine, PathPad, ReferenceNets, SignalNets, StubFeature, StubKind, TraceFeatures,
     TracePath, TracePathItem, ViaJump,
-    stubs::{center_of, is_around_a_hole},
-    via::measure_ground_radius_m,
+    stubs::{center_of, hole_of, is_around_a_hole},
 };
 use pcb_import::{
     CopperFeature, CopperShape, DrillHole, FeatureRole, PcbBoard,
@@ -28,6 +27,7 @@ use pcb_import::{
 };
 
 use crate::{
+    barrel::Barrel,
     config::CrossSectionConfig,
     cross_section::{SliceCache, solve_cross_section},
     error::ImpedanceError,
@@ -36,6 +36,8 @@ use crate::{
 
 /// A trace shorter than this is no line of its own (metres).
 const MIN_LINE_M: f64 = 0.02e-3;
+/// Without a plane, the ground is somewhere (metres).
+const NO_PLANE_M: f64 = 3.0e-3;
 
 /// A branch or a pad that loads the trace, see [`crate::TraceProfileResults::stubs`].
 #[derive(Clone, Debug, PartialEq)]
@@ -58,6 +60,8 @@ struct Piece {
     from: Option<usize>,
     /// Impedance (ohms), velocity (m/s) and length (metres).
     line: Option<[f64; 3]>,
+    /// Whether the line is the barrel of a via, and not a trace.
+    is_barrel: bool,
     /// At its far end (farads).
     capacitance_f: f64,
 }
@@ -72,7 +76,7 @@ pub(crate) struct Stub {
 
 impl Stub {
     fn of_pad(capacitance_f: f64, less_inductance_h: f64) -> Self {
-        Self { pieces: vec![Piece { from: None, line: None, capacitance_f }], less_inductance_h }
+        Self { pieces: vec![Piece { from: None, line: None, is_barrel: false, capacitance_f }], less_inductance_h }
     }
 
     /// What it draws from the trace that it is on (siemens).
@@ -99,7 +103,7 @@ impl Stub {
     }
 
     pub fn length_m(&self) -> f64 {
-        self.pieces.iter().filter_map(|p| p.line).map(|[_, _, length_m]| length_m).sum::<f64>().max(0.0)
+        self.pieces.iter().filter(|p| !p.is_barrel).filter_map(|p| p.line).map(|[_, _, length_m]| length_m).sum::<f64>().max(0.0)
     }
 
     pub fn capacitance_f(&self) -> f64 {
@@ -107,7 +111,7 @@ impl Stub {
     }
 }
 
-/// A pad that is counted already: the path whose net it has, its layer and shape.
+/// Copper that is counted already: the path whose net it has, its layer and shape.
 type Before<'a> = (usize, usize, &'a CopperShape);
 
 /// The closest ground on one side of a layer.
@@ -115,6 +119,14 @@ type Before<'a> = (usize, usize, &'a CopperShape);
 struct Ground {
     distance_m: f64,
     /// Of what is in between.
+    epsilon_r: f64,
+}
+
+/// A row of the stackup, seen from another one.
+struct Row {
+    index: usize,
+    /// Of what is in between (metres).
+    distance_m: f64,
     epsilon_r: f64,
 }
 
@@ -139,6 +151,34 @@ fn split_at_loads(branch: &Branch) -> (Branch, Vec<usize>) {
         pieces.push(rest);
     }
     (Branch { pieces, ..branch.clone() }, teardrops)
+}
+
+/// The trace of a [`BranchPiece`] outside of the path and of all pads.
+struct ClearPart {
+    layer: usize,
+    /// Where its cross-section is (metres).
+    middle: [f64; 2],
+    length_m: f64,
+    width_m: f64,
+    /// Its first clear place and its last.
+    ends: [[f64; 2]; 2],
+    /// How closely those are known (metres).
+    step_m: f64,
+    /// Between the two.
+    shape: CopperShape,
+}
+
+/// The capacitance at the open end of a trace, beyond that of its length (farads).
+fn open_end_f(width_m: f64, around: Surroundings) -> f64 {
+    scope::scope!("open_end_f");
+    const LENGTH_M: f64 = 1.0e-3;
+    // Both have two ends, and one is twice as long
+    let of_length_f = |length_m: f64| {
+        let copper = |_| Some(Copper { volts: [1.0], is_added: true });
+        let [energy] = Patches::new([0.0; 2], [length_m, width_m], 0.25 * width_m, copper).added_energy(around);
+        energy
+    };
+    (of_length_f(LENGTH_M) - 0.5 * of_length_f(2.0 * LENGTH_M)).max(0.0)
 }
 
 /// What the stubs of a net are solved with.
@@ -184,8 +224,12 @@ impl StubSolver<'_> {
             self.pads_of_paths().map(|(path, _, pad)| (path, pad.layer, &pad.shape)).collect();
         let (branch, teardrops) = split_at_loads(branch);
         let branch = &branch;
-        // Pads first, so that a teardrop only has what is beyond its pad. Both have the trace in them, which is no line
-        // there. Counting it as one, and only what a teardrop adds to it, was further from 3D
+        let clear: Vec<Option<ClearPart>> =
+            branch.pieces.iter().map(|piece| self.clear_part(branch, &teardrops, piece)).collect();
+        // The lines have what their cross-sections say, and shield the rest
+        let lines = clear.iter().zip(&branch.pieces);
+        before.extend(lines.filter_map(|(part, piece)| Some((own_path, piece.layer, &part.as_ref()?.shape))));
+        // Pads next, so that a teardrop only has what is beyond its pad and the trace in it
         let mut loads: Vec<(bool, usize, &CopperShape)> = Vec::new();
         for (i, piece) in branch.pieces.iter().enumerate() {
             let pads = piece.pads.iter().filter(|pad| !self.is_around_a_hole(pad));
@@ -193,23 +237,52 @@ impl StubSolver<'_> {
         }
         loads.sort_by_key(|(is_teardrop, ..)| *is_teardrop);
         let mut of_pads_f = vec![0.0; branch.pieces.len()];
-        for (_, i, pad) in loads {
+        let mut has_pad = vec![[false; 2]; branch.pieces.len()];
+        for (is_teardrop, i, pad) in loads {
             let layer = branch.pieces[i].layer;
             of_pads_f[i] += self.pad_capacitance_f(layer, pad, &before);
             before.push((own_path, layer, pad));
+            // The lines that end at the pad were taken off with the field round their ends, which no cross-section has.
+            // Each end counts once, also with several pads there
+            if is_teardrop {
+                continue;
+            }
+            for (part, has_pad) in clear.iter().zip(&mut has_pad) {
+                let Some(part) = part.as_ref().filter(|part| part.layer == layer) else { continue };
+                for (&end, has_pad) in part.ends.iter().zip(has_pad) {
+                    if !*has_pad && pad.distance_to_point(end) <= part.step_m {
+                        *has_pad = true;
+                        of_pads_f[i] += open_end_f(part.width_m, self.surroundings_below(pad, layer, |_| true));
+                    }
+                }
+            }
         }
+        // Of a barrel, what goes on to the other side of where the branch comes in
+        let mut open_ends: Vec<Piece> = Vec::new();
         for (i, piece) in branch.pieces.iter().enumerate() {
+            let mut line = clear[i].as_ref().map(|part| self.line(piece, part, cache)).transpose()?;
             let mut capacitance_f = of_pads_f[i];
-            // The rest of its barrel is further on the way through the same hole
+            // A barrel on the path has a model of its own, and one that the branch has been through is counted
             let is_new = |hole: [f64; 2]| {
                 let before = branch.pieces[..i].iter().filter_map(|p| p.via.as_ref()).any(|v| v.center == hole);
                 !before && !self.jumps().any(|jump| jump.center == hole)
             };
             if let Some(via) = piece.via.as_ref().filter(|via| is_new(via.center)) {
-                capacitance_f += self.via_capacitance_f(via);
+                let from = piece.from.map_or(branch.layer, |from| branch.pieces[from].layer);
+                let [near_f, between_f, far_f] = self.barrel(via).capacitances_f(from, piece.layer)?;
+                open_ends.push(Piece { from: piece.from, line: None, is_barrel: true, capacitance_f: near_f });
+                line = self.barrel_line(between_f, from, piece.layer);
+                capacitance_f += far_f;
             }
-            pieces.push(Piece { from: piece.from, line: self.line(branch, piece, cache)?, capacitance_f });
+            // A hole that nothing goes on through
+            let holes = piece.pads.iter().filter_map(|pad| hole_of(self.board, &self.path.net, pad));
+            let goes_on = |hole: &DrillHole| branch.pieces.iter().any(|p| p.via.as_ref().is_some_and(|v| v.center == hole.center));
+            for hole in holes.filter(|hole| is_new(hole.center) && !goes_on(hole)) {
+                capacitance_f += self.barrel(hole).capacitances_f(piece.layer, piece.layer)?.iter().sum::<f64>();
+            }
+            pieces.push(Piece { from: piece.from, line, is_barrel: piece.via.is_some(), capacitance_f });
         }
+        pieces.extend(open_ends);
         Ok(Stub { pieces, less_inductance_h: 0.0 })
     }
 
@@ -231,47 +304,52 @@ impl StubSolver<'_> {
         is_around_a_hole(self.board, &self.path.net, pad)
     }
 
-    /// The part of `piece` that is neither on the path nor in a pad or teardrop, as a line.
-    fn line(
-        &self,
-        branch: &Branch,
-        piece: &BranchPiece,
-        cache: &mut SliceCache,
-    ) -> Result<Option<[f64; 3]>, ImpedanceError> {
+    /// The part of `piece` that is neither on the path nor in a pad. A teardrop only adds to the trace in it.
+    fn clear_part(&self, branch: &Branch, teardrops: &[usize], piece: &BranchPiece) -> Option<ClearPart> {
         const STEPS: usize = 100;
-        if piece.width_m.is_none() {
-            return Ok(None);
-        }
+        let width_m = piece.width_m?;
         let way = [piece.end[0] - piece.start[0], piece.end[1] - piece.start[1]];
         let length_m = hypot2(way[0], way[1]);
-        let at = |k: usize| {
-            let t = (k as f64 + 0.5) / STEPS as f64;
-            [piece.start[0] + t * way[0], piece.start[1] + t * way[1]]
-        };
+        let at = |t: f64| [piece.start[0] + t * way[0], piece.start[1] + t * way[1]];
+        let middle = |k: usize| at((k as f64 + 0.5) / STEPS as f64);
         let on_path = |p: [f64; 2]| {
             self.path.spans().filter(|span| span.layer == piece.layer).any(|span| {
                 let strokes = span.points.windows(2).zip(&span.widths_m);
                 strokes.into_iter().any(|(s, width_m)| point_to_segment_dist(p, s[0], s[1]) < 0.5 * width_m)
             })
         };
-        let in_pad = |p: [f64; 2]| {
-            let of_path = self.path.pads.iter().filter(|pad| pad.layer == piece.layer).map(|pad| &pad.shape);
-            let of_branch = branch.pieces.iter().filter(|other| other.layer == piece.layer).flat_map(|o| &o.pads);
-            of_path.chain(of_branch).any(|pad| pad.contains_point(p))
-        };
-        let clear: Vec<usize> = (0..STEPS).filter(|&k| !on_path(at(k)) && !in_pad(at(k))).collect();
+        let of_path = self.path.pads.iter().filter(|pad| pad.layer == piece.layer).map(|pad| &pad.shape);
+        let others = branch.pieces.iter().enumerate().filter(|(i, _)| !teardrops.contains(i));
+        let of_branch = others.filter(|(_, other)| other.layer == piece.layer).flat_map(|(_, other)| &other.pads);
+        // Those around holes count with their via or pin
+        let features = self.board.layer_by_row(piece.layer).into_iter().flat_map(|row| &row.features);
+        let of_net = features.filter(|f| f.role == FeatureRole::Pad && f.net.as_deref() == Some(&self.path.net));
+        let of_holes = of_net.map(|feat| &feat.shape).filter(|shape| self.is_around_a_hole(shape));
+        let pads: Vec<&CopperShape> = of_path.chain(of_branch).chain(of_holes).collect();
+        let is_clear = |p: [f64; 2]| !on_path(p) && !pads.iter().any(|pad| pad.contains_point(p));
+        let clear: Vec<usize> = (0..STEPS).filter(|&k| is_clear(middle(k))).collect();
         let clear_m = clear.len() as f64 / STEPS as f64 * length_m;
         if clear_m < MIN_LINE_M {
-            return Ok(None);
+            return None;
         }
+        let ends = [clear[0], clear[clear.len() - 1] + 1].map(|k| at(k as f64 / STEPS as f64));
+        let shape = CopperShape::Segment { a: ends[0], b: ends[1], width_m };
+        let step_m = length_m / STEPS as f64;
+        Some(ClearPart { layer: piece.layer, middle: middle(clear[clear.len() / 2]), length_m: clear_m, width_m, ends, step_m, shape })
+    }
+
+    /// `part` of `piece` as a line: impedance (ohms), velocity (m/s) and length (metres).
+    fn line(&self, piece: &BranchPiece, part: &ClearPart, cache: &mut SliceCache) -> Result<[f64; 3], ImpedanceError> {
+        let way = [piece.end[0] - piece.start[0], piece.end[1] - piece.start[1]];
+        let length_m = hypot2(way[0], way[1]);
         let across = CutLine {
-            center: at(clear[clear.len() / 2]),
+            center: part.middle,
             direction: [-way[1] / length_m, way[0] / length_m],
             layer: piece.layer,
             nets: SignalNets::Single(&self.path.net),
         };
         let slice = solve_cross_section(self.board, self.references, across, self.config, Some(cache))?;
-        Ok(Some([slice.primary_z_ohms(), slice.vp_m_s, clear_m]))
+        Ok([slice.primary_z_ohms(), slice.vp_m_s, part.length_m])
     }
 
     /// The capacitance between the two sides of a pair at a via on `layer`, beyond that between their traces
@@ -324,6 +402,8 @@ impl StubSolver<'_> {
         /// Copper around the pad that can shield it or couple to it (metres).
         const MARGIN_M: f64 = 1.0e-3;
         const PATCH_M: f64 = 0.05e-3;
+        /// How close other nets have to be (metres).
+        const BESIDE_M: f64 = 0.4e-3;
         let volts: &[f64] = if self.paths.len() == 2 { &[0.5, -0.5] } else { &[1.0] };
         let (min, max) = pad.aabb();
         let (min, max) = (min.map(|v| v - MARGIN_M), max.map(|v| v + MARGIN_M));
@@ -349,12 +429,15 @@ impl StubSolver<'_> {
             let stroke = strokes.iter().find(|(s, r, _)| point_to_segment_dist(p, s[0], s[1]) <= *r).map(|s| s.2);
             stroke.or_else(|| shapes.iter().find(|(shape, _)| shape.contains_point(p)).map(|s| s.1))
         };
+        let others = self.others_near(layer, pad.aabb(), BESIDE_M);
+        let is_beside = |p: [f64; 2]| pad.distance_to_point(p) <= BESIDE_M && self.is_at_zero(&others, p);
         let copper_at = |p: [f64; 2]| {
             let copper = |volts: f64, is_added: bool| Copper { volts: [volts], is_added };
             let before = volts_at(p).map(|volts| copper(volts, false));
-            before.or_else(|| pad.contains_point(p).then_some(copper(own_volts, true)))
+            let added = || pad.contains_point(p).then_some(copper(own_volts, true));
+            before.or_else(added).or_else(|| is_beside(p).then_some(copper(0.0, false)))
         };
-        let around = self.surroundings(center_of(pad), layer);
+        let around = self.surroundings_below(pad, layer, |p| volts_at(p).is_none());
         let [energy] = Patches::new(min, max, PATCH_M, copper_at).added_energy(around);
         energy / (own_volts * own_volts)
     }
@@ -437,35 +520,89 @@ impl StubSolver<'_> {
         })
     }
 
-    /// The closest ground straight above or below `at` on `layer`.
-    fn ground(&self, at: [f64; 2], layer: usize, is_above: bool) -> Option<Ground> {
-        let stackup = &self.board.stackup;
-        let is_ground = |row: usize| {
-            let found = self.board.layer_by_row(row).and_then(|copper| sample_layer_point(&copper.features, at));
-            found.is_some_and(|(net, role)| self.references.holds_copper(net, role))
+    /// The copper on `layer` that is no further than `reach_m` from the box from `min` to `max`.
+    fn others_near(&self, layer: usize, (min, max): ([f64; 2], [f64; 2]), reach_m: f64) -> Vec<&CopperFeature> {
+        let features = self.board.layer_by_row(layer).into_iter().flat_map(|row| &row.features);
+        let is_near = |feat: &&CopperFeature| {
+            let (a, b) = feat.shape.aabb();
+            (0..2).all(|k| a[k] <= max[k] + reach_m && b[k] >= min[k] - reach_m)
         };
-        let [mut distance_m, mut over_er] = [0.0; 2];
-        for i in 1..=if is_above { layer } else { stackup.layers.len() - 1 - layer } {
-            let row = if is_above { layer - i } else { layer + i };
-            if is_ground(row) {
-                return Some(Ground { distance_m, epsilon_r: distance_m / over_er });
-            }
-            let thickness_m = stackup.layers[row].thickness_m;
-            distance_m += thickness_m;
-            over_er += thickness_m / stackup.layer_epsilon_r(row).unwrap_or(f64::from(stackup.max_epsilon_r()));
-        }
-        None
+        features.filter(is_near).collect()
     }
 
-    /// The closest ground straight above and below `at` on `layer`.
-    fn surroundings(&self, at: [f64; 2], layer: usize) -> Surroundings {
-        let [above, below] = [true, false].map(|is_above| self.ground(at, layer, is_above));
+    /// Whether the copper at `p`, of those in `near`, counts as 0 V: that of all other nets, as in a cross-section, but
+    /// for planes that don't count as ground.
+    fn is_at_zero(&self, near: &[&CopperFeature], p: [f64; 2]) -> bool {
+        sample_layer_point(near.iter().copied(), p).is_some_and(|(net, role)| match net {
+            Some(net) => {
+                let is_tested = self.paths.iter().any(|path| path.net == net);
+                self.references.holds(net) || (!is_tested && !self.references.floats(net))
+            }
+            None => role == FeatureRole::Pour,
+        })
+    }
+
+    /// The rows of the stackup above or below `layer`, the closest first.
+    fn rows_from(&self, layer: usize, is_above: bool) -> impl Iterator<Item = Row> {
+        let stackup = &self.board.stackup;
+        let [mut distance_m, mut over_er] = [0.0; 2];
+        (1..=if is_above { layer } else { stackup.layers.len() - 1 - layer }).map(move |i| {
+            let index = if is_above { layer - i } else { layer + i };
+            let row = Row { index, distance_m, epsilon_r: distance_m / over_er };
+            let thickness_m = stackup.layers[index].thickness_m;
+            distance_m += thickness_m;
+            over_er += thickness_m / stackup.layer_epsilon_r(index).unwrap_or(f64::from(stackup.max_epsilon_r()));
+            row
+        })
+    }
+
+    /// The closest ground straight above or below `at` on `layer`.
+    fn ground(&self, at: [f64; 2], layer: usize, is_above: bool) -> Option<Ground> {
+        let is_ground = |row: &Row| {
+            let found = self.board.layer_by_row(row.index).and_then(|copper| sample_layer_point(&copper.features, at));
+            found.is_some_and(|(net, role)| self.references.holds_copper(net, role))
+        };
+        let row = self.rows_from(layer, is_above).find(is_ground)?;
+        Some(Ground { distance_m: row.distance_m, epsilon_r: row.epsilon_r })
+    }
+
+    /// The ground above and below the part of `shape` that `is_new`, as planes at the distance that gives the same
+    /// capacitance. Where a plane has an opening, the closest ground is aside, at the rim, or on the next plane.
+    fn surroundings_below(&self, shape: &CopperShape, layer: usize, is_new: impl Fn([f64; 2]) -> bool) -> Surroundings {
+        /// How far aside ground is looked for (metres).
+        const REACH_M: f64 = 1.0e-3;
+        const STEP_M: f64 = 0.1e-3;
+        let (min, max) = shape.aabb();
+        let count = [0, 1].map(|k| ((max[k] - min[k] + 2.0 * REACH_M) / STEP_M).ceil() as usize);
+        let places: Vec<[f64; 2]> = (0..count[0])
+            .flat_map(|i| (0..count[1]).map(move |j| [i, j]))
+            .map(|at| [0, 1].map(|k| min[k] - REACH_M + (at[k] as f64 + 0.5) * STEP_M))
+            .collect();
+        let on: Vec<[f64; 2]> = places.iter().copied().filter(|&p| shape.contains_point(p) && is_new(p)).collect();
+        let on = if on.is_empty() { vec![center_of(shape)] } else { on };
+        let [above, below] = [true, false].map(|is_above| {
+            let mut closest: Vec<Option<Ground>> = vec![None; on.len()];
+            for row in self.rows_from(layer, is_above) {
+                let near = self.others_near(row.index, (min, max), REACH_M);
+                let ground: Vec<[f64; 2]> = places.iter().copied().filter(|&p| self.is_at_zero(&near, p)).collect();
+                for (p, closest) in on.iter().zip(&mut closest) {
+                    let aside = ground.iter().map(|g| hypot2(g[0] - p[0], g[1] - p[1]));
+                    let aside_m = aside.fold(f64::INFINITY, f64::min);
+                    let distance_m = aside_m.hypot(row.distance_m);
+                    if distance_m < closest.map_or(NO_PLANE_M, |ground| ground.distance_m) {
+                        *closest = Some(Ground { distance_m, epsilon_r: row.epsilon_r });
+                    }
+                }
+            }
+            let found: Vec<Ground> = closest.iter().filter_map(|ground| *ground).collect();
+            let epsilon_r = found.iter().map(|ground| ground.epsilon_r).sum::<f64>() / found.len() as f64;
+            let per_m = closest.iter().map(|ground| 1.0 / ground.map_or(NO_PLANE_M, |ground| ground.distance_m));
+            (!found.is_empty()).then(|| Ground { distance_m: on.len() as f64 / per_m.sum::<f64>(), epsilon_r })
+        });
         self.surroundings_of(above, below)
     }
 
     fn surroundings_of(&self, above: Option<Ground>, below: Option<Ground>) -> Surroundings {
-        /// Without a plane, the ground is somewhere (metres).
-        const NO_PLANE_M: f64 = 3.0e-3;
         match (above, below) {
             (Some(above), Some(below)) => Surroundings::Between {
                 heights_m: [below.distance_m, above.distance_m],
@@ -481,29 +618,16 @@ impl StubSolver<'_> {
         }
     }
 
-    /// The capacitance of the barrel and pads of a via with the planes that it goes through (farads), after
-    /// Johnson and Graham, High-Speed Digital Design, section 7.
-    fn via_capacitance_f(&self, drill: &DrillHole) -> f64 {
-        scope::scope!("StubSolver::via_capacitance_f");
-        let stackup = &self.board.stackup;
-        let nets = [self.path.net.as_str()];
-        let rows = drill.start_layer.min(drill.end_layer)..=drill.start_layer.max(drill.end_layer);
-        let mut on_rows = rows.clone().filter(|&row| stackup.layers.get(row).is_some_and(|l| l.is_copper()));
-        let first = on_rows.next();
-        let clearances: Vec<f64> = rows
-            .clone()
-            .filter_map(|row| measure_ground_radius_m(self.board, drill.center, row, &nets, self.references))
-            .collect();
-        let pad_m = first
-            .and_then(|row| self.board.measure_pad_diameter_m(drill.center, row, Some(&self.path.net)))
-            .or(drill.pad_diameter_m)
-            .unwrap_or(drill.drill_diameter_m);
-        if clearances.is_empty() {
-            return 0.0;
-        }
-        let antipad_m = 2.0 * clearances.iter().sum::<f64>() / clearances.len() as f64;
-        let z = stackup.z_spans_from_bottom();
-        let height_m = z[*rows.start()].1 - z[*rows.end()].0;
-        TAU * EPSILON_0_SI * f64::from(stackup.max_epsilon_r()) * height_m * pad_m / (antipad_m - pad_m).max(0.1e-3)
+    fn barrel(&self, hole: &DrillHole) -> Barrel {
+        Barrel::measure(self.board, self.references, &self.path.net, hole)
+    }
+
+    /// The part of a barrel between two rows of the stackup that has `capacitance_f`, as a line. The pulse goes up it at the
+    /// speed in the board.
+    fn barrel_line(&self, capacitance_f: f64, from: usize, to: usize) -> Option<[f64; 3]> {
+        let z = self.board.stackup.z_spans_from_bottom();
+        let height_m = z[from.min(to)].1 - z[from.max(to)].0;
+        let vp_m_s = C0_SI / f64::from(self.board.stackup.max_epsilon_r()).sqrt();
+        (from != to && capacitance_f > 0.0).then(|| [height_m / (vp_m_s * capacitance_f), vp_m_s, height_m])
     }
 }

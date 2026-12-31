@@ -12,10 +12,14 @@ The largest difference between the two TDR curves, anywhere along the trace. All
 | Gap in the plane, 2 × 4 mm | Made up | 5.1 % | |
 | Gap of 2 × 8 mm with ground vias beside it | Made up | 8.0 % | |
 | Pair over a gap of 2 × 4 mm | Made up | 3.9 % | |
-| USB pair, with one via and 3 mm without a plane | Olimex ESP32-PoE | 4.1 % | 2.4 % |
-| Ethernet pair, with bends and one via | Olimex ESP32-PoE | 3.3 % | 6.7 % |
-| One trace of that pair, with a via from ground to a supply plane that no via joins | Olimex ESP32-PoE | 9.4 % | |
-| Line with an open stub of 8.35 mm | Antmicro | | 6.3 % |
+| USB pair, with one via and 3 mm without a plane | Olimex ESP32-PoE | 3.0 % | 3.0 % |
+| Ethernet pair, with bends and one via | Olimex ESP32-PoE | 3.3 % | 5.9 % |
+| One trace of that pair, with a via from ground to a supply plane that no via joins | Olimex ESP32-PoE | 9.3 % | |
+| Line with an open stub of 8.35 mm | Antmicro | | 9.3 % |
+| Short branch to a pad that is half over an opening | Made up | | 6.8 % |
+| Short branch through a via to a pad on the bottom | Made up | | 10.0 % |
+
+The last one is only just within the limit: its capacitance is 10 % more than in 3D. No short branch of a real board is here, as on the Olimex board [the line itself is up to 33 % off](../todo/board_features#vias-on-a-dense-board) where there is one.
 
 The 3D curves are saved in `data/simulated`, so these tests need no GPU. How the two are compared, and what can go wrong in 3D, is at the top of `engine/board_scenarios/src/traces.rs`.
 
@@ -61,3 +65,5 @@ The 50 Ω line with an open stub, on a test board by Antmicro:
 | `data/simulated/trace_3d/ethernet_as_built.json` | Ethernet pair, with branches and pads |
 | `data/simulated/trace_3d/supply_via.json` | One trace of the Ethernet pair, with its via from ground to a supply plane |
 | `data/simulated/trace_3d/open_stub.json` | Line with an open stub |
+| `data/simulated/trace_3d/short_branch.json` | Short branch to a pad |
+| `data/simulated/trace_3d/branch_via.json` | Short branch through a via |

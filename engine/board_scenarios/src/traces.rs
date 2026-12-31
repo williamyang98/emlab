@@ -36,6 +36,9 @@
 //!   slanted trace cuts through the cells, and is within 1 %.
 //! - Coarse cells at a branch or the pad at its end. An open stub of 8 mm resonated 15 % too low or 80 % too high, as
 //!   the pad grew until it touched the ground beside it.
+//! - A port on a teardrop: that ties the pad past the port to it, and the pad counts as a part of the trace.
+//! - Two ports whose grounds only meet through capacitors, such as ground and a supply plane. The curve doesn't settle, as
+//!   nothing joins the two at DC.
 //! - It reads about 3 % low for a single trace, so part of each difference is its own.
 //!
 //! Two checks find most of these: late in the curve, the impedance has to settle at that of the load, and the curve
@@ -46,7 +49,7 @@ use std::path::PathBuf;
 
 use pcb_3d::{Pcb3dError, TdrDifference, Trace3dConfig, Trace3dScene};
 use pcb_features::{TraceConfig, TraceSetup};
-use pcb_import::{CopperFeature, DrillHole, PcbBoard};
+use pcb_import::{CopperFeature, DrillHole, FeatureRole, PcbBoard};
 use pcb_stackup::PcbStackup;
 use rf_math::TdrProfile;
 use serde::{Deserialize, Serialize};
@@ -102,6 +105,52 @@ fn board_with_a_gap(nets: &[&str], across_m: f64, has_vias: bool) -> PcbBoard {
     board
 }
 
+/// The board of [`line_board`] with a branch of 1.2 mm in its middle, to a pad. A corner of the plane below is open under
+/// half of the pad.
+fn board_with_a_pad() -> PcbBoard {
+    let mut board = line_board(0.0);
+    let pad = CopperFeature::rect_pour([5.5e-3, 0.8e-3], [6.5e-3, 1.6e-3], "SIG1");
+    let branch = [
+        CopperFeature::trace_segment([6e-3, 0.0], [6e-3, 1.2e-3], 0.25e-3, "SIG1"),
+        CopperFeature { role: FeatureRole::Pad, ..pad },
+    ];
+    for layer in &mut board.layers {
+        match layer.stackup_row {
+            0 => layer.features.extend(branch.iter().cloned()),
+            2 => layer.features.push(CopperFeature::clear_rect([6.0e-3, 0.6e-3], [7.4e-3, 1.8e-3])),
+            _ => {}
+        }
+    }
+    board
+}
+
+/// The board of [`line_board`] with a branch in its middle, through a via to a pad on the bottom. The pour there stays
+/// further away than the planes inside.
+fn board_with_a_branch_via() -> PcbBoard {
+    let mut board = line_board(0.0);
+    let at = [6e-3, 0.6e-3];
+    let net = || Some("SIG1".to_owned());
+    let line = |a: [f64; 2], b: [f64; 2]| CopperFeature::trace_segment(a, b, 0.25e-3, "SIG1");
+    let pad = CopperFeature::rect_pour([5.7e-3, 1.4e-3], [6.3e-3, 1.9e-3], "SIG1");
+    for layer in &mut board.layers {
+        match layer.stackup_row {
+            0 => layer.features.push(line([6e-3, 0.0], at)),
+            2 | 4 => layer.features.push(CopperFeature::clear_circle(at, 0.61e-3)),
+            6 => layer.features.extend([
+                CopperFeature::rect_pour([-9e-3; 2], [22e-3; 2], "GND"),
+                CopperFeature::clear_circle(at, 2.4e-3),
+                line(at, [6e-3, 1.6e-3]),
+                CopperFeature { role: FeatureRole::Pad, ..pad.clone() },
+            ]),
+            _ => continue,
+        }
+        layer.features.push(CopperFeature::round_pad(at, 0.7e-3, net()));
+    }
+    let via = PcbBoard::demo_4layer_single_ended().drills.into_iter().next();
+    board.drills = via.map(|via| DrillHole { center: at, drill_diameter_m: 0.4e-3, net: net(), ..via }).into_iter().collect();
+    board
+}
+
 /// What a 3D simulation depends on, short enough to save.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Fingerprint {
@@ -153,7 +202,7 @@ macro_rules! cases {
         }
 
         impl TraceCase {
-            pub const ALL: [Self; 10] = [$(Self::$case,)*];
+            pub const ALL: [Self; 12] = [$(Self::$case,)*];
 
             pub fn name(self) -> &'static str {
                 match self {
@@ -187,6 +236,8 @@ cases! {
     Ethernet "ethernet";
     EthernetAsBuilt "ethernet_as_built";
     SupplyVia "supply_via";
+    ShortBranch "short_branch";
+    BranchVia "branch_via";
 }
 
 /// A board, the trace on it, and how it is simulated.
@@ -237,6 +288,8 @@ impl TraceCase {
             Self::Ethernet => "Ethernet pair of a real board",
             Self::EthernetAsBuilt => "Ethernet pair with branches and pads",
             Self::SupplyVia => "Via from ground to a supply plane",
+            Self::ShortBranch => "Short branch to a pad",
+            Self::BranchVia => "Branch through a via",
         }
     }
 
@@ -261,11 +314,17 @@ impl TraceCase {
                 "One trace of the Ethernet pair, over ground and then below the 3.3 V plane. No via joins the two, so the \
                  return current crosses between them all around."
             }
+            Self::ShortBranch => "A pad of 1 × 0.8 mm, 1.2 mm from the line. Half of it is over an opening in the plane.",
+            Self::BranchVia => {
+                "The planes are close to the via, and the pour on the bottom isn't. The load comes later than that of a pad, \
+                 as it goes through the barrel."
+            }
         }
     }
 
     pub(crate) fn needs_repository(self) -> bool {
-        !matches!(self, Self::Line | Self::PlaneGap | Self::GapWithVias | Self::PairOverGap)
+        let is_made_up = matches!(self, Self::Line | Self::PlaneGap | Self::GapWithVias | Self::PairOverGap);
+        !is_made_up && !matches!(self, Self::ShortBranch | Self::BranchVia)
     }
 
     fn tolerance(self) -> f64 {
@@ -326,6 +385,8 @@ impl TraceCase {
                 let range_m = Some([12.72e-3, 19.07e-3]);
                 single(board, "/TD+", TraceConfig { range_m, branches: false, f_max_hz: 40.0e9, ..config })
             }),
+            Self::ShortBranch => single(board_with_a_pad(), "SIG1", config),
+            Self::BranchVia => single(board_with_a_branch_via(), "SIG1", config),
         };
         built.map_err(|e| e.to_string())
     }

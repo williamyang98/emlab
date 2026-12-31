@@ -625,7 +625,7 @@ def test_route_and_its_ports() -> None:
     moved = setup.move_port(1, 2 * MM)
     assert moved.config.range_m == pytest.approx((2 * MM, 20.828 * MM), rel=1e-4)
     assert moved.route().length_m == pytest.approx(route.length_m - 2 * MM)
-    with pytest.raises(ValueError, match="on a pad. The closest place where one fits is 11.90 mm"):
+    with pytest.raises(ValueError, match="on a pad or a teardrop. The closest place where one fits is 11.90 mm"):
         setup.move_port(2, 12.6 * MM)
     with pytest.raises(ValueError, match="not 3"):
         setup.move_port(3, 1 * MM)  # type: ignore[arg-type]
@@ -683,7 +683,10 @@ def test_trace_between_chosen_pins() -> None:
     assert result.total_length_m == pytest.approx(12 * MM, rel=0.05)
     # Relative to the target, unless it is given another impedance
     mean = result.mean_ohms
-    assert min(result.tdr_z_ohms) < mean < max(result.tdr_z_ohms)
+    ohms = [cut.z0_ohms for cut in result.samples]
+    assert min(ohms) <= mean <= max(ohms)
+    # What hangs off the trace pulls the curve down, but not the cuts
+    assert min(result.tdr_z_ohms) < mean
     assert result.share_within(0.1) == result.share_within(0.1, result.target_z0_ohms)
     assert result.share_within(1.0, mean) == 1.0 and result.share_within(0.0, mean) == 0.0
     with pytest.raises(ValueError, match="no pin"):

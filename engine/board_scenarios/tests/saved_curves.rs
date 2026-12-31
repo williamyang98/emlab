@@ -54,4 +54,6 @@ simulate_again! {
     gpu_ethernet: Ethernet;
     gpu_ethernet_as_built: EthernetAsBuilt;
     gpu_supply_via: SupplyVia;
+    gpu_short_branch: ShortBranch;
+    gpu_branch_via: BranchVia;
 }

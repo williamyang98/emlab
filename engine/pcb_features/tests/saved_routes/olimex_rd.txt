@@ -1,5 +1,5 @@
 route /RD+ /RD- length=11.9529 partner_longer=-0.0338
-port 1 along=0 at=15.006,14.344 B.Cu pin=LAN_CON1.3: on a pad
+port 1 along=0 at=15.006,14.344 B.Cu pin=LAN_CON1.3: on a pad or a teardrop
   0 at=15.006,14.344 B.Cu: branch /RD+ length=0
   0,5.8021 at=16.3014,14.1337 B.Cu: over L3 opening=none, from the start on this layer
   0.2774 at=18.539,11.804 B.Cu: bend /RD- on a pad angle=-45.00
@@ -44,4 +44,4 @@ port 1 along=0 at=15.006,14.344 B.Cu pin=LAN_CON1.3: on a pad
   11.4601 at=19.344,18.3625 B.Cu: width from=0.1524 to=0.254
   11.9529 at=19.344,18.856 B.Cu: pad /RD+
   11.9529 at=19.844,18.856 B.Cu: pad /RD-
-port 2 along=11.9698 at=19.344,18.856 B.Cu pin=U4.31: on a pad
+port 2 along=11.9698 at=19.344,18.856 B.Cu pin=U4.31: on a pad or a teardrop

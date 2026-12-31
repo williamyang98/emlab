@@ -161,10 +161,10 @@ impl TraceSetup {
         })
     }
 
-    /// What the branches are made of. None if they don't count.
+    /// What the branches between its ends are made of. None if they don't count.
     pub fn branch_pieces(&self) -> impl Iterator<Item = &BranchPiece> {
         let paths = self.paths.iter().filter(|_| self.config.branches);
-        paths.flat_map(|path| &path.branches).flat_map(|branch| &branch.pieces)
+        paths.flat_map(|path| path.branches_here()).flat_map(|branch| &branch.pieces)
     }
 
     pub fn spans(&self) -> impl Iterator<Item = &TraceSpan> {

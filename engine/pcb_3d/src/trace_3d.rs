@@ -18,7 +18,7 @@ use rf_math::{C0_SI, TdrProfile, recommended_gaussian_pulse};
 
 use pcb_features::{PlaneGap, ReferenceNets, TraceFeatures, TracePathItem, TraceSetup, TraceSpan};
 use pcb_import::{
-    CopperFeature, CopperShape, FeatureRole, PcbBoard, Polarity,
+    CopperFeature, CopperShape, DrillHole, FeatureRole, PcbBoard, Polarity,
     geometry::{hypot2, point_to_segment_dist, sample_layer_point},
 };
 
@@ -36,8 +36,9 @@ const CELLS_PER_DIELECTRIC: usize = 8;
 
 /// How to simulate a [`TraceSetup`] in 3D.
 ///
-/// With [`TraceConfig::branches`], the tested nets keep all their copper, except for the path beyond the
-/// ports, which would be a second line there. Without it they are the bare traces with their vias.
+/// Of the tested nets, only what is between the ports stays: past them, the path would be a second line, and a pad
+/// close to a port would load it. With [`TraceConfig::branches`], that is with the pads and branches there. Without it,
+/// they are the bare traces with their vias.
 ///
 /// [`TraceConfig::branches`]: pcb_features::TraceConfig::branches
 #[derive(Clone, Debug, PartialEq)]
@@ -169,6 +170,25 @@ fn pulse_sigma_s(f_max_hz: f64) -> f64 {
     (2.0 * (PULSE_ATTENUATION_DB / 20.0) * 10f64.ln()).sqrt() / (2.0 * PI * f_max_hz)
 }
 
+fn add_copper(kept: &mut PcbBoard, row: usize, copper: impl IntoIterator<Item = CopperFeature>) {
+    if let Some(layer) = kept.layers.iter_mut().find(|layer| layer.stackup_row == row) {
+        layer.features.extend(copper);
+    }
+}
+
+/// `hole` with the pads of `net` that `board` has around it.
+fn add_hole(kept: &mut PcbBoard, board: &PcbBoard, net: &str, hole: &DrillHole) {
+    for layer in &board.layers {
+        let is_pad = |feat: &&CopperFeature| {
+            feat.net.as_deref() == Some(net)
+                && !matches!(feat.role, FeatureRole::Trace | FeatureRole::Pour)
+                && feat.shape.contains_point(hole.center)
+        };
+        add_copper(kept, layer.stackup_row, layer.features.iter().filter(is_pad).cloned());
+    }
+    kept.drills.push(hole.clone());
+}
+
 /// The board with the copper that matters to the tested traces.
 fn kept_copper(board: &PcbBoard, setup: &TraceSetup, config: &Trace3dConfig) -> Result<PcbBoard, Pcb3dError> {
     let references = ReferenceNets::new(board, setup.config.reference_nets.as_deref());
@@ -200,57 +220,58 @@ fn kept_copper(board: &PcbBoard, setup: &TraceSetup, config: &Trace3dConfig) -> 
     let close: HashSet<&str> =
         features.filter(|feat| is_close(feat)).filter_map(|feat| feat.net.as_deref()).collect();
     let is_kept = |net: Option<&str>| match net {
-        Some(_) if is_tested(net) => as_built,
+        // What is between the ports is added below
+        Some(_) if is_tested(net) => false,
         Some(name) => references.holds(name) || references.floats(name) || close.contains(name),
         None => true,
     };
 
     let mut kept = board.clone();
     for layer in &mut kept.layers {
-        layer.features.retain(|feat| feat.polarity == Polarity::Clear || is_kept(feat.net.as_deref()));
+        layer.features.retain(|feat| {
+            let is_own_pour = as_built && feat.role == FeatureRole::Pour && is_tested(feat.net.as_deref());
+            feat.polarity == Polarity::Clear || is_own_pour || is_kept(feat.net.as_deref())
+        });
     }
     kept.drills.retain(|drill| !drill.plated || is_kept(drill.net.as_deref()));
-    if as_built {
-        // The strokes along the whole path go, and those between the ports are added below
-        let whole = setup.whole(board)?;
-        for layer in &mut kept.layers {
-            let row = layer.stackup_row;
-            let is_on_path = |feat: &CopperFeature| {
-                let CopperShape::Segment { a, b, .. } = &feat.shape else { return false };
-                let paths = whole.paths.iter().filter(|path| feat.net.as_deref() == Some(&path.net));
-                let strokes = || {
-                    let spans = paths.clone().flat_map(|path| path.spans()).filter(|span| span.layer == row);
-                    spans.flat_map(|span| span.points.windows(2))
-                };
-                let is_near = |p: [f64; 2]| strokes().any(|s| point_to_segment_dist(p, s[0], s[1]) < 1.0e-6);
-                is_near(*a) && is_near(*b)
-            };
-            layer.features.retain(|feat| !is_on_path(feat));
-        }
-    }
     for path in &setup.paths {
         for item in &path.items {
             match item {
                 TracePathItem::Span(span) => {
                     let strokes = span.points.windows(2).zip(&span.widths_m);
                     let copper = strokes.map(|(s, &width_m)| CopperFeature::trace_segment(s[0], s[1], width_m, &path.net));
-                    if let Some(layer) = kept.layers.iter_mut().find(|layer| layer.stackup_row == span.layer) {
-                        layer.features.extend(copper);
-                    }
+                    add_copper(&mut kept, span.layer, copper);
                 }
-                TracePathItem::ViaJump(_) if as_built => {}
-                TracePathItem::ViaJump(jump) => {
-                    for (layer, from) in kept.layers.iter_mut().zip(&board.layers) {
-                        let is_pad = |feat: &&CopperFeature| {
-                            feat.net.as_deref() == Some(&path.net)
-                                && feat.role != FeatureRole::Trace
-                                && feat.role != FeatureRole::Pour
-                                && feat.shape.contains_point(jump.center)
-                        };
-                        layer.features.extend(from.features.iter().filter(is_pad).cloned());
-                    }
-                    kept.drills.push(jump.drill.clone());
-                }
+                TracePathItem::ViaJump(jump) => add_hole(&mut kept, board, &path.net, &jump.drill),
+            }
+        }
+        if !as_built {
+            continue;
+        }
+        // With the role that they have on the board
+        let on_board = |row: usize, shape: &CopperShape| -> Vec<CopperFeature> {
+            let features = board.layer_by_row(row).into_iter().flat_map(|layer| &layer.features);
+            features.filter(|feat| feat.net.as_deref() == Some(&path.net) && feat.shape == *shape).cloned().collect()
+        };
+        for pad in path.pads_here() {
+            add_copper(&mut kept, pad.layer, on_board(pad.layer, &pad.shape));
+        }
+        for piece in path.branches_here().flat_map(|branch| &branch.pieces) {
+            for shape in piece.pads.iter().chain(piece.loads.iter().map(|load| &load.shape)) {
+                add_copper(&mut kept, piece.layer, on_board(piece.layer, shape));
+            }
+            let stroke = |width_m| CopperFeature::trace_segment(piece.start, piece.end, width_m, &path.net);
+            add_copper(&mut kept, piece.layer, piece.width_m.map(stroke));
+        }
+        // Also those that nothing goes on through
+        let is_reached = |kept: &PcbBoard, hole: &DrillHole| {
+            let copper = kept.layers.iter().flat_map(|layer| &layer.features);
+            let mut own = copper.filter(|feat| feat.net.as_deref() == Some(&path.net) && feat.role != FeatureRole::Pour);
+            own.any(|feat| feat.shape.contains_point(hole.center))
+        };
+        for hole in board.drills.iter().filter(|hole| hole.plated && hole.net.as_deref() == Some(&path.net)) {
+            if !kept.drills.iter().any(|drill| drill.center == hole.center) && is_reached(&kept, hole) {
+                add_hole(&mut kept, board, &path.net, hole);
             }
         }
     }
