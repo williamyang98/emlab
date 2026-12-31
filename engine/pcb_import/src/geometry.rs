@@ -30,6 +30,11 @@ pub enum FeatureRole {
 }
 
 impl FeatureRole {
+    /// Of a teardrop of `net`: a part of its trace. One of ground is a part of the pour, as ground needs no way.
+    pub(crate) fn of_teardrop(net: Option<&str>) -> Self {
+        if net.is_some_and(|net| net.to_ascii_uppercase().contains("GND")) { Self::Pour } else { Self::Trace }
+    }
+
     /// In lower case.
     pub fn label(self) -> &'static str {
         match self {

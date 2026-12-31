@@ -185,6 +185,9 @@ A pad is wider than its trace, and so adds capacitance where the trace goes over
 
 **Good to know**
 - `TraceProfileResults::stubs` lists them all, with their place along the trace.
+- A pad needs no pin name, and may be in the middle of a straight trace. It counts if the trace goes over it for 0.05 mm or more. If it only touches the edge, `Structures` says so.
+- A teardrop is a load too, from a KiCad file or from Gerber files, and both give the same result. A teardrop of a ground net is a part of its pour.
+- Pads and teardrops overlap. They are solved one after the other, pads first, and each only has what it adds to those before it. So copper that is drawn twice counts once.
 - `TraceConfig::branches` turns them off, for the bare trace.
 
 **In the code:** `stubs.rs` in `pcb_features` finds them. The one in `pcb_impedance` solves them, with `patches.rs`.

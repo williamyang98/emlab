@@ -101,7 +101,7 @@ pub enum RestReason {
     NotBetweenPorts,
     /// A trace that joins two places which are already on the way or on a branch, or one that isn't connected to them.
     SecondWay,
-    /// Copper that the trace goes over without its load being counted, such as a pad without a pin name between two corners.
+    /// A pad or teardrop whose edge just touches the middle of the trace.
     NotCounted,
     NotOnTheWay,
 }
@@ -114,7 +114,7 @@ impl Display for RestReason {
             Self::NoBranches => "pads and branches are left out of this trace",
             Self::NotBetweenPorts => "not between the ports",
             Self::SecondWay => "a second way between places that are joined already, or not connected to them",
-            Self::NotCounted => "the trace goes over it, but its load isn't counted",
+            Self::NotCounted => "the trace only touches its edge, so its load isn't counted",
             Self::NotOnTheWay => "neither on the way nor on a branch of it",
         })
     }
@@ -395,7 +395,7 @@ impl Finder<'_> {
                             None => Vec::new(),
                         };
                         parts.extend(taken.take(self.elements, along));
-                        for shape in &piece.pads {
+                        for shape in piece.pads.iter().chain(piece.loads.iter().map(|load| &load.shape)) {
                             let pad = self.pad(&stub.net, piece.layer, shape, taken);
                             parts.extend(taken.take(self.elements, pad.into_iter().collect()));
                         }

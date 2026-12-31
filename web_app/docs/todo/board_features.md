@@ -196,16 +196,6 @@ what those have. If a step touches something that none of them has, add a trace 
 
 Each goes up through the levels on its own, and none needs another one of them.
 
-### Load of all pads and teardrops
-
-- **What:** copper that the trace goes over, but that isn't counted. The list of what no structure has showed two kinds:
-  - A pad without a pin name, if it is in the middle of a straight segment. Only pads with a name cut a segment in the net's graph. Gerber
-    files can be without names.
-  - A teardrop from a KiCad file. It is a filled zone there, so it is imported as a pour, and only the cuts see it. The same board from Gerber
-    files has it as a load on the trace.
-- **Where:** `NetGraph::new` in `engine/pcb_features/src/net_graph.rs`, and the zones in `engine/pcb_import/src/kicad.rs`.
-- **Done when** `data/boards/via_2_layer_differential` has the same structures from both kinds of files, teardrops included. This changes results.
-
 ### Return vias that reach the planes
 
 A ground via close to a signal via counts, also if it doesn't reach the planes that the return current moves between. To see it: a board with
@@ -215,13 +205,19 @@ a blind ground via beside a through signal via. This is from reading the code, a
   though `GapSolver::solve` does for gaps.
 - **Done when** a transition names the planes that its return current moves between, and only the vias that join them count.
 
-### Teardrops from KiCad files
+### Load of short branches
 
-A KiCad file has its teardrops as small pours, and the Gerber files of the same board have them as copper without a role. Only the latter
-count as pads on the way of a trace, so the same trace may get another result from each. How much that changes hasn't been measured.
+A branch that is no longer than the pads around it is made of a line, pads and teardrops that are solved one by one. Each shields the others,
+and only some of that is counted.
 
-- **Elements** would have to call both the same. `load_kicad_pcb` could say that such a zone is a teardrop.
-- **Done when** `a_board_has_the_same_elements_from_kicad_and_gerber_files` in `engine/pcb_features/tests/elements.rs` compares the teardrops too.
+- **To see it:** eight stretches of the Olimex board, in 3D with and without what hangs off the trace. The change in how much of a step comes
+  back, added up over time, is the capacitance. Where the curves settle, the solver has 4 to 15 % too much.
+  - `/GPIO15\HS2_CMD` around 35.6 mm has 86 fF in stubs, and 3D sees several times that. The reason isn't known: 3D may have copper of the
+    net there that isn't in the branch. `/GPIO5\SPI_CS` around 43.4 mm also has too little, by a third.
+  - A run has to be long enough. For `/TD+` the 3D curve still rings after 600 ps, so only its first 100 ps can be compared.
+- **What isn't right yet:** the line of a branch also counts inside the pad of a via, which has it already. A teardrop at the end of a branch
+  can lower the capacitance by 4 %, as the trace in it no longer counts as a line.
+- **Done when** a stretch from that list is a saved 3D curve of `TraceCase`, and the reason for `/GPIO15\HS2_CMD` is known.
 
 ### Fences and guards
 

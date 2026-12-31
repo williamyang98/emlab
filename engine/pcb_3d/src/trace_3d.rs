@@ -360,7 +360,9 @@ fn mesher(
         fine(min.map(|v| v - r - reach), max.map(|v| v + r + reach), axes, res);
     }
     // In coarse cells, a pad grows until it touches the copper beside it
-    for pad in setup.branch_pieces().flat_map(|piece| &piece.pads) {
+    let on_the_way = setup.branch_pieces().flat_map(|piece| &piece.loads).filter(|load| !load.is_teardrop);
+    let at_ends = setup.branch_pieces().flat_map(|piece| &piece.pads);
+    for pad in at_ends.chain(on_the_way.map(|load| &load.shape)) {
         let (min, max) = pad.aabb();
         let (min, max) = (local(min), local(max));
         fine(min.map(|v| v - 2.0 * reach), min, &[0, 1], res);

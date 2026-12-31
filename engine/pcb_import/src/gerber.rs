@@ -908,8 +908,7 @@ fn flush_region(
     }
     if ring.len() >= 3 {
         let outer = std::mem::take(ring);
-        // Tiny G36/G37 regions on a non-GND signal net (e.g. KiCad pad teardrops) are part of
-        // the trace rather than a ground pour.
+        // Regions this small are teardrops. The file doesn't say so
         let mut min_x = f64::INFINITY;
         let mut max_x = f64::NEG_INFINITY;
         let mut min_y = f64::INFINITY;
@@ -921,11 +920,8 @@ fn flush_region(
             max_y = max_y.max(p[1]);
         }
         let bbox_area = (max_x - min_x) * (max_y - min_y);
-        let is_gnd = net
-            .as_deref()
-            .is_some_and(|n| n.eq_ignore_ascii_case("GND") || n.to_ascii_uppercase().contains("GND"));
-        let role = if !is_gnd && net.is_some() && bbox_area < 2.0e-6 {
-            FeatureRole::Trace
+        let role = if net.is_some() && bbox_area < 2.0e-6 {
+            FeatureRole::of_teardrop(net.as_deref())
         } else {
             FeatureRole::Pour
         };

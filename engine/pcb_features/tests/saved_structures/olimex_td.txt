@@ -135,12 +135,16 @@ structures of /TD+ /TD- length=25.5411
   21.7504 at=21.483,16.861 F.Cu: branch
     trace F.Cu from=21.2798,17.0642 to=21.483,16.861 feature=1364
     trace F.Cu from=21.356,17.1404 to=21.2798,17.0642 feature=1362
+    copper F.Cu at=21.2814,17.4071 feature=1703
     trace F.Cu from=21.356,18.004 to=21.356,17.1404 feature=1365
     pad F.Cu at=21.483,18.131 pin=R13.2 feature=99
+    copper F.Cu at=21.4413,17.8787 feature=1704
     trace F.Cu from=21.483,18.131 to=21.356,18.004 feature=1366
   21.7504 at=22.0672,16.988 F.Cu: branch
+    copper F.Cu at=22.2454,17.3365 feature=1705
     trace F.Cu from=22.2642,18.0232 to=22.2642,17.0072 feature=1369
     pad F.Cu at=22.372,18.131 pin=R12.2 feature=186
+    copper F.Cu at=22.3343,17.8788 feature=1706
     trace F.Cu from=22.372,18.131 to=22.2642,18.0232 feature=1371
   23.2954,25.5411 at=20.8504,18.0943 B.Cu: line
     trace B.Cu from=21.0555,17.6695 to=20.344,18.381 feature=1670
@@ -152,28 +156,24 @@ structures of /TD+ /TD- length=25.5411
   23.2954 at=21.2036,17.1404 B.Cu: branch
     trace B.Cu from=21.2798,17.0642 to=21.2036,17.1404 feature=1684
     trace B.Cu from=21.229,17.0134 to=21.2798,17.0642 feature=1664
+    copper B.Cu at=21.2787,16.7188 feature=2120
     trace B.Cu from=21.229,16.353 to=21.229,17.0134 feature=1665
     pad B.Cu at=21.229,16.353 pin=TVS2.2 feature=167
+    copper B.Cu at=21.2287,16.6179 feature=2121
   23.2954 at=22.1764,16.988 B.Cu: branch
     trace B.Cu from=22.245,16.988 to=22.1764,16.988 feature=1702
     trace B.Cu from=22.245,16.353 to=22.245,16.988 feature=1707
     pad B.Cu at=22.245,16.353 pin=TVS2.1 feature=166
+    copper B.Cu at=22.245,16.6701 feature=2125
+    copper B.Cu at=22.2447,16.6179 feature=2126
   25.5411 at=20.344,18.856 B.Cu: pad
     pad B.Cu at=20.344,18.856 pin=U4.29 feature=188
   25.5411 at=20.844,18.856 B.Cu: pad
     pad B.Cu at=20.844,18.856 pin=U4.28 feature=189
-in no structure: 14
+in no structure: 6
   0,7.0168 at=11.2214,13.7413 over L3 opening=none: the plane is only there on one side of it, so it is no gap
   trace F.Cu from=22.0672,16.988 to=22.245,16.988 feature=1370: a second way between places that are joined already, or not connected to them
   trace F.Cu from=13.736,11.804 to=13.713,11.781 feature=1373: a second way between places that are joined already, or not connected to them
   trace F.Cu from=22.2642,17.0072 to=22.245,16.988 feature=1375: a second way between places that are joined already, or not connected to them
   trace B.Cu from=17.4673,16.734 to=17.4927,16.7086 feature=1668: a second way between places that are joined already, or not connected to them
   trace B.Cu from=14.976,17.491 to=15.108,17.623 feature=1683: a second way between places that are joined already, or not connected to them
-  copper F.Cu at=21.2814,17.4071 feature=1703: neither on the way nor on a branch of it
-  copper F.Cu at=21.4413,17.8787 feature=1704: neither on the way nor on a branch of it
-  copper F.Cu at=22.2454,17.3365 feature=1705: neither on the way nor on a branch of it
-  copper F.Cu at=22.3343,17.8788 feature=1706: neither on the way nor on a branch of it
-  copper B.Cu at=21.2787,16.7188 feature=2120: neither on the way nor on a branch of it
-  copper B.Cu at=21.2287,16.6179 feature=2121: neither on the way nor on a branch of it
-  copper B.Cu at=22.245,16.6701 feature=2125: neither on the way nor on a branch of it
-  copper B.Cu at=22.2447,16.6179 feature=2126: neither on the way nor on a branch of it

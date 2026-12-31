@@ -499,8 +499,10 @@ impl<'a> Import<'a> {
                 if zone.stroked_fill {
                     fills = geom::inflate_round(&fills, zone.min_thickness.unwrap_or(0) as f64 / 2.0);
                 }
+                let net = zone.net.as_deref();
+                let role = if zone.teardrop { FeatureRole::of_teardrop(net) } else { FeatureRole::Pour };
                 for fill in fills.iter().filter(|f| f.outer.len() >= 3) {
-                    self.push(layer, polygon_shape(fill), zone.net.as_deref(), FeatureRole::Pour);
+                    self.push(layer, polygon_shape(fill), net, role);
                 }
             }
         }

@@ -9,6 +9,7 @@ structures of /+5V_USB length=25.0967
     trace F.Cu from=6.476,13.208 to=6.654,13.208 feature=896
     trace F.Cu from=6.726,13.2955 to=7.132,13.2955 feature=900
     trace F.Cu from=6.6448,13.3767 to=6.37,13.6515 feature=904
+    copper F.Cu at=6.3898,13.7105 feature=1550
     trace F.Cu from=7.2495,13.2955 to=7.513,13.559 feature=895
   0.3836 at=6.9973,13.5668 F.Cu: pad
     copper F.Cu at=6.6644,13.8996 feature=1552
@@ -17,6 +18,7 @@ structures of /+5V_USB length=25.0967
     trace F.Cu from=6.9973,13.5668 to=7.132,13.432 feature=903
     trace F.Cu from=6.6413,13.9228 to=6.878,13.686 feature=903
     pad F.Cu at=6.37,14.194 feature=334
+    copper F.Cu at=6.8195,14.194 feature=1553
     trace F.Cu from=6.37,14.194 to=6.6413,13.9228 feature=903
     via at=6.37,14.194 drill=186
     pad L2 at=6.37,14.194 feature=162
@@ -24,8 +26,6 @@ structures of /+5V_USB length=25.0967
     pad B.Cu at=6.37,14.194 feature=399
   0.4817 at=7.0666,13.6361 F.Cu: pad
     copper F.Cu at=7.159,13.5437 feature=1549
-  0.7015 at=7.222,13.7915 F.Cu: pad
-    copper F.Cu at=6.8195,14.194 feature=1553
   0.7141 at=7.2309,13.8004 F.Cu: pad
     copper F.Cu at=7.2069,13.8244 feature=1555
   0.7428,2.2878 at=7.386,14.194 F.Cu: transition to B.Cu
@@ -93,7 +93,7 @@ structures of /+5V_USB length=25.0967
     plane L3 net=+3.3V
   25.0967 at=11.5364,32.3575 F.Cu: pad
     pad F.Cu at=11.5364,32.3575 pin=FET1.3 feature=124
-in no structure: 10
+in no structure: 9
   2.2878,2.6621 at=7.9082,14.3352 over L3 opening=none: the plane is only there on one side of it, so it is no gap
   trace F.Cu from=6.37,14.194 to=6.37,13.6515 feature=899: a second way between places that are joined already, or not connected to them
   trace F.Cu from=7.132,13.2955 to=7.2495,13.2955 feature=900: a second way between places that are joined already, or not connected to them
@@ -101,6 +101,5 @@ in no structure: 10
   trace F.Cu from=7.513,14.067 to=7.386,14.194 feature=906: a second way between places that are joined already, or not connected to them
   trace F.Cu from=7.386,14.194 to=6.37,14.194 feature=907: a second way between places that are joined already, or not connected to them
   trace B.Cu from=6.37,14.194 to=7.386,14.194 feature=927: a second way between places that are joined already, or not connected to them
-  copper F.Cu at=6.3898,13.7105 feature=1550: neither on the way nor on a branch of it
   copper B.Cu at=6.8195,14.194 feature=1925: neither on the way nor on a branch of it
   copper B.Cu at=6.9365,14.194 feature=1926: neither on the way nor on a branch of it

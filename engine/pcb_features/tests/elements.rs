@@ -432,12 +432,12 @@ fn one_net_has_the_same_elements_alone() {
     }
 }
 
-/// Without what depends on the order in the files, and on what they call the teardrops.
+/// Without what depends on the order in the files.
 #[test]
 fn a_board_has_the_same_elements_from_kicad_and_gerber_files() {
     let lines = |board: &PcbBoard| {
         let text = Elements::find(board).to_text(board);
-        let kept = text.lines().filter(|line| ["trace", "pad", "via", "plane", "opening"].contains(&line.split(' ').next().unwrap()));
+        let kept = text.lines().filter(|line| ["trace", "pad", "copper", "pour", "via", "plane", "opening"].contains(&line.split(' ').next().unwrap()));
         let mut kept: Vec<String> = kept
             .map(|line| {
                 let line = line.split(" feature").next().unwrap();
@@ -448,6 +448,7 @@ fn a_board_has_the_same_elements_from_kicad_and_gerber_files() {
         kept
     };
     let (gerber, kicad) = (lines(&two_layers_from_gerber()), lines(&two_layers_from_kicad()));
+    assert_eq!(gerber.iter().filter(|line| line.starts_with("copper")).count(), 4);
     assert_eq!(gerber.len(), kicad.len());
     for (a, b) in gerber.iter().zip(&kicad) {
         assert!(is_same(a, b), "{a}\n{b}");

@@ -247,6 +247,22 @@ fn a_backdrilled_barrel_ends_before_the_layers_that_are_cut() {
     assert_eq!(via(top), expect("F.Cu", Some("In2.Cu")));
 }
 
+/// As in the Gerber files that KiCad makes of them. Ground needs no way, so its teardrops are a part of the pour.
+#[test]
+fn a_teardrop_is_a_part_of_its_trace() {
+    let zone = |net: &str, attr: &str| {
+        let points = "(pts (xy 1 1) (xy 2 1) (xy 1.5 2))";
+        format!(
+            r#"(zone (net "{net}") (layer "F.Cu") (hatch none 0.1) {attr} (connect_pads yes (clearance 0)) (min_thickness 0.0254)
+            (fill yes) (polygon {points}) (filled_polygon (layer "F.Cu") {points}))"#
+        )
+    };
+    let teardrop = "(attr (teardrop (type padvia)))";
+    let board = load(&[zone("A", teardrop), zone("GND", teardrop), zone("A", "")].concat());
+    let roles: Vec<FeatureRole> = board.layers[0].features.iter().map(|feat| feat.role).collect();
+    assert_eq!(roles, [FeatureRole::Trace, FeatureRole::Pour, FeatureRole::Pour]);
+}
+
 #[test]
 fn what_is_missing_is_listed() {
     let zone = |fill: &str| {

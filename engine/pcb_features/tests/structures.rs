@@ -14,7 +14,7 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_6};
 
 use common::{OLIMEX, compare, mm, moved, two_layers_from_gerber, two_layers_from_kicad};
 use pcb_features::{
-    AreaKind, ElementId, ElementUse, Elements, OpeningRole, Part, PartRole, Patterns, Rest, RestReason, Route, Structure,
+    AreaKind, Branch, ElementId, ElementUse, Elements, OpeningRole, Part, PartRole, Patterns, Rest, RestReason, Route, Structure,
     StructureId, StructureKind, Structures, TraceConfig, TraceFeatures, TraceSetup, WayFeature,
     reference::is_ground_name,
 };
@@ -189,7 +189,7 @@ fn what_is_left_over_says_why() {
     assert!(reasons.contains(&(ElementId::Area(0), RestReason::Pour)), "{reasons:?}");
 }
 
-/// Copper that is drawn twice counts once for each time. Between two corners, only pads with a pin name are found.
+/// Copper that is drawn twice is listed twice. Pads count with a pin name or without.
 #[test]
 fn what_is_drawn_twice_has_one_owner_each() {
     let with_pads = |pins: [Option<&str>; 3]| {
@@ -208,8 +208,38 @@ fn what_is_drawn_twice_has_one_owner_each() {
     assert_eq!(pads(&named), [0, 1, 2, 3].map(|i| [ElementId::Area(i)]));
     assert_eq!(named.reasons(), []);
     let unnamed = with_pads([Some("1"), None, Some("3")]);
-    assert_eq!(pads(&unnamed), [0, 3].map(|i| [ElementId::Area(i)]));
-    assert_eq!(unnamed.reasons(), [1, 2].map(|i| (ElementId::Area(i), RestReason::NotCounted)));
+    assert_eq!(pads(&unnamed), pads(&named));
+    assert_eq!(unnamed.reasons(), []);
+}
+
+/// What the trace goes over in the middle of a segment, on its way or on a branch.
+#[test]
+fn pads_and_teardrops_need_no_corner() {
+    let line = trace(&[[0.0, 0.0], [20.0, 0.0]]);
+    // It is on the trace for 0.085 mm, and then for 0.035 mm
+    for (y, reason) in [(0.297, None), (0.2995, Some(RestReason::NotCounted)), (0.45, Some(RestReason::NotOnTheWay))] {
+        let found = find(&board_with([line.clone(), vec![pad([7.3, y], 0.3)]].concat()), &["T"], &TraceConfig::default());
+        let expected: Vec<_> = reason.map(|reason| (ElementId::Area(0), reason)).into_iter().collect();
+        assert_eq!(found.reasons(), expected, "{y}");
+        assert_eq!(found.features.stubs.len(), usize::from(reason.is_none()), "{y}");
+    }
+
+    // Two on a branch of 4 mm, and one at its end
+    let branch = trace(&[[8.0, 0.0], [8.0, 4.0]]);
+    let mut teardrop = pad([8.0, 0.0], 0.0);
+    teardrop.role = FeatureRole::Trace;
+    teardrop.shape = CopperShape::Polygon { outer: [[7.7, 3.8], [8.3, 3.8], [8.0, 3.0]].map(mm).to_vec(), holes: Vec::new() };
+    let pads = vec![teardrop, pad([8.0, 1.0], 0.3), pad([8.0, 4.0], 0.3)];
+    let found = find(&board_with([line, branch, pads].concat()), &["T"], &TraceConfig::default());
+    assert_eq!(found.reasons(), []);
+    let branches: Vec<&Branch> = found.features.setup.paths[0].branches.iter().collect();
+    let [Branch { pieces, .. }] = branches[..] else { panic!("{branches:?}") };
+    let [piece] = &pieces[..] else { panic!("{pieces:?}") };
+    let mut loads: Vec<_> = piece.loads.iter().map(|load| ((load.along * 100.0).round(), load.is_teardrop)).collect();
+    loads.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!((loads, piece.pads.len()), (vec![(25.0, false), (85.0, true)], 1));
+    let one = found.structures.all.iter().find(|one| one.kind == StructureKind::Branch).unwrap();
+    assert_eq!(one.parts.len(), 4);
 }
 
 /// Every piece of copper of the signal is in one structure, or in the list of the rest.
@@ -354,7 +384,7 @@ fn a_moved_board_has_the_same_structures() {
     }
 }
 
-/// The same board from two kinds of files. Only a KiCad file has its teardrops as pours, which don't load the trace.
+/// The same board from two kinds of files. Both have its teardrops on the trace.
 #[test]
 fn kicad_and_gerber_have_the_same_structures() {
     let kinds = |board: &PcbBoard| {
@@ -362,21 +392,16 @@ fn kicad_and_gerber_have_the_same_structures() {
         let pair = Patterns::find(board, &elements).pairs[0].nets.clone();
         let found = find(board, &[&pair[0], &pair[1]], &TraceConfig::default());
         assert_rules("two layers", &found);
+        assert_eq!(found.reasons(), []);
         let is_teardrop = |one: &&Structure| {
             matches!(one.parts[..], [Part { element: ElementId::Area(i), .. }] if elements.areas[i].kind == AreaKind::Other)
         };
-        let round = |v: f64| (v * 1e5).round();
         let all = &found.structures.all;
-        let teardrops = all.iter().filter(is_teardrop).count();
-        let others = all.iter().filter(|one| !is_teardrop(one));
-        let others: Vec<_> = others.map(|one| (one.kind, one.range_m.map(round), one.layer, one.parts.len())).collect();
-        (others, teardrops, found.reasons().into_iter().map(|(_, reason)| reason).collect::<Vec<_>>())
+        assert_eq!(all.iter().filter(is_teardrop).count(), 4);
+        let round = |v: f64| (v * 1e5).round();
+        all.iter().map(|one| (one.kind, one.range_m.map(round), one.layer, one.parts.len())).collect::<Vec<_>>()
     };
-    let (kicad, no_teardrops, rest) = kinds(&two_layers_from_kicad());
-    assert_eq!((no_teardrops, rest), (0, vec![RestReason::Pour; 4]));
-    let (gerber, teardrops, rest) = kinds(&two_layers_from_gerber());
-    assert_eq!((teardrops, rest), (4, Vec::new()));
-    assert_eq!(kicad, gerber);
+    assert_eq!(kinds(&two_layers_from_kicad()), kinds(&two_layers_from_gerber()));
 }
 
 #[test]

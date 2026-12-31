@@ -14,10 +14,10 @@ use pcb_import::{
 };
 
 use crate::{
-    elements::{AreaKind, CopperArea, Elements},
+    elements::{AreaKind, CopperArea, Elements, closest_on},
     error::FeatureError,
     net_graph::{EdgeKind, NetGraph},
-    stubs::is_around_a_hole,
+    stubs::{center_of, is_around_a_hole},
 };
 
 /// Shorter stretches of a trace than this don't count (metres).
@@ -260,6 +260,18 @@ pub struct BranchPiece {
     /// The hole that it goes through, if it is a via.
     pub via: Option<DrillHole>,
     pub pads: Vec<CopperShape>,
+    /// What its trace goes over on the way.
+    #[serde(default)]
+    pub loads: Vec<BranchLoad>,
+}
+
+/// A pad without a pin name, or a teardrop, on the way of a [`BranchPiece`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BranchLoad {
+    pub shape: CopperShape,
+    /// Where its middle is, from 0 at the start of the piece to 1 at its end.
+    pub along: f64,
+    pub is_teardrop: bool,
 }
 
 impl Branch {
@@ -515,21 +527,27 @@ fn path_between(
     Ok(TracePath { net: net.to_owned(), items, total_planar_length_m, coverage, branches, pads })
 }
 
-/// Copper of `net` that is neither trace, pad nor pour, where the path of `steps` goes over it.
-fn teardrops(elements: &Elements, net: &str, graph: &NetGraph, steps: &[(usize, usize)]) -> Vec<PathPad> {
-    let is_crossed = |area: &&CopperArea| {
-        steps.iter().any(|&(from, edge)| {
-            let [a, b] = [&graph.nodes[from], &graph.nodes[graph.adj[from][edge].to]];
-            a.layer == area.layer
-                && b.layer == area.layer
-                && (0..=10).map(|k| f64::from(k) / 10.0).any(|t| {
-                    let p = [0, 1].map(|i| a.pos[i] + t * (b.pos[i] - a.pos[i]));
-                    area.shape.contains_point(p)
-                })
-        })
-    };
-    let others = elements.areas.iter().filter(|area| area.kind == AreaKind::Other && area.net.as_deref() == Some(net));
-    others.filter(is_crossed).map(|area| PathPad { layer: area.layer, shape: area.shape.clone() }).collect()
+/// How much of a pad a trace has to go over for its load to count, if it doesn't end there (metres).
+const MIN_ON_PAD_M: f64 = 0.05e-3;
+
+/// Takes those that `is_it` out of `areas`.
+fn take<'a>(areas: &mut Vec<&'a CopperArea>, is_it: impl Fn(&CopperArea) -> bool) -> Vec<&'a CopperArea> {
+    let (found, rest) = areas.drain(..).partition(|area| is_it(area));
+    *areas = rest;
+    found
+}
+
+/// Whether the straight way from `a` to `b` on `layer` goes over `area`.
+fn is_crossed(area: &CopperArea, layer: usize, [a, b]: [[f64; 2]; 2]) -> bool {
+    let way = [b[0] - a[0], b[1] - a[1]];
+    let length_m = hypot2(way[0], way[1]);
+    if area.layer != layer || length_m < 1.0e-9 {
+        return false;
+    }
+    let middle = [0, 1].map(|k| 0.5 * (a[k] + b[k]));
+    let on_it = area.shape.intersect_cut_line(middle, way.map(|v| v / length_m), 0.5 * length_m);
+    // The pieces of an arc can be shorter than that
+    on_it.iter().map(|(from, to)| to - from).sum::<f64>() >= MIN_ON_PAD_M.min(0.5 * length_m)
 }
 
 /// What hangs off the path of `steps` to `end`, and the pads on it. A loop is cut open where its two ways are
@@ -548,22 +566,29 @@ fn branches_and_pads(
         (0..graph.nodes.len()).filter(|n| !on_path.contains(n) && routes.distance_m(*n).is_some()).collect();
     away.sort_by(|&a, &b| routes.distance_m(a).partial_cmp(&routes.distance_m(b)).expect("distances are finite"));
 
-    let of_net = elements.pads().filter(|(pad, _)| pad.net.as_deref() == Some(net));
-    let mut pads: Vec<(usize, &CopperShape)> = of_net.map(|(pad, _)| (pad.layer, &pad.shape)).collect();
-    let mut take_pads = |node: usize| {
+    let of_net = elements.areas.iter().filter(|area| area.net.as_deref() == Some(net) && area.kind != AreaKind::Pour);
+    let mut loads: Vec<&CopperArea> = of_net.collect();
+    // Pads first, as a teardrop only adds what is beyond its pad
+    loads.sort_by_key(|area| area.kind == AreaKind::Other);
+    let is_at = |area: &CopperArea, node: usize| {
         let node = &graph.nodes[node];
-        let is_here = |(layer, shape): &(usize, &CopperShape)| *layer == node.layer && shape.contains_point(node.pos);
-        let (here, rest): (Vec<_>, Vec<_>) = pads.drain(..).partition(is_here);
-        pads = rest;
-        here.into_iter().map(|(_, shape)| shape.clone()).collect::<Vec<_>>()
+        area.kind != AreaKind::Other && area.layer == node.layer && area.shape.contains_point(node.pos)
     };
+    let is_no_hole = |area: &CopperArea| !is_around_a_hole(board, net, &area.shape);
+    let on_path_pad = |area: &CopperArea| PathPad { layer: area.layer, shape: area.shape.clone() };
     let mut on_way: Vec<PathPad> = Vec::new();
     for &node in &on_path {
-        let layer = graph.nodes[node].layer;
-        let here = take_pads(node).into_iter().filter(|shape| !is_around_a_hole(board, net, shape));
-        on_way.extend(here.map(|shape| PathPad { layer, shape }));
+        let here = take(&mut loads, |area| is_at(area, node));
+        on_way.extend(here.into_iter().filter(|area| is_no_hole(area)).map(on_path_pad));
     }
-    on_way.extend(teardrops(elements, net, graph, steps));
+    // The rest has no node of its own, such as a pad without a pin name in the middle of a segment
+    let is_on_way = |area: &CopperArea| {
+        steps.iter().any(|&(from, edge)| {
+            let [a, b] = [from, graph.adj[from][edge].to].map(|node| &graph.nodes[node]);
+            a.layer == b.layer && is_crossed(area, a.layer, [a.pos, b.pos])
+        })
+    };
+    on_way.extend(take(&mut loads, |area| is_on_way(area) && is_no_hole(area)).into_iter().map(on_path_pad));
 
     let mut found: Vec<(usize, Branch)> = Vec::new();
     // Of each node: its branch and piece
@@ -583,19 +608,32 @@ fn branches_and_pads(
                 (index, None)
             }
         };
+        let pads = take(&mut loads, |area| is_at(area, node));
+        let ends = [graph.nodes[from].pos, graph.nodes[node].pos];
+        let layer = graph.nodes[node].layer;
+        let mut on_piece = Vec::new();
+        if edge.kind == EdgeKind::Trace {
+            let crossed = take(&mut loads, |area| is_crossed(area, layer, ends) && is_no_hole(area));
+            on_piece.extend(crossed.into_iter().map(|area| BranchLoad {
+                shape: area.shape.clone(),
+                along: closest_on(ends, center_of(&area.shape)),
+                is_teardrop: area.kind == AreaKind::Other,
+            }));
+        }
         let pieces = &mut found[branch].1.pieces;
         place.insert(node, (branch, pieces.len()));
         pieces.push(BranchPiece {
             from: before,
-            layer: graph.nodes[node].layer,
-            start: graph.nodes[from].pos,
-            end: graph.nodes[node].pos,
+            layer,
+            start: ends[0],
+            end: ends[1],
             width_m: (edge.kind == EdgeKind::Trace).then_some(edge.width_m),
             via: match edge.kind {
                 EdgeKind::Via { via } => Some(elements.vias[via].hole.clone()),
                 _ => None,
             },
-            pads: take_pads(node),
+            pads: pads.into_iter().map(|pad| pad.shape.clone()).collect(),
+            loads: on_piece,
         });
     }
     (found.into_iter().map(|(_, branch)| branch).collect(), on_way)

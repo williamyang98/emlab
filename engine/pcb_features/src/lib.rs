@@ -43,7 +43,7 @@ pub use features::{LineFeature, TraceFeatures, WayFeature};
 pub use ignored::{Ignored, IgnoredPart};
 pub use openings::{Opening, OpeningName, Plane, PlaneName, Region};
 pub use path::{
-    Branch, BranchPiece, PathCoverage, PathPad, TracePath, TracePathItem, TraceSpan, ViaJump, extract_path_between,
+    Branch, BranchLoad, BranchPiece, PathCoverage, PathPad, TracePath, TracePathItem, TraceSpan, ViaJump, extract_path_between,
     extract_trace_path, net_pins,
 };
 pub use patterns::{ChosenBy, Pair, PairMiss, PairPart, PairStretch, Patterns};

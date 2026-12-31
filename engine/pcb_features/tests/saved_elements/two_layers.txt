@@ -14,8 +14,8 @@ trace B.Cu from=108.075,-111 to=109.35,-111 width=0.4267 net=/D- feature=7
 trace B.Cu from=104,-111.5 to=104.7366,-110.7634 width=0.4267 net=/D- feature=8
 trace B.Cu from=107.8383,-110.7634 to=108.075,-111 width=0.4267 net=/D- feature=9
 trace B.Cu from=104.7366,-110.7634 to=107.8383,-110.7634 width=0.4267 net=/D- feature=10
-pour F.Cu at=99.0841,-109.75 size=1.1317x0.5983 net=/D+ feature=0
-pour F.Cu at=99.0839,-111 size=1.1321x0.5986 net=/D- feature=1
+copper F.Cu at=99.0841,-109.75 size=1.1317x0.5983 net=/D+ feature=0
+copper F.Cu at=99.0839,-111 size=1.1321x0.5986 net=/D- feature=1
 pour F.Cu at=103.875,-110.25 size=21.249x9.999 net=GND feature=2
 pad F.Cu at=106.25,-112 size=0.5x0.5 net=GND pin=none feature=11
 pad F.Cu at=111,-111 size=0.5x0.5 net=GND pin=none feature=12
@@ -40,8 +40,8 @@ pad F.Cu at=98.5,-112.25 size=1.7x0.6 net=GND pin=J1.4 feature=30
 pad F.Cu at=95.3,-106.65 size=2.7x1 net=GND pin=J1.MP feature=31
 pad F.Cu at=95.3,-114.1 size=2.7x1 net=GND pin=J1.MP feature=32
 pour B.Cu at=103.875,-110.25 size=21.249x9.999 net=GND feature=0
-pour B.Cu at=108.7659,-109.75 size=1.1317x0.5983 net=/D+ feature=1
-pour B.Cu at=108.7661,-111 size=1.1321x0.5986 net=/D- feature=2
+copper B.Cu at=108.7659,-109.75 size=1.1317x0.5983 net=/D+ feature=1
+copper B.Cu at=108.7661,-111 size=1.1321x0.5986 net=/D- feature=2
 pad B.Cu at=106.25,-112 size=0.5x0.5 net=GND pin=none feature=11
 pad B.Cu at=111,-111 size=0.5x0.5 net=GND pin=none feature=12
 pad B.Cu at=111,-109.75 size=0.5x0.5 net=GND pin=none feature=13
@@ -84,7 +84,3 @@ plane F.Cu net=GND area=196.1576 features=2
 plane B.Cu net=GND area=196.4433 features=0
 opening F.Cu at=100.95,-110.375 size=7.301x3.451 area=16.2891 planes=GND islands=0 drills=14,15
 opening B.Cu at=106.975,-110.375 size=7.151x3.451 area=16.0035 planes=GND islands=0 drills=14,15
-no plane F.Cu at=99.0841,-109.75 net=/D+: 0.44 mm² of pour, and a plane has 25 mm² or more
-no plane F.Cu at=99.0839,-111 net=/D-: 0.44 mm² of pour, and a plane has 25 mm² or more
-no plane B.Cu at=108.7659,-109.75 net=/D+: 0.44 mm² of pour, and a plane has 25 mm² or more
-no plane B.Cu at=108.7661,-111 net=/D-: 0.44 mm² of pour, and a plane has 25 mm² or more

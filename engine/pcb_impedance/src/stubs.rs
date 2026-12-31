@@ -1,10 +1,9 @@
 //! What hangs off a trace, as open stubs: branches, and pads that the trace goes over.
 //!
 //! A branch is a tree of lines with the capacitance of its pads and vias. A pad or teardrop on the way is the
-//! capacitance that it adds to the trace. Of a pair, each
-//! hangs on one trace only, and loads the differential mode with a quarter of its admittance: it sees half of the
-//! voltage, and half of its current is differential. Two alike, one on each trace, then make up a half, as
-//! between two traces in series.
+//! capacitance that it adds to the trace, and to the other pads there. Of a pair, each hangs on one trace only, and
+//! loads the differential mode with a quarter of its admittance: it sees half of the voltage, and half of its
+//! current is differential. Two alike, one on each trace, then make up a half, as between two traces in series.
 //!
 //! The cuts leave out the pads on the path, as they are here. Letting the cuts see them was tried: it depends on
 //! where a cut happens to be, and takes a pad to go on forever.
@@ -18,8 +17,8 @@ use rf_math::{Complex64, EPSILON_0_SI};
 use via_25d::Abcd;
 
 use pcb_features::{
-    Branch, BranchPiece, CutLine, ReferenceNets, SignalNets, StubFeature, StubKind, TraceFeatures, TracePath,
-    TracePathItem, ViaJump,
+    Branch, BranchLoad, BranchPiece, CutLine, PathPad, ReferenceNets, SignalNets, StubFeature, StubKind, TraceFeatures,
+    TracePath, TracePathItem, ViaJump,
     stubs::{center_of, is_around_a_hole},
     via::measure_ground_radius_m,
 };
@@ -108,12 +107,38 @@ impl Stub {
     }
 }
 
+/// A pad that is counted already: the path whose net it has, its layer and shape.
+type Before<'a> = (usize, usize, &'a CopperShape);
+
 /// The closest ground on one side of a layer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Ground {
     distance_m: f64,
     /// Of what is in between.
     epsilon_r: f64,
+}
+
+/// `branch` with a piece that ends at each of [`BranchPiece::loads`], which is then at the end of it like other pads.
+/// Also which of the new pieces end at a teardrop.
+fn split_at_loads(branch: &Branch) -> (Branch, Vec<usize>) {
+    let mut pieces: Vec<BranchPiece> = Vec::new();
+    let mut teardrops = Vec::new();
+    // Where the last part of each piece is now
+    let mut ends: Vec<usize> = Vec::new();
+    for piece in &branch.pieces {
+        let mut rest = BranchPiece { from: piece.from.map(|from| ends[from]), loads: Vec::new(), ..piece.clone() };
+        let mut loads: Vec<&BranchLoad> = piece.loads.iter().collect();
+        loads.sort_by(|a, b| a.along.total_cmp(&b.along));
+        for load in loads {
+            let at = [0, 1].map(|k| piece.start[k] + load.along * (piece.end[k] - piece.start[k]));
+            teardrops.extend(load.is_teardrop.then_some(pieces.len()));
+            pieces.push(BranchPiece { end: at, pads: vec![load.shape.clone()], ..rest.clone() });
+            (rest.from, rest.start) = (Some(pieces.len() - 1), at);
+        }
+        ends.push(pieces.len());
+        pieces.push(rest);
+    }
+    (Branch { pieces, ..branch.clone() }, teardrops)
 }
 
 /// What the stubs of a net are solved with.
@@ -144,19 +169,37 @@ impl<'a> StubSolver<'a> {
 
 impl StubSolver<'_> {
     pub fn solve(&self, step: &StubFeature, cache: &mut SliceCache) -> Result<Stub, ImpedanceError> {
+        let own_path = self.paths.iter().position(|path| path.net == self.path.net).unwrap_or(0);
         let branch = match &step.kind {
             StubKind::Pad(index) => {
-                let capacitance_f = self.pad_capacitance_f(step.layer, &self.path.pads[*index].shape);
+                let earlier = self.pads_of_paths().filter(|&(path, i, _)| (path, i) < (own_path, *index));
+                let before: Vec<Before> = earlier.map(|(path, _, pad)| (path, pad.layer, &pad.shape)).collect();
+                let capacitance_f = self.pad_capacitance_f(step.layer, &self.path.pads[*index].shape, &before);
                 return Ok(Stub::of_pad(capacitance_f, self.less_inductance_h(step.layer, *index)?));
             }
             StubKind::Branch(branch) => branch,
         };
         let mut pieces = Vec::with_capacity(branch.pieces.len());
+        let mut before: Vec<Before> =
+            self.pads_of_paths().map(|(path, _, pad)| (path, pad.layer, &pad.shape)).collect();
+        let (branch, teardrops) = split_at_loads(branch);
+        let branch = &branch;
+        // Pads first, so that a teardrop only has what is beyond its pad. Both have the trace in them, which is no line
+        // there. Counting it as one, and only what a teardrop adds to it, was further from 3D
+        let mut loads: Vec<(bool, usize, &CopperShape)> = Vec::new();
         for (i, piece) in branch.pieces.iter().enumerate() {
-            let mut capacitance_f = 0.0;
-            for pad in piece.pads.iter().filter(|pad| !self.is_around_a_hole(pad)) {
-                capacitance_f += self.pad_capacitance_f(piece.layer, pad);
-            }
+            let pads = piece.pads.iter().filter(|pad| !self.is_around_a_hole(pad));
+            loads.extend(pads.map(|pad| (teardrops.contains(&i), i, pad)));
+        }
+        loads.sort_by_key(|(is_teardrop, ..)| *is_teardrop);
+        let mut of_pads_f = vec![0.0; branch.pieces.len()];
+        for (_, i, pad) in loads {
+            let layer = branch.pieces[i].layer;
+            of_pads_f[i] += self.pad_capacitance_f(layer, pad, &before);
+            before.push((own_path, layer, pad));
+        }
+        for (i, piece) in branch.pieces.iter().enumerate() {
+            let mut capacitance_f = of_pads_f[i];
             // The rest of its barrel is further on the way through the same hole
             let is_new = |hole: [f64; 2]| {
                 let before = branch.pieces[..i].iter().filter_map(|p| p.via.as_ref()).any(|v| v.center == hole);
@@ -168,6 +211,12 @@ impl StubSolver<'_> {
             pieces.push(Piece { from: piece.from, line: self.line(branch, piece, cache)?, capacitance_f });
         }
         Ok(Stub { pieces, less_inductance_h: 0.0 })
+    }
+
+    /// The pads on all paths, each with the number of its path and its own.
+    fn pads_of_paths(&self) -> impl Iterator<Item = (usize, usize, &PathPad)> {
+        let paths = self.paths.iter().enumerate();
+        paths.flat_map(|(path, one)| one.pads.iter().enumerate().map(move |(i, pad)| (path, i, pad)))
     }
 
     fn jumps(&self) -> impl Iterator<Item = &ViaJump> {
@@ -182,7 +231,7 @@ impl StubSolver<'_> {
         is_around_a_hole(self.board, &self.path.net, pad)
     }
 
-    /// The part of `piece` that is neither on the path nor in a pad, as a line.
+    /// The part of `piece` that is neither on the path nor in a pad or teardrop, as a line.
     fn line(
         &self,
         branch: &Branch,
@@ -268,9 +317,9 @@ impl StubSolver<'_> {
         pairs.map(|(share, above, below)| share * coupling_f(self.surroundings_of(above, below))).sum()
     }
 
-    /// The capacitance that `pad` adds to that of the traces and of the pads before it (farads). Of a pair, it is
+    /// The capacitance that `pad` adds to that of the paths and of the pads `before` it (farads). Of a pair, it is
     /// what a trace alone would need for the same effect, see the top of this file.
-    fn pad_capacitance_f(&self, layer: usize, pad: &CopperShape) -> f64 {
+    fn pad_capacitance_f(&self, layer: usize, pad: &CopperShape, before: &[Before]) -> f64 {
         scope::scope!("StubSolver::pad_capacitance_f");
         /// Copper around the pad that can shield it or couple to it (metres).
         const MARGIN_M: f64 = 1.0e-3;
@@ -282,8 +331,7 @@ impl StubSolver<'_> {
         let mut strokes: Vec<([[f64; 2]; 2], f64, f64)> = Vec::new();
         let mut shapes: Vec<(&CopperShape, f64)> = Vec::new();
         let mut own_volts = 1.0;
-        let mut is_before = true;
-        for (path, &volts) in self.paths.iter().zip(volts) {
+        for (index, (path, &volts)) in self.paths.iter().zip(volts).enumerate() {
             for span in path.spans().filter(|span| span.layer == layer) {
                 strokes.extend(span.points.windows(2).zip(&span.widths_m).map(|(s, w)| ([s[0], s[1]], 0.5 * w, volts)));
             }
@@ -291,12 +339,8 @@ impl StubSolver<'_> {
             let of_net = features.filter(|f| f.role == FeatureRole::Pad && f.net.as_deref() == Some(&path.net));
             let around_holes = of_net.filter(|feat| is_around_a_hole(self.board, &path.net, &feat.shape));
             shapes.extend(around_holes.map(|feat| (&feat.shape, volts)));
-            for other in path.pads.iter().filter(|other| other.layer == layer) {
-                is_before &= other.shape != *pad;
-                if is_before {
-                    shapes.push((&other.shape, volts));
-                }
-            }
+            let earlier = before.iter().filter(|(of_path, on_layer, _)| (*of_path, *on_layer) == (index, layer));
+            shapes.extend(earlier.map(|&(_, _, shape)| (shape, volts)));
             if path.net == self.path.net {
                 own_volts = volts;
             }

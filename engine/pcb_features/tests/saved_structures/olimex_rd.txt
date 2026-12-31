@@ -77,6 +77,8 @@ structures of /RD+ /RD- length=11.9529
     pad B.Cu at=19.578,17.369 feature=516
     trace F.Cu from=19.578,18.131 to=19.578,17.369 feature=1380
     pad F.Cu at=19.578,18.131 pin=R11.2 feature=192
+    copper F.Cu at=19.578,17.7194 feature=1707
+    copper F.Cu at=19.5783,17.8791 feature=1708
   10.2054 at=20.467,17.369 B.Cu: branch
     via at=20.467,17.369 drill=129
     pad F.Cu at=20.467,17.369 feature=452
@@ -85,16 +87,14 @@ structures of /RD+ /RD- length=11.9529
     pad B.Cu at=20.467,17.369 feature=517
     trace F.Cu from=20.467,18.004 to=20.467,17.369 feature=1382
     pad F.Cu at=20.594,18.131 pin=R10.2 feature=182
+    copper F.Cu at=20.4671,17.7502 feature=1709
+    copper F.Cu at=20.5523,17.8787 feature=1710
     trace F.Cu from=20.594,18.131 to=20.467,18.004 feature=1381
   11.9529 at=19.344,18.856 B.Cu: pad
     pad B.Cu at=19.344,18.856 pin=U4.31 feature=186
   11.9529 at=19.844,18.856 B.Cu: pad
     pad B.Cu at=19.844,18.856 pin=U4.30 feature=187
-in no structure: 7
+in no structure: 3
   0,5.8021 at=16.3014,14.1337 over L3 opening=none: the plane is only there on one side of it, so it is no gap
   9.637,10.7825 at=20.0225,17.3737 over L3 opening=19.8688,17.0248: around a hole of the signal where it stays on its layer
   trace B.Cu from=14.976,15.591 to=15.387,15.591 feature=1726: a second way between places that are joined already, or not connected to them
-  copper F.Cu at=19.578,17.7194 feature=1707: neither on the way nor on a branch of it
-  copper F.Cu at=19.5783,17.8791 feature=1708: neither on the way nor on a branch of it
-  copper F.Cu at=20.4671,17.7502 feature=1709: neither on the way nor on a branch of it
-  copper F.Cu at=20.5523,17.8787 feature=1710: neither on the way nor on a branch of it
