@@ -408,3 +408,90 @@ fn gpu_a_click_on_another_trace_follows_it() {
     assert_has(&h, &["/TD+ / /TD-"]);
     assert!(h.state().levels.route.found().unwrap().route.stops().len() > 40);
 }
+
+/// The Structures level, once they are found.
+fn structures_of<'a>(board: PcbBoard, view_mode: ViewMode) -> Page<'a> {
+    let mut h = level_of(board, view_mode, "Structures");
+    wait_for_structures(&mut h);
+    h
+}
+
+fn wait_for_structures(h: &mut Page<'_>) {
+    h.step();
+    while h.state().levels.structures.found().is_none() {
+        assert_eq!(h.state().levels.structures.error(), None);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        h.step();
+    }
+    h.run_steps(2);
+}
+
+/// From the list of a trace down to an antipad on the board.
+#[test]
+fn gpu_a_structure_says_what_it_was_made_from() {
+    for view_mode in [ViewMode::View2d, ViewMode::View3d] {
+        let mut h = structures_of(PcbBoard::demo_4layer_single_ended(), view_mode);
+        assert_eq!(kittest::views_without_name(&h), []);
+        let view = if view_mode == ViewMode::View2d { "Board in 2D" } else { "Board in 3D" };
+        let text = kittest::description_of(&h, view);
+        let expected = "The structures of SIG1, 22.53 mm long: 2 lines, 1 change of layer, 1 gap. 0 things in no structure";
+        assert!(text.contains(expected), "{text}");
+        assert_has(&h, &["Structures (4)", "3.02 to 5.02 mm · Gap in In1.Cu", "In No Structure (0)"]);
+        h.get_by_label("12.83 to 14.53 mm · Via to B.Cu").click();
+        h.run_steps(3);
+        assert_has(&h, &[
+            "Change of Layer",
+            "Via · SIG1 · Ø0.30 mm",
+            "In1.Cu · radius 0.55 mm",
+            "GND · 0.85 mm away",
+            "Plane · GND · In2.Cu",
+            "SIG1 · F.Cu · 0.340 mm wide · 14 %",
+        ]);
+        h.get_by_label("In1.Cu · radius 0.55 mm").click();
+        h.run_steps(3);
+        assert_eq!(h.state().levels.level, Level::Elements);
+        assert_has(&h, &["Opening", "Via · SIG1 · Ø0.30 mm"]);
+    }
+}
+
+/// A click on the same segment is the line or the via, by which has that part of it.
+#[test]
+fn gpu_a_click_finds_the_structure_at_a_place() {
+    let mut h = structures_of(PcbBoard::demo_4layer_single_ended(), ViewMode::View2d);
+    for (at, title) in [([9.0, 2.0], "Line"), ([11.6, 2.0], "Change of Layer"), ([4.0, 1.4], "Gap"), ([12.0, 2.85], "Change of Layer")] {
+        let pos = on_screen(&h, at);
+        click(&mut h, pos);
+        assert_has(&h, &[title, "From port 1"]);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert_eq!(h.state().levels.structures.selected, None);
+    }
+    // The gap is behind the line
+    let over = on_screen(&h, [4.0, 0.0]);
+    click(&mut h, over);
+    assert_has(&h, &["Line", "Width", "0.340 mm"]);
+    click(&mut h, over);
+    assert_has(&h, &["Gap", "Plane on", "In1.Cu"]);
+}
+
+/// Between ports that were moved, and what is left over of a trace on a real board.
+#[test]
+fn gpu_what_no_structure_has_says_why() {
+    let mut h = structures_of(PcbBoard::demo_4layer_single_ended(), ViewMode::View2d);
+    h.state_mut().ports.set_range(Some([2.0e-3, 18.0e-3]));
+    wait_for_structures(&mut h);
+    assert_has(&h, &["In No Structure (2)", "Length", "17.70 mm"]);
+    let cut_off = on_screen(&h, [1.0, 0.0]);
+    click(&mut h, cut_off);
+    assert_has(&h, &["In No Structure", "Why", "not between the ports"]);
+
+    let mut h = structures_of(olimex(), ViewMode::View2d);
+    assert_has(&h, &["/D+ / /D-", "In No Structure (2)"]);
+    h.state_mut().focus = Some(([18.0e-3, 14.0e-3], [22.0e-3, 18.0e-3]));
+    h.run_steps(3);
+    let on_td = on_screen(&h, [20.4, 16.3423]);
+    click(&mut h, on_td);
+    wait_for_structures(&mut h);
+    assert_eq!(h.state().profile_inputs().nets, ["/TD+", "/TD-"]);
+    assert!(h.state().levels.structures.found().unwrap().structures.all.len() > 20);
+}

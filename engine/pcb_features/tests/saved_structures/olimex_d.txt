@@ -1,0 +1,78 @@
+structures of /D+ /D- length=17.3067
+  0,4.7276 at=2.7435,19.073 B.Cu: line
+    trace B.Cu from=4.351,19.925 to=3.703,19.925 feature=1328
+    trace B.Cu from=3.703,19.925 to=3.6676,19.9604 feature=1327
+    trace B.Cu from=3.6676,19.9604 to=3.2959,19.9604 feature=1322
+    trace B.Cu from=3.2959,19.9604 to=2.9581,19.6226 feature=1323
+    trace B.Cu from=2.9581,19.6226 to=2.9581,18.4716 feature=1324
+    trace B.Cu from=2.9581,18.4716 to=3.252,18.1776 feature=1325
+    trace B.Cu from=4.351,20.425 to=3.711,20.425 feature=1347
+    trace B.Cu from=3.711,20.425 to=3.6756,20.3896 feature=1348
+    trace B.Cu from=3.6756,20.3896 to=3.1181,20.3896 feature=1346
+    trace B.Cu from=3.1181,20.3896 to=2.5288,19.8004 feature=1343
+    trace B.Cu from=2.5288,19.8004 to=2.5288,18.2938 feature=1342
+    trace B.Cu from=2.5288,18.2938 to=2.9485,17.8741 feature=1345
+    plane L2 net=GND
+    plane L3 net=GND
+  0 at=4.351,19.925 B.Cu: pad
+    pad B.Cu at=4.351,19.925 pin=U1.1 feature=278
+  0 at=4.351,20.425 B.Cu: pad
+    pad B.Cu at=4.351,20.425 pin=U1.2 feature=279
+  4.3045 at=3.7502,17.6794 B.Cu: pad
+    copper B.Cu at=3.7875,17.7166 feature=2053
+  4.3902 at=3.4467,17.3759 B.Cu: pad
+    copper B.Cu at=3.4095,17.3386 feature=2060
+  4.7276,6.2726 at=3.791,17.335 B.Cu: transition to F.Cu
+    via at=4.119,17.663 drill=38
+    pad F.Cu at=4.1194,17.6634 feature=387
+    pad L2 at=4.1194,17.6634 feature=215
+    pad L3 at=4.1194,17.6634 feature=218
+    pad B.Cu at=4.1194,17.6634 feature=452
+    via at=3.463,17.007 drill=29
+    pad F.Cu at=3.4628,17.0068 feature=389
+    pad L2 at=3.4628,17.0068 feature=217
+    pad L3 at=3.4628,17.0068 feature=220
+    pad B.Cu at=3.4628,17.0068 feature=454
+    antipad radius=0.6183: opening L2 at=3.4484,16.4633
+    plane F.Cu net=GND
+    plane L2 net=GND
+    plane L3 net=GND
+    plane B.Cu net=GND
+    return via at=3.957,18.766 drill=35 away=1.1148
+    trace B.Cu from=3.252,18.1776 to=3.7663,17.6634 feature=1325
+    trace B.Cu from=3.7663,17.6634 to=4.119,17.6634 feature=1326
+    trace B.Cu from=2.9485,17.8741 to=3.4628,17.3598 feature=1345
+    trace B.Cu from=3.4628,17.3598 to=3.4628,17.007 feature=1344
+    trace F.Cu from=4.1194,17.3103 to=4.1194,17.663 feature=1176
+    trace F.Cu from=4.4048,17.0248 to=4.1194,17.3103 feature=1175
+    trace F.Cu from=4.8919,17.0248 to=4.4048,17.0248 feature=1179
+    trace F.Cu from=3.8158,17.0068 to=3.463,17.0068 feature=1196
+    trace F.Cu from=4.227,16.5956 to=3.8158,17.0068 feature=1191
+    trace F.Cu from=4.8919,16.5956 to=4.227,16.5956 feature=1192
+  6.2726,17.3067 at=8.7428,15.6058 F.Cu: line
+    trace F.Cu from=7.6273,17.0248 to=4.8919,17.0248 feature=1179
+    trace F.Cu from=9.0113,15.6408 to=7.6273,17.0248 feature=1180
+    trace F.Cu from=9.0113,12.5685 to=9.0113,15.6408 feature=1174
+    trace F.Cu from=8.4613,12.0184 to=9.0113,12.5685 feature=1177
+    trace F.Cu from=7.7504,12.0184 to=8.4613,12.0184 feature=1178
+    trace F.Cu from=7.64,11.908 to=7.7504,12.0184 feature=1173
+    trace F.Cu from=6.726,11.908 to=7.64,11.908 feature=1181
+    trace F.Cu from=7.4495,16.5956 to=4.8919,16.5956 feature=1192
+    trace F.Cu from=8.5821,15.463 to=7.4495,16.5956 feature=1194
+    trace F.Cu from=8.5821,12.7463 to=8.5821,15.463 feature=1193
+    trace F.Cu from=8.2834,12.4476 to=8.5821,12.7463 feature=1190
+    trace F.Cu from=7.7504,12.4476 to=8.2834,12.4476 feature=1195
+    trace F.Cu from=7.64,12.558 to=7.7504,12.4476 feature=1197
+    trace F.Cu from=6.726,12.558 to=7.64,12.558 feature=1189
+    plane L2 net=GND
+  6.6307 at=4.1354,17.2942 F.Cu: pad
+    copper F.Cu at=4.1727,17.3315 feature=1636
+  6.6672 at=3.8319,16.9907 F.Cu: pad
+    copper F.Cu at=3.7946,16.9535 feature=1639
+  17.3067 at=6.726,11.908 F.Cu: pad
+    pad F.Cu at=6.726,11.908 pin=USB-UART1.3 feature=166
+  17.3067 at=6.726,12.558 F.Cu: pad
+    pad F.Cu at=6.726,12.558 pin=USB-UART1.2 feature=167
+in no structure: 2
+  0,0.4728 at=4.1303,20.175 over L3 opening=none: the plane is only there on one side of it, so it is no gap
+  4.1056,4.7276 at=3.6584,17.4677 over L3 opening=none: the plane is only there on one side of it, so it is no gap

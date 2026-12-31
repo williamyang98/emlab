@@ -440,6 +440,7 @@ mod tests {
             layers: Vec::new(),
             ground_vias: Vec::new(),
             zone_radius_m: 0.55e-3,
+            planes: Vec::new(),
         }
     }
 

@@ -160,9 +160,9 @@ impl TracePlan {
         }
         // The two of a pair return each other's current, see `plane_gaps.rs`
         let (gaps, endless) = if setup.is_differential() {
-            (&[][..], &[][..])
+            (&[][..], Vec::new())
         } else {
-            (&features.plane_gaps[..], &features.endless_gaps_m[..])
+            (&features.plane_gaps[..], features.endless_gaps_m())
         };
         for gap in gaps {
             planner.cut_over(gap.range_m);

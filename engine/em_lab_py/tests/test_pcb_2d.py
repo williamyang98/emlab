@@ -631,6 +631,24 @@ def test_route_and_its_ports() -> None:
         setup.move_port(3, 1 * MM)  # type: ignore[arg-type]
 
 
+def test_structures_name_what_they_were_made_from() -> None:
+    board = pcb_import.PcbBoard.demo_4layer_single_ended()
+    setup = pcb_import.TraceSetup.single_ended(board, "SIG1")
+    found = setup.structures()
+    assert [kind for kind, _ in found.all] == ["line", "gap", "transition", "line"]
+    assert found.all[2][1] == pytest.approx((12.828 * MM, 14.533 * MM), rel=1e-4)
+    assert found.rest == []
+    assert "antipad radius=0.55: opening In1.Cu at=12,2" in str(found)
+    # Down to the elements
+    vias = json.loads(board.elements().to_json())["vias"]
+    parts = json.loads(found.to_json())["all"][2]["parts"]
+    nets = [vias[part["element"]["Via"]]["hole"]["net"] for part in parts if "Via" in part["element"]]
+    assert nets == ["SIG1", "GND", "GND"]
+
+    moved = setup.move_port(1, 2 * MM).structures()
+    assert ("trace", "not between the ports") in moved.rest
+
+
 def test_trace_between_chosen_pins() -> None:
     fixture = Path(__file__).parents[3] / "data/boards/olimex_esp32_poe_m2/gerbers"
     board = pcb_import.PcbBoard.from_gerber_dir(fixture)

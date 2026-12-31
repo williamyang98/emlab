@@ -171,7 +171,7 @@ impl PcbImportPage {
             at: miss.at,
         });
         let none = "No other nets on the board are nearly a pair.";
-        if let Some((i, at)) = near_misses_ui(ui, rows, self.levels.patterns.near_miss, none) {
+        if let Some((i, at)) = near_misses_ui(ui, "Near Misses", rows, self.levels.patterns.near_miss, none) {
             self.levels.patterns.clear_selection();
             self.levels.patterns.near_miss = Some(i);
             self.focus = Some(view_around(at));

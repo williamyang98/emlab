@@ -1,21 +1,15 @@
-//! One element by itself: finding it at a place, what it was made from, and what uses it.
+//! One element by itself: finding it at a place, what it was made from, and what was made from it.
 //!
 //! @design(trace_impedance)
 
 use serde::{Deserialize, Serialize};
 
-use pcb_import::{DrillHole, PcbBoard, geometry::point_to_segment_dist};
+use pcb_import::{PcbBoard, geometry::point_to_segment_dist};
 
 use crate::{
-    elements::{AreaKind, Elements, PlaneAt, TraceSegment},
-    features::{LineFeature, TraceFeatures},
-    openings::{Opening, Plane, apart_m, cuts_of},
-    path::TraceSpan,
-    stubs::StubKind,
+    elements::{AreaKind, Elements, PlaneAt},
+    openings::{Opening, Plane, cuts_of},
 };
-
-/// Closer than this, two centre lines are the same (metres).
-const SAME_LINE_M: f64 = 1.0e-6;
 
 /// One of the [`Elements`]: its number in the list of its kind. It only holds for these elements, as the lists change
 /// with the board.
@@ -36,30 +30,6 @@ pub enum Source {
     Copper { layer: usize, feature: usize },
     /// One of the board's holes.
     Hole(usize),
-}
-
-/// The part of a trace that uses an element.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum UseKind {
-    Line,
-    /// A change of layers.
-    Via,
-    /// It carries the return current of such a change.
-    ReturnVia,
-    Branch,
-    /// A pad on the way.
-    Pad,
-    Gap,
-    /// It counts as ground.
-    Ground,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ElementUse {
-    pub kind: UseKind,
-    /// From where to where along the trace, both the same for what is at one place (metres). `None` for the ground,
-    /// which is everywhere.
-    pub range_m: Option<[f64; 2]>,
 }
 
 impl Elements {
@@ -133,7 +103,7 @@ impl Elements {
     }
 
     /// The pads around the hole of a via, which its diameters were measured on.
-    fn pads_of(&self, via: usize) -> impl Iterator<Item = usize> {
+    pub(crate) fn pads_of(&self, via: usize) -> impl Iterator<Item = usize> {
         let via = &self.vias[via];
         let is_its = move |area: &crate::CopperArea| {
             matches!(area.kind, AreaKind::Pad { .. })
@@ -211,105 +181,5 @@ impl Plane {
     /// Whether it has copper at `p`.
     pub fn contains(&self, p: [f64; 2]) -> bool {
         self.pieces.iter().any(|piece| piece.contains(p))
-    }
-}
-
-/// Whether part of `trace` lies on `span`, and not only one of its ends.
-fn is_on(trace: &TraceSegment, span: &TraceSpan) -> bool {
-    const STEPS: usize = 16;
-    let [a, b] = trace.ends;
-    let is_near = |k: &usize| {
-        let t = *k as f64 / STEPS as f64;
-        span.closest_point([0, 1].map(|i| a[i] + t * (b[i] - a[i]))).1 <= SAME_LINE_M
-    };
-    trace.layer == span.layer && (0..=STEPS).filter(is_near).count() > 1
-}
-
-impl TraceFeatures {
-    /// Which parts of this trace use the element `id` of the same board.
-    pub fn uses_of(&self, elements: &Elements, id: ElementId) -> Vec<ElementUse> {
-        let at = |kind: UseKind, distance_m: f64| ElementUse { kind, range_m: Some([distance_m; 2]) };
-        let mut uses = Vec::new();
-        match id {
-            ElementId::Trace(i) => {
-                let trace = &elements.traces[i];
-                let is_line = |line: &&LineFeature| {
-                    std::iter::once(&line.span).chain(&line.partner).any(|span| is_on(trace, span))
-                };
-                uses.extend(self.lines().filter(is_line).map(|line| ElementUse {
-                    kind: UseKind::Line,
-                    range_m: Some([line.start_m, line.start_m + line.length_m()]),
-                }));
-                uses.extend(self.branches().filter(|(_, branch)| {
-                    branch.pieces.iter().filter(|piece| piece.layer == trace.layer).any(|piece| {
-                        let points = vec![piece.start, piece.end];
-                        let span = TraceSpan { layer: piece.layer, points, widths_m: Vec::new(), length_m: 0.0 };
-                        piece.width_m.is_some() && is_on(trace, &span)
-                    })
-                }).map(|(distance_m, _)| at(UseKind::Branch, distance_m)));
-            }
-            ElementId::Via(i) => {
-                let hole = &elements.vias[i].hole;
-                let is_it = |other: &DrillHole| {
-                    apart_m(other.center, hole.center) <= SAME_LINE_M
-                        && (other.start_layer, other.end_layer) == (hole.start_layer, hole.end_layer)
-                };
-                for via in self.vias() {
-                    if std::iter::once(&via.jump).chain(&via.partner).any(|jump| is_it(&jump.drill)) {
-                        uses.push(at(UseKind::Via, via.distance_m));
-                    } else if via.ground_vias.iter().any(is_it) {
-                        uses.push(at(UseKind::ReturnVia, via.distance_m));
-                    }
-                }
-                let has_it = |branch: &crate::Branch| branch.pieces.iter().filter_map(|piece| piece.via.as_ref()).any(is_it);
-                let branches = self.branches().filter(|(_, branch)| has_it(branch));
-                uses.extend(branches.map(|(distance_m, _)| at(UseKind::Branch, distance_m)));
-            }
-            ElementId::Area(i) => {
-                let area = &elements.areas[i];
-                for stub in &self.stubs {
-                    let path = &self.setup.paths[stub.path];
-                    if stub.net != area.net.as_deref().unwrap_or_default() {
-                        continue;
-                    }
-                    let kind = match &stub.kind {
-                        StubKind::Pad(pad) if path.pads[*pad].layer == area.layer && path.pads[*pad].shape == area.shape => {
-                            UseKind::Pad
-                        }
-                        StubKind::Branch(branch) if branch.pieces.iter().any(|piece| {
-                            piece.layer == area.layer && piece.pads.contains(&area.shape)
-                        }) => UseKind::Branch,
-                        _ => continue,
-                    };
-                    uses.push(at(kind, self.distance_of(stub)));
-                }
-            }
-            ElementId::Plane(i) => {
-                if elements.planes[i].net.as_deref().is_none_or(|net| self.references.holds(net)) {
-                    uses.push(ElementUse { kind: UseKind::Ground, range_m: None });
-                }
-            }
-            ElementId::Opening(i) => {
-                let name = elements.openings[i].name();
-                let is_it = |other: &crate::OpeningName| other.is_same(&name);
-                let gaps = self.plane_gaps.iter().filter(|gap| gap.opening.as_ref().is_some_and(is_it));
-                uses.extend(gaps.map(|gap| ElementUse { kind: UseKind::Gap, range_m: Some(gap.range_m) }));
-                let vias = self.vias().filter(|via| via.layers.iter().flat_map(|on| on.openings.iter().flatten()).any(is_it));
-                uses.extend(vias.map(|via| at(UseKind::Via, via.distance_m)));
-            }
-        }
-        uses
-    }
-
-    fn branches(&self) -> impl Iterator<Item = (f64, &crate::Branch)> {
-        self.stubs.iter().filter_map(|stub| match &stub.kind {
-            StubKind::Branch(branch) => Some((self.distance_of(stub), branch)),
-            StubKind::Pad(_) => None,
-        })
-    }
-
-    /// How far along the trace `stub` is (metres).
-    fn distance_of(&self, stub: &crate::StubFeature) -> f64 {
-        self.lines().nth(stub.line).map_or(0.0, |line| line.start_m + stub.along * line.length_m())
     }
 }

@@ -7,13 +7,16 @@ use serde::{Deserialize, Serialize};
 use pcb_import::{PcbBoard, geometry::hypot2};
 
 use crate::{
+    element_id::ElementId,
     elements::Elements,
     error::FeatureError,
+    openings::PlaneName,
     path::{TracePathItem, TraceSpan},
-    plane_gaps::{PlaneGap, gaps_of},
+    plane_gaps::{OpeningRole, OverOpening, PlaneGap, gaps_of},
     reference::ReferenceNets,
     route::Route,
     setup::TraceSetup,
+    structures::{ElementUse, Structures},
     stubs::StubFeature,
     via::{ViaFeature, ViaPlace, zone_radius},
 };
@@ -34,8 +37,9 @@ pub struct TraceFeatures {
     pub stubs: Vec<StubFeature>,
     /// Gaps in the planes that the trace goes over.
     pub plane_gaps: Vec<PlaneGap>,
-    /// From where to where along the way there is a gap that has no end near the trace (metres).
-    pub endless_gaps_m: Vec<[f64; 2]>,
+    /// Everywhere that the closest plane above or below the trace is open, and what that is: one of the gaps, the antipad of a
+    /// via, or why it is neither.
+    pub openings: Vec<OverOpening>,
     /// With the height of its vias (metres).
     pub total_length_m: f64,
 }
@@ -58,6 +62,9 @@ pub struct LineFeature {
     /// The part of it, from 0 to 1, that is outside of [`ViaFeature::zone_radius_m`] at its ends. If it is all inside,
     /// both are in its middle.
     pub clear_of_vias: [f64; 2],
+    /// The closest planes above and below it. Several on one side if the closest one isn't everywhere.
+    #[serde(default)]
+    pub planes: Vec<PlaneName>,
 }
 
 impl LineFeature {
@@ -123,7 +130,7 @@ impl TraceFeatures {
             TracePathItem::ViaJump(_) => None,
         };
         let mut way = Vec::new();
-        for ((i, item, partner), leg) in setup.items().zip(&route.legs) {
+        for (((i, item, partner), leg), planes) in setup.items().zip(&route.legs).zip(&route.planes) {
             let (before, after) = (i.checked_sub(1), Some(i + 1));
             way.push(match item {
                 TracePathItem::Span(span) => {
@@ -132,7 +139,8 @@ impl TraceFeatures {
                         _ => None,
                     };
                     let clear_of_vias = clear_of_vias(span, zone(before), zone(after));
-                    WayFeature::Line(LineFeature { span: span.clone(), partner, start_m: leg.start_m, clear_of_vias })
+                    let (span, planes) = (span.clone(), planes.clone());
+                    WayFeature::Line(LineFeature { span, partner, start_m: leg.start_m, clear_of_vias, planes })
                 }
                 TracePathItem::ViaJump(jump) => {
                     let partner = match partner {
@@ -153,16 +161,31 @@ impl TraceFeatures {
             });
         }
         let stubs = if setup.config.branches { route.stubs.clone() } else { Vec::new() };
-        let (plane_gaps, endless_gaps_m) = gaps_of(board, route);
+        let (plane_gaps, openings) = gaps_of(board, elements, route, &way);
         Self {
             setup: setup.clone(),
             references: references.clone(),
             way,
             stubs,
             plane_gaps,
-            endless_gaps_m,
+            openings,
             total_length_m: route.length_m,
         }
+    }
+
+    /// From where to where along the way there is a gap that has no end near the trace (metres).
+    pub fn endless_gaps_m(&self) -> Vec<[f64; 2]> {
+        self.openings.iter().filter(|one| one.role == OpeningRole::NoEnd).map(|one| one.range_m).collect()
+    }
+
+    /// How far a stub is from port 1 (metres).
+    pub fn stub_at_m(&self, stub: &StubFeature) -> f64 {
+        self.lines().nth(stub.line).map_or(0.0, |line| line.start_m + stub.along * line.length_m())
+    }
+
+    /// Which parts of this trace use the element `id` of the same board. For several elements, make the [`Structures`] once.
+    pub fn uses_of(&self, elements: &Elements, id: ElementId) -> Vec<ElementUse> {
+        Structures::of(self, elements).uses_of(id)
     }
 
     /// The lines on the way, in its order.

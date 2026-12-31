@@ -32,6 +32,7 @@ pub mod preview3d;
 mod results;
 mod route;
 mod search;
+mod structures;
 mod timeline;
 #[cfg(all(test, feature = "screenshots", not(target_arch = "wasm32")))]
 mod view_tests;
@@ -115,6 +116,7 @@ impl std::fmt::Display for NetStats {
 pub fn register_jobs() {
     job_pool::register::<elements::FindElements>();
     job_pool::register::<route::FindRoute>();
+    job_pool::register::<structures::FindStructures>();
 }
 
 /// Interactive PCB Board Inspector & Trace Impedance page hosted by `WorkbenchApp`.

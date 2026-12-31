@@ -1,0 +1,106 @@
+structures of /+5V_USB length=25.0967
+  0,0.7428 at=6.9886,13.5581 F.Cu: line
+    trace F.Cu from=6.8074,13.3769 to=6.726,13.2955 feature=909
+    plane L2 net=GND
+  0 at=6.726,13.2955 F.Cu: pad
+    pad F.Cu at=6.726,13.2955 pin=USB-UART1.1 feature=168
+  0 at=6.726,13.2955 F.Cu: branch
+    trace F.Cu from=6.726,13.2955 to=6.6448,13.3767 feature=904
+    trace F.Cu from=6.476,13.208 to=6.654,13.208 feature=896
+    trace F.Cu from=6.726,13.2955 to=7.132,13.2955 feature=900
+    trace F.Cu from=6.6448,13.3767 to=6.37,13.6515 feature=904
+    trace F.Cu from=7.2495,13.2955 to=7.513,13.559 feature=895
+  0.3836 at=6.9973,13.5668 F.Cu: pad
+    copper F.Cu at=6.6644,13.8996 feature=1552
+  0.3836 at=6.9973,13.5668 F.Cu: branch
+    trace F.Cu from=6.878,13.686 to=6.9973,13.5668 feature=903
+    trace F.Cu from=6.9973,13.5668 to=7.132,13.432 feature=903
+    trace F.Cu from=6.6413,13.9228 to=6.878,13.686 feature=903
+    pad F.Cu at=6.37,14.194 feature=334
+    trace F.Cu from=6.37,14.194 to=6.6413,13.9228 feature=903
+    via at=6.37,14.194 drill=186
+    pad L2 at=6.37,14.194 feature=162
+    pad L3 at=6.37,14.194 feature=165
+    pad B.Cu at=6.37,14.194 feature=399
+  0.4817 at=7.0666,13.6361 F.Cu: pad
+    copper F.Cu at=7.159,13.5437 feature=1549
+  0.7015 at=7.222,13.7915 F.Cu: pad
+    copper F.Cu at=6.8195,14.194 feature=1553
+  0.7141 at=7.2309,13.8004 F.Cu: pad
+    copper F.Cu at=7.2069,13.8244 feature=1555
+  0.7428,2.2878 at=7.386,14.194 F.Cu: transition to B.Cu
+    via at=7.386,14.194 drill=189
+    pad F.Cu at=7.386,14.194 feature=335
+    pad L2 at=7.386,14.194 feature=163
+    pad L3 at=7.386,14.194 feature=166
+    pad B.Cu at=7.386,14.194 feature=400
+    antipad radius=0.7662: opening L2 at=6.5575,14.9088
+    plane L2 net=GND
+    plane L3 net=+3.3V
+    plane B.Cu net=GND
+    trace F.Cu from=7.2512,13.8208 to=6.8074,13.3769 feature=909
+    trace B.Cu from=8.2863,14.7133 to=7.767,14.194 feature=938
+  0.7428 at=7.2512,13.8208 F.Cu: pad
+    copper F.Cu at=7.386,13.7418 feature=1551
+  0.7428 at=7.2512,13.8208 F.Cu: pad
+    copper F.Cu at=6.9365,14.194 feature=1554
+  0.7428 at=7.2512,13.8208 F.Cu: branch
+    trace F.Cu from=7.386,13.9555 to=7.2512,13.8208 feature=909
+    trace F.Cu from=7.386,14.067 to=7.386,13.9555 feature=905
+    trace F.Cu from=7.386,14.194 to=7.386,14.067 feature=905
+  2.2878,18.6077 at=6.9117,21.4667 B.Cu: line
+    trace B.Cu from=8.3766,14.8036 to=8.2863,14.7133 feature=938
+    trace B.Cu from=8.3766,16.5054 to=8.3766,14.8036 feature=939
+    trace B.Cu from=8.021,16.861 to=8.3766,16.5054 feature=937
+    trace B.Cu from=8.021,19.274 to=8.021,16.861 feature=935
+    trace B.Cu from=6.878,20.417 to=8.021,19.274 feature=931
+    trace B.Cu from=6.878,21.433 to=6.878,20.417 feature=929
+    trace B.Cu from=7.7035,22.2585 to=6.878,21.433 feature=930
+    trace B.Cu from=7.7035,23.1475 to=7.7035,22.2585 feature=928
+    trace B.Cu from=8.91,24.354 to=7.7035,23.1475 feature=941
+    trace B.Cu from=8.91,28.0646 to=8.91,24.354 feature=932
+    plane L3 net=+3.3V
+  2.2878 at=7.767,14.194 B.Cu: branch
+    trace B.Cu from=7.767,14.194 to=7.386,14.194 feature=934
+  6.6246 at=8.021,18.131 B.Cu: pad
+    pad B.Cu at=8.021,18.131 pin=C7.1 feature=125
+  11.5675 at=7.7035,22.2585 B.Cu: branch
+    trace B.Cu from=8.537,21.425 to=7.7035,22.2585 feature=940
+    trace B.Cu from=9.151,21.425 to=8.537,21.425 feature=936
+    pad B.Cu at=9.151,21.425 pin=U1.7 feature=284
+  14.1627 at=8.91,24.354 B.Cu: branch
+    trace B.Cu from=8.783,24.481 to=8.91,24.354 feature=942
+    trace B.Cu from=8.529,24.481 to=8.783,24.481 feature=933
+    pad B.Cu at=8.529,24.481 pin=R18.1 feature=158
+  14.2451 at=8.91,24.4363 B.Cu: pad
+    copper B.Cu at=8.7731,24.4363 feature=1927
+  18.6077,20.1527 at=8.91,28.799 B.Cu: transition to F.Cu
+    via at=8.91,28.799 drill=194
+    pad F.Cu at=8.91,28.799 feature=333
+    pad L2 at=8.91,28.799 feature=161
+    pad L3 at=8.91,28.799 feature=164
+    pad B.Cu at=8.91,28.799 feature=398
+    antipad radius=none: opening L2 at=8.91,28.799
+    antipad radius=0.7058: opening L3 at=8.91,28.799
+    plane L3 net=+3.3V
+    trace B.Cu from=8.91,28.799 to=8.91,28.0646 feature=932
+    trace F.Cu from=8.91,28.799 to=9.418,28.799 feature=908
+    trace F.Cu from=9.418,28.799 to=9.6007,28.9817 feature=901
+  20.1527,25.0967 at=10.8068,30.1878 F.Cu: line
+    trace F.Cu from=9.6007,28.9817 to=11.2798,30.6608 feature=901
+    trace F.Cu from=11.2798,30.6608 to=11.2798,32.101 feature=897
+    trace F.Cu from=11.5364,32.3575 to=11.2798,32.101 feature=898
+    plane L3 net=+3.3V
+  25.0967 at=11.5364,32.3575 F.Cu: pad
+    pad F.Cu at=11.5364,32.3575 pin=FET1.3 feature=124
+in no structure: 10
+  2.2878,2.6621 at=7.9082,14.3352 over L3 opening=none: the plane is only there on one side of it, so it is no gap
+  trace F.Cu from=6.37,14.194 to=6.37,13.6515 feature=899: a second way between places that are joined already, or not connected to them
+  trace F.Cu from=7.132,13.2955 to=7.2495,13.2955 feature=900: a second way between places that are joined already, or not connected to them
+  trace F.Cu from=7.513,13.559 to=7.513,14.067 feature=902: a second way between places that are joined already, or not connected to them
+  trace F.Cu from=7.513,14.067 to=7.386,14.194 feature=906: a second way between places that are joined already, or not connected to them
+  trace F.Cu from=7.386,14.194 to=6.37,14.194 feature=907: a second way between places that are joined already, or not connected to them
+  trace B.Cu from=6.37,14.194 to=7.386,14.194 feature=927: a second way between places that are joined already, or not connected to them
+  copper F.Cu at=6.3898,13.7105 feature=1550: neither on the way nor on a branch of it
+  copper B.Cu at=6.8195,14.194 feature=1925: neither on the way nor on a branch of it
+  copper B.Cu at=6.9365,14.194 feature=1926: neither on the way nor on a branch of it

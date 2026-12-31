@@ -1,0 +1,25 @@
+structures of SIG1 length=22.5334
+  0,12.8284 at=6.2929,0.2929 F.Cu: line
+    trace F.Cu from=0,0 to=6,0 feature=0
+    trace F.Cu from=6,0 to=8,2 feature=1
+    trace F.Cu from=8,2 to=11.4227,2 feature=2
+    plane In1.Cu net=GND
+    plane In2.Cu net=GND
+  3.0199,5.0166 at=4.0432,0 F.Cu: gap in In1.Cu
+    opening In1.Cu at=4,0
+  12.8284,14.5334 at=12,2 F.Cu: transition to B.Cu
+    via at=12,2 drill=0
+    pad F.Cu at=12,2 feature=3
+    pad B.Cu at=12,2 feature=0
+    antipad radius=0.55: opening In1.Cu at=12,2
+    antipad radius=0.55: opening In2.Cu at=12,2
+    plane In1.Cu net=GND
+    plane In2.Cu net=GND
+    return via at=12,2.85 drill=1 away=0.85
+    return via at=12,1.15 drill=2 away=0.85
+    trace F.Cu from=11.4227,2 to=12,2 feature=2
+    trace B.Cu from=12,2 to=12.56,2 feature=1
+  14.5334,22.5334 at=16,2 B.Cu: line
+    trace B.Cu from=12.56,2 to=20,2 feature=1
+    plane In2.Cu net=GND
+in no structure: 0

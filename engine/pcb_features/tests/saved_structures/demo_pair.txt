@@ -1,0 +1,33 @@
+structures of USB_DP USB_DN length=21.723
+  0,10.009 at=5.0045,0 F.Cu: line
+    trace F.Cu from=0,0.21 to=8,0.21 feature=0
+    trace F.Cu from=8,0.21 to=9.5018,0.3527 feature=1
+    trace F.Cu from=0,-0.21 to=8,-0.21 feature=3
+    trace F.Cu from=8,-0.21 to=9.5018,-0.3527 feature=4
+    plane In1.Cu net=GND
+  10.009,11.714 at=10,0 F.Cu: transition to B.Cu
+    via at=10,0.4 drill=0
+    pad F.Cu at=10,0.4 feature=2
+    pad B.Cu at=10,0.4 feature=0
+    via at=10,-0.4 drill=1
+    pad F.Cu at=10,-0.4 feature=5
+    pad B.Cu at=10,-0.4 feature=3
+    antipad radius=0.5: opening In1.Cu at=10,0
+    antipad radius=0.5: opening In2.Cu at=10,0
+    plane In1.Cu net=GND
+    plane In2.Cu net=GND
+    return via at=9.15,1.05 drill=2 away=1.07
+    return via at=10.85,1.05 drill=3 away=1.07
+    return via at=9.15,-1.05 drill=4 away=1.07
+    return via at=10.85,-1.05 drill=5 away=1.07
+    trace F.Cu from=9.5018,0.3527 to=10,0.4 feature=1
+    trace F.Cu from=9.5018,-0.3527 to=10,-0.4 feature=4
+    trace B.Cu from=10,0.4 to=10.4982,0.3527 feature=1
+    trace B.Cu from=10,-0.4 to=10.4982,-0.3527 feature=4
+  11.714,21.723 at=14.9955,0 B.Cu: line
+    trace B.Cu from=10.4982,0.3527 to=12,0.21 feature=1
+    trace B.Cu from=12,0.21 to=20,0.21 feature=2
+    trace B.Cu from=10.4982,-0.3527 to=12,-0.21 feature=4
+    trace B.Cu from=12,-0.21 to=20,-0.21 feature=5
+    plane In2.Cu net=GND
+in no structure: 0

@@ -12,7 +12,7 @@ use pcb_import::{
 
 use crate::{
     elements::{Elements, Via},
-    openings::{OpeningName, apart_m},
+    openings::{OpeningName, PlaneName, apart_m},
     path::ViaJump,
     reference::ReferenceNets,
 };
@@ -49,6 +49,9 @@ pub struct ViaFeature {
     /// The traces this close to a barrel belong to the via (metres). They are inside its antipad, and too short to be a
     /// line.
     pub zone_radius_m: f64,
+    /// The ground around it, which the return current goes between.
+    #[serde(default)]
+    pub planes: Vec<PlaneName>,
 }
 
 /// A copper layer where a via goes through it or past it.
@@ -115,7 +118,9 @@ impl ViaFeature {
             layers: layers.collect(),
             ground_vias: Vec::new(),
             zone_radius_m: zone_radius(board, place.elements, references, nets, jump),
+            planes: Vec::new(),
         };
+        via.planes = planes_around(place.elements, references, &via);
         let is_ground = |hole: &&DrillHole| hole.net.as_deref().is_some_and(|net| references.holds(net));
         let holes = place.elements.vias.iter().map(|via| &via.hole);
         let near = holes.filter(is_ground).map(|hole| (via.distance_to_barrel(hole.center), hole));
@@ -123,6 +128,11 @@ impl ViaFeature {
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
         via.ground_vias = near.into_iter().map(|(_, hole)| hole.clone()).collect();
         via
+    }
+
+    /// Those that it or the other one of a pair is in, on all layers.
+    pub fn openings(&self) -> impl Iterator<Item = &OpeningName> {
+        self.layers.iter().flat_map(|layer| layer.openings.iter().flatten())
     }
 
     /// Its centre, or the middle of a pair (metres).
@@ -157,6 +167,27 @@ impl ViaFeature {
 
 fn guessed_antipad_radius(drill_diameter_m: f64, pad_diameter_m: f64) -> f64 {
     (0.5 * pad_diameter_m + 0.20e-3).max(0.5 * drill_diameter_m + 0.25e-3)
+}
+
+/// See [`ViaFeature::planes`].
+fn planes_around(elements: &Elements, references: &ReferenceNets, via: &ViaFeature) -> Vec<PlaneName> {
+    /// Just past the edge of the ground (metres).
+    const PAST_M: f64 = 20.0e-6;
+    let mut found: Vec<PlaneName> = Vec::new();
+    for layer in &via.layers {
+        let Some(radius_m) = layer.ground_radius_m else { continue };
+        let around: Vec<[f64; 2]> = (0..16)
+            .map(|k| {
+                let (sin, cos) = (TAU * f64::from(k) / 16.0).sin_cos();
+                [via.jump.center[0] + (radius_m + PAST_M) * cos, via.jump.center[1] + (radius_m + PAST_M) * sin]
+            })
+            .collect();
+        let on_layer = elements.planes.iter().filter(|plane| plane.layer == layer.layer);
+        let is_ground = |net: Option<&str>| net.is_none_or(|net| references.holds(net));
+        let grounds = on_layer.filter(|plane| is_ground(plane.net.as_deref()));
+        found.extend(grounds.filter(|plane| around.iter().any(|&p| plane.contains(p))).map(|plane| plane.name()));
+    }
+    found
 }
 
 /// See [`ViaFeature::zone_radius_m`].

@@ -17,7 +17,7 @@ use std::{
 use common::{OLIMEX, compare, is_same, mm, moved, two_layers_from_gerber, two_layers_from_kicad};
 
 use pcb_features::{
-    ElementId, ElementUse, Elements, NearMiss, Opening, PlaneAt, Source, TraceConfig, TraceFeatures, TraceSetup, UseKind,
+    ElementId, ElementUse, Elements, NearMiss, Opening, PlaneAt, PartRole, Source, StructureKind, TraceConfig, TraceFeatures, TraceSetup,
 };
 use pcb_import::{CopperFeature, CopperShape, DrillHole, FeatureRole, PcbBoard, Polarity};
 
@@ -306,18 +306,20 @@ fn an_element_says_what_it_was_made_from_and_what_uses_it() {
 
     let setup = TraceSetup::single_ended(&board, "SIG1", &TraceConfig::default()).unwrap();
     let trace = TraceFeatures::find(&board, &setup).unwrap();
-    let uses = |id| -> Vec<(UseKind, Option<[f64; 2]>)> {
+    let uses = |id| -> Vec<(StructureKind, PartRole, [f64; 2])> {
         let round = |range: [f64; 2]| range.map(|v| (v * 1e4).round() / 10.0);
-        trace.uses_of(&found, id).iter().map(|ElementUse { kind, range_m }| (*kind, range_m.map(round))).collect()
+        trace.uses_of(&found, id).iter().map(|ElementUse { kind, role, range_m, .. }| (*kind, *role, round(*range_m))).collect()
     };
-    // 6 mm, then 2.83 and 4 mm to the via
-    assert_eq!(uses(Trace(2)), [(UseKind::Line, Some([0.0, 12.8]))]);
-    assert_eq!(uses(Trace(3)).len(), 1);
-    assert_eq!(uses(Opening(0)), [(UseKind::Gap, Some([3.0, 5.0]))]);
-    assert_eq!(uses(Opening(1)), [(UseKind::Via, Some([12.8; 2]))]);
-    assert_eq!(uses(Via(0)), [(UseKind::Via, Some([12.8; 2]))]);
-    assert_eq!(uses(Via(1)), [(UseKind::ReturnVia, Some([12.8; 2]))]);
-    assert_eq!(uses(Plane(0)), [(UseKind::Ground, None)]);
+    // 6 mm, then 2.83 and 4 mm to the via. The end of it is inside of the antipad
+    let line = (StructureKind::Line, PartRole::Trace, [0.0, 12.8]);
+    let transition = |role: PartRole| (StructureKind::Transition, role, [12.8, 14.5]);
+    assert_eq!(uses(Trace(0)), [line]);
+    assert_eq!(uses(Trace(2)), [line, transition(PartRole::Trace)]);
+    assert_eq!(uses(Opening(0)), [(StructureKind::Gap, PartRole::Opening, [3.0, 5.0])]);
+    assert_eq!(uses(Opening(1)), [transition(PartRole::Antipad)]);
+    assert_eq!(uses(Via(0)), [transition(PartRole::Via)]);
+    assert_eq!(uses(Via(1)), [transition(PartRole::ReturnVia)]);
+    assert_eq!(uses(Plane(0)), [(StructureKind::Line, PartRole::Plane, [0.0, 12.8]), transition(PartRole::Plane)]);
 }
 
 /// On a real board, a click on each element finds it, and each is made from something.

@@ -106,11 +106,12 @@ The copper of a net is a graph: traces, joined by pads, pours and plated holes. 
   - Two nets that nearly are a pair have the reason why they aren't.
 - `Route` has all that the signal meets, in its order: vias, bends, changes of width, pads, branches and openings. `TraceFeatures` is made from it. In Python, `print(setup.route())` lists it.
   - The two ways of a pair are found alone and then compared, which gives the skew, and which trace is longer in a bend. Bends and skew are listed, but not solved.
+- `Structures` says which elements of the board each line, via, pad, branch and gap of `TraceFeatures` was made from, and what no structure has, with the reason. Each piece of copper is in one structure only. In Python, `print(setup.structures())` lists it as a tree.
 - The ports are the ends of the path. `TraceSetup::move_port` puts one anywhere else on the trace where it fits, and `TraceSetup::port_places` lists all places, with the reason where none does.
   - The 3D simulation needs bare trace, with ground right above or below it. That ground has to go on all round, for 0.3 mm and for the width of the trace.
   - A profile may also start where no port of the 3D simulation fits, as at a pin.
 
-**In the code:** `Route` is in `route.rs`, `TracePort` in `ports.rs`, and `Patterns` in `patterns.rs`. `Elements` in `elements.rs` has the pieces of the board, and `openings.rs` finds the openings in its planes. `extract_trace_path` in `path.rs` finds the way, on the graph of `net_graph.rs`. Ground is in `reference.rs`. All are in `engine/pcb_features/src`.
+**In the code:** `Route` is in `route.rs`, `Structures` in `structures.rs`, `TracePort` in `ports.rs`, and `Patterns` in `patterns.rs`. `Elements` in `elements.rs` has the pieces of the board, and `openings.rs` finds the openings in its planes. `extract_trace_path` in `path.rs` finds the way, on the graph of `net_graph.rs`. Ground is in `reference.rs`. All are in `engine/pcb_features/src`.
 
 ## 2. Cut across the trace
 
@@ -145,6 +146,7 @@ Where the plane below the trace has a gap, the return current has to go round it
 **Good to know**
 - Only a single trace has a detour. The two traces of a pair return each other's current.
 - Ground vias beside the gap let part of the current past it, on the next plane.
+- An opening that a hole of the signal goes through is no gap, but the antipad of that hole, and the model of the via has it.
 - A gap that goes on for more than 6 mm beside the trace isn't solved. A caveat says where it is.
 
 **In the code:** `plane_gaps.rs` in `pcb_features` finds the gaps. The one in `pcb_impedance` solves them, and says what was tried and dropped.

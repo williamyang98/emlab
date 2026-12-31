@@ -1,0 +1,59 @@
+structures of /D+ /D- length=12.0913
+  0,5.9032 at=101.3536,-110.375 F.Cu: line
+    trace F.Cu from=99.775,-109.75 to=98.5,-109.75 feature=23
+    trace F.Cu from=100.0117,-109.9867 to=99.775,-109.75 feature=24
+    trace F.Cu from=103.2634,-109.9867 to=100.0117,-109.9867 feature=25
+    trace F.Cu from=103.5617,-109.6883 to=103.2634,-109.9867 feature=22
+    trace F.Cu from=99.775,-111 to=98.5,-111 feature=28
+    trace F.Cu from=100.0117,-110.7634 to=99.775,-111 feature=29
+    trace F.Cu from=103.2634,-110.7634 to=100.0117,-110.7634 feature=27
+    trace F.Cu from=103.5617,-111.0617 to=103.2634,-110.7634 feature=26
+    plane B.Cu net=GND
+  0 at=98.5,-109.75 F.Cu: pad
+    pad F.Cu at=98.5,-109.75 pin=J1.2 feature=1
+  0 at=98.5,-111 F.Cu: pad
+    pad F.Cu at=98.5,-111 pin=J1.3 feature=2
+  0.5839 at=99.0839,-111 F.Cu: pad
+    copper F.Cu at=99.0839,-111 feature=32
+  0.5841 at=99.0841,-109.75 F.Cu: pad
+    copper F.Cu at=99.0841,-109.75 feature=31
+  5.9032,6.3382 at=104,-110.375 F.Cu: transition to B.Cu
+    via at=104,-109.25 drill=7
+    pad F.Cu at=104,-109.25 feature=20
+    pad B.Cu at=104,-109.25 feature=20
+    via at=104,-111.5 drill=8
+    pad F.Cu at=104,-111.5 feature=21
+    pad B.Cu at=104,-111.5 feature=21
+    antipad radius=0.6057: opening F.Cu at=100.95,-110.375
+    antipad radius=0.6057: opening B.Cu at=106.975,-110.375
+    plane F.Cu net=GND
+    plane B.Cu net=GND
+    return via at=104,-107.75 drill=6 away=1.5
+    return via at=104,-113 drill=9 away=1.5
+    return via at=106.25,-108.75 drill=10 away=2.3049
+    return via at=106.25,-112 drill=11 away=2.3049
+    return via at=101.75,-108.75 drill=4 away=2.3049
+    return via at=101.75,-112 drill=5 away=2.3049
+    trace F.Cu from=104,-109.25 to=103.5617,-109.6883 feature=22
+    trace F.Cu from=104,-111.5 to=103.5617,-111.0617 feature=26
+    trace B.Cu from=104,-109.25 to=104.4373,-109.6873 feature=24
+    trace B.Cu from=104,-111.5 to=104.4373,-111.0627 feature=27
+  6.3382,12.0913 at=106.5714,-110.375 B.Cu: line
+    trace B.Cu from=104.4373,-109.6873 to=104.7366,-109.9867 feature=24
+    trace B.Cu from=104.7366,-109.9867 to=107.8384,-109.9867 feature=22
+    trace B.Cu from=107.8384,-109.9867 to=108.075,-109.75 feature=23
+    trace B.Cu from=108.075,-109.75 to=109.35,-109.75 feature=25
+    trace B.Cu from=104.4373,-111.0627 to=104.7366,-110.7634 feature=27
+    trace B.Cu from=104.7366,-110.7634 to=107.8384,-110.7634 feature=29
+    trace B.Cu from=107.8384,-110.7634 to=108.075,-111 feature=28
+    trace B.Cu from=108.075,-111 to=109.35,-111 feature=26
+    plane F.Cu net=GND
+  11.5072 at=108.7659,-109.75 B.Cu: pad
+    copper B.Cu at=108.7659,-109.75 feature=31
+  11.5074 at=108.7661,-111 B.Cu: pad
+    copper B.Cu at=108.7661,-111 feature=32
+  12.0913 at=109.35,-109.75 B.Cu: pad
+    pad B.Cu at=109.35,-109.75 pin=J2.2 feature=1
+  12.0913 at=109.35,-111 B.Cu: pad
+    pad B.Cu at=109.35,-111 pin=J2.3 feature=2
+in no structure: 0

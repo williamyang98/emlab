@@ -54,6 +54,24 @@ pub struct Plane {
     pub features: Vec<usize>,
 }
 
+/// Tells a [`Plane`] from the others of the board: there is one of each net on a layer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaneName {
+    /// Stackup row.
+    pub layer: usize,
+    pub net: Option<String>,
+}
+
+impl Plane {
+    pub fn name(&self) -> PlaneName {
+        PlaneName { layer: self.layer, net: self.net.clone() }
+    }
+
+    pub fn is(&self, name: &PlaneName) -> bool {
+        self.layer == name.layer && self.net == name.net
+    }
+}
+
 /// A connected part of a layer: its outline, and the rings in it that aren't part of it (metres).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Region {

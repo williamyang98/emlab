@@ -11,7 +11,7 @@ use pcb_import::{CopperFeature, FeatureRole, PcbBoard, geometry::sample_layer_po
 use crate::{
     elements::{AreaKind, Elements, mm, place},
     error::FeatureError,
-    openings::{Opening, OpeningName, apart_m},
+    openings::{Opening, OpeningName, PlaneName, apart_m},
     path::{TracePath, TracePathItem, TraceSpan, ViaJump},
     patterns::Patterns,
     ports::PortFit,
@@ -45,6 +45,9 @@ pub struct Route {
     pub ends: [RouteEnd; 2],
     /// One for each of [`TraceSetup::items`]. Each starts where the one before ends.
     pub legs: Vec<RouteLeg>,
+    /// The closest planes above and below each of the legs, all along it. None for a via.
+    #[serde(default)]
+    pub planes: Vec<Vec<PlaneName>>,
     pub bends: Vec<Bend>,
     pub width_changes: Vec<WidthChange>,
     /// Pads on the way, and branches that lead away from it. Also without
@@ -363,8 +366,13 @@ impl Line<'_> {
             .collect()
     }
 
-    /// Looks for the closest plane on each side, all along the way.
-    fn crossings(&self, board: &PcbBoard, elements: &Elements, references: &ReferenceNets) -> Vec<Crossing> {
+    /// Looks for the closest plane on each side, all along the way. Gives those, and where they are open.
+    fn planes(
+        &self,
+        board: &PcbBoard,
+        elements: &Elements,
+        references: &ReferenceNets,
+    ) -> (Vec<PlaneName>, Vec<Crossing>) {
         let trace_layer = self.span.layer;
         let steps = (self.leg.length_m / STEP_M).ceil().max(1.0) as usize;
         let points: Vec<(f64, [f64; 2], [f64; 2])> = (0..=steps)
@@ -390,16 +398,24 @@ impl Line<'_> {
         rows.sort_unstable();
         let above: Vec<usize> = rows.iter().rev().copied().filter(|&row| row < trace_layer).collect();
         let below: Vec<usize> = rows.iter().copied().filter(|&row| row > trace_layer).collect();
-        let mut found = Vec::new();
+        let (mut planes, mut found) = (Vec::new(), Vec::new());
         for side in [above, below] {
             let layers: Vec<(usize, Vec<&CopperFeature>)> = side.iter().map(|&row| (row, near(row))).collect();
-            let is_ground = |features: &[&CopperFeature], p: [f64; 2]| {
-                sample_layer_point(features.iter().copied(), p)
-                    .is_some_and(|(net, role)| role == FeatureRole::Pour && references.holds_copper(net, role))
-            };
             // The closest plane at each point
-            let closest: Vec<Option<usize>> =
-                points.iter().map(|(_, p, _)| layers.iter().position(|(_, features)| is_ground(features, *p))).collect();
+            let mut closest: Vec<Option<usize>> = Vec::with_capacity(points.len());
+            for (_, p, _) in &points {
+                let ground = layers.iter().enumerate().find_map(|(i, (row, features))| {
+                    let (net, role) = sample_layer_point(features.iter().copied(), *p)?;
+                    let is_ground = role == FeatureRole::Pour && references.holds_copper(net, role);
+                    is_ground.then_some((i, *row, net))
+                });
+                closest.push(ground.map(|(i, ..)| i));
+                if let Some((_, layer, net)) = ground
+                    && !planes.iter().any(|plane: &PlaneName| plane.layer == layer && plane.net.as_deref() == net)
+                {
+                    planes.push(PlaneName { layer, net: net.map(str::to_owned) });
+                }
+            }
             for (plane, start, end) in without_plane(&closest) {
                 let has_plane = [start > 0, end < points.len()];
                 let halfway = |i: usize| 0.5 * (points[i - 1].0 + points[i].0);
@@ -423,7 +439,7 @@ impl Line<'_> {
                 });
             }
         }
-        found
+        (planes, found)
     }
 }
 
@@ -469,6 +485,7 @@ impl Route {
         let mut route = Self {
             ends: ends_of(board, setup)?,
             legs: Vec::new(),
+            planes: Vec::new(),
             bends: Vec::new(),
             width_changes: Vec::new(),
             stubs: setup.paths.iter().enumerate().flat_map(|(i, path)| find_stubs(path, i)).collect(),
@@ -490,6 +507,7 @@ impl Route {
                 },
                 (TracePathItem::Span(span), _) => RouteLeg { start_m, length_m: span.length_m, partner_longer_m: None },
             };
+            let mut planes = Vec::new();
             if let TracePathItem::Span(span) = item {
                 let partner = match partner {
                     Some(TracePathItem::Span(partner)) => Some(partner),
@@ -498,8 +516,11 @@ impl Route {
                 let line = Line { leg, span, partner };
                 route.bends.extend(line.bends(elements, &nets));
                 route.width_changes.extend(line.width_changes());
-                route.crossings.extend(line.crossings(board, elements, &route.references));
+                let (closest, crossings) = line.planes(board, elements, &route.references);
+                planes = closest;
+                route.crossings.extend(crossings);
             }
+            route.planes.push(planes);
             route.length_m += leg.length_m;
             route.legs.push(leg);
         }

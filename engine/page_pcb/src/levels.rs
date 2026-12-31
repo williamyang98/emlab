@@ -11,8 +11,9 @@ use super::{
     elements::{Found, Kind, Level},
     overlay::BoardView,
     search::Bounds,
+    structures::use_name,
 };
-use pcb_features::{AreaKind, ElementId, ElementKind, Source, UseKind};
+use pcb_features::{AreaKind, ElementId, ElementKind, PartRole, Source};
 use pcb_import::{PcbBoard, Polarity, geometry::hypot2};
 
 /// More rows than this in a list aren't of use.
@@ -199,27 +200,11 @@ pub(super) fn list_ui(ui: &mut egui::Ui, title: &str, help: &str, rows: Vec<(Str
     }
 }
 
-fn along_text(range_m: Option<[f64; 2]>) -> String {
-    match range_m {
-        None => "along all of it".to_owned(),
-        Some([from, to]) if from == to => format!("at {:.2} mm", from * 1e3),
-        Some([from, to]) => format!("from {:.2} to {:.2} mm", from * 1e3, to * 1e3),
-    }
+fn along_text([from, to]: [f64; 2]) -> String {
+    if from == to { format!("at {:.2} mm", from * 1e3) } else { format!("from {:.2} to {:.2} mm", from * 1e3, to * 1e3) }
 }
 
-fn use_name(kind: UseKind) -> &'static str {
-    match kind {
-        UseKind::Line => "line",
-        UseKind::Via => "change of layers",
-        UseKind::ReturnVia => "return via",
-        UseKind::Branch => "branch",
-        UseKind::Pad => "pad on the way",
-        UseKind::Gap => "gap under it",
-        UseKind::Ground => "ground",
-    }
-}
-
-/// Something that was nearly found.
+/// Something that was nearly found, or that is left over.
 pub(super) struct MissRow<'a> {
     pub(super) name: String,
     pub(super) reason: &'a str,
@@ -230,6 +215,7 @@ pub(super) struct MissRow<'a> {
 /// Most questions are about something that isn't there, so this says why. Gives the row that was clicked, and its place.
 pub(super) fn near_misses_ui<'a>(
     ui: &mut egui::Ui,
+    title: &str,
     rows: impl ExactSizeIterator<Item = MissRow<'a>>,
     selected: Option<usize>,
     none: &str,
@@ -237,7 +223,7 @@ pub(super) fn near_misses_ui<'a>(
     const MAX_MISSES: usize = 100;
     let mut picked = None;
     let n_rows = rows.len();
-    ui::panel(ui, &format!("Near Misses ({n_rows})"), |ui| {
+    ui::panel(ui, &format!("{title} ({n_rows})"), |ui| {
         if n_rows == 0 {
             ui.weak(none);
         }
@@ -296,6 +282,7 @@ impl PcbImportPage {
         self.levels.hover(on(self.shows_elements()), reach_m);
         self.levels.patterns.hover(self.patterns.pairs_at(on(self.shows_patterns()), reach_m));
         self.hover_route(on(self.shows_route()), reach_m, pixel_m);
+        self.hover_structures(on(self.shows_structures()), reach_m);
     }
 
     /// What is under the pointer on the level that is shown.
@@ -304,6 +291,7 @@ impl PcbImportPage {
             _ if self.shows_elements() => self.hovered_element_text(),
             _ if self.shows_patterns() => self.hovered_pattern_text(),
             _ if self.shows_route() => self.hovered_route_text(),
+            _ if self.shows_structures() => self.hovered_structure_text(),
             _ => None,
         }
     }
@@ -341,6 +329,8 @@ impl PcbImportPage {
                     .on_hover_text("What belongs together by its shape. So far that is the traces that run as a pair");
                 ui.selectable_value(level, Level::Route, "Route")
                     .on_hover_text("What the signal of one trace meets on its way, and where its ports can be");
+                ui.selectable_value(level, Level::Structures, "Structures")
+                    .on_hover_text("What the trace is solved as: lines, changes of layer, gaps and branches, with what each was made from");
             });
             if self.levels.level == Level::Board {
                 ui.weak("The board as it is in the files. Choose another level to see what was found on it.");
@@ -354,6 +344,10 @@ impl PcbImportPage {
             }
             if self.levels.level == Level::Route {
                 self.route_list_ui(ui);
+                return;
+            }
+            if self.levels.level == Level::Structures {
+                self.structures_list_ui(ui);
                 return;
             }
             ui.weak("Click something to see what it was made from. Click again for what is behind it.");
@@ -370,6 +364,7 @@ impl PcbImportPage {
             Level::Board | Level::Route => {}
             Level::Elements => ui::panel_stack(ui, "pcb_import:near_misses", |ui| self.element_misses_ui(ui)),
             Level::Patterns => ui::panel_stack(ui, "pcb_import:pair_misses", |ui| self.pair_misses_ui(ui)),
+            Level::Structures => ui::panel_stack(ui, "pcb_import:in_no_structure", |ui| self.structures_left_ui(ui)),
         }
     }
 
@@ -411,7 +406,7 @@ impl PcbImportPage {
             let net = miss.net.as_ref().map(|net| format!(" · {net}")).unwrap_or_default();
             MissRow { name: format!("No {kind}{net}{on}"), reason: &miss.reason, at: miss.at }
         });
-        let picked = near_misses_ui(ui, rows, self.levels.near_miss, "Nothing on the board is nearly an element.");
+        let picked = near_misses_ui(ui, "Near Misses", rows, self.levels.near_miss, "Nothing on the board is nearly an element.");
         if let Some((i, at)) = picked {
             self.levels.clear_selection();
             self.levels.near_miss = Some(i);
@@ -488,9 +483,16 @@ impl PcbImportPage {
         let mut has_uses = false;
         for (nets, features) in self.profiles.features() {
             n_traces += 1;
-            for one in features.uses_of(&found.elements, id) {
+            let (ground, uses): (Vec<_>, Vec<_>) =
+                features.uses_of(&found.elements, id).into_iter().partition(|one| one.role == PartRole::Plane);
+            has_uses |= !ground.is_empty();
+            if !ground.is_empty() {
+                let text = format!("{}: ground of {}", nets.join(" / "), count(ground.len(), "structure"));
+                ui.add(egui::Label::new(text).wrap());
+            }
+            for one in uses {
                 has_uses = true;
-                ui.add(egui::Label::new(format!("{}: {} {}", nets.join(" / "), use_name(one.kind), along_text(one.range_m))).wrap());
+                ui.add(egui::Label::new(format!("{}: {} {}", nets.join(" / "), use_name(one.kind, one.role), along_text(one.range_m))).wrap());
             }
         }
         if n_traces == 0 {

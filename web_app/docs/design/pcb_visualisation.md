@@ -122,7 +122,7 @@ The Board Inspector and the Impedance tab share one board view and the tabs besi
 - **`Search`** (`search.rs`) finds nets, components, vias and holes, ports, and single pieces of copper. It has the search box and query of the 3D workbench (`ui::search_box`, `ui::SearchQuery`). A list of everything on the board is made once, when the board is loaded.
 - **Only one thing is highlighted** (`Highlight`): one or more nets, or a component. The rest of the board is see-through (`FADED` in `highlight.rs`), so that no layer covers it, and labels of other pads are hidden, in 2D and 3D. In 2D it is drawn over all layers, except for its pours, which stay below what is cut out of them.
 - **On the Impedance tab the chosen net or pair is highlighted**, unless something else is picked in the search. `Highlight Chosen Trace` in the Layers tab turns that off.
-- **`Levels`** (`levels.rs`, `elements.rs`, `patterns.rs`, `route.rs`) shows what `pcb_features` found on the board, to check that by eye. The [plan](../todo/board_features) says what
+- **`Levels`** (`levels.rs`, `elements.rs`, `patterns.rs`, `route.rs`, `structures.rs`) shows what `pcb_features` found on the board, to check that by eye. The [plan](../todo/board_features) says what
   the levels are. It is only on the Board Inspector.
   - The elements are drawn from what was found, and not from the copper in the file, so that a mistake shows. The board under them is faded (`Highlight::Faded`).
   - A click selects the smallest thing first, and another one at the same place goes on to what is behind it. `Elements::at` has the order, so it is tested without the page.
@@ -132,6 +132,8 @@ The Board Inspector and the Impedance tab share one board view and the tabs besi
   - The route is that of the trace on the Impedance tab, and a click on another trace follows that one. It always goes from pin to pin, so that a port can be put back.
   - It is green where a port of the 3D simulation fits. `Port 1 Here` and `Port 2 Here` move a port to the place that was clicked. The profile and the simulation then start or end there (`Ports::range_m`). Another pin or net puts both ports back.
   - Distances on the page are from the start of the trace, with the height of its vias, as in the plots. `Ports` stores them without vias, as `TraceConfig::range_m`.
+  - The structures are those between the ports, with the settings of the Impedance tab. Each has a colour for its kind, and leads down to its elements. A click on the board finds the elements there first, and then the structure that has them, or that share of a segment.
+  - What no structure has is grey on the board, and has the reason in the list `In No Structure`.
   - Each level keeps what is selected on it, so that one can go down from a pair to a segment and back.
 - A via or piece of copper that is picked also has a frame, because its whole net is highlighted.
 

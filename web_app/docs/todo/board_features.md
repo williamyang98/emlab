@@ -29,11 +29,11 @@ What is on a board is found in levels. Each says a bit more about what the coppe
   looks unimportant.
 
 `pcb_import` has the first level, and `pcb_features` the others. The elements are done, in `Elements::find`, and so
-are the pairs, in `Patterns::find`, and the route, in `Route::find`. The other patterns aren't found yet, and the structures don't say what they
-were made from.
+are the pairs, in `Patterns::find`, and the route, in `Route::find`. `Structures::of` says what each part of `TraceFeatures` was made from. The
+patterns and structures with a "No" in the tables below aren't found yet.
 
 **The page shows them** in the `Levels` tab of the Board Inspector: what a level found, what each piece was made from and what uses it, and what
-was nearly found. It has the elements, the pairs and the route of the chosen trace so far.
+was nearly found. The route and the structures are those of the chosen trace.
 
 ### Elements
 
@@ -46,7 +46,7 @@ was nearly found. It has the elements, the pairs and the route of the chosen tra
 | Opening | Where the planes of a layer have no copper, its outline, which planes are around it, and the holes in it |
 
 **An opening doesn't say what it is for.** An antipad, a slot and a hole of a hatch look alike, and only what is around them tells which one it
-is. So a higher level gives it its name. Today `gaps_of` in `plane_gaps.rs` has a check of its own that a gap isn't an antipad.
+is. So a higher level gives it its name, see [Structures](#structures).
 
 **A slot that is open at the edge of the plane is no opening**, but a part of what is outside. `Elements::plane_at` says which of the two a place
 is in.
@@ -99,30 +99,35 @@ What a structure is follows from how the copper around the trace changes along i
 | Keeps changing | Line over an uneven plane | [Crops](./trace_solvers#uneven-planes) | No |
 | Goes to another layer | Transition | 2.5D, or 3D | Partly, as `ViaFeature` |
 
+- **An opening gets its name here.** If a hole of the signal goes through it, it is the antipad of that hole. Otherwise it is a gap, unless it has
+  no end near the trace, is shorter than 0.1 mm, or has the plane on one side of it only. `TraceFeatures::openings` lists all of them, with which it is.
 - **A transition is one unit**: the signal via or the two of a pair, their pads and antipads, the traces inside the antipad, the planes
   that the return current moves between, and the ground vias that join those planes.
 - **What is beside a line** belongs to a stretch of it: the closest planes, guards with their fences, neighbours, and loose copper such as pads that
   go nowhere. Today all of that is copper in a cut, at 0 V.
 - **Each piece of copper on the route is in one structure only**, so that nothing is counted twice. A ground via beside the route can do two
-  things, and is then named in both.
+  things, and is then named in both. A segment that goes into an antipad is split there, between the line and the transition.
 
 Parts in the way of the signal, such as a capacitor in series, are on the list of the [real board](./real_board).
 
 ### How to see what went wrong
 
-1. **Everything names what it was made from**, down to the copper of the board. For the via of the demo board, that would be:
+1. **Everything names what it was made from**, down to the copper of the board. `print(setup.structures())` has this for the via of the demo board, shortened here:
 
    ```text
-   Transition at 12.8 mm
-   ├─ via at (12.00, 2.00) mm, F.Cu to B.Cu        drill 0
-   ├─ antipad on In1.Cu, radius 0.55 mm            opening at (12.00, 2.00) mm
-   ├─ antipad on In2.Cu, radius 0.55 mm            opening at (12.00, 2.00) mm
-   └─ 2 ground vias, 0.85 mm away                  drills 1 and 2
+   12.8284,14.5334 at=12,2 F.Cu: transition to B.Cu
+     via at=12,2 drill=0
+     pad F.Cu at=12,2 feature=3
+     antipad radius=0.55: opening In1.Cu at=12,2
+     antipad radius=0.55: opening In2.Cu at=12,2
+     plane In1.Cu net=GND
+     return via at=12,2.85 drill=1 away=0.85
+     trace F.Cu from=11.4227,2 to=12,2 feature=2
    ```
 
 2. **What was nearly found is kept, with the reason**: "no fence: 7 vias in a row, but 1.2 to 3.4 mm apart". Most questions are about
    something that isn't there.
-3. **Copper on the route that no structure has is in a list**, and not silently left out.
+3. **Copper on the route that no structure has is in a list**, and not silently left out. `Structures::rest` has it, with the reason.
 4. **A level never changes one below it.** So the first level that looks wrong is where the mistake is.
 5. **All of it is text and JSON**, from Rust and Python, before the page shows it. What a click means is also answered without the page, by
    `Elements::at`, `sources` and `uses_of`.
@@ -188,15 +193,6 @@ what those have. If a step touches something that none of them has, add a trace 
 
 ## Steps
 
-### Rebuild Structures
-
-- **What:** lines, stubs, gaps and transitions, as in `TraceFeatures` today, but each names what it was made from. The openings get their names
-  here: an antipad belongs to a transition, and a gap to a line.
-- **What the route has already:** each `Crossing` names its opening, and says if the plane is there before and after it.
-- **Where:** `engine/pcb_features/src/features.rs`, and `gaps_of` in `engine/pcb_features/src/plane_gaps.rs`.
-- **Done when** the check in `gaps_of` that a gap isn't an antipad is gone, copper on the route that no structure has is in a list, and a
-  script can print the tree of a transition as [above](#how-to-see-what-went-wrong).
-
 ### Score and ignore
 
 - **What:** a score for each structure and for the copper beside it, the tolerance in `TraceConfig`, and the list of what is ignored
@@ -212,6 +208,16 @@ what those have. If a step touches something that none of them has, add a trace 
 ## Additions
 
 Each goes up through the levels on its own, and none needs another one of them.
+
+### Load of all pads and teardrops
+
+- **What:** copper that the trace goes over, but that isn't counted. The list of what no structure has showed two kinds:
+  - A pad without a pin name, if it is in the middle of a straight segment. Only pads with a name cut a segment in the net's graph. Gerber
+    files can be without names.
+  - A teardrop from a KiCad file. It is a filled zone there, so it is imported as a pour, and only the cuts see it. The same board from Gerber
+    files has it as a load on the trace.
+- **Where:** `NetGraph::new` in `engine/pcb_features/src/net_graph.rs`, and the zones in `engine/pcb_import/src/kicad.rs`.
+- **Done when** `data/boards/via_2_layer_differential` has the same structures from both kinds of files, teardrops included. This changes results.
 
 ### Return vias that reach the planes
 

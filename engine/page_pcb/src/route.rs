@@ -15,7 +15,7 @@ use super::{
     overlay::BoardView,
     search::Bounds,
 };
-use pcb_features::{AreaKind, ElementId, Met, PortFit, PortPlaces, Route, Stop, StubKind, TraceConfig, TraceSetup};
+use pcb_features::{AreaKind, ElementId, Met, PortFit, PortPlaces, Route, Stop, StubFeature, StubKind, TraceConfig, TraceSetup};
 use pcb_import::{PcbBoard, geometry::hypot2};
 use pcb_stackup::PcbStackup;
 
@@ -109,12 +109,22 @@ impl RouteView {
     }
 }
 
-fn mm(value_m: f64) -> String {
+pub(super) fn mm(value_m: f64) -> String {
     format!("{:.2} mm", value_m * 1e3)
 }
 
-fn along_text([from, to]: [f64; 2]) -> String {
+pub(super) fn along_text([from, to]: [f64; 2]) -> String {
     if to - from < 5e-6 { mm(from) } else { format!("{:.2} to {}", from * 1e3, mm(to)) }
+}
+
+pub(super) fn stub_name(stub: &StubFeature) -> String {
+    match &stub.kind {
+        StubKind::Pad(_) => format!("Pad on {}", stub.net),
+        StubKind::Branch(branch) if branch.length_m() > 0.0 => {
+            format!("Branch of {}, {}", stub.net, mm(branch.length_m()))
+        }
+        StubKind::Branch(_) => format!("Branch of {}", stub.net),
+    }
 }
 
 /// What it is, for a list or beside the pointer.
@@ -127,13 +137,7 @@ fn stop_name(board: &PcbBoard, stop: &Stop<'_>) -> String {
             format!("Bend, {:.0}° to the {side}", bend.angle_rad.abs().to_degrees())
         }
         Met::Width(change) => format!("Width {:.3} to {:.3} mm", change.before_m * 1e3, change.after_m * 1e3),
-        Met::Stub(stub) => match &stub.kind {
-            StubKind::Pad(_) => format!("Pad on {}", stub.net),
-            StubKind::Branch(branch) if branch.length_m() > 0.0 => {
-                format!("Branch of {}, {}", stub.net, mm(branch.length_m()))
-            }
-            StubKind::Branch(_) => format!("Branch of {}", stub.net),
-        },
+        Met::Stub(stub) => stub_name(stub),
         Met::Opening(crossing) if crossing.opening.is_some() => format!("Opening in {}", on(crossing.layer)),
         Met::Opening(crossing) => format!("Past the edge of {}", on(crossing.layer)),
     }

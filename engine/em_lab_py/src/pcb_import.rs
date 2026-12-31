@@ -14,9 +14,9 @@ use pcb_3d::{
     build_fdtd_scene as rust_build_fdtd_scene,
 };
 use pcb_features::{
-    CopperPart, CutCopper, CutLine, Elements, Met, PathCoverage, Patterns, PortPlaces, ReferenceNets, Route, SignalNets, StubKind,
-    TraceConfig, TraceSetup,
-    extract_trace_path, net_pins, plane_nets, reference_nets,
+    CopperPart, CutCopper, CutLine, ElementId, Elements, FeatureError, Met, PathCoverage, Patterns, PortPlaces, ReferenceNets,
+    Route, SignalNets, StructureKind, Structures, StubKind, TraceConfig, TraceFeatures, TraceSetup, extract_trace_path,
+    net_pins, plane_nets, reference_nets,
 };
 use pcb_impedance::{
     CachedSliceImpedance, CrossSectionConfig, CrossSectionPlan, ImpedanceError, LumpedKind, LumpedPlan, PlaneGapResult,
@@ -330,6 +330,60 @@ impl PyRoute {
     fn __repr__(&self) -> String {
         let nets = format!("{:?}", self.inner.setup.nets());
         class_repr("Route", &[("nets", nets), ("length_m", float_repr(self.inner.length_m))])
+    }
+}
+
+/// What a trace is solved as from port 1 to port 2, with the elements of the board that each part was made from.
+///
+/// `print` it for each as a tree, in millimetres, and then what no structure has.
+#[pyclass(name = "Structures", module = "em_lab.pcb_import", frozen)]
+pub struct PyStructures {
+    inner: Structures,
+    /// Of the openings that no structure has.
+    openings_left: Vec<&'static str>,
+    text: String,
+}
+
+#[pymethods]
+impl PyStructures {
+    /// Each in the order of the signal: its kind, and from where to where from port 1.
+    #[getter]
+    fn all(&self) -> Vec<(&'static str, (f64, f64))> {
+        let kind = |kind: StructureKind| match kind {
+            StructureKind::Line => "line",
+            StructureKind::Transition => "transition",
+            StructureKind::Pad => "pad",
+            StructureKind::Branch => "branch",
+            StructureKind::Gap => "gap",
+        };
+        self.inner.all.iter().map(|one| (kind(one.kind), one.range_m.into())).collect()
+    }
+
+    /// What no structure has, and why: openings that the trace goes over, and copper of its nets.
+    #[getter]
+    fn rest(&self) -> Vec<(&'static str, String)> {
+        let kind = |id: ElementId| match id {
+            ElementId::Trace(_) => "trace",
+            ElementId::Area(_) => "area",
+            ElementId::Via(_) => "via",
+            ElementId::Plane(_) => "plane",
+            ElementId::Opening(_) => "opening",
+        };
+        let openings = self.openings_left.iter().map(|reason| ("opening", (*reason).to_owned()));
+        openings.chain(self.inner.rest.iter().map(|one| (kind(one.element), one.reason.to_string()))).collect()
+    }
+
+    /// All of it in metres, with the numbers of the elements in `PcbBoard.elements()`.
+    fn to_json(&self) -> PyResult<String> {
+        serde_json::to_string_pretty(&self.inner).map_err(|e| value_err(e.to_string()))
+    }
+
+    fn __str__(&self) -> &str {
+        &self.text
+    }
+
+    fn __repr__(&self) -> String {
+        class_repr("Structures", &[("all", self.inner.all.len().to_string()), ("rest", self.rest().len().to_string())])
     }
 }
 
@@ -1880,6 +1934,19 @@ impl PyTraceSetup {
         Ok(PyRoute { text: inner.to_text(&self.board), inner })
     }
 
+    /// What the traces are solved as, and what each part of them was made from.
+    fn structures(&self, py: Python<'_>) -> PyResult<PyStructures> {
+        let find = || {
+            let features = TraceFeatures::find(&self.board, &self.inner)?;
+            let elements = Elements::find(&self.board);
+            let inner = Structures::of(&features, &elements);
+            let text = inner.to_text(&self.board, &elements, &features);
+            let openings_left = features.openings.iter().filter_map(|one| one.role.reason()).collect();
+            Ok(PyStructures { inner, openings_left, text })
+        };
+        py.detach(find).map_err(|e: FeatureError| value_err(e.to_string()))
+    }
+
     /// All places along the whole trace for a port of the 3D simulation: from where to where along the first trace without
     /// its vias, whether one fits there, and why or why not.
     fn port_places(&self, py: Python<'_>) -> PyResult<Vec<PortStretchTuple>> {
@@ -2019,6 +2086,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyElements>()?;
     m.add_class::<PyPatterns>()?;
     m.add_class::<PyRoute>()?;
+    m.add_class::<PyStructures>()?;
     m.add_class::<PyTraceConfig>()?;
     m.add_class::<PyCrossSectionConfig>()?;
     m.add_class::<PySliceResult>()?;

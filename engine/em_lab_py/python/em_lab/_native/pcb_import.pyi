@@ -54,6 +54,20 @@ class Route:
     def to_json(self) -> str:
         """All of it in metres and radians."""
 
+class Structures:
+    """What a trace is solved as from port 1 to port 2, with the elements of the board that each part was made from.
+
+    `print` it for each as a tree, in millimetres, and then what no structure has."""
+
+    @property
+    def all(self) -> list[tuple[Literal["line", "transition", "pad", "branch", "gap"], tuple[float, float]]]:
+        """Each in the order of the signal: its kind, and from where to where from port 1 (metres)."""
+    @property
+    def rest(self) -> list[tuple[Literal["trace", "area", "via", "plane", "opening"], str]]:
+        """What no structure has, and why: openings that the trace goes over, and copper of its nets."""
+    def to_json(self) -> str:
+        """All of it in metres, with the numbers of the elements in `PcbBoard.elements()`."""
+
 class PcbBoard:
     @staticmethod
     def from_json(json: str) -> PcbBoard: ...
@@ -718,6 +732,8 @@ class TraceSetup:
         on bare trace, with ground above or below it."""
     def route(self) -> Route:
         """What the signal meets on its way."""
+    def structures(self) -> Structures:
+        """What the traces are solved as, and what each part of them was made from."""
     def port_places(self) -> list[tuple[tuple[float, float], bool, str]]:
         """All places along the whole trace for a port of the 3D simulation: from where to where along the first
         trace without its vias (metres), whether one fits there, and why or why not."""

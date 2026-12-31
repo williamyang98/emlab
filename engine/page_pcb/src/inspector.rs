@@ -30,6 +30,7 @@ impl PcbImportPage {
                         () if self.shows_elements() => self.element_ui(ui),
                         () if self.shows_patterns() => self.pattern_ui(ui),
                         () if self.shows_route() => self.route_ui(ui),
+                        () if self.shows_structures() => self.structure_ui(ui),
                         () => self.entity_ui(ui),
                     }
                 });
@@ -475,6 +476,8 @@ impl PcbImportPage {
                     "Hover over a pair to inspect it, click to select it"
                 } else if self.shows_route() {
                     "Hover over the trace to see what is there, click to select it"
+                } else if self.shows_structures() {
+                    "Hover over the trace to see what a part of it is, click to select it"
                 } else {
                     "Hover over board to inspect features, click to highlight net"
                 });

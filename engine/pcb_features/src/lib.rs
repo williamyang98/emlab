@@ -10,6 +10,7 @@
 //! 5. [`Route`] is that way with all that the signal meets, in its order: bends, changes of width and layer, pads, branches
 //!    and the openings that it crosses.
 //! 6. [`TraceFeatures`] are made from it: the lines, vias, stubs and gaps in the planes, ready to be solved.
+//! 7. [`Structures`] say which elements each of those was made from, and which copper of the signal none of them has.
 //!
 //! Everything is public and can be saved as JSON, so a script can change what was found, or make it without a board file.
 //! No solver is known here. `pcb_impedance` and `pcb_3d` solve the features, each in its own way.
@@ -28,24 +29,28 @@ pub mod ports;
 pub mod reference;
 pub mod route;
 pub mod setup;
+pub mod structures;
 pub mod stubs;
 pub mod via;
 
 pub use cut::{CopperPart, CutCopper, CutLayout, CutLine, SignalNets, SliceSignature, measure_cut};
-pub use element_id::{ElementId, ElementUse, Source, UseKind};
+pub use element_id::{ElementId, Source};
 pub use elements::{AreaKind, CopperArea, ElementKind, Elements, NearMiss, PlaneAt, TraceSegment, Via, ViaPad};
 pub use error::FeatureError;
 pub use features::{LineFeature, TraceFeatures, WayFeature};
-pub use openings::{Opening, OpeningName, Plane, Region};
+pub use openings::{Opening, OpeningName, Plane, PlaneName, Region};
 pub use path::{
     Branch, BranchPiece, PathCoverage, PathPad, TracePath, TracePathItem, TraceSpan, ViaJump, extract_path_between,
     extract_trace_path, net_pins,
 };
 pub use patterns::{ChosenBy, Pair, PairMiss, PairPart, PairStretch, Patterns};
-pub use plane_gaps::PlaneGap;
+pub use plane_gaps::{OpeningRole, OverOpening, PlaneGap};
 pub use ports::{PortFit, PortLead, PortPlaces, PortStretch, TracePort};
 pub use reference::{ReferenceNets, plane_nets, reference_nets};
 pub use route::{Bend, Crossing, Met, Route, RouteEnd, RouteLeg, Stop, WidthChange};
 pub use setup::{TraceConfig, TraceSetup};
+pub use structures::{
+    ElementUse, Part, PartRole, Rest, RestReason, Structure, StructureId, StructureKind, Structures,
+};
 pub use stubs::{StubFeature, StubKind};
 pub use via::{ViaFeature, ViaLayer};

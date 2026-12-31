@@ -59,6 +59,8 @@ impl PcbImportPage {
             text += &format!(". {}", self.patterns_description());
         } else if self.shows_route() {
             text += &format!(". {}", self.route_description());
+        } else if self.shows_structures() {
+            text += &format!(". {}", self.structures_description());
         }
         text
     }
@@ -76,6 +78,7 @@ impl PcbImportPage {
             () if self.shows_elements() => ", Elements",
             () if self.shows_patterns() => ", Patterns",
             () if self.shows_route() => ", Route",
+            () if self.shows_structures() => ", Structures",
             () => "",
         };
         let title = format!("{} — {side}{level}", self.board.name);
@@ -210,6 +213,7 @@ impl PcbImportPage {
         }
         self.poll_elements(ui.ctx());
         self.poll_route(ui.ctx());
+        self.poll_structures(ui.ctx());
         let highlight = self.shown_highlight();
 
         // Both views move, so that the other one is there too when it is opened
@@ -250,7 +254,7 @@ impl PcbImportPage {
                 && let Some(hpos) = frame.response.hover_pos()
             {
                 let (hit, hit_xy) = self.hit_test_3d(&frame, hpos);
-                self.hovered_item = hit.filter(|_| !self.shows_level() || self.shows_route());
+                self.hovered_item = hit.filter(|_| !self.shows_level() || self.shows_trace());
                 self.cursor_board_m = hit_xy;
                 let places = self.places_3d(&frame, hpos);
                 self.hover_level(&places, (REACH_PX * frame.meters_per_pixel).min(0.5e-3), frame.meters_per_pixel);
@@ -277,6 +281,8 @@ impl PcbImportPage {
                 self.draw_patterns(&painter, &colors, &view);
             } else if self.shows_route() {
                 self.draw_route(&painter, &colors, &view);
+            } else if self.shows_structures() {
+                self.draw_structures(&painter, &colors, &view);
             }
             let pins = self.show_pad_labels.then(|| self.draw_pin_names(&painter, &colors, &view, show_solver_overlay));
             self.draw_selected_item(&painter, &colors, &view);
@@ -353,8 +359,8 @@ impl PcbImportPage {
         // Update hover cursor & hit test
         self.cursor_board_m = resp.hover_pos().map(to_board);
         let hit = self.cursor_board_m.and_then(|bp| self.hit_test(bp, REACH_PX / self.view_scale));
-        // On a route, that is another trace to follow
-        self.hovered_item = hit.filter(|_| !self.shows_level() || self.shows_route());
+        // On a trace, that is another one to go on to
+        self.hovered_item = hit.filter(|_| !self.shows_level() || self.shows_trace());
         if self.shows_level() {
             let places = self.cursor_board_m.map(|p| self.places_2d(p)).unwrap_or_default();
             self.hover_level(&places, REACH_PX / self.view_scale, 1.0 / self.view_scale);
@@ -505,6 +511,8 @@ impl PcbImportPage {
             self.draw_patterns(&painter, &colors, &view);
         } else if self.shows_route() {
             self.draw_route(&painter, &colors, &view);
+        } else if self.shows_structures() {
+            self.draw_structures(&painter, &colors, &view);
         }
         let has_names = self.show_pad_labels && self.view_scale >= 12_000.0;
         let pins = has_names.then(|| self.draw_pin_names(&painter, &colors, &view, show_solver_overlay));
@@ -646,6 +654,10 @@ impl PcbImportPage {
         }
         if self.shows_route() {
             self.click_on_route();
+            return;
+        }
+        if self.shows_structures() {
+            self.click_on_structures();
             return;
         }
         match self.hovered_item.clone() {

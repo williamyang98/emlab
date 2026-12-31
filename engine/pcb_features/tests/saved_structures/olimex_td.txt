@@ -1,0 +1,179 @@
+structures of /TD+ /TD- length=25.5411
+  0,15.5819 at=13.7306,16.2587 B.Cu: line
+    trace B.Cu from=12.466,14.344 to=12.466,14.067 feature=1671
+    trace B.Cu from=12.466,14.067 to=12.974,13.559 feature=1687
+    trace B.Cu from=12.974,13.559 to=12.974,13.1272 feature=1674
+    trace B.Cu from=12.974,13.1272 to=12.7708,12.924 feature=1675
+    trace B.Cu from=12.7708,12.924 to=12.1358,12.924 feature=1663
+    trace B.Cu from=12.1358,12.924 to=11.3738,13.686 feature=1688
+    trace B.Cu from=11.3738,13.686 to=11.3738,15.1338 feature=1660
+    trace B.Cu from=11.3738,15.1338 to=11.6532,15.4132 feature=1686
+    trace B.Cu from=11.6532,15.4132 to=13.101,15.4132 feature=1669
+    trace B.Cu from=13.101,15.4132 to=14.0662,16.3784 feature=1680
+    trace B.Cu from=14.0662,16.3784 to=14.0662,17.9532 feature=1678
+    trace B.Cu from=14.0662,17.9532 to=14.371,18.258 feature=1689
+    trace B.Cu from=14.371,18.258 to=15.9712,18.258 feature=1676
+    trace B.Cu from=15.9712,18.258 to=16.1719,18.0573 feature=1682
+    trace B.Cu from=16.1719,18.0573 to=16.1719,17.7729 feature=1667
+    trace B.Cu from=16.1719,17.7729 to=16.022,17.623 feature=1673
+    trace B.Cu from=16.022,17.623 to=15.514,17.623 feature=1681
+    trace B.Cu from=15.514,17.623 to=15.514,17.242 feature=1659
+    trace B.Cu from=15.514,17.242 to=15.641,17.115 feature=1666
+    trace B.Cu from=15.641,17.115 to=16.657,17.115 feature=1679
+    trace B.Cu from=16.657,17.115 to=16.8751,16.8969 feature=1672
+    trace B.Cu from=13.736,11.804 to=13.459,11.804 feature=1700
+    trace B.Cu from=13.459,11.804 to=12.974,12.289 feature=1714
+    trace B.Cu from=12.974,12.289 to=12.6438,12.6192 feature=1708
+    trace B.Cu from=12.6438,12.6192 to=12.0088,12.6192 feature=1697
+    trace B.Cu from=12.0088,12.6192 to=11.069,13.559 feature=1715
+    trace B.Cu from=11.069,13.559 to=11.069,15.2608 feature=1694
+    trace B.Cu from=11.069,15.2608 to=11.5262,15.718 feature=1699
+    trace B.Cu from=11.5262,15.718 to=12.974,15.718 feature=1703
+    trace B.Cu from=12.974,15.718 to=13.7614,16.5054 feature=1692
+    trace B.Cu from=13.7614,16.5054 to=13.7614,18.0802 feature=1713
+    trace B.Cu from=13.7614,18.0802 to=14.244,18.5628 feature=1701
+    trace B.Cu from=14.244,18.5628 to=16.0982,18.5628 feature=1691
+    trace B.Cu from=16.0982,18.5628 to=16.4767,18.1843 feature=1690
+    trace B.Cu from=16.4767,18.1843 to=16.4767,17.8033 feature=1696
+    trace B.Cu from=16.4767,17.8033 to=16.657,17.623 feature=1711
+    trace B.Cu from=16.657,17.623 to=17.444,17.623 feature=1709
+    trace B.Cu from=17.444,17.623 to=17.5226,17.5444 feature=1693
+    plane L3 net=+3.3V
+  0 at=12.466,14.344 B.Cu: branch
+    via at=12.466,14.344 drill=278
+    pad F.Cu at=12.466,14.344 pin=LAN_CON1.1 feature=113
+    pad L2 at=12.466,14.344 feature=28
+    pad L3 at=12.466,14.344 feature=31
+    pad B.Cu at=12.466,14.344 pin=LAN_CON1.1 feature=23
+  0 at=13.736,11.804 B.Cu: branch
+    via at=13.736,11.804 drill=279
+    pad F.Cu at=13.736,11.804 pin=LAN_CON1.2 feature=112
+    pad L2 at=13.736,11.804 feature=27
+    pad L3 at=13.736,11.804 feature=30
+    pad B.Cu at=13.736,11.804 pin=LAN_CON1.2 feature=22
+  0.5046 at=12.6256,13.9074 B.Cu: pad
+    copper B.Cu at=12.5822,13.864 feature=2123
+  0.6056 at=13.225,12.038 B.Cu: pad
+    copper B.Cu at=13.2296,12.0426 feature=2128
+  13.0273 at=15.514,17.623 B.Cu: branch
+    trace B.Cu from=15.108,17.623 to=15.514,17.623 feature=1685
+  13.1598 at=15.514,17.491 B.Cu: pad
+    pad B.Cu at=14.976,17.491 pin=TVS1.3 feature=172
+  13.1598 at=15.514,17.491 B.Cu: branch
+  13.383 at=15.514,17.2687 B.Cu: pad
+    copper B.Cu at=15.3446,17.2687 feature=2122
+  14.0106 at=17.1351,17.623 B.Cu: pad
+    copper B.Cu at=17.1351,17.5349 feature=2127
+  14.5043 at=17.576,17.491 B.Cu: pad
+    pad B.Cu at=17.576,17.491 pin=TVS1.4 feature=173
+  14.9657 at=18.0078,17.4152 B.Cu: pad
+    copper B.Cu at=17.9014,17.3089 feature=2124
+  15.5819,17.1269 at=17.969,16.695 B.Cu: transition to F.Cu
+    via at=17.493,16.709 drill=119
+    pad F.Cu at=17.4927,16.7086 feature=447
+    pad L2 at=17.4927,16.7086 feature=275
+    pad L3 at=17.4927,16.7086 feature=278
+    pad B.Cu at=17.4927,16.7086 feature=512
+    via at=18.445,16.681 drill=122
+    pad F.Cu at=18.4452,16.6807 feature=450
+    pad L2 at=18.4452,16.6807 feature=278
+    pad L3 at=18.4452,16.6807 feature=281
+    pad B.Cu at=18.4452,16.6807 feature=515
+    antipad radius=0.61: opening L2 at=19.8688,17.0248
+    antipad radius=0.61: opening L3 at=19.8688,17.0248
+    plane F.Cu net=GND
+    plane L2 net=GND
+    plane L3 net=+3.3V
+    return via at=15.895,16.353 drill=115 away=1.6372
+    trace B.Cu from=16.8751,16.8969 to=17.038,16.734 feature=1672
+    trace B.Cu from=17.038,16.734 to=17.4673,16.734 feature=1677
+    trace B.Cu from=17.5226,17.5444 to=17.576,17.491 feature=1693
+    trace B.Cu from=17.576,17.491 to=17.932,17.491 feature=1706
+    trace B.Cu from=17.932,17.491 to=18.4452,16.9778 feature=1695
+    trace F.Cu from=18.019,17.08 to=17.6476,16.7086 feature=1358
+  15.5819 at=18.4452,16.9778 B.Cu: branch
+    trace B.Cu from=18.4452,16.9778 to=18.4452,16.6807 feature=1710
+    trace B.Cu from=18.4452,16.6807 to=18.4452,16.6878 feature=1705
+  17.1269,21.7504 at=19.4063,16.3227 F.Cu: line
+    trace F.Cu from=18.2039,17.2649 to=18.019,17.08 feature=1358
+    trace F.Cu from=18.6814,17.2649 to=18.2039,17.2649 feature=1367
+    trace F.Cu from=19.604,16.3423 to=18.6814,17.2649 feature=1357
+    trace F.Cu from=21.3453,16.3423 to=19.604,16.3423 feature=1361
+    trace F.Cu from=21.4415,16.4385 to=21.3453,16.3423 feature=1360
+    trace F.Cu from=18.5379,16.5879 to=18.924,16.5879 feature=1368
+    trace F.Cu from=18.924,16.5879 to=19.4764,16.0355 feature=1377
+    trace F.Cu from=19.4764,16.0355 to=21.4703,16.0355 feature=1378
+    trace F.Cu from=21.4703,16.0355 to=21.6574,16.2226 feature=1372
+    plane L2 net=GND
+  17.1269 at=17.6476,16.7086 F.Cu: branch
+    trace F.Cu from=17.6476,16.7086 to=17.493,16.7086 feature=1359
+  17.1269 at=18.5379,16.5879 F.Cu: branch
+    trace F.Cu from=18.4452,16.6807 to=18.5379,16.5879 feature=1379
+  21.7504,23.2954 at=21.7625,17.026 F.Cu: transition to B.Cu
+    via at=21.28,17.064 drill=138
+    pad F.Cu at=21.2798,17.0642 feature=448
+    pad L2 at=21.2798,17.0642 feature=276
+    pad L3 at=21.2798,17.0642 feature=279
+    pad B.Cu at=21.2798,17.0642 feature=513
+    via at=22.245,16.988 drill=140
+    pad F.Cu at=22.245,16.988 feature=449
+    pad L2 at=22.245,16.988 feature=277
+    pad L3 at=22.245,16.988 feature=280
+    pad B.Cu at=22.245,16.988 feature=514
+    antipad radius=0.6269: opening L2 at=19.8688,17.0248
+    antipad radius=0.6269: opening L3 at=19.8688,17.0248
+    plane L2 net=GND
+    plane L3 net=+3.3V
+    trace F.Cu from=21.483,16.48 to=21.4415,16.4385 feature=1360
+    trace F.Cu from=21.483,16.861 to=21.483,16.48 feature=1363
+    trace F.Cu from=21.6574,16.2226 to=21.7878,16.353 feature=1372
+    trace F.Cu from=21.7878,16.353 to=21.7878,16.7086 feature=1376
+    trace F.Cu from=21.7878,16.7086 to=22.0672,16.988 feature=1374
+    trace B.Cu from=21.2036,17.1404 to=21.2036,17.5214 feature=1661
+    trace B.Cu from=21.2036,17.5214 to=21.0555,17.6695 feature=1670
+    trace B.Cu from=22.1764,16.988 to=21.2752,17.8892 feature=1712
+  21.7504 at=21.483,16.861 F.Cu: branch
+    trace F.Cu from=21.2798,17.0642 to=21.483,16.861 feature=1364
+    trace F.Cu from=21.356,17.1404 to=21.2798,17.0642 feature=1362
+    trace F.Cu from=21.356,18.004 to=21.356,17.1404 feature=1365
+    pad F.Cu at=21.483,18.131 pin=R13.2 feature=99
+    trace F.Cu from=21.483,18.131 to=21.356,18.004 feature=1366
+  21.7504 at=22.0672,16.988 F.Cu: branch
+    trace F.Cu from=22.2642,18.0232 to=22.2642,17.0072 feature=1369
+    pad F.Cu at=22.372,18.131 pin=R12.2 feature=186
+    trace F.Cu from=22.372,18.131 to=22.2642,18.0232 feature=1371
+  23.2954,25.5411 at=20.8504,18.0943 B.Cu: line
+    trace B.Cu from=21.0555,17.6695 to=20.344,18.381 feature=1670
+    trace B.Cu from=20.344,18.856 to=20.344,18.381 feature=1662
+    trace B.Cu from=21.2752,17.8892 to=20.844,18.3204 feature=1712
+    trace B.Cu from=20.844,18.3204 to=20.844,18.389 feature=1698
+    trace B.Cu from=20.844,18.856 to=20.844,18.389 feature=1704
+    plane L3 net=+3.3V
+  23.2954 at=21.2036,17.1404 B.Cu: branch
+    trace B.Cu from=21.2798,17.0642 to=21.2036,17.1404 feature=1684
+    trace B.Cu from=21.229,17.0134 to=21.2798,17.0642 feature=1664
+    trace B.Cu from=21.229,16.353 to=21.229,17.0134 feature=1665
+    pad B.Cu at=21.229,16.353 pin=TVS2.2 feature=167
+  23.2954 at=22.1764,16.988 B.Cu: branch
+    trace B.Cu from=22.245,16.988 to=22.1764,16.988 feature=1702
+    trace B.Cu from=22.245,16.353 to=22.245,16.988 feature=1707
+    pad B.Cu at=22.245,16.353 pin=TVS2.1 feature=166
+  25.5411 at=20.344,18.856 B.Cu: pad
+    pad B.Cu at=20.344,18.856 pin=U4.29 feature=188
+  25.5411 at=20.844,18.856 B.Cu: pad
+    pad B.Cu at=20.844,18.856 pin=U4.28 feature=189
+in no structure: 14
+  0,7.0168 at=11.2214,13.7413 over L3 opening=none: the plane is only there on one side of it, so it is no gap
+  trace F.Cu from=22.0672,16.988 to=22.245,16.988 feature=1370: a second way between places that are joined already, or not connected to them
+  trace F.Cu from=13.736,11.804 to=13.713,11.781 feature=1373: a second way between places that are joined already, or not connected to them
+  trace F.Cu from=22.2642,17.0072 to=22.245,16.988 feature=1375: a second way between places that are joined already, or not connected to them
+  trace B.Cu from=17.4673,16.734 to=17.4927,16.7086 feature=1668: a second way between places that are joined already, or not connected to them
+  trace B.Cu from=14.976,17.491 to=15.108,17.623 feature=1683: a second way between places that are joined already, or not connected to them
+  copper F.Cu at=21.2814,17.4071 feature=1703: neither on the way nor on a branch of it
+  copper F.Cu at=21.4413,17.8787 feature=1704: neither on the way nor on a branch of it
+  copper F.Cu at=22.2454,17.3365 feature=1705: neither on the way nor on a branch of it
+  copper F.Cu at=22.3343,17.8788 feature=1706: neither on the way nor on a branch of it
+  copper B.Cu at=21.2787,16.7188 feature=2120: neither on the way nor on a branch of it
+  copper B.Cu at=21.2287,16.6179 feature=2121: neither on the way nor on a branch of it
+  copper B.Cu at=22.245,16.6701 feature=2125: neither on the way nor on a branch of it
+  copper B.Cu at=22.2447,16.6179 feature=2126: neither on the way nor on a branch of it

@@ -14,6 +14,7 @@ use super::{
     patterns::PatternView,
     route::RouteView,
     search::Bounds,
+    structures::StructureView,
 };
 use crate::{
     highlight::{FADED, Highlight},
@@ -30,6 +31,7 @@ pub(super) enum Level {
     Elements,
     Patterns,
     Route,
+    Structures,
 }
 
 /// What can be shown and hidden, in the order of the list.
@@ -179,6 +181,18 @@ impl Found {
         self.drawn.iter().find(|drawn| drawn.id == id)
     }
 
+    /// The ends and width of `share` of a trace segment (metres). `None` if that is all of it.
+    fn stroke(&self, id: ElementId, [from, to]: [f64; 2]) -> Option<([[f64; 2]; 2], f64)> {
+        // All of it has round ends
+        let ElementId::Trace(i) = id else { return None };
+        if from < 1e-6 && to > 1.0 - 1e-6 {
+            return None;
+        }
+        let trace = self.elements.traces.get(i)?;
+        let [a, b] = trace.ends;
+        Some(([from, to].map(|t| [0, 1].map(|k| a[k] + t * (b[k] - a[k]))), trace.width_m))
+    }
+
     pub(super) fn kind(&self, id: ElementId) -> Kind {
         match id {
             ElementId::Trace(_) => Kind::Trace,
@@ -250,6 +264,7 @@ pub(super) struct LevelView {
     pub(super) near_miss: Option<usize>,
     pub(super) patterns: PatternView,
     pub(super) route: RouteView,
+    pub(super) structures: StructureView,
 }
 
 impl LevelView {
@@ -268,6 +283,7 @@ impl LevelView {
         self.clicked.clear();
         self.patterns.clear_selection();
         self.route.clear_selection();
+        self.structures.clear_selection();
     }
 
     /// Selects `id` from a list.
@@ -316,6 +332,11 @@ impl PcbImportPage {
     /// Whether what was found on some level is drawn over the board now.
     pub(super) fn shows_level(&self) -> bool {
         self.sub_tab == PageSubTab::Inspector && self.levels.level != Level::Board
+    }
+
+    /// Whether the level that is shown is of one trace. A click on another one goes on to that.
+    pub(super) fn shows_trace(&self) -> bool {
+        self.shows_route() || self.shows_structures()
     }
 
     /// Finds the elements when they are first looked at, or a level that was made from them. Call it in each frame.
@@ -406,6 +427,62 @@ impl PcbImportPage {
         if let Some(miss) = self.levels.near_miss.and_then(|i| found.elements.near_misses.get(i)) {
             let z = height(miss.layer.unwrap_or(rows.last().copied().unwrap_or(0)));
             draw_near_miss(painter, colors, view, miss.at, z);
+        }
+    }
+
+    /// The height in the board of each layer of `drawn` that is on. In 2D only one, as they are in one place.
+    fn heights_of(&self, view: &BoardView<'_>, drawn: &Drawn) -> Vec<f64> {
+        let spans = self.board.stackup.z_spans_from_bottom();
+        let rows = self.places_2d([0.0; 2]).into_iter().map(|(row, _)| row).filter(|row| drawn.layers.contains(row));
+        let heights = rows.map(|row| spans.get(row).map_or(0.0, |(low, high)| 0.5 * (low + high)));
+        heights.take(if view.is_3d { usize::MAX } else { 1 }).collect()
+    }
+
+    /// Fills an element with `color`, or only `share` of a trace segment, from 0 to 1.
+    pub(super) fn draw_part(
+        &self,
+        painter: &Painter,
+        view: &BoardView<'_>,
+        found: &Found,
+        id: ElementId,
+        share: Option<[f64; 2]>,
+        color: Color32,
+    ) {
+        let Some(drawn) = found.drawn(id) else { return };
+        for z in self.heights_of(view, drawn) {
+            match share.and_then(|share| found.stroke(id, share)) {
+                Some((ends, width_m)) => {
+                    if let Some(points) = view.project_all(&ends, z) {
+                        let width = (width_m * view.pixels_per_m).max(1.5) as f32;
+                        painter.line_segment([points[0], points[1]], Stroke::new(width, color.gamma_multiply(0.9)));
+                    }
+                }
+                None => draw_one(painter, view, drawn, z, found.kind(id), color),
+            }
+        }
+    }
+
+    /// Outlines what [`Self::draw_part`] fills.
+    pub(super) fn mark_part(
+        &self,
+        painter: &Painter,
+        view: &BoardView<'_>,
+        found: &Found,
+        id: ElementId,
+        share: Option<[f64; 2]>,
+        stroke: Stroke,
+    ) {
+        let Some(drawn) = found.drawn(id) else { return };
+        for z in self.heights_of(view, drawn) {
+            match share.and_then(|share| found.stroke(id, share)) {
+                Some(([a, b], width_m)) => {
+                    let outline = CopperShape::Segment { a, b, width_m };
+                    for ring in outlines_of(&outline).into_iter().flatten() {
+                        draw_ring(painter, view, &ring, z, stroke);
+                    }
+                }
+                None => drawn.rings.iter().for_each(|ring| draw_ring(painter, view, ring, z, stroke)),
+            }
         }
     }
 

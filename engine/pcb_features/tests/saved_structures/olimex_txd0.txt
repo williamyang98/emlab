@@ -1,0 +1,121 @@
+structures of /GPIO19\EMAC_TXD0(RMII) length=85.3292
+  0,2.8292 at=21.1747,70.1918 F.Cu: line
+    trace F.Cu from=21.4145,69.952 to=22.49,69.952 feature=556
+    trace F.Cu from=20.848,70.5185 to=21.4145,69.952 feature=555
+    trace F.Cu from=20.848,70.8061 to=20.848,70.5185 feature=554
+    plane L2 net=GND
+  0 at=22.49,69.952 F.Cu: pad
+    pad F.Cu at=22.49,69.952 pin=U6.31 feature=45
+  0 at=22.49,69.952 F.Cu: branch
+    trace F.Cu from=22.49,69.952 to=22.59,69.952 feature=556
+  0.7244 at=21.7656,69.952 F.Cu: pad
+    copper F.Cu at=21.7656,70.0463 feature=1514
+  2.4787 at=20.848,71.1206 F.Cu: pad
+    copper F.Cu at=20.848,71.1206 feature=1513
+  2.8292,3.3442 at=20.848,71.471 F.Cu: transition to L2
+    via at=20.848,71.471 drill=133
+    pad F.Cu at=20.848,71.471 feature=436
+    pad L2 at=20.848,71.471 feature=264
+    pad L3 at=20.848,71.471 feature=267
+    pad B.Cu at=20.848,71.471 feature=501
+    antipad radius=0.6097: opening L3 at=21.0083,73.249
+    antipad radius=0.658: opening B.Cu at=21.0083,73.249
+    plane L2 net=GND
+    plane L3 net=+3.3V
+    plane B.Cu net=GND
+    return via at=18.689,71.725 drill=230 away=2.1739
+    return via at=18.689,70.455 drill=231 away=2.3861
+    trace F.Cu from=20.848,71.471 to=20.848,70.8061 feature=554
+    trace L2 from=20.848,71.471 to=20.3753,71.9437 feature=338
+  3.3442,20.058 at=14.5836,75.535 L2: line
+    trace L2 from=20.3753,71.9437 to=20.34,71.979 feature=338
+    trace L2 from=20.34,71.979 to=20.34,72.6775 feature=340
+    trace L2 from=20.34,72.6775 to=17.4825,75.535 feature=341
+    trace L2 from=17.4825,75.535 to=8.91,75.535 feature=342
+    trace L2 from=8.91,75.535 to=8.529,75.154 feature=344
+    trace L2 from=8.529,75.154 to=8.529,73.9714 feature=339
+    trace L2 from=8.529,73.9714 to=8.3215,73.7639 feature=343
+    plane F.Cu net=GND
+    plane L3 net=+3.3V
+    plane B.Cu net=GND
+  3.639 at=20.6395,71.6795 L2: pad
+    copper L2 at=20.6397,71.6797 feature=438
+  19.7632 at=8.0573,73.4997 L2: pad
+    copper L2 at=8.0575,73.4995 feature=439
+  20.058,20.573 at=7.849,73.291 L2: transition to L3
+    via at=7.849,73.291 drill=58
+    pad F.Cu at=7.8488,73.2912 feature=438
+    pad L2 at=7.8488,73.2912 feature=266
+    pad L3 at=7.8488,73.2912 feature=269
+    pad B.Cu at=7.8488,73.2912 feature=503
+    antipad radius=none: opening L3 at=12.171,59.5813
+    antipad radius=0.6579: opening B.Cu at=8.1077,74.0603
+    plane F.Cu net=GND
+    plane L2 net=GND
+    plane B.Cu net=GND
+    trace L2 from=8.3215,73.7639 to=7.8488,73.2912 feature=343
+    trace L3 from=7.8488,73.2912 to=7.8488,72.6228 feature=425
+  20.573,44.878 at=5.5826,62.0774 L3: line
+    trace L3 from=7.8488,72.6228 to=7.8488,71.5282 feature=425
+    trace L3 from=7.8488,71.5282 to=5.5826,69.262 feature=427
+    trace L3 from=5.5826,69.262 to=5.5826,56.2096 feature=428
+    trace L3 from=5.5826,56.2096 to=8.7362,53.056 feature=424
+    trace L3 from=8.7362,53.056 to=9.7103,53.056 feature=426
+    plane L2 net=GND
+    plane F.Cu net=GND
+    plane B.Cu net=GND
+  20.9235 at=7.8488,72.9408 L3: pad
+    copper L3 at=7.8487,72.9408 feature=491
+  44.5276 at=10.2106,53.056 L3: pad
+    copper L3 at=10.2106,53.056 feature=492
+  44.878,45.393 at=10.561,53.056 L3: transition to B.Cu
+    via at=10.561,53.056 drill=80
+    pad F.Cu at=10.561,53.056 feature=437
+    pad L2 at=10.561,53.056 feature=265
+    pad L3 at=10.561,53.056 feature=268
+    pad B.Cu at=10.561,53.056 feature=502
+    antipad radius=none: opening L2 at=14.3101,40.483
+    antipad radius=none: opening L3 at=12.171,59.5813
+    plane F.Cu net=GND
+    trace L3 from=9.7103,53.056 to=10.561,53.056 feature=426
+    trace B.Cu from=10.561,52.1574 to=10.561,53.056 feature=1600
+  45.393,85.3292 at=19.3538,36.73 B.Cu: line
+    trace B.Cu from=10.561,51.1002 to=10.561,52.1574 feature=1600
+    trace B.Cu from=14.2084,47.4528 to=10.561,51.1002 feature=1606
+    trace B.Cu from=14.2084,46.4622 to=14.2084,47.4528 feature=1603
+    trace B.Cu from=19.3538,41.3168 to=14.2084,46.4622 feature=1597
+    trace B.Cu from=19.3538,32.6554 to=19.3538,41.3168 feature=1598
+    trace B.Cu from=21.8132,30.196 to=19.3538,32.6554 feature=1599
+    trace B.Cu from=21.8132,28.9267 to=21.8132,30.196 feature=1592
+    trace B.Cu from=23.5836,27.1564 to=21.8132,28.9267 feature=1604
+    trace B.Cu from=23.5836,24.5394 to=23.5836,27.1564 feature=1596
+    trace B.Cu from=24.0738,24.0492 to=23.5836,24.5394 feature=1594
+    trace B.Cu from=24.0738,23.1602 to=24.0738,24.0492 feature=1593
+    trace B.Cu from=24.9882,22.2458 to=24.0738,23.1602 feature=1605
+    trace B.Cu from=24.9882,21.3822 to=24.9882,22.2458 feature=1591
+    trace B.Cu from=24.162,20.556 to=24.9882,21.3822 feature=1602
+    trace B.Cu from=23.503,20.556 to=24.162,20.556 feature=1601
+    trace B.Cu from=23.503,20.556 to=23.044,20.556 feature=1595
+    plane F.Cu net=GND
+    plane L3 net=+3.3V
+  45.7434 at=10.561,52.7056 B.Cu: pad
+    copper B.Cu at=10.561,52.7056 feature=2113
+  85.3292 at=23.044,20.556 B.Cu: pad
+    pad B.Cu at=23.044,20.556 pin=U4.22 feature=195
+in no structure: 16
+  2.2087,2.8292 at=20.848,71.1732 over L2 opening=none: the plane is only there on one side of it, so it is no gap
+  3.3442,4.0177 at=20.601,71.718 over F.Cu opening=none: the plane is only there on one side of it, so it is no gap
+  17.3389,18.6361 at=8.529,75.055 over F.Cu opening=none: it goes on for more than 6 mm beside the trace
+  19.3845,20.058 at=8.0605,73.5029 over F.Cu opening=none: the plane is only there on one side of it, so it is no gap
+  20.573,21.1969 at=7.8488,72.9917 over L2 opening=none: the plane is only there on one side of it, so it is no gap
+  22.4446,23.1932 at=7.5074,71.1868 over L2 opening=none: it goes on for more than 6 mm beside the trace
+  22.7939,22.9936 at=7.4368,71.1162 over B.Cu opening=none: it goes on for more than 6 mm beside the trace
+  25.3392,44.878 at=5.5826,59.6569 over B.Cu opening=none: the plane is only there on one side of it, so it is no gap
+  27.4353,28.0841 at=5.5826,67.0432 over L2 opening=none: it goes on for more than 6 mm beside the trace
+  29.0324,30.2801 at=5.5826,65.1467 over L2 opening=none: it goes on for more than 6 mm beside the trace
+  31.3281,31.9769 at=5.5826,63.1504 over L2 opening=none: it goes on for more than 6 mm beside the trace
+  33.7736,34.4224 at=5.5826,60.7049 over L2 opening=none: it goes on for more than 6 mm beside the trace
+  44.2042,44.878 at=10.2616,53.056 over F.Cu opening=none: the plane is only there on one side of it, so it is no gap
+  45.393,46.2177 at=10.561,52.6561 over F.Cu opening=none: the plane is only there on one side of it, so it is no gap
+  48.7668,49.7165 at=11.8995,49.7617 over L3 opening=12.171,59.5813: it goes on for more than 6 mm beside the trace
+  56.6641,57.6138 at=16.7832,43.8874 over L3 opening=none: it goes on for more than 6 mm beside the trace

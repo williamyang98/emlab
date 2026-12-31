@@ -6,11 +6,16 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 
 use pcb_import::{
-    CopperFeature, FeatureRole, PcbBoard,
+    CopperFeature, PcbBoard,
     geometry::{hypot2, sample_layer_point},
 };
 
-use crate::{openings::OpeningName, route::{Crossing, Route}};
+use crate::{
+    elements::Elements,
+    features::WayFeature,
+    openings::OpeningName,
+    route::{Crossing, Route},
+};
 
 /// Gaps shorter than this along the trace hardly matter, and are too fine to solve (metres).
 const MIN_GAP_M: f64 = 0.1e-3;
@@ -41,45 +46,108 @@ pub struct PlaneGap {
     pub opening: Option<OpeningName>,
 }
 
-/// The gaps of `route`: the openings that it crosses, without the antipads of its own vias. Also gives the ranges of those
-/// without an end near the trace, which can't be solved.
-pub(crate) fn gaps_of(board: &PcbBoard, route: &Route) -> (Vec<PlaneGap>, Vec<[f64; 2]>) {
+/// What an opening is for the trace that goes over it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OpeningRole {
+    /// One of [`TraceFeatures::plane_gaps`](crate::TraceFeatures::plane_gaps).
+    Gap(usize),
+    /// That of a via on the way, which is this one of [`TraceFeatures::way`](crate::TraceFeatures::way).
+    Antipad(usize),
+    /// Around a hole of the signal that it doesn't change layers at, such as that of a pin.
+    OtherHole,
+    /// It goes on for more than [`MAX_REACH_M`] beside the trace, so it can't be solved.
+    NoEnd,
+    /// Too short to matter.
+    TooShort,
+    /// The plane is only there before it or after it, so no current has to go around it.
+    OneSided,
+}
+
+/// A stretch of the trace without the plane that is the closest one next to it: one of [`Route::crossings`], and what it is.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OverOpening {
+    pub role: OpeningRole,
+    /// Metres from the start of the path.
+    pub range_m: [f64; 2],
+    /// Stackup row of the plane.
+    pub layer: usize,
+    pub trace_layer: usize,
+    /// Middle of the trace over it, on the board (metres).
+    pub at: [f64; 2],
+    /// `None` if it is beside the planes of the layer.
+    pub opening: Option<OpeningName>,
+}
+
+/// Says what each opening is that `route` crosses, and gives its gaps. `way` is that of the route.
+///
+/// An opening that a hole of the signal goes through is there for that hole, and its model has it.
+pub(crate) fn gaps_of(
+    board: &PcbBoard,
+    elements: &Elements,
+    route: &Route,
+    way: &[WayFeature],
+) -> (Vec<PlaneGap>, Vec<OverOpening>) {
     scope::scope!("gaps_of");
-    let (mut found, mut endless) = (Vec::new(), Vec::new());
-    for crossing in route.crossings.iter().filter(|crossing| crossing.has_plane == [true; 2]) {
-        let range_m = crossing.range_m;
-        if range_m[1] - range_m[0] < MIN_GAP_M {
-            continue;
-        }
-        let &Crossing { layer, trace_layer, at, across, width_m, opening, .. } = crossing;
-        let near = |feat: &&CopperFeature| {
-            let (min, max) = feat.shape.aabb();
-            (0..2).all(|i| min[i] <= at[i] + 1.5 * MAX_REACH_M && max[i] >= at[i] - 1.5 * MAX_REACH_M)
+    let (mut gaps, mut openings) = (Vec::new(), Vec::new());
+    for crossing in &route.crossings {
+        let of_hole = role_of_hole(board, elements, route, way, crossing);
+        let role = if crossing.has_plane != [true; 2] {
+            of_hole.unwrap_or(OpeningRole::OneSided)
+        } else if crossing.range_m[1] - crossing.range_m[0] < MIN_GAP_M {
+            of_hole.unwrap_or(OpeningRole::TooShort)
+        } else {
+            match (cells_of(board, crossing), of_hole) {
+                // Also with a hole in it, as that is far away from most of it
+                (None, _) => OpeningRole::NoEnd,
+                (Some(_), Some(role)) => role,
+                (Some((cells, _)), None) if cells.is_empty() => OpeningRole::TooShort,
+                (Some((cells, side_m)), None) => {
+                    let &Crossing { range_m, layer, trace_layer, at, across, width_m, opening, .. } = crossing;
+                    gaps.push(PlaneGap { layer, trace_layer, range_m, at, across, width_m, cells, side_m, opening });
+                    OpeningRole::Gap(gaps.len() - 1)
+                }
+            }
         };
-        let features = board.layer_by_row(layer).map_or(&[][..], |on| &on.features);
-        let features: Vec<&CopperFeature> = features.iter().filter(near).collect();
-        let Some((cells, side_m)) = open_cells(&features, &crossing.over, at, range_m[1] - range_m[0]) else {
-            endless.push(range_m);
-            continue;
-        };
-        // The antipad of a via or a pin of the trace itself is in the model of the via
-        let of_route = |net: &str| route.setup.paths.iter().any(|path| path.net == net);
-        let is_antipad = board.drills.iter().filter(|drill| drill.net.as_deref().is_some_and(of_route)).any(|drill| {
-            // It may have a pad on the plane, which the antipad is around
-            let pads = features.iter().filter(|f| f.role == FeatureRole::Pad && f.shape.contains_point(drill.center));
-            let pad_m = pads.map(|feat| {
-                let (a, b) = feat.shape.aabb();
-                hypot2(b[0] - a[0], b[1] - a[1])
-            });
-            let hole_m = drill.pad_diameter_m.unwrap_or(drill.drill_diameter_m);
-            let reach_m = 0.5 * pad_m.fold(hole_m, f64::max) + 2.0 * side_m;
-            cells.iter().any(|c| hypot2(c[0] - drill.center[0], c[1] - drill.center[1]) < reach_m)
-        });
-        if !is_antipad && !cells.is_empty() {
-            found.push(PlaneGap { layer, trace_layer, range_m, at, across, width_m, cells, side_m, opening });
-        }
+        let &Crossing { range_m, layer, trace_layer, at, opening, .. } = crossing;
+        openings.push(OverOpening { role, range_m, layer, trace_layer, at, opening });
     }
-    (found, endless)
+    (gaps, openings)
+}
+
+/// What the opening of `crossing` is if a hole of the signal goes through it.
+fn role_of_hole(
+    board: &PcbBoard,
+    elements: &Elements,
+    route: &Route,
+    way: &[WayFeature],
+    crossing: &Crossing,
+) -> Option<OpeningRole> {
+    let name = crossing.opening.as_ref()?;
+    // The closest one, if several are in it
+    let vias = way.iter().enumerate().filter_map(|(i, feature)| match feature {
+        WayFeature::Via(via) if via.openings().any(|other| other.is_same(name)) => {
+            Some((i, via.distance_to_barrel(crossing.at)))
+        }
+        _ => None,
+    });
+    if let Some((via, _)) = vias.min_by(|a, b| a.1.total_cmp(&b.1)) {
+        return Some(OpeningRole::Antipad(via));
+    }
+    let of_route = |net: &str| route.setup.paths.iter().any(|path| path.net == net);
+    let is_own = |&drill: &usize| board.drills.get(drill).and_then(|hole| hole.net.as_deref()).is_some_and(of_route);
+    elements.opening(name)?.drills.iter().any(is_own).then_some(OpeningRole::OtherHole)
+}
+
+/// The cells of the opening around `crossing`, and their size. `None` if it goes on too far.
+fn cells_of(board: &PcbBoard, crossing: &Crossing) -> Option<(Vec<[f64; 2]>, f64)> {
+    let &Crossing { range_m, layer, at, .. } = crossing;
+    let near = |feat: &&CopperFeature| {
+        let (min, max) = feat.shape.aabb();
+        (0..2).all(|i| min[i] <= at[i] + 1.5 * MAX_REACH_M && max[i] >= at[i] - 1.5 * MAX_REACH_M)
+    };
+    let features = board.layer_by_row(layer).map_or(&[][..], |on| &on.features);
+    let features: Vec<&CopperFeature> = features.iter().filter(near).collect();
+    open_cells(&features, &crossing.over, at, range_m[1] - range_m[0])
 }
 
 /// The cells without copper around `over`, and their size. `None` if they go on too far from `at`.
