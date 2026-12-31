@@ -608,6 +608,29 @@ def test_pairs_of_a_board() -> None:
     assert all([traces[i]["net"] for i in part["traces"]] == usb["nets"] for part in parts)
 
 
+def test_route_and_its_ports() -> None:
+    board = pcb_import.PcbBoard.demo_4layer_single_ended()
+    setup = pcb_import.TraceSetup.single_ended(board, "SIG1")
+    route = setup.route()
+    assert [kind for kind, _ in route.stops] == ["opening", "bend", "bend", "opening", "via", "opening"]
+    assert route.stops[1][1] == pytest.approx((6 * MM, 6 * MM))
+    assert route.partner_longer_m is None
+    assert "6 at=6,0 F.Cu: bend angle=45.00" in str(route)
+    assert len(json.loads(route.to_json())["bends"]) == 2
+
+    places = setup.port_places()
+    assert [reason for (_, fits, reason) in places if not fits][0] == "the ground above or below ends too close to it"
+    (start, end), fits, _ = places[0]
+    assert fits and (start, end) == pytest.approx((0, 2.65 * MM))
+    moved = setup.move_port(1, 2 * MM)
+    assert moved.config.range_m == pytest.approx((2 * MM, 20.828 * MM), rel=1e-4)
+    assert moved.route().length_m == pytest.approx(route.length_m - 2 * MM)
+    with pytest.raises(ValueError, match="on a pad. The closest place where one fits is 11.90 mm"):
+        setup.move_port(2, 12.6 * MM)
+    with pytest.raises(ValueError, match="not 3"):
+        setup.move_port(3, 1 * MM)  # type: ignore[arg-type]
+
+
 def test_trace_between_chosen_pins() -> None:
     fixture = Path(__file__).parents[3] / "data/boards/olimex_esp32_poe_m2/gerbers"
     board = pcb_import.PcbBoard.from_gerber_dir(fixture)

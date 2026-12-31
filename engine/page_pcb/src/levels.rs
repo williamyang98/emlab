@@ -291,10 +291,11 @@ pub(super) fn facts_ui(ui: &mut egui::Ui, facts: Vec<(&'static str, String)>) {
 
 impl PcbImportPage {
     /// Finds what is under the pointer on the level that is shown. `places` as in [`pcb_features::Elements::at`].
-    pub(super) fn hover_level(&mut self, places: &[(usize, [f64; 2])], reach_m: f64) {
-        let is_patterns = self.shows_patterns();
-        self.levels.hover(if is_patterns { &[] } else { places }, reach_m);
-        self.levels.patterns.hover(if is_patterns { self.patterns.pairs_at(places, reach_m) } else { Vec::new() });
+    pub(super) fn hover_level(&mut self, places: &[(usize, [f64; 2])], reach_m: f64, pixel_m: f64) {
+        let on = |is_shown: bool| if is_shown { places } else { &[] };
+        self.levels.hover(on(self.shows_elements()), reach_m);
+        self.levels.patterns.hover(self.patterns.pairs_at(on(self.shows_patterns()), reach_m));
+        self.hover_route(on(self.shows_route()), reach_m, pixel_m);
     }
 
     /// What is under the pointer on the level that is shown.
@@ -302,6 +303,7 @@ impl PcbImportPage {
         match self.levels.level {
             _ if self.shows_elements() => self.hovered_element_text(),
             _ if self.shows_patterns() => self.hovered_pattern_text(),
+            _ if self.shows_route() => self.hovered_route_text(),
             _ => None,
         }
     }
@@ -329,7 +331,7 @@ impl PcbImportPage {
     pub(super) fn levels_tab_ui(&mut self, ui: &mut egui::Ui) {
         ui::panel_body(ui, |ui| {
             ui.strong("Level");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let level = &mut self.levels.level;
                 ui.selectable_value(level, Level::Board, "Board")
                     .on_hover_text("The copper, holes and nets, as they are in the files");
@@ -337,6 +339,8 @@ impl PcbImportPage {
                     .on_hover_text("What each piece of copper is, and where the planes are open. They are drawn over the board");
                 ui.selectable_value(level, Level::Patterns, "Patterns")
                     .on_hover_text("What belongs together by its shape. So far that is the traces that run as a pair");
+                ui.selectable_value(level, Level::Route, "Route")
+                    .on_hover_text("What the signal of one trace meets on its way, and where its ports can be");
             });
             if self.levels.level == Level::Board {
                 ui.weak("The board as it is in the files. Choose another level to see what was found on it.");
@@ -346,6 +350,10 @@ impl PcbImportPage {
                 ui.weak("Click a pair to see how it runs, and what it was made from.");
                 ui.add_space(12.0);
                 self.pairs_list_ui(ui);
+                return;
+            }
+            if self.levels.level == Level::Route {
+                self.route_list_ui(ui);
                 return;
             }
             ui.weak("Click something to see what it was made from. Click again for what is behind it.");
@@ -359,7 +367,7 @@ impl PcbImportPage {
             self.kinds_ui(ui);
         });
         match self.levels.level {
-            Level::Board => {}
+            Level::Board | Level::Route => {}
             Level::Elements => ui::panel_stack(ui, "pcb_import:near_misses", |ui| self.element_misses_ui(ui)),
             Level::Patterns => ui::panel_stack(ui, "pcb_import:pair_misses", |ui| self.pair_misses_ui(ui)),
         }

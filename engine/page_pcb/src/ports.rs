@@ -12,33 +12,48 @@ use super::{
     impedance::TraceMode,
     overlay::BoardView,
 };
+use visualiser_ui::ui;
 use pcb_features::{path::part_of, reference::is_ground_name};
 use pcb_import::{CopperFeature, FeatureRole, PcbBoard, Polarity, geometry::hypot2};
 
-/// The pins that were picked for port 1 and port 2, such as `U4.29`. Without any, the longest way is taken.
+/// The pins that were picked for port 1 and port 2, such as `U4.29`, and where the ports were moved to from there. Without
+/// any, the longest way is taken.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Ports([Option<String>; 2]);
+pub(super) struct Ports {
+    pins: [Option<String>; 2],
+    /// As [`TraceConfig::range_m`](pcb_features::TraceConfig::range_m).
+    range_m: Option<[f64; 2]>,
+}
 
 impl Ports {
-    pub(super) fn new(ends: Option<[String; 2]>) -> Self {
-        Self(ends.map_or([None, None], |ends| ends.map(Some)))
+    pub(super) fn new(ends: Option<[String; 2]>, range_m: Option<[f64; 2]>) -> Self {
+        Self { pins: ends.map_or([None, None], |ends| ends.map(Some)), range_m }
+    }
+
+    /// Where they were moved to. `None` if they are at the ends of the trace.
+    pub(super) fn range_m(&self) -> Option<[f64; 2]> {
+        self.range_m
+    }
+
+    pub(super) fn set_range(&mut self, range_m: Option<[f64; 2]>) {
+        self.range_m = range_m;
     }
 
     /// Both of them, or `None` to find them.
     pub(super) fn ends(&self) -> Option<[String; 2]> {
-        match &self.0 {
+        match &self.pins {
             [Some(start), Some(end)] => Some([start.clone(), end.clone()]),
             _ => None,
         }
     }
 
     pub(super) fn get(&self, index: usize) -> Option<&str> {
-        self.0[index].as_deref()
+        self.pins[index].as_deref()
     }
 
     /// The port that still has to be picked, after the other one was.
     pub(super) fn missing(&self) -> Option<usize> {
-        match self.0 {
+        match self.pins {
             [Some(_), None] => Some(1),
             [None, Some(_)] => Some(0),
             _ => None,
@@ -47,14 +62,16 @@ impl Ports {
 
     /// Puts port `index` at `pin`. `pins` are all of the net: if it has two, the other port is at the other one.
     pub(super) fn set(&mut self, index: usize, pin: &str, pins: &[String]) {
-        let other = &mut self.0[1 - index];
+        // Another way, which the places aren't on
+        self.range_m = None;
+        let other = &mut self.pins[1 - index];
         if other.as_deref() == Some(pin) {
             *other = None;
         }
         if let ([a, b], None) = (pins, &other) {
             *other = Some(if a == pin { b } else { a }.clone());
         }
-        self.0[index] = Some(pin.to_owned());
+        self.pins[index] = Some(pin.to_owned());
     }
 
     /// The first click is port 1 and the second is port 2. With both picked, it starts again.
@@ -125,7 +142,7 @@ impl PcbImportPage {
     }
 
     /// The net of the trace, pad or via under the pointer, if a signal can be on it.
-    fn signal_under_pointer(&self) -> Option<String> {
+    pub(super) fn signal_under_pointer(&self) -> Option<String> {
         let net = match self.hovered_item.as_ref()? {
             HoveredItem::Drill(i) => self.board.drills.get(*i)?.net.clone(),
             HoveredItem::Feature { layer_idx, feat_idx } => {
@@ -151,7 +168,7 @@ impl PcbImportPage {
         self.patterns.pair_of(net).map_or_else(|| vec![net.to_owned()], |pair| pair.nets.to_vec())
     }
 
-    fn choose_nets(&mut self, nets: &[String]) {
+    pub(super) fn choose_nets(&mut self, nets: &[String]) {
         if self.profile_inputs().nets == nets {
             return;
         }
@@ -217,6 +234,14 @@ impl PcbImportPage {
     pub(super) fn port_pills(&self, painter: &Painter, colors: &BoardColors, view: &BoardView<'_>) -> Vec<Pill> {
         let spans = self.board.stackup.z_spans_from_bottom();
         let mut pills = Vec::new();
+        if let Some(places) = self.moved_ports() {
+            for (i, ([x, y], row)) in places.into_iter().enumerate() {
+                if let Some(point) = (view.project)([x, y, spans.get(row).map_or(0.0, |span| span.1)]) {
+                    pills.push(Pill::new(painter, point - egui::vec2(0.0, 18.0), &format!("Port {}", i + 1), colors.label));
+                }
+            }
+            return pills;
+        }
         for (i, pin) in self.shown_ports().into_iter().enumerate() {
             let Some((_, layer, pad)) = pin.and_then(|pin| {
                 pads(&self.board, &self.net_primary).find(|(name, ..)| name == pin)
@@ -250,6 +275,20 @@ impl PcbImportPage {
 
     /// The two ends, below the nets. Boards without named pins have nothing to pick.
     pub(super) fn ports_ui(&mut self, ui: &mut egui::Ui) {
+        if let Some([from, to]) = self.ports.range_m() {
+            let help = "The ports were moved along the trace, on the Route level of the Board Inspector. The distances are along \
+                        the trace from its first pin, without the vias.";
+            ui::setting_row(ui, "Moved to", help, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(format!("{:.2} to {:.2} mm", from * 1e3, to * 1e3));
+                    let back = ui.add(ui::icon_button(ui::icons::ICON_CLOSE)).accessible_name("Put both ports at the ends of the trace");
+                    if back.on_hover_text("Put both ports at the ends of the trace").clicked() {
+                        self.ports.set_range(None);
+                    }
+                })
+                .response
+            });
+        }
         let pins = pins(&self.board, &self.net_primary);
         if pins.len() < 2 {
             return;
@@ -264,8 +303,9 @@ impl PcbImportPage {
                 (None, None) => "automatic".to_owned(),
             };
             let help = "The pin where the trace starts or ends. Click a pad on the board to pick it: the first click \
-                        is port 1, the second port 2. Automatic is the longest way between two pins.";
-            visualiser_ui::ui::setting_row(ui, ["Port 1", "Port 2"][i], help, |ui| {
+                        is port 1, the second port 2. Automatic is the longest way between two pins. A port can be moved from \
+                        its pin along the trace, on the Route level of the Board Inspector.";
+            ui::setting_row(ui, ["Port 1", "Port 2"][i], help, |ui| {
                 egui::ComboBox::from_id_salt(("pcb_import:port", i))
                     .selected_text(text)
                     .show_ui(ui, |ui| {
@@ -299,7 +339,7 @@ mod tests {
         let pins: Vec<String> = pins.iter().map(|&pin| pin.to_owned()).collect();
         let mut ports = Ports::default();
         clicks.iter().for_each(|pin| ports.click(pin, &pins));
-        ports.0
+        ports.pins
     }
 
     #[test]
@@ -320,8 +360,9 @@ mod tests {
     #[test]
     fn a_port_from_the_list_keeps_the_other_one() {
         let pins = ["R1.1", "U1.4", "U2.7"].map(String::from);
-        let mut ports = Ports::new(Some(["U1.4".into(), "R1.1".into()]));
+        let mut ports = Ports::new(Some(["U1.4".into(), "R1.1".into()]), Some([1.0e-3, 2.0e-3]));
         ports.set(1, "U2.7", &pins);
+        assert_eq!(ports.range_m(), None, "it was on the way to the other pin");
         assert_eq!(ports.ends(), Some(["U1.4".into(), "U2.7".into()]));
         ports.set(0, "U2.7", &pins);
         assert_eq!((ports.get(0), ports.missing()), (Some("U2.7"), Some(1)), "both can't be at one pin");

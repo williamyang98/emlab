@@ -100,13 +100,17 @@ The copper of a net is a graph: traces, joined by pads, pours and plated holes. 
 **Good to know**
 - `TraceConfig::ends` names the ends, by pin (`U4.29`) or by part (`U4`). Without it, they are the net's ports, or else the two pins that are furthest apart.
 - `TraceProfileResults::coverage` says which pins the path connects, and how much of the net it leaves out.
-
 - `Patterns` says which nets are a pair, and the page and Python (`PcbBoard.patterns()`) take it from there. Two traces are side by side if they are parallel on one layer, at most 0.5 mm or three widths apart, with no other copper between them.
   - If the names match, such as `USB_DP` and `USB_DN`, a quarter of the shorter net has to be beside the other one.
   - If they don't, it takes half of both nets, 5 mm or more, and the same width. Neither may be beside a third signal, as on a bus. Ground and supplies don't count.
   - Two nets that nearly are a pair have the reason why they aren't.
+- `Route` has all that the signal meets, in its order: vias, bends, changes of width, pads, branches and openings. `TraceFeatures` is made from it. In Python, `print(setup.route())` lists it.
+  - The two ways of a pair are found alone and then compared, which gives the skew, and which trace is longer in a bend. Bends and skew are listed, but not solved.
+- The ports are the ends of the path. `TraceSetup::move_port` puts one anywhere else on the trace where it fits, and `TraceSetup::port_places` lists all places, with the reason where none does.
+  - The 3D simulation needs bare trace, with ground right above or below it. That ground has to go on all round, for 0.3 mm and for the width of the trace.
+  - A profile may also start where no port of the 3D simulation fits, as at a pin.
 
-**In the code:** `Patterns` is in `patterns.rs`. `Elements` in `elements.rs` has the pieces of the board, and `openings.rs` finds the openings in its planes. `extract_trace_path` in `path.rs` finds the way, on the graph of `net_graph.rs`. Ground is in `reference.rs`. All are in `engine/pcb_features/src`.
+**In the code:** `Route` is in `route.rs`, `TracePort` in `ports.rs`, and `Patterns` in `patterns.rs`. `Elements` in `elements.rs` has the pieces of the board, and `openings.rs` finds the openings in its planes. `extract_trace_path` in `path.rs` finds the way, on the graph of `net_graph.rs`. Ground is in `reference.rs`. All are in `engine/pcb_features/src`.
 
 ## 2. Cut across the trace
 

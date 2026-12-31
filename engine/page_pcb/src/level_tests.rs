@@ -293,3 +293,118 @@ fn gpu_the_impedance_tab_takes_its_pairs_from_how_they_run() {
     let reason = &page.patterns.near_misses[0].reason;
     assert_eq!(reason, "they have no traces on the same layer");
 }
+
+/// The Route level, once the route is found.
+fn route_of<'a>(board: PcbBoard, view_mode: ViewMode) -> Page<'a> {
+    let mut h = level_of(board, view_mode, "Route");
+    wait_for_route(&mut h);
+    h
+}
+
+fn wait_for_route(h: &mut Page<'_>) {
+    h.step();
+    while h.state().levels.route.found().is_none() {
+        assert_eq!(h.state().levels.route.error(), None);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        h.step();
+    }
+    h.run_steps(2);
+}
+
+fn calculate(h: &mut Page<'_>) {
+    let ctx = h.ctx.clone();
+    let page = h.state_mut();
+    page.start_analysis(&ctx);
+    while page.running.is_some() {
+        page.poll_analysis(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(page.profile_error, None);
+}
+
+#[test]
+fn gpu_a_route_says_what_the_signal_meets() {
+    for view_mode in [ViewMode::View2d, ViewMode::View3d] {
+        let mut h = route_of(PcbBoard::demo_4layer_single_ended(), view_mode);
+        assert_eq!(kittest::views_without_name(&h), []);
+        let view = if view_mode == ViewMode::View2d { "Board in 2D" } else { "Board in 3D" };
+        let text = kittest::description_of(&h, view);
+        assert!(text.contains("The route of SIG1, 22.53 mm long, meets 6 things. Port 1 is at 0.00 mm, and port 2 at 22.53 mm"), "{text}");
+        assert_has(&h, &[
+            "On the Way (6)",
+            "3.02 to 5.02 mm · Opening in In1.Cu",
+            "6.00 mm · Bend, 45° to the left",
+            "12.83 to 14.53 mm · Via to B.Cu",
+        ]);
+        h.get_by_label("12.83 to 14.53 mm · Via to B.Cu").click();
+        h.run_steps(3);
+        assert_has(&h, &["Change of Layer", "F.Cu", "B.Cu", "Ø0.30 mm", "(12.000, 2.000) mm", "Via · SIG1 · Ø0.30 mm"]);
+    }
+    // On the board, and on to the elements
+    let mut h = route_of(PcbBoard::demo_4layer_single_ended(), ViewMode::View2d);
+    let bend = on_screen(&h, [6.0, 0.0]);
+    click(&mut h, bend);
+    assert_has(&h, &["Bend", "45.0° to the left", "(6.000, 0.000) mm"]);
+    click(&mut h, bend);
+    assert_has(&h, &["Place on the Trace"]);
+    h.get_all_by_label("Trace Segment · SIG1 · F.Cu · 0.340 mm wide").next().unwrap().click();
+    h.run_steps(3);
+    assert_eq!(h.state().levels.level, Level::Elements);
+    assert_has(&h, &["Trace Segment", "SIG1"]);
+}
+
+/// A port goes where it was clicked if it fits there, and the profile is of what is between the two.
+#[test]
+fn gpu_a_port_can_be_moved_along_the_route() {
+    let mut h = route_of(PcbBoard::demo_4layer_single_ended(), ViewMode::View2d);
+    // At the edge of the slot
+    let edge = on_screen(&h, [3.0, 0.0]);
+    click(&mut h, edge);
+    assert_has(&h, &["Doesn't fit: the ground above or below ends too close to it"]);
+    h.get_by_label("Port 1 Here").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ports.range_m(), None);
+
+    let bare = on_screen(&h, [2.0, 0.0]);
+    click(&mut h, bare);
+    assert_has(&h, &["Fits", "Its ground", "In1.Cu"]);
+    h.get_by_label("Port 1 Here").click();
+    h.run_steps(2);
+    let [from, to] = h.state().ports.range_m().unwrap();
+    assert!((from - 2.0e-3).abs() < 0.03e-3 && (to - 20.828e-3).abs() < 1e-6, "{from} {to}");
+    // The other one can't go before it
+    let before = on_screen(&h, [1.0, 0.0]);
+    click(&mut h, before);
+    h.get_by_label("Port 2 Here").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ports.range_m(), Some([from, to]));
+
+    calculate(&mut h);
+    let page = h.state();
+    let solved = page.solved().unwrap();
+    assert!((solved.results.total_length_m - (22.5334e-3 - from)).abs() < 1e-6, "{}", solved.results.total_length_m);
+    assert!(!page.is_outdated(solved));
+    let places = page.moved_ports().unwrap();
+    assert!((places[0].0[0] - from).abs() < 1e-9 && places[1].1 == 6, "{places:?}");
+
+    h.get_by_label("Back to the Ends").click();
+    h.run_steps(2);
+    let page = h.state();
+    assert_eq!(page.ports.range_m(), None);
+    assert!(page.is_outdated(page.solved().unwrap()));
+}
+
+/// A click on another trace follows that one, with its partner if it has one.
+#[test]
+fn gpu_a_click_on_another_trace_follows_it() {
+    let mut h = route_of(olimex(), ViewMode::View2d);
+    assert_has(&h, &["/D+ / /D-", "Port 1 · 0.00 mm · U1.1", "Skew"]);
+    h.state_mut().focus = Some(([18.0e-3, 14.0e-3], [22.0e-3, 18.0e-3]));
+    h.run_steps(3);
+    let on_td = on_screen(&h, [20.4, 16.3423]);
+    click(&mut h, on_td);
+    wait_for_route(&mut h);
+    assert_eq!(h.state().profile_inputs().nets, ["/TD+", "/TD-"]);
+    assert_has(&h, &["/TD+ / /TD-"]);
+    assert!(h.state().levels.route.found().unwrap().route.stops().len() > 40);
+}

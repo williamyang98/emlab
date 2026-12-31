@@ -29,10 +29,11 @@ What is on a board is found in levels. Each says a bit more about what the coppe
   looks unimportant.
 
 `pcb_import` has the first level, and `pcb_features` the others. The elements are done, in `Elements::find`, and so
-are the pairs, in `Patterns::find`. The other patterns aren't found yet, and the route and the structures are found together.
+are the pairs, in `Patterns::find`, and the route, in `Route::find`. The other patterns aren't found yet, and the structures don't say what they
+were made from.
 
 **The page shows them** in the `Levels` tab of the Board Inspector: what a level found, what each piece was made from and what uses it, and what
-was nearly found. It has the elements and the pairs so far.
+was nearly found. It has the elements, the pairs and the route of the chosen trace so far.
 
 ### Elements
 
@@ -45,7 +46,7 @@ was nearly found. It has the elements and the pairs so far.
 | Opening | Where the planes of a layer have no copper, its outline, which planes are around it, and the holes in it |
 
 **An opening doesn't say what it is for.** An antipad, a slot and a hole of a hatch look alike, and only what is around them tells which one it
-is. So a higher level gives it its name. Today `find_gaps` has a check of its own that a gap isn't an antipad.
+is. So a higher level gives it its name. Today `gaps_of` in `plane_gaps.rs` has a check of its own that a gap isn't an antipad.
 
 **A slot that is open at the edge of the plane is no opening**, but a part of what is outside. `Elements::plane_at` says which of the two a place
 is in.
@@ -74,12 +75,12 @@ The frequency up to which a fence shields is a formula of its spacing, so it isn
 
 | On the route | What it says | Found today |
 | --- | --- | --- |
-| Bend | The angle, and how much longer the outer trace of a pair is | No |
-| Step or taper | The widths before and after it | Only as cuts that differ |
+| Bend | The angle, and how much longer the outer trace of a pair is | Yes, but not solved |
+| Step or taper | The widths before and after it | Yes, and solved as cuts that differ |
 | Change of layer | The via, and the layers where the signal enters and leaves | Yes |
 | Pad or branch | Where it touches the trace | Yes |
-| Opening | From where to where the trace is over it | Yes |
-| Skew | How far one trace of a pair is ahead of the other | No |
+| Opening | From where to where the trace is over it, and whether the plane goes on before and after it | Yes |
+| Skew | How far one trace of a pair is ahead of the other | Yes, but not solved |
 
 An angle only counts against something: the trace before a bend, the partner of a pair, or a hatch. The one to the edges of the board
 doesn't matter.
@@ -187,22 +188,13 @@ what those have. If a step touches something that none of them has, add a trace 
 
 ## Steps
 
-### Rebuild Route
-
-- **What:** the way of the signal, with all that it meets in order: changes of layer and width, bends, pads, branches, and the openings that
-  it crosses. `extract_trace_path` finds the way today, and the rest is found in several places. Bends are only listed, and not solved.
-- **For a pair,** the ways of both nets are found alone, and then compared. The stretches of the `Pair` say where they are beside each other.
-- **Ports are its ends.** Each says why it is where it is, such as "bare trace, ground below", or why none fits. There is a list of the other
-  places that would do, and a port can be moved along the trace. Today they are at two pins, and `TraceSetup::between_ports` moves them for 3D.
-- **Where:** `engine/pcb_features/src/path.rs` and `engine/pcb_features/src/setup.rs`, and `engine/page_pcb/src/ports.rs` for the ports.
-- **Done when** `TraceFeatures::find` is made from the route, and a port can be moved to any place on the trace where it fits.
-
 ### Rebuild Structures
 
 - **What:** lines, stubs, gaps and transitions, as in `TraceFeatures` today, but each names what it was made from. The openings get their names
   here: an antipad belongs to a transition, and a gap to a line.
-- **Where:** `engine/pcb_features/src/features.rs`.
-- **Done when** the check in `find_gaps` that a gap isn't an antipad is gone, copper on the route that no structure has is in a list, and a
+- **What the route has already:** each `Crossing` names its opening, and says if the plane is there before and after it.
+- **Where:** `engine/pcb_features/src/features.rs`, and `gaps_of` in `engine/pcb_features/src/plane_gaps.rs`.
+- **Done when** the check in `gaps_of` that a gap isn't an antipad is gone, copper on the route that no structure has is in a list, and a
   script can print the tree of a transition as [above](#how-to-see-what-went-wrong).
 
 ### Score and ignore
@@ -249,7 +241,7 @@ A guard counts as ground by its name alone, also without a single via.
 
 ### Hatches and uneven planes
 
-- **Elements:** a hatch may be drawn as traces, and not as a zone. `find_gaps` only takes pours for a plane, so it would miss that one. This is
+- **Elements:** a hatch may be drawn as traces, and not as a zone. `gaps_of` only takes pours for a plane, so it would miss that one. This is
   from reading the code, and hasn't been tried.
 - **Patterns:** a hatch is many openings of the same size, on a regular grid. Where they leave the grid, it is an uneven plane. Telling a seam
   between two hatches from a random cutout is hard, and a [solver](./trace_solvers#uneven-planes) that takes any copper needn't know.

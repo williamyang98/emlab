@@ -1,0 +1,29 @@
+route /D+ /D- length=17.3067 partner_longer=0.0002
+port 1 along=0 at=4.351,19.925 B.Cu pin=U1.1: on a pad
+  0 at=4.351,19.925 B.Cu: pad /D+
+  0 at=4.351,20.425 B.Cu: pad /D-
+  0,0.4728 at=4.1303,20.175 B.Cu: over L3 opening=none, from the start on this layer
+  0.7304 at=3.703,19.925 B.Cu: width from=0.254 to=0.2007
+  1.2058 at=3.2959,19.9604 B.Cu: bend angle=45.00 partner_longer=0.3556
+  1.7443 at=2.9581,19.6226 B.Cu: bend angle=45.00 partner_longer=0.3556
+  3.0417 at=2.9581,18.4716 B.Cu: bend angle=45.00 partner_longer=0.3556
+  4.1056,4.7276 at=3.6584,17.4677 B.Cu: over L3 opening=none, up to the end on this layer
+  4.3045 at=3.7502,17.6794 B.Cu: pad /D+
+  4.3301 at=3.7663,17.6634 B.Cu: bend /D+ angle=45.00
+  4.3902 at=3.4467,17.3759 B.Cu: pad /D-
+  4.4106 at=3.4628,17.3598 B.Cu: bend /D- angle=-45.00
+  4.7276,6.2726 at=4.119,17.663 B.Cu: via to F.Cu
+  6.2726,6.7969 at=3.9221,17.204 F.Cu: over L2 opening=3.4484,16.4633, from the start on this layer
+  6.6091 at=4.1194,17.3103 F.Cu: bend angle=45.00 partner_longer=0.1332
+  6.6307 at=4.1354,17.2942 F.Cu: pad /D+
+  6.6434 at=3.8158,17.0068 F.Cu: bend /D- angle=-45.00
+  6.6672 at=3.8319,16.9907 F.Cu: pad /D-
+  6.9942 at=4.4048,17.0248 F.Cu: bend /D+ angle=45.00
+  10.0681 at=7.6273,17.0248 F.Cu: bend angle=-45.00 partner_longer=-0.3556
+  11.9351 at=9.0113,15.6408 F.Cu: bend angle=-45.00 partner_longer=-0.3556
+  14.8658 at=9.0113,12.5685 F.Cu: bend angle=-45.00 partner_longer=-0.3556
+  15.6079 at=8.4613,12.0184 F.Cu: bend angle=-45.00 partner_longer=-0.3556
+  16.4349 at=7.64,11.908 F.Cu: width from=0.2007 to=0.3048
+  17.3067 at=6.726,11.908 F.Cu: pad /D+
+  17.3067 at=6.726,12.558 F.Cu: pad /D-
+port 2 along=15.7616 at=6.726,11.908 F.Cu pin=USB-UART1.3: on a pad

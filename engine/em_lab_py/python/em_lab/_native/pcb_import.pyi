@@ -35,6 +35,25 @@ class Patterns:
     def to_json(self) -> str:
         """All of them in metres, with the trace segments of `PcbBoard.elements()` that they were made from."""
 
+class Route:
+    """The way of a signal from port 1 to port 2, with all that it meets in order.
+
+    `print` it for one line for each thing and each port, in millimetres and degrees."""
+
+    @property
+    def length_m(self) -> float:
+        """From port 1 to port 2, with the height of the vias."""
+    @property
+    def partner_longer_m(self) -> float | None:
+        """How much longer the second trace of a pair is than the first. `None` for a single trace."""
+    @property
+    def stops(
+        self,
+    ) -> list[tuple[Literal["via", "bend", "width", "pad", "branch", "opening"], tuple[float, float]]]:
+        """What the signal meets, in its order: its kind, and from where to where from port 1 (metres)."""
+    def to_json(self) -> str:
+        """All of it in metres and radians."""
+
 class PcbBoard:
     @staticmethod
     def from_json(json: str) -> PcbBoard: ...
@@ -697,6 +716,14 @@ class TraceSetup:
     def between_ports(self) -> TraceSetup:
         """The same traces between the first and the last place where a port of the 3D simulation fits:
         on bare trace, with ground above or below it."""
+    def route(self) -> Route:
+        """What the signal meets on its way."""
+    def port_places(self) -> list[tuple[tuple[float, float], bool, str]]:
+        """All places along the whole trace for a port of the 3D simulation: from where to where along the first
+        trace without its vias (metres), whether one fits there, and why or why not."""
+    def move_port(self, port: Literal[1, 2], to_m: float) -> TraceSetup:
+        """The same traces with a port at `to_m` along the whole first trace, without its vias. The other port stays.
+        Raises `ValueError` where none fits, with the reason and the closest place."""
     @property
     def nets(self) -> list[str]: ...
     @property

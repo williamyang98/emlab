@@ -645,7 +645,10 @@ fn paint_cut(
 
 /// Evaluates whether point `p` has copper on a painter's-order layer, and if so returns the
 /// topmost dark feature's `(net, role)`.
-pub fn sample_layer_point(features: &[CopperFeature], p: [f64; 2]) -> Option<(Option<&str>, FeatureRole)> {
+pub fn sample_layer_point<'a>(
+    features: impl IntoIterator<Item = &'a CopperFeature>,
+    p: [f64; 2],
+) -> Option<(Option<&'a str>, FeatureRole)> {
     let mut hit: Option<(Option<&str>, FeatureRole)> = None;
     for feat in features {
         if feat.shape.contains_point(p) {

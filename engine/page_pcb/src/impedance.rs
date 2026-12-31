@@ -233,6 +233,7 @@ impl PcbImportPage {
         let mut config = self.config.clone();
         config.trace.target_z0_ohms = Some(self.target_z0_ohms);
         config.trace.ends = self.ports.ends();
+        config.trace.range_m = self.ports.range_m();
         let mut nets = vec![self.net_primary.clone()];
         if self.mode == TraceMode::Differential {
             nets.push(self.net_secondary.clone());
@@ -250,7 +251,8 @@ impl PcbImportPage {
         let job = submit_with(Priority::First, plan).on_done(move || ctx.request_repaint());
         // With other settings for the same trace, the view stays as it was set
         let is_to_be_shown = self.solved().is_none_or(|shown| {
-            shown.inputs.nets != inputs.nets || shown.inputs.config.trace.ends != inputs.config.trace.ends
+            let (shown, wanted) = (&shown.inputs, &inputs);
+            shown.nets != wanted.nets || shown.config.trace.ends != wanted.config.trace.ends
         });
         let stage = Stage::Planning(job);
         self.running = Some(RunningProfile { inputs, board, stage, is_to_be_shown, _session: session });

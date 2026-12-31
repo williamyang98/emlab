@@ -1,0 +1,10 @@
+route USB_DP USB_DN length=21.723 partner_longer=0
+port 1 along=0 at=0,0.21 F.Cu pin=none: bare trace, with ground right above or below
+  8 at=8,0.21 F.Cu: bend USB_DP angle=5.43
+  8 at=8,-0.21 F.Cu: bend USB_DN angle=-5.43
+  9.6853,10.009 at=9.8513,0 F.Cu: over In1.Cu opening=10,0, up to the end on this layer
+  10.009,11.714 at=10,0.4 F.Cu: via to B.Cu
+  11.714,12.0377 at=10.1487,0 B.Cu: over In2.Cu opening=10,0, from the start on this layer
+  13.723 at=12,0.21 B.Cu: bend USB_DP angle=5.43
+  13.723 at=12,-0.21 B.Cu: bend USB_DN angle=-5.43
+port 2 along=20.018 at=20,0.21 B.Cu pin=none: bare trace, with ground right above or below

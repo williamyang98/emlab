@@ -1,0 +1,47 @@
+route /RD+ /RD- length=11.9529 partner_longer=-0.0338
+port 1 along=0 at=15.006,14.344 B.Cu pin=LAN_CON1.3: on a pad
+  0 at=15.006,14.344 B.Cu: branch /RD+ length=0
+  0,5.8021 at=16.3014,14.1337 B.Cu: over L3 opening=none, from the start on this layer
+  0.2774 at=18.539,11.804 B.Cu: bend /RD- on a pad angle=-45.00
+  0.2774 at=18.539,11.804 B.Cu: branch /RD- length=0
+  0.5195 at=15.006,13.8238 B.Cu: pad /RD+
+  0.6533 at=18.2735,12.0695 B.Cu: pad /RD-
+  0.7839 at=15.006,13.559 B.Cu: bend angle=45.00 partner_longer=-2.4124
+  0.7839 at=15.006,13.559 B.Cu: width from=0.762 to=0.1524
+  1.3219 at=15.387,13.178 B.Cu: bend /RD+ angle=45.00
+  1.8292 at=15.895,13.178 B.Cu: bend /RD+ angle=45.00
+  2.1879 at=16.149,13.432 B.Cu: bend /RD+ angle=45.00
+  3.5322 at=16.149,14.7782 B.Cu: bend /RD+ angle=45.00
+  4.429 at=15.514,15.4132 B.Cu: bend on a pad angle=-45.00 partner_longer=-0.2182
+  4.6065 at=15.514,15.591 B.Cu: pad /RD+
+  4.6065 at=15.514,15.591 B.Cu: branch /RD+ length=0
+  4.7334 at=15.514,15.718 B.Cu: bend /RD+ on a pad angle=-90.00
+  4.7334 at=15.514,15.718 B.Cu: branch /RD+ length=0.1796
+  5.0411 at=16.7103,15.591 B.Cu: bend /RD- angle=-45.00
+  5.4432 at=17.1119,15.591 B.Cu: pad /RD-
+  5.6211 at=16.403,15.718 B.Cu: bend /RD+ angle=45.00
+  5.908 at=17.576,15.591 B.Cu: pad /RD-
+  6.1592 at=16.784,16.099 B.Cu: bend angle=-45.00 partner_longer=-0.4439
+  6.1958 at=17.7792,15.7942 B.Cu: bend /RD- on a pad angle=-45.00
+  6.4149 at=17.998,15.7942 B.Cu: pad /RD-
+  8.4419 at=19.07,16.099 B.Cu: bend angle=45.00 partner_longer=0.4238
+  8.8006 at=19.324,16.353 B.Cu: pad /RD+
+  8.992 at=20.34,16.353 B.Cu: bend /RD- on a pad angle=90.00
+  8.992 at=20.34,16.353 B.Cu: pad /RD-
+  9.2366 at=20.1673,16.5257 B.Cu: bend /RD- on a pad angle=-45.00
+  9.5275 at=19.8625,16.8102 B.Cu: bend /RD+ angle=45.00
+  9.637,10.7825 at=20.0225,17.3737 B.Cu: over L3 opening=19.8688,17.0248
+  9.7809 at=20.1673,17.0693 B.Cu: bend /RD- angle=-45.00
+  9.8014 at=19.8625,17.0845 B.Cu: bend /RD+ angle=45.00
+  10.2031 at=19.578,17.369 B.Cu: bend /RD+ on a pad angle=-90.00
+  10.2031 at=19.578,17.369 B.Cu: branch /RD+ length=0.762
+  10.2054 at=20.467,17.369 B.Cu: bend /RD- on a pad angle=90.00
+  10.2054 at=20.467,17.369 B.Cu: branch /RD- length=0.8146
+  10.4901 at=19.7812,17.5722 B.Cu: bend on a pad angle=45.00 partner_longer=0.0682
+  10.8427 at=19.7812,17.9253 B.Cu: bend /RD+ angle=45.00
+  11.4133 at=19.844,18.3171 B.Cu: bend /RD- angle=-45.00
+  11.4601 at=19.344,18.3625 B.Cu: bend angle=-45.00 partner_longer=-0.3453
+  11.4601 at=19.344,18.3625 B.Cu: width from=0.1524 to=0.254
+  11.9529 at=19.344,18.856 B.Cu: pad /RD+
+  11.9529 at=19.844,18.856 B.Cu: pad /RD-
+port 2 along=11.9698 at=19.344,18.856 B.Cu pin=U4.31: on a pad

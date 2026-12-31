@@ -20,6 +20,9 @@ use crate::{
     stubs::is_around_a_hole,
 };
 
+/// Shorter stretches of a trace than this don't count (metres).
+pub(crate) const MIN_SPAN_M: f64 = 1.0e-6;
+
 /// One continuous trace span on a single copper layer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TraceSpan {
@@ -152,6 +155,36 @@ impl TraceSpan {
 }
 
 impl TraceSpan {
+    /// Centre and direction of the cut at `along` this span, from 0 to 1, or of the pair with `partner`.
+    pub fn cut_at(&self, partner: Option<&TraceSpan>, along: f64) -> ([f64; 2], [f64; 2]) {
+        let s = along * self.length_m;
+        let (pos, tangent, _) = self.sample_at(s);
+        let across = [-tangent[1], tangent[0]];
+        let Some(partner) = partner else {
+            return (pos, across);
+        };
+        let PairPoint { on_span: p, on_partner: n } = self.pair_at(partner, s);
+        let center = [0.5 * (p[0] + n[0]), 0.5 * (p[1] + n[1])];
+        let distance = hypot2(p[0] - n[0], p[1] - n[1]);
+        if distance <= 1e-6 {
+            return (center, across);
+        }
+        (center, [(p[0] - n[0]) / distance, (p[1] - n[1]) / distance])
+    }
+
+    /// Distance along `other` to what is level with `s` along this span: the ends go with the ends (metres).
+    pub(crate) fn level_on(&self, other: &TraceSpan, s: f64) -> f64 {
+        if s <= MIN_SPAN_M {
+            0.0
+        } else if s >= self.length_m - MIN_SPAN_M {
+            other.length_m
+        } else if other == self {
+            s
+        } else {
+            other.distance_along(self.pair_at(other, s).on_partner)
+        }
+    }
+
     /// The stretch from `from` to `to` along this span (metres).
     pub fn part(&self, from: f64, to: f64) -> Self {
         let ends = [from, to].map(|s| self.sample_at(s).0);

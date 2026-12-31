@@ -13,6 +13,10 @@ pub enum FeatureError {
     #[error("trace path error: {0}")]
     PathNotFound(String),
 
+    /// No port fits where it is asked for, or nowhere.
+    #[error("{0}")]
+    NoPort(String),
+
     /// A cut that doesn't go through the trace.
     #[error("{0}")]
     MissedTrace(String),

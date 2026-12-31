@@ -12,6 +12,7 @@ use super::{
     levels::draw_near_miss,
     overlay::BoardView,
     patterns::PatternView,
+    route::RouteView,
     search::Bounds,
 };
 use crate::{
@@ -28,6 +29,7 @@ pub(super) enum Level {
     Board,
     Elements,
     Patterns,
+    Route,
 }
 
 /// What can be shown and hidden, in the order of the list.
@@ -247,6 +249,7 @@ pub(super) struct LevelView {
     /// One of [`Elements::near_misses`].
     pub(super) near_miss: Option<usize>,
     pub(super) patterns: PatternView,
+    pub(super) route: RouteView,
 }
 
 impl LevelView {
@@ -264,6 +267,7 @@ impl LevelView {
         self.near_miss = None;
         self.clicked.clear();
         self.patterns.clear_selection();
+        self.route.clear_selection();
     }
 
     /// Selects `id` from a list.
@@ -309,7 +313,12 @@ impl PcbImportPage {
         self.sub_tab == PageSubTab::Inspector && self.levels.level == Level::Elements
     }
 
-    /// Finds the elements when they are first looked at, or patterns that were made from them. Call it in each frame.
+    /// Whether what was found on some level is drawn over the board now.
+    pub(super) fn shows_level(&self) -> bool {
+        self.sub_tab == PageSubTab::Inspector && self.levels.level != Level::Board
+    }
+
+    /// Finds the elements when they are first looked at, or a level that was made from them. Call it in each frame.
     pub(super) fn poll_elements(&mut self, ctx: &egui::Context) {
         if let Some(result) = self.levels.running.as_mut().and_then(JobHandle::try_take) {
             self.levels.running = None;
@@ -319,7 +328,7 @@ impl PcbImportPage {
             }
         }
         let is_missing = self.levels.found.is_none() && self.levels.running.is_none() && self.levels.error.is_none();
-        if (self.shows_elements() || self.shows_patterns()) && is_missing {
+        if self.shows_level() && is_missing {
             let ctx = ctx.clone();
             let job = submit_with(Priority::First, FindElements { board: self.board.clone().into() });
             self.levels.running = Some(job.on_done(move || ctx.request_repaint()));

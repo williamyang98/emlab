@@ -7,7 +7,7 @@ use std::{
     sync::LazyLock,
 };
 
-use pcb_import::{BadFiles, CopperShape, PcbBoard, load_gerber_dir, load_kicad_pcb};
+use pcb_import::{BadFiles, CopperShape, PcbBoard, PortSpec, load_gerber_dir, load_kicad_pcb};
 
 /// The saved text has 4 digits after the point (mm and mm²), and the last one may be rounded either way.
 pub const TOLERANCE: f64 = 1.5e-4;
@@ -59,6 +59,12 @@ pub fn moved(board: &PcbBoard, angle_rad: f64, mirrored: bool, by: [f64; 2]) -> 
     }
     for drill in &mut board.drills {
         drill.center = place(drill.center);
+    }
+    for port in &mut board.ports {
+        match port {
+            PortSpec::SingleEnded { pos, .. } => *pos = place(*pos),
+            PortSpec::Differential { pos_p, pos_n, .. } => [*pos_p, *pos_n] = [*pos_p, *pos_n].map(place),
+        }
     }
     board
 }

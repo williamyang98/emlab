@@ -57,6 +57,8 @@ impl PcbImportPage {
             text += &format!(". {}", self.elements_description());
         } else if self.shows_patterns() {
             text += &format!(". {}", self.patterns_description());
+        } else if self.shows_route() {
+            text += &format!(". {}", self.route_description());
         }
         text
     }
@@ -73,6 +75,7 @@ impl PcbImportPage {
         let level = match () {
             () if self.shows_elements() => ", Elements",
             () if self.shows_patterns() => ", Patterns",
+            () if self.shows_route() => ", Route",
             () => "",
         };
         let title = format!("{} — {side}{level}", self.board.name);
@@ -206,6 +209,7 @@ impl PcbImportPage {
             self.is_focused = false;
         }
         self.poll_elements(ui.ctx());
+        self.poll_route(ui.ctx());
         let highlight = self.shown_highlight();
 
         // Both views move, so that the other one is there too when it is opened
@@ -246,12 +250,12 @@ impl PcbImportPage {
                 && let Some(hpos) = frame.response.hover_pos()
             {
                 let (hit, hit_xy) = self.hit_test_3d(&frame, hpos);
-                self.hovered_item = hit.filter(|_| !self.shows_elements() && !self.shows_patterns());
+                self.hovered_item = hit.filter(|_| !self.shows_level() || self.shows_route());
                 self.cursor_board_m = hit_xy;
                 let places = self.places_3d(&frame, hpos);
-                self.hover_level(&places, (REACH_PX * frame.meters_per_pixel).min(0.5e-3));
+                self.hover_level(&places, (REACH_PX * frame.meters_per_pixel).min(0.5e-3), frame.meters_per_pixel);
             } else {
-                self.hover_level(&[], 0.0);
+                self.hover_level(&[], 0.0, 0.0);
                 self.hovered_item = None;
                 self.cursor_board_m = None;
             }
@@ -271,6 +275,8 @@ impl PcbImportPage {
                 self.draw_elements(&painter, &colors, &view, middle.is_some_and(|(_, dir)| dir[2] > 0.0));
             } else if self.shows_patterns() {
                 self.draw_patterns(&painter, &colors, &view);
+            } else if self.shows_route() {
+                self.draw_route(&painter, &colors, &view);
             }
             let pins = self.show_pad_labels.then(|| self.draw_pin_names(&painter, &colors, &view, show_solver_overlay));
             self.draw_selected_item(&painter, &colors, &view);
@@ -346,12 +352,12 @@ impl PcbImportPage {
 
         // Update hover cursor & hit test
         self.cursor_board_m = resp.hover_pos().map(to_board);
-        if self.shows_elements() || self.shows_patterns() {
-            self.hovered_item = None;
+        let hit = self.cursor_board_m.and_then(|bp| self.hit_test(bp, REACH_PX / self.view_scale));
+        // On a route, that is another trace to follow
+        self.hovered_item = hit.filter(|_| !self.shows_level() || self.shows_route());
+        if self.shows_level() {
             let places = self.cursor_board_m.map(|p| self.places_2d(p)).unwrap_or_default();
-            self.hover_level(&places, REACH_PX / self.view_scale);
-        } else {
-            self.hovered_item = self.cursor_board_m.and_then(|bp| self.hit_test(bp, REACH_PX / self.view_scale));
+            self.hover_level(&places, REACH_PX / self.view_scale, 1.0 / self.view_scale);
         }
 
         ui::describe_view(ui, &resp, "Board in 2D", || self.board_description(&highlight));
@@ -497,6 +503,8 @@ impl PcbImportPage {
             self.draw_elements(&painter, &colors, &view, self.flip_bottom);
         } else if self.shows_patterns() {
             self.draw_patterns(&painter, &colors, &view);
+        } else if self.shows_route() {
+            self.draw_route(&painter, &colors, &view);
         }
         let has_names = self.show_pad_labels && self.view_scale >= 12_000.0;
         let pins = has_names.then(|| self.draw_pin_names(&painter, &colors, &view, show_solver_overlay));
@@ -636,6 +644,10 @@ impl PcbImportPage {
             }
             return;
         }
+        if self.shows_route() {
+            self.click_on_route();
+            return;
+        }
         match self.hovered_item.clone() {
             Some(item) if self.selected_item.as_ref() != Some(&item) => self.highlight_item(item),
             _ => self.clear_highlight(),
@@ -643,7 +655,7 @@ impl PcbImportPage {
     }
 
     fn short_hover_tag(&self) -> Option<String> {
-        if self.shows_elements() || self.shows_patterns() {
+        if self.shows_level() {
             return self.hovered_level_text();
         }
         match self.hovered_item.as_ref()? {

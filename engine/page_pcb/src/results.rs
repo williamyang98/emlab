@@ -103,6 +103,7 @@ impl PcbImportPage {
         if now.nets != profile.inputs.nets {
             now.config.trace.target_z0_ohms = profile.inputs.config.trace.target_z0_ohms;
             now.config.trace.ends = profile.inputs.config.trace.ends.clone();
+            now.config.trace.range_m = profile.inputs.config.trace.range_m;
         }
         now.config != profile.inputs.config || profile.board.stackup != self.board.stackup
     }
@@ -138,7 +139,7 @@ impl PcbImportPage {
             }
         }
         self.target_z0_ohms = inputs.config.trace.target_z0_ohms.unwrap_or(self.target_z0_ohms);
-        self.ports = Ports::new(inputs.config.trace.ends.clone());
+        self.ports = Ports::new(inputs.config.trace.ends.clone(), inputs.config.trace.range_m);
         self.profile_error = None;
     }
 

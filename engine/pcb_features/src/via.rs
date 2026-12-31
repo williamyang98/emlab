@@ -77,8 +77,16 @@ pub(crate) struct ViaPlace<'a> {
     pub jump: &'a ViaJump,
     pub partner: Option<&'a ViaJump>,
     pub distance_m: f64,
+    pub length_m: f64,
     pub entry_width_m: Option<f64>,
     pub exit_width_m: Option<f64>,
+}
+
+/// Height between the two trace layers of `jump` (metres).
+pub(crate) fn height_m(board: &PcbBoard, jump: &ViaJump) -> f64 {
+    let z_spans = board.stackup.z_spans_from_bottom();
+    let z_mid = |row: usize| 0.5 * (z_spans[row].0 + z_spans[row].1);
+    (z_mid(jump.entry_layer) - z_mid(jump.exit_layer)).abs().max(0.1e-3)
 }
 
 impl ViaFeature {
@@ -96,13 +104,11 @@ impl ViaFeature {
             openings: [Some(jump), place.partner].map(|jump| around(layer.layer, jump)),
             ..layer
         });
-        let z_spans = board.stackup.z_spans_from_bottom();
-        let z_mid = |row: usize| 0.5 * (z_spans[row].0 + z_spans[row].1);
         let mut via = Self {
             jump: jump.clone(),
             partner: place.partner.cloned(),
             distance_m: place.distance_m,
-            length_m: (z_mid(jump.entry_layer) - z_mid(jump.exit_layer)).abs().max(0.1e-3),
+            length_m: place.length_m,
             entry_width_m: place.entry_width_m,
             exit_width_m: place.exit_width_m,
             pad_diameter_m,

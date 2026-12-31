@@ -14,7 +14,8 @@ use pcb_3d::{
     build_fdtd_scene as rust_build_fdtd_scene,
 };
 use pcb_features::{
-    CopperPart, CutCopper, CutLine, Elements, PathCoverage, Patterns, ReferenceNets, SignalNets, TraceConfig, TraceSetup,
+    CopperPart, CutCopper, CutLine, Elements, Met, PathCoverage, Patterns, PortPlaces, ReferenceNets, Route, SignalNets, StubKind,
+    TraceConfig, TraceSetup,
     extract_trace_path, net_pins, plane_nets, reference_nets,
 };
 use pcb_impedance::{
@@ -274,6 +275,61 @@ impl PyPatterns {
 
     fn __repr__(&self) -> String {
         class_repr("Patterns", &[("pairs", self.inner.pairs.len().to_string())])
+    }
+}
+
+/// From where to where, whether a port fits there, and why or why not.
+type PortStretchTuple = ((f64, f64), bool, String);
+
+/// The way of a signal from port 1 to port 2, with all that it meets in order.
+///
+/// `print` it for one line for each thing and each port, in millimetres and degrees.
+#[pyclass(name = "Route", module = "em_lab.pcb_import", frozen)]
+pub struct PyRoute {
+    inner: Route,
+    text: String,
+}
+
+#[pymethods]
+impl PyRoute {
+    /// From port 1 to port 2, with the height of the vias.
+    #[getter]
+    fn length_m(&self) -> f64 {
+        self.inner.length_m
+    }
+
+    /// How much longer the second trace of a pair is than the first. `None` for a single trace.
+    #[getter]
+    fn partner_longer_m(&self) -> Option<f64> {
+        self.inner.partner_longer_m()
+    }
+
+    /// What the signal meets, in its order: its kind, and from where to where from port 1.
+    #[getter]
+    fn stops(&self) -> Vec<(&'static str, (f64, f64))> {
+        let kind = |met: Met<'_>| match met {
+            Met::Via(_) => "via",
+            Met::Bend(_) => "bend",
+            Met::Width(_) => "width",
+            Met::Stub(stub) if matches!(stub.kind, StubKind::Pad(_)) => "pad",
+            Met::Stub(_) => "branch",
+            Met::Opening(_) => "opening",
+        };
+        self.inner.stops().iter().map(|stop| (kind(stop.met), stop.range_m.into())).collect()
+    }
+
+    /// All of it in metres and radians.
+    fn to_json(&self) -> PyResult<String> {
+        serde_json::to_string_pretty(&self.inner).map_err(|e| value_err(e.to_string()))
+    }
+
+    fn __str__(&self) -> &str {
+        &self.text
+    }
+
+    fn __repr__(&self) -> String {
+        let nets = format!("{:?}", self.inner.setup.nets());
+        class_repr("Route", &[("nets", nets), ("length_m", float_repr(self.inner.length_m))])
     }
 }
 
@@ -1817,6 +1873,30 @@ impl PyTraceSetup {
         Ok(Self { board: self.board.clone(), inner })
     }
 
+    /// What the signal meets on its way.
+    fn route(&self, py: Python<'_>) -> PyResult<PyRoute> {
+        let found = py.detach(|| Route::find(&self.board, &self.inner));
+        let inner = found.map_err(|e| value_err(e.to_string()))?;
+        Ok(PyRoute { text: inner.to_text(&self.board), inner })
+    }
+
+    /// All places along the whole trace for a port of the 3D simulation: from where to where along the first trace without
+    /// its vias, whether one fits there, and why or why not.
+    fn port_places(&self, py: Python<'_>) -> PyResult<Vec<PortStretchTuple>> {
+        let found = py.detach(|| self.inner.port_places(&self.board));
+        let PortPlaces { stretches } = found.map_err(|e| value_err(e.to_string()))?;
+        Ok(stretches.iter().map(|one| (one.range_m.into(), one.fit.fits(), one.fit.to_string())).collect())
+    }
+
+    /// The same traces with port 1 or 2 at `to_m` along the whole first trace, without its vias.
+    fn move_port(&self, py: Python<'_>, port: usize, to_m: f64) -> PyResult<Self> {
+        if !(1..=2).contains(&port) {
+            return Err(value_err(format!("a trace has port 1 and port 2, not {port}")));
+        }
+        let moved = py.detach(|| self.inner.move_port(&self.board, port - 1, to_m));
+        Ok(Self { board: self.board.clone(), inner: moved.map_err(|e| value_err(e.to_string()))? })
+    }
+
     #[getter]
     fn nets(&self) -> Vec<String> {
         self.inner.nets()
@@ -1938,6 +2018,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyPcbBoard>()?;
     m.add_class::<PyElements>()?;
     m.add_class::<PyPatterns>()?;
+    m.add_class::<PyRoute>()?;
     m.add_class::<PyTraceConfig>()?;
     m.add_class::<PyCrossSectionConfig>()?;
     m.add_class::<PySliceResult>()?;

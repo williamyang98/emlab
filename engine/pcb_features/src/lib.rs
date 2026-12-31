@@ -7,7 +7,9 @@
 //!    on the trace either.
 //! 3. [`TraceConfig`] says which trace, over which ground, and what is asked of it.
 //! 4. [`TraceSetup`] is the path of the trace or of the two of a pair, with its ports.
-//! 5. [`TraceFeatures::find`] measures the lines, vias, pads, branches and gaps in the planes along it.
+//! 5. [`Route`] is that way with all that the signal meets, in its order: bends, changes of width and layer, pads, branches
+//!    and the openings that it crosses.
+//! 6. [`TraceFeatures`] are made from it: the lines, vias, stubs and gaps in the planes, ready to be solved.
 //!
 //! Everything is public and can be saved as JSON, so a script can change what was found, or make it without a board file.
 //! No solver is known here. `pcb_impedance` and `pcb_3d` solve the features, each in its own way.
@@ -22,7 +24,9 @@ pub mod openings;
 pub mod path;
 pub mod patterns;
 pub mod plane_gaps;
+pub mod ports;
 pub mod reference;
+pub mod route;
 pub mod setup;
 pub mod stubs;
 pub mod via;
@@ -39,7 +43,9 @@ pub use path::{
 };
 pub use patterns::{ChosenBy, Pair, PairMiss, PairPart, PairStretch, Patterns};
 pub use plane_gaps::PlaneGap;
+pub use ports::{PortFit, PortLead, PortPlaces, PortStretch, TracePort};
 pub use reference::{ReferenceNets, plane_nets, reference_nets};
-pub use setup::{PortLead, TraceConfig, TracePort, TraceSetup};
+pub use route::{Bend, Crossing, Met, Route, RouteEnd, RouteLeg, Stop, WidthChange};
+pub use setup::{TraceConfig, TraceSetup};
 pub use stubs::{StubFeature, StubKind};
 pub use via::{ViaFeature, ViaLayer};

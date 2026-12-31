@@ -29,6 +29,7 @@ impl PcbImportPage {
                     match () {
                         () if self.shows_elements() => self.element_ui(ui),
                         () if self.shows_patterns() => self.pattern_ui(ui),
+                        () if self.shows_route() => self.route_ui(ui),
                         () => self.entity_ui(ui),
                     }
                 });
@@ -472,11 +473,13 @@ impl PcbImportPage {
                     "Hover over board to inspect elements, click to select one"
                 } else if self.shows_patterns() {
                     "Hover over a pair to inspect it, click to select it"
+                } else if self.shows_route() {
+                    "Hover over the trace to see what is there, click to select it"
                 } else {
                     "Hover over board to inspect features, click to highlight net"
                 });
             }
-            if self.hovered_item.is_some() || self.highlight.is_some() {
+            if !self.shows_level() && (self.hovered_item.is_some() || self.highlight.is_some()) {
                 ui.separator();
             }
             if let Some(text) = self.hovered_level_text() {
