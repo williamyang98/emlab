@@ -286,6 +286,7 @@ impl PcbImportPage {
                 let features = running.features();
                 let solved = SolvedProfile::new(running.inputs, running.board, bounds, results);
                 self.profiles.insert(SolvedProfile { features, ..solved });
+                self.levels.structures.forget_ignored();
                 // Others may have been chosen since. What is selected stays, as it was in the partial results
                 self.profiles.show(&self.profile_inputs().nets);
             }
@@ -438,6 +439,19 @@ impl PcbImportPage {
                 self.config.cuts.sample_step_m = step_mm * 1e-3;
             }
             self.reference_nets_ui(ui);
+            let mut ignored_pct = self.config.trace.tolerance * 1e2;
+            let ignored = ui::setting_row(
+                ui,
+                "Ignore below",
+                "Leaves out copper, pads and branches that change the impedance by less than this, all at one place together. The \
+                 Structures level of the Board Inspector lists them. With 0 %, everything is solved, in about half the time.",
+                |ui| {
+                    ui.add(egui::DragValue::new(&mut ignored_pct).speed(0.05).range(0.0..=20.0).max_decimals(2).suffix(" %"))
+                },
+            );
+            if ignored.changed() {
+                self.config.trace.tolerance = ignored_pct * 1e-2;
+            }
 
             ui.add_space(6.0);
             let valid = self.check_trace();

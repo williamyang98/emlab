@@ -258,6 +258,38 @@ This is the app with 35 of the 41 places left to solve. What is solved has its c
 
 Both give the same results. The demo trace takes a fraction of a second. On a real board the surroundings change all the time, so few cuts look the same: its USB pair takes about 1.2 s in the native app, and longer in the browser, which has fewer workers.
 
+### Ignore what hardly matters
+
+`TraceConfig::tolerance` leaves out what changes the impedance by less than that, all at one place together. **It is 0 by default, and then everything is solved.** It shows what matters on a trace, but it doesn't save time: a trace takes about 1.8 times as long, as each cut is solved with and without what is ignored.
+
+| | How it gets its score |
+| --- | --- |
+| Copper beside the trace | From the charge on it while the traces carry a signal, relative to theirs. The impedance changes by about 1.5 times the square of that. So one solve scores all copper in a cut |
+| Pads, branches and gaps | The dip or peak that the pulse sees, from the capacitance or inductance. Those so close that the pulse sees them at once are added up |
+
+- **The score of copper is an estimate**, and was 0.7 to 3.1 times the real change on small boards where that was between 0.07 and 144 %. So the cut is solved again without everything that is small. If that changes it by too much, less is left out.
+- **Copper gets half of the tolerance, and pads, branches and gaps the other half**, as both can be at one place.
+- **The traces themselves and vias are never ignored.** The 3D simulation ignores nothing.
+- **It is only about the impedance.** What is left out can still matter for crosstalk, or for the common mode of a pair.
+
+With a tolerance of 1 %, on the Olimex board:
+
+| Trace | Pieces of copper in the cuts | Pads, branches and gaps | Largest change of the TDR curve |
+| --- | --- | --- | --- |
+| `/TD+` and `/TD-` | 203 → 52 | 20 → 16 | 0.31 % |
+| `/RD+` | 156 → 36 | 8 → 4 | 0.65 % |
+| `/GPIO5\SPI_CS` | 432 → 127 | 14 → 12 | 0.62 % |
+
+What is ignored stays in `TraceFeatures::ignored`, with the reason. In Python:
+
+```python
+plan = pcb_import.plan_trace(board, "SIG1", pcb_import.TraceConfig(tolerance=0.01))
+for one in plan.simplify().ignored:
+    print(one.range_m, one.name, one.reason)  # GND on In2.Cu, behind the plane on In1.Cu, below 0.01 %
+```
+
+**In the code:** `score.rs` in `pcb_impedance` makes the scores and chooses. `ignored.rs` in `pcb_features` has the list and its reasons.
+
 ## How far to trust it
 
 Its TDR curve stays within 10 % of a 3D FDTD simulation of the same copper, on made-up boards and on a real one. [Traces on imported boards](../validation/traces) has the numbers, and the one measurement there is so far.

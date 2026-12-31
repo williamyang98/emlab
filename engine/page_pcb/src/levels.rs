@@ -364,7 +364,10 @@ impl PcbImportPage {
             Level::Board | Level::Route => {}
             Level::Elements => ui::panel_stack(ui, "pcb_import:near_misses", |ui| self.element_misses_ui(ui)),
             Level::Patterns => ui::panel_stack(ui, "pcb_import:pair_misses", |ui| self.pair_misses_ui(ui)),
-            Level::Structures => ui::panel_stack(ui, "pcb_import:in_no_structure", |ui| self.structures_left_ui(ui)),
+            Level::Structures => ui::panel_stack(ui, "pcb_import:in_no_structure", |ui| {
+                self.structures_left_ui(ui);
+                self.ignored_ui(ui);
+            }),
         }
     }
 

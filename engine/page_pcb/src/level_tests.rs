@@ -474,6 +474,25 @@ fn gpu_a_click_finds_the_structure_at_a_place() {
     assert_has(&h, &["Gap", "Plane on", "In1.Cu"]);
 }
 
+/// What the impedance was solved without is in a list, with the reason, as long as it is of the settings of now.
+#[test]
+fn gpu_what_is_ignored_says_why() {
+    let mut h = structures_of(PcbBoard::demo_4layer_single_ended(), ViewMode::View2d);
+    assert_has(&h, &["Ignored (0)", "Everything is solved. Set Ignore below on the Impedance tab to leave out what hardly matters."]);
+    h.state_mut().config.trace.tolerance = 0.01;
+    h.run_steps(2);
+    assert_has(&h, &["Calculate the impedance to see what it can do without."]);
+    calculate(&mut h);
+    h.run_steps(3);
+    let row = "0.00 to 2.99 mm · GND on In2.Cu\nbehind the plane on In1.Cu, below 0.01 %";
+    h.get_by_label(row).click();
+    h.run_steps(3);
+    assert_has(&h, &["Ignored", "Why", "behind the plane on In1.Cu, below 0.01 %", "GND on In2.Cu", "Layer"]);
+    h.state_mut().config.trace.tolerance = 0.02;
+    h.run_steps(2);
+    assert_has(&h, &["Ignored (0)"]);
+}
+
 /// Between ports that were moved, and what is left over of a trace on a real board.
 #[test]
 fn gpu_what_no_structure_has_says_why() {

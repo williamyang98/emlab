@@ -87,6 +87,14 @@ impl SolvedLumped {
         }
     }
 
+    /// How much lower the inductance of the trace is at a pad (henries).
+    pub(crate) fn less_inductance_h(&self) -> f64 {
+        match &self.0 {
+            SolvedPart::Stub(stub) => stub.less_inductance_h,
+            SolvedPart::Gap { .. } | SolvedPart::LeftOut => 0.0,
+        }
+    }
+
     /// What a gap adds (henries).
     pub fn inductance_h(&self) -> Option<f64> {
         match &self.0 {
@@ -169,7 +177,8 @@ impl TracePlan {
     /// The field of a cut, for any thread.
     pub(crate) fn prepare_cut(&self, cut: &CrossSectionPlan) -> Result<Solve2d<CachedSliceImpedance>, ImpedanceError> {
         let line = CutLine { center: cut.pos, direction: cut.cut_dir, layer: cut.layer, nets: self.signal_nets() };
-        CutScene::measure(&self.board, &self.features.references, line, &self.cuts)?.prepare_impedance()
+        let layout = self.features.measure_cut(&self.board, line, cut.distance_m, self.cuts.half_width_m)?;
+        CutScene::new(&self.board.stackup, layout, line.nets, &self.cuts).prepare_impedance()
     }
 
     /// [`SolvedVia::pair_coupling_f`]

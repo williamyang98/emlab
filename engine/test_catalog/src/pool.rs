@@ -84,7 +84,7 @@ impl PoolScenarioId {
         let trace = |files: &str| {
             let dir = boards_dir().join(files);
             let board = load_gerber_dir(&dir, None, BadFiles::Reject).map_err(|e| e.to_string())?;
-            Ok(PoolScenario::Trace { board: board.into(), nets: ["/D+", "/D-"], config: ProfileConfig::default() })
+            Ok(PoolScenario::Trace { board: board.into(), nets: ["/D+", "/D-"], config: Box::default() })
         };
         match self {
             Self::TraceTwoLayerPair => trace("via_2_layer_differential/output"),
@@ -102,7 +102,7 @@ fn boards_dir() -> PathBuf {
 
 /// What a scenario solves.
 pub enum PoolScenario {
-    Trace { board: Shared<PcbBoard>, nets: [&'static str; 2], config: ProfileConfig },
+    Trace { board: Shared<PcbBoard>, nets: [&'static str; 2], config: Box<ProfileConfig> },
     Via(Box<Via25dConfig>),
 }
 
@@ -130,7 +130,7 @@ impl PoolScenario {
         Ok(match self {
             Self::Trace { board, nets, config } => {
                 let nets = nets.map(String::from).to_vec();
-                let plan = PlanTrace { board: board.clone(), nets, config: config.clone() };
+                let plan = PlanTrace { board: board.clone(), nets, config: (**config).clone() };
                 RunningPool::Planning(job_pool::submit(plan).on_done(on_progress))
             }
             Self::Via(config) => RunningPool::Via(Box::new(config.start(on_progress)?)),

@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use electrostatic_2d::{
-    Aabb2d, Axis2d, ContinuousScene2d, CoordSystem2d, DiscreteScene2d, Material2d, MeshReport2d,
-    Mesher2d, NetId, OuterBoundary, Shape2d, Solution2d, Solve2d, SolveJob, SolveOutput,
+    Aabb2d, Axis2d, ContinuousScene2d, CoordSystem2d, DiscreteScene2d, ElectrostaticError, Material2d, MeshReport2d,
+    Mesher2d, NetId, OuterBoundary, SceneSolver, Shape2d, Solution2d, Solve2d, SolveJob, SolveOutput,
 };
 use pcb_features::{CopperPart, CutCopper, CutLayout, CutLine, ReferenceNets, SignalNets, SliceSignature, measure_cut};
 use pcb_import::PcbBoard;
@@ -58,7 +58,7 @@ impl SliceResult {
 }
 
 /// Cached 2D cross-section TEM impedance `(z0_ohms, z_diff_ohms, z_common_ohms, eps_eff)`.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CachedSliceImpedance {
     pub z0_ohms: Option<f64>,
     pub z_diff_ohms: Option<f64>,
@@ -116,6 +116,8 @@ pub struct CutScene {
     positive: NetId,
     negative: Option<NetId>,
     floating: Vec<NetId>,
+    /// Of the stackup rows.
+    z_spans: Vec<(f64, f64)>,
 }
 
 impl CutScene {
@@ -211,7 +213,7 @@ impl CutScene {
             .outer_boundary(outer)
             .refine(refine_box, config.resolution_m)
             .corner_cell(config.resolution_m / 8.0);
-        Self { scene, mesher, layout, ground, positive, negative, floating }
+        Self { scene, mesher, layout, ground, positive, negative, floating, z_spans }
     }
 
     /// Its impedance, meshed and ready to solve on this thread or in the background. Goes into a [`SliceCache`] under
@@ -244,6 +246,46 @@ impl CutScene {
                 })
             }
         }))
+    }
+
+    /// How much charge each piece of its copper has while the traces carry a signal, relative to that of a trace: with
+    /// the dielectrics, which is about the capacitance, and without, which is about the inductance. All of it counts as
+    /// positive, so that copper without a net charge doesn't get a 0. Solves on this thread.
+    pub(crate) fn charge_shares(&self) -> Result<Vec<[f64; 2]>, ImpedanceError> {
+        let mesh = self.mesher.mesh(&self.scene).map_err(|why| ImpedanceError::Electrostatic(why.to_string()))?;
+        let vacuum = self.charges_in(mesh.0.with_vacuum_dielectric())?;
+        Ok(self.charges_in(mesh.0)?.into_iter().zip(vacuum).map(|(with, without)| [with, without]).collect())
+    }
+
+    /// See [`Self::charge_shares`].
+    fn charges_in(&self, scene: DiscreteScene2d) -> Result<Vec<f64>, ImpedanceError> {
+        // In a cell of the mesh, up to rounding
+        const EDGE_M: f64 = 1.0e-9;
+        let wrong = |why: ElectrostaticError| ImpedanceError::Electrostatic(why.to_string());
+        let volts = match self.negative {
+            Some(negative) => vec![(self.positive, 0.5), (negative, -0.5)],
+            None => vec![(self.positive, 1.0)],
+        };
+        let solver = SceneSolver::new(scene).map_err(wrong)?;
+        let field = solver.solve_nets_with_floating(self.ground, &volts, &self.floating).map_err(wrong)?;
+        let (scene, copper) = (solver.scene(), &self.layout.copper);
+        let [xs, ys] = [scene.grid().x_lines(), scene.grid().y_lines()];
+        let holds = |c: &CutCopper, [x, y]: [f64; 2]| {
+            let [(from, to), (low, high)] = [c.across_m.into(), self.z_spans[c.layer]];
+            (from - EDGE_M..=to + EDGE_M).contains(&x) && (low - EDGE_M..=high + EDGE_M).contains(&y)
+        };
+        let mut charges = vec![0.0; copper.len()];
+        let nets = [self.ground, self.positive].into_iter().chain(self.negative).chain(self.floating.iter().copied());
+        for (i, j) in nets.flat_map(|net| scene.net_nodes(net).iter().copied()) {
+            if let Some(piece) = copper.iter().position(|c| holds(c, [xs[i], ys[j]])) {
+                charges[piece] += field.node_charge(i, j).abs();
+            }
+        }
+        let signal = copper.iter().position(|c| c.part == CopperPart::Signal).map_or(0.0, |piece| charges[piece]);
+        if signal <= 0.0 {
+            return Err(ImpedanceError::Electrostatic("the trace has no charge".into()));
+        }
+        Ok(charges.into_iter().map(|charge| charge / signal).collect())
     }
 
     /// Its fields, ready to solve on this thread or in the background: `Odd` and `Even` for a pair, else `Signal`.

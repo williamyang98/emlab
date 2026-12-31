@@ -146,6 +146,10 @@ class TraceConfig:
     def target_z0_ohms(self) -> float | None: ...
     @property
     def f_max_hz(self) -> float: ...
+    @property
+    def tolerance(self) -> float:
+        """How much of the impedance may change by ignoring what hardly matters, all at one place together: 0.01 for
+        1 %. With 0, the default, everything is solved. `TracePlan.simplify` says what is ignored."""
 
 class CrossSectionConfig:
     """How the cuts across a trace are placed, and solved in 2D."""
@@ -560,6 +564,22 @@ class SolvedLumped:
     def inductance_h(self) -> float | None:
         """Of a gap."""
 
+class Ignored:
+    """Something that a `TracePlan` leaves out, as it hardly changes the impedance."""
+
+    @property
+    def name(self) -> str: ...
+    @property
+    def reason(self) -> str:
+        """Such as "1.02 mm away, 0.2 %"."""
+    @property
+    def range_m(self) -> tuple[float, float]:
+        """Distance from port 1, both the same for what is at one place."""
+    @property
+    def share(self) -> float:
+        """About how much the impedance changes without it, relative to it. It says nothing about crosstalk, or for a
+        pair about the common mode."""
+
 class TracePlan:
     """What is solved to get the impedance of a trace or a pair, from port 1 to port 2. It is measured on the board
     without solving a field, so it is quick to make and to check."""
@@ -588,6 +608,12 @@ class TracePlan:
         """What loads the trace beside its way."""
     @property
     def caveats(self) -> list[str]: ...
+    @property
+    def ignored(self) -> list[Ignored] | None:
+        """What is ignored, along the trace. `None` before `simplify`."""
+    def simplify(self) -> TracePlan:
+        """The plan without what changes the impedance by less than `TraceConfig.tolerance`. Each cut is solved twice
+        for it. `solve` does it by itself."""
     def solve(self) -> TraceProfileResults:
         """Solves all of it and joins the results, like `analyze_trace`."""
     def cascade(

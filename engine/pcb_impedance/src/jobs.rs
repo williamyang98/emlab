@@ -16,6 +16,7 @@ use crate::{
     cross_section::{CachedSliceImpedance, SliceCache},
     error::ImpedanceError,
     plan::{TracePlan, TraceSegment},
+    score::CutScore,
     solved::SolvedLumped,
 };
 
@@ -51,12 +52,20 @@ pub(crate) struct SolveLumped {
     pub cuts: SliceCache,
 }
 
+/// [`TracePlan::score_cut`] of one of the cross-sections in [`TracePlan::segments`].
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ScoreCut {
+    pub plan: Shared<TracePlan>,
+    pub segment: usize,
+}
+
 /// Lets Web Workers run them, and those of the vias.
 pub fn register_jobs() {
     via_25d::register_jobs();
     job_pool::register_shared::<PcbBoard>();
     job_pool::register_shared::<TracePlan>();
     job_pool::register::<PlanTrace>();
+    job_pool::register::<ScoreCut>();
     job_pool::register::<SolveCut>();
     job_pool::register::<SolveViaCoupling>();
     job_pool::register::<SolveLumped>();
@@ -92,6 +101,19 @@ impl Job for SolveCut {
             return Err(wrong_piece());
         };
         self.plan.solve_cut(cut, &mut SliceCache::new()).map_err(JobError::Failed)
+    }
+}
+
+impl Job for ScoreCut {
+    const NAME: &'static str = "score the copper in a cut";
+    type Output = CutScore;
+    type Error = ImpedanceError;
+
+    fn run(self, _: &JobContext) -> Result<CutScore, JobError<ImpedanceError>> {
+        let Some(TraceSegment::CrossSection(cut)) = self.plan.segments.get(self.segment) else {
+            return Err(wrong_piece());
+        };
+        self.plan.score_cut(cut).map_err(JobError::Failed)
     }
 }
 

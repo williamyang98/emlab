@@ -13,9 +13,10 @@ use crate::{
     config::ProfileConfig,
     cross_section::SliceCache,
     error::ImpedanceError,
-    jobs::{SolveCut, SolveLumped, SolveViaCoupling},
+    jobs::{ScoreCut, SolveCut, SolveLumped, SolveViaCoupling},
     plan::{LumpedKind, LumpedPlan, TracePlan, TraceSegment},
     results::TraceProfileResults,
+    score::{CutScore, PlanScores},
     solved::{SolvedLumped, SolvedSegment, SolvedVia},
     via_plan::ViaJumpPlan,
 };
@@ -128,14 +129,78 @@ enum PathPiece {
     Via(Box<ViaPiece>),
 }
 
+/// Gives everything beside the trace a score, to find what can be ignored.
+struct Scoring {
+    /// For each of [`TracePlan::segments`], which of [`Self::cuts`] looks like it.
+    cut_of: Vec<Option<usize>>,
+    cuts: Vec<Piece<ScoreCut>>,
+    /// For each of [`TracePlan::lumped`].
+    loads: Vec<Piece<SolveLumped>>,
+}
+
+impl Scoring {
+    /// Whether `plan` needs it.
+    fn is_due(plan: &TracePlan) -> bool {
+        plan.features.setup.config.tolerance > 0.0 && plan.features.ignored.is_none()
+    }
+
+    fn start(plan: &Shared<TracePlan>, on_progress: &(impl Fn() + Clone + Send + 'static)) -> Self {
+        let (mut first_of, mut cuts) = (HashMap::new(), Vec::new());
+        let mut cut_of = |(segment, piece): (usize, &TraceSegment)| {
+            let TraceSegment::CrossSection(cut) = piece else { return None };
+            Some(*first_of.entry(cut.signature.clone()).or_insert_with(|| {
+                cuts.push(Piece::start(ScoreCut { plan: plan.clone(), segment }, on_progress.clone()));
+                cuts.len() - 1
+            }))
+        };
+        let cut_of = plan.segments.iter().enumerate().map(&mut cut_of).collect();
+        let load = |lumped| {
+            Piece::start(SolveLumped { plan: plan.clone(), lumped, cuts: SliceCache::new() }, on_progress.clone())
+        };
+        Self { cut_of, cuts, loads: (0..plan.lumped.len()).map(load).collect() }
+    }
+
+    fn n_steps(&self) -> usize {
+        self.cuts.len() + self.loads.len()
+    }
+
+    fn n_done(&self) -> usize {
+        let cuts = self.cuts.iter().filter(|piece| piece.is_solved()).count();
+        cuts + self.loads.iter().filter(|piece| piece.is_solved()).count()
+    }
+
+    /// The scores, once they are all there. Nothing is left of it after that.
+    fn poll(&mut self, plan: &TracePlan) -> Option<PlanScores> {
+        self.cuts.iter_mut().for_each(Piece::update);
+        self.loads.iter_mut().for_each(Piece::update);
+        if self.n_done() < self.n_steps() {
+            return None;
+        }
+        // A cut that can't be solved keeps all of its copper
+        let scores: Vec<Option<CutScore>> = self.cuts.iter_mut().map(|piece| piece.take()?.ok()).collect();
+        let cuts = self.cut_of.iter().map(|cut| scores[(*cut)?].clone()).collect();
+        let loads: Vec<_> = self.loads.iter_mut().filter_map(Piece::take).collect();
+        Some(plan.scores_of(cuts, &loads))
+    }
+}
+
 /// The profile of a trace or pair while it is being solved. [`Self::run`] solves it all, and [`Self::poll`] gives the
 /// results as they come, for a user interface. Dropping it stops what is left.
 ///
 /// Every piece has its own jobs on the [`job_pool`], and they can finish in any order. The results are the same as
 /// one after the other. Cuts, vias and pads need nothing from each other. Branches and gaps use the cuts of the whole
 /// path, so they come after it.
+///
+/// With a [tolerance](pcb_features::TraceConfig::tolerance), what can be ignored is found before all that. [`Self::plan`] is
+/// then another one, without it.
 pub struct TraceAnalysis {
     plan: Shared<TracePlan>,
+    /// While it looks for what can be ignored.
+    scoring: Option<Scoring>,
+    /// How many scores there are, once they are done.
+    n_scored: usize,
+    /// Cuts that are solved already, as the scores needed them.
+    known: SliceCache,
     /// For each of [`TracePlan::segments`]. Empty before the first [`Self::poll`].
     path: Vec<PathPiece>,
     /// For each of [`TracePlan::lumped`].
@@ -172,6 +237,9 @@ impl TraceAnalysis {
             beside: plan.lumped.iter().map(|_| Piece::Waiting).collect(),
             segments: Vec::new(),
             lumped: Vec::new(),
+            scoring: None,
+            n_scored: 0,
+            known: SliceCache::new(),
             plan: Shared::new(plan),
         }
     }
@@ -201,7 +269,17 @@ impl TraceAnalysis {
 
     /// How many things there are to solve.
     fn n_steps(&self) -> usize {
-        self.plan.segments.len() + self.plan.lumped.len()
+        let n_scores = self.scoring.as_ref().map_or(self.n_scored, Scoring::n_steps);
+        n_scores + self.plan.segments.len() + self.plan.lumped.len()
+    }
+
+    /// Goes on with the plan without what `scores` found to be small.
+    fn ignore_small(&mut self, scores: &PlanScores) -> Result<(), ImpedanceError> {
+        let simple = self.plan.ignoring(self.plan.small_ones(scores))?;
+        self.known = self.plan.cuts_solved_by(scores, &simple);
+        self.beside = simple.lumped.iter().map(|_| Piece::Waiting).collect();
+        self.plan = Shared::new(simple);
+        Ok(())
     }
 
     /// The part that is done, from 0 to 1.
@@ -212,7 +290,8 @@ impl TraceAnalysis {
             PathPiece::SameAs(_) => false,
         });
         let beside = self.beside.iter().filter(|piece| piece.is_solved());
-        let done = self.segments.len() + solved_ahead.count() + beside.count();
+        let scored = self.scoring.as_ref().map_or(self.n_scored, Scoring::n_done);
+        let done = scored + self.segments.len() + solved_ahead.count() + beside.count();
         done as f32 / self.n_steps().max(1) as f32
     }
 
@@ -238,7 +317,11 @@ impl TraceAnalysis {
 
     /// Solves everything on this thread, one after the other.
     pub fn run_here(mut self) -> Result<TraceProfileResults, ImpedanceError> {
-        let (plan, mut cuts) = (self.plan.clone(), SliceCache::new());
+        if Scoring::is_due(&self.plan) {
+            let scores = self.plan.score();
+            self.ignore_small(&scores)?;
+        }
+        let (plan, mut cuts) = (self.plan.clone(), self.known.clone());
         self.segments.clear();
         self.lumped.clear();
         for segment in &plan.segments {
@@ -257,6 +340,13 @@ impl TraceAnalysis {
     ///
     /// A gap changes the impedance of the cuts over it, which is that without the detour until then.
     pub fn poll(&mut self, on_progress: impl Fn() + Clone + Send + 'static) -> Result<bool, ImpedanceError> {
+        if Scoring::is_due(&self.plan) {
+            let scoring = self.scoring.get_or_insert_with(|| Scoring::start(&self.plan, &on_progress));
+            let Some(scores) = scoring.poll(&self.plan) else { return Ok(false) };
+            self.n_scored = scoring.n_steps();
+            self.scoring = None;
+            self.ignore_small(&scores)?;
+        }
         if self.path.is_empty() {
             self.start_path(&on_progress);
         }
@@ -285,7 +375,7 @@ impl TraceAnalysis {
         while let Some(solved) = self.beside.get_mut(self.lumped.len()).and_then(Piece::take) {
             self.lumped.push(solved);
         }
-        Ok(self.segments.len() + self.lumped.len() == self.n_steps())
+        Ok(self.segments.len() == self.plan.segments.len() && self.lumped.len() == self.plan.lumped.len())
     }
 
     fn push_segment(&mut self, solved: Result<SolvedSegment, ImpedanceError>) -> Result<(), ImpedanceError> {
@@ -310,7 +400,10 @@ impl TraceAnalysis {
                     Some(&earlier) => PathPiece::SameAs(earlier),
                     None => {
                         first_of.insert(&cut.signature, i);
-                        PathPiece::Cut(Piece::start(SolveCut { plan, segment: i }, on_progress.clone()))
+                        PathPiece::Cut(match self.known.get(&cut.signature) {
+                            Some(solved) => Piece::Solved(Some(Ok(*solved))),
+                            None => Piece::start(SolveCut { plan, segment: i }, on_progress.clone()),
+                        })
                     }
                 },
             });

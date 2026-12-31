@@ -8,6 +8,7 @@ use pcb_import::{
     FeatureRole, PcbBoard,
     geometry::{CutInterval, hypot2, intersect_layer_cut, intersect_trace_cut},
 };
+use pcb_stackup::PcbStackup;
 
 use crate::{error::FeatureError, reference::ReferenceNets};
 
@@ -92,6 +93,13 @@ fn closest_ground(copper: &[CutCopper], signal_layer: usize) -> [Option<usize>; 
     [(0..signal_layer).rev().find(|&row| is_ground(row)), (signal_layer + 1..=last).find(|&row| is_ground(row))]
 }
 
+/// How far two pieces are apart (metres). `spans` are the heights of the stackup rows.
+fn gap_between(a: &CutCopper, b: &CutCopper, spans: &[(f64, f64)]) -> f64 {
+    let beside = (a.across_m[0] - b.across_m[1]).max(b.across_m[0] - a.across_m[1]).max(0.0);
+    let [a, b] = [spans[a.layer], spans[b.layer]];
+    hypot2(beside, (a.0 - b.1).max(b.0 - a.1).max(0.0))
+}
+
 /// The net of the copper closest to a single trace, if that is another signal, and no ground is straight above or
 /// below. `spans` are the heights of the stackup rows.
 fn borrowed_ground(copper: &[CutCopper], signal_layer: usize, spans: &[(f64, f64)]) -> Option<String> {
@@ -100,11 +108,7 @@ fn borrowed_ground(copper: &[CutCopper], signal_layer: usize, spans: &[(f64, f64
         return None;
     }
     let line = copper.iter().find(|c| c.part == CopperPart::Signal)?;
-    let away_m = |c: &CutCopper| {
-        let beside = (c.across_m[0] - line.across_m[1]).max(line.across_m[0] - c.across_m[1]).max(0.0);
-        let [a, b] = [spans[c.layer], spans[line.layer]];
-        hypot2(beside, (a.0 - b.1).max(b.0 - a.1).max(0.0))
-    };
+    let away_m = |c: &CutCopper| gap_between(c, line, spans);
     let held = copper.iter().filter(|c| match c.part {
         CopperPart::Ground => true,
         CopperPart::Other => c.net != line.net,
@@ -122,6 +126,35 @@ fn is_line(copper: &[CutInterval], index: usize, net: &str) -> bool {
     let beside = |iv: &CutInterval| iv.u0.max(-iv.u1).max(0.0);
     let legs = copper.iter().enumerate().filter(|(_, iv)| iv.net.as_deref() == Some(net));
     legs.min_by(|a, b| beside(a.1).total_cmp(&beside(b.1))).is_some_and(|(i, _)| i == index)
+}
+
+/// The nets of the floating ones of `copper`, each once.
+fn floating_nets(copper: &[CutCopper]) -> Vec<String> {
+    let mut nets: Vec<String> = Vec::new();
+    for net in copper.iter().filter(|c| c.part == CopperPart::Floating).filter_map(|c| c.net.as_ref()) {
+        if !nets.contains(net) {
+            nets.push(net.clone());
+        }
+    }
+    nets
+}
+
+/// `floating` are the [`floating_nets`] of `copper`.
+fn signature_of(layer: usize, half_width_m: f64, copper: &[CutCopper], floating: &[String]) -> SliceSignature {
+    let is_line = |c: &&CutCopper| matches!(c.part, CopperPart::Signal | CopperPart::Partner);
+    let lines = copper.iter().filter(is_line).map(|c| c.across_m);
+    let reach_m = lines.fold(0.0_f64, |reach_m, [from, to]| reach_m.max(-from).max(to));
+    let intervals = copper.iter().map(|c| {
+        let tag = match c.part {
+            CopperPart::Signal => 1,
+            CopperPart::Partner => 2,
+            CopperPart::Floating => 3 + floating.iter().position(|net| Some(net) == c.net.as_ref()).unwrap_or(0) as u8,
+            CopperPart::Ground | CopperPart::Other => 0,
+        };
+        let [from, to] = c.across_m.map(|at| edge_key(at, reach_m));
+        (c.layer, tag, from, to)
+    });
+    SliceSignature { layer, half_width_um: (half_width_m * 1e6).round() as i64, intervals: intervals.collect() }
 }
 
 /// How far a cut has to reach to each side of its centre (metres), from all the copper within
@@ -221,6 +254,48 @@ pub struct CutLayout {
     pub signature: SliceSignature,
 }
 
+/// Where a [`CutCopper`] is, seen from the trace.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CutPlace {
+    /// From the closest trace (metres).
+    pub away_m: f64,
+    /// Stackup row of the ground straight above or below the traces that it is beyond.
+    pub behind: Option<usize>,
+}
+
+impl CutLayout {
+    /// Where one of [`Self::copper`] is. `stackup` is that of its board.
+    pub fn place_of(&self, copper: &CutCopper, stackup: &PcbStackup) -> CutPlace {
+        let spans = stackup.z_spans_from_bottom();
+        let is_line = |c: &&CutCopper| matches!(c.part, CopperPart::Signal | CopperPart::Partner);
+        let away_m = self.copper.iter().filter(is_line).map(|line| gap_between(copper, line, &spans)).fold(f64::INFINITY, f64::min);
+        let above = self.ground_above.filter(|&row| copper.layer < row);
+        CutPlace { away_m, behind: above.or(self.ground_below.filter(|&row| copper.layer > row)) }
+    }
+
+    /// The same cut without the pieces of [`Self::copper`] at these places in it. `stackup` is that of its board.
+    ///
+    /// It stays as wide as it is. The traces themselves can't be left out.
+    pub fn without(&self, pieces: &[usize], stackup: &PcbStackup) -> Self {
+        let is_line = |c: &CutCopper| matches!(c.part, CopperPart::Signal | CopperPart::Partner);
+        let kept = self.copper.iter().enumerate().filter(|(i, c)| is_line(c) || !pieces.contains(i));
+        let copper: Vec<CutCopper> = kept.map(|(_, c)| c.clone()).collect();
+        let floating = floating_nets(&copper);
+        let [ground_above, ground_below] = closest_ground(&copper, self.layer);
+        let is_left = |net: &&String| copper.iter().any(|c| c.net.as_ref() == Some(net));
+        Self {
+            signature: signature_of(self.layer, self.half_width_m, &copper, &floating),
+            borrowed_ground: borrowed_ground(&copper, self.layer, &stackup.z_spans_from_bottom()),
+            references_seen: self.references_seen.iter().filter(is_left).cloned().collect(),
+            ground_above,
+            ground_below,
+            floating,
+            copper,
+            ..self.clone()
+        }
+    }
+}
+
 /// Measures the cut along `line`, up to `widest_m` to each side of its centre. It is narrower with ground right above or
 /// below the trace.
 pub fn measure_cut(
@@ -276,9 +351,7 @@ fn measure(
         SignalNets::Differential { pos, neg } => [Some(pos), Some(neg)],
     };
     let mut copper: Vec<CutCopper> = Vec::new();
-    // What each piece is, for the signature
-    let mut tags: Vec<u8> = Vec::new();
-    let (mut floating, mut references_seen): (Vec<String>, Vec<String>) = Default::default();
+    let mut references_seen: Vec<String> = Vec::new();
     for (row, intervals) in &mut on_layers {
         intervals.retain(|iv| iv.u1 > -half_width_m + 1.0e-9 && iv.u0 < half_width_m - 1.0e-9);
         for iv in intervals.iter_mut() {
@@ -289,17 +362,12 @@ fn measure(
         };
         for (k, iv) in intervals.iter().enumerate() {
             let other_net = iv.net.as_deref().filter(|net| !nets.names().any(|signal| signal == *net));
-            let (part, tag) = if is_trace(k, positive) {
-                (CopperPart::Signal, 1)
+            let part = if is_trace(k, positive) {
+                CopperPart::Signal
             } else if is_trace(k, negative) {
-                (CopperPart::Partner, 2)
-            } else if let Some(net) = other_net.filter(|net| references.floats(net)) {
-                let known = floating.iter().position(|name| name == net);
-                let index = known.unwrap_or_else(|| {
-                    floating.push(net.to_owned());
-                    floating.len() - 1
-                });
-                (CopperPart::Floating, 3 + index as u8)
+                CopperPart::Partner
+            } else if other_net.is_some_and(|net| references.floats(net)) {
+                CopperPart::Floating
             } else {
                 if let Some(net) = other_net.filter(|net| references.holds(net))
                     && !references_seen.iter().any(|name| name == net)
@@ -307,11 +375,10 @@ fn measure(
                     references_seen.push(net.to_owned());
                 }
                 let is_ground = references.holds_copper(iv.net.as_deref(), iv.role);
-                (if is_ground { CopperPart::Ground } else { CopperPart::Other }, 0)
+                if is_ground { CopperPart::Ground } else { CopperPart::Other }
             };
             let across_m = [iv.u0, iv.u1];
             copper.push(CutCopper { layer: *row, net: iv.net.clone(), role: iv.role, part, across_m });
-            tags.push(tag);
         }
     }
 
@@ -332,17 +399,8 @@ fn measure(
         let gap_m = if middle(first) < middle(second) { second[0] - first[1] } else { first[0] - second[1] };
         gap_m.max(0.0)
     });
-    let [low, high] = second.map_or(first, |second| [first[0].min(second[0]), first[1].max(second[1])]);
-    let reach_m = high.max(-low);
-    let keys = copper.iter().zip(tags).map(|(c, tag)| {
-        let [from, to] = c.across_m.map(|at| edge_key(at, reach_m));
-        (c.layer, tag, from, to)
-    });
-    let signature = SliceSignature {
-        layer: signal_layer,
-        half_width_um: (half_width_m * 1e6).round() as i64,
-        intervals: keys.collect(),
-    };
+    let floating = floating_nets(&copper);
+    let signature = signature_of(signal_layer, half_width_m, &copper, &floating);
     let [ground_above, ground_below] = closest_ground(&copper, signal_layer);
     let borrowed_ground = borrowed_ground(&copper, signal_layer, &board.stackup.z_spans_from_bottom());
     Ok(CutLayout {

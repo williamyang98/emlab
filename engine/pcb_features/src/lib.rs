@@ -11,6 +11,7 @@
 //!    and the openings that it crosses.
 //! 6. [`TraceFeatures`] are made from it: the lines, vias, stubs and gaps in the planes, ready to be solved.
 //! 7. [`Structures`] say which elements each of those was made from, and which copper of the signal none of them has.
+//! 8. [`Ignored`] is what a solver found to have too little effect. It stays in the features, with how much it would change.
 //!
 //! Everything is public and can be saved as JSON, so a script can change what was found, or make it without a board file.
 //! No solver is known here. `pcb_impedance` and `pcb_3d` solve the features, each in its own way.
@@ -20,6 +21,7 @@ pub mod element_id;
 pub mod elements;
 pub mod error;
 pub mod features;
+pub mod ignored;
 mod net_graph;
 pub mod openings;
 pub mod path;
@@ -33,11 +35,12 @@ pub mod structures;
 pub mod stubs;
 pub mod via;
 
-pub use cut::{CopperPart, CutCopper, CutLayout, CutLine, SignalNets, SliceSignature, measure_cut};
+pub use cut::{CopperPart, CutCopper, CutLayout, CutLine, CutPlace, SignalNets, SliceSignature, measure_cut};
 pub use element_id::{ElementId, Source};
 pub use elements::{AreaKind, CopperArea, ElementKind, Elements, NearMiss, PlaneAt, TraceSegment, Via, ViaPad};
 pub use error::FeatureError;
 pub use features::{LineFeature, TraceFeatures, WayFeature};
+pub use ignored::{Ignored, IgnoredPart};
 pub use openings::{Opening, OpeningName, Plane, PlaneName, Region};
 pub use path::{
     Branch, BranchPiece, PathCoverage, PathPad, TracePath, TracePathItem, TraceSpan, ViaJump, extract_path_between,

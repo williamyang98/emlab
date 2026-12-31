@@ -16,6 +16,7 @@ use pcb_3d::{
 use pcb_features::{
     CopperPart, CutCopper, CutLine, ElementId, Elements, FeatureError, Met, PathCoverage, Patterns, PortPlaces, ReferenceNets,
     Route, SignalNets, StructureKind, Structures, StubKind, TraceConfig, TraceFeatures, TraceSetup, extract_trace_path,
+    ignored::{IgnoredStretch, stretches_of},
     net_pins, plane_nets, reference_nets,
 };
 use pcb_impedance::{
@@ -404,6 +405,7 @@ impl PyTraceConfig {
                 "branches" => cfg.branches = value.extract()?,
                 "target_z0_ohms" => cfg.target_z0_ohms = value.extract()?,
                 "f_max_hz" => cfg.f_max_hz = value.extract()?,
+                "tolerance" => cfg.tolerance = value.extract()?,
                 _ => return Ok(false),
             }
             Ok(true)
@@ -452,6 +454,10 @@ impl PyTraceConfig {
     #[getter]
     fn f_max_hz(&self) -> f64 {
         self.inner.f_max_hz
+    }
+    #[getter]
+    fn tolerance(&self) -> f64 {
+        self.inner.tolerance
     }
 
     fn __repr__(&self) -> String {
@@ -1417,6 +1423,23 @@ impl PySolvedViaJump {
     }
 }
 
+/// Something that a [`PyTracePlan`] leaves out, as it hardly changes the impedance.
+#[pyclass(name = "Ignored", module = "em_lab.pcb_import", frozen, get_all)]
+pub struct PyIgnored {
+    name: String,
+    reason: String,
+    range_m: (f64, f64),
+    share: f64,
+}
+
+#[pymethods]
+impl PyIgnored {
+    fn __repr__(&self) -> String {
+        let text = |value: &str| format!("{value:?}");
+        class_repr("Ignored", &[("name", text(&self.name)), ("reason", text(&self.reason))])
+    }
+}
+
 /// What a pad, branch or gap adds to the trace.
 #[pyclass(name = "SolvedLumped", module = "em_lab.pcb_import", frozen, from_py_object)]
 #[derive(Clone)]
@@ -1538,6 +1561,28 @@ impl PyTracePlan {
     #[getter]
     fn caveats(&self) -> Vec<String> {
         self.inner.plan.caveats.clone()
+    }
+
+    /// What is ignored, along the trace. `None` before [`Self::simplify`].
+    #[getter]
+    fn ignored(&self) -> Option<Vec<PyIgnored>> {
+        let plan = &self.inner.plan;
+        let ignored = plan.features.ignored.as_deref()?;
+        let one = |one: &IgnoredStretch| PyIgnored {
+            name: one.name(&plan.board, &plan.features),
+            reason: one.most.reason(&plan.board),
+            range_m: one.range_m.into(),
+            share: one.most.share,
+        };
+        Some(stretches_of(ignored).iter().map(one).collect())
+    }
+
+    /// The plan without what changes the impedance by less than the tolerance of its config.
+    fn simplify(&self, py: Python<'_>) -> PyResult<Self> {
+        let plan = &self.inner.plan;
+        let simple = py.detach(|| plan.ignoring(plan.small_ones(&plan.score())));
+        let plan = simple.map_err(|e| value_err(e.to_string()))?;
+        Ok(Self { inner: Arc::new(PlanOfPieces { plan, cache: Mutex::default() }) })
     }
 
     /// Solves all of it and joins the results.
@@ -2105,6 +2150,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyViaJumpPlan>()?;
     m.add_class::<PyViaLayerPlan>()?;
     m.add_class::<PyLumpedPlan>()?;
+    m.add_class::<PyIgnored>()?;
     m.add_class::<PySolvedCrossSection>()?;
     m.add_class::<PySolvedViaJump>()?;
     m.add_class::<PySolvedLumped>()?;

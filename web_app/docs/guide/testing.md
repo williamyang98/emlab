@@ -100,6 +100,8 @@ SAVE_RESULTS=1 cargo test --release -p pcb_impedance --test saved_results
 
 `engine/pcb_features/tests/elements.rs` does the same for the pieces that whole boards are made of. `route.rs` has what the signal meets on its way. If several tests fail, look at the elements first, then at the route, and then at `structures.rs`, which has what each part of a trace was made from. Each is found from the one before.
 
+`engine/pcb_impedance/tests/ignored.rs` checks what is ignored: the score of each piece of copper against solving without it, and that three traces of a real board stay within the tolerance.
+
 ### The list of validation tests
 
 `engine/test_catalog` has one list of all validation tests: the 3D scenarios, the 2D ones, the vias, traces on boards and lines in several solvers (`engine/board_scenarios`), and what checks the job pool. `cargo test`, `bench_scenarios` and the [Tests page](#the-tests-page) take the tests from it, so none is defined twice. It doesn't depend on any UI:

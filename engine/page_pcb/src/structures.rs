@@ -12,14 +12,14 @@ use super::{
     PageSubTab, PcbImportPage, count,
     draw::BoardColors,
     elements::{Found, Kind, Level},
-    levels::{MissRow, Wanted, facts_ui, layer_name, list_ui, near_misses_ui, place, short_name, view_around},
+    levels::{MissRow, Wanted, draw_near_miss, facts_ui, layer_name, list_ui, near_misses_ui, place, short_name, view_around},
     overlay::BoardView,
     route::{along_text, mm, stub_name},
     search::Bounds,
 };
 use pcb_features::{
     ElementId, OverOpening, Part, PartRole, Rest, Structure, StructureId, StructureKind, Structures, StubKind, TraceConfig,
-    TraceFeatures, TraceSetup, WayFeature,
+    TraceFeatures, TraceSetup, WayFeature, ignored::{IgnoredStretch, stretches_of},
 };
 use pcb_import::PcbBoard;
 use pcb_stackup::PcbStackup;
@@ -90,6 +90,8 @@ pub(super) enum InTrace {
     Opening(usize),
     /// One of [`Structures::rest`].
     Rest(usize),
+    /// One of the stretches of what the impedance was solved without, see [`PcbImportPage::ignored`].
+    Ignored(usize),
 }
 
 /// The structures of the trace that is chosen, and what was picked of them.
@@ -106,6 +108,11 @@ pub(super) struct StructureView {
 impl StructureView {
     pub(super) fn clear_selection(&mut self) {
         self.selected = None;
+    }
+
+    /// Clears the selection if it is of a profile that isn't the newest any more.
+    pub(super) fn forget_ignored(&mut self) {
+        self.selected = self.selected.filter(|one| !matches!(one, InTrace::Ignored(_)));
     }
 
     pub(super) fn found(&self) -> Option<&FoundStructures> {
@@ -293,6 +300,10 @@ impl PcbImportPage {
                 let rest = found.structures.rest.get(i)?;
                 Some(short_name(&self.board, self.levels.found()?, rest.element))
             }
+            InTrace::Ignored(i) => {
+                let (features, stretches) = self.ignored()?;
+                Some(self.ignored_text(features, stretches.get(i)?))
+            }
         }
     }
 
@@ -302,6 +313,45 @@ impl PcbImportPage {
             InTrace::Structure(_) => None,
             InTrace::Opening(i) => found.features.openings.get(i)?.role.reason().map(str::to_owned),
             InTrace::Rest(i) => found.structures.rest.get(i).map(|rest| rest.reason.to_string()),
+            InTrace::Ignored(_) => None,
+        }
+    }
+
+    /// What the impedance of the chosen trace was solved without, along the trace. `None` if it isn't solved like that now.
+    fn ignored(&self) -> Option<(&TraceFeatures, Vec<IgnoredStretch>)> {
+        let solved = self.solved().filter(|solved| solved.inputs.nets == self.profile_inputs().nets)?;
+        let features = solved.features.as_deref().filter(|_| !self.is_outdated(solved))?;
+        Some((features, stretches_of(features.ignored.as_deref()?)))
+    }
+
+    fn ignored_text(&self, features: &TraceFeatures, one: &IgnoredStretch) -> String {
+        format!("{} · {}", along_text(one.range_m), one.name(&self.board, features))
+    }
+
+    /// Everything that was too small to be solved, and why.
+    pub(super) fn ignored_ui(&mut self, ui: &mut egui::Ui) {
+        let rows: Vec<(String, String, Option<[f64; 2]>)> = self.ignored().map_or_else(Vec::new, |(features, stretches)| {
+            let row = |one: &IgnoredStretch| {
+                let middle = features.place_of(&one.most).map(|([a, b], _)| [0, 1].map(|k| 0.5 * (a[k] + b[k])));
+                (self.ignored_text(features, one), one.most.reason(&self.board), middle)
+            };
+            stretches.iter().map(row).collect()
+        });
+        let none = if self.config.trace.tolerance == 0.0 {
+            "Everything is solved. Set Ignore below on the Impedance tab to leave out what hardly matters."
+        } else if self.ignored().is_some() {
+            "Nothing is small enough."
+        } else {
+            "Calculate the impedance to see what it can do without."
+        };
+        let selected = match self.levels.structures.selected {
+            Some(InTrace::Ignored(i)) => Some(i),
+            _ => None,
+        };
+        let shown = rows.iter().map(|(name, reason, at)| MissRow { name: name.clone(), reason, at: at.unwrap_or_default() });
+        if let Some((i, at)) = near_misses_ui(ui, "Ignored", shown, selected, none) {
+            self.focus = Some(view_around(at));
+            self.levels.structures.selected = Some(InTrace::Ignored(i));
         }
     }
 
@@ -311,7 +361,7 @@ impl PcbImportPage {
             let found = self.levels.structures.found()?;
             let text = self.in_trace_text(found, one)?;
             return Some(match one {
-                InTrace::Structure(_) => text,
+                InTrace::Structure(_) | InTrace::Ignored(_) => text,
                 _ => format!("{text} · in no structure"),
             });
         }
@@ -359,6 +409,7 @@ impl PcbImportPage {
             InTrace::Rest(i) => {
                 found.structures.rest.get(i).map(|rest| part(rest.element, rest.share)).into_iter().collect()
             }
+            InTrace::Ignored(_) => Vec::new(),
         }
     }
 
@@ -388,6 +439,21 @@ impl PcbImportPage {
             for part in Self::parts_of(found, elements, one) {
                 self.mark_part(painter, view, elements, part.element, part.share, Stroke::new(width, color));
             }
+        }
+        if let Some(InTrace::Ignored(i)) = view_of.selected {
+            self.draw_ignored(painter, colors, view, i);
+        }
+    }
+
+    /// Where the cut across the trace goes through copper that is ignored, or a circle around a pad or branch.
+    fn draw_ignored(&self, painter: &Painter, colors: &BoardColors, view: &BoardView<'_>, i: usize) {
+        let place = self.ignored().and_then(|(features, stretches)| features.place_of(&stretches.get(i)?.most));
+        let Some((ends, row)) = place else { return };
+        let z = self.board.stackup.z_spans_from_bottom().get(row).map_or(0.0, |span| span.1);
+        if ends[0] == ends[1] {
+            draw_near_miss(painter, colors, view, ends[0], z);
+        } else if let Some(points) = view.project_all(&ends, z) {
+            painter.line_segment([points[0], points[1]], Stroke::new(5.0, colors.plane_gap));
         }
     }
 
@@ -461,6 +527,11 @@ impl PcbImportPage {
             InTrace::Structure(id) => found.structure(id)?.at,
             InTrace::Opening(i) => found.features.openings.get(i)?.at,
             InTrace::Rest(_) => [f64::NAN; 2],
+            InTrace::Ignored(i) => {
+                let (features, stretches) = self.ignored()?;
+                let ([a, b], _) = features.place_of(&stretches.get(i)?.most)?;
+                [0, 1].map(|k| 0.5 * (a[k] + b[k]))
+            }
         };
         let parts = Self::parts_of(found, elements, one);
         let own = parts.iter().filter(|part| part.role != PartRole::ReturnVia);
@@ -523,6 +594,18 @@ impl PcbImportPage {
                 ]);
             }
             InTrace::Rest(_) => facts.push(("Why", Self::reason(found, one)?)),
+            InTrace::Ignored(i) => {
+                let (features, stretches) = self.ignored()?;
+                let one = stretches.get(i)?;
+                let ([a, b], row) = features.place_of(&one.most)?;
+                facts.extend([
+                    ("What", one.name(&self.board, features)),
+                    ("Why", one.most.reason(&self.board)),
+                    ("From port 1", along_text(one.range_m)),
+                    ("Layer", on(row)),
+                    ("Place", place([0, 1].map(|k| 0.5 * (a[k] + b[k])))),
+                ]);
+            }
         }
         Some(facts)
     }
@@ -578,6 +661,7 @@ impl PcbImportPage {
         };
         let title = match one {
             InTrace::Structure(id) => found.structure(id).map_or("Structure", |one| kind_names(one.kind)[0]),
+            InTrace::Ignored(_) => "Ignored",
             _ => "In No Structure",
         };
         ui::title_bar(ui, title, |ui| {

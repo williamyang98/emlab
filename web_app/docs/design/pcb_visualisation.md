@@ -134,6 +134,7 @@ The Board Inspector and the Impedance tab share one board view and the tabs besi
   - Distances on the page are from the start of the trace, with the height of its vias, as in the plots. `Ports` stores them without vias, as `TraceConfig::range_m`.
   - The structures are those between the ports, with the settings of the Impedance tab. Each has a colour for its kind, and leads down to its elements. A click on the board finds the elements there first, and then the structure that has them, or that share of a segment.
   - What no structure has is grey on the board, and has the reason in the list `In No Structure`.
+  - What the impedance was solved without is in the list `Ignored`, if `Ignore below` on the Impedance tab isn't 0. A click marks where it is. The list is empty if the results are outdated.
   - Each level keeps what is selected on it, so that one can go down from a pair to a segment and back.
 - A via or piece of copper that is picked also has a frame, because its whole net is highlighted.
 

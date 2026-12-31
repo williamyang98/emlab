@@ -6,9 +6,8 @@ imported board, in levels that can each be tested and looked at alone. How it wo
 
 What the page of the app still lacks is in [PCB Import](./pcb_import), and new solvers are in [Solvers for Traces on Boards](./trace_solvers).
 
-**How to use this page:** first it says how a board is read, and what may be left out. Then comes the work, in order: do the first
-step that is left, and delete it in the commit that finishes it. If it turns out differently than planned, change those after it in the
-same commit.
+**How to use this page:** first it says how a board is read, and what may be left out. Then comes the work. Delete an addition in the commit
+that finishes it. If it turns out differently than planned, change the others in the same commit.
 
 ## Five levels
 
@@ -157,27 +156,29 @@ trace of 0.34 mm that is h = 0.2 mm above its plane:
 
 2D takes everything to go on forever along the trace, so for something short these are the most it can do.
 
-1. **Find, score, simplify.** These are three steps, and each hands over a public type.
+[Trace Impedance](../design/trace_impedance#ignore-what-hardly-matters) says how a score is made. All but the seventh rule are followed today.
+
+1. **Find, score, simplify.** These are three steps, and each hands over a public type: `TraceFeatures`, `PlanScores`, and `TraceFeatures` again.
 2. **Nothing disappears.** What is ignored stays in the features, with its score and the reason, such as "1 mm away, 0.2 %". It can
    be brought back.
-3. **One tolerance**, 1 % to begin with, and not a limit for each kind. It is for all that is ignored at one place together, as small
-   effects add up. With a tolerance of 0, nothing is ignored, and the results are those of today.
+3. **One tolerance**, and not a limit for each kind. It is for all that is ignored at one place together, as small
+   effects add up. With a tolerance of 0, nothing is ignored.
 4. **Short things count for what a pulse sees of them.** The gap of the demo board is 138 Ω, but 2 mm long, and the TDR curve only gets
    to 88.6 Ω.
 5. **Decide it for each place, and not for the board.** What is behind a closed plane can't matter. At a gap, at the edge of a plane and
    at a via, the same layer can.
 6. **A guard only shields together with a plane.** Without one, what is beyond the guard stays.
 7. **Ground has to be connected.** Copper with the name of ground counts as ground if vias tie it to a plane often enough. A tenth
-   of a wavelength is the usual rule, 0.75 mm at 20 GHz in FR-4. Otherwise it stays, with a caveat.
+   of a wavelength is the usual rule, 0.75 mm at 20 GHz in FR-4. Otherwise it stays, with a caveat. Today only the name counts, see
+   [Fences and guards](#fences-and-guards).
 8. **The score is for one question.** What hardly changes the impedance can still matter for crosstalk, or turn part of a pair's signal
    into its common mode. So the score says what it is for.
 
 ## How the work goes
 
-**Upwards, one level at a time.** The steps up to Structures put what is found today on the new levels, and change no result. What changes
-results comes after them, each as a small addition that goes up through the levels.
+All five levels and the score are there, and changed no result. What is left are small additions, and each goes up through the levels.
 
-A level is done when
+What an addition does on a level is done when
 
 1. the small boards made for it pass, also those that only just fail,
 2. what it finds on the demo boards and the Olimex board is saved, and compared in a test,
@@ -190,20 +191,6 @@ levels below are right, the mistake is in the newest one.
 
 **A change of the results has a commit of its own**, with the numbers before and after. The saved results are of ten traces, and only see
 what those have. If a step touches something that none of them has, add a trace with it first.
-
-## Steps
-
-### Score and ignore
-
-- **What:** a score for each structure and for the copper beside it, the tolerance in `TraceConfig`, and the list of what is ignored
-  in `TraceFeatures`.
-- **To check first:** the charge on each piece of copper may show how much it matters, so that one solve scores them all. Compare that
-  with solving each case of the [table](#rules-for-what-to-ignore) with and without the piece. If it isn't close, use the distance in heights
-  over the plane.
-- **Where:** a score that needs a solver belongs in `pcb_impedance`, as `pcb_features` knows none. One from distances can be in
-  `engine/pcb_features/src/cut.rs`, beside `needed_half_width_m`, which already leaves out what is far away.
-- **Done when** each ignored piece has a reason, the traces of the Olimex board stay within the tolerance of their results without it,
-  and a tolerance of 0 gives exactly those of today.
 
 ## Additions
 
@@ -277,7 +264,8 @@ A guard counts as ground by its name alone, also without a single via.
 
 ## Open questions
 
-- **Is 1 % the right tolerance?** Board makers often promise 10 % or 5 %, so more may do, but the errors of the solver come on top.
-  *For the score.*
+- **Should something be ignored by default?** The tolerance is 0, as the score costs more than it saves: each 2D cut is solved twice for it,
+  and as many different cuts are left. It pays off where one solve is slow. With 1 %, the largest change on three traces of the
+  Olimex board was 0.65 %. *For the first solver that takes minutes.*
 - **Where does what is beside a line go?** It could be a list beside `way`, each with its stretch, or be part of a line. A guard can run past
   several lines, which speaks for the list. *For Structures.*

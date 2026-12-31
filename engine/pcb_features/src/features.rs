@@ -10,6 +10,7 @@ use crate::{
     element_id::ElementId,
     elements::Elements,
     error::FeatureError,
+    ignored::Ignored,
     openings::PlaneName,
     path::{TracePathItem, TraceSpan},
     plane_gaps::{OpeningRole, OverOpening, PlaneGap, gaps_of},
@@ -40,6 +41,10 @@ pub struct TraceFeatures {
     /// Everywhere that the closest plane above or below the trace is open, and what that is: one of the gaps, the antipad of a
     /// via, or why it is neither.
     pub openings: Vec<OverOpening>,
+    /// What isn't solved, as it changes the impedance by less than [`TraceConfig::tolerance`](crate::TraceConfig::tolerance).
+    /// Remove one to have it solved again. `None` if nothing got a score yet.
+    #[serde(default)]
+    pub ignored: Option<Vec<Ignored>>,
     /// With the height of its vias (metres).
     pub total_length_m: f64,
 }
@@ -169,6 +174,7 @@ impl TraceFeatures {
             stubs,
             plane_gaps,
             openings,
+            ignored: None,
             total_length_m: route.length_m,
         }
     }

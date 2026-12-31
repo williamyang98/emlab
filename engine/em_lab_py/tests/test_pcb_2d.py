@@ -649,6 +649,26 @@ def test_structures_name_what_they_were_made_from() -> None:
     assert ("trace", "not between the ports") in moved.rest
 
 
+def test_a_plan_can_ignore_what_hardly_matters() -> None:
+    board = pcb_import.PcbBoard.demo_4layer_single_ended()
+    cuts = pcb_import.CrossSectionConfig(sample_step_m=2 * MM)
+    plan = pcb_import.plan_trace(board, "SIG1", pcb_import.TraceConfig(tolerance=0.01), cuts)
+    assert plan.ignored is None
+    simple = plan.simplify()
+    assert simple.ignored
+    first = simple.ignored[0]
+    assert (first.name, first.reason) == ("GND on In2.Cu", "behind the plane on In1.Cu, below 0.01 %")
+    assert first.range_m == pytest.approx((0.0, 3 * MM), abs=0.1 * MM) and 0 <= first.share < 1e-4
+    copper = [sum(len(cut.copper) for cut in one.cross_sections) for one in (plan, simple)]
+    assert copper[1] < copper[0]
+
+    everything = pcb_import.analyze_trace(board, "SIG1", None, cuts)
+    assert simple.solve().mean_ohms == pytest.approx(everything.mean_ohms, rel=0.01)
+    assert simple.solve().mean_ohms == pytest.approx(plan.solve().mean_ohms, rel=1e-9)
+    with pytest.raises(ValueError, match="0 to 20 %"):
+        pcb_import.plan_trace(board, "SIG1", pcb_import.TraceConfig(tolerance=0.5))
+
+
 def test_trace_between_chosen_pins() -> None:
     fixture = Path(__file__).parents[3] / "data/boards/olimex_esp32_poe_m2/gerbers"
     board = pcb_import.PcbBoard.from_gerber_dir(fixture)

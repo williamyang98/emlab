@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 use pcb_features::{
-    CutLayout, CutLine, FeatureError, LineFeature, PathCoverage, PlaneGap, SignalNets, SliceSignature, StubFeature,
-    StubKind, TraceFeatures, TracePath, TraceSetup, ViaFeature, WayFeature, measure_cut, reference::is_ground_name,
+    CutLayout, CutLine, FeatureError, IgnoredPart, LineFeature, PathCoverage, PlaneGap, SignalNets, SliceSignature, StubFeature,
+    StructureId, StubKind, TraceFeatures, TracePath, TraceSetup, ViaFeature, WayFeature, reference::is_ground_name,
 };
 use pcb_import::{PcbBoard, geometry::hypot2};
 
@@ -176,8 +176,10 @@ impl TracePlan {
             )
         }));
         let segments = planner.segments(&mut caveats)?;
-        let gaps = gaps.iter().enumerate().map(|(i, gap)| LumpedPlan::of_gap(i, gap, &setup.paths[0]));
-        let stubs = features.stubs.iter().enumerate();
+        caveats.extend(ignored_caveat(&features));
+        let gaps = gaps.iter().enumerate().filter(|(i, _)| !features.ignores(StructureId::Gap(*i)));
+        let gaps = gaps.map(|(i, gap)| LumpedPlan::of_gap(i, gap, &setup.paths[0]));
+        let stubs = features.stubs.iter().enumerate().filter(|(i, _)| !features.ignores(StructureId::Stub(*i)));
         let lumped = gaps.chain(stubs.map(|(i, stub)| LumpedPlan::of_stub(i, stub, planner.lines[stub.line]))).collect();
         Ok(Self {
             net_names: setup.nets(),
@@ -389,7 +391,8 @@ impl<'a> Planner<'a> {
     fn layout(&self, line: &LineFeature, along: f64) -> Result<CutLayout, FeatureError> {
         let (center, direction) = line.cut_at(along);
         let cut = CutLine { center, direction, layer: line.span.layer, nets: SignalNets::of(&self.nets) };
-        measure_cut(self.board, &self.features.references, cut, self.cuts.half_width_m)
+        let distance_m = line.start_m + along * line.length_m();
+        self.features.measure_cut(self.board, cut, distance_m, self.cuts.half_width_m)
     }
 
     /// Measures all stops. A cut that goes through no trace is left out, and the one next to it stands for its length.
@@ -519,6 +522,18 @@ pub(crate) fn missed_caveat(missed: usize, solved: usize, why: &ImpedanceError) 
         "{missed} of {} cross-sections couldn't be solved, and count as the ones next to them. The first: {why}",
         missed + solved
     )
+}
+
+fn ignored_caveat(features: &TraceFeatures) -> Option<String> {
+    let ignored = features.ignored.as_deref().filter(|ignored| !ignored.is_empty())?;
+    let loads = ignored.iter().filter(|one| matches!(one.what, IgnoredPart::Load(_))).count();
+    let what = match (loads, loads < ignored.len()) {
+        (0, _) => "Copper beside the trace is".to_owned(),
+        (_, false) => format!("{loads} pads, branches or gaps are"),
+        (_, true) => format!("Copper beside the trace and {loads} pads, branches or gaps are"),
+    };
+    let percent = features.setup.config.tolerance * 100.0;
+    Some(format!("{what} ignored, as that changes the impedance by less than {percent} %."))
 }
 
 /// `references` and `floating` are the nets with a plane in the cuts that count as ground, and those that don't.

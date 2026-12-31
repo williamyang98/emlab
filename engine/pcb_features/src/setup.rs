@@ -35,11 +35,26 @@ pub struct TraceConfig {
     pub target_z0_ohms: Option<f64>,
     /// The highest frequency of the S-parameters and of the TDR pulse (Hz).
     pub f_max_hz: f64,
+    /// How much of the impedance may change, relative to it, by ignoring what hardly matters. It is for all that is
+    /// ignored at one place together. With 0, everything is solved.
+    #[serde(default)]
+    pub tolerance: f64,
 }
+
+/// A trace without everything that matters this little would be another one.
+const LARGEST_TOLERANCE: f64 = 0.2;
 
 impl Default for TraceConfig {
     fn default() -> Self {
-        Self { ends: None, range_m: None, reference_nets: None, branches: true, target_z0_ohms: None, f_max_hz: 20.0e9 }
+        Self {
+            ends: None,
+            range_m: None,
+            reference_nets: None,
+            branches: true,
+            target_z0_ohms: None,
+            f_max_hz: 20.0e9,
+            tolerance: 0.0,
+        }
     }
 }
 
@@ -102,6 +117,9 @@ impl TraceSetup {
         default_ohms: f64,
         config: &TraceConfig,
     ) -> Result<Self, FeatureError> {
+        if !(0.0..=LARGEST_TOLERANCE).contains(&config.tolerance) {
+            return Err(FeatureError::Tolerance { given: config.tolerance, largest: LARGEST_TOLERANCE });
+        }
         if let Some(range) = config.range_m {
             limit_to(&mut paths, range)?;
         }

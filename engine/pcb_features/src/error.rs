@@ -17,6 +17,10 @@ pub enum FeatureError {
     #[error("{0}")]
     NoPort(String),
 
+    /// [`TraceConfig::tolerance`](crate::TraceConfig::tolerance) can't be that.
+    #[error("what is ignored can change the impedance by 0 to {} %, not by {} %", largest * 100.0, given * 100.0)]
+    Tolerance { given: f64, largest: f64 },
+
     /// A cut that doesn't go through the trace.
     #[error("{0}")]
     MissedTrace(String),
