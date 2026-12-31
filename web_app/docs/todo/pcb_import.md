@@ -1,6 +1,6 @@
 # PCB Import
 
-The import page (`engine/pcb_import`) reads KiCad boards, and Gerber and drill files, shows the board, and
+The import page (`engine/page_pcb`) shows KiCad boards, and Gerber and drill files, and
 calculates the impedance along a trace. How that works is in [Trace Impedance](../design/trace_impedance).
 
 ## Impedance tab

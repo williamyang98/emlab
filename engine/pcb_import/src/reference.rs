@@ -111,7 +111,7 @@ fn pour_area_m2(shape: &crate::CopperShape) -> f64 {
 }
 
 /// Also the names that [`crate::infer_missing_nets`] gives to large pours.
-pub(crate) fn is_ground_name(net: &str) -> bool {
+pub fn is_ground_name(net: &str) -> bool {
     let net = net.to_ascii_uppercase();
     net.contains("GND") || net.contains("GROUND") || net.starts_with("VSS") || net == "0V" || net.starts_with("PLANE_")
 }

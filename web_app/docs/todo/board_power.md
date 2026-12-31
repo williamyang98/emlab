@@ -1,12 +1,14 @@
 # Power on a Board
 
-`pcb_import::power` finds the voltage drop, the current in the vias and the temperature of a board. How that works is in
+`engine/board_power` finds the voltage drop, the current in the vias and the temperature of a board. How that works is in
 [Power on a Board](../design/board_power).
 
 - **Two places only on the page.** `analyze` takes any number of terminals, series parts and heat sources, but the Power tab has one place
-  where the current goes in and one where it comes out, on one net. Where: `engine/pcb_import/src/page/power.rs`. Done when a
+  where the current goes in and one where it comes out, on one net. Where: `engine/page_pcb/src/power/mod.rs`. Done when a
   supply with several loads, and its way back through ground, can be set up on the board.
-- **Flat maps only.** The Power tab has no 3D view. Where: `engine/pcb_import/src/page/power_map.rs`. Done when the maps are on the layers in 3D.
+- **The mesh is only there with a result.** Nobody can look at it before Calculate, and it doesn't show which gaps within a net it
+  bridges. Where: `Electrical::new` in `electrical.rs` makes it together with the solver. Done when a function gives the network
+  without solving it, with the bridged gaps marked, and the page shows it for the net that is chosen.
 - **Cancel leaves the solver running** on native, until it is done with what it does. Where: `run.rs`, which should ask
   `JobContext::check_stop` in each round. Done when a stopped job frees its thread within a second.
 - **No Python bindings.** Where: `engine/em_lab_py/src`. Done when a script can call `analyze` and get the maps as arrays.

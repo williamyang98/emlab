@@ -4,52 +4,19 @@ version = "0.1.0"
 edition = "2024"
 description = "Canonical 2D-vector PCB board IR, manifest I/O, trace-path extraction, and fast 2D/2.5D cross-section + via-jump impedance analysis"
 
-[features]
-default = []
-ui = [
-    "dep:bytemuck",
-    "dep:cgmath",
-    "dep:egui",
-    "dep:egui_plot",
-    "dep:egui-wgpu",
-    "dep:electrostatic_2d_ui",
-    "dep:rfd",
-    "dep:visualiser_ui",
-    "dep:wgpu",
-    "pcb_stackup/ui",
-]
-# Renders the page in tests, for the pictures in the docs
-screenshots = ["ui", "dep:egui_kittest", "visualiser_ui/tests"]
-
 [dependencies]
-bytemuck = { workspace = true, optional = true }
-cgmath = { workspace = true, optional = true }
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
-egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
-egui_kittest = { workspace = true, optional = true }
-egui_plot = { workspace = true, optional = true }
-egui-wgpu = { workspace = true, optional = true }
 faer = { workspace = true }
 electrostatic_2d = { path = "../electrostatic_2d" }
-electrostatic_2d_ui = { path = "../electrostatic_2d_ui", optional = true }
 gpu_common = { path = "../gpu_common" }
 job_pool = { path = "../job_pool" }
 # Pinned, as it is new and changes a lot. Only `kicad.rs` uses it
 kicad-pcb = "=0.1.1"
 pcb_stackup = { path = "../pcb_stackup" }
-rfd = { workspace = true, optional = true }
 rf_math = { path = "../rf_math" }
 # `rc`: the fields of a via are shared
 serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true }
-scope = { path = "../scope" }
-sheet_25d = { path = "../sheet_25d" }
 thiserror = { workspace = true }
 via_25d = { path = "../via_25d" }
 via_design = { path = "../via_design" }
-visualiser_ui = { path = "../visualiser_ui", optional = true }
-wgpu = { workspace = true, optional = true }
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-wasm-bindgen-futures = { workspace = true }
-

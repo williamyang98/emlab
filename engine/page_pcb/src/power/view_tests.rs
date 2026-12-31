@@ -1,0 +1,250 @@
+//! The Power tab on a real board: clicks on the pads and the maps that come of them.
+//!
+//! ```sh
+//! cargo test --release -p page_pcb --lib -- gpu_power
+//! ```
+
+use egui_kittest::{Harness, kittest::Queryable as _};
+use visualiser_ui::kittest;
+
+use super::map::PowerMap;
+use crate::{
+    board_canvas::ViewMode,
+    search::Bounds,
+    *,
+};
+use pcb_import::CopperShape;
+
+type Window<'a> = Harness<'a, PcbImportPage>;
+
+fn window<'a>() -> Window<'a> {
+    let rs = kittest::shared_render_state();
+    preview3d::install(&rs);
+    let mut page = PcbImportPage::new(&rs);
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/boards/olimex_esp32_poe_m2/gerbers");
+    page.set_board(load_gerber_dir(&dir, None, BadFiles::Reject).unwrap(), "test");
+    page.sub_tab = PageSubTab::Power;
+    Harness::builder()
+        .with_size([1400.0, 880.0])
+        .with_context_setup(ui::theme::install)
+        .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+        .build_ui_state(|ui, page: &mut PcbImportPage| page.ui(ui, None), page)
+}
+
+/// Clicks the pad on the board, after the view moved there.
+fn click_pin(h: &mut Window<'_>, net: &str, pin: &str) {
+    let (.., pad) = ports::pads(&h.state().board, net).find(|(name, ..)| name == pin).unwrap();
+    let (min, max) = pad.shape.aabb();
+    click_at(h, (min, max));
+}
+
+fn click_at(h: &mut Window<'_>, bounds: Bounds) {
+    h.state_mut().canvas.focus = Some(bounds);
+    h.run_steps(3);
+    // The view is centred on it
+    let name = if h.state().canvas.is_3d() { "Board in 3D" } else { "Board in 2D" };
+    let at = h.get_by_label(name).rect().center();
+    h.hover_at(at);
+    h.run_steps(2);
+    h.drag_at(at);
+    h.drop_at(at);
+    h.run_steps(2);
+}
+
+fn calculate(h: &mut Window<'_>) {
+    h.get_by_label_contains("Calculate").click();
+    h.run_steps(2);
+    assert!(h.state().power.is_running());
+    while h.state().power.is_running() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+    assert_eq!(h.state().power.error(), None);
+    h.run_steps(3);
+}
+
+#[test]
+fn gpu_power_goes_from_one_clicked_pin_to_another() {
+    let mut h = window();
+    h.run_steps(3);
+    click_pin(&mut h, "+3.3V", "L2.2");
+    assert!(kittest::description_of(&h, "Board in 2D").contains("in: L2.2, out: not picked yet"));
+    click_pin(&mut h, "+3.3V", "EXT1.2");
+    assert!(kittest::description_of(&h, "Board in 2D").contains("in: L2.2, out: EXT1.2"));
+    calculate(&mut h);
+    assert_eq!(kittest::views_without_name(&h), []);
+    let results = &h.state().power.solved.as_ref().unwrap().results;
+    assert!((results.terminals[0].current_a - 1.0).abs() < 1e-9);
+    let milliohm = 1e3 * results.resistance_ohm(0, 1);
+    assert!((1.0..100.0).contains(&milliohm), "{milliohm} mΩ");
+
+    h.state_mut().canvas.needs_fit = true;
+    for map in [PowerMap::Copper, PowerMap::Voltage, PowerMap::Current, PowerMap::Temperature] {
+        h.get_by_role_and_label(egui::accesskit::Role::Button, map.label()).click();
+        h.run_steps(3);
+        assert_eq!(h.state().power.map, map);
+        assert!(kittest::description_of(&h, "Board in 2D").contains(map.label()));
+    }
+
+    // Too much for the board
+    h.state_mut().power.set_amps(8.0);
+    h.run_steps(2);
+    assert!(h.query_by_label("Outdated").is_some());
+    calculate(&mut h);
+    assert!(h.query_by_label("Outdated").is_none());
+    let problems = h.state().power.solved.as_ref().unwrap().results.problems.len();
+    assert!(problems > 0);
+    h.get_all_by_label_contains("in a via, above").next().unwrap().click();
+    h.run_steps(4);
+    assert!(h.state().power.selected_via.is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert_eq!(h.state().power.selected_via, None);
+}
+
+#[test]
+fn gpu_power_can_go_in_anywhere_on_the_copper() {
+    let mut h = window();
+    h.run_steps(3);
+    // As in files that name nets, but no parts
+    let mut board = h.state().board.clone();
+    for feature in board.layers.iter_mut().flat_map(|layer| &mut layer.features) {
+        (feature.refdes, feature.pin) = (None, None);
+    }
+    h.state_mut().set_board(board, "test");
+    h.run_steps(2);
+    let trace = |board: &PcbBoard| {
+        let mut traces = board.layers[0].features.iter().filter(|f| f.role == FeatureRole::Trace);
+        let long = |f: &&pcb_import::CopperFeature| match f.shape {
+            CopperShape::Segment { a, b, width_m } => f.net.is_some() && width_m > 0.2e-3 && (a[0] - b[0]).hypot(a[1] - b[1]) > 4e-3,
+            _ => false,
+        };
+        let CopperShape::Segment { a, b, .. } = traces.find(long).unwrap().shape else { unreachable!() };
+        [0.25, 0.75].map(|t| [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])])
+    };
+    for at in trace(&h.state().board) {
+        click_at(&mut h, (at, at));
+    }
+    calculate(&mut h);
+    let results = &h.state().power.solved.as_ref().unwrap().results;
+    assert!(results.resistance_ohm(0, 1) > 1e-4, "{:?}", results.terminals);
+}
+
+fn pick_map(h: &mut Window<'_>, map: PowerMap) {
+    h.get_by_role_and_label(egui::accesskit::Role::Button, map.label()).click();
+    h.run_steps(3);
+}
+
+/// A supply from one end of the board to the other, which goes through vias and planes.
+fn solved<'a>() -> Window<'a> {
+    let mut h = window();
+    h.run_steps(3);
+    click_pin(&mut h, "+3.3V", "L2.2");
+    click_pin(&mut h, "+3.3V", "EXT1.2");
+    calculate(&mut h);
+    h.state_mut().canvas.needs_fit = true;
+    h.run_steps(2);
+    h
+}
+
+fn pixels_of(h: &mut Window<'_>, colors: impl Fn([u8; 4]) -> bool) -> usize {
+    let board = h.get_by_label("Board in 3D").rect().shrink(4.0);
+    let image = h.render().unwrap();
+    // Left of the axes and the scale
+    let inside = |x: u32, y: u32| board.contains(egui::pos2(x as f32, y as f32)) && (x as f32) < board.right() - 130.0;
+    image.enumerate_pixels().filter(|(x, y, pixel)| inside(*x, *y) && colors(pixel.0)).count()
+}
+
+#[test]
+fn gpu_power_maps_are_on_the_copper_in_3d() {
+    let mut h = solved();
+    h.state_mut().canvas.view_mode = ViewMode::View3d;
+    // Those of the lower half of the scale are neither of the board nor of the copper
+    let is_mapped = |[r, g, b, _]: [u8; 4]| b > 110 && b > r.saturating_add(25) && b.saturating_add(20) > g;
+    pick_map(&mut h, PowerMap::Copper);
+    let without = pixels_of(&mut h, is_mapped);
+    for map in [PowerMap::Voltage, PowerMap::Current, PowerMap::Temperature] {
+        pick_map(&mut h, map);
+        let with = pixels_of(&mut h, is_mapped);
+        assert!(with > without + 2000, "{map:?}: {with} pixels, {without} without a map");
+        assert!(kittest::description_of(&h, "Board in 3D").contains(map.label()));
+    }
+    assert_eq!(kittest::views_without_name(&h), []);
+
+    // It is used as from above
+    h.state_mut().canvas.preview3d.set_top();
+    click_pin(&mut h, "+3.3V", "L2.2");
+    assert!(kittest::description_of(&h, "Board in 3D").contains("in: L2.2, out: not picked yet"));
+    let via = h.state().power.solved.as_ref().unwrap().results.vias[0].clone();
+    click_at(&mut h, (via.position_m, via.position_m));
+    assert_eq!(h.state().power.selected_via, Some(0));
+}
+
+#[test]
+fn gpu_power_shows_the_resistors_and_what_is_known_of_one() {
+    let mut h = solved();
+    pick_map(&mut h, PowerMap::Mesh);
+    assert!(h.query_by_label_contains("Zoom in until").is_some());
+    // In the plane or trace beside a via that carries a lot
+    let via = h.state().power.solved.as_ref().unwrap().results.vias[0].clone();
+    let at = [via.position_m[0] + 0.6e-3, via.position_m[1]];
+    let around = (at.map(|x| x - 0.4e-3), at.map(|x| x + 0.4e-3));
+    click_at(&mut h, around);
+    let scale = h.state().canvas.view_scale;
+    h.state_mut().canvas.view_scale = 6.0 * scale;
+    h.state_mut().power.clear_selection();
+    h.run_steps(2);
+    let middle = h.get_by_label("Board in 2D").rect().center();
+    for is_node in [false, true] {
+        let solved = h.state().power.solved.as_ref().unwrap();
+        let cell_px = solved.results.layers[0].cell_m * h.state().canvas.view_scale;
+        assert!(cell_px > 20.0, "{cell_px} pixels");
+        // The nearest node to the middle, and half a cell to its right
+        let grid = &solved.results.layers[0];
+        let [i, j] = [0, 1].map(|k| ((h.state().canvas.view_center[k] - grid.origin_m[k]) / grid.cell_m).round());
+        let p = [i + if is_node { 0.0 } else { 0.5 }, j];
+        let p = [0, 1].map(|k| grid.origin_m[k] + p[k] * grid.cell_m);
+        let center = h.state().canvas.view_center;
+        let off = [0, 1].map(|k| ((p[k] - center[k]) * h.state().canvas.view_scale) as f32);
+        let at = middle + egui::vec2(off[0], -off[1]);
+        h.hover_at(at);
+        h.run_steps(2);
+        h.drag_at(at);
+        h.drop_at(at);
+        h.run_steps(3);
+        let title = if is_node { "Node on" } else { "Resistor on" };
+        assert!(h.query_by_label_contains(title).is_some(), "{:?}", h.state().power.ends);
+    }
+    // The clicks didn't pick another place for the current
+    assert!(h.state().power.ends.iter().all(Option::is_some));
+
+    h.state_mut().canvas.view_mode = ViewMode::View3d;
+    h.state_mut().canvas.focus = Some(around);
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Node on").is_none());
+}
+
+/// With little room above the board, the maps are in a list, and the tools stay in reach.
+#[test]
+fn gpu_power_has_all_tools_in_a_small_window() {
+    let mut h = solved();
+    h.set_size(egui::vec2(1010.0, 700.0));
+    for (mode, name) in [(ViewMode::View2d, "Board in 2D"), (ViewMode::View3d, "Board in 3D")] {
+        h.state_mut().canvas.view_mode = mode;
+        h.run_steps(3);
+        let board = h.get_by_label(name).rect();
+        let tools: &[&str] = if mode == ViewMode::View2d { &["2D", "3D", "Flip", "Fit"] } else { &["2D", "3D", "Iso"] };
+        for tool in tools {
+            let place = h.get_by_role_and_label(egui::accesskit::Role::Button, tool).rect();
+            assert!(place.left() >= board.left() && place.right() <= board.right(), "{tool} at {place}, board at {board}");
+        }
+        // The fields for the height and the dielectric, above the board
+        let fields = h.get_all_by_role(egui::accesskit::Role::SpinButton).map(|field| field.rect());
+        let above: Vec<_> = fields.filter(|at| at.bottom() <= board.top() && at.center().x < board.right()).collect();
+        assert_eq!(above.len(), if mode == ViewMode::View3d { 2 } else { 0 });
+        assert!(above.iter().all(|at| at.left() >= board.left()), "{above:?}, board at {board}");
+    }
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "Voltage").is_none(), "it is in the list");
+}

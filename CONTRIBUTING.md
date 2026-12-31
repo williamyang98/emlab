@@ -36,7 +36,8 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/transmission_line_2d` | Design: the cross-section of a trace or pair, with solid or hatched planes |
 | `engine/via_design` | Shared via config, stackup presets, 3D preview, 2D feed solver, TDR optimiser, calculator panels, and result types |
 | `engine/via_25d` | Design: fast 2.5D hybrid electrostatic + ABCD via solver |
-| `engine/pcb_import` | Reads KiCad boards, and Gerber and drill files, shows the board, finds the impedance along a trace, and what a current does to the board: voltage drop, load of the vias and temperature |
+| `engine/pcb_import` | Reads KiCad boards, and Gerber and drill files, and finds the impedance along a trace |
+| `engine/board_power` | What a current does to a board: voltage drop, load of the vias, temperature, and the network of resistors that it was solved as |
 | `engine/pcb_stackup` | The layers of a board, with presets and, with `ui`, a table editor and diagram |
 | `engine/design_preview` | The 3D drawing of a design that is being edited, for the pages of vias and lines: its model, and the widget with `ui` |
 | `engine/ec_fdtd_scenarios` | The 3D EC-FDTD validation scenarios |
@@ -54,6 +55,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/page_tests_2d` | Shows a 2D electrostatic validation scenario, with its fields and mesh |
 | `engine/page_tests_3d` | Shows a 3D EC-FDTD validation scenario, with its plots, fields and mesh |
 | `engine/page_line` | The Transmission Line page: one design, solved in 2D and in 3D, with the results of both beside each other |
+| `engine/page_pcb` | The PCB Import page: the board in 2D and 3D, the impedance of its traces, and what a current does to it |
 | `engine/page_via` | The Via page: one design, solved in 2.5D and in 3D, with the results of both beside each other |
 | `engine/page_remote` | Workbench page (`RemoteViewer`) for live externally-driven simulations |
 | `engine/workbench_app` | Desktop and browser app hosting the workbench pages |

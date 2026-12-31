@@ -614,7 +614,7 @@ impl TraceAnalysis {
     }
 
     /// See [`Self::finish`].
-    pub(crate) fn results(&self) -> Result<TraceProfileResults, PcbImportError> {
+    pub fn results(&self) -> Result<TraceProfileResults, PcbImportError> {
         self.plan.cascade(&self.segments, &self.lumped)
     }
 }

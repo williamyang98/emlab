@@ -10,6 +10,7 @@ pub mod web;
 ///
 /// @design(web_workers)
 pub fn register_jobs() {
+    board_power::register_jobs();
     job_pool::register::<electrostatic_2d::SolveJob>();
     job_pool::register::<planar_mom::PlanarLine>();
     job_pool::register::<planar_mom::HatchPart>();

@@ -1,6 +1,6 @@
 # PCB & 3D Scene Visualisation
 
-Architecture of the 3D PCB and EM scene visualisation stack across `ec_fdtd_3d`, `pcb_import`, `via_design`, and `visualiser_ui`.
+Architecture of the 3D PCB and EM scene visualisation stack across `ec_fdtd_3d`, `page_pcb`, `via_design`, and `visualiser_ui`.
 
 ## Three 3D Viewers
 
@@ -8,7 +8,7 @@ The first two share camera, triad, and MSAA helpers in `visualiser_ui::viewport_
 
 | Viewer | Input | Role |
 | --- | --- | --- |
-| `pcb_import::preview3d::BoardPreview3d` | Raw `PcbBoard` (KiCad or Gerber/Excellon) | Fast full-board CAD inspection in 2 draw calls (opaque + translucent), 4× MSAA, native `CopperFeature` / `DrillHole` ray picking for the Entity Inspector, and projected 2D pad labels |
+| `page_pcb::preview3d::BoardPreview3d` | Raw `PcbBoard` (KiCad or Gerber/Excellon) | Fast full-board CAD inspection in 2 draw calls (opaque + translucent), 4× MSAA, native `CopperFeature` / `DrillHole` ray picking for the Entity Inspector, projected 2D pad labels, and maps such as a temperature on the copper itself (`CopperMaps`) |
 | `visualiser_ui::SceneComposer` (`SceneViewport`) | `ContinuousScene` + `DiscreteScene` + `MeshReport` | Cropped 3D FDTD simulation workbench: analytical CSG (`CsgGeomLayer`), meshed Yee grid (`YeeGridLayer`), 3D fields, radiation lobes, cutaways, and depth-tested gizmos (`GizmoLayer`) |
 | `design_preview::view::DesignPreview3d` | `design_preview::Preview` of a via or a line | The design being edited on the Via and Transmission Line pages, before anything runs: stretched thin layers, dimensions, and a camera that turns to the size being edited |
 
@@ -63,7 +63,7 @@ Thin PCBs ($22\text{ mm} \times 11\text{ mm} \times 1.6\text{ mm}$ with $35\ \mu
 
 ## Preventing Z-Fighting with View-Space Depth Bias
 
-PCB scenes have many **coplanar** surfaces: pads on traces, traces on pours, via barrels flush with copper layers, and copper flush with dielectric slabs. Both `shader_csg_raster.wgsl` and `pcb_import::preview3d::board3d.wgsl` resolve coplanar Z-fighting in the vertex shader without modifying physical vertex positions.
+PCB scenes have many **coplanar** surfaces: pads on traces, traces on pours, via barrels flush with copper layers, and copper flush with dielectric slabs. Both `shader_csg_raster.wgsl` and `page_pcb::preview3d::board3d.wgsl` resolve coplanar Z-fighting in the vertex shader without modifying physical vertex positions.
 
 ### Why Naive Offsets Fail
 1. **World-space Z offsets** (e.g. shifting pads up by `eps` in Z) only separate horizontal (XY) faces — vertical coplanar sidewalls still fight, and thin features visibly bloat when viewed edge-on.

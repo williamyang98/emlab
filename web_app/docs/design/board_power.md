@@ -1,6 +1,6 @@
 # Power on a Board
 
-How `pcb_import::power` finds what happens when current flows through an imported board: the voltage drop, how the current
+How `engine/board_power` finds what happens when current flows through an imported board: the voltage drop, how the current
 spreads over planes and vias, the power that is lost, and how hot that makes the board. It uses `engine/sheet_25d`, which
 solves the steady flow in thin sheets and knows no boards.
 
@@ -31,16 +31,37 @@ The Power tab of PCB Import does the same without code:
 1. Click the pad where the current goes in, then the one where it comes out. Any other copper works too, as if a probe touched
    it. The lists beside the board pick pins by name. Both places have to be on the same net.
 2. Set the current, or the voltage between the two, and press Calculate.
-3. Pick a map above the board: the voltage, the current density or the temperature. The pointer reads its value.
+3. Pick a map above the board: the voltage, the current density, the temperature or the mesh. The pointer reads its value.
+4. Switch to 3D to see the same maps on the copper of every layer. Clicks work there too.
 
 The rings of the vias are green up to 80 % of their limit, yellow up to it, and red above. A click on a via or on a row of the
-problems shows it on the board. Cooling, limits and the plating of the vias are in Cooling and Limits.
+problems shows it on the board. In 3D, each part of a via between two layers has the colour of its own current. Cooling, limits and the plating of the vias are in Cooling and Limits.
 
-The map of the temperature is that of the upper layer that is shown, since each layer covers the whole board. The other
-two show the layers through each other. The scale of the current density is logarithmic, from its peak down to a hundredth. It leaves out the
+From above, the map of the temperature is that of the upper layer that is shown, since each layer covers the whole board. The
+others show the layers through each other. In 3D it is only on the copper. A pad with a terminal is grey in the map of the
+current, as its copper is one node. The scale of the current density is logarithmic, from its peak down to a hundredth. It leaves out the
 0.2 % of the copper with the most, as the peak has no limit at a sharp corner.
 
 `analyze` runs as a job, `AnalyzePower`, so the window stays free. The tab only fills in a `PowerConfig` and shows the `PowerResults`.
+
+## The mesh
+
+The copper is solved as a network of resistors, and the result has it: `LayerMap::resistors` for the layers and
+`ViaResult::stretches` for the vias. The map Mesh shows how much of each cell is copper. From about 10 pixels for each cell, it
+also shows the resistors in the colour of their current. The large dots are nodes that are joined into one by a pad or a via.
+
+A click on a resistor shows its resistance, current, voltage and power, and how much copper it stands for. A click on a node shows
+its voltage and what flows to each side, which adds up to nothing unless it is joined to others.
+
+**In narrow copper** is the part of the power that is lost where the copper has fewer than 3 cells across. Straight traces are exact
+at any width, but there a corner or a small gap has few cells to be right with. If it is large and the result matters,
+set `cell_m` to half and compare. In a script it is `PowerResults::narrow_share`:
+
+```rust
+let [nodes, resistors] = results.network_size();
+let resistor = results.layers[0].resistor(node, false); // to the next node in x
+println!("{nodes} nodes, {resistors} resistors, {:.0} % in narrow copper", 100.0 * results.narrow_share(3.0));
+```
 
 ## The current
 

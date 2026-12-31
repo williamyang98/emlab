@@ -1,0 +1,31 @@
+[package]
+name = "page_pcb"
+version = "0.1.0"
+edition = "2024"
+description = "The PCB Import page of the workbench: shows a board in 2D and 3D, the impedance of its traces, and what a current does to it"
+
+[dependencies]
+bytemuck = { workspace = true }
+cgmath = { workspace = true }
+egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
+egui_plot = { workspace = true }
+egui-wgpu = { workspace = true }
+rfd = { workspace = true }
+wgpu = { workspace = true }
+# workspace crates
+board_power = { path = "../board_power" }
+ec_fdtd_3d = { path = "../ec_fdtd_3d" }
+electrostatic_2d = { path = "../electrostatic_2d" }
+electrostatic_2d_ui = { path = "../electrostatic_2d_ui" }
+gpu_common = { path = "../gpu_common" }
+job_pool = { path = "../job_pool" }
+pcb_import = { path = "../pcb_import" }
+pcb_stackup = { path = "../pcb_stackup", features = ["ui"] }
+visualiser_ui = { path = "../visualiser_ui" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+egui_kittest = { workspace = true }
+visualiser_ui = { path = "../visualiser_ui", features = ["tests"] }

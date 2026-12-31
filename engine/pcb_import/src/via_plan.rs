@@ -22,7 +22,7 @@ use crate::{
 /// in the plane, which the cuts have to see.
 const MAX_VIA_ZONE_M: f64 = 1.0e-3;
 /// Ground vias further from a via's barrel than this don't count as its return vias (metres).
-pub(crate) const MAX_RETURN_VIA_DISTANCE_M: f64 = 2.5e-3;
+pub const MAX_RETURN_VIA_DISTANCE_M: f64 = 2.5e-3;
 /// More return vias than this hardly change the result.
 const MAX_RETURN_VIAS_PER_BARREL: usize = 8;
 /// Size of a return via that is assumed (metres).

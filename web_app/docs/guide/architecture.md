@@ -183,4 +183,4 @@ Pages for the workbench have their own steps in
 Where the code doesn't follow this page yet. Remove an entry when it is fixed, and add one rather than
 bending a rule without saying so.
 
-- Python can't reach `pcb_import::power` and `sheet_25d` yet.
+- Python can't reach `board_power` and `sheet_25d` yet.

@@ -1,0 +1,305 @@
+//! Boards made up for this, whose results can be worked out by hand.
+
+use board_power::{
+    HeatConfig, HeatSource, JoinedBy, Limits, Place, PowerConfig, PowerError, PowerResults, Problem, SeriesPart, Terminal, analyze,
+};
+use pcb_import::{CopperFeature, CopperLayer, DrillHole, FeatureRole, PcbBoard};
+use pcb_stackup::PcbStackup;
+
+const MM: f64 = 1e-3;
+/// Of 35 µm of copper at 20 °C (Ω for each square).
+const PER_SQUARE: f64 = 1.0 / (5.8e7 * 35e-6);
+
+fn is_near(value: f64, expected: f64, part: f64, what: &str) {
+    println!("{what}: {value:.5}, expected {expected:.5}, {:+.2} %", 100.0 * (value / expected - 1.0));
+    assert!((value / expected - 1.0).abs() < part, "{what}: {value} instead of {expected}");
+}
+
+fn spot(x_mm: f64, y_mm: f64, row: usize) -> Place {
+    Place::Spot { position_m: [x_mm * MM, y_mm * MM], row, diameter_m: 0.3 * MM }
+}
+
+fn pad(name: (&str, &str), min_mm: [f64; 2], max_mm: [f64; 2], net: &str) -> CopperFeature {
+    CopperFeature {
+        refdes: Some(name.0.into()),
+        pin: Some(name.1.into()),
+        role: FeatureRole::Pad,
+        ..CopperFeature::rect_pour(min_mm.map(|x| x * MM), max_mm.map(|x| x * MM), net)
+    }
+}
+
+/// Four layers without copper, from (0, 0) to `size_mm`.
+fn bare(size_mm: [f64; 2]) -> PcbBoard {
+    let [w, h] = size_mm.map(|x| x * MM);
+    let mut board = PcbBoard::demo_4layer_single_ended();
+    board.stackup = PcbStackup::standard_4layer(0.2 * MM, 4.4, 1.2 * MM, 4.4, 35e-6);
+    board.outline = vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
+    board.layers = [0, 2, 4, 6].map(|row| CopperLayer { name: format!("L{row}"), stackup_row: row, features: vec![] }).into();
+    board.drills.clear();
+    board.ports.clear();
+    board
+}
+
+fn plane(size_mm: [f64; 2], net: &str) -> CopperFeature {
+    CopperFeature::rect_pour([0.0; 2], size_mm.map(|x| x * MM), net)
+}
+
+fn via(x_mm: f64, y_mm: f64, net: &str) -> DrillHole {
+    DrillHole {
+        center: [x_mm * MM, y_mm * MM],
+        drill_diameter_m: 0.3 * MM,
+        slot_half_m: None,
+        pad_diameter_m: None,
+        plated: true,
+        start_layer: 0,
+        end_layer: 6,
+        backdrill_to_layer: None,
+        net: Some(net.into()),
+    }
+}
+
+/// What goes in comes out: at the terminals, in the copper, and to the air.
+fn is_balanced(results: &PowerResults, own_heat_w: f64) {
+    let into_board: f64 = results.terminals.iter().map(|t| t.voltage_v * t.current_a).sum();
+    is_near(results.total_w(), into_board, 1e-6, "power in the copper");
+    if let Some(heat) = &results.heat {
+        is_near(heat.to_air_w.iter().sum(), into_board + own_heat_w, 1e-3, "power to the air");
+    }
+}
+
+#[test]
+fn a_trace_with_a_via_adds_up() {
+    let board = PcbBoard::demo_4layer_single_ended();
+    let config = PowerConfig { heat: None, ..PowerConfig::inject(1.0, spot(0.0, 0.0, 0), spot(20.0, 2.0, 6)) };
+    let results = analyze(&board, &config).unwrap();
+    is_balanced(&results, 0.0);
+    // The spots take half of their size off each end, and the pads of the via about as much as its bends add
+    let squares = (6.0 + 8f64.sqrt() + 4.0 + 8.0 - 0.3 - 0.6) / 0.34;
+    let barrel = (1.6 + 2.0 * 0.035 + 0.035) * MM / (5.8e7 * std::f64::consts::PI * 0.28 * MM * 0.02 * MM);
+    is_near(results.resistance_ohm(0, 1), squares * PER_SQUARE + barrel, 0.03, "resistance");
+    assert_eq!(results.vias.len(), 1, "the ground vias carry nothing");
+    is_near(results.vias[0].current_a, 1.0, 1e-6, "current in the via");
+}
+
+/// Heat goes in at one end of a long board, and gets to the air on its way along it, as in a cooling fin.
+#[test]
+fn heat_spreads_as_in_a_fin() {
+    let mut board = bare([100.0, 10.0]);
+    board.layers[0].features = vec![plane([100.0, 10.0], "GND"), pad(("U1", "1"), [0.0, 0.0], [0.5, 10.0], "GND")];
+    let source = HeatSource { place: Place::pin("U1.1"), power_w: 0.5 };
+    let heat = HeatConfig { sources: vec![source], ..HeatConfig::default() };
+    // So little current that it doesn't matter
+    let config = PowerConfig { heat: Some(heat), cell_m: 0.5 * MM, ..PowerConfig::inject(1e-6, spot(50.0, 5.0, 0), spot(60.0, 5.0, 0)) };
+    let results = analyze(&board, &config).unwrap();
+    is_balanced(&results, 0.5);
+    let along: f64 = 385.0 * 35e-6 + 0.8 * (1.6e-3 + 4.0 * 35e-6);
+    let per_metre = (20.0 / along).sqrt();
+    let rise = 0.5 / (10.0 * MM * (20.0 * along).sqrt() * (per_metre * 100.0 * MM).tanh());
+    is_near(results.heat.unwrap().hottest.celsius - 25.0, rise, 0.03, "hottest");
+}
+
+/// A strip of 1 mm on the top, and ground planes.
+fn strip_over_planes(vias: &[(f64, f64)]) -> PcbBoard {
+    let mut board = bare([40.0, 20.0]);
+    board.layers[0].features = vec![
+        pad(("J1", "1"), [2.0, 9.5], [3.0, 10.5], "VCC"),
+        pad(("J2", "1"), [37.0, 9.5], [38.0, 10.5], "VCC"),
+        CopperFeature::trace_segment([2.5 * MM, 10.0 * MM], [37.5 * MM, 10.0 * MM], 1.0 * MM, "VCC"),
+        CopperFeature::rect_pour([0.0, 0.0], [40.0 * MM, 9.0 * MM], "GND"),
+    ];
+    board.layers[3].features = vec![plane([40.0, 20.0], "GND")];
+    board.drills = vias.iter().map(|&(x, y)| via(x, y, "GND")).collect();
+    board
+}
+
+#[test]
+fn warm_copper_loses_more_and_headroom_finds_the_limit() {
+    let board = strip_over_planes(&[]);
+    let at = |amps: f64| analyze(&board, &PowerConfig::inject(amps, Place::pin("J1.1"), Place::pin("J2.1"))).unwrap();
+    let results = at(3.0);
+    is_balanced(&results, 0.0);
+    is_near(results.resistance_ohm(0, 1) / (34.0 * PER_SQUARE), 1.0 + 0.00393 * (results.heat.as_ref().unwrap().hottest.celsius - 20.0), 0.02, "warmer copper");
+    assert!(results.problems.is_empty(), "{:?}", results.problems);
+
+    let headroom = results.headroom.unwrap();
+    assert!(headroom > 1.0);
+    let hottest = |scale: f64| at(3.0 * headroom * scale).heat.unwrap().hottest.celsius;
+    println!("{headroom:.2} times the current gives {:.1} °C", hottest(1.0));
+    assert!((97.0..107.0).contains(&hottest(1.0)), "{}", hottest(1.0));
+    let too_much = at(3.0 * headroom * 1.1);
+    assert!(matches!(too_much.problems[..], [Problem::TooHot { .. }]), "{:?}", too_much.problems);
+}
+
+/// The default cells for the temperature are small enough for a trace that is hardly wider than one.
+#[test]
+fn a_narrow_trace_is_as_hot_with_smaller_cells() {
+    let mut board = strip_over_planes(&[]);
+    board.layers[1].features = vec![plane([40.0, 20.0], "GND")];
+    board.layers[0].features[2] = CopperFeature::trace_segment([2.5 * MM, 10.0 * MM], [37.5 * MM, 10.0 * MM], 0.25 * MM, "VCC");
+    let rise = |cell_mm: f64| {
+        let heat = HeatConfig { cell_m: cell_mm * MM, ..HeatConfig::default() };
+        let config = PowerConfig { heat: Some(heat), ..PowerConfig::inject(2.0, Place::pin("J1.1"), Place::pin("J2.1")) };
+        let start = std::time::Instant::now();
+        let results = analyze(&board, &config).unwrap();
+        let rise = results.heat.unwrap().hottest.celsius - 25.0;
+        println!("cells of {cell_mm} mm: {rise:.2} K, {:.2} s", start.elapsed().as_secs_f64());
+        rise
+    };
+    let default_mm = HeatConfig::default().cell_m / MM;
+    is_near(rise(default_mm), rise(0.5 * default_mm), 0.01, "rise with the default cells");
+}
+
+#[test]
+fn a_current_that_never_settles_is_a_runaway() {
+    let config = PowerConfig::inject(40.0, Place::pin("J1.1"), Place::pin("J2.1"));
+    let results = analyze(&strip_over_planes(&[]), &config).unwrap();
+    assert_eq!(results.problems[0], Problem::Runaway);
+    assert_eq!(results.headroom, None);
+}
+
+/// Copper under a hot part gets rid of more heat if vias take it to the plane on the other side.
+#[test]
+fn stitching_vias_cool_a_hot_part() {
+    let hottest = |vias: &[(f64, f64)]| {
+        let mut board = strip_over_planes(vias);
+        board.layers[0].features.push(pad(("U1", "EP"), [18.0, 3.0], [22.0, 7.0], "GND"));
+        // An island of copper around the part
+        board.layers[0].features[3] = CopperFeature::rect_pour([16.0 * MM, 1.0 * MM], [24.0 * MM, 9.0 * MM], "GND");
+        let heat = HeatConfig { sources: vec![HeatSource { place: Place::pin("U1.EP"), power_w: 1.0 }], ..HeatConfig::default() };
+        let config = PowerConfig { heat: Some(heat), ..PowerConfig::inject(0.1, Place::pin("J1.1"), Place::pin("J2.1")) };
+        let results = analyze(&board, &config).unwrap();
+        is_balanced(&results, 1.0);
+        results.heat.unwrap().hottest.celsius
+    };
+    let grid: Vec<(f64, f64)> = (0..16).map(|k| (18.5 + f64::from(k % 4), 3.5 + f64::from(k / 4))).collect();
+    let (without, with) = (hottest(&[]), hottest(&grid));
+    println!("{without:.1} °C without vias, {with:.1} °C with 16");
+    assert!(with < without - 3.0);
+}
+
+/// The current from one plane to another prefers the vias on its way, and too many amps for one are reported.
+#[test]
+fn vias_share_a_current_and_have_a_limit() {
+    let mut board = bare([40.0, 20.0]);
+    board.layers[0].features = vec![CopperFeature::rect_pour([0.0; 2], [20.0 * MM, 20.0 * MM], "GND")];
+    board.layers[3].features = vec![CopperFeature::rect_pour([10.0 * MM, 0.0], [40.0 * MM, 20.0 * MM], "GND")];
+    board.drills = [(12.0, 6.0), (12.0, 10.0), (12.0, 14.0), (18.0, 10.0)].map(|(x, y)| via(x, y, "GND")).into();
+    let config = PowerConfig {
+        limits: Limits { via_current_a: Some(1.02), ..Limits::default() },
+        ..PowerConfig::inject(4.0, spot(2.0, 10.0, 0), spot(38.0, 10.0, 6))
+    };
+    let results = analyze(&board, &config).unwrap();
+    is_near(results.vias.iter().map(|via| via.current_a).sum(), 4.0, 1e-6, "all vias");
+    let of = |drill: usize| results.vias.iter().find(|via| via.drill == drill).unwrap().current_a;
+    is_near(of(0), of(2), 1e-3, "the outer two are alike");
+    println!("{:?}", [of(0), of(1), of(2), of(3)]);
+    // The one alone on its side has more than each of the three
+    assert!(matches!(&results.problems[..], [Problem::ViaCurrent { via }] if via.drill == 3), "{:?}", results.problems);
+}
+
+/// A supply, a ferrite, a load, and the way back through another net.
+#[test]
+fn a_loop_through_two_nets_and_a_part() {
+    let mut board = bare([40.0, 20.0]);
+    let trace = |from: f64, to: f64, net: &str| CopperFeature::trace_segment([from * MM, 15.0 * MM], [to * MM, 15.0 * MM], 1.0 * MM, net);
+    board.layers[0].features = vec![
+        trace(2.0, 18.0, "VIN"),
+        trace(22.0, 38.0, "VOUT"),
+        pad(("J1", "1"), [1.5, 14.5], [2.5, 15.5], "VIN"),
+        pad(("FB1", "1"), [17.5, 14.5], [18.5, 15.5], "VIN"),
+        pad(("FB1", "2"), [21.5, 14.5], [22.5, 15.5], "VOUT"),
+        pad(("U1", "1"), [37.5, 14.5], [38.5, 15.5], "VOUT"),
+        CopperFeature::trace_segment([2.0 * MM, 5.0 * MM], [38.0 * MM, 5.0 * MM], 1.0 * MM, "GND"),
+        pad(("J1", "2"), [1.5, 4.5], [2.5, 5.5], "GND"),
+        pad(("U1", "2"), [37.5, 4.5], [38.5, 5.5], "GND"),
+    ];
+    let pin = |name: &str| Place::pin(name);
+    let config = PowerConfig {
+        terminals: vec![
+            Terminal::voltage(pin("J1.1"), 5.0),
+            Terminal::voltage(pin("J1.2"), 0.0),
+            Terminal::current(pin("U1.1"), -2.0),
+            Terminal::current(pin("U1.2"), 2.0),
+        ],
+        parts: vec![SeriesPart { ends: [pin("FB1.1"), pin("FB1.2")], resistance_ohm: 0.05 }],
+        limits: Limits { drop_v: Some(0.02), ..Limits::default() },
+        heat: None,
+        ..PowerConfig::default()
+    };
+    let results = analyze(&board, &config).unwrap();
+    is_balanced(&results, 0.0);
+    is_near(results.terminals[0].current_a, 2.0, 1e-6, "current of the supply");
+    is_near(results.parts[0].drop_v, 0.1, 1e-6, "drop in the ferrite");
+    is_near(5.0 - results.terminals[2].voltage_v, 0.1 + 2.0 * 30.0 * PER_SQUARE, 0.01, "drop to the load");
+    is_near(results.terminals[3].voltage_v, 2.0 * 35.0 * PER_SQUARE, 0.01, "drop on the way back");
+    assert!(matches!(&results.problems[..], [Problem::Drop { net, .. }] if net == "GND"), "{:?}", results.problems);
+
+    let mut open = config.clone();
+    open.parts.clear();
+    let error = analyze(&board, &open).unwrap_err();
+    assert!(matches!(&error, PowerError::NoWayBack { terminal, .. } if terminal == "U1.1"), "{error}");
+}
+
+#[test]
+fn a_pin_that_does_not_exist_is_refused() {
+    let board = strip_over_planes(&[]);
+    let error = analyze(&board, &PowerConfig::inject(1.0, Place::pin("J1.1"), Place::pin("J9.1"))).unwrap_err();
+    assert_eq!(error, PowerError::NotOnCopper("J9.1".into()));
+    assert!(matches!(analyze(&board, &PowerConfig::default()), Err(PowerError::InvalidConfig(_))));
+}
+
+/// The network that comes with the result is the one that was solved: at each node, as much flows in as out, and the
+/// resistors lose what the copper does.
+#[test]
+fn the_network_adds_up() {
+    let board = strip_over_planes(&[]);
+    let results = analyze(&board, &PowerConfig::inject(2.0, Place::pin("J1.1"), Place::pin("J2.1"))).unwrap();
+    let [nodes, resistors] = results.network_size();
+    assert!(nodes > 3000 && resistors > nodes, "{nodes} nodes, {resistors} resistors");
+
+    let layer = results.layers.iter().find(|layer| layer.row == 0).unwrap();
+    let mut excess = vec![0.0; layer.nodes()];
+    let mut power = 0.0;
+    for (node, is_y) in (0..layer.nodes()).flat_map(|node| [(node, false), (node, true)]) {
+        let Some(resistor) = layer.resistor(node, is_y) else { continue };
+        let [a, b] = resistor.nodes;
+        excess[a] -= resistor.current_a;
+        excess[b] += resistor.current_a;
+        power += resistor.power_w();
+        let drop = f64::from(layer.voltage_v[a]) - f64::from(layer.voltage_v[b]);
+        assert!((resistor.drop_v() - drop).abs() < 1e-7, "{} V and {drop} V", resistor.drop_v());
+    }
+    is_near(power, results.copper_w, 1e-4, "power in the resistors");
+    let (mut into, mut out_of) = (0.0, 0.0);
+    for (node, &excess) in excess.iter().enumerate() {
+        match layer.joined_by(node) {
+            Some(JoinedBy::Terminal(0)) => into -= excess,
+            Some(JoinedBy::Terminal(1)) => out_of += excess,
+            Some(other) => panic!("{other:?}"),
+            None => assert!(excess.abs() < 1e-5, "{excess} A is left at {:?}", layer.position_m(node)),
+        }
+    }
+    is_near(into, 2.0, 1e-4, "out of the first pad");
+    is_near(out_of, 2.0, 1e-4, "into the second pad");
+
+    // In the middle of the strip, which is ten cells wide
+    let node = (0..layer.nodes()).min_by_key(|&node| {
+        let [x, y] = layer.position_m(node);
+        (1e9 * (x - 20.0 * MM).hypot(y - 10.0 * MM)) as u64
+    });
+    let resistor = layer.resistor(node.unwrap(), false).unwrap();
+    is_near(resistor.width_m, 1.0 * MM, 0.01, "width");
+    assert_eq!(resistor.covered, 1.0);
+    assert!(results.narrow_share(8.0) < 1e-6 && results.narrow_share(12.0) > 0.9);
+}
+
+#[test]
+fn a_via_is_one_resistor_for_each_dielectric() {
+    let board = PcbBoard::demo_4layer_single_ended();
+    let config = PowerConfig { heat: None, ..PowerConfig::inject(1.0, spot(0.0, 0.0, 0), spot(20.0, 2.0, 6)) };
+    let via = &analyze(&board, &config).unwrap().vias[0];
+    assert_eq!(via.stretches.iter().map(|stretch| stretch.rows).collect::<Vec<_>>(), [[0, 2], [2, 4], [4, 6]]);
+    let power: f64 = via.stretches.iter().map(|s| s.current_a.powi(2) * s.resistance_ohm).sum();
+    is_near(power, via.power_w, 1e-9, "power in the via");
+    assert!(via.stretches.iter().all(|s| (s.current_a - 1.0).abs() < 1e-6), "all of it goes down: {via:?}");
+}

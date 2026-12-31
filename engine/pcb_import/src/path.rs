@@ -361,7 +361,7 @@ pub fn extract_path_between(
 }
 
 /// `U4` of `U4.29`.
-pub(crate) fn part_of(pin: &str) -> &str {
+pub fn part_of(pin: &str) -> &str {
     pin.rsplit_once('.').map_or(pin, |(part, _)| part)
 }
 

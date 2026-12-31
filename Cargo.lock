@@ -679,6 +679,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "board_power"
+version = "0.1.0"
+dependencies = [
+ "job_pool",
+ "pcb_import",
+ "pcb_stackup",
+ "scope",
+ "serde",
+ "sheet_25d",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "board_scenarios"
 version = "0.1.0"
 dependencies = [
@@ -3665,6 +3678,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "page_pcb"
+version = "0.1.0"
+dependencies = [
+ "board_power",
+ "bytemuck",
+ "cgmath",
+ "ec_fdtd_3d",
+ "egui",
+ "egui-wgpu",
+ "egui_kittest",
+ "egui_plot",
+ "electrostatic_2d",
+ "electrostatic_2d_ui",
+ "gpu_common",
+ "job_pool",
+ "pcb_import",
+ "pcb_stackup",
+ "rfd",
+ "visualiser_ui",
+ "wasm-bindgen-futures",
+ "wgpu",
+]
+
+[[package]]
 name = "page_remote"
 version = "0.1.0"
 dependencies = [
@@ -3781,32 +3818,19 @@ checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 name = "pcb_import"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
- "cgmath",
  "ec_fdtd_3d",
- "egui",
- "egui-wgpu",
- "egui_kittest",
- "egui_plot",
  "electrostatic_2d",
- "electrostatic_2d_ui",
  "faer",
  "gpu_common",
  "job_pool",
  "kicad-pcb",
  "pcb_stackup",
  "rf_math",
- "rfd",
- "scope",
  "serde",
  "serde_json",
- "sheet_25d",
  "thiserror 2.0.21",
  "via_25d",
  "via_design",
- "visualiser_ui",
- "wasm-bindgen-futures",
- "wgpu",
 ]
 
 [[package]]
@@ -6319,6 +6343,7 @@ name = "workbench_app"
 version = "0.1.0"
 dependencies = [
  "app_assistant",
+ "board_power",
  "clap",
  "eframe",
  "egui",
@@ -6331,6 +6356,7 @@ dependencies = [
  "log",
  "mem_track",
  "page_line",
+ "page_pcb",
  "page_tests",
  "page_via",
  "pcb_import",

@@ -727,7 +727,7 @@ fn clamp_and_merge(intervals: &mut Vec<(f64, f64)>, lo: f64, hi: f64) -> Vec<(f6
 }
 
 #[inline]
-pub(crate) fn hypot2(dx: f64, dy: f64) -> f64 {
+pub fn hypot2(dx: f64, dy: f64) -> f64 {
     (dx * dx + dy * dy).sqrt()
 }
 
@@ -742,7 +742,7 @@ pub(crate) fn point_to_segment_dist(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f6
     hypot2(p[0] - proj[0], p[1] - proj[1])
 }
 
-pub(crate) fn sample_arc_points(
+pub fn sample_arc_points(
     center: [f64; 2],
     radius_m: f64,
     start_rad: f64,

@@ -10,14 +10,16 @@ egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
 log = { workspace = true }
 wgpu = { workspace = true }
 # workspace crates
+board_power = { path = "../board_power" }
 electrostatic_2d = { path = "../electrostatic_2d" }
 gpu_common = { path = "../gpu_common" }
 job_pool = { path = "../job_pool" }
 mem_track = { path = "../mem_track" }
 page_line = { path = "../page_line" }
+page_pcb = { path = "../page_pcb" }
 page_tests = { path = "../page_tests" }
 page_via = { path = "../page_via" }
-pcb_import = { path = "../pcb_import", features = ["ui"] }
+pcb_import = { path = "../pcb_import" }
 planar_mom = { path = "../planar_mom" }
 phased_array_3d = { path = "../phased_array_3d", features = ["ui"] }
 scope = { path = "../scope" }

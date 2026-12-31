@@ -244,7 +244,7 @@ The pieces are in `engine/visualiser_ui/src/ui/panels.rs`:
   `tdr_view.rs` does. The values stay off the lines.
 - **Results along a path get a timeline**: a title bar with the place, its value and buttons to step, and a bar below
   it that can be clicked and dragged. It goes above the plot over the same path, and lines up with its axis. It is
-  docked, because a floating bar would cover the viewport (`timeline.rs` in `engine/pcb_import/src/page`).
+  docked, because a floating bar would cover the viewport (`timeline.rs` in `engine/page_pcb/src`).
 - **The details of what is selected go in one panel**, whose height doesn't change with every step. Below a list it
   is a `ui::pinned_panel`, so that it stays in view while the list scrolls. Don't list what a timeline shows already.
 - **Plots go below what they are about**, in a `ui::Split::bottom` under the viewport with `ui::page_tabs_sides` on

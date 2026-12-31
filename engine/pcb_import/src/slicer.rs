@@ -555,7 +555,7 @@ fn build_scene(
 }
 
 /// What the cut at `center` along `cut_dir` looks like, without solving it.
-pub(crate) fn cut_layout(
+pub fn cut_layout(
     board: &PcbBoard,
     center: [f64; 2],
     cut_dir: [f64; 2],
@@ -586,7 +586,7 @@ pub struct SliceLayout {
     pub(crate) ground_below: Option<usize>,
     /// See [`SliceResult::borrowed_ground`].
     pub(crate) borrowed_ground: Option<String>,
-    pub(crate) signature: SliceSignature,
+    pub signature: SliceSignature,
 }
 
 impl SliceLayout {

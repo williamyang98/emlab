@@ -16,14 +16,12 @@ pub mod fdtd3d;
 pub mod gbrjob;
 pub mod geometry;
 pub mod gerber;
-pub mod highlight;
 mod jobs;
 pub mod kicad;
 mod net_graph;
 mod patches;
 pub mod path;
 pub mod plane_gaps;
-pub mod power;
 pub mod profile;
 pub mod reference;
 pub mod slicer;
@@ -35,11 +33,6 @@ pub mod trace_setup;
 pub mod triangulate;
 pub mod via_plan;
 
-#[cfg(feature = "ui")]
-pub mod page;
-#[cfg(feature = "ui")]
-pub mod preview3d;
-
 pub use board::{CopperLayer, DrillHole, ImportProblem, MissingPart, PcbBoard, PortSpec, SourceFileInfo};
 pub use connectivity::infer_missing_nets;
 pub use error::PcbImportError;
@@ -48,9 +41,8 @@ pub use fdtd3d::{BoardCrop3d, BoardFdtdPort, BoardFdtdScene, build_fdtd_scene};
 pub use gbrjob::{BadFiles, ParsedGbrJob, PickedFile, load_board_dir, load_board_files, load_gerber_bundle, load_gerber_dir, parse_gbrjob};
 pub use geometry::{CopperFeature, CopperShape, CutInterval, FeatureRole, Polarity};
 pub use gerber::{GerberFileFunction, Outline, ParsedGerber, parse_gerber};
-pub use highlight::Highlight;
 pub use kicad::load_kicad_pcb;
-pub use jobs::{AnalyzePower, PlanTrace, register_jobs};
+pub use jobs::{PlanTrace, register_jobs};
 pub use path::{
     Branch, BranchPiece, PathCoverage, PathPad, TracePath, TracePathItem, TraceSpan, ViaJump, extract_path_between, extract_trace_path,
     net_pins,
@@ -74,6 +66,3 @@ pub use trace_plan::{CrossSectionPlan, LumpedKind, LumpedPlan, TracePlan, TraceS
 pub use via_plan::{ViaJumpPlan, ViaLayerPlan};
 pub use via_25d::{ViaField, ViaPart, ViaPartKind};
 pub use trace_setup::{PortLead, TracePort, TraceSetup};
-
-#[cfg(feature = "ui")]
-pub use page::PcbImportPage;

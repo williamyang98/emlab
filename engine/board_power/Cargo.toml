@@ -1,0 +1,16 @@
+[package]
+name = "board_power"
+version = "0.1.0"
+edition = "2024"
+description = "What happens when current flows through a board: voltage drop, current in the vias, power and temperature"
+
+[dependencies]
+job_pool = { path = "../job_pool" }
+pcb_import = { path = "../pcb_import" }
+scope = { path = "../scope" }
+serde = { workspace = true }
+sheet_25d = { path = "../sheet_25d" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+pcb_stackup = { path = "../pcb_stackup" }
