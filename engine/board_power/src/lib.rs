@@ -22,7 +22,7 @@ mod scene;
 mod summary;
 
 pub use config::{HeatConfig, HeatSource, Limits, Place, PowerConfig, SeriesPart};
-pub use electrothermal_25d::{Drive, Grid, HeatSheet, JoinedBy, Resistor, Resistors, SheetMap, Side};
+pub use electrothermal_25d::{Drive, Grid, HeatSheet, JoinedBy, Resistor, Resistors, SheetMap, Side, Way};
 pub use jobs::{AnalyzePower, MeshPower, register_jobs};
 pub use mesh::{Gap, HeatLayer, HeatNetwork, PowerMesh, mesh};
 pub use port::Port;

@@ -51,9 +51,11 @@ say so: `width_m`, `f_max_hz`, `z0_ohms`.
 | TDR and S-parameters of a via with its traces | [`em_lab.via_3d`](./api/via_3d.md) | GPU, a minute or more |
 | Via dimensions that match an impedance | [`optimise`](./designs.md#matching-a-via) in `via_25d` or `via_3d` | CPU, seconds, or GPU, minutes |
 | The pattern of a patch array | [`em_lab.phased_array_3d`](./api/phased_array_3d.md) | GPU, seconds |
+| Voltage drop, via currents and temperature of a board | [`em_lab.board_power`](./power.md) | CPU, seconds |
 | What a hatched plane changes, and why | [`em_lab.planar_mom`](./api/planar_mom.md) | CPU, about a second |
 | To go on with a plot of the app | [Copy JSON](./viewing.md#from-a-plot-of-the-app) in the app | Any Python |
 | Any other cross-section | [`em_lab.electrostatic_2d`](./api/electrostatic_2d.md) | CPU |
+| Current and heat in any other copper | [`em_lab.electrothermal_25d`](./power.md#without-a-board) | CPU |
 | Any other 3D geometry | [`em_lab.ec_fdtd_3d`](./api/ec_fdtd_3d.md) | GPU |
 
 ## How it fits together
@@ -85,6 +87,7 @@ step you want to change, and leave the rest as it is:
 ## Where to go next
 
 - [PCB designs](./designs.md): traces, vias and arrays from a config, sweeps, and tuning to a target.
+- [Power on a board](./power.md): supplies, loads, vias and temperature.
 - [Your own 3D scene](./scenes.md): geometry, meshing, ports and far fields.
 - [Streams and async](./streams.md): how work reaches the GPU, and how to get data back without
   slowing it down.

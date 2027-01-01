@@ -1,6 +1,6 @@
 //! The resistors that a board would be solved as, to look at before anything is calculated.
 
-use electrothermal_25d::{HeatSheet, ThermalMesh};
+use electrothermal_25d::{DiscreteScene25d, HeatSheet, Mesher25d, ThermalMesh};
 use pcb_import::PcbBoard;
 use serde::{Deserialize, Serialize};
 
@@ -55,27 +55,35 @@ pub struct PowerMesh {
 }
 
 impl PowerMesh {
+    /// What there is to see of `mesh`, which `mesher` made of `scene`.
+    pub fn new(scene: &BoardScene, mesher: &Mesher25d, mesh: &DiscreteScene25d) -> Result<Self, PowerError> {
+        let layers = mesh.sheets_at_rest().into_iter().map(|sheet| scene.layer_map(sheet)).collect();
+        let heat = mesh.thermal.as_ref().map(HeatNetwork::new);
+        let gaps = mesher.bridged_gaps(&scene.scene)?.into_iter().filter(|gap| gap.length_m > SHORTEST_GAP * mesher.current_cell_m);
+        let gaps = gaps.map(|gap| Gap {
+            row: gap.layer.index(),
+            net: scene.net_name(gap.net),
+            position_m: gap.position_m,
+            length_m: gap.length_m,
+        });
+        Ok(Self { layers, gaps: gaps.collect(), heat })
+    }
+
     /// How many nodes there are, and how many resistors between them on the layers.
     pub fn network_size(&self) -> [usize; 2] {
         network_size(&self.layers)
     }
 }
 
-/// Makes the mesh of all nets that the config puts something on, and that of the board for the heat. It solves nothing, so the currents and voltages in it don't
-/// matter.
+/// Makes the mesh of all nets that the config puts something on, and that of the board for the heat. It solves nothing, so
+/// the currents and voltages in it don't matter.
+///
+/// It is the same as making the [`BoardScene`], meshing it with [`PowerConfig::mesher`], and giving both to
+/// [`PowerMesh::new`].
 pub fn mesh(board: &PcbBoard, config: &PowerConfig) -> Result<PowerMesh, PowerError> {
     scope::scope!("board_power::mesh");
     let scene = BoardScene::new(board, config)?;
     let mesher = config.mesher();
     let mesh = mesher.mesh(&scene.scene)?;
-    let layers = mesh.sheets_at_rest().into_iter().map(|sheet| scene.layer_map(sheet)).collect();
-    let heat = mesh.thermal.as_ref().map(HeatNetwork::new);
-    let gaps = mesher.bridged_gaps(&scene.scene)?.into_iter().filter(|gap| gap.length_m > SHORTEST_GAP * config.cell_m);
-    let gaps = gaps.map(|gap| Gap {
-        row: gap.layer.index(),
-        net: scene.net_name(gap.net),
-        position_m: gap.position_m,
-        length_m: gap.length_m,
-    });
-    Ok(PowerMesh { layers, gaps: gaps.collect(), heat })
+    PowerMesh::new(&scene, &mesher, &mesh)
 }

@@ -260,7 +260,7 @@ impl PcbImportPage {
                 (text, Some(Picked { at: hottest.position_m, via: None }))
             }
             Problem::ViaCurrent { via } => {
-                let index = solved.results.vias.iter().position(|other| other.drill == via.drill);
+                let index = solved.results.vias.iter().position(|other| other.barrel == via.barrel);
                 let [x, y] = via.position_m.map(|x| 1e3 * x);
                 let amps = [via.current_a, via.limit_a].map(|amps| milli(amps, "A"));
                 let text = format!("{} in the via of {} at {x:.2}, {y:.2}, above {}", amps[0], via.net, amps[1]);

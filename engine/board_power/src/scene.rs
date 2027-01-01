@@ -18,7 +18,7 @@ use crate::{LayerMap, Place, PowerConfig, PowerError, port};
 pub struct BoardScene {
     pub scene: ContinuousScene25d,
     pub point: OperatingPoint,
-    /// The index into [`PcbBoard::drills`] of each [`BarrelId`].
+    /// The index into [`PcbBoard::drills`] of each [`BarrelId`]. A barrel that is added to the scene later needs none.
     pub drills: Vec<usize>,
     /// For each port, the index of the one that feeds it. `None` if it is a supply, or only measures.
     pub fed_by: Vec<Option<usize>>,
@@ -104,9 +104,9 @@ impl BoardScene {
         LayerMap { row: sheet.layer.index(), net: self.net_name(sheet.net), sheet }
     }
 
-    /// What was drilled for a barrel, as the index into [`PcbBoard::drills`].
-    pub fn drill_of(&self, barrel: BarrelId) -> usize {
-        self.drills[barrel.index()]
+    /// What was drilled for a barrel, as the index into [`PcbBoard::drills`]. `None` if it was added to the scene.
+    pub fn drill_of(&self, barrel: BarrelId) -> Option<usize> {
+        self.drills.get(barrel.index()).copied()
     }
 }
 

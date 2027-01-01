@@ -457,7 +457,7 @@ impl PcbImportPage {
     fn power_via_under_pointer(&self) -> Option<usize> {
         let Some(HoveredItem::Drill(drill)) = self.canvas.hovered_item else { return None };
         let vias = &self.power.solved.as_ref()?.results.vias;
-        vias.iter().position(|via| via.drill == drill)
+        vias.iter().position(|via| via.drill == Some(drill))
     }
 
     /// A click on the board of the Viewer: on a pad it picks where the current goes in or out, on a via of the result the via, and

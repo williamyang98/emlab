@@ -71,6 +71,7 @@ export default defineConfig({
         items: [
           { text: "Getting Started", link: "/python/" },
           { text: "PCB Designs", link: "/python/designs" },
+          { text: "Power on a Board", link: "/python/power" },
           { text: "Your Own 3D Scene", link: "/python/scenes" },
           { text: "Streams and Async", link: "/python/streams" },
           { text: "Viewing and Profiling", link: "/python/viewing" },

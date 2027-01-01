@@ -444,9 +444,9 @@ impl PcbImportPage {
                 BarrelPart { z_m, color: [r, g, b] }
             };
             let parts = via.stretches.iter().enumerate().map(part).collect();
-            (via.drill, ViaPaint { color: color(via.current_a), parts })
+            Some((via.drill?, ViaPaint { color: color(via.current_a), parts }))
         };
-        self.power.solved.iter().flat_map(|solved| &solved.results.vias).map(paint).collect()
+        self.power.solved.iter().flat_map(|solved| &solved.results.vias).filter_map(paint).collect()
     }
 
     /// What DC Power draws over the board, what a click does there, and the text for the pointer.

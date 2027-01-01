@@ -67,7 +67,7 @@ let board_scene = BoardScene::new(&board, &config)?;       // board, pins and ne
 let mesh = config.mesher().mesh(&board_scene.scene)?;      // the two networks, for current and for heat
 let mut solver = SceneSolver25d::new(mesh);
 let solution = solver.solve(&board_scene.point)?;          // voltages, currents and temperatures
-let results = PowerResults::new(&board, &config, &board_scene, solution); // limits of vias, problems, headroom
+let results = PowerResults::new(&config, &board_scene, solution); // limits of vias, problems, headroom
 ```
 
 What isn't a board starts at the scene, such as a busbar, a shunt or a heat spreader. A `ContinuousScene25d` has layers from
@@ -92,6 +92,12 @@ let port = scene.add_port("along", end(0.0), end(95e-3));
   they are the whole `outline`.
 
 The documentation of the crate has a whole example.
+
+A barrel that is added to the scene of a board, such as one more via, is in the results too. Its `ViaResult::drill` is `None`, as the board
+has no hole for it.
+
+**From Python**, `em_lab.board_power` and `em_lab.electrothermal_25d` have the same steps, see [Power on a board](../python/power). There
+`analyze` is called `solve`, and takes a changed scene or mesher.
 
 ## On the page
 
@@ -239,10 +245,15 @@ changes by more than 0.05 K. If each round changes more than the one before, the
 | Formula of a round contact, from a tenth of a cell to 4 cells in radius | 1.5 % |
 | Trace, via and trace, added up by hand | 1.4 % |
 | Ports: two supplies on one ground, and pins that share a current, by hand | 0.2 % |
+| `em_lab.electrostatic_2d`, for the current between two round spots on a plane | 0.01 % |
 | Formula of a cooling fin, for the heat along a board | 1.6 % |
 | Formula of a bare busbar that heats itself in still air | 0.1 % |
 | Olimex board, 3.3 V supply and ground: cells of 0.1 and 0.05 mm | 0.1 % |
 
 In all of them, the power that goes in, the power lost in the copper and the heat that leaves to the air are the same to 0.1 %.
 
-No case is compared with a measurement or another solver yet, see [what is left to do](../todo/board_power).
+The electrostatic solver is code of its own, but current in a sheet follows the same equation as the field between two conductors. Both
+have square cells here, so this finds mistakes in the code rather than errors that all such cells have. Those show when the cells get smaller:
+from 0.1 to 0.025 mm the result changes by 0.02 %.
+
+No case is compared with a measurement yet, see [what is left to do](../todo/board_power).

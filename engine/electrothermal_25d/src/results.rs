@@ -160,6 +160,25 @@ impl SheetMap {
     }
 }
 
+/// From a node of a sheet to one of those after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Way {
+    /// To the next one in x.
+    X,
+    /// To the next one in y.
+    Y,
+    /// Through the board, to the same node of the next sheet.
+    Down,
+}
+
+impl Way {
+    pub const ALL: [Self; 3] = [Self::X, Self::Y, Self::Down];
+
+    pub fn along(is_y: bool) -> Self {
+        if is_y { Self::Y } else { Self::X }
+    }
+}
+
 /// The network that heat flows in, on one sheet with the dielectric next to it, by [`Grid::index`]. There it is as warm as
 /// [`Temperatures::celsius`] says.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -176,6 +195,29 @@ pub struct HeatSheet {
 }
 
 impl HeatSheet {
+    /// Of the resistor from a node (K/W). `None` if there is none.
+    pub fn resistance(&self, node: usize, way: Way) -> Option<f64> {
+        self.resistance_k_w[way as usize].get(node).copied().filter(|r| r.is_finite()).map(f64::from)
+    }
+
+    /// What flows through the resistor from a node (W), and is positive away from it. `celsius` is [`Temperatures::celsius`]
+    /// of this sheet, and `below` that of the next one, which only [`Way::Down`] needs. `None` if there is no resistor.
+    pub fn heat_w(&self, node: usize, way: Way, celsius: &[f32], below: Option<&[f32]>) -> Option<f64> {
+        let resistance = self.resistance(node, way)?;
+        let there = match way {
+            Way::X => celsius[node + 1],
+            Way::Y => celsius[node + self.grid.nx],
+            Way::Down => below?[node],
+        };
+        Some((f64::from(celsius[node]) - f64::from(there)) / resistance)
+    }
+
+    /// [`Self::heat_w`] of all nodes, for each of [`Way::ALL`]. NaN where there is no resistor.
+    pub fn all_heat_w(&self, celsius: &[f32], below: Option<&[f32]>) -> [Vec<f32>; 3] {
+        let of = |way: Way| (0..self.is_there.len()).map(move |node| self.heat_w(node, way, celsius, below).map_or(f32::NAN, |w| w as f32));
+        Way::ALL.map(|way| of(way).collect())
+    }
+
     /// The barrel that a node is in.
     pub fn joined_by(&self, node: usize) -> Option<BarrelId> {
         let at = self.joined.binary_search_by_key(&(node as u32), |(node, _)| *node).ok()?;

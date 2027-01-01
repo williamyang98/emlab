@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use board_power::{Grid, HeatLayer, JoinedBy, LayerMap, PowerResults, Resistor, Side};
+use board_power::{Grid, HeatLayer, JoinedBy, LayerMap, PowerResults, Resistor, Side, Way};
 use egui::{Color32, ColorImage, Pos2, Rect, Shape, Stroke, Vec2, pos2};
 use visualiser_ui::ui::{self, Tone};
 
@@ -109,10 +109,9 @@ impl<'a> NetLayer<'a> {
                 Some(Link { to, resistance: resistance.into(), flow: Some(of.current_a[node].into()) })
             }
             Self::Heat { layer, celsius, below } => {
-                let resistance = layer.sheet.resistance_k_w[way as usize].get(node).copied().filter(|r| r.is_finite())?;
-                let there = if way == Way::Down { below } else { celsius };
-                let fall = celsius.zip(there).map(|(here, there)| f64::from(here[node]) - f64::from(there[to]));
-                Some(Link { to, resistance: resistance.into(), flow: fall.map(|fall| fall / f64::from(resistance)) })
+                let resistance = layer.sheet.resistance(node, way)?;
+                let flow = celsius.and_then(|celsius| layer.sheet.heat_w(node, way, celsius, below));
+                Some(Link { to, resistance, flow })
             }
         }
     }
@@ -123,20 +122,6 @@ impl<'a> NetLayer<'a> {
             Self::Current(layer) => f32::from(layer.sheet.resistors[usize::from(is_y)].covered[node]) / 255.0,
             Self::Heat { .. } => 0.5,
         }
-    }
-}
-
-/// From a node to one of those after it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Way {
-    X,
-    Y,
-    Down,
-}
-
-impl Way {
-    fn along(is_y: bool) -> Self {
-        if is_y { Self::Y } else { Self::X }
     }
 }
 

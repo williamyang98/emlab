@@ -83,11 +83,11 @@ pub struct ViaStretch {
     pub current_a: f64,
 }
 
-/// A plated hole of a net that was solved.
+/// A plated hole of a net that was solved, or a barrel that was added to the scene.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ViaResult {
-    /// Index into [`pcb_import::PcbBoard::drills`].
-    pub drill: usize,
+    /// Index into [`pcb_import::PcbBoard::drills`]. `None` if it was added to the scene.
+    pub drill: Option<usize>,
     /// What it is in the scene.
     pub barrel: BarrelId,
     pub net: String,

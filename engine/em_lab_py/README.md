@@ -9,6 +9,7 @@ NumPy arrays in and out.
   ground planes change.
 - **Designs:** transmission lines, differential pairs, vias and patch arrays, from a short config to
   impedances, TDR, S-parameters and radiation patterns.
+- **Power:** the voltage drop, the current in the vias and the temperature of an imported board, on the CPU.
 - **Helpers:** textbook RF formulas, pulses, TDR and S-parameter extraction, a CPU/GPU profiler, and
   a native window that shows a run live.
 

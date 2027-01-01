@@ -41,7 +41,8 @@ def same_output(printed: str, shown: str) -> bool:
 
 
 @pytest.mark.parametrize("page", PAGES)
-def test_snippets_run_and_print_what_the_page_says(page: str) -> None:
+def test_snippets_run_and_print_what_the_page_says(page: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(ROOT)  # where the paths in the pages start
     text = (ROOT / page).read_text(encoding="utf-8")
     snippets = [m for m in SNIPPET.finditer(text) if "no-run" not in m["flags"]]
     assert snippets, "the page has no Python snippets: was the fence renamed?"

@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 
 use electrothermal_25d::{
     Barrel, BarrelId, Contact, ContinuousScene25d, Cooling, Drive, ElectrothermalError, LayerId, Material25d, MaterialId,
-    Mesher25d, NetId, OperatingPoint, PlanarShape, PortId, SceneSolver25d, Solution25d,
+    Mesher25d, NetId, OperatingPoint, PlanarShape, PortId, SceneSolver25d, Solution25d, Way,
 };
 
 const MM: f64 = 1e-3;
@@ -312,17 +312,23 @@ fn the_heat_network_carries_the_heat() {
     let grid = temperatures.grid;
     let celsius = |sheet: usize, node: usize| f64::from(temperatures.celsius[sheet].1[node]);
     let column = grid.nx / 2;
+    let maps = [0, 1].map(|sheet| temperatures.celsius[sheet].1.as_slice());
+    let flow = |sheet: usize, node: usize, way: Way| sheets[sheet].heat_w(node, way, maps[sheet], maps.get(sheet + 1).copied());
     let (mut across, mut behind, mut down) = (0.0, 0.0, 0.0);
     for node in 0..grid.nodes() {
-        for (index, sheet) in sheets.iter().enumerate() {
+        for sheet in [0, 1] {
             if node % grid.nx == column {
-                across += (celsius(index, node) - celsius(index, node + 1)) / f64::from(sheet.resistance_k_w[0][node]);
+                across += flow(sheet, node, Way::X).unwrap();
             } else if node % grid.nx > column {
-                behind += 10.0 * grid.cell_m.powi(2) * (celsius(index, node) - 25.0);
+                behind += 10.0 * grid.cell_m.powi(2) * (celsius(sheet, node) - 25.0);
             }
         }
-        down += (celsius(0, node) - celsius(1, node)) / f64::from(sheets[0].resistance_k_w[2][node]);
+        down += flow(0, node, Way::Down).unwrap();
     }
+    assert_eq!(flow(0, grid.nx - 1, Way::X), None, "a row ends there");
+    assert_eq!(flow(1, 0, Way::Down), None, "nothing is below");
+    let all: f64 = sheets[0].all_heat_w(maps[0], Some(maps[1]))[2].iter().map(|&w| f64::from(w)).sum();
+    is_near(all, down, 1e-5, "of all nodes at once");
     is_near(across, behind, 0.01, "along the board");
     is_near(down, temperatures.to_air_w[1], 0.01, "through the board");
 }

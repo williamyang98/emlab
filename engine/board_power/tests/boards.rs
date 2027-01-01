@@ -1,10 +1,10 @@
 //! Boards made up for this, whose results can be worked out by hand.
 
 use board_power::{
-    Drive, HeatConfig, HeatSource, JoinedBy, Limits, Place, Port, PortResult, PowerConfig, PowerError, PowerResults, Problem,
+    BoardScene, Drive, HeatConfig, HeatSource, JoinedBy, Limits, Place, Port, PortResult, PowerConfig, PowerError, PowerResults, PowerMesh, Problem,
     SeriesPart, Side, analyze, mesh,
 };
-use electrothermal_25d::PortId;
+use electrothermal_25d::{Barrel, PortId, SceneSolver25d};
 use pcb_import::{CopperFeature, CopperLayer, DrillHole, FeatureRole, PcbBoard};
 use pcb_stackup::PcbStackup;
 
@@ -194,11 +194,11 @@ fn vias_share_a_current_and_have_a_limit() {
     };
     let results = analyze(&board, &config).unwrap();
     is_near(results.vias.iter().map(|via| via.current_a).sum(), 4.0, 1e-6, "all vias");
-    let of = |drill: usize| results.vias.iter().find(|via| via.drill == drill).unwrap().current_a;
+    let of = |drill: usize| results.vias.iter().find(|via| via.drill == Some(drill)).unwrap().current_a;
     is_near(of(0), of(2), 1e-3, "the outer two are alike");
     println!("{:?}", [of(0), of(1), of(2), of(3)]);
     // The one alone on its side has more than each of the three
-    assert!(matches!(&results.problems[..], [Problem::ViaCurrent { via }] if via.drill == 3), "{:?}", results.problems);
+    assert!(matches!(&results.problems[..], [Problem::ViaCurrent { via }] if via.drill == Some(3)), "{:?}", results.problems);
 }
 
 /// A supply, a ferrite, a load, and the way back through another net.
@@ -493,5 +493,52 @@ fn the_mesh_has_the_network_for_the_heat() {
         assert_eq!((layer.row, layer.sheet.grid.origin, layer.sheet.grid.nx), (map.row, map.origin_m, map.nx));
         let is_warm: Vec<bool> = map.celsius.iter().map(|celsius| celsius.is_finite()).collect();
         assert_eq!(layer.sheet.is_there, is_warm);
+    }
+}
+
+fn by_hand(config: &PowerConfig, scene: &BoardScene) -> PowerResults {
+    let mesh = config.mesher().mesh(&scene.scene).unwrap();
+    PowerResults::new(config, scene, SceneSolver25d::new(mesh).solve(&scene.point).unwrap())
+}
+
+/// The shortcuts do nothing that their steps don't. As text, since the maps have NaN, which isn't equal to itself.
+#[test]
+fn the_steps_by_hand_give_the_same() {
+    let board = strips(&["GND", "3V3"]);
+    let ports = vec![supply("A.1", 3.3, "A.0"), load("B.1", 1.0, "B.0")];
+    let config = PowerConfig { heat: Some(HeatConfig::default()), ..without_heat(ports) };
+    let scene = BoardScene::new(&board, &config).unwrap();
+    let [steps, shortcut] = [by_hand(&config, &scene), analyze(&board, &config).unwrap()].map(|results| format!("{results:?}"));
+    assert!(steps == shortcut, "the results differ");
+
+    let discrete = config.mesher().mesh(&scene.scene).unwrap();
+    let steps = PowerMesh::new(&scene, &config.mesher(), &discrete).unwrap();
+    assert!(format!("{steps:?}") == format!("{:?}", mesh(&board, &config).unwrap()), "the meshes differ");
+}
+
+/// A via that is only in the scene does what one on the board does.
+#[test]
+fn a_via_can_be_added_to_the_scene() {
+    let board = |vias: &[(f64, f64)]| {
+        let mut board = bare([40.0, 20.0]);
+        board.layers[0].features = vec![CopperFeature::rect_pour([0.0; 2], [20.0 * MM, 20.0 * MM], "GND")];
+        board.layers[3].features = vec![CopperFeature::rect_pour([10.0 * MM, 0.0], [40.0 * MM, 20.0 * MM], "GND")];
+        board.drills = vias.iter().map(|&(x, y)| via(x, y, "GND")).collect();
+        board
+    };
+    let config = PowerConfig { heat: None, ..PowerConfig::inject(4.0, spot(2.0, 10.0, 0), spot(38.0, 10.0, 6)) };
+    let on_board = analyze(&board(&[(12.0, 6.0), (16.0, 14.0)]), &config).unwrap();
+
+    let mut scene = BoardScene::new(&board(&[(12.0, 6.0)]), &config).unwrap();
+    let alone = by_hand(&config, &scene);
+    let added = Barrel { ends: [[16.0 * MM, 14.0 * MM]; 2], ..scene.scene.barrels()[0].clone() };
+    scene.scene.add_barrel(added);
+    let in_scene = by_hand(&config, &scene);
+
+    assert!(in_scene.resistance_ohm(0) < 0.9 * alone.resistance_ohm(0));
+    assert_eq!(in_scene.vias.iter().filter(|via| via.drill.is_none()).count(), 1);
+    assert_eq!(in_scene.vias.len(), on_board.vias.len());
+    for (a, b) in in_scene.vias.iter().zip(&on_board.vias) {
+        assert_eq!((a.barrel, &a.net, a.position_m, a.current_a, a.limit_a), (b.barrel, &b.net, b.position_m, b.current_a, b.limit_a));
     }
 }

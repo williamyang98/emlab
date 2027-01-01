@@ -1477,9 +1477,11 @@ dependencies = [
 name = "em_lab_py"
 version = "0.1.0"
 dependencies = [
+ "board_power",
  "cgmath",
  "ec_fdtd_3d",
  "electrostatic_2d",
+ "electrothermal_25d",
  "gpu_common",
  "line_design",
  "mem_track",

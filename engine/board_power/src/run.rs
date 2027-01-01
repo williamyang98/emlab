@@ -23,19 +23,20 @@ pub fn analyze(board: &PcbBoard, config: &PowerConfig) -> Result<PowerResults, P
     let scene = BoardScene::new(board, config)?;
     let mesh = config.mesher().mesh(&scene.scene)?;
     let solution = SceneSolver25d::new(mesh).solve(&scene.point)?;
-    Ok(PowerResults::new(board, config, &scene, solution))
+    Ok(PowerResults::new(config, &scene, solution))
 }
 
 impl PowerResults {
-    /// What a solution of `scene` means for the board that it was made from.
-    pub fn new(board: &PcbBoard, config: &PowerConfig, scene: &BoardScene, solution: Solution25d) -> Self {
+    /// What a solution of `scene` means for the board that it was made from. `config` has to be that of the scene, but its
+    /// limits can be others.
+    pub fn new(config: &PowerConfig, scene: &BoardScene, solution: Solution25d) -> Self {
         let ports = ports(config, scene, &solution);
         let part = |(part, &current_a): (&crate::SeriesPart, &f64)| {
             let drop_v = current_a * part.resistance_ohm;
             PartResult { current_a, drop_v, power_w: current_a * drop_v }
         };
         let parts = config.parts.iter().zip(&solution.resistor_current_a).map(part).collect();
-        let vias = vias(board, config, scene, &solution);
+        let vias = vias(config, scene, &solution);
         let vias_w = vias.iter().map(|via| via.power_w).sum();
         let layers = solution.sheets.into_iter().map(|sheet| scene.layer_map(sheet)).collect();
 
@@ -88,12 +89,11 @@ fn ports(config: &PowerConfig, scene: &BoardScene, solution: &Solution25d) -> Ve
 }
 
 /// Those that carry the largest part of their limit first.
-fn vias(board: &PcbBoard, config: &PowerConfig, scene: &BoardScene, solution: &Solution25d) -> Vec<ViaResult> {
+fn vias(config: &PowerConfig, scene: &BoardScene, solution: &Solution25d) -> Vec<ViaResult> {
     let limits = &config.limits;
     let via = |(index, barrel): (usize, &electrothermal_25d::Barrel)| {
         let id = BarrelId(index as u32);
         let state = solution.barrel(id)?;
-        let hole = &board.drills[scene.drill_of(id)];
         let stretches = state.stretches.iter().map(|stretch| ViaStretch {
             rows: stretch.layers.map(LayerId::index),
             resistance_ohm: stretch.resistance_ohm,
@@ -102,9 +102,9 @@ fn vias(board: &PcbBoard, config: &PowerConfig, scene: &BoardScene, solution: &S
         Some(ViaResult {
             drill: scene.drill_of(id),
             barrel: id,
-            net: hole.net.clone().unwrap_or_default(),
-            position_m: hole.center,
-            drill_diameter_m: hole.drill_diameter_m,
+            net: barrel.net.map_or_else(String::new, |net| scene.net_name(net)),
+            position_m: barrel.center(),
+            drill_diameter_m: barrel.diameter_m,
             current_a: state.current_a(),
             limit_a: limits.via_current_a.unwrap_or_else(|| ipc_2221_a(barrel.section_m2(), limits.via_rise_k)),
             power_w: state.power_w(),

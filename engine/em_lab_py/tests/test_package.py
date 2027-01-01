@@ -14,8 +14,10 @@ import pytest
 import em_lab
 from em_lab import (
     _native,
+    board_power,
     ec_fdtd_3d,
     electrostatic_2d,
+    electrothermal_25d,
     gpu,
     line_design,
     pcb_stackup,
@@ -30,8 +32,10 @@ from em_lab import (
 )
 
 MODULES = [
+    board_power,
     ec_fdtd_3d,
     electrostatic_2d,
+    electrothermal_25d,
     gpu,
     line_design,
     pcb_stackup,

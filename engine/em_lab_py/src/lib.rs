@@ -8,8 +8,10 @@
 //! `winit`.
 
 mod arrays;
+mod board_power;
 mod design_run;
 mod electrostatic_2d;
+mod electrothermal_25d;
 mod fdtd_3d;
 mod fields;
 mod gpu;
@@ -71,8 +73,10 @@ fn add_submodule(
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     add_submodule(m, "gpu", gpu::register)?;
+    add_submodule(m, "board_power", board_power::register)?;
     add_submodule(m, "ec_fdtd_3d", fdtd_3d::register)?;
     add_submodule(m, "electrostatic_2d", electrostatic_2d::register)?;
+    add_submodule(m, "electrothermal_25d", electrothermal_25d::register)?;
     add_submodule(m, "line_design", line_design::register)?;
     add_submodule(m, "pcb_import", pcb_import::register)?;
     add_submodule(m, "pcb_stackup", pcb_stackup::register)?;

@@ -25,8 +25,10 @@ pollster = { workspace = true }
 pyo3 = { workspace = true, features = ["abi3-py310"] }
 wgpu = { workspace = true }
 # local workspace crates
+board_power = { path = "../board_power" }
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 electrostatic_2d = { path = "../electrostatic_2d" }
+electrothermal_25d = { path = "../electrothermal_25d" }
 gpu_common = { path = "../gpu_common" }
 line_design = { path = "../line_design" }
 mem_track = { path = "../mem_track" }
