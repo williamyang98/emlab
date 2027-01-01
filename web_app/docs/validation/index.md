@@ -15,6 +15,7 @@ Each cell has the largest difference. "Missing" is where a new case would help.
 | [Gap in a plane](./traces) | Missing | 2.5D and 3D: 8.5 % | Missing | Only as part of the USB pair | Missing |
 | [Antenna](./antennas) | 3D: 5 % in frequency | Missing | Missing | Missing | Missing |
 | [Hatched plane](./lines#hatched-planes) | Missing | 2D and 3D, what it adds to the impedance: 2.9 % | Single trace in 2D: 0.3 % | Missing | Pair in 2D: 10 %, what its place changes: 1.2 % |
+| [Warm trace](./power) | [Heat along a board](../design/board_power#how-close-it-is): 1.6 % | Missing | TRM, in 3D: 10 % | Missing | The charts of IPC-2152: 16 % up to 30 K, 21 % at 60 K |
 | Losses | In a material: 1.3 %. In copper, 2D: 3.8 %, 3D: 5.2 % | [2D and 3D lines](./lines#loss): 7.4 %, [2.5D and 3D vias](./vias#loss-of-the-dielectric): 5.7 % | [Copper over a hatched plane](./lines#against-what-others-published), 2D: 4 % | Missing | Missing |
 
 The columns are in order of how much they prove:
@@ -25,7 +26,7 @@ The columns are in order of how much they prove:
 - **A real layout** has what nobody thinks of making up: teardrops, slanted traces, pads that touch. The expected result is still our own.
 - **A measurement** is the only one that includes everything we left out. It is also the hardest to learn from, as a real board isn't quite as its files say. So when a measured case fails, compare it with 3D before changing a solver.
 
-The differences are from 26 to 29 December 2026. The tests only hold the limits, so a difference can change without a test failing.
+The differences are from 26 December 2026 to 1 January 2027. The tests only hold the limits, so a difference can change without a test failing.
 
 ## What would help most
 
@@ -84,6 +85,7 @@ To see the differences of all scenarios again:
 
 ```bash
 cargo run --release -p bench_scenarios -- --solver 2d --brief   # seconds
+cargo run --release -p bench_scenarios -- --solver power --brief  # half a minute
 cargo run --release -p bench_scenarios -- --solver 25d --brief  # minutes, needs a GPU for some
 cargo run --release -p bench_scenarios -- --solver 3d --brief   # minutes, needs a GPU
 ```

@@ -21,3 +21,6 @@ scope = { path = "../scope" }
 sim_report = { path = "../sim_report" }
 test_catalog = { path = "../test_catalog" }
 via_design = { path = "../via_design" }
+
+[dev-dependencies]
+electrothermal_25d_scenarios = { path = "../electrothermal_25d_scenarios" }

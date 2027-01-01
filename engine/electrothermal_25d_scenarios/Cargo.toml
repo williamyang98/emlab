@@ -1,0 +1,12 @@
+[package]
+name = "electrothermal_25d_scenarios"
+version = "0.1.0"
+edition = "2024"
+description = "Validation scenarios for the solver of current and heat: how warm a trace gets, against the charts of IPC-2152 and a 3D solver"
+
+[dependencies]
+serde = { workspace = true }
+# workspace crates
+electrothermal_25d = { path = "../electrothermal_25d" }
+job_pool = { path = "../job_pool" }
+sim_report = { path = "../sim_report" }

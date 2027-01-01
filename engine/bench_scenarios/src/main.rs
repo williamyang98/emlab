@@ -28,7 +28,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use bench_scenarios::run::{RunOptions, run_scenario, run_scenario_2d, run_scenario_board, run_scenario_pool};
+use bench_scenarios::run::{RunOptions, run_scenario, run_scenario_2d, run_scenario_pool, run_scenario_whole};
 use bench_scenarios::{history, parallel::{Timeline, timeline_text}, report};
 use clap::{Parser, Subcommand, ValueEnum, builder::PossibleValuesParser};
 use ec_fdtd_scenarios::StopRule;
@@ -64,6 +64,9 @@ enum SolverFilter {
     /// Only vias and traces on boards in 2.5D. Some are compared with a 3D simulation (GPU).
     #[value(name = "25d", alias = "2.5d")]
     Joined25d,
+    /// Only current and heat in the copper of a board (CPU-only).
+    #[value(name = "power", alias = "electrothermal_25d")]
+    Electrothermal25d,
     /// Only what the app runs on its job pool, and how well it uses the threads (CPU-only).
     #[value(name = "pool", alias = "job_pool")]
     Pool,
@@ -76,6 +79,7 @@ impl SolverFilter {
             Self::Fdtd3d => Solver::Fdtd3d,
             Self::Electrostatic2d => Solver::Electrostatic2d,
             Self::Joined25d => Solver::Joined25d,
+            Self::Electrothermal25d => Solver::Electrothermal25d,
             Self::Pool => Solver::Pool,
         };
         target.solver() == solver
@@ -290,7 +294,9 @@ fn list(solver: SolverFilter) {
         let stop = match target {
             TestId::Fdtd3d(id) => stop_rule_text(id.default_config().stop_rule()),
             TestId::Board(id) if id.needs_gpu() => "gpu".to_owned(),
-            TestId::Electrostatic2d(_) | TestId::Board(_) | TestId::Pool(_) => "cpu".to_owned(),
+            TestId::Electrostatic2d(_) | TestId::Board(_) | TestId::Electrothermal25d(_) | TestId::Pool(_) => {
+                "cpu".to_owned()
+            }
         };
         println!("  {:<36} {:<48} {:<9} {stop}", target.slug(), target.title(), target.tier().name());
     }
@@ -724,7 +730,7 @@ fn main() -> ExitCode {
                 run_scenario(ctx.as_ref().expect("GPU context initialized for 3D"), id, options)
             }
             TestId::Electrostatic2d(id) => run_scenario_2d(id, options),
-            TestId::Board(id) => run_scenario_board(ctx.as_ref(), id, options),
+            TestId::Board(_) | TestId::Electrothermal25d(_) => run_scenario_whole(ctx.as_ref(), target, options),
             TestId::Pool(id) => run_scenario_pool(id, options),
         };
         let trace = match (&run.profile, args.trace || matches!(target, TestId::Pool(_))) {
@@ -820,6 +826,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use board_scenarios::BoardScenarioId;
+    use electrothermal_25d_scenarios::ScenarioId as HeatScenarioId;
     use ec_fdtd_scenarios::ScenarioId;
     use electrostatic_2d_scenarios::Scenario2dId;
     use test_catalog::pool::PoolScenarioId;
@@ -835,7 +842,11 @@ mod tests {
     fn selects_all_by_namespace_by_slug_and_by_prefix_in_registry_order() {
         assert_eq!(
             select(&args(&[])).unwrap().len(),
-            ScenarioId::ALL.len() + Scenario2dId::ALL.len() + BoardScenarioId::all().len() + PoolScenarioId::ALL.len()
+            ScenarioId::ALL.len()
+                + Scenario2dId::ALL.len()
+                + BoardScenarioId::all().len()
+                + HeatScenarioId::ALL.len()
+                + PoolScenarioId::ALL.len()
         );
         assert_eq!(
             select(&args(&["--solver", "3d"])).unwrap().len(),
@@ -844,6 +855,10 @@ mod tests {
         assert_eq!(
             select(&args(&["--solver", "2d"])).unwrap().len(),
             Scenario2dId::ALL.len() + BoardScenarioId::all().filter(|id| id.is_2d()).count()
+        );
+        assert_eq!(
+            select(&args(&["--solver", "power"])).unwrap(),
+            HeatScenarioId::ALL.map(TestId::Electrothermal25d)
         );
         assert_eq!(
             select(&args(&["--solver", "pool"])).unwrap(),

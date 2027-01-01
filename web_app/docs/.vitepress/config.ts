@@ -127,6 +127,7 @@ export default defineConfig({
           { text: "Vias", link: "/validation/vias" },
           { text: "Traces on Imported Boards", link: "/validation/traces" },
           { text: "Antennas", link: "/validation/antennas" },
+          { text: "Power on a Board", link: "/validation/power" },
         ],
       },
       {

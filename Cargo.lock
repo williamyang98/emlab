@@ -608,6 +608,7 @@ dependencies = [
  "clap",
  "ec_fdtd_scenarios",
  "electrostatic_2d_scenarios",
+ "electrothermal_25d_scenarios",
  "gpu_common",
  "job_pool",
  "mem_track",
@@ -1471,6 +1472,16 @@ dependencies = [
  "serde",
  "sparse_cholesky",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "electrothermal_25d_scenarios"
+version = "0.1.0"
+dependencies = [
+ "electrothermal_25d",
+ "job_pool",
+ "serde",
+ "sim_report",
 ]
 
 [[package]]
@@ -5154,6 +5165,7 @@ dependencies = [
  "board_scenarios",
  "ec_fdtd_scenarios",
  "electrostatic_2d_scenarios",
+ "electrothermal_25d_scenarios",
  "gpu_common",
  "job_pool",
  "libtest-mimic",

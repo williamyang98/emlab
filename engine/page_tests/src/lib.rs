@@ -137,7 +137,7 @@ impl TestsPage {
         match id {
             TestId::Fdtd3d(id) => self.tests_3d.as_ref()?.as_ref().ok()?.result(id),
             TestId::Electrostatic2d(id) => self.tests_2d.result(id).map(|report| (report, report.all_passed())),
-            TestId::Board(_) | TestId::Pool(_) => None,
+            TestId::Board(_) | TestId::Electrothermal25d(_) | TestId::Pool(_) => None,
         }
     }
 
@@ -167,7 +167,7 @@ impl TestsPage {
                 }
             }
             TestId::Electrostatic2d(id) => self.tests_2d.set_result(id, &result.report),
-            TestId::Board(_) | TestId::Pool(_) => {}
+            TestId::Board(_) | TestId::Electrothermal25d(_) | TestId::Pool(_) => {}
         }
     }
 
@@ -215,7 +215,7 @@ impl TestsPage {
                 self.show(Part::Electrostatic2d { is_workbench: false });
                 self.tests_2d.open(id, ctx);
             }
-            TestId::Board(_) | TestId::Pool(_) => {}
+            TestId::Board(_) | TestId::Electrothermal25d(_) | TestId::Pool(_) => {}
         }
     }
 

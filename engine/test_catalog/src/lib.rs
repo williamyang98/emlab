@@ -1,7 +1,8 @@
 //! Every validation test in one list, and what runs them.
 //!
-//! The tests are declared where their solver is: [`ec_fdtd_scenarios`] and [`electrostatic_2d_scenarios`], and in
-//! [`board_scenarios`] for lines, vias and traces on boards, which several solvers can do. Those in [`pool`] are here.
+//! The tests are declared where their solver is: [`ec_fdtd_scenarios`], [`electrostatic_2d_scenarios`] and
+//! [`electrothermal_25d_scenarios`], and in [`board_scenarios`] for lines, vias and traces on boards, which several
+//! solvers can do. Those in [`pool`] are here.
 //! [`TestId`] puts them together, with what a list of them shows. `cargo test`, `bench_scenarios` and an app take them
 //! from here, so all of them run the same ones.
 //!
@@ -17,6 +18,7 @@ mod running;
 use board_scenarios::BoardScenarioId;
 use ec_fdtd_scenarios::ScenarioId;
 use electrostatic_2d_scenarios::Scenario2dId;
+use electrothermal_25d_scenarios::ScenarioId as HeatScenarioId;
 use sim_report::{ComparedWith, Tier};
 
 use pool::PoolScenarioId;
@@ -30,12 +32,15 @@ pub enum Solver {
     Electrostatic2d,
     /// Vias and traces, from many 2D cuts that are joined to a circuit.
     Joined25d,
+    /// Current and heat in the copper of a board.
+    Electrothermal25d,
     /// What the app hands to the job pool: traces on boards and 2.5D vias.
     Pool,
 }
 
 impl Solver {
-    pub const ALL: [Self; 4] = [Self::Fdtd3d, Self::Electrostatic2d, Self::Joined25d, Self::Pool];
+    pub const ALL: [Self; 5] =
+        [Self::Fdtd3d, Self::Electrostatic2d, Self::Joined25d, Self::Electrothermal25d, Self::Pool];
 
     /// Its name in saved bench results: that of a crate.
     pub fn name(self) -> &'static str {
@@ -43,6 +48,7 @@ impl Solver {
             Self::Fdtd3d => "ec_fdtd_3d",
             Self::Electrostatic2d => "electrostatic_2d",
             Self::Joined25d => "via_25d",
+            Self::Electrothermal25d => "electrothermal_25d",
             Self::Pool => "job_pool",
         }
     }
@@ -52,6 +58,7 @@ impl Solver {
             Self::Fdtd3d => "3D FDTD",
             Self::Electrostatic2d => "2D electrostatic",
             Self::Joined25d => "2.5D",
+            Self::Electrothermal25d => "DC and heat",
             Self::Pool => "Job pool",
         }
     }
@@ -63,6 +70,7 @@ pub enum TestId {
     Fdtd3d(ScenarioId),
     Electrostatic2d(Scenario2dId),
     Board(BoardScenarioId),
+    Electrothermal25d(HeatScenarioId),
     Pool(PoolScenarioId),
 }
 
@@ -72,7 +80,8 @@ impl TestId {
         let fdtd = ScenarioId::ALL.into_iter().map(Self::Fdtd3d);
         let electrostatic = Scenario2dId::ALL.iter().copied().map(Self::Electrostatic2d);
         let boards = BoardScenarioId::all().map(Self::Board);
-        fdtd.chain(electrostatic).chain(boards).chain(PoolScenarioId::ALL.map(Self::Pool))
+        let heat = HeatScenarioId::ALL.into_iter().map(Self::Electrothermal25d);
+        fdtd.chain(electrostatic).chain(boards).chain(heat).chain(PoolScenarioId::ALL.map(Self::Pool))
     }
 
     /// Every [`Self::namespace`], in the order of the list.
@@ -88,6 +97,7 @@ impl TestId {
             Self::Fdtd3d(id) => id.slug(),
             Self::Electrostatic2d(id) => id.slug(),
             Self::Board(id) => id.slug(),
+            Self::Electrothermal25d(id) => id.slug(),
             Self::Pool(id) => id.slug(),
         }
     }
@@ -110,6 +120,7 @@ impl TestId {
             Self::Fdtd3d(id) => id.label(),
             Self::Electrostatic2d(id) => id.title(),
             Self::Board(id) => id.title(),
+            Self::Electrothermal25d(id) => id.title(),
             Self::Pool(id) => id.title(),
         }
     }
@@ -119,6 +130,7 @@ impl TestId {
             Self::Fdtd3d(id) => id.category(),
             Self::Electrostatic2d(id) => id.category().label(),
             Self::Board(id) => id.category(),
+            Self::Electrothermal25d(id) => id.category(),
             Self::Pool(id) => id.category(),
         }
     }
@@ -130,6 +142,7 @@ impl TestId {
             Self::Board(id) if id.is_3d() => Solver::Fdtd3d,
             Self::Board(id) if id.is_2d() => Solver::Electrostatic2d,
             Self::Board(_) => Solver::Joined25d,
+            Self::Electrothermal25d(_) => Solver::Electrothermal25d,
             Self::Pool(_) => Solver::Pool,
         }
     }
@@ -139,6 +152,7 @@ impl TestId {
             Self::Fdtd3d(id) => id.tier(),
             Self::Electrostatic2d(id) => id.tier(),
             Self::Board(id) => id.tier(),
+            Self::Electrothermal25d(id) => id.tier(),
             Self::Pool(id) => id.tier(),
         }
     }
@@ -148,6 +162,7 @@ impl TestId {
             Self::Fdtd3d(id) => id.compared_with(),
             Self::Electrostatic2d(id) => id.compared_with(),
             Self::Board(id) => id.compared_with(),
+            Self::Electrothermal25d(id) => id.compared_with(),
             Self::Pool(_) => ComparedWith::OneThread,
         }
     }
@@ -156,14 +171,14 @@ impl TestId {
         match self {
             Self::Fdtd3d(_) => true,
             Self::Board(id) => id.needs_gpu(),
-            Self::Electrostatic2d(_) | Self::Pool(_) => false,
+            Self::Electrostatic2d(_) | Self::Electrothermal25d(_) | Self::Pool(_) => false,
         }
     }
 
     /// Whether it reads files that are only in the repository, so not in the browser or a downloaded app.
     pub fn needs_repository(self) -> bool {
         match self {
-            Self::Fdtd3d(_) | Self::Electrostatic2d(_) => false,
+            Self::Fdtd3d(_) | Self::Electrostatic2d(_) | Self::Electrothermal25d(_) => false,
             Self::Board(id) => id.needs_repository(),
             Self::Pool(id) => id.needs_repository(),
         }
@@ -172,7 +187,7 @@ impl TestId {
     /// Whether it can run here: it has the files that it needs. It may still need a GPU.
     pub fn is_available(self) -> bool {
         match self {
-            Self::Fdtd3d(_) | Self::Electrostatic2d(_) => true,
+            Self::Fdtd3d(_) | Self::Electrostatic2d(_) | Self::Electrothermal25d(_) => true,
             Self::Board(id) => id.is_available(),
             Self::Pool(id) => id.is_available(),
         }
@@ -190,6 +205,7 @@ pub fn slug_matches(slug: &str, pattern: &str) -> bool {
 /// Lets Web Workers run what only the tests hand to the job pool. Their solvers have other jobs: see
 /// [`pcb_import::register_jobs`].
 pub fn register_jobs() {
+    electrothermal_25d_scenarios::register_jobs();
     job_pool::register::<pool::SolveOnOneThread>();
 }
 

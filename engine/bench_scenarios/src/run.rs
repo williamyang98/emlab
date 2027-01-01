@@ -8,7 +8,6 @@ use std::{
 
 use bench_common::parallel::Timeline;
 pub use bench_common::memory::{PhaseChurn, ScopeChurn, is_overhead_scope, phase_churn};
-use board_scenarios::BoardScenarioId;
 use ec_fdtd_scenarios::{ScenarioId, StopRule};
 use electrostatic_2d_scenarios::Scenario2dId;
 use gpu_common::{
@@ -432,14 +431,13 @@ pub fn run_scenario_2d(id: Scenario2dId, options: RunOptions) -> ScenarioRun {
     })
 }
 
-/// Runs a via or a trace on a board. It builds what it needs as it goes, so building counts as running in the profile
-/// and the memory, but not in the times.
-pub fn run_scenario_board(ctx: Option<&GpuContext>, id: BoardScenarioId, options: RunOptions) -> ScenarioRun {
-    let target = TestId::Board(id);
+/// Runs a test that builds what it needs as it goes, such as a via or a trace on a board. So building counts as running
+/// in the profile and the memory, but not in the times.
+pub fn run_scenario_whole(ctx: Option<&GpuContext>, target: TestId, options: RunOptions) -> ScenarioRun {
     repeat(target, None, options, |profile| {
         via_design::forget_solutions();
         let (result, mut once) =
-            measure_on_cpu(id.slug(), profile, options.profile_build, || Ok(()), |()| target.run(ctx))?;
+            measure_on_cpu(target.slug(), profile, options.profile_build, || Ok(()), |()| target.run(ctx))?;
         once.cells = result.cells;
         once.rep.build_s = result.build_s;
         once.rep.run_s = result.run_s;

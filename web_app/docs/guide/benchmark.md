@@ -4,8 +4,8 @@ Two release-mode benchmark harnesses track solver and renderer performance over 
 history, tagging, baseline diffing, call-tree, parallelism and memory-tracking plumbing via `bench_common`
 (`engine/bench_common`):
 
-- **`bench_scenarios`** (`engine/bench_scenarios`) runs the 3D EC-FDTD (`ec_fdtd_scenarios`) and
-  2D electrostatic (`electrostatic_2d_scenarios`) validation scenarios, checks that each still passes,
+- **`bench_scenarios`** (`engine/bench_scenarios`) runs the 3D EC-FDTD (`ec_fdtd_scenarios`),
+  2D electrostatic (`electrostatic_2d_scenarios`) and current and heat (`electrothermal_25d_scenarios`) validation scenarios, checks that each still passes,
   and reports wall/GPU/CPU time and memory. It also runs what the app hands to its
   [job pool](../design/web_workers), such as the impedance of a trace on a board, and reports
   [how well that uses the threads](#parallelism). All of them are on
@@ -25,6 +25,7 @@ cargo run -p bench_scenarios --release                           # every scenari
 cargo run -p bench_scenarios --release -- --solver 3d            # every 3D scenario
 cargo run -p bench_scenarios --release -- --solver 2d            # every 2D electrostatic scenario (CPU-only)
 cargo run -p bench_scenarios --release -- --solver 25d           # vias and traces on boards in 2.5D
+cargo run -p bench_scenarios --release -- --solver power         # current and heat in copper (CPU-only)
 cargo run -p bench_scenarios --release -- --solver pool          # what runs on the job pool (CPU-only)
 cargo run -p bench_scenarios --release -- -s antenna/patch_10ghz
 cargo run -p bench_render --release                              # all 3D render layer cases
@@ -54,6 +55,7 @@ Every scenario has a slug, `<namespace>/<case>`, such as `microstrip/fr4_50ohm`.
 | `--solver 3d` | every 3D scenario |
 | `--solver 2d` | every 2D electrostatic scenario (CPU-only; never initialises a GPU) |
 | `--solver 25d` | every via and trace on a board in 2.5D (some are compared with a 3D simulation, which needs a GPU) |
+| `--solver power` | every scenario of current and heat in copper (CPU-only) |
 | `--solver pool` | every scenario of the job pool (CPU-only) |
 | `-n microstrip coax_via` | every scenario in those namespaces |
 | `-s microstrip/fr4_50ohm` | that scenario |
@@ -458,6 +460,9 @@ work.
 
 One for a via or a trace on a board is a variant of `BoardScenarioId` (`board_scenarios/src/lib.rs`). It is an `async`
 function that returns a report, and waits only with the methods of its `Env`, so that a page can draw meanwhile.
+
+One for current and heat is a variant of `ScenarioId` in `electrothermal_25d_scenarios/src/lib.rs`: a list of boards, each of
+which is a job for the pool, and a report on how warm they got.
 
 A 2D scenario is a variant of `Scenario2dId` (`electrostatic_2d_scenarios/src/lib.rs`), built in `cases.rs`.
 

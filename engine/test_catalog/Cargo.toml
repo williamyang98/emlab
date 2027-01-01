@@ -10,6 +10,7 @@ serde = { workspace = true }
 board_scenarios = { path = "../board_scenarios" }
 ec_fdtd_scenarios = { path = "../ec_fdtd_scenarios", default-features = false }
 electrostatic_2d_scenarios = { path = "../electrostatic_2d_scenarios" }
+electrothermal_25d_scenarios = { path = "../electrothermal_25d_scenarios" }
 gpu_common = { path = "../gpu_common" }
 job_pool = { path = "../job_pool" }
 pcb_import = { path = "../pcb_import" }

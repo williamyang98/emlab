@@ -9,6 +9,7 @@ use std::{
 use board_scenarios::RunningBoardScenario;
 use ec_fdtd_scenarios::{BuiltScenario, RunToStop};
 use electrostatic_2d_scenarios::RunningScenario;
+use electrothermal_25d_scenarios::RunningScenario as RunningHeatScenario;
 use gpu_common::{GpuContext, memory::MemorySample, profiler::now_ns};
 use job_pool::JobHandle;
 use sim_report::{MetricStatus, Report};
@@ -101,6 +102,7 @@ enum Work {
     Fdtd3d(Box<FdtdWork>),
     Electrostatic2d(Box<RunningScenario>),
     Board(RunningBoardScenario),
+    Electrothermal25d(RunningHeatScenario),
     Pool(Box<PoolWork>),
     Done,
 }
@@ -253,6 +255,7 @@ impl RunningTest {
                 }
                 (Work::Board(id.start(ctx, on_progress.clone())), None)
             }
+            TestId::Electrothermal25d(id) => (Work::Electrothermal25d(id.start(notify)), None),
             TestId::Pool(id) => {
                 let scenario = id.build()?;
                 let solving = job_pool::submit(SolveOnOneThread { id }).on_done(notify);
@@ -274,6 +277,7 @@ impl RunningTest {
         match &self.work {
             Work::Fdtd3d(fdtd) => Some(fdtd.steps as f32 / fdtd.expected_steps.max(1) as f32),
             Work::Board(board) => board.work().progress,
+            Work::Electrothermal25d(heat) => Some(heat.progress()),
             _ => None,
         }
     }
@@ -314,6 +318,7 @@ impl RunningTest {
                 let steps = Some(board.work().steps).filter(|&steps| steps > 0);
                 Ok(Some(Finished { report, converged: true, steps }))
             }
+            Work::Electrothermal25d(heat) => Ok(heat.poll().transpose()?.map(Finished::of_cpu)),
             Work::Pool(pool) => {
                 let notify = notifier(&self.on_progress);
                 if let PoolWork::OneThread { scenario, solving } = &mut **pool {

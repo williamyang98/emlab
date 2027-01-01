@@ -29,6 +29,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/electrothermal_25d` | The 2.5D solver for direct current and heat in stacked thin layers of copper that vias join, on the CPU. Its scene is declared in metres and knows no boards |
 | `engine/planar_shapes` | Flat shapes, such as traces, pads and polygons with holes, and where a line crosses them |
 | `engine/electrostatic_2d_scenarios` | The 2D electrostatic validation and scaling scenarios |
+| `engine/electrothermal_25d_scenarios` | The validation scenarios for how warm a trace gets, against the charts of IPC-2152 and a 3D solver |
 | `engine/line_design` | Shared design of a trace or pair: config, presets, sizes to search over, and the settings of its 2D and 3D solver |
 | `engine/transmission_line_3d` | Design: traces and differential pairs, in 3D |
 | `engine/via_3d` | Design: vias, in 3D, with their optimiser |
@@ -47,7 +48,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/bench_common` | Shared benchmark run history, tagging, baseline diffing, call trees, parallelism and churn helpers |
 | `engine/app_assistant` | Lets the user's own AI model see the running app over MCP, guide them, and suggest values |
 | `engine/bench_render` | Headless GPU/CPU frame-time benchmark runner for `visualiser_ui` render layers |
-| `engine/bench_scenarios` | Scenario benchmark runner and history tracking (3D EC-FDTD, 2D electrostatic, vias and traces on boards, and the job pool) |
+| `engine/bench_scenarios` | Scenario benchmark runner and history tracking (3D EC-FDTD, 2D electrostatic, vias and traces on boards, current and heat, and the job pool) |
 | `engine/sim_report` | Report data (metrics, plots, radiation patterns) shared by scenarios and UI |
 | `engine/visualiser_ui` | What the 3D pages share: layout, 3D scene, geometry inspector, mesher settings and shaders (`VisualiserUi`) |
 | `engine/electrostatic_2d_ui` | What the 2D pages share: layout, viewport, inspector, mesher settings and form widgets (`Workbench2dUi`) |

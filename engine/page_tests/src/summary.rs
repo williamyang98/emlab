@@ -255,7 +255,7 @@ const OPEN_HELP: &str = "Show it on its own page, with its fields, mesh and plot
 fn has_page(id: TestId) -> bool {
     match id {
         TestId::Fdtd3d(_) | TestId::Electrostatic2d(_) => true,
-        TestId::Board(_) | TestId::Pool(_) => false,
+        TestId::Board(_) | TestId::Electrothermal25d(_) | TestId::Pool(_) => false,
     }
 }
 

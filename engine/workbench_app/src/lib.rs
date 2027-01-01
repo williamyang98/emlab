@@ -30,6 +30,7 @@ mod tests {
             "Hatched planes",
             "Part of hatched planes",
             "find what a current does to a board",
+            "heat a trace of a test",
             "measure what the sizes of a via do",
             "plan a trace",
             "prepare the via optimiser",

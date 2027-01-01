@@ -256,4 +256,6 @@ The electrostatic solver is code of its own, but current in a sheet follows the 
 have square cells here, so this finds mistakes in the code rather than errors that all such cells have. Those show when the cells get smaller:
 from 0.1 to 0.025 mm the result changes by 0.02 %.
 
-No case is compared with a measurement yet, see [what is left to do](../todo/board_power).
+How warm a trace gets is within 21 % of the charts of IPC-2152, which are measured, and within 10 % of a 3D solver, see
+[Validation](../validation/power). Those boards are cut into slices. A trace on a thick board without other copper is 25 to 35 % too
+cool [without them and with the default FR-4](../validation/power#what-these-boards-have-that-an-imported-one-doesn-t).
