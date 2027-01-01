@@ -130,7 +130,22 @@ Work without a loop, such as solving one matrix, runs to its end on native. Its 
 2. **Results don't depend on timing.** They are the same with one worker and with eight. If two cuts look the same, the caller submits the first one of the plan, and uses its result for both.
 3. **Two priorities:** what somebody is waiting for, such as a cut that was clicked, goes before the rest. Within each, first come, first served.
 4. **The pool knows nothing of egui or boards.** It runs in tests and Python without a user interface.
-5. **One pool for the app.** Native uses one thread less than the processor has, and the browser up to 4 workers, because of their memory. Libraries that a job calls start no threads of their own.
+5. **One pool for the app.** Native uses one thread less than the processor has, and the browser up to 4 workers, because of their memory. A solver gets more threads by splitting its work into several jobs, as the cuts of a 2.5D via are. So the pool knows how busy the processor is. The one exception is [multigrid](#threads-within-a-job).
+
+### Threads within a job
+
+Some work can't be split into jobs, such as one large matrix: its threads have to wait for each other many times in each step, and [a job may not wait for others](#rules). Only multigrid has that so far, so it has a pool of its own (`on_threads` in `engine/multigrid/src/threads.rs`):
+
+| | Pool of the jobs | Pool of multigrid |
+| --- | --- | --- |
+| **Who uses it** | All solvers | Only multigrid. All of its solves share it |
+| **Shares out** | Whole jobs | The rows of a matrix |
+| **Native** | One thread less than the processor has | Half as many as the processor has |
+| **Browser** | Up to 4 workers | None: it runs on the thread of its job |
+
+- **Neither pool knows of the other.** With both busy there are more threads than the processor has. The results are the same, but each can take longer.
+- **If another solver needs this too**, move `on_threads` to a crate that both use, instead of giving each solver a pool.
+- **Why not one pool for both?** With `rayon` for the jobs as well, a thread that waits for a part of a matrix could start another job meanwhile, and the matrix would have to wait for that one.
 
 ## Starting a worker
 
@@ -222,6 +237,9 @@ Jobs that were stopped or lost in the browser aren't in the timeline, as nothing
 | Branches and gaps of a trace | One each, once all cuts are there, as they use them |
 | A 2.5D via, also in its optimiser | One for each trace that wasn't solved before, and one for each cut, with its mesh. The cuts wait for the traces if a width isn't known yet |
 | The start of the via optimiser | One, for the widths of the traces, and in 3D for its first guess from the 2.5D model |
+| Which size of a via moves which part of its circuit | One, when a part is picked in the 2.5D Workbench. It solves the via again with each size changed |
+| [DC Power](./analysis/board_power) of a board | One for the whole calculation, as current and heat are solved in turn. On a large board it uses [more than one thread](#threads-within-a-job) |
+| The mesh of DC Power, without solving it | One, while the Mesh tab or the Solver panel shows it, and for each calculation, to find the gaps that the cells close |
 | 2D solves of the other pages | One for each field. Their mesh is still made on the app's thread. One more for [hatched planes](./solver/planar_mom), or about ten in two stages if they are large |
 
 The 3D solver isn't part of it, as it runs on the GPU.
@@ -251,6 +269,6 @@ If that changes, they can replace the workers behind the same handle.
 
 - `engine/job_pool/src/lib.rs`: `Job`, `submit`, `JobError`. `handle.rs`: the handle. `polled.rs`: work in stages. `shared.rs`: data that many jobs need. `status.rs`: what the monitor shows. `times.rs`: what a worker sends to the profiler. `engine/scope/src/timing.rs`: where all scopes are recorded.
 - `threads.rs`: the native pool. `web.rs`: the pool in the browser, and what a worker calls. `engine/workbench_app/job_worker.ts`: the worker's side of the messages. How it finds the program is [PIT-008](../pitfalls/PIT-008).
-- Jobs: `SolveJob` in `electrostatic_2d`, `PlanarLine` and `HatchPart` in `planar_mom`, `jobs.rs` in `pcb_import` and in `board_power`, `SolveFeed` in `via_design`, and `SolveCut` and `StartOptimiser` in `via_25d`.
+- Jobs: `SolveJob` in `electrostatic_2d`, `PlanarLine` and `HatchPart` in `planar_mom`, `jobs.rs` in `pcb_import` and in `board_power`, `SolveFeed` in `via_design`, and `SolveCut`, `StartOptimiser` and `MeasureParts` in `via_25d`.
 
 **To add a kind of job**, implement `Job` for a type with its data, and add it to `workbench_app::register_jobs`. A test there has the list. Without that, it works on native but crashes in the browser, where the error says that it isn't registered.

@@ -203,7 +203,7 @@ Boards with many layers take 30 to 40. Each step costs the same for each unknown
 - **The smaller networks are in single precision**, which takes half the memory. They only say how to correct. How far off the result is comes from the matrix in
   double precision.
 - **Later rounds cost less.** They start from the last result, and keep the smaller networks, as warmer copper hardly changes them.
-- **All solves share one pool of threads.** 8 threads are about 3 times as fast as one, as they wait for the memory. However many there are, the
+- **All multigrid solves share one pool of threads**, [apart from that of the jobs](../web_workers#threads-within-a-job). 8 threads are about 3 times as fast as one, as they wait for the memory. However many there are, the
   result is the same to the last bit.
 
 ### Choosing between them

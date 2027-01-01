@@ -4,6 +4,8 @@ use rayon::{ThreadPool, ThreadPoolBuilder};
 
 /// Runs something on the threads that all solves share. They are half of those that the computer has: more only wait for the
 /// memory, and the user interface needs some too.
+///
+/// @design(web_workers#threads-within-a-job)
 pub(crate) fn on_threads<T: Send>(run: impl FnOnce() -> T + Send) -> T {
     static THREADS: OnceLock<Option<ThreadPool>> = OnceLock::new();
     let threads = THREADS.get_or_init(|| {
