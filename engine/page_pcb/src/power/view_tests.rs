@@ -7,7 +7,7 @@
 use egui_kittest::{Harness, kittest::Queryable as _};
 use visualiser_ui::kittest;
 
-use super::map::PowerMap;
+use super::{End, map::PowerMap, outcome::ResultTab, setup::Task};
 use crate::{
     board_canvas::ViewMode,
     search::Bounds,
@@ -17,13 +17,14 @@ use pcb_import::CopperShape;
 
 type Window<'a> = Harness<'a, PcbImportPage>;
 
-fn window<'a>() -> Window<'a> {
+fn window<'a>(task: Task) -> Window<'a> {
     let rs = kittest::shared_render_state();
     preview3d::install(&rs);
     let mut page = PcbImportPage::new(&rs);
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/boards/olimex_esp32_poe_m2/gerbers");
     page.set_board(load_gerber_dir(&dir, None, BadFiles::Reject).unwrap(), "test");
     page.sub_tab = PageSubTab::Power;
+    page.power.task = task;
     Harness::builder()
         .with_size([1400.0, 880.0])
         .with_context_setup(ui::theme::install)
@@ -65,7 +66,7 @@ fn calculate(h: &mut Window<'_>) {
 
 #[test]
 fn gpu_power_goes_from_one_clicked_pin_to_another() {
-    let mut h = window();
+    let mut h = window(Task::Path);
     h.run_steps(3);
     click_pin(&mut h, "+3.3V", "L2.2");
     assert!(kittest::description_of(&h, "Board in 2D").contains("in: L2.2, out: not picked yet"));
@@ -94,7 +95,9 @@ fn gpu_power_goes_from_one_clicked_pin_to_another() {
     assert!(h.query_by_label("Outdated").is_none());
     let problems = h.state().power.solved.as_ref().unwrap().results.problems.len();
     assert!(problems > 0);
-    h.get_all_by_label_contains("in a via, above").next().unwrap().click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, &format!("{problems} problems")).click();
+    h.run_steps(2);
+    h.get_all_by_label_contains("in the via of").next().unwrap().click();
     h.run_steps(4);
     assert!(h.state().power.selected_via.is_some());
     h.key_press(egui::Key::Escape);
@@ -104,7 +107,7 @@ fn gpu_power_goes_from_one_clicked_pin_to_another() {
 
 #[test]
 fn gpu_power_can_go_in_anywhere_on_the_copper() {
-    let mut h = window();
+    let mut h = window(Task::Path);
     h.run_steps(3);
     // As in files that name nets, but no parts
     let mut board = h.state().board.clone();
@@ -135,12 +138,13 @@ fn pick_map(h: &mut Window<'_>, map: PowerMap) {
     h.run_steps(3);
 }
 
-/// A supply from one end of the board to the other, which goes through vias and planes.
+/// A current from one end of the board to the other, through vias and planes, which warms it by some 50 K.
 fn solved<'a>() -> Window<'a> {
-    let mut h = window();
+    let mut h = window(Task::Path);
     h.run_steps(3);
     click_pin(&mut h, "+3.3V", "L2.2");
     click_pin(&mut h, "+3.3V", "EXT1.2");
+    h.state_mut().power.set_amps(15.0);
     calculate(&mut h);
     h.state_mut().canvas.needs_fit = true;
     h.run_steps(2);
@@ -184,7 +188,7 @@ fn gpu_power_maps_are_on_the_copper_in_3d() {
 fn gpu_power_shows_the_resistors_and_what_is_known_of_one() {
     let mut h = solved();
     pick_map(&mut h, PowerMap::Mesh);
-    assert!(h.query_by_label_contains("Zoom in until").is_some());
+    assert!(h.query_by_label_contains("zoom in until").is_some());
     // In the plane or trace beside a via that carries a lot
     let via = h.state().power.solved.as_ref().unwrap().results.vias[0].clone();
     let at = [via.position_m[0] + 0.6e-3, via.position_m[1]];
@@ -247,4 +251,83 @@ fn gpu_power_has_all_tools_in_a_small_window() {
         assert!(above.iter().all(|at| at.left() >= board.left()), "{above:?}, board at {board}");
     }
     assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "Voltage").is_none(), "it is in the list");
+}
+
+/// The 3.3 V of the board, from its regulator to the pin header and a chip, by clicks alone.
+fn supplied<'a>() -> Window<'a> {
+    let mut h = window(Task::Loads);
+    h.run_steps(3);
+    for pin in ["L2.2", "EXT1.2", "U6.2"] {
+        click_pin(&mut h, "+3.3V", pin);
+    }
+    h
+}
+
+#[test]
+fn gpu_power_feeds_loads_that_were_clicked() {
+    let mut h = supplied();
+    assert!(kittest::description_of(&h, "Board in 2D").contains("Supplies: L2.2. Loads: EXT1.2, U6.2"));
+    // The regulator is at 3.3 V by the name of its net, and the header returns next to the pin
+    let circuit = &h.state().power.circuit;
+    let back = |end: &Option<End>| end.as_ref().unwrap().name();
+    assert_eq!((circuit.supplies[0].volts, back(&circuit.loads[0].back)), (3.3, "EXT1.3".to_owned()));
+    assert_eq!(circuit.loads.iter().map(|load| load.heats_board).collect::<Vec<_>>(), [false, true]);
+
+    // The inductors are offered before all the resistors, and no capacitor is
+    h.get_by_label("Add a part that leads the current on").click();
+    h.run_steps(4);
+    let top = |h: &Window<'_>, part: &str| h.get_by_label_contains(part).rect().top();
+    assert!(top(&h, "L5 to Net") < top(&h, "R16 to"));
+    assert!(h.query_by_label_contains("C10 to").is_none());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+
+    calculate(&mut h);
+    let results = &h.state().power.solved.as_ref().unwrap().results;
+    assert!(results.loads.iter().all(|load| load.lost_out_v > 0.0 && load.lost_back_v > 0.0), "{:?}", results.loads);
+    let hottest = results.heat.as_ref().unwrap().hottest.celsius;
+    assert!(hottest > 30.0, "{hottest}, with 1.65 W in the chip");
+    for tab in ["Loads (2)", "Vias (", "Problems (", "Mesh"] {
+        assert!(h.query_all_by_label_contains(tab).next().is_some(), "{tab}");
+    }
+    assert_eq!(h.state().power.tab, ResultTab::Loads);
+
+    // Another current outdates it, and one load less is no longer on the board
+    assert!(h.query_by_label("Outdated").is_none());
+    h.get_by_label("Remove U6.2").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Outdated").is_some());
+    assert_eq!(h.state().power.circuit.loads.len(), 1);
+    assert_eq!(kittest::views_without_name(&h), []);
+}
+
+/// It is there before anything is calculated, and the result takes its place.
+#[test]
+fn gpu_power_shows_the_mesh_before_the_result() {
+    let mut h = supplied();
+    pick_map(&mut h, PowerMap::Mesh);
+    let start = std::time::Instant::now();
+    while h.query_by_label_contains("of GND on").is_none() {
+        assert!(start.elapsed().as_secs() < 60, "no gap is listed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+    assert!(h.state().power.solved.is_none());
+    assert!(h.query_by_label_contains("In narrow copper").is_none(), "nobody knows that yet");
+    h.get_by_label_contains("of GND on").click();
+    h.run_steps(4);
+    h.state_mut().canvas.view_scale *= 4.0;
+    h.run_steps(3);
+    let at = h.get_by_label("Board in 2D").rect().center();
+    h.hover_at(at);
+    h.run_steps(2);
+    h.drag_at(at);
+    h.drop_at(at);
+    h.run_steps(3);
+    let shows = |h: &Window<'_>, text: &str| h.query_by_label_contains(text).is_some();
+    assert!(shows(&h, "Resistor on") || shows(&h, "Node on"));
+    assert!(!shows(&h, "Power lost"));
+
+    calculate(&mut h);
+    assert!(shows(&h, "In narrow copper"));
 }

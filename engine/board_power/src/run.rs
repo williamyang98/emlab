@@ -4,8 +4,8 @@ use electrothermal_25d::{BarrelId, LayerId, Material25d, SceneSolver25d, Solutio
 use pcb_import::PcbBoard;
 
 use crate::{
-    BoardScene, HeatResults, Hottest, LayerMap, Limits, PartResult, PowerConfig, PowerError, PowerResults, Problem,
-    TemperatureMap, TerminalResult, ViaResult, ViaStretch,
+    BoardScene, EndsOf, HeatResults, Hottest, Limits, LoadResult, PartResult, PowerConfig, PowerError, PowerResults, Problem,
+    SupplyResult, TemperatureMap, TerminalResult, ViaResult, ViaStretch,
 };
 
 /// Of a section of copper, for a rise by `rise_k` (A): IPC-2221 for inner layers.
@@ -29,14 +29,15 @@ pub fn analyze(board: &PcbBoard, config: &PowerConfig) -> Result<PowerResults, P
 impl PowerResults {
     /// What a solution of `scene` means for the board that it was made from.
     pub fn new(board: &PcbBoard, config: &PowerConfig, scene: &BoardScene, solution: Solution25d) -> Self {
-        let net_name = |net: electrothermal_25d::NetId| scene.scene.nets()[net.index()].clone();
-        let terminals: Vec<TerminalResult> = (config.terminals.iter().zip(scene.scene.terminals()).enumerate())
-            .map(|(index, (terminal, in_scene))| {
+        let terminals: Vec<TerminalResult> = (scene.scene.terminals().iter().enumerate())
+            .map(|(index, terminal)| {
                 let state = solution.terminal(TerminalId(index as u32));
-                let (label, net) = (terminal.place.label(), net_name(in_scene.contact.net));
+                let (label, net) = (terminal.name.clone(), scene.net_name(terminal.contact.net));
                 TerminalResult { label, net, voltage_v: state.voltage_v, current_a: state.current_a }
             })
             .collect();
+        let supplies = supplies(config, scene, &terminals);
+        let loads = loads(config, scene, &terminals);
         let part = |(part, &current_a): (&crate::SeriesPart, &f64)| {
             let drop_v = current_a * part.resistance_ohm;
             PartResult { current_a, drop_v, power_w: current_a * drop_v }
@@ -44,14 +45,13 @@ impl PowerResults {
         let parts = config.parts.iter().zip(&solution.resistor_current_a).map(part).collect();
         let vias = vias(board, config, scene, &solution);
         let vias_w = vias.iter().map(|via| via.power_w).sum();
-        let layers = solution.sheets.into_iter().map(|sheet| LayerMap { row: sheet.layer.index(), net: net_name(sheet.net), sheet });
-        let layers = layers.collect();
+        let layers = solution.sheets.into_iter().map(|sheet| scene.layer_map(sheet)).collect();
 
         let is_runaway = solution.temperatures.as_ref().is_some_and(|temperatures| !temperatures.is_settled);
         let heat = solution.temperatures.map(heat_results);
-        let problems = find_problems(&config.limits, &terminals, &vias, heat.as_ref(), is_runaway);
+        let problems = find_problems(&config.limits, &terminals[..config.terminals.len()], &loads, &vias, heat.as_ref(), is_runaway);
 
-        let own_heat = config.heat.as_ref().filter(|heat| heat.sources.is_empty());
+        let own_heat = config.heat.as_ref().filter(|heat| heat.sources.is_empty() && loads.iter().all(|load| load.heat_w == 0.0));
         let of_temperature = heat.as_ref().zip(own_heat).map(|(heat, config_of_heat)| {
             // The power grows with the square of the current, and with the resistance
             let (ambient_c, now, limit) = (config_of_heat.ambient_c, heat.hottest.celsius, config.limits.temperature_c);
@@ -62,8 +62,38 @@ impl PowerResults {
         let of_vias = vias.first().map(|via| via.limit_a / via.current_a);
         let headroom = of_vias.into_iter().chain(of_temperature).filter(|h| h.is_finite()).reduce(f64::min);
         let headroom = if is_runaway { None } else { headroom };
-        Self { terminals, vias, parts, copper_w: solution.sheets_w, vias_w, layers, heat, problems, headroom }
+        Self { terminals, supplies, loads, vias, parts, copper_w: solution.sheets_w, vias_w, layers, heat, problems, headroom }
     }
+}
+
+fn supplies(config: &PowerConfig, scene: &BoardScene, terminals: &[TerminalResult]) -> Vec<SupplyResult> {
+    let supply = |(supply, ends): (&crate::Supply, &EndsOf)| {
+        let TerminalResult { label, net, current_a, .. } = terminals[ends.place].clone();
+        SupplyResult { label, net, voltage_v: supply.volts, current_a }
+    };
+    config.supplies.iter().zip(&scene.circuit.supplies).map(supply).collect()
+}
+
+fn loads(config: &PowerConfig, scene: &BoardScene, terminals: &[TerminalResult]) -> Vec<LoadResult> {
+    let circuit = &scene.circuit;
+    let load = |((load, ends), &supply): ((&crate::Load, &EndsOf), &usize)| {
+        let of_supply = circuit.supplies[supply];
+        let volts = config.supplies[supply].volts;
+        let lost = |from: usize, to: usize| terminals[from].voltage_v - terminals[to].voltage_v;
+        let lost_out_v = lost(of_supply.place, ends.place);
+        let lost_back_v = ends.back.zip(of_supply.back).map_or(0.0, |(from, to)| lost(from, to));
+        LoadResult {
+            label: terminals[ends.place].label.clone(),
+            net: terminals[ends.place].net.clone(),
+            supply,
+            current_a: load.amps,
+            voltage_v: volts - lost_out_v - lost_back_v,
+            lost_out_v,
+            lost_back_v,
+            heat_w: load.heat_w(volts),
+        }
+    };
+    config.loads.iter().zip(&circuit.loads).zip(&circuit.fed_by).map(load).collect()
 }
 
 /// Those that carry the largest part of their limit first.
@@ -114,6 +144,7 @@ fn heat_results(temperatures: Temperatures) -> HeatResults {
 fn find_problems(
     limits: &Limits,
     terminals: &[TerminalResult],
+    loads: &[LoadResult],
     vias: &[ViaResult],
     heat: Option<&HeatResults>,
     is_runaway: bool,
@@ -137,5 +168,7 @@ fn find_problems(
             problems.push(Problem::Drop { net: net.to_owned(), drop_v: high - low, limit_v });
         }
     }
+    let too_low = loads.iter().filter_map(|load| Some((load, limits.drop_v.filter(|&limit| load.lost_v() > limit)?)));
+    problems.extend(too_low.map(|(load, limit_v)| Problem::LoadDrop { load: load.clone(), limit_v }));
     problems
 }

@@ -12,7 +12,12 @@ use std::{
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2, vec2};
 use visualiser_ui::ui::{self, ViewportPalette};
 
-use super::{SolvedPower, load_tone};
+use super::{
+    End, ResultTab, SolvedPower, Task, load_tone,
+    mesh_view::ShownMesh,
+    milli,
+    setup::Row,
+};
 use crate::{
     PcbImportPage,
     board_canvas::{BoardView, CanvasFrame, HoveredItem, ViaPaint},
@@ -21,12 +26,16 @@ use crate::{
     preview3d::BarrelPart,
 };
 use board_power::{LayerMap, PowerResults, TemperatureMap, ViaResult, ViaStretch};
+use pcb_import::PcbBoard;
 
 /// The current density goes from its peak down to this part of it.
 const LOWEST_SHARE: f32 = 0.01;
 
 /// The part of the copper with more current than the end of its scale: it has no limit at sharp corners.
 const ABOVE_SCALE: f64 = 0.002;
+
+/// At the place where a selected supply or load returns to ground.
+const RETURN: &str = "Return";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PowerMap {
@@ -103,10 +112,33 @@ impl Scale {
     }
 }
 
-fn layers_of<'a>(solved: &'a SolvedPower, map: PowerMap) -> Vec<CellMap<'a>> {
-    let results = &solved.results;
+/// What a map is of: a result, or the mesh before there is one.
+pub(super) struct Shown<'a> {
+    pub(super) layers: &'a [LayerMap],
+    pub(super) copper_shares: &'a [Vec<f32>],
+    pub(super) network_size: [usize; 2],
+    pub(super) board: &'a PcbBoard,
+    pub(super) solved: Option<&'a SolvedPower>,
+    pictures: &'a Pictures,
+}
+
+impl<'a> Shown<'a> {
+    fn of_result(solved: &'a SolvedPower) -> Self {
+        Self {
+            layers: &solved.results.layers,
+            copper_shares: &solved.copper_shares,
+            network_size: solved.network_size,
+            board: &solved.board,
+            solved: Some(solved),
+            pictures: &solved.pictures,
+        }
+    }
+}
+
+fn layers_of<'a>(shown: &Shown<'a>, map: PowerMap) -> Vec<CellMap<'a>> {
     if map == PowerMap::Temperature {
-        return results.heat.iter().flat_map(|heat| &heat.layers).map(of_temperature).collect();
+        let heat = shown.solved.iter().filter_map(|solved| solved.results.heat.as_ref());
+        return heat.flat_map(|heat| &heat.layers).map(of_temperature).collect();
     }
     let layer = |(m, share): (&'a LayerMap, &'a Vec<f32>)| {
         let values = match map {
@@ -120,7 +152,7 @@ fn layers_of<'a>(solved: &'a SolvedPower, map: PowerMap) -> Vec<CellMap<'a>> {
         let unknown = joined.map(|&(node, _)| node).collect();
         Some(CellMap { row: m.row, net: Some(&m.net), origin_m: m.sheet.grid.origin, cell_m: m.sheet.grid.cell_m, nx: m.sheet.grid.nx, values, unknown })
     };
-    results.layers.iter().zip(&solved.copper_shares).filter_map(layer).collect()
+    shown.layers.iter().zip(shown.copper_shares).filter_map(layer).collect()
 }
 
 fn of_temperature(m: &TemperatureMap) -> CellMap<'_> {
@@ -131,6 +163,16 @@ fn of_temperature(m: &TemperatureMap) -> CellMap<'_> {
 pub(super) fn temperature_at(results: &PowerResults, row: usize, at: [f64; 2]) -> Option<f32> {
     let heat = results.heat.as_ref()?;
     heat.layers.iter().find(|map| map.row == row).and_then(|map| of_temperature(map).at(at))
+}
+
+/// In degrees. Less would look like a hot spot where there is none.
+const LEAST_RISE_C: f32 = 10.0;
+
+/// From the air up, so that a board that hardly warms up is all in one colour.
+fn temperature_scale(layers: &[CellMap<'_>], ambient_c: f32) -> Scale {
+    let values = layers.iter().flat_map(|layer| layer.values).copied().filter(|v| v.is_finite());
+    let range = values.fold([ambient_c, ambient_c + LEAST_RISE_C], |[low, high], v| [low.min(v), high.max(v)]);
+    Scale { range, is_log: false, factor: 1.0, unit: "°C" }
 }
 
 fn scale_of(layers: &[CellMap<'_>], map: PowerMap) -> Scale {
@@ -174,7 +216,7 @@ pub(crate) struct Pictured {
     scale: Scale,
     /// What the map is coloured with, from 0 to 1.
     color: Box<dyn Fn(f32) -> Color32>,
-    /// Of the current in the resistors of the mesh.
+    /// Of the current in the resistors of the mesh, if it is solved.
     resistor_scale: Option<Scale>,
 }
 
@@ -189,17 +231,41 @@ fn resistor_scale(results: &PowerResults) -> Scale {
 }
 
 impl PcbImportPage {
-    /// The result, if a map of it is chosen.
-    fn mapped_power(&self) -> Option<&SolvedPower> {
-        self.power.solved.as_ref().filter(|_| self.power.map != PowerMap::Copper)
+    /// What the map that is chosen shows, if it is there.
+    fn shown_power(&self) -> Option<Shown<'_>> {
+        match self.power.map {
+            PowerMap::Copper => None,
+            PowerMap::Mesh => self.shown_mesh(),
+            _ => self.power.solved.as_ref().map(Shown::of_result),
+        }
+    }
+
+    /// The mesh of what is chosen now, with the currents if they were solved in it.
+    pub(super) fn shown_mesh(&self) -> Option<Shown<'_>> {
+        if let Some(solved) = self.power.solved.as_ref().filter(|solved| self.is_mesh_of_now(solved)) {
+            return Some(Shown::of_result(solved));
+        }
+        let made = self.power.previewed_mesh(&self.board)?.ok()?;
+        Some(Shown {
+            layers: &made.mesh.layers,
+            copper_shares: &made.copper_shares,
+            network_size: made.network_size,
+            board: &made.board,
+            solved: None,
+            pictures: &made.pictures,
+        })
     }
 
     /// The map that is chosen, if there is a result.
     pub(crate) fn pictured_power(&self, ui: &egui::Ui) -> Option<Rc<Pictured>> {
-        let (solved, map) = (self.mapped_power()?, self.power.map);
+        let (shown, map) = (self.shown_power()?, self.power.map);
         let make = || {
-            let layers = layers_of(solved, map);
-            let scale = scale_of(&layers, map);
+            let layers = layers_of(&shown, map);
+            let heat = shown.solved.and_then(|solved| solved.config.heat.as_ref());
+            let scale = match heat.filter(|_| map == PowerMap::Temperature) {
+                Some(heat) => temperature_scale(&layers, heat.ambient_c as f32),
+                None => scale_of(&layers, map),
+            };
             let vp = ViewportPalette::of_ui(ui);
             let [none, all] = [0.12, 0.5].map(|share| vp.canvas().lerp_to_gamma(vp.text_muted, share));
             let color: Box<dyn Fn(f32) -> Color32> = match map {
@@ -208,44 +274,58 @@ impl PcbImportPage {
                 _ => Box::new(scale_color),
             };
             let maps = LayerMaps::new(ui.ctx(), &layers, |value| color(scale.position(value)));
-            let resistor_scale = (map == PowerMap::Mesh).then(|| resistor_scale(&solved.results));
+            let resistor_scale = shown.solved.filter(|_| map == PowerMap::Mesh).map(|solved| resistor_scale(&solved.results));
             Rc::new(Pictured { maps, scale, color, resistor_scale })
         };
-        let mut made = solved.pictures.0.borrow_mut();
+        let mut made = shown.pictures.0.borrow_mut();
         Some(made.entry((map, ui.visuals().dark_mode)).or_insert_with(make).clone())
     }
 
     /// Which map is on the board, from the right: beside each other, or in a list.
     pub(crate) fn map_picker_ui(&mut self, ui: &mut egui::Ui, has_room: bool) {
-        ui.add_enabled_ui(self.power.solved.is_some(), |ui| {
+        let before = self.power.map;
+        let has_result = self.power.solved.is_some();
+        let is_there = |map: PowerMap| has_result || matches!(map, PowerMap::Copper | PowerMap::Mesh);
+        // Without a result, the board is there as it is
+        let shown = |map: PowerMap| if is_there(map) { map } else { PowerMap::Copper };
+        ui.scope(|ui| {
             if !has_room {
-                let picker = egui::ComboBox::from_id_salt("pcb_power:map").selected_text(self.power.map.label());
+                let picker = egui::ComboBox::from_id_salt("pcb_power:map").selected_text(shown(self.power.map).label());
                 let picker = picker.show_ui(ui, |ui| {
                     for map in PowerMap::ALL {
-                        ui.selectable_value(&mut self.power.map, map, map.label()).on_hover_text(map.help());
+                        let choice = egui::Button::selectable(map == shown(self.power.map), map.label());
+                        if ui.add_enabled(is_there(map), choice).on_hover_text(map.help()).clicked() {
+                            self.power.map = map;
+                        }
                     }
                 });
                 picker.response.on_hover_text("What the colours on the copper show");
                 return;
             }
             for map in PowerMap::ALL.into_iter().rev() {
-                let choice = ui.selectable_value(&mut self.power.map, map, map.label());
-                choice.on_hover_text(map.help()).on_disabled_hover_text("Calculate a current first");
+                let choice = egui::Button::selectable(map == shown(self.power.map), map.label());
+                let choice = ui.add_enabled(is_there(map), choice).on_hover_text(map.help());
+                if choice.on_disabled_hover_text("Calculate a current first").clicked() {
+                    self.power.map = map;
+                }
             }
         });
+        if self.power.map != before && self.power.map == PowerMap::Mesh {
+            self.power.tab = ResultTab::Mesh;
+        }
     }
 
     /// The value under the pointer: seen from above, on the upper layer that has one, and in 3D on the copper itself.
     pub(super) fn power_map_value(&self) -> Option<String> {
-        let (solved, at) = (self.mapped_power()?, self.canvas.cursor_board_m?);
+        let (source, at) = (self.shown_power()?, self.canvas.cursor_board_m?);
         let shown = match self.canvas.hovered_item {
             Some(HoveredItem::Feature { layer_idx, .. }) if self.canvas.is_3d() => vec![layer_idx],
             _ if self.canvas.is_3d() => return None,
             _ => self.canvas.layers_from_front(),
         };
-        let made = solved.pictures.0.borrow();
+        let made = source.pictures.0.borrow();
         let scale = made.iter().find(|((map, _), _)| *map == self.power.map)?.1.scale;
-        let layers = layers_of(solved, self.power.map);
+        let layers = layers_of(&source, self.power.map);
         shown.into_iter().map(|i| &self.board.layers[i]).find_map(|board_layer| {
             let of_row = layers.iter().filter(|layer| layer.row == board_layer.stackup_row);
             let value = of_row.filter_map(|layer| layer.at(at)).next()?;
@@ -287,7 +367,8 @@ impl PcbImportPage {
         let (painter, view) = (&frame.painter, &frame.view);
         let pictured = self.pictured_power(ui);
         let resistors = pictured.as_ref().and_then(|pictured| pictured.resistor_scale);
-        let mesh = resistors.map(|scale| self.draw_mesh(painter, colors, view, &scale)).unwrap_or_default();
+        let is_mesh = pictured.is_some() && self.power.map == PowerMap::Mesh;
+        let mesh = if is_mesh { self.draw_mesh(painter, colors, view, resistors.as_ref()) } else { ShownMesh::default() };
         self.draw_power_marks(painter, colors, view);
         if let Some(pictured) = pictured {
             // Once the resistors are there, the colours are about them
@@ -295,7 +376,7 @@ impl PcbImportPage {
                 Some(scale) => ("Resistors", scale),
                 None => (self.power.map.title(), pictured.scale),
             };
-            let is_of_resistors = !mesh.is_empty();
+            let is_of_resistors = resistors.is_some() && !mesh.is_empty();
             let color = |at: f32| if is_of_resistors { scale_color(at) } else { (pictured.color)(at) };
             draw_color_bar(ui, painter, frame.response.rect, view.is_3d, title, &scale, color);
         }
@@ -314,7 +395,30 @@ impl PcbImportPage {
         }
     }
 
-    /// Where the current goes in and out, the hottest place, and the selected via.
+    /// Where something is put on the board, how large its ring is, and what it says.
+    fn marked_ends(&self) -> Vec<(&End, f32, String)> {
+        let power = &self.power;
+        if power.task == Task::Path {
+            let ends = power.ends.iter().zip(["In", "Out"]);
+            return ends.filter_map(|(end, name)| Some((end.as_ref()?, 6.0, name.to_owned()))).collect();
+        }
+        let circuit = &power.circuit;
+        let supplies = circuit.supplies.iter().enumerate();
+        let supplies = supplies.map(|(i, row)| (Row::Supply(i), &row.end, &row.back, format!("{} V", row.volts)));
+        let loads = circuit.loads.iter().enumerate();
+        let loads = loads.map(|(i, row)| (Row::Load(i), &row.end, &row.back, milli(row.amps, "A")));
+        let mut marks = Vec::new();
+        for (row, end, back, text) in supplies.chain(loads) {
+            let is_selected = circuit.selected == Some(row);
+            if let Some(back) = back.as_ref().filter(|_| circuit.has_return) {
+                marks.push((back, if is_selected { 6.0 } else { 3.0 }, if is_selected { RETURN.to_owned() } else { String::new() }));
+            }
+            marks.push((end, if is_selected { 9.0 } else { 6.0 }, text));
+        }
+        marks
+    }
+
+    /// What is put on the board, the hottest place, the gaps that the mesh closes, and the selected via.
     fn draw_power_marks(
         &self,
         painter: &Painter,
@@ -327,9 +431,11 @@ impl PcbImportPage {
         let mut mark = |at: Pos2, radius: f32, label_away: f32, text: String| {
             painter.circle_stroke(at, radius + 1.5, Stroke::new(1.5, colors.canvas));
             painter.circle_stroke(at, radius, Stroke::new(2.0, colors.measure));
-            labels.push((at + vec2(0.0, label_away), text));
+            if !text.is_empty() {
+                labels.push((at + vec2(0.0, label_away), text));
+            }
         };
-        if let Some(solved) = self.mapped_power().filter(|_| self.power.map == PowerMap::Temperature)
+        if let Some(solved) = self.power.solved.as_ref().filter(|_| self.power.map == PowerMap::Temperature)
             && let Some(heat) = &solved.results.heat
             && let Some(at) = on_screen(heat.hottest.position_m, heat.hottest.row)
         {
@@ -337,11 +443,23 @@ impl PcbImportPage {
             // Below, as those of the ends are above
             mark(at, 5.0, 16.0, text);
         }
-        for (end, name) in self.power.ends.iter().zip(["In", "Out"]) {
-            if let Some(end) = end
-                && let Some(at) = on_screen(end.position_m, end.row)
-            {
-                mark(at, 6.0, -17.0, name.to_owned());
+        for (end, radius, text) in self.marked_ends() {
+            if let Some(at) = on_screen(end.position_m, end.row) {
+                // Below, as it is often right beside the pad that it belongs to
+                let side = if text == RETURN { 1.0 } else { -1.0 };
+                mark(at, radius, side * (radius + 11.0), text);
+            }
+        }
+        if self.power.map == PowerMap::Mesh
+            && let Some(Ok(made)) = self.power.previewed_mesh(&self.board)
+        {
+            for gap in &made.mesh.gaps {
+                if let Some(at) = on_screen(gap.position_m, gap.row) {
+                    let radius = (0.5 * gap.length_m * view.pixels_per_m) as f32 + 5.0;
+                    // From far away, the ring is enough among all the others
+                    let text = if radius > 12.0 { "Gap" } else { "" };
+                    mark(at, radius, radius + 11.0, text.to_owned());
+                }
             }
         }
         if let Some(index) = self.power.selected_via
@@ -415,6 +533,9 @@ mod tests {
         let volts = scale_of(&[layer(&[0.0, 0.004, f32::NAN, 0.02])], PowerMap::Voltage);
         assert_eq!((volts.range, volts.unit), ([0.0, 20.0], "mV"));
         assert_eq!([0.0, 0.01, 0.02].map(|v| volts.position(v)), [0.0, 0.5, 1.0]);
+        // A board that is as warm as the air is all in the lowest colour, and 30 K are the whole scale
+        let warm = |rise: f32| temperature_scale(&[layer(&[25.0, 25.0 + rise, f32::NAN, 25.0])], 25.0);
+        assert_eq!((warm(0.2).range, warm(30.0).range), ([25.0, 35.0], [25.0, 55.0]));
         let current = scale_of(&[layer(&[0.0, 1e3, 1e8, 1e7])], PowerMap::Current);
         assert_eq!(current.unit, "A/mm²");
         assert!((current.range[1] - 100.0).abs() < 1e-3 && (current.position(1e7) - 0.5).abs() < 1e-5, "{current:?}");

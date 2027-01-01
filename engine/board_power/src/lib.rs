@@ -6,27 +6,31 @@
 //!                                           electrothermal_25d
 //! ```
 //!
-//! Current or voltage is put on [`Terminal`]s: pins such as `U4.29`, or places on the copper. All copper that they
-//! connect to is solved, on every layer. This knows boards, pins and limits, and [`electrothermal_25d`] knows how current
+//! A [`Supply`] feeds [`Load`]s, or current and voltage are put on single [`Terminal`]s: pins such as `U4.29`, or places on
+//! the copper. All copper that they connect to is solved, on every layer. This knows boards, pins and limits, and [`electrothermal_25d`] knows how current
 //! and heat flow. [`analyze`] does all steps at once.
 //!
 //! @design(board_power)
 
 mod config;
 mod jobs;
+mod mesh;
 mod results;
 mod run;
 mod scene;
+mod supply;
 
 pub use config::{HeatConfig, HeatSource, Limits, Place, PowerConfig, SeriesPart, Terminal};
 pub use electrothermal_25d::{Drive, JoinedBy, Resistor, Resistors, SheetMap};
-pub use jobs::{AnalyzePower, register_jobs};
+pub use jobs::{AnalyzePower, MeshPower, register_jobs};
+pub use mesh::{Gap, PowerMesh, mesh};
 pub use results::{
-    HeatResults, Hottest, LayerMap, PartResult, PowerResults, Problem, TemperatureMap, TerminalResult, ViaResult,
-    ViaStretch,
+    HeatResults, Hottest, LayerMap, LoadResult, PartResult, PowerResults, Problem, SupplyResult, TemperatureMap,
+    TerminalResult, ViaResult, ViaStretch,
 };
 pub use run::analyze;
 pub use scene::BoardScene;
+pub use supply::{Circuit, EndsOf, Load, Supply};
 
 use electrothermal_25d::ElectrothermalError;
 

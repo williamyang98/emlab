@@ -39,6 +39,7 @@ mod tests {
             "solve a test on one thread",
             "solve a via's trace",
             "solve the coupling at a via",
+            "split the copper of a board into cells",
         ];
         assert_eq!(job_pool::registered(), expected);
     }

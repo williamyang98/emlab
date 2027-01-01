@@ -3699,6 +3699,7 @@ dependencies = [
  "ec_fdtd_3d",
  "egui",
  "egui-wgpu",
+ "egui_extras",
  "egui_kittest",
  "egui_plot",
  "electrostatic_2d",

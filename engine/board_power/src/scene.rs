@@ -4,22 +4,24 @@ use std::collections::BTreeSet;
 
 use electrothermal_25d::{
     Barrel, BarrelId, Contact, ContinuousScene25d, Cooling, LayerId, Material25d, MaterialId, NetId, OperatingPoint, Pads,
-    PlanarShape,
+    PlanarShape, SheetMap,
 };
-use pcb_import::{DrillHole, PcbBoard, Polarity, geometry::sample_layer_point};
+use pcb_import::{CopperFeature, DrillHole, PcbBoard, Polarity, geometry::sample_layer_point};
 
-use crate::{Place, PowerConfig, PowerError};
+use crate::{Circuit, LayerMap, Place, PowerConfig, PowerError, supply};
 
 /// A board and what is put on it, as the solver takes them. Both can be changed before they are solved.
 ///
-/// A [`LayerId`] is the index of a row of the stackup. The ids of the terminals, resistors and heat sources are the places in
-/// the lists of the config.
+/// A [`LayerId`] is the index of a row of the stackup. The ids of the resistors are the places in the list of the
+/// config. Those of the terminals begin with the ones of the config, and [`Self::circuit`] has the rest.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoardScene {
     pub scene: ContinuousScene25d,
     pub point: OperatingPoint,
     /// The index into [`PcbBoard::drills`] of each [`BarrelId`].
     pub drills: Vec<usize>,
+    /// Which terminals the supplies and loads are.
+    pub circuit: Circuit,
 }
 
 impl BoardScene {
@@ -64,11 +66,13 @@ impl BoardScene {
         }
 
         let contact = |place: &Place| {
-            let found = pads_of(board, place).and_then(|(net, pads)| Some(Contact { net: net_of(&net)?, pads }));
-            found.ok_or_else(|| PowerError::NotOnCopper(place.label()))
+            let (net, pads) = pads_of(board, place);
+            let net = net.and_then(|net| net_of(&net)).ok_or_else(|| PowerError::NotOnCopper(place.label()))?;
+            Ok::<_, PowerError>(Contact { net, pads })
         };
+        let (terminals, heat_of_loads, circuit) = supply::terminals(board, config)?;
         let mut point = OperatingPoint::default();
-        for terminal in &config.terminals {
+        for terminal in &terminals {
             let id = scene.add_terminal(terminal.place.label(), contact(&terminal.place)?);
             point.drives.push((id, terminal.drive));
         }
@@ -77,13 +81,25 @@ impl BoardScene {
             scene.add_resistor(format!("{} to {}", a.label(), b.label()), [contact(a)?, contact(b)?], part.resistance_ohm);
         }
         if let Some(heat) = &config.heat {
-            for source in &heat.sources {
-                let id = scene.add_heat_source(source.place.label(), contact(&source.place)?.pads);
+            for source in heat.sources.iter().chain(&heat_of_loads) {
+                let (_, pads) = pads_of(board, &source.place);
+                if pads.is_empty() {
+                    return Err(PowerError::NotOnCopper(source.place.label()));
+                }
+                let id = scene.add_heat_source(source.place.label(), pads);
                 point.heat_w.push((id, source.power_w));
             }
             point.cooling = Some(Cooling { ambient_c: heat.ambient_c, to_air_w_m2k: heat.to_air_w_m2k });
         }
-        Ok(Self { scene, point, drills })
+        Ok(Self { scene, point, drills, circuit })
+    }
+
+    pub(crate) fn net_name(&self, net: NetId) -> String {
+        self.scene.nets()[net.index()].clone()
+    }
+
+    pub(crate) fn layer_map(&self, sheet: SheetMap) -> LayerMap {
+        LayerMap { row: sheet.layer.index(), net: self.net_name(sheet.net), sheet }
     }
 
     /// What was drilled for a barrel, as the index into [`PcbBoard::drills`].
@@ -129,29 +145,34 @@ fn rows_reached(board: &PcbBoard, hole: &DrillHole) -> Option<[usize; 2]> {
     (hole.plated && rows[0] < rows[1] && hole.drill_diameter_m > 0.0).then_some(rows)
 }
 
-/// The pads of a place and their net. Those of a pin may name none.
-fn pads_of(board: &PcbBoard, place: &Place) -> Option<(String, Pads)> {
-    match place {
-        Place::Pin(name) => {
-            let is_pin = |refdes: &Option<String>, pin: &Option<String>| {
-                let (Some(refdes), Some(pin)) = (refdes, pin) else { return false };
-                name.strip_prefix(refdes.as_str()).and_then(|rest| rest.strip_prefix('.')) == Some(pin.as_str())
-            };
-            let (mut net, mut pads) = (None, Pads::new());
-            for layer in &board.layers {
-                for feature in layer.features.iter().filter(|feature| feature.polarity == Polarity::Dark) {
-                    if is_pin(&feature.refdes, &feature.pin) {
-                        pads.push((LayerId(layer.stackup_row as u32), feature.shape.clone()));
-                        net = net.or_else(|| feature.net.clone());
-                    }
-                }
+/// The net that a place is on.
+pub(crate) fn net_of_place(board: &PcbBoard, place: &Place) -> Option<String> {
+    pads_of(board, place).0
+}
+
+/// The pads of a place, and the first net that they name.
+fn pads_of(board: &PcbBoard, place: &Place) -> (Option<String>, Pads) {
+    let of_features = |is_of_place: &dyn Fn(&CopperFeature) -> bool| {
+        let (mut net, mut pads) = (None, Pads::new());
+        for layer in &board.layers {
+            for feature in layer.features.iter().filter(|f| f.polarity == Polarity::Dark && is_of_place(f)) {
+                pads.push((LayerId(layer.stackup_row as u32), feature.shape.clone()));
+                net = net.or_else(|| feature.net.clone());
             }
-            Some((net?, pads))
         }
+        (net, pads)
+    };
+    match place {
+        Place::Pin(name) => of_features(&|feature| {
+            let (Some(refdes), Some(pin)) = (&feature.refdes, &feature.pin) else { return false };
+            name.strip_prefix(refdes.as_str()).and_then(|rest| rest.strip_prefix('.')) == Some(pin.as_str())
+        }),
+        Place::Part(name) => of_features(&|feature| feature.refdes.as_ref() == Some(name) && feature.pin.is_some()),
         Place::Spot { position_m, row, diameter_m } => {
-            let layer = board.layer_by_row(*row)?;
-            let (net, _) = sample_layer_point(&layer.features, *position_m)?;
-            Some((net?.to_owned(), vec![(LayerId(*row as u32), PlanarShape::circle(*position_m, 0.5 * diameter_m))]))
+            let found = board.layer_by_row(*row).and_then(|layer| sample_layer_point(&layer.features, *position_m));
+            let Some((net, _)) = found else { return (None, Pads::new()) };
+            let pad = (LayerId(*row as u32), PlanarShape::circle(*position_m, 0.5 * diameter_m));
+            (net.map(str::to_owned), vec![pad])
         }
     }
 }

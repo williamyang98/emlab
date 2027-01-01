@@ -8,6 +8,7 @@ description = "The PCB Import page of the workbench: shows a board in 2D and 3D,
 bytemuck = { workspace = true }
 cgmath = { workspace = true }
 egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
+egui_extras = { workspace = true }
 egui_plot = { workspace = true }
 egui-wgpu = { workspace = true }
 rfd = { workspace = true }

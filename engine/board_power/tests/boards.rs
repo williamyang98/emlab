@@ -1,7 +1,8 @@
 //! Boards made up for this, whose results can be worked out by hand.
 
 use board_power::{
-    HeatConfig, HeatSource, JoinedBy, Limits, Place, PowerConfig, PowerError, PowerResults, Problem, SeriesPart, Terminal, analyze,
+    HeatConfig, HeatSource, JoinedBy, Limits, Load, Place, PowerConfig, PowerError, PowerResults, Problem, SeriesPart, Supply,
+    Terminal, analyze, mesh,
 };
 use electrothermal_25d::TerminalId;
 use pcb_import::{CopperFeature, CopperLayer, DrillHole, FeatureRole, PcbBoard};
@@ -303,4 +304,115 @@ fn a_via_is_one_resistor_for_each_dielectric() {
     let power: f64 = via.stretches.iter().map(|s| s.current_a.powi(2) * s.resistance_ohm).sum();
     is_near(power, via.power_w, 1e-9, "power in the via");
     assert!(via.stretches.iter().all(|s| (s.current_a - 1.0).abs() < 1e-6), "all of it goes down: {via:?}");
+}
+
+/// 20 mm wide, with a strip of 1 mm for each of `nets`, 35 squares from `A1` to `B1` and so on. The first is ground.
+fn strips(nets: &[&str]) -> PcbBoard {
+    let mut board = bare([41.0, 20.0]);
+    for (index, net) in nets.iter().enumerate() {
+        let (y, pin) = (2.0 + 3.0 * index as f64, index.to_string());
+        board.layers[0].features.extend([
+            pad(("A", pin.as_str()), [2.0, y], [3.0, y + 1.0], net),
+            pad(("B", pin.as_str()), [38.0, y], [39.0, y + 1.0], net),
+            CopperFeature::rect_pour([2.0 * MM, y * MM], [39.0 * MM, (y + 1.0) * MM], *net),
+        ]);
+    }
+    board
+}
+
+fn load(pin: &str, amps: f64, back: &str) -> Load {
+    Load { place: Place::pin(pin), amps, back: Some(Place::pin(back)), heats_board: false }
+}
+
+fn supply(pin: &str, volts: f64, back: &str) -> Supply {
+    Supply { place: Place::pin(pin), volts, back: Some(Place::pin(back)) }
+}
+
+/// 1 on its own supply, and 2 behind a part from 3, both back through the same ground.
+#[test]
+fn supplies_feed_their_loads_and_get_the_current_back() {
+    let board = strips(&["GND", "3V3", "5V", "5V_IN"]);
+    let config = PowerConfig {
+        supplies: vec![supply("A.3", 5.0, "A.0"), supply("A.1", 3.3, "A.0")],
+        loads: vec![load("B.1", 1.0, "B.0"), load("A.2", 0.5, "B.0")],
+        parts: vec![SeriesPart { ends: [Place::pin("B.3"), Place::pin("B.2")], resistance_ohm: 0.1 }],
+        limits: Limits { drop_v: Some(0.06), ..Limits::default() },
+        heat: None,
+        ..PowerConfig::default()
+    };
+    let results = analyze(&board, &config).unwrap();
+    is_balanced(&results, 0.0);
+    let strip = 35.0 * PER_SQUARE;
+    let [of_3v3, of_5v] = &results.loads[..] else { panic!("{:?}", results.loads) };
+    assert_eq!((of_3v3.supply, of_5v.supply), (1, 0));
+    is_near(of_3v3.lost_out_v, strip, 2e-3, "3.3 V, out");
+    // Both currents share the ground
+    is_near(of_3v3.lost_back_v, 1.5 * strip, 2e-3, "3.3 V, back");
+    is_near(of_3v3.voltage_v, 3.3 - 2.5 * strip, 1e-4, "3.3 V, at the load");
+    is_near(of_5v.lost_out_v, 0.5 * (2.0 * strip + 0.1), 2e-3, "5 V, out");
+    is_near(results.supplies[0].current_a, 0.5, 1e-6, "from 5 V");
+    is_near(results.supplies[1].current_a, 1.0, 1e-6, "from 3.3 V");
+    let over: Vec<&str> = results.problems.iter().filter_map(|problem| match problem {
+        Problem::LoadDrop { load, .. } => Some(load.label.as_str()),
+        _ => None,
+    }).collect();
+    assert_eq!(over, ["A.2"], "{:?}", results.problems);
+}
+
+#[test]
+fn a_load_can_heat_the_board() {
+    let board = strips(&["GND", "3V3"]);
+    let chip = Load { heats_board: true, ..load("B.1", 0.2, "B.0") };
+    let config = PowerConfig { supplies: vec![supply("A.1", 3.3, "A.0")], loads: vec![chip], ..PowerConfig::default() };
+    let results = analyze(&board, &config).unwrap();
+    is_near(results.loads[0].heat_w, 0.66, 1e-9, "heat of the load");
+    is_balanced(&results, 0.66);
+    // It goes into all pads of the part
+    let [x, _] = results.heat.unwrap().hottest.position_m;
+    assert!(x > 37.0 * MM, "{x}");
+    assert!(results.headroom.is_some_and(|headroom| headroom.is_finite()) || results.vias.is_empty());
+}
+
+#[test]
+fn a_circuit_that_makes_no_sense_is_refused() {
+    let board = strips(&["GND", "3V3", "5V"]);
+    let config = |supplies: Vec<Supply>, loads: Vec<Load>| PowerConfig { supplies, loads, heat: None, ..PowerConfig::default() };
+    let good = supply("A.1", 3.3, "A.0");
+    let ideal = Supply { back: None, ..good.clone() };
+    for (config, why) in [
+        (config(vec![good.clone()], vec![load("B.2", 1.0, "B.0")]), "which no supply feeds"),
+        (config(vec![good.clone(), supply("B.1", 3.3, "B.0")], vec![]), "both feed 3V3"),
+        (config(vec![supply("A.1", 3.3, "B.1")], vec![]), "which it feeds itself"),
+        (config(vec![ideal.clone()], vec![load("B.1", 1.0, "B.0")]), "doesn't lead back"),
+        (config(vec![Supply { place: Place::Part("A".into()), ..ideal.clone() }], vec![]), "whole part"),
+        (config(vec![], vec![load("B.1", 1.0, "B.0")]), "no supply"),
+    ] {
+        let error = analyze(&board, &config).unwrap_err().to_string();
+        println!("{error}");
+        assert!(error.contains(why), "{error}");
+    }
+    // Without a return, only what is lost on the way there
+    let alone = Load { back: None, ..load("B.1", 1.0, "B.0") };
+    let results = analyze(&board, &config(vec![ideal], vec![alone])).unwrap();
+    is_near(results.loads[0].lost_v(), 35.0 * PER_SQUARE, 2e-3, "one way");
+}
+
+/// It has the same resistors as the result, and needs no currents.
+#[test]
+fn the_mesh_is_there_before_the_result() {
+    let board = strips(&["GND", "3V3"]);
+    let loads = vec![load("B.1", 1.0, "B.0")];
+    let config = PowerConfig { supplies: vec![supply("A.1", 3.3, "A.0")], loads, heat: None, ..PowerConfig::default() };
+    let mesh = mesh(&board, &config).unwrap();
+    let results = analyze(&board, &config).unwrap();
+    assert_eq!(mesh.layers.len(), results.layers.len());
+    assert_eq!(mesh.network_size(), results.network_size());
+    for (mesh, solved) in mesh.layers.iter().zip(&results.layers) {
+        for axis in [0, 1] {
+            let [a, b] = [&mesh.sheet, &solved.sheet].map(|sheet| &sheet.resistors[axis]);
+            assert_eq!(a.covered, b.covered);
+            assert!(a.current_a.iter().all(|&amps| amps == 0.0));
+        }
+    }
+    assert_eq!(mesh.gaps, []);
 }

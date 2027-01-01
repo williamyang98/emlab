@@ -76,6 +76,16 @@ struct Rises {
     is_settled: bool,
 }
 
+impl DiscreteScene25d {
+    /// The sheets with their resistors as they are without any current: all at 0 V and 20 °C. Copper that isn't connected to
+    /// a terminal is there too.
+    pub fn sheets_at_rest(&self) -> Vec<SheetMap> {
+        let Some(electrical) = &self.electrical else { return Vec::new() };
+        let conductances = electrical.mesh.links.iter().map(|link| link.conductance).collect();
+        sheet_maps(&Flow { voltages: vec![0.0; electrical.mesh.unknowns()], conductances }, electrical, None)
+    }
+}
+
 impl SceneSolver25d {
     pub fn new(mesh: DiscreteScene25d) -> Self {
         scope::scope!("SceneSolver25d::new");

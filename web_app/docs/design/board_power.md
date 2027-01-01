@@ -6,15 +6,25 @@ which solves current and heat in stacked sheets of copper and knows no boards.
 
 ## In short
 
-Put a current or a voltage on pins, such as 3 A into `J1.1` and 0 V at `J2.1`. Everything else is a result:
+Say which pins feed the board, and which take how much current. Everything else is a result:
 
 ```rust
-let config = PowerConfig::inject(3.0, Place::pin("J1.1"), Place::pin("J2.1"));
+let config = PowerConfig {
+    supplies: vec![Supply { place: Place::pin("L2.2"), volts: 3.3, back: Some(Place::pin("C22.2")) }],
+    loads: vec![Load { place: Place::pin("U6.2"), amps: 0.5, back: Some(Place::pin("U6.1")), heats_board: true }],
+    ..PowerConfig::default()
+};
 let results = analyze(&board, &config)?;
 ```
 
+`back` is where the current returns to ground. Without it, ground has no resistance. `heats_board` turns the power of the load into
+heat at its pads. For the resistance between two places, `PowerConfig::inject(3.0, from, to)` puts 3 A into one and takes it
+out at the other.
+
 | Result | What it says |
 | --- | --- |
+| `loads` | Voltage that each load gets, and what is lost on the way there and back |
+| `supplies` | Current that each supply gives |
 | `terminals` | Voltage and current of each pin, so also the drop and the resistance between two |
 | `vias` | Current, limit, power and temperature of each via, with the busiest first |
 | `layers` | Voltage and current density all over each net |
@@ -63,30 +73,46 @@ The documentation of the crate has a whole example.
 
 The Power tab of PCB Import does the same without code:
 
-1. Click the pad where the current goes in, then the one where it comes out. Any other copper works too, as if a probe touched
-   it. The lists beside the board pick pins by name. Both places have to be on the same net.
-2. Set the current, or the voltage between the two, and press Calculate.
-3. Pick a map above the board: the voltage, the current density, the temperature or the mesh. The pointer reads its value.
-4. Switch to 3D to see the same maps on the copper of every layer. Clicks work there too.
+1. Click the pad that feeds a net, such as the output of a regulator. Then click the pad of each part that takes current from it.
+   The lists beside the board do the same by name.
+2. Check what was filled in: the voltage, from the name of the net, the current of each load, and the pin where it returns to ground. That is a ground pin
+   of the same part, or else of the closest capacitor on the net. To change it, select the load and click another ground pin.
+3. If the current goes through an inductor, a ferrite or a fuse, add it under Parts on the Way. The net behind it is then fed
+   too.
+4. Press Calculate. The verdict is beside the board, and the loads, vias and problems are in tables below it. A click on a
+   row shows its place.
+5. Pick a map above the board: the voltage, the current density, the temperature or the mesh. The pointer reads its value.
+6. Switch to 3D to see the same maps on the copper of every layer. Clicks work there too.
+
+**Two Places** measures the resistance of a path instead: click where the current goes in, then where it comes out. Any copper of
+a net works, as if a probe touched it.
 
 The rings of the vias are green up to 80 % of their limit, yellow up to it, and red above. A click on a via or on a row of the
 problems shows it on the board. In 3D, each part of a via between two layers has the colour of its own current. Cooling, limits and the plating of the vias are in Cooling and Limits.
+
+The colours of the temperature start at that of the air, and span at least 10 K. A board that hardly warms up is all in one
+colour.
 
 From above, the map of the temperature is that of the upper layer that is shown, since each layer covers the whole board. The
 others show the layers through each other. In 3D it is only on the copper. A pad with a terminal is grey in the map of the
 current, as its copper is one node. The scale of the current density is logarithmic, from its peak down to a hundredth. It leaves out the
 0.2 % of the copper with the most, as the peak has no limit at a sharp corner.
 
-`analyze` runs as a job, `AnalyzePower`, so the window stays free. The tab only fills in a `PowerConfig` and shows the `PowerResults`.
+`analyze` and `mesh` run as the jobs `AnalyzePower` and `MeshPower`, so the window stays free. The tab only fills in a `PowerConfig` and shows
+what comes back.
 
 ## The mesh
 
 The copper is solved as a network of resistors, and the result has it: `SheetMap::resistors` for the layers and
-`ViaResult::stretches` for the vias. The map Mesh shows how much of each cell is copper. From about 10 pixels for each cell, it
-also shows the resistors in the colour of their current. The large dots are nodes that are joined into one by a pad or a via.
+`ViaResult::stretches` for the vias. `mesh(&board, &config)` makes the same
+network without solving it. The map Mesh is there as soon as a pad is chosen, and shows how much of each cell is copper. From about 10 pixels for each cell, it
+also shows the resistors, in the colour of their current once it is solved. The large dots are nodes that are joined into one by a pad or a via.
 
 A click on a resistor shows its resistance, current, voltage and power, and how much copper it stands for. A click on a node shows
 its voltage and what flows to each side, which adds up to nothing unless it is joined to others.
+
+**Closed gaps** are those within a net that are too narrow for the cells, so current crosses them in the result but not on the board. They are listed
+below the board with a ring at each. If one is on the way of the current, set `cell_m` lower.
 
 **In narrow copper** is the part of the power that is lost where the copper has fewer than 3 cells across. Straight traces are exact
 at any width, but there a corner or a small gap has few cells to be right with. If it is large and the result matters,
@@ -132,7 +158,8 @@ other sheets:
   and a ground plane cool a part.
 - **It leaves to the air** at the top and the bottom, by `to_air_w_m2k` for each square metre and degree. The edges of the board don't
   count.
-- **It comes from** the current in the copper, vias and series parts, and from `sources`, such as a regulator.
+- **It comes from** the current in the copper, vias and series parts, from loads with `heats_board`,
+  and from `sources`, such as a regulator.
 
 Warm copper resists more: 0.39 % for each degree. So the current and the temperature are solved in turn until no place
 changes by more than 0.05 K. If each round changes more than the one before, the board would heat up without end, which is
@@ -148,6 +175,8 @@ changes by more than 0.05 K. If each round changes more than the one before, the
   the current crowds, but compare the temperature with a limit instead.
 - **Narrow traces need small cells for the temperature.** With cells of 0.4 mm, a trace of 0.25 mm was 8 % less warm than with 0.1 mm.
   With 0.2 mm, the default, it was within 1 %.
+- **A load that heats the board keeps its heat.** `headroom` then only counts the vias, as the temperature doesn't follow the
+  currents alone.
 - **Left out:** the housings and heat sinks of parts, other boards and the case nearby, the wind of a fan along the board, and
   anything that changes over time. Holes that aren't plated count as board.
 

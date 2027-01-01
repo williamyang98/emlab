@@ -7,12 +7,12 @@ use std::collections::HashSet;
 
 use board_power::{JoinedBy, LayerMap, PowerResults, Resistor};
 use egui::{Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2};
-use visualiser_ui::ui;
+use visualiser_ui::ui::{self, Tone};
 
 use super::{
     SolvedPower,
-    map::{AXES_PX, Scale, scale_color, temperature_at},
-    milli,
+    map::{AXES_PX, PowerMap, Scale, Shown, scale_color, temperature_at},
+    mesh_key, milli, view_around,
 };
 use crate::{PcbImportPage, board_canvas::BoardView, draw::BoardColors};
 
@@ -41,11 +41,20 @@ impl MeshPart {
         }
     }
 
+    /// Another mesh may not have it.
+    fn is_in(self, layers: &[LayerMap]) -> bool {
+        let Some(layer) = layers.get(self.layer()) else { return false };
+        match self {
+            Self::Cell { node, .. } => layer.sheet.voltage_v.get(node).is_some_and(|volts| volts.is_finite()),
+            Self::Resistor { node, is_y, .. } => layer.sheet.resistor(node, is_y).is_some(),
+        }
+    }
+
     /// The nodes that it is between, or its own twice.
-    fn nodes(self, results: &PowerResults) -> [usize; 2] {
+    fn nodes(self, layers: &[LayerMap]) -> [usize; 2] {
         match self {
             Self::Cell { node, .. } => [node; 2],
-            Self::Resistor { layer, node, is_y } => [node, node + if is_y { results.layers[layer].sheet.grid.nx } else { 1 }],
+            Self::Resistor { layer, node, is_y } => [node, node + if is_y { layers[layer].sheet.grid.nx } else { 1 }],
         }
     }
 }
@@ -106,11 +115,10 @@ fn direction(is_y: bool, current_a: f64) -> &'static str {
 }
 
 impl PcbImportPage {
-    /// The nodes and resistors on the screen, coloured by their current, if the view is close enough. Seen from above, only
+    /// The nodes and resistors on the screen, coloured by their current if it is known, if the view is close enough. Seen from above, only
     /// the upper one of those behind each other.
-    pub(super) fn draw_mesh(&self, painter: &Painter, colors: &BoardColors, view: &BoardView, scale: &Scale) -> ShownMesh {
-        let Some(solved) = &self.power.solved else { return ShownMesh::default() };
-        let layers = &solved.results.layers;
+    pub(super) fn draw_mesh(&self, painter: &Painter, colors: &BoardColors, view: &BoardView, scale: Option<&Scale>) -> ShownMesh {
+        let Some(Shown { layers, .. }) = self.shown_mesh() else { return ShownMesh::default() };
         let Some(cell_px) = layers.first().map(|layer| layer.sheet.grid.cell_m * view.pixels_per_m) else { return ShownMesh::default() };
         if cell_px < SHOWN_FROM_PX {
             return ShownMesh::default();
@@ -165,7 +173,7 @@ impl PcbImportPage {
         for &(part, [a, b]) in &shown.parts {
             let MeshPart::Resistor { layer, node, is_y } = part else { continue };
             let resistors = &layers[layer].sheet.resistors[usize::from(is_y)];
-            let color = scale_color(scale.position(resistors.current_a[node].abs()));
+            let color = scale.map_or(colors.text_muted, |scale| scale_color(scale.position(resistors.current_a[node].abs())));
             if cell_px >= ZIGZAG_FROM_PX {
                 painter.add(Shape::line(zigzag(a, b), Stroke::new(2.0, color)));
             } else {
@@ -190,104 +198,187 @@ impl PcbImportPage {
         shown
     }
 
-    fn layer_name<'a>(&self, solved: &'a SolvedPower, part: MeshPart) -> &'a str {
-        let row = solved.results.layers[part.layer()].row;
-        solved.board.layer_by_row(row).map_or("the board", |layer| layer.name.as_str())
-    }
-
     /// In a few words, for the pointer.
     pub(super) fn mesh_part_text(&self, part: MeshPart) -> Option<String> {
-        let solved = self.power.solved.as_ref()?;
-        let on = self.layer_name(solved, part);
-        let layer = solved.results.layers.get(part.layer())?;
+        let shown = self.shown_mesh()?;
+        let on = layer_name(&shown, part);
+        let layer = shown.layers.get(part.layer())?;
         Some(match part {
+            MeshPart::Cell { .. } if shown.solved.is_none() => format!("Node on {on}"),
             MeshPart::Cell { node, .. } => format!("{} on {on}", milli(layer.sheet.voltage_v[node].into(), "V")),
             MeshPart::Resistor { node, is_y, .. } => {
                 let Resistor { resistance_ohm, current_a, .. } = layer.sheet.resistor(node, is_y)?;
+                if shown.solved.is_none() {
+                    return Some(format!("{} on {on}", milli(resistance_ohm, "Ω")));
+                }
                 format!("{} · {} on {on}", milli(resistance_ohm, "Ω"), milli(current_a.abs(), "A"))
             }
         })
     }
 
-    /// The size of the network, and all about the part of it that is selected.
-    pub(super) fn mesh_panel_ui(&self, ui: &mut egui::Ui) {
-        let Some(solved) = &self.power.solved else { return };
-        let results = &solved.results;
-        let Some(first) = results.layers.first() else { return };
-        ui::panel(ui, "Mesh", |ui| {
-            let [nodes, resistors] = solved.network_size;
-            ui::info_grid(ui, "pcb_power:mesh", [
-                ("Cells", format!("{:.0} µm wide", 1e6 * first.sheet.grid.cell_m)),
-                ("Nodes", nodes.to_string()),
-                ("Resistors", format!("{resistors}, and one for each part of a via")),
-                ("In narrow copper", format!("{:.0} % of the power", 100.0 * solved.narrow_share)),
-            ]);
-            ui.weak(format!(
-                "Copper is narrow if it has fewer than {NARROW_CELLS:.0} cells across. The more of the power is lost there, \
-                 the more a corner or a gap can be off."
-            ));
-            ui.add_space(6.0);
-            let Some(part) = self.power.selected_part else {
-                ui.weak("Zoom in until the resistors show, then click one of them or a node.");
-                return;
-            };
-            let on = self.layer_name(solved, part);
-            let title = if matches!(part, MeshPart::Cell { .. }) { "Node" } else { "Resistor" };
-            ui.strong(format!("{title} on {on}"));
-            ui::info_grid(ui, "pcb_power:mesh_part", self.mesh_part_rows(solved, part));
-        });
+    /// Whether the cells of a result are those of what is chosen now.
+    pub(super) fn is_mesh_of_now(&self, solved: &SolvedPower) -> bool {
+        solved.board.stackup == self.board.stackup && self.power.mesh_config() == Some(mesh_key(&solved.config))
     }
 
-    pub(super) fn mesh_part_rows(&self, solved: &SolvedPower, part: MeshPart) -> Vec<(&'static str, String)> {
-        let results = &solved.results;
-        let layer = &results.layers[part.layer()];
-        let [from, to] = part.nodes(results);
-        let [a, b] = [from, to].map(|node| layer.sheet.grid.position(node));
-        let middle = [0, 1].map(|k| 0.5 * (a[k] + b[k]));
-        let celsius = temperature_at(results, layer.row, middle).map(|celsius| ("Temperature", format!("{celsius:.1} °C")));
-        let mut rows = Vec::new();
-        match part {
-            MeshPart::Resistor { node, is_y, .. } => {
-                let Some(resistor) = layer.sheet.resistor(node, is_y) else { return rows };
-                rows.push(("From", place(layer, from)));
-                rows.push(("To", place(layer, to)));
-                rows.push(("Resistance", milli(resistor.resistance_ohm, "Ω")));
-                let current = resistor.current_a;
-                rows.push(("Current", format!("{} {}", milli(current.abs(), "A"), direction(is_y, current))));
-                rows.push(("Voltage across", milli(resistor.drop_v().abs(), "V")));
-                rows.push(("Power lost", milli(resistor.power_w(), "W")));
-                rows.extend(celsius);
-                rows.push(("Copper", format!("{:.0} % of the side", 100.0 * resistor.covered)));
-                let cells = resistor.width_m / layer.sheet.grid.cell_m;
-                rows.push(("Copper across", format!("{:.2} mm, {cells:.1} cells", 1e3 * resistor.width_m)));
+    /// The size of the network, the gaps that it closes, and all about the part of it that is selected.
+    pub(super) fn mesh_tab_ui(&mut self, ui: &mut egui::Ui) {
+        let mut focus = None;
+        ui.columns(3, |columns| {
+            // Columns stretch their text otherwise
+            columns[0].vertical(|ui| {
+                ui.strong("Network");
+                self.mesh_size_ui(ui);
+            });
+            columns[1].vertical(|ui| {
+                ui.strong("Closed Gaps");
+                focus = self.gaps_ui(ui);
+            });
+            columns[2].vertical(|ui| self.mesh_part_ui(ui));
+        });
+        if let Some(at) = focus {
+            self.power.map = PowerMap::Mesh;
+            self.canvas.focus = Some(view_around(at));
+        }
+    }
+
+    fn mesh_size_ui(&self, ui: &mut egui::Ui) {
+        let Some(shown) = self.shown_mesh() else {
+            let why = match self.power.previewed_mesh(&self.board) {
+                Some(Err(why)) => why,
+                _ if self.power.mesh.running.is_some() => "Splitting the copper into cells",
+                _ => "Pick a pad first",
+            };
+            ui.weak(why);
+            return;
+        };
+        let Some(first) = shown.layers.first() else { return };
+        let [nodes, resistors] = shown.network_size;
+        let mut rows = vec![
+            ("Cell width", format!("{:.0} µm", 1e6 * first.sheet.grid.cell_m)),
+            ("Nodes", nodes.to_string()),
+            ("Resistors", resistors.to_string()),
+        ];
+        rows.extend(shown.solved.map(|solved| ("In narrow copper", format!("{:.0} % of the power", 100.0 * solved.narrow_share))));
+        ui::info_grid(ui, "pcb_power:mesh", rows);
+        if shown.solved.is_some() {
+            ui.weak(format!(
+                "Copper is narrow if it has fewer than {NARROW_CELLS:.0} cells across. The more of the power is lost there, \
+                 the more a corner can be off."
+            ));
+        }
+    }
+
+    /// Where the view should go.
+    fn gaps_ui(&self, ui: &mut egui::Ui) -> Option<[f64; 2]> {
+        let made = match self.power.previewed_mesh(&self.board) {
+            Some(Ok(made)) => made,
+            Some(Err(_)) => return None,
+            None => {
+                if self.power.mesh.running.is_some() {
+                    ui.spinner();
+                }
+                return None;
             }
-            MeshPart::Cell { node, .. } => {
-                rows.push(("At", place(layer, node)));
-                rows.push(("Voltage", milli(layer.sheet.voltage_v[node].into(), "V")));
-                rows.extend(celsius);
-                if let Some(joined) = layer.sheet.joined_by(node) {
-                    let of = match joined {
-                        JoinedBy::Terminal(id) => format!("the pad of {}", results.terminals[id.index()].label),
-                        JoinedBy::Resistor(_) => "the pad of a part".to_owned(),
-                        JoinedBy::Barrel(_) => "a via".to_owned(),
-                    };
-                    rows.push(("One node with", of));
-                }
-                let sides = [
-                    ("Right", Some(node), false, 1.0),
-                    ("Left", (!node.is_multiple_of(layer.sheet.grid.nx)).then(|| node - 1), false, -1.0),
-                    ("Up", Some(node), true, 1.0),
-                    ("Down", node.checked_sub(layer.sheet.grid.nx), true, -1.0),
-                ];
-                for (side, of, is_y, sign) in sides {
-                    let Some(resistor) = of.and_then(|of| layer.sheet.resistor(of, is_y)) else { continue };
-                    let out = sign * resistor.current_a;
-                    rows.push((side, format!("{} {}", milli(out.abs(), "A"), if out >= 0.0 { "out" } else { "in" })));
-                }
+        };
+        if made.mesh.gaps.is_empty() {
+            ui::tone_label(ui, Tone::Pass, "None");
+            return None;
+        }
+        ui.weak("Within a net, these are too narrow for the cells, so current crosses them in the result but not on the board.");
+        let mut focus = None;
+        for gap in &made.mesh.gaps {
+            let layer = made.board.layer_by_row(gap.row).map_or("the board", |layer| layer.name.as_str());
+            let [x, y] = gap.position_m.map(|x| 1e3 * x);
+            let text = format!("{:.1} mm of {} on {layer}, at {x:.2}, {y:.2}", 1e3 * gap.length_m, gap.net);
+            if ui.add(egui::Button::selectable(false, text).wrap()).on_hover_text("Show it on the board").clicked() {
+                focus = Some(gap.position_m);
             }
         }
-        rows
+        focus
     }
+
+    fn mesh_part_ui(&self, ui: &mut egui::Ui) {
+        let shown = self.shown_mesh();
+        let part = self.power.selected_part.zip(shown.as_ref()).filter(|(part, shown)| part.is_in(shown.layers));
+        let Some((part, shown)) = part else {
+            ui.strong("Selected");
+            ui.weak("On the Mesh map, zoom in until the resistors show, then click one of them or a node.");
+            return;
+        };
+        let title = if matches!(part, MeshPart::Cell { .. }) { "Node" } else { "Resistor" };
+        ui.strong(format!("{title} on {}", layer_name(shown, part)));
+        ui::info_grid(ui, "pcb_power:mesh_part", mesh_part_rows(shown, part));
+    }
+
+}
+
+fn layer_name<'a>(shown: &Shown<'a>, part: MeshPart) -> &'a str {
+    let row = shown.layers.get(part.layer()).map(|layer| layer.row);
+    row.and_then(|row| shown.board.layer_by_row(row)).map_or("the board", |layer| layer.name.as_str())
+}
+
+fn mesh_part_rows(shown: &Shown<'_>, part: MeshPart) -> Vec<(&'static str, String)> {
+    let results = shown.solved.map(|solved| &solved.results);
+    let layer = &shown.layers[part.layer()];
+    let [from, to] = part.nodes(shown.layers);
+    let [a, b] = [from, to].map(|node| layer.sheet.grid.position(node));
+    let middle = [0, 1].map(|k| 0.5 * (a[k] + b[k]));
+    let celsius = results.and_then(|results| temperature_at(results, layer.row, middle));
+    let celsius = celsius.map(|celsius| ("Temperature", format!("{celsius:.1} °C")));
+    let mut rows = Vec::new();
+    match part {
+        MeshPart::Resistor { node, is_y, .. } => {
+            let Some(resistor) = layer.sheet.resistor(node, is_y) else { return rows };
+            rows.push(("From", place(layer, from)));
+            rows.push(("To", place(layer, to)));
+            rows.push(("Resistance", milli(resistor.resistance_ohm, "Ω")));
+            let current = resistor.current_a;
+            if results.is_some() {
+            rows.push(("Current", format!("{} {}", milli(current.abs(), "A"), direction(is_y, current))));
+            rows.push(("Voltage across", milli(resistor.drop_v().abs(), "V")));
+            rows.push(("Power lost", milli(resistor.power_w(), "W")));
+            }
+            rows.extend(celsius);
+            rows.push(("Copper", format!("{:.0} % of the side", 100.0 * resistor.covered)));
+            let cells = resistor.width_m / layer.sheet.grid.cell_m;
+            rows.push(("Copper across", format!("{:.2} mm, {cells:.1} cells", 1e3 * resistor.width_m)));
+        }
+        MeshPart::Cell { node, .. } => {
+            rows.push(("At", place(layer, node)));
+            if results.is_some() {
+                rows.push(("Voltage", milli(layer.sheet.voltage_v[node].into(), "V")));
+            }
+            rows.extend(celsius);
+            if let Some(joined) = layer.sheet.joined_by(node) {
+                let of = match joined {
+                    JoinedBy::Terminal(id) => {
+                        let of = results.map(|results| results.terminals[id.index()].label.as_str());
+                        format!("the pad of {}", of.unwrap_or("a supply or load"))
+                    }
+                    JoinedBy::Resistor(_) => "the pad of a part".to_owned(),
+                    JoinedBy::Barrel(_) => "a via".to_owned(),
+                };
+                rows.push(("One node with", of));
+            }
+            let sides = [
+                ("Right", Some(node), false, 1.0),
+                ("Left", (!node.is_multiple_of(layer.sheet.grid.nx)).then(|| node - 1), false, -1.0),
+                ("Up", Some(node), true, 1.0),
+                ("Down", node.checked_sub(layer.sheet.grid.nx), true, -1.0),
+            ];
+            for (side, of, is_y, sign) in sides {
+                let Some(resistor) = of.and_then(|of| layer.sheet.resistor(of, is_y)) else { continue };
+                let out = sign * resistor.current_a;
+                let text = match results {
+                    Some(_) => format!("{} {}", milli(out.abs(), "A"), if out >= 0.0 { "out" } else { "in" }),
+                    None => milli(resistor.resistance_ohm, "Ω"),
+                };
+                rows.push((side, text));
+            }
+        }
+    }
+    rows
 }
 
 pub(super) fn narrow_share(results: &PowerResults) -> f64 {

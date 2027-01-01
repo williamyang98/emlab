@@ -15,6 +15,44 @@ pub struct TerminalResult {
     pub current_a: f64,
 }
 
+/// One of [`crate::PowerConfig::supplies`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SupplyResult {
+    /// Of its [`crate::Place`].
+    pub label: String,
+    pub net: String,
+    /// Against its return.
+    pub voltage_v: f64,
+    /// Into the board (A).
+    pub current_a: f64,
+}
+
+/// One of [`crate::PowerConfig::loads`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LoadResult {
+    /// Of its [`crate::Place`].
+    pub label: String,
+    pub net: String,
+    /// Index into [`PowerResults::supplies`].
+    pub supply: usize,
+    pub current_a: f64,
+    /// Against its return, so without all that is lost.
+    pub voltage_v: f64,
+    /// On the way from the supply, with the parts on it (V).
+    pub lost_out_v: f64,
+    /// On the way back to the supply (V). 0 without a return.
+    pub lost_back_v: f64,
+    /// What it heats the board with (W).
+    pub heat_w: f64,
+}
+
+impl LoadResult {
+    /// There and back (V).
+    pub fn lost_v(&self) -> f64 {
+        self.lost_out_v + self.lost_back_v
+    }
+}
+
 /// The part of a via between two copper layers, which is one resistor.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ViaStretch {
@@ -106,6 +144,7 @@ pub enum Problem {
     TooHot { hottest: Hottest, limit_c: f64 },
     ViaCurrent { via: ViaResult },
     Drop { net: String, drop_v: f64, limit_v: f64 },
+    LoadDrop { load: LoadResult, limit_v: f64 },
 }
 
 impl fmt::Display for Problem {
@@ -124,14 +163,20 @@ impl fmt::Display for Problem {
             Self::Drop { net, drop_v, limit_v } => {
                 write!(f, "{:.1} mV lost along {net}, above {:.1} mV", drop_v * 1e3, limit_v * 1e3)
             }
+            Self::LoadDrop { load, limit_v } => {
+                let lost_mv = load.lost_v() * 1e3;
+                write!(f, "{lost_mv:.1} mV lost on the way to {} and back, above {:.1} mV", load.label, limit_v * 1e3)
+            }
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PowerResults {
-    /// In the order of [`crate::PowerConfig::terminals`].
+    /// Those of [`crate::PowerConfig::terminals`], and then the place and the return of each supply and of each load.
     pub terminals: Vec<TerminalResult>,
+    pub supplies: Vec<SupplyResult>,
+    pub loads: Vec<LoadResult>,
     /// Those that carry the largest part of their limit first.
     pub vias: Vec<ViaResult>,
     pub parts: Vec<PartResult>,
@@ -143,8 +188,8 @@ pub struct PowerResults {
     pub heat: Option<HeatResults>,
     pub problems: Vec<Problem>,
     /// How many times larger all currents could be before the first limit of a via or of the temperature is reached. An
-    /// estimate, as all copper is taken to be as warm as the hottest. The temperature only counts if no part heats the board
-    /// by itself.
+    /// estimate, as all copper is taken to be as warm as the hottest. The temperature only counts if neither a
+    /// load nor another part heats the board by itself.
     pub headroom: Option<f64>,
 }
 
@@ -164,12 +209,16 @@ impl PowerResults {
 
     /// How many nodes there are, and how many resistors between them on the layers.
     pub fn network_size(&self) -> [usize; 2] {
-        let sizes = self.layers.iter().map(|layer| layer.sheet.size());
-        sizes.fold([0; 2], |sum, size| [sum[0] + size[0], sum[1] + size[1]])
+        network_size(&self.layers)
     }
 
     /// Lost in the board and in its series parts (W).
     pub fn total_w(&self) -> f64 {
         self.copper_w + self.vias_w + self.parts.iter().map(|part| part.power_w).sum::<f64>()
     }
+}
+
+pub(crate) fn network_size(layers: &[LayerMap]) -> [usize; 2] {
+    let sizes = layers.iter().map(|layer| layer.sheet.size());
+    sizes.fold([0; 2], |sum, size| [sum[0] + size[0], sum[1] + size[1]])
 }

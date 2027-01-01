@@ -3,7 +3,7 @@
 use electrothermal_25d::{Drive, Mesher25d};
 use serde::{Deserialize, Serialize};
 
-use crate::PowerError;
+use crate::{Load, PowerError, Supply};
 
 /// A place where current enters or leaves the copper.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -12,6 +12,8 @@ pub enum Place {
     /// All pads of a pin, such as `U4.29`. The whole pad has one voltage, as solder and the lead of a part carry the
     /// current across it.
     Pin(String),
+    /// All pads of a part, such as `U4`, for its heat. They are of several nets, so no current can go in there.
+    Part(String),
     /// A round spot on the copper of a stackup row, such as the tip of a probe.
     Spot { position_m: [f64; 2], row: usize, diameter_m: f64 },
 }
@@ -24,7 +26,7 @@ impl Place {
     /// As text, such as `U4.29`.
     pub fn label(&self) -> String {
         match self {
-            Self::Pin(name) => name.clone(),
+            Self::Pin(name) | Self::Part(name) => name.clone(),
             Self::Spot { position_m: [x, y], row, .. } => {
                 format!("({:.2}, {:.2}) mm on row {row}", x * 1e3, y * 1e3)
             }
@@ -102,7 +104,8 @@ pub struct Limits {
     /// with its constant for inner copper. That doesn't know the planes around the via, which cool it.
     pub via_current_a: Option<f64>,
     pub via_rise_k: f64,
-    /// Between the terminal with the highest voltage of a net and that with the lowest (V).
+    /// On the way to each load and back, and between the two of [`PowerConfig::terminals`] on a net that are furthest
+    /// apart (V).
     pub drop_v: Option<f64>,
 }
 
@@ -115,7 +118,11 @@ impl Default for Limits {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PowerConfig {
+    /// Places with a given current or voltage, for what isn't a supply or a load.
     pub terminals: Vec<Terminal>,
+    pub supplies: Vec<Supply>,
+    pub loads: Vec<Load>,
+    /// They also lead the current of a supply on to other nets.
     pub parts: Vec<SeriesPart>,
     /// The cells for the current (metres). A gap in the copper of a net that is narrower than 1.42 of them may be bridged.
     pub cell_m: f64,
@@ -130,6 +137,8 @@ impl Default for PowerConfig {
     fn default() -> Self {
         Self {
             terminals: Vec::new(),
+            supplies: Vec::new(),
+            loads: Vec::new(),
             parts: Vec::new(),
             cell_m: 0.1e-3,
             plating_m: 20e-6,
@@ -155,17 +164,27 @@ impl PowerConfig {
             if is_valid { Ok(()) } else { Err(PowerError::InvalidConfig(reason.to_owned())) }
         };
         let is_positive = |value: f64| value.is_finite() && value > 0.0;
-        check(!self.terminals.is_empty(), "there is no terminal to put a current or voltage on")?;
+        check(!self.terminals.is_empty() || !self.supplies.is_empty(), "there is no supply or terminal")?;
         let is_finite = |terminal: &Terminal| match terminal.drive {
             Drive::Voltage(value) | Drive::Current(value) => value.is_finite(),
         };
-        check(self.terminals.iter().all(is_finite), "voltages and currents have to be numbers")?;
+        let numbers = self.supplies.iter().map(|supply| supply.volts).chain(self.loads.iter().map(|load| load.amps));
+        check(
+            self.terminals.iter().all(is_finite) && numbers.into_iter().all(f64::is_finite),
+            "voltages and currents have to be numbers",
+        )?;
         check(self.parts.iter().all(|part| is_positive(part.resistance_ohm)), "the resistance of a part has to be positive")?;
         check(is_positive(self.cell_m) && is_positive(self.plating_m), "the cells and the plating need a size")?;
         let sources = self.heat.iter().flat_map(|heat| heat.sources.iter().map(|source| &source.place));
-        let places = (self.terminals.iter().map(|terminal| &terminal.place))
+        let supplies = self.supplies.iter().flat_map(|supply| [&supply.place].into_iter().chain(&supply.back));
+        let loads = self.loads.iter().flat_map(|load| [&load.place].into_iter().chain(&load.back));
+        let with_current = (self.terminals.iter().map(|terminal| &terminal.place))
             .chain(self.parts.iter().flat_map(|part| &part.ends))
-            .chain(sources);
+            .chain(supplies)
+            .chain(loads);
+        let is_part = |place: &&Place| matches!(place, Place::Part(_));
+        check(!with_current.clone().any(|place| is_part(&place)), "current goes in at a pin, not at a whole part")?;
+        let places = with_current.chain(sources);
         for place in places {
             if let Place::Spot { position_m, diameter_m, .. } = place {
                 check(is_positive(*diameter_m) && position_m.iter().all(|x| x.is_finite()), "a spot needs a size and a position")?;
