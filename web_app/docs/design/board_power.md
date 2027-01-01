@@ -6,26 +6,26 @@ which solves current and heat in stacked sheets of copper and knows no boards.
 
 ## In short
 
-Say which pins feed the board, and which take how much current. Everything else is a result:
+Say what is connected to which pins: supplies with a voltage, and loads with a current. Everything else is a result:
 
 ```rust
 let config = PowerConfig {
-    supplies: vec![Supply { place: Place::pin("L2.2"), volts: 3.3, back: Some(Place::pin("C22.2")) }],
-    loads: vec![Load { place: Place::pin("U6.2"), amps: 0.5, back: Some(Place::pin("U6.1")), heats_board: true }],
+    ports: vec![
+        Port::supply(3.3, [Place::pin("L2.2")], [Place::pin("C22.2")]),
+        Port::load(0.5, [Place::pin("U6.2")], ["U6.1", "U6.15", "U6.38", "U6.39"].map(Place::pin)),
+    ],
     ..PowerConfig::default()
 };
 let results = analyze(&board, &config)?;
 ```
 
-`back` is where the current returns to ground. Without it, ground has no resistance. `heats_board` turns the power of the load into
-heat at its pads. For the resistance between two places, `PowerConfig::inject(3.0, from, to)` puts 3 A into one and takes it
-out at the other.
+The second list of each is where the current returns, see [Ports](#ports). If it is empty for all of them, ground has no
+resistance. Set `heats_board` of a load to turn its power into heat at its pads. For the resistance between two places,
+`PowerConfig::inject(3.0, from, to)` puts 3 A into one and takes it out at the other.
 
 | Result | What it says |
 | --- | --- |
-| `loads` | Voltage that each load gets, and what is lost on the way there and back |
-| `supplies` | Current that each supply gives |
-| `terminals` | Voltage and current of each pin, so also the drop and the resistance between two |
+| `ports` | Voltage and current of each supply and load, and the current of each pin. A load also has a `feed`: its supply, and what is lost on the way there and back |
 | `vias` | Current, limit, power and temperature of each via, with the busiest first |
 | `layers` | Voltage and current density all over each net |
 | `heat` | Temperature of each layer, the hottest place, and how much heat leaves at the top and bottom |
@@ -34,12 +34,36 @@ out at the other.
 
 The supply of the [Olimex board](#how-close-it-is) takes about 2 s.
 
+## Ports
+
+A port is something outside of the copper that current flows through: out of it at the plus side, through the board, and back
+into it at the minus side. Either its voltage or its current is known, and the other is a result:
+
+| | Known | Result |
+| --- | --- | --- |
+| Supply | Voltage between its sides | Current |
+| Load | Current, negative as it flows the other way | Voltage |
+| Probe, with both sides on one net | Either of them | Resistance |
+
+- **A voltage and a current ask the same of one port alone**, as twice the current has twice the voltage. With several ports they
+  differ: a supply holds its voltage whatever flows, and a load takes its current whatever voltage is left.
+- **Each side has one or more pins**, which are on one net. They have the same voltage, since the part joins them. How they
+  share the current is a result. A chip on the Olimex board sends 0.5 A back through four ground pins, which carry 18, 247, 26 and
+  208 mA.
+- **A port isn't a wave port.** At DC no field carries the power between a trace and its plane, so a port needs no gap and no
+  reference plane, only two places on copper.
+- **Every supply has its voltage between its own sides.** Two supplies on one ground each hold their own, even if the ground
+  between them isn't at one voltage. In the results, 0 V is at the minus side of the first supply.
+- **What flows in has to get back.** A load without a minus side is refused if its supply has one, and so is a load on another ground.
+
+Two supplies on one rail are refused, as their own resistance would decide how they share the current.
+
 ## Step by step, or without a board
 
 `analyze` only combines public steps, and each of them can be changed or looked at:
 
 ```rust
-let board_scene = BoardScene::new(&board, &config)?;       // board, pins and nets become shapes, terminals and barrels
+let board_scene = BoardScene::new(&board, &config)?;       // board, pins and nets become shapes, ports and barrels
 let mesh = config.mesher().mesh(&board_scene.scene)?;      // the two networks, for current and for heat
 let mut solver = SceneSolver25d::new(mesh);
 let solution = solver.solve(&board_scene.point)?;          // voltages, currents and temperatures
@@ -47,7 +71,7 @@ let results = PowerResults::new(&board, &config, &board_scene, solution); // lim
 ```
 
 What isn't a board starts at the scene, such as a busbar, a shunt or a heat spreader. A `ContinuousScene25d` has layers from
-the top, shapes of copper on them, barrels that join them, and the places where current or heat can go in. All of it is in metres and
+the top, shapes of copper on them, barrels that join them, and the ports and the places where heat goes in. All of it is in metres and
 has no cells:
 
 ```rust
@@ -56,8 +80,8 @@ let copper = scene.add_material(Material25d::copper());
 let bar = scene.add_sheet("bar", copper, MaterialId::AIR, 1e-3);
 let net = scene.add_net("supply");
 scene.add_shape(bar, net, PlanarShape::rect([0.0, 0.0], [100e-3, 10e-3]));
-let end = |x: f64| Contact { net, pads: vec![(bar, PlanarShape::rect([x, 0.0], [x + 5e-3, 10e-3]))] };
-let (from, to) = (scene.add_terminal("in", end(0.0)), scene.add_terminal("out", end(95e-3)));
+let end = |x: f64| vec![Contact { net, pads: vec![(bar, PlanarShape::rect([x, 0.0], [x + 5e-3, 10e-3]))] }];
+let port = scene.add_port("along", end(0.0), end(95e-3));
 ```
 
 - **The currents, voltages and the cooling are not in the scene**, but in an `OperatingPoint`. One `SceneSolver25d` solves many of
@@ -75,8 +99,9 @@ The Power tab of PCB Import does the same without code:
 
 1. Click the pad that feeds a net, such as the output of a regulator. Then click the pad of each part that takes current from it.
    The lists beside the board do the same by name.
-2. Check what was filled in: the voltage, from the name of the net, the current of each load, and the pin where it returns to ground. That is a ground pin
-   of the same part, or else of the closest capacitor on the net. To change it, select the load and click another ground pin.
+2. Check what was filled in: the voltage, from the name of the net, the current of each load, and the pins. A part has all of its pins on
+   that net, and returns through all of its ground pins. One without a ground pin returns at the closest capacitor on the net. To change that, select the
+   row and click: on a pin to leave it out or add it, or on a ground pin of another part to return there.
 3. If the current goes through an inductor, a ferrite or a fuse, add it under Parts on the Way. The net behind it is then fed
    too.
 4. Press Calculate. The verdict is beside the board, and the loads, vias and problems are in tables below it. A click on a
@@ -94,7 +119,7 @@ The colours of the temperature start at that of the air, and span at least 10 K.
 colour.
 
 From above, the map of the temperature is that of the upper layer that is shown, since each layer covers the whole board. The
-others show the layers through each other. In 3D it is only on the copper. A pad with a terminal is grey in the map of the
+others show the layers through each other. In 3D it is only on the copper. A pad of a supply or load is grey in the map of the
 current, as its copper is one node. The scale of the current density is logarithmic, from its peak down to a hundredth. It leaves out the
 0.2 % of the copper with the most, as the peak has no limit at a sharp corner.
 
@@ -143,7 +168,11 @@ for a ring instead of a straight line. Without that, the result would depend on 
 the resistance of its barrel. `DrillHole::drill_diameter_m` is taken to be the outside of the barrel, and its copper is 20 µm thick
 unless `plating_m` says otherwise.
 
-**A pin has one voltage all over its pad**, since solder and the lead of the part carry the current across it.
+**A pin has one voltage all over its pad**, since solder and the lead of the part carry the current across it. All pins on one side
+of a port are one node too.
+
+**A voltage between two places** isn't a fixed value of a node. So the network is solved once for all currents that are given, and once for 1 A
+through each port with a voltage. A small dense system then finds how much of each there is.
 
 **The matrix is solved directly**, with a sparse Cholesky factorisation. Iterating with multigrid took about as long, and
 only needs less memory on far larger boards.
@@ -188,6 +217,7 @@ changes by more than 0.05 K. If each round changes more than the one before, the
 | Formula of the corner of a trace | 0.5 % |
 | Formula of a round contact, from a tenth of a cell to 4 cells in radius | 1.5 % |
 | Trace, via and trace, added up by hand | 1.4 % |
+| Ports: two supplies on one ground, and pins that share a current, by hand | 0.2 % |
 | Formula of a cooling fin, for the heat along a board | 1.6 % |
 | Formula of a bare busbar that heats itself in still air | 0.1 % |
 | Olimex board, 3.3 V supply and ground: cells of 0.1 and 0.05 mm | 0.1 % |

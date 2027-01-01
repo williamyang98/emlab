@@ -7,7 +7,7 @@
 use egui_kittest::{Harness, kittest::Queryable as _};
 use visualiser_ui::kittest;
 
-use super::{End, map::PowerMap, outcome::ResultTab, setup::Task};
+use super::{map::PowerMap, outcome::ResultTab, setup::Task};
 use crate::{
     board_canvas::ViewMode,
     search::Bounds,
@@ -75,8 +75,8 @@ fn gpu_power_goes_from_one_clicked_pin_to_another() {
     calculate(&mut h);
     assert_eq!(kittest::views_without_name(&h), []);
     let results = &h.state().power.solved.as_ref().unwrap().results;
-    assert!((results.terminals[0].current_a - 1.0).abs() < 1e-9);
-    let milliohm = 1e3 * results.resistance_ohm(0, 1);
+    assert!((results.ports[0].current_a - 1.0).abs() < 1e-9);
+    let milliohm = 1e3 * results.resistance_ohm(0);
     assert!((1.0..100.0).contains(&milliohm), "{milliohm} mΩ");
 
     h.state_mut().canvas.needs_fit = true;
@@ -130,7 +130,7 @@ fn gpu_power_can_go_in_anywhere_on_the_copper() {
     }
     calculate(&mut h);
     let results = &h.state().power.solved.as_ref().unwrap().results;
-    assert!(results.resistance_ohm(0, 1) > 1e-4, "{:?}", results.terminals);
+    assert!(results.resistance_ohm(0) > 1e-4, "{:?}", results.ports);
 }
 
 fn pick_map(h: &mut Window<'_>, map: PowerMap) {
@@ -269,8 +269,7 @@ fn gpu_power_feeds_loads_that_were_clicked() {
     assert!(kittest::description_of(&h, "Board in 2D").contains("Supplies: L2.2. Loads: EXT1.2, U6.2"));
     // The regulator is at 3.3 V by the name of its net, and the header returns next to the pin
     let circuit = &h.state().power.circuit;
-    let back = |end: &Option<End>| end.as_ref().unwrap().name();
-    assert_eq!((circuit.supplies[0].volts, back(&circuit.loads[0].back)), (3.3, "EXT1.3".to_owned()));
+    assert_eq!((circuit.supplies[0].volts, circuit.loads[0].backs[0].name()), (3.3, "EXT1.3".to_owned()));
     assert_eq!(circuit.loads.iter().map(|load| load.heats_board).collect::<Vec<_>>(), [false, true]);
 
     // The inductors are offered before all the resistors, and no capacitor is
@@ -284,7 +283,11 @@ fn gpu_power_feeds_loads_that_were_clicked() {
 
     calculate(&mut h);
     let results = &h.state().power.solved.as_ref().unwrap().results;
-    assert!(results.loads.iter().all(|load| load.lost_out_v > 0.0 && load.lost_back_v > 0.0), "{:?}", results.loads);
+    assert!(results.loads().count() == 2 && results.loads().all(|(_, feed)| feed.lost_out_v > 0.0 && feed.lost_back_v > 0.0), "{:?}", results.ports);
+    // The chip returns through all of its ground pins
+    let returns: Vec<f64> = results.ports[2].minus.as_ref().unwrap().pins.iter().map(|pin| pin.current_a).collect();
+    assert!(returns.len() == 4 && returns.iter().all(|&amps| amps > 0.0), "{returns:?}");
+    assert!((returns.iter().sum::<f64>() - 0.5).abs() < 1e-6, "{returns:?}");
     let hottest = results.heat.as_ref().unwrap().hottest.celsius;
     assert!(hottest > 30.0, "{hottest}, with 1.65 W in the chip");
     for tab in ["Loads (2)", "Vias (", "Problems (", "Mesh"] {

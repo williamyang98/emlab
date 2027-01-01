@@ -8,20 +8,20 @@ use electrothermal_25d::{
 };
 use pcb_import::{CopperFeature, DrillHole, PcbBoard, Polarity, geometry::sample_layer_point};
 
-use crate::{Circuit, LayerMap, Place, PowerConfig, PowerError, supply};
+use crate::{LayerMap, Place, PowerConfig, PowerError, port};
 
 /// A board and what is put on it, as the solver takes them. Both can be changed before they are solved.
 ///
-/// A [`LayerId`] is the index of a row of the stackup. The ids of the resistors are the places in the list of the
-/// config. Those of the terminals begin with the ones of the config, and [`Self::circuit`] has the rest.
+/// A [`LayerId`] is the index of a row of the stackup. The ids of the ports and the resistors are the places in the lists of
+/// the config.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoardScene {
     pub scene: ContinuousScene25d,
     pub point: OperatingPoint,
     /// The index into [`PcbBoard::drills`] of each [`BarrelId`].
     pub drills: Vec<usize>,
-    /// Which terminals the supplies and loads are.
-    pub circuit: Circuit,
+    /// For each port, the index of the one that feeds it. `None` if it is a supply, or only measures.
+    pub fed_by: Vec<Option<usize>>,
 }
 
 impl BoardScene {
@@ -70,11 +70,13 @@ impl BoardScene {
             let net = net.and_then(|net| net_of(&net)).ok_or_else(|| PowerError::NotOnCopper(place.label()))?;
             Ok::<_, PowerError>(Contact { net, pads })
         };
-        let (terminals, heat_of_loads, circuit) = supply::terminals(board, config)?;
+        let fed_by = port::fed_by(board, config)?;
+        let heat_of_loads = port::heat_of_loads(config, &fed_by);
         let mut point = OperatingPoint::default();
-        for terminal in &terminals {
-            let id = scene.add_terminal(terminal.place.label(), contact(&terminal.place)?);
-            point.drives.push((id, terminal.drive));
+        for port in &config.ports {
+            let side = |places: &[Place]| places.iter().map(contact).collect::<Result<Vec<_>, _>>();
+            let id = scene.add_port(port.label(), side(&port.plus)?, side(&port.minus)?);
+            point.drives.push((id, port.drive));
         }
         for part in &config.parts {
             let [a, b] = &part.ends;
@@ -91,7 +93,7 @@ impl BoardScene {
             }
             point.cooling = Some(Cooling { ambient_c: heat.ambient_c, to_air_w_m2k: heat.to_air_w_m2k });
         }
-        Ok(Self { scene, point, drills, circuit })
+        Ok(Self { scene, point, drills, fed_by })
     }
 
     pub(crate) fn net_name(&self, net: NetId) -> String {

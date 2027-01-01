@@ -30,7 +30,7 @@ pub struct BridgedGap {
 pub(super) fn find(scene: &ContinuousScene25d, cell_m: f64) -> Result<Vec<BridgedGap>, ElectrothermalError> {
     scope::scope!("bridged_gaps");
     let ends = scene.resistors().iter().flat_map(|resistor| &resistor.ends);
-    let contacts = scene.terminals().iter().map(|terminal| &terminal.contact).chain(ends);
+    let contacts = scene.ports().iter().flat_map(|port| port.contacts()).chain(ends);
     let nets: BTreeSet<NetId> = contacts.map(|contact| contact.net).collect();
     let nets: Vec<NetId> = nets.into_iter().collect();
     let bounds = scene.bounds_of(|net| net.is_some_and(|net| nets.contains(&net)));

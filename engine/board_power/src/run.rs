@@ -1,11 +1,11 @@
 //! The whole analysis, and what its solution means for the board.
 
-use electrothermal_25d::{BarrelId, LayerId, Material25d, SceneSolver25d, Solution25d, Temperatures, TerminalId};
+use electrothermal_25d::{BarrelId, Contact, LayerId, Material25d, SceneSolver25d, SideState, Solution25d, Temperatures};
 use pcb_import::PcbBoard;
 
 use crate::{
-    BoardScene, EndsOf, HeatResults, Hottest, Limits, LoadResult, PartResult, PowerConfig, PowerError, PowerResults, Problem,
-    SupplyResult, TemperatureMap, TerminalResult, ViaResult, ViaStretch,
+    BoardScene, Feed, HeatResults, Hottest, Limits, PartResult, PinResult, Place, Port, PortResult, PowerConfig, PowerError,
+    PowerResults, Problem, SideResult, TemperatureMap, ViaResult, ViaStretch,
 };
 
 /// Of a section of copper, for a rise by `rise_k` (A): IPC-2221 for inner layers.
@@ -14,7 +14,7 @@ fn ipc_2221_a(section_m2: f64, rise_k: f64) -> f64 {
     0.024 * rise_k.powf(0.44) * (section_m2 / SQUARE_MIL_M2).powf(0.725)
 }
 
-/// Solves the current in all copper that the terminals connect to, and the temperature of the whole board.
+/// Solves the current in all copper that the ports connect to, and the temperature of the whole board.
 ///
 /// It is the same as making the [`BoardScene`], meshing it with [`PowerConfig::mesher`], solving that, and giving the
 /// solution to [`PowerResults::new`].
@@ -29,15 +29,7 @@ pub fn analyze(board: &PcbBoard, config: &PowerConfig) -> Result<PowerResults, P
 impl PowerResults {
     /// What a solution of `scene` means for the board that it was made from.
     pub fn new(board: &PcbBoard, config: &PowerConfig, scene: &BoardScene, solution: Solution25d) -> Self {
-        let terminals: Vec<TerminalResult> = (scene.scene.terminals().iter().enumerate())
-            .map(|(index, terminal)| {
-                let state = solution.terminal(TerminalId(index as u32));
-                let (label, net) = (terminal.name.clone(), scene.net_name(terminal.contact.net));
-                TerminalResult { label, net, voltage_v: state.voltage_v, current_a: state.current_a }
-            })
-            .collect();
-        let supplies = supplies(config, scene, &terminals);
-        let loads = loads(config, scene, &terminals);
+        let ports = ports(config, scene, &solution);
         let part = |(part, &current_a): (&crate::SeriesPart, &f64)| {
             let drop_v = current_a * part.resistance_ohm;
             PartResult { current_a, drop_v, power_w: current_a * drop_v }
@@ -49,9 +41,9 @@ impl PowerResults {
 
         let is_runaway = solution.temperatures.as_ref().is_some_and(|temperatures| !temperatures.is_settled);
         let heat = solution.temperatures.map(heat_results);
-        let problems = find_problems(&config.limits, &terminals[..config.terminals.len()], &loads, &vias, heat.as_ref(), is_runaway);
+        let problems = find_problems(&config.limits, &ports, &vias, heat.as_ref(), is_runaway);
 
-        let own_heat = config.heat.as_ref().filter(|heat| heat.sources.is_empty() && loads.iter().all(|load| load.heat_w == 0.0));
+        let own_heat = config.heat.as_ref().filter(|heat| heat.sources.is_empty() && ports.iter().all(|port| port.heat_w == 0.0));
         let of_temperature = heat.as_ref().zip(own_heat).map(|(heat, config_of_heat)| {
             // The power grows with the square of the current, and with the resistance
             let (ambient_c, now, limit) = (config_of_heat.ambient_c, heat.hottest.celsius, config.limits.temperature_c);
@@ -62,38 +54,37 @@ impl PowerResults {
         let of_vias = vias.first().map(|via| via.limit_a / via.current_a);
         let headroom = of_vias.into_iter().chain(of_temperature).filter(|h| h.is_finite()).reduce(f64::min);
         let headroom = if is_runaway { None } else { headroom };
-        Self { terminals, supplies, loads, vias, parts, copper_w: solution.sheets_w, vias_w, layers, heat, problems, headroom }
+        Self { ports, vias, parts, copper_w: solution.sheets_w, vias_w, layers, heat, problems, headroom }
     }
 }
 
-fn supplies(config: &PowerConfig, scene: &BoardScene, terminals: &[TerminalResult]) -> Vec<SupplyResult> {
-    let supply = |(supply, ends): (&crate::Supply, &EndsOf)| {
-        let TerminalResult { label, net, current_a, .. } = terminals[ends.place].clone();
-        SupplyResult { label, net, voltage_v: supply.volts, current_a }
+fn ports(config: &PowerConfig, scene: &BoardScene, solution: &Solution25d) -> Vec<PortResult> {
+    let side = |places: &[Place], contacts: &[Contact], state: &SideState| {
+        let pins = places.iter().zip(&state.contacts_a).map(|(place, &current_a)| PinResult { label: place.label(), current_a });
+        Some(SideResult { net: scene.net_name(contacts.first()?.net), voltage_v: state.voltage_v, pins: pins.collect() })
     };
-    config.supplies.iter().zip(&scene.circuit.supplies).map(supply).collect()
-}
-
-fn loads(config: &PowerConfig, scene: &BoardScene, terminals: &[TerminalResult]) -> Vec<LoadResult> {
-    let circuit = &scene.circuit;
-    let load = |((load, ends), &supply): ((&crate::Load, &EndsOf), &usize)| {
-        let of_supply = circuit.supplies[supply];
-        let volts = config.supplies[supply].volts;
-        let lost = |from: usize, to: usize| terminals[from].voltage_v - terminals[to].voltage_v;
-        let lost_out_v = lost(of_supply.place, ends.place);
-        let lost_back_v = ends.back.zip(of_supply.back).map_or(0.0, |(from, to)| lost(from, to));
-        LoadResult {
-            label: terminals[ends.place].label.clone(),
-            net: terminals[ends.place].net.clone(),
-            supply,
-            current_a: load.amps,
-            voltage_v: volts - lost_out_v - lost_back_v,
-            lost_out_v,
-            lost_back_v,
-            heat_w: load.heat_w(volts),
-        }
+    let port = |(index, port): (usize, &Port)| {
+        let (state, contacts) = (&solution.ports[index], &scene.scene.ports()[index]);
+        let feed = scene.fed_by[index].map(|supply| {
+            let of_supply = &solution.ports[supply];
+            Feed {
+                supply,
+                supply_v: of_supply.voltage_v,
+                lost_out_v: of_supply.plus.voltage_v - state.plus.voltage_v,
+                lost_back_v: state.minus.voltage_v - of_supply.minus.voltage_v,
+            }
+        });
+        Some(PortResult {
+            label: port.label(),
+            voltage_v: state.voltage_v,
+            current_a: state.current_a,
+            plus: side(&port.plus, &contacts.plus, &state.plus)?,
+            minus: side(&port.minus, &contacts.minus, &state.minus),
+            heat_w: feed.map_or(0.0, |feed| port.heat_w(feed.supply_v)),
+            feed,
+        })
     };
-    config.loads.iter().zip(&circuit.loads).zip(&circuit.fed_by).map(load).collect()
+    config.ports.iter().enumerate().filter_map(port).collect()
 }
 
 /// Those that carry the largest part of their limit first.
@@ -143,8 +134,7 @@ fn heat_results(temperatures: Temperatures) -> HeatResults {
 
 fn find_problems(
     limits: &Limits,
-    terminals: &[TerminalResult],
-    loads: &[LoadResult],
+    ports: &[PortResult],
     vias: &[ViaResult],
     heat: Option<&HeatResults>,
     is_runaway: bool,
@@ -158,17 +148,17 @@ fn find_problems(
     }
     let over = vias.iter().filter(|via| via.current_a > via.limit_a);
     problems.extend(over.map(|via| Problem::ViaCurrent { via: via.clone() }));
-    let mut nets: Vec<&str> = terminals.iter().map(|terminal| terminal.net.as_str()).collect();
-    nets.sort_unstable();
-    nets.dedup();
-    for net in nets {
-        let voltages = terminals.iter().filter(|terminal| terminal.net == net).map(|terminal| terminal.voltage_v);
-        let (low, high) = voltages.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), v| (low.min(v), high.max(v)));
-        if let Some(limit_v) = limits.drop_v.filter(|&limit| high - low > limit) {
-            problems.push(Problem::Drop { net: net.to_owned(), drop_v: high - low, limit_v });
+    let Some(limit_v) = limits.drop_v else { return problems };
+    for port in ports {
+        match (&port.feed, &port.minus) {
+            (Some(feed), _) if feed.lost_v() > limit_v => {
+                problems.push(Problem::LoadDrop { load: port.clone(), feed: *feed, limit_v });
+            }
+            (None, Some(minus)) if minus.net == port.plus.net && port.voltage_v.abs() > limit_v => {
+                problems.push(Problem::Drop { net: minus.net.clone(), drop_v: port.voltage_v.abs(), limit_v });
+            }
+            _ => {}
         }
     }
-    let too_low = loads.iter().filter_map(|load| Some((load, limits.drop_v.filter(|&limit| load.lost_v() > limit)?)));
-    problems.extend(too_low.map(|(load, limit_v)| Problem::LoadDrop { load: load.clone(), limit_v }));
     problems
 }

@@ -114,7 +114,7 @@ impl ThermalMesh {
             }
         }
 
-        let mesh = Mesh::new(&Network { grid, sheets, posts, links, between, exposed });
+        let mesh = Mesh::new(&Network { grid, sheets, posts, links, joins: Vec::new(), watched: 0, between, exposed });
         let mut thermal = Self { grid, layers, is_there, mesh, sources: Vec::new(), resistor_ends: Vec::new() };
         thermal.sources = scene.heat_sources().iter().map(|source| thermal.unknowns_on(&source.pads)).collect();
         let ends = scene.resistors().iter().map(|resistor| resistor.ends.each_ref().map(|end| thermal.unknowns_on(&end.pads)));

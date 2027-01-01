@@ -6,31 +6,31 @@
 //!                                           electrothermal_25d
 //! ```
 //!
-//! A [`Supply`] feeds [`Load`]s, or current and voltage are put on single [`Terminal`]s: pins such as `U4.29`, or places on
-//! the copper. All copper that they connect to is solved, on every layer. This knows boards, pins and limits, and [`electrothermal_25d`] knows how current
-//! and heat flow. [`analyze`] does all steps at once.
+//! A [`Port`] is what is connected to the board: a supply, a load, or a probe between two places. It has two sides, each with
+//! pins such as `U4.29` or places on the copper. All copper that they connect to is solved, on every layer. This knows
+//! boards, pins and limits, and [`electrothermal_25d`] knows how current and heat flow. [`analyze`] does all steps at once.
 //!
 //! @design(board_power)
 
 mod config;
 mod jobs;
 mod mesh;
+mod port;
 mod results;
 mod run;
 mod scene;
-mod supply;
 
-pub use config::{HeatConfig, HeatSource, Limits, Place, PowerConfig, SeriesPart, Terminal};
-pub use electrothermal_25d::{Drive, JoinedBy, Resistor, Resistors, SheetMap};
+pub use config::{HeatConfig, HeatSource, Limits, Place, PowerConfig, SeriesPart};
+pub use electrothermal_25d::{Drive, JoinedBy, Resistor, Resistors, SheetMap, Side};
 pub use jobs::{AnalyzePower, MeshPower, register_jobs};
 pub use mesh::{Gap, PowerMesh, mesh};
+pub use port::Port;
 pub use results::{
-    HeatResults, Hottest, LayerMap, LoadResult, PartResult, PowerResults, Problem, SupplyResult, TemperatureMap,
-    TerminalResult, ViaResult, ViaStretch,
+    Feed, HeatResults, Hottest, LayerMap, PartResult, PinResult, PortResult, PowerResults, Problem, SideResult, TemperatureMap,
+    ViaResult, ViaStretch,
 };
 pub use run::analyze;
 pub use scene::BoardScene;
-pub use supply::{Circuit, EndsOf, Load, Supply};
 
 use electrothermal_25d::ElectrothermalError;
 
@@ -44,10 +44,10 @@ pub enum PowerError {
     NotOnCopper(String),
 
     #[error(
-        "the current into '{terminal}' can't get back out: {excess_a:.3} A is left over. Hold a terminal that it is \
-         connected to at a voltage, or take out as much as goes in"
+        "the current of '{port}' has no way back: {excess_a:.3} A is left over. Its two sides have to be on copper that is \
+         connected, or both on that of its supply"
     )]
-    NoWayBack { terminal: String, excess_a: f64 },
+    NoWayBack { port: String, excess_a: f64 },
 
     #[error("the solver failed: {0}")]
     Solver(ElectrothermalError),
@@ -58,7 +58,7 @@ impl From<ElectrothermalError> for PowerError {
         match error {
             ElectrothermalError::InvalidPoint(reason) => Self::InvalidConfig(reason),
             ElectrothermalError::NotOnCopper(place) => Self::NotOnCopper(place),
-            ElectrothermalError::Unbalanced { terminal, excess_a } => Self::NoWayBack { terminal, excess_a },
+            ElectrothermalError::Unbalanced { port, excess_a } => Self::NoWayBack { port, excess_a },
             other => Self::Solver(other),
         }
     }

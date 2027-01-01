@@ -3,14 +3,14 @@
 
 use std::collections::HashMap;
 
-use board_power::{Load, Place, PowerConfig, SeriesPart, Supply, Terminal};
+use board_power::{Drive, Place, Port, PowerConfig, SeriesPart};
 use egui::DragValue;
 use visualiser_ui::ui::{self, icon_button, icons};
 
 use super::{End, Given, PowerTab, view_around};
 use crate::{
     PcbImportPage,
-    ports::{middle, pads},
+    ports::{middle, pads, pin_name},
 };
 use pcb_import::{PcbBoard, geometry::hypot2, path::part_of, reference::is_ground_name};
 
@@ -30,18 +30,19 @@ pub(super) enum Task {
     Path,
 }
 
+/// Each side has at least one pin, and all of its pins are of one part and net.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct SupplyRow {
-    pub(super) end: End,
+    pub(super) pins: Vec<End>,
     pub(super) volts: f64,
-    pub(super) back: Option<End>,
+    pub(super) backs: Vec<End>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct LoadRow {
-    pub(super) end: End,
+    pub(super) pins: Vec<End>,
     pub(super) amps: f64,
-    pub(super) back: Option<End>,
+    pub(super) backs: Vec<End>,
     pub(super) heats_board: bool,
 }
 
@@ -65,8 +66,15 @@ pub(super) enum Click {
     AddSupply,
     AddLoad,
     Select(Row),
-    /// The return of a supply or a load is there.
-    ReturnOf(Row),
+    /// The supply or load has this pin too.
+    AddPin(Row),
+    /// It is no longer one of its pins.
+    RemovePin(Row),
+    /// It returns there, also through all ground pins of that part if it returned to another part before.
+    ReturnTo(Row),
+    /// It also returns there.
+    AddReturn(Row),
+    RemoveReturn(Row),
     /// It is ground, and nothing is selected that could return there.
     Nothing,
 }
@@ -79,6 +87,66 @@ struct Ground {
     bypassed: Option<String>,
 }
 
+/// All pins of each part on each net.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct PartPins(HashMap<(String, String), Vec<End>>);
+
+impl PartPins {
+    fn of_board(board: &PcbBoard) -> Self {
+        let mut of_parts: HashMap<(String, String), Vec<End>> = HashMap::new();
+        for layer in &board.layers {
+            for feature in &layer.features {
+                let (Some(pin), Some(net)) = (pin_name(feature), &feature.net) else { continue };
+                let pins = of_parts.entry((part_of(&pin).to_owned(), net.clone())).or_default();
+                let place = Place::Pin(pin);
+                // One through a hole is on several layers
+                if pins.iter().all(|other| other.place != place) {
+                    pins.push(End { place, net: net.clone(), position_m: middle(feature), row: layer.stackup_row });
+                }
+            }
+        }
+        for pins in of_parts.values_mut() {
+            pins.sort_by_cached_key(|pin| (pin.name().len(), pin.name()));
+        }
+        Self(of_parts)
+    }
+
+    /// The pins of its part on its net, which the part most likely joins.
+    fn beside(&self, end: &End) -> &[End] {
+        let of_part = end.part().and_then(|part| self.0.get(&(part.to_owned(), end.net.clone())));
+        of_part.map_or(&[], Vec::as_slice)
+    }
+
+    /// `end` first, and then the others beside it.
+    fn with(&self, end: &End) -> Vec<End> {
+        let others = self.beside(end).iter().filter(|other| other.place != end.place);
+        [end].into_iter().chain(others).cloned().collect()
+    }
+}
+
+/// `U4.1 +3`, for a side of a supply or a load.
+pub(super) fn label_of(pins: &[End]) -> String {
+    let first = pins.first().map_or_else(String::new, End::name);
+    if pins.len() > 1 { format!("{first} +{}", pins.len() - 1) } else { first }
+}
+
+fn names_of(pins: &[End]) -> String {
+    pins.iter().map(End::name).collect::<Vec<_>>().join(", ")
+}
+
+/// Takes a pin away if it is there, unless it is the last one. Adds it if it is of the same part, or else goes to its part.
+fn toggle(pins: &mut Vec<End>, end: &End, of_parts: &PartPins) {
+    if let Some(index) = pins.iter().position(|pin| pin.place == end.place) {
+        if pins.len() > 1 {
+            pins.remove(index);
+        }
+    } else if pins.first().is_some_and(|first| first.is_beside(end)) {
+        pins.push(end.clone());
+    } else {
+        *pins = of_parts.with(end);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Circuit {
     pub(super) supplies: Vec<SupplyRow>,
@@ -89,11 +157,20 @@ pub(super) struct Circuit {
     pub(super) selected: Option<Row>,
     /// All pins on ground.
     grounds: Vec<Ground>,
+    of_parts: PartPins,
 }
 
 impl Default for Circuit {
     fn default() -> Self {
-        Self { supplies: vec![], loads: vec![], parts: vec![], has_return: true, selected: None, grounds: vec![] }
+        Self {
+            supplies: vec![],
+            loads: vec![],
+            parts: vec![],
+            has_return: true,
+            selected: None,
+            grounds: vec![],
+            of_parts: PartPins::default(),
+        }
     }
 }
 
@@ -151,10 +228,9 @@ fn is_likely_hot(place: &Place) -> bool {
 /// The ground pins where a current from `end` may go back: those of its own part, then of the capacitors on its net, then the
 /// closest ones. Before all, they are on the net that the others go back to.
 fn returns_near<'a>(grounds: &'a [Ground], usual: Option<&str>, end: &End) -> Vec<&'a End> {
-    let part = |end: &End| if let Place::Pin(pin) = &end.place { Some(part_of(pin).to_owned()) } else { None };
-    let own = part(end);
+    let own = end.part();
     let rank = |ground: &Ground| {
-        let likely = if own.is_some() && part(&ground.end) == own {
+        let likely = if own.is_some() && ground.end.part() == own {
             0
         } else if ground.bypassed.as_ref() == Some(&end.net) {
             1
@@ -176,15 +252,15 @@ impl Circuit {
         let ends = nets.iter().filter(|net| is_ground_name(net)).flat_map(|net| ends_of_net(board, net));
         let ground = |end: End| Ground { bypassed: others.get(part_of(&end.name())).cloned(), end };
         let grounds: Vec<Ground> = ends.map(ground).collect();
-        Self { has_return: !grounds.is_empty(), grounds, ..Self::default() }
+        Self { has_return: !grounds.is_empty(), grounds, of_parts: PartPins::of_board(board), ..Self::default() }
     }
 
     /// The nets that a supply feeds, also through parts.
     pub(super) fn fed_nets(&self) -> Vec<&str> {
         let mut nets: Vec<&str> = Vec::new();
-        for supply in &self.supplies {
-            if !nets.contains(&supply.end.net.as_str()) {
-                nets.push(&supply.end.net);
+        for first in self.supplies.iter().filter_map(|supply| supply.pins.first()) {
+            if !nets.contains(&first.net.as_str()) {
+                nets.push(&first.net);
             }
         }
         let mut next = 0;
@@ -212,20 +288,37 @@ impl Circuit {
 
     /// The net that the currents go back to.
     fn usual_ground(&self) -> Option<String> {
-        self.supplies.iter().find_map(|supply| supply.back.as_ref()).map(|back| back.net.clone())
+        self.supplies.iter().find_map(|supply| supply.backs.first()).map(|back| back.net.clone())
     }
 
-    fn back_of(&self, end: &End) -> Option<End> {
-        self.returns_near(end).first().map(|&back| back.clone())
+    /// All ground pins of the part where a current from `end` most likely goes back, with the closest first.
+    fn backs_of(&self, end: &End) -> Vec<End> {
+        self.returns_near(end).first().map_or_else(Vec::new, |back| self.of_parts.with(back))
+    }
+
+    /// All supplies and loads, with their pins and where they return.
+    pub(super) fn rows(&self) -> impl Iterator<Item = (Row, &[End], &[End])> {
+        let supplies = self.supplies.iter().enumerate().map(|(i, row)| (Row::Supply(i), &row.pins[..], &row.backs[..]));
+        supplies.chain(self.loads.iter().enumerate().map(|(i, row)| (Row::Load(i), &row.pins[..], &row.backs[..])))
     }
 
     pub(super) fn what_click_does(&self, end: &End) -> Click {
-        let supply = self.supplies.iter().position(|row| row.end.place == end.place).map(Row::Supply);
-        let load = || self.loads.iter().position(|row| row.end.place == end.place).map(Row::Load);
-        if let Some(row) = supply.or_else(load) {
-            Click::Select(row)
-        } else if is_ground_name(&end.net) {
-            self.selected.filter(|_| self.has_return).map_or(Click::Nothing, Click::ReturnOf)
+        if let Some((row, pins, _)) = self.rows().find(|(_, pins, _)| pins.iter().any(|pin| pin.place == end.place)) {
+            return if pins.len() > 1 && self.selected == Some(row) { Click::RemovePin(row) } else { Click::Select(row) };
+        }
+        if is_ground_name(&end.net) {
+            let Some((row, _, backs)) = self.rows().find(|(row, ..)| self.has_return && self.selected == Some(*row)) else {
+                return Click::Nothing;
+            };
+            return match backs.iter().any(|back| back.place == end.place) {
+                true if backs.len() > 1 => Click::RemoveReturn(row),
+                true => Click::Nothing,
+                false if backs.first().is_some_and(|first| first.is_beside(end)) => Click::AddReturn(row),
+                false => Click::ReturnTo(row),
+            };
+        }
+        if let Some((row, ..)) = self.rows().find(|(_, pins, _)| pins.first().is_some_and(|first| first.is_beside(end))) {
+            Click::AddPin(row)
         } else if self.is_fed(&end.net) {
             Click::AddLoad
         } else {
@@ -238,40 +331,45 @@ impl Circuit {
             Click::AddSupply => self.add_supply(end),
             Click::AddLoad => self.add_load(end),
             Click::Select(row) => self.selected = (self.selected != Some(row)).then_some(row),
-            Click::ReturnOf(row) => {
-                if let Some(back) = self.back_mut(row) {
-                    *back = Some(end);
+            Click::AddPin(row) | Click::RemovePin(row) => {
+                self.selected = Some(row);
+                if let Some(([pins, _], of_parts)) = self.sides_mut(row) {
+                    toggle(pins, &end, of_parts);
+                }
+            }
+            Click::ReturnTo(row) | Click::AddReturn(row) | Click::RemoveReturn(row) => {
+                if let Some(([_, backs], of_parts)) = self.sides_mut(row) {
+                    toggle(backs, &end, of_parts);
                 }
             }
             Click::Nothing => {}
         }
     }
 
-    fn back_mut(&mut self, row: Row) -> Option<&mut Option<End>> {
-        match row {
-            Row::Supply(index) => self.supplies.get_mut(index).map(|row| &mut row.back),
-            Row::Load(index) => self.loads.get_mut(index).map(|row| &mut row.back),
-        }
+    /// The pins and the returns.
+    fn sides_mut(&mut self, row: Row) -> Option<([&mut Vec<End>; 2], &PartPins)> {
+        let sides = match row {
+            Row::Supply(index) => self.supplies.get_mut(index).map(|row| [&mut row.pins, &mut row.backs]),
+            Row::Load(index) => self.loads.get_mut(index).map(|row| [&mut row.pins, &mut row.backs]),
+        };
+        Some((sides?, &self.of_parts))
     }
 
-    pub(super) fn end_of(&self, row: Row) -> Option<&End> {
-        match row {
-            Row::Supply(index) => self.supplies.get(index).map(|row| &row.end),
-            Row::Load(index) => self.loads.get(index).map(|row| &row.end),
-        }
+    pub(super) fn pins_of(&self, row: Row) -> &[End] {
+        self.rows().find(|(other, ..)| *other == row).map_or(&[], |(_, pins, _)| pins)
     }
 
     fn add_supply(&mut self, end: End) {
         let volts = volts_in_name(&end.net).unwrap_or(5.0);
-        let back = self.back_of(&end);
-        self.supplies.push(SupplyRow { end, volts, back });
+        let (pins, backs) = (self.of_parts.with(&end), self.backs_of(&end));
+        self.supplies.push(SupplyRow { pins, volts, backs });
         self.selected = Some(Row::Supply(self.supplies.len() - 1));
     }
 
     fn add_load(&mut self, end: End) {
         let amps = self.loads.last().map_or(DEFAULT_LOAD_A, |last| last.amps);
-        let (back, heats_board) = (self.back_of(&end), is_likely_hot(&end.place));
-        self.loads.push(LoadRow { end, amps, back, heats_board });
+        let (pins, backs) = (self.of_parts.with(&end), self.backs_of(&end));
+        self.loads.push(LoadRow { pins, amps, backs, heats_board: is_likely_hot(&end.place) });
         self.selected = Some(Row::Load(self.loads.len() - 1));
     }
 
@@ -283,11 +381,11 @@ impl Circuit {
         if self.loads.is_empty() {
             return Err("Click a pad of each load on that net".to_owned());
         }
-        match self.loads.iter().find(|load| !self.is_fed(&load.end.net)) {
-            Some(load) => Err(format!(
+        match self.loads.iter().filter_map(|load| load.pins.first()).find(|first| !self.is_fed(&first.net)) {
+            Some(first) => Err(format!(
                 "{} is on {}, which no supply feeds. Add a supply there, or the part that leads to it",
-                load.end.name(),
-                load.end.net
+                first.name(),
+                first.net
             )),
             None => Ok(()),
         }
@@ -295,20 +393,19 @@ impl Circuit {
 
     /// Puts everything in a config. Loads that nothing feeds are left out.
     pub(super) fn add_to(&self, config: &mut PowerConfig) {
-        let back = |end: &Option<End>| end.as_ref().filter(|_| self.has_return).map(|end| end.place.clone());
-        let supply = |row: &SupplyRow| Supply { place: row.end.place.clone(), volts: row.volts, back: back(&row.back) };
-        let load = |row: &LoadRow| Load {
-            place: row.end.place.clone(),
-            amps: row.amps,
-            back: back(&row.back),
+        let places = |pins: &[End]| pins.iter().map(|pin| pin.place.clone()).collect::<Vec<_>>();
+        let backs = |backs: &[End]| if self.has_return { places(backs) } else { Vec::new() };
+        let supply = |row: &SupplyRow| Port::supply(row.volts, places(&row.pins), backs(&row.backs));
+        let load = |row: &LoadRow| Port {
             heats_board: row.heats_board,
+            ..Port::load(row.amps, places(&row.pins), backs(&row.backs))
         };
         let part = |row: &PartRow| SeriesPart {
             ends: [row.ends[0].place.clone(), row.ends[1].place.clone()],
             resistance_ohm: row.resistance_ohm,
         };
-        config.supplies = self.supplies.iter().map(supply).collect();
-        config.loads = self.loads.iter().filter(|row| self.is_fed(&row.end.net)).map(load).collect();
+        let is_fed = |row: &&LoadRow| row.pins.first().is_some_and(|first| self.is_fed(&first.net));
+        config.ports = self.supplies.iter().map(supply).chain(self.loads.iter().filter(is_fed).map(load)).collect();
         config.parts = self.parts.iter().map(part).collect();
     }
 
@@ -380,19 +477,46 @@ fn remove_button(ui: &mut egui::Ui, name: &str) -> bool {
     ui.add(icon_button(icons::ICON_CLOSE)).accessible_name(format!("Remove {name}")).on_hover_text("Remove").clicked()
 }
 
-fn return_list(ui: &mut egui::Ui, of: &End, back: &mut Option<End>, grounds: &[Ground], usual: Option<&str>) {
-    let text = back.as_ref().map_or_else(|| "none".to_owned(), End::name);
-    let list = egui::ComboBox::from_id_salt(("pcb_power:return", of.name())).width(92.0).selected_text(text).truncate();
-    let list = list.show_ui(ui, |ui| {
-        for pin in returns_near(grounds, usual, of) {
-            let is_current = back.as_ref().is_some_and(|back| back.place == pin.place);
+/// The ground pins where a current may go back. Several of one part can be picked.
+fn return_list(ui: &mut egui::Ui, pins: &[End], backs: &mut Vec<End>, grounds: &[Ground], usual: Option<&str>, of_parts: &PartPins) {
+    let Some(first) = pins.first() else { return };
+    let text = if backs.is_empty() { "none".to_owned() } else { label_of(backs) };
+    let list = egui::ComboBox::from_id_salt(("pcb_power:return", first.name())).width(86.0).selected_text(text).truncate();
+    let list = list.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
+        for pin in returns_near(grounds, usual, first) {
+            let is_current = backs.iter().any(|back| back.place == pin.place);
             if ui.selectable_label(is_current, format!("{}  ({})", pin.name(), pin.net)).clicked() {
-                *back = Some(pin.clone());
+                toggle(backs, pin, of_parts);
             }
         }
     });
-    let help = "Where the current goes back into ground. With this row selected, a click on a ground pad picks it too.";
-    list.response.accessible_name(format!("Return of {}", of.name())).on_hover_text(help);
+    let help = format!(
+        "Where the current goes back into ground: {}. With this row selected, a click on a ground pad picks it too, and \
+         another pin of the same part is added.",
+        names_of(backs)
+    );
+    list.response.accessible_name(format!("Return of {}", first.name())).on_hover_text(help);
+}
+
+/// Which pins of its part the selected supply or load has, if there is a choice.
+fn pins_ui(ui: &mut egui::Ui, pins: &mut Vec<End>, of_parts: &PartPins) {
+    let Some(part) = pins.first().and_then(|first| first.part()).map(str::to_owned) else { return };
+    let all = pins.first().map_or(&[][..], |first| of_parts.beside(first));
+    if all.len() < 2 {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        let help = "They share the current by how well each is connected, as the part joins them. A click on a pad does the same.";
+        ui.weak(format!("Pins of {part}")).on_hover_text(help);
+        for pin in all {
+            let (name, is_in) = (pin.name(), pins.iter().any(|other| other.place == pin.place));
+            let number = name.rsplit_once('.').map_or(name.as_str(), |(_, number)| number);
+            let choice = ui.selectable_label(is_in, number).on_hover_text(if is_in { "Leave it out" } else { "Add it" });
+            if choice.accessible_name(format!("Use {name}")).clicked() {
+                toggle(pins, pin, of_parts);
+            }
+        }
+    });
 }
 
 impl PcbImportPage {
@@ -441,13 +565,15 @@ impl PcbImportPage {
                 let volts = ("Voltage", "What it holds its pad at");
                 header(ui, [("Pin", "")].into_iter().chain(has_return.then_some(back)).chain([volts]));
                 for (index, row) in circuit.supplies.iter_mut().enumerate() {
-                    let (this, name) = (Row::Supply(index), row.end.name());
-                    let label = ui.selectable_label(circuit.selected == Some(this), &name);
-                    if label.on_hover_text(format!("Feeds {}. Click to show it.", row.end.net)).clicked() {
+                    let Some(first) = row.pins.first() else { continue };
+                    let (this, name) = (Row::Supply(index), first.name());
+                    let label = ui.selectable_label(circuit.selected == Some(this), label_of(&row.pins));
+                    let help = format!("{} feeds {}. Click to show it.", names_of(&row.pins), first.net);
+                    if label.on_hover_text(help).clicked() {
                         selected = Some(this);
                     }
                     if has_return {
-                        return_list(ui, &row.end, &mut row.back, &circuit.grounds, usual.as_deref());
+                        return_list(ui, &row.pins, &mut row.backs, &circuit.grounds, usual.as_deref(), &circuit.of_parts);
                     }
                     let field = DragValue::new(&mut row.volts).speed(0.05).range(0.01..=1000.0).max_decimals(3).suffix(" V");
                     ui.add(field).accessible_name(format!("Voltage of {name}"));
@@ -457,14 +583,22 @@ impl PcbImportPage {
                     ui.end_row();
                 }
             });
+            if let Some(Row::Supply(index)) = circuit.selected
+                && let Some(row) = circuit.supplies.get_mut(index)
+            {
+                pins_ui(ui, &mut row.pins, &circuit.of_parts);
+            }
         }
 
         let why_not = circuit.supplies.is_empty().then_some("Add a supply first");
         group_ui(ui, "Loads", "Add a load", why_not, |ui| {
             let fed = circuit.fed_nets().into_iter().flat_map(|net| ends_of_net(board, net));
             for end in fed.filter(|end| circuit.what_click_does(end) == Click::AddLoad) {
-                if ui.button(format!("{}  ({})", end.name(), end.net)).clicked() {
-                    added = Some(end.clone());
+                // All pins of a part are one load
+                let pins = circuit.of_parts.with(&end);
+                let is_first = circuit.of_parts.beside(&end).first().is_none_or(|first| first.place == end.place);
+                if is_first && ui.button(format!("{}  ({})", label_of(&pins), end.net)).clicked() {
+                    added = Some(end);
                 }
             }
         });
@@ -478,13 +612,15 @@ impl PcbImportPage {
                 ];
                 header(ui, [("Pin", "")].into_iter().chain(has_return.then_some(back)).chain(rest));
                 for (index, row) in circuit.loads.iter_mut().enumerate() {
-                    let (this, name) = (Row::Load(index), row.end.name());
-                    let label = ui.selectable_label(circuit.selected == Some(this), &name);
-                    if label.on_hover_text(format!("On {}. Click to show it.", row.end.net)).clicked() {
+                    let Some(first) = row.pins.first() else { continue };
+                    let (this, name) = (Row::Load(index), first.name());
+                    let label = ui.selectable_label(circuit.selected == Some(this), label_of(&row.pins));
+                    let help = format!("{} on {}. Click to show it.", names_of(&row.pins), first.net);
+                    if label.on_hover_text(help).clicked() {
                         selected = Some(this);
                     }
                     if has_return {
-                        return_list(ui, &row.end, &mut row.back, &circuit.grounds, usual.as_deref());
+                        return_list(ui, &row.pins, &mut row.backs, &circuit.grounds, usual.as_deref(), &circuit.of_parts);
                     }
                     let field = DragValue::new(&mut row.amps).speed(0.01).range(0.0..=1000.0).max_decimals(3).suffix(" A");
                     ui.add(field).accessible_name(format!("Current of {name}"));
@@ -496,6 +632,11 @@ impl PcbImportPage {
                     ui.end_row();
                 }
             });
+            if let Some(Row::Load(index)) = circuit.selected
+                && let Some(row) = circuit.loads.get_mut(index)
+            {
+                pins_ui(ui, &mut row.pins, &circuit.of_parts);
+            }
         }
 
         let mut added_part = None;
@@ -559,7 +700,7 @@ impl PcbImportPage {
         }
         if let Some(row) = selected {
             circuit.selected = Some(row);
-            self.canvas.focus = circuit.end_of(row).map(|end| view_around(end.position_m));
+            self.canvas.focus = circuit.pins_of(row).first().map(|first| view_around(first.position_m));
         }
     }
 
@@ -640,14 +781,14 @@ impl PcbImportPage {
     }
 }
 
-/// The two terminals of a path. One alone is enough for its mesh.
-pub(super) fn path_terminals(ends: &[Option<End>; 2], given: Given, amps: f64, volts: f64) -> Vec<Terminal> {
-    let input = |end: &End| match given {
-        Given::Current => Terminal::current(end.place.clone(), amps),
-        Given::Voltage => Terminal::voltage(end.place.clone(), volts),
+/// From one place to the other. One alone is enough for its mesh.
+pub(super) fn path_port(ends: &[Option<End>; 2], given: Given, amps: f64, volts: f64) -> Option<Port> {
+    let mut places = ends.iter().flatten().map(|end| end.place.clone());
+    let drive = match given {
+        Given::Current => Drive::Current(amps),
+        Given::Voltage => Drive::Voltage(volts),
     };
-    let output = |end: &End| Terminal::voltage(end.place.clone(), 0.0);
-    ends[0].as_ref().map(input).into_iter().chain(ends[1].as_ref().map(output)).collect()
+    Some(Port { plus: vec![places.next()?], minus: places.collect(), drive, heats_board: false })
 }
 
 #[cfg(test)]
@@ -671,12 +812,16 @@ mod tests {
             ground("U2.3", 21.0, None),
             ground("U2.9", 25.0, None),
         ];
-        Circuit { grounds, ..Circuit::default() }
+        let mut of_parts = PartPins::default();
+        let others = [end("U2.1", "+3.3V", 20.0), end("U2.4", "+3.3V", 22.0)];
+        for end in grounds.iter().map(|ground| ground.end.clone()).chain(others) {
+            of_parts.0.entry((end.part().unwrap().to_owned(), end.net.clone())).or_default().push(end);
+        }
+        Circuit { grounds, of_parts, ..Circuit::default() }
     }
 
     fn backs(circuit: &Circuit) -> Vec<String> {
-        let all = circuit.supplies.iter().map(|row| &row.back).chain(circuit.loads.iter().map(|row| &row.back));
-        all.map(|back| back.as_ref().map_or_else(String::new, End::name)).collect()
+        circuit.rows().map(|(.., backs)| names_of(backs)).collect()
     }
 
     #[test]
@@ -688,7 +833,7 @@ mod tests {
         assert_eq!((circuit.supplies.len(), circuit.loads.len()), (1, 2));
         assert_eq!(circuit.supplies[0].volts, 3.3);
         // The inductor has no ground pin, so it is that of the capacitor on its net, and the others have their own
-        assert_eq!(backs(&circuit), ["C1.2", "U2.3", "J1.2"]);
+        assert_eq!(backs(&circuit), ["C1.2", "U2.3, U2.9", "J1.2"]);
         assert_eq!(circuit.loads.iter().map(|load| load.heats_board).collect::<Vec<_>>(), [true, false]);
 
         // Ground is where the selected one returns, and a pad that is there already is only selected
@@ -696,9 +841,32 @@ mod tests {
         assert_eq!(circuit.selected, None);
         assert_eq!(circuit.what_click_does(&end("U2.9", "GND", 25.0)), Click::Nothing);
         circuit.click(end("U2.1", "+3.3V", 20.0));
-        circuit.click(end("U2.9", "GND", 25.0));
-        assert_eq!(backs(&circuit), ["C1.2", "U2.9", "J1.2"]);
+        circuit.click(end("J1.2", "GND", 30.0));
+        assert_eq!(backs(&circuit), ["C1.2", "J1.2", "J1.2"]);
         assert_eq!(circuit.loads.len(), 2);
+    }
+
+    #[test]
+    fn a_chip_has_all_of_its_pins_until_one_is_clicked_away() {
+        let mut circuit = circuit();
+        circuit.click(end("L2.2", "+3.3V", 0.0));
+        circuit.click(end("U2.4", "+3.3V", 22.0));
+        assert_eq!(label_of(&circuit.loads[0].pins), "U2.4 +1");
+        circuit.click(end("U2.1", "+3.3V", 20.0));
+        circuit.click(end("U2.3", "GND", 21.0));
+        assert_eq!((names_of(&circuit.loads[0].pins), names_of(&circuit.loads[0].backs)), ("U2.4".into(), "U2.9".into()));
+        // One has to stay
+        assert_eq!(circuit.what_click_does(&end("U2.9", "GND", 25.0)), Click::Nothing);
+        assert_eq!(circuit.what_click_does(&end("U2.4", "+3.3V", 22.0)), Click::Select(Row::Load(0)));
+        // Without a selection, another pin of the chip is still one of this load
+        circuit.selected = None;
+        circuit.click(end("U2.1", "+3.3V", 20.0));
+        circuit.click(end("U2.3", "GND", 21.0));
+        assert_eq!(names_of(&circuit.loads[0].pins), "U2.4, U2.1");
+
+        let mut config = PowerConfig::default();
+        circuit.add_to(&mut config);
+        assert_eq!((config.ports[1].plus.len(), config.ports[1].minus.len()), (2, 2));
     }
 
     #[test]
@@ -715,12 +883,12 @@ mod tests {
 
         let mut config = PowerConfig::default();
         circuit.add_to(&mut config);
-        assert_eq!((config.supplies.len(), config.loads.len(), config.parts.len()), (1, 1, 1));
-        assert!(config.loads[0].back.is_some());
+        assert_eq!((config.ports.len(), config.parts.len()), (2, 1));
+        assert!(config.ports.iter().all(|port| !port.minus.is_empty()));
         circuit.has_return = false;
         circuit.parts.clear();
         circuit.add_to(&mut config);
-        assert!(config.loads.is_empty() && config.supplies[0].back.is_none());
+        assert!(config.ports.len() == 1 && config.ports[0].minus.is_empty());
         assert!(circuit.check().unwrap_err().contains("VDD, which no supply feeds"));
     }
 

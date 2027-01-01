@@ -63,6 +63,20 @@ pub(crate) struct Mesh {
     of_post: Vec<u32>,
     /// For each contact of each post.
     touches: Vec<Vec<bool>>,
+    /// The first of the posts that touch the same copper as each, without [`Network::joins`].
+    pads: Vec<u32>,
+    /// The ends of links at the posts that are watched.
+    pub around: Vec<LinkEnd>,
+}
+
+/// Where a link begins or ends at a post.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LinkEnd {
+    pub link: u32,
+    /// Which of its two ends.
+    pub end: u8,
+    /// As [`Mesh::pad_of`] gives it.
+    pub pad: u32,
 }
 
 /// A contact that has nodes.
@@ -152,6 +166,19 @@ impl Mesh {
             touches.push(touching);
         }
 
+        let pads: Vec<u32> = (0..network.posts.len() as u32).map(|post| sets.first(post)).collect();
+        network.joins.iter().for_each(|[a, b]| sets.join(*a as u32, *b as u32));
+        let mut is_watched = vec![false; pads.len()];
+        pads.iter().take(network.watched).for_each(|&pad| is_watched[pad as usize] = true);
+        let mut around = Vec::new();
+        let mut watch = |link: usize, pads: [Option<u32>; 2]| {
+            for (end, pad) in pads.into_iter().enumerate() {
+                if let Some(pad) = pad.filter(|&pad| is_watched[pad as usize]) {
+                    around.push(LinkEnd { link: link as u32, end: end as u8, pad });
+                }
+            }
+        };
+
         let mut count = 0;
         let mut next = || {
             count += 1;
@@ -191,6 +218,11 @@ impl Mesh {
                     };
                     let reach = 1.0 / (1.0 - taken(0) - taken(1)).max(MIN_REACH);
                     let place = LinkPlace::Sheet { sheet: sheet as u16, node: node as u32, is_y };
+                    let pad = |node: usize| match contact_at[sheet * nodes + node] {
+                        NONE => None,
+                        contact => Some(pads[placed[contact as usize].post as usize]),
+                    };
+                    watch(links.len(), ends.map(pad));
                     links.push(MeshLink { unknowns, conductance: conductance * reach, reach: reach as f32, place });
                 }
             }
@@ -208,6 +240,7 @@ impl Mesh {
             let unknowns = link.posts.map(|post| of_post[post]);
             if unknowns[0] != unknowns[1] {
                 let place = LinkPlace::Posts(index as u32);
+                watch(links.len(), link.posts.map(|post| Some(pads[post])));
                 links.push(MeshLink { unknowns, conductance: link.conductance, reach: 1.0, place });
             }
         }
@@ -217,7 +250,7 @@ impl Mesh {
                 exposed_m2[of_node[exposed.sheet * nodes + node] as usize][exposed.face] += area;
             }
         }
-        Self { grid, links, exposed_m2, of_node, of_post, touches }
+        Self { grid, links, exposed_m2, of_node, of_post, touches, pads, around }
     }
 
     /// How many unknowns there are.
@@ -232,6 +265,11 @@ impl Mesh {
 
     pub fn at_post(&self, post: usize) -> u32 {
         self.of_post[post]
+    }
+
+    /// The same for all posts whose contacts touch each other.
+    pub fn pad_of(&self, post: usize) -> u32 {
+        self.pads[post]
     }
 
     /// Whether each contact of a post is on something that conducts.

@@ -5,51 +5,71 @@ use std::fmt;
 use electrothermal_25d::{BarrelId, SheetMap};
 use serde::{Deserialize, Serialize};
 
+/// A pin of a port.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct TerminalResult {
+pub struct PinResult {
     /// Of its [`crate::Place`].
     pub label: String,
-    pub net: String,
-    pub voltage_v: f64,
     /// Into the board (A).
     pub current_a: f64,
 }
 
-/// One of [`crate::PowerConfig::supplies`].
+/// One side of a port.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SupplyResult {
-    /// Of its [`crate::Place`].
-    pub label: String,
+pub struct SideResult {
     pub net: String,
-    /// Against its return.
+    /// Against 0 V, which is at the minus side of the first supply on the same copper.
     pub voltage_v: f64,
-    /// Into the board (A).
-    pub current_a: f64,
+    pub pins: Vec<PinResult>,
 }
 
-/// One of [`crate::PowerConfig::loads`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct LoadResult {
-    /// Of its [`crate::Place`].
-    pub label: String,
-    pub net: String,
-    /// Index into [`PowerResults::supplies`].
+/// What is lost between a supply and a load.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Feed {
+    /// Index into [`PowerResults::ports`].
     pub supply: usize,
-    pub current_a: f64,
-    /// Against its return, so without all that is lost.
-    pub voltage_v: f64,
+    /// What the supply has between its sides (V).
+    pub supply_v: f64,
     /// On the way from the supply, with the parts on it (V).
     pub lost_out_v: f64,
     /// On the way back to the supply (V). 0 without a return.
     pub lost_back_v: f64,
-    /// What it heats the board with (W).
-    pub heat_w: f64,
 }
 
-impl LoadResult {
+impl Feed {
     /// There and back (V).
     pub fn lost_v(&self) -> f64 {
         self.lost_out_v + self.lost_back_v
+    }
+}
+
+/// One of [`crate::PowerConfig::ports`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PortResult {
+    /// As [`crate::Port::label`] gives it.
+    pub label: String,
+    /// From its minus side to its plus side.
+    pub voltage_v: f64,
+    /// Into the board at its plus side, and out of it at its minus side (A). Negative for a load.
+    pub current_a: f64,
+    pub plus: SideResult,
+    /// `None` if it returns outside of the board.
+    pub minus: Option<SideResult>,
+    /// `None` for a supply, and for a port that only measures.
+    pub feed: Option<Feed>,
+    /// What it heats the board with by itself (W).
+    pub heat_w: f64,
+}
+
+impl PortResult {
+    /// Those of both sides, the plus side first.
+    pub fn pins(&self) -> impl Iterator<Item = &PinResult> {
+        self.plus.pins.iter().chain(self.minus.iter().flat_map(|side| &side.pins))
+    }
+
+    /// The one that carries the most.
+    pub fn busiest_pin(&self) -> Option<&PinResult> {
+        self.pins().max_by(|a, b| a.current_a.abs().total_cmp(&b.current_a.abs()))
     }
 }
 
@@ -98,7 +118,7 @@ pub struct LayerMap {
     /// In the stackup.
     pub row: usize,
     pub net: String,
-    /// Its ids of terminals and resistors are the places in the lists of the config. Those of barrels are
+    /// Its ids of ports and resistors are the places in the lists of the config. Those of barrels are
     /// [`ViaResult::barrel`].
     pub sheet: SheetMap,
 }
@@ -144,7 +164,7 @@ pub enum Problem {
     TooHot { hottest: Hottest, limit_c: f64 },
     ViaCurrent { via: ViaResult },
     Drop { net: String, drop_v: f64, limit_v: f64 },
-    LoadDrop { load: LoadResult, limit_v: f64 },
+    LoadDrop { load: PortResult, feed: Feed, limit_v: f64 },
 }
 
 impl fmt::Display for Problem {
@@ -163,8 +183,8 @@ impl fmt::Display for Problem {
             Self::Drop { net, drop_v, limit_v } => {
                 write!(f, "{:.1} mV lost along {net}, above {:.1} mV", drop_v * 1e3, limit_v * 1e3)
             }
-            Self::LoadDrop { load, limit_v } => {
-                let lost_mv = load.lost_v() * 1e3;
+            Self::LoadDrop { load, feed, limit_v } => {
+                let lost_mv = feed.lost_v() * 1e3;
                 write!(f, "{lost_mv:.1} mV lost on the way to {} and back, above {:.1} mV", load.label, limit_v * 1e3)
             }
         }
@@ -173,10 +193,8 @@ impl fmt::Display for Problem {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PowerResults {
-    /// Those of [`crate::PowerConfig::terminals`], and then the place and the return of each supply and of each load.
-    pub terminals: Vec<TerminalResult>,
-    pub supplies: Vec<SupplyResult>,
-    pub loads: Vec<LoadResult>,
+    /// By [`crate::PowerConfig::ports`].
+    pub ports: Vec<PortResult>,
     /// Those that carry the largest part of their limit first.
     pub vias: Vec<ViaResult>,
     pub parts: Vec<PartResult>,
@@ -194,10 +212,14 @@ pub struct PowerResults {
 }
 
 impl PowerResults {
-    /// Between two terminals (Ω), where all current goes in at the first and out at the second.
-    pub fn resistance_ohm(&self, from: usize, to: usize) -> f64 {
-        let (from, to) = (&self.terminals[from], &self.terminals[to]);
-        (from.voltage_v - to.voltage_v) / from.current_a
+    /// Between the two sides of a port (Ω), if it is the only one.
+    pub fn resistance_ohm(&self, port: usize) -> f64 {
+        self.ports[port].voltage_v / self.ports[port].current_a
+    }
+
+    /// The ports that a supply feeds, with what is lost on the way.
+    pub fn loads(&self) -> impl Iterator<Item = (&PortResult, &Feed)> + Clone {
+        self.ports.iter().filter_map(|port| Some((port, port.feed.as_ref()?)))
     }
 
     /// The part of the power in the copper that is lost where it is narrower than this many cells, from 0 to 1. There the

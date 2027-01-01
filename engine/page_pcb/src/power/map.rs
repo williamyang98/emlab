@@ -403,17 +403,21 @@ impl PcbImportPage {
             return ends.filter_map(|(end, name)| Some((end.as_ref()?, 6.0, name.to_owned()))).collect();
         }
         let circuit = &power.circuit;
-        let supplies = circuit.supplies.iter().enumerate();
-        let supplies = supplies.map(|(i, row)| (Row::Supply(i), &row.end, &row.back, format!("{} V", row.volts)));
-        let loads = circuit.loads.iter().enumerate();
-        let loads = loads.map(|(i, row)| (Row::Load(i), &row.end, &row.back, milli(row.amps, "A")));
         let mut marks = Vec::new();
-        for (row, end, back, text) in supplies.chain(loads) {
+        for (row, pins, backs) in circuit.rows() {
+            let text = match row {
+                Row::Supply(index) => format!("{} V", circuit.supplies[index].volts),
+                Row::Load(index) => milli(circuit.loads[index].amps, "A"),
+            };
             let is_selected = circuit.selected == Some(row);
-            if let Some(back) = back.as_ref().filter(|_| circuit.has_return) {
-                marks.push((back, if is_selected { 6.0 } else { 3.0 }, if is_selected { RETURN.to_owned() } else { String::new() }));
+            let size = |large: f32, small: f32| if is_selected { large } else { small };
+            // Only the first one of each side says what it is
+            for (index, back) in backs.iter().enumerate().filter(|_| circuit.has_return) {
+                let text = if is_selected && index == 0 { RETURN } else { "" };
+                marks.push((back, size(6.0, 3.0), text.to_owned()));
             }
-            marks.push((end, if is_selected { 9.0 } else { 6.0 }, text));
+            marks.extend(pins.iter().skip(1).map(|pin| (pin, size(6.0, 3.0), String::new())));
+            marks.extend(pins.first().map(|first| (first, size(9.0, 6.0), text)));
         }
         marks
     }

@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 
 use electrothermal_25d::{
     Barrel, BarrelId, Contact, ContinuousScene25d, Cooling, Drive, ElectrothermalError, LayerId, Material25d, MaterialId,
-    Mesher25d, NetId, OperatingPoint, PlanarShape, SceneSolver25d, Solution25d, TerminalId,
+    Mesher25d, NetId, OperatingPoint, PlanarShape, PortId, SceneSolver25d, Solution25d,
 };
 
 const MM: f64 = 1e-3;
@@ -36,12 +36,16 @@ fn bare(sheets: usize) -> (ContinuousScene25d, MaterialId, Vec<LayerId>, NetId) 
     (scene, copper, layers, net)
 }
 
-fn terminal(scene: &mut ContinuousScene25d, name: &str, net: NetId, layer: LayerId, shape: PlanarShape) -> TerminalId {
-    scene.add_terminal(name, Contact { net, pads: vec![(layer, shape)] })
+fn pin(net: NetId, layer: LayerId, shape: PlanarShape) -> Contact {
+    Contact { net, pads: vec![(layer, shape)] }
 }
 
-fn through(from: TerminalId, to: TerminalId, amps: f64) -> OperatingPoint {
-    OperatingPoint { drives: vec![(from, Drive::Current(amps)), (to, Drive::Voltage(0.0))], ..OperatingPoint::default() }
+fn through(port: PortId, amps: f64) -> OperatingPoint {
+    driven(&[(port, Drive::Current(amps))])
+}
+
+fn driven(drives: &[(PortId, Drive)]) -> OperatingPoint {
+    OperatingPoint { drives: drives.to_vec(), ..OperatingPoint::default() }
 }
 
 fn solve(scene: &ContinuousScene25d, cell_mm: f64, point: &OperatingPoint) -> Result<Solution25d, ElectrothermalError> {
@@ -49,10 +53,9 @@ fn solve(scene: &ContinuousScene25d, cell_mm: f64, point: &OperatingPoint) -> Re
     SceneSolver25d::new(mesher.mesh(scene)?).solve(point)
 }
 
-/// In squares, from the first terminal to the second.
+/// In squares, from one side of the first port to the other.
 fn squares(scene: &ContinuousScene25d, cell_mm: f64) -> f64 {
-    let [from, to] = [TerminalId(0), TerminalId(1)];
-    solve(scene, cell_mm, &through(from, to, 1.0)).unwrap().resistance_ohm(from, to) / PER_SQUARE
+    solve(scene, cell_mm, &through(PortId(0), 1.0)).unwrap().resistance_ohm(PortId(0)) / PER_SQUARE
 }
 
 /// Its length in widths, also if it is slanted, narrower than a cell, or between two nodes.
@@ -70,8 +73,9 @@ fn a_strip_is_exact_at_any_angle() {
         };
         let (mut scene, _, layers, net) = bare(1);
         scene.add_shape(layers[0], net, piece(-4.0, 4.0, width));
-        terminal(&mut scene, "start", net, layers[0], piece(-4.0, -0.5 * LENGTH, 2.0));
-        terminal(&mut scene, "end", net, layers[0], piece(0.5 * LENGTH, 4.0, 2.0));
+        let ends = [piece(-4.0, -0.5 * LENGTH, 2.0), piece(0.5 * LENGTH, 4.0, 2.0)].map(|end| vec![pin(net, layers[0], end)]);
+        let [from, to] = ends;
+        scene.add_port("strip", from, to);
         is_near(squares(&scene, 0.1), LENGTH / width, limit, &format!("{width} mm wide at {degrees} degrees"));
     }
 }
@@ -83,8 +87,8 @@ fn a_corner_counts_for_half_a_square() {
     let (mut scene, _, layers, net) = bare(1);
     let corners = [[0.0, 0.0], [5.0, 0.0], [5.0, 1.0], [1.0, 1.0], [1.0, 5.0], [0.0, 5.0]];
     scene.add_shape(layers[0], net, PlanarShape::polygon(corners.map(|p| p.map(|x| x * MM)).into()));
-    terminal(&mut scene, "start", net, layers[0], rect([4.0, 0.0], [5.0, 1.0]));
-    terminal(&mut scene, "end", net, layers[0], rect([0.0, 4.0], [1.0, 5.0]));
+    let [from, to] = [rect([4.0, 0.0], [5.0, 1.0]), rect([0.0, 4.0], [1.0, 5.0])].map(|end| vec![pin(net, layers[0], end)]);
+    scene.add_port("corner", from, to);
     let missing = [0.1, 0.05].map(|cell| {
         let found = squares(&scene, cell);
         is_near(found, 6.5590, 0.006, &format!("corner with cells of {cell} mm"));
@@ -106,20 +110,19 @@ fn current_spreads_around_a_barrel() {
                 outer: [[-3.2, -3.2], [3.2, -3.2], [3.2, 3.2], [-3.2, 3.2]].map(|p| p.map(|x: f64| x * MM)).into(),
                 holes: vec![hole.map(|p| p.map(|x| x * MM)).collect()],
             };
-            for (name, &layer) in ["in", "out"].into_iter().zip(&layers) {
-                scene.add_shape(layer, net, rect([-3.2; 2], [3.2; 2]));
-                terminal(&mut scene, name, net, layer, ring.clone());
-            }
+            layers.iter().for_each(|&layer| scene.add_shape(layer, net, rect([-3.2; 2], [3.2; 2])));
+            let rings = [0, 1].map(|k| vec![pin(net, layers[k], ring.clone())]);
+            let [upper, lower] = rings;
+            let port = scene.add_port("rings", upper, lower);
             let wall = 0.2 * radius * MM;
             let barrel = Barrel::round(center.map(|x| x * MM), 2.0 * radius * MM, wall, copper, [layers[0], layers[1]], net);
             let of_barrel = (1.0 * MM + THICKNESS) / (5.8e7 * barrel.section_m2());
             let id = scene.add_barrel(barrel);
-            let [from, to] = [TerminalId(0), TerminalId(1)];
-            let solution = solve(&scene, 0.1, &through(from, to, 1.0)).unwrap();
+            let solution = solve(&scene, 0.1, &through(port, 1.0)).unwrap();
             let stretches = &solution.barrel(id).unwrap().stretches;
             is_near(stretches[0].resistance_ohm, of_barrel, 1e-9, "barrel");
             is_near(stretches[0].current_a, 1.0, 1e-6, "current in the barrel");
-            let found = (solution.resistance_ohm(from, to) - of_barrel) / PER_SQUARE;
+            let found = (solution.resistance_ohm(port) - of_barrel) / PER_SQUARE;
             is_near(found, 2.0 * (OUTER / radius).ln() / (2.0 * PI), 0.02, &format!("radius {radius} at {center:?}"));
         }
     }
@@ -133,32 +136,120 @@ fn a_resistor_joins_two_nets() {
     // They touch, but they are of two nets
     scene.add_shape(layers[0], net, rect([0.0, 0.0], [6.0, 1.0]));
     scene.add_shape(layers[0], other, rect([0.0, 1.0], [6.0, 2.0]));
-    let from = terminal(&mut scene, "in", net, layers[0], rect([0.0, 0.0], [1.0, 1.0]));
-    let to = terminal(&mut scene, "out", other, layers[0], rect([0.0, 1.0], [1.0, 2.0]));
-    let apart = solve(&scene, 0.1, &through(from, to, 2.0)).unwrap_err();
-    assert!(matches!(&apart, ElectrothermalError::Unbalanced { terminal, excess_a } if terminal == "in" && *excess_a == 2.0), "{apart}");
+    let (from, to) = (rect([0.0, 0.0], [1.0, 1.0]), rect([0.0, 1.0], [1.0, 2.0]));
+    let port = scene.add_port("loop", vec![pin(net, layers[0], from)], vec![pin(other, layers[0], to)]);
+    let apart = solve(&scene, 0.1, &through(port, 2.0)).unwrap_err();
+    assert!(matches!(&apart, ElectrothermalError::Unbalanced { port, excess_a } if port == "loop" && *excess_a == 2.0), "{apart}");
 
     let end = |net, y: f64| Contact { net, pads: vec![(layers[0], rect([5.0, y], [6.0, y + 1.0]))] };
     let shunt = scene.add_resistor("shunt", [end(net, 0.0), end(other, 1.0)], 0.01);
-    let solution = solve(&scene, 0.1, &through(from, to, 2.0)).unwrap();
-    is_near(solution.resistance_ohm(from, to), 8.0 * PER_SQUARE + 0.01, 1e-3, "there and back");
+    let solution = solve(&scene, 0.1, &through(port, 2.0)).unwrap();
+    is_near(solution.resistance_ohm(port), 8.0 * PER_SQUARE + 0.01, 1e-3, "there and back");
     is_near(solution.resistor_current_a[shunt.index()], 2.0, 1e-6, "current in the resistor");
+}
+
+/// Strips of 1 mm beside each other, each on its own net and 10 squares long between its two pads.
+fn strips(count: usize) -> (ContinuousScene25d, impl Fn(usize, usize) -> Contact) {
+    let (mut scene, _, layers, _) = bare(1);
+    let (layer, first) = (layers[0], scene.nets().len() as u32);
+    for k in 0..count {
+        let (net, y) = (scene.add_net(format!("strip {k}")), 2.0 * k as f64);
+        scene.add_shape(layer, net, rect([0.0, y], [12.0, y + 1.0]));
+    }
+    let pad = move |strip: usize, end: usize| {
+        let (x, y) = (11.0 * end as f64, 2.0 * strip as f64);
+        pin(NetId(first + strip as u32), layer, rect([x, y], [x + 1.0, y + 1.0]))
+    };
+    (scene, pad)
+}
+
+/// A single port has the same resistance and the same flow, whichever of the two is given.
+#[test]
+fn a_voltage_and_a_current_ask_the_same_of_one_port() {
+    let (mut scene, pad) = strips(1);
+    let port = scene.add_port("along", vec![pad(0, 0)], vec![pad(0, 1)]);
+    let by_current = solve(&scene, 0.1, &through(port, 2.0)).unwrap();
+    is_near(by_current.resistance_ohm(port), 10.0 * PER_SQUARE, 1e-3, "resistance");
+    let volts = by_current.port(port).voltage_v;
+    let by_voltage = solve(&scene, 0.1, &driven(&[(port, Drive::Voltage(volts))])).unwrap();
+    is_near(by_voltage.port(port).current_a, 2.0, 1e-9, "current at that voltage");
+    assert!(by_voltage.port(port).minus.voltage_v.abs() < 1e-12);
+    for (a, b) in by_current.sheets[0].voltage_v.iter().zip(&by_voltage.sheets[0].voltage_v) {
+        assert!(a.is_nan() && b.is_nan() || (a - b).abs() < 1e-7, "{a} and {b} V");
+    }
+}
+
+/// Two supplies hold their own voltage, although the ground between their minus sides isn't at 0 V everywhere.
+#[test]
+fn each_supply_has_its_voltage_between_its_own_sides() {
+    let (mut scene, pad) = strips(3);
+    let first = scene.add_port("3.3 V", vec![pad(1, 0)], vec![pad(0, 0)]);
+    let second = scene.add_port("5 V", vec![pad(2, 1)], vec![pad(0, 1)]);
+    let one = scene.add_port("load of 3.3 V", vec![pad(1, 1)], vec![pad(0, 1)]);
+    let other = scene.add_port("load of 5 V", vec![pad(2, 0)], vec![pad(0, 1)]);
+    let point = driven(&[
+        (first, Drive::Voltage(3.3)),
+        (second, Drive::Voltage(5.0)),
+        (one, Drive::Current(-2.0)),
+        (other, Drive::Current(-1.0)),
+    ]);
+    let solution = solve(&scene, 0.1, &point).unwrap();
+    let strip = 10.0 * PER_SQUARE;
+    for (port, volts, amps) in [(first, 3.3, 2.0), (second, 5.0, 1.0)] {
+        is_near(solution.port(port).voltage_v, volts, 1e-9, "voltage of a supply");
+        is_near(solution.port(port).current_a, amps, 1e-6, "current of a supply");
+        is_near(solution.port(port).minus.contacts_a[0], -amps, 1e-6, "what comes back to it");
+    }
+    // The 2 A of the first lift the other end of the ground, and with it all of the second
+    assert!(solution.port(first).minus.voltage_v.abs() < 1e-12);
+    is_near(solution.port(second).minus.voltage_v, 2.0 * strip, 1e-3, "ground at the second");
+    is_near(solution.port(one).voltage_v, 3.3 - 4.0 * strip, 1e-6, "at the load of the first");
+    is_near(solution.port(other).voltage_v, 5.0 - strip, 1e-6, "at the load of the second");
+    let into: f64 = solution.ports.iter().map(|port| port.power_w()).sum();
+    is_near(into, solution.sheets_w, 1e-6, "power");
+}
+
+/// The pins of a chip share its current by how well each is connected.
+#[test]
+fn pins_share_a_current() {
+    let (mut scene, _, layers, net) = bare(1);
+    let other = scene.add_net("ground");
+    // From a pad in the middle, 10 squares to one pin and 30 to the other
+    scene.add_shape(layers[0], net, rect([0.0, 0.0], [43.0, 1.0]));
+    scene.add_shape(layers[0], other, rect([0.0, 2.0], [43.0, 3.0]));
+    let at = |net, x: f64, y: f64| pin(net, layers[0], rect([x, y], [x + 1.0, y + 1.0]));
+    let supply = scene.add_port("supply", vec![at(net, 11.0, 0.0)], vec![at(other, 11.0, 2.0)]);
+    let pins = vec![at(net, 0.0, 0.0), at(net, 42.0, 0.0)];
+    let chip = scene.add_port("chip", pins, vec![at(other, 0.0, 2.0)]);
+    let solution = solve(&scene, 0.1, &driven(&[(supply, Drive::Voltage(1.0)), (chip, Drive::Current(-4.0))])).unwrap();
+    let chip = solution.port(chip);
+    is_near(chip.plus.contacts_a[0], -3.0, 1e-3, "the pin that is closer");
+    is_near(chip.plus.contacts_a[1], -1.0, 1e-3, "the other one");
+    is_near(chip.minus.contacts_a[0], 4.0, 1e-6, "its return");
+    is_near(1.0 - chip.voltage_v, (3.0 + 4.0) * 10.0 * PER_SQUARE, 2e-3, "what it loses");
 }
 
 #[test]
 fn what_flows_in_has_to_flow_out() {
-    let (mut scene, _, layers, net) = bare(1);
-    scene.add_shape(layers[0], net, rect([0.0, 0.0], [4.0, 1.0]));
-    let from = terminal(&mut scene, "in", net, layers[0], rect([0.0, 0.0], [1.0, 1.0]));
-    let to = terminal(&mut scene, "out", net, layers[0], rect([3.0, 0.0], [4.0, 1.0]));
-    let point = |out: f64| OperatingPoint {
-        drives: vec![(from, Drive::Current(2.0)), (to, Drive::Current(-out))],
-        ..OperatingPoint::default()
-    };
-    let solution = solve(&scene, 0.1, &point(2.0)).unwrap();
-    is_near(solution.resistance_ohm(from, to), 2.0 * PER_SQUARE, 1e-3, "floating");
-    let error = solve(&scene, 0.1, &point(1.5)).unwrap_err();
-    assert!(matches!(error, ElectrothermalError::Unbalanced { excess_a: 0.5, .. }), "{error}");
+    let (mut scene, pad) = strips(2);
+    let supply = scene.add_port("supply", vec![pad(1, 0)], vec![pad(0, 0)]);
+    let one_sided = scene.add_port("one-sided", vec![pad(1, 1)], vec![]);
+    let ideal = scene.add_port("ideal", vec![pad(1, 0)], vec![]);
+    let (volts, amps) = (Drive::Voltage(1.0), Drive::Current(-0.5));
+    // It comes back outside of the ground that the supply is connected to
+    let error = solve(&scene, 0.1, &driven(&[(supply, volts), (one_sided, amps)])).unwrap_err();
+    assert!(matches!(&error, ElectrothermalError::Unbalanced { port, excess_a: -0.5 } if port == "one-sided"), "{error}");
+    let solution = solve(&scene, 0.1, &driven(&[(ideal, volts), (one_sided, amps)])).unwrap();
+    is_near(solution.port(one_sided).voltage_v, 1.0 - 0.5 * 10.0 * PER_SQUARE, 1e-6, "with an ideal ground");
+    assert_eq!(solution.port(supply).current_a, 0.0);
+
+    // Two that hold the same pads could share the current in any way
+    let again = scene.add_port("again", vec![pad(1, 0)], vec![pad(0, 0)]);
+    let error = solve(&scene, 0.1, &driven(&[(supply, volts), (again, volts)])).unwrap_err().to_string();
+    assert!(error.contains("supply and again hold the same copper"), "{error}");
+    let short = scene.add_port("short", vec![pad(0, 0)], vec![pad(0, 0)]);
+    let error = solve(&scene, 0.1, &driven(&[(short, volts)])).unwrap_err().to_string();
+    assert!(error.contains("touch each other"), "{error}");
 }
 
 /// A bare busbar is as warm as its surface gets rid of what it loses, which grows with its temperature.
@@ -166,9 +257,9 @@ fn what_flows_in_has_to_flow_out() {
 fn a_busbar_in_air_heats_itself() {
     let (mut scene, _, layers, net) = bare(1);
     scene.add_shape(layers[0], net, rect([0.0, 0.0], [50.0, 7.3]));
-    let from = terminal(&mut scene, "in", net, layers[0], rect([0.0, 0.0], [0.1, 7.3]));
-    let to = terminal(&mut scene, "out", net, layers[0], rect([49.9, 0.0], [50.0, 7.3]));
-    let point = OperatingPoint { cooling: Some(Cooling::still_air(25.0)), ..through(from, to, 12.0) };
+    let [from, to] = [rect([0.0, 0.0], [0.1, 7.3]), rect([49.9, 0.0], [50.0, 7.3])].map(|end| vec![pin(net, layers[0], end)]);
+    let port = scene.add_port("bar", from, to);
+    let point = OperatingPoint { cooling: Some(Cooling::still_air(25.0)), ..through(port, 12.0) };
     let solution = solve(&scene, 0.2, &point).unwrap();
     let cold = 144.0 * PER_SQUARE * 49.8 / 7.3;
     let to_air = 2.0 * 10.0 * 50.0 * MM * 7.3 * MM;
@@ -177,7 +268,7 @@ fn a_busbar_in_air_heats_itself() {
     let temperatures = solution.temperatures.as_ref().unwrap();
     assert!(temperatures.is_settled);
     is_near(temperatures.hottest.celsius - 25.0, rise, 0.01, "rise");
-    is_near(temperatures.to_air_w.iter().sum(), solution.terminal(from).voltage_v * 12.0, 1e-3, "power to the air");
+    is_near(temperatures.to_air_w.iter().sum(), solution.port(port).power_w(), 1e-3, "power to the air");
     is_near(temperatures.to_air_w[0], temperatures.to_air_w[1], 1e-9, "both sides are alike");
 }
 
@@ -207,23 +298,23 @@ fn a_solver_can_be_used_again() {
     scene.add_shape(layers[0], net, rect([0.0, 0.0], [12.0, 2.0]));
     scene.add_shape(layers[1], net, rect([10.0, 0.0], [20.0, 2.0]));
     scene.add_barrel(Barrel::round([11.0 * MM, 1.0 * MM], 0.3 * MM, 20e-6, copper, [layers[0], layers[1]], net));
-    let from = terminal(&mut scene, "in", net, layers[0], rect([0.0, 0.0], [1.0, 2.0]));
-    let to = terminal(&mut scene, "out", net, layers[1], rect([19.0, 0.0], [20.0, 2.0]));
+    let (from, to) = (pin(net, layers[0], rect([0.0, 0.0], [1.0, 2.0])), pin(net, layers[1], rect([19.0, 0.0], [20.0, 2.0])));
+    let port = scene.add_port("along", vec![from], vec![to]);
     let chip = scene.add_heat_source("chip", vec![(layers[0], rect([4.0, 0.5], [5.0, 1.5]))]);
     let warm = |amps: f64, to_air: f64| OperatingPoint {
         heat_w: vec![(chip, 0.01)],
         cooling: Some(Cooling { ambient_c: 30.0, to_air_w_m2k: [to_air; 2] }),
-        ..through(from, to, amps)
+        ..through(port, amps)
     };
-    let held = OperatingPoint { drives: vec![(from, Drive::Voltage(1e-3)), (to, Drive::Voltage(0.0))], ..OperatingPoint::default() };
-    let points = [warm(1.0, 10.0), through(from, to, 1.0), warm(2.0, 10.0), held, warm(1.0, 20.0), warm(1.0, 10.0)];
+    let held = driven(&[(port, Drive::Voltage(1e-3))]);
+    let points = [warm(1.0, 10.0), through(port, 1.0), warm(2.0, 10.0), held, warm(1.0, 20.0), warm(1.0, 10.0)];
     let mesh = Mesher25d { current_cell_m: 0.1 * MM, heat_cell_m: Some(0.2 * MM) }.mesh(&scene).unwrap();
     let mut solver = SceneSolver25d::new(mesh.clone());
     for point in &points {
         let (again, new) = (solver.solve(point).unwrap(), SceneSolver25d::new(mesh.clone()).solve(point).unwrap());
         let key = |solution: &Solution25d| {
             let hottest = solution.temperatures.as_ref().map_or(0.0, |t| t.hottest.celsius);
-            [solution.terminal(from).voltage_v, solution.terminal(to).current_a, solution.barrel(BarrelId(0)).unwrap().current_a(), hottest]
+            [solution.port(port).voltage_v, solution.port(port).current_a, solution.barrel(BarrelId(0)).unwrap().current_a(), hottest]
         };
         println!("{:?}", key(&again));
         for (a, b) in key(&again).into_iter().zip(key(&new)) {
@@ -241,7 +332,7 @@ fn a_narrow_gap_is_found() {
         // A trace along a cell, which is no gap
         scene.add_shape(layers[0], net, rect([10.0, 1.01], [14.0, 1.05]));
         scene.remove_shape(layers[0], rect([5.02, 1.0], [5.02 + slot_mm, 4.0]));
-        terminal(&mut scene, "in", net, layers[0], rect([0.0, 0.0], [1.0, 1.0]));
+        scene.add_port("in", vec![pin(net, layers[0], rect([0.0, 0.0], [1.0, 1.0]))], vec![]);
         Mesher25d { current_cell_m: 0.1 * MM, heat_cell_m: None }.bridged_gaps(&scene).unwrap()
     };
     let narrow = gaps(0.04);
@@ -269,10 +360,13 @@ fn a_scene_that_makes_no_sense_is_refused() {
     assert!(is_invalid(invalid(&|scene| {
         scene.add_barrel(Barrel::round([0.0; 2], 0.3 * MM, 0.2 * MM, copper, [layers[0], layers[1]], net));
     })));
-    let beside = invalid(&|scene| _ = terminal(scene, "beside", net, layers[0], rect([0.0, 5.0], [1.0, 6.0])));
+    let of = |shape: PlanarShape| vec![pin(net, layers[0], shape)];
+    let beside = invalid(&|scene| _ = scene.add_port("beside", of(rect([0.0, 5.0], [1.0, 6.0])), vec![]));
     assert_eq!(beside, ElectrothermalError::NotOnCopper("beside".into()));
 
-    let from = terminal(&mut scene, "in", net, layers[0], rect([0.0, 0.0], [1.0, 1.0]));
-    let twice = OperatingPoint { drives: vec![(from, Drive::Current(1.0)), (from, Drive::Voltage(0.0))], ..OperatingPoint::default() };
+    assert!(is_invalid(invalid(&|scene| _ = scene.add_port("nowhere", vec![], of(rect([0.0; 2], [1.0; 2]))))));
+
+    let port = scene.add_port("in", of(rect([0.0, 0.0], [1.0, 1.0])), vec![]);
+    let twice = driven(&[(port, Drive::Current(1.0)), (port, Drive::Voltage(0.0))]);
     assert!(matches!(solve(&scene, 0.1, &twice), Err(ElectrothermalError::InvalidPoint(_))));
 }

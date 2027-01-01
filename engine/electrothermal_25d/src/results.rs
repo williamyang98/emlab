@@ -2,12 +2,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BarrelId, LayerId, NetId, ResistorId, TerminalId, network::Grid};
+use crate::{BarrelId, LayerId, NetId, PortId, ResistorId, Side, network::Grid};
 
 /// What the nodes of a pad or a barrel are joined by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JoinedBy {
-    Terminal(TerminalId),
+    Port(PortId, Side),
     /// At one of its ends.
     Resistor(ResistorId),
     Barrel(BarrelId),
@@ -55,14 +55,15 @@ impl Resistor {
     }
 }
 
-/// One net on one sheet, by [`Grid::index`]. NaN where the net has no copper that is connected to a terminal.
+/// One net on one sheet, by [`Grid::index`]. NaN where the net has no copper that is connected to a port.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SheetMap {
     pub layer: LayerId,
     pub net: NetId,
     pub grid: Grid,
+    /// Against 0 V, which is the minus side of the first supply that it is connected to, or of the first port without one.
     pub voltage_v: Vec<f32>,
-    /// In A/m². Also NaN on pads with a terminal and in barrels, where it isn't known. At a sharp inner corner it has no
+    /// In A/m². Also NaN on pads with a port and in barrels, where it isn't known. At a sharp inner corner it has no
     /// limit, so the peak there grows as the cells get smaller.
     pub current_density_a_m2: Vec<f32>,
     /// To the next cell in x, and in y.
@@ -76,7 +77,7 @@ impl SheetMap {
         self.voltage_v.len()
     }
 
-    /// From a node to the next in x, or in y. `None` if there is no copper between them that is connected to a terminal, or
+    /// From a node to the next in x, or in y. `None` if there is no copper between them that is connected to a port, or
     /// if they are one node.
     pub fn resistor(&self, node: usize, is_y: bool) -> Option<Resistor> {
         let resistors = &self.resistors[usize::from(is_y)];
@@ -159,12 +160,38 @@ impl SheetMap {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct TerminalState {
-    /// NaN if nothing that it is connected to has a voltage or a current.
+/// One side of a port.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SideState {
+    /// Against 0 V, as in [`SheetMap::voltage_v`]. NaN if nothing that it is connected to is driven.
     pub voltage_v: f64,
-    /// Into the copper (A).
+    /// Through each contact into the copper (A). If two touch each other, they share it evenly.
+    pub contacts_a: Vec<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PortState {
+    /// From its minus side to its plus side.
+    pub voltage_v: f64,
+    /// Into the copper at its plus side, and out of it at its minus side (A).
     pub current_a: f64,
+    pub plus: SideState,
+    /// Without contacts, it is at 0 V.
+    pub minus: SideState,
+}
+
+impl PortState {
+    pub fn side(&self, side: Side) -> &SideState {
+        match side {
+            Side::Plus => &self.plus,
+            Side::Minus => &self.minus,
+        }
+    }
+
+    /// Into the scene (W). What a load takes is negative.
+    pub fn power_w(&self) -> f64 {
+        self.voltage_v * self.current_a
+    }
 }
 
 /// The part of a barrel between two sheets, which is one resistor.
@@ -219,8 +246,8 @@ pub struct Temperatures {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Solution25d {
-    /// By [`TerminalId`].
-    pub terminals: Vec<TerminalState>,
+    /// By [`PortId`].
+    pub ports: Vec<PortState>,
     /// By [`BarrelId`]. `None` if its net wasn't solved.
     pub barrels: Vec<Option<BarrelState>>,
     /// By [`ResistorId`], from the first end to the second (A).
@@ -234,8 +261,8 @@ pub struct Solution25d {
 }
 
 impl Solution25d {
-    pub fn terminal(&self, id: TerminalId) -> &TerminalState {
-        &self.terminals[id.index()]
+    pub fn port(&self, id: PortId) -> &PortState {
+        &self.ports[id.index()]
     }
 
     /// `None` if its net wasn't solved.
@@ -243,10 +270,10 @@ impl Solution25d {
         self.barrels[id.index()].as_ref()
     }
 
-    /// Between two terminals (Ω), where all current goes in at the first and out at the second.
-    pub fn resistance_ohm(&self, from: TerminalId, to: TerminalId) -> f64 {
-        let (from, to) = (self.terminal(from), self.terminal(to));
-        (from.voltage_v - to.voltage_v) / from.current_a
+    /// Between the two sides of a port (Ω), if it is the only one.
+    pub fn resistance_ohm(&self, id: PortId) -> f64 {
+        let port = self.port(id);
+        port.voltage_v / port.current_a
     }
 
     /// The part of the power in the sheets that is lost where the copper is narrower than this many cells, from 0 to 1.

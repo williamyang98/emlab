@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use board_power::{JoinedBy, LayerMap, PowerResults, Resistor};
+use board_power::{JoinedBy, LayerMap, PowerResults, Resistor, Side};
 use egui::{Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2};
 use visualiser_ui::ui::{self, Tone};
 
@@ -352,9 +352,10 @@ fn mesh_part_rows(shown: &Shown<'_>, part: MeshPart) -> Vec<(&'static str, Strin
             rows.extend(celsius);
             if let Some(joined) = layer.sheet.joined_by(node) {
                 let of = match joined {
-                    JoinedBy::Terminal(id) => {
-                        let of = results.map(|results| results.terminals[id.index()].label.as_str());
-                        format!("the pad of {}", of.unwrap_or("a supply or load"))
+                    JoinedBy::Port(id, side) => {
+                        let of = results.map(|results| results.ports[id.index()].label.as_str());
+                        let what = if side == Side::Plus { "the pins of" } else { "the return of" };
+                        format!("{what} {}", of.unwrap_or("a supply or load"))
                     }
                     JoinedBy::Resistor(_) => "the pad of a part".to_owned(),
                     JoinedBy::Barrel(_) => "a via".to_owned(),

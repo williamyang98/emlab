@@ -1,6 +1,6 @@
 //! What comes of a current: the verdict beside the board, and the tables of loads, vias and problems below it.
 
-use board_power::{LoadResult, Place, PowerResults, Problem};
+use board_power::{Feed, PinResult, Place, PortResult, PowerResults, Problem};
 use egui_extras::{Column, TableBuilder};
 use visualiser_ui::ui::{self, Tone};
 
@@ -23,18 +23,18 @@ impl ResultTab {
     /// Whether a result has something to show there.
     pub(super) fn is_of(self, results: &PowerResults) -> bool {
         match self {
-            Self::Loads => !results.loads.is_empty(),
+            Self::Loads => results.loads().next().is_some(),
             Self::Vias | Self::Problems | Self::Mesh => true,
         }
     }
 
     pub(super) fn first_of(results: &PowerResults) -> Self {
-        if results.loads.is_empty() { Self::Vias } else { Self::Loads }
+        if Self::Loads.is_of(results) { Self::Loads } else { Self::Vias }
     }
 
     fn title(self, results: Option<&PowerResults>) -> String {
         let (name, rows) = match self {
-            Self::Loads => ("Loads", results.map(|results| results.loads.len())),
+            Self::Loads => ("Loads", results.map(|results| results.loads().count())),
             Self::Vias => ("Vias", results.map(|results| results.vias.len())),
             Self::Problems => ("Problems", results.map(|results| results.problems.len())),
             Self::Mesh => ("Mesh", None),
@@ -51,8 +51,22 @@ struct Picked {
 }
 
 /// The share of the voltage of its supply that a load lacks.
-fn share_lost(load: &LoadResult) -> f64 {
-    load.lost_v() / (load.voltage_v + load.lost_v())
+fn share_lost(feed: &Feed) -> f64 {
+    feed.lost_v() / feed.supply_v
+}
+
+fn pin_text(pin: &PinResult) -> String {
+    format!("{}, {}", pin.label, milli(pin.current_a.abs(), "A"))
+}
+
+/// What each pin of a supply or a load carries.
+fn all_pins(port: &PortResult) -> String {
+    let side = |title: &str, pins: &[PinResult]| {
+        let pins: Vec<String> = pins.iter().map(pin_text).collect();
+        format!("{title}:\n{}", pins.join("\n"))
+    };
+    let back = port.minus.as_ref().map(|minus| side("Back", &minus.pins));
+    [side("There", &port.plus.pins)].into_iter().chain(back).collect::<Vec<_>>().join("\n")
 }
 
 fn percent(share: f64) -> String {
@@ -171,29 +185,36 @@ impl PcbImportPage {
             ("Lost there", "On the way from the supply, with the parts on it"),
             ("Lost back", "On the way back through ground"),
             ("In all", "Of the voltage of the supply"),
+            ("Busiest pin", "The one of its pins that carries the most. Point at it to see them all."),
             ("Heat", "What it turns into heat on the board"),
         ];
+        let loads: Vec<(usize, &PortResult, &Feed)> =
+            results.ports.iter().enumerate().filter_map(|(index, port)| Some((index, port, port.feed.as_ref()?))).collect();
         let mut picked = None;
         let limit = solved.config.limits.drop_v;
-        table(ui, "pcb_power:loads_table", &titles, &[90.0, 90.0, 75.0, 80.0, 85.0, 80.0, 70.0, 70.0], results.loads.len(), |ui, row, column| {
-            let load = &results.loads[row];
+        table(ui, "pcb_power:loads_table", &titles, &[80.0, 70.0, 65.0, 70.0, 75.0, 75.0, 60.0, 125.0, 60.0], loads.len(), |ui, row, column| {
+            let (index, load, feed) = loads[row];
             match column {
                 0 => {
                     let name = ui.selectable_label(false, &load.label);
                     if name.on_hover_text("Show it on the board").clicked() {
-                        let place = solved.config.loads.get(row).map(|load| &load.place);
-                        picked = place.and_then(|place| self.position_of(place, &load.net)).map(|at| Picked { at, via: None });
+                        picked = self.position_of(solved, index).map(|at| Picked { at, via: None });
                     }
                 }
-                1 => _ = ui.label(&load.net),
-                2 => _ = ui.label(milli(load.current_a, "A")),
+                1 => _ = ui.label(&load.plus.net),
+                2 => _ = ui.label(milli(-load.current_a, "A")),
                 3 => _ = ui.label(format!("{:.3} V", load.voltage_v)),
-                4 => _ = ui.label(milli(load.lost_out_v, "V")),
-                5 => _ = ui.label(if solved.has_return() { milli(load.lost_back_v, "V") } else { "not solved".to_owned() }),
+                4 => _ = ui.label(milli(feed.lost_out_v, "V")),
+                5 => _ = ui.label(if solved.has_return() { milli(feed.lost_back_v, "V") } else { "not solved".to_owned() }),
                 6 => match limit {
-                    Some(limit) => _ = ui::tone_label(ui, load_tone(load.lost_v() / limit), percent(share_lost(load))),
-                    None => _ = ui.label(percent(share_lost(load))),
+                    Some(limit) => _ = ui::tone_label(ui, load_tone(feed.lost_v() / limit), percent(share_lost(feed))),
+                    None => _ = ui.label(percent(share_lost(feed))),
                 },
+                7 => {
+                    if let Some(pin) = load.busiest_pin() {
+                        ui.label(pin_text(pin)).on_hover_text(all_pins(load));
+                    }
+                }
                 _ => _ = ui.label(if load.heat_w > 0.0 { milli(load.heat_w, "W") } else { "none".to_owned() }),
             }
         });
@@ -279,18 +300,19 @@ impl PcbImportPage {
             Problem::Drop { drop_v, limit_v, net } => {
                 (format!("{} lost along {net}, above {}", milli(*drop_v, "V"), milli(*limit_v, "V")), None)
             }
-            Problem::LoadDrop { load, limit_v } => {
-                let text = format!("{} lost on the way to {} and back, above {}", milli(load.lost_v(), "V"), load.label, milli(*limit_v, "V"));
-                let config = solved.config.loads.iter().find(|other| other.place.label() == load.label);
-                let at = config.and_then(|config| self.position_of(&config.place, &load.net));
+            Problem::LoadDrop { load, feed, limit_v } => {
+                let text = format!("{} lost on the way to {} and back, above {}", milli(feed.lost_v(), "V"), load.label, milli(*limit_v, "V"));
+                let index = solved.results.ports.iter().position(|port| port.label == load.label && port.feed.is_some());
+                let at = index.and_then(|index| self.position_of(solved, index));
                 (text, at.map(|at| Picked { at, via: None }))
             }
         }
     }
 
-    fn position_of(&self, place: &Place, net: &str) -> Option<[f64; 2]> {
-        match place {
-            Place::Pin(pin) => self.end_of_pin(net, pin).map(|End { position_m, .. }| position_m),
+    /// Of the first pin of a port.
+    fn position_of(&self, solved: &SolvedPower, port: usize) -> Option<[f64; 2]> {
+        match solved.config.ports.get(port)?.plus.first()? {
+            Place::Pin(pin) => self.end_of_pin(&solved.results.ports[port].plus.net, pin).map(|End { position_m, .. }| position_m),
             Place::Spot { position_m, .. } => Some(*position_m),
             Place::Part(_) => None,
         }
@@ -300,21 +322,24 @@ impl PcbImportPage {
 fn verdict_rows(solved: &SolvedPower) -> Vec<(&'static str, String)> {
     let results = &solved.results;
     let mut rows = Vec::new();
-    if let Some(load) = results.loads.iter().max_by(|a, b| share_lost(a).total_cmp(&share_lost(b))) {
+    if let Some((load, feed)) = results.loads().max_by(|(_, a), (_, b)| share_lost(a).total_cmp(&share_lost(b))) {
         rows.push(("Weakest load", load.label.clone()));
-        rows.push(("It gets", format!("{:.3} V, {} lost", load.voltage_v, percent(share_lost(load)))));
-        let amps: f64 = results.loads.iter().map(|load| load.current_a).sum();
+        rows.push(("It gets", format!("{:.3} V, {} lost", load.voltage_v, percent(share_lost(feed)))));
+        let amps: f64 = results.loads().map(|(load, _)| -load.current_a).sum();
         rows.push(("All loads", milli(amps, "A")));
-    } else if let [from, to, ..] = &results.terminals[..] {
-        rows.push(("Current", milli(from.current_a, "A")));
-        rows.push(("Voltage lost", milli(from.voltage_v - to.voltage_v, "V")));
-        rows.push(("Resistance", milli(results.resistance_ohm(0, 1), "Ω")));
+        // Also those of the supplies
+        let busiest = results.ports.iter().filter_map(PortResult::busiest_pin);
+        rows.extend(busiest.max_by(|a, b| a.current_a.abs().total_cmp(&b.current_a.abs())).map(|pin| ("Busiest pin", pin_text(pin))));
+    } else if let [port, ..] = &results.ports[..] {
+        rows.push(("Current", milli(port.current_a, "A")));
+        rows.push(("Voltage lost", milli(port.voltage_v, "V")));
+        rows.push(("Resistance", milli(results.resistance_ohm(0), "Ω")));
     }
     rows.push(("Lost in copper", format!("{}, {} of it in vias", milli(results.copper_w + results.vias_w, "W"), milli(results.vias_w, "W"))));
     if !results.parts.is_empty() {
         rows.push(("Lost in parts", milli(results.parts.iter().map(|part| part.power_w).sum(), "W")));
     }
-    let heat_of_loads: f64 = results.loads.iter().map(|load| load.heat_w).sum();
+    let heat_of_loads: f64 = results.ports.iter().map(|port| port.heat_w).sum();
     if heat_of_loads > 0.0 {
         rows.push(("Heat of loads", milli(heat_of_loads, "W")));
     }

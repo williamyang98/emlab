@@ -2,23 +2,26 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{HeatSourceId, TerminalId};
+use crate::{HeatSourceId, PortId};
 
-/// What is known about a terminal. The other quantity is a result.
+/// What is known about a port. The other quantity is a result.
+///
+/// For a single port that is the same question twice: twice the current has twice the voltage. With several, or if the
+/// copper warms up, it isn't. A supply holds its voltage whatever flows, and a load takes its current whatever is left.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Drive {
-    /// Held at this voltage (V), such as the output of a regulator, or 0 V where the current returns.
+    /// From its minus side to its plus side (V), such as the output of a regulator.
     Voltage(f64),
-    /// This much flows into the copper (A). What a load takes out is negative.
+    /// Into the copper at the plus side, and out of it at the minus side (A). What a load takes is negative.
     Current(f64),
 }
 
 /// The currents and voltages on a scene, the heat of its parts, and how it is cooled. Many can be solved with one mesh.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OperatingPoint {
-    /// No current flows through a terminal that isn't here.
-    pub drives: Vec<(TerminalId, Drive)>,
+    /// No current flows through a port that isn't here.
+    pub drives: Vec<(PortId, Drive)>,
     /// What parts give off by themselves (W).
     pub heat_w: Vec<(HeatSourceId, f64)>,
     /// `None` leaves out the temperature. Everything is then at 20 °C.

@@ -1,10 +1,10 @@
 //! Boards made up for this, whose results can be worked out by hand.
 
 use board_power::{
-    HeatConfig, HeatSource, JoinedBy, Limits, Load, Place, PowerConfig, PowerError, PowerResults, Problem, SeriesPart, Supply,
-    Terminal, analyze, mesh,
+    Drive, HeatConfig, HeatSource, JoinedBy, Limits, Place, Port, PortResult, PowerConfig, PowerError, PowerResults, Problem,
+    SeriesPart, Side, analyze, mesh,
 };
-use electrothermal_25d::TerminalId;
+use electrothermal_25d::PortId;
 use pcb_import::{CopperFeature, CopperLayer, DrillHole, FeatureRole, PcbBoard};
 use pcb_stackup::PcbStackup;
 
@@ -60,9 +60,9 @@ fn via(x_mm: f64, y_mm: f64, net: &str) -> DrillHole {
     }
 }
 
-/// What goes in comes out: at the terminals, in the copper, and to the air.
+/// What goes in comes out: at the ports, in the copper, and to the air.
 fn is_balanced(results: &PowerResults, own_heat_w: f64) {
-    let into_board: f64 = results.terminals.iter().map(|t| t.voltage_v * t.current_a).sum();
+    let into_board: f64 = results.ports.iter().map(|port| port.voltage_v * port.current_a).sum();
     is_near(results.total_w(), into_board, 1e-6, "power in the copper");
     if let Some(heat) = &results.heat {
         is_near(heat.to_air_w.iter().sum(), into_board + own_heat_w, 1e-3, "power to the air");
@@ -78,7 +78,7 @@ fn a_trace_with_a_via_adds_up() {
     // The spots take half of their size off each end, and the pads of the via about as much as its bends add
     let squares = (6.0 + 8f64.sqrt() + 4.0 + 8.0 - 0.3 - 0.6) / 0.34;
     let barrel = (1.6 + 2.0 * 0.035 + 0.035) * MM / (5.8e7 * std::f64::consts::PI * 0.28 * MM * 0.02 * MM);
-    is_near(results.resistance_ohm(0, 1), squares * PER_SQUARE + barrel, 0.03, "resistance");
+    is_near(results.resistance_ohm(0), squares * PER_SQUARE + barrel, 0.03, "resistance");
     assert_eq!(results.vias.len(), 1, "the ground vias carry nothing");
     is_near(results.vias[0].current_a, 1.0, 1e-6, "current in the via");
 }
@@ -120,7 +120,7 @@ fn warm_copper_loses_more_and_headroom_finds_the_limit() {
     let at = |amps: f64| analyze(&board, &PowerConfig::inject(amps, Place::pin("J1.1"), Place::pin("J2.1"))).unwrap();
     let results = at(3.0);
     is_balanced(&results, 0.0);
-    is_near(results.resistance_ohm(0, 1) / (34.0 * PER_SQUARE), 1.0 + 0.00393 * (results.heat.as_ref().unwrap().hottest.celsius - 20.0), 0.02, "warmer copper");
+    is_near(results.resistance_ohm(0) / (34.0 * PER_SQUARE), 1.0 + 0.00393 * (results.heat.as_ref().unwrap().hottest.celsius - 20.0), 0.02, "warmer copper");
     assert!(results.problems.is_empty(), "{:?}", results.problems);
 
     let headroom = results.headroom.unwrap();
@@ -217,12 +217,7 @@ fn a_loop_through_two_nets_and_a_part() {
     ];
     let pin = |name: &str| Place::pin(name);
     let config = PowerConfig {
-        terminals: vec![
-            Terminal::voltage(pin("J1.1"), 5.0),
-            Terminal::voltage(pin("J1.2"), 0.0),
-            Terminal::current(pin("U1.1"), -2.0),
-            Terminal::current(pin("U1.2"), 2.0),
-        ],
+        ports: vec![Port::supply(5.0, [pin("J1.1")], [pin("J1.2")]), Port::load(2.0, [pin("U1.1")], [pin("U1.2")])],
         parts: vec![SeriesPart { ends: [pin("FB1.1"), pin("FB1.2")], resistance_ohm: 0.05 }],
         limits: Limits { drop_v: Some(0.02), ..Limits::default() },
         heat: None,
@@ -230,16 +225,20 @@ fn a_loop_through_two_nets_and_a_part() {
     };
     let results = analyze(&board, &config).unwrap();
     is_balanced(&results, 0.0);
-    is_near(results.terminals[0].current_a, 2.0, 1e-6, "current of the supply");
+    let [supply, load] = &results.ports[..] else { panic!("{:?}", results.ports) };
+    is_near(supply.current_a, 2.0, 1e-6, "current of the supply");
     is_near(results.parts[0].drop_v, 0.1, 1e-6, "drop in the ferrite");
-    is_near(5.0 - results.terminals[2].voltage_v, 0.1 + 2.0 * 30.0 * PER_SQUARE, 0.01, "drop to the load");
-    is_near(results.terminals[3].voltage_v, 2.0 * 35.0 * PER_SQUARE, 0.01, "drop on the way back");
-    assert!(matches!(&results.problems[..], [Problem::Drop { net, .. }] if net == "GND"), "{:?}", results.problems);
+    is_near(5.0 - load.plus.voltage_v, 0.1 + 2.0 * 30.0 * PER_SQUARE, 0.01, "drop to the load");
+    is_near(load.minus.as_ref().unwrap().voltage_v, 2.0 * 35.0 * PER_SQUARE, 0.01, "drop on the way back");
+    assert!(matches!(&results.problems[..], [Problem::LoadDrop { load, .. }] if load.label == "U1.1"), "{:?}", results.problems);
 
     let mut open = config.clone();
     open.parts.clear();
-    let error = analyze(&board, &open).unwrap_err();
-    assert!(matches!(&error, PowerError::NoWayBack { terminal, .. } if terminal == "U1.1"), "{error}");
+    let error = analyze(&board, &open).unwrap_err().to_string();
+    assert!(error.contains("U1.1 is on VOUT, which no supply feeds"), "{error}");
+    // A current between two nets that nothing joins
+    let error = analyze(&board, &PowerConfig::inject(1.0, pin("J1.1"), pin("J1.2"))).unwrap_err();
+    assert!(matches!(&error, PowerError::NoWayBack { port, .. } if port == "J1.1"), "{error}");
 }
 
 #[test]
@@ -275,8 +274,8 @@ fn the_network_adds_up() {
     let (mut into, mut out_of) = (0.0, 0.0);
     for (node, &excess) in excess.iter().enumerate() {
         match layer.joined_by(node) {
-            Some(JoinedBy::Terminal(TerminalId(0))) => into -= excess,
-            Some(JoinedBy::Terminal(TerminalId(1))) => out_of += excess,
+            Some(JoinedBy::Port(PortId(0), Side::Plus)) => into -= excess,
+            Some(JoinedBy::Port(PortId(0), Side::Minus)) => out_of += excess,
             Some(other) => panic!("{other:?}"),
             None => assert!(excess.abs() < 1e-5, "{excess} A is left at {:?}", layer.grid.position(node)),
         }
@@ -320,12 +319,20 @@ fn strips(nets: &[&str]) -> PcbBoard {
     board
 }
 
-fn load(pin: &str, amps: f64, back: &str) -> Load {
-    Load { place: Place::pin(pin), amps, back: Some(Place::pin(back)), heats_board: false }
+fn pins<const N: usize>(names: [&str; N]) -> [Place; N] {
+    names.map(Place::pin)
 }
 
-fn supply(pin: &str, volts: f64, back: &str) -> Supply {
-    Supply { place: Place::pin(pin), volts, back: Some(Place::pin(back)) }
+fn load(pin: &str, amps: f64, back: &str) -> Port {
+    Port::load(amps, pins([pin]), pins([back]))
+}
+
+fn supply(pin: &str, volts: f64, back: &str) -> Port {
+    Port::supply(volts, pins([pin]), pins([back]))
+}
+
+fn without_heat(ports: Vec<Port>) -> PowerConfig {
+    PowerConfig { ports, heat: None, ..PowerConfig::default() }
 }
 
 /// 1 on its own supply, and 2 behind a part from 3, both back through the same ground.
@@ -333,25 +340,27 @@ fn supply(pin: &str, volts: f64, back: &str) -> Supply {
 fn supplies_feed_their_loads_and_get_the_current_back() {
     let board = strips(&["GND", "3V3", "5V", "5V_IN"]);
     let config = PowerConfig {
-        supplies: vec![supply("A.3", 5.0, "A.0"), supply("A.1", 3.3, "A.0")],
-        loads: vec![load("B.1", 1.0, "B.0"), load("A.2", 0.5, "B.0")],
         parts: vec![SeriesPart { ends: [Place::pin("B.3"), Place::pin("B.2")], resistance_ohm: 0.1 }],
         limits: Limits { drop_v: Some(0.06), ..Limits::default() },
-        heat: None,
-        ..PowerConfig::default()
+        ..without_heat(vec![supply("A.3", 5.0, "A.0"), supply("A.1", 3.3, "A.0"), load("B.1", 1.0, "B.0"), load("A.2", 0.5, "B.0")])
     };
     let results = analyze(&board, &config).unwrap();
     is_balanced(&results, 0.0);
     let strip = 35.0 * PER_SQUARE;
-    let [of_3v3, of_5v] = &results.loads[..] else { panic!("{:?}", results.loads) };
+    let loads: Vec<_> = results.loads().collect();
+    let [(at_3v3, of_3v3), (_, of_5v)] = loads[..] else { panic!("{loads:?}") };
     assert_eq!((of_3v3.supply, of_5v.supply), (1, 0));
     is_near(of_3v3.lost_out_v, strip, 2e-3, "3.3 V, out");
     // Both currents share the ground
     is_near(of_3v3.lost_back_v, 1.5 * strip, 2e-3, "3.3 V, back");
-    is_near(of_3v3.voltage_v, 3.3 - 2.5 * strip, 1e-4, "3.3 V, at the load");
+    is_near(at_3v3.voltage_v, 3.3 - 2.5 * strip, 1e-4, "3.3 V, at the load");
     is_near(of_5v.lost_out_v, 0.5 * (2.0 * strip + 0.1), 2e-3, "5 V, out");
-    is_near(results.supplies[0].current_a, 0.5, 1e-6, "from 5 V");
-    is_near(results.supplies[1].current_a, 1.0, 1e-6, "from 3.3 V");
+    is_near(results.ports[0].current_a, 0.5, 1e-6, "from 5 V");
+    is_near(results.ports[1].current_a, 1.0, 1e-6, "from 3.3 V");
+    // Two that return at the same pin each have their own current there
+    let back = |port: &PortResult| port.minus.as_ref().unwrap().pins[0].current_a;
+    is_near(back(at_3v3), 1.0, 1e-6, "back from 3.3 V");
+    is_near(back(&results.ports[3]), 0.5, 1e-6, "back from 5 V");
     let over: Vec<&str> = results.problems.iter().filter_map(|problem| match problem {
         Problem::LoadDrop { load, .. } => Some(load.label.as_str()),
         _ => None,
@@ -359,50 +368,99 @@ fn supplies_feed_their_loads_and_get_the_current_back() {
     assert_eq!(over, ["A.2"], "{:?}", results.problems);
 }
 
+/// Two supplies far apart on one ground. Each has its voltage against its own return, whatever is lost between these.
+#[test]
+fn a_supply_does_not_see_the_ground_of_another() {
+    let board = strips(&["GND", "3V3", "5V"]);
+    let ports = vec![supply("A.1", 3.3, "A.0"), supply("B.2", 5.0, "B.0"), load("B.1", 2.0, "B.0"), load("A.2", 1.0, "B.0")];
+    let results = analyze(&board, &without_heat(ports)).unwrap();
+    is_balanced(&results, 0.0);
+    is_near(results.ports[1].voltage_v, 5.0, 1e-9, "second supply");
+    is_near(results.ports[1].minus.as_ref().unwrap().voltage_v, 2.0 * 35.0 * PER_SQUARE, 2e-3, "its ground");
+    is_near(results.ports[3].voltage_v, 5.0 - 35.0 * PER_SQUARE, 1e-5, "its load");
+}
+
+/// With all of its pins, a chip gets more than with one, and the closer pin carries more.
+#[test]
+fn a_load_can_have_several_pins() {
+    let mut board = strips(&["GND", "3V3"]);
+    for (pin, y) in [("2", 5.0), ("3", 2.0)] {
+        board.layers[0].features.push(pad(("B", pin), [20.0, y], [21.0, y + 1.0], ["GND", "3V3"][usize::from(pin == "2")]));
+    }
+    let lost = |plus: Vec<Place>, minus: Vec<Place>| {
+        let results = analyze(&board, &without_heat(vec![supply("A.1", 3.3, "A.0"), Port::load(1.0, plus, minus)])).unwrap();
+        is_balanced(&results, 0.0);
+        results.ports[1].clone()
+    };
+    let one = lost(pins(["B.1"]).into(), pins(["B.0"]).into());
+    let all = lost(pins(["B.1", "B.2"]).into(), pins(["B.0", "B.3"]).into());
+    assert_eq!((one.label.as_str(), all.label.as_str()), ("B.1", "B.1 +1"));
+    is_near(one.feed.unwrap().lost_v(), 2.0 * 35.0 * PER_SQUARE, 2e-3, "one pin");
+    // The chip joins its two pins, so nothing gets to the one that is further away
+    is_near(all.feed.unwrap().lost_v(), 2.0 * 17.0 * PER_SQUARE, 2e-3, "two pins");
+    println!("{:?}", all.pins().collect::<Vec<_>>());
+    assert!(all.plus.pins[0].current_a.abs() < 1e-6);
+    assert_eq!(all.busiest_pin().map(|pin| (1e6 * pin.current_a.abs()).round()), Some(1e6));
+}
+
 #[test]
 fn a_load_can_heat_the_board() {
     let board = strips(&["GND", "3V3"]);
-    let chip = Load { heats_board: true, ..load("B.1", 0.2, "B.0") };
-    let config = PowerConfig { supplies: vec![supply("A.1", 3.3, "A.0")], loads: vec![chip], ..PowerConfig::default() };
+    let chip = Port { heats_board: true, ..load("B.1", 0.2, "B.0") };
+    let config = PowerConfig { ports: vec![supply("A.1", 3.3, "A.0"), chip], ..PowerConfig::default() };
     let results = analyze(&board, &config).unwrap();
-    is_near(results.loads[0].heat_w, 0.66, 1e-9, "heat of the load");
+    is_near(results.ports[1].heat_w, 0.66, 1e-9, "heat of the load");
     is_balanced(&results, 0.66);
     // It goes into all pads of the part
     let [x, _] = results.heat.unwrap().hottest.position_m;
     assert!(x > 37.0 * MM, "{x}");
-    assert!(results.headroom.is_some_and(|headroom| headroom.is_finite()) || results.vias.is_empty());
 }
 
 #[test]
 fn a_circuit_that_makes_no_sense_is_refused() {
     let board = strips(&["GND", "3V3", "5V"]);
-    let config = |supplies: Vec<Supply>, loads: Vec<Load>| PowerConfig { supplies, loads, heat: None, ..PowerConfig::default() };
-    let good = supply("A.1", 3.3, "A.0");
-    let ideal = Supply { back: None, ..good.clone() };
-    for (config, why) in [
-        (config(vec![good.clone()], vec![load("B.2", 1.0, "B.0")]), "which no supply feeds"),
-        (config(vec![good.clone(), supply("B.1", 3.3, "B.0")], vec![]), "both feed 3V3"),
-        (config(vec![supply("A.1", 3.3, "B.1")], vec![]), "which it feeds itself"),
-        (config(vec![ideal.clone()], vec![load("B.1", 1.0, "B.0")]), "doesn't lead back"),
-        (config(vec![Supply { place: Place::Part("A".into()), ..ideal.clone() }], vec![]), "whole part"),
-        (config(vec![], vec![load("B.1", 1.0, "B.0")]), "no supply"),
+    let good = || supply("A.1", 3.3, "A.0");
+    let ideal = || Port::supply(3.3, pins(["A.1"]), []);
+    let alone = || Port::load(1.0, pins(["B.1"]), []);
+    for (ports, why) in [
+        (vec![good(), load("B.2", 1.0, "B.0")], "which no supply feeds"),
+        (vec![good(), supply("B.1", 3.3, "B.0")], "both feed 3V3"),
+        (vec![ideal(), load("B.1", 1.0, "B.0")], "doesn't lead back"),
+        (vec![good(), alone()], "has no return, but its supply A.1 has one"),
+        (vec![good(), load("B.1", 1.0, "B.2")], "doesn't lead back"),
+        (vec![Port::supply(3.3, pins(["A.1", "A.2"]), [])], "one side of a port has one net"),
+        (vec![supply("A.1", 3.3, "A.1")], "on both sides"),
+        (vec![Port::supply(3.3, [Place::Part("A".into())], [])], "whole part"),
+        (vec![load("B.1", 1.0, "B.0")], "no supply"),
+        (vec![Port::supply(3.3, [], [])], "a pin at its plus side"),
     ] {
-        let error = analyze(&board, &config).unwrap_err().to_string();
+        let error = analyze(&board, &without_heat(ports)).unwrap_err().to_string();
         println!("{error}");
         assert!(error.contains(why), "{error}");
     }
     // Without a return, only what is lost on the way there
-    let alone = Load { back: None, ..load("B.1", 1.0, "B.0") };
-    let results = analyze(&board, &config(vec![ideal], vec![alone])).unwrap();
-    is_near(results.loads[0].lost_v(), 35.0 * PER_SQUARE, 2e-3, "one way");
+    let results = analyze(&board, &without_heat(vec![ideal(), alone()])).unwrap();
+    is_near(results.ports[1].feed.unwrap().lost_v(), 35.0 * PER_SQUARE, 2e-3, "one way");
+}
+
+/// Between two places on one net it is the same question whether the voltage or the current is given.
+#[test]
+fn a_probe_can_give_a_voltage() {
+    let board = strips(&["GND"]);
+    let probe = |drive: Drive| Port { drive, ..Port::load(0.0, pins(["A.0"]), pins(["B.0"])) };
+    let config = |drive| PowerConfig { limits: Limits { drop_v: Some(0.01), ..Limits::default() }, ..without_heat(vec![probe(drive)]) };
+    let by_voltage = analyze(&board, &config(Drive::Voltage(0.0172))).unwrap();
+    let by_current = analyze(&board, &config(Drive::Current(1.0))).unwrap();
+    is_near(by_voltage.resistance_ohm(0), 35.0 * PER_SQUARE, 2e-3, "by voltage");
+    is_near(by_voltage.resistance_ohm(0), by_current.resistance_ohm(0), 1e-9, "by both");
+    assert!(matches!(&by_current.problems[..], [Problem::Drop { net, .. }] if net == "GND"), "{:?}", by_current.problems);
 }
 
 /// It has the same resistors as the result, and needs no currents.
 #[test]
 fn the_mesh_is_there_before_the_result() {
     let board = strips(&["GND", "3V3"]);
-    let loads = vec![load("B.1", 1.0, "B.0")];
-    let config = PowerConfig { supplies: vec![supply("A.1", 3.3, "A.0")], loads, heat: None, ..PowerConfig::default() };
+    let config = without_heat(vec![supply("A.1", 3.3, "A.0"), load("B.1", 1.0, "B.0")]);
     let mesh = mesh(&board, &config).unwrap();
     let results = analyze(&board, &config).unwrap();
     assert_eq!(mesh.layers.len(), results.layers.len());

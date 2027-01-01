@@ -29,8 +29,8 @@ use board_power::{AnalyzePower, Drive, HeatConfig, Limits, MeshPower, Place, Pow
 use map::{Pictures, PowerMap};
 use mesh_view::MeshPart;
 use outcome::ResultTab;
-use setup::{Circuit, Click, Row, Task, path_terminals};
-use pcb_import::{PcbBoard, Polarity};
+use setup::{Circuit, Click, Row, Task, label_of, path_port};
+use pcb_import::{PcbBoard, Polarity, path::part_of};
 
 /// The size of a place on the copper that isn't a pin (metres), such as the tip of a probe.
 const SPOT_M: f64 = 0.5e-3;
@@ -59,6 +59,16 @@ impl End {
             Place::Pin(name) | Place::Part(name) => name.clone(),
             Place::Spot { position_m: [x, y], .. } => format!("({:.2}, {:.2}) mm", x * 1e3, y * 1e3),
         }
+    }
+
+    /// `U4` of the pin `U4.29`.
+    fn part(&self) -> Option<&str> {
+        if let Place::Pin(pin) = &self.place { Some(part_of(pin)) } else { None }
+    }
+
+    /// Whether both are of one part, and on one net.
+    fn is_beside(&self, other: &Self) -> bool {
+        self.part().is_some() && self.part() == other.part() && self.net == other.net
     }
 }
 
@@ -131,9 +141,12 @@ struct MeshOfChoice {
 /// A config with only what its mesh depends on. Currents and voltages don't change it.
 fn mesh_key(config: &PowerConfig) -> PowerConfig {
     let mut key = PowerConfig { heat: None, limits: Limits::default(), ..config.clone() };
-    key.terminals.iter_mut().for_each(|terminal| terminal.drive = Drive::Voltage(0.0));
-    key.supplies.iter_mut().for_each(|supply| supply.volts = 0.0);
-    key.loads.iter_mut().for_each(|load| (load.amps, load.heats_board) = (0.0, false));
+    for port in &mut key.ports {
+        // It still has to be known which of them feed the others
+        let is_load = matches!(port.drive, Drive::Current(amps) if amps <= 0.0);
+        port.drive = if is_load { Drive::Current(0.0) } else { Drive::Voltage(0.0) };
+        port.heats_board = false;
+    }
     key.parts.iter_mut().for_each(|part| part.resistance_ohm = 1.0);
     key
 }
@@ -141,7 +154,7 @@ fn mesh_key(config: &PowerConfig) -> PowerConfig {
 impl SolvedPower {
     /// Whether the way back through ground was solved too.
     fn has_return(&self) -> bool {
-        self.config.supplies.iter().any(|supply| supply.back.is_some())
+        self.config.ports.iter().any(|port| !port.minus.is_empty())
     }
 }
 
@@ -277,7 +290,7 @@ impl PowerTab {
     fn title(&self) -> String {
         let name = |end: &Option<End>| end.as_ref().map_or_else(String::new, End::name);
         if self.task == Task::Loads {
-            let from: Vec<String> = self.circuit.supplies.iter().map(|row| row.end.name()).collect();
+            let from: Vec<String> = self.circuit.supplies.iter().map(|row| label_of(&row.pins)).collect();
             return format!("{} from {}", count(self.circuit.loads.len(), "load"), from.join(", "));
         }
         format!("{} to {}", name(&self.ends[0]), name(&self.ends[1]))
@@ -311,7 +324,7 @@ impl PowerTab {
         let mut config = self.settings.clone();
         match self.task {
             Task::Loads => self.circuit.add_to(&mut config),
-            Task::Path => config.terminals = path_terminals(&self.ends, self.given, self.amps, self.volts),
+            Task::Path => config.ports = path_port(&self.ends, self.given, self.amps, self.volts).into_iter().collect(),
         }
         config
     }
@@ -319,7 +332,7 @@ impl PowerTab {
     /// What the mesh is for. `None` until there is a place.
     fn mesh_config(&self) -> Option<PowerConfig> {
         let config = self.config();
-        (self.has_nets && !(config.terminals.is_empty() && config.supplies.is_empty())).then(|| mesh_key(&config))
+        (self.has_nets && !config.ports.is_empty()).then(|| mesh_key(&config))
     }
 
     /// The mesh of what is chosen now, or why there is none. `None` while it is made, or nothing is chosen.
@@ -466,12 +479,16 @@ impl PcbImportPage {
             };
             return Some(does.to_owned());
         }
-        let name = |row: Row| power.circuit.end_of(row).map_or_else(String::new, End::name);
+        let name = |row: Row| label_of(power.circuit.pins_of(row));
         match power.circuit.what_click_does(end) {
             Click::AddSupply => Some("click: a supply feeds it here".to_owned()),
             Click::AddLoad => Some("click: a load".to_owned()),
             Click::Select(_) => Some("click to select".to_owned()),
-            Click::ReturnOf(row) => Some(format!("click: return of {}", name(row))),
+            Click::AddPin(row) => Some(format!("click: one more pin of {}", name(row))),
+            Click::RemovePin(_) => Some("click: leave this pin out".to_owned()),
+            Click::ReturnTo(row) => Some(format!("click: return of {}", name(row))),
+            Click::AddReturn(row) => Some(format!("click: one more return of {}", name(row))),
+            Click::RemoveReturn(_) => Some("click: leave this return out".to_owned()),
             Click::Nothing => None,
         }
     }
@@ -494,12 +511,9 @@ impl PcbImportPage {
                 format!(". Current in: {}, out: {}", name(0), name(1))
             }
             Task::Loads => {
-                let names = |ends: Vec<&End>| match &ends[..] {
-                    [] => "none yet".to_owned(),
-                    ends => ends.iter().map(|end| end.name()).collect::<Vec<_>>().join(", "),
-                };
+                let names = |rows: Vec<String>| if rows.is_empty() { "none yet".to_owned() } else { rows.join(", ") };
                 let Circuit { supplies, loads, .. } = &self.power.circuit;
-                let (supplies, loads) = (supplies.iter().map(|row| &row.end), loads.iter().map(|row| &row.end));
+                let (supplies, loads) = (supplies.iter().map(|row| label_of(&row.pins)), loads.iter().map(|row| label_of(&row.pins)));
                 format!(". Supplies: {}. Loads: {}", names(supplies.collect()), names(loads.collect()))
             }
         };

@@ -67,7 +67,7 @@ impl Mesher25d {
 /// A scene as networks of conductances, which can be looked at before anything is solved.
 #[derive(Clone, Debug)]
 pub struct DiscreteScene25d {
-    /// `None` if no net has a terminal or a resistor.
+    /// `None` if no net has a port or a resistor.
     pub electrical: Option<ElectricalMesh>,
     /// `None` without [`Mesher25d::heat_cell_m`].
     pub thermal: Option<ThermalMesh>,

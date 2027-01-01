@@ -13,7 +13,7 @@ mod solve;
 use planar_shapes::PlanarShape;
 use serde::{Deserialize, Serialize};
 
-pub(crate) use mesh::{LinkPlace, Mesh};
+pub(crate) use mesh::{LinkPlace, Mesh, Sets};
 pub(crate) use solve::{SolveError, Solver};
 
 /// Nodes in a uniform grid, which all sheets share. Each stands for the square of one cell around it.
@@ -135,6 +135,10 @@ pub(crate) struct Network {
     pub sheets: Vec<Sheet>,
     pub posts: Vec<Post>,
     pub links: Vec<PostLink>,
+    /// Posts that are joined outside of all sheets, such as by the chip that they are the pins of.
+    pub joins: Vec<[usize; 2]>,
+    /// For that many posts from the first, [`Mesh::around`] is made.
+    pub watched: usize,
     pub between: Vec<Between>,
     pub exposed: Vec<Exposed>,
 }

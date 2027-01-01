@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use super::{barrels_on, coverage::covered, footprint_of, grid_over};
 use crate::{
-    BarrelId, Contact, ContinuousScene25d, ElectrothermalError, JoinedBy, LayerId, NetId, ResistorId, TerminalId,
+    BarrelId, Contact, ContinuousScene25d, ElectrothermalError, JoinedBy, LayerId, NetId, PortId, ResistorId, Side,
     network::{self, Footprint, Grid, Mesh, Network, Post, PostLink, Sheet},
 };
 
@@ -36,7 +36,7 @@ pub(crate) enum LinkOf {
     Resistor(ResistorId),
 }
 
-/// All nets that have a terminal or a resistor, as resistors from cell to cell.
+/// All nets that have a port or a resistor, as resistors from cell to cell.
 #[derive(Clone, Debug)]
 pub struct ElectricalMesh {
     pub grid: Grid,
@@ -44,8 +44,10 @@ pub struct ElectricalMesh {
     pub(crate) mesh: Mesh,
     /// By [`PostLink`].
     pub(crate) link_ofs: Vec<LinkOf>,
-    /// What each post is of. The terminals come first, in their order.
+    /// What each post is of. Those of the ports come first, in the order of [`Self::pins`].
     pub(crate) post_ofs: Vec<JoinedBy>,
+    /// The contacts of all ports, where the last number is the place of a contact on its side.
+    pub(crate) pins: Vec<(PortId, Side, usize)>,
     /// Those of a net that is here.
     pub(crate) barrels: Vec<BarrelId>,
 }
@@ -54,7 +56,7 @@ impl ElectricalMesh {
     pub(super) fn new(scene: &ContinuousScene25d, cell_m: f64) -> Result<Option<Self>, ElectrothermalError> {
         scope::scope!("ElectricalMesh::new");
         let ends = || scene.resistors().iter().flat_map(|resistor| &resistor.ends);
-        let contacts: Vec<&Contact> = scene.terminals().iter().map(|terminal| &terminal.contact).chain(ends()).collect();
+        let contacts: Vec<&Contact> = scene.ports().iter().flat_map(|port| port.contacts()).chain(ends()).collect();
         let mut nets: Vec<NetId> = contacts.iter().map(|contact| contact.net).collect();
         nets.sort_unstable();
         nets.dedup();
@@ -64,7 +66,7 @@ impl ElectricalMesh {
         let index_of = |net: Option<NetId>| net.and_then(|net| nets.binary_search(&net).ok());
         let order: Vec<LayerId> = scene.sheets().map(|(id, _)| id).collect();
         let Some((min, max)) = scene.bounds_of(|net| index_of(net).is_some()) else {
-            let names = scene.terminals().iter().map(|terminal| &terminal.name);
+            let names = scene.ports().iter().map(|port| &port.name);
             let first = names.chain(scene.resistors().iter().map(|resistor| &resistor.name)).next();
             return Err(ElectrothermalError::NotOnCopper(first.cloned().unwrap_or_default()));
         };
@@ -104,7 +106,14 @@ impl ElectricalMesh {
             let pads = contact.pads.iter().filter_map(|(layer, shape)| on_sheet(contact.net, *layer, Footprint::Area(shape.clone())));
             posts.push(Post { contacts: pads.collect() });
         }
-        let mut post_ofs: Vec<JoinedBy> = (0..scene.terminals().len()).map(|k| JoinedBy::Terminal(TerminalId(k as u32))).collect();
+        let mut pins = Vec::new();
+        for (index, port) in scene.ports().iter().enumerate() {
+            let of_side = |side| (0..port.side(side).len()).map(move |contact| (PortId(index as u32), side, contact));
+            pins.extend(Side::BOTH.into_iter().flat_map(of_side));
+        }
+        // The part joins the pins of a side
+        let joins = (1..pins.len()).filter(|&k| pins[k].2 > 0).map(|k| [k - 1, k]).collect();
+        let mut post_ofs: Vec<JoinedBy> = pins.iter().map(|&(port, side, _)| JoinedBy::Port(port, side)).collect();
         let (mut links, mut link_ofs) = (Vec::new(), Vec::new());
         for (index, resistor) in scene.resistors().iter().enumerate() {
             let (id, first) = (ResistorId(index as u32), post_ofs.len());
@@ -130,17 +139,18 @@ impl ElectricalMesh {
             }
         }
 
-        let mesh = Mesh::new(&Network { grid, sheets: conducting, posts, links, between: Vec::new(), exposed: Vec::new() });
+        let mesh = Mesh::new(&Network { grid, sheets: conducting, posts, links, joins, watched: pins.len(), between: vec![], exposed: vec![] });
         for (post, of) in post_ofs.iter().enumerate().take(contacts.len()) {
             if !mesh.touches(post).contains(&true) {
                 let name = match of {
-                    JoinedBy::Resistor(id) => &scene.resistors()[id.index()].name,
-                    _ => &scene.terminals()[post].name,
+                    JoinedBy::Resistor(id) => scene.resistors()[id.index()].name.clone(),
+                    JoinedBy::Port(id, _) => scene.ports()[id.index()].name.clone(),
+                    JoinedBy::Barrel(_) => String::new(),
                 };
-                return Err(ElectrothermalError::NotOnCopper(name.clone()));
+                return Err(ElectrothermalError::NotOnCopper(name));
             }
         }
-        Ok(Some(Self { grid, sheets, mesh, link_ofs, post_ofs, barrels }))
+        Ok(Some(Self { grid, sheets, mesh, link_ofs, post_ofs, pins, barrels }))
     }
 
     /// How many nodes there are, and how many resistors between them.

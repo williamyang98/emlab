@@ -4,9 +4,10 @@ use std::collections::HashMap;
 
 use crate::{
     BarrelState, Cooling, DiscreteScene25d, Drive, ElectricalMesh, ElectrothermalError, Hottest, JoinedBy, Material25d,
-    OperatingPoint, Resistors, SheetMap, Solution25d, Stretch, Temperatures, TerminalState, ThermalMesh,
+    OperatingPoint, PortState, Resistors, SheetMap, Side, SideState, Solution25d, Stretch, Temperatures, ThermalMesh,
     mesher::LinkOf,
-    network::{LinkPlace, Mesh, SolveError, Solver},
+    network::{LinkPlace, Mesh, Solver},
+    ports::{self, DrivenPort, PinOfPort},
 };
 
 /// The temperature has settled when no place changes by more than this (K).
@@ -36,7 +37,7 @@ struct Heated {
 
 struct Electrical {
     solver: Solver,
-    held: Vec<u32>,
+    /// The unknowns of the ports that are driven.
     driven: Vec<u32>,
     /// Whether it was last factorised with everything at 20 °C.
     is_cold: bool,
@@ -45,7 +46,6 @@ struct Electrical {
 struct Thermal {
     solver: Solver,
     to_air_w_m2k: [f64; 2],
-    conductances: Vec<f64>,
 }
 
 /// The voltages, by unknown, and what they come from.
@@ -53,6 +53,8 @@ struct Flow {
     voltages: Vec<f64>,
     /// Of each link of the mesh, at its temperature (S).
     conductances: Vec<f64>,
+    /// The current of each of [`OperatingPoint::drives`] (A).
+    port_a: Vec<f64>,
 }
 
 impl Flow {
@@ -78,11 +80,11 @@ struct Rises {
 
 impl DiscreteScene25d {
     /// The sheets with their resistors as they are without any current: all at 0 V and 20 °C. Copper that isn't connected to
-    /// a terminal is there too.
+    /// a port is there too.
     pub fn sheets_at_rest(&self) -> Vec<SheetMap> {
         let Some(electrical) = &self.electrical else { return Vec::new() };
         let conductances = electrical.mesh.links.iter().map(|link| link.conductance).collect();
-        sheet_maps(&Flow { voltages: vec![0.0; electrical.mesh.unknowns()], conductances }, electrical, None)
+        sheet_maps(&Flow { voltages: vec![0.0; electrical.mesh.unknowns()], conductances, port_a: vec![] }, electrical, None)
     }
 }
 
@@ -120,10 +122,10 @@ impl SceneSolver25d {
             Drive::Voltage(value) | Drive::Current(value) => value.is_finite(),
         };
         check(point.drives.iter().all(is_finite), "voltages and currents have to be numbers")?;
-        let mut terminals: Vec<_> = point.drives.iter().map(|(id, _)| *id).collect();
-        terminals.sort_unstable();
-        check(terminals.last().is_none_or(|id| id.index() < scene.terminals().len()), "it has a terminal that isn't in the scene")?;
-        check(terminals.windows(2).all(|pair| pair[0] != pair[1]), "a terminal can't have two voltages or currents")?;
+        let mut ports: Vec<_> = point.drives.iter().map(|(id, _)| *id).collect();
+        ports.sort_unstable();
+        check(ports.last().is_none_or(|id| id.index() < scene.ports().len()), "it has a port that isn't in the scene")?;
+        check(ports.windows(2).all(|pair| pair[0] != pair[1]), "a port can't have two voltages or currents")?;
         check(point.heat_w.iter().all(|(_, power)| power.is_finite()), "the power of a part has to be a number")?;
         check(
             point.heat_w.iter().all(|(id, _)| id.index() < scene.heat_sources().len()),
@@ -140,31 +142,14 @@ impl SceneSolver25d {
     fn flow(&mut self, point: &OperatingPoint, rises: Option<(f64, &[f64])>) -> Result<Option<Flow>, ElectrothermalError> {
         let Some(electrical) = &self.mesh.electrical else { return Ok(None) };
         let mesh = &electrical.mesh;
-        let scene = &self.mesh.scene;
-        let name = |id: crate::TerminalId| scene.terminals()[id.index()].name.clone();
-
-        let mut held: Vec<(u32, f64, crate::TerminalId)> = Vec::new();
-        let mut driven = Vec::new();
-        let mut sources = vec![0.0; mesh.unknowns()];
-        for &(id, drive) in &point.drives {
-            let unknown = mesh.at_post(id.index());
-            match drive {
-                Drive::Current(amps) => {
-                    driven.push(unknown);
-                    sources[unknown as usize] += amps;
-                }
-                Drive::Voltage(volts) => match held.iter().find(|(other, ..)| *other == unknown) {
-                    Some((_, other, _)) if *other != volts => {
-                        let reason = format!("'{}' can't be at {volts} V and {other} V", name(id));
-                        return Err(ElectrothermalError::InvalidPoint(reason));
-                    }
-                    Some(_) => {}
-                    None => held.push((unknown, volts, id)),
-                },
-            }
-        }
-        let volts: Vec<f64> = held.iter().map(|(_, volts, _)| *volts).collect();
-        let held: Vec<u32> = held.iter().map(|(unknown, ..)| *unknown).collect();
+        let port = |&(id, drive): &(crate::PortId, Drive)| {
+            let at = |side: Side| Some(mesh.at_post(electrical.pins.iter().position(|pin| *pin == (id, side, 0))?));
+            Some(DrivenPort { id, plus: at(Side::Plus)?, minus: at(Side::Minus), drive })
+        };
+        let ports: Vec<DrivenPort> = point.drives.iter().filter_map(port).collect();
+        let mut driven: Vec<u32> = ports.iter().flat_map(|port| [port.plus].into_iter().chain(port.minus)).collect();
+        driven.sort_unstable();
+        driven.dedup();
 
         let mut conductances: Vec<f64> = mesh.links.iter().map(|link| link.conductance).collect();
         if let Some((ambient_c, rises)) = rises {
@@ -177,26 +162,21 @@ impl SceneSolver25d {
         }
         let is_cold = rises.is_none();
         match &mut self.electrical {
-            Some(last) if last.held == held && last.driven == driven => {
+            Some(last) if last.driven == driven => {
                 if !(is_cold && last.is_cold) {
                     last.solver.update(mesh, &conductances)?;
                     last.is_cold = is_cold;
                 }
             }
             last => {
-                let solver = Solver::new(mesh, &conductances, vec![0.0; mesh.unknowns()], &held, &driven)?;
-                *last = Some(Electrical { solver, held, driven, is_cold });
+                let solver = Solver::new(mesh, &conductances, vec![0.0; mesh.unknowns()], &driven)?;
+                *last = Some(Electrical { solver, driven, is_cold });
             }
         }
         let Some(Electrical { solver, .. }) = &self.electrical else { return Ok(None) };
-        let voltages = solver.solve(mesh, &conductances, &volts, &sources).map_err(|error| match error {
-            SolveError::Unbalanced { unknown, excess } => {
-                let first = point.drives.iter().find(|(id, _)| mesh.at_post(id.index()) == unknown);
-                ElectrothermalError::Unbalanced { terminal: first.map_or_else(String::new, |(id, _)| name(*id)), excess_a: excess }
-            }
-            other => other.into(),
-        })?;
-        Ok(Some(Flow { voltages, conductances }))
+        let name = |id: crate::PortId| self.mesh.scene.ports()[id.index()].name.clone();
+        let (voltages, port_a) = ports::solve(mesh, solver, &ports, name)?;
+        Ok(Some(Flow { voltages, conductances, port_a }))
     }
 
     fn settle(
@@ -210,8 +190,8 @@ impl SceneSolver25d {
         if self.thermal.as_ref().is_none_or(|last| last.to_air_w_m2k != to_air) {
             let conductances: Vec<f64> = mesh.mesh.links.iter().map(|link| link.conductance).collect();
             let leaks = mesh.mesh.exposed_m2.iter().map(|[top, bottom]| top * to_air[0] + bottom * to_air[1]).collect();
-            let solver = Solver::new(&mesh.mesh, &conductances, leaks, &[], &[])?;
-            self.thermal = Some(Thermal { solver, to_air_w_m2k: to_air, conductances });
+            let solver = Solver::new(&mesh.mesh, &conductances, leaks, &[])?;
+            self.thermal = Some(Thermal { solver, to_air_w_m2k: to_air });
         }
         let mut given = vec![0.0; mesh.mesh.unknowns()];
         for &(id, power) in &point.heat_w {
@@ -225,8 +205,8 @@ impl SceneSolver25d {
             if let (Some(flow), Some(electrical), Some(mesh)) = (&flow, &self.mesh.electrical, &self.mesh.thermal) {
                 add_losses(&mut sources, flow, electrical, mesh, &self.heated);
             }
-            let (Some(thermal), Some(mesh)) = (&self.thermal, &self.mesh.thermal) else { unreachable!("made above") };
-            let next = thermal.solver.solve(&mesh.mesh, &thermal.conductances, &[], &sources)?;
+            let Some(thermal) = &self.thermal else { unreachable!("made above") };
+            let next = thermal.solver.solve(&[sources]).remove(0);
             let change = next.iter().zip(&rises).map(|(a, b)| (a - b).abs()).filter(|c| c.is_finite()).fold(0.0, f64::max);
             rises = next;
             if change < SETTLED_K || flow.is_none() {
@@ -247,7 +227,7 @@ impl SceneSolver25d {
     fn solution(&self, point: &OperatingPoint, flow: Option<&Flow>, rises: Option<&Rises>) -> Solution25d {
         let scene = &self.mesh.scene;
         let mut solution = Solution25d {
-            terminals: vec![TerminalState { voltage_v: f64::NAN, current_a: 0.0 }; scene.terminals().len()],
+            ports: Vec::new(),
             barrels: vec![None; scene.barrels().len()],
             resistor_current_a: vec![0.0; scene.resistors().len()],
             sheets: Vec::new(),
@@ -273,12 +253,8 @@ impl SceneSolver25d {
         for id in &electrical.barrels {
             solution.barrels[id.index()] = Some(BarrelState::default());
         }
-        // What flows from each unknown into the copper
-        let mut outflow = vec![0.0; mesh.unknowns()];
         for (index, link) in mesh.links.iter().enumerate() {
             let current = flow.current(mesh, index);
-            outflow[link.unknowns[0] as usize] += current;
-            outflow[link.unknowns[1] as usize] -= current;
             let LinkPlace::Posts(of) = link.place else {
                 solution.sheets_w += flow.power(mesh, index);
                 continue;
@@ -293,21 +269,42 @@ impl SceneSolver25d {
             }
         }
 
-        // What the terminals with a given current leave of it is that of the first one with a voltage on the same pad
-        for &(id, drive) in &point.drives {
-            if let Drive::Current(amps) = drive {
-                outflow[mesh.at_post(id.index()) as usize] -= amps;
-            }
+        solution.ports = self.port_states(point, flow, electrical);
+    }
+
+    fn port_states(&self, point: &OperatingPoint, flow: &Flow, electrical: &ElectricalMesh) -> Vec<PortState> {
+        let mesh = &electrical.mesh;
+        // What flows from each pad into the copper around it
+        let mut out_of_pads: HashMap<u32, f64> = HashMap::new();
+        for end in &mesh.around {
+            let current = flow.current(mesh, end.link as usize);
+            *out_of_pads.entry(end.pad).or_default() += if end.end == 0 { current } else { -current };
         }
-        for (index, terminal) in solution.terminals.iter_mut().enumerate() {
-            terminal.voltage_v = flow.voltages[mesh.at_post(index) as usize];
-        }
-        for &(id, drive) in &point.drives {
-            solution.terminals[id.index()].current_a = match drive {
-                Drive::Current(amps) => amps,
-                Drive::Voltage(_) => std::mem::take(&mut outflow[mesh.at_post(id.index()) as usize]),
-            };
-        }
+        let mut of_port = vec![None; self.mesh.scene.ports().len()];
+        point.drives.iter().enumerate().for_each(|(index, (id, _))| of_port[id.index()] = Some(index));
+        let pin = |(post, &(id, side, contact)): (usize, &(crate::PortId, Side, usize))| {
+            Some(PinOfPort { port: of_port[id.index()]?, side: side as usize, contact, pad: mesh.pad_of(post) })
+        };
+        let pins: Vec<PinOfPort> = electrical.pins.iter().enumerate().filter_map(pin).collect();
+        let of_side = |port: usize, side: usize| if side == Side::Plus as usize { flow.port_a[port] } else { -flow.port_a[port] };
+        let pin_a = ports::pin_currents(&pins, of_side, |pad| out_of_pads.get(&pad).copied().unwrap_or_default());
+
+        let state = |(index, port): (usize, &crate::Port)| {
+            let sides = Side::BOTH.map(|side| {
+                let first = electrical.pins.iter().position(|pin| *pin == (crate::PortId(index as u32), side, 0));
+                let mut contacts_a = vec![0.0; port.side(side).len()];
+                for (pin, amps) in pins.iter().zip(&pin_a) {
+                    if Some(pin.port) == of_port[index] && pin.side == side as usize {
+                        contacts_a[pin.contact] = *amps;
+                    }
+                }
+                SideState { voltage_v: first.map_or(0.0, |post| flow.voltages[mesh.at_post(post) as usize]), contacts_a }
+            });
+            let [plus, minus] = sides;
+            let current_a = of_port[index].map_or(0.0, |index| flow.port_a[index]);
+            PortState { voltage_v: plus.voltage_v - minus.voltage_v, current_a, plus, minus }
+        };
+        self.mesh.scene.ports().iter().enumerate().map(state).collect()
     }
 
     fn add_barrel_temperatures(&self, solution: &mut Solution25d, warmth: Option<&Warmth<'_>>) {
@@ -425,7 +422,7 @@ fn sheet_maps(flow: &Flow, electrical: &ElectricalMesh, warmth: Option<&Warmth<'
         of.current_a[node] = flow.current(mesh, index) as f32;
         of.covered[node] = (255.0 * electrical.sheets[sheet].covered[axis][node]).round().clamp(1.0, 255.0) as u8;
     }
-    // A terminal is more than the barrels in its pad
+    // A port is more than the barrels in its pad
     let mut of_unknown: HashMap<u32, JoinedBy> = HashMap::new();
     for (post, &of) in electrical.post_ofs.iter().enumerate() {
         of_unknown.entry(mesh.at_post(post)).or_insert(of);

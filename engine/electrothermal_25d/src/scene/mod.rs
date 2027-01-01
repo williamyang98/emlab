@@ -31,7 +31,7 @@ ids! {
     LayerId,
     /// Copper that is connected. That of two nets never conducts to each other, however close it is.
     NetId,
-    TerminalId,
+    PortId,
     ResistorId,
     BarrelId,
     HeatSourceId,
@@ -132,11 +132,41 @@ pub struct SeriesResistor {
     pub resistance_ohm: f64,
 }
 
-/// Where current can go in or out.
+/// Something outside of the scene that current flows through, such as a supply or a load: out of it into the copper at the
+/// plus side, and back into it at the minus side. What it does is a [`Drive`](crate::Drive).
+///
+/// Each side has one contact for each pin. They all have the same voltage, as they are joined inside of the part. How much
+/// each of them carries is a result.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Terminal {
+pub struct Port {
     pub name: String,
-    pub contact: Contact,
+    pub plus: Vec<Contact>,
+    /// Without any, the current returns at 0 V outside of the scene, where it loses nothing.
+    pub minus: Vec<Contact>,
+}
+
+impl Port {
+    pub fn side(&self, side: Side) -> &[Contact] {
+        match side {
+            Side::Plus => &self.plus,
+            Side::Minus => &self.minus,
+        }
+    }
+
+    pub fn contacts(&self) -> impl Iterator<Item = &Contact> + Clone {
+        self.plus.iter().chain(&self.minus)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    Plus,
+    Minus,
+}
+
+impl Side {
+    pub const BOTH: [Self; 2] = [Self::Plus, Self::Minus];
 }
 
 /// Where a part gives off its heat. If there is nothing under it, the closest place gets the heat.
@@ -156,7 +186,7 @@ pub struct ContinuousScene25d {
     layers: Vec<Layer>,
     nets: Vec<String>,
     barrels: Vec<Barrel>,
-    terminals: Vec<Terminal>,
+    ports: Vec<Port>,
     resistors: Vec<SeriesResistor>,
     heat_sources: Vec<HeatSource>,
     /// Where there is something at all, such as the outline of a board. `None` is the rectangle around all shapes.
@@ -176,7 +206,7 @@ impl ContinuousScene25d {
             layers: Vec::new(),
             nets: Vec::new(),
             barrels: Vec::new(),
-            terminals: Vec::new(),
+            ports: Vec::new(),
             resistors: Vec::new(),
             heat_sources: Vec::new(),
             outline: None,
@@ -221,9 +251,9 @@ impl ContinuousScene25d {
         BarrelId(push(&mut self.barrels, barrel))
     }
 
-    /// Where current can go in or out. Only nets with a terminal or a resistor are solved for current.
-    pub fn add_terminal(&mut self, name: impl Into<String>, contact: Contact) -> TerminalId {
-        TerminalId(push(&mut self.terminals, Terminal { name: name.into(), contact }))
+    /// Where a supply, a load or a probe is. Only nets with a port or a resistor are solved for current.
+    pub fn add_port(&mut self, name: impl Into<String>, plus: Vec<Contact>, minus: Vec<Contact>) -> PortId {
+        PortId(push(&mut self.ports, Port { name: name.into(), plus, minus }))
     }
 
     pub fn add_resistor(&mut self, name: impl Into<String>, ends: [Contact; 2], resistance_ohm: f64) -> ResistorId {
@@ -261,8 +291,8 @@ impl ContinuousScene25d {
         &self.barrels
     }
 
-    pub fn terminals(&self) -> &[Terminal] {
-        &self.terminals
+    pub fn ports(&self) -> &[Port] {
+        &self.ports
     }
 
     pub fn resistors(&self) -> &[SeriesResistor] {
@@ -336,7 +366,10 @@ impl ContinuousScene25d {
         for resistor in &self.resistors {
             check(is_positive(resistor.resistance_ohm), &|| format!("'{}' can't have {} ohm", resistor.name, resistor.resistance_ohm))?;
         }
-        let contacts = (self.terminals.iter().map(|terminal| (&terminal.name, &terminal.contact)))
+        for port in &self.ports {
+            check(!port.plus.is_empty(), &|| format!("'{}' has no plus side", port.name))?;
+        }
+        let contacts = (self.ports.iter().flat_map(|port| port.contacts().map(|contact| (&port.name, contact))))
             .chain(self.resistors.iter().flat_map(|resistor| resistor.ends.iter().map(|end| (&resistor.name, end))));
         for (name, contact) in contacts.clone() {
             check(has_net(contact.net), &|| format!("'{name}' has a net that isn't there"))?;
